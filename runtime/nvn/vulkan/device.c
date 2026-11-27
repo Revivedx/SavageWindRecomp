@@ -3957,6 +3957,16 @@ void ui_window_init_hidden(void) {
     ui_window_init();
 }
 
+// (savagewind setup and savagewind shaders, which have no window of their own) the device, made hidden, when there is
+// a display to make it on. The precompile translates for it (exec.c vk_translator_setup: the global memory switches)
+// and builds its pipelines on it, and its status is read against it. false: no display (the device stays unmade).
+bool ui_window_init_cli(void) {
+    if (window) return true;
+    if (!SDL_Init(SDL_INIT_VIDEO)) return false;
+    ui_window_init_hidden();
+    return true;
+}
+
 void vk_wait_ready(void) {  // (a guest thread: the window and device are the main thread's, ui_run)
     while (!atomic_load(&ui_ready)) SDL_Delay(1);
 }
