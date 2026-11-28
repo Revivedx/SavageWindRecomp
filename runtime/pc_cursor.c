@@ -658,9 +658,9 @@ uint64_t pc_cursor_buttons(uint64_t b) {
     return b;
 }
 // The native text writer also serves non-dialogue UI; only speed up the
-// MessageDialog's own text objects. Do not cache guest pointers across frames.
+// MessageDialog's own text objects, even while the camera is active. Do not cache guest pointers across frames.
 int rt_dialogue_fast(uint64_t text) {
-    if(g_settings.text_speed!=TEXT_SPEED_FAST||!dialogue_active||!text||!g_site.screen_mgr)return 0;
+    if(g_settings.text_speed!=TEXT_SPEED_FAST||!text||!g_site.screen_mgr)return 0;
     uint64_t mgr=LD64(g_site.screen_mgr);
     if(!ptr(mgr))return 0;
     uint64_t arr=LD64(mgr+0x30);unsigned count=LD32(mgr+0x28);

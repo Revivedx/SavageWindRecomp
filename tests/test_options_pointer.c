@@ -26,7 +26,8 @@ float output_view_shape(void){return test_shape;}
 static float pause_extra;
 float output_pause_extra_y(void){return pause_extra;}
 float output_ui_extra_y(void){return 0;}
-bool input_cam_live(void){return false;}
+static bool test_cam_live;
+bool input_cam_live(void){return test_cam_live;}
 uint64_t framepace_script_frame(uint64_t value){return value;}
 void input_pc_escape(bool down){(void)down;abort();}
 void input_pc_map_axes(float out[2]){(void)out;abort();}
@@ -394,6 +395,11 @@ int main(void) {
     assert(!(pc_cursor_buttons(0) & 2));
     ST64(header+0x90,node+0x40); pc_cursor_frame();
     assert(rt_dialogue_fast(pane) && !(pc_cursor_buttons(0) & 2));
+    // Pointer mode must yield to a live camera, but Fast text still applies.
+    test_cam_live=true; pc_cursor_frame();
+    assert(!dialogue_active && rt_dialogue_fast(pane));
+    assert(!rt_dialogue_fast(button));
+    test_cam_live=false; pc_cursor_frame(); assert(dialogue_active);
     ST8(header+0xfe,0); pc_cursor_frame(); assert(!rt_dialogue_fast(pane));
     ST8(header+0xfe,2); ST64(header+0x90,header+0x88); pc_cursor_frame();
     // Instant uses the native reveal path and never injects a button press.
