@@ -62,6 +62,8 @@ PAD_QUERY = ('a9be7bfd a9014ff4 910003fd 7100a43f 90000008/9f00001f 91000108/ffc
 OPT_TWO_SITES = ('opt_two_redraw', 'opt_two_select', 'opt_two_state', 'opt_two_decide', 'opt_two_after', 'opt_two_row_state', 'opt_two_update_control', 'opt_two_initial_control', 'opt_two_left', 'opt_two_right', 'opt_two_text', 'opt_two_help', 'opt_two_pane_calc')
 
 SITES = [
+    # While MessageDialog is revealing text, the native fast-reveal path is gated by a button.
+    Site('dialogue_reveal', 'code', '34000014/ff00001f 395e2a69 7100113f 395e2668 7a400900 1a9f17e8 7100153f 54000000/ff00001f', 0),
     # Experimental dual binding cells. Every pattern must match; no KNOWN fallback.
     Site('opt_two_redraw', 'code', 'd10103ff a9017bfd a90257f6 a9034ff4 910043fd 90000009/9f00001f 91000129/ffc003ff b9405008', 0),
     Site('opt_two_select', 'code', 'b976b008 7100051f 5400000b/ff00001f a9be7bfd a9014ff4 910003fd 9000000b/9f00001f 9100016b/ffc003ff', 0),
@@ -843,6 +845,7 @@ KNOWN = {
         'beast_world': 0x7001e328d8,
         'pause_options_update': 0x7000dd0384,
         'opt_screen_rows': 0x36b0,
+        'dialogue_reveal': 0x70013f4a78,
         'dialog_texts': 0x7000e57af8,
         'dialog_back': 0x7000e59714,
         'dialog_answer': 0x7001dac9a8,

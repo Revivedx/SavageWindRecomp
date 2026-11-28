@@ -393,16 +393,18 @@ int main(void) {
     ST64(header+0x90,node+0x40); pc_cursor_frame();
     assert(!(pc_cursor_buttons(0) & 2));
     ST64(header+0x90,header+0x88); pc_cursor_frame();
-    // Instant mode pulses confirm (Button A) when dialogue begins.
+    // Instant uses the native reveal path and never injects a button press.
     g_settings.text_speed = TEXT_SPEED_INSTANT;
     pc_cursor_reset();
     ST8(header+0xfe,2); pc_cursor_frame(); assert(dialogue_active);
-    assert(!(pc_cursor_buttons(0) & 1));
+    assert(rt_dialogue_instant());
+    assert(!(pc_cursor_buttons(0) & 3));
     now += 120000000;
-    assert(pc_cursor_buttons(0) & 1);
-    now += 60000000;
-    assert(!(pc_cursor_buttons(0) & 1));
+    assert(!(pc_cursor_buttons(0) & 3));
+    ST64(header+0x90,node+0x40); pc_cursor_frame();
+    assert(!(pc_cursor_buttons(0) & 3));
     g_settings.text_speed = TEXT_SPEED_NORMAL;
+    assert(!rt_dialogue_instant());
     ST8(header+0xfe,0);pc_cursor_frame();assert(!dialogue_active);
     // Preview gestures must never inject ZL or directional buttons.
     held=true;pointer_keyboard_input=false;

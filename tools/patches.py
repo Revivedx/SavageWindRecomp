@@ -19,6 +19,25 @@ def _word(gen, a):
     return struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
 
 
+def _dialogue_reveal(gen, a):
+    # The game reaches this gate only while its MessageDialog text is drawing.
+    # Mode 2 on the text object skips reveal delays. Preserve the following
+    # scene/skippability checks, but do not set the separate button-skip flag
+    # on the conversation: it also participates in later choice handling.
+    w = _word(gen, a)
+    assert w & 0xff00001f == 0x34000014, hex(w)  # cbz w20, done
+    guards = (0x395e2a69, 0x7100113f, 0x395e2668, 0x7a400900, 0x1a9f17e8, 0x7100153f)
+    assert tuple(_word(gen, a + 4 + i * 4) for i in range(len(guards))) == guards
+    target = gen.lift(a).target
+    return (f'{{ extern int rt_dialogue_instant(void); uint64_t d = c->x[19]; '
+            'uint32_t kind = LD8(d + 0x78a); '
+            'if (rt_dialogue_instant() && kind != 5 && '
+            '(kind != 4 || LD8(d + 0x789)) && !LD8(d + 0x788)) { '
+            'ST8(c->x[0] + 0x60, 2); uint64_t other = LD64(d + 0x320); '
+            'if (other) ST8(other + 0x60, 2); } '
+            f'if (!(uint32_t)c->x[20]) goto L_{target:x}; }}')
+
+
 def _ui_layout_draw(gen, a):
     # A tail thunk is shared by MainScreen, AppMap, context prompts and dialogue layouts.
     # Do not recurse through the thunk: bracket the independently verified native body.
@@ -1616,6 +1635,7 @@ PATCHES = {
     'opt_decide': _opt_decide,
     'opt_update': _opt_tick,
     'opt_back_call': _opt_back,
+    'dialogue_reveal': _dialogue_reveal,
     'dialog_texts': _dialog_texts,
     'dialog_back': _dialog_back,
     'title_update': _title_tick,
