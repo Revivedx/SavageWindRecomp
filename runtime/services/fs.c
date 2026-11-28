@@ -16,6 +16,9 @@
 #include <unistd.h>
 #include <zlib.h>
 
+#include <libavutil/mem.h>
+#include <libavutil/sha.h>
+
 #include "../achievements.h"
 #include "../dlc_check.h"
 #include "../benchmark.h"
@@ -1578,6 +1581,59 @@ static int shrine_sensor_note_host(const char *host) {
     return found;
 }
 
+// Game files damaged the same way in copies that go around (a bad dump: every report has the same SHA-256, and the
+// size is right). The game crashes when it loads one, with nothing in the crash that says why: they are checked once
+// at start, and a crash right after reading one names the file (fs_damaged_note, runtime/dispatch.c). Mods that
+// replace the file are left alone. #368, #1025, #879: King Rhoam's cutscene on the Great Plateau.
+static const struct { const char *path, *sha256, *where; } k_damaged[] = {
+    {"Event/Demo154_2.sbeventpack", "e74e7826f33b2cabf0fc62cc5989728a492583511a9782b424c4970ee30650da",
+     "the old man's cutscene on top of the Temple of Time (before the paraglider)"},
+};
+static int damaged_found = -1;  // (index in k_damaged)
+
+static void damaged_files_check(void) {
+    if (R != &images[0]) return;
+    char host[1200];
+    for (int k = 0; k < (int)(sizeof k_damaged / sizeof *k_damaged); k++) {
+        int i = 0;
+        while (i < R->rom_nfiles && strcmp(R->rom_files[i].path, k_damaged[k].path)) i++;
+        if (i == R->rom_nfiles || mods_find_file(R->ov_sub, k_damaged[k].path, host, sizeof host, NULL, 0)) continue;
+        size_t sz = R->rom_files[i].size;
+        uint8_t *buf = sz && sz <= (64u << 20) ? malloc(sz) : NULL;
+        struct AVSHA *sha = av_sha_alloc();
+        uint8_t d[32];
+        char hex[65] = "";
+        if (buf && sha && av_sha_init(sha, 256) >= 0 && romfs_image_pread(R->img, buf, sz, R->rom_files[i].off) == (ssize_t)sz) {
+            av_sha_update(sha, buf, sz);
+            av_sha_final(sha, d);
+            for (int j = 0; j < 32; j++) snprintf(hex + j * 2, 3, "%02x", d[j]);
+        }
+        free(buf);
+        av_free(sha);
+        if (strcmp(hex, k_damaged[k].sha256)) continue;
+        damaged_found = k;
+        LOG("[fs] DAMAGED GAME FILE: %s (SHA-256 %.12s..., a known bad dump). The game crashes in %s. Dump the game "
+            "from your Switch again and set up the game files again.\n", k_damaged[k].path, hex, k_damaged[k].where);
+    }
+}
+
+// For a crash: what to tell the player when the game read a known damaged file just before it (NULL otherwise)
+const char *fs_damaged_note(void) {
+    extern int fs_recent_files(const char **out, int max);
+    if (damaged_found < 0) return NULL;
+    const char *files[8];
+    int n = fs_recent_files(files, 8);
+    for (int i = 0; i < n; i++) {
+        if (!files[i] || strcmp(files[i], k_damaged[damaged_found].path)) continue;
+        static char note[512];
+        snprintf(note, sizeof note, "your game files have a damaged copy of %s (a known bad dump), which crashes %s. "
+                 "Dump the game from your Switch again and set up the game files again.", k_damaged[damaged_found].path,
+                 k_damaged[damaged_found].where);
+        return note;
+    }
+    return NULL;
+}
+
 static void shrine_sensor_note(void) {
     if (R != &images[0]) return;
     static const char pack_path[] = "Pack/Bootup.pack", name[] = "Sound/Resource/M_UI.bars";
@@ -1893,6 +1949,7 @@ static void rom_index(void) {
     rstb_patch(fmeta, foff, fsz);
     haze_patch();
     shrine_sensor_note();
+    damaged_files_check();
     if (R->ov_n) LOG("[fs] overlay: %d romfs files replaced\n", R->ov_n);
     if (R->ov_meta) { R->patches[R->npatches++] = (Patch){R->ov_meta_off, R->ov_meta_size, R->ov_meta}; }
     add_new_files(h, dmeta, dsz, fsz);

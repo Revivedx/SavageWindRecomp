@@ -210,10 +210,80 @@ __attribute__((constructor)) static void sampler_start(void) {
         start >= 1e9 || secs >= 1e9 || us >= 1e12) return;
     (void)sampler_launch(start, secs, us);
 }
+// Where a guest thread's host thread is now (the hang watch's thread dump, runtime/kernel.c): its host stack, the
+// innermost frames, each as a recompiled game function (f_<guest address>+offset) or a module and offset. Nothing is
+// allocated while the thread is suspended (it may hold the heap's lock): the function index is built first.
+int sampler_thread_where(pthread_t host, char *out, size_t n) {
+    extern bool dispatch_host_fn(uintptr_t pc, uint64_t *guest, uintptr_t *off);
+    static uint8_t copy[(64u << 10) + 65536];
+    uint64_t guest;
+    uintptr_t off;
+    (void)dispatch_host_fn(0, &guest, &off);  // (builds the index now, not while a thread is suspended)
+    images_list();
+    HANDLE h = (HANDLE)pthread_gethandle(host);
+    if (!h || h == GetCurrentThread() || n < 2) return 0;
+    if (SuspendThread(h) == (DWORD)-1) return 0;
+    DWORD64 pcs[8];
+    int d = 0;
+    CONTEXT ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.ContextFlags = CONTEXT_FULL;
+    if (GetThreadContext(h, &ctx)) {  // (as sampler_main: the unwind reads only a copy of the stack)
+        NT_TIB *tib = thread_tib(h);
+        DWORD64 rsp0 = ctx.Rsp, top = tib ? (DWORD64)(uintptr_t)tib->StackBase : 0;
+        if (!tib || rsp0 < (DWORD64)(uintptr_t)tib->StackLimit) top = 0;
+        size_t len = top > rsp0 ? (size_t)(top - rsp0 < (64u << 10) ? top - rsp0 : (64u << 10)) : 0;
+        DWORD64 lo = (DWORD64)(uintptr_t)copy, hi = lo + len, delta = lo - rsp0;
+        if (len) memcpy(copy, (void *)(uintptr_t)rsp0, len);
+        ctx.Rsp += delta;
+        while (d < 8 && ctx.Rip) {
+            pcs[d++] = ctx.Rip;
+            if (!in_image(ctx.Rip) || ctx.Rsp < lo || ctx.Rsp + 16 > hi) break;
+            DWORD64 base = 0;
+            PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(ctx.Rip, &base, NULL);
+            if (!f) {
+                ctx.Rip = *(DWORD64 *)ctx.Rsp;
+                ctx.Rsp += 8;
+                continue;
+            }
+            const uint8_t *ui = (const uint8_t *)(base + f->UnwindData);
+            unsigned freg = ui[3] & 15;
+            if (freg) {
+                DWORD64 *fv = &(&ctx.Rax)[freg];
+                if (*fv >= rsp0 && *fv < rsp0 + len) *fv += delta;
+                if (*fv < lo || *fv + 256 > hi) break;
+            }
+            void *hd = NULL;
+            DWORD64 fr = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, f, &ctx, &hd, &fr, NULL);
+        }
+    }
+    ResumeThread(h);
+    uintptr_t exe = (uintptr_t)GetModuleHandleA(NULL), game = (uintptr_t)GetModuleHandleA("swgame.dll");
+    size_t at = 0;
+    out[0] = 0;
+    for (int i = 0; i < d && at + 48 < n; i++) {
+        uintptr_t pc = (uintptr_t)pcs[i];
+        const char *sep = i ? " < " : "";
+        if (dispatch_host_fn(pc, &guest, &off))
+            at += (size_t)snprintf(out + at, n - at, "%sf_%llx+%llx", sep, (unsigned long long)guest, (unsigned long long)off);
+        else if (game && pc >= game && pc < game + 0x40000000)
+            at += (size_t)snprintf(out + at, n - at, "%sswgame+%llx", sep, (unsigned long long)(pc - game));
+        else if (pc >= exe && pc < exe + 0x10000000)
+            at += (size_t)snprintf(out + at, n - at, "%sexe+%llx", sep, (unsigned long long)(pc - exe));
+        else
+            at += (size_t)snprintf(out + at, n - at, "%s%llx", sep, (unsigned long long)pc);
+    }
+    return d;
+}
 #else
 const char *sampler_status(void) { return "unsupported: Windows only"; }
 const char *sampler_request(double seconds, unsigned interval_us) {
     (void)seconds; (void)interval_us;
     return "runtime sampling needs Windows; run the Windows build and use sample start <seconds> [interval_us]";
+}
+int sampler_thread_where(pthread_t host, char *out, size_t n) {
+    (void)host; (void)out; (void)n;
+    return 0;
 }
 #endif

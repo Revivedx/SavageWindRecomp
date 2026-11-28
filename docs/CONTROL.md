@@ -48,8 +48,8 @@ movement, nothing that ends or pauses the game.
 
 ## The in-game console
 
-The same commands can be typed in the game: press F12 or the key below Esc, left of 1.
-The game gets no input while the console is open. The same key, F12 or Esc closes it. Up and Down walk through what you typed,
+The same commands can be typed in the game: press the key below Esc, left of 1 (`), or the key you bound to Console.
+The game gets no input while the console is open. The same key or Esc closes it. Up and Down walk through what you typed,
 Tab completes a command, Ctrl+V pastes from the system clipboard, `clear` empties the screen. The console is in English,
 like the command names and replies it shows.
 

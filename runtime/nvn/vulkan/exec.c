@@ -1530,14 +1530,22 @@ static bool hud_owned(void) {
 static bool hud_native_layout(void) {
     return hud_kind() == UI_LAYOUT_DIALOGUE || hud_kind() == UI_LAYOUT_MENU || hud_kind() == UI_LAYOUT_TALK;
 }
+static float talk_scale_now(void) {
+    if (hud_kind() != UI_LAYOUT_TALK) return 1;
+    int ts = g_settings.text_size;
+    return ts >= 85 && ts <= 150 && ts != 100 ? (float)ts / 100.0f : 1;
+}
 // The anchor of a HUD pane centred at c on an axis (0 x, 1 y): a HUD part kept whole gives its own (hud_group_kind)
 static float hud_anchor_now(float c, float edge, int axis) {
+    if (talk_scale_now() != 1) return axis ? -edge : 0;
     if (!(hud_scope.kind & HUD_GROUP)) return hud_anchor(c, edge);
     return (float)(axis ? hud_group_ay(hud_scope.kind) : hud_group_ax(hud_scope.kind)) * edge;
 }
 #define HUD_DYNAMIC_HOLD_NS 5000000000ull
 static float hud_scale_now(void) {
     hud_frame_update();
+    float ts = talk_scale_now();
+    if (ts != 1) return ts;
     if (hud_native_layout()) return 1;
     if (!(hud_owned() || !(hud_event || hud_event_dialogue || hud_menu || hud_title || hud_loading))) return 1;
     if (g_settings.dynamic_hud) {
@@ -2627,8 +2635,14 @@ static VkRect2D scissor_rect(void) {
         if (!hud_context_native(shape, mx, -my, 1 / fmaxf(shape, 1), fminf(shape, 1)) &&
             sw < gw * 0.9 && sh < gh * 0.9 && !(hud_quick && fabsf(mx) < 0.72f && fabsf(my) < 0.6f)) {
             double px = x, py = y, pw = sw, ph = sh;
-            hud_scale_span(&px, &pw, gw / 2, gw / 2 / fmax(shape, 1), hud_s);
-            hud_scale_span(&py, &ph, gh / 2, gh / 2 * fmin(shape, 1), hud_s);
+            if (talk_scale_now() != 1) {
+                double ax = gw / 2, ay = gh / 2 + gh / 2 * fmin(shape, 1);
+                px = ax + (px - ax) * hud_s; pw *= hud_s;
+                py = ay + (py - ay) * hud_s; ph *= hud_s;
+            } else {
+                hud_scale_span(&px, &pw, gw / 2, gw / 2 / fmax(shape, 1), hud_s);
+                hud_scale_span(&py, &ph, gh / 2, gh / 2 * fmin(shape, 1), hud_s);
+            }
             x = (int)floor(px), y = (int)floor(py);
             sw = (int)ceil(px + pw) - x, sh = (int)ceil(py + ph) - y;
         }
@@ -5317,20 +5331,26 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     bool menu_cut = shape > 1 && !off && framepace_menu_ui() && !framepace_map_ui();
     // The loading screen on a wider window shows at 16:9 (output_scale, #98), but the status icons it draws over its
     // tip (hearts, stamina, rupees, the figures) use a layout projection the game made in play, widened to the window
-    // (rt_persp): they came out squeezed toward the middle, 1/shape as wide (#805). Back to 16:9 here.
-    if (shape == 1 && size >= 64 && g[0] > 0 && g[5] != 0 && framepace_loading_ui()) {  // (text: m11 < 0)
+    // (rt_persp): they came out squeezed toward the middle, 1/shape as wide (#805). Back to 16:9 here. The scope's frame
+    // on a taller window shows at 16:9 too (#1189, runtime/ui_layout.c ui_scope_frame_up), its projection made for the
+    // taller window: the frame came out shape as tall, the world showing above and below it. Back to 16:9 by rows.
+    extern bool ui_scope_frame_up(void);
+    if (shape == 1 && size >= 64 && g[0] > 0 && g[5] != 0 && (framepace_loading_ui() || ui_scope_frame_up())) {  // (text: m11 < 0)
         float ws = output_window_shape();
-        if (ws > 1.005f && fabsf(fabsf(g[5]) / g[0] - 16.0f / 9.0f * ws) < 0.002f * ws) {
+        if ((ws > 1.005f || ws < 0.995f) && fabsf(fabsf(g[5]) / g[0] - 16.0f / 9.0f * ws) < 0.002f * fmaxf(ws, 1)) {
             static float lbuf[0x10000 / 4];
             uint64_t n = size > sizeof lbuf ? sizeof lbuf : size;
             memcpy(lbuf, g, n);
-            for (int k = 0; k < 4; k++) lbuf[k] *= ws;  // (clip x: the whole row, a text pane's position too)
+            for (int k = 0; k < 4; k++)  // (clip x on a wider window, clip y on a taller one: the whole row, a pane's position too)
+                if (ws > 1) lbuf[k] *= ws;
+                else lbuf[4 + k] /= ws;
             *out = ubo_span(vk_transient_copy(lbuf, n, 256), n);
             return true;
         }
     }
     float hud_s = hud_scale_now();
     if (shape == 1 && hud_s == 1) return false;
+    bool world_3d = (hud_scope.kind & HUD_WORLD_3D) != 0;
     int edge_mode = hud_edges_now(shape);
     bool hud_edge_active = edge_mode != 0;
     bool pause_edges = output_pause_extra_y() > 0;
@@ -5348,7 +5368,7 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         fabsf(-g[5] / g[0] - 16.0f / 9.0f) < 0.002f) {
         float text_matrix[32];
         memcpy(text_matrix, g, sizeof text_matrix);
-        for (int k = 0; k < 4; k++) text_matrix[k] /= shape;
+        for (int k = 0; k < (world_3d ? 3 : 4); k++) text_matrix[k] /= shape;
         drw.hud_cut = menu_cut;
         float lx, ly;
         hud_combined_layout_xy(text_matrix, shape, &lx, &ly);
@@ -5356,7 +5376,7 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         if (hud_s != 1 && !hud_context_native(shape, tx, ty, edge_x, edge_y) &&
             !(hud_quick && hud_quick_keeps(tx, ty, edge_x, edge_y)))
             hud_scale_matrix(text_matrix, hud_s, hud_anchor_now(tx, edge_x, 0), hud_anchor_now(ty, edge_y, 1));
-        if (hud_edge_active && shape > 1 && !hud_context_native(shape, tx, ty, edge_x, edge_y) &&
+        if (!world_3d && hud_edge_active && shape > 1 && !hud_context_native(shape, tx, ty, edge_x, edge_y) &&
             hud_edge_moves(edge_mode, ty, edge_y) && !(hud_quick && hud_quick_bar(tx, ty, edge_x, edge_y)) &&
             !hud_shop_pane(lx, ly)) {
             float dx = hud_edge_dx(hud_anchor_now(tx, edge_x, 0), edge_x, shape);
@@ -5373,8 +5393,10 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         static float buf[0x10000 / 4];
         uint64_t n = size > sizeof buf ? sizeof buf : size;
         memcpy(buf, g, n);
-        buf[0] *= combined_scale[0], buf[3] *= combined_scale[0];
-        buf[5] *= combined_scale[1], buf[7] *= combined_scale[1];
+        buf[0] *= combined_scale[0];
+        if (!world_3d || shape <= 1) buf[3] *= combined_scale[0];
+        buf[5] *= combined_scale[1];
+        if (!world_3d || shape >= 1) buf[7] *= combined_scale[1];
         float lx, ly;
         hud_combined_layout_xy(buf, shape, &lx, &ly);
         float tx = buf[3] / buf[15], ty = buf[7] / buf[15];
@@ -5385,7 +5407,7 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         hud_edge_matrix(buf, hud_layout_dy(shape));
         if (map_chrome && fabsf(ty) > shape * (200.0f / 360))
             hud_edge_matrix(buf, copysignf(1 - shape, ty));
-        if (hud_edge_active && !hud_context_native(shape, tx, ty, edge_x, edge_y) && hud_edge_moves(edge_mode, ty, edge_y) &&
+        if (!world_3d && hud_edge_active && !hud_context_native(shape, tx, ty, edge_x, edge_y) && hud_edge_moves(edge_mode, ty, edge_y) &&
             !(hud_quick && hud_quick_bar(tx, ty, edge_x, edge_y)) && !hud_shop_pane(lx, ly)) {
             float ay = hud_anchor_now(ty, edge_y, 1);
             float dx = hud_edge_dx(hud_anchor_now(tx, edge_x, 0), edge_x, shape);
@@ -5519,7 +5541,7 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         if (hud_scale) {  // (a quick menu's bar: HUD size keeps its middle at the game's size, HUD at edges the bar)
             hud_ax = hud_anchor_now(cx, edge_x, 0);
             hud_ay = hud_anchor_now(cy, edge_y, 1);
-            if (hud_edge_active && hud_edge_moves(edge_mode, cy, edge_y) &&
+            if (!world_3d && hud_edge_active && hud_edge_moves(edge_mode, cy, edge_y) &&
                 !(hud_quick && hud_quick_bar(cx, cy, edge_x, edge_y)) && !hud_shop_pane(mv[3], mv[7])) {
                 edge_dx = hud_edge_dx(hud_ax, edge_x, shape);
                 edge_dy = hud_edge_dy(hud_ay, edge_y, shape);
@@ -5530,11 +5552,16 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     if (tall_map && size >= 28 * 4 && ((map_chrome && fabsf(g[23]) > 200) ||
         (g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) && !g[19] && fabsf(g[23]) == 360)))
         edge_dy = copysignf(1 - shape, g[23]);  // frame chrome and AppMap's black edge strips
-    if (m00 == g[0] && m11 == g[5] && !hud_scale && edge_dx == 0 && edge_dy == 0 && pause_dy == 0 && pause_stretch == 1) return false;
+    bool world_pos = world_3d && size >= 28 * 4 && shape != 1 && fabsf((tall ? m11 / shape : m11) - 2.74748f) < 0.001f;
+    if (m00 == g[0] && m11 == g[5] && !hud_scale && edge_dx == 0 && edge_dy == 0 && pause_dy == 0 && pause_stretch == 1 && !world_pos) return false;
     static float buf[0x10000 / 4];
     uint64_t n = size > sizeof buf ? sizeof buf : size;
     memcpy(buf, g, n);
     buf[0] = m00, buf[5] = m11;
+    if (world_pos) {
+        if (shape > 1) buf[16 + 3] *= shape;
+        else buf[16 + 7] /= shape;
+    }
     if (hud_scale) hud_scale_view(buf + 16, hud_s, m00, m11, hud_ax, hud_ay);
     if (edge_dx != 0) hud_edge_view_x(buf + 16, m00, edge_dx);
     if (edge_dy != 0) hud_edge_view(buf + 16, m11, edge_dy);
@@ -7990,6 +8017,7 @@ static inline __attribute__((always_inline)) VkDescriptorSet stage_set_prepare_i
             else if (b->binding == RT_MASK_BINDING) { ii[n] = rtr_mask_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
             else if (b->binding == RT_REFL_BINDING) { ii[n] = rtr_refl_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
             else if (b->binding == RT_RADD_BINDING) { ii[n] = rtr_radd_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
+            else if (b->binding == RT_GI_BINDING) { ii[n] = rtr_gi_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
             else { ii[n] = (VkDescriptorImageInfo){vk_default_sampler(true), vk_dummy_view(TEXTYPE_2D), VK_IMAGE_LAYOUT_GENERAL}; sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
             if (ti < 64) {
                 drw.tex_sc[sg][ti][0] = sc[0]; drw.tex_sc[sg][ti][1] = sc[1];
@@ -9426,8 +9454,15 @@ static void draw_(CmdRec *r, bool indexed) {
         static uint64_t last_fs, last_hash;
         static bool last_skip;
         static FsSel skip[16];
-        static int nskip = -1;
+        static int nskip = -1, skip_gen;
+        extern char g_skip_fs_live[256];
+        extern volatile int g_skip_fs_gen;
         if (nskip < 0) nskip = fs_sel_parse(getenv("SAVAGEWIND_SKIP_FSHASH"), skip, 16);
+        if (skip_gen != g_skip_fs_gen) {  // (developer: the control command `skipfs` replaced the list)
+            skip_gen = g_skip_fs_gen;
+            nskip = fs_sel_parse(g_skip_fs_live, skip, 16);
+            last_fs = ~0ull;
+        }
         uint64_t fs = st.program->stages[1].code_addr;
         if (fs != last_fs) {
             last_fs = fs;
@@ -9531,6 +9566,12 @@ static void draw_(CmdRec *r, bool indexed) {
         stat_skipped++;
         return;
     }
+    // Lamp and torch light off: the light lamps, torches and fires cast on what is around them (the half-size local
+    // light draws, fs 8223c936230681b4) is skipped; the flames and lamps themselves still glow.
+    if (!g_settings.local_lights && g_cur_fs_hash == UINT64_C(0x8223c936230681b4)) { stat_skipped++; return; }
+    // Light shafts off: the beams of light through trees and openings (additive quads over the lit scene, fs
+    // 30abd0464613a855) are skipped.
+    if (!g_settings.light_shafts && g_cur_fs_hash == UINT64_C(0x30abd0464613a855)) { stat_skipped++; return; }
     // The bloom's fixed tap offsets must address adjacent console-size texels.
     // Enlarging those images spaces the taps apart and produces separate copies
     // of emissive details; odd mip scratch sizes also stopped inheriting scale.
@@ -9661,7 +9702,7 @@ static void draw_(CmdRec *r, bool indexed) {
         prof_feedback_resolve += now - prof_stage_start;
         prof_stage_start = now;
     }
-    if (vk_hdr_game_enabled() && pr->fi && pr->fi->ntex == 2 && !pr->hdr && !pr->hdr_tried)
+    if ((vk_hdr_game_enabled() || !g_settings.tone_mapper) && pr->fi && pr->fi->ntex == 2 && !pr->hdr && !pr->hdr_tried)
         hdr_make_tonemap_prog(pr);
     // (ray traced reflections: the lit scene of this frame, kept for the next frame's rays to take colours from, once
     //  the draw that composites it into the final image comes)
@@ -9681,7 +9722,7 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
     scene_post(pr, r);
-    if (pr->hdr && vk_hdr_game_enabled()) pr = pr->hdr;  // (the game's tonemap draw: the extended-curve variant, HDR only)
+    if (pr->hdr && (vk_hdr_game_enabled() || !g_settings.tone_mapper)) pr = pr->hdr;  // (the game's tonemap draw: HDR or tone mapper off)
     fg_draw(pr, r);
     snap_reason = "draw-depthwrite";
     if (st.rt.depth && st.ds[0] && st.ds[1]) snapshots_invalidate(st.rt.depth);

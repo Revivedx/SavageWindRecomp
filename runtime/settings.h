@@ -118,8 +118,11 @@ typedef struct {
     // translations are made then; the samples and the distance at once
     bool rt, rt_shadows, rt_reflections;
     bool rt_offscreen;   // the reflections' colour cache: what is off screen is reflected too (170 MB of video memory)
-    int rt_samples;      // the shadows' rays a pixel: 0..3 = 1, 2, 4, 8
-    int rt_distance;     // how far the rays go: 0 near, 1 medium, 2 far
+    int rt_samples;      // the shadows' and the reflections' rays a pixel: 0..3 = 1, 2, 4, 8
+    int rt_distance;     // how far from the camera the effects are traced: 0 near (100 m), 1 medium (300 m), 2 far (all)
+    bool rt_opaque;      // reflections added on the materials the game gives none (metal gear, shiny surfaces): next start
+    int rt_resolution;   // the reflections traced at 0 half the scene's size each way, 1 its full size: next start
+    bool rt_indirect;    // ray-traced indirect light: the light nearby surfaces send back (next start)
     int stars;           // STARS_*: the night sky's stars, brighter and bigger (maxwell/translate.c maxwell_stars)
     int render_scale;    // 50%, 75%, 100% (RSCALE_100: the window's size), 125%, 150%, 200% (nvn/output_scale.c)
     int anisotropy;      // texture filtering: 0 the game's own, 1..4 = 2x, 4x, 8x, 16x (vulkan/textures.c)
@@ -239,12 +242,16 @@ typedef struct {
     bool bloom;             // the glow around bright light (off: its draws clear their images: vulkan/exec.c)
     bool depth_of_field;    // the distance blur over far pixels (off: its draw is skipped: vulkan/exec.c)
     bool ambient_occlusion; // quarter-res HBAO contact shadows (off: AO + blur cleared to 1.0: vulkan/exec.c)
+    bool local_lights;      // the light of lamps, torches and fires on their surroundings (off: skipped: vulkan/exec.c)
+    bool light_shafts;      // beams of light through trees and openings (off: skipped: vulkan/exec.c)
     bool map_zoom_blur;  // the blur the world map lays over itself as it opens and after each zoom (off: its blend
                          // draws are skipped: vulkan/exec.c)
     bool grass;          // grass blades and crossed quads (off: draw_distance.c hides both layers)
     bool grass_quads;    // distant ground-cover layer (crossed quads; off: keeps near grass blades only)
+    bool fixed_lod;      // keep high-detail LODs at distance (draw_distance.c)
     int grass_distance;  // GRASS_DIST_*: independent grass draw distance (0: follow draw_distance)
     bool lens_flare;     // sun glare / lens flare (off: vulkan/exec.c skips sun occlusion queries)
+    bool tone_mapper;    // filmic tone mapping and colour grade (off: vulkan/hdr.c passes linear scene + bloom through)
     bool fast_fma;       // CPUs without FMA instructions (gamelib_compat): the game's fused multiply-adds rounded twice,
                          // faster (simd.h simd_fma_unfused); off: exact, as the console
     // Video > Colour (runtime/color_grade.h): 0 everywhere and no LUT = the game's own colours (nothing runs)
@@ -275,6 +282,10 @@ typedef struct {
     bool map_clear_rate;     // the map's completion percentage before the game is cleared (runtime/assists.c)
     int weather;             // WEATHER_COUNT: the game's, rain or thunderstorms kept out, or one weather held (weather.c)
     bool god_mode;           // Link takes no damage
+    bool health_regen;       // Link's hearts slowly refill over time after taking damage (rupees.c rt_hearts_tick)
+    bool show_health;        // show Link's numeric health on screen in play (menu.mm, rupees.c)
+    bool no_fall_damage;     // Link takes no fall damage (assists.c)
+    int game_speed;          // gameplay speed percent (50..200, 100 = normal)
     bool one_hit_kill;       // whatever else takes damage loses all its life at once
     bool silent_link;        // Link's noise channel 1 (whistling and the sounds like it) stays at zero (silent_link.c)
     bool hero_soul_wind;     // Revali's Gale works in shrines and the Trial of the Sword (assists.c rt_hero_soul)
@@ -284,6 +295,7 @@ typedef struct {
     int damage_taken;        // percent of the damage Link takes (DAMAGE_CHOICES)
     int damage_dealt;        // percent of the damage everything else takes (DAMAGE_CHOICES)
     bool toggle_zl;          // press ZL once in play to hold shield / focus; press again to release (hle/input.c)
+    int guard_crouch, guard_scope;  // GUARD_ACTION_* modes for Crouch and Scope
     bool toggle_zr;          // press ZR once in play to draw / hold bow; press again to release (hle/input.c)
     bool toggle_sprint;      // a sprint press while moving keeps sprinting until Link stops (hle/input.c, #1102)
     int menu_text_size;      // overlay text scale, percent (80..150, ui/menu.mm)
@@ -294,6 +306,7 @@ typedef struct {
     char save_dir[512];  // custom save folder path ("": default "save" in data root)
     bool auto_continue;  // Gameplay > Start at Continue: past the start screen into the latest save (hle/input.c)
     int text_speed;      // TEXT_SPEED_*: dialogue text appearance speed (Normal, Fast, Instant)
+    int text_size;       // Accessibility > Dialogue text size, percent (TEXT_SIZE_CHOICES, vulkan/exec.c)
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool camera_keep_stealth;  // Gameplay > Keep crouch after camera (runtime/camera_stealth.c)
 } Settings;
@@ -314,13 +327,18 @@ enum { DRAWDIST_ORIGINAL, DRAWDIST_MEDIUM, DRAWDIST_HIGH, DRAWDIST_POTATO, DRAWD
 float draw_distance_factor(void);  // the setting's factor on the game's distances (1: Original)
 // Video > Graphics preset: the Advanced options' draw distance, shadows, bloom, depth of field, dynamic resolution,
 // anisotropic filtering, anti-aliasing, the game's FXAA, upscaler, asynchronous shaders and render scale at once
-// (settings.c k_gpreset). Potato: for weak PCs; Original: as on the console (the defaults); High; Savage.
-// PC Handheld: only on one (settings_handheld), taken by itself the first time the game starts there.
-enum { GPRESET_POTATO, GPRESET_ORIGINAL, GPRESET_HIGH, GPRESET_SAVAGE, GPRESET_HANDHELD, GPRESET_COUNT };
+// (settings.c k_gpreset). Potato: for weak PCs, the effects off; Original: as on the console (the defaults); High;
+// Savage. Console RT, High RT, Savage RT: Original, High and Savage with ray tracing, offered only on a graphics card
+// that has it (nvn/vulkan/raytrace.h rtr_supported). PC Handheld: only on one (settings_handheld), taken by itself the
+// first time the game starts there.
+enum { GPRESET_POTATO, GPRESET_ORIGINAL, GPRESET_HIGH, GPRESET_SAVAGE, GPRESET_CONSOLE_RT, GPRESET_HIGH_RT,
+       GPRESET_SAVAGE_RT, GPRESET_HANDHELD, GPRESET_COUNT };
 extern const char *const g_gpreset_names[GPRESET_COUNT];
-int graphics_preset_current(void);  // the preset the settings match, or -1 (Custom)
+int graphics_preset_current(void);  // the offered preset the settings match, or -1 (Custom)
 void graphics_preset_apply(int preset);
-int graphics_preset_count(void);    // the presets offered on this machine
+int graphics_preset_count(void);    // how many presets this machine offers: the rows of Graphics preset
+int graphics_preset_id(int row);    // the preset of an offered row (-1 past the last: Custom)
+int graphics_preset_row(int preset);  // an offered preset's row, or -1
 // This machine is a PC handheld (runtime/handheld.h), a Steam Deck; the size of its screen (false: the desktop's)
 bool settings_handheld(void);
 bool settings_steam_deck(void);
@@ -331,6 +349,8 @@ const char *settings_file(void);  // savagewind.ini, or SAVAGEWIND_SETTINGS
 #define WEATHER_COUNT 12  // (weather: 0 the game's, 1 no rain, 2 no thunderstorms, 3 + the game's weather type, held)
 extern const char *const g_weather_keys[WEATHER_COUNT];  // (the ini and `weather` names: game, no_rain, ..., sun_shower)
 #define DAMAGE_CHOICES {25, 50, 75, 100, 150, 200, 300, 400}  // (Accessibility's damage multipliers, percent)
+#define TEXT_SIZE_CHOICES {85, 100, 115, 130, 150}            // (Accessibility > Dialogue text size, percent)
+#define TEXT_SIZE_DEFAULT_INDEX 1
 #define COLOUR_VISION_COUNT 4  // (Accessibility > Colour vision: off, protanopia, deuteranopia, tritanopia)
 extern const char *const g_colour_vision_keys[COLOUR_VISION_COUNT];  // (the ini's names: off, protanopia, ...)
 #define COLOUR_VISION_STRENGTH_DEFAULT 100  // (percent)
@@ -356,6 +376,8 @@ enum {
     BUTTON_LAYOUT_GAMECUBE,
     BUTTON_LAYOUT_COUNT
 };
+
+enum { GUARD_ACTION_ON, GUARD_ACTION_OFF, GUARD_ACTION_HOLD, GUARD_ACTION_COUNT };
 
 extern Settings g_settings;
 

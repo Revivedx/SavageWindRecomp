@@ -34,6 +34,7 @@
 #define MAX_GEO 16384
 #define NIDX 3            // index buffers: the CPU fills one while the GPU may still read the last frame's
 #define NRES 8            // results in flight
+#define QN 8              // timestamps a result: start, built, top level, traced, done, shadows done, late reflections' start, end
 #define TRASH 0x7F000000  // rc_off of a draw that was not captured: past the buffer (the program clamps to its last slot)
 
 typedef struct { VkBuffer buf; VkDeviceMemory mem; uint64_t size, addr; void *ptr; } Buf;
@@ -117,10 +118,12 @@ static VkPipeline shadow_pipe;
 static VkDescriptorSet ssets[NRES];
 static float sun[3];
 static bool have_sun;
-static struct { double t; uint64_t n; } ssum;
+static struct { double t, refl, late; uint64_t n, n_late; } ssum;  // (GPU ms: shadows, reflections at the flush and again)
 // Reflections: the traced colours (refl), the previous frame's lit scene (prev) and where that frame's camera was
 static VkImage refl, prev_img, radd, rhist;  // (rhist: the frame before's reflections, for their accumulation)
 static VkDeviceMemory refl_mem, prev_mem, radd_mem, rhist_mem;
+static uint32_t refl_w, refl_h;  // (the three reflection images' size: the scene's, or half of it each way)
+static bool refl_full;           // Video > Ray tracing resolution: Full (maxwell_rt_refl_full, from the start)
 static VkImageView refl_view, prev_view, radd_view, rhist_view, albedo_next;
 static uint32_t prev_w, prev_h;
 static VkFormat prev_fmt;
@@ -138,6 +141,14 @@ static VkDescriptorSet rsets[NRES];
 #define CC_K 4
 static Buf ccache;
 static VkPipeline fill_pipe;
+// Indirect light (Video > Ray-traced indirect light): the light the nearby surfaces send back, at half the scene's
+// size (gi), kept for the next frame's accumulation (gihist); the composition passes add it (maxwell_rt_gi).
+static VkImage gi, gihist;
+static VkDeviceMemory gi_mem, gihist_mem;
+static VkImageView gi_view, gihist_view;
+static uint32_t gi_w, gi_h;
+static VkPipeline gi_pipe;
+static VkDescriptorSet gsets[NRES];
 static uint32_t *fresh, n_fresh, fresh_cap;
 static bool cc_all = true;
 static bool late_pending, hist_pending;
@@ -177,9 +188,24 @@ static int shadow_env(void) {
     if (shadow_mode < 0) { const char *e = getenv("SAVAGEWIND_RT_SHADOWS"); shadow_mode = e ? atoi(e) : !from_env() && g_settings.rt_shadows ? 4 : 0; }
     return shadow_mode;
 }
+// The reflections' pass runs for either of Ray-traced reflections (into the game's own: water, wet and polished
+// ground) and Reflections on opaque surfaces (added where the game has none: metal gear, shiny materials).
 bool rtr_reflections(void) {
     static int v = -1;
-    if (v < 0) v = getenv("SAVAGEWIND_RT_REFLECT") ? atoi(getenv("SAVAGEWIND_RT_REFLECT")) > 0 : !from_env() && g_settings.rt_reflections;
+    if (v < 0) v = getenv("SAVAGEWIND_RT_REFLECT") ? atoi(getenv("SAVAGEWIND_RT_REFLECT")) > 0 : !from_env() && (g_settings.rt_reflections || g_settings.rt_opaque);
+    return dev_ok && mode && (v || rtr_indirect());
+}
+// The reflections themselves (rtr_reflections can be on for the indirect light alone)
+static bool refl_wanted(void) {
+    static int v = -1;
+    if (v < 0) v = getenv("SAVAGEWIND_RT_REFLECT") ? atoi(getenv("SAVAGEWIND_RT_REFLECT")) > 0 : !from_env() && (g_settings.rt_reflections || g_settings.rt_opaque);
+    return v;
+}
+// Video > Ray-traced indirect light (SAVAGEWIND_RT_GI=1, testing). It runs with the reflections' pass: their
+// structure, their late trace and their images of the frame before.
+bool rtr_indirect(void) {
+    static int v = -1;
+    if (v < 0) v = getenv("SAVAGEWIND_RT_GI") ? atoi(getenv("SAVAGEWIND_RT_GI")) > 0 : !from_env() && g_settings.rt_indirect;
     return dev_ok && mode && v;
 }
 int rtr_shadows(void) { return !dev_ok || !mode || !shadow_env() ? 0 : shadow_env() == 2 ? 2 : 1; }
@@ -225,10 +251,18 @@ void rtr_device_ready(bool have) {
     maxwell_rt_shadow = rtr_shadows();
     // SAVAGEWIND_RT_LIGHT_SMOOTH=0: the light buffer as the game reads it (shader.h maxwell_rt_lb)
     maxwell_rt_lb = maxwell_rt_shadow && !(getenv("SAVAGEWIND_RT_LIGHT_SMOOTH") && !atoi(getenv("SAVAGEWIND_RT_LIGHT_SMOOTH")));
-    maxwell_rt_refl = !rtr_reflections() ? 0 : getenv("SAVAGEWIND_RT_REFLECT") ? atoi(getenv("SAVAGEWIND_RT_REFLECT")) : 1;
+    maxwell_rt_refl = !rtr_reflections() || !refl_wanted() ? 0 : getenv("SAVAGEWIND_RT_REFLECT") ? atoi(getenv("SAVAGEWIND_RT_REFLECT")) : from_env() || g_settings.rt_reflections;
+    // Video > Ray-traced indirect light: the composition passes add it (shader.h maxwell_rt_gi)
+    maxwell_rt_gi = rtr_indirect();
+    // Video > Ray tracing resolution (SAVAGEWIND_RT_REFL_FULL=1, testing): the reflections traced at the scene's size;
+    // the composition passes read them by it (shader.h maxwell_rt_refl_full)
+    refl_full = getenv("SAVAGEWIND_RT_REFL_FULL") ? atoi(getenv("SAVAGEWIND_RT_REFL_FULL")) != 0 : !from_env() && g_settings.rt_resolution == 1;
+    maxwell_rt_refl_full = rtr_reflections() && refl_full;
     // SAVAGEWIND_RT_REFL_MAX=<0..1>: the most of a sharp reflection lookup the traced colour takes (0.95: still water a mirror)
     if (getenv("SAVAGEWIND_RT_REFL_MAX")) snprintf(maxwell_rt_refl_max, sizeof maxwell_rt_refl_max, "%.3ff", fmin(fmax(atof(getenv("SAVAGEWIND_RT_REFL_MAX")), 0.0), 1.0));
-    maxwell_rt_radd = !maxwell_rt_refl ? 0 : getenv("SAVAGEWIND_RT_REFL_ADD") ? (float)atof(getenv("SAVAGEWIND_RT_REFL_ADD")) : 0.5f;
+    // Video > Reflections on opaque surfaces: the classes without a reflection add the traced one (maxwell_rt_radd)
+    maxwell_rt_radd = !rtr_reflections() || !refl_wanted() ? 0 : getenv("SAVAGEWIND_RT_REFL_ADD") ? (float)atof(getenv("SAVAGEWIND_RT_REFL_ADD"))
+                    : from_env() || g_settings.rt_opaque ? 0.5f : 0.0f;
     LOG("[rt] ray tracing %s (mode %d, build: %s%s; shadow passes %s)\n", dev_ok ? "on" : "off: a command is missing", mode,
         fast_trace ? "fast trace" : "fast build", compact ? ", compaction size asked" : "", rtr_shadow_passes() ? "captured" : "not captured");
 }
@@ -365,7 +399,7 @@ static const char *k_shadow_src =
     "layout(set = 0, binding = 1) uniform sampler2D depth_tex;\n"
     "layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D out_img;\n"
     "layout(push_constant, std430) uniform PC { float m[16]; ivec2 size; int flip_y; int depth01; float p22; float p23; vec4 sun;\n"
-    "                                            ivec2 dsize; int all; int rays; float far_t; };\n"
+    "                                            ivec2 dsize; int all; int rays; float far_t; float cam_far; };\n"
     "vec3 point(vec2 n, float w) {\n"
     "  vec4 c = vec4(n * w, 0.0, w);\n"
     "  return vec3(dot(vec4(m[0], m[1], m[2], m[3]), c), dot(vec4(m[4], m[5], m[6], m[7]), c),\n"
@@ -383,6 +417,10 @@ static const char *k_shadow_src =
     "  vec3 eye = vec3(m[12], m[13], m[14]);\n"
     "  vec3 pg = point(n, clip_w(d * 2.0 - 1.0));\n"
     "  float dist = length(pg - eye);\n"
+    // (Video > Ray tracing distance: past cam_far from the eye no rays, and the game's own shadow: .r and .b 1 make
+    //  rt_sh's answer the cascades'; over the last 15 % the two are mixed, so no line shows where one ends)
+    "  float keep = cam_far > 0.0 ? 1.0 - smoothstep(0.85 * cam_far, cam_far, dist) : 1.0;\n"
+    "  if (keep <= 0.0) { imageStore(out_img, p, vec4(1.0, 1.0, 1.0, min(clip_w(d * 2.0 - 1.0), 60000.0))); return; }\n"
     // (off the surface: towards the eye by what the depth buffer's steps are worth there, and a little up the light)
     "  vec3 o = pg + normalize(eye - pg) * (0.02 + 0.004 * dist) + sun.xyz * (0.02 + 0.002 * dist);\n"
     "  vec3 tx = normalize(cross(sun.xyz, abs(sun.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))), ty = cross(sun.xyz, tx);\n"
@@ -404,7 +442,8 @@ static const char *k_shadow_src =
     "    if (cand) { lit += 1.0; thru += 1.0; }\n"
     "    else if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) lit += 1.0;\n"
     "  }\n"
-    "  imageStore(out_img, p, vec4(lit / float(nr), 1.0, thru / float(nr), min(clip_w(d * 2.0 - 1.0), 60000.0)));\n"
+    "  vec2 lt = mix(vec2(1.0), vec2(lit, thru) / float(nr), keep);\n"
+    "  imageStore(out_img, p, vec4(lt.x, 1.0, lt.y, min(clip_w(d * 2.0 - 1.0), 60000.0)));\n"
     "}\n";
 
 // The mask filtered: 5x5, binomial, among the texels at about the same depth (the rays' few steps into a soft edge,
@@ -480,21 +519,78 @@ static const char *k_refl_src =
     "vec3 cc_dec(uint v) { vec3 c = vec3(float(v & 1023u), float((v >> 10) & 1023u), float((v >> 20) & 1023u)) / 1023.0; return c * c * 8.0; }\n"
     "uint cc_enc(vec3 c) { uvec3 u = uvec3(sqrt(clamp(c, vec3(0.0), vec3(8.0)) / 8.0) * 1023.0 + 0.5); return u.x | u.y << 10 | u.z << 20 | 1u << 30; }\n"
     "uint cc_sub(vec2 b) { return 1.0 - b.x - b.y > 0.5 ? 1u : b.x > 0.5 ? 2u : b.y > 0.5 ? 3u : 0u; }\n"
-    "layout(push_constant, std430) uniform PC { float m[16]; ivec2 size; int flip_y; int mode; float p22; float p23; float pm[16]; float far_t; };\n"
+    "layout(push_constant, std430) uniform PC { float m[16]; ivec2 size; int flip_y; int mode; float p22; float p23; float pm[16]; float far_t; float cam_far; };\n"
     "vec3 point(vec2 n, float w) {\n"
     "  vec4 c = vec4(n * w, 0.0, w);\n"
     "  return vec3(dot(vec4(m[0], m[1], m[2], m[3]), c), dot(vec4(m[4], m[5], m[6], m[7]), c),\n"
     "              dot(vec4(m[8], m[9], m[10], m[11]), c)) + vec3(m[12], m[13], m[14]);\n"
     "}\n"
     "float clip_w(float z) { return p23 / (z + p22); }\n"
+    // (one ray from o along R: what it hit, coloured from the frame before or the colour cache, premultiplied by how far
+    //  that is trusted (.a, 0: nothing); stg and dbg for the testing views)
+    "vec4 trace(vec3 o, vec3 R, bool level, inout int stg, inout vec3 dbg) {\n"
+    "  rayQueryEXT q;\n"
+    "  rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 1u, o, 0.0, R, far_t);\n"
+    "  while (rayQueryProceedEXT(q)) {}\n"
+    "  if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionTriangleEXT) {\n"
+    "    if ((mode & 255) == 2) dbg = vec3(0.0, 0.0, 0.5);\n"
+    "    return vec4(0.0);\n"
+    "  }\n"
+    "  float t = rayQueryGetIntersectionTEXT(q, true);\n"
+    "  if ((mode & 255) == 2) dbg = vec3(fract(log2(max(t, 0.01))), 0.2, 0.2);\n"
+    "  vec4 h = vec4(o + R * t, 1.0);\n"
+    "  stg = t < 0.5 ? 7 : 4;\n"
+    "  vec4 c = vec4(dot(vec4(pm[0], pm[1], pm[2], pm[3]), h), dot(vec4(pm[4], pm[5], pm[6], pm[7]), h),\n"
+    "                dot(vec4(pm[8], pm[9], pm[10], pm[11]), h), dot(vec4(pm[12], pm[13], pm[14], pm[15]), h));\n"
+    "  float k = 0.0;\n"
+    "  vec3 sc = vec3(0.0);\n"
+    "  if (c.w > 0.0) {\n"
+    "    vec2 s = c.xy / c.w;\n"
+    "    if ((flip_y & 1) != 0) s.y = -s.y;\n"
+    "    vec2 e = smoothstep(vec2(1.0), vec2(0.9), abs(s));\n"
+    "    k = e.x * e.y;\n"
+    // (what the ray hit must be what is seen at that place of the screen: hidden behind something nearer, the
+    //  colour there is that other thing's, which made far hillsides dark blotches on the water. The depth is this
+    //  frame's, the place the frame before's: near enough. Something seen through the hit (a leaf card's gaps) passes.)
+    "    float seen = clip_w(textureLod(depth_tex, s * 0.5 + 0.5, 0.0).r * 2.0 - 1.0);\n"
+    "    if (((mode >> 27) & 1) == 0) k *= 1.0 - smoothstep(0.04, 0.10, (c.w - seen) / max(seen, 0.5) - 0.3 / max(seen, 0.5));\n"
+    "    if (stg == 4) stg = 5;\n"
+    "    if (k > 0.0) sc = textureLod(prev_tex, s * 0.5 + 0.5, 0.0).rgb;\n"
+    "  }\n"
+    // (not on screen, or hidden there: the colour its triangle had when it was last seen, the colour cache; the part of
+    //  the triangle the ray hit, or the mean of its other parts that have one. Only for level surfaces, the water's
+    //  mirror: elsewhere the surface's own reflection is a blur of the game's cube, and what a cell's flat colour adds
+    //  there would be kept in the cache again, frame after frame.)
+    "  vec4 cch = vec4(0.0);\n"
+    "  if (((mode >> 28) & 1) != 0 && k < 1.0 && level) {\n"
+    "    uint ti = (uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)) + uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true))) * 4u;\n"
+    "    if (ti + 3u < uint(cc.length())) {\n"
+    "      uint v = cc[ti + cc_sub(rayQueryGetIntersectionBarycentricsEXT(q, true))];\n"
+    "      if ((v >> 30) != 0u) cch = vec4(cc_dec(v), 1.0);\n"
+    "      else {\n"
+    "        for (uint i = 0u; i < 4u; i++) { v = cc[ti + i]; if ((v >> 30) != 0u) cch += vec4(cc_dec(v), 1.0); }\n"
+    "        if (cch.a > 0.0) cch /= cch.a;\n"
+    "      }\n"
+    "    }\n"
+    "  }\n"
+    "  if ((mode & 255) == 9) k = 0.0;\n"  // (9, testing: the cache alone)
+    // (and within reach; premultiplied, for the readers' filter)
+    "  float a = (k + (1.0 - k) * cch.a) * (1.0 - smoothstep(1500.0, 3000.0, t));\n"
+    "  if (a <= 0.0) return vec4(0.0);\n"
+    "  if (stg == 5 || k < 1.0) stg = 6;\n"
+    "  return vec4(mix(cch.rgb, sc, k) * a, a);\n"
+    "}\n"
     "void main() {\n"
-    "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
-    "  if (any(greaterThanEqual(p, size))) return;\n"
-    // (a ray every other pixel each way: the reflection at half the scene's size, a quarter of the rays)
-    "  ivec2 hp = p;\n"
-    "  if (any(greaterThanEqual(hp * 2, size))) return;\n"
-    // (which of the 2x2 a frame: over four frames every pixel has had its ray)
-    "  p = min(hp * 2 + ivec2((mode >> 24) & 1, (mode >> 25) & 1), size - 1);\n"
+    "  ivec2 p = ivec2(gl_GlobalInvocationID.xy), hp = p;\n"
+    "  if (((mode >> 31) & 1) != 0) { imageStore(out_img, hp, vec4(0.0)); imageStore(add_img, hp, vec4(0.0)); return; }\n"  // (bit 31: off, the indirect light alone)
+    // (Video > Ray tracing resolution, mode's bit 19: Full, a ray a pixel every frame; Half, a ray every other pixel
+    //  each way, the reflection at half the scene's size, and which of the 2x2 a frame: over four frames every pixel
+    //  has had its ray)
+    "  if (((mode >> 19) & 1) != 0) { if (any(greaterThanEqual(p, size))) return; }\n"
+    "  else {\n"
+    "    if (any(greaterThanEqual(hp * 2, size))) return;\n"
+    "    p = min(hp * 2 + ivec2((mode >> 24) & 1, (mode >> 25) & 1), size - 1);\n"
+    "  }\n"
     "  vec2 huv = vec2(-2.0);\n"
     "  int stg = 0;\n"
     "  bool level = false;\n"
@@ -502,6 +598,10 @@ static const char *k_refl_src =
     "  float d = texelFetch(depth_tex, p, 0).r;\n"
     "  vec4 res = vec4(0.0);\n"
     "  vec3 dbg = vec3(0.0);\n"
+    // (the gloss: the albedo's alpha, its top 3 bits, 0..7; the game's specular exponent is 2 to that less 2)
+    "  float gl = ((mode >> 16) & 1) != 0 ? float((uint(texelFetch(albedo_tex, p, 0).a * 255.0 + 0.5) >> 5) & 7u) : 0.0;\n"
+    // (the normals target's alpha: on characters, the specular mask: metal and hair bright, cloth and skin dark)
+    "  float sm = texelFetch(normal_tex, p, 0).a;\n"
     "  if (d < 0.9999999) {\n"
     "    vec2 n = (vec2(p) + 0.5) / vec2(size) * 2.0 - 1.0;\n"
     "    if ((flip_y & 1) != 0) n.y = -n.y;\n"
@@ -514,6 +614,9 @@ static const char *k_refl_src =
     "      if (c.w > 0.0) { vec2 s = c.xy / c.w; if ((flip_y & 1) != 0) s.y = -s.y; huv = s * 0.5 + 0.5; }\n"
     "    }\n"
     "    float dist = length(pg - eye);\n"
+    // (Video > Ray tracing distance: past cam_far from the eye no rays and the game's own reflection; over the last
+    //  15 % the traced one fades out)
+    "    float keep = cam_far > 0.0 ? 1.0 - smoothstep(0.85 * cam_far, cam_far, dist) : 1.0;\n"
     "    vec3 V = (pg - eye) / dist;\n"
     "    vec3 N = texelFetch(normal_tex, p, 0).xyz * 2.0 - 1.0;\n"
     "    if (((mode >> 8) & 1) != 0) {\n"  // (view space: the view's axes in this frame's, from the capture matrix)
@@ -532,71 +635,49 @@ static const char *k_refl_src =
     "      N = normalize(N);\n"
     // (a surface that is all but level: the water. Its ripples are a normal map a few degrees deep, and a ray along
     //  each scattered the reflection into streaks; most of the way to straight up, still water is a mirror and the
-    //  ripples still show. mode's bits 10..16: how far, in 64ths)
+    //  ripples still show. mode's bits 10..15: how far, in 64ths)
     "      level = N.y > 0.94;\n"
     "      if (level) N = normalize(mix(N, vec3(0.0, 1.0, 0.0), float((mode >> 10) & 63) / 64.0));\n"
     "      vec3 R = reflect(V, N);\n"
-    "      if (dot(R, N) > 0.0) {\n"
+    "      if (dot(R, N) > 0.0 && keep > 0.0) {\n"
     "        vec3 o = pg + N * (0.03 + 0.003 * dist);\n"
     // (a level surface: the water is in the structure too, since the draws after the flush are, and in layers a few
     //  centimetres apart; the ray leaves from above them all. mode's bits 29..30: 0 12 cm, 1 none, 2 30 cm)
     "        if (level) o.y += ((mode >> 29) & 3) == 1 ? 0.0 : ((mode >> 29) & 3) == 2 ? 0.3 : 0.12;\n"
     "        stg = 3;\n"
-    "        rayQueryEXT q;\n"
-    "        rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 1u, o, 0.0, R, far_t);\n"
-    "        while (rayQueryProceedEXT(q)) {}\n"
-    "        if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {\n"
-    "          float t = rayQueryGetIntersectionTEXT(q, true);\n"
-    "          if ((mode & 255) == 2) dbg = vec3(fract(log2(max(t, 0.01))), 0.2, 0.2);\n"
-    "          vec4 h = vec4(o + R * t, 1.0);\n"
-    "          stg = t < 0.5 ? 7 : 4;\n"
-    "          vec4 c = vec4(dot(vec4(pm[0], pm[1], pm[2], pm[3]), h), dot(vec4(pm[4], pm[5], pm[6], pm[7]), h),\n"
-    "                        dot(vec4(pm[8], pm[9], pm[10], pm[11]), h), dot(vec4(pm[12], pm[13], pm[14], pm[15]), h));\n"
-    "          float k = 0.0;\n"
-    "          vec3 sc = vec3(0.0);\n"
-    "          if (c.w > 0.0) {\n"
-    "            vec2 s = c.xy / c.w;\n"
-    "            if ((flip_y & 1) != 0) s.y = -s.y;\n"
-    "            vec2 e = smoothstep(vec2(1.0), vec2(0.9), abs(s));\n"
-    "            k = e.x * e.y;\n"
-    // (what the ray hit must be what is seen at that place of the screen: hidden behind something nearer, the
-    //  colour there is that other thing's, which made far hillsides dark blotches on the water. The depth is this
-    //  frame's, the place the frame before's: near enough. Something seen through the hit (a leaf card's gaps) passes.)
-    "            float seen = clip_w(textureLod(depth_tex, s * 0.5 + 0.5, 0.0).r * 2.0 - 1.0);\n"
-    "            if (((mode >> 27) & 1) == 0) k *= 1.0 - smoothstep(0.04, 0.10, (c.w - seen) / max(seen, 0.5) - 0.3 / max(seen, 0.5));\n"
-    "            if (stg == 4) stg = 5;\n"
-    "            if (k > 0.0) sc = textureLod(prev_tex, s * 0.5 + 0.5, 0.0).rgb;\n"
+    // (Video > Ray tracing samples, mode's bits 17..18: rays a pixel, spread over the surface's own reflection lobe:
+    //  the game's specular exponent from the gloss, e = 2^(gl-2), whose lobe is down to half at cos = 0.5^(1/(e+1));
+    //  on the characters (gloss 2 all over) by their specular mask. Level surfaces, the water, are a mirror, and rough
+    //  ones (gloss up to 4, a lobe 0.45 wide or more: the ground, rock, grass, whose blurred lookups take little of the
+    //  traced colour): one ray.
+    //  The pattern turns a frame (bits 20..22) and the accumulation over the frames averages it.)
+    "        float cone = 0.0;\n"
+    "        if (!level && ((mode >> 16) & 1) != 0) {\n"
+    "          cone = min(acos(pow(0.5, 1.0 / (exp2(gl - 2.0) + 1.0))), 0.5);\n"
+    "          if (abs(gl - 2.0) < 0.5 && sm > 0.55) cone = mix(0.15, 0.03, smoothstep(0.55, 0.9, sm));\n"
+    "        }\n"
+    "        int ns = cone > 0.0 && cone < 0.45 ? 1 << ((mode >> 17) & 3) : 1;\n"
+    "        vec3 tx = normalize(cross(R, abs(R.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))), ty = cross(R, tx);\n"
+    "        float rot = fract(52.9829189 * fract(0.06711056 * float(p.x) + 0.00583715 * float(p.y)) + float((mode >> 20) & 7) * 0.618034);\n"
+    "        vec4 acc = vec4(0.0);\n"
+    "        for (int i = 0; i < ns; i++) {\n"
+    "          vec3 Ri = R;\n"
+    "          if (cone > 0.0) {\n"
+    "            float an = 6.2831853 * (rot + float(i) * 0.618034), r = tan(cone) * sqrt((float(i) + 0.5) / float(ns));\n"
+    "            Ri = normalize(R + (tx * cos(an) + ty * sin(an)) * r);\n"
+    "            if (dot(Ri, N) <= 0.0) Ri = R;\n"
     "          }\n"
-    // (not on screen, or hidden there: the colour its triangle had when it was last seen, the colour cache; the part of
-    //  the triangle the ray hit, or the mean of its other parts that have one. Only for level surfaces, the water's
-    //  mirror: elsewhere the surface's own reflection is a blur of the game's cube, and what a cell's flat colour adds
-    //  there would be kept in the cache again, frame after frame.)
-    "          vec4 cch = vec4(0.0);\n"
-    "          if (((mode >> 28) & 1) != 0 && k < 1.0 && level) {\n"
-    "            uint ti = (uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)) + uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true))) * 4u;\n"
-    "            if (ti + 3u < uint(cc.length())) {\n"
-    "              uint v = cc[ti + cc_sub(rayQueryGetIntersectionBarycentricsEXT(q, true))];\n"
-    "              if ((v >> 30) != 0u) cch = vec4(cc_dec(v), 1.0);\n"
-    "              else {\n"
-    "                for (uint i = 0u; i < 4u; i++) { v = cc[ti + i]; if ((v >> 30) != 0u) cch += vec4(cc_dec(v), 1.0); }\n"
-    "                if (cch.a > 0.0) cch /= cch.a;\n"
-    "              }\n"
-    "            }\n"
-    "          }\n"
-    "          if ((mode & 255) == 9) k = 0.0;\n"  // (9, testing: the cache alone)
-    // (and within reach; premultiplied, for the readers' filter)
-    "          float a = (k + (1.0 - k) * cch.a) * (1.0 - smoothstep(1500.0, 3000.0, t));\n"
-    "          if (a > 0.0) { res = vec4(mix(cch.rgb, sc, k) * a, a); if (stg == 5 || k < 1.0) stg = 6; }\n"
-    "        } else if ((mode & 255) == 2) dbg = vec3(0.0, 0.0, 0.5);\n"
+    "          int si = 3;\n"
+    "          vec3 di = dbg;\n"
+    "          acc += trace(o, Ri, level, si, di);\n"
+    "          if (i == 0) { stg = si; dbg = di; }\n"
+    "        }\n"
+    "        res = acc / float(ns) * keep;\n"
     "      }\n"
     "    }\n"
     "  }\n"
-    // (the gloss: the albedo's alpha, its top 3 bits, 0..7; the game's specular exponent is 2 to that less 2)
-    "  float gl = ((mode >> 16) & 1) != 0 ? float((uint(texelFetch(albedo_tex, p, 0).a * 255.0 + 0.5) >> 5) & 7u) : 0.0;\n"
     "  if ((mode & 255) == 4) dbg = vec3(gl / 7.0);\n"
     "  if ((mode & 255) == 5) dbg = vec3(float(uint(texelFetch(albedo_tex, p, 0).a * 255.0 + 0.5) & 31u) / 31.0);\n"
-    // (the normals target's alpha: on characters, the specular mask: metal and hair bright, cloth and skin dark)
-    "  float sm = texelFetch(normal_tex, p, 0).a;\n"
     // (accumulated: a fifth of this frame's over what the surface had; none where it was off screen)
     "  if (((mode >> 26) & 1) != 0 && all(greaterThan(huv, vec2(0.0))) && all(lessThan(huv, vec2(1.0))))\n"
     "    res = mix(textureLod(hist_tex, huv, 0.0), res, 0.2);\n"
@@ -608,9 +689,11 @@ static const char *k_refl_src =
     "  if ((mode & 255) == 7) res = vec4(dbgN * 0.5 + 0.5, 1.0);\n"  // (7, 8, testing: the normal used, the view direction)
     "  if ((mode & 255) == 8) res = vec4(dbgV * 0.5 + 0.5, 1.0);\n"
     "  imageStore(out_img, hp, res);\n"
-    "  imageStore(add_img, hp, vec4(res.rgb * smoothstep(3.5, 6.5, gl), smoothstep(0.55, 0.9, sm)));\n"
+    "  imageStore(add_img, hp, ((mode >> 23) & 1) != 0 ? vec4(0.0) : vec4(res.rgb * smoothstep(3.5, 6.5, gl), smoothstep(0.55, 0.9, sm)));\n"
     "  if ((mode & 255) != 0) imageStore(dbg_img, p, vec4(dbg, 1.0));\n"
     "}\n";
+// (mode's bit 23: Reflections on opaque surfaces turned off since the start: what they add is 0. Turning them on needs
+//  the composition passes translated with them, at the next start.)
 
 // The colour cache's fill (CC_K above): a ray through every other pixel each way (the reflections' pixel of the frame);
 // where it hits what the depth buffer has there, that triangle's cell takes the lit colour the point had in the frame
@@ -626,7 +709,7 @@ static const char *k_fill_src =
     "vec3 cc_dec(uint v) { vec3 c = vec3(float(v & 1023u), float((v >> 10) & 1023u), float((v >> 20) & 1023u)) / 1023.0; return c * c * 8.0; }\n"
     "uint cc_enc(vec3 c) { uvec3 u = uvec3(sqrt(clamp(c, vec3(0.0), vec3(8.0)) / 8.0) * 1023.0 + 0.5); return u.x | u.y << 10 | u.z << 20 | 1u << 30; }\n"
     "uint cc_sub(vec2 b) { return 1.0 - b.x - b.y > 0.5 ? 1u : b.x > 0.5 ? 2u : b.y > 0.5 ? 3u : 0u; }\n"
-    "layout(push_constant, std430) uniform PC { float m[16]; ivec2 size; int flip_y; int mode; float p22; float p23; float pm[16]; float far_t; };\n"
+    "layout(push_constant, std430) uniform PC { float m[16]; ivec2 size; int flip_y; int mode; float p22; float p23; float pm[16]; float far_t; float cam_far; };\n"
     "vec3 point(vec2 n, float w) {\n"
     "  vec4 c = vec4(n * w, 0.0, w);\n"
     "  return vec3(dot(vec4(m[0], m[1], m[2], m[3]), c), dot(vec4(m[4], m[5], m[6], m[7]), c),\n"
@@ -665,6 +748,131 @@ static const char *k_fill_src =
     "  cc[i] = cc_enc(col);\n"
     "}\n";
 
+// Indirect light: for every other pixel each way (the reflections' pixel of the frame), rays over the hemisphere of the
+// G-buffer's normal, as many as the cosine weighs each way; what one hits within GI_RANGE takes its lit colour from the
+// frame before (where it was on screen and seen) or the colour cache. Their mean is the light those surfaces send back:
+// times the albedo and GI_STRENGTH it is what the composition passes add. Accumulated over the frames as the
+// reflections are. Bound and pushed as the reflections' (out: binding 2, history: 8).
+static const char *k_gi_src =
+    "#version 460\n"
+    "#extension GL_EXT_ray_query : require\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform accelerationStructureEXT tlas;\n"
+    "layout(set = 0, binding = 1) uniform sampler2D depth_tex;\n"
+    "layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D out_img;\n"
+    "layout(set = 0, binding = 3) uniform sampler2D normal_tex;\n"
+    "layout(set = 0, binding = 4) uniform sampler2D prev_tex;\n"
+    "layout(set = 0, binding = 5, rgba8) uniform writeonly image2D dbg_img;\n"
+    "layout(set = 0, binding = 6) uniform sampler2D albedo_tex;\n"
+    "layout(set = 0, binding = 8) uniform sampler2D hist_tex;\n"
+    "layout(set = 0, binding = 9, std430) buffer CC { uint cc[]; };\n"
+    "layout(constant_id = 0) const float GI_STRENGTH = 0.35;\n"
+    "layout(constant_id = 1) const float GI_RANGE = 25.0;\n"
+    "layout(constant_id = 2) const float GI_SHADE_LO = 2.0;\n"
+    "layout(constant_id = 3) const float GI_SHADE_HI = 5.0;\n"
+    "vec3 cc_dec(uint v) { vec3 c = vec3(float(v & 1023u), float((v >> 10) & 1023u), float((v >> 20) & 1023u)) / 1023.0; return c * c * 8.0; }\n"
+    "uint cc_sub(vec2 b) { return 1.0 - b.x - b.y > 0.5 ? 1u : b.x > 0.5 ? 2u : b.y > 0.5 ? 3u : 0u; }\n"
+    "layout(push_constant, std430) uniform PC { float m[16]; ivec2 size; int flip_y; int mode; float p22; float p23; float pm[16]; float far_t; float cam_far; };\n"
+    "vec3 point(vec2 n, float w) {\n"
+    "  vec4 c = vec4(n * w, 0.0, w);\n"
+    "  return vec3(dot(vec4(m[0], m[1], m[2], m[3]), c), dot(vec4(m[4], m[5], m[6], m[7]), c),\n"
+    "              dot(vec4(m[8], m[9], m[10], m[11]), c)) + vec3(m[12], m[13], m[14]);\n"
+    "}\n"
+    "float clip_w(float z) { return p23 / (z + p22); }\n"
+    "void main() {\n"
+    "  ivec2 hp = ivec2(gl_GlobalInvocationID.xy);\n"
+    "  if (any(greaterThanEqual(hp * 2, size))) return;\n"
+    "  if (((mode >> 19) & 1) != 0) { imageStore(out_img, hp, vec4(0.0)); return; }\n"  // (turned off since the start)
+    "  ivec2 p = min(hp * 2 + ivec2((mode >> 24) & 1, (mode >> 25) & 1), size - 1);\n"
+    "  float d = texelFetch(depth_tex, p, 0).r;\n"
+    "  vec4 res = vec4(0.0);\n"
+    "  vec2 huv = vec2(-2.0);\n"
+    "  vec3 dbg = vec3(0.0);\n"
+    "  if (d < 0.9999999 && ((mode >> 16) & 1) != 0) {\n"
+    "    vec2 n = (vec2(p) + 0.5) / vec2(size) * 2.0 - 1.0;\n"
+    "    if ((flip_y & 1) != 0) n.y = -n.y;\n"
+    "    vec3 eye = vec3(m[12], m[13], m[14]);\n"
+    "    vec3 pg = point(n, clip_w(d * 2.0 - 1.0));\n"
+    "    {\n"
+    "      vec4 h = vec4(pg, 1.0);\n"
+    "      vec4 c = vec4(dot(vec4(pm[0], pm[1], pm[2], pm[3]), h), dot(vec4(pm[4], pm[5], pm[6], pm[7]), h), 0.0,\n"
+    "                    dot(vec4(pm[12], pm[13], pm[14], pm[15]), h));\n"
+    "      if (c.w > 0.0) { vec2 s = c.xy / c.w; if ((flip_y & 1) != 0) s.y = -s.y; huv = s * 0.5 + 0.5; }\n"
+    "    }\n"
+    "    float dist = length(pg - eye);\n"
+    "    float keep = cam_far > 0.0 ? 1.0 - smoothstep(0.85 * cam_far, cam_far, dist) : 1.0;\n"
+    "    vec3 N = texelFetch(normal_tex, p, 0).xyz * 2.0 - 1.0;\n"
+    "    if (((mode >> 8) & 1) != 0) {\n"
+    "      vec3 X = normalize(vec3(m[0], m[4], m[8])), F = normalize(vec3(m[3], m[7], m[11]));\n"
+    "      X = normalize(X - F * dot(X, F));\n"
+    "      N = X * N.x + cross(X, F) * N.y - F * N.z;\n"
+    "    }\n"
+    "    if (dot(N, N) > 0.25 && keep > 0.0) {\n"
+    "      N = normalize(N);\n"
+    "      vec3 o = pg + N * (0.05 + 0.004 * dist);\n"
+    "      vec3 tx = normalize(cross(N, abs(N.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))), ty = cross(N, tx);\n"
+    // (two numbers a pixel that turn every frame (bits 20..22): where on the disc each ray goes)
+    "      float f = float((mode >> 20) & 7);\n"
+    "      vec2 xi0 = fract(vec2(52.9829189 * fract(0.06711056 * float(p.x) + 0.00583715 * float(p.y)),\n"
+    "                            52.9829189 * fract(0.00583715 * float(p.x) + 0.06711056 * float(p.y))) + f * vec2(0.618034, 0.754878));\n"
+    // (Video > Ray tracing samples, bits 17..18: 1 ray a frame, 2 from 4 samples; the accumulation over about ten
+    //  frames does the rest: 4 a frame cost 4.5 ms at 1440p on an RTX 3060)
+    "      int ns = ((mode >> 17) & 3) >= 2 ? 2 : 1;\n"
+    "      vec3 sum = vec3(0.0);\n"
+    "      for (int i = 0; i < ns; i++) {\n"
+    "        vec2 xi = fract(xi0 + float(i) * vec2(0.754878, 0.569840));\n"
+    "        float r = sqrt(xi.x), ph = 6.2831853 * xi.y;\n"
+    "        vec3 dir = normalize(tx * (r * cos(ph)) + ty * (r * sin(ph)) + N * sqrt(max(1.0 - xi.x, 0.0)));\n"
+    "        rayQueryEXT q;\n"
+    "        rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 1u, o, 0.0, dir, GI_RANGE);\n"
+    "        while (rayQueryProceedEXT(q)) {}\n"
+    "        if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionTriangleEXT) continue;\n"
+    "        float t = rayQueryGetIntersectionTEXT(q, true);\n"
+    "        vec4 h = vec4(o + dir * t, 1.0);\n"
+    "        vec4 c = vec4(dot(vec4(pm[0], pm[1], pm[2], pm[3]), h), dot(vec4(pm[4], pm[5], pm[6], pm[7]), h), 0.0,\n"
+    "                      dot(vec4(pm[12], pm[13], pm[14], pm[15]), h));\n"
+    "        float k = 0.0;\n"
+    "        vec3 L = vec3(0.0);\n"
+    "        if (c.w > 0.0) {\n"
+    "          vec2 s = c.xy / c.w;\n"
+    "          if ((flip_y & 1) != 0) s.y = -s.y;\n"
+    "          vec2 e = smoothstep(vec2(1.0), vec2(0.9), abs(s));\n"
+    "          k = e.x * e.y;\n"
+    "          float seen = clip_w(textureLod(depth_tex, s * 0.5 + 0.5, 0.0).r * 2.0 - 1.0);\n"
+    "          k *= 1.0 - smoothstep(0.04, 0.10, (c.w - seen) / max(seen, 0.5) - 0.3 / max(seen, 0.5));\n"
+    "          if (k > 0.0) L = textureLod(prev_tex, s * 0.5 + 0.5, 0.0).rgb;\n"
+    "        }\n"
+    "        if (k < 1.0 && ((mode >> 28) & 1) != 0) {\n"  // (not on screen: the colour cache, if it has the triangle)
+    "          uint ti = (uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)) + uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true))) * 4u;\n"
+    "          uint v = ti + 3u < uint(cc.length()) ? cc[ti + cc_sub(rayQueryGetIntersectionBarycentricsEXT(q, true))] : 0u;\n"
+    "          if ((v >> 30) != 0u) { L = mix(cc_dec(v), L, k); k = 1.0; }\n"
+    "        }\n"
+    "        sum += L * k * (1.0 - smoothstep(0.6 * GI_RANGE, GI_RANGE, t));\n"
+    "      }\n"
+    "      vec3 alb = texelFetch(albedo_tex, p, 0).rgb;\n"
+    // (in the shade only: a surface the sun lights already has the game's light many times the bounce, and adding it
+    //  there washed the sunlit rock out. How lit the point was the frame before: its lit colour over its albedo, the
+    //  light it took; from GI_SHADE_LO of it all the bounce, from GI_SHADE_HI none)
+    "      float w = 1.0;\n"
+    "      if (all(greaterThan(huv, vec2(0.0))) && all(lessThan(huv, vec2(1.0)))) {\n"
+    "        const vec3 Y = vec3(0.2126, 0.7152, 0.0722);\n"
+    "        float lit = dot(textureLod(prev_tex, huv, 0.0).rgb, Y) / max(dot(alb, Y), 0.04);\n"
+    "        w = 1.0 - smoothstep(GI_SHADE_LO, GI_SHADE_HI, lit);\n"
+    "        if ((mode & 255) == 11) dbg = vec3(lit / 32.0, w, 0.0);\n"
+    "      }\n"
+    "      res = vec4(alb * sum / float(ns) * GI_STRENGTH * keep * w, 1.0);\n"
+    "    }\n"
+    "  }\n"
+    // (accumulated: a tenth of this frame's over what the surface had; none where it was off screen)
+    "  if (((mode >> 26) & 1) != 0 && all(greaterThan(huv, vec2(0.0))) && all(lessThan(huv, vec2(1.0))))\n"
+    "    res = mix(textureLod(hist_tex, huv, 0.0), res, 0.1);\n"
+    "  imageStore(out_img, hp, res);\n"
+    // (testing, SAVAGEWIND_RT_REFL_DEBUG to the check's image: 10 what is added, four times; 11 how lit a point is (red,
+    //  a 32nd) and the share of the bounce it takes (green))
+    "  if ((mode & 255) == 10) dbg = res.rgb * 4.0;\n"
+    "  if ((mode & 255) == 10 || (mode & 255) == 11) imageStore(dbg_img, p, vec4(dbg, 1.0));\n"
+    "}\n";
+
 static void init(void) {
     if (inited) return;
     inited = true;
@@ -693,9 +901,9 @@ static void init(void) {
         {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};  // (the shadow filter's history)
     VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 5, .pBindings = lb};
     VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &dlayout));
-    VkDescriptorPoolSize ps_[4] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 4 * NRES}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 12 * NRES},
-                                   {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6 * NRES}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 * NRES}};
-    VkDescriptorPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 4 * NRES, .poolSizeCount = 4, .pPoolSizes = ps_};
+    VkDescriptorPoolSize ps_[4] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 5 * NRES}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 17 * NRES},
+                                   {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 9 * NRES}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * NRES}};
+    VkDescriptorPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 5 * NRES, .poolSizeCount = 4, .pPoolSizes = ps_};
     VK_CHECK(vkCreateDescriptorPool(g_vk.dev, &pi, NULL, &dpool));
     for (int i = 0; i < NRES; i++) {
         VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
@@ -742,7 +950,7 @@ static void init(void) {
             {9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
         VkDescriptorSetLayoutCreateInfo rl = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 10, .pBindings = rb};
         VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &rl, NULL, &rlayout));
-        VkPushConstantRange rr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 156};
+        VkPushConstantRange rr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 160};
         VkPipelineLayoutCreateInfo rpl = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &rlayout,
                                           .pushConstantRangeCount = 1, .pPushConstantRanges = &rr};
         VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &rpl, NULL, &rplayout));
@@ -765,8 +973,29 @@ static void init(void) {
                                               .descriptorSetCount = 1, .pSetLayouts = &rlayout};
             VK_CHECK(vkAllocateDescriptorSets(g_vk.dev, &ai, &rsets[i]));
         }
+        if (rtr_indirect()) {
+            // (SAVAGEWIND_RT_GI_STRENGTH=<x>: how much of the light sent back is added; SAVAGEWIND_RT_GI_RANGE=<m>: how far
+            //  the rays go; SAVAGEWIND_RT_GI_SHADE=<lo>:<hi>: how lit a point may be, its colour over its albedo, for all of
+            //  the bounce and for none)
+            float sv[4] = {getenv("SAVAGEWIND_RT_GI_STRENGTH") ? (float)atof(getenv("SAVAGEWIND_RT_GI_STRENGTH")) : 0.35f,
+                           getenv("SAVAGEWIND_RT_GI_RANGE") ? (float)atof(getenv("SAVAGEWIND_RT_GI_RANGE")) : 25.0f, 2.0f, 5.0f};
+            if (getenv("SAVAGEWIND_RT_GI_SHADE")) sscanf(getenv("SAVAGEWIND_RT_GI_SHADE"), "%f:%f", &sv[2], &sv[3]);
+            VkSpecializationMapEntry se[4] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}, {3, 12, 4}};
+            VkSpecializationInfo spi = {4, se, sizeof sv, sv};
+            VkShaderModule gm = vk_compile_glsl(k_gi_src, STAGE_COMPUTE, "rt_gi");
+            if (!gm) FATAL("[rt] the indirect light's shader did not compile\n");
+            rci.stage.module = gm;
+            rci.stage.pSpecializationInfo = &spi;
+            VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &rci, NULL, &gi_pipe));
+            for (int i = 0; i < NRES; i++) {
+                VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
+                                                  .descriptorSetCount = 1, .pSetLayouts = &rlayout};
+                VK_CHECK(vkAllocateDescriptorSets(g_vk.dev, &ai, &gsets[i]));
+            }
+            LOG("[rt] indirect light: strength %.2f, rays up to %.0f m, in the shade %.2f to %.2f\n", sv[0], sv[1], sv[2], sv[3]);
+        }
     }
-    VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 5 * NRES};
+    VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = QN * NRES};
     VK_CHECK(vkCreateQueryPool(g_vk.dev, &qi, NULL, &qpool));
     VkQueryPoolCreateInfo ci2 = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
                                  .queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, .queryCount = NRES};
@@ -790,13 +1019,16 @@ static void results_take(bool all) {
         }
         r->used = false;
         const uint32_t *s = (const uint32_t *)((const uint8_t *)stats_host.ptr + 64 * r->slot);
-        uint64_t ts[5] = {0}, csize = 0;
-        vkGetQueryPoolResults(g_vk.dev, qpool, (uint32_t)r->slot * 5, 5, sizeof ts, ts, 8, VK_QUERY_RESULT_64_BIT);
+        uint64_t ts[QN] = {0}, csize = 0;
+        // (the late reflections may be in a later submission: their two stay 0 when not done yet, and are not counted)
+        vkGetQueryPoolResults(g_vk.dev, qpool, (uint32_t)r->slot * QN, QN, sizeof ts, ts, 8, VK_QUERY_RESULT_64_BIT);
         if (compact) vkGetQueryPoolResults(g_vk.dev, cpool, (uint32_t)r->slot, 1, 8, &csize, 8, VK_QUERY_RESULT_64_BIT);
         double per = g_vk.props.limits.timestampPeriod / 1e6;
         double t_blas = (double)(ts[1] - ts[0]) * per, t_tlas = (double)(ts[2] - ts[1]) * per, t_trace = (double)(ts[3] - ts[2]) * per;
         tsum.blas += t_blas, tsum.tlas += t_tlas, tsum.trace += t_trace, tsum.n++;
-        ssum.t += (double)(ts[4] - ts[3]) * per, ssum.n++;
+        if (ts[5] < ts[3] || ts[5] > ts[4]) ts[5] = ts[4];
+        ssum.t += (double)(ts[5] - ts[3]) * per, ssum.refl += (double)(ts[4] - ts[5]) * per, ssum.n++;
+        if (ts[6] && ts[7] > ts[6]) ssum.late += (double)(ts[7] - ts[6]) * per, ssum.n_late++;
         n_flush++;
         if (n_flush % (uint64_t)log_every == 1 || r->shot) {
             uint32_t geo_px = s[0] - s[1];
@@ -826,9 +1058,13 @@ static void results_take(bool all) {
                     LOG("[rt]   left out, %s: %u draws (%u writing depth), %u indices, e.g. fs %016llx\n", why[k], left_log[k].draws,
                         left_log[k].dw, left_log[k].verts, (unsigned long long)left_log[k].fs);
             if (rtr_shadows())
-                LOG("[rt]   sun shadows (mode %d): %ux%u mask, a ray a pixel, GPU %.2f ms (mean of %llu)%s\n", shadow_env(), mask_w, mask_h,
+                LOG("[rt]   sun shadows (mode %d): %ux%u mask, GPU %.2f ms (mean of %llu)%s\n", shadow_env(), mask_w, mask_h,
                     ssum.n ? ssum.t / ssum.n : 0.0, (unsigned long long)ssum.n, r->sun ? "" : " | NO SUN this frame: the game's shadows");
-            ssum.t = 0, ssum.n = 0;
+            if (rtr_reflections())
+                LOG("[rt]   reflections: %ux%u, GPU %.2f ms at the flush, %.2f ms again after the late draws (means of %llu, %llu)\n",
+                    refl_w, refl_h, ssum.n ? ssum.refl / ssum.n : 0.0, ssum.n_late ? ssum.late / ssum.n_late : 0.0,
+                    (unsigned long long)ssum.n, (unsigned long long)ssum.n_late);
+            ssum.t = ssum.refl = ssum.late = 0, ssum.n = ssum.n_late = 0;
             LOG("[rt]   CPU (translating thread): %.3f ms a frame\n", tsum.n ? cpu_ns_log / 1e6 / tsum.n : 0.0);
             cpu_ns_log = 0;
             tsum.blas = tsum.tlas = tsum.trace = 0, tsum.n = 0;
@@ -1231,15 +1467,16 @@ typedef struct {
     float pc[22];
     bool shot, img_new;
     bool reflect, refl_on, refl_new, prev_new;  // (reflections: refl_on: the image exists; reflect: traced this frame)
+    bool defer;  // (not at the flush: traced again after the late draws, as the frame before was)
     VkImageView normal, albedo;
     VkSampler lsampler;
     uint32_t *fresh, n_fresh;  // (the colour cache's ranges to clear; cc_all: all of it)
     bool cc_use;  // (Video > Off-screen reflections, as the frame was set up)
     bool cc_all, fill;  // (fill: the colour cache is filled in this pass)
-    float rpc[39];
+    float rpc[40];
     bool shadows, mask_new;  // (the sun shadow mask: traced, or marked not this frame's when there is no sun)
     uint32_t mw, mh;
-    float spc[33];
+    float spc[34];
     float bpc[38];  // (the shadow filter's: the check's, the mask's size, whether it accumulates, pm)
 } Job;
 
@@ -1274,8 +1511,17 @@ static void refl_body(VkCommandBuffer cb, Job *j, bool fill) {
         VkClearColorValue cz = {.float32 = {0, 0, 0, 0}};
         VkImageSubresourceRange rz = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, rhist, VK_IMAGE_LAYOUT_GENERAL, &cz, 1, &rz);
+        if (gi) {
+            ib.image = gi;
+            vkCmdPipelineBarrier2(cb, &di);
+            ib.image = gihist;
+            vkCmdPipelineBarrier2(cb, &di);
+            vkCmdClearColorImage(cb, gi, VK_IMAGE_LAYOUT_GENERAL, &cz, 1, &rz);
+            vkCmdClearColorImage(cb, gihist, VK_IMAGE_LAYOUT_GENERAL, &cz, 1, &rz);
+        }
         barrier(cb);
     }
+    if (j->defer) return;
     if (j->reflect) {
         VkDescriptorSet rs = rsets[j->slot];
         VkDescriptorImageInfo r_out = {VK_NULL_HANDLE, refl_view, VK_IMAGE_LAYOUT_GENERAL};
@@ -1309,26 +1555,54 @@ static void refl_body(VkCommandBuffer cb, Job *j, bool fill) {
              .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &r_dbg}};
         vkUpdateDescriptorSets(g_vk.dev, 10, rw, 0, NULL);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rplayout, 0, 1, &rs, 0, NULL);
-        vkCmdPushConstants(cb, rplayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 156, j->rpc);
+        vkCmdPushConstants(cb, rplayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 160, j->rpc);
         if (fill) {  // (the colour cache first: what is on screen this frame, for the rays that leave it)
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fill_pipe);
             vkCmdDispatch(cb, ((j->w + 1) / 2 + 7) / 8, ((j->h + 1) / 2 + 7) / 8, 1);
             barrier(cb);
         }
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, refl_pipe);
-        vkCmdDispatch(cb, ((j->w + 1) / 2 + 7) / 8, ((j->h + 1) / 2 + 7) / 8, 1);
+        vkCmdDispatch(cb, (refl_w + 7) / 8, (refl_h + 7) / 8, 1);
         barrier(cb);
+        if (gi_pipe && gi) {  // (the indirect light: the reflections' bindings, its own image and history)
+            VkDescriptorSet gs = gsets[j->slot];
+            VkDescriptorImageInfo g_out = {VK_NULL_HANDLE, gi_view, VK_IMAGE_LAYOUT_GENERAL};
+            VkDescriptorImageInfo g_hist = {j->lsampler, gihist_view, VK_IMAGE_LAYOUT_GENERAL};
+            VkWriteDescriptorSet gw[10];
+            memcpy(gw, rw, sizeof gw);
+            for (int i = 0; i < 10; i++) {
+                gw[i].dstSet = gs;
+                if (gw[i].dstBinding == 2) gw[i].pImageInfo = &g_out;
+                if (gw[i].dstBinding == 8) gw[i].pImageInfo = &g_hist;
+            }
+            vkUpdateDescriptorSets(g_vk.dev, 10, gw, 0, NULL);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rplayout, 0, 1, &gs, 0, NULL);
+            // (its mode: the reflections' with bit 19, which it has no use for, set when it was turned off since the
+            //  start: it then adds nothing; turning it on needs the composition passes translated with it)
+            float gpc[40];
+            memcpy(gpc, j->rpc, sizeof gpc);
+            int32_t gm;
+            memcpy(&gm, &gpc[19], 4);
+            gm = (gm & ~(1 << 19)) | (from_env() || g_settings.rt_indirect ? 0 : 1 << 19);
+            memcpy(&gpc[19], &gm, 4);
+            vkCmdPushConstants(cb, rplayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 160, gpc);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gi_pipe);
+            vkCmdDispatch(cb, (gi_w + 7) / 8, (gi_h + 7) / 8, 1);
+            barrier(cb);
+        }
     } else {  // (.a 0: nothing traced, the game's cube stays)
         VkClearColorValue cc = {.float32 = {0, 0, 0, 0}};
         VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, refl, VK_IMAGE_LAYOUT_GENERAL, &cc, 1, &rg);
         vkCmdClearColorImage(cb, radd, VK_IMAGE_LAYOUT_GENERAL, &cc, 1, &rg);
+        if (gi) vkCmdClearColorImage(cb, gi, VK_IMAGE_LAYOUT_GENERAL, &cc, 1, &rg);
     }
 }
 
 static void refl_late_rec(void *arg) {
     Job *j = arg;
     VkCommandBuffer cb = j->cb;
+    vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, qpool, (uint32_t)j->slot * QN + 6);
     for (uint32_t i = 0; i < j->n_fresh; i++)
         vkCmdFillBuffer(cb, ccache.buf, (uint64_t)j->fresh[i * 2] * CC_K * 4, (uint64_t)j->fresh[i * 2 + 1] * CC_K * 4, 0);
     if (j->n_fresh) barrier(cb);
@@ -1351,6 +1625,7 @@ static void refl_late_rec(void *arg) {
     }
     refl_body(cb, j, cc_on > 0 && j->cc_use);
     barrier(cb);
+    vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, qpool, (uint32_t)j->slot * QN + 7);
     free(j->geo);
     free(j->range);
     free(j->infos);
@@ -1364,8 +1639,12 @@ static void refl_hist_rec(void *arg) {
     if (j->reflect && refl && rhist) {
         barrier(j->cb);
         VkImageCopy hc = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                          .extent = {(j->w + 1) / 2, (j->h + 1) / 2, 1}};
+                          .extent = {refl_w, refl_h, 1}};
         vkCmdCopyImage(j->cb, refl, VK_IMAGE_LAYOUT_GENERAL, rhist, VK_IMAGE_LAYOUT_GENERAL, 1, &hc);
+        if (gi) {
+            hc.extent = (VkExtent3D){gi_w, gi_h, 1};
+            vkCmdCopyImage(j->cb, gi, VK_IMAGE_LAYOUT_GENERAL, gihist, VK_IMAGE_LAYOUT_GENERAL, 1, &hc);
+        }
         barrier(j->cb);
     }
     free(j);
@@ -1374,8 +1653,8 @@ static void refl_hist_rec(void *arg) {
 static void flush_rec(void *arg) {
     Job *j = arg;
     VkCommandBuffer cb = j->cb;
-    uint32_t q = (uint32_t)j->slot * 5;
-    vkCmdResetQueryPool(cb, qpool, q, 5);
+    uint32_t q = (uint32_t)j->slot * QN;
+    vkCmdResetQueryPool(cb, qpool, q, QN);
     vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, qpool, q);
     VkAccelerationStructureBuildGeometryInfoKHR bi = {
         .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR, .type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
@@ -1466,7 +1745,7 @@ static void flush_rec(void *arg) {
             vkUpdateDescriptorSets(g_vk.dev, 4, sw, 0, NULL);
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, shadow_pipe);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, playout, 0, 1, &ss, 0, NULL);
-            vkCmdPushConstants(cb, playout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 132, j->spc);
+            vkCmdPushConstants(cb, playout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 136, j->spc);
             vkCmdDispatch(cb, (j->mw + 7) / 8, (j->mh + 7) / 8, 1);
             barrier(cb);
             VkDescriptorSet bs = bsets[j->slot];
@@ -1494,6 +1773,7 @@ static void flush_rec(void *arg) {
             vkCmdClearColorImage(cb, maskf, VK_IMAGE_LAYOUT_GENERAL, &cc, 1, &rg);
         }
     }
+    vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, qpool, q + 5);
     if (j->refl_on && cc_on > 0) {
         if (j->cc_all) vkCmdFillBuffer(cb, ccache.buf, 0, VK_WHOLE_SIZE, 0);
         for (uint32_t i = 0; i < j->n_fresh && !j->cc_all; i++)
@@ -1619,6 +1899,10 @@ void rtr_reflect_done(VkCommandBuffer cb) {
     rec_custom(refl_hist_rec, j);
     vk_full_barrier(cb);
 }
+VkDescriptorImageInfo rtr_gi_info(void) {
+    if (!gi_view) return (VkDescriptorImageInfo){vk_default_sampler(false), vk_dummy_view(TEXTYPE_2D), VK_IMAGE_LAYOUT_GENERAL};
+    return (VkDescriptorImageInfo){vk_default_sampler(true), gi_view, VK_IMAGE_LAYOUT_GENERAL};
+}
 VkDescriptorImageInfo rtr_radd_info(void) {
     if (!radd_view) return (VkDescriptorImageInfo){vk_default_sampler(false), vk_dummy_view(TEXTYPE_2D), VK_IMAGE_LAYOUT_GENERAL};
     return (VkDescriptorImageInfo){vk_default_sampler(true), radd_view, VK_IMAGE_LAYOUT_GENERAL};
@@ -1661,7 +1945,7 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
     VkAccelerationStructureBuildGeometryInfoKHR *infos = NULL;
     const VkAccelerationStructureBuildRangeInfoKHR **pranges = NULL;
     uint32_t nb = 0, n_built = 0, tris_built = 0, n_wait = 0, ninst = 0;
-    uint64_t scur = 0;
+    uint64_t scur = 0, sh_tris = 0, sh_wait = 0;  // (the shadow maps' triangles this frame, and those left waiting)
     if (mode) {
         // a build (a new mesh, within the frame's budget of triangles and scratch) or a refit for every mesh drawn,
         // each with scratch of its own, and an instance for each that has a structure
@@ -1675,8 +1959,10 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
             bool build = !m->built || mode == 2;
             uint64_t need = ((build ? m->build_scratch : m->update_scratch) + scratch_align - 1) & ~(uint64_t)(scratch_align - 1);
             if (m->drawn == cur_frame) continue;  // (the table gave two draws one mesh: a hash collision)
+            if (e->kind == 2) sh_tris += e->ntris;
             if ((build && mode == 1 && n_built && tris_built + e->ntris > build_budget) || scur + need > SCRATCH_M - 65536) {
                 n_wait++;
+                if (e->kind == 2) sh_wait += e->ntris;
                 continue;
             }
             g[nb] = (VkAccelerationStructureGeometryKHR){
@@ -1806,9 +2092,35 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
         img_made = true;
     }
     bool mask_made = false;
+    {   // The game's shadow pass reads the mask texel for texel, so the mask is the pass's size. That size follows the
+        // scene's: an upscaler or its mode turned on in play (FSR 1 Quality at 1280x720: the pass 427x240, the mask
+        // made at 640x360), Video > Render resolution, the window. Read at the old size, the pass got the mask's top
+        // left corner: shadows grown and out of place. Made again once a new size holds for 3 flushes in a row (a
+        // pass of another size now and then reads the mask as it is: its corner or its edge, as before).
+        static uint32_t want_w, want_h;
+        static int held;
+        if (mask && (mw != mask_w || mh != mask_h)) {
+            held = mw == want_w && mh == want_h ? held + 1 : 1;
+            want_w = mw, want_h = mh;
+            if (held >= 3) {
+                wait_idle();
+                VkImage *ims[3] = {&mask, &maskf, &maskh};
+                VkImageView *vs[3] = {&mask_view, &maskf_view, &maskh_view};
+                VkDeviceMemory *ms[3] = {&mask_mem, &maskf_mem, &maskh_mem};
+                for (int i = 0; i < 3; i++) {
+                    vkDestroyImageView(g_vk.dev, *vs[i], NULL);
+                    vkDestroyImage(g_vk.dev, *ims[i], NULL);
+                    vkFreeMemory(g_vk.dev, *ms[i], NULL);
+                    *ims[i] = VK_NULL_HANDLE, *vs[i] = VK_NULL_HANDLE, *ms[i] = VK_NULL_HANDLE;
+                }
+                held = 0;
+            }
+        } else {
+            held = 0;
+        }
+    }
     if (rtr_shadows() && !mask) {
-        // (made once, at the size of the first pass that asks: a pass of another size reads it texel for texel all the
-        //  same, and gets the corner of it or its edge; the game's shadow passes are all one size)
+        // (at the size of the pass that asks; again when that size changes, above)
         image_make(&mask, &mask_mem, &mask_view, VK_FORMAT_R16G16B16A16_SFLOAT, mw, mh);
         image_make(&maskf, &maskf_mem, &maskf_view, VK_FORMAT_R16G16B16A16_SFLOAT, mw, mh);
         image_make(&maskh, &maskh_mem, &maskh_view, VK_FORMAT_R16G16B16A16_SFLOAT, mw, mh);
@@ -1864,14 +2176,44 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
         prev_cam_frame = cur_frame;
     }
     j->cc_use = from_env() || g_settings.rt_offscreen;
-    // Video > Ray tracing distance: how far the rays go (at once)
-    static const float k_far[3] = {1000.0f, 2000.0f, 4000.0f};
+    // Video > Ray tracing distance (at once): how far from the eye the effects are traced, past it the game's own
+    // shadows and reflections (0: all the way). SAVAGEWIND_RT_DISTANCE=<m> (testing).
+    static const float k_cam_far[3] = {100.0f, 300.0f, 0.0f};
     int dist_i = from_env() ? 2 : g_settings.rt_distance < 0 ? 0 : g_settings.rt_distance > 2 ? 2 : g_settings.rt_distance;
+    float cam_far = getenv("SAVAGEWIND_RT_DISTANCE") ? (float)atof(getenv("SAVAGEWIND_RT_DISTANCE")) : k_cam_far[dist_i];
+    // Video > Ray tracing samples (at once): 0..3 = 1, 2, 4, 8 rays a pixel, for the shadows and the reflections.
+    // SAVAGEWIND_RT_REFL_SAMPLES=<1..8> (testing; with SAVAGEWIND_RT set, 1 unless given)
+    int samp = from_env() ? 0 : g_settings.rt_samples < 0 ? 0 : g_settings.rt_samples > 3 ? 3 : g_settings.rt_samples;
+    int rsamp = samp;
+    if (getenv("SAVAGEWIND_RT_REFL_SAMPLES")) { int n = atoi(getenv("SAVAGEWIND_RT_REFL_SAMPLES")); rsamp = n >= 8 ? 3 : n >= 4 ? 2 : n >= 2 ? 1 : 0; }
     if (rtr_reflections()) {
         bool made = false;
-        if (!refl) { image_make(&refl, &refl_mem, &refl_view, VK_FORMAT_R16G16B16A16_SFLOAT, (w + 1) / 2, (h + 1) / 2); made = true; }
-        if (!rhist) image_make(&rhist, &rhist_mem, &rhist_view, VK_FORMAT_R16G16B16A16_SFLOAT, (w + 1) / 2, (h + 1) / 2);
-        if (!radd) image_make(&radd, &radd_mem, &radd_view, VK_FORMAT_R16G16B16A16_SFLOAT, (w + 1) / 2, (h + 1) / 2);
+        uint32_t rw = refl_full ? w : (w + 1) / 2, rh = refl_full ? h : (h + 1) / 2;
+        if (refl && (rw != refl_w || rh != refl_h)) {  // (the window's size changed: the images follow it)
+            wait_idle();
+            VkImage *ims[5] = {&refl, &rhist, &radd, &gi, &gihist};
+            VkImageView *vs[5] = {&refl_view, &rhist_view, &radd_view, &gi_view, &gihist_view};
+            VkDeviceMemory *ms[5] = {&refl_mem, &rhist_mem, &radd_mem, &gi_mem, &gihist_mem};
+            for (int i = 0; i < 5; i++) {
+                if (!*ims[i]) continue;
+                vkDestroyImageView(g_vk.dev, *vs[i], NULL);
+                vkDestroyImage(g_vk.dev, *ims[i], NULL);
+                vkFreeMemory(g_vk.dev, *ms[i], NULL);
+                *ims[i] = VK_NULL_HANDLE, *vs[i] = VK_NULL_HANDLE, *ms[i] = VK_NULL_HANDLE;
+            }
+        }
+        if (!refl) {
+            image_make(&refl, &refl_mem, &refl_view, VK_FORMAT_R16G16B16A16_SFLOAT, rw, rh);
+            image_make(&rhist, &rhist_mem, &rhist_view, VK_FORMAT_R16G16B16A16_SFLOAT, rw, rh);
+            image_make(&radd, &radd_mem, &radd_view, VK_FORMAT_R16G16B16A16_SFLOAT, rw, rh);
+            refl_w = rw, refl_h = rh;
+            if (gi_pipe) {
+                gi_w = (w + 1) / 2, gi_h = (h + 1) / 2;
+                image_make(&gi, &gi_mem, &gi_view, VK_FORMAT_R16G16B16A16_SFLOAT, gi_w, gi_h);
+                image_make(&gihist, &gihist_mem, &gihist_view, VK_FORMAT_R16G16B16A16_SFLOAT, gi_w, gi_h);
+            }
+            made = true;
+        }
         static int rmode = -1;  // (testing) SAVAGEWIND_RT_REFL_DEBUG: 1 the normals, 2 the rays' lengths, to the check's image
         static int nview = -1;  // SAVAGEWIND_RT_NORMAL_VIEW=1: the normals are in view space
         if (rmode < 0) rmode = getenv("SAVAGEWIND_RT_REFL_DEBUG") ? atoi(getenv("SAVAGEWIND_RT_REFL_DEBUG")) : 0;
@@ -1888,23 +2230,35 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
         j->normal = normal, j->albedo = albedo_next, j->lsampler = vk_default_sampler(true);
         memcpy(j->rpc, j->pc, 88);
         static int accum = -1;  // SAVAGEWIND_RT_REFL_ACCUM=0: no accumulation over frames, the same pixel of each 2x2 every frame
-        static uint32_t was_on, phase;
+        static uint32_t was_on, phase, rframe;
         if (accum < 0) accum = !(getenv("SAVAGEWIND_RT_REFL_ACCUM") && !atoi(getenv("SAVAGEWIND_RT_REFL_ACCUM")));
         static const int k_ph[4] = {0, 3, 1, 2};
         int ph = accum ? k_ph[phase++ & 3] : 0;
         static int flat = -1;  // SAVAGEWIND_RT_REFL_FLAT=<0..63>: how far level surfaces' normals go to straight up, in 64ths
         if (flat < 0) flat = getenv("SAVAGEWIND_RT_REFL_FLAT") ? atoi(getenv("SAVAGEWIND_RT_REFL_FLAT")) & 63 : 56;
-        int32_t rm = rmode | nview << 8 | flat << 10 | (albedo_next ? 1 << 16 : 0) | ph << 24 | (accum && was_on ? 1 << 26 : 0) | (getenv("SAVAGEWIND_RT_REFL_NO_OCC") ? 1 << 27 : 0) | (cc_on > 0 && j->cc_use ? 1 << 28 : 0) |
+        int32_t rm = rmode | nview << 8 | flat << 10 | (albedo_next ? 1 << 16 : 0) | rsamp << 17 | (refl_full ? 1 << 19 : 0) |
+                     (int32_t)(rframe++ & 7) << 20 | (from_env() || g_settings.rt_opaque ? 0 : 1 << 23) | (refl_wanted() ? 0 : (int32_t)(1u << 31)) | ph << 24 | (accum && was_on ? 1 << 26 : 0) | (getenv("SAVAGEWIND_RT_REFL_NO_OCC") ? 1 << 27 : 0) | (cc_on > 0 && j->cc_use ? 1 << 28 : 0) |
                      (getenv("SAVAGEWIND_RT_REFL_LIFT") ? (atoi(getenv("SAVAGEWIND_RT_REFL_LIFT")) & 3) << 29 : 0);  // (testing: 1 none, 2 30 cm)
         was_on = j->reflect;
         memcpy(&j->rpc[19], &rm, 4);
         memcpy(&j->rpc[22], pm, 64);
-        j->rpc[38] = k_far[dist_i] * 1.5f;  // (as far as before at Far: 6000)
+        j->rpc[38] = 6000.0f;  // (how far a ray goes)
+        j->rpc[39] = cam_far;
     }
     if (mask) {
         static int sflip = -1;  // (testing) SAVAGEWIND_RT_SUN_FLIP=1: the other way along the light
         if (sflip < 0) sflip = getenv("SAVAGEWIND_RT_SUN_FLIP") != NULL;
-        j->mw = mask_w, j->mh = mask_h, j->mask_new = mask_made, j->shadows = have_sun;
+        // (a frame whose structure lacks many of the shadow maps' meshes, waiting for the build budget after the table
+        //  was made again: rays would reach the sun through what is not built yet, and every shadow went for two or
+        //  three frames while walking. Those frames keep the game's own shadows.)
+        bool sh_short = sh_wait > sh_tris / 50;
+        static uint32_t n_short, was_short;
+        if (sh_short) n_short++;
+        if (sh_short && !was_short)
+            LOG("[rt] sun shadows: the game's own from frame %llu, %llu of %llu shadow map triangles not built yet (%u such frames so far)\n",
+                (unsigned long long)cur_frame, (unsigned long long)sh_wait, (unsigned long long)sh_tris, n_short);
+        was_short = sh_short;
+        j->mw = mask_w, j->mh = mask_h, j->mask_new = mask_made, j->shadows = have_sun && !sh_short;
         // (testing) SAVAGEWIND_RT_AB=<n>: the traced shadows on for n frames, the game's own for the next n, and so
         // on: screenshots of one run a few frames apart show the two on the same scene
         static int ab = -1;
@@ -1958,12 +2312,15 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
         if (macc < 0) macc = !(getenv("SAVAGEWIND_RT_SHADOW_ACCUM") && !atoi(getenv("SAVAGEWIND_RT_SHADOW_ACCUM")));
         // Video > Ray tracing samples: the rays a pixel (at once)
         int rays_now = nrays;
-        if (!from_env() && !getenv("SAVAGEWIND_RT_SHADOW_RAYS")) rays_now = 1 << (g_settings.rt_samples < 0 ? 0 : g_settings.rt_samples > 3 ? 3 : g_settings.rt_samples);
-        j->spc[32] = k_far[dist_i];
+        if (!from_env() && !getenv("SAVAGEWIND_RT_SHADOW_RAYS")) rays_now = 1 << samp;
+        j->spc[32] = 4000.0f;  // (how far a ray goes)
+        j->spc[33] = cam_far;
         int32_t ex[4] = {(int32_t)w, (int32_t)h, shadow_env() == 1 ? 1 : shadow_env() == 4 ? 2 : 0, rays_now | (macc ? (int32_t)(mphase++ & 63) << 8 : 0)};
         memcpy(&j->spc[28], ex, 16);
         memcpy(j->bpc, j->pc, 88);
-        int32_t bi[4] = {(int32_t)mask_w, (int32_t)mask_h, (int)flip_y ^ flip, macc && cam_prev};
+        static bool traced_before;  // (the history is the last traced frame's: after frames of the game's own, start over)
+        int32_t bi[4] = {(int32_t)mask_w, (int32_t)mask_h, (int)flip_y ^ flip, macc && cam_prev && traced_before};
+        traced_before = j->shadows;
         memcpy(&j->bpc[16], bi, 16);
         memcpy(&j->bpc[22], pm, 64);
     }
@@ -1979,12 +2336,17 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
     if (late < 0) late = !(getenv("SAVAGEWIND_RT_REFL_LATE") && !atoi(getenv("SAVAGEWIND_RT_REFL_LATE")));
     flush_ninst = ninst;
     j->fill = cur_frame - late_frame > 2;  // (filled when the reflections are traced again, if they were the frame before)
+    // (and not traced here when they were traced again the frame before: that trace overwrites this one before anything
+    //  reads it, and the game draws its characters and water after the flush every frame. A frame without the late
+    //  draws keeps the image of the frame before.)
+    j->defer = late && cur_frame - late_frame == 1;
     if (cc_on > 0) {
         j->fresh = fresh, j->n_fresh = n_fresh, j->cc_all = cc_all;
         fresh = NULL, n_fresh = fresh_cap = 0, cc_all = false;
     }
     if (j->refl_on) {
         late_job = *j;
+        late_job.defer = false;
         late_pending = late;
         hist_pending = true;
     }

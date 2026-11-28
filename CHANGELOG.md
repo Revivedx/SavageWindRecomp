@@ -2,8 +2,163 @@
 
 What changed in each Savage Wind release. The `test` branch holds what the next one will contain.
 
-## Next (on the `test` branch)
+## Beta 1 (0.7.0-beta.1) - 2026-11-27
 
+The first beta: faster and lighter on memory, mods, achievements with rewards, every setting in one menu, Intel XeSS,
+and many fixes and options from the community. **Updating:** Savage Wind Configuration offers it in one click. On the
+first start the game code is built again for this version (a few minutes); your game files, saves and settings stay.
+
+### Highlights
+
+- **Faster.** At 1080p with the Original preset (RTX 3060, Ryzen 5 5600X) the test routes went from the Great Plateau
+  142, Hyrule Castle 135, Rito Village 108 and Hateno 153 fps to 182, 162, 133 and 181 over the Beta 1 performance
+  work: the runtime's profile-guided build trained again on Beta 1's code, the CPU option mask for the render thread
+  ([#989](https://github.com/Revivedx/SavageWindRecomp/pull/989) by Fayberr), faster constant buffer copies and vertex
+  binds, and an upload counter that no longer drains the copies. The game code is now built with `-O2` (the game's own
+  code does 6 to 8 % less work; 2 to 4 % more fps where it weighs). Achievements no longer cause a hitch every half
+  second.
+- **Mods:** Settings > Mods in Savage Wind Configuration: mod folders in `mods/` next to Savage Wind, each on or off,
+  in a load order where the higher one wins a file both change, with their conflicts shown (by CozyM3dia). Mods that
+  [SWMM+](https://github.com/Revivedx/SWMMPlus) deploys load too, Configuration can install SWMM+, and the log and the
+  title screen name the mods a run loads. A bug a mod causes goes to SWMM+'s issues.
+- **Achievements** ([#236](https://github.com/Revivedx/SavageWindRecomp/pull/236) by byluki): 85 achievements read from
+  your save as you play, in F1 > Achievements, with a notice when one unlocks, in every menu language. Many give a
+  reward: the items only amiibo figures drop, once per playthrough, in a chest in front of Link when the pouch is
+  full. Nothing of a figure is included. The Legendary Shield gives the Hero's Shield
+  ([#1205](https://github.com/Revivedx/SavageWindRecomp/pull/1205) by jfpaardoo).
+- **A new look:** Savage Wind Configuration and the F1 menu in SWMM+'s style, with the game's Options opening the F1
+  menu (below).
+- **Intel XeSS** in Video > Upscaler, Native mode included. Like DLSS, its library is downloaded on your PC, where an
+  Intel graphics card is. **DLSS DLAA** (by Quorthon13), and the render scale goes up to 100% with every upscaler.
+- **macOS on Apple Silicon** runs on the Vulkan renderer through MoltenVK (by devall96, tested on an M4 at 60 fps). We
+  don't test macOS ourselves.
+
+### Gameplay, controls and accessibility
+
+- **Assists for every player** on F1 > Gameplay > Accessibility: God mode, Health regeneration
+  ([#1193](https://github.com/Revivedx/SavageWindRecomp/pull/1193) by jfpaardoo), No fall damage
+  ([#1198](https://github.com/Revivedx/SavageWindRecomp/pull/1198) by rydof), Link health on screen
+  ([#1194](https://github.com/Revivedx/SavageWindRecomp/pull/1194) by jfpaardoo), damage taken and dealt, Infinite
+  stamina, Stamina drain from 25 to 400 % ([#968](https://github.com/Revivedx/SavageWindRecomp/issues/968)), One-hit
+  kill, Weapon wear down to 0.125x, Infinite arrows, and Game speed from 50 to 200 % in play
+  ([#1199](https://github.com/Revivedx/SavageWindRecomp/pull/1199) by rydof). All off by default. **Dialogue text
+  size** from 85 to 150 %: conversation and sign windows with their text
+  ([#1206](https://github.com/Revivedx/SavageWindRecomp/pull/1206) by jfpaardoo).
+- **Controls:** a second key or button for each action; prompts that follow your bindings (by SeveX); ZL and ZR as
+  toggles; Swap A and B sets the Xbox layout ([#934](https://github.com/Revivedx/SavageWindRecomp/issues/934)); the
+  console opens with the key below Esc, so F12 is free for Steam's screenshots
+  ([#1202](https://github.com/Revivedx/SavageWindRecomp/issues/1202),
+  [#1203](https://github.com/Revivedx/SavageWindRecomp/pull/1203) by jfpaardoo); **Crouch while guarding** and
+  **Scope while guarding** (F1 > Controls: on, off, or a 300 ms hold), so a stick click while dodging with ZL
+  held doesn't crouch or open the scope ([#1208](https://github.com/Revivedx/SavageWindRecomp/pull/1208) by
+  machinewrapped).
+- **Dynamic HUD:** the HUD hidden until it matters (damage, aiming, the Camera rune). F1 remembers where you were
+  ([#959](https://github.com/Revivedx/SavageWindRecomp/issues/959)), and its text size can change. Every HUD option
+  (HUD size, Dynamic HUD, HUD at edges, Hide HUD elements) is on the Gameplay page now, not under Video.
+- **The game's music on a slider of its own** ([#1083](https://github.com/Revivedx/SavageWindRecomp/issues/1083), by
+  Ruan Shannon); the length of day and night; crouching kept after the Camera rune; tilt shrines by dragging the
+  mouse.
+
+### Graphics
+
+- **Video > Advanced options:** grass, lens flare, light shafts, lamp and torch light, and tone mapper switches (the tone mapper:
+  [#1207](https://github.com/Revivedx/SavageWindRecomp/pull/1207) by jfpaardoo), Stars, Scene copies (by devall96), and the sun
+  shadow's cascade cuts dithered instead of a hard line. **Fixed high LOD**
+  ([#1197](https://github.com/Revivedx/SavageWindRecomp/pull/1197) by rydof): the most detailed models further out,
+  off by default.
+- **Graphics presets with ray tracing:** Console RT, High RT and Savage RT are Original, High and Savage with ray
+  tracing (the cheapest of it, about half, all of it), offered on graphics cards that have it. Potato turns every effect
+  off (bloom, depth of field, ambient occlusion, grass, lens flare, light shafts, lamp and torch light, tone mapper);
+  the other presets turn them on. Savage keeps the most detailed models further out (Fixed high LOD) and renders at
+  the window's size instead of 150 %.
+- **An estimate of video memory** under the graphics options, and higher levels for them
+  ([#1006](https://github.com/Revivedx/SavageWindRecomp/pull/1006)).
+- **Sharper text** redrawn from the outlines of the game's own glyphs, button icons and Chinese, Japanese and Korean
+  text included (by Quorthon13).
+- **HUD at edges** works on every window wider than 16:9, 21:9 and 32:9 included
+  ([#706](https://github.com/Revivedx/SavageWindRecomp/pull/706)).
+
+### Tools
+
+- **The free camera's keyframe paths** for videos ([#1017](https://github.com/Revivedx/SavageWindRecomp/pull/1017)):
+  `K` adds a keyframe, `P` plays the path.
+- **`savagewind <command>`** for scripts and other launchers: set up, status, precompile, run (by CyrixJD115;
+  [docs/cli.md](docs/cli.md)).
+- **A read-only companion socket** for map and tracker apps (by devall96).
+- **The console's `take`** removes an unequipped armour piece
+  ([#1190](https://github.com/Revivedx/SavageWindRecomp/pull/1190) by ThatFlav).
+
+### Fixes
+
+- **A freeze when the cuccos swarm Link** at high frame rates (a tester's report): a thread waiting in a loop kept
+  its core from a more urgent one of the same core, which on the console takes the core at once. The game's loops now
+  give their core up the same way (the game code is built again once). A freeze's log now also says which thread holds
+  each core and where in the game each one is.
+- **The crash in the old man's cutscene before the paraglider** comes from a damaged game file that goes around
+  ([#1025](https://github.com/Revivedx/SavageWindRecomp/issues/1025), [#368](https://github.com/Revivedx/SavageWindRecomp/issues/368)):
+  the log now names `Event/Demo154_2.sbeventpack` at start when it is that copy, and the crash says to dump the game
+  again ([FAQ](docs/FAQ.md#it-crashes-in-the-old-mans-cutscene-on-top-of-the-temple-of-time)).
+- **Linux: the AppImage refused to start** ("needs a CPU with SSE4.2", on a Steam Deck too): the CPU check read the
+  x86-64 levels through the compiler's runtime, which the Linux build's never fills in. It reads CPUID itself now.
+- **Gameplay > Text speed did nothing** ([#921](https://github.com/Revivedx/SavageWindRecomp/issues/921)): it pressed A
+  and held B for you, and neither finishes a line on the console. Now it presses B while a line types, which does:
+  Instant shows each line whole at once, Fast after a quarter second. Only in conversations and other events, never
+  while you play, and the answers to choose from work as before.
+- **The scope on taller screens** (16:10, the Steam Deck; [#1189](https://github.com/Revivedx/SavageWindRecomp/issues/1189)):
+  its frame covers the 16:9 band only, and the world showed above and below it. While the scope is up the picture
+  stays at 16:9 with black bars, frame and HUD in their 16:9 places.
+- **Minutes of loading at start from a hard disk** ([#1224](https://github.com/Revivedx/SavageWindRecomp/issues/1224)):
+  listing the 41,000 game files looked at each file by itself (108 s on the reporter's hard disk). On Windows the
+  folder's own listing is used now; on an SSD it went from 2.4 s to 0.1 s.
+- **Crashes:** the game's video decoder signalled its events while holding a lock
+  ([#870](https://github.com/Revivedx/SavageWindRecomp/issues/870), by Artur); stale actors
+  ([#766](https://github.com/Revivedx/SavageWindRecomp/issues/766)); a damaged game code file is built again instead of
+  stopping Play ([#1084](https://github.com/Revivedx/SavageWindRecomp/issues/1084)); a compile that crashes with no
+  message is tried again ([#1023](https://github.com/Revivedx/SavageWindRecomp/issues/1023)); hangs while the upscaler
+  or frame generation was made again ([#952](https://github.com/Revivedx/SavageWindRecomp/issues/952),
+  [#953](https://github.com/Revivedx/SavageWindRecomp/issues/953)).
+- **Graphics:** vertex data the GPU writes and the game rewrites, a new image drawn into ([#923](https://github.com/Revivedx/SavageWindRecomp/issues/923)), half-size buffers at lower
+  resolutions ([#942](https://github.com/Revivedx/SavageWindRecomp/issues/942)), signs and message boxes on taller
+  windows ([#947](https://github.com/Revivedx/SavageWindRecomp/issues/947),
+  [#1093](https://github.com/Revivedx/SavageWindRecomp/issues/1093)), a full constant buffer table
+  ([#815](https://github.com/Revivedx/SavageWindRecomp/issues/815)), DLSS found on more NVIDIA drivers
+  ([#892](https://github.com/Revivedx/SavageWindRecomp/issues/892)).
+- **Ultrawide:** enemy marks, health bars, lock-on and the stamina wheel stay on their targets with Fill wide screens
+  ([#1173](https://github.com/Revivedx/SavageWindRecomp/issues/1173),
+  [#1192](https://github.com/Revivedx/SavageWindRecomp/pull/1192) by jfpaardoo).
+- **Controls:** lock-on follows Guard when it's rebound ([#1016](https://github.com/Revivedx/SavageWindRecomp/issues/1016),
+  [#1103](https://github.com/Revivedx/SavageWindRecomp/issues/1103)), custom keyboard bindings
+  ([#967](https://github.com/Revivedx/SavageWindRecomp/issues/967)), tips' button marks
+  ([#1091](https://github.com/Revivedx/SavageWindRecomp/issues/1091)), a connected controller's prompts from the start
+  and the four face buttons' layout with each icon set ([#1201](https://github.com/Revivedx/SavageWindRecomp/pull/1201)
+  by rydof); the F1 menu no longer opens again each time Back closes it after System > Options opened it with a
+  controller: the press that opened it no longer reaches the game afterwards
+  ([#1230](https://github.com/Revivedx/SavageWindRecomp/pull/1230) by machinewrapped).
+- **Saves:** the start's backup takes the active save profile
+  ([#1114](https://github.com/Revivedx/SavageWindRecomp/issues/1114)).
+- **The log when SWMM+ starts the game:** `savagewind.log` is written as with Play; the output went where SWMM+'s
+  window sent it, nowhere, and a problem met there left no log. **Opening SWMM+ from Configuration** sets it up for
+  this Savage Wind: one set up for another folder, moved or deleted since, said "Savage Wind isn't set up" or gave
+  that folder the mods.
+- **Hybrid processors** (Intel 12th generation and later) told apart better; thread priority raised only on them
+  ([#883](https://github.com/Revivedx/SavageWindRecomp/issues/883),
+  [#891](https://github.com/Revivedx/SavageWindRecomp/issues/891)).
+
+Thanks to everyone who sent code for this release: jfpaardoo, Quorthon13, devall96, Dathinel, Fayberr, Zarigis,
+ashe27, Kevin Peters, rydof, sabeliam, machinewrapped, sw190, B0D0PAD, jiangyangyang, gshlok, SeveX, Ninjune,
+CozyM3dia, byluki, Yiozolm, ShizukaJiku, jyy2luck, ThatFlav, Artur, CyrixJD115, DefinitelyNotSpammy, FictionHub,
+generalpooria, abdillahagil5, lorenzo-zurini, Ruan Shannon, Demetter and Matthew-Doe.
+
+### More in Beta 1
+
+- **Ray tracing (work in progress, off by default):** Video > Advanced options > Ray tracing, for graphics cards with
+  ray tracing (greyed elsewhere). Its rows: traced sun shadows; traced reflections in water, wet ground and polished
+  surfaces; reflections on shiny materials the game gives none; indirect light, the light nearby surfaces send back
+  into the shade; reflections of what is off screen; samples (1, 2, 4, 8 rays a pixel); resolution (half or full);
+  distance from the camera (100 m, 300 m or all the view, past it the game's own shadows and reflections). Heavy:
+  with the defaults, a lake scene at 1440p on an RTX 3060 went from 94 to 38 fps. While the traced meshes are made
+  again (walking into new areas), the frames that lack many of the sun's shadow casters keep the game's own shadows:
+  every shadow went for a frame or two.
 - **The game's Options opens the F1 menu:** Pause > System > Options and the title menu's Options open the F1 menu on
   a new Gameplay page. It has every setting of the game's own Options screen (camera inversion and sensitivity, jump
   and cancel swap, motion aiming, minimap fixed to north, HUD mode, message window, amiibo, furigana) next to Savage
