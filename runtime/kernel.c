@@ -145,6 +145,7 @@ static void core_best_update(Core *k) {  // (k->m held)
         if (k->waiting[i]->prio < best) best = k->waiting[i]->prio;
     if (__atomic_load_n(&g_core_best_wait[k - g_cores].v, __ATOMIC_RELAXED) != best)
         __atomic_store_n(&g_core_best_wait[k - g_cores].v, best, __ATOMIC_RELAXED);
+    if (k->owner) k->owner->cpu.preempt = best < k->owner->prio;  // (what generated loops check: tools/gen.py jump)
 }
 
 static bool cores_on(void) {
@@ -171,11 +172,13 @@ static void core_acquire(KThread *t) {
     t->core_ticket = k->next_ticket++;
     if (k->nwaiting < 64) k->waiting[k->nwaiting++] = t;
     core_best_update(k);
+    t->core_waiting = idx;
     while ((k->owner || !core_next(k, t)) && !g_rt_unwind) kcond_wait(&k->cv, &k->m);
+    t->core_waiting = -1;
     for (int i = 0; i < k->nwaiting; i++)
         if (k->waiting[i] == t) { k->waiting[i] = k->waiting[--k->nwaiting]; break; }
-    core_best_update(k);
     if (!k->owner) k->owner = t;  // (during a reboot the core may stay with another thread: run anyway)
+    core_best_update(k);
     t->core_held = k->owner == t ? idx : -1;
     kmutex_unlock(&k->m);
 }
@@ -186,6 +189,7 @@ static void core_release(KThread *t) {
     kmutex_lock(&k->m);
     if (k->owner == t) k->owner = NULL;
     t->core_held = -1;
+    t->cpu.preempt = 0;
     kcond_broadcast(&k->cv);
     kmutex_unlock(&k->m);
 }
@@ -244,6 +248,15 @@ void kernel_preempt(KThread *t) {
     if (t->core_held < 0 || __atomic_load_n(&g_core_best_wait[t->core_held].v, __ATOMIC_RELAXED) >= t->prio) return;
     core_release(t);
     core_acquire(t);
+}
+
+// The same at a loop's back edge in generated code (tools/gen.py jump), which checks c->preempt. The flag is put right
+// again here, so one left set by a priority change doesn't bring every pass of the loop here.
+void rt_loop_preempt(Cpu *c) {
+    KThread *t = c->thread;
+    if (!t || t->core_held < 0) { c->preempt = 0; return; }
+    kernel_preempt(t);
+    c->preempt = t->core_held >= 0 && __atomic_load_n(&g_core_best_wait[t->core_held].v, __ATOMIC_RELAXED) < t->prio;
 }
 
 // svcSleepThread with a time: a function of its own (not inlined) so the profiler's sampler sees a sleeping thread as
@@ -540,7 +553,7 @@ static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int
     t->entry = entry;
     t->prio = t->base_prio = prio;
     t->core = core < 0 ? 0 : core & 3;  // (-2: the process's default core, 0)
-    t->core_held = -1;
+    t->core_held = t->core_waiting = -1;
     t->id = next_thread_id++;
     t->cpu.x[0] = arg;
     t->cpu.sp = stack_top & ~15ull;
@@ -1392,10 +1405,18 @@ void kernel_dump_threads_try(void) {
 static void dump_threads_locked(void) {
     static const char *const kinds[] = {"-", "mutex", "condvar", "arbiter"};
     for (KThread *t = g_threads; t; t = t->anext) {
-        LOG("[threads] handle %x id %llx prio %d core %d %s wait %s %llx%s lr %llx\n", t->handle,
+        char cs[40] = "";  // the core token (runtime/kernel.c "cores"): held, or waited for
+        if (t->core_held >= 0) snprintf(cs, sizeof cs, " holds core %d", t->core_held);
+        else if (t->core_waiting >= 0) snprintf(cs, sizeof cs, " waits for core %d", t->core_waiting);
+        LOG("[threads] handle %x id %llx prio %d core %d %s wait %s %llx%s lr %llx%s\n", t->handle,
             (unsigned long long)t->id, t->prio, t->core, t->finished ? "finished" : t->started ? "running" : "created",
             kinds[t->wait_kind & 3], (unsigned long long)t->wait_addr, t->in_sync_wait ? " (WaitSynchronization)" : "",
-            (unsigned long long)t->cpu.x[30]);
+            (unsigned long long)t->cpu.x[30], cs);
+        if (t->started && !t->finished) {  // where its host thread is now (Windows): the guest function it runs
+            extern int sampler_thread_where(pthread_t host, char *out, size_t n);
+            char where[512];
+            if (sampler_thread_where(t->host, where, sizeof where) > 0) LOG("[threads]   host %s\n", where);
+        }
         if (t->wait_kind == WAIT_MUTEX || t->wait_kind == WAIT_CONDVAR) {  // the mutex word: its owner's handle
             uint64_t m = t->wait_kind == WAIT_MUTEX ? t->wait_addr : t->wait_mutex;
             LOG("[threads]   mutex %llx = %x\n", (unsigned long long)m, guest_mapped(m, 4) ? *u32p(m) : 0);

@@ -1,6 +1,7 @@
 // Control remapping: tables runtime/hle/input.c reads on every input event (so a change applies at once), the
 // capture used by the "click a binding, then press" UI, and their savagewind.ini lines. See runtime/input_bind.h.
 #include <SDL3/SDL.h>
+#include <ctype.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,7 +37,7 @@ _Static_assert(PADB_LTRIGGER == SDL_GAMEPAD_BUTTON_COUNT, "trigger pseudo-button
     SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_I, SDL_SCANCODE_K, \
     SDL_SCANCODE_J, SDL_SCANCODE_L, SDL_SCANCODE_C, SDL_SCANCODE_T, \
     SDL_SCANCODE_I, SDL_SCANCODE_K, SDL_SCANCODE_J, SDL_SCANCODE_L, SDL_SCANCODE_U, SDL_SCANCODE_O, SDL_SCANCODE_P, \
-    SDL_SCANCODE_F7, SDL_SCANCODE_F12}
+    SDL_SCANCODE_F7, SDL_SCANCODE_GRAVE}
 static const int16_t k_def_pad[BIND_KEY_COUNT] = DEF_PAD, k_def_key[BIND_KEY_COUNT] = DEF_KEY;
 int16_t g_bind_pad[BIND_KEY_COUNT] = DEF_PAD, g_bind_key[BIND_KEY_COUNT] = DEF_KEY;
 int16_t g_bind_pad2[BIND_KEY_COUNT], g_bind_key2[BIND_KEY_COUNT];
@@ -124,20 +125,43 @@ const char *bind_key_label(int sc) {
     return n && *n ? n : "(unnamed key)";
 }
 
+static bool contains_ci(const char *hay, const char *needle) {
+    if (!hay || !needle || !*needle) return false;
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (needle[i] && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+        if (!needle[i]) return true;
+    }
+    return false;
+}
+
 // Steam Input (a Deck's Gaming Mode) shows every controller as a virtual one of Valve's, an "Xbox 360" pad; SDL gives
 // the controller behind it (type, name) when Steam says, often it doesn't (an 8BitDo: "Steam Virtual Gamepad"). So:
-// PlayStation by its type; Nintendo's by theirs; a controller not Valve's by its type (Xbox, or none of these); a Valve pad is the Deck's own controls when it says so (the Deck's product, its
-// name) or, saying nothing, when it is the first one opened (Steam Input's for the Deck's controls, there from boot) in
-// Steam Deck mode; Steam Input's for another controller, an Xbox one. (A Valve vendor alone made each the Deck's.)
+// PlayStation by its type, Sony vendor or name; Nintendo's by theirs; a Valve pad is the Deck's own controls when it
+// says so (the Deck's product, its name) or, saying nothing, when it is the first one opened (Steam Input's for the
+// Deck's controls, there from boot) in Steam Deck mode; Steam Input's for another controller, an Xbox one; otherwise
+// Xbox by type, Microsoft vendor or name; fallback Nintendo.
 int bind_pad_family(int type, int vendor, int product, const char *name, bool first) {
-    if (type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5) return 2;
+    if (type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5 ||
+        vendor == 0x054c || contains_ci(name, "playstation") || contains_ci(name, "dualsense") ||
+        contains_ci(name, "dualshock") || contains_ci(name, "sixaxis") || contains_ci(name, "ps5") ||
+        contains_ci(name, "ps4") || contains_ci(name, "ps3"))
+        return 2;
     if (type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
-        type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR)
+        type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR ||
+        type == SDL_GAMEPAD_TYPE_GAMECUBE || vendor == 0x057e || contains_ci(name, "nintendo") ||
+        contains_ci(name, "switch") || contains_ci(name, "joy-con"))
         return 0;
-    if (vendor != BIND_VALVE_VENDOR) return type == SDL_GAMEPAD_TYPE_XBOX360 || type == SDL_GAMEPAD_TYPE_XBOXONE ? 1 : 0;
-    if (product == BIND_DECK_PRODUCT || (name && strstr(name, "Steam Deck"))) return 3;
-    bool unnamed = !name || !*name || strstr(name, "Steam Virtual") || strstr(name, "Steam Controller");
-    return unnamed && first && settings_steam_deck() ? 3 : 1;
+    if (vendor == BIND_VALVE_VENDOR) {
+        if (product == BIND_DECK_PRODUCT || (name && strstr(name, "Steam Deck"))) return 3;
+        bool unnamed = !name || !*name || strstr(name, "Steam Virtual") || strstr(name, "Steam Controller");
+        return unnamed && first && settings_steam_deck() ? 3 : 1;
+    }
+    if (type == SDL_GAMEPAD_TYPE_XBOX360 || type == SDL_GAMEPAD_TYPE_XBOXONE || vendor == 0x045e ||
+        contains_ci(name, "xbox") || contains_ci(name, "x-box") || contains_ci(name, "xinput") ||
+        contains_ci(name, "x360"))
+        return 1;
+    return 0;
 }
 
 int bind_label_family(void) {
@@ -824,7 +848,7 @@ static bool named(uint64_t obj, unsigned off, const char *name) {
     return p >= GUEST_LO && p < GUEST_HI - 64 && !strcmp((const char *)(uintptr_t)p, name);
 }
 static uint64_t a_label;  // the A prompt's label (T_GuideA_01: its text at +0xe0, UTF-16)
-static uint64_t a_group;  // the A slot (N_A_00)
+static uint64_t hud_groups[4];  // N_A_00, N_B_00, N_X_00, N_Y_00
 // The A prompt's opacity (0-255; 0 while it isn't shown, as in a fade from 0 up and back down)
 static int interact_prompt_alpha(void) {
     static uint64_t screen, group, hud;  // DoCommand_00, its N_A_00 and N_InOut_00 (found again when the HUD is rebuilt)
@@ -833,6 +857,7 @@ static int interact_prompt_alpha(void) {
         strncmp((const char *)(uintptr_t)(group + 0xb8), "N_A_00", 8) ||
         strncmp((const char *)(uintptr_t)(hud + 0xb8), "N_InOut_00", 12)) {
         screen = group = hud = 0;
+        memset(hud_groups, 0, sizeof hud_groups);
         uint64_t mgr = LD64(g_site.screen_mgr), arr = mgr ? LD64(mgr + 0x30) : 0;
         unsigned count = mgr ? LD32(mgr + 0x28) : 0;
         for (unsigned i = 0; arr && i < count && i < 256 && !screen; i++)
@@ -840,22 +865,28 @@ static int interact_prompt_alpha(void) {
         uint64_t layout = screen ? LD64(screen + 0x30) : 0, root = layout >= GUEST_LO ? LD64(layout + 0x18) : 0;
         unsigned budget = 64;
         hud = pane_child(root, "N_InOut_00", 0, &budget);
-        budget = 64;
-        group = pane_child(hud, "N_A_00", 0, &budget);
+        static const char *const gnames[4] = {"N_A_00", "N_B_00", "N_X_00", "N_Y_00"};
+        for (int i = 0; i < 4; i++) {
+            budget = 64;
+            hud_groups[i] = pane_child(hud, gnames[i], 0, &budget);
+        }
+        group = hud_groups[0];
         budget = 64;
         a_label = pane_child(group, "T_GuideA_01", 0, &budget);
-        if (!group) { screen = group = hud = a_label = 0; return 0; }
+        if (!group) { screen = group = hud = a_label = 0; memset(hud_groups, 0, sizeof hud_groups); return 0; }
     }
-    a_group = group;
     return (LD8(group + 0x58) & 1) && (LD8(hud + 0x58) & 1) ? LD8(hud + 0x5a) : 0;  // (visible; global alpha)
 }
 static bool interact_prompt_up(void) { return interact_prompt_alpha() >= 0x80; }
 
-uint64_t act_a_slot_pane(const char *name) {
-    interact_prompt_alpha();  // (finds the slot again after the HUD is rebuilt)
+uint64_t act_hud_slot_pane(int slot, const char *name) {
+    interact_prompt_alpha();  // (finds the slots again after the HUD is rebuilt)
+    if (slot < 0 || slot >= 4 || !hud_groups[slot]) return 0;
     unsigned budget = 64;
-    return a_group ? pane_child(a_group, name, 0, &budget) : 0;
+    return pane_child(hud_groups[slot], name, 0, &budget);
 }
+
+uint64_t act_a_slot_pane(const char *name) { return act_hud_slot_pane(0, name); }
 
 uint32_t act_a_prompt_label(void) {  // (while the prompt is on screen at all: fading in or out too)
     if (!interact_prompt_alpha() || !a_label) return 0;
@@ -899,10 +930,43 @@ static bool conversation_up(void) {
 static _Atomic uint64_t a_prev;
 static _Atomic bool a_served;  // a pressed query was answered since the last poll
 
-void act_poll(bool live) {
+typedef struct {
+    uint64_t since;
+    bool down, waiting, cancelled;
+} FocusPress;
+
+static FocusPress focus_presses[4];  // raw stick clicks, then rebound Crouch and Scope
+RT_ON_RESET(focus_presses_reset) { memset(focus_presses, 0, sizeof focus_presses); }
+
+static uint64_t focus_press(FocusPress *press, uint64_t buttons, unsigned bit,
+                            int mode, bool guarding, uint64_t now) {
+    uint64_t mask = 1ull << bit;
+    bool down = (buttons & mask) != 0;
+    if (!down || mode == GUARD_ACTION_ON) *press = (FocusPress){.down = down};
+    else if (!press->down) *press = (FocusPress){.since = now, .down = true, .waiting = guarding};
+
+    if (!press->waiting) return buttons;
+    // Unlocking during a suppressed click must not turn it into a new press.
+    if (!guarding) press->cancelled = true;
+    if (mode == GUARD_ACTION_HOLD && !press->cancelled && now - press->since >= 300) {
+        press->waiting = false;
+        return buttons;
+    }
+    return buttons & ~mask;
+}
+
+uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) {
     static bool was_live;
     uint64_t custom = a_custom;
     uint64_t cur = live ? (a_keys | a_pads) & custom : 0, prev = a_prev;
+    uint64_t now = SDL_GetTicks();
+    if (!live) crouch_mode = scope_mode = GUARD_ACTION_ON;
+    bool guarding = (buttons >> BIND_ZL & 1) != 0;
+    buttons = focus_press(&focus_presses[0], buttons, BIND_LSTICK, crouch_mode, guarding, now);
+    buttons = focus_press(&focus_presses[1], buttons, BIND_RSTICK, scope_mode, guarding, now);
+    uint64_t unfiltered = cur;
+    cur = focus_press(&focus_presses[2], cur, 17, crouch_mode, guarding, now);  // Crouch
+    cur = focus_press(&focus_presses[3], cur, 15, scope_mode, guarding, now);  // Scope
     if (live && !was_live) prev = cur;  // held through a menu closing: not a new press
     uint64_t edge = cur & ~prev;
     // A poll nobody read (no pressed query since the last one) keeps its edge for the next, so a press is never lost
@@ -910,7 +974,7 @@ void act_poll(bool live) {
     // message is up ("You got ..." after a new item) the game asks about no player action, and the press that closed
     // it, kept until the player was asked again, jumped as soon as the message was gone
     static uint64_t edge_ms;
-    uint64_t now = SDL_GetTicks(), kept = a_served ? 0 : a_trig;
+    uint64_t kept = a_served ? 0 : a_trig & ~(unfiltered & ~cur);
     if (kept && now - edge_ms > EDGE_KEEP_MS) kept = 0;
     if (edge) edge_ms = now;
     a_trig = (kept | edge) & custom;
@@ -921,6 +985,7 @@ void act_poll(bool live) {
     was_live = live;
     if (live && any_shares_interact() && (interact_prompt_up() || conversation_up())) a_prompt_ms = now;
     if (act_log_on()) act_log_poll();
+    return buttons;
 }
 
 // The last time the game asked the Master Cycle Zero's accelerate action (38): it does every frame while Link rides it

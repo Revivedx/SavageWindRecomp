@@ -130,6 +130,8 @@ bool act_cycle_live(void);  // the game asks about Cycle accelerate (38) every f
 uint32_t act_a_prompt_label(void);
 // A pane of the HUD's A slot by name (DoCommand_00 > N_A_00 > ...), or 0
 uint64_t act_a_slot_pane(const char *name);
+// A pane of one of the HUD's four face-button diamond slots (slot 0..3: N_A_00, N_B_00, N_X_00, N_Y_00), or 0
+uint64_t act_hud_slot_pane(int slot, const char *name);
 void act_masks(const uint32_t *table);        // the game's table of one mask per action (its address, from the patch)
 void act_reset(void);                         // every action back to the default
 
@@ -140,7 +142,8 @@ uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t 
 void act_publish(uint64_t keys, uint64_t pads);                             // (bit per action)
 // The controller poll (game thread, once per GetNpadStates): freezes the held / pressed sets the game's queries see.
 // live = false in the game's menus, with the window unfocused or the overlay up: the Switch layer answers then.
-void act_poll(bool live);
+// Filters raw and rebound Crouch / Scope together using the effective Guard button.
+uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode);
 // The hook: the answer to hold (kind 0) / trigger (kind 1) of action `id` on game pad object `pad`, or -1 = the game
 // answers (factory defaults, a menu or an id out of range). `masks` is the game's mask table.
 int rt_act_query(int kind, uint64_t pad, uint64_t id, uint64_t lr, uint64_t masks);

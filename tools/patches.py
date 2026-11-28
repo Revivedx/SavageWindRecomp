@@ -13,6 +13,7 @@ The Link's Awakening patches this file held in LASRecomp are kept in the archive
 import struct
 
 from game_sites import adrp_page, sext
+from lifter import emit_asm_batch
 
 
 def _word(gen, a):
@@ -23,9 +24,20 @@ def _dialogue_fast_tick(gen, a):
     # fmadd s0, s1, s0, s2 accumulates the text writer's rate times the game
     # update step. Only the active conversation's text gets twice the rate.
     assert _word(gen, a) == 0x1f000820, hex(_word(gen, a))
-    return ('{ extern int rt_dialogue_fast(uint64_t); u128 saved = c->v[1]; '
-            'if (rt_dialogue_fast(c->x[19])) fp_op_s(c, FOP_ADD, 1, 1, 1); '
-            'fp_fma_s(c, 0, 0, 0, 1, 0, 2); c->v[1] = saved; }')
+    if gen.lifter.sc:
+        add = 'fp_op_s(c, FOP_ADD, 1, 1, 1);'
+        fma = 'fp_fma_s(c, 0, 0, 0, 1, 0, 2);'
+    else:
+        # The native AArch64 SIMD path has no simd.h helpers. Emit the added
+        # fadd and the original fmadd using the same guest-FP machinery.
+        doubled = gen.lifter.lift(0x1e212821, a)  # fadd s1, s1, s1
+        original = gen.lift(a)
+        assert doubled.kind == original.kind == 'asm'
+        add = emit_asm_batch([doubled.asm])
+        fma = emit_asm_batch([original.asm])
+    return ('{ extern int rt_dialogue_fast(uint64_t); __uint128_t saved = c->v[1]; '
+            f'if (rt_dialogue_fast(c->x[19])) {{ {add} }} '
+            f'{fma} c->v[1] = saved; }}')
 
 
 def _dialogue_reveal(gen, a):
@@ -82,7 +94,7 @@ def _cjk_font_bin(gen, a):
     return ('{ extern uint32_t rt_cjk_font_scale(void); '
             'uint64_t ea = c->x[28] + 0x36ull; '
             'uint32_t scale = rt_cjk_font_scale(); '
-            'c->v[1] = (u128)((uint32_t)LD16(ea) * scale); }')
+            'c->v[1] = (__uint128_t)((uint32_t)LD16(ea) * scale); }')
 
 
 def _cjk_font_quad(gen, a):
@@ -101,8 +113,8 @@ def _cjk_font_quad(gen, a):
             'memcpy(&u_s11, &f_s11, 4); '
             'memcpy(&u_s8, &f_s8, 4); '
             '} '
-            'c->v[11] = (u128)u_s11; '
-            'c->v[8] = (u128)u_s8; }')
+            'c->v[11] = (__uint128_t)u_s11; '
+            'c->v[8] = (__uint128_t)u_s8; }')
 
 
 def _quick_sort_enter(gen, a):

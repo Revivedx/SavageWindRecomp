@@ -153,6 +153,15 @@ bool maxwell_rt_refl_pass(const uint8_t *blob, size_t max_size, int stage);
 extern float maxwell_rt_radd;
 int maxwell_rt_radd_pass(const uint8_t *blob, size_t max_size, int stage);  // (2: the characters' class)
 #define RT_RADD_BINDING 97
+// Video > Ray tracing resolution Full: the two reflection textures are the pass's size, not half of it each way (how
+// maxwell_rt_refl_pass and maxwell_rt_radd_pass read them). Part of their ids.
+extern bool maxwell_rt_refl_full;
+// Ray-traced indirect light (vulkan/raytrace.c), set like maxwell_rt_shadow: the game's light composition passes
+// (maxwell_rt_gi_pass, all twelve) add the light the nearby surfaces send back, already times the albedo, a texture
+// at RT_GI_BINDING half the pass's size each way. Part of their ids.
+extern bool maxwell_rt_gi;
+bool maxwell_rt_gi_pass(const uint8_t *blob, size_t max_size, int stage);
+#define RT_GI_BINDING 98
 // Video > Stars (settings.h stars), set like maxwell_wet_fix: the night sky's star points' brightness and size
 // (1 and 1: the game's). maxwell_stars: 1 their vertex shader, 2 their fragment shader, 0 any other; part of ids.
 extern float maxwell_star_gain, maxwell_star_size;

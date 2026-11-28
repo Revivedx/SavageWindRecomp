@@ -1,30 +1,35 @@
-// Synthetic CPU/OS feature sets exercise the production target selection without requiring old hardware.
+// Synthetic CPUID / XGETBV values exercise the production target selection without requiring old hardware.
 // make test-game-cpu
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #if defined(__x86_64__)
-static const char *const features[] = {
-    "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "cx16", "lahf_lm",
-    "avx", "avx2", "bmi", "bmi2", "f16c", "fma", "lzcnt", "movbe", "os_ymm"};
+// each feature: where CPUID reports it (leaf, register 0..3 = eax..edx, bit); os_ymm is OSXSAVE plus XCR0's bits
+static const struct { const char *name; uint32_t leaf, reg, bit; } features[] = {
+    {"sse3", 1, 2, 0},     {"ssse3", 1, 2, 9},   {"sse4.1", 1, 2, 19},     {"sse4.2", 1, 2, 20},
+    {"popcnt", 1, 2, 23},  {"cx16", 1, 2, 13},   {"lahf_lm", 0x80000001u, 2, 0},
+    {"avx", 1, 2, 28},     {"avx2", 7, 1, 5},    {"bmi", 7, 1, 3},         {"bmi2", 7, 1, 8},
+    {"f16c", 1, 2, 29},    {"fma", 1, 2, 12},    {"lzcnt", 0x80000001u, 2, 5}, {"movbe", 1, 2, 22},
+    {"os_ymm", 1, 2, 27}};
+#define NF (sizeof features / sizeof *features)
 #define V2_MASK ((1u << 7) - 1)
-#define V3_MASK ((1u << 16) - 1)
-static unsigned present, initialised;
-static void cpu_init(void) { ++initialised; }
-static int cpu_supports(const char *name) {
-    assert(initialised);
-    // Non-one return values also match GCC's bitmask-valued builtin.
-    if (!strcmp(name, "x86-64-v2")) return (present & V2_MASK) == V2_MASK ? 16 : 0;
-    if (!strcmp(name, "x86-64-v3")) return (present & V3_MASK) == V3_MASK ? 32 : 0;
-    // Support the old partial checks too: removing F16C, MOVBE, etc. must catch their false positives.
-    for (unsigned i = 0; i < sizeof features / sizeof *features; ++i)
-        if (!strcmp(name, features[i])) return present & (1u << i);
-    assert(!"unexpected CPU feature queried");
-    return 0;
+#define V3_MASK ((1u << NF) - 1)
+static unsigned present, queries;
+static uint32_t max_leaf = 7;
+static void cpuid(uint32_t leaf, uint32_t sub, uint32_t r[4]) {
+    (void)sub;
+    ++queries;
+    memset(r, 0, 16);
+    if (leaf == 0) { r[0] = max_leaf; return; }
+    if (leaf == 0x80000000u) { r[0] = 0x80000001u; return; }
+    for (unsigned i = 0; i < NF; i++)
+        if (features[i].leaf == leaf && (present >> i & 1)) r[features[i].reg] |= 1u << features[i].bit;
 }
-#define __builtin_cpu_init cpu_init
-#define __builtin_cpu_supports cpu_supports
+static uint64_t xgetbv(void) { return present >> (NF - 1) & 1 ? 7 : 3; }  // (x87 + SSE always; YMM with os_ymm)
+#define GAME_CPU_CPUID cpuid
+#define GAME_CPU_XGETBV xgetbv
 #endif
 #include "game_cpu.h"
 
@@ -35,8 +40,8 @@ int main(void) {
     present = V3_MASK;
     CHECK(game_cpu_runs("-march=x86-64-v3"));
     CHECK(game_cpu_runs("-march=x86-64-v2"));
-    CHECK(initialised == 2);
-    for (unsigned i = 0; i < sizeof features / sizeof *features; ++i) {
+    CHECK(queries > 0);
+    for (unsigned i = 0; i < NF; ++i) {
         present = V3_MASK & ~(1u << i);
         CHECK(!game_cpu_runs("-march=x86-64-v3"));
         CHECK(game_cpu_runs("-march=x86-64-v2") == (i >= 7));
@@ -47,6 +52,10 @@ int main(void) {
     present = 0;
     CHECK(!game_cpu_runs("x86-64-v2"));
     CHECK(!game_cpu_runs("x86-64-v3"));
+    present = V3_MASK, max_leaf = 6;  // (no leaf 7: no AVX2 / BMI to read, so not v3)
+    CHECK(!game_cpu_runs("x86-64-v3"));
+    CHECK(game_cpu_runs("x86-64-v2"));
+    max_leaf = 7;
 #else
     CHECK(game_cpu_runs("x86-64-v2"));
     CHECK(game_cpu_runs("x86-64-v3"));

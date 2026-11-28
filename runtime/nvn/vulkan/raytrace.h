@@ -51,6 +51,11 @@ VkDescriptorImageInfo rtr_refl_info(void);
 // The reflection added where the game has none (SAVAGEWIND_RT_REFL_ADD=<strength>, default 0.5; 0: none): the traced
 // colour weighed by the gloss in the albedo target's alpha (rtr_flush_albedo: its view, before rtr_flush).
 VkDescriptorImageInfo rtr_radd_info(void);
+// Ray-traced indirect light (Video > Ray-traced indirect light, SAVAGEWIND_RT_GI=1): the light the nearby surfaces send
+// back, times the albedo, at half the scene's size; the composition passes add it (maxwell/shader.h maxwell_rt_gi).
+// It is traced with the reflections (rtr_reflections is on for it alone too).
+bool rtr_indirect(void);
+VkDescriptorImageInfo rtr_gi_info(void);
 void rtr_flush_albedo(VkImageView albedo);
 // The reflections are traced at the flush, and again if the game draws more into the G-buffer afterwards (the water):
 // rtr_reflect_late, right after those draws, with the depth, normals and albedo views (later the game reuses the

@@ -8,7 +8,7 @@ a virtual amiibo reader. None of them is on until you turn it on, and none of th
 | [Colour vision](#colour-vision) | The game's Options > Accessibility | Nothing |
 | [Assists](#assists) | The game's Options > Accessibility | Nothing |
 | [Cheats tab](#cheats-tab) | Savage Wind menu (F1) > Cheats and Teleport | Being in game, started with `-dev` |
-| [Teleport and console cheats](#teleport-and-console-cheats) | The console (` or F12) | Started with `-dev` |
+| [Teleport and console cheats](#teleport-and-console-cheats) | The console (`) | Started with `-dev` |
 | [amiibo](#amiibo) | Savage Wind menu (F1) > amiibo | Your own figure dumps |
 | [Save profiles](#keep-a-separate-save-for-cheats) | Savage Wind Configuration > Settings > Saves | The game closed |
 
@@ -118,7 +118,7 @@ The teleport and a few more cheats are console commands for developers. To use t
    in a shortcut. Or add the launch option `DEV` with the value `1` on the Savage Wind start screen:
    [Launch options](launch-options.md).
 2. Start the game and load your save.
-3. Press **`** (the key under Esc) or **F12** to open the console. The game gets no input while it is open; press the
+3. Press **`** (the key under Esc) to open the console. The game gets no input while it is open; press the
    same key to close it.
 
 | Command | What it does |

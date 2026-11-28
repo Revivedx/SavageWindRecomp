@@ -133,6 +133,40 @@ GuestFn dispatch_lookup(uint64_t addr) {
     return NULL;
 }
 
+// The recompiled function a host address is in (the thread dump: runtime/sampler.c sampler_thread_where): an index of
+// every function's host address, sorted once. pc 0 only builds it. false: not in a recompiled function.
+typedef struct { uintptr_t host; uint64_t guest; } HostIndexEntry;
+static HostIndexEntry *host_index;
+static size_t host_count;
+static int host_fn_cmp(const void *a, const void *b) {
+    uintptr_t x = ((const HostIndexEntry *)a)->host, y = ((const HostIndexEntry *)b)->host;
+    return x < y ? -1 : x > y;
+}
+bool dispatch_host_fn(uintptr_t pc, uint64_t *guest, uintptr_t *off) {
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&m);
+    if (!host_index) {
+        size_t n = 0;
+        for (int t = 0; t < ntables; t++) n += tables[t].count;
+        host_index = n ? malloc(n * sizeof *host_index) : NULL;
+        for (int t = 0; host_index && t < ntables; t++)
+            for (uint64_t k = 0; k < tables[t].count; k++)
+                host_index[host_count++] = (HostIndexEntry){(uintptr_t)tables[t].fns[k], tables[t].addrs[k]};
+        if (host_index) qsort(host_index, host_count, sizeof *host_index, host_fn_cmp);
+    }
+    pthread_mutex_unlock(&m);
+    if (!pc || !host_count || pc < host_index[0].host) return false;
+    size_t lo = 0, hi = host_count;
+    while (hi - lo > 1) {
+        size_t mid = (lo + hi) / 2;
+        if (host_index[mid].host <= pc) lo = mid;
+        else hi = mid;
+    }
+    if (pc - host_index[lo].host > (1u << 20)) return false;  // (past the last function: the runtime's own code)
+    *guest = host_index[lo].guest, *off = pc - host_index[lo].host;
+    return true;
+}
+
 // Small direct-mapped cache in front of the binary search
 #define DCACHE 4096
 typedef struct { uint64_t addr; GuestFn fn; } DEntry;
@@ -318,6 +352,9 @@ void rt_fatal_trace(void) {
     int nfiles = fs_recent_files(files, 8);
     if (nfiles) fprintf(stderr, "last RomFS files read (newest last):\n");
     for (int i = 0; i < nfiles; i++) fprintf(stderr, "  %s\n", files[i]);
+    extern const char *fs_damaged_note(void);  // runtime/services/fs.c (a known bad dump's file read just before)
+    const char *damaged = fs_damaged_note();
+    if (damaged) fprintf(stderr, "FATAL: %s\n", damaged);  // (the line plat_fatal_notice shows)
     plat_fatal_notice();
     // our crash handler also catches SIGABRT: without this abort() re-entered it forever (a 5 GB log)
     signal(SIGABRT, SIG_DFL);

@@ -12,6 +12,8 @@ bool framepace_title_ui(void) { return title; }
 bool framepace_loading_ui(void) { return loading; }
 bool framepace_in_event(void) { return in_event; }
 bool framepace_dialogue_ui(void) { return in_dialogue; }
+static bool scope_up;
+bool ui_scope_frame_up(void) { return scope_up; }
 bool fsr3_available(void) { return false; }
 bool fsr4_available(void) { return false; }
 static bool dlss_on;  // (the Render scale cases below)
@@ -191,7 +193,16 @@ int main(void) {
     output_scale(1280, 800, true, &o);
     near(o.shape, .9);
     in_event = false; in_dialogue = false; g_settings.cutscenes_16_9 = false;
+    // The scope's frame up (#1189): 16:9 with bars on a taller window; a wider one keeps filling
+    scope_up = true;
+    output_scale(1280, 800, true, &o);
+    near(o.shape, 1); near(o.vh, 720); near(o.vy, 40);
+    output_scale(2560, 1080, true, &o);
+    assert(o.shape > 1.3);
+    scope_up = false;
+    output_scale(1280, 800, true, &o);
+    near(o.shape, .9);
 
     puts("PASS: taller map viewport, 16:9 fallback, disabled fill, title, loading, movies, cutscenes 16:9, ultrawide, "
-         "dynamic floor and render scale with DLSS");
+         "dynamic floor and render scale with DLSS, scope at 16:9");
 }

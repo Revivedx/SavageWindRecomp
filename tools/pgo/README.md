@@ -25,6 +25,18 @@ Then retrained the same way once PR #989 was in (its edits had taken the data of
 against `main` before it with the profile above, each build with its own profile, interleaved, Plateau 166.6 -> 175.2
 fps (+5.2%), Castle 151.8 -> 159.4 (+5.0%), Hateno 171.6 -> 180.4 (+5.1%), Rito Village 125.4 -> 127.7 (+1.8%).
 
+Retrained again for Beta 1's release (2026-11-27, the same full `train.py` run with `original.ini`): the PRs and
+fixes since November 25 had left the old profile stale, and Beta 1 with it measured below the November 25 build.
+Interleaved over two rounds on the 5600X + RTX 3060 at 1920x1080 (the November 25 build with its own profile, then
+Beta 1 with the old and the new profile):
+
+| Route | November 25 | Beta 1, old profile | Beta 1, new profile |
+| --- | ---: | ---: | ---: |
+| Plateau | 167.6 fps | 149.7 fps | 175.9 fps |
+| Rito Village | 124.7 fps | 116.0 fps | 128.5 fps |
+| Castle | 158.5 fps | 158.2 fps | 160.3 fps |
+| Hateno | 170.3 fps | 164.3 fps | 175.8 fps |
+
 Earlier profiles, for comparison: the November 18 one (trained on `main` at b948239f with `perf_routes.py` over five
 routes, TAA) gave plateau +6.9% and castle +7.3% over the Alpha 6 one it replaced (PR #889, Fayberr's finding). The one
 before it (from `test` at 04aa642) measured on a 5700X3D + 3080 Ti against the plain build: with `PGO=use LTO=thin`

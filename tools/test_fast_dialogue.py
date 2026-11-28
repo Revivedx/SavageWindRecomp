@@ -6,9 +6,11 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import patches
+from lifter import Lifter
 
 ROOT = Path(__file__).resolve().parent.parent
-gen = SimpleNamespace(base=0, nso=SimpleNamespace(image=struct.pack('<I', 0x1f000820)))
+gen = SimpleNamespace(base=0, nso=SimpleNamespace(image=struct.pack('<I', 0x1f000820)),
+                      lifter=Lifter(0, simd='c'))
 patch = patches._dialogue_fast_tick(gen, 0)
 source = r'''
 #include <assert.h>
@@ -52,4 +54,22 @@ with tempfile.TemporaryDirectory(prefix='fast-dialogue-') as d:
     subprocess.run([os.environ.get('CC', 'clang'), '-std=c11', '-O2', '-I', str(ROOT / 'runtime'),
                     str(c), '-o', str(exe), '-lm'], check=True)
     subprocess.run([str(exe)], check=True)
-print('PASS: native text progress doubles in Fast at 30/60/90/120 updates per second')
+# The default AArch64 generator uses SIMD inline assembly, not simd.h.
+# Compile its emitted hook for an AArch64 target without requiring a sysroot.
+lifter = Lifter(0, simd='asm')
+gen = SimpleNamespace(base=0, nso=SimpleNamespace(image=struct.pack('<I', 0x1f000820)),
+                      lifter=lifter, lift=lambda a: lifter.lift(0x1f000820, a))
+arm_patch = patches._dialogue_fast_tick(gen, 0)
+arm_source = r"""
+typedef unsigned long long uint64_t;
+typedef struct { uint64_t x[32]; char pad[256]; __uint128_t v[32]; } Cpu;
+_Static_assert(__builtin_offsetof(Cpu, v) == 512, "vector offset");
+void tick(Cpu *c) { PATCH }
+""".replace('PATCH', arm_patch)
+with tempfile.TemporaryDirectory(prefix='fast-dialogue-arm-') as d:
+    c = Path(d) / 'test.c'
+    obj = Path(d) / 'test.o'
+    c.write_text(arm_source, encoding='utf-8')
+    subprocess.run([os.environ.get('CC', 'clang'), '--target=aarch64-none-elf', '-std=c11',
+                    '-O2', '-ffreestanding', '-c', str(c), '-o', str(obj)], check=True)
+print('PASS: text progress at 30/60/90/120 updates and AArch64 hook compilation')
