@@ -1,0 +1,186 @@
+// Shared state of the Vulkan command executor (exec.c) and the modules it is being split into.
+//
+// exec.c stays the command-list interpreter and owns the state below; an extracted module includes this header and
+// reads the state directly or calls the entry points declared here as they move. This first header exposes only the
+// state every later module needs.
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../vk.h"
+
+// (an environment switch read once: the debug logs that would otherwise call getenv per command)
+#define ENV_ONCE(name) ({ static int env_once_ = -1; if (env_once_ < 0) env_once_ = getenv(name) != NULL; env_once_; })
+
+// The render targets bound by the command list (begin_pass reads them).
+typedef struct {
+    NvnTexture *color[8];
+    NvnTextureView cview[8];
+    uint8_t has_cview[8];
+    int ncolor;
+    NvnTexture *depth;
+    NvnTextureView dview;
+    uint8_t has_dview;
+} RtState;
+
+typedef struct { uint64_t addr, size; } Range;
+
+// What the last commands bound: the game's NVN state, written by exec_list and read by draws, passes, clears and
+// copies.
+typedef struct {
+    RtState rt;
+    bool rt_dirty;
+    NvnProgram *program;
+    uint8_t blend[8][8];
+    uint32_t channel_mask;
+    uint8_t color_state[4], ds[8], ms[0x18], poly[4];
+    float poly_offset[3];
+    float line_width;
+    uint32_t attrib[16];
+    int nattrib;
+    uint32_t stream[16][2];
+    int nstream;
+    Range vbuf[16], ubuf[6][18], sbuf[6][16];
+    uint64_t tex[6][32], img[6][8];
+    NvnDescPool *tpool, *spool;
+    float viewport[16][4];
+    int32_t scissor[16][4];
+    float depth_range[16][2];
+    float blend_color[4];
+    uint32_t stencil_ref[2], stencil_mask[2], stencil_vmask[2];
+    bool prim_restart;
+    uint32_t restart_index;
+    bool depth_clamp;
+    bool rasterizer_discard;  // nvnCommandBufferSetRasterizerDiscard: draw() skips draws (no transform feedback here)
+    uint64_t copy_row_stride, copy_image_stride;
+} ExecState;
+
+// The render pass in progress (begin_pass to vk_end_pass): what it draws into, and what its draws did so far.
+typedef struct {
+    bool open;   // a pass is begun in the command buffer
+    bool void_;  // it has nothing to draw into: not begun, its draws and clears skipped (begin_pass)
+    bool out;    // it draws into the game's final image (RS_OUT: the HUD and menus draw there)
+    VkFormat color[8], depth, stencil;
+    uint32_t ncolor, samples, w, h;
+    float sx, sy;
+    int mvec;
+    uint64_t key;
+    uint8_t detached;
+    uint64_t serial;       // passes begun
+    bool frag_only;        // it began behind a fragment-only barrier (SAVAGEWIND_VK_BARRIER_FRAG)
+    bool vs_reads_next;    // the pass about to begin has a draw whose vertex stage reads textures / memory
+    bool ds_written;       // a draw of it wrote depth or stencil
+    uint8_t color_written;   // the color targets (bits) a draw of it wrote
+    uint8_t color_unsynced;  // the color targets drawn or cleared since it began or its last feedback barrier
+    uint8_t feedback;        // the color targets (bits) it began with a feedback loop enabled
+    TexBackend *fbl[8];      // (g_vk.feedback_layout) its targets moved to ATTACHMENT_FEEDBACK_LOOP_OPTIMAL
+    int nfbl;
+    TexBackend *block[8];    // its targets drawn through a view of a compressed image's blocks (vk_block_flush)
+    int nblock;
+    NvnTexture *linear[8];   // its linear color targets (begin_pass), with their views
+    NvnTextureView linear_view[8];
+    bool linear_has_view[8];
+    int nlinear;
+    TexBackend *twin;        // (it draws into the shadow copy: its twin made again after it)
+    NvnTexture *dbg[8];      // (debug frame) its color targets
+    int dbg_n, dbg_draws;
+} ExecPass;
+
+// Feedback loops (a draw sampling a target its pass writes): the draw being resolved, the snapshots taken of targets
+// this frame, and the color slots the open pass leaves detached.
+typedef struct {
+    bool draw;               // the current draw samples a target it writes (its pipeline allows the loop)
+    NvnTexture *tex[4];      // its feedback views (resolve_feedback), read by texture_info and the pipeline key
+    VkImageView view[4];
+    bool any_type[4];        // the view fits every lookup type (a restricted view of the image itself)
+    int n;
+    NvnTexture *snap_tex[8];
+    TexBackend *snap_be[8];  // (the image snap_tex had when the snapshot was taken: compared, never followed)
+    bool snap_ok[8];
+    const char *snap_why[8];
+    uint64_t snap_wpass[8];  // (the pass the latest write into the slot's target was in, since its snapshot; 0: none)
+    uint8_t snap_mask;
+    bool snap_cleared[8];    // (the slot's target itself was cleared since its snapshot: its contents are another thing's)
+    bool det_no_next;        // (a clear begins this pass: everything attached)
+    uint8_t det_written;     // color slots the open pass drew into or cleared
+    uint8_t det_draw;        // (during resolve_feedback) the slots the draw's pass leaves out: not attachments then
+} ExecFeedback;
+
+// What the next pass barrier must cover, and the submission in progress: what was recorded since the last barrier
+// and since the last submit.
+typedef struct {
+    bool other;
+    VkImage img[64];
+    VkImageAspectFlags aspect[64];
+    int n;
+    bool vtx_hazard;
+    bool after_dispatch;        // nothing recorded since the last dispatch but its own commands (dispatch_compute)
+    uint32_t chunk_draws;       // draws and dispatches recorded since the last submission
+    bool chunk_hold;            // a shader that stores to guest memory was recorded since the last submission
+} ExecBarrier;
+
+// The draw in progress: what draw_ works out for it and its callees (texture_info, cbuf_info, hud_patch) read or fill.
+typedef struct {
+    float vp_sx, vp_sy, vp_ox, vp_oy;  // its viewport's scale and offset
+    float tex_sc[2][64][2];            // per stage and texture: the scale of the image bound
+    uint32_t tex_wh[2][64][2];
+    struct { uint32_t gw, gh; float s; } sdw_fix;  // (s 0: it samples no bigger shadow map)
+    struct { uint32_t gw, gh; float sx, sy; uint32_t tw, th, aw, ah; } up_fix;  // (sx 0: not such a draw)
+    bool fxaa_off;
+    bool hud_clip;  // it is a 16:9 layout's pane wholly off a 16:9 screen: not drawn (hud_patch)
+    bool hud_cut;   // a pause menu pane across a 16:9 screen's side: cut there, as the console's screen does (hud_patch)
+} ExecDraw;
+
+// Command buffer state a draw recorded last, so a draw records only what differs (see dyn_check).
+typedef struct {
+    uint64_t epoch;
+    VkPipeline pipe;
+    VkPipelineLayout layout;
+    VkDescriptorSet sets[2];
+    uint32_t ndyn, dyn[32];  // dynamic uniform-buffer offsets bound with them
+    uint32_t dt, dw, dop, sten, cull, front, topo, restart, bias_on;
+    uint32_t sten_face[2][8];  // fail, pass, depth fail, compare, compare mask, write mask, reference
+    float blend[4], bias[3], line_w;
+    VkViewport vp;
+    VkRect2D sc;
+    VkBuffer ibuf;
+    VkDeviceSize ioff;
+    uint32_t itype;
+    VkBuffer vbuf[17];
+    VkDeviceSize voff[17];
+} ExecDrawCache;
+
+extern ExecState st;
+extern ExecDrawCache dc;
+extern ExecPass ps;
+extern ExecFeedback fbk;
+extern ExecBarrier barr;
+extern ExecDraw drw;
+
+// Generations that invalidate cached command-buffer state.
+extern uint64_t dyn_epoch;
+extern int no_dyn_cache;
+extern uint64_t key_gen;   // program and pipeline keys
+extern uint64_t setc_gen;  // shared descriptor sets of the submission in progress
+
+// (after vk_cmd) a new command buffer or foreign state: nothing is known to be bound.
+static inline void dyn_check(void) {
+    if (dc.epoch == dyn_epoch) return;
+    memset(&dc, 0xFF, sizeof dc);  // matches no value (floats: NaN)
+    dc.epoch = dyn_epoch;
+}
+#define DYN_SAME(field, val) (dc.field == (val) ? true : (dc.field = (val), false))
+
+// Helpers that stay in exec.c and are shared with the modules it is split into.
+extern const char *snap_reason;
+extern int dl_on;
+extern bool g_debug_frame;
+void snapshots_invalidate(NvnTexture *t);
+void gp_mark(VkCommandBuffer cb, const char *fmt, ...);
+void dl_note(const char *fmt, ...);
+int rt_kind(uint32_t f);
+uint32_t level_extent(uint32_t v, uint32_t lv);
+void hc_cpu_wrote(uint64_t addr, uint64_t size);

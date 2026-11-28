@@ -15,8 +15,16 @@ uint64_t quick_drop_action_filter_buttons(uint64_t b) { return b; }
 int bind_pad_family(int type, int vendor, int product, const char *name, bool first) { (void)type, (void)vendor, (void)product, (void)name, (void)first; return 0; }
 
 GameSites g_site;
+const char *g_game_version;  // (no game: bow_drawn is false)
+uint64_t g_heap_max;
+void sheikah_cursor_use(SDL_Window *w) { (void)w; }
+int game_opt_get(int id) { (void)id; return 0; }  // (the game's defaults: no jump swap)
 Settings g_settings;
 int16_t g_bind_key[BIND_KEY_COUNT], g_bind_pad[BIND_KEY_COUNT];
+int16_t g_bind_key2[BIND_KEY_COUNT], g_bind_pad2[BIND_KEY_COUNT];  // (second bindings: none, as bindings.c act_init)
+__attribute__((constructor)) static void no_second_bindings(void) {
+    for (int i = 0; i < BIND_KEY_COUNT; i++) g_bind_pad2[i] = -1;
+}
 uint64_t g_watch_lo, g_watch_hi;
 static bool captured;
 static int sensor_events;
@@ -55,7 +63,10 @@ uint64_t act_scan_keys(uint64_t b, int (*held)(int)) { (void)b; (void)held; retu
 uint64_t act_scan_pad(uint64_t b, uint32_t host) { (void)b; (void)host; return 0; }
 uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int), uint32_t host) { (void)held; (void)host; return raw; }
 void act_publish(uint64_t keys, uint64_t pads) { (void)keys; (void)pads; }
-void act_poll(bool live) { (void)live; }
+uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) {
+    (void)live; (void)crouch_mode; (void)scope_mode; return buttons;
+}
+bool act_cycle_live(void) { return false; }
 void motion_script(float p, float r, float ps, float ys) { (void)p; (void)r; (void)ps; (void)ys; unexpected_helper(); }
 // (the control endpoint, the virtual gyro and the DSU poll: off here)
 bool control_enabled(void) { return false; }
@@ -65,6 +76,7 @@ void control_fly_wheel(float notches) { (void)notches; unexpected_helper(); }
 bool freecam_active(void) { return false; }
 void freecam_toggle(void) { abort(); }
 void freecam_key(int scancode, bool down) { (void)scancode; (void)down; abort(); }
+void freecam_pad_buttons(uint32_t buttons) { (void)buttons; }  // (camera path keys: off with the free camera)
 void freecam_mouse(float dx, float dy) { (void)dx; (void)dy; abort(); }
 void freecam_pad(float lx, float ly, float rx, float ry, float up, float down, bool fast, bool slow) {
     (void)lx; (void)ly; (void)rx; (void)ry; (void)up; (void)down; (void)fast; (void)slow;
@@ -81,6 +93,9 @@ void motion_dualstick(float lx, float ly, float rx, float ry, double dt, bool re
 void motion_poll(void) {}
 bool framepace_title_ui(void) { return false; }
 bool framepace_menu_ui(void) { return false; }
+bool framepace_in_event(void) { return false; }
+bool framepace_dialogue_ui(void) { return false; }
+bool game_options_hold_a(void) { return false; }  // (runtime/ui/game_options.mm: the Achievements page)
 
 static void focus(bool on) {
     SDL_Event e = {0};
@@ -174,6 +189,21 @@ int main(void) {
     pump();
     assert(pad);
     focus(true);
+    controls(joy, true);
+    sample(held, true);
+
+    // The overlay consumes the release of the Confirm press that opened it. Returning input to the game
+    // must not replay that press, and a fresh press must still work.
+    captured = true;
+    input_reset();
+    assert(SDL_SetJoystickVirtualButton(joy, SDL_GAMEPAD_BUTTON_EAST, false));
+    SDL_UpdateJoysticks();
+    assert(!SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST));
+    SDL_FlushEvent(SDL_EVENT_GAMEPAD_BUTTON_UP);
+    input_reset();
+    captured = false;
+    sample(0, false);
+    controls(joy, false);
     controls(joy, true);
     sample(held, true);
 
@@ -275,3 +305,5 @@ int main(void) {
     SDL_Quit();
     puts("input focus checks passed");
 }
+
+uint64_t quick_replace_buttons(uint64_t b) { return b; }

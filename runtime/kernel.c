@@ -145,6 +145,7 @@ static void core_best_update(Core *k) {  // (k->m held)
         if (k->waiting[i]->prio < best) best = k->waiting[i]->prio;
     if (__atomic_load_n(&g_core_best_wait[k - g_cores].v, __ATOMIC_RELAXED) != best)
         __atomic_store_n(&g_core_best_wait[k - g_cores].v, best, __ATOMIC_RELAXED);
+    if (k->owner) k->owner->cpu.preempt = best < k->owner->prio;  // (what generated loops check: tools/gen.py jump)
 }
 
 static bool cores_on(void) {
@@ -171,11 +172,13 @@ static void core_acquire(KThread *t) {
     t->core_ticket = k->next_ticket++;
     if (k->nwaiting < 64) k->waiting[k->nwaiting++] = t;
     core_best_update(k);
+    t->core_waiting = idx;
     while ((k->owner || !core_next(k, t)) && !g_rt_unwind) kcond_wait(&k->cv, &k->m);
+    t->core_waiting = -1;
     for (int i = 0; i < k->nwaiting; i++)
         if (k->waiting[i] == t) { k->waiting[i] = k->waiting[--k->nwaiting]; break; }
-    core_best_update(k);
     if (!k->owner) k->owner = t;  // (during a reboot the core may stay with another thread: run anyway)
+    core_best_update(k);
     t->core_held = k->owner == t ? idx : -1;
     kmutex_unlock(&k->m);
 }
@@ -186,6 +189,7 @@ static void core_release(KThread *t) {
     kmutex_lock(&k->m);
     if (k->owner == t) k->owner = NULL;
     t->core_held = -1;
+    t->cpu.preempt = 0;
     kcond_broadcast(&k->cv);
     kmutex_unlock(&k->m);
 }
@@ -246,6 +250,15 @@ void kernel_preempt(KThread *t) {
     core_acquire(t);
 }
 
+// The same at a loop's back edge in generated code (tools/gen.py jump), which checks c->preempt. The flag is put right
+// again here, so one left set by a priority change doesn't bring every pass of the loop here.
+void rt_loop_preempt(Cpu *c) {
+    KThread *t = c->thread;
+    if (!t || t->core_held < 0) { c->preempt = 0; return; }
+    kernel_preempt(t);
+    c->preempt = t->core_held >= 0 && __atomic_load_n(&g_core_best_wait[t->core_held].v, __ATOMIC_RELAXED) < t->prio;
+}
+
 // svcSleepThread with a time: a function of its own (not inlined) so the profiler's sampler sees a sleeping thread as
 // waiting by its stack (tools/swprof.py WAIT_FUNCS), even a sleep that began before the capture did.
 static __attribute__((noinline)) void guest_sleep(uint64_t ns) {
@@ -301,6 +314,95 @@ static int nregions;
 static uint64_t heap_size;
 static uint64_t tls_next = TLS_BASE;
 uint64_t kernel_heap_size(void) { return heap_size; }  // bytes from HEAP_BASE set by SetHeapSize
+
+// The game's memory (game_memory_mb). The game asks SetMemoryHeapSize for 3120 MB at start (main 0x700000071c) and
+// gives its root heap that less the 32 MB it keeps for malloc (0x7000c617c0); its resource heap (res::System) takes
+// what the root heap has left, so a bigger heap is room for bigger resources (HD texture packs). Both sites read the
+// size from here (tools/patches.py _game_heap_size). The renderer sizes its view of the heap by HEAP_MAX, so the size
+// is decided once, at start, and kept across "Quit to Start Screen".
+#define GAME_HEAP_CONSOLE 0xC3000000ull  // 3120 MB
+uint64_t g_heap_max = HEAP_MAX_CONSOLE;
+static uint64_t game_heap = GAME_HEAP_CONSOLE;
+
+void kernel_memory_setup(int mb) {
+    static bool done;
+    if (done) return;
+    done = true;
+    if (mb <= 0) return;
+    uint64_t want = (uint64_t)mb << 20, room = HEAP_MAX_CONSOLE - GAME_HEAP_CONSOLE;
+    if (want < GAME_HEAP_CONSOLE) want = GAME_HEAP_CONSOLE;
+    if (want > HEAP_MAX_LARGEST - room) want = HEAP_MAX_LARGEST - room;
+    want &= ~0xFFFFFull;  // (whole MB)
+    game_heap = want;
+    g_heap_max = (want + room + 0xFFFFFFull) & ~0xFFFFFFull;  // (16 MB steps)
+    LOG("[kernel] game memory: %llu MB heap (the game's own: %llu MB), limit %llu MB\n", (unsigned long long)(want >> 20),
+        (unsigned long long)(GAME_HEAP_CONSOLE >> 20), (unsigned long long)(g_heap_max >> 20));
+}
+
+uint64_t rt_game_heap_size(void) { return game_heap; }
+
+// The resource system's FixedHeap and the TexArcWork heap inside it grow by the same amount: a quarter of what
+// game_memory_mb adds, at most 688 MB, the pack's own emulator patch's (TexArcWork 192 -> 880 MB; both come out of
+// the root heap, so the rest is left to the resource heap). With an HD texture pack the texture archives' first try
+// (TextureArchiveWork) fails less often and falls back less (Shrine of Resurrection load with the HD pack and its
+// terrain: 24 failed tries instead of 41; the game's own files: 10). At most 256 MB, the game crashed on corrupted
+// memory while loading models 12 to 60 minutes into every session with the pack (5 in a row); at the pack's size it
+// ran 2.9 hours. The game's own sizes without the setting.
+uint64_t rt_game_heap_grow(uint64_t size) {
+    uint64_t add = (game_heap - GAME_HEAP_CONSOLE) / 4;
+    if (add > 0x2B000000ull) add = 0x2B000000ull;
+    return size + (add & ~0xFFFFFull);
+}
+
+// The resource manager's ForResourceS (which 0) and ForResourceL (1) heaps, sized from its settings, and
+// StarterPackMgr's heap inside ForResourceL (2, 225 MB), where the resident packs load: an HD Pack/TitleBG.pack (363 MB)
+// does not fit. ForResourceL and StarterPackMgr grow by a sixth of what game_memory_mb adds, at most 512 MB (the
+// pack's own emulator patch: ForResourceL 694 -> 1104 MB), so the rest of ForResourceL keeps its room; ForResourceS
+// stays. The game's own sizes without the setting.
+uint64_t rt_game_resource_heap(uint32_t size, int which) {
+    uint64_t add = which ? (game_heap - GAME_HEAP_CONSOLE) / 6 : 0;
+    if (add > 0x20000000ull) add = 0x20000000ull;
+    add &= ~0xFFFFFull;
+    static bool logged[3];
+    if (add && !logged[which]) {
+        static const char *const names[3] = {"ForResourceS", "ForResourceL", "StarterPackMgr"};
+        logged[which] = true;
+        LOG("[kernel] game memory: %s %u MB -> %llu MB\n", names[which], size >> 20,
+            (unsigned long long)((size + add) >> 20));
+    }
+    return size + add > 0xFFFFFFFFull ? 0xFFFFFFFFull : size + add;
+}
+
+// The GPU memory pool the models' textures load into (500 MB, made at boot): with an HD texture pack models whose
+// textures don't fit are left out. It takes two thirds of what game_memory_mb adds, at most 2 GB (the pack's own
+// emulator patch: about 2.5 GB at 6 GB). The game's own size without the setting.
+// The pool stays at the pack's own patch's size at most, 2032 MB (0x7f000000; SAVAGEWIND_TEXTURE_POOL_UNCAPPED=1:
+// about 2.5 GB at 6 GB, as before).
+uint64_t rt_game_texture_pool(uint64_t size) {
+    uint64_t add = (game_heap - GAME_HEAP_CONSOLE) / 3 * 2;
+    if (add > 0x80000000ull) add = 0x80000000ull;
+    uint64_t total = size + (add & ~0xFFFFFull);
+    if (total > 0x7f000000ull && !getenv("SAVAGEWIND_TEXTURE_POOL_UNCAPPED")) total = 0x7f000000ull;
+    if (total != size) {
+        static bool logged;
+        if (!logged) LOG("[kernel] game memory: texture pool %llu MB -> %llu MB\n", (unsigned long long)(size >> 20),
+                         (unsigned long long)(total >> 20));
+        logged = true;
+    }
+    return total;
+}
+// The smaller heaps the HD texture pack's own emulator patch also enlarges (UiHeap, HavokMainHeap, PhysicsSystem,
+// PhysicsTempDefault / Low, GameDataWork, GameDataHeap, SaveAreaHeap: tools/patches.py _game_heap_pick): the pack's
+// sizes with game_memory_mb, the game's own without it.
+uint64_t rt_game_heap_pick(uint64_t size, uint64_t more) { return game_heap > GAME_HEAP_CONSOLE ? more : size; }
+
+// FixedHeap itself (rt_game_heap_grow's growth goes to TexArcWork, which it makes inside itself) also makes room for
+// GameDataWork's bigger size there (4 -> 12 MB): without it the next heap made in FixedHeap fails at start. It has the
+// rest of the pack's room too (its patch: FixedHeap 374 -> 1104 MB, 42 MB more than TexArcWork's growth).
+uint64_t rt_game_fixed_heap(uint64_t size) {
+    return rt_game_heap_grow(size) + rt_game_heap_pick(0, 0x2A00000);
+}
+
 // Writable guest data regions (heap, mapped/physical memory, module .data): for debug/runtime memory scans.
 int kernel_data_regions(uint64_t *addr, uint64_t *size, int max) {
     int n = 0;
@@ -440,6 +542,7 @@ static void thread_free(KThread *t, bool join) {
     if (ntls_free < 1024) tls_free[ntls_free++] = t->tlr;
     kunlock();
     kcond_destroy(&t->cond);
+    free(t->dcache);
     free(t);
 }
 
@@ -450,7 +553,7 @@ static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int
     t->entry = entry;
     t->prio = t->base_prio = prio;
     t->core = core < 0 ? 0 : core & 3;  // (-2: the process's default core, 0)
-    t->core_held = -1;
+    t->core_held = t->core_waiting = -1;
     t->id = next_thread_id++;
     t->cpu.x[0] = arg;
     t->cpu.sp = stack_top & ~15ull;
@@ -1145,7 +1248,8 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 3: v = ALIAS_SIZE; break;
         case 4: v = HEAP_BASE; break;
         case 5: v = HEAP_MAX; break;
-        case 6: case 21: v = 0xCD500000ull; break;  // application memory (3.2 GB, as on hardware)
+        case 6: case 21: v = 0xCD500000ull + (HEAP_MAX - HEAP_MAX_CONSOLE); break;  // application memory (3.2 GB,
+                                                                                      // as on hardware; + game_memory_mb)
         case 7: case 22: v = heap_size + 0x4000000; break;
         case 8: v = 0; break;
         case 9: v = 0; break;
@@ -1284,14 +1388,35 @@ void kernel_log_guest_chain(void) {
     fprintf(stderr, "\n");
 }
 
+static void dump_threads_locked(void);
 static void dump_threads(void) {
-    static const char *const kinds[] = {"-", "mutex", "condvar", "arbiter"};
     klock();
+    dump_threads_locked();
+}
+// The same from a thread that must not block on the kernel lock (the window's: a hung game may hold it): the threads
+// when the lock is free within a second, else a line that says so (the holder is then the hang).
+void kernel_dump_threads_try(void) {
+    for (int i = 0; i < 100; i++) {
+        if (kmutex_trylock(&g_klock)) { dump_threads_locked(); return; }
+        plat_sleep_until_ns(plat_now_ns() + 10000000ull);
+    }
+    LOG("[threads] the kernel lock stayed taken for a second: not dumped\n");
+}
+static void dump_threads_locked(void) {
+    static const char *const kinds[] = {"-", "mutex", "condvar", "arbiter"};
     for (KThread *t = g_threads; t; t = t->anext) {
-        LOG("[threads] handle %x id %llx prio %d core %d %s wait %s %llx%s lr %llx\n", t->handle,
+        char cs[40] = "";  // the core token (runtime/kernel.c "cores"): held, or waited for
+        if (t->core_held >= 0) snprintf(cs, sizeof cs, " holds core %d", t->core_held);
+        else if (t->core_waiting >= 0) snprintf(cs, sizeof cs, " waits for core %d", t->core_waiting);
+        LOG("[threads] handle %x id %llx prio %d core %d %s wait %s %llx%s lr %llx%s\n", t->handle,
             (unsigned long long)t->id, t->prio, t->core, t->finished ? "finished" : t->started ? "running" : "created",
             kinds[t->wait_kind & 3], (unsigned long long)t->wait_addr, t->in_sync_wait ? " (WaitSynchronization)" : "",
-            (unsigned long long)t->cpu.x[30]);
+            (unsigned long long)t->cpu.x[30], cs);
+        if (t->started && !t->finished) {  // where its host thread is now (Windows): the guest function it runs
+            extern int sampler_thread_where(pthread_t host, char *out, size_t n);
+            char where[512];
+            if (sampler_thread_where(t->host, where, sizeof where) > 0) LOG("[threads]   host %s\n", where);
+        }
         if (t->wait_kind == WAIT_MUTEX || t->wait_kind == WAIT_CONDVAR) {  // the mutex word: its owner's handle
             uint64_t m = t->wait_kind == WAIT_MUTEX ? t->wait_addr : t->wait_mutex;
             LOG("[threads]   mutex %llx = %x\n", (unsigned long long)m, guest_mapped(m, 4) ? *u32p(m) : 0);

@@ -9,8 +9,9 @@ or developer only.
 | | player safe commands | developer commands |
 |---|---|---|
 | normal start | yes | no |
-| `SAVAGEWIND_DEV=1` | yes | yes |
+| `SAVAGEWIND_DEV=1`, or `-dev` on the command line | yes | yes |
 | `SAVAGEWIND_CONTROL=<port>` | yes | yes |
+| Companion apps switch or `SAVAGEWIND_COMPANION=<port>` | console: yes; companion socket: only the read-only ones | no |
 
 A normal start has no socket and no developer commands: they are not listed by `help`, not run, and answer
 `Unknown command`. `SAVAGEWIND_CONTROL=<port>` also opens the socket, `SAVAGEWIND_DEV=1` only unlocks the developer
@@ -27,10 +28,28 @@ python tools/swctl.py state
 A command is player safe when its entry in the table has the `CONTROL_PLAYER` flag (`runtime/control.h`). Leave the flag
 off for anything that writes memory or files, moves things or ends the game.
 
+## The companion socket
+
+Map and tracker apps can show where Link is while
+you play. They connect to a second kind of socket that only reads:
+
+- **Companion apps** on the start screen (Savage Wind Configuration) turns it on, on `127.0.0.1:7777`. It opens at once;
+  turning it off takes effect the next time Savage Wind starts. It is saved as `companion_apps` in `savagewind.ini`.
+- The launch option `SAVAGEWIND_COMPANION=<port>` does the same on another port.
+
+The companion socket runs only the commands with the `CONTROL_READ` flag: `help`, `ping`, `version`, `state`, `pos`,
+`camera` and `get`. Everything else, `exit` included, answers `Unknown command`, and developer mode stays off. It listens
+on `127.0.0.1` only, refuses HTTP requests like the developer socket, and speaks the same protocol (one line in, one
+JSON line out). When `SAVAGEWIND_CONTROL` is set as well, the developer socket is used instead and the companion socket
+is not opened.
+
+Give a new command `CONTROL_READ` only when it reads state and nothing else: no memory or file writes, no input, no
+movement, nothing that ends or pauses the game.
+
 ## The in-game console
 
-The same commands can be typed in the game: press F12 or the key below Esc, left of 1.
-The game gets no input while the console is open. The same key, F12 or Esc closes it. Up and Down walk through what you typed,
+The same commands can be typed in the game: press the key below Esc, left of 1 (`), or the key you bound to Console.
+The game gets no input while the console is open. The same key or Esc closes it. Up and Down walk through what you typed,
 Tab completes a command, Ctrl+V pastes from the system clipboard, `clear` empties the screen. The console is in English,
 like the command names and replies it shows.
 
@@ -60,6 +79,8 @@ Most of them rely on addresses found in game version 1.9.0 and are untested on o
 |---|---|
 | `ping` | Check that the game answers (data: `pong` = true) |
 | `time [freeze \| unfreeze \| set <0-24> \| <0-24>]` | Show the hour of the day. `set <hour>` or just `<hour>` sets it and keeps the clock running or frozen as it was. `freeze` holds the current hour, `unfreeze` continues from it at the normal speed. It writes both `WM_Time` buffers and lifts the early game 11:00 clock cap, without touching the paraglider quest flag. `SAVAGEWIND_TEST_TIME` still holds its configured hour |
+| `bloodmoon` | The game's own blood moon (runtime/blood_moon.c, Cheats > Blood moon now): the request waits until play resumes (console and menus closed, no loading screen or cutscene), then the game plays its cutscene and brings back the monsters and materials. An error outside the open world |
+| `collectibles` | Cheat. The Korok seeds and shrines found, in all of Hyrule and by region, and the towers activated: the counts Collectible hints on the map uses (data: `state`, `koroks`, `shrines_found`, `shrines_cleared`, `towers`). The first call after a load may say `reading` while the game's files and memory are read (`runtime/collectibles.c`) |
 | `rupees [<0-9999> \| lock \| unlock]` | Cheat. Without an argument: whether Infinite rupees is on and the last wallet count read. `<n>` sets the wallet once; `lock` turns on Infinite rupees (the wallet kept at 9999, the same as the overlay's Cheats tab) and `unlock` turns it off. The rupee count is found in the game's memory by a background thread, so the first write takes a few seconds (`runtime/rupees.c`). Like `set`, no settings file is written |
 | `weather [game \| no_rain \| no_storms \| clear \| cloudy \| rain \| heavy_rain \| snow \| heavy_snow \| thunderstorm \| thunder_rain \| sun_shower]` | Cheat. Without an argument: the weather setting and, with a world loaded, the weather now. `no_rain` turns any rain into clouds, `no_storms` turns thunderstorms into clouds or rain, a weather type holds it, and `game` gives the weather back to the game. The same as Weather in the overlay's Cheats tab: applied from the next frame, and a cutscene keeps its own weather (`runtime/weather.c`). Like `set`, no settings file is written |
 | `shot <file>` | Save a screenshot as PNG, on the machine the game runs on (Vulkan only for now). The file must be a `.png` inside the game's folder: a relative path without `..` |
@@ -83,7 +104,7 @@ Most of them rely on addresses found in game version 1.9.0 and are untested on o
 | `mem write <addr> <type> <value>` | Write one numeric value; rejects inaccessible ranges and values outside the type |
 | `mem scan <type> <value> [tolerance] [region=..] [from=.. to=..] [resident=1]`, `mem scan status`, `mem rescan <changed\|unchanged\|increased\|decreased\|equal <v>\|near <v> <tol>>`, `mem list [n]`, `mem reset` | Search guest memory for a value on a background thread and narrow the candidates, like a memory scanner. One session is shared by all clients. Poll `mem scan status` |
 | `mem path <root> <target> [depth=1..6] [window=16..65528]` | Find how to reach `target` from the object at `root`, as pointer offsets. Poll `mem path status`. Heap addresses move between runs but layouts do not, so a chain found once keeps working |
-| `give <actor or part of a name> [count]` | Put an item in the pouch through the game's own item get, on the next frame in play. Not an exact actor: the items whose name or actor has that text in them; one is given, several are listed. What went in the pouch is in the log (`[items] <actor>: value <n>, <added> of <asked>`): weapons, bows and shields stop when the player has no free slot |
+| `give <actor, part of a name or its pinyin> [count]` | Put an item in the pouch through the game's own item get, on the next frame in play. Not an exact actor: the items whose name, actor or pinyin has that text in them; one is given, several are listed. The pinyin is what the overlay's Search uses, so `give luyu` finds 鲈鱼 in a Chinese game. What went in the pouch is in the log (`[items] <actor>: value <n>, <added> of <asked>`): weapons, bows and shields stop when the player has no free slot |
 | `press <button> [frames]`, `hold <button>`, `release [<button>\|all]`, `stick <l\|r> <x> <y> [frames]`, `input` | Scripted controller input, merged with the real one. Buttons: a b x y l r zl zr plus minus up down left right lstick rstick. Sticks run from -1 to 1, positive y is up |
 
 To use `goto` with a line from an issue, run it in developer mode: `swctl goto "swr:1 x=... y=... z=... yaw=... pitch=... hour=..."`.

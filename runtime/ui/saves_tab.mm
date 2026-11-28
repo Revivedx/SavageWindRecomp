@@ -13,7 +13,7 @@
 //
 // Dates come from the file times of caption.sav (when the game wrote the slot): the save has no date of its own that
 // is known without the game's data. The play time is caption.sav's PlayTime flag when it has one, else not shown.
-#ifdef __APPLE__
+#ifdef SW_METAL
 #import <Metal/Metal.h>
 #endif
 #include <SDL3/SDL.h>
@@ -31,6 +31,7 @@
 
 #include "i18n.h"
 #include "imgui.h"
+#include "ui_theme.h"
 #include "option_rows.h"
 #include "saves_tab.h"
 
@@ -42,7 +43,7 @@ extern "C" {
 #include "../services/save_profiles.h"
 #include "../settings.h"
 SDL_Window *ui_window(void);
-#ifdef __APPLE__
+#ifdef SW_METAL
 void *ui_metal_device(void);
 #else
 uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);  // runtime/nvn/vulkan/imgui_glue.cpp
@@ -115,12 +116,12 @@ std::string save_dir() {
 }
 
 // ------------------------------------------------------------------ pictures
-#ifdef __APPLE__
+#ifdef SW_METAL
 std::vector<id<MTLTexture>> g_mtl;  // (ImGui only holds the pointer)
 #endif
 
 uint64_t texture_rgba(const unsigned char *px, int w, int h) {
-#ifdef __APPLE__
+#ifdef SW_METAL
     id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                    width:w height:h mipmapped:NO];
@@ -135,7 +136,7 @@ uint64_t texture_rgba(const unsigned char *px, int w, int h) {
 }
 
 void texture_free(uint64_t tex) {
-#ifdef __APPLE__
+#ifdef SW_METAL
     for (size_t i = 0; i < g_mtl.size(); i++)
         if ((uint64_t)(intptr_t)(__bridge void *)g_mtl[i] == tex) { g_mtl.erase(g_mtl.begin() + i); break; }
 #else
@@ -525,7 +526,7 @@ void profile_failure_text(int code, std::string *head, std::string *hint) {
 
 // The last job's result, as lines in the rows' pane
 void draw_result(int phase) {
-    const ImVec4 gold(0.93f, 0.76f, 0.33f, 1), bad(1, 0.5f, 0.4f, 1);
+    const ImVec4 gold = ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), bad(1, 0.5f, 0.4f, 1);
     ImGui::PushTextWrapPos(0);
     if (phase == WORKING) {
         ImGui::TextColored(gold, "%s", tr("Working..."));
@@ -612,7 +613,7 @@ void draw_confirm(int phase) {
     if (phase != CONFIRM) g_popup_shown = false;
     if (!g_export_dst.empty()) {
         if (!ImGui::BeginPopupModal("##exportok", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) return;
-        ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "%s", tr("Export this save?"));
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s", tr("Export this save?"));
         ImGui::PushTextWrapPos(fminf(ImGui::GetFontSize() * 34, ImGui::GetIO().DisplaySize.x * 0.7f));
         ImGui::TextWrapped("%s", fmt("Slots: %s", slot_list(g_rep).c_str()).c_str());
         ImGui::TextDisabled("%s", fmt("To: %s", shown_path(g_export_dst).c_str()).c_str());
@@ -640,7 +641,7 @@ void draw_confirm(int phase) {
         return;
     }
     if (!ImGui::BeginPopupModal("##importok", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) return;
-    ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "%s", tr("Import this save?"));
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s", tr("Import this save?"));
     ImGui::PushTextWrapPos(fminf(ImGui::GetFontSize() * 34, ImGui::GetIO().DisplaySize.x * 0.7f));  // (a small window too)
     ImGui::TextWrapped("%s", fmt("Slots: %s", slot_list(g_rep).c_str()).c_str());
     ImGui::TextDisabled("%s", fmt("From: %s", shown_path(g_rep.root).c_str()).c_str());

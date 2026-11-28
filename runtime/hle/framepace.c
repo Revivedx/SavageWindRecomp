@@ -1,4 +1,4 @@
-// Frame rate (Video > Frame rate): Off (no limit), 30, 60 (the default), 90, 120, 144, 165, 240 or 360 frames per second, and the game's
+// Frame rate (Video > Frame rate): Off (no limit), 30, 60 (the default), 72, 90, 120, 144, 165, 240 or 360 frames per second, and the game's
 // clock the same at every one of them. Shared by the macOS, Linux and Windows builds.
 //
 // How BOTW 1.8.2 keeps time (main module, runtime addresses):
@@ -39,6 +39,9 @@
 //   SAVAGEWIND_EVENT_FPS=<n>       frame rate in the events (default 0: the chosen one; 30: the console's)
 //   SAVAGEWIND_LOG_FRAMEPACE=<n>   every n clock updates: target, frame length, VFR ratio and interval
 //   SAVAGEWIND_NO_CONTROLLER_STEP=1  the controllers count presented frames (as the game does)
+//   SAVAGEWIND_GLIDE_DECAY=0       keep the paraglider's per-update velocity changes unscaled (guest behaviour) at
+//                                  all four stick-gated sites: fsub (+0x181c / +0x1824) and their fadd mirrors;
+//                                  default: scale all four by the frame ratio (experimental, confirmed in game)
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -237,6 +240,12 @@ int framepace_shop_panes(float *xy, int max) {
 }
 bool framepace_paused(void) { return in_menu(); }
 
+// F5 (#994): 30 fps until F5 again, over the frame rate setting, for the physics puzzles that misbehave at high frame
+// rates (a chest Cryonis lifts, chains, the Sand Seal); not saved
+static _Atomic bool g_cap30;
+bool framepace_cap30(void) { return g_cap30; }
+bool framepace_cap30_toggle(void) { return g_cap30 = !g_cap30; }
+
 int framepace_target(void) {
     static int forced = -2, movie = -2, menu = -2, event = -2;
     if (forced == -2) forced = env_int("SAVAGEWIND_FPS", -1);
@@ -253,6 +262,7 @@ int framepace_target(void) {
     if (menu > 0 && (fps == 0 || fps > menu) && in_menu()) fps = menu;
     if (event > 0 && (fps == 0 || fps > event) && in_event()) fps = event;
     if (in_event() && event_at_30() && (fps == 0 || fps > 30)) fps = 30;
+    if (g_cap30 && (fps == 0 || fps > 30)) fps = 30;
     return fps;
 }
 
@@ -272,7 +282,13 @@ static double vsync_cap(void) {
     // SAVAGEWIND_VSYNC_MARGIN=0: the cap at the refresh rate itself. The margin is for VRR; on a fixed-rate display (the
     // Steam Deck in Game Mode) it only costs frames: 87.6 shown at 89.9 Hz
     static int margin = -1;
+#ifdef __APPLE__
+    // macOS: no VRR for the game's window (MoltenVK's FIFO / Metal's display sync show at the panel's fixed rate), so
+    // no margin: 59 under FIFO at 60 Hz repeated a frame every second, a wiggle in the frame times (MacBook Air)
+    if (margin < 0) margin = getenv("SAVAGEWIND_VSYNC_MARGIN") && atoi(getenv("SAVAGEWIND_VSYNC_MARGIN")) != 0;
+#else
     if (margin < 0) margin = !getenv("SAVAGEWIND_VSYNC_MARGIN") || atoi(getenv("SAVAGEWIND_VSYNC_MARGIN")) != 0;
+#endif
     if (!margin) return hz >= 30 ? hz : 0;
     return hz >= 30 ? hz - hz * hz / 3600 : 0;
 }
@@ -290,13 +306,13 @@ static double on_refresh(double fps) {
 
 // With frame generation (Video > Frame generation, vulkan/framegen.cpp) a frame is made between each two the game
 // draws: the frame rate counts the presented frames, so the game draws at half of it (60 with 120 chosen).
-volatile int g_fg_active;  // (vulkan/device.c: the last frame was generated)
+volatile int g_fg_active;  // (vulkan/device.c: how many frames were generated for the last one drawn, 0..3)
 
 uint64_t framepace_period_ns(void) {
     int target = framepace_target();
     double fps = target > 0 ? target : FPS_CEILING, cap = vsync_cap();
     if (cap > 0 && fps > cap) fps = cap;
-    return (uint64_t)((g_fg_active ? 2e9 : 1e9) / on_refresh(fps) + 0.5);
+    return (uint64_t)((1 + g_fg_active) * 1e9 / on_refresh(fps) + 0.5);
 }
 
 // The frame loop's vsync wait: the present keeps the pace instead (1: skipped; 0: the game's own wait).
@@ -384,6 +400,16 @@ static void log_screens(void);
 // patched to scale a per-update step it doesn't scale itself
 static volatile float g_frame_ratio = 1;
 
+// TimeMgr also uses the normal clock increment for its cloud accumulator. The
+// native frame delta, time gates, and separate Blood Moon timer stay in the game.
+uint32_t rt_day_cycle_step(uint32_t bits) {
+    int length = g_settings.day_cycle_length;
+    if (length <= DAY_CYCLE_DEFAULT || length > DAY_CYCLE_MAX) return bits;
+    union { uint32_t u; float f; } step = { .u = bits };
+    step.f /= (float)length;
+    return step.u;
+}
+
 // An arrow's gravity in its fall, added once per update (tools/patches.py _arrow_gravity, #144): per console frame.
 // SAVAGEWIND_LOG_ARROW=1 logs each falling arrow's update (time, velocity before it).
 float rt_arrow_gravity(uint64_t arrow, float g) {
@@ -394,6 +420,31 @@ float rt_arrow_gravity(uint64_t arrow, float g) {
             (unsigned long long)arrow, g_frame_ratio, g, VF(float, arrow, 0x110), VF(float, arrow, 0x114),
             VF(float, arrow, 0x118));
     return g * g_frame_ratio;
+}
+
+// The paraglider's stick-gated update subtracts its OverSpeedDec parameter from velocity +0x181c / +0x1824 once per
+// guest update, with no time step (1.9.0 0x7000c866f0 / 0x7000c867b4): above 30 fps that bleeds a windbomb launch's
+// momentum ~9x faster than at 30. The subtraction is scaled by the frame's length in console frames by default;
+// SAVAGEWIND_GLIDE_DECAY=0 restores the guest's unscaled subtraction. At 30 fps (ratio 1) both are the guest's own
+// subtraction, bit for bit. The symmetric fix has been confirmed working in game.
+float rt_glide_overspeed_dec(float v, float dec) {
+    static int on = -1;
+    if (on < 0) on = env_int("SAVAGEWIND_GLIDE_DECAY", 1) != 0;
+    if (!on) return v - dec;
+    return v - dec * g_frame_ratio;
+}
+
+// The fadd mirrors of the two sites above: when a component's target is non-positive and it has fallen to or below
+// that target, the guest ADDS OverSpeedDec instead of subtracting it (1.9.0 0x7000c86718 / 0x7000c867dc). Scaling
+// the addition by the frame's length makes both directions agree; without it the negative component still loses
+// momentum at the raw rate while the positive one is scaled. The SAME read-once option controls all four sites:
+// SAVAGEWIND_GLIDE_DECAY=0 restores the guest's unscaled addition. At 30 fps (ratio 1) both are bit for bit the
+// guest's own addition. No sign/abs logic; the symmetric fix has been confirmed working in game.
+float rt_glide_overspeed_add(float v, float dec) {
+    static int on = -1;
+    if (on < 0) on = env_int("SAVAGEWIND_GLIDE_DECAY", 1) != 0;
+    if (!on) return v + dec;
+    return v + dec * g_frame_ratio;
 }
 
 // The physics step's solver microsteps (tools/patches.py _solver_steps, #161, #425): the game asks for delta frame x 6,
@@ -707,10 +758,13 @@ void rt_vfr_update(uint64_t vfr) {
     bool held = VF(uint8_t, vfr, VFR_OVERRIDE) && ratio > 1;  // (stage loading: the game asks for single steps)
     if (held) ratio = 1;
     extern bool freecam_active(void);
+    extern float assists_speed_scale(float ratio, bool active);
     if (freecam_active()) ratio = 0.001f;  // (the free camera: the world nearly stops)
+    bool speed_active = !paused && !held && !freecam_active() && !in_menu() && !in_event() && g_settings.game_speed != 100;
+    if (speed_active) ratio = assists_speed_scale(ratio, true);
     if (!paused) {
         given += ratio / 30.0;
-        if (held || fabs(real - given) > 0.25) real = given;  // (nothing owed for a deliberate slow down)
+        if (held || speed_active || fabs(real - given) > 0.25) real = given;  // (nothing owed for a deliberate slow down)
     }
     // The interval switches some of the game's code between its 60 fps and 30 fps ways: only on a lasting change of
     // the frame rate (above ~43 fps: 1; below ~35: 2; below ~23: 3), never back and forth from one frame to the next.

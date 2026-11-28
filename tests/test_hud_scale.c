@@ -69,6 +69,13 @@ int main(void) {
     assert(NEAR(correction[0], 1 / 1.5f) && correction[1] == 1);
     text[15] = -1;  // screen-space stamp sprites use a different transform
     assert(!hud_combined_shape(text, 128, .9f, correction));
+    // A text block at the layout's very middle (a sign's text, #947): only in a talk window
+    float centred[16] = {1.39091f, 0, 0, 0, 0, -2.22546f, 0, 0, 0, 0, -1.0002f, 987.29f, 0, 0, -1, 989.092f};
+    assert(!hud_combined_shape(centred, 128, .9f, correction));
+    assert(hud_combined_shape_at(centred, 128, .9f, correction, true));
+    assert(correction[0] == 1 && correction[1] == 1);
+    hud_edge_matrix(centred, -.1f);
+    assert(NEAR(centred[7] / centred[15] * 600, -60));
 
     // The event clears before the final MessageDialog stops drawing.
     bool held = hud_dialogue_holds(false, true, true);
@@ -194,6 +201,63 @@ int main(void) {
     assert(hud_quick_bar_px(512, 280, 1024, 768, 0.75) && hud_quick_bar_px(330, 300, 1024, 768, 0.75));
     assert(!hud_quick_bar_px(919, 622, 1024, 768, 0.75) && !hud_quick_bar_px(100, 60, 1024, 768, 0.75));
     assert(!hud_quick_bar_px(512, 230, 1024, 768, 0.75) && !hud_quick_bar_px(512, 384, 0, 768, 0.75));
+
+    // HUD at edges on wider windows (shape > 1)
+    assert(hud_edge_mode(true, 1.5f, false, false, false, false) == 1);
+    assert(hud_edge_mode(true, 1.5f, false, false, false, true) == 2);
+    assert(NEAR(hud_edge_dx(0.8f, 0.8f, 1.25f), 0.2f));
+    assert(NEAR(hud_edge_dx(-0.8f, 0.8f, 1.25f), -0.2f));
+    assert(NEAR(hud_edge_dx(0, 0.8f, 1.25f), 0));
+    assert(NEAR(hud_edge_dx(0.8f, 0.8f, 0.8f), 0));
+
+    float v_right[12] = {1, 0, 0, 400, 0, 1, 0, 0, 0, 0, 1, -1000};
+    project(v_right, m00, m11, 0, 0, &x0, &y0);
+    hud_edge_view_x(v_right, m00, 0.2f);
+    project(v_right, m00, m11, 0, 0, &a0, &b0);
+    assert(NEAR(a0, x0 + 0.2f) && NEAR(b0, y0));
+
+    float v_left[12] = {1, 0, 0, -400, 0, 1, 0, 0, 0, 0, 1, -1000};
+    project(v_left, m00, m11, 0, 0, &x0, &y0);
+    hud_edge_view_x(v_left, m00, -0.2f);
+    project(v_left, m00, m11, 0, 0, &a0, &b0);
+    assert(NEAR(a0, x0 - 0.2f) && NEAR(b0, y0));
+
+    float m_right[16] = {0.002f, 0, 0, 0.6f, 0, -0.003f, 0, 0.5f, 0, 0, 0, 0, 0, 0, -1, 1};
+    hud_edge_matrix_x(m_right, 0.2f);
+    assert(NEAR(m_right[3] / m_right[15], 0.8f));
+
+    // Scissor horizontal offset on 1280w display with shape 1.25 (edge_x = 0.8, shift is 640 * 0.2 = 128)
+    assert(NEAR(hud_edge_scissor_dx(1100, 1280, 1.25), 128.0));
+    assert(NEAR(hud_edge_scissor_dx(180, 1280, 1.25), -128.0));
+    assert(NEAR(hud_edge_scissor_dx(640, 1280, 1.25), 0.0));
+    assert(NEAR(hud_edge_scissor_dx(1100, 1280, 0.8), 0.0));
+
+    // A window's background capture: the source rectangle (c3[22..26]: offset, scale, rotation) narrowed on a wider
+    // window (#1093) and shortened on a taller one (#947); 16:9 untouched
+    {
+        float g[27] = {0};
+        g[22] = .1f, g[23] = -.2f, g[24] = .5f, g[25] = .25f;
+        assert(!hud_capture_crop(g, 1, 0) && g[24] == .5f && g[25] == .25f);
+        assert(hud_capture_crop(g, 4.0f / 3, 0));
+        assert(NEAR(g[24], .375f) && NEAR(g[25], .25f) && NEAR(g[22], .1f) && NEAR(g[23], -.2f));
+        g[24] = .5f;
+        assert(hud_capture_crop(g, .9f, 0));
+        assert(NEAR(g[24], .5f) && NEAR(g[25], .225f) && NEAR(g[23], -.2f));
+    }
+
+    // Combined matrix layout position recovery for shop text matching (#1126)
+    {
+        float m11_16_9 = 2.7474774f, m00_16_9 = m11_16_9 / (16.0f / 9.0f), lx, ly;
+        float m_tall[16] = {m00_16_9, 0, 0, m00_16_9 * 320.0f, 0, -m11_16_9 * 0.9f, 0, m11_16_9 * 0.9f * 210.0f,
+                            0, 0, 0, 0, 0, 0, -1, 1000};
+        hud_combined_layout_xy(m_tall, 0.9f, &lx, &ly);
+        assert(NEAR(lx, 320.0f) && NEAR(ly, 210.0f));
+
+        float m_wide[16] = {m00_16_9 / 1.3125f, 0, 0, (m00_16_9 / 1.3125f) * -280.0f, 0, -m11_16_9, 0, m11_16_9 * -190.0f,
+                            0, 0, 0, 0, 0, 0, -1, 1000};
+        hud_combined_layout_xy(m_wide, 1.3125f, &lx, &ly);
+        assert(NEAR(lx, -280.0f) && NEAR(ly, -190.0f));
+    }
 
     puts("PASS: hud_scale");
 }

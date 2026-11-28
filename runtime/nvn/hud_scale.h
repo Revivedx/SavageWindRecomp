@@ -59,16 +59,31 @@ static inline void hud_scale_view(float *v, float s, float m00, float m11, float
 }
 
 // Combined HUD matrices need the flat console projection corrected once. ui2d glyphs (128 bytes, Y flipped)
-// already use the taller projection, including nonuniform scale during a location title's appearance.
-static inline bool hud_combined_shape(const float *m, unsigned long long size, float shape, float scale[2]) {
+// already use the taller projection, including nonuniform scale during a location title's appearance. A text placed
+// at the layout's very middle has no translation; in a talk window it is still part of the window (centred_ok): a
+// sign's text block sits there, and on a taller window with HUD at edges it stayed while its box went down to the
+// bottom edge with the rest of the talk window, the text above the box (#947).
+static inline bool hud_combined_shape_at(const float *m, unsigned long long size, float shape, float scale[2],
+                                         bool centred_ok) {
     if (!(m[0] > 0 && m[5] != 0 && m[14] == -1 && m[15] > 0 &&
-          !m[1] && !m[2] && !m[4] && !m[6] && !m[8] && !m[9] && !m[12] && !m[13] && (m[3] || m[7])))
+          !m[1] && !m[2] && !m[4] && !m[6] && !m[8] && !m[9] && !m[12] && !m[13] && (m[3] || m[7] || centred_ok)))
         return false;
     bool flat = fabsf(fabsf(m[5]) / m[0] - 16.0f / 9.0f) < 0.002f;
     if (!flat && !(shape < 1 && size == 128 && m[5] < 0)) return false;
     scale[0] = flat && shape > 1 ? 1 / shape : 1;
     scale[1] = flat && shape < 1 ? shape : 1;
     return true;
+}
+static inline bool hud_combined_shape(const float *m, unsigned long long size, float shape, float scale[2]) {
+    return hud_combined_shape_at(m, size, shape, scale, false);
+}
+
+// Recover the 16:9 layout translation (x, y) from a combined projection * view matrix already reshaped for `shape`.
+static inline void hud_combined_layout_xy(const float *m, float shape, float *lx, float *ly) {
+    float m11 = 2.7474774f * fminf(shape, 1.0f);
+    float m00 = 2.7474774f / (16.0f / 9.0f) / fmaxf(shape, 1.0f);
+    *lx = m[3] / m00;
+    *ly = m[7] / m11;
 }
 
 // A matrix with the view already in it (4 x 4 rows, row 3 its w: text, the clock)
@@ -114,7 +129,7 @@ static inline bool hud_dialogue_holds(bool held, bool event, bool draws) {
 // window's edge while the box and its text stayed in the 16:9 band (#599), and the area name, still fading out when an
 // event starts, stays at the edge instead of dropping into the band.
 static inline int hud_edge_mode(bool setting, float shape, bool menu, bool title, bool loading, bool event) {
-    if (!setting || shape >= 1 || menu || title || loading) return 0;
+    if (!setting || fabsf(shape - 1.0f) < 0.005f || menu || title || loading) return 0;
     return event ? 2 : 1;
 }
 
@@ -155,6 +170,46 @@ static inline double hud_edge_scissor_dy(double y_center, double gh, double shap
     return dir * (gh / 2.0) * (1.0 - shape);
 }
 
+// A HUD part kept whole (ui_layout.c, rt_ui_layout_pane_draw): all its panes take the part's anchor instead of each
+// the zone of its own centre. The champions' abilities are a column from the top-left zone into the middle one: each
+// icon and each count went to the anchor of the zone it was in, so at another HUD size the column broke apart and
+// icons left their counts (#913). The scope marker carries the part's layout kind (UI_LAYOUT_*, ui_layout.h) in the low
+// bits and its anchor, -1, 0 or 1 on each axis, above them.
+enum { HUD_KIND_MASK = 0xf, HUD_GROUP = 0x10, HUD_WORLD_3D = 0x200 };
+static inline unsigned hud_group_kind(unsigned kind, int ax, int ay) {
+    return HUD_GROUP | (kind & HUD_KIND_MASK) | (unsigned)(ax + 1) << 5 | (unsigned)(ay + 1) << 7;
+}
+static inline int hud_group_ax(unsigned kind) { return (int)(kind >> 5 & 3) - 1; }
+static inline int hud_group_ay(unsigned kind) { return (int)(kind >> 7 & 3) - 1; }
+// On windows wider than 16:9 (shape > 1), outer horizontal anchors move from the 16:9 edge (1/shape) to the window edge (1)
+static inline float hud_edge_dx(float ax, float edge_x, float shape) {
+    if (shape <= 1 || edge_x <= 0) return 0;
+    return (ax / edge_x) * (1.0f - edge_x);
+}
+
+// Offset a pane's view matrix horizontally by dx in projected coordinates
+static inline void hud_edge_view_x(float *v, float m00, float dx) {
+    if (dx == 0) return;
+    for (int k = 0; k < 4; k++)
+        v[k] -= dx / m00 * v[8 + k];
+}
+
+// Offset a matrix with the view already in it (text, the clock) horizontally by dx
+static inline void hud_edge_matrix_x(float *m, float dx) {
+    if (dx == 0) return;
+    for (int k = 0; k < 4; k++)
+        m[k] += dx * m[12 + k];
+}
+
+// Offset a scissor rectangle horizontally on a screen wider than 16:9
+static inline double hud_edge_scissor_dx(double x_center, double gw, double shape) {
+    if (shape <= 1 || gw <= 0) return 0;
+    double edge_x = 1.0 / shape;
+    float mx = (float)(x_center / gw * 2.0 - 1.0);
+    double dir = mx > edge_x / 3.0 ? 1.0 : mx < -edge_x / 3.0 ? -1.0 : 0.0;
+    return dir * (gw / 2.0) * (1.0 - edge_x);
+}
+
 // Executing scopes may nest through cached command lists. Overflow preserves the outer owner.
 typedef struct { unsigned kind, depth, overflow, parent[16]; } HudScope;
 static inline void hud_scope_enter(HudScope *s, unsigned kind) {
@@ -169,9 +224,15 @@ static inline void hud_scope_leave(HudScope *s) {
 
 // A window's local background capture samples the final image in console UV coordinates.
 // Reshape that source rectangle and move its center with the window, leaving the local mask alone.
+// A taller window's final image has more rows than the 16:9 band the window sits in (height x shape); a wider one's
+// more columns (width / shape: #1093, a 21:9 screen's conversation box showed the scene beside it).
 static inline bool hud_capture_crop(float *g, float shape, float dy) {
-    if (!(shape > 0 && shape < 1 && isfinite(g[22]) && isfinite(g[23]) &&
+    if (!(shape > 0 && shape != 1 && isfinite(g[22]) && isfinite(g[23]) &&
           isfinite(g[24]) && g[24] > 0 && isfinite(g[25]) && g[25] > 0 && isfinite(g[26]))) return false;
+    if (shape > 1) {
+        g[24] /= shape;
+        return true;
+    }
     g[25] *= shape;
     float shift = -dy / (2 * g[25]);
     g[22] += sinf(g[26]) * shift;

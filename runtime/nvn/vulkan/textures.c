@@ -20,6 +20,7 @@
 #include "../hw_illust.h"
 #include "../renderer.h"
 #include "../../platform.h"
+#include "../text_redraw.h"
 #include "../text_upscale.h"
 
 // ================================================================== formats
@@ -158,6 +159,17 @@ static bool format_supports(VkFormat f, VkFormatFeatureFlags want) {
     return (p.optimalTilingFeatures & want) == want;
 }
 
+// SAVAGEWIND_VK_ASTC_CPU=1: ASTC textures decoded on the CPU even where the driver samples them itself, to tell a
+// driver's ASTC decoding apart from ours when a surface has wrong colours on one graphics card (#1066, Intel Iris Xe)
+static bool astc_cpu_forced(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = getenv("SAVAGEWIND_VK_ASTC_CPU") != NULL;
+        if (on) LOG("[vk] ASTC textures decoded on the CPU (SAVAGEWIND_VK_ASTC_CPU)\n");
+    }
+    return on;
+}
+
 static bool format_is_float(VkFormat f) {  // (uncompressed: these can hold NaN and Inf)
     switch (f) {
     case VK_FORMAT_R16_SFLOAT: case VK_FORMAT_R16G16_SFLOAT: case VK_FORMAT_R16G16B16_SFLOAT:
@@ -180,6 +192,10 @@ static bool format_is_float(VkFormat f) {  // (uncompressed: these can hold NaN 
 //             2048 to 8192) they are made at instead of the game's (output_scale.c shadow_map_size). Also
 //             their half-size copy (R16 448x448x3, the max of each 2x2), at the same factor: water and the other
 //             forward-shaded surfaces take their shadows from it (issue #101)
+//   RS_MAP    AppMap's terrain capture (2250x1080: its 1500x720 layout at 1.5x, exec.c map_capture_patch): RS_OUT's
+//             vertical scale on both axes. At its guest size it held one map texel per 1080p pixel, so at 4K the map
+//             was the 1080p picture stretched 2x. Also the HUD minimap's capture (288x288: its 192x192 pane at 1.5x,
+//             drawn from the map tiles and put through the round mask onto the HUD), for the same reason
 static float g_rs[4][2] = {{1, 1}, {1, 1}, {1, 1}, {1, 1}};
 static uint32_t g_shadow_size;
 void renderer_get_scale(float *sx, float *sy) { *sx = g_rs[RS_OUT][0]; *sy = g_rs[RS_OUT][1]; }
@@ -191,6 +207,7 @@ void renderer_set_shadow_size(uint32_t n) {  // (never past what the GPU can mak
 }
 uint64_t renderer_present_count(void);
 static float rs_want(const TexBackend *b, int axis) {  // the scale a texture of b's group is wanted at now
+    if (b->rs_group == RS_MAP) return g_rs[RS_OUT][1];
     if (b->rs_group != RS_SHADOW) return g_rs[b->rs_group][axis];
     // (square) bigger than the game's (High and up), or smaller (Potato); 0: the game's own
     return b->guest_w && g_shadow_size && g_shadow_size != b->guest_w ? (float)g_shadow_size / (float)b->guest_w : 1.0f;
@@ -238,6 +255,8 @@ static uint8_t tex_scale_group(const NvnTexture *t) {
         return RS_SHADOW;
     if (!vk_shadow_direct() && vk_is_shadow_copy(t)) return RS_SHADOW;  // (the copy's readers use the cascades instead)
     if ((t->target != 1 && t->target != 4) || t->samples > 1 || !(t->flags & 9) || t->width < 32 || t->height < 16) return RS_NONE;
+    if (t->target == 1 && t->width == 2250 && t->height == 1080) return RS_MAP;  // (and its depth target, if any)
+    if (t->target == 1 && t->width == 288 && t->height == 288 && t->format == 0x3d) return RS_MAP;  // (the minimap's)
     float a = (float)t->width / (float)t->height;
     if (a < 1.74f || a > 1.81f) return RS_NONE;
     if (t->flags & 1) return RS_OUT;  // NVN_TEXTURE_FLAGS_DISPLAY: the images the game presents
@@ -413,8 +432,9 @@ VkFormat vk_view_format(TexBackend *b, VkFormat want) {
 // A HUD button drawing (glyphs_apply_layout)? Sharper menus must leave those alone, or they keep the Switch's icons (#613).
 // They are recognised deswizzled, so the check can't be made on the texels as stored.
 static bool hud_button_texture(NvnTexture *t) {
-    if (t->format != 0x01 || t->width > 100 || t->height > 100) return false;
+    if (t->format != 0x01 || t->width > 100 || t->height > 100 || t->target != 1 || !t->addr) return false;
     LevelLayout l = tegra_level(&t->layout, 0);
+    if (l.d > 1) return false;  // (the buffer below holds one 2D level: a small R8 volume overran it)
     uint8_t *lin = malloc((uint64_t)l.wb * l.hb);
     if (!lin) return false;
     tegra_deswizzle((const uint8_t *)(uintptr_t)t->addr, lin, l.wb, l.hb, l.d, 1, l.block_height_log2, l.block_depth_log2);
@@ -533,11 +553,14 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     // Gameplay > Sharper text: a font sheet of the game (BC4, or R8 for NormalS_00) gets an image larger than the game
     // knows of. Its texture coordinates are fractions of the sheet, so nothing else changes.
     b->text_scale = 0;
+    b->text_info = NULL;
+    b->text_wait = 0;
     uint64_t sheet_bytes = (uint64_t)t->width * t->height / (t->format == 0x49 ? 2 : 1);
     if (g_settings.sharper_text && !b->gpu_bc4 && (t->format == 0x49 || t->format == 0x01) && t->pool &&
         t->layout.levels == 1 && t->addr >= t->pool->storage && t->addr + sheet_bytes <= t->pool->storage + t->pool->size &&
         text_sheet_known((const uint8_t *)(uintptr_t)t->addr, sheet_bytes)) {
         b->text_scale = (uint8_t)g_settings.sharper_text;
+        b->text_info = text_sheet_info((const uint8_t *)(uintptr_t)t->addr, sheet_bytes);
         b->bc4_cpu = t->format == 0x49;
         vf = VK_FORMAT_R8_UNORM;
         LOG("[vk] sharper text: font sheet %ux%u (nvn %#x) enlarged %ux\n", t->width, t->height, t->format, b->text_scale);
@@ -564,13 +587,33 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         th *= b->text_scale;
         levels = b->text_scale == 4 ? 3 : 2;
     }
+    // Gameplay > Sharper text, the button icons: glyphs.c draws their sheet (External_00), and the HUD's own button
+    // textures (the action prompt's button, 48x48, shown at about 56 pixels at 1440p), at the larger size instead of
+    // enlarging them, so they get an image of that size, with mip levels like the font sheets
+    b->glyph_scale = 0;
+    bool glyph_sheet = g_settings.sharper_text && t->format == 0x49 && t->pool &&
+                       glyphs_sheet_known(t->addr, t->pool->storage, t->pool->storage + t->pool->size, t->format, t->width, t->height);
+    bool hud_icon = g_settings.sharper_text && !glyph_sheet && t->format == 0x01 && !nvn_texture_flags_pitch(t->flags) && t->pool &&
+                    t->addr >= t->pool->storage && t->addr + tegra_layer_size(&t->layout) <= t->pool->storage + t->pool->size &&
+                    hud_button_texture(t);
+    if (!b->text_scale && g_settings.sharper_text && !b->gpu_bc4 && t->layout.levels == 1 && (glyph_sheet || hud_icon)) {
+        b->glyph_scale = (uint8_t)g_settings.sharper_text;
+        b->bc4_cpu = glyph_sheet;
+        vf = VK_FORMAT_R8_UNORM;
+        LOG("[vk] sharper text: button %s %ux%u drawn %ux\n", glyph_sheet ? "glyph sheet" : "texture", t->width, t->height,
+            b->glyph_scale);
+        tw *= b->glyph_scale;
+        th *= b->glyph_scale;
+        levels = b->glyph_scale == 4 ? 3 : 2;
+    }
     b->heart_half = !b->text_scale && !b->scalable && heart_half_texture(t);
     if (b->heart_half) {
         LOG("[vk] half heart: %ux wider, cut sharply at the centre\n", HEART_SCALE);
         tw = 48 * HEART_SCALE;
     }
-    if (!b->bc4_cpu && !format_supports(vf, need)) {
-        bool astc = vf >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && vf <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
+    bool astc_vf = vf >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && vf <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
+    if (!b->bc4_cpu && (!format_supports(vf, need) || (astc_vf && astc_cpu_forced()))) {
+        bool astc = astc_vf;
         const FormatInfo *fi = t->layout.fmt;
         if (astc && fi && fi->bpb == 16) {  // desktop GPUs: decoded on the CPU into an RGBA8 image of the same colour space
             b->astc_bw = fi->bw;
@@ -722,6 +765,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         if (clear_3d) LOG("[vk] new 3D images cleared too (SAVAGEWIND_VK_CLEAR_3D)\n");
     }
     if (type == VK_IMAGE_TYPE_3D && !clear_3d) float_rt = false;
+    b->cleared_new = depthfmt || b->scalable || float_rt;
     if ((b->scalable || float_rt) && !depthfmt) {  // (scalable: made again at a new scale, no stale memory in what frames keep)
         VkCommandBuffer cb = vk_upload_cmd();
         VkClearColorValue zero = {{0}};
@@ -871,8 +915,11 @@ SLOT_LIST(holders, NvnTexture, backend_slot) // textures holding an image
 
 static uint64_t g_kept_bytes;
 
+static void tww_release(TexWW *w);
+
 static void free_backend(TexBackend *b) {
     if (b->kept) g_kept_bytes -= b->kept_bytes;
+    tww_release(&b->ww);
     keyed_remove(b);
     idle_remove(b);
     images_remove(b);
@@ -887,10 +934,23 @@ static void free_backend(TexBackend *b) {
 // Past PARK_FRAMES such an image is kept, with a hash of the guest memory under it, up to KEEP_BUDGET bytes (the oldest
 // go first); a texture made there again takes it back if that memory is unchanged (else the CPU reused it: a new image).
 // SAVAGEWIND_NO_KEEP_IMAGES=1: freed after PARK_FRAMES, as before.
+// Both limits count an image at its size on the console. A target scaled to the window (RS_SCENE, RS_OUT) or to
+// Video > Shadow resolution (RS_SHADOW) takes sx x sy times its console bytes, so with plain bytes the window's
+// resolution decided what was kept. BOTW lets go of its scene targets while a quick menu is up (weapons, shields,
+// runes) and makes them again in the same memory when it closes. At 1080p the scene's depth (1920x1080 D32, 8 MB)
+// was kept and taken back. At 4K (3840x2160, 33 MB) it was freed at each opening and made again at each closing,
+// and ReShade's depth add-on, when the depth-stencil it uses is destroyed, sleeps 500 ms in that thread: a half-second
+// stall at every quick menu, only at 4K. Scaled images over KEEP_MAX_IMAGE bytes are kept only while the video
+// memory has room (under VRAM_TRIM_TARGET of the budget).
 #define KEEP_MAX_IMAGE (16ull << 20)
 #define KEEP_BUDGET (192ull << 20)
 static uint64_t hash_full(const uint8_t *p, uint64_t n);
 static uint64_t storage_size(const NvnTexture *t);
+
+static uint64_t keep_console_bytes(const TexBackend *b, uint64_t bytes) {
+    double area = b->scalable ? (double)b->sx * b->sy : 1;
+    return area > 1 ? (uint64_t)(bytes / area) : bytes;
+}
 
 static bool keep_ok(TexBackend *b, uint64_t *bytes) {
     static int off = -1;
@@ -899,8 +959,14 @@ static bool keep_ok(TexBackend *b, uint64_t *bytes) {
         return false;
     VmaAllocationInfo ai;
     vmaGetAllocationInfo(g_vk.vma, b->mem, &ai);
-    *bytes = ai.size;
-    return ai.size <= KEEP_MAX_IMAGE;
+    *bytes = keep_console_bytes(b, ai.size);
+    if (*bytes > KEEP_MAX_IMAGE) return false;
+    if (ai.size > KEEP_MAX_IMAGE) {  // (scaled past the plain limit: only with room in video memory)
+        uint64_t allocated, budget;
+        vram_device_local_allocated(&allocated, &budget);
+        if (!budget || allocated > (uint64_t)(budget * VRAM_TRIM_TARGET)) return false;
+    }
+    return true;
 }
 
 // At most SAVAGEWIND_TEX_FREE_MAX images freed a frame (64), the oldest first: an area the game lets go of
@@ -940,11 +1006,22 @@ static void idle_expire(void) {  // (gpu lock held)
         g_kept_bytes += bytes;
     }
     while (g_kept_bytes > KEEP_BUDGET) {
-        TexBackend *old = NULL;
-        for (int i = 0; i < g_nidle; i++)
-            if (g_idle[i]->kept && (!old || g_idle[i]->idle_frame < old->idle_frame)) old = g_idle[i];
-        if (!old) break;
-        free_backend(old);
+        // Evict up to 32 oldest kept entries per scan of g_idle to avoid O(N^2) scans during area transitions.
+        TexBackend *batch[32];
+        int nb = 0;
+        for (int i = 0; i < g_nidle; i++) {
+            TexBackend *t = g_idle[i];
+            if (!t->kept) continue;
+            if (nb == 32 && t->idle_frame >= batch[31]->idle_frame) continue;
+            int pos = nb < 32 ? nb++ : 31;
+            while (pos > 0 && batch[pos - 1]->idle_frame > t->idle_frame) {
+                batch[pos] = batch[pos - 1];
+                pos--;
+            }
+            batch[pos] = t;
+        }
+        if (!nb) break;
+        for (int i = 0; i < nb && g_kept_bytes > KEEP_BUDGET; i++) free_backend(batch[i]);
     }
     static uint64_t last_log;
     if (due > expire_max && now - last_log > 600) {
@@ -1170,6 +1247,156 @@ static uint64_t fnv_sample(const uint8_t *p, uint64_t n) {
     return h ^ n;
 }
 
+// TWW-BEGIN
+// ---- change detection from the write watch (SAVAGEWIND_VK_CPU_OPTS bit 32)
+// A texture whose storage holds whole 4K pages is not sampled every 8th frame and hashed in full every 120th: Windows says
+// whether any of those pages was written since the texture last read them (plat_any_written, ~0.6 us), and only then is
+// it hashed in full (exact, so it also finds what a sample missed). Windows keeps one flag per page and a query that
+// resets it clears it for whoever asks next, so the flags are shared with care (all of it runs under the GPU lock):
+//  - a texture owns its whole pages alone (tww_claim); one whose pages are another's keeps the sampled hashes;
+//  - the heap copy (exec.c) resets the flags of every page its spans hold, textures' included, and hands those pages
+//    over (vk_tex_pages_written -> tww_dirty), which a texture reads with the flags;
+//  - a texture never resets a page that holds geometry (vk_heap_geometry_any): those flags are the heap copy's;
+//  - the partial pages at either end of the storage may be a neighbor's: those bytes are hashed at every check.
+// The order that matters: its pages' flags are reset before the storage is read, so a write after the read shows again.
+#define TWW_PAGES ((GUEST_HI - GUEST_LO) >> 12)
+#define TWW_MIN_PAGES 4      // fewer whole pages: hashing them is as cheap as asking
+#define TWW_MIN_PAGES_DYN 16
+#define TWW_MAX_PAGES 4096   // (the page list's size; a larger texture is hashed as before)
+
+static uint64_t *tww_dirty;  // a bit per guest page: its flag was reset by the heap copy since a texture last looked
+static uint32_t *tww_claim;  // the TexWW token of the texture holding each page, 0: none
+static pthread_mutex_t tww_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t tww_token_next;
+static uint64_t tww_pagebuf[TWW_MAX_PAGES + 1];
+static uint64_t tww_stat_skip, tww_stat_written, tww_stat_missed, tww_stat_armed, tww_stat_refused;
+
+void vk_tex_ww_stats(uint64_t out[5]) {
+    out[0] = tww_stat_skip, out[1] = tww_stat_written, out[2] = tww_stat_missed, out[3] = tww_stat_armed, out[4] = tww_stat_refused;
+}
+
+static void tww_dirty_set(uint64_t page) {
+    uint64_t *d = __atomic_load_n(&tww_dirty, __ATOMIC_ACQUIRE);
+    if (d && page < TWW_PAGES) __atomic_fetch_or(&d[page >> 6], 1ull << (page & 63), __ATOMIC_RELAXED);
+}
+
+void vk_tex_pages_written(const uint64_t *pages, long n) {
+    if (!__atomic_load_n(&tww_dirty, __ATOMIC_ACQUIRE)) return;
+    for (long i = 0; i < n; i++)
+        if (pages[i] >= GUEST_LO && pages[i] < GUEST_HI) tww_dirty_set((pages[i] - GUEST_LO) >> 12);
+}
+
+void vk_tex_range_written(uint64_t addr, uint64_t size) {
+    if (!size || !__atomic_load_n(&tww_dirty, __ATOMIC_ACQUIRE)) return;
+    uint64_t lo = addr < GUEST_LO ? GUEST_LO : addr, hi = addr + size > GUEST_HI ? GUEST_HI : addr + size;
+    for (uint64_t p = lo < hi ? (lo - GUEST_LO) >> 12 : 1, e = lo < hi ? (hi - 1 - GUEST_LO) >> 12 : 0; p <= e; p++) tww_dirty_set(p);
+}
+
+static uint64_t tww_word_mask(uint64_t p, uint64_t e, uint64_t *take) {
+    uint64_t t = 64 - (p & 63);
+    if (t > e - p) t = e - p;
+    *take = t;
+    return (t == 64 ? ~0ull : (1ull << t) - 1) << (p & 63);
+}
+
+static bool tww_dirty_any(uint64_t first, uint64_t n) {
+    uint64_t *d = __atomic_load_n(&tww_dirty, __ATOMIC_ACQUIRE);
+    if (!d) return false;
+    for (uint64_t p = first, e = first + n, take; p < e; p += take)
+        if (__atomic_load_n(&d[p >> 6], __ATOMIC_RELAXED) & tww_word_mask(p, e, &take)) return true;
+    return false;
+}
+
+static void tww_dirty_clear(uint64_t first, uint64_t n) {
+    uint64_t *d = __atomic_load_n(&tww_dirty, __ATOMIC_ACQUIRE);
+    if (!d) return;
+    for (uint64_t p = first, e = first + n, take; p < e; p += take)
+        __atomic_fetch_and(&d[p >> 6], ~tww_word_mask(p, e, &take), __ATOMIC_RELAXED);
+}
+
+// The whole pages inside [addr, addr + total): their first page (from GUEST_LO) and count
+static bool tww_range(uint64_t addr, uint64_t total, uint64_t *first, uint64_t *n) {
+    uint64_t lo = (addr + 4095) & ~4095ull, hi = (addr + total) & ~4095ull;
+    if (addr < GUEST_LO || addr + total > GUEST_HI || hi <= lo) return false;
+    *first = (lo - GUEST_LO) >> 12;
+    *n = (hi - lo) >> 12;
+    return true;
+}
+
+// Hash of the bytes before the first whole page and after the last (under 8 KB)
+static uint64_t tww_edge(const uint8_t *mem, uint64_t addr, uint64_t total, uint64_t lo, uint64_t hi) {
+    return hash_full(mem, lo - addr) ^ (hash_full(mem + (hi - addr), addr + total - hi) * 0x9E3779B97F4A7C15ull);
+}
+
+static void tww_release_locked(TexWW *w) {
+    if (!w->token) return;
+    for (uint64_t p = w->page0, e = w->page0 + w->npages; p < e; p++)
+        if (tww_claim[p] == w->token) tww_claim[p] = 0;
+    w->token = 0;
+}
+
+static void tww_release(TexWW *w) {
+    if (!w->token) return;
+    pthread_mutex_lock(&tww_lock);
+    tww_release_locked(w);
+    pthread_mutex_unlock(&tww_lock);
+}
+
+// Takes the texture's whole pages for the watch and resets their flags. To be called just before its storage is read in
+// full, which is what the flags are then relative to. False: not armed (too small or large, a page is another's or holds
+// geometry, no write watch): the texture is checked as before.
+static bool tww_arm(TexWW *w, const uint8_t *mem, uint64_t addr, uint64_t total, bool dynamic, uint64_t frame) {
+    uint64_t first, n;
+    if (!tww_range(addr, total, &first, &n) || n < (dynamic ? TWW_MIN_PAGES_DYN : TWW_MIN_PAGES) || n > TWW_MAX_PAGES) {
+        tww_release(w);
+        return false;
+    }
+    if (frame < w->retry) return false;
+    pthread_mutex_lock(&tww_lock);
+    if (!tww_claim) {
+        uint32_t *c = calloc(TWW_PAGES, sizeof *c);
+        uint64_t *d = calloc((TWW_PAGES + 63) / 64, sizeof *d);
+        if (!c || !d) { free(c), free(d); pthread_mutex_unlock(&tww_lock); w->retry = frame + 600; return false; }
+        tww_claim = c;
+        __atomic_store_n(&tww_dirty, d, __ATOMIC_RELEASE);
+    }
+    if (w->token && (w->page0 != first || w->npages != n)) tww_release_locked(w);
+    if (!w->token) {
+        for (uint64_t p = first; p < first + n; p++)
+            if (tww_claim[p]) { w->retry = frame + 120; tww_stat_refused++; pthread_mutex_unlock(&tww_lock); return false; }
+        if (++tww_token_next == 0) ++tww_token_next;
+        w->token = tww_token_next;
+        w->page0 = first, w->npages = (uint32_t)n;
+        for (uint64_t p = first; p < first + n; p++) tww_claim[p] = w->token;
+    }
+    uint64_t lo = GUEST_LO + (first << 12), hi = lo + (n << 12);
+    if (vk_heap_geometry_any(lo, hi) || plat_written_pages(lo, hi - lo, tww_pagebuf, TWW_MAX_PAGES + 1) < 0) {
+        tww_release_locked(w);
+        w->retry = frame + 600;
+        tww_stat_refused++;
+        pthread_mutex_unlock(&tww_lock);
+        return false;
+    }
+    tww_dirty_clear(first, n);  // (after the reset: a page the heap copy reset before it is in the read that follows)
+    w->addr = addr, w->total = total;
+    w->edge = tww_edge(mem, addr, total, lo, hi);
+    tww_stat_armed++;
+    pthread_mutex_unlock(&tww_lock);
+    return true;
+}
+
+// 0: nothing in the storage was written since tww_arm; 1: something may have been; -1: not armed
+static int tww_check(TexWW *w, const uint8_t *mem, uint64_t addr, uint64_t total) {
+    if (!w->token) return -1;
+    if (w->addr != addr || w->total != total) { tww_release(w); return -1; }
+    uint64_t lo = GUEST_LO + (w->page0 << 12), hi = lo + ((uint64_t)w->npages << 12);
+    int r = plat_any_written(lo, hi - lo);
+    if (r < 0) { tww_release(w); return -1; }
+    if (r > 0 || tww_dirty_any(w->page0, w->npages)) return 1;
+    return tww_edge(mem, addr, total, lo, hi) != w->edge;
+}
+// TWW-END
+
 static pthread_mutex_t pending_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void upload_scaled(VkCommandBuffer cb, TexBackend *b, VkSpan s, VkBufferImageCopy rg, uint32_t gw, uint32_t gh);
@@ -1239,6 +1466,29 @@ static void upload_texture(NvnTexture *t, TexBackend *b, bool written) {
     static int always_full = -1;
     if (always_full < 0) always_full = getenv("SAVAGEWIND_TEX_FULLHASH") ? 1 : 0;
     bool full = b->dynamic || !b->uploaded || always_full;
+    static int ww_state = -1, ww_validate;  // (the write watch is there, and the check is verified by a hash)
+    if (ww_state < 0) {
+        ww_state = plat_any_written(GUEST_LO, 4096) >= 0;
+        ww_validate = getenv("SAVAGEWIND_TEX_WW_VALIDATE") != NULL;
+    }
+    bool ww = ww_state && !always_full && (vk_cpu_opts() & 32);
+    if (ww && !written && b->uploaded) {
+        int st = tww_check(&b->ww, mem, t->addr, total);
+        if (st == 0) {
+            if (!ww_validate || hash_full(mem, total) == b->data_hash) { tww_stat_skip++; SW_TALLY("tex/ww unchanged"); return; }
+            static int logged;  // (a write the watch missed: this texture keeps the hashes from now on)
+            if (logged++ < 8) LOG("[vk] texture %llx: write watch missed a change (%llu bytes at %llx)\n", (unsigned long long)t->debug_id,
+                                  (unsigned long long)total, (unsigned long long)t->addr);
+            tww_stat_missed++;
+            tww_release(&b->ww);
+            b->ww.retry = ~0ull;
+            full = true;
+        } else if (st > 0) {
+            tww_stat_written++;
+            SW_TALLY("tex/ww written");
+            full = true;
+        }
+    }
     if (!full && frame - b->full_frame >= 120 && full_hash_budget >= total) { full = true; full_hash_budget -= total; }
     if (!full) {
         prof_tex_samples++;
@@ -1250,9 +1500,10 @@ static void upload_texture(NvnTexture *t, TexBackend *b, bool written) {
     if (b->dynamic) SW_TALLY("tex/full hash (dynamic)");
     else SW_TALLY("tex/full hash");
     SW_COUNT("tex full hash bytes", total);
+    bool armed = ww && tww_arm(&b->ww, mem, t->addr, total, b->dynamic, frame);  // (before the storage is read in full)
     uint64_t h = hash_full(mem, total);
     b->full_frame = frame;
-    b->sample_hash = fnv_sample(mem, total);
+    if (!armed) b->sample_hash = fnv_sample(mem, total);
     if (b->uploaded && h == b->data_hash) return;
     if (b->uploaded && h != b->data_hash && !written) b->dynamic = true;
     b->data_hash = h;
@@ -1364,7 +1615,15 @@ static void upload_text_sheet(VkCommandBuffer cb, NvnTexture *t, TexBackend *b, 
     if (bc4) bc4_channel(blocks, l->wb, l->hb, stride, 0, plain);
     else memcpy(plain, blocks, (uint64_t)pw * ph);
     // (the menus' textures are shapes and glows, not a letter's coverage: interpolated only, no edges redrawn)
-    if (!text_upscale(plain, pw, ph, s, bc4 && !b->menu_tex, big)) memset(big, 0, (uint64_t)dw * dh);
+    const TextSheetInfo *ti = b->text_info;  // (NULL for the menus')
+    if (!text_upscale(plain, pw, ph, s, bc4 && !b->menu_tex, ti ? ti->cell_w : 0, ti ? ti->cell_h : 0, big))
+        memset(big, 0, (uint64_t)dw * dh);
+    // (the glyphs drawn again from their outlines, before the lower levels are made from them. Until those are made,
+    // the sheet goes up as enlarged, and again once they are: vk_tex.)
+    if (ti) {
+        uint32_t gen = text_redraw_generation();  // (before: outlines made meanwhile still move it on)
+        if (text_redraw_sheet(ti, layer, plain, pw, ph, big, s, vk_cache_dir()) < 0) b->text_wait = gen;
+    }
     uint64_t at = 0;
     for (uint32_t lv = 0; lv < nlevels; lv++) {
         uint32_t w = dw >> lv, h = dh >> lv;
@@ -1408,6 +1667,62 @@ static void upload_heart_half(VkCommandBuffer cb, NvnTexture *t, TexBackend *b, 
     rec_CmdCopyBufferToImage(cb, out.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
 }
 
+// Sharper text, the button glyph sheet (BC4) or one of the HUD's button textures (R8): drawn glyph_scale times larger
+// (glyphs_draw_sheet, glyphs_draw_layout), and their mip levels down to the game's size (drawn smaller than the larger
+// image, they would alias without them)
+static void upload_glyph_sheet(VkCommandBuffer cb, NvnTexture *t, TexBackend *b, const LevelLayout *l, const uint8_t *src, bool linear) {
+    bool bc4 = t->format == 0x49;
+    uint32_t k = b->glyph_scale, bpb = bc4 ? 8 : 1, dw = l->wb * (bc4 ? 4 : 1) * k, dh = l->hb * (bc4 ? 4 : 1) * k;
+    uint8_t *blocks = malloc((uint64_t)l->wb * l->hb * bpb), *big = calloc((uint64_t)dw * dh, 1);
+    if (!blocks || !big) { free(blocks); free(big); return; }
+    if (linear) for (uint32_t y = 0; y < l->hb; y++) memcpy(blocks + (uint64_t)y * l->wb * bpb, src + (uint64_t)y * t->stride, l->wb * bpb);
+    else tegra_deswizzle(src, blocks, l->wb, l->hb, 1, bpb, l->block_height_log2, l->block_depth_log2);
+    if (bc4)
+        glyphs_draw_sheet(t->addr, t->pool->storage, t->pool->storage + t->pool->size, t->format, t->width, t->height, blocks,
+                          l->wb, l->hb, k, big);
+    else glyphs_draw_layout(l->wb, l->hb, blocks, l->wb, k, big);
+    b->glyph_gen = glyphs_generation();
+    free(blocks);
+    uint64_t total = 0;
+    for (uint32_t lv = 0; lv < b->levels; lv++) total += (uint64_t)(dw >> lv) * (dh >> lv);
+    VkSpan out = vk_transient(total, 16);
+    uint64_t at = 0;
+    for (uint32_t lv = 0; lv < b->levels; lv++) {
+        uint32_t w = dw >> lv, h = dh >> lv;
+        memcpy((uint8_t *)out.ptr + at, big, (uint64_t)w * h);
+        VkBufferImageCopy rg = {.bufferOffset = out.off + at, .bufferRowLength = w, .bufferImageHeight = h,
+                                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, 0, 1},
+                                .imageExtent = {w < level_w(b, lv) ? w : level_w(b, lv), h < level_h(b, lv) ? h : level_h(b, lv), 1}};
+        rec_CmdCopyBufferToImage(cb, out.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+        at += (uint64_t)w * h;
+        if (lv + 1 < b->levels)  // (2 x 2 texels -> 1, in place: each row is read before it is overwritten)
+            for (uint32_t y = 0; y < h / 2; y++)
+                for (uint32_t x = 0; x < w / 2; x++) {
+                    const uint8_t *a = big + (uint64_t)y * 2 * w + x * 2, *z = a + w;
+                    big[(uint64_t)y * (w / 2) + x] = (uint8_t)((a[0] + a[1] + z[0] + z[1] + 2) / 4);
+                }
+    }
+    free(big);
+}
+
+// Its sampler (exec.c): filtering between those levels, which the game's own sampler for it doesn't. Biased half a
+// level towards the larger ones: at 1440p a menu's icons are 1.35 times the game's sheet, and unbiased the 1x level
+// made up half of what they showed (edges 1.8 pixels wide against 1.4); a whole level sharpened them a little more
+// but brought back stair steps on round edges.
+VkSampler vk_glyph_sampler(void) {
+    static VkSampler s;
+    if (!s) {
+        VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR,
+                                  .minFilter = VK_FILTER_LINEAR, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
+                                  .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                                  .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                                  .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .mipLodBias = -0.5f,
+                                  .maxLod = VK_LOD_CLAMP_NONE};
+        VK_CHECK(vkCreateSampler(g_vk.dev, &si, NULL, &s));
+    }
+    return s;
+}
+
 // Guest memory -> image for the levels in level_mask (bit per level), every layer or slice.
 static void upload_levels(NvnTexture *t, TexBackend *b, uint32_t level_mask) {
     const FormatInfo *fi = t->layout.fmt;
@@ -1426,6 +1741,10 @@ static void upload_levels(NvnTexture *t, TexBackend *b, uint32_t level_mask) {
             LevelLayout l = tegra_level(&t->layout, lv);
             if (b->heart_half) {
                 upload_heart_half(cb, t, b, &l, (const uint8_t *)(uintptr_t)t->addr + layer * layer_size + l.offset, layer);
+                continue;
+            }
+            if (b->glyph_scale) {
+                upload_glyph_sheet(cb, t, b, &l, (const uint8_t *)(uintptr_t)t->addr + l.offset, linear);
                 continue;
             }
             if (b->text_scale) {
@@ -1671,12 +1990,32 @@ void vk_trace_dump(NvnTexture *t) {
     saves++;
 }
 
+// A new image the GPU draws into before anything was uploaded to it starts as its guest memory, as the texture does on
+// the console, where it is that memory. Vulkan hands out whatever an earlier image left in that video memory instead.
+// BOTW keeps the dents in the sand around Link (the Molduga's wake, for one: 512x512 R16 signed) in a texture whose
+// memory it zeroes on the CPU when it makes it, then only draws the dents into it and adds it to the terrain heights it
+// writes into its height map. The image was first bound as a render target, so it kept another image's texels: after a
+// fast travel, walls and slabs of sand, which the heights the CPU reads back for collision had too (#923). Not images
+// cleared when made (float, scaled and depth targets), 3D or multisampled ones. SAVAGEWIND_VK_RT_FROM_MEMORY=0: as before.
+static void first_draw_from_memory(NvnTexture *t, TexBackend *b) {
+    static int on = -1;
+    if (on < 0) on = !getenv("SAVAGEWIND_VK_RT_FROM_MEMORY") || atoi(getenv("SAVAGEWIND_VK_RT_FROM_MEMORY")) != 0;
+    if (!on || b->gpu_owned || b->uploaded || b->cleared_new || b->scalable || b->samples > 1 || b->depth > 1 ||
+        b->aspect != VK_IMAGE_ASPECT_COLOR_BIT || b->pending_rgba)
+        return;
+    upload_texture(t, b, false);
+}
+
 TexBackend *vk_tex(NvnTexture *t, bool for_render) {
     TexBackend *b = tex_backend(t);
     if (!for_render && !b->gpu_owned && vk_trace_tex(t))  // (CPU-owned: guest memory is uploaded when it changed)
         vk_trace_event(t, 1, NULL, 0, "use: CPU-owned, uploaded %d dynamic %d", b->uploaded, b->dynamic);
     if (b->pending_rgba) upload_pending(b);
     if (b->glyph_gen && b->glyph_gen != glyphs_generation()) upload_levels(t, b, 1);  // (button icons: other device)
+    if (b->text_wait && b->text_wait != text_redraw_generation()) {  // (a font sheet: outlines made since, text_redraw.c)
+        b->text_wait = 0;
+        upload_levels(t, b, ~0u);
+    }
     // Levels nvnTextureWriteTexels filled go up now, also into an image the GPU draws into: BOTW writes level 0 of its
     // 32x32x32 noise that way and then renders the smaller levels from it (the noise stayed black: GPU-owned images
     // never read guest memory again).
@@ -1685,8 +2024,10 @@ TexBackend *vk_tex(NvnTexture *t, bool for_render) {
         if (b->gpu_owned) upload_levels(t, b, written);
         else upload_texture(t, b, true);
     }
-    if (for_render) b->gpu_owned = true;
-    else if (!b->gpu_owned) {
+    if (for_render) {
+        first_draw_from_memory(t, b);
+        b->gpu_owned = true;
+    } else if (!b->gpu_owned) {
         extern uint64_t prof_up_ns;
         uint64_t t0 = prof_up_ns != ~0ull ? SDL_GetTicksNS() : 0;
         SW_ACC("tex/upload check");
@@ -1696,7 +2037,11 @@ TexBackend *vk_tex(NvnTexture *t, bool for_render) {
     return b;
 }
 
-void renderer_mark_gpu_owned(NvnTexture *t) { tex_backend(t)->gpu_owned = true; }
+void renderer_mark_gpu_owned(NvnTexture *t) {
+    TexBackend *b = tex_backend(t);
+    first_draw_from_memory(t, b);
+    b->gpu_owned = true;
+}
 
 // Guest memory -> image for every level, whoever owns the image (exec.c: linear render targets the CPU wrote).
 void vk_texture_reload(NvnTexture *t) {
@@ -2109,7 +2454,7 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
     uint32_t ly0 = v && (v->setmask & 2) ? v->min_layer : 0;
     uint32_t nly = v && (v->setmask & 2) && v->num_layers ? v->num_layers : b->layers - (ly0 < b->layers ? ly0 : 0);
     if (lv0 >= b->levels) lv0 = b->levels - 1;
-    if (b->text_scale) nlv = b->levels;  // (the mip levels the game doesn't know of: create_image)
+    if (b->text_scale || b->glyph_scale) nlv = b->levels;  // (the mip levels the game doesn't know of: create_image)
     if (lv0 + nlv > b->levels) nlv = b->levels - lv0;
     if (ly0 >= b->layers) ly0 = b->layers - 1;
     if (ly0 + nly > b->layers) nly = b->layers - ly0;
@@ -2245,6 +2590,7 @@ static float sampler_user_lod_bias(const NvnSamplerDesc *d) {
     if (d->min_filter <= 1 || d->compare_mode) return 0.0f;
     if (g_settings.tex_lod_bias == TEX_LOD_SHARP) return -0.5f;
     if (g_settings.tex_lod_bias == TEX_LOD_SHARPER) return -1.0f;
+    if (g_settings.tex_lod_bias == TEX_LOD_ULTRA) return -1.5f;
     return 0.0f;
 }
 
@@ -2393,12 +2739,15 @@ static VkSampler sampler_create(const NvnSamplerDesc *d, float aniso) {
     return s;
 }
 
-// An enlarged font sheet (Gameplay > Sharper text): the game samples its fonts without mip levels, these have some
+// An enlarged font sheet (Gameplay > Sharper text): the game samples its fonts without mip levels, these have some.
+// Biased half a level toward the larger ones: the redrawn letters' edges stay crisp where text is drawn a little smaller
+// than a level (tried in game at 1440p: 0 is softer, -1 may shimmer when text moves).
 VkSampler vk_text_sampler(void) {
     static VkSampler s;
     if (!s) {
         VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR,
                                   .minFilter = VK_FILTER_LINEAR, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
+                                  .mipLodBias = -0.5f,
                                   .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                                   .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                                   .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = VK_LOD_CLAMP_NONE};

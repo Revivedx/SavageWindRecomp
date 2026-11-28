@@ -41,6 +41,42 @@ def _ui_layout_pane(gen, a):
             f'if (rt_ui_layout_pane_draw(c, {fn})) return; c->x[8] = LD8(c->x[0] + 0x58); }}')
 
 
+def _cjk_font_size(gen, a):
+    assert _word(gen, a) == 0x53103d01, hex(_word(gen, a))  # lsl w1, w8, #0x10
+    return ('{ extern uint32_t rt_cjk_font_scale(void); '
+            'uint32_t scale = rt_cjk_font_scale(); '
+            'uint32_t size = (uint32_t)c->x[8] * scale; '
+            'c->x[1] = size << 16; }')
+
+
+def _cjk_font_bin(gen, a):
+    assert _word(gen, a) == 0x7d406f81, hex(_word(gen, a))  # ldr h1, [x28, #0x36]
+    return ('{ extern uint32_t rt_cjk_font_scale(void); '
+            'uint64_t ea = c->x[28] + 0x36ull; '
+            'uint32_t scale = rt_cjk_font_scale(); '
+            'c->v[1] = (__uint128_t)((uint32_t)LD16(ea) * scale); }')
+
+
+def _cjk_font_quad(gen, a):
+    assert _word(gen, a) == 0x2d42212b, hex(_word(gen, a))  # ldp s11, s8, [x9, #0x10]
+    return ('{ extern uint32_t rt_cjk_font_scale(void); '
+            'uint64_t ea = c->x[9] + 16; '
+            'uint32_t u_s11 = LD32(ea); '
+            'uint32_t u_s8 = LD32(ea + 4); '
+            'uint32_t scale = rt_cjk_font_scale(); '
+            'if (scale > 1) { '
+            'float f_s11, f_s8; '
+            'memcpy(&f_s11, &u_s11, 4); '
+            'memcpy(&f_s8, &u_s8, 4); '
+            'f_s11 /= (float)scale; '
+            'f_s8 /= (float)scale; '
+            'memcpy(&u_s11, &f_s11, 4); '
+            'memcpy(&u_s8, &f_s8, 4); '
+            '} '
+            'c->v[11] = (__uint128_t)u_s11; '
+            'c->v[8] = (__uint128_t)u_s8; }')
+
+
 def _quick_sort_enter(gen, a):
     # Menu::enter: sample held X before the selector initializes its list.
     assert _word(gen, a) == 0xfc1d0fe8, hex(_word(gen, a))  # str d8, [sp, #-0x30]!
@@ -71,6 +107,116 @@ def _quick_drop_actor_call(gen, a):
             'uint64_t token = rt_quick_drop_actor_begin(actor, method); '
             f'c->pc = method; c->x[30] = {a + 4:#x}ull; rt_dispatch(c); '
             'rt_quick_drop_actor_end(token, actor, c->x[0]); }')
+
+
+# Replacement observes checked native functions rather than redirecting every
+# generated direct call. Query/chest/toast have no computed entry paths; their
+# invocation locals stay in the generated C frame until the checked exits.
+def _replace_call(gen, a, word, hook, target=None):
+    assert _word(gen, a) == word, hex(_word(gen, a))
+    dest = target if target is not None else gen.lift(a).target
+    native = f'f_{dest:x}'
+    return (f'{{ extern void {native}(Cpu *); extern void {hook}(Cpu *, void (*)(Cpu *)); '
+            f'c->x[30] = {a + 4:#x}ull; {hook}(c, {native}); }}')
+
+
+def _replace_tick_call(gen, a):
+    return _replace_call(gen, a, 0x940004f3, 'rt_quick_replace_tick')
+
+
+def _replace_fill_call(gen, a):
+    return _replace_call(gen, a, 0x97fffdbd, 'rt_quick_replace_fill')
+
+
+def _replace_full_info_call(gen, a):
+    return _replace_call(gen, a, 0x94224eaf, 'rt_quick_replace_full_info')
+
+
+def _replace_popup(gen, a):
+    assert _word(gen, a) == _sub_sp(0x40), hex(_word(gen, a))
+    return ('{ extern void rt_quick_replace_popup(Cpu *); rt_quick_replace_popup(c); c->sp -= 0x40; }')
+
+
+def _replace_item_popup(gen, a):
+    assert _word(gen, a) == 0xf9400408, hex(_word(gen, a))
+    return ('{ extern void rt_quick_replace_item_popup(Cpu *); rt_quick_replace_item_popup(c); '
+            'c->x[8] = LD64(c->x[0] + 8); }')
+
+
+def _replace_gate(gen, a, word, hook, original):
+    assert _word(gen, a) == word, hex(_word(gen, a))
+    return f'{{ extern _Bool {hook}(Cpu *); if ({hook}(c)) return; {original} }}'
+
+
+def _replace_receive(gen, a):
+    return _replace_gate(gen, a, _sub_sp(0x1b0), 'rt_quick_replace_receive', 'c->sp -= 0x1b0;')
+
+
+def _replace_card_close(gen, a):
+    return _replace_gate(gen, a, _sub_sp(0x30), 'rt_quick_replace_card_close', 'c->sp -= 0x30;')
+
+
+def _replace_card_action(gen, a):
+    return _replace_gate(gen, a, _sub_sp(0x90), 'rt_quick_replace_card_action', 'c->sp -= 0x90;')
+
+
+def _replace_pane(gen, a):
+    return _replace_gate(gen, a, 0x39416008, 'rt_quick_replace_pane', 'c->x[8] = LD8(c->x[0] + 0x58);')
+
+
+def _replace_anim(gen, a):
+    return _replace_gate(gen, a, 0xbd405001, 'rt_quick_replace_anim',
+                         'c->v[1] = LD32(c->x[0] + 0x50);')
+
+
+def _replace_query(gen, a):
+    assert _word(gen, a) == 0xa9bf7bfd, hex(_word(gen, a))
+    return ('uint64_t qr_query = c->x[0]; '
+            '{ uint64_t ea = c->sp - 0x10; ST64(ea, c->x[29]); ST64(ea + 8, c->x[30]); c->sp = ea; }')
+
+
+def _replace_query_return(gen, a):
+    assert _word(gen, a) == 0xd65f03c0, hex(_word(gen, a))
+    return '{ extern void rt_quick_replace_query(Cpu *, uint64_t); rt_quick_replace_query(c, qr_query); return; }'
+
+
+def _replace_chest(gen, a):
+    assert _word(gen, a) == _sub_sp(0x70), hex(_word(gen, a))
+    return ('extern unsigned rt_quick_replace_chest_begin(Cpu *); '
+            'uint64_t qr_chest_ai = c->x[0]; unsigned qr_chest_mode = rt_quick_replace_chest_begin(c); '
+            'if (!qr_chest_mode) return; c->sp -= 0x70;')
+
+
+def _replace_chest_return(gen, a):
+    assert _word(gen, a) == 0xd65f03c0, hex(_word(gen, a))
+    return ('{ extern void rt_quick_replace_chest_end(Cpu *, uint64_t, unsigned); '
+            'rt_quick_replace_chest_end(c, qr_chest_ai, qr_chest_mode); return; }')
+
+
+def _replace_toast(gen, a):
+    assert _word(gen, a) == 0xa9be7bfd, hex(_word(gen, a))
+    return ('extern int rt_quick_replace_toast_begin(Cpu *); '
+            'uint64_t qr_toast = c->x[0]; int qr_toast_saved = rt_quick_replace_toast_begin(c); '
+            '{ uint64_t ea = c->sp - 0x20; ST64(ea, c->x[29]); ST64(ea + 8, c->x[30]); c->sp = ea; }')
+
+
+def _replace_toast_exit(gen, a):
+    word = _word(gen, a)
+    assert word in (0xd65f03c0, 0x17ffffb3, 0x17fffd8f), hex(word)
+    native = ''
+    if word != 0xd65f03c0:
+        dest = gen.lift(a).target
+        native = f'extern void f_{dest:x}(Cpu *); f_{dest:x}(c); '
+    return ('{ extern void rt_quick_replace_toast_end(uint64_t, int); '+native+
+            'rt_quick_replace_toast_end(qr_toast, qr_toast_saved); return; }')
+
+
+def _replace_ui_draw(gen, a):
+    assert _word(gen, a) == 0x17ee0583, hex(_word(gen, a))
+    native = f'f_{gen.sites["replace_ui_draw_native"]:x}'
+    return (f'{{ extern void {native}(Cpu *); '
+            'extern void rt_quick_replace_ui_draw(Cpu *, void (*)(Cpu *)); '
+            f'rt_quick_replace_ui_draw(c, {native}); return; }}')
 
 
 def _fn(gen, site):  # the generated function at a site's address
@@ -246,10 +392,12 @@ def _title_tick(gen, a):
 
 def _title_event(gen, a):
     # The title screen menu's button handler (x0 = menu, x1 = button, its id at +0x44): the amiibo settings button
-    # (0x6c; Savage Wind has no amiibo support) is Quit, which asks where to
+    # (0x6c; Savage Wind has no amiibo support) is Quit, which asks where to (1); Options and Achievements open Savage
+    # Wind's menu instead of the Options screen (2: the handler does nothing)
     assert _word(gen, a) == _sub_sp(0x60), hex(_word(gen, a))
-    return ('{ extern int rt_title_event(uint32_t); '
-            f'if (rt_title_event(LD32(c->x[1] + 0x44))) {{ {_quit_dialog(gen, a + 4, "c->x[0]")} return; }} '
+    return ('{ extern int rt_title_event(uint32_t); int r = rt_title_event(LD32(c->x[1] + 0x44)); '
+            f'if (r == 1) {{ {_quit_dialog(gen, a + 4, "c->x[0]")} return; }} '
+            'if (r == 2) return; '
             'c->sp -= 0x60; }'
             f'  /* {a:#x}: sub sp, sp, #0x60 (title menu: button) */')
 
@@ -263,6 +411,45 @@ def _title_msg(gen, a):
             f'if (c->x[0] == {title:#x}ull && rt_title_msg(c->x[1], c->x[2])) {{ c->x[0] = 0; return; }} '
             'c->sp -= 0x40; }'
             f'  /* {a:#x}: sub sp, sp, #0x40 (message lookup) */')
+
+
+def _msg_find(gen, a):
+    # A message file's search by label (x0 = file, x1 = the label, a C string; x8 = where the {char16_t *, u32 length}
+    # it finds goes), which the layouts' texts go through: the pause System page's seventh button (Pa_Btn_06, see
+    # _pause_upgrade) reads Achievements
+    assert _word(gen, a) == 0xa9bd7bfd, hex(_word(gen, a))  # stp x29, x30, [sp, #-0x30]!
+    return ('{ extern int rt_pause_msg(uint64_t, uint64_t); if (rt_pause_msg(c->x[1], c->x[8])) return; '
+            'uint64_t ea = c->sp - 0x30; ST64(ea, c->x[29]); ST64(ea + 8, c->x[30]); c->sp = ea; }'
+            f'  /* {a:#x}: stp x29, x30, [sp, #-0x30]! (message file: find a label) */')
+
+
+def _pause_upgrade(flag, value):
+    # The pause menu System page's setup adds a seventh button (0x53, Pa_Btn_06, in the gap the layout leaves under Load)
+    # when the Nintendo Switch 2 Edition upgrade is offered (+0x280) and not owned (+0x281): with the runtime's
+    # Achievements button on, they read as such, and the button is Achievements (_pause_button, _msg_find)
+    def patch(gen, a):
+        assert _word(gen, a) == 0x394a0268 | (flag & 1) << 10, hex(_word(gen, a))  # ldrb w8, [x19, #flag]
+        return ('{ extern int rt_pause_ach_button(void); '
+                f'c->x[8] = rt_pause_ach_button() ? {value} : LD8(c->x[19] + {flag:#x}); }}'
+                f'  /* {a:#x}: ldrb w8, [x19, #{flag:#x}] (pause System page: the upgrade button) */')
+    return patch
+
+
+def _pause_upgrade_text(gen, a):
+    # ... and its text: the code gives it "Nintendo Switch 2 Edition" ({char16_t *, u32 length} at sp, for the call
+    # that sets it, after this instruction); the runtime puts Achievements there instead
+    assert _word(gen, a) == 0x910003e1, hex(_word(gen, a))  # mov x1, sp
+    return ('{ extern void rt_pause_ach_text(uint64_t); rt_pause_ach_text(c->sp); c->x[1] = c->sp; }'
+            f'  /* {a:#x}: mov x1, sp (pause System page: the upgrade button text) */')
+
+
+def _pause_button(gen, a):
+    # The pause menu System page's button handler (x0 = page, x1 = button, its id at +0x44; it switches on id - 0x4d):
+    # the seventh button (0x53; the Nintendo Switch 2 Edition upgrade, offered through the Nintendo eShop) goes on as
+    # Options (0x4f), with the Options screen set to open on its Achievements page (runtime/ui/game_options.mm)
+    assert _word(gen, a) == 0xb9404428, hex(_word(gen, a))  # ldr w8, [x1, #0x44]
+    return ('{ extern uint32_t rt_pause_button(uint32_t); c->x[8] = rt_pause_button(LD32(c->x[1] + 0x44)); }'
+            f'  /* {a:#x}: ldr w8, [x1, #0x44] (pause System page: button) */')
 
 
 def _pause_option_state(gen, a):
@@ -302,6 +489,17 @@ def _dialog_back(gen, a):
 # game's time step comes from (interval / 2): the runtime puts the frame's real length there, before the time
 # multipliers and the deltas are worked out from it.
 
+# The title screen's version line: main formats System/Version.txt's string, which the game keeps in 16 bytes, into it;
+# the whole "Savage Wind 0.6.0" comes from the runtime instead (runtime/services/fs.c rt_title_version_text).
+def _title_version_text(reg, word):
+    def patch(gen, a):
+        assert _word(gen, a) == word, hex(_word(gen, a))  # ldr x2, [x<reg>, #0x108]
+        return ('{ extern uint64_t rt_title_version_text(uint64_t); '
+                f'c->x[2] = rt_title_version_text(LD64(c->x[{reg}] + 0x108)); }}'
+                f'  /* {a:#x}: ldr x2, [x{reg}, #0x108] (the title screen\'s version line) */')
+    return patch
+
+
 def _frame_wait(gen, a):
     assert _word(gen, a) == 0xa9bd7bfd, hex(_word(gen, a))  # stp x29, x30, [sp, #-0x30]!
     return ('{ extern int rt_frame_wait(void); if (rt_frame_wait()) return; '
@@ -315,6 +513,13 @@ def _vfr_ratio(gen, a):
             f'  /* {a:#x}: ldr w8, [x19, #0x78] (VFR: interval ratio) */')
 
 
+def _day_cycle_step(gen, a):
+    assert _word(gen, a) == 0xbd40c668, hex(_word(gen, a))  # ldr s8, [x19, #0xc4]
+    # Change the local step only. TimeMgr still applies its own frame delta and publishes WM_Time.
+    return ('{ extern uint32_t rt_day_cycle_step(uint32_t); '
+            'c->v[8] = rt_day_cycle_step((uint32_t)LD32(c->x[19] + 0xc4)); }')
+
+
 # Arrows (#144): once in their fall, an arrow's velocity is its last direction x its speed plus a gravity vector
 # (0, ArrowGravity, 0), added once per update with no time step (1.9.0 0x70005ee668; the straight part before it scales
 # by the delta frame). Above 30 fps it fell 2 or 4 times as fast per second and landed short. The load of its Y part
@@ -326,6 +531,31 @@ def _arrow_gravity(gen, a):
     return ('{ extern float rt_arrow_gravity(uint64_t, float); union { uint32_t u; float f; } g = { .u = (uint32_t)LD32(c->x[20] + 0x108) }; '
             'g.f = rt_arrow_gravity(c->x[20], g.f); c->v[1] = g.u; }'
             f'  /* {a:#x}: ldr s1, [x20, #0x108] (arrow gravity) */')
+
+
+# Experimental glide decay (runtime/hle/framepace.c rt_glide_overspeed_dec). The paraglider's stick-gated update
+# subtracts its OverSpeedDec parameter from velocity +0x181c (0x7000c866f0) or +0x1824 (0x7000c867b4) once per guest
+# update with no time step, so above 30 fps a windbomb launch loses its momentum too soon. The two sites hold the same
+# fsub word; the store word in their patterns tells them apart. The helper takes s0 (v, v[0]) and s1 (dec, v[1]) as its
+# FP arguments and writes the result back into s0; no other register or the stack changes. The fadd mirrors are patched
+# separately below, with the same register/store contract.
+def _glide_overspeed_dec(gen, a):
+    assert _word(gen, a) == 0x1e213800, hex(_word(gen, a))  # fsub s0, s0, s1
+    return ('{ extern float rt_glide_overspeed_dec(float, float); '
+            'union { uint32_t u; float f; } v = { .u = (uint32_t)c->v[0] }, d = { .u = (uint32_t)c->v[1] }; '
+            'v.f = rt_glide_overspeed_dec(v.f, d.f); c->v[0] = v.u; }'
+            f'  /* {a:#x}: fsub s0, s0, s1 (glide OverSpeedDec) */')
+
+
+# The fadd mirrors of the two glide sites (runtime/hle/framepace.c rt_glide_overspeed_add). With a non-positive target
+# the guest adds OverSpeedDec rather than subtracting it (1.9.0 0x7000c86718 / 0x7000c867dc). Same s0/s1 contract as
+# the fsub patches; only the asserted opcode changes. The shared store after the branch persists c->v[0], untouched.
+def _glide_overspeed_add(gen, a):
+    assert _word(gen, a) == 0x1e212800, hex(_word(gen, a))  # fadd s0, s0, s1
+    return ('{ extern float rt_glide_overspeed_add(float, float); '
+            'union { uint32_t u; float f; } v = { .u = (uint32_t)c->v[0] }, d = { .u = (uint32_t)c->v[1] }; '
+            'v.f = rt_glide_overspeed_add(v.f, d.f); c->v[0] = v.u; }'
+            f'  /* {a:#x}: fadd s0, s0, s1 (glide OverSpeedDec) */')
 
 
 # Experimental shield-surf takeoff grace (#305), runtime/hle/framepace.c. Preserve the original FP subtraction
@@ -377,6 +607,27 @@ def _stale_actor_target(gen, a):
             'c->x[8] = LD64(c->x[19] + 0x570); }' % exit_at)
 
 
+# The same link read in the check of an actor's flag by name (1.9.0 0x700120c760: actor + 0x570, then + 0x88, then the
+# flag's hash): with a stale actor whose + 0x570 is null it read 0x88 (#766, the Steam Deck, right after the helper
+# above had ignored that actor). Both loads now answer "no such flag" for an actor that fails the same check, through
+# the function's own `mov w0, wzr` path.
+def _stale_actor_flag(gen, a):
+    assert _word(gen, a) == 0xf942ba68, hex(_word(gen, a))  # ldr x8, [x19, #0x570]
+    no = _stale_flag_false(gen, a)
+    return ('{ extern int rt_actor_link_valid(uint64_t); '
+            'if (!rt_actor_link_valid(c->x[19])) { goto L_%x; } '
+            'c->x[8] = LD64(c->x[19] + 0x570); }' % no)
+
+
+def _stale_flag_false(gen, a):
+    # the nearest `mov w0, wzr; b <epilogue>` of the function: its "false" answer
+    for d in sorted(range(-0x80, 0x84, 4), key=abs):
+        b = a + d
+        if _word(gen, b) == 0x2a1f03e0 and _word(gen, b + 4) & 0xfc000000 == 0x14000000:  # mov w0, wzr; b
+            return b
+    raise AssertionError('stale actor flag: no "mov w0, wzr; b" near %#x' % a)
+
+
 def _stale_target_exit(gen, a):
     # walk back to the cbnz x19 that jumps to this code: its fall-through (the next word) is the epilogue's first word
     b = a
@@ -386,6 +637,15 @@ def _stale_target_exit(gen, a):
         if w & 0xff00001f == 0xb5000013:  # cbnz x19, <this code>
             return b + 4
     raise AssertionError('stale target: no cbnz x19 above %#x' % a)
+
+
+def _stale_actor_ai_msg(gen, a):
+    assert _word(gen, a) == 0xf942f834, hex(_word(gen, a))  # ldr x20, [x1, #0x5f0]
+    w = _word(gen, a + 0xc)
+    assert w & 0xff00001f == 0xb4000015, hex(w)  # cbz x21, <ret_false>
+    ret_false = (a + 0xc) + sext((w >> 5) & 0x7ffff, 19) * 4
+    return ('{ if (!c->x[1]) { ST8(c->x[0] + 0x14, 0); goto L_%x; } '
+            'c->x[20] = LD64(c->x[1] + 0x5f0); }' % ret_false)
 
 
 def _surf_jump_request(gen, a):
@@ -613,6 +873,38 @@ def _persp_unproject_x(gen, a):
 # the mouse turns both alike. Optional sites (tools/game_sites.py OPTIONAL_GROUPS): without them the mouse moves the
 # stick, as before.
 
+# The four champion abilities' "can this be used" checks (tools/game_sites.py hero_soul_*; runtime/assists.c
+# rt_hero_soul): each returns 0 while the game forbids hero souls, as the shrines and the Trial of the Sword do, and
+# while the ability recharges. With the option on the check passes, so the ability works from the start of the game and
+# in those places; off, the original instruction runs.
+def _hero_soul_entry(gen, a, which, who):
+    w = _word(gen, a)
+    assert (w & 0x9F000000) == 0x90000000, hex(w)  # adrp
+    return (f'{{ extern int rt_hero_soul(int); if (rt_hero_soul({which})) {{ c->x[0] = 1; return; }} '
+            f'c->x[{w & 31}] = {adrp_page(w, a):#x}ull; }}'
+            f'  /* {a:#x}: adrp (the check for {who}) */')
+
+
+def _hero_soul_wind(gen, a):
+    return _hero_soul_entry(gen, a, 0, "Revali's Gale")
+
+
+def _hero_soul_electric(gen, a):
+    return _hero_soul_entry(gen, a, 1, "Urbosa's Fury")
+
+
+def _hero_soul_fire(gen, a):
+    return _hero_soul_entry(gen, a, 2, "Daruk's Protection")
+
+
+def _hero_soul_water(gen, a):
+    # Mipha's check is the one that saves the caller's registers before testing
+    assert _word(gen, a) == 0xa9be7bfd, hex(_word(gen, a))  # stp x29, x30, [sp, #-0x20]!
+    return ('{ extern int rt_hero_soul(int); if (rt_hero_soul(3)) { c->x[0] = 1; return; } '
+            'uint64_t ea = c->sp - 0x20; ST64(ea, c->x[29]); ST64(ea + 8, c->x[30]); c->sp = ea; }'
+            f"  /* {a:#x}: stp x29, x30, [sp, #-0x20]! (the check for Mipha's Grace) */")
+
+
 def _cam_stick(gen, a):
     assert _word(gen, a) == _sub_sp(0x30), hex(_word(gen, a))
     return ('{ extern int rt_cam_stick(uint64_t, uint64_t); if (rt_cam_stick(c->x[0], c->x[30])) return; '
@@ -626,6 +918,17 @@ def _cam_stick_end(gen, a):
     assert _word(gen, a) == 0xfd400be8, hex(_word(gen, a))  # ldr d8, [sp, #0x10]
     return ('{ extern void rt_cam_stick_end(uint64_t); rt_cam_stick_end(c->x[19]); c->v[8] = LD64(c->sp + 0x10); }'
             f'  /* {a:#x}: ldr d8, [sp, #0x10] (camera stick input: its end) */')
+
+
+def _silent_link(gen, a):
+    # The game's noise setter (object = x0, channel = w1, value = s0). With the option on, channel 1 stays at zero: the
+    # setter returns before storing anything, and the runtime puts the zero in the channel (runtime/assists.c). The
+    # other channels (and every other actor) go through the setter as before.
+    assert _word(gen, a) == 0x51000429, hex(_word(gen, a))  # sub w9, w1, #1
+    return ('{ extern int rt_silent_link(uint64_t, uint32_t); '
+            'if (rt_silent_link(c->x[0], (uint32_t)c->x[1])) return; '
+            'c->x[9] = (uint32_t)((uint32_t)c->x[1] - 1u); }'
+            f'  /* {a:#x}: sub w9, w1, #1 (the noise setter: (object, channel, value)) */')
 
 
 def _cam_pitch(gen, a):
@@ -798,6 +1101,75 @@ def _grass_blade_lateral(gen, a):
             f'  /* {a:#x}: fcmp s0, s{n} (grass blades: a cell inside the region\'s width) */')
 
 
+# The game's memory (game_memory_mb, runtime/kernel.c kernel_memory_setup). nninitStartup asks SetMemoryHeapSize for
+# 3120 MB (1.9.0 0x700000071c) and main gives sead's root heap that less the 32 MB malloc keeps (0x7000c617c0); the
+# resource heap takes what the root heap has left. Both sizes come from the runtime: the game's own unless the
+# setting asks for more.
+
+def _game_heap_size(gen, a):
+    assert _word(gen, a) == 0x52b86000, hex(_word(gen, a))  # mov w0, #0xc3000000
+    return ('{ extern uint64_t rt_game_heap_size(void); c->x[0] = rt_game_heap_size(); }'
+            f'  /* {a:#x}: mov w0, #0xc3000000 (SetMemoryHeapSize) */')
+
+
+def _game_root_heap_size(gen, a):
+    assert _word(gen, a) == 0x52b82008, hex(_word(gen, a))  # mov w8, #0xc1000000
+    return ('{ extern uint64_t rt_game_heap_size(void); c->x[8] = rt_game_heap_size() - 0x2000000; }'
+            f'  /* {a:#x}: mov w8, #0xc1000000 (the root heap: the heap less malloc\'s 32 MB) */')
+
+
+# The resource system's FixedHeap (374 MB, 1.9.0 0x700131aef8) and the TexArcWork heap it makes inside itself (192 MB,
+# 0x700131b49c), where texture archives are tried first: with an HD texture pack those tries fail more often and fall
+# back. Both grow by the same amount with game_memory_mb (runtime/kernel.c rt_game_heap_grow; nothing without it).
+
+def _game_heap_grow(word, reg, size, fn='rt_game_heap_grow'):
+    def patch(gen, a):
+        assert _word(gen, a) == word, hex(_word(gen, a))
+        return (f'{{ extern uint64_t {fn}(uint64_t); c->x[{reg}] = {fn}({size:#x}); }}'
+                f'  /* {a:#x}: mov w{reg}, #{size:#x} */')
+    return patch
+
+
+# The resource manager's ForResourceS / ForResourceL heaps (1.9.0 0x700155fda4 / 0x700155fde0), sized from its
+# settings: StarterPackMgr, where the resident packs load, takes what ForResourceL (694 MB) has left, and an HD
+# Pack/TitleBG.pack (363 MB) does not fit (crash at the title). The size read grows with game_memory_mb
+# (runtime/kernel.c rt_game_resource_heap; nothing without it).
+
+def _game_resource_heap(word, off, which):
+    def patch(gen, a):
+        assert _word(gen, a) == word, hex(_word(gen, a))
+        return ('{ extern uint64_t rt_game_resource_heap(uint32_t, int); '
+                f'c->x[8] = rt_game_resource_heap(LD32(c->x[20] + {off:#x}), {which}); }}'
+                f'  /* {a:#x}: ldr w8, [x20, #{off:#x}] */')
+    return patch
+
+
+# ... and StarterPackMgr's own heap inside ForResourceL (225 MB, 1.9.0 0x7001209a8c; 20 MB in the mode the csel after
+# it picks), which the resident packs load into: it grows by what ForResourceL grows by.
+
+def _game_starter_pack(gen, a):
+    assert _word(gen, a) == 0x52a1c208, hex(_word(gen, a))  # mov w8, #0xe100000
+    return ('{ extern uint64_t rt_game_resource_heap(uint32_t, int); c->x[8] = rt_game_resource_heap(0xe100000, 2); }'
+            f'  /* {a:#x}: mov w8, #0xe100000 (StarterPackMgr) */')
+
+
+# The GPU memory pool the models' textures load into (1.9.0 0x700127b6e0: 500 MB, or 400 MB in the mode the csel
+# after it picks). It is made at boot and never grows: with an HD texture pack it runs out and models whose textures
+# do not fit are left out (the Shrine of Resurrection without walls). It grows with game_memory_mb
+# (runtime/kernel.c rt_game_texture_pool; nothing without it).
+
+
+# The smaller heaps the HD texture pack's own emulator patch also enlarges (UI, Havok physics, game data, save area):
+# the pack's sizes with game_memory_mb, the game's own without it (runtime/kernel.c rt_game_heap_pick).
+
+def _game_heap_pick(word, reg, size, more):
+    def patch(gen, a):
+        assert _word(gen, a) == word, hex(_word(gen, a))
+        return (f'{{ extern uint64_t rt_game_heap_pick(uint64_t, uint64_t); c->x[{reg}] = rt_game_heap_pick({size:#x}, '
+                f'{more:#x}); }}  /* {a:#x}: {size:#x} */')
+    return patch
+
+
 # The terrain's distant trees (tera::Core::Tree, 1.9.0 0x70013c94ac, 1.8.2 0x70012b55cc: its per-frame shader setup).
 # The trees past the actor trees are drawn by the terrain, from where it fades them in (+0x14cb0, 100 m; +0x14cb4 the
 # fade, 100 m) out to +0x14cb8 (4000 m, fading over the last +0x14cbc, 500 m; +0x14cc0, 4000 m, where its blocks
@@ -891,10 +1263,105 @@ def _stamina(gen, a):
     return ('{ extern uint32_t rt_stamina(uint32_t, uint32_t); '
             'ST32(c->x[19] + 0xa4, rt_stamina(LD32(c->x[19] + 0xa4), (uint32_t)c->v[8])); }'
             f'  /* {a:#x}: str s8, [x19, #0xa4] (stamina: Accessibility) */')
+
+
+# Cheats > Free sprint (runtime/free_sprint.c): Link's Move action, his walk, run and sprint on the ground (its update,
+# 1.9.0 0x7000c84664), loads what a sprint costs from its own parameters: EnergyDash, the stamina a second of sprinting
+# takes (sprint_cost, handed to the per-second cost 0x7000ce9e98), and EnergyDashTrig, what a sprint press takes
+# (sprint_press_cost, handed to the cost itself 0x7000ce9ef0). Both end in that cost, which takes nothing for 0.
+
+def _sprint_cost(gen, a):
+    assert _word(gen, a) == 0xbd400100, hex(_word(gen, a))  # ldr s0, [x8]
+    return ('{ extern uint32_t rt_sprint_cost(uint32_t); c->v[0] = rt_sprint_cost(LD32(c->x[8])); }'
+            f'  /* {a:#x}: ldr s0, [x8] (a sprint\'s stamina: Cheats) */')
+
+
+# Free sprint's "in combat": the game hands its battle info (x1) to the music mode that is on (the virtual method at
+# +0x40 of the eight modes, 1.9.0 0x70013395b4 and others), and the mode to one of three battle music controllers'
+# setters: the field battle music's (0x7001345060; its state machine 0x7001344c88 starts the music when the first word
+# is 1 or more and fades it out at 0) and two others' (0x700133dcac, 0x7001349648). Each setter tells the runtime that
+# first word, with which of them it is.
+
+def _battle_info(which):
+    def patch(gen, a):
+        w = _word(gen, a)
+        if w == 0xa9402428:  # ldp x8, x9, [x1]
+            load = 'c->x[8] = LD64(c->x[1]); c->x[9] = LD64(c->x[1] + 8);'
+        else:
+            assert w == 0xb9400028, hex(w)  # ldr w8, [x1]
+            load = 'c->x[8] = LD32(c->x[1]);'
+        return (f'{{ extern void rt_battle_info(int, int32_t); {load} rt_battle_info({which}, (int32_t)c->x[8]); }}'
+                f'  /* {a:#x}: the battle info\'s count (enemies in battle: Cheats) */')
+    return patch
+# Cheats > Improved horse controls, its stops (runtime/sure_footed.c): every frame the horse's update (1.9.0
+# 0x70006afe4c; x1 of its checks is its state: the gear at +0x34, the gear it just picked at +0x38) asks two checks
+# whether to stop the horse (new gear 0). The crash check (0x70006b16c4), only at the top gear (4), looks at what the
+# horse's Body touches: a steep face ahead, higher than the horse can step, is a crash, flagged (+0x3ac bit 15) for
+# the animation picker (0x70006b26bc) to play Crash. Without a crash, the stop check (0x70006b19c8) overrules a picked
+# gear above 0 for what lies ahead, stopping a horse or keeping a standing one still. The horse's probe rays
+# (0x70006b0eac) end in the state's hit flags, and when the one at +0x1c4 finds nothing (the step ahead too high for
+# it, as at a big root, or no ground: a cliff edge) the check stops (or holds) the horse at any gear but the top one;
+# at the top gear it stops it only when its look-ahead (0x70006b4218, as far as the gear and speed carry it) also
+# finds the way blocked. The picker plays Courbette for a stop from gear 3 or 4, and Dislike (a short rear) for a stop
+# within half a second of a spur. A stop the rider asks for (pulling back) comes from the gear the update picks, not
+# from these checks. With the option on, the crash check reads gear 0 and the stop check answers "keep going", so no
+# obstacle stops a horse at any gear.
+
+def _horse_crash(gen, a):
+    assert _word(gen, a) == 0xb9403428, hex(_word(gen, a))  # ldr w8, [x1, #0x34]
+    return ('{ extern int rt_sure_footed(void); c->x[8] = rt_sure_footed() ? 0 : LD32(c->x[1] + 0x34); }'
+            f'  /* {a:#x}: ldr w8, [x1, #0x34] (the horse\'s gear at its crash check: Cheats) */')
+
+
+def _horse_stop_check(gen, a):
+    assert _word(gen, a) == 0xb940382a, hex(_word(gen, a))  # ldr w10, [x1, #0x38]
+    return ('{ extern int rt_sure_footed(void); if (rt_sure_footed()) { c->x[0] = 0; return; }'
+            ' c->x[10] = LD32(c->x[1] + 0x38); }'
+            f'  /* {a:#x}: ldr w10, [x1, #0x38] (the horse\'s stop check: no stop with Cheats) */')
+
+
+# Cheats > Improved horse controls, its steering (runtime/improved_horse.c). The ridden horse's update (1.9.0
+# 0x70006afe4c, x0 the riding action) runs its stick through smoothers that take the frame's delta: the lean
+# (+0x268) is the rider's steering (the turn at +0x278 and the term at +0x290 are the horse's own: roads, obstacles).
+# Its steering scales the stick by a per-gear table first (0x70006b1cf4: half at the top gear). The runtime sets the
+# lean's rates in the action at the update's entry and answers the table load. The steering then stores the horse's
+# play rate in its unit (0x70006b218c, +0x154): the runtime raises it while the horse turns, so the turning run keeps
+# the straight run's speed.
+
+def _horse_ride(gen, a):
+    assert _word(gen, a) == _sub_sp(0x280), hex(_word(gen, a))
+    return ('{ extern void rt_horse_ride(uint64_t); rt_horse_ride(c->x[0]); c->sp -= 0x280; }'
+            f'  /* {a:#x}: sub sp, sp, #0x280 (the ridden horse\'s update: its steering rates) */')
+
+
+def _horse_stick_scale(gen, a):
+    # s0 holds the stick's x (loaded from [x19, #0x18] just before), multiplied by s1 next
+    assert _word(gen, a) == 0xbc697901, hex(_word(gen, a))  # ldr s1, [x8, x9, lsl #2]
+    return ('{ extern float rt_horse_stick_scale(int64_t, float, float *); union { uint32_t u; float f; } r = '
+            '{ .u = LD32(c->x[8] + (c->x[9] << 2)) }, s = { .u = (uint32_t)c->v[0] }; '
+            'r.f = rt_horse_stick_scale((int64_t)c->x[9], r.f, &s.f); c->v[0] = s.u; c->v[1] = r.u; }'
+            f'  /* {a:#x}: ldr s1, [x8, x9, lsl #2] (the stick\'s share of the horse\'s steering for its gear) */')
+
+
+def _horse_play_rate(gen, a):
+    # x8: the horse's unit (the steering's [x19]), x20: the riding action; s0 the value stored
+    assert _word(gen, a) == 0xbd015500, hex(_word(gen, a))  # str s0, [x8, #0x154]
+    return ('{ extern float rt_horse_play_rate(uint64_t, float); union { uint32_t u; float f; } r = '
+            '{ .u = (uint32_t)c->v[0] }; r.f = rt_horse_play_rate(c->x[20], r.f); ST32(c->x[8] + 0x154, r.u); }'
+            f'  /* {a:#x}: str s0, [x8, #0x154] (the ridden horse\'s rate while it steers) */')
+
+
 # Adding items (runtime/items.c rt_item_tick): at the entry of Link's damage handling (every frame in play, on the game
 # thread, as picking an item up is) the runtime calls the pause menu data's item get for what was asked for. The item
 # get takes the item's name as a sead::SafeString; its vtable is the one the item get itself loads (`adrp x26` /
 # `ldr x26, [x26, #off]` at +0x24 / +0x30, then +0x10).
+
+def _pouch_item_get(gen, a):
+    assert _word(gen, a) == _sub_sp(0x90), hex(_word(gen, a))
+    return ('{ extern uint32_t rt_item_get_scale(uint64_t, uint32_t); '
+            'c->x[2] = rt_item_get_scale(c->x[1], (uint32_t)c->x[2]); c->sp -= 0x90; }'
+            f'  /* {a:#x}: sub sp, sp, #0x90 (PauseMenuDataMgr::itemGet: item pickup multiplier) */')
+
 
 def _item_tick(gen, a):
     assert _word(gen, a) == _sub_sp(0x70), hex(_word(gen, a))
@@ -944,10 +1411,11 @@ def _gyro_scene_actor(gen, a):
 # button farthest the other way instead.
 def _menu_wrap(gen, a):
     assert _word(gen, a) == 0xaa1403e0, hex(_word(gen, a))  # mov x0, x20
+    # (Like every patch site it runs on the Cpu: with gen.py --locals the registers are spilled before it, so c->sp is
+    # the guest sp the runtime calls the game's functions on. A function's locals, sp_ among them, exist only when it
+    # keeps registers in locals, which a function with SIMD asm batches never does: the aarch64 build, #909.)
     return ('{ extern uint64_t rt_menu_wrap(Cpu *, uint64_t, uint64_t, uint32_t); '
-            # (the guest sp is still in sp_ here: the runtime calls the game's functions on it)
-            'uint64_t sp_saved = c->sp; c->sp = sp_; '
-            'c->x[0] = rt_menu_wrap(c, c->x[20], c->x[19], (uint32_t)c->x[22]); c->sp = sp_saved; }'
+            'c->x[0] = rt_menu_wrap(c, c->x[20], c->x[19], (uint32_t)c->x[22]); }'
             f'  /* {a:#x}: mov x0, x20 (UI focus search result: menus wrap around) */')
 
 
@@ -989,9 +1457,134 @@ def _tp_gate(gen, a):
             f'  /* {a:#x}: sub sp, sp, #0xa0 (is the ground around Link still loading?) */')
 
 
+# The read the whole marker update is built on: the record's visit count. With the option on it reads as 1 for a place
+# never visited, so the game marks it as visited itself and draws its marker - no game data is written at all. The
+# record pointer goes along so the runtime can leave everything that is not a shrine, tower, stable or lab alone.
+def _place_count_read(gen, a):
+    assert _word(gen, a) == 0xb9401d08, hex(_word(gen, a))  # ldr w8, [x8, #0x1c]
+    return ('{ extern uint32_t rt_place_count(uint64_t, uint32_t); '
+            'c->x[8] = rt_place_count(c->x[8], LD32(c->x[8] + 0x1c)); }'
+            f'  /* {a:#x}: ldr w8, [x8, #0x1c] (map markers: Cheats > Map) */')
+
+
+# The travel bit of a place marker: the update computes a marker's flags with 0x400 for its state and 0x200 for "the
+# map may travel here". Cheats > Map replaces that select: a place the option shows is a travel destination without
+# being activated, which is also what leaves the map fog alone (activating a tower is what reveals its region). The
+# original select is kept for everything the option does not cover.
+def _place_travel(gen, a):
+    assert _word(gen, a) == 0x1a9f116b, hex(_word(gen, a))  # csel w11, w11, wzr, ne
+    return ('{ extern uint32_t rt_place_travel(uint64_t, uint32_t); '
+            'c->x[11] = ((c->x[1] & 1u) ? (uint32_t)c->x[11] : 0u); '
+            'c->x[11] = rt_place_travel(c->x[0], (uint32_t)c->x[11]); }'
+            f'  /* {a:#x}: csel w11, w11, wzr, ne (map markers: Cheats > Map) */')
+
+
+# The marker draw's colour decision: it reads the marker's flags and tests the travel bit (0x200) - a marker the
+# option made travelable would be drawn as an activated tower. For a place that was never visited (its record's count
+# is still 0 in memory), the bit is cleared for this read only, so the marker keeps its normal look while the travel
+# point stays in the flags.
+def _place_icon(gen, a):
+    assert _word(gen, a) == 0xb9403e68, hex(_word(gen, a))  # ldr w8, [x19, #0x3c]
+    return ('{ extern uint32_t rt_place_icon(uint64_t, uint32_t); '
+            'c->x[8] = rt_place_icon(c->x[19], LD32(c->x[19] + 0x3c)); }'
+            f'  /* {a:#x}: ldr w8, [x19, #0x3c] (map markers: Cheats > Map) */')
+
+
+# The map's completion rate (tools/game_sites.py map_clear_rate; runtime/assists.c rt_map_clear_rate): the map screen
+# asks the game whether the save has the GameClear flag (1.9.0 0x7000d36aa0) and hides its rate block when the answer is
+# no. With the option on the answer is 1, so the rate shows before the game is cleared.
+def _map_clear_rate(gen, a):
+    w = _word(gen, a)
+    assert w >> 26 == 0x25, hex(w)  # bl isGameClear
+    target = a + sext(w & 0x3ffffff, 26) * 4
+    fn = f'f_{target:x}'
+    return ('{ extern int rt_map_clear_rate(void); if (rt_map_clear_rate()) c->x[0] = 1; '
+            f'else {{ extern void {fn}(Cpu *); c->x[30] = {a + 4:#x}ull; {fn}(c); }} }}'
+            f'  /* {a:#x}: bl {target:#x} (map: is the game cleared) */')
+
+
+# Gameplay > Keep crouch after camera (runtime/camera_stealth.c): when Link enters the Camera rune (`カメラ`), the
+# normal camera action clears his crouch bit and leaves him standing (`待機`) on exit. Record his crouch bit before
+# entering, route normal Camera exits back to crouch idle (`しゃがみ待機`) when enabled, and clear pending state on
+# Camera::leave() so non-normal exits (damage, demos, climbing, water) never leave stale state behind.
+def _adrp_add_cstr(gen, a):
+    w0, w1 = _word(gen, a), _word(gen, a + 4)
+    assert (w0 & 0x9f000000) == 0x90000000, hex(w0)
+    assert (w1 & 0xffc00000) == 0x91000000 and ((w1 >> 5) & 31) == (w0 & 31), (hex(w0), hex(w1))
+    va = adrp_page(w0, a) + ((w1 >> 10) & 0xfff)
+    off = va - gen.base
+    end = gen.nso.image.index(0, off)
+    return bytes(gen.nso.image[off:end]).decode('utf-8')
+
+
+def _camera_enter_start(gen, a):
+    assert _word(gen, a) == 0xf9400668, hex(_word(gen, a))  # ldr x8, [x19, #8]
+    assert _adrp_add_cstr(gen, a + 4) == 'カメラ'
+    return ('{ extern void rt_camera_stealth_enter(uint64_t, int); uint64_t p = LD64(c->x[19] + 8); '
+            'rt_camera_stealth_enter(p, p ? (int)((LD32(p + 0xcec) >> 2) & 1u) : 0); c->x[8] = p; }'
+            f'  /* {a:#x}: ldr x8, [x19, #8] (Camera entry: record crouch bit) */')
+
+
+def _camera_exit_finished(gen, a):
+    w = _word(gen, a)
+    assert (w & 0xfff8001f) == 0x37000000, hex(w)  # tbnz w0, #0, stand
+    assert _adrp_add_cstr(gen, a - 28) == 'カメラ'
+    stand = gen.lift(a).target
+    squat = gen.sites['camera_squat_idle']
+    assert _adrp_add_cstr(gen, stand) == '待機'
+    assert _adrp_add_cstr(gen, squat) == 'しゃがみ待機'
+    return (f'{{ extern int rt_camera_stealth_exit(uint64_t); if (c->x[0] & 1) {{ '
+            f'if (rt_camera_stealth_exit(LD64(c->x[19] + 8))) {{ goto L_{squat:x}; }} '
+            f'goto L_{stand:x}; }} }}'
+            f'  /* {a:#x}: tbnz w0, #0, {stand:#x} (Camera finished: restore crouch idle) */')
+
+
+def _camera_exit_active(gen, a):
+    w = _word(gen, a)
+    assert (w & 0xfc000000) == 0x14000000, hex(w)  # b stand
+    stand = gen.lift(a).target
+    squat = gen.sites['camera_squat_idle']
+    assert _adrp_add_cstr(gen, stand) == '待機'
+    assert _adrp_add_cstr(gen, squat) == 'しゃがみ待機'
+    return (f'{{ extern int rt_camera_stealth_exit(uint64_t); '
+            f'if (rt_camera_stealth_exit(LD64(c->x[19] + 8))) {{ goto L_{squat:x}; }} '
+            f'goto L_{stand:x}; }}'
+            f'  /* {a:#x}: b {stand:#x} (Camera active exit: restore crouch idle) */')
+
+
+def _camera_leave(gen, a):
+    assert _word(gen, a) == 0xf9400100, hex(_word(gen, a))  # ldr x0, [x8]
+    return ('{ extern void rt_camera_stealth_leave(void); rt_camera_stealth_leave(); c->x[0] = LD64(c->x[8]); }'
+            f'  /* {a:#x}: ldr x0, [x8] (Camera::leave: clear pending crouch state) */')
+
+
 PATCHES = {
+    'silent_link': _silent_link,
+    'hero_soul_wind': _hero_soul_wind,
+    'hero_soul_electric': _hero_soul_electric,
+    'hero_soul_fire': _hero_soul_fire,
+    'hero_soul_water': _hero_soul_water,
     'ui_layout_draw': _ui_layout_draw,
     'ui_layout_pane': _ui_layout_pane,
+    'replace_tick_call': _replace_tick_call,
+    'replace_fill_call': _replace_fill_call,
+    'replace_full_info_call': _replace_full_info_call,
+    'replace_popup': _replace_popup,
+    'replace_item_popup': _replace_item_popup,
+    'replace_receive': _replace_receive,
+    'replace_card_close_gate': _replace_card_close,
+    'replace_card_action': _replace_card_action,
+    'replace_pane_draw': _replace_pane,
+    'replace_anim_advance': _replace_anim,
+    'replace_query': _replace_query,
+    'replace_query_return': _replace_query_return,
+    'replace_chest_update': _replace_chest,
+    'replace_chest_return': _replace_chest_return,
+    'replace_toast_update': _replace_toast,
+    'replace_toast_return': _replace_toast_exit,
+    'replace_toast_tail_a': _replace_toast_exit,
+    'replace_toast_tail_b': _replace_toast_exit,
+    'replace_ui_draw': _replace_ui_draw,
     'quick_drop_tick': _quick_drop_tick,
     'quick_drop_actor_call': _quick_drop_actor_call,
     'quick_sort_enter': _quick_sort_enter,
@@ -1027,20 +1620,39 @@ PATCHES = {
     'dialog_back': _dialog_back,
     'title_update': _title_tick,
     'title_button': _title_event,
+    'pause_button': _pause_button,
+    'pause_upgrade_offer': _pause_upgrade(0x280, 1),
+    'pause_upgrade_owned': _pause_upgrade(0x281, 0),
+    'pause_upgrade_text': _pause_upgrade_text,
+    'msg_find': _msg_find,
     'msg_lookup': _title_msg,
     'frame_wait': _frame_wait,
+    'title_version_text_a': _title_version_text(20, 0xf9408682),
+    'title_version_text_b': _title_version_text(21, 0xf94086a2),
     'yaz0_stream': _yaz0_stream,
     'yaz0_stream_ret': _yaz0_stream_ret,
     'vfr_ratio': _vfr_ratio,
     'gui_speed': _gui_speed,
     'quick_menu_capture_alpha': _quick_menu_capture_alpha,
+    'day_cycle_time_only': _day_cycle_step,
+    'day_cycle_normal': _day_cycle_step,
     'arrow_fall_gravity': _arrow_gravity,
+    'glide_overspeed_dec_181c': _glide_overspeed_dec,
+    'glide_overspeed_dec_1824': _glide_overspeed_dec,
+    'glide_overspeed_add_181c': _glide_overspeed_add,
+    'glide_overspeed_add_1824': _glide_overspeed_add,
     'surf_contact': _surf_contact,
     'surf_boost_remove': _surf_boost_remove,
     'surf_jump_request': _surf_jump_request,
     'stale_actor_helper': _stale_actor_helper,
+    'stale_actor_helper2': _stale_actor_helper,
     'stale_actor_kind': _stale_actor_kind,
     'stale_actor_target': _stale_actor_target,
+    'stale_actor_flag': _stale_actor_flag,
+    'stale_actor_flag2': _stale_actor_flag,
+    'stale_actor_flag3': _stale_actor_flag,
+    'stale_actor_flag4': _stale_actor_flag,
+    'stale_actor_ai_msg': _stale_actor_ai_msg,
     'phys_solver_steps': _solver_steps,
     'kf_angle': _kf_angle,
     'demo_move_arrive': _demo_move_arrive,
@@ -1082,6 +1694,24 @@ PATCHES = {
     'grass_blade_lateral_near': _grass_blade_lateral,
     'grass_blade_lateral_far': _grass_blade_lateral,
     'tree_ranges': _tree_ranges,
+    'game_heap_size': _game_heap_size,
+    'game_root_heap_size': _game_root_heap_size,
+    'game_fixed_heap_size': _game_heap_grow(0x52a2ec00, 0, 0x17600000, 'rt_game_fixed_heap'),   # mov w0, #0x17600000
+    'game_texarc_heap_size': _game_heap_grow(0x52a18000, 0, 0xc000000),   # mov w0, #0xc000000
+    'game_texture_pool': _game_heap_grow(0x52a3e809, 9, 0x1f400000, 'rt_game_texture_pool'),    # mov w9, #0x1f400000
+    'game_texture_pool_b': _game_heap_grow(0x52a3200b, 11, 0x19000000, 'rt_game_texture_pool'),  # mov w11, #0x19000000
+    'game_resource_s': _game_resource_heap(0xb940ce88, 0xcc, 0),   # ldr w8, [x20, #0xcc]
+    'game_resource_l': _game_resource_heap(0xb940ca88, 0xc8, 1),   # ldr w8, [x20, #0xc8]
+    'game_starter_pack': _game_starter_pack,
+    'game_ui_heap': _game_heap_pick(0x52a03800, 0, 0x1c00000, 0x3600000),        # mov w0, #0x1c00000
+    'game_ui_heap_b': _game_heap_pick(0x52a03600, 0, 0x1b00000, 0x3600000),      # mov w0, #0x1b00000
+    'game_havok_heap': _game_heap_pick(0x52a05a03, 3, 0x2d00000, 0x3780000),     # mov w3, #0x2d00000
+    'game_physics_system': _game_heap_pick(0x72a00040, 0, 0x24000, 0x28000),     # movk w0, #2, lsl #16 (0x24000)
+    'game_physics_temp': _game_heap_pick(0x52a000c0, 0, 0x60000, 0x90000),       # mov w0, #0x60000
+    'game_physics_temp_low': _game_heap_pick(0x52a00060, 0, 0x30000, 0x40000),   # mov w0, #0x30000
+    'game_gamedata_work': _game_heap_pick(0x52a00800, 0, 0x400000, 0xc00000),    # mov w0, #0x400000
+    'game_gamedata_heap': _game_heap_pick(0x52a01e00, 0, 0xf00000, 0x1280000),   # mov w0, #0xf00000
+    'game_save_area': _game_heap_pick(0x52a00a00, 0, 0x500000, 0x780000),        # mov w0, #0x500000
     'menu_wrap': _menu_wrap,
     'act_hold': _act_query(0),
     'act_trig': _act_query(1),
@@ -1091,11 +1721,72 @@ PATCHES = {
     'link_life_store': _link_life,
     'link_life_tick': _link_life,
     'stamina_store': _stamina,
+    'pouch_item_get': _pouch_item_get,
+    'sprint_cost': _sprint_cost,
+    'sprint_press_cost': _sprint_cost,
+    'battle_info_field': _battle_info(0),
+    'battle_info_b': _battle_info(1),
+    'battle_info_c': _battle_info(2),
+    'horse_crash': _horse_crash,
+    'horse_stop_check': _horse_stop_check,
+    'camera_enter_start': _camera_enter_start,
+    'camera_exit_finished': _camera_exit_finished,
+    'camera_exit_active': _camera_exit_active,
+    'camera_leave': _camera_leave,
+    'horse_ride': _horse_ride,
+    'horse_stick_scale': _horse_stick_scale,
+    'horse_play_rate': _horse_play_rate,
     'item_tick': _item_tick,
+    'place_count_read': _place_count_read,
+    'place_travel': _place_travel,
+    'place_icon': _place_icon,
+    'map_clear_rate': _map_clear_rate,
+    'cjk_font_size': _cjk_font_size,
+    'cjk_font_bin': _cjk_font_bin,
+    'cjk_font_quad': _cjk_font_quad,
+}
+
+
+# Two features patch the same two instructions: the quick replacement (runtime/quick_replace.c) and the UI layouts
+# (runtime/ui_layout.c), at the pane draw's entry and at the layout draw thunk. With one patch per address the later
+# one in PATCHES had silently replaced the other since 2026-11-12, so the layouts never ran. At a shared address both
+# run, in one patch; any other two sites at one address stop the generator.
+def _pane_chain(gen, a):
+    assert _word(gen, a) == 0x39416008, hex(_word(gen, a))  # ldrb w8, [x0, #0x58]
+    fn = _fn(gen, 'ui_layout_pane')
+    return (f'{{ extern void {fn}(Cpu *); extern _Bool rt_quick_replace_pane(Cpu *); '
+            f'extern _Bool rt_ui_layout_pane_draw(Cpu *, void (*)(Cpu *)); '
+            f'if (rt_quick_replace_pane(c) || rt_ui_layout_pane_draw(c, {fn})) return; '
+            'c->x[8] = LD8(c->x[0] + 0x58); }')
+
+
+def _ui_draw_chain(gen, a):
+    assert gen.sites['ui_layout_native'] == gen.sites['replace_ui_draw_native']
+    _ui_layout_draw(gen, a)  # (its checks: the thunk's branch and the native body's gates)
+    fn = _fn(gen, 'ui_layout_native')
+    return (f'{{ extern void {fn}(Cpu *); extern void rt_ui_draw_chain(Cpu *, void (*)(Cpu *)); '
+            f'rt_ui_draw_chain(c, {fn}); return; }}')
+
+
+SHARED = {
+    frozenset(('ui_layout_pane', 'replace_pane_draw')): _pane_chain,
+    frozenset(('ui_layout_draw', 'replace_ui_draw')): _ui_draw_chain,
 }
 
 
 def table(sites):
     """address -> patch, for the main module whose sites these are (tools/game_sites.py; an optional site it lacks
-    has no patch)"""
-    return {sites[name]: fn for name, fn in PATCHES.items() if name in sites}
+    has no patch). Sites at one address take their SHARED patch; any other two stop the generator."""
+    by_addr = {}
+    for name in PATCHES:
+        if name in sites:
+            by_addr.setdefault(sites[name], []).append(name)
+    out = {}
+    for addr, names in by_addr.items():
+        if len(names) == 1:
+            out[addr] = PATCHES[names[0]]
+        elif frozenset(names) in SHARED:
+            out[addr] = SHARED[frozenset(names)]
+        else:
+            raise AssertionError('sites %s share %#x: give them a SHARED patch' % (', '.join(names), addr))
+    return out

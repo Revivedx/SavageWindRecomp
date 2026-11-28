@@ -7,6 +7,8 @@
 #include <sys/stat.h>
 
 #include "control.h"
+#include "benchmark.h"
+#include "game_flags.h"
 #include "control_cells.h"
 #include "control_places.h"
 #include "discord_rpc.h"
@@ -15,6 +17,7 @@
 #include "perfmon.h"
 #include "rt.h"
 #include "game_sites.h"
+#include "blood_moon.h"
 
 uint64_t renderer_present_count(void);  // presented frames (the backend)
 bool control_camera_view(float view[12]);  // the world camera's view matrix (the backend; false: none)
@@ -47,7 +50,7 @@ void control_game_frame(uint64_t frame) {
     }
 }
 
-// ---- state: frame number, uptime, fps over the last second, hour of day
+// ---- state: frame number, uptime, fps over the last second, hour of day, whether a game menu or the F1 menu is up
 static void cmd_state(int argc, char **argv, ControlReply *r) {
     (void)argc; (void)argv;
     control_field_int(r, "frame", (int64_t)renderer_present_count());
@@ -57,6 +60,9 @@ static void cmd_state(int argc, char **argv, ControlReply *r) {
     float hour = test_warp_hour(&held);
     if (hour >= 0) control_field_num(r, "hour", hour);  // (left out before the world exists)
     control_field_bool(r, "hour_held", held);
+    extern bool framepace_menu_ui(void), menu_is_open(void);
+    control_field_bool(r, "game_menu", framepace_menu_ui());  // (the pause menu, the map, the inventory: a game menu is up)
+    control_field_bool(r, "overlay_menu", menu_is_open());     // (Savage Wind's F1 menu)
 }
 
 // ---- time [freeze | unfreeze | set <0-24> | <0-24>]: with no argument just the hour; a bare number is the same as set
@@ -86,6 +92,15 @@ static void cmd_time(int argc, char **argv, ControlReply *r) {
     float hour = test_warp_hour(&held);
     if (hour >= 0) control_field_num(r, "hour", hour);
     control_field_bool(r, "hour_held", held);
+}
+
+// ---- bloodmoon: the game's own blood moon (runtime/blood_moon.c), as Cheats > Blood moon now. It waits for the console
+// and any menu to close, then the game plays its cutscene and brings back the monsters and materials.
+static void cmd_bloodmoon(int argc, char **argv, ControlReply *r) {
+    (void)argv;
+    if (argc != 1) { control_fail(r, "Usage: bloodmoon"); return; }
+    if (!blood_moon_request()) { control_fail(r, "A blood moon can only start in the open world"); return; }
+    control_field_bool(r, "pending", true);
 }
 
 // ---- pos: Link's position (x y z) and stamina (uking::act::PlayerInfo +0x88 / +0xa4, as the clock probe in framepace.c reads them)
@@ -209,6 +224,17 @@ static void cmd_camera(int argc, char **argv, ControlReply *r) {
     control_field_num(r, "dx", fwd[0]); control_field_num(r, "dy", fwd[1]); control_field_num(r, "dz", fwd[2]);
     control_field_num(r, "yaw", yaw);
     control_field_num(r, "pitch", pitch);
+}
+
+// ---- gameopt <id> [value]: one of the game's own options (runtime/game_flags.h GOPT_*), read or set as the F1
+// menu's Gameplay page does: in the game's memory and in option.sav
+static void cmd_gameopt(int argc, char **argv, ControlReply *r) {
+    if (argc != 2 && argc != 3) { control_fail(r, "Usage: gameopt <id 0-9> [value]"); return; }
+    int id = atoi(argv[1]);
+    if (id < 0 || id >= GOPT_COUNT) { control_fail(r, "No such option"); return; }
+    if (argc == 3) game_opt_set(id, atoi(argv[2]));
+    control_field_int(r, "value", game_opt_get(id));
+    control_field_bool(r, "live", game_opt_live(id));
 }
 
 // yaw and pitch in degrees (yaw 0 looks along +z and 90 along +x, pitch positive looks up); false when neither source exists.
@@ -463,19 +489,22 @@ void control_tp_init(void);        // runtime/control_tp.c
 void control_cells_init(void);     // runtime/control_cells.c
 void control_fly_init(void);       // runtime/control_fly.c
 void rupees_control_init(void);    // runtime/rupees.c (cheat)
+void collectibles_control_init(void);  // runtime/collectibles.c (cheat)
 void weather_control_init(void);   // runtime/weather.c (cheat)
 void control_items_init(void);     // runtime/items.c
 
 void control_game_init(void) {
     static const ControlCmd player[] = {
-        {"state", "", "Frame number, uptime, fps and hour", cmd_state, CONTROL_PLAYER},
-        {"pos", "", "Show the position and copy it as a line for goto or an issue", cmd_pos, CONTROL_PLAYER},
-        {"camera", "", "Show the camera position and direction", cmd_camera, CONTROL_PLAYER},
-        {"version", "", "Show the game version and system", cmd_version, CONTROL_PLAYER},
+        {"state", "", "Frame number, uptime, fps and hour", cmd_state, CONTROL_PLAYER | CONTROL_READ},
+        {"pos", "", "Show the position and copy it as a line for goto or an issue", cmd_pos, CONTROL_PLAYER | CONTROL_READ},
+        {"camera", "", "Show the camera position and direction", cmd_camera, CONTROL_PLAYER | CONTROL_READ},
+        {"gameopt", "<id> [value]", "Read or set one of the game's own options (game_flags.h)", cmd_gameopt, 0},
+        {"version", "", "Show the game version and system", cmd_version, CONTROL_PLAYER | CONTROL_READ},
         {"report", "", "Build an issue report and copy it", cmd_report, CONTROL_PLAYER},
     };
     control_register(player, (int)(sizeof player / sizeof *player));
     control_settings_init();  // (get for everyone, set only in developer mode)
+    bench_control_init();
     if (!control_enabled()) return;
     static const ControlCmd dev[] = {
         {"time", "[freeze | unfreeze | set <0-24> | <0-24>]", "Show or change the hour of the day", cmd_time, 0},
@@ -483,6 +512,7 @@ void control_game_init(void) {
         {"goto", "<x> <y> <z> | <swr:1 line> | <place>", "Go to coordinates, a place from pos or report, or a shrine, Korok, tower, stable, village by number or name", cmd_goto, 0},
         {"places", "[<kind>] [words]", "List the places goto knows (shrine, tower, stable, village, landmark, korok)", cmd_places, 0},
         {"tp", "<x> <y> <z> | <swr:1 line> | <place>", "Same as goto", cmd_goto, 0},
+        {"bloodmoon", "", "The game's own blood moon: its cutscene, and the monsters and materials back", cmd_bloodmoon, 0},
     };
     control_register(dev, (int)(sizeof dev / sizeof *dev));
     control_prof_init();
@@ -493,5 +523,6 @@ void control_game_init(void) {
     control_items_init();
     control_tp_init();
     rupees_control_init();
+    collectibles_control_init();
     weather_control_init();
 }

@@ -583,14 +583,21 @@ class Module:
 
         def jump(t, i):
             if entry <= t < end:
-                if local and t <= entry + 4 * i:
-                    # A backward branch closes a loop. Guest spin waits poll memory with plain loads (`ldr w8, [x9];
-                    # cmp w8, #1; b.eq`), which the hardware keeps fresh but C does not: with the registers in locals
-                    # nothing in such a loop stores any more, and clang hoists the load and spins forever. Without
-                    # locals the loop's own stores to the Cpu kept the load inside. The barrier keeps every load in
-                    # its loop; locals are not memory, so they stay in registers.
-                    return f'__asm__ volatile("" ::: "memory"); goto L_{t:x};'
-                return f'goto L_{t:x};'
+                back = t <= entry + 4 * i
+                # A backward branch closes a loop, and a loop is where a thread can run without a syscall or an
+                # indirect call, the two places it gave its core to a better thread (runtime/kernel.c "cores"). On the
+                # console a better thread takes the core at once, so a spin wait on a worse thread for a better one
+                # of the same core ends; here it could spin forever. The flag is set only while a better thread
+                # waits for this one's core.
+                pre = 'if (__builtin_expect(c->preempt, 0)) rt_loop_preempt(c); ' if back else ''
+                if local and back:
+                    # Guest spin waits poll memory with plain loads (`ldr w8, [x9]; cmp w8, #1; b.eq`), which the
+                    # hardware keeps fresh but C does not: with the registers in locals nothing in such a loop stores
+                    # any more, and clang hoists the load and spins forever. Without locals the loop's own stores to
+                    # the Cpu kept the load inside. The barrier keeps every load in its loop; locals are not memory,
+                    # so they stay in registers.
+                    return f'__asm__ volatile("" ::: "memory"); {pre}goto L_{t:x};'
+                return f'{pre}goto L_{t:x};'
             if not self.in_text(t):
                 return f'{publish(i)}{spill}c->pc = {hx(t)}; __attribute__((musttail)) return rt_dispatch(c);'
             refs.add(t)
@@ -614,6 +621,10 @@ class Module:
                     # also where it jumps to a label
                     text = re.sub(r'goto (L_[0-9a-f]+);', lambda g: f'{{{reload}{fload(i)} goto {g.group(1)}; }}', text)
                     text = f'{spill}{publish(i)}{opaque}{text}{end_opaque}{reload}{fload(i)}'
+                else:
+                    # a patch may name the guest sp's local (sp_); without locals (RECOMP_LOCALS=0, or a function
+                    # with FP/SIMD inline asm, as on Arm hosts) it is the Cpu's own
+                    text = re.sub(r'\bsp_\b', 'c->sp', text)
                 emit(i, '    ' + text)
                 last = 'op'
                 continue

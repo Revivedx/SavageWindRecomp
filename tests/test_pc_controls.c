@@ -43,6 +43,7 @@ void control_fly_wheel(float notches) { (void)notches;abort(); }
 bool freecam_active(void) { return false; }
 void freecam_toggle(void) { abort(); }
 void freecam_key(int scancode, bool down) { (void)scancode; (void)down; abort(); }
+void freecam_pad_buttons(uint32_t buttons) { (void)buttons; }  // (camera path keys: off with the free camera)
 static int photo_takes = 0;
 void photo_take(void) { photo_takes++; }
 void photo_pad(uint32_t buttons) { (void)buttons; }
@@ -62,6 +63,9 @@ SDL_WindowFlags SDL_GetWindowFlags(SDL_Window *w) {
 uint64_t plat_now_ns(void) { return now; }
 void plat_accessibility_shortcuts(bool allow) { (void)allow; }
 GameSites g_site;  // (no game: runtime/hle/bindings.c finds no HUD prompt)
+const char *g_game_version;  // (no game: bow_drawn is false)
+uint64_t g_heap_max;
+void sheikah_cursor_use(SDL_Window *w) { (void)w; }
 bool SDL_SetWindowRelativeMouseMode(SDL_Window *w, bool on) {
     (void)w; relative = on; relative_changes++; return true;
 }
@@ -83,6 +87,15 @@ void motion_mouse(float x, float y) { tilt_mouse_x=x;tilt_mouse_y=y; }
 void motion_mouse_yaw(float steps) { tilt_mouse_yaw=steps; }
 bool motion_has_sensors(void) { return sensor_pad; }
 void motion_script(float p, float r, float x, float y) { (void)p; (void)r; (void)x; (void)y; abort(); }
+void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *p, int n) { (void)in_use; (void)p; (void)n; }
+void motion_pad_removed(SDL_Gamepad *p) { (void)p; }
+bool motion_pad_pressed(SDL_JoystickID id, uint64_t ns) { (void)id; (void)ns; return false; }
+bool motion_pads_twins(SDL_JoystickID a, SDL_JoystickID b) { (void)a; (void)b; return false; }
+bool motion_pad_sensor_only(SDL_Gamepad *p) { (void)p; return false; }
+SDL_JoystickID motion_sensor_pad(void) { return 0; }
+void motion_device_sensor_event(const SDL_Event *e) { (void)e; }
+bool framepace_dialogue_ui(void) { return false; }
+bool framepace_in_event(void) { return false; }
 void watch_arm(void) { abort(); }
 
 static void update(void) { input_mouse_update((SDL_Window *)(uintptr_t)1); }
@@ -125,6 +138,21 @@ int main(void) {
     e.type=SDL_EVENT_MOUSE_BUTTON_DOWN;e.button.button=SDL_BUTTON_LEFT;
     input_handle_event(&e);assert(input_buttons_now()&(1ull<<BTN_Y));
     e.type=SDL_EVENT_MOUSE_BUTTON_UP;input_handle_event(&e);
+
+    // Quick inventory replacement's selector open: left and right clicks are its A and B, kept from the bindings
+    // (no attack, no shield) through their release, even when it closes in between; closed, they are bound again.
+    input_replace_mouse(true);
+    e.type=SDL_EVENT_MOUSE_BUTTON_DOWN;e.button.button=SDL_BUTTON_LEFT;input_handle_event(&e);
+    assert(input_replace_clicks()==1&&!(input_buttons_now()&(1ull<<BTN_Y)));
+    e.button.button=SDL_BUTTON_RIGHT;input_handle_event(&e);
+    assert(input_replace_clicks()==3&&!(input_buttons_now()&(1ull<<BTN_ZL)));
+    input_replace_mouse(false);
+    e.type=SDL_EVENT_MOUSE_BUTTON_UP;input_handle_event(&e);
+    e.button.button=SDL_BUTTON_LEFT;input_handle_event(&e);
+    assert(input_replace_clicks()==0&&!(input_buttons_now()&((1ull<<BTN_Y)|(1ull<<BTN_ZL))));
+    e.type=SDL_EVENT_MOUSE_BUTTON_DOWN;input_handle_event(&e);
+    assert(input_replace_clicks()==0&&(input_buttons_now()&(1ull<<BTN_Y)));
+    e.type=SDL_EVENT_MOUSE_BUTTON_UP;input_handle_event(&e);assert(!(input_buttons_now()&(1ull<<BTN_Y)));
 
     // Rebinding "Menu: sort / sensor" to a key must not hijack Attack in play (#608)
     int16_t saved_bind_y = g_bind_key[BIND_Y];
@@ -251,4 +279,51 @@ int main(void) {
     input_handle_event(&e);
     assert(photo_takes == shots_before + 1);
     puts("PASS: PrintScreen triggers screenshot capture");
+
+    // Mouse bow aiming: releasing right-click cancels bow while ZR is still held, then settles without holding bare B (Sprint)
+    {
+        PcBow bow = {0};
+        uint64_t t = 1000000000ull;
+        pc_bow_aim(&bow, true, t);
+        assert(pc_bow_buttons(&bow, t) == (1ull << 9));  // ZR held
+        pc_bow_aim(&bow, false, t + 50000000ull);
+        assert(pc_bow_buttons(&bow, t + 50000000ull) == ((1ull << 9) | (1ull << 1)));  // ZR + B cancel
+        // After 120ms cancel window, enters settle: must NOT emit bare B (1ull << 1)
+        assert(pc_bow_buttons(&bow, t + 180000000ull) == 0);
+        assert(pc_bow_buttons(&bow, t + 260000000ull) == 0);
+        puts("PASS: pc_bow settle does not emit bare B (Sprint)");
+    }
+
+    // Horseback keyboard steering + braking (#290, #1154)
+    {
+        g_site.horse_cam_lr = 0;
+        horse_cam_ns = 0;
+        int32_t lx = 32767, ly = 32767;
+        horse_keyboard_stick(&lx, &ly);
+        assert(lx == 32767 && ly == 32767);
+        lx = -32767; ly = -32767;
+        horse_keyboard_stick(&lx, &ly);
+        assert(lx == -32767 && ly == -32767);
+
+        g_site.horse_cam_lr = 0x70001234ull;
+        horse_cam_ns = now;
+        lx = 32767; ly = 32767;   // W + D
+        horse_keyboard_stick(&lx, &ly);
+        assert(lx == 32767 && ly == 0);
+        lx = -32767; ly = -32767; // S + A
+        horse_keyboard_stick(&lx, &ly);
+        assert(lx == -13106 && ly == -32767);
+        lx = 32767; ly = -32767;  // S + D
+        horse_keyboard_stick(&lx, &ly);
+        assert(lx == 13106 && ly == -32767);
+        lx = 0; ly = -32767;      // S alone
+        horse_keyboard_stick(&lx, &ly);
+        assert(lx == 0 && ly == -32767);
+
+        g_site.horse_cam_lr = 0;
+        horse_cam_ns = 0;
+        puts("PASS: horse keyboard stick allows braking (S) while steering (A/D)");
+    }
 }
+
+uint64_t quick_replace_buttons(uint64_t b) { return b; }

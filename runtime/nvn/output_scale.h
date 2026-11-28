@@ -19,6 +19,12 @@ void output_scale_screen(double sw, double sh, int iw, int ih, OutScale *o);
 // = window / factor per axis), and the factor in use (1: Off)
 bool upscaler_available(int u);
 bool fsr4_offered(void);  // AMD FSR 4 usable on this PC (an AMD Radeon and AMD's DLLs; held back or not)
+bool frame_gen_available(int fg);  // FG_*: Video > Frame generation's choices this GPU can run
+bool frame_gen_hdr_sdr(void);    // HDR output: frame generation shows the SDR picture in it (device.c)
+// Video > Frame generation multiplier: whether frame generation fg (FG_*) makes mult - 1 frames for each drawn here,
+// and the multiplier in use with it (the setting, or the most it makes below that)
+bool frame_gen_mult_available(int fg, int mult);
+int frame_gen_mult(int fg);
 bool fsr3_upscaler_enabled(void);  // FSR 3 / 4 upscaling offered (SAVAGEWIND_FSR3=0: hidden)
 // The world camera's projection as last made (rt_persp, game thread): tan(fovy / 2), aspect, near, far; zeros before
 void rt_world_projection(float out[4]);
@@ -30,13 +36,25 @@ int rt_antialias(void);  // Video > Anti-aliasing (settings.h AA_*), or SAVAGEWI
 bool rt_fsr3(void);      // Video > Upscaler FSR 3, built in, or FSR 4 (both temporal, with the same inputs)
 bool rt_fsr4(void);      // Video > Upscaler FSR 4 (vulkan/fsr_api.h)
 bool rt_dlss(void);      // Video > Upscaler DLSS, and NGX can run it
-bool rt_temporal(void);  // TAA, FSR 3 / 4 or DLSS: motion vectors and the jitter on (vulkan/mvec.c, rt_jitter_on)
+bool rt_xess(void);      // Video > Upscaler Intel XeSS (vulkan/xess.h: libxess.dll, any DP4a GPU)
+bool rt_temporal(void);  // TAA, FSR 3 / 4, DLSS or XeSS: motion vectors and the jitter on (vulkan/mvec.c, rt_jitter_on)
 void rt_jitter_set_phases(uint32_t n);  // (FSR 3: the jitter sequence's length, fsr3_jitter_phases)
 bool upscale_modes_available(void);  // (rendering below the window's size: needs render-target scaling)
 double upscale_mode_factor(int q);
 double upscale_factor(void);
 bool upscale_mode_offered(int q);   // mode q can be chosen now (Ultra Performance with FSR 3 / 4 or DLSS: a 4K window)
+bool upscale_mode_is_dlaa(int q);   // mode q is named DLAA in the menus: Native with DLSS chosen
 int upscale_quality_now(void);      // the mode in use: the setting, or Performance where it is not offered
+bool rt_temporal_upscaler(void);  // FSR 3 / 4, XeSS or DLSS: the upscalers that rebuild the image from several frames
+const char *rt_temporal_upscaler_name(void);  // its name ("FSR 4", "FSR 3", "XeSS", "DLSS"), or NULL
+// Video > Render scale: whether value r (RSCALE_*) can be chosen now (with a temporal upscaler up to 100%, in its Native
+// or DLAA mode 100%), and the one in use
+bool render_scale_offered(int r);
+int render_scale_now(void);
+// The stored render scale to 100% when the upscaler and mode now chosen don't offer it, and back to the value it had
+// when they offer it again; render_scale_chosen: the player set it in its row (that value is never undone)
+void render_scale_fit(void);
+void render_scale_chosen(void);
 // Video > Shadow resolution: the width the game's shadow maps are made at from presented frame `frame` on (0: their
 // own size; vulkan/textures.c RS_SHADOW)
 unsigned shadow_map_size(unsigned long long frame);
@@ -56,3 +74,17 @@ float output_map_extra_y(void);
 // Extra pause header/footer space, and the full visible pointer canvas (map or pause).
 float output_pause_extra_y(void);
 float output_ui_extra_y(void);
+
+// Dynamic resolution: the upscaler's Dynamic mode (nvn/output_scale.c). A frame-rate governor moves the upscaler's
+// factor, and a step smaller that does not actually raise the rate is undone (so a CPU-bound machine keeps full
+// resolution instead of softening the picture for nothing). The tick runs once per presented frame; reset on a new
+// window or boot.
+void dynamic_res_tick(float fps, float fps_generated, bool fg_on);
+double dynamic_res_target(void);
+void dynamic_res_reset(void);
+// For the F10 overlay: whether the Dynamic mode is in use, the factor it has settled on, and whether frame generation
+// has been turned off for having no net gain.
+bool dynamic_res_active(void);
+double dynamic_factor(void);
+bool dynamic_fg_disabled(void);  // Dynamic mode: FG was switched off for no net gain
+bool dynamic_fg_no_gain(void);   // another mode: the same verdict, as a hint only (nothing switched off)

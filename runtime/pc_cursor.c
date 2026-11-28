@@ -16,9 +16,6 @@
 static _Atomic bool active, focused = true;
 static _Atomic bool dialogue_active;
 static _Atomic bool dialogue_choices_exist;
-static _Atomic uint64_t text_instant_pulse_at;
-static _Atomic bool prev_player_confirmed;
-static _Atomic bool prev_dialogue_active;
 static _Atomic bool item_message_active,preview_available;
 static _Atomic uint64_t item_confirm_until;
 static _Atomic uint64_t quantity_until;
@@ -128,11 +125,31 @@ static void map_release_to_controller(void) {
     click_pending=false;
 }
 
+// Gameplay > Text speed (#921). A B press while the MessageDialog types a line finishes the line at once, as on the
+// console (a press of A doesn't, and holding B doesn't speed it up). Its state (+0x368) is 1 while it types and its
+// clock (+0x798, in 30 fps frames) starts again at 0 with each line. Instant presses B as soon as a line starts, Fast
+// once it has typed for a quarter second; only in a talk or another event, never over play, where B is Link's (Revali's
+// lines in his fight, #486). The first version pressed A and held B for the player: neither finished the typing, and
+// the held B took the player's own Back in the answers.
+static _Atomic uint64_t text_tap_until;
+static void text_speed(uint64_t dlg) {
+    static int taps;
+    static float last=-1,tap_clock;
+    if(!ptr(dlg)||g_settings.text_speed==TEXT_SPEED_NORMAL||LD32(dlg+0x368)!=1||!framepace_in_event()){taps=0;last=-1;return;}
+    float clock=*(const float *)(uintptr_t)(dlg+0x798);
+    if(!isfinite(clock))return;
+    if(clock<last)taps=0;  // (a new line)
+    last=clock;
+    // (pressed again 0.2 s later while the line still types: the box ignores input while it opens on a talk's first line)
+    float at=taps?tap_clock+6.0f:g_settings.text_speed==TEXT_SPEED_INSTANT?1.0f:7.5f;
+    if(taps<5&&clock>=at){taps++;tap_clock=clock;text_tap_until=plat_now_ns()+60000000ull;}
+}
+
 void pc_cursor_frame(void) {
     // Invalidate cached mouse state even when the pointer is outside the
     // window and the native manager hook has no reason to run this frame.
     if(pointer_gamepad_input)map_release_to_controller();
-    uint64_t game_over_modal=0;
+    uint64_t game_over_modal=0,dialogue_obj=0;
     bool dialogue=false,item_message=false,preview=false,quick=false;shop_screen=game_over_screen=dlc_screen=0;
     if(g_site.screen_mgr) {
         uint64_t mgr=LD64(g_site.screen_mgr),arr=mgr?LD64(mgr+0x30):0;
@@ -148,7 +165,7 @@ void pc_cursor_frame(void) {
             if(i==0x30&&LD64(text)==0x7001cef0a8ull)game_over_screen=text;
             if(i==0x39&&LD64(text)==0x7001cfffe0ull)game_over_modal=text;
             if(LD64(text)==0x7001d4ed48ull) {
-                dialogue=true;
+                dialogue=true;dialogue_obj=text;
                 uint64_t head=text+0x88;
                 dialogue_choices_exist=ptr(head)&&LD64(head+8)!=head;
             }
@@ -187,6 +204,7 @@ void pc_cursor_frame(void) {
         if(!spoken_logged)LOG("[pc-pointer] message box over play: the mouse stays the camera's\n");
         spoken_logged=true;dialogue=false;
     } else if(!dialogue)spoken_logged=false;
+    text_speed(dialogue_obj);  // (a conversation too reads the camera's input: every line the MessageDialog types)
     if(dialogue_active&&!dialogue) {
         confirm_until=0;
         dialogue_choices_exist=false;
@@ -661,34 +679,8 @@ uint64_t pc_cursor_buttons(uint64_t b) {
     if(item_message_active&&pc_cursor_active()&&now<item_confirm_until)b|=1;
     if(now<guide_until)b|=1ull<<guide_bit;
     if(dlc_screen&&now<dlc_back_until)b|=2;
+    if(now<text_tap_until)b|=2;  // (Text speed: B finishes the line being typed)
 
-    if(g_settings.text_speed==TEXT_SPEED_FAST) {
-        if(dialogue_active&&!dialogue_choices_exist)b|=2;
-    } else if(g_settings.text_speed==TEXT_SPEED_INSTANT) {
-        if(!dialogue_active||dialogue_choices_exist) {
-            text_instant_pulse_at=0;
-            prev_dialogue_active=false;
-            prev_player_confirmed=false;
-        } else {
-            if(!prev_dialogue_active) {
-                text_instant_pulse_at=now+100000000ull;
-                prev_dialogue_active=true;
-            } else {
-                bool player_pressed=(b&1)&&(now>=confirm_until);
-                if(player_pressed&&!prev_player_confirmed) {
-                    text_instant_pulse_at=now+100000000ull;
-                    prev_player_confirmed=true;
-                } else if(!player_pressed) {
-                    prev_player_confirmed=false;
-                }
-            }
-            if(text_instant_pulse_at&&now>=text_instant_pulse_at) {
-                confirm_until=now+50000000ull;
-                b|=1;
-                text_instant_pulse_at=0;
-            }
-        }
-    }
     return b;
 }
 bool pc_cursor_hover_box(float box[4]) {
@@ -1660,7 +1652,7 @@ static bool shop_pointer(Cpu *c) {
 }
 
 static float dialogue_extra_y(void) {
-#ifdef __APPLE__
+#ifdef SW_METAL
     return 0;
 #else
     float shape=output_view_shape();
@@ -1875,7 +1867,7 @@ void rt_pc_cursor_manager(Cpu *c, uint64_t activate, uint64_t bounds) {
 }
 
 RT_ON_RESET(pc_cursor_reset) {
-    dialogue_choices_exist=false;text_instant_pulse_at=0;prev_player_confirmed=false;prev_dialogue_active=false;
+    dialogue_choices_exist=false;text_tap_until=0;
     dlc_screen=dlc_back_until=0;dlc_frame=UINT64_MAX;dlc_drag=0;
     quest_scroll_frame=UINT64_MAX;
     beast_frame=UINT64_MAX;beast_rotating=false;beast_hover=-1;

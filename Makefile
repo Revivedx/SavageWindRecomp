@@ -1,5 +1,5 @@
 # Savage Wind build
-# macOS: Homebrew clang/SDL3/FFmpeg, Metal renderer.
+# macOS: Homebrew clang/SDL3/FFmpeg + Vulkan renderer on MoltenVK (see docs/macos.md).
 # Windows: MSYS2 UCRT64 shell (see docs/BUILD-windows.md), clang + Vulkan renderer.
 # Linux: clang + Vulkan renderer, x86-64 or aarch64 (see docs/linux.md).
 UNAME := $(shell uname -s)
@@ -30,13 +30,26 @@ endif
 # B: build dir. MACOS_MIN: oldest macOS to run on (default: this one). DEPS: prefix with SDL3 / FFmpeg instead of
 # Homebrew's (make deps). `make app` sets all three (build/mac15, 15.0, build/deps); plain `make` uses none.
 B         ?= build
+ifeq ($(PLATFORM),macos)
+RENDERER  ?= vulkan
+ifneq ($(filter-out metal vulkan,$(RENDERER)),)
+$(error RENDERER must be vulkan or metal)
+endif
+ifeq ($(RENDERER),metal)
+B         := $(if $(filter build,$(B)),build/metal,$(B))
+endif
+endif
 MACOS_MIN ?=
 DEPS      ?=
 MINFLAG  := $(if $(MACOS_MIN),-mmacosx-version-min=$(MACOS_MIN))
 CC       := clang $(MINFLAG) $(CROSS)
 CXX      := clang++ $(MINFLAG) $(CROSS)
 IMGUI    := third_party/imgui
-GENFLAGS := -O1 -fno-strict-aliasing -Wno-return-type -Wno-unused-label -fvisibility=hidden -Iruntime
+# The game code's optimization: -O2 since Beta 1 (on a 5600X the game's thread did 6-8% less work a frame than with
+# -O1, the whole CPU ~5% less; the setup's build took 31% longer, 395 -> 519 s on 12 threads; tools/test_simd.py
+# --locals passes at -O2). GENOPT=-O1 builds it as before. Part of GAMELIB_ID, as every flag here.
+GENOPT   ?= -O2
+GENFLAGS := $(GENOPT) -fno-strict-aliasing -Wno-return-type -Wno-unused-label -fvisibility=hidden -Iruntime
 # RECOMP_LOCALS=1 (the default since Alpha 5): the generator keeps each function's most used registers and its flags in
 # C locals (gen.py --locals, docs/RECOMP-LOCALS.md); RECOMP_LOCALS=0 builds the plain game code. It is part of
 # GAMELIB_ID, so a library built one way is never loaded for the other.
@@ -54,7 +67,8 @@ RT_SRC   := $(filter-out runtime/control.c runtime/control_game.c,$(wildcard run
             runtime/control.c runtime/control_game.c $(wildcard runtime/hle/*.c) $(wildcard runtime/services/*.c) \
             $(wildcard runtime/nvn/*.c) $(wildcard runtime/nvn/maxwell/*.c) runtime/platform/$(PLATFORM).c
 RT_HDRS  := $(wildcard runtime/*.h) $(wildcard runtime/platform/*.h) $(wildcard runtime/nvn/*.h) \
-            $(wildcard runtime/nvn/maxwell/*.h) $(wildcard runtime/nvn/vulkan/*.h) $(wildcard runtime/ui/*.h) \
+            $(wildcard runtime/nvn/maxwell/*.h) $(wildcard runtime/nvn/vulkan/*.h) \
+            $(wildcard runtime/nvn/vulkan/exec/*.h) $(wildcard runtime/ui/*.h) \
             $(wildcard runtime/services/*.h)
 UI_SRC   := $(wildcard runtime/ui/*.mm)
 UI_OBJ   := $(patsubst runtime/%.mm,$(B)/rt/%.o,$(UI_SRC))
@@ -62,15 +76,28 @@ IMGUI_OBJ := $(B)/imgui/imgui.o $(B)/imgui/imgui_draw.o $(B)/imgui/imgui_tables.
              $(B)/imgui/imgui_impl_sdl3.o
 
 ifeq ($(PLATFORM),macos)
+# RENDERER: vulkan (the default: runtime/nvn/vulkan, the Windows / Linux renderer, on MoltenVK - brew install molten-vk
+# vulkan-loader vulkan-headers shaderc) or metal (runtime/nvn/*.m from LAS Recomp, unmaintained; its own B, build/metal).
 SDL      := $(or $(DEPS),/opt/homebrew/opt/sdl3)
 FFMPEG   := $(or $(DEPS),/opt/homebrew/opt/ffmpeg)
+VULKAN   := $(or $(DEPS),/opt/homebrew)
 EXE      := $(B)/savagewind
 DEPINC   := -I$(SDL)/include -I$(FFMPEG)/include
-LDFLAGS  := -L$(SDL)/lib -lSDL3 -Wl,-rpath,$(SDL)/lib -L$(FFMPEG)/lib -lavformat -lavcodec -lavutil -lswscale -Wl,-rpath,$(FFMPEG)/lib \
-            -framework CoreFoundation -framework Foundation -framework Metal -framework MetalFX -framework QuartzCore -framework AppKit -framework ImageIO -framework CoreGraphics -framework UniformTypeIdentifiers
+LDFLAGS  := -L$(SDL)/lib -lSDL3 -Wl,-rpath,$(SDL)/lib -L$(FFMPEG)/lib -lavformat -lavcodec -lavutil -lswscale -Wl,-rpath,$(FFMPEG)/lib -lz \
+            -framework CoreFoundation -framework Foundation -framework QuartzCore -framework AppKit -framework ImageIO -framework CoreGraphics -framework UniformTypeIdentifiers -framework IOKit
+ifeq ($(RENDERER),metal)
+DEPINC   += -DSW_METAL=1
+LDFLAGS  += -framework Metal -framework MetalFX
 BACKEND_SRC := $(wildcard runtime/nvn/*.m)
 BACKEND_OBJ := $(patsubst runtime/%.m,$(B)/rt/%.o,$(BACKEND_SRC))
 IMGUI_OBJ += $(B)/imgui/imgui_impl_metal.o
+else
+DEPINC   += -I$(VULKAN)/include
+LDFLAGS  += -L$(VULKAN)/lib -lvulkan -lshaderc_shared -Wl,-rpath,$(VULKAN)/lib
+BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
+BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
+IMGUI_OBJ += $(B)/imgui/imgui_impl_vulkan.o
+endif
 UIFLAGS  := -fobjc-arc
 GAMELIB  := $(B)/swgame.dylib
 GAMELIB_LDFLAGS := -dynamiclib -undefined dynamic_lookup  # (the runtime functions it calls: the app's own)
@@ -212,7 +239,7 @@ endif
 RUNTIME_OPTFLAGS += -fprofile-instr-use=$(PGO_PROFILE)
 endif
 LDFLAGS += $(RUNTIME_LINKFLAGS)
-RUNTIME_CONFIG := $(strip $(RUNTIME_OPTFLAGS))
+RUNTIME_CONFIG := $(strip $(RUNTIME_OPTFLAGS) $(if $(filter macos,$(PLATFORM)),renderer=$(RENDERER)))  # (macOS: SW_METAL or not)
 $(shell mkdir -p $(B) && [ -f $(B)/runtime_config ] && [ "$$(cat $(B)/runtime_config 2>/dev/null)" = '$(RUNTIME_CONFIG)' ] || echo '$(RUNTIME_CONFIG)' > $(B)/runtime_config)
 $(RT_OBJ) $(filter $(B)/rt/%,$(BACKEND_OBJ)) $(UI_OBJ): $(B)/runtime_config $(if $(filter use,$(PGO)),$(PGO_PROFILE))
 
@@ -229,7 +256,7 @@ FFX_SRC  := $(FFX)/sdk/src/components/frameinterpolation/ffx_frameinterpolation.
             $(wildcard $(FFX)/sdk/src/shared/*.cpp)
 FFX_OBJ  := $(patsubst $(FFX)/sdk/src/%.cpp,$(B)/ffx/%.o,$(FFX_SRC))
 FFX_INC  := -I$(FFX)/sdk/include -I$(FFX)/sdk/src/components -I$(FFX)/sdk/src/shared -I$(FFX)/sdk/src/backends/shared
-ifneq ($(PLATFORM),macos)
+ifneq ($(PLATFORM)$(RENDERER),macosmetal)
 BACKEND_OBJ += $(FFX_OBJ)
 $(B)/rt/nvn/vulkan/fsr3.o: CXXFLAGS := -DSW_FSR3=1 -include $(FFX)/ffx_compat.h $(FFX_INC) $(CXXFLAGS)
 endif
@@ -240,6 +267,10 @@ $(B)/ffx/%.o: $(FFX)/sdk/src/%.cpp $(FFX)/ffx_compat.h
 # sizes, and a context smaller than the SDK's own code writes overran the next one in memory)
 $(B)/rt/nvn/vulkan/framegen.o: CXXFLAGS := -include $(FFX)/ffx_compat.h $(FFX_INC) -I$(FFX)/spirv $(CXXFLAGS)
 $(B)/rt/nvn/vulkan/framegen.o: $(FFX)/spirv/ffx_shaders_vk.h $(FFX)/spirv/ffx_fsr3upscaler_vk.h $(FFX)/ffx_compat.h
+# Intel XeSS (runtime/nvn/vulkan/xess.cpp): its MIT-licensed headers (third_party/xess), loaded at run time
+XESS_INC := -Ithird_party/xess
+$(B)/rt/nvn/vulkan/xess.o: CXXFLAGS := $(XESS_INC) $(CXXFLAGS)
+$(B)/rt/nvn/vulkan/xess.o: third_party/xess/xess.h third_party/xess/xess_vk.h
 
 all: $(EXE) $(CONFIG_EXE) $(if $(strip $(GEN_SRC)),$(GAMELIB))  # (GEN_SRC is a space when there is no generated/)
 
@@ -269,6 +300,7 @@ $(B)/rt/prof_sampler.o: RTFLAGS += -fms-extensions
 $(B)/rt/memscan_os.o: RTFLAGS += -fms-extensions
 
 $(B)/rt/control_places.o: runtime/control_places_data.inc  # (the generated table of shrines, Koroks ...)
+$(B)/rt/pinyin.o: runtime/pinyin_data.inc  # (the hanzi readings, tools/gen_pinyin_table.py)
 
 $(B)/rt/%.o: runtime/%.c $(RT_HDRS)
 	@mkdir -p $(dir $@)
@@ -372,12 +404,14 @@ VERSION  := $(shell sed -n 's/^\#define SAVAGEWIND_VERSION "\(.*\)"/\1/p' runtim
 # (`make deps`: SDL3, LGPL FFmpeg, Python, from pinned sources), the generator helper when built
 # (`make gen-helper` after `make deps`), packaged by tools/bundle_macos.sh. No game files or fonts.
 APP_MIN  := 15.0
-APP_B    := build/mac15
+# (Vulkan: the loader + shaderc in build/deps too, and the bundle adds MoltenVK; RENDERER=metal: build/mac15-metal)
+APP_B    := build/mac15$(if $(filter metal,$(RENDERER)),-metal)
 deps:
-	MACOS_MIN=$(APP_MIN) tools/build_deps_macos.sh
+	RENDERER=$(RENDERER) MACOS_MIN=$(APP_MIN) tools/build_deps_macos.sh
 app:
 	@[ -f build/deps/lib/libSDL3.0.dylib ] || { echo "make deps first"; exit 1; }
-	$(MAKE) B=$(APP_B) MACOS_MIN=$(APP_MIN) DEPS=$(CURDIR)/build/deps $(APP_B)/savagewind
+	@[ "$(RENDERER)" != vulkan ] || [ -f build/deps/lib/libvulkan.1.dylib ] || { echo "make deps first (it builds the Vulkan loader too)"; exit 1; }
+	$(MAKE) RENDERER=$(RENDERER) B=$(APP_B) MACOS_MIN=$(APP_MIN) DEPS=build/deps $(APP_B)/savagewind  # (relative: a checkout under a path with spaces, common on a Mac)
 	MACOS_MIN=$(APP_MIN) tools/bundle_macos.sh $(APP_B)/savagewind
 
 # macOS release disk image (the .app + an Applications shortcut to drag it onto): build/dist/Savage Wind-<v>-macOS.dmg
@@ -428,6 +462,9 @@ dist:
 	cp third_party/fonts/NotoSansThai/OFL.txt "$(DIST)/NotoSansThai-OFL.txt"
 	cp third_party/fonts/NotoSansHebrew/NotoSansHebrew-Medium.ttf "$(DIST)/"  # (Hebrew menus, OFL)
 	cp third_party/fonts/NotoSansHebrew/OFL.txt "$(DIST)/NotoSansHebrew-OFL.txt"
+	cp third_party/fonts/FontAwesome/fa-solid-900.ttf "$(DIST)/"  # (the menus' icons, as SWMM+'s: OFL)
+	cp third_party/fonts/FontAwesome/LICENSE.txt "$(DIST)/FontAwesome-LICENSE.txt"
+	cp docs/media/wordmark.png docs/media/wordmark_config.png docs/media/wordmark_boot.png docs/media/default_splash.jpg "$(DIST)/"  # (the name in the menus' header: runtime/ui/ui_theme.h)
 	cp third_party/FidelityFX/LICENSE.txt "$(DIST)/FidelityFX-LICENSE.txt"  # (AMD FidelityFX SDK, MIT: README "License")
 	if [ -f build/fsr-dlls/amd_fidelityfx_loader_vk.dll ]; then cp build/fsr-dlls/amd_fidelityfx_*_vk.dll \
 	    build/fsr-dlls/AMD-FidelityFX-DLL-LICENSE.txt "$(DIST)/"; fi  # (AMD FSR 4: tools/fetch_fsr_dlls.py; AMD's licence allows binary redistribution with this notice)
@@ -437,7 +474,7 @@ dist:
 	PATH="$(CURDIR)/build/deps-win/bin:$$PATH" ldd $(WIN_B)/savagewind.exe | awk '(/ucrt64/ || /deps-win/) && !/vulkan-1/ {print $$3}' | sort -u | \
 	    xargs -I{} cp -u {} "$(DIST)/"
 	! ls "$(DIST)" | grep -iE 'x264|x265|xvid|postproc'  # (no GPL codec libraries in the release)
-	! ls "$(DIST)" | grep -i splash  # (no start screen picture: the player's own, never shipped)
+	! ls "$(DIST)" | grep -i splash | grep -vx default_splash.jpg  # (no start screen picture of the player's: only Savage Wind's own default)
 	python3 tools/make_update_manifest.py "$(DIST)" "$(VERSION)"  # (what SW Update checks and replaces: this list, nothing else)
 	cd build/dist && if command -v zip >/dev/null; then zip -qr "SavageWind-$(VERSION)-windows.zip" "Savage Wind"; \
 	    else /c/Windows/System32/tar.exe -a -cf "SavageWind-$(VERSION)-windows.zip" "Savage Wind"; fi
@@ -497,9 +534,18 @@ test-bind-capture: $(B)/test_bind_capture
 
 .PHONY: test-bind-capture
 
+$(B)/test_blood_moon: tools/test_blood_moon.c runtime/blood_moon.c runtime/blood_moon.h
+	@mkdir -p $(B)
+	$(CC) -O1 -g -Wall -Wno-unused-function $(OSFLAGS) -Iruntime -o $@ tools/test_blood_moon.c
+
+test-blood-moon: $(B)/test_blood_moon
+	$(B)/test_blood_moon
+
+.PHONY: test-blood-moon
+
 # Per-action bindings (docs/ACTIONS.md): the answers to the game's hold / pressed queries, menus, shared keys, capture and
 # savagewind.ini, then the patch the hook is written with (no game files)
-$(B)/test_actions: tools/test_actions.c runtime/hle/bindings.c runtime/input_bind.h
+$(B)/test_actions: tools/test_actions.c runtime/hle/bindings.c runtime/input_bind.h runtime/settings.h
 	@mkdir -p $(B)
 	$(CC) -O1 -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_actions.c runtime/hle/bindings.c -lSDL3
 
@@ -508,6 +554,16 @@ test-actions: $(B)/test_actions
 	python3 tools/test_act_site.py
 
 .PHONY: test-actions
+
+# the Accessibility assists' arithmetic (runtime/assists.c): wear, damage, stamina drain
+$(B)/test_assists: tools/test_assists.c runtime/assists.c runtime/settings.h
+	@mkdir -p $(B)
+	$(CC) -O1 $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_assists.c runtime/assists.c
+
+test-assists: $(B)/test_assists
+	$(B)/test_assists
+
+.PHONY: test-assists
 
 $(B)/test_pc_controls: tests/test_pc_controls.c runtime/hle/input.c runtime/hle/bindings.c runtime/settings.h
 	@mkdir -p $(dir $@)
@@ -520,6 +576,20 @@ $(B)/test_pc_settings: tests/test_pc_settings.c runtime/settings.c runtime/setti
 $(B)/test_game_place: tests/test_game_place.c runtime/game_place.c runtime/game_place.h runtime/game_place_table.inc
 	@mkdir -p $(dir $@)
 	$(CC) -O1 -Iruntime -o $@ $<
+
+# Cheats > Collectible hints on the map: the table built from the player's own game files, the same as
+# tools/gen_collectibles.py builds it. The player supplies RomFS locally; nothing of it is distributed.
+$(B)/test_collectibles_table: tests/test_collectibles_table.c runtime/collectibles_table.c runtime/collectibles_table.h \
+                              runtime/services/formats.c runtime/services/archive.c $(RT_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -Iruntime -o $@ $(filter %.c,$^)
+
+test-collectibles: $(B)/test_collectibles_table
+	@test -n "$(ROMFS)" || { echo 'Set ROMFS to your own extracted game RomFS directory.'; exit 2; }
+	$(B)/test_collectibles_table "$(ROMFS)" > $(B)/collectibles_c.txt
+	$(firstword $(PY) python3) tools/gen_collectibles.py "$(ROMFS)" $(B)/collectibles_c.txt
+
+.PHONY: test-collectibles
 
 $(B)/test_discord_rpc: tests/test_discord_rpc.c runtime/discord_rpc.c runtime/discord_rpc.h
 	@mkdir -p $(dir $@)
@@ -548,6 +618,15 @@ test-output-scale: $(B)/test_output_scale
 	$(B)/test_output_scale
 
 .PHONY: test-output-scale
+
+$(B)/test_benchmark: tests/test_benchmark.c runtime/benchmark.c runtime/benchmark.h
+	@mkdir -p $(B)
+	$(CC) -O1 $(OSFLAGS) -Iruntime -o $@ $< -lm
+
+test-benchmark: $(B)/test_benchmark
+	$(B)/test_benchmark
+
+.PHONY: test-benchmark
 
 $(B)/test_window_size: tests/test_window_size.c runtime/window_size.c $(RT_HDRS)
 	@mkdir -p $(B)
@@ -676,9 +755,39 @@ test-save-profiles: $(B)/test_save_profiles
 
 .PHONY: test-save-profiles
 
+$(B)/test_mods: tools/test_mods.c runtime/mods.c runtime/mods.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -std=gnu11 -D_FILE_OFFSET_BITS=64 -Iruntime -o $@ tools/test_mods.c runtime/mods.c
+
+test-mods: $(B)/test_mods
+	$(B)/test_mods
+
+.PHONY: test-mods
+
+# Pinyin for the search fields (runtime/pinyin.c): the readings of a few ordinary Chinese names, and what a search
+# typed on a controller's ASCII on-screen keyboard finds with them
+$(B)/test_pinyin: tools/test_pinyin.c runtime/pinyin.c runtime/pinyin.h runtime/pinyin_data.inc
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -std=gnu11 -Iruntime -o $@ tools/test_pinyin.c runtime/pinyin.c
+
+test-pinyin: $(B)/test_pinyin
+	$(B)/test_pinyin
+	$(firstword $(PY) python3) tools/test_pinyin_table.py
+
+.PHONY: test-pinyin
+
 $(B)/test_game_file_size: tools/test_game_file_size.c runtime/game_file_size.c runtime/game_file_size.h runtime/game_files.h
 	@mkdir -p $(B)
 	$(CC) -O1 -Wall $(OSFLAGS) -Iruntime -o $@ tools/test_game_file_size.c runtime/game_file_size.c
+
+$(B)/test_game_cpu: tools/test_game_cpu.c runtime/game_cpu.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -std=gnu11 -Iruntime -o $@ tools/test_game_cpu.c
+
+test-game-cpu: $(B)/test_game_cpu
+	$(B)/test_game_cpu
+
+.PHONY: test-game-cpu
 
 test-game-file-size: $(B)/test_game_file_size
 	$(B)/test_game_file_size
@@ -708,6 +817,7 @@ $(B)/test_control: tools/test_control.c runtime/control.c runtime/control.h
 test-control: $(B)/test_control
 	env -u SAVAGEWIND_CONTROL -u SAVAGEWIND_DEV $(B)/test_control
 	env -u SAVAGEWIND_CONTROL SAVAGEWIND_DEV=1 $(B)/test_control dev
+	env -u SAVAGEWIND_CONTROL -u SAVAGEWIND_DEV SAVAGEWIND_COMPANION=47977 $(B)/test_control companion
 
 .PHONY: test-control
 
@@ -741,6 +851,11 @@ test-hour: $(B)/test_hour
 
 .PHONY: test-hour
 
+# Tests that keep a few functions of a large runtime file and let --gc-sections drop the rest. ELF lld reports an
+# undefined symbol only when live code uses it; COFF lld (Windows) reports them before discarding sections, so there
+# the link allows them.
+GC_TEST_UNDEF := $(if $(filter windows,$(PLATFORM)),-Wl$(comma)-Xlink=-force:unresolved)
+
 # The BC5 view format (NVN 0x4C, SAVAGEWIND_BC5_UNORM): vk_format is the only function the section GC keeps from
 # textures.c, so no Vulkan device is needed. Run twice so both initial environment states cache the right format.
 ifneq ($(PLATFORM),macos)
@@ -748,7 +863,7 @@ $(B)/test_textures_format: tests/test_textures_format.c runtime/nvn/vulkan/textu
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -Iruntime/nvn -isystem third_party -isystem third_party/stb \
 	    -o $@ tests/test_textures_format.c runtime/nvn/vulkan/textures.c -fuse-ld=lld -Wl,--gc-sections \
-	    $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) -lpthread -lm
+	    $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) $(GC_TEST_UNDEF) -lpthread -lm
 
 test-textures: $(B)/test_textures_format
 	env -u SAVAGEWIND_BC5_UNORM $(B)/test_textures_format
@@ -766,7 +881,7 @@ $(B)/two_button_bindings.o: runtime/hle/bindings.c runtime/input_bind.h
 	$(CC) -O1 -ffunction-sections -fdata-sections -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -c $< -o $@
 
 $(B)/test_two_button_rows: tools/test_two_button_rows.cpp runtime/ui/game_options.mm runtime/ui/binding_row_layout.h $(B)/two_button_bindings.o
-	$(CXX) -std=c++17 -O1 -ffunction-sections -fdata-sections -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -Ithird_party -o $@ $< $(B)/two_button_bindings.o -fuse-ld=lld -Wl,--gc-sections $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) -lSDL3 -lm
+	$(CXX) -std=c++17 -O1 -ffunction-sections -fdata-sections -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -Ithird_party -o $@ $< $(B)/two_button_bindings.o -fuse-ld=lld -Wl,--gc-sections $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) $(GC_TEST_UNDEF) -lSDL3 -lm
 
 test-two-button-rows: $(B)/test_two_button_rows
 	$(B)/test_two_button_rows
@@ -783,6 +898,42 @@ test-bloom-scale: $(B)/test_bloom_scale
 
 .PHONY: test-bloom-scale
 
+# Both patched glide sites call one helper (runtime/hle/framepace.c): compile its exact source with the synthetic
+# fixtures of tests/test_glide_both.c. Run once per option state: the helper caches the option on first call.
+$(B)/glide_both_helper.c: runtime/hle/framepace.c
+	@mkdir -p $(dir $@)
+	@{ printf '#include <stdlib.h>\nint env_int(const char *, int);\nfloat g_frame_ratio;\n'; \
+	   sed -n '/^float rt_glide_overspeed_dec(/,/^}/p' $<; } > $@
+
+$(B)/test_glide_both: tests/test_glide_both.c $(B)/glide_both_helper.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -ffp-contract=off -Wall -Wextra -Werror -o $@ $^ -lm
+
+test-glide-both: $(B)/test_glide_both
+	env -u SAVAGEWIND_GLIDE_DECAY $(B)/test_glide_both
+	env SAVAGEWIND_GLIDE_DECAY=0 $(B)/test_glide_both
+	env SAVAGEWIND_GLIDE_DECAY=1 $(B)/test_glide_both
+
+.PHONY: test-glide-both
+
+# Both fadd mirror glide sites call one helper (runtime/hle/framepace.c): compile its exact source with the synthetic
+# fixtures of tests/test_glide_add.c. Run once per option state: the helper caches the option on first call.
+$(B)/glide_add_helper.c: runtime/hle/framepace.c
+	@mkdir -p $(dir $@)
+	@{ printf '#include <stdlib.h>\nint env_int(const char *, int);\nfloat g_frame_ratio;\n'; \
+	   sed -n '/^float rt_glide_overspeed_add(/,/^}/p' $<; } > $@
+
+$(B)/test_glide_add: tests/test_glide_add.c $(B)/glide_add_helper.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -ffp-contract=off -Wall -Wextra -Werror -o $@ $^ -lm
+
+test-glide-add: $(B)/test_glide_add
+	env -u SAVAGEWIND_GLIDE_DECAY $(B)/test_glide_add
+	env SAVAGEWIND_GLIDE_DECAY=0 $(B)/test_glide_add
+	env SAVAGEWIND_GLIDE_DECAY=1 $(B)/test_glide_add
+
+.PHONY: test-glide-add
+
 $(B)/test_audio_mix: tests/test_audio_mix.c runtime/audio_mix.h runtime/settings.h
 	@mkdir -p $(B)
 	$(CC) -O1 -Wall -Wextra -Werror -o $@ $< -lm
@@ -792,7 +943,7 @@ test-audio-mix: $(B)/test_audio_mix
 
 .PHONY: test-audio-mix
 
-$(B)/test_movie_stop: tests/test_movie_stop.c runtime/hle/movie.c runtime/hle.h runtime/kernel.h runtime/settings.h
+$(B)/test_movie_stop: tests/test_movie_stop.c runtime/hle/movie.c runtime/mods.c runtime/mods.h runtime/hle.h runtime/kernel.h runtime/settings.h
 	@mkdir -p $(B)
 	$(CC) -O1 -Wall -Wno-unused-function $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< $(if $(DEPS),-L$(DEPS)/lib) -lavformat -lavcodec -lavutil -lswscale -lpthread -lm
 
@@ -829,6 +980,11 @@ $(B)/test_steam_shortcuts: tools/test_steam_shortcuts.c runtime/steam_shortcuts.
 	$(CC) -O1 -Wall -DSTEAM_VDF_ONLY -c runtime/steam_shortcuts.c -o $@-s.o
 	$(CC) -o $@ $@-t.o $@-s.o
 
+# savagewind <command> (runtime/cli.c): every command against a scratch data root, no game files
+.PHONY: test-cli
+test-cli: all
+	python3 tools/test_cli.py $(EXE)
+
 test-launch-flags: $(B)/test_launch_flags
 	$(B)/test_launch_flags
 	python3 tools/gen_launch_flags.py --check
@@ -851,9 +1007,9 @@ test-quick-inventory-sort: $(B)/test_quick_inventory_sort $(B)/test_gamelib_site
 
 .PHONY: test-quick-inventory-sort
 
-$(B)/test_quick_hint_font: tools/test_quick_hint_font.cpp runtime/ui/quick_hint_font.mm runtime/ui/quick_hint_font.h \
+$(B)/test_quick_hint_font: tools/test_quick_hint_font.cpp runtime/ui/quick_hint_font.mm runtime/ui/quick_hint_font.h runtime/mods.h \
                          $(B)/imgui/imgui.o $(B)/imgui/imgui_draw.o $(B)/imgui/imgui_tables.o $(B)/imgui/imgui_widgets.o \
-                         $(B)/rt/services/archive.o $(B)/rt/nvn/tegra.o $(B)/rt/nvn/glyphs.o $(B)/rt/hle/bindings.o
+                         $(B)/rt/mods.o $(B)/rt/services/archive.o $(B)/rt/nvn/tegra.o $(B)/rt/nvn/glyphs.o $(B)/rt/hle/bindings.o
 	@mkdir -p $(B)
 	$(CXX) $(CXXFLAGS) -o $@ $< $(filter %.o,$^) $(TEST_LD) -lSDL3 -lm
 
@@ -895,3 +1051,13 @@ $(B)/test_ui_layout: tests/test_ui_layout.c runtime/ui_layout.c runtime/ui_layou
 test-ui-layout: $(B)/test_ui_layout
 	$(B)/test_ui_layout
 .PHONY: test-ui-layout
+ifeq ($(PLATFORM),linux)
+$(B)/test_quick_replace: tools/test_quick_replace.c runtime/quick_replace.c runtime/quick_replace.h $(RT_HDRS)
+	@mkdir -p $(B)
+	$(CC) -std=gnu11 -O1 -g $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $<
+
+test-quick-replace: $(B)/test_quick_replace
+	$(B)/test_quick_replace
+
+.PHONY: test-quick-replace
+endif

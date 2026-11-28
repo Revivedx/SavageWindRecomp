@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <zlib.h>
 
+#include "../../hash.h"
 #include "../shader_archive.h"
 #include "shaders.h"
 
@@ -63,13 +64,6 @@ typedef struct { char magic[4]; uint32_t info_size, msl_len, bin_size; ShaderKey
 static struct { uint64_t h; ShaderInfo *si; } xlate_tab[XLATE_TAB];
 static struct { const ShaderInfo *si; uint64_t h; } xlate_ids[XLATE_TAB];  // the other way round
 static pthread_mutex_t xlate_lock = PTHREAD_MUTEX_INITIALIZER;
-
-static uint64_t hash64(uint64_t h, const void *p, size_t n) {
-    const uint8_t *b = p;
-    for (; n >= 8; n -= 8, b += 8) { uint64_t w; memcpy(&w, b, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
-    for (; n; n--, b++) h = (h ^ *b) * 0x100000001B3ull;
-    return h ^ (h >> 32);
-}
 
 // want: the header the file must have (all but msl_len), or NULL to take the one in the file (by id: the hash
 // covers it) when it is sane and of that stage.
@@ -296,6 +290,7 @@ void vk_key_normalize(const uint8_t *code, int stage, ShaderKey *k) {
         k->flip_y = k->depth_minus_one = false;
         k->shared_size = 0;
         k->mvec = 0;
+        k->rt_cap = 0;
     } else {
         uint32_t shared = k->shared_size;
         bool glsl = k->glsl;
@@ -455,7 +450,17 @@ static uint64_t xlate_id_as(const char *id, const uint8_t *code, size_t max_size
     uint64_t h = hash64(0xcbf29ce484222325ull, id, strlen(id));
     h = hash64(h, hd, sizeof *hd);
     h = hash64(h, code, hd->bin_size);
+    if (maxwell_rt_shadow_pass(code, max_size, stage)) h = hash64(h, maxwell_rt_shadow == 1 ? "rtsb1" : "rtsb2", 5);
+    if (maxwell_rt_comp_pass(code, max_size, stage)) h = hash64(h, "rtlb1", 5);
+    if (maxwell_rt_refl_pass(code, max_size, stage)) h = hash64(hash64(h, maxwell_rt_refl == 3 ? "rtrD5" : maxwell_rt_refl == 2 ? "rtrF5" : "rtrf5", 5), maxwell_rt_refl_max, sizeof maxwell_rt_refl_max);
+    if (maxwell_rt_radd_pass(code, max_size, stage)) h = hash64(hash64(h, "rtra3", 5), &maxwell_rt_radd, sizeof maxwell_rt_radd);
+    if (maxwell_rt_gi_pass(code, max_size, stage)) h = hash64(h, "rtgi1", 5);
+    if (maxwell_rt_refl_full && (maxwell_rt_refl_pass(code, max_size, stage) || maxwell_rt_radd_pass(code, max_size, stage))) h = hash64(h, "rtfull", 6);
     if (maxwell_wet_lighting(code, max_size, stage)) h = hash64(h, "wet", 3);  // (Video > Wet grass fix: its own translation)
+    if (maxwell_stars(code, max_size, stage)) {  // (Video > Stars: each level its own translation)
+        float g[2] = {maxwell_star_gain, maxwell_star_size};
+        h = hash64(h, g, sizeof g);
+    }
     return h ? h : 1;
 }
 

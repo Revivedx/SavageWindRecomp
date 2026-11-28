@@ -11,6 +11,10 @@
 #pragma once
 #include "vk.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // ---- start / mode (exec.c vk_exec_init, before any command)
 void rec_init(void);
 bool rec_on(void);  // commands go through the recorder thread
@@ -33,6 +37,10 @@ void rec_wait_submitted(uint64_t seq);  // until the driver has submission seq (
 // Everything queued so far is recorded and submitted (the translating thread): before vkDeviceWaitIdle, before
 // recording into a command buffer directly (the menu's ImGui, frame generation), before using the queue outside it.
 void rec_drain(void);
+// The queue (externally synchronized): the recorder's submissions, device.c's presents on the game's queue (the calling
+// thread's, and the present thread's for frame generation) and ImGui's font upload take it.
+void rec_queue_lock(void);
+void rec_queue_unlock(void);
 
 // ---- profiling (SAVAGEWIND_VK_PROF): counts since the last take
 typedef struct {
@@ -97,3 +105,7 @@ void rec_CmdResolveImage(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkIm
                          const VkImageResolve *r);
 void rec_CmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImageLayout dl, uint32_t n, const VkBufferImageCopy *r);
 void rec_CmdCopyImageToBuffer(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkBuffer dst, uint32_t n, const VkBufferImageCopy *r);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif
