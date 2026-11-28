@@ -15,7 +15,6 @@
 
 static _Atomic bool active, focused = true;
 static _Atomic bool dialogue_active;
-static _Atomic bool dialogue_choices_exist;
 static _Atomic bool item_message_active,preview_available;
 static _Atomic uint64_t item_confirm_until;
 static _Atomic uint64_t quantity_until;
@@ -146,8 +145,6 @@ void pc_cursor_frame(void) {
             if(i==0x39&&LD64(text)==0x7001cfffe0ull)game_over_modal=text;
             if(LD64(text)==0x7001d4ed48ull) {
                 dialogue=true;
-                uint64_t head=text+0x88;
-                dialogue_choices_exist=ptr(head)&&LD64(head+8)!=head;
             }
             // New-item descriptions use Confirm without registered button nodes.
             if(LD64(text)==0x7001cf5e78ull)item_message=true;
@@ -186,7 +183,6 @@ void pc_cursor_frame(void) {
     } else if(!dialogue)spoken_logged=false;
     if(dialogue_active&&!dialogue) {
         confirm_until=0;
-        dialogue_choices_exist=false;
     }
     dialogue_active=dialogue;
     item_message_active=item_message&&!game_over_screen;
@@ -1861,7 +1857,6 @@ void rt_pc_cursor_manager(Cpu *c, uint64_t activate, uint64_t bounds) {
 }
 
 RT_ON_RESET(pc_cursor_reset) {
-    dialogue_choices_exist=false;
     dlc_screen=dlc_back_until=0;dlc_frame=UINT64_MAX;dlc_drag=0;
     quest_scroll_frame=UINT64_MAX;
     beast_frame=UINT64_MAX;beast_rotating=false;beast_hover=-1;
