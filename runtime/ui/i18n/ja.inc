@@ -1701,3 +1701,5 @@ T("Beams of sunlight through trees and openings. Off: no beams.", "木々や開�
 T("Lamp and torch light", "ランプと松明の光")
 T("The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.", "ランプ・松明・焚き火が周りを照らす光。オフ: 炎は光ったまま、夜は軽くなります。")
 T("HUD", "")
+T("Runes no cooldown", "ルーンのクールダウンなし")
+T("The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.", "シーカーストーンのルーン（爆弾とビタロック）は、待ち時間なしで何度でも使えます。")

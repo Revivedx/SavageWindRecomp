@@ -1701,3 +1701,5 @@ T("Beams of sunlight through trees and openings. Off: no beams.", "ลำแส�
 T("Lamp and torch light", "แสงจากโคมและคบเพลิง")
 T("The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.", "แสงที่โคม คบเพลิง และกองไฟส่องรอบตัว ปิด: เปลวไฟยังเรืองแสง เร็วขึ้นตอนกลางคืน")
 T("HUD", "")
+T("Runes no cooldown", "รูนไม่มีคูลดาวน์")
+T("The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.", "รูนของศิลาเชคาห์ (ระเบิดและสตาซิส) ใช้ซ้ำได้ทันทีโดยไม่ต้องรอคูลดาวน์")

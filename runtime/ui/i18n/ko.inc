@@ -1701,3 +1701,5 @@ T("Beams of sunlight through trees and openings. Off: no beams.", "나무와 틈
 T("Lamp and torch light", "등불과 횃불의 빛")
 T("The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.", "등불, 횃불, 모닥불이 주변에 비추는 빛. 끔: 불꽃은 그대로 빛나며 밤에 더 빠릅니다.")
 T("HUD", "")
+T("Runes no cooldown", "룬 쿨다운 없음")
+T("The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.", "시커 스톤의 룬(폭탄과 비타록)을 대기 시간 없이 바로 다시 사용할 수 있습니다.")

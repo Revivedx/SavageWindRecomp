@@ -1701,3 +1701,5 @@ T("Beams of sunlight through trees and openings. Off: no beams.", "穿过树木�
 T("Lamp and torch light", "灯与火把的光")
 T("The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.", "灯、火把和篝火照亮周围的光。关：火焰仍会发光，夜间更快。")
 T("HUD", "")
+T("Runes no cooldown", "符文无冷却")
+T("The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.", "希卡之石的符文（炸弹与静止器）可以立即再次使用，无需冷却。")

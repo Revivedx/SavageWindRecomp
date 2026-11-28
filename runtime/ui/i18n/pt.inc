@@ -1701,3 +1701,5 @@ T("Beams of sunlight through trees and openings. Off: no beams.", "Raios de sol 
 T("Lamp and torch light", "Luz de lâmpadas e tochas")
 T("The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.", "A luz que lâmpadas, tochas e fogueiras lançam ao redor. Não: as chamas ainda brilham, mais rápido à noite.")
 T("HUD", "")
+T("Runes no cooldown", "Runas sem recarga")
+T("The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.", "As runas da tábua sheikah (as bombas e a estase) podem ser usadas outra vez de imediato, sem recarga.")

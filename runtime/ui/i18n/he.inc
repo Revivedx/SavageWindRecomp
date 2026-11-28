@@ -1700,3 +1700,5 @@ T("Beams of sunlight through trees and openings. Off: no beams.", "קרני שמ
 T("Lamp and torch light", "אור מנורות ולפידים")
 T("The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.", "האור שמנורות, לפידים ומדורות מטילים סביבם. כבוי: הלהבות עדיין זוהרות, מהיר יותר בלילה.")
 T("HUD", "")
+T("Runes no cooldown", "רונים ללא זמן התאוששות")
+T("The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.", "ניתן להשתמש שוב ברונים של אבן השייקהה (הפצצות והסטאזיס) מיד, ללא זמן התאוששות.")
