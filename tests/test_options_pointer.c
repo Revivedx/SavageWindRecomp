@@ -385,14 +385,17 @@ int main(void) {
     rt_pc_cursor_manager(&cpu,0x7000f57da8,0x7000123404);
     assert(!click_pending&&(pc_cursor_buttons(0)&1));
     now+=60000000;assert(!(pc_cursor_buttons(0)&1));
-    // Text speed options: Fast holds Button B (bit 1) when no response choices are open.
+    // Fast affects only the active conversation's text, with no injected B.
     g_settings.text_speed = TEXT_SPEED_FAST;
-    ST8(header+0xfe,2); pc_cursor_frame(); assert(dialogue_active);
-    assert(pc_cursor_buttons(0) & 2);
-    // Response buttons suppress Fast button injection so choices are not dismissed.
-    ST64(header+0x90,node+0x40); pc_cursor_frame();
+    ST8(header+0xfe,2); ST64(header+0x318,pane); ST64(header+0x320,root);
+    pc_cursor_frame(); assert(dialogue_active);
+    assert(rt_dialogue_fast(pane) && rt_dialogue_fast(root));
+    assert(!rt_dialogue_fast(button) && !rt_dialogue_fast(0));
     assert(!(pc_cursor_buttons(0) & 2));
-    ST64(header+0x90,header+0x88); pc_cursor_frame();
+    ST64(header+0x90,node+0x40); pc_cursor_frame();
+    assert(rt_dialogue_fast(pane) && !(pc_cursor_buttons(0) & 2));
+    ST8(header+0xfe,0); pc_cursor_frame(); assert(!rt_dialogue_fast(pane));
+    ST8(header+0xfe,2); ST64(header+0x90,header+0x88); pc_cursor_frame();
     // Instant uses the native reveal path and never injects a button press.
     g_settings.text_speed = TEXT_SPEED_INSTANT;
     pc_cursor_reset();

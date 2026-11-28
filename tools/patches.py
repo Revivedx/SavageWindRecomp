@@ -19,6 +19,15 @@ def _word(gen, a):
     return struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
 
 
+def _dialogue_fast_tick(gen, a):
+    # fmadd s0, s1, s0, s2 accumulates the text writer's rate times the game
+    # update step. Only the active conversation's text gets twice the rate.
+    assert _word(gen, a) == 0x1f000820, hex(_word(gen, a))
+    return ('{ extern int rt_dialogue_fast(uint64_t); u128 saved = c->v[1]; '
+            'if (rt_dialogue_fast(c->x[19])) fp_op_s(c, FOP_ADD, 1, 1, 1); '
+            'fp_fma_s(c, 0, 0, 0, 1, 0, 2); c->v[1] = saved; }')
+
+
 def _dialogue_reveal(gen, a):
     # The game reaches this gate only while its MessageDialog text is drawing.
     # Mode 2 on the text object skips reveal delays. Preserve the following
@@ -1635,6 +1644,7 @@ PATCHES = {
     'opt_decide': _opt_decide,
     'opt_update': _opt_tick,
     'opt_back_call': _opt_back,
+    'dialogue_fast_tick': _dialogue_fast_tick,
     'dialogue_reveal': _dialogue_reveal,
     'dialog_texts': _dialog_texts,
     'dialog_back': _dialog_back,

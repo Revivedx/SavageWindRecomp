@@ -659,10 +659,22 @@ uint64_t pc_cursor_buttons(uint64_t b) {
     if(now<guide_until)b|=1ull<<guide_bit;
     if(dlc_screen&&now<dlc_back_until)b|=2;
 
-    if(g_settings.text_speed==TEXT_SPEED_FAST) {
-        if(dialogue_active&&!dialogue_choices_exist)b|=2;
-    }
     return b;
+}
+// The native text writer also serves non-dialogue UI; only speed up the
+// MessageDialog's own text objects. Do not cache guest pointers across frames.
+int rt_dialogue_fast(uint64_t text) {
+    if(g_settings.text_speed!=TEXT_SPEED_FAST||!dialogue_active||!text||!g_site.screen_mgr)return 0;
+    uint64_t mgr=LD64(g_site.screen_mgr);
+    if(!ptr(mgr))return 0;
+    uint64_t arr=LD64(mgr+0x30);unsigned count=LD32(mgr+0x28);
+    if(!ptr(arr))return 0;
+    for(unsigned i=0;i<count&&i<256;i++) {
+        uint64_t screen=LD64(arr+8*i);
+        if(ptr(screen)&&LD8(screen+0xfe)==2&&LD64(screen)==0x7001d4ed48ull&&
+           (LD64(screen+0x318)==text||LD64(screen+0x320)==text))return 1;
+    }
+    return 0;
 }
 int rt_dialogue_instant(void) { return g_settings.text_speed == TEXT_SPEED_INSTANT; }
 bool pc_cursor_hover_box(float box[4]) {
