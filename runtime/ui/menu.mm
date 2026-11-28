@@ -129,9 +129,12 @@ static bool g_had_page_focus, g_restore_on_open;
 void menu_tabs_focus(bool first_tab);
 static void set_open(bool open) {
     if (open == g_open.load()) return;
-    if (open) g_ab_swapped_open.store(bind_ab_swapped());
-    g_open.store(open);
-    input_reset();  // nothing held while the menu had focus leaks into the game
+    if (open) {
+        g_ab_swapped_open.store(bind_ab_swapped());
+        g_open.store(true);
+    }
+    input_reset();  // clear stale inputs while the overlay still owns them
+    if (!open) g_open.store(false);
     bind_capture_cancel();
     if (open) {
         static bool opened;  // the controller's cursor: the first tab (Controls) the first time this session, later the

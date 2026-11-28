@@ -190,6 +190,21 @@ int main(void) {
     controls(joy, true);
     sample(held, true);
 
+    // The overlay consumes the release of the Confirm press that opened it. Returning input to the game
+    // must not replay that press, and a fresh press must still work.
+    captured = true;
+    input_reset();
+    assert(SDL_SetJoystickVirtualButton(joy, SDL_GAMEPAD_BUTTON_EAST, false));
+    SDL_UpdateJoysticks();
+    assert(!SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST));
+    SDL_FlushEvent(SDL_EVENT_GAMEPAD_BUTTON_UP);
+    input_reset();
+    captured = false;
+    sample(0, false);
+    controls(joy, false);
+    controls(joy, true);
+    sample(held, true);
+
     // Losing focus must release cached input even if no further controller event arrives.
     focus(false);
     sample(0, false);

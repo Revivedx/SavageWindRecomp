@@ -88,7 +88,7 @@ static _Atomic int32_t key_lx, key_ly, key_rx, key_ry, pad_lx, pad_ly, pad_rx, p
 static _Atomic int32_t menu_lx, menu_ly;
 static _Atomic bool menu_confirm;
 static uint8_t keys_down[SDL_SCANCODE_COUNT];
-static uint32_t host_buttons;  // main-thread pad state, including trigger pseudo-buttons
+static _Atomic uint32_t host_buttons;  // pad state, including trigger pseudo-buttons
 static uint8_t mouse_down[8];  // SDL_BUTTON_LEFT .. X2 (keyboard bindings BIND_MOUSE + button)
 static SDL_Gamepad *pad;
 static _Atomic int64_t sampling;
@@ -287,8 +287,13 @@ static void recompute_pad(void) {
     if (held_pad(BIND_WALK)) { pad_lx = pad_lx * 13107 / 32767; pad_ly = pad_ly * 13107 / 32767; }
 }
 
-// Forget held keys (the menu took focus); the gamepad is re-read on its next event.
+// The overlay consumes controller events, so the game may never see the release of the press that opened it.
+// Discard that cached sample. The main thread will read the gamepad again on the next event.
 void input_reset(void) {
+    pad_buttons = 0;
+    host_buttons = 0;
+    pad_lx = pad_ly = pad_rx = pad_ry = 0;
+    act_publish(~0ull, 0);
     consumed_buttons = 0;
     escape_buttons = 0;
     pc_bow_wanted = false;
