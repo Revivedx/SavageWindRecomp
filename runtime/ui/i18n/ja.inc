@@ -480,6 +480,8 @@ T("In the game's menus, pressing past the last item goes to the first, and back.
 T("Prompts follow action bindings", "ボタン表示をアクションの割り当てに合わせる")
 T("In play, prompts show the buttons you bound, the rune's in its own spot.", "プレイ中のボタン表示を割り当てたボタンに合わせ、使用中の機能はその位置に表示します。")
 T("Left stick dead zone", "Lスティックのデッドゾーン")
+T("Right stick menu debounce", "メニューの右スティック跳ね返り防止")
+T("Ignore brief opposite movements when the right stick snaps back in menus and quick menus.", "メニューやクイックメニューで右スティックを離したときの短い逆方向入力を無視します。")
 T("Right stick dead zone", "Rスティックのデッドゾーン")
 T("How far the stick must move before it counts. Raise it if the stick drifts.", "スティックをどれだけ倒すと入力になるか。スティックが勝手に動くときは上げてください。")
 T("Only the mouse. The camera Y-axis option inverts both.", "マウスのみ。「カメラ操作 上下反転」は両方を反転します。")

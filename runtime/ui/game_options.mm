@@ -1357,6 +1357,10 @@ void build_items(void) {
                            s ? [](const Item &, int x) { g_settings.stick_deadzone[1] = k_deadzone[x] / 100.0f; }
                              : [](const Item &, int x) { g_settings.stick_deadzone[0] = k_deadzone[x] / 100.0f; },
                            DEADZONE_DEFAULT));
+    v.push_back(toggle(P_CONTROLS, "Right stick menu debounce",
+                       "Ignore brief opposite movements when the right stick snaps back in menus and quick menus.",
+                       [](const Item &) { return (int)g_settings.menu_stick_debounce; },
+                       [](const Item &, int x) { g_settings.menu_stick_debounce = x; }, 0));
     v.push_back(toggle(P_CONTROLS, "Controller camera speed",
                        "The right stick turns the camera faster than the game allows, at the two speeds below.",
                        [](const Item &) { return (int)g_settings.stick_cam_on; },
@@ -2227,7 +2231,7 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text 
                                             "Quick inventory dropping", "Quick inventory replacement",
                                             "Show the map completion rate", "Discord Rich Presence"};
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
-                                            "Menus wrap around", "Motion source", "Motion sensitivity",
+                                            "Menus wrap around", "Right stick menu debounce", "Motion source", "Motion sensitivity",
                                             "Vertical motion sensitivity", "Invert motion", "Lean to turn",
                                             "Shrine keyboard gyro", "Shrine mouse drag"};
 static const char *const k_f1_access[] = {"Colour vision", "Correction strength"};

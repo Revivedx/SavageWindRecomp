@@ -90,7 +90,10 @@ void motion_mouse_yaw(float s) { (void)s; unexpected_helper(); }
 void motion_dualstick(float lx, float ly, float rx, float ry, double dt, bool reset) { (void)lx; (void)ly; (void)rx; (void)ry; (void)dt; (void)reset; unexpected_helper(); }
 void motion_poll(void) {}
 bool framepace_title_ui(void) { return false; }
-bool framepace_menu_ui(void) { return false; }
+static bool game_menu, quick_menu, game_map;
+bool framepace_menu_ui(void) { return game_menu; }
+bool framepace_quick_ui(void) { return quick_menu; }
+bool framepace_map_ui(void) { return game_map; }
 bool framepace_in_event(void) { return false; }
 bool framepace_dialogue_ui(void) { return false; }
 bool game_options_hold_a(void) { return false; }  // (runtime/ui/game_options.mm: the Achievements page)
@@ -158,6 +161,51 @@ static void controls(SDL_Joystick *joy, bool held) {
     assert(SDL_SetJoystickVirtualAxis(joy, SDL_GAMEPAD_AXIS_RIGHTX, held ? -25000 : 0));
     assert(SDL_SetJoystickVirtualAxis(joy, SDL_GAMEPAD_AXIS_RIGHTY, held ? 25000 : 0));
     pump();
+}
+
+static void right_stick_sample(int32_t input_x, uint64_t elapsed_ms, int32_t expected_x) {
+    uint64_t state[5] = {0};
+    uint32_t id = 0;
+    Cpu c = {0};
+    c.x[0] = (uintptr_t)state;
+    c.x[1] = (uintptr_t)&id;
+    pad_rx = input_x;
+    pad_ry = 5000;
+    test_now_ns += elapsed_ms * 1000000;
+    fill_state(&c);
+    assert(*(int32_t *)((uint8_t *)state + 24) == expected_x);
+    assert(*(int32_t *)((uint8_t *)state + 28) == 5000);
+    uint64_t directions = expected_x > 16000 ? 1ull << 22 : expected_x < -16000 ? 1ull << 20 : 0;
+    assert((state[1] & ((1ull << 20) | (1ull << 22))) == directions);
+}
+
+static void menu_stick_rebound(void) {
+    game_menu = true;
+    right_stick_sample(28000, 0, 28000);
+    right_stick_sample(-19000, 8, -19000);  // default: filter off
+
+    g_settings.menu_stick_debounce = true;
+    right_stick_sample(28000, 0, 28000);
+    right_stick_sample(0, 4, 0);
+    right_stick_sample(-19000, 8, 0);     // rebound after crossing center
+    right_stick_sample(0, 8, 0);
+    right_stick_sample(28000, 8, 28000);  // a repeated flick in the same direction
+    right_stick_sample(-19000, 8, 0);     // center can fall between polls
+    right_stick_sample(-19000, 39, 0);
+    right_stick_sample(-19000, 1, -19000);  // a held reversal is accepted after the window
+    right_stick_sample(29000, 5, 29000);  // a firm reversal is immediate
+
+    game_menu = false;
+    right_stick_sample(-19000, 5, -19000);  // camera input bypasses the filter
+    quick_menu = true;
+    right_stick_sample(-28000, 8, -28000);
+    right_stick_sample(19000, 5, 0);
+    quick_menu = false;
+    game_map = game_menu = true;
+    right_stick_sample(19000, 5, 19000);
+
+    game_menu = game_map = g_settings.menu_stick_debounce = false;
+    pad_rx = pad_ry = 0;
 }
 
 int main(void) {
@@ -285,8 +333,9 @@ int main(void) {
     steering_axes(32767, 32767, 5000, true, 32767, 5000);
     steering_axes(32767, 32767, 0, false, 32767, 32767);
 
+    menu_stick_rebound();
     SDL_Quit();
-    puts("input focus checks passed");
+    puts("input focus and menu stick checks passed");
 }
 
 uint64_t quick_replace_buttons(uint64_t b) { return b; }

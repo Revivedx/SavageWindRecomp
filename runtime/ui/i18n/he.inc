@@ -184,6 +184,8 @@ T("The d-pad also moves like the left stick.", "לחצני הכיוונים פו
 T("In the game's menus, pressing past the last item goes to the first, and back.", "בתפריטי המשחק, מעבר אחרי הפריט האחרון מחזיר לראשון, וגם להפך.")
 T("Prompts follow action bindings", "ההנחיות עוקבות אחרי הקצאת הפעולות")
 T("In play, prompts show the buttons you bound, the rune's in its own spot.", "במשחק, ההנחיות מציגות את הכפתורים שהקצית, ושל הרונה במקומו.")
+T("Right stick menu debounce", "סינון קפיצות של הסטיק הימני")
+T("Ignore brief opposite movements when the right stick snaps back in menus and quick menus.", "מסנן תנועות קצרות בכיוון ההפוך כשהסטיק הימני חוזר למרכז בתפריטים ובתפריטים מהירים.")
 T("Right stick dead zone", "אזור מת בסטיק הימני")
 T("Left stick dead zone", "אזור מת בסטיק השמאלי")
 T("How far the stick must move before it counts. Raise it if the stick drifts.", "כמה צריך להזיז את הסטיק עד שהתנועה נקלטת. הגדילו אם הסטיק זז מעצמו.")

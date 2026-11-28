@@ -494,6 +494,7 @@ void settings_load(void) {
         else if (!strcmp(key, "prompts_follow")) g_settings.prompts_follow = atoi(val) != 0;
         else if (!strcmp(key, "left_stick_deadzone")) g_settings.stick_deadzone[0] = (float)atof(val) / 100;  // (percent)
         else if (!strcmp(key, "right_stick_deadzone")) g_settings.stick_deadzone[1] = (float)atof(val) / 100;
+        else if (!strcmp(key, "menu_stick_debounce")) g_settings.menu_stick_debounce = atoi(val) != 0;
         else if (!strcmp(key, "mouse_bow")) g_settings.pc_bow = atoi(val) != 0;
         else if (!strcmp(key, "mouse_camera")) g_settings.mouse_camera = atoi(val) != 0;
         else if (!strcmp(key, "pc_cursor")) g_settings.pc_cursor = atoi(val) != 0;
@@ -919,6 +920,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "prompts_follow = %d\n", g_settings.prompts_follow);
     fprintf(f, "left_stick_deadzone = %.0f\n", g_settings.stick_deadzone[0] * 100);
     fprintf(f, "right_stick_deadzone = %.0f\n", g_settings.stick_deadzone[1] * 100);
+    fprintf(f, "menu_stick_debounce = %d\n", g_settings.menu_stick_debounce ? 1 : 0);
     fprintf(f, "mouse_camera = %d\n", g_settings.mouse_camera);
     fprintf(f, "mouse_bow = %d\n", g_settings.pc_bow);
     fprintf(f, "pc_cursor = %d\n", g_settings.pc_cursor);

@@ -480,6 +480,8 @@ T("In the game's menus, pressing past the last item goes to the first, and back.
 T("Prompts follow action bindings", "Les invites suivent les actions assignées")
 T("In play, prompts show the buttons you bound, the rune's in its own spot.", "En jeu, les invites montrent tes boutons assignés, celui de la rune à sa place.")
 T("Left stick dead zone", "Zone morte du stick gauche")
+T("Right stick menu debounce", "Filtrer le rebond du stick droit")
+T("Ignore brief opposite movements when the right stick snaps back in menus and quick menus.", "Ignore les brefs mouvements opposés au retour du stick droit dans les menus et menus rapides.")
 T("Right stick dead zone", "Zone morte du stick droit")
 T("How far the stick must move before it counts. Raise it if the stick drifts.", "La distance que le stick doit parcourir avant de compter. Augmentez-la si le stick dérive.")
 T("Only the mouse. The camera Y-axis option inverts both.", "Souris seule. « Caméra verticale inversée » inverse les deux.")

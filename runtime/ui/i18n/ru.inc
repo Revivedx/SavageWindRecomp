@@ -480,6 +480,8 @@ T("In the game's menus, pressing past the last item goes to the first, and back.
 T("Prompts follow action bindings", "Подсказки следуют назначению действий")
 T("In play, prompts show the buttons you bound, the rune's in its own spot.", "В игре подсказки показывают назначенные кнопки, кнопку руны — на её месте.")
 T("Left stick dead zone", "Мёртвая зона левого стика")
+T("Right stick menu debounce", "Фильтр отскока правого стика")
+T("Ignore brief opposite movements when the right stick snaps back in menus and quick menus.", "Игнорирует краткие движения в обратную сторону при отпускании правого стика в меню и быстрых меню.")
 T("Right stick dead zone", "Мёртвая зона правого стика")
 T("How far the stick must move before it counts. Raise it if the stick drifts.", "Насколько нужно отклонить стик, чтобы это засчиталось. Увеличьте, если стик дрейфует.")
 T("Only the mouse. The camera Y-axis option inverts both.", "Только мышь. «Вертикальная инверсия» обращает и мышь, и стик.")

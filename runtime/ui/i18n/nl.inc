@@ -480,6 +480,8 @@ T("In the game's menus, pressing past the last item goes to the first, and back.
 T("Prompts follow action bindings", "Knophints volgen de actietoewijzing")
 T("In play, prompts show the buttons you bound, the rune's in its own spot.", "Tijdens het spelen tonen hints je toegewezen knoppen, die van de rune op z'n plek.")
 T("Left stick dead zone", "Dode zone linkerstick")
+T("Right stick menu debounce", "Terugslagfilter voor rechterstick")
+T("Ignore brief opposite movements when the right stick snaps back in menus and quick menus.", "Negeert korte bewegingen in de tegenovergestelde richting wanneer de rechterstick terugveert in menu’s en snelmenu’s.")
 T("Right stick dead zone", "Dode zone rechterstick")
 T("How far the stick must move before it counts. Raise it if the stick drifts.", "Hoe ver de stick moet bewegen voordat het telt. Verhoog dit als de stick vanzelf beweegt.")
 T("Only the mouse. The camera Y-axis option inverts both.", "Alleen de muis. 'Verticale camerabesturing' keert beide om.")

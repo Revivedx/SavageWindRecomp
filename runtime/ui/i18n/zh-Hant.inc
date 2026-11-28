@@ -480,6 +480,8 @@ T("In the game's menus, pressing past the last item goes to the first, and back.
 T("Prompts follow action bindings", "按鍵提示跟隨動作綁定")
 T("In play, prompts show the buttons you bound, the rune's in its own spot.", "遊戲中按鍵提示顯示你綁定的按鍵，希卡之石功能的按鍵顯示在其位置。")
 T("Left stick dead zone", "左搖桿死區")
+T("Right stick menu debounce", "選單右搖桿回彈過濾")
+T("Ignore brief opposite movements when the right stick snaps back in menus and quick menus.", "忽略選單和快捷選單中右搖桿回彈時短暫的反向輸入。")
 T("Right stick dead zone", "右搖桿死區")
 T("How far the stick must move before it counts. Raise it if the stick drifts.", "搖桿需要推動多遠才會生效。搖桿自己飄移時請調高。")
 T("Only the mouse. The camera Y-axis option inverts both.", "僅限滑鼠。「視角操作 上下反轉」會同時反轉兩者。")

@@ -18,6 +18,8 @@ bool menu_input_captured(void) { return false; }
 bool menu_cursor_free(void) { return false; }
 bool framepace_title_ui(void) { return false; }
 bool framepace_menu_ui(void) { return game_menu; }
+bool framepace_quick_ui(void) { return false; }
+bool framepace_map_ui(void) { return false; }
 bool pc_cursor_map_navigation(void) { return false; }
 bool pc_cursor_rotate_drag(void) { return false; }
 uint64_t pc_cursor_buttons(uint64_t buttons) { return buttons | pointer_injection; }

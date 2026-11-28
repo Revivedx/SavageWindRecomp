@@ -475,6 +475,8 @@ T("In the game's menus, pressing past the last item goes to the first, and back.
 T("Prompts follow action bindings", "Indicaciones según las acciones asignadas")
 T("In play, prompts show the buttons you bound, the rune's in its own spot.", "En el juego, las indicaciones muestran tus botones asignados; la runa, en su sitio.")
 T("Left stick dead zone", "Zona muerta del stick izquierdo")
+T("Right stick menu debounce", "Filtro de rebote del stick derecho")
+T("Ignore brief opposite movements when the right stick snaps back in menus and quick menus.", "Ignora los movimientos breves en sentido contrario al soltar el stick derecho en menús y menús rápidos.")
 T("Right stick dead zone", "Zona muerta del stick derecho")
 T("How far the stick must move before it counts. Raise it if the stick drifts.", "Cuánto tiene que moverse el stick antes de contar. Súbela si el stick se mueve solo.")
 T("Press A, then the new key. Esc cancels.", "Pulsa A y luego la tecla nueva. Esc cancela.")

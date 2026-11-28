@@ -480,6 +480,8 @@ T("In the game's menus, pressing past the last item goes to the first, and back.
 T("Prompts follow action bindings", "버튼 안내가 동작 할당을 따름")
 T("In play, prompts show the buttons you bound, the rune's in its own spot.", "플레이 중 버튼 안내가 할당한 버튼을 표시하고, 룬 버튼은 제자리에 표시합니다.")
 T("Left stick dead zone", "왼쪽 스틱 데드존")
+T("Right stick menu debounce", "메뉴 오른쪽 스틱 반동 필터")
+T("Ignore brief opposite movements when the right stick snaps back in menus and quick menus.", "메뉴와 빠른 메뉴에서 오른쪽 스틱을 놓을 때 발생하는 짧은 반대 방향 입력을 무시합니다.")
 T("Right stick dead zone", "오른쪽 스틱 데드존")
 T("How far the stick must move before it counts. Raise it if the stick drifts.", "스틱을 얼마나 움직여야 입력으로 인식할지 정합니다. 스틱이 저절로 움직이면 높이세요.")
 T("Only the mouse. The camera Y-axis option inverts both.", "마우스만 해당. '카메라 조작 상하 반전'은 둘 다 반전합니다.")
