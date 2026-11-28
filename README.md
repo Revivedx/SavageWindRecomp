@@ -49,7 +49,10 @@ game.
 - The whole game and both DLC, from your own copy
 - Frame rates from 30 to 360 fps, or your display's own rate
 - Resolutions up to 4K and beyond, and ultrawide
-- Upscaling with NVIDIA DLSS, AMD FSR 3, FSR 4 and FSR 1, and FSR 3 frame generation
+- Upscaling with NVIDIA DLSS (and DLAA), Intel XeSS, AMD FSR 3, FSR 4 and FSR 1
+- Frame generation with AMD FSR 3 or NVIDIA DLSS (RTX 40 and newer; 3x and 4x on RTX 50)
+- Ray tracing (work in progress, off by default): traced sun shadows, reflections and indirect light, with RT
+  presets, on graphics cards that have it
 - Graphics presets from Potato, below console quality, to Savage, far beyond it
 - Longer draw distance, sharper shadows, adjustable field of view, colour grading and HDR
 - Keyboard and mouse with real mouse camera, and any controller, gyro included (Steam Input, DSU servers, handhelds)
@@ -57,6 +60,9 @@ game.
 - Save profiles, backups, a custom save folder, and Wii U / Cemu save import
 - Steam Deck and PC handhelds, and Add to Steam
 - One-click updates from Savage Wind Configuration
+- Mods: a mod loader with load order and conflicts, and [SWMM+](https://github.com/Revivedx/SWMMPlus), which ports
+  Wii U and Switch 1.6.0 mods to 1.9.0 ([Mods](#mods))
+- 85 achievements, many with a reward: the items only amiibo figures drop
 - Photo mode, colour vision filters, accessibility options, cheats and a teleport
   ([Cheats and assists](docs/cheats-and-assists.md))
 - Discord Rich Presence (off by default)

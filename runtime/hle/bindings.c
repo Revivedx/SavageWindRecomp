@@ -141,6 +141,11 @@ static bool contains_ci(const char *hay, const char *needle) {
 // says so (the Deck's product, its name) or, saying nothing, when it is the first one opened (Steam Input's for the
 // Deck's controls, there from boot) in Steam Deck mode; Steam Input's for another controller, an Xbox one; otherwise
 // Xbox by type, Microsoft vendor or name; fallback Nintendo.
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+#define BIND_TYPE_GAMECUBE SDL_GAMEPAD_TYPE_GAMECUBE
+#else  // (SDL 3.2, a distribution's own: no GameCube type; Nintendo's vendor id still finds those adapters)
+#define BIND_TYPE_GAMECUBE (-1)
+#endif
 int bind_pad_family(int type, int vendor, int product, const char *name, bool first) {
     if (type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5 ||
         vendor == 0x054c || contains_ci(name, "playstation") || contains_ci(name, "dualsense") ||
@@ -149,7 +154,7 @@ int bind_pad_family(int type, int vendor, int product, const char *name, bool fi
         return 2;
     if (type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
         type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR ||
-        type == SDL_GAMEPAD_TYPE_GAMECUBE || vendor == 0x057e || contains_ci(name, "nintendo") ||
+        type == BIND_TYPE_GAMECUBE || vendor == 0x057e || contains_ci(name, "nintendo") ||
         contains_ci(name, "switch") || contains_ci(name, "joy-con"))
         return 0;
     if (vendor == BIND_VALVE_VENDOR) {
