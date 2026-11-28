@@ -50,6 +50,8 @@ game.
 - Frame rates from 30 to 360 fps, or your display's own rate
 - Resolutions up to 4K and beyond, and ultrawide
 - Upscaling with NVIDIA DLSS, AMD FSR 3, FSR 4 and FSR 1, and FSR 3 frame generation
+- Ray tracing (work in progress, off by default): traced sun shadows, reflections and indirect light, with RT
+  presets, on graphics cards that have it
 - Graphics presets from Potato, below console quality, to Savage, far beyond it
 - Longer draw distance, sharper shadows, adjustable field of view, colour grading and HDR
 - Keyboard and mouse with real mouse camera, and any controller, gyro included (Steam Input, DSU servers, handhelds)
