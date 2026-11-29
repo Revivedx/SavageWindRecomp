@@ -1475,6 +1475,30 @@ void kernel_watch_write(const char *what, uint64_t addr, uint64_t len) {
             (unsigned long long)len, t_cur ? t_cur->handle : 0);
 }
 
+// (opt tex_track) The OS's writes into guest memory and the pages the renderer keeps read-only (kernel.h). A read-write
+// lock: OS writes share it (uncontended, two atomics a file read), the renderer holds it alone only while it makes
+// pages read-only, and only if it gets it at once (trywrlock: else that texture waits for its next check).
+void (*g_guest_unprotect)(uint64_t addr, uint64_t len);
+#ifdef __linux__
+static pthread_rwlock_t os_write_lock = PTHREAD_RWLOCK_INITIALIZER;
+void guest_os_write_begin(uint64_t addr, uint64_t len) {
+    pthread_rwlock_rdlock(&os_write_lock);
+    guest_unprotect_range(addr, len);
+}
+void guest_os_write_end(void) { pthread_rwlock_unlock(&os_write_lock); }
+bool guest_protect_trylock(void) { return pthread_rwlock_trywrlock(&os_write_lock) == 0; }
+void guest_protect_unlock(void) { pthread_rwlock_unlock(&os_write_lock); }
+#else
+void guest_os_write_begin(uint64_t addr, uint64_t len) { (void)addr, (void)len; }
+void guest_os_write_end(void) {}
+bool guest_protect_trylock(void) { return false; }
+void guest_protect_unlock(void) {}
+#endif
+void guest_unprotect_range(uint64_t addr, uint64_t len) {
+    void (*f)(uint64_t, uint64_t) = __atomic_load_n(&g_guest_unprotect, __ATOMIC_ACQUIRE);
+    if (f) f(addr, len);
+}
+
 // Logs the bytes at [addr, addr+len) when they differ from prev (len up to 64); returns whether they did.
 static bool watch_sample(const char *tag, uint64_t addr, uint64_t len, uint8_t *prev, bool *have, double t) {
     uint8_t cur[64];

@@ -141,6 +141,7 @@ typedef struct {
     VkPipelineLayout layout;
     VkDescriptorSet sets[2];
     uint32_t ndyn, dyn[32];  // dynamic uniform-buffer offsets bound with them
+    uint32_t ndyn0;          // ... of which the vertex stage's set's (opt set_bind_one)
     uint32_t dt, dw, dop, sten, cull, front, topo, restart, bias_on;
     uint32_t sten_face[2][8];  // fail, pass, depth fail, compare, compare mask, write mask, reference
     float blend[4], bias[3], line_w;
