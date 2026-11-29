@@ -1410,6 +1410,10 @@ void build_items(void) {
                        "d-pad down saves a picture in the screenshots folder.",
                        [](const Item &) { return (int)g_settings.freecam_sticks; },
                        [](const Item &, int x) { g_settings.freecam_sticks = x; }, 1));
+    v.push_back(toggle(P_CONTROLS, "Allow Controller in background",
+                       "Allow Controller use when the game is in the background",
+                       [](const Item &) { return (int)g_settings.controller_unfocused; },
+                       [](const Item &, int x) { g_settings.controller_unfocused = x; }, 0));
     v.push_back(toggle(P_CONTROLS, "D-pad as left stick", "The d-pad also moves like the left stick.",
                        [](const Item &) { return (int)g_settings.dpad_move; },
                        [](const Item &, int x) { g_settings.dpad_move = x; }, 0));

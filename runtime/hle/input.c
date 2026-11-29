@@ -96,6 +96,11 @@ static SDL_Gamepad *pad;
 static _Atomic int64_t sampling;
 static _Atomic bool win_focused = true;  // main thread writes; guest input polls read
 
+// The whole controller device stays live with the window in the background (Controls); keyboard and mouse do not.
+static bool pad_focused(void) {
+    return win_focused || g_settings.controller_unfocused;
+}
+
 // Host keys / buttons held by a test script (SAVAGEWIND_HOST_INPUT, input_frame): they go through the bindings
 static uint8_t test_keys[SDL_SCANCODE_COUNT];
 static _Atomic uint32_t test_pad;
@@ -148,7 +153,7 @@ static int game_key_slot(int slot) {
 }
 // ... and with the menus closed and the window focused (main thread)
 static bool gyro_keys_live(void) {
-    return pc_gyro_enabled() && win_focused && !menu_input_captured() && !framepace_menu_ui() && !framepace_title_ui();
+    return pc_gyro_enabled() && pad_focused() && !menu_input_captured() && !framepace_menu_ui() && !framepace_title_ui();
 }
 
 static bool held_pad(int slot) {
@@ -158,7 +163,9 @@ static bool held_pad(int slot) {
 }
 
 static bool held_gyro(int slot) {
-    return held_key(g_bind_key[slot]) || (g_bind_key2[slot] && held_key(g_bind_key2[slot])) || held_pad(slot);
+    if (held_pad(slot) && pad_focused()) return true;
+    if (!win_focused) return false;
+    return held_key(g_bind_key[slot]) || (g_bind_key2[slot] && held_key(g_bind_key2[slot]));
 }
 
 // Both event paths publish one combined motion state: releasing either device must not cancel the other.
@@ -169,7 +176,7 @@ static void recompute_motion(void) {
                         held_gyro(BIND_GYRO_TURN_RIGHT) - held_gyro(BIND_GYRO_TURN_LEFT),
                         held_gyro(BIND_GYRO_CENTER));
     else motion_keyboard(0, 0, 0, false);
-    bool tilt = (game_key_slot(BIND_TILT) || held_pad(BIND_TILT)) && win_focused && !menu_input_captured();
+    bool tilt = ((game_key_slot(BIND_TILT) && win_focused) || (held_pad(BIND_TILT) && pad_focused())) && !menu_input_captured();
     if (tilt != tilt_held) {
         motion_tilt_held(tilt);
         tilt_held = tilt;
@@ -210,7 +217,7 @@ static void dead_zone(_Atomic int32_t *x, _Atomic int32_t *y, int32_t rx, int32_
 
 // Controller buttons (and the triggers as buttons) -> Switch buttons through g_bind_pad; the sticks stay the sticks.
 static void recompute_pad(void) {
-    if (!win_focused && !host_test) {
+    if (!pad_focused() && !host_test) {
         pad_buttons = 0;
         host_buttons = 0;
         recompute_motion();
@@ -568,10 +575,19 @@ void input_focus_update(SDL_Window *w) {
 bool input_window_focused(void) {
     return win_focused;
 }
+bool input_pad_focused(void) {  // runtime/hle/motion.c: the controller's own focus rule
+    return pad_focused();
+}
 static void pads_motion_refresh(void);
 void input_mouse_update(SDL_Window *w) {
     static int motion_source = -1;  // (Controls > Motion source changed: which controller's sensors again)
     if (g_settings.motion_source != motion_source) motion_source = g_settings.motion_source, pads_motion_refresh();
+    static bool pad_live = true;  // (pad_focused() edge: a held stick must not stay released, or stay held)
+    bool pad_now = pad_focused();
+    if (pad_now != pad_live) {
+        pad_live = pad_now;
+        if (g_settings.controller_unfocused) recompute_pad();  // (off: the focus path already re-samples)
+    }
     motion_poll();
     input_focus_update(w);
     static bool gyro_keys;  // (the gyro keys start or stop working without a key event: entering an apparatus)
@@ -579,7 +595,7 @@ void input_mouse_update(SDL_Window *w) {
         gyro_keys = !gyro_keys;
         recompute_keyboard();
     }
-    vibration_update(pad, win_focused && !host_test);
+    vibration_update(pad, pad_focused() && !host_test);
     static bool cur;
     pc_cursor_window(w);
     if (w) sheikah_cursor_use(w);  // (the pointer the F1 menu and a free mouse show: Savage Wind's, not the system's)
@@ -633,6 +649,7 @@ bool input_user_blocked(const SDL_Event *e) {
     if (!win_focused) switch (e->type) {
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
     case SDL_EVENT_GAMEPAD_SENSOR_UPDATE: case SDL_EVENT_SENSOR_UPDATE:
+        if (pad_focused()) break;
         return true;  // before menu shortcuts, name entry and binding capture get the event
     default: break;
     }
@@ -812,7 +829,7 @@ void input_handle_event(const SDL_Event *e) {
         break;
     case SDL_EVENT_MOUSE_WHEEL:
         if (control_enabled() && !menu_input_captured()) control_fly_wheel(e->wheel.y);  // (fly mode speed, test builds)
-        if (tilt_held && !menu_input_captured() && !framepace_menu_ui() && !framepace_title_ui())
+        if (win_focused && tilt_held && !menu_input_captured() && !framepace_menu_ui() && !framepace_title_ui())
             motion_mouse_yaw(e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y);
         break;
     case SDL_EVENT_MOUSE_MOTION:
@@ -824,7 +841,7 @@ void input_handle_event(const SDL_Event *e) {
             last_device = DEVICE_KEYBOARD;
             user_touched_kbd = true;
         }
-        if (tilt_held) {
+        if (win_focused && tilt_held) {
             motion_mouse(e->motion.xrel, e->motion.yrel);
         } else if (mouse_held) {
             mouse_dx_milli += (int64_t)lround(e->motion.xrel * 1000);
@@ -871,13 +888,13 @@ void input_handle_event(const SDL_Event *e) {
         recompute_pad();
         break;
     case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:  // (the controller whose sensors the motion takes: not always the one in use)
-        if (win_focused && !host_test && e->gsensor.which == motion_sensor_pad()) motion_sensor_event(e);
+        if (pad_focused() && !host_test && e->gsensor.which == motion_sensor_pad()) motion_sensor_event(e);
         break;
     case SDL_EVENT_SENSOR_UPDATE:  // (a PC handheld's own sensors)
         if (win_focused && !host_test) motion_device_sensor_event(e);
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
-        if (win_focused && pad && !host_test && (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+        if (pad_focused() && pad && !host_test && (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
                                   (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e->gaxis.value) > 16000))) {
             last_device = DEVICE_PAD;
             // (a button pressed on another controller: it becomes the one read. Not its sticks: a pad seen twice, by
@@ -894,7 +911,7 @@ void input_handle_event(const SDL_Event *e) {
         break;
     }
     // Sensor / axis events may arrive faster than the window loop's 16 ms idle timeout.
-    vibration_update(pad, win_focused && !host_test);
+    vibration_update(pad, pad_focused() && !host_test);
 }
 
 // Scripted input for testing: SAVAGEWIND_INPUT="frame:BUTTON:frames,..." (BUTTON = A,B,X,Y,L,R,ZL,ZR,PLUS,
@@ -1173,8 +1190,9 @@ static bool ui_menu_active(void) {
 // Buttons held right now (keyboard, gamepad, test script), independent of whether the game polls (movies).
 uint64_t input_buttons_now(void) {
     bool muted = (!win_focused && !host_test) || menu_input_captured();
-    uint64_t raw = muted ? 0 : key_buttons | pad_buttons;
-    if (!muted && !ui_menu_active() && !pc_cursor_active())
+    bool pad_muted = (!pad_focused() && !host_test) || menu_input_captured();
+    uint64_t raw = (muted ? 0 : key_buttons) | (pad_muted ? 0 : pad_buttons);
+    if (!pad_muted && !ui_menu_active() && !pc_cursor_active())
         raw = act_gameplay_buttons(raw, game_key, host_buttons);
     uint64_t b = raw | (muted ? 0 : escape_buttons) | script_buttons;
     control_input_apply(&b, NULL, NULL, NULL, NULL);
@@ -1296,13 +1314,18 @@ static void fill_state(Cpu *c) {
         LOG("[input] watching controller object %llx\n", (unsigned long long)(c->x[1] - 8));
     }
     bool menu = (!win_focused && !host_test) || menu_input_captured();  // host controls belong to the focused game window
+    // the controller may be live on its own (Controls); the overlay still owns everything; pad_menu implies menu
+    bool pad_menu = (!pad_focused() && !host_test) || menu_input_captured();
 
     // Customized actions use host bindings during play. Factory-default actions and all queries in menus, with
     // the window unfocused or the overlay up, use the Switch layer, so no binding can lock the player out.
     bool ui_menu = ui_menu_active();
     uint64_t bow = pc_bow_sample();
-    bool in_menu = menu || ui_menu;
-    uint64_t raw = menu ? 0 : (in_menu ? (key_buttons | pad_buttons) : act_gameplay_buttons(key_buttons | pad_buttons, game_key, host_buttons));
+    bool in_menu = pad_menu || ui_menu;
+    uint64_t kbtn = menu ? 0 : key_buttons;
+    uint64_t pbtn = pad_menu ? 0 : pad_buttons;
+    uint64_t raw = in_menu ? (kbtn | pbtn)
+                           : act_gameplay_buttons(kbtn | pbtn, game_key, pad_menu ? 0 : host_buttons);
     uint64_t b = raw | (menu ? 0 : escape_buttons | bow) | script_buttons;
     if (!menu) b |= auto_continue_buttons(b);  // (not while the overlay has the controls)
     b=pc_cursor_buttons(b);
@@ -1319,7 +1342,7 @@ static void fill_state(Cpu *c) {
     }
     // (the sticks of a controller without a gyroscope turning a shrine apparatus move neither Link nor the camera
     // meanwhile; with one, the game keeps them as on the console)
-    bool sticks = !menu && !(dualstick_on() && !motion_has_sensors());
+    bool sticks = !pad_menu && !(dualstick_on() && !motion_has_sensors());
     int32_t plx = sticks ? pad_lx : 0, ply = sticks ? pad_ly : 0, prx = sticks ? pad_rx : 0, pry = sticks ? pad_ry : 0;
     bool menu_stick_active = sticks && g_settings.menu_stick_debounce &&
                              (framepace_quick_ui() || (ui_menu && !framepace_map_ui()));
@@ -1338,11 +1361,12 @@ static void fill_state(Cpu *c) {
     }
     int32_t mx = 0, my = 0;
     if (!menu) mouse_stick(&mx, &my);
-    int32_t rx = clamp_axis((menu ? 0 : key_rx + prx + mx) + script_rx), ry = clamp_axis((menu ? 0 : key_ry + pry + my) + script_ry);
+    int32_t rx = clamp_axis(((menu ? 0 : key_rx + mx) + (pad_menu ? 0 : prx)) + script_rx),
+             ry = clamp_axis(((menu ? 0 : key_ry + my) + (pad_menu ? 0 : pry)) + script_ry);
     // d-pad / arrow keys walk (setting) while the stick is at rest. "At rest" has a dead zone: a controller's stick
     // never reads exactly 0 (a DualSense rests at a few hundred), which used to turn the d-pad off altogether.
-    if (!menu && g_settings.dpad_move && (int64_t)lx * lx + (int64_t)ly * ly < 8000ll * 8000) {
-        uint64_t d = key_buttons | pad_buttons | script_buttons;
+    if ((!menu || !pad_menu) && g_settings.dpad_move && (int64_t)lx * lx + (int64_t)ly * ly < 8000ll * 8000) {
+        uint64_t d = (menu ? 0 : key_buttons) | (pad_menu ? 0 : pad_buttons) | script_buttons;
         int dx = (int)((d >> BTN_RIGHT) & 1) - (int)((d >> BTN_LEFT) & 1);
         int dy = (int)((d >> BTN_UP) & 1) - (int)((d >> BTN_DOWN) & 1);
         int32_t m = dx && dy ? 23170 : 32767;  // diagonals: same speed (32767 / sqrt 2)

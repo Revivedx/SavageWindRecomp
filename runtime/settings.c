@@ -32,6 +32,7 @@ Settings g_settings = {
     .rumble = true,
     .rumble_strength = RUMBLE_STRENGTH_DEFAULT,
     .freecam_sticks = true,
+    .controller_unfocused = false,
     .stamina_drain = 100,
     .game_speed = 100,
     .damage_taken = 100,
@@ -493,6 +494,7 @@ void settings_load(void) {
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
         else if (!strcmp(key, "freecam_sticks")) g_settings.freecam_sticks = atoi(val) != 0;
+        else if (!strcmp(key, "controller_unfocused")) g_settings.controller_unfocused = atoi(val) != 0;
         else if (!strcmp(key, "quick_replace")) g_settings.quick_replace = atoi(val) != 0;
         else if (!strcmp(key, "day_cycle_length")) {
             char *end;
@@ -957,6 +959,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);
+    fprintf(f, "controller_unfocused = %d\n", g_settings.controller_unfocused);
     fprintf(f, "quick_replace = %d\n", g_settings.quick_replace);
     fprintf(f, "day_cycle_length = %d\n", g_settings.day_cycle_length);
     fprintf(f, "quick_drop = %d\n", g_settings.quick_drop);

@@ -146,6 +146,7 @@ typedef struct {
     bool rumble;         // controller vibration
     int rumble_strength; // vibration intensity percent: 10..100 (default 100)
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
+    bool controller_unfocused; // Controls: the controller keeps working with the window in the background (hle/input.c)
     int gpu;             // Vulkan adapter index from the startup log; -1: automatic (restart required)
     bool quick_replace;   // native full-inventory replacement (1.9.0)
     int day_cycle_length; // multiple of the original 24-minute day/night cycle

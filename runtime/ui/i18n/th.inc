@@ -853,6 +853,8 @@ T("Vibrate the controller during play.", "ให้คอนโทรลเล�
 T("Rumble strength", "ความแรงของการสั่น")
 T("100% is the game's own.", "100% คือค่าเดิมของเกม")
 T("Free camera with both sticks", "กล้องอิสระด้วยสติกทั้งสอง")
+T("Allow Controller in background", "ยอมให้ใช้คอนโทรลเลอร์เบื้องหลัง")
+T("Allow Controller use when the game is in the background", "ยอมให้ใช้คอนโทรลเลอร์เมื่อเกมอยู่เบื้องหลัง")
 T("Controller camera speed", "ความเร็วกล้องด้วยคอนโทรลเลอร์")
 T("The right stick turns the camera faster than the game allows, at the two speeds below.", "สติกขวาหมุนกล้องได้เร็วกว่าที่เกมกำหนด ตามความเร็วสองค่าด้านล่าง")
 T("Left and right speed", "ความเร็วซ้ายขวา")

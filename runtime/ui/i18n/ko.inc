@@ -853,6 +853,8 @@ T("Vibrate the controller during play.", "플레이 중 컨트롤러가 진동�
 T("Rumble strength", "진동 세기")
 T("100% is the game's own.", "100%는 게임 기본값입니다.")
 T("Free camera with both sticks", "양쪽 스틱으로 자유 카메라")
+T("Allow Controller in background", "백그라운드에서 컨트롤러 허용")
+T("Allow Controller use when the game is in the background", "게임이 백그라운드에 있을 때 컨트롤러 사용 허용")
 T("Controller camera speed", "컨트롤러 카메라 속도")
 T("The right stick turns the camera faster than the game allows, at the two speeds below.", "오른쪽 스틱으로 게임이 허용하는 것보다 빠르게 카메라를 돌립니다. 속도는 아래 두 항목으로 정합니다.")
 T("Left and right speed", "좌우 속도")

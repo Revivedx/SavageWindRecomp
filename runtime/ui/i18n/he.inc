@@ -760,6 +760,8 @@ T("Vibrate the controller during play.", "הבקר רוטט בזמן המשחק.
 T("Rumble strength", "עוצמת רטט")
 T("100% is the game's own.", "100% הוא של המשחק עצמו.")
 T("Free camera with both sticks", "מצלמה חופשית עם שני הסטיקים")
+T("Allow Controller in background", "אפשר בקר ברקע")
+T("Allow Controller use when the game is in the background", "אפשר שימוש בבקר כשהמשחק ברקע")
 T("Controller camera speed", "מהירות מצלמה בבקר")
 T("The right stick turns the camera faster than the game allows, at the two speeds below.", "הסטיק הימני מסובב את המצלמה מהר יותר ממה שהמשחק מאפשר, בשתי המהירויות שלמטה.")
 T("Left and right speed", "מהירות ימינה ושמאלה")

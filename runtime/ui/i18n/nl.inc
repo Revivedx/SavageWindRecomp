@@ -853,6 +853,8 @@ T("Vibrate the controller during play.", "Laat de controller tijdens het spelen 
 T("Rumble strength", "Trillingssterkte")
 T("100% is the game's own.", "100% is die van het spel.")
 T("Free camera with both sticks", "Vrije camera met beide sticks")
+T("Allow Controller in background", "Controller op de achtergrond toestaan")
+T("Allow Controller use when the game is in the background", "Controllergebruik toestaan als het spel op de achtergrond staat")
 T("Controller camera speed", "Camerasnelheid controller")
 T("The right stick turns the camera faster than the game allows, at the two speeds below.", "De rechterstick draait de camera sneller dan het spel toestaat, met de twee snelheden hieronder.")
 T("Left and right speed", "Snelheid links en rechts")

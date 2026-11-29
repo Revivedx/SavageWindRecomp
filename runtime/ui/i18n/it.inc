@@ -853,6 +853,8 @@ T("Vibrate the controller during play.", "Fa vibrare il controller durante il gi
 T("Rumble strength", "Intensità vibrazione")
 T("100% is the game's own.", "100% è quella del gioco.")
 T("Free camera with both sticks", "Telecamera libera con entrambe le levette")
+T("Allow Controller in background", "Consenti controller in background")
+T("Allow Controller use when the game is in the background", "Consenti l'uso del controller quando il gioco è in background")
 T("Controller camera speed", "Velocità della telecamera col controller")
 T("The right stick turns the camera faster than the game allows, at the two speeds below.", "Lo stick destro ruota la telecamera più in fretta di quanto permetta il gioco, alle due velocità qui sotto.")
 T("Left and right speed", "Velocità orizzontale")

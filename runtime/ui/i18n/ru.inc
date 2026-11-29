@@ -853,6 +853,8 @@ T("Vibrate the controller during play.", "Контроллер вибрируе�
 T("Rumble strength", "Сила вибрации")
 T("100% is the game's own.", "100% — как в игре.")
 T("Free camera with both sticks", "Свободная камера обоими стиками")
+T("Allow Controller in background", "Разрешить геймпад в фоновом режиме")
+T("Allow Controller use when the game is in the background", "Разрешить использовать геймпад, когда игра в фоновом режиме")
 T("Controller camera speed", "Скорость камеры с контроллера")
 T("The right stick turns the camera faster than the game allows, at the two speeds below.", "Правый стик поворачивает камеру быстрее, чем позволяет игра, со скоростями ниже.")
 T("Left and right speed", "Скорость влево-вправо")
