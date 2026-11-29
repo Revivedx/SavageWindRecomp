@@ -1713,3 +1713,7 @@ T("Track achievements as you play, show unlock pop-ups, and grant their item rew
 T("Achievements are turned off in Gameplay settings.", "ปิดความสำเร็จไว้ในการตั้งค่าการเล่น")
 T("Runes no cooldown", "รูนไม่มีคูลดาวน์")
 T("The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.", "รูนของศิลาเชคาห์ (ระเบิดและสตาซิส) ใช้ซ้ำได้ทันทีโดยไม่ต้องรอคูลดาวน์")
+T("Updates", "การอัปเดต")
+T("Stable", "เสถียร")
+T("Nightly", "Nightly")
+T("Stable: the releases. Nightly: a test build made from every change, before it is in a release; it can have new bugs, and the bug reports from it help most. Going back to Stable offers the latest release.", "เสถียร: เวอร์ชันที่ปล่อยแล้ว Nightly: บิลด์ทดสอบที่สร้างจากทุกการเปลี่ยนแปลงก่อนจะอยู่ในเวอร์ชันที่ปล่อย อาจมีบั๊กใหม่ และรายงานบั๊กจากบิลด์นี้ช่วยได้มากที่สุด การกลับไปที่เสถียรจะเสนอเวอร์ชันล่าสุด")

@@ -121,6 +121,20 @@ static void pick(void) {
     CHECK(!strcmp(r.zip_url, "https://example.test/n.AppImage"));
     CHECK(uc_pick_release(with_nightly, "0.7.0-beta.1-nightly.202611291200", "-windows.zip", &r, NULL) == UC_PICK_CURRENT);
     CHECK(uc_pick_release(with_nightly, "0.7.0-beta.1-nightly.202611291200", "-aarch64.AppImage", &r, NULL) == UC_PICK_CURRENT);
+    // the update channel (Configuration > General > Updates)
+    CHECK(uc_pick_release_on(with_nightly, "0.7.0-beta.1", "-windows.zip", UC_CHANNEL_NIGHTLY, &r, NULL) == UC_PICK_UPDATE);
+    CHECK(!strcmp(r.version, "0.7.0-beta.1-nightly.202611291200") && uc_release_nightly(&r));
+    CHECK(uc_pick_release_on(with_nightly, "0.7.0-beta.2", "-windows.zip", UC_CHANNEL_NIGHTLY, &r, NULL) == UC_PICK_CURRENT);
+    CHECK(uc_pick_release_on(with_nightly, "0.7.0-beta.1-nightly.202611291200", "-windows.zip", UC_CHANNEL_STABLE, &r, NULL) == UC_PICK_UPDATE);
+    CHECK(!strcmp(r.version, "0.7.0-beta.2") && !uc_release_nightly(&r));
+    CHECK(uc_pick_release_on(with_nightly, "0.7.0-beta.2", "-windows.zip", UC_CHANNEL_STABLE, &r, NULL) == UC_PICK_CURRENT);
+    static const char back_to_stable[] =
+        "[" RELEASE("nightly", "false", NZIP("0.7.0-beta.1-nightly.202611291200") "," NSIG("0.7.0-beta.1-nightly.202611291200")) ","
+            RELEASE("v0.7.0-beta.1", "false", ZIP("0.7.0-beta.1") "," SIG("0.7.0-beta.1")) ","
+            RELEASE("v0.6.0-alpha.6", "false", ZIP("0.6.0-alpha.6") "," SIG("0.6.0-alpha.6")) "]";
+    CHECK(uc_pick_release_on(back_to_stable, "0.7.0-beta.1-nightly.202611291200", "-windows.zip", UC_CHANNEL_STABLE, &r, NULL) == UC_PICK_UPDATE);
+    CHECK(!strcmp(r.version, "0.7.0-beta.1"));
+    CHECK(uc_pick_release_on(back_to_stable, "0.7.0-beta.1-nightly.202611291200", "-windows.zip", UC_CHANNEL_BUILD, &r, NULL) == UC_PICK_CURRENT);
     static const char nightly_unsigned[] = "[" RELEASE("nightly", "false", NZIP("0.7.0-beta.1-nightly.202611291200")) "]";
     CHECK(uc_pick_release(nightly_unsigned, "0.7.0-beta.1-nightly.202611281530", "-windows.zip", &r, &unsig) == UC_PICK_CURRENT);
     CHECK(unsig == 1);

@@ -1713,3 +1713,7 @@ T("Track achievements as you play, show unlock pop-ups, and grant their item rew
 T("Achievements are turned off in Gameplay settings.", "成就已在遊戲設定中關閉。")
 T("Runes no cooldown", "符文無冷卻")
 T("The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.", "希卡之石的符文（炸彈與靜止器）可以立即再次使用，無需冷卻。")
+T("Updates", "更新")
+T("Stable", "穩定版")
+T("Nightly", "每夜版")
+T("Stable: the releases. Nightly: a test build made from every change, before it is in a release; it can have new bugs, and the bug reports from it help most. Going back to Stable offers the latest release.", "穩定版：正式發布的版本。每夜版：每次改動都會產生的測試版本，早於正式發布；可能有新問題，從它提交的問題回報最有幫助。切回穩定版會提供最新的正式版本。")

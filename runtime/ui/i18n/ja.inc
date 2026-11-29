@@ -1713,3 +1713,7 @@ T("Track achievements as you play, show unlock pop-ups, and grant their item rew
 T("Achievements are turned off in Gameplay settings.", "実績はゲームプレイ設定でオフになっています。")
 T("Runes no cooldown", "ルーンのクールダウンなし")
 T("The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.", "シーカーストーンのルーン（爆弾とビタロック）は、待ち時間なしで何度でも使えます。")
+T("Updates", "アップデート")
+T("Stable", "安定版")
+T("Nightly", "ナイトリー")
+T("Stable: the releases. Nightly: a test build made from every change, before it is in a release; it can have new bugs, and the bug reports from it help most. Going back to Stable offers the latest release.", "安定版: 公開されたリリース。ナイトリー: 変更ごとに作られるテスト版で、リリース前のものです。新しい不具合があることもあり、そこからの報告が最も役立ちます。安定版に戻すと最新のリリースが提示されます。")

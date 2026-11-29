@@ -1713,3 +1713,7 @@ T("Track achievements as you play, show unlock pop-ups, and grant their item rew
 T("Achievements are turned off in Gameplay settings.", "업적이 게임플레이 설정에서 꺼져 있습니다.")
 T("Runes no cooldown", "룬 쿨다운 없음")
 T("The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.", "시커 스톤의 룬(폭탄과 비타록)을 대기 시간 없이 바로 다시 사용할 수 있습니다.")
+T("Updates", "업데이트")
+T("Stable", "안정판")
+T("Nightly", "나이틀리")
+T("Stable: the releases. Nightly: a test build made from every change, before it is in a release; it can have new bugs, and the bug reports from it help most. Going back to Stable offers the latest release.", "안정판: 공개된 릴리스. 나이틀리: 변경마다 만들어지는 테스트 빌드로, 릴리스 전 단계입니다. 새로운 버그가 있을 수 있으며, 여기서 보내는 버그 제보가 가장 도움이 됩니다. 안정판으로 돌아가면 최신 릴리스를 제공합니다.")

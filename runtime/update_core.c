@@ -252,7 +252,21 @@ static void read_release(J *j, UcRelease *r, bool *draft, const char *suffix) {
     }
 }
 
+UcChannel uc_channel_from_env(void) {
+    const char *e = getenv("SAVAGEWIND_UPDATE_CHANNEL");
+    if (e && !strcmp(e, "stable")) return UC_CHANNEL_STABLE;
+    if (e && !strcmp(e, "nightly")) return UC_CHANNEL_NIGHTLY;
+    return UC_CHANNEL_BUILD;
+}
+
+bool uc_release_nightly(const UcRelease *r) { return !strcmp(r->tag, UC_NIGHTLY_TAG); }
+
 UcPick uc_pick_release(const char *json, const char *current, const char *suffix, UcRelease *out, int *skipped_unsigned) {
+    return uc_pick_release_on(json, current, suffix, UC_CHANNEL_BUILD, out, skipped_unsigned);
+}
+
+UcPick uc_pick_release_on(const char *json, const char *current, const char *suffix, UcChannel channel, UcRelease *out,
+                          int *skipped_unsigned) {
     J j = {json, false, 0};
     j_ws(&j);
     if (*j.p != '[') return UC_PICK_BAD_JSON;
@@ -260,7 +274,14 @@ UcPick uc_pick_release(const char *json, const char *current, const char *suffix
     j_ws(&j);
     bool found = false;
     int unsigned_newer = 0;
-    bool nightly = uc_version_nightly(current);
+    bool built_nightly = uc_version_nightly(current);
+    bool nightly = channel == UC_CHANNEL_NIGHTLY || (channel == UC_CHANNEL_BUILD && built_nightly);
+    // (stable chosen on a nightly build: a release at least as new as the version it was built from goes back to stable)
+    char base[64] = "";
+    if (channel == UC_CHANNEL_STABLE && built_nightly) {
+        const char *cut = strstr(current, "-nightly.");
+        snprintf(base, sizeof base, "%.*s", cut ? (int)(cut - current) : (int)strlen(current), current);
+    }
     if (*j.p == ']') j.p++;
     else
         for (;;) {
@@ -280,7 +301,8 @@ UcPick uc_pick_release(const char *json, const char *current, const char *suffix
                 if (!uc_version_nightly(nv)) nv[0] = 0;
             }
             const char *rv = nightly ? nv : uc_version_nightly(r.tag) ? "" : r.tag;
-            if (!draft && uc_version_valid(rv) && uc_version_cmp(rv, current) > 0) {
+            bool wanted = uc_version_valid(rv) && (uc_version_cmp(rv, current) > 0 || (base[0] && uc_version_cmp(rv, base) >= 0));
+            if (!draft && wanted) {
                 const char *v = rv[0] == 'v' || rv[0] == 'V' ? rv + 1 : rv;
                 if (!r.zip_url[0] || !r.zip_size) {
                     // (no Windows zip in this one: another platform's release, nothing to say)

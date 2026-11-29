@@ -188,6 +188,7 @@ typedef struct {
     int start_picture;        // the start screen's background (ui/splash.mm): START_PICTURE_*
     bool boot_picture;        // that picture while the game loads (vulkan/device.c boot_splash_start); off: black
     bool check_updates;       // Savage Wind Configuration asks SW Update if there is a new version
+    int update_channel;       // which builds SW Update offers: 0 the build's own, 1 stable, 2 nightly (update_core.h UcChannel)
     bool companion_apps;      // the read-only companion socket for map and tracker apps (control_companion_start); off
     bool swmm_mods;           // Play loads the mods SWMM+ deployed (runtime/ui/launcher.mm); on
     int game_memory_mb;  // the game's heap in MB, for HD texture packs (0: the game's own 3120; up to 6144), read at

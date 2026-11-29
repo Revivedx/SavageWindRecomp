@@ -42,6 +42,16 @@ typedef enum {
 // other current: never a nightly.
 UcPick uc_pick_release(const char *json, const char *current, const char *suffix, UcRelease *out, int *skipped_unsigned);
 
+// The update channel (Configuration > General > Updates, settings update_channel; SW Update reads it from
+// SAVAGEWIND_UPDATE_CHANNEL): the build's own (a nightly build nightly, a release build stable), or one chosen.
+typedef enum { UC_CHANNEL_BUILD, UC_CHANNEL_STABLE, UC_CHANNEL_NIGHTLY } UcChannel;
+UcChannel uc_channel_from_env(void);  // SAVAGEWIND_UPDATE_CHANNEL: "stable", "nightly", else the build's
+// uc_pick_release on a channel. Nightly: the UC_NIGHTLY_TAG release only. Stable: releases only, and from a nightly
+// build the newest release at least as new as the version the nightly was built from (back to stable).
+UcPick uc_pick_release_on(const char *json, const char *current, const char *suffix, UcChannel channel, UcRelease *out,
+                          int *skipped_unsigned);
+bool uc_release_nightly(const UcRelease *r);  // the UC_NIGHTLY_TAG release's: checked with the nightly key
+
 typedef struct {
     char sha256[65];
     uint64_t size;

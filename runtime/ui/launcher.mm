@@ -3160,6 +3160,18 @@ extern "C" void launcher_run(const char *root, int mode) {
                                             "When Savage Wind Configuration opens, asks GitHub if there is a new version and "
                                             "offers it. Nothing is installed until you press Update."))
                             settings_save();
+                        if (!update_launcher()) {  // the update channel (runtime/post_update.h update_channel_apply)
+                            static const char *const channels[] = {"Stable", "Nightly"};
+                            int ch = update_channel_nightly() ? 1 : 0;
+                            if (opt_choice("Updates", &ch, channels, 2, 0,
+                                           "Stable: the releases. Nightly: a test build made from every change, before it "
+                                           "is in a release; it can have new bugs, and the bug reports from it help most. "
+                                           "Going back to Stable offers the latest release.", false)) {
+                                g_settings.update_channel = ch ? 2 : 1;
+                                settings_save();
+                                if (g_settings.check_updates) update_check_again();
+                            }
+                        }
                         if (opt_toggle("Open this screen first", &g_settings.start_in_config, true,
                                        "Starting Savage Wind opens this screen, where updates are offered. Turned off, "
                                        "savagewind.exe goes straight into the game."))

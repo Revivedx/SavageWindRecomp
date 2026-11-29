@@ -1713,3 +1713,7 @@ T("Track achievements as you play, show unlock pop-ups, and grant their item rew
 T("Achievements are turned off in Gameplay settings.", "Достижения отключены в настройках игрового процесса.")
 T("Runes no cooldown", "Руны без перезарядки")
 T("The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.", "Руны шейкского планшета (бомбы и стазис) можно использовать снова сразу, без перезарядки.")
+T("Updates", "Обновления")
+T("Stable", "Стабильные")
+T("Nightly", "Ночные")
+T("Stable: the releases. Nightly: a test build made from every change, before it is in a release; it can have new bugs, and the bug reports from it help most. Going back to Stable offers the latest release.", "Стабильные: выпущенные версии. Ночные: тестовая сборка из каждого изменения, ещё до выпуска; в ней могут быть новые ошибки, и отчёты о них помогают больше всего. Возврат к стабильным предлагает последний выпуск.")

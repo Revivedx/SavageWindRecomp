@@ -1712,3 +1712,7 @@ T("Track achievements as you play, show unlock pop-ups, and grant their item rew
 T("Achievements are turned off in Gameplay settings.", "ההישגים כבויים בהגדרות משחקיות.")
 T("Runes no cooldown", "רונים ללא זמן התאוששות")
 T("The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.", "ניתן להשתמש שוב ברונים של אבן השייקהה (הפצצות והסטאזיס) מיד, ללא זמן התאוששות.")
+T("Updates", "עדכונים")
+T("Stable", "יציב")
+T("Nightly", "Nightly")
+T("Stable: the releases. Nightly: a test build made from every change, before it is in a release; it can have new bugs, and the bug reports from it help most. Going back to Stable offers the latest release.", "יציב: הגרסאות שפורסמו. Nightly: גרסת בדיקה מכל שינוי, לפני שהוא בגרסה; ייתכנו בה באגים חדשים, ודיווחי באגים ממנה עוזרים הכי הרבה. חזרה ליציב מציעה את הגרסה האחרונה.")

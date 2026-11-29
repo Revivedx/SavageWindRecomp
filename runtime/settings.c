@@ -545,6 +545,8 @@ void settings_load(void) {
             g_settings.start_picture = v >= 0 && v < START_PICTURE_COUNT ? v : START_PICTURE_SCREENSHOT;
         } else if (!strcmp(key, "boot_picture")) g_settings.boot_picture = atoi(val) != 0;
         else if (!strcmp(key, "check_updates")) g_settings.check_updates = atoi(val) != 0;
+        else if (!strcmp(key, "update_channel"))  // (auto: the build's own; stable; nightly)
+            g_settings.update_channel = !strcmp(val, "stable") ? 1 : !strcmp(val, "nightly") ? 2 : 0;
         else if (!strcmp(key, "companion_apps")) g_settings.companion_apps = atoi(val) != 0;
         else if (!strcmp(key, "swmm_mods")) g_settings.swmm_mods = atoi(val) != 0;
         else if (!strcmp(key, "wide_view")) g_settings.wide_view = atoi(val) != 0;
@@ -980,6 +982,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "start_picture = %d\n", g_settings.start_picture);
     fprintf(f, "boot_picture = %d\n", g_settings.boot_picture);
     fprintf(f, "check_updates = %d\n", g_settings.check_updates);
+    fprintf(f, "update_channel = %s\n", g_settings.update_channel == 1 ? "stable" : g_settings.update_channel == 2 ? "nightly" : "auto");
     fprintf(f, "companion_apps = %d\n", g_settings.companion_apps);
     fprintf(f, "swmm_mods = %d\n", g_settings.swmm_mods);
     static const char *const shadow[SHADOW_COUNT] = {"console", "high", "ultra", "extreme", "potato"};

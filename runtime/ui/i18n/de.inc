@@ -1713,3 +1713,7 @@ T("Track achievements as you play, show unlock pop-ups, and grant their item rew
 T("Achievements are turned off in Gameplay settings.", "Erfolge sind in den Spiel-Einstellungen ausgeschaltet.")
 T("Runes no cooldown", "Runen ohne Abklingzeit")
 T("The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.", "Die Runen des Sheikah-Steins (die Bomben und das Stillhalten) lassen sich sofort wieder benutzen, ohne Aufladen.")
+T("Updates", "Updates")
+T("Stable", "Stabil")
+T("Nightly", "Nightly")
+T("Stable: the releases. Nightly: a test build made from every change, before it is in a release; it can have new bugs, and the bug reports from it help most. Going back to Stable offers the latest release.", "Stabil: die Veröffentlichungen. Nightly: ein Test-Build aus jeder Änderung, bevor sie in einer Veröffentlichung ist; er kann neue Fehler haben, und Fehlerberichte daraus helfen am meisten. Zurück zu Stabil bietet die neueste Veröffentlichung an.")
