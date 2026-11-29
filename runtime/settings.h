@@ -6,7 +6,7 @@
 // smaller by their quality mode's factor and scale up to the window. DLSS needs NVIDIA's DLLs, which the setup downloads.
 enum { UPSCALE_OFF = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /* AMD FSR 1, Vulkan */,
        UPSCALE_FSR3 = 3 /* AMD FSR 3.1, Vulkan where built in (vulkan/fsr3.h) */,
-       UPSCALE_DLSS = 4 /* NVIDIA DLSS: Windows, NVIDIA RTX and NVIDIA's DLLs (vulkan/dlss.c) */,
+       UPSCALE_DLSS = 4 /* NVIDIA DLSS: Windows and Linux x86-64, NVIDIA RTX, NVIDIA's libraries (vulkan/dlss.c) */,
        UPSCALE_FSR4 = 5 /* AMD FSR 4, Vulkan on Windows with AMD's DLLs and an AMD Radeon (vulkan/fsr_api.h) */,
        UPSCALE_XESS = 6 /* Intel XeSS, Vulkan on Windows with libxess.dll (vulkan/xess.h) */,
        UPSCALE_COUNT };
@@ -74,7 +74,7 @@ enum { SPARSE_HEAP_AUTO = 0, SPARSE_HEAP_ON = 1, SPARSE_HEAP_OFF = 2, SPARSE_HEA
 enum { SCENE_COPIES_AUTO = 0, SCENE_COPIES_FAST = 1, SCENE_COPIES_EXACT = 2, SCENE_COPIES_COUNT };
 
 // Video > Frame generation: a frame made between each two the game draws, by AMD FSR 3 (vulkan/framegen.cpp) or
-// NVIDIA DLSS Frame Generation (vulkan/dlss.c: RTX 40 and later, Windows)
+// NVIDIA DLSS Frame Generation (vulkan/dlss.c: RTX 40 and later; Windows downloads its library)
 enum { FG_OFF = 0, FG_FSR3 = 1, FG_DLSS = 2, FG_COUNT };
 // Video > Frame generation multiplier: the frames on screen for each the game draws (DLSS: 2x, 3x, 4x where the GPU
 // makes that many; FSR 3: 2x)
@@ -156,9 +156,11 @@ typedef struct {
                          // (runtime/nvn/glyphs.c resolve_face)
     bool discord_rpc;     // Options > Gameplay: the player's Discord status shows where they are in the game
                           // (Windows; talks to the Discord app's local pipe only, never the network; off by default)
+    bool achievements;    // Options > Gameplay: track achievements as you play, show unlock pop-ups, and grant their item rewards (on by default)
     bool dpad_move;      // the d-pad (and arrow keys) also act as the left stick while it is at rest
     bool stick_cam_on;   // Controls > Controller camera speed: stick_cam_x and _y apply (off: the game's own speed)
     int stick_cam_x, stick_cam_y;  // the right stick's camera speed, left and right / up and down, percent of the game's
+    bool menu_stick_debounce;  // ignore horizontal right-stick rebound in menus
     float stick_deadzone[2];  // left, right stick: a controller's stick reads 0 within this much of full tilt (radial)
     bool pc_bow;         // Mouse bow aiming: right button held aims the bow, a left click fires (runtime/pc_bow.h)
     bool mouse_camera;   // the mouse turns the camera (right stick); the cursor is held in the window while playing
@@ -292,6 +294,7 @@ typedef struct {
     bool hero_soul_electric; // Urbosa's Fury, likewise
     bool hero_soul_fire;     // Daruk's Protection, likewise
     bool hero_soul_water;    // Mipha's Grace, likewise
+    bool rune_no_cd;         // Sheikah Slate runes can be used again at once (assists.c rt_rune_no_cd)
     int damage_taken;        // percent of the damage Link takes (DAMAGE_CHOICES)
     int damage_dealt;        // percent of the damage everything else takes (DAMAGE_CHOICES)
     bool toggle_zl;          // press ZL once in play to hold shield / focus; press again to release (hle/input.c)
@@ -299,6 +302,7 @@ typedef struct {
     bool toggle_zr;          // press ZR once in play to draw / hold bow; press again to release (hle/input.c)
     bool toggle_sprint;      // a sprint press while moving keeps sprinting until Link stops (hle/input.c, #1102)
     int menu_text_size;      // overlay text scale, percent (80..150, ui/menu.mm)
+    bool old_ui;  // the game's own Options screen with Savage Wind's pages in it, instead of the Savage Wind menu (as SAVAGEWIND_GAME_OPTIONS_SCREEN=1)
     bool menu_remember_pos;  // remember last focused option and scroll position when reopening the F1 overlay
     int text_language;   // index in g_text_languages (runtime/language.h), 0: the host's
     int voice_language;  // index in g_voice_languages, 0: the text language's voices

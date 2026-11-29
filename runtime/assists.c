@@ -96,6 +96,14 @@ int rt_hero_soul(int which) {
     return 0;
 }
 
+// Rune skills without cooldown (tools/patches.py _rune_no_cd_bomb / _rune_no_cd_stasis): a bomb that goes off starts
+// the cooldown of the rune's own timer for it with the reload time the player's parameter gives, and the stasis rune
+// writes the value it keeps for its own cooldown. With the option on the reload time reads as zero, which the timer
+// takes as already finished, and the stasis write is skipped. Nothing else is touched: in particular not the shared
+// timer setter (0x7000e70e58), which 62 other functions ask for, and shortening its timers is what used to hide the
+// stamina wheel and make stamina endless.
+int rt_rune_no_cd(void) { return g_settings.rune_no_cd; }
+
 // The map's completion rate (tools/patches.py _map_clear_rate): the map screen asks the game whether the save has the
 // GameClear flag and hides its rate block when the answer is no. With the option on the answer is 1, so the rate shows
 // before the game is cleared.

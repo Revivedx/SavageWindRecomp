@@ -21,6 +21,7 @@
 #include "quick_hint_font.h"
 extern "C" {
 #include "../rt.h"  // (g_romfs_dir)
+#include "../settings.h"
 }
 
 namespace {
@@ -174,6 +175,7 @@ bool ach_ui_game_fonts(ImFontAtlas *atlas) {
 }
 
 bool ach_ui_active(void) {
+    if (!g_settings.achievements) return false;
     static int demo = -1;  // (SAVAGEWIND_ACH_DEMO: its toasts have to be drawn too, before they are taken; 10 minutes)
     static time_t demo_until;
     if (demo < 0) demo = getenv("SAVAGEWIND_ACH_DEMO") != NULL, demo_until = time(NULL) + 600;
@@ -182,6 +184,11 @@ bool ach_ui_active(void) {
 
 void ach_ui_toasts(float display_w, float display_h, float scale) {
     (void)display_h;
+    ach_set_enabled(g_settings.achievements);
+    if (!g_settings.achievements) {
+        shown.clear();
+        return;
+    }
     double now = ImGui::GetTime();
     while (!shown.empty() && now - shown.front().start > TOAST_SECONDS) shown.pop_front();
     pull_new(now);
@@ -302,6 +309,10 @@ void ach_ui_tab(void) {
     ImGui::TextColored(GOLD, "%s  %d / %d", tr("Achievements unlocked"), ach_unlocked_total(), total);
     ImGui::TextColored(GREY, "%s", tr("They unlock as you play. Each save has its own and they're only announced once: a new game starts from zero. Some give a reward, once for each save."));
     ImGui::Spacing();
+    if (!g_settings.achievements) {
+        ImGui::TextColored(GREY, "%s", tr("Achievements are turned off in Gameplay settings."));
+        ImGui::Spacing();
+    }
     for (int i = 0; i < total; i++) {
         AchInfo in;
         ach_info(i, &in);

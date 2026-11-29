@@ -62,6 +62,10 @@ PAD_QUERY = ('a9be7bfd a9014ff4 910003fd 7100a43f 90000008/9f00001f 91000108/ffc
 OPT_TWO_SITES = ('opt_two_redraw', 'opt_two_select', 'opt_two_state', 'opt_two_decide', 'opt_two_after', 'opt_two_row_state', 'opt_two_update_control', 'opt_two_initial_control', 'opt_two_left', 'opt_two_right', 'opt_two_text', 'opt_two_help', 'opt_two_pane_calc')
 
 SITES = [
+    # Text writer's elapsed-time accumulation (dialogue Fast multiplier).
+    Site('dialogue_fast_tick', 'code', '1f000820 bd404a6a bd005660 f9401a68 2a1503f6 2a1503fb 1e204148 8b354515', 0),
+    # While MessageDialog is revealing text, the native fast-reveal path is gated by a button.
+    Site('dialogue_reveal', 'code', '34000014/ff00001f 395e2a69 7100113f 395e2668 7a400900 1a9f17e8 7100153f 54000000/ff00001f', 0),
     # Experimental dual binding cells. Every pattern must match; no KNOWN fallback.
     Site('opt_two_redraw', 'code', 'd10103ff a9017bfd a90257f6 a9034ff4 910043fd 90000009/9f00001f 91000129/ffc003ff b9405008', 0),
     Site('opt_two_select', 'code', 'b976b008 7100051f 5400000b/ff00001f a9be7bfd a9014ff4 910003fd 9000000b/9f00001f 9100016b/ffc003ff', 0),
@@ -247,6 +251,8 @@ SITES = [
     Site('cjk_font_size', 'code', '53103d01 2a0103e4 94000000/fc000000 f9400660 52800102 b9403381 94000000/fc000000 aa0003f4', 0),
     Site('cjk_font_bin', 'code', '7d406f81 4b080128 f94c826a 79406b8b 9bba296a bd400940 7e21d821 1f012400', 0),
     Site('cjk_font_quad', 'code', '2d42212b 79c03aa9 1e220120 1e200960 1e380009 79009389 79c00329 0b090289', 0),
+    Site('cjk_font_evict_width', 'code', '79407221 34000352 79406222 0b010041 79406142 4b020021 eb10015f 540002e0', 0),
+    Site('cjk_font_evict_prev', 'code', '79406044 79407042 0b020082 79406143 4b020062 51000842 0aa27c43 0b010061', 1),
     # the wait for the ground (tools/patches.py _tp_gate): is the map around Link not loaded yet? (the world pauses for it)
     Site('tp_gate', 'code', 'd10283ff fd002be8 f90037f9 a905fbfd a9075ff8 a90857f6 a9094ff4 910163fd '
          '90000016/9f00001f', 0),
@@ -288,6 +294,15 @@ SITES = [
          'd0008469/9f00001f f9420d08/ffc003ff 39400108/ffc003ff f944c929/ffc003ff 39400129/ffc003ff 7100011f '
          '7a400920 540000c1/ff00001f 2a1f03e0 940175b3/fc000000 2a0003e8 2a1f03e0 36000088/ff00001f '
          'f9400bf3/ffc003ff a8c27bfd d65f03c0 94069c38/fc000000', 0),
+    # Rune skills without cooldown (tools/patches.py _rune_no_cd_bomb / _rune_no_cd_stasis; runtime/assists.c
+    # rt_rune_no_cd). The bombs: a bomb that goes off starts the cooldown of the rune's own timer for that bomb (the
+    # rune's +0x3c8 and +0x3e0) with the reload time this getter returns (BombReloadTime; 0x7000b335c4 and
+    # 0x7000b33638 are its only callers). With the option on the time reads as zero, and Timer::set takes a zero time
+    # as "already finished", so the bomb is usable at once. The stasis: the option skips the store its own update makes
+    # at +0x44. Neither goes through the shared timer setter (0x7000e70e58), which 62 other functions ask for, and
+    # shortening its timers is what used to hide the stamina wheel.
+    Site('rune_no_cd_bomb', 'code', '7200001f f8696908 52800a09 9a891149 bc696900 a8c27bfd d65f03c0', 4),
+    Site('rune_no_cd_stasis', 'code', 'bd004660 94000000/fc000000 14000000/fc000000 2f00e402 14000000/fc000000', 0),
 
     # the mouse camera (tools/patches.py _cam_stick, _cam_pitch, _cam_pitch_aim; runtime/hle/input.c): the camera's
     # stick input, which every camera action reads, and the square that the chase-like cameras apply to its vertical
@@ -661,7 +676,7 @@ OPTIONAL_GROUPS = [
     ('stale_actor_helper', 'stale_actor_helper2', 'stale_actor_kind', 'stale_actor_target', 'stale_actor_flag',
      'stale_actor_flag2', 'stale_actor_flag3', 'stale_actor_flag4', 'stale_actor_ai_msg'),
     ('quick_menu_capture_alpha',),
-    ('cjk_font_size', 'cjk_font_bin', 'cjk_font_quad'),
+    ('cjk_font_size', 'cjk_font_bin', 'cjk_font_quad', 'cjk_font_evict_width', 'cjk_font_evict_prev'),
     ('kf_angle',),
     ('demo_move_arrive',),
     ('rail_point_radius',),
@@ -716,6 +731,8 @@ KNOWN = {
         'cjk_font_size': 0x7000017d40,
         'cjk_font_bin': 0x7000017d78,
         'cjk_font_quad': 0x7000017f78,
+        'cjk_font_evict_width': 0x7000018534,
+        'cjk_font_evict_prev': 0x7000018578,
         'ui_layout_draw': 0x70013ee084,
         'ui_layout_native': 0x7000f6f690,
         'ui_layout_pane': 0x7000027d30,
@@ -845,6 +862,8 @@ KNOWN = {
         'beast_world': 0x7001e328d8,
         'pause_options_update': 0x7000dd0384,
         'opt_screen_rows': 0x36b0,
+        'dialogue_fast_tick': 0x7000f551fc,
+        'dialogue_reveal': 0x70013f4a78,
         'dialog_texts': 0x7000e57af8,
         'dialog_back': 0x7000e59714,
         'dialog_answer': 0x7001dac9a8,
@@ -913,6 +932,8 @@ KNOWN = {
         'hero_soul_electric': 0x7000cd94a4,
         'hero_soul_fire': 0x7000cd9428,
         'hero_soul_water': 0x7000cd9520,
+        'rune_no_cd_bomb': 0x7000cc12b8,
+        'rune_no_cd_stasis': 0x7000b3d300,
         'cam_stick': 0x7000d57fe0,
         'cam_stick_end': 0x7000d5801c,
         'horse_cam_lr': 0x7000c29000,

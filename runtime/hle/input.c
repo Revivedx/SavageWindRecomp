@@ -99,7 +99,7 @@ static _Atomic bool win_focused = true;  // main thread writes; guest input poll
 // Host keys / buttons held by a test script (SAVAGEWIND_HOST_INPUT, input_frame): they go through the bindings
 static uint8_t test_keys[SDL_SCANCODE_COUNT];
 static _Atomic uint32_t test_pad;
-static _Atomic int32_t test_lx, test_ly;  // (a resting stick's drift: "lstick" in SAVAGEWIND_HOST_INPUT)
+static _Atomic int32_t test_lx, test_ly, test_rx, test_ry;  // ("lstick" and "rstick" in SAVAGEWIND_HOST_INPUT)
 static _Atomic bool host_test;  // (then a real controller is left out: the player's own pad must not spoil the test)
 static _Atomic int last_device;  // DEVICE_*: what the player used last
 static _Atomic bool user_touched_kbd;
@@ -279,7 +279,7 @@ static void recompute_pad(void) {
     if (fly_down && !fly_was_down && control_enabled() && !menu_input_captured() && !bind_capture_active(NULL, NULL, NULL))
         control_fly_toggle();
     fly_was_down = fly_down;
-    if (!pad || host_test) pad_lx = test_lx, pad_ly = test_ly, pad_rx = pad_ry = 0;
+    if (!pad || host_test) pad_lx = test_lx, pad_ly = test_ly, pad_rx = test_rx, pad_ry = test_ry;
     else {
         dead_zone(&pad_lx, &pad_ly, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX),
                   -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY), g_settings.stick_deadzone[0]);
@@ -907,7 +907,7 @@ static _Atomic int32_t script_lx, script_ly, script_rx, script_ry;
 // Tests of the bindings, through them like a real player:
 // SAVAGEWIND_HOST_INPUT="frame:key:<SDL key name>:frames,frame:pad:<button>:frames,..." holds a host key / controller
 //   button (names as in savagewind.ini's bind_* lines: "Z", "Keypad 0", "south", "ltrigger"...);
-//   "frame:lstick:<x>/<y>:frames" holds the controller's left stick there (raw SDL units, y up: a drifting stick).
+//   "frame:lstick:<x>/<y>:frames" or "frame:rstick:<x>/<y>:frames" holds a stick there (SDL units, y up).
 //   "frame:mouse:<dx>/<dy>:frames" moves the mouse by that many counts each frame (the mouse is then taken as held
 //   in the window throughout: the mouse camera).
 // "frame:type:<text>" types <text> as real key events (down, text, up per character), through the overlay menu / name
@@ -999,7 +999,7 @@ static void host_test_frame(uint64_t frame) {
     if (hspec) {
         uint8_t keys[SDL_SCANCODE_COUNT] = {0};
         uint32_t padm = 0;
-        int32_t sx = 0, sy = 0;
+        int32_t sx = 0, sy = 0, rx = 0, ry = 0;
         snprintf(buf, sizeof buf, "%s", hspec);
         char *save = NULL;
         for (char *tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
@@ -1023,12 +1023,16 @@ static void host_test_frame(uint64_t frame) {
             if (frame < start || frame >= start + len) continue;
             if (!strcmp(dev, "key")) { SDL_Scancode sc = SDL_GetScancodeFromName(name); if (sc) keys[sc] = 1; }
             else if (!strcmp(dev, "lstick")) sscanf(name, "%d/%d", &sx, &sy);
+            else if (!strcmp(dev, "rstick")) sscanf(name, "%d/%d", &rx, &ry);
             else { int h = bind_pad_from_name(name); if (h >= 0) padm |= 1u << h; }
         }
-        bool kch = memcmp(keys, test_keys, sizeof keys) != 0, pch = padm != test_pad || sx != test_lx || sy != test_ly;
+        rx = SDL_clamp(rx, -32767, 32767);
+        ry = SDL_clamp(ry, -32767, 32767);
+        bool kch = memcmp(keys, test_keys, sizeof keys) != 0;
+        bool pch = padm != test_pad || sx != test_lx || sy != test_ly || rx != test_rx || ry != test_ry;
         memcpy(test_keys, keys, sizeof keys);
         test_pad = padm;
-        test_lx = sx, test_ly = sy;
+        test_lx = sx, test_ly = sy, test_rx = rx, test_ry = ry;
         if (kch) recompute_keyboard();
         if (pch) recompute_pad();
         if (frame > mouse_done) mouse_done = frame;
@@ -1230,6 +1234,48 @@ static uint64_t toggle_sprint(uint64_t b, int32_t lx, int32_t ly, bool in_play) 
 
 static int32_t clamp_axis(int32_t v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 
+// A springing stick can cross center and briefly flick the selection in the opposite direction.
+// Allow a firm reversal immediately, and a weaker reversal once the rebound window has passed.
+#define MENU_STICK_RELEASE 8000
+#define MENU_STICK_ENGAGE 12000
+#define MENU_STICK_FIRM_REVERSE 26000
+#define MENU_STICK_REBOUND_NS 40000000ull
+
+static struct {
+    int direction;
+    bool releasing;
+    uint64_t release_ns;
+} menu_stick;
+
+RT_ON_RESET(menu_stick_reset) {
+    menu_stick.direction = 0;
+    menu_stick.releasing = false;
+}
+
+static int32_t menu_stick_x(int32_t x, bool active) {
+    if (!active) {
+        menu_stick_reset();
+        return x;
+    }
+
+    int direction = (x > 0) - (x < 0);
+    int magnitude = abs(x);
+    if (menu_stick.direction && (direction != menu_stick.direction || magnitude < MENU_STICK_RELEASE)) {
+        uint64_t now = plat_now_ns();
+        if (!menu_stick.releasing) {
+            menu_stick.releasing = true;
+            menu_stick.release_ns = now;
+        }
+        if (now - menu_stick.release_ns >= MENU_STICK_REBOUND_NS) menu_stick_reset();
+        else if (direction != menu_stick.direction && magnitude < MENU_STICK_FIRM_REVERSE) return 0;
+    }
+    if (magnitude >= MENU_STICK_ENGAGE) {
+        menu_stick.direction = direction;
+        menu_stick.releasing = false;
+    }
+    return x;
+}
+
 // NpadFullKeyState / NpadHandheldState / NpadJoy*State share this layout (0x28 bytes):
 // {int64 sampling, u64 buttons, AnalogStick L {x,y}, AnalogStick R {x,y}, u32 attributes}
 static void fill_state(Cpu *c) {
@@ -1275,6 +1321,9 @@ static void fill_state(Cpu *c) {
     // meanwhile; with one, the game keeps them as on the console)
     bool sticks = !menu && !(dualstick_on() && !motion_has_sensors());
     int32_t plx = sticks ? pad_lx : 0, ply = sticks ? pad_ly : 0, prx = sticks ? pad_rx : 0, pry = sticks ? pad_ry : 0;
+    bool menu_stick_active = sticks && g_settings.menu_stick_debounce &&
+                             (framepace_quick_ui() || (ui_menu && !framepace_map_ui()));
+    prx = menu_stick_x(prx, menu_stick_active);
     bool map_keys=pc_cursor_map_navigation();
     int32_t klx = menu || map_keys ? 0 : key_lx, kly = menu || map_keys ? 0 : key_ly;
     horse_keyboard_stick(&klx, &kly);

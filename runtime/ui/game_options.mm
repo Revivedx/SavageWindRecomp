@@ -61,6 +61,7 @@ void menu_open_page(int id);                // menu.mm (the F1 menu on a page: t
 bool menu_size_list_up(void);
 bool renderer_gpu_rtx(void);                // vulkan/device.c, metal.m
 const char *vk_hdr_icc_description(void);   // runtime/nvn/vulkan/device.c
+const char *vk_hdr_output_name(void);       // "HDR10" or "SDR"
 bool vk_feedback_once(void);                // runtime/nvn/vulkan/exec.c (Scene copies; Vulkan only)
 }
 
@@ -178,6 +179,22 @@ const int k_modes_order[] = {UPQ_NATIVE, UPQ_ULTRA, UPQ_QUALITY, UPQ_BALANCED, U
                              UPQ_DYNAMIC};
 int upscale_mode_base(void) {
     return rt_temporal_upscaler() ? 0 : 1;
+}
+// The upscaler row may be showing a greyed technology that was not stored. The mode row follows that highlight:
+// a technology we don't have keeps the scale row at Off, greyed; one we do have shows its presets.
+int upscaler_row_value(void) {
+    for (size_t i = 0; i < g_items.size(); i++) {
+        if (!g_items[i].title || strcmp(g_items[i].title, "Upscaler")) continue;
+        int x = g_items[i].get(g_items[i]);
+        if (i < g_shown.size() && g_shown[i] >= 0) x = g_shown[i];
+        if (x < 0 || x >= (int)(sizeof k_ups_value / sizeof k_ups_value[0])) return UPSCALE_OFF;
+        return k_ups_value[x];
+    }
+    return g_settings.upscaler;
+}
+bool upscaler_modes_on(void) {
+    int u = upscaler_row_value();
+    return u != UPSCALE_OFF && upscaler_available(u) && upscale_modes_available();
 }
 // a mode's name: Native is DLAA with DLSS (NVIDIA's name for its 1x)
 const char *upscale_mode_name(int q) {
@@ -589,9 +606,23 @@ void build_items(void) {
                        "always HDR. Off: always standard (SDR). HDR setting changes apply immediately; switching HDR "
                        "itself takes effect after a restart.",
                        [](const Item &) { return (int)HDR_COUNT; },
-                       [](const Item &, int x) { return tr(k_hdr[x]); },
+                       [](const Item &, int x) {
+                           static char buf[HDR_COUNT][48];
+                           if (x == g_settings.hdr) {
+                               snprintf(buf[x], sizeof buf[x], "%s  (%s)", tr(k_hdr[x]), vk_hdr_output_name());
+                               return (const char *)buf[x];
+                           }
+                           return tr(k_hdr[x]);
+                       },
                        [](const Item &) { return g_settings.hdr; },
                        [](const Item &, int x) { g_settings.hdr = x; }, HDR_AUTO));
+    v.back().desc_fn = [](const Item &it) {
+        static char buf[640];
+        char output[64];
+        snprintf(output, sizeof output, tr("Output: %s."), vk_hdr_output_name());
+        snprintf(buf, sizeof buf, "%s %s", tr(it.desc), output);
+        return (const char *)buf;
+    };
     size_t hdr_first = v.size();  // (the HDR settings below: greyed while HDR is Off, like Upscaler mode)
     std::vector<size_t> psy_rows;  // (the rows only the RenoDX PsychoV tone mapper uses)
     v.push_back(choice(P_HDR, "HDR tone mapper",
@@ -916,15 +947,25 @@ void build_items(void) {
     // before stays stored and comes back with an upscaler.
     Item mode = choice(P_VIDEO_ADV, "Upscaler mode", "",
                        [](const Item &) {
-                           return g_settings.upscaler == UPSCALE_OFF ? 1 : upscale_mode_count() - upscale_mode_base();
+                           return upscaler_modes_on() ? upscale_mode_count() - upscale_mode_base() : 1;
                        },
                        [](const Item &, int x) {
-                           if (g_settings.upscaler == UPSCALE_OFF) return tr("Off");
+                           static char buf[8][96];
+                           if (!upscaler_modes_on()) return tr("Off");
                            const char *name = upscale_mode_name(k_modes_order[x + upscale_mode_base()]);
-                           return upscale_modes_available() ? tr(name) : soon(name);
+                           if (!upscale_modes_available()) return soon(name);
+                           int rw, rh, bw, bh;
+                           if (x < 0 || x >= 8 || !upscale_mode_pixels(k_modes_order[x + upscale_mode_base()],
+                                                                      &rw, &rh, &bw, &bh))
+                               return tr(name);
+                           if (rw == bw && rh == bh)
+                               snprintf(buf[x], sizeof buf[x], "%s  (%d x %d)", tr(name), rw, rh);
+                           else
+                               snprintf(buf[x], sizeof buf[x], "%s  (%d x %d / %d x %d)", tr(name), rw, rh, bw, bh);
+                           return (const char *)buf[x];
                        },
                        [](const Item &) {
-                           if (g_settings.upscaler == UPSCALE_OFF) return 0;
+                           if (!upscaler_modes_on()) return 0;
                            int base = upscale_mode_base(), end = upscale_mode_count();
                            int q = (g_settings.upscale_quality == UPQ_NATIVE && base)
                                        ? (int)UPQ_QUALITY
@@ -934,20 +975,24 @@ void build_items(void) {
                            return 0;
                        },
                        [](const Item &, int x) {
-                           if (g_settings.upscaler != UPSCALE_OFF)
+                           if (upscaler_modes_on())
                                g_settings.upscale_quality = k_modes_order[x + upscale_mode_base()], render_scale_fit();
                        },
                        2);
     mode.value_off = [](const Item &, int x) {
-        return !upscale_modes_available() || g_settings.upscaler == UPSCALE_OFF ||
-               !upscale_mode_offered(k_modes_order[x + upscale_mode_base()]);
+        if (!upscaler_modes_on()) return true;
+        return !upscale_mode_offered(k_modes_order[x + upscale_mode_base()]);
     };
     mode.reset = [](const Item &) { g_settings.upscale_quality = UPQ_QUALITY; };  // (also while Off)
     mode.desc_fn = [](const Item &) {
         // (one line: the game's description pane is one English line wide)
-        return !upscale_modes_available()           ? tr("Renders smaller, then upscales. Coming in a later version.")
-               : g_settings.upscaler == UPSCALE_OFF ? tr("Only with an upscaler: choose one above first.")
-                                                    : tr("Ultra Quality is the sharpest, Ultra Performance the fastest.");
+        static char line[160];
+        int rw, rh, bw, bh;
+        if (!upscaler_modes_on()) return tr("Only with an upscaler: choose one above first.");
+        if (!upscale_mode_pixels(g_settings.upscale_quality, &rw, &rh, &bw, &bh))
+            return tr("Ultra Quality is the sharpest, Ultra Performance the fastest.");
+        snprintf(line, sizeof line, tr("Renders at %d x %d of the %d x %d window."), rw, rh, bw, bh);
+        return (const char *)line;
     };
     v.push_back(mode);
     // supersampling (nvn/output_scale.c): applies at once
@@ -1271,6 +1316,14 @@ void build_items(void) {
                        "Discord app on this computer only, and nothing runs while it is off.",
                        [](const Item &) { return (int)g_settings.discord_rpc; },
                        [](const Item &, int x) { g_settings.discord_rpc = x; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Achievements",
+                       "Track achievements as you play, show unlock pop-ups, and grant their item rewards.",
+                       [](const Item &) { return (int)g_settings.achievements; },
+                       [](const Item &, int x) {
+                           g_settings.achievements = x != 0;
+                           ach_set_enabled(g_settings.achievements);
+                       },
+                       1));
     v.push_back(toggle(P_GAMEPLAY, "Quick inventory replacement",
                        "Choose equipment to drop when its inventory is full, then receive the new item. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_replace; },
@@ -1381,6 +1434,10 @@ void build_items(void) {
                            s ? [](const Item &, int x) { g_settings.stick_deadzone[1] = k_deadzone[x] / 100.0f; }
                              : [](const Item &, int x) { g_settings.stick_deadzone[0] = k_deadzone[x] / 100.0f; },
                            DEADZONE_DEFAULT));
+    v.push_back(toggle(P_CONTROLS, "Right stick menu debounce",
+                       "Ignore brief opposite movements when the right stick snaps back in menus and quick menus.",
+                       [](const Item &) { return (int)g_settings.menu_stick_debounce; },
+                       [](const Item &, int x) { g_settings.menu_stick_debounce = x; }, 0));
     v.push_back(toggle(P_CONTROLS, "Controller camera speed",
                        "The right stick turns the camera faster than the game allows, at the two speeds below.",
                        [](const Item &) { return (int)g_settings.stick_cam_on; },
@@ -2293,9 +2350,9 @@ void quit_poll(void) {
 static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text speed", "Keep crouch after camera",
                                             "Day/night cycle length", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick inventory replacement",
-                                            "Show the map completion rate", "Discord Rich Presence"};
+                                            "Show the map completion rate", "Discord Rich Presence", "Achievements"};
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
-                                            "Menus wrap around", "Motion source", "Motion sensitivity",
+                                            "Menus wrap around", "Right stick menu debounce", "Motion source", "Motion sensitivity",
                                             "Vertical motion sensitivity", "Invert motion", "Lean to turn",
                                             "Shrine keyboard gyro", "Shrine mouse drag"};
 static const char *const k_f1_access[] = {"Colour vision", "Correction strength", "Dialogue text size"};
@@ -2565,7 +2622,10 @@ extern "C" int rt_opt_store(uint64_t row) {
     if (it->page == P_VIDEO || it->page == P_VIDEO_ADV || it->page == P_HDR || it->page == P_COLOUR) {
         for (size_t i = 0; i < g_items.size() && i < g_shown.size(); i++) {
             const Item &o = g_items[i];
-            if (g_shown[i] >= 0 && (!o.value_off || !o.value_off(o, g_shown[i]))) g_shown[i] = -1;
+            // The mode row's values depend on the upscaler (Off is one grey value; DLSS adds DLAA). A highlight
+            // kept from the previous list would stay grey and the arrows would not move onto a real preset.
+            if (!strcmp(it->title, "Upscaler") && !strcmp(o.title, "Upscaler mode")) g_shown[i] = -1;
+            else if (g_shown[i] >= 0 && (!o.value_off || !o.value_off(o, g_shown[i]))) g_shown[i] = -1;
             if (o.kind == KIND_CHOICE) {
                 Entry &e = g_entries[GAME_ENTRIES + i];
                 e.last_value = e.first_value + game_count(o) - 1;
@@ -2848,8 +2908,9 @@ const float TITLE_BUTTON_STEP = 40;
 uint64_t g_title_ach;      // its Achievements button
 uint64_t g_title_pressed;  // ... while its id reads as Options for a press (given back at the next update)
 uint64_t g_title_head;     // the menu the places below are of
-struct { uint64_t name; float y; } g_title_place[16];  // the buttons' own places (y in their parents)
+struct { uint64_t name; float y, put; } g_title_place[16];  // the buttons' own places (y in their parents), and ours
 int g_title_places;
+uint32_t g_title_shown;  // the buttons shown when the places were kept: the menu's variant (normal, Master Mode)
 
 float rdf(uint64_t a) { float f; uint32_t v = rd32(a); memcpy(&f, &v, 4); return f; }
 void wrf(uint64_t a, float f) { uint32_t v; memcpy(&v, &f, 4); wr32(a, v); }
@@ -2867,8 +2928,14 @@ float own_place(uint64_t name) {  // (the y the layout and its animations give t
     for (int i = 0; i < g_title_places; i++)
         if (g_title_place[i].name == name) return g_title_place[i].y;
     float y = rdf(name - 0x84);
-    if (g_title_places < 16) g_title_place[g_title_places++] = {name, y};
+    if (g_title_places < 16) g_title_place[g_title_places++] = {name, y, y};
     return y;
+}
+
+void title_put(uint64_t name, float y) {  // (moved by us: kept, so a variant change can tell our places from the game's)
+    for (int i = 0; i < g_title_places; i++)
+        if (g_title_place[i].name == name) g_title_place[i].put = y;
+    wrf(name - 0x84, y);
 }
 
 bool is_ach(uint64_t b) {
@@ -2886,7 +2953,53 @@ void title_ach_button(uint64_t menu) {
         else if (rd32(b + 0x44) == TITLE_OPTIONS_BUTTON && !options) options = b;
     }
     g_title_ach = ach;
+    {   // (the menu's buttons in the log as they change: which variant this is - normal or Master Mode - and its ids)
+        static uint64_t sig;
+        static int logged;
+        uint64_t s = head;
+        int k = 0;
+        for (uint64_t node = rd64(head + 8); node && node != head && k < 16; node = rd64(node + 8), k++)
+            s = s * 0x100000001b3ull ^ (node - 8) ^ rd32(node - 8 + 0x44) ^ (uint64_t)(rd64(node - 8 + 0x18) && pane_shown(rd64(node - 8 + 0x18))) << 40;
+        if (s != sig && logged < 24) {
+            sig = s, logged++;
+            std::string line;
+            k = 0;
+            for (uint64_t node = rd64(head + 8); node && node != head && k < 16; node = rd64(node + 8), k++) {
+                uint64_t b = node - 8, nm = rd64(b + 0x18);
+                char one[96];
+                snprintf(one, sizeof one, " %.24s=%#x%s(y %.0f, screen %.0f)", nm ? (const char *)(uintptr_t)nm : "?", rd32(b + 0x44),  // i18n-skip (the log)
+                         nm && pane_shown(nm) ? "" : " hidden", nm ? rdf(nm - 0x84) : 0.f, nm ? rdf(nm - 0x2c) : 0.f);  // i18n-skip
+                line += one;
+            }
+            fprintf(stderr, "[options] title menu buttons:%s\n", line.c_str());
+        }
+    }
     if (!ach || !options) return;
+    // The menu's variant: Master Mode shows other buttons in other places, and no Options (#1259). The places kept were
+    // the normal menu's, written back every update: Master Mode's New Game went under Play in Normal Mode, and the
+    // Achievements button, still shown, took the cursor where New Game was. On a change of the buttons shown, a
+    // button still where we put it goes back to its own place (one the game has moved stays), and they are kept again.
+    uint32_t shown = 0;
+    n = 0;
+    for (uint64_t node = rd64(head + 8); node && node != head && n < 16; node = rd64(node + 8), n++) {
+        uint64_t b = node - 8, name = rd64(b + 0x18);
+        if (b != ach && name && pane_shown(name)) shown |= 1u << n;
+    }
+    if (shown != g_title_shown) {
+        for (int i = 0; i < g_title_places; i++)
+            if (rdf(g_title_place[i].name - 0x84) == g_title_place[i].put) wrf(g_title_place[i].name - 0x84, g_title_place[i].y);
+        g_title_places = 0;
+        g_title_shown = shown;
+    }
+    // Master Mode's menu (the byte at title_options_state - 3, as the game's button handler reads it) has no Options:
+    // its 0x6b is New Game. No Achievements button there either, and nothing moved.
+    bool no_options = *(const uint8_t *)(uintptr_t)(menu + g_site.title_options_state - 3) != 0;
+    uint64_t oname0 = rd64(options + 0x18);
+    if (no_options || !oname0 || !pane_shown(oname0)) {
+        uint64_t an = rd64(ach + 0x18);
+        if (an) wr32(an - 0x60, rd32(an - 0x60) & ~1u);
+        return;
+    }
     if (rd64(ach + 0x10) != options + 8) {  // (before Options in the list: out of it, in again)
         uint64_t prev = rd64(ach + 8), next = rd64(ach + 0x10);
         wr64(prev + 8, next), wr64(next, prev);
@@ -2901,7 +3014,7 @@ void title_ach_button(uint64_t menu) {
         uint64_t b = node - 8, name = rd64(b + 0x18);
         if (b == ach) { after = true; continue; }
         if (!name) continue;
-        wrf(name - 0x84, own_place(name) - (after ? TITLE_BUTTON_STEP : 0));
+        title_put(name, own_place(name) - (after ? TITLE_BUTTON_STEP : 0));
     }
     uint64_t name = rd64(ach + 0x18), parent = rd64(name - 0xa0), oname = rd64(options + 0x18);
     if (!parent || !oname || !pane_shown(oname)) return;
@@ -2953,14 +3066,20 @@ extern "C" void rt_pause_ach_text(uint64_t str) {
     wr32(str + 8, (uint32_t)t.size());  // (as the game counts it: the characters, not the terminator)
 }
 
+// The game's own Options screen, as before the Savage Wind menu: Configuration's Home > Use old UI (settings old_ui,
+// read at each press so a change applies at once) or SAVAGEWIND_GAME_OPTIONS_SCREEN=1
+static bool old_ui(void) {
+    static int env = -1;
+    if (env < 0) env = getenv("SAVAGEWIND_GAME_OPTIONS_SCREEN") && atoi(getenv("SAVAGEWIND_GAME_OPTIONS_SCREEN"));
+    return env || g_settings.old_ui;
+}
+
 // The System page's button handler (id = the button pressed): the id it goes on with
 extern "C" uint32_t rt_pause_button(uint32_t id) {
     // Options and Achievements open the F1 menu on its Gameplay / Achievements page instead of this screen: it has every
     // setting, the game's own options included (menu.mm tab_gameplay). An id the System page has no case for does
-    // nothing there (its switch takes 0x4d..0x53). SAVAGEWIND_GAME_OPTIONS_SCREEN=1: the screen as before.
-    static int screen = -1;
-    if (screen < 0) screen = getenv("SAVAGEWIND_GAME_OPTIONS_SCREEN") && atoi(getenv("SAVAGEWIND_GAME_OPTIONS_SCREEN"));
-    if (!screen && (id == PAUSE_OPTIONS_BUTTON || id == PAUSE_ACH_BUTTON)) {
+    // nothing there (its switch takes 0x4d..0x53). old_ui: the screen as before.
+    if (!old_ui() && (id == PAUSE_OPTIONS_BUTTON || id == PAUSE_ACH_BUTTON)) {
         menu_open_page(id == PAUSE_OPTIONS_BUTTON ? 14 : 13);
         fprintf(stderr, "[options] pause menu %s: Savage Wind's menu\n", id == PAUSE_OPTIONS_BUTTON ? "Options" : "Achievements");
         return 0;
@@ -3004,13 +3123,13 @@ extern "C" const char *rt_tr(const char *en) { return tr(en); }
 // The title menu's button handler (id: the button pressed's, read before the handler reads it). The amiibo settings
 // button is Quit: 1 (the figure is chosen in the overlay's amiibo tab). The Achievements button reads as Options for this press, with
 // its page due.
-extern "C" int rt_title_event(uint32_t id) {
+extern "C" int rt_title_event(uint32_t id, int new_game) {
+    // new_game: the menu's variant has no Options (Master Mode, or the game's flag): 0x6b is New Game there (#1259)
+    if (new_game && id == TITLE_OPTIONS_BUTTON) return 0;
     // Options and Achievements: Savage Wind's menu on its Gameplay / Achievements page, as from the pause menu
     // (rt_pause_button); 2: the title menu does nothing with the press
-    static int screen = -1;
-    if (screen < 0) screen = getenv("SAVAGEWIND_GAME_OPTIONS_SCREEN") && atoi(getenv("SAVAGEWIND_GAME_OPTIONS_SCREEN"));
     bool ach = id == TITLE_ACH_BUTTON && g_title_ach && rd32(g_title_ach + 0x44) == TITLE_ACH_BUTTON;
-    if (!screen && (id == TITLE_OPTIONS_BUTTON || ach)) {
+    if (!old_ui() && (id == TITLE_OPTIONS_BUTTON || ach)) {
         menu_open_page(ach ? 13 : 14);
         return 2;
     }

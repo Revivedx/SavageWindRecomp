@@ -208,9 +208,9 @@ void mods_tab_draw(bool in_game, bool *want_restart) {
     bool pending_restart = in_game && mods_session_pending_restart(NULL);
     if (pending_restart) {
         opt_section("Pending changes");
-        if (opt_button("Restart now",
-                       "Mod changes apply the next time the game starts. Restarts now with your enabled mods. "
-                       "Progress since your last save is lost.")) {
+        if (opt_action_button("Restart now", "",
+                              "Mod changes apply the next time the game starts. Restarts now with your enabled mods. "
+                              "Progress since your last save is lost.", OPT_BUTTON_PRIMARY)) {
             if (want_restart) *want_restart = true;
         }
     }

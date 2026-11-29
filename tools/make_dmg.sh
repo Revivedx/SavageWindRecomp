@@ -11,6 +11,10 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 ditto "$APP" "$STAGE/Savage Wind.app"
 ln -s /Applications "$STAGE/Applications"
+# RecompLauncher sets the game up from the recomplauncher.json next to the app (it copies everything on the image but
+# the Applications shortcut and dot files), as next to the exe in the Windows zip. Hidden in the Finder window only.
+cp recomplauncher.json "$STAGE/"
+chflags hidden "$STAGE/recomplauncher.json"
 mkdir -p build/dist
 rm -f "$OUT"
 hdiutil create -volname "Savage Wind $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -imagekey zlib-level=9 \

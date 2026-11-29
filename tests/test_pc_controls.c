@@ -77,6 +77,8 @@ SDL_MouseButtonFlags SDL_GetMouseState(float *x, float *y) { (void)x; (void)y; r
 // Unrelated game/window entry points must never run in this synthetic test.
 void pc_cursor_frame(void) { abort(); }
 bool framepace_menu_ui(void) { return game_menu; }
+bool framepace_quick_ui(void) { return false; }
+bool framepace_map_ui(void) { return false; }
 bool framepace_title_ui(void) { return title_menu; }
 Cpu *kernel_current_cpu(void) { abort(); }
 bool pc_cursor_event(const SDL_Event *e) { (void)e; return false; }

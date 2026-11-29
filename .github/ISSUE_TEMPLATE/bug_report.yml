@@ -15,6 +15,10 @@ body:
 
         **Read the [FAQ](https://github.com/Revivedx/SavageWindRecomp/blob/main/docs/FAQ.md) first.** Issues about something it already covers, including its known issues, are
         closed right away with the reason.
+
+        **Using mods?** Turn them all off (in SWMM+ or the Mods tab) and try again first. If the problem only happens
+        with a mod, open the issue on [SWMM+'s issues](https://github.com/Revivedx/SWMMPlus/issues) instead, naming the
+        mod: issues here caused by a mod are closed and sent there.
   - type: checkboxes
     id: checks
     attributes:
@@ -26,6 +30,8 @@ body:
           required: true
         - label: I searched the [existing issues](https://github.com/Revivedx/SavageWindRecomp/issues?q=is%3Aissue) and this one isn't reported yet.
           required: true
+        - label: It still happens with every mod turned off. (Only with a mod? Report it on [SWMM+'s issues](https://github.com/Revivedx/SWMMPlus/issues).)
+          required: true
   - type: dropdown
     id: version
     attributes:
@@ -34,7 +40,7 @@ body:
       options:
         - "0.7.0-beta.1 (latest)"
         - "0.6.0-alpha.6"
-        - "Built from the test branch"
+        - "A nightly build, or built from the test branch"
         - "An older release (please update and try again first)"
     validations:
       required: true

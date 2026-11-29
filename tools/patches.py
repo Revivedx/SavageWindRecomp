@@ -13,10 +13,50 @@ The Link's Awakening patches this file held in LASRecomp are kept in the archive
 import struct
 
 from game_sites import adrp_page, sext
+from lifter import emit_asm_batch
 
 
 def _word(gen, a):
     return struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+
+
+def _dialogue_fast_tick(gen, a):
+    # fmadd s0, s1, s0, s2 accumulates the text writer's rate times the game
+    # update step. Only the active conversation's text gets twice the rate.
+    assert _word(gen, a) == 0x1f000820, hex(_word(gen, a))
+    if gen.lifter.sc:
+        add = 'fp_op_s(c, FOP_ADD, 1, 1, 1);'
+        fma = 'fp_fma_s(c, 0, 0, 0, 1, 0, 2);'
+    else:
+        # The native AArch64 SIMD path has no simd.h helpers. Emit the added
+        # fadd and the original fmadd using the same guest-FP machinery.
+        doubled = gen.lifter.lift(0x1e212821, a)  # fadd s1, s1, s1
+        original = gen.lift(a)
+        assert doubled.kind == original.kind == 'asm'
+        add = emit_asm_batch([doubled.asm])
+        fma = emit_asm_batch([original.asm])
+    return ('{ extern int rt_dialogue_fast(uint64_t); __uint128_t saved = c->v[1]; '
+            f'if (rt_dialogue_fast(c->x[19])) {{ {add} }} '
+            f'{fma} c->v[1] = saved; }}')
+
+
+def _dialogue_reveal(gen, a):
+    # The game reaches this gate only while its MessageDialog text is drawing.
+    # Mode 2 on the text object skips reveal delays. Preserve the following
+    # scene/skippability checks, but do not set the separate button-skip flag
+    # on the conversation: it also participates in later choice handling.
+    w = _word(gen, a)
+    assert w & 0xff00001f == 0x34000014, hex(w)  # cbz w20, done
+    guards = (0x395e2a69, 0x7100113f, 0x395e2668, 0x7a400900, 0x1a9f17e8, 0x7100153f)
+    assert tuple(_word(gen, a + 4 + i * 4) for i in range(len(guards))) == guards
+    target = gen.lift(a).target
+    return (f'{{ extern int rt_dialogue_instant(void); uint64_t d = c->x[19]; '
+            'uint32_t kind = LD8(d + 0x78a); '
+            'if (rt_dialogue_instant() && kind != 5 && '
+            '(kind != 4 || LD8(d + 0x789)) && !LD8(d + 0x788)) { '
+            'ST8(c->x[0] + 0x60, 2); uint64_t other = LD64(d + 0x320); '
+            'if (other) ST8(other + 0x60, 2); } '
+            f'if (!(uint32_t)c->x[20]) goto L_{target:x}; }}')
 
 
 def _ui_layout_draw(gen, a):
@@ -75,6 +115,20 @@ def _cjk_font_quad(gen, a):
             '} '
             'c->v[11] = (__uint128_t)u_s11; '
             'c->v[8] = (__uint128_t)u_s8; }')
+
+
+def _cjk_font_evict_width(gen, a):
+    # TextureCache eviction: read texWidth (+0x44, i.e. node_link + 0x34) instead of display width (+0x48),
+    # which _cjk_font_quad divides by scale.
+    assert _word(gen, a) == 0x79407221, hex(_word(gen, a))  # ldrh w1, [x17, #0x38]
+    return '{ c->x[1] = (uint32_t)LD16(c->x[17] + 0x34ull); }'
+
+
+def _cjk_font_evict_prev(gen, a):
+    # TextureCache eviction: read previous live node's texWidth (+0x44, i.e. node_link + 0x34) instead of
+    # display width (+0x48), so gap reclamation doesn't shift the new glyph on top of the previous glyph.
+    assert _word(gen, a) == 0x79407042, hex(_word(gen, a))  # ldrh w2, [x2, #0x38]
+    return '{ c->x[2] = (uint32_t)LD16(c->x[2] + 0x34ull); }'
 
 
 def _quick_sort_enter(gen, a):
@@ -394,8 +448,21 @@ def _title_event(gen, a):
     # The title screen menu's button handler (x0 = menu, x1 = button, its id at +0x44): the amiibo settings button
     # (0x6c; Savage Wind has no amiibo support) is Quit, which asks where to (1); Options and Achievements open Savage
     # Wind's menu instead of the Options screen (2: the handler does nothing)
+    # 0x6b is Options only in the normal menu: in Master Mode (the handler's first call, bit 0) or with the flag at
+    # title_options_state - 3 set it is New Game (#1259: Master Mode's New Game opened Savage Wind's menu). The handler
+    # asks the same function first thing, so it is asked here too and the runtime is told.
     assert _word(gen, a) == _sub_sp(0x60), hex(_word(gen, a))
-    return ('{ extern int rt_title_event(uint32_t); int r = rt_title_event(LD32(c->x[1] + 0x44)); '
+    bl = a + 0x1c
+    w = _word(gen, bl)
+    assert w >> 26 == 0x25, hex(w)  # bl (the Master Mode check)
+    off = w & 0x3ffffff
+    t = bl + ((off - (1 << 26)) if off & (1 << 25) else off) * 4
+    state = gen.sites['title_options_state']
+    return ('{ uint64_t s0 = c->x[0], s1 = c->x[1], s30 = c->x[30]; '
+            f'extern void f_{t:x}(Cpu *); c->x[30] = {a:#x}ull; f_{t:x}(c); '
+            'int other = (int)(c->x[0] & 1); c->x[0] = s0; c->x[1] = s1; c->x[30] = s30; '
+            f'other |= LD8(c->x[0] + {state - 3:#x}) != 0; '
+            'extern int rt_title_event(uint32_t, int); int r = rt_title_event(LD32(c->x[1] + 0x44), other); '
             f'if (r == 1) {{ {_quit_dialog(gen, a + 4, "c->x[0]")} return; }} '
             'if (r == 2) return; '
             'c->sp -= 0x60; }'
@@ -929,6 +996,29 @@ def _silent_link(gen, a):
             'if (rt_silent_link(c->x[0], (uint32_t)c->x[1])) return; '
             'c->x[9] = (uint32_t)((uint32_t)c->x[1] - 1u); }'
             f'  /* {a:#x}: sub w9, w1, #1 (the noise setter: (object, channel, value)) */')
+
+
+def _rune_no_cd_bomb(gen, a):
+    # The bombs' reload time, as the player's parameter list gives it: the two places that start a bomb's cooldown are
+    # its only callers (0x7000b335c4 and 0x7000b33638, which hand it to Timer::set on the rune's timer for that bomb,
+    # +0x3c8 and +0x3e0). With the option on it reads as zero, and Timer::set takes a zero time as already finished,
+    # so the bomb is usable at once. Only the bombs are affected: the shared timer setter (0x7000e70e58) has 62 other
+    # callers, the stamina wheel's timers among them, and shortening those is what used to break stamina
+    # (runtime/assists.c rt_rune_no_cd).
+    assert _word(gen, a) == 0xbc696900, hex(_word(gen, a))  # ldr s0, [x8, x9]
+    return ('{ extern int rt_rune_no_cd(void); uint64_t ea = x8 + x9; '
+            'c->v[0] = rt_rune_no_cd() ? 0u : (uint32_t)LD32(ea); }'
+            f'  /* {a:#x}: ldr s0, [x8, x9] (the bombs\' reload time) */')
+
+
+def _rune_no_cd_stasis(gen, a):
+    # The stasis rune's cooldown timer is at +0x144, reached as the +0x100 sub-object's +0x44 (x19 + 0x100 + 0x44);
+    # using stasis writes the value that starts its cooldown there. With the option on the store is skipped, so the
+    # timer stays at zero, which is what makes the rune usable (runtime/assists.c rt_rune_no_cd).
+    assert _word(gen, a) == 0xbd004660, hex(_word(gen, a))  # str s0, [x19, #0x44]
+    return ('{ extern int rt_rune_no_cd(void); '
+            'if (!rt_rune_no_cd()) { uint64_t ea = c->x[19] + 0x44ull; ST32(ea, VS32(0)); } }'
+            f'  /* {a:#x}: str s0, [x19, #0x44] (rune cooldown reset: stasis) */')
 
 
 def _cam_pitch(gen, a):
@@ -1564,6 +1654,8 @@ PATCHES = {
     'hero_soul_electric': _hero_soul_electric,
     'hero_soul_fire': _hero_soul_fire,
     'hero_soul_water': _hero_soul_water,
+    'rune_no_cd_bomb': _rune_no_cd_bomb,
+    'rune_no_cd_stasis': _rune_no_cd_stasis,
     'ui_layout_draw': _ui_layout_draw,
     'ui_layout_pane': _ui_layout_pane,
     'replace_tick_call': _replace_tick_call,
@@ -1616,6 +1708,8 @@ PATCHES = {
     'opt_decide': _opt_decide,
     'opt_update': _opt_tick,
     'opt_back_call': _opt_back,
+    'dialogue_fast_tick': _dialogue_fast_tick,
+    'dialogue_reveal': _dialogue_reveal,
     'dialog_texts': _dialog_texts,
     'dialog_back': _dialog_back,
     'title_update': _title_tick,
@@ -1744,6 +1838,8 @@ PATCHES = {
     'cjk_font_size': _cjk_font_size,
     'cjk_font_bin': _cjk_font_bin,
     'cjk_font_quad': _cjk_font_quad,
+    'cjk_font_evict_width': _cjk_font_evict_width,
+    'cjk_font_evict_prev': _cjk_font_evict_prev,
 }
 
 

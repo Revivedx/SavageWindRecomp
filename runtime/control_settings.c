@@ -45,7 +45,7 @@ static const Setting settings[] = {
     F(motion_sens, .1, 10), I(motion_invert, 0, 3, "off|up_down|left_right|both"),
     I(button_icons, 0, ICONS_COUNT - 1, "auto|keyboard|xbox|playstation|nintendo|steamdeck"),
     I(button_layout, 0, BUTTON_LAYOUT_COUNT - 1, "auto|nintendo|swap_ab|xbox|swap_xy|gamecube"),
-    B(async_shaders), B(precompile_shaders), B(dlss_download), B(xess_download), B(quick_sort), B(quick_drop), B(quick_replace), B(discord_rpc),
+    B(async_shaders), B(precompile_shaders), B(dlss_download), B(xess_download), B(quick_sort), B(quick_drop), B(quick_replace), B(discord_rpc), B(achievements),
     I(day_cycle_length, DAY_CYCLE_DEFAULT, DAY_CYCLE_MAX, NULL),
     I(shadow_res, 0, SHADOW_COUNT - 1, "console|high|ultra|extreme|potato"), B(wide_view), B(hud_edges), B(cutscenes_16_9),
     I(hdr, 0, HDR_COUNT - 1, "auto|on|off"), I(hdr_white, 0, 1000, NULL),
@@ -77,7 +77,7 @@ static const Setting settings[] = {
     I(game_speed, 50, 200, NULL),
     I(text_language, 0, 0, NULL), I(voice_language, 0, 0, NULL), B(save_backups), B(stick_cam_on), I(stick_cam_x, STICK_CAM_MIN, STICK_CAM_MAX, NULL),
     I(stick_cam_y, STICK_CAM_MIN, STICK_CAM_MAX, NULL), B(toggle_zl), B(toggle_zr), B(toggle_sprint), I(menu_text_size, 80, 150, NULL),
-    B(menu_remember_pos), B(auto_continue), B(menu_tip_seen), B(camera_keep_stealth),
+    B(old_ui), B(menu_remember_pos), B(auto_continue), B(menu_tip_seen), B(camera_keep_stealth),
 };
 #undef B
 #undef I

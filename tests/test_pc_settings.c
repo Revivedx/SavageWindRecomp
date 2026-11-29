@@ -32,6 +32,7 @@ int main(int argc, char **argv) {
     assert(g_settings.show_health == (atoi(argv[3]) == 0));
     assert(g_settings.text_size == (atoi(argv[3]) == 0 ? 130 : 100));
     assert(g_settings.tone_mapper == (atoi(argv[3]) != 0));
+    assert(g_settings.achievements == (atoi(argv[3]) != 0));
     // Video > Frame rate: 72 is offered (#1080), between 60 and 90, and the list stays ascending
     {
         const int *fps;
@@ -56,6 +57,7 @@ int main(int argc, char **argv) {
     g_settings.show_health = !g_settings.show_health;
     g_settings.text_size = g_settings.text_size == 100 ? 130 : 100;
     g_settings.tone_mapper = !g_settings.tone_mapper;
+    g_settings.achievements = !g_settings.achievements;
     settings_save();
     const bool keep_tone_mapper = g_settings.tone_mapper;  // (the presets set it; the next boot checks the toggle)
     // Potato: no grass, no lens flare, AMD CAS at 80%; another preset brings grass and the flare back

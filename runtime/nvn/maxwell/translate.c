@@ -1236,7 +1236,12 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         int n = sz == 5 ? 2 : 1;
         char rb[16];
         const char *dyn = a == RZ ? NULL : reg(c, a, rb);
-        for (int i = 0; i < n; i++) {
+        // Both words come from the address as it was before the load. Where the first one lands in the address register
+        // itself (LDC.64 Rn, c[k][Rn + imm]), the second is read first: emitted in order, its address was the first
+        // word's value, and a Korok pinwheel's matrix got one wrong element, so the wheel tumbled (#897).
+        bool last_first = dyn && n == 2 && d == a;
+        for (int k = 0; k < n; k++) {
+            int i = last_first ? n - 1 - k : k;
             char cb[256];
             cbuf_ref(c, idx, off + 4 * i, dyn, cb);
             if (!dyn && (off + 4 * i) & 0) {}
@@ -3152,7 +3157,7 @@ static bool walk_path(Ctx *c, WalkSet *ws, Walk *s, const uint64_t *code, size_t
         if (g == 0) { s->i = (uint32_t)next; continue; }
         const InsnWrites *wr = &c->writes[i];
         if (!wr->emitted) return false;  // (dead code by the structured flow, yet reached: not followed)
-        if ((w & 0xfff8000000000000ull) == 0xef90000000000000ull) {  // LDC: the reads, word by word as emitted
+        if ((w & 0xfff8000000000000ull) == 0xef90000000000000ull) {  // LDC: the reads, word by word
             int idx = (int)bits(w, 36, 5), a = (int)bits(w, 8, 8), d = (int)bits(w, 0, 8);
             uint32_t off = (uint32_t)bits(w, 20, 16);
             int words = bits(w, 48, 3) == 5 ? 2 : 1;
@@ -3162,8 +3167,9 @@ static bool walk_path(Ctx *c, WalkSet *ws, Walk *s, const uint64_t *code, size_t
                     if (!wk(s, a) || vec >= 4096) *whole |= 1u << idx;  // (past 64 KB: the clamp reads the last vec4)
                     else if (vec + 1 > reach[idx]) reach[idx] = vec + 1;
                 }
-                if (d + k < RZ) wset(s, d + k, false, 0);  // (before the next word's address: as emitted)
             }
+            for (int k = 0; k < words; k++)  // (after both reads: the second word's address is the first's, as emitted)
+                if (d + k < RZ) wset(s, d + k, false, 0);
         }
         int d = (int)bits(w, 0, 8);
         uint32_t v = 0;

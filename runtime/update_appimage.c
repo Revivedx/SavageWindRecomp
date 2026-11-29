@@ -230,6 +230,8 @@ static const char *feed_url(void) {
 }
 
 bool appimage_find_update(const char *work, const char *current, UcRelease *out, bool *available, UpdateProblem *p) {
+    fprintf(stderr, "[update] this copy: %s (follows %s)
+", current, uc_version_nightly(current) ? "the nightly builds" : "the releases");
     *available = false;
     char body[1100], headers[1100], code_f[1100];
     snprintf(body, sizeof body, "%s/update-feed.json", work);

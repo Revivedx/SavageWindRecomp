@@ -161,10 +161,14 @@ static int region_of(const CollectTable *t, const char *what, float x, float z) 
 }
 
 // The hidden Koroks of a map unit file (none when it isn't there) added to out: their flags wanted; how many out has
-// then. -1 (logged): one doesn't read as expected, or more than max
-static int unit_koroks(CollectTable *t, Wants *ws, const char *path, CollectKorok *out, int n, int max) {
+// then. -1 (logged): one doesn't read as expected, or more than max. The main field's Static units, which hold nearly
+// all of them, aren't loose files of the RomFS: they are in Pack/TitleBG.pack (title_bg), where the game reads them.
+// Read loose only, 7 of the 900 were found and the hints were off for everyone (#1248, #1292).
+static int unit_koroks(CollectTable *t, Wants *ws, const uint8_t *title_bg, size_t tn, const char *path, CollectKorok *out,
+                       int n, int max) {
     size_t dn = 0;
     uint8_t *d = game_file_unpacked(path, &dn);
+    if (!d && title_bg) d = pack_file(title_bg, tn, path, &dn);
     Byml b;
     uint8_t ty; uint32_t objs;
     if (!byml_open(&b, d, dn) || !byml_get(&b, b.root, "Objs", &ty, &objs) || ty != BYML_ARRAY) { free(d); return n; }
@@ -279,14 +283,17 @@ static bool build(CollectTable *t, Wants *ws, const uint8_t *boot, size_t bn) {
     enum { MAX = COLLECT_KOROKS + 64 };
     CollectKorok *k = malloc(sizeof *k * MAX);
     int n = 0;
+    size_t tn = 0;
+    uint8_t *title_bg = fs_game_file("Pack/TitleBG.pack", &tn);
     for (char col = 'A'; k && col <= 'J' && n >= 0; col++)
         for (int row = 1; row <= 8 && n >= 0; row++)
             for (int kind = 0; kind < 2 && n >= 0; kind++) {
                 char path[64];
                 snprintf(path, sizeof path, "Map/MainField/%c-%d/%c-%d_%s.smubin", col, row, col, row,
                          kind ? "Dynamic" : "Static");
-                n = unit_koroks(t, ws, path, k, n, MAX);
+                n = unit_koroks(t, ws, title_bg, tn, path, k, n, MAX);
             }
+    free(title_bg);
     if (n > 0) {
         qsort(k, n, sizeof *k, korok_cmp);
         int w = 0;

@@ -1505,7 +1505,6 @@ void renderer_texture_mark_presented(NvnTexture *t);
 uint64_t renderer_present_count(void);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 // Snapshot shared state once per presented frame. Ownership is recorded alongside the actual UI draw.
-extern bool framepace_quick_ui(void);
 static HudScope hud_scope;
 static bool hud_event_dialogue;
 static uint64_t hud_frame = UINT64_MAX, hud_quick_ns;
@@ -3240,11 +3239,13 @@ static char *blur_edge_source(const ShaderInfo *si, int stage) {
 // cut is moved per pixel by up to +-SPLIT_DITHER/2 of its distance (interleaved gradient noise on the mask's pixel), so
 // the two cascades mix over a band instead of meeting on a line. Found by its translated source (the cascades' array
 // sampler and the two cut compares, once each), compiled as a copy like blur_edge_source.
-// SAVAGEWIND_NO_CASCADE_BLEND=1: the game's own cuts.
+// Off unless SAVAGEWIND_CASCADE_BLEND=1 (#1253, #1267, #1282): nothing in BOTW's frame resolves a per-pixel pattern,
+// so the band stayed a fixed grid of dots across every large shadow, moving with the sun. The game's own cuts, as in
+// Alpha 6, until the band is a real blend of both cascades.
 #define SPLIT_DITHER "0.3"
 static char *cascade_blend_source(const ShaderInfo *si, int stage) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_NO_CASCADE_BLEND") == NULL;
+    if (on < 0) on = getenv("SAVAGEWIND_CASCADE_BLEND") && atoi(getenv("SAVAGEWIND_CASCADE_BLEND"));
     if (!on || stage != STAGE_FRAGMENT || !si->msl) return NULL;
     const char *s = si->msl, *body = strstr(s, "void main()");
     static const char *const cut[2] = {" > uintBitsToFloat(cb3[58][0])))", " > uintBitsToFloat(cb3[58][1])))"};

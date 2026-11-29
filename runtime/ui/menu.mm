@@ -623,6 +623,7 @@ static void load_fonts(void) {
 // Before a frame: another menu language may need other glyphs - the fonts and their texture are made again
 extern "C" void vk_imgui_fonts_changed(void);  // (runtime/nvn/vulkan/imgui_glue.cpp)
 extern "C" const char *vk_hdr_icc_description(void);  // (runtime/nvn/vulkan/device.c)
+extern "C" const char *vk_hdr_output_name(void);
 static void fonts_follow_language(void) {
     bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || g_settings.quick_replace || g_settings.collectibles_map;
     bool need_hint_fonts = hint_fonts && g_romfs_dir && !g_hint_font_attempted;
@@ -694,6 +695,7 @@ static void header(const char *t) {
 }
 
 static void hint(const char *t) {
+    if (opt_section_collapsed()) return;  // (its section is folded)
     ImGui::PushTextWrapPos(0);
     ImGui::TextDisabled("%s", tr(t));
     ImGui::PopTextWrapPos();
@@ -852,6 +854,7 @@ static int vram_estimate_mb(void) {
 }
 
 static void draw_vram_bar(void) {
+    if (opt_section_collapsed()) return;  // (its section is folded)
     int est_mb = vram_estimate_mb();
     int total_mb = 0, budget_mb = 0;
 #ifndef SW_METAL
@@ -886,7 +889,9 @@ static void draw_vram_bar(void) {
 static void tab_display(void) {
     float scale = ImGui::GetFontSize() / 34;
     opt_begin("##video", scale);
-    opt_section("Display");
+    // The preset and the video memory estimate above the sections, which all start folded: the player picks a preset,
+    // and opens a section to change one setting of it
+    opt_fold_sections(false);
     {   // Graphics preset (settings.c k_gpreset): Custom (matching no preset) is shown, never picked
         const char *names[GPRESET_COUNT + 1];
         const int np = graphics_preset_count();
@@ -902,6 +907,7 @@ static void tab_display(void) {
             graphics_preset_apply(graphics_preset_id(cur));
     }
     draw_vram_bar();
+    opt_section("Display");
     bool fs = g_settings.fullscreen;
     if (opt_toggle("Fullscreen", &fs, false, "Fills the screen. Also: F11, Alt+Enter or Cmd+Ctrl+F.")) {
         g_settings.fullscreen = fs;
@@ -1126,7 +1132,7 @@ static void tab_display(void) {
             uds += std::string("\n\n") + tr("AMD FSR 4: like FSR 3, but AMD's machine learning rebuilds the image. For AMD Radeon "
                                               "graphics cards on Windows. Sharpening sets its own sharpening.");
         uds += std::string("\n\n") + tr("NVIDIA DLSS: like FSR 3, but NVIDIA's machine learning rebuilds the image. For NVIDIA "
-                                          "RTX graphics cards on Windows, with NVIDIA's DLSS library, which Savage Wind "
+                                          "RTX graphics cards on Windows and Linux, with NVIDIA's DLSS library, which Savage Wind "
                                           "Configuration downloads.") +
                " " + tr("Its DLAA mode keeps the full resolution and only smooths edges.");  // (own key: the one above keeps its translations)
         if (upscaler_available(UPSCALE_XESS))  // (its own paragraph: the ones above keep their translations)
@@ -1147,9 +1153,11 @@ static void tab_display(void) {
         for (int i = 0; i < NU; i++) if (ups_value[i] == UPSCALE_DEFAULT) udef = i;
         if (opt_choice_avail("Upscaler", &ui, &shown, ups, avail, NU, udef, ud))
             g_settings.upscaler = ups_value[ui], render_scale_fit();  // (FSR 3 / 4, XeSS, DLSS: up to 100%)
-        // its mode (AMD's scale factors, or Dynamic: the dynamic resolution), one step in; greyed when the upscaler
-        // is off
-        bool modes_ok = upscale_modes_available();
+        // The highlight can sit on a greyed technology that was not stored. The mode row follows that highlight:
+        // Off and grey while we don't have it; its presets once an enabled one is chosen.
+        int preview = shown >= 0 && shown < NU ? ups_value[shown] : g_settings.upscaler;
+        bool tech_on = upscale_modes_available() && preview != UPSCALE_OFF && upscaler_available(preview);
+        bool modes_ok = tech_on;
         const int nm = UPQ_COUNT;
         std::string mode_names[UPQ_COUNT];
         const char *mn[UPQ_COUNT];
@@ -1159,15 +1167,24 @@ static void tab_display(void) {
             int q = k_upscale_mode_order[i];
             mode_names[i] = modes_ok ? tr(upscale_mode_name(q))
                                      : std::string(tr(upscale_mode_name(q))) + " " + tr("(coming soon)");
+            int rw, rh, bw, bh;  // (the size this mode renders, next to its name, against the window)
+            if (modes_ok && upscale_mode_pixels(q, &rw, &rh, &bw, &bh)) {
+                char extra[64];
+                if (rw == bw && rh == bh) snprintf(extra, sizeof extra, "  (%d x %d)", rw, rh);
+                else snprintf(extra, sizeof extra, "  (%d x %d / %d x %d)", rw, rh, bw, bh);
+                mode_names[i] += extra;
+            }
             mn[i] = mode_names[i].c_str();
             mavail[i] = modes_ok && upscale_mode_offered(q);
             if (q == g_settings.upscale_quality) mi = i;
             if (q == UPQ_QUALITY) mdef = i;
         }
-        float sx, sy;  // the 3D scene's size (BOTW docked: 1600 x 900 times its scale)
-        renderer_get_scene_scale(&sx, &sy);
-        char rendering[100];
-        snprintf(rendering, sizeof rendering, tr("Rendering at %.0f x %.0f."), 1600.0 * sx, 900.0 * sy);
+        int rw, rh, bw, bh;  // the mode now chosen, against Video > Window size (not the scene's last frame)
+        char rendering[160];
+        if (modes_ok && upscale_mode_pixels(g_settings.upscale_quality, &rw, &rh, &bw, &bh))
+            snprintf(rendering, sizeof rendering, tr("Renders at %d x %d of the %d x %d window."), rw, rh, bw, bh);
+        else
+            snprintf(rendering, sizeof rendering, "%s", "");
         // (the first mode by the name the row gives it: DLAA with DLSS)
         std::string md = std::string(upscale_mode_is_dlaa(UPQ_NATIVE)
                                          ? tr("How much smaller the game renders before the upscaler brings it to the "
@@ -1179,11 +1196,19 @@ static void tab_display(void) {
                                               "Smaller is faster and softer.")) +
                          "\n\n" + tr("Dynamic: renders the 3D scene smaller when frames are slow, sharper when they "
                                      "aren't; stays full size where that gains nothing.") +
-                         "\n\n" + (modes_ok ? rendering : tr("Coming in a later version."));
+                         (!modes_ok ? std::string("\n\n") + tr("Coming in a later version.")
+                                    : rendering[0] ? std::string("\n\n") + rendering : std::string());
         opt_indent(1);
-        if (g_settings.upscaler == UPSCALE_OFF) opt_disable_next();
-        static int mshown = -1;
-        if (opt_choice_avail("Upscaler mode", &mi, &mshown, mn, mavail, nm, mdef, md.c_str()))
+        static int mshown = -1, mode_for = -2;
+        if (mode_for != preview) mode_for = preview, mshown = -1;  // (the list changes: DLAA appears with DLSS)
+        if (!tech_on) {
+            const char *off_names[] = {"Off"};
+            bool off_avail = false;
+            int z = 0;
+            opt_disable_next();
+            opt_choice_avail("Upscaler mode", &z, &mshown, off_names, &off_avail, 1, 0,
+                             "Only with an upscaler: choose one above first.");
+        } else if (opt_choice_avail("Upscaler mode", &mi, &mshown, mn, mavail, nm, mdef, md.c_str()))
             g_settings.upscale_quality = k_upscale_mode_order[mi], render_scale_fit();  // (Native, DLAA: 100%)
         opt_indent(-1);
     }
@@ -1220,38 +1245,6 @@ static void tab_display(void) {
         opt_choice("Stars", &g_settings.stars, stars, STARS_COUNT, STARS_BRIGHTEST,
                    "How bright the night sky's stars are. Original: as the game draws them. From the next start.", false);
     }
-    {   // Ray tracing (vulkan/raytrace.c), as the game's Options screen's rows
-        bool can = rtr_supported();
-        const char *no = "Your graphics card doesn't support ray tracing.";
-        opt_section("Ray tracing");
-        if (!can) opt_disable_next();
-        opt_toggle("Ray tracing", &g_settings.rt, false,
-                   can ? "Traces rays for the effects below. Needs a graphics card with ray tracing; heavy. From the next start." : no);
-        bool sub = can && g_settings.rt;
-        if (!sub) opt_disable_next();
-        opt_toggle("Ray-traced shadows", &g_settings.rt_shadows, true,
-                   can ? "The sun's shadows traced: sharp where things touch, soft further away. From the next start." : no);
-        if (!sub) opt_disable_next();
-        opt_toggle("Ray-traced reflections", &g_settings.rt_reflections, true, can ? "Water reflects the world around it, and Link. From the next start." : no);
-        if (!sub) opt_disable_next();
-        opt_toggle("Reflections on opaque surfaces", &g_settings.rt_opaque, true, can ? "Shiny materials the game gives no reflection, such as metal gear, reflect what is around them. Turning it on: from the next start." : no);
-        if (!sub) opt_disable_next();
-        opt_toggle("Ray-traced indirect light", &g_settings.rt_indirect, true, can ? "Light bounces off nearby surfaces: sunlit walls and ground tint and brighten the shade around them. Turning it on: from the next start." : no);
-        if (!sub) opt_disable_next();
-        opt_toggle("Off-screen reflections", &g_settings.rt_offscreen, true,
-                   can ? "Also reflects what the camera saw before and no longer shows. About 170 MB of video memory. Turning it on: from the next start." : no);
-        static const char *const samples[4] = {"1", "2", "4", "8"};
-        if (!sub) opt_disable_next();
-        opt_choice("Ray tracing samples", &g_settings.rt_samples, samples, 4, 2, can ? "Rays per pixel for the traced shadows and reflections. More: smoother, slower." : no, false);
-        static const char *const res[2] = {"Half size", "Full size"};
-        if (!sub) opt_disable_next();
-        opt_choice("Ray tracing resolution", &g_settings.rt_resolution, res, 2, 0, can ? "The size the reflections are traced at. Full size: sharper, with four times the rays. From the next start." : no, false);
-        static const char *const dist[3] = {"Near", "Medium", "Far"};
-        if (!sub) opt_disable_next();
-        opt_choice("Ray tracing distance", &g_settings.rt_distance, dist, 3, 2,
-                   can ? "How far from the camera the effects are traced. Beyond it, the game's own shadows and reflections. Nearer: faster." : no, false);
-    }
-#endif
     {   // supersampling (nvn/output_scale.c): applies at once
         // (FSR 3 / 4, XeSS, DLSS: up to 100%, in Native and DLAA 100%: output_scale.c render_scale_offered; the sentence
         //  on its own, the first keeps its translations)
@@ -1364,6 +1357,39 @@ static void tab_display(void) {
             g_settings.sharper_menus = cur * 2;
     }
     // Advanced (vulkan/exec.c: bloom's and the distance blur's draws; CMD_REPORT_COUNTER: dynamic resolution)
+    {   // Ray tracing (vulkan/raytrace.c), as the game's Options screen's rows; a section of its own after Rendering's rows
+        // (in the middle of them, the folding sections put Render scale to Sharper menus under it)
+        bool can = rtr_supported();
+        const char *no = "Your graphics card doesn't support ray tracing.";
+        opt_section("Ray tracing");
+        if (!can) opt_disable_next();
+        opt_toggle("Ray tracing", &g_settings.rt, false,
+                   can ? "Traces rays for the effects below. Needs a graphics card with ray tracing; heavy. From the next start." : no);
+        bool sub = can && g_settings.rt;
+        if (!sub) opt_disable_next();
+        opt_toggle("Ray-traced shadows", &g_settings.rt_shadows, true,
+                   can ? "The sun's shadows traced: sharp where things touch, soft further away. From the next start." : no);
+        if (!sub) opt_disable_next();
+        opt_toggle("Ray-traced reflections", &g_settings.rt_reflections, true, can ? "Water reflects the world around it, and Link. From the next start." : no);
+        if (!sub) opt_disable_next();
+        opt_toggle("Reflections on opaque surfaces", &g_settings.rt_opaque, true, can ? "Shiny materials the game gives no reflection, such as metal gear, reflect what is around them. Turning it on: from the next start." : no);
+        if (!sub) opt_disable_next();
+        opt_toggle("Ray-traced indirect light", &g_settings.rt_indirect, true, can ? "Light bounces off nearby surfaces: sunlit walls and ground tint and brighten the shade around them. Turning it on: from the next start." : no);
+        if (!sub) opt_disable_next();
+        opt_toggle("Off-screen reflections", &g_settings.rt_offscreen, true,
+                   can ? "Also reflects what the camera saw before and no longer shows. About 170 MB of video memory. Turning it on: from the next start." : no);
+        static const char *const samples[4] = {"1", "2", "4", "8"};
+        if (!sub) opt_disable_next();
+        opt_choice("Ray tracing samples", &g_settings.rt_samples, samples, 4, 2, can ? "Rays per pixel for the traced shadows and reflections. More: smoother, slower." : no, false);
+        static const char *const res[2] = {"Half size", "Full size"};
+        if (!sub) opt_disable_next();
+        opt_choice("Ray tracing resolution", &g_settings.rt_resolution, res, 2, 0, can ? "The size the reflections are traced at. Full size: sharper, with four times the rays. From the next start." : no, false);
+        static const char *const dist[3] = {"Near", "Medium", "Far"};
+        if (!sub) opt_disable_next();
+        opt_choice("Ray tracing distance", &g_settings.rt_distance, dist, 3, 2,
+                   can ? "How far from the camera the effects are traced. Beyond it, the game's own shadows and reflections. Nearer: faster." : no, false);
+    }
+#endif
     opt_section("Advanced");
     // HDR options (settings.h HDR_*: runtime/nvn/vulkan/device.c hdr_wanted): the switch and everything it sets,
     // folded away until opened
@@ -1374,12 +1400,24 @@ static void tab_display(void) {
     if (hdr_open) {
         opt_indent(1);
         {   // HDR (settings.h HDR_*: runtime/nvn/vulkan/device.c hdr_wanted)
-            static const char *const names[HDR_COUNT] = {"Automatic", "On", "Off"};
-            opt_choice("HDR", &g_settings.hdr, names, HDR_COUNT, HDR_AUTO,
-                       "Automatic: HDR while your display is in HDR; the scene keeps detail brighter than white. On: "
-                       "always HDR. Off: always standard (SDR). HDR setting changes apply immediately; switching HDR "
-                       "itself takes effect after a restart.",
-                       false);
+            static const char *const base[HDR_COUNT] = {"Automatic", "On", "Off"};
+            static char labels[HDR_COUNT][48];
+            const char *names[HDR_COUNT];
+            char output[64];
+            snprintf(output, sizeof output, tr("Output: %s."), vk_hdr_output_name());
+            for (int i = 0; i < HDR_COUNT; i++) {
+                if (i == g_settings.hdr)
+                    snprintf(labels[i], sizeof labels[i], "%s  (%s)", tr(base[i]), vk_hdr_output_name());
+                else
+                    snprintf(labels[i], sizeof labels[i], "%s", tr(base[i]));
+                names[i] = labels[i];
+            }
+            std::string hdr_desc = std::string(tr("Automatic: HDR while your display is in HDR; the scene keeps detail "
+                                                  "brighter than white. On: always HDR. Off: always standard (SDR). HDR "
+                                                  "setting changes apply immediately; switching HDR itself takes effect "
+                                                  "after a restart.")) +
+                                   " " + output;
+            opt_choice("HDR", &g_settings.hdr, names, HDR_COUNT, HDR_AUTO, hdr_desc.c_str(), false);
             const bool hdr_off = g_settings.hdr == HDR_OFF;
             auto hdr_sub = [hdr_off]() { if (hdr_off) opt_disable_next(); };
             opt_indent(1);
@@ -1648,6 +1686,7 @@ static void hud_rows(void) {
 static void tab_gameplay(void) {
     void game_items_f1_rows(int which);
     opt_begin("##gameplay", ImGui::GetFontSize() / 34);
+    opt_fold_sections();  // (a long page: its sections fold)
     opt_section("The game's options");
     gopt_toggle("Invert vertical camera", GOPT_INVERT_Y, "Up on the stick or the mouse looks down, and down looks up.");
     gopt_toggle("Invert horizontal camera", GOPT_INVERT_X, "Left on the stick or the mouse turns right, and right turns left.");
@@ -1758,6 +1797,8 @@ static void cheats_options(void) {
     opt_toggle("Free sprint out of combat", &g_settings.free_sprint, false,
                "Sprinting takes no stamina while no enemy is fighting you. Once the battle music starts, sprinting "
                "costs stamina again.");
+    opt_toggle("Runes no cooldown", &g_settings.rune_no_cd, false,
+               "The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.");
     {   // the four champion abilities: a row that opens to their four switches
         static bool open = false;
         if (opt_action("Unlock champion abilities", open ? "-" : "+",
@@ -1927,7 +1968,8 @@ static void tab_language(bool in_game) {
     if (opt_choice("Text", &text, tnames, language_text_count(), 0, d1, false)) g_settings.text_language = text;
     opt_choice("Voices", &g_settings.voice_language, vnames, g_nvoice_languages, 0, d2, false);
     if (in_game && language_pending() &&
-        opt_button("Restart now", "Starts the game again with these languages. Progress since your last save is lost.")) {
+        opt_action_button("Restart now", "", "Starts the game again with these languages. Progress since your last save is lost.",
+                          OPT_BUTTON_PRIMARY)) {
         settings_save();
         rt_request_reboot(1);  // (RT_REBOOT_GAME: boot again at once)
     }
@@ -1952,7 +1994,9 @@ static void tab_quit(float scale, bool in_game) {
         if (opt_action("Quit to Start Screen", "", in_game ? d1 : "You're on the start screen.")) ask = 1;
         if (opt_action("Quit to Desktop", "", d2)) ask = 2;
     } else {
-        if (opt_action(ask == 1 ? "Yes, quit to Start Screen" : "Yes, quit to Desktop", "", ask == 1 ? d1 : d2)) {
+        // (in game it loses the progress since the last save: red, as a delete)
+        if (opt_action_button(ask == 1 ? "Yes, quit to Start Screen" : "Yes, quit to Desktop", "", ask == 1 ? d1 : d2,
+                              in_game ? OPT_BUTTON_DANGER : OPT_BUTTON_PRIMARY)) {
             settings_save();
             if (ask == 1) {
                 rt_request_reboot(2);
@@ -2214,6 +2258,8 @@ static void tab_teleport(void) {
 }
 
 static void tab_about(void) {
+    float scale = ImGui::GetFontSize() / 34;
+    opt_begin_inline("##controls", scale);
     header("Movement");
     toggle("D-pad as left stick", &g_settings.dpad_move);
     hint("The d-pad (and the arrow keys) also move like the left stick while the stick is at rest.");
@@ -2271,14 +2317,13 @@ static void tab_about(void) {
     opt_toggle("Toggle sprint", &g_settings.toggle_sprint, false,
                "Press the sprint button once while moving and Link keeps sprinting until he stops or you press it "
                "again. Not on horseback.");
-    {   // (the rest of the game's Options screen's Controls page: runtime/ui/game_options.mm)
-        void game_items_f1_rows(int which);
-        opt_begin("##controls_more", ImGui::GetFontSize() / 34);
-        opt_section("Prompts and motion");
-        game_items_f1_rows(1);
-        opt_end();
-    }
-    controls_bindings_draw(ImGui::GetFontSize() / 34);
+    ImGui::Spacing();
+    header("Prompts and motion");
+    void game_items_f1_rows(int which);
+    game_items_f1_rows(1);
+    opt_end_inline();
+    ImGui::Spacing();
+    controls_bindings_draw(scale);
     ImGui::Spacing();
     header("Menu");
     ImGui::TextUnformatted(tr("Open / close this menu:  F1, Esc, the controller's Home / Xbox / PlayStation button, or Back + Start"));

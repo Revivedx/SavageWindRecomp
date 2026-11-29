@@ -486,7 +486,11 @@ static bool g_have_old;
 
 static void load_current(void) {
     if (g_have_old) { uc_manifest_free(&g_old); g_have_old = false; }
+#ifdef SW_NIGHTLY
+    snprintf(g_current, sizeof g_current, "0.0.0-nightly.000000000001");  // (still a nightly: it follows the nightly release)
+#else
     snprintf(g_current, sizeof g_current, "0.0.0-alpha.0");
+#endif
     wchar_t p[WPATH];
     app_path(p, "sw-manifest.txt");
     size_t n;
@@ -497,7 +501,7 @@ static void load_current(void) {
         snprintf(g_current, sizeof g_current, "%s", g_old.version);
     } else logf_("this copy's sw-manifest.txt can't be used (%s): treated as an old version", why);
     free(t);
-    logf_("this copy: %s", g_current);
+    logf_("this copy: %s (follows %s)", g_current, uc_version_nightly(g_current) ? "the nightly builds" : "the releases");
 }
 
 // ------------------------------------------------------------------ preflight

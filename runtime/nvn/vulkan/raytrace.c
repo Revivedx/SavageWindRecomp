@@ -168,7 +168,13 @@ static Hole *holes[2];  // [0] structures (bytes), [1] indices
 static uint32_t n_holes[2], holes_cap[2];
 static Buf pidx, as_arena, inst_ring[NIDX];
 static struct { uint64_t geo, frame; uint32_t n; } *ords;  // how many draws of a mesh so far this frame
-static struct { VkAccelerationStructureKHR as; uint64_t seq; } *dead;  // replaced structures, destroyed once unused
+// Replaced meshes: the structure destroyed, and its room in the arena and in the index buffer given back, once no
+// submission uses them. A mesh is replaced when its draw's indices change, so it was built or refit last frame, and
+// that submission can still be running (GPU overlap). Room given back at once went to the next new mesh of the frame,
+// whose indices the CPU writes straight into the host-visible index buffer: under the running refit, which then read
+// another mesh's indices (up to 2^21 past its first vertex) and fetched vertices out of the capture buffer. GPU page
+// faults and device lost on AMD (#1262, #1277, #1291), most of all right after a save is loaded (every mesh new).
+static struct { VkAccelerationStructureKHR as; uint64_t seq, as_off, as_room; uint32_t ifirst, count; } *dead;
 static uint32_t n_dead, dead_cap;
 static uint32_t build_budget = 600000;  // triangles built from nothing a frame (mode 1); the rest wait a frame
 
@@ -1133,16 +1139,21 @@ static void new_frame(uint64_t frame) {
     results_take(false);
     uint32_t k = 0;
     for (uint32_t i = 0; i < n_dead; i++) {
-        if (dead[i].seq <= vk_completed_seq()) fn.destroy(g_vk.dev, dead[i].as, NULL);
-        else dead[k++] = dead[i];
+        if (dead[i].seq <= vk_completed_seq()) {
+            if (dead[i].as) fn.destroy(g_vk.dev, dead[i].as, NULL);
+            hole_add(0, dead[i].as_off, dead[i].as_room);
+            hole_add(1, dead[i].ifirst, dead[i].count);
+        } else dead[k++] = dead[i];
     }
     n_dead = k;
     if (mode) meshes_sweep();
 }
 
-static void dead_add(VkAccelerationStructureKHR as) {
+static void dead_add(const Mesh *m) {
     if (n_dead == dead_cap) dead = realloc(dead, sizeof *dead * (dead_cap = dead_cap ? dead_cap * 2 : 256));
-    dead[n_dead].as = as;
+    dead[n_dead].as = m->as;
+    dead[n_dead].as_off = m->as_off, dead[n_dead].as_room = m->as_room;
+    dead[n_dead].ifirst = m->ifirst, dead[n_dead].count = m->count;
     dead[n_dead++].seq = vk_pending_seq();
 }
 
@@ -1151,6 +1162,8 @@ static void dead_add(VkAccelerationStructureKHR as) {
 static void meshes_reset(void) {
     wait_idle();
     for (uint32_t i = 0; i < MESH_CAP; i++) if (meshes[i].key && meshes[i].as) fn.destroy(g_vk.dev, meshes[i].as, NULL);
+    for (uint32_t i = 0; i < n_dead; i++) if (dead[i].as) fn.destroy(g_vk.dev, dead[i].as, NULL);  // (their room: the arenas start over)
+    n_dead = 0;
     memset(meshes, 0, sizeof *meshes * MESH_CAP);
     n_meshes = n_tomb = pidx_cur = 0;
     cc_all = true, n_fresh = 0;
@@ -1232,9 +1245,7 @@ static Mesh *mesh_get(uint64_t geo, uint64_t iaddr, uint32_t itype, uint32_t cou
     bool ahole = hole_take(0, room, &at);
     if (!ahole && at + room > AS_ARENA) { if (ihole) hole_add(1, ifirst, count); return NULL; }
     if (m->key) {  // (another mesh where this one was: the old one's room is free once this frame's work is recorded)
-        if (m->as) dead_add(m->as);
-        hole_add(0, m->as_off, m->as_room);
-        hole_add(1, m->ifirst, m->count);
+        dead_add(m);  // (its room too, once the GPU is past it: not to the next new mesh of this frame)
         as_used -= m->as_room;
     } else n_meshes++;
     *m = (Mesh){.key = key, .as_size = bs.accelerationStructureSize, .build_scratch = bs.buildScratchSize,
