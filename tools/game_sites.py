@@ -271,6 +271,10 @@ SITES = [
     # an actor's four noise channels, channel 1 being the one whistling and the sounds like it go through
     Site('silent_link', 'code', '51000429 91006008 7100053f 540000c8/ff00001f 8b214908 bd400101 1e202020 '
          '540000a4/ff00001f', 0),
+    # the enemy health gauge's "show the HP numbers" flag (tools/patches.py _enemy_hp_numbers; runtime/assists.c): the
+    # gauge reads it from its per-enemy data and skips the number text when it is clear, as it is without the Champion's
+    # Tunic; with the option on the runtime sets it (1.9.0 0x7000e1bf74: ldrb w20, [x28, #0x1e])
+    Site('enemy_hp_numbers', 'code', '39407b94 39407398 7e21d821 f87a7900 7e21d800 1e211808 97c817fa 12003c08', 0),
     # the four champion abilities' "can this be used" checks (tools/patches.py _hero_soul_*; runtime/assists.c
     # rt_hero_soul): each returns 0 while the game forbids hero souls, as the shrines and the Trial of the Sword do, and
     # while the ability recharges. The patterns run from a check's entry to the call or the load that tells it apart.
@@ -928,6 +932,7 @@ KNOWN = {
         'player_info': 0x7001e13ed0,
         'world_mgr': 0x7001e57580,
         'silent_link': 0x70010d7e1c,
+        'enemy_hp_numbers': 0x7000e1bf74,
         'hero_soul_wind': 0x7000cd9390,
         'hero_soul_electric': 0x7000cd94a4,
         'hero_soul_fire': 0x7000cd9428,

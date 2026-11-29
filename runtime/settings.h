@@ -287,6 +287,7 @@ typedef struct {
     bool god_mode;           // Link takes no damage
     bool health_regen;       // Link's hearts slowly refill over time after taking damage (rupees.c rt_hearts_tick)
     bool show_health;        // show Link's numeric health on screen in play (menu.mm, rupees.c)
+    bool enemy_hp_numbers;   // show the HP numbers the Champion's Tunic adds without wearing it (assists.c)
     bool no_fall_damage;     // Link takes no fall damage (assists.c)
     int game_speed;          // gameplay speed percent (50..200, 100 = normal)
     bool one_hit_kill;       // whatever else takes damage loses all its life at once

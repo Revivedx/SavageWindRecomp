@@ -1686,6 +1686,10 @@ void build_items(void) {
     v.push_back(toggle(P_ACCESS, "Health regeneration", "Slowly refills Link's hearts over time after taking damage.",
                        [](const Item &) { return (int)g_settings.health_regen; },
                        [](const Item &, int x) { g_settings.health_regen = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Enemy HP on screen",
+                       "Shows the exact HP of enemies you fight even without the Champion's Tunic.",
+                       [](const Item &) { return (int)g_settings.enemy_hp_numbers; },
+                       [](const Item &, int x) { g_settings.enemy_hp_numbers = x; }, 0));
     v.push_back(toggle(P_ACCESS, "Link health on screen", "Shows Link's exact numeric health (quarter-hearts) on screen during play.",
                        [](const Item &) { return (int)g_settings.show_health; },
                        [](const Item &, int x) { g_settings.show_health = x; }, 0));
@@ -2358,9 +2362,9 @@ static const char *const k_f1_controls[] = {"Button icons", "HUD button layout",
                                             "Shrine keyboard gyro", "Shrine mouse drag"};
 static const char *const k_f1_access[] = {"Colour vision", "Correction strength", "Dialogue text size"};
 // (the assists: every player's, so the Gameplay page and not Cheats, which is developer mode only)
-static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Link health on screen",
-                                           "Damage taken", "Infinite stamina", "Stamina drain", "One-hit kill",
-                                           "Damage dealt", "Weapon wear", "Infinite arrows", "Game speed"};
+static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Enemy HP on screen",
+                                           "Link health on screen", "Damage taken", "Infinite stamina", "Stamina drain",
+                                           "One-hit kill", "Damage dealt", "Weapon wear", "Infinite arrows", "Game speed"};
 
 static void f1_item_row(const Item &it) {
     const char *desc = it.desc_fn ? it.desc_fn(it) : it.desc;

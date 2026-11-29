@@ -72,6 +72,13 @@ uint32_t rt_stamina(uint32_t oldv, uint32_t newv) {
 // any (tools/patches.py _remove_arrows). One arrow is still needed to shoot.
 int rt_infinite_arrows(void) { return g_settings.infinite_arrows; }
 
+// Enemy HP numbers (tools/patches.py _enemy_hp_numbers): the Champion's Tunic is what normally makes the enemy health
+// gauge print its numbers (Armor_116_Upper and its four upgraded forms, Armor_148 to 151). The gauge's update reads the
+// "show the numbers" flag from its per-enemy data and skips the text when it is clear (1.9.0 0x7000e1bf74: ldrb w20,
+// [x28, #0x1e]); with the option on the flag is 1, so the numbers show without the tunic. The gauge itself and the F1
+// menu's Hide enemy health bars work as before.
+int rt_enemy_hp_numbers(void) { return g_settings.enemy_hp_numbers; }
+
 // Silent Link: the game's noise setter, called with (object, channel, value) for one of an actor's four noise channels
 // (tools/patches.py _silent_link). Channel 1 is the one whistling and the sounds like it go through; the HUD's sound
 // wave and the enemies' hearing both read it, so keeping it at zero is what makes Link quiet. The other channels and

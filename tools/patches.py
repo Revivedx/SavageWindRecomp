@@ -972,6 +972,16 @@ def _hero_soul_water(gen, a):
             f"  /* {a:#x}: stp x29, x30, [sp, #-0x20]! (the check for Mipha's Grace) */")
 
 
+def _enemy_hp_numbers(gen, a):
+    # The enemy health gauge's update reads "show the HP numbers" from its per-enemy data (1.9.0 0x7000e1bf74: ldrb
+    # w20, [x28, #0x1e]). The Champion's Tunic is what normally sets it; with the option on the runtime answers yes, so
+    # the gauge prints the numbers for every enemy it draws. Off, the flag is read as the game wrote it.
+    assert _word(gen, a) == 0x39407b94, hex(_word(gen, a))  # ldrb w20, [x28, #0x1e]
+    return ('{ extern int rt_enemy_hp_numbers(void); '
+            'c->x[20] = rt_enemy_hp_numbers() ? 1u : (uint64_t)LD8(c->x[28] + 0x1e); }'
+            f'  /* {a:#x}: ldrb w20, [x28, #0x1e] (enemy gauge: show the HP numbers) */')
+
+
 def _cam_stick(gen, a):
     assert _word(gen, a) == _sub_sp(0x30), hex(_word(gen, a))
     return ('{ extern int rt_cam_stick(uint64_t, uint64_t); if (rt_cam_stick(c->x[0], c->x[30])) return; '
@@ -1650,6 +1660,7 @@ def _camera_leave(gen, a):
 
 PATCHES = {
     'silent_link': _silent_link,
+    'enemy_hp_numbers': _enemy_hp_numbers,
     'hero_soul_wind': _hero_soul_wind,
     'hero_soul_electric': _hero_soul_electric,
     'hero_soul_fire': _hero_soul_fire,
