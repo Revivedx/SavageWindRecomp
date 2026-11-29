@@ -90,11 +90,13 @@ static int level(void) {
 // right next to Link). Walking onto that bridge from a save there (High's other factors kept): 1.1, 1.25 and 1.4 kept
 // them, 1.5 and 1.6 did not. Medium 1.15 and High 1.3 (the user's choice) kept a margin under that, until High left
 // out the wooden bridge with lanterns east of the village and its Rito NPC (user play test 2026-11-05, at
-// -3421.5, 251, -1871.9): there 1.1, 1.2 and 1.25 kept them and 1.3 did not. High is 1.2 since.
+// -3421.5, 251, -1871.9): there 1.1, 1.2 and 1.25 kept them and 1.3 did not. High was 1.2 then, until the bushes
+// on the islands outside Rito Village still vanished at close range at 1.2 and not at Medium's 1.15 (#1311, 2026-11-29):
+// High's actors (and with them the far models) are Medium's 1.15 since; High still goes further in the grass.
 // Potato (Alpha 5): nearer than on the console, for weak PCs, where the render thread's draws are the limit. 0.6 of the
 // game's distances for the actors and the grass, 0.75 for the far models and the distant trees (RTX 3060 limited to
 // 4 cores at 1280x720: Rito 101 -> 120 fps, the castle 148 -> 190-200, Kakariko 148 -> 159, Korok Forest 181 -> 197).
-static const float k_factor[DRAWDIST_COUNT] = {1.0f, 1.15f, 1.2f, 0.6f};  // (DRAWDIST_*)
+static const float k_factor[DRAWDIST_COUNT] = {1.0f, 1.15f, 1.15f, 0.6f};  // (DRAWDIST_*)
 #define POTATO_FAR 0.75f
 
 float draw_distance_factor(void) {
