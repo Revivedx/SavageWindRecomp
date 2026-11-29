@@ -867,3 +867,88 @@ Por orden:
 6. Ver el menú en pantalla y juzgar a ojo muestras y distancia; medir el coste de la segunda construcción del nivel superior por frame; mirar la mancha pálida sobre la roca lejana en el lago; comprobar la sombra en movimiento.
 
 Pruebas: `SAVAGEWIND_RT=1` con `SAVAGEWIND_RT_SHADOWS=4` y `SAVAGEWIND_RT_REFLECT=1` siguen mandando sobre los ajustes; `SAVAGEWIND_TEST_CAM="ex,ey,ez,ax,ay,az"` fija la cámara.
+
+## Cierre del trabajo en curso: distancia, muestras, resolución, reflejos opacos y luz indirecta (2026-11-27)
+
+Los cinco puntos de "Para seguir", hechos sobre `main` local con el lote de PRs del 27 (216738d3). Pruebas: corridas
+ocultas en `player-tests/rt-final` (`rtrun.py`: Ray tracing encendido desde los ajustes, como lo hace un jugador, no
+con `SAVAGEWIND_RT`; `rtsum.py` resume los tiempos entre marcas), RTX 3060, 1440p, partida del 100 %, lago de
+`swr:1 x=-854.37 y=205.85 z=1901.39` mirando al horizonte con la hora congelada, y lo alto de la Torre de la Meseta.
+Los valores de una misma tabla se alternan dentro de una corrida.
+
+**Medir.** Hasta ahora el registro daba un solo tiempo para sombras y reflejos juntos, y nada del segundo trazado de
+los reflejos (el de después del agua). Ahora hay marcas propias: `[rt]   sun shadows ... GPU x ms` y
+`[rt]   reflections: WxH, GPU x ms at the flush, y ms again after the late draws`.
+
+**El primer trazado de los reflejos sobraba.** Los reflejos se trazaban en el flush y otra vez tras los draws tardíos
+(personajes y agua), que el juego hace cada frame; el segundo sobrescribe el primero antes de que nada lo lea. Ahora,
+si el frame anterior tuvo segundo trazado, el flush no traza (`Job.defer`); un frame sin draws tardíos se queda con la
+imagen del anterior. En el lago, con 4 muestras: reflejos 7,7 ms en el flush + 9,2 ms después, a 0 + 5,2 ms.
+
+**1. Distancia** (`rt_distance`, al momento): ahora es distancia desde la cámara: Cerca 100 m, Media 300 m, Lejos toda
+la vista. Más allá no se lanzan rayos y queda la sombra y el reflejo del juego; en el último 15 % se mezclan (la
+máscara de sombra lleva .r = .b = 1 allí, y `rt_sh` devuelve entonces la de las cascadas). La longitud del rayo queda
+fija (4000 m sombras, 6000 m reflejos). **Ahorra poco**: desde la torre, sombras 1,97 ms en Lejos frente a 1,88 en
+Cerca y reflejos 1,83 frente a 1,4-1,7; un rayo hacia el sol desde el terreno lejano casi no encuentra nada que
+recorrer. Lo que cuesta son los píxeles cercanos.
+
+**2. Muestras** (`rt_samples`, al momento) ahora también en los reflejos: los rayos se reparten en el lóbulo especular
+del material (el exponente del juego, 2^(brillo - 2), cuyo lóbulo baja a la mitad a cos = 0,5^(1/(e+1)); en los
+personajes, por la máscara especular), con un patrón que gira cada frame y se promedia con la acumulación. El agua
+(superficie casi horizontal) sigue siendo espejo, un rayo. Las superficies ásperas (brillo hasta 4: suelo, roca,
+hierba, cuyo reflejo el juego toma casi entero del cubo) también un rayo: con un rayo por muestra en todo, 4 muestras
+costaban 9 + 9,6 ms de reflejos. Medido en el lago: sombras 3,1 / 3,7 / 7,8 ms con 1 / 4 / 8 muestras; reflejos
+5,1 ms en los tres (casi nada brillante en pantalla).
+
+**3. Resolución** (`rt_resolution`, desde el próximo inicio): Media (lo de antes) o Completa, un rayo por píxel cada
+frame. Pide reinicio porque las pasadas de composición del juego leen la imagen a su escala (`maxwell_rt_refl_full`,
+parte de su identidad). Medido: reflejos 12,8 ms en Completa frente a 5,1 en Media; los reflejos del agua salen más
+nítidos (`player-tests/rt-final/m4/lake_crop.png`). Las imágenes de reflejos se rehacen ahora si cambia el tamaño de la
+ventana (antes se quedaban con el primero).
+
+**4. Reflejos en superficies opacas** (`rt_opaque`): fila propia para el reflejo añadido a las clases de material sin
+reflejo del juego (`maxwell_rt_radd`), separado de "Reflejos" (agua, suelo mojado y pulido, que mejoran el reflejo que
+el juego ya hace). Encenderlo pide reinicio; apagarlo es inmediato (lo añadido pasa a 0). La rugosidad sale del brillo
+del material (punto 2). **Visto:** en el lago y en la torre, encenderlo y apagarlo en la misma corrida cambia tan pocos
+píxeles como dos capturas iguales: lo único que lo recibe son materiales de brillo alto (la forja zora, el metal de
+Link), raros en estas escenas. Sigue sin haber una foto de un arma metálica reflejando algo.
+
+**5. Luz indirecta** (`rt_indirect`, encenderla pide reinicio, apagarla es inmediato): un pase de cómputo a media
+resolución, tras el segundo trazado de los reflejos (con su estructura completa), lanza 1 rayo por píxel (2 con 4 u 8
+muestras) por el hemisferio de la normal, ponderado por el coseno, hasta 25 m. Lo tocado toma su color iluminado del
+frame anterior, si se veía, o de la caché de color. La media, por el albedo y por una fuerza de 0,35, es lo que las
+doce pasadas de composición suman al final (`maxwell_rt_gi`, enlace 98). Se acumula entre frames (10 %).
+
+- **Solo en la sombra.** Sin más, aclaraba también la roca al sol y la imagen quedaba lavada. Ahora se pesa por la luz
+  que el punto ya recibe: su color del frame anterior entre su albedo. Medido con la vista de depuración 11
+  (`SAVAGEWIND_RT_REFL_DEBUG=11`, `SAVAGEWIND_RT_SHOT`), en el lago: sombra ~2, roca al sol ~4,5, hierba al sol ~8.
+  Rebote entero hasta 2, nada desde 5 (`SAVAGEWIND_RT_GI_SHADE=<lo>:<hi>`).
+- **Visto:** sutil. En el lago aclara la cara en sombra de las rocas junto a las soleadas; en Kakariko tiñe algo los
+  farolillos con el rojo de las telas. Con fuerza 0,5 y sin el peso de sombra, una losa en sombra frente a una roca al
+  sol quedaba casi tan clara como la roca (`g1/tri.png`): el valor de ahora es prudente y está puesto a ojo
+  (`SAVAGEWIND_RT_GI_STRENGTH`, `SAVAGEWIND_RT_GI_RANGE`). La vista 10 muestra lo que se suma, por cuatro.
+- **Coste:** +2,4 ms el frame (22,6 frente a 25,1 ms, alternando en la misma corrida, sin límite de fps). Con 4 rayos
+  por píxel eran +4,5 ms.
+
+**Coste total.** Mismo encuadre del lago, sin límite de fps: ray tracing apagado 10,6 ms (94 fps); encendido con todo
+por defecto (sombras, reflejos, opacos, luz indirecta, fuera de pantalla, 4 muestras, media resolución, Lejos)
+26,3 ms (38 fps). De eso: sombras 5,1 ms, reflejos + luz indirecta 8,5 ms, construcción 1,0 ms, nivel superior
+0,3 ms. Dos corridas distintas, no alternadas.
+
+**Con ray tracing apagado no cambia nada:** con `rt = 0` no hay líneas `[rt]` y el mundo carga igual; las variantes
+nuevas de las pasadas del juego (resolución completa, luz indirecta) solo existen con el ajuste encendido y entran en
+su identidad. `SAVAGEWIND_RT=1` sigue mandando sobre los ajustes (comprobado en el lago); la luz indirecta, en ese modo,
+con `SAVAGEWIND_RT_GI=1`.
+
+**Menú.** Filas nuevas en Vídeo > Opciones avanzadas (pantalla de opciones y F1): Reflejos en superficies opacas, Luz
+indirecta con trazado de rayos y Resolución del trazado (Mitad / Completa); textos nuevos de Muestras y Distancia;
+traducidos a los 13 idiomas. La barra de memoria de vídeo del F1 cuenta ahora el ray tracing (unos 820 MB de buffers,
+170 MB de la caché, las imágenes).
+
+### Sin hacer
+
+- Ver las filas en pantalla y juzgar a ojo, jugando, muestras, distancia y la fuerza de la luz indirecta.
+- Un arma metálica reflejando algo reconocible.
+- La mancha pálida sobre la roca lejana del lago y la estela de la sombra en movimiento (no se han vuelto a mirar).
+- El ahorro de la distancia es pequeño; si hace falta abaratar, lo que pesa son las 4 muestras de sombra por defecto
+  (5,1 ms frente a 2,4 con 1) y la resolución completa.

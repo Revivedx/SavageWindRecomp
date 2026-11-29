@@ -119,7 +119,7 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 #endif
 
 // The version this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read it).
-#define SAVAGEWIND_VERSION "0.6.0-alpha.6"
+#define SAVAGEWIND_VERSION "0.7.0-beta.1"
 extern "C" const char *rt_version(void) { return SAVAGEWIND_VERSION; }  // (the title screen's version line: fs.c)
 
 // ------------------------------------------------------------------ game files
@@ -1331,6 +1331,8 @@ static bool swmm_start(const std::string &exe) {
 // Going to SWMM+ closes Configuration (only one of the two edits the settings at a time; the mods deployed there load
 // with Play here, or with SWMM+'s own Launch): a SWMM+ button asks first. g_swmm_ask: the SWMM+ to open once the player says yes.
 static std::string g_swmm_ask, g_swmm_error;
+static std::string swmm_settings_path(const std::string &exe);
+static void swmm_setup_folder(const std::string &file, bool take_over);
 static void swmm_question(float s) {
     if (g_swmm_ask.empty()) return;
     if (!ImGui::IsPopupOpen("##to_swmm")) ImGui::OpenPopup("##to_swmm");
@@ -1368,6 +1370,7 @@ static void swmm_question(float s) {
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) cancel = true;
     if (go && !cancel) {
         settings_save();
+        swmm_setup_folder(swmm_settings_path(g_swmm_ask), true);  // (SWMM+ manages this folder)
         if (swmm_start(g_swmm_ask)) {
             fprintf(stderr, "[launcher] Configuration closes for SWMM+\n");
             exit(0);
@@ -1506,27 +1509,35 @@ static std::string swmm_game_exe(void) {
     return plat_exe_path(exe, sizeof exe) ? exe : "";
 }
 
-// SWMM+'s settings (its config folder: %APPDATA%\SWMM on Windows, $XDG_CONFIG_HOME/SWMM or ~/.config/SWMM elsewhere)
-// name this Savage Wind (savage_wind.executable; SWMM+ fills in the rest itself on its first start, from the game files
-// beside it): a new file with that alone, or, in one SWMM+ already wrote, its empty "executable: null" filled in (or the
-// section added when it has none). A Savage Wind it already names stays.
-static void swmm_setup_folder(void) {
-    std::string dir;
+// SWMM+'s settings (file: swmm_settings_path - its config folder, %APPDATA%\SWMM on Windows, $XDG_CONFIG_HOME/SWMM or
+// ~/.config/SWMM elsewhere) name this Savage Wind (savage_wind.executable; SWMM+ fills in the rest itself when it
+// starts, from the game files beside it): a new file with that alone, or, in one SWMM+ already wrote, its empty
+// "executable: null" filled in (or the entry or the section added when there is none). take_over (SWMM+ opened from
+// this Configuration): another Savage Wind it names becomes this one, so SWMM+ manages the folder it was opened from
+// (a folder moved or deleted showed "Savage Wind isn't set up", another one got the mods); installing keeps it.
+static bool swmm_same_exe(std::string v, const std::string &exe) {
+    if (v.size() >= 2 && v.front() == '\'' && v.back() == '\'') {  // (YAML single quotes: a quote doubled)
+        std::string u;
+        for (size_t i = 1; i + 1 < v.size(); i++) { u += v[i]; if (v[i] == '\'' && v[i + 1] == '\'') i++; }
+        v = u;
+    } else if (v.size() >= 2 && v.front() == '"' && v.back() == '"') v = v.substr(1, v.size() - 2);
+    if (v.size() != exe.size()) return false;
+    for (size_t i = 0; i < v.size(); i++) {
+        char a = v[i] == '\\' ? '/' : v[i], b = exe[i] == '\\' ? '/' : exe[i];
 #ifdef _WIN32
-    const char *ad = getenv("APPDATA");
-    if (!ad || !*ad) return;
-    dir = std::string(ad) + "\\SWMM";  // (i18n-skip: a path)
-#else
-    const char *x = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME");
-    if (x && *x) dir = std::string(x) + "/SWMM";
-    else if (h && *h) dir = std::string(h) + "/.config/SWMM";
-    else return;
+        a = (char)tolower((unsigned char)a), b = (char)tolower((unsigned char)b);
 #endif
-    std::string file = dir + "/settings.yml", exe = swmm_game_exe();
-    if (exe.empty()) return;
+        if (a != b) return false;
+    }
+    return true;
+}
+static void swmm_setup_folder(const std::string &file, bool take_over) {
+    std::string exe = swmm_game_exe();
+    if (file.empty() || exe.empty()) return;
+    std::string dir = file.substr(0, file.find_last_of("/\\"));
     std::string quoted;  // (YAML single quotes: backslashes as they are, a quote doubled)
     for (char ch : exe) quoted += ch == '\'' ? std::string("''") : std::string(1, ch);
-    static const char null_exe[] = "\n  executable: null";  // (i18n-skip: what SWMM+ writes)
+    static const char key[] = "  executable:";  // (i18n-skip: what SWMM+ writes)
     std::string line = "  executable: '" + quoted + "'", text;  // (i18n-skip: a file)
     if (FILE *f = fopen(file.c_str(), "rb")) {
         char buf[4096];
@@ -1539,13 +1550,25 @@ static void swmm_setup_folder(void) {
     if (sw == std::string::npos)  // (a new file, or one without the section)
         out = text + (text.empty() || text.back() == '\n' ? "" : "\n") + "savage_wind:\n" + line + "\n";  // (i18n-skip)
     else {
-        size_t at = text.find(null_exe, sw), end = text.find("\n", sw + 1);  // (end: the section's name line)
-        bool ours = at != std::string::npos && at == end;  // (its first entry: "executable: null")
-        if (!ours) {
-            fprintf(stderr, "[launcher] SWMM+ settings kept (they name a Savage Wind already): %s\n", file.c_str());
-            return;
+        size_t end = text.find('\n', sw + 1), at = std::string::npos;  // (end: the section's name line's; at: the entry's)
+        for (size_t p = end; p != std::string::npos && p + 1 < text.size() && text[p + 1] == ' '; p = text.find('\n', p + 1))
+            if (!text.compare(p + 1, sizeof key - 1, key)) { at = p; break; }
+        if (end == std::string::npos) out = text + "\n" + line + "\n";
+        else if (at == std::string::npos) out = text.substr(0, end + 1) + line + "\n" + text.substr(end + 1);
+        else {
+            size_t eol = text.find('\n', at + 1);
+            std::string v = text.substr(at + sizeof key, (eol == std::string::npos ? text.size() : eol) - at - sizeof key);
+            while (!v.empty() && (v.back() == '\r' || v.back() == ' ')) v.pop_back();
+            while (!v.empty() && v.front() == ' ') v.erase(0, 1);
+            if (swmm_same_exe(v, exe)) return;
+            bool named = !v.empty() && v != "null" && v != "~";  // (i18n-skip: YAML's empty values)
+            if (named && !take_over) {
+                fprintf(stderr, "[launcher] SWMM+ settings kept (they name a Savage Wind already): %s\n", file.c_str());
+                return;
+            }
+            if (named) fprintf(stderr, "[launcher] SWMM+ named another Savage Wind: %s\n", v.c_str());  // (i18n-skip: a log line)
+            out = text.substr(0, at + 1) + line + (eol == std::string::npos ? "\n" : text.substr(eol));
         }
-        out = text.substr(0, at + 1) + line + text.substr(at + sizeof null_exe - 1);
     }
     SDL_CreateDirectory(dir.c_str());
     FILE *f = fopen(file.c_str(), "wb");
@@ -1580,7 +1603,7 @@ static bool swmm_install_start(void) {
 
 // Done: SWMM+ set up, and Configuration again (a program of its own, as SWMM+ is: platform.h plat_start_program)
 static void swmm_install_finish(void) {
-    swmm_setup_folder();
+    swmm_setup_folder(swmm_settings_path(swmm_find(true)), false);
     settings_save();
     std::string exe = swmm_game_exe();
     const char *argv[] = {exe.c_str(), "--config", NULL};  // (i18n-skip: an argument)

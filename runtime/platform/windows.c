@@ -383,8 +383,15 @@ static void log_to_file_without_console(void) {
     // another program, such as SWMM+, otherwise logs to a console of its own)
     const char *forced = getenv("SAVAGEWIND_LOG_FILE");
     if (forced && !*forced) forced = NULL;
-    if (!forced && GetStdHandle(STD_ERROR_HANDLE) && GetStdHandle(STD_ERROR_HANDLE) != INVALID_HANDLE_VALUE)
-        return;  // console / pipe
+    // (stderr that goes somewhere: a console, a pipe or a file. Started by SWMM+, a window without either, the
+    //  handle it passes on can be the NUL device or none that works, and the log was lost: then the file, as when
+    //  SWMM+ starts the game at all)
+    HANDLE eh = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD type = eh && eh != INVALID_HANDLE_VALUE ? GetFileType(eh) : FILE_TYPE_UNKNOWN, mode;
+    bool to_stderr = type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK || (type == FILE_TYPE_CHAR && GetConsoleMode(eh, &mode));
+    const char *swmm = getenv("SWMM_LAUNCHED");
+    if (swmm && !strcmp(swmm, "1")) to_stderr = false;
+    if (!forced && to_stderr) return;
     char exe[MAX_PATH];
     DWORD n = GetModuleFileNameA(NULL, exe, sizeof exe);
     if (!n || n >= sizeof exe) return;

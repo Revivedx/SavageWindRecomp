@@ -34,6 +34,11 @@ FIXTURE = r'''
 #define GMEM2_BUFFER_INDEX 21
 #define MVEC_HISTORY_BINDING 22
 #define GSNAP_BUFFER_INDEX 23
+#define RTR_CAP_BINDING 62
+#define RT_MASK_BINDING 95
+#define RT_REFL_BINDING 96
+#define RT_RADD_BINDING 97
+#define RT_GI_BINDING 98
 #define DEDUPE_RSCALE_F 0
 #define DEDUPE_RSCALE_V 1
 #define DEDUPE_TINT 2
@@ -113,6 +118,11 @@ static VkDescriptorBufferInfo gmem_info(void) {calls++; return (VkDescriptorBuff
 static VkDescriptorBufferInfo gmem_info_hi(void) {calls++; return (VkDescriptorBufferInfo){(VkBuffer)52,512,1024};}
 static VkDescriptorBufferInfo mvec_history_info(void) {calls++; return (VkDescriptorBufferInfo){(VkBuffer)53,768,1536};}
 static VkDescriptorBufferInfo gsnap_info(int s) {calls++; return (VkDescriptorBufferInfo){(VkBuffer)54,(uint64_t)s*256,2048};}
+static VkDescriptorBufferInfo rtr_cap_info(void) {calls++; return (VkDescriptorBufferInfo){(VkBuffer)55,0,4096};}
+static VkDescriptorImageInfo rtr_mask_info(void) {calls++; return (VkDescriptorImageInfo){(VkSampler)81,(VkImageView)91,VK_IMAGE_LAYOUT_GENERAL};}
+static VkDescriptorImageInfo rtr_refl_info(void) {calls++; return (VkDescriptorImageInfo){(VkSampler)82,(VkImageView)92,VK_IMAGE_LAYOUT_GENERAL};}
+static VkDescriptorImageInfo rtr_radd_info(void) {calls++; return (VkDescriptorImageInfo){(VkSampler)83,(VkImageView)93,VK_IMAGE_LAYOUT_GENERAL};}
+static VkDescriptorImageInfo rtr_gi_info(void) {calls++; return (VkDescriptorImageInfo){(VkSampler)84,(VkImageView)94,VK_IMAGE_LAYOUT_GENERAL};}
 static VkSampler vk_default_sampler(bool b) {(void)b;return (VkSampler)71;}
 static VkImageView vk_dummy_view(int t) {(void)t;return (VkImageView)72;}
 #define TEXTYPE_2D 1

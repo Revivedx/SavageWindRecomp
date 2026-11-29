@@ -41,6 +41,7 @@ struct KThread {
     KThread *anext;        // every thread of this boot (g_klock)
     // core scheduling (runtime/kernel.c "cores"): the core it runs on, the one it holds (-1: none) and its turn
     int core_held;
+    int core_waiting;  // the core it waits for in core_acquire (-1: none), for the thread dump
     uint64_t core_ticket;
     bool off_cores;  // runs beside the cores, never holding one (kernel_thread_off_cores)
     void *dcache;    // dispatch.c: this thread's table of call targets (cpuopts bit 1024), allocated at its first miss

@@ -416,14 +416,14 @@ void build_items(void) {
     // Video (fullscreen and the window size are applied by the window loop: menu.mm)
     // Graphics preset (settings.c k_gpreset): sets rows of the Advanced page; "Custom"
     // (settings matching no preset) is shown, never picked
-    Item gp = choice(P_VIDEO, "Graphics preset", "Potato: for weak PCs. Original: as on the console. High and Savage: further and sharper.",
+    Item gp = choice(P_VIDEO, "Graphics preset", "Potato: for weak PCs. Original: as on the console. High and Savage: further and sharper. RT: with ray tracing.",
                      [](const Item &) { return graphics_preset_count() + 1; },
-                     [](const Item &, int x) { return tr(x < graphics_preset_count() ? g_gpreset_names[x] : "Custom"); },
+                     [](const Item &, int x) { return tr(x < graphics_preset_count() ? g_gpreset_names[graphics_preset_id(x)] : "Custom"); },
                      [](const Item &) {
-                         int p = graphics_preset_current();
+                         int p = graphics_preset_row(graphics_preset_current());
                          return p < 0 ? graphics_preset_count() : p;
                      },
-                     [](const Item &, int x) { graphics_preset_apply(x); }, GPRESET_ORIGINAL);
+                     [](const Item &, int x) { graphics_preset_apply(graphics_preset_id(x)); }, GPRESET_ORIGINAL);
     gp.value_off = [](const Item &, int x) { return x >= graphics_preset_count(); };
     v.push_back(gp);
     v.push_back(button(P_VIDEO, "Advanced options", "Draw distance, upscaler, anti-aliasing, shadows, bloom and more.", "Open", A_PAGE, P_VIDEO_ADV));
@@ -486,9 +486,6 @@ void build_items(void) {
     v.push_back(toggle(P_VIDEO, "Fill wide screens", "Shows more of the world on screens that aren't 16:9 (wider or taller), instead of bars.",
                        [](const Item &) { return (int)g_settings.wide_view; },
                        [](const Item &, int x) { g_settings.wide_view = x; }, 1));
-    v.push_back(toggle(P_VIDEO, "HUD at edges", "On windows taller than 16:9 with Fill wide screens, anchors the top and bottom HUD to the window edges.",
-                       [](const Item &) { return (int)g_settings.hud_edges; },
-                       [](const Item &, int x) { g_settings.hud_edges = x; }, 0));
     v.push_back(toggle(P_VIDEO, "Cutscenes at 16:9", "Keeps in-engine cutscenes at 16:9 with bars instead of filling wider or taller screens.",
                        [](const Item &) { return (int)g_settings.cutscenes_16_9; },
                        [](const Item &, int x) { g_settings.cutscenes_16_9 = x; }, 0));
@@ -510,6 +507,9 @@ void build_items(void) {
                        [](const Item &, int x) { return tr(k_text_speed[x]); },
                        [](const Item &) { return g_settings.text_speed; },
                        [](const Item &, int x) { g_settings.text_speed = x; }, TEXT_SPEED_NORMAL));
+    v.push_back(toggle(P_GAMEPLAY, "HUD at edges", "On windows taller than 16:9 with Fill wide screens, anchors the top and bottom HUD to the window edges.",
+                       [](const Item &) { return (int)g_settings.hud_edges; },
+                       [](const Item &, int x) { g_settings.hud_edges = x; }, 0));
     v.push_back(choice(P_GAMEPLAY, "HUD size", "How big the hearts, stamina, minimap and the rest of the HUD are. Each part stays in its corner.",
                        [](const Item &) { return N(k_hud_size); },
                        [](const Item &, int x) {
@@ -985,7 +985,7 @@ void build_items(void) {
                        [](const Item &) { return g_settings.stars >= 0 && g_settings.stars < STARS_COUNT ? g_settings.stars : 0; },
                        [](const Item &, int x) { g_settings.stars = x; }, STARS_BRIGHTEST));
     {   // Ray tracing (vulkan/raytrace.c): the switch and the effects from the next start (the game's passes' translations
-        // are made then), the samples and the distance at once. Greyed where the graphics card can't, and under the switch.
+        // are made then, and the resolution with them), the samples and the distance at once. Greyed where the graphics card can't, and under the switch.
         size_t first = v.size();
         v.push_back(toggle(P_VIDEO_ADV, "Ray tracing", "Traces rays for the effects below. Needs a graphics card with ray tracing; heavy. From the next start.",
                            [](const Item &) { return (int)g_settings.rt; }, [](const Item &, int x) { g_settings.rt = x; }, 0));
@@ -993,9 +993,13 @@ void build_items(void) {
                            [](const Item &) { return (int)g_settings.rt_shadows; }, [](const Item &, int x) { g_settings.rt_shadows = x; }, 1));
         v.push_back(toggle(P_VIDEO_ADV, "Ray-traced reflections", "Water reflects the world around it, and Link. From the next start.",
                            [](const Item &) { return (int)g_settings.rt_reflections; }, [](const Item &, int x) { g_settings.rt_reflections = x; }, 1));
+        v.push_back(toggle(P_VIDEO_ADV, "Reflections on opaque surfaces", "Shiny materials the game gives no reflection, such as metal gear, reflect what is around them. Turning it on: from the next start.",
+                           [](const Item &) { return (int)g_settings.rt_opaque; }, [](const Item &, int x) { g_settings.rt_opaque = x; }, 1));
+        v.push_back(toggle(P_VIDEO_ADV, "Ray-traced indirect light", "Light bounces off nearby surfaces: sunlit walls and ground tint and brighten the shade around them. Turning it on: from the next start.",
+                           [](const Item &) { return (int)g_settings.rt_indirect; }, [](const Item &, int x) { g_settings.rt_indirect = x; }, 1));
         v.push_back(toggle(P_VIDEO_ADV, "Off-screen reflections", "Also reflects what the camera saw before and no longer shows. About 170 MB of video memory. Turning it on: from the next start.",
                            [](const Item &) { return (int)g_settings.rt_offscreen; }, [](const Item &, int x) { g_settings.rt_offscreen = x; }, 1));
-        v.push_back(choice(P_VIDEO_ADV, "Ray tracing samples", "Rays per pixel for the traced shadows. More: smoother edges, slower.",
+        v.push_back(choice(P_VIDEO_ADV, "Ray tracing samples", "Rays per pixel for the traced shadows and reflections. More: smoother, slower.",
                            [](const Item &) { return 4; },
                            [](const Item &, int x) {
                                static const char *const n[4] = {"1", "2", "4", "8"};
@@ -1003,7 +1007,15 @@ void build_items(void) {
                            },
                            [](const Item &) { return g_settings.rt_samples >= 0 && g_settings.rt_samples < 4 ? g_settings.rt_samples : 2; },
                            [](const Item &, int x) { g_settings.rt_samples = x; }, 2));
-        v.push_back(choice(P_VIDEO_ADV, "Ray tracing distance", "How far the rays reach. Nearer: faster; distant shadows and reflections are lost.",
+        v.push_back(choice(P_VIDEO_ADV, "Ray tracing resolution", "The size the reflections are traced at. Full size: sharper, with four times the rays. From the next start.",
+                           [](const Item &) { return 2; },
+                           [](const Item &, int x) {
+                               static const char *const n[2] = {"Half size", "Full size"};
+                               return tr(n[x == 1 ? 1 : 0]);
+                           },
+                           [](const Item &) { return g_settings.rt_resolution == 1 ? 1 : 0; },
+                           [](const Item &, int x) { g_settings.rt_resolution = x == 1; }, 0));
+        v.push_back(choice(P_VIDEO_ADV, "Ray tracing distance", "How far from the camera the effects are traced. Beyond it, the game's own shadows and reflections. Nearer: faster.",
                            [](const Item &) { return 3; },
                            [](const Item &, int x) {
                                static const char *const n[3] = {"Near", "Medium", "Far"};
@@ -1107,6 +1119,9 @@ void build_items(void) {
     v.push_back(toggle(P_VIDEO_ADV, "Ground cover", "Distant grass ground-cover layer. Off: keeps near grass blades only.",
                        [](const Item &) { return (int)g_settings.grass_quads; },
                        [](const Item &, int x) { g_settings.grass_quads = x; }, 1));
+    v.push_back(toggle(P_VIDEO_ADV, "Fixed high LOD", "Keep high-detail models at distance instead of switching to simplified LODs.",
+                       [](const Item &) { return (int)g_settings.fixed_lod; },
+                       [](const Item &, int x) { g_settings.fixed_lod = x; }, 0));
     v.push_back(choice(P_VIDEO_ADV, "Grass distance", "How far out grass blades are drawn. High reaches about 2.45x independently of Draw distance.",
                        [](const Item &) { return N(k_grass_dist); }, [](const Item &, int x) { return tr(k_grass_dist[x]); },
                        [](const Item &) { return g_settings.grass_distance >= 0 && g_settings.grass_distance < GRASS_DIST_COUNT ? g_settings.grass_distance : 0; },
@@ -1114,6 +1129,15 @@ void build_items(void) {
     v.push_back(toggle(P_VIDEO_ADV, "Lens flare", "Sun glare and lens flare. Off: no sun flare.",
                        [](const Item &) { return (int)g_settings.lens_flare; },
                        [](const Item &, int x) { g_settings.lens_flare = x; }, 1));
+    v.push_back(toggle(P_VIDEO_ADV, "Light shafts", "Beams of sunlight through trees and openings. Off: no beams.",
+                       [](const Item &) { return (int)g_settings.light_shafts; },
+                       [](const Item &, int x) { g_settings.light_shafts = x; }, 1));
+    v.push_back(toggle(P_VIDEO_ADV, "Lamp and torch light", "The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.",
+                       [](const Item &) { return (int)g_settings.local_lights; },
+                       [](const Item &, int x) { g_settings.local_lights = x; }, 1));
+    v.push_back(toggle(P_VIDEO_ADV, "Tone mapper", "Filmic tone mapping and colour grade. Off: raw linear output without highlight compression.",
+                       [](const Item &) { return (int)g_settings.tone_mapper; },
+                       [](const Item &, int x) { g_settings.tone_mapper = x; }, 1));
     if (gamelib_compat())  // (runtime/gamelib.h: a CPU without FMA instructions; simd.h simd_fma_unfused)
         v.push_back(toggle(P_VIDEO_ADV, "Fast math", "Your CPU has no FMA instructions. On: faster, some results round a tiny bit differently from the console.",
                            [](const Item &) { return (int)g_settings.fast_fma; },
@@ -1587,9 +1611,41 @@ void build_items(void) {
                        },
                        [](const Item &) { return nearest(k_cvd_strength, N(k_cvd_strength), g_settings.colour_vision_strength); },
                        [](const Item &, int x) { g_settings.colour_vision_strength = k_cvd_strength[x]; }, N(k_cvd_strength) - 1));
+    static constexpr int k_text_size[] = TEXT_SIZE_CHOICES;
+    v.push_back(choice(P_ACCESS, "Dialogue text size",
+                       "Scales conversation and sign windows along with their text. 100% is the game's own.",
+                       [](const Item &) { return N(k_text_size); },
+                       [](const Item &, int x) {
+                           static std::string s;
+                           s = pct(k_text_size[x]);
+                           return s.c_str();
+                       },
+                       [](const Item &) { return nearest(k_text_size, N(k_text_size), (float)g_settings.text_size); },
+                       [](const Item &, int x) { g_settings.text_size = k_text_size[x]; }, TEXT_SIZE_DEFAULT_INDEX));
     v.push_back(toggle(P_ACCESS, "God mode", "Link takes no damage.",
                        [](const Item &) { return (int)g_settings.god_mode; },
                        [](const Item &, int x) { g_settings.god_mode = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Health regeneration", "Slowly refills Link's hearts over time after taking damage.",
+                       [](const Item &) { return (int)g_settings.health_regen; },
+                       [](const Item &, int x) { g_settings.health_regen = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Link health on screen", "Shows Link's exact numeric health (quarter-hearts) on screen during play.",
+                       [](const Item &) { return (int)g_settings.show_health; },
+                       [](const Item &, int x) { g_settings.show_health = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "No fall damage", "Link takes no damage from falling.",
+                       [](const Item &) { return (int)g_settings.no_fall_damage; },
+                       [](const Item &, int x) { g_settings.no_fall_damage = x; }, 0));
+    {
+        static const char *const speed_names[] = {"50%", "75%", "100%", "125%", "150%", "200%"};
+        static const int speeds[] = {50, 75, 100, 125, 150, 200};
+        v.push_back(choice(P_ACCESS, "Game speed", "How fast the game runs in play. 100% is the game's own.",
+                           [](const Item &) { return N(speed_names); }, [](const Item &, int x) { return tr(speed_names[x]); },
+                           [](const Item &) {
+                               int cur = g_settings.game_speed ? g_settings.game_speed : 100;
+                               for (int i = 0; i < N(speeds); i++) if (speeds[i] == cur) return i;
+                               return 2;
+                           },
+                           [](const Item &, int x) { g_settings.game_speed = speeds[x]; }, 2));
+    }
     v.push_back(toggle(P_ACCESS, "One-hit kill", "Enemies go down in one hit.",
                        [](const Item &) { return (int)g_settings.one_hit_kill; },
                        [](const Item &, int x) { g_settings.one_hit_kill = x; }, 0));
@@ -1647,6 +1703,18 @@ void build_items(void) {
                        "Press ZL once in play to hold your shield or lock on; press ZL again to release.",
                        [](const Item &) { return (int)g_settings.toggle_zl; },
                        [](const Item &, int x) { g_settings.toggle_zl = x; }, 0));
+    static const char *const guard_modes[] = {"On", "Off", "Hold"};
+    const char *guard_mode_help = "On activates immediately. Off blocks the action. Hold requires 0.3 seconds.";
+    v.push_back(choice(P_ACCESS, "Crouch while guarding", guard_mode_help,
+                       [](const Item &) { return (int)GUARD_ACTION_COUNT; },
+                       [](const Item &, int x) { return tr(guard_modes[x]); },
+                       [](const Item &) { return g_settings.guard_crouch; },
+                       [](const Item &, int x) { g_settings.guard_crouch = x; }, GUARD_ACTION_ON));
+    v.push_back(choice(P_ACCESS, "Scope while guarding", guard_mode_help,
+                       [](const Item &) { return (int)GUARD_ACTION_COUNT; },
+                       [](const Item &, int x) { return tr(guard_modes[x]); },
+                       [](const Item &) { return g_settings.guard_scope; },
+                       [](const Item &, int x) { g_settings.guard_scope = x; }, GUARD_ACTION_ON));
     v.push_back(toggle(P_ACCESS, "Toggle bow aim (ZR)",
                        "Press ZR once in play to draw and hold your bow; press ZR again to shoot.",
                        [](const Item &) { return (int)g_settings.toggle_zr; },
@@ -2230,10 +2298,11 @@ static const char *const k_f1_controls[] = {"Button icons", "HUD button layout",
                                             "Menus wrap around", "Motion source", "Motion sensitivity",
                                             "Vertical motion sensitivity", "Invert motion", "Lean to turn",
                                             "Shrine keyboard gyro", "Shrine mouse drag"};
-static const char *const k_f1_access[] = {"Colour vision", "Correction strength"};
+static const char *const k_f1_access[] = {"Colour vision", "Correction strength", "Dialogue text size"};
 // (the assists: every player's, so the Gameplay page and not Cheats, which is developer mode only)
-static const char *const k_f1_assists[] = {"God mode", "Damage taken", "Infinite stamina", "Stamina drain",
-                                           "One-hit kill", "Damage dealt", "Weapon wear", "Infinite arrows"};
+static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Link health on screen",
+                                           "Damage taken", "Infinite stamina", "Stamina drain", "One-hit kill",
+                                           "Damage dealt", "Weapon wear", "Infinite arrows", "Game speed"};
 
 static void f1_item_row(const Item &it) {
     const char *desc = it.desc_fn ? it.desc_fn(it) : it.desc;

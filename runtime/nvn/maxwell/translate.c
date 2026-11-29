@@ -61,6 +61,7 @@ typedef struct {
     int stage;
     bool rt_refl;          // one of the game's light composition passes with a cube reflection (maxwell_rt_refl_pass)
     int rt_radd;           // ... or one without (maxwell_rt_radd_pass: 1; 2: the characters')
+    bool rt_gi;            // one of the game's light composition passes, with ray-traced indirect light (maxwell_rt_gi_pass)
     bool rt_shadow;        // one of the game's deferred sun shadow passes, with ray traced shadows on (maxwell_rt_shadow_pass)
     bool rt_lb;            // one of the game's light composition passes, with the light buffer smoothed (maxwell_rt_comp_pass)
     bool wet;              // one of the game's wet lighting passes, with Video > Wet grass fix on (maxwell_wet_lighting)
@@ -2259,9 +2260,8 @@ bool maxwell_rt_refl_pass(const uint8_t *blob, size_t max_size, int stage) {
            h == 0x970f06ddc0d6fa0aull || h == 0xb19a04739cefe2b2ull || h == 0xdae9df4164496f40ull;
 }
 
-int maxwell_rt_lb;
-bool maxwell_rt_comp_pass(const uint8_t *blob, size_t max_size, int stage) {
-    if (!maxwell_rt_lb || stage != STAGE_FRAGMENT || max_size < 0x230) return false;
+bool maxwell_rt_gi;
+static bool rt_comp_hash(const uint8_t *blob) {
     uint64_t h = 1469598103934665603ull;
     for (size_t i = 0x30; i < 0x230; i++) h = (h ^ blob[i]) * 0x100000001B3ull;
     // (the nine, and the three drawn in the place of three of them while things are wet)
@@ -2269,10 +2269,20 @@ bool maxwell_rt_comp_pass(const uint8_t *blob, size_t max_size, int stage) {
            h == 0x885045460b17b7fbull || h == 0x966dae9aeabc743aull || h == 0x513a7bc28dd8faf8ull || h == 0xe107910420e44c9full ||
            h == 0x93be9efe796c375bull || h == 0x970f06ddc0d6fa0aull || h == 0xb19a04739cefe2b2ull || h == 0xdae9df4164496f40ull;
 }
+bool maxwell_rt_gi_pass(const uint8_t *blob, size_t max_size, int stage) {
+    return maxwell_rt_gi && stage == STAGE_FRAGMENT && max_size >= 0x230 && rt_comp_hash(blob);
+}
+
+int maxwell_rt_lb;
+bool maxwell_rt_comp_pass(const uint8_t *blob, size_t max_size, int stage) {
+    if (!maxwell_rt_lb || stage != STAGE_FRAGMENT || max_size < 0x230) return false;
+    return rt_comp_hash(blob);
+}
 
 float maxwell_rt_radd;
+bool maxwell_rt_refl_full;
 int maxwell_rt_radd_pass(const uint8_t *blob, size_t max_size, int stage) {
-    if (!maxwell_rt_refl || maxwell_rt_radd <= 0 || stage != STAGE_FRAGMENT || max_size < 0x230) return 0;
+    if (maxwell_rt_radd <= 0 || stage != STAGE_FRAGMENT || max_size < 0x230) return 0;
     uint64_t h = 1469598103934665603ull;
     for (size_t i = 0x30; i < 0x230; i++) h = (h ^ blob[i]) * 0x100000001B3ull;
     if (h == 0xec9c39a52f0aac1eull) return 2;
@@ -2422,6 +2432,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         }
     }
     if (c->rt_radd && !dbg) sp(&s, "layout(set = %d, binding = %d) uniform sampler2D rt_radd;\n", set, RT_RADD_BINDING);
+    if (c->rt_gi && !dbg) sp(&s, "layout(set = %d, binding = %d) uniform sampler2D rt_gi;\n", set, RT_GI_BINDING);
     if (c->rt_radd == 2 && !dbg) sp(&s, "layout(set = %d, binding = %d) uniform sampler2D rt_refl;\n", set, RT_REFL_BINDING);
     if (c->rt_refl && !dbg)
         // (sharp lookups take the traced colour whole, blurred ones the cube's: a ray is one direction, and a rough
@@ -2431,14 +2442,14 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
                // (the traced colour premultiplied by its trust, through a small tent: the water's normals change from
                //  a pixel to the next and so do the rays; and never the whole of the lookup: the game's own soft
                //  reflection of the sky and the land stays under it)
-               "  vec2 px_ = 1.0f / vec2(textureSize(rt_refl, 0)), u_ = gl_FragCoord.xy * 0.5f * px_;\n"
+               "  vec2 px_ = 1.0f / vec2(textureSize(rt_refl, 0)), u_ = gl_FragCoord.xy * %s * px_;\n"
                "  vec4 m = 0.25f * (texture(rt_refl, u_ + vec2(-0.75f, -0.75f) * px_) + texture(rt_refl, u_ + vec2(0.75f, -0.75f) * px_) +\n"
                "                    texture(rt_refl, u_ + vec2(-0.75f, 0.75f) * px_) + texture(rt_refl, u_ + vec2(0.75f, 0.75f) * px_));\n"
                "  m.rgb /= max(m.a, 1e-4f);\n"
                "  m.a *= %s;\n"
                "  if (%d != 0) return vec4(m.a > 0.01f ? m.rgb : vec3(1.0f, 0.0f, 1.0f), g.a);\n"  // (3, testing: the traced colour alone, magenta where there is none)
                "  return vec4(mix(g.rgb, m.rgb, m.a * %s), g.a);\n}\n",
-           set, RT_REFL_BINDING, maxwell_rt_refl_max, maxwell_rt_refl == 3,
+           set, RT_REFL_BINDING, maxwell_rt_refl_full ? "1.0f" : "0.5f", maxwell_rt_refl_max, maxwell_rt_refl == 3,
            // (2, testing: whatever the level of detail; 3: the level of detail itself in red, the traced share in green)
            maxwell_rt_refl == 2 ? "1.0f" : "clamp(1.75f - 0.5f * lod, 0.0f, 1.0f)");
     if (c->rt_lb && !dbg)
@@ -2599,12 +2610,14 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
                    "    c0.rgb = mix(g, ltint[0].rgb * pow(l, ltint[1].w) + ltint[1].rgb * l, ltint[0].w); }\n");
         if (c->stars == 2 && !dbg)  // (Video > Stars: maxwell_stars)
             sp(&s, "  c0.a = min(c0.a * %.4ff, 1.0f); c0.rgb *= %.4ff;\n", maxwell_star_gain, maxwell_star_gain);
+        if (c->rt_gi && !dbg && (c->omap_target & 0x7) == 0x7)  // (Ray-traced indirect light: maxwell_rt_gi)
+            sp(&s, "  c0.rgb += texture(rt_gi, gl_FragCoord.xy / vec2(textureSize(rt_gi, 0) * 2)).rgb;\n");
         if (c->rt_radd && !dbg && (c->omap_target & 0x7) == 0x7)
             // (2, the characters' class: by the specular mask, rt_radd's .a, in place of the gloss)
-            sp(&s, c->rt_radd == 2 ? "  { vec2 u_ = gl_FragCoord.xy / vec2(textureSize(rt_radd, 0) * 2);\n"
+            sp(&s, c->rt_radd == 2 ? "  { vec2 u_ = gl_FragCoord.xy / vec2(textureSize(rt_radd, 0) * %d);\n"
                                      "    c0.rgb += %.3ff * texture(rt_refl, u_).rgb * texture(rt_radd, u_).a; }\n"
-                                   : "  c0.rgb += %.3ff * texture(rt_radd, gl_FragCoord.xy / vec2(textureSize(rt_radd, 0) * 2)).rgb;\n",
-               maxwell_rt_radd);
+                                   : "  { vec2 u_ = gl_FragCoord.xy / vec2(textureSize(rt_radd, 0) * %d); c0.rgb += %.3ff * texture(rt_radd, u_).rgb; }\n",
+               maxwell_rt_refl_full ? 1 : 2, maxwell_rt_radd);
         if (c->wet && !dbg)  // (Video > Wet grass fix: maxwell_wet_lighting)
             sp(&s, "  c0.rgb -= 0.9f * max(min(c0.r, min(c0.g, c0.b)) - 0.5f, 0.0f);\n");
         if (c->omap_depth) {
@@ -3226,6 +3239,7 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     c->rt_lb = maxwell_rt_comp_pass(blob, max_size, stage);
     c->rt_refl = maxwell_rt_refl_pass(blob, max_size, stage);
     c->rt_radd = maxwell_rt_radd_pass(blob, max_size, stage);
+    c->rt_gi = maxwell_rt_gi_pass(blob, max_size, stage);
     c->stars = maxwell_stars(blob, max_size, stage);
     if (stage == STAGE_FRAGMENT) {
         c->omap_target = *(const uint32_t *)(sph + 0x48);

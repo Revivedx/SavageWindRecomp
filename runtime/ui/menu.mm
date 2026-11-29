@@ -129,9 +129,12 @@ static bool g_had_page_focus, g_restore_on_open;
 void menu_tabs_focus(bool first_tab);
 static void set_open(bool open) {
     if (open == g_open.load()) return;
-    if (open) g_ab_swapped_open.store(bind_ab_swapped());
-    g_open.store(open);
-    input_reset();  // nothing held while the menu had focus leaks into the game
+    if (open) {
+        g_ab_swapped_open.store(bind_ab_swapped());
+        g_open.store(true);
+    }
+    input_reset();  // clear stale inputs while the overlay still owns them
+    if (!open) g_open.store(false);
     bind_capture_cancel();
     if (open) {
         static bool opened;  // the controller's cursor: the first tab (Controls) the first time this session, later the
@@ -236,7 +239,7 @@ static bool overlay_enabled(void) {
 static std::atomic<bool> g_cursor_free{false};
 extern "C" bool menu_cursor_free(void) { return g_cursor_free.load() || pc_gyro_scene_active(); }
 
-// The console (console.mm): ` or F12 opens and closes it; the game gets no input meanwhile (capturing)
+// The console (console.mm): ` (or F12 for a binding saved before Beta 1) opens and closes it; the game gets no input meanwhile (capturing)
 static void set_console(bool open) {
     if (open == console_is_open()) return;
     console_set_open(open);
@@ -837,7 +840,14 @@ static int vram_estimate_mb(void) {
     int dd = g_settings.draw_distance >= 0 && g_settings.draw_distance < DRAWDIST_COUNT ? dd_mb[g_settings.draw_distance] : 0;
     int grass_mb = !g_settings.grass ? -30 : (g_settings.grass_distance == GRASS_DIST_HIGH ? 30 : 0);
     int hdr_mb = g_settings.hdr == HDR_ON ? 60 : 0;
-    int total = 1350 + rt_mb + sm + aa_mb + fg_mb + text_mb + menu_mb + dd + grass_mb + hdr_mb;
+    // Ray tracing (vulkan/raytrace.c): its buffers (the meshes' vertices and indices, their structures, the build
+    // scratch: about 820 MB), the colour cache, and the reflection images at the scene's size
+    int ray_mb = 0;
+#ifndef SW_METAL
+    if (g_settings.rt && rtr_supported())
+        ray_mb = 820 + (g_settings.rt_offscreen ? 170 : 0) + (int)lroundf((g_settings.rt_resolution == 1 ? 90.0f : 45.0f) * px * px);
+#endif
+    int total = 1350 + rt_mb + sm + aa_mb + fg_mb + text_mb + menu_mb + dd + grass_mb + hdr_mb + ray_mb;
     return total < 512 ? 512 : total;
 }
 
@@ -879,15 +889,17 @@ static void tab_display(void) {
     opt_section("Display");
     {   // Graphics preset (settings.c k_gpreset): Custom (matching no preset) is shown, never picked
         const char *names[GPRESET_COUNT + 1];
-        for (int i = 0; i < GPRESET_COUNT; i++) names[i] = g_gpreset_names[i];
         const int np = graphics_preset_count();
+        for (int i = 0; i < np; i++) names[i] = g_gpreset_names[graphics_preset_id(i)];
         names[np] = "Custom";
-        int p = graphics_preset_current(), cur = p < 0 ? np : p;
-        if (opt_choice("Graphics preset", &cur, names, np + 1, GPRESET_ORIGINAL,
+        int p = graphics_preset_row(graphics_preset_current()), cur = p < 0 ? np : p;
+        if (opt_choice("Graphics preset", &cur, names, np + 1, graphics_preset_row(GPRESET_ORIGINAL),
                        "Sets the draw distance, shadows, upscaler, anti-aliasing, texture filtering and the Advanced "
-                       "options at once. Potato: for weak PCs (nearer, smaller shadows, FSR 1, no bloom or depth of "
-                       "field). Original: as on the console. High and Savage: further and sharper, for faster PCs.", false))
-            graphics_preset_apply(cur);
+                       "options at once. Potato: for weak PCs (nearer, smaller shadows, FSR 1, the effects off). "
+                       "Original: as on the console. High and Savage: further and sharper, for faster PCs. Console RT, "
+                       "High RT and Savage RT: the same with ray tracing, on graphics cards that have it (from the next "
+                       "start).", false))
+            graphics_preset_apply(graphics_preset_id(cur));
     }
     draw_vram_bar();
     bool fs = g_settings.fullscreen;
@@ -966,12 +978,6 @@ static void tab_display(void) {
                        "16:9."))
             g_settings.wide_view = wv;
     }
-    {   // HUD at edges
-        bool he = g_settings.hud_edges;
-        if (opt_toggle("HUD at edges", &he, false,
-                       "On windows taller than 16:9 with Fill wide screens, anchors the top and bottom HUD to the window edges."))
-            g_settings.hud_edges = he;
-    }
     {   // Field of view (runtime/nvn/output_scale.c rt_persp)
         static const int fov[] = FOV_CHOICES;
         enum { NV = sizeof fov / sizeof fov[0] };
@@ -989,38 +995,6 @@ static void tab_display(void) {
                        "conversations keep theirs.", false))
             g_settings.fov = fov[cur];
     }
-    {   // HUD size (runtime/nvn/hud_scale.h)
-        static const int sizes[] = HUD_SIZE_CHOICES;
-        enum { NV = sizeof sizes / sizeof sizes[0] };
-        static char names_buf[NV][16];
-        const char *names[NV];
-        int cur = 0, def = 0;
-        for (int i = 0; i < NV; i++) {
-            if (sizes[i] == 0) names[i] = tr("Off");
-            else {
-                snprintf(names_buf[i], sizeof names_buf[i], "%d%%", sizes[i]);
-                names[i] = names_buf[i];
-            }
-            if (sizes[i] == 100) def = i;
-        }
-        cur = def;
-        for (int i = 0; i < NV; i++)
-            if (sizes[i] == g_settings.hud_size) cur = i;
-        if (opt_choice("HUD size", &cur, names, NV, def,
-                       "How big the hearts, stamina, minimap and the rest of the HUD are. Each part stays in its corner.", false))
-            g_settings.hud_size = sizes[cur];
-    }
-    opt_toggle("Dynamic HUD", &g_settings.dynamic_hud, false,
-               "Hides the HUD while exploring and shows it for 5 seconds when Link takes damage.");
-    opt_section("Hide HUD elements");
-    opt_toggle("Hide hearts", &g_settings.hud_hide_hearts, false, "Hides the heart containers on the HUD.");
-    opt_toggle("Hide stamina wheel", &g_settings.hud_hide_stamina, false, "Hides the stamina wheel.");
-    opt_toggle("Hide champion abilities", &g_settings.hud_hide_abilities, false, "Hides the champion ability icons under the hearts.");
-    opt_toggle("Hide minimap", &g_settings.hud_hide_minimap, false, "Hides the minimap during play while keeping the full map.");
-    opt_toggle("Hide sensors & weather", &g_settings.hud_hide_sensors, false,
-               "Hides the Sheikah Sensor, sound meter, temperature gauge, weather and clock.");
-    opt_toggle("Hide enemy health bars", &g_settings.hud_hide_enemy_bars, false, "Hides enemy health bars.");
-    opt_toggle("Hide action prompts", &g_settings.hud_hide_prompts, false, "Hides the on-screen button prompts during play.");
     {
         float tsz = (float)g_settings.menu_text_size;
         if (opt_slider("Overlay text size", &tsz, 80, 150, 5, 100, "%g%%",
@@ -1260,15 +1234,22 @@ static void tab_display(void) {
         if (!sub) opt_disable_next();
         opt_toggle("Ray-traced reflections", &g_settings.rt_reflections, true, can ? "Water reflects the world around it, and Link. From the next start." : no);
         if (!sub) opt_disable_next();
+        opt_toggle("Reflections on opaque surfaces", &g_settings.rt_opaque, true, can ? "Shiny materials the game gives no reflection, such as metal gear, reflect what is around them. Turning it on: from the next start." : no);
+        if (!sub) opt_disable_next();
+        opt_toggle("Ray-traced indirect light", &g_settings.rt_indirect, true, can ? "Light bounces off nearby surfaces: sunlit walls and ground tint and brighten the shade around them. Turning it on: from the next start." : no);
+        if (!sub) opt_disable_next();
         opt_toggle("Off-screen reflections", &g_settings.rt_offscreen, true,
                    can ? "Also reflects what the camera saw before and no longer shows. About 170 MB of video memory. Turning it on: from the next start." : no);
         static const char *const samples[4] = {"1", "2", "4", "8"};
         if (!sub) opt_disable_next();
-        opt_choice("Ray tracing samples", &g_settings.rt_samples, samples, 4, 2, can ? "Rays per pixel for the traced shadows. More: smoother edges, slower." : no, false);
+        opt_choice("Ray tracing samples", &g_settings.rt_samples, samples, 4, 2, can ? "Rays per pixel for the traced shadows and reflections. More: smoother, slower." : no, false);
+        static const char *const res[2] = {"Half size", "Full size"};
+        if (!sub) opt_disable_next();
+        opt_choice("Ray tracing resolution", &g_settings.rt_resolution, res, 2, 0, can ? "The size the reflections are traced at. Full size: sharper, with four times the rays. From the next start." : no, false);
         static const char *const dist[3] = {"Near", "Medium", "Far"};
         if (!sub) opt_disable_next();
         opt_choice("Ray tracing distance", &g_settings.rt_distance, dist, 3, 2,
-                   can ? "How far the rays reach. Nearer: faster; distant shadows and reflections are lost." : no, false);
+                   can ? "How far from the camera the effects are traced. Beyond it, the game's own shadows and reflections. Nearer: faster." : no, false);
     }
 #endif
     {   // supersampling (nvn/output_scale.c): applies at once
@@ -1558,6 +1539,8 @@ static void tab_display(void) {
         if (!g_settings.grass) opt_disable_next();
         opt_toggle("Ground cover", &g_settings.grass_quads, true,
                    "Distant grass ground-cover layer. Off: keeps near grass blades only.");
+        opt_toggle("Fixed high LOD", &g_settings.fixed_lod, false,
+                   "Keep high-detail models at distance instead of switching to simplified LODs.");
         if (!g_settings.grass) opt_disable_next();
         opt_choice("Grass distance", &g_settings.grass_distance, gd_names, GRASS_DIST_COUNT, GRASS_DIST_FOLLOW,
                    "How far out grass blades and ground cover are drawn. Follow draw distance matches Draw distance; "
@@ -1565,6 +1548,11 @@ static void tab_display(void) {
         opt_indent(-1);
     }
     opt_toggle("Lens flare", &g_settings.lens_flare, true, "Sun glare and lens flare. Off: no sun flare.");
+    opt_toggle("Light shafts", &g_settings.light_shafts, true, "Beams of sunlight through trees and openings. Off: no beams.");
+    opt_toggle("Lamp and torch light", &g_settings.local_lights, true,
+               "The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.");
+    opt_toggle("Tone mapper", &g_settings.tone_mapper, true,
+               "Filmic tone mapping and colour grade. Off: raw linear output without highlight compression.");
     if (gamelib_compat())  // (runtime/gamelib.h: a CPU without FMA instructions; simd.h simd_fma_unfused)
         opt_toggle("Fast math", &g_settings.fast_fma, true, "Your CPU has no FMA instructions, so the game's math runs "
                    "in software. On: about 10% faster; some results round a tiny bit differently from the console, "
@@ -1615,6 +1603,48 @@ static bool gopt_toggle(const char *label, int id, const char *desc) {
     return true;
 }
 
+// The HUD rows (the Gameplay page, as the game's Options screen has them: runtime/ui/game_options.mm P_GAMEPLAY)
+static void hud_rows(void) {
+    {   // HUD at edges
+        bool he = g_settings.hud_edges;
+        if (opt_toggle("HUD at edges", &he, false,
+                       "On windows taller than 16:9 with Fill wide screens, anchors the top and bottom HUD to the window edges."))
+            g_settings.hud_edges = he;
+    }
+    {   // HUD size (runtime/nvn/hud_scale.h)
+        static const int sizes[] = HUD_SIZE_CHOICES;
+        enum { NV = sizeof sizes / sizeof sizes[0] };
+        static char names_buf[NV][16];
+        const char *names[NV];
+        int cur = 0, def = 0;
+        for (int i = 0; i < NV; i++) {
+            if (sizes[i] == 0) names[i] = tr("Off");
+            else {
+                snprintf(names_buf[i], sizeof names_buf[i], "%d%%", sizes[i]);
+                names[i] = names_buf[i];
+            }
+            if (sizes[i] == 100) def = i;
+        }
+        cur = def;
+        for (int i = 0; i < NV; i++)
+            if (sizes[i] == g_settings.hud_size) cur = i;
+        if (opt_choice("HUD size", &cur, names, NV, def,
+                       "How big the hearts, stamina, minimap and the rest of the HUD are. Each part stays in its corner.", false))
+            g_settings.hud_size = sizes[cur];
+    }
+    opt_toggle("Dynamic HUD", &g_settings.dynamic_hud, false,
+               "Hides the HUD while exploring and shows it for 5 seconds when Link takes damage.");
+    opt_section("Hide HUD elements");
+    opt_toggle("Hide hearts", &g_settings.hud_hide_hearts, false, "Hides the heart containers on the HUD.");
+    opt_toggle("Hide stamina wheel", &g_settings.hud_hide_stamina, false, "Hides the stamina wheel.");
+    opt_toggle("Hide champion abilities", &g_settings.hud_hide_abilities, false, "Hides the champion ability icons under the hearts.");
+    opt_toggle("Hide minimap", &g_settings.hud_hide_minimap, false, "Hides the minimap during play while keeping the full map.");
+    opt_toggle("Hide sensors & weather", &g_settings.hud_hide_sensors, false,
+               "Hides the Sheikah Sensor, sound meter, temperature gauge, weather and clock.");
+    opt_toggle("Hide enemy health bars", &g_settings.hud_hide_enemy_bars, false, "Hides enemy health bars.");
+    opt_toggle("Hide action prompts", &g_settings.hud_hide_prompts, false, "Hides the on-screen button prompts during play.");
+}
+
 static void tab_gameplay(void) {
     void game_items_f1_rows(int which);
     opt_begin("##gameplay", ImGui::GetFontSize() / 34);
@@ -1656,6 +1686,8 @@ static void tab_gameplay(void) {
         game_opt_defaults();
     opt_section("Savage Wind");
     game_items_f1_rows(0);
+    opt_section("HUD");
+    hud_rows();
     opt_section("Accessibility");  // (the Options screen's Accessibility assists: runtime/assists.c)
     game_items_f1_rows(3);
     opt_end();
@@ -2229,6 +2261,11 @@ static void tab_about(void) {
     }
     opt_toggle("Toggle shield / focus (ZL)", &g_settings.toggle_zl, false,
                "Press ZL once in play to hold your shield or lock on; press ZL again to release.");
+    static const char *const guard_modes[] = {"On", "Off", "Hold"};
+    opt_choice("Crouch while guarding", &g_settings.guard_crouch, guard_modes, GUARD_ACTION_COUNT, GUARD_ACTION_ON,
+               "On activates immediately. Off blocks the action. Hold requires 0.3 seconds.");
+    opt_choice("Scope while guarding", &g_settings.guard_scope, guard_modes, GUARD_ACTION_COUNT, GUARD_ACTION_ON,
+               "On activates immediately. Off blocks the action. Hold requires 0.3 seconds.");
     opt_toggle("Toggle bow aim (ZR)", &g_settings.toggle_zr, false,
                "Press ZR once in play to draw and hold your bow; press ZR again to shoot.");
     opt_toggle("Toggle sprint", &g_settings.toggle_sprint, false,
@@ -2532,7 +2569,7 @@ static void collect_prompt(ImDrawList *dl, const CollectMapView &v, float cx, fl
     if (!g_hint_buttons) {
         bool keyboard = input_last_device() == DEVICE_KEYBOARD;
         snprintf(name, sizeof name, "%s", keyboard ? tr(bind_key_label(g_bind_key[BIND_DOWN]))
-                                                   : tr(bind_pad_label(g_bind_pad[BIND_DOWN], input_pad_family())));
+                                                   : tr(bind_pad_label(g_bind_pad[BIND_DOWN], bind_label_family())));
         iw = fmaxf(iw, g_menu_font->CalcTextSizeA(fs * .7f, FLT_MAX, 0, name).x + 16 * u);
     }
     // where the leftmost prompt's label starts: its picture's right edge less the padding, its button and the gap before
@@ -3186,10 +3223,10 @@ static void quick_inventory_hint_draw(const ImGuiIO &io) {
     if (input_last_device() == DEVICE_KEYBOARD) kind = ICONS_KEYBOARD;
     if (kind <= ICONS_AUTO || kind >= ICONS_COUNT) {
         int family = input_pad_family();
-        kind = family == 1 ? ICONS_XBOX : family == 2 ? ICONS_PLAYSTATION : ICONS_NINTENDO;
+        kind = family == 1 ? ICONS_XBOX : family == 2 ? ICONS_PLAYSTATION : family == 3 ? ICONS_STEAMDECK : ICONS_NINTENDO;
     }
     bool keyboard = kind == ICONS_KEYBOARD;
-    int family = kind == ICONS_XBOX ? 1 : kind == ICONS_PLAYSTATION ? 2 : 0;
+    int family = kind == ICONS_XBOX ? 1 : kind == ICONS_PLAYSTATION ? 2 : kind == ICONS_STEAMDECK ? 3 : 0;
     float canvas = fminf(io.DisplaySize.x / 1280.f, io.DisplaySize.y / 720.f);
     float scale = canvas / 1.5f, fs = 32 * scale, radius = 15 * scale, gap = 10 * scale;
     int drop = quick_drop_hint_state();
@@ -3250,6 +3287,28 @@ static void quick_inventory_hint_draw(const ImGuiIO &io) {
 // Everything menu_render draws, in one place: menu_render_needed (the caller's cue to drain the recorder first) and
 // menu_render (which decides again, and drains itself) must agree on it. The pointer's hover box, the console and the
 // gyro drag were missing here: their frames went to the command buffer while the recorder thread was still filling it.
+extern "C" bool link_health_read(int *cur_q, int *max_q);
+
+static void link_health_draw(ImGuiIO &io, float scale) {
+    (void)io;
+    if (!g_settings.show_health || framepace_title_ui() || framepace_loading_ui() || framepace_menu_ui() || freecam_active())
+        return;
+    int cur = 0, max_h = 0;
+    if (!link_health_read(&cur, &max_h)) return;
+    char buf[48];
+    snprintf(buf, sizeof buf, "HP %d / %d", cur, max_h);
+    float pad_x = 10.0f * scale, pad_y = 6.0f * scale;
+    ImVec2 ts = ImGui::CalcTextSize(buf);
+    ImVec2 pos(16.0f * scale, 110.0f * scale);
+    ImVec2 p1(pos.x + ts.x + pad_x * 2.0f, pos.y + ts.y + pad_y * 2.0f);
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    dl->AddRectFilled(pos, p1, IM_COL32(14, 18, 16, 190), 6.0f * scale);
+    dl->AddRect(pos, p1, IM_COL32(75, 95, 85, 200), 6.0f * scale);
+    float ratio = (float)cur / (float)max_h;
+    ImU32 col = ratio > 0.5f ? IM_COL32(130, 225, 120, 255) : ratio > 0.25f ? IM_COL32(235, 200, 75, 255) : IM_COL32(235, 95, 85, 255);
+    dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y), col, buf);
+}
+
 static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bool *gyro_show = NULL, GyroScene *gyro = NULL) {
     if (int page = g_page_open_request.exchange(-1); page >= 0) {
         extern int g_tab_request_ext;
@@ -3263,7 +3322,7 @@ static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bo
     if (pointer_hover) *pointer_hover = hover;
     if (gyro_show) *gyro_show = gyro_on;
     return g_open.load() || g_kbd.load() == 1 || g_sizes.load() || console_is_open() || gyro_on || hover ||
-           g_settings.perf_overlay != PERF_OFF || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
+           g_settings.perf_overlay != PERF_OFF || g_settings.show_health || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
            collect_map_shown() || ach_ui_active() || bench_hud_visible() || SDL_GetTicks() < g_notice_until.load();
 }
 
@@ -3350,6 +3409,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     }
 
     if (g_settings.perf_overlay != PERF_OFF) perf_overlay_draw(io, scale);
+    if (!open && !kbd && !sizes && !con) link_health_draw(io, scale);
     if (!open && !kbd && !sizes && !con && bench_hud_visible()) bench_ui_overlay(io.DisplaySize.x, io.DisplaySize.y, scale);
     ach_ui_toasts(io.DisplaySize.x, io.DisplaySize.y, scale);
     notice_draw(io, scale);

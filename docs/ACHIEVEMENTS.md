@@ -102,6 +102,7 @@ figure or figure data is involved.
 | Fire Quelled (`beast_rudania`) | Vah Rudania Divine Helm |
 | Storm Stilled (`beast_naboris`) | Vah Naboris Divine Helm |
 | Winds Freed (`beast_medoh`) | Vah Medoh Divine Helm |
+| The Legendary Shield (`hylian_shield`) | Hero's Shield |
 | Blade That Seals the Darkness (`master_sword`) | Goddess Sword |
 | Old Memories (`old_memories`) | Cap, Tunic and Trousers of the Sky |
 | Stronger Heart (`hearts_20`) | Sea-Breeze Boomerang |

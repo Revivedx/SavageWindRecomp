@@ -1,7 +1,10 @@
 #include <stdbool.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <string.h>
 #include "ui_layout.h"
+#include "platform.h"
+#include "nvn/output_scale.h"
 #include "game_sites.h"
 #include "hle.h"
 #include "kernel.h"
@@ -98,12 +101,25 @@ static bool ui_pane_group(Cpu *c, void (*native)(Cpu *), int ax, int ay) {
     return true;
 }
 
+// The scope's frame (#1189): MainScreen_00's walls above and below it (P_WallU_00, P_WallD_00, drawn only while the
+// scope is up) cover the 16:9 band, so on a taller window the world showed above and below them. While they're drawn
+// the picture stays at 16:9 with bars (runtime/nvn/output_scale.c), as with Video > Cutscenes at 16:9.
+static _Atomic uint64_t scope_wall_ns;
+bool ui_scope_frame_up(void) {
+    uint64_t t = atomic_load_explicit(&scope_wall_ns, memory_order_relaxed);
+    return t && plat_now_ns() - t < 150000000ull;
+}
+
 bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
 #ifdef SW_METAL
     return false;
 #else
     uint64_t pane = c->x[0];
-    bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud;
+    if (output_window_shape() < 0.995f && ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
+        !memcmp((const void *)(uintptr_t)(pane + 0xb8), "P_WallU_00", sizeof "P_WallU_00"))
+        atomic_store_explicit(&scope_wall_ns, plat_now_ns(), memory_order_relaxed);
+    bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud ||
+                        (g_settings.text_size >= 85 && g_settings.text_size <= 150 && g_settings.text_size != 100);
     if (pane_draw_depth || !native || (!scope_needed && !any_hud_hidden()) ||
         strcmp(g_game_version, "1.9.0") || !g_site.screen_mgr || !ui_range(pane, 0xf8)) return false;
     const char *name = (const char *)(uintptr_t)(pane + 0xb8);
@@ -144,11 +160,18 @@ uint32_t rt_cjk_font_scale(void) {
     return (g_settings.sharper_text >= 2) ? 2 : 1;
 }
 
+static bool screen_is_named(uint64_t screen, const char *want) {
+    if (!ui_range(screen, 0xd8)) return false;
+    uint64_t name = *(uint64_t *)(uintptr_t)(screen + 0xd0);
+    return ui_range(name, 32) && !strcmp((const char *)(uintptr_t)name, want);
+}
+
 uint64_t ui_layout_begin(Cpu *c) {
 #ifdef SW_METAL
     return 0;
 #else
-    bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud;
+    bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud || g_settings.wide_view ||
+                        (g_settings.text_size >= 85 && g_settings.text_size <= 150 && g_settings.text_size != 100);
     if ((!scope_needed && !any_hud_hidden()) || !g_site.screen_mgr || strcmp(g_game_version, "1.9.0")) return 0;
     uint64_t manager = *(uint64_t *)(uintptr_t)g_site.screen_mgr;
     if (!ui_range(manager, 0x38)) return 0;
@@ -182,7 +205,10 @@ uint64_t ui_layout_begin(Cpu *c) {
     // Layout/pane draw receives nn::gfx's wrapper at +8; its NVN object is the pointer at wrapper+0xb0.
     commands = *(uint64_t *)(uintptr_t)(commands + 0xb8);
     if (!ui_range(commands, 8)) return 0;
-    if (!nvn_ui_scope(commands, kind)) return 0;
+    unsigned scope = kind;
+    if (kind == UI_LAYOUT_HUD && g_settings.wide_view && screen_is_named(screen, "MainScreen3D_00"))
+        scope |= HUD_WORLD_3D;
+    if (!nvn_ui_scope(commands, scope)) return 0;
     layout_kind = kind; layout_screen = screen; layout_is_minimap = is_minimap;
     return commands;
 #endif

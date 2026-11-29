@@ -10,11 +10,13 @@
 #include "../runtime/quick_drop_action.c"
 
 Settings g_settings;
-void act_poll(bool live) { (void)live; }
 bool act_play_active(void) { return false; }
 uint64_t act_raw_slots(void) { return 0; }
 uint64_t act_play_keys(int (*held)(int)) { (void)held; return 0; }
 uint64_t act_play_pads(uint32_t host) { (void)host; return 0; }
+uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) {
+    (void)live; (void)crouch_mode; (void)scope_mode; return buttons;
+}
 uint64_t g_watch_lo, g_watch_hi;
 static uint64_t test_frame = 100, pointer_injection, control_injection, replacement_retry;
 static bool game_menu = true;
