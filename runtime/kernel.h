@@ -71,6 +71,17 @@ uint32_t kernel_new_handle(KObject *o);
 void kernel_signal(KObject *o);  // caller holds g_klock
 // (debug) an HLE write of [addr, addr+len) into guest memory: reported when it overlaps SAVAGEWIND_WATCH
 void kernel_watch_write(const char *what, uint64_t addr, uint64_t len);
+// (opt tex_track, runtime/nvn/vulkan/textrack.c: Linux) The renderer keeps some guest pages read-only to see writes to
+// textures. The CPU's writes there trap and go through; the OS's own (a file read into guest memory) would fail with
+// EFAULT instead, so they go between these two: the read-only pages of [addr, addr + len) are made writable first,
+// and none is made read-only until the write is done. Elsewhere nothing (and nothing waits while none is protected).
+void guest_os_write_begin(uint64_t addr, uint64_t len);
+void guest_os_write_end(void);
+// The read-only pages of [addr, addr + len) writable again (their textures are hashed whole at their next check).
+void guest_unprotect_range(uint64_t addr, uint64_t len);
+extern void (*g_guest_unprotect)(uint64_t addr, uint64_t len);  // (textrack.c sets it once it protects pages)
+bool guest_protect_trylock(void);  // (textrack.c, around making pages read-only) false: an OS write is in progress
+void guest_protect_unlock(void);
 KEvent *kernel_create_event_pair(uint32_t *writable, uint32_t *readable);
 KThread *kernel_current_thread(void);
 void kernel_thread_off_cores(void);  // the current thread stops taking part in core scheduling (runtime/kernel.c)
