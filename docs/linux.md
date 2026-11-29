@@ -49,6 +49,10 @@ works, the existing still-controller / mouse-tilt fallback remains. This is nati
 motion puzzles), not gyro-to-mouse; the game's own motion-controls option still decides when aiming uses it.
 Controls-page motion sensitivity and inversion apply to either sensor source. No root access is needed by the game.
 
+Steam turns the Deck's motion sensors off while the Steam Input layout in use binds nothing to the gyroscope (its
+default "Gamepad" layout). The game switches them back on whenever that happens, so no gyro mapping in Steam is
+needed; `SAVAGEWIND_DECK_IMU_KEEP=0` leaves them as Steam sets them.
+
 1. Install [SteamDeckGyroDSU](https://github.com/kmicki/SteamDeckGyroDSU) separately in Desktop Mode. Follow its
    current **Install/Update** instructions: download and run the official **Update GyroDSU** desktop shortcut.
    The game does not install or start the service. Follow the project's installer instructions if it requests
