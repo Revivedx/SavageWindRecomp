@@ -9,7 +9,8 @@
 //
 // Shared state and how it is protected (T = the translating thread(s), one at a time under gpu_lock; R = the recorder):
 //   ring bytes          written by T before `head` is published (release), read by R after it loads `head`
-//                       (acquire); reused by T only past `tail` (R's release store after each packet, T's acquire)
+//                       (acquire); reused by T only past `tail` (R's release store after each packet, T's acquire;
+//                       opt rec_tail: R's store after each run of packets and every 64 KB of one)
 //   head / tail         _Atomic; the only hand-off. `wpos` (T's unpublished end) is T's alone
 //   wake-up             R sets `asleep` under `mu` and re-checks `head` before waiting on cv_work (seq_cst stores and
 //                       loads on both sides: no lost wake-up); T signals only when it sees `asleep`
@@ -42,6 +43,7 @@
 #include <time.h>
 
 #include "../../platform.h"
+#include "../../benchopt.h"
 
 // ================================================================== the ring
 typedef void (*PktFn)(const void *args);
@@ -49,18 +51,23 @@ typedef struct { PktFn fn; uint32_t size; uint32_t pad; } PktHdr;  // fn NULL: s
 #define PKT_ALIGN 16
 #define PUBLISH_EVERY (4u << 10)  // bytes queued before T publishes them (and at every submission and wait)
 
-static uint8_t *ring;
-static uint64_t ring_cap;  // (a power of two)
-// The ring's two ends and the translator's own cursors get a cache line each. Statics are laid out in the linker's
-// order (in one build it sorted them by name: `tail` shared a line with `target`, `wpos` with `wp`), so a cursor one
-// thread writes constantly must not share a line with whatever follows it. A profile capture (queue thread): the load of
-// `tail` in wait_room was 0.10 ms a frame, 16000 pushes at about 6 ns each: R stores `tail` after every packet, so
-// T's load finds the line in R's cache. wait_room reads it only when the last value it saw says the ring is full.
-typedef struct { _Atomic uint64_t v; } __attribute__((aligned(64))) RingEnd;  // (sizeof 64: alone on its line)
-static RingEnd head_end;  // (T) published end
-static RingEnd tail_end;  // (R) recorded end
-typedef struct { uint64_t wpos, published, tail_seen; RecStats st; } __attribute__((aligned(64))) TState;
-static TState T;  // (T) wpos: written end; published: the end last published; tail_seen: the last `tail` T loaded; st: T's counters
+// T's variables and R's each on lines of their own (the first member's _Alignas pads the struct to whole lines): side
+// by side, they shared a line or two that moved between the cores at every packet, R storing `tail` and T writing
+// `wpos` and its counters, while R reloaded `ring` from it after every call (mvec.c's queue does the same)
+static struct {  // (T)
+    _Alignas(64) uint8_t *ring;  // (set before R starts; R keeps its own copies)
+    uint64_t ring_cap;  // (a power of two)
+    uint64_t wpos, published;  // written end, the end last published
+    uint64_t tail;  // r_.tail when T last read it (opt rec_tail): R only moves it on, so an old one is only cautious
+    RecStats st;  // T's counters
+} t_;
+static struct {  // (R)
+    _Alignas(64) _Atomic uint64_t tail;  // recorded end
+    _Atomic uint64_t busy_ns, wakeups, submit_ns;  // (T only takes them, in rec_stats_take)
+} r_;
+// (T) published end. A line of its own too, as in Beta 1's layout (RingEnd): R reads it, T writes it at every publish,
+// and nothing that follows it in the linker's order then shares its line.
+static _Alignas(64) _Atomic uint64_t head;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 // (the game's queue: submits here, frame generation's presents on the present thread, sparse binds; vk.h g_vk_queue_lock)
 void rec_queue_lock(void) { pthread_mutex_lock(&g_vk_queue_lock); }
@@ -71,7 +78,6 @@ static _Atomic int done_waiters;  // threads inside a cv_done wait (WAIT_DONE): 
 static _Atomic uint64_t submitted;
 static int on = -1;  // 1: the thread records, 0: calls at once, -1: not started
 static bool prof, prof_enq;  // SAVAGEWIND_VK_PROF; the time queuing each packet only when it isn't 2 (two clock reads a packet)
-static _Atomic uint64_t r_busy_ns, r_wakeups, r_submit_ns;
 static _Atomic uint64_t a_seq_waits, a_seq_wait_ns;  // (waits from any thread)
 
 bool rec_on(void) { return on > 0; }
@@ -111,9 +117,9 @@ static void notify_done(void) {
 
 // T: what it wrote so far is the recorder's to run
 static void publish(void) {
-    if (T.published == T.wpos) return;
-    T.published = T.wpos;
-    atomic_store_explicit(&head_end.v, T.wpos, memory_order_seq_cst);
+    if (t_.published == t_.wpos) return;
+    t_.published = t_.wpos;
+    atomic_store_explicit(&head, t_.wpos, memory_order_seq_cst);
     if (atomic_load_explicit(&asleep, memory_order_seq_cst)) {
         pthread_mutex_lock(&mu);
         pthread_cond_signal(&cv_work);
@@ -125,20 +131,20 @@ static void slow_wait(const char *what, uint64_t ns);
 // T: room for `need` bytes at wpos (the recorder frees room as it records; a full ring means it is behind by its
 // whole size, 16 MB of packets, so the wait is rare)
 static void wait_room(uint64_t need) {
-    // (`tail` only grows, so room by the last value T saw is room now; the line it lives on is R's, written after every
-    // packet: loaded only when the last value says the ring is full. The acquire of that earlier load still orders
-    // R's reads of these bytes before T's writes)
-    if (T.wpos + need - T.tail_seen <= ring_cap) return;
-    T.tail_seen = atomic_load_explicit(&tail_end.v, memory_order_acquire);
-    if (T.wpos + need - T.tail_seen <= ring_cap) return;
+    // (`tail` only grows, so room by the last value T saw is room now; R's line is loaded only when that value says the
+    // ring is full. Beta 1 does this always (tail_seen); here it is t_.tail, and opt rec_tail is now only R's side: how
+    // often R stores `tail`. The acquire of that earlier load still orders R's reads of these bytes before T's writes)
+    if (t_.wpos + need - t_.tail <= t_.ring_cap) return;
+    t_.tail = atomic_load_explicit(&r_.tail, memory_order_acquire);
+    if (t_.wpos + need - t_.tail <= t_.ring_cap) return;
     publish();
     SW_ZONE("recorder ring full");
     uint64_t t0 = NOW();
     pthread_mutex_lock(&mu);
-    WAIT_DONE(T.wpos + need - atomic_load_explicit(&tail_end.v, memory_order_acquire) > ring_cap, 1000000);
+    WAIT_DONE(t_.wpos + need - atomic_load_explicit(&r_.tail, memory_order_acquire) > t_.ring_cap, 1000000);
     pthread_mutex_unlock(&mu);
-    T.st.full_waits++;
-    T.st.full_ns += NOW() - t0;
+    t_.st.full_waits++;
+    t_.st.full_ns += NOW() - t0;
     slow_wait("room in the ring", NOW() - t0);
 }
 
@@ -146,30 +152,31 @@ static void wait_room(uint64_t need) {
 // own); returns the arguments' place. Committed with commit() once filled.
 static void *push(PktFn fn, size_t args, size_t extra) {
     uint64_t need = (sizeof(PktHdr) + ((args + PKT_ALIGN - 1) & ~(size_t)(PKT_ALIGN - 1)) + extra + PKT_ALIGN - 1) & ~(uint64_t)(PKT_ALIGN - 1);
-    if (need > ring_cap / 4) FATAL("[vk] recorder: a packet of %llu bytes does not fit the ring\n", (unsigned long long)need);
-    uint64_t at = T.wpos & (ring_cap - 1);
-    if (at + need > ring_cap) {  // no room before the end: a skip packet, the real one at the start
-        uint64_t skip = ring_cap - at;
+    if (need > t_.ring_cap / 4) FATAL("[vk] recorder: a packet of %llu bytes does not fit the ring\n", (unsigned long long)need);
+    uint64_t at = t_.wpos & (t_.ring_cap - 1);
+    if (at + need > t_.ring_cap) {  // no room before the end: a skip packet, the real one at the start
+        uint64_t skip = t_.ring_cap - at;
         wait_room(skip);
-        PktHdr *s = (PktHdr *)(ring + at);
+        PktHdr *s = (PktHdr *)(t_.ring + at);
         s->fn = NULL;
         s->size = (uint32_t)skip;
-        T.wpos += skip;
+        t_.wpos += skip;
         at = 0;
     }
     wait_room(need);
-    PktHdr *h = (PktHdr *)(ring + at);
+    PktHdr *h = (PktHdr *)(t_.ring + at);
     h->fn = fn;
     h->size = (uint32_t)need;
-    T.wpos += need;
-    T.st.packets++;
-    T.st.bytes += need;
+    t_.wpos += need;
+    t_.st.packets++;
+    t_.st.bytes += need;
     SW_TALLY("vk packets");
     return h + 1;
 }
+#define TAIL_EVERY (64u << 10)  // (opt rec_tail) bytes recorded before R stores `tail` within a run of packets
 static uint64_t publish_every = PUBLISH_EVERY;  // (rec_init: 64 KB where R doesn't spin)
 static void commit(void) {
-    if (T.wpos - T.published >= publish_every) publish();
+    if (t_.wpos - t_.published >= publish_every) publish();
 }
 // (the arrays of a packet: after its arguments, 16-aligned)
 #define AL16(n) (((n) + 15) & ~(size_t)15)
@@ -191,7 +198,7 @@ static uint64_t spin_ns;
 static uint64_t spin_for_work(uint64_t t) {  // the published end once it moves past t, else t
     uint64_t t0 = NOW(), h;
     for (unsigned i = 1;; i++) {
-        if ((h = atomic_load_explicit(&head_end.v, memory_order_acquire)) != t) return h;
+        if ((h = atomic_load_explicit(&head, memory_order_acquire)) != t) return h;
         RELAX();
         if (!(i & 31) && NOW() - t0 > spin_ns) return t;
     }
@@ -204,28 +211,48 @@ static void *run(void *arg) {
     plat_thread_elevate();
     extern void control_prof_thread(const char *name);  // runtime/control_prof.c (`threads`)
     control_prof_thread("recorder");
+    uint8_t *const ring = t_.ring;  // (fixed before R starts: not reloaded after each call it can't see into)
+    const uint64_t mask = t_.ring_cap - 1;
     uint64_t t = 0;
     for (;;) {
-        uint64_t h = atomic_load_explicit(&head_end.v, memory_order_acquire);
+        uint64_t h = atomic_load_explicit(&head, memory_order_acquire);
         if (h == t && spin_ns && (h = spin_for_work(t)) != t) {
             // work came while spinning: no sleep, no wake-up syscall on T's side
         } else if (h == t) {
             pthread_mutex_lock(&mu);
             atomic_store_explicit(&asleep, 1, memory_order_seq_cst);
-            while ((h = atomic_load_explicit(&head_end.v, memory_order_seq_cst)) == t) pthread_cond_wait(&cv_work, &mu);
+            while ((h = atomic_load_explicit(&head, memory_order_seq_cst)) == t) pthread_cond_wait(&cv_work, &mu);
             atomic_store_explicit(&asleep, 0, memory_order_relaxed);
             pthread_mutex_unlock(&mu);
-            ADD(r_wakeups, 1);
+            ADD(r_.wakeups, 1);
         }
         uint64_t t0 = prof ? NOW() : 0;
         SW_ZONE("record packets");
-        while (t != h) {
-            const PktHdr *p = (const PktHdr *)(ring + (t & (ring_cap - 1)));
-            if (p->fn) p->fn(p + 1);
-            t += p->size;
-            atomic_store_explicit(&tail_end.v, t, memory_order_release);
+        if (!OPT_ON(REC_TAIL)) {
+            while (t != h) {
+                const PktHdr *p = (const PktHdr *)(ring + (t & mask));
+                if (p->fn) p->fn(p + 1);
+                t += p->size;
+                atomic_store_explicit(&r_.tail, t, memory_order_release);
+            }
+        } else {
+            // (opt rec_tail) `tail` stored once the run is done, not after every packet: its waiters (rec_drain, a
+            // full ring) are woken only by notify_done, below. Every 64 KB too, with a wake-up, so a T waiting for
+            // room in a small ring doesn't wait for the whole run
+            uint64_t stored = t;
+            while (t != h) {
+                const PktHdr *p = (const PktHdr *)(ring + (t & mask));
+                if (p->fn) p->fn(p + 1);
+                t += p->size;
+                if (t - stored >= TAIL_EVERY) {
+                    atomic_store_explicit(&r_.tail, t, memory_order_release);
+                    stored = t;
+                    notify_done();
+                }
+            }
+            atomic_store_explicit(&r_.tail, t, memory_order_release);
         }
-        if (prof) ADD(r_busy_ns, NOW() - t0);
+        if (prof) ADD(r_.busy_ns, NOW() - t0);
         notify_done();  // caught up: drains and waiters
     }
     return NULL;
@@ -238,7 +265,7 @@ void rec_init(void) {
     {
         const char *sp = getenv("SAVAGEWIND_VK_RECORDER_SPIN");
         long us = sp ? atol(sp) : 60;
-        if (!sp && plat_cpu_count() < 6) us = 0;
+        if (!sp && !plat_spin_default()) us = 0;
         spin_ns = us > 0 ? (uint64_t)us * 1000 : 0;
     }
     // Where R sleeps at once (no spin: fewer than 6 logical processors), each publish of 4 KB woke it, a syscall on T
@@ -256,35 +283,41 @@ void rec_init(void) {
     if (mali && !e) want = 0;
     on = 0;
     if (want) {
-        const char *mb = getenv("SAVAGEWIND_VK_RECORDER_MB");
-        uint64_t cap = (uint64_t)(mb && atoi(mb) > 0 ? atoi(mb) : 16) << 20;
+        // SAVAGEWIND_VK_RECORDER_KB=<KB> before _MB=<MB>: a ring that fits the Deck's 4 MB L3 can be tried. At least
+        // 256 KB: a packet may take a quarter (push), the largest are under 10 KB (96 descriptor writes), and four
+        // publishes of 64 KB fit
+        const char *kb = getenv("SAVAGEWIND_VK_RECORDER_KB"), *mb = getenv("SAVAGEWIND_VK_RECORDER_MB");
+        uint64_t cap = kb && atoi(kb) > 0 ? (uint64_t)atoi(kb) << 10 : (uint64_t)(mb && atoi(mb) > 0 ? atoi(mb) : 16) << 20;
         while (cap & (cap - 1)) cap &= cap - 1;  // (a power of two)
-        ring = malloc(cap);
+        if (cap < (256u << 10)) cap = 256u << 10;
+        t_.ring = malloc(cap);
         pthread_t th;
         pthread_attr_t attr;
         pthread_attr_init(&attr);
         pthread_attr_setstacksize(&attr, 1 << 20);
-        ring_cap = cap;  // (before the thread exists)
-        int rc = ring ? pthread_create(&th, &attr, run, NULL) : 0;
+        t_.ring_cap = cap;  // (before the thread exists)
+        int rc = t_.ring ? pthread_create(&th, &attr, run, NULL) : 0;
         if (rc) {
             // glibc takes the static TLS of every thread out of its stack and fails with EINVAL when a requested
             // size leaves no room for it; the default stack (8 MB on Linux) does
             LOG("[vk] recorder thread: a 1 MB stack failed (%s), trying the default stack\n", strerror(rc));
             rc = pthread_create(&th, NULL, run, NULL);
         }
-        if (!ring || rc) {
+        if (!t_.ring || rc) {
             LOG("[vk] recorder thread: could not start (%s, error %d): Vulkan calls on the queue thread\n",
-                ring ? strerror(rc) : "out of memory", rc);
-            free(ring);
-            ring = NULL;
-            ring_cap = 0;
+                t_.ring ? strerror(rc) : "out of memory", rc);
+            free(t_.ring);
+            t_.ring = NULL;
+            t_.ring_cap = 0;
         } else {
             pthread_detach(th);
             on = 1;
         }
         pthread_attr_destroy(&attr);
     }
-    LOG("[vk] recorder thread %s%s\n", on ? "on" : "off", mali && !e ? " (Mali driver)" : "");
+    char size[40] = "";
+    if (on && t_.ring_cap != 16u << 20) snprintf(size, sizeof size, ", a ring of %llu KB", (unsigned long long)(t_.ring_cap >> 10));
+    LOG("[vk] recorder thread %s%s%s\n", on ? "on" : "off", mali && !e ? " (Mali driver)" : "", size);
 }
 
 // ================================================================== waits
@@ -314,26 +347,26 @@ void rec_wait_submitted(uint64_t seq) {
 void rec_drain(void) {
     if (on <= 0) return;
     publish();
-    uint64_t upto = T.wpos;
-    if (atomic_load_explicit(&tail_end.v, memory_order_acquire) >= upto) return;
+    uint64_t upto = t_.wpos;
+    if (atomic_load_explicit(&r_.tail, memory_order_acquire) >= upto) return;
     SW_ZONE("recorder drain");
     uint64_t t0 = NOW();
     pthread_mutex_lock(&mu);
-    WAIT_DONE(atomic_load_explicit(&tail_end.v, memory_order_acquire) < upto, 2000000);
+    WAIT_DONE(atomic_load_explicit(&r_.tail, memory_order_acquire) < upto, 2000000);
     pthread_mutex_unlock(&mu);
     uint64_t dt = NOW() - t0;
-    T.st.drains++;
-    T.st.drain_ns += dt;
+    t_.st.drains++;
+    t_.st.drain_ns += dt;
     slow_wait("a drain", dt);
 }
 
 // ================================================================== stats
 void rec_stats_take(RecStats *o) {
-    *o = T.st;
-    memset(&T.st, 0, sizeof T.st);
-    o->busy_ns = atomic_exchange_explicit(&r_busy_ns, 0, memory_order_relaxed);
-    o->wakeups = atomic_exchange_explicit(&r_wakeups, 0, memory_order_relaxed);
-    o->submit_ns = atomic_exchange_explicit(&r_submit_ns, 0, memory_order_relaxed);
+    *o = t_.st;
+    memset(&t_.st, 0, sizeof t_.st);
+    o->busy_ns = atomic_exchange_explicit(&r_.busy_ns, 0, memory_order_relaxed);
+    o->wakeups = atomic_exchange_explicit(&r_.wakeups, 0, memory_order_relaxed);
+    o->submit_ns = atomic_exchange_explicit(&r_.submit_ns, 0, memory_order_relaxed);
     o->seq_waits = atomic_exchange_explicit(&a_seq_waits, 0, memory_order_relaxed);
     o->seq_wait_ns = atomic_exchange_explicit(&a_seq_wait_ns, 0, memory_order_relaxed);
 }
@@ -341,7 +374,7 @@ void rec_stats_take(RecStats *o) {
 // (T) time spent queuing: around every rec_* that queues, when profiling in detail
 // (and, in the profiler's capture (runtime/prof.h), added up under one name)
 #define ENQ_T0() SW_ACC("vk enqueue"); uint64_t enq_t0_ = prof_enq ? NOW() : 0
-#define ENQ_END() do { if (prof_enq) T.st.enqueue_ns += NOW() - enq_t0_; } while (0)
+#define ENQ_END() do { if (prof_enq) t_.st.enqueue_ns += NOW() - enq_t0_; } while (0)
 
 // ================================================================== descriptor writes
 static bool write_is_image(const VkWriteDescriptorSet *w) {
@@ -423,7 +456,7 @@ static void submit_run(const void *p) {
     VkResult r = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
     pthread_mutex_unlock(&g_vk_queue_lock);
     uint64_t dt = NOW() - t0;
-    if (prof) ADD(r_submit_ns, dt);
+    if (prof) ADD(r_.submit_ns, dt);
     if (dt > 50000000) {  // (a driver stall: a slow wait on the recorder shows where it was)
         static int n;
         if (n++ < 20) LOG("[vk] vkQueueSubmit2 of submission %llu took %llu ms\n", (unsigned long long)a->seq, (unsigned long long)(dt / 1000000));

@@ -372,6 +372,10 @@ void plat_thread_elevate(void) {
     if (on) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 }
 
+void plat_thread_background(void) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+}
+
 // ---- process
 // Release builds are GUI-subsystem executables (no console window): stdout / stderr go to savagewind.log next to the
 // exe, and a fatal error shows a message box (plat_fatal_notice) instead of vanishing. Processes started by this one
@@ -546,6 +550,8 @@ void plat_cpu_placement(void) {
             wine && !x ? " (Wine)" : hybrid && !x ? " (hybrid architecture)" : "");
     if (on) SetProcessAffinityMask(GetCurrentProcess(), one);
 }
+
+int plat_core_count(void) { return 0; }  // (not asked for here: the spin defaults stay as they were)
 
 int plat_cpu_count(void) {
     DWORD_PTR proc, sys;

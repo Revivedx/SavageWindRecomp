@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Check the cache-line guest copy table (cpuopts bit 64, exec.c guest_copy_line) against the original table.
+"""Check the cache-line guest copy table (cpuopts bit 64, exec.c guest_copy_line) against the original table, with
+and without its tag array (benchopt gcopy_tags).
 
 The real functions are extracted from exec.c and compiled with stand-ins for the transient allocator. A model of guest
 memory is written to the way the game and UpdateUniformBuffer write it, and every copy a call hands back is compared
 with the memory as it is at that moment (the oracle). The original table and the line table must also agree on every
-call, hit or miss, because they have the same slot function, ways and replacement.
+call, hit or miss, because they have the same slot function, ways and replacement; so must the line table looked up
+through its tags.
 
     tools/test_guest_copy_line.py [--exec runtime/nvn/vulkan/exec.c]
     tools/test_guest_copy_line.py --self-check    (breaks the code in five ways; each must be caught)
@@ -48,6 +50,8 @@ static uint64_t vk_pending_seq(void) { return pending; }
 static uint64_t stat_gcopy_hit, stat_gcopy_miss, stat_gcopy_bytes;
 static int opts_value;
 static int stage_cpu_opts(void) { return opts_value; }
+static int OPT_GCOPY_TAGS;
+#define OPT_ON(id) (OPT_##id != 0)
 #define MEM (1u << 20)
 static unsigned char *mem;
 static VkSpan vk_transient_copy(const void *data, uint64_t size, uint64_t align) {
@@ -67,14 +71,16 @@ static uint64_t rng_state;
 static uint32_t rnd(void) { rng_state = rng_state * 6364136223846793005ull + 1442695040888963407ull; return (uint32_t)(rng_state >> 33); }
 
 #define NOPS 300000
-static unsigned char hist[2][NOPS];
-static int nreq[2];
+#define NMODES 3  // the original table, the line table, the line table through its tags
+static unsigned char hist[NMODES][NOPS];
+static int nreq[NMODES];
 
 static void reset(void) {
     memset(gcopy, 0, sizeof gcopy);
     memset(gcopy_rr, 0, sizeof gcopy_rr);
     memset(gcopy_line, 0, sizeof gcopy_line);
     memset(gcopy_line_rr, 0, sizeof gcopy_line_rr);
+    memset(gcopy_tag, 0, sizeof gcopy_tag);
     memset(uubt, 0, sizeof uubt);
     nuub = 0; uub_serial = 0; gcopy_gen = 1; pending = 1; active = 0;
     memset(chunks, 0, sizeof chunks);
@@ -90,8 +96,9 @@ int main(void) {
         for (uint64_t sz = 16; sz < (1u << 22) && !twin[i]; sz += 16)
             if (sz != base && gcopy_slot(addr, sz) == gcopy_slot(addr, base) && addr + sz <= MEM) twin[i] = sz;
     }
-    for (int mode = 0; mode < 2; mode++) {
+    for (int mode = 0; mode < NMODES; mode++) {
         opts_value = mode ? 64 : 0;
+        OPT_GCOPY_TAGS = mode == 2;
         reset();
         rng_state = 12345;
         for (unsigned i = 0; i < MEM; i++) mem[i] = (unsigned char)rnd();
@@ -125,31 +132,35 @@ int main(void) {
             }
         }
     }
-    if (nreq[0] != nreq[1]) { printf("FAIL: request counts differ\n"); return 1; }
+    static const char *const names[NMODES] = {"original", "line table", "line table with tags"};
     int hits = 0;
-    for (int i = 0; i < nreq[0]; i++) {
-        hits += hist[0][i];
-        if (hist[0][i] != hist[1][i]) { printf("FAIL: call %d: original %s, line table %s\n", i, hist[0][i] ? "hit" : "miss", hist[1][i] ? "hit" : "miss"); return 1; }
+    for (int m = 1; m < NMODES; m++) {
+        if (nreq[0] != nreq[m]) { printf("FAIL: request counts differ (%s)\n", names[m]); return 1; }
+        for (int i = 0; i < nreq[0]; i++)
+            if (hist[0][i] != hist[m][i]) { printf("FAIL: call %d: original %s, %s %s\n", i, hist[0][i] ? "hit" : "miss", names[m], hist[m][i] ? "hit" : "miss"); return 1; }
     }
-    printf("ok: %d copies, %d hits, same answers in both tables, every copy equal to memory\n", nreq[0], hits);
+    for (int i = 0; i < nreq[0]; i++) hits += hist[0][i];
+    printf("ok: %d copies, %d hits, same answers in all three tables, every copy equal to memory\n", nreq[0], hits);
     return hits > nreq[0] / 20 && hits < nreq[0] * 19 / 20 ? 0 : (printf("FAIL: test fixture does not exercise both hits and misses\n"), 1);
 }
 '''
 
 
 def build(src, mutate=None):
-    funcs = [function(src, n) for n in ('guest_copy_flush', 'uub_note', 'gcopy_slot', 'guest_copy_line', 'guest_copy')]
+    funcs = [function(src, n) for n in ('guest_copy_flush', 'uub_note', 'gcopy_key', 'gcopy_slot', 'guest_copy_line', 'guest_copy')]
     decls = [line(src, 'typedef struct { uint64_t addr, size, gen, serial, mask; int chunk; VkSpan span; } GcopyEntry;'),
              line(src, 'static GcopyEntry gcopy['),
              line(src, 'static uint8_t gcopy_rr['),
              line(src, 'static uint64_t gcopy_gen'),
+             line(src, 'static uint64_t gcopy_last_mask;'),  # (opt set_reuse)
              line(src, 'static struct { uint64_t lo, hi, serial; } uubt['),
              line(src, 'static int nuub;'),
              line(src, 'static uint64_t uub_serial;'),
              line(src, 'typedef struct { uint64_t addr, gen, serial, mask; uint32_t size, chunk; VkSpan span; } GCopyLine;'),
              line(src, '_Static_assert(sizeof(GCopyLine)'),
              line(src, 'static GCopyLine gcopy_line['),
-             line(src, 'static uint8_t gcopy_line_rr[')]
+             line(src, 'static uint8_t gcopy_line_rr['),
+             line(src, 'static struct { uint32_t gen[GCOPY_WAYS], key[GCOPY_WAYS]; } gcopy_tag[')]
     text = FIXTURE.replace('@DECLS@', '\n'.join(decls)).replace('@FUNCS@', '\n'.join(funcs))
     if mutate:
         old, new = mutate
@@ -177,7 +188,9 @@ MUTANTS = [
     ('generation not compared', 'if (e->gen != gen) {', 'if (false && e->gen != gen) {'),
     ('staleness ignored', 'stale = uubt[__builtin_ctzll(m)].serial > e->serial', 'stale = false'),
     ('written ranges not recorded', 'e->mask = mask; e->chunk = (uint32_t)active;', 'e->mask = 0; e->chunk = (uint32_t)active;'),
-    ('one way only', 'for (int w = 0; w < GCOPY_WAYS; w++) {\n        GCopyLine *e', 'for (int w = 0; w < 1; w++) {\n        GCopyLine *e'),
+    ('one way only', 'for (int w = 0; w < GCOPY_WAYS; w++) {\n        if (tags)', 'for (int w = 0; w < 1; w++) {\n        if (tags)'),
+    ('tag key not kept', 'gcopy_tag[set].key[victim] = key;', 'gcopy_tag[set].key[victim] = 0;'),
+    ('tag generation not kept', 'gcopy_tag[set].gen[victim] = (uint32_t)gen,', 'gcopy_tag[set].gen[victim] = 0,'),
 ]
 
 

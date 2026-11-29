@@ -492,6 +492,7 @@ void rupees_control_init(void);    // runtime/rupees.c (cheat)
 void collectibles_control_init(void);  // runtime/collectibles.c (cheat)
 void weather_control_init(void);   // runtime/weather.c (cheat)
 void control_items_init(void);     // runtime/items.c
+void benchopt_control_init(void);  // runtime/benchopt.c (opt, replay)
 
 void control_game_init(void) {
     static const ControlCmd player[] = {
@@ -516,6 +517,7 @@ void control_game_init(void) {
     };
     control_register(dev, (int)(sizeof dev / sizeof *dev));
     control_prof_init();
+    benchopt_control_init();
     control_input_init();
     control_mem_init();
     control_cells_init();
