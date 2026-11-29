@@ -80,3 +80,25 @@ first boot compiles shaders for about two minutes, so give `--boot` 420) and a s
 For a quick profile without `train.py`, run `perf_routes.py` over the routes with the same `LLVM_PROFILE_FILE`:
 `python tools/perf_routes.py run --exe build-gen/savagewind.exe --routes kakariko field hateno korok rito ...`. Regenerate
 instead of merging a new profile with an old one: a merge of the two was worse than the new one alone.
+
+## Linux (`runtime-linux.profdata`)
+
+`tools/linux/package.sh` builds the x86_64 AppImage's runtime with `PGO=use LTO=thin` and this profile
+(`SW_NO_PGO=1` builds it plain). Made with clang 21.1.8 (the build container's version) on a Steam Deck OLED
+(SteamOS 3.9.5, RADV), from four instrumented runs of about two minutes each, native 1280x800, High shadows, the
+upscaler off, the game code built with the default flags: starts into Hyrule Castle, Kakariko, Hateno and Rito,
+scripted walking and camera turns at a 90 and a 45 frame cap, and one `goto` to another place in each (loading,
+first draws). The switches of `runtime/benchopt.h` at their defaults. Trained on `test` 639bdbb with the Steam Deck
+changes on top (2026-12-08).
+
+Measured on that Deck at 15 W against the plain build of the same source (no profile, no LTO), Hyrule Castle,
+uncapped, two starts each (with the profile made the same way on the base before, 381b85c): 76.0 -> 80.2 fps (+5.5%), the render thread's CPU time a frame 12.5 -> 9.8 ms (-21%),
+all threads 48.9 -> 46.9 ms.
+
+To make it again, inside the build container (which has `libclang-rt-21-dev` for the instrumented link):
+
+```
+make PGO=gen B=build/linux/x86_64/pgogen DEPS=$PWD/build/linux/x86_64/deps ARCH=x86_64 build/linux/x86_64/pgogen/savagewind
+# run it with LLVM_PROFILE_FILE=<dir>/rt-%p.profraw and SAVAGEWIND_EXIT_AT=<script frame>, or play 3000 frames or more
+llvm-profdata-21 merge -o tools/pgo/runtime-linux.profdata <dir>/*.profraw
+```
