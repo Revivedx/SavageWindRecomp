@@ -19,6 +19,22 @@ of tools/test_layout.py).
 instead of the Cpu, so clang can hold them in host registers (docs/RECOMP-LOCALS.md). --reg-locals N: how many
 registers (default 6); --no-callee-saved-trust: reload X19-X29 and SP after every call too. The Makefile's
 RECOMP_LOCALS=1 (the default) passes --locals, and the start screen's build (runtime/gamebuild.c) the same.
+
+--regabi (with --locals; the Makefile's GENREGABI=1, compiled with -DSW_REGABI=1): every function is
+uint64_t f(Cpu *c, GFN_PARAMS) (runtime/cpu.h): five slots carry X0, X1, X2, SP and X19 (regs.SLOTS) in host registers
+and X0 comes back as the return value. A first pass over the module finds the registers each function keeps in locals
+(Module.wants); a direct call or tail call hands its callee those in the slots instead of storing them to the Cpu,
+and the callee starts its locals from them instead of loading them. --no-reg-ret: a caller loads X0 from the Cpu
+after a call as before (the callee still returns it). --wants-out DIR: only that first pass, written to
+DIR/<module>.wants; --wants-in DIR: the first pass's results of every module, read back (gen_only.py runs the modules
+that way, so a call into another module knows what its callee takes).
+
+--plt-direct (with --wants-in): a PLT stub (adrp x16; ldr x17, [x16, #o]; add x16, x16, #o; br x17) whose import the
+loader binds to a function of the game code (runtime/loader.c resolve: the module's own symbol, else the first
+module in load order that defines it) calls that function directly instead of through rt_dispatch, and takes what it
+takes. It checks that the slot holds that address (a runtime that replaces the function with a host one binds it
+elsewhere: HLE_FUNC, and hle_override re-points the slot) and goes through rt_dispatch otherwise. --plt-hle FILE: names the runtime replaces (HLE_FUNC), left to
+rt_dispatch without the check.
 """
 import argparse
 import bisect
@@ -60,14 +76,31 @@ def fname(a):
 
 
 SETJMP_SYMS = ('setjmp', '_setjmp', '__setjmp')
+# A lifted instruction that works on the FP/SIMD registers (simd_c.py's helpers and accessors)
+CPU_OWN_USES = 9000
+FP_OP = re.compile(r'c->v\[|\bV[A-Z]*[0-9]*\(|\b(?:fp|sl|rt_v)\w*\(')
 
 
-def setjmp_call(t, ret):
+def setjmp_call(t, ret, regabi=False):
     """A call to the guest setjmp. The recompiled code can't resume in the middle of a function, where the guest
     longjmp returns to, so the call gets a host setjmp in the C function of the caller (runtime/hle/setjmp.c):
     the guest longjmp (HLE) restores the registers the guest setjmp saved and jumps back here with x0 set."""
+    call = f'{fname(t)}(c, REGABI_CPU(c))' if regabi else f'{fname(t)}(c)'
     return (f'{{ jmp_buf *hb_ = rt_setjmp_slot(c, c->x[0]); '
-            f'if (!setjmp(*hb_)) {{ c->x[30] = {hx(ret)}; {fname(t)}(c); }} }}')
+            f'if (!setjmp(*hb_)) {{ c->x[30] = {hx(ret)}; {call}; }} }}')
+
+
+def regabi_patch(text):
+    """A patch site's C (tools/patches.py, written for void f(Cpu *c)) for --regabi: the guest functions it calls
+    and declares, rt_dispatch and its returns in the calling convention of the functions around it. It runs on the
+    Cpu, so the slots carry the Cpu's values and X0 is returned from it."""
+    text = re.sub(r'extern void (f_[0-9a-f]+)\(Cpu \*\);', r'extern uint64_t \1(Cpu *, GFN_PARAMS);', text)
+    text = re.sub(r'\b(f_[0-9a-f]+)\(c\)', r'\1(c, REGABI_CPU(c))', text)
+    # (a hook that takes the native function: the call may follow other statements, as tools/patches.py _replace_call's
+    # store of x30 does)
+    text = re.sub(r'(\(Cpu \*, void \(\*\)\(Cpu \*\)\); [^{}]*?\(c, )(f_[0-9a-f]+)\)', r'\1(void (*)(Cpu *))\2)', text)
+    text = text.replace('rt_dispatch(c)', 'rt_dispatch(c, REGABI_CPU(c))')
+    return re.sub(r'\breturn;', 'return c->x[0];', text)
 
 
 def sanitize(sym):
@@ -104,6 +137,14 @@ class Module:
         self.sites, self.patches = {}, {}  # (main: tools/game_sites.py, tools/patches.py)
         self.locals = locals_  # Locals, or None: registers and flags stay in the Cpu
         self.entry_flags = {}  # (_entry_flags)
+        self.regabi = False    # --regabi: the register-passing calling convention (runtime/cpu.h GFN_PARAMS)
+        self.reg_ret = True    # (--regabi) a caller takes X0 from the call's return value
+        self.wants = {}        # (--regabi) function -> the registers it takes from its slots (the first pass)
+        self.pass1 = False     # (--regabi) the first pass: emit_function only fills wants
+        self.measure_liveness = False   # (--regabi first pass) _liveness
+        self.disp_fwd = False  # (--regabi) indirect calls through rt_dispatch_r with the slots
+        self.live_after, self.reads_scratch = Counter(), []
+        self.plt = {}          # (--plt-direct) PLT stub -> (GOT slot, the function the loader binds it to)
 
     def in_text(self, a):
         return self.lo <= a < self.hi and a % 4 == 0
@@ -137,6 +178,24 @@ class Module:
             page = sext(((w >> 29) & 3) | ((w >> 5) & 0x7FFFF) << 2, 21) << 12
             if (a & ~0xFFF) + page + ((ld >> 10) & 0xFFF) * 8 in slots:
                 out.add(a)
+        return out
+
+    def plt_stubs(self):
+        """PLT stubs of this module: address -> (its GOT slot, the JUMP_SLOT relocation's symbol index)."""
+        n, b = self.nso, self.base
+        slots = {b + off: si for off, typ, si, add in n.relocs if typ == R_AARCH64_JUMP_SLOT and si < len(n.syms)}
+        out = {}
+        for a in range(self.lo, self.hi - 12, 4):
+            w = self.word(a)
+            if (w & 0x9F00001F) != 0x90000010 or self.word(a + 12) != 0xD61F0220:  # adrp x16 ... br x17
+                continue
+            ld, add = self.word(a + 4), self.word(a + 8)
+            if (ld & 0xFFC003FF) != 0xF9400211 or (add & 0xFFC003FF) != 0x91000210:  # ldr x17, [x16, #o]; add x16, x16, #o
+                continue
+            page = sext(((w >> 29) & 3) | ((w >> 5) & 0x7FFFF) << 2, 21) << 12
+            slot = (a & ~0xFFF) + page + ((ld >> 10) & 0xFFF) * 8
+            if slot in slots and slot == (a & ~0xFFF) + page + ((add >> 10) & 0xFFF):
+                out[a] = (slot, slots[slot])
         return out
 
     def lift(self, a):
@@ -468,9 +527,14 @@ class Module:
         raise Unsupported(k)
 
     def emit_function(self, entry, end, labels, tables, hle):
+        if entry in self.plt and end - entry == 16 and not self.pass1:
+            return self._emit_plt(entry)
         if entry in hle:
             self._refs = set()
-            return [f'void {fname(entry)}(Cpu *c) {{', f'    {sanitize(hle[entry])}(c);', '}']
+            if self.regabi:
+                return [f'uint64_t {fname(entry)}(CPU_ARG, GFN_PARAMS) {{', f'    {sanitize(hle[entry])}(c);',
+                        '    return c->x[0];', '}']
+            return [f'void {fname(entry)}(CPU_ARG) {{', f'    {sanitize(hle[entry])}(c);', '}']
         # Jump tables are emulated (jump_table), so their cases are known; one whose emulation missed some still
         # reaches the right instruction through the all-instruction fallback: a label on every instruction and a
         # switch over all of them. With an unresolved table ('all') that is the function's normal path. Otherwise
@@ -479,12 +543,40 @@ class Module:
         refs = set()
         if not tables or 'all' in tables.values():
             out = self._emit_body(entry, end, labels, tables, refs, 'plain')
+        elif self.pass1:
+            out = self._emit_body(entry, end, labels, tables, refs, 'fast')
         else:
-            out = [f'static void {fname(entry)}_r(Cpu *c);']
+            out = [f'static uint64_t {fname(entry)}_r(CPU_ARG, GFN_PARAMS);' if self.regabi else
+                   f'static void {fname(entry)}_r(CPU_ARG);']
             out += self._emit_body(entry, end, labels, tables, refs, 'fast')
             out += self._emit_body(entry, end, labels, tables, refs, 'resume')
         self._refs = refs
         return out
+
+    def _emit_plt(self, entry):
+        """A PLT stub bound to a function of the game code (--plt-direct): x16 and x17 as the stub sets them, then a
+        tail call of that function with the slots as they came (it takes what its callee takes: generate()), or
+        rt_dispatch where the slot holds another address, after storing what the callers did not."""
+        slot, t = self.plt[entry]
+        self._refs = {t}
+        w, wt = self.wants.get(entry, set()), self.wants.get(t, set())
+        if self.regabi:
+            head = f'uint64_t {fname(entry)}(CPU_ARG, GFN_PARAMS) {{'
+            # (what the callee takes: from the stub's own slots, or from the Cpu should the two ever differ)
+            args = ', '.join(f'a{k}_' if r in w else regs.cpu(r) if r in wt else 'REGABI_J' for k, r in enumerate(regs.SLOTS))
+            call = f'{fname(t)}(c, {args})'
+            store = ''.join(f'{regs.cpu(r)} = a{k}_; ' for k, r in enumerate(regs.SLOTS) if r in w)
+            disp = 'rt_dispatch(c, REGABI_JUNK)'
+        else:
+            head, call, store, disp = f'void {fname(entry)}(CPU_ARG) {{', f'{fname(t)}(c)', '', 'rt_dispatch(c)'
+        self.stats['plt_direct'] += 1
+        return [head, f'    FN_ENTER({hx(entry)});',
+                f'    uint64_t t_ = LD64({hx(slot)});',
+                f'    c->x[16] = {hx(slot)}; c->x[17] = t_;',
+                # (a better thread waiting for this one's core: rt_dispatch hands it over, as at every call it makes)
+                f'    if (__builtin_expect(t_ == {hx(t)} && !c->preempt, 1)) '
+                f'{{ __attribute__((musttail)) return {call}; }}',
+                f'    {store}c->pc = t_; __attribute__((musttail)) return {disp};', '}']
 
     def _flow(self, entry, end, tables):
         """Successors of each instruction of entry..end inside it (gen.py --locals). Index n = (end - entry) / 4 stands
@@ -513,6 +605,53 @@ class Module:
                 succ.append([])
         succ.append([])
         return succ
+
+    RET_LIVE = frozenset({0, 1} | set(range(19, 30)) | {regs.SP})
+    ANALYZED = frozenset(set(range(1, 19)) | {30})
+
+    def _liveness(self, entry, end, tables, body):
+        """(--regabi, first pass) which registers a caller reads after each of this function's calls before it
+        writes them, under two models of what a call itself reads (nothing, or X0-X7): self.live_after[model] counts
+        call sites per register; self.reads_scratch: functions that read X9-X18 on entry (not AAPCS64)."""
+        n = (end - entry) // 4
+        texts = [''] * (n + 1)
+        for i, line in body:
+            if i is not None:
+                texts[i] += line
+        succ = self._flow(entry, end, tables)
+        every = set(range(31)) | {regs.SP}
+        calls, exits, svc = [], {}, set()
+        for i, a in enumerate(range(entry, end, 4)):
+            ins = self.lift(a)
+            k = ins.kind
+            if a in self.patches:
+                exits[i] = self.RET_LIVE | set(range(8))
+            elif k in ('bl', 'blr'):
+                calls.append(i)
+            elif k == 'ret':
+                exits[i] = self.RET_LIVE
+            elif k in ('b', 'bcond') and not entry <= ins.target < end:
+                exits[i] = self.RET_LIVE | set(range(9))
+            elif k == 'br':
+                exits[i] = every if tables.get(a) == 'all' else self.RET_LIVE | set(range(9))
+            elif k == 'op' and regs.ESCAPE.search(ins.code or ''):
+                svc.add(i)
+        exits[n] = self.RET_LIVE | set(range(9))
+        for model, cr in (('none', set()), ('args', set(range(8)))):
+            extra = {i: cr for i in calls}
+            extra.update({i: set(range(8)) for i in svc})
+            live = regs.live_in(texts, succ, extra, exits)
+            for i in calls:
+                ind = self.lift(entry + 4 * i).kind == 'blr' or not self.in_text(self.lift(entry + 4 * i).target)
+                for r in (live[i + 1] if i + 1 <= n else set()) & self.ANALYZED:
+                    self.live_after[(model, r)] += 1
+                    if ind:
+                        self.live_after[(model + '-indirect', r)] += 1
+            if model == 'none':
+                scr = live[0] & set(range(9, 19))
+                if scr:
+                    self.reads_scratch.append((entry, sorted(scr)))
+        self.stats['liveness_calls'] += len(calls)
 
     def _flag_plan(self, entry, end, tables, succ):
         """tools/flags.py plan of entry..end over the flow succ (_flow)."""
@@ -546,10 +685,25 @@ class Module:
         if mode == 'resume':
             # (optnone: optimized, its switch made the copy as slow to build as the function used to be, and it is
             # never run in practice. Unoptimized, its frame can reach ~250 KB: guest threads have 256 MB host stacks)
-            head = f'__attribute__((cold, noinline, optnone)) static void {fname(entry)}_r(Cpu *c) {{'
+            head = (f'__attribute__((cold, noinline, optnone)) static uint64_t {fname(entry)}_r(CPU_ARG, GFN_PARAMS) {{'
+                    if self.regabi else
+                    f'__attribute__((cold, noinline, optnone)) static void {fname(entry)}_r(CPU_ARG) {{')
             out = [head, '    goto L_dispatch;']
         else:
-            out = [f'void {fname(entry)}(Cpu *c) {{', f'    FN_ENTER({hx(entry)});']
+            # (CPU_OWN, cpu.h: c is the only way to the Cpu while the function runs. Not where a patch site or a
+            # setjmp calls into the runtime without c, nor around FP/SIMD inline asm, which works on the Cpu)
+            own = not any(a in self.patches or self.lift(a).kind == 'asm'
+                          or (self.lift(a).kind == 'bl' and self.lift(a).target in self.setjmps)
+                          for a in range(entry, end, 4))
+            # (CPU_OWN_FP: FP/SIMD-heavy functions, where clang keeps the SIMD registers' values live in host
+            # registers instead of reloading them from the Cpu and spills them to the stack: their own switch)
+            if own:
+                codes = [self.lift(a).code or '' for a in range(entry, end, 4)]
+                if sum(1 for t in codes if FP_OP.search(t)) * 5 > len(codes):
+                    own = 'fp'
+            kind = 'CPU_OWN_FP' if own == 'fp' else 'CPU_OWN' if own else 'CPU_ARG'
+            out = [f'uint64_t {fname(entry)}({kind}, GFN_PARAMS) {{' if self.regabi else f'void {fname(entry)}({kind}) {{',
+                   f'    FN_ENTER({hx(entry)});']
         all_labels = mode == 'resume' or (mode == 'plain' and bool(tables))
         # Registers and flags in locals (tools/regs.py, tools/flags.py; gen.py --locals): not where the all-instruction
         # fallback switches on c->pc to any instruction, nor around FP/SIMD inline asm, which works on the Cpu.
@@ -581,6 +735,21 @@ class Module:
                 emit(None, '    ' + emit_asm_batch(batch))
                 batch.clear()
 
+        rab = self.regabi
+        disp = 'rt_dispatch(c, REGABI_JUNK)' if rab else 'rt_dispatch(c)'
+        # (--regabi: indirect calls and exits hand rt_dispatch_r the slots as the function has them, X0 comes back)
+        dcall = regs.DISP if rab and self.disp_fwd else disp + ';'
+        dtail = regs.DISP_TAIL if rab and self.disp_fwd else f'__attribute__((musttail)) return {disp};'
+        passed = {}   # (--regabi) instruction -> registers its call or tail calls hand over in the slots
+
+        def tail(t, i):
+            """A tail call of the function at t from instruction i."""
+            if not rab:
+                return f'__attribute__((musttail)) return {fname(t)}(c);'
+            w = self.wants.get(t, set())
+            passed[i] = passed[i] & w if i in passed else set(w)
+            return f'{regs.TAIL}{t:x}\x00'
+
         def jump(t, i):
             if entry <= t < end:
                 back = t <= entry + 4 * i
@@ -599,13 +768,14 @@ class Module:
                     return f'__asm__ volatile("" ::: "memory"); {pre}goto L_{t:x};'
                 return f'{pre}goto L_{t:x};'
             if not self.in_text(t):
-                return f'{publish(i)}{spill}c->pc = {hx(t)}; __attribute__((musttail)) return rt_dispatch(c);'
+                return f'{publish(i)}{spill}c->pc = {hx(t)}; {dtail}'
             refs.add(t)
-            return f'{publish(i)}{spill}__attribute__((musttail)) return {fname(t)}(c);'
+            return f'{publish(i)}{spill}{tail(t, i)}'
 
         if all_labels:
             labels = set(range(entry, end, 4))
-        miss = f'__attribute__((musttail)) return {fname(entry)}_r(c);' if mode == 'fast' else 'goto L_dispatch;'
+        miss = (f'__attribute__((musttail)) return {fname(entry)}_r(c{", REGABI_JUNK" if rab else ""});'
+                if mode == 'fast' else 'goto L_dispatch;')
         last = None
         for i, a in enumerate(range(entry, end, 4)):
             ins = self.lift(a)
@@ -615,6 +785,8 @@ class Module:
             if a in self.patches:  # hand-written replacement for one instruction (tools/patches.py)
                 flush()
                 text = self.patches[a](self, a)
+                if rab:
+                    text = regabi_patch(text)
                 if local:
                     # it calls into the runtime with c, which may read and write any register: it runs on the Cpu,
                     # after a spill and with the flags published, and every register is loaded again after it,
@@ -656,15 +828,20 @@ class Module:
                 if t in self.setjmps:
                     refs.add(t)
                     # (the longjmp lands in it with the registers the setjmp saved in the Cpu: all are loaded again)
-                    emit(i, f'    {spill}{opaque}{setjmp_call(t, a + 4)}{end_opaque}{reload}{fload(i)}')
+                    emit(i, f'    {spill}{opaque}{setjmp_call(t, a + 4, rab)}{end_opaque}{reload}{fload(i)}')
                 elif self.in_text(t):
                     refs.add(t)
-                    emit(i, f'    c->x[30] = {hx(a + 4)}; {publish(i)}{spill}{fname(t)}(c);{reload_call}{fload(i)}')
+                    if rab:
+                        passed[i] = set(self.wants.get(t, set()))
+                        call = f'{regs.CALL}{t:x}\x00'
+                    else:
+                        call = f'{fname(t)}(c);'
+                    emit(i, f'    c->x[30] = {hx(a + 4)}; {publish(i)}{spill}{call}{reload_call}{fload(i)}')
                 else:
-                    emit(i, f'    c->x[30] = {hx(a + 4)}; {spill}c->pc = {hx(t)}; rt_dispatch(c);{reload_call}'
+                    emit(i, f'    c->x[30] = {hx(a + 4)}; {spill}c->pc = {hx(t)}; {dcall}{reload_call}'
                             f'{fload(i)}')
             elif k == 'blr':
-                emit(i, f'    c->pc = {ins.target}; c->x[30] = {hx(a + 4)}; {spill}rt_dispatch(c);{reload_call}'
+                emit(i, f'    c->pc = {ins.target}; c->x[30] = {hx(a + 4)}; {spill}{dcall}{reload_call}'
                         f'{fload(i)}')
             elif k == 'br':
                 jt = tables.get(a)
@@ -676,9 +853,9 @@ class Module:
                     emit(i, f'    switch ({ins.target}) {{ {cases} default: break; }}')
                     emit(i, f'    {publish(i)}{spill}c->pc = {ins.target}; {miss}')
                     continue
-                emit(i, f'    {publish(i)}{spill}c->pc = {ins.target}; __attribute__((musttail)) return rt_dispatch(c);')
+                emit(i, f'    {publish(i)}{spill}c->pc = {ins.target}; {dtail}')
             elif k == 'ret':
-                emit(i, f'    {spill}return;')
+                emit(i, f'    {spill}return c->x[0];' if rab else f'    {spill}return;')
             last = k
         flush()
         n = (end - entry) // 4
@@ -691,7 +868,17 @@ class Module:
                     texts[i] += line
             clean = {i for i, a in enumerate(range(entry, end, 4))
                      if a in self.patches or self.lift(a).kind in ('bl', 'blr') or regs.RELOAD in texts[i]}
-            rp = regs.plan(texts, succ, clean, self.locals.n, self.locals.kept)
+            wants_of = (lambda h: self.wants.get(int(h, 16), set())) if rab else None
+            rp = regs.plan(texts, succ, clean, self.locals.n, self.locals.kept,
+                           self.wants.get(entry, ()) if rab else None, passed, wants_of, rab and self.reg_ret)
+            if self.pass1:
+                # (--regabi, first pass: what this function will take from its slots, for its callers' calls)
+                w = set(rp.regs) & set(regs.SLOTS)
+                if w:
+                    self.wants[entry] = w
+                if self.measure_liveness:
+                    self._liveness(entry, end, tables, body)
+                return []
             if fl:
                 out.append('    ' + fp.decl())
                 self.stats['local_flag_functions'] += 1
@@ -704,15 +891,33 @@ class Module:
                 out.append('    ' + rp.decl())
                 self.stats['local_reg_functions'] += 1
                 self.stats['reg_spills'] += sum(len(s) for s in rp.spill)
+                self.stats['reg_args'] += len(rp.args)
             out += [line if i is None else rp.resolve(i, line) for i, line in body]
+            if rab:
+                self.stats['reg_args_passed'] += sum(len(v) for v in passed.values())
+        elif self.pass1:
+            if self.measure_liveness:
+                self._liveness(entry, end, tables, body)
+            return []
+        elif rab:
+            # (no locals: the calls' slots carry the Cpu's values)
+            np = regs.Plan([], [set()] * (n + 1), frozenset(), (), lambda h: self.wants.get(int(h, 16), set()))
+            out += [line if i is None else np.resolve(i, line) for i, line in body]
         else:
             out += [line for _, line in body]
         if all_labels:
             out.append('L_dispatch:')
             cases = ' '.join(f'case {hx(t)}: goto L_{t:x};' for t in range(entry, end, 4))
             out.append(f'    switch (c->pc) {{ {cases} default: break; }}')
-            out.append('    __attribute__((musttail)) return rt_dispatch(c);')
+            out.append(f'    __attribute__((musttail)) return {disp};')
         out.append('}')
+        if mode != 'resume':
+            # Not CPU_OWN where the function reaches the Cpu more than CPU_OWN_USES times: clang's capture tracking
+            # has to walk every use, and one cold function of ~10,000 kept it busy for over ten minutes.
+            if '(CPU_OWN' in out[0]:
+                if sum(l.count('c->') + l.count('(c)') + l.count('(c,') for l in out) > CPU_OWN_USES:
+                    out[0] = out[0].replace('(CPU_OWN_FP', '(CPU_ARG').replace('(CPU_OWN', '(CPU_ARG')
+            self.stats[re.split('[,)]', out[0][out[0].index('(') + 1:])[0].lower() + '_functions'] += 1
         return out
 
 
@@ -731,6 +936,42 @@ def single_with_locals(code, loc=None):
     rp = regs.plan([body, tail], [[1], []], clean, loc.n, loc.kept)
     decl = (fp.decl() + ' ' if fp.used else '') + (rp.decl() + ' ' if rp.regs else '')
     return f'{decl}{rp.resolve(0, body)} {rp.resolve(1, tail)}'
+
+
+def read_wants(path):
+    """A --wants-out file: function address -> the registers it takes from its slots."""
+    out = {}
+    for line in open(path):
+        a, mask = line.split()
+        out[int(a, 16)] = {r for k, r in enumerate(regs.SLOTS) if int(mask) >> k & 1}
+    return out
+
+
+def plt_targets(m, name, nso_path, opts, wants_all):
+    """--plt-direct: m's PLT stubs whose import the loader binds to a game function (runtime/loader.c resolve) ->
+    (GOT slot, that function). wants_all: every module's functions (--wants-in), which the target must be one of."""
+    hle_names = set()
+    if getattr(opts, 'plt_hle', None):
+        hle_names = {l.strip() for l in open(opts.plt_hle) if l.strip() and not l.startswith('#')}
+    exefs = os.path.dirname(nso_path)
+    defs = []   # (module, {symbol: address}) in load order
+    for n, b in opts.layout_mods:
+        nn = m.nso if n == name else Nso(os.path.join(exefs, n))
+        defs.append((n, {sym: b + v for sym, info, shndx, v, size in nn.syms if shndx and sym}))
+    funcs = set().union(*wants_all.values()) if wants_all else set()
+    out = {}
+    for stub, (slot, si) in m.plt_stubs().items():
+        sym, info, shndx, value, size = m.nso.syms[si]
+        if shndx:
+            t = m.base + value
+        elif sym in hle_names or not sym:
+            continue
+        else:
+            t = next((d[sym] for _, d in defs if sym in d), None)
+        if t is None or t not in funcs:
+            continue
+        out[stub] = (slot, t)
+    return out
 
 
 def write_if_changed(path, text):
@@ -820,6 +1061,11 @@ def generate(name, nso, base, outdir, opts, sites=None):
     t0 = time.time()
     loc = Locals(opts.reg_locals, not opts.no_callee_saved_trust) if opts.locals and opts.reg_locals >= 0 else None
     m = Module(name, nso, base, opts.simd, loc)
+    neutral = getattr(opts, 'regabi_neutral', False)
+    m.regabi = bool((getattr(opts, 'regabi', False) or neutral) and loc)
+    m.reg_ret = not getattr(opts, 'no_reg_ret', False) and not neutral
+    m.measure_liveness = bool(getattr(opts, 'measure_liveness', False))
+    m.disp_fwd = m.regabi and not neutral and not getattr(opts, 'no_disp_fwd', False)
     if name == 'main':
         m.sites = sites if sites is not None else main_sites(m.nso, base, opts)[1]
         m.patches = patches.table(m.sites) if m.sites else {}
@@ -839,6 +1085,51 @@ def generate(name, nso, base, outdir, opts, sites=None):
     order = sorted(entries)
     if opts.limit:
         order = order[:opts.limit]
+    wants_all = {}   # (--wants-in) module -> its functions -> what they take
+    if m.regabi and getattr(opts, 'wants_in', None):
+        m.wants = {}
+        for n, _ in opts.layout_mods:   # (addresses are the guest's: one dict for every module)
+            wa = read_wants(os.path.join(opts.wants_in, f'{n}.wants'))
+            wants_all[n] = set(wa)
+            m.wants.update({a: w for a, w in wa.items() if w})
+    elif m.regabi and not neutral:
+        # (--regabi) first pass: the registers every function takes from its slots, before any call to it is written
+        t1 = time.time()
+        saved = Counter(m.stats)
+        m.pass1 = True
+        for a in order:
+            end, labels, tables = entries[a]
+            m.emit_function(a, end, labels, tables, hle)
+        m.pass1 = False
+        if m.measure_liveness:
+            for model in ('none', 'args', 'none-indirect'):
+                print(f'{name}: live after a call ({model}): ' + ', '.join(
+                    f'{regs.name(r)} {m.live_after[(model, r)]}' for r in sorted(m.ANALYZED) if m.live_after[(model, r)]),
+                    file=sys.stderr)
+            print(f'{name}: {len(m.reads_scratch)} functions read X9-X18 on entry: '
+                  + ' '.join(f'{a:x}{v}' for a, v in m.reads_scratch[:12]), file=sys.stderr)
+            print(f'{name}: {m.stats["liveness_calls"]} call sites', file=sys.stderr)
+        m.stats = saved
+        w = Counter(r for v in m.wants.values() for r in v)
+        print(f'{name}: regabi: {len(m.wants)} functions take registers from their slots '
+              f'({", ".join(f"{regs.name(r)} {n}" for r, n in sorted(w.items()))}), {time.time() - t1:.0f}s',
+              file=sys.stderr, flush=True)
+        if getattr(opts, 'wants_out', None):
+            os.makedirs(opts.wants_out, exist_ok=True)
+            with open(os.path.join(opts.wants_out, f'{name}.wants'), 'w') as f:
+                for a in order:
+                    w = m.wants.get(a, set())
+                    f.write(f'{a:x} {sum(1 << k for k, r in enumerate(regs.SLOTS) if r in w)}\n')
+            print(f'{name}: wrote {opts.wants_out}/{name}.wants', file=sys.stderr)
+            return
+    if getattr(opts, 'plt_direct', False) and wants_all:
+        m.plt = plt_targets(m, name, nso, opts, wants_all)
+        for stub, (slot, t) in m.plt.items():   # (a bound stub takes what its callee takes)
+            if m.wants.get(t):
+                m.wants[stub] = set(m.wants[t])
+            else:
+                m.wants.pop(stub, None)
+        print(f'{name}: plt-direct: {len(m.plt)} stubs bound to game functions', file=sys.stderr, flush=True)
     nchunks = 0
     ci = 0
     pending = None  # (address, lines, refs) of a big function that starts the next file
@@ -869,8 +1160,9 @@ def generate(name, nso, base, outdir, opts, sites=None):
         text = ['#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
         if any('rt_setjmp_slot(' in l for l in body):
             text += ['#include <setjmp.h>\njmp_buf *rt_setjmp_slot(Cpu *c, uint64_t gbuf);\n']
-        text += [f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs)]
-        text += [f'void {sanitize(hle[a])}(Cpu *c);\n' for a in sorted(set(hle) & set(fns))]
+        text += [f'uint64_t {fname(r)}(CPU_ARG, GFN_PARAMS);\n' if m.regabi else f'void {fname(r)}(CPU_ARG);\n'
+                 for r in sorted(refs)]
+        text += [f'void {sanitize(hle[a])}(CPU_ARG);\n' for a in sorted(set(hle) & set(fns))]
         text += ['\n'.join(body), '\n']
         write_if_changed(path, ''.join(text))
         nchunks += 1
@@ -884,13 +1176,13 @@ def generate(name, nso, base, outdir, opts, sites=None):
     with io.StringIO() as f:
         f.write('#include "cpu.h"\n')
         for a in order:
-            f.write(f'void {fname(a)}(Cpu *c);\n')
+            f.write(f'uint64_t {fname(a)}(Cpu *c, GFN_PARAMS);\n' if m.regabi else f'void {fname(a)}(Cpu *c);\n')
         # (a module without functions still gets its arrays: C has no empty initializer)
         f.write(f'const uint64_t {name}_fn_addrs[] = {{\n')
         f.write(',\n'.join(hx(a) for a in order) or '0')
         f.write('};\n')
         f.write(f'const GuestFn {name}_fn_ptrs[] = {{\n')
-        f.write(',\n'.join(fname(a) for a in order) or '0')
+        f.write(',\n'.join(f'(GuestFn){fname(a)}' if m.regabi else fname(a) for a in order) or '0')
         f.write('};\n')
         f.write(f'const uint64_t {name}_fn_count = {len(order)};\n')
         write_if_changed(os.path.join(outdir, f'{name}_table.c'), f.getvalue())
@@ -926,6 +1218,16 @@ def main():
     ap.add_argument('--locals', action='store_true')  # registers and flags in C locals (tools/regs.py, tools/flags.py)
     ap.add_argument('--reg-locals', type=int, default=regs.LOCALS)  # (with --locals) registers per function
     ap.add_argument('--no-callee-saved-trust', action='store_true')  # (with --locals) reload X19-X29, SP after calls
+    ap.add_argument('--regabi', action='store_true')  # (with --locals) X0-X2, SP, X19 in host registers (cpu.h GFN_PARAMS)
+    ap.add_argument('--no-reg-ret', action='store_true')  # (with --regabi) callers load X0 from the Cpu after a call
+    # (bench) the convention's signatures and returns, nothing in the slots: the other library of an A/B against --regabi
+    ap.add_argument('--regabi-neutral', action='store_true')
+    ap.add_argument('--wants-out')   # (with --regabi) the first pass only, to DIR/<module>.wants
+    ap.add_argument('--measure-liveness', action='store_true')   # (with --regabi) registers read after calls
+    ap.add_argument('--no-disp-fwd', action='store_true')   # (with --regabi) indirect calls through rt_dispatch
+    ap.add_argument('--wants-in')    # (with --regabi) every module's first pass from DIR
+    ap.add_argument('--plt-direct', action='store_true')   # (with --wants-in) PLT stubs call their game function
+    ap.add_argument('--plt-hle')     # (with --plt-direct) names the runtime replaces: left to rt_dispatch
     args = ap.parse_args()
     if len(args.paths) != (1 if args.name in ('layout', 'all') else 2):
         ap.error('wrong number of arguments')
@@ -945,11 +1247,22 @@ def main():
                     if n not in present and os.path.isdir(os.path.join(outdir, n)):
                         shutil.rmtree(os.path.join(outdir, n))
                 hle = args.hle
+                args.layout_mods = [(n, b) for n, b, *_ in lay]
+                if args.regabi and args.plt_direct and not args.wants_in:
+                    # (every module's first pass before any module is written: --wants-out, then --wants-in)
+                    args.wants_out = os.path.join(outdir, 'wants')
+                    plt, args.plt_direct = args.plt_direct, False
+                    for n, base, size, build_id in lay:
+                        args.hle = hle if n != 'main' else None
+                        generate(n, os.path.join(exefs, n), base, os.path.join(outdir, n), args,
+                                 sites if n == 'main' else None)
+                    args.wants_in, args.wants_out, args.plt_direct = args.wants_out, None, plt
                 for n, base, size, build_id in lay:
                     args.hle = hle if n != 'main' else None
                     generate(n, os.path.join(exefs, n), base, os.path.join(outdir, n), args,
                              sites if n == 'main' else None)
             return
+        args.layout_mods = [(n, b) for n, b, s, i in layout.read(args.paths[0])]
         lay = {n: (b, i) for n, b, s, i in layout.read(args.paths[0])}
         if args.name not in lay:
             raise layout.LayoutError(f'{args.paths[0]} has no module {args.name}')

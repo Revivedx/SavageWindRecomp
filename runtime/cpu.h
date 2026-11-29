@@ -144,7 +144,18 @@ typedef uint8_t __attribute__((may_alias)) u8a;
 // Function-entry profiler (runtime/fnprof.c, SAVAGEWIND_FNPROF): one predictable branch per call when off.
 extern volatile int g_fnprof;
 void fnprof_hit(uint64_t addr, uint64_t lr, uint64_t x0);
+// -DSW_FNPROF=0: no check at all (a load through the GOT, a load, a compare and a branch at every call of 126,000
+// functions, for a developer tool; on the Steam Deck it was 5-8% of the main thread's instructions and 2-3% of its
+// cycles). The `if (0)` keeps each function's statements as they were, so a profile of the game code (clang's
+// -fprofile-instr-use matches functions by the shape of their statements) still applies.
+#ifndef SW_FNPROF
+#define SW_FNPROF 1
+#endif
+#if SW_FNPROF
 #define FN_ENTER(a) do { if (__builtin_expect(g_fnprof, 0)) fnprof_hit(a, c->x[30], c->x[0]); } while (0)
+#else
+#define FN_ENTER(a) do { if (0) fnprof_hit(a, c->x[30], c->x[0]); } while (0)
+#endif
 
 #define LD8(a)  (*(const u8a *)(uintptr_t)(a))
 #define LD16(a) (*(const u16u *)(uintptr_t)(a))

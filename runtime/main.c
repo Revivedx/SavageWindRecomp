@@ -10,6 +10,7 @@
 #include <unistd.h>
 #endif
 
+#include "gamebuild.h"
 #include "gamelib.h"
 #include "achievements.h"
 #include "paths.h"
@@ -379,6 +380,11 @@ enum { LAUNCHER_SETUP, LAUNCHER_CONFIG, LAUNCHER_NONE, LAUNCHER_SHADERS };  // (
 void launcher_run(const char *root, int mode);
 bool launcher_game_ready(const char *root);
 int launcher_prepare(const char *root, const char *src);  // --prepare --game <folder>: the setup, without a window
+static void build_code_progress(double fraction, const char *step) {  // (--build-game-code)
+    static int last = -1;
+    int pc = (int)(fraction * 100);
+    if (pc != last) fprintf(stderr, "[gamebuild] %3d%% %s\n", last = pc, step ? step : "");
+}
 bool launcher_config_key_held(void);  // (macOS: Option held while the app opens)
 // The start's steps before a window, in the log (#1281: a start that stayed without a window logged nothing after the
 // settings): the step it is in, and how long the one before took.
@@ -431,7 +437,7 @@ int main(int argc, char **argv) {
     bool config = false, game_first = false;
     static char arg_root[1024];
     const char *dump = NULL, *seed_out = NULL, *game_src = NULL;
-    bool scan = false, precompile = false, precompile_if_needed = false, add_steam = false, prepare = false;
+    bool scan = false, precompile = false, precompile_if_needed = false, add_steam = false, prepare = false, build_code = false;
     static char cmd_src[1024];  // (setup's folder: made absolute now, rt_paths_init changes the working directory)
     const char *profile = NULL;
     bool json = false, yes = false;
@@ -456,6 +462,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--scan-shaders")) scan = true;
         else if (!strcmp(argv[i], "--add-to-steam")) add_steam = true;
         else if (!strcmp(argv[i], "--precompile-shaders")) precompile = true;
+        else if (!strcmp(argv[i], "--build-game-code")) build_code = true;
         else if (!strcmp(argv[i], "--precompile-shaders-if-needed")) precompile = precompile_if_needed = true;
         else if (!strcmp(argv[i], "--export-pipeline-seed") && i + 1 < argc) seed_out = argv[++i];
         else if (argv[i][0] != '-' && !realpath(argv[i], arg_root)) root = argv[i];  // (relative to where we started)
@@ -518,6 +525,18 @@ int main(int argc, char **argv) {
         bool ok = steam_add_savage_wind(msg, sizeof msg);
         fprintf(stderr, "[steam] %s\n", msg);
         printf("%s\n", msg);
+        return ok ? 0 : 1;
+    }
+    if (build_code) {
+        // (tests) the game code alone, from <root>/exefs into <root>/swgame.*, with this build's flags (Makefile
+        // GENOPT): what Set up game files does after its copy, without the copy, the shaders or a window. For a data
+        // root of its own (SAVAGEWIND_DATA_ROOT), so another build's library and pieces stay as they are.
+        int cores = plat_cpu_count();
+        GameBuildOpts o = {build_code_progress, cores > 1 ? cores : 1};
+        char why[800] = "";
+        uint64_t t0 = plat_now_ns();
+        bool ok = gamebuild_run(root, &o, why, sizeof why);
+        fprintf(stderr, "[gamebuild] %s in %.0f s%s%s\n", ok ? "built" : "failed", (plat_now_ns() - t0) / 1e9, ok ? "" : ": ", why);
         return ok ? 0 : 1;
     }
     if (prepare) {  // a launcher brings the player's own copy: the setup of the start screen, with no window
