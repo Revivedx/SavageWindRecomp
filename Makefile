@@ -218,7 +218,7 @@ NIGHTLY_FLAGS := $(if $(NIGHTLY),-DSW_NIGHTLY='"$(NIGHTLY)"')
 $(shell mkdir -p $(B) && [ -f $(B)/nightly_id ] && [ "$$(cat $(B)/nightly_id)" = '$(NIGHTLY)' ] || echo '$(NIGHTLY)' > $(B)/nightly_id)
 
 RT_OBJ   := $(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC))
-RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn -isystem third_party -isystem third_party/stb $(DEPINC) $(OSFLAGS)
+RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -DSW_RUNTIME -Iruntime -Iruntime/nvn -isystem third_party -isystem third_party/stb $(DEPINC) $(OSFLAGS)
 CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn -isystem third_party -Ithird_party/stb $(DEPINC)
 
 # Optional runtime-only optimization. The generated game library keeps GENFLAGS and its build ID.
@@ -250,6 +250,11 @@ ifeq ($(wildcard $(PGO_PROFILE)),)
 $(error PGO=use needs PGO_PROFILE pointing to a merged runtime profile)
 endif
 RUNTIME_OPTFLAGS += -fprofile-instr-use=$(PGO_PROFILE)
+endif
+# GAMELIB_AB=1 (bench builds): a second game-code library is loaded beside the first (SAVAGEWIND_GAME_LIB_B) and the
+# `gamelib a|b` control command picks whose functions run (runtime/dispatch.c). One read more per indirect call.
+ifeq ($(GAMELIB_AB),1)
+RUNTIME_OPTFLAGS += -DSW_GAMELIB_AB=1
 endif
 LDFLAGS += $(RUNTIME_LINKFLAGS)
 RUNTIME_CONFIG := $(strip $(RUNTIME_OPTFLAGS) $(if $(filter macos,$(PLATFORM)),renderer=$(RENDERER)))  # (macOS: SW_METAL or not)

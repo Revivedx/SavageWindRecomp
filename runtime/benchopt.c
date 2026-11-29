@@ -110,10 +110,31 @@ static void cmd_replay(int argc, char **argv, ControlReply *r) {
     control_field_int(r, "frames", (long long)nvn_replay_frames());
 }
 
+// gamelib [a | b]   which build of the game code runs (bench builds started with SAVAGEWIND_GAME_LIB_B)
+static void cmd_gamelib(int argc, char **argv, ControlReply *r) {
+    extern int dispatch_gamelib(void);  // runtime/dispatch.c
+    extern bool dispatch_gamelib_set(int second);
+    if (argc >= 2) {
+        int b = !strcmp(argv[1], "b") ? 1 : !strcmp(argv[1], "a") ? 0 : -1;
+        if (b < 0) {
+            control_fail(r, "gamelib: a or b");
+            return;
+        }
+        if (!dispatch_gamelib_set(b)) {
+            control_fail(r, "gamelib: there is no second library (a GAMELIB_AB=1 build started with SAVAGEWIND_GAME_LIB_B)");
+            return;
+        }
+    }
+    int cur = dispatch_gamelib();
+    control_field_str(r, "gamelib", cur == 1 ? "b" : "a");
+    control_field_bool(r, "second", cur >= 0);
+}
+
 void benchopt_control_init(void) {
     static const ControlCmd cmds[] = {
         {"opt", "[<name> | all] [0|1]", "Show or flip the switches of runtime/benchopt.h", cmd_opt, 0},
         {"replay", "[on | off]", "Draw the last frame again and again while the game waits (timing, picture checks)", cmd_replay, 0},
+        {"gamelib", "[a | b]", "Which of two loaded builds of the game code runs (bench builds, SAVAGEWIND_GAME_LIB_B)", cmd_gamelib, 0},
     };
     control_register(cmds, (int)(sizeof cmds / sizeof *cmds));
     for (int i = 0; i < OPT_COUNT; i++)
