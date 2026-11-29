@@ -88,7 +88,16 @@ def _cjk_font_evict_prev(gen, a):
     # TextureCache eviction: read previous live node's texWidth (+0x44, i.e. node_link + 0x34) instead of
     # display width (+0x48), so gap reclamation doesn't shift the new glyph on top of the previous glyph.
     assert _word(gen, a) == 0x79407042, hex(_word(gen, a))  # ldrh w2, [x2, #0x38]
-    return '{ c->x[2] = (uint32_t)LD16(c->x[2] + 0x34ull); }'
+    return '{ c->x[2] = (uint32_t)LD16(c->x[2] + 0x34ull); }'    
+
+
+def _cjk_font_evict_tail(gen, a):    
+    # TextureCache line-tail cleanup: recalculate line nextX from tail node's texWidth (+0x44, i.e.    
+    # node_link + 0x34) instead of display width (+0x48), so removing a tail glyph doesn't pull nextX    
+    # backward onto the right half of the new tail glyph.    
+    assert _word(gen, a) == 0x79407129, hex(_word(gen, a))  # ldrh w9, [x9, #0x38]    
+    return '{ c->x[9] = (uint32_t)LD16(c->x[9] + 0x34ull); }'
+    
 
 
 def _quick_sort_enter(gen, a):
@@ -1759,7 +1768,9 @@ PATCHES = {
     'cjk_font_bin': _cjk_font_bin,
     'cjk_font_quad': _cjk_font_quad,
     'cjk_font_evict_width': _cjk_font_evict_width,
-    'cjk_font_evict_prev': _cjk_font_evict_prev,
+    'cjk_font_evict_prev': _cjk_font_evict_prev,    
+    'cjk_font_evict_tail': _cjk_font_evict_tail,
+
 }
 
 
