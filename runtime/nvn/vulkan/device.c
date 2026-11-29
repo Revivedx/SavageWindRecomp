@@ -3273,6 +3273,10 @@ void boot_splash_start(void) {
     if (!getenv("SAVAGEWIND_HIDDEN") && !getenv("SAVAGEWIND_NO_BOOT_SPLASH") && g_settings.boot_picture) {
         gpu_lock();
         boot_splash_open();
+        if (!strcmp(g_video_driver, "wayland")) {
+            ui_window_show();
+            SDL_PumpEvents();
+        }
         boot_hold = true, boot_alpha = 1, boot_hold_since = SDL_GetTicksNS();
         boot_title_at = boot_settled_at = boot_fade_at = boot_draws_prev = 0;
         boot_draws_last = vk_draw_total();
