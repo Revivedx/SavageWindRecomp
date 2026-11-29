@@ -870,10 +870,14 @@ static void poll_pad_sensors(uint64_t now) {
         bool ours = backend.pad_why == PAD_IN_USE && !motion_pad_sensor_only(pad);
         if (ours && backend.rearm_count < 3 && now >= backend.rearm_time &&
             (!backend.sample_time || now - backend.sample_time > PAD_POLL_REARM_NS)) {
+            uint32_t pad_id = backend.pad_id;
+            pthread_mutex_unlock(&g_lock);  // (the toggles are device I/O over USB/Bluetooth: don't hold the lock across them)
             SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, false);
             SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_ACCEL, false);
             bool ok = SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, true) &&
                       SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_ACCEL, true);
+            pthread_mutex_lock(&g_lock);
+            if (backend.pad != pad || backend.pad_id != pad_id) return;  // (the controller changed while unlocked: its newer owner sets the sensors up)
             backend.rearm_time = now + 3000000000ull;  // (3 s cooldown between attempts)
             backend.rearm_count++;
             if (ok) {
@@ -900,8 +904,6 @@ static void poll_pad_sensors(uint64_t now) {
         if (new_gyro && g.started) { double raw[3] = {gyro[0], -gyro[2], gyro[1]}; sensor_gyro(raw, now); }
     }
 }
-
-
 
 void motion_poll(void) {
     static bool initialized, dsu_force;
