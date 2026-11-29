@@ -1006,7 +1006,7 @@ def _rune_no_cd_bomb(gen, a):
     # callers, the stamina wheel's timers among them, and shortening those is what used to break stamina
     # (runtime/assists.c rt_rune_no_cd).
     assert _word(gen, a) == 0xbc696900, hex(_word(gen, a))  # ldr s0, [x8, x9]
-    return ('{ extern int rt_rune_no_cd(void); uint64_t ea = x8 + x9; '
+    return ('{ extern int rt_rune_no_cd(void); uint64_t ea = c->x[8] + c->x[9]; '
             'c->v[0] = rt_rune_no_cd() ? 0u : (uint32_t)LD32(ea); }'
             f'  /* {a:#x}: ldr s0, [x8, x9] (the bombs\' reload time) */')
 
@@ -1017,7 +1017,7 @@ def _rune_no_cd_stasis(gen, a):
     # timer stays at zero, which is what makes the rune usable (runtime/assists.c rt_rune_no_cd).
     assert _word(gen, a) == 0xbd004660, hex(_word(gen, a))  # str s0, [x19, #0x44]
     return ('{ extern int rt_rune_no_cd(void); '
-            'if (!rt_rune_no_cd()) { uint64_t ea = c->x[19] + 0x44ull; ST32(ea, VS32(0)); } }'
+            'if (!rt_rune_no_cd()) { uint64_t ea = c->x[19] + 0x44ull; ST32(ea, (uint32_t)c->v[0]); } }'
             f'  /* {a:#x}: str s0, [x19, #0x44] (rune cooldown reset: stasis) */')
 
 
