@@ -2,6 +2,7 @@
 // or keeps out rain or thunderstorms. No patch in the game's code: once a frame, ksys::world::Manager's current weather
 // is replaced before the game reads it, the way the game's own setWeatherType does (mWeatherType at +0x7d1, its timer
 // at +0x794). A cutscene's own weather (mWeatherSetForDemo at +0x7d6) is left alone, so story scenes keep theirs.
+#include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -15,6 +16,24 @@
 static int logged;  // (changes written to the log this boot: the first few)
 
 static _Thread_local unsigned refresh_options;  // frozen for one refresh, even if the player makes another change
+
+// The weather pane caches its icons until it scrolls or the region/override changes. Request its own redraw
+// after WeatherJob has finished publishing the resolved slots, which include the game's weather overrides.
+enum { HUD_WEATHER_IDLE, HUD_WEATHER_AWAITING_FORECAST, HUD_WEATHER_READY };
+static atomic_int hud_refresh_state;
+
+static bool hud_refresh_transition(int from, int to) {
+    return atomic_load_explicit(&hud_refresh_state, memory_order_relaxed) == from &&
+        atomic_compare_exchange_strong_explicit(&hud_refresh_state, &from, to, memory_order_acq_rel, memory_order_relaxed);
+}
+
+void rt_weather_forecast_published(void) {
+    hud_refresh_transition(HUD_WEATHER_AWAITING_FORECAST, HUD_WEATHER_READY);
+}
+
+int rt_weather_hud_take_refresh(void) {
+    return hud_refresh_transition(HUD_WEATHER_READY, HUD_WEATHER_IDLE);
+}
 
 // Called by WeatherJob before it reads the current slot. Three native rotations regenerate today's and both
 // upcoming days' slots and update the game's saved forecasts. The world clock and the game's override checks
@@ -36,6 +55,7 @@ void rt_weather_forecast_refresh(Cpu *c, uint64_t job, uint64_t world) {
         guest_call(&call, g_site.weather_forecast_rotate);
     }
     refresh_options = 0;
+    atomic_store_explicit(&hud_refresh_state, HUD_WEATHER_AWAITING_FORECAST, memory_order_release);
 }
 
 // Less and More halve and double the odds within a group. A climate with no chance of a kind of weather
@@ -160,4 +180,5 @@ void weather_control_init(void) {
 RT_ON_RESET(weather_reset) {
     logged = 0;
     settings_take_weather_refresh();
+    atomic_store_explicit(&hud_refresh_state, HUD_WEATHER_IDLE, memory_order_relaxed);
 }
