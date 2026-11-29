@@ -514,7 +514,7 @@ SITES = [
     Site('inst_params_add_string', 'call', '94000000/fc000000 aa1403e0 94000000/fc000000 36000000/fff8001f 90000008/9f00001f '
          '91000108/ffc003ff 910043e1 a93aa3b5', 0),
     # Generic layout draw thunk and its native eligibility checks (runtime/ui_layout.c).
-            Site('ui_layout_draw', 'code', '14000000/fc000000 f9013001 b4000001/ff00001f d10403ff a90a7bfd a90b6ffc a90c67fa a90d5ff8', 0),
+    Site('ui_layout_draw', 'code', '14000000/fc000000 f9013001 b4000001/ff00001f d10403ff a90a7bfd a90b6ffc a90c67fa a90d5ff8', 0),
     Site('ui_layout_native', 'code', '39440008 7100011f 39440809 3943f80a 3943fc0b 7a401920 7a400944 7a421964', 0),
     Site('ui_layout_pane', 'code', '39416008 52801029 6a28013f 54000001/ff00001f a9bd7bfd a90157f6 a9024ff4 910003fd', 0),
     # Optional native replacement lifecycle (verified 1.9.0).
