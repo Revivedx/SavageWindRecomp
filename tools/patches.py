@@ -77,6 +77,20 @@ def _cjk_font_quad(gen, a):
             'c->v[8] = (__uint128_t)u_s8; }')
 
 
+def _cjk_font_evict_width(gen, a):
+    # TextureCache eviction: read texWidth (+0x44, i.e. node_link + 0x34) instead of display width (+0x48),
+    # which _cjk_font_quad divides by scale.
+    assert _word(gen, a) == 0x79407221, hex(_word(gen, a))  # ldrh w1, [x17, #0x38]
+    return '{ c->x[1] = (uint32_t)LD16(c->x[17] + 0x34ull); }'
+
+
+def _cjk_font_evict_prev(gen, a):
+    # TextureCache eviction: read previous live node's texWidth (+0x44, i.e. node_link + 0x34) instead of
+    # display width (+0x48), so gap reclamation doesn't shift the new glyph on top of the previous glyph.
+    assert _word(gen, a) == 0x79407042, hex(_word(gen, a))  # ldrh w2, [x2, #0x38]
+    return '{ c->x[2] = (uint32_t)LD16(c->x[2] + 0x34ull); }'
+
+
 def _quick_sort_enter(gen, a):
     # Menu::enter: sample held X before the selector initializes its list.
     assert _word(gen, a) == 0xfc1d0fe8, hex(_word(gen, a))  # str d8, [sp, #-0x30]!
@@ -1744,6 +1758,8 @@ PATCHES = {
     'cjk_font_size': _cjk_font_size,
     'cjk_font_bin': _cjk_font_bin,
     'cjk_font_quad': _cjk_font_quad,
+    'cjk_font_evict_width': _cjk_font_evict_width,
+    'cjk_font_evict_prev': _cjk_font_evict_prev,
 }
 
 
