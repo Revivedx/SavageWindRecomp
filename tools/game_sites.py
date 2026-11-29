@@ -183,6 +183,9 @@ SITES = [
          'bd40ba61 52a87688 1f000500', 1),
     Site('day_cycle_normal', 'code', '90000008/9f00001f bd40c668 f9400108/ffc003ff f9400100 94000000/fc000000 '
          '1e200908 bd40ba60 52800028 39053e68', 1),
+    # Ordinary climate forecast: the selection after the four rate comparisons, before the game's weather locks.
+    Site('weather_forecast', 'code', '4b16010a 4b17014c 6b00019f 5280006c 1a8cc1ac 6b17015f 1a8cd16a '
+         '6b16011f 1a8ad128 6b15033f 1a88b3f5 f942e688 f9401900 94000000/fc000000', 10),
     # arrows' fall (tools/patches.py _arrow_gravity): the load of the gravity added to an arrow's velocity per update
     Site('arrow_fall_gravity', 'code', 'bd410a81 1e212849 bd410e81 1e21280a 94000000/fc000000 36000000/fff8001f f9404288 2d400500', 0),
     # Experimental glide decay (tools/patches.py _glide_overspeed_dec): the paraglider's stick-gated update subtracts
@@ -886,6 +889,7 @@ KNOWN = {
         'quick_menu_capture_alpha': 0x7000e26a38,
         'day_cycle_time_only': 0x70014266d4,
         'day_cycle_normal': 0x7001426788,
+        'weather_forecast': 0x7001428cf8,
         'arrow_fall_gravity': 0x70005ee734,
         'glide_overspeed_dec_181c': 0x7000c866f0,
         'glide_overspeed_dec_1824': 0x7000c867b4,

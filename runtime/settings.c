@@ -160,6 +160,14 @@ static const char *const k_quality[UPQ_COUNT] = {"ultra_quality", "quality", "ba
                                                  "native", "dynamic"};
 
 static const char *const k_text_speed[TEXT_SPEED_COUNT] = {"normal", "fast", "instant"};
+static const char *const k_forecast_frequency[FORECAST_FREQUENCY_COUNT] = {"normal", "less", "more", "never", "always"};
+static const char *const k_rain_intensity[RAIN_INTENSITY_COUNT] = {"normal", "lighter", "heavier"};
+
+static int forecast_option(const char *value, const char *const *keys, int count) {
+    for (int i = 0; i < count; i++)
+        if (!strcmp(value, keys[i])) return i;
+    return 0;
+}
 
 // Debug overrides seed this boot's options; the Controls switches can still change them at once.
 static void pc_controls_env(void) {
@@ -495,6 +503,12 @@ void settings_load(void) {
             g_settings.day_cycle_length = !*end && length >= DAY_CYCLE_DEFAULT && length <= DAY_CYCLE_MAX
                 ? (int)length : DAY_CYCLE_DEFAULT;
         }
+        else if (!strcmp(key, "rain_frequency"))
+            g_settings.rain_frequency = forecast_option(val, k_forecast_frequency, FORECAST_FREQUENCY_COUNT);
+        else if (!strcmp(key, "storm_frequency"))
+            g_settings.storm_frequency = forecast_option(val, k_forecast_frequency, FORECAST_FREQUENCY_COUNT);
+        else if (!strcmp(key, "rain_intensity"))
+            g_settings.rain_intensity = forecast_option(val, k_rain_intensity, RAIN_INTENSITY_COUNT);
         else if (!strcmp(key, "quick_drop")) g_settings.quick_drop = atoi(val) != 0;
         else if (!strcmp(key, "quick_sort")) g_settings.quick_sort = atoi(val) != 0;
         else if (!strcmp(key, "discord_rpc")) g_settings.discord_rpc = atoi(val) != 0;
@@ -948,6 +962,9 @@ bool settings_save_to(const char *path) {
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);
     fprintf(f, "quick_replace = %d\n", g_settings.quick_replace);
     fprintf(f, "day_cycle_length = %d\n", g_settings.day_cycle_length);
+    fprintf(f, "rain_frequency = %s\n", k_forecast_frequency[g_settings.rain_frequency]);
+    fprintf(f, "storm_frequency = %s\n", k_forecast_frequency[g_settings.storm_frequency]);
+    fprintf(f, "rain_intensity = %s\n", k_rain_intensity[g_settings.rain_intensity]);
     fprintf(f, "quick_drop = %d\n", g_settings.quick_drop);
     fprintf(f, "quick_sort = %d\n", g_settings.quick_sort);
     fprintf(f, "discord_rpc = %d\n", g_settings.discord_rpc);

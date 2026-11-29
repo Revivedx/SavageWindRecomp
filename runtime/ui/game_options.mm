@@ -1301,6 +1301,27 @@ void build_items(void) {
                        [](const Item &) { return g_settings.day_cycle_length - 1; },
                        [](const Item &, int x) { g_settings.day_cycle_length = x + 1; }, DAY_CYCLE_DEFAULT - 1));
 
+    static const char *const frequency[] = {"Normal", "Less", "More", "Never", "Always"};
+    static const char *const intensity[] = {"Normal", "Lighter", "Heavier"};
+    v.push_back(choice(P_GAMEPLAY, "Rain frequency",
+                       "Adjusts rain in new forecasts where it occurs naturally. Thunderstorms have their own setting.",
+                       [](const Item &) { return N(frequency); },
+                       [](const Item &, int x) { return tr(frequency[x]); },
+                       [](const Item &) { return g_settings.rain_frequency; },
+                       [](const Item &, int x) { g_settings.rain_frequency = x; }, FORECAST_NORMAL));
+    v.push_back(choice(P_GAMEPLAY, "Thunderstorm frequency",
+                       "Adjusts thunderstorms in new forecasts where they occur naturally. Scripted and fixed weather take priority.",
+                       [](const Item &) { return N(frequency); },
+                       [](const Item &, int x) { return tr(frequency[x]); },
+                       [](const Item &) { return g_settings.storm_frequency; },
+                       [](const Item &, int x) { g_settings.storm_frequency = x; }, FORECAST_NORMAL));
+    v.push_back(choice(P_GAMEPLAY, "Rain intensity",
+                       "Changes the mix of rain and heavy rain in new forecasts.",
+                       [](const Item &) { return N(intensity); },
+                       [](const Item &, int x) { return tr(intensity[x]); },
+                       [](const Item &) { return g_settings.rain_intensity; },
+                       [](const Item &, int x) { g_settings.rain_intensity = x; }, RAIN_NORMAL));
+
     v.push_back(toggle(P_GAMEPLAY, "Quick inventory sorting",
                        "Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_sort; },
@@ -2348,7 +2369,8 @@ void quit_poll(void) {
 // ---- The F1 menu (runtime/ui/menu.mm): the rows of these pages it has none of its own for, through the same Items, so
 // both menus change a setting the same way (the game's Options screen gives way to the F1 menu: rt_pause_button)
 static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text speed", "Keep crouch after camera",
-                                            "Day/night cycle length", "Quick inventory sorting",
+                                            "Day/night cycle length", "Rain frequency", "Thunderstorm frequency",
+                                            "Rain intensity", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick inventory replacement",
                                             "Show the map completion rate", "Discord Rich Presence", "Achievements"};
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",

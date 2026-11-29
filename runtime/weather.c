@@ -14,6 +14,64 @@
 // 7 thunder rain, 8 rain in sunshine. The setting: 0 the game's, 1 no rain, 2 no thunderstorms, 3 + n: n held.
 static int logged;  // (changes written to the log this boot: the first few)
 
+// Less and More halve and double the odds within a group. A climate with no chance of a kind of weather
+// keeps it absent, and a group with no alternative keeps its full share.
+static unsigned forecast_frequency(unsigned count, unsigned total, int mode) {
+    if (count == 0 || count == total) return count;
+    switch (mode) {
+    case FORECAST_LESS: return count * total / (2 * total - count);
+    case FORECAST_MORE: return (2 * count * total + total + count - 1) / (total + count);
+    case FORECAST_NEVER: return 0;
+    case FORECAST_ALWAYS: return total;
+    default: return count;
+    }
+}
+
+static unsigned forecast_share(unsigned count, unsigned total, unsigned target) {
+    return total ? (count * target + total / 2) / total : 0;
+}
+
+// tools/patches.py calls this after the ordinary forecast roll. The guest still applies its weather locks to
+// the returned candidate and chooses whether to use a forecast or explicitly set the weather.
+int rt_weather_forecast(unsigned roll, unsigned clear, unsigned cloudy, unsigned rain, unsigned heavy, int vanilla) {
+    int rain_mode = g_settings.rain_frequency;
+    int storm_mode = g_settings.storm_frequency;
+    int intensity = g_settings.rain_intensity;
+    if (rain_mode == FORECAST_NORMAL && storm_mode == FORECAST_NORMAL && intensity == RAIN_NORMAL) return vanilla;
+
+    // The guest rolls 0..98, with thunder rain taking the slots left after the other four thresholds.
+    enum { ROLLS = 99 };
+    if (roll >= ROLLS || clear > 100 || cloudy > 100 || rain > 100 || heavy > 100) return vanilla;
+    unsigned sum = clear + cloudy + rain + heavy;
+    if (sum > 100) return vanilla;
+    if (sum == 100) {
+        if (heavy) --heavy;
+        else if (rain) --rain;
+        else if (cloudy) --cloudy;
+        else --clear;
+        --sum;
+    }
+    unsigned storm = ROLLS - sum;
+    if (clear == ROLLS || cloudy == ROLLS || rain == ROLLS || heavy == ROLLS || storm == ROLLS) return vanilla;
+
+    // Storms get their own share. Rain frequency applies to the remaining slots, and intensity divides those
+    // rainy slots between rain and heavy rain. Keep the clear-to-cloudy ratio from the climate.
+    unsigned dry = clear + cloudy;
+    unsigned wet = rain + heavy;
+    unsigned next_nonstorm = ROLLS - forecast_frequency(storm, ROLLS, storm_mode);
+    unsigned next_wet = forecast_share(forecast_frequency(wet, sum, rain_mode), sum, next_nonstorm);
+    unsigned next_dry = next_nonstorm - next_wet;
+    unsigned next_clear = forecast_share(clear, dry, next_dry);
+    unsigned next_heavy = forecast_share(heavy, wet, next_wet);
+    if (intensity == RAIN_LIGHTER) next_heavy /= 2;
+    if (intensity == RAIN_HEAVIER) next_heavy += (next_wet - next_heavy + 1) / 2;
+
+    if (roll < next_clear) return 0;
+    if (roll < next_dry) return 1;
+    if (roll < next_nonstorm - next_heavy) return 2;
+    return roll < next_nonstorm ? 3 : 7;
+}
+
 void weather_frame(void) {
     int w = g_settings.weather;
     if (w <= 0 || w >= WEATHER_COUNT || !g_site.world_mgr) return;
