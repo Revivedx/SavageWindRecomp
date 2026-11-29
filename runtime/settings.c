@@ -143,7 +143,12 @@ static const char *const k_audio_out[AUDIO_OUT_COUNT] = {"stereo", "surround_51"
 // shader compile, and the draws that must not be skipped (one-shot targets, texture arrays, compute) wait. Older files
 // have the old default (off) written in them: version 3 files take the new default (a player who turned it on keeps
 // it; one who left it off was on the default, since the menu wrote every key).
-#define SETTINGS_VERSION 4
+// settings_version 5 (2026-11-29): the Savage presets no longer turn on "Fixed high LOD". It took the far models to
+// FAR_MAX (1.5x) over High's actors (1.2x), and the game then left nearby actors out (#1311: rocks and houses popping
+// in by Rito Village, a platform of the scaffold by Woodland Tower vanishing underfoot). Older files on a Savage preset
+// as it was (Fixed high LOD on, everything else the preset's) have it turned off; one set by hand elsewhere stays.
+#define SETTINGS_VERSION 5
+static bool savage_as_it_was(void);
 
 static const char *const k_drawdist[DRAWDIST_COUNT] = {"original", "medium", "high", "potato"};  // (DRAWDIST_*)
 
@@ -818,6 +823,12 @@ void settings_load(void) {
         g_settings.async_shaders = true;
         LOG("[settings] %s: version %d async_shaders 0 -> 1 (the new default)\n", SETTINGS_FILE, version);
     }
+    if (version < 5 && g_settings.fixed_lod) {
+        if (savage_as_it_was()) {
+            g_settings.fixed_lod = false;
+            LOG("[settings] %s: version %d on the Savage preset: fixed_lod 1 -> 0 (#1311)\n", SETTINGS_FILE, version);
+        }
+    }
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
@@ -1141,7 +1152,7 @@ typedef struct {
 #define GP_HIGH DRAWDIST_MEDIUM, SHADOW_HIGH, true, true, true, true, 3 /* 8x */, AA_SMAA, false, UPSCALE_DEFAULT, \
                 UPQ_QUALITY, false, RSCALE_125, true, true, true, true, false
 #define GP_SAVAGE DRAWDIST_HIGH, SHADOW_EXTREME, true, true, true, true, 4 /* 16x */, AA_TAA_OR_SMAA, false, UPSCALE_DEFAULT, \
-                  UPQ_QUALITY, false, RSCALE_100, true, true, true, true, true /* fixed high LOD */
+                  UPQ_QUALITY, false, RSCALE_100, true, true, true, true, false /* fixed high LOD: off (#1311) */
 static const GPreset k_gpreset[GPRESET_COUNT] = {
     {DRAWDIST_POTATO, SHADOW_POTATO, false, false, false, false, 0, AA_OFF, true, UPSCALE_SPATIAL, UPQ_DYNAMIC, true,
      RSCALE_50, false, false, false, false, false, false},
@@ -1207,6 +1218,15 @@ static bool preset_matches(const GPreset *k) {
                       g_settings.rt_opaque == k->rt_opaque && g_settings.rt_indirect == k->rt_indirect &&
                       g_settings.rt_offscreen == k->rt_offscreen && g_settings.rt_samples == k->rt_samples &&
                       g_settings.rt_resolution == k->rt_resolution && g_settings.rt_distance == k->rt_distance);
+}
+
+// (settings_load, version < 5) the settings are a Savage preset as it was before version 5: with Fixed high LOD on
+static bool savage_as_it_was(void) {
+    bool m = false;
+    g_settings.fixed_lod = false;
+    m = preset_matches(&k_gpreset[GPRESET_SAVAGE]) || preset_matches(&k_gpreset[GPRESET_SAVAGE_RT]);
+    g_settings.fixed_lod = true;
+    return m;
 }
 
 int graphics_preset_current(void) {

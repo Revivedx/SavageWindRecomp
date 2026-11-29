@@ -96,7 +96,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: QEMU for the arm64 container (the aarch64 generator helper is frozen in it)
         if: matrix.arch == 'aarch64'
-        uses: docker/setup-qemu-action@v3  # (qemu-user-static is only a virtual package on the newer runner images)
+        uses: docker/setup-qemu-action@v4  # (qemu-user-static is only a virtual package on the newer runner images)
         with:
           platforms: arm64
       - uses: actions/cache@v6
