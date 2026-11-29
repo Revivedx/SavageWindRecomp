@@ -340,6 +340,47 @@ FL_SUB(32, uint32_t, int32_t)
 FL_ADD(64, uint64_t, int64_t)
 FL_ADD(32, uint32_t, int32_t)
 
+// FCMP / FCMPE (tools/simd_c.py fp_cmp; operands already flushed under FPCR.FZ): conditions as host compares of the
+// two numbers. A compare with a NaN is false: unordered is NZCV 0011, so CS, PL, NE, HI, LT, LE, VS hold and the rest
+// don't. Without locals, fcmp32/64 write the packed form to c->nzcv as cmp_s/cmp_d did.
+#define FL_FCMP(N, T, U)                                                                   \
+    CPU_FL void ffcmp##N(Flags *f, T a, T b) {                                                 \
+        U x, y;                                                                            \
+        __builtin_memcpy(&x, &a, sizeof x), __builtin_memcpy(&y, &b, sizeof y);            \
+        f->a = x, f->b = y;                                                                \
+    }                                                                                      \
+    CPU_FL uint64_t nz_fcmp##N(T a, T b) {                                                     \
+        return a == b ? 0x60000000ull : a < b ? 0x80000000ull : a > b ? 0x20000000ull : 0x30000000ull; \
+    }                                                                                      \
+    CPU_FL int fc_fcmp##N(const Flags *f, int cc) {                                            \
+        U x = (U)f->a, y = (U)f->b;                                                        \
+        T a, b;                                                                            \
+        __builtin_memcpy(&a, &x, sizeof a), __builtin_memcpy(&b, &y, sizeof b);            \
+        switch (cc) {                                                                      \
+        case CC_EQ: return a == b;                                                         \
+        case CC_NE: return !(a == b);                                                      \
+        case CC_CS: case CC_PL: return !(a < b);                                           \
+        case CC_CC: case CC_MI: return a < b;                                              \
+        case CC_VS: return a != a || b != b;                                               \
+        case CC_VC: return a == a && b == b;                                               \
+        case CC_HI: return !(a <= b);                                                      \
+        case CC_LS: return a <= b;                                                         \
+        case CC_GE: return a >= b;                                                         \
+        case CC_LT: return !(a >= b);                                                      \
+        case CC_GT: return a > b;                                                          \
+        default: return !(a > b);                                                          \
+        }                                                                                  \
+    }                                                                                      \
+    CPU_FL uint64_t fnz_fcmp##N(const Flags *f) {                                              \
+        U x = (U)f->a, y = (U)f->b;                                                        \
+        T a, b;                                                                            \
+        __builtin_memcpy(&a, &x, sizeof a), __builtin_memcpy(&b, &y, sizeof b);            \
+        return nz_fcmp##N(a, b);                                                           \
+    }                                                                                      \
+    CPU_FL void fcmp##N(Cpu *c, T a, T b) { c->nzcv = nz_fcmp##N(a, b); }
+FL_FCMP(32, float, uint32_t)
+FL_FCMP(64, double, uint64_t)
+
 // Packed flags.
 CPU_FL int fc_nz(const Flags *f, int cc) {
     return fl_cond(cc, f->nz >> 31 & 1, f->nz >> 30 & 1, f->nz >> 29 & 1, f->nz >> 28 & 1);
