@@ -247,6 +247,8 @@ SITES = [
     Site('cjk_font_size', 'code', '53103d01 2a0103e4 94000000/fc000000 f9400660 52800102 b9403381 94000000/fc000000 aa0003f4', 0),
     Site('cjk_font_bin', 'code', '7d406f81 4b080128 f94c826a 79406b8b 9bba296a bd400940 7e21d821 1f012400', 0),
     Site('cjk_font_quad', 'code', '2d42212b 79c03aa9 1e220120 1e200960 1e380009 79009389 79c00329 0b090289', 0),
+    Site('cjk_font_evict_width', 'code', '79407221 34000352 79406222 0b010041 79406142 4b020021 eb10015f 540002e0', 0),
+    Site('cjk_font_evict_prev', 'code', '79406044 79407042 0b020082 79406143 4b020062 51000842 0aa27c43 0b010061', 1),
     # the wait for the ground (tools/patches.py _tp_gate): is the map around Link not loaded yet? (the world pauses for it)
     Site('tp_gate', 'code', 'd10283ff fd002be8 f90037f9 a905fbfd a9075ff8 a90857f6 a9094ff4 910163fd '
          '90000016/9f00001f', 0),
@@ -661,7 +663,7 @@ OPTIONAL_GROUPS = [
     ('stale_actor_helper', 'stale_actor_helper2', 'stale_actor_kind', 'stale_actor_target', 'stale_actor_flag',
      'stale_actor_flag2', 'stale_actor_flag3', 'stale_actor_flag4', 'stale_actor_ai_msg'),
     ('quick_menu_capture_alpha',),
-    ('cjk_font_size', 'cjk_font_bin', 'cjk_font_quad'),
+    ('cjk_font_size', 'cjk_font_bin', 'cjk_font_quad', 'cjk_font_evict_width', 'cjk_font_evict_prev'),
     ('kf_angle',),
     ('demo_move_arrive',),
     ('rail_point_radius',),
@@ -716,6 +718,8 @@ KNOWN = {
         'cjk_font_size': 0x7000017d40,
         'cjk_font_bin': 0x7000017d78,
         'cjk_font_quad': 0x7000017f78,
+        'cjk_font_evict_width': 0x7000018534,
+        'cjk_font_evict_prev': 0x7000018578,
         'ui_layout_draw': 0x70013ee084,
         'ui_layout_native': 0x7000f6f690,
         'ui_layout_pane': 0x7000027d30,
