@@ -9,11 +9,11 @@
     "check": { "file": "exefs/main" }
   },
   "start": {
-    "program": ["savagewind.exe", "Savage_Wind-x86_64.AppImage"],
+    "program": ["savagewind.exe", "Savage_Wind-x86_64.AppImage", "Savage Wind.app", "Savage Wind.app/Contents/MacOS/savagewind"],
     "args": ["--game"]
   },
   "prepare": {
-    "program": ["savagewind.exe", "Savage_Wind-x86_64.AppImage"],
+    "program": ["savagewind.exe", "Savage_Wind-x86_64.AppImage", "Savage Wind.app", "Savage Wind.app/Contents/MacOS/savagewind"],
     "args": ["--prepare", "--game", "{game}"],
     "label": "Copying your game files and building the game code",
     "timeout": 7200
@@ -24,6 +24,7 @@
       "format": "ini",
       "file": [
         { "path": "{install}/savagewind.ini", "if": "{install}/savagewind.exe" },
+        { "path": "{local}/local.savagewind/savagewind.ini", "if": "{install}/Savage Wind.app" },
         { "path": "{local}/savagewind/savagewind.ini" }
       ]
     }
@@ -32,6 +33,9 @@
     "{install}/save",
     "{install}/save-profiles",
     "{install}/save_profile.txt",
+    "{local}/local.savagewind/save",
+    "{local}/local.savagewind/save-profiles",
+    "{local}/local.savagewind/save_profile.txt",
     "{local}/savagewind/save",
     "{local}/savagewind/save-profiles",
     "{local}/savagewind/save_profile.txt"
@@ -39,10 +43,12 @@
   "folders": {
     "saves": [
       { "path": "{install}/save", "if": "{install}/savagewind.exe" },
+      { "path": "{local}/local.savagewind/save", "if": "{install}/Savage Wind.app" },
       { "path": "{local}/savagewind/save" }
     ],
     "logs": [
       { "path": "{install}", "if": "{install}/savagewind.exe" },
+      { "path": "{local}/local.savagewind", "if": "{install}/Savage Wind.app" },
       { "path": "{local}/savagewind" }
     ]
   },
