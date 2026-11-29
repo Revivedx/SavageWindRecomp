@@ -2233,8 +2233,16 @@ static void external_limiter(void) {
     next = next && now - next < (uint64_t)iv ? next + (uint64_t)iv : now + (uint64_t)iv;
 }
 
+// The window was closed (vk_stop_presenting): no present or image acquire goes to the driver any more. exit() runs the
+// destructors of what was loaded last first, and the Vulkan layers came after this runtime's own exit handler
+// (quick_exit_handler): with the game's threads still drawing, the recorder presented into the Steam overlay's layer
+// after it had torn itself down (signal 11 in vkQueuePresentKHR of steamoverlayvulkanlayer.so right after "window
+// closed", at exits on the Steam Deck on 18, 19 and 20 Nov 2026).
+static _Atomic int vk_quitting;
+
 // vkQueuePresentKHR, timed and given a present id for the waiter when SAVAGEWIND_LOG_PRESENT asks
 static VkResult queue_present(VkQueue q, const VkPresentInfoKHR *info) {
+    if (atomic_load(&vk_quitting)) return VK_SUCCESS;
     external_limiter();
     if (info->swapchainCount > 0 && info->pSwapchains) hdr_metadata_tick(info->pSwapchains[0]);
     if (pt_every < 0) {
@@ -2411,6 +2419,17 @@ void vk_present_idle(void) {
     pthread_mutex_unlock(&pres_m);
 }
 
+// The window is closing and exit() follows: from here no present or image acquire reaches the driver (vk_quitting),
+// and one that is under way has ended (every present and a threaded acquire hold sc_lock, the presents the queue's
+// lock as well) before exit() runs the layers' destructors. The frames still queued are dropped by queue_present.
+void vk_stop_presenting(void) {
+    atomic_store(&vk_quitting, 1);
+    pthread_mutex_lock(&sc_lock);
+    pthread_mutex_lock(&g_vk_queue_lock);
+    pthread_mutex_unlock(&g_vk_queue_lock);
+    pthread_mutex_unlock(&sc_lock);
+}
+
 // Before the next window image is drawn: no plain present waiting (one frame at a time, as before), at most n + 1 of
 // frame generation's (the previous group's frames still waiting their turn, this group's first generated one)
 static void present_wait_room(void) {
@@ -2456,6 +2475,8 @@ static VkResult acquire_image(VkSemaphore sem, uint32_t *img) {
     for (;;) {  // (threaded: a short timeout at a time, not holding the swapchain while the present thread needs it)
         uint64_t tc = SDL_GetTicksNS();
         VkResult r;
+        // (quitting: this thread waits for the process to end rather than calling into the layers: vk_quitting)
+        while (atomic_load(&vk_quitting)) SDL_Delay(1000);
         if (acquire_test_timeout()) r = VK_TIMEOUT;
         else if (!threaded) r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, ACQUIRE_GIVE_UP_NS, sem, VK_NULL_HANDLE, img);
         else {
@@ -4019,6 +4040,7 @@ int ui_run(void) {
         while (SDL_GetTicks() - t0 < 16 && SDL_WaitEventTimeout(&e, 16)) {
             if (e.type == SDL_EVENT_QUIT) {
                 quit_log();
+                vk_stop_presenting();  // (before the layers' destructors: vk_quitting)
                 exit(0);
             }
             window_event_log(&e);
