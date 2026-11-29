@@ -19,6 +19,7 @@
 #include "settings.h"
 
 static const GameLibTables *g_tables;
+static const GameLibTables *g_tables_b;  // (bench builds, SW_GAMELIB_AB: SAVAGEWIND_GAME_LIB_B, runtime/dispatch.c)
 static char g_error[256];
 
 // ------------------------------------------------------------------ the target (gamelib.h)
@@ -326,11 +327,27 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
             }
         }
     }
+#ifdef SW_GAMELIB_AB
+    static bool tried_b;
+    const char *lib_b = getenv("SAVAGEWIND_GAME_LIB_B");
+    if (g_tables && !tried_b && lib_b && *lib_b) {  // (it must carry this runtime's id, as the first one does)
+        tried_b = true;
+        g_tables_b = open_lib(lib_b);
+        if (g_tables_b == g_tables) g_tables_b = NULL;  // (the same file twice)
+        if (g_tables_b) {
+            LOG("[gamelib] second library %s\n", lib_b);
+            text_huge(g_tables_b, getenv("SAVAGEWIND_GAME_TEXT_HUGE_B"), lib_b);
+        } else {
+            LOG("[gamelib] second library %s not loaded: %s\n", lib_b, g_error);
+        }
+    }
+#endif
     if (!g_tables && why) snprintf(why, why_size, "%s", g_error);
     return g_tables != NULL;
 }
 
 const GameLibTables *gamelib_tables(void) { return g_tables; }
+const GameLibTables *gamelib_tables_b(void) { return g_tables_b; }
 
 #ifndef _WIN32
 __attribute__((visibility("hidden")))

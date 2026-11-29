@@ -75,7 +75,7 @@ static void jpeg_encode_logged(Cpu *c) {
         nvn_debug_textures_at(px);
         backend_debug_copies_at(px);
     }
-    jpeg_encode(c);
+    GUEST_CALL(jpeg_encode, c);
     LOG("[jpeg] Encode %ux%u format %u quality %u room %llu -> %d, %llu bytes (lr=%llx)\n", w, h, LD32(self + 0x20),
         LD32(self + 0x30), room, (int)c->x[0], out_size ? LD64(out_size) : 0, lr);
 }

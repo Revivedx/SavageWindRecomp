@@ -85,6 +85,7 @@ Module *loader_module(const char *name);  // NULL if the game has no such module
 uint64_t loader_find_symbol(const char *name);
 uint64_t loader_find_symbol_in(const char *module, const char *name);  // an export of that module only
 const char *loader_symbol_at(uint64_t addr, uint64_t *offset);
+int loader_rebind_plt(uint64_t from, uint64_t to);  // the PLT slots holding from now hold to; returns how many
 
 // ---- dispatch.c
 typedef void (*HostFn)(Cpu *c);
@@ -92,7 +93,9 @@ void dispatch_init(void);
 GuestFn dispatch_lookup(uint64_t addr);
 uint64_t hle_register(const char *name, HostFn fn);  // returns fake guest address
 HostFn hle_lookup_impl(const char *name);
+// The guest function at guest_addr runs fn instead: through rt_dispatch, and through every PLT slot that binds it.
 void hle_override(uint64_t guest_addr, HostFn fn, const char *name);
+uint64_t hle_override_stub(uint64_t guest_addr);  // the host stub address the override's PLT slots hold, else 0
 void rt_fatal_trace(void) __attribute__((noreturn));
 extern void (*rt_crash_note)(void);  // (set by the Vulkan recorder) what it was handing the driver, printed by rt_fatal_trace
 void crash_handler_install(void);  // per thread (alternate signal stack)
