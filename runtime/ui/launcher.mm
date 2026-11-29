@@ -2908,7 +2908,10 @@ extern "C" void launcher_run(const char *root, int mode) {
                 auto first_row = [&] {
                     if (focus_first > 0 && focus_first--) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
                 };
-                opt_begin("##files", sc);
+                // (Set up game files and Add to Steam: a bar under the rows, always in sight - as the last rows, they
+                // were below the fold on a long page)
+                bool setup_bar = !ready || !g_confirm_delete;
+                opt_begin("##files", sc, setup_bar);
                 if (ready && !g_setup_only) {
                     // DELETE: frees Savage Wind's copy (runtime/paths.c removes only what the setup made, only inside
                     // the data root). Saves, settings and the user's own files stay.
@@ -2924,7 +2927,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                             g_confirm_delete = true, g_confirm_setup = false;
                         first_row();
                     } else {
-                        if (opt_action("Yes, delete them", gb, "Deletes the extracted game files now.", true)) {
+                        if (opt_action_button("Yes, delete them", gb, "Deletes the extracted game files now.", OPT_BUTTON_DANGER)) {
                             g_file_size.invalidate();
                             bool ok = rt_remove_game_files(g_root.c_str());
                             status = check_game_files(g_root);
@@ -3137,45 +3140,10 @@ extern "C" void launcher_run(const char *root, int mode) {
                                        "savagewind.exe goes straight into the game."))
                             settings_save();
                     }
-                    if (steam_supported()) {
-                        bool sb = g_steam_busy;
-                        if (sb || busy) opt_disable_next();
-                        if (opt_action("Add to Steam", sb ? tr("Working...") : "", tr("Adds two entries to your Steam library: Savage Wind, which goes straight into the game, and Savage Wind Configuration. Steam closes for a moment and opens again. Do it again if you move this folder."), true)) {
-                            g_steam_busy = true;
-                            set_job(tr("Add to Steam") + std::string("..."));
-                            pthread_t st;
-                            pthread_create(&st, NULL, steam_thread, NULL);
-                            pthread_detach(st);
-                        }
-                    }
-                    // (set up already: asked first, a misclick would throw away the game code build and its shaders, #1079)
-                    bool start_setup = false;
-                    if (ready && g_confirm_setup && !busy) {
-                        if (opt_action("Yes, set up again", "", "Re-extracts and recompiles the game files now.", true))
-                            g_confirm_setup = false, start_setup = true;
-                        if (opt_action("Cancel", "", "Keeps the current game files.", true)) g_confirm_setup = false;
-                    } else {
-                        if (busy || (src.empty() && !check_copied_files(g_root).empty())) opt_disable_next();
-                        if (opt_action("Set up game files", busy ? tr("Working...") : "", ready ? again_d.c_str() : ex_d.c_str(),
-                                       true)) {
-                            if (ready) g_confirm_setup = true;
-                            else start_setup = true;
-                        }
-                    }
-                    if (start_setup) {
-                        settings_save();  // (the colour look as chosen above)
-                        g_file_size.set_suspended(true);
-                        pthread_mutex_lock(&g_lock);
-                        g_busy = true;
-                        pthread_mutex_unlock(&g_lock);
-                        pthread_t t;
-                        pthread_create(&t, NULL, extract_thread, NULL);
-                        pthread_detach(t);
-                    }
                 }
                 if (failed && !busy && post_update_can_rollback()) {  // (the previous version's files are still there)
-                    if (opt_action("Go back to the previous version", "", tr("Puts back the version you had before this update. "
-                                   "Your saves and game files are kept."), true)) {
+                    if (opt_action_button("Go back to the previous version", "", tr("Puts back the version you had before this update. "
+                                   "Your saves and game files are kept."), OPT_BUTTON_PRIMARY)) {
                         settings_save();
                         if (update_rollback_start()) exit(0);
                     }
@@ -3205,6 +3173,46 @@ extern "C" void launcher_run(const char *root, int mode) {
                     ImGui::TextDisabled("%s", tr("To change settings or the game files later, start Savage Wind with --config."));
 #endif
                     ImGui::PopTextWrapPos();
+                }
+                if (setup_bar) {  // the page's actions: Add to Steam, then Set up game files. The next step has the accent:
+                    // setting up at first, Add to Steam once set up (setting up again is the rare one)
+                    // (set up already: asked first, a misclick would throw away the game code build and its shaders, #1079)
+                    bool confirm = ready && g_confirm_setup && !busy, steam = !confirm && steam_supported();
+                    opt_footer(confirm || steam ? 2 : 1);
+                    bool start_setup = false;
+                    if (confirm) {
+                        if (opt_footer_button("Cancel", "", "Keeps the current game files.", OPT_BUTTON_SECONDARY)) g_confirm_setup = false;
+                        if (opt_footer_button("Yes, set up again", "", "Re-extracts and recompiles the game files now.", OPT_BUTTON_PRIMARY))
+                            g_confirm_setup = false, start_setup = true;
+                    } else {
+                        if (steam) {
+                            bool sb = g_steam_busy;
+                            if (sb || busy) opt_disable_next();
+                            if (opt_footer_button("Add to Steam", sb ? tr("Working...") : "", tr("Adds two entries to your Steam library: Savage Wind, which goes straight into the game, and Savage Wind Configuration. Steam closes for a moment and opens again. Do it again if you move this folder."), ready ? OPT_BUTTON_PRIMARY : OPT_BUTTON_SECONDARY)) {
+                                g_steam_busy = true;
+                                set_job(tr("Add to Steam") + std::string("..."));
+                                pthread_t st;
+                                pthread_create(&st, NULL, steam_thread, NULL);
+                                pthread_detach(st);
+                            }
+                        }
+                        if (busy || (src.empty() && !check_copied_files(g_root).empty())) opt_disable_next();
+                        if (opt_footer_button("Set up game files", busy ? tr("Working...") : "", ready ? again_d.c_str() : ex_d.c_str(),
+                                              !ready ? OPT_BUTTON_PRIMARY : OPT_BUTTON_SECONDARY)) {
+                            if (ready) g_confirm_setup = true;
+                            else start_setup = true;
+                        }
+                    }
+                    if (start_setup) {
+                        settings_save();  // (the colour look as chosen above)
+                        g_file_size.set_suspended(true);
+                        pthread_mutex_lock(&g_lock);
+                        g_busy = true;
+                        pthread_mutex_unlock(&g_lock);
+                        pthread_t t;
+                        pthread_create(&t, NULL, extract_thread, NULL);
+                        pthread_detach(t);
+                    }
                 }
                 opt_end();
                 if ((g_confirm_delete || g_confirm_setup) && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||

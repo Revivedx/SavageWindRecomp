@@ -1927,7 +1927,8 @@ static void tab_language(bool in_game) {
     if (opt_choice("Text", &text, tnames, language_text_count(), 0, d1, false)) g_settings.text_language = text;
     opt_choice("Voices", &g_settings.voice_language, vnames, g_nvoice_languages, 0, d2, false);
     if (in_game && language_pending() &&
-        opt_button("Restart now", "Starts the game again with these languages. Progress since your last save is lost.")) {
+        opt_action_button("Restart now", "", "Starts the game again with these languages. Progress since your last save is lost.",
+                          OPT_BUTTON_PRIMARY)) {
         settings_save();
         rt_request_reboot(1);  // (RT_REBOOT_GAME: boot again at once)
     }
@@ -1952,7 +1953,9 @@ static void tab_quit(float scale, bool in_game) {
         if (opt_action("Quit to Start Screen", "", in_game ? d1 : "You're on the start screen.")) ask = 1;
         if (opt_action("Quit to Desktop", "", d2)) ask = 2;
     } else {
-        if (opt_action(ask == 1 ? "Yes, quit to Start Screen" : "Yes, quit to Desktop", "", ask == 1 ? d1 : d2)) {
+        // (in game it loses the progress since the last save: red, as a delete)
+        if (opt_action_button(ask == 1 ? "Yes, quit to Start Screen" : "Yes, quit to Desktop", "", ask == 1 ? d1 : d2,
+                              in_game ? OPT_BUTTON_DANGER : OPT_BUTTON_PRIMARY)) {
             settings_save();
             if (ask == 1) {
                 rt_request_reboot(2);

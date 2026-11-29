@@ -8,7 +8,8 @@
 //   opt_end();
 #pragma once
 
-void opt_begin(const char *id, float scale);
+// footer: room is kept under the rows' card for a bar of buttons (opt_footer), which stays in sight while the rows scroll
+void opt_begin(const char *id, float scale, bool footer = false);
 void opt_section(const char *title);
 bool opt_toggle(const char *label, bool *v, bool def, const char *desc);
 // item toggle: label as written (upper = false), optional value_override (else On/Off), highlighted while *v is true
@@ -54,6 +55,17 @@ bool opt_text_editing(const char *label);
 void opt_disable_next(void);
 // rows after this sit one step in (+1) or back out (-1): options that belong to the row above
 void opt_indent(int step);
+// Buttons, for the actions a page is for (a row looks like a setting, and those were missed): primary (filled with the
+// accent: the next step), danger (red outline: can't be undone) or secondary (dark, bordered). value, when not empty,
+// follows the label (e.g. "Working..."); desc shows on the right as a row's; opt_disable_next greys the next one.
+// True when activated. (The same values as ui_theme.h's UI_BTN_*.)
+enum { OPT_BUTTON_SECONDARY, OPT_BUTTON_PRIMARY, OPT_BUTTON_DANGER };
+// a button among the rows, as wide as a row
+bool opt_action_button(const char *label, const char *value, const char *desc, int kind);
+// The page's main actions (opt_begin with footer): ends the rows' card and starts the bar under it, n buttons side by
+// side in the order drawn. Without a footer the buttons go among the rows.
+void opt_footer(int n);
+bool opt_footer_button(const char *label, const char *value, const char *desc, int kind);
 void opt_end(void);
 // A picture shown above the description while the row just drawn is hovered / selected (the Saves tab's save
 // pictures). Call it right after the row, every frame it is drawn; tex is the backend's ImTextureID.

@@ -196,9 +196,10 @@ void bench_ui_tab(bool *want_close) {
         ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.30f, 1.0f), "%s", tr("Close the pause menu to run the benchmark."));
     }
     if (!can_start) opt_disable_next();
-    if (opt_action(tr("Start benchmark"),
-                   active ? tr("Running...") : (can_start ? tr("Start") : (in_pause ? tr("In play only") : tr("In world only"))),
-                   tr("Runs the selected benchmark suite and returns Link cleanly to his starting position with full results."), true)) {
+    if (opt_action_button(tr("Start benchmark"),  // (the button says Start: a value only for why it can't)
+                          active ? tr("Running...") : (can_start ? "" : (in_pause ? tr("In play only") : tr("In world only"))),
+                          tr("Runs the selected benchmark suite and returns Link cleanly to his starting position with full results."),
+                          OPT_BUTTON_PRIMARY)) {
         if (!active && can_start) {
             BenchConfig cfg = {mode, single_route, dur_vals[dur_idx], settle_vals[settle_idx], uncap, camera_pan};
             if (bench_start(&cfg)) {
