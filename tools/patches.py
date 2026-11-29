@@ -932,15 +932,16 @@ def _silent_link(gen, a):
 
 
 def _rune_no_cd_bomb(gen, a):
-    # Using a bomb resets the rune cooldown timer (the pair of floats at +0x80) to zero, and that is what starts the
-    # cooldown; the timer counts up to its duration again. With the option on the two floats are set past any duration
-    # instead, so the timer reads as finished: the bomb is usable at once, also on a new game where it starts at zero
+    # The bombs' reload time, as the player's parameter list gives it: the two places that start a bomb's cooldown are
+    # its only callers (0x7000b335c4 and 0x7000b33638, which hand it to Timer::set on the rune's timer for that bomb,
+    # +0x3c8 and +0x3e0). With the option on it reads as zero, and Timer::set takes a zero time as already finished,
+    # so the bomb is usable at once. Only the bombs are affected: the shared timer setter (0x7000e70e58) has 62 other
+    # callers, the stamina wheel's timers among them, and shortening those is what used to break stamina
     # (runtime/assists.c rt_rune_no_cd).
-    assert _word(gen, a) == 0xf900001f, hex(_word(gen, a))  # str xzr, [x0]
-    return ('{ extern int rt_rune_no_cd(void); '
-            'if (rt_rune_no_cd()) { ST32(c->x[0], 0x7f7fffffu); ST32(c->x[0] + 4, 0x7f7fffffu); } '
-            'else { uint64_t ea = c->x[0] + 0x0ull; ST64(ea, 0ull); } }'
-            f'  /* {a:#x}: str xzr, [x0] (rune cooldown reset: the bombs) */')
+    assert _word(gen, a) == 0xbc696900, hex(_word(gen, a))  # ldr s0, [x8, x9]
+    return ('{ extern int rt_rune_no_cd(void); uint64_t ea = x8 + x9; '
+            'c->v[0] = rt_rune_no_cd() ? 0u : (uint32_t)LD32(ea); }'
+            f'  /* {a:#x}: ldr s0, [x8, x9] (the bombs\' reload time) */')
 
 
 def _rune_no_cd_stasis(gen, a):
