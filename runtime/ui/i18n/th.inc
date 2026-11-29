@@ -1701,3 +1701,5 @@ T("Beams of sunlight through trees and openings. Off: no beams.", "ลำแส�
 T("Lamp and torch light", "แสงจากโคมและคบเพลิง")
 T("The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.", "แสงที่โคม คบเพลิง และกองไฟส่องรอบตัว ปิด: เปลวไฟยังเรืองแสง เร็วขึ้นตอนกลางคืน")
 T("HUD", "")
+T("Track achievements as you play, show unlock pop-ups, and grant their item rewards.", "ติดตามความสำเร็จระหว่างเล่น แสดงการแจ้งเตือนเมื่อปลดล็อก และมอบรางวัลไอเทม")
+T("Achievements are turned off in Gameplay settings.", "ปิดความสำเร็จไว้ในการตั้งค่าการเล่น")

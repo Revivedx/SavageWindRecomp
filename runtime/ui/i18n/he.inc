@@ -1700,3 +1700,5 @@ T("Beams of sunlight through trees and openings. Off: no beams.", "קרני שמ
 T("Lamp and torch light", "אור מנורות ולפידים")
 T("The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.", "האור שמנורות, לפידים ומדורות מטילים סביבם. כבוי: הלהבות עדיין זוהרות, מהיר יותר בלילה.")
 T("HUD", "")
+T("Track achievements as you play, show unlock pop-ups, and grant their item rewards.", "עוקב אחר הישגים במהלך המשחק, מציג התראות פתיחה ומעניק את פרסי החפצים שלהם.")
+T("Achievements are turned off in Gameplay settings.", "ההישגים כבויים בהגדרות משחקיות.")

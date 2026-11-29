@@ -1701,3 +1701,5 @@ T("Beams of sunlight through trees and openings. Off: no beams.", "木々や開�
 T("Lamp and torch light", "ランプと松明の光")
 T("The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.", "ランプ・松明・焚き火が周りを照らす光。オフ: 炎は光ったまま、夜は軽くなります。")
 T("HUD", "")
+T("Track achievements as you play, show unlock pop-ups, and grant their item rewards.", "プレイ中の実績の記録、解除通知の表示、およびアイテム報酬の付与を行います。")
+T("Achievements are turned off in Gameplay settings.", "実績はゲームプレイ設定でオフになっています。")

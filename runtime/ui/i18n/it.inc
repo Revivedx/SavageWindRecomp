@@ -1701,3 +1701,5 @@ T("Beams of sunlight through trees and openings. Off: no beams.", "Raggi di sole
 T("Lamp and torch light", "Luce di lampade e torce")
 T("The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.", "La luce che lampade, torce e fuochi gettano intorno. No: le fiamme brillano ancora, più veloce di notte.")
 T("HUD", "")
+T("Track achievements as you play, show unlock pop-ups, and grant their item rewards.", "Registra gli obiettivi mentre giochi, mostra gli avvisi di sblocco e assegna le relative ricompense in oggetti.")
+T("Achievements are turned off in Gameplay settings.", "Gli obiettivi sono disattivati nelle impostazioni di Gioco.")

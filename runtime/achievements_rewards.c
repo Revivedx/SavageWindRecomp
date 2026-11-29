@@ -21,6 +21,7 @@
 #include "framepace.h"
 #include "items.h"
 #include "rt.h"
+#include "settings.h"
 
 #define REWARDS_FILE "achievement-rewards.txt"  // (the data root is the working directory)
 #define MAX_PIECES 4
@@ -178,6 +179,10 @@ static bool settled(int r, bool *missing, bool *full) {
 }
 
 void ach_rewards_tick(void) {
+    if (!g_settings.achievements) {
+        if (cur.key[0]) memset(&cur, 0, sizeof cur);
+        return;
+    }
     static int ach_of[NREWARDS];
     static bool init;
     if (!init) {

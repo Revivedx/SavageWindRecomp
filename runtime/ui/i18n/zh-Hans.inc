@@ -1701,3 +1701,5 @@ T("Beams of sunlight through trees and openings. Off: no beams.", "穿过树木�
 T("Lamp and torch light", "灯与火把的光")
 T("The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.", "灯、火把和篝火照亮周围的光。关：火焰仍会发光，夜间更快。")
 T("HUD", "")
+T("Track achievements as you play, show unlock pop-ups, and grant their item rewards.", "在游玩时追踪成就、显示解锁弹窗，并发放对应的物品奖励。")
+T("Achievements are turned off in Gameplay settings.", "成就已在游戏设置中关闭。")

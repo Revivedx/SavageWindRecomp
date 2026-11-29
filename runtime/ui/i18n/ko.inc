@@ -1701,3 +1701,5 @@ T("Beams of sunlight through trees and openings. Off: no beams.", "나무와 틈
 T("Lamp and torch light", "등불과 횃불의 빛")
 T("The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.", "등불, 횃불, 모닥불이 주변에 비추는 빛. 끔: 불꽃은 그대로 빛나며 밤에 더 빠릅니다.")
 T("HUD", "")
+T("Track achievements as you play, show unlock pop-ups, and grant their item rewards.", "플레이 중 업적을 추적하고, 달성 알림을 표시하며, 아이템 보상을 지급합니다.")
+T("Achievements are turned off in Gameplay settings.", "업적이 게임플레이 설정에서 꺼져 있습니다.")

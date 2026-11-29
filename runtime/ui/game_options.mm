@@ -1271,6 +1271,14 @@ void build_items(void) {
                        "Discord app on this computer only, and nothing runs while it is off.",
                        [](const Item &) { return (int)g_settings.discord_rpc; },
                        [](const Item &, int x) { g_settings.discord_rpc = x; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Achievements",
+                       "Track achievements as you play, show unlock pop-ups, and grant their item rewards.",
+                       [](const Item &) { return (int)g_settings.achievements; },
+                       [](const Item &, int x) {
+                           g_settings.achievements = x != 0;
+                           ach_set_enabled(g_settings.achievements);
+                       },
+                       1));
     v.push_back(toggle(P_GAMEPLAY, "Quick inventory replacement",
                        "Choose equipment to drop when its inventory is full, then receive the new item. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_replace; },
@@ -2293,7 +2301,7 @@ void quit_poll(void) {
 static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text speed", "Keep crouch after camera",
                                             "Day/night cycle length", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick inventory replacement",
-                                            "Show the map completion rate", "Discord Rich Presence"};
+                                            "Show the map completion rate", "Discord Rich Presence", "Achievements"};
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
                                             "Menus wrap around", "Motion source", "Motion sensitivity",
                                             "Vertical motion sensitivity", "Invert motion", "Lean to turn",

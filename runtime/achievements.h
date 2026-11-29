@@ -80,6 +80,8 @@ void ach_def_flags(const AchDef *d, void (*cb)(const char *name, void *user), vo
 
 // ---- what has been earned ----
 void ach_state_load(const char *path);         // reads path (missing = nothing earned yet); later changes are saved there (per save file)
+bool ach_enabled(void);                        // false when the Achievements setting is turned off
+void ach_set_enabled(bool on);                 // enables or disables tracking, unlock toasts, and rewards
 void ach_set_blocked(bool blocked);            // true: progress is tracked but nothing unlocks (test warps, future assists)
 // Achievements belong to a save: each game_data.sav has those its contents meet (a playthrough's progress only adds up).
 // What the menu and ach_info show is the save being played: the one the game loaded (opened to read) or saved last, or

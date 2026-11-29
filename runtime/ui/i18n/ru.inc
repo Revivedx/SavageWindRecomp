@@ -1701,3 +1701,5 @@ T("Beams of sunlight through trees and openings. Off: no beams.", "Солнеч�
 T("Lamp and torch light", "Свет ламп и факелов")
 T("The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.", "Свет, который лампы, факелы и костры отбрасывают вокруг. Выкл.: пламя по-прежнему светится, ночью быстрее.")
 T("HUD", "")
+T("Track achievements as you play, show unlock pop-ups, and grant their item rewards.", "Отслеживать достижения во время игры, показывать уведомления об открытии и выдавать награды в виде предметов.")
+T("Achievements are turned off in Gameplay settings.", "Достижения отключены в настройках игрового процесса.")
