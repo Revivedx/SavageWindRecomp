@@ -44,6 +44,8 @@ struct KThread {
     int core_waiting;  // the core it waits for in core_acquire (-1: none), for the thread dump
     uint64_t core_ticket;
     bool off_cores;  // runs beside the cores, never holding one (kernel_thread_off_cores)
+    KCond core_cv;     // waiting for its core (Core.m held): the release that makes it next signals this
+    bool core_cv_own;  // ... and it sleeps on core_cv now, not on the core's shared cv
     void *dcache;    // dispatch.c: this thread's table of call targets (cpuopts bit 1024), allocated at its first miss
 };
 

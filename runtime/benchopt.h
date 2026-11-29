@@ -17,6 +17,8 @@
     X(TEX_SAMPLE_LANES, "tex_sample_lanes", "static textures: the sampled change check hashes in four lanes") \
     X(PREFETCH_CALLS, "prefetch_calls", "command lists: the lists called this many calls ahead are fetched before their turn (0: not)") \
     X(SHORT_CMDS, "short_cmds", "command records carry only the arguments their reader uses (about 290 bytes a draw for 760); takes effect as lists are recorded") \
+    X(YIELD_FAST, "yield_fast", "a yield with no thread of the same or a better priority waiting for the core keeps it: no release, no wake-ups") \
+    X(CORE_WAKE_ONE, "core_wake_one", "a core let go wakes only the thread that gets it next (0: every thread waiting for it)") \
     X(WINDOW_POLL, "window_poll", "the window loop takes its events every this many milliseconds (0: as before, SDL's wait, which polls every millisecond)") \
     X(SUBMIT_BIG, "submit_big", "submissions: on 4 cores or fewer with the GPU overlap, a command list goes to the GPU in pieces of about 1200 draws, not 300 (SAVAGEWIND_VK_SUBMIT_DRAWS overrides)") \
     X(SET_IDENT, "set_ident", "descriptor sets: looked up by a hash of the buffer and image infos; the write structs are built only for a set not found") \
