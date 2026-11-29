@@ -806,6 +806,14 @@ bool ach_play_save(char *key, size_t n) {
     return ok;
 }
 
+// The game's flags are still settling after a load or a new game (LIVE_SETTLE_S): what they say may be the last save's
+bool ach_live_settling(void) {
+    pthread_mutex_lock(&lock);
+    bool q = time(NULL) < g_live_quiet;  // (not g_live_first: without the live flags it would hold the rewards forever)
+    pthread_mutex_unlock(&lock);
+    return q;
+}
+
 bool ach_met_in_play(int i) {
     pthread_mutex_lock(&lock);
     bool met = i >= 0 && i < g_ach_count && i < MAX_ACH && active_slot >= 0 && time(NULL) >= g_load_until &&

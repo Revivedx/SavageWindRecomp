@@ -3136,10 +3136,13 @@ static const VkPushConstantRange hdr_push_range = {VK_SHADER_STAGE_FRAGMENT_BIT,
 // is linked with the fragment library its program made, whose layout had the motion range (116). The libraries' push
 // constants must be identically defined (VUID-VkGraphicsPipelineCreateInfo-pLibraries-06621); NVIDIA ran it all the
 // same, AMD's RDNA 4 driver read through a pointer that went nowhere: a GPU page fault at the same address on the
-// first frame drawn with ray tracing after a save loaded, in every ray tracing mode (#1262, #1277, #1291).
+// first frame drawn with ray tracing after a save loaded, in every ray tracing mode (#1262, #1277, #1291). And every
+// layout, a program without motion vectors too: a capture library linked with a fragment library that declared no
+// range (the shadow maps' draws, a scene draw without motion vectors) faulted next (#1262, an RX 9060 XT; the reporter
+// found it in this function).
 static int push_ranges(int mvec, bool hdr, VkPushConstantRange ranges[2]) {
     int n = 0;
-    if ((mvec & 2) || (mvec && rtr_on())) ranges[n++] = (VkPushConstantRange){VK_SHADER_STAGE_VERTEX_BIT, 0, RTR_PUSH_OFF + RTR_PUSH};
+    if ((mvec & 2) || rtr_on()) ranges[n++] = (VkPushConstantRange){VK_SHADER_STAGE_VERTEX_BIT, 0, RTR_PUSH_OFF + RTR_PUSH};
     else if (mvec) ranges[n++] = mvec_push_range;
     if (hdr) ranges[n++] = hdr_push_range;
     return n;

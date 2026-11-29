@@ -147,6 +147,8 @@ void ach_toast_push(int code);
 bool ach_announced(int index);  // its notice was queued since the game last loaded a save
 // The save being played has it: its record, or the game's flags in memory (settled after a load)
 bool ach_met_in_play(int index);
+// The game's flags are still settling after a load or a new game (their values may be the last save's)
+bool ach_live_settling(void);
 // The save being played (its key, ach_game_key's), once the game has loaded or saved one this run and its flags have
 // settled after a load (LIVE_SETTLE_S); false at the start, before that
 bool ach_play_save(char *key, size_t n);

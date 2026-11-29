@@ -135,6 +135,11 @@ static VkDescriptorSetLayout rlayout;
 static VkPipelineLayout rplayout;
 static VkPipeline refl_pipe;
 static VkDescriptorSet rsets[NRES];
+// The late pass's sets (rtr_reflect_late, after the water is drawn): the same frame's flush pass bound rsets[slot] and
+// gsets[slot] earlier in the same submission, and writing them again there while that command buffer was pending
+// (VUID-vkUpdateDescriptorSets-None-03047) gave the flush pass's dispatches the late pass's descriptors, or half of
+// them: on AMD's RDNA 4 driver a GPU page fault right after the reflections of the first frame (#1262)
+static VkDescriptorSet rsets_late[NRES], gsets_late[NRES];
 // The colour cache (the reflections of what is not on screen): CC_K cells a triangle of every kept mesh, at the mesh's
 // place in the kept indices (a third of it: the instance's custom index), each the lit colour the triangle's part had
 // when it was last seen on screen. fresh: the ranges of the meshes made since the last flush, cleared there.
@@ -907,9 +912,9 @@ static void init(void) {
         {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};  // (the shadow filter's history)
     VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 5, .pBindings = lb};
     VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &dlayout));
-    VkDescriptorPoolSize ps_[4] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 5 * NRES}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 17 * NRES},
-                                   {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 9 * NRES}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * NRES}};
-    VkDescriptorPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 5 * NRES, .poolSizeCount = 4, .pPoolSizes = ps_};
+    VkDescriptorPoolSize ps_[4] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 7 * NRES}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 27 * NRES},
+                                   {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 15 * NRES}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8 * NRES}};
+    VkDescriptorPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 7 * NRES, .poolSizeCount = 4, .pPoolSizes = ps_};
     VK_CHECK(vkCreateDescriptorPool(g_vk.dev, &pi, NULL, &dpool));
     for (int i = 0; i < NRES; i++) {
         VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
@@ -978,6 +983,7 @@ static void init(void) {
             VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
                                               .descriptorSetCount = 1, .pSetLayouts = &rlayout};
             VK_CHECK(vkAllocateDescriptorSets(g_vk.dev, &ai, &rsets[i]));
+            VK_CHECK(vkAllocateDescriptorSets(g_vk.dev, &ai, &rsets_late[i]));
         }
         if (rtr_indirect()) {
             // (SAVAGEWIND_RT_GI_STRENGTH=<x>: how much of the light sent back is added; SAVAGEWIND_RT_GI_RANGE=<m>: how far
@@ -997,6 +1003,7 @@ static void init(void) {
                 VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
                                                   .descriptorSetCount = 1, .pSetLayouts = &rlayout};
                 VK_CHECK(vkAllocateDescriptorSets(g_vk.dev, &ai, &gsets[i]));
+                VK_CHECK(vkAllocateDescriptorSets(g_vk.dev, &ai, &gsets_late[i]));
             }
             LOG("[rt] indirect light: strength %.2f, rays up to %.0f m, in the shade %.2f to %.2f\n", sv[0], sv[1], sv[2], sv[3]);
         }
@@ -1519,6 +1526,7 @@ typedef struct {
     bool shot, img_new;
     bool reflect, refl_on, refl_new, prev_new;  // (reflections: refl_on: the image exists; reflect: traced this frame)
     bool defer;  // (not at the flush: traced again after the late draws, as the frame before was)
+    bool late;   // (rtr_reflect_late's pass: its own descriptor sets, rsets_late / gsets_late)
     VkImageView normal, albedo;
     VkSampler lsampler;
     uint32_t *fresh, n_fresh;  // (the colour cache's ranges to clear; cc_all: all of it)
@@ -1574,7 +1582,7 @@ static void refl_body(VkCommandBuffer cb, Job *j, bool fill) {
     }
     if (j->defer) return;
     if (j->reflect) {
-        VkDescriptorSet rs = rsets[j->slot];
+        VkDescriptorSet rs = (j->late ? rsets_late : rsets)[j->slot];
         VkDescriptorImageInfo r_out = {VK_NULL_HANDLE, refl_view, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo r_nrm = {j->sampler, j->normal, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo r_prev = {j->lsampler, prev_view, VK_IMAGE_LAYOUT_GENERAL};
@@ -1616,7 +1624,7 @@ static void refl_body(VkCommandBuffer cb, Job *j, bool fill) {
         vkCmdDispatch(cb, (refl_w + 7) / 8, (refl_h + 7) / 8, 1);
         barrier(cb);
         if (gi_pipe && gi) {  // (the indirect light: the reflections' bindings, its own image and history)
-            VkDescriptorSet gs = gsets[j->slot];
+            VkDescriptorSet gs = (j->late ? gsets_late : gsets)[j->slot];
             VkDescriptorImageInfo g_out = {VK_NULL_HANDLE, gi_view, VK_IMAGE_LAYOUT_GENERAL};
             VkDescriptorImageInfo g_hist = {j->lsampler, gihist_view, VK_IMAGE_LAYOUT_GENERAL};
             VkWriteDescriptorSet gw[10];
@@ -1852,7 +1860,10 @@ static void image_make(VkImage *im, VkDeviceMemory *mem, VkImageView *view, VkFo
     VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = fmt,
                             .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                             .tiling = VK_IMAGE_TILING_OPTIMAL,
-                            .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+                            // (a copy's source too: the reflections, the indirect light and the shadow mask into their
+                            //  histories; without it a driver may keep the image in a form its copies can't read)
+                            .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
     VK_CHECK(vkCreateImage(g_vk.dev, &ii, NULL, im));
     VkMemoryRequirements mr;
     vkGetImageMemoryRequirements(g_vk.dev, *im, &mr);
@@ -1880,6 +1891,7 @@ void rtr_reflect_late(VkCommandBuffer cb, VkImageView depth, VkImageView normal,
     *j = late_job;
     j->cb = cb, j->geo = NULL, j->range = NULL, j->infos = NULL, j->pranges = NULL, j->fresh = NULL, j->n_fresh = 0, j->cc_all = false;
     j->refl_new = false;
+    j->late = true;
     if (depth) j->depth = depth;
     if (normal) j->normal = normal;
     if (albedo) j->albedo = albedo;
