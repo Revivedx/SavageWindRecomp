@@ -147,6 +147,7 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_GAME_LIB", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_GAME_MEMORY_MB", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_GAME_OPTIONS_SCREEN", LF_KIND_NUMBER, LF_GROUP_PLAY, "1", "The game's Options and Achievements buttons open its own Options screen instead of the Savage Wind menu."},
+    {"SAVAGEWIND_GAME_TEXT_HUGE", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_GEN", LF_KIND_TEXT, LF_GROUP_BUILD, "", "The program that builds the game code."},
     {"SAVAGEWIND_GLIDE_DECAY", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_GLYPH_DUMP", LF_KIND_SWITCH, LF_GROUP_DEV, "", ""},
@@ -626,4 +627,4 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_XLATE_VERIFY", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_YAZ0", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
 };
-const int LF_TABLE_N = 622;
+const int LF_TABLE_N = 623;
