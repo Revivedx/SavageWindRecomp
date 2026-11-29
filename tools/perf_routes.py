@@ -137,8 +137,17 @@ def gpu_sampler(stop, out):
 
 
 def linux_games():
-    """(pid, session id) of every running savagewind process (the AppImage's game binary or a plain build)."""
+    """(pid, session id) of every running savagewind process (the AppImage's game binary or a plain build). macOS has
+    no /proc: pgrep finds them."""
     found = []
+    if not os.path.isdir('/proc'):
+        out = subprocess.run(['pgrep', '-x', 'savagewind'], capture_output=True, text=True).stdout
+        for pid in out.split():
+            try:
+                found.append((int(pid), os.getsid(int(pid))))
+            except OSError:
+                pass
+        return found
     for pid in os.listdir('/proc'):
         if not pid.isdigit():
             continue

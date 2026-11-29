@@ -25,6 +25,7 @@
 #endif
 #ifdef __APPLE__
 #include <mach/mach.h>
+#include <sys/sysctl.h>
 #endif
 
 // sampler.c (the legacy `sample` command): status is a static string; start returns NULL on success, an error otherwise.
@@ -455,6 +456,28 @@ static void cmd_memstats(int argc, char **argv, ControlReply *r) {
     if (GlobalMemoryStatusEx(&ms)) {
         control_field_num(r, "sys_total_mb", ms.ullTotalPhys / MB);
         control_field_num(r, "sys_used_mb", (ms.ullTotalPhys - ms.ullAvailPhys) / MB);
+    }
+#elif defined(__APPLE__)
+    // (no /proc: the task's resident size and its peak, and its physical footprint, Activity Monitor's "Memory", as
+    // private_mb; system memory in use as perfmon.c counts it: active, wired and compressed pages)
+    task_vm_info_data_t ti;
+    mach_msg_type_number_t tn = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&ti, &tn) == KERN_SUCCESS) {
+        control_field_num(r, "rss_mb", ti.resident_size / MB);
+        control_field_num(r, "rss_peak_mb", ti.resident_size_peak / MB);
+        control_field_num(r, "private_mb", ti.phys_footprint / MB);
+    }
+    static mach_port_t host;  // (one send right, kept: each mach_host_self() call adds a reference)
+    if (!host) host = mach_host_self();
+    uint64_t mem = 0;
+    size_t len = sizeof mem;
+    vm_statistics64_data_t vm;
+    mach_msg_type_number_t vn = HOST_VM_INFO64_COUNT;
+    if (!sysctlbyname("hw.memsize", &mem, &len, NULL, 0) && mem &&
+        host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &vn) == KERN_SUCCESS) {
+        uint64_t used = ((uint64_t)vm.active_count + vm.wire_count + vm.compressor_page_count) * (uint64_t)vm_kernel_page_size;
+        control_field_num(r, "sys_total_mb", mem / MB);
+        control_field_num(r, "sys_used_mb", used / MB);
     }
 #else
     FILE *f = fopen("/proc/self/status", "r");
