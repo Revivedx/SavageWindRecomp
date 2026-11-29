@@ -1308,19 +1308,19 @@ void build_items(void) {
                        [](const Item &) { return N(frequency); },
                        [](const Item &, int x) { return tr(frequency[x]); },
                        [](const Item &) { return g_settings.rain_frequency; },
-                       [](const Item &, int x) { g_settings.rain_frequency = x; }, FORECAST_NORMAL));
+                       [](const Item &, int x) { settings_set_weather_forecast_option(&g_settings.rain_frequency, x); }, FORECAST_NORMAL));
     v.push_back(choice(P_GAMEPLAY, "Thunderstorm frequency",
                        "Adjusts thunderstorms in new forecasts where they occur naturally. Scripted and fixed weather take priority.",
                        [](const Item &) { return N(frequency); },
                        [](const Item &, int x) { return tr(frequency[x]); },
                        [](const Item &) { return g_settings.storm_frequency; },
-                       [](const Item &, int x) { g_settings.storm_frequency = x; }, FORECAST_NORMAL));
+                       [](const Item &, int x) { settings_set_weather_forecast_option(&g_settings.storm_frequency, x); }, FORECAST_NORMAL));
     v.push_back(choice(P_GAMEPLAY, "Rain intensity",
                        "Changes the mix of rain and heavy rain in new forecasts.",
                        [](const Item &) { return N(intensity); },
                        [](const Item &, int x) { return tr(intensity[x]); },
                        [](const Item &) { return g_settings.rain_intensity; },
-                       [](const Item &, int x) { g_settings.rain_intensity = x; }, RAIN_NORMAL));
+                       [](const Item &, int x) { settings_set_weather_forecast_option(&g_settings.rain_intensity, x); }, RAIN_NORMAL));
 
     v.push_back(toggle(P_GAMEPLAY, "Quick inventory sorting",
                        "Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.",

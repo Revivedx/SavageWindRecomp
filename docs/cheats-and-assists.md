@@ -50,8 +50,8 @@ your settings.
 ## Weather in Gameplay
 
 **Rain frequency**, **Thunderstorm frequency**, and **Rain intensity** are under **Gameplay**, beside
-**Day/night cycle length**. They adjust newly generated forecasts, so weather already in the forecast can
-still occur after you change a setting. Scripted and fixed weather take priority.
+**Day/night cycle length**. Changing an option re-rolls the current and upcoming forecasts when play resumes.
+The game uses its usual weather transitions. Scripted and fixed weather take priority.
 
 Rain and thunderstorm frequency each offer **Normal**, **Less**, **More**, **Never**, and **Always**.
 These choices apply where that weather normally occurs. Thunderstorms have their own setting and can

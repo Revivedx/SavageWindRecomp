@@ -259,6 +259,8 @@ static void cmd_set(int argc, char **argv, ControlReply *r) {
 #endif
     if (s->kind == BOOL) *(bool *)s->value = value != 0;
     else if (s->kind == FLOAT) *(float *)s->value = (float)value;
+    else if (s->value == &g_settings.rain_frequency || s->value == &g_settings.storm_frequency ||
+             s->value == &g_settings.rain_intensity) settings_set_weather_forecast_option(s->value, v);
     else *(int *)s->value = v;
     if (is(s, "hdr_peak_nits") || is(s, "hdr_game_nits") || is(s, "hdr_ui_nits")) hdr_look_init_peak();
     if (is(s, "fullscreen")) menu_request_window_apply();

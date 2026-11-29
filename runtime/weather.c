@@ -14,6 +14,30 @@
 // 7 thunder rain, 8 rain in sunshine. The setting: 0 the game's, 1 no rain, 2 no thunderstorms, 3 + n: n held.
 static int logged;  // (changes written to the log this boot: the first few)
 
+static _Thread_local unsigned refresh_options;  // frozen for one refresh, even if the player makes another change
+
+// Called by WeatherJob before it reads the current slot. Three native rotations regenerate today's and both
+// upcoming days' slots and update the game's saved forecasts. The world clock and the game's override checks
+// stay in the existing update path.
+void rt_weather_forecast_refresh(Cpu *c, uint64_t job, uint64_t world) {
+    if (!(settings_weather_forecast_options() & FORECAST_REFRESH_PENDING) ||
+        !g_site.weather_forecast_rotate) return;
+    unsigned world_kind = LD32(world + 0x6b8);
+    if ((world_kind != 1 && world_kind != 4) || LD8(world + 0x7d6)) return;
+
+    refresh_options = settings_take_weather_refresh();
+    if (!(refresh_options & FORECAST_REFRESH_PENDING)) {
+        refresh_options = 0;
+        return;
+    }
+    Cpu call = *c;
+    for (int day = 0; day < 3; day++) {
+        call.x[0] = job;
+        guest_call(&call, g_site.weather_forecast_rotate);
+    }
+    refresh_options = 0;
+}
+
 // Less and More halve and double the odds within a group. A climate with no chance of a kind of weather
 // keeps it absent, and a group with no alternative keeps its full share.
 static unsigned forecast_frequency(unsigned count, unsigned total, int mode) {
@@ -34,10 +58,13 @@ static unsigned forecast_share(unsigned count, unsigned total, unsigned target) 
 // tools/patches.py calls this after the ordinary forecast roll. The guest still applies its weather locks to
 // the returned candidate and chooses whether to use a forecast or explicitly set the weather.
 int rt_weather_forecast(unsigned roll, unsigned clear, unsigned cloudy, unsigned rain, unsigned heavy, int vanilla) {
-    int rain_mode = g_settings.rain_frequency;
-    int storm_mode = g_settings.storm_frequency;
-    int intensity = g_settings.rain_intensity;
-    if (rain_mode == FORECAST_NORMAL && storm_mode == FORECAST_NORMAL && intensity == RAIN_NORMAL) return vanilla;
+    unsigned options = refresh_options ? refresh_options : settings_weather_forecast_options();
+    options &= ~FORECAST_REFRESH_PENDING;
+    if (!options) return vanilla;
+    int rain_mode = options % FORECAST_FREQUENCY_COUNT;
+    options /= FORECAST_FREQUENCY_COUNT;
+    int storm_mode = options % FORECAST_FREQUENCY_COUNT;
+    int intensity = options / FORECAST_FREQUENCY_COUNT;
 
     // The guest rolls 0..98, with thunder rain taking the slots left after the other four thresholds.
     enum { ROLLS = 99 };
@@ -130,4 +157,7 @@ void weather_control_init(void) {
     control_register(cmds, 1);
 }
 
-RT_ON_RESET(weather_reset) { logged = 0; }
+RT_ON_RESET(weather_reset) {
+    logged = 0;
+    settings_take_weather_refresh();
+}

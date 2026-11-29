@@ -98,6 +98,7 @@ enum { START_PICTURE_ART, START_PICTURE_SCREENSHOT, START_PICTURE_SAVE, START_PI
 enum { TEXT_SPEED_NORMAL = 0, TEXT_SPEED_FAST = 1, TEXT_SPEED_INSTANT = 2, TEXT_SPEED_COUNT = 3 };
 enum { DAY_CYCLE_DEFAULT = 1, DAY_CYCLE_MAX = 4 };
 enum { FORECAST_NORMAL, FORECAST_LESS, FORECAST_MORE, FORECAST_NEVER, FORECAST_ALWAYS, FORECAST_FREQUENCY_COUNT };
+enum { FORECAST_REFRESH_PENDING = 1u << 16 };
 enum { RAIN_NORMAL, RAIN_LIGHTER, RAIN_HEAVIER, RAIN_INTENSITY_COUNT };
 
 // Video > Stars (maxwell/translate.c maxwell_stars): the game's own, then brighter and bigger
@@ -391,6 +392,9 @@ enum { GUARD_ACTION_ON, GUARD_ACTION_OFF, GUARD_ACTION_HOLD, GUARD_ACTION_COUNT 
 extern Settings g_settings;
 
 void settings_load(void);
+unsigned settings_weather_forecast_options(void);
+unsigned settings_take_weather_refresh(void);  // returns the previous options and consumes the refresh request
+void settings_set_weather_forecast_option(int *setting, int value);
 void settings_save(void);
 int hdr_look_current(void);   // 0 Off, 1..3 the selected slot while its values still match, or 4 (Custom)
 void hdr_look_apply(int slot);  // 0 Off, 1..3 a saved slot, into the HDR settings
