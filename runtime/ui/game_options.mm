@@ -1304,7 +1304,7 @@ void build_items(void) {
     static const char *const frequency[] = {"Normal", "Less", "More", "Never", "Always"};
     static const char *const intensity[] = {"Normal", "Lighter", "Heavier"};
     v.push_back(choice(P_GAMEPLAY, "Rain frequency",
-                       "Adjusts rain in new forecasts where it occurs naturally. Thunderstorms have their own setting.",
+                       "Adjusts rain in new forecasts where it occurs naturally. Thunderstorms have their own setting. Scripted weather is unaffected.",
                        [](const Item &) { return N(frequency); },
                        [](const Item &, int x) { return tr(frequency[x]); },
                        [](const Item &) { return g_settings.rain_frequency; },
