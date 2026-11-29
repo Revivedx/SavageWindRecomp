@@ -1009,6 +1009,46 @@ static void init(void) {
     LOG("[rt] buffers: %u MB of vertices, %u x %u MB of indices\n", (unsigned)((uint64_t)VCAP * 16 >> 20), NIDX, (unsigned)((uint64_t)ICAP * 4 >> 20));
 }
 
+// A device fault's address, named against ray tracing's buffers (#1291: a "read invalid" on AMD in the first frames
+// after a save loads): the buffer holding it, or the nearest one below and above it
+void rtr_name_address(uint64_t a) {
+    if (!inited) return;
+    struct { const char *name; const Buf *b; } k[] = {
+        {"captured vertices", &cap}, {"indices 0", &idx[0]}, {"indices 1", &idx[1]}, {"indices 2", &idx[2]},
+        {"mesh indices", &pidx}, {"mesh structures", &as_arena}, {"build scratch", &scratch}, {"top level", &tlas_buf},
+        {"one structure", &blas_buf}, {"instance", &inst_buf}, {"instances 0", &inst_ring[0]}, {"instances 1", &inst_ring[1]},
+        {"instances 2", &inst_ring[2]}, {"colour cache", &ccache}, {"stats", &stats}};
+    const char *below = NULL, *above = NULL;
+    uint64_t db = ~0ull, da = ~0ull;
+    for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+        const Buf *b = k[i].b;
+        if (!b->addr || !b->size) continue;
+        if (a >= b->addr && a < b->addr + b->size) {
+            LOG("[rt] the fault's address is in %s, at +%#llx of %#llx\n", k[i].name, (unsigned long long)(a - b->addr),
+                (unsigned long long)b->size);
+            if (b == &as_arena && meshes) {  // (whose structure: a mesh of the table, or one let go)
+                uint64_t o = a - b->addr;
+                for (uint32_t m = 0; m < MESH_CAP; m++)
+                    if (meshes[m].key && o >= meshes[m].as_off && o < meshes[m].as_off + meshes[m].as_room)
+                        LOG("[rt]   a mesh's: built %u, seen frame %llu, drawn %llu (now %llu), %u triangles\n", meshes[m].built,
+                            (unsigned long long)meshes[m].seen, (unsigned long long)meshes[m].drawn, (unsigned long long)cur_frame,
+                            meshes[m].count / 3);
+                for (uint32_t d = 0; d < n_dead; d++)
+                    if (o >= dead[d].as_off && o < dead[d].as_off + dead[d].as_room)
+                        LOG("[rt]   a mesh let go: submission %llu (done %llu)\n", (unsigned long long)dead[d].seq,
+                            (unsigned long long)vk_completed_seq());
+            }
+            return;
+        }
+        if (a >= b->addr + b->size && a - (b->addr + b->size) < db) db = a - (b->addr + b->size), below = k[i].name;
+        if (a < b->addr && b->addr - a < da) da = b->addr - a, above = k[i].name;
+    }
+    LOG("[rt] the fault's address is in none of ray tracing's buffers: %#llx past the end of %s, %#llx before %s "
+        "(meshes %u, mesh indices used %u of %u, structures %llu of %llu bytes, vertices this frame %u)\n",
+        (unsigned long long)db, below ? below : "-", (unsigned long long)da, above ? above : "-", n_meshes, pidx_cur, PIDX_CAP,
+        (unsigned long long)as_cur, (unsigned long long)AS_ARENA, vcur);
+}
+
 VkDescriptorBufferInfo rtr_cap_info(void) {
     init();
     return (VkDescriptorBufferInfo){cap.buf, 0, VK_WHOLE_SIZE};

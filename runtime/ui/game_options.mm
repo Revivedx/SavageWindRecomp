@@ -1069,9 +1069,10 @@ void build_items(void) {
                            [](const Item &) { return g_settings.rt_distance >= 0 && g_settings.rt_distance < 3 ? g_settings.rt_distance : 2; },
                            [](const Item &, int x) { g_settings.rt_distance = x; }, 2));
         v[first].value_off = [](const Item &, int) { return !rtr_supported(); };
+        static std::vector<const char *> descs;  // (one a row: a fixed 8 left the ninth row's text out of bounds, #1299)
+        descs.assign(v.size() - first, nullptr);
         for (size_t i = first; i < v.size(); i++) {
             if (i > first) v[i].value_off = [](const Item &, int) { return !rtr_supported() || !g_settings.rt; };
-            static const char *descs[8];
             descs[i - first] = v[i].desc;
             v[i].arg = (int)(i - first);
             v[i].desc_fn = [](const Item &it) { return tr(rtr_supported() ? descs[it.arg] : "Your graphics card doesn't support ray tracing."); };

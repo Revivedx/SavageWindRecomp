@@ -23,6 +23,7 @@ void rtr_device_ready(bool have);     // (device.c, after the device is made) ha
 bool rtr_on(void);
 bool rtr_shadow_passes(void);         // the shadow maps' draws are captured too (SAVAGEWIND_RT_SHADOW=1, or shadows on)
 VkDescriptorBufferInfo rtr_cap_info(void);
+void rtr_name_address(uint64_t a);  // (a device fault's address: which ray tracing buffer)
 // A triangle list about to be drawn with a capture program (the translating thread): its indices are copied, room
 // for its vertices is taken and pc gets its push constants. cam: its camera block (the vertex stage's constant buffer
 // at slot 3: the view in rows 0-2, the projection in rows 7-10; NULL: none, the scene's camera places it). kind: 1 the scene's G-buffer, 2 a shadow map.
