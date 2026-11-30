@@ -27,6 +27,11 @@
 #define REWARDS_FILE "achievement-rewards.txt"  // (the data root is the working directory)
 #define MAX_PIECES 4
 #define RETRY_S 20
+// A reward read as "not had" is given only once it has read so for this long: after a load the game's flags fill in
+// over a few seconds, past the point the achievements take them as settled, and an IsGet_<actor> read before its turn
+// gave a reward the save had again, in every new session (#1323: the flags settled at 15 achievements met, the save
+// had 18, every slot of it IsGet set)
+#define HAD_STEADY_S 10
 
 typedef struct {
     const char *id;                    // the achievement (achievements_defs.c)
@@ -164,6 +169,7 @@ static struct {
     bool told_waiting[NREWARDS];           // the "no room" notice was shown (once per reward and save played)
     bool in_chest[NREWARDS];               // the pieces with no room went into chests in front of Link
     int8_t last_had[NREWARDS];             // had_reward when last looked at (1 then 0: an older save was loaded)
+    time_t not_had_since[NREWARDS];        // had_reward 0 since then (0: not now): HAD_STEADY_S of it before giving
 } cur;
 
 // Asks for reward r's pieces not in the pouch yet; false if the queue was full (asked again on the next tick)
@@ -226,6 +232,12 @@ void ach_rewards_tick(void) {
         why_logged = why;
     }
     if (!play) return;
+    // (a load in play: for a moment its flags are neither save's, and a reward read as "not had" then was given again
+    //  within the same session, #1323)
+    if (ach_live_settling()) return;
+    // (nor in a cutscene or a load: a chest made then is gone when it ends, the Master Sword's achievement met as its
+    //  cutscene starts left none, #1336; nothing is asked for until play goes on)
+    if (framepace_in_event() || framepace_loading_ui()) return;
     if (strcmp(key, cur.key)) {  // (another save: what was on its way to the last one is its own; this one starts over)
         memset(&cur, 0, sizeof cur);
         snprintf(cur.key, sizeof cur.key, "%s", key);
@@ -238,6 +250,12 @@ void ach_rewards_tick(void) {
         for (int p = 0; p < MAX_PIECES && rw->actors[p]; p++) any_asked |= cur.seq[r][p] != 0;
         if (!any_asked && !cur.retry_at[r]) {  // (one on its way finishes first: its notice)
             int had = had_reward(rw);
+            if (had == 0) {
+                if (!cur.not_had_since[r]) cur.not_had_since[r] = now;
+                if (now - cur.not_had_since[r] < HAD_STEADY_S) continue;
+            } else {
+                cur.not_had_since[r] = 0;
+            }
             if (had == 0 && cur.last_had[r] == 1) {  // (had, now not: a save from before it, loaded: given again)
                 memset(cur.got[r], 0, sizeof cur.got[r]);
                 cur.told_waiting[r] = cur.in_chest[r] = false;

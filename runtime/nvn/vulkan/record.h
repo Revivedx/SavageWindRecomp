@@ -37,6 +37,10 @@ void rec_wait_submitted(uint64_t seq);  // until the driver has submission seq (
 // Everything queued so far is recorded and submitted (the translating thread): before vkDeviceWaitIdle, before
 // recording into a command buffer directly (the menu's ImGui, frame generation), before using the queue outside it.
 void rec_drain(void);
+// (exit) stop the recorder; only the true exit path calls it (a reboot keeps it). Later rec_* run inline.
+// rec_stop_request() asks for it without waiting, so a caller that then takes the GPU lock is not behind it.
+void rec_stop_request(void);
+void rec_stop(void);
 // The queue (externally synchronized): the recorder's submissions, device.c's presents on the game's queue (the calling
 // thread's, and the present thread's for frame generation) and ImGui's font upload take it.
 void rec_queue_lock(void);

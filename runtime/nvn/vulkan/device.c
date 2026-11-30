@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef _WIN32
@@ -577,6 +578,11 @@ void vk_device_fault_report(void) {
     for (uint32_t i = 0; i < c.addressInfoCount; i++)
         LOG("[vk]   address %s %#llx (precision %#llx)\n", addr[i].addressType < 7 ? kind[addr[i].addressType] : "?",
             (unsigned long long)addr[i].reportedAddress, (unsigned long long)addr[i].addressPrecision);
+    extern void rtr_name_address(uint64_t a);
+    for (uint32_t i = 0; i < c.addressInfoCount; i++)
+        if (addr[i].addressType == VK_DEVICE_FAULT_ADDRESS_TYPE_READ_INVALID_EXT ||
+            addr[i].addressType == VK_DEVICE_FAULT_ADDRESS_TYPE_WRITE_INVALID_EXT)
+            rtr_name_address(addr[i].reportedAddress);
     for (uint32_t i = 0; i < c.vendorInfoCount; i++)
         LOG("[vk]   vendor: %s (code %#llx data %#llx)\n", vend[i].description, (unsigned long long)vend[i].vendorFaultCode,
             (unsigned long long)vend[i].vendorFaultData);
@@ -2233,8 +2239,13 @@ static void external_limiter(void) {
     next = next && now - next < (uint64_t)iv ? next + (uint64_t)iv : now + (uint64_t)iv;
 }
 
+// (exit) set before teardown: no present reaches the driver after it (the surface is gone; a present hook would fault)
+static _Atomic bool g_closing;
+
 // vkQueuePresentKHR, timed and given a present id for the waiter when SAVAGEWIND_LOG_PRESENT asks
 static VkResult queue_present(VkQueue q, const VkPresentInfoKHR *info) {
+    if (atomic_load_explicit(&g_closing, memory_order_acquire))
+        return VK_ERROR_OUT_OF_DATE_KHR;  // (exit) stale, as a closed window is
     external_limiter();
     if (info->swapchainCount > 0 && info->pSwapchains) hdr_metadata_tick(info->pSwapchains[0]);
     if (pt_every < 0) {
@@ -2277,6 +2288,7 @@ static void pt_retire(void) {
 }
 
 static void recreate_swapchain(void) {
+    if (atomic_load_explicit(&g_closing, memory_order_acquire)) return;  // (exit) no surface left to make again
     vk_present_idle();
     pt_retire();
     rec_drain();
@@ -2332,12 +2344,20 @@ static void present_wait_turn(int kind, uint64_t seq, int pos, int n) {
     if (gen_iv > 0 && now < at) SDL_DelayPrecise(at - now);
 }
 
+static _Atomic int pres_threads;    // present threads running: present_threaded and fg_pacer each make one
+static _Atomic bool pres_stopping;  // (exit) present_thread_stop(): leave the loop
+
 static void *present_thread(void *arg) {
     (void)arg;
     prof_thread_name("present");
     pthread_mutex_lock(&pres_m);
     for (;;) {
-        while (!presq_n) pthread_cond_wait(&pres_cv, &pres_m);
+        while (!presq_n && !atomic_load_explicit(&pres_stopping, memory_order_acquire)) pthread_cond_wait(&pres_cv, &pres_m);
+        if (atomic_load_explicit(&pres_stopping, memory_order_acquire)) {  // (exit) window gone; nothing to present
+            presq_head = 0, presq_n = 0;  // (vk_present_idle and present_wait_room wait on these)
+            pthread_cond_broadcast(&pres_cv);
+            break;
+        }
         __typeof__(presq[0]) q = presq[presq_head];
         pthread_mutex_unlock(&pres_m);
         rec_wait_submitted(q.seq);  // (its semaphore's signal must be submitted first: record.c may not have yet)
@@ -2365,14 +2385,25 @@ static void *present_thread(void *arg) {
             static int slow;
             if (slow++ < 20) LOG("[vk] present took %llu ms (result %d)\n", (unsigned long long)(tq / 1000000), r);
         }
-        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) atomic_store(&pres_stale, 1);
-        else if (r != VK_SUCCESS) { static int n; if (n++ < 5) LOG("[vk] present failed: %d\n", r); }
+        bool stale = r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR;
+        // (exit) the gate's OUT_OF_DATE is not a stale swapchain: frame_begin would make one on a dead surface
+        if (stale && !atomic_load_explicit(&g_closing, memory_order_acquire)) atomic_store(&pres_stale, 1);
+        else if (!stale && r != VK_SUCCESS) { static int n; if (n++ < 5) LOG("[vk] present failed: %d\n", r); }
         pthread_mutex_lock(&pres_m);
         presq_head = (presq_head + 1) % PRES_Q;
         presq_n--;
         pthread_cond_broadcast(&pres_cv);
     }
+    pthread_mutex_unlock(&pres_m);
+    atomic_fetch_sub_explicit(&pres_threads, 1, memory_order_release);  // (exit) present_thread_stop waits on this count
     return NULL;
+}
+
+// The present thread, made by whichever of present_threaded and fg_pacer wants one (each its own).
+static void present_thread_start(void) {
+    atomic_fetch_add_explicit(&pres_threads, 1, memory_order_relaxed);  // before the create: the stopper must not miss it
+    pthread_t t;
+    if (pthread_create(&t, NULL, present_thread, NULL)) atomic_fetch_sub_explicit(&pres_threads, 1, memory_order_relaxed);
 }
 
 static bool present_threaded(void) {
@@ -2380,7 +2411,7 @@ static bool present_threaded(void) {
     if (on < 0) {
         const char *e = getenv("SAVAGEWIND_VK_PRESENT_THREAD");
         on = g_vk.present_queue != g_vk.queue && !(e && !strcmp(e, "0"));
-        if (on) { pthread_t t; pthread_create(&t, NULL, present_thread, NULL); }
+        if (on) present_thread_start();
         LOG("[vk] presents on %s\n", on ? "a thread of their own (second queue)" : "the calling thread");
     }
     return on;
@@ -2399,15 +2430,46 @@ static bool fg_pacer(void) {
     if (on < 0) {
         const char *e = getenv("SAVAGEWIND_VK_FG_PACER");
         on = !(e && !strcmp(e, "0"));
-        if (on) { pthread_t t; pthread_create(&t, NULL, present_thread, NULL); }
+        if (on) present_thread_start();
         LOG("[vk] frame generation's presents made by %s\n", on ? "the present thread, on the game's queue" : "the calling thread");
     }
     return on;
 }
 
+// (exit) stop the present thread (both present_threaded and fg_pacer make it). Takes no GPU lock, so the exit handler can wait under one; bounded (detached).
+static void present_thread_stop(void) {
+    if (!atomic_load_explicit(&pres_threads, memory_order_acquire)) return;
+    atomic_store_explicit(&pres_stopping, true, memory_order_release);
+    pthread_mutex_lock(&pres_m);
+    pthread_cond_broadcast(&pres_cv);  // (it may be asleep with an empty queue)
+    pthread_mutex_unlock(&pres_m);
+    uint64_t t0 = SDL_GetTicksNS();
+    while (atomic_load_explicit(&pres_threads, memory_order_acquire) > 0) {
+        if (SDL_GetTicksNS() - t0 > 2000000000ull) { LOG("[vk] present thread stop timed out\n"); break; }
+        SDL_Delay(1);
+    }
+}
+
+static void pres_timedwait(uint64_t ns) {  // (pres_m held)
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += (long)(ns % 1000000000ull);
+    ts.tv_sec += (time_t)(ns / 1000000000ull);
+    if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+    pthread_cond_timedwait(&pres_cv, &pres_m, &ts);
+}
+
 void vk_present_idle(void) {
     pthread_mutex_lock(&pres_m);
-    while (presq_n) pthread_cond_wait(&pres_cv, &pres_m);
+    // (exit) bounded only while stopping: after a timed-out present_thread_stop nothing drains the queue, so
+    // don't hang; non-exit callers (recreate, backend_reset) still wait for the queue to empty as before.
+    uint64_t t0 = SDL_GetTicksNS();
+    while (presq_n) {
+        if (atomic_load_explicit(&pres_stopping, memory_order_acquire)) {
+            if (SDL_GetTicksNS() - t0 > 2000000000ull) { LOG("[vk] present idle timed out\n"); break; }
+        }
+        pres_timedwait(2000000);
+    }
     pthread_mutex_unlock(&pres_m);
 }
 
@@ -2423,6 +2485,7 @@ static void present_wait_room(void) {
             if (presq[(presq_head + i) % PRES_Q].n > n) n = presq[(presq_head + i) % PRES_Q].n;
         }
         if (!plain && presq_n <= n + 1) break;
+        if (atomic_load_explicit(&pres_stopping, memory_order_acquire)) break;  // (exit) no thread left to drain the queue
         pthread_cond_wait(&pres_cv, &pres_m);
     }
     pthread_mutex_unlock(&pres_m);
@@ -2481,6 +2544,7 @@ static struct { VkSwapchainKHR sc; VkSemaphore sem; uint32_t img; } recp[RECP_N]
 static unsigned recp_n;
 static _Atomic int rec_present_stale;
 static void rec_present_run(void *arg) {
+    if (atomic_load_explicit(&g_closing, memory_order_acquire)) return;  // (exit) queued before the close, dropped
     const __typeof__(recp[0]) *q = arg;
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &q->sem,
                            .swapchainCount = 1, .pSwapchains = &q->sc, .pImageIndices = &q->img};
@@ -2504,6 +2568,7 @@ static bool present_on_recorder(void) {
 // Present window image img once sem is signalled (kind, seq, pos, n: frame generation's group and the frame's
 // submission, see present_wait_turn). Returns false when the swapchain must be made again.
 static bool present_image(uint32_t img, VkSemaphore sem, int kind, uint64_t seq, int pos, int n) {
+    if (atomic_load_explicit(&g_closing, memory_order_acquire)) return true;  // (exit) no present after the close
     bool threaded = present_threaded();
     if (!threaded) {
         pthread_mutex_lock(&pres_m);
@@ -2525,10 +2590,14 @@ static bool present_image(uint32_t img, VkSemaphore sem, int kind, uint64_t seq,
         pthread_mutex_lock(&g_vk_queue_lock);
         VkResult r = queue_present(g_vk.queue, &pi);
         pthread_mutex_unlock(&g_vk_queue_lock);
+        if (atomic_load_explicit(&g_closing, memory_order_acquire)) return true;  // (exit) the gate's OUT_OF_DATE is not a stale swapchain
         return !(r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR);
     }
     pthread_mutex_lock(&pres_m);
-    while (presq_n == PRES_Q) pthread_cond_wait(&pres_cv, &pres_m);
+    while (presq_n == PRES_Q && !atomic_load_explicit(&pres_stopping, memory_order_acquire)) pthread_cond_wait(&pres_cv, &pres_m);
+    // (exit) the thread has left, or the gate landed since the check above: nothing would consume it
+    if (presq_n == PRES_Q || atomic_load_explicit(&pres_stopping, memory_order_acquire) ||
+        atomic_load_explicit(&g_closing, memory_order_acquire)) { pthread_mutex_unlock(&pres_m); return true; }
     presq[(presq_head + presq_n) % PRES_Q] = (__typeof__(presq[0])){g_vk.swapchain, sem, img, kind, pos, n, seq};
     presq_n++;
     pthread_cond_broadcast(&pres_cv);
@@ -3268,6 +3337,10 @@ void boot_splash_start(void) {
     if (!getenv("SAVAGEWIND_HIDDEN") && !getenv("SAVAGEWIND_NO_BOOT_SPLASH") && g_settings.boot_picture) {
         gpu_lock();
         boot_splash_open();
+        if (!strcmp(g_video_driver, "wayland")) {
+            ui_window_show();
+            SDL_PumpEvents();
+        }
         boot_hold = true, boot_alpha = 1, boot_hold_since = SDL_GetTicksNS();
         boot_title_at = boot_settled_at = boot_fade_at = boot_draws_prev = 0;
         boot_draws_last = vk_draw_total();
@@ -3821,13 +3894,30 @@ void vk_shaders_init(void);
 
 // exit() from any thread: let the GPU finish, keep the pipeline cache, then end the process without the DLL
 // teardown (driver / validation-layer threads can stall it for minutes while the game's threads still run).
+// (exit) earliest gate, from the quit path before exit(0) and again in quick_exit_handler: the producers that take no
+// GPU lock stop here, so the recorder cannot present a surface the window manager has already destroyed.
+static void vk_close_gate(void) {
+    if (atomic_exchange_explicit(&g_closing, true, memory_order_acq_rel)) return;  // idempotent
+    gpu_lock();  // boot_hold is the GPU lock's (boot_held); let go before the waits below
+    atomic_store(&boot_drawing, false);
+    boot_hold = false;
+    gpu_unlock();
+    rec_stop_request();
+    { extern void nvn_queue_stop(void); nvn_queue_stop(); }
+    present_thread_stop();
+}
+
 static void quick_exit_handler(void) {
     static int trace = -1;
     if (trace < 0) trace = getenv("SAVAGEWIND_VK_TRACE") != NULL;
+    // (exit) producers that take no GPU lock stop first (vk_close_gate); the NVN queue thread takes the lock per op, so it can't be waited on under it.
+    vk_close_gate();
     if (trace) LOG("[vk] exit: waiting for the GPU\n");
     if (g_vk.dev) {
+        gpu_lock();  // the translator owns the recorder ring; rec_drain publishes from here
         vk_present_idle();
         rec_drain();
+        rec_stop();  // recorder gone before the device-wide wait
         vkDeviceWaitIdle(g_vk.dev);
         vk_dlss_shutdown();
         if (trace) LOG("[vk] exit: saving the pipeline cache\n");
@@ -3836,6 +3926,7 @@ static void quick_exit_handler(void) {
         vk_pso_flush();
         extern void vk_keylog_flush(void);
         vk_keylog_flush();
+        gpu_unlock();
     }
     if (trace) LOG("[vk] exit: terminating\n");
     fflush(stdout);
@@ -3952,6 +4043,16 @@ void ui_window_init_hidden(void) {
     ui_window_init();
 }
 
+// (savagewind setup and savagewind shaders, which have no window of their own) the device, made hidden, when there is
+// a display to make it on. The precompile translates for it (exec.c vk_translator_setup: the global memory switches)
+// and builds its pipelines on it, and its status is read against it. false: no display (the device stays unmade).
+bool ui_window_init_cli(void) {
+    if (window) return true;
+    if (!SDL_Init(SDL_INIT_VIDEO)) return false;
+    ui_window_init_hidden();
+    return true;
+}
+
 void vk_wait_ready(void) {  // (a guest thread: the window and device are the main thread's, ui_run)
     while (!atomic_load(&ui_ready)) SDL_Delay(1);
 }
@@ -4019,6 +4120,7 @@ int ui_run(void) {
         while (SDL_GetTicks() - t0 < 16 && SDL_WaitEventTimeout(&e, 16)) {
             if (e.type == SDL_EVENT_QUIT) {
                 quit_log();
+                vk_close_gate();  // stop producers before exit(0)
                 exit(0);
             }
             window_event_log(&e);

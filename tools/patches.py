@@ -131,6 +131,14 @@ def _cjk_font_evict_prev(gen, a):
     return '{ c->x[2] = (uint32_t)LD16(c->x[2] + 0x34ull); }'
 
 
+def _cjk_font_evict_tail(gen, a):
+    # TextureCache line-tail cleanup: recalculate line nextX from tail node's texWidth (+0x44, i.e.
+    # node_link + 0x34) instead of display width (+0x48), so removing a tail glyph doesn't pull nextX
+    # backward onto the right half of the new tail glyph.
+    assert _word(gen, a) == 0x79407129, hex(_word(gen, a))  # ldrh w9, [x9, #0x38]
+    return '{ c->x[9] = (uint32_t)LD16(c->x[9] + 0x34ull); }'
+
+
 def _quick_sort_enter(gen, a):
     # Menu::enter: sample held X before the selector initializes its list.
     assert _word(gen, a) == 0xfc1d0fe8, hex(_word(gen, a))  # str d8, [sp, #-0x30]!
@@ -999,6 +1007,16 @@ def _hero_soul_water(gen, a):
             f"  /* {a:#x}: stp x29, x30, [sp, #-0x20]! (the check for Mipha's Grace) */")
 
 
+def _enemy_hp_numbers(gen, a):
+    # The enemy health gauge's update reads "show the HP numbers" from its per-enemy data (1.9.0 0x7000e1bf74: ldrb
+    # w20, [x28, #0x1e]). The Champion's Tunic is what normally sets it; with the option on the runtime answers yes, so
+    # the gauge prints the numbers for every enemy it draws. Off, the flag is read as the game wrote it.
+    assert _word(gen, a) == 0x39407b94, hex(_word(gen, a))  # ldrb w20, [x28, #0x1e]
+    return ('{ extern int rt_enemy_hp_numbers(void); '
+            'c->x[20] = rt_enemy_hp_numbers() ? 1u : (uint64_t)LD8(c->x[28] + 0x1e); }'
+            f'  /* {a:#x}: ldrb w20, [x28, #0x1e] (enemy gauge: show the HP numbers) */')
+
+
 def _cam_stick(gen, a):
     assert _word(gen, a) == _sub_sp(0x30), hex(_word(gen, a))
     return ('{ extern int rt_cam_stick(uint64_t, uint64_t); if (rt_cam_stick(c->x[0], c->x[30])) return; '
@@ -1033,7 +1051,7 @@ def _rune_no_cd_bomb(gen, a):
     # callers, the stamina wheel's timers among them, and shortening those is what used to break stamina
     # (runtime/assists.c rt_rune_no_cd).
     assert _word(gen, a) == 0xbc696900, hex(_word(gen, a))  # ldr s0, [x8, x9]
-    return ('{ extern int rt_rune_no_cd(void); uint64_t ea = x8 + x9; '
+    return ('{ extern int rt_rune_no_cd(void); uint64_t ea = c->x[8] + c->x[9]; '
             'c->v[0] = rt_rune_no_cd() ? 0u : (uint32_t)LD32(ea); }'
             f'  /* {a:#x}: ldr s0, [x8, x9] (the bombs\' reload time) */')
 
@@ -1044,8 +1062,21 @@ def _rune_no_cd_stasis(gen, a):
     # timer stays at zero, which is what makes the rune usable (runtime/assists.c rt_rune_no_cd).
     assert _word(gen, a) == 0xbd004660, hex(_word(gen, a))  # str s0, [x19, #0x44]
     return ('{ extern int rt_rune_no_cd(void); '
-            'if (!rt_rune_no_cd()) { uint64_t ea = c->x[19] + 0x44ull; ST32(ea, VS32(0)); } }'
+            'if (!rt_rune_no_cd()) { uint64_t ea = c->x[19] + 0x44ull; ST32(ea, (uint32_t)c->v[0]); } }'
             f'  /* {a:#x}: str s0, [x19, #0x44] (rune cooldown reset: stasis) */')
+
+
+def _cook_great_success(gen, a):
+    # The cook result's random bonus check: the dish's success rate (w22) against a random percentage (w8), and when
+    # the rate is above it the branch goes to the bonus, which sets the result's great-success flag and adds the
+    # bonus (runtime/assists.c rt_cook_great_success). With the option on the branch is always taken; off, the
+    # comparison decides as the game wrote it.
+    w = _word(gen, a)
+    assert (w & 0xff00001f) == 0x5400000c, hex(w)  # b.gt
+    target = gen.lift(a).target
+    return ('{ extern int rt_cook_great_success(void); '
+            f'if (rt_cook_great_success() || COND_GT(c)) goto L_{target:x}; }}'
+            f'  /* {a:#x}: b.gt {target:#x} (cooking: great success) */')
 
 
 def _cam_pitch(gen, a):
@@ -1492,6 +1523,26 @@ def _item_tick(gen, a):
 
 
 # tools/game_sites.py site -> its patch
+# A material's texture by index (1.9.0 0x7000ec3edc: `ldr x8, [x0, #0x50]; ldr x8, [x8, w1, sxtw #3]`, NULL when the
+# slot is empty) reads past its array when the index is past the material's textures: a shader that assigns a sampler
+# the material doesn't have (index 0xff in the program's table; mods such as Zelda's Ballad and Linkle, SWMMPlus #8).
+# The count is the ResMaterial's texture count (+0xa9, the one 0x7000ec3f54 copies the textures by). Out of range is
+# no texture, which every caller already skips.
+def _mat_texture_get(gen, a):
+    assert _word(gen, a) == 0xf9402808, hex(_word(gen, a))  # ldr x8, [x0, #0x50]
+    return ('{ if ((uint32_t)c->x[1] >= LD8(LD64(c->x[0]) + 0xa9)) { c->x[0] = 0; return; } '
+            'c->x[8] = LD64(c->x[0] + 0x50); }'
+            f'  /* {a:#x}: ldr x8, [x0, #0x50] (material texture by index: none past the material textures) */')
+
+
+# The sampler binding loop (1.9.0 0x7000f9d50c) also reads the caller's texture overrides (x19) by that index before
+# it checks the texture: past the material's textures there is no override either, so the entry is skipped.
+def _mat_texture_override(gen, a):
+    assert _word(gen, a) == 0xf8687a69, hex(_word(gen, a))  # ldr x9, [x19, x8, lsl #3]
+    return ('c->x[9] = c->x[8] < LD8(LD64(c->x[20]) + 0xa9) ? LD64(c->x[19] + (c->x[8] << 3)) : 0;'
+            f'  /* {a:#x}: ldr x9, [x19, x8, lsl #3] (texture override by index: none past the material textures) */')
+
+
 # BOTW's streaming Yaz0 decoder (1.9.0 0x700131d674; x0 its state, x1/w2 the input chunk): in native code
 # (runtime/hle/yaz0.c rt_yaz0, which declines the first call of a stream, the one that reads its header). Its return
 # instruction checks the native result against the game's code with SAVAGEWIND_YAZ0=2.
@@ -1677,12 +1728,14 @@ def _camera_leave(gen, a):
 
 PATCHES = {
     'silent_link': _silent_link,
+    'enemy_hp_numbers': _enemy_hp_numbers,
     'hero_soul_wind': _hero_soul_wind,
     'hero_soul_electric': _hero_soul_electric,
     'hero_soul_fire': _hero_soul_fire,
     'hero_soul_water': _hero_soul_water,
     'rune_no_cd_bomb': _rune_no_cd_bomb,
     'rune_no_cd_stasis': _rune_no_cd_stasis,
+    'cook_great_success': _cook_great_success,
     'ui_layout_draw': _ui_layout_draw,
     'ui_layout_pane': _ui_layout_pane,
     'replace_tick_call': _replace_tick_call,
@@ -1837,6 +1890,8 @@ PATCHES = {
     'game_gamedata_work': _game_heap_pick(0x52a00800, 0, 0x400000, 0xc00000),    # mov w0, #0x400000
     'game_gamedata_heap': _game_heap_pick(0x52a01e00, 0, 0xf00000, 0x1280000),   # mov w0, #0xf00000
     'game_save_area': _game_heap_pick(0x52a00a00, 0, 0x500000, 0x780000),        # mov w0, #0x500000
+    'mat_texture_get': _mat_texture_get,
+    'mat_texture_override': _mat_texture_override,
     'menu_wrap': _menu_wrap,
     'act_hold': _act_query(0),
     'act_trig': _act_query(1),
@@ -1871,6 +1926,7 @@ PATCHES = {
     'cjk_font_quad': _cjk_font_quad,
     'cjk_font_evict_width': _cjk_font_evict_width,
     'cjk_font_evict_prev': _cjk_font_evict_prev,
+    'cjk_font_evict_tail': _cjk_font_evict_tail,
 }
 
 

@@ -736,9 +736,8 @@ uint64_t renderer_fence_seq(void) {
 static int gsnap_mode(void);
 // (device.c, before any translation) the translator's switches that depend on the device: global memory in two bindings
 // where one binding of the whole heap is past maxStorageBufferRange (Mali-G610: 2 GB, the heap 3.25 GB), and read-only
-// global memory through copied ranges where gsnap is on (with the GPU overlap, #263). The split is for Mali and AMD's
-// Windows driver: other drivers with a smaller limit keep the one binding of the whole heap they had
-// (SAVAGEWIND_VK_GMEM_SPLIT=0/1 turns it off or on). On Turnip (Adreno) even two bindings are past the limit (128 MB):
+// global memory through copied ranges where gsnap is on (with the GPU overlap, #263). The split is for Mali, AMD's
+// Windows driver and any limit under the heap (SAVAGEWIND_VK_GMEM_SPLIT=0/1 turns it off or on). On Turnip (Adreno) even two bindings are past the limit (128 MB):
 // a binding past maxStorageBufferRange reads zeros there (BOTW's text came out blank), so the heap is read through its
 // buffer device address, which has no such limit. Turnip only by default, as the split is for Mali and AMD
 // (SAVAGEWIND_VK_GMEM_BDA=0/1 turns it off or on). AMD's driver (26.10, RX 9070 XT) lost the device seconds into every
@@ -756,14 +755,17 @@ void vk_translator_setup(void) {
     bool can_bda = f12.bufferDeviceAddress && f.features.shaderInt64;
     // A heap bigger than the game's own (game_memory_mb) past the limit: two bindings, or its address where even the
     // second binding would be past it (a 6 GB heap on NVIDIA's 4 GB limit)
-    bool big = HEAP_MAX > HEAP_MAX_CONSOLE && HEAP_MAX > lim;
+    // Any heap past the limit, the console's size too: Intel's Windows driver (UHD / Iris Xe, 1023 MB) read zeros past
+    // the first gigabyte of one binding, and the game's vertex data there came out broken - the beach sand, the
+    // pinwheels spinning wild, holes where water meets a waterfall (#1307)
+    bool over = HEAP_MAX > lim;
     bool past = lim < GMEM_SPLIT || HEAP_MAX - GMEM_SPLIT > lim;
-    maxwell_gmem_bda = can_bda && (bda ? atoi(bda) != 0 : (drv.driverID == VK_DRIVER_ID_MESA_TURNIP || big) && past);
+    maxwell_gmem_bda = can_bda && (bda ? atoi(bda) != 0 : (drv.driverID == VK_DRIVER_ID_MESA_TURNIP || over) && past);
     if (bda && atoi(bda) && !can_bda) LOG("[vk] SAVAGEWIND_VK_GMEM_BDA=1: the driver lacks bufferDeviceAddress or shaderInt64\n");
-    if (big && past && !maxwell_gmem_bda) LOG("[vk] the game's memory (%llu MB) is past what the shaders can read here\n",
+    if (over && past && !maxwell_gmem_bda) LOG("[vk] the game's memory (%llu MB) is past what the shaders can read here\n",
                                               (unsigned long long)(HEAP_MAX >> 20));
     maxwell_gmem_split = maxwell_gmem_bda ? false : split ? atoi(split) != 0 : (g_vk.is_mali && HEAP_MAX > g_vk.props.limits.maxStorageBufferRange) ||
-                                                    drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || big;
+                                                    drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || over;
     maxwell_gmem_snap = gsnap_mode() != 0;
     // (the heap window too, from here on: translate_program and the precompile set it before translating, but the
     // pre-warm's loads of cached translations read the variant before any translation - with 0+0 there, the global
@@ -3130,9 +3132,17 @@ static const VkPushConstantRange hdr_push_range = {VK_SHADER_STAGE_FRAGMENT_BIT,
 // A program can carry both ranges (the vertex motion-vector offsets and the fragment HDR parameters); their stages do
 // not overlap, so both keep offset 0.
 // (mvec & 2: a ray tracing capture variant, raytrace.h: its push constants follow the motion program's, in one range)
+// With ray tracing on, the motion range is the capture variant's whole range too: a capture vertex library (192 bytes)
+// is linked with the fragment library its program made, whose layout had the motion range (116). The libraries' push
+// constants must be identically defined (VUID-VkGraphicsPipelineCreateInfo-pLibraries-06621); NVIDIA ran it all the
+// same, AMD's RDNA 4 driver read through a pointer that went nowhere: a GPU page fault at the same address on the
+// first frame drawn with ray tracing after a save loaded, in every ray tracing mode (#1262, #1277, #1291). And every
+// layout, a program without motion vectors too: a capture library linked with a fragment library that declared no
+// range (the shadow maps' draws, a scene draw without motion vectors) faulted next (#1262, an RX 9060 XT; the reporter
+// found it in this function).
 static int push_ranges(int mvec, bool hdr, VkPushConstantRange ranges[2]) {
     int n = 0;
-    if (mvec & 2) ranges[n++] = (VkPushConstantRange){VK_SHADER_STAGE_VERTEX_BIT, 0, RTR_PUSH_OFF + RTR_PUSH};
+    if ((mvec & 2) || rtr_on()) ranges[n++] = (VkPushConstantRange){VK_SHADER_STAGE_VERTEX_BIT, 0, RTR_PUSH_OFF + RTR_PUSH};
     else if (mvec) ranges[n++] = mvec_push_range;
     if (hdr) ranges[n++] = hdr_push_range;
     return n;

@@ -229,6 +229,9 @@ static inline void hud_scope_leave(HudScope *s) {
 static inline bool hud_capture_crop(float *g, float shape, float dy) {
     if (!(shape > 0 && shape != 1 && isfinite(g[22]) && isfinite(g[23]) &&
           isfinite(g[24]) && g[24] > 0 && isfinite(g[25]) && g[25] > 0 && isfinite(g[26]))) return false;
+    // A capture of the whole picture (the quick menus' blurred background, scale 1 x 1) has nothing beside it to leave
+    // out: narrowed, the background showed the middle of the scene stretched over it, the HUD twice (#1305).
+    if (g[24] >= 0.999f && g[25] >= 0.999f) return false;
     if (shape > 1) {
         g[24] /= shape;
         return true;

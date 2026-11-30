@@ -1,7 +1,28 @@
+// Discord Rich Presence's places (runtime/game_place.c), read from an extracted RomFS: make test-game-place ROMFS=...
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include "../runtime/game_place.c"
+#include "game_place.h"
+
+static const char *romfs;
+
+// (runtime/services/fs.c's, from the extracted RomFS)
+uint8_t *fs_game_file(const char *path, size_t *out_n) {
+    char full[1024];
+    snprintf(full, sizeof full, "%s/%s", romfs, path);
+    FILE *f = fopen(full, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *d = malloc(n > 0 ? (size_t)n : 1);
+    if (d && fread(d, 1, (size_t)n, f) != (size_t)n) free(d), d = NULL;
+    fclose(f);
+    if (d) *out_n = (size_t)n;
+    return d;
+}
 
 static char details[128], state[128];
 
@@ -12,7 +33,9 @@ static void expect(const char *d, const char *s) {
     assert(!strcmp(details, d) && !strcmp(state, s));
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc < 2) { fprintf(stderr, "usage: test_game_place <extracted RomFS>\n"); return 2; }
+    romfs = argv[1];
     game_place_set_language("EUes");
     // The name and region of places whose position is known (runtime/services/test_warp.c)
     assert(!strcmp(game_place_name(1811.7f, 982.6f), "Aldea Kakariko"));

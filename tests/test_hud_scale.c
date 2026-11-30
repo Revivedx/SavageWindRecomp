@@ -243,6 +243,10 @@ int main(void) {
         g[24] = .5f;
         assert(hud_capture_crop(g, .9f, 0));
         assert(NEAR(g[24], .5f) && NEAR(g[25], .225f) && NEAR(g[23], -.2f));
+        float whole[27] = {0};  // (the whole picture: left as it is, #1305)
+        whole[24] = whole[25] = 1;
+        assert(!hud_capture_crop(whole, 2560.0f / 1080 * 9 / 16, 0) && whole[24] == 1 && whole[25] == 1);
+        assert(!hud_capture_crop(whole, .9f, 0) && whole[24] == 1 && whole[25] == 1);
     }
 
     // Combined matrix layout position recovery for shop text matching (#1126)

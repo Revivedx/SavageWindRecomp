@@ -72,6 +72,13 @@ uint32_t rt_stamina(uint32_t oldv, uint32_t newv) {
 // any (tools/patches.py _remove_arrows). One arrow is still needed to shoot.
 int rt_infinite_arrows(void) { return g_settings.infinite_arrows; }
 
+// Enemy HP numbers (tools/patches.py _enemy_hp_numbers): the Champion's Tunic is what normally makes the enemy health
+// gauge print its numbers (Armor_116_Upper and its four upgraded forms, Armor_148 to 151). The gauge's update reads the
+// "show the numbers" flag from its per-enemy data and skips the text when it is clear (1.9.0 0x7000e1bf74: ldrb w20,
+// [x28, #0x1e]); with the option on the flag is 1, so the numbers show without the tunic. The gauge itself and the F1
+// menu's Hide enemy health bars work as before.
+int rt_enemy_hp_numbers(void) { return g_settings.enemy_hp_numbers; }
+
 // Silent Link: the game's noise setter, called with (object, channel, value) for one of an actor's four noise channels
 // (tools/patches.py _silent_link). Channel 1 is the one whistling and the sounds like it go through; the HUD's sound
 // wave and the enemies' hearing both read it, so keeping it at zero is what makes Link quiet. The other channels and
@@ -108,6 +115,11 @@ int rt_rune_no_cd(void) { return g_settings.rune_no_cd; }
 // GameClear flag and hides its rate block when the answer is no. With the option on the answer is 1, so the rate shows
 // before the game is cleared.
 int rt_map_clear_rate(void) { return g_settings.map_clear_rate; }
+
+// Cooking's great success (tools/patches.py _cook_great_success): the cook result's random bonus check compares the
+// dish's success rate with a random percentage and only then adds the bonus, which sets the result's great-success
+// flag and its extra hearts, stamina or effect time. With the option on the check passes every time.
+int rt_cook_great_success(void) { return g_settings.cook_great_success; }
 
 bool assists_no_fall_damage_enabled(void) { return g_settings.no_fall_damage; }
 float assists_speed_scale(float ratio, bool active) {

@@ -31,6 +31,8 @@ static int sensor_events;
 static bool vibrating;
 
 bool menu_input_captured(void) { return captured; }
+static bool binding_capture;
+bool bind_capture_active(int *dev, int *slot, int *ms_left) { (void)dev, (void)slot, (void)ms_left; return binding_capture; }
 bool menu_cursor_free(void) { return false; }
 void motion_tilt_held(bool held) { (void)held; }
 void motion_mouse(float x, float y) { (void)x; (void)y; }
@@ -269,6 +271,31 @@ int main(void) {
     sensor.gsensor.which = id;
     if (!input_user_blocked(&sensor)) input_handle_event(&sensor);
     assert(sensor_events == 0);
+
+    // Controls > Allow Controller in background: the same held pad keeps driving the game, its sensors and its
+    // rumble; the switch's own edge re-samples it without a new controller event.
+    input_mouse_update(NULL);  // (the window loop's turn: keeps input_mouse_update's own edge in step)
+    g_settings.controller_unfocused = true;
+    input_mouse_update(NULL);
+    sample(held, true);
+    assert(vibrating);
+    input_handle_event(&sensor);
+    assert(sensor_events == 1);
+    sensor_events = 0;
+    SDL_Event pad_press = {0};
+    pad_press.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+    pad_press.gbutton.which = id;
+    pad_press.gbutton.button = SDL_GAMEPAD_BUTTON_EAST;
+    // The overlay no longer takes the pad away here: with the switch on its events still reach menu_handle_event.
+    captured = true;
+    assert(!input_user_blocked(&sensor) && !input_user_blocked(&pad_press));
+    captured = false;
+    // Turning the switch off releases the held pad with no focus change (the window loop's own edge).
+    g_settings.controller_unfocused = false;
+    input_mouse_update(NULL);
+    sample(0, false);
+    assert(!vibrating);
+    assert(input_user_blocked(&sensor) && input_user_blocked(&pad_press));
 
     // Regaining focus samples the current controls, without needing a new button/axis event.
     focus(true);
