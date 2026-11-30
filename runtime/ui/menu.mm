@@ -2267,6 +2267,8 @@ static void tab_about(void) {
     header("Mouse");
     opt_toggle("PC mouse pointer", &g_settings.pc_cursor, true,
                "Point and click in menus and map. Esc pauses/goes back; F2 frees the cursor.");
+    opt_toggle("Custom cursor", &g_settings.custom_cursor, true,
+               "Use Savage Wind's Sheikah arrow cursor instead of the system cursor.");
     toggle("Mouse camera", &g_settings.mouse_camera);
     hint("The mouse turns the camera. Pointer off: Esc frees it; pointer on: F2 frees it.");
     float sens = roundf(g_settings.mouse_sens * 100);

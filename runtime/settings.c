@@ -47,6 +47,7 @@ Settings g_settings = {
     .render_scale = RSCALE_100,
     .mouse_camera = true,
     .pc_cursor = true,
+    .custom_cursor = true,
     .mouse_sens = MOUSE_SENS_DEFAULT,
     .mouse_sens_y = 1.0f,
     .motion_sens = 1.0f,
@@ -516,6 +517,7 @@ void settings_load(void) {
         else if (!strcmp(key, "mouse_bow")) g_settings.pc_bow = atoi(val) != 0;
         else if (!strcmp(key, "mouse_camera")) g_settings.mouse_camera = atoi(val) != 0;
         else if (!strcmp(key, "pc_cursor")) g_settings.pc_cursor = atoi(val) != 0;
+        else if (!strcmp(key, "custom_cursor")) g_settings.custom_cursor = atoi(val) != 0;
         else if (!strcmp(key, "mouse_sensitivity")) g_settings.mouse_sens = (float)atof(val);
         else if (!strcmp(key, "mouse_vertical_sensitivity")) g_settings.mouse_sens_y = (float)atof(val);
         else if (!strcmp(key, "mouse_invert_y")) g_settings.mouse_invert_y = atoi(val) != 0;
@@ -981,6 +983,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "mouse_camera = %d\n", g_settings.mouse_camera);
     fprintf(f, "mouse_bow = %d\n", g_settings.pc_bow);
     fprintf(f, "pc_cursor = %d\n", g_settings.pc_cursor);
+    fprintf(f, "custom_cursor = %d\n", g_settings.custom_cursor ? 1 : 0);
     fprintf(f, "mouse_sensitivity = %.2f\n", g_settings.mouse_sens);
     fprintf(f, "mouse_vertical_sensitivity = %.2f\n", g_settings.mouse_sens_y);
     fprintf(f, "mouse_invert_y = %d\n", g_settings.mouse_invert_y);
