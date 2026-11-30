@@ -929,8 +929,9 @@ class SimdC:
             raise Unsupported('fcmp op')
         F, VT, VU, T, SF, SU, SET = FT[t]
         n, m, zero = bits(w, 5, 5), bits(w, 16, 5), bits(w, 3, 1)
-        b = '0' if zero else f'{SF}({m})'
-        return f'c->nzcv = cmp_{F}(c, {SF}({n}), {b});'
+        b = '0' if zero else f'fz_{F}(c, {SF}({m}))'
+        nb = 32 if t == 0 else 64  # (a flag kind of its own: tools/flags.py, runtime/cpu.h FL_FCMP)
+        return f'fcmp{nb}(c, fz_{F}(c, {SF}({n})), {b});'
 
     def fp_ccmp(self, w):
         t = self._ftype(w)

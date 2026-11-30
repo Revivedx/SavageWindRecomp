@@ -14,6 +14,7 @@
 #include <malloc.h>
 #endif
 
+#include "../../benchopt.h"
 #include "../../collectibles.h"
 #include "../../framepace.h"
 #include "../../hash.h"
@@ -174,6 +175,21 @@ static void create_instance(void) {
                                .flags = g_portability ? VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR : 0,
                                .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext,
                                .enabledLayerCount = validate ? 1 : 0, .ppEnabledLayerNames = layers};
+#ifdef __linux__
+    // RADV's forced half-rate shading (the Steam Deck's "Half Rate Shading": RADV_FORCE_VRS_CONFIG_FILE names a file
+    // holding 2x2, RADV_FORCE_VRS the rate itself) is not wanted here. The driver leaves out pipelines whose fragment
+    // shader reads gl_FragCoord, which every translated shader did for Maxwell's interpolation, so the switch never
+    // did anything; with the shaders that no longer read it (translate.c ipa_track) it took effect: the world shaded
+    // in 2x2 blocks and the HUD too (drawn with w != 1, which the driver takes for 3D), the frame's GPU time the same
+    // (castle, frozen frame: 10.8 ms either way). Taken out of the environment before the driver reads it.
+    // SAVAGEWIND_VK_DRIVER_VRS=1: left in.
+    if (!getenv("SAVAGEWIND_VK_DRIVER_VRS") && (getenv("RADV_FORCE_VRS_CONFIG_FILE") || getenv("RADV_FORCE_VRS"))) {
+        LOG("[vk] the driver's forced shading rate (RADV_FORCE_VRS%s) is not used: shading stays at full rate\n",
+            getenv("RADV_FORCE_VRS_CONFIG_FILE") ? "_CONFIG_FILE" : "");
+        unsetenv("RADV_FORCE_VRS_CONFIG_FILE");
+        unsetenv("RADV_FORCE_VRS");
+    }
+#endif
     VkResult r = vkCreateInstance(&ci, NULL, &g_vk.inst);
     if (r != VK_SUCCESS && validate) {
         LOG("[vk] validation layer unavailable (%d); continuing without\n", r);
@@ -373,22 +389,26 @@ static void pick_device(void) {
     LOG("[vk] using %s\n", g_vk.props.deviceName);
     // Colour images with a list of their view formats (textures.c create_image), on integrated GPUs by default: there
     // the memory traffic it saves pays (Radeon 660M; LAS Recomp 03ee802f measured an Intel UHD 770 faster and an
-    // RTX 3080 Ti slightly slower). Not on Linux AMD (RADV: the Steam Deck): there the game showed small purple specks
-    // flickering on the ground with them and none without (Great Plateau, user play test 2026-10-29).
-    // SAVAGEWIND_VK_LEAN_USAGE=0 / =1 overrides.
+    // RTX 3080 Ti slightly slower). =2: lists only for the colour targets the game marks compressible
+    // (NVN_TEXTURE_FLAGS_COMPRESSIBLE, what Maxwell compresses); uploaded, decoded and aliased textures keep none. The
+    // default on Linux AMD (RADV: the Steam Deck), where lists on every colour target showed small purple specks
+    // flickering on the ground (Great Plateau, user play test 2026-10-29): Steam Deck 2026-11-23, 4 starts each, castle
+    // about +0.5% fps, Kakariko +0.1-1.8%; Plateau speck count 40 against 55 with lists off (no DCC specks).
+    // SAVAGEWIND_VK_LEAN_USAGE=0 / =1 / =2 overrides (0: no lists, as Linux AMD had before).
     const char *lean = getenv("SAVAGEWIND_VK_LEAN_USAGE");
-    bool lean_default = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    int lean_default = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
 #ifdef __linux__
-    if (g_vk.props.vendorID == 0x1002) lean_default = false;
+    if (g_vk.props.vendorID == 0x1002) lean_default = 2;
 #endif
 #ifdef _WIN32
     // Intel's last Windows drivers for its older integrated GPUs (API 1.3.215: UHD 620, UHD 10th gen) read 0x298 in
     // vkCmdBeginRendering at a 192x192 R16 terrain target (#596, #622). Off there as a likely cause, not a confirmed one.
     if (g_vk.props.vendorID == 0x8086 && lean_default && g_vk.props.apiVersion <= VK_MAKE_API_VERSION(0, 1, 3, 215))
-        lean_default = false;
+        lean_default = 0;
 #endif
-    g_vk.lean_usage = lean && *lean ? atoi(lean) != 0 : lean_default;
-    LOG("[vk] view format lists %s\n", g_vk.lean_usage ? "on" : "off");
+    int lean_v = lean && *lean ? atoi(lean) : lean_default;
+    g_vk.lean_usage = lean_v == 2 ? 2 : lean_v != 0;
+    LOG("[vk] view format lists %s\n", g_vk.lean_usage == 2 ? "on for compressible targets" : g_vk.lean_usage ? "on" : "off");
     perfmon_set_gpu_hint(g_vk.props.deviceName);
 #ifdef __linux__
     // DRM numbering is independent of Vulkan's enumeration: card0 can be the iGPU while the dGPU renders.
@@ -611,10 +631,15 @@ static bool radv_vega(void) {
            (!strncmp(r, "VEGA", 4) && strncmp(r, "VEGAM", 5));
 }
 
-// RADV from a Mesa before 26.2 (its driverVersion is Mesa's own major.minor.patch, "26.2.0-devel" included)
+// RADV from a Mesa before 26.2 (its driverVersion is Mesa's own major.minor.patch). A development snapshot does not
+// report the version it is named after: Mesa counts "26.2.0-devel" down to 26.1.99 (vk_get_driver_version), which is
+// what SteamOS 3.9 ships (Mesa 26.2.0-devel, git-5c65d4fc31, on the Steam Deck). That one draws right with pipeline
+// libraries (Kakariko, Goron City) and links a new pipeline in 7.6 ms where a whole one took 30-95 ms, so 26.1.99
+// counts as 26.2. An earlier snapshot of the same name could still be before the fix: SAVAGEWIND_VK_NO_GPL=1 there.
 static bool radv_before_mesa_26_2(void) {
     if (!strstr(g_vk.props.deviceName, "(RADV ")) return false;
     uint32_t v = g_vk.props.driverVersion, major = VK_VERSION_MAJOR(v), minor = VK_VERSION_MINOR(v);
+    if (major == 26 && minor == 1 && VK_VERSION_PATCH(v) >= 99) return false;
     return major < 26 || (major == 26 && minor < 2);
 }
 
@@ -900,6 +925,10 @@ static void create_device(void) {
         ext[n_ext++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME;
         ext[n_ext++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME;
     }
+    // SAVAGEWIND_VK_SHADER_STATS=1: the driver's statistics of every whole pipeline (exec.c, "[shstat]" in the log);
+    // =2: its code listings of the fragment shaders as well (build/isa)
+    g_vk.shader_stats = getenv("SAVAGEWIND_VK_SHADER_STATS") && has_ext(ep, ne, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+    if (g_vk.shader_stats) ext[n_ext++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
     LOG("[vk] graphics pipeline libraries %s\n", g_vk.gpl ? "on (shaders compiled apart from the fixed state)"
                                                  : gpl_off && radv_before_mesa_26_2() ? "off (RADV before Mesa 26.2)"
                                                                                       : "off");
@@ -1062,6 +1091,10 @@ static void create_device(void) {
     VkPhysicalDeviceProvokingVertexFeaturesEXT pv_on = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT,
                                                          .provokingVertexLast = VK_TRUE, .pNext = next_feature};
     if (g_vk.provoking_last) next_feature = &pv_on;
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pe_on = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, .pipelineExecutableInfo = VK_TRUE,
+        .pNext = next_feature};
+    if (g_vk.shader_stats) next_feature = &pe_on;
     // (Intel XeSS's feature chain last: the library patched its own structures onto it; its fields reach the device
     // whichever end of the chain they hang on, but its pointer is only valid when the library asked for features)
     if (xess_dev_reqs && xess_features) {
@@ -1266,6 +1299,7 @@ static void create_device(void) {
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f, .queueCreateInfoCount = 1,
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VK_CHECK(vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev));
+    g_vk.scalar_block = f12_have.scalarBlockLayout;  // (WANT above turned it on where the device has it)
     free(ep);  // (read up to here: extended dynamic state and the FSR 4 checks above, #488)
     vk13_load();
     rtr_device_ready(rtr);
@@ -2238,8 +2272,16 @@ static void external_limiter(void) {
     next = next && now - next < (uint64_t)iv ? next + (uint64_t)iv : now + (uint64_t)iv;
 }
 
+// The window was closed (vk_stop_presenting): no present or image acquire goes to the driver any more. exit() runs the
+// destructors of what was loaded last first, and the Vulkan layers came after this runtime's own exit handler
+// (quick_exit_handler): with the game's threads still drawing, the recorder presented into the Steam overlay's layer
+// after it had torn itself down (signal 11 in vkQueuePresentKHR of steamoverlayvulkanlayer.so right after "window
+// closed", at exits on the Steam Deck on 18, 19 and 20 Nov 2026).
+static _Atomic int vk_quitting;
+
 // vkQueuePresentKHR, timed and given a present id for the waiter when SAVAGEWIND_LOG_PRESENT asks
 static VkResult queue_present(VkQueue q, const VkPresentInfoKHR *info) {
+    if (atomic_load(&vk_quitting)) return VK_SUCCESS;
     external_limiter();
     if (info->swapchainCount > 0 && info->pSwapchains) hdr_metadata_tick(info->pSwapchains[0]);
     if (pt_every < 0) {
@@ -2416,6 +2458,17 @@ void vk_present_idle(void) {
     pthread_mutex_unlock(&pres_m);
 }
 
+// The window is closing and exit() follows: from here no present or image acquire reaches the driver (vk_quitting),
+// and one that is under way has ended (every present and a threaded acquire hold sc_lock, the presents the queue's
+// lock as well) before exit() runs the layers' destructors. The frames still queued are dropped by queue_present.
+void vk_stop_presenting(void) {
+    atomic_store(&vk_quitting, 1);
+    pthread_mutex_lock(&sc_lock);
+    pthread_mutex_lock(&g_vk_queue_lock);
+    pthread_mutex_unlock(&g_vk_queue_lock);
+    pthread_mutex_unlock(&sc_lock);
+}
+
 // Before the next window image is drawn: no plain present waiting (one frame at a time, as before), at most n + 1 of
 // frame generation's (the previous group's frames still waiting their turn, this group's first generated one)
 static void present_wait_room(void) {
@@ -2461,6 +2514,8 @@ static VkResult acquire_image(VkSemaphore sem, uint32_t *img) {
     for (;;) {  // (threaded: a short timeout at a time, not holding the swapchain while the present thread needs it)
         uint64_t tc = SDL_GetTicksNS();
         VkResult r;
+        // (quitting: this thread waits for the process to end rather than calling into the layers: vk_quitting)
+        while (atomic_load(&vk_quitting)) SDL_Delay(1000);
         if (acquire_test_timeout()) r = VK_TIMEOUT;
         else if (!threaded) r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, ACQUIRE_GIVE_UP_NS, sem, VK_NULL_HANDLE, img);
         else {
@@ -3205,8 +3260,11 @@ static int fg_wanted(void) {
 // The image being presented, for the control endpoint's `shot` (runtime/control_game.c; commands run in this frame).
 static TexBackend *ctl_present_tex;
 bool control_shot_now(const char *path) {
-    if (!ctl_present_tex) return false;
-    renderer_save_texture_tex(ctl_present_tex, path);
+    extern bool nvn_replay_on(void);  // (objects.c: the frozen frame, drawn again and again)
+    extern TexBackend *vk_last_display_drawn(void);  // (exec.c)
+    TexBackend *b = nvn_replay_on() && vk_last_display_drawn() ? vk_last_display_drawn() : ctl_present_tex;
+    if (!b) return false;
+    renderer_save_texture_tex(b, path);
     return true;
 }
 
@@ -3596,6 +3654,7 @@ presented:
     vk_prof_frame(total_frames, SDL_GetTicksNS() - t0);
     extern void vk_list_stats_frame(void);
     vk_list_stats_frame();
+    tex_track_frame();  // (opt tex_track: switched off, every page read-write again; the [textrack] line every 4 s)
     {   // SAVAGEWIND_FRAME_LOG=1: "[ft] <ms> <frame> <target fps>" at every present (frame time statistics)
         static int ft = -1;
         if (ft < 0) ft = getenv("SAVAGEWIND_FRAME_LOG") != NULL;
@@ -4009,6 +4068,34 @@ static void window_event_log(const SDL_Event *e) {
     if (n++ < 400) LOG("[window] %s (frame %llu)\n", what, (unsigned long long)total_frames);
 }
 
+// One window event (the main thread's loop, ui_run).
+static void ui_event(const SDL_Event *e) {
+    static int evlog = -1;  // (debug) SAVAGEWIND_EVENT_LOG=1: every 2 s, the window loop's events by type
+    if (evlog < 0) evlog = getenv("SAVAGEWIND_EVENT_LOG") != NULL;
+    if (evlog) {
+        static uint32_t types[64], counts[64], loops;
+        static uint64_t at;
+        int i = 0;
+        while (i < 63 && types[i] && types[i] != e->type) i++;
+        types[i] = e->type, counts[i]++, loops++;
+        if (SDL_GetTicks() - at >= 2000) {
+            LOG("[events] %u in %llu ms:", loops, (unsigned long long)(SDL_GetTicks() - at));
+            for (int k = 0; k < 64 && types[k]; k++) LOG(" %#x:%u", types[k], counts[k]), counts[k] = 0;
+            LOG("\n");
+            loops = 0, at = SDL_GetTicks();
+        }
+    }
+    if (e->type == SDL_EVENT_QUIT) {
+        quit_log();
+        vk_stop_presenting();  // (before the layers' destructors: vk_quitting)
+        exit(0);
+    }
+    window_event_log(e);
+    if (input_user_blocked(e)) return;
+    if (menu_handle_event(e)) return;
+    input_handle_event(e);
+}
+
 int ui_run(void) {
     ui_window_init();
     ui_window_show();  // (made hidden for a boot picture that couldn't be shown)
@@ -4017,20 +4104,26 @@ int ui_run(void) {
     for (;;) {
         if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
         SDL_Event e;
+        int poll_ms = OPT_VAL(WINDOW_POLL);
+        if (poll_ms > 0) {
+            // Every poll_ms the events that came meanwhile (SDL_PollEvent pumps once, then hands out the queue), then
+            // the window requests. SDL_WaitEventTimeout polls every millisecond while a controller is open, and each
+            // event woke the loop too: with the Deck's controller (its motion sensors, sticks) that was ~1,600 wake-ups
+            // a second, each a pump of X11, D-Bus and the controller. Its reports come every 4 ms anyway.
+            uint64_t t0 = SDL_GetTicksNS();
+            for (int n = 0; n < 4096 && SDL_PollEvent(&e); n++) ui_event(&e);
+            menu_apply_window_requests(window);
+            extern void input_mouse_update(SDL_Window *w);  // runtime/hle/input.c: hold the cursor while the game has it
+            input_mouse_update(window);
+            uint64_t next = t0 + (uint64_t)poll_ms * 1000000, now = SDL_GetTicksNS();
+            if (now < next) SDL_DelayNS(next - now);
+            continue;
+        }
         // at most a frame's time of events, then the window requests: a controller's motion sensors (gyro) send about
         // a thousand updates a second, so the queue may never run empty, and Fullscreen, Window size and Monitor
         // waited for that until the next restart
         uint64_t t0 = SDL_GetTicks();
-        while (SDL_GetTicks() - t0 < 16 && SDL_WaitEventTimeout(&e, 16)) {
-            if (e.type == SDL_EVENT_QUIT) {
-                quit_log();
-                exit(0);
-            }
-            window_event_log(&e);
-            if (input_user_blocked(&e)) continue;
-            if (menu_handle_event(&e)) continue;
-            input_handle_event(&e);
-        }
+        while (SDL_GetTicks() - t0 < 16 && SDL_WaitEventTimeout(&e, 16)) ui_event(&e);
         menu_apply_window_requests(window);
         extern void input_mouse_update(SDL_Window *w);  // runtime/hle/input.c: hold the cursor while the game has it
         input_mouse_update(window);
