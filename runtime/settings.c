@@ -120,6 +120,7 @@ Settings g_settings = {
     .lens_flare = true,
     .tone_mapper = true,
     .achievements = false,  // (off by default since version 6: Options > Gameplay > Achievements turns them on)
+    .achievement_rewards = false,
     .fast_fma = true,
 };
 
@@ -506,6 +507,7 @@ void settings_load(void) {
         else if (!strcmp(key, "quick_sort")) g_settings.quick_sort = atoi(val) != 0;
         else if (!strcmp(key, "discord_rpc")) g_settings.discord_rpc = atoi(val) != 0;
         else if (!strcmp(key, "achievements")) g_settings.achievements = atoi(val) != 0;
+        else if (!strcmp(key, "achievement_rewards")) g_settings.achievement_rewards = atoi(val) != 0;
         else if (!strcmp(key, "camera_keep_stealth")) g_settings.camera_keep_stealth = atoi(val) != 0;
         else if (!strcmp(key, "dpad_move")) g_settings.dpad_move = atoi(val) != 0;
         else if (!strcmp(key, "menu_wrap")) g_settings.menu_wrap = atoi(val) != 0;
@@ -972,6 +974,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "quick_sort = %d\n", g_settings.quick_sort);
     fprintf(f, "discord_rpc = %d\n", g_settings.discord_rpc);
     fprintf(f, "achievements = %d\n", g_settings.achievements ? 1 : 0);
+    fprintf(f, "achievement_rewards = %d\n", g_settings.achievement_rewards ? 1 : 0);
     fprintf(f, "dpad_move = %d\n", g_settings.dpad_move);
     fprintf(f, "menu_wrap = %d\n", g_settings.menu_wrap);
     fprintf(f, "prompts_follow = %d\n", g_settings.prompts_follow);

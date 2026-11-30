@@ -63,7 +63,7 @@ static const AchReward k_rewards[] = {
 #define NREWARDS ((int)(sizeof k_rewards / sizeof k_rewards[0]))
 
 static const AchReward *reward_of(int index) {
-    if (index < 0 || index >= g_ach_count) return NULL;
+    if (!g_settings.achievement_rewards || index < 0 || index >= g_ach_count) return NULL;
     for (int r = 0; r < NREWARDS; r++)
         if (!strcmp(k_rewards[r].id, g_ach_defs[index].id)) return &k_rewards[r];
     return NULL;
@@ -206,7 +206,7 @@ static bool settled(int r, bool *missing, bool *full) {
 }
 
 void ach_rewards_tick(void) {
-    if (!g_settings.achievements) {
+    if (!g_settings.achievements || !g_settings.achievement_rewards) {
         if (cur.key[0]) memset(&cur, 0, sizeof cur);
         return;
     }

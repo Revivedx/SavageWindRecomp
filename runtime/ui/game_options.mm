@@ -1325,6 +1325,14 @@ void build_items(void) {
                            ach_set_enabled(g_settings.achievements);
                        },
                        0));
+    v.push_back(toggle(P_GAMEPLAY, "Achievement rewards",
+                       "Some achievements give items, once for each playthrough.",
+                       [](const Item &) { return (int)g_settings.achievement_rewards; },
+                       [](const Item &, int x) {
+                           if (g_settings.achievements) g_settings.achievement_rewards = x != 0;
+                       },
+                       0));
+    v.back().value_off = [](const Item &, int) { return !g_settings.achievements; };
     v.push_back(toggle(P_GAMEPLAY, "Quick inventory replacement",
                        "Choose equipment to drop when its inventory is full, then receive the new item. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_replace; },
@@ -2363,7 +2371,8 @@ void quit_poll(void) {
 static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text speed", "Keep crouch after camera",
                                             "Day/night cycle length", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick inventory replacement",
-                                            "Show the map completion rate", "Discord Rich Presence", "Achievements"};
+                                            "Show the map completion rate", "Discord Rich Presence",
+                                            "Achievements", "Achievement rewards"};
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
                                             "Menus wrap around", "Right stick menu debounce", "Motion source", "Motion sensitivity",
                                             "Vertical motion sensitivity", "Invert motion", "Lean to turn",
@@ -2378,6 +2387,7 @@ static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "N
 static void f1_item_row(const Item &it) {
     const char *desc = it.desc_fn ? it.desc_fn(it) : it.desc;
     if (it.kind == KIND_TOGGLE) {
+        if (it.value_off && it.value_off(it, 0)) return;
         bool v = it.get(it) != 0;
         if (opt_toggle(it.title, &v, it.def != 0, desc)) it.set(it, v), settings_save();
     } else if (it.kind == KIND_CHOICE) {
