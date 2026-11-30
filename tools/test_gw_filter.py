@@ -47,6 +47,7 @@ typedef struct { uint64_t addr, size; } Range;
 static struct { Range ubuf[6][18]; } st;
 static int opts_value;
 static int stage_cpu_opts(void) { return opts_value; }
+static void tex_track_gpu_range(uint64_t lo, uint64_t hi) { (void)lo, (void)hi; }  // (opt tex_track, textrack.c)
 @DECLS@
 @FUNCS@
 

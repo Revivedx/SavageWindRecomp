@@ -140,10 +140,19 @@ void backend_reset(void);             // renderer: GPU idle, game textures and a
 void backend_guest_memory_reset(void);  // renderer: guest memory was replaced (re-wrap the heap)
 void backend_clear_window(void);      // a black frame while the game is down
 
+#ifndef __APPLE__
+void vk_stop_presenting(void);  // (nvn/vulkan/device.c: no present reaches the layers once exit() has begun)
+#endif
 static void reboot_idle(void) {  // (main thread, while guest threads stop) keep the window alive
     SDL_Event e;
     while (SDL_PollEvent(&e))
-        if (e.type == SDL_EVENT_QUIT) { LOG("window closed\n"); exit(0); }
+        if (e.type == SDL_EVENT_QUIT) {
+            LOG("window closed\n");
+#ifndef __APPLE__
+            vk_stop_presenting();
+#endif
+            exit(0);
+        }
 }
 
 static void teardown(void) {

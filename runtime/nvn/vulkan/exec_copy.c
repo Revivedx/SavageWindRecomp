@@ -96,6 +96,7 @@ void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
                            .imageOffset = {rg[0], rg[1], array ? 0 : rg[2]},
                            .imageExtent = {(uint32_t)rg[3], (uint32_t)rg[4], array ? 1 : nz}};
     rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    vk_tex_wrote(b);
 }
 
 // (debugging) the last texture-to-buffer copies: backend_debug_copies_at logs those that wrote a guest address
@@ -254,6 +255,7 @@ void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t flags) {
             (unsigned long long)flags);
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
+    vk_tex_wrote(d);  // (resolve, copy or blit below)
     VkImageAspectFlags sa = s->aspect, da = d->aspect;
     if (s->samples > 1 && d->samples == 1 && sw == dw && sh == dh && s->format == d->format && !(sa & VK_IMAGE_ASPECT_DEPTH_BIT)) {
         VkImageResolve rv = {.srcSubresource = {sa, slv, sly, 1}, .srcOffset = {sx0, sy0, 0}, .dstSubresource = {da, dlv, dly, 1},
