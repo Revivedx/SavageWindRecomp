@@ -1305,19 +1305,19 @@ void build_items(void) {
     static const char *const frequency[] = {"Normal", "Less", "More", "Never", "Always"};
     static const char *const intensity[] = {"Normal", "Lighter", "Heavier"};
     v.push_back(choice(P_GAMEPLAY, "Rain frequency",
-                       "Choose how often you get regular rain in places where rain is possible. Set it to Never to skip those rainy spells. Thunderstorms have their own setting. Scripted weather always takes precedent (e.g. it never rains in the desert).",
+                       "How often regular rain falls in regions where it can rain. Thunderstorms have their own setting, and fixed or scripted weather always takes precedence (for example, the desert stays dry).",
                        [](const Item &) { return N(frequency); },
                        [](const Item &, int x) { return tr(frequency[x]); },
                        [](const Item &) { return g_settings.rain_frequency; },
                        [](const Item &, int x) { settings_set_weather_forecast_option(&g_settings.rain_frequency, x); }, FORECAST_NORMAL));
     v.push_back(choice(P_GAMEPLAY, "Thunderstorm frequency",
-                       "Choose how often thunderstorms roll in where they normally occur. Some places and story events have their own weather.",
+                       "How often thunderstorms occur in regions where they can happen. Fixed and scripted weather always take precedence.",
                        [](const Item &) { return N(frequency); },
                        [](const Item &, int x) { return tr(frequency[x]); },
                        [](const Item &) { return g_settings.storm_frequency; },
                        [](const Item &, int x) { settings_set_weather_forecast_option(&g_settings.storm_frequency, x); }, FORECAST_NORMAL));
     v.push_back(choice(P_GAMEPLAY, "Rain intensity",
-                       "For regular rain, choose Lighter to get fewer downpours or Heavier to get more.",
+                       "Controls how often regular rain is a light shower or a heavy downpour. Does not affect thunderstorms.",
                        [](const Item &) { return N(intensity); },
                        [](const Item &, int x) { return tr(intensity[x]); },
                        [](const Item &) { return g_settings.rain_intensity; },
