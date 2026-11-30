@@ -8579,17 +8579,25 @@ int vk_pso_records(int (*fn)(void *ctx, int kind, const uint64_t id[2], const vo
 // 115-268 pipelines in play (5-50 ms each without pipeline libraries, their draws skipped until then: materials
 // appearing late), 94% of them a seeded record with only this changed:
 //   - Mali and MoltenVK attach a texture bound to two colour slots once (begin_pass: BOTW's G-buffer passes bind
-//     targets 1 and 3 again as 2 and 4), so slots 2 and 4 have no format in their passes;
+//     targets 1 and 3 again as 2 and 4, so slots 2 and 4 have no format in their passes; another of its passes binds
+//     targets 3 and 2 again as 4 and 5);
 //   - without attachment feedback loops a pipeline is never made with one (the draw samples a copy instead).
+// The record has formats, not views: a slot repeating another's format is taken as a duplicate only in these layouts.
 // s becomes what this device draws it as; false: the same.
 static bool pso_host_variant(PipeState *s) {
     bool changed = false;
     static int dedup = -1;  // (as begin_pass)
     if (dedup < 0) dedup = getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS") && atoi(getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS")) != 0;
-    if ((g_vk.is_mali || g_vk.moltenvk || dedup) && s->color[1] && s->color[2] == s->color[1] && s->color[3] &&
-        s->color[4] == s->color[3]) {
-        s->color[2] = s->color[4] = VK_FORMAT_UNDEFINED;
-        changed = true;
+    if (g_vk.is_mali || g_vk.moltenvk || dedup) {
+        static const int8_t dups[][4] = {{2, 1, 4, 3}, {4, 3, 5, 2}};  // (slot, the slot it repeats) twice
+        for (size_t d = 0; d < sizeof dups / sizeof *dups; d++) {
+            int a = dups[d][0], ao = dups[d][1], b = dups[d][2], bo = dups[d][3];
+            if (s->color[ao] && s->color[a] == s->color[ao] && s->color[bo] && s->color[b] == s->color[bo]) {
+                s->color[a] = s->color[b] = VK_FORMAT_UNDEFINED;
+                changed = true;
+                break;
+            }
+        }
     }
     if (s->feedback && !g_vk.feedback_loop) {
         s->feedback = 0;
@@ -8608,6 +8616,35 @@ bool vk_pso_add(int kind, uint64_t id0, uint64_t id1, const void *state, size_t 
         if (pso_host_variant(&s) && pso_record(kind, id0, id1, &s, sizeof s)) added = true;
     }
     return added;
+}
+
+// The output kind (ShaderKey rt_kind, as rt_kind() gives it for a format) of a colour target drawn in Vulkan format f
+static int rt_kind_of_vk(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8_SINT: case VK_FORMAT_R8G8_SINT: case VK_FORMAT_R8G8B8A8_SINT: return g_vk.is_mali ? 8 : 1;
+    case VK_FORMAT_R16_SINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16B16A16_SINT: return g_vk.is_mali ? 7 : 1;
+    case VK_FORMAT_R32_SINT: case VK_FORMAT_R32G32_SINT: case VK_FORMAT_R32G32B32A32_SINT: return 1;
+    case VK_FORMAT_R8_UINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8B8A8_UINT: return g_vk.is_mali ? 6 : 2;
+    case VK_FORMAT_R16_UINT: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16B16A16_UINT: return g_vk.is_mali ? 5 : 2;
+    case VK_FORMAT_R32_UINT: case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32B32A32_UINT: return 2;
+    default: return 0;
+    }
+}
+
+// (precompile.c, the pipeline seed) The fragment shader's key as this device translates a seeded draw's. Mali and
+// MoltenVK write a colour target in its view's format (rt_format): a float texture drawn through an integer view
+// (BOTW's NPC speech bubbles, a BC4 texture through an RGBA16 UINT view) has an integer output here, where the GPU
+// that made the seed kept the float one, so the seed's translation is never the one drawn. The record's target
+// formats are the views' (the attachments), so the kind follows from them. false: the key is the same.
+bool vk_pso_fragment_key(const void *state, size_t n, ShaderKey *fk) {
+    if ((!g_vk.is_mali && !g_vk.moltenvk) || n != sizeof(PipeState)) return false;
+    const PipeState *s = state;
+    bool changed = false;
+    for (uint32_t i = 0; i < s->ncolor && i < 8; i++) {
+        int k = s->color[i] ? rt_kind_of_vk(s->color[i]) : 0;
+        if (k && fk->rt_kind[i] != k) fk->rt_kind[i] = (uint8_t)k, changed = true;
+    }
+    return changed;
 }
 
 // The fixed state of a record is something this device can build (the list is not keyed by driver).
