@@ -11,6 +11,7 @@ uint64_t plat_now_ns(void) { return clock_ns; }
 static bool in_apparatus;
 bool pc_gyro_keyboard_active(void) { return in_apparatus; }
 bool settings_handheld(void) { return false; }
+bool input_pad_focused(void) { return true; }
 
 static void near(double a, double b, const char *what) {
     if (fabs(a - b) > 1e-6) { fprintf(stderr, "%s: got %.9f, expected %.9f\n", what, a, b); abort(); }
@@ -228,6 +229,108 @@ static void dsu_axes(void) {
     printf("DSU axes: a server's order and signs set right, a wrong setting refused PASS\n");
 }
 
+// A controller whose accelerometer reports a scaled gravity magnitude at rest (e.g. ~2.05 G in #1365, or 0.5 G):
+// bias learning, gravity tilt pull, and output acceleration must adapt to the resting scale rather than failing 1 G
+// checks and letting gyro bias rotate the aim diagonally.
+static void miscalibrated_accel(void) {
+    motion_reboot_reset();
+    memset(&g, 0, sizeof g), g.q.w = g.aim_q.w = 1, g.acc_g = 1.0, g.acc[2] = -1;
+    memset(&hs, 0, sizeof hs), memset(&ck, 0, sizeof ck);
+    hs.period = 0.005;
+    memset(&backend, 0, sizeof backend);
+    backend.enabled = true, backend.pad_id = 7;
+
+    SDL_Event e = {0};
+    e.gsensor.which = 7;
+    const float g_scale = 2.05f;
+    e.gsensor.sensor = SDL_SENSOR_ACCEL;
+    e.gsensor.data[0] = 0, e.gsensor.data[1] = g_scale * SDL_STANDARD_GRAVITY, e.gsensor.data[2] = 0;
+    e.gsensor.timestamp = clock_ns, e.gsensor.sensor_timestamp = 1000;
+    motion_sensor_event(&e);
+
+    // 3 s at rest with a constant non-zero gyro bias (SDL {0.008, 0.03, -0.015} -> Switch {0.008, 0.015, 0.03} rad/s)
+    for (int i = 1; i <= 600; i++) {
+        e.gsensor.sensor = SDL_SENSOR_ACCEL;
+        e.gsensor.data[0] = 0, e.gsensor.data[1] = g_scale * SDL_STANDARD_GRAVITY, e.gsensor.data[2] = 0;
+        e.gsensor.timestamp = ++clock_ns, e.gsensor.sensor_timestamp = 1000 + (uint64_t)i * 5000000;
+        motion_sensor_event(&e);
+        e.gsensor.sensor = SDL_SENSOR_GYRO;
+        e.gsensor.data[0] = 0.008f, e.gsensor.data[1] = 0.03f, e.gsensor.data[2] = -0.015f;
+        clock_ns += 5000000;
+        e.gsensor.timestamp = clock_ns;
+        motion_sensor_event(&e);
+    }
+    assert(fabs(g.acc_g - g_scale) < 0.05);
+    assert(fabs(g.bias[0] - 0.008) < 0.003 && fabs(g.bias[1] - 0.015) < 0.003 && fabs(g.bias[2] - 0.03) < 0.003);
+    update(clock_ns += 20000000);
+    const SixAxisState *st = &s.ring[s.head];
+    double out_g = sqrt(st->acc[0] * st->acc[0] + st->acc[1] * st->acc[1] + st->acc[2] * st->acc[2]);
+    assert(fabs(out_g - 1.0) < 0.05);
+
+    // Perturb tilt by 30 deg pitch and 25 deg roll: gravity pull must level it back while resting at 2.05 G
+    g.q = euler_quat(0, 30 * PI / 180, 25 * PI / 180);
+    for (int i = 601; i <= 1600; i++) {
+        e.gsensor.sensor = SDL_SENSOR_ACCEL;
+        e.gsensor.data[0] = 0, e.gsensor.data[1] = g_scale * SDL_STANDARD_GRAVITY, e.gsensor.data[2] = 0;
+        e.gsensor.timestamp = ++clock_ns, e.gsensor.sensor_timestamp = 1000 + (uint64_t)i * 5000000;
+        motion_sensor_event(&e);
+        e.gsensor.sensor = SDL_SENSOR_GYRO;
+        e.gsensor.data[0] = 0.008f, e.gsensor.data[1] = 0.03f, e.gsensor.data[2] = -0.015f;
+        clock_ns += 5000000;
+        e.gsensor.timestamp = clock_ns;
+        motion_sensor_event(&e);
+    }
+    Mat m;
+    quat_mat(g.q, m);
+    double yaw, pitch, roll;
+    euler_of(m, &yaw, &pitch, &roll);
+    assert(fabs(pitch) < 2 * PI / 180 && fabs(roll) < 2 * PI / 180);
+
+    // A strong shake (3.5 G > 1.25 * 2.05 G) must still suspend gravity pull
+    g.q = euler_quat(0, 20 * PI / 180, 0);
+    for (int i = 1601; i <= 1650; i++) {
+        e.gsensor.sensor = SDL_SENSOR_ACCEL;
+        e.gsensor.data[0] = 0, e.gsensor.data[1] = 3.5f * SDL_STANDARD_GRAVITY, e.gsensor.data[2] = 0;
+        e.gsensor.timestamp = ++clock_ns, e.gsensor.sensor_timestamp = 1000 + (uint64_t)i * 5000000;
+        motion_sensor_event(&e);
+        e.gsensor.sensor = SDL_SENSOR_GYRO;
+        e.gsensor.data[0] = 0.008f, e.gsensor.data[1] = 0.03f, e.gsensor.data[2] = -0.015f;
+        clock_ns += 5000000;
+        e.gsensor.timestamp = clock_ns;
+        motion_sensor_event(&e);
+    }
+    quat_mat(g.q, m);
+    euler_of(m, &yaw, &pitch, &roll);
+    assert(fabs(pitch - 20 * PI / 180) < 1 * PI / 180);
+
+    // Half-scale (0.5 G) resting accelerometer also works
+    motion_reboot_reset();
+    memset(&g, 0, sizeof g), g.q.w = g.aim_q.w = 1, g.acc_g = 1.0, g.acc[2] = -1;
+    memset(&hs, 0, sizeof hs), memset(&ck, 0, sizeof ck);
+    hs.period = 0.005;
+    memset(&backend, 0, sizeof backend);
+    backend.enabled = true, backend.pad_id = 7;
+    e.gsensor.sensor = SDL_SENSOR_ACCEL;
+    e.gsensor.data[0] = 0, e.gsensor.data[1] = 0.5f * SDL_STANDARD_GRAVITY, e.gsensor.data[2] = 0;
+    e.gsensor.timestamp = ++clock_ns, e.gsensor.sensor_timestamp = 1000;
+    motion_sensor_event(&e);
+    for (int i = 1; i <= 600; i++) {
+        e.gsensor.sensor = SDL_SENSOR_ACCEL;
+        e.gsensor.data[0] = 0, e.gsensor.data[1] = 0.5f * SDL_STANDARD_GRAVITY, e.gsensor.data[2] = 0;
+        e.gsensor.timestamp = ++clock_ns, e.gsensor.sensor_timestamp = 1000 + (uint64_t)i * 5000000;
+        motion_sensor_event(&e);
+        e.gsensor.sensor = SDL_SENSOR_GYRO;
+        e.gsensor.data[0] = -0.01f, e.gsensor.data[1] = 0.02f, e.gsensor.data[2] = 0.0f;
+        clock_ns += 5000000;
+        e.gsensor.timestamp = clock_ns;
+        motion_sensor_event(&e);
+    }
+    assert(fabs(g.acc_g - 0.5) < 0.05);
+    assert(fabs(g.bias[0] + 0.01) < 0.003 && fabs(g.bias[2] - 0.02) < 0.003);
+
+    printf("miscalibrated accel: 2.05 G and 0.5 G resting scale learned, bias + gravity pull work, shake ignored PASS\n");
+}
+
 int main(void) {
     world_axes();
     repeated_reports();
@@ -236,5 +339,6 @@ int main(void) {
     twins_found();
     steam_hidden();
     dsu_axes();
+    miscalibrated_accel();
     return 0;
 }

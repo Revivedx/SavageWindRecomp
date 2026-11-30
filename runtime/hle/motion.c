@@ -141,6 +141,8 @@ static struct {
     double bias[3];         // its gyroscope at rest (rad/s, Switch axes)
     double mean[3], var[3]; // its gyroscope's recent mean and variance (rad/s, (rad/s)^2; ~0.2 s)
     double acc_mean, acc_var;  // its accelerometer's recent strength, mean and variance (G, G^2; ~0.2 s)
+    double acc_g;           // resting accelerometer magnitude in G (1.0 normally; some pads report ~2 G, #1365)
+    bool acc_g_logged;
     double gyro_sd;         // (the log: the gyroscope's spread just now, rad/s)
     double acc[3];          // last accelerometer reading (G, gravity's direction, Switch axes)
     double lin[3];          // ... beyond gravity
@@ -155,7 +157,7 @@ static struct {
     int key_pitch, key_roll, key_yaw;  // gyro keys held: -1 / 0 / 1 per axis
     bool recenter;                     // the recenter key: take the nearest level pose, drop the turns still to come
     double sc_pitch, sc_roll, sc_pitch_speed, sc_yaw_speed;  // scripted (radians, radians per second)
-} g = {.q = {1, 0, 0, 0}, .aim_q = {1, 0, 0, 0}, .acc = {0, 0, -1}};
+} g = {.q = {1, 0, 0, 0}, .aim_q = {1, 0, 0, 0}, .acc_g = 1.0, .acc = {0, 0, -1}};
 
 // The sensor stream's health, for the log (under g_lock)
 static struct {
@@ -246,7 +248,7 @@ static void select_motion(int source) {
     memset(g.lin, 0, sizeof g.lin);
     memset(g.last_gyro, 0, sizeof g.last_gyro);
     g.acc[0] = g.acc[1] = 0, g.acc[2] = -1;
-    g.acc_mean = 1, g.acc_var = g.gyro_sd = 0;
+    g.acc_mean = 1, g.acc_var = g.gyro_sd = 0, g.acc_g = 1.0, g.acc_g_logged = false;
     hs.host_ns = 0, hs.bad_run = 0;
     memset(&ck, 0, sizeof ck);
 }
@@ -537,7 +539,20 @@ static void fuse_gyro(const double raw[3], double dt) {
     g.acc_mean += ad * ka;
     g.acc_var += (ad * ad - g.acc_var) * ka;
     g.gyro_sd = sd;
-    bool only_gravity = sqrt(g.acc_var) < 0.01 && fabs(an - 1) < 0.15;
+    if (!(g.acc_g > 0.25)) g.acc_g = 1.0;
+    // Some controllers report a miscalibrated accelerometer scale (e.g. ~2 G at rest, #1365).
+    // When both the accelerometer magnitude and the gyroscope are steady, that magnitude is gravity.
+    if (g.acc_mean > 0.25 && g.acc_mean < 4.0 && sqrt(g.acc_var) < 0.015 * g.acc_mean && sd < 0.02) {
+        double kg = dt / (sd < 0.006 ? 0.25 : 1.0);
+        if (kg > 1) kg = 1;
+        g.acc_g += (g.acc_mean - g.acc_g) * kg;
+        if (!g.acc_g_logged && fabs(g.acc_g - 1.0) > 0.15 && hs.notes < 64) {
+            g.acc_g_logged = true, hs.notes++;
+            LOG("[motion] accelerometer reads %.2f G at rest: scaling gravity checks to match\n", g.acc_g);
+        }
+    }
+    double ag = g.acc_g;
+    bool only_gravity = sqrt(g.acc_var) < 0.01 * ag && fabs(an - ag) < 0.15 * ag;
     double off = sqrt((g.mean[0] - g.bias[0]) * (g.mean[0] - g.bias[0]) + (g.mean[1] - g.bias[1]) * (g.mean[1] - g.bias[1]) +
                       (g.mean[2] - g.bias[2]) * (g.mean[2] - g.bias[2]));
     double tau = 0;
@@ -552,7 +567,7 @@ static void fuse_gyro(const double raw[3], double dt) {
     double w[3] = {raw[0] - g.bias[0], raw[1] - g.bias[1], raw[2] - g.bias[2]};
     Mat m;
     quat_mat(g.q, m);
-    if (an > 0.75 && an < 1.25) {  // (shaken or swung hard: the accelerometer isn't gravity, no pull)
+    if (an > 0.75 * ag && an < 1.25 * ag) {  // (shaken or swung hard: the accelerometer isn't gravity, no pull)
         double v[3] = {-m[2][0], -m[2][1], -m[2][2]};  // gravity in the controller's axes, as the orientation has it
         double a[3] = {g.acc[0] / an, g.acc[1] / an, g.acc[2] / an};
         w[0] += KP * (a[1] * v[2] - a[2] * v[1]);
@@ -572,15 +587,17 @@ static void sensor_accel(const double acc[3]) {
     memcpy(g.acc, acc, sizeof g.acc);
     hs.accel++;
     double an = sqrt(g.acc[0] * g.acc[0] + g.acc[1] * g.acc[1] + g.acc[2] * g.acc[2]);
-    if (!g.started && an > 0.5) {
+    if (!g.started && an > 0.25) {
         double v = -g.acc[1] / an;
         g.q = euler_quat(0, asin(v > 1 ? 1 : v < -1 ? -1 : v), atan2(g.acc[0], -g.acc[2]));
         g.aim_q = g.q;
+        g.acc_mean = an, g.acc_var = 0;
         g.started = true;
     }
     Mat m;
     quat_mat(g.q, m);
-    for (int i = 0; i < 3; i++) g.lin[i] = g.acc[i] + m[2][i];
+    double ag = g.acc_g > 0.25 ? g.acc_g : 1.0;
+    for (int i = 0; i < 3; i++) g.lin[i] = g.acc[i] / ag + m[2][i];
 }
 
 // One gyroscope reading's time (not the first's): the sensor's (dt; dev_ok: usable) or, while the sensor's clock
