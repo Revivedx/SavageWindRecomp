@@ -1304,19 +1304,19 @@ void build_items(void) {
     static const char *const frequency[] = {"Normal", "Less", "More", "Never", "Always"};
     static const char *const intensity[] = {"Normal", "Lighter", "Heavier"};
     v.push_back(choice(P_GAMEPLAY, "Rain frequency",
-                       "Adjusts rain in new forecasts where it occurs naturally. Thunderstorms have their own setting. Scripted weather is unaffected.",
+                       "Choose how often it rains in areas that get rain. Even on Never, thunderstorms and story events can still bring rain.",
                        [](const Item &) { return N(frequency); },
                        [](const Item &, int x) { return tr(frequency[x]); },
                        [](const Item &) { return g_settings.rain_frequency; },
                        [](const Item &, int x) { settings_set_weather_forecast_option(&g_settings.rain_frequency, x); }, FORECAST_NORMAL));
     v.push_back(choice(P_GAMEPLAY, "Thunderstorm frequency",
-                       "Adjusts thunderstorms in new forecasts where they occur naturally. Scripted and fixed weather take priority.",
+                       "Choose how often thunderstorms roll in where they normally occur. Some places and story events have their own weather.",
                        [](const Item &) { return N(frequency); },
                        [](const Item &, int x) { return tr(frequency[x]); },
                        [](const Item &) { return g_settings.storm_frequency; },
                        [](const Item &, int x) { settings_set_weather_forecast_option(&g_settings.storm_frequency, x); }, FORECAST_NORMAL));
     v.push_back(choice(P_GAMEPLAY, "Rain intensity",
-                       "Changes the mix of rain and heavy rain in new forecasts.",
+                       "Choose Lighter for fewer downpours or Heavier for more. This applies to rain outside thunderstorms.",
                        [](const Item &) { return N(intensity); },
                        [](const Item &, int x) { return tr(intensity[x]); },
                        [](const Item &) { return g_settings.rain_intensity; },
