@@ -2307,6 +2307,14 @@ static void tab_about(void) {
                        "100% is the game's own speed."))
             g_settings.stick_cam_y = (int)cy;
     }
+    float dz_l = roundf(g_settings.stick_deadzone[0] * 100);
+    if (opt_slider("Left stick dead zone", &dz_l, 0, 50, 1, STICK_DEADZONE_DEFAULT * 100, "%g%%",
+                   "How far the stick must move before it counts. Raise it if the stick drifts."))
+        g_settings.stick_deadzone[0] = dz_l / 100.0f;
+    float dz_r = roundf(g_settings.stick_deadzone[1] * 100);
+    if (opt_slider("Right stick dead zone", &dz_r, 0, 50, 1, STICK_DEADZONE_DEFAULT * 100, "%g%%",
+                   "How far the stick must move before it counts. Raise it if the stick drifts."))
+        g_settings.stick_deadzone[1] = dz_r / 100.0f;
     opt_toggle("Toggle shield / focus (ZL)", &g_settings.toggle_zl, false,
                "Press ZL once in play to hold your shield or lock on; press ZL again to release.");
     static const char *const guard_modes[] = {"On", "Off", "Hold"};
