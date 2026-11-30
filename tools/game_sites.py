@@ -648,6 +648,12 @@ SITES = [
          0),
     Site('game_gamedata_heap', 'code', '52a01e00 aa1503e2 aa1f03e3 52800104 52800025 52800026 52800037 910042d8', 0),
     Site('game_save_area', 'code', '52a00a00 12800005 f9020ff5 911063e1 aa1f03e3 f90213e8 52800104 2a1f03e6', 0),
+    # A model material's texture by its index (MaterialObj, 1.9.0 0x7000ec3edc, found through a call in the loop
+    # 0x7000f9d50c that binds a shading program's samplers), and that loop's read of the caller's texture overrides by
+    # the same index. A model whose shader assigns a sampler its material has no texture for (mods: Zelda's Ballad,
+    # Linkle) gives index 0xff: both read past their arrays (SWMMPlus #8)
+    Site('mat_texture_get', 'call', '94000000/fc000000 39400308 f8687a69 f100013f 9a890009 b4000009/ff00001f f94002ca d1006301', 0),
+    Site('mat_texture_override', 'code', '39400308 f8687a69 f100013f 9a890009 b4000009/ff00001f f94002ca d1006301 d10013a2', 1),
     Site('main_data', 'data', '', 0),
     Site('main_end', 'end', '', 0),
 ]
@@ -735,6 +741,7 @@ OPTIONAL_GROUPS = [
     ('game_havok_heap', 'game_physics_system', 'game_physics_temp', 'game_physics_temp_low'),
     ('game_gamedata_work',),
     ('game_gamedata_heap', 'game_save_area'),
+    ('mat_texture_get', 'mat_texture_override'),
 ]
 OPTIONAL = {n for g in OPTIONAL_GROUPS for n in g}
 
@@ -990,6 +997,8 @@ KNOWN = {
         'game_gamedata_work': 0x700131b278,
         'game_gamedata_heap': 0x700112b198,
         'game_save_area': 0x700112b360,
+        'mat_texture_get': 0x7000ec3edc,
+        'mat_texture_override': 0x7000f9d558,
         'act_hold': 0x7000d16f0c,
         'act_trig': 0x7000d16f74,
         'act_masks': 0x70016d89b4,

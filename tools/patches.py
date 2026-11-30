@@ -1496,6 +1496,26 @@ def _item_tick(gen, a):
 
 
 # tools/game_sites.py site -> its patch
+# A material's texture by index (1.9.0 0x7000ec3edc: `ldr x8, [x0, #0x50]; ldr x8, [x8, w1, sxtw #3]`, NULL when the
+# slot is empty) reads past its array when the index is past the material's textures: a shader that assigns a sampler
+# the material doesn't have (index 0xff in the program's table; mods such as Zelda's Ballad and Linkle, SWMMPlus #8).
+# The count is the ResMaterial's texture count (+0xa9, the one 0x7000ec3f54 copies the textures by). Out of range is
+# no texture, which every caller already skips.
+def _mat_texture_get(gen, a):
+    assert _word(gen, a) == 0xf9402808, hex(_word(gen, a))  # ldr x8, [x0, #0x50]
+    return ('{ if ((uint32_t)c->x[1] >= LD8(LD64(c->x[0]) + 0xa9)) { c->x[0] = 0; return; } '
+            'c->x[8] = LD64(c->x[0] + 0x50); }'
+            f'  /* {a:#x}: ldr x8, [x0, #0x50] (material texture by index: none past the material textures) */')
+
+
+# The sampler binding loop (1.9.0 0x7000f9d50c) also reads the caller's texture overrides (x19) by that index before
+# it checks the texture: past the material's textures there is no override either, so the entry is skipped.
+def _mat_texture_override(gen, a):
+    assert _word(gen, a) == 0xf8687a69, hex(_word(gen, a))  # ldr x9, [x19, x8, lsl #3]
+    return ('c->x[9] = c->x[8] < LD8(LD64(c->x[20]) + 0xa9) ? LD64(c->x[19] + (c->x[8] << 3)) : 0;'
+            f'  /* {a:#x}: ldr x9, [x19, x8, lsl #3] (texture override by index: none past the material textures) */')
+
+
 # BOTW's streaming Yaz0 decoder (1.9.0 0x700131d674; x0 its state, x1/w2 the input chunk): in native code
 # (runtime/hle/yaz0.c rt_yaz0, which declines the first call of a stream, the one that reads its header). Its return
 # instruction checks the native result against the game's code with SAVAGEWIND_YAZ0=2.
@@ -1839,6 +1859,8 @@ PATCHES = {
     'game_gamedata_work': _game_heap_pick(0x52a00800, 0, 0x400000, 0xc00000),    # mov w0, #0x400000
     'game_gamedata_heap': _game_heap_pick(0x52a01e00, 0, 0xf00000, 0x1280000),   # mov w0, #0xf00000
     'game_save_area': _game_heap_pick(0x52a00a00, 0, 0x500000, 0x780000),        # mov w0, #0x500000
+    'mat_texture_get': _mat_texture_get,
+    'mat_texture_override': _mat_texture_override,
     'menu_wrap': _menu_wrap,
     'act_hold': _act_query(0),
     'act_trig': _act_query(1),

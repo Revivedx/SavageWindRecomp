@@ -40,7 +40,7 @@
 typedef struct { VkBuffer buf; VkDeviceMemory mem; uint64_t size, addr; void *ptr; } Buf;
 #define MESH_CAP (1u << 16)      // slots of the mesh table (half used at most)
 #define PIDX_CAP (32u << 20)     // indices kept for the meshes
-#define AS_ARENA (384ull << 20)  // bytes of bottom-level structures
+#define AS_ARENA (384ull << 20)  // bytes of bottom-level structures at first (grown by meshes_reset, up to as_cap_max)
 #define SCRATCH_M (96ull << 20)  // build scratch a frame (mode 1 / 2)
 
 typedef struct { uint32_t vfirst, nverts, ifirst, ntris; uint8_t opaque, kind, cull; struct Mesh *mesh; } Geo;
@@ -165,7 +165,8 @@ static struct { uint32_t draws, verts; } late, late_log;  // scene draws after t
 static uint64_t cpu_ns, cpu_ns_log;  // the translating thread's time in here this frame (captures and the flush)
 static Mesh *meshes;
 static uint32_t n_meshes, n_tomb, pidx_cur, n_resets, scratch_align = 256, sweep_at;
-static uint64_t as_cur, as_used, n_evicted;
+static uint64_t as_cur, as_used, n_evicted, as_cap_max;
+static bool as_grow;  // (a mesh found no room in the structures' arena: the next reset makes it bigger)
 #define TOMB 2ull          // (a key: a mesh let go; real keys are odd)
 #define KEEP_FRAMES 240    // a mesh no draw asked for in this many frames is let go
 #define KEEP_NS 4000000000ull  // ... and in this long (240 frames is under a second at 280 fps)
@@ -297,7 +298,14 @@ static void buf_free(Buf *b) {
     *b = (Buf){0};
 }
 
+static bool buf_try_make(Buf *b, uint64_t size, VkBufferUsageFlags usage, bool host);
+
 static void buf_make(Buf *b, uint64_t size, VkBufferUsageFlags usage, bool host) {
+    if (!buf_try_make(b, size, usage, host)) FATAL("[rt] no memory for a ray tracing buffer (%llu MB)\n", (unsigned long long)(size >> 20));
+}
+
+// A buffer, or false with nothing made (no memory for it)
+static bool buf_try_make(Buf *b, uint64_t size, VkBufferUsageFlags usage, bool host) {
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
                              .usage = usage | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     VK_CHECK(vkCreateBuffer(g_vk.dev, &bi, NULL, &b->buf));
@@ -313,13 +321,18 @@ static void buf_make(Buf *b, uint64_t size, VkBufferUsageFlags usage, bool host)
     if (t == ~0u) FATAL("[rt] no memory type for a ray tracing buffer\n");
     VkMemoryAllocateFlagsInfo fl = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &fl, .allocationSize = mr.size, .memoryTypeIndex = t};
-    VK_CHECK(vkAllocateMemory(g_vk.dev, &ai, NULL, &b->mem));
+    if (vkAllocateMemory(g_vk.dev, &ai, NULL, &b->mem) != VK_SUCCESS) {
+        vkDestroyBuffer(g_vk.dev, b->buf, NULL);
+        *b = (Buf){0};
+        return false;
+    }
     VK_CHECK(vkBindBufferMemory(g_vk.dev, b->buf, b->mem, 0));
     b->size = size;
     b->ptr = NULL;
     if (host) VK_CHECK(vkMapMemory(g_vk.dev, b->mem, 0, VK_WHOLE_SIZE, 0, &b->ptr));
     VkBufferDeviceAddressInfo da = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = b->buf};
     b->addr = fn.buf_addr(g_vk.dev, &da);
+    return true;
 }
 
 // Everything submitted so far is done on the GPU (before something it may use is destroyed; what is recorded for the
@@ -900,6 +913,15 @@ static void init(void) {
         ords = calloc(MESH_CAP, sizeof *ords);
         buf_make(&pidx, (uint64_t)PIDX_CAP * 4, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true);
         buf_make(&as_arena, AS_ARENA, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false);
+        {   // (how far it may grow: an eighth of the largest video memory heap, at most 1.5 GB)
+            VkPhysicalDeviceMemoryProperties mp;
+            vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
+            uint64_t heap = 0;
+            for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
+                if ((mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp.memoryHeaps[i].size > heap) heap = mp.memoryHeaps[i].size;
+            as_cap_max = heap / 8 < (1536ull << 20) ? heap / 8 : (1536ull << 20);
+            if (as_cap_max < AS_ARENA) as_cap_max = AS_ARENA;
+        }
         buf_make(&scratch, SCRATCH_M, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
         for (int i = 0; i < NIDX; i++)
             buf_make(&inst_ring[i], (uint64_t)MAX_GEO * sizeof(VkAccelerationStructureInstanceKHR),
@@ -1056,7 +1078,7 @@ void rtr_name_address(uint64_t a) {
     LOG("[rt] the fault's address is in none of ray tracing's buffers: %#llx past the end of %s, %#llx before %s "
         "(meshes %u, mesh indices used %u of %u, structures %llu of %llu bytes, vertices this frame %u)\n",
         (unsigned long long)db, below ? below : "-", (unsigned long long)da, above ? above : "-", n_meshes, pidx_cur, PIDX_CAP,
-        (unsigned long long)as_cur, (unsigned long long)AS_ARENA, vcur);
+        (unsigned long long)as_cur, (unsigned long long)as_arena.size, vcur);
 }
 
 VkDescriptorBufferInfo rtr_cap_info(void) {
@@ -1166,19 +1188,35 @@ static bool hole_take(int a, uint64_t size, uint64_t *off) {
     return false;
 }
 
-// Meshes no draw asked for in a while are let go, a part of the table a frame (their structures are in no frame the
-// GPU still has: they were last used KEEP_FRAMES ago); the table is made again when it holds too many of their marks.
+// A mesh let go: its structure is in no frame the GPU still has (it was last used KEEP_FRAMES ago)
+static void mesh_drop(Mesh *m) {
+    if (m->as) fn.destroy(g_vk.dev, m->as, NULL);
+    hole_add(0, m->as_off, m->as_room);
+    hole_add(1, m->ifirst, m->count);
+    as_used -= m->as_room;
+    *m = (Mesh){.key = TOMB};
+    n_meshes--, n_tomb++, n_evicted++;
+}
+
+// No room for a new mesh: every mesh no draw asked for in KEEP_FRAMES frames is let go now, however recently in time,
+// before the whole table is. At 280 fps the meshes of the last 4 s filled the arena on AMD (its structures are bigger:
+// 200-290 bytes a triangle) and each reset rebuilt everything, frames with the game's own shadows: flashing (#1338).
+// Only the marks are left in the table (this frame's draws point into it); meshes_sweep makes it again.
+static bool meshes_make_room(void) {
+    uint64_t before = n_evicted;
+    for (uint32_t i = 0; i < MESH_CAP; i++)
+        if ((meshes[i].key & 1) && meshes[i].seen + KEEP_FRAMES < cur_frame) mesh_drop(&meshes[i]);
+    return n_evicted != before;
+}
+
+// Meshes no draw asked for in a while are let go, a part of the table a frame; the table is made again when it holds
+// too many of their marks.
 static void meshes_sweep(void) {
     for (uint32_t i = 0; i < MESH_CAP / 64; i++) {
         Mesh *m = &meshes[sweep_at];
         sweep_at = (sweep_at + 1) & (MESH_CAP - 1);
         if (!(m->key & 1) || m->seen + KEEP_FRAMES >= cur_frame || frame_ns - m->seen_ns < KEEP_NS) continue;
-        if (m->as) fn.destroy(g_vk.dev, m->as, NULL);
-        hole_add(0, m->as_off, m->as_room);
-        hole_add(1, m->ifirst, m->count);
-        as_used -= m->as_room;
-        *m = (Mesh){.key = TOMB};
-        n_meshes--, n_tomb++, n_evicted++;
+        mesh_drop(m);
     }
     if (n_tomb < MESH_CAP / 8) return;
     Mesh *old = meshes;
@@ -1198,6 +1236,7 @@ static void new_frame(uint64_t frame) {
     cur_frame = frame;
     frame_ns = SDL_GetTicksNS();
     ngeo = vcur = icur = ncam = tris_shadow = 0;
+    as_grow = false;  // (a mesh that found no room last frame and then found some: no reason to grow)
     have_origin = have_scene = have_eye = have_sun = memo_ok = false;
     ring = (ring + 1) % NIDX;
     if (idx_seq[ring] > vk_completed_seq()) vk_wait_seq(idx_seq[ring]);
@@ -1223,12 +1262,29 @@ static void dead_add(const Mesh *m) {
 }
 
 // The mesh table full, or no room for indices or structures: everything is let go and made again as it is drawn (a
-// frame of full builds; what a budget and an eviction by age will replace)
+// frame of full builds). When it was the structures', their arena grows by half (up to as_cap_max): AMD's structures
+// are 1.5 to 2 times NVIDIA's, and on an RX 9070 XT at 280 fps the meshes in use filled 384 MB every few seconds, each
+// time a frame with the game's own shadows: flashing (#1338)
 static void meshes_reset(void) {
     wait_idle();
     for (uint32_t i = 0; i < MESH_CAP; i++) if (meshes[i].key && meshes[i].as) fn.destroy(g_vk.dev, meshes[i].as, NULL);
     for (uint32_t i = 0; i < n_dead; i++) if (dead[i].as) fn.destroy(g_vk.dev, dead[i].as, NULL);  // (their room: the arenas start over)
     n_dead = 0;
+    if (as_grow && as_arena.size < as_cap_max) {  // (no structure is left in it now, and the GPU is done with it)
+        uint64_t size = (as_arena.size + as_arena.size / 2 + (1ull << 20) - 1) & ~((1ull << 20) - 1), old = as_arena.size;
+        if (size > as_cap_max) size = as_cap_max;
+        buf_free(&as_arena);
+        if (buf_try_make(&as_arena, size, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false)) {
+            LOG("[rt] mesh structures: %llu MB did not hold the meshes in use, now %llu MB (at most %llu MB)\n",
+                (unsigned long long)(old >> 20), (unsigned long long)(size >> 20), (unsigned long long)(as_cap_max >> 20));
+        } else {
+            LOG("[rt] mesh structures: no video memory for %llu MB, staying at %llu MB\n", (unsigned long long)(size >> 20),
+                (unsigned long long)(old >> 20));
+            as_cap_max = old;
+            buf_make(&as_arena, old, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false);
+        }
+    }
+    as_grow = false;
     memset(meshes, 0, sizeof *meshes * MESH_CAP);
     n_meshes = n_tomb = pidx_cur = 0;
     cc_all = true, n_fresh = 0;
@@ -1308,7 +1364,7 @@ static Mesh *mesh_get(uint64_t geo, uint64_t iaddr, uint32_t itype, uint32_t cou
     fn.sizes(g_vk.dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, &ntris, &bs);
     uint64_t room = (bs.accelerationStructureSize + 255) & ~255ull, at = as_cur;
     bool ahole = hole_take(0, room, &at);
-    if (!ahole && at + room > AS_ARENA) { if (ihole) hole_add(1, ifirst, count); return NULL; }
+    if (!ahole && at + room > as_arena.size) { as_grow = true; if (ihole) hole_add(1, ifirst, count); return NULL; }
     if (m->key) {  // (another mesh where this one was: the old one's room is free once this frame's work is recorded)
         dead_add(m);  // (its room too, once the GPU is past it: not to the next new mesh of this frame)
         as_used -= m->as_room;
@@ -1466,8 +1522,12 @@ static bool capture_(uint64_t frame, uint64_t geo, const float *cam, uint64_t ia
     if (mode) {
         mesh = mesh_get(geo, iaddr, itype, count, first, inst, opaque);
         if (!mesh) {
-            static uint64_t last;
-            if (last != frame && !after) { last = frame; meshes_reset(); mesh = mesh_get(geo, iaddr, itype, count, first, inst, opaque); }
+            static uint64_t last, last_room;
+            if (last_room != frame) {  // (meshes not used lately make room first: once a frame, a whole-table pass)
+                last_room = frame;
+                if (meshes_make_room()) mesh = mesh_get(geo, iaddr, itype, count, first, inst, opaque);
+            }
+            if (!mesh && last != frame && !after) { last = frame; meshes_reset(); mesh = mesh_get(geo, iaddr, itype, count, first, inst, opaque); }
             if (!mesh) { n_full++; return false; }
         }
         lo = mesh->lo, hi = mesh->lo + mesh->nverts - 1;
