@@ -8573,10 +8573,41 @@ int vk_pso_records(int (*fn)(void *ctx, int kind, const uint64_t id[2], const vo
     return sent;
 }
 
+// The seed's records carry the fixed state of the device that made it, and this one draws some of the same pipelines
+// with another: the record as it is never matches a draw here, and its pipeline was built where first drawn after all.
+// On an M4 (MoltenVK) 6499 of the seed's 12936 graphics records were such, and a 90 s walk from a fresh install built
+// 115-268 pipelines in play (5-50 ms each without pipeline libraries, their draws skipped until then: materials
+// appearing late), 94% of them a seeded record with only this changed:
+//   - Mali and MoltenVK attach a texture bound to two colour slots once (begin_pass: BOTW's G-buffer passes bind
+//     targets 1 and 3 again as 2 and 4), so slots 2 and 4 have no format in their passes;
+//   - without attachment feedback loops a pipeline is never made with one (the draw samples a copy instead).
+// s becomes what this device draws it as; false: the same.
+static bool pso_host_variant(PipeState *s) {
+    bool changed = false;
+    static int dedup = -1;  // (as begin_pass)
+    if (dedup < 0) dedup = getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS") && atoi(getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS")) != 0;
+    if ((g_vk.is_mali || g_vk.moltenvk || dedup) && s->color[1] && s->color[2] == s->color[1] && s->color[3] &&
+        s->color[4] == s->color[3]) {
+        s->color[2] = s->color[4] = VK_FORMAT_UNDEFINED;
+        changed = true;
+    }
+    if (s->feedback && !g_vk.feedback_loop) {
+        s->feedback = 0;
+        changed = true;
+    }
+    return changed;
+}
+
 bool vk_pso_add(int kind, uint64_t id0, uint64_t id1, const void *state, size_t n) {
     pso_load();
     if ((kind != 1 && kind != 2) || n > sizeof(((PsoRec *)0)->u)) return false;
-    return pso_record(kind, id0, id1, state, n);
+    bool added = pso_record(kind, id0, id1, state, n);
+    if (kind == 1 && n == sizeof(PipeState)) {  // (and as this device draws it: both, the record's own may be drawn too)
+        PipeState s;
+        memcpy(&s, state, sizeof s);
+        if (pso_host_variant(&s) && pso_record(kind, id0, id1, &s, sizeof s)) added = true;
+    }
+    return added;
 }
 
 // The fixed state of a record is something this device can build (the list is not keyed by driver).
