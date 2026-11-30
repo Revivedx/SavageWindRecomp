@@ -1316,7 +1316,7 @@ void build_items(void) {
                        [](const Item &) { return g_settings.storm_frequency; },
                        [](const Item &, int x) { settings_set_weather_forecast_option(&g_settings.storm_frequency, x); }, FORECAST_NORMAL));
     v.push_back(choice(P_GAMEPLAY, "Rain intensity",
-                       "Choose Lighter for fewer downpours or Heavier for more. This applies to rain outside thunderstorms.",
+                       "For regular rain, choose Lighter to get fewer downpours or Heavier to get more.",
                        [](const Item &) { return N(intensity); },
                        [](const Item &, int x) { return tr(intensity[x]); },
                        [](const Item &) { return g_settings.rain_intensity; },
