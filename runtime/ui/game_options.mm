@@ -1324,7 +1324,7 @@ void build_items(void) {
                            g_settings.achievements = x != 0;
                            ach_set_enabled(g_settings.achievements);
                        },
-                       1));
+                       0));
     v.push_back(toggle(P_GAMEPLAY, "Quick inventory replacement",
                        "Choose equipment to drop when its inventory is full, then receive the new item. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_replace; },
@@ -1410,6 +1410,10 @@ void build_items(void) {
                        "d-pad down saves a picture in the screenshots folder.",
                        [](const Item &) { return (int)g_settings.freecam_sticks; },
                        [](const Item &, int x) { g_settings.freecam_sticks = x; }, 1));
+    v.push_back(toggle(P_CONTROLS, "Allow Controller in background",
+                       "Allow Controller use when the game is in the background",
+                       [](const Item &) { return (int)g_settings.controller_unfocused; },
+                       [](const Item &, int x) { g_settings.controller_unfocused = x; }, 0));
     v.push_back(toggle(P_CONTROLS, "D-pad as left stick", "The d-pad also moves like the left stick.",
                        [](const Item &) { return (int)g_settings.dpad_move; },
                        [](const Item &, int x) { g_settings.dpad_move = x; }, 0));
@@ -1686,6 +1690,10 @@ void build_items(void) {
     v.push_back(toggle(P_ACCESS, "Health regeneration", "Slowly refills Link's hearts over time after taking damage.",
                        [](const Item &) { return (int)g_settings.health_regen; },
                        [](const Item &, int x) { g_settings.health_regen = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Enemy HP on screen",
+                       "Shows the exact HP of enemies you fight even without the Champion's Tunic.",
+                       [](const Item &) { return (int)g_settings.enemy_hp_numbers; },
+                       [](const Item &, int x) { g_settings.enemy_hp_numbers = x; }, 0));
     v.push_back(toggle(P_ACCESS, "Link health on screen", "Shows Link's exact numeric health (quarter-hearts) on screen during play.",
                        [](const Item &) { return (int)g_settings.show_health; },
                        [](const Item &, int x) { g_settings.show_health = x; }, 0));
@@ -1745,6 +1753,10 @@ void build_items(void) {
     v.push_back(toggle(P_ACCESS, "Infinite arrows", "Shooting a bow uses up no arrows. You still need one to shoot.",
                        [](const Item &) { return (int)g_settings.infinite_arrows; },
                        [](const Item &, int x) { g_settings.infinite_arrows = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Cooking great success",
+                       "Every dish cooked at a cooking pot is a great success, with its bonus effect.",
+                       [](const Item &) { return (int)g_settings.cook_great_success; },
+                       [](const Item &, int x) { g_settings.cook_great_success = x; }, 0));
     v.push_back(toggle(P_ACCESS, "Infinite stamina", "The stamina wheel never runs out.",
                        [](const Item &) { return (int)g_settings.infinite_stamina; },
                        [](const Item &, int x) { g_settings.infinite_stamina = x; }, 0));
@@ -2358,9 +2370,10 @@ static const char *const k_f1_controls[] = {"Button icons", "HUD button layout",
                                             "Shrine keyboard gyro", "Shrine mouse drag"};
 static const char *const k_f1_access[] = {"Colour vision", "Correction strength", "Dialogue text size"};
 // (the assists: every player's, so the Gameplay page and not Cheats, which is developer mode only)
-static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Link health on screen",
-                                           "Damage taken", "Infinite stamina", "Stamina drain", "One-hit kill",
-                                           "Damage dealt", "Weapon wear", "Infinite arrows", "Game speed"};
+static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Enemy HP on screen",
+                                           "Link health on screen", "Damage taken", "Infinite stamina", "Stamina drain",
+                                           "One-hit kill", "Damage dealt", "Weapon wear", "Infinite arrows",
+                                           "Cooking great success", "Game speed"};
 
 static void f1_item_row(const Item &it) {
     const char *desc = it.desc_fn ? it.desc_fn(it) : it.desc;
@@ -3056,7 +3069,7 @@ extern "C" int rt_opt_pause_tick(void) {
 const uint32_t PAUSE_OPTIONS_BUTTON = 0x4f, PAUSE_ACH_BUTTON = 0x53;
 
 // The System page's setup: whether to add that button
-extern "C" int rt_pause_ach_button(void) { return 1; }
+extern "C" int rt_pause_ach_button(void) { return g_settings.achievements; }  // (none while they are off)
 
 // ... and its text: at str ({char16_t *, u32 length}) the setup has "Nintendo Switch 2 Edition", a string of its code
 extern "C" void rt_pause_ach_text(uint64_t str) {

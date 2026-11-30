@@ -235,6 +235,9 @@ void ach_rewards_tick(void) {
     // (a load in play: for a moment its flags are neither save's, and a reward read as "not had" then was given again
     //  within the same session, #1323)
     if (ach_live_settling()) return;
+    // (nor in a cutscene or a load: a chest made then is gone when it ends, the Master Sword's achievement met as its
+    //  cutscene starts left none, #1336; nothing is asked for until play goes on)
+    if (framepace_in_event() || framepace_loading_ui()) return;
     if (strcmp(key, cur.key)) {  // (another save: what was on its way to the last one is its own; this one starts over)
         memset(&cur, 0, sizeof cur);
         snprintf(cur.key, sizeof cur.key, "%s", key);

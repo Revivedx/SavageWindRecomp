@@ -79,6 +79,7 @@ extern "C" bool gamelib_damaged(const char *game_dir);
 #endif
 void controls_bindings_draw(float scale);  // ui/controls_ui.mm
 void ui_window_init(void);
+bool ui_window_init_cli(void);
 SDL_Window *ui_window(void);
 #ifdef SW_METAL
 void *ui_metal_layer(void);
@@ -1042,6 +1043,13 @@ extern "C" int launcher_setup_cli(const char *root, const char *src, bool json) 
     g_src = src ? src : "";
     g_busy = true;
     cli_catch_stop();
+#ifndef SW_METAL
+    // The device first, as the start screen has one: without it the precompile translated the global memory shaders
+    // for no device's switches and built no pipelines, precompiled.txt said so, and the first start precompiled again
+    // (a start past the start screen played on them: frames of 1-2 s as they were translated again).
+    if (shader_precompile_available() && !getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES") && !ui_window_init_cli())
+        fprintf(stderr, "[launcher] no display: shaders precompiled without a device (the first start finishes them)\n");
+#endif
     pthread_t t;
     pthread_create(&t, NULL, extract_thread, NULL);
     std::string last_job;

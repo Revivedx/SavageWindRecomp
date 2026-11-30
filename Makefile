@@ -379,13 +379,6 @@ gen:  # every module of the exefs, at the addresses tools/layout.py gives them
 
 gen-objs: $(GEN_OBJ)
 
-# Discord Rich Presence's place names: the game's own text, written from your extracted/ and never committed
-ifneq ($(wildcard extracted/romfs/Pack/Bootup.pack),)
-PLACE_PY := $(firstword $(PY) python3)
-runtime/game_place_table.inc: tools/gen_place_table.py
-	$(PLACE_PY) tools/gen_place_table.py extracted/romfs/Pack $@
-$(B)/rt/game_place.o: runtime/game_place_table.inc
-endif
 
 # Runtime objects only (no generated code, no link): quick compile check
 runtime-objs: $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ)
@@ -589,9 +582,16 @@ $(B)/test_pc_settings: tests/test_pc_settings.c runtime/settings.c runtime/setti
 	@mkdir -p $(dir $@)
 	$(CC) -O1 -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< -lSDL3 -lm
 
-$(B)/test_game_place: tests/test_game_place.c runtime/game_place.c runtime/game_place.h runtime/game_place_table.inc
+# Discord Rich Presence's place names, read from the player's own game files (make test-game-place ROMFS=...)
+$(B)/test_game_place: tests/test_game_place.c runtime/game_place.c runtime/game_place.h runtime/services/formats.c                       runtime/services/archive.c $(RT_HDRS)
 	@mkdir -p $(dir $@)
-	$(CC) -O1 -Iruntime -o $@ $<
+	$(CC) -O1 -Iruntime -o $@ $(filter %.c,$^)
+
+test-game-place: $(B)/test_game_place
+	@test -n "$(ROMFS)" || { echo 'Set ROMFS to your own extracted game RomFS directory.'; exit 2; }
+	$(B)/test_game_place "$(ROMFS)"
+
+.PHONY: test-game-place
 
 # Cheats > Collectible hints on the map: the table built from the player's own game files, the same as
 # tools/gen_collectibles.py builds it. The player supplies RomFS locally; nothing of it is distributed.

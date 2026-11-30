@@ -32,18 +32,19 @@ int main(int argc, char **argv) {
     assert(g_settings.show_health == (atoi(argv[3]) == 0));
     assert(g_settings.text_size == (atoi(argv[3]) == 0 ? 130 : 100));
     assert(g_settings.tone_mapper == (atoi(argv[3]) != 0));
-    assert(g_settings.achievements == (atoi(argv[3]) != 0));
-    // Video > Frame rate: 72 is offered (#1080), between 60 and 90, and the list stays ascending
+    assert(g_settings.achievements == (atoi(argv[3]) == 0));  // (off by default since settings version 6, flipped below)
+    // Video > Frame rate: 72 (#1080) and 80 (#1312) are offered, between 60 and 90, and the list stays ascending
     {
         const int *fps;
-        int n = fps_choices(&fps), at60 = -1, at72 = -1, at90 = -1;
+        int n = fps_choices(&fps), at60 = -1, at72 = -1, at80 = -1, at90 = -1;
         for (int i = 0; i < n; i++) {
             assert(i == 0 || fps[i] > fps[i - 1]);
             if (fps[i] == 60) at60 = i;
             if (fps[i] == 72) at72 = i;
+            if (fps[i] == 80) at80 = i;
             if (fps[i] == 90) at90 = i;
         }
-        assert(at72 == at60 + 1 && at90 == at72 + 1);
+        assert(at72 == at60 + 1 && at80 == at72 + 1 && at90 == at80 + 1);
     }
     g_settings.rumble = !g_settings.rumble;
     // UI changes must remain possible even when startup debug overrides were supplied.
@@ -69,13 +70,13 @@ int main(int argc, char **argv) {
     graphics_preset_apply(GPRESET_HIGH);
     assert(g_settings.grass && g_settings.lens_flare && graphics_preset_current() == GPRESET_HIGH);
     assert(g_settings.ambient_occlusion && g_settings.light_shafts && g_settings.local_lights && g_settings.tone_mapper);
-    // Savage: fixed high LOD, the window's size; Savage RT: the same with every ray-traced row at its most
+    // Savage: no fixed high LOD (#1311), the window's size; Savage RT: the same with every ray-traced row at its most
     graphics_preset_apply(GPRESET_SAVAGE);
-    assert(g_settings.fixed_lod && g_settings.render_scale == RSCALE_100 && !g_settings.rt);
+    assert(!g_settings.fixed_lod && g_settings.render_scale == RSCALE_100 && !g_settings.rt);
     assert(graphics_preset_current() == GPRESET_SAVAGE);
     graphics_preset_apply(GPRESET_SAVAGE_RT);
     assert(g_settings.rt && g_settings.rt_opaque && g_settings.rt_indirect && g_settings.rt_offscreen &&
-           g_settings.rt_samples == 3 && g_settings.rt_resolution == 1 && g_settings.rt_distance == 2 && g_settings.fixed_lod);
+           g_settings.rt_samples == 3 && g_settings.rt_resolution == 1 && g_settings.rt_distance == 2 && !g_settings.fixed_lod);
     assert(graphics_preset_current() == GPRESET_SAVAGE_RT);
     graphics_preset_apply(GPRESET_CONSOLE_RT);
     assert(g_settings.rt && !g_settings.rt_opaque && !g_settings.rt_indirect && g_settings.rt_samples == 0 &&

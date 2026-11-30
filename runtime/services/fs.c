@@ -1225,7 +1225,7 @@ static void title_footer_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz
     snprintf(text, sizeof text, "Mods installed %d", mods_session_mod_count());
     uint16_t ach[16];
     int ach_n = 0;
-    if (!getenv("SAVAGEWIND_NO_TITLE_ACH")) {  // (UTF-8 to UTF-16: the Basic Multilingual Plane)
+    if (g_settings.achievements && !getenv("SAVAGEWIND_NO_TITLE_ACH")) {  // (none while they are off; UTF-8 to UTF-16: the Basic Multilingual Plane)
         extern const char *rt_tr(const char *en);  // (runtime/ui/game_options.mm)
         for (const unsigned char *q = (const unsigned char *)rt_tr("Achievements"); *q && ach_n < 16;) {
             uint32_t ch = *q++;

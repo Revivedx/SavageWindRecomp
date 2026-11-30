@@ -51,6 +51,7 @@ typedef struct Mesh {
     VkAccelerationStructureKHR as;
     uint64_t as_addr, as_size, build_scratch, update_scratch, ihash;
     uint64_t seen, drawn;    // the last frame a draw asked for it / it was built or refitted
+    uint64_t seen_ns;        // (and when)
     uint64_t as_off, as_room;  // its structure's place in the arena
     uint32_t ifirst, count, lo, nverts;  // (count, nverts: of all its instances)
     uint32_t stride;                     // vertices an instance
@@ -167,6 +168,8 @@ static uint32_t n_meshes, n_tomb, pidx_cur, n_resets, scratch_align = 256, sweep
 static uint64_t as_cur, as_used, n_evicted;
 #define TOMB 2ull          // (a key: a mesh let go; real keys are odd)
 #define KEEP_FRAMES 240    // a mesh no draw asked for in this many frames is let go
+#define KEEP_NS 4000000000ull  // ... and in this long (240 frames is under a second at 280 fps)
+static uint64_t frame_ns;  // when this frame began
 // Room let go in the two arenas, taken again first-fit (a mesh that comes back asks for the sizes it had)
 typedef struct { uint64_t off, size; } Hole;
 static Hole *holes[2];  // [0] structures (bytes), [1] indices
@@ -1131,8 +1134,22 @@ static void results_take(bool all) {
     }
 }
 
+// A room let go: one with the holes next to it, and given back to the end when it reaches it. Holes kept apart cut
+// the arenas into rooms too small for a mesh, and each mesh that found none reset the whole table (at 280 fps, where
+// meshes come and go five times as often, 1298 resets in a session: their frames lacked the shadow maps' meshes and
+// kept the game's own shadows, which flashed in and out, #1338)
 static void hole_add(int a, uint64_t off, uint64_t size) {
     if (!size) return;
+    for (uint32_t i = 0; i < n_holes[a];) {
+        Hole *h = &holes[a][i];
+        if (h->off + h->size == off) off = h->off, size += h->size;
+        else if (off + size == h->off) size += h->size;
+        else { i++; continue; }
+        *h = holes[a][--n_holes[a]];
+        i = 0;  // (grown: a hole already passed may touch it now)
+    }
+    if (a == 0 && off + size == as_cur) { as_cur = off; return; }
+    if (a == 1 && off + size == pidx_cur) { pidx_cur = (uint32_t)off; return; }
     if (n_holes[a] == holes_cap[a]) holes[a] = realloc(holes[a], sizeof(Hole) * (holes_cap[a] = holes_cap[a] ? holes_cap[a] * 2 : 1024));
     holes[a][n_holes[a]++] = (Hole){off, size};
 }
@@ -1155,7 +1172,7 @@ static void meshes_sweep(void) {
     for (uint32_t i = 0; i < MESH_CAP / 64; i++) {
         Mesh *m = &meshes[sweep_at];
         sweep_at = (sweep_at + 1) & (MESH_CAP - 1);
-        if (!(m->key & 1) || m->seen + KEEP_FRAMES >= cur_frame) continue;
+        if (!(m->key & 1) || m->seen + KEEP_FRAMES >= cur_frame || frame_ns - m->seen_ns < KEEP_NS) continue;
         if (m->as) fn.destroy(g_vk.dev, m->as, NULL);
         hole_add(0, m->as_off, m->as_room);
         hole_add(1, m->ifirst, m->count);
@@ -1179,6 +1196,7 @@ static void meshes_sweep(void) {
 static void new_frame(uint64_t frame) {
     if (ngeo) n_dropped++;  // (captured and never built: no draw asked for the flush)
     cur_frame = frame;
+    frame_ns = SDL_GetTicksNS();
     ngeo = vcur = icur = ncam = tris_shadow = 0;
     have_origin = have_scene = have_eye = have_sun = memo_ok = false;
     ring = (ring + 1) % NIDX;
@@ -1246,7 +1264,7 @@ static Mesh *mesh_get(uint64_t geo, uint64_t iaddr, uint32_t itype, uint32_t cou
     while (meshes[ms].key && meshes[ms].key != key) ms = (ms + 1) & (MESH_CAP - 1);
     Mesh *m = &meshes[ms];
     uint64_t ih = mvec_mix(iaddr ? index_hash(iaddr, itype, count1) : mvec_mix(count1, first), inst);
-    if (m->key && m->ihash == ih && m->count == count && m->opaque == opaque) { m->seen = cur_frame; return m; }
+    if (m->key && m->ihash == ih && m->count == count && m->opaque == opaque) { m->seen = cur_frame, m->seen_ns = frame_ns; return m; }
     if (!m->key && n_meshes + n_tomb >= MESH_CAP / 2) return NULL;
     // its indices, rebased
     uint64_t ifirst = pidx_cur;
@@ -1296,7 +1314,7 @@ static Mesh *mesh_get(uint64_t geo, uint64_t iaddr, uint32_t itype, uint32_t cou
         as_used -= m->as_room;
     } else n_meshes++;
     *m = (Mesh){.key = key, .as_size = bs.accelerationStructureSize, .build_scratch = bs.buildScratchSize,
-                .update_scratch = bs.updateScratchSize, .ihash = ih, .seen = cur_frame, .as_off = at, .as_room = room,
+                .update_scratch = bs.updateScratchSize, .ihash = ih, .seen = cur_frame, .seen_ns = frame_ns, .as_off = at, .as_room = room,
                 .ifirst = (uint32_t)ifirst, .count = count, .lo = lo, .nverts = hi - lo + 1, .stride = stride, .opaque = opaque};
     as_used += room;
     if (cc_on > 0) {  // (its cells of the colour cache held another mesh's colours; next to the last range: one range)

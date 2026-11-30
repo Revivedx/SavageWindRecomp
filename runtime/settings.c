@@ -32,6 +32,7 @@ Settings g_settings = {
     .rumble = true,
     .rumble_strength = RUMBLE_STRENGTH_DEFAULT,
     .freecam_sticks = true,
+    .controller_unfocused = false,
     .stamina_drain = 100,
     .game_speed = 100,
     .damage_taken = 100,
@@ -118,7 +119,7 @@ Settings g_settings = {
     .grass_quads = true,
     .lens_flare = true,
     .tone_mapper = true,
-    .achievements = true,
+    .achievements = false,  // (off by default since version 6: Options > Gameplay > Achievements turns them on)
     .fast_fma = true,
 };
 
@@ -147,7 +148,7 @@ static const char *const k_audio_out[AUDIO_OUT_COUNT] = {"stereo", "surround_51"
 // FAR_MAX (1.5x) over High's actors (1.2x), and the game then left nearby actors out (#1311: rocks and houses popping
 // in by Rito Village, a platform of the scaffold by Woodland Tower vanishing underfoot). Older files on a Savage preset
 // as it was (Fixed high LOD on, everything else the preset's) have it turned off; one set by hand elsewhere stays.
-#define SETTINGS_VERSION 5
+#define SETTINGS_VERSION 6
 static bool savage_as_it_was(void);
 
 static const char *const k_drawdist[DRAWDIST_COUNT] = {"original", "medium", "high", "potato"};  // (DRAWDIST_*)
@@ -493,6 +494,7 @@ void settings_load(void) {
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
         else if (!strcmp(key, "freecam_sticks")) g_settings.freecam_sticks = atoi(val) != 0;
+        else if (!strcmp(key, "controller_unfocused")) g_settings.controller_unfocused = atoi(val) != 0;
         else if (!strcmp(key, "quick_replace")) g_settings.quick_replace = atoi(val) != 0;
         else if (!strcmp(key, "day_cycle_length")) {
             char *end;
@@ -671,6 +673,7 @@ void settings_load(void) {
         else if (!strcmp(key, "hud_hide_minimap")) g_settings.hud_hide_minimap = atoi(val) != 0;
         else if (!strcmp(key, "hud_hide_sensors")) g_settings.hud_hide_sensors = atoi(val) != 0;
         else if (!strcmp(key, "hud_hide_enemy_bars")) g_settings.hud_hide_enemy_bars = atoi(val) != 0;
+        else if (!strcmp(key, "enemy_hp_numbers")) g_settings.enemy_hp_numbers = atoi(val) != 0;
         else if (!strcmp(key, "hud_hide_prompts")) g_settings.hud_hide_prompts = atoi(val) != 0;
         else if (!strcmp(key, "menu_speed")) g_settings.menu_speed = atoi(val);  // (percent)
         else if (!strcmp(key, "handheld_setup")) g_settings.handheld_setup = atoi(val) != 0;
@@ -698,6 +701,7 @@ void settings_load(void) {
         else if (!strcmp(key, "free_sprint")) g_settings.free_sprint = atoi(val) != 0;
         else if (!strcmp(key, "show_all_places")) g_settings.show_all_places = atoi(val) != 0;
         else if (!strcmp(key, "map_clear_rate")) g_settings.map_clear_rate = atoi(val) != 0;
+        else if (!strcmp(key, "cook_great_success")) g_settings.cook_great_success = atoi(val) != 0;
         else if (!strcmp(key, "improved_horse")) g_settings.improved_horse = atoi(val) != 0;
         else if (!strcmp(key, "collectibles_map")) g_settings.collectibles_map = atoi(val) != 0;
         else if (!strcmp(key, "weather")) {
@@ -829,6 +833,10 @@ void settings_load(void) {
             LOG("[settings] %s: version %d on the Savage preset: fixed_lod 1 -> 0 (#1311)\n", SETTINGS_FILE, version);
         }
     }
+    if (version < 6 && g_settings.achievements) {
+        g_settings.achievements = false;  // (off for everyone once: who wants them turns them on again)
+        LOG("[settings] %s: version %d achievements 1 -> 0 (off by default now)\n", SETTINGS_FILE, version);
+    }
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
@@ -957,6 +965,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);
+    fprintf(f, "controller_unfocused = %d\n", g_settings.controller_unfocused);
     fprintf(f, "quick_replace = %d\n", g_settings.quick_replace);
     fprintf(f, "day_cycle_length = %d\n", g_settings.day_cycle_length);
     fprintf(f, "quick_drop = %d\n", g_settings.quick_drop);
@@ -1046,6 +1055,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "hud_hide_minimap = %d\n", g_settings.hud_hide_minimap ? 1 : 0);
     fprintf(f, "hud_hide_sensors = %d\n", g_settings.hud_hide_sensors ? 1 : 0);
     fprintf(f, "hud_hide_enemy_bars = %d\n", g_settings.hud_hide_enemy_bars ? 1 : 0);
+    fprintf(f, "enemy_hp_numbers = %d\n", g_settings.enemy_hp_numbers ? 1 : 0);
     fprintf(f, "hud_hide_prompts = %d\n", g_settings.hud_hide_prompts ? 1 : 0);
     fprintf(f, "menu_speed = %d\n", g_settings.menu_speed);
     if (g_settings.handheld_setup) fprintf(f, "handheld_setup = 1\n");
@@ -1061,6 +1071,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "free_sprint = %d\n", g_settings.free_sprint);
     fprintf(f, "show_all_places = %d\n", g_settings.show_all_places);
     fprintf(f, "map_clear_rate = %d\n", g_settings.map_clear_rate);
+    fprintf(f, "cook_great_success = %d\n", g_settings.cook_great_success);
     fprintf(f, "improved_horse = %d\n", g_settings.improved_horse);
     fprintf(f, "collectibles_map = %d\n", g_settings.collectibles_map);
     int wx = g_settings.weather;

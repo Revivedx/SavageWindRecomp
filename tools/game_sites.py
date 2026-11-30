@@ -253,6 +253,7 @@ SITES = [
     Site('cjk_font_quad', 'code', '2d42212b 79c03aa9 1e220120 1e200960 1e380009 79009389 79c00329 0b090289', 0),
     Site('cjk_font_evict_width', 'code', '79407221 34000352 79406222 0b010041 79406142 4b020021 eb10015f 540002e0', 0),
     Site('cjk_font_evict_prev', 'code', '79406044 79407042 0b020082 79406143 4b020062 51000842 0aa27c43 0b010061', 1),
+    Site('cjk_font_evict_tail', 'code', 'f940054a eb09015f 54ffffc1 f9400129 7940612a 79407129 0b090149 11000929', 5),
     # the wait for the ground (tools/patches.py _tp_gate): is the map around Link not loaded yet? (the world pauses for it)
     Site('tp_gate', 'code', 'd10283ff fd002be8 f90037f9 a905fbfd a9075ff8 a90857f6 a9094ff4 910163fd '
          '90000016/9f00001f', 0),
@@ -271,6 +272,10 @@ SITES = [
     # an actor's four noise channels, channel 1 being the one whistling and the sounds like it go through
     Site('silent_link', 'code', '51000429 91006008 7100053f 540000c8/ff00001f 8b214908 bd400101 1e202020 '
          '540000a4/ff00001f', 0),
+    # the enemy health gauge's "show the HP numbers" flag (tools/patches.py _enemy_hp_numbers; runtime/assists.c): the
+    # gauge reads it from its per-enemy data and skips the number text when it is clear, as it is without the Champion's
+    # Tunic; with the option on the runtime sets it (1.9.0 0x7000e1bf74: ldrb w20, [x28, #0x1e])
+    Site('enemy_hp_numbers', 'code', '39407b94 39407398 7e21d821 f87a7900 7e21d800 1e211808 97c817fa 12003c08', 0),
     # the four champion abilities' "can this be used" checks (tools/patches.py _hero_soul_*; runtime/assists.c
     # rt_hero_soul): each returns 0 while the game forbids hero souls, as the shrines and the Trial of the Sword do, and
     # while the ability recharges. The patterns run from a check's entry to the call or the load that tells it apart.
@@ -303,6 +308,12 @@ SITES = [
     # shortening its timers is what used to hide the stamina wheel.
     Site('rune_no_cd_bomb', 'code', '7200001f f8696908 52800a09 9a891149 bc696900 a8c27bfd d65f03c0', 4),
     Site('rune_no_cd_stasis', 'code', 'bd004660 94000000/fc000000 14000000/fc000000 2f00e402 14000000/fc000000', 0),
+    # Cooking's great success (tools/patches.py _cook_great_success; runtime/assists.c rt_cook_great_success): after a
+    # cook, the result's bonus check adds up the dish's success rate, rolls a random percentage and takes the bonus
+    # when the rate is above it (1.9.0 0x7000cfe9e0: b.gt to the bonus at 0x7000cfea00). With the option on the branch
+    # is always taken, and the result gets the game's own great-success flag and bonus.
+    Site('cook_great_success', 'code', '5400000c/ff00001f a9434ff4 f9400bf7 a94257f6 a8c47bfd d65f03c0 '
+         '35000017/ff00001f 14000000/fc000000', 0),
 
     # the mouse camera (tools/patches.py _cam_stick, _cam_pitch, _cam_pitch_aim; runtime/hle/input.c): the camera's
     # stick input, which every camera action reads, and the square that the chase-like cameras apply to its vertical
@@ -671,12 +682,13 @@ OPTIONAL_GROUPS = [
      'quick_sort_labels', 'pouch_lock', 'pouch_unlock', 'quick_sort_event', 'quick_sort_player_busy'),
     OPT_TWO_SITES,
     ('lookat_update',),  # (the free camera: without it Home does nothing)
+    ('cook_great_success',),  # (the cooking assist: a version without the check goes without it)
     ('gyro_scene_actor',),
     ('surf_contact', 'surf_boost_remove', 'surf_jump_request'),
     ('stale_actor_helper', 'stale_actor_helper2', 'stale_actor_kind', 'stale_actor_target', 'stale_actor_flag',
      'stale_actor_flag2', 'stale_actor_flag3', 'stale_actor_flag4', 'stale_actor_ai_msg'),
     ('quick_menu_capture_alpha',),
-    ('cjk_font_size', 'cjk_font_bin', 'cjk_font_quad', 'cjk_font_evict_width', 'cjk_font_evict_prev'),
+    ('cjk_font_size', 'cjk_font_bin', 'cjk_font_quad', 'cjk_font_evict_width', 'cjk_font_evict_prev', 'cjk_font_evict_tail'),
     ('kf_angle',),
     ('demo_move_arrive',),
     ('rail_point_radius',),
@@ -733,6 +745,7 @@ KNOWN = {
         'cjk_font_quad': 0x7000017f78,
         'cjk_font_evict_width': 0x7000018534,
         'cjk_font_evict_prev': 0x7000018578,
+        'cjk_font_evict_tail': 0x7000018734,
         'ui_layout_draw': 0x70013ee084,
         'ui_layout_native': 0x7000f6f690,
         'ui_layout_pane': 0x7000027d30,
@@ -928,12 +941,14 @@ KNOWN = {
         'player_info': 0x7001e13ed0,
         'world_mgr': 0x7001e57580,
         'silent_link': 0x70010d7e1c,
+        'enemy_hp_numbers': 0x7000e1bf74,
         'hero_soul_wind': 0x7000cd9390,
         'hero_soul_electric': 0x7000cd94a4,
         'hero_soul_fire': 0x7000cd9428,
         'hero_soul_water': 0x7000cd9520,
         'rune_no_cd_bomb': 0x7000cc12b8,
         'rune_no_cd_stasis': 0x7000b3d300,
+        'cook_great_success': 0x7000cfe9e0,
         'cam_stick': 0x7000d57fe0,
         'cam_stick_end': 0x7000d5801c,
         'horse_cam_lr': 0x7000c29000,

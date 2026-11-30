@@ -826,7 +826,7 @@ void motion_device_sensor_event(const SDL_Event *e) {
     pthread_mutex_unlock(&g_lock);
 }
 
-bool input_window_focused(void);  // (runtime/hle/input.c)
+bool input_pad_focused(void);  // (runtime/hle/input.c) the controller's own focus rule, Controls > Controller in background
 
 // Fallback for a controller whose sensors SDL advertises and enables but never streams sensor events for (the Steam
 // Controller 2026): poll SDL_GetGamepadSensorData and feed the same fusion path motion_sensor_event uses. Each sensor
@@ -837,7 +837,7 @@ static void poll_pad_sensors(uint64_t now) {
     static bool env_checked, off_by_env;
     if (!env_checked) { env_checked = true; const char *e = getenv("SAVAGEWIND_PAD_POLL"); off_by_env = e && !atoi(e); }
     if (off_by_env) return;
-    if (!backend.enabled || !backend.pad || !input_window_focused()) return;  // (match the event path: no motion while the window is down)
+    if (!backend.enabled || !backend.pad || !input_pad_focused()) return;  // (match the event path: no motion while the window is down)
     SDL_Gamepad *pad = backend.pad;
     if (SDL_GetGamepadVendor(pad) == VALVE_VENDOR && SDL_GetGamepadProduct(pad) == DECK_PRODUCT) return;  // (deck_imu owns the Deck)
     if (g_settings.motion_source == MOTION_SOURCE_OFF || g_settings.motion_source == MOTION_SOURCE_DSU) return;

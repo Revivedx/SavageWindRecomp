@@ -2294,6 +2294,8 @@ static void tab_about(void) {
                "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
                "While it's on: F8 or d-pad up changes the filter, [ and ] or d-pad left and right the hour, F7 or "
                "d-pad down saves a picture in the screenshots folder.");
+    opt_toggle("Allow Controller in background", &g_settings.controller_unfocused, false,
+               "Allow Controller use when the game is in the background");
     opt_toggle("Controller camera speed", &g_settings.stick_cam_on, false,
                "The right stick turns the camera faster than the game allows, at the two speeds below.");
     if (g_settings.stick_cam_on) {

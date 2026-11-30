@@ -131,6 +131,14 @@ def _cjk_font_evict_prev(gen, a):
     return '{ c->x[2] = (uint32_t)LD16(c->x[2] + 0x34ull); }'
 
 
+def _cjk_font_evict_tail(gen, a):
+    # TextureCache line-tail cleanup: recalculate line nextX from tail node's texWidth (+0x44, i.e.
+    # node_link + 0x34) instead of display width (+0x48), so removing a tail glyph doesn't pull nextX
+    # backward onto the right half of the new tail glyph.
+    assert _word(gen, a) == 0x79407129, hex(_word(gen, a))  # ldrh w9, [x9, #0x38]
+    return '{ c->x[9] = (uint32_t)LD16(c->x[9] + 0x34ull); }'
+
+
 def _quick_sort_enter(gen, a):
     # Menu::enter: sample held X before the selector initializes its list.
     assert _word(gen, a) == 0xfc1d0fe8, hex(_word(gen, a))  # str d8, [sp, #-0x30]!
@@ -972,6 +980,16 @@ def _hero_soul_water(gen, a):
             f"  /* {a:#x}: stp x29, x30, [sp, #-0x20]! (the check for Mipha's Grace) */")
 
 
+def _enemy_hp_numbers(gen, a):
+    # The enemy health gauge's update reads "show the HP numbers" from its per-enemy data (1.9.0 0x7000e1bf74: ldrb
+    # w20, [x28, #0x1e]). The Champion's Tunic is what normally sets it; with the option on the runtime answers yes, so
+    # the gauge prints the numbers for every enemy it draws. Off, the flag is read as the game wrote it.
+    assert _word(gen, a) == 0x39407b94, hex(_word(gen, a))  # ldrb w20, [x28, #0x1e]
+    return ('{ extern int rt_enemy_hp_numbers(void); '
+            'c->x[20] = rt_enemy_hp_numbers() ? 1u : (uint64_t)LD8(c->x[28] + 0x1e); }'
+            f'  /* {a:#x}: ldrb w20, [x28, #0x1e] (enemy gauge: show the HP numbers) */')
+
+
 def _cam_stick(gen, a):
     assert _word(gen, a) == _sub_sp(0x30), hex(_word(gen, a))
     return ('{ extern int rt_cam_stick(uint64_t, uint64_t); if (rt_cam_stick(c->x[0], c->x[30])) return; '
@@ -1006,7 +1024,7 @@ def _rune_no_cd_bomb(gen, a):
     # callers, the stamina wheel's timers among them, and shortening those is what used to break stamina
     # (runtime/assists.c rt_rune_no_cd).
     assert _word(gen, a) == 0xbc696900, hex(_word(gen, a))  # ldr s0, [x8, x9]
-    return ('{ extern int rt_rune_no_cd(void); uint64_t ea = x8 + x9; '
+    return ('{ extern int rt_rune_no_cd(void); uint64_t ea = c->x[8] + c->x[9]; '
             'c->v[0] = rt_rune_no_cd() ? 0u : (uint32_t)LD32(ea); }'
             f'  /* {a:#x}: ldr s0, [x8, x9] (the bombs\' reload time) */')
 
@@ -1017,8 +1035,21 @@ def _rune_no_cd_stasis(gen, a):
     # timer stays at zero, which is what makes the rune usable (runtime/assists.c rt_rune_no_cd).
     assert _word(gen, a) == 0xbd004660, hex(_word(gen, a))  # str s0, [x19, #0x44]
     return ('{ extern int rt_rune_no_cd(void); '
-            'if (!rt_rune_no_cd()) { uint64_t ea = c->x[19] + 0x44ull; ST32(ea, VS32(0)); } }'
+            'if (!rt_rune_no_cd()) { uint64_t ea = c->x[19] + 0x44ull; ST32(ea, (uint32_t)c->v[0]); } }'
             f'  /* {a:#x}: str s0, [x19, #0x44] (rune cooldown reset: stasis) */')
+
+
+def _cook_great_success(gen, a):
+    # The cook result's random bonus check: the dish's success rate (w22) against a random percentage (w8), and when
+    # the rate is above it the branch goes to the bonus, which sets the result's great-success flag and adds the
+    # bonus (runtime/assists.c rt_cook_great_success). With the option on the branch is always taken; off, the
+    # comparison decides as the game wrote it.
+    w = _word(gen, a)
+    assert (w & 0xff00001f) == 0x5400000c, hex(w)  # b.gt
+    target = gen.lift(a).target
+    return ('{ extern int rt_cook_great_success(void); '
+            f'if (rt_cook_great_success() || COND_GT(c)) goto L_{target:x}; }}'
+            f'  /* {a:#x}: b.gt {target:#x} (cooking: great success) */')
 
 
 def _cam_pitch(gen, a):
@@ -1650,12 +1681,14 @@ def _camera_leave(gen, a):
 
 PATCHES = {
     'silent_link': _silent_link,
+    'enemy_hp_numbers': _enemy_hp_numbers,
     'hero_soul_wind': _hero_soul_wind,
     'hero_soul_electric': _hero_soul_electric,
     'hero_soul_fire': _hero_soul_fire,
     'hero_soul_water': _hero_soul_water,
     'rune_no_cd_bomb': _rune_no_cd_bomb,
     'rune_no_cd_stasis': _rune_no_cd_stasis,
+    'cook_great_success': _cook_great_success,
     'ui_layout_draw': _ui_layout_draw,
     'ui_layout_pane': _ui_layout_pane,
     'replace_tick_call': _replace_tick_call,
@@ -1840,6 +1873,7 @@ PATCHES = {
     'cjk_font_quad': _cjk_font_quad,
     'cjk_font_evict_width': _cjk_font_evict_width,
     'cjk_font_evict_prev': _cjk_font_evict_prev,
+    'cjk_font_evict_tail': _cjk_font_evict_tail,
 }
 
 

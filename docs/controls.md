@@ -5,8 +5,9 @@
 Any controller SDL knows works, by button position; one with a gyroscope (DualSense, DualShock 4, Switch controllers,
 Steam Deck) also aims and tilts by motion.
 
-Controller buttons, sticks and motion only control the game while its window has focus. Switching away releases
-held inputs; returning reads the controller's current state.
+Controller buttons, sticks and motion only control the game while its window has focus. Switching away releases held
+inputs; returning reads the controller's current state. Controls > Allow Controller in background changes this so the
+controller keeps working when you switch away; keyboard and mouse still need the window's focus.
 
 Keyboard and mouse defaults:
 

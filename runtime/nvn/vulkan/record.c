@@ -69,7 +69,11 @@ static pthread_cond_t cv_work = PTHREAD_COND_INITIALIZER, cv_done = PTHREAD_COND
 static _Atomic int asleep;
 static _Atomic int done_waiters;  // threads inside a cv_done wait (WAIT_DONE): R broadcasts only when there are any
 static _Atomic uint64_t submitted;
-static int on = -1;  // 1: the thread records, 0: calls at once, -1: not started
+static _Atomic int on = -1;  // 1: the thread records, 0: calls at once, -1: not started (rec_stop clears it from the exiting thread)
+static _Atomic bool rec_stopping;  // (exit) rec_stop(): drain published packets, then leave
+static _Atomic bool rec_exited;    // the recorder has left the loop
+// (exit) the recorder is on its way out: packets published after it may never run, so its waiters let go
+static bool rec_leaving(void) { return atomic_load_explicit(&rec_stopping, memory_order_acquire); }
 static bool prof, prof_enq;  // SAVAGEWIND_VK_PROF; the time queuing each packet only when it isn't 2 (two clock reads a packet)
 static _Atomic uint64_t r_busy_ns, r_wakeups, r_submit_ns;
 static _Atomic uint64_t a_seq_waits, a_seq_wait_ns;  // (waits from any thread)
@@ -135,7 +139,7 @@ static void wait_room(uint64_t need) {
     SW_ZONE("recorder ring full");
     uint64_t t0 = NOW();
     pthread_mutex_lock(&mu);
-    WAIT_DONE(T.wpos + need - atomic_load_explicit(&tail_end.v, memory_order_acquire) > ring_cap, 1000000);
+    WAIT_DONE(!rec_leaving() && T.wpos + need - atomic_load_explicit(&tail_end.v, memory_order_acquire) > ring_cap, 1000000);
     pthread_mutex_unlock(&mu);
     T.st.full_waits++;
     T.st.full_ns += NOW() - t0;
@@ -197,6 +201,17 @@ static uint64_t spin_for_work(uint64_t t) {  // the published end once it moves 
     }
 }
 
+// run every packet published up to h, in order; the new recorded end (a packet's args are its own bytes)
+static uint64_t run_packets(uint64_t t, uint64_t h) {
+    while (t != h) {
+        const PktHdr *p = (const PktHdr *)(ring + (t & (ring_cap - 1)));
+        if (p->fn) p->fn(p + 1);
+        t += p->size;
+        atomic_store_explicit(&tail_end.v, t, memory_order_release);
+    }
+    return t;
+}
+
 static void *run(void *arg) {
     (void)arg;
     is_recorder = true;
@@ -212,21 +227,25 @@ static void *run(void *arg) {
         } else if (h == t) {
             pthread_mutex_lock(&mu);
             atomic_store_explicit(&asleep, 1, memory_order_seq_cst);
-            while ((h = atomic_load_explicit(&head_end.v, memory_order_seq_cst)) == t) pthread_cond_wait(&cv_work, &mu);
+            // checked here too: rec_stop broadcasts cv_work with nothing published, so head would not move
+            while ((h = atomic_load_explicit(&head_end.v, memory_order_seq_cst)) == t &&
+                   !atomic_load_explicit(&rec_stopping, memory_order_seq_cst)) pthread_cond_wait(&cv_work, &mu);
             atomic_store_explicit(&asleep, 0, memory_order_relaxed);
             pthread_mutex_unlock(&mu);
             ADD(r_wakeups, 1);
         }
         uint64_t t0 = prof ? NOW() : 0;
         SW_ZONE("record packets");
-        while (t != h) {
-            const PktHdr *p = (const PktHdr *)(ring + (t & (ring_cap - 1)));
-            if (p->fn) p->fn(p + 1);
-            t += p->size;
-            atomic_store_explicit(&tail_end.v, t, memory_order_release);
-        }
+        t = run_packets(t, h);
         if (prof) ADD(r_busy_ns, NOW() - t0);
         notify_done();  // caught up: drains and waiters
+        // (exit) rec_stop() asked to leave: run what is published first, so the drain is really in the driver before vkDeviceWaitIdle
+        if (atomic_load_explicit(&rec_stopping, memory_order_acquire)) {
+            t = run_packets(t, atomic_load_explicit(&head_end.v, memory_order_acquire));
+            atomic_store_explicit(&rec_exited, true, memory_order_release);
+            notify_done();
+            return NULL;
+        }
     }
     return NULL;
 }
@@ -303,7 +322,7 @@ void rec_wait_submitted(uint64_t seq) {
     SW_ZONE("wait for recorder submit");
     uint64_t t0 = NOW();
     pthread_mutex_lock(&mu);
-    WAIT_DONE(rec_submitted() < seq, 2000000);
+    WAIT_DONE(!rec_leaving() && rec_submitted() < seq, 2000000);
     pthread_mutex_unlock(&mu);
     uint64_t dt = NOW() - t0;
     ADD(a_seq_waits, 1);
@@ -319,12 +338,36 @@ void rec_drain(void) {
     SW_ZONE("recorder drain");
     uint64_t t0 = NOW();
     pthread_mutex_lock(&mu);
-    WAIT_DONE(atomic_load_explicit(&tail_end.v, memory_order_acquire) < upto, 2000000);
+    WAIT_DONE(!rec_leaving() && atomic_load_explicit(&tail_end.v, memory_order_acquire) < upto, 2000000);
     pthread_mutex_unlock(&mu);
     uint64_t dt = NOW() - t0;
     T.st.drains++;
     T.st.drain_ns += dt;
     slow_wait("a drain", dt);
+}
+
+// (exit) ask the recorder to leave once it has run what is published. Called before the GPU lock is taken, so a
+// packet's own callback is not left waiting for the lock the exiting thread holds (gpu_mutex is recursive, exec.c).
+void rec_stop_request(void) {
+    if (on <= 0 || rec_on_recorder()) return;  // already off, never on, or on the recorder
+    atomic_store_explicit(&rec_stopping, true, memory_order_release);
+    pthread_mutex_lock(&mu);
+    pthread_cond_broadcast(&cv_work);
+    pthread_mutex_unlock(&mu);
+}
+
+// (exit) wait for that, then call inline. Detached, so a bounded wait, not join; only the true exit path calls it (a reboot keeps the recorder).
+void rec_stop(void) {
+    if (on <= 0 || rec_on_recorder()) return;
+    rec_stop_request();  // (vk_close_gate normally asked already)
+    pthread_mutex_lock(&mu);
+    uint64_t t0 = NOW();
+    while (!atomic_load_explicit(&rec_exited, memory_order_acquire)) {
+        if (NOW() - t0 > 2000000000ull) { LOG("[vk] recorder stop timed out\n"); break; }
+        timed_wait(&cv_done, 2000000);
+    }
+    pthread_mutex_unlock(&mu);
+    on = 0;  // LAST: later rec_* call inline, never into an unread ring
 }
 
 // ================================================================== stats
