@@ -351,7 +351,7 @@ void rt_quick_replace_full_info(Cpu *c, GuestFn native) {
     bool matching = replace_event && replace_active_event() == replace_event &&
         replace_string(c->x[0], name) &&
         !strcmp(name, replace_incoming);
-    native(c); // Preserve the native notification and result.
+    GUEST_CALL(native, c); // Preserve the native notification and result.
     if (matching) {
         replace_event_ready = true;
         LOG("[quick-replace] discovery full notification observed name=%s\n", name);
@@ -728,7 +728,7 @@ void rt_quick_replace_fill(Cpu *c, GuestFn native) {
         replace_buttons = input_buttons_now() | input_replace_clicks();
         LOG("[quick-replace] selector opened category=%d\n", replace_category);
     }
-    native(c);
+    GUEST_CALL(native, c);
     if (replace_screen == c->x[0] || replace_screen) replace_card_show(c);
 }
 
@@ -942,7 +942,7 @@ static void replace_selector_native_draw(Cpu *c, uint64_t filtered_pane, uint64_
         replace_call(c, g_site.replace_layout_calculate, layout, info, 0);
     }
     replace_selector_blur_pane = filtered_pane;
-    native(c);
+    GUEST_CALL(native, c);
     replace_selector_blur_pane = saved;
     for (unsigned i = 0; i < 4; i++) if (pictures[i])
         memcpy((void *)(uintptr_t)(pictures[i] + 0xe8), colors[i], 16);
@@ -1107,7 +1107,7 @@ void rt_quick_replace_ui_draw(Cpu *c, GuestFn native) {
             // drawn here; restore every native visibility/state byte afterward.
             ST8(replace_card + 0x100, 1); ST8(replace_card + 0x102, 0);
             ST8(replace_card + 0xfe, 2); ST8(replace_card + 0xff, 0);
-            native(&card_draw);
+            GUEST_CALL(native, &card_draw);  // (with the slots and the library's Cpu bias, as every call of the game code)
             replace_card_style_end(&style);
             if (style.count || style.shift_count) {
                 ST64(info + 0xf8, before.x[1]);
@@ -1188,7 +1188,7 @@ static void replace_pending_tick(Cpu *c, uint64_t manager, GuestFn native) {
         (LD32(manager + 0x64c24) == 3 || LD32(manager + 0x64c2c));
     uint32_t held = mask ? LD32(input + 0x114) : 0, edge = mask ? LD32(input + 8) : 0;
     if (mask) { ST32(input + 0x114, held & ~0xf0000u); ST32(input + 8, edge & ~0xf0000u); }
-    native(c);
+    GUEST_CALL(native, c);
     if (mask) { ST32(input + 0x114, held); ST32(input + 8, edge); }
     QuickDropResult result = quick_drop_action_result();
     if (result == QUICK_DROP_PENDING || LD32(manager + 0x64c24) == 3 || LD32(manager + 0x64c2c)) return;
@@ -1201,7 +1201,7 @@ static void replace_pending_tick(Cpu *c, uint64_t manager, GuestFn native) {
 
 void rt_quick_replace_tick(Cpu *c, GuestFn native) {
     uint64_t manager = c->x[0];
-    if (!replace_range(manager, 0x64c60)) { native(c); return; }
+    if (!replace_range(manager, 0x64c60)) { GUEST_CALL(native, c); return; }
     if (replace_retry_until && (renderer_present_count() >= replace_retry_until || !replace_ground_target(c, false))) {
         replace_retry_until = 0;
         replace_ground_release(c);
@@ -1243,7 +1243,7 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
         }
     }
     uint64_t input = LD64(manager + 0x649f0);
-    if (replace_category < 0 || !replace_range(input, 0x118)) { native(c); return; }
+    if (replace_category < 0 || !replace_range(input, 0x118)) { GUEST_CALL(native, c); return; }
     replace_toast_prepare(c);
     if (++replace_frames > 180 && !replace_screen) {
         LOG("[quick-replace] selector open timed out; inventory unchanged\n");
@@ -1265,7 +1265,7 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
         }
         replace_ground_release(c);
         memset(replace_incoming, 0, sizeof replace_incoming);
-        native(c);
+        GUEST_CALL(native, c);
         return;
     }
     uint32_t held = LD32(input + 0x114), edge = LD32(input + 8);
@@ -1283,7 +1283,7 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
         ST32(input + 0x114, held & ~0xf0000u);
         ST32(input + 8, edge & ~0xf0000u);
     }
-    native(c);
+    GUEST_CALL(native, c);
     ST32(input + 0x114, held);
     ST32(input + 8, edge);
     if (replace_closing && LD32(manager + 0x64c24) != 3 && LD32(manager + 0x64c2c) == 0) {
