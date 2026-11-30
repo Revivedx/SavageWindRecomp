@@ -74,11 +74,20 @@ typedef void (*GuestFn)(Cpu *);
 // It still stores X0 to the Cpu when it returns, so code that reads c->x[0] after a call (the runtime, a library of
 // the other kind in a GAMELIB_AB start) sees it. The runtime always calls game functions this way (rt_dispatch,
 // GUEST_CALL): it hands every slot the Cpu's value, which a function of the older kind (void f(Cpu *c)) ignores.
+// Windows x64 passes only four arguments in registers: a fifth and sixth go in the caller's frame, which a function of
+// the older kind, calling rt_dispatch(c) with one argument, never set aside, so rt_dispatch's stores to them (and its
+// tail call's) overwrote that caller's saved registers. There the slots are X0-X2 only (c and three: all in registers),
+// and the generator's GENREGABI=1 (five slots) is refused (Makefile).
 #ifndef SW_REGABI
 #define SW_REGABI 0
 #endif
+#if defined(_WIN32)
+#define GFN_PARAMS uint64_t a0_, uint64_t a1_, uint64_t a2_
+#define REGABI_CPU(c) (c)->x[0], (c)->x[1], (c)->x[2]
+#else
 #define GFN_PARAMS uint64_t a0_, uint64_t a1_, uint64_t a2_, uint64_t a3_, uint64_t a4_
 #define REGABI_CPU(c) (c)->x[0], (c)->x[1], (c)->x[2], (c)->sp, (c)->x[19]
+#endif
 // (a slot the callee ignores: whatever is in the register. An empty asm's output costs no instruction, where clang
 // zeroes __builtin_nondeterministic_value's register: five xors a call.)
 #if defined(__GNUC__)
@@ -86,8 +95,13 @@ typedef void (*GuestFn)(Cpu *);
 #else
 #define REGABI_J ((uint64_t)0)
 #endif
+#if defined(_WIN32)
+#define REGABI_JUNK REGABI_J, REGABI_J, REGABI_J
+typedef uint64_t (*GuestFnR)(Cpu *, uint64_t, uint64_t, uint64_t);
+#else
 #define REGABI_JUNK REGABI_J, REGABI_J, REGABI_J, REGABI_J, REGABI_J
 typedef uint64_t (*GuestFnR)(Cpu *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+#endif
 #define GUEST_CALL(fn, c) ((void)((GuestFnR)(void (*)(void))(fn))((c), REGABI_CPU(c)))
 
 // ---- runtime services (runtime/*.c)

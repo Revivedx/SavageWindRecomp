@@ -19,8 +19,16 @@
 // function the slots it was given. rt_dispatch gives them the Cpu's values (its callers stored every register first),
 // which also makes it the right call for a library of the older kind, void f(Cpu *c); rt_dispatch_r (gen.py --regabi)
 // takes them as its caller hands them. A host function (HLE, an override) is called and returns X0 from the Cpu.
+// (Windows x64: three slots, so that every argument is in a register: runtime/cpu.h GFN_PARAMS)
+#if defined(_WIN32)
+#define DARGS Cpu *c, uint64_t a0_, uint64_t a1_, uint64_t a2_
+#define DPASS c, a0_, a1_, a2_
+#define DLOAD() (a0_ = c->x[0], a1_ = c->x[1], a2_ = c->x[2])
+#else
 #define DARGS Cpu *c, uint64_t a0_, uint64_t a1_, uint64_t a2_, uint64_t a3_, uint64_t a4_
 #define DPASS c, a0_, a1_, a2_, a3_, a4_
+#define DLOAD() (a0_ = c->x[0], a1_ = c->x[1], a2_ = c->x[2], a3_ = c->sp, a4_ = c->x[19])
+#endif
 #define DGO(f) __attribute__((musttail)) return ((GuestFnR)(void (*)(void))(f))(DPASS)
 
 typedef struct { const uint64_t *addrs; const GuestFn *fns; uint64_t count, lo, hi; } FnTable;
@@ -500,7 +508,7 @@ __attribute__((noinline)) static uint64_t dispatch_other(DARGS) {
     if (__builtin_expect((uint64_t)e.key == d + 1, 1)) DGO(fn_base + (intptr_t)e.off);                               \
     __attribute__((musttail)) return lean_miss(DPASS);
 uint64_t rt_dispatch(DARGS) {
-    a0_ = c->x[0], a1_ = c->x[1], a2_ = c->x[2], a3_ = c->sp, a4_ = c->x[19];  // (REGABI_CPU)
+    DLOAD();  // (REGABI_CPU)
     DISPATCH_BODY
 }
 uint64_t rt_dispatch_r(DARGS) {
