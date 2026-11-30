@@ -303,6 +303,12 @@ SITES = [
     # shortening its timers is what used to hide the stamina wheel.
     Site('rune_no_cd_bomb', 'code', '7200001f f8696908 52800a09 9a891149 bc696900 a8c27bfd d65f03c0', 4),
     Site('rune_no_cd_stasis', 'code', 'bd004660 94000000/fc000000 14000000/fc000000 2f00e402 14000000/fc000000', 0),
+    # Cooking's great success (tools/patches.py _cook_great_success; runtime/assists.c rt_cook_great_success): after a
+    # cook, the result's bonus check adds up the dish's success rate, rolls a random percentage and takes the bonus
+    # when the rate is above it (1.9.0 0x7000cfe9e0: b.gt to the bonus at 0x7000cfea00). With the option on the branch
+    # is always taken, and the result gets the game's own great-success flag and bonus.
+    Site('cook_great_success', 'code', '5400000c/ff00001f a9434ff4 f9400bf7 a94257f6 a8c47bfd d65f03c0 '
+         '35000017/ff00001f 14000000/fc000000', 0),
 
     # the mouse camera (tools/patches.py _cam_stick, _cam_pitch, _cam_pitch_aim; runtime/hle/input.c): the camera's
     # stick input, which every camera action reads, and the square that the chase-like cameras apply to its vertical
@@ -671,6 +677,7 @@ OPTIONAL_GROUPS = [
      'quick_sort_labels', 'pouch_lock', 'pouch_unlock', 'quick_sort_event', 'quick_sort_player_busy'),
     OPT_TWO_SITES,
     ('lookat_update',),  # (the free camera: without it Home does nothing)
+    ('cook_great_success',),  # (the cooking assist: a version without the check goes without it)
     ('gyro_scene_actor',),
     ('surf_contact', 'surf_boost_remove', 'surf_jump_request'),
     ('stale_actor_helper', 'stale_actor_helper2', 'stale_actor_kind', 'stale_actor_target', 'stale_actor_flag',
@@ -934,6 +941,7 @@ KNOWN = {
         'hero_soul_water': 0x7000cd9520,
         'rune_no_cd_bomb': 0x7000cc12b8,
         'rune_no_cd_stasis': 0x7000b3d300,
+        'cook_great_success': 0x7000cfe9e0,
         'cam_stick': 0x7000d57fe0,
         'cam_stick_end': 0x7000d5801c,
         'horse_cam_lr': 0x7000c29000,

@@ -1021,6 +1021,19 @@ def _rune_no_cd_stasis(gen, a):
             f'  /* {a:#x}: str s0, [x19, #0x44] (rune cooldown reset: stasis) */')
 
 
+def _cook_great_success(gen, a):
+    # The cook result's random bonus check: the dish's success rate (w22) against a random percentage (w8), and when
+    # the rate is above it the branch goes to the bonus, which sets the result's great-success flag and adds the
+    # bonus (runtime/assists.c rt_cook_great_success). With the option on the branch is always taken; off, the
+    # comparison decides as the game wrote it.
+    w = _word(gen, a)
+    assert (w & 0xff00001f) == 0x5400000c, hex(w)  # b.gt
+    target = gen.lift(a).target
+    return ('{ extern int rt_cook_great_success(void); '
+            f'if (rt_cook_great_success() || COND_GT(c)) goto L_{target:x}; }}'
+            f'  /* {a:#x}: b.gt {target:#x} (cooking: great success) */')
+
+
 def _cam_pitch(gen, a):
     # fmul s1, s0, s0 just above, fnmul s3, s0, s0 here: the vertical part kept its sign squared, s1 or s3 by s0's sign
     assert _word(gen, a) == 0x1e208803 and _word(gen, a - 4) == 0x1e200801, hex(_word(gen, a))
@@ -1656,6 +1669,7 @@ PATCHES = {
     'hero_soul_water': _hero_soul_water,
     'rune_no_cd_bomb': _rune_no_cd_bomb,
     'rune_no_cd_stasis': _rune_no_cd_stasis,
+    'cook_great_success': _cook_great_success,
     'ui_layout_draw': _ui_layout_draw,
     'ui_layout_pane': _ui_layout_pane,
     'replace_tick_call': _replace_tick_call,

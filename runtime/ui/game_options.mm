@@ -1745,6 +1745,10 @@ void build_items(void) {
     v.push_back(toggle(P_ACCESS, "Infinite arrows", "Shooting a bow uses up no arrows. You still need one to shoot.",
                        [](const Item &) { return (int)g_settings.infinite_arrows; },
                        [](const Item &, int x) { g_settings.infinite_arrows = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Cooking great success",
+                       "Every dish cooked at a cooking pot is a great success, with its bonus effect.",
+                       [](const Item &) { return (int)g_settings.cook_great_success; },
+                       [](const Item &, int x) { g_settings.cook_great_success = x; }, 0));
     v.push_back(toggle(P_ACCESS, "Infinite stamina", "The stamina wheel never runs out.",
                        [](const Item &) { return (int)g_settings.infinite_stamina; },
                        [](const Item &, int x) { g_settings.infinite_stamina = x; }, 0));
@@ -2360,7 +2364,8 @@ static const char *const k_f1_access[] = {"Colour vision", "Correction strength"
 // (the assists: every player's, so the Gameplay page and not Cheats, which is developer mode only)
 static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Link health on screen",
                                            "Damage taken", "Infinite stamina", "Stamina drain", "One-hit kill",
-                                           "Damage dealt", "Weapon wear", "Infinite arrows", "Game speed"};
+                                           "Damage dealt", "Weapon wear", "Infinite arrows", "Cooking great success",
+                                           "Game speed"};
 
 static void f1_item_row(const Item &it) {
     const char *desc = it.desc_fn ? it.desc_fn(it) : it.desc;

@@ -109,6 +109,11 @@ int rt_rune_no_cd(void) { return g_settings.rune_no_cd; }
 // before the game is cleared.
 int rt_map_clear_rate(void) { return g_settings.map_clear_rate; }
 
+// Cooking's great success (tools/patches.py _cook_great_success): the cook result's random bonus check compares the
+// dish's success rate with a random percentage and only then adds the bonus, which sets the result's great-success
+// flag and its extra hearts, stamina or effect time. With the option on the check passes every time.
+int rt_cook_great_success(void) { return g_settings.cook_great_success; }
+
 bool assists_no_fall_damage_enabled(void) { return g_settings.no_fall_damage; }
 float assists_speed_scale(float ratio, bool active) {
     int pct = g_settings.game_speed;
