@@ -5335,7 +5335,12 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
             static float crop[0x10000 / 4];
             uint64_t n = size > sizeof crop ? sizeof crop : size;
             memcpy(crop, g, n);
-            if (hud_capture_crop(crop, shape, hud_layout_dy(shape))) {
+            // (the Camera rune's picture is a capture of the whole picture too, but a 16:9 one: on a wider window it
+            // came out squeezed, the scene beside the frame in it, #1251; while the rune is open it gets the crop)
+            extern bool rt_camera_rune_active(void);
+            bool photo = shape > 1 && rt_camera_rune_active() && crop[24] >= 0.999f && crop[25] >= 0.999f;
+            if (photo) crop[24] /= shape;
+            if (photo || hud_capture_crop(crop, shape, hud_layout_dy(shape))) {
                 *out = ubo_span(vk_transient_copy(crop, n, 256), n);
                 return true;
             }

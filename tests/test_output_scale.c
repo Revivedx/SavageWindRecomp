@@ -14,6 +14,8 @@ bool framepace_in_event(void) { return in_event; }
 bool framepace_dialogue_ui(void) { return in_dialogue; }
 static bool scope_up;
 bool ui_scope_frame_up(void) { return scope_up; }
+static bool camera_up;
+bool rt_camera_rune_active(void) { return camera_up; }
 bool fsr3_available(void) { return false; }
 bool fsr4_available(void) { return false; }
 static bool dlss_on;  // (the Render scale cases below)
@@ -27,6 +29,7 @@ uint64_t plat_now_ns(void) { return 1000000000; }
 uint64_t renderer_present_count(void) { return 0; }
 uint64_t framepace_shown_frame(void) { return 0; }
 float winsize_refresh_rate(void) { return 60; }
+WinSize winsize_effective(bool fullscreen) { (void)fullscreen; return (WinSize){1920, 1080}; }
 static void near(double actual, double expected) {
     assert(fabs(actual - expected) < 1e-6);
 }
@@ -202,6 +205,15 @@ int main(void) {
     scope_up = false;
     output_scale(1280, 800, true, &o);
     near(o.shape, .9);
+    // The Camera rune up (#1251): 16:9 with bars on a taller window, as its pictures are
+    camera_up = true;
+    output_scale(5120, 1440, true, &o);
+    assert(o.shape > 1.5);  // (a wider window keeps filling: its photo is cropped instead)
+    output_scale(1280, 800, true, &o);
+    near(o.shape, 1); near(o.vh, 720); near(o.vy, 40);
+    camera_up = false;
+    output_scale(5120, 1440, true, &o);
+    assert(o.shape > 1.5);
 
     puts("PASS: taller map viewport, 16:9 fallback, disabled fill, title, loading, movies, cutscenes 16:9, ultrawide, "
          "dynamic floor and render scale with DLSS, scope at 16:9");
