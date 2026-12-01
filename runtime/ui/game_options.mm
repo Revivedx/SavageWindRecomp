@@ -1338,10 +1338,14 @@ void build_items(void) {
                            ach_set_enabled(g_settings.achievements);
                        },
                        0));
-    v.push_back(toggle(P_GAMEPLAY, "Quick inventory replacement",
-                       "Choose equipment to drop when its inventory is full, then receive the new item. Requires game version 1.9.0.",
-                       [](const Item &) { return (int)g_settings.quick_replace; },
-                       [](const Item &, int x) { g_settings.quick_replace = x; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Quick replacement from chests",
+                       "Choose equipment to drop when its inventory is full after opening a chest, then receive the new item. Requires game version 1.9.0.",
+                       [](const Item &) { return (int)g_settings.quick_replace_chests; },
+                       [](const Item &, int x) { g_settings.quick_replace_chests = x; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Quick replacement from ground",
+                       "Choose equipment to drop when its inventory is full while picking up loose gear, then receive the new item. Requires game version 1.9.0.",
+                       [](const Item &) { return (int)g_settings.quick_replace_ground; },
+                       [](const Item &, int x) { g_settings.quick_replace_ground = x; }, 0));
 
     v.push_back(toggle(P_GAMEPLAY, "Show the map completion rate",
                        "The map's completion percentage shows before the game is cleared.",
@@ -2375,7 +2379,8 @@ void quit_poll(void) {
 // both menus change a setting the same way (the game's Options screen gives way to the F1 menu: rt_pause_button)
 static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text speed", "Keep crouch after camera",
                                             "Day/night cycle length", "Quick inventory sorting",
-                                            "Quick inventory dropping", "Quick inventory replacement",
+                                            "Quick inventory dropping", "Quick replacement from chests",
+                                            "Quick replacement from ground",
                                             "Show the map completion rate", "Discord Rich Presence", "Achievements"};
 // (the stick dead zones too: only the game's Options screen had them, and it opens this menu now, #1337)
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",

@@ -33,6 +33,8 @@ int main(int argc, char **argv) {
     assert(g_settings.show_health == (atoi(argv[3]) == 0));
     assert(g_settings.text_size == (atoi(argv[3]) == 0 ? 130 : 100));
     assert(g_settings.tone_mapper == (atoi(argv[3]) != 0));
+    assert(g_settings.quick_replace_chests == (atoi(argv[3]) == 0));
+    assert(!g_settings.quick_replace_ground);
     assert(g_settings.achievements == (atoi(argv[3]) == 0));  // (off by default since settings version 6, flipped below)
     // Video > Frame rate: 72 (#1080) and 80 (#1312) are offered, between 60 and 90, and the list stays ascending
     {
@@ -59,6 +61,7 @@ int main(int argc, char **argv) {
     g_settings.show_health = !g_settings.show_health;
     g_settings.text_size = g_settings.text_size == 100 ? 130 : 100;
     g_settings.tone_mapper = !g_settings.tone_mapper;
+    g_settings.quick_replace_chests = !g_settings.quick_replace_chests;
     g_settings.achievements = !g_settings.achievements;
     settings_save();
     const bool keep_tone_mapper = g_settings.tone_mapper;  // (the presets set it; the next boot checks the toggle)

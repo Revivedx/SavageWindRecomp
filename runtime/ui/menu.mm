@@ -632,7 +632,7 @@ static void load_fonts(void) {
     ach_ui_fonts(toast_title ? toast_title : g_menu_font_big, g_menu_font);
     g_ach_game_fonts = ach_ui_game_fonts(io.Fonts);  // (their pixels: game_fonts_fill below, once the atlas is built)
     g_hint_font = g_hint_buttons = nullptr;
-    g_hint_font_attempted = g_romfs_dir && (g_settings.quick_sort || g_settings.quick_drop || g_settings.quick_replace ||
+    g_hint_font_attempted = g_romfs_dir && (g_settings.quick_sort || g_settings.quick_drop || settings_quick_replace() ||
                                             g_settings.collectibles_map);
     g_hint_names = collectibles_names_generation();  // (before the load: names that arrive during it make it again)
     if (g_hint_font_attempted) quick_hint_fonts_load(io.Fonts, &g_hint_font, &g_hint_buttons);
@@ -645,7 +645,7 @@ extern "C" void vk_imgui_fonts_changed(void);  // (runtime/nvn/vulkan/imgui_glue
 extern "C" const char *vk_hdr_icc_description(void);  // (runtime/nvn/vulkan/device.c)
 extern "C" const char *vk_hdr_output_name(void);
 static void fonts_follow_language(void) {
-    bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || g_settings.quick_replace || g_settings.collectibles_map;
+    bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || settings_quick_replace() || g_settings.collectibles_map;
     bool need_hint_fonts = hint_fonts && g_romfs_dir && !g_hint_font_attempted;
     bool icons_changed = hint_fonts && g_hint_generation != glyphs_font_generation();
     // (Collectible hints on the map: the regions' names arrive from the game files after the fonts were made)

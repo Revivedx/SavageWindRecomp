@@ -148,7 +148,8 @@ typedef struct {
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
     bool controller_unfocused; // Controls: the controller keeps working with the window in the background (hle/input.c)
     int gpu;             // Vulkan adapter index from the startup log; -1: automatic (restart required)
-    bool quick_replace;   // native full-inventory replacement (1.9.0)
+    bool quick_replace_chests;  // native full-inventory replacement when opening chests (1.9.0)
+    bool quick_replace_ground;  // native full-inventory replacement for loose/ground equipment (1.9.0)
     int day_cycle_length; // multiple of the original 24-minute day/night cycle
     bool quick_drop;      // native dropping from the quick equipment selector
     bool quick_sort;      // native sorting in the quick equipment selector
@@ -392,6 +393,10 @@ enum {
 enum { GUARD_ACTION_ON, GUARD_ACTION_OFF, GUARD_ACTION_HOLD, GUARD_ACTION_COUNT };
 
 extern Settings g_settings;
+
+static inline bool settings_quick_replace(void) {
+    return g_settings.quick_replace_chests || g_settings.quick_replace_ground;
+}
 
 void settings_load(void);
 void settings_save(void);

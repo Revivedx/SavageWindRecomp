@@ -495,7 +495,13 @@ void settings_load(void) {
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
         else if (!strcmp(key, "freecam_sticks")) g_settings.freecam_sticks = atoi(val) != 0;
         else if (!strcmp(key, "controller_unfocused")) g_settings.controller_unfocused = atoi(val) != 0;
-        else if (!strcmp(key, "quick_replace")) g_settings.quick_replace = atoi(val) != 0;
+        else if (!strcmp(key, "quick_replace")) {
+            bool on = atoi(val) != 0;
+            g_settings.quick_replace_chests = on;
+            g_settings.quick_replace_ground = on;
+        }
+        else if (!strcmp(key, "quick_replace_chests")) g_settings.quick_replace_chests = atoi(val) != 0;
+        else if (!strcmp(key, "quick_replace_ground")) g_settings.quick_replace_ground = atoi(val) != 0;
         else if (!strcmp(key, "day_cycle_length")) {
             char *end;
             long length = strtol(val, &end, 10);
@@ -966,7 +972,8 @@ bool settings_save_to(const char *path) {
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);
     fprintf(f, "controller_unfocused = %d\n", g_settings.controller_unfocused);
-    fprintf(f, "quick_replace = %d\n", g_settings.quick_replace);
+    fprintf(f, "quick_replace_chests = %d\n", g_settings.quick_replace_chests);
+    fprintf(f, "quick_replace_ground = %d\n", g_settings.quick_replace_ground);
     fprintf(f, "day_cycle_length = %d\n", g_settings.day_cycle_length);
     fprintf(f, "quick_drop = %d\n", g_settings.quick_drop);
     fprintf(f, "quick_sort = %d\n", g_settings.quick_sort);
