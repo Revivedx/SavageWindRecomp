@@ -1736,13 +1736,21 @@ static int oq_nreports;
 static bool oq_on(void) {
     static int on = -1;
     if (on < 0) on = getenv("SAVAGEWIND_NO_OCCLUSION_QUERY") == NULL;
-    if (!g_settings.lens_flare) return false;
     if (on && !oq_pool) {
         VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_OCCLUSION,
                                     .queryCount = OQ_SLOTS};
         if (vkCreateQueryPool(g_vk.dev, &qi, NULL, &oq_pool) != VK_SUCCESS) on = 0;
     }
     return on;
+}
+
+// Video > Advanced > Lens flare off: the sun's report alone says 0 samples (hidden: no glare, no flare). Every
+// other occlusion query still counts: the Sheikah Slate's camera tells whether what it aims at is in sight by them,
+// and with all of them at 0 (as Lens flare off was until 0.7.1, and so the Potato preset) it recognized nothing for
+// the Compendium (#1397, #1276). The sun's is told by where it was reported from (1.9.0: the occlusion query's report,
+// called from the sun's update; cmdbuf.c keeps the two return addresses).
+static bool report_is_sun(const CmdRec *r) {
+    return g_game_version && !strcmp(g_game_version, "1.9.0") && r->x[2] == 0x7000fbb1f4ull && r->x[3] == 0x7000fb7c94ull;
 }
 
 static void oq_apply(void) {  // (readback_lock held) reports whose submission completed: their counts to guest memory
@@ -13033,7 +13041,7 @@ static void exec_list(uint64_t handle, int depth) {
             bool fixed = frozen;
             if (fixed && vk_frame_counter() != frame_seen) { frame_seen = vk_frame_counter(); frame_ts = SDL_GetTicksNS(); }
             uint64_t ts = fixed ? frame_ts : SDL_GetTicksNS();
-            if (type == 1 && out && oq_on()) {  // SAMPLES_PASSED: written once the queries' submission is done
+            if (type == 1 && out && oq_on() && !(!g_settings.lens_flare && report_is_sun(r))) {  // SAMPLES_PASSED: written once the queries' submission is done
                 pthread_mutex_lock(&readback_lock);
                 if (oq_nreports == 32) { pthread_mutex_unlock(&readback_lock); renderer_flush(); pthread_mutex_lock(&readback_lock); oq_apply(); }
                 if (oq_nreports < 32) {

@@ -424,25 +424,46 @@ static bool spawn_chest(Cpu *c, const Request *req, uint64_t sstr_vt) {
     float link[3];
     memcpy(link, (const void *)(uintptr_t)(pinfo + 0x88), sizeof link);
     if (link[0] == 0 && link[1] == 0 && link[2] == 0) return false;
-    // ahead of Link along the camera (where the player looks), the chests of one reward side by side
+    // Between Link and the camera, side by side: the camera keeps that ground in view and clear of walls, so the
+    // chest stands where the player sees it (ahead of Link it could land in whatever Link faced, a wall or a stone).
+    // Without the camera's eye: ahead of Link, as before.
+    extern bool control_camera_eye(double eye[3], double *yaw, double *pitch);
     extern bool control_camera_angles(double *yaw, double *pitch);
-    double yaw_deg = 0, pitch = 0;
-    control_camera_angles(&yaw_deg, &pitch);
+    double eye[3] = {0}, yaw_deg = 0, pitch = 0;
+    bool have_eye = control_camera_eye(eye, &yaw_deg, &pitch);
+    if (!have_eye) control_camera_angles(&yaw_deg, &pitch);
     double yaw = yaw_deg * 3.14159265358979 / 180, fx = sin(yaw), fz = cos(yaw);
-    // (the chests made close together: the first ahead, the next two to its sides, then a row further on)
+    double reach = 3.0;  // (how far from Link the first chest goes)
+    if (have_eye) {
+        double ex = eye[0] - link[0], ez = eye[2] - link[2], d = sqrt(ex * ex + ez * ez);
+        if (d > 0.5) {
+            fx = -ex / d, fz = -ez / d;  // (fx, fz still point from the camera to Link: the chest goes back along them)
+            reach = d * 0.6 < 1.6 ? 1.6 : d * 0.6 > 2.6 ? 2.6 : d * 0.6;
+        }
+    }
+    // (the chests made close together: the first, the next two to its sides, then a row further on)
     static uint64_t last_ns;
     static int made;
     uint64_t now_ns = plat_now_ns();
     if (now_ns - last_ns > 10000000000ull) made = 0;
     last_ns = now_ns;
     int k = made++;
-    double side = k % 3 == 1 ? 1.8 : k % 3 == 2 ? -1.8 : 0, ahead = 3.0 + 2.2 * (k / 3);
-    float pos[3] = {(float)(link[0] + fx * ahead + fz * side), link[1] + 0.2f, (float)(link[2] + fz * ahead - fx * side)};
+    double side = k % 3 == 1 ? 1.8 : k % 3 == 2 ? -1.8 : 0, ahead = (have_eye ? -1 : 1) * (reach + 2.2 * (k / 3));
+    // (a little above the ground: the chest settles onto it)
+    float pos[3] = {(float)(link[0] + fx * ahead + fz * side), link[1] + 0.5f, (float)(link[2] + fz * ahead - fx * side)};
     float rot[3] = {0, (float)(yaw + 3.14159265358979), 0};
 
-    uint64_t buf = (c->sp - 0x800) & ~15ull;
-    uint8_t *m = (uint8_t *)(uintptr_t)buf;
-    memset(m, 0, 0x700);
+    // The request's parameters and the chest's name live in guest memory of their own, a ring of slots: the game
+    // makes the chest later, from what the request points at, and on the guest stack they were overwritten by then,
+    // so the chest never appeared (#1336). The calls themselves run on the guest stack below sp.
+    enum { SLOTS = 32, SLOT_SIZE = 0x700 };
+    static uint64_t slots;
+    static unsigned next_slot;
+    if (!slots) slots = (uint64_t)(uintptr_t)hle_alloc(SLOTS * SLOT_SIZE);
+    if (!slots) return false;
+    uint64_t buf = slots + (uint64_t)(next_slot++ % SLOTS) * SLOT_SIZE;
+    uint64_t stack = (c->sp - 0x800) & ~15ull;
+    memset((void *)(uintptr_t)buf, 0, SLOT_SIZE);
     uint64_t pack = buf, data = buf + 0x400;  // (the parameters' object: 0x10 of its own, then what the setup lays out)
     // sead::SafeStrings (vtable, text) and their texts, after the parameters
     struct { uint64_t ss; const char *text; } strs[] = {{0, "@P"}, {0, "@R"}, {0, "DropActor"}, {0, req->actor}};
@@ -463,19 +484,19 @@ static bool spawn_chest(Cpu *c, const Request *req, uint64_t sstr_vt) {
     memcpy((void *)(uintptr_t)name, chest, strlen(chest) + 1);
 
     *(uint64_t *)(uintptr_t)pack = g_site.inst_params_vt + 0x10;  // (its vtable: the class's address, 0x10 in)
-    c->sp = buf;
+    c->sp = stack;
     c->x[0] = pack + 0x10;
     guest_call(c, g_site.inst_params_init);
-    c->sp = buf, c->x[0] = pack + 0x10, c->x[1] = vpos, c->x[2] = strs[0].ss, c->x[3] = 12, c->x[4] = 4;
+    c->sp = stack, c->x[0] = pack + 0x10, c->x[1] = vpos, c->x[2] = strs[0].ss, c->x[3] = 12, c->x[4] = 4;
     guest_call(c, g_site.inst_params_add);
-    c->sp = buf, c->x[0] = pack + 0x10, c->x[1] = vrot, c->x[2] = strs[1].ss, c->x[3] = 12, c->x[4] = 4;
+    c->sp = stack, c->x[0] = pack + 0x10, c->x[1] = vrot, c->x[2] = strs[1].ss, c->x[3] = 12, c->x[4] = 4;
     guest_call(c, g_site.inst_params_add);
-    c->sp = buf, c->x[0] = pack + 0x10, c->x[1] = strs[3].ss, c->x[2] = strs[2].ss;
+    c->sp = stack, c->x[0] = pack + 0x10, c->x[1] = strs[3].ss, c->x[2] = strs[2].ss;
     guest_call(c, g_site.inst_params_add_string);
     uint64_t creator = *(volatile uint64_t *)(uintptr_t)g_site.actor_creator;
     uint64_t holder = *(volatile uint64_t *)(uintptr_t)g_site.actor_create_heap;
     if (!creator || !holder) return false;
-    c->sp = buf;
+    c->sp = stack;
     c->x[0] = creator, c->x[1] = name, c->x[2] = *(volatile uint64_t *)(uintptr_t)(holder + 0x28);
     c->x[3] = 0, c->x[4] = pack, c->x[5] = 0, c->x[6] = 1;
     guest_call(c, g_site.actor_create);
@@ -628,10 +649,19 @@ static void cmd_take(int argc, char **argv, ControlReply *r) {
     control_field_str(r, "queued", "attempt to remove one unequipped copy on the next frame in play");
 }
 
+// chest <actor>: a reward chest with the item in it, where an achievement's would go (testing the placement)
+static void cmd_chest(int argc, char **argv, ControlReply *r) {
+    if (argc != 2) { control_fail(r, "Usage: chest <actor>"); return; }
+    if (!items_by_actor(argv[1])) { control_fail(r, "No item has this actor"); return; }
+    if (!items_request_chest(argv[1], 0)) { control_fail(r, "The game code has no chests, or too many requests wait"); return; }
+    control_field_str(r, "applied", "next frame in play");
+}
+
 void control_items_init(void) {
     static const ControlCmd cmds[] = {
         {"take", "<armor actor or exact name>", "Remove one unequipped piece of armor, in play", cmd_take},
         {"give", "<actor, part of a name or its pinyin> [count]", "Put an item in the pouch, in play (several matches: lists them)", cmd_give},
+        {"chest", "<actor>", "Put an item in a reward chest near Link, in play", cmd_chest},
     };
     control_register(cmds, (int)(sizeof cmds / sizeof *cmds));
 }
