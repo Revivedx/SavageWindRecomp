@@ -211,6 +211,7 @@ const char *const k_aa[] = {"Off", "FXAA", "SMAA", "TAA"};  // (settings.h AA_RO
 const char *const k_aniso[] = {"Off", "2x", "4x", "8x", "16x"};  // (settings anisotropy 0..4)
 const char *const k_tex_lod[] = {"Default", "Sharp", "Sharper", "Ultra"};  // (settings tex_lod_bias 0..3)
 const char *const k_grass_dist[] = {"Follow draw distance", "Potato", "Original", "Medium", "High"};
+const char *const k_ach_popup_styles[] = {"Classic", "Steam", "PlayStation", "Xbox"};
 // (shown with Potato first, the nearest: k_drawdist_order maps a row index to settings.h DRAWDIST_*)
 const char *const k_drawdist[] = {"Original", "High", "Savage", "Potato"};  // (settings.h DRAWDIST_*; the ini: medium, high)
 const int k_drawdist_order[] = {DRAWDIST_POTATO, DRAWDIST_ORIGINAL, DRAWDIST_MEDIUM, DRAWDIST_HIGH};
@@ -1338,6 +1339,19 @@ void build_items(void) {
                            ach_set_enabled(g_settings.achievements);
                        },
                        0));
+    v.push_back(choice(P_GAMEPLAY, "Achievement popup style",
+                       "Visual style and corner placement for achievement notifications.",
+                       [](const Item &) { return (int)ACH_POPUP_COUNT; },
+                       [](const Item &, int x) { return tr(k_ach_popup_styles[x]); },
+                       [](const Item &) {
+                           int s = g_settings.ach_popup_style;
+                           return s >= 0 && s < ACH_POPUP_COUNT ? s : ACH_POPUP_CLASSIC;
+                       },
+                       [](const Item &, int x) { g_settings.ach_popup_style = x; }, ACH_POPUP_CLASSIC));
+    v.push_back(toggle(P_GAMEPLAY, "Achievement progress popups",
+                       "Show a brief notification when progress increases on a multi-step achievement.",
+                       [](const Item &) { return (int)g_settings.ach_progress_popups; },
+                       [](const Item &, int x) { g_settings.ach_progress_popups = x != 0; }, 0));
     v.push_back(toggle(P_GAMEPLAY, "Quick inventory replacement",
                        "Choose equipment to drop when its inventory is full, then receive the new item. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_replace; },
@@ -2376,7 +2390,8 @@ void quit_poll(void) {
 static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text speed", "Keep crouch after camera",
                                             "Day/night cycle length", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick inventory replacement",
-                                            "Show the map completion rate", "Discord Rich Presence", "Achievements"};
+                                            "Show the map completion rate", "Discord Rich Presence", "Achievements",
+                                            "Achievement popup style", "Achievement progress popups"};
 // (the stick dead zones too: only the game's Options screen had them, and it opens this menu now, #1337)
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
                                             "Menus wrap around", "Left stick dead zone", "Right stick dead zone",

@@ -131,6 +131,7 @@ static const char *const k_tex_lod_bias[TEX_LOD_COUNT] = {"default", "sharp", "s
 static const char *const k_grass_dist[GRASS_DIST_COUNT] = {"auto", "potato", "original", "medium", "high"};
 static const char *const k_fsmode[FSMODE_COUNT] = {"auto", "borderless", "exclusive"};  // (FSMODE_*)
 static const char *const k_audio_out[AUDIO_OUT_COUNT] = {"stereo", "surround_51", "headphones_3d"};  // (AUDIO_OUT_*)
+const char *const g_ach_popup_keys[ACH_POPUP_COUNT] = {"classic", "steam", "playstation", "xbox"};
 
 // settings_version 2 (2026-10-19): the upscaler's mode, the window size and the 300% mouse default. Older files: their
 // "resolution" (the internal resolution, removed) gives the upscaler's mode, and a mouse sensitivity at the old
@@ -506,6 +507,12 @@ void settings_load(void) {
         else if (!strcmp(key, "quick_sort")) g_settings.quick_sort = atoi(val) != 0;
         else if (!strcmp(key, "discord_rpc")) g_settings.discord_rpc = atoi(val) != 0;
         else if (!strcmp(key, "achievements")) g_settings.achievements = atoi(val) != 0;
+        else if (!strcmp(key, "ach_popup_style")) {
+            g_settings.ach_popup_style = ACH_POPUP_CLASSIC;
+            for (int i = 0; i < ACH_POPUP_COUNT; i++)
+                if (!strcmp(val, g_ach_popup_keys[i])) g_settings.ach_popup_style = i;
+        }
+        else if (!strcmp(key, "ach_progress_popups")) g_settings.ach_progress_popups = atoi(val) != 0;
         else if (!strcmp(key, "camera_keep_stealth")) g_settings.camera_keep_stealth = atoi(val) != 0;
         else if (!strcmp(key, "dpad_move")) g_settings.dpad_move = atoi(val) != 0;
         else if (!strcmp(key, "menu_wrap")) g_settings.menu_wrap = atoi(val) != 0;
@@ -972,6 +979,9 @@ bool settings_save_to(const char *path) {
     fprintf(f, "quick_sort = %d\n", g_settings.quick_sort);
     fprintf(f, "discord_rpc = %d\n", g_settings.discord_rpc);
     fprintf(f, "achievements = %d\n", g_settings.achievements ? 1 : 0);
+    int ap = g_settings.ach_popup_style;
+    fprintf(f, "ach_popup_style = %s\n", g_ach_popup_keys[ap >= 0 && ap < ACH_POPUP_COUNT ? ap : ACH_POPUP_CLASSIC]);
+    fprintf(f, "ach_progress_popups = %d\n", g_settings.ach_progress_popups ? 1 : 0);
     fprintf(f, "dpad_move = %d\n", g_settings.dpad_move);
     fprintf(f, "menu_wrap = %d\n", g_settings.menu_wrap);
     fprintf(f, "prompts_follow = %d\n", g_settings.prompts_follow);

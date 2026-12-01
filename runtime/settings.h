@@ -158,6 +158,8 @@ typedef struct {
     bool discord_rpc;     // Options > Gameplay: the player's Discord status shows where they are in the game
                           // (Windows; talks to the Discord app's local pipe only, never the network; off by default)
     bool achievements;    // Options > Gameplay: track achievements as you play, show unlock pop-ups, and grant their item rewards (off by default)
+    int ach_popup_style;  // ACH_POPUP_*: notification popup visual style (achievements_ui.mm)
+    bool ach_progress_popups;  // show incremental progress pop-ups for multi-step achievements (achievements_ui.mm)
     bool dpad_move;      // the d-pad (and arrow keys) also act as the left stick while it is at rest
     bool stick_cam_on;   // Controls > Controller camera speed: stick_cam_x and _y apply (off: the game's own speed)
     int stick_cam_x, stick_cam_y;  // the right stick's camera speed, left and right / up and down, percent of the game's
@@ -390,6 +392,8 @@ enum {
 };
 
 enum { GUARD_ACTION_ON, GUARD_ACTION_OFF, GUARD_ACTION_HOLD, GUARD_ACTION_COUNT };
+enum { ACH_POPUP_CLASSIC, ACH_POPUP_STEAM, ACH_POPUP_PLAYSTATION, ACH_POPUP_XBOX, ACH_POPUP_COUNT };
+extern const char *const g_ach_popup_keys[ACH_POPUP_COUNT];
 
 extern Settings g_settings;
 
