@@ -301,6 +301,7 @@ typedef struct {
     bool rune_no_cd;         // Sheikah Slate runes can be used again at once (assists.c rt_rune_no_cd)
     int damage_taken;        // percent of the damage Link takes (DAMAGE_CHOICES)
     int damage_dealt;        // percent of the damage everything else takes (DAMAGE_CHOICES)
+    bool mirrored_world;     // mirrors the entire world with the player's controls being reversed.
     bool toggle_zl;          // press ZL once in play to hold shield / focus; press again to release (hle/input.c)
     int guard_crouch, guard_scope;  // GUARD_ACTION_* modes for Crouch and Scope
     bool toggle_zr;          // press ZR once in play to draw / hold bow; press again to release (hle/input.c)

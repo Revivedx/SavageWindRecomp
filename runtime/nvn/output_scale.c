@@ -110,6 +110,7 @@ int frame_gen_mult(int fg) {
     return m;
 }
 
+bool rt_mirror(void) { return g_settings.mirrored_world; }
 bool rt_fsr4(void) { return g_settings.upscaler == UPSCALE_FSR4 && upscaler_available(UPSCALE_FSR4); }
 // FSR 4 takes the same inputs and does the same jobs (anti-aliasing, sharpening) as FSR 3: everything that asks for
 // FSR 3 asks for either; vulkan/exec.c fsr3_scene picks the one to run

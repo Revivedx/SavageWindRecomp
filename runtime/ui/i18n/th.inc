@@ -1532,6 +1532,8 @@ T("Keep crouch after camera", "คงท่าย่อตัวหลังใ�
 T("Return to crouching after closing the Camera rune if you were crouched when opening it.", "กลับสู่ท่าย่อตัวหลังปิดรูนกล้อง หากคุณย่อตัวอยู่ก่อนเปิดใช้งาน")
 T("Day/night cycle length", "ระยะเวลารอบกลางวันและกลางคืน")
 T("Real time for a full day and night while the in-game clock runs.", "เวลาจริงที่ใช้ครบหนึ่งรอบกลางวันและกลางคืนขณะที่เวลาในเกมเดิน")
+T("Mirrored world", "โลกกระจก")
+T("Flips the whole world left to right, and swaps left and right on the controls to match.", "พลิกโลกทั้งใบจากซ้ายเป็นขวา และสลับซ้ายขวาของการควบคุมให้ตรงกัน")
 T("%d min", "%d นาที")
 T("Stars", "ดวงดาว")
 T("Bright", "สว่าง")

@@ -1531,6 +1531,8 @@ T("Keep crouch after camera", "הישארות בכריעה אחרי המצלמה
 T("Return to crouching after closing the Camera rune if you were crouched when opening it.", "חזרה למצב כריעה לאחר סגירת רונת המצלמה אם היית כפוף בעת פתיחתה.")
 T("Day/night cycle length", "משך מחזור היום והלילה")
 T("Real time for a full day and night while the in-game clock runs.", "הזמן האמיתי שעוברים יום ולילה שלמים כאשר שעון המשחק פועל.")
+T("Mirrored world", "עולם במראה")
+T("Flips the whole world left to right, and swaps left and right on the controls to match.", "הופך את כל העולם משמאל לימין, ומחליף בהתאם בין שמאל לימין בשליטה.")
 T("%d min", "%d דק׳")
 T("Stars", "כוכבים")
 T("Bright", "בהירים")
