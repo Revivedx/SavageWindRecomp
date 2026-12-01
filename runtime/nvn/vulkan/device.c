@@ -3701,6 +3701,8 @@ presented:
     weather_frame();
     extern void blood_moon_frame(void);  // runtime/blood_moon.c (Cheats > Blood moon now, the console's bloodmoon)
     blood_moon_frame();
+    extern void draw_distance_frame(void);  // runtime/draw_distance.c (the object lists: SAVAGEWIND_OBJCAP_PROBE)
+    draw_distance_frame();
     extern void control_frame(uint64_t frame);  // runtime/control.c (SAVAGEWIND_CONTROL)
     control_frame(total_frames);
     static long shot_every = -1;

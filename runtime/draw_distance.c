@@ -27,11 +27,24 @@
 // places). What drops them is the number of long-range actors, not one distance: at 1.75x in front of the castle,
 // with the nearer actors held to 1000 or 1250 m the wall and banners were there, at 1312 m the banners went, from
 // 1375 m both. The game's lists there were all under capacity (the placement manager's near lists 3900 and 4060,
-// its placed actors 3874 of 6000, resource heaps far from full), so the budget it runs out of was not found. NEAR_MAX
+// its placed actors 3874 of 6000, resource heaps far from full), so the budget it runs out of was not found (the mass
+// renderer's list, not counted then, is one: see Object lists). NEAR_MAX
 // was 1250 m until bushes popped in near and far at High around Rito Village, and only at High (user play test
 // 2026-11-05): 1000 m made it rarer, and so did leaving actors under 300 m at the game's distance, about as
 // much. 1000 m keeps the whole factor for anything whose own distance is under 1000 / factor (about 830 m at
 // High): trees, rocks, enemies and most buildings.
+//
+// Object lists (tools/patches.py _objcap_*). The game keeps the map objects in range in fixed-size lists, made when the
+// world first loads: each of the placement manager's two traverse results lists every object near enough to exist in
+// a first array of 4096, and the mass renderer copies the ones without an actor of their own into its list of 3400
+// (in a work heap of at most 20 MiB). A longer draw distance fills them, and the objects past the end of either list
+// are silently left out: no actor, not drawn. The mass renderer's list fills first: at 2x in front of Hyrule Castle
+// it was full (3400 of 3400; 3695 with room), the first lists at 3925 of 4096 (SAVAGEWIND_OBJCAP_PROBE, Link still).
+// The area in range grows with the square of the distance, so above 1 at start the three are k^2 times the game's (k
+// the factor at start, nothing below the game's), and the game's heap grows by OBJCAP_ENTRY bytes per added mass
+// renderer entry (kernel.c kernel_memory_setup), so the heaps the world takes from it afterwards keep their room.
+// The lists and the heap are sized once, at start: a higher level set while playing gets the lists of the one at start
+// until the next start (logged). Original, Potato and a factor of 1 keep the game's sizes, bit for bit.
 //
 // Grass (tools/patches.py _grass_range, _grass_fade, _grass_blade_*). Each layer (blades: 3 m cells in a 47-cell grid,
 // +-69 m; crossed quads: 10 m cells, 59-cell grid, +-290 m) makes grass in the cells of a region in front of the
@@ -55,12 +68,15 @@
 // models' and the distant trees' factor; SAVAGEWIND_GRASS_BLADES / _QUADS=<x>: the grass layers' factors;
 // SAVAGEWIND_GRASS_PROBE=1: their numbers in the log; SAVAGEWIND_DRAWDIST_AT=<frame>:<level>,...: levels in one run.
 // SAVAGEWIND_NEAR_MAX=<m>: the nearer actors' cap; SAVAGEWIND_NEAR_MIN=<m>: actors nearer than it at the game's distance.
+// SAVAGEWIND_OBJCAP=0: the object lists at the game's sizes at every factor; SAVAGEWIND_OBJCAP_PROBE=1: every 10 s, how
+// full each one got (peak / capacity, FULL when one reached its end).
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "hle.h"
+#include "platform.h"
 #include "settings.h"
 
 #define FAR_DIST 2000.0f  // (metres)
@@ -379,4 +395,102 @@ uint32_t rt_traverse_scale(uint32_t scale, uint32_t dist) {
     else if (f > 1.0f && game * f > near_max) f = game < near_max ? near_max / game : 1.0f;  // (never below the game's)
     s.f *= f;
     return s.u;
+}
+
+// ------------------------------------------------------------------ object lists (see the top)
+#define OBJCAP_LIST 4096u          // (the game's: each traverse result's first array)
+#define OBJCAP_MASS 3400u          // (the mass renderer's list)
+#define OBJCAP_WORK 0x1400000ull   // (its work heap, at most)
+#define OBJCAP_ENTRY 2048u         // (heap bytes per added mass renderer entry: its work heap took 1.55 to 1.65 KiB)
+
+// the factor the lists are sized for, in thousandths: taken once, at start (1000: the game's sizes)
+static uint32_t g_objcap_k;
+static uint32_t objcap_scaled(uint32_t game) {
+    uint64_t k = g_objcap_k;
+    return (uint32_t)(((uint64_t)game * k * k + 500000) / 1000000);
+}
+static uint32_t objcap_milli(void) {
+    if (!g_objcap_k) {
+        const char *e = getenv("SAVAGEWIND_OBJCAP");
+        float f = e && !atoi(e) ? 1.0f : draw_distance_factor();  // (at most 8: SAVAGEWIND_TRAVERSE_SCALE's range)
+        g_objcap_k = f > 1.0f ? (uint32_t)(f * 1000 + 0.5f) : 1000;
+        uint32_t mass = objcap_scaled(OBJCAP_MASS);
+        uint64_t more = ((uint64_t)(mass - OBJCAP_MASS) * OBJCAP_ENTRY + 0x1fffff) & ~0x1fffffull;
+        LOG("[draw distance] object lists: %u in range, %u for the mass renderer (game %u and %u), work heap at most "
+            "%llu MiB, heap +%llu MiB (sized for x%g at start)\n", objcap_scaled(OBJCAP_LIST), mass, OBJCAP_LIST,
+            OBJCAP_MASS, (unsigned long long)(OBJCAP_WORK * mass / OBJCAP_MASS >> 20), (unsigned long long)(more >> 20),
+            g_objcap_k / 1000.0);
+    }
+    return g_objcap_k;
+}
+
+// the game heap's growth for the larger mass renderer list (runtime/kernel.c kernel_memory_setup), in 2 MiB steps
+uint64_t rt_objcap_heap_extra(void) {
+    objcap_milli();
+    uint64_t more = (uint64_t)(objcap_scaled(OBJCAP_MASS) - OBJCAP_MASS) * OBJCAP_ENTRY;
+    return (more + 0x1fffff) & ~0x1fffffull;
+}
+
+static uint64_t g_objcap_mgr;  // (the placement manager, for the probe)
+RT_ON_RESET(objcap_reset) { __atomic_store_n(&g_objcap_mgr, 0, __ATOMIC_RELAXED); }
+
+static int objcap_probe(void) {  // (tests) SAVAGEWIND_OBJCAP_PROBE=1
+    static int on = -1;
+    if (on < 0) on = getenv("SAVAGEWIND_OBJCAP_PROBE") && atoi(getenv("SAVAGEWIND_OBJCAP_PROBE"));
+    return on;
+}
+
+// x19 the placement manager, as it makes a traverse result's first array (w1 its capacity, the game's 4096)
+uint32_t rt_objcap_traverse(uint64_t mgr, uint32_t game) {
+    __atomic_store_n(&g_objcap_mgr, mgr, __ATOMIC_RELAXED);
+    objcap_milli();
+    if (objcap_probe()) LOG("[draw distance] object lists: a traverse result made, %u long\n", objcap_scaled(game));
+    return objcap_scaled(game);
+}
+// the mass renderer's list, as the manager sets its capacity (the game's 3400)
+uint32_t rt_objcap_mass(uint32_t game) {
+    objcap_milli();
+    return objcap_scaled(game);
+}
+// the cap of the mass renderer's work heap (the game's 20 MiB): it grows with the list
+uint64_t rt_objcap_work(uint64_t game) {
+    objcap_milli();
+    return game * objcap_scaled(OBJCAP_MASS) / OBJCAP_MASS;
+}
+
+// once a present (vulkan/device.c): a line when the factor goes past the one the lists were sized for, and the probe
+void draw_distance_frame(void) {
+    static float shown = -1;
+    float f = draw_distance_factor();
+    if (shown < 0) shown = f;
+    if (f != shown) {
+        shown = f;
+        if (f * 1000 > objcap_milli() + 0.5f)
+            LOG("[draw distance] x%g: the object lists keep their size for x%g until a restart, so some objects may "
+                "be left out\n", f, objcap_milli() / 1000.0);
+    }
+    uint64_t mgr = __atomic_load_n(&g_objcap_mgr, __ATOMIC_RELAXED);
+    if (!objcap_probe() || !mgr) return;
+    // {count, capacity, items}: the two traverse results' first arrays (+0x6a0, +0x720 of the manager) and the mass
+    // renderer's list (+0 of it, the manager's +0x7b0). The counts are words the placement thread rewrites: a sample
+    // a present, the peak of them over 10 s.
+    static uint32_t peak[3], cap[3], full[3];
+    static uint64_t next;
+    uint64_t list[3] = {mgr + 0x6a0, mgr + 0x720, *(volatile uint64_t *)(uintptr_t)(mgr + 0x7b0)};
+    for (int i = 0; i < 3; i++) {
+        if (!list[i]) continue;
+        uint32_t n = *(volatile uint32_t *)(uintptr_t)list[i], c = *(volatile uint32_t *)(uintptr_t)(list[i] + 4);
+        cap[i] = c;
+        if (n > peak[i]) peak[i] = n;
+        if (c && n >= c) full[i] = 1;
+    }
+    uint64_t now = plat_now_ns();
+    if (!next) next = now + 10000000000ull;
+    if (now < next) return;
+    next = now + 10000000000ull;
+    LOG("[draw distance] object lists, peak / capacity: in range %u / %u%s and %u / %u%s, mass renderer %u / %u%s\n",
+        peak[0], cap[0], full[0] ? " FULL" : "", peak[1], cap[1], full[1] ? " FULL" : "", peak[2], cap[2],
+        full[2] ? " FULL" : "");
+    memset(peak, 0, sizeof peak);
+    memset(full, 0, sizeof full);
 }
