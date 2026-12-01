@@ -283,7 +283,7 @@ static void *collect_thread(void *arg) {
     while (!stop_req) {
         bool asked = plat_now_ns() < asked_until;
         pthread_mutex_unlock(&lock);
-        bool early = g_settings.collectibles_map && !table_state;  // (the option on: the table before the map asks)
+        bool early = settings_collectibles_map() && !table_state;  // (the option on: the table before the map asks)
         if ((asked || early) && fs_game_files_open()) table_ready();
         if (asked && table_state > 0 && kernel_heap_size()) {
             if (indexed && !index_holds()) indexed = false;  // (the flags moved: read the heap again)
@@ -302,7 +302,7 @@ static void *collect_thread(void *arg) {
         // asked, or the table still to build early: again in COLLECT_POLL_MS; else asleep until collectibles_poll asks
         // (or a reboot)
         pthread_mutex_lock(&lock);
-        if (plat_now_ns() < asked_until || (g_settings.collectibles_map && !table_state)) {
+        if (plat_now_ns() < asked_until || (settings_collectibles_map() && !table_state)) {
             struct timespec until;
             clock_gettime(CLOCK_REALTIME, &until);
             long long ns = until.tv_nsec + COLLECT_POLL_MS * 1000000LL;

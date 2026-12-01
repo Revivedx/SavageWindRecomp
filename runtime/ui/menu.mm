@@ -630,7 +630,7 @@ static void load_fonts(void) {
     g_ach_game_fonts = ach_ui_game_fonts(io.Fonts);  // (their pixels: game_fonts_fill below, once the atlas is built)
     g_hint_font = g_hint_buttons = nullptr;
     g_hint_font_attempted = g_romfs_dir && (g_settings.quick_sort || g_settings.quick_drop || g_settings.quick_replace ||
-                                            g_settings.collectibles_map);
+                                            settings_collectibles_map());
     g_hint_names = collectibles_names_generation();  // (before the load: names that arrive during it make it again)
     if (g_hint_font_attempted) quick_hint_fonts_load(io.Fonts, &g_hint_font, &g_hint_buttons);
     game_fonts_fill(io.Fonts);
@@ -642,11 +642,11 @@ extern "C" void vk_imgui_fonts_changed(void);  // (runtime/nvn/vulkan/imgui_glue
 extern "C" const char *vk_hdr_icc_description(void);  // (runtime/nvn/vulkan/device.c)
 extern "C" const char *vk_hdr_output_name(void);
 static void fonts_follow_language(void) {
-    bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || g_settings.quick_replace || g_settings.collectibles_map;
+    bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || g_settings.quick_replace || settings_collectibles_map();
     bool need_hint_fonts = hint_fonts && g_romfs_dir && !g_hint_font_attempted;
     bool icons_changed = hint_fonts && g_hint_generation != glyphs_font_generation();
     // (Collectible hints on the map: the regions' names arrive from the game files after the fonts were made)
-    bool names_changed = g_settings.collectibles_map && g_hint_font_attempted &&
+    bool names_changed = settings_collectibles_map() && g_hint_font_attempted &&
                          g_hint_names != collectibles_names_generation();
     bool need_ach_fonts = g_romfs_dir && !g_ach_game_fonts;  // (the achievement toasts' game fonts: the romfs is there now)
     int current_fonts_gen = ui_lang_generation() * 10007 + ui_dynamic_generation();
@@ -2107,20 +2107,37 @@ static std::string item_desc(const GameItem *it) {
 // game's map (collect_map_draw) while D-pad Down is held.
 static void cheats_collectibles(void) {
     bool map_ok = !strcmp(g_game_version, "1.9.0");  // (the map's offsets are 1.9.0's)
-    if (!map_ok) opt_disable_next();
     int key = g_bind_key[BIND_DOWN];  // (the keyboard's key for D-pad Down, as bound in Controls)
-    char desc[768];
-    if (key) snprintf(desc, sizeof desc, tr("Hold D-pad Down or %s on the game's map to see faint circles around the Korok "
-                                            "seeds and shrines you haven't found yet, and how many the region under the "
-                                            "cursor has. Only in regions whose tower you have activated."),
-                      tr(bind_key_label(key)));
-    opt_toggle("Collectible hints on the map", &g_settings.collectibles_map, false,
-               !map_ok ? "Faint circles around the Korok seeds and shrines you haven't found yet, on the game's map. "
+    char desc_k[768], desc_s[768];
+    if (key) {
+        const char *kname = tr(bind_key_label(key));
+        snprintf(desc_k, sizeof desc_k,
+                 tr("Hold D-pad Down or %s on the game's map to see faint circles around the Korok seeds you haven't "
+                    "found yet, and how many the region under the cursor has. Only in regions whose tower you have "
+                    "activated."),
+                 kname);
+        snprintf(desc_s, sizeof desc_s,
+                 tr("Hold D-pad Down or %s on the game's map to see faint circles around the shrines you haven't "
+                    "found yet, and how many the region under the cursor has. Only in regions whose tower you have "
+                    "activated."),
+                 kname);
+    }
+    if (!map_ok) opt_disable_next();
+    opt_toggle("Korok hints on the map", &g_settings.collectibles_map_koroks, false,
+               !map_ok ? "Faint circles around the Korok seeds you haven't found yet, on the game's map. "
                          "Needs version 1.9.0 of the game."
-               : key ? desc
-                     : "Hold D-pad Down on the game's map to see faint circles around the Korok seeds and shrines you "
-                       "haven't found yet, and how many the region under the cursor has. Only in regions whose tower "
-                       "you have activated.");
+               : key ? desc_k
+                     : "Hold D-pad Down on the game's map to see faint circles around the Korok seeds you haven't "
+                       "found yet, and how many the region under the cursor has. Only in regions whose tower you "
+                       "have activated.");
+    if (!map_ok) opt_disable_next();
+    opt_toggle("Shrine hints on the map", &g_settings.collectibles_map_shrines, false,
+               !map_ok ? "Faint circles around the shrines you haven't found yet, on the game's map. "
+                         "Needs version 1.9.0 of the game."
+               : key ? desc_s
+                     : "Hold D-pad Down on the game's map to see faint circles around the shrines you haven't "
+                       "found yet, and how many the region under the cursor has. Only in regions whose tower you "
+                       "have activated.");
 }
 
 // The Cheats tab (in game only): any of the game's items, in any amount, into the pouch through the game's own item
@@ -2610,14 +2627,18 @@ static void collect_panel(ImDrawList *dl, int region, const CollectCounts &c, fl
     const char *name = collectibles_region_name(region);
     if (!name) return;
     if (name != named) ui_register_glyphs(name), named = name;
-    bool done = c.koroks == c.koroks_total && c.shrines_found == c.shrines_total;
+    bool show_k = g_settings.collectibles_map_koroks, show_s = g_settings.collectibles_map_shrines;
+    if (!show_k && !show_s) return;
+    int rows = (show_k ? 1 : 0) + (show_s ? 1 : 0);
+    bool done = (!show_k || c.koroks == c.koroks_total) && (!show_s || c.shrines_found == c.shrines_total);
     ImU32 text = done ? collect_col(150, 185, 200, alpha) : collect_col(238, 250, 255, alpha);
     ImU32 glow = done ? collect_col(30, 90, 130, .16f * alpha) : collect_col(40, 170, 255, .2f * alpha);
     ImU32 line = done ? collect_col(150, 185, 200, .82f * alpha) : collect_col(120, 225, 255, .82f * alpha);
     ImU32 icon = done ? collect_col(150, 185, 200, alpha) : collect_col(120, 225, 255, alpha);
     ImU32 row_glow = done ? 0 : collect_col(40, 170, 255, .1f * alpha);
+    float box_h = rows == 1 ? 132.f : 190.f;
     for (int k = 0; k < 3; k++)  // (layers: a soft edge with round corners, as a blurred box)
-        collect_haze(dl, ImVec2(x + (20 - 10 * k) * u, y + (30 - 10 * k) * u), ImVec2(x + (510 + 10 * k) * u, y + (190 + 10 * k) * u),
+        collect_haze(dl, ImVec2(x + (20 - 10 * k) * u, y + (30 - 10 * k) * u), ImVec2(x + (510 + 10 * k) * u, y + (box_h + 10 * k) * u),
                      (30 + 30 * k) * u, collect_col(0, 10, 20, .26f * alpha));
     ImFont *big = collect_font(name, g_menu_font_big);
     float tw = collect_text(dl, big, 70 * u, ImVec2(x, y - 4 * u), text, glow, 9 * u, name);
@@ -2632,8 +2653,12 @@ static void collect_panel(ImDrawList *dl, int region, const CollectCounts &c, fl
     dl->AddRectFilledMultiColor(ImVec2(x1 - q, ly), ImVec2(x1, ly + 2 * u), line, none, none, line);
     const char *labels[2] = {tr("Korok seeds"), tr("Shrines")};
     int found[2] = {c.koroks, c.shrines_found}, total[2] = {c.koroks_total, c.shrines_total};
+    bool enabled[2] = {show_k, show_s};
+    int row = 0;
     for (int i = 0; i < 2; i++) {
-        float ry = y + (120 + i * 58) * u;
+        if (!enabled[i]) continue;
+        float ry = y + (120 + row * 58) * u;
+        row++;
         if (i == 0) collect_leaf(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
         else collect_temple(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
         collect_text(dl, collect_font(labels[i], g_menu_font), 44 * u, ImVec2(x + 62 * u, ry - 2 * u), text, row_glow, 5 * u,
@@ -2730,6 +2755,8 @@ static void collect_map_draw(ImGuiIO &io) {
     float r = COLLECT_R * k0 * s, near = COLLECT_R * COLLECT_R;
     const char *label = NULL;  // (the kind of the circle under the cursor nearest its centre)
     for (int i = 0; i < n; i++) {
+        if ((pts[i].kind == COLLECT_KOROK && !g_settings.collectibles_map_koroks) ||
+            (pts[i].kind == COLLECT_SHRINE && !g_settings.collectibles_map_shrines)) continue;
         float dx, dz;
         collect_offset(pts[i].seed, &dx, &dz);
         float x = pts[i].x + dx, z = pts[i].z + dz;

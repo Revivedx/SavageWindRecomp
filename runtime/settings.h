@@ -281,7 +281,8 @@ typedef struct {
     bool free_sprint;        // sprinting takes no stamina while no enemy is fighting Link (runtime/free_sprint.c)
     bool improved_horse;     // the horse steers at once, keeps its speed through a turn, and doesn't stop dead and rear
                              // when it hits something (runtime/improved_horse.c, runtime/sure_footed.c)
-    bool collectibles_map;   // the Korok seeds and shrines not found yet on the game's map (runtime/collectibles_map.c)
+    bool collectibles_map_koroks;   // Korok seeds not found yet on the game's map (runtime/collectibles_map.c)
+    bool collectibles_map_shrines;  // shrines not found yet on the game's map (runtime/collectibles_map.c)
     bool show_all_places;    // every shrine, tower, lab and stable on the map (runtime/place_display.c)
     bool map_clear_rate;     // the map's completion percentage before the game is cleared (runtime/assists.c)
     bool cook_great_success;  // every dish cooked at a pot is a great success (assists.c rt_cook_great_success)
@@ -392,6 +393,10 @@ enum {
 enum { GUARD_ACTION_ON, GUARD_ACTION_OFF, GUARD_ACTION_HOLD, GUARD_ACTION_COUNT };
 
 extern Settings g_settings;
+
+static inline bool settings_collectibles_map(void) {
+    return g_settings.collectibles_map_koroks || g_settings.collectibles_map_shrines;
+}
 
 void settings_load(void);
 void settings_save(void);
