@@ -4,6 +4,9 @@
 # generator helper (PyInstaller only builds for the machine it runs on).
 FROM docker.io/library/ubuntu:22.04
 ARG DEBIAN_FRONTEND=noninteractive
+# (Ubuntu's main archive through its Azure mirror: archive.ubuntu.com and security.ubuntu.com stopped answering GitHub's
+# runners on 2026-12-01 and the nightly couldn't build; the arm64 image's ports.ubuntu.com is left as it is)
+RUN sed -i 's|http://archive.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl git file xz-utils patchelf make cmake ninja-build pkg-config nasm python3 \
         g++ software-properties-common gpg-agent \
