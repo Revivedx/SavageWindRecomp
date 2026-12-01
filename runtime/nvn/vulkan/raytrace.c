@@ -194,8 +194,7 @@ static bool from_env(void) { return getenv("SAVAGEWIND_RT") != NULL; }
 static struct { bool rt, shadows, reflections, opaque, indirect, offscreen; int resolution; } started;
 bool rtr_wanted(void) {
     if (wanted < 0) {
-        const char *e = getenv("SAVAGEWIND_RT");
-        wanted = e ? atoi(e) > 0 : g_settings.rt;
+        wanted = getenv("SAVAGEWIND_RT") ? atoi(getenv("SAVAGEWIND_RT")) > 0 : g_settings.rt;
         started.rt = g_settings.rt, started.shadows = g_settings.rt_shadows, started.reflections = g_settings.rt_reflections;
         started.opaque = g_settings.rt_opaque, started.indirect = g_settings.rt_indirect;
         started.offscreen = g_settings.rt_offscreen, started.resolution = g_settings.rt_resolution;
