@@ -394,11 +394,10 @@ bool bind_capture_event(const SDL_Event *e) {
             return true;
         }
         // F1 (menu), F9 (frame dump), F11 (fullscreen), PrintScreen (screenshot) and the active Console key stay
-        // the overlay's; a controller capture ignores keys. F12 / Grave can be bound once Console moves elsewhere (#1020).
+        // the overlay's; a controller capture ignores keys. Grave can be bound once Console moves elsewhere (#1020, #1402).
         bool is_console = cap_slot != BIND_CONSOLE &&
                           ((g_bind_key[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key[BIND_CONSOLE]) ||
-                           (g_bind_key2[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key2[BIND_CONSOLE]) ||
-                           (g_bind_key[BIND_CONSOLE] == SDL_SCANCODE_F12 && e->key.scancode == SDL_SCANCODE_GRAVE));
+                           (g_bind_key2[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key2[BIND_CONSOLE]));
         if (!kd || e->key.scancode == SDL_SCANCODE_F1 || e->key.scancode == SDL_SCANCODE_F9 ||
             e->key.scancode == SDL_SCANCODE_F11 || e->key.scancode == SDL_SCANCODE_PRINTSCREEN ||
             is_console || e->key.scancode >= SDL_SCANCODE_COUNT) return true;
