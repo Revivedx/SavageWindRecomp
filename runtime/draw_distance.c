@@ -44,10 +44,13 @@
 // nearer actors taken to 4000 m outside the Shrine of Resurrection both full (5790 and 4750 with room). The lists
 // are made once a start (far teleports keep them).
 // The area in range grows with the square of the distance, so above 1 at start the three are k^2 times the game's (k
-// the factor at start, nothing below the game's), and the game's heap grows by OBJCAP_ENTRY bytes per added mass
-// renderer entry (kernel.c kernel_memory_setup), so the heaps the world takes from it afterwards keep their room.
+// the factor at start, nothing below the game's), and the game's heap grows by what the work heap's cap grows
+// (kernel.c kernel_memory_setup), so the heap the work heap is made in keeps the room it has at 1x (objcap_heap).
+// That growth stays inside the room the heap already has under its limit (HEAP_MAX, which the shaders are translated
+// for, does not change: no shader is translated again), at most OBJCAP_HEAP_MAX.
 // The lists and the heap are sized once, at start: a higher level set while playing gets the lists of the one at start
-// until the next start (logged). Original, Potato and a factor of 1 keep the game's sizes, bit for bit.
+// until the next start (logged). A factor of 1 keeps the game's sizes, bit for bit: Original and Potato with Fixed high
+// LOD off (it raises the factor to High's 1.15).
 //
 // Grass (tools/patches.py _grass_range, _grass_fade, _grass_blade_*). Each layer (blades: 3 m cells in a 47-cell grid,
 // +-69 m; crossed quads: 10 m cells, 59-cell grid, +-290 m) makes grass in the cells of a region in front of the
@@ -404,7 +407,9 @@ uint32_t rt_traverse_scale(uint32_t scale, uint32_t dist) {
 #define OBJCAP_LIST 4096u          // (the game's: each traverse result's first array)
 #define OBJCAP_MASS 3400u          // (the mass renderer's list)
 #define OBJCAP_WORK 0x1400000ull   // (its work heap, at most)
-#define OBJCAP_ENTRY 2048u         // (heap bytes per added mass renderer entry: its work heap took 1.55 to 1.65 KiB)
+#define OBJCAP_HEAP_MAX 0x4000000ull  // (64 MiB, all of the cap's growth up to about 2x: the game sees 101 MB of
+                                      // application memory free at the console's heap, svc GetInfo 6 less 7, and the
+                                      // heap's growth comes out of that)
 
 // the factor the lists are sized for, in thousandths: taken once, at start (1000: the game's sizes)
 static uint32_t g_objcap_k;
@@ -412,30 +417,42 @@ static uint32_t objcap_scaled(uint32_t game) {
     uint64_t k = g_objcap_k;
     return (uint32_t)(((uint64_t)game * k * k + 500000) / 1000000);
 }
+// the game heap's growth: what the work heap's cap grows by, in 2 MiB steps. The game makes the work heap with all its
+// parent heap has free up to the cap, so the parent keeps the room it has at 1x only with the whole growth (2x:
+// 59.6 MiB taken of 59.6 free when the heap grew by 2 KiB an entry, 20 MiB of 39.9 at 1x).
+static uint64_t objcap_heap(void) {
+    uint64_t more = (OBJCAP_WORK * objcap_scaled(OBJCAP_MASS) / OBJCAP_MASS - OBJCAP_WORK + 0x1fffff) & ~0x1fffffull;
+    return more < OBJCAP_HEAP_MAX ? more : OBJCAP_HEAP_MAX;
+}
+// the work heap's cap: k^2 times the game's, and no more than the heap's growth adds
+static uint64_t objcap_work(void) {
+    uint64_t cap = OBJCAP_WORK * objcap_scaled(OBJCAP_MASS) / OBJCAP_MASS, most = OBJCAP_WORK + objcap_heap();
+    return cap < most ? cap : most;
+}
 static uint32_t objcap_milli(void) {
     if (!g_objcap_k) {
         const char *e = getenv("SAVAGEWIND_OBJCAP");
         float f = e && !atoi(e) ? 1.0f : draw_distance_factor();  // (at most 8: SAVAGEWIND_TRAVERSE_SCALE's range)
         g_objcap_k = f > 1.0f ? (uint32_t)(f * 1000 + 0.5f) : 1000;
         uint32_t mass = objcap_scaled(OBJCAP_MASS);
-        uint64_t more = ((uint64_t)(mass - OBJCAP_MASS) * OBJCAP_ENTRY + 0x1fffff) & ~0x1fffffull;
         LOG("[draw distance] object lists: %u in range, %u for the mass renderer (game %u and %u), work heap at most "
-            "%llu MiB, heap +%llu MiB (sized for x%g at start)\n", objcap_scaled(OBJCAP_LIST), mass, OBJCAP_LIST,
-            OBJCAP_MASS, (unsigned long long)(OBJCAP_WORK * mass / OBJCAP_MASS >> 20), (unsigned long long)(more >> 20),
-            g_objcap_k / 1000.0);
+            "%.1f MiB, heap +%llu MiB (sized for x%g at start)\n", objcap_scaled(OBJCAP_LIST), mass, OBJCAP_LIST,
+            OBJCAP_MASS, objcap_work() / 1048576.0, (unsigned long long)(objcap_heap() >> 20), g_objcap_k / 1000.0);
     }
     return g_objcap_k;
 }
 
-// the game heap's growth for the larger mass renderer list (runtime/kernel.c kernel_memory_setup), in 2 MiB steps
+// runtime/kernel.c kernel_memory_setup
 uint64_t rt_objcap_heap_extra(void) {
     objcap_milli();
-    uint64_t more = (uint64_t)(objcap_scaled(OBJCAP_MASS) - OBJCAP_MASS) * OBJCAP_ENTRY;
-    return (more + 0x1fffff) & ~0x1fffffull;
+    return objcap_heap();
 }
 
-static uint64_t g_objcap_mgr;  // (the placement manager, for the probe)
-RT_ON_RESET(objcap_reset) { __atomic_store_n(&g_objcap_mgr, 0, __ATOMIC_RELAXED); }
+static uint64_t g_objcap_mgr, g_objcap_mass;  // (the placement manager and its mass renderer, for the probe)
+RT_ON_RESET(objcap_reset) {
+    __atomic_store_n(&g_objcap_mgr, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_objcap_mass, 0, __ATOMIC_RELAXED);
+}
 
 static int objcap_probe(void) {  // (tests) SAVAGEWIND_OBJCAP_PROBE=1
     static int on = -1;
@@ -450,15 +467,20 @@ uint32_t rt_objcap_traverse(uint64_t mgr, uint32_t game) {
     if (objcap_probe()) LOG("[draw distance] object lists: a traverse result made, %u long\n", objcap_scaled(game));
     return objcap_scaled(game);
 }
-// the mass renderer's list, as the manager sets its capacity (the game's 3400)
-uint32_t rt_objcap_mass(uint32_t game) {
+// the mass renderer's list, as the manager sets its capacity (the game's 3400); mass the new mass renderer
+uint32_t rt_objcap_mass(uint64_t mass, uint32_t game) {
+    __atomic_store_n(&g_objcap_mass, mass, __ATOMIC_RELAXED);
     objcap_milli();
     return objcap_scaled(game);
 }
-// the cap of the mass renderer's work heap (the game's 20 MiB): it grows with the list
-uint64_t rt_objcap_work(uint64_t game) {
+// the cap of the mass renderer's work heap (the game's 20 MiB): it grows with the list. The game makes the heap with
+// the smaller of the cap and what its parent heap has free (free).
+uint64_t rt_objcap_work(uint64_t game, uint64_t free) {
     objcap_milli();
-    return game * objcap_scaled(OBJCAP_MASS) / OBJCAP_MASS;
+    uint64_t cap = game == OBJCAP_WORK ? objcap_work() : game;
+    LOG("[draw distance] object lists: the mass renderer's work heap %.1f MiB (at most %.1f, its parent heap has %.1f "
+        "MiB free)\n", (free < cap ? free : cap) / 1048576.0, cap / 1048576.0, free / 1048576.0);
+    return cap;
 }
 
 // once a present (vulkan/device.c): a line when the factor goes past the one the lists were sized for, and the probe
@@ -475,11 +497,11 @@ void draw_distance_frame(void) {
     uint64_t mgr = __atomic_load_n(&g_objcap_mgr, __ATOMIC_RELAXED);
     if (!objcap_probe() || !mgr) return;
     // {count, capacity, items}: the two traverse results' first arrays (+0x6a0, +0x720 of the manager) and the mass
-    // renderer's list (+0 of it, the manager's +0x7b0). The counts are words the placement thread rewrites: a sample
-    // a present, the peak of them over 10 s.
+    // renderer's list (+0 of it; 0 until the manager makes it). The counts are words the placement thread rewrites: a
+    // sample a present, the peak of them over 10 s.
     static uint32_t peak[3], cap[3], full[3];
     static uint64_t next;
-    uint64_t list[3] = {mgr + 0x6a0, mgr + 0x720, *(volatile uint64_t *)(uintptr_t)(mgr + 0x7b0)};
+    uint64_t list[3] = {mgr + 0x6a0, mgr + 0x720, __atomic_load_n(&g_objcap_mass, __ATOMIC_RELAXED)};
     for (int i = 0; i < 3; i++) {
         if (!list[i]) continue;
         uint32_t n = *(volatile uint32_t *)(uintptr_t)list[i], c = *(volatile uint32_t *)(uintptr_t)(list[i] + 4);

@@ -320,8 +320,10 @@ uint64_t kernel_heap_size(void) { return heap_size; }  // bytes from HEAP_BASE s
 // what the root heap has left, so a bigger heap is room for bigger resources (HD texture packs). Both sites read the
 // size from here (tools/patches.py _game_heap_size). The renderer sizes its view of the heap by HEAP_MAX, so the size
 // is decided once, at start, and kept across "Quit to Start Screen". The game's object lists, sized for the draw
-// distance at start, add their own part on top (runtime/draw_distance.c rt_objcap_heap_extra): it is kept out of what
-// game_memory_mb adds (memory_added), so the shares below stay the same.
+// distance at start, add their own part (runtime/draw_distance.c rt_objcap_heap_extra) inside the room the heap has
+// under its limit: the limit stays what game_memory_mb alone gives, as the shaders are translated for it (HEAP_MAX is
+// maxwell_gmem_size) and another limit would translate them again. That part is kept out of what game_memory_mb adds
+// (memory_added), so the shares below stay the same.
 #define GAME_HEAP_CONSOLE 0xC3000000ull  // 3120 MB
 uint64_t g_heap_max = HEAP_MAX_CONSOLE;
 static uint64_t game_heap = GAME_HEAP_CONSOLE, objcap_heap;
@@ -332,16 +334,15 @@ void kernel_memory_setup(int mb) {
     if (done) return;
     done = true;
     extern uint64_t rt_objcap_heap_extra(void);
-    uint64_t objcap = rt_objcap_heap_extra();
-    if (mb <= 0 && !objcap) return;
-    uint64_t want = mb > 0 ? (uint64_t)mb << 20 : GAME_HEAP_CONSOLE, room = HEAP_MAX_CONSOLE - GAME_HEAP_CONSOLE;
+    objcap_heap = rt_objcap_heap_extra();  // (at most 64 MiB, under the 208 MB of room)
+    game_heap += objcap_heap;
+    if (mb <= 0) return;
+    uint64_t want = (uint64_t)mb << 20, room = HEAP_MAX_CONSOLE - GAME_HEAP_CONSOLE;
     if (want < GAME_HEAP_CONSOLE) want = GAME_HEAP_CONSOLE;
-    if (want > HEAP_MAX_LARGEST - room - objcap) want = HEAP_MAX_LARGEST - room - objcap;
+    if (want > HEAP_MAX_LARGEST - room) want = HEAP_MAX_LARGEST - room;
     want &= ~0xFFFFFull;  // (whole MB)
-    objcap_heap = objcap;
-    game_heap = want + objcap;
-    g_heap_max = (game_heap + room + 0xFFFFFFull) & ~0xFFFFFFull;  // (16 MB steps)
-    if (mb <= 0) return;  // (the object lists' part only: runtime/draw_distance.c logs it)
+    game_heap = want + objcap_heap;
+    g_heap_max = (want + room + 0xFFFFFFull) & ~0xFFFFFFull;  // (16 MB steps)
     LOG("[kernel] game memory: %llu MB heap (the game's own: %llu MB), limit %llu MB\n", (unsigned long long)(game_heap >> 20),
         (unsigned long long)(GAME_HEAP_CONSOLE >> 20), (unsigned long long)(g_heap_max >> 20));
 }

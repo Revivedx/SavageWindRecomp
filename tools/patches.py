@@ -1227,8 +1227,8 @@ def _grass_blade_lateral(gen, a):
 # the first array of each, 4096 long (0x700153db7c, 0x700153db90: `mov w1, #0x1000`), gets every map object near
 # enough to exist. It then makes the mass renderer (+0x7b0), whose list of the objects it draws without an actor of
 # their own is 3400 long (0x700153dd58: `mov x8, #0xd48`, the low half of a pair whose high half, 6000, the `movk`
-# after it sets), in a work heap of at most 20 MiB ("MassRenderer - Work", 0x700153a2e4: `mov w8, #0x1400000`). A
-# longer draw distance fills them, and objects past the end of either list are left out: no actor, not drawn.
+# after it sets), in a work heap of at most 20 MiB ("MassRenderer - Work", 0x700153a2e4: `mov w8, #0x1400000`; the
+# game takes the smaller of that and what its parent heap has free, in x0 there). A longer draw distance fills them, and objects past the end of either list are left out: no actor, not drawn.
 # runtime/draw_distance.c sizes all three for the draw distance at start (Original: the game's own).
 
 def _objcap_traverse(gen, a):
@@ -1240,14 +1240,15 @@ def _objcap_traverse(gen, a):
 
 def _objcap_mass_list(gen, a):
     assert _word(gen, a) == 0xd281a908, hex(_word(gen, a))  # mov x8, #0xd48
-    return ('{ extern uint32_t rt_objcap_mass(uint32_t); '
-            'c->x[8] = rt_objcap_mass(3400); }'  # (the upper half 0, as the mov leaves it for the movk)
+    return ('{ extern uint32_t rt_objcap_mass(uint64_t, uint32_t); '  # (x26: the new mass renderer)
+            'c->x[8] = rt_objcap_mass(c->x[26], 3400); }'  # (the upper half 0, as the mov leaves it for the movk)
             f'  /* {a:#x}: mov x8, #0xd48 (placement: the mass renderer list) */')
 
 
 def _objcap_mass_work(gen, a):
     assert _word(gen, a) == 0x52a02808, hex(_word(gen, a))  # mov w8, #0x1400000
-    return ('{ extern uint64_t rt_objcap_work(uint64_t); c->x[8] = rt_objcap_work(0x1400000); }'
+    return ('{ extern uint64_t rt_objcap_work(uint64_t, uint64_t); '  # (x0: what its parent heap has free)
+            'c->x[8] = rt_objcap_work(0x1400000, c->x[0]); }'
             f'  /* {a:#x}: mov w8, #0x1400000 (placement: the mass renderer work heap, at most) */')
 
 
