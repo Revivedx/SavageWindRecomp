@@ -130,6 +130,9 @@ static double sens_y(void) {  // (vertical aiming, a fraction of sens)
     float k = g_settings.motion_sens_y;
     return k >= 0.5f && k <= 2 ? k : 1;
 }
+// Turning left / right goes the other way: the inversion option, or Mirrored world (the scene flipped left to right,
+// runtime/nvn/vulkan/exec.c scene_post); both together cancel out
+static bool lr_inverted(void) { return ((g_settings.motion_invert & MOTION_INVERT_LR) != 0) != g_settings.mirrored_world; }
 
 // ---- the source orientation (main thread writes, the game's controller thread reads)
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -503,7 +506,7 @@ static Quat rotation_step(const double w[3], double dt) {
 static void aim_turn(const double w[3], Mat m, double out[3]) {
     double ww[3];
     for (int i = 0; i < 3; i++) ww[i] = m[i][0] * w[0] + m[i][1] * w[1] + m[i][2] * w[2];
-    double kx = sens() * (g_settings.motion_invert & MOTION_INVERT_LR ? -1 : 1);
+    double kx = sens() * (lr_inverted() ? -1 : 1);
     double ky = sens() * sens_y() * (g_settings.motion_invert & MOTION_INVERT_UD ? -1 : 1);
     double f[2] = {m[0][1] - m[0][2], m[1][1] - m[1][2]}, fn = sqrt(f[0] * f[0] + f[1] * f[1]);
     if (fn < 1e-6) {  // (no level forward: an odd pose; the rest as up / down)
@@ -1066,7 +1069,7 @@ RT_ON_RESET(motion_reboot_reset) {
 static void euler_mat(double yaw, double pitch, double roll, Mat m) { quat_mat(euler_quat(yaw, pitch, roll), m); }
 
 // The virtual controller's horizontal turn with sensitivity and inversion applied.
-static double game_turn(double turn) { return sens() * (g_settings.motion_invert & MOTION_INVERT_LR ? -turn : turn); }
+static double game_turn(double turn) { return sens() * (lr_inverted() ? -turn : turn); }
 // The virtual controller as the game gets it (sensitivity and inversion applied; no pitch limit, it turns over)
 static double virtual_pitch(void) {
     double p = g.tilt_pitch + g.sc_pitch + s.sc_pitch + g.keyboard.pitch * PI / 180;
@@ -1088,7 +1091,7 @@ static void virtual_turn(Quat delta) {
     double d0 = pow(wrap(pitch - oldp), 2) + pow(wrap(roll - oldr), 2) + pow(wrap(yaw - oldy), 2);
     double d1 = pow(wrap(p2 - oldp), 2) + pow(wrap(r2 - oldr), 2) + pow(wrap(y2 - oldy), 2);
     if (d1 < d0) pitch = p2, roll = r2, yaw = y2;
-    double invp = g_settings.motion_invert & MOTION_INVERT_UD ? -1 : 1, invy = g_settings.motion_invert & MOTION_INVERT_LR ? -1 : 1;
+    double invp = g_settings.motion_invert & MOTION_INVERT_UD ? -1 : 1, invy = lr_inverted() ? -1 : 1;
     g.tilt_pitch += wrap(pitch - oldp) / sens() * invp;
     g.tilt_roll += wrap(roll - oldr);
     g.tilt_yaw += wrap(yaw - oldy) / sens() * invy;
@@ -1122,7 +1125,7 @@ void motion_dualstick(float lx, float ly, float rx, float ry, double dt, bool re
     else if (isfinite(dt) && dt > 0) {
         double k = 100 * PI / 180 * (dt > 0.25 ? 0.25 : dt) * sens();
         double p = (ry + ly) * k * (g_settings.motion_invert & MOTION_INVERT_UD ? -1 : 1), r = lx * k;
-        double y = -rx * k * (g_settings.motion_invert & MOTION_INVERT_LR ? -1 : 1);
+        double y = -rx * k * (lr_inverted() ? -1 : 1);
         double n = sqrt(p * p + r * r + y * y);
         if (n > 1e-9) virtual_turn((Quat){cos(n / 2), p * sin(n / 2) / n, r * sin(n / 2) / n, y * sin(n / 2) / n});
     }
