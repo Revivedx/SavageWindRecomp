@@ -373,6 +373,12 @@ SITES = [
          '910063a1 910003e2 91004108 a90027e8 94000000/fc000000 f9400fa9', 9),
     Site('byml_sstr_vt', 'got', '90000008/9f00001f 9100a000 f9400108/ffc003ff 90000009/9f00001f 91000129/ffc003ff '
          '910063a1 910003e2 91004108 a90027e8 94000000/fc000000 f9400fa9', 2),
+    # placement: a placed object's entry taken from the map's fixed pool (0x70 bytes each, a capacity per map) for a
+    # placement in range, read without a check: a full pool answered null and the read crashed (#1362: the Champions'
+    # Ballad's Final Trial with Fixed high LOD, whose farther range takes more of them). tools/patches.py
+    # _placement_pool_take skips that placement, as the pool's other caller does.
+    Site('placement_pool_take', 'code', '9100a344 aa1b03e0 b9413a65 2a1f03e1 aa1c03e2 2a1f03e6 94000000/fc000000 '
+         '39402808 aa0003e1 121e1508', 7),
     # the grass's view context (tools/patches.py _grass_range): its entry, with the two screen-size limits in s1, s2
     Site('grass_range', 'code', 'bd400024 bd000004 bd400425 bd000405 bd400825 2d011005 bd001005', 0),
     # ... and each layer's store of the camera scale its distance fades are measured with (_grass_fade)
@@ -723,6 +729,7 @@ OPTIONAL_GROUPS = [
     ('pause_button', 'msg_find', 'pause_upgrade_offer', 'pause_upgrade_owned', 'pause_upgrade_text'),
     ('cam_stick_end',),  # (Controls > Controller camera speed: without it the setting does nothing)
     ('traverse_scale', 'traverse_scale_default'),
+    ('placement_pool_take',),  # (a full placement pool skips the placement: without it, a crash, #1362)
     ('traverse_entry', 'byml_get_string', 'byml_sstr_vt'),  # (Potato's enemies at the game's distance: without them they come nearer too)
     ('grass_range', 'grass_fade_blades', 'grass_fade_quads'),
     ('grass_blade_slots', 'grass_blade_cap_a', 'grass_blade_cap_b', 'grass_blade_cap_c', 'grass_blade_cap_c_max',
@@ -983,6 +990,7 @@ KNOWN = {
         'traverse_scale': 0x70010a4674,
         'traverse_scale_default': 0x70010a4694,
         'traverse_entry': 0x70010a4644,
+        'placement_pool_take': 0x700109cc74,
         'byml_get_string': 0x700128d8b4,
         'byml_sstr_vt': 0x7001bc32b8,
         'grass_range': 0x70013ad8b0,

@@ -379,7 +379,7 @@ void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
                 if (SDL_GetGamepadVendor(pads[i]) == VALVE_VENDOR && !pad_sensors(pads[i])) nvirtual++;
                 if (pads[i] == in_use || !pad_sensors(pads[i])) continue;
                 if (motion_pads_twins(id, SDL_GetGamepadID(pads[i]))) want = pads[i], why = PAD_TWIN;
-                else if (motion_pad_sensor_only(pads[i])) steam = pads[i], nsteam++;
+                else if (input_pad_sensor_only(pads[i])) steam = pads[i], nsteam++;
             }
             // Steam Input's only gamepad in use and one controller it hides with sensors: that one, before any press
             // (with more - the Deck's own controls and a DualSense - the presses tell which is behind which)
@@ -888,7 +888,7 @@ static void poll_pad_sensors(uint64_t now) {
 
     if (!new_gyro && !new_accel) {
         // (nothing new: re-arm a pad we own, bounded, only once it has been silent past the stall window)
-        bool ours = backend.pad_why == PAD_IN_USE && !motion_pad_sensor_only(pad);
+        bool ours = backend.pad_why == PAD_IN_USE && !input_pad_sensor_only(pad);
         if (ours && backend.rearm_count < 3 && now >= backend.rearm_time &&
             (!backend.sample_time || now - backend.sample_time > PAD_POLL_REARM_NS)) {
             uint32_t pad_id = backend.pad_id;

@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "cascade_blend.h"
 #include "../../ui_layout.h"
 #ifdef _WIN32
 #define NOUSER
@@ -3251,49 +3252,15 @@ static char *blur_edge_source(const ShaderInfo *si, int stage) {
     return o;
 }
 
-// BOTW's sun shadow mask (fs 8c42c9bc921ed716, 6e5c0c0e4e68df7d, 2a77d31aaea378c2): each pixel takes one of three shadow
-// cascades by its view depth, cut at two distances (cb3[58][0] and [1]). At a cut the shadow's detail changes at once:
-// cascade 0's fine grass and edge shadows stop on a line across the ground that follows the camera as it turns. Each
-// cut is moved per pixel by up to +-SPLIT_DITHER/2 of its distance (interleaved gradient noise on the mask's pixel), so
-// the two cascades mix over a band instead of meeting on a line. Found by its translated source (the cascades' array
-// sampler and the two cut compares, once each), compiled as a copy like blur_edge_source.
-// Off unless SAVAGEWIND_CASCADE_BLEND=1 (#1253, #1267, #1282): nothing in BOTW's frame resolves a per-pixel pattern,
-// so the band stayed a fixed grid of dots across every large shadow, moving with the sun. The game's own cuts, as in
-// Alpha 6, until the band is a real blend of both cascades.
-#define SPLIT_DITHER "0.3"
+// BOTW's sun shadow masks: the shadow cascades blended over a band past each cut, with no pattern (cascade_blend.c,
+// #1282; Beta 1's dithered cut left a grid of dots). On by default; SAVAGEWIND_CASCADE_BLEND=0: the game's own cuts.
 static char *cascade_blend_source(const ShaderInfo *si, int stage) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_CASCADE_BLEND") && atoi(getenv("SAVAGEWIND_CASCADE_BLEND"));
+    if (on < 0) on = !getenv("SAVAGEWIND_CASCADE_BLEND") || atoi(getenv("SAVAGEWIND_CASCADE_BLEND"));
     if (!on || stage != STAGE_FRAGMENT || !si->msl) return NULL;
-    const char *s = si->msl, *body = strstr(s, "void main()");
-    static const char *const cut[2] = {" > uintBitsToFloat(cb3[58][0])))", " > uintBitsToFloat(cb3[58][1])))"};
-    static const char *const moved[2] = {" > uintBitsToFloat(cb3[58][0]) * sw_cut()))",
-                                         " > uintBitsToFloat(cb3[58][1]) * sw_cut()))"};
-    const char *at[2];
-    if (!body || !strstr(s, "uniform sampler2DArrayShadow ")) return NULL;
-    for (int k = 0; k < 2; k++)
-        if (!(at[k] = strstr(body, cut[k])) || strstr(at[k] + 1, cut[k])) return NULL;
-    static const char fn[] =
-        "// (SavageWind: the cascades' cuts moved per pixel, so the cascades mix over a band)\n"
-        "float sw_cut() {\n"
-        "  return 1.0 + " SPLIT_DITHER " * (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5);\n"
-        "}\n";
-    size_t n = strlen(s), nfn = sizeof fn - 1;
-    char *o = malloc(n + nfn + 2 * 16 + 1);
-    if (!o) return NULL;
-    int first = at[0] < at[1] ? 0 : 1;
-    const char *a = at[first], *b = at[!first];
-    size_t len = 0;
-    memcpy(o, s, (size_t)(body - s)), len = (size_t)(body - s);
-    memcpy(o + len, fn, nfn), len += nfn;
-    memcpy(o + len, body, (size_t)(a - body)), len += (size_t)(a - body);
-    strcpy(o + len, moved[first]), len += strlen(moved[first]);
-    a += strlen(cut[first]);
-    memcpy(o + len, a, (size_t)(b - a)), len += (size_t)(b - a);
-    strcpy(o + len, moved[!first]), len += strlen(moved[!first]);
-    strcpy(o + len, b + strlen(cut[!first]));
+    char *o = cascade_blend_glsl(si->msl);
     static int nlog;
-    if (nlog++ < 4) LOG("[shadow] cascade cuts dithered in a sun shadow mask\n");
+    if (o && nlog++ < 8) LOG("[shadow] sun shadow cascades blended over a band past each cut\n");
     return o;
 }
 

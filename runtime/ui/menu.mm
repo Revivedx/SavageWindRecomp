@@ -46,6 +46,7 @@ extern "C" {
 #include "../game_sites.h"
 #include "../hle.h"
 #include "../items.h"
+#include "../motion.h"
 #include "../settings.h"
 bool rtr_supported(void);  // (nvn/vulkan/raytrace.h)
 bool rtr_started_with(void);
@@ -374,8 +375,7 @@ bool menu_handle_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_DOWN:
         {
             bool console_key = (g_bind_key[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key[BIND_CONSOLE]) ||
-                               (g_bind_key2[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key2[BIND_CONSOLE]) ||
-                               (g_bind_key[BIND_CONSOLE] == SDL_SCANCODE_F12 && e->key.scancode == SDL_SCANCODE_GRAVE);
+                               (g_bind_key2[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key2[BIND_CONSOLE]);
             if (!e->key.repeat && console_key && !g_open.load() && g_kbd.load() != 1 && !g_sizes.load()) {
                 set_console(!console_is_open());
                 return true;
@@ -447,6 +447,8 @@ bool menu_handle_event(const SDL_Event *e) {
         { QEvent q = {}; q.kind = QEvent::TEXT; strlcpy(q.text, e->text.text, sizeof q.text); push(q); }
         return true;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+        // (a controller behind Steam Input gives its sensors only: Steam's virtual pad has its buttons, #1406)
+        if (input_pad_id_sensor_only(e->gbutton.which)) return true;
         bool down = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
         if (e->gbutton.button == SDL_GAMEPAD_BUTTON_BACK) back_down = down;
         if (e->gbutton.button == SDL_GAMEPAD_BUTTON_START) start_down = down;
@@ -473,6 +475,7 @@ bool menu_handle_event(const SDL_Event *e) {
         return true;
     }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+        if (input_pad_id_sensor_only(e->gaxis.which)) return true;  // (its sticks too: Steam's pad has them)
         if (!capturing()) return false;
         float v = e->gaxis.value / 32767.0f;
         QEvent q = {};

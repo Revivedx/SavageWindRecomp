@@ -2377,8 +2377,10 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text 
                                             "Day/night cycle length", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick inventory replacement",
                                             "Show the map completion rate", "Discord Rich Presence", "Achievements"};
+// (the stick dead zones too: only the game's Options screen had them, and it opens this menu now, #1337)
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
-                                            "Menus wrap around", "Right stick menu debounce", "Motion source", "Motion sensitivity",
+                                            "Menus wrap around", "Left stick dead zone", "Right stick dead zone",
+                                            "Right stick menu debounce", "Motion source", "Motion sensitivity",
                                             "Vertical motion sensitivity", "Invert motion", "Lean to turn",
                                             "Shrine keyboard gyro", "Shrine mouse drag"};
 static const char *const k_f1_access[] = {"Colour vision", "Correction strength", "Dialogue text size"};

@@ -56,6 +56,7 @@
 // SAVAGEWIND_GRASS_PROBE=1: their numbers in the log; SAVAGEWIND_DRAWDIST_AT=<frame>:<level>,...: levels in one run.
 // SAVAGEWIND_NEAR_MAX=<m>: the nearer actors' cap; SAVAGEWIND_NEAR_MIN=<m>: actors nearer than it at the game's distance.
 #include <math.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -432,4 +433,15 @@ uint32_t rt_traverse_scale(uint32_t scale, uint32_t dist) {
     else if (f > 1.0f && game * f > near_max) f = game < near_max ? near_max / game : 1.0f;  // (never below the game's)
     s.f *= f;
     return s.u;
+}
+
+// A placement left out because the map's pool of placed objects was full (tools/patches.py _placement_pool_take, #1362:
+// the Final Trial with Fixed high LOD crashed reading the missing entry). Logged the first times, with the setting
+// that widens the range most.
+void rt_placement_pool_full(void) {
+    static _Atomic int n;
+    int k = atomic_fetch_add(&n, 1);
+    if (k < 3 || (k & (k + 1)) == 0)
+        LOG("[draw distance] the map's placed object pool is full: a placement skipped (%d so far; draw distance factor "
+            "%.2f%s)\n", k + 1, draw_distance_factor(), g_settings.fixed_lod ? ", Fixed high LOD" : "");
 }

@@ -1129,6 +1129,17 @@ def _traverse_entry(gen, a):
             f'  /* {a:#x}: movi d0, #0 (placement: the actor the traverse distance is for) */')
 
 
+def _placement_pool_take(gen, a):
+    # x0: the placed object's pool entry, null when the map's pool is full (#1362): then on to the next placement, the
+    # loop's own `add w25, w25, #1`, as the pool's other caller skips a placement without an entry
+    assert _word(gen, a) == 0x39402808, hex(_word(gen, a))  # ldrb w8, [x0, #0xa]
+    nxt = a + 0x78
+    assert _word(gen, nxt) == 0x11000739, hex(_word(gen, nxt))  # add w25, w25, #1
+    return ('{ extern void rt_placement_pool_full(void); '
+            f'if (!c->x[0]) {{ rt_placement_pool_full(); goto L_{nxt:x}; }} c->x[8] = LD8(c->x[0] + 0xa); }}'
+            f'  /* {a:#x}: ldrb w8, [x0, #0xa] (placement: its entry in the placed object pool) */')
+
+
 def _traverse_scale_default(gen, a):
     assert _word(gen, a) == 0x1e2e1001, hex(_word(gen, a))  # fmov s1, #1.0
     return ('{ extern uint32_t rt_traverse_scale(uint32_t, uint32_t); '
@@ -1848,6 +1859,7 @@ PATCHES = {
     'traverse_scale': _traverse_scale,
     'traverse_scale_default': _traverse_scale_default,
     'traverse_entry': _traverse_entry,
+    'placement_pool_take': _placement_pool_take,
     'pouch_item_get_one': _pouch_item_get_one,
     'grass_range': _grass_range,
     'grass_fade_blades': _grass_fade(27, 0x240),

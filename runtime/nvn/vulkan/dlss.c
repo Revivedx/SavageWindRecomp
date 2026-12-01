@@ -742,6 +742,8 @@ static void dlss_run(void *arg) {
             if (NGX_OK(r)) {
                 created = true;
                 if (i) LOG("[dlss] NGX mode %d rejected; using fallback NGX mode %d\n", modes[0], mode);
+                static int made_logged;  // (the first few: what the scene came in at, and the mode it was made in)
+                if (made_logged++ < 16) LOG("[dlss] made for %ux%u -> %ux%u, NGX mode %d (setting %u)\n", cw, ch, ow, oh, mode, j->quality);
                 static bool dlaa_logged;  // (once: Dynamic makes the feature again each time it comes back to full size)
                 if (mode == NGX_PERF_DLAA && !dlaa_logged) dlaa_logged = true, LOG("[dlss] DLAA (NGX's 1x mode) at %ux%u\n", cw, ch);
             } else {
