@@ -2387,7 +2387,8 @@ static const char *const k_f1_controls[] = {"Button icons", "HUD button layout",
 static const char *const k_f1_access[] = {"Colour vision", "Correction strength", "Dialogue text size"};
 // (the assists: every player's, so the Gameplay page and not Cheats, which is developer mode only)
 static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Enemy HP on screen",
-                                           "Link health on screen", "Damage taken", "Infinite stamina", "Stamina drain",
+                                           "Link health on screen", "Damage taken", "Infinite stamina",
+                                           "All shields reflect beams", "Stamina drain",
                                            "One-hit kill", "Damage dealt", "Weapon wear", "Infinite arrows",
                                            "Cooking great success", "Game speed"};
 
