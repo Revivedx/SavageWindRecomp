@@ -365,6 +365,14 @@ SITES = [
     # loaded from the actor debug manager, or 1 without it (Video > Draw distance)
     Site('traverse_scale', 'code', TRAVERSE, 13),
     Site('traverse_scale_default', 'code', TRAVERSE, 21),
+    # ... the placed actor it is for (tools/patches.py _traverse_entry: at the function's entry, x0) and the placement
+    # data's text by key (al::ByamlIter::tryGetStringByKey, as the placement code reads a key next to it), with the
+    # SafeString vtable the key is passed in: Video > Draw distance Potato keeps enemies at the game's distance (#1361)
+    Site('traverse_entry', 'code', TRAVERSE, 1),
+    Site('byml_get_string', 'call', '90000008/9f00001f 9100a000 f9400108/ffc003ff 90000009/9f00001f 91000129/ffc003ff '
+         '910063a1 910003e2 91004108 a90027e8 94000000/fc000000 f9400fa9', 9),
+    Site('byml_sstr_vt', 'got', '90000008/9f00001f 9100a000 f9400108/ffc003ff 90000009/9f00001f 91000129/ffc003ff '
+         '910063a1 910003e2 91004108 a90027e8 94000000/fc000000 f9400fa9', 2),
     # the grass's view context (tools/patches.py _grass_range): its entry, with the two screen-size limits in s1, s2
     Site('grass_range', 'code', 'bd400024 bd000004 bd400425 bd000405 bd400825 2d011005 bd001005', 0),
     # ... and each layer's store of the camera scale its distance fades are measured with (_grass_fade)
@@ -516,6 +524,10 @@ SITES = [
     # address is (its load in the pickup code)
     Site('item_tick', 'code', 'd101c3ff fd000be8 a9027bfd a90367fa a9045ff8 a90557f6 a9064ff4 910083fd f9400c14', 0),
     Site('pouch_item_get', 'code', 'd10243ff a9037bfd a9046ffc a90567fa a9065ff8 a90757f6 a9084ff4 9100c3fd f90003e3', 0),
+    # ... and its sibling that adds one of an item by name with no count (a caught fairy, ...): the pickup multiplier
+    # adds the rest through the item get above (runtime/items.c rt_item_get_one, #1278)
+    Site('pouch_item_get_one', 'code', 'd10103ff a9017bfd a90257f6 a9034ff4 910043fd f9400028 90000009/9f00001f aa0003f3 '
+         'f9400129/ffc003ff aa0103e0 aa0103f4 f9400d08 f9400135 d63f0100', 0),
     Site('pouch_item_remove', 'code', 'd10203ff a9027bfd a9036ffc a90467fa a9055ff8 a90657f6 a9074ff4 910083fd 9100a013 aa0003f4 aa0103f6', 0),
     Site('pouch_mgr', 'got', '90000017/9f00001f aa0003f5 f94002f7/ffc003ff 910003e0 f94002f6 94000000/fc000000 2a0003e2 '
          'aa1603e0', 2),
@@ -711,6 +723,7 @@ OPTIONAL_GROUPS = [
     ('pause_button', 'msg_find', 'pause_upgrade_offer', 'pause_upgrade_owned', 'pause_upgrade_text'),
     ('cam_stick_end',),  # (Controls > Controller camera speed: without it the setting does nothing)
     ('traverse_scale', 'traverse_scale_default'),
+    ('traverse_entry', 'byml_get_string', 'byml_sstr_vt'),  # (Potato's enemies at the game's distance: without them they come nearer too)
     ('grass_range', 'grass_fade_blades', 'grass_fade_quads'),
     ('grass_blade_slots', 'grass_blade_cap_a', 'grass_blade_cap_b', 'grass_blade_cap_c', 'grass_blade_cap_c_max',
      'grass_blade_lateral_near',
@@ -729,6 +742,7 @@ OPTIONAL_GROUPS = [
     ('tp_gate',),  # (a far teleport of the control endpoint: without it a long jump freezes the world)
     ('title_version_text_a', 'title_version_text_b'),  # (the title's version line in full: without them it stops at 15 letters)
     ('item_tick', 'pouch_item_get', 'pouch_mgr'),
+    ('pouch_item_get_one',),  # (Cheats > Item pickup multiplier for caught things: without it they come one at a time)
     ('pouch_item_remove',),
     ('actor_create', 'actor_creator', 'actor_create_heap', 'inst_params_vt', 'inst_params_init', 'inst_params_add',
      'inst_params_add_string'),  # (reward chests: without them a reward waits for room in the pouch)
@@ -968,6 +982,9 @@ KNOWN = {
         'cam_reverse_y': 0x7000d1703c,
         'traverse_scale': 0x70010a4674,
         'traverse_scale_default': 0x70010a4694,
+        'traverse_entry': 0x70010a4644,
+        'byml_get_string': 0x700128d8b4,
+        'byml_sstr_vt': 0x7001bc32b8,
         'grass_range': 0x70013ad8b0,
         'grass_fade_blades': 0x70013a85d0,
         'grass_fade_quads': 0x70013baa5c,
@@ -1026,6 +1043,7 @@ KNOWN = {
         'horse_play_rate': 0x70006b218c,
         'item_tick': 0x7000cc4c3c,
         'pouch_item_get': 0x7000d921bc,
+        'pouch_item_get_one': 0x7000d92e3c,
         'pouch_item_remove': 0x7000d93320,
         'pouch_mgr': 0x7001e18570,
         'actor_create': 0x7001535b10,

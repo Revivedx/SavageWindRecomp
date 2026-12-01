@@ -141,6 +141,7 @@ static struct {
     double bias[3];         // its gyroscope at rest (rad/s, Switch axes)
     double mean[3], var[3]; // its gyroscope's recent mean and variance (rad/s, (rad/s)^2; ~0.2 s)
     double acc_mean, acc_var;  // its accelerometer's recent strength, mean and variance (G, G^2; ~0.2 s)
+    double acc_rest;           // its accelerometer's strength lying or held still (G; 0: not seen yet): sensor_accel
     double gyro_sd;         // (the log: the gyroscope's spread just now, rad/s)
     double acc[3];          // last accelerometer reading (G, gravity's direction, Switch axes)
     double lin[3];          // ... beyond gravity
@@ -246,7 +247,7 @@ static void select_motion(int source) {
     memset(g.lin, 0, sizeof g.lin);
     memset(g.last_gyro, 0, sizeof g.last_gyro);
     g.acc[0] = g.acc[1] = 0, g.acc[2] = -1;
-    g.acc_mean = 1, g.acc_var = g.gyro_sd = 0;
+    g.acc_mean = 1, g.acc_var = g.gyro_sd = 0, g.acc_rest = 0;
     hs.host_ns = 0, hs.bad_run = 0;
     memset(&ck, 0, sizeof ck);
 }
@@ -568,7 +569,27 @@ static void fuse_gyro(const double raw[3], double dt) {
 }
 
 // Shared fusion entry points: acceleration is gravity in G, gyro rad/s, both in Switch axes.
-static void sensor_accel(const double acc[3]) {
+// Some controllers' accelerometers come at another scale: a Switch Pro Controller over USB read 2.05 G lying still
+// (#1365). Gravity's pull on the tilt and the bias learning both wait for about 1 G (fuse_gyro), so neither ever ran:
+// the gyroscope's bias tilted the orientation unchecked, and over minutes up / down turned into a diagonal, then the
+// other diagonal, as the view's right axis came from that tilt. The accelerometer's strength while the gyroscope is
+// quiet is learnt (acc_rest), and a reading clearly off 1 G there (past 15%) is divided by it; one close to 1 G is
+// kept as it is (most read a few % off).
+static void sensor_accel(const double acc_in[3]) {
+    double acc[3] = {acc_in[0], acc_in[1], acc_in[2]};
+    double raw = sqrt(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]);
+    if (raw > 0.3 && raw < 4) {
+        if (!g.acc_rest) g.acc_rest = raw;
+        else if (g.gyro_sd < 0.02) g.acc_rest += (raw - g.acc_rest) * 0.02;  // (still: about gravity alone)
+        if (fabs(g.acc_rest - 1) > 0.15) {
+            static double logged;
+            if (fabs(g.acc_rest - logged) > 0.1) {
+                logged = g.acc_rest;
+                LOG("[motion] the accelerometer reads %.2f G still: taken as 1 G\n", g.acc_rest);
+            }
+            for (int i = 0; i < 3; i++) acc[i] /= g.acc_rest;
+        }
+    }
     memcpy(g.acc, acc, sizeof g.acc);
     hs.accel++;
     double an = sqrt(g.acc[0] * g.acc[0] + g.acc[1] * g.acc[1] + g.acc[2] * g.acc[2]);

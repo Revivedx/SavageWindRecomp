@@ -410,6 +410,30 @@ uint32_t rt_item_get_scale(uint64_t safe_str, uint32_t value) {
     return scaled > 999 ? 999 : (uint32_t)scaled;
 }
 
+// The game's "one of this item" (tools/patches.py _pouch_item_get_one: at its entry, x0 the pause menu data, x1 the
+// name as a sead::SafeString *), which caught fairies (and the like) come through instead of the item get the
+// multiplier scales: dropped items picked up were multiplied, caught ones came one at a time (#1278). With Cheats >
+// Item pickup multiplier the extra copies go in first through the item get (get), unscaled; the game then adds its
+// one. Only stackable items, as rt_item_get_scale.
+void rt_item_get_one(Cpu *c, uint64_t get) {
+    int mult = g_settings.item_multiplier;
+    if ((mult != 2 && mult != 4 && mult != 8) || g_in_give) return;
+    uint64_t mgr = c->x[0], sstr = c->x[1];
+    if (!guest_ptr_ok(mgr, 8) || !guest_ptr_ok(sstr, 16)) return;
+    uint64_t cstr = *(const uint64_t *)(uintptr_t)(sstr + 8);
+    if (!guest_ptr_ok(cstr, 1) || !items_is_stackable((const char *)(uintptr_t)cstr)) return;
+    static _Thread_local Cpu keep;
+    memcpy(&keep, c, sizeof keep);
+    c->sp = (c->sp - 0x100) & ~15ull;
+    c->x[0] = mgr, c->x[1] = sstr, c->x[2] = (uint32_t)(mult - 1), c->x[3] = 0;
+    g_in_give = true;
+    guest_call(c, get);
+    g_in_give = false;
+    memcpy(c, &keep, sizeof keep);
+    static int nlog;
+    if (nlog++ < 20) LOG("[items] %s caught: %d more (pickup multiplier x%d)\n", (const char *)(uintptr_t)cstr, mult - 1, mult);
+}
+
 // A treasure chest with req's item in it, in front of Link: the amiibo drop's own (iron with gold), or with the
 // downloadable content set up, its EX chest (purple and gold). Made by the actor creation the amiibo drop makes its
 // chest with (tools/game_sites.py actor_create), its instance parameters

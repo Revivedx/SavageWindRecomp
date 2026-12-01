@@ -60,6 +60,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cpu.h"
+#include "game_sites.h"
 #include "hle.h"
 #include "settings.h"
 
@@ -361,11 +363,62 @@ void rt_tree_ranges(uint64_t tree) {
     logged = f;
 }
 
+// Potato's enemies (#1361). Potato keeps the actors to 60% of the game's distances, but enemies at that edge stood
+// still and took hits without chasing (the game keeps them farther than it updates them): every actor whose name
+// starts with "Enemy_" keeps the game's own distance. The placed actor's object comes from the function's entry
+// (tools/patches.py _traverse_entry, x0); its name is its placement data's UnitConfigName, read by the game's own
+// al::ByamlIter::tryGetStringByKey on the object's iterator (+0x28), as the placement code reads its other keys. The
+// answer is kept per object (a small table by address; a stale slot only picks the distance of another actor).
+static _Thread_local Cpu *t_cpu;
+static _Thread_local uint64_t t_obj;
+void rt_traverse_obj(Cpu *c) { t_cpu = c, t_obj = c->x[0]; }
+
+enum { ENEMY_SLOTS = 4096 };
+static uint64_t enemy_key[ENEMY_SLOTS];
+static int8_t enemy_val[ENEMY_SLOTS];
+
+static bool traverse_is_enemy(void) {
+    if (!t_cpu || !t_obj || !g_site.byml_get_string || !g_site.byml_sstr_vt) return false;
+    enum { SLOTS = ENEMY_SLOTS };
+    uint64_t *key = enemy_key;
+    int8_t *val = enemy_val;
+    unsigned slot = (unsigned)((t_obj >> 4) * 0x9E3779B1u) % SLOTS;
+    if (key[slot] == t_obj) return val[slot] > 0;
+    static uint64_t text;  // "UnitConfigName" in guest memory
+    if (!text) {
+        void *p = hle_alloc(32);
+        if (!p) return false;
+        memcpy(p, "UnitConfigName", 15);
+        text = (uint64_t)(uintptr_t)p;
+    }
+    static _Thread_local Cpu keep;
+    Cpu *c = t_cpu;
+    memcpy(&keep, c, sizeof keep);
+    uint64_t buf = (c->sp - 0x100) & ~15ull;  // (the key's SafeString, and where the name's address goes)
+    *(uint64_t *)(uintptr_t)buf = g_site.byml_sstr_vt + 0x10;
+    *(uint64_t *)(uintptr_t)(buf + 8) = text;
+    *(uint64_t *)(uintptr_t)(buf + 16) = 0;
+    c->sp = buf - 0x40;
+    c->x[0] = t_obj + 0x28, c->x[1] = buf + 16, c->x[2] = buf;
+    guest_call(c, g_site.byml_get_string);
+    bool found = c->x[0] & 1;
+    uint64_t name = *(uint64_t *)(uintptr_t)(buf + 16);
+    memcpy(c, &keep, sizeof keep);
+    bool enemy = found && name >= GUEST_LO && name < GUEST_HI && !strncmp((const char *)(uintptr_t)name, "Enemy_", 6);
+    static int nlog;
+    if (enemy && nlog < 5) nlog++, LOG("[draw distance] Potato: %s at the game's own distance\n", (const char *)(uintptr_t)name);
+    key[slot] = t_obj, val[slot] = enemy ? 1 : -1;
+    return enemy;
+}
+
+RT_ON_RESET(traverse_reset) { t_cpu = NULL, t_obj = 0; memset(enemy_key, 0, sizeof enemy_key); }
+
 // the traverse distance scale (float bits) as the game has it, and the actor's own distance (float bits; 0 or less:
 // the game takes 100) -> the scale to use
 uint32_t rt_traverse_scale(uint32_t scale, uint32_t dist) {
     float f = draw_distance_factor();
     if (f == 1.0f) return scale;  // (Original: the game's own, bit for bit)
+    if (f < 1.0f && traverse_is_enemy()) return scale;  // (Potato: enemies at the game's distance)
     static float near_max = -1, near_min = -1;
     if (near_max < 0) {
         const char *a = getenv("SAVAGEWIND_NEAR_MAX"), *b = getenv("SAVAGEWIND_NEAR_MIN");

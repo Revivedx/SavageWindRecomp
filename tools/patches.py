@@ -1122,6 +1122,13 @@ def _traverse_scale(gen, a):
             f'  /* {a:#x}: ldr s1, [x8, #0x310] (placement: traverse distance scale) */')
 
 
+def _traverse_entry(gen, a):
+    # x0: the placed actor's object, for the scale below (runtime/draw_distance.c rt_traverse_obj)
+    assert _word(gen, a) == 0x2f00e400, hex(_word(gen, a))  # movi d0, #0
+    return ('{ extern void rt_traverse_obj(Cpu *); rt_traverse_obj(c); c->v[0] = 0; }'
+            f'  /* {a:#x}: movi d0, #0 (placement: the actor the traverse distance is for) */')
+
+
 def _traverse_scale_default(gen, a):
     assert _word(gen, a) == 0x1e2e1001, hex(_word(gen, a))  # fmov s1, #1.0
     return ('{ extern uint32_t rt_traverse_scale(uint32_t, uint32_t); '
@@ -1484,6 +1491,16 @@ def _pouch_item_get(gen, a):
             f'  /* {a:#x}: sub sp, sp, #0x90 (PauseMenuDataMgr::itemGet: item pickup multiplier) */')
 
 
+def _pouch_item_get_one(gen, a):
+    # (the pause menu data, the item's name as a sead::SafeString *): the multiplier's extra copies go in first, through
+    # the item get (runtime/items.c rt_item_get_one), then this adds its one
+    assert _word(gen, a) == _sub_sp(0x40), hex(_word(gen, a))
+    get = gen.sites['pouch_item_get']
+    return ('{ extern void rt_item_get_one(Cpu *, uint64_t); '
+            f'rt_item_get_one(c, {get:#x}ull); c->sp -= 0x40; }}'
+            f'  /* {a:#x}: sub sp, sp, #0x40 (PauseMenuDataMgr: one of an item by name: item pickup multiplier) */')
+
+
 def _item_tick(gen, a):
     assert _word(gen, a) == _sub_sp(0x70), hex(_word(gen, a))
     get = gen.sites['pouch_item_get']
@@ -1830,6 +1847,8 @@ PATCHES = {
     'cam_reverse_y': _cam_reverse(1),
     'traverse_scale': _traverse_scale,
     'traverse_scale_default': _traverse_scale_default,
+    'traverse_entry': _traverse_entry,
+    'pouch_item_get_one': _pouch_item_get_one,
     'grass_range': _grass_range,
     'grass_fade_blades': _grass_fade(27, 0x240),
     'grass_fade_quads': _grass_fade(24, 0x4),
