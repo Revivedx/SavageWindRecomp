@@ -161,6 +161,8 @@ void ach_save_run(const char *slot_key, char *out, size_t n);
 // Its reward's names in the text language, joined with ", " (0: none, or the item list isn't read yet)
 size_t ach_reward_text(int index, char *out, size_t n);
 bool ach_has_reward(int index);
+bool ach_reward_claimable(int index);
+void ach_reward_claim(int index);
 // Gives what the save being played has earned and hasn't got yet (the live thread, every LIVE_POLL_MS)
 void ach_rewards_tick(void);
 

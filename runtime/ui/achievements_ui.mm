@@ -336,6 +336,10 @@ void ach_ui_tab(void) {
             char line[320];
             snprintf(line, sizeof line, tr("Reward: %s"), items);
             ImGui::TextColored(GOLD, "    %s", line);
+            if (ach_reward_claimable(i)) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton(tr("Claim reward"))) ach_reward_claim(i);
+            }
         }
         if (in.unlocked && in.at > 0) {
             char when[64] = "";

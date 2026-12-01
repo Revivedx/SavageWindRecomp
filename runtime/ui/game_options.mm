@@ -1338,6 +1338,10 @@ void build_items(void) {
                            ach_set_enabled(g_settings.achievements);
                        },
                        0));
+    v.push_back(toggle(P_GAMEPLAY, "Manual achievement reward claim",
+                       "Claim unlocked achievement rewards from the Achievements tab instead of granting them automatically.",
+                       [](const Item &) { return (int)g_settings.manual_reward_claim; },
+                       [](const Item &, int x) { g_settings.manual_reward_claim = x != 0; }, 0));
     v.push_back(toggle(P_GAMEPLAY, "Quick inventory replacement",
                        "Choose equipment to drop when its inventory is full, then receive the new item. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_replace; },
@@ -2376,7 +2380,8 @@ void quit_poll(void) {
 static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text speed", "Keep crouch after camera",
                                             "Day/night cycle length", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick inventory replacement",
-                                            "Show the map completion rate", "Discord Rich Presence", "Achievements"};
+                                            "Show the map completion rate", "Discord Rich Presence", "Achievements",
+                                            "Manual achievement reward claim"};
 // (the stick dead zones too: only the game's Options screen had them, and it opens this menu now, #1337)
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
                                             "Menus wrap around", "Left stick dead zone", "Right stick dead zone",
