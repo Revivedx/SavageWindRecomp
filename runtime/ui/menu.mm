@@ -48,6 +48,7 @@ extern "C" {
 #include "../items.h"
 #include "../settings.h"
 bool rtr_supported(void);  // (nvn/vulkan/raytrace.h)
+bool rtr_started_with(void);
 #include "../gamelib.h"
 #include "../quick_inventory_sort.h"
 #include "../quick_drop.h"
@@ -271,22 +272,38 @@ static void console_paste(void) {
 }
 
 // A short notice at the top of the screen for two seconds (F5's frame rate cap)
-static char g_notice[160];
+static char g_notice[512];
 static std::atomic<uint64_t> g_notice_until{0};
-static void menu_notice(const char *text) {
+static void menu_notice(const char *text, uint64_t ms = 2000) {
     snprintf(g_notice, sizeof g_notice, "%s", text);
-    g_notice_until.store(SDL_GetTicks() + 2000);
+    g_notice_until.store(SDL_GetTicks() + ms);
 }
+
+#ifndef SW_METAL
+// Once, when the game's first frames show without the start picture over them: a game started with ray tracing says
+// so. Its cost showed only from a later start than the one it was picked at, when nobody linked it to the slower frame
+// rate any more (#1363).
+extern "C" bool boot_splash_active(void);
+static void rt_start_notice(void) {
+    static int frames = -1;
+    if (frames == -2) return;
+    if (!rtr_started_with() || boot_splash_active()) { if (!rtr_started_with()) frames = -2; return; }
+    if (++frames < 90) return;
+    frames = -2;
+    menu_notice(tr("Ray tracing is on: it lowers the frame rate. Too slow? Turn it off on the Savage Wind start screen."), 7000);
+}
+#endif
 static void notice_draw(const ImGuiIO &io, float scale) {
     if (SDL_GetTicks() >= g_notice_until.load()) return;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImFont *f = ImGui::GetFont();  // (the menu font, made the default font when the overlay starts)
     float fs = 30 * scale, pad = 14 * scale;
-    ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, g_notice);
+    float wrap = io.DisplaySize.x * 0.8f;  // (a long notice - a translation - wraps)
+    ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, wrap, g_notice);
     ImVec2 a(io.DisplaySize.x * 0.5f - ts.x * 0.5f - pad, 28 * scale), b(a.x + ts.x + 2 * pad, a.y + ts.y + pad);
     dl->AddRectFilled(a, b, IM_COL32(0x13, 0x14, 0x17, 225), 8 * scale);
     dl->AddRect(a, b, UI_BORDER, 8 * scale, 0, 1.5f * scale);
-    dl->AddText(f, fs, ImVec2(a.x + pad, a.y + pad * 0.5f), UI_TEXT, g_notice);
+    dl->AddText(f, fs, ImVec2(a.x + pad, a.y + pad * 0.5f), UI_TEXT, g_notice, NULL, wrap);
 }
 
 bool menu_handle_event(const SDL_Event *e) {
@@ -886,6 +903,17 @@ static void draw_vram_bar(void) {
     ImGui::Spacing();
 }
 
+static bool g_page_in_game;  // (page_body) the page is drawn in game (the F1 menu), not on the start screen
+
+// Ray tracing's cost, in orange under the rows that turn it on (the start screen): it only showed at a later start,
+// when nobody linked it to the slower frame rate any more (#1363)
+static void rt_cost_note(void) {
+    if (g_page_in_game || !g_settings.rt || !rtr_supported() || opt_section_collapsed()) return;
+    ImGui::TextColored(ImVec4(0.95f, 0.62f, 0.25f, 1.0f), "%s",
+                       tr("Ray tracing is heavy: on many graphics cards it costs a lot of frame rate, around half on "
+                          "mid-range ones. If the game runs too slowly, turn it off here or pick a preset without RT."));
+}
+
 static void tab_display(void) {
     float scale = ImGui::GetFontSize() / 34;
     opt_begin("##video", scale);
@@ -894,17 +922,29 @@ static void tab_display(void) {
     opt_fold_sections(false);
     {   // Graphics preset (settings.c k_gpreset): Custom (matching no preset) is shown, never picked
         const char *names[GPRESET_COUNT + 1];
-        const int np = graphics_preset_count();
-        for (int i = 0; i < np; i++) names[i] = g_gpreset_names[graphics_preset_id(i)];
+        // (in game only the presets of the kind the game started with: ray tracing is set on the start screen, #1363)
+        const int kind = g_page_in_game ? (int)rtr_started_with() : -1, np = graphics_preset_count(kind);
+        for (int i = 0; i < np; i++) names[i] = g_gpreset_names[graphics_preset_id(i, kind)];
         names[np] = "Custom";
-        int p = graphics_preset_row(graphics_preset_current()), cur = p < 0 ? np : p;
-        if (opt_choice("Graphics preset", &cur, names, np + 1, graphics_preset_row(GPRESET_ORIGINAL),
-                       "Sets the draw distance, shadows, upscaler, anti-aliasing, texture filtering and the Advanced "
-                       "options at once. Potato: for weak PCs (nearer, smaller shadows, FSR 1, the effects off). "
-                       "Original: as on the console. High and Savage: further and sharper, for faster PCs. Console RT, "
-                       "High RT and Savage RT: the same with ray tracing, on graphics cards that have it (from the next "
-                       "start).", false))
-            graphics_preset_apply(graphics_preset_id(cur));
+        int p = graphics_preset_row(graphics_preset_current(), kind), cur = p < 0 ? np : p;
+        const char *desc = "Sets the draw distance, shadows, upscaler, anti-aliasing, texture filtering and the Advanced "
+                           "options at once. Potato: for weak PCs (nearer, smaller shadows, FSR 1, the effects off). "
+                           "Original: as on the console. High and Savage: further and sharper, for faster PCs. Console RT, "
+                           "High RT and Savage RT: the same with ray tracing, on graphics cards that have it; heavy.";
+        const int def = graphics_preset_row(rtr_started_with() && g_page_in_game ? GPRESET_CONSOLE_RT : GPRESET_ORIGINAL, kind);
+        if (g_page_in_game) {  // (Custom is only shown: it can't be picked)
+            static int shown = -1;
+            bool avail[GPRESET_COUNT + 1];
+            for (int i = 0; i < np; i++) avail[i] = true;
+            avail[np] = false;
+            static std::string d2;
+            d2 = tr(desc);
+            if (rtr_supported()) d2 = d2 + "\n\n" + tr("Ray tracing is changed on the Savage Wind start screen, with the game closed.");
+            if (opt_choice_avail("Graphics preset", &cur, &shown, names, avail, np + 1, def, d2.c_str(), false))
+                graphics_preset_apply(graphics_preset_id(cur, kind));
+        } else if (opt_choice("Graphics preset", &cur, names, np + 1, def, desc, false))
+            graphics_preset_apply(graphics_preset_id(cur, kind));
+        rt_cost_note();
     }
     draw_vram_bar();
     opt_section("Display");
@@ -1359,9 +1399,13 @@ static void tab_display(void) {
     // Advanced (vulkan/exec.c: bloom's and the distance blur's draws; CMD_REPORT_COUNTER: dynamic resolution)
     {   // Ray tracing (vulkan/raytrace.c), as the game's Options screen's rows; a section of its own after Rendering's rows
         // (in the middle of them, the folding sections put Render scale to Sharper menus under it)
-        bool can = rtr_supported();
-        const char *no = "Your graphics card doesn't support ray tracing.";
+        // In game (the F1 menu) every row is greyed: the game runs with ray tracing as it started; the start screen
+        // changes it, and PLAY then starts the game again with it (main.c, #1363)
+        bool can = rtr_supported() && !g_page_in_game;
+        const char *no = !rtr_supported() ? "Your graphics card doesn't support ray tracing."
+                                          : "Ray tracing is changed on the Savage Wind start screen, with the game closed.";
         opt_section("Ray tracing");
+        rt_cost_note();
         if (!can) opt_disable_next();
         opt_toggle("Ray tracing", &g_settings.rt, false,
                    can ? "Traces rays for the effects below. Needs a graphics card with ray tracing; heavy. From the next start." : no);
@@ -3096,6 +3140,7 @@ static UiFonts menu_ui_fonts(void) {
 
 // One page's content, into the current window (in_game: the game is running)
 static void page_body(int id, float scale, bool in_game) {
+    g_page_in_game = in_game;
     switch (id) {
     case 0: tab_display(); break;
     case 1: tab_audio(); break;
@@ -3459,6 +3504,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (!open && !kbd && !sizes && !con) link_health_draw(io, scale);
     if (!open && !kbd && !sizes && !con && bench_hud_visible()) bench_ui_overlay(io.DisplaySize.x, io.DisplaySize.y, scale);
     ach_ui_toasts(io.DisplaySize.x, io.DisplaySize.y, scale);
+#ifndef SW_METAL
+    rt_start_notice();
+#endif
     notice_draw(io, scale);
     if (act_log_enabled()) act_overlay_draw(io, scale);
     if (!open && !kbd && !sizes && !con && (quick_inventory_sort_hint() || quick_drop_hint_state())) quick_inventory_hint_draw(io);

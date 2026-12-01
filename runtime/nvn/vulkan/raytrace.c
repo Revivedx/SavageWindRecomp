@@ -40,7 +40,7 @@
 typedef struct { VkBuffer buf; VkDeviceMemory mem; uint64_t size, addr; void *ptr; } Buf;
 #define MESH_CAP (1u << 16)      // slots of the mesh table (half used at most)
 #define PIDX_CAP (32u << 20)     // indices kept for the meshes
-#define AS_ARENA (384ull << 20)  // bytes of bottom-level structures at first (grown by meshes_reset, up to as_cap_max)
+#define AS_ARENA (384ull << 20)  // bytes of bottom-level structures at least at first (grown by meshes_reset, up to as_cap_max)
 #define SCRATCH_M (96ull << 20)  // build scratch a frame (mode 1 / 2)
 
 typedef struct { uint32_t vfirst, nverts, ifirst, ntris; uint8_t opaque, kind, cull; struct Mesh *mesh; } Geo;
@@ -190,11 +190,33 @@ static uint32_t build_budget = 600000;  // triangles built from nothing a frame 
 // Video > Ray tracing and its rows (settings.h rt...). SAVAGEWIND_RT set (testing): the variables alone say what is
 // on, as before there were settings.
 static bool from_env(void) { return getenv("SAVAGEWIND_RT") != NULL; }
+// (the rows as they were when the device was made: what this process runs with)
+static struct { bool rt, shadows, reflections, opaque, indirect, offscreen; int resolution; } started;
 bool rtr_wanted(void) {
-    if (wanted < 0) { const char *e = getenv("SAVAGEWIND_RT"); wanted = e ? atoi(e) > 0 : g_settings.rt; }
+    if (wanted < 0) {
+        const char *e = getenv("SAVAGEWIND_RT");
+        wanted = e ? atoi(e) > 0 : g_settings.rt;
+        started.rt = g_settings.rt, started.shadows = g_settings.rt_shadows, started.reflections = g_settings.rt_reflections;
+        started.opaque = g_settings.rt_opaque, started.indirect = g_settings.rt_indirect;
+        started.offscreen = g_settings.rt_offscreen, started.resolution = g_settings.rt_resolution;
+    }
     return wanted;
 }
 static bool supported;
+// The rows that take effect from the next start differ from what this process started with (main.c: PLAY on the start
+// screen, whose window made the device, then starts Savage Wind again straight into the game; #1363). Turning
+// opaque reflections, indirect light or off-screen reflections off is at once; the samples and distance are too.
+bool rtr_restart_needed(void) {
+    if (wanted < 0 || from_env() || !supported) return false;
+    if (g_settings.rt != started.rt) return true;
+    if (!g_settings.rt) return false;
+    return g_settings.rt_shadows != started.shadows || g_settings.rt_reflections != started.reflections ||
+           g_settings.rt_resolution != started.resolution || (g_settings.rt_opaque && !started.opaque) ||
+           (g_settings.rt_indirect && !started.indirect) || (g_settings.rt_offscreen && !started.offscreen);
+}
+// The game runs with ray tracing as it started (the F1 menu and the game's Options grey its rows and the presets of
+// the other kind: changing it takes the start screen, #1363)
+bool rtr_started_with(void) { return wanted > 0 && supported; }
 void rtr_set_supported(bool can) { supported = can; }
 bool rtr_supported(void) { return supported; }
 bool rtr_on(void) { return dev_ok; }
@@ -912,8 +934,9 @@ static void init(void) {
         meshes = calloc(MESH_CAP, sizeof *meshes);
         ords = calloc(MESH_CAP, sizeof *ords);
         buf_make(&pidx, (uint64_t)PIDX_CAP * 4, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true);
-        buf_make(&as_arena, AS_ARENA, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false);
-        {   // (how far it may grow: an eighth of the largest video memory heap, at most 1.5 GB)
+        {   // (how far it may grow: an eighth of the largest video memory heap, at most 1.5 GB. It starts at a sixteenth,
+            //  at least AS_ARENA: growing empties it, a frame of full builds and a few with the game's own shadows, and
+            //  open areas held 470 MB on an RTX 5070 Ti, more on AMD; a 16 GB card starts at 1 GB, an 8 GB one at 512 MB)
             VkPhysicalDeviceMemoryProperties mp;
             vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
             uint64_t heap = 0;
@@ -921,6 +944,13 @@ static void init(void) {
                 if ((mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp.memoryHeaps[i].size > heap) heap = mp.memoryHeaps[i].size;
             as_cap_max = heap / 8 < (1536ull << 20) ? heap / 8 : (1536ull << 20);
             if (as_cap_max < AS_ARENA) as_cap_max = AS_ARENA;
+            uint64_t first = (heap / 16) & ~((1ull << 20) - 1);
+            if (first < AS_ARENA) first = AS_ARENA;
+            if (first > as_cap_max) first = as_cap_max;
+            if (!buf_try_make(&as_arena, first, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false))
+                buf_make(&as_arena, first = AS_ARENA, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false);
+            LOG("[rt] mesh structures: %llu MB (may grow to %llu MB)\n", (unsigned long long)(first >> 20),
+                (unsigned long long)(as_cap_max >> 20));
         }
         buf_make(&scratch, SCRATCH_M, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
         for (int i = 0; i < NIDX; i++)

@@ -344,9 +344,13 @@ enum { GPRESET_POTATO, GPRESET_ORIGINAL, GPRESET_HIGH, GPRESET_SAVAGE, GPRESET_C
 extern const char *const g_gpreset_names[GPRESET_COUNT];
 int graphics_preset_current(void);  // the offered preset the settings match, or -1 (Custom)
 void graphics_preset_apply(int preset);
-int graphics_preset_count(void);    // how many presets this machine offers: the rows of Graphics preset
-int graphics_preset_id(int row);    // the preset of an offered row (-1 past the last: Custom)
-int graphics_preset_row(int preset);  // an offered preset's row, or -1
+// a preset with ray tracing (in game only those of the kind the game started with can be picked: #1363)
+static inline bool graphics_preset_rt(int preset) { return preset >= GPRESET_CONSOLE_RT && preset <= GPRESET_SAVAGE_RT; }
+// kind: -1 every offered preset; 0 only those without ray tracing, 1 only those with it (in game the list holds the
+// kind the game started with: picking one of the other kind changed nothing until a later start, #1363)
+int graphics_preset_count(int kind);         // how many presets this machine offers: the rows of Graphics preset
+int graphics_preset_id(int row, int kind);   // the preset of an offered row (-1 past the last: Custom)
+int graphics_preset_row(int preset, int kind);  // an offered preset's row, or -1
 // This machine is a PC handheld (runtime/handheld.h), a Steam Deck; the size of its screen (false: the desktop's)
 bool settings_handheld(void);
 bool settings_steam_deck(void);

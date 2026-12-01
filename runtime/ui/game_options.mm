@@ -46,6 +46,7 @@ extern "C" {
 #include "../motion.h"
 #include "../settings.h"
 bool rtr_supported(void);  // (nvn/vulkan/raytrace.h)
+bool rtr_started_with(void);
 #include "../gamelib.h"
 #include "../color_grade.h"
 #include "../dlss_fetch.h"
@@ -434,14 +435,24 @@ void build_items(void) {
     // Graphics preset (settings.c k_gpreset): sets rows of the Advanced page; "Custom"
     // (settings matching no preset) is shown, never picked
     Item gp = choice(P_VIDEO, "Graphics preset", "Potato: for weak PCs. Original: as on the console. High and Savage: further and sharper. RT: with ray tracing.",
-                     [](const Item &) { return graphics_preset_count() + 1; },
-                     [](const Item &, int x) { return tr(x < graphics_preset_count() ? g_gpreset_names[graphics_preset_id(x)] : "Custom"); },
-                     [](const Item &) {
-                         int p = graphics_preset_row(graphics_preset_current());
-                         return p < 0 ? graphics_preset_count() : p;
+                     [](const Item &) { return graphics_preset_count(rtr_started_with()) + 1; },
+                     [](const Item &, int x) {
+                         int k = rtr_started_with();
+                         return tr(x < graphics_preset_count(k) ? g_gpreset_names[graphics_preset_id(x, k)] : "Custom");
                      },
-                     [](const Item &, int x) { graphics_preset_apply(graphics_preset_id(x)); }, GPRESET_ORIGINAL);
-    gp.value_off = [](const Item &, int x) { return x >= graphics_preset_count(); };
+                     [](const Item &) {
+                         int k = rtr_started_with(), p = graphics_preset_row(graphics_preset_current(), k);
+                         return p < 0 ? graphics_preset_count(k) : p;
+                     },
+                     [](const Item &, int x) { graphics_preset_apply(graphics_preset_id(x, rtr_started_with())); }, GPRESET_ORIGINAL);
+    // (in game only the presets of the kind the game started with: ray tracing is turned on or off on the start screen,
+    //  and one of the other kind changed nothing until a later start, #1363)
+    gp.value_off = [](const Item &, int x) { return x >= graphics_preset_count(rtr_started_with()); };
+    gp.reset = [](const Item &) { graphics_preset_apply(rtr_started_with() ? GPRESET_CONSOLE_RT : GPRESET_ORIGINAL); };
+    gp.desc_fn = [](const Item &it) {
+        return tr(rtr_supported() ? "Potato: for weak PCs. Original: as on the console. High and Savage: further and sharper. RT: set on the start screen."
+                                  : it.desc);
+    };
     v.push_back(gp);
     v.push_back(button(P_VIDEO, "Advanced options", "Draw distance, upscaler, anti-aliasing, shadows, bloom and more.", "Open", A_PAGE, P_VIDEO_ADV));
     v.push_back(toggle(P_VIDEO, "Fullscreen", "Fills the screen. Also F11 or Alt+Enter.",
@@ -1068,14 +1079,16 @@ void build_items(void) {
                            },
                            [](const Item &) { return g_settings.rt_distance >= 0 && g_settings.rt_distance < 3 ? g_settings.rt_distance : 2; },
                            [](const Item &, int x) { g_settings.rt_distance = x; }, 2));
-        v[first].value_off = [](const Item &, int) { return !rtr_supported(); };
-        static std::vector<const char *> descs;  // (one a row: a fixed 8 left the ninth row's text out of bounds, #1299)
-        descs.assign(v.size() - first, nullptr);
+        // In game every row is greyed: the game runs with ray tracing as it started, and what a row would change (the
+        // switch, an effect from the next start) only took effect at a later start, when nobody linked it to the slower
+        // frame rate any more (#1363). They are changed on the Savage Wind start screen (Quit game > Start screen).
         for (size_t i = first; i < v.size(); i++) {
-            if (i > first) v[i].value_off = [](const Item &, int) { return !rtr_supported() || !g_settings.rt; };
-            descs[i - first] = v[i].desc;
-            v[i].arg = (int)(i - first);
-            v[i].desc_fn = [](const Item &it) { return tr(rtr_supported() ? descs[it.arg] : "Your graphics card doesn't support ray tracing."); };
+            v[i].value_off = [](const Item &, int) { return true; };
+            v[i].reset = [](const Item &) {};  // (nor "reset to defaults")
+            v[i].desc_fn = [](const Item &) {
+                return tr(rtr_supported() ? "Ray tracing is changed on the Savage Wind start screen, with the game closed."
+                                          : "Your graphics card doesn't support ray tracing.");
+            };
         }
     }
     // Anisotropic filtering and sharpening (Vulkan: vulkan/textures.c sampler_aniso, vulkan/exec.c scene_post)
@@ -2616,7 +2629,13 @@ extern "C" int rt_opt_store(uint64_t row) {
     size_t idx = (size_t)(it - g_items.data());
     bool past_end = false;
     if (it->kind == KIND_TOGGLE) {
-        it->set(*it, rd32(row + 0x54) & 0xff ? 1 : 0);
+        int x = rd32(row + 0x54) & 0xff ? 1 : 0;
+        if (it->value_off && it->value_off(*it, x)) {  // (greyed: not stored, the row back on the stored value - ray tracing in game, #1363)
+            wr8(row + 0x54, it->get(*it) != 0);
+            g_dirty.push_back(row);
+            return 1;
+        }
+        it->set(*it, x);
     } else if (it->kind == KIND_CHOICE) {
         int g = (int)rd32(row + 0x58), gn = game_count(*it);
         g = g < 0 ? 0 : g >= gn ? gn - 1 : g;

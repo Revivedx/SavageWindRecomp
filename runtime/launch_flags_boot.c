@@ -46,16 +46,23 @@ void launch_flags_boot(int argc, char **argv) {
 
 void launch_flags_play(const char *root) {
     if (g_off) return;
-    char path[1100], exe[4096];
+    char path[1100];
     static LfList l;
     if (!launch_flags_path(path, sizeof path)) return;
     lf_load(&l, path);
     if (lf_in_effect(&l)) return;
     lf_apply(&l);
+    launch_play_restart(root, "launch options changed");
+}
+
+void launch_play_restart(const char *root, const char *why) {
+    char exe[4096];
     if (!plat_exe_path(exe, sizeof exe)) return;
-    char *av[4] = {exe, (char *)"--play", NULL, NULL};
-    if (root && *root && strcmp(root, "extracted")) av[2] = (char *)root;
-    fprintf(stderr, "[flags] launch options changed: restarting into the game\n");
+    char *av[5] = {exe, (char *)"--play", NULL, NULL, NULL};
+    int n = 2;
+    if (g_off) av[n++] = (char *)LF_OFF_SWITCH;  // (this start's recovery switch, kept)
+    if (root && *root && strcmp(root, "extracted")) av[n++] = (char *)root;
+    fprintf(stderr, "[flags] %s: restarting into the game\n", why);
     plat_exec(av);
     fprintf(stderr, "[flags] could not restart\n");
 }

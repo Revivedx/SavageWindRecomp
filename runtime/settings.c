@@ -1186,28 +1186,30 @@ const char *const g_gpreset_names[GPRESET_COUNT] = {"Potato", "Original", "High"
 
 bool rtr_supported(void);  // (nvn/vulkan/raytrace.h: a graphics card with ray tracing)
 
-// The offered presets in their rows' order: the four, the ray-traced three on a card that has it, PC Handheld on one
-static int offered(int *out) {
+// The offered presets in their rows' order: the four, the ray-traced three on a card that has it, PC Handheld on one.
+// kind: -1 all of them; 0 those without ray tracing, 1 those with it (in game: the kind the game started with, #1363)
+static int offered(int *out, int kind) {
     int n = 0;
-    for (int i = GPRESET_POTATO; i <= GPRESET_SAVAGE; i++) out[n++] = i;
-    if (rtr_supported())
-        for (int i = GPRESET_CONSOLE_RT; i <= GPRESET_SAVAGE_RT; i++) out[n++] = i;
-    if (settings_handheld()) out[n++] = GPRESET_HANDHELD;
+    for (int i = 0; i < GPRESET_COUNT; i++) {
+        if (graphics_preset_rt(i) ? !rtr_supported() : i == GPRESET_HANDHELD && !settings_handheld()) continue;
+        if (kind >= 0 && graphics_preset_rt(i) != (kind != 0)) continue;
+        out[n++] = i;
+    }
     return n;
 }
 
-int graphics_preset_count(void) {
+int graphics_preset_count(int kind) {
     int ids[GPRESET_COUNT];
-    return offered(ids);
+    return offered(ids, kind);
 }
 
-int graphics_preset_id(int row) {
-    int ids[GPRESET_COUNT], n = offered(ids);
+int graphics_preset_id(int row, int kind) {
+    int ids[GPRESET_COUNT], n = offered(ids, kind);
     return row >= 0 && row < n ? ids[row] : -1;
 }
 
-int graphics_preset_row(int preset) {
-    int ids[GPRESET_COUNT], n = offered(ids);
+int graphics_preset_row(int preset, int kind) {
+    int ids[GPRESET_COUNT], n = offered(ids, kind);
     for (int i = 0; i < n; i++)
         if (ids[i] == preset) return i;
     return -1;
@@ -1241,7 +1243,7 @@ static bool savage_as_it_was(void) {
 }
 
 int graphics_preset_current(void) {
-    int ids[GPRESET_COUNT], n = offered(ids);
+    int ids[GPRESET_COUNT], n = offered(ids, -1);
     for (int i = 0; i < n; i++)
         if (preset_matches(&k_gpreset[ids[i]])) return ids[i];
     return -1;

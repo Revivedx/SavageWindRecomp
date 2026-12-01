@@ -84,10 +84,12 @@ int main(int argc, char **argv) {
     g_settings.rt_samples = 1;  // (a changed ray-traced row: Custom)
     assert(graphics_preset_current() == -1);
     // the rows: the four, then the ray-traced three only on a card with ray tracing
-    assert(graphics_preset_count() == 7 && graphics_preset_id(4) == GPRESET_CONSOLE_RT && graphics_preset_id(7) == -1);
+    assert(graphics_preset_count(-1) == 7 && graphics_preset_id(4, -1) == GPRESET_CONSOLE_RT && graphics_preset_id(7, -1) == -1);
+    // (in game only the kind the game started with: four without ray tracing, three with it)
+    assert(graphics_preset_count(0) == 4 && graphics_preset_count(1) == 3 && graphics_preset_id(0, 1) == GPRESET_CONSOLE_RT && graphics_preset_row(GPRESET_ORIGINAL, 1) == -1);
     g_rt_card = false;
     // (without ray tracing on the card its rows count for nothing: Console RT reads as Original)
-    assert(graphics_preset_count() == 4 && graphics_preset_row(GPRESET_SAVAGE_RT) == -1 && graphics_preset_current() == GPRESET_ORIGINAL);
+    assert(graphics_preset_count(-1) == 4 && graphics_preset_row(GPRESET_SAVAGE_RT, -1) == -1 && graphics_preset_current() == GPRESET_ORIGINAL);
     graphics_preset_apply(GPRESET_HIGH);
     assert(!g_settings.rt && graphics_preset_current() == GPRESET_HIGH);
     g_rt_card = true;

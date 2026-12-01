@@ -579,6 +579,15 @@ int main(int argc, char **argv) {
         if (mode != LAUNCHER_NONE) {
             launcher_run(root, mode);
             launch_flags_play(root);  // changed launch options: restart straight into the game with them
+#ifndef SW_METAL
+            // Ray tracing changed on the start screen: its window made the device, with the rows as they were then,
+            // so the game would run without the change until the next start (#1363). Started again, it has them.
+            extern bool rtr_restart_needed(void);
+            if (rtr_restart_needed()) {
+                settings_save();
+                launch_play_restart(root, "ray tracing changed");
+            }
+#endif
         }
         // The game holds the lock on its save folder while it runs, so the Saves tab of another Savage Wind refuses to
         // swap or copy saves under it. Not getting it (somebody else has it, or no lock file can be made) never stops
