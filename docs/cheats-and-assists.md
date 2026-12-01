@@ -47,6 +47,7 @@ your settings.
 | Weapon wear | How fast weapons, bows and shields wear out: Fairy (never), Peter Pan (0.5x), Hylian (1x, the game's own), Hero (1.5x), Master (2x), Legend (2.5x), Dude, are you ok? (3x). |
 | Infinite arrows | Shooting a bow uses up no arrows. You still need one arrow to shoot. |
 | Infinite stamina | The stamina wheel never runs out. |
+| All shields reflect beams | All shields can reflect Guardian beams like the Ancient Shield. |
 | Cooking great success | Every dish cooked at a cooking pot is a great success, with its bonus effect. |
 
 ## Cheats tab

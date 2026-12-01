@@ -731,6 +731,16 @@ def _surf_jump_request(gen, a):
             f'if (!(c->x[0] & 1) || !rt_surf_jump_request(c->x[19])) goto L_{target:x}; }}')
 
 
+# The shield MirrorLevel accessor (1.9.0 0x70007b49d4): the equipment component's accessor loads the current shield's
+# MirrorLevel from [+0x2a0] and returns it; the shield parry reads it through here. With the assist on it answers 2
+# (the MirrorLevel = 2 actorpack mod's effect), otherwise the game's own value.
+def _shield_mirror_getter(gen, a):
+    assert _word(gen, a) == 0xb942a100, hex(_word(gen, a))  # ldr w0, [x8, #0x2a0]
+    return ('{ extern int rt_shield_mirror_all(void); '
+            'c->x[0] = rt_shield_mirror_all() ? 2 : LD32(c->x[8] + 0x2a0); }'
+            f'  /* {a:#x}: shield MirrorLevel accessor (All shields reflect beams) */')
+
+
 # The physics step's solver microsteps (runtime/hle/framepace.c rt_solver_steps, #161): before each Havok step the game
 # gives the solver round(delta frame x 6) microsteps (1.9.0 0x700156f930): 6 at 30 fps, 3 at 60, 2 at 120. With fewer
 # the solver gives way more to what is in contact with Link: holding a cucco, its body over his head held his jump
@@ -1819,6 +1829,7 @@ PATCHES = {
     'surf_contact': _surf_contact,
     'surf_boost_remove': _surf_boost_remove,
     'surf_jump_request': _surf_jump_request,
+    'shield_mirror_getter': _shield_mirror_getter,
     'stale_actor_helper': _stale_actor_helper,
     'stale_actor_helper2': _stale_actor_helper,
     'stale_actor_kind': _stale_actor_kind,

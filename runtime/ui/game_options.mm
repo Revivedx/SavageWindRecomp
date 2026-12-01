@@ -1770,6 +1770,10 @@ void build_items(void) {
     v.push_back(toggle(P_ACCESS, "Infinite stamina", "The stamina wheel never runs out.",
                        [](const Item &) { return (int)g_settings.infinite_stamina; },
                        [](const Item &, int x) { g_settings.infinite_stamina = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "All shields reflect beams",
+                       "All shields can reflect Guardian beams like the Ancient Shield.",
+                       [](const Item &) { return (int)g_settings.shield_mirror_all; },
+                       [](const Item &, int x) { g_settings.shield_mirror_all = x; }, 0));
     v.push_back(choice(P_ACCESS, "Stamina drain", "How fast stamina drains. 100% is the game's own.",
                        [](const Item &) { return N(k_damage); },
                        [](const Item &, int x) {

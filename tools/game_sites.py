@@ -199,6 +199,9 @@ SITES = [
     Site('surf_contact', 'code', '3941d2a8 36080008/fff8001f bd4066a0 1e202008 5400000d/ff00001f bd403261 1e202028 5400000d/ff00001f', 0),
     Site('surf_boost_remove', 'code', '1e203820 2f00e401 aa1403e1 1e216800 bd003260 0f016680 f94006a0 94000000/fc000000', 0),
     Site('surf_jump_request', 'code', '36000000/fff8001f 52a82608 b9006668 b9008288 52800028 3900a288 2d488680 52800141', 0),
+    # The shield MirrorLevel accessor (tools/patches.py _shield_mirror_getter): the shield parry reads the current
+    # shield's MirrorLevel through it. The option "All shields reflect beams" makes it answer 2.
+    Site('shield_mirror_getter', 'code', 'b942a100 14000003', 0),
     # a stale actor in the target manager (tools/patches.py _stale_actor_helper, _stale_actor_target; #391, #393): the
     # helper that asks an actor for its link, and the camera target's inline copy of it
     Site('stale_actor_helper', 'code', 'b4000000/ff00001f f942b808 f9404500 14000000/fc000000 d65f03c0', 0),
@@ -935,6 +938,7 @@ KNOWN = {
         'surf_contact': 0x70011e9e74,
         'surf_boost_remove': 0x70011e9e94,
         'surf_jump_request': 0x70011ea3d4,
+        'shield_mirror_getter': 0x70007b49d4,
         'stale_actor_helper': 0x700120bc40,
         'stale_actor_helper2': 0x700120c740,
         'stale_actor_kind': 0x700120ccdc,

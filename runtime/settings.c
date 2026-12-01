@@ -33,6 +33,7 @@ Settings g_settings = {
     .rumble_strength = RUMBLE_STRENGTH_DEFAULT,
     .freecam_sticks = true,
     .controller_unfocused = false,
+    .shield_mirror_all = false,
     .stamina_drain = 100,
     .game_speed = 100,
     .damage_taken = 100,
@@ -695,6 +696,7 @@ void settings_load(void) {
                 if (!strcmp(val, k_text_speed[i])) g_settings.text_speed = i;
         }
         else if (!strcmp(key, "infinite_stamina")) g_settings.infinite_stamina = atoi(val) != 0;
+    else if (!strcmp(key, "shield_mirror_all")) g_settings.shield_mirror_all = atoi(val) != 0;
         else if (!strcmp(key, "stamina_drain")) g_settings.stamina_drain = atoi(val);  // (percent)
         else if (!strcmp(key, "infinite_rupees")) g_settings.infinite_rupees = atoi(val) != 0;
         else if (!strcmp(key, "item_multiplier")) g_settings.item_multiplier = atoi(val);
@@ -1061,6 +1063,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "weapon_wear = %d\n", g_settings.weapon_wear);
     fprintf(f, "infinite_arrows = %d\n", g_settings.infinite_arrows);
     fprintf(f, "infinite_stamina = %d\n", g_settings.infinite_stamina);
+    fprintf(f, "shield_mirror_all = %d\n", g_settings.shield_mirror_all ? 1 : 0);
     fprintf(f, "stamina_drain = %d\n", g_settings.stamina_drain);
     fprintf(f, "infinite_rupees = %d\n", g_settings.infinite_rupees);
     fprintf(f, "item_multiplier = %d\n", g_settings.item_multiplier);

@@ -13,6 +13,10 @@ static uint64_t link_damage_ns;
 RT_ON_RESET(assists_reset) { __atomic_store_n(&link_damage_ns, 0, __ATOMIC_RELAXED); }
 uint64_t rt_link_damage_ns(void) { return __atomic_load_n(&link_damage_ns, __ATOMIC_RELAXED); }
 
+// Every shield reflects Guardian beams like the Ancient Shield (tools/patches.py _shield_mirror_getter): the game's
+// shield MirrorLevel accessor asks this when the shield parry reads it; the option is Options > Accessibility.
+int rt_shield_mirror_all(void) { return g_settings.shield_mirror_all; }
+
 // The damage multipliers: d percent of a loss, rounded, and at least 1 while there is a loss
 static int32_t scaled(int32_t d, int pct) {
     if (d <= 0 || pct == 100) return d;
