@@ -305,6 +305,9 @@ static int g_orig_fps_limit;
 static int g_orig_vsync;
 static int g_orig_frame_gen;
 static int g_orig_perf_overlay;
+static bool g_orig_god_mode;
+static bool g_orig_no_fall_damage;
+static bool g_orig_silent_link;
 static bool g_overrides_saved;
 static bool g_tp_sent;
 static bool g_cancelled_run;
@@ -376,6 +379,9 @@ static void save_and_apply_overrides(const BenchConfig *cfg) {
         g_orig_vsync = g_settings.vsync;
         g_orig_frame_gen = g_settings.frame_gen;
         g_orig_perf_overlay = g_settings.perf_overlay;
+        g_orig_god_mode = g_settings.god_mode;
+        g_orig_no_fall_damage = g_settings.no_fall_damage;
+        g_orig_silent_link = g_settings.silent_link;
         g_overrides_saved = true;
     }
     if (cfg->uncap_fps) {
@@ -384,6 +390,10 @@ static void save_and_apply_overrides(const BenchConfig *cfg) {
         g_settings.frame_gen = FG_OFF;
         g_settings.perf_overlay = PERF_OFF;
     }
+    // Keep Link safe from falls and enemies while teleporting between elevated routes and restoring.
+    g_settings.god_mode = true;
+    g_settings.no_fall_damage = true;
+    g_settings.silent_link = true;
 }
 
 static void restore_overrides(void) {
@@ -392,6 +402,9 @@ static void restore_overrides(void) {
         g_settings.vsync = g_orig_vsync;
         g_settings.frame_gen = g_orig_frame_gen;
         g_settings.perf_overlay = g_orig_perf_overlay;
+        g_settings.god_mode = g_orig_god_mode;
+        g_settings.no_fall_damage = g_orig_no_fall_damage;
+        g_settings.silent_link = g_orig_silent_link;
         g_overrides_saved = false;
     }
     control_fly_set(false);
@@ -469,9 +482,9 @@ static void compute_overall_stats(void) {
 static void enter_restoring(uint64_t now_ns) {
     compute_overall_stats();
     g_snap.has_results = g_snap.nresults > 0;
-    restore_overrides();
     g_tp_sent = false;
     if (g_snap.cfg.mode == BENCH_MODE_SPOT) {
+        restore_overrides();
         g_snap.phase = g_cancelled_run ? BENCH_CANCELLED : BENCH_DONE;
         menu_open_page(15);
         return;
@@ -526,6 +539,7 @@ static void finish_measuring_route(uint64_t now_ns, double elapsed_s) {
 bool bench_start(const BenchConfig *cfg) {
     if (!cfg) return false;
     if (framepace_title_ui() || framepace_loading_ui() || framepace_menu_ui()) return false;
+    if (control_tp_status(NULL, 0) == 1) return false;
     float pos[3];
     if (!control_tp_link_pos(pos)) return false;
     pthread_mutex_lock(&g_lock);
@@ -706,6 +720,7 @@ void bench_frame(uint64_t frame) {
         if (!g_tp_sent) {
             if (control_tp_request(g_orig_pos[0], g_orig_pos[1], g_orig_pos[2])) g_tp_sent = true;
             else if (elapsed >= 2.0) {
+                restore_overrides();
                 g_snap.phase = g_cancelled_run ? BENCH_CANCELLED : BENCH_DONE;
                 menu_open_page(15);
             }
@@ -713,6 +728,7 @@ void bench_frame(uint64_t frame) {
         }
         int st = control_tp_status(NULL, 0);
         if (st == 2 || st == 3 || elapsed >= 15.0) {
+            restore_overrides();
             g_snap.phase = g_cancelled_run ? BENCH_CANCELLED : BENCH_DONE;
             menu_open_page(15);
             LOG("[benchmark] finished (%s), %d routes recorded\n",
@@ -733,6 +749,9 @@ RT_ON_RESET(bench_reset) {
         g_settings.vsync = g_orig_vsync;
         g_settings.frame_gen = g_orig_frame_gen;
         g_settings.perf_overlay = g_orig_perf_overlay;
+        g_settings.god_mode = g_orig_god_mode;
+        g_settings.no_fall_damage = g_orig_no_fall_damage;
+        g_settings.silent_link = g_orig_silent_link;
         g_overrides_saved = false;
     }
     g_snap.phase = BENCH_IDLE;
