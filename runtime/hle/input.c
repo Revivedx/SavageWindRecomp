@@ -377,6 +377,8 @@ static bool dualstick_on(void) {
            !menu_input_captured() && !framepace_menu_ui() && !framepace_title_ui();
 }
 
+static bool mirrored_world_active() { return g_settings.mirrored_world; }
+
 // runtime/hle/framepace.c rt_vfr_update, once a frame: the mouse's motion since the last frame, over the frame's
 // length (ratio: its VFR ratio, which the cameras multiply their turn by)
 void input_cam_frame(float ratio) {
@@ -397,6 +399,7 @@ void input_cam_frame(float ratio) {
         cam_mouse = false;
         return;
     }
+    if (mirrored_world_active() && !pc_menu_active) dx = -dx;
     double k = CAM_DEG_PER_COUNT * g_settings.mouse_sens / (CAM_DEG_PER_TILT * (ratio > 0.05f ? ratio : 0.05f));
     cam_vx = (float)(dx * k);
     cam_vy = (float)(-dy * k * CAM_YAW_PER_PITCH * g_settings.mouse_sens_y * (g_settings.mouse_invert_y ? -1 : 1));  // (Controls > Mouse vertical sensitivity)
@@ -1417,7 +1420,7 @@ static void fill_state(Cpu *c) {
     // Mirrored world (Gameplay page): the scene is flipped left to right (runtime/nvn/vulkan/exec.c scene_post), so in
     // play left and right on the sticks, the keys and the mouse go the other way; the game's menus and the overlay
     // are not flipped (the gyroscope's turn: runtime/hle/motion.c lr_inverted)
-    if (mirrored_world_active() && !in_menu && !framepace_menu_ui() && !framepace_title_ui()) { lx = -lx, rx = -rx; }
+    if (mirrored_world_active() && !in_menu && !framepace_menu_ui() && !framepace_title_ui()) lx = -lx, rx = -rx;
     control_input_apply(&b, &lx, &ly, &rx, &ry);
     // (after the control endpoint's buttons and sticks: a scripted press latches as a player's does)
     b = toggle_sprint(b, lx, ly, in_play);
