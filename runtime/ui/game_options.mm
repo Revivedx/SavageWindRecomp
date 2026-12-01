@@ -1434,6 +1434,10 @@ void build_items(void) {
                        "In the game's menus, pressing past the last item goes to the first, and back.",
                        [](const Item &) { return (int)g_settings.menu_wrap; },
                        [](const Item &, int x) { g_settings.menu_wrap = x; }, 0));
+    v.push_back(toggle(P_CONTROLS, "Xbox menu confirm/back",
+                       "Use the bottom button (Xbox A) to confirm and the right button (Xbox B) to go back in Savage Wind menus without swapping in-game controls.",
+                       [](const Item &) { return (int)g_settings.menu_xbox_ab; },
+                       [](const Item &, int x) { g_settings.menu_xbox_ab = x; }, 0));
     v.push_back(toggle(P_CONTROLS, "Prompts follow action bindings",
                        "In play, prompts show the buttons you bound, the rune's in its own spot.",
                        [](const Item &) { return (int)g_settings.prompts_follow; },
@@ -2379,8 +2383,9 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text 
                                             "Show the map completion rate", "Discord Rich Presence", "Achievements"};
 // (the stick dead zones too: only the game's Options screen had them, and it opens this menu now, #1337)
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
-                                            "Menus wrap around", "Left stick dead zone", "Right stick dead zone",
-                                            "Right stick menu debounce", "Motion source", "Motion sensitivity",
+                                            "Menus wrap around", "Xbox menu confirm/back", "Left stick dead zone",
+                                            "Right stick dead zone", "Right stick menu debounce", "Motion source",
+                                            "Motion sensitivity",
                                             "Vertical motion sensitivity", "Invert motion", "Lean to turn",
                                             "Shrine keyboard gyro", "Shrine mouse drag"};
 static const char *const k_f1_access[] = {"Colour vision", "Correction strength", "Dialogue text size"};

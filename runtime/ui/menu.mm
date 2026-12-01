@@ -132,7 +132,7 @@ void menu_tabs_focus(bool first_tab);
 static void set_open(bool open) {
     if (open == g_open.load()) return;
     if (open) {
-        g_ab_swapped_open.store(bind_ab_swapped());
+        g_ab_swapped_open.store(bind_ab_swapped() || g_settings.menu_xbox_ab);
         g_open.store(true);
     }
     input_reset();  // clear stale inputs while the overlay still owns them
@@ -186,7 +186,7 @@ static ImGuiKey key_from_scancode(SDL_Scancode sc) {
 // one confirms and the right one goes back: in the menu as they were when it opened (g_ab_swapped_open), in the name
 // entry and the console (the menu closed) as they are.
 static ImGuiKey key_from_pad(Uint8 b) {
-    bool swapped = g_open.load() ? g_ab_swapped_open.load() : bind_ab_swapped();
+    bool swapped = g_open.load() ? g_ab_swapped_open.load() : (bind_ab_swapped() || g_settings.menu_xbox_ab);
     if (swapped && (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_SOUTH))
         b = b == SDL_GAMEPAD_BUTTON_EAST ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST;
     switch (b) {
