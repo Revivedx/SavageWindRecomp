@@ -38,8 +38,11 @@
 // world first loads: each of the placement manager's two traverse results lists every object near enough to exist in
 // a first array of 4096, and the mass renderer copies the ones without an actor of their own into its list of 3400
 // (in a work heap of at most 20 MiB). A longer draw distance fills them, and the objects past the end of either list
-// are silently left out: no actor, not drawn. The mass renderer's list fills first: at 2x in front of Hyrule Castle
-// it was full (3400 of 3400; 3695 with room), the first lists at 3925 of 4096 (SAVAGEWIND_OBJCAP_PROBE, Link still).
+// are silently left out: no actor, not drawn. Peaks (SAVAGEWIND_OBJCAP_PROBE, Link still, 2026-12-01): High's 1.15
+// at Rito Village 2088 and 1967, in front of Hyrule Castle 2452 and 2357; at 2x there 3925 and the mass renderer's
+// list full (3694 with room), and the castle town's wall by Link and its banners were missing; at 2x with the
+// nearer actors taken to 4000 m outside the Shrine of Resurrection both full (5790 and 4750 with room). The lists
+// are made once a start (far teleports keep them).
 // The area in range grows with the square of the distance, so above 1 at start the three are k^2 times the game's (k
 // the factor at start, nothing below the game's), and the game's heap grows by OBJCAP_ENTRY bytes per added mass
 // renderer entry (kernel.c kernel_memory_setup), so the heaps the world takes from it afterwards keep their room.
