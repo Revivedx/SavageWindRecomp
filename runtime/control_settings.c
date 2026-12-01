@@ -60,7 +60,7 @@ static const Setting settings[] = {
     I(hdr_ui_nits, 0, 1000, NULL),
     I(fov, 50, 200, NULL), I(hud_size, 0, 150, NULL), I(text_size, 85, 150, NULL), B(dynamic_hud),
     B(hud_hide_hearts), B(hud_hide_stamina), B(hud_hide_abilities), B(hud_hide_minimap),
-    B(hud_hide_sensors), B(hud_hide_enemy_bars), B(hud_hide_prompts),
+    B(hud_hide_sensors), B(hud_hide_enemy_bars), B(hud_hide_prompts), B(transparent_gfx_menu),
     I(menu_speed, 70, 300, NULL), B(bloom), B(depth_of_field),
     B(map_zoom_blur),
     B(ambient_occlusion), B(local_lights), B(light_shafts),

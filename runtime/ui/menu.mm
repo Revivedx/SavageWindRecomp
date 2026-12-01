@@ -947,6 +947,8 @@ static void tab_display(void) {
         rt_cost_note();
     }
     draw_vram_bar();
+    opt_toggle("Transparent graphics menu", &g_settings.transparent_gfx_menu, false,
+               "Keep the game visible behind the in-game menu while adjusting Video, Colour, and HDR settings.");
     opt_section("Display");
     bool fs = g_settings.fullscreen;
     if (opt_toggle("Fullscreen", &fs, false, "Fills the screen. Also: F11, Alt+Enter or Cmd+Ctrl+F.")) {
@@ -3515,8 +3517,10 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     gyro_scene_draw(io, gyro_scene, gyro_scene_show && !open && !kbd && !sizes && !con && !input_tilt_active());
 
     if (open) {
-        // dim the game behind the menu
-        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 110));
+        bool gfx_see_through = g_settings.transparent_gfx_menu && g_tab == 0;
+        // dim the game behind the menu unless the player wants a live view behind Video/Colour/HDR
+        if (!gfx_see_through)
+            ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 110));
         // the window: Savage Wind Configuration's layout (SWMM+'s look, ui_theme.h) - a header with the name and a
         // close X (B / Esc too), the sidebar and the page, a bar of hints at the foot. ("Title screen" -
         // rt_request_reboot(RT_REBOOT_TITLE) - is to find a new home; user 2026-10-11.)
@@ -3526,6 +3530,10 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+        if (gfx_see_through) {
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.09f, 0.11f, 0.54f));
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.08f, 0.09f, 0.11f, 0.24f));
+        }
         ImGui::Begin("##menu", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
         ImGui::PopStyleVar(2);
         ImFont *keep_big = g_font_big;  // (the window in the menu's font; header() uses g_font_big)
@@ -3534,8 +3542,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImDrawList *dl = ImGui::GetWindowDrawList();
         ImVec2 wp = ImGui::GetWindowPos();
         float head = 42 * u, foot = 28 * u, r = ImGui::GetStyle().WindowRounding;
-        dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + head), UI_BASE, r, ImDrawFlags_RoundCornersTop);
-        dl->AddRectFilled(ImVec2(wp.x, wp.y + h - foot), ImVec2(wp.x + w, wp.y + h), UI_BASE, r, ImDrawFlags_RoundCornersBottom);
+        ImU32 bar_bg = gfx_see_through ? IM_COL32(0x14, 0x16, 0x1a, 175) : UI_BASE;
+        dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + head), bar_bg, r, ImDrawFlags_RoundCornersTop);
+        dl->AddRectFilled(ImVec2(wp.x, wp.y + h - foot), ImVec2(wp.x + w, wp.y + h), bar_bg, r, ImDrawFlags_RoundCornersBottom);
         {   // header: the wordmark, "Settings", the close X
             float wm_h = 20 * u;
             ui_draw_wordmark(dl, ImVec2(wp.x + 16 * u, wp.y + (head - wm_h) * 0.5f), wm_h, false);
@@ -3573,6 +3582,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::PopFont();
         g_font_big = keep_big;
         ImGui::End();
+        if (gfx_see_through) ImGui::PopStyleColor(2);
         osk_draw(g_font_big, scale);  // (a text field activated with the controller)
     }
 

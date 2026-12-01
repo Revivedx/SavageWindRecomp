@@ -675,6 +675,7 @@ void settings_load(void) {
         else if (!strcmp(key, "hud_hide_enemy_bars")) g_settings.hud_hide_enemy_bars = atoi(val) != 0;
         else if (!strcmp(key, "enemy_hp_numbers")) g_settings.enemy_hp_numbers = atoi(val) != 0;
         else if (!strcmp(key, "hud_hide_prompts")) g_settings.hud_hide_prompts = atoi(val) != 0;
+        else if (!strcmp(key, "transparent_gfx_menu")) g_settings.transparent_gfx_menu = atoi(val) != 0;
         else if (!strcmp(key, "menu_speed")) g_settings.menu_speed = atoi(val);  // (percent)
         else if (!strcmp(key, "handheld_setup")) g_settings.handheld_setup = atoi(val) != 0;
         else if (!strcmp(key, "draw_distance")) {
@@ -1057,6 +1058,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "hud_hide_enemy_bars = %d\n", g_settings.hud_hide_enemy_bars ? 1 : 0);
     fprintf(f, "enemy_hp_numbers = %d\n", g_settings.enemy_hp_numbers ? 1 : 0);
     fprintf(f, "hud_hide_prompts = %d\n", g_settings.hud_hide_prompts ? 1 : 0);
+    fprintf(f, "transparent_gfx_menu = %d\n", g_settings.transparent_gfx_menu ? 1 : 0);
     fprintf(f, "menu_speed = %d\n", g_settings.menu_speed);
     if (g_settings.handheld_setup) fprintf(f, "handheld_setup = 1\n");
     int dd = g_settings.draw_distance;

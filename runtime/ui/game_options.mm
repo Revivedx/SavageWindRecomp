@@ -455,6 +455,10 @@ void build_items(void) {
     };
     v.push_back(gp);
     v.push_back(button(P_VIDEO, "Advanced options", "Draw distance, upscaler, anti-aliasing, shadows, bloom and more.", "Open", A_PAGE, P_VIDEO_ADV));
+    v.push_back(toggle(P_VIDEO, "Transparent graphics menu",
+                       "Keep the game visible behind the in-game menu while adjusting Video, Colour, and HDR settings.",
+                       [](const Item &) { return (int)g_settings.transparent_gfx_menu; },
+                       [](const Item &, int x) { g_settings.transparent_gfx_menu = x; }, 0));
     v.push_back(toggle(P_VIDEO, "Fullscreen", "Fills the screen. Also F11 or Alt+Enter.",
                        [](const Item &) { return (int)g_settings.fullscreen; },
                        [](const Item &, int x) { g_settings.fullscreen = x; menu_request_window_apply(); }, 0));
