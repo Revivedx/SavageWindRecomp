@@ -130,8 +130,8 @@ static bool ui_pane_child(uint64_t parent, uint64_t pane) {
 }
 
 // SAVAGEWIND_LOG_MIRROR=1: the panes of a layout whose markers are mirrored (name, x and y in layout units, hidden),
-// MainScreen3D_00's (which 0) or the full world map's (AppMap, 1), each time its visible top-level panes change, to see
-// which of them are the markers
+// MainScreen3D_00's (which 0), the full world map's (AppMap, 1) or the minimap's (AppMap in play, 2), each time its
+// visible top-level panes change, to see which of them are the markers
 static void ui_mirror_log_tree(uint64_t pane, int depth, int *budget) {
     if (!ui_range(pane, 0xd0) || depth > 8 || --*budget < 0) return;
     LOG("[mirror] %*s%.24s x %.1f y %.1f%s\n", 2 * depth, "", (const char *)(uintptr_t)(pane + 0xb8),
@@ -147,8 +147,8 @@ static void ui_mirror_log(uint64_t root, int which) {
     static int log = -1;
     if (log < 0) log = getenv("SAVAGEWIND_LOG_MIRROR") != NULL;
     if (!log || !ui_range(root, 0x30)) return;
-    static uint64_t last[2];
-    static unsigned dumps[2];
+    static uint64_t last[3];
+    static unsigned dumps[3];
     uint64_t h = 1469598103934665603ull, head = root + 0x20, link = *(uint64_t *)(uintptr_t)(root + 0x28);
     for (int k = 0; k < 256 && link != head && ui_range(link, 16); k++) {
         if (ui_range(link - 8, 0x60) && *(uint8_t *)(uintptr_t)(link - 8 + 0x58) & 1) h = (h ^ link) * 1099511628211ull;
@@ -156,7 +156,7 @@ static void ui_mirror_log(uint64_t root, int which) {
     }
     if (h == last[which] || dumps[which] >= 64) return;
     last[which] = h, dumps[which]++;
-    LOG("[mirror] %s:\n", which ? "AppMap (world map)" : "MainScreen3D_00");
+    LOG("[mirror] %s:\n", which == 2 ? "AppMap (minimap)" : which ? "AppMap (world map)" : "MainScreen3D_00");
     int budget = which ? 1024 : 256;  // (the map: every icon in view)
     ui_mirror_log_tree(root, 0, &budget);
 }
@@ -164,12 +164,13 @@ static void ui_mirror_log(uint64_t root, int which) {
 // A group of markers rather than one: a pane with children, at its parent's place (no translation of its own copies
 // the parent's global x and y exactly). The enemies' gauges and the NPCs' names are such groups, one child for each
 // enemy or NPC on screen; a lone marker (an item's name) is moved to where the game projected it. On the world map
-// (HUD_MAP) any null pane (N_) with children is one too: a container there may carry the map's scroll, so its own
-// place says nothing about where its icons are, and moved whole it would keep them in their unmirrored order.
+// (HUD_MAP, and the minimap: HUD_MINIMAP) any null pane (N_) with children is one too: a container there may carry the
+// map's scroll, so its own place says nothing about where its icons are, and moved whole it would keep them in their
+// unmirrored order.
 static bool ui_mirror_group(uint64_t parent, uint64_t pane) {
     if (!ui_range(parent, 0x90) || !ui_range(pane, 0xc0)) return false;
     if (*(uint64_t *)(uintptr_t)(pane + 0x28) == pane + 0x20) return false;  // (no children)
-    if ((layout_scope & HUD_MAP) && !memcmp((const char *)(uintptr_t)(pane + 0xb8), "N_", 2)) return true;
+    if ((layout_scope & (HUD_MAP | HUD_MINIMAP)) && !memcmp((const char *)(uintptr_t)(pane + 0xb8), "N_", 2)) return true;
     return *(float *)(uintptr_t)(pane + 0x7c) == *(float *)(uintptr_t)(parent + 0x7c) &&
            *(float *)(uintptr_t)(pane + 0x8c) == *(float *)(uintptr_t)(parent + 0x8c);
 }
@@ -185,12 +186,13 @@ static bool ui_map_panel(const char *name) {
 // move it to the mirrored side whole (hud_scale.h hud_mirror_dx). The panes under it still come through the gate
 // (mirror_inside), for Hide HUD elements. The full world map's markers (AppMap: its icons, labels and cursor) the same,
 // in a HUD_MAP scope, which exec.c moves only over the terrain it flipped; its panels (ui_map_panel) are left alone.
+// The HUD minimap's (the same AppMap in play) in a HUD_MINIMAP scope, about the minimap's centre over its flipped capture.
 // 0: the root, the game draws it; 1: drawn (or hidden) here; -1: not a marker.
 static int ui_mirror_marker(Cpu *c, void (*native)(Cpu *)) {
     uint64_t pane = c->x[0];
     if (pane == layout_mirror) return 0;
     if (!ui_pane_child(mirror_level, pane)) return -1;
-    if ((layout_scope & HUD_MAP) && ui_map_panel((const char *)(uintptr_t)(pane + 0xb8))) return -1;
+    if ((layout_scope & (HUD_MAP | HUD_MINIMAP)) && ui_map_panel((const char *)(uintptr_t)(pane + 0xb8))) return -1;
     if (hud_pane_hidden((const char *)(uintptr_t)(pane + 0xb8))) return 1;
     if (!(*(uint8_t *)(uintptr_t)(pane + 0x58) & 1)) return -1;  // (drawn as nothing: no scope)
     if (ui_mirror_group(mirror_level, pane)) {  // (the game draws the group; its children come back here as markers)
@@ -320,16 +322,18 @@ uint64_t ui_layout_begin(Cpu *c) {
     unsigned scope = kind;
     bool world_3d = kind == UI_LAYOUT_HUD && screen_is_named(screen, "MainScreen3D_00");
     if (world_3d && g_settings.wide_view) scope |= HUD_WORLD_3D;
-    // (Mirrored world: MainScreen3D_00's markers, and the full world map's, HUD_MAP; the screen's layout at +0x30, its
-    // root pane at +0x18; ui_mirror_marker)
+    // (Mirrored world: MainScreen3D_00's markers, the full world map's, HUD_MAP, and the minimap's, HUD_MINIMAP; the
+    // screen's layout at +0x30, its root pane at +0x18; ui_mirror_marker)
     bool world_map = screen == slots[0x2a] && kind == UI_LAYOUT_MENU;
+    bool minimap = screen == slots[0x2a] && is_minimap;
     uint64_t root = 0;
-    if ((world_3d || world_map) && g_settings.mirrored_world && ui_range(screen, 0x38)) {
+    if ((world_3d || world_map || minimap) && g_settings.mirrored_world && ui_range(screen, 0x38)) {
         uint64_t layout = *(uint64_t *)(uintptr_t)(screen + 0x30);
         if (ui_range(layout, 0x20)) root = *(uint64_t *)(uintptr_t)(layout + 0x18);
         if (!ui_range(root, 0xf8)) root = 0;
         if (root && world_map) scope |= HUD_MAP;
-        ui_mirror_log(root, world_map);
+        if (root && minimap) scope |= HUD_MINIMAP;
+        ui_mirror_log(root, minimap ? 2 : world_map);
     }
     if (!nvn_ui_scope(commands, scope)) return 0;
     layout_kind = kind; layout_screen = screen; layout_is_minimap = is_minimap;

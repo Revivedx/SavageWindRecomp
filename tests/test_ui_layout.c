@@ -328,11 +328,28 @@ int main(void) {
         }
         r = rec_at((uint64_t)(uintptr_t)r + r->size); assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
         assert(!layout_mirror && !mirror_level && !mirror_inside && !mirror_entry);
-        // The minimap (the same screen in play) is no world map: no markers moved there
-        pause_menu = false; at = cb->mem + cb->used;
+        // The minimap (the same screen in play): the same markers, in its own HUD_MINIMAP scope (exec.c moves them about
+        // the minimap's centre, not the screen's); with Mirrored world off, the HUD's scope as before
+        pause_menu = false;
+        previous_calls = calls; at = cb->mem + cb->used;
         rt_ui_layout_draw(&c, native_tree_layout);
-        assert(scope_at(at) == UI_LAYOUT_HUD);
+        assert(calls == previous_calls + 8);
+        const unsigned mini = UI_LAYOUT_HUD | HUD_MINIMAP, mini_marker = mini | HUD_MIRROR;
+        r = rec_at(at); assert(r->op == CMD_UI_SCOPE && r->x[0] == mini);
+        for (int i = 0; i < 3; i++) {
+            r = rec_at((uint64_t)(uintptr_t)r + r->size);
+            assert(r->op == CMD_UI_SCOPE && r->x[0] == mini_marker && hud_anchor_float(r->x[1]) == anchors[i]);
+            r = rec_at((uint64_t)(uintptr_t)r + r->size); assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+        }
+        r = rec_at((uint64_t)(uintptr_t)r + r->size); assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+        assert(!layout_mirror && !mirror_level && !mirror_inside && !mirror_entry);
+        // An icon 40 right of a minimap centred at 500 goes 40 left of it: its view 540 -> 460
+        float mini_view[12] = {1, 0, 0, 540, 0, 1, 0, 0, 0, 0, 1, -989};
+        hud_mirror_view(mini_view, hud_mirror_dx(540 - 500));
+        assert(mini_view[3] == 460);
         g_settings.mirrored_world = false;
+        at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_tree_layout);
+        assert(scope_at(at) == UI_LAYOUT_HUD);
         ST64(screen + 0x30, 0); ST64(slots + 8 * 0x2a, 0); ST64(slots + 8 * 0x25, screen);
     }
     for (int i = 0; i < 40; i++) hud_scope_enter(&scope, UI_LAYOUT_CONTEXT);
