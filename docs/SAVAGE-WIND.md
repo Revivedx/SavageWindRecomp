@@ -2158,10 +2158,21 @@ from the driver's reports, `SAVAGEWIND_REFLEX_STATS=120` in both; the frame colu
 
 Reflex takes 7.6 ms off at 60, 13.9 ms when the GPU is the limit and 4.7 ms with frame generation (the drawn frames'
 latency), and next to nothing when the CPU is the limit. The cost is in the evenness: in those three cases the 1 % low
-drops by 3.5 to 6.4 fps and the 99th percentile frame time rises by about 1 ms (the frame's start follows the driver's
-sleep, no longer the pacer's grid), so it stays off by default. Video memory is the same. Frame rate 30, 60, 90 and 120 with Reflex
-on: `frames 10` 30.00, 59.98, 90.00, 119.97; the game's clock ran 0.9995 to 1.0013 game hours a minute with it on and
-0.9995 to 1.0005 off (the clock unfrozen for 50 s at each rate). All frames reported had their six markers (99 % of the frames drawn: the last of each report is still in
+and 99th percentile frame times are 0.7 to 1.3 ms longer (the frame's start follows the driver's sleep, no longer the
+pacer's grid). In fps that is 3.5 to 6.4 off the 1 % low at these rates, and more at high frame rates, where 1 ms is a
+larger share of a frame (17.5 fps at ~180 fps, GPU-limited, on the final build below). So it stays off by default.
+Video memory is the same.
+
+The table is from the build before the last code change, which only made the Reflex calls take the swapchain's lock
+(the validation layer's threading check). The final build gave the same picture, at 2560x1440 (latency mean; 1 % low;
+p99 frame time; Off -> On): at 60, 33.6 -> 26.2 ms; 58.3 -> 54.3 fps; 17.2 -> 18.4 ms. GPU-limited (upscaler Off,
+render scale 200 %, ~182 fps): 21.6 -> 15.7 ms; 146.1 -> 128.6 fps; 6.8 -> 7.8 ms; frames over 25 ms 5 -> 9. With frame
+generation: 35.9 -> 31.4 ms; 58.7 -> 54.6 fps; 17.0 -> 18.3 ms. CPU-limited (~187 fps): 17.2 -> 17.2 ms; 140.6 -> 140.8
+fps; 7.1 -> 7.1 ms.
+
+Frame rate 30, 60, 90 and 120 with Reflex on (final build): `frames 10` 30.00, 59.98, 90.00, 119.97; the game's clock
+ran 0.9995 to 1.0013 game hours a minute with it on and 0.9995 to 1.0005 off (the clock unfrozen for 50 s at each
+rate). All frames reported had their six markers (99 % of the frames drawn: the last of each report is still in
 flight).
 
 ## Colour grading (Options > Colour)
