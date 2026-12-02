@@ -1622,6 +1622,9 @@ static uint64_t map_chrome_frame = UINT64_MAX;
 static NvnTexture *map_mirror_target;
 static uint64_t map_mirror_frame = UINT64_MAX, map_mirrored_frame = UINT64_MAX;
 static void map_background_before_cursor(bool terrain);
+// ... and the HUD minimap's terrain capture, drawn into since it was last flipped (minimap_mirror_capture)
+static NvnTexture *minimap_capture;
+static bool map_mirror_image(TexBackend *b, int slot);
 
 static VkImageView post_view(TexBackend *d);
 // The motion target for a pass writing `depth` (minw x minh: the pass's size): the internal-resolution scene depth's
@@ -5356,10 +5359,17 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     // The world map's stamps (#514) and its other 2D sprites: no projection, four values of their own (a stamp: its
     // place in the stamp atlas), then a 2D transform straight to clip space, the sprite's place on the 16:9 screen (rows
     // x: scale 0 0 offset, y: 0 scale 0 offset, 0 0 0 -1). (The same shader's whole-screen quads, scale 2, aren't.)
-    bool map_sprite = (shape != 1 || map_flipped) && size >= 64 && g[4] > 0 && g[4] < 1 && !g[5] && !g[6] && !g[8] &&
+    // The minimap in play draws the stamps with the same sprites (fs b520e54424fafa3e in 1.9.0). They narrow the same
+    // way and then follow the minimap's panes: HUD size around the minimap's anchor and HUD at edges to the window's
+    // corner. Left as they were, a stamp sat away from its place on the minimap and drifted as Link moved, out of the
+    // minimap at a HUD size other than 100 % (16:9 too); on a 21:9 window without HUD at edges it wasn't drawn at all.
+    bool full_map = framepace_map_ui(); 
+    bool minimap = !full_map && !hud_native_layout() && !framepace_menu_ui() && !framepace_title_ui() &&
+                   !framepace_loading_ui();
+    bool map_sprite = ((full_map ? shape != 1 : minimap) || map_flipped) && size >= 64 && g[4] > 0 && g[4] < 1 && !g[5] && !g[6] && !g[8] &&
                       g[9] > 0 && g[9] < 1 && !g[10] && !g[12] && !g[13] && !g[14] && g[15] == -1 && framepace_map_ui();
     bool sprite_mirror = map_sprite && map_flipped;
-    if (shape == 1 && hud_s == 1 && !mirror && !sprite_mirror) return false;
+    if ((full_map ? shape == 1 : !minimap) && hud_s == 1 && !mirror && !sprite_mirror) return false;
     bool world_3d = (hud_scope.kind & HUD_WORLD_3D) != 0;
     int edge_mode = hud_edges_now(shape);
     bool hud_edge_active = edge_mode != 0;
@@ -5373,7 +5383,7 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     // ui2d text combines the projection and each label's position into this smaller, Y-flipped matrix.
     // A cached 16:9 projection can survive a live resize; scale the whole X row so glyph widths and
     // positions follow the widened HUD together.
-    if (shape >= 1 && size == 128 && g[0] > 0 && g[5] < 0 && g[14] == -1 && g[15] > 0 &&
+    if ((full_map ? shape != 1 : minimap) && size == 128 && g[0] > 0 && g[5] < 0 && g[14] == -1 && g[15] > 0 &&
         !g[1] && !g[2] && !g[4] && !g[6] && !g[8] && !g[9] && !g[12] && !g[13] &&
         fabsf(-g[5] / g[0] - 16.0f / 9.0f) < 0.002f) {
         float text_matrix[32];
@@ -7406,6 +7416,7 @@ void vk_exec_reset(void) {
     map_chrome_frame = UINT64_MAX;
     map_mirror_target = NULL;
     map_mirror_frame = map_mirrored_frame = UINT64_MAX;
+    minimap_capture = NULL;
     oq_counting = false;
     oq_nrun = oq_nreports = 0;  // (pending reports pointed at the old boot's memory)
     ngw = 0;
@@ -9451,6 +9462,28 @@ static void map_hold_copy(TexBackend *b, bool save) {
 }
 RT_ON_RESET(map_hold_reset) { map_hold.valid = false; }
 
+// Gameplay > Mirrored world, the HUD minimap: AppMap draws the map's tiles around Link into its terrain capture (288x288,
+// the 192x192 pane at 1.5x: textures.c RS_MAP), then puts that through the round mask onto the HUD. Before the first
+// draw reading what was drawn into it, the capture is flipped left to right about its centre, where Link is (post
+// image 37), so the minimap shows the mirrored world. Once per drawing into it: a capture kept over several frames
+// isn't flipped back.
+static bool minimap_capture_is(const NvnTexture *t) {
+    return t && t->target == 1 && t->width == 288 && t->height == 288 && t->format == 0x3d;
+}
+static void minimap_mirror_capture(Prog *pr) {
+    if (!rt_mirror()) { minimap_capture = NULL; return; }
+    NvnTexture *rt = st.rt.ncolor > 0 ? st.rt.color[0] : NULL;
+    if (minimap_capture_is(rt)) { minimap_capture = rt; return; }  // (drawn into: flipped before it is read)
+    if (!minimap_capture) return;
+    for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
+        // if (shader_texture_object(1, &pr->fi->tex[i]) != minimap_capture) continue; 
+        TexBackend *b = vk_tex(minimap_capture, true);
+        minimap_capture = NULL;  // (tried once: a failed flip leaves it as it was)
+        map_mirror_image(b, 37);
+        return;
+    }
+}
+
 static void draw_(CmdRec *r, bool indexed) {
     if (profd) prof_tp_ = SDL_GetTicksNS();
     ProfZone pz0 = PZ_NOW();
@@ -9640,6 +9673,7 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
     map_background_before_cursor(map_terrain);
+    minimap_mirror_capture(pr);
     if (g_debug_frame) { debug_draw(pr, r, indexed); ps.dbg_draws++; }
     {   // (debugging) SAVAGEWIND_LOG_FS_CB=<fs hash>:<k>:<first float>:<count>: each frame, those floats of fragment cbuf k
         // (c[k], as the debug frame's fcb<k>) at the first draw of that shader: a parameter's course over a scripted walk
@@ -10950,21 +10984,22 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
 // Post image `i` at w x h in format f (kept until the size or format changes). 0, 1: SMAA edges / weights, 2: SMAA
 // output, 3, 4: FSR EASU / RCAS of the presented image; 5, 6: FSR EASU / RCAS of the 3D scene, 7: its CAS
 // sharpening (scene_post), 32: its colour grading, 33: the map background before cursor UI, 34: its DLSS output,
-// 35: DLSS's motion vectors (dlss_scene), 36: the mirrored map's flipped copy (map_mirror_image).
-enum { POST_IMAGES = 37 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
+// 35: DLSS's motion vectors (dlss_scene), 36 / 37: the mirrored map's and minimap's flipped copies (map_mirror_image).
+enum { POST_IMAGES = 38 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
                             //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa)
 static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
 static TexBackend *post_image(int i, uint32_t w, uint32_t h, VkFormat f) { return post_image_ex(i, w, h, f, 0); }
-// Gameplay > Mirrored world: image `b` flipped left to right in place, through post image 36 (a mirrored blit there,
-// copied back): about its centre, where the map's 16:9 layout is centred at every window shape. False: left as it was.
-static bool map_mirror_image(TexBackend *b) {
+// Gameplay > Mirrored world: image `b` flipped left to right in place, through post image `slot` (a mirrored blit
+// there, copied back): about its centre, where the map's 16:9 layout is centred at every window shape (the minimap's
+// capture: where Link is). False: left as it was.
+static bool map_mirror_image(TexBackend *b, int slot) {
     if (!b || !b->image || b->samples != 1 || b->aspect != VK_IMAGE_ASPECT_COLOR_BIT) return false;
     VkFormatProperties fp;
     vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
     VkFormatFeatureFlags blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
     if ((fp.optimalTilingFeatures & blit) != blit) return false;
     vk_end_pass();
-    TexBackend *m = post_image_ex(36, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    TexBackend *m = post_image_ex(slot, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     if (!m) return false;
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
@@ -11003,7 +11038,7 @@ static void map_background_before_cursor(bool terrain) {
     }
     if (!terrain && map_mirror_frame == frame) {
         map_mirror_frame = UINT64_MAX;  // (tried once: later draws are over the terrain)
-        if (map_mirror_image(map_mirror_target->backend)) map_mirrored_frame = frame;
+        if (map_mirror_image(map_mirror_target->backend, 36)) map_mirrored_frame = frame;
     }
     NvnTexture *rt = st.rt.ncolor == 1 ? st.rt.color[0] : NULL;
     if (!rt) return;
