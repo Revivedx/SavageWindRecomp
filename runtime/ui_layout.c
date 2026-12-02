@@ -34,13 +34,8 @@ int ui_layout_map_mode(uint64_t screen) {
 static _Thread_local unsigned pane_draw_depth, layout_kind;  // (the scope of the layout being drawn, and its screen:)
 static _Thread_local uint64_t layout_screen;
 static _Thread_local bool layout_is_minimap;
-static _Thread_local unsigned layout_scope;  // (the screen's scope kind, ui_layout_begin)
-static _Thread_local bool layout_mirror;     // (MainScreen3D_00 with Gameplay > Mirrored world: ui_mirror_pane)
-static _Thread_local unsigned mirror_level;
-static _Thread_local uint64_t mirror_entry;
 RT_ON_RESET(ui_layout_reset) {
     pane_draw_depth = 0; layout_kind = UI_LAYOUT_NONE; layout_screen = 0; layout_is_minimap = false;
-    layout_scope = 0; layout_mirror = false; mirror_level = 0; mirror_entry = 0;
 }
 
 static bool any_hud_hidden(void) {
@@ -115,50 +110,6 @@ bool ui_scope_frame_up(void) {
     return t && plat_now_ns() - t < 150000000ull;
 }
 
-// Gameplay > Mirrored world (prototype): the scene is flipped after the game draws it (vulkan/exec.c scene_post), the
-// HUD isn't. MainScreen3D_00's panes are placed over the world (an enemy's gauge, an item's name), so each of its
-// markers - a subtree at SAVAGEWIND_MIRROR_LEVEL (2: under the layout's root) - is bracketed with HUD_MIRROR. On the
-// GPU (exec.c hud_patch) the marker goes to the mirrored side about its first draw's centre, its panes and text the
-// right way round. Every pane of the layout comes through here, a level down for each parent: the native draw
-// re-enters the gate once for the pane itself (mirror_entry), then once for each child.
-// SAVAGEWIND_LOG_MIRROR=1: each pane name the first time at each level.
-static bool ui_mirror_pane(Cpu *c, void (*native)(Cpu *)) {
-    uint64_t pane = c->x[0];
-    const char *name = (const char *)(uintptr_t)(pane + 0xb8);
-    if (layout_kind == UI_LAYOUT_HUD && hud_pane_hidden(name)) return true;
-    static int want = -1, log = -1;
-    if (want < 0) {
-        const char *e = getenv("SAVAGEWIND_MIRROR_LEVEL");
-        want = e && atoi(e) > 0 ? atoi(e) : 2;
-    }
-    if (log < 0) log = getenv("SAVAGEWIND_LOG_MIRROR") != NULL;
-    mirror_level++;
-    if (log) {
-        static char seen[256][25];
-        static unsigned nseen;
-        char key[25];
-        snprintf(key, sizeof key, "%c%.23s", '0' + (char)(mirror_level < 10 ? mirror_level : 9), name);
-        bool known = false;
-        for (unsigned i = 0; i < nseen && !known; i++) known = !strcmp(seen[i], key);
-        if (!known && nseen < 256) {
-            memcpy(seen[nseen++], key, sizeof key);
-            LOG("[mirror] level %u: %.24s\n", mirror_level, name);
-        }
-    }
-    uint64_t commands = 0;
-    if (mirror_level == (unsigned)want) {
-        uint64_t wrapper = c->x[2];
-        if (ui_range(wrapper, 0xb8)) commands = *(uint64_t *)(uintptr_t)(wrapper + 0xb0);
-        if (commands && !nvn_ui_scope(commands, layout_scope | HUD_MIRROR)) commands = 0;
-    }
-    mirror_entry = pane;
-    native(c);
-    mirror_entry = 0;
-    if (commands) nvn_ui_scope(commands, UI_LAYOUT_NONE);
-    mirror_level--;
-    return true;
-}
-
 bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
 #ifdef SW_METAL
     return false;
@@ -167,11 +118,6 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
     if (output_window_shape() < 0.995f && ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
         !memcmp((const void *)(uintptr_t)(pane + 0xb8), "P_WallU_00", sizeof "P_WallU_00"))
         atomic_store_explicit(&scope_wall_ns, plat_now_ns(), memory_order_relaxed);
-    if (pane && pane == mirror_entry) {  // (ui_mirror_pane's own native call: the game draws the pane)
-        mirror_entry = 0;
-        return false;
-    }
-    if (layout_mirror && !pane_draw_depth && native && ui_range(pane, 0xf8)) return ui_mirror_pane(c, native);
     bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud ||
                         (g_settings.text_size >= 85 && g_settings.text_size <= 150 && g_settings.text_size != 100);
     if (pane_draw_depth || !native || (!scope_needed && !any_hud_hidden()) ||
@@ -225,7 +171,6 @@ uint64_t ui_layout_begin(Cpu *c) {
     return 0;
 #else
     bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud || g_settings.wide_view ||
-                        g_settings.mirrored_world ||
                         (g_settings.text_size >= 85 && g_settings.text_size <= 150 && g_settings.text_size != 100);
     if ((!scope_needed && !any_hud_hidden()) || !g_site.screen_mgr || strcmp(g_game_version, "1.9.0")) return 0;
     uint64_t manager = *(uint64_t *)(uintptr_t)g_site.screen_mgr;
@@ -251,7 +196,6 @@ uint64_t ui_layout_begin(Cpu *c) {
     if (!state[0x100] || state[0x102] || !state[0xfe] || state[0xff] == 2) return 0;
     if (!scope_needed) {  // (Hide HUD elements alone: the layout's kind for its panes, no scope of its own)
         layout_kind = kind; layout_screen = screen; layout_is_minimap = is_minimap;
-        layout_scope = 0; layout_mirror = false;
         return 0;
     }
     uint64_t context = c->x[1];
@@ -262,11 +206,10 @@ uint64_t ui_layout_begin(Cpu *c) {
     commands = *(uint64_t *)(uintptr_t)(commands + 0xb8);
     if (!ui_range(commands, 8)) return 0;
     unsigned scope = kind;
-    bool world_3d = kind == UI_LAYOUT_HUD && screen_is_named(screen, "MainScreen3D_00");
-    if (world_3d && g_settings.wide_view) scope |= HUD_WORLD_3D;
+    if (kind == UI_LAYOUT_HUD && g_settings.wide_view && screen_is_named(screen, "MainScreen3D_00"))
+        scope |= HUD_WORLD_3D;
     if (!nvn_ui_scope(commands, scope)) return 0;
     layout_kind = kind; layout_screen = screen; layout_is_minimap = is_minimap;
-    layout_scope = scope; layout_mirror = world_3d && g_settings.mirrored_world; mirror_level = 0;
     return commands;
 #endif
 }
@@ -277,14 +220,13 @@ void ui_layout_end(Cpu *c, uint64_t commands) {
 }
 
 void rt_ui_layout_draw(Cpu *c, void (*native)(Cpu *)) {
-    unsigned outer = layout_kind, outer_scope = layout_scope, outer_level = mirror_level;
+    unsigned outer = layout_kind;
     uint64_t outer_screen = layout_screen;
-    bool outer_minimap = layout_is_minimap, outer_mirror = layout_mirror;
+    bool outer_minimap = layout_is_minimap;
     uint64_t commands = ui_layout_begin(c);
     if (!hud_screen_hidden()) native(c);
     ui_layout_end(c, commands);
     layout_kind = outer; layout_screen = outer_screen; layout_is_minimap = outer_minimap;
-    layout_scope = outer_scope; layout_mirror = outer_mirror; mirror_level = outer_level;
 }
 
 // The layout draw thunk is also the quick replacement's (runtime/quick_replace.c rt_quick_replace_ui_draw, the same
