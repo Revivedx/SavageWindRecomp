@@ -163,6 +163,7 @@ typedef struct {
     int stick_cam_x, stick_cam_y;  // the right stick's camera speed, left and right / up and down, percent of the game's
     bool menu_stick_debounce;  // ignore horizontal right-stick rebound in menus
     float stick_deadzone[2];  // left, right stick: a controller's stick reads 0 within this much of full tilt (radial)
+    int rstick_rotation;      // RSTICK_ROT_*: rotate right analog stick input in 90-degree steps (hle/input.c)
     bool pc_bow;         // Mouse bow aiming: right button held aims the bow, a left click fires (runtime/pc_bow.h)
     bool mouse_camera;   // the mouse turns the camera (right stick); the cursor is held in the window while playing
     bool pc_cursor;      // mouse pointer in menus, inventory, quick selectors and the map
@@ -390,6 +391,7 @@ enum {
 };
 
 enum { GUARD_ACTION_ON, GUARD_ACTION_OFF, GUARD_ACTION_HOLD, GUARD_ACTION_COUNT };
+enum { RSTICK_ROT_0, RSTICK_ROT_90, RSTICK_ROT_180, RSTICK_ROT_270, RSTICK_ROT_COUNT };
 
 extern Settings g_settings;
 

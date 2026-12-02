@@ -56,6 +56,7 @@ Settings g_settings = {
     .stick_cam_x = STICK_CAM_DEFAULT,
     .stick_cam_y = STICK_CAM_DEFAULT,
     .stick_deadzone = {STICK_DEADZONE_DEFAULT, STICK_DEADZONE_DEFAULT},
+    .rstick_rotation = RSTICK_ROT_0,
     .fps_limit = FPS_DEFAULT,
     .precompile_shaders = true,
     .dlss_download = true,
@@ -161,6 +162,7 @@ static const char *const k_icons[ICONS_COUNT] = {"auto", "keyboard", "xbox", "pl
 const char *const g_motion_source_keys[MOTION_SOURCE_COUNT] = {"auto", "controller", "dsu", "off"};
 
 static const char *const k_button_layout[BUTTON_LAYOUT_COUNT] = {"auto", "nintendo", "swap_ab", "xbox", "swap_xy", "gamecube"};
+static const char *const k_rstick_rot[RSTICK_ROT_COUNT] = {"off", "90", "180", "270"};
 
 static const char *const k_quality[UPQ_COUNT] = {"ultra_quality", "quality", "balanced", "performance", "ultra_performance",
                                                  "native", "dynamic"};
@@ -512,6 +514,15 @@ void settings_load(void) {
         else if (!strcmp(key, "prompts_follow")) g_settings.prompts_follow = atoi(val) != 0;
         else if (!strcmp(key, "left_stick_deadzone")) g_settings.stick_deadzone[0] = (float)atof(val) / 100;  // (percent)
         else if (!strcmp(key, "right_stick_deadzone")) g_settings.stick_deadzone[1] = (float)atof(val) / 100;
+        else if (!strcmp(key, "rstick_rotation")) {
+            bool matched = false;
+            for (int i = 0; i < RSTICK_ROT_COUNT; i++)
+                if (!strcmp(val, k_rstick_rot[i])) { g_settings.rstick_rotation = i; matched = true; break; }
+            if (!matched) {
+                int v = atoi(val);
+                if (v >= 0 && v < RSTICK_ROT_COUNT) g_settings.rstick_rotation = v;
+            }
+        }
         else if (!strcmp(key, "menu_stick_debounce")) g_settings.menu_stick_debounce = atoi(val) != 0;
         else if (!strcmp(key, "mouse_bow")) g_settings.pc_bow = atoi(val) != 0;
         else if (!strcmp(key, "mouse_camera")) g_settings.mouse_camera = atoi(val) != 0;
@@ -977,6 +988,9 @@ bool settings_save_to(const char *path) {
     fprintf(f, "prompts_follow = %d\n", g_settings.prompts_follow);
     fprintf(f, "left_stick_deadzone = %.0f\n", g_settings.stick_deadzone[0] * 100);
     fprintf(f, "right_stick_deadzone = %.0f\n", g_settings.stick_deadzone[1] * 100);
+    fprintf(f, "rstick_rotation = %s\n",
+            k_rstick_rot[g_settings.rstick_rotation >= 0 && g_settings.rstick_rotation < RSTICK_ROT_COUNT
+                             ? g_settings.rstick_rotation : RSTICK_ROT_0]);
     fprintf(f, "menu_stick_debounce = %d\n", g_settings.menu_stick_debounce ? 1 : 0);
     fprintf(f, "mouse_camera = %d\n", g_settings.mouse_camera);
     fprintf(f, "mouse_bow = %d\n", g_settings.pc_bow);

@@ -238,6 +238,7 @@ const char *const k_icons[] = {"Automatic", "Keyboard", "Xbox", "PlayStation", "
 const char *const k_button_layout[BUTTON_LAYOUT_COUNT] = {
     "Automatic", "Nintendo", "Swap A / B", "Xbox", "Swap X / Y", "GameCube"
 };  // (BUTTON_LAYOUT_*)
+const char *const k_rstick_rot[RSTICK_ROT_COUNT] = {"Off", "90 deg CW", "180 deg", "90 deg CCW"};  // (RSTICK_ROT_*)
 static int fps_at(int x) { const int *l; fps_choices(&l); return l[x]; }  // frame rate (0: Off, no limit)
 static int fps_count() { const int *l; return fps_choices(&l); }
 static int fps_default_index() {
@@ -1452,6 +1453,12 @@ void build_items(void) {
                            s ? [](const Item &, int x) { g_settings.stick_deadzone[1] = k_deadzone[x] / 100.0f; }
                              : [](const Item &, int x) { g_settings.stick_deadzone[0] = k_deadzone[x] / 100.0f; },
                            DEADZONE_DEFAULT));
+    v.push_back(choice(P_CONTROLS, "Right stick rotation",
+                       "Rotates the right stick input in 90-degree steps for controllers whose right analog axes are rotated.",
+                       [](const Item &) { return N(k_rstick_rot); },
+                       [](const Item &, int x) { return tr(k_rstick_rot[x]); },
+                       [](const Item &) { return g_settings.rstick_rotation; },
+                       [](const Item &, int x) { g_settings.rstick_rotation = x; }, RSTICK_ROT_0));
     v.push_back(toggle(P_CONTROLS, "Right stick menu debounce",
                        "Ignore brief opposite movements when the right stick snaps back in menus and quick menus.",
                        [](const Item &) { return (int)g_settings.menu_stick_debounce; },
@@ -2380,9 +2387,9 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text 
 // (the stick dead zones too: only the game's Options screen had them, and it opens this menu now, #1337)
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
                                             "Menus wrap around", "Left stick dead zone", "Right stick dead zone",
-                                            "Right stick menu debounce", "Motion source", "Motion sensitivity",
-                                            "Vertical motion sensitivity", "Invert motion", "Lean to turn",
-                                            "Shrine keyboard gyro", "Shrine mouse drag"};
+                                            "Right stick rotation", "Right stick menu debounce", "Motion source",
+                                            "Motion sensitivity", "Vertical motion sensitivity", "Invert motion",
+                                            "Lean to turn", "Shrine keyboard gyro", "Shrine mouse drag"};
 static const char *const k_f1_access[] = {"Colour vision", "Correction strength", "Dialogue text size"};
 // (the assists: every player's, so the Gameplay page and not Cheats, which is developer mode only)
 static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Enemy HP on screen",

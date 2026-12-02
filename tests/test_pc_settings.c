@@ -28,6 +28,7 @@ int main(int argc, char **argv) {
     assert(g_settings.sparse_heap == atoi(argv[4]));
     assert(g_settings.tex_lod_bias == atoi(argv[5]));
     assert(g_settings.audio_output == atoi(argv[4]));
+    assert(g_settings.rstick_rotation == atoi(argv[4]) % RSTICK_ROT_COUNT);
     assert(g_settings.hud_hide_hearts == (atoi(argv[3]) == 0));
     assert(g_settings.hud_hide_minimap == (atoi(argv[3]) == 0));
     assert(g_settings.health_regen == (atoi(argv[3]) == 0));
@@ -54,6 +55,7 @@ int main(int argc, char **argv) {
     g_settings.sparse_heap = (g_settings.sparse_heap + 1) % SPARSE_HEAP_COUNT;
     g_settings.tex_lod_bias = (g_settings.tex_lod_bias + 1) % TEX_LOD_COUNT;
     g_settings.audio_output = (g_settings.audio_output + 1) % AUDIO_OUT_COUNT;
+    g_settings.rstick_rotation = (g_settings.rstick_rotation + 1) % RSTICK_ROT_COUNT;
     g_settings.hud_hide_hearts = !g_settings.hud_hide_hearts;
     g_settings.hud_hide_minimap = !g_settings.hud_hide_minimap;
     g_settings.health_regen = !g_settings.health_regen;
