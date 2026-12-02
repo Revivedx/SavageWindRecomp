@@ -1618,7 +1618,10 @@ static TexBackend *map_background;
 static NvnTexture *map_background_target;
 static uint64_t map_background_frame = UINT64_MAX, map_background_main_frame = UINT64_MAX;
 static uint64_t map_chrome_frame = UINT64_MAX;
-static void map_background_before_cursor(void);
+// Gameplay > Mirrored world: the main target the map's terrain was put on, the frame it was, the frame it was flipped
+static NvnTexture *map_mirror_target;
+static uint64_t map_mirror_frame = UINT64_MAX, map_mirrored_frame = UINT64_MAX;
+static void map_background_before_cursor(bool terrain);
 
 static VkImageView post_view(TexBackend *d);
 // The motion target for a pass writing `depth` (minw x minh: the pass's size): the internal-resolution scene depth's
@@ -7393,6 +7396,8 @@ void vk_exec_reset(void) {
     map_background_target = NULL;
     map_background_frame = map_background_main_frame = UINT64_MAX;
     map_chrome_frame = UINT64_MAX;
+    map_mirror_target = NULL;
+    map_mirror_frame = map_mirrored_frame = UINT64_MAX;
     oq_counting = false;
     oq_nrun = oq_nreports = 0;  // (pending reports pointed at the old boot's memory)
     ngw = 0;
@@ -9552,9 +9557,11 @@ static void draw_(CmdRec *r, bool indexed) {
         if (t && t->width == t->height && t->width >= 300) map_fine += t->width >= 3000 ? 4 : 1;
         else if (t && t->width == t->height && t->width >= 64) map_coarse++;
     }
+    bool map_terrain = false;  // (this draw puts the terrain picture on screen: map_background_before_cursor)
     if (g_cur_fs_hash == UINT64_C(0xc94630386244616e) && pr->fi->ntex > 0) {
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
         if (t && t->width == 2250 && t->height == 1080) {
+            map_terrain = true;
             if (map_frame + 1 != renderer_present_count() && map_frame != renderer_present_count())
                 map_hold.valid = false, map_whole_fine = 0;  // (the map just opened: not last visit's picture)
             map_frame = renderer_present_count();
@@ -9622,7 +9629,7 @@ static void draw_(CmdRec *r, bool indexed) {
             st.rt_dirty = true;
         }
     }
-    map_background_before_cursor();
+    map_background_before_cursor(map_terrain);
     if (g_debug_frame) { debug_draw(pr, r, indexed); ps.dbg_draws++; }
     {   // (debugging) SAVAGEWIND_LOG_FS_CB=<fs hash>:<k>:<first float>:<count>: each frame, those floats of fragment cbuf k
         // (c[k], as the debug frame's fcb<k>) at the first draw of that shader: a parameter's course over a scripted walk
@@ -10933,23 +10940,63 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
 // Post image `i` at w x h in format f (kept until the size or format changes). 0, 1: SMAA edges / weights, 2: SMAA
 // output, 3, 4: FSR EASU / RCAS of the presented image; 5, 6: FSR EASU / RCAS of the 3D scene, 7: its CAS
 // sharpening (scene_post), 32: its colour grading, 33: the map background before cursor UI, 34: its DLSS output,
-// 35: DLSS's motion vectors (dlss_scene).
-enum { POST_IMAGES = 36 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
+// 35: DLSS's motion vectors (dlss_scene), 36: the mirrored map's flipped copy (map_mirror_image).
+enum { POST_IMAGES = 37 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
                             //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa)
 static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
 static TexBackend *post_image(int i, uint32_t w, uint32_t h, VkFormat f) { return post_image_ex(i, w, h, f, 0); }
+// Gameplay > Mirrored world: image `b` flipped left to right in place, through post image 36 (a mirrored blit there,
+// copied back): about its centre, where the map's 16:9 layout is centred at every window shape.
+static void map_mirror_image(TexBackend *b) {
+    if (!b || !b->image || b->samples != 1 || b->aspect != VK_IMAGE_ASPECT_COLOR_BIT) return;
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
+    VkFormatFeatureFlags blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    if ((fp.optimalTilingFeatures & blit) != blit) return;
+    vk_end_pass();
+    TexBackend *m = post_image_ex(36, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    if (!m) return;
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    int32_t w = (int32_t)b->width, h = (int32_t)b->height;
+    VkImageBlit flip = {
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .srcOffsets = {{w, 0, 0}, {0, h, 1}},  // (x reversed: the blit mirrors)
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .dstOffsets = {{0, 0, 0}, {w, h, 1}}
+    };
+    rec_CmdBlitImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, m->image, VK_IMAGE_LAYOUT_GENERAL, 1, &flip, VK_FILTER_NEAREST);
+    vk_full_barrier(cb);
+    VkImageCopy back = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                        .extent = {b->width, b->height, 1}};
+    rec_CmdCopyImage(cb, m->image, VK_IMAGE_LAYOUT_GENERAL, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &back);
+    vk_full_barrier(cb);
+    vk_dyn_forget();
+}
+
 // Keep the map's decorative refraction separate from its interactive UI.
 // The 830x160 caption capture precedes the cursor's arrows and text. At that
 // point the main target still contains only the map and its world markers.
-static void map_background_before_cursor(void) {
+// Gameplay > Mirrored world: AppMap's terrain quad (terrain: fs c94630386244616e
+// drawing the 2250x1080 picture) is the first thing on the main target. At the
+// next draw, before any icon, label or the cursor, the target is flipped so the
+// terrain matches the mirrored world; what is drawn over it stays unflipped, and
+// the caption capture below already sees the flipped map.
+static void map_background_before_cursor(bool terrain) {
     uint64_t frame = renderer_present_count();
     if (!g_site.pause_state || LD32(g_site.pause_state) != 2) {
         map_background_target = NULL; map_background_main_frame = map_background_frame = UINT64_MAX;
+        map_mirror_target = NULL; map_mirror_frame = map_mirrored_frame = UINT64_MAX;
         return;
+    }
+    if (!terrain && map_mirror_frame == frame && map_mirrored_frame != frame) {
+        map_mirrored_frame = frame;
+        map_mirror_image(map_mirror_target->backend);
     }
     NvnTexture *rt = st.rt.ncolor == 1 ? st.rt.color[0] : NULL;
     if (!rt) return;
     if (rt->width == 1920 && rt->height == 1080 && rt->backend) {
+        if (terrain && rt_mirror()) { map_mirror_target = rt; map_mirror_frame = frame; }
         map_background_target = rt; map_background_main_frame = frame; return;
     }
     if (rt->width != 830 || rt->height != 160 || !map_background_target ||
