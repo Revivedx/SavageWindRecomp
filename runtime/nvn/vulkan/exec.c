@@ -6025,6 +6025,9 @@ fail:
 
 static uint64_t gmem_tried;  // heap size the import was last attempted for (gmem_info imports / re-imports)
 static bool gmem_mapped;     // the heap is GPU memory mapped at its addresses (backend_heap_set): no import
+// No guest heap for shaders (no host memory import, or it failed, #1375): their global memory reads return zero and
+// their stores go nowhere, so nothing in guest memory waits for the GPU's stores (gw_note)
+static bool gmem_none;
 
 #ifdef __linux__
 #include <errno.h>
@@ -6234,6 +6237,16 @@ void backend_heap_set(uint64_t size) {
 void backend_heap_set(uint64_t size) { (void)size; }
 #endif
 
+// Intel's Xe-architecture GPUs (Arc, and the integrated ones Mesa names by codename: Meteor Lake, Arrow Lake, Lunar
+// Lake, Alchemist, Battlemage). Only on them, for now, does a missing guest heap take the path without it (gmem_none,
+// #1375: an Arc 140T on Mesa's xe driver, whose heap import failed); SAVAGEWIND_VK_NO_GMEM=1 takes it anywhere (tests).
+static bool gpu_intel_arc(void) {
+    if (getenv("SAVAGEWIND_VK_NO_GMEM")) return true;
+    const char *n = g_vk.props.deviceName;
+    return g_vk.props.vendorID == 0x8086 && (strstr(n, "Arc") || strstr(n, "(MTL") || strstr(n, "(ARL") ||
+                                             strstr(n, "(LNL") || strstr(n, "(DG2") || strstr(n, "(BMG"));
+}
+
 static VkDescriptorBufferInfo gmem_info(void) {
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL || !g_vk.host_import;
@@ -6284,7 +6297,10 @@ static VkDescriptorBufferInfo gmem_info(void) {
         if (want > gmem_size && !gmem_import(want)) {
             LOG("[vk] guest heap import failed (%llu MB): shader global memory reads return zero\n", (unsigned long long)(want >> 20));
             off = 1;
+            if (!gmem_buf) gmem_none = gpu_intel_arc();
         }
+    } else if (off && !gmem_mapped && !gmem_buf) {
+        gmem_none = gpu_intel_arc();
     }
     if (maxwell_gmem_bda) {  // (GMemInfo: the heap's device address and the size mapped there; zeros without one)
         static VkBuffer addr_of;
@@ -6466,6 +6482,7 @@ static void gsnap_gpu_note(int stage);
 static void gw_note(int stage) {  // a shader of this stage that stores to global memory was recorded
     if (gsnap_mode()) gsnap_gpu_note(stage);  // (the GPU data list is read only by the copies: gsnap on)
     barr.vtx_hazard = true;  // (the next pass's vertex stage may read it)
+    if (gmem_none) return;  // (its stores go nowhere: no draw has anything of theirs to wait for, #1375)
     static int hold = -1;
     if (hold < 0) hold = getenv("SAVAGEWIND_VK_GMEM_HOLD") != NULL;
     if (barr.chunk_hold) return;  // (the rest of the list goes in one piece anyway)
@@ -7859,7 +7876,9 @@ static VkDescriptorBufferInfo gsnap_info(int stage) {
         dbg = getenv("SAVAGEWIND_DEBUG_GSNAP") != NULL;
     }
     int m = gsnap_mode();
-    bool here = m && (m == 2 || ps.out) && (stage == 0 || stage == 1) && gmem_size;
+    // (without a guest heap for shaders, #1375, the copies are all they read of it: the texts' glyphs, the HUD's; every
+    // pass, the window being the game's heap)
+    bool here = m && (m == 2 || ps.out || gmem_none) && (stage == 0 || stage == 1) && (gmem_size || gmem_none);
     if (!here) {  // (no copies here: one empty table per submission, the shader looks at none of it)
         if (m && (stage == 0 || stage == 1)) n_other++;
         static uint64_t eseq = ~0ull;
@@ -7874,7 +7893,7 @@ static VkDescriptorBufferInfo gsnap_info(int stage) {
         return ebi;
     }
     uint64_t t_in = dbg ? SDL_GetTicksNS() : 0;
-    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + gmem_size;
+    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + (gmem_size ? gmem_size : (kernel_heap_size() + 0xFFFF) & ~0xFFFFull);
     Range r[GSNAP_N];
     int n = 0;
     n_draw++;
