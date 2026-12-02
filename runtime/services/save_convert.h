@@ -142,6 +142,8 @@ typedef struct {
 } ScSlot;
 // The slots of save_0_dir, by number; the count (0: none, or the folder isn't there). Free the list with free().
 int sc_list_slots(const char *save_0_dir, ScSlot **out);
+// Total play seconds from the most recently saved slot in save_0_dir (breaking ties by highest play_seconds), or -1 if none.
+int64_t sc_latest_play_seconds(const char *save_0_dir);
 
 #ifdef __cplusplus
 }

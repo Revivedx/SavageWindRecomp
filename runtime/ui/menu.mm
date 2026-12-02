@@ -73,6 +73,9 @@ void controls_bindings_draw(float scale);  // controls_ui.mm
 #include "../perfmon.h"
 #include "achievements_ui.h"  // (the Achievements page and the unlock toasts)
 #include "../paths.h"
+#include "../achievements.h"
+#include "../services/save_convert.h"
+#include "../services/save_profiles.h"
 #include "../pc_cursor.h"
 #include "../imageload.h"
 #ifndef SW_METAL
@@ -126,6 +129,7 @@ extern "C" void menu_test_open(void) {
 // and back follow a swap from the next time it opens, so a swap made in the menu doesn't move its own buttons under
 // the player (key_from_pad).
 static std::atomic<bool> g_ab_swapped_open{false};
+static std::atomic<int> g_open_serial{0};
 
 static bool g_had_page_focus, g_restore_on_open;
 void menu_tabs_focus(bool first_tab);
@@ -133,6 +137,7 @@ static void set_open(bool open) {
     if (open == g_open.load()) return;
     if (open) {
         g_ab_swapped_open.store(bind_ab_swapped());
+        g_open_serial.fetch_add(1);
         g_open.store(true);
     }
     input_reset();  // clear stale inputs while the overlay still owns them
@@ -1730,6 +1735,24 @@ static void hud_rows(void) {
     opt_toggle("Hide action prompts", &g_settings.hud_hide_prompts, false, "Hides the on-screen button prompts during play.");
 }
 
+static int64_t current_play_seconds(void) {
+    int64_t live = ach_live_play_seconds();
+    if (live >= 0) return live;
+    static int cached_serial = -1;
+    static int64_t cached_sec = -1;
+    int cur = g_open_serial.load();
+    if (cur != cached_serial) {
+        cached_serial = cur;
+        char dir[1100];
+        sp_active_save_dir(NULL, dir, sizeof dir);
+        size_t n = strlen(dir);
+        while (n > 1 && (dir[n - 1] == '/' || dir[n - 1] == '\\')) dir[--n] = 0;
+        std::string save0 = std::string(dir) + "/save_0";
+        cached_sec = sc_latest_play_seconds(save0.c_str());
+    }
+    return cached_sec;
+}
+
 static void tab_gameplay(void) {
     void game_items_f1_rows(int which);
     opt_begin("##gameplay", ImGui::GetFontSize() / 34);
@@ -1771,6 +1794,15 @@ static void tab_gameplay(void) {
     if (opt_button("Restore the game's defaults", "Sets these options back to the game's own defaults."))
         game_opt_defaults();
     opt_section("Savage Wind");
+    if (g_page_in_game) {
+        int64_t ps = current_play_seconds();
+        if (ps >= 0) {
+            char pbuf[48];
+            snprintf(pbuf, sizeof pbuf, tr("%d h %02d min"), (int)(ps / 3600), (int)(ps % 3600 / 60));
+            opt_disable_next();
+            opt_action("Save play time", pbuf, "Total play time recorded in the active save.");
+        }
+    }
     game_items_f1_rows(0);
     opt_section("HUD");
     hud_rows();
@@ -2384,6 +2416,7 @@ static void tab_about(void) {
 // Reboot (runtime/main.c): the game is gone - menu and name dialog close; the ImGui context stays.
 RT_ON_RESET(menu_reset) {
     set_open(false);
+    g_open_serial.fetch_add(1);
     g_kbd = 0;
     osk_cancel();
     pthread_mutex_lock(&q_lock);
