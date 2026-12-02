@@ -1509,6 +1509,15 @@ uint64_t renderer_present_count(void);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 // Snapshot shared state once per presented frame. Ownership is recorded alongside the actual UI draw.
 static HudScope hud_scope;
+// Gameplay > Mirrored world (prototype, runtime/ui_layout.c ui_mirror_pane): a marker over the world (HUD_MIRROR) goes
+// to the mirrored side about its first draw's projected centre x, so its panes and text keep their places in it and
+// read the right way round. Each marker's scope starts again (CMD_UI_SCOPE).
+static float hud_mirror_x;
+static bool hud_mirror_set;
+static float hud_mirror_dx(float x) {
+    if (!hud_mirror_set) hud_mirror_x = x, hud_mirror_set = true;
+    return -2 * hud_mirror_x;
+}
 static bool hud_event_dialogue;
 static uint64_t hud_frame = UINT64_MAX, hud_quick_ns;
 static bool hud_event, hud_menu, hud_title, hud_loading;
@@ -5342,7 +5351,8 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         }
     }
     float hud_s = hud_scale_now();
-    if (shape == 1 && hud_s == 1) return false;
+    bool mirror = (hud_scope.kind & HUD_MIRROR) != 0;
+    if (shape == 1 && hud_s == 1 && !mirror) return false;
     bool world_3d = (hud_scope.kind & HUD_WORLD_3D) != 0;
     int edge_mode = hud_edges_now(shape);
     bool hud_edge_active = edge_mode != 0;
@@ -5375,6 +5385,7 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
             float dx = hud_edge_dx(hud_anchor_now(tx, edge_x, 0), edge_x, shape);
             if (dx != 0) hud_edge_matrix_x(text_matrix, dx);
         }
+        if (mirror) hud_edge_matrix_x(text_matrix, hud_mirror_dx(text_matrix[3] / text_matrix[15]));  // (the text's origin)
         *out = ubo_span(vk_transient_copy(text_matrix, sizeof text_matrix, 256), sizeof text_matrix);
         return true;
     }
@@ -5408,6 +5419,7 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
             if (dx != 0) hud_edge_matrix_x(buf, dx);
             if (dy != 0) hud_edge_matrix(buf, dy);
         }
+        if (mirror) hud_edge_matrix_x(buf, hud_mirror_dx(buf[3] / buf[15]));
         *out = ubo_span(vk_transient_copy(buf, n, 256), n);
         return true;
     }
@@ -5546,7 +5558,9 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         (g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) && !g[19] && fabsf(g[23]) == 360)))
         edge_dy = copysignf(1 - shape, g[23]);  // frame chrome and AppMap's black edge strips
     bool world_pos = world_3d && size >= 28 * 4 && shape != 1 && fabsf((tall ? m11 / shape : m11) - 2.74748f) < 0.001f;
-    if (m00 == g[0] && m11 == g[5] && !hud_scale && edge_dx == 0 && edge_dy == 0 && pause_dy == 0 && pause_stretch == 1 && !world_pos) return false;
+    bool mirror_pane = mirror && size >= 28 * 4;
+    if (m00 == g[0] && m11 == g[5] && !hud_scale && edge_dx == 0 && edge_dy == 0 && pause_dy == 0 && pause_stretch == 1 &&
+        !world_pos && !mirror_pane) return false;
     static float buf[0x10000 / 4];
     uint64_t n = size > sizeof buf ? sizeof buf : size;
     memcpy(buf, g, n);
@@ -5564,6 +5578,13 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
             v[4 + k] = pause_stretch * v[4 + k] - (1 - pause_stretch) * pause_center / m11 * v[8 + k];
     }
     if (pause_dy != 0) hud_edge_view(buf + 16, m11, pause_dy);
+    if (mirror_pane) {  // (about the pane's centre as now projected: rectangle c3[33], else its origin)
+        const float *rc = g + 33 * 4;
+        bool has_rect = size >= 34 * 16 && rc[0] > 0 && rc[1] > 0;
+        float x = has_rect ? rc[2] + rc[0] / 2 : 0, y = has_rect ? rc[3] - rc[1] / 2 : 0, *v = buf + 16;
+        float w = -(v[8] * x + v[9] * y + v[11]);
+        if (w > 0) hud_edge_view_x(v, m00, hud_mirror_dx(m00 * (v[0] * x + v[1] * y + v[3]) / w));
+    }
     *out = ubo_span(vk_transient_copy(buf, n, 256), n);
     return true;
 }
@@ -11435,7 +11456,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
     bool fsr3 = fsr_on && rt_fsr3() && mvec_enabled();  // (FSR 3 / 4: their own sharpening, RCAS, in place of CAS)
     bool xess = fsr_on && rt_xess() && mvec_enabled();  // (XeSS: the same inputs, its own anti-aliasing)
     if (!fsr3 && !xess && !dlss) rt_jitter_set_phases(8);  // (theirs: set by fsr3_scene, dlss_scene)
-    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade) return;
+    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !mirror) return;
     NvnTexture *t = scene_composite(pr, r), *rt = st.rt.ncolor ? st.rt.color[0] : NULL;
     if (!t) return;
     const float *vp = st.viewport[0];
@@ -11457,7 +11478,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
         static const char *bias_env = (const char *)1;  // (testing) SAVAGEWIND_MIP_BIAS=<levels>: in place of that
         if (bias_env == (const char *)1) bias_env = getenv("SAVAGEWIND_MIP_BIAS");
         if (bias_env && (taa || fsr3 || xess || dlss)) scene_mip_bias = (float)atof(bias_env);
-        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade) return;
+        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !mirror) return;
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return;
@@ -11489,7 +11510,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
             out = f3;
             w = ow; h = oh;
             up = cas = false;
-        } else if (!up && !dlss && !cas && !taa && !grade) {
+        } else if (!up && !dlss && !cas && !taa && !grade && !mirror) {
             // (xess is not in this test: when it is the mode in use, frs3_scene returning nothing means the frame had
             // no motion vectors yet - the first one after switching to it - and the game's own composite is drawn
             // instead. Leaving the function here with no output image set crashed on the next draw that sampled the
@@ -12786,6 +12807,7 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_UI_SCOPE:
             if (r->x[0]) hud_scope_enter(&hud_scope, (unsigned)r->x[0]);
             else hud_scope_leave(&hud_scope);
+            if (r->x[0] & HUD_MIRROR) hud_mirror_set = false;  // (a marker of its own: hud_mirror_dx)
             break;
         case CMD_BIND_PROGRAM: case CMD_BIND_BLEND: case CMD_BIND_CHANNEL_MASK: case CMD_BIND_COLOR: case CMD_BIND_MULTISAMPLE:
         case CMD_BIND_POLYGON: case CMD_BIND_VERTEX_ATTRIB: case CMD_BIND_VERTEX_STREAM: case CMD_SET_RENDER_TARGETS:
