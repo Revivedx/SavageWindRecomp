@@ -2141,6 +2141,29 @@ it live. `SAVAGEWIND_REFLEX_STATS=<frames>`: the markers and the driver's report
 off too, and every <frames> drawn frames a `[reflex]` line: frames reported, how many with all six markers, the mean
 and 99th percentile of simulation start to present end and to the end of the frame's GPU work.
 
+**Measured** (2026-12-02, RTX 4080 SUPER, driver 616.92, Windows 11, borderless 3840x2160 at 60 Hz, VSync Fast, DLSS
+Quality; Kakariko Village, Link standing, the camera still; two runs of 60 s per case, off and on alternated; latency
+from the driver's reports, `SAVAGEWIND_REFLEX_STATS=120` in both; the frame columns from `frametrace`):
+
+| Case | Reflex | fps | 1 % low | frames over 25 ms | p99 | simulation start to GPU end, mean (p99) |
+|---|---|---|---|---|---|---|
+| frame rate 60 | Off | 59.9 | 58.5 | 3 | 17.1 ms | 33.6 ms (34.0) |
+| | On | 60.0 | 54.9 | 2 | 18.2 ms | 26.0 ms (27.4) |
+| no limit (~186 fps, the CPU's limit) | Off | 185.9 | 137.5 | 11 | 7.3 ms | 18.5 ms (20.6) |
+| | On | 187.0 | 144.2 | 11 | 6.9 ms | 17.8 ms (20.3) |
+| no limit, upscaler Off, render scale 200 % (GPU 97 %) | Off | 106.5 | 94.7 | 5 | 10.6 ms | 37.3 ms (37.9) |
+| | On | 105.7 | 88.3 | 9 | 11.3 ms | 23.4 ms (24.1) |
+| DLSS frame generation 2x, 120 (60 drawn) | Off | 60.0 | 58.6 | 2 | 17.1 ms | 35.8 ms (36.2) |
+| | On | 60.0 | 55.1 | 4 | 18.2 ms | 31.1 ms (35.8) |
+
+Reflex takes 7.6 ms off at 60, 13.9 ms when the GPU is the limit and 4.7 ms with frame generation (the drawn frames'
+latency), and next to nothing when the CPU is the limit. The cost is in the evenness: in those three cases the 1 % low
+drops by 3.5 to 6.4 fps and the 99th percentile frame time rises by about 1 ms (the frame's start follows the driver's
+sleep, no longer the pacer's grid), so it stays off by default. Video memory is the same. Frame rate 30, 60, 90 and 120 with Reflex
+on: `frames 10` 30.00, 59.98, 90.00, 119.97; the game's clock ran 0.9995 to 1.0013 game hours a minute with it on and
+0.9995 to 1.0005 off (the clock unfrozen for 50 s at each rate). All frames reported had their six markers (99 % of the frames drawn: the last of each report is still in
+flight).
+
 ## Colour grading (Options > Colour)
 
 Options > Colour (the game's own Options screen; also the F1 menu's Video tab, section Colour) grades the 3D image:
