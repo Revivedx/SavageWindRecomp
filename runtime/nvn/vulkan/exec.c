@@ -9549,7 +9549,9 @@ static void draw_(CmdRec *r, bool indexed) {
     static unsigned map_last_fine, map_last_coarse, map_same;  // (the previous map frame's, and frames unchanged since)
     static unsigned map_whole_fine;  // (the held picture's)
     NvnTexture *rt0 = st.rt.ncolor > 0 ? st.rt.color[0] : NULL;
-    if (!g_settings.map_zoom_blur && rt0 && rt0->target == 1 && rt0->width == 2250 && rt0->height == 1080 &&
+    // TODO: Fix map blur with mirrored world
+    bool zoom_blur = !g_settings.mirrored_world && g_settings.map_zoom_blur;
+    if (!zoom_blur && rt0 && rt0->target == 1 && rt0->width == 2250 && rt0->height == 1080 &&
         pr->fi->ntex > 0) {  // (a tile of the map's picture: finer than the coarsest level's 135x135)
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
         if (map_target_frame != renderer_present_count()) map_fine = map_coarse = 0;
@@ -9565,7 +9567,7 @@ static void draw_(CmdRec *r, bool indexed) {
             if (map_frame + 1 != renderer_present_count() && map_frame != renderer_present_count())
                 map_hold.valid = false, map_whole_fine = 0;  // (the map just opened: not last visit's picture)
             map_frame = renderer_present_count();
-            if (!g_settings.map_zoom_blur && map_target_frame == map_frame) {
+            if (!zoom_blur && map_target_frame == map_frame) {
                 TexBackend *b = vk_tex(map_target, true);
                 if (b && b->image && b->samples == 1 && b->levels >= 1 && b->layers >= 1) {
                     map_same = map_fine == map_last_fine && map_coarse == map_last_coarse ? map_same + 1 : 0;
@@ -9580,14 +9582,14 @@ static void draw_(CmdRec *r, bool indexed) {
             }
         }
     }
-    if (!g_settings.map_zoom_blur && map_frame == renderer_present_count() && pr->fi->ntex == 2) {
+    if (!zoom_blur && map_frame == renderer_present_count() && pr->fi->ntex == 2) {
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]), *m = shader_texture_object(1, &pr->fi->tex[1]);
         if (t && m && t->width == 1280 && t->height == 720 && m->width == m->height && m->width <= 256) {
             stat_skipped++;
             return;
         }
     }
-    if (!g_settings.map_zoom_blur && (g_cur_fs_hash == UINT64_C(0x6da1591e7d7e6726) ||
+    if (!zoom_blur && (g_cur_fs_hash == UINT64_C(0x6da1591e7d7e6726) ||
         g_cur_fs_hash == UINT64_C(0xdfddd20310007579)) &&
         (map_frame == renderer_present_count() || framepace_map_ui())) { stat_skipped++; return; }
     // Ambient occlusion off: clear the 400x225 HBAO target to 1.0 (unoccluded) on the final blur pass and skip
@@ -10078,7 +10080,7 @@ static void draw_(CmdRec *r, bool indexed) {
     // Map zoom blur off: on a zoom the map's terrain capture (2250x1080) fades the old level's tiles out and the new
     // level's in (fs 10e88719ecc264ca, alpha-blended), over the coarsest level magnified many times: the blur seen in
     // the zoom. Those tiles are drawn opaque instead (colour only; the capture's alpha is left as it is).
-    if (!g_settings.map_zoom_blur && g_cur_fs_hash == UINT64_C(0x10e88719ecc264ca) && st.rt.color[0] &&
+    if (!zoom_blur && g_cur_fs_hash == UINT64_C(0x10e88719ecc264ca) && st.rt.color[0] &&
         st.rt.color[0]->target == 1 && st.rt.color[0]->width == 2250 && st.rt.color[0]->height == 1080) {
         k.s.blend_on &= (uint8_t)~1u;
         k.s.write_mask[0] &= 0x7;
