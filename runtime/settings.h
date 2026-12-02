@@ -80,6 +80,9 @@ enum { FG_OFF = 0, FG_FSR3 = 1, FG_DLSS = 2, FG_COUNT };
 // makes that many; FSR 3: 2x)
 #define FG_MULT_MIN 2
 #define FG_MULT_MAX 4
+// Video > NVIDIA Reflex (vulkan/reflex.c, VK_NV_low_latency2): the driver's low latency mode; Boost also keeps the
+// GPU's clocks up
+enum { REFLEX_OFF = 0, REFLEX_ON = 1, REFLEX_BOOST = 2, REFLEX_COUNT };
 // Video > Fullscreen mode (runtime/window_size.c winsize_apply): Automatic is borderless at the desktop's size and the
 // display's own mode at any other size it has; Borderless never changes the display's mode (another size is scaled to
 // the screen); Exclusive always uses a display mode (the desktop's size too, at its highest refresh rate)
@@ -130,6 +133,7 @@ typedef struct {
     int sharpening;      // AMD CAS sharpening of the 3D image, 0 (off) .. 10 (100%) (vulkan/exec.c scene_post)
     int frame_gen;       // FG_*: frame generation, a frame made between each two the game draws
     int frame_gen_mult;  // FG_MULT_MIN..FG_MULT_MAX: frames on screen for each drawn (DLSS's multi frame generation)
+    int reflex;          // REFLEX_*: NVIDIA Reflex, Off by default (it can cost smoothness, most with frame generation)
     float volume;        // master volume, 1 = 100%
     int audio_output;    // AUDIO_OUT_*: Stereo, Surround 5.1, or 3D Headphones
     bool reverb;         // room reverb effect

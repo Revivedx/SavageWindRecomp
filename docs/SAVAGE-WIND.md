@@ -2105,6 +2105,42 @@ Quality, PR #111), frame rate 60: 30 drawn + 30 generated; Riverside Stable, tur
   a real display. On a PC where the NVIDIA app's DLSS override is on, NGX loads the app's DLL
   (`C:\ProgramData\NVIDIA\NGX\models\dlssg`) instead of the one next to the game.
 
+## NVIDIA Reflex
+
+Video > NVIDIA Reflex (`reflex = 0|1|2`: Off, On, On + Boost; Off by default) is NVIDIA's low latency mode, through the
+Vulkan extension `VK_NV_low_latency2`, written from the Vulkan specification (`runtime/nvn/vulkan/reflex.c`; nothing of
+NVIDIA's SDK). The row is greyed where the driver has no such extension (AMD, Intel, macOS, old NVIDIA drivers).
+
+**Where the sleep sits.** The game's render thread presents (`nvnQueuePresentTexture`) and only then lets the next
+frame begin; the frame's command lists are translated on the queue thread, submitted by the recorder and drawn while
+the game goes on. Without Reflex a frame made early waits in `present_pace` for its turn on the frame rate's grid,
+after the game made it, and with the GPU the slower side frames wait in that line. With Reflex on, the present is
+queued at once and the render thread calls the driver's sleep (`vkLatencySleepNV`) right after it, before the next
+frame starts: the driver holds the frame's start until it reaches a free GPU, and no sooner than its minimum interval
+after the last one, which is `framepace_period_ns()` (the drawn frame's: the menus, the 30 fps cap and frame
+generation's 1 / (n + 1) are followed as the pacer follows them). `present_pace` keeps its grid for the game's clock
+(`framepace_presented`) without waiting: a present within a period of the grid steps the clock by the period, as
+before; one further off starts the grid again. On + Boost also sets `lowLatencyBoost` (the GPU's clocks kept up).
+
+**Frames and markers.** Each frame the game draws gets an id (a multiple of 8) at its start. It goes with the frame's
+command lists and present through the submission queue (`objects.c` `QOp.frame`), on its submissions
+(`VkLatencySubmissionPresentIdNV`, `record.c`) and its present (`VkPresentIdKHR`, `device.c` `queue_present`), and the
+markers name it: simulation start and end on the render thread, render submit start and end on the queue thread,
+present start and end where it is presented. Frame generation's frames are presented without one. With
+`SAVAGEWIND_LOG_PRESENT` every present gets an id from the same increasing sequence (the gap of 8 leaves room), and
+the timing's waiter waits for the ids given. The swapchain is made with `VkSwapchainLatencyCreateInfoNV` while Reflex
+or its reports are on, and made again when that changes; the sleep mode is set again on every new swapchain and when
+the mode or the interval changes.
+
+**Off.** No call to the extension, and nothing chained to the swapchain, the submissions or the presents; the log
+says `[reflex] off` (or `not available`). The device enables the extension, with `VK_KHR_present_id`, wherever the
+driver has it, so the row can be switched in game; unused, it does nothing.
+
+**Tests.** `SAVAGEWIND_REFLEX=0|1|2` overrides the setting; the control endpoint's `set reflex off|on|boost` changes
+it live. `SAVAGEWIND_REFLEX_STATS=<frames>`: the markers and the driver's reports (`vkGetLatencyTimingsNV`) with Reflex
+off too, and every <frames> drawn frames a `[reflex]` line: frames reported, how many with all six markers, the mean
+and 99th percentile of simulation start to present end and to the end of the frame's GPU work.
+
 ## Colour grading (Options > Colour)
 
 Options > Colour (the game's own Options screen; also the F1 menu's Video tab, section Colour) grades the 3D image:

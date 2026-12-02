@@ -487,6 +487,10 @@ void settings_load(void) {
             int x = atoi(val);
             g_settings.frame_gen_mult = x < FG_MULT_MIN ? FG_MULT_MIN : x > FG_MULT_MAX ? FG_MULT_MAX : x;
         }
+        else if (!strcmp(key, "reflex")) {  // (0 off, 1 on, 2 on + boost)
+            int x = atoi(val);
+            g_settings.reflex = x > REFLEX_OFF && x < REFLEX_COUNT ? x : REFLEX_OFF;
+        }
         else if (!strcmp(key, "sharpening")) {  // (percent, in steps of 10)
             int p = atoi(val);
             g_settings.sharpening = p < 0 ? 0 : p > 100 ? 10 : (p + 5) / 10;
@@ -962,6 +966,7 @@ bool settings_save_to(const char *path) {
     // (a number: builds that knew only FSR 3 read any non-zero value as it)
     fprintf(f, "frame_generation = %d\n", g_settings.frame_gen >= 0 && g_settings.frame_gen < FG_COUNT ? g_settings.frame_gen : FG_OFF);
     fprintf(f, "frame_generation_multiplier = %d\n", g_settings.frame_gen_mult >= FG_MULT_MIN ? g_settings.frame_gen_mult : FG_MULT_MIN);
+    fprintf(f, "reflex = %d\n", g_settings.reflex > REFLEX_OFF && g_settings.reflex < REFLEX_COUNT ? g_settings.reflex : REFLEX_OFF);
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);

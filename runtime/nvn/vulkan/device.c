@@ -860,6 +860,13 @@ static void create_device(void) {
     // when each frame reached the display (SAVAGEWIND_LOG_PRESENT, tests: "present timing" below)
     bool pwait = getenv("SAVAGEWIND_LOG_PRESENT") && has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
                  has_ext(ep, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+    // NVIDIA Reflex (reflex.c, Video > NVIDIA Reflex): enabled wherever the driver has it (unused it does nothing), so
+    // the setting can be switched in game; it names frames by their present ids
+#ifdef VK_NV_low_latency2
+    bool ll2 = has_ext(ep, ne, VK_NV_LOW_LATENCY_2_EXTENSION_NAME) && has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME);
+#else
+    bool ll2 = false;
+#endif
 
     // features the backend relies on (all present on current desktop drivers)
     VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT fbl_have = {
@@ -1140,21 +1147,28 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR};
     VkPhysicalDevicePresentIdFeaturesKHR pid_have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
                                                      .pNext = &pw_have};
-    if (pwait) {
+    if (pwait || ll2) {
         VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &pid_have};
         vkGetPhysicalDeviceFeatures2(g_vk.phys, &q);
-        pwait = pid_have.presentId && pw_have.presentWait;
+        pwait = pwait && pid_have.presentId && pw_have.presentWait;
+        ll2 = ll2 && pid_have.presentId;
     }
     VkPhysicalDevicePresentWaitFeaturesKHR pw_on = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, .presentWait = VK_TRUE, .pNext = f.pNext};
     VkPhysicalDevicePresentIdFeaturesKHR pid_on = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
-                                                   .presentId = VK_TRUE, .pNext = &pw_on};
-    if (pwait) {
+                                                   .presentId = VK_TRUE, .pNext = pwait ? (void *)&pw_on : f.pNext};
+    if (pwait || ll2) {
         f.pNext = &pid_on;
         ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
-        ext[n_ext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
     }
+    if (pwait) ext[n_ext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+#ifdef VK_NV_low_latency2
+    if (ll2) ext[n_ext++] = VK_NV_LOW_LATENCY_2_EXTENSION_NAME;
+#endif
     g_vk.present_wait = pwait;
+    g_vk.present_id = pwait || ll2;
+    g_vk.low_latency = ll2;
+    LOG("[reflex] NVIDIA Reflex (VK_NV_low_latency2) %s\n", ll2 ? "available" : "not offered by this driver");
     // The draws' depth test enable is dynamic state (Vulkan 1.3 core). Mesa 26.3+ RADV (ccb8eb5c) then gives fragment
     // shaders that write depth a PS epilog, but only sets up its epilog cache when the EXT extendedDynamicState feature
     // is on: without it a draw crashed in radv_shader_part_cache_get (RX 9060 XT, Mesa 27.0-devel). Asked for wherever
@@ -1310,6 +1324,7 @@ static void create_device(void) {
 #endif
     VK_CHECK(vmaCreateAllocator(&ai, &g_vk.vma));
     vram_start();
+    vk_reflex_init();
 
     VkSemaphoreTypeCreateInfo st = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
                                     .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0};
@@ -2080,7 +2095,15 @@ static void create_swapchain(void) {
     LOG("[vk] swapchain %ux%u, %u images, present mode %s (VSync %s; surface has %s), %s, display %.2f Hz\n",
         ext.width, ext.height, count, present_mode_name(mode), present_mode_name(wanted_present_mode()), modes, kind,
         winsize_refresh_rate());
+    // NVIDIA Reflex, or its reports (reflex.c): the swapchain made for them; Off chains nothing
+    bool latency = vk_reflex_latency_wanted();
+#ifdef VK_NV_low_latency2
+    VkSwapchainLatencyCreateInfoNV lci = {.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV, .latencyModeEnable = VK_TRUE};
+    if (latency) ci.pNext = &lci;
+#endif
+    vk_reflex_swapchain(VK_NULL_HANDLE, false);
     VK_CHECK(vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain));
+    vk_reflex_swapchain(g_vk.swapchain, latency);
     for (uint32_t i = 0; i < g_vk.sc_count; i++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
     hdr_release();
     if (old) vkDestroySwapchainKHR(g_vk.dev, old, NULL);
@@ -2127,12 +2150,12 @@ static void hdr_write(VkCommandBuffer cb, uint32_t i);
 // the 99th percentile of how far one is from the median, and the share 2 ms or more off; and present to shown.
 // SAVAGEWIND_PRESENT_CSV=<file> also writes every present there (pt_report).
 #define PT_RING 2048
-static struct { uint64_t call, shown; } pt[PT_RING];
+static struct { uint64_t call, shown, id; } pt[PT_RING];  // (by the presents' count; id: the present id it was given)
 static pthread_mutex_t pt_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pt_cv = PTHREAD_COND_INITIALIZER;
-static uint64_t pt_id;           // the last present's id (1, 2, ...; one sequence across swapchains)
-static uint64_t pt_next;         // the next id the waiter waits for
-static uint64_t pt_from;         // the first id of the current report
+static uint64_t pt_n;            // the presents timed (1, 2, ...; one count across swapchains)
+static uint64_t pt_next;         // the next one the waiter waits for
+static uint64_t pt_from;         // the first one of the current report
 static VkSwapchainKHR pt_sc;     // the swapchain those presents went to (NULL while it is being made again)
 static bool pt_waiting;          // the waiter is inside vkWaitForPresentKHR
 static int pt_every = -1;
@@ -2168,8 +2191,8 @@ static void pt_report(uint64_t last) {
     int n = 0;
     double lat = 0, lat2 = 0;
     int nl = 0;
-    for (uint64_t id = pt_from; id <= last && n < PT_RING; id++, n++) {
-        call[n] = pt[id % PT_RING].call, shown[n] = pt[id % PT_RING].shown;
+    for (uint64_t k = pt_from; k <= last && n < PT_RING; k++, n++) {
+        call[n] = pt[k % PT_RING].call, shown[n] = pt[k % PT_RING].shown;
         if (shown[n] && call[n] && shown[n] >= call[n]) {
             double l = (shown[n] - call[n]) / 1e6;
             lat += l, lat2 += l * l, nl++;
@@ -2197,8 +2220,8 @@ static void *pt_waiter(void *arg) {
     int timeouts = 0;
     pthread_mutex_lock(&pt_m);
     for (;;) {
-        while (!pt_sc || pt_next > pt_id) pthread_cond_wait(&pt_cv, &pt_m);
-        uint64_t id = pt_next;
+        while (!pt_sc || pt_next > pt_n) pthread_cond_wait(&pt_cv, &pt_m);
+        uint64_t k = pt_next, id = pt[k % PT_RING].id;
         VkSwapchainKHR sc = pt_sc;
         pt_waiting = true;
         pthread_mutex_unlock(&pt_m);
@@ -2207,11 +2230,11 @@ static void *pt_waiter(void *arg) {
         pthread_mutex_lock(&pt_m);
         pt_waiting = false;
         pthread_cond_broadcast(&pt_cv);
-        if (sc != pt_sc || id != pt_next) continue;  // (the swapchain was made again meanwhile)
+        if (sc != pt_sc || k != pt_next) continue;  // (the swapchain was made again meanwhile)
         if (r == VK_SUCCESS) {
-            pt[id % PT_RING].shown = now;
+            pt[k % PT_RING].shown = now;
             pt_next++, timeouts = 0;
-            if (id - pt_from + 1 >= (uint64_t)pt_every) pt_report(id);
+            if (k - pt_from + 1 >= (uint64_t)pt_every) pt_report(k);
         } else if (r == VK_TIMEOUT && ++timeouts < 3) {
         } else {  // (a hidden window is never shown: from here on, the presents alone)
             LOG("[present] waiting for present %llu: %d; reporting the presents alone\n", (unsigned long long)id, r);
@@ -2242,8 +2265,12 @@ static void external_limiter(void) {
 // (exit) set before teardown: no present reaches the driver after it (the surface is gone; a present hook would fault)
 static _Atomic bool g_closing;
 
-// vkQueuePresentKHR, timed and given a present id for the waiter when SAVAGEWIND_LOG_PRESENT asks
-static VkResult queue_present(VkQueue q, const VkPresentInfoKHR *info) {
+// vkQueuePresentKHR, timed and given a present id for the waiter when SAVAGEWIND_LOG_PRESENT asks. rid: NVIDIA Reflex's
+// id of the game's frame presented (reflex.c; 0: none, as frame generation's frames). Present ids: Reflex's, and with
+// the present timing one for every present, for the waiter; one increasing sequence (each must be above the last the
+// swapchain had). A Reflex id not above the last one given (more presents in between than its gap of 8) goes without.
+static uint64_t present_id_last;  // (g_vk_queue_lock: every present is made under it)
+static VkResult queue_present(VkQueue q, const VkPresentInfoKHR *info, uint64_t rid) {
     if (atomic_load_explicit(&g_closing, memory_order_acquire))
         return VK_ERROR_OUT_OF_DATE_KHR;  // (exit) stale, as a closed window is
     external_limiter();
@@ -2258,21 +2285,31 @@ static VkResult queue_present(VkQueue q, const VkPresentInfoKHR *info) {
             if (g_vk.present_wait) { pthread_t t; pthread_create(&t, NULL, pt_waiter, NULL); }
         }
     }
-    if (pt_every <= 0) return vkQueuePresentKHR(q, info);
-    pthread_mutex_lock(&pt_m);
-    uint64_t id = ++pt_id;
-    if (!pt_from) pt_from = id;
-    pthread_mutex_unlock(&pt_m);
+    bool timed = pt_every > 0;
+    uint64_t id = rid > present_id_last ? rid : timed && g_vk.present_wait ? present_id_last + 1 : 0;
+    if (id) present_id_last = id;
     VkPresentIdKHR pid = {.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &id};
     VkPresentInfoKHR pi = *info;
-    if (g_vk.present_wait) pi.pNext = &pid;
+    if (id) pi.pNext = &pid;
+    bool mark = id && id == rid;
+    if (mark) vk_reflex_present_marker(info->pSwapchains[0], id, false);
+    if (!timed) {
+        VkResult r = vkQueuePresentKHR(q, &pi);
+        if (mark) vk_reflex_present_marker(info->pSwapchains[0], id, true);
+        return r;
+    }
+    pthread_mutex_lock(&pt_m);
+    uint64_t k = ++pt_n;
+    if (!pt_from) pt_from = k;
+    pthread_mutex_unlock(&pt_m);
     uint64_t t = SDL_GetTicksNS();
     VkResult r = vkQueuePresentKHR(q, &pi);
+    if (mark) vk_reflex_present_marker(info->pSwapchains[0], id, true);
     pthread_mutex_lock(&pt_m);
-    pt[id % PT_RING].call = t, pt[id % PT_RING].shown = 0;
+    pt[k % PT_RING].call = t, pt[k % PT_RING].shown = 0, pt[k % PT_RING].id = id;
     pt_sc = info->pSwapchains[0];
     if (g_vk.present_wait) pthread_cond_broadcast(&pt_cv);
-    else if (id - pt_from + 1 >= (uint64_t)pt_every) pt_report(id);
+    else if (k - pt_from + 1 >= (uint64_t)pt_every) pt_report(k);
     pthread_mutex_unlock(&pt_m);
     return r;
 }
@@ -2283,7 +2320,7 @@ static void pt_retire(void) {
     pthread_mutex_lock(&pt_m);
     pt_sc = VK_NULL_HANDLE;
     while (pt_waiting) pthread_cond_wait(&pt_cv, &pt_m);
-    pt_next = pt_id + 1;
+    pt_next = pt_n + 1;
     pthread_mutex_unlock(&pt_m);
 }
 
@@ -2312,8 +2349,11 @@ pthread_mutex_t g_vk_queue_lock = PTHREAD_MUTEX_INITIALIZER;  // (vk.h)
 static pthread_mutex_t pres_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pres_cv = PTHREAD_COND_INITIALIZER;
 static pthread_mutex_t sc_lock = PTHREAD_MUTEX_INITIALIZER;
+// (reflex.c) NVIDIA Reflex's calls name the swapchain from the game's threads while acquires and presents have it
+void vk_swapchain_lock(void) { pthread_mutex_lock(&sc_lock); }
+void vk_swapchain_unlock(void) { pthread_mutex_unlock(&sc_lock); }
 enum { PRES_Q = 8 };
-static struct { VkSwapchainKHR sc; VkSemaphore sem; uint32_t img; int kind, pos, n; uint64_t seq; } presq[PRES_Q];
+static struct { VkSwapchainKHR sc; VkSemaphore sem; uint32_t img; int kind, pos, n; uint64_t seq, rid; } presq[PRES_Q];
 static int presq_head, presq_n;  // (pres_m) queued or being presented
 static _Atomic int pres_stale;   // that present said the swapchain is out of date or suboptimal
 // Frame generation (exec.c vk_fg_generate) presents two frames for each the game draws, the generated one, then the
@@ -2377,7 +2417,7 @@ static void *present_thread(void *arg) {
         pthread_mutex_lock(&sc_lock);
         uint64_t tq = SDL_GetTicksNS();
         pthread_mutex_lock(&g_vk_queue_lock);  // (one queue: the recorder submits on it meanwhile)
-        VkResult r = queue_present(g_vk.present_queue, &pi);
+        VkResult r = queue_present(g_vk.present_queue, &pi, q.rid);
         pthread_mutex_unlock(&g_vk_queue_lock);
         tq = SDL_GetTicksNS() - tq;
         pthread_mutex_unlock(&sc_lock);
@@ -2520,8 +2560,11 @@ static VkResult acquire_image(VkSemaphore sem, uint32_t *img) {
         uint64_t tc = SDL_GetTicksNS();
         VkResult r;
         if (acquire_test_timeout()) r = VK_TIMEOUT;
-        else if (!threaded) r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, ACQUIRE_GIVE_UP_NS, sem, VK_NULL_HANDLE, img);
-        else {
+        else if (!threaded) {  // (sc_lock: Reflex's calls, reflex.c; nobody else presents meanwhile)
+            pthread_mutex_lock(&sc_lock);
+            r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, ACQUIRE_GIVE_UP_NS, sem, VK_NULL_HANDLE, img);
+            pthread_mutex_unlock(&sc_lock);
+        } else {
             pthread_mutex_lock(&sc_lock);
             r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, 2000000, sem, VK_NULL_HANDLE, img);
             pthread_mutex_unlock(&sc_lock);
@@ -2540,7 +2583,7 @@ static VkResult acquire_image(VkSemaphore sem, uint32_t *img) {
 // of date or suboptimal is seen at the next one (rec_present_stale), which makes the swapchain again.
 // SAVAGEWIND_VK_PRESENT_RECORDER=0: presents on the calling thread after its submission, as before.
 #define RECP_N 64
-static struct { VkSwapchainKHR sc; VkSemaphore sem; uint32_t img; } recp[RECP_N];
+static struct { VkSwapchainKHR sc; VkSemaphore sem; uint32_t img; uint64_t rid; } recp[RECP_N];
 static unsigned recp_n;
 static _Atomic int rec_present_stale;
 static void rec_present_run(void *arg) {
@@ -2550,7 +2593,7 @@ static void rec_present_run(void *arg) {
                            .swapchainCount = 1, .pSwapchains = &q->sc, .pImageIndices = &q->img};
     pthread_mutex_lock(&sc_lock);
     pthread_mutex_lock(&g_vk_queue_lock);
-    VkResult r = queue_present(g_vk.queue, &pi);
+    VkResult r = queue_present(g_vk.queue, &pi, q->rid);
     pthread_mutex_unlock(&g_vk_queue_lock);
     pthread_mutex_unlock(&sc_lock);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) atomic_store(&rec_present_stale, 1);
@@ -2566,8 +2609,9 @@ static bool present_on_recorder(void) {
 }
 
 // Present window image img once sem is signalled (kind, seq, pos, n: frame generation's group and the frame's
-// submission, see present_wait_turn). Returns false when the swapchain must be made again.
-static bool present_image(uint32_t img, VkSemaphore sem, int kind, uint64_t seq, int pos, int n) {
+// submission, see present_wait_turn; rid: NVIDIA Reflex's id of the game's frame, queue_present). Returns false when
+// the swapchain must be made again.
+static bool present_image(uint32_t img, VkSemaphore sem, int kind, uint64_t seq, int pos, int n, uint64_t rid) {
     if (atomic_load_explicit(&g_closing, memory_order_acquire)) return true;  // (exit) no present after the close
     bool threaded = present_threaded();
     if (!threaded) {
@@ -2578,7 +2622,7 @@ static bool present_image(uint32_t img, VkSemaphore sem, int kind, uint64_t seq,
     }
     if (!threaded && kind == PRES_PLAIN && present_on_recorder()) {
         __typeof__(recp[0]) *q = &recp[recp_n++ % RECP_N];
-        *q = (__typeof__(recp[0])){g_vk.swapchain, sem, img};
+        *q = (__typeof__(recp[0])){g_vk.swapchain, sem, img, rid};
         rec_custom(rec_present_run, q);
         return !atomic_exchange(&rec_present_stale, 0);
     }
@@ -2587,9 +2631,11 @@ static bool present_image(uint32_t img, VkSemaphore sem, int kind, uint64_t seq,
                                .swapchainCount = 1, .pSwapchains = &g_vk.swapchain, .pImageIndices = &img};
         rec_wait_submitted(seq);  // (as present_thread)
         present_wait_turn(kind, seq, pos, n);
+        pthread_mutex_lock(&sc_lock);  // (Reflex's calls, reflex.c)
         pthread_mutex_lock(&g_vk_queue_lock);
-        VkResult r = queue_present(g_vk.queue, &pi);
+        VkResult r = queue_present(g_vk.queue, &pi, rid);
         pthread_mutex_unlock(&g_vk_queue_lock);
+        pthread_mutex_unlock(&sc_lock);
         if (atomic_load_explicit(&g_closing, memory_order_acquire)) return true;  // (exit) the gate's OUT_OF_DATE is not a stale swapchain
         return !(r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR);
     }
@@ -2598,7 +2644,7 @@ static bool present_image(uint32_t img, VkSemaphore sem, int kind, uint64_t seq,
     // (exit) the thread has left, or the gate landed since the check above: nothing would consume it
     if (presq_n == PRES_Q || atomic_load_explicit(&pres_stopping, memory_order_acquire) ||
         atomic_load_explicit(&g_closing, memory_order_acquire)) { pthread_mutex_unlock(&pres_m); return true; }
-    presq[(presq_head + presq_n) % PRES_Q] = (__typeof__(presq[0])){g_vk.swapchain, sem, img, kind, pos, n, seq};
+    presq[(presq_head + presq_n) % PRES_Q] = (__typeof__(presq[0])){g_vk.swapchain, sem, img, kind, pos, n, seq, rid};
     presq_n++;
     pthread_cond_broadcast(&pres_cv);
     pthread_mutex_unlock(&pres_m);
@@ -2910,7 +2956,7 @@ static bool frame_begin(const float clear[4], bool hdr_game) {
     bool hdr_signal = fabsf(g_hdr_headroom - sc_hdr_headroom) > 0.01f || (g_hdr_display ? 1 : 0) != sc_hdr_display;
     if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height ||
         atomic_exchange(&pres_stale, 0) || g_vk.sc_mode != wanted_present_mode() || hdr != (g_hdr || hdr_failed) ||
-        (hdr && hdr_signal))
+        (hdr && hdr_signal) || vk_reflex_swapchain_stale())
         recreate_swapchain();
     if (!g_vk.swapchain) return false;
     static int trace = -1;
@@ -3049,6 +3095,7 @@ static void save_hdr_game_image(VkCommandBuffer cb, VkSpan *out) {
 // End rendering into the window image and present it. shot_path: also save the window image as PNG.
 static int frame_kind;  // (frame generation: PRES_GEN / PRES_AFTER_GEN for the next vk_frame_end's present,
 static int frame_pos = 1, frame_n = 1;  // its place in the group: present_wait_turn)
+static uint64_t frame_rid;  // (NVIDIA Reflex: the game's frame the next vk_frame_end presents, reflex.c; 0: none)
 void vk_frame_end(const char *shot_path) {
     if (!cur_frame.ok) return;
     VkCommandBuffer cb = vk_cmd();
@@ -3067,12 +3114,14 @@ void vk_frame_end(const char *shot_path) {
     uint64_t seq = vk_pending_seq();
     uint64_t ts = SDL_GetTicksNS();
     { SW_ZONE("present/submit"); vk_submit_extra(cur_frame.acquired, done_sem[img], VK_NULL_HANDLE); }
+    if (frame_rid) vk_reflex_submit_end(frame_rid);
     g_present_split[3] += SDL_GetTicksNS() - ts;
     ts = SDL_GetTicksNS();
     bool presented_ok;
-    { SW_ZONE("present/queue_present"); presented_ok = present_image(img, done_sem[img], frame_kind, seq, frame_pos, frame_n); }
+    { SW_ZONE("present/queue_present"); presented_ok = present_image(img, done_sem[img], frame_kind, seq, frame_pos, frame_n, frame_rid); }
     if (!presented_ok) recreate_swapchain();
     frame_kind = PRES_PLAIN, frame_pos = frame_n = 1;
+    frame_rid = 0;
     g_present_split[4] += SDL_GetTicksNS() - ts;
     cur_frame.ok = false;
     cur_frame.menu = false;
@@ -3478,7 +3527,7 @@ static void collect_ground_copy(TexBackend *b) {
     seq = vk_pending_seq(), pending = true;
 }
 
-static void present_locked(NvnTexture *t) {
+static void present_locked(NvnTexture *t, uint64_t rid) {
     g_last_presented = t;
     TexBackend *b = vk_tex(t, true);
     ctl_present_tex = b;
@@ -3619,6 +3668,7 @@ static void present_locked(NvnTexture *t) {
             cb = vk_cmd();
         }
         { SW_ZONE("present/draw"); vk_present_draw(cb, src, (float)vx, (float)vy, (float)vw, (float)vh, pv); }
+        frame_rid = rid;  // (this vk_frame_end presents the game's frame: Reflex's id, reflex.c)
         if (held)  // (fading into the game's title screen: the boot picture over it, less each frame)
             boot_splash_draw(vk_frame_cmd(), g_vk.sc_extent.width, g_vk.sc_extent.height, boot_alpha);
         static long menu_at = -1;
@@ -4152,8 +4202,10 @@ int ui_run(void) {
 }
 
 // (game threads present while others submit; the window loop re-presents)
-void backend_present(NvnTexture *t) {
+void backend_present(NvnTexture *t) { backend_present_frame(t, 0); }
+// (frame: NVIDIA Reflex's id of the game's frame, reflex.c; 0: none)
+void backend_present_frame(NvnTexture *t, uint64_t frame) {
     gpu_lock();
-    present_locked(t);
+    present_locked(t, frame);
     gpu_unlock();
 }

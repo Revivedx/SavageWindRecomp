@@ -64,6 +64,8 @@ typedef struct {
     bool amd_proprietary;      // the driver is AMD's own (Windows; textures.c's cube-compatible rule, #59)
     bool moltenvk;             // the driver is MoltenVK (macOS, on Metal: strict output types, no integer blending)
     bool present_wait;         // VK_KHR_present_id + present_wait on (SAVAGEWIND_LOG_PRESENT: when frames are shown)
+    bool present_id;           // VK_KHR_present_id on (the present timing above, or NVIDIA Reflex)
+    bool low_latency;          // VK_NV_low_latency2 on: NVIDIA Reflex can run (reflex.c)
     bool hdr_metadata;         // VK_EXT_hdr_metadata: the HDR10 swapchain carries the peak/game nits
     bool fp16;                 // shaderFloat16 + 16-bit storage on (the FSR 3 upscaler's 16-bit shaders: fsr3.cpp)
     // window
@@ -255,6 +257,18 @@ VkShaderModule vk_builtin_shader(const char *name);  // internal shaders (clear,
 // ---- device / window (device.c)
 void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
 bool vk_replace_file(const char *tmp, const char *path);  // rename over an existing file, atomically
+
+// ---- NVIDIA Reflex (reflex.c; nvn.h backend_frame_* for the game's side)
+void vk_reflex_init(void);              // after the device is made (g_vk.low_latency: its functions)
+int vk_reflex_mode(void);               // REFLEX_* in use (the setting, or SAVAGEWIND_REFLEX; Off where it can't run)
+bool vk_reflex_latency_wanted(void);    // the swapchain is made with latency reports on (Reflex, or its stats)
+bool vk_reflex_swapchain_stale(void);   // ... and the one now was not, or the other way: make it again
+void vk_reflex_swapchain(VkSwapchainKHR sc, bool latency);  // the swapchain now (NULL while it is made again)
+void vk_reflex_present_marker(VkSwapchainKHR sc, uint64_t id, bool end);  // around frame id's vkQueuePresentKHR
+void vk_swapchain_lock(void);           // device.c: the swapchain's lock (acquires and presents hold it)
+void vk_swapchain_unlock(void);
+uint64_t vk_reflex_submit_id(void);     // (queue thread) the frame its submissions belong to (0: none)
+void vk_reflex_submit_end(uint64_t frame);  // (queue thread) frame's last submission is made
 
 #ifdef __cplusplus
 }  // extern "C"

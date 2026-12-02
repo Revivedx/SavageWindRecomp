@@ -173,7 +173,10 @@ bool nvn_timeline(void) {
 // At most QUEUE_AHEAD presents wait in the queue (SAVAGEWIND_QUEUE_AHEAD, default 1): a guest further ahead waits.
 // SAVAGEWIND_ASYNC_EXEC=0: everything runs on the calling thread (as before).
 enum { QOP_EXEC, QOP_FENCE, QOP_PRESENT, QOP_TEXTURE_FINALIZE, QOP_SYNC_FREE };
-typedef struct { int op; uint64_t a; void *p; } QOp;
+typedef struct { int op; uint64_t a; void *p; uint64_t frame; } QOp;  // (frame: the game's frame for NVIDIA Reflex, 0: none)
+// The game's frame being made (NVIDIA Reflex: nvnQueuePresentTexture, backend_frame_start): its command lists and its
+// present carry its id through the queue; 0 while Reflex and its reports are off
+static _Atomic uint64_t g_lat_frame;
 #define QCAP 4096
 static QOp g_q[QCAP];
 static uint64_t g_q_done, g_q_put;  // operations run / queued (operation k, from 1, is done once g_q_done >= k)
@@ -214,15 +217,21 @@ static void frame_split_log(void) {
 }
 
 static void qop_run(const QOp *o) {
+    static uint64_t submit_frame;  // (the frame whose command lists the queue runs)
     switch (o->op) {
     case QOP_EXEC:
+        // (a list another thread queued during the render thread's sleep still has the frame before: not a new one)
+        if (o->frame > submit_frame || (!o->frame && submit_frame)) {
+            submit_frame = o->frame;
+            backend_frame_submit(o->frame);  // (0: Reflex turned off, its submissions carry no id again)
+        }
         if (frame_split()) g_fs_x0 = plat_now_ns();
         backend_execute(o->a);
         if (frame_split()) g_fs_x1 = plat_now_ns();
         break;
     case QOP_FENCE: { NvnSync *s = o->p; s->seq = renderer_fence_seq(); s->signaled = 1; break; }
     case QOP_PRESENT:
-        backend_present(o->p);
+        backend_present_frame(o->p, o->frame);
         if (frame_split()) frame_split_log();
         break;
     case QOP_TEXTURE_FINALIZE: backend_texture_destroyed(o->p); ((NvnTexture *)o->p)->finalized = true; break;
@@ -284,7 +293,7 @@ static uint64_t queue_put(int op, uint64_t a, void *p) {
     if (atomic_load_explicit(&q_stopping, memory_order_acquire)) return 0;
     pthread_mutex_lock(&g_q_lock);
     queue_block(q_room, op == QOP_PRESENT);
-    g_q[g_q_put % QCAP] = (QOp){op, a, p};
+    g_q[g_q_put % QCAP] = (QOp){op, a, p, atomic_load_explicit(&g_lat_frame, memory_order_relaxed)};
     uint64_t k = ++g_q_put;
     if (op == QOP_PRESENT) g_q_presents++;
     pthread_cond_signal(&g_q_work);
@@ -1252,6 +1261,9 @@ NVN(nvnQueueAcquireTexture) {
 // SAVAGEWIND_FRAMEPACE=0 (the game's own pacing): interval x 1/60 s after the last one, and never sooner than
 // SAVAGEWIND_FPS_CAP allows (default 60; 0 = no cap).
 uint64_t g_pace_sleep_ns;  // (VK_PROF hitch lines) time present_pace slept
+// NVIDIA Reflex on (vulkan/reflex.c backend_frame_paced): the driver's sleep held this frame's start to the same period
+// (its minimum interval), so the present goes out at once instead of waiting here after the frame was made, which is
+// the delay Reflex takes away. The grid stays for the game's clock while the presents keep within a period of it.
 static void present_pace(int interval) {
     SW_ZONE("present pace");
     static int cap = -1;
@@ -1265,18 +1277,34 @@ static void present_pace(int interval) {
         if (!period) return;
     }
     uint64_t target = last + period, now = plat_now_ns();
-    if (last && now < target) kernel_sleep_until_ns(target);
+    bool reflex = framepace_on() && backend_frame_paced();
+    if (last && now < target && !reflex) kernel_sleep_until_ns(target);
     uint64_t t1 = plat_now_ns();
     g_pace_sleep_ns += t1 - now;
     now = t1;
-    last = last && now < target + period ? target : now;  // (steady cadence; after a long frame, start again)
+    // (steady cadence; after a long frame, start again; with Reflex also after one a whole period early)
+    last = last && now < target + period && (!reflex || now + period > target) ? target : now;
     framepace_presented(last, last == target);
+}
+
+// NVIDIA Reflex (vulkan/reflex.c): the frame's simulation ends at its present; the next one starts once it is queued,
+// after the driver's sleep (the core let go meanwhile)
+static void frame_next(void) {
+    uint64_t f = 0;
+    if (backend_latency_on()) {
+        if (host_work()) kernel_host_work_begin();
+        f = backend_frame_start();
+        if (host_work()) kernel_host_work_end();
+    }
+    atomic_store_explicit(&g_lat_frame, f, memory_order_relaxed);
 }
 
 NVN(nvnQueuePresentTexture) {
     SW_ZONE("nvnQueuePresentTexture");
     NvnWindow *w = HOST(NvnWindow, A(1));
     int i = (int)A(2);
+    uint64_t frame = atomic_load_explicit(&g_lat_frame, memory_order_relaxed);
+    if (frame) backend_frame_end(frame);
     static int logged = -1;
     if (logged != w->interval) { logged = w->interval; LOG("[nvn] window present interval %d\n", w->interval); }
     TL("present (pace)");
@@ -1296,12 +1324,14 @@ NVN(nvnQueuePresentTexture) {
     if (async_exec()) {
         if (i >= 0 && i < w->num) queue_put(QOP_PRESENT, 0, HOST(NvnTexture, w->textures[i]));
         TL("present queued");
+        frame_next();
         return;
     }
     if (host_work()) kernel_host_work_begin();
-    if (i >= 0 && i < w->num) backend_present(HOST(NvnTexture, w->textures[i]));
+    if (i >= 0 && i < w->num) backend_present_frame(HOST(NvnTexture, w->textures[i]), frame);
     if (host_work()) kernel_host_work_end();
     TL("presented");
+    frame_next();
 }
 
 // ================================================================== small state objects

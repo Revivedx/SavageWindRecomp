@@ -1146,6 +1146,22 @@ void build_items(void) {
     v.back().value_off = [](const Item &, int x) {
         return g_settings.frame_gen != FG_DLSS ? x != 0 : !frame_gen_mult_available(FG_DLSS, FG_MULT_MIN + x);
     };
+    // NVIDIA Reflex (vulkan/reflex.c): greyed where the driver has no VK_NV_low_latency2
+    v.push_back(choice(P_VIDEO_ADV, "NVIDIA Reflex",
+                       "Less delay between the controls and the screen. Frame times can be less even, most with frame generation.",
+                       [](const Item &) { return (int)REFLEX_COUNT; },
+                       [](const Item &, int x) {
+                           static const char *const k_reflex[REFLEX_COUNT] = {"Off", "On", "On + Boost"};
+                           return tr(k_reflex[x]);
+                       },
+                       [](const Item &) { return g_settings.reflex; },
+                       [](const Item &, int x) { g_settings.reflex = x; }, REFLEX_OFF));
+    v.back().value_off = [](const Item &, int x) { return x != REFLEX_OFF && !reflex_available(); };
+    v.back().desc_fn = [](const Item &) {
+        return reflex_available() ? tr("Less delay between the controls and the screen. Frame times can be less even, most "
+                                       "with frame generation.")
+                                  : tr("Your graphics card or driver doesn't offer NVIDIA Reflex.");
+    };
 #endif
     v.push_back(toggle(P_VIDEO_ADV, "Asynchronous shaders", "On: no stutter, but some effects appear late.",
                        [](const Item &) { return (int)g_settings.async_shaders; },
