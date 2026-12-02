@@ -5572,10 +5572,9 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     memcpy(buf, g, n);
     buf[0] = m00, buf[5] = m11;
     if (mirror_view) {
-        static int log = -1, nlog = -1;
+        static int log = -1;
         if (log < 0) log = getenv("SAVAGEWIND_LOG_MIRROR") != NULL;
         if (log) {  // (the anchor is the marker root's x: a pane at it should have it as its view's x)
-            nlog++;
             LOG("[mirror] pane view x %.1f, marker anchor %.1f, moved by %.1f\n", buf[16 + 3], hud_mirror_anchor, mirror_dx);
         }
         hud_mirror_view(buf + 16, mirror_dx);
