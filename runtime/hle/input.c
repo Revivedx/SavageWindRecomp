@@ -1337,8 +1337,6 @@ static int32_t menu_stick_x(int32_t x, bool active) {
     return x;
 }
 
-static bool mirrored_world_active() { return g_settings.mirrored_world; }
-
 // NpadFullKeyState / NpadHandheldState / NpadJoy*State share this layout (0x28 bytes):
 // {int64 sampling, u64 buttons, AnalogStick L {x,y}, AnalogStick R {x,y}, u32 attributes}
 static void fill_state(Cpu *c) {
