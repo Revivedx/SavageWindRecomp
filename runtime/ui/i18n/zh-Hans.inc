@@ -1001,6 +1001,9 @@ T("DLC not ready: see Game Files.", "DLC 未就绪：请查看“游戏文件”
 // Quick inventory sorting.
 T("Quick inventory sorting", "快捷物品栏排序")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "在快捷选择菜单中为武器、弓和盾排序。需要游戏版本1.9.0。")
+// Show equipment durability.
+T("Show equipment durability", "显示装备耐久")
+T("The pouch's and the quick selector's weapons, bows and shields show the durability they have left on their icons.", "背包和快速选择中的武器、弓和盾会在图标上以数字显示剩余耐久度。")
 T("Sort", "排序")
 T("Home: exit   W A S D: move   E / Q: up, down   Shift / Ctrl: faster, slower   F8: filter   [ ]: hour   F7: picture", "Home：退出   W A S D：移动   E / Q：上升、下降   Shift / Ctrl：加速、减速   F8：滤镜   [ ]：时间   F7：拍照")
 T("Both stick clicks: exit   Left stick: move   ZR / ZL: up, down   D-pad up: filter   D-pad left / right: hour   D-pad down: picture", "同时按下两个摇杆：退出   左摇杆：移动   ZR / ZL：上升、下降   十字键上：滤镜   十字键左 / 右：时间   十字键下：拍照")

@@ -1001,6 +1001,9 @@ T("DLC not ready: see Game Files.", "DLC 未完了: ゲームファイルを確�
 // Quick inventory sorting.
 T("Quick inventory sorting", "クイックポーチの並べ替え")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "クイック選択で武器・弓・盾を並べ替えます。ゲームのバージョン1.9.0が必要です。")
+// Show equipment durability.
+T("Show equipment durability", "装備の耐久値を表示")
+T("The pouch's and the quick selector's weapons, bows and shields show the durability they have left on their icons.", "袋とクイック選択の武器・弓・盾のアイコンに、残りの耐久値を数値で表示します。")
 T("Sort", "並べ替え")
 T("Home: exit   W A S D: move   E / Q: up, down   Shift / Ctrl: faster, slower   F8: filter   [ ]: hour   F7: picture", "Home: 終了   W A S D: 移動   E / Q: 上昇・下降   Shift / Ctrl: 速く・遅く   F8: フィルター   [ ]: 時刻   F7: 写真")
 T("Both stick clicks: exit   Left stick: move   ZR / ZL: up, down   D-pad up: filter   D-pad left / right: hour   D-pad down: picture", "両スティック押し込み: 終了   左スティック: 移動   ZR / ZL: 上昇・下降   十字上: フィルター   十字左右: 時刻   十字下: 写真")

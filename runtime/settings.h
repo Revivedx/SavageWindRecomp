@@ -152,6 +152,8 @@ typedef struct {
     int day_cycle_length; // multiple of the original 24-minute day/night cycle
     bool quick_drop;      // native dropping from the quick equipment selector
     bool quick_sort;      // native sorting in the quick equipment selector
+    bool item_durability_pct; // Options > Gameplay: the gear icons of the pouch and the quick selector show their
+                              // remaining durability in percent (runtime/durability_numbers.c; off by default)
     bool menu_wrap;      // the game's menus wrap around: past the last button to the first (runtime/menu_wrap.c)
     bool prompts_follow; // in play the button prompts follow the per-action bindings, the rune's in its button's corner
                          // (runtime/nvn/glyphs.c resolve_face)

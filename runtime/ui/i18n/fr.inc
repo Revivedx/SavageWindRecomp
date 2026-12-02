@@ -1001,6 +1001,9 @@ T("DLC not ready: see Game Files.", "DLC pas prêt : voir Fichiers du jeu.")
 // Quick inventory sorting.
 T("Quick inventory sorting", "Tri de l’inventaire rapide")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "Trie les armes, arcs et boucliers dans le sélecteur rapide. Nécessite la version 1.9.0 du jeu.")
+// Show equipment durability.
+T("Show equipment durability", "Afficher la durabilité de l'équipement")
+T("The pouch's and the quick selector's weapons, bows and shields show the durability they have left on their icons.", "Les armes, arcs et boucliers de la besace et du sélecteur rapide affichent leur durabilité restante en chiffres sur leur icône.")
 T("Sort", "Trier")
 T("Home: exit   W A S D: move   E / Q: up, down   Shift / Ctrl: faster, slower   F8: filter   [ ]: hour   F7: picture", "Origine : quitter   W A S D : bouger   E / Q : monter, descendre   Maj / Ctrl : plus vite, plus lent   F8 : filtre   [ ] : heure   F7 : photo")
 T("Both stick clicks: exit   Left stick: move   ZR / ZL: up, down   D-pad up: filter   D-pad left / right: hour   D-pad down: picture", "Les deux sticks enfoncés : quitter   Stick gauche : bouger   ZR / ZL : monter, descendre   Croix haut : filtre   Croix gauche / droite : heure   Croix bas : photo")

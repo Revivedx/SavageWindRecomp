@@ -114,6 +114,8 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
 #ifdef SW_METAL
     return false;
 #else
+    extern void rt_durability_pane_draw(Cpu *);
+    rt_durability_pane_draw(c);
     uint64_t pane = c->x[0];
     if (output_window_shape() < 0.995f && ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
         !memcmp((const void *)(uintptr_t)(pane + 0xb8), "P_WallU_00", sizeof "P_WallU_00"))
@@ -237,6 +239,10 @@ static _Thread_local void (*chain_native)(Cpu *);
 static void chain_layout_draw(Cpu *c) { rt_ui_layout_draw(c, chain_native); }
 void rt_ui_draw_chain(Cpu *c, void (*native)(Cpu *)) {
     extern void rt_quick_replace_ui_draw(Cpu *, void (*)(Cpu *));
+    extern void rt_durability_numbers_ui_draw(Cpu *);
+    // The gear icons' durability percentages (runtime/durability_numbers.c): read-only, and only while the pouch or
+    // the quick selector is the screen being drawn, so every other screen is untouched.
+    rt_durability_numbers_ui_draw(c);
     void (*outer)(Cpu *) = chain_native;
     chain_native = native;
     rt_quick_replace_ui_draw(c, chain_layout_draw);

@@ -1,4 +1,4 @@
-﻿// Addresses in the game's main module that the runtime reads or writes. They differ between game versions:
+// Addresses in the game's main module that the runtime reads or writes. They differ between game versions:
 // tools/game_sites.py finds them for the version the game code was generated from, and the game library carries them
 // (runtime/gamelib.h, the generated layout.c). g_site holds them once the library is loaded (gamelib_load).
 #pragma once
@@ -64,6 +64,7 @@
     X(quick_sort_mapping)     /* rebuild visible slot mapping */ \
     X(quick_sort_cursor)      /* move the native cursor */ \
     X(quick_sort_labels)      /* update selected item labels */ \
+    X(quick_cell)             /* the quick selector's cell at an index of its list (runtime/durability_numbers.c) */ \
     X(player_drop_forbidden) \
     X(actor_info_lookup) \
     X(actor_info_has_tag) \

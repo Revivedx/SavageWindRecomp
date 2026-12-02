@@ -16,6 +16,8 @@
 #include "i18n.h"
 #include "../place_display.h"
 #include "quick_hint_font.h"
+#include "durability_numbers.h"
+#include "../durability_numbers.h"
 #include "imgui.h"
 #include "gyro_drag.h"
 #include "option_rows.h"
@@ -613,7 +615,7 @@ static void load_fonts(void) {
     g_ach_game_fonts = ach_ui_game_fonts(io.Fonts);  // (their pixels: game_fonts_fill below, once the atlas is built)
     g_hint_font = g_hint_buttons = nullptr;
     g_hint_font_attempted = g_romfs_dir && (g_settings.quick_sort || g_settings.quick_drop || g_settings.quick_replace ||
-                                            g_settings.collectibles_map);
+                                            g_settings.collectibles_map || g_settings.item_durability_pct);
     g_hint_names = collectibles_names_generation();  // (before the load: names that arrive during it make it again)
     if (g_hint_font_attempted) quick_hint_fonts_load(io.Fonts, &g_hint_font, &g_hint_buttons);
     game_fonts_fill(io.Fonts);
@@ -625,7 +627,8 @@ extern "C" void vk_imgui_fonts_changed(void);  // (runtime/nvn/vulkan/imgui_glue
 extern "C" const char *vk_hdr_icc_description(void);  // (runtime/nvn/vulkan/device.c)
 extern "C" const char *vk_hdr_output_name(void);
 static void fonts_follow_language(void) {
-    bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || g_settings.quick_replace || g_settings.collectibles_map;
+    bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || g_settings.quick_replace || g_settings.collectibles_map ||
+                      g_settings.item_durability_pct;
     bool need_hint_fonts = hint_fonts && g_romfs_dir && !g_hint_font_attempted;
     bool icons_changed = hint_fonts && g_hint_generation != glyphs_font_generation();
     // (Collectible hints on the map: the regions' names arrive from the game files after the fonts were made)
@@ -3370,6 +3373,7 @@ static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bo
     if (gyro_show) *gyro_show = gyro_on;
     return g_open.load() || g_kbd.load() == 1 || g_sizes.load() || console_is_open() || gyro_on || hover ||
            g_settings.perf_overlay != PERF_OFF || g_settings.show_health || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
+           durability_numbers_active() ||
            collect_map_shown() || ach_ui_active() || bench_hud_visible() || SDL_GetTicks() < g_notice_until.load();
 }
 
@@ -3462,6 +3466,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     notice_draw(io, scale);
     if (act_log_enabled()) act_overlay_draw(io, scale);
     if (!open && !kbd && !sizes && !con && (quick_inventory_sort_hint() || quick_drop_hint_state())) quick_inventory_hint_draw(io);
+    if (!open && !kbd && !sizes && !con) durability_numbers_draw(io, g_hint_font);
     if (!open && !kbd && !sizes && !con) collect_map_draw(io);
     if (!open && !kbd && !sizes && !con) photo_overlay_draw(io, scale);
     gyro_scene_draw(io, gyro_scene, gyro_scene_show && !open && !kbd && !sizes && !con && !input_tilt_active());

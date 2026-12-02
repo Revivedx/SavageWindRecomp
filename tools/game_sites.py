@@ -476,6 +476,10 @@ SITES = [
     Site('quick_sort_mapping', 'code', 'a9be7bfd a9014ff4 910003fd b9773814 aa0003f3 7100069f 54000000/ff00001f 35000014/ff00001f', 0),
     Site('quick_sort_cursor', 'code', 'a9bd7bfd f9000bf5 a9024ff4 910003fd 2a0203f3 2a0103f4 2a0203e1 2a1f03e2', 0),
     Site('quick_sort_labels', 'code', 'd10483ff a90e7bfd f9007bfc a91057f6 a9114ff4 910383fd aa0003f3 d10043a0', 0),
+    # the quick selector's cell at an index of its own list (runtime/durability_numbers.c; runtime/pc_cursor.c's dump
+    # has read the same address since it was added)
+    Site('quick_cell', 'code', '37f80001/fff8001f f941480a aa0003e8 b400000a/ff00001f b9828909 34000009/ff00001f '
+         'd37df12b aa0a03ec', 0),
     Site('pouch_lock', 'call', '94000000/fc000000 f9401be9 f9400fa0 14000000/fc000000 aa1403e0 aa0903f4 94000000/fc000000 '
          'aa1403e9', 0),
     Site('pouch_unlock', 'call', '94000000/fc000000 aa1403e9 14000000/fc000000 f9000fa0 aa0803e0 52800601 52800082 d63f0120', 0),
@@ -694,6 +698,7 @@ OPTIONAL_GROUPS = [
     ('stale_actor_helper', 'stale_actor_helper2', 'stale_actor_kind', 'stale_actor_target', 'stale_actor_flag',
      'stale_actor_flag2', 'stale_actor_flag3', 'stale_actor_flag4', 'stale_actor_ai_msg'),
     ('quick_menu_capture_alpha',),
+    ('quick_cell',),  # (the gear icons' percentages: without it the selector keeps its icons plain, the pouch still works)
     ('cjk_font_size', 'cjk_font_bin', 'cjk_font_quad', 'cjk_font_evict_width', 'cjk_font_evict_prev', 'cjk_font_evict_tail'),
     ('kf_angle',),
     ('demo_move_arrive',),
@@ -835,6 +840,7 @@ KNOWN = {
         'menu_wrap': 0x7000f586b8,
         'ui_control_layer': 0x7000f6e2c8,
         'quick_sort_labels': 0x7000e278c0,
+        'quick_cell': 0x7000d6fe80,
         'pouch_lock': 0x7000eaff08,
         'pouch_unlock': 0x7000eaff18,
         'quick_sort_event': 0x7000d1499c,

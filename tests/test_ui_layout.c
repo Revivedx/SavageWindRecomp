@@ -24,6 +24,9 @@ void guest_call(Cpu *c, uint64_t address) { (void)c; (void)address; assert(!"une
 void nvn_sync_in_list(uint64_t guest) { (void)guest; }
 NvnTexture *nvn_texture_host(uint64_t guest) { (void)guest; return NULL; }
 void rt_quick_replace_ui_draw(Cpu *c, void (*native)(Cpu *)) { native(c); }
+// (the gear icons' numbers: runtime/durability_numbers.c, not this test's subject; it would publish nothing here)
+void rt_durability_numbers_ui_draw(Cpu *c) { (void)c; }
+void rt_durability_pane_draw(Cpu *c) { (void)c; }
 
 static bool pause_menu;
 bool framepace_menu_ui(void) { return pause_menu; }

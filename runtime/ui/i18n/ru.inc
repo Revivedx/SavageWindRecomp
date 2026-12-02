@@ -1001,6 +1001,9 @@ T("DLC not ready: see Game Files.", "DLC не готов: см. «Файлы и�
 // Quick inventory sorting.
 T("Quick inventory sorting", "Сортировка быстрого инвентаря")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "Сортируйте оружие, луки и щиты в меню быстрого выбора. Требуется версия игры 1.9.0.")
+// Show equipment durability.
+T("Show equipment durability", "Показывать прочность снаряжения")
+T("The pouch's and the quick selector's weapons, bows and shields show the durability they have left on their icons.", "Оружие, луки и щиты в сумке и в быстром выборе показывают оставшуюся прочность числом на значке.")
 T("Sort", "Сортировать")
 T("Home: exit   W A S D: move   E / Q: up, down   Shift / Ctrl: faster, slower   F8: filter   [ ]: hour   F7: picture", "Home: выход   W A S D: движение   E / Q: вверх, вниз   Shift / Ctrl: быстрее, медленнее   F8: фильтр   [ ]: время   F7: снимок")
 T("Both stick clicks: exit   Left stick: move   ZR / ZL: up, down   D-pad up: filter   D-pad left / right: hour   D-pad down: picture", "Нажать оба стика: выход   Левый стик: движение   ZR / ZL: вверх, вниз   Крестовина вверх: фильтр   Крестовина влево / вправо: время   Крестовина вниз: снимок")

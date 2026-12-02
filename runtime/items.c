@@ -121,6 +121,7 @@ static bool has_tag(const Byml *b, uint32_t actor, uint32_t t) {
         if (byml_at(b, tags, i, &ty, &v, NULL) && v == t) return true;
     return false;
 }
+
 static int actor_cmp(const void *a, const void *b) {
     return strcmp(((const GameItem *)a)->actor, ((const GameItem *)b)->actor);
 }

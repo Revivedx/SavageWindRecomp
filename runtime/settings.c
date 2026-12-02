@@ -504,6 +504,7 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "quick_drop")) g_settings.quick_drop = atoi(val) != 0;
         else if (!strcmp(key, "quick_sort")) g_settings.quick_sort = atoi(val) != 0;
+        else if (!strcmp(key, "item_durability_pct")) g_settings.item_durability_pct = atoi(val) != 0;
         else if (!strcmp(key, "discord_rpc")) g_settings.discord_rpc = atoi(val) != 0;
         else if (!strcmp(key, "achievements")) g_settings.achievements = atoi(val) != 0;
         else if (!strcmp(key, "camera_keep_stealth")) g_settings.camera_keep_stealth = atoi(val) != 0;
@@ -970,6 +971,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "day_cycle_length = %d\n", g_settings.day_cycle_length);
     fprintf(f, "quick_drop = %d\n", g_settings.quick_drop);
     fprintf(f, "quick_sort = %d\n", g_settings.quick_sort);
+    fprintf(f, "item_durability_pct = %d\n", g_settings.item_durability_pct);
     fprintf(f, "discord_rpc = %d\n", g_settings.discord_rpc);
     fprintf(f, "achievements = %d\n", g_settings.achievements ? 1 : 0);
     fprintf(f, "dpad_move = %d\n", g_settings.dpad_move);

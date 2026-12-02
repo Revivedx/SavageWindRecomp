@@ -1001,6 +1001,9 @@ T("DLC not ready: see Game Files.", "DLC 준비 안 됨: 게임 파일을 확인
 // Quick inventory sorting.
 T("Quick inventory sorting", "빠른 인벤토리 정렬")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "빠른 선택 메뉴에서 무기, 활, 방패를 정렬합니다. 게임 버전 1.9.0이 필요합니다.")
+// Show equipment durability.
+T("Show equipment durability", "장비 내구도 표시")
+T("The pouch's and the quick selector's weapons, bows and shields show the durability they have left on their icons.", "가방과 퀴 선택의 무기·활·방패 아이콘에 남은 내구도를 숫자로 표시합니다.")
 T("Sort", "정렬")
 T("Home: exit   W A S D: move   E / Q: up, down   Shift / Ctrl: faster, slower   F8: filter   [ ]: hour   F7: picture", "Home: 종료   W A S D: 이동   E / Q: 위, 아래   Shift / Ctrl: 빠르게, 느리게   F8: 필터   [ ]: 시간   F7: 사진")
 T("Both stick clicks: exit   Left stick: move   ZR / ZL: up, down   D-pad up: filter   D-pad left / right: hour   D-pad down: picture", "양쪽 스틱 누르기: 종료   왼쪽 스틱: 이동   ZR / ZL: 위, 아래   십자 위: 필터   십자 좌우: 시간   십자 아래: 사진")

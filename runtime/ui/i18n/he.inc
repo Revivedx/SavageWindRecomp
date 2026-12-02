@@ -994,6 +994,9 @@ T("DLC not ready: see Game Files.", "ה-DLC לא מוכן: ראו קובצי ה�
 // Quick inventory sorting.
 T("Quick inventory sorting", "מיון המלאי המהיר")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "מיון נשקים, קשתות ומגנים בתפריט הבחירה המהירה. נדרשת גרסת משחק 1.9.0.")
+// Show equipment durability.
+T("Show equipment durability", "הצג עמידות ציוד")
+T("The pouch's and the quick selector's weapons, bows and shields show the durability they have left on their icons.", "כלי נשק, קשתות ומגנים בתיק ובבורר המהיר מציגים את העמידות שנותרה כמספר על הסמל.")
 T("Sort", "מיון")
 T("Home: exit   W A S D: move   E / Q: up, down   Shift / Ctrl: faster, slower   F8: filter   [ ]: hour   F7: picture", "Home: יציאה   W A S D: תנועה   E / Q: למעלה, למטה   Shift / Ctrl: מהר יותר, לאט יותר   F8: פילטר   [ ]: שעה   F7: תמונה")
 T("Both stick clicks: exit   Left stick: move   ZR / ZL: up, down   D-pad up: filter   D-pad left / right: hour   D-pad down: picture", "לחיצה על שתי הסטיקים: יציאה   סטיק שמאלי: תנועה   ZR / ZL: למעלה, למטה   חץ למעלה: פילטר   חץ שמאלה / ימינה: שעה   חץ למטה: תמונה")

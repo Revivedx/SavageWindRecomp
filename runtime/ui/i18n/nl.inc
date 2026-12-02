@@ -1001,6 +1001,9 @@ T("DLC not ready: see Game Files.", "DLC niet klaar: zie Spelbestanden.")
 // Quick inventory sorting.
 T("Quick inventory sorting", "Snelinventaris sorteren")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "Sorteer wapens, bogen en schilden in het snelkeuzemenu. Vereist spelversie 1.9.0.")
+// Show equipment durability.
+T("Show equipment durability", "Uitrustingsduurzaamheid tonen")
+T("The pouch's and the quick selector's weapons, bows and shields show the durability they have left on their icons.", "Wapens, bogen en schilden in de tas en de snelle keuze tonen hun resterende houdbaarheid als getal op hun pictogram.")
 T("Sort", "Sorteren")
 T("Home: exit   W A S D: move   E / Q: up, down   Shift / Ctrl: faster, slower   F8: filter   [ ]: hour   F7: picture", "Home: stoppen   W A S D: bewegen   E / Q: omhoog, omlaag   Shift / Ctrl: sneller, langzamer   F8: filter   [ ]: uur   F7: foto")
 T("Both stick clicks: exit   Left stick: move   ZR / ZL: up, down   D-pad up: filter   D-pad left / right: hour   D-pad down: picture", "Beide sticks indrukken: stoppen   Linkerstick: bewegen   ZR / ZL: omhoog, omlaag   D-pad omhoog: filter   D-pad links / rechts: uur   D-pad omlaag: foto")

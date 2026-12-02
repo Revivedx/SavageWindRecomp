@@ -1001,6 +1001,9 @@ T("DLC not ready: see Game Files.", "DLC ยังไม่พร้อม: ด�
 // Quick inventory sorting.
 T("Quick inventory sorting", "จัดเรียงช่องเก็บของด่วน")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "จัดเรียงอาวุธ ธนู และโล่ในเมนูเลือกด่วน ต้องใช้เกมเวอร์ชัน 1.9.0")
+// Show equipment durability.
+T("Show equipment durability", "แสดงความทนทานของอุปกรณ์")
+T("The pouch's and the quick selector's weapons, bows and shields show the durability they have left on their icons.", "อาวุธ ธนู และโล่ในกระเป๋าและตัวเลือกด่วนจะแสดงความทนทานที่เหลือเป็นตัวเลขบนไอคอน")
 T("Sort", "จัดเรียง")
 T("Home: exit   W A S D: move   E / Q: up, down   Shift / Ctrl: faster, slower   F8: filter   [ ]: hour   F7: picture", "Home: ออก   W A S D: เคลื่อนที่   E / Q: ขึ้น, ลง   Shift / Ctrl: เร็วขึ้น, ช้าลง   F8: ฟิลเตอร์   [ ]: เวลา   F7: ถ่ายภาพ")
 T("Both stick clicks: exit   Left stick: move   ZR / ZL: up, down   D-pad up: filter   D-pad left / right: hour   D-pad down: picture", "กดสติ๊กทั้งสอง: ออก   สติ๊กซ้าย: เคลื่อนที่   ZR / ZL: ขึ้น, ลง   ปุ่มทิศขึ้น: ฟิลเตอร์   ปุ่มทิศซ้าย / ขวา: เวลา   ปุ่มทิศลง: ถ่ายภาพ")

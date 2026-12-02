@@ -1330,6 +1330,12 @@ void build_items(void) {
                        [](const Item &) { return (int)g_settings.quick_replace; },
                        [](const Item &, int x) { g_settings.quick_replace = x; }, 0));
 
+    v.push_back(toggle(P_GAMEPLAY, "Show equipment durability",
+                       "The pouch's and the quick selector's weapons, bows and shields show the durability they have "
+                       "left on their icons.",
+                       [](const Item &) { return (int)g_settings.item_durability_pct; },
+                       [](const Item &, int x) { g_settings.item_durability_pct = x; }, 0));
+
     v.push_back(toggle(P_GAMEPLAY, "Show the map completion rate",
                        "The map's completion percentage shows before the game is cleared.",
                        [](const Item &) { return (int)g_settings.map_clear_rate; },
@@ -2363,6 +2369,7 @@ void quit_poll(void) {
 static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text speed", "Keep crouch after camera",
                                             "Day/night cycle length", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick inventory replacement",
+                                            "Show equipment durability",
                                             "Show the map completion rate", "Discord Rich Presence", "Achievements"};
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
                                             "Menus wrap around", "Right stick menu debounce", "Motion source", "Motion sensitivity",

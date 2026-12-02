@@ -1067,6 +1067,14 @@ $(B)/test_ui_layout: tests/test_ui_layout.c runtime/ui_layout.c runtime/ui_layou
 test-ui-layout: $(B)/test_ui_layout
 	$(B)/test_ui_layout
 .PHONY: test-ui-layout
+
+$(B)/test_durability_numbers: tests/test_durability_numbers.c runtime/durability_numbers.c runtime/durability_numbers.h $(RT_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -ffunction-sections -fdata-sections $(DEPINC) -Iruntime -o $@ $< -fuse-ld=lld -Wl,--gc-sections -lpthread -lm
+
+test-durability-numbers: $(B)/test_durability_numbers
+	$(B)/test_durability_numbers
+.PHONY: test-durability-numbers
 ifeq ($(PLATFORM),linux)
 $(B)/test_quick_replace: tools/test_quick_replace.c runtime/quick_replace.c runtime/quick_replace.h $(RT_HDRS)
 	@mkdir -p $(B)
