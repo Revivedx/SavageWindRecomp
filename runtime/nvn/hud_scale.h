@@ -177,7 +177,7 @@ static inline double hud_edge_scissor_dy(double y_center, double gh, double shap
 // icon and each count went to the anchor of the zone it was in, so at another HUD size the column broke apart and
 // icons left their counts (#913). The scope marker carries the part's layout kind (UI_LAYOUT_*, ui_layout.h) in the low
 // bits and its anchor, -1, 0 or 1 on each axis, above them.
-enum { HUD_KIND_MASK = 0xf, HUD_GROUP = 0x10, HUD_WORLD_3D = 0x200, HUD_MIRROR = 0x400 };
+enum { HUD_KIND_MASK = 0xf, HUD_GROUP = 0x10, HUD_WORLD_3D = 0x200, HUD_MIRROR = 0x400, HUD_MAP = 0x800 };
 static inline unsigned hud_group_kind(unsigned kind, int ax, int ay) {
     return HUD_GROUP | (kind & HUD_KIND_MASK) | (unsigned)(ax + 1) << 5 | (unsigned)(ay + 1) << 7;
 }
@@ -190,6 +190,8 @@ static inline int hud_group_ay(unsigned kind) { return (int)(kind >> 7 & 3) - 1;
 // pane of it moves by -2 x anchor, in the layer's view, before the other HUD changes (wide view's world_pos too, which
 // scales the moved translation as it does the game's). The HUD layers' projection is 40 degrees at 16:9, x = HUD_M00 x
 // / -z: a matrix with it in it (text: projection x view) moves by HUD_M00 x dx, a pane's view (3 x 4 rows) by dx.
+// The full world map's markers (AppMap's, the layout's scope marked HUD_MAP) the same way, about the screen's centre
+// where exec.c flips the map's terrain, and only over a frame's terrain that was flipped.
 #define HUD_M00 (2.7474774f * 9.0f / 16.0f)
 static inline uint64_t hud_anchor_bits(float x) { uint32_t u; memcpy(&u, &x, 4); return u; }
 static inline float hud_anchor_float(uint64_t bits) { uint32_t u = (uint32_t)bits; float x; memcpy(&x, &u, 4); return x; }

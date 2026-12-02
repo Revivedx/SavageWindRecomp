@@ -5346,10 +5346,20 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         }
     }
     float hud_s = hud_scale_now();
-    // Gameplay > Mirrored world: a marker over the world, moved whole to the mirrored side (hud_scale.h hud_mirror_dx)
-    bool mirror = (hud_scope.kind & HUD_MIRROR) != 0;
+    // Gameplay > Mirrored world: a marker over the world, moved whole to the mirrored side (hud_scale.h hud_mirror_dx).
+    // The world map's (HUD_MAP) only over its terrain flipped this frame (map_background_before_cursor), and never the
+    // terrain's own quad, which that flip mirrors.
+    bool map_flipped = map_mirrored_frame == renderer_present_count();
+    bool mirror = (hud_scope.kind & HUD_MIRROR) &&
+                  (!(hud_scope.kind & HUD_MAP) || (map_flipped && g_cur_fs_hash != UINT64_C(0xc94630386244616e)));
     float mirror_dx = mirror ? hud_mirror_dx(hud_mirror_anchor) : 0;
-    if (shape == 1 && hud_s == 1 && !mirror) return false;
+    // The world map's stamps (#514) and its other 2D sprites: no projection, four values of their own (a stamp: its
+    // place in the stamp atlas), then a 2D transform straight to clip space, the sprite's place on the 16:9 screen (rows
+    // x: scale 0 0 offset, y: 0 scale 0 offset, 0 0 0 -1). (The same shader's whole-screen quads, scale 2, aren't.)
+    bool map_sprite = (shape != 1 || map_flipped) && size >= 64 && g[4] > 0 && g[4] < 1 && !g[5] && !g[6] && !g[8] &&
+                      g[9] > 0 && g[9] < 1 && !g[10] && !g[12] && !g[13] && !g[14] && g[15] == -1 && framepace_map_ui();
+    bool sprite_mirror = map_sprite && map_flipped;
+    if (shape == 1 && hud_s == 1 && !mirror && !sprite_mirror) return false;
     bool world_3d = (hud_scope.kind & HUD_WORLD_3D) != 0;
     int edge_mode = hud_edges_now(shape);
     bool hud_edge_active = edge_mode != 0;
@@ -5420,20 +5430,19 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         *out = ubo_span(vk_transient_copy(buf, n, 256), n);
         return true;
     }
-    // The world map's stamps (#514) and its other 2D sprites: no projection, four values of their own (a stamp: its
-    // place in the stamp atlas), then a 2D transform straight to clip space, the sprite's place on the 16:9 screen (rows
-    // x: scale 0 0 offset, y: 0 scale 0 offset, 0 0 0 -1). Unchanged they spread over the whole wider window while the
-    // map and its icons keep the 16:9 layout, so the stamps slid ~shape x faster than the map when it scrolled. On a
-    // wider window they narrow like the rest. Taller windows compress their Y scale and translation together,
-    // matching the map's projection in both the full-height layout and the centered 16:9 fallback.
-    // (The same shader's whole-screen quads, scale 2, are left as they are.)
-    if (shape != 1 && size >= 64 && framepace_map_ui() && g[4] > 0 && g[4] < 1 && !g[5] && !g[6] && !g[8] && g[9] > 0 &&
-        g[9] < 1 && !g[10] && !g[12] && !g[13] && !g[14] && g[15] == -1) {
+    // The map's 2D sprites (map_sprite, above): unchanged they spread over the whole wider window while the map and its
+    // icons keep the 16:9 layout, so the stamps slid ~shape x faster than the map when it scrolled. On a wider window
+    // they narrow like the rest. Taller windows compress their Y scale and translation together, matching the map's
+    // projection in both the full-height layout and the centered 16:9 fallback. Mirrored world, over the flipped
+    // terrain: the whole x row negated, which puts each on its mirrored spot whatever its quad's origin (the sprite's
+    // picture flipped with it).
+    if (map_sprite && (shape != 1 || sprite_mirror)) {
         static float buf[0x10000 / 4];
         uint64_t n = size > sizeof buf ? sizeof buf : size;
         memcpy(buf, g, n);
+        if (sprite_mirror) buf[4] = -buf[4], buf[7] = -buf[7];
         if (shape > 1) buf[4] /= shape, buf[7] /= shape;
-        else buf[9] *= shape, buf[11] *= shape;
+        else if (shape < 1) buf[9] *= shape, buf[11] *= shape;
         *out = ubo_span(vk_transient_copy(buf, n, 256), n);
         return true;
     }
@@ -10948,16 +10957,16 @@ enum { POST_IMAGES = 37 };  // (mvec: 8 the object vectors, 9 the debug view, 10
 static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
 static TexBackend *post_image(int i, uint32_t w, uint32_t h, VkFormat f) { return post_image_ex(i, w, h, f, 0); }
 // Gameplay > Mirrored world: image `b` flipped left to right in place, through post image 36 (a mirrored blit there,
-// copied back): about its centre, where the map's 16:9 layout is centred at every window shape.
-static void map_mirror_image(TexBackend *b) {
-    if (!b || !b->image || b->samples != 1 || b->aspect != VK_IMAGE_ASPECT_COLOR_BIT) return;
+// copied back): about its centre, where the map's 16:9 layout is centred at every window shape. False: left as it was.
+static bool map_mirror_image(TexBackend *b) {
+    if (!b || !b->image || b->samples != 1 || b->aspect != VK_IMAGE_ASPECT_COLOR_BIT) return false;
     VkFormatProperties fp;
     vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
     VkFormatFeatureFlags blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
-    if ((fp.optimalTilingFeatures & blit) != blit) return;
+    if ((fp.optimalTilingFeatures & blit) != blit) return false;
     vk_end_pass();
     TexBackend *m = post_image_ex(36, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    if (!m) return;
+    if (!m) return false;
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
     int32_t w = (int32_t)b->width, h = (int32_t)b->height;
@@ -10974,6 +10983,7 @@ static void map_mirror_image(TexBackend *b) {
     rec_CmdCopyImage(cb, m->image, VK_IMAGE_LAYOUT_GENERAL, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &back);
     vk_full_barrier(cb);
     vk_dyn_forget();
+    return true;
 }
 
 // Keep the map's decorative refraction separate from its interactive UI.
@@ -10982,8 +10992,9 @@ static void map_mirror_image(TexBackend *b) {
 // Gameplay > Mirrored world: AppMap's terrain quad (terrain: fs c94630386244616e
 // drawing the 2250x1080 picture) is the first thing on the main target. At the
 // next draw, before any icon, label or the cursor, the target is flipped so the
-// terrain matches the mirrored world; what is drawn over it stays unflipped, and
-// the caption capture below already sees the flipped map.
+// terrain matches the mirrored world; what is drawn over it stays unflipped (its
+// markers moved to their mirrored places instead: hud_patch, HUD_MAP), and the
+// caption capture below already sees the flipped map.
 static void map_background_before_cursor(bool terrain) {
     uint64_t frame = renderer_present_count();
     if (!g_site.pause_state || LD32(g_site.pause_state) != 2) {
@@ -10991,9 +11002,9 @@ static void map_background_before_cursor(bool terrain) {
         map_mirror_target = NULL; map_mirror_frame = map_mirrored_frame = UINT64_MAX;
         return;
     }
-    if (!terrain && map_mirror_frame == frame && map_mirrored_frame != frame) {
-        map_mirrored_frame = frame;
-        map_mirror_image(map_mirror_target->backend);
+    if (!terrain && map_mirror_frame == frame) {
+        map_mirror_frame = UINT64_MAX;  // (tried once: later draws are over the terrain)
+        if (map_mirror_image(map_mirror_target->backend)) map_mirrored_frame = frame;
     }
     NvnTexture *rt = st.rt.ncolor == 1 ? st.rt.color[0] : NULL;
     if (!rt) return;
