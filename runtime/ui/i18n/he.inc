@@ -1607,6 +1607,8 @@ T("Distant grass ground-cover layer. Off: keeps near grass blades only.", "שכ�
     {"Ambient occlusion", "הצללת סביבה"},
     {"Soft contact shadows in corners and foliage. Off: cleaner, faster.", "צללי מגע רכים בפינות ובעלווה. כבוי: נקי ומהיר יותר."},
     {"Soft contact shadows in corners and foliage. Off: cleaner image, a little faster.", "צללי מגע רכים בפינות ובעלווה. כבוי: תמונה נקייה יותר, קצת יותר מהיר."},
+T("Sun contact shadows", "צללי מגע של השמש")
+T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "צללי שמש קטנים במקום שבו דברים נוגעים: מתחת ללינק, לחפצים ולאבנים. כבוי: רק הצללים של המשחק.")
 T("Show the map completion rate", "הצג את אחוז השלמת המפה")
 T("The map's completion percentage shows before the game is cleared.", "אחוז השלמת המפה מוצג לפני סיום המשחק.")
 T("Hide HUD elements", "הסתר רכיבי HUD")

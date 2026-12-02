@@ -6,6 +6,7 @@
 #include "../../kernel.h"
 #include "vk.h"
 #include "exec/internal.h"
+#include "contact.h"
 #include "exec_copy.h"
 #include "record.h"
 #include "../renderer.h"
@@ -113,6 +114,7 @@ void backend_debug_copies_at(uint64_t a) {
 void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
     NvnTexture *t = (NvnTexture *)(uintptr_t)src->tex;
     if (!t || !dst || dst < HEAP_BASE) return;
+    contact_flush();  // (the light buffer darkened first, contact.c)
     vk_end_pass();
     const FormatInfo *fi;
     int32_t rg[6];
@@ -189,6 +191,7 @@ void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t flags) {
     snap_reason = "tex2tex"; snapshots_invalidate(NULL);
     NvnTexture *st_ = (NvnTexture *)(uintptr_t)src->tex, *dt = (NvnTexture *)(uintptr_t)dst->tex;
     if (!st_ || !dt) return;
+    contact_flush();
     vk_end_pass();
     if (dl_on == 2) renderer_flush();  // (SAVAGEWIND_VK_DEVLOST_TRACE=2: each copy its own submission, waited on)
     gp_mark(vk_cmd(), "copy texture %ux%u -> %ux%u", st_->width, st_->height, dt->width, dt->height);

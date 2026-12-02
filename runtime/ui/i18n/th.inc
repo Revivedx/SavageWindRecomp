@@ -1608,6 +1608,8 @@ T("Distant grass ground-cover layer. Off: keeps near grass blades only.", "ช�
     {"Ambient occlusion", "แอมเบียนต์ออกคลูชัน"},
     {"Soft contact shadows in corners and foliage. Off: cleaner, faster.", "เงาสัมผัสนุ่มนวลตามมุมและใบไม้ ปิด: ภาพสะอาดและเร็วขึ้น"},
     {"Soft contact shadows in corners and foliage. Off: cleaner image, a little faster.", "เงาสัมผัสนุ่มนวลตามมุมและใบไม้ ปิด: ภาพสะอาดขึ้น เร็วขึ้นเล็กน้อย"},
+T("Sun contact shadows", "เงาสัมผัสจากดวงอาทิตย์")
+T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "เงาแดดเล็ก ๆ ตรงที่สิ่งของสัมผัสกัน: ใต้ลิงก์ ของประกอบฉาก และก้อนหิน ปิด: เฉพาะเงาของเกม")
 T("Show the map completion rate", "แสดงเปอร์เซ็นต์แผนที่")
 T("The map's completion percentage shows before the game is cleared.", "เปอร์เซ็นต์ความสำเร็จของแผนที่จะแสดงก่อนจบเกม")
 T("Hide HUD elements", "ซ่อนองค์ประกอบ HUD")

@@ -2151,6 +2151,45 @@ one view with `SAVAGEWIND_WINDOW_SHOT_AT`. Checked hidden: neutral, each preset,
 (hidden runs on the test PC are HDR10; the shots are the SDR image before the HDR pass, so the PQ output itself was
 not looked at on a display).
 
+## Sun contact shadows (Video > Advanced)
+
+Video > Advanced > Sun contact shadows (ini `contact_shadows`, percent strength 0-100, the row offers Off, 50 % and
+100 %; default 0, off) adds the small sun shadows where things touch, which the sun's shadow cascades (896 texels
+across tens of metres) are too coarse for: under Link's feet and gear, between stones, under props. It is the
+screen-space step of [research/ray-tracing.md](research/ray-tracing.md) ("Fase 0.5"): no ray tracing hardware, any
+GPU. With Ray-traced shadows on it works the same, on top of the traced mask (whose 50 cm + 1 % start,
+`SAVAGEWIND_RT_TMIN`, gives up the shortest contact shadows). Applied live; no quality preset changes it.
+
+**Where.** `runtime/nvn/vulkan/contact.c`, called from `exec.c` before each draw's pass begins (`contact_draw`) and
+before dispatches and copies (`contact_flush`). From the bound targets it notes, each frame, the G-buffer (6 colour
+targets at the scene's size, the first RGBA8, the sixth the B10G11R11 light buffer, over a D32F depth), then the first
+pass at half that size with 6 targets whose sixth is RGBA8: the sun shadow mask, red = the sun's visibility (1 in the
+sun, 0 in the cascades' shadow and under cover), and then the lighting composite (the light buffer as the only target,
+over a depth of its size). At the first draw after the composite, a full-screen draw blends `dst * k` into the light
+buffer, so fog, water, effects, the sky and the post-processing come after it untouched. Nothing runs at 0: no pass is
+recorded and no pipeline is made.
+
+**The march.** Each pixel within 80 m that the mask calls sunlit and whose surface (normal from the depth) faces the
+sun steps 16 times toward the sun (0.6 m at 10 m, from 0.24 m up close to 1.8 m far off, an interleaved-gradient-noise
+start) through the depth, linearized with the camera block's own depth terms. It is in a contact shadow when the ray
+stays 2 cm + 0.2 % to 10 cm + 0.6 % of the distance behind what the depth holds there for 8 cm and two steps at least;
+a nearer start shadows more, the strength scales it, it fades out from 40 to 80 m and takes at most 60 % of the colour.
+Grass: blades are in the scene's depth, so a blade pixel (neighbours about 1.5 cm away on one axis both well behind
+it) is not darkened, and the 8 cm rule keeps a blade from shadowing the blades behind it (with two steps alone, 3 cm
+near the camera, the tall grass of the fields got dark strokes: about 6 % of a grass view's pixels in debug view 1,
+2.5 % with the 8 cm rule).
+
+**Camera.** The composite's fragment constant buffer c3 (0x920 bytes, the scene camera's block): the projection's x and
+y scales (rows 7.x, 8.y), its depth terms (row 9.zw: clip z = A z + B, clip w = -z), near and far (row 14.xy; the game
+moves the near plane, from 0.1 to 1 in the test runs), and row 44.xyz, the first sun cascade's depth axis in view
+space, whose negation points toward the sun. The cascades bind a block of that size too; only a far plane past 10001 is
+the world camera's. The startup log has one `[contact]` line with the scene, depth and mask sizes and formats, the sun
+direction and the near and far planes; a composite without that block is logged once and skipped.
+
+**Debug.** `SAVAGEWIND_CONTACT_DEBUG` (read at the start): 1 the shadow factor in grey, 2 the sun mask's visibility, 3
+the distance (white from 40 m), written into the light buffer instead of the picture (so fog and the post-processing
+still come over them).
+
 ## Audio
 
 El `sdk` de BOTW trae el AudioRenderer entero: el servidor (`nn::audio::server`: voces, mezclas, efectos,

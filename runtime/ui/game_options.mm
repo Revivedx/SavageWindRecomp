@@ -1172,6 +1172,15 @@ void build_items(void) {
     v.push_back(toggle(P_VIDEO_ADV, "Ambient occlusion", "Soft contact shadows in corners and foliage. Off: cleaner, faster.",
                        [](const Item &) { return (int)g_settings.ambient_occlusion; },
                        [](const Item &, int x) { g_settings.ambient_occlusion = x; }, 1));
+    // sun contact shadows (vulkan/contact.c): percent strength; the ini takes any value, the row the nearest of three
+    v.push_back(choice(P_VIDEO_ADV, "Sun contact shadows", "Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.",
+                       [](const Item &) { return 3; },
+                       [](const Item &, int x) {
+                           static const char *const n[3] = {"Off", "50%", "100%"};
+                           return x == 1 || x == 2 ? n[x] : tr(n[0]);
+                       },
+                       [](const Item &) { return g_settings.contact_shadows <= 0 ? 0 : g_settings.contact_shadows < 75 ? 1 : 2; },
+                       [](const Item &, int x) { g_settings.contact_shadows = x == 2 ? 100 : x == 1 ? 50 : 0; }, 0));
     v.push_back(toggle(P_VIDEO_ADV, "Grass", "Grass blades and ground cover. Off: bare terrain, faster.",
                        [](const Item &) { return (int)g_settings.grass; },
                        [](const Item &, int x) { g_settings.grass = x; }, 1));

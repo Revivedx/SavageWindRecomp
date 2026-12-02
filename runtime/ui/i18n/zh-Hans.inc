@@ -1608,6 +1608,8 @@ T("Distant grass ground-cover layer. Off: keeps near grass blades only.", "远�
     {"Ambient occlusion", "环境光遮蔽"},
     {"Soft contact shadows in corners and foliage. Off: cleaner, faster.", "角落与植被处的柔和接触阴影。关：画面更干净、更流畅。"},
     {"Soft contact shadows in corners and foliage. Off: cleaner image, a little faster.", "角落与植被处的柔和接触阴影。关：画面更干净，稍流畅一些。"},
+T("Sun contact shadows", "阳光接触阴影")
+T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "物体相接处的细小阳光阴影：林克、物件和石头下方。关：仅保留游戏原有阴影。")
 T("Show the map completion rate", "显示地图完成度")
 T("The map's completion percentage shows before the game is cleared.", "通关前也会显示地图完成度。")
 T("Hide HUD elements", "隐藏 HUD 元素")

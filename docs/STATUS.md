@@ -70,7 +70,7 @@ Testing glitches such as windbombs, Bullet Time Bounce (BTB), or inventory trick
 | ✅ | **Higher-resolution shadows** | ![100%](media/progress/100.svg) | x1 | Sun shadows at the console's 896x896, or sharper at 2048, 4096 or 8192 (Video > Shadow resolution) |
 | ✅ | **Field of view** | ![100%](media/progress/100.svg) | x1 | Video > Field of view: 70% to 150% of the game's own in play; cutscenes and conversations keep theirs |
 | ✅ | **Draw distance and detail** | ![100%](media/progress/100.svg) | x1 | Draw distance and shadows from Potato, below the console, to far beyond it, with presets and a render scale of 50% to 200%. Video > Advanced options > Fixed high LOD ([#1197](https://github.com/Revivedx/SavageWindRecomp/pull/1197)) keeps the most detailed models at any distance |
-| 🔧 | **Graphics extras** | ![40%](media/progress/40.svg) | x1 | Video > Advanced options > Ray tracing (work in progress, off by default, for graphics cards with ray tracing): traced sun shadows, reflections in water, wet ground and shiny surfaces, and light bounced off nearby surfaces. Later: volumetric fog and a finer ambient occlusion |
+| 🔧 | **Graphics extras** | ![40%](media/progress/40.svg) | x1 | Video > Advanced options > Ray tracing (work in progress, off by default, for graphics cards with ray tracing): traced sun shadows, reflections in water, wet ground and shiny surfaces, and light bounced off nearby surfaces. Video > Advanced options > Sun contact shadows (off by default, any graphics card): small sun shadows where things touch. Later: volumetric fog and a finer ambient occlusion |
 
 ### Player features (13%)
 

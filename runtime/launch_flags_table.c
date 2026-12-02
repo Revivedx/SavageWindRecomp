@@ -37,6 +37,7 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_COMPANION", LF_KIND_TEXT, LF_GROUP_PLAY, "7777", "Opens the read only connection for companion apps on this port (the start screen switch uses 7777)."},
     {"SAVAGEWIND_COMPAT_CPU", LF_KIND_TEXT, LF_GROUP_PLAY, "1", "Uses the game code for processors without AVX2 and FMA, if it was built."},
     {"SAVAGEWIND_CONSOLE_TEST", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
+    {"SAVAGEWIND_CONTACT_DEBUG", LF_KIND_NUMBER, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_CONTROL", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_COPY_RAW_SRGB", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_CORES", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
@@ -613,4 +614,4 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_XLATE_VERIFY", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_YAZ0", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
 };
-const int LF_TABLE_N = 609;
+const int LF_TABLE_N = 610;

@@ -1608,6 +1608,8 @@ T("Distant grass ground-cover layer. Off: keeps near grass blades only.", "遠�
     {"Ambient occlusion", "アンビエントオクルージョン"},
     {"Soft contact shadows in corners and foliage. Off: cleaner, faster.", "角や草木の柔らかい接地影。オフ：くっきりして高速。"},
     {"Soft contact shadows in corners and foliage. Off: cleaner image, a little faster.", "角や草木の柔らかい接地影。オフ：よりクリアな画面、少し高速。"},
+T("Sun contact shadows", "太陽の接地影")
+T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "物が触れ合う場所の小さな日の影：リンク、小物、石の下。オフ：ゲーム本来の影のみ。")
 T("Show the map completion rate", "マップの達成率を表示")
 T("The map's completion percentage shows before the game is cleared.", "ゲームクリア前でもマップの達成率が表示されます。")
 T("Hide HUD elements", "HUD要素を個別に非表示")
