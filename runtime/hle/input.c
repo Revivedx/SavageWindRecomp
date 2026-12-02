@@ -1418,7 +1418,10 @@ static void fill_state(Cpu *c) {
     // Mirrored world (Gameplay page): the scene is flipped left to right (runtime/nvn/vulkan/exec.c scene_post), so in
     // play left and right on the sticks, the keys and the mouse go the other way; the game's menus and the overlay
     // are not flipped (the gyroscope's turn: runtime/hle/motion.c lr_inverted)
-    if (mirrored_world_active() && !in_menu && !framepace_menu_ui() && !framepace_title_ui()) lx = -lx, rx = -rx;
+    if (mirrored_world_active() && 
+      ((!in_menu && !framepace_quick_ui() && !framepace_menu_ui() && !framepace_title_ui()) || // mirror in gameplay and not ui...
+      (framepace_map_ui() || map_keys))) // except for map ui
+        lx = -lx, rx = -rx;
     control_input_apply(&b, &lx, &ly, &rx, &ry);
     // (after the control endpoint's buttons and sticks: a scripted press latches as a player's does)
     b = toggle_sprint(b, lx, ly, in_play);
