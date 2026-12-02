@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "cascade_blend.h"
+#include "contact.h"
 #include "../../ui_layout.h"
 #ifdef _WIN32
 #define NOUSER
@@ -8872,6 +8873,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     if (cp && atomic_load(&cp->p.state) == 0) wait_built(&cp->p.state);
     if (!cp || atomic_load(&cp->p.state) != 1) { stat_skipped++; return; }
     gw_check((const uint32_t[6]){0, 0, 0, 0, 0, cp->si->cbuf_mask}, false, 0, 0);
+    contact_flush();
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
     // Right after another dispatch (BOTW runs chains of ~40 single-group ones a frame, reductions each reading the
@@ -9783,6 +9785,8 @@ static void draw_(CmdRec *r, bool indexed) {
         rtr_reflect_done(vk_cmd());
         st.rt_dirty = true;
     }
+    // (sun contact shadows, contact.c: the scene's light buffer darkened after its lighting composite)
+    contact_draw(pr->vkey.flip_y, pr->vkey.depth_minus_one);
     begin_pass();
     if (ps.void_) { stat_skipped++; return; }
     if (rt_spike_period()) rt_spike_hook(pr, r, indexed);

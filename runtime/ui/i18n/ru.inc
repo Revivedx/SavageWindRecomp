@@ -1608,6 +1608,8 @@ T("Distant grass ground-cover layer. Off: keeps near grass blades only.", "Да�
     {"Ambient occlusion", "Затенение AO"},
     {"Soft contact shadows in corners and foliage. Off: cleaner, faster.", "Мягкие контактные тени в углах и листве. Выкл.: чище и быстрее."},
     {"Soft contact shadows in corners and foliage. Off: cleaner image, a little faster.", "Мягкие контактные тени в углах и листве. Выкл.: более чистая картинка, чуть быстрее."},
+T("Sun contact shadows", "Контактные тени от солнца")
+T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "Небольшие тени от солнца там, где предметы соприкасаются: под Линком, предметами и камнями. Выкл.: только тени игры.")
 T("Show the map completion rate", "Показывать процент карты")
 T("The map's completion percentage shows before the game is cleared.", "Процент завершения карты показывается до прохождения игры.")
 T("Hide HUD elements", "Скрыть элементы HUD")

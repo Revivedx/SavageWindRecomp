@@ -1608,6 +1608,8 @@ T("Distant grass ground-cover layer. Off: keeps near grass blades only.", "Couch
     {"Ambient occlusion", "Occlusion ambiante"},
     {"Soft contact shadows in corners and foliage. Off: cleaner, faster.", "Ombres de contact douces dans les coins et le feuillage. Non : plus net, plus rapide."},
     {"Soft contact shadows in corners and foliage. Off: cleaner image, a little faster.", "Ombres de contact douces dans les coins et le feuillage. Non : image plus nette, un peu plus rapide."},
+T("Sun contact shadows", "Ombres de contact du soleil")
+T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "Petites ombres du soleil là où les choses se touchent : sous Link, les objets et les pierres. Non : seulement les ombres du jeu.")
 T("Show the map completion rate", "Afficher le taux de la carte")
 T("The map's completion percentage shows before the game is cleared.", "Le pourcentage d'achèvement de la carte s'affiche avant la fin du jeu.")
 T("Hide HUD elements", "Masquer des éléments du ATH")

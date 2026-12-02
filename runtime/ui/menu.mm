@@ -1617,6 +1617,13 @@ static void tab_display(void) {
                "out to the horizon, a little faster.");
     opt_toggle("Ambient occlusion", &g_settings.ambient_occlusion, true, "Soft contact shadows in corners and foliage. "
                "Off: cleaner image, a little faster.");
+    {   // Sun contact shadows (vulkan/contact.c): percent strength; the ini takes any value, the row the nearest of three
+        static const char *const names[3] = {"Off", "50%", "100%"};
+        int cur = g_settings.contact_shadows <= 0 ? 0 : g_settings.contact_shadows < 75 ? 1 : 2;
+        if (opt_choice("Sun contact shadows", &cur, names, 3, 0,
+                       "Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", false))
+            g_settings.contact_shadows = cur == 2 ? 100 : cur == 1 ? 50 : 0;
+    }
     opt_toggle("Grass", &g_settings.grass, true, "Grass blades and ground cover. Off: bare terrain, faster.");
     {
         static const char *const gd_names[GRASS_DIST_COUNT] = {"Follow draw distance", "Potato", "Original", "Medium", "High"};

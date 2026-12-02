@@ -1608,6 +1608,8 @@ T("Distant grass ground-cover layer. Off: keeps near grass blades only.", "Strat
     {"Ambient occlusion", "Occlusione ambientale"},
     {"Soft contact shadows in corners and foliage. Off: cleaner, faster.", "Ombre di contatto morbide negli angoli e nel fogliame. No: più pulito, più veloce."},
     {"Soft contact shadows in corners and foliage. Off: cleaner image, a little faster.", "Ombre di contatto morbide negli angoli e nel fogliame. No: immagine più pulita, un po’ più veloce."},
+T("Sun contact shadows", "Ombre di contatto del sole")
+T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "Piccole ombre del sole dove le cose si toccano: sotto Link, oggetti e pietre. No: solo le ombre del gioco.")
 T("Show the map completion rate", "Mostra la percentuale della mappa")
 T("The map's completion percentage shows before the game is cleared.", "La percentuale di completamento della mappa compare prima di finire il gioco.")
 T("Hide HUD elements", "Nascondi elementi HUD")

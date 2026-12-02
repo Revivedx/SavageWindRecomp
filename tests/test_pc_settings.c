@@ -35,6 +35,7 @@ int main(int argc, char **argv) {
     assert(g_settings.text_size == (atoi(argv[3]) == 0 ? 130 : 100));
     assert(g_settings.tone_mapper == (atoi(argv[3]) != 0));
     assert(g_settings.achievements == (atoi(argv[3]) == 0));  // (off by default since settings version 6, flipped below)
+    assert(g_settings.contact_shadows == (atoi(argv[3]) == 0 ? 50 : 0));  // (off by default, flipped below)
     // Video > Frame rate: 72 (#1080) and 80 (#1312) are offered, between 60 and 90, and the list stays ascending
     {
         const int *fps;
@@ -61,6 +62,7 @@ int main(int argc, char **argv) {
     g_settings.text_size = g_settings.text_size == 100 ? 130 : 100;
     g_settings.tone_mapper = !g_settings.tone_mapper;
     g_settings.achievements = !g_settings.achievements;
+    g_settings.contact_shadows = g_settings.contact_shadows ? 0 : 50;
     settings_save();
     const bool keep_tone_mapper = g_settings.tone_mapper;  // (the presets set it; the next boot checks the toggle)
     // Potato: no grass, no lens flare, AMD CAS at 80%; another preset brings grass and the flare back
@@ -72,6 +74,8 @@ int main(int argc, char **argv) {
     graphics_preset_apply(GPRESET_HIGH);
     assert(g_settings.grass && g_settings.lens_flare && graphics_preset_current() == GPRESET_HIGH);
     assert(g_settings.ambient_occlusion && g_settings.light_shafts && g_settings.local_lights && g_settings.tone_mapper);
+    // (Sun contact shadows is in no preset: the presets leave it, and it does not make them read as Custom)
+    assert(g_settings.contact_shadows == (atoi(argv[3]) != 0 ? 50 : 0));
     // Savage: no fixed high LOD (#1311), the window's size; Savage RT: the same with every ray-traced row at its most
     graphics_preset_apply(GPRESET_SAVAGE);
     assert(!g_settings.fixed_lod && g_settings.render_scale == RSCALE_100 && !g_settings.rt);

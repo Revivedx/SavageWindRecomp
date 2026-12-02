@@ -1608,6 +1608,8 @@ T("Distant grass ground-cover layer. Off: keeps near grass blades only.", "원�
     {"Ambient occlusion", "앰비언트 오클루전"},
     {"Soft contact shadows in corners and foliage. Off: cleaner, faster.", "구석과 수풀의 부드러운 접촉 그림자. 끄기: 더 깔끔하고 빠름."},
     {"Soft contact shadows in corners and foliage. Off: cleaner image, a little faster.", "구석과 수풀의 부드러운 접촉 그림자. 끄기: 더 깔끔한 화면, 약간 더 빠름."},
+T("Sun contact shadows", "태양 접촉 그림자")
+T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "물체가 맞닿는 곳의 작은 햇빛 그림자: 링크, 소품, 돌 아래. 끄기: 게임 본래의 그림자만.")
 T("Show the map completion rate", "지도 달성률 표시")
 T("The map's completion percentage shows before the game is cleared.", "게임 클리어 전에도 지도의 달성률이 표시됩니다.")
 T("Hide HUD elements", "HUD 요소 개별 숨기기")
