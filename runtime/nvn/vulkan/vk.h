@@ -190,6 +190,8 @@ typedef struct TexBackend {
 TexBackend *vk_tex(NvnTexture *t, bool for_render);  // backend image (uploads CPU contents unless for_render)
 VkFormat vk_format(uint32_t nvn_format);
 bool vk_format_alpha_one(uint32_t nvn_format);
+// The hearts' quarter mask (w x h texels of NVN format `format`, as stored), which Sharper menus leaves as it is
+bool vk_heart_mask_known(uint32_t w, uint32_t h, uint32_t format, const uint8_t *texels);
 // View of t (optionally through an NVN texture view) for rendering or sampling.
 VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool render, int want_textype);
 VkComponentMapping vk_sample_swizzle(NvnTexture *t, const NvnTextureView *v);  // (a colour texture's, sampled)

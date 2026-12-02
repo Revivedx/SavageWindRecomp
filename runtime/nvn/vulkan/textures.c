@@ -443,6 +443,26 @@ static bool hud_button_texture(NvnTexture *t) {
     return icon;
 }
 
+// The hearts' quarter mask (32x32 BC4, texels 0 and 255 only, sampled nearest) cuts a partial heart into the pieces
+// drawn full and empty. Sharper menus enlarged it like the menus' other one-channel textures: its edge got in-between
+// values, and the enlarged image's filter spread them, so along the missing quarter's edges both pieces were drawn
+// partly and a lighter line showed (#1317). It keeps its own image and sampler, as with Sharper menus off. Told apart
+// by its size, format and the hash of its texels as stored.
+bool vk_heart_mask_known(uint32_t w, uint32_t h, uint32_t format, const uint8_t *texels) {
+    if (w != 32 || h != 32 || format != 0x49) return false;
+    uint64_t hash = 0xcbf29ce484222325ull;
+    for (uint32_t i = 0; i < 32 * 32 / 2; i++) hash = (hash ^ texels[i]) * 0x100000001b3ull;
+    return hash == 0x42e93e8f827ca625ull;
+}
+
+// At create_image: the texture is that mask (its texels are in place by then)
+static bool heart_mask_texture(const NvnTexture *t) {
+    if (!vk_heart_mask_known(t->width, t->height, t->format, (const uint8_t *)(uintptr_t)t->addr)) return false;
+    static int nlog;
+    if (nlog++ < 5) LOG("[vk] sharper menus: the hearts' 32x32 quarter mask left as it is\n");
+    return true;
+}
+
 // The HUD's partial hearts are two copies of a half heart (Nt_HeartNew_01: R8G8 48x48, alpha in G), the right one
 // mirrored, cut hard between columns 23 and 24. Drawn larger than 1:1, the linear filter blends that edge with the
 // transparent column next to it, so both halves fade out at the centre and a seam shows. The layout's masks clip each
@@ -571,12 +591,13 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         levels = b->text_scale == 4 ? 3 : 2;
     }
     // Gameplay > Sharper menus: the same for the menus' one-channel textures (shapes, frames, glows), not small ones
-    // (nothing to gain)
+    // (nothing to gain) nor the hearts' quarter mask (heart_mask_texture)
     b->menu_tex = false;
     if (!b->text_scale && g_settings.sharper_menus && !b->gpu_bc4 && (t->format == 0x49 || t->format == 0x01) && t->pool &&
         t->layout.levels == 1 && t->width >= 16 && t->height >= 16 && t->addr >= t->pool->storage &&
         t->addr + sheet_bytes <= t->pool->storage + t->pool->size &&
-        menu_tex_known((const uint8_t *)(uintptr_t)t->addr, sheet_bytes) && !hud_button_texture(t)) {
+        menu_tex_known((const uint8_t *)(uintptr_t)t->addr, sheet_bytes) && !hud_button_texture(t) &&
+        !heart_mask_texture(t)) {
         b->text_scale = (uint8_t)g_settings.sharper_menus;
         b->menu_tex = true;
         static int nlog;

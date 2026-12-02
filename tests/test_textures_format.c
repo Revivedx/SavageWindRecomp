@@ -1,5 +1,6 @@
 // BC5 (NVN format 0x4C) view format: SAVAGEWIND_BC5_UNORM picks BC5_UNORM, else BC5_SNORM. The environment is read
 // once (the first fmt_of call), so changing it later in the process must not change the format.
+// The hearts' quarter mask (vk_heart_mask_known): other hard masks, of its size or not, stay Sharper menus' to enlarge.
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -11,6 +12,7 @@
 
 VkFormat vk_format(uint32_t f);
 bool vk_format_alpha_one(uint32_t f);
+bool vk_heart_mask_known(uint32_t w, uint32_t h, uint32_t format, const uint8_t *texels);
 
 static void set_unorm(int on) {
 #ifdef _WIN32
@@ -40,6 +42,19 @@ int main(int argc, char **argv) {
     assert(vk_format(0x4E) == VK_FORMAT_BC7_SRGB_BLOCK);
 
     puts("PASS: 0x4C honours SAVAGEWIND_BC5_UNORM and reads it only once");
+
+    {   // 32x32 BC4: 64 blocks of 8 bytes. A step block (e0 > e1: rows of 255, then rows of 0) is a hard mask too.
+        static uint8_t mask[32 * 32 / 2];
+        const uint8_t step[8] = {255, 0, 0x00, 0x00, 0x00, 0x49, 0x92, 0x24};
+        assert(!vk_heart_mask_known(32, 32, 0x49, mask));  // (all 0)
+        for (int i = 0; i < 64; i++) memcpy(mask + i * 8, step, 8);
+        assert(!vk_heart_mask_known(32, 32, 0x49, mask));
+        memset(mask, 255, sizeof mask);  // (all 255)
+        assert(!vk_heart_mask_known(32, 32, 0x49, mask));
+        assert(!vk_heart_mask_known(32, 32, 0x01, mask));  // (R8)
+        assert(!vk_heart_mask_known(16, 64, 0x49, mask));
+        puts("PASS: only the hearts' quarter mask is kept from Sharper menus, not other hard masks");
+    }
 
     if (argc > 1 && !strcmp(argv[1], "--bench")) {
         const int n = 1000000;
