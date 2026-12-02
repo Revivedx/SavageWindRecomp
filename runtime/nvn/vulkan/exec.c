@@ -1626,6 +1626,8 @@ static void map_background_before_cursor(bool terrain);
 // whether what it holds is flipped, whether this draw puts it on the HUD, and the frame one did and the picture's
 // centre then (its pane's x in layout units, and in the 16:9 screen's clip space: hud_patch)
 static NvnTexture *minimap_capture;
+// ... and the map zoom blur's targets drawn into since they were last flipped, by storage (map_blur_mirror)
+static uint64_t map_blur_written[4];
 static uint64_t minimap_capture_addr, minimap_centre_frame = UINT64_MAX;
 static bool minimap_capture_flipped, minimap_terrain_draw;
 static float minimap_centre, minimap_centre_clip;
@@ -7435,6 +7437,7 @@ void vk_exec_reset(void) {
     map_mirror_target = NULL;
     map_mirror_frame = map_mirrored_frame = UINT64_MAX;
     minimap_capture = NULL;
+    memset(map_blur_written, 0, sizeof map_blur_written);
     minimap_capture_addr = 0, minimap_centre_frame = UINT64_MAX;
     minimap_capture_flipped = minimap_terrain_draw = false;
     oq_counting = false;
@@ -9517,6 +9520,33 @@ static bool minimap_mirror_capture(Prog *pr) {
     return false;
 }
 
+// Map zoom blur with Mirrored world: the blurred map (1280x720) a zoom blends back over it (the blend: a draw reading it
+// and a square mask, after the map's terrain this frame, as draw_'s Map zoom blur off has it) is made from the map
+// before its flip (map_background_before_cursor), so it is flipped too: in place (post image 39), once each time it is
+// drawn into, at the first blend reading it after the terrain was flipped this frame. The blur's targets drawn into are
+// noted by their storage: the pool's entry the blend reads one through is another host object for the same image
+// (textures.c keyed_find), which is the one flipped.
+static void map_blur_mirror(Prog *pr, bool map_now) {
+    NvnTexture *rt = st.rt.ncolor > 0 ? st.rt.color[0] : NULL;
+    if (rt && rt->target == 1 && rt->width == 1280 && rt->height == 720 && rt->addr) {
+        for (int i = 0; i < 4; i++)
+            if (map_blur_written[i] == rt->addr) return;
+        memmove(map_blur_written + 1, map_blur_written, 3 * sizeof *map_blur_written);
+        map_blur_written[0] = rt->addr;
+        return;
+    }
+    // if (!map_now || map_mirrored_frame != renderer_present_count() || pr->fi->ntex != 2) return;
+    if (!map_now || map_mirrored_frame != renderer_present_count()) return;
+    NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]), *m = shader_texture_object(1, &pr->fi->tex[1]);
+    if (!t || !m || t->width != 1280 || t->height != 720 || m->width != m->height || m->width > 256 || !t->addr) return;
+    for (int i = 0; i < 4; i++)
+        if (map_blur_written[i] == t->addr) {
+            map_blur_written[i] = 0;  // (flipped: until it is drawn into again)
+            map_mirror_image(vk_tex(t, true), 39);
+            return;
+        }
+}
+
 static void draw_(CmdRec *r, bool indexed) {
     if (profd) prof_tp_ = SDL_GetTicksNS();
     ProfZone pz0 = PZ_NOW();
@@ -9623,8 +9653,7 @@ static void draw_(CmdRec *r, bool indexed) {
     static unsigned map_last_fine, map_last_coarse, map_same;  // (the previous map frame's, and frames unchanged since)
     static unsigned map_whole_fine;  // (the held picture's)
     NvnTexture *rt0 = st.rt.ncolor > 0 ? st.rt.color[0] : NULL;
-    // TODO: Fix map blur with mirrored world
-    bool zoom_blur = !g_settings.mirrored_world && g_settings.map_zoom_blur;
+    bool zoom_blur = g_settings.map_zoom_blur;  // (with Mirrored world: map_blur_mirror)
     if (!zoom_blur && rt0 && rt0->target == 1 && rt0->width == 2250 && rt0->height == 1080 &&
         pr->fi->ntex > 0) {  // (a tile of the map's picture: finer than the coarsest level's 135x135)
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
@@ -9706,6 +9735,7 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
     map_background_before_cursor(map_terrain);
+    if (zoom_blur && rt_mirror()) map_blur_mirror(pr, map_frame == renderer_present_count());
     minimap_terrain_draw = minimap_mirror_capture(pr);
     if (g_debug_frame) { debug_draw(pr, r, indexed); ps.dbg_draws++; }
     {   // (debugging) SAVAGEWIND_LOG_FS_CB=<fs hash>:<k>:<first float>:<count>: each frame, those floats of fragment cbuf k
@@ -11017,34 +11047,44 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
 // Post image `i` at w x h in format f (kept until the size or format changes). 0, 1: SMAA edges / weights, 2: SMAA
 // output, 3, 4: FSR EASU / RCAS of the presented image; 5, 6: FSR EASU / RCAS of the 3D scene, 7: its CAS
 // sharpening (scene_post), 32: its colour grading, 33: the map background before cursor UI, 34: its DLSS output,
-// 35: DLSS's motion vectors (dlss_scene), 36 / 37: the mirrored map's and minimap's flipped copies (map_mirror_image).
-enum { POST_IMAGES = 38 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
+// 35: DLSS's motion vectors (dlss_scene), 36-38: the mirrored render targets flipped copies (map_mirror_image, 38 the
+// scene's: scene_post), 39 / 40: the map zoom blur's and frame generation's in-place flips (map_blur_mirror, vk_fg_generate).
+enum { POST_IMAGES = 41 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
                             //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa)
 static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
 static TexBackend *post_image(int i, uint32_t w, uint32_t h, VkFormat f) { return post_image_ex(i, w, h, f, 0); }
-// Gameplay > Mirrored world: image `b` flipped left to right in place, through post image `slot` (a mirrored blit
-// there, copied back): about its centre, where the map's 16:9 layout is centred at every window shape (the minimap's
-// capture: where Link is). False: left as it was.
-static bool map_mirror_image(TexBackend *b, int slot) {
+// Gameplay > Mirrored world: whether a mirrored blit can read and write image `b` (one sample, colour, a format the
+// GPU blits from and to)
+static bool mirror_blit_ok(const TexBackend *b) {
     if (!b || !b->image || b->samples != 1 || b->aspect != VK_IMAGE_ASPECT_COLOR_BIT) return false;
     VkFormatProperties fp;
     vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
     VkFormatFeatureFlags blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
-    if ((fp.optimalTilingFeatures & blit) != blit) return false;
+    return (fp.optimalTilingFeatures & blit) == blit;
+}
+// ... and that blit: all of `src` onto all of `dst`, left and right swapped (both in the general layout, outside a pass)
+static void mirror_blit(VkCommandBuffer cb, const TexBackend *src, const TexBackend *dst) {
+    vk_full_barrier(cb);
+    int32_t sw = (int32_t)src->width, sh = (int32_t)src->height, dw = (int32_t)dst->width, dh = (int32_t)dst->height;
+    VkImageBlit flip = {
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .srcOffsets = {{sw, 0, 0}, {0, sh, 1}},  // (x reversed: the blit mirrors)
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .dstOffsets = {{0, 0, 0}, {dw, dh, 1}}
+    };
+    rec_CmdBlitImage(cb, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &flip, VK_FILTER_NEAREST);
+    vk_full_barrier(cb);
+}
+// Image `b` flipped left to right in place, through post image `slot` (the mirrored blit there, copied back): about
+// its centre, where the map's 16:9 layout is centred at every window shape (the minimap's capture: where Link is).
+// False: left as it was.
+static bool map_mirror_image(TexBackend *b, int slot) {
+    if (!mirror_blit_ok(b)) return false;
     vk_end_pass();
     TexBackend *m = post_image_ex(slot, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     if (!m) return false;
     VkCommandBuffer cb = vk_cmd();
-    vk_full_barrier(cb);
-    int32_t w = (int32_t)b->width, h = (int32_t)b->height;
-    VkImageBlit flip = {
-        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-        .srcOffsets = {{w, 0, 0}, {0, h, 1}},  // (x reversed: the blit mirrors)
-        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-        .dstOffsets = {{0, 0, 0}, {w, h, 1}}
-    };
-    rec_CmdBlitImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, m->image, VK_IMAGE_LAYOUT_GENERAL, 1, &flip, VK_FILTER_NEAREST);
-    vk_full_barrier(cb);
+    mirror_blit(cb, b, m);
     VkImageCopy back = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                         .extent = {b->width, b->height, 1}};
     rec_CmdCopyImage(cb, m->image, VK_IMAGE_LAYOUT_GENERAL, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &back);
@@ -11611,14 +11651,6 @@ static void scene_post(Prog *pr, CmdRec *r) {
         VkImageView src = taa ? post_view(taa) : vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, b->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
         uint32_t w = b->width, h = b->height;
         TexBackend *out = taa, *in = b;
-        if (mirror) {
-            float mpc[8] = {1.0f / w, 1.0f / h, w, h};
-            TexBackend *m = post_image(32, w, h, b->format);
-            VkImageView mi[3] = {src};
-            post_pass_pc(cb, "mirror.frag", mi, 1, m, mpc, sizeof mpc, true);
-            src = post_view(m);
-            out = in = m;
-        }
         if (grade) {
             TexBackend *g = post_image(32, w, h, b->format);
             VkImageView gi[3] = {src, lut};
@@ -11678,6 +11710,19 @@ static void scene_post(Prog *pr, CmdRec *r) {
             VkImageView ci[3] = {src};
             post_pass(cb, taa ? "rcas.frag" : "cas.frag", ci, 1, c, pc, false);
             out = c;
+        }
+        // Mirrored world: the finished scene flipped left to right, a mirrored blit into post image 38. Last, so that
+        // TAA, DLSS, FSR 3 / 4 and XeSS take the game's unflipped scene with its unflipped depth and motion vectors and
+        // keep their history as it is (the game's target and the upscalers' outputs left as they are). A format the GPU
+        // can't blit: the scene unflipped, this frame.
+        if (mirror) {
+            TexBackend *from = out ? out : in;
+            TexBackend *m = post_image_ex(38, w, h, from->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            if (m && mirror_blit_ok(from) && mirror_blit_ok(m)) {
+                gp_mark(cb, "mirrored world");
+                mirror_blit(cb, from, m);
+                out = m;
+            }
         }
         vk_full_barrier(cb);
         {   // (debug) SAVAGEWIND_SCENE_POST_DUMP=<frame> (counted as SAVAGEWIND_SHOT_AT): that frame's scene, its EASU
@@ -11750,7 +11795,8 @@ static struct {
 // Its own images (with storage use, which post_image's lack): 0 the HUD-less copy, 1 motion vectors, 2..4 the
 // interpolated frames (DLSS's multi frame generation: up to 3)
 static TexBackend *fg_image(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage) {
-    static TexBackend img[5];
+    static TexBackend img[7];  // (0 the HUD-less copy, 1 the camera's motion vectors, 2-4 the generated frames, 5 / 6 the
+                               //  final and HUD-less images unflipped with Mirrored world: vk_fg_generate)
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h || d->format != f)) {
         vk_views_forget(d);
@@ -12070,13 +12116,30 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
             int n = dlss ? frame_gen_mult(FG_DLSS) - 1 : 1;
             TexBackend *outs[3];
             for (int k = 0; k < n; k++)
-                outs[k] = fg_image(2 + k, b->width, b->height, unorm_of(b->format), VK_IMAGE_USAGE_STORAGE_BIT);
+                outs[k] = fg_image(2 + k, b->width, b->height, unorm_of(b->format),
+                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
             TexBackend *o = outs[0];
+            // Mirrored world: the final and HUD-less images are flipped (scene_post, after the upscalers), the scene's
+            // depth, the motion vectors and the camera aren't. Generation runs on copies of the two flipped back (fg
+            // images 5 and 6, a mirrored blit each), all of it as the game made it, and what it makes is flipped after
+            // (mirrored): no motion vector or matrix changes. A format the GPU can't blit: generated as it was.
+            TexBackend *color = b, *hudless = hl;
+            bool mirrored = false;
+            if (rt_mirror()) {
+                TexBackend *uc = fg_image(5, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                TexBackend *uh = fg_image(6, hl->width, hl->height, hl->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                if (mirror_blit_ok(b) && mirror_blit_ok(uc) && mirror_blit_ok(hl) && mirror_blit_ok(uh)) {
+                    gp_mark(cb, "frame generation: mirrored world, inputs unflipped");
+                    mirror_blit(cb, b, uc);
+                    mirror_blit(cb, hl, uh);
+                    color = uc, hudless = uh, mirrored = true;
+                }
+            }
             FgConfig cfg = {b->width, b->height, db->width, db->height, unorm_of(b->format), unorm_of(hl->format), false};
             static int dbg = -1;
             if (dbg < 0) dbg = getenv("SAVAGEWIND_FG_DEBUG_VIEW") != NULL;
-            FgFrame f = {.color = {b->image, unorm_of(b->format), b->width, b->height},
-                         .hudless = {hl->image, unorm_of(hl->format), hl->width, hl->height},
+            FgFrame f = {.color = {color->image, unorm_of(color->format), color->width, color->height},
+                         .hudless = {hudless->image, unorm_of(hudless->format), hudless->width, hudless->height},
                          .depth = {db->image, db->format, db->width, db->height},
                          .motion = {mv->image, mv->format, mv->width, mv->height},
                          .out = {o->image, o->format, o->width, o->height},
@@ -12098,10 +12161,11 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
             if (test == 2) {
                 outs[0] = hl, n = 1;
                 ok = true;
+                mirrored = false;  // (hl itself, flipped already)
             } else if (dlss) {
                 // NVIDIA DLSS Frame Generation (dlss.c): the same inputs, and the camera's matrices. NGX records into cb
                 // on the recorder thread, in its turn, as FidelityFX does below (dlss.c dlssg_run)
-                DlssgFrame d = {.color = b, .hudless = hl, .view_format = unorm_of(b->format), .depth = db, .motion = mv,
+                DlssgFrame d = {.color = color, .hudless = hudless, .view_format = unorm_of(b->format), .depth = db, .motion = mv,
                                 .out = {outs[0], outs[n > 1 ? 1 : 0], outs[n > 2 ? 2 : 0]}, .count = n,
                                 .ysign = fg_ysign(), .gl_depth = nvn_depth_mode() == 0, .near_ = f.near_, .far_ = f.far_, .fovy = f.fovy,
                                 .reset = reset};
@@ -12123,6 +12187,11 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                 ok = true;
             }
             vk_full_barrier(cb);
+            if (ok && mirrored) {  // (in place, through post image 40: the frames generated unflipped, as presented)
+                gp_mark(cb, "frame generation: mirrored world, outputs flipped");
+                for (int k = 0; k < n; k++) map_mirror_image(outs[k], 40);
+                cb = vk_cmd();
+            }
             gp_mark(cb, "frame generation: done");
             vk_dyn_forget();
             if (ok) {

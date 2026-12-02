@@ -1208,15 +1208,6 @@ static const char *builtin_src(const char *name, int *stage) {
                "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
                "}\n";
     }
-
-    if (!strcmp(name, "mirror.frag")) {
-        *stage = STAGE_FRAGMENT;
-        return "#version 450\n"
-                "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
-               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
-               "layout(location = 0) out vec4 o;\n"
-               "void main() { vec2 uv = gl_FragCoord.xy * pc.a.xy; o = vec4(texture(t, vec2(1.0-uv.x, uv.y)).rgb, 1.0); }\n";
-    }
     // SMAA 1x (third_party/smaa, runtime/nvn/smaa_data.c): the reference SMAA.hlsl in its GLSL mode, High preset,
     // with an entry point per pass. a = SMAA_RT_METRICS (1 / size, size). The vertex-stage offset helpers run per
     // pixel here. Luma edges (t0 = colour) -> blending weights (t0 = edges, t1 = area, t2 = search) -> neighbourhood
