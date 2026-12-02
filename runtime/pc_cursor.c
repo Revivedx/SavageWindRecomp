@@ -1019,6 +1019,12 @@ static bool native_special(Cpu *c,uint64_t screens,uint64_t bounds) {
     }
     float zoom=*(float*)(d+0x878);
     if(!isfinite(zoom)||zoom<=0)return true;
+    // Gameplay > Mirrored world: the canvas is drawn flipped about the layout's middle (exec.c flips the terrain, and
+    // ui_layout.c moves the icons and the cursor to their mirrored places), while everything below works in the game's
+    // own layout: the pointer is taken at its mirrored x here (the cursor sent, the icons snapped to, drags, the wheel's
+    // anchor and the edge pan), and given back at the end. The prompt bar and the sensor's panel above aren't mirrored.
+    bool mirrored=g_settings.mirrored_world;
+    if(mirrored)point[0]=-point[0];
     // Wheel-zoom diagnostics (SAVAGEWIND_PC_CURSOR_LOG): the world point under the pointer as the game left the view last frame.
     float zoom_in_world[2]={(point[0]-*(float*)(d+0x870))/zoom,(point[1]-*(float*)(d+0x874))/zoom};
     // Recover an already escaped view as well as limiting future input. Clamp
@@ -1142,6 +1148,7 @@ static bool native_special(Cpu *c,uint64_t screens,uint64_t bounds) {
     if(native_snap&&!map_native_snapped&&getenv("SAVAGEWIND_PC_CURSOR_LOG"))LOG("[pc-map-snap-native] frame %llu point %.1f %.1f cursor %.1f %.1f distance %.1f\n",f,point[0],point[1],cursor[0],cursor[1],best_snap);
     map_native_snapped=native_snap;
     float keys[2],pan[2];extern void input_pc_map_axes(float out[2]);input_pc_map_axes(keys);
+    if(mirrored)keys[0]=-keys[0];  // (A and D pan the way they go on screen, as the pointer at the edge does)
     pc_map_navigation(point,keys[0],keys[1],!frame_held&&!snapped&&!native_snap&&(pointer_test()||position_inside),nav_dt,zoom,extra_y,pan);
     if(!frame_held&&(pan[0]||pan[1])) {
         map_zoom_anchored=false;
@@ -1180,6 +1187,7 @@ static bool native_special(Cpu *c,uint64_t screens,uint64_t bounds) {
         if(getenv("SAVAGEWIND_PC_CURSOR_LOG"))LOG("[pc-map-release] drag %d select %d point %.1f %.1f\n",map_dragged,!map_dragged&&area,point[0],point[1]);
         map_down=false;
     }
+    if(mirrored)point[0]=-point[0];  // (the pointer as it is on screen again, for the rest of the frame)
     return true;
 }
 
