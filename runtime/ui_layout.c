@@ -34,8 +34,14 @@ int ui_layout_map_mode(uint64_t screen) {
 static _Thread_local unsigned pane_draw_depth, layout_kind;  // (the scope of the layout being drawn, and its screen:)
 static _Thread_local uint64_t layout_screen;
 static _Thread_local bool layout_is_minimap;
+static _Thread_local unsigned layout_scope;     // (the screen's own scope kind, ui_layout_begin)
+static _Thread_local uint64_t layout_mirror;    // (MainScreen3D_00's root pane with Mirrored world: ui_mirror_marker)
+static _Thread_local uint64_t mirror_level;     // (the pane whose children are the markers: the root, or a group in it)
+static _Thread_local uint64_t mirror_entry;     // (the marker ui_mirror_marker is drawing: the gate's re-entry for it)
+static _Thread_local bool mirror_inside;
 RT_ON_RESET(ui_layout_reset) {
     pane_draw_depth = 0; layout_kind = UI_LAYOUT_NONE; layout_screen = 0; layout_is_minimap = false;
+    layout_scope = 0; layout_mirror = 0; mirror_level = 0; mirror_entry = 0; mirror_inside = false;
 }
 
 static bool any_hud_hidden(void) {
@@ -110,6 +116,89 @@ bool ui_scope_frame_up(void) {
     return t && plat_now_ns() - t < 150000000ull;
 }
 
+// A pane (nn::ui2d::Pane, runtime/hle/framepace.c shop_walk): +0x20 its children's list head, linked 8 bytes into each
+// child (+0x28 the first link, +8 in a link the next), +0x58 bit 0 visible, +0x70 its global matrix (3 x 4 rows: x in
+// layout units at +0x7c), +0xb8 its name
+static bool ui_pane_child(uint64_t parent, uint64_t pane) {
+    if (!ui_range(parent, 0x30)) return false;
+    uint64_t head = parent + 0x20, link = *(uint64_t *)(uintptr_t)(parent + 0x28);
+    for (int k = 0; k < 256 && link != head && ui_range(link, 16); k++) {
+        if (link - 8 == pane) return true;
+        link = *(uint64_t *)(uintptr_t)(link + 8);
+    }
+    return false;
+}
+
+// SAVAGEWIND_LOG_MIRROR=1: MainScreen3D_00's panes (name, x and y in layout units, hidden), each time its visible
+// markers change, to see which of them are the markers over the world
+static void ui_mirror_log_tree(uint64_t pane, int depth, int *budget) {
+    if (!ui_range(pane, 0xd0) || depth > 8 || --*budget < 0) return;
+    LOG("[mirror] %*s%.24s x %.1f y %.1f%s\n", 2 * depth, "", (const char *)(uintptr_t)(pane + 0xb8),
+        *(float *)(uintptr_t)(pane + 0x7c), *(float *)(uintptr_t)(pane + 0x8c),
+        *(uint8_t *)(uintptr_t)(pane + 0x58) & 1 ? "" : " (hidden)");
+    uint64_t head = pane + 0x20, link = *(uint64_t *)(uintptr_t)(pane + 0x28);
+    for (int k = 0; k < 256 && link != head && ui_range(link, 16) && *budget > 0; k++) {
+        ui_mirror_log_tree(link - 8, depth + 1, budget);
+        link = *(uint64_t *)(uintptr_t)(link + 8);
+    }
+}
+static void ui_mirror_log(uint64_t root) {
+    static int log = -1;
+    if (log < 0) log = getenv("SAVAGEWIND_LOG_MIRROR") != NULL;
+    if (!log || !ui_range(root, 0x30)) return;
+    static uint64_t last;
+    static unsigned dumps;
+    uint64_t h = 1469598103934665603ull, head = root + 0x20, link = *(uint64_t *)(uintptr_t)(root + 0x28);
+    for (int k = 0; k < 256 && link != head && ui_range(link, 16); k++) {
+        if (ui_range(link - 8, 0x60) && *(uint8_t *)(uintptr_t)(link - 8 + 0x58) & 1) h = (h ^ link) * 1099511628211ull;
+        link = *(uint64_t *)(uintptr_t)(link + 8);
+    }
+    if (h == last || dumps >= 64) return;
+    last = h, dumps++;
+    int budget = 256;
+    ui_mirror_log_tree(root, 0, &budget);
+}
+
+// A group of markers rather than one: a pane with children, at its parent's place (no translation of its own copies
+// the parent's global x and y exactly). The enemies' gauges and the NPCs' names are such groups, one child for each
+// enemy or NPC on screen; a lone marker (an item's name) is moved to where the game projected it.
+static bool ui_mirror_group(uint64_t parent, uint64_t pane) {
+    if (!ui_range(parent, 0x90) || !ui_range(pane, 0x90)) return false;
+    if (*(uint64_t *)(uintptr_t)(pane + 0x28) == pane + 0x20) return false;  // (no children)
+    return *(float *)(uintptr_t)(pane + 0x7c) == *(float *)(uintptr_t)(parent + 0x7c) &&
+           *(float *)(uintptr_t)(pane + 0x8c) == *(float *)(uintptr_t)(parent + 0x8c);
+}
+
+// Gameplay > Mirrored world: MainScreen3D_00's markers over the world (an enemy's gauge, an item's name) are the root
+// pane's children, or the children of a group among them (ui_mirror_group); each is drawn in a HUD_MIRROR scope
+// carrying its x (its global matrix's, in layout units: the place the game projected it to), for exec.c hud_patch to
+// move it to the mirrored side whole (hud_scale.h hud_mirror_dx). The panes under it still come through the gate
+// (mirror_inside), for Hide HUD elements. 0: the root, the game draws it; 1: drawn (or hidden) here; -1: not a marker.
+static int ui_mirror_marker(Cpu *c, void (*native)(Cpu *)) {
+    uint64_t pane = c->x[0];
+    if (pane == layout_mirror) return 0;
+    if (!ui_pane_child(mirror_level, pane)) return -1;
+    if (hud_pane_hidden((const char *)(uintptr_t)(pane + 0xb8))) return 1;
+    if (!(*(uint8_t *)(uintptr_t)(pane + 0x58) & 1)) return -1;  // (drawn as nothing: no scope)
+    if (ui_mirror_group(mirror_level, pane)) {  // (the game draws the group; its children come back here as markers)
+        uint64_t outer = mirror_level;
+        mirror_level = pane, mirror_entry = pane;
+        native(c);
+        mirror_level = outer, mirror_entry = 0;
+        return 1;
+    }
+    float ax = *(float *)(uintptr_t)(pane + 0x7c);
+    uint64_t wrapper = c->x[2];
+    if (!isfinite(ax) || !ui_range(wrapper, 0xb8)) return -1;
+    uint64_t commands = *(uint64_t *)(uintptr_t)(wrapper + 0xb0);
+    if (!nvn_ui_scope_at(commands, layout_scope | HUD_MIRROR, hud_anchor_bits(ax))) return -1;
+    mirror_inside = true, mirror_entry = pane;
+    native(c);  // (the gate re-enters once for this pane: the game draws it, and its children come back to the gate)
+    mirror_inside = false, mirror_entry = 0;
+    nvn_ui_scope(commands, UI_LAYOUT_NONE);
+    return 1;
+}
+
 bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
 #ifdef SW_METAL
     return false;
@@ -118,6 +207,14 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
     if (output_window_shape() < 0.995f && ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
         !memcmp((const void *)(uintptr_t)(pane + 0xb8), "P_WallU_00", sizeof "P_WallU_00"))
         atomic_store_explicit(&scope_wall_ns, plat_now_ns(), memory_order_relaxed);
+    if (pane && pane == mirror_entry) {  // (ui_mirror_marker's own native call)
+        mirror_entry = 0;
+        return false;
+    }
+    if (layout_mirror && !mirror_inside && !pane_draw_depth && native && ui_range(pane, 0xf8)) {
+        int drawn = ui_mirror_marker(c, native);
+        if (drawn >= 0) return drawn;
+    }
     bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud ||
                         (g_settings.text_size >= 85 && g_settings.text_size <= 150 && g_settings.text_size != 100);
     if (pane_draw_depth || !native || (!scope_needed && !any_hud_hidden()) ||
@@ -171,6 +268,7 @@ uint64_t ui_layout_begin(Cpu *c) {
     return 0;
 #else
     bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud || g_settings.wide_view ||
+                        g_settings.mirrored_world ||
                         (g_settings.text_size >= 85 && g_settings.text_size <= 150 && g_settings.text_size != 100);
     if ((!scope_needed && !any_hud_hidden()) || !g_site.screen_mgr || strcmp(g_game_version, "1.9.0")) return 0;
     uint64_t manager = *(uint64_t *)(uintptr_t)g_site.screen_mgr;
@@ -196,6 +294,7 @@ uint64_t ui_layout_begin(Cpu *c) {
     if (!state[0x100] || state[0x102] || !state[0xfe] || state[0xff] == 2) return 0;
     if (!scope_needed) {  // (Hide HUD elements alone: the layout's kind for its panes, no scope of its own)
         layout_kind = kind; layout_screen = screen; layout_is_minimap = is_minimap;
+        layout_scope = 0; layout_mirror = 0; mirror_level = 0;
         return 0;
     }
     uint64_t context = c->x[1];
@@ -206,10 +305,19 @@ uint64_t ui_layout_begin(Cpu *c) {
     commands = *(uint64_t *)(uintptr_t)(commands + 0xb8);
     if (!ui_range(commands, 8)) return 0;
     unsigned scope = kind;
-    if (kind == UI_LAYOUT_HUD && g_settings.wide_view && screen_is_named(screen, "MainScreen3D_00"))
-        scope |= HUD_WORLD_3D;
+    bool world_3d = kind == UI_LAYOUT_HUD && screen_is_named(screen, "MainScreen3D_00");
+    if (world_3d && g_settings.wide_view) scope |= HUD_WORLD_3D;
+    // (Mirrored world: the screen's layout at +0x30, its root pane at +0x18; ui_mirror_marker)
+    uint64_t root = 0;
+    if (world_3d && g_settings.mirrored_world && ui_range(screen, 0x38)) {
+        uint64_t layout = *(uint64_t *)(uintptr_t)(screen + 0x30);
+        if (ui_range(layout, 0x20)) root = *(uint64_t *)(uintptr_t)(layout + 0x18);
+        if (!ui_range(root, 0xf8)) root = 0;
+        ui_mirror_log(root);
+    }
     if (!nvn_ui_scope(commands, scope)) return 0;
     layout_kind = kind; layout_screen = screen; layout_is_minimap = is_minimap;
+    layout_scope = scope; layout_mirror = root; mirror_level = root;
     return commands;
 #endif
 }
@@ -220,13 +328,17 @@ void ui_layout_end(Cpu *c, uint64_t commands) {
 }
 
 void rt_ui_layout_draw(Cpu *c, void (*native)(Cpu *)) {
-    unsigned outer = layout_kind;
-    uint64_t outer_screen = layout_screen;
-    bool outer_minimap = layout_is_minimap;
+    unsigned outer = layout_kind, outer_scope = layout_scope;
+    uint64_t outer_screen = layout_screen, outer_mirror = layout_mirror, outer_entry = mirror_entry;
+    uint64_t outer_level = mirror_level;
+    bool outer_minimap = layout_is_minimap, outer_inside = mirror_inside;
+    mirror_entry = 0; mirror_inside = false;
     uint64_t commands = ui_layout_begin(c);
     if (!hud_screen_hidden()) native(c);
     ui_layout_end(c, commands);
     layout_kind = outer; layout_screen = outer_screen; layout_is_minimap = outer_minimap;
+    layout_scope = outer_scope; layout_mirror = outer_mirror; mirror_entry = outer_entry; mirror_inside = outer_inside;
+    mirror_level = outer_level;
 }
 
 // The layout draw thunk is also the quick replacement's (runtime/quick_replace.c rt_quick_replace_ui_draw, the same
