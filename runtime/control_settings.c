@@ -72,6 +72,8 @@ static const Setting settings[] = {
     I(weapon_wear, WEAPON_WEAR_MIN, WEAPON_WEAR_MAX, NULL), B(infinite_arrows),
     B(infinite_stamina), B(infinite_rupees), I(item_multiplier, 1, 8, NULL), B(free_sprint), B(improved_horse), B(collectibles_map), B(show_all_places), B(map_clear_rate), B(cook_great_success), I(weather, 0, WEATHER_COUNT - 1,
                            "game|no_rain|no_storms|clear|cloudy|rain|heavy_rain|snow|heavy_snow|thunderstorm|thunder_rain|sun_shower"),
+    I(monster_sleep, 0, MONSTER_SLEEP_COUNT - 1, "default|never|always|custom"),
+    I(monster_sleep_start, 0, 23, NULL), I(monster_sleep_end, 0, 23, NULL),
     B(god_mode), B(health_regen), B(no_fall_damage), B(show_health), B(enemy_hp_numbers), B(one_hit_kill), B(silent_link), B(hero_soul_wind), B(hero_soul_electric), B(hero_soul_fire),
     B(hero_soul_water), I(damage_taken, 25, 400, NULL), I(damage_dealt, 25, 400, NULL),
     I(stamina_drain, 25, 400, NULL),

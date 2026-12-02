@@ -1052,6 +1052,31 @@ def _cook_great_success(gen, a):
             f'  /* {a:#x}: b.gt {target:#x} (cooking: great success) */')
 
 
+def _monster_sleep_node(gen, a):
+    # AISchedule::update node loop, right after TimeMgr::getHour() returns w0: x19 is AISchedule*, [sp+0x38] is the
+    # node's AIName string pointer, [x29-0x18] is StartTime, [x29-0x5c] is EndTime, and s10 is the jittered start
+    # angle. For Enemy_* actors when Cheats > Monster sleep is active, rewrite StartTime/EndTime/s10 so the Sleep or
+    # Wander node matches according to the user's setting (runtime/assists.c rt_monster_sleep_node).
+    assert _word(gen, a) == 0xb940826a, hex(_word(gen, a))  # ldr w10, [x19, #0x80]
+    return ('{ extern void rt_monster_sleep_node(uint64_t, uint64_t, uint64_t, uint64_t, int32_t, float *); '
+            'union { uint32_t u; float f; } sd = { .u = (uint32_t)c->v[10] }; '
+            'rt_monster_sleep_node(c->x[19], c->sp + 0x38ull, c->x[29] - 0x18ull, c->x[29] - 0x5cull, '
+            '(int32_t)(uint32_t)c->x[0], &sd.f); c->v[10] = sd.u; '
+            'c->x[10] = (uint32_t)LD32(c->x[19] + 0x80ull); }'
+            f'  /* {a:#x}: ldr w10, [x19, #0x80] (AISchedule: monster sleep schedule) */')
+
+
+def _monster_sleep_timeline(gen, a):
+    # AISchedule::selectTimeline: skip ConditionalTimelines (such as WM_BloodyDay, which has no Sleep node) for
+    # Enemy_* actors while Cheats > Monster sleep is active so DefaultTimeline's Sleep/Wander nodes are always used.
+    w = _word(gen, a)
+    assert (w & 0xfff8001f) == 0x36000000, hex(w)  # tbz w0, #0, target
+    target = gen.lift(a).target
+    return ('{ extern int rt_monster_sleep_skip_cond(uint64_t); '
+            f'if (((uint32_t)c->x[0] & 1u) == 0 || rt_monster_sleep_skip_cond(c->x[19])) goto L_{target:x}; }}'
+            f'  /* {a:#x}: tbz w0, #0, {target:#x} (AISchedule: skip conditional timelines for monsters) */')
+
+
 def _cam_pitch(gen, a):
     # fmul s1, s0, s0 just above, fnmul s3, s0, s0 here: the vertical part kept its sign squared, s1 or s3 by s0's sign
     assert _word(gen, a) == 0x1e208803 and _word(gen, a - 4) == 0x1e200801, hex(_word(gen, a))
@@ -1737,6 +1762,8 @@ PATCHES = {
     'rune_no_cd_bomb': _rune_no_cd_bomb,
     'rune_no_cd_stasis': _rune_no_cd_stasis,
     'cook_great_success': _cook_great_success,
+    'monster_sleep_node': _monster_sleep_node,
+    'monster_sleep_timeline': _monster_sleep_timeline,
     'ui_layout_draw': _ui_layout_draw,
     'ui_layout_pane': _ui_layout_pane,
     'replace_tick_call': _replace_tick_call,

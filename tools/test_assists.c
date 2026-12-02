@@ -15,6 +15,7 @@ uint32_t rt_stamina(uint32_t oldv, uint32_t newv);
 int32_t rt_link_life(int32_t oldv, int32_t newv);
 uint32_t rt_life_cost(uint32_t cost, int32_t life, int whose);
 int rt_cook_great_success(void);
+int rt_monster_sleep_want(int32_t cur_hour);
 
 static uint32_t f2u(float f) {
     uint32_t u;
@@ -73,6 +74,28 @@ int main(void) {
     check(rt_cook_great_success() == 0, "cooking great success off");
     g_settings.cook_great_success = true;
     check(rt_cook_great_success() == 1, "cooking great success on");
+
+    // Monster sleep schedule modes
+    g_settings.monster_sleep = MONSTER_SLEEP_DEFAULT;
+    check(rt_monster_sleep_want(23) == -1, "monster sleep default passthrough");
+    g_settings.monster_sleep = MONSTER_SLEEP_NEVER;
+    check(rt_monster_sleep_want(0) == 0 && rt_monster_sleep_want(23) == 0, "monster sleep never");
+    g_settings.monster_sleep = MONSTER_SLEEP_ALWAYS;
+    check(rt_monster_sleep_want(0) == 1 && rt_monster_sleep_want(12) == 1, "monster sleep always");
+    g_settings.monster_sleep = MONSTER_SLEEP_CUSTOM;
+    g_settings.monster_sleep_start = 22;
+    g_settings.monster_sleep_end = 4;
+    check(rt_monster_sleep_want(22) == 1 && rt_monster_sleep_want(23) == 1 && rt_monster_sleep_want(3) == 1,
+          "monster sleep custom cross-midnight asleep");
+    check(rt_monster_sleep_want(4) == 0 && rt_monster_sleep_want(12) == 0 && rt_monster_sleep_want(21) == 0,
+          "monster sleep custom cross-midnight awake");
+    g_settings.monster_sleep_start = 10;
+    g_settings.monster_sleep_end = 16;
+    check(rt_monster_sleep_want(10) == 1 && rt_monster_sleep_want(15) == 1, "monster sleep custom daytime asleep");
+    check(rt_monster_sleep_want(9) == 0 && rt_monster_sleep_want(16) == 0, "monster sleep custom daytime awake");
+    g_settings.monster_sleep_start = 12;
+    g_settings.monster_sleep_end = 12;
+    check(rt_monster_sleep_want(12) == 0 && rt_monster_sleep_want(0) == 0, "monster sleep custom equal stays awake");
 
     printf("test_assists: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

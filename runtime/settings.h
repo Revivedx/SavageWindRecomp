@@ -101,6 +101,9 @@ enum { DAY_CYCLE_DEFAULT = 1, DAY_CYCLE_MAX = 4 };
 // Video > Stars (maxwell/translate.c maxwell_stars): the game's own, then brighter and bigger
 enum { STARS_ORIGINAL, STARS_BRIGHT, STARS_BRIGHTER, STARS_BRIGHTEST, STARS_COUNT };
 
+enum { MONSTER_SLEEP_DEFAULT = 0, MONSTER_SLEEP_NEVER, MONSTER_SLEEP_ALWAYS, MONSTER_SLEEP_CUSTOM, MONSTER_SLEEP_COUNT };
+extern const char *const g_monster_sleep_keys[MONSTER_SLEEP_COUNT];
+
 typedef struct {
     bool fullscreen;
     int fullscreen_mode;     // FSMODE_*
@@ -286,6 +289,9 @@ typedef struct {
     bool map_clear_rate;     // the map's completion percentage before the game is cleared (runtime/assists.c)
     bool cook_great_success;  // every dish cooked at a pot is a great success (assists.c rt_cook_great_success)
     int weather;             // WEATHER_COUNT: the game's, rain or thunderstorms kept out, or one weather held (weather.c)
+    int monster_sleep;       // MONSTER_SLEEP_*: Default, Never, Always, or Custom sleep hours (assists.c)
+    int monster_sleep_start; // 0..23: hour monsters fall asleep in Custom mode (default 22)
+    int monster_sleep_end;   // 0..23: hour monsters wake up in Custom mode (default 4)
     bool god_mode;           // Link takes no damage
     bool health_regen;       // Link's hearts slowly refill over time after taking damage (rupees.c rt_hearts_tick)
     bool show_health;        // show Link's numeric health on screen in play (menu.mm, rupees.c)

@@ -314,6 +314,16 @@ SITES = [
     # is always taken, and the result gets the game's own great-success flag and bonus.
     Site('cook_great_success', 'code', '5400000c/ff00001f a9434ff4 f9400bf7 a94257f6 a8c47bfd d65f03c0 '
          '35000017/ff00001f 14000000/fc000000', 0),
+    # Monster sleep schedule (tools/patches.py _monster_sleep_node / _monster_sleep_timeline; runtime/assists.c):
+    # AISchedule::update reads each node's AIName, StartTime and EndTime from the actor's .baischedule BYML, then
+    # fetches the current hour and compares it with StartTime..EndTime and the jittered start angle (s10).
+    # AISchedule::selectTimeline checks ConditionalTimelines (e.g. WM_BloodyDay) before falling back to DefaultTimeline.
+    Site('monster_sleep_node', 'code',
+         'bd40b809 1e212801 1e222000 1e20cc2a 94000000/fc000000 b940826a 71005c1f 528002e8 b85e83bc 1a88b009 6b1c015f',
+         5),
+    Site('monster_sleep_timeline', 'code',
+         'b942f808 91040009 9103c00a aa0003f3 7200011f 9a890154 aa1403e0 94000000/fc000000 36000000/fff8001f '
+         'd10043a0 94000000/fc000000', 8),
 
     # the mouse camera (tools/patches.py _cam_stick, _cam_pitch, _cam_pitch_aim; runtime/hle/input.c): the camera's
     # stick input, which every camera action reads, and the square that the chase-like cameras apply to its vertical
@@ -707,6 +717,7 @@ OPTIONAL_GROUPS = [
     OPT_TWO_SITES,
     ('lookat_update',),  # (the free camera: without it Home does nothing)
     ('cook_great_success',),  # (the cooking assist: a version without the check goes without it)
+    ('monster_sleep_node', 'monster_sleep_timeline'),  # (monster sleep schedule cheat)
     ('gyro_scene_actor',),
     ('surf_contact', 'surf_boost_remove', 'surf_jump_request'),
     ('stale_actor_helper', 'stale_actor_helper2', 'stale_actor_kind', 'stale_actor_target', 'stale_actor_flag',
@@ -977,6 +988,8 @@ KNOWN = {
         'rune_no_cd_bomb': 0x7000cc12b8,
         'rune_no_cd_stasis': 0x7000b3d300,
         'cook_great_success': 0x7000cfe9e0,
+        'monster_sleep_node': 0x7001078ff4,
+        'monster_sleep_timeline': 0x7001079e94,
         'cam_stick': 0x7000d57fe0,
         'cam_stick_end': 0x7000d5801c,
         'horse_cam_lr': 0x7000c29000,

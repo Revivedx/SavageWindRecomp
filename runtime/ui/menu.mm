@@ -1918,6 +1918,21 @@ static void cheats_options(void) {
         if (told) hint(tr(told == 1 ? "The blood moon starts once you close this menu."
                                     : "A blood moon can only start in the open world."));
     }
+    {
+        static const char *const sleep_modes[MONSTER_SLEEP_COUNT] = {"Default", "Never", "Always", "Custom"};
+        opt_dropdown("Monster sleep", &g_settings.monster_sleep, sleep_modes, MONSTER_SLEEP_COUNT,
+                     MONSTER_SLEEP_DEFAULT,
+                     "Changes when monsters that sleep on a schedule (Bokoblins and Moblins) go to sleep and wake up. "
+                     "Default: 22:00 to 4:00.");
+        if (g_settings.monster_sleep == MONSTER_SLEEP_CUSTOM) {
+            opt_indent(1);
+            opt_int("Sleep time", &g_settings.monster_sleep_start, 0, 23, 1, 22, "%d:00",
+                    "Hour when monsters fall asleep. Equal sleep and wake times keep them awake all day.");
+            opt_int("Wake time", &g_settings.monster_sleep_end, 0, 23, 1, 4, "%d:00",
+                    "Hour when monsters wake up. Can be earlier than Sleep time to cross midnight.");
+            opt_indent(-1);
+        }
+    }
 
     opt_section("Travel");
     opt_toggle("Improved horse controls", &g_settings.improved_horse, false,

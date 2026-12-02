@@ -121,6 +121,65 @@ int rt_map_clear_rate(void) { return g_settings.map_clear_rate; }
 // flag and its extra hearts, stamina or effect time. With the option on the check passes every time.
 int rt_cook_great_success(void) { return g_settings.cook_great_success; }
 
+// Monster sleep schedule (tools/patches.py _monster_sleep_node / _monster_sleep_timeline): Bokoblin and Moriblin
+// actors schedule Sleep and Wander via AISchedule (.baischedule), shared with NPCs. Filter to Enemy_* actors so
+// NPCs keep their own schedules, skip ConditionalTimelines (WM_BloodyDay) while active so DefaultTimeline's Sleep and
+// Wander nodes are always present, and rewrite each node's StartTime/EndTime/start_deg dynamically at runtime.
+static int monster_sleep_is_enemy(uint64_t aisched) {
+    if (aisched < GUEST_LO || aisched + 0x10 > GUEST_HI) return 0;
+    uint64_t actor = *(const uint64_t *)(uintptr_t)(aisched + 8);
+    if (actor < GUEST_LO || actor + 0x18 > GUEST_HI) return 0;
+    uint64_t name_ptr = *(const uint64_t *)(uintptr_t)(actor + 0x10);
+    if (name_ptr < GUEST_LO || name_ptr + 6 > GUEST_HI) return 0;
+    return memcmp((const void *)(uintptr_t)name_ptr, "Enemy_", 6) == 0;
+}
+
+int rt_monster_sleep_want(int32_t cur_hour) {
+    switch (g_settings.monster_sleep) {
+    case MONSTER_SLEEP_NEVER:  return 0;
+    case MONSTER_SLEEP_ALWAYS: return 1;
+    case MONSTER_SLEEP_CUSTOM: {
+        int s = g_settings.monster_sleep_start;
+        int e = g_settings.monster_sleep_end;
+        if (s < 0) s = 0; else if (s > 23) s = 23;
+        if (e < 0) e = 0; else if (e > 23) e = 23;
+        if (s == e) return 0;
+        if (s < e) return cur_hour >= s && cur_hour < e;
+        return cur_hour >= s || cur_hour < e;
+    }
+    default: return -1;
+    }
+}
+
+int rt_monster_sleep_skip_cond(uint64_t aisched) {
+    if (g_settings.monster_sleep == MONSTER_SLEEP_DEFAULT) return 0;
+    return monster_sleep_is_enemy(aisched);
+}
+
+void rt_monster_sleep_node(uint64_t aisched, uint64_t ai_name_slot, uint64_t start_time_ptr,
+                           uint64_t end_time_ptr, int32_t cur_hour, float *start_deg) {
+    int want = rt_monster_sleep_want(cur_hour);
+    if (want < 0 || !monster_sleep_is_enemy(aisched)) return;
+    if (ai_name_slot < GUEST_LO || ai_name_slot + 8 > GUEST_HI) return;
+    if (start_time_ptr < GUEST_LO || start_time_ptr + 4 > GUEST_HI) return;
+    if (end_time_ptr < GUEST_LO || end_time_ptr + 4 > GUEST_HI) return;
+    uint64_t ai_name = *(const uint64_t *)(uintptr_t)ai_name_slot;
+    if (ai_name < GUEST_LO || ai_name + 7 > GUEST_HI) return;
+    const char *s = (const char *)(uintptr_t)ai_name;
+    int is_sleep = strcmp(s, "Sleep") == 0;
+    int is_wander = !is_sleep && strcmp(s, "Wander") == 0;
+    if (!is_sleep && !is_wander) return;
+    if (is_sleep == want) {
+        *(int32_t *)(uintptr_t)start_time_ptr = 0;
+        *(int32_t *)(uintptr_t)end_time_ptr = 24;
+        if (start_deg) *start_deg = 0.0f;
+    } else {
+        *(int32_t *)(uintptr_t)start_time_ptr = 24;
+        *(int32_t *)(uintptr_t)end_time_ptr = 0;
+        if (start_deg) *start_deg = 360.0f;
+    }
+}
+
 bool assists_no_fall_damage_enabled(void) { return g_settings.no_fall_damage; }
 float assists_speed_scale(float ratio, bool active) {
     int pct = g_settings.game_speed;

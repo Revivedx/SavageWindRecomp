@@ -226,6 +226,28 @@ def main():
         check(False, 'cooking: a changed branch accepted')
     except AssertionError:
         check(True, 'cooking: a changed branch refused')
+    # Monster sleep schedule patches: assert exact replaced instructions and keep original behaviour when off
+    g = SimpleNamespace(base=BASE, nso=SimpleNamespace(image=struct.pack('<I', 0xb940826a)),
+                        lift=lambda _: SimpleNamespace(target=BASE + 0x100))
+    code = patches.PATCHES['monster_sleep_node'](g, BASE)
+    check('rt_monster_sleep_node(' in code and 'LD32(c->x[19] + 0x80ull)' in code,
+          'monster_sleep_node: calls runtime helper and preserves ldr w10, [x19, #0x80]')
+    g.nso.image = struct.pack('<I', 0xd503201f)  # nop
+    try:
+        patches.PATCHES['monster_sleep_node'](g, BASE)
+        check(False, 'monster_sleep_node: changed instruction accepted')
+    except AssertionError:
+        check(True, 'monster_sleep_node: changed instruction refused')
+    g.nso.image = struct.pack('<I', 0x36000580)  # tbz w0, #0, +0xb0
+    code = patches.PATCHES['monster_sleep_timeline'](g, BASE)
+    check('rt_monster_sleep_skip_cond(c->x[19])' in code and 'goto L_7000000100;' in code,
+          'monster_sleep_timeline: preserves tbz and skips conditional timelines when active')
+    g.nso.image = struct.pack('<I', 0x37000580)  # tbnz w0, #0, +0xb0
+    try:
+        patches.PATCHES['monster_sleep_timeline'](g, BASE)
+        check(False, 'monster_sleep_timeline: changed branch accepted')
+    except AssertionError:
+        check(True, 'monster_sleep_timeline: changed branch refused')
     # Two sites at one address: their SHARED patch, never one silently in place of the other (the UI layouts and the
     # quick replacement, 2026-11-27); any other pair stops the generator
     for v, known in gs.KNOWN.items():
