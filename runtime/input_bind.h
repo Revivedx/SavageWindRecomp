@@ -126,6 +126,8 @@ int act_prompt_host(int dev, int sw);
 // The game asked about action id in the last ms milliseconds (its HUD shows what it can do now: Activate rune while a
 // rune is out)
 bool act_asked_within(int id, unsigned ms);
+#define ACT_SPRINT 12  // (the game's action numbers: "Sprint", bindings.c k_act_names)
+bool act_sprint_custom(void);  // Sprint has a binding of its own: the game asks for the action, not for B (toggle sprint)
 bool act_cycle_live(void);  // the game asks about Cycle accelerate (38) every frame: Link rides the Master Cycle Zero
 // The HUD's A prompt: 0 while it isn't shown, else a hash of its label (the same text: the same prompt, in any language)
 uint32_t act_a_prompt_label(void);

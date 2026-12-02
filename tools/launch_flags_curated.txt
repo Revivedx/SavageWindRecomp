@@ -62,7 +62,7 @@ play SAVAGEWIND_VK_SPARSE_HEAP | 0 | Sparse memory for the game. 1 forces it on,
 play SAVAGEWIND_VK_NO_GMEM | 1 | Turns off the single memory mapping of the game's heap.
 play SAVAGEWIND_VK_NO_PIPELINE_CACHE | 1 | Ignores the saved pipeline cache.
 play SAVAGEWIND_VK_NO_SPIRV_CACHE | 1 | Ignores the saved shader cache.
-play SAVAGEWIND_CASCADE_BLEND | 0 | 0: the sun shadow cascades meet on the game's own line instead of blending over a band.
+play SAVAGEWIND_CASCADE_BLEND | 1 | 1: the sun shadow cascades blend over a band past each cut (testing; it can put sunlit slopes in shadow).
 play SAVAGEWIND_GAME_OPTIONS_SCREEN | 1 | The game's Options and Achievements buttons open its own Options screen instead of the Savage Wind menu.
 play SAVAGEWIND_GPU_OVERLAP | 0 | Overlap of CPU and GPU work. 0 turns it off.
 play SAVAGEWIND_NO_OCCLUSION_QUERY | 1 | Turns off occlusion queries.

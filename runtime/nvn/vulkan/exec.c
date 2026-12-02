@@ -3253,10 +3253,12 @@ static char *blur_edge_source(const ShaderInfo *si, int stage) {
 }
 
 // BOTW's sun shadow masks: the shadow cascades blended over a band past each cut, with no pattern (cascade_blend.c,
-// #1282; Beta 1's dithered cut left a grid of dots). On by default; SAVAGEWIND_CASCADE_BLEND=0: the game's own cuts.
+// #1282; Beta 1's dithered cut left a grid of dots). Off by default: in nightly 202612012256 it put whole sunlit
+// slopes in shadow in places (a Steam Deck and an RTX 3060 at 3342, 238, 2236 at 15:00, #1282). SAVAGEWIND_CASCADE_BLEND=1:
+// on, for testing it.
 static char *cascade_blend_source(const ShaderInfo *si, int stage) {
     static int on = -1;
-    if (on < 0) on = !getenv("SAVAGEWIND_CASCADE_BLEND") || atoi(getenv("SAVAGEWIND_CASCADE_BLEND"));
+    if (on < 0) on = getenv("SAVAGEWIND_CASCADE_BLEND") && atoi(getenv("SAVAGEWIND_CASCADE_BLEND"));
     if (!on || stage != STAGE_FRAGMENT || !si->msl) return NULL;
     char *o = cascade_blend_glsl(si->msl);
     static int nlog;
@@ -13049,7 +13051,10 @@ static void exec_list(uint64_t handle, int depth) {
                 break;
             }
             kernel_watch_write("ReportCounter", r->x[1], 16);
-            if (out) { out[0] = 0; out[1] = ts; }
+            // (Lens flare off: the sun's report says 1 sample, not 0. The flare's strength is its share of the disc, so
+            // it stays out of sight, but the sun still counts as seen: with 0, enemies stood still and did not chase,
+            // at every draw distance, #1361)
+            if (out) { out[0] = type == 1 && !g_settings.lens_flare && report_is_sun(r) ? 1 : 0; out[1] = ts; }
             break;
         }
         case CMD_RESET_COUNTER:

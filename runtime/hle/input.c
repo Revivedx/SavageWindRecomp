@@ -1262,18 +1262,32 @@ static uint64_t toggle_buttons(uint64_t b, bool in_play) {
 static bool sprint_latched, prev_phys_sprint;
 RT_ON_RESET(toggle_sprint_reset) { sprint_latched = prev_phys_sprint = false; }
 static bool horse_riding(void);
+static bool sprint_can_latch;  // (this poll: the setting on, in play, not on a horse, the stick moving)
 static uint64_t toggle_sprint(uint64_t b, int32_t lx, int32_t ly, bool in_play) {
     static uint64_t swap_checked;
     static int swap;  // (the game's JumpButtonChange: read twice a second, not every poll)
     uint64_t now = plat_now_ns();
     if (now - swap_checked > 500000000ull) swap_checked = now, swap = game_opt_get(GOPT_JUMP_SWAP);
     int btn = swap ? BTN_X : BTN_B;
-    bool phys = (b >> btn) & 1, moving = (int64_t)lx * lx + (int64_t)ly * ly >= 8000ll * 8000;
-    if (!g_settings.toggle_sprint || !in_play || horse_riding() || !moving) sprint_latched = false;
+    bool moving = (int64_t)lx * lx + (int64_t)ly * ly >= 8000ll * 8000;
+    sprint_can_latch = g_settings.toggle_sprint && in_play && !horse_riding() && moving;
+    // (Sprint bound elsewhere, #1251: B is another action then, and the latch is the action's, below)
+    bool phys = !act_sprint_custom() && ((b >> btn) & 1);
+    if (!sprint_can_latch) sprint_latched = false;
     else if (phys && !prev_phys_sprint) sprint_latched = !sprint_latched;
     prev_phys_sprint = phys;
-    if (sprint_latched) b |= 1ull << btn;
+    if (sprint_latched && !act_sprint_custom()) b |= 1ull << btn;
     return b;
+}
+
+// The same latch for the Sprint action when it has a binding of its own (runtime/hle/bindings.c act_poll, right after
+// toggle_sprint in the same poll): held, whether its binding is down; returns whether the game sees it held
+bool input_toggle_sprint_action(bool held) {
+    static bool prev;
+    if (!sprint_can_latch) sprint_latched = false;
+    else if (held && !prev) sprint_latched = !sprint_latched;
+    prev = held;
+    return sprint_latched || held;
 }
 
 static int32_t clamp_axis(int32_t v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }

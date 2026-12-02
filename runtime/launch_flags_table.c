@@ -24,7 +24,7 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_BLOOM_SCALED", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_CACHE_DIR", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_CACHE_KEEP", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
-    {"SAVAGEWIND_CASCADE_BLEND", LF_KIND_NUMBER, LF_GROUP_PLAY, "0", "0: the sun shadow cascades meet on the game's own line instead of blending over a band."},
+    {"SAVAGEWIND_CASCADE_BLEND", LF_KIND_NUMBER, LF_GROUP_PLAY, "1", "1: the sun shadow cascades blend over a band past each cut (testing; it can put sunlit slopes in shadow)."},
     {"SAVAGEWIND_CBUF_BASE", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_CC", LF_KIND_TEXT, LF_GROUP_BUILD, "", "The compiler that builds the game code."},
     {"SAVAGEWIND_CHUNK_PASSES", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},

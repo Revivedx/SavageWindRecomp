@@ -966,6 +966,8 @@ static uint64_t focus_press(FocusPress *press, uint64_t buttons, unsigned bit,
     return buttons & ~mask;
 }
 
+bool act_sprint_custom(void) { return a_custom >> ACT_SPRINT & 1; }  // (Sprint bound elsewhere than B: input.c)
+
 uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) {
     static bool was_live;
     uint64_t custom = a_custom;
@@ -975,6 +977,13 @@ uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) 
     bool guarding = (buttons >> BIND_ZL & 1) != 0;
     buttons = focus_press(&focus_presses[0], buttons, BIND_LSTICK, crouch_mode, guarding, now);
     buttons = focus_press(&focus_presses[1], buttons, BIND_RSTICK, scope_mode, guarding, now);
+    // (Accessibility > Toggle sprint with Sprint bound elsewhere, #1251: the game asks for the action, not for B, so the
+    // latch is the action's: runtime/hle/input.c input_toggle_sprint_action)
+    if (custom >> ACT_SPRINT & 1) {
+        extern bool input_toggle_sprint_action(bool held);
+        if (input_toggle_sprint_action(live && (cur >> ACT_SPRINT & 1))) cur |= 1ull << ACT_SPRINT;
+        else cur &= ~(1ull << ACT_SPRINT);
+    }
     uint64_t unfiltered = cur;
     cur = focus_press(&focus_presses[2], cur, 17, crouch_mode, guarding, now);  // Crouch
     cur = focus_press(&focus_presses[3], cur, 15, scope_mode, guarding, now);  // Scope
