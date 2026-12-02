@@ -141,6 +141,7 @@ static struct {
     double bias[3];         // its gyroscope at rest (rad/s, Switch axes)
     double mean[3], var[3]; // its gyroscope's recent mean and variance (rad/s, (rad/s)^2; ~0.2 s)
     double acc_mean, acc_var;  // its accelerometer's recent strength, mean and variance (G, G^2; ~0.2 s)
+    double acc_rest;           // its accelerometer's strength lying or held still (G; 0: not seen yet): sensor_accel
     double gyro_sd;         // (the log: the gyroscope's spread just now, rad/s)
     double acc[3];          // last accelerometer reading (G, gravity's direction, Switch axes)
     double lin[3];          // ... beyond gravity
@@ -246,7 +247,7 @@ static void select_motion(int source) {
     memset(g.lin, 0, sizeof g.lin);
     memset(g.last_gyro, 0, sizeof g.last_gyro);
     g.acc[0] = g.acc[1] = 0, g.acc[2] = -1;
-    g.acc_mean = 1, g.acc_var = g.gyro_sd = 0;
+    g.acc_mean = 1, g.acc_var = g.gyro_sd = 0, g.acc_rest = 0;
     hs.host_ns = 0, hs.bad_run = 0;
     memset(&ck, 0, sizeof ck);
 }
@@ -378,7 +379,7 @@ void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
                 if (SDL_GetGamepadVendor(pads[i]) == VALVE_VENDOR && !pad_sensors(pads[i])) nvirtual++;
                 if (pads[i] == in_use || !pad_sensors(pads[i])) continue;
                 if (motion_pads_twins(id, SDL_GetGamepadID(pads[i]))) want = pads[i], why = PAD_TWIN;
-                else if (motion_pad_sensor_only(pads[i])) steam = pads[i], nsteam++;
+                else if (input_pad_sensor_only(pads[i])) steam = pads[i], nsteam++;
             }
             // Steam Input's only gamepad in use and one controller it hides with sensors: that one, before any press
             // (with more - the Deck's own controls and a DualSense - the presses tell which is behind which)
@@ -568,7 +569,27 @@ static void fuse_gyro(const double raw[3], double dt) {
 }
 
 // Shared fusion entry points: acceleration is gravity in G, gyro rad/s, both in Switch axes.
-static void sensor_accel(const double acc[3]) {
+// Some controllers' accelerometers come at another scale: a Switch Pro Controller over USB read 2.05 G lying still
+// (#1365). Gravity's pull on the tilt and the bias learning both wait for about 1 G (fuse_gyro), so neither ever ran:
+// the gyroscope's bias tilted the orientation unchecked, and over minutes up / down turned into a diagonal, then the
+// other diagonal, as the view's right axis came from that tilt. The accelerometer's strength while the gyroscope is
+// quiet is learnt (acc_rest), and a reading clearly off 1 G there (past 15%) is divided by it; one close to 1 G is
+// kept as it is (most read a few % off).
+static void sensor_accel(const double acc_in[3]) {
+    double acc[3] = {acc_in[0], acc_in[1], acc_in[2]};
+    double raw = sqrt(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]);
+    if (raw > 0.3 && raw < 4) {
+        if (!g.acc_rest) g.acc_rest = raw;
+        else if (g.gyro_sd < 0.02) g.acc_rest += (raw - g.acc_rest) * 0.02;  // (still: about gravity alone)
+        if (fabs(g.acc_rest - 1) > 0.15) {
+            static double logged;
+            if (fabs(g.acc_rest - logged) > 0.1) {
+                logged = g.acc_rest;
+                LOG("[motion] the accelerometer reads %.2f G still: taken as 1 G\n", g.acc_rest);
+            }
+            for (int i = 0; i < 3; i++) acc[i] /= g.acc_rest;
+        }
+    }
     memcpy(g.acc, acc, sizeof g.acc);
     hs.accel++;
     double an = sqrt(g.acc[0] * g.acc[0] + g.acc[1] * g.acc[1] + g.acc[2] * g.acc[2]);
@@ -867,7 +888,7 @@ static void poll_pad_sensors(uint64_t now) {
 
     if (!new_gyro && !new_accel) {
         // (nothing new: re-arm a pad we own, bounded, only once it has been silent past the stall window)
-        bool ours = backend.pad_why == PAD_IN_USE && !motion_pad_sensor_only(pad);
+        bool ours = backend.pad_why == PAD_IN_USE && !input_pad_sensor_only(pad);
         if (ours && backend.rearm_count < 3 && now >= backend.rearm_time &&
             (!backend.sample_time || now - backend.sample_time > PAD_POLL_REARM_NS)) {
             uint32_t pad_id = backend.pad_id;

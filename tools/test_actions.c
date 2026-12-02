@@ -10,6 +10,7 @@
 #include "game_sites.h"
 #include "input_bind.h"
 #include "settings.h"
+bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }  // (runtime/hle/input.c)
 
 GameSites g_site;  // (no game: the HUD prompt check finds no screens)
 

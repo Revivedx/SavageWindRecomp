@@ -710,9 +710,28 @@ int input_pad_family(void) {
 // left a controller connected later unread.)
 static SDL_Gamepad *pads[8];
 static int npads;
-// (a controller Steam Input hides is open for its motion sensors only: runtime/hle/motion.c motion_pad_sensor_only)
+// A controller Steam Input shows the game through its virtual gamepad while SDL sees it directly as well (SteamOS's
+// Gaming Mode with an 8BitDo, #1406: Steam's virtual pad carries the controller's vendor and product, and the
+// controller itself came through too). Its buttons went around Steam: Home opened the overlay along with Steam's
+// menu, and the game kept moving while Steam's menus were up. Like the ones Steam hides, it gives its sensors only.
+static bool pad_behind_steam(SDL_Gamepad *p) {
+    if (!p || SDL_GetGamepadSteamHandle(p)) return false;
+    uint16_t vendor = SDL_GetGamepadVendor(p), product = SDL_GetGamepadProduct(p);
+    for (int i = 0; i < npads; i++)
+        if (pads[i] != p && SDL_GetGamepadSteamHandle(pads[i]) && SDL_GetGamepadVendor(pads[i]) == vendor &&
+            SDL_GetGamepadProduct(pads[i]) == product)
+            return true;
+    return false;
+}
+// (a controller Steam Input hides, or shows through its own: open for its motion sensors only. runtime/hle/motion.c)
+bool input_pad_sensor_only(SDL_Gamepad *p) { return p && (motion_pad_sensor_only(p) || pad_behind_steam(p)); }
+bool input_pad_id_sensor_only(SDL_JoystickID id) {
+    for (int i = 0; i < npads; i++)
+        if (SDL_GetGamepadID(pads[i]) == id) return input_pad_sensor_only(pads[i]);
+    return false;
+}
 static void pad_use(SDL_Gamepad *p) {
-    if (p == pad || (p && motion_pad_sensor_only(p))) return;
+    if (p == pad || input_pad_sensor_only(p)) return;
     if (pad) vibration_update(pad, false);
     pad = p;
     if (pad) {
@@ -732,9 +751,16 @@ static void pad_open(SDL_JoystickID id) {
     if (!p) return;
     pads[npads++] = p;
     if (!first_valve && SDL_GetGamepadVendor(p) == BIND_VALVE_VENDOR) first_valve = id;
-    bool sensors_only = motion_pad_sensor_only(p);
-    LOG("[input] gamepad: %s (%04x:%04x)%s\n", SDL_GetGamepadName(p), SDL_GetGamepadVendor(p), SDL_GetGamepadProduct(p),
-        sensors_only ? ", behind Steam Input: its motion sensors only" : "");
+    bool sensors_only = input_pad_sensor_only(p);
+    LOG("[input] gamepad: %s (%04x:%04x)%s%s\n", SDL_GetGamepadName(p), SDL_GetGamepadVendor(p), SDL_GetGamepadProduct(p),
+        SDL_GetGamepadSteamHandle(p) ? ", Steam Input's" : "", sensors_only ? ", behind Steam Input: its motion sensors only" : "");
+    for (int i = 0; i < npads - 1; i++)  // (Steam's pad for one already open: that one gives its sensors only from now on)
+        if (SDL_GetGamepadSteamHandle(p) && pad_behind_steam(pads[i]))
+            LOG("[input] gamepad: %s is behind Steam Input: its motion sensors only\n", SDL_GetGamepadName(pads[i]));
+    if (pad && input_pad_sensor_only(pad)) {
+        vibration_update(pad, false);
+        pad = NULL;
+    }
     if (!pad && !sensors_only) pad_use(p);
     else motion_pads(pad, pads, npads);
 }
@@ -877,7 +903,7 @@ void input_handle_event(const SDL_Event *e) {
             if (gone == pad) {  // (the one in use: another connected one, if any)
                 SDL_Gamepad *next = NULL;
                 for (int k = 0; k < npads && !next; k++)
-                    if (!motion_pad_sensor_only(pads[k])) next = pads[k];
+                    if (!input_pad_sensor_only(pads[k])) next = pads[k];
                 pad_use(next);
             }
             motion_pads(pad, pads, npads);

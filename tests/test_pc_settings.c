@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include "../runtime/settings.c"
 #include "../runtime/hle/bindings.c"
+bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }  // (runtime/hle/input.c)
 GameSites g_site;  // (no game: bindings.c finds no HUD prompt)
 
 const TextLanguage g_text_languages[] = {{"Auto", NULL, NULL}};

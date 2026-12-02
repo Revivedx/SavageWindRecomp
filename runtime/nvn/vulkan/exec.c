@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "cascade_blend.h"
 #include "../../ui_layout.h"
 #ifdef _WIN32
 #define NOUSER
@@ -3251,49 +3252,15 @@ static char *blur_edge_source(const ShaderInfo *si, int stage) {
     return o;
 }
 
-// BOTW's sun shadow mask (fs 8c42c9bc921ed716, 6e5c0c0e4e68df7d, 2a77d31aaea378c2): each pixel takes one of three shadow
-// cascades by its view depth, cut at two distances (cb3[58][0] and [1]). At a cut the shadow's detail changes at once:
-// cascade 0's fine grass and edge shadows stop on a line across the ground that follows the camera as it turns. Each
-// cut is moved per pixel by up to +-SPLIT_DITHER/2 of its distance (interleaved gradient noise on the mask's pixel), so
-// the two cascades mix over a band instead of meeting on a line. Found by its translated source (the cascades' array
-// sampler and the two cut compares, once each), compiled as a copy like blur_edge_source.
-// Off unless SAVAGEWIND_CASCADE_BLEND=1 (#1253, #1267, #1282): nothing in BOTW's frame resolves a per-pixel pattern,
-// so the band stayed a fixed grid of dots across every large shadow, moving with the sun. The game's own cuts, as in
-// Alpha 6, until the band is a real blend of both cascades.
-#define SPLIT_DITHER "0.3"
+// BOTW's sun shadow masks: the shadow cascades blended over a band past each cut, with no pattern (cascade_blend.c,
+// #1282; Beta 1's dithered cut left a grid of dots). On by default; SAVAGEWIND_CASCADE_BLEND=0: the game's own cuts.
 static char *cascade_blend_source(const ShaderInfo *si, int stage) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_CASCADE_BLEND") && atoi(getenv("SAVAGEWIND_CASCADE_BLEND"));
+    if (on < 0) on = !getenv("SAVAGEWIND_CASCADE_BLEND") || atoi(getenv("SAVAGEWIND_CASCADE_BLEND"));
     if (!on || stage != STAGE_FRAGMENT || !si->msl) return NULL;
-    const char *s = si->msl, *body = strstr(s, "void main()");
-    static const char *const cut[2] = {" > uintBitsToFloat(cb3[58][0])))", " > uintBitsToFloat(cb3[58][1])))"};
-    static const char *const moved[2] = {" > uintBitsToFloat(cb3[58][0]) * sw_cut()))",
-                                         " > uintBitsToFloat(cb3[58][1]) * sw_cut()))"};
-    const char *at[2];
-    if (!body || !strstr(s, "uniform sampler2DArrayShadow ")) return NULL;
-    for (int k = 0; k < 2; k++)
-        if (!(at[k] = strstr(body, cut[k])) || strstr(at[k] + 1, cut[k])) return NULL;
-    static const char fn[] =
-        "// (SavageWind: the cascades' cuts moved per pixel, so the cascades mix over a band)\n"
-        "float sw_cut() {\n"
-        "  return 1.0 + " SPLIT_DITHER " * (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5);\n"
-        "}\n";
-    size_t n = strlen(s), nfn = sizeof fn - 1;
-    char *o = malloc(n + nfn + 2 * 16 + 1);
-    if (!o) return NULL;
-    int first = at[0] < at[1] ? 0 : 1;
-    const char *a = at[first], *b = at[!first];
-    size_t len = 0;
-    memcpy(o, s, (size_t)(body - s)), len = (size_t)(body - s);
-    memcpy(o + len, fn, nfn), len += nfn;
-    memcpy(o + len, body, (size_t)(a - body)), len += (size_t)(a - body);
-    strcpy(o + len, moved[first]), len += strlen(moved[first]);
-    a += strlen(cut[first]);
-    memcpy(o + len, a, (size_t)(b - a)), len += (size_t)(b - a);
-    strcpy(o + len, moved[!first]), len += strlen(moved[!first]);
-    strcpy(o + len, b + strlen(cut[!first]));
+    char *o = cascade_blend_glsl(si->msl);
     static int nlog;
-    if (nlog++ < 4) LOG("[shadow] cascade cuts dithered in a sun shadow mask\n");
+    if (o && nlog++ < 8) LOG("[shadow] sun shadow cascades blended over a band past each cut\n");
     return o;
 }
 
@@ -5335,7 +5302,12 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
             static float crop[0x10000 / 4];
             uint64_t n = size > sizeof crop ? sizeof crop : size;
             memcpy(crop, g, n);
-            if (hud_capture_crop(crop, shape, hud_layout_dy(shape))) {
+            // (the Camera rune's picture is a capture of the whole picture too, but a 16:9 one: on a wider window it
+            // came out squeezed, the scene beside the frame in it, #1251; while the rune is open it gets the crop)
+            extern bool rt_camera_rune_active(void);
+            bool photo = shape > 1 && rt_camera_rune_active() && crop[24] >= 0.999f && crop[25] >= 0.999f;
+            if (photo) crop[24] /= shape;
+            if (photo || hud_capture_crop(crop, shape, hud_layout_dy(shape))) {
                 *out = ubo_span(vk_transient_copy(crop, n, 256), n);
                 return true;
             }
@@ -6053,6 +6025,9 @@ fail:
 
 static uint64_t gmem_tried;  // heap size the import was last attempted for (gmem_info imports / re-imports)
 static bool gmem_mapped;     // the heap is GPU memory mapped at its addresses (backend_heap_set): no import
+// No guest heap for shaders (no host memory import, or it failed, #1375): their global memory reads return zero and
+// their stores go nowhere, so nothing in guest memory waits for the GPU's stores (gw_note)
+static bool gmem_none;
 
 #ifdef __linux__
 #include <errno.h>
@@ -6262,6 +6237,16 @@ void backend_heap_set(uint64_t size) {
 void backend_heap_set(uint64_t size) { (void)size; }
 #endif
 
+// Intel's Xe-architecture GPUs (Arc, and the integrated ones Mesa names by codename: Meteor Lake, Arrow Lake, Lunar
+// Lake, Alchemist, Battlemage). Only on them, for now, does a missing guest heap take the path without it (gmem_none,
+// #1375: an Arc 140T on Mesa's xe driver, whose heap import failed); SAVAGEWIND_VK_NO_GMEM=1 takes it anywhere (tests).
+static bool gpu_intel_arc(void) {
+    if (getenv("SAVAGEWIND_VK_NO_GMEM")) return true;
+    const char *n = g_vk.props.deviceName;
+    return g_vk.props.vendorID == 0x8086 && (strstr(n, "Arc") || strstr(n, "(MTL") || strstr(n, "(ARL") ||
+                                             strstr(n, "(LNL") || strstr(n, "(DG2") || strstr(n, "(BMG"));
+}
+
 static VkDescriptorBufferInfo gmem_info(void) {
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL || !g_vk.host_import;
@@ -6312,7 +6297,10 @@ static VkDescriptorBufferInfo gmem_info(void) {
         if (want > gmem_size && !gmem_import(want)) {
             LOG("[vk] guest heap import failed (%llu MB): shader global memory reads return zero\n", (unsigned long long)(want >> 20));
             off = 1;
+            if (!gmem_buf) gmem_none = gpu_intel_arc();
         }
+    } else if (off && !gmem_mapped && !gmem_buf) {
+        gmem_none = gpu_intel_arc();
     }
     if (maxwell_gmem_bda) {  // (GMemInfo: the heap's device address and the size mapped there; zeros without one)
         static VkBuffer addr_of;
@@ -6494,6 +6482,7 @@ static void gsnap_gpu_note(int stage);
 static void gw_note(int stage) {  // a shader of this stage that stores to global memory was recorded
     if (gsnap_mode()) gsnap_gpu_note(stage);  // (the GPU data list is read only by the copies: gsnap on)
     barr.vtx_hazard = true;  // (the next pass's vertex stage may read it)
+    if (gmem_none) return;  // (its stores go nowhere: no draw has anything of theirs to wait for, #1375)
     static int hold = -1;
     if (hold < 0) hold = getenv("SAVAGEWIND_VK_GMEM_HOLD") != NULL;
     if (barr.chunk_hold) return;  // (the rest of the list goes in one piece anyway)
@@ -7887,7 +7876,9 @@ static VkDescriptorBufferInfo gsnap_info(int stage) {
         dbg = getenv("SAVAGEWIND_DEBUG_GSNAP") != NULL;
     }
     int m = gsnap_mode();
-    bool here = m && (m == 2 || ps.out) && (stage == 0 || stage == 1) && gmem_size;
+    // (without a guest heap for shaders, #1375, the copies are all they read of it: the texts' glyphs, the HUD's; every
+    // pass, the window being the game's heap)
+    bool here = m && (m == 2 || ps.out || gmem_none) && (stage == 0 || stage == 1) && (gmem_size || gmem_none);
     if (!here) {  // (no copies here: one empty table per submission, the shader looks at none of it)
         if (m && (stage == 0 || stage == 1)) n_other++;
         static uint64_t eseq = ~0ull;
@@ -7902,7 +7893,7 @@ static VkDescriptorBufferInfo gsnap_info(int stage) {
         return ebi;
     }
     uint64_t t_in = dbg ? SDL_GetTicksNS() : 0;
-    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + gmem_size;
+    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + (gmem_size ? gmem_size : (kernel_heap_size() + 0xFFFF) & ~0xFFFFull);
     Range r[GSNAP_N];
     int n = 0;
     n_draw++;
