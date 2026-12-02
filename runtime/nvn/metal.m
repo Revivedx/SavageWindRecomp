@@ -932,6 +932,14 @@ void backend_represent(void) {
     else SDL_Delay(16);
 }
 
+// (NVIDIA Reflex is the Vulkan backend's: nothing here)
+bool backend_latency_on(void) { return false; }
+uint64_t backend_frame_start(void) { return 0; }
+bool backend_frame_paced(void) { return false; }
+void backend_frame_end(uint64_t frame) { (void)frame; }
+void backend_frame_submit(uint64_t frame) { (void)frame; }
+void backend_present_frame(NvnTexture *t, uint64_t frame) { (void)frame; backend_present(t); }
+
 void backend_present(NvnTexture *t) {
     g_last_presented = t;
     extern void renderer_submit(void);

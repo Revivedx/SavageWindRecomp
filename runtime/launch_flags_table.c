@@ -356,6 +356,8 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_RAIL_RADIUS", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_REBOOT_AT", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_REEXEC", LF_KIND_TEXT, LF_GROUP_INTERNAL, "", "Counter for the automatic restart that finds free memory for the game."},
+    {"SAVAGEWIND_REFLEX", LF_KIND_NUMBER, LF_GROUP_PLAY, "1", "NVIDIA Reflex over the Video setting: 0 off, 1 on, 2 on with boost."},
+    {"SAVAGEWIND_REFLEX_STATS", LF_KIND_NUMBER, LF_GROUP_PLAY, "120", "Logs the graphics driver's latency every so many frames (NVIDIA Reflex reports, also with it off)."},
     {"SAVAGEWIND_REVERB_TOGGLE", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_REWARD_CHEST", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_ROMFS_OVERLAY", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
@@ -613,4 +615,4 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_XLATE_VERIFY", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_YAZ0", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
 };
-const int LF_TABLE_N = 609;
+const int LF_TABLE_N = 611;

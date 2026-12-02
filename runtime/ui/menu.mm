@@ -1359,6 +1359,17 @@ static void tab_display(void) {
                              "quarter of the frame rate above (40 or 30 with 120), and the controls answer at that "
                              "rate. Best with a high refresh rate display."))
             g_settings.frame_gen_mult = FG_MULT_MIN + mi;
+        // NVIDIA Reflex (vulkan/reflex.c): greyed where the driver has no VK_NV_low_latency2
+        static const char *const reflexn[] = {"Off", "On", "On + Boost"};
+        std::string reflex_desc = tr("NVIDIA's low latency mode: the game waits at the start of each frame instead of "
+                                     "after it, so what you press reaches the screen sooner, most when the graphics card "
+                                     "is the limit or with frame generation. It can cost a few frames per second and "
+                                     "make frame times less even, most with frame generation, so it is off by default. "
+                                     "On + Boost also keeps the graphics card's clocks up.");
+        if (!reflex_available())
+            reflex_desc += std::string("\n\n") + tr("Your graphics card or driver doesn't offer NVIDIA Reflex.");
+        if (!reflex_available()) opt_disable_next();
+        opt_choice("NVIDIA Reflex", &g_settings.reflex, reflexn, REFLEX_COUNT, REFLEX_OFF, reflex_desc.c_str());
     }
 #endif
     opt_toggle("Asynchronous shaders", &g_settings.async_shaders, true,
