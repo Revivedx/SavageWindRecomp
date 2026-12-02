@@ -121,6 +121,22 @@ int rt_map_clear_rate(void) { return g_settings.map_clear_rate; }
 // flag and its extra hearts, stamina or effect time. With the option on the check passes every time.
 int rt_cook_great_success(void) { return g_settings.cook_great_success; }
 
+// Guaranteed equipment modifiers (tools/patches.py _weapon_judge_type, _weapon_fallback_modifier,
+// _chest_modifier_skip, _chest_modifier_switch): newly spawned weapons, bows and shields in the world, on enemies,
+// or from chests/Amiibo get a modifier of the chosen tier (2 = blue, 3 = gold) when the item supports one. Items
+// already in Link's pouch keep their existing modifiers when equipped or dropped.
+int rt_weapon_modifier_tier(void) {
+    if (g_settings.weapon_modifier == WEAPON_MOD_BLUE) return 2;
+    if (g_settings.weapon_modifier == WEAPON_MOD_GOLD) return 3;
+    return 0;
+}
+int rt_weapon_modifier_tier_for_actor(uint64_t name_ptr) {
+    int tier = rt_weapon_modifier_tier();
+    if (!tier) return 0;
+    if (name_ptr < GUEST_LO || name_ptr > GUEST_HI - 7) return 0;
+    return memcmp((const void *)(uintptr_t)name_ptr, "Weapon_", 7) == 0 ? tier : 0;
+}
+
 bool assists_no_fall_damage_enabled(void) { return g_settings.no_fall_damage; }
 float assists_speed_scale(float ratio, bool active) {
     int pct = g_settings.game_speed;

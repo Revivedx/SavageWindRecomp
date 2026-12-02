@@ -166,6 +166,7 @@ static const char *const k_quality[UPQ_COUNT] = {"ultra_quality", "quality", "ba
                                                  "native", "dynamic"};
 
 static const char *const k_text_speed[TEXT_SPEED_COUNT] = {"normal", "fast", "instant"};
+static const char *const k_weapon_modifier[WEAPON_MOD_COUNT] = {"off", "blue", "gold"};
 
 // Debug overrides seed this boot's options; the Controls switches can still change them at once.
 static void pc_controls_env(void) {
@@ -702,6 +703,11 @@ void settings_load(void) {
         else if (!strcmp(key, "show_all_places")) g_settings.show_all_places = atoi(val) != 0;
         else if (!strcmp(key, "map_clear_rate")) g_settings.map_clear_rate = atoi(val) != 0;
         else if (!strcmp(key, "cook_great_success")) g_settings.cook_great_success = atoi(val) != 0;
+        else if (!strcmp(key, "weapon_modifier")) {
+            g_settings.weapon_modifier = WEAPON_MOD_OFF;
+            for (int i = 0; i < WEAPON_MOD_COUNT; i++)
+                if (!strcmp(val, k_weapon_modifier[i])) g_settings.weapon_modifier = i;
+        }
         else if (!strcmp(key, "improved_horse")) g_settings.improved_horse = atoi(val) != 0;
         else if (!strcmp(key, "collectibles_map")) g_settings.collectibles_map = atoi(val) != 0;
         else if (!strcmp(key, "weather")) {
@@ -1068,6 +1074,8 @@ bool settings_save_to(const char *path) {
     fprintf(f, "show_all_places = %d\n", g_settings.show_all_places);
     fprintf(f, "map_clear_rate = %d\n", g_settings.map_clear_rate);
     fprintf(f, "cook_great_success = %d\n", g_settings.cook_great_success);
+    int wm = g_settings.weapon_modifier;
+    fprintf(f, "weapon_modifier = %s\n", k_weapon_modifier[wm >= 0 && wm < WEAPON_MOD_COUNT ? wm : WEAPON_MOD_OFF]);
     fprintf(f, "improved_horse = %d\n", g_settings.improved_horse);
     fprintf(f, "collectibles_map = %d\n", g_settings.collectibles_map);
     int wx = g_settings.weather;

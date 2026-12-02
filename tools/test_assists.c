@@ -15,6 +15,8 @@ uint32_t rt_stamina(uint32_t oldv, uint32_t newv);
 int32_t rt_link_life(int32_t oldv, int32_t newv);
 uint32_t rt_life_cost(uint32_t cost, int32_t life, int whose);
 int rt_cook_great_success(void);
+int rt_weapon_modifier_tier(void);
+int rt_weapon_modifier_tier_for_actor(uint64_t name_ptr);
 
 static uint32_t f2u(float f) {
     uint32_t u;
@@ -73,6 +75,17 @@ int main(void) {
     check(rt_cook_great_success() == 0, "cooking great success off");
     g_settings.cook_great_success = true;
     check(rt_cook_great_success() == 1, "cooking great success on");
+
+    // Guaranteed weapon modifiers: Off -> 0, Blue -> 2, Gold -> 3; actor helper rejects null/out-of-range pointers
+    g_settings.weapon_modifier = WEAPON_MOD_OFF;
+    check(rt_weapon_modifier_tier() == 0, "weapon modifier off");
+    check(rt_weapon_modifier_tier_for_actor(0) == 0, "weapon modifier actor helper off");
+    g_settings.weapon_modifier = WEAPON_MOD_BLUE;
+    check(rt_weapon_modifier_tier() == 2, "weapon modifier blue -> tier 2");
+    check(rt_weapon_modifier_tier_for_actor(0) == 0, "weapon modifier actor helper rejects null (blue)");
+    g_settings.weapon_modifier = WEAPON_MOD_GOLD;
+    check(rt_weapon_modifier_tier() == 3, "weapon modifier gold -> tier 3");
+    check(rt_weapon_modifier_tier_for_actor(0) == 0, "weapon modifier actor helper rejects null (gold)");
 
     printf("test_assists: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

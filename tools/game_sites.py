@@ -314,6 +314,32 @@ SITES = [
     # is always taken, and the result gets the game's own great-success flag and bonus.
     Site('cook_great_success', 'code', '5400000c/ff00001f a9434ff4 f9400bf7 a94257f6 a8c47bfd d65f03c0 '
          '35000017/ff00001f 14000000/fc000000', 0),
+    # Guaranteed equipment modifiers (tools/patches.py _weapon_judge_type, _weapon_fallback_modifier,
+    # _chest_modifier_skip, _chest_modifier_switch; runtime/assists.c rt_weapon_modifier_tier):
+    # - Weapon actor init reads SharpWeaponJudgeType and dispatches 3 -> gold (PoweredSharp), 2 -> blue (Sharp),
+    #   1 -> random blue, else falls back to AddSpecialFlag/AddParam.
+    # - TreasureBox drop setup rolls chest and Amiibo weapon modifiers directly in a switch on w22 (0..4), bypassing
+    #   the weapon actor init path.
+    Site('weapon_judge_type', 'code', '2a0003e2 910023e1 aa1503e0 94000000/fc000000 37000000/fff8001f 12800015 '
+         '90000008/9f00001f 91000108/ffc003ff', 0),
+    Site('weapon_fallback_modifier', 'code', 'b90f9e60 910023e0 b90cee74 94000000/fc000000 a9454ff4 52800020 '
+         'a94457f6 a9437bfd', 0),
+    Site('weapon_roll_blue', 'call', 'aa1303e0 94000000/fc000000 36000000/fff8001f aa1403e0 aa1303e1 '
+         '94000000/fc000000 52800020 14000000/fc000000', 5),
+    Site('weapon_roll_yellow', 'call', '94000000/fc000000 14000000/fc000000 aa1303e0 94000000/fc000000 '
+         '36000000/fff8001f aa1403e0 aa1303e1 94000000/fc000000', 0),
+    Site('weapon_read_bool', 'call', '94000000/fc000000 795ca268 aa1303e1 390023ff f9000bff 33000008 910023e0 '
+         '791ca268', 0),
+    Site('str_is_player_put', 'ref', '90000009/9f00001f 91000129/ffc003ff 91004000 381fc3a1 d10013a1 910023e2 '
+         '52800023 52800064', 1),
+    Site('str_is_raw_life', 'ref', '90000008/9f00001f 91000108/ffc003ff 910042a9 910003e1 a90023e9 aa1303e0 '
+         '2a1f03e2 94000000/fc000000', 1),
+    Site('chest_modifier_skip', 'code', '54000001/ff00001f 90000008/9f00001f 90000009/9f00001f 91000129/ffc003ff '
+         'f9400108/ffc003ff 910023e1 aa1503e0 2a1f03e2', 0),
+    Site('chest_modifier_switch', 'code', '710012df 54000008/ff00001f 90000009/9f00001f 91000129/ffc003ff '
+         '1000000a/9f00001f 3876692b 8b0b094a aa1f03e8', 0),
+    Site('chest_amiibo_gold', 'code', '36000000/fff8001f 910023e1 aa0803e0 a900cfe9 94000000/fc000000 '
+         '14000000/fc000000 910023e1 aa0803e0', 0),
 
     # the mouse camera (tools/patches.py _cam_stick, _cam_pitch, _cam_pitch_aim; runtime/hle/input.c): the camera's
     # stick input, which every camera action reads, and the square that the chase-like cameras apply to its vertical
@@ -707,6 +733,9 @@ OPTIONAL_GROUPS = [
     OPT_TWO_SITES,
     ('lookat_update',),  # (the free camera: without it Home does nothing)
     ('cook_great_success',),  # (the cooking assist: a version without the check goes without it)
+    ('weapon_judge_type', 'weapon_fallback_modifier', 'weapon_roll_blue', 'weapon_roll_yellow',
+     'weapon_read_bool', 'str_is_player_put', 'str_is_raw_life',
+     'chest_modifier_skip', 'chest_modifier_switch', 'chest_amiibo_gold'),  # (guaranteed weapon modifiers assist)
     ('gyro_scene_actor',),
     ('surf_contact', 'surf_boost_remove', 'surf_jump_request'),
     ('stale_actor_helper', 'stale_actor_helper2', 'stale_actor_kind', 'stale_actor_target', 'stale_actor_flag',
@@ -977,6 +1006,16 @@ KNOWN = {
         'rune_no_cd_bomb': 0x7000cc12b8,
         'rune_no_cd_stasis': 0x7000b3d300,
         'cook_great_success': 0x7000cfe9e0,
+        'weapon_judge_type': 0x70007a8160,
+        'weapon_fallback_modifier': 0x70007a81b4,
+        'weapon_roll_blue': 0x70007a719c,
+        'weapon_roll_yellow': 0x70007a7314,
+        'weapon_read_bool': 0x70012131d0,
+        'str_is_player_put': 0x700164ef4d,
+        'str_is_raw_life': 0x70015f2ce2,
+        'chest_modifier_skip': 0x7000a9d5b8,
+        'chest_modifier_switch': 0x7000a9d714,
+        'chest_amiibo_gold': 0x7000a9d760,
         'cam_stick': 0x7000d57fe0,
         'cam_stick_end': 0x7000d5801c,
         'horse_cam_lr': 0x7000c29000,

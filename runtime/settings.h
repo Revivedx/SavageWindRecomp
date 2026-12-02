@@ -96,6 +96,8 @@ enum { START_PICTURE_ART, START_PICTURE_SCREENSHOT, START_PICTURE_SAVE, START_PI
 
 // Gameplay > Dialogue text speed (runtime/pc_cursor.c): speed at which dialogue text appears during conversations
 enum { TEXT_SPEED_NORMAL = 0, TEXT_SPEED_FAST = 1, TEXT_SPEED_INSTANT = 2, TEXT_SPEED_COUNT = 3 };
+// Accessibility > Guaranteed weapon modifiers (runtime/assists.c): Off, Blue, or Gold
+enum { WEAPON_MOD_OFF = 0, WEAPON_MOD_BLUE = 1, WEAPON_MOD_GOLD = 2, WEAPON_MOD_COUNT = 3 };
 enum { DAY_CYCLE_DEFAULT = 1, DAY_CYCLE_MAX = 4 };
 
 // Video > Stars (maxwell/translate.c maxwell_stars): the game's own, then brighter and bigger
@@ -285,6 +287,7 @@ typedef struct {
     bool show_all_places;    // every shrine, tower, lab and stable on the map (runtime/place_display.c)
     bool map_clear_rate;     // the map's completion percentage before the game is cleared (runtime/assists.c)
     bool cook_great_success;  // every dish cooked at a pot is a great success (assists.c rt_cook_great_success)
+    int weapon_modifier;      // WEAPON_MOD_*: newly obtained weapons, bows and shields get a modifier (assists.c)
     int weather;             // WEATHER_COUNT: the game's, rain or thunderstorms kept out, or one weather held (weather.c)
     bool god_mode;           // Link takes no damage
     bool health_regen;       // Link's hearts slowly refill over time after taking damage (rupees.c rt_hearts_tick)

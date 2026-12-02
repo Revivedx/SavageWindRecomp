@@ -234,6 +234,7 @@ const char *const k_shadow[] = {"Console (896)", "High (2048)", "Ultra (4096)", 
 const int k_shadow_order[] = {SHADOW_POTATO, SHADOW_CONSOLE, SHADOW_HIGH, SHADOW_ULTRA, SHADOW_EXTREME};
 const char *const k_text[] = {"Off", "2x", "4x"};  // (sharper_text / 2)
 const char *const k_text_speed[TEXT_SPEED_COUNT] = {"Normal", "Fast", "Instant"};
+const char *const k_weapon_modifier[WEAPON_MOD_COUNT] = {"Off", "Blue", "Gold"};
 const char *const k_icons[] = {"Automatic", "Keyboard", "Xbox", "PlayStation", "Nintendo", "Steam Deck"};  // (ICONS_*)
 const char *const k_button_layout[BUTTON_LAYOUT_COUNT] = {
     "Automatic", "Nintendo", "Swap A / B", "Xbox", "Swap X / Y", "GameCube"
@@ -1767,6 +1768,15 @@ void build_items(void) {
                        "Every dish cooked at a cooking pot is a great success, with its bonus effect.",
                        [](const Item &) { return (int)g_settings.cook_great_success; },
                        [](const Item &, int x) { g_settings.cook_great_success = x; }, 0));
+    v.push_back(choice(P_ACCESS, "Guaranteed weapon modifiers",
+                       "Every newly loaded weapon, bow and shield gets a modifier when it supports one. Changes apply to newly spawned gear only; reload or fast-travel to refresh nearby items, enemies and chests.",
+                       [](const Item &) { return N(k_weapon_modifier); },
+                       [](const Item &, int x) { return tr(k_weapon_modifier[x]); },
+                       [](const Item &) {
+                           int m = g_settings.weapon_modifier;
+                           return m >= 0 && m < WEAPON_MOD_COUNT ? m : WEAPON_MOD_OFF;
+                       },
+                       [](const Item &, int x) { g_settings.weapon_modifier = x; }, WEAPON_MOD_OFF));
     v.push_back(toggle(P_ACCESS, "Infinite stamina", "The stamina wheel never runs out.",
                        [](const Item &) { return (int)g_settings.infinite_stamina; },
                        [](const Item &, int x) { g_settings.infinite_stamina = x; }, 0));
@@ -2385,7 +2395,7 @@ static const char *const k_f1_access[] = {"Colour vision", "Correction strength"
 static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Enemy HP on screen",
                                            "Link health on screen", "Damage taken", "Infinite stamina", "Stamina drain",
                                            "One-hit kill", "Damage dealt", "Weapon wear", "Infinite arrows",
-                                           "Cooking great success", "Game speed"};
+                                           "Cooking great success", "Guaranteed weapon modifiers", "Game speed"};
 
 static void f1_item_row(const Item &it) {
     const char *desc = it.desc_fn ? it.desc_fn(it) : it.desc;

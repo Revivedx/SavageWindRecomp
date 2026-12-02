@@ -226,6 +226,39 @@ def main():
         check(False, 'cooking: a changed branch accepted')
     except AssertionError:
         check(True, 'cooking: a changed branch refused')
+    # Guaranteed weapon modifiers: weapon judge type, fallback roll (blue/gold), chest skip and chest switch
+    g = SimpleNamespace(base=BASE, nso=SimpleNamespace(image=struct.pack('<I', 0x2a0003e2)),
+                        sites={'weapon_roll_blue': BASE + 0x180, 'weapon_roll_yellow': BASE + 0x200,
+                               'weapon_read_bool': BASE + 0x300,
+                               'str_is_player_put': BASE + 0x400, 'str_is_raw_life': BASE + 0x500},
+                        lift=lambda _: SimpleNamespace(target=BASE + 0x100))
+    code = patches.PATCHES['weapon_judge_type'](g, BASE)
+    check('rt_weapon_modifier_tier()' in code and '(jt == 1 || jt == 2 || jt == 3)' in code and 'jt = tier' in code,
+          'weapon modifiers: weapon_judge_type maps judge types 1..3 to chosen tier')
+    g.nso.image = struct.pack('<I', 0xb90f9e60)
+    code = patches.PATCHES['weapon_fallback_modifier'](g, BASE)
+    check('rt_weapon_modifier_tier()' in code and '(flag == 0u || flag == 0xffffffffu)' in code and
+          'f_7000000300(c)' in code and 'f_7000000180(c)' in code and 'f_7000000200(c)' in code,
+          'weapon modifiers: weapon_fallback_modifier dispatches blue or gold after player-put/raw-life check')
+    g.nso.image = struct.pack('<I', 0x54000101)
+    code = patches.PATCHES['chest_modifier_skip'](g, BASE)
+    check('COND_NE(c) || rt_weapon_modifier_tier_for_actor(c->x[19])' in code and 'goto L_7000000100;' in code,
+          'weapon modifiers: chest_modifier_skip bypasses judgeType 4 for weapons')
+    g.nso.image = struct.pack('<I', 0x710012df)
+    code = patches.PATCHES['chest_modifier_switch'](g, BASE)
+    check('rt_weapon_modifier_tier_for_actor(c->x[19])' in code and 'c->x[22] = tier' in code and 'subs32(c, (uint32_t)c->x[22], 4u)' in code,
+          'weapon modifiers: chest_modifier_switch forces chosen tier for weapons')
+    g.nso.image = struct.pack('<I', 0x36000100)
+    code = patches.PATCHES['chest_amiibo_gold'](g, BASE)
+    check('rt_weapon_modifier_tier() == 3' in code and 'goto L_7000000100;' in code,
+          'weapon modifiers: chest_amiibo_gold routes Amiibo chests to gold roll with bit 31')
+    g.nso.image = struct.pack('<I', NOP)
+    for name in ('weapon_judge_type', 'weapon_fallback_modifier', 'chest_modifier_skip', 'chest_modifier_switch', 'chest_amiibo_gold'):
+        try:
+            patches.PATCHES[name](g, BASE)
+            check(False, f'{name}: wrong instruction accepted')
+        except AssertionError:
+            check(True, f'{name}: wrong instruction refused')
     # Two sites at one address: their SHARED patch, never one silently in place of the other (the UI layouts and the
     # quick replacement, 2026-11-27); any other pair stops the generator
     for v, known in gs.KNOWN.items():

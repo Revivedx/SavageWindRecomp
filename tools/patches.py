@@ -1052,6 +1052,94 @@ def _cook_great_success(gen, a):
             f'  /* {a:#x}: b.gt {target:#x} (cooking: great success) */')
 
 
+def _weapon_judge_type(gen, a):
+    # Weapon actor init: after reading SharpWeaponJudgeType, map 1 (random blue), 2 (blue) and 3 (gold) to the
+    # chosen modifier tier (2 = blue, 3 = gold; runtime/assists.c rt_weapon_modifier_tier). Leave 0, 4 and -1
+    # alone so they fall through to AddSpecialFlag/AddParam: items equipped or dropped from Link's pouch also
+    # read default 0 here and are filtered at weapon_fallback_modifier.
+    assert _word(gen, a) == 0x2a0003e2, hex(_word(gen, a))  # mov w2, w0
+    return ('{ extern int rt_weapon_modifier_tier(void); '
+            'uint32_t jt = (uint32_t)c->x[0]; '
+            'uint32_t tier = (uint32_t)rt_weapon_modifier_tier(); '
+            'if (tier && (jt == 1 || jt == 2 || jt == 3)) jt = tier; '
+            'c->x[2] = jt; }'
+            f'  /* {a:#x}: mov w2, w0 (weapon: modifier judge type) */')
+
+
+def _weapon_fallback_modifier(gen, a):
+    # Weapon actor init fallback: reached when SharpWeaponJudgeType was 0, 4 or -1. Items equipped or dropped
+    # from Link's pouch carry AddSpecialFlag != 0/-1 (if modified) and/or IsPlayerPut / IsWeaponCreateByRawLife.
+    # World and enemy weapons with SharpWeaponJudgeType 0/4 read default AddSpecialFlag 0 or -1 with both bools
+    # false; roll the chosen modifier tier (2 = blue, 3 = gold) only in that case.
+    assert _word(gen, a) == 0xb90f9e60, hex(_word(gen, a))  # str w0, [x19, #0xf9c]
+    blue_fn = _fn(gen, 'weapon_roll_blue')
+    gold_fn = _fn(gen, 'weapon_roll_yellow')
+    read_bool_fn = _fn(gen, 'weapon_read_bool')
+    s_put = gen.sites['str_is_player_put']
+    s_raw = gen.sites['str_is_raw_life']
+    return (f'{{ extern int rt_weapon_modifier_tier(void); extern void {blue_fn}(Cpu *); extern void {gold_fn}(Cpu *); '
+            f'extern void {read_bool_fn}(Cpu *); '
+            'uint64_t mod = c->x[19] + 0xf98ull; '
+            'uint32_t orig_param = (uint32_t)c->x[0]; '
+            'ST32(mod + 4, orig_param); '
+            'uint32_t flag = LD32(mod); '
+            'uint32_t tier = (uint32_t)rt_weapon_modifier_tier(); '
+            'if (tier && (flag == 0u || flag == 0xffffffffu)) { '
+            'uint64_t saved_lr = c->x[30]; uint64_t ss = c->x[29] - 0x10ull; '
+            f'ST64(ss, c->x[22]); ST64(ss + 8, {s_put:#x}ull); '
+            f'c->x[0] = c->x[19]; c->x[1] = ss; c->x[2] = 0; c->x[30] = {a + 4:#x}ull; {read_bool_fn}(c); '
+            'uint32_t is_put = (uint32_t)c->x[0] & 1u; '
+            'uint32_t is_raw = 0; '
+            'if (!is_put) { '
+            f'ST64(ss, c->x[22]); ST64(ss + 8, {s_raw:#x}ull); '
+            f'c->x[0] = c->x[19]; c->x[1] = ss; c->x[2] = 0; c->x[30] = {a + 4:#x}ull; {read_bool_fn}(c); '
+            'is_raw = (uint32_t)c->x[0] & 1u; } '
+            'if (!is_put && !is_raw) { '
+            'ST32(mod, 0); ST32(mod + 4, 0); '
+            f'c->x[0] = mod; c->x[1] = c->sp + 8ull; c->x[30] = {a + 4:#x}ull; '
+            f'if (tier == 2) {blue_fn}(c); else {gold_fn}(c); '
+            'if (LD32(mod) == 0) { ST32(mod, flag); ST32(mod + 4, orig_param); } } '
+            'c->x[30] = saved_lr; } }'
+            f'  /* {a:#x}: str w0, [x19, #0xf9c] (weapon: modifier fallback) */')
+
+
+def _chest_modifier_skip(gen, a):
+    # TreasureBox drop setup: judgeType 4 normally skips LevelSensor and modifier rolling (b.ne jumps to the
+    # scaling + modifier switch). When the assist is on and the drop is a weapon/bow/shield, take the branch so
+    # it reaches the modifier switch; w22 stays 4 during LevelSensor::scaleWeapon so fixed chest weapons are not
+    # upgraded to other actors.
+    w = _word(gen, a)
+    assert (w & 0xff00001f) == 0x54000001, hex(w)  # b.ne
+    target = gen.lift(a).target
+    return ('{ extern int rt_weapon_modifier_tier_for_actor(uint64_t); '
+            f'if (COND_NE(c) || rt_weapon_modifier_tier_for_actor(c->x[19])) goto L_{target:x}; }}'
+            f'  /* {a:#x}: b.ne {target:#x} (chest: allow modifier on judgeType 4) */')
+
+
+def _chest_modifier_switch(gen, a):
+    # TreasureBox drop setup: right before the switch on SharpWeaponJudgeType (w22, 0..4), set any
+    # weapon/bow/shield drop to the chosen modifier tier (2 = blue, 3 = gold) so both normal chests and Amiibo
+    # chests roll that tier (runtime/assists.c rt_weapon_modifier_tier_for_actor).
+    assert _word(gen, a) == 0x710012df, hex(_word(gen, a))  # cmp w22, #4
+    return ('{ extern int rt_weapon_modifier_tier_for_actor(uint64_t); '
+            'uint32_t tier = (uint32_t)rt_weapon_modifier_tier_for_actor(c->x[19]); '
+            'if (tier) c->x[22] = tier; '
+            '(void)subs32(c, (uint32_t)c->x[22], 4u); }'
+            f'  /* {a:#x}: cmp w22, #4 (chest: force modifier tier) */')
+
+
+def _chest_amiibo_gold(gen, a):
+    # TreasureBox case 3 (PoweredSharp): when IsAmiibo (w0 bit 0) is set, the game calls 0x70007a6d34 ->
+    # 0x70007a6bd0 which rolls max values without ever setting bit 31 (0x80000000), producing a white/blue icon.
+    # When Gold is selected, take the normal case-3 branch (0x70007a7248 -> 0x70007a6f30) which sets bit 31.
+    w = _word(gen, a)
+    assert (w & 0xfff8001f) == 0x36000000, hex(w)  # tbz w0, #0, target
+    target = gen.lift(a).target
+    return ('{ extern int rt_weapon_modifier_tier(void); '
+            f'if (!((uint32_t)c->x[0] & 1u) || rt_weapon_modifier_tier() == 3) goto L_{target:x}; }}'
+            f'  /* {a:#x}: tbz w0, #0, {target:#x} (chest: Amiibo gold modifier bit 31) */')
+
+
 def _cam_pitch(gen, a):
     # fmul s1, s0, s0 just above, fnmul s3, s0, s0 here: the vertical part kept its sign squared, s1 or s3 by s0's sign
     assert _word(gen, a) == 0x1e208803 and _word(gen, a - 4) == 0x1e200801, hex(_word(gen, a))
@@ -1737,6 +1825,11 @@ PATCHES = {
     'rune_no_cd_bomb': _rune_no_cd_bomb,
     'rune_no_cd_stasis': _rune_no_cd_stasis,
     'cook_great_success': _cook_great_success,
+    'weapon_judge_type': _weapon_judge_type,
+    'weapon_fallback_modifier': _weapon_fallback_modifier,
+    'chest_modifier_skip': _chest_modifier_skip,
+    'chest_modifier_switch': _chest_modifier_switch,
+    'chest_amiibo_gold': _chest_amiibo_gold,
     'ui_layout_draw': _ui_layout_draw,
     'ui_layout_pane': _ui_layout_pane,
     'replace_tick_call': _replace_tick_call,
