@@ -236,9 +236,12 @@ static bool make_pipeline(VkFormat fmt) {
     return true;
 }
 
+static TexBackend *target(NvnTexture *t) { return t && t->backend ? vk_tex(t, true) : NULL; }
+
 static void march(void) {
     C.pending = false;
-    TexBackend *sb = C.scene, *db = C.depth, *mb = C.mask;
+    // (looked up now: a backend kept since the G-buffer was seen may have been remade)
+    TexBackend *sb = target(C.scene_t), *db = target(C.gb_depth_t), *mb = target(C.mask_t);
     if (!sb || !db || !sb->image || !db->image || !make_pipeline(sb->format)) return;
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
@@ -298,8 +301,6 @@ static void march(void) {
     C.ran++;
 }
 
-static TexBackend *target(NvnTexture *t) { return t && t->backend ? vk_tex(t, true) : NULL; }
-
 static bool half_of(uint32_t half, uint32_t full) { return half * 2 + 2 >= full && half * 2 <= full + 2; }
 
 void contact_draw(bool flip_y, bool depth_minus_one) {
@@ -314,7 +315,8 @@ void contact_draw(bool flip_y, bool depth_minus_one) {
     for (int i = 0; i < st.rt.ncolor && i < 8; i++) n += st.rt.color[i] != NULL;
     NvnTexture *d = st.rt.depth, *c0 = st.rt.ncolor ? st.rt.color[0] : NULL;
     // the composite: the light buffer alone, over a depth of its size (several draws, one a class of material)
-    bool comp = C.scene && n == 1 && c0 && d && (c0 == C.scene_t || target(c0) == C.scene);
+    // (this frame's G-buffer only)
+    bool comp = C.scene && C.gb_frame == frame && n == 1 && c0 && d && (c0 == C.scene_t || target(c0) == C.scene);
     if (comp) {
         TexBackend *db = target(d);
         comp = db && db->width == C.scene->width && db->height == C.scene->height;
