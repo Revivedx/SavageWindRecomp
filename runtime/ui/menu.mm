@@ -453,7 +453,8 @@ bool menu_handle_event(const SDL_Event *e) {
         if (e->gbutton.button == SDL_GAMEPAD_BUTTON_BACK) back_down = down;
         if (e->gbutton.button == SDL_GAMEPAD_BUTTON_START) start_down = down;
         if (down && !typing && overlay_enabled() &&
-            ((back_down && start_down) || e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)) {
+            ((back_down && start_down) ||
+             (g_settings.guide_menu_button && e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE))) {
             set_open(!g_open.load());
             return true;
         }

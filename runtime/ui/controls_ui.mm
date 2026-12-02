@@ -186,7 +186,9 @@ static void switch_table(const char *id, const int *order, int rows, int fam, in
             ImGui::TextUnformatted(tr(slot == FIXED_ESC ? "Pause menu / back" : slot == FIXED_F2 ? "Free mouse cursor" :
                                                                                                     "Savage Wind menu"));
             ImGui::TableNextColumn();
-            ImGui::TextDisabled("%s", slot == FIXED_F1 ? tr(bind_pad_label(5 /* guide */, fam)) : "-");
+            ImGui::TextDisabled("%s", slot == FIXED_F1 ? (g_settings.guide_menu_button ? tr(bind_pad_label(5 /* guide */, fam))
+                                                                                       : tr("Back + Start"))
+                                                       : "-");
             ImGui::TableNextColumn();
             ImGui::TextDisabled("%s", tr(bind_key_label(slot == FIXED_ESC ? SDL_SCANCODE_ESCAPE :
                                                         slot == FIXED_F2 ? SDL_SCANCODE_F2 : SDL_SCANCODE_F1)));

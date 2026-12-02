@@ -1423,6 +1423,11 @@ void build_items(void) {
                        "d-pad down saves a picture in the screenshots folder.",
                        [](const Item &) { return (int)g_settings.freecam_sticks; },
                        [](const Item &, int x) { g_settings.freecam_sticks = x; }, 1));
+    v.push_back(toggle(P_CONTROLS, "Guide button opens menu",
+                       "Let the controller's Guide / Home button open the Savage Wind menu. Turn off on Steam Deck or "
+                       "Steam Input if it opens the Steam menu at the same time; F1, Esc and Back + Start still open this menu.",
+                       [](const Item &) { return (int)g_settings.guide_menu_button; },
+                       [](const Item &, int x) { g_settings.guide_menu_button = x; }, 1));
     v.push_back(toggle(P_CONTROLS, "Allow Controller in background",
                        "Allow Controller use when the game is in the background",
                        [](const Item &) { return (int)g_settings.controller_unfocused; },
@@ -2379,10 +2384,10 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text 
                                             "Show the map completion rate", "Discord Rich Presence", "Achievements"};
 // (the stick dead zones too: only the game's Options screen had them, and it opens this menu now, #1337)
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
-                                            "Menus wrap around", "Left stick dead zone", "Right stick dead zone",
-                                            "Right stick menu debounce", "Motion source", "Motion sensitivity",
-                                            "Vertical motion sensitivity", "Invert motion", "Lean to turn",
-                                            "Shrine keyboard gyro", "Shrine mouse drag"};
+                                            "Menus wrap around", "Guide button opens menu", "Left stick dead zone",
+                                            "Right stick dead zone", "Right stick menu debounce", "Motion source",
+                                            "Motion sensitivity", "Vertical motion sensitivity", "Invert motion",
+                                            "Lean to turn", "Shrine keyboard gyro", "Shrine mouse drag"};
 static const char *const k_f1_access[] = {"Colour vision", "Correction strength", "Dialogue text size"};
 // (the assists: every player's, so the Gameplay page and not Cheats, which is developer mode only)
 static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Enemy HP on screen",
