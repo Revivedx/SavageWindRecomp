@@ -319,23 +319,31 @@ uint64_t kernel_heap_size(void) { return heap_size; }  // bytes from HEAP_BASE s
 // gives its root heap that less the 32 MB it keeps for malloc (0x7000c617c0); its resource heap (res::System) takes
 // what the root heap has left, so a bigger heap is room for bigger resources (HD texture packs). Both sites read the
 // size from here (tools/patches.py _game_heap_size). The renderer sizes its view of the heap by HEAP_MAX, so the size
-// is decided once, at start, and kept across "Quit to Start Screen".
+// is decided once, at start, and kept across "Quit to Start Screen". The game's object lists, sized for the draw
+// distance at start, add their own part (runtime/draw_distance.c rt_objcap_heap_extra) inside the room the heap has
+// under its limit: the limit stays what game_memory_mb alone gives, as the shaders are translated for it (HEAP_MAX is
+// maxwell_gmem_size) and another limit would translate them again. That part is kept out of what game_memory_mb adds
+// (memory_added), so the shares below stay the same.
 #define GAME_HEAP_CONSOLE 0xC3000000ull  // 3120 MB
 uint64_t g_heap_max = HEAP_MAX_CONSOLE;
-static uint64_t game_heap = GAME_HEAP_CONSOLE;
+static uint64_t game_heap = GAME_HEAP_CONSOLE, objcap_heap;
+static uint64_t memory_added(void) { return game_heap - objcap_heap - GAME_HEAP_CONSOLE; }
 
 void kernel_memory_setup(int mb) {
     static bool done;
     if (done) return;
     done = true;
+    extern uint64_t rt_objcap_heap_extra(void);
+    objcap_heap = rt_objcap_heap_extra();  // (at most 64 MiB, under the 208 MB of room)
+    game_heap += objcap_heap;
     if (mb <= 0) return;
     uint64_t want = (uint64_t)mb << 20, room = HEAP_MAX_CONSOLE - GAME_HEAP_CONSOLE;
     if (want < GAME_HEAP_CONSOLE) want = GAME_HEAP_CONSOLE;
     if (want > HEAP_MAX_LARGEST - room) want = HEAP_MAX_LARGEST - room;
     want &= ~0xFFFFFull;  // (whole MB)
-    game_heap = want;
+    game_heap = want + objcap_heap;
     g_heap_max = (want + room + 0xFFFFFFull) & ~0xFFFFFFull;  // (16 MB steps)
-    LOG("[kernel] game memory: %llu MB heap (the game's own: %llu MB), limit %llu MB\n", (unsigned long long)(want >> 20),
+    LOG("[kernel] game memory: %llu MB heap (the game's own: %llu MB), limit %llu MB\n", (unsigned long long)(game_heap >> 20),
         (unsigned long long)(GAME_HEAP_CONSOLE >> 20), (unsigned long long)(g_heap_max >> 20));
 }
 
@@ -349,7 +357,7 @@ uint64_t rt_game_heap_size(void) { return game_heap; }
 // memory while loading models 12 to 60 minutes into every session with the pack (5 in a row); at the pack's size it
 // ran 2.9 hours. The game's own sizes without the setting.
 uint64_t rt_game_heap_grow(uint64_t size) {
-    uint64_t add = (game_heap - GAME_HEAP_CONSOLE) / 4;
+    uint64_t add = memory_added() / 4;
     if (add > 0x2B000000ull) add = 0x2B000000ull;
     return size + (add & ~0xFFFFFull);
 }
@@ -360,7 +368,7 @@ uint64_t rt_game_heap_grow(uint64_t size) {
 // pack's own emulator patch: ForResourceL 694 -> 1104 MB), so the rest of ForResourceL keeps its room; ForResourceS
 // stays. The game's own sizes without the setting.
 uint64_t rt_game_resource_heap(uint32_t size, int which) {
-    uint64_t add = which ? (game_heap - GAME_HEAP_CONSOLE) / 6 : 0;
+    uint64_t add = which ? memory_added() / 6 : 0;
     if (add > 0x20000000ull) add = 0x20000000ull;
     add &= ~0xFFFFFull;
     static bool logged[3];
@@ -379,7 +387,7 @@ uint64_t rt_game_resource_heap(uint32_t size, int which) {
 // The pool stays at the pack's own patch's size at most, 2032 MB (0x7f000000; SAVAGEWIND_TEXTURE_POOL_UNCAPPED=1:
 // about 2.5 GB at 6 GB, as before).
 uint64_t rt_game_texture_pool(uint64_t size) {
-    uint64_t add = (game_heap - GAME_HEAP_CONSOLE) / 3 * 2;
+    uint64_t add = memory_added() / 3 * 2;
     if (add > 0x80000000ull) add = 0x80000000ull;
     uint64_t total = size + (add & ~0xFFFFFull);
     if (total > 0x7f000000ull && !getenv("SAVAGEWIND_TEXTURE_POOL_UNCAPPED")) total = 0x7f000000ull;
@@ -394,7 +402,7 @@ uint64_t rt_game_texture_pool(uint64_t size) {
 // The smaller heaps the HD texture pack's own emulator patch also enlarges (UiHeap, HavokMainHeap, PhysicsSystem,
 // PhysicsTempDefault / Low, GameDataWork, GameDataHeap, SaveAreaHeap: tools/patches.py _game_heap_pick): the pack's
 // sizes with game_memory_mb, the game's own without it.
-uint64_t rt_game_heap_pick(uint64_t size, uint64_t more) { return game_heap > GAME_HEAP_CONSOLE ? more : size; }
+uint64_t rt_game_heap_pick(uint64_t size, uint64_t more) { return memory_added() ? more : size; }
 
 // FixedHeap itself (rt_game_heap_grow's growth goes to TexArcWork, which it makes inside itself) also makes room for
 // GameDataWork's bigger size there (4 -> 12 MB): without it the next heap made in FixedHeap fails at start. It has the

@@ -49,6 +49,8 @@ VERSIONS = [
 
 Site = namedtuple('Site', 'name kind pattern at')
 BLADE_BUFFERS = '910e0135 b85fc3a9 7103fd1f 52800f18 12001d36 52801fe9 1a893108'
+# the placement manager's set-up making its two traverse results' first arrays (x0 the array, w1 its capacity)
+OBJCAP_TRAVERSE = '911a8260 52820001 aa1903e2 52800103 94000000/fc000000 911c8260 52820001 aa1903e2 52800103'
 BLADE_LATERAL = ('bd4207e0 bd420be1 1e298821 1f0d0402 1f2d0400 1e202048 1e20cc40 bd000720 1e262000 bd4213e1 1e35d428 '
                  '54000005/ff00001f bd4217e1 1e272000')
 TRAVERSE = ('b9400028 2f00e400 36600008/fff8001f d65f03c0 a9bf7bfd 910003fd 12000042 12000083 94000000/fc000000 '
@@ -398,6 +400,14 @@ SITES = [
     # the blades' region test for each cell, near and far parts (tools/patches.py _grass_blade_lateral)
     Site('grass_blade_lateral_near', 'code', BLADE_LATERAL, 8),
     Site('grass_blade_lateral_far', 'code', BLADE_LATERAL, 13),
+    # the game's lists of the map objects in range (tools/patches.py _objcap_traverse, _objcap_mass_list,
+    # _objcap_mass_work): the capacity of each traverse result's first array, the mass renderer's list and the cap of
+    # its work heap
+    Site('objcap_traverse_a', 'code', OBJCAP_TRAVERSE, 1),
+    Site('objcap_traverse_b', 'code', OBJCAP_TRAVERSE, 6),
+    Site('objcap_mass_list', 'code', 'aa0003fa 94000000/fc000000 d281a908 910043e1 f903da7a f2c2ee08 aa1a03e0', 2),
+    Site('objcap_mass_work', 'code', '90000009/9f00001f 52a02808 f9400129/ffc003ff eb08001f 910043e1 aa1603e2 '
+         '9a883000', 1),
     # the terrain's distant trees (tools/patches.py _tree_ranges): the entry of their per-frame shader setup
     Site('tree_ranges', 'code', '90000008/9f00001f 91000108/ffc003ff f9400108 b4000008/ff00001f f9452908 '
          'b4000008/ff00001f 39406108 37280008/fff8001f 39402008 36000008/fff8001f d10143ff', 0),
@@ -735,6 +745,8 @@ OPTIONAL_GROUPS = [
     ('grass_blade_slots', 'grass_blade_cap_a', 'grass_blade_cap_b', 'grass_blade_cap_c', 'grass_blade_cap_c_max',
      'grass_blade_lateral_near',
      'grass_blade_lateral_far'),
+    ('objcap_traverse_a', 'objcap_traverse_b', 'objcap_mass_list', 'objcap_mass_work'),  # (without them the object
+    # lists keep the game's sizes at every draw distance)
     ('tree_ranges',),
     ('act_hold', 'act_trig', 'act_masks'),
     ('pouch_remove_arrows',),
@@ -1003,6 +1015,10 @@ KNOWN = {
         'grass_blade_cap_c_max': 0x70013ae96c,
         'grass_blade_lateral_near': 0x70013a8f0c,
         'grass_blade_lateral_far': 0x70013a8f20,
+        'objcap_traverse_a': 0x700153db7c,
+        'objcap_traverse_b': 0x700153db90,
+        'objcap_mass_list': 0x700153dd58,
+        'objcap_mass_work': 0x700153a2e4,
         'tree_ranges': 0x70013c94ac,
         'game_heap_size': 0x700000071c,
         'game_root_heap_size': 0x7000c617c0,

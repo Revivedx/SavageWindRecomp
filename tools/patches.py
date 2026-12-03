@@ -1240,6 +1240,36 @@ def _grass_blade_lateral(gen, a):
             f'  /* {a:#x}: fcmp s0, s{n} (grass blades: a cell inside the region\'s width) */')
 
 
+# The game's lists of the map objects in range. The placement manager's set-up (1.9.0 0x700153d998, when the world is
+# first loaded) makes its two traverse results, eight arrays {count, capacity, items} each at +0x6a0 and +0x720 of it;
+# the first array of each, 4096 long (0x700153db7c, 0x700153db90: `mov w1, #0x1000`), gets every map object near
+# enough to exist. It then makes the mass renderer (+0x7b0), whose list of the objects it draws without an actor of
+# their own is 3400 long (0x700153dd58: `mov x8, #0xd48`, the low half of a pair whose high half, 6000, the `movk`
+# after it sets), in a work heap of at most 20 MiB ("MassRenderer - Work", 0x700153a2e4: `mov w8, #0x1400000`; the
+# game takes the smaller of that and what its parent heap has free, in x0 there). A longer draw distance fills them, and objects past the end of either list are left out: no actor, not drawn.
+# runtime/draw_distance.c sizes all three for the draw distance at start (Original: the game's own).
+
+def _objcap_traverse(gen, a):
+    assert _word(gen, a) == 0x52820001, hex(_word(gen, a))  # mov w1, #0x1000
+    return ('{ extern uint32_t rt_objcap_traverse(uint64_t, uint32_t); '
+            'c->x[1] = rt_objcap_traverse(c->x[19], 0x1000); }'
+            f'  /* {a:#x}: mov w1, #0x1000 (placement: the objects in range, a traverse result) */')
+
+
+def _objcap_mass_list(gen, a):
+    assert _word(gen, a) == 0xd281a908, hex(_word(gen, a))  # mov x8, #0xd48
+    return ('{ extern uint32_t rt_objcap_mass(uint64_t, uint32_t); '  # (x26: the new mass renderer)
+            'c->x[8] = rt_objcap_mass(c->x[26], 3400); }'  # (the upper half 0, as the mov leaves it for the movk)
+            f'  /* {a:#x}: mov x8, #0xd48 (placement: the mass renderer list) */')
+
+
+def _objcap_mass_work(gen, a):
+    assert _word(gen, a) == 0x52a02808, hex(_word(gen, a))  # mov w8, #0x1400000
+    return ('{ extern uint64_t rt_objcap_work(uint64_t, uint64_t); '  # (x0: what its parent heap has free)
+            'c->x[8] = rt_objcap_work(0x1400000, c->x[0]); }'
+            f'  /* {a:#x}: mov w8, #0x1400000 (placement: the mass renderer work heap, at most) */')
+
+
 # The game's memory (game_memory_mb, runtime/kernel.c kernel_memory_setup). nninitStartup asks SetMemoryHeapSize for
 # 3120 MB (1.9.0 0x700000071c) and main gives sead's root heap that less the 32 MB malloc keeps (0x7000c617c0); the
 # resource heap takes what the root heap has left. Both sizes come from the runtime: the game's own unless the
@@ -1872,6 +1902,10 @@ PATCHES = {
     'grass_blade_lateral_near': _grass_blade_lateral,
     'grass_blade_lateral_far': _grass_blade_lateral,
     'tree_ranges': _tree_ranges,
+    'objcap_traverse_a': _objcap_traverse,
+    'objcap_traverse_b': _objcap_traverse,
+    'objcap_mass_list': _objcap_mass_list,
+    'objcap_mass_work': _objcap_mass_work,
     'game_heap_size': _game_heap_size,
     'game_root_heap_size': _game_root_heap_size,
     'game_fixed_heap_size': _game_heap_grow(0x52a2ec00, 0, 0x17600000, 'rt_game_fixed_heap'),   # mov w0, #0x17600000
