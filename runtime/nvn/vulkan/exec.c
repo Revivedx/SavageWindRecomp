@@ -3253,12 +3253,20 @@ static char *blur_edge_source(const ShaderInfo *si, int stage) {
 }
 
 // BOTW's sun shadow masks: the shadow cascades blended over a band past each cut, with no pattern (cascade_blend.c,
-// #1282; Beta 1's dithered cut left a grid of dots). Off by default: in nightly 202612012256 it put whole sunlit
-// slopes in shadow in places (a Steam Deck and an RTX 3060 at 3342, 238, 2236 at 15:00, #1282). SAVAGEWIND_CASCADE_BLEND=1:
-// on, for testing it.
+// #1282; Beta 1's dithered cut left a grid of dots). On by default; SAVAGEWIND_CASCADE_BLEND=0: off.
+// With nightly 202612012256, where it was on, whole sunlit slopes went into shadow in places (a Steam Deck and an RTX
+// 3060 at 3342, 238, 2236 at 15:00, #1282). That shadow is the game's own cloud shadow, not something the blend
+// draws: the light passes project a cloud map that scrolls with the wind over the ground (cb3[35..37]), and it darkens
+// the same slopes with the blend off: in 3 of 4 sessions that start slowly (SAVAGEWIND_VK_NO_SPIRV_CACHE=1, 11 s of
+// pre-warm) and, fainter, in 1 of 7 that start as usual (1.0 s). It came just the same with the blend's weight held at
+// 1 and with one material shader given an unused variable. What that blend changed was the start: it rebuilt every
+// forward material too, some 630 shaders the precompiled ones don't hold (2.4 s of pre-warm; about 17 sessions of 20
+// had the shadow). It takes the deferred light passes alone now (cascade_blend.c): the start is the usual one, and of
+// 5 sessions 1 had the shadow at that spot and 2 a faint one. Why the start decides whether a session's clouds cast
+// shadows is not known, and those counts are small. On again since the user's play test (2026-12-02: no dots, no line).
 static char *cascade_blend_source(const ShaderInfo *si, int stage) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_CASCADE_BLEND") && atoi(getenv("SAVAGEWIND_CASCADE_BLEND"));
+    if (on < 0) on = !getenv("SAVAGEWIND_CASCADE_BLEND") || atoi(getenv("SAVAGEWIND_CASCADE_BLEND")) != 0;
     if (!on || stage != STAGE_FRAGMENT || !si->msl) return NULL;
     char *o = cascade_blend_glsl(si->msl);
     static int nlog;
@@ -3266,10 +3274,67 @@ static char *cascade_blend_source(const ShaderInfo *si, int stage) {
     return o;
 }
 
+// BOTW's lighting passes for wet weather (fs 970f06ddc0d6fa0a, b19a04739cefe2b2 and dae9df4164496f40: the full-size
+// composites it draws in place of three of its usual ones while it rains, the only ones reading cb3 rows 11-13 with
+// cb5 [1].x and [2].x) light rain-wet stone as near a mirror, from the G-buffer's normal read one texel at a time. The
+// normal maps' detail then turns into a highlight per pixel, on or off: on wet paving, a field of white specks that
+// stir as the camera moves (#1335), more with anisotropic filtering (sharper normal maps) and with CAS. The normal read
+// takes a small tent of its texel and the four beside it (half and an eighth each; a neighbour facing elsewhere, an
+// edge, counts as the centre), its .w, the material bits, as read: the highlights keep their shape, the single-pixel
+// ones fade. Dry weather draws other passes and is left as it is. Found by the read's decode (x * 2 - 1 of its first
+// two channels) and those constants. SAVAGEWIND_NO_WET_SPECKLE_FIX=1: the game's own read.
+static char *wet_speckle_source(const ShaderInfo *si, int stage) {
+    static int on = -1;
+    if (on < 0) on = getenv("SAVAGEWIND_NO_WET_SPECKLE_FIX") == NULL;
+    if (!on || stage != STAGE_FRAGMENT || !si->msl) return NULL;
+    const char *s = si->msl, *body = strstr(s, "void main()");
+    if (!body || strstr(s, "sampler2DArrayShadow") || !strstr(s, "cb3[11][0]") || !strstr(s, "cb3[13][2]") ||
+        !strstr(s, "cb5[1][0]") || !strstr(s, "cb5[2][0]"))
+        return NULL;
+    for (const char *p = strstr(body, "{ vec4 t = texture(t"); p; p = strstr(p + 1, "{ vec4 t = texture(t")) {
+        int tk, u, v, a, b, c, d, used = 0;
+        if (sscanf(p, "{ vec4 t = texture(t%d, vec2(uintBitsToFloat(r%d), uintBitsToFloat(r%d)));%n", &tk, &u, &v, &used) != 3 || !used)
+            continue;
+        if (sscanf(p + used, " r%d = as_u(t[0]); r%d = as_u(t[1]); r%d = as_u(t[2]); r%d = as_u(t[3]);", &a, &b, &c, &d) != 4) continue;
+        char want[48], da[112], db[112];
+        snprintf(want, sizeof want, "uniform sampler2D t%d;", tk);
+        snprintf(da, sizeof da, " r%d = floatBitsToUint(fma(uintBitsToFloat(r%d), uintBitsToFloat(0x40000000u), (-uintBitsToFloat(", a, a);
+        snprintf(db, sizeof db, "fma(uintBitsToFloat(r%d), uintBitsToFloat(0x40000000u), (-uintBitsToFloat(", b);
+        if (!strstr(s, want) || !strstr(p, da) || !strstr(p, db)) continue;
+        static const char fn[] =
+            "// (SavageWind: the wet lighting's normal read, a small tent over the texel and its four neighbours, .w as read)\n"
+            "vec4 sw_wet_normal(sampler2D s, vec2 uv) {\n"
+            "  vec4 c = texture(s, uv);\n"
+            "  ivec2 sz = textureSize(s, 0), q = ivec2(uv * vec2(sz)), m = sz - 1;\n"
+            "  vec3 n = c.xyz * 2.0 - 1.0, acc = 0.5 * c.xyz;\n"
+            "  for (int i = 0; i < 4; i++) {\n"
+            "    ivec2 o = i == 0 ? ivec2(1, 0) : i == 1 ? ivec2(-1, 0) : i == 2 ? ivec2(0, 1) : ivec2(0, -1);\n"
+            "    vec3 e = texelFetch(s, clamp(q + o, ivec2(0), m), 0).xyz;\n"
+            "    acc += 0.125 * (dot(e * 2.0 - 1.0, n) > 0.6 * length(n) * length(e * 2.0 - 1.0) ? e : c.xyz);\n"
+            "  }\n"
+            "  return vec4(acc, c.w);\n"
+            "}\n";
+        const char *call = p + strlen("{ vec4 t = ");
+        size_t n = strlen(s), nfn = sizeof fn - 1;
+        char *o = malloc(n + nfn + 32), *w = o;
+        if (!o) return NULL;
+        memcpy(w, s, (size_t)(body - s)); w += body - s;
+        memcpy(w, fn, nfn); w += nfn;
+        memcpy(w, body, (size_t)(call - body)); w += call - body;
+        w += sprintf(w, "sw_wet_normal(");
+        strcpy(w, call + strlen("texture("));
+        static int nlog;
+        if (nlog++ < 3) LOG("[rain] wet lighting's normal read (t%d) filtered over its four neighbours\n", tk);
+        return o;
+    }
+    return NULL;
+}
+
 // The translated source with the fixes above, or NULL for the translation as it is (stage_build and warm_module: the
 // same source, else the precompiled library never matches).
 static char *fixed_source(const ShaderInfo *si, int stage) {
     char *o = blur_edge_source(si, stage);
+    if (!o) o = wet_speckle_source(si, stage);
     return o ? o : cascade_blend_source(si, stage);
 }
 
@@ -9489,11 +9554,40 @@ static void draw_(CmdRec *r, bool indexed) {
             }
             last_skip = false;
             for (int i = 0; i < nskip; i++) last_skip |= fs_sel_match(&skip[i], fs, last_hash);
+            // (developer) SAVAGEWIND_DUMP_FS_SRC=<hash>[,<hash>...]: the translated source of those fragment shaders
+            // -> build/fs_<hash>.glsl, for reading what an effect does
+            static const char *dump_src = (const char *)1;
+            if (dump_src == (const char *)1) dump_src = getenv("SAVAGEWIND_DUMP_FS_SRC");
+            if (dump_src && pr && pr->fi && pr->fi->msl) {
+                char hx[24], path[64];
+                snprintf(hx, sizeof hx, "%016llx", (unsigned long long)last_hash);
+                snprintf(path, sizeof path, "build/fs_%s.glsl", hx);
+                FILE *f;
+                if (strstr(dump_src, hx) && (f = fopen(path, "wb"))) {
+                    fputs(pr->fi->msl, f);
+                    fclose(f);
+                    char *fx = fixed_source(pr->fi, STAGE_FRAGMENT);  // (and with this file's fixes: fs_<hash>_fixed.glsl)
+                    snprintf(path, sizeof path, "build/fs_%s_fixed.glsl", hx);
+                    if (fx && (f = fopen(path, "wb"))) { fputs(fx, f); fclose(f); }
+                    free(fx);
+                }
+            }
         }
         extern volatile int g_skip_fs_off;
         if (last_skip && !g_skip_fs_off) { stat_skipped++; return; }
         if (freecam_hud_drop(pr, r)) { stat_skipped++; return; }
-        if (g_debug_frame && getenv("SAVAGEWIND_LOG_FSHASH")) LOG("[fshash] fs=%llx hash %016llx\n", (unsigned long long)fs, (unsigned long long)last_hash);
+        if (g_debug_frame && getenv("SAVAGEWIND_LOG_FSHASH")) {
+            LOG("[fshash] fs=%llx hash %016llx\n", (unsigned long long)fs, (unsigned long long)last_hash);
+            // (with it, each texture the fragment shader reads: its size, format, storage and raw handle)
+            for (int i = 0; pr && pr->fi && i < pr->fi->ntex; i++) {
+                const NvnTexEntry *te = shader_texture_entry(1, &pr->fi->tex[i]);
+                NvnTexture *t = te ? te->tex : NULL;
+                int slot = ((int)pr->fi->tex[i].handle_offset - 0x20) / 8;
+                LOG("[fshash]   t%d %ux%u fmt %d addr %llx h %llx\n", i, t ? t->width : 0u, t ? t->height : 0u,
+                    t ? (int)t->format : -1, t ? (unsigned long long)t->addr : 0ull,
+                    (unsigned long long)(slot >= 0 && slot < 32 ? st.tex[1][slot] : 0));
+            }
+        }
         g_cur_fs_hash = last_hash;
     }
     // Video > Advanced: Bloom off: the bloom's draws (bloom_scale.h) clear their images instead, so the glow added over

@@ -17,6 +17,18 @@
 // - With the game's resample block: past a cut, where the farther cascade's average is under 1, the game multiplies in
 //   one tap of the nearer cascade (its fine grass and edge shadows); where it is lit that detail stops at once. In the
 //   band the block runs whatever the average, and its result goes from the nearer cascade's tap alone to the game's.
+//
+// The nearer cascade is fitted to its own slice of the view: past its cut a pixel can be off its map (the map's edge,
+// or beyond its far depth), where a lookup says "in shadow" or stretches the edge texel. Each lookup of the nearer
+// cascade the blend adds weight to notes how far inside the map it is (sw_in), and the blend gives way to the game's
+// own result as it gets to the edge: no shadow that neither cascade has.
+//
+// Only the deferred light passes, the ones that shade the ground and what stands on it (the masks, c5, and the
+// passes with two or three outputs). The materials drawn forward (one colour output, c0; with a motion vector output
+// or without) look the cascades up too, one tap each, in hundreds of variants (some 630 seen around Hateno, against
+// six of the others): blended, every one of them is a shader the precompiled shaders don't have, made again at each
+// start (the pre-warm took 2.4 s for 1.0 s on an RTX 3060), for a line nobody sees on a single object. They are left
+// as the game's.
 // Anything else is left as it is. Pure text in, text out: tests/test_cascade_blend.c runs it on translations.
 #include <stdbool.h>
 #include <stdio.h>
@@ -26,6 +38,9 @@
 #include "cascade_blend.h"
 
 #define BAND "0.15"
+// (the two cuts, read where main reads them: a helper ahead of main that read cb3 itself put that buffer first among the
+//  shader's resources in the SPIR-V, another order than the game's shader has them in)
+#define CUTS "uintBitsToFloat(cb3[58][0]), uintBitsToFloat(cb3[58][1])"
 
 typedef struct { char *p; size_t n, cap; } Buf;
 static void put(Buf *b, const char *s, size_t n) {
@@ -82,14 +97,22 @@ static bool cut_depth(const char *s, const char *cut, char *depth, size_t n, cha
 static const char k_fn[] =
     "// (SavageWind: the sun shadow cascades blended over a band past each cut, #1282)\n"
     "float sw_cd = 0.0, sw_cw = 1.0, sw_near = 1.0;\n"
-    "float sw_cut_w(float d, uint k) {\n"
+    "float sw_cut_w(float d, uint k, float c0, float c1) {\n"
     "  if (k == 0u || k > 2u) return 1.0;\n"
-    "  float c = uintBitsToFloat(cb3[58][k - 1u]);\n"
+    "  float c = k == 1u ? c0 : c1;\n"
     "  return c > 0.0 ? clamp((d - c) / (c * " BAND "), 0.0, 1.0) : 1.0;\n"
-    "}\n";
+    "}\n"
+    // (a lookup of the nearer cascade: sw_in falls to 0 as it leaves that cascade's map, by its edge or its far depth)
+    "float sw_in = 1.0;\n"
+    "float sw_note(vec4 c) {\n"
+    "  vec2 e = min(c.xy, 1.0 - c.xy);\n"
+    "  sw_in = min(sw_in, clamp(min(min(e.x, e.y) * 32.0, (1.0 - c.w) * 64.0), 0.0, 1.0));\n"
+    "  return 0.0;\n"
+    "}\n"
+    "#define sw_tap(s, c) (sw_note(c), texture(s, c))\n";
 
 // The game's resample block after the compares (see the top): its predicate lines, its if, its end and last line
-static char *with_block(const char *s, const char *body, const char *after, const char *depth) {
+static char *with_block(const char *s, const char *body, const char *after, const char *depth, const char *sampler) {
     static const char lt[] = "{ bool cmp = (uintBitsToFloat(", lt_end[] = ") < uintBitsToFloat(0x3f800000u)); bool pp = true;";
     static const char gt[] = "{ bool cmp = (int(", gt_end[] = ") > int(0u)); bool pp = p0;";
     static const char block[] = "  if (!(!p0 && true)) {\n";
@@ -131,6 +154,11 @@ static char *with_block(const char *s, const char *body, const char *after, cons
     if (!reg_at(tl, rf, sizeof rf)) return NULL;
     const char *fine = !strcmp(rf, ra) ? ra : !strcmp(rf, rb) ? rb : NULL, *coarse = fine == ra ? rb : ra;
     if (!fine) return NULL;
+    char tapcall[40];  // (that tap's lookup, the line before: through sw_tap, which notes whether the map covers it)
+    snprintf(tapcall, sizeof tapcall, "texture(%s, vec4(", sampler);
+    const char *tc = NULL;
+    for (const char *t = line_start(blk, line_start(blk, tap) - 1); (t = strstr(t, tapcall)) && t < tap; t++) tc = t;
+    if (!tc) return NULL;
 
     char line[400];
     Buf o = {0};
@@ -140,15 +168,17 @@ static char *with_block(const char *s, const char *body, const char *after, cons
     snprintf(line, sizeof line, "    sw_cd = %s;\n", depth), puts_(&o, line);
     const char *p1l = line_start(after, p1);
     put(&o, after, (size_t)(p1l - after));
-    snprintf(line, sizeof line, "    sw_cw = sw_cut_w(sw_cd, %s);\n", rs), puts_(&o, line);
+    snprintf(line, sizeof line, "    sw_cw = sw_cut_w(sw_cd, %s, " CUTS ");\n", rs), puts_(&o, line);
     put(&o, p1l, (size_t)(p1 - p1l));
     snprintf(line, sizeof line, "{ bool cmp = (uintBitsToFloat(%s) < uintBitsToFloat(0x3f800000u) || sw_cw < 1.0); bool pp = true;", rc);
     puts_(&o, line);
     const char *rest = p1 + (sizeof lt - 1) + strlen(rc) + (sizeof lt_end - 1);
-    put(&o, rest, (size_t)(ll - rest));
+    put(&o, rest, (size_t)(tc - rest));
+    puts_(&o, "sw_tap(");
+    put(&o, tc + 8, (size_t)(ll - (tc + 8)));
     snprintf(line, sizeof line,
              "    { float sw_f = uintBitsToFloat(%s), sw_c = uintBitsToFloat(%s);\n"
-             "      %s = floatBitsToUint(mix(sw_f, sw_c < 1.0 ? sw_f * sw_c : sw_c, sw_cw)); }",
+             "      %s = floatBitsToUint(mix(sw_f, sw_c < 1.0 ? sw_f * sw_c : sw_c, 1.0 - (1.0 - sw_cw) * sw_in)); }",
              fine, coarse, rr);
     puts_(&o, line);
     puts_(&o, bend);
@@ -179,6 +209,7 @@ static char *plain(const char *s, const char *body, const char *after, const cha
     // the average: "rR = floatBitsToUint((uintBitsToFloat(rQ) * uintBitsToFloat(0x3e800000u)));" after four taps
     char tapcall[40];
     snprintf(tapcall, sizeof tapcall, "texture(%s, vec4(", sampler);
+    size_t ntap = strlen(tapcall);
     const char *avg = NULL;
     int taps = 0;
     for (const char *p = seg; *p; p = line_end(p)) {
@@ -238,7 +269,7 @@ static char *plain(const char *s, const char *body, const char *after, const cha
     snprintf(line, sizeof line, "    sw_cd = %s;\n", depth), puts_(&o, line);
     put(&o, after, (size_t)(seg - after));
     // (the band: the nearer cascade's average, on copies)
-    snprintf(line, sizeof line, "    sw_cw = sw_cut_w(sw_cd, %s);\n    if (%s > 0u && sw_cw < 1.0) {\n", ri, ri);
+    snprintf(line, sizeof line, "    sw_cw = sw_cut_w(sw_cd, %s, " CUTS ");\n    if (%s > 0u && sw_cw < 1.0) {\n", ri, ri);
     puts_(&o, line);
     for (int i = 0; i < nn; i++) {
         snprintf(line, sizeof line, "      %s sw_%s = %s%s;\n", names[i][0] == 'p' ? "bool" : "uint", names[i], names[i],
@@ -250,9 +281,11 @@ static char *plain(const char *s, const char *body, const char *after, const cha
         size_t k = name_at(s, p, 'r', nm, sizeof nm);
         if (!k) k = name_at(s, p, 'p', nm, sizeof nm);
         if (k) { puts_(&o, "sw_"); put(&o, p, k); p += k; continue; }
+        if (!strncmp(p, tapcall, ntap)) { puts_(&o, "sw_tap("); put(&o, p + 8, ntap - 8); p += ntap; continue; }
         put(&o, p, 1), p++;
     }
-    snprintf(line, sizeof line, "      sw_near = uintBitsToFloat(sw_%s);\n    }\n", rr), puts_(&o, line);
+    snprintf(line, sizeof line, "      sw_near = uintBitsToFloat(sw_%s);\n      sw_cw = 1.0 - (1.0 - sw_cw) * sw_in;\n    }\n", rr);
+    puts_(&o, line);
     put(&o, seg, (size_t)(segend - seg));
     snprintf(line, sizeof line, "    if (%s > 0u && sw_cw < 1.0) %s = floatBitsToUint(mix(sw_near, uintBitsToFloat(%s), sw_cw));\n",
              "sw_k", rr, rr);
@@ -267,8 +300,8 @@ static char *plain(const char *s, const char *body, const char *after, const cha
     put(&f, o.p, (size_t)(g - o.p) + strlen(tag));
     puts_(&f, "uint sw_k = 0u;\n");
     const char *h = g + strlen(tag);
-    char mark[80];
-    snprintf(mark, sizeof mark, "    sw_cw = sw_cut_w(sw_cd, %s);\n", ri);
+    char mark[160];
+    snprintf(mark, sizeof mark, "    sw_cw = sw_cut_w(sw_cd, %s, " CUTS ");\n", ri);
     char *m = strstr(h, mark);
     if (!m) { free(o.p); free(f.p); return NULL; }
     put(&f, h, (size_t)(m - h));
@@ -278,11 +311,26 @@ static char *plain(const char *s, const char *body, const char *after, const cha
     return f.p;
 }
 
+// A material drawn forward (see the top): its one colour output is c0 ("layout(location = 0) out vec4 c0;"; the motion
+// vector output of some is mv_out, not a colour)
+static bool forward_material(const char *s, const char *body) {
+    static const char decl[] = ") out vec4 c";
+    int n = 0;
+    bool only_c0 = true;
+    for (const char *p = s; (p = strstr(p, decl)) && p < body; p += sizeof decl - 1) {
+        const char *d = p + sizeof decl - 1;
+        if (*d < '0' || *d > '9') continue;
+        n++;
+        if (!(d[0] == '0' && d[1] == ';')) only_c0 = false;
+    }
+    return n == 1 && only_c0;
+}
+
 char *cascade_blend_glsl(const char *s) {
     static const char *const cut[2] = {" > uintBitsToFloat(cb3[58][0])))", " > uintBitsToFloat(cb3[58][1])))"};
     const char *body = strstr(s, "void main() {\n");
     const char *u = strstr(s, "uniform sampler2DArrayShadow ");
-    if (!body || !u) return NULL;
+    if (!body || !u || forward_material(s, body)) return NULL;
     char sampler[16] = "";
     if (sscanf(u + strlen("uniform sampler2DArrayShadow "), "%15[a-z0-9]", sampler) != 1) return NULL;
     char depth[2][96], dst[2][16];
@@ -290,6 +338,6 @@ char *cascade_blend_glsl(const char *s) {
     for (int k = 0; k < 2; k++)
         if (!cut_depth(body, cut[k], depth[k], sizeof depth[k], dst[k], &ln[k]) || strcmp(depth[k], depth[0])) return NULL;
     const char *after = line_end(ln[0] > ln[1] ? ln[0] : ln[1]);  // (past the later compare's line)
-    char *o = with_block(s, body, after, depth[0]);
+    char *o = with_block(s, body, after, depth[0], sampler);
     return o ? o : plain(s, body, after, depth[0], sampler);
 }

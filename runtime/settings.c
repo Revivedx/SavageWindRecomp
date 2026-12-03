@@ -148,8 +148,8 @@ static const char *const k_audio_out[AUDIO_OUT_COUNT] = {"stereo", "surround_51"
 // FAR_MAX (1.5x) over High's actors (1.2x), and the game then left nearby actors out (#1311: rocks and houses popping
 // in by Rito Village, a platform of the scaffold by Woodland Tower vanishing underfoot). Older files on a Savage preset
 // as it was (Fixed high LOD on, everything else the preset's) have it turned off; one set by hand elsewhere stays.
+// The option itself was removed on 2026-12-02 (#1395): every file now plays without it.
 #define SETTINGS_VERSION 6
-static bool savage_as_it_was(void);
 
 static const char *const k_drawdist[DRAWDIST_COUNT] = {"original", "medium", "high", "potato"};  // (DRAWDIST_*)
 
@@ -760,7 +760,9 @@ void settings_load(void) {
         else if (!strcmp(key, "light_shafts")) g_settings.light_shafts = atoi(val) != 0;
         else if (!strcmp(key, "grass")) g_settings.grass = atoi(val) != 0;
         else if (!strcmp(key, "grass_quads")) g_settings.grass_quads = atoi(val) != 0;
-        else if (!strcmp(key, "fixed_lod")) g_settings.fixed_lod = atoi(val) != 0;
+        else if (!strcmp(key, "fixed_lod")) {  // (removed, #1395: the key of older files is left unread)
+            if (atoi(val)) LOG("[settings] %s: fixed_lod 1 ignored: Fixed high LOD was removed\n", SETTINGS_FILE);
+        }
         else if (!strcmp(key, "grass_distance")) {
             g_settings.grass_distance = GRASS_DIST_FOLLOW;
             for (int i = 0; i < GRASS_DIST_COUNT; i++)
@@ -826,12 +828,6 @@ void settings_load(void) {
     if (version < 4 && !g_settings.async_shaders) {
         g_settings.async_shaders = true;
         LOG("[settings] %s: version %d async_shaders 0 -> 1 (the new default)\n", SETTINGS_FILE, version);
-    }
-    if (version < 5 && g_settings.fixed_lod) {
-        if (savage_as_it_was()) {
-            g_settings.fixed_lod = false;
-            LOG("[settings] %s: version %d on the Savage preset: fixed_lod 1 -> 0 (#1311)\n", SETTINGS_FILE, version);
-        }
     }
     if (version < 6 && g_settings.achievements) {
         g_settings.achievements = false;  // (off for everyone once: who wants them turns them on again)
@@ -1110,7 +1106,6 @@ bool settings_save_to(const char *path) {
     fprintf(f, "local_lights = %d\nlight_shafts = %d\n", g_settings.local_lights ? 1 : 0, g_settings.light_shafts ? 1 : 0);
     fprintf(f, "grass = %d\n", g_settings.grass ? 1 : 0);
     fprintf(f, "grass_quads = %d\n", g_settings.grass_quads ? 1 : 0);
-    fprintf(f, "fixed_lod = %d\n", g_settings.fixed_lod ? 1 : 0);
     int gd = g_settings.grass_distance;
     fprintf(f, "grass_distance = %s\n", k_grass_dist[gd >= 0 && gd < GRASS_DIST_COUNT ? gd : GRASS_DIST_FOLLOW]);
     fprintf(f, "lens_flare = %d\n", g_settings.lens_flare ? 1 : 0);
@@ -1233,14 +1228,6 @@ static bool preset_matches(const GPreset *k) {
                       g_settings.rt_resolution == k->rt_resolution && g_settings.rt_distance == k->rt_distance);
 }
 
-// (settings_load, version < 5) the settings are a Savage preset as it was before version 5: with Fixed high LOD on
-static bool savage_as_it_was(void) {
-    bool m = false;
-    g_settings.fixed_lod = false;
-    m = preset_matches(&k_gpreset[GPRESET_SAVAGE]) || preset_matches(&k_gpreset[GPRESET_SAVAGE_RT]);
-    g_settings.fixed_lod = true;
-    return m;
-}
 
 int graphics_preset_current(void) {
     int ids[GPRESET_COUNT], n = offered(ids, -1);

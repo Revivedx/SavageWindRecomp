@@ -1703,8 +1703,6 @@ T("Shows Link's exact numeric health (quarter-hearts) on screen during play.", "
 T("HP %d / %d", "HP %d / %d")
 T("No fall damage", "ללא נזק מנפילה")
 T("Link takes no damage from falling.", "לינק לא נפגע מנפילות.")
-T("Fixed high LOD", "רמת פירוט גבוהה קבועה")
-T("Keep high-detail models at distance instead of switching to simplified LODs.", "שומר על מודלים מפורטים גם במרחק במקום לעבור לגרסאות מפושטות.")
 T("Game speed", "מהירות המשחק")
 T("How fast the game runs in play. 100% is the game's own.", "כמה מהר המשחק רץ בזמן משחק. 100% היא המהירות של המשחק עצמו.")
 T("Dialogue text size", "גודל טקסט בדיאלוגים")

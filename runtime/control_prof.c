@@ -278,6 +278,16 @@ static void cmd_gpuprof(int argc, char **argv, ControlReply *r) {
     control_field_str(r, "status", "requested: GPU time per pass of the next frame, as [gpuprof] lines in the log");
     control_field_int(r, "presents", (int64_t)renderer_present_count());
 }
+// dumpframe: the F9 frame dump (every pass of the next frame as build/pass_<frame>_NNN.png), asked for from a script
+static void cmd_dumpframe(int argc, char **argv, ControlReply *r) {
+    (void)argv;
+    if (argc != 1) { control_fail(r, "Usage: dumpframe"); return; }
+    extern volatile int g_debug_frame_request;
+    extern uint64_t renderer_present_count(void);
+    g_debug_frame_request = 1;
+    control_field_str(r, "status", "requested: every pass of the next frame as build/pass_<frame>_NNN.png");
+    control_field_int(r, "presents", (int64_t)renderer_present_count());
+}
 // skipfs <hash>[,<hash>...] | off: the fragment shaders the renderer skips (as SAVAGEWIND_SKIP_FSHASH), from the next
 // command list on; for telling which draws make an effect without a restart
 char g_skip_fs_live[256];
@@ -516,6 +526,7 @@ void control_prof_init(void) {
         {"sample", "start <seconds> [interval_us] | status", "Sample guest stacks to build/samples.txt; show status", cmd_sample},
         {"vkprof", "[0|1|2]", "Vulkan timers (startup setting)", cmd_vkprof},
         {"gpuprof", "", "GPU time per pass of the next frame, to the log", cmd_gpuprof},
+        {"dumpframe", "", "Every pass of the next frame as build/pass_<frame>_NNN.png (as F9)", cmd_dumpframe},
         {"skipfs", "<hash>[,<hash>...] | off", "Skip draws of these fragment shaders (finding an effect's draws)", cmd_skipfs},
         {"threads", "", "CPU time so far of each game thread and the render threads (ms)", cmd_threads},
         {"prof", "[start | stop | toggle | status | report]", "Profiler capture (swprof.py reads the file)", cmd_prof},

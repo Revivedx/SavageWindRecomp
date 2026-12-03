@@ -1625,7 +1625,17 @@ static void upload_text_sheet(VkCommandBuffer cb, NvnTexture *t, TexBackend *b, 
     else memcpy(plain, blocks, (uint64_t)pw * ph);
     // (the menus' textures are shapes and glows, not a letter's coverage: interpolated only, no edges redrawn)
     const TextSheetInfo *ti = b->text_info;  // (NULL for the menus')
-    if (!text_upscale(plain, pw, ph, s, bc4 && !b->menu_tex, ti ? ti->cell_w : 0, ti ? ti->cell_h : 0, big))
+    // A menu texture that is only fully off or fully on is a mask the layout cuts pieces with (#1317: the partial
+    // hearts' quarter masks, 32x32): interpolated, its edge turned into a ramp, and two pieces cut by complementary
+    // masks each covered part of the pixels along it, a light line between them. Such a mask is enlarged texel by texel.
+    bool hard_mask = b->menu_tex;
+    for (uint64_t i = 0, n = (uint64_t)pw * ph; hard_mask && i < n; i++) hard_mask = plain[i] == 0 || plain[i] == 255;
+    if (hard_mask) {
+        for (uint32_t y = 0; y < dh; y++)
+            for (uint32_t x = 0; x < dw; x++) big[(uint64_t)y * dw + x] = plain[(uint64_t)(y / s) * pw + x / s];
+        static int nlog;
+        if (nlog++ < 20) LOG("[vk] sharper menus: %ux%u mask (nvn %#x) enlarged texel by texel\n", pw, ph, t->format);
+    } else if (!text_upscale(plain, pw, ph, s, bc4 && !b->menu_tex, ti ? ti->cell_w : 0, ti ? ti->cell_h : 0, big))
         memset(big, 0, (uint64_t)dw * dh);
     // (the glyphs drawn again from their outlines, before the lower levels are made from them. Until those are made,
     // the sheet goes up as enlarged, and again once they are: vk_tex.)

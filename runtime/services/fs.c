@@ -877,10 +877,27 @@ static size_t hud_letters_flyt(const uint8_t *b, size_t n, uint8_t *out, int whi
     size_t hs = b[6] | b[7] << 8, o = hs, w = hs;
     if (hs > n) return 0;
     memcpy(out, b, hs);
-    bool fonts = false, seen_capture = false;
+    bool fonts = false;
     bool reorder = pos && (pos[0] != 0 || pos[1] != 1 || pos[2] != 2 || pos[3] != 3);
     int act = reorder && which >= 0 && which < 4 ? pos[which] : which;
     bool west = act == 3;
+    // The pane tree (pas1 / pae1 open and close the last pane's children): the open panes' names and positions as
+    // written, and where the layout's own button (N_Btn) was. A flash (P_CaptureUse) keeps its place by its button: under
+    // the button it moves with it, from N_Attention_00 under it (PaDoCommandY_00) or from the layout (PaDoCommandA_00)
+    // it is placed from where the button goes. Written as the button's place plus 60, the ones under the button were
+    // moved twice: with A at the bottom its dark backing showed under the prompt and Y's Flurry Rush flash sat off its
+    // label (#1390).
+    struct { char name[25]; float xy[2]; } tree[16];
+    int depth = 0;
+    char last_name[25] = "";
+    float last_xy[2] = {0, 0}, btn0[2] = {0, 0};
+    for (size_t q = hs; q + 84 <= n;) {
+        uint32_t qs;
+        memcpy(&qs, b + q + 4, 4);
+        if (qs < 8 || q + qs > n) break;
+        if (!memcmp(b + q, "pan1", 4) && !strncmp((const char *)b + q + 12, "N_Btn", 5)) memcpy(btn0, b + q + 44, 8);
+        q += qs;
+    }
     while (o + 8 <= n) {
         uint32_t sz;
         memcpy(&sz, b + o + 4, 4);
@@ -907,6 +924,12 @@ static size_t hud_letters_flyt(const uint8_t *b, size_t n, uint8_t *out, int whi
             continue;
         }
         memcpy(sec, b + o, sz);
+        if (!memcmp(sec, "pas1", 4)) {
+            if (depth < 16) memcpy(tree[depth].name, last_name, sizeof last_name), memcpy(tree[depth].xy, last_xy, 8);
+            depth++;
+        } else if (!memcmp(sec, "pae1", 4) && depth > 0) {
+            depth--;
+        }
         if (reorder && !memcmp(sec, "txl1", 4)) {
             for (uint32_t j = 12; j + 18 <= sz; j++)
                 if (!memcmp(sec + j, "Nt_KeyBtnSubBase", 16))
@@ -969,14 +992,25 @@ static size_t hud_letters_flyt(const uint8_t *b, size_t n, uint8_t *out, int whi
             } else if (!strncmp(name, "N_Capture", 9)) {
                 float cx[2] = {k_act_xy[act][0] + (west ? -60.0f : 60.0f), k_act_xy[act][1]};
                 memcpy(sec + 44, cx, 8);
-                seen_capture = true;
             } else if (!strncmp(name, "P_CaptureUse", 12)) {
-                float px[2] = {
-                    (seen_capture ? k_act_xy[act][0] : 0.0f) + (west ? -60.0f : 60.0f),
-                    seen_capture ? k_act_xy[act][1] : 0.0f,
-                };
+                int top = depth < 16 ? depth : 16, btn_at = -1;
+                for (int d = 0; d < top; d++)
+                    if (!strncmp(tree[d].name, "N_Btn", 5)) btn_at = d;
+                float up[2] = {0, 0}, xy[2];  // (the panes between the button, or the layout, and this one)
+                for (int d = btn_at + 1; d < top; d++) up[0] += tree[d].xy[0], up[1] += tree[d].xy[1];
+                memcpy(xy, sec + 44, 8);
+                float rel[2] = {xy[0] + up[0], xy[1] + up[1]};  // (from its button, as the game lays it out)
+                if (btn_at < 0) rel[0] -= btn0[0], rel[1] -= btn0[1];
+                float want[2] = {west ? -fabsf(rel[0]) : fabsf(rel[0]), rel[1]};
+                if (btn_at < 0) want[0] += k_act_xy[act][0], want[1] += k_act_xy[act][1];
+                float px[2] = {want[0] - up[0], want[1] - up[1]};
                 memcpy(sec + 44, px, 8);
             }
+        }
+        if (sz >= 84 && (!memcmp(sec, "pan1", 4) || !memcmp(sec, "pic1", 4) || !memcmp(sec, "wnd1", 4) ||
+                         !memcmp(sec, "txt1", 4) || !memcmp(sec, "prt1", 4) || !memcmp(sec, "bnd1", 4))) {
+            memcpy(last_name, sec + 12, 24), last_name[24] = 0;
+            memcpy(last_xy, sec + 44, 8);
         }
         w += sz;
         o += sz;
