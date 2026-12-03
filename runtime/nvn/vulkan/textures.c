@@ -555,6 +555,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     b->text_scale = 0;
     b->text_info = NULL;
     b->text_wait = 0;
+    b->enl_key = 0;
     uint64_t sheet_bytes = (uint64_t)t->width * t->height / (t->format == 0x49 ? 2 : 1);
     if (g_settings.sharper_text && !b->gpu_bc4 && (t->format == 0x49 || t->format == 0x01) && t->pool &&
         t->layout.levels == 1 && t->addr >= t->pool->storage && t->addr + sheet_bytes <= t->pool->storage + t->pool->size &&
@@ -1609,6 +1610,126 @@ static void bc4_channel(const uint8_t *blocks, uint32_t wb, uint32_t hb, uint32_
         }
 }
 
+// ---- Sharper text / Sharper menus: the enlarging, off the frame
+// A sheet was enlarged (text_upscale) in the frame that first used it, on this thread: 3-18 ms each, and a menu brings
+// dozens at once - the map's first frame enlarged 49 sheets for 159 ms of its 214 (an M4, both settings at 4x), the
+// inventory's 32. Now a sheet of 128x128 texels or more goes up at once with its texels repeated (blocky, a frame or
+// a few), a thread of its own enlarges it, and the sheet goes up again when that is done (vk_tex: enl_key). Jobs are
+// told apart by the texels and how they are enlarged, not by the texture: the same sheet in two textures is enlarged
+// once, and a texture destroyed meanwhile leaves nothing to clean up. Results are kept ENL_KEEP_NS for a texture
+// made again (a menu closed and opened). SAVAGEWIND_SHARPER_SYNC=1: in the frame, as before.
+#define ENL_KEEP_NS 20000000000ull
+typedef struct EnlJob {
+    struct EnlJob *next;
+    uint64_t key, done_ns;
+    uint32_t pw, ph, s, cw, ch;
+    bool edges, done;
+    uint8_t *plain, *big;
+} EnlJob;
+static pthread_mutex_t enl_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t enl_cond = PTHREAD_COND_INITIALIZER;
+static EnlJob *enl_jobs;             // (enl_lock) every job, oldest first
+static _Atomic uint32_t enl_gen = 1; // moves on with every job done
+
+static void *enl_thread(void *arg) {
+    (void)arg;
+    prof_thread_name("sharper-sheets");
+    pthread_mutex_lock(&enl_lock);
+    for (;;) {
+        EnlJob *j = enl_jobs;
+        while (j && (j->done || !j->plain)) j = j->next;
+        if (!j) { pthread_cond_wait(&enl_cond, &enl_lock); continue; }
+        uint8_t *plain = j->plain;
+        j->plain = NULL;  // (taken)
+        pthread_mutex_unlock(&enl_lock);
+        if (!text_upscale(plain, j->pw, j->ph, j->s, j->edges, j->cw, j->ch, j->big))
+            memset(j->big, 0, (uint64_t)j->pw * j->s * j->ph * j->s);
+        free(plain);
+        pthread_mutex_lock(&enl_lock);
+        j->done = true;
+        j->done_ns = SDL_GetTicksNS();
+        atomic_fetch_add(&enl_gen, 1);
+    }
+    return NULL;
+}
+
+static bool enl_async(void) {
+    static int on = -1;
+    if (on < 0) on = !getenv("SAVAGEWIND_SHARPER_SYNC");
+    return on;
+}
+
+// (enl_lock) the job with this key; done ones past their time are let go on the way
+static EnlJob *enl_find(uint64_t key) {
+    uint64_t now = SDL_GetTicksNS();
+    EnlJob *found = NULL;
+    for (EnlJob **p = &enl_jobs; *p;) {
+        EnlJob *j = *p;
+        if (j->key == key) found = j;
+        else if (j->done && now - j->done_ns > ENL_KEEP_NS) {
+            *p = j->next;
+            free(j->big);
+            free(j);
+            continue;
+        }
+        p = &j->next;
+    }
+    return found;
+}
+
+// Whether the sheet a texture waits for (enl_key) has been enlarged: vk_tex asks when enl_gen has moved.
+static bool enl_ready(uint64_t key) {
+    pthread_mutex_lock(&enl_lock);
+    EnlJob *j = enl_find(key);
+    bool ready = !j || j->done;  // (no job any more: up again, which makes one)
+    pthread_mutex_unlock(&enl_lock);
+    return ready;
+}
+
+// `big` for a sheet: enlarged if that is done (true), else its texels repeated, with the enlarging queued (false).
+static bool enl_take(const uint8_t *plain, uint32_t pw, uint32_t ph, uint32_t s, bool edges, uint32_t cw, uint32_t ch, uint8_t *big,
+                     uint64_t *key_out) {
+    uint64_t texels = (uint64_t)pw * ph, key = hash_full(plain, texels);
+    key ^= ((uint64_t)pw << 40 | (uint64_t)ph << 20 | s << 2 | (edges ? 1 : 0)) * 0x9E3779B97F4A7C15ull ^ ((uint64_t)cw << 32 | ch) * 0xC2B2AE3D27D4EB4Full;
+    if (!key) key = 1;
+    *key_out = key;
+    pthread_mutex_lock(&enl_lock);
+    EnlJob *j = enl_find(key);
+    if (j && j->done) {
+        memcpy(big, j->big, texels * s * s);
+        pthread_mutex_unlock(&enl_lock);
+        return true;
+    }
+    if (!j && (j = calloc(1, sizeof *j))) {
+        *j = (EnlJob){.key = key, .pw = pw, .ph = ph, .s = s, .cw = cw, .ch = ch, .edges = edges,
+                      .plain = malloc(texels), .big = malloc(texels * s * s)};
+        if (!j->plain || !j->big) {
+            free(j->plain), free(j->big), free(j);
+            j = NULL;
+        } else {
+            memcpy(j->plain, plain, texels);
+            EnlJob **p = &enl_jobs;
+            while (*p) p = &(*p)->next;
+            *p = j;
+            static bool started;
+            if (!started) {
+                pthread_t th;
+                started = pthread_create(&th, NULL, enl_thread, NULL) == 0;
+                if (started) pthread_detach(th);
+            }
+            pthread_cond_signal(&enl_cond);
+        }
+    }
+    pthread_mutex_unlock(&enl_lock);
+    if (!j) return text_upscale(plain, pw, ph, s, edges, cw, ch, big) || (memset(big, 0, texels * s * s), true);
+    for (uint32_t y = 0; y < ph; y++) {  // the texels repeated s x s
+        uint8_t *row = big + (uint64_t)y * s * pw * s;
+        for (uint32_t x = 0; x < pw; x++) memset(row + (uint64_t)x * s, plain[(uint64_t)y * pw + x], s);
+        for (uint32_t k = 1; k < s; k++) memcpy(row + (uint64_t)k * pw * s, row, (uint64_t)pw * s);
+    }
+    return false;
+}
+
 // Gameplay > Sharper text: a font sheet, decoded and enlarged (create_image made its image for that)
 static void upload_text_sheet(VkCommandBuffer cb, NvnTexture *t, TexBackend *b, const LevelLayout *l, const uint8_t *src, bool linear,
                               uint32_t layer) {
@@ -1625,21 +1746,28 @@ static void upload_text_sheet(VkCommandBuffer cb, NvnTexture *t, TexBackend *b, 
     else memcpy(plain, blocks, (uint64_t)pw * ph);
     // (the menus' textures are shapes and glows, not a letter's coverage: interpolated only, no edges redrawn)
     const TextSheetInfo *ti = b->text_info;  // (NULL for the menus')
+    bool edges = bc4 && !b->menu_tex, enlarged = true;
+    uint32_t cw = ti ? ti->cell_w : 0, ch = ti ? ti->cell_h : 0;
+    if (!layer) b->enl_key = 0;  // (an array's layers: the last one still being enlarged is the one waited for)
     // A menu texture that is only fully off or fully on is a mask the layout cuts pieces with (#1317: the partial
     // hearts' quarter masks, 32x32): interpolated, its edge turned into a ramp, and two pieces cut by complementary
     // masks each covered part of the pixels along it, a light line between them. Such a mask is enlarged texel by texel.
-    bool hard_mask = b->menu_tex;
+    bool hard_mask = b->menu_tex && pw <= 64 && ph <= 64;  // (a mask is small: the hearts' are 32x32; a large one-bit picture keeps its smooth edges)
     for (uint64_t i = 0, n = (uint64_t)pw * ph; hard_mask && i < n; i++) hard_mask = plain[i] == 0 || plain[i] == 255;
     if (hard_mask) {
         for (uint32_t y = 0; y < dh; y++)
             for (uint32_t x = 0; x < dw; x++) big[(uint64_t)y * dw + x] = plain[(uint64_t)(y / s) * pw + x / s];
         static int nlog;
         if (nlog++ < 20) LOG("[vk] sharper menus: %ux%u mask (nvn %#x) enlarged texel by texel\n", pw, ph, t->format);
-    } else if (!text_upscale(plain, pw, ph, s, bc4 && !b->menu_tex, ti ? ti->cell_w : 0, ti ? ti->cell_h : 0, big))
+    } else if (enl_async() && (uint64_t)pw * ph >= 128 * 128) {
+        uint64_t key;
+        enlarged = enl_take(plain, pw, ph, s, edges, cw, ch, big, &key);
+        if (!enlarged) b->enl_key = key, b->enl_seen = atomic_load(&enl_gen);  // (up again when it is: vk_tex)
+    } else if (!text_upscale(plain, pw, ph, s, edges, cw, ch, big))
         memset(big, 0, (uint64_t)dw * dh);
     // (the glyphs drawn again from their outlines, before the lower levels are made from them. Until those are made,
     // the sheet goes up as enlarged, and again once they are: vk_tex.)
-    if (ti) {
+    if (ti && enlarged) {
         uint32_t gen = text_redraw_generation();  // (before: outlines made meanwhile still move it on)
         if (text_redraw_sheet(ti, layer, plain, pw, ph, big, s, vk_cache_dir()) < 0) b->text_wait = gen;
     }
@@ -1655,7 +1783,8 @@ static void upload_text_sheet(VkCommandBuffer cb, NvnTexture *t, TexBackend *b, 
                     big[(uint64_t)y * (w / 2) + x] = (uint8_t)((a[0] + a[1] + z[0] + z[1] + 2) / 4);
                 }
     }
-    LOG("[vk] sharper text: %ux%u sheet (nvn %#x) enlarged in %.0f ms\n", pw, ph, t->format, (SDL_GetTicksNS() - t0) / 1e6);
+    LOG("[vk] sharper text: %ux%u sheet (nvn %#x) %s in %.0f ms\n", pw, ph, t->format,
+        enlarged ? "enlarged" : "up as it is, enlarging on its thread", (SDL_GetTicksNS() - t0) / 1e6);
     free(blocks);
     free(plain);
     free(big);
@@ -2034,6 +2163,10 @@ TexBackend *vk_tex(NvnTexture *t, bool for_render) {
     if (b->text_wait && b->text_wait != text_redraw_generation()) {  // (a font sheet: outlines made since, text_redraw.c)
         b->text_wait = 0;
         upload_levels(t, b, ~0u);
+    }
+    if (b->enl_key && b->enl_seen != atomic_load(&enl_gen)) {  // (a sheet up as it was: enlarged since? upload_text_sheet)
+        b->enl_seen = atomic_load(&enl_gen);
+        if (enl_ready(b->enl_key)) upload_levels(t, b, ~0u);
     }
     // Levels nvnTextureWriteTexels filled go up now, also into an image the GPU draws into: BOTW writes level 0 of its
     // 32x32x32 noise that way and then renders the smaller levels from it (the noise stayed black: GPU-owned images

@@ -306,6 +306,7 @@ static int g_orig_fps_limit;
 static int g_orig_vsync;
 static int g_orig_frame_gen;
 static int g_orig_perf_overlay;
+static bool g_orig_god_mode, g_orig_no_fall_damage, g_orig_silent_link, g_safety_saved;
 static bool g_overrides_saved;
 static bool g_tp_sent;
 static bool g_cancelled_run;
@@ -379,6 +380,14 @@ static void save_and_apply_overrides(const BenchConfig *cfg) {
         g_orig_perf_overlay = g_settings.perf_overlay;
         g_overrides_saved = true;
     }
+    if (!g_safety_saved) {
+        g_orig_god_mode = g_settings.god_mode;
+        g_orig_no_fall_damage = g_settings.no_fall_damage;
+        g_orig_silent_link = g_settings.silent_link;
+        g_safety_saved = true;
+    }
+    // Link safe from enemies and falls on every run, the routes' teleports and the way back included (#1330, #1410)
+    g_settings.god_mode = g_settings.no_fall_damage = g_settings.silent_link = true;
     if (cfg->uncap_fps) {
         g_settings.fps_limit = 0;
         g_settings.vsync = VSYNC_OFF;
@@ -469,8 +478,18 @@ static void compute_overall_stats(void) {
 // The run is over and Link is back (or the way back failed): the free flight the routes used ends only now. Ended as
 // the way back started, Link fell from the route's camera height while the teleport loaded his old spot, and often died
 // before it arrived (#1330).
+// The same for god mode, no fall damage and a silent Link, set for the run (#1410): given back once he is back.
+static void restore_safety(void) {
+    if (!g_safety_saved) return;
+    g_settings.god_mode = g_orig_god_mode;
+    g_settings.no_fall_damage = g_orig_no_fall_damage;
+    g_settings.silent_link = g_orig_silent_link;
+    g_safety_saved = false;
+}
+
 static void finish_run(void) {
     control_fly_set(false);
+    restore_safety();
     g_snap.phase = g_cancelled_run ? BENCH_CANCELLED : BENCH_DONE;
     menu_open_page(15);
 }
@@ -756,6 +775,7 @@ RT_ON_RESET(bench_reset) {
         g_settings.perf_overlay = g_orig_perf_overlay;
         g_overrides_saved = false;
     }
+    restore_safety();
     g_snap.phase = BENCH_IDLE;
     g_pending_start = false;
     g_pending_cancel = false;

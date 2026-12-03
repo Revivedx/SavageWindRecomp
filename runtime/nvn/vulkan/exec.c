@@ -5483,13 +5483,32 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     // wider window they narrow like the rest. Taller windows compress their Y scale and translation together,
     // matching the map's projection in both the full-height layout and the centered 16:9 fallback.
     // (The same shader's whole-screen quads, scale 2, are left as they are.)
-    if (shape != 1 && size >= 64 && framepace_map_ui() && g[4] > 0 && g[4] < 1 && !g[5] && !g[6] && !g[8] && g[9] > 0 &&
-        g[9] < 1 && !g[10] && !g[12] && !g[13] && !g[14] && g[15] == -1) {
+    // The minimap in play draws the stamps with the same sprites (fs b520e54424fafa3e in 1.9.0). They narrow the same
+    // way and then follow the minimap's panes: HUD size around the minimap's anchor and HUD at edges to the window's
+    // corner. Left as they were, a stamp sat away from its place on the minimap and drifted as Link moved, out of the
+    // minimap at a HUD size other than 100 % (16:9 too); on a 21:9 window without HUD at edges it wasn't drawn at all.
+    bool full_map = framepace_map_ui();
+    bool minimap = !full_map && !hud_native_layout() && !framepace_menu_ui() && !framepace_title_ui() &&
+                   !framepace_loading_ui();
+    if ((full_map ? shape != 1 : minimap) && size >= 64 && g[4] > 0 && g[4] < 1 && !g[5] && !g[6] && !g[8] &&
+        g[9] > 0 && g[9] < 1 && !g[10] && !g[12] && !g[13] && !g[14] && g[15] == -1) {
         static float buf[0x10000 / 4];
         uint64_t n = size > sizeof buf ? sizeof buf : size;
         memcpy(buf, g, n);
         if (shape > 1) buf[4] /= shape, buf[7] /= shape;
-        else buf[9] *= shape, buf[11] *= shape;
+        else if (shape < 1) buf[9] *= shape, buf[11] *= shape;
+        if (minimap) {  // (rows x: scale 0 0 offset, y: 0 scale 0 offset; the offset is the sprite's place)
+            float tx = buf[7], ty = buf[11];
+            float ax = hud_anchor_now(tx, edge_x, 0), ay = hud_anchor_now(ty, edge_y, 1);
+            if (hud_s != 1 && !hud_context_native(shape, tx, ty, edge_x, edge_y)) {
+                buf[4] *= hud_s, buf[7] = hud_s * buf[7] + (1 - hud_s) * ax;
+                buf[9] *= hud_s, buf[11] = hud_s * buf[11] + (1 - hud_s) * ay;
+            }
+            if (hud_edge_active && !hud_context_native(shape, tx, ty, edge_x, edge_y) && hud_edge_moves(edge_mode, ty, edge_y)) {
+                buf[7] += hud_edge_dx(ax, edge_x, shape);
+                buf[11] += hud_edge_dy(ay, edge_y, shape);
+            }
+        }
         *out = ubo_span(vk_transient_copy(buf, n, 256), n);
         return true;
     }

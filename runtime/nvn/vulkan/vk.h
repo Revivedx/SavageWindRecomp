@@ -156,6 +156,8 @@ typedef struct TexBackend {
     uint8_t text_scale;          // a font sheet enlarged by this much on upload (runtime/nvn/text_upscale.c); 0: not one
     const struct TextSheetInfo *text_info;  // ... and its font: its glyphs drawn again (text_redraw.c)
     uint32_t text_wait;          // ... once their outlines are made: up again when text_redraw_generation() is past this
+    uint64_t enl_key;            // ... up with its texels repeated while a thread enlarges it (textures.c enl_take); 0: no
+    uint32_t enl_seen;           // ... and the enl_gen it was last asked at
     bool heart_half;             // the HUD's half heart, HEART_SCALE times wider on upload (textures.c)
     uint32_t glyph_gen;          // a button glyph sheet (runtime/nvn/glyphs.c): the icons it was uploaded with
     uint8_t glyph_scale;         // Sharper text: that sheet drawn this much larger on upload (glyphs_draw_sheet); 0: not

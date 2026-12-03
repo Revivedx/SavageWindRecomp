@@ -35,6 +35,8 @@ int main(int argc, char **argv) {
     assert(g_settings.text_size == (atoi(argv[3]) == 0 ? 130 : 100));
     assert(g_settings.tone_mapper == (atoi(argv[3]) != 0));
     assert(g_settings.achievements == (atoi(argv[3]) == 0));  // (off by default since settings version 6, flipped below)
+    assert(fabsf(g_settings.stick_deadzone[0] - (atoi(argv[3]) != 0 ? STICK_DEADZONE_DEFAULT : 0.25f)) < 0.005f);
+    assert(fabsf(g_settings.stick_deadzone[1] - (atoi(argv[3]) != 0 ? STICK_DEADZONE_DEFAULT : 0.18f)) < 0.005f);
     // Video > Frame rate: 72 (#1080) and 80 (#1312) are offered, between 60 and 90, and the list stays ascending
     {
         const int *fps;
@@ -61,6 +63,8 @@ int main(int argc, char **argv) {
     g_settings.text_size = g_settings.text_size == 100 ? 130 : 100;
     g_settings.tone_mapper = !g_settings.tone_mapper;
     g_settings.achievements = !g_settings.achievements;
+    g_settings.stick_deadzone[0] = atoi(argv[3]) != 0 ? 0.25f : STICK_DEADZONE_DEFAULT;
+    g_settings.stick_deadzone[1] = atoi(argv[3]) != 0 ? 0.18f : STICK_DEADZONE_DEFAULT;
     settings_save();
     const bool keep_tone_mapper = g_settings.tone_mapper;  // (the presets set it; the next boot checks the toggle)
     // Potato: no grass, no lens flare, AMD CAS at 80%; another preset brings grass and the flare back
