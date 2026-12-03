@@ -112,6 +112,18 @@ extern int16_t g_act_pad2[ACT_COUNT]; // optional secondary controller button, o
 #define BIND_ACTION 0x100
 static inline bool bind_slot_is_action(int slot) { return slot >= BIND_ACTION && slot < BIND_ACTION + ACT_COUNT; }
 
+// Rotate a signed stick vector (+X right, +Y up) in 90-degree clockwise steps (0=off, 1=90 CW, 2=180, 3=90 CCW).
+static inline int32_t input_stick_neg(int32_t v) { return v <= -32767 ? 32767 : v >= 32767 ? -32767 : -v; }
+static inline void input_rotate_stick(int32_t *x, int32_t *y, int rot) {
+    int32_t ox = *x, oy = *y;
+    switch (rot & 3) {
+    case 1: *x = oy; *y = input_stick_neg(ox); break;
+    case 2: *x = input_stick_neg(ox); *y = input_stick_neg(oy); break;
+    case 3: *x = input_stick_neg(oy); *y = ox; break;
+    default: break;
+    }
+}
+
 void act_set(int dev, int id, int host);      // ACT_FOLLOW = restore factory default (not stored); ACT_NONE = nothing
 void act_set2(int dev, int id, int host);     // secondary binding: ACT_NONE = none
 void bind_set2(int dev, int slot, int host);  // secondary Switch/host binding: -1 (pad) / 0 (key) = none

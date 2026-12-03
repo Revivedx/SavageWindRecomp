@@ -250,6 +250,11 @@ static void recompute_pad(void) {
                           g_settings.stick_deadzone[0]);
                 dead_zone(&rx, &ry, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX), -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY),
                           g_settings.stick_deadzone[1]);
+                if (g_settings.rstick_rotation & 3) {
+                    int32_t tx = rx, ty = ry;
+                    input_rotate_stick(&tx, &ty, g_settings.rstick_rotation);
+                    rx = tx; ry = ty;
+                }
                 freecam_pad(lx / 32767.0f, ly / 32767.0f, rx / 32767.0f, ry / 32767.0f,
                             SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.0f,
                             SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.0f,
@@ -292,6 +297,11 @@ static void recompute_pad(void) {
                   -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY), g_settings.stick_deadzone[0]);
         dead_zone(&pad_rx, &pad_ry, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX),
                   -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY), g_settings.stick_deadzone[1]);
+        if (g_settings.rstick_rotation & 3) {
+            int32_t rx = pad_rx, ry = pad_ry;
+            input_rotate_stick(&rx, &ry, g_settings.rstick_rotation);
+            pad_rx = rx; pad_ry = ry;
+        }
     }
     if (held_pad(BIND_WALK)) { pad_lx = pad_lx * 13107 / 32767; pad_ly = pad_ly * 13107 / 32767; }
 }

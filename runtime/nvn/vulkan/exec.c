@@ -1542,8 +1542,13 @@ static float talk_scale_now(void) {
     return ts >= 85 && ts <= 150 && ts != 100 ? (float)ts / 100.0f : 1;
 }
 // The anchor of a HUD pane centred at c on an axis (0 x, 1 y): a HUD part kept whole gives its own (hud_group_kind)
+// The action prompts (DoCommand, the context layout) are one cluster under the middle of the screen: their panes all take
+// the middle's anchor across. Each pane took its own zone's, so on a window wider than 16:9 with HUD at edges the end of
+// a prompt's bar ("B Get down" at 3840x1600) crossed into the right zone and went off toward the window's edge, a dark
+// box left beside the minimap while the rest of the prompt stayed (#1355).
 static float hud_anchor_now(float c, float edge, int axis) {
     if (talk_scale_now() != 1) return axis ? -edge : 0;
+    if (!axis && hud_kind() == UI_LAYOUT_CONTEXT) return 0;
     if (!(hud_scope.kind & HUD_GROUP)) return hud_anchor(c, edge);
     return (float)(axis ? hud_group_ay(hud_scope.kind) : hud_group_ax(hud_scope.kind)) * edge;
 }
@@ -2625,7 +2630,7 @@ static VkRect2D scissor_rect(void) {
                 float edge_x = 1.0f / (float)shape;
                 float mx = (float)((x0 + x1) / gw - 1.0);
                 float my = (float)(1.0 - (y * 2.0 + sh) / gh);
-                if (!hud_context_native(shape, mx, my, edge_x, 1) && sdx != 0 &&
+                if (!hud_context_native(shape, mx, my, edge_x, 1) && sdx != 0 && hud_kind() != UI_LAYOUT_CONTEXT &&
                     hud_edge_moves(edge_mode, my, 1.0f) &&
                     !(hud_quick && hud_quick_bar(mx, my, edge_x, 1.0f)))
                     x += (int)round(sdx);
@@ -7244,17 +7249,24 @@ static void hc_list_begin(void) {
 // streaks across the screen (#956: an RTX 2060 at 120 fps; its 6 GB heap copy in chunks). Only a region seen changed
 // while read in VDYN_HITS frames is copied, as for the rest (the rain's ring: one region); every small GPU-written fetch
 // is sampled, not one in 32, so that ring is learned in the rain's first frames.
+// A region seen changed while read once is suspect for VDYN_WINDOW frames: every small fetch in it is sampled, not one in
+// 32, and its VDYN_HITS changes may come anywhere in that window. A hit effect's ring (a sword striking an enemy, #1346)
+// is drawn for 2 - 3 frames only; one fetch in 32, needing three changes each within a second of the last, never marked
+// it, and with DLSS (the GPU a frame behind) each hit's effect came out stretched across the sky for a frame. A mesh
+// region a streaming pass reuses once changes in one frame, so it is still not marked (#815).
 // SAVAGEWIND_VK_VDYN=0: off; =2: every fetch up to 4 KB copied (no learning, the cost above).
 #define VDYN_N 4096
 #define VDYN_SAMPLE_MAX 4096
 #define VDYN_SHIFT 20  // (a region: 1 MB; 64 KB ones took 10 marks to cover the ring instead of 2)
 #define VDYN_SMASK 31  // (one small fetch in 32 sampled)
 #define VDYN_HITS 3
+#define VDYN_WINDOW 600  // (frames a changed region stays suspect: ~10 s at 60 fps)
 #define VDYN_COPY_MAX (64u << 10)
 static int vdyn_mode = -1;
 static _Atomic uint8_t vdyn[HEAP_MAX_LARGEST >> VDYN_SHIFT];  // (a region: 1 once marked, see above)
 static uint8_t vdyn_hits[HEAP_MAX_LARGEST >> VDYN_SHIFT];       // (vdyn_lock: frames it changed in, in a row)
 static uint64_t vdyn_last[HEAP_MAX_LARGEST >> VDYN_SHIFT];      // (vdyn_lock: the frame of the last change)
+static _Atomic uint64_t vdyn_suspect[HEAP_MAX_LARGEST >> VDYN_SHIFT];  // (sampled in full until this frame, see above)
 static struct { uint64_t addr, size, hash, seq; } vdyn_chk[VDYN_N];
 static _Atomic uint64_t vdyn_w, vdyn_r;  // (written by the render thread / read by a waiting thread)
 static uint64_t vdyn_tick;
@@ -7284,7 +7296,9 @@ static bool vdyn_fetch(uint64_t addr, uint64_t size) {
     bool gw = gw_overlaps(addr, addr + size);
     if (vdyn_mode == 2 && size <= VDYN_SAMPLE_MAX && !gw) return false;
     if (size <= VDYN_COPY_MAX && vdyn_hit(addr, size)) return false;
-    if (size > VDYN_SAMPLE_MAX || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX || (!gw && (++vdyn_tick & VDYN_SMASK)))
+    if (size > VDYN_SAMPLE_MAX || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX) return true;
+    if (!gw && (++vdyn_tick & VDYN_SMASK) &&
+        atomic_load_explicit(&vdyn_suspect[(addr - HEAP_BASE) >> VDYN_SHIFT], memory_order_relaxed) <= renderer_present_count())
         return true;
     uint64_t w = atomic_load_explicit(&vdyn_w, memory_order_relaxed);
     if (w - atomic_load_explicit(&vdyn_r, memory_order_acquire) >= VDYN_N) return true;  // (full: no sample)
@@ -7305,8 +7319,9 @@ static void vdyn_check(uint64_t seq) {
         if (hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)c->addr, c->size & ~3ull) == c->hash) continue;
         uint64_t reg = (c->addr - HEAP_BASE) >> VDYN_SHIFT, frame = renderer_present_count();
         if (framepace_loading_ui() || frame == vdyn_last[reg]) continue;
-        vdyn_hits[reg] = frame - vdyn_last[reg] <= 60 && vdyn_hits[reg] < 255 ? vdyn_hits[reg] + 1 : 1;
+        vdyn_hits[reg] = frame - vdyn_last[reg] <= VDYN_WINDOW && vdyn_hits[reg] < 255 ? vdyn_hits[reg] + 1 : 1;
         vdyn_last[reg] = frame;
+        atomic_store_explicit(&vdyn_suspect[reg], frame + VDYN_WINDOW, memory_order_relaxed);
         if (vdyn_hits[reg] < VDYN_HITS) continue;
         if (atomic_exchange_explicit(&vdyn[reg], 1, memory_order_relaxed)) continue;
         int n = atomic_fetch_add_explicit(&vdyn_marked, 1, memory_order_relaxed);

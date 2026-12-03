@@ -13,6 +13,7 @@
 // achievement's own notice shows its reward (runtime/ui/achievements_ui.mm); a reward for one unlocked earlier, or one
 // in a chest, gets a notice of its own.
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,7 @@
 
 #include "achievements.h"
 #include "framepace.h"
+#include "hle.h"
 #include "items.h"
 #include "rt.h"
 #include "settings.h"
@@ -62,11 +64,16 @@ static const AchReward k_rewards[] = {
 };
 #define NREWARDS ((int)(sizeof k_rewards / sizeof k_rewards[0]))
 
-static const AchReward *reward_of(int index) {
-    if (index < 0 || index >= g_ach_count) return NULL;
+static int reward_index(int index) {
+    if (!g_settings.achievement_rewards || index < 0 || index >= g_ach_count) return -1;
     for (int r = 0; r < NREWARDS; r++)
-        if (!strcmp(k_rewards[r].id, g_ach_defs[index].id)) return &k_rewards[r];
-    return NULL;
+        if (!strcmp(k_rewards[r].id, g_ach_defs[index].id)) return r;
+    return -1;
+}
+
+static const AchReward *reward_of(int index) {
+    int r = reward_index(index);
+    return r >= 0 ? &k_rewards[r] : NULL;
 }
 
 bool ach_has_reward(int index) { return reward_of(index) != NULL; }
@@ -171,6 +178,29 @@ static struct {
     int8_t last_had[NREWARDS];             // had_reward when last looked at (1 then 0: an older save was loaded)
     time_t not_had_since[NREWARDS];        // had_reward 0 since then (0: not now): HAD_STEADY_S of it before giving
 } cur;
+static _Atomic bool g_claimable[NREWARDS];
+static _Atomic bool g_claimed[NREWARDS];
+
+static void reset_claims(void) {
+    for (int r = 0; r < NREWARDS; r++) {
+        atomic_store(&g_claimable[r], false);
+        atomic_store(&g_claimed[r], false);
+    }
+}
+
+RT_ON_RESET(rewards_claim_reset) { reset_claims(); }
+
+bool ach_reward_claimable(int index) {
+    int r = reward_index(index);
+    return g_settings.achievements && g_settings.manual_reward_claim && r >= 0 && atomic_load(&g_claimable[r]);
+}
+
+void ach_reward_claim(int index) {
+    int r = reward_index(index);
+    if (r < 0 || !atomic_load(&g_claimable[r])) return;
+    atomic_store(&g_claimed[r], true);
+    atomic_store(&g_claimable[r], false);
+}
 
 // Asks for reward r's pieces not in the pouch yet; false if the queue was full (asked again on the next tick)
 static bool ask(int r) {
@@ -206,8 +236,9 @@ static bool settled(int r, bool *missing, bool *full) {
 }
 
 void ach_rewards_tick(void) {
-    if (!g_settings.achievements) {
+    if (!g_settings.achievements || !g_settings.achievement_rewards) {
         if (cur.key[0]) memset(&cur, 0, sizeof cur);
+        reset_claims();
         return;
     }
     static int ach_of[NREWARDS];
@@ -231,7 +262,7 @@ void ach_rewards_tick(void) {
         LOG("[achievements] rewards: %s\n", why == 1 ? "on the title screen" : why == 2 ? "no save in play yet" : "a save in play");
         why_logged = why;
     }
-    if (!play) return;
+    if (!play) { reset_claims(); return; }
     // (a load in play: for a moment its flags are neither save's, and a reward read as "not had" then was given again
     //  within the same session, #1323)
     if (ach_live_settling()) return;
@@ -241,10 +272,15 @@ void ach_rewards_tick(void) {
     if (strcmp(key, cur.key)) {  // (another save: what was on its way to the last one is its own; this one starts over)
         memset(&cur, 0, sizeof cur);
         snprintf(cur.key, sizeof cur.key, "%s", key);
+        reset_claims();
     }
     time_t now = time(NULL);
     for (int r = 0; r < NREWARDS; r++) {
-        if (ach_of[r] < 0 || !ach_met_in_play(ach_of[r])) continue;
+        if (ach_of[r] < 0 || !ach_met_in_play(ach_of[r])) {
+            atomic_store(&g_claimable[r], false);
+            atomic_store(&g_claimed[r], false);
+            continue;
+        }
         const AchReward *rw = &k_rewards[r];
         bool any_asked = false;
         for (int p = 0; p < MAX_PIECES && rw->actors[p]; p++) any_asked |= cur.seq[r][p] != 0;
@@ -259,11 +295,21 @@ void ach_rewards_tick(void) {
             if (had == 0 && cur.last_had[r] == 1) {  // (had, now not: a save from before it, loaded: given again)
                 memset(cur.got[r], 0, sizeof cur.got[r]);
                 cur.told_waiting[r] = cur.in_chest[r] = false;
+                atomic_store(&g_claimed[r], false);
                 LOG("[achievements] reward of %s: not in the save loaded, given again\n", rw->id);
             }
             if (had >= 0) cur.last_had[r] = (int8_t)had;
-            if (had == 1 || (had < 0 && given(key, rw->id))) continue;
+            if (had == 1 || (had < 0 && given(key, rw->id))) {
+                atomic_store(&g_claimable[r], false);
+                atomic_store(&g_claimed[r], false);
+                continue;
+            }
+            if (g_settings.manual_reward_claim && !atomic_load(&g_claimed[r])) {
+                atomic_store(&g_claimable[r], true);
+                continue;
+            }
         }
+        atomic_store(&g_claimable[r], false);
         if (any_asked) {  // on its way: its results
             bool missing, full;
             if (!settled(r, &missing, &full)) continue;
