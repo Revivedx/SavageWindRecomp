@@ -1763,6 +1763,22 @@ void build_items(void) {
     v.push_back(toggle(P_ACCESS, "Infinite arrows", "Shooting a bow uses up no arrows. You still need one to shoot.",
                        [](const Item &) { return (int)g_settings.infinite_arrows; },
                        [](const Item &, int x) { g_settings.infinite_arrows = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Show weak points",
+                       "Highlights enemy weak points while aiming a bow.",
+                       [](const Item &) { return (int)g_settings.bow_weak_point_ui; },
+                       [](const Item &, int x) { g_settings.bow_weak_point_ui = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Show distance",
+                       "Shows the distance in metres next to highlighted weak points.",
+                       [](const Item &) { return (int)g_settings.bow_weak_point_dist; },
+                       [](const Item &, int x) { g_settings.bow_weak_point_dist = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Auto-aim weak points",
+                       "Pulls the bow reticle toward a nearby enemy weak point.",
+                       [](const Item &) { return (int)g_settings.bow_auto_aim; },
+                       [](const Item &, int x) { g_settings.bow_auto_aim = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Arrow homing",
+                       "Guides arrows in flight toward a locked enemy weak point.",
+                       [](const Item &) { return (int)g_settings.bow_arrow_homing; },
+                       [](const Item &, int x) { g_settings.bow_arrow_homing = x; }, 0));
     v.push_back(toggle(P_ACCESS, "Cooking great success",
                        "Every dish cooked at a cooking pot is a great success, with its bonus effect.",
                        [](const Item &) { return (int)g_settings.cook_great_success; },
@@ -2424,9 +2440,32 @@ void game_items_f1_rows(int which) {
                : which == 2 ? std::size(k_f1_access)
                             : std::size(k_f1_assists);
     int page = which == 0 ? P_GAMEPLAY : which == 1 ? P_CONTROLS : P_ACCESS;
-    for (size_t t = 0; t < n; t++)  // (in this list's order)
+    for (size_t t = 0; t < n; t++) {  // (in this list's order)
         for (const Item &it : g_items)
             if (it.page == page && !strcmp(it.title, titles[t])) { f1_item_row(it); break; }
+        if (which == 3 && !strcmp(titles[t], "Infinite arrows")) {
+            static bool bow_assist_open = false;
+            if (opt_action("Bow headshot assist", bow_assist_open ? "-" : "+",
+                           "Expand bow headshot assist options."))
+                bow_assist_open = !bow_assist_open;
+            if (bow_assist_open) {
+                opt_indent(+1);
+                if (opt_toggle("Show weak points", &g_settings.bow_weak_point_ui, false,
+                               "Highlights enemy weak points while aiming a bow."))
+                    settings_save();
+                if (opt_toggle("Show distance", &g_settings.bow_weak_point_dist, false,
+                               "Shows the distance in metres next to highlighted weak points."))
+                    settings_save();
+                if (opt_toggle("Auto-aim weak points", &g_settings.bow_auto_aim, false,
+                               "Pulls the bow reticle toward a nearby enemy weak point."))
+                    settings_save();
+                if (opt_toggle("Arrow homing", &g_settings.bow_arrow_homing, false,
+                               "Guides arrows in flight toward a locked enemy weak point."))
+                    settings_save();
+                opt_indent(-1);
+            }
+        }
+    }
 }
 
 // The game gets no A while the Achievements page is up (runtime/hle/input.c): A on a row would move the cursor onto

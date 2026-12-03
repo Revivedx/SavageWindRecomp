@@ -27,6 +27,7 @@
 #include "../prof.h"
 #include "../pc_cursor.h"
 #include "../pc_bow.h"
+#include "../bow_aim.h"
 #include "../sheikah_cursor.h"
 #include "../game_flags.h"
 #include "../quick_drop_action.h"
@@ -453,6 +454,9 @@ static uint64_t aim_cam_lr(void) {
     return lr;
 }
 
+static bool bow_drawn(void);
+bool input_bow_aiming(void);
+
 // tools/patches.py _cam_stick: the camera's stick input (two floats at out) when the mouse gives it; 0: the stick's
 int rt_cam_stick(uint64_t out, uint64_t lr) {
     cam_read_ns = plat_now_ns();
@@ -490,7 +494,16 @@ int rt_cam_stick(uint64_t out, uint64_t lr) {
         if (aim_x * aim_x + aim_y * aim_y < AIM_MIN_INPUT * AIM_MIN_INPUT) vx = vy = 0;
         else vx = aim_x, vy = aim_y, aim_x = aim_y = 0;
     }
-    v[0] = rev & 1 ? -vx : vx, v[1] = rev & 2 ? -vy : vy;
+    vx = rev & 1 ? -vx : vx;
+    vy = rev & 2 ? -vy : vy;
+    float pull_x = 0.0f, pull_y = 0.0f;
+    if (input_bow_aiming() && bow_aim_camera_pull(&pull_x, &pull_y)) {
+        float user_mag = hypotf(vx, vy);
+        float w = user_mag > 1.2f ? 0.25f : 1.0f;
+        vx += pull_x * w;
+        vy += pull_y * w;
+    }
+    v[0] = vx, v[1] = vy;
     return 1;
 }
 
@@ -504,9 +517,16 @@ void rt_cam_reverse(int axis, int on) {
 // tools/patches.py _cam_stick_end: the stick's value for the camera, as the game worked it out (the mouse's doesn't come
 // here). Controls > Controller camera speed: faster than the game's top speed, as it scales the value past full tilt.
 void rt_cam_stick_end(uint64_t out) {
-    if (!g_settings.stick_cam_on) return;
     float *v = (float *)(uintptr_t)out;
-    v[0] *= g_settings.stick_cam_x / 100.0f, v[1] *= g_settings.stick_cam_y / 100.0f;
+    if (g_settings.stick_cam_on)
+        v[0] *= g_settings.stick_cam_x / 100.0f, v[1] *= g_settings.stick_cam_y / 100.0f;
+    float pull_x = 0.0f, pull_y = 0.0f;
+    if (input_bow_aiming() && bow_aim_camera_pull(&pull_x, &pull_y)) {
+        float user_mag = hypotf(v[0], v[1]);
+        float w = user_mag > 0.65f ? 0.25f : 1.0f;
+        v[0] += pull_x * w;
+        v[1] += pull_y * w;
+    }
 }
 
 // tools/patches.py _cam_pitch: the chase-like cameras' vertical part, to be squared (0) or, from the mouse, scaled (1)
@@ -530,14 +550,26 @@ uint32_t rt_cam_pitch_scale(uint32_t lat, uint32_t lng) {
 
 // Link's bow is drawn: in 1.9.0 the bow's state machine is at the player + 0x1f8c (0 idle, 1 nocking, 2 drawing or
 // held drawn, 3 shot, 4 nocking again); guest memory read as it is, checked to lie in the heap
-static bool bow_drawn(void) {
-    if (!g_site.player_info || !g_game_version || strcmp(g_game_version, "1.9.0")) return false;
+static uint32_t bow_state(void) {
+    if (!g_site.player_info || !g_game_version || strcmp(g_game_version, "1.9.0")) return 0;
     uint64_t pinfo = *(const volatile uint64_t *)(uintptr_t)g_site.player_info;
-    if (pinfo < HEAP_BASE || pinfo + 0x68 > HEAP_BASE + HEAP_MAX) return false;
+    if (pinfo < HEAP_BASE || pinfo + 0x68 > HEAP_BASE + HEAP_MAX) return 0;
     uint64_t player = *(const volatile uint64_t *)(uintptr_t)(pinfo + 0x60);
-    if (player < HEAP_BASE || player + 0x1f90 > HEAP_BASE + HEAP_MAX) return false;
-    uint32_t state = *(const volatile uint32_t *)(uintptr_t)(player + 0x1f8c);
+    if (player < HEAP_BASE || player + 0x1f90 > HEAP_BASE + HEAP_MAX) return 0;
+    return *(const volatile uint32_t *)(uintptr_t)(player + 0x1f8c);
+}
+
+static bool bow_drawn(void) {
+    uint32_t state = bow_state();
     return state >= 1 && state <= 4;
+}
+
+// Strict bow-aiming check for bow headshot assist: Link must be actively nocking or drawing/holding the bow drawn
+// (state 1 or 2; excludes idle 0, post-shot 3, and non-aiming states), and not in menus/pause.
+bool input_bow_aiming(void) {
+    if (pc_menu_active || menu_input_captured()) return false;
+    uint32_t state = bow_state();
+    return state == 1 || state == 2;
 }
 
 // Link aims: the bow drawn, or an aiming camera (the scope, a held item to throw) turned in the last quarter second.

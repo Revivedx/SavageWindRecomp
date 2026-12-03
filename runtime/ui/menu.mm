@@ -40,6 +40,7 @@ extern "C" {
 #include "../amiibo.h"
 #include "../benchmark.h"
 #include "../bookmarks.h"
+#include "../bow_aim.h"
 #include "../collectibles.h"
 #include "../control.h"
 #include "../control_places.h"
@@ -3410,6 +3411,40 @@ static void link_health_draw(ImGuiIO &io, float scale) {
     dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y), col, buf);
 }
 
+static void bow_aim_overlay_draw(ImGuiIO &io, float scale) {
+    BowAimMarker markers[BOW_AIM_MAX_MARKERS];
+    int n = bow_aim_overlay_markers(io.DisplaySize.x, io.DisplaySize.y, markers);
+    if (n <= 0) return;
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    for (int i = 0; i < n; i++) {
+        const BowAimMarker &m = markers[i];
+        ImVec2 c(m.x, m.y);
+        float r = m.locked ? fmaxf(m.radius, 10.0f * scale) : fmaxf(m.radius, 7.0f * scale);
+        if (g_settings.bow_weak_point_ui) {
+            if (m.locked) {
+                dl->AddCircleFilled(c, r, IM_COL32(255, 95, 65, 42), 32);
+                dl->AddCircle(c, r, IM_COL32(255, 110, 70, 235), 32, 2.4f * scale);
+                dl->AddCircleFilled(c, 3.0f * scale, IM_COL32(255, 240, 180, 245), 12);
+                float t0 = r + 2.0f * scale, t1 = r + 7.0f * scale, w = 2.0f * scale;
+                dl->AddLine(ImVec2(c.x - t1, c.y), ImVec2(c.x - t0, c.y), IM_COL32(255, 225, 120, 230), w);
+                dl->AddLine(ImVec2(c.x + t0, c.y), ImVec2(c.x + t1, c.y), IM_COL32(255, 225, 120, 230), w);
+                dl->AddLine(ImVec2(c.x, c.y - t1), ImVec2(c.x, c.y - t0), IM_COL32(255, 225, 120, 230), w);
+                dl->AddLine(ImVec2(c.x, c.y + t0), ImVec2(c.x, c.y + t1), IM_COL32(255, 225, 120, 230), w);
+            } else {
+                dl->AddCircle(c, r, IM_COL32(255, 225, 110, 115), 24, 1.5f * scale);
+            }
+        }
+        if (g_settings.bow_weak_point_dist) {
+            char buf[24];
+            snprintf(buf, sizeof buf, "%d%c", (int)lroundf(m.dist), 'm');
+            ImVec2 tp(c.x + r + 6.0f * scale, c.y - 8.0f * scale);
+            ImU32 col = m.locked ? IM_COL32(255, 240, 175, 245) : IM_COL32(255, 225, 140, 175);
+            dl->AddText(ImVec2(tp.x + 1.0f, tp.y + 1.0f), IM_COL32(0, 0, 0, m.locked ? 210 : 140), buf);
+            dl->AddText(tp, col, buf);
+        }
+    }
+}
+
 static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bool *gyro_show = NULL, GyroScene *gyro = NULL) {
     if (int page = g_page_open_request.exchange(-1); page >= 0) {
         extern int g_tab_request_ext;
@@ -3423,7 +3458,7 @@ static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bo
     if (pointer_hover) *pointer_hover = hover;
     if (gyro_show) *gyro_show = gyro_on;
     return g_open.load() || g_kbd.load() == 1 || g_sizes.load() || console_is_open() || gyro_on || hover ||
-           g_settings.perf_overlay != PERF_OFF || g_settings.show_health || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
+           g_settings.perf_overlay != PERF_OFF || g_settings.show_health || bow_aim_overlay_needed() || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
            collect_map_shown() || ach_ui_active() || bench_hud_visible() || SDL_GetTicks() < g_notice_until.load();
 }
 
@@ -3511,6 +3546,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 
     if (g_settings.perf_overlay != PERF_OFF) perf_overlay_draw(io, scale);
     if (!open && !kbd && !sizes && !con) link_health_draw(io, scale);
+    if (!open && !kbd && !sizes && !con && bow_aim_overlay_needed()) bow_aim_overlay_draw(io, scale);
     if (!open && !kbd && !sizes && !con && bench_hud_visible()) bench_ui_overlay(io.DisplaySize.x, io.DisplaySize.y, scale);
     ach_ui_toasts(io.DisplaySize.x, io.DisplaySize.y, scale);
 #ifndef SW_METAL

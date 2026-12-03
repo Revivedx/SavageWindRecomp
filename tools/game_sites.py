@@ -472,6 +472,13 @@ SITES = [
     # the pouch taking arrows off for the player's bow (tools/patches.py _remove_arrows; Accessibility > Infinite arrows)
     Site('pouch_remove_arrows', 'code', 'd101c3ff a9017bfd a9026ffc a90367fa a9045ff8 a90557f6 a9064ff4 910043fd '
          '90000008/9f00001f aa0003f3 f9400108/ffc003ff aa0103e0', 0),
+    # bow headshot assist (tools/patches.py _enemy_life_tick, _arrow_move_enter, _arrow_fly_tick; runtime/bow_aim.c):
+    # DamageMgr's per-frame life tick, its weak-point helper, and ArrowMove's unified enter/flight hooks.
+    Site('enemy_life_tick', 'code', 'd10143ff a9027bfd f9001bf5 a9044ff4 910083fd f9400c08 aa0003f4 f942b908', 0),
+    Site('calc_weak_point_pos', 'code', 'd101c3ff a9037bfd a9045ff8 a90557f6 a9064ff4 9100c3fd f9400c17 aa0303f3', 0),
+    Site('arrow_move_enter', 'code', '52801fe8 39050268 f9401268 39400108 39052a68 a9414ff4 a8c27bfd d65f03c0', 4),
+    Site('arrow_fly_tick', 'code', '94000000/fc000000 f9400668 910093e1 2a1f03e2 bd43a500 bd43b501 bd43c502 90000008/9f00001f', 0),
+    Site('rb_set_linear_vel', 'code', 'fc1d0fe8 a9017bfd a9024ff4 910043fd 1e204008 2d400420 bd400822 aa0003f3', 0),
     # sead::LookAtCamera::doUpdateMatrix (tools/patches.py _lookat_update): its first load of the eye (+0x38); eye,
     # at (+0x44) and up (+0x50) make the view matrix written to x1 (free camera, runtime/hle/freecam.c)
     Site('lookat_update', 'code', '2d470801 2d480c00 1e232020 2d491404 1e240440 1e250400 54000000/ff00001f 1e233823', 0),
@@ -738,6 +745,7 @@ OPTIONAL_GROUPS = [
     ('tree_ranges',),
     ('act_hold', 'act_trig', 'act_masks'),
     ('pouch_remove_arrows',),
+    ('enemy_life_tick', 'calc_weak_point_pos', 'arrow_move_enter', 'arrow_fly_tick', 'rb_set_linear_vel'),  # (bow headshot assist: without them it does nothing)
     ('no_wear_store',),
     ('no_wear_hit', 'no_wear_ret'),
     ('link_life_store', 'link_life_tick'),
@@ -1028,6 +1036,11 @@ KNOWN = {
         'act_trig': 0x7000d16f74,
         'act_masks': 0x70016d89b4,
         'pouch_remove_arrows': 0x7000d93814,
+        'enemy_life_tick': 0x7000b952b8,
+        'calc_weak_point_pos': 0x7000b8dba0,
+        'arrow_move_enter': 0x70005edb50,
+        'arrow_fly_tick': 0x70005edcdc,
+        'rb_set_linear_vel': 0x70012d3210,
         'no_wear_store': 0x7000d93d50,
         'no_wear_hit': 0x7000b9542c,
         'no_wear_ret': 0x70007b09f4,

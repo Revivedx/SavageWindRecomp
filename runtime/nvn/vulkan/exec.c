@@ -39,6 +39,7 @@
 #include "record.h"
 #include "../renderer.h"
 #include "../../settings.h"
+#include "../../bow_aim.h"
 #include "../../color_grade.h"
 #include "../../colour_vision.h"
 #include "../output_scale.h"
@@ -11784,6 +11785,13 @@ static void fg_before_draw(void) {
 }
 
 static void fg_draw(Prog *pr, CmdRec *r) {
+    if (bow_aim_any_enabled() && st.rt.depth && vk_texture_scale_group(st.rt.depth) == RS_SCENE) {
+        Range u = st.ubuf[0][0];
+        const float *f = (const float *)(uintptr_t)u.addr;
+        if (u.addr && u.size >= FG_CAMERA_FLOATS * 4 && f[40] == 0 && f[41] == 0 && f[42] == -1 && f[43] == 0 &&
+            f[57] > 10001 && f[56] > 0)
+            bow_aim_set_camera(f + 12, f[33]);
+    }
     if (!g_fg_want && !dlss_wanted() && !rt_xess()) return;  // (DLSS's and XeSS's camera vectors: dlss_scene and
                                                              //  fsr3_scene's XeSS branch make them the same way)
     if (st.rt.depth && vk_texture_scale_group(st.rt.depth) == RS_SCENE) {

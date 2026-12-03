@@ -274,6 +274,10 @@ typedef struct {
     bool no_weapon_wear;    // weapons, bows and shields lose no durability and never break
     int weapon_wear;         // how fast they wear out otherwise, percent of the game's (WEAPON_WEAR_MIN..MAX)
     bool infinite_arrows;    // shooting a bow takes no arrows from the pouch
+    bool bow_weak_point_ui;  // highlight enemy weak points while aiming a bow (bow_aim.c)
+    bool bow_weak_point_dist;// show distance next to highlighted weak points (bow_aim.c)
+    bool bow_auto_aim;       // pull the bow reticle onto a nearby weak point (bow_aim.c)
+    bool bow_arrow_homing;   // steer player arrows in flight toward a locked weak point (bow_aim.c)
     bool infinite_stamina;   // the stamina wheel never goes down
     int stamina_drain;       // percent of stamina drained (DAMAGE_CHOICES)
     bool infinite_rupees;    // the wallet is kept at 9999 rupees (runtime/rupees.c)

@@ -1339,6 +1339,35 @@ def _remove_arrows(gen, a):
             f'  /* {a:#x}: sub sp, sp, #0x70 (remove arrows: none with Infinite arrows) */')
 
 
+# Bow headshot assist (runtime/bow_aim.c): track active enemies' weak-point world positions from DamageMgr's per-frame
+# life tick (1.9.0 0x7000b952b8) using the game's own calcWeakPointPos helper (0x7000b8dba0), and adjust a player
+# arrow's launch direction in Arrow::shoot (0x700092cfbc) when aimed near a weak point.
+
+def _enemy_life_tick(gen, a):
+    assert _word(gen, a) == _sub_sp(0x50), hex(_word(gen, a))
+    calc = gen.sites['calc_weak_point_pos']
+    return ('{ extern void rt_bow_aim_track_enemy(Cpu *, uint64_t); '
+            f'rt_bow_aim_track_enemy(c, {calc:#x}ull); c->sp -= 0x50; }}'
+            f'  /* {a:#x}: sub sp, sp, #0x50 (DamageMgr life tick: bow headshot tracking) */')
+
+
+def _arrow_move_enter(gen, a):
+    assert _word(gen, a) == 0x39052a68, hex(_word(gen, a))  # strb w8, [x19, #0x14a]
+    return ('{ extern void rt_bow_aim_arrow_enter(Cpu *); '
+            'ST8(c->x[19] + 0x14a, (uint8_t)c->x[8]); rt_bow_aim_arrow_enter(c); }'
+            f'  /* {a:#x}: strb w8, [x19, #0x14a] (ArrowMove::enter: bow headshot launch + guidance) */')
+
+
+def _arrow_fly_tick(gen, a):
+    w = _word(gen, a)
+    assert w >> 26 == 0x25, hex(w)  # bl <ArrowMove::calcMove>
+    t = a + sext(w & 0x3FFFFFF, 26) * 4
+    set_vel = gen.sites['rb_set_linear_vel']
+    return (f'{{ extern void rt_bow_aim_guide_arrow(Cpu *, uint64_t); extern void f_{t:x}(Cpu *); '
+            f'rt_bow_aim_guide_arrow(c, {set_vel:#x}ull); c->x[30] = {a + 4:#x}ull; f_{t:x}(c); }}'
+            f'  /* {a:#x}: bl {t:#x} (ArrowMove::calc: in-flight bow headshot guidance) */')
+
+
 # Accessibility > Unbreakable weapons (runtime/assists.c rt_keep_wear, rt_no_wear; from #296). The pouch's setter for
 # an equipped item's value (type w22: 0 weapon, 1 bow, 2 arrows, 3 shield; new value w20; the item x11, value at
 # +0x20) is where a hit's wear lands, in hundredths (1700 = 17). The runtime keeps the old value when the new one is
@@ -1896,6 +1925,9 @@ PATCHES = {
     'act_hold': _act_query(0),
     'act_trig': _act_query(1),
     'pouch_remove_arrows': _remove_arrows,
+    'enemy_life_tick': _enemy_life_tick,
+    'arrow_move_enter': _arrow_move_enter,
+    'arrow_fly_tick': _arrow_fly_tick,
     'no_wear_store': _no_wear,
     'no_wear_hit': _no_wear_hit,
     'link_life_store': _link_life,

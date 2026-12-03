@@ -684,6 +684,10 @@ void settings_load(void) {
         else if (!strcmp(key, "no_weapon_wear")) g_settings.no_weapon_wear = atoi(val) != 0;
         else if (!strcmp(key, "weapon_wear")) g_settings.weapon_wear = atoi(val);  // (percent)
         else if (!strcmp(key, "infinite_arrows")) g_settings.infinite_arrows = atoi(val) != 0;
+        else if (!strcmp(key, "bow_weak_point_ui")) g_settings.bow_weak_point_ui = atoi(val) != 0;
+        else if (!strcmp(key, "bow_weak_point_dist")) g_settings.bow_weak_point_dist = atoi(val) != 0;
+        else if (!strcmp(key, "bow_auto_aim")) g_settings.bow_auto_aim = atoi(val) != 0;
+        else if (!strcmp(key, "bow_arrow_homing")) g_settings.bow_arrow_homing = atoi(val) != 0;
         else if (!strcmp(key, "save_backups")) g_settings.save_backups = atoi(val) != 0;
         else if (!strcmp(key, "save_dir")) snprintf(g_settings.save_dir, sizeof g_settings.save_dir, "%s", strcmp(val, "default") ? val : "");
         else if (!strcmp(key, "stick_camera_speed")) g_settings.stick_cam_on = atoi(val) != 0;
@@ -1060,6 +1064,10 @@ bool settings_save_to(const char *path) {
     fprintf(f, "no_weapon_wear = %d\n", g_settings.no_weapon_wear);
     fprintf(f, "weapon_wear = %d\n", g_settings.weapon_wear);
     fprintf(f, "infinite_arrows = %d\n", g_settings.infinite_arrows);
+    fprintf(f, "bow_weak_point_ui = %d\n", g_settings.bow_weak_point_ui);
+    fprintf(f, "bow_weak_point_dist = %d\n", g_settings.bow_weak_point_dist);
+    fprintf(f, "bow_auto_aim = %d\n", g_settings.bow_auto_aim);
+    fprintf(f, "bow_arrow_homing = %d\n", g_settings.bow_arrow_homing);
     fprintf(f, "infinite_stamina = %d\n", g_settings.infinite_stamina);
     fprintf(f, "stamina_drain = %d\n", g_settings.stamina_drain);
     fprintf(f, "infinite_rupees = %d\n", g_settings.infinite_rupees);
