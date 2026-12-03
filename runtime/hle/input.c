@@ -436,6 +436,23 @@ bool rt_link_mounted(void) {
     return horse_riding() || act_cycle_live();
 }
 
+#define AIM_MIN_INPUT 0.08f  // (CameraAiming's smallest input it turns by, with a margin: rt_cam_stick)
+
+// CameraAiming's return address after its camera stick input, in 1.9.0 (the function of tools/game_sites.py
+// cam_pitch_aim; not a site of its own, which would make every player build the game library again for it): taken
+// only when the code there is the one expected (ldr s0, [sp, #0x50]; fcmp s0, #0.0), else the mouse's motion is left
+// as it is
+static uint64_t aim_cam_lr(void) {
+    static uint64_t lr = 1;
+    if (lr == 1) {
+        uint64_t at = g_game_version && !strcmp(g_game_version, "1.9.0") ? 0x7000bf0a44ull : 0;
+        const volatile uint32_t *w = (const volatile uint32_t *)(uintptr_t)at;
+        lr = at && w[0] == 0xbd4053e0u && w[1] == 0x1e202008u ? at : 0;
+        LOG("[mouse] aiming camera's input %s\n", lr ? "found: small motion held back until it turns by it" : "not found");
+    }
+    return lr;
+}
+
 // tools/patches.py _cam_stick: the camera's stick input (two floats at out) when the mouse gives it; 0: the stick's
 int rt_cam_stick(uint64_t out, uint64_t lr) {
     cam_read_ns = plat_now_ns();
@@ -459,10 +476,21 @@ int rt_cam_stick(uint64_t out, uint64_t lr) {
             LOG("[mouse]   x19%s\n", line);
         }
     }
-    if (!mouse) return 0;
+    static float aim_x, aim_y;  // (CameraAiming: the motion held back, below)
+    if (!mouse) { aim_x = aim_y = 0; return 0; }
     float *v = (float *)(uintptr_t)out;
     int rev = cam_reverse;
-    v[0] = rev & 1 ? -cam_vx : cam_vx, v[1] = rev & 2 ? -cam_vy : cam_vy;
+    float vx = cam_vx, vy = cam_vy;
+    // CameraAiming (the bow, its zoom, the scope, the camera rune) turns by the angle between its view and the view
+    // turned by the input, which loses a turn under about 0.07 degrees: a frame's input under ~0.065 (a stick's
+    // slightest tilt at 30 fps is more) turned it not at all, so slow, fine aiming with the mouse stood still (#1256).
+    // Such motion is added up here until the camera can turn by it.
+    if (lr == aim_cam_lr() && lr) {
+        aim_x += vx, aim_y += vy;
+        if (aim_x * aim_x + aim_y * aim_y < AIM_MIN_INPUT * AIM_MIN_INPUT) vx = vy = 0;
+        else vx = aim_x, vy = aim_y, aim_x = aim_y = 0;
+    }
+    v[0] = rev & 1 ? -vx : vx, v[1] = rev & 2 ? -vy : vy;
     return 1;
 }
 

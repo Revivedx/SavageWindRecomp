@@ -2741,7 +2741,11 @@ static float sampler_aniso(const NvnSamplerDesc *d, bool aniso_ok) {
     return fminf((float)(1 << a), g_vk.props.limits.maxSamplerAnisotropy);
 }
 
-static float sampler_user_lod_bias(const NvnSamplerDesc *d) {
+// Video > Texture sharpness. The caller (exec.c) asks for it only for the game's own textures, not for those the GPU
+// draws (#1357): Vulkan adds a sampler's bias to explicit-level lookups too, and BOTW reads the mip chains it renders
+// (the scene's luminance for the exposure, the blurred captures, the reflection cube maps) by level, so with Ultra
+// they read the wrong level and Link, NPCs and fog changed brightness and colour with the camera.
+float vk_user_lod_bias(const NvnSamplerDesc *d) {
     if (d->min_filter <= 1 || d->compare_mode) return 0.0f;
     if (g_settings.tex_lod_bias == TEX_LOD_SHARP) return -0.5f;
     if (g_settings.tex_lod_bias == TEX_LOD_SHARPER) return -1.0f;
@@ -2759,8 +2763,7 @@ static VkSampler sampler_create(const NvnSamplerDesc *d, float aniso);
 
 VkSampler vk_sampler(NvnSamplerDesc *d, bool aniso_ok, float bias) {
     float an = sampler_aniso(d, aniso_ok);
-    float user_bias = sampler_user_lod_bias(d);
-    float total_bias = bias + user_bias;
+    float total_bias = bias;
     if (d->min_filter <= 1) total_bias = 0;  // (no mip levels: nothing to bias)
     int k = aniso_ok ? 1 : 0;
     void **slot = total_bias != 0 ? &d->backend_bias[k] : aniso_ok ? &d->backend : &d->backend_plain;

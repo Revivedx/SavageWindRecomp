@@ -94,6 +94,10 @@ static uint64_t upload_unflushed;
 static uint64_t stat_sets, stat_sets_reused;  // descriptor sets asked for / shared with an identical one
 static struct { NvnTexture *t; TexBackend *img; float sx, sy; } scene_up;
 static NvnTexture *scene_depth;
+// The scene's depth targets by size, as drawn in the frame `frame` (renderer_present_count): with the game's dynamic
+// resolution the scene has a target of its own per size, and a frame whose world camera wasn't found (cam_best) still
+// finds the depth of the scene's size here (DLSS / XeSS: dlss_scene; #1346)
+static struct { NvnTexture *t; uint32_t w, h; uint64_t frame; } scene_depths[4];
 // SAVAGEWIND_VK_PROF=1: render-thread time per category in the fps log (exec = whole command lists, draw = draw(),
 // sets = descriptor sets incl. cbuf copies, vtx = index scan + vertex copies, submit = vkQueueSubmit2)
 static int prof = -1;
@@ -2481,6 +2485,15 @@ static void begin_pass(void) {
         for (int i = 0; i < st.rt.ncolor; i++) {
             if (st.rt.color[i] && vk_texture_scale_group(st.rt.color[i]) == RS_SCENE) {
                 scene_depth = st.rt.depth;
+                TexBackend *sdb = vk_tex(st.rt.depth, false);
+                if (sdb && sdb->image) {
+                    int k = 0;  // (its size's entry, else the oldest)
+                    for (int j = 0; j < 4; j++)
+                        if (scene_depths[j].w == sdb->width && scene_depths[j].h == sdb->height) { k = j; break; }
+                        else if (scene_depths[j].frame < scene_depths[k].frame) k = j;
+                    scene_depths[k].t = st.rt.depth, scene_depths[k].w = sdb->width, scene_depths[k].h = sdb->height;
+                    scene_depths[k].frame = renderer_present_count();
+                }
                 break;
             }
         }
@@ -4949,13 +4962,17 @@ static void resolve_feedback(Prog *pr) {
             }
             // (once: reused past draws into the target since - that is its point, a pass break and a copy saved each
             // time, ~450 a frame in the open world: refusing every one took Mali-G610 from 30 to 7 FPS. But not for
-            // targets of the formats in SAVAGEWIND_VK_ONCE_STRICT_FMT (NVN format codes, default 0xa,0x25: R32F and
-            // RGBA16F), nor past a clear of the target (fbk.snap_cleared): every few seconds BOTW makes ~155
+            // targets of the formats in SAVAGEWIND_VK_ONCE_STRICT_FMT (NVN format codes, default 0xa,0x25,0x38: R32F,
+            // RGBA16F and 0x38), nor past a clear of the target (fbk.snap_cleared): every few seconds BOTW makes ~155
             // more draws with a shader that samples its bound 1600x900 R32F target, drawn into since its snapshot - the
             // frames where the water lost its sky reflection - and waterfall base refraction samples the RGBA16F
             // target after earlier passes drew into it (#848). SAVAGEWIND_VK_ONCE_STRICT=1: not past any write; =0: past
             // anything, as before. SAVAGEWIND_DEBUG_ONCE=1: the reuses by what came between and by format, every 2 s.)
-            // Video > Scene copies, Fast (Automatic): the formats in SAVAGEWIND_VK_ONCE_FRAME_FMT (default 0x25, RGBA16F)
+            // Polaris (RX 570 / 580, AMD's driver and RADV alike, #1398): the water's refraction read a 0x38 target's
+            // snapshot from before the terrain beside it was drawn, a see-through ghost of the bank over the water at the
+            // Great Plateau's snowy lake; 0x38 is strict and once a frame too (RTX 3060 with the loops off: the ghost
+            // gone, the frame rate the same, ~35% more copies).
+            // Video > Scene copies, Fast (Automatic): the formats in SAVAGEWIND_VK_ONCE_FRAME_FMT (default 0x25,0x38)
             // are new past a later pass's write once a frame for each shader that reads them, not at every such read.
             // At every one, ~100 copies of the 1920x1080 scene a frame in the open world, most of them for two shaders
             // that read it ~30 and ~15 times a frame between other passes, and each copy broke the pass: the R32F target
@@ -4967,7 +4984,7 @@ static void resolve_feedback(Prog *pr) {
                 const char *e = getenv("SAVAGEWIND_VK_ONCE_STRICT"), *f = getenv("SAVAGEWIND_VK_ONCE_STRICT_FMT");
                 strict = e ? atoi(e) : 2;  // (2: by format and past clears)
                 odbg = getenv("SAVAGEWIND_DEBUG_ONCE") != NULL;
-                if (!f) f = "0xa,0x25";
+                if (!f) f = "0xa,0x25,0x38";
                 for (const char *q = f; *q && nsf < 8;) {
                     char *end;
                     unsigned long v = strtoul(q, &end, 0);
@@ -4978,7 +4995,7 @@ static void resolve_feedback(Prog *pr) {
                 LOG("[vk] once-a-frame snapshots not reused past a write for %d format(s) (first %#x), strict %d\n", nsf,
                     nsf ? sfmt[0] : 0, strict);
                 const char *g = getenv("SAVAGEWIND_VK_ONCE_FRAME_FMT");
-                if (!g) g = "0x25";
+                if (!g) g = "0x25,0x38";
                 for (const char *q = g; *q && nff < 8;) {
                     char *end;
                     unsigned long v = strtoul(q, &end, 0);
@@ -5369,12 +5386,10 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
             static float crop[0x10000 / 4];
             uint64_t n = size > sizeof crop ? sizeof crop : size;
             memcpy(crop, g, n);
-            // (the Camera rune's picture is a capture of the whole picture too, but a 16:9 one: on a wider window it
-            // came out squeezed, the scene beside the frame in it, #1251; while the rune is open it gets the crop)
-            extern bool rt_camera_rune_active(void);
-            bool photo = shape > 1 && rt_camera_rune_active() && crop[24] >= 0.999f && crop[25] >= 0.999f;
-            if (photo) crop[24] /= shape;
-            if (photo || hud_capture_crop(crop, shape, hud_layout_dy(shape))) {
+            // (the Camera rune's picture is a whole-picture capture too and is left whole: what it reads already holds
+            // the 16:9 frame. Cropped by the window's shape it showed the middle quarter of the frame, stretched, at
+            // 32:9 with Fill wide screens on, #1251)
+            if (hud_capture_crop(crop, shape, hud_layout_dy(shape))) {
                 *out = ubo_span(vk_transient_copy(crop, n, 256), n);
                 return true;
             }
@@ -7479,6 +7494,7 @@ void vk_exec_reset(void) {
     g_cs_n = 0;
     gcopy_gen++;
     scene_depth = NULL;
+    memset(scene_depths, 0, sizeof scene_depths);
     scene_up.t = NULL;
     hc_free();  // (before the import goes: the copy mirrors it)
     if (gmem_buf) {
@@ -7667,8 +7683,12 @@ static void texture_info_(int stage, ShaderInfo *si, int i, VkDescriptorImageInf
         }
     }
     float bias = material && stage == 1 && ps.mvec >= 0 && rt_jitter_on() ? scene_mip_bias : 0;
-    if (h && st.spool && tsc < (uint32_t)st.spool->count)
-        smp = vk_sampler(&((NvnSamplerDesc *)st.spool->entries)[tsc], aniso_ok, bias);
+    if (h && st.spool && tsc < (uint32_t)st.spool->count) {
+        NvnSamplerDesc *sd = &((NvnSamplerDesc *)st.spool->entries)[tsc];
+        // (Texture sharpness: the game's own textures only, not cube maps - read by level for reflections, #1357)
+        if (material && st_->type != TEXTYPE_CUBE && st_->type != TEXTYPE_CUBE_ARRAY) bias += vk_user_lod_bias(sd);
+        smp = vk_sampler(sd, aniso_ok, bias);
+    }
     if (menu_tex && h && st.spool && tsc < (uint32_t)st.spool->count) {
         // Sharper menus: the game's own sampler, as some of these textures tile, but filtering between the mip levels
         // the enlarged image has and the game doesn't know of
@@ -12143,6 +12163,13 @@ static TexBackend *dlss_scene(VkCommandBuffer cb, TexBackend *color, uint32_t ow
     if (!of_storage) return NULL;
     int best = cam_best(color->width, color->height);
     TexBackend *db = best >= 0 ? vk_tex(fg.cand[best].depth, true) : scene_depth ? vk_tex(scene_depth, true) : NULL;
+    if (best < 0 && (!db || db->width != color->width || db->height != color->height))
+        for (int j = 0; j < 4; j++)  // (no world camera this frame: the scene's own depth of its size, drawn this frame)
+            if (scene_depths[j].t && scene_depths[j].frame == renderer_present_count() &&
+                scene_depths[j].w == color->width && scene_depths[j].h == color->height) {
+                db = vk_tex(scene_depths[j].t, true);
+                break;
+            }
     if (!db || !db->image || !(db->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || db->width != color->width ||
         db->height != color->height) {
         static int warned;
@@ -13122,8 +13149,8 @@ static void exec_list(uint64_t handle, int depth) {
             // The game times its GPU work with these (two per frame) and picks its 3D resolution from that (docked:
             // 1600x900 down to 1280x720, a scene target of its own per size). Timed here they measured our command
             // translation, not GPU work, and the open world dropped to 1280x720 times the internal-resolution
-            // scale. A PC GPU does that work in a fraction of the Switch's time: every counter of a presented frame
-            // gets the same timestamp (no GPU time), so the game keeps 1600x900. Video > Advanced > Dynamic
+            // scale. A PC GPU does that work in a fraction of the Switch's time: every counter of one of the game's
+            // frames gets the same timestamp (no GPU time), so the game keeps 1600x900. Video > Advanced > Dynamic
             // resolution (on with the Potato preset), or SAVAGEWIND_VK_COUNTER=live: the time of each counter (as
             // before): the game lowers its 3D resolution when the frame takes long.
             uint64_t *out = (uint64_t *)(uintptr_t)r->x[1];
@@ -13137,7 +13164,8 @@ static void exec_list(uint64_t handle, int depth) {
                     st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->height : st.rt.depth ? st.rt.depth->height : 0);
             static int frozen = -1;
             if (frozen < 0) { const char *e = getenv("SAVAGEWIND_VK_COUNTER"); frozen = !e || strcmp(e, "live"); }
-            static uint64_t frame_seen = ~0ull, frame_ts;
+            static uint64_t frame_ts;
+            static uint32_t last_type = ~0u;
             extern uint64_t vk_frame_counter(void);
             // The game's own counters used to drive Video > Advanced > Dynamic resolution from its GPU timings, but on
             // a PC they measure our command translation, not the GPU's work. They stay frozen: that setting is now
@@ -13145,7 +13173,13 @@ static void exec_list(uint64_t handle, int depth) {
             // 1600x900 and our own scale decides how small the scene actually draws. SAVAGEWIND_VK_COUNTER=live:
             // as before, for testing the game's own behaviour.
             bool fixed = frozen;
-            if (fixed && vk_frame_counter() != frame_seen) { frame_seen = vk_frame_counter(); frame_ts = SDL_GetTicksNS(); }
+            // (the time is taken at the first of a frame's start counters - type 16, then its timestamps, type 0: 16 16
+            // 0 0 0 - not at our presents, which come from the game's own present call and not in order with these
+            // lists: a present between a frame's start and end counters gave the pair a whole frame's time, after a
+            // hitch the game dropped its 3D resolution to 1280x720 for a while, and DLSS, finding no world depth of
+            // that size, sent those frames through FSR 1 - the distance lost its haze for a moment, #1346)
+            if (fixed && ((type == 16 && last_type != 16) || !frame_ts)) frame_ts = SDL_GetTicksNS();
+            if (type == 0 || type == 16) last_type = type;
             uint64_t ts = fixed ? frame_ts : SDL_GetTicksNS();
             if (type == 1 && out && oq_on() && !(!g_settings.lens_flare && report_is_sun(r))) {  // SAMPLES_PASSED: written once the queries' submission is done
                 pthread_mutex_lock(&readback_lock);
