@@ -5437,13 +5437,6 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
                   ((hud_scope.kind & HUD_MAP) ? map_flipped && g_cur_fs_hash != UINT64_C(0xc94630386244616e) :
                    (hud_scope.kind & HUD_MINIMAP) ? minimap_flipped && !minimap_terrain_draw : true);
     float mirror_dx = !mirror ? 0 : hud_mirror_dx(hud_mirror_anchor - (hud_scope.kind & HUD_MINIMAP ? minimap_centre : 0));
-    // The world map's stamps (#514) and its other 2D sprites: no projection, four values of their own (a stamp: its
-    // place in the stamp atlas), then a 2D transform straight to clip space, the sprite's place on the 16:9 screen (rows
-    // x: scale 0 0 offset, y: 0 scale 0 offset, 0 0 0 -1). (The same shader's whole-screen quads, scale 2, aren't.)
-    // The minimap in play draws the stamps with the same sprites (fs b520e54424fafa3e in 1.9.0). They narrow the same
-    // way and then follow the minimap's panes: HUD size around the minimap's anchor and HUD at edges to the window's
-    // corner. Left as they were, a stamp sat away from its place on the minimap and drifted as Link moved, out of the
-    // minimap at a HUD size other than 100 % (16:9 too); on a 21:9 window without HUD at edges it wasn't drawn at all.
     bool full_map = framepace_map_ui(); 
     bool minimap = !full_map && !hud_native_layout() && !framepace_menu_ui() && !framepace_title_ui() &&
                    !framepace_loading_ui();
@@ -5524,20 +5517,43 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         *out = ubo_span(vk_transient_copy(buf, n, 256), n);
         return true;
     }
-    // The map's 2D sprites (map_sprite, above): unchanged they spread over the whole wider window while the map and its
-    // icons keep the 16:9 layout, so the stamps slid ~shape x faster than the map when it scrolled. On a wider window
-    // they narrow like the rest. Taller windows compress their Y scale and translation together, matching the map's
-    // projection in both the full-height layout and the centered 16:9 fallback. Mirrored world, over the flipped
+    // The world map's stamps (#514) and its other 2D sprites: no projection, four values of their own (a stamp: its
+    // place in the stamp atlas), then a 2D transform straight to clip space, the sprite's place on the 16:9 screen (rows
+    // x: scale 0 0 offset, y: 0 scale 0 offset, 0 0 0 -1). Unchanged they spread over the whole wider window while the
+    // map and its icons keep the 16:9 layout, so the stamps slid ~shape x faster than the map when it scrolled. On a
+    // wider window they narrow like the rest. Taller windows compress their Y scale and translation together,
+    // matching the map's projection in both the full-height layout and the centered 16:9 fallback. Mirrored world, over the flipped
     // terrain: the whole x row negated, which puts each on its mirrored spot whatever its quad's origin (the sprite's
     // picture flipped with it); the minimap's about the minimap's centre on the 16:9 screen, and only that (their place
     // on other window shapes and HUD sizes is the minimap stamps' own handling, above).
+    // (The same shader's whole-screen quads, scale 2, are left as they are.)
+    // The minimap in play draws the stamps with the same sprites (fs b520e54424fafa3e in 1.9.0). They narrow the same
+    // way and then follow the minimap's panes: HUD size around the minimap's anchor and HUD at edges to the window's
+    // corner. Left as they were, a stamp sat away from its place on the minimap and drifted as Link moved, out of the
+    // minimap at a HUD size other than 100 % (16:9 too); on a 21:9 window without HUD at edges it wasn't drawn at all.
     if (map_sprite && (shape != 1 || sprite_mirror)) {
         static float buf[0x10000 / 4];
         uint64_t n = size > sizeof buf ? sizeof buf : size;
         memcpy(buf, g, n);
+        if (shape > 1) buf[4] /= shape, buf[7] /= shape;
+        else if (shape < 1) buf[9] *= shape, buf[11] *= shape;
+        //
         if (sprite_mirror) buf[4] = -buf[4], buf[7] = 2 * (minimap_stamp ? minimap_centre_clip : 0) - buf[7];
         if (!minimap_stamp && shape > 1) buf[4] /= shape, buf[7] /= shape;
         else if (!minimap_stamp && shape < 1) buf[9] *= shape, buf[11] *= shape;
+        //
+        if (minimap) {  // (rows x: scale 0 0 offset, y: 0 scale 0 offset; the offset is the sprite's place)
+            float tx = buf[7], ty = buf[11];
+            float ax = hud_anchor_now(tx, edge_x, 0), ay = hud_anchor_now(ty, edge_y, 1);
+            if (hud_s != 1 && !hud_context_native(shape, tx, ty, edge_x, edge_y)) {
+                buf[4] *= hud_s, buf[7] = hud_s * buf[7] + (1 - hud_s) * ax;
+                buf[9] *= hud_s, buf[11] = hud_s * buf[11] + (1 - hud_s) * ay;
+            }
+            if (hud_edge_active && !hud_context_native(shape, tx, ty, edge_x, edge_y) && hud_edge_moves(edge_mode, ty, edge_y)) {
+                buf[7] += hud_edge_dx(ax, edge_x, shape);
+                buf[11] += hud_edge_dy(ay, edge_y, shape);
+            }
+        }
         *out = ubo_span(vk_transient_copy(buf, n, 256), n);
         return true;
     }
