@@ -5025,10 +5025,21 @@ static void resolve_feedback(Prog *pr) {
             // draws of the frames the water lost its sky reflection are one such shader, run every ~10 s: one copy more
             // on those frames. The shaders that read it every frame keep the old copy, as before (a new copy for each
             // of them, every frame, cost frames near water).
-            static struct { uint64_t fs; TexBackend *be; uint64_t frame, copied; } rd[64];  // (copied: a frame format's)
-            static int new_frames = -1;
+            // Polaris (#1398): the snow's footprints came out as dark patches. Their shader read a strict format's copy
+            // from earlier in its pass, before the snow beside them was drawn. So each shader's first stale read of a
+            // strict format in a pass takes a new copy; its later reads in that pass reuse it, and so does the shader
+            // that reads the R32F target ~34 times in one pass. SAVAGEWIND_VK_ONCE_PASS_READER=0: as before, the
+            // copy reused all pass long (SAVAGEWIND_VK_ONCE_STRICT=1 cured it as well, at 7-10 fps on an RX 570).
+            static struct { uint64_t fs; TexBackend *be; uint64_t frame, copied, pass; } rd[64];  // (copied: a frame format's)
+            static int new_frames = -1, pass_reader = -1;
             static uint64_t n_refresh, n_frame_copy;
             if (new_frames < 0) { const char *e = getenv("SAVAGEWIND_VK_ONCE_NEW_FRAMES"); new_frames = e && atoi(e) > 0 ? atoi(e) : 60; }
+            if (pass_reader < 0) {
+                const char *e = getenv("SAVAGEWIND_VK_ONCE_PASS_READER");
+                pass_reader = e ? atoi(e) != 0 : !g_vk.is_mali;  // (Mali: its pass restarts cost most, #332)
+                if (once) LOG("[vk] once-a-frame snapshots: a new copy for each shader's first stale read in a pass: %s\n",
+                              pass_reader ? "on" : "off");
+            }
             bool new_reader = false, frame_copy = false;
             if (once && (fmt_strict || fmt_frame) && !fresh && si >= 0 && strict == 2) {
                 uint64_t fr = renderer_present_count() + 1;
@@ -5039,13 +5050,14 @@ static void resolve_feedback(Prog *pr) {
                 }
                 if (k == 64) k = old;  // (full: the least recently seen goes)
                 bool same = rd[k].fs && rd[k].fs == g_cur_fs_hash && rd[k].be == src;
-                if (fmt_strict && (!same || rd[k].frame + (uint64_t)new_frames < fr)) {
+                uint64_t pass_now = ps.open && !st.rt_dirty ? ps.serial : ps.serial + 1;
+                if (fmt_strict && (!same || rd[k].frame + (uint64_t)new_frames < fr || (pass_reader && rd[k].pass != pass_now))) {
                     new_reader = true;
                     n_refresh++;
                 }
                 if (!same) rd[k].copied = 0;
                 if (fmt_frame && later && rd[k].copied != fr) frame_copy = true, rd[k].copied = fr, n_frame_copy++;
-                rd[k].fs = g_cur_fs_hash ? g_cur_fs_hash : 1, rd[k].be = src, rd[k].frame = fr;
+                rd[k].fs = g_cur_fs_hash ? g_cur_fs_hash : 1, rd[k].be = src, rd[k].frame = fr, rd[k].pass = pass_now;
             }
             bool once_ok = strict == 0 || fresh || (strict == 2 && !cleared && !(fmt_strict && (later || new_reader)) && !frame_copy);
             if (odbg && !nosnap && once && si >= 0 && existing && snap_frame[si] == renderer_present_count() + 1) {

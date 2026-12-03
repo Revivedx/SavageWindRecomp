@@ -487,9 +487,13 @@ static void restore_safety(void) {
     g_safety_saved = false;
 }
 
+// (given back 3 s after the run ends, not at once: the frame Link lands from the way back's teleport still counted
+// as a fall from the route's height now and then, and he lay on the ground, then Game Over, #1330)
+static uint64_t g_safety_until_ns;
+
 static void finish_run(void) {
     control_fly_set(false);
-    restore_safety();
+    g_safety_until_ns = plat_now_ns() + 3000000000ull;
     g_snap.phase = g_cancelled_run ? BENCH_CANCELLED : BENCH_DONE;
     menu_open_page(15);
 }
@@ -630,6 +634,7 @@ void bench_frame(uint64_t frame) {
             g_all_frames = 0;
             g_all_duration_s = 0.0;
             capture_metadata();
+            g_safety_until_ns = 0;  // (a run started within the last one's 3 s keeps its saved values)
             save_and_apply_overrides(&g_snap.cfg);
             build_route_queue(&g_snap.cfg);
             start_current_route(now);
@@ -653,6 +658,7 @@ void bench_frame(uint64_t frame) {
     }
 
     if (g_snap.phase < BENCH_TELEPORTING || g_snap.phase > BENCH_RESTORING) {
+        if (g_safety_until_ns && now >= g_safety_until_ns) g_safety_until_ns = 0, restore_safety();
         pthread_mutex_unlock(&g_lock);
         return;
     }
@@ -776,6 +782,7 @@ RT_ON_RESET(bench_reset) {
         g_overrides_saved = false;
     }
     restore_safety();
+    g_safety_until_ns = 0;
     g_snap.phase = BENCH_IDLE;
     g_pending_start = false;
     g_pending_cancel = false;
