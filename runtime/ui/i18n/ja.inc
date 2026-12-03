@@ -1706,8 +1706,6 @@ T("Shows Link's exact numeric health (quarter-hearts) on screen during play.", "
 T("HP %d / %d", "HP %d / %d")
 T("No fall damage", "落下ダメージなし")
 T("Link takes no damage from falling.", "リンクは落下でダメージを受けません。")
-T("Fixed high LOD", "高詳細を固定")
-T("Keep high-detail models at distance instead of switching to simplified LODs.", "遠くのモデルも簡略版に切り替えず、詳細なまま表示します。")
 T("Game speed", "ゲーム速度")
 T("How fast the game runs in play. 100% is the game's own.", "プレイ中のゲームの速さ。100%がゲーム本来の速さです。")
 T("Dialogue text size", "会話テキストのサイズ")

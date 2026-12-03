@@ -24,7 +24,7 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_BLOOM_SCALED", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_CACHE_DIR", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_CACHE_KEEP", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
-    {"SAVAGEWIND_CASCADE_BLEND", LF_KIND_NUMBER, LF_GROUP_PLAY, "1", "1: the sun shadow cascades blend over a band past each cut (testing; it can put sunlit slopes in shadow)."},
+    {"SAVAGEWIND_CASCADE_BLEND", LF_KIND_NUMBER, LF_GROUP_PLAY, "0", "0: the sun shadow cascades meet on the game's own line instead of blending over a band."},
     {"SAVAGEWIND_CBUF_BASE", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_CC", LF_KIND_TEXT, LF_GROUP_BUILD, "", "The compiler that builds the game code."},
     {"SAVAGEWIND_CHUNK_PASSES", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
@@ -92,6 +92,7 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_DSU_AXES", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_DSU_ENDPOINT", LF_KIND_TEXT, LF_GROUP_PLAY, "127.0.0.1:26760", "Address of the DSU server for motion controls (Linux and Windows)."},
     {"SAVAGEWIND_DUMP_DATA_AT", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
+    {"SAVAGEWIND_DUMP_FS_SRC", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_DUMP_LINEAR", LF_KIND_SWITCH, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_DUMP_PAD", LF_KIND_SWITCH, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_DUMP_RAW", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
@@ -317,6 +318,7 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_NO_UPDATE_CHECK", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_NO_UPSAMPLE_FIX", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_NO_USER_INPUT", LF_KIND_TEXT, LF_GROUP_LAUNCHER, "", "Blocks the keyboard and controller."},
+    {"SAVAGEWIND_NO_WET_SPECKLE_FIX", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_NO_WIDE_CAMERA_FIX", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_NO_WRITE_WATCH", LF_KIND_SWITCH, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_NO_XLATE_CACHE", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
@@ -613,4 +615,4 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_XLATE_VERIFY", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_YAZ0", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
 };
-const int LF_TABLE_N = 609;
+const int LF_TABLE_N = 611;

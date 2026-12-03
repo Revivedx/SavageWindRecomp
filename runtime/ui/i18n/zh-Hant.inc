@@ -1706,8 +1706,6 @@ T("Shows Link's exact numeric health (quarter-hearts) on screen during play.", "
 T("HP %d / %d", "HP %d / %d")
 T("No fall damage", "無墜落傷害")
 T("Link takes no damage from falling.", "林克墜落時不受傷害。")
-T("Fixed high LOD", "固定高細節")
-T("Keep high-detail models at distance instead of switching to simplified LODs.", "遠處的模型保持高細節，不切換為簡化版本。")
 T("Game speed", "遊戲速度")
 T("How fast the game runs in play. 100% is the game's own.", "遊玩時遊戲運行的速度。100% 為遊戲原本的速度。")
 T("Dialogue text size", "對話文字大小")

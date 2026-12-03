@@ -252,7 +252,7 @@ typedef struct {
                          // draws are skipped: vulkan/exec.c)
     bool grass;          // grass blades and crossed quads (off: draw_distance.c hides both layers)
     bool grass_quads;    // distant ground-cover layer (crossed quads; off: keeps near grass blades only)
-    bool fixed_lod;      // keep high-detail LODs at distance (draw_distance.c)
+    bool fixed_lod;      // (Fixed high LOD, removed: always false; the presets still list it)
     int grass_distance;  // GRASS_DIST_*: independent grass draw distance (0: follow draw_distance)
     bool lens_flare;     // sun glare / lens flare (off: vulkan/exec.c report_is_sun: the sun occlusion query says 0)
     bool tone_mapper;    // filmic tone mapping and colour grade (off: vulkan/hdr.c passes linear scene + bloom through)

@@ -69,6 +69,9 @@
 #define FAR_DIST 2000.0f  // (metres)
 #define NEAR_MAX 1000.0f  // (metres: the nearer actors' scaled distance at most)
 #define FAR_MAX 1.5f
+// (Video > Fixed high LOD, removed: it took the far models to 1.5x and the actors to at least High's, and the game
+// then left actors out: rocks and houses by Rito Village (#1311), the Final Trial's placements (#1362), the rocks next
+// to Link by Vah Rudania (#1395).)
 
 // the level in use: the setting's, or (tests) SAVAGEWIND_DRAWDIST_AT=<script frame>:<level 0-3>,... from that frame of
 // SAVAGEWIND_SCRIPT_CLOCK on, so one run (one weather, one camera) shows several levels
@@ -112,7 +115,6 @@ float draw_distance_factor(void) {
     if (env > 0) return env;
     int d = level();
     float f = d > DRAWDIST_ORIGINAL && d < DRAWDIST_COUNT ? k_factor[d] : 1.0f;
-    if (g_settings.fixed_lod && f < k_factor[DRAWDIST_HIGH]) f = k_factor[DRAWDIST_HIGH];
     return f;
 }
 
@@ -125,7 +127,6 @@ static float far_factor(void) {
         env = f >= 0.25f && f <= 8.0f ? f : 0;
     }
     if (env > 0) return env;
-    if (g_settings.fixed_lod) return FAR_MAX;
     if (level() == DRAWDIST_POTATO && !getenv("SAVAGEWIND_TRAVERSE_SCALE")) return POTATO_FAR;
     float f = draw_distance_factor();
     return f > FAR_MAX ? FAR_MAX : f;
@@ -443,5 +444,5 @@ void rt_placement_pool_full(void) {
     int k = atomic_fetch_add(&n, 1);
     if (k < 3 || (k & (k + 1)) == 0)
         LOG("[draw distance] the map's placed object pool is full: a placement skipped (%d so far; draw distance factor "
-            "%.2f%s)\n", k + 1, draw_distance_factor(), g_settings.fixed_lod ? ", Fixed high LOD" : "");
+            "%.2f)\n", k + 1, draw_distance_factor());
 }

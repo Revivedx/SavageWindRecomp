@@ -367,6 +367,11 @@ static bool pad_sensors(SDL_Gamepad *p) {
     return p && SDL_GamepadHasSensor(p, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(p, SDL_SENSOR_ACCEL);
 }
 
+// Steam Input's virtual pad: Valve's ids, or (on Linux) the ids of the controller it stands for, with a Steam handle (#1406)
+static bool steam_virtual(SDL_Gamepad *p) {
+    return p && (SDL_GetGamepadVendor(p) == VALVE_VENDOR || SDL_GetGamepadSteamHandle(p));
+}
+
 // The controllers changed (one connected, gone or now in use, or two found to be twins): which one's sensors to take
 void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
     int mode = g_settings.motion_source;
@@ -379,20 +384,20 @@ void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
             SDL_Gamepad *steam = NULL;
             int nsteam = 0, nvirtual = 0;
             for (int i = 0; i < n && !want; i++) {
-                if (SDL_GetGamepadVendor(pads[i]) == VALVE_VENDOR && !pad_sensors(pads[i])) nvirtual++;
+                if (steam_virtual(pads[i]) && !pad_sensors(pads[i])) nvirtual++;
                 if (pads[i] == in_use || !pad_sensors(pads[i])) continue;
                 if (motion_pads_twins(id, SDL_GetGamepadID(pads[i]))) want = pads[i], why = PAD_TWIN;
                 else if (input_pad_sensor_only(pads[i])) steam = pads[i], nsteam++;
             }
             // Steam Input's only gamepad in use and one controller it hides with sensors: that one, before any press
             // (with more - the Deck's own controls and a DualSense - the presses tell which is behind which)
-            if (!want && nsteam == 1 && nvirtual == 1 && SDL_GetGamepadVendor(in_use) == VALVE_VENDOR)
+            if (!want && nsteam == 1 && nvirtual == 1 && steam_virtual(in_use))
                 want = steam, why = PAD_STEAM;
         }
     }
     static SDL_Gamepad *logged = (SDL_Gamepad *)1;  // (the controller in use the last "no motion sensors" line named)
     pthread_mutex_lock(&g_lock);
-    backend.steam_pad = in_use && !pad_sensors(in_use) && SDL_GetGamepadVendor(in_use) == VALVE_VENDOR;
+    backend.steam_pad = in_use && !pad_sensors(in_use) && steam_virtual(in_use);
     snprintf(backend.in_use, sizeof backend.in_use, "%s", in_use && SDL_GetGamepadName(in_use) ? SDL_GetGamepadName(in_use) : "");
     if (want == backend.pad) {
         if (want) backend.pad_why = why;
@@ -439,7 +444,7 @@ void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
             some ? " SDL can use" : "",
             mode == MOTION_SOURCE_OFF ? "motion source Off"
             : mode == MOTION_SOURCE_DSU ? "motion source DSU"
-            : SDL_GetGamepadVendor(in_use) == VALVE_VENDOR ? "Steam Input's gamepad; the Deck's own sensors, a "
+            : steam_virtual(in_use) ? "Steam Input's gamepad; the Deck's own sensors, a "
                                                              "DSU server, or the tilt key and the mouse tilt it"
                                                            : "a DSU server, or the tilt key and the mouse tilt it");
     }

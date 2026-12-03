@@ -405,8 +405,14 @@ uint32_t rt_item_get_scale(uint64_t safe_str, uint32_t value) {
     uint64_t cstr = *(const uint64_t *)(uintptr_t)(safe_str + 8);
     if (!guest_ptr_ok(cstr, 1)) return value;
     const char *actor = (const char *)(uintptr_t)cstr;
-    if (!items_is_stackable(actor)) return value;
+    static int nlog;  // (what the multiplier did with the first pickups: #1278)
+    if (!items_is_stackable(actor)) {
+        if (nlog++ < 20) LOG("[items] %s x%u: not a pouch material, left as it is\n", actor, value);
+        return value;
+    }
     uint64_t scaled = (uint64_t)value * (uint32_t)mult;
+    if (nlog++ < 20) LOG("[items] %s x%u: x%llu (pickup multiplier x%d)\n", actor, value,
+                         (unsigned long long)(scaled > 999 ? 999 : scaled), mult);
     return scaled > 999 ? 999 : (uint32_t)scaled;
 }
 

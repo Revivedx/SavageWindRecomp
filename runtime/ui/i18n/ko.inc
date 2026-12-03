@@ -1706,8 +1706,6 @@ T("Shows Link's exact numeric health (quarter-hearts) on screen during play.", "
 T("HP %d / %d", "HP %d / %d")
 T("No fall damage", "낙하 피해 없음")
 T("Link takes no damage from falling.", "링크가 떨어져도 피해를 입지 않습니다.")
-T("Fixed high LOD", "고정 높은 디테일")
-T("Keep high-detail models at distance instead of switching to simplified LODs.", "멀리 있는 모델도 단순한 버전으로 바꾸지 않고 자세하게 유지합니다.")
 T("Game speed", "게임 속도")
 T("How fast the game runs in play. 100% is the game's own.", "플레이 중 게임이 진행되는 속도입니다. 100%가 게임 원래 속도입니다.")
 T("Dialogue text size", "대화 텍스트 크기")
