@@ -527,6 +527,49 @@ def _pause_button(gen, a):
             f'  /* {a:#x}: ldr w8, [x1, #0x44] (pause System page: button) */')
 
 
+def _native_history_tick(gen, a):
+    word = _word(gen, a)
+    assert word >> 26 == 0x25 and _word(gen, a - 4) == 0x8b080000, hex(word)
+    target = a + sext(word & 0x3ffffff, 26) * 4
+    return (f'{{ extern void rt_native_history_tick(Cpu *); extern void f_{target:x}(Cpu *); '
+            f'rt_native_history_tick(c); c->x[30] = {a + 4:#x}ull; f_{target:x}(c); }}')
+
+
+def _native_history_open(gen, a):
+    word = _word(gen, a)
+    assert word >> 26 == 0x25 and _word(gen, a - 4) == 0xaa1303e0, hex(word)
+    target = a + sext(word & 0x3ffffff, 26) * 4
+    return (f'{{ extern void rt_native_history_open(uint64_t); extern void f_{target:x}(Cpu *); '
+            f'rt_native_history_open(c->x[0]); c->x[30] = {a + 4:#x}ull; f_{target:x}(c); }}')
+
+
+def _native_history_pick(gen, a):
+    word = _word(gen, a)
+    assert word >> 26 == 0x25 and _word(gen, a + 4) == 0xf9401e68, hex(word)
+    target = a + sext(word & 0x3ffffff, 26) * 4
+    return (f'{{ extern void rt_native_history_pick(Cpu *, uint64_t, uint32_t); extern void f_{target:x}(Cpu *); '
+            f'uint64_t screen = c->x[0]; uint32_t row = c->x[1]; c->x[30] = {a + 4:#x}ull; f_{target:x}(c); '
+            'rt_native_history_pick(c, screen, row); }')
+
+
+def _native_history_accept(gen, a):
+    assert _word(gen, a) == 0xd10103ff, hex(_word(gen, a))
+    return ('{ extern _Bool rt_native_history_accept(Cpu *); '
+            'if (!rt_native_history_accept(c)) return; c->sp -= 0x40; }')
+
+
+def _history_confirm(title):
+    def patch(gen, a):
+        # The title's Load screen updates before its caller polls the result.
+        # The pause System page polls that result while its Load screen is open.
+        word = _word(gen, a)
+        assert word >> 26 == 0x25, hex(word)
+        target = a + (((word & 0x3ffffff) ^ 0x2000000) - 0x2000000) * 4
+        return (f'{{ extern void rt_history_confirm(Cpu *, int); extern void f_{target:x}(Cpu *); '
+                f'rt_history_confirm(c, {int(title)}); c->x[30] = {a + 4:#x}ull; f_{target:x}(c); }}')
+    return patch
+
+
 def _pause_option_state(gen, a):
     # The pause menu System page's Options state update (x0 = page): it leaves the state once the screen reports
     # closed. During a page change it waits instead, then opens it again.
@@ -1796,6 +1839,12 @@ PATCHES = {
     'title_update': _title_tick,
     'title_button': _title_event,
     'pause_button': _pause_button,
+    'native_history_tick': _native_history_tick,
+    'native_history_open': _native_history_open,
+    'native_history_pick': _native_history_pick,
+    'native_history_accept': _native_history_accept,
+    'history_pause_poll': _history_confirm(False),
+    'history_title_update': _history_confirm(True),
     'pause_upgrade_offer': _pause_upgrade(0x280, 1),
     'pause_upgrade_owned': _pause_upgrade(0x281, 0),
     'pause_upgrade_text': _pause_upgrade_text,

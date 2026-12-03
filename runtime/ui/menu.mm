@@ -22,6 +22,7 @@
 #include "ui_theme.h"
 #include "mods_tab.h"
 #include "saves_tab.h"
+#include "../services/save_history_play.h"
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
 #include "console.h"
@@ -115,6 +116,7 @@ static void push(const QEvent &e) {
 
 bool menu_is_open(void) { return g_open.load(); }
 static void set_open(bool open);
+static constexpr int SAVE_HISTORY_PAGE = 16;
 extern "C" void menu_test_close(void) { set_open(false); }  // (SAVAGEWIND_MENU_CLOSE_AT)
 // From the game's thread (the pause menu's Options and Achievements buttons: runtime/ui/game_options.mm
 // rt_pause_button): open the menu on that page; the presenting thread does it (menu_draws)
@@ -136,6 +138,7 @@ void menu_tabs_focus(bool first_tab);
 static void set_open(bool open) {
     if (open == g_open.load()) return;
     if (open) {
+        if (fs_history_play_ready()) menu_open_page(SAVE_HISTORY_PAGE);
         g_ab_swapped_open.store(bind_ab_swapped() || g_settings.menu_xbox_ab);
         g_open_serial.fetch_add(1);
         g_open.store(true);
@@ -283,6 +286,9 @@ static std::atomic<uint64_t> g_notice_until{0};
 static void menu_notice(const char *text, uint64_t ms = 2000) {
     snprintf(g_notice, sizeof g_notice, "%s", text);
     g_notice_until.store(SDL_GetTicks() + ms);
+}
+extern "C" void rt_native_history_bad_checkpoint(void) {
+    menu_notice(tr("The checkpoint could not be loaded."));
 }
 
 #ifndef SW_METAL
@@ -2445,6 +2451,7 @@ static void tab_about(void) {
 RT_ON_RESET(menu_reset) {
     set_open(false);
     g_open_serial.fetch_add(1);
+    saves_tab_unload();
     g_kbd = 0;
     osk_cancel();
     pthread_mutex_lock(&q_lock);
@@ -3167,6 +3174,7 @@ static const char *page_name(int id) {
     case 1: return "Audio";
     case 2: return "Language";
     case 3: return "Saves";
+    case SAVE_HISTORY_PAGE: return "Save History";
     case 4: return "amiibo";
     case 14: return "Gameplay";
     case 8: return "Controls";
@@ -3196,6 +3204,7 @@ int menu_settings_pages(UiNavPage *out, int max) {
 static int game_pages(UiNavPage *out) {
     int n = 0;
     out[n++] = {12, "Mods", ICON_PUZZLE, 0, true};
+    if (fs_history_play_available()) out[n++] = {SAVE_HISTORY_PAGE, "Save History", ICON_FOLDER, 0, true};
     out[n++] = {13, "Achievements", ICON_TROPHY, 0, true};  // (runtime/ui/achievements_ui.mm)
     out[n++] = {15, "Benchmark", ICON_SLIDERS, 0, true};    // (runtime/ui/benchmark_ui.mm)
     // (Cheats, Teleport: only when started with -dev or SAVAGEWIND_DEV=1: cheats are developer mode, as the
@@ -3220,6 +3229,9 @@ static void page_body(int id, float scale, bool in_game) {
     case 1: tab_audio(); break;
     case 2: tab_language(in_game); break;
     case 3: saves_tab_draw(); break;
+    case SAVE_HISTORY_PAGE:
+        if (saves_history_play_draw()) set_open(false);
+        break;
     case 4: tab_amiibo(); break;
     case 14: tab_gameplay(); break;
     case 8: tab_about(); break;

@@ -12,6 +12,7 @@
 #include "../prof.h"
 #include "../perfmon.h"
 #include "nvn.h"
+#include "save_preview.h"
 #include "output_scale.h"  // (dynamic_res_tick: Video > Advanced > Dynamic resolution)
 
 void renderer_sync(void);
@@ -1044,6 +1045,57 @@ NVN(nvnSamplerCompare) { RET(memcmp(HOST(NvnSamplerDesc, A(0)), HOST(NvnSamplerD
 NVN(nvnSamplerGetDebugID) { RET(A(0)); }
 
 // ================================================================== descriptor pools
+#ifndef SW_METAL
+// The native material uses a 20-bit NVN texture ID. Allocate the archive previews outside
+// the game's descriptor pools, and resolve them only for this set of reserved IDs.
+enum { SAVE_PREVIEW_ID = 0xfffe0 };
+static NvnTexture save_preview_textures[NVN_SAVE_PREVIEW_COUNT];
+static NvnTexEntry save_preview_entries[NVN_SAVE_PREVIEW_COUNT];
+
+RT_ON_RESET(save_preview_texture_reset) {
+    memset(save_preview_textures, 0, sizeof save_preview_textures);
+    memset(save_preview_entries, 0, sizeof save_preview_entries);
+}
+
+const NvnTexEntry *nvn_save_preview_entry(uint32_t id) {
+    uint32_t index = id - SAVE_PREVIEW_ID;
+    return index < NVN_SAVE_PREVIEW_COUNT ? &save_preview_entries[index] : NULL;
+}
+
+uint32_t nvn_save_preview_upload(unsigned index, const void *rgba) {
+    if (index >= NVN_SAVE_PREVIEW_COUNT) return 0;
+    NvnTexture *tex = &save_preview_textures[index];
+    enum { W = NVN_SAVE_PREVIEW_WIDTH, H = NVN_SAVE_PREVIEW_HEIGHT, STRIDE = W * 4 };
+    if (!tex->addr) {
+        tex->width = W;
+        tex->height = H;
+        tex->target = tex->depth = tex->levels = tex->samples = 1;
+        tex->format = 0x38;  // RGBA8_SRGB: decoded JPEG bytes are already gamma encoded
+        tex->flags = 0x10;   // linear, with the pitch of the decoded JPEG
+        tex->stride = STRIDE;
+        tex->layout = (TexLayout){.width = W, .height = H, .depth = 1, .layers = 1, .levels = 1,
+                                  .fmt = nvn_format_info(tex->format)};
+        tegra_layout_init(&tex->layout);
+        tex->swizzle[0] = 2; tex->swizzle[1] = 3; tex->swizzle[2] = 4; tex->swizzle[3] = 5;
+        tex->addr = (uintptr_t)hle_alloc(STRIDE * H);
+        memcpy((void *)(uintptr_t)tex->addr, rgba, STRIDE * H);
+        save_preview_entries[index].tex = tex;
+    } else {
+        // Finish handing off previous draws before giving this cache slot to a different checkpoint.
+        nvn_queue_idle();
+        memcpy((void *)(uintptr_t)tex->addr, rgba, STRIDE * H);
+        extern void renderer_upload_rgba(NvnTexture *, const void *, uint32_t, uint32_t, uint32_t);
+        renderer_upload_rgba(tex, rgba, W, H, STRIDE);
+    }
+    return SAVE_PREVIEW_ID + index;
+}
+#else
+uint32_t nvn_save_preview_upload(unsigned index, const void *rgba) {
+    (void)index; (void)rgba;
+    return 0;
+}
+#endif
+
 NvnDescPool *g_texture_pools[64], *g_sampler_pools[64];
 RT_ON_RESET(desc_pools_reset) { memset(g_texture_pools, 0, sizeof g_texture_pools); memset(g_sampler_pools, 0, sizeof g_sampler_pools); }
 

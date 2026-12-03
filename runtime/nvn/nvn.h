@@ -72,6 +72,9 @@ typedef struct {
     bool has_view;
 } NvnTexEntry;
 
+// Vulkan resolves the native History preview IDs outside the game's descriptor ranges.
+const NvnTexEntry *nvn_save_preview_entry(uint32_t id);
+
 typedef struct NvnDescPool {
     uint64_t addr;
     int count;

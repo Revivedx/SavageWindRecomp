@@ -23,6 +23,7 @@
 #include "../dlc_check.h"
 #include "../benchmark.h"
 #include "../game_sites.h"
+#include "../framepace.h"
 #include "../hle.h"
 #include "../ipc.h"
 #include "../language.h"
@@ -36,6 +37,8 @@
 #include "../music_volume.h"
 #include "archive.h"
 #include "fs_layout.h"
+#include "save_convert.h"
+#include "save_history_play.h"
 #include "save_profiles.h"
 #include "../mods.h"
 #include "../perfcount.h"
@@ -2286,7 +2289,177 @@ static Service *open_aoc_storage(int index) {
 }
 
 // ------------------------------------------------------------------ host-directory filesystem
-typedef struct { char root[1024]; } HostFs;
+typedef struct { char root[1024]; bool save_history; } HostFs;
+static bool g_save_history_session;
+static atomic_bool g_save_history_dirty, g_save_history_retention;
+static pthread_mutex_t save_history_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// Only the native Load transition can arm the one read of the archived data.
+static pthread_mutex_t history_play_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic HistoryPlayStatus history_play_status;
+static struct {
+    uint8_t *data;
+    size_t size;
+    char id[65];
+    uint64_t deadline;
+    unsigned slot;
+    bool master;
+} history_play;
+
+static void history_play_clear(HistoryPlayStatus status) {  // (lock held)
+    free(history_play.data);
+    history_play.data = NULL;
+    atomic_store(&history_play_status, status);
+}
+
+RT_ON_RESET(history_play_reset) {
+    pthread_mutex_lock(&history_play_lock);
+    history_play_clear(HISTORY_PLAY_IDLE);
+    pthread_mutex_unlock(&history_play_lock);
+}
+
+bool fs_history_play_available(void) {
+    return g_site.history_pause_poll && g_save_history_session;
+}
+
+bool fs_history_play_ready(void) {
+    return fs_history_play_available() && framepace_save_load_ui() &&
+           !framepace_loading_ui() && !LD8(g_site.history_dialog_done);
+}
+
+HistoryPlayStatus fs_history_play_status(void) {
+    pthread_mutex_lock(&history_play_lock);
+    if (history_play.data && plat_now_ns() > history_play.deadline)
+        history_play_clear(HISTORY_PLAY_INTERRUPTED);
+    HistoryPlayStatus status = atomic_load(&history_play_status);
+    pthread_mutex_unlock(&history_play_lock);
+    return status;
+}
+
+// The native confirmation callback will proceed through the anchor slot after this succeeds.
+bool fs_history_play_native(const char *id, int source_slot, unsigned anchor_slot, bool master) {
+    if (!fs_history_play_ready() || anchor_slot >= 8) return false;
+    size_t size;
+    bool mode;
+    uint8_t *data = sc_load_entry_read(sp_session_save_dir(), source_slot, id, &size, &mode);
+    pthread_mutex_lock(&history_play_lock);
+    bool armed = data && mode == master && !history_play.data && fs_history_play_ready();
+    if (armed) {
+        history_play.data = data;
+        history_play.size = size;
+        history_play.slot = anchor_slot;
+        history_play.master = master;
+        strcpy(history_play.id, id);
+        history_play.deadline = plat_now_ns() + 30000000000ull;
+        atomic_store(&history_play_status, HISTORY_PLAY_LOADING);
+    } else {
+        free(data);
+    }
+    pthread_mutex_unlock(&history_play_lock);
+    return armed;
+}
+
+bool fs_history_play_request(const char *id) {
+    if (!fs_history_play_ready()) return false;
+    size_t size;
+    bool master;
+    uint8_t *data = sc_history_read(sp_session_save_dir(), id, &size, &master);
+    pthread_mutex_lock(&history_play_lock);
+    bool queued = data && !history_play.data && fs_history_play_ready();
+    if (queued) {
+        history_play.data = data;
+        history_play.size = size;
+        history_play.master = master;
+        strcpy(history_play.id, id);
+        history_play.deadline = plat_now_ns() + 5000000000ull;
+        atomic_store(&history_play_status, HISTORY_PLAY_QUEUED);
+    } else {
+        if (!history_play.data)
+            history_play_clear(data ? HISTORY_PLAY_INTERRUPTED : HISTORY_PLAY_BAD_SAVE);
+        free(data);
+    }
+    pthread_mutex_unlock(&history_play_lock);
+    return queued;
+}
+
+void rt_history_confirm(Cpu *cpu, int title) {
+    if (atomic_load(&history_play_status) != HISTORY_PLAY_QUEUED || !!title != framepace_title_ui()) return;
+    pthread_mutex_lock(&history_play_lock);
+    if (atomic_load(&history_play_status) != HISTORY_PLAY_QUEUED) goto done;
+    uint64_t manager = LD64(g_site.history_save_manager);
+    if (plat_now_ns() > history_play.deadline || !manager || !fs_history_play_ready()) {
+        history_play_clear(HISTORY_PLAY_INTERRUPTED);
+        goto done;
+    }
+
+    // Ask the game for its first visible slot in the active difficulty. It supplies the normal load context,
+    // including the difficulty, and remains on disk while the Load transition reads the archived payload.
+    Cpu call = *cpu;
+    call.x[0] = manager;
+    call.x[1] = call.x[2] = 0;
+    guest_call(&call, g_site.history_slot_info);
+    uint64_t record = call.x[0];
+    if (!record || !LD8(record + 0x300) || (LD8(record + 0x304) != 0) != history_play.master) {
+        history_play_clear(HISTORY_PLAY_WRONG_MODE);
+        goto done;
+    }
+    unsigned slot = LD32(record + 0x2fc);
+    if (slot >= 8) {
+        history_play_clear(HISTORY_PLAY_INTERRUPTED);
+        goto done;
+    }
+    history_play.slot = slot;
+    history_play.deadline = plat_now_ns() + 30000000000ull;
+    atomic_store(&history_play_status, HISTORY_PLAY_LOADING);
+    ST32(g_site.history_dialog_row, 0);
+    ST32(g_site.history_dialog_slot, slot);
+    ST8(g_site.history_dialog_confirmed, 1);
+    ST8(g_site.history_dialog_done, 1);
+done:
+    pthread_mutex_unlock(&history_play_lock);
+}
+
+static uint8_t *history_play_file(const char *relative, uint64_t *size) {
+    if (atomic_load(&history_play_status) != HISTORY_PLAY_LOADING) return NULL;
+    uint8_t *data = NULL;
+    pthread_mutex_lock(&history_play_lock);
+    if (atomic_load(&history_play_status) == HISTORY_PLAY_LOADING) {
+        char expected[] = "/0/game_data.sav";
+        expected[1] += history_play.slot;
+        if (plat_now_ns() > history_play.deadline) {
+            history_play_clear(HISTORY_PLAY_INTERRUPTED);
+        } else if (!strcmp(relative, expected)) {
+            data = history_play.data;
+            *size = history_play.size;
+            history_play.data = NULL;
+            atomic_store(&history_play_status, HISTORY_PLAY_IDLE);
+            LOG("[saves] loading manual checkpoint %.64s through slot %u\n", history_play.id, history_play.slot);
+        }
+    }
+    pthread_mutex_unlock(&history_play_lock);
+    return data;
+}
+
+static void capture_manual_saves(void) {
+    if (!atomic_load(&g_save_history_retention)) return;
+    ScReport r = {0};
+    if (sc_history_capture(sp_session_save_dir(), &r) != SC_OK) {
+        fprintf(stderr, "[saves] manual history: %s\n", r.detail);
+        atomic_store(&g_save_history_dirty, true);  // retry on the next commit
+    }
+    sc_report_free(&r);
+}
+
+void fs_manual_history_set_retention(bool retain) {
+    atomic_store(&g_save_history_retention, retain);
+}
+
+void fs_manual_history_start(bool have_save_lock) {
+    g_save_history_session = have_save_lock;
+    fs_manual_history_set_retention(g_settings.retain_manual_saves);
+    atomic_store(&g_save_history_dirty, false);
+    if (g_save_history_session) capture_manual_saves();
+}
 typedef struct { int fd; char path[1100]; uint8_t *patched; uint64_t patched_size; bool written, save_written; } HostFile;  // (written: since its last Flush)
 
 // The game wrote a file of a save (game_data.sav, or caption.sav next to it: Master Mode's mark): the achievements
@@ -2423,9 +2596,9 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
                 if (plat_guest_sparse_heap_enabled()) plat_commit(b->addr, (uint64_t)size);
         #endif
         ssize_t n;
-        if (f->patched) {  // (test warp)
+        if (f->patched) {  // (test warp or manual checkpoint)
             n = off >= 0 && (uint64_t)off < f->patched_size ? (ssize_t)((uint64_t)size < f->patched_size - (uint64_t)off ? (uint64_t)size : f->patched_size - (uint64_t)off) : 0;
-            memcpy((void *)(uintptr_t)b->addr, f->patched + off, (size_t)n);
+            if (n > 0) memcpy((void *)(uintptr_t)b->addr, f->patched + off, (size_t)n);
         } else if (f->fd < 0) {
             n = 0;
         } else {
@@ -2471,9 +2644,8 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 4: {
         struct stat sb;
-        if (f->fd < 0) { OUT(int64_t, 0) = 0; resp_size(resp, 8); break; }
-        fstat(f->fd, &sb);
-        OUT(int64_t, 0) = sb.st_size;
+        OUT(int64_t, 0) = f->patched ? (int64_t)f->patched_size :
+                          f->fd >= 0 && !fstat(f->fd, &sb) ? sb.st_size : 0;
         resp_size(resp, 8);
         break;
     }
@@ -2569,6 +2741,9 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         }
         return;
     }
+    if (fs->save_history && (req->cmd <= 6 || req->cmd == 13 ||
+                             (req->cmd == 8 && (IN(uint32_t, 0) & 2))))
+        atomic_store(&g_save_history_dirty, true);
     int tries = 0, r;
     switch (req->cmd) {
     case 0: {  // CreateFile(option, size)
@@ -2623,7 +2798,9 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
             if (!(mode & 2)) ach_game_loaded(p);  // (opened to read: loaded; to write, it's being saved over)
             if (log_saves) LOG("[fs] save: open %s %s\n", mode & 2 ? "write" : "read", p);
         }
-        if (pl >= 13 && !strcmp(p + pl - 13, "game_data.sav") && test_warp_active()) {
+        if (fs->save_history && !(mode & 2))
+            f->patched = history_play_file(p + strlen(fs->root), &f->patched_size);
+        if (!f->patched && pl >= 13 && !strcmp(p + pl - 13, "game_data.sav") && test_warp_active()) {
             struct stat sb;
             if (!fstat(fd, &sb) && sb.st_size > 0 && (f->patched = malloc((size_t)sb.st_size)) &&
                 pread(fd, f->patched, (size_t)sb.st_size, 0) == (ssize_t)sb.st_size) {
@@ -2651,7 +2828,14 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         ipc_return_object(resp, dsvc);
         break;
     }
-    case 10: break;  // Commit
+    case 10:  // Commit: the files of a slot have been written
+        if (log_saves && is_save_path(p)) LOG("[fs] save: commit %s\n", fs->root);
+        if (fs->save_history && atomic_load(&g_save_history_retention) && atomic_load(&g_save_history_dirty)) {
+            pthread_mutex_lock(&save_history_lock);
+            if (atomic_exchange(&g_save_history_dirty, false)) capture_manual_saves();
+            pthread_mutex_unlock(&save_history_lock);
+        }
+        break;
     case 11: case 12: OUT(int64_t, 0) = 0x40000000; resp_size(resp, 8); break;
     case 13: rm_rf(p, true); break;
     case 14: memset(resp->data, 0, 0x20); resp_size(resp, 0x20); break;
@@ -2662,6 +2846,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
 static Service *open_host_fs(const char *sub) {
     HostFs *fs = calloc(1, sizeof *fs);
     g_save_dir = sp_session_save_dir();  // SAVAGEWIND_SAVE_DIR (test runs use a scratch copy), else the active save profile
+    fs->save_history = g_save_history_session && !strcmp(sub, "save_0");
     snprintf(fs->root, sizeof fs->root, "%s/%s", g_save_dir, sub);
     char cmd[1200];
     snprintf(cmd, sizeof cmd, "%s", fs->root);

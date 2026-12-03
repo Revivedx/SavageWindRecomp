@@ -119,6 +119,29 @@ SITES = [
          'f9400288 aa0003e1 aa1403e0 f9400908 d63f0100 36000000/fff8001f 394a0688/ffff1fff', 0),
     Site('opt_screen_rows', 'imm', 'b9400008/ffc003ff 7100051f 5400000b/ff00001f f95b5009/fffff3ff f9400120 '
          'b940500a 6b01015f 54000000/ff00001f 91002129 f1000508 54000001/ff00001f d65f03c0 52800021', 0),
+    # System -> Load's confirmation poll, and the selected row / slot it passes to the game's loader.
+    Site('history_pause_poll', 'code', '94000000/fc000000 36000000/fff8001f 94000000/fc000000 3100041f '
+         '54000000/ff00001f 394a0a68 35000008/ff00001f', 0),
+    Site('history_title_update', 'code', 'aa1303e0 94000000/fc000000 36000000/fff8001f 52896688 8b080276 '
+         '39400ec8 35000008/ff00001f 394012c8 35000008/ff00001f', 1),
+    Site('history_slot_info', 'call', '90000008/9f00001f aa1403e0 b9400101/ffc003ff 2a1f03e2 94000000/fc000000 '
+         '394c0008 34000008/ff00001f b942fc08 90000009/9f00001f b9000128/ffc003ff', 4),
+    Site('history_save_manager', 'ref', '90000008/9f00001f 91000108/ffc003ff f9400114 b4000014/ff00001f '
+         '90000008/9f00001f b9400108/ffc003ff 34000008/ff00001f', 1),
+    Site('history_dialog_row', 'ref', '90000013/9f00001f b9400260/ffc003ff 37f80000/fff8001f 90000009/9f00001f '
+         'b9400129/ffc003ff 35000009/ff00001f', 1),
+    Site('history_dialog_slot', 'ref', '90000008/9f00001f b9400100/ffc003ff a8c17bfd d65f03c0', 1),
+    Site('history_dialog_done', 'ref', '90000008/9f00001f 39400108/ffc003ff 7100051f 54000001/ff00001f '
+         '90000008/9f00001f 91000108/ffc003ff f9400108', 1),
+    Site('history_dialog_confirmed', 'ref', '90000008/9f00001f 39400100/ffc003ff a8c17bfd d65f03c0 2a1f03e0', 1),
+    # SystemWindow_01's scroll update and physical focus. Separate from the normal archive load handoff.
+    Site('native_history_tick', 'code', '1e2e1000 52895508 aa0003f3 8b080000 94000000/fc000000 5286ec08 8b080274', 4),
+    Site('native_history_focus', 'ref', 'f0007a69/9f00001f b909d128/ffc003ff 52893709 5280050a 7100191f', 1),
+    Site('native_history_mode', 'ref', 'b0007a88/9f00001f 79000adf b909dd14/ffc003ff 90007868/9f00001f f9421d08/ffc003ff', 2),
+    Site('native_history_open', 'code', 'aa1503e0 2a1f03e1 94000000/fc000000 b90002c0 aa1303e0 94000000/fc000000 52800028', 5),
+    Site('native_history_pick', 'code', 'b949d681/ffc003ff aa1303e0 94000000/fc000000 f9401e68 1e2e1000 b9403909 121e7929 b9003909', 2),
+    Site('native_history_button', 'call', '7100091f 52800c28 1a881501 94000000/fc000000 aa0003e1 aa1303e0 94000000/fc000000 51018ea8', 3),
+    Site('native_history_accept', 'code', 'd10103ff fd000be8 f90017f5 a901fbfd a9034ff4 910063fd b9404428 aa0003f3 7101891f', 0),
     # the game's two-button dialog (Quit asks with it)
     Site('dialog_texts', 'code', 'd10143ff a9017bfd f90013f7 a90357f6 a9044ff4 910043fd d2800b49 5286d888/fffffcff', 0),
     Site('dialog_back', 'code', 'f959c100/ffffc3ff b4000000/ff00001f a9414ff4 2a1f03e1 a8c27bfd 14000000/fc000000 '
@@ -683,6 +706,10 @@ SITES = [
 # second group it turns it without the game's camera inversion options. Without the pause System page's sites it
 # has no Achievements button (Achievements are still in Options).
 OPTIONAL_GROUPS = [
+    ('native_history_tick', 'native_history_focus', 'native_history_mode', 'native_history_open',
+     'native_history_pick', 'native_history_button', 'native_history_accept'),
+    ('history_pause_poll', 'history_title_update', 'history_slot_info', 'history_save_manager', 'history_dialog_row',
+     'history_dialog_slot', 'history_dialog_done', 'history_dialog_confirmed'),
     ('ui_layout_draw', 'ui_layout_native', 'ui_layout_pane'),
     ('replace_layout_calculate', 'pouch_can_receive', 'replace_toast_start', 'replace_pickup_status',
      'replace_draw_info_reset', 'actor_link_copy', 'replace_interaction_target', 'actor_link_assign',
