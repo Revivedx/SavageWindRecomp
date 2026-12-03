@@ -268,6 +268,11 @@ SITES = [
          '7100001f 5400000c/ff00001f 91314260', 1),
     Site('world_mgr', 'ref', '90000008/9f00001f 91000108/ffc003ff f9400108 b4000008/ff00001f b946b908 7100051f '
          '54000001/ff00001f a9bf7bfd', 1),
+    # ksys::eco::Ecosystem singleton pointer and its LevelSensor* member offset (+0x1d0 in 1.9.0; runtime/level_sensor.c)
+    Site('ecosystem_mgr', 'ref', '90000008/9f00001f 91000108/ffc003ff f9400108 f9400100/ffc003ff 94000000/fc000000 '
+         'f9400fea b9025a9f 885f7d48', 1),
+    Site('level_sensor_off', 'imm', '90000008/9f00001f 91000108/ffc003ff f9400108 f9400100/ffc003ff 94000000/fc000000 '
+         'f9400fea b9025a9f 885f7d48', 3),
     # the noise setter (tools/patches.py _silent_link; runtime/assists.c): a (object, channel, value) for one of
     # an actor's four noise channels, channel 1 being the one whistling and the sounds like it go through
     Site('silent_link', 'code', '51000429 91006008 7100053f 540000c8/ff00001f 8b214908 bd400101 1e202020 '
@@ -968,6 +973,8 @@ KNOWN = {
         'controller_step': 0x7001dad0e0,
         'player_info': 0x7001e13ed0,
         'world_mgr': 0x7001e57580,
+        'ecosystem_mgr': 0x7001e3b998,
+        'level_sensor_off': 0x1d0,
         'silent_link': 0x70010d7e1c,
         'enemy_hp_numbers': 0x7000e1bf74,
         'hero_soul_wind': 0x7000cd9390,

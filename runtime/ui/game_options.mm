@@ -1344,6 +1344,10 @@ void build_items(void) {
                        "The map's completion percentage shows before the game is cleared.",
                        [](const Item &) { return (int)g_settings.map_clear_rate; },
                        [](const Item &, int x) { g_settings.map_clear_rate = x; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Show hidden score",
+                       "Shows the hidden enemy and weapon scaling score in the top-right corner during play.",
+                       [](const Item &) { return (int)g_settings.show_hidden_score; },
+                       [](const Item &, int x) { g_settings.show_hidden_score = x; }, 0));
 
     // Audio
     v.push_back(choice(P_AUDIO, "Volume", "The game's volume. 100% is its own level.",
@@ -2373,7 +2377,8 @@ void quit_poll(void) {
 static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text speed", "Keep crouch after camera",
                                             "Day/night cycle length", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick inventory replacement",
-                                            "Show the map completion rate", "Discord Rich Presence", "Achievements"};
+                                            "Show the map completion rate", "Show hidden score",
+                                            "Discord Rich Presence", "Achievements"};
 // (the stick dead zones too: only the game's Options screen had them, and it opens this menu now, #1337)
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
                                             "Menus wrap around", "Left stick dead zone", "Right stick dead zone",

@@ -71,6 +71,7 @@ void input_pc_escape(bool down);
 void controls_bindings_draw(float scale);  // controls_ui.mm
 #include "../input_bind.h"
 #include "../perfmon.h"
+#include "../level_sensor.h"
 #include "achievements_ui.h"  // (the Achievements page and the unlock toasts)
 #include "../paths.h"
 #include "../pc_cursor.h"
@@ -2845,7 +2846,7 @@ static void photo_overlay_draw(ImGuiIO &io, float scale) {
     dl->AddText(ImVec2(a.x + pad, a.y + ih + 2 * pad), IM_COL32(240, 240, 230, alpha), msg);
 }
 
-static void perf_overlay_draw(ImGuiIO &io, float scale) {
+static float perf_overlay_draw(ImGuiIO &io, float scale) {
     PerfStats s;
     perfmon_snapshot(&s);
     // top right: BOTW keeps its hearts and stamina top left, its map and gauges bottom right
@@ -2870,8 +2871,9 @@ static void perf_overlay_draw(ImGuiIO &io, float scale) {
     if (g_settings.perf_overlay == PERF_FPS) {
         // (frame generation: the presented frames, generated ones included)
         ImGui::TextColored(fps_c, "%.0f FPS  %.1f ms", s.fps + s.fps_generated, s.frame_ms_avg);
+        float bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
         ImGui::End();
-        return;
+        return bottom;
     }
     if (ImGui::BeginTable("##perft", 4, ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableNextColumn(); ImGui::TextColored(gpu_c, "GPU");
@@ -2958,7 +2960,9 @@ static void perf_overlay_draw(ImGuiIO &io, float scale) {
     // Axis letters are not translated.
     float pos[3];
     if (perfmon_position(pos)) ImGui::Text("X %.1f  Y %.1f  Z %.1f", pos[0], pos[1], pos[2]);
+    float bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
     ImGui::End();
+    return bottom;
 }
 
 static void keyboard_draw(ImGuiIO &io, float scale) {
@@ -3410,6 +3414,27 @@ static void link_health_draw(ImGuiIO &io, float scale) {
     dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y), col, buf);
 }
 
+static void hidden_score_draw(ImGuiIO &io, float scale, float top_y) {
+    if (!g_settings.show_hidden_score || framepace_title_ui() || framepace_loading_ui() || framepace_menu_ui() || freecam_active())
+        return;
+    float pts = 0.0f;
+    if (!level_sensor_read(&pts, NULL, NULL)) return;
+    char buf[96];
+    if (fabsf(pts - roundf(pts)) < 0.005f)
+        snprintf(buf, sizeof buf, "%s %.0f", tr("Hidden score"), pts);
+    else
+        snprintf(buf, sizeof buf, "%s %.1f", tr("Hidden score"), pts);
+    float pad_x = 10.0f * scale, pad_y = 6.0f * scale;
+    ImVec2 ts = ImGui::CalcTextSize(buf);
+    float box_w = ts.x + pad_x * 2.0f, box_h = ts.y + pad_y * 2.0f;
+    ImVec2 pos(io.DisplaySize.x - 16.0f * scale - box_w, top_y);
+    ImVec2 p1(pos.x + box_w, pos.y + box_h);
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    dl->AddRectFilled(pos, p1, IM_COL32(14, 18, 16, 190), 6.0f * scale);
+    dl->AddRect(pos, p1, IM_COL32(75, 95, 85, 200), 6.0f * scale);
+    dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y), IM_COL32(235, 225, 165, 255), buf);
+}
+
 static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bool *gyro_show = NULL, GyroScene *gyro = NULL) {
     if (int page = g_page_open_request.exchange(-1); page >= 0) {
         extern int g_tab_request_ext;
@@ -3423,7 +3448,7 @@ static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bo
     if (pointer_hover) *pointer_hover = hover;
     if (gyro_show) *gyro_show = gyro_on;
     return g_open.load() || g_kbd.load() == 1 || g_sizes.load() || console_is_open() || gyro_on || hover ||
-           g_settings.perf_overlay != PERF_OFF || g_settings.show_health || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
+           g_settings.perf_overlay != PERF_OFF || g_settings.show_health || g_settings.show_hidden_score || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
            collect_map_shown() || ach_ui_active() || bench_hud_visible() || SDL_GetTicks() < g_notice_until.load();
 }
 
@@ -3509,8 +3534,12 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::GetForegroundDrawList()->AddRect(a,b,pressed?IM_COL32(255,235,155,255):IM_COL32(250,250,220,255),2.f*s,0,2.f*s);
     }
 
-    if (g_settings.perf_overlay != PERF_OFF) perf_overlay_draw(io, scale);
-    if (!open && !kbd && !sizes && !con) link_health_draw(io, scale);
+    float perf_bottom = 0.0f;
+    if (g_settings.perf_overlay != PERF_OFF) perf_bottom = perf_overlay_draw(io, scale);
+    if (!open && !kbd && !sizes && !con) {
+        link_health_draw(io, scale);
+        hidden_score_draw(io, scale, perf_bottom > 0.0f ? perf_bottom + 8.0f * scale : 16.0f * scale);
+    }
     if (!open && !kbd && !sizes && !con && bench_hud_visible()) bench_ui_overlay(io.DisplaySize.x, io.DisplaySize.y, scale);
     ach_ui_toasts(io.DisplaySize.x, io.DisplaySize.y, scale);
 #ifndef SW_METAL

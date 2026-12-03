@@ -718,6 +718,7 @@ void settings_load(void) {
         else if (!strcmp(key, "god_mode")) g_settings.god_mode = atoi(val) != 0;
         else if (!strcmp(key, "health_regen")) g_settings.health_regen = atoi(val) != 0;
         else if (!strcmp(key, "show_health")) g_settings.show_health = atoi(val) != 0;
+        else if (!strcmp(key, "show_hidden_score")) g_settings.show_hidden_score = atoi(val) != 0;
         else if (!strcmp(key, "no_fall_damage")) g_settings.no_fall_damage = atoi(val) != 0;
         else if (!strcmp(key, "game_speed")) {
             int v = atoi(val);
@@ -1078,6 +1079,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "god_mode = %d\n", g_settings.god_mode);
     fprintf(f, "health_regen = %d\n", g_settings.health_regen);
     fprintf(f, "show_health = %d\n", g_settings.show_health);
+    fprintf(f, "show_hidden_score = %d\n", g_settings.show_hidden_score);
     fprintf(f, "no_fall_damage = %d\n", g_settings.no_fall_damage);
     fprintf(f, "game_speed = %d\n", g_settings.game_speed ? g_settings.game_speed : 100);
     fprintf(f, "one_hit_kill = %d\n", g_settings.one_hit_kill);
