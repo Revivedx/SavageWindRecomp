@@ -1693,8 +1693,6 @@ T("Shows Link's exact numeric health (quarter-hearts) on screen during play.", "
 T("HP %d / %d", "Can %d / %d")
 T("No fall damage", "Düşme hasarı yok")
 T("Link takes no damage from falling.", "Link düşmekten hasar almaz.")
-T("Fixed high LOD", "Sabit yüksek LOD")
-T("Keep high-detail models at distance instead of switching to simplified LODs.", "Uzakta basitleştirilmiş LOD'lara geçmek yerine yüksek ayrıntılı modelleri korur.")
 T("Game speed", "Oyun hızı")
 T("How fast the game runs in play. 100% is the game's own.", "Oyunun oynanış hızı. %100 oyunun kendi hızıdır.")
 T("Dialogue text size", "Diyalog metin boyutu")
