@@ -1767,6 +1767,14 @@ void build_items(void) {
                        "Every dish cooked at a cooking pot is a great success, with its bonus effect.",
                        [](const Item &) { return (int)g_settings.cook_great_success; },
                        [](const Item &, int x) { g_settings.cook_great_success = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Auto shield parry",
+                       "Automatically performs a perfect parry with shield bash whenever a parryable attack hits while raising your shield.",
+                       [](const Item &) { return (int)g_settings.auto_shield_parry; },
+                       [](const Item &, int x) { g_settings.auto_shield_parry = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Auto perfect dodge",
+                       "Automatically performs a matching backflip or side hop into Flurry Rush when a dodgeable attack approaches while locked on.",
+                       [](const Item &) { return (int)g_settings.auto_perfect_dodge; },
+                       [](const Item &, int x) { g_settings.auto_perfect_dodge = x; }, 0));
     v.push_back(toggle(P_ACCESS, "Infinite stamina", "The stamina wheel never runs out.",
                        [](const Item &) { return (int)g_settings.infinite_stamina; },
                        [](const Item &, int x) { g_settings.infinite_stamina = x; }, 0));
@@ -2385,7 +2393,7 @@ static const char *const k_f1_access[] = {"Colour vision", "Correction strength"
 static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Enemy HP on screen",
                                            "Link health on screen", "Damage taken", "Infinite stamina", "Stamina drain",
                                            "One-hit kill", "Damage dealt", "Weapon wear", "Infinite arrows",
-                                           "Cooking great success", "Game speed"};
+                                           "Cooking great success", "Auto shield parry", "Auto perfect dodge", "Game speed"};
 
 static void f1_item_row(const Item &it) {
     const char *desc = it.desc_fn ? it.desc_fn(it) : it.desc;

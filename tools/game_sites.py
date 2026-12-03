@@ -314,6 +314,29 @@ SITES = [
     # is always taken, and the result gets the game's own great-success flag and bonus.
     Site('cook_great_success', 'code', '5400000c/ff00001f a9434ff4 f9400bf7 a94257f6 a8c47bfd d65f03c0 '
          '35000017/ff00001f 14000000/fc000000', 0),
+    # Auto shield parry (tools/patches.py _auto_parry_*; runtime/assists.c rt_auto_parry_*):
+    # - auto_parry_check: Player::isGuardJust (vtable +0x538, 1.9.0 0x7000cec48c; tbnz w8, #5 at +4). Both the central
+    #   guard/damage resolver (0x7000b8b7b8) and projectile/beam shield reflection (0x7000c37008) call this after
+    #   filtering unguardable attacks and checking the front guard angle.
+    # - auto_parry_hit: PlayerDamage reaction 0xd (GuardJust) split between shield parry and Daruk's Protection
+    #   (1.9.0 0x7000caa8e0: tbnz w8, #5 -> GuardJustHit_2). Treating an active auto-parry as bit 5 avoids consuming a
+    #   Daruk's Protection charge.
+    # - auto_parry_enter: PlayerGuardJust::enter setting [player + 0xcec] |= 0x10000000 (1.9.0 0x7000c77df0), used to
+    #   clear the synthetic Shield bash trigger (action 5 in runtime/hle/bindings.c) once the parry action begins.
+    Site('auto_parry_check', 'code', '39710008 37280008/fff8001f f9400008 f9457101 d61f0020 52800020 d65f03c0', 1),
+    Site('auto_parry_hit', 'code', 'f9400300 39710008 37280008/fff8001f f9400008 f9457108 d63f0100 36000000/fff8001f '
+         'f94002a8', 2),
+    Site('auto_parry_enter', 'code', 'b94ced09 32040129 b90ced09 f9400668 b94cf509 32060129 b90cf509', 1),
+    # Auto perfect dodge / Flurry Rush (tools/patches.py _auto_dodge_*; runtime/assists.c rt_auto_dodge_*):
+    # - auto_dodge_clear: Player::updateJustAvoid epilogue clearing [player + 0x1278] (1.9.0 0x7000cd47d0: strb wzr,
+    #   [x19, x8]). When an enemy attack opens a JustAvoid opportunity ([player + 0x1278] != 0) while Link is locked on
+    #   (ZL held), we read the attack direction string at [player + 0x1298], arm a synthetic dodge trigger (action 11)
+    #   with the matching dodge direction (1=BackJump, 2=SideStep), and keep +0x1278 alive until the jump begins.
+    # - auto_dodge_dir: PlayerRoot::tryStepOrBackJump storing the dodge direction at [player + 0xd1c] (1.9.0
+    #   0x7000cb03a0: strb w0, [x20, #0xd1c]), overridden with the armed direction so Link performs the matching
+    #   backflip or side hop even with the stick neutral.
+    Site('auto_dodge_clear', 'code', '52824f08 a94357f6 38286a7f a9444ff4 a9427bfd 910143ff d65f03c0', 2),
+    Site('auto_dodge_dir', 'code', '2a1f03e0 39347280 f9400660 39747008 7100051f 54000001/ff00001f f9400008 f942cd08', 1),
 
     # the mouse camera (tools/patches.py _cam_stick, _cam_pitch, _cam_pitch_aim; runtime/hle/input.c): the camera's
     # stick input, which every camera action reads, and the square that the chase-like cameras apply to its vertical
@@ -707,6 +730,8 @@ OPTIONAL_GROUPS = [
     OPT_TWO_SITES,
     ('lookat_update',),  # (the free camera: without it Home does nothing)
     ('cook_great_success',),  # (the cooking assist: a version without the check goes without it)
+    ('auto_parry_check', 'auto_parry_hit', 'auto_parry_enter'),  # (Accessibility > Auto shield parry)
+    ('auto_dodge_clear', 'auto_dodge_dir'),  # (Accessibility > Auto perfect dodge)
     ('gyro_scene_actor',),
     ('surf_contact', 'surf_boost_remove', 'surf_jump_request'),
     ('stale_actor_helper', 'stale_actor_helper2', 'stale_actor_kind', 'stale_actor_target', 'stale_actor_flag',
@@ -977,6 +1002,11 @@ KNOWN = {
         'rune_no_cd_bomb': 0x7000cc12b8,
         'rune_no_cd_stasis': 0x7000b3d300,
         'cook_great_success': 0x7000cfe9e0,
+        'auto_parry_check': 0x7000cec490,
+        'auto_parry_hit': 0x7000caa8e0,
+        'auto_parry_enter': 0x7000c77df0,
+        'auto_dodge_clear': 0x7000cd47d0,
+        'auto_dodge_dir': 0x7000cb03a0,
         'cam_stick': 0x7000d57fe0,
         'cam_stick_end': 0x7000d5801c,
         'horse_cam_lr': 0x7000c29000,

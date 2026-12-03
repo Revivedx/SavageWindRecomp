@@ -1052,6 +1052,62 @@ def _cook_great_success(gen, a):
             f'  /* {a:#x}: b.gt {target:#x} (cooking: great success) */')
 
 
+def _auto_parry_check(gen, a):
+    # Player::isGuardJust (vtable +0x538, 1.9.0 0x7000cec48c): checks [player + 0xc40] bit 5 (manual parry active
+    # window) before falling back to Daruk's Protection. With Auto shield parry on, raising the shield (bit 4) or
+    # holding Guard through an auto-parry swing's recovery also passes the check and arms a synthetic Shield bash
+    # trigger (runtime/assists.c rt_auto_parry_check).
+    w = _word(gen, a)
+    assert (w & 0xfff8001f) == 0x37280008, hex(w)  # tbnz w8, #5, target
+    target = a + sext((w >> 5) & 0x3fff, 14) * 4
+    return ('{ extern int rt_auto_parry_check(uint64_t, uint32_t); '
+            f'if (((c->x[8] >> 5) & 1u) || rt_auto_parry_check(c->x[0], (uint32_t)c->x[8])) goto L_{target:x}; }}'
+            f'  /* {a:#x}: tbnz w8, #5, {target:#x} (auto shield parry: isGuardJust) */')
+
+
+def _auto_parry_hit(gen, a):
+    # PlayerDamage reaction 0xd (GuardJust) handler (1.9.0 0x7000caa8e0): branches to GuardJustHit_2 when bit 5 is set,
+    # otherwise checks Daruk's Protection (which consumes a charge). With Auto shield parry on, take the shield parry
+    # branch while guarding so Daruk's Protection is not spent (runtime/assists.c rt_auto_parry_hit).
+    w = _word(gen, a)
+    assert (w & 0xfff8001f) == 0x37280008, hex(w)  # tbnz w8, #5, target
+    target = a + sext((w >> 5) & 0x3fff, 14) * 4
+    return ('{ extern int rt_auto_parry_hit(uint64_t, uint32_t); '
+            f'if (((c->x[8] >> 5) & 1u) || rt_auto_parry_hit(c->x[0], (uint32_t)c->x[8])) goto L_{target:x}; }}'
+            f'  /* {a:#x}: tbnz w8, #5, {target:#x} (auto shield parry: GuardJustHit branch) */')
+
+
+def _auto_parry_enter(gen, a):
+    # PlayerGuardJust::enter (1.9.0 0x7000c77df0): sets [player + 0xcec] bit 28 (0x10000000). Clear the synthetic
+    # Shield bash trigger here so one auto-parry triggers one PlayerGuardJust swing (runtime/assists.c).
+    assert _word(gen, a) == 0x32040129, hex(_word(gen, a))  # orr w9, w9, #0x10000000
+    return ('{ extern void rt_auto_parry_on_enter(void); rt_auto_parry_on_enter(); '
+            'c->x[9] = (uint32_t)((uint32_t)c->x[9] | 0x10000000u); }'
+            f'  /* {a:#x}: orr w9, w9, #0x10000000 (auto shield parry: PlayerGuardJust enter) */')
+
+
+def _auto_dodge_clear(gen, a):
+    # Player::updateJustAvoid epilogue (1.9.0 0x7000cd47d0): clears [player + 0x1278] (JustAvoid opportunity flag).
+    # With Auto perfect dodge on, if +0x1278 is set while Link is locked on (ZL held) and not yet dodging, arm a
+    # synthetic dodge trigger (action 11) with the matching direction and keep +0x1278 alive until the jump enters
+    # its JustAvoid window (runtime/assists.c rt_auto_dodge_keep).
+    assert _word(gen, a) == 0x38286a7f, hex(_word(gen, a))  # strb wzr, [x19, x8]
+    return ('{ extern int rt_auto_dodge_keep(uint64_t); '
+            'if (!rt_auto_dodge_keep(c->x[19])) { ST8(c->x[19] + (uint32_t)c->x[8], 0); } }'
+            f'  /* {a:#x}: strb wzr, [x19, x8] (auto perfect dodge: preserve JustAvoid opportunity) */')
+
+
+def _auto_dodge_dir(gen, a):
+    # PlayerRoot::tryStepOrBackJump (1.9.0 0x7000cb03a0): stores the dodge direction (1=BackJump, 2=SideStepL,
+    # 3=SideStepR) at [player + 0xd1c]. Override with the direction matching the incoming attack when an auto-dodge
+    # trigger fires (runtime/assists.c rt_auto_dodge_consume_dir).
+    assert _word(gen, a) == 0x39347280, hex(_word(gen, a))  # strb w0, [x20, #0xd1c]
+    return ('{ extern int rt_auto_dodge_consume_dir(void); int d = rt_auto_dodge_consume_dir(); '
+            'if (d > 0) c->x[0] = (uint64_t)(uint32_t)d; '
+            'ST8(c->x[20] + 0xd1cull, (uint8_t)c->x[0]); }'
+            f'  /* {a:#x}: strb w0, [x20, #0xd1c] (auto perfect dodge: dodge direction) */')
+
+
 def _cam_pitch(gen, a):
     # fmul s1, s0, s0 just above, fnmul s3, s0, s0 here: the vertical part kept its sign squared, s1 or s3 by s0's sign
     assert _word(gen, a) == 0x1e208803 and _word(gen, a - 4) == 0x1e200801, hex(_word(gen, a))
@@ -1591,7 +1647,11 @@ def _menu_wrap(gen, a):
 def _act_query(kind):
     def patch(gen, a):
         assert _word(gen, a) == 0xa9be7bfd, hex(_word(gen, a))  # stp x29, x30, [sp, #-0x20]!
-        return ('{ extern int rt_act_query(int, uint64_t, uint64_t, uint64_t, uint64_t); '
+        auto_parry = ('if (c->x[1] == 5) { extern int rt_auto_parry_trig_active(void); '
+                      'if (rt_auto_parry_trig_active()) { c->x[0] = 1; return; } } '
+                      'if (c->x[1] == 11) { extern int rt_auto_dodge_trig_active(void); '
+                      'if (rt_auto_dodge_trig_active()) { c->x[0] = 1; return; } } ') if kind else ''
+        return ('{ ' + auto_parry + 'extern int rt_act_query(int, uint64_t, uint64_t, uint64_t, uint64_t); '
                 f'int r = rt_act_query({kind}, c->x[0], c->x[1], c->x[30], {gen.sites["act_masks"]:#x}ull); '
                 'if (r >= 0) { c->x[0] = (uint64_t)r; return; } '
                 'uint64_t ea = c->sp - 0x20; ST64(ea, c->x[29]); ST64(ea + 8, c->x[30]); c->sp = ea; }'
@@ -1737,6 +1797,11 @@ PATCHES = {
     'rune_no_cd_bomb': _rune_no_cd_bomb,
     'rune_no_cd_stasis': _rune_no_cd_stasis,
     'cook_great_success': _cook_great_success,
+    'auto_parry_check': _auto_parry_check,
+    'auto_parry_hit': _auto_parry_hit,
+    'auto_parry_enter': _auto_parry_enter,
+    'auto_dodge_clear': _auto_dodge_clear,
+    'auto_dodge_dir': _auto_dodge_dir,
     'ui_layout_draw': _ui_layout_draw,
     'ui_layout_pane': _ui_layout_pane,
     'replace_tick_call': _replace_tick_call,

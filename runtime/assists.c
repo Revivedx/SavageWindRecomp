@@ -10,7 +10,21 @@
 #include "rt.h"
 
 static uint64_t link_damage_ns;
-RT_ON_RESET(assists_reset) { __atomic_store_n(&link_damage_ns, 0, __ATOMIC_RELAXED); }
+static uint64_t auto_parry_trig_ns;
+static uint64_t auto_parry_enter_ns;
+static uint64_t auto_dodge_trig_ns;
+static uint64_t auto_dodge_keep_ns;
+static uint64_t auto_dodge_cooldown_ns;
+static int auto_dodge_dir;
+RT_ON_RESET(assists_reset) {
+    __atomic_store_n(&link_damage_ns, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&auto_parry_trig_ns, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&auto_parry_enter_ns, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&auto_dodge_trig_ns, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&auto_dodge_keep_ns, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&auto_dodge_cooldown_ns, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&auto_dodge_dir, 0, __ATOMIC_RELAXED);
+}
 uint64_t rt_link_damage_ns(void) { return __atomic_load_n(&link_damage_ns, __ATOMIC_RELAXED); }
 
 // The damage multipliers: d percent of a loss, rounded, and at least 1 while there is a loss
@@ -120,6 +134,126 @@ int rt_map_clear_rate(void) { return g_settings.map_clear_rate; }
 // dish's success rate with a random percentage and only then adds the bonus, which sets the result's great-success
 // flag and its extra hearts, stamina or effect time. With the option on the check passes every time.
 int rt_cook_great_success(void) { return g_settings.cook_great_success; }
+
+// Auto shield parry (tools/patches.py _auto_parry_* and _act_query(1)): when an incoming parryable attack hits Link
+// within his guard angle while raising his shield ([player + 0xc40] bit 4), Player::isGuardJust returns 1 so the
+// attack is perfectly parried, the reaction 0xd handler skips Daruk's Protection so no charge is spent, and a short
+// synthetic Shield bash trigger (action 5) is armed so Link enters the real PlayerGuardJust action (parry swing
+// animation + shield bash hitbox). Keeping the check active during PlayerGuardJust recovery (for ~600ms after enter)
+// while ZL/focus (bit 3) is still held prevents multi-hit attacks from landing during the recovery frames.
+#define AUTO_PARRY_TRIG_NS (100ull * 1000000ull)
+#define AUTO_PARRY_RECOVERY_NS (600ull * 1000000ull)
+
+static bool auto_parry_in_recovery(uint64_t now) {
+    uint64_t enter_ts = __atomic_load_n(&auto_parry_enter_ns, __ATOMIC_RELAXED);
+    if (!enter_ts) return false;
+    if (now < enter_ts || now - enter_ts > AUTO_PARRY_RECOVERY_NS) {
+        __atomic_store_n(&auto_parry_enter_ns, 0, __ATOMIC_RELAXED);
+        return false;
+    }
+    return true;
+}
+
+static int auto_parry_active(uint64_t player, uint32_t flags_c40) {
+    (void)player;
+    if (!g_settings.auto_shield_parry) return 0;
+    uint64_t now = plat_now_ns() | 1ull;
+    bool guarding = (flags_c40 & 0x10u) != 0;
+    bool zl_held = (flags_c40 & 0x08u) != 0;
+    bool in_recovery = auto_parry_in_recovery(now);
+    if (!guarding && !(in_recovery && zl_held)) return 0;
+    if (guarding) __atomic_store_n(&auto_parry_trig_ns, now, __ATOMIC_RELAXED);
+    return 1;
+}
+
+int rt_auto_parry_check(uint64_t player, uint32_t flags_c40) { return auto_parry_active(player, flags_c40); }
+int rt_auto_parry_hit(uint64_t player, uint32_t flags_c40) { return auto_parry_active(player, flags_c40); }
+void rt_auto_parry_on_enter(void) {
+    __atomic_store_n(&auto_parry_trig_ns, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&auto_parry_enter_ns, plat_now_ns() | 1ull, __ATOMIC_RELAXED);
+}
+
+int rt_auto_parry_trig_active(void) {
+    if (!g_settings.auto_shield_parry) return 0;
+    uint64_t ts = __atomic_load_n(&auto_parry_trig_ns, __ATOMIC_RELAXED);
+    if (!ts) return 0;
+    uint64_t now = plat_now_ns() | 1ull;
+    if (now < ts || now - ts > AUTO_PARRY_TRIG_NS) {
+        __atomic_store_n(&auto_parry_trig_ns, 0, __ATOMIC_RELAXED);
+        return 0;
+    }
+    return 1;
+}
+
+// Auto perfect dodge / Flurry Rush (tools/patches.py _auto_dodge_* and _act_query(1)): when an enemy attack opens a
+// JustAvoid opportunity ([player + 0x1278] != 0) while Link is locked on (ZL held, [player + 0xc40] bit 3) and not
+// already in a dodge window ([player + 0xc55] bit 0), read the attack type string at [player + 0x1298] ("Left",
+// "Right", "Clap" -> 1 = BackJump; "Upper", "Lower", "Dive", "Stab", "Rush" -> 2 = SideStep), arm a synthetic dodge
+// trigger (action 11), override [player + 0xd1c] with the matching direction, and keep +0x1278 alive briefly so the
+// next Player::updateJustAvoid call triggers the full vanilla Flurry Rush.
+#define AUTO_DODGE_KEEP_NS (120ull * 1000000ull)
+#define AUTO_DODGE_COOLDOWN_NS (250ull * 1000000ull)
+
+static int auto_dodge_pick_dir(const char *atk) {
+    if (!atk) return 2;
+    if (!strcmp(atk, "Left") || !strcmp(atk, "Right") || !strcmp(atk, "Clap")) return 1;
+    return 2;
+}
+
+int rt_auto_dodge_pick_dir_for_test(const char *atk) { return auto_dodge_pick_dir(atk); }
+
+int rt_auto_dodge_keep(uint64_t player) {
+    if (!g_settings.auto_perfect_dodge) return 0;
+    if (player < GUEST_LO || player >= GUEST_HI) return 0;
+    uint8_t opp = *(const volatile uint8_t *)(uintptr_t)(player + 0x1278);
+    if (!opp) return 0;
+    uint8_t flags_c55 = *(const volatile uint8_t *)(uintptr_t)(player + 0xc55);
+    if (flags_c55 & 1u) return 0;  // already in JustAvoid window; let game clear if unmatched
+    uint8_t flags_c40 = *(const volatile uint8_t *)(uintptr_t)(player + 0xc40);
+    if (!(flags_c40 & 0x08u)) return 0;  // require ZL / focus held
+
+    uint64_t now = plat_now_ns() | 1ull;
+    uint64_t keep_ts = __atomic_load_n(&auto_dodge_keep_ns, __ATOMIC_RELAXED);
+    if (keep_ts) {
+        if (now >= keep_ts && now - keep_ts <= AUTO_DODGE_KEEP_NS) return 1;
+        __atomic_store_n(&auto_dodge_keep_ns, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&auto_dodge_trig_ns, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&auto_dodge_dir, 0, __ATOMIC_RELAXED);
+        return 0;
+    }
+
+    uint64_t cd_ts = __atomic_load_n(&auto_dodge_cooldown_ns, __ATOMIC_RELAXED);
+    if (cd_ts && now >= cd_ts && now - cd_ts <= AUTO_DODGE_COOLDOWN_NS) return 0;
+
+    uint64_t str_ptr = *(const volatile uint64_t *)(uintptr_t)(player + 0x1298);
+    const char *atk = (str_ptr >= GUEST_LO && str_ptr < GUEST_HI) ? (const char *)(uintptr_t)str_ptr : NULL;
+    int dir = auto_dodge_pick_dir(atk);
+    __atomic_store_n(&auto_dodge_dir, dir, __ATOMIC_RELAXED);
+    __atomic_store_n(&auto_dodge_trig_ns, now, __ATOMIC_RELAXED);
+    __atomic_store_n(&auto_dodge_keep_ns, now, __ATOMIC_RELAXED);
+    return 1;
+}
+
+int rt_auto_dodge_trig_active(void) {
+    if (!g_settings.auto_perfect_dodge) return 0;
+    uint64_t ts = __atomic_load_n(&auto_dodge_trig_ns, __ATOMIC_RELAXED);
+    if (!ts) return 0;
+    uint64_t now = plat_now_ns() | 1ull;
+    if (now < ts || now - ts > AUTO_DODGE_KEEP_NS) {
+        __atomic_store_n(&auto_dodge_trig_ns, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&auto_dodge_dir, 0, __ATOMIC_RELAXED);
+        return 0;
+    }
+    return 1;
+}
+
+int rt_auto_dodge_consume_dir(void) {
+    if (!rt_auto_dodge_trig_active()) return 0;
+    int dir = __atomic_exchange_n(&auto_dodge_dir, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&auto_dodge_trig_ns, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&auto_dodge_cooldown_ns, plat_now_ns() | 1ull, __ATOMIC_RELAXED);
+    return dir;
+}
 
 bool assists_no_fall_damage_enabled(void) { return g_settings.no_fall_damage; }
 float assists_speed_scale(float ratio, bool active) {
