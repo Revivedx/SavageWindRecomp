@@ -48,6 +48,9 @@ static const Setting settings[] = {
     I(button_layout, 0, BUTTON_LAYOUT_COUNT - 1, "auto|nintendo|swap_ab|xbox|swap_xy|gamecube"),
     B(async_shaders), B(precompile_shaders), B(dlss_download), B(xess_download), B(quick_sort), B(quick_drop), B(quick_replace), B(discord_rpc), B(achievements),
     I(day_cycle_length, DAY_CYCLE_DEFAULT, DAY_CYCLE_MAX, NULL),
+    I(rain_frequency, FORECAST_NORMAL, FORECAST_ALWAYS, "normal|less|more|never|always"),
+    I(storm_frequency, FORECAST_NORMAL, FORECAST_ALWAYS, "normal|less|more|never|always"),
+    I(rain_intensity, RAIN_NORMAL, RAIN_HEAVIER, "normal|lighter|heavier"),
     I(shadow_res, 0, SHADOW_COUNT - 1, "console|high|ultra|extreme|potato"), B(wide_view), B(hud_edges), B(cutscenes_16_9),
     I(hdr, 0, HDR_COUNT - 1, "auto|on|off"), I(hdr_white, 0, 1000, NULL),
     I(hdr_peak_nits, 0, 10000, NULL), I(hdr_game_nits, 0, 1000, NULL), I(hdr_hue, 0, 100, NULL),
@@ -257,6 +260,8 @@ static void cmd_set(int argc, char **argv, ControlReply *r) {
 #endif
     if (s->kind == BOOL) *(bool *)s->value = value != 0;
     else if (s->kind == FLOAT) *(float *)s->value = (float)value;
+    else if (s->value == &g_settings.rain_frequency || s->value == &g_settings.storm_frequency ||
+             s->value == &g_settings.rain_intensity) settings_set_weather_forecast_option(s->value, v);
     else *(int *)s->value = v;
     if (is(s, "hdr_peak_nits") || is(s, "hdr_game_nits") || is(s, "hdr_ui_nits")) hdr_look_init_peak();
     if (is(s, "fullscreen")) menu_request_window_apply();

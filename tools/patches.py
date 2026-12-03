@@ -595,12 +595,39 @@ def _day_cycle_step(gen, a):
             'c->v[8] = rt_day_cycle_step((uint32_t)LD32(c->x[19] + 0xc4)); }')
 
 
+def _weather_forecast(gen, a):
+    assert _word(gen, a) == 0x1a88b3f5  # csel w21, wzr, w8, lt
+    return ('{ extern int rt_weather_forecast(unsigned, unsigned, unsigned, unsigned, unsigned, int); '
+            'int vanilla = (int32_t)c->x[25] < (int32_t)c->x[21] ? 0 : (int)c->x[8]; '
+            'c->x[21] = (uint32_t)rt_weather_forecast((uint32_t)c->x[25], (uint32_t)c->x[21], '
+            '(uint32_t)c->x[22], (uint32_t)c->x[23], (uint32_t)c->x[0], vanilla); }')
+
+
+def _weather_forecast_refresh(gen, a):
+    assert _word(gen, a) == 0xaa1403e0  # mov x0, x20
+    return ('{ extern void rt_weather_forecast_refresh(Cpu *, uint64_t, uint64_t); '
+            'rt_weather_forecast_refresh(c, c->x[19], c->x[20]); c->x[0] = c->x[20]; }')
+
+
+def _weather_forecast_publish(gen, a):
+    assert _word(gen, a) == 0x390a2668  # strb w8, [x19, #0x289]
+    return ('{ extern void rt_weather_forecast_published(void); '
+            'ST8(c->x[19] + 0x289, (uint32_t)c->x[8]); rt_weather_forecast_published(); }')
+
+
+def _weather_hud_refresh(gen, a):
+    w = _word(gen, a)
+    assert w & 0xfff8001f == 0x36000000  # tbz w0, #0, <normal weather scroll>
+    normal_scroll = a + 4 * sext((w >> 5) & 0x3fff, 14)
+    return ('{ extern int rt_weather_hud_take_refresh(void); int refresh = rt_weather_hud_take_refresh(); '
+            f'if (!(c->x[0] & 1) && !refresh) goto L_{normal_scroll:x}; }}')
+
+
 # Arrows (#144): once in their fall, an arrow's velocity is its last direction x its speed plus a gravity vector
 # (0, ArrowGravity, 0), added once per update with no time step (1.9.0 0x70005ee668; the straight part before it scales
 # by the delta frame). Above 30 fps it fell 2 or 4 times as fast per second and landed short. The load of its Y part
 # (the only one the game sets) takes the frame's length in console frames as a factor (runtime/hle/framepace.c
 # rt_arrow_gravity: 1 at 30 fps, slow motion left out as on the console).
-
 def _arrow_gravity(gen, a):
     assert _word(gen, a) == 0xbd410a81, hex(_word(gen, a))  # ldr s1, [x20, #0x108]
     return ('{ extern float rt_arrow_gravity(uint64_t, float); union { uint32_t u; float f; } g = { .u = (uint32_t)LD32(c->x[20] + 0x108) }; '
@@ -1811,6 +1838,10 @@ PATCHES = {
     'quick_menu_capture_alpha': _quick_menu_capture_alpha,
     'day_cycle_time_only': _day_cycle_step,
     'day_cycle_normal': _day_cycle_step,
+    'weather_forecast': _weather_forecast,
+    'weather_forecast_refresh': _weather_forecast_refresh,
+    'weather_forecast_publish': _weather_forecast_publish,
+    'weather_hud_refresh': _weather_hud_refresh,
     'arrow_fall_gravity': _arrow_gravity,
     'glide_overspeed_dec_181c': _glide_overspeed_dec,
     'glide_overspeed_dec_1824': _glide_overspeed_dec,

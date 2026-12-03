@@ -183,6 +183,20 @@ SITES = [
          'bd40ba61 52a87688 1f000500', 1),
     Site('day_cycle_normal', 'code', '90000008/9f00001f bd40c668 f9400108/ffc003ff f9400100 94000000/fc000000 '
          '1e200908 bd40ba60 52800028 39053e68', 1),
+    # Ordinary climate forecast: the selection after the four rate comparisons, before the game's weather locks.
+    Site('weather_forecast', 'code', '4b16010a 4b17014c 6b00019f 5280006c 1a8cc1ac 6b17015f 1a8cd16a '
+         '6b16011f 1a8ad128 6b15033f 1a88b3f5 f942e688 f9401900 94000000/fc000000', 10),
+    # WeatherJob update, before the current weather is read, and its native daily forecast rotation.
+    Site('weather_forecast_refresh', 'code', 'aa1403e0 94000000/fc000000 3940a276 90000017/9f00001f 2a0003f5 '
+         'f94002f7/ffc003ff 9000001a/9f00001f 52802289 b946c69c 710022df 54000008/ff00001f', 0),
+    Site('weather_forecast_rotate', 'call', 'b9431e69 6b28013f 54000000/ff00001f 12001d08 aa1303e0 b9031e68 '
+         '94000000/fc000000 b9431a68', 6),
+    # WeatherJob publishes the last HUD slot. The weather pane then decides whether to redraw the strip.
+    Site('weather_forecast_publish', 'code', '14000000/fc000000 aa1103e8 14000000/fc000000 aa1003e8 '
+         '39400108 710001df 1a960108 390a2668 a9434ff4', 7),
+    Site('weather_hud_refresh', 'code', 'a9be7bfd f9000bf3 910003fd aa0003f3 94000000/fc000000 '
+         '36000000/fff8001f 91020260 f9400bf3 90000001/9f00001f 91000021/ffc003ff a8c27bfd '
+         '14000000/fc000000', 5),
     # arrows' fall (tools/patches.py _arrow_gravity): the load of the gravity added to an arrow's velocity per update
     Site('arrow_fall_gravity', 'code', 'bd410a81 1e212849 bd410e81 1e21280a 94000000/fc000000 36000000/fff8001f f9404288 2d400500', 0),
     # Experimental glide decay (tools/patches.py _glide_overspeed_dec): the paraglider's stick-gated update subtracts
@@ -927,6 +941,11 @@ KNOWN = {
         'quick_menu_capture_alpha': 0x7000e26a38,
         'day_cycle_time_only': 0x70014266d4,
         'day_cycle_normal': 0x7001426788,
+        'weather_forecast': 0x7001428cf8,
+        'weather_forecast_refresh': 0x7001429d68,
+        'weather_forecast_rotate': 0x70014295c0,
+        'weather_forecast_publish': 0x70014294a8,
+        'weather_hud_refresh': 0x7000ddc7ac,
         'arrow_fall_gravity': 0x70005ee734,
         'glide_overspeed_dec_181c': 0x7000c866f0,
         'glide_overspeed_dec_1824': 0x7000c867b4,

@@ -97,6 +97,9 @@ enum { START_PICTURE_ART, START_PICTURE_SCREENSHOT, START_PICTURE_SAVE, START_PI
 // Gameplay > Dialogue text speed (runtime/pc_cursor.c): speed at which dialogue text appears during conversations
 enum { TEXT_SPEED_NORMAL = 0, TEXT_SPEED_FAST = 1, TEXT_SPEED_INSTANT = 2, TEXT_SPEED_COUNT = 3 };
 enum { DAY_CYCLE_DEFAULT = 1, DAY_CYCLE_MAX = 4 };
+enum { FORECAST_NORMAL, FORECAST_LESS, FORECAST_MORE, FORECAST_NEVER, FORECAST_ALWAYS, FORECAST_FREQUENCY_COUNT };
+enum { FORECAST_REFRESH_PENDING = 1u << 16 };
+enum { RAIN_NORMAL, RAIN_LIGHTER, RAIN_HEAVIER, RAIN_INTENSITY_COUNT };
 
 // Video > Stars (maxwell/translate.c maxwell_stars): the game's own, then brighter and bigger
 enum { STARS_ORIGINAL, STARS_BRIGHT, STARS_BRIGHTER, STARS_BRIGHTEST, STARS_COUNT };
@@ -150,6 +153,8 @@ typedef struct {
     int gpu;             // Vulkan adapter index from the startup log; -1: automatic (restart required)
     bool quick_replace;   // native full-inventory replacement (1.9.0)
     int day_cycle_length; // multiple of the original 24-minute day/night cycle
+    int rain_frequency, storm_frequency;  // FORECAST_*
+    int rain_intensity;                   // RAIN_*
     bool quick_drop;      // native dropping from the quick equipment selector
     bool quick_sort;      // native sorting in the quick equipment selector
     bool menu_wrap;      // the game's menus wrap around: past the last button to the first (runtime/menu_wrap.c)
@@ -394,6 +399,9 @@ enum { GUARD_ACTION_ON, GUARD_ACTION_OFF, GUARD_ACTION_HOLD, GUARD_ACTION_COUNT 
 extern Settings g_settings;
 
 void settings_load(void);
+unsigned settings_weather_forecast_options(void);
+unsigned settings_take_weather_refresh(void);  // returns the previous options and consumes the refresh request
+void settings_set_weather_forecast_option(int *setting, int value);
 void settings_save(void);
 int hdr_look_current(void);   // 0 Off, 1..3 the selected slot while its values still match, or 4 (Custom)
 void hdr_look_apply(int slot);  // 0 Off, 1..3 a saved slot, into the HDR settings

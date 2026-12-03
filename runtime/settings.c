@@ -2,6 +2,7 @@
 #include "gpu_select.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -166,6 +167,41 @@ static const char *const k_quality[UPQ_COUNT] = {"ultra_quality", "quality", "ba
                                                  "native", "dynamic"};
 
 static const char *const k_text_speed[TEXT_SPEED_COUNT] = {"normal", "fast", "instant"};
+static const char *const k_forecast_frequency[FORECAST_FREQUENCY_COUNT] = {"normal", "less", "more", "never", "always"};
+static const char *const k_rain_intensity[RAIN_INTENSITY_COUNT] = {"normal", "lighter", "heavier"};
+
+// Publish the three menu settings together for WeatherJob, which can update on a different thread.
+static atomic_uint weather_forecast_options;
+
+static unsigned weather_forecast_options_value(void) {
+    return g_settings.rain_frequency + FORECAST_FREQUENCY_COUNT *
+        (g_settings.storm_frequency + FORECAST_FREQUENCY_COUNT * g_settings.rain_intensity);
+}
+
+static void weather_load_forecast_options(void) {
+    atomic_store_explicit(&weather_forecast_options, weather_forecast_options_value(), memory_order_relaxed);
+}
+
+unsigned settings_weather_forecast_options(void) {
+    return atomic_load_explicit(&weather_forecast_options, memory_order_relaxed);
+}
+
+unsigned settings_take_weather_refresh(void) {
+    return atomic_fetch_and_explicit(&weather_forecast_options, ~FORECAST_REFRESH_PENDING, memory_order_acq_rel);
+}
+
+void settings_set_weather_forecast_option(int *setting, int value) {
+    if (*setting == value) return;
+    *setting = value;
+    atomic_store_explicit(&weather_forecast_options, weather_forecast_options_value() | FORECAST_REFRESH_PENDING,
+                          memory_order_release);
+}
+
+static int forecast_option(const char *value, const char *const *keys, int count) {
+    for (int i = 0; i < count; i++)
+        if (!strcmp(value, keys[i])) return i;
+    return 0;
+}
 
 // Debug overrides seed this boot's options; the Controls switches can still change them at once.
 static void pc_controls_env(void) {
@@ -376,6 +412,7 @@ void settings_load(void) {
     g_loaded = true;
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) {
+        weather_load_forecast_options();
         handheld_first_setup();
         gyro_startup_overrides();
         pc_controls_env();
@@ -502,6 +539,12 @@ void settings_load(void) {
             g_settings.day_cycle_length = !*end && length >= DAY_CYCLE_DEFAULT && length <= DAY_CYCLE_MAX
                 ? (int)length : DAY_CYCLE_DEFAULT;
         }
+        else if (!strcmp(key, "rain_frequency"))
+            g_settings.rain_frequency = forecast_option(val, k_forecast_frequency, FORECAST_FREQUENCY_COUNT);
+        else if (!strcmp(key, "storm_frequency"))
+            g_settings.storm_frequency = forecast_option(val, k_forecast_frequency, FORECAST_FREQUENCY_COUNT);
+        else if (!strcmp(key, "rain_intensity"))
+            g_settings.rain_intensity = forecast_option(val, k_rain_intensity, RAIN_INTENSITY_COUNT);
         else if (!strcmp(key, "quick_drop")) g_settings.quick_drop = atoi(val) != 0;
         else if (!strcmp(key, "quick_sort")) g_settings.quick_sort = atoi(val) != 0;
         else if (!strcmp(key, "discord_rpc")) g_settings.discord_rpc = atoi(val) != 0;
@@ -806,6 +849,7 @@ void settings_load(void) {
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
+    weather_load_forecast_options();
     if (version < 2) {
         // internal resolution: a share of the display is now the upscaler's nearest mode (75%: Ultra Quality,
         // 1 / 1.3; 50% and 25%: Performance, 1 / 2); the upscaler itself is kept (bilinear: Off)
@@ -964,6 +1008,9 @@ bool settings_save_to(const char *path) {
     fprintf(f, "controller_unfocused = %d\n", g_settings.controller_unfocused);
     fprintf(f, "quick_replace = %d\n", g_settings.quick_replace);
     fprintf(f, "day_cycle_length = %d\n", g_settings.day_cycle_length);
+    fprintf(f, "rain_frequency = %s\n", k_forecast_frequency[g_settings.rain_frequency]);
+    fprintf(f, "storm_frequency = %s\n", k_forecast_frequency[g_settings.storm_frequency]);
+    fprintf(f, "rain_intensity = %s\n", k_rain_intensity[g_settings.rain_intensity]);
     fprintf(f, "quick_drop = %d\n", g_settings.quick_drop);
     fprintf(f, "quick_sort = %d\n", g_settings.quick_sort);
     fprintf(f, "discord_rpc = %d\n", g_settings.discord_rpc);

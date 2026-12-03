@@ -43,6 +43,7 @@
     X(hero_soul_fire)          /* Daruk's Protection: likewise */                                                        \
     X(hero_soul_water)         /* Mipha's Grace: likewise */                                                             \
     X(world_mgr)               /* ksys::world::Manager * (test tools, weather.c)*/                                                \
+    X(weather_forecast_rotate) /* WeatherJob's daily forecast rotation (weather.c) */                                  \
     X(place_count_read)        /* the map marker update's count read (Cheats > Map, patches.py) */                        \
     X(place_travel)            /* the marker's travel bit (Cheats > Map, patches.py) */                                     \
     X(place_icon)              /* the tower marker's colour decision (Cheats > Map, patches.py) */                          \
