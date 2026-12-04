@@ -490,6 +490,15 @@ static const char *k_shadow_src =
     "    if (cand) { lit += 1.0; thru += 1.0; }\n"
     "    else if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) lit += 1.0;\n"
     "  }\n"
+    // (a caster nearer than the rays start, such as the boots on the ground they stand on: the cascades decide there
+    //  too, so a character's shadow reaches its feet, #1240)
+    "  if (lit > thru) {\n"
+    "    rayQueryEXT q;\n"
+    "    rayQueryInitializeEXT(q, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, uint(depth01), o, 0.0, sun.xyz,\n"
+    "                          float((flip_y >> 8) & 0xFFF) * 0.01 + float(flip_y >> 20) * 0.001 * dist);\n"
+    "    while (rayQueryProceedEXT(q)) {}\n"
+    "    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) thru = lit;\n"
+    "  }\n"
     "  vec2 lt = mix(vec2(1.0), vec2(lit, thru) / float(nr), keep);\n"
     "  imageStore(out_img, p, vec4(lt.x, 1.0, lt.y, min(clip_w(d * 2.0 - 1.0), 60000.0)));\n"
     "}\n";

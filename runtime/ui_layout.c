@@ -206,8 +206,8 @@ uint64_t ui_layout_begin(Cpu *c) {
     commands = *(uint64_t *)(uintptr_t)(commands + 0xb8);
     if (!ui_range(commands, 8)) return 0;
     unsigned scope = kind;
-    if (kind == UI_LAYOUT_HUD && g_settings.wide_view && screen_is_named(screen, "MainScreen3D_00"))
-        scope |= HUD_WORLD_3D;
+    if (kind == UI_LAYOUT_HUD && (g_settings.wide_view || g_settings.dynamic_hud) && screen_is_named(screen, "MainScreen3D_00"))
+        scope |= HUD_MARKERS | (g_settings.wide_view ? HUD_WORLD_3D : 0);
     if (!nvn_ui_scope(commands, scope)) return 0;
     layout_kind = kind; layout_screen = screen; layout_is_minimap = is_minimap;
     return commands;
