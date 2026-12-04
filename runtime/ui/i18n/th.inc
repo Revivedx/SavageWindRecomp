@@ -1769,3 +1769,7 @@ T("Custom cursor", "เคอร์เซอร์แบบกำหนดเอ
 T("Use Savage Wind's Sheikah arrow cursor instead of the system cursor.", "ใช้เคอร์เซอร์ลูกศรชีกาห์ของ Savage Wind แทนเคอร์เซอร์ของระบบ")
 T("Achievement rewards", "รางวัลความสำเร็จ")
 T("Some achievements give items, once for each playthrough.", "ความสำเร็จบางอย่างให้ไอเทม ครั้งเดียวต่อการเล่นหนึ่งรอบ")
+T("Perfect dodge window", "ช่วงเวลาหลบหลีกสมบูรณ์")
+T("How long after a side hop or backflip a hit counts as a perfect dodge. 100% is the game's own.", "ระยะเวลาหลังก้าวด้านข้างหรือกระโดดถอยหลังที่การโจมตีถูกนับเป็นการหลบหลีกสมบูรณ์ 100% คือค่าของเกม")
+T("Perfect guard window", "ช่วงเวลาป้องกันสมบูรณ์")
+T("How long a parry or shield block counts as a perfect guard. 100% is the game's own.", "ระยะเวลาที่การปัดหรือการบล็อกด้วยโล่ถูกนับเป็นการป้องกันสมบูรณ์ 100% คือค่าของเกม")

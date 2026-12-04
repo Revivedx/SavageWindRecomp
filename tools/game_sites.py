@@ -425,6 +425,28 @@ SITES = [
          'bd42e660', 0),
     # the stamina setter's store, PlayerInfo +0xa4 (tools/patches.py _stamina)
     Site('stamina_store', 'code', '1e204008 94000000/fc000000 bd00a668 f9400ff3 a940fbfd fc4207e8 d65f03c0', 2),
+    # Perfect dodge window (tools/patches.py _just_avoid_time): PlayerSideStep and PlayerBackJump's enter_ copy their
+    # own JustAvoidTime parameter ([x19 + 0x50] and [x19 + 0x38]) into the action's state, and the patch scales it there.
+    Site('just_avoid_time_side_step', 'code',
+         'bd400120 b9184d14 bd184500 bd184900 f9402e69 f9400668 bd400120 b9185914', 0),
+    Site('just_avoid_time_back_jump', 'code',
+         'bd400120 b9184d14 bd184500 bd184900 f9402269 f9400668 bd400120 b9185914', 0),
+    # Perfect guard window (runtime/assists.c rt_guard_just_window): PlayerGuardJust::enter_ resets the window's frame
+    # count, ::calc_ ticks it every frame, and the action's TypeIndex 14 branch asks whether the widened window still
+    # runs.
+    Site('guard_just_enter', 'code',
+         'a9be7bfd f9000bf3 910003fd aa0003f3 94000000/fc000000 f9400668 90000001/9f00001f 91000021/ffc003ff '
+         '1e3e1000 52800022 b94ced09 32040129', 0),
+    Site('guard_just_calc', 'code',
+         'd101c3ff a9057bfd a9064ff4 910143fd aa0003f3 f9400400 94000000/fc000000 f9400668', 0),
+    Site('guard_just_window', 'code',
+         '36000000/fff8001f b94c4109 321b0129 b90c4109 90000008/9f00001f 90000009/9f00001f f9400108/ffc003ff '
+         'f9400129/ffc003ff', 0),
+    # Perfect guard window's independent part (runtime/assists.c rt_guard_just_read): Player::isGuardJust's virtual
+    # entry reads +0xc40 bit 5. The ldrb is replaced so that, with the shield's guard state (bit 4) set and the window
+    # not ended, bit 5 is added, which carries a hit past the action's own life.
+    Site('guard_just_read', 'code',
+         '39710008 37280008/fff8001f f9400008 f9457101 d61f0020 52800020 d65f03c0', 0),
     # Link's Move action loading what a sprint costs (tools/patches.py _sprint_cost; Cheats > Free sprint): EnergyDash
     # (x19 + 0x20), the cost of a second of sprinting, and EnergyDashTrig (x19 + 0x30), the cost of a sprint press
     Site('sprint_cost', 'code', 'f9401268 2a1f03e1 bd400100 94000000/fc000000 f9400668 52800181 f94be900 '
@@ -742,6 +764,9 @@ OPTIONAL_GROUPS = [
     ('no_wear_hit', 'no_wear_ret'),
     ('link_life_store', 'link_life_tick'),
     ('stamina_store',),
+    ('just_avoid_time_side_step', 'just_avoid_time_back_jump'),  # (Perfect dodge window: without both, the setting does nothing)
+    ('guard_just_enter', 'guard_just_calc', 'guard_just_window'),  # (Perfect guard window: without all three, the setting does nothing)
+    ('guard_just_read',),  # (Perfect guard window's independent part: without it, the window ends with the action's animation)
     ('sprint_cost', 'sprint_press_cost', 'battle_info_field', 'battle_info_b', 'battle_info_c'),  # (Cheats > Free sprint: without them it does nothing)
     ('camera_squat_idle', 'camera_enter_start', 'camera_exit_finished', 'camera_exit_active', 'camera_leave'),
     ('horse_crash', 'horse_stop_check'),  # (Cheats > Improved horse controls' stops: without them it does nothing)
@@ -1034,6 +1059,12 @@ KNOWN = {
         'link_life_store': 0x7000cc4e70,
         'link_life_tick': 0x7000cc4da4,
         'stamina_store': 0x7000cc7430,
+        'just_avoid_time_side_step': 0x7000c90be0,
+        'just_avoid_time_back_jump': 0x7000c63fec,
+        'guard_just_enter': 0x7000c77dc4,
+        'guard_just_calc': 0x7000c77e18,
+        'guard_just_window': 0x7000c77e64,
+        'guard_just_read': 0x7000cec48c,
         'sprint_cost': 0x7000c84854,
         'sprint_press_cost': 0x7000c848a0,
         'battle_info_field': 0x7001345060,

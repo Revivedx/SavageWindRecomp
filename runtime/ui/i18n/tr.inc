@@ -1764,3 +1764,7 @@ T("Hold D-pad Down on the game's map to see faint circles around the shrines you
 T("Listed in SWMM+'s load order, with SWMM+'s numbers: a mod lower in the list wins over the ones above it.", "SWMM+'ın yükleme sırasıyla ve SWMM+'ın numaralarıyla listelenir: listede daha aşağıdaki mod, üstündekilere karşı kazanır.")
 T("Total play time", "Toplam oyun süresi")
 T("Total play time recorded in your most recent save slot.", "En son kayıt yuvanızda kaydedilen toplam oyun süresi.")
+T("Perfect dodge window", "Mükemmel kaçınma penceresi")
+T("How long after a side hop or backflip a hit counts as a perfect dodge. 100% is the game's own.", "Yana adım veya geri takladan sonra bir vuruşun mükemmel kaçınma sayıldığı süre. %100 oyunun kendi değeridir.")
+T("Perfect guard window", "Mükemmel savunma penceresi")
+T("How long a parry or shield block counts as a perfect guard. 100% is the game's own.", "Bir parry veya kalkan bloğunun mükemmel savunma sayıldığı süre. %100 oyunun kendi değeridir.")
