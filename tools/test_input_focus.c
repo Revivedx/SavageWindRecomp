@@ -31,6 +31,8 @@ static int sensor_events;
 static bool vibrating;
 
 bool menu_input_captured(void) { return captured; }
+static bool binding_capture;
+bool bind_capture_active(int *dev, int *slot, int *ms_left) { (void)dev, (void)slot, (void)ms_left; return binding_capture; }
 bool menu_cursor_free(void) { return false; }
 void motion_tilt_held(bool held) { (void)held; }
 void motion_mouse(float x, float y) { (void)x; (void)y; }
@@ -70,6 +72,7 @@ uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) 
     (void)live; (void)crouch_mode; (void)scope_mode; return buttons;
 }
 bool act_cycle_live(void) { return false; }
+bool act_sprint_custom(void) { return false; }
 void motion_script(float p, float r, float ps, float ys) { (void)p; (void)r; (void)ps; (void)ys; unexpected_helper(); }
 // (the control endpoint, the virtual gyro and the DSU poll: off here)
 bool control_enabled(void) { return false; }
@@ -95,7 +98,10 @@ void motion_mouse_yaw(float s) { (void)s; unexpected_helper(); }
 void motion_dualstick(float lx, float ly, float rx, float ry, double dt, bool reset) { (void)lx; (void)ly; (void)rx; (void)ry; (void)dt; (void)reset; unexpected_helper(); }
 void motion_poll(void) {}
 bool framepace_title_ui(void) { return false; }
-bool framepace_menu_ui(void) { return false; }
+static bool game_menu, quick_menu, game_map;
+bool framepace_menu_ui(void) { return game_menu; }
+bool framepace_quick_ui(void) { return quick_menu; }
+bool framepace_map_ui(void) { return game_map; }
 bool framepace_in_event(void) { return false; }
 bool framepace_dialogue_ui(void) { return false; }
 bool game_options_hold_a(void) { return false; }  // (runtime/ui/game_options.mm: the Achievements page)
@@ -165,6 +171,51 @@ static void controls(SDL_Joystick *joy, bool held) {
     pump();
 }
 
+static void right_stick_sample(int32_t input_x, uint64_t elapsed_ms, int32_t expected_x) {
+    uint64_t state[5] = {0};
+    uint32_t id = 0;
+    Cpu c = {0};
+    c.x[0] = (uintptr_t)state;
+    c.x[1] = (uintptr_t)&id;
+    pad_rx = input_x;
+    pad_ry = 5000;
+    test_now_ns += elapsed_ms * 1000000;
+    fill_state(&c);
+    assert(*(int32_t *)((uint8_t *)state + 24) == expected_x);
+    assert(*(int32_t *)((uint8_t *)state + 28) == 5000);
+    uint64_t directions = expected_x > 16000 ? 1ull << 22 : expected_x < -16000 ? 1ull << 20 : 0;
+    assert((state[1] & ((1ull << 20) | (1ull << 22))) == directions);
+}
+
+static void menu_stick_rebound(void) {
+    game_menu = true;
+    right_stick_sample(28000, 0, 28000);
+    right_stick_sample(-19000, 8, -19000);  // default: filter off
+
+    g_settings.menu_stick_debounce = true;
+    right_stick_sample(28000, 0, 28000);
+    right_stick_sample(0, 4, 0);
+    right_stick_sample(-19000, 8, 0);     // rebound after crossing center
+    right_stick_sample(0, 8, 0);
+    right_stick_sample(28000, 8, 28000);  // a repeated flick in the same direction
+    right_stick_sample(-19000, 8, 0);     // center can fall between polls
+    right_stick_sample(-19000, 39, 0);
+    right_stick_sample(-19000, 1, -19000);  // a held reversal is accepted after the window
+    right_stick_sample(29000, 5, 29000);  // a firm reversal is immediate
+
+    game_menu = false;
+    right_stick_sample(-19000, 5, -19000);  // camera input bypasses the filter
+    quick_menu = true;
+    right_stick_sample(-28000, 8, -28000);
+    right_stick_sample(19000, 5, 0);
+    quick_menu = false;
+    game_map = game_menu = true;
+    right_stick_sample(19000, 5, 19000);
+
+    game_menu = game_map = g_settings.menu_stick_debounce = false;
+    pad_rx = pad_ry = 0;
+}
+
 int main(void) {
     // Force SDL to deliver background events: the runtime must enforce its own focus policy.
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -224,6 +275,31 @@ int main(void) {
     sensor.gsensor.which = id;
     if (!input_user_blocked(&sensor)) input_handle_event(&sensor);
     assert(sensor_events == 0);
+
+    // Controls > Allow Controller in background: the same held pad keeps driving the game, its sensors and its
+    // rumble; the switch's own edge re-samples it without a new controller event.
+    input_mouse_update(NULL);  // (the window loop's turn: keeps input_mouse_update's own edge in step)
+    g_settings.controller_unfocused = true;
+    input_mouse_update(NULL);
+    sample(held, true);
+    assert(vibrating);
+    input_handle_event(&sensor);
+    assert(sensor_events == 1);
+    sensor_events = 0;
+    SDL_Event pad_press = {0};
+    pad_press.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+    pad_press.gbutton.which = id;
+    pad_press.gbutton.button = SDL_GAMEPAD_BUTTON_EAST;
+    // The overlay no longer takes the pad away here: with the switch on its events still reach menu_handle_event.
+    captured = true;
+    assert(!input_user_blocked(&sensor) && !input_user_blocked(&pad_press));
+    captured = false;
+    // Turning the switch off releases the held pad with no focus change (the window loop's own edge).
+    g_settings.controller_unfocused = false;
+    input_mouse_update(NULL);
+    sample(0, false);
+    assert(!vibrating);
+    assert(input_user_blocked(&sensor) && input_user_blocked(&pad_press));
 
     // Regaining focus samples the current controls, without needing a new button/axis event.
     focus(true);
@@ -305,8 +381,9 @@ int main(void) {
     steering_axes(32767, 32767, 5000, true, 32767, 5000);
     steering_axes(32767, 32767, 0, false, 32767, 32767);
 
+    menu_stick_rebound();
     SDL_Quit();
-    puts("input focus checks passed");
+    puts("input focus and menu stick checks passed");
 }
 
 uint64_t quick_replace_buttons(uint64_t b) { return b; }

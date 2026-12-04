@@ -216,6 +216,8 @@ int main(void) {
     assert(bind_pad_family(SDL_GAMEPAD_TYPE_XBOX360, 0, 0, NULL, false) == 1);
     assert(bind_pad_family(SDL_GAMEPAD_TYPE_XBOXONE, 0, 0, NULL, false) == 1);
     assert(bind_pad_family(SDL_GAMEPAD_TYPE_STANDARD, 0x045e, 0, NULL, false) == 1);
+    assert(bind_pad_family(SDL_GAMEPAD_TYPE_STANDARD, 0x2dc8, 0x310b, "8BitDo Ultimate 2 Wireless Controller", false) == 1);
+    assert(bind_pad_family(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, 0x057e, 0x2009, "Pro Controller", false) == 0);
     assert(bind_pad_family(SDL_GAMEPAD_TYPE_STANDARD, 0, 0, "Xbox Wireless Controller", false) == 1);
     assert(bind_pad_family(SDL_GAMEPAD_TYPE_STANDARD, 0, 0, "Generic X-Box pad", false) == 1);
     assert(bind_pad_family(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, 0, 0, NULL, false) == 0);

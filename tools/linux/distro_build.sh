@@ -26,7 +26,7 @@ DISTROS="debian:13 ubuntu:26.04 fedora:44 archlinux:latest opensuse/tumbleweed:l
 deps_for() {
     case $1 in
         debian*|ubuntu*)  # SDL3 3.2+, clang 19+ / 20+, libshaderc.so; the image's docker-clean deletes the .debs
-            echo 'rm -f /etc/apt/apt.conf.d/docker-clean; apt-get update -qq; \
+            echo 'rm -f /etc/apt/apt.conf.d/docker-clean; sed -i "s|http://archive.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g" /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null; apt-get update -qq; \
                 apt-get install -y -qq --no-install-recommends make clang lld pkg-config \
                 libsdl3-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev \
                 libvulkan-dev libshaderc-dev zlib1g-dev' ;;

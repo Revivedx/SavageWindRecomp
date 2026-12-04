@@ -230,6 +230,10 @@ static const char *feed_url(void) {
 }
 
 bool appimage_find_update(const char *work, const char *current, UcRelease *out, bool *available, UpdateProblem *p) {
+    UcChannel ch = uc_channel_from_env();
+    bool follows_nightly = ch == UC_CHANNEL_NIGHTLY || (ch == UC_CHANNEL_BUILD && uc_version_nightly(current));
+    fprintf(stderr, "[update] this copy: %s (follows %s%s)\n", current, follows_nightly ? "the nightly builds" : "the releases",
+            ch == UC_CHANNEL_BUILD ? "" : ", chosen in Configuration");
     *available = false;
     char body[1100], headers[1100], code_f[1100];
     snprintf(body, sizeof body, "%s/update-feed.json", work);
@@ -249,7 +253,7 @@ bool appimage_find_update(const char *work, const char *current, UcRelease *out,
         else {
             char *json = read_text(body, 8u << 20, NULL);
             int unsig = 0;
-            UcPick pick = json ? uc_pick_release(json, current, ASSET_SUFFIX, out, &unsig) : UC_PICK_BAD_JSON;
+            UcPick pick = json ? uc_pick_release_on(json, current, ASSET_SUFFIX, uc_channel_from_env(), out, &unsig) : UC_PICK_BAD_JSON;
             free(json);
             if (unsig) fprintf(stderr, "[update] %d newer release(s) have no signature: passed over\n", unsig);
             if (pick == UC_PICK_BAD_JSON)
@@ -278,12 +282,12 @@ static void hex32(const uint8_t b[32], char out[65]) {
     out[64] = 0;
 }
 
-static bool signature_ok(const uint8_t hash[32], const uint8_t sig[64]) {
+static bool signature_ok(const uint8_t hash[32], const uint8_t sig[64], bool nightly) {
 #ifdef SW_UPDATE_TEST_PUBKEY
     uint8_t key[64];
     return uc_hex_decode(SW_UPDATE_TEST_PUBKEY, key, 64) && uc_p256_verify(hash, sig, key);
 #else
-    return uc_p256_verify(hash, sig, SW_UPDATE_PUBKEY);
+    return uc_p256_verify(hash, sig, nightly ? SW_UPDATE_PUBKEY_NIGHTLY : SW_UPDATE_PUBKEY_RELEASE);
 #endif
 }
 
@@ -388,7 +392,7 @@ bool appimage_install(const char *work, const UcRelease *r, volatile float *prog
         sig_read = uc_hex_decode(sig_hex, sig, 64);
     }
     free(sig_hex);
-    if (!sig_read || !signature_ok(hash, sig)) {
+    if (!sig_read || !signature_ok(hash, sig, uc_release_nightly(r))) {
         remove(part);
         return fail(p, "bad_signature", "This update did not pass the security check",
                     "The download is not signed by the Savage Wind team, so it was deleted and NOT installed. Do not look for "

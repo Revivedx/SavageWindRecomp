@@ -197,6 +197,35 @@ def main():
             check(False, f'{name}: mismatched opcode accepted')
         except AssertionError:
             check(True, f'{name}: mismatched opcode refused')
+    # The reveal hook must preserve the native button branch and reject a
+    # changed guard sequence; its own writes are limited to text objects.
+    reveal_words = [0x34000014, 0x395e2a69, 0x7100113f, 0x395e2668,
+                    0x7a400900, 0x1a9f17e8, 0x7100153f]
+    g = SimpleNamespace(base=BASE, nso=SimpleNamespace(image=struct.pack('<7I', *reveal_words)),
+                        lift=lambda _: SimpleNamespace(target=BASE + 0x100))
+    code = patches.PATCHES['dialogue_reveal'](g, BASE)
+    check('if (!(uint32_t)c->x[20]) goto L_' in code, 'reveal preserves native input branch')
+    check('ST8(c->x[0] + 0x60, 2)' in code and 'ST8(other + 0x60, 2)' in code and
+          'ST8(d + 0x786' not in code, 'reveal changes text modes, not the conversation skip flag')
+    reveal_words[2] = NOP
+    g.nso.image = struct.pack('<7I', *reveal_words)
+    try:
+        patches.PATCHES['dialogue_reveal'](g, BASE)
+        check(False, 'reveal: changed native guards accepted')
+    except AssertionError:
+        check(True, 'reveal: changed native guards refused')
+    # The cooking assist keeps the game's own comparison when off, and must refuse anything but the b.gt it replaces
+    g = SimpleNamespace(base=BASE, nso=SimpleNamespace(image=struct.pack('<I', 0x5400010c)),
+                        lift=lambda _: SimpleNamespace(target=BASE + 0x100))
+    code = patches.PATCHES['cook_great_success'](g, BASE)
+    check('rt_cook_great_success() || COND_GT(c)' in code and 'goto L_7000000100;' in code,
+          'cooking: option or the game\'s own comparison, to the bonus')
+    g.nso.image = struct.pack('<I', 0x5400010d)  # b.ne
+    try:
+        patches.PATCHES['cook_great_success'](g, BASE)
+        check(False, 'cooking: a changed branch accepted')
+    except AssertionError:
+        check(True, 'cooking: a changed branch refused')
     # Two sites at one address: their SHARED patch, never one silently in place of the other (the UI layouts and the
     # quick replacement, 2026-11-27); any other pair stops the generator
     for v, known in gs.KNOWN.items():

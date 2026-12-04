@@ -757,6 +757,16 @@ static void hud_base_rot(bool has_al, int to, float *rz, float *sx) {
 }
 
 static int face_vertex(int host);
+// PaDoCommandA_00's flashes (N_Attention_00's P_CaptureUse_00 to _02) hang from the layout, not from the button, so
+// they go where the button goes (runtime/services/fs.c hud_letters_flyt places them the same way at boot, #1390). The
+// other flashes are under their buttons and follow them.
+static void a_flash_follow(int to) {
+    static const char *const k_flash[3] = {"P_CaptureUse_00", "P_CaptureUse_01", "P_CaptureUse_02"};
+    for (int i = 0; i < 3; i++) {
+        uint64_t p = act_a_slot_pane(k_flash[i]);
+        setf(p, 0x30, k_act_xy[to][0] + 60.0f), setf(p, 0x34, k_act_xy[to][1] + 4.0f);
+    }
+}
 // The panes' new places show from the game's next layout pass, a frame after the glyph sheet's new character: the
 // character waits for them (RUNE_SETTLE: 1.5 frames), or for one frame "Y Activate" showed in the slot's own corner.
 // Where the slot is gets read back each time (the game can put it back by itself). Returns true once the slot has been
@@ -786,6 +796,7 @@ static bool rune_slot(int host, int *moved) {  // host < 0: back to the slot's o
     setf(btn, 0x30, k_act_xy[to][0]), setf(btn, 0x34, k_act_xy[to][1]);           // (translate)
     setf(base, 0x44, rz), setf(base, 0x48, sx);                                  // (rotate z, scale x)
     setf(capture, 0x30, k_act_xy[to][0] + (to == 3 ? -60.0f : 60.0f)), setf(capture, 0x34, k_act_xy[to][1]);
+    a_flash_follow(to);
     static const char *const letters[4] = {0, "T_B_00", "T_X_00", "T_Y_00"};  // (B X Y: pos[1..3])
     for (int i = 1; i < 4; i++) {
         uint64_t t = act_a_slot_pane(letters[i]);
@@ -820,6 +831,7 @@ static void hud_diamond_sync(const int pos[4], bool a_rune_active) {
         setf(btn, 0x30, k_act_xy[to][0]), setf(btn, 0x34, k_act_xy[to][1]);
         setf(base, 0x44, rz), setf(base, 0x48, sx);
         setf(cap, 0x30, k_act_xy[to][0] + (to == 3 ? -60.0f : 60.0f)), setf(cap, 0x34, k_act_xy[to][1]);
+        if (w == 0) a_flash_follow(to);
         for (int i = 0; i < 4; i++) {
             if (!k_dim[w][i]) continue;
             uint64_t t = act_hud_slot_pane(w, k_dim[w][i]);

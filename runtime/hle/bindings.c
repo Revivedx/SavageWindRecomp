@@ -11,6 +11,7 @@
 #include "../game_sites.h"
 #include "../settings.h"
 #include "../framepace.h"
+#include "../motion.h"
 
 _Static_assert(PADB_LTRIGGER == SDL_GAMEPAD_BUTTON_COUNT, "trigger pseudo-buttons follow SDL's buttons");
 
@@ -157,6 +158,9 @@ int bind_pad_family(int type, int vendor, int product, const char *name, bool fi
         type == BIND_TYPE_GAMECUBE || vendor == 0x057e || contains_ci(name, "nintendo") ||
         contains_ci(name, "switch") || contains_ci(name, "joy-con"))
         return 0;
+    // 8BitDo's own ids (0x2dc8): its X-input and PC modes, laid out as an Xbox pad (A at the bottom), and SDL often
+    // types them only "standard" (#1297 2dc8:310b, #1406 2dc8:6012). Its Switch mode says Nintendo's ids instead.
+    if (vendor == 0x2dc8) return 1;
     if (vendor == BIND_VALVE_VENDOR) {
         if (product == BIND_DECK_PRODUCT || (name && strstr(name, "Steam Deck"))) return 3;
         bool unnamed = !name || !*name || strstr(name, "Steam Virtual") || strstr(name, "Steam Controller");
@@ -386,11 +390,10 @@ bool bind_capture_event(const SDL_Event *e) {
             return true;
         }
         // F1 (menu), F9 (frame dump), F11 (fullscreen), PrintScreen (screenshot) and the active Console key stay
-        // the overlay's; a controller capture ignores keys. F12 / Grave can be bound once Console moves elsewhere (#1020).
+        // the overlay's; a controller capture ignores keys. Only Console's own keys open it (#1402).
         bool is_console = cap_slot != BIND_CONSOLE &&
                           ((g_bind_key[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key[BIND_CONSOLE]) ||
-                           (g_bind_key2[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key2[BIND_CONSOLE]) ||
-                           (g_bind_key[BIND_CONSOLE] == SDL_SCANCODE_F12 && e->key.scancode == SDL_SCANCODE_GRAVE));
+                           (g_bind_key2[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key2[BIND_CONSOLE]));
         if (!kd || e->key.scancode == SDL_SCANCODE_F1 || e->key.scancode == SDL_SCANCODE_F9 ||
             e->key.scancode == SDL_SCANCODE_F11 || e->key.scancode == SDL_SCANCODE_PRINTSCREEN ||
             is_console || e->key.scancode >= SDL_SCANCODE_COUNT) return true;
@@ -414,7 +417,10 @@ bool bind_capture_event(const SDL_Event *e) {
         return false;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         // Home / Guide opens the menu; a keyboard capture ignores the controller (it times out, or Esc)
-        if (!pd || e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE || e->gbutton.button >= SDL_GAMEPAD_BUTTON_COUNT) return true;
+        // (and a controller behind Steam Input's pad, whose buttons are Steam's to map: input_pad_id_sensor_only)
+        if (!pd || e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE || e->gbutton.button >= SDL_GAMEPAD_BUTTON_COUNT ||
+            input_pad_id_sensor_only(e->gbutton.which))
+            return true;
         cap_dev = -1;
         assign(BIND_DEV_PAD, cap_slot, e->gbutton.button);
         return true;
@@ -950,6 +956,8 @@ static uint64_t focus_press(FocusPress *press, uint64_t buttons, unsigned bit,
     return buttons & ~mask;
 }
 
+bool act_sprint_custom(void) { return a_custom >> ACT_SPRINT & 1; }  // (Sprint bound elsewhere than B: input.c)
+
 uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) {
     static bool was_live;
     uint64_t custom = a_custom;
@@ -959,6 +967,13 @@ uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) 
     bool guarding = (buttons >> BIND_ZL & 1) != 0;
     buttons = focus_press(&focus_presses[0], buttons, BIND_LSTICK, crouch_mode, guarding, now);
     buttons = focus_press(&focus_presses[1], buttons, BIND_RSTICK, scope_mode, guarding, now);
+    // (Accessibility > Toggle sprint with Sprint bound elsewhere, #1251: the game asks for the action, not for B, so the
+    // latch is the action's: runtime/hle/input.c input_toggle_sprint_action)
+    if (custom >> ACT_SPRINT & 1) {
+        extern bool input_toggle_sprint_action(bool held);
+        if (input_toggle_sprint_action(live && (cur >> ACT_SPRINT & 1))) cur |= 1ull << ACT_SPRINT;
+        else cur &= ~(1ull << ACT_SPRINT);
+    }
     uint64_t unfiltered = cur;
     cur = focus_press(&focus_presses[2], cur, 17, crouch_mode, guarding, now);  // Crouch
     cur = focus_press(&focus_presses[3], cur, 15, scope_mode, guarding, now);  // Scope

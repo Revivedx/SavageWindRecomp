@@ -6,7 +6,7 @@
 // smaller by their quality mode's factor and scale up to the window. DLSS needs NVIDIA's DLLs, which the setup downloads.
 enum { UPSCALE_OFF = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /* AMD FSR 1, Vulkan */,
        UPSCALE_FSR3 = 3 /* AMD FSR 3.1, Vulkan where built in (vulkan/fsr3.h) */,
-       UPSCALE_DLSS = 4 /* NVIDIA DLSS: Windows, NVIDIA RTX and NVIDIA's DLLs (vulkan/dlss.c) */,
+       UPSCALE_DLSS = 4 /* NVIDIA DLSS: Windows and Linux x86-64, NVIDIA RTX, NVIDIA's libraries (vulkan/dlss.c) */,
        UPSCALE_FSR4 = 5 /* AMD FSR 4, Vulkan on Windows with AMD's DLLs and an AMD Radeon (vulkan/fsr_api.h) */,
        UPSCALE_XESS = 6 /* Intel XeSS, Vulkan on Windows with libxess.dll (vulkan/xess.h) */,
        UPSCALE_COUNT };
@@ -50,13 +50,13 @@ enum { PERF_OFF = 0, PERF_FPS = 1, PERF_FULL = 2 };
 // Frame rate (Video > Frame rate; runtime/hle/framepace.c): frames per second, 0 = no limit. The game's clock is the
 // same at every rate. The console runs the game at 30.
 #define FPS_DEFAULT 60
-#define FPS_CHOICES {0, 30, 60, 72, 90, 120, 144, 165, 240, 360}
+#define FPS_CHOICES {0, 30, 60, 72, 80, 90, 120, 144, 165, 240, 360}
 // PC handhelds (settings_handheld): 40 for a screen at 40 or 80 Hz, 45 at 90 Hz; no Off, no Match display. Their
 // faster screens add their own rates (#712: 90 on a Steam Deck OLED, 120 on a ROG Ally, 144 on a Legion Go): those of
 // FPS_CHOICES_HANDHELD_FAST up to the screen's refresh rate, all of them while it isn't known yet.
 #define FPS_CHOICES_HANDHELD {30, 40, 45, 60}
 #define FPS_CHOICES_HANDHELD_FAST {72, 90, 120, 144}
-#define FPS_CHOICES_MAX 10
+#define FPS_CHOICES_MAX 11
 int fps_choices(const int **list);  // this machine's frame rates (FPS_CHOICES, or FPS_CHOICES_HANDHELD): their count
 // VSync (Video > VSync; runtime/nvn/vulkan/device.c picks the present mode): On waits for the display (FIFO; with
 // G-SYNC / FreeSync the display waits for the game instead), Fast shows the newest frame at each refresh (MAILBOX),
@@ -74,7 +74,7 @@ enum { SPARSE_HEAP_AUTO = 0, SPARSE_HEAP_ON = 1, SPARSE_HEAP_OFF = 2, SPARSE_HEA
 enum { SCENE_COPIES_AUTO = 0, SCENE_COPIES_FAST = 1, SCENE_COPIES_EXACT = 2, SCENE_COPIES_COUNT };
 
 // Video > Frame generation: a frame made between each two the game draws, by AMD FSR 3 (vulkan/framegen.cpp) or
-// NVIDIA DLSS Frame Generation (vulkan/dlss.c: RTX 40 and later, Windows)
+// NVIDIA DLSS Frame Generation (vulkan/dlss.c: RTX 40 and later; Windows downloads its library)
 enum { FG_OFF = 0, FG_FSR3 = 1, FG_DLSS = 2, FG_COUNT };
 // Video > Frame generation multiplier: the frames on screen for each the game draws (DLSS: 2x, 3x, 4x where the GPU
 // makes that many; FSR 3: 2x)
@@ -146,23 +146,35 @@ typedef struct {
     bool rumble;         // controller vibration
     int rumble_strength; // vibration intensity percent: 10..100 (default 100)
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
+    bool guide_menu_button; // controller's Guide / Home button opens the Savage Wind menu (ui/menu.mm)
+    bool controller_unfocused; // Controls: the controller keeps working with the window in the background (hle/input.c)
     int gpu;             // Vulkan adapter index from the startup log; -1: automatic (restart required)
-    bool quick_replace;   // native full-inventory replacement (1.9.0)
+    bool quick_replace_chests;  // native full-inventory replacement when opening chests (1.9.0)
+    bool quick_replace_ground;  // native full-inventory replacement for loose/ground equipment (1.9.0)
     int day_cycle_length; // multiple of the original 24-minute day/night cycle
     bool quick_drop;      // native dropping from the quick equipment selector
     bool quick_sort;      // native sorting in the quick equipment selector
     bool menu_wrap;      // the game's menus wrap around: past the last button to the first (runtime/menu_wrap.c)
+    bool menu_xbox_ab;   // use bottom button (Xbox A) to confirm and right button (Xbox B) to go back in Savage Wind menus
     bool prompts_follow; // in play the button prompts follow the per-action bindings, the rune's in its button's corner
                          // (runtime/nvn/glyphs.c resolve_face)
     bool discord_rpc;     // Options > Gameplay: the player's Discord status shows where they are in the game
                           // (Windows; talks to the Discord app's local pipe only, never the network; off by default)
+    bool achievements;    // Options > Gameplay: track achievements as you play, show unlock pop-ups, and grant their item rewards (off by default)
+    int ach_popup_style;  // ACH_POPUP_*: notification popup visual style (achievements_ui.mm)
+    bool ach_progress_popups;  // show incremental progress pop-ups for multi-step achievements (achievements_ui.mm)
+    bool manual_reward_claim;  // claim unlocked achievement rewards manually from the Achievements tab (achievements_rewards.c)
+    bool achievement_rewards; // Options > Gameplay > Achievement rewards: some achievements reward the player.
     bool dpad_move;      // the d-pad (and arrow keys) also act as the left stick while it is at rest
     bool stick_cam_on;   // Controls > Controller camera speed: stick_cam_x and _y apply (off: the game's own speed)
     int stick_cam_x, stick_cam_y;  // the right stick's camera speed, left and right / up and down, percent of the game's
+    bool menu_stick_debounce;  // ignore horizontal right-stick rebound in menus
     float stick_deadzone[2];  // left, right stick: a controller's stick reads 0 within this much of full tilt (radial)
+    int rstick_rotation;      // RSTICK_ROT_*: rotate right analog stick input in 90-degree steps (hle/input.c)
     bool pc_bow;         // Mouse bow aiming: right button held aims the bow, a left click fires (runtime/pc_bow.h)
     bool mouse_camera;   // the mouse turns the camera (right stick); the cursor is held in the window while playing
     bool pc_cursor;      // mouse pointer in menus, inventory, quick selectors and the map
+    bool custom_cursor;  // Controls > Mouse: Sheikah arrow cursor in place of the system cursor (sheikah_cursor.c)
     float mouse_sens;    // mouse camera speed, 1 = 100% (default MOUSE_SENS_DEFAULT)
     float mouse_sens_y;  // vertical mouse camera speed, a fraction of mouse_sens (1: the same as horizontal)
     bool mouse_invert_y; // mouse up looks down
@@ -186,6 +198,7 @@ typedef struct {
     int start_picture;        // the start screen's background (ui/splash.mm): START_PICTURE_*
     bool boot_picture;        // that picture while the game loads (vulkan/device.c boot_splash_start); off: black
     bool check_updates;       // Savage Wind Configuration asks SW Update if there is a new version
+    int update_channel;       // which builds SW Update offers: 0 the build's own, 1 stable, 2 nightly (update_core.h UcChannel)
     bool companion_apps;      // the read-only companion socket for map and tracker apps (control_companion_start); off
     bool swmm_mods;           // Play loads the mods SWMM+ deployed (runtime/ui/launcher.mm); on
     int game_memory_mb;  // the game's heap in MB, for HD texture packs (0: the game's own 3120; up to 6144), read at
@@ -235,6 +248,7 @@ typedef struct {
     bool hud_hide_sensors;
     bool hud_hide_enemy_bars;
     bool hud_hide_prompts;
+    bool transparent_gfx_menu;  // keep the game visible behind the F1 menu on the Video page (ui/menu.mm)
     int menu_speed;      // menu cursor and UI animation speed, percent (MENU_SPEED_CHOICES, runtime/hle/framepace.c)
     int draw_distance;   // DRAWDIST_*: how far placed actors are kept (runtime/draw_distance.c)
     int haze;            // the air's haze, percent of the game's (services/fs.c haze_patch; from the next start)
@@ -248,9 +262,9 @@ typedef struct {
                          // draws are skipped: vulkan/exec.c)
     bool grass;          // grass blades and crossed quads (off: draw_distance.c hides both layers)
     bool grass_quads;    // distant ground-cover layer (crossed quads; off: keeps near grass blades only)
-    bool fixed_lod;      // keep high-detail LODs at distance (draw_distance.c)
+    bool fixed_lod;      // (Fixed high LOD, removed: always false; the presets still list it)
     int grass_distance;  // GRASS_DIST_*: independent grass draw distance (0: follow draw_distance)
-    bool lens_flare;     // sun glare / lens flare (off: vulkan/exec.c skips sun occlusion queries)
+    bool lens_flare;     // sun glare / lens flare (off: vulkan/exec.c report_is_sun: the sun occlusion query says 0)
     bool tone_mapper;    // filmic tone mapping and colour grade (off: vulkan/hdr.c passes linear scene + bloom through)
     bool fast_fma;       // CPUs without FMA instructions (gamelib_compat): the game's fused multiply-adds rounded twice,
                          // faster (simd.h simd_fma_unfused); off: exact, as the console
@@ -277,13 +291,16 @@ typedef struct {
     bool free_sprint;        // sprinting takes no stamina while no enemy is fighting Link (runtime/free_sprint.c)
     bool improved_horse;     // the horse steers at once, keeps its speed through a turn, and doesn't stop dead and rear
                              // when it hits something (runtime/improved_horse.c, runtime/sure_footed.c)
-    bool collectibles_map;   // the Korok seeds and shrines not found yet on the game's map (runtime/collectibles_map.c)
+    bool collectibles_map_koroks;   // Korok seeds not found yet on the game's map (runtime/collectibles_map.c)
+    bool collectibles_map_shrines;  // shrines not found yet on the game's map (runtime/collectibles_map.c)
     bool show_all_places;    // every shrine, tower, lab and stable on the map (runtime/place_display.c)
     bool map_clear_rate;     // the map's completion percentage before the game is cleared (runtime/assists.c)
+    bool cook_great_success;  // every dish cooked at a pot is a great success (assists.c rt_cook_great_success)
     int weather;             // WEATHER_COUNT: the game's, rain or thunderstorms kept out, or one weather held (weather.c)
     bool god_mode;           // Link takes no damage
     bool health_regen;       // Link's hearts slowly refill over time after taking damage (rupees.c rt_hearts_tick)
     bool show_health;        // show Link's numeric health on screen in play (menu.mm, rupees.c)
+    bool enemy_hp_numbers;   // show the HP numbers the Champion's Tunic adds without wearing it (assists.c)
     bool no_fall_damage;     // Link takes no fall damage (assists.c)
     int game_speed;          // gameplay speed percent (50..200, 100 = normal)
     bool one_hit_kill;       // whatever else takes damage loses all its life at once
@@ -292,6 +309,7 @@ typedef struct {
     bool hero_soul_electric; // Urbosa's Fury, likewise
     bool hero_soul_fire;     // Daruk's Protection, likewise
     bool hero_soul_water;    // Mipha's Grace, likewise
+    bool rune_no_cd;         // Sheikah Slate runes can be used again at once (assists.c rt_rune_no_cd)
     int damage_taken;        // percent of the damage Link takes (DAMAGE_CHOICES)
     int damage_dealt;        // percent of the damage everything else takes (DAMAGE_CHOICES)
     bool toggle_zl;          // press ZL once in play to hold shield / focus; press again to release (hle/input.c)
@@ -299,6 +317,7 @@ typedef struct {
     bool toggle_zr;          // press ZR once in play to draw / hold bow; press again to release (hle/input.c)
     bool toggle_sprint;      // a sprint press while moving keeps sprinting until Link stops (hle/input.c, #1102)
     int menu_text_size;      // overlay text scale, percent (80..150, ui/menu.mm)
+    bool old_ui;  // the game's own Options screen with Savage Wind's pages in it, instead of the Savage Wind menu (as SAVAGEWIND_GAME_OPTIONS_SCREEN=1)
     bool menu_remember_pos;  // remember last focused option and scroll position when reopening the F1 overlay
     int text_language;   // index in g_text_languages (runtime/language.h), 0: the host's
     int voice_language;  // index in g_voice_languages, 0: the text language's voices
@@ -336,9 +355,13 @@ enum { GPRESET_POTATO, GPRESET_ORIGINAL, GPRESET_HIGH, GPRESET_SAVAGE, GPRESET_C
 extern const char *const g_gpreset_names[GPRESET_COUNT];
 int graphics_preset_current(void);  // the offered preset the settings match, or -1 (Custom)
 void graphics_preset_apply(int preset);
-int graphics_preset_count(void);    // how many presets this machine offers: the rows of Graphics preset
-int graphics_preset_id(int row);    // the preset of an offered row (-1 past the last: Custom)
-int graphics_preset_row(int preset);  // an offered preset's row, or -1
+// a preset with ray tracing (in game only those of the kind the game started with can be picked: #1363)
+static inline bool graphics_preset_rt(int preset) { return preset >= GPRESET_CONSOLE_RT && preset <= GPRESET_SAVAGE_RT; }
+// kind: -1 every offered preset; 0 only those without ray tracing, 1 only those with it (in game the list holds the
+// kind the game started with: picking one of the other kind changed nothing until a later start, #1363)
+int graphics_preset_count(int kind);         // how many presets this machine offers: the rows of Graphics preset
+int graphics_preset_id(int row, int kind);   // the preset of an offered row (-1 past the last: Custom)
+int graphics_preset_row(int preset, int kind);  // an offered preset's row, or -1
 // This machine is a PC handheld (runtime/handheld.h), a Steam Deck; the size of its screen (false: the desktop's)
 bool settings_handheld(void);
 bool settings_steam_deck(void);
@@ -378,8 +401,18 @@ enum {
 };
 
 enum { GUARD_ACTION_ON, GUARD_ACTION_OFF, GUARD_ACTION_HOLD, GUARD_ACTION_COUNT };
+enum { RSTICK_ROT_0, RSTICK_ROT_90, RSTICK_ROT_180, RSTICK_ROT_270, RSTICK_ROT_COUNT };
+enum { ACH_POPUP_CLASSIC, ACH_POPUP_STEAM, ACH_POPUP_PLAYSTATION, ACH_POPUP_XBOX, ACH_POPUP_COUNT };
+extern const char *const g_ach_popup_keys[ACH_POPUP_COUNT];
 
 extern Settings g_settings;
+
+static inline bool settings_quick_replace(void) {
+    return g_settings.quick_replace_chests || g_settings.quick_replace_ground;
+}
+static inline bool settings_collectibles_map(void) {
+    return g_settings.collectibles_map_koroks || g_settings.collectibles_map_shrines;
+}
 
 void settings_load(void);
 void settings_save(void);

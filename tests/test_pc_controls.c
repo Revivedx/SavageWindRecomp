@@ -77,6 +77,8 @@ SDL_MouseButtonFlags SDL_GetMouseState(float *x, float *y) { (void)x; (void)y; r
 // Unrelated game/window entry points must never run in this synthetic test.
 void pc_cursor_frame(void) { abort(); }
 bool framepace_menu_ui(void) { return game_menu; }
+bool framepace_quick_ui(void) { return false; }
+bool framepace_map_ui(void) { return false; }
 bool framepace_title_ui(void) { return title_menu; }
 Cpu *kernel_current_cpu(void) { abort(); }
 bool pc_cursor_event(const SDL_Event *e) { (void)e; return false; }
@@ -323,6 +325,18 @@ int main(void) {
         g_site.horse_cam_lr = 0;
         horse_cam_ns = 0;
         puts("PASS: horse keyboard stick allows braking (S) while steering (A/D)");
+    }
+
+    // Right stick 90-degree rotation helper (#1394)
+    {
+        int32_t rx, ry;
+        rx = 0; ry = 32767; input_rotate_stick(&rx, &ry, RSTICK_ROT_0); assert(rx == 0 && ry == 32767);
+        rx = 0; ry = 32767; input_rotate_stick(&rx, &ry, RSTICK_ROT_90); assert(rx == 32767 && ry == 0);
+        rx = 0; ry = 32767; input_rotate_stick(&rx, &ry, RSTICK_ROT_180); assert(rx == 0 && ry == -32767);
+        rx = 0; ry = 32767; input_rotate_stick(&rx, &ry, RSTICK_ROT_270); assert(rx == -32767 && ry == 0);
+        rx = -32768; ry = 0; input_rotate_stick(&rx, &ry, RSTICK_ROT_90); assert(rx == 0 && ry == 32767);
+        rx = 0; ry = -32768; input_rotate_stick(&rx, &ry, RSTICK_ROT_270); assert(rx == 32767 && ry == 0);
+        puts("PASS: input_rotate_stick rotates right stick in 90-degree steps and clamps -32768");
     }
 }
 

@@ -4,14 +4,21 @@
 // checked with SDL's HIDAPI Steam Deck driver (zlib) and kmicki/SteamDeckGyroDSU (MIT); an independent implementation.
 #include "deck_imu.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef __linux__
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <stdlib.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
+#if __has_include(<linux/hidraw.h>)
+#include <linux/hidraw.h>
+#endif
+#ifndef HIDIOCSFEATURE
+#define HIDIOCSFEATURE(len) _IOC(_IOC_WRITE | _IOC_READ, 'H', 0x06, len)
+#endif
 #endif
 
 static int16_t le16s(const uint8_t *p) { return (int16_t)(p[0] | (uint16_t)p[1] << 8); }
@@ -34,9 +41,18 @@ bool deck_imu_decode(const uint8_t *p, size_t n, DsuPacket *out, uint32_t *num) 
     return true;
 }
 
+bool deck_imu_report_still(const uint8_t *p, size_t n) {
+    if (n < 36 || p[0] != 1 || p[2] != 9 || p[3] != 64) return false;
+    for (int i = 24; i < 36; i++)
+        if (p[i]) return false;
+    return true;
+}
+
 void deck_imu_init(DeckImu *d) {
     memset(d, 0, sizeof *d);
     d->fd = -1;
+    const char *keep = getenv("SAVAGEWIND_DECK_IMU_KEEP");
+    d->keep = !keep || atoi(keep);
 }
 
 void deck_imu_close(DeckImu *d) {
@@ -51,7 +67,7 @@ void deck_imu_close(DeckImu *d) {
 // The hidraw node of the controller's interface 2 (the one with the state reports), or -1. Also a virtual Deck
 // controller (InputPlumber's deck-uhid target on other handhelds - Legion Go, ROG Ally - under Steam Input, #136:
 // 28de:12fe or 28de:1205 made through uhid, so no USB interface): the same state reports (deck_imu_decode checks them).
-static int open_deck(char *name, size_t size) {
+static int open_deck(char *name, size_t size, bool *writable) {
     DIR *dir = opendir("/sys/class/hidraw");
     if (!dir) return -1;
     int fd = -1;
@@ -72,12 +88,41 @@ static int open_deck(char *name, size_t size) {
         bool uhid = strstr(link, "/uhid/") != NULL;  // (".../virtual/misc/uhid/0003:28DE:12FE.0007")
         if (!uhid && (!dev || dev - link < 4 || memcmp(dev - 4, ":1.2", 4))) continue;
         snprintf(path, sizeof path, "/dev/%s", e->d_name);
-        fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        // (for writing too: the request that switches the motion sensors back on, ask_motion)
+        fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        *writable = fd >= 0;
+        if (fd < 0) fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd >= 0) snprintf(name, size, "%s", path);
         else fprintf(stderr, "[motion] Steam Deck: cannot open %s: %s\n", path, strerror(errno));
     }
     closedir(dir);
     return fd;
+}
+
+// Steam turns the Deck's motion sensors off (setting 48, the IMU mode, to 0) while the Steam Input layout in use binds
+// nothing to the gyroscope - its default "Gamepad" layout - and on again for its own menus: the state reports keep
+// coming, with zeros where the motion goes, so the game lost its motion a few seconds after it started. The Switch's
+// sensors are always on, so the game asks for them again: raw accelerometer and gyroscope (0x18, what Steam sets for
+// itself) in one ID_SET_SETTINGS_VALUES feature report, as SDL's HIDAPI Steam Deck driver sends its settings; nothing
+// else is changed. Asked on the first report without motion, well inside DSU_TIMEOUT_NS, so the source never drops
+// (and the fusion keeps its bias); at most every 250 ms, as Steam's next layout switch turns them off again.
+// SAVAGEWIND_DECK_IMU_KEEP=0: leave them as Steam sets them.
+static void ask_motion(DeckImu *d, uint64_t now) {
+    if (!d->keep || !d->writable || now < d->ask_next) return;
+    d->ask_next = now + 250000000ull;
+    uint8_t b[65] = {0 /* report id */, 0x87 /* ID_SET_SETTINGS_VALUES */, 3 /* one setting */,
+                     48 /* SETTING_IMU_MODE */, 0x18 /* SEND_RAW_ACCEL | SEND_RAW_GYRO */, 0};
+    if (ioctl(d->fd, HIDIOCSFEATURE(sizeof b), b) < 0) {
+        if (!d->ask_failed)
+            fprintf(stderr, "[motion] Steam Deck: the motion sensors are off and switching them on failed (%s)\n",
+                    strerror(errno));
+        d->ask_failed = true;
+        return;
+    }
+    d->asks++;
+    if (!(d->asks & (d->asks - 1)))  // (the 1st, 2nd, 4th, 8th...: Steam turns them off at every layout switch)
+        fprintf(stderr, "[motion] Steam Deck: Steam Input's layout turned the motion sensors off; switched back on "
+                "(%u time%s; SAVAGEWIND_DECK_IMU_KEEP=0: leave them off)\n", d->asks, d->asks == 1 ? "" : "s");
 }
 #endif
 
@@ -87,15 +132,15 @@ void deck_imu_poll(DeckImu *d, uint64_t now, DsuSampleFn sample, void *user) {
         if (d->retry && now < d->retry) return;
         d->retry = now + 2 * DSU_RETRY_NS;
         char name[64];
-        d->fd = open_deck(name, sizeof name);
+        d->fd = open_deck(name, sizeof name, &d->writable);
         if (d->fd < 0) {
             if (!d->failed) fprintf(stderr, "[motion] Steam Deck: no controller HID node to read its gyroscope from\n");
             d->failed = true;
             return;
         }
         d->failed = false;
-        fprintf(stderr, "[motion] Steam Deck: gyroscope and accelerometer read from %s (Steam Input's gamepad has none)\n",
-                name);
+        fprintf(stderr, "[motion] Steam Deck: gyroscope and accelerometer read from %s (Steam Input's gamepad has none)%s\n",
+                name, d->writable ? "" : "; read only: when Steam turns them off they stay off");
     }
     if (d->fresh && now - d->received >= DSU_TIMEOUT_NS) d->fresh = d->have_num = false;
     // Bounded work: a frame's worth of reports and some (8 a frame at 30 fps).
@@ -111,7 +156,10 @@ void deck_imu_poll(DeckImu *d, uint64_t now, DsuSampleFn sample, void *user) {
         }
         DsuPacket v;
         uint32_t num;
-        if (!deck_imu_decode(p, n, &v, &num)) continue;
+        if (!deck_imu_decode(p, n, &v, &num)) {
+            if (deck_imu_report_still(p, (size_t)n)) ask_motion(d, now);
+            continue;
+        }
         if (d->have_num && num == d->num) continue;
         d->num = num, d->have_num = true;
         d->received = now, d->fresh = true;

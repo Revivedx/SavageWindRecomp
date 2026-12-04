@@ -1,5 +1,5 @@
 // Where the player is, as text for Discord (runtime/discord_rpc.h): from Link's position and the packs the game reads.
-// The names: runtime/game_place_table.inc, made by tools/gen_place_table.py.
+// The names: the game's own, read from the player's game files when first needed (tools/gen_place_table.py reads the same).
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

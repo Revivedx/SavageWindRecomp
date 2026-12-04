@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "cascade_blend.h"
 #include "../../ui_layout.h"
 #ifdef _WIN32
 #define NOUSER
@@ -93,6 +94,10 @@ static uint64_t upload_unflushed;
 static uint64_t stat_sets, stat_sets_reused;  // descriptor sets asked for / shared with an identical one
 static struct { NvnTexture *t; TexBackend *img; float sx, sy; } scene_up;
 static NvnTexture *scene_depth;
+// The scene's depth targets by size, as drawn in the frame `frame` (renderer_present_count): with the game's dynamic
+// resolution the scene has a target of its own per size, and a frame whose world camera wasn't found (cam_best) still
+// finds the depth of the scene's size here (DLSS / XeSS: dlss_scene; #1346)
+static struct { NvnTexture *t; uint32_t w, h; uint64_t frame; } scene_depths[4];
 // SAVAGEWIND_VK_PROF=1: render-thread time per category in the fps log (exec = whole command lists, draw = draw(),
 // sets = descriptor sets incl. cbuf copies, vtx = index scan + vertex copies, submit = vkQueueSubmit2)
 static int prof = -1;
@@ -736,9 +741,8 @@ uint64_t renderer_fence_seq(void) {
 static int gsnap_mode(void);
 // (device.c, before any translation) the translator's switches that depend on the device: global memory in two bindings
 // where one binding of the whole heap is past maxStorageBufferRange (Mali-G610: 2 GB, the heap 3.25 GB), and read-only
-// global memory through copied ranges where gsnap is on (with the GPU overlap, #263). The split is for Mali and AMD's
-// Windows driver: other drivers with a smaller limit keep the one binding of the whole heap they had
-// (SAVAGEWIND_VK_GMEM_SPLIT=0/1 turns it off or on). On Turnip (Adreno) even two bindings are past the limit (128 MB):
+// global memory through copied ranges where gsnap is on (with the GPU overlap, #263). The split is for Mali, AMD's
+// Windows driver and any limit under the heap (SAVAGEWIND_VK_GMEM_SPLIT=0/1 turns it off or on). On Turnip (Adreno) even two bindings are past the limit (128 MB):
 // a binding past maxStorageBufferRange reads zeros there (BOTW's text came out blank), so the heap is read through its
 // buffer device address, which has no such limit. Turnip only by default, as the split is for Mali and AMD
 // (SAVAGEWIND_VK_GMEM_BDA=0/1 turns it off or on). AMD's driver (26.10, RX 9070 XT) lost the device seconds into every
@@ -756,14 +760,17 @@ void vk_translator_setup(void) {
     bool can_bda = f12.bufferDeviceAddress && f.features.shaderInt64;
     // A heap bigger than the game's own (game_memory_mb) past the limit: two bindings, or its address where even the
     // second binding would be past it (a 6 GB heap on NVIDIA's 4 GB limit)
-    bool big = HEAP_MAX > HEAP_MAX_CONSOLE && HEAP_MAX > lim;
+    // Any heap past the limit, the console's size too: Intel's Windows driver (UHD / Iris Xe, 1023 MB) read zeros past
+    // the first gigabyte of one binding, and the game's vertex data there came out broken - the beach sand, the
+    // pinwheels spinning wild, holes where water meets a waterfall (#1307)
+    bool over = HEAP_MAX > lim;
     bool past = lim < GMEM_SPLIT || HEAP_MAX - GMEM_SPLIT > lim;
-    maxwell_gmem_bda = can_bda && (bda ? atoi(bda) != 0 : (drv.driverID == VK_DRIVER_ID_MESA_TURNIP || big) && past);
+    maxwell_gmem_bda = can_bda && (bda ? atoi(bda) != 0 : (drv.driverID == VK_DRIVER_ID_MESA_TURNIP || over) && past);
     if (bda && atoi(bda) && !can_bda) LOG("[vk] SAVAGEWIND_VK_GMEM_BDA=1: the driver lacks bufferDeviceAddress or shaderInt64\n");
-    if (big && past && !maxwell_gmem_bda) LOG("[vk] the game's memory (%llu MB) is past what the shaders can read here\n",
+    if (over && past && !maxwell_gmem_bda) LOG("[vk] the game's memory (%llu MB) is past what the shaders can read here\n",
                                               (unsigned long long)(HEAP_MAX >> 20));
     maxwell_gmem_split = maxwell_gmem_bda ? false : split ? atoi(split) != 0 : (g_vk.is_mali && HEAP_MAX > g_vk.props.limits.maxStorageBufferRange) ||
-                                                    drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || big;
+                                                    drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || over;
     maxwell_gmem_snap = gsnap_mode() != 0;
     // (the heap window too, from here on: translate_program and the precompile set it before translating, but the
     // pre-warm's loads of cached translations read the variant before any translation - with 0+0 there, the global
@@ -864,6 +871,7 @@ void renderer_wait_seq(uint64_t seq) {
         if (vk_completed_seq() >= seq) {
             if (seq >= deferred_seq) deferred_seq = 0;  // (in order: the older one is done too)
             pthread_mutex_unlock(&seq_lock);
+            vdyn_check(seq);  // (with a frame rate cap the GPU is done by now in most frames: no real wait below)
             race_probe_check(seq);
             readbacks_apply();
             return;
@@ -1505,7 +1513,6 @@ void renderer_texture_mark_presented(NvnTexture *t);
 uint64_t renderer_present_count(void);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 // Snapshot shared state once per presented frame. Ownership is recorded alongside the actual UI draw.
-extern bool framepace_quick_ui(void);
 static HudScope hud_scope;
 static bool hud_event_dialogue;
 static uint64_t hud_frame = UINT64_MAX, hud_quick_ns;
@@ -1536,8 +1543,13 @@ static float talk_scale_now(void) {
     return ts >= 85 && ts <= 150 && ts != 100 ? (float)ts / 100.0f : 1;
 }
 // The anchor of a HUD pane centred at c on an axis (0 x, 1 y): a HUD part kept whole gives its own (hud_group_kind)
+// The action prompts (DoCommand, the context layout) are one cluster under the middle of the screen: their panes all take
+// the middle's anchor across. Each pane took its own zone's, so on a window wider than 16:9 with HUD at edges the end of
+// a prompt's bar ("B Get down" at 3840x1600) crossed into the right zone and went off toward the window's edge, a dark
+// box left beside the minimap while the rest of the prompt stayed (#1355).
 static float hud_anchor_now(float c, float edge, int axis) {
     if (talk_scale_now() != 1) return axis ? -edge : 0;
+    if (!axis && hud_kind() == UI_LAYOUT_CONTEXT) return 0;
     if (!(hud_scope.kind & HUD_GROUP)) return hud_anchor(c, edge);
     return (float)(axis ? hud_group_ay(hud_scope.kind) : hud_group_ax(hud_scope.kind)) * edge;
 }
@@ -1735,13 +1747,21 @@ static int oq_nreports;
 static bool oq_on(void) {
     static int on = -1;
     if (on < 0) on = getenv("SAVAGEWIND_NO_OCCLUSION_QUERY") == NULL;
-    if (!g_settings.lens_flare) return false;
     if (on && !oq_pool) {
         VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_OCCLUSION,
                                     .queryCount = OQ_SLOTS};
         if (vkCreateQueryPool(g_vk.dev, &qi, NULL, &oq_pool) != VK_SUCCESS) on = 0;
     }
     return on;
+}
+
+// Video > Advanced > Lens flare off: the sun's report alone says 0 samples (hidden: no glare, no flare). Every
+// other occlusion query still counts: the Sheikah Slate's camera tells whether what it aims at is in sight by them,
+// and with all of them at 0 (as Lens flare off was until 0.7.1, and so the Potato preset) it recognized nothing for
+// the Compendium (#1397, #1276). The sun's is told by where it was reported from (1.9.0: the occlusion query's report,
+// called from the sun's update; cmdbuf.c keeps the two return addresses).
+static bool report_is_sun(const CmdRec *r) {
+    return g_game_version && !strcmp(g_game_version, "1.9.0") && r->x[2] == 0x7000fbb1f4ull && r->x[3] == 0x7000fb7c94ull;
 }
 
 static void oq_apply(void) {  // (readback_lock held) reports whose submission completed: their counts to guest memory
@@ -2471,6 +2491,15 @@ static void begin_pass(void) {
         for (int i = 0; i < st.rt.ncolor; i++) {
             if (st.rt.color[i] && vk_texture_scale_group(st.rt.color[i]) == RS_SCENE) {
                 scene_depth = st.rt.depth;
+                TexBackend *sdb = vk_tex(st.rt.depth, false);
+                if (sdb && sdb->image) {
+                    int k = 0;  // (its size's entry, else the oldest)
+                    for (int j = 0; j < 4; j++)
+                        if (scene_depths[j].w == sdb->width && scene_depths[j].h == sdb->height) { k = j; break; }
+                        else if (scene_depths[j].frame < scene_depths[k].frame) k = j;
+                    scene_depths[k].t = st.rt.depth, scene_depths[k].w = sdb->width, scene_depths[k].h = sdb->height;
+                    scene_depths[k].frame = renderer_present_count();
+                }
                 break;
             }
         }
@@ -2602,7 +2631,7 @@ static VkRect2D scissor_rect(void) {
                 float edge_x = 1.0f / (float)shape;
                 float mx = (float)((x0 + x1) / gw - 1.0);
                 float my = (float)(1.0 - (y * 2.0 + sh) / gh);
-                if (!hud_context_native(shape, mx, my, edge_x, 1) && sdx != 0 &&
+                if (!hud_context_native(shape, mx, my, edge_x, 1) && sdx != 0 && hud_kind() != UI_LAYOUT_CONTEXT &&
                     hud_edge_moves(edge_mode, my, 1.0f) &&
                     !(hud_quick && hud_quick_bar(mx, my, edge_x, 1.0f)))
                     x += (int)round(sdx);
@@ -3131,9 +3160,17 @@ static const VkPushConstantRange hdr_push_range = {VK_SHADER_STAGE_FRAGMENT_BIT,
 // A program can carry both ranges (the vertex motion-vector offsets and the fragment HDR parameters); their stages do
 // not overlap, so both keep offset 0.
 // (mvec & 2: a ray tracing capture variant, raytrace.h: its push constants follow the motion program's, in one range)
+// With ray tracing on, the motion range is the capture variant's whole range too: a capture vertex library (192 bytes)
+// is linked with the fragment library its program made, whose layout had the motion range (116). The libraries' push
+// constants must be identically defined (VUID-VkGraphicsPipelineCreateInfo-pLibraries-06621); NVIDIA ran it all the
+// same, AMD's RDNA 4 driver read through a pointer that went nowhere: a GPU page fault at the same address on the
+// first frame drawn with ray tracing after a save loaded, in every ray tracing mode (#1262, #1277, #1291). And every
+// layout, a program without motion vectors too: a capture library linked with a fragment library that declared no
+// range (the shadow maps' draws, a scene draw without motion vectors) faulted next (#1262, an RX 9060 XT; the reporter
+// found it in this function).
 static int push_ranges(int mvec, bool hdr, VkPushConstantRange ranges[2]) {
     int n = 0;
-    if (mvec & 2) ranges[n++] = (VkPushConstantRange){VK_SHADER_STAGE_VERTEX_BIT, 0, RTR_PUSH_OFF + RTR_PUSH};
+    if ((mvec & 2) || rtr_on()) ranges[n++] = (VkPushConstantRange){VK_SHADER_STAGE_VERTEX_BIT, 0, RTR_PUSH_OFF + RTR_PUSH};
     else if (mvec) ranges[n++] = mvec_push_range;
     if (hdr) ranges[n++] = hdr_push_range;
     return n;
@@ -3234,54 +3271,89 @@ static char *blur_edge_source(const ShaderInfo *si, int stage) {
     return o;
 }
 
-// BOTW's sun shadow mask (fs 8c42c9bc921ed716, 6e5c0c0e4e68df7d, 2a77d31aaea378c2): each pixel takes one of three shadow
-// cascades by its view depth, cut at two distances (cb3[58][0] and [1]). At a cut the shadow's detail changes at once:
-// cascade 0's fine grass and edge shadows stop on a line across the ground that follows the camera as it turns. Each
-// cut is moved per pixel by up to +-SPLIT_DITHER/2 of its distance (interleaved gradient noise on the mask's pixel), so
-// the two cascades mix over a band instead of meeting on a line. Found by its translated source (the cascades' array
-// sampler and the two cut compares, once each), compiled as a copy like blur_edge_source.
-// SAVAGEWIND_NO_CASCADE_BLEND=1: the game's own cuts.
-#define SPLIT_DITHER "0.3"
+// BOTW's sun shadow masks: the shadow cascades blended over a band past each cut, with no pattern (cascade_blend.c,
+// #1282; Beta 1's dithered cut left a grid of dots). On by default; SAVAGEWIND_CASCADE_BLEND=0: off.
+// With nightly 202612012256, where it was on, whole sunlit slopes went into shadow in places (a Steam Deck and an RTX
+// 3060 at 3342, 238, 2236 at 15:00, #1282). That shadow is the game's own cloud shadow, not something the blend
+// draws: the light passes project a cloud map that scrolls with the wind over the ground (cb3[35..37]), and it darkens
+// the same slopes with the blend off: in 3 of 4 sessions that start slowly (SAVAGEWIND_VK_NO_SPIRV_CACHE=1, 11 s of
+// pre-warm) and, fainter, in 1 of 7 that start as usual (1.0 s). It came just the same with the blend's weight held at
+// 1 and with one material shader given an unused variable. What that blend changed was the start: it rebuilt every
+// forward material too, some 630 shaders the precompiled ones don't hold (2.4 s of pre-warm; about 17 sessions of 20
+// had the shadow). It takes the deferred light passes alone now (cascade_blend.c): the start is the usual one, and of
+// 5 sessions 1 had the shadow at that spot and 2 a faint one. Why the start decides whether a session's clouds cast
+// shadows is not known, and those counts are small. On again since the user's play test (2026-12-02: no dots, no line).
 static char *cascade_blend_source(const ShaderInfo *si, int stage) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_NO_CASCADE_BLEND") == NULL;
+    if (on < 0) on = !getenv("SAVAGEWIND_CASCADE_BLEND") || atoi(getenv("SAVAGEWIND_CASCADE_BLEND")) != 0;
+    if (!on || stage != STAGE_FRAGMENT || !si->msl) return NULL;
+    char *o = cascade_blend_glsl(si->msl);
+    static int nlog;
+    if (o && nlog++ < 8) LOG("[shadow] sun shadow cascades blended over a band past each cut\n");
+    return o;
+}
+
+// BOTW's lighting passes for wet weather (fs 970f06ddc0d6fa0a, b19a04739cefe2b2 and dae9df4164496f40: the full-size
+// composites it draws in place of three of its usual ones while it rains, the only ones reading cb3 rows 11-13 with
+// cb5 [1].x and [2].x) light rain-wet stone as near a mirror, from the G-buffer's normal read one texel at a time. The
+// normal maps' detail then turns into a highlight per pixel, on or off: on wet paving, a field of white specks that
+// stir as the camera moves (#1335), more with anisotropic filtering (sharper normal maps) and with CAS. The normal read
+// takes a small tent of its texel and the four beside it (half and an eighth each; a neighbour facing elsewhere, an
+// edge, counts as the centre), its .w, the material bits, as read: the highlights keep their shape, the single-pixel
+// ones fade. Dry weather draws other passes and is left as it is. Found by the read's decode (x * 2 - 1 of its first
+// two channels) and those constants. SAVAGEWIND_NO_WET_SPECKLE_FIX=1: the game's own read.
+static char *wet_speckle_source(const ShaderInfo *si, int stage) {
+    static int on = -1;
+    if (on < 0) on = getenv("SAVAGEWIND_NO_WET_SPECKLE_FIX") == NULL;
     if (!on || stage != STAGE_FRAGMENT || !si->msl) return NULL;
     const char *s = si->msl, *body = strstr(s, "void main()");
-    static const char *const cut[2] = {" > uintBitsToFloat(cb3[58][0])))", " > uintBitsToFloat(cb3[58][1])))"};
-    static const char *const moved[2] = {" > uintBitsToFloat(cb3[58][0]) * sw_cut()))",
-                                         " > uintBitsToFloat(cb3[58][1]) * sw_cut()))"};
-    const char *at[2];
-    if (!body || !strstr(s, "uniform sampler2DArrayShadow ")) return NULL;
-    for (int k = 0; k < 2; k++)
-        if (!(at[k] = strstr(body, cut[k])) || strstr(at[k] + 1, cut[k])) return NULL;
-    static const char fn[] =
-        "// (SavageWind: the cascades' cuts moved per pixel, so the cascades mix over a band)\n"
-        "float sw_cut() {\n"
-        "  return 1.0 + " SPLIT_DITHER " * (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5);\n"
-        "}\n";
-    size_t n = strlen(s), nfn = sizeof fn - 1;
-    char *o = malloc(n + nfn + 2 * 16 + 1);
-    if (!o) return NULL;
-    int first = at[0] < at[1] ? 0 : 1;
-    const char *a = at[first], *b = at[!first];
-    size_t len = 0;
-    memcpy(o, s, (size_t)(body - s)), len = (size_t)(body - s);
-    memcpy(o + len, fn, nfn), len += nfn;
-    memcpy(o + len, body, (size_t)(a - body)), len += (size_t)(a - body);
-    strcpy(o + len, moved[first]), len += strlen(moved[first]);
-    a += strlen(cut[first]);
-    memcpy(o + len, a, (size_t)(b - a)), len += (size_t)(b - a);
-    strcpy(o + len, moved[!first]), len += strlen(moved[!first]);
-    strcpy(o + len, b + strlen(cut[!first]));
-    static int nlog;
-    if (nlog++ < 4) LOG("[shadow] cascade cuts dithered in a sun shadow mask\n");
-    return o;
+    if (!body || strstr(s, "sampler2DArrayShadow") || !strstr(s, "cb3[11][0]") || !strstr(s, "cb3[13][2]") ||
+        !strstr(s, "cb5[1][0]") || !strstr(s, "cb5[2][0]"))
+        return NULL;
+    for (const char *p = strstr(body, "{ vec4 t = texture(t"); p; p = strstr(p + 1, "{ vec4 t = texture(t")) {
+        int tk, u, v, a, b, c, d, used = 0;
+        if (sscanf(p, "{ vec4 t = texture(t%d, vec2(uintBitsToFloat(r%d), uintBitsToFloat(r%d)));%n", &tk, &u, &v, &used) != 3 || !used)
+            continue;
+        if (sscanf(p + used, " r%d = as_u(t[0]); r%d = as_u(t[1]); r%d = as_u(t[2]); r%d = as_u(t[3]);", &a, &b, &c, &d) != 4) continue;
+        char want[48], da[112], db[112];
+        snprintf(want, sizeof want, "uniform sampler2D t%d;", tk);
+        snprintf(da, sizeof da, " r%d = floatBitsToUint(fma(uintBitsToFloat(r%d), uintBitsToFloat(0x40000000u), (-uintBitsToFloat(", a, a);
+        snprintf(db, sizeof db, "fma(uintBitsToFloat(r%d), uintBitsToFloat(0x40000000u), (-uintBitsToFloat(", b);
+        if (!strstr(s, want) || !strstr(p, da) || !strstr(p, db)) continue;
+        static const char fn[] =
+            "// (SavageWind: the wet lighting's normal read, a small tent over the texel and its four neighbours, .w as read)\n"
+            "vec4 sw_wet_normal(sampler2D s, vec2 uv) {\n"
+            "  vec4 c = texture(s, uv);\n"
+            "  ivec2 sz = textureSize(s, 0), q = ivec2(uv * vec2(sz)), m = sz - 1;\n"
+            "  vec3 n = c.xyz * 2.0 - 1.0, acc = 0.5 * c.xyz;\n"
+            "  for (int i = 0; i < 4; i++) {\n"
+            "    ivec2 o = i == 0 ? ivec2(1, 0) : i == 1 ? ivec2(-1, 0) : i == 2 ? ivec2(0, 1) : ivec2(0, -1);\n"
+            "    vec3 e = texelFetch(s, clamp(q + o, ivec2(0), m), 0).xyz;\n"
+            "    acc += 0.125 * (dot(e * 2.0 - 1.0, n) > 0.6 * length(n) * length(e * 2.0 - 1.0) ? e : c.xyz);\n"
+            "  }\n"
+            "  return vec4(acc, c.w);\n"
+            "}\n";
+        const char *call = p + strlen("{ vec4 t = ");
+        size_t n = strlen(s), nfn = sizeof fn - 1;
+        char *o = malloc(n + nfn + 32), *w = o;
+        if (!o) return NULL;
+        memcpy(w, s, (size_t)(body - s)); w += body - s;
+        memcpy(w, fn, nfn); w += nfn;
+        memcpy(w, body, (size_t)(call - body)); w += call - body;
+        w += sprintf(w, "sw_wet_normal(");
+        strcpy(w, call + strlen("texture("));
+        static int nlog;
+        if (nlog++ < 3) LOG("[rain] wet lighting's normal read (t%d) filtered over its four neighbours\n", tk);
+        return o;
+    }
+    return NULL;
 }
 
 // The translated source with the fixes above, or NULL for the translation as it is (stage_build and warm_module: the
 // same source, else the precompiled library never matches).
 static char *fixed_source(const ShaderInfo *si, int stage) {
     char *o = blur_edge_source(si, stage);
+    if (!o) o = wet_speckle_source(si, stage);
     return o ? o : cascade_blend_source(si, stage);
 }
 
@@ -4896,13 +4968,17 @@ static void resolve_feedback(Prog *pr) {
             }
             // (once: reused past draws into the target since - that is its point, a pass break and a copy saved each
             // time, ~450 a frame in the open world: refusing every one took Mali-G610 from 30 to 7 FPS. But not for
-            // targets of the formats in SAVAGEWIND_VK_ONCE_STRICT_FMT (NVN format codes, default 0xa,0x25: R32F and
-            // RGBA16F), nor past a clear of the target (fbk.snap_cleared): every few seconds BOTW makes ~155
+            // targets of the formats in SAVAGEWIND_VK_ONCE_STRICT_FMT (NVN format codes, default 0xa,0x25,0x38: R32F,
+            // RGBA16F and 0x38), nor past a clear of the target (fbk.snap_cleared): every few seconds BOTW makes ~155
             // more draws with a shader that samples its bound 1600x900 R32F target, drawn into since its snapshot - the
             // frames where the water lost its sky reflection - and waterfall base refraction samples the RGBA16F
             // target after earlier passes drew into it (#848). SAVAGEWIND_VK_ONCE_STRICT=1: not past any write; =0: past
             // anything, as before. SAVAGEWIND_DEBUG_ONCE=1: the reuses by what came between and by format, every 2 s.)
-            // Video > Scene copies, Fast (Automatic): the formats in SAVAGEWIND_VK_ONCE_FRAME_FMT (default 0x25, RGBA16F)
+            // Polaris (RX 570 / 580, AMD's driver and RADV alike, #1398): the water's refraction read a 0x38 target's
+            // snapshot from before the terrain beside it was drawn, a see-through ghost of the bank over the water at the
+            // Great Plateau's snowy lake; 0x38 is strict and once a frame too (RTX 3060 with the loops off: the ghost
+            // gone, the frame rate the same, ~35% more copies).
+            // Video > Scene copies, Fast (Automatic): the formats in SAVAGEWIND_VK_ONCE_FRAME_FMT (default 0x25,0x38)
             // are new past a later pass's write once a frame for each shader that reads them, not at every such read.
             // At every one, ~100 copies of the 1920x1080 scene a frame in the open world, most of them for two shaders
             // that read it ~30 and ~15 times a frame between other passes, and each copy broke the pass: the R32F target
@@ -4914,7 +4990,7 @@ static void resolve_feedback(Prog *pr) {
                 const char *e = getenv("SAVAGEWIND_VK_ONCE_STRICT"), *f = getenv("SAVAGEWIND_VK_ONCE_STRICT_FMT");
                 strict = e ? atoi(e) : 2;  // (2: by format and past clears)
                 odbg = getenv("SAVAGEWIND_DEBUG_ONCE") != NULL;
-                if (!f) f = "0xa,0x25";
+                if (!f) f = "0xa,0x25,0x38";
                 for (const char *q = f; *q && nsf < 8;) {
                     char *end;
                     unsigned long v = strtoul(q, &end, 0);
@@ -4925,7 +5001,7 @@ static void resolve_feedback(Prog *pr) {
                 LOG("[vk] once-a-frame snapshots not reused past a write for %d format(s) (first %#x), strict %d\n", nsf,
                     nsf ? sfmt[0] : 0, strict);
                 const char *g = getenv("SAVAGEWIND_VK_ONCE_FRAME_FMT");
-                if (!g) g = "0x25";
+                if (!g) g = "0x25,0x38";
                 for (const char *q = g; *q && nff < 8;) {
                     char *end;
                     unsigned long v = strtoul(q, &end, 0);
@@ -4936,9 +5012,10 @@ static void resolve_feedback(Prog *pr) {
             }
             bool fresh = si >= 0 && (fbk.snap_ok[si] || self_write);
             bool cleared = si >= 0 && !fresh && fbk.snap_cleared[si];
-            bool fmt_frame = false, fmt_strict = false;  // (Exact: the frame formats are strict ones, as in #848)
-            if (once && g_settings.scene_copies != SCENE_COPIES_EXACT)
-                for (int k = 0; k < nff; k++) fmt_frame |= t->format == ffmt[k];
+            bool frame_fmt = false, fmt_frame, fmt_strict = false;  // (Exact: the frame formats are strict ones, as in #848)
+            if (once)
+                for (int k = 0; k < nff; k++) frame_fmt |= t->format == ffmt[k];
+            fmt_frame = frame_fmt && g_settings.scene_copies != SCENE_COPIES_EXACT;
             if (!fmt_frame)
                 for (int k = 0; k < nsf; k++) fmt_strict |= t->format == sfmt[k];
             // (strict formats: still reused past writes in the pass the snapshot was taken for - BOTW draws into its
@@ -4950,10 +5027,20 @@ static void resolve_feedback(Prog *pr) {
             // draws of the frames the water lost its sky reflection are one such shader, run every ~10 s: one copy more
             // on those frames. The shaders that read it every frame keep the old copy, as before (a new copy for each
             // of them, every frame, cost frames near water).
+            // Polaris (#1398): the snow's footprints flickered as dark patches. Their shader reads the frame formats' targets in
+            // the pass that draws the snow under them, and got a copy of its own only in the frames where something else had
+            // broken that pass. So the first stale read of a frame format by each shader in a frame takes a new copy within
+            // one pass too. SAVAGEWIND_VK_ONCE_PASS_READER=0: only past a later pass, as before.
             static struct { uint64_t fs; TexBackend *be; uint64_t frame, copied; } rd[64];  // (copied: a frame format's)
-            static int new_frames = -1;
+            static int new_frames = -1, pass_reader = -1;
             static uint64_t n_refresh, n_frame_copy;
             if (new_frames < 0) { const char *e = getenv("SAVAGEWIND_VK_ONCE_NEW_FRAMES"); new_frames = e && atoi(e) > 0 ? atoi(e) : 60; }
+            if (pass_reader < 0) {
+                const char *e = getenv("SAVAGEWIND_VK_ONCE_PASS_READER");
+                pass_reader = e ? atoi(e) != 0 : !g_vk.is_mali;  // (Mali: its pass restarts cost most, #332)
+                if (once) LOG("[vk] once-a-frame snapshots: a new copy for each shader's first stale read in a frame, same pass too: %s\n",
+                              pass_reader ? "on" : "off");
+            }
             bool new_reader = false, frame_copy = false;
             if (once && (fmt_strict || fmt_frame) && !fresh && si >= 0 && strict == 2) {
                 uint64_t fr = renderer_present_count() + 1;
@@ -4964,12 +5051,14 @@ static void resolve_feedback(Prog *pr) {
                 }
                 if (k == 64) k = old;  // (full: the least recently seen goes)
                 bool same = rd[k].fs && rd[k].fs == g_cur_fs_hash && rd[k].be == src;
-                if (fmt_strict && (!same || rd[k].frame + (uint64_t)new_frames < fr)) {
+                if (!same) rd[k].copied = 0;
+                bool first = frame_fmt && (later || pass_reader) && rd[k].copied != fr;  // (its first stale read this frame)
+                if (fmt_strict && (!same || rd[k].frame + (uint64_t)new_frames < fr || first)) {
                     new_reader = true;
                     n_refresh++;
                 }
-                if (!same) rd[k].copied = 0;
-                if (fmt_frame && later && rd[k].copied != fr) frame_copy = true, rd[k].copied = fr, n_frame_copy++;
+                if (first) rd[k].copied = fr;
+                if (fmt_frame && first) frame_copy = true, n_frame_copy++;
                 rd[k].fs = g_cur_fs_hash ? g_cur_fs_hash : 1, rd[k].be = src, rd[k].frame = fr;
             }
             bool once_ok = strict == 0 || fresh || (strict == 2 && !cleared && !(fmt_strict && (later || new_reader)) && !frame_copy);
@@ -5316,6 +5405,9 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
             static float crop[0x10000 / 4];
             uint64_t n = size > sizeof crop ? sizeof crop : size;
             memcpy(crop, g, n);
+            // (the Camera rune's picture is a whole-picture capture too and is left whole: what it reads already holds
+            // the 16:9 frame. Cropped by the window's shape it showed the middle quarter of the frame, stretched, at
+            // 32:9 with Fill wide screens on, #1251)
             if (hud_capture_crop(crop, shape, hud_layout_dy(shape))) {
                 *out = ubo_span(vk_transient_copy(crop, n, 256), n);
                 return true;
@@ -5425,13 +5517,32 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     // wider window they narrow like the rest. Taller windows compress their Y scale and translation together,
     // matching the map's projection in both the full-height layout and the centered 16:9 fallback.
     // (The same shader's whole-screen quads, scale 2, are left as they are.)
-    if (shape != 1 && size >= 64 && framepace_map_ui() && g[4] > 0 && g[4] < 1 && !g[5] && !g[6] && !g[8] && g[9] > 0 &&
-        g[9] < 1 && !g[10] && !g[12] && !g[13] && !g[14] && g[15] == -1) {
+    // The minimap in play draws the stamps with the same sprites (fs b520e54424fafa3e in 1.9.0). They narrow the same
+    // way and then follow the minimap's panes: HUD size around the minimap's anchor and HUD at edges to the window's
+    // corner. Left as they were, a stamp sat away from its place on the minimap and drifted as Link moved, out of the
+    // minimap at a HUD size other than 100 % (16:9 too); on a 21:9 window without HUD at edges it wasn't drawn at all.
+    bool full_map = framepace_map_ui();
+    bool minimap = !full_map && !hud_native_layout() && !framepace_menu_ui() && !framepace_title_ui() &&
+                   !framepace_loading_ui();
+    if ((full_map ? shape != 1 : minimap) && size >= 64 && g[4] > 0 && g[4] < 1 && !g[5] && !g[6] && !g[8] &&
+        g[9] > 0 && g[9] < 1 && !g[10] && !g[12] && !g[13] && !g[14] && g[15] == -1) {
         static float buf[0x10000 / 4];
         uint64_t n = size > sizeof buf ? sizeof buf : size;
         memcpy(buf, g, n);
         if (shape > 1) buf[4] /= shape, buf[7] /= shape;
-        else buf[9] *= shape, buf[11] *= shape;
+        else if (shape < 1) buf[9] *= shape, buf[11] *= shape;
+        if (minimap) {  // (rows x: scale 0 0 offset, y: 0 scale 0 offset; the offset is the sprite's place)
+            float tx = buf[7], ty = buf[11];
+            float ax = hud_anchor_now(tx, edge_x, 0), ay = hud_anchor_now(ty, edge_y, 1);
+            if (hud_s != 1 && !hud_context_native(shape, tx, ty, edge_x, edge_y)) {
+                buf[4] *= hud_s, buf[7] = hud_s * buf[7] + (1 - hud_s) * ax;
+                buf[9] *= hud_s, buf[11] = hud_s * buf[11] + (1 - hud_s) * ay;
+            }
+            if (hud_edge_active && !hud_context_native(shape, tx, ty, edge_x, edge_y) && hud_edge_moves(edge_mode, ty, edge_y)) {
+                buf[7] += hud_edge_dx(ax, edge_x, shape);
+                buf[11] += hud_edge_dy(ay, edge_y, shape);
+            }
+        }
         *out = ubo_span(vk_transient_copy(buf, n, 256), n);
         return true;
     }
@@ -6034,6 +6145,9 @@ fail:
 
 static uint64_t gmem_tried;  // heap size the import was last attempted for (gmem_info imports / re-imports)
 static bool gmem_mapped;     // the heap is GPU memory mapped at its addresses (backend_heap_set): no import
+// No guest heap for shaders (no host memory import, or it failed, #1375): their global memory reads return zero and
+// their stores go nowhere, so nothing in guest memory waits for the GPU's stores (gw_note)
+static bool gmem_none;
 
 #ifdef __linux__
 #include <errno.h>
@@ -6243,6 +6357,16 @@ void backend_heap_set(uint64_t size) {
 void backend_heap_set(uint64_t size) { (void)size; }
 #endif
 
+// Intel's Xe-architecture GPUs (Arc, and the integrated ones Mesa names by codename: Meteor Lake, Arrow Lake, Lunar
+// Lake, Alchemist, Battlemage). Only on them, for now, does a missing guest heap take the path without it (gmem_none,
+// #1375: an Arc 140T on Mesa's xe driver, whose heap import failed); SAVAGEWIND_VK_NO_GMEM=1 takes it anywhere (tests).
+static bool gpu_intel_arc(void) {
+    if (getenv("SAVAGEWIND_VK_NO_GMEM")) return true;
+    const char *n = g_vk.props.deviceName;
+    return g_vk.props.vendorID == 0x8086 && (strstr(n, "Arc") || strstr(n, "(MTL") || strstr(n, "(ARL") ||
+                                             strstr(n, "(LNL") || strstr(n, "(DG2") || strstr(n, "(BMG"));
+}
+
 static VkDescriptorBufferInfo gmem_info(void) {
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL || !g_vk.host_import;
@@ -6293,7 +6417,10 @@ static VkDescriptorBufferInfo gmem_info(void) {
         if (want > gmem_size && !gmem_import(want)) {
             LOG("[vk] guest heap import failed (%llu MB): shader global memory reads return zero\n", (unsigned long long)(want >> 20));
             off = 1;
+            if (!gmem_buf) gmem_none = gpu_intel_arc();
         }
+    } else if (off && !gmem_mapped && !gmem_buf) {
+        gmem_none = gpu_intel_arc();
     }
     if (maxwell_gmem_bda) {  // (GMemInfo: the heap's device address and the size mapped there; zeros without one)
         static VkBuffer addr_of;
@@ -6475,6 +6602,7 @@ static void gsnap_gpu_note(int stage);
 static void gw_note(int stage) {  // a shader of this stage that stores to global memory was recorded
     if (gsnap_mode()) gsnap_gpu_note(stage);  // (the GPU data list is read only by the copies: gsnap on)
     barr.vtx_hazard = true;  // (the next pass's vertex stage may read it)
+    if (gmem_none) return;  // (its stores go nowhere: no draw has anything of theirs to wait for, #1375)
     static int hold = -1;
     if (hold < 0) hold = getenv("SAVAGEWIND_VK_GMEM_HOLD") != NULL;
     if (barr.chunk_hold) return;  // (the rest of the list goes in one piece anyway)
@@ -6665,7 +6793,9 @@ static void gw_check(const uint32_t cbufs[6], bool vertices, uint64_t iaddr, uin
 // within it, chunks refused before may be made; and a chunk the GPU read in place much more than the least fetched
 // live one takes its place. BOTW's geometry (25-56 MB of the 3120 MB heap) sat in 17-20 chunks of 32 MB (~0.6 GB) in
 // every place tried, with ~1 fetch a list across a chunk's edge.
-// Off on integrated GPUs (the import is already their memory), outside Windows, and with SAVAGEWIND_VK_HEAP_COPY=0
+// Without a write watch (Linux: PAGEMAP_SCAN's write protection makes amdgpu wait for the GPU, as the heap is imported
+// as its user memory): the game's own flushes tell what it wrote (hc_soft, below).
+// Off on integrated GPUs (the import is already their memory), and with SAVAGEWIND_VK_HEAP_COPY=0
 // (=1: one buffer whatever the room, =2: chunks whatever the room). SAVAGEWIND_VK_HEAP_COPY_BUDGET_MB=<n>: plan for a
 // card of n MB of video memory (the shape, the chunks' plan and size: a smaller card simulated). _CHUNK_MB=<n>: the
 // chunk size (a power of 2, 4-1024). SAVAGEWIND_VK_HEAP_COPY_LOG=<lists>: what was copied, every that many lists.
@@ -6715,6 +6845,114 @@ static pthread_cond_t hc_make_cond = PTHREAD_COND_INITIALIZER;
 static bool hc_make_req, hc_maker_up;
 static uint64_t hc_gen;  // (under hc_make_lock) bumped by hc_free: a chunk made for the copy before is destroyed
 
+// ---- (hc_soft) the copy kept by the game's flushes, where the system has no write watch
+// The game flushes what it wrote for the GPU to see it (nvnMemoryPoolFlushMappedRange, nvnBufferFlushMappedRange), or
+// wrote it before it made the memory pool. Those flushes are the write watch here. What it writes every frame without a
+// flush (effects' vertices) lies in GPU_UNCACHED pools, always read in place: a tiny part of the geometry fetched.
+// Checked on Windows against the write watch, and by comparing what was drawn over five places: 1 fetch in 7.5 million
+// drew a page that had changed. A page joins the copy only once it stayed the same for HC_SOFT_WAIT lists, a few held
+// pages a list are compared with what was copied, and one found changed leaves the copy, each time for longer.
+// RTX 3060, 1440p, three places: 96 / 90 / 93 fps with no copy, 180 / 149 / 146 with this, 173 / 152 / 150 with the
+// write watch (#1327).
+// SAVAGEWIND_VK_HEAP_COPY_SOFT=1: this instead of the write watch (Windows, to test it).
+#define HC_SOFT_WAIT 16
+#define HC_SOFT_HASHES 256  // (pages hashed a list at most to join, ~0.2 ms)
+#define HC_SOFT_LOOKS 48    // (held pages compared a list)
+#define HC_SOFT_PAGES (HEAP_MAX_LARGEST / HC_PAGE)
+static int hc_soft = -1;
+static _Atomic uint8_t hs_pool[HC_SOFT_PAGES];            // (1: in a pool whose CPU writes are flushed)
+static _Atomic uint64_t hs_flushed[HC_SOFT_PAGES / 64];  // (a bit per page flushed since the last list)
+static struct HsPage { uint32_t hash, due; uint8_t fails, known; } *hs_page;  // (known: joined before: a flush copies it again at once)
+static uint32_t hs_now;
+static size_t hs_look;
+static uint64_t hs_stat_bad, hs_stat_joined;
+
+static bool hc_soft_on(void) {
+    if (hc_soft < 0) {
+        const char *e = getenv("SAVAGEWIND_VK_HEAP_COPY_SOFT");
+        hc_soft = e ? atoi(e) != 0 : plat_any_written(HEAP_BASE, HC_PAGE) < 0;
+    }
+    return hc_soft;
+}
+
+void backend_pool_written(uint64_t addr, uint64_t size) {
+    if (!hc_soft_on() || !size || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX_LARGEST) return;
+    uint64_t p0 = (addr - HEAP_BASE) / HC_PAGE, p1 = (addr + size - 1 - HEAP_BASE) / HC_PAGE;
+    for (uint64_t w = p0 >> 6; w <= p1 >> 6; w++) {
+        uint64_t m = ~0ull;
+        if (w == p0 >> 6) m &= ~0ull << (p0 & 63);
+        if (w == p1 >> 6) m &= ~0ull >> (63 - (p1 & 63));
+        atomic_fetch_or_explicit(&hs_flushed[w], m, memory_order_release);
+    }
+}
+
+void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags) {
+    if (!hc_soft_on() || !size || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX_LARGEST) return;
+    uint8_t v = !(flags & 0x10);  // (GPU_UNCACHED)
+    for (uint64_t p = (addr - HEAP_BASE) / HC_PAGE; p <= (addr + size - 1 - HEAP_BASE) / HC_PAGE; p++)
+        atomic_store_explicit(&hs_pool[p], v, memory_order_relaxed);
+    backend_pool_written(addr, size);
+}
+
+static uint32_t hs_hash(uint64_t p) {
+    uint64_t h = hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)(HEAP_BASE + p * HC_PAGE), HC_PAGE);
+    return (uint32_t)(h ^ h >> 32);
+}
+
+static void hs_fail(struct HsPage *g, uint32_t h) {  // it changed with no flush: out for longer each time
+    if (g->fails < 12) g->fails++;
+    *g = (struct HsPage){h, hs_now + ((uint32_t)HC_SOFT_WAIT << g->fails), g->fails, 0};
+}
+
+// (a list begins) flushed pages leave the copy, and so do the held ones found changed
+static void hc_soft_begin(void) {
+    if (!hs_page) hs_page = calloc(HC_SOFT_PAGES, sizeof *hs_page);
+    hs_now++;
+    for (size_t w = 0; w < hc_words; w++)
+        if (hc_geo[w] && atomic_load_explicit(&hs_flushed[w], memory_order_relaxed)) {
+            uint64_t f = atomic_exchange_explicit(&hs_flushed[w], 0, memory_order_acquire);
+            hc_ok[w] &= ~f;
+            for (f &= hc_geo[w]; f; f &= f - 1) {  // (memory used again: the write before this flush was no miss)
+                struct HsPage *g = &hs_page[w * 64 + (size_t)__builtin_ctzll(f)];
+                if (g->fails) *g = (struct HsPage){0};
+            }
+        }
+    int left = HC_SOFT_LOOKS;
+    for (size_t n = 0; n < hc_words && left > 0; n++, hs_look++) {
+        size_t w = hs_look % hc_words;
+        for (uint64_t m = hc_ok[w]; m; m &= m - 1) {
+            int b = __builtin_ctzll(m);
+            uint64_t p = (uint64_t)w * 64 + (uint64_t)b;
+            uint32_t h = hs_hash(p);
+            left--;
+            if (h == hs_page[p].hash || atomic_load_explicit(&hs_flushed[w], memory_order_acquire) >> b & 1) continue;
+            hs_fail(&hs_page[p], h);
+            hc_ok[w] &= ~(1ull << b);
+            hs_stat_bad++;
+        }
+    }
+}
+
+// The pages of need (a word of them) that may join the copy now
+static uint64_t hc_soft_join(size_t w, uint64_t need, int *hashes) {
+    uint64_t in = 0;
+    for (; need && *hashes > 0; need &= need - 1) {
+        int b = __builtin_ctzll(need);
+        uint64_t p = (uint64_t)w * 64 + (uint64_t)b;
+        struct HsPage *g = &hs_page[p];
+        if (!atomic_load_explicit(&hs_pool[p], memory_order_relaxed) || (!g->known && g->due && (int32_t)(g->due - hs_now) > 0)) continue;
+        uint32_t h = hs_hash(p);
+        --*hashes;
+        if (g->known || (g->due && h == g->hash)) {
+            g->hash = h, g->known = 1;
+            in |= 1ull << b;
+            hs_stat_joined++;
+        } else if (g->due) hs_fail(g, h);
+        else g->hash = h, g->due = hs_now + HC_SOFT_WAIT;
+    }
+    return in;
+}
+
 static uint64_t hc_base(int c) { return (uint64_t)c << hc_shift; }
 static uint64_t hc_chunk_size(int c) { uint64_t b = hc_base(c); return hc_nch == 1 ? hc_size : (hc_size - b < (1ull << hc_shift) ? hc_size - b : 1ull << hc_shift); }
 static bool hc_live(int c) { return atomic_load_explicit(&hc_ch[c].state, memory_order_relaxed) == HC_LIVE; }
@@ -6751,7 +6989,7 @@ static bool hc_on(void) {
     const char *e = getenv("SAVAGEWIND_VK_HEAP_COPY");
     int force = e ? atoi(e) : -1;
     uint64_t probe;
-    bool ww = plat_written_pages(HEAP_BASE, HC_PAGE, &probe, 2) >= 0;
+    bool ww = hc_soft_on() || plat_written_pages(HEAP_BASE, HC_PAGE, &probe, 2) >= 0;
     vk_tex_range_written(HEAP_BASE, HC_PAGE);  // (a texture there lost its flag to the probe)
     uint64_t vram;
     vram_device_local(NULL, NULL, &vram);
@@ -6769,7 +7007,7 @@ static bool hc_on(void) {
     LOG("[vk] heap copy in video memory: %s (%s GPU, %llu MB of video memory%s, heap %llu MB, write watch %s)\n",
         hc_state == 1 ? "on, one buffer" : hc_state == 2 ? "on, in chunks" : "off", discrete ? "discrete" : "not a discrete",
         (unsigned long long)(hc_vram >> 20), bm ? " (SAVAGEWIND_VK_HEAP_COPY_BUDGET_MB)" : "", (unsigned long long)(heap >> 20),
-        ww ? "yes" : "no");
+        hc_soft_on() ? "no, kept by the game's flushes" : ww ? "yes" : "no");
     if (hc_state == 2)
         LOG("[vk] heap copy: chunks of %u MB while video memory in use stays within %llu MB (%llu MB in use now, budget %s)\n",
             mb, (unsigned long long)(lim >> 20), (unsigned long long)(usage >> 20),
@@ -7027,10 +7265,12 @@ static void hc_list_begin(void) {
     bool remade = hc_geo_new, all = hc_all_stale;
     int full = 0;
     if (hc_geo_new) hc_spans_make();
+    int hashes = HC_SOFT_HASHES;
+    if (hc_soft) hc_soft_begin();
     if (hc_all_stale) memset(hc_ok, 0, hc_words * 8), hc_all_stale = false;
     static int peek = -1;
     if (peek < 0) peek = !getenv("SAVAGEWIND_VK_HEAP_COPY_PEEK") || atoi(getenv("SAVAGEWIND_VK_HEAP_COPY_PEEK"));
-    for (int i = 0; i < hc_nspans; i++) {
+    for (int i = 0; i < hc_nspans && !hc_soft; i++) {
         // (a write after the look is in the next list's query, as one after the query is)
         if (peek && plat_any_written(HEAP_BASE + hc_span[i].lo, hc_span[i].hi - hc_span[i].lo) == 0) continue;
         hc_stat_resets++;
@@ -7054,9 +7294,10 @@ static void hc_list_begin(void) {
         if (!need) continue;
         int c = hc_nch == 1 ? 0 : hc_word_chunk(w);
         if (!hc_live(c)) continue;  // (not held: fetched in place)
+        if (hc_soft && !(need = hc_soft_join(w, need, &hashes))) continue;
         if (c != rc) hc_copy_flush(&cb, rc >= 0 ? hc_ch[rc].buf : VK_NULL_HANDLE, rg, &nrg), rc = c;
         uint64_t base = hc_base(c);
-        hc_ok[w] |= hc_geo[w];
+        hc_ok[w] |= need;
         for (; need; need &= need - 1) {
             uint64_t off = ((uint64_t)w * 64 + (uint64_t)__builtin_ctzll(need)) * HC_PAGE;
             if (nrg && rg[nrg - 1].srcOffset + rg[nrg - 1].size == off) { rg[nrg - 1].size += HC_PAGE; continue; }
@@ -7109,6 +7350,8 @@ static void hc_list_begin(void) {
         }
         hc_stat_lists = hc_stat_bytes = hc_stat_runs = hc_stat_inplace = hc_stat_mirror = hc_stat_query_ns = hc_stat_written = 0;
         hc_stat_edge = hc_stat_nochunk = hc_stat_resets = 0;
+        if (hc_soft) LOG("[vk] heap copy kept by flushes: %llu pages joined, %llu changed with no flush so far\n", (unsigned long long)hs_stat_joined,
+                         (unsigned long long)hs_stat_bad);
     }
 }
 
@@ -7135,17 +7378,29 @@ static void hc_list_begin(void) {
 // streaks across the screen (#956: an RTX 2060 at 120 fps; its 6 GB heap copy in chunks). Only a region seen changed
 // while read in VDYN_HITS frames is copied, as for the rest (the rain's ring: one region); every small GPU-written fetch
 // is sampled, not one in 32, so that ring is learned in the rain's first frames.
+// A region seen changed while read once is suspect for VDYN_WINDOW frames: every small fetch in it is sampled, not one in
+// 32, and its VDYN_HITS changes may come anywhere in that window. A hit effect's ring (a sword striking an enemy, #1346)
+// is drawn for 2 - 3 frames only; one fetch in 32, needing three changes each within a second of the last, never marked
+// it, and with DLSS (the GPU a frame behind) each hit's effect came out stretched across the sky for a frame. A mesh
+// region a streaming pass reuses once changes in one frame, so it is still not marked (#815).
+// The samples are checked at every frame fence, not only after a real wait: with a frame rate cap the GPU has finished
+// by then, so nothing was checked (27 times in 7000 frames at 72 fps), the ring of samples filled up and no region was
+// learned. The particles of every effect share a ring of ~320 KB; a new effect moves the others' data in it, and Death
+// Mountain's cloud came out stretched for a frame at each hit (#1346). The regions beside a marked one are suspect for
+// good: the ring can cross into them.
 // SAVAGEWIND_VK_VDYN=0: off; =2: every fetch up to 4 KB copied (no learning, the cost above).
 #define VDYN_N 4096
 #define VDYN_SAMPLE_MAX 4096
 #define VDYN_SHIFT 20  // (a region: 1 MB; 64 KB ones took 10 marks to cover the ring instead of 2)
 #define VDYN_SMASK 31  // (one small fetch in 32 sampled)
 #define VDYN_HITS 3
+#define VDYN_WINDOW 600  // (frames a changed region stays suspect: ~10 s at 60 fps)
 #define VDYN_COPY_MAX (64u << 10)
 static int vdyn_mode = -1;
 static _Atomic uint8_t vdyn[HEAP_MAX_LARGEST >> VDYN_SHIFT];  // (a region: 1 once marked, see above)
 static uint8_t vdyn_hits[HEAP_MAX_LARGEST >> VDYN_SHIFT];       // (vdyn_lock: frames it changed in, in a row)
 static uint64_t vdyn_last[HEAP_MAX_LARGEST >> VDYN_SHIFT];      // (vdyn_lock: the frame of the last change)
+static _Atomic uint64_t vdyn_suspect[HEAP_MAX_LARGEST >> VDYN_SHIFT];  // (sampled in full until this frame, see above)
 static struct { uint64_t addr, size, hash, seq; } vdyn_chk[VDYN_N];
 static _Atomic uint64_t vdyn_w, vdyn_r;  // (written by the render thread / read by a waiting thread)
 static uint64_t vdyn_tick;
@@ -7175,7 +7430,9 @@ static bool vdyn_fetch(uint64_t addr, uint64_t size) {
     bool gw = gw_overlaps(addr, addr + size);
     if (vdyn_mode == 2 && size <= VDYN_SAMPLE_MAX && !gw) return false;
     if (size <= VDYN_COPY_MAX && vdyn_hit(addr, size)) return false;
-    if (size > VDYN_SAMPLE_MAX || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX || (!gw && (++vdyn_tick & VDYN_SMASK)))
+    if (size > VDYN_SAMPLE_MAX || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX) return true;
+    if (!gw && (++vdyn_tick & VDYN_SMASK) &&
+        atomic_load_explicit(&vdyn_suspect[(addr - HEAP_BASE) >> VDYN_SHIFT], memory_order_relaxed) <= renderer_present_count())
         return true;
     uint64_t w = atomic_load_explicit(&vdyn_w, memory_order_relaxed);
     if (w - atomic_load_explicit(&vdyn_r, memory_order_acquire) >= VDYN_N) return true;  // (full: no sample)
@@ -7196,10 +7453,14 @@ static void vdyn_check(uint64_t seq) {
         if (hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)c->addr, c->size & ~3ull) == c->hash) continue;
         uint64_t reg = (c->addr - HEAP_BASE) >> VDYN_SHIFT, frame = renderer_present_count();
         if (framepace_loading_ui() || frame == vdyn_last[reg]) continue;
-        vdyn_hits[reg] = frame - vdyn_last[reg] <= 60 && vdyn_hits[reg] < 255 ? vdyn_hits[reg] + 1 : 1;
+        vdyn_hits[reg] = frame - vdyn_last[reg] <= VDYN_WINDOW && vdyn_hits[reg] < 255 ? vdyn_hits[reg] + 1 : 1;
         vdyn_last[reg] = frame;
+        if (atomic_load_explicit(&vdyn_suspect[reg], memory_order_relaxed) != UINT64_MAX)
+            atomic_store_explicit(&vdyn_suspect[reg], frame + VDYN_WINDOW, memory_order_relaxed);
         if (vdyn_hits[reg] < VDYN_HITS) continue;
         if (atomic_exchange_explicit(&vdyn[reg], 1, memory_order_relaxed)) continue;
+        if (reg) atomic_store_explicit(&vdyn_suspect[reg - 1], UINT64_MAX, memory_order_relaxed);
+        if (reg + 1 < sizeof vdyn) atomic_store_explicit(&vdyn_suspect[reg + 1], UINT64_MAX, memory_order_relaxed);
         int n = atomic_fetch_add_explicit(&vdyn_marked, 1, memory_order_relaxed);
         if (n < 32) LOG("[vk] vertex data rewritten while read at %llx (%llu bytes): the %u KB around it copied from now on\n",
                         (unsigned long long)c->addr, (unsigned long long)c->size, 1u << (VDYN_SHIFT - 10));
@@ -7299,7 +7560,10 @@ static void race_probe_submit(uint64_t seq) {
 
 static void vdyn_reset(void) {  // (vk_exec_reset, the GPU idle: another boot, other buffers)
     pthread_mutex_lock(&vdyn_lock);
-    for (size_t i = 0; i < sizeof vdyn; i++) atomic_store_explicit(&vdyn[i], 0, memory_order_relaxed);
+    for (size_t i = 0; i < sizeof vdyn; i++) {
+        atomic_store_explicit(&vdyn[i], 0, memory_order_relaxed);
+        atomic_store_explicit(&vdyn_suspect[i], 0, memory_order_relaxed);
+    }
     memset(vdyn_hits, 0, sizeof vdyn_hits);
     memset(vdyn_last, 0, sizeof vdyn_last);
     atomic_store(&vdyn_marked, 0);
@@ -7385,6 +7649,7 @@ void vk_exec_reset(void) {
     g_cs_n = 0;
     gcopy_gen++;
     scene_depth = NULL;
+    memset(scene_depths, 0, sizeof scene_depths);
     scene_up.t = NULL;
     hc_free();  // (before the import goes: the copy mirrors it)
     if (gmem_buf) {
@@ -7573,8 +7838,12 @@ static void texture_info_(int stage, ShaderInfo *si, int i, VkDescriptorImageInf
         }
     }
     float bias = material && stage == 1 && ps.mvec >= 0 && rt_jitter_on() ? scene_mip_bias : 0;
-    if (h && st.spool && tsc < (uint32_t)st.spool->count)
-        smp = vk_sampler(&((NvnSamplerDesc *)st.spool->entries)[tsc], aniso_ok, bias);
+    if (h && st.spool && tsc < (uint32_t)st.spool->count) {
+        NvnSamplerDesc *sd = &((NvnSamplerDesc *)st.spool->entries)[tsc];
+        // (Texture sharpness: the game's own textures only, not cube maps - read by level for reflections, #1357)
+        if (material && st_->type != TEXTYPE_CUBE && st_->type != TEXTYPE_CUBE_ARRAY) bias += vk_user_lod_bias(sd);
+        smp = vk_sampler(sd, aniso_ok, bias);
+    }
     if (menu_tex && h && st.spool && tsc < (uint32_t)st.spool->count) {
         // Sharper menus: the game's own sampler, as some of these textures tile, but filtering between the mip levels
         // the enlarged image has and the game doesn't know of
@@ -7868,7 +8137,9 @@ static VkDescriptorBufferInfo gsnap_info(int stage) {
         dbg = getenv("SAVAGEWIND_DEBUG_GSNAP") != NULL;
     }
     int m = gsnap_mode();
-    bool here = m && (m == 2 || ps.out) && (stage == 0 || stage == 1) && gmem_size;
+    // (without a guest heap for shaders, #1375, the copies are all they read of it: the texts' glyphs, the HUD's; every
+    // pass, the window being the game's heap)
+    bool here = m && (m == 2 || ps.out || gmem_none) && (stage == 0 || stage == 1) && (gmem_size || gmem_none);
     if (!here) {  // (no copies here: one empty table per submission, the shader looks at none of it)
         if (m && (stage == 0 || stage == 1)) n_other++;
         static uint64_t eseq = ~0ull;
@@ -7883,7 +8154,7 @@ static VkDescriptorBufferInfo gsnap_info(int stage) {
         return ebi;
     }
     uint64_t t_in = dbg ? SDL_GetTicksNS() : 0;
-    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + gmem_size;
+    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + (gmem_size ? gmem_size : (kernel_heap_size() + 0xFFFF) & ~0xFFFFull);
     Range r[GSNAP_N];
     int n = 0;
     n_draw++;
@@ -9477,11 +9748,40 @@ static void draw_(CmdRec *r, bool indexed) {
             }
             last_skip = false;
             for (int i = 0; i < nskip; i++) last_skip |= fs_sel_match(&skip[i], fs, last_hash);
+            // (developer) SAVAGEWIND_DUMP_FS_SRC=<hash>[,<hash>...]: the translated source of those fragment shaders
+            // -> build/fs_<hash>.glsl, for reading what an effect does
+            static const char *dump_src = (const char *)1;
+            if (dump_src == (const char *)1) dump_src = getenv("SAVAGEWIND_DUMP_FS_SRC");
+            if (dump_src && pr && pr->fi && pr->fi->msl) {
+                char hx[24], path[64];
+                snprintf(hx, sizeof hx, "%016llx", (unsigned long long)last_hash);
+                snprintf(path, sizeof path, "build/fs_%s.glsl", hx);
+                FILE *f;
+                if (strstr(dump_src, hx) && (f = fopen(path, "wb"))) {
+                    fputs(pr->fi->msl, f);
+                    fclose(f);
+                    char *fx = fixed_source(pr->fi, STAGE_FRAGMENT);  // (and with this file's fixes: fs_<hash>_fixed.glsl)
+                    snprintf(path, sizeof path, "build/fs_%s_fixed.glsl", hx);
+                    if (fx && (f = fopen(path, "wb"))) { fputs(fx, f); fclose(f); }
+                    free(fx);
+                }
+            }
         }
         extern volatile int g_skip_fs_off;
         if (last_skip && !g_skip_fs_off) { stat_skipped++; return; }
         if (freecam_hud_drop(pr, r)) { stat_skipped++; return; }
-        if (g_debug_frame && getenv("SAVAGEWIND_LOG_FSHASH")) LOG("[fshash] fs=%llx hash %016llx\n", (unsigned long long)fs, (unsigned long long)last_hash);
+        if (g_debug_frame && getenv("SAVAGEWIND_LOG_FSHASH")) {
+            LOG("[fshash] fs=%llx hash %016llx\n", (unsigned long long)fs, (unsigned long long)last_hash);
+            // (with it, each texture the fragment shader reads: its size, format, storage and raw handle)
+            for (int i = 0; pr && pr->fi && i < pr->fi->ntex; i++) {
+                const NvnTexEntry *te = shader_texture_entry(1, &pr->fi->tex[i]);
+                NvnTexture *t = te ? te->tex : NULL;
+                int slot = ((int)pr->fi->tex[i].handle_offset - 0x20) / 8;
+                LOG("[fshash]   t%d %ux%u fmt %d addr %llx h %llx\n", i, t ? t->width : 0u, t ? t->height : 0u,
+                    t ? (int)t->format : -1, t ? (unsigned long long)t->addr : 0ull,
+                    (unsigned long long)(slot >= 0 && slot < 32 ? st.tex[1][slot] : 0));
+            }
+        }
         g_cur_fs_hash = last_hash;
     }
     // Video > Advanced: Bloom off: the bloom's draws (bloom_scale.h) clear their images instead, so the glow added over
@@ -12018,6 +12318,13 @@ static TexBackend *dlss_scene(VkCommandBuffer cb, TexBackend *color, uint32_t ow
     if (!of_storage) return NULL;
     int best = cam_best(color->width, color->height);
     TexBackend *db = best >= 0 ? vk_tex(fg.cand[best].depth, true) : scene_depth ? vk_tex(scene_depth, true) : NULL;
+    if (best < 0 && (!db || db->width != color->width || db->height != color->height))
+        for (int j = 0; j < 4; j++)  // (no world camera this frame: the scene's own depth of its size, drawn this frame)
+            if (scene_depths[j].t && scene_depths[j].frame == renderer_present_count() &&
+                scene_depths[j].w == color->width && scene_depths[j].h == color->height) {
+                db = vk_tex(scene_depths[j].t, true);
+                break;
+            }
     if (!db || !db->image || !(db->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || db->width != color->width ||
         db->height != color->height) {
         static int warned;
@@ -12997,8 +13304,8 @@ static void exec_list(uint64_t handle, int depth) {
             // The game times its GPU work with these (two per frame) and picks its 3D resolution from that (docked:
             // 1600x900 down to 1280x720, a scene target of its own per size). Timed here they measured our command
             // translation, not GPU work, and the open world dropped to 1280x720 times the internal-resolution
-            // scale. A PC GPU does that work in a fraction of the Switch's time: every counter of a presented frame
-            // gets the same timestamp (no GPU time), so the game keeps 1600x900. Video > Advanced > Dynamic
+            // scale. A PC GPU does that work in a fraction of the Switch's time: every counter of one of the game's
+            // frames gets the same timestamp (no GPU time), so the game keeps 1600x900. Video > Advanced > Dynamic
             // resolution (on with the Potato preset), or SAVAGEWIND_VK_COUNTER=live: the time of each counter (as
             // before): the game lowers its 3D resolution when the frame takes long.
             uint64_t *out = (uint64_t *)(uintptr_t)r->x[1];
@@ -13012,7 +13319,8 @@ static void exec_list(uint64_t handle, int depth) {
                     st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->height : st.rt.depth ? st.rt.depth->height : 0);
             static int frozen = -1;
             if (frozen < 0) { const char *e = getenv("SAVAGEWIND_VK_COUNTER"); frozen = !e || strcmp(e, "live"); }
-            static uint64_t frame_seen = ~0ull, frame_ts;
+            static uint64_t frame_ts;
+            static uint32_t last_type = ~0u;
             extern uint64_t vk_frame_counter(void);
             // The game's own counters used to drive Video > Advanced > Dynamic resolution from its GPU timings, but on
             // a PC they measure our command translation, not the GPU's work. They stay frozen: that setting is now
@@ -13020,9 +13328,15 @@ static void exec_list(uint64_t handle, int depth) {
             // 1600x900 and our own scale decides how small the scene actually draws. SAVAGEWIND_VK_COUNTER=live:
             // as before, for testing the game's own behaviour.
             bool fixed = frozen;
-            if (fixed && vk_frame_counter() != frame_seen) { frame_seen = vk_frame_counter(); frame_ts = SDL_GetTicksNS(); }
+            // (the time is taken at the first of a frame's start counters - type 16, then its timestamps, type 0: 16 16
+            // 0 0 0 - not at our presents, which come from the game's own present call and not in order with these
+            // lists: a present between a frame's start and end counters gave the pair a whole frame's time, after a
+            // hitch the game dropped its 3D resolution to 1280x720 for a while, and DLSS, finding no world depth of
+            // that size, sent those frames through FSR 1 - the distance lost its haze for a moment, #1346)
+            if (fixed && ((type == 16 && last_type != 16) || !frame_ts)) frame_ts = SDL_GetTicksNS();
+            if (type == 0 || type == 16) last_type = type;
             uint64_t ts = fixed ? frame_ts : SDL_GetTicksNS();
-            if (type == 1 && out && oq_on()) {  // SAMPLES_PASSED: written once the queries' submission is done
+            if (type == 1 && out && oq_on() && !(!g_settings.lens_flare && report_is_sun(r))) {  // SAMPLES_PASSED: written once the queries' submission is done
                 pthread_mutex_lock(&readback_lock);
                 if (oq_nreports == 32) { pthread_mutex_unlock(&readback_lock); renderer_flush(); pthread_mutex_lock(&readback_lock); oq_apply(); }
                 if (oq_nreports < 32) {
@@ -13039,7 +13353,10 @@ static void exec_list(uint64_t handle, int depth) {
                 break;
             }
             kernel_watch_write("ReportCounter", r->x[1], 16);
-            if (out) { out[0] = 0; out[1] = ts; }
+            // (Lens flare off: the sun's report says 1 sample, not 0. The flare's strength is its share of the disc, so
+            // it stays out of sight, but the sun still counts as seen: with 0, enemies stood still and did not chase,
+            // at every draw distance, #1361)
+            if (out) { out[0] = type == 1 && !g_settings.lens_flare && report_is_sun(r) ? 1 : 0; out[1] = ts; }
             break;
         }
         case CMD_RESET_COUNTER:

@@ -35,6 +35,8 @@
     X(inst_params_init)        /* their setup (the object +0x10) */                                                       \
     X(inst_params_add)         /* a raw parameter: (params + 0x10, value, name, size, type) */                            \
     X(inst_params_add_string)  /* a string parameter: (params + 0x10, value, name), both sead::SafeString */             \
+    X(byml_get_string)         /* al::ByamlIter::tryGetStringByKey (draw_distance.c: Potato keeps enemies) */         \
+    X(byml_sstr_vt)            /* sead::SafeString's class (its vtable is 0x10 in) */                                   \
     X(silent_link)             /* the noise setter: (object, channel, value) (runtime/assists.c) */                \
     X(hero_soul_wind)          /* Revali's Gale: the game's "can this be used" check (assists.c rt_hero_soul) */        \
     X(hero_soul_electric)      /* Urbosa's Fury: likewise */                                                             \

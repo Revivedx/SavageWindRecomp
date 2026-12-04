@@ -6,7 +6,22 @@
 #include <string.h>
 
 // ------------------------------------------------------------------ versions
-typedef struct { unsigned long n[3]; int pre_kind; unsigned long pre; } Ver;  // pre_kind: 0 alpha, 1 beta, 2 rc, 3 final
+// pre_kind: 0 alpha, 1 beta, 2 rc, 3 final. nightly: the build's UTC time (YYYYMMDDHHMM) of a nightly build of that
+// version, "0.7.0-beta.1-nightly.202611281530" (Makefile NIGHTLY), 0 for the release itself.
+typedef struct { unsigned long n[3]; int pre_kind; unsigned long pre; unsigned long long nightly; } Ver;
+
+// "-nightly.<12 digits>" at the end of s, or the whole of s being empty
+static bool nightly_parse(const char *s, Ver *v) {
+    v->nightly = 0;
+    if (!*s) return true;
+    static const char k[] = "-nightly.";
+    if (strncmp(s, k, sizeof k - 1)) return false;
+    s += sizeof k - 1;
+    size_t l = strspn(s, "0123456789");
+    if (l != 12 || s[l]) return false;
+    v->nightly = strtoull(s, NULL, 10);
+    return v->nightly != 0;
+}
 
 static bool ver_parse(const char *s, Ver *v) {
     if (!s) return false;
@@ -22,7 +37,7 @@ static bool ver_parse(const char *s, Ver *v) {
         }
     }
     v->pre_kind = 3, v->pre = 0;
-    if (!*s) return true;
+    if (!*s || !strncmp(s, "-nightly.", 9)) return nightly_parse(s, v);
     if (*s != '-') return false;
     s++;
     static const char *const kinds[3] = {"alpha.", "beta.", "rc."};
@@ -34,10 +49,15 @@ static bool ver_parse(const char *s, Ver *v) {
             char *e;
             v->pre = strtoul(s, &e, 10);
             v->pre_kind = k;
-            return !*e;
+            return nightly_parse(e, v);
         }
     }
     return false;
+}
+
+bool uc_version_nightly(const char *v) {
+    Ver t;
+    return ver_parse(v, &t) && t.nightly;
 }
 
 bool uc_version_valid(const char *v) {
@@ -53,6 +73,7 @@ int uc_version_cmp(const char *a, const char *b) {
         if (x.n[i] != y.n[i]) return x.n[i] < y.n[i] ? -1 : 1;
     if (x.pre_kind != y.pre_kind) return x.pre_kind < y.pre_kind ? -1 : 1;
     if (x.pre != y.pre) return x.pre < y.pre ? -1 : 1;
+    if (x.nightly != y.nightly) return x.nightly < y.nightly ? -1 : 1;  // (a nightly is built after its version)
     return 0;
 }
 
@@ -231,7 +252,21 @@ static void read_release(J *j, UcRelease *r, bool *draft, const char *suffix) {
     }
 }
 
+UcChannel uc_channel_from_env(void) {
+    const char *e = getenv("SAVAGEWIND_UPDATE_CHANNEL");
+    if (e && !strcmp(e, "stable")) return UC_CHANNEL_STABLE;
+    if (e && !strcmp(e, "nightly")) return UC_CHANNEL_NIGHTLY;
+    return UC_CHANNEL_BUILD;
+}
+
+bool uc_release_nightly(const UcRelease *r) { return !strcmp(r->tag, UC_NIGHTLY_TAG); }
+
 UcPick uc_pick_release(const char *json, const char *current, const char *suffix, UcRelease *out, int *skipped_unsigned) {
+    return uc_pick_release_on(json, current, suffix, UC_CHANNEL_BUILD, out, skipped_unsigned);
+}
+
+UcPick uc_pick_release_on(const char *json, const char *current, const char *suffix, UcChannel channel, UcRelease *out,
+                          int *skipped_unsigned) {
     J j = {json, false, 0};
     j_ws(&j);
     if (*j.p != '[') return UC_PICK_BAD_JSON;
@@ -239,6 +274,14 @@ UcPick uc_pick_release(const char *json, const char *current, const char *suffix
     j_ws(&j);
     bool found = false;
     int unsigned_newer = 0;
+    bool built_nightly = uc_version_nightly(current);
+    bool nightly = channel == UC_CHANNEL_NIGHTLY || (channel == UC_CHANNEL_BUILD && built_nightly);
+    // (stable chosen on a nightly build: a release at least as new as the version it was built from goes back to stable)
+    char base[64] = "";
+    if (channel == UC_CHANNEL_STABLE && built_nightly) {
+        const char *cut = strstr(current, "-nightly.");
+        snprintf(base, sizeof base, "%.*s", cut ? (int)(cut - current) : (int)strlen(current), current);
+    }
     if (*j.p == ']') j.p++;
     else
         for (;;) {
@@ -246,8 +289,21 @@ UcPick uc_pick_release(const char *json, const char *current, const char *suffix
             bool draft;
             read_release(&j, &r, &draft, suffix);
             if (j.bad) return UC_PICK_BAD_JSON;
-            if (!draft && uc_version_valid(r.tag) && uc_version_cmp(r.tag, current) > 0) {
-                const char *v = r.tag[0] == 'v' || r.tag[0] == 'V' ? r.tag + 1 : r.tag;
+            // A nightly build follows the rolling "nightly" release only, its version in its files' names
+            // ("SavageWind-<version>-windows.zip", "Savage_Wind-<version>-x86_64.AppImage"); a release build never
+            // takes a nightly
+            char nv[64] = "";
+            if (nightly && !strcmp(r.tag, UC_NIGHTLY_TAG) && r.zip_name[0]) {
+                const char *a = strchr(r.zip_name, '-');
+                size_t l = strlen(r.zip_name), sl = strlen(suffix);
+                if (a && l >= sl && (size_t)(r.zip_name + l - sl - (a + 1)) < sizeof nv)
+                    snprintf(nv, sizeof nv, "%.*s", (int)(r.zip_name + l - sl - (a + 1)), a + 1);
+                if (!uc_version_nightly(nv)) nv[0] = 0;
+            }
+            const char *rv = nightly ? nv : uc_version_nightly(r.tag) ? "" : r.tag;
+            bool wanted = uc_version_valid(rv) && (uc_version_cmp(rv, current) > 0 || (base[0] && uc_version_cmp(rv, base) >= 0));
+            if (!draft && wanted) {
+                const char *v = rv[0] == 'v' || rv[0] == 'V' ? rv + 1 : rv;
                 if (!r.zip_url[0] || !r.zip_size) {
                     // (no Windows zip in this one: another platform's release, nothing to say)
                 } else if (!r.sig_url[0]) unsigned_newer++;

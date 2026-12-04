@@ -15,8 +15,14 @@
 
 #ifdef ACH_STANDALONE  // (tools/test_achievements.sh)
 #define LOG(...) fprintf(stderr, __VA_ARGS__)
+static bool watch_enabled(void) { return ach_enabled(); }
 #else
 #include "rt.h"
+#include "settings.h"
+static bool watch_enabled(void) {
+    ach_set_enabled(g_settings.achievements);
+    return g_settings.achievements;
+}
 #endif
 
 extern const char *g_save_dir;  // runtime/services/fs.c
@@ -141,6 +147,7 @@ static void *wrote_worker(void *arg) {
 }
 
 void ach_game_wrote(const char *path) {
+    if (!watch_enabled()) return;
     WroteJob *j = calloc(1, sizeof *j);
     if (!j) return;
     struct stat st;
@@ -181,8 +188,10 @@ static void *watch_thread(void *arg) {
     pthread_mutex_lock(&wlock);
     while (!stop_req) {
         pthread_mutex_unlock(&wlock);
-        scan(g_save_dir && *g_save_dir ? g_save_dir : "save", 4, on_file);
-        after_scan();
+        if (watch_enabled()) {
+            scan(g_save_dir && *g_save_dir ? g_save_dir : "save", 4, on_file);
+            after_scan();
+        }
         pthread_mutex_lock(&wlock);
         struct timespec until;
         clock_gettime(CLOCK_REALTIME, &until);
@@ -195,6 +204,7 @@ static void *watch_thread(void *arg) {
 
 void ach_start(void) {
     if (running) return;
+    watch_enabled();
     ach_state_load("achievements.txt");  // (the data root is the working directory)
     ach_set_blocked(test_warp_active());  // test warps / flag edits would hand them out
     stop_req = false;

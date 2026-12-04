@@ -219,6 +219,7 @@ void renderer_set_scale(float sx, float sy) { g_rs_x = sx; g_rs_y = sy; }
 void renderer_get_scene_scale(float *sx, float *sy) { *sx = g_rs_x; *sy = g_rs_y; }  // (one scale for every target here)
 bool renderer_gpu_rtx(void) { return false; }  // (Video > Upscaler: DLSS needs an NVIDIA RTX GPU)
 const char *vk_hdr_icc_description(void) { return "HDR output is not available in the Metal backend."; }
+const char *vk_hdr_output_name(void) { return "SDR"; }
 
 static bool tex_scalable(const NvnTexture *t) {
     if (getenv("SAVAGEWIND_NO_SCALE")) return false;
@@ -518,6 +519,7 @@ void renderer_mark_gpu_owned(NvnTexture *t) { tex_backend(t)->gpu_owned = true; 
 bool renderer_is_gpu_owned(NvnTexture *t) { return tex_backend(t)->gpu_owned; }
 
 void backend_pool_written(uint64_t addr, uint64_t size) { (void)addr; (void)size; }
+void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags) { (void)addr; (void)size; (void)flags; }
 void backend_debug_copies_at(uint64_t addr) { (void)addr; }
 
 // Host-produced texel data (decoded video): upload straight into the Metal texture.

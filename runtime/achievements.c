@@ -278,6 +278,7 @@ typedef struct {
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char state_path[1024];
+static _Atomic bool g_ach_enabled = true;
 static bool blocked;
 static Slot slots[MAX_SLOTS];
 static int active_slot = -1;  // the save being played
@@ -460,6 +461,18 @@ static void state_save_locked(void) {  // (lock held)
     if (rename(tmp, state_path)) remove(tmp);
 }
 
+bool ach_enabled(void) { return atomic_load_explicit(&g_ach_enabled, memory_order_relaxed); }
+
+void ach_set_enabled(bool on) {
+    bool prev = atomic_exchange_explicit(&g_ach_enabled, on, memory_order_relaxed);
+    if (!on && (prev || ach_toast_pending() > 0)) {
+        pthread_mutex_lock(&lock);
+        toast_head = toast_n = 0;
+        atomic_store_explicit(&toast_count, 0, memory_order_relaxed);
+        pthread_mutex_unlock(&lock);
+    }
+}
+
 void ach_set_blocked(bool b) {
     pthread_mutex_lock(&lock);
     blocked = b;
@@ -566,9 +579,11 @@ static bool master_mode_save(const char *key) {
 
 static int update(const char *save_path, const AchSave *s, time_t now, time_t written, bool played);
 int ach_update_at(const char *save_path, const AchSave *s, time_t now, time_t written) {
+    if (!ach_enabled()) return 0;
     return update(save_path, s, now, written, false);
 }
 int ach_update_played(const char *save_path, const AchSave *s, time_t now, time_t written) {
+    if (!ach_enabled()) return 0;
     return update(save_path, s, now, written, true);
 }
 
@@ -665,7 +680,7 @@ static bool back_flush(time_t now, int *fresh) {
 }
 
 int ach_live_update(const AchSave *s, time_t now) {
-    if (!ach_save_ok(s)) return 0;
+    if (!ach_enabled() || !ach_save_ok(s)) return 0;
     static bool met[MAX_ACH];
     static uint32_t cur[MAX_ACH], target[MAX_ACH];
     static uint32_t raw_now[MAX_ACH], master_t[MAX_ACH];
@@ -791,6 +806,14 @@ bool ach_play_save(char *key, size_t n) {
     return ok;
 }
 
+// The game's flags are still settling after a load or a new game (LIVE_SETTLE_S): what they say may be the last save's
+bool ach_live_settling(void) {
+    pthread_mutex_lock(&lock);
+    bool q = time(NULL) < g_live_quiet;  // (not g_live_first: without the live flags it would hold the rewards forever)
+    pthread_mutex_unlock(&lock);
+    return q;
+}
+
 bool ach_met_in_play(int i) {
     pthread_mutex_lock(&lock);
     bool met = i >= 0 && i < g_ach_count && i < MAX_ACH && active_slot >= 0 && time(NULL) >= g_load_until &&
@@ -808,6 +831,7 @@ bool ach_announced(int i) {
 }
 
 void ach_toast_push(int code) {
+    if (!ach_enabled()) return;
     pthread_mutex_lock(&lock);
     toast_add(code);
     pthread_mutex_unlock(&lock);

@@ -35,6 +35,24 @@ static void versions(void) {
     CHECK(uc_version_cmp("1.0.0-beta.1", "1.0.0-alpha.9") > 0);
     CHECK(uc_version_cmp("1.0.0-rc.1", "1.0.0-beta.9") > 0);
     CHECK(uc_version_cmp("junk", "0.0.1") < 0);
+    // nightly builds (Makefile NIGHTLY)
+    CHECK(uc_version_valid("0.7.0-beta.1-nightly.202611281530"));
+    CHECK(uc_version_valid("0.7.0-nightly.202611281530"));
+    CHECK(uc_version_nightly("0.7.0-beta.1-nightly.202611281530"));
+    CHECK(!uc_version_nightly("0.7.0-beta.1"));
+    CHECK(!uc_version_nightly("nightly"));
+    CHECK(!uc_version_valid("0.7.0-beta.1-nightly"));
+    CHECK(!uc_version_valid("0.7.0-beta.1-nightly.2026112815"));
+    CHECK(!uc_version_valid("0.7.0-beta.1-nightly.2026112815300"));
+    CHECK(!uc_version_valid("0.7.0-beta.1-nightly.000000000000"));
+    CHECK(!uc_version_valid("0.7.0-beta.1-nightly.20261128153x"));
+    CHECK(!uc_version_valid("0.7.0-beta.1-nightly.202611281530-windows"));
+    CHECK(uc_version_cmp("0.7.0-beta.1-nightly.202611281530", "0.7.0-beta.1") > 0);
+    CHECK(uc_version_cmp("0.7.0-beta.1-nightly.202611281531", "0.7.0-beta.1-nightly.202611281530") > 0);
+    CHECK(uc_version_cmp("0.7.0-beta.1-nightly.202612010000", "0.7.0-beta.1-nightly.202611302359") > 0);
+    CHECK(uc_version_cmp("0.7.0-beta.2-nightly.202611010000", "0.7.0-beta.1-nightly.202612010000") > 0);
+    CHECK(uc_version_cmp("0.7.0-beta.2", "0.7.0-beta.1-nightly.202612010000") > 0);
+    CHECK(uc_version_cmp("0.7.0-beta.1-nightly.202611281530", "0.7.0-beta.1-nightly.202611281530") == 0);
 }
 
 static void pick(void) {
@@ -78,6 +96,53 @@ static void pick(void) {
     CHECK(uc_pick_release("{\"message\":\"Not Found\"}", "0.5.0-alpha.5", "-windows.zip", &r, NULL) == UC_PICK_BAD_JSON);
     CHECK(uc_pick_release("[{\"tag_name\":\"v1.0.0\"", "0.5.0-alpha.5", "-windows.zip", &r, NULL) == UC_PICK_BAD_JSON);
     CHECK(uc_pick_release("[{\"tag_name\":\"v1.0.0\",}]", "0.5.0-alpha.5", "-windows.zip", &r, NULL) == UC_PICK_BAD_JSON);
+    // a nightly build follows the rolling nightly release only; a release build never takes a nightly
+#define NZIP(v) ASSET("SavageWind-" v "-windows.zip", "https://example.test/n.zip", 2000)
+#define NSIG(v) ASSET("SavageWind-" v "-windows.zip.sig", "https://example.test/n.sig", 128)
+    static const char with_nightly[] =
+        "[" RELEASE("nightly", "false", NZIP("0.7.0-beta.1-nightly.202611291200") "," NSIG("0.7.0-beta.1-nightly.202611291200") ","
+                    ASSET("Savage_Wind-0.7.0-beta.1-nightly.202611291200-x86_64.AppImage", "https://example.test/n.AppImage", 3000) ","
+                    ASSET("Savage_Wind-0.7.0-beta.1-nightly.202611291200-x86_64.AppImage.sig", "https://example.test/n.AppImage.sig", 128)) ","
+            RELEASE("v0.7.0-beta.1-nightly.202611291300", "false", ZIP("0.7.0-beta.1-nightly.202611291300") "," SIG("0.7.0-beta.1-nightly.202611291300")) ","
+            RELEASE("v0.7.0-beta.2", "false", ZIP("0.7.0-beta.2") "," SIG("0.7.0-beta.2")) ","
+            RELEASE("v0.7.0-beta.1", "false", ZIP("0.7.0-beta.1") "," SIG("0.7.0-beta.1")) "]";
+    CHECK(uc_pick_release(with_nightly, "0.7.0-beta.1", "-windows.zip", &r, NULL) == UC_PICK_UPDATE);
+    CHECK(!strcmp(r.version, "0.7.0-beta.2"));
+    CHECK(uc_pick_release(with_nightly, "0.7.0-beta.2", "-windows.zip", &r, NULL) == UC_PICK_CURRENT);
+    CHECK(uc_pick_release(with_nightly, "0.7.0-beta.1-nightly.202611281530", "-windows.zip", &r, &unsig) == UC_PICK_UPDATE);
+    CHECK(!strcmp(r.version, "0.7.0-beta.1-nightly.202611291200"));
+    CHECK(!strcmp(r.tag, "nightly"));
+    CHECK(!strcmp(r.zip_url, "https://example.test/n.zip"));
+    CHECK(!strcmp(r.sig_url, "https://example.test/n.sig"));
+    CHECK(r.zip_size == 2000);
+    CHECK(unsig == 0);
+    CHECK(uc_pick_release(with_nightly, "0.7.0-beta.1-nightly.202611281530", "-x86_64.AppImage", &r, NULL) == UC_PICK_UPDATE);
+    CHECK(!strcmp(r.version, "0.7.0-beta.1-nightly.202611291200"));
+    CHECK(!strcmp(r.zip_url, "https://example.test/n.AppImage"));
+    CHECK(uc_pick_release(with_nightly, "0.7.0-beta.1-nightly.202611291200", "-windows.zip", &r, NULL) == UC_PICK_CURRENT);
+    CHECK(uc_pick_release(with_nightly, "0.7.0-beta.1-nightly.202611291200", "-aarch64.AppImage", &r, NULL) == UC_PICK_CURRENT);
+    // the update channel (Configuration > General > Updates)
+    CHECK(uc_pick_release_on(with_nightly, "0.7.0-beta.1", "-windows.zip", UC_CHANNEL_NIGHTLY, &r, NULL) == UC_PICK_UPDATE);
+    CHECK(!strcmp(r.version, "0.7.0-beta.1-nightly.202611291200") && uc_release_nightly(&r));
+    CHECK(uc_pick_release_on(with_nightly, "0.7.0-beta.2", "-windows.zip", UC_CHANNEL_NIGHTLY, &r, NULL) == UC_PICK_CURRENT);
+    CHECK(uc_pick_release_on(with_nightly, "0.7.0-beta.1-nightly.202611291200", "-windows.zip", UC_CHANNEL_STABLE, &r, NULL) == UC_PICK_UPDATE);
+    CHECK(!strcmp(r.version, "0.7.0-beta.2") && !uc_release_nightly(&r));
+    CHECK(uc_pick_release_on(with_nightly, "0.7.0-beta.2", "-windows.zip", UC_CHANNEL_STABLE, &r, NULL) == UC_PICK_CURRENT);
+    static const char back_to_stable[] =
+        "[" RELEASE("nightly", "false", NZIP("0.7.0-beta.1-nightly.202611291200") "," NSIG("0.7.0-beta.1-nightly.202611291200")) ","
+            RELEASE("v0.7.0-beta.1", "false", ZIP("0.7.0-beta.1") "," SIG("0.7.0-beta.1")) ","
+            RELEASE("v0.6.0-alpha.6", "false", ZIP("0.6.0-alpha.6") "," SIG("0.6.0-alpha.6")) "]";
+    CHECK(uc_pick_release_on(back_to_stable, "0.7.0-beta.1-nightly.202611291200", "-windows.zip", UC_CHANNEL_STABLE, &r, NULL) == UC_PICK_UPDATE);
+    CHECK(!strcmp(r.version, "0.7.0-beta.1"));
+    CHECK(uc_pick_release_on(back_to_stable, "0.7.0-beta.1-nightly.202611291200", "-windows.zip", UC_CHANNEL_BUILD, &r, NULL) == UC_PICK_CURRENT);
+    static const char nightly_unsigned[] = "[" RELEASE("nightly", "false", NZIP("0.7.0-beta.1-nightly.202611291200")) "]";
+    CHECK(uc_pick_release(nightly_unsigned, "0.7.0-beta.1-nightly.202611281530", "-windows.zip", &r, &unsig) == UC_PICK_CURRENT);
+    CHECK(unsig == 1);
+    static const char nightly_bad_name[] =
+        "[" RELEASE("nightly", "false", ASSET("SavageWind-latest-windows.zip", "https://example.test/n.zip", 2000) ","
+                    ASSET("SavageWind-latest-windows.zip.sig", "https://example.test/n.sig", 128)) "]";
+    CHECK(uc_pick_release(nightly_bad_name, "0.7.0-beta.1-nightly.202611281530", "-windows.zip", &r, NULL) == UC_PICK_CURRENT);
+
     static char deep[4096];
     memset(deep, '[', sizeof deep - 1);
     CHECK(uc_pick_release(deep, "0.5.0-alpha.5", "-windows.zip", &r, NULL) == UC_PICK_BAD_JSON);

@@ -19,6 +19,7 @@
 #include "ui_theme.h"
 
 static float g_scale = 1;
+static bool g_inline_rows;
 static float U(float v) { return v * g_scale * 2; }  // (design units: the callers' scale is 1 at 1080 p, u is 2 there)
 static std::string g_desc_hover, g_desc_focus, g_desc_shown;  // this frame's hovered / selected row, and the last shown
 static std::string g_desc_first;  // the page's first row (shown until a row is selected or hovered)
@@ -40,9 +41,25 @@ void opt_focus_first(bool on) { g_focus_req = on; }
 void opt_restore_focus(bool on) { g_restore_req = on; }
 static bool g_held;  // the last row's left / right has been held a while (steppers go faster)
 void opt_indent(int step) { g_indent = g_indent + step < 0 ? 0 : g_indent + step; }
+// Sections fold (opt_section): the rows of a folded one are skipped until the next section or opt_end. Open or folded
+// per page and section for as long as the program runs; a page's first section starts open, the others folded.
+static bool g_fold, g_collapsed, g_first_open;  // (g_fold: this page's sections fold, opt_fold_sections)
+static int g_section_n;
+static std::unordered_map<std::string, bool> g_section_open;
+bool opt_section_collapsed(void) { return g_collapsed; }
+void opt_fold_sections(bool first_open) { g_fold = true, g_first_open = first_open; }
 
-void opt_begin(const char *id, float scale) {
+// the bar of main actions under the rows (opt_begin footer): kept for this page, drawn after opt_footer
+static bool g_footer, g_in_footer;
+static int g_footer_n, g_footer_i;
+static ImVec2 g_col_p;      // the rows' column: its top left, width and full height (the footer included)
+static float g_col_w, g_col_h;
+static float footer_button_h(void) { return ImGui::GetFontSize() * 2.6f; }  // (as tall as a row)
+static float footer_gap(void) { return U(10); }
+
+void opt_begin(const char *id, float scale, bool footer) {
     g_scale = scale;
+    g_footer = footer, g_in_footer = false;
     static std::string page;  // (another page: its first row's description, not the last page's)
     if (page != id) page = id, g_desc_shown.clear(), g_img_shown = DescImage();
     g_cur_page = id;
@@ -62,6 +79,7 @@ void opt_begin(const char *id, float scale) {
     g_focus_req = false;
     if (g_take_first) ImGui::NavMoveRequestCancel();  // (this frame's Down goes to the first row instead)
     g_indent = 0;
+    g_fold = g_collapsed = false, g_section_n = 0;
     g_desc_hover.clear(), g_desc_focus.clear();
     g_img_hover = g_img_focus = DescImage(), g_img_live.clear();
     ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -71,7 +89,9 @@ void opt_begin(const char *id, float scale) {
     ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(UI_BORDER));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, U(8));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(U(6), U(6)));
-    ImGui::BeginChild("##rows", ImVec2(avail.x * 0.56f, avail.y), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
+    g_col_p = ImGui::GetCursorScreenPos(), g_col_w = avail.x * 0.56f, g_col_h = avail.y;
+    float rows_h = footer ? avail.y - footer_gap() - footer_button_h() : avail.y;
+    ImGui::BeginChild("##rows", ImVec2(g_col_w, rows_h), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NavFlattened);
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(2);
@@ -79,16 +99,81 @@ void opt_begin(const char *id, float scale) {
     g_desc_first.clear();
 }
 
+void opt_begin_inline(const char *id, float scale) {
+    g_scale = scale;
+    g_inline_rows = true;
+    ImGui::PushID(id);
+}
+
+void opt_end_inline(void) {
+    ImGui::PopID();
+    g_inline_rows = false;
+}
+
 // (labels, values, descriptions and titles are English: shown in the menu language, tr(); IDs stay English)
-// A section: its name small, in capitals and muted, as the sidebar's groups
+// A section: its name small, in capitals and muted, as the sidebar's groups, with a chevron: A / click (or left /
+// right) folds and unfolds it
+static void chevron(ImDrawList *dl, float x, float cy, int dir, float a, ImU32 c);
 void opt_section(const char *title) {
+    g_collapsed = false;  // (the header itself always shows)
+    if (!g_fold) {  // a plain header
+        std::string t = tr_upper(tr(title));
+        bool first = ImGui::GetCursorPosY() <= ImGui::GetStyle().WindowPadding.y + 1;
+        ImGui::Dummy(ImVec2(0, first ? U(4) : U(14)));
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        float fs = ImGui::GetFontSize() * 11 / 14;
+        ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), fs, ImVec2(p.x + U(12), p.y), UI_MUTED, t.c_str());
+        ImGui::Dummy(ImVec2(0, fs + U(6)));
+        return;
+    }
+    g_next_disabled = g_value_dim = false;
+    std::string key = g_cur_page + "/" + title;
+    auto it = g_section_open.find(key);
+    bool open = it != g_section_open.end() ? it->second : g_first_open && g_section_n == 0;
+    g_section_n++;
     std::string t = tr_upper(tr(title));
     bool first = ImGui::GetCursorPosY() <= ImGui::GetStyle().WindowPadding.y + 1;
-    ImGui::Dummy(ImVec2(0, first ? U(4) : U(14)));
+    ImGui::Dummy(ImVec2(0, first ? U(4) : U(10)));
+    float fs = ImGui::GetFontSize() * 12 / 14, h = ImGui::GetFontSize() * 2.2f;  // (a bar: plainly a header to open)
+    ImGui::PushID(key.c_str());
     ImVec2 p = ImGui::GetCursorScreenPos();
-    float fs = ImGui::GetFontSize() * 11 / 14;
-    ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), fs, ImVec2(p.x + U(12), p.y), UI_MUTED, t.c_str());
-    ImGui::Dummy(ImVec2(0, fs + U(6)));
+    float w = ImGui::GetContentRegionAvail().x;
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
+    bool clicked = ImGui::InvisibleButton("##section", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
+    ImGui::PopStyleColor();
+    ImGuiID item_id = ImGui::GetItemID();
+    if (g_take_restore && item_id == g_restore_id) {  // (as row(): opt_restore_focus, opt_focus_first)
+        g_take_restore = false;
+        g_restore_id = 0;
+        ImGui::SetFocusID(item_id, ImGui::GetCurrentWindow());
+        ImGui::SetNavCursorVisible(true);
+    } else if (g_take_first) {
+        g_take_first = false;
+        ImGui::SetFocusID(item_id, ImGui::GetCurrentWindow());
+        ImGui::SetNavCursorVisible(true);
+        ImGui::SetScrollHereY(0);
+    }
+    bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
+    if (foc && !g_cur_page.empty()) g_saved_focus[g_cur_page] = item_id;
+    if (foc) {  // left folds, right unfolds (they belong to the header, as to a row)
+        if (open && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_LeftArrow))) clicked = true;
+        if (!open && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight) || ImGui::IsKeyPressed(ImGuiKey_RightArrow))) clicked = true;
+        for (ImGuiKey k : {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_LeftArrow, ImGuiKey_RightArrow})
+            ImGui::SetKeyOwner(k, item_id);
+    }
+    if (clicked) open = !open;
+    g_section_open[key] = open;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImVec2 q(p.x + w, p.y + h);
+    dl->AddRectFilled(p, q, hov || foc ? UI_ROW_HOVER : UI_CONTROL, U(5));
+    if (foc) dl->AddRectFilled(ImVec2(p.x, p.y + h * 0.28f), ImVec2(p.x + U(3), q.y - h * 0.28f), kGold, U(2));
+    ImU32 c = hov || foc || open ? UI_TEXT : UI_TEXT_DIM;
+    float cy = p.y + h * 0.5f;
+    dl->AddText(ImGui::GetFont(), fs, ImVec2(p.x + U(12), cy - fs * 0.5f), c, t.c_str());
+    chevron(dl, q.x - U(18), cy, open ? 2 : 1, fs * 0.32f, c);
+    ImGui::PopID();
+    ImGui::Dummy(ImVec2(0, U(open ? 4 : 0)));
+    g_collapsed = !open;
 }
 
 // One row: draws it, handles A / click and left / right while selected. Returns 2 (A / click), -1 / +1 (left / right) or 0.
@@ -110,6 +195,10 @@ static int g_order_move;
 static int row(const char *label, const std::string &value, bool changed, const char *desc, bool upper = true,
                bool arrows = false, bool drop = false, int toggle = -1, int order = -1) {
     (void)upper;  // (labels are shown as written, SWMM+'s way)
+    if (g_collapsed) {  // (a folded section's row: not drawn)
+        g_next_disabled = g_value_dim = false;
+        return 0;
+    }
     ImGui::PushID(label);
     if (g_indent) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + g_indent * U(14));  // (an option of the row above)
     ImVec2 p = ImGui::GetCursorScreenPos();
@@ -134,7 +223,7 @@ static int row(const char *label, const std::string &value, bool changed, const 
     bool dim = off || g_value_dim;
     g_value_dim = false;
     bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
-    if (foc && !g_cur_page.empty()) g_saved_focus[g_cur_page] = item_id;
+    if (foc && !g_inline_rows && !g_cur_page.empty()) g_saved_focus[g_cur_page] = item_id;
     int step = clicked && !off ? 2 : 0;
     g_held = false;
     if (foc && !off) {
@@ -152,9 +241,18 @@ static int row(const char *label, const std::string &value, bool changed, const 
             ImGui::SetKeyOwner(k, ImGui::GetItemID());
     }
     if (desc) desc = tr(desc);
-    if (foc) g_desc_focus = desc ? desc : "";
-    if (hov) g_desc_hover = desc ? desc : "";
-    if (g_desc_first.empty() && desc) g_desc_first = desc;
+    if (g_inline_rows) {
+        if (desc && *desc && ImGui::BeginItemTooltip()) {
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
+            ImGui::TextUnformatted(desc);
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+    } else {
+        if (foc) g_desc_focus = desc ? desc : "";
+        if (hov) g_desc_hover = desc ? desc : "";
+        if (g_desc_first.empty() && desc) g_desc_first = desc;
+    }
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
     float r = U(5), pad = U(12), fs = ImGui::GetFontSize();
@@ -287,6 +385,8 @@ bool opt_choice_item(const char *label, int *v, const char *const *names, int n,
 
 static bool list_row(const char *label, int *v, const char *const *names, int n, int def, const char *desc, bool *picked,
                      bool drop) {
+    *picked = false;
+    if (g_collapsed) return false;
     int cur = *v >= 0 && *v < n ? *v : 0;
     int step = row(label, tr(names[cur]), cur != def, desc, true, !drop, drop);
     *picked = false;
@@ -376,6 +476,7 @@ bool opt_int(const char *label, int *v, int lo, int hi, int step, int def, const
 }
 
 void opt_desc_image(unsigned long long tex, int w, int h) {
+    if (g_collapsed) return;
     g_img_live.push_back(tex);
     if (ImGui::IsItemHovered()) g_img_hover = {tex, w, h};
     if (ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible) g_img_focus = {tex, w, h};
@@ -384,6 +485,7 @@ void opt_desc_image(unsigned long long tex, int w, int h) {
 bool opt_button(const char *label, const char *desc) { return row(label, "", false, desc) == 2; }
 
 bool opt_radio(const char *label, bool selected, const char *desc) {
+    if (g_collapsed) return row(label, "", false, desc), false;
     bool off = g_next_disabled;
     bool chosen = row(label, "", false, desc) == 2;
     ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
@@ -410,6 +512,7 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
     ImGuiID &editing = g_text_editing;
     static int focus;        // frames left to give it the keyboard focus
     ImGuiID id = ImGui::GetID(label);
+    if (g_collapsed) return false;
     if (editing != id) {
         if (row(label, buf[0] ? buf : (hint ? tr(hint) : ""), false, desc) == 2) editing = id, focus = 2;
         return false;
@@ -424,10 +527,106 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
     return done;
 }
 
-void opt_end(void) {
+// the rows' card ends (opt_footer, or opt_end without a footer)
+static void rows_end(void) {
     ImGui::PopStyleVar();
     if (const char *t = getenv("SAVAGEWIND_OPT_SCROLL")) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(t));  // (test)
     ImGui::EndChild();
+}
+
+void opt_footer(int n) {
+    if (!g_footer || g_in_footer) return;
+    rows_end();
+    g_in_footer = true, g_footer_n = n > 0 ? n : 1, g_footer_i = 0;
+}
+
+// A button at p, w x h: as a row (selectable with the controller, its description on the right, greyed by
+// opt_disable_next), drawn as ui_button's kinds - primary (the accent), danger (red outline) or secondary (dark,
+// bordered) - with the label centred and the value, if any, after it
+static bool button_at(const char *label, const char *value, const char *desc, int kind, ImVec2 p, float w, float h) {
+    ImGui::PushID(label);
+    ImGui::SetCursorScreenPos(p);
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));  // (the button's own outline shows the selection)
+    bool clicked = ImGui::InvisibleButton("##btn", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
+    ImGui::PopStyleColor();
+    ImGuiID item_id = ImGui::GetItemID();
+    if (g_take_restore && item_id == g_restore_id) {  // (opt_restore_focus)
+        g_take_restore = false;
+        g_restore_id = 0;
+        ImGui::SetFocusID(item_id, ImGui::GetCurrentWindow());
+        ImGui::SetNavCursorVisible(true);
+    } else if (g_take_first) {  // (opt_focus_first: a page whose first row is a button, e.g. Mods' Restart now)
+        g_take_first = false;
+        ImGui::SetFocusID(item_id, ImGui::GetCurrentWindow());
+        ImGui::SetNavCursorVisible(true);
+        ImGui::SetScrollHereY(0);
+    }
+    bool off = g_next_disabled;
+    g_next_disabled = false;
+    bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
+    bool held = ImGui::IsItemActive() && !off;
+    if (foc && !g_cur_page.empty()) g_saved_focus[g_cur_page] = item_id;
+    if (desc) desc = tr(desc);
+    if (foc) g_desc_focus = desc ? desc : "";
+    if (hov) g_desc_hover = desc ? desc : "";
+    if (g_desc_first.empty() && desc) g_desc_first = desc;
+
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    float r = U(8);  // (the cards' rounding)
+    ImVec2 q(p.x + w, p.y + h);
+    ImU32 bg, fg, border = 0;
+    bool lit = (hov || foc) && !off;
+    if (kind == OPT_BUTTON_PRIMARY) {
+        bg = off ? IM_COL32(0x1C, 0x3A, 0x55, 255) : held ? UI_ACCENT : lit ? UI_ACCENT_HOT : UI_ACCENT;
+        fg = off ? UI_TEXT_DIM : IM_COL32_WHITE;
+    } else if (kind == OPT_BUTTON_DANGER) {
+        bg = lit ? IM_COL32(0x2A, 0x1A, 0x1D, 255) : 0, border = IM_COL32(0x5C, 0x2C, 0x33, 255);
+        fg = off ? UI_FAINT : UI_RED;
+    } else {
+        bg = held ? IM_COL32(0x18, 0x1A, 0x1D, 255) : lit ? UI_CONTROL_HOT : UI_RAISED;
+        fg = off ? UI_FAINT : UI_TEXT, border = UI_BORDER;
+    }
+    if (bg) dl->AddRectFilled(p, q, bg, r);
+    if (border) dl->AddRect(p, q, border, r, 0, 1.0f);
+    if (foc) dl->AddRect(ImVec2(p.x - U(2), p.y - U(2)), ImVec2(q.x + U(2), q.y + U(2)), kGold, r + U(2), 0, fmaxf(1.5f, U(1.5f)));
+    std::string t = tr(label);
+    static const char dot[] = "\xC2\xB7";  // (·, between them: Add to Steam  ·  Working...)
+    if (value && *value) t += std::string("  ") + dot + "  " + value;
+    ImVec2 ts = ImGui::CalcTextSize(t.c_str());
+    float pad = U(12);
+    dl->PushClipRect(ImVec2(p.x + pad, p.y), ImVec2(q.x - pad, q.y), true);  // (a long translation stays inside)
+    dl->AddText(ImVec2(fmaxf(p.x + pad, p.x + (w - ts.x) * 0.5f), p.y + (h - ts.y) * 0.5f), fg, t.c_str());
+    dl->PopClipRect();
+    ImGui::PopID();
+    return clicked && !off;
+}
+
+bool opt_footer_button(const char *label, const char *value, const char *desc, int kind) {
+    if (!g_in_footer) return opt_action_button(label, value, desc, kind);  // (no bar on this page: in the rows)
+    float gap = footer_gap(), h = footer_button_h();
+    float w = (g_col_w - gap * (g_footer_n - 1)) / g_footer_n;
+    ImVec2 p(g_col_p.x + g_footer_i * (w + gap), g_col_p.y + g_col_h - h);
+    g_footer_i++;
+    return button_at(label, value, desc, kind, p, w, h);
+}
+
+// In the rows: as wide as a row, a little shorter, with room above and below so it reads as a button, not a lit row
+bool opt_action_button(const char *label, const char *value, const char *desc, int kind) {
+    float m = U(4);
+    ImGui::Dummy(ImVec2(0, m));
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    if (g_indent) p.x += g_indent * U(14);
+    float w = ImGui::GetContentRegionAvail().x - (p.x - ImGui::GetCursorScreenPos().x);
+    bool hit = button_at(label, value, desc, kind, p, w, ImGui::GetFontSize() * 2.4f);
+    ImGui::Dummy(ImVec2(0, m));
+    return hit;
+}
+
+void opt_end(void) {
+    g_collapsed = false;
+    if (!g_in_footer) rows_end();
+    bool footer = g_footer;
+    g_footer = g_in_footer = false;
     // the description: the hovered row (mouse) wins, else the selected one (controller), else the last shown
     if (!g_desc_hover.empty()) g_desc_shown = g_desc_hover, g_img_shown = g_img_hover;
     else if (!g_desc_focus.empty()) g_desc_shown = g_desc_focus, g_img_shown = g_img_focus;
@@ -435,7 +634,8 @@ void opt_end(void) {
     bool live = false;  // (a picture whose row is gone may have been freed)
     for (unsigned long long t : g_img_live) live |= t == g_img_shown.tex;
     if (!live) g_img_shown = DescImage();
-    ImGui::SameLine(0, 0);
+    if (footer) ImGui::SetCursorScreenPos(ImVec2(g_col_p.x + g_col_w, g_col_p.y));  // (beside the column, at its top)
+    else ImGui::SameLine(0, 0);
     ImVec2 p = ImGui::GetCursorScreenPos(), avail = ImGui::GetContentRegionAvail();
     float gap = U(14);
     ImGui::SetCursorScreenPos(ImVec2(p.x + gap, p.y));

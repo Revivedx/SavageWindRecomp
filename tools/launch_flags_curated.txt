@@ -20,6 +20,7 @@ internal SAVAGEWIND_LAUNCH_FLAGS_APPLIED | | Remembers which launch options this
 internal SAVAGEWIND_DATA_ROOT | | Where Savage Wind keeps its files. It is read before launch options can be found.
 internal SAVAGEWIND_LAUNCHER_AUTOUPDATE | | Tests: the start screen starts an offered update at once.
 internal SAVAGEWIND_SETTINGS | | Another settings file. It is read before launch options can be found.
+internal SAVAGEWIND_UPDATE_CHANNEL | | Set by Savage Wind for SW Update: the channel chosen in General > Updates.
 internal SAVAGEWIND_LOG_QUIET | | Set by savagewind <command>: the log is not shown in the terminal.
 internal SAVAGEWIND_CLI_OUT_FD | | Set by savagewind <command>: where its own output goes after a restart.
 internal SAVAGEWIND_X | | An example name in a code comment.
@@ -61,7 +62,7 @@ play SAVAGEWIND_VK_SPARSE_HEAP | 0 | Sparse memory for the game. 1 forces it on,
 play SAVAGEWIND_VK_NO_GMEM | 1 | Turns off the single memory mapping of the game's heap.
 play SAVAGEWIND_VK_NO_PIPELINE_CACHE | 1 | Ignores the saved pipeline cache.
 play SAVAGEWIND_VK_NO_SPIRV_CACHE | 1 | Ignores the saved shader cache.
-play SAVAGEWIND_NO_CASCADE_BLEND | 1 | Keeps the game's own sun shadow cascade cuts (no dithered band where two cascades meet).
+play SAVAGEWIND_CASCADE_BLEND | 0 | 0: the sun shadow cascades meet on the game's own line instead of blending over a band.
 play SAVAGEWIND_GAME_OPTIONS_SCREEN | 1 | The game's Options and Achievements buttons open its own Options screen instead of the Savage Wind menu.
 play SAVAGEWIND_GPU_OVERLAP | 0 | Overlap of CPU and GPU work. 0 turns it off.
 play SAVAGEWIND_NO_OCCLUSION_QUERY | 1 | Turns off occlusion queries.

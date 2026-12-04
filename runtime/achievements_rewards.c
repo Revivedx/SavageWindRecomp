@@ -3,8 +3,9 @@
 // Actor/Pack/Item_Amiibo_DropTable_NNN): no figure and nothing of a figure's data is involved.
 //
 // The save being played (ach_play_save) gets the reward of each achievement it has unlocked and hasn't been given,
-// in play (not on the title screen): when it is unlocked, or when a save that has it already is loaded. What was given
-// is kept in achievement-rewards.txt in the data root, one "<playthrough>\t<achievement id>" a line: the playthrough
+// in play (not on the title screen): when it is unlocked, or when a save that has it already is loaded. Whether the
+// save has had it is the game's own IsGet_<actor> flags (had_reward), so it goes with the save. What was given is also
+// kept in achievement-rewards.txt in the data root, for when those flags can't be read, one "<playthrough>\t<achievement id>" a line: the playthrough
 // is the save's save_0 folder (ach_save_run), not its slot, or every autosave to another slot gave everything again.
 // Lines from before, with a slot's game_data.sav, count for that slot's playthrough. An item the pouch has no
 // room for goes in a golden chest in front of Link (items_request_chest), which the player opens or leaves; without
@@ -12,6 +13,7 @@
 // achievement's own notice shows its reward (runtime/ui/achievements_ui.mm); a reward for one unlocked earlier, or one
 // in a chest, gets a notice of its own.
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,12 +21,19 @@
 
 #include "achievements.h"
 #include "framepace.h"
+#include "hle.h"
 #include "items.h"
 #include "rt.h"
+#include "settings.h"
 
 #define REWARDS_FILE "achievement-rewards.txt"  // (the data root is the working directory)
 #define MAX_PIECES 4
 #define RETRY_S 20
+// A reward read as "not had" is given only once it has read so for this long: after a load the game's flags fill in
+// over a few seconds, past the point the achievements take them as settled, and an IsGet_<actor> read before its turn
+// gave a reward the save had again, in every new session (#1323: the flags settled at 15 achievements met, the save
+// had 18, every slot of it IsGet set)
+#define HAD_STEADY_S 10
 
 typedef struct {
     const char *id;                    // the achievement (achievements_defs.c)
@@ -55,11 +64,16 @@ static const AchReward k_rewards[] = {
 };
 #define NREWARDS ((int)(sizeof k_rewards / sizeof k_rewards[0]))
 
-static const AchReward *reward_of(int index) {
-    if (index < 0 || index >= g_ach_count) return NULL;
+static int reward_index(int index) {
+    if (!g_settings.achievement_rewards || index < 0 || index >= g_ach_count) return -1;
     for (int r = 0; r < NREWARDS; r++)
-        if (!strcmp(k_rewards[r].id, g_ach_defs[index].id)) return &k_rewards[r];
-    return NULL;
+        if (!strcmp(k_rewards[r].id, g_ach_defs[index].id)) return r;
+    return -1;
+}
+
+static const AchReward *reward_of(int index) {
+    int r = reward_index(index);
+    return r >= 0 ? &k_rewards[r] : NULL;
 }
 
 bool ach_has_reward(int index) { return reward_of(index) != NULL; }
@@ -134,6 +148,25 @@ static void load_given(void) {
     fclose(f);
 }
 
+// ---- whether the save in play has had the reward: the game's own IsGet_<actor> flags, kept in the save (#1272)
+// The file above was the only record, kept for every save at once: a reward given and not saved, or a save loaded from
+// before it, never got it again, and saves moved to another PC got everything again. The game sets IsGet_<actor> the
+// first time an item reaches the pouch and saves it with the rest of the save, so a reward is had when every piece's
+// flag is set in the game's memory, as the save in play is now. 1: had, 0: not, -1: the flags can't be read (the file
+// decides then).
+static int had_reward(const AchReward *rw) {
+    for (int p = 0; p < MAX_PIECES && rw->actors[p]; p++) {
+        if (!items_by_actor(rw->actors[p])) continue;  // (not in this game: as ask() counts it)
+        char name[64];
+        snprintf(name, sizeof name, "IsGet_%s", rw->actors[p]);
+        uint64_t obj;
+        bool s32;
+        if (!ach_live_flag(ach_crc32(name), &obj, &s32) || s32) return -1;
+        if (!(*(volatile uint8_t *)(uintptr_t)(obj + 0xb) & 1)) return 0;
+    }
+    return 1;
+}
+
 // ---- the rewards on their way, for the save being played (the item get runs on the game thread's next frame in play)
 static struct {
     char key[512];                         // the save they are for (another save: all start over)
@@ -142,7 +175,32 @@ static struct {
     time_t retry_at[NREWARDS];             // pieces that found no room: asked again then (0: not waiting)
     bool told_waiting[NREWARDS];           // the "no room" notice was shown (once per reward and save played)
     bool in_chest[NREWARDS];               // the pieces with no room went into chests in front of Link
+    int8_t last_had[NREWARDS];             // had_reward when last looked at (1 then 0: an older save was loaded)
+    time_t not_had_since[NREWARDS];        // had_reward 0 since then (0: not now): HAD_STEADY_S of it before giving
 } cur;
+static _Atomic bool g_claimable[NREWARDS];
+static _Atomic bool g_claimed[NREWARDS];
+
+static void reset_claims(void) {
+    for (int r = 0; r < NREWARDS; r++) {
+        atomic_store(&g_claimable[r], false);
+        atomic_store(&g_claimed[r], false);
+    }
+}
+
+RT_ON_RESET(rewards_claim_reset) { reset_claims(); }
+
+bool ach_reward_claimable(int index) {
+    int r = reward_index(index);
+    return g_settings.achievements && g_settings.manual_reward_claim && r >= 0 && atomic_load(&g_claimable[r]);
+}
+
+void ach_reward_claim(int index) {
+    int r = reward_index(index);
+    if (r < 0 || !atomic_load(&g_claimable[r])) return;
+    atomic_store(&g_claimed[r], true);
+    atomic_store(&g_claimable[r], false);
+}
 
 // Asks for reward r's pieces not in the pouch yet; false if the queue was full (asked again on the next tick)
 static bool ask(int r) {
@@ -178,6 +236,11 @@ static bool settled(int r, bool *missing, bool *full) {
 }
 
 void ach_rewards_tick(void) {
+    if (!g_settings.achievements || !g_settings.achievement_rewards) {
+        if (cur.key[0]) memset(&cur, 0, sizeof cur);
+        reset_claims();
+        return;
+    }
     static int ach_of[NREWARDS];
     static bool init;
     if (!init) {
@@ -199,17 +262,54 @@ void ach_rewards_tick(void) {
         LOG("[achievements] rewards: %s\n", why == 1 ? "on the title screen" : why == 2 ? "no save in play yet" : "a save in play");
         why_logged = why;
     }
-    if (!play) return;
+    if (!play) { reset_claims(); return; }
+    // (a load in play: for a moment its flags are neither save's, and a reward read as "not had" then was given again
+    //  within the same session, #1323)
+    if (ach_live_settling()) return;
+    // (nor in a cutscene or a load: a chest made then is gone when it ends, the Master Sword's achievement met as its
+    //  cutscene starts left none, #1336; nothing is asked for until play goes on)
+    if (framepace_in_event() || framepace_loading_ui()) return;
     if (strcmp(key, cur.key)) {  // (another save: what was on its way to the last one is its own; this one starts over)
         memset(&cur, 0, sizeof cur);
         snprintf(cur.key, sizeof cur.key, "%s", key);
+        reset_claims();
     }
     time_t now = time(NULL);
     for (int r = 0; r < NREWARDS; r++) {
-        if (ach_of[r] < 0 || given(key, k_rewards[r].id) || !ach_met_in_play(ach_of[r])) continue;
+        if (ach_of[r] < 0 || !ach_met_in_play(ach_of[r])) {
+            atomic_store(&g_claimable[r], false);
+            atomic_store(&g_claimed[r], false);
+            continue;
+        }
         const AchReward *rw = &k_rewards[r];
         bool any_asked = false;
         for (int p = 0; p < MAX_PIECES && rw->actors[p]; p++) any_asked |= cur.seq[r][p] != 0;
+        if (!any_asked && !cur.retry_at[r]) {  // (one on its way finishes first: its notice)
+            int had = had_reward(rw);
+            if (had == 0) {
+                if (!cur.not_had_since[r]) cur.not_had_since[r] = now;
+                if (now - cur.not_had_since[r] < HAD_STEADY_S) continue;
+            } else {
+                cur.not_had_since[r] = 0;
+            }
+            if (had == 0 && cur.last_had[r] == 1) {  // (had, now not: a save from before it, loaded: given again)
+                memset(cur.got[r], 0, sizeof cur.got[r]);
+                cur.told_waiting[r] = cur.in_chest[r] = false;
+                atomic_store(&g_claimed[r], false);
+                LOG("[achievements] reward of %s: not in the save loaded, given again\n", rw->id);
+            }
+            if (had >= 0) cur.last_had[r] = (int8_t)had;
+            if (had == 1 || (had < 0 && given(key, rw->id))) {
+                atomic_store(&g_claimable[r], false);
+                atomic_store(&g_claimed[r], false);
+                continue;
+            }
+            if (g_settings.manual_reward_claim && !atomic_load(&g_claimed[r])) {
+                atomic_store(&g_claimable[r], true);
+                continue;
+            }
+        }
+        atomic_store(&g_claimable[r], false);
         if (any_asked) {  // on its way: its results
             bool missing, full;
             if (!settled(r, &missing, &full)) continue;

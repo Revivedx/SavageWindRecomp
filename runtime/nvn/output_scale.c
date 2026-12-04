@@ -133,6 +133,18 @@ double upscale_mode_factor(int q) {
     return q >= 0 && q < UPQ_COUNT ? f[q] : 1.5;
 }
 
+bool upscale_mode_pixels(int q, int *render_w, int *render_h, int *base_w, int *base_h) {
+    if (q == UPQ_DYNAMIC) return false;
+    WinSize base = winsize_effective(g_settings.fullscreen);
+    double f = upscale_mode_factor(q);
+    if (base.w <= 0 || base.h <= 0 || f < 1.0) return false;
+    if (render_w) *render_w = (int)(base.w / f + 0.5);
+    if (render_h) *render_h = (int)(base.h / f + 0.5);
+    if (base_w) *base_w = base.w;
+    if (base_h) *base_h = base.h;
+    return true;
+}
+
 // Rendering below the window's size: the 3D scene's render targets at their own scale (vulkan/textures.c). Metal has
 // that only with SAVAGEWIND_SCALE_TARGETS=1 (untested with BOTW); SAVAGEWIND_NO_SCALE=1 turns it off (game sizes).
 bool upscale_modes_available(void) {
@@ -488,7 +500,11 @@ void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o) {
     bool cutscene = g_settings.cutscenes_16_9 && framepace_in_event() && !framepace_dialogue_ui();
     extern bool ui_scope_frame_up(void);  // (runtime/ui_layout.c: the scope's frame covers 16:9 only, #1189)
     bool scope = shape < 1 && ui_scope_frame_up();
-    bool reshape = reshape_allowed && fabs(shape - 1.0) > 0.005 && !title_fit && !movie && !cutscene && !scope &&
+    // The Camera rune open: its pictures are the 16:9 frame, which a wider or taller view came out squeezed or
+    // stretched in (5120x1440, #1251); while it is up the view is 16:9 with bars, as the picture will be
+    extern bool rt_camera_rune_active(void);  // (runtime/camera_stealth.c)
+    bool camera = shape < 1 && rt_camera_rune_active();  // (a wider window's targets are made wider: see exec.c)
+    bool reshape = reshape_allowed && fabs(shape - 1.0) > 0.005 && !title_fit && !movie && !cutscene && !scope && !camera &&
                    (shape < 1 || !framepace_loading_ui());
     if (!reshape) shape = 1.0;
     // render height in units of the Switch's 1080 lines: the window's (Metal: divided by the upscaler's factor)

@@ -186,6 +186,7 @@ size_t bench_format_markdown(const BenchSnapshot *snap, char *buf, size_t n) {
 
 #ifndef BENCH_STATS_ONLY
 #include <pthread.h>
+#include "achievements.h"
 #include "control.h"
 #include "framepace.h"
 #include "hle.h"
@@ -305,6 +306,7 @@ static int g_orig_fps_limit;
 static int g_orig_vsync;
 static int g_orig_frame_gen;
 static int g_orig_perf_overlay;
+static bool g_orig_god_mode, g_orig_no_fall_damage, g_orig_silent_link, g_safety_saved;
 static bool g_overrides_saved;
 static bool g_tp_sent;
 static bool g_cancelled_run;
@@ -378,6 +380,14 @@ static void save_and_apply_overrides(const BenchConfig *cfg) {
         g_orig_perf_overlay = g_settings.perf_overlay;
         g_overrides_saved = true;
     }
+    if (!g_safety_saved) {
+        g_orig_god_mode = g_settings.god_mode;
+        g_orig_no_fall_damage = g_settings.no_fall_damage;
+        g_orig_silent_link = g_settings.silent_link;
+        g_safety_saved = true;
+    }
+    // Link safe from enemies and falls on every run, the routes' teleports and the way back included (#1330, #1410)
+    g_settings.god_mode = g_settings.no_fall_damage = g_settings.silent_link = true;
     if (cfg->uncap_fps) {
         g_settings.fps_limit = 0;
         g_settings.vsync = VSYNC_OFF;
@@ -394,7 +404,6 @@ static void restore_overrides(void) {
         g_settings.perf_overlay = g_orig_perf_overlay;
         g_overrides_saved = false;
     }
-    control_fly_set(false);
     if (g_snap.cfg.mode != BENCH_MODE_SPOT)
         test_warp_hold_hour(g_orig_hour_held && g_orig_hour >= 0.0f ? g_orig_hour : -1.0f);
 }
@@ -466,17 +475,48 @@ static void compute_overall_stats(void) {
     // bench_compute_stats preserves metadata we set on out above before memsetting frame stats
 }
 
+// The run is over and Link is back (or the way back failed): the free flight the routes used ends only now. Ended as
+// the way back started, Link fell from the route's camera height while the teleport loaded his old spot, and often died
+// before it arrived (#1330).
+// The same for god mode, no fall damage and a silent Link, set for the run (#1410): given back once he is back.
+static void restore_safety(void) {
+    if (!g_safety_saved) return;
+    g_settings.god_mode = g_orig_god_mode;
+    g_settings.no_fall_damage = g_orig_no_fall_damage;
+    g_settings.silent_link = g_orig_silent_link;
+    g_safety_saved = false;
+}
+
+// (given back 3 s after the run ends, not at once: the frame Link lands from the way back's teleport still counted
+// as a fall from the route's height now and then, and he lay on the ground, then Game Over, #1330)
+static uint64_t g_safety_until_ns;
+
+static void finish_run(void) {
+    control_fly_set(false);
+    g_safety_until_ns = plat_now_ns() + 3000000000ull;
+    g_snap.phase = g_cancelled_run ? BENCH_CANCELLED : BENCH_DONE;
+    menu_open_page(15);
+}
+
 static void enter_restoring(uint64_t now_ns) {
     compute_overall_stats();
     g_snap.has_results = g_snap.nresults > 0;
     restore_overrides();
     g_tp_sent = false;
     if (g_snap.cfg.mode == BENCH_MODE_SPOT) {
-        g_snap.phase = g_cancelled_run ? BENCH_CANCELLED : BENCH_DONE;
-        menu_open_page(15);
+        finish_run();
         return;
     }
     begin_phase(BENCH_RESTORING, now_ns, 15.0);
+}
+
+// Before the paraglider (IsGet_PlayerStole2) the game ends the run of anyone off the Great Plateau (Demo048_0, Game
+// Over): an early save died at the first route away from it (#1330). 1 has it, 0 not yet, -1 unknown (flags not found).
+static int has_paraglider(void) {
+    uint64_t obj;
+    bool s32;
+    if (!ach_live_flag(ach_crc32("IsGet_PlayerStole2"), &obj, &s32) || s32) return -1;
+    return *(volatile uint8_t *)(uintptr_t)(obj + 0xb) & 1;
 }
 
 static void record_failed_route(int ridx, const char *reason) {
@@ -594,6 +634,7 @@ void bench_frame(uint64_t frame) {
             g_all_frames = 0;
             g_all_duration_s = 0.0;
             capture_metadata();
+            g_safety_until_ns = 0;  // (a run started within the last one's 3 s keeps its saved values)
             save_and_apply_overrides(&g_snap.cfg);
             build_route_queue(&g_snap.cfg);
             start_current_route(now);
@@ -605,10 +646,10 @@ void bench_frame(uint64_t frame) {
     if (g_pending_cancel) {
         g_pending_cancel = false;
         if (g_snap.phase == BENCH_RESTORING) {
-            restore_overrides();
-            g_snap.phase = BENCH_CANCELLED;
-            menu_open_page(15);
-            LOG("[benchmark] force-cancelled during restore\n");
+            // (the way back goes on: dropped halfway, Link fell where the teleport left him, and a new run could start
+            // while that teleport still loaded; the crash in #1330 came a second after one)
+            g_cancelled_run = true;
+            LOG("[benchmark] cancel while Link is taken back: the run ends once he is there\n");
         } else if (g_snap.phase >= BENCH_TELEPORTING && g_snap.phase < BENCH_RESTORING) {
             g_cancelled_run = true;
             LOG("[benchmark] cancelled by user\n");
@@ -617,6 +658,7 @@ void bench_frame(uint64_t frame) {
     }
 
     if (g_snap.phase < BENCH_TELEPORTING || g_snap.phase > BENCH_RESTORING) {
+        if (g_safety_until_ns && now >= g_safety_until_ns) g_safety_until_ns = 0, restore_safety();
         pthread_mutex_unlock(&g_lock);
         return;
     }
@@ -631,6 +673,14 @@ void bench_frame(uint64_t frame) {
     case BENCH_TELEPORTING: {
         if (ridx < 0 || ridx >= BENCH_ROUTE_COUNT) { enter_restoring(now); break; }
         const BenchRouteInfo *r = &k_routes[ridx];
+        if (!g_tp_sent && ridx != 0 && has_paraglider() == 0) {
+            LOG("[benchmark] %s skipped: no paraglider yet, and the game ends the run of anyone off the Great Plateau\n", r->name);
+            record_failed_route(ridx, "Needs the paraglider");
+            g_queue_pos++;
+            if (g_queue_pos < g_queue_len) start_current_route(now);
+            else enter_restoring(now);
+            break;
+        }
         if (!g_tp_sent) {
             if (control_tp_request(r->x, r->y, r->z)) {
                 g_tp_sent = true;
@@ -705,16 +755,12 @@ void bench_frame(uint64_t frame) {
     case BENCH_RESTORING: {
         if (!g_tp_sent) {
             if (control_tp_request(g_orig_pos[0], g_orig_pos[1], g_orig_pos[2])) g_tp_sent = true;
-            else if (elapsed >= 2.0) {
-                g_snap.phase = g_cancelled_run ? BENCH_CANCELLED : BENCH_DONE;
-                menu_open_page(15);
-            }
+            else if (elapsed >= 2.0) finish_run();
             break;
         }
         int st = control_tp_status(NULL, 0);
         if (st == 2 || st == 3 || elapsed >= 15.0) {
-            g_snap.phase = g_cancelled_run ? BENCH_CANCELLED : BENCH_DONE;
-            menu_open_page(15);
+            finish_run();
             LOG("[benchmark] finished (%s), %d routes recorded\n",
                 g_cancelled_run ? "cancelled" : "done", g_snap.nresults);
         }
@@ -735,6 +781,8 @@ RT_ON_RESET(bench_reset) {
         g_settings.perf_overlay = g_orig_perf_overlay;
         g_overrides_saved = false;
     }
+    restore_safety();
+    g_safety_until_ns = 0;
     g_snap.phase = BENCH_IDLE;
     g_pending_start = false;
     g_pending_cancel = false;

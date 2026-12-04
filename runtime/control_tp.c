@@ -33,6 +33,7 @@
 #include "control_mem.h"
 #include "rt.h"
 #include "game_sites.h"
+#include "hle.h"
 
 uint64_t renderer_present_count(void);  // presented frames (the backend)
 
@@ -356,4 +357,21 @@ void control_tp_init(void) {
          "Move to a position; status shows progress", cmd_teleport},
     };
     control_register(cmds, (int)(sizeof cmds / sizeof *cmds));
+}
+
+// A reboot (the start screen; the benchmark's cancel takes Link back and can end in one) leaves the game's memory to a
+// new game: the position's address found here, the candidates, and a teleport's hold (with its address, written by the
+// game's own ground question on every update) belonged to the old one. Kept, the next teleport (the benchmark's first
+// route) wrote Link's position into whatever the new game had put there, and it crashed reading -1 (#1330).
+RT_ON_RESET(control_tp_reset) {
+    hold_stop();
+    atomic_store(&ready_run, 0);
+    atomic_store(&hold_updates, 0);
+    atomic_store_explicit(&ui_req_pending, 0, memory_order_release);
+    cache = 0;
+    ncand = tried = 0;
+    state = IDLE;
+    why[0] = 0;
+    then_look.have = false;
+    land_until = 0;
 }

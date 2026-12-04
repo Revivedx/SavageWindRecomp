@@ -715,6 +715,41 @@ int main(void) {
     AchSave tiny = {(const uint8_t *)"abc", 3};
     CHECK(!ach_save_ok(&tiny) && ach_update(SLOT_A, &tiny, 1) == 0);
 
+    // disabled toggle: clears pending toasts and suppresses tracking/unlocks until re-enabled
+    {
+#define SLOT_OFF "osave/save_5/0/game_data.sav"
+        unlink("achievements.txt");
+        ach_state_load("achievements.txt");
+        while (ach_toast_take(&t)) {}
+        ach_toast_push(0);
+        CHECK(ach_toast_pending() == 1);
+        ach_set_enabled(false);
+        CHECK(!ach_enabled() && ach_toast_pending() == 0);
+        ach_toast_push(0);
+        CHECK(ach_toast_pending() == 0);
+        Buf off0 = new_save(), off1 = new_save();
+        add(&off0, "IsGet_PlayerStole2", 0);
+        add(&off1, "IsGet_PlayerStole2", 1);
+        add(&off1, "MaxHartValue", 80);
+        AchSave s_off0 = as(&off0), s_off1 = as(&off1);
+        ach_game_loaded(SLOT_OFF);
+        CHECK(ach_update_at(SLOT_OFF, &s_off1, 9000, 9000) == 0);
+        CHECK(ach_update_played(SLOT_OFF, &s_off1, 9001, 9001) == 0);
+        CHECK(ach_live_update(&s_off0, 9002) == 0 && ach_live_update(&s_off1, 9020) == 0);
+        CHECK(ach_toast_pending() == 0 && !is_unlocked("paraglider") && !is_unlocked("hearts_20"));
+        ach_set_enabled(true);
+        CHECK(ach_enabled());
+        ach_game_loaded(SLOT_OFF);
+        CHECK(ach_wants_reread(SLOT_OFF) && ach_update(SLOT_OFF, &s_off0, 9030) == 0);
+        CHECK(ach_live_update(&s_off0, 9030) == 0);
+        CHECK(ach_live_update(&s_off1, 9050) == 2 && is_unlocked("paraglider") && is_unlocked("hearts_20"));
+        CHECK(ach_toast_pending() == 2);
+        while (ach_toast_take(&t)) {}
+        free(off0.d), free(off1.d);
+        unlink("achievements.txt");
+        ach_state_load("achievements.txt");
+    }
+
     // watcher: a save appears under the save folder, then gets another slot
     unlink("achievements.txt");
     CHECK(MKDIR("save") == 0 && MKDIR("save/save_1") == 0 && MKDIR("save/save_1/0") == 0);

@@ -79,6 +79,7 @@ extern "C" bool gamelib_damaged(const char *game_dir);
 #endif
 void controls_bindings_draw(float scale);  // ui/controls_ui.mm
 void ui_window_init(void);
+bool ui_window_init_cli(void);
 SDL_Window *ui_window(void);
 #ifdef SW_METAL
 void *ui_metal_layer(void);
@@ -120,7 +121,14 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 
 // The version this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read it).
 #define SAVAGEWIND_VERSION "0.7.0-beta.1"
-extern "C" const char *rt_version(void) { return SAVAGEWIND_VERSION; }  // (the title screen's version line: fs.c)
+// A nightly build (Makefile NIGHTLY, .github/workflows/nightly.yml): this version plus the build's UTC time,
+// "0.7.0-beta.1-nightly.202611281530". Everything that names this build uses SW_VERSION.
+#ifdef SW_NIGHTLY
+#define SW_VERSION SAVAGEWIND_VERSION "-nightly." SW_NIGHTLY
+#else
+#define SW_VERSION SAVAGEWIND_VERSION
+#endif
+extern "C" const char *rt_version(void) { return SW_VERSION; }  // (the title screen's version line: fs.c)
 
 // ------------------------------------------------------------------ game files
 static std::string g_root;  // extracted game: <root>/exefs, <root>/romfs
@@ -584,10 +592,16 @@ static std::atomic<bool> g_stay_on_setup{false}, g_dlc_checking{false};
 // NVIDIA's libraries for Video > Upscaler and Video > Frame generation's NVIDIA DLSS, downloaded from NVIDIA's own
 // repository after a setup when its option is on (the setup page's DOWNLOAD NVIDIA DLSS, settings.dlss_download), or
 // on their own from the game files page. Not needed to play: a failed download leaves DLSS greyed out, nothing else.
+#if defined(__linux__) && defined(__x86_64__)
+static const char k_dlss_text[] = "For NVIDIA DLSS in Video > Upscaler, on NVIDIA RTX graphics cards: downloads "
+                                   "NVIDIA's DLSS library (59 MB) from NVIDIA's own repository on GitHub. It is "
+                                   "NVIDIA's, under NVIDIA's licence, and not part of Savage Wind.";
+#else
 static const char k_dlss_text[] = "For NVIDIA DLSS in Video > Upscaler and Video > Frame generation, on NVIDIA RTX "
                                    "graphics cards: downloads NVIDIA's DLSS libraries (66 MB) from NVIDIA's own "
                                    "repository on GitHub. They are NVIDIA's, under NVIDIA's licence, and not part of "
                                    "Savage Wind.";
+#endif
 static std::atomic<bool> g_dlss_fetching{false};
 static std::atomic<float> g_dlss_frac{0};
 static void dlss_progress(uint64_t done, uint64_t total) { g_dlss_frac = total ? (float)((double)done / (double)total) : 0; }
@@ -873,7 +887,7 @@ static void *extract_thread(void *) {
     std::vector<std::string> dlc;
     bool unusable = false;  // (game packages rather than its files)
     bool dlc_only = false;  // (the shaders precompiled are the game's: nothing new to precompile)
-    bool new_version = post_update_pending(SAVAGEWIND_VERSION);  // (runtime/post_update.h: a release's first start)
+    bool new_version = post_update_pending(SW_VERSION);  // (runtime/post_update.h: a release's first start)
     if (src.empty() && check_copied_files(g_root).empty()) {  // copied already (an update needs new game code)
         g_copy_skipped = true;
         if (new_version) {  // what a wrong copy of the game would only show as a crash later (the RomFS of another version)
@@ -975,7 +989,7 @@ check:
         if (why.empty() && !dlc_only && (g_settings.precompile_shaders || new_version) && shader_precompile_available())
             run_precompile();  // (a new version: always, the caches were emptied at its start)
 #endif
-        if (why.empty()) post_update_finish(SAVAGEWIND_VERSION);
+        if (why.empty()) post_update_finish(SW_VERSION);
         if (why.empty() && g_settings.dlss_download && dlss_fetch_offered() && !dlss_fetch_present())
             run_dlss_fetch();  // (not needed to play: the game files are ready either way)
         if (why.empty() && g_settings.xess_download && xess_fetch_offered() && !xess_fetch_present())
@@ -999,7 +1013,7 @@ done:
     pthread_mutex_lock(&g_lock);
     if (g_job_failed) {
         g_stay_on_setup = true;
-        if (new_version) post_update_mark_failed(SAVAGEWIND_VERSION);
+        if (new_version) post_update_mark_failed(SW_VERSION);
     }
     g_busy = false;
     pthread_mutex_unlock(&g_lock);
@@ -1029,6 +1043,13 @@ extern "C" int launcher_setup_cli(const char *root, const char *src, bool json) 
     g_src = src ? src : "";
     g_busy = true;
     cli_catch_stop();
+#ifndef SW_METAL
+    // The device first, as the start screen has one: without it the precompile translated the global memory shaders
+    // for no device's switches and built no pipelines, precompiled.txt said so, and the first start precompiled again
+    // (a start past the start screen played on them: frames of 1-2 s as they were translated again).
+    if (shader_precompile_available() && !getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES") && !ui_window_init_cli())
+        fprintf(stderr, "[launcher] no display: shaders precompiled without a device (the first start finishes them)\n");
+#endif
     pthread_t t;
     pthread_create(&t, NULL, extract_thread, NULL);
     std::string last_job;
@@ -2297,7 +2318,7 @@ extern "C" int launcher_prepare(const char *root, const char *src) {
     g_root = root;
     g_src = src;
     g_busy = true;
-    if (post_update_pending(SAVAGEWIND_VERSION)) post_update_reset_shaders(SAVAGEWIND_VERSION);  // (as a plain start does)
+    if (post_update_pending(SW_VERSION)) post_update_reset_shaders(SW_VERSION);  // (as a plain start does)
     pthread_t t;
     pthread_create(&t, NULL, extract_thread, NULL);
     std::string last_step;
@@ -2391,7 +2412,7 @@ extern "C" void launcher_run(const char *root, int mode) {
     bool test_setup =
         getenv("SAVAGEWIND_LAUNCHER_EXTRACT") || getenv("SAVAGEWIND_SETUP_FROM") || getenv("SAVAGEWIND_LAUNCHER_SETUP");
     bool auto_setup = post_update_shipped() && !getenv("SAVAGEWIND_LAUNCHER_SHOT") && !test_setup && check_copied_files(g_root).empty() &&
-                      (post_update_pending(SAVAGEWIND_VERSION) || !status.empty()) && !post_update_failed_before(SAVAGEWIND_VERSION) &&
+                      (post_update_pending(SW_VERSION) || !status.empty()) && !post_update_failed_before(SW_VERSION) &&
                       status != DLC_MERGED;  // (nothing to set up from: the page says why)
     if (!auto_setup) explain_status(status);
     bool play = false;
@@ -2480,7 +2501,7 @@ extern "C" void launcher_run(const char *root, int mode) {
         if (!status.empty()) page = SETUP;
     }
     bool was_busy = false;
-    g_pad_ab_swapped = bind_ab_swapped();  // (also when the start screen opens on Settings)
+    g_pad_ab_swapped = bind_ab_swapped() || g_settings.menu_xbox_ab;  // (also when the start screen opens on Settings)
     while (!play) {
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
@@ -2489,7 +2510,7 @@ extern "C" void launcher_run(const char *root, int mode) {
             refresh_dlc();
             if (!status.empty()) { bind_capture_cancel(); settings_save(); page = SETUP; }
         }
-        if (page != SETTINGS) g_pad_ab_swapped = bind_ab_swapped();  // (Settings up: as it was when it opened)
+        if (page != SETTINGS) g_pad_ab_swapped = bind_ab_swapped() || g_settings.menu_xbox_ab;  // (Settings up: as it was when it opened)
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (page == SETTINGS && bind_capture_event(&e)) continue;  // (waiting for a new binding: controls_ui.mm)
@@ -2841,6 +2862,18 @@ extern "C" void launcher_run(const char *root, int mode) {
                     if (state_row(ICON_PUZZLE, UI_TEXT_DIM, on ? t : tr("No mods on"), sub.c_str(), "Mods", UI_BTN_SECONDARY))
                         nav = 12;
                 }
+                {   // Old UI: the game's own Options screen with Savage Wind's pages (game_options.mm old_ui) instead of
+                    // the Savage Wind menu, from the Options and Achievements buttons. Supported, not recommended.
+                    bool old = g_settings.old_ui;
+                    if (state_row(ICON_SLIDERS, old ? UI_ACCENT_LIGHT : UI_TEXT_DIM, tr(old ? "Old UI on" : "Old UI off"),
+                                  tr("The game's own Options screen, with Savage Wind's settings as its pages, as in the "
+                                     "first versions. It can look cluttered: we recommend the Savage Wind menu, it is "
+                                     "easier to use. F1 still opens it."),
+                                  old ? "Use new UI" : "Use old UI", UI_BTN_SECONDARY)) {
+                        g_settings.old_ui = !old;
+                        settings_save();
+                    }
+                }
                 {   // Cheats: the developer launch option (SAVAGEWIND_DEV, as starting with -dev; launch_flags_ui.mm), so
                     // the console's cheats and the Cheats and Teleport tabs of the Savage Wind menu, from the next Play
                     bool cheats = launch_flags_dev();
@@ -2908,7 +2941,10 @@ extern "C" void launcher_run(const char *root, int mode) {
                 auto first_row = [&] {
                     if (focus_first > 0 && focus_first--) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
                 };
-                opt_begin("##files", sc);
+                // (Set up game files and Add to Steam: a bar under the rows, always in sight - as the last rows, they
+                // were below the fold on a long page)
+                bool setup_bar = !ready || !g_confirm_delete;
+                opt_begin("##files", sc, setup_bar);
                 if (ready && !g_setup_only) {
                     // DELETE: frees Savage Wind's copy (runtime/paths.c removes only what the setup made, only inside
                     // the data root). Saves, settings and the user's own files stay.
@@ -2924,7 +2960,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                             g_confirm_delete = true, g_confirm_setup = false;
                         first_row();
                     } else {
-                        if (opt_action("Yes, delete them", gb, "Deletes the extracted game files now.", true)) {
+                        if (opt_action_button("Yes, delete them", gb, "Deletes the extracted game files now.", OPT_BUTTON_DANGER)) {
                             g_file_size.invalidate();
                             bool ok = rt_remove_game_files(g_root.c_str());
                             status = check_game_files(g_root);
@@ -3008,8 +3044,8 @@ extern "C" void launcher_run(const char *root, int mode) {
                     if (!g_confirm_delete && dlss_fetch_offered()) {  // NVIDIA's DLSS libraries, now (or again)
                         bool have = dlss_fetch_present();
                         opt_section("NVIDIA DLSS");
-                        if (have) opt_disable_next();
-                        if (opt_action("NVIDIA DLSS", tr(have ? "Downloaded" : "Not downloaded"), k_dlss_text, true)) {
+                        // Don't grey this once the library is there: a grey row reads as "DLSS is unavailable".
+                        if (opt_action("NVIDIA DLSS", tr(have ? "Downloaded" : "Not downloaded"), k_dlss_text, true) && !have) {
                             pthread_mutex_lock(&g_lock);
                             g_busy = true;
                             pthread_mutex_unlock(&g_lock);
@@ -3132,50 +3168,27 @@ extern "C" void launcher_run(const char *root, int mode) {
                                             "When Savage Wind Configuration opens, asks GitHub if there is a new version and "
                                             "offers it. Nothing is installed until you press Update."))
                             settings_save();
+                        if (!update_launcher()) {  // the update channel (runtime/post_update.h update_channel_apply)
+                            static const char *const channels[] = {"Stable", "Nightly"};
+                            int ch = update_channel_nightly() ? 1 : 0;
+                            if (opt_choice("Updates", &ch, channels, 2, 0,
+                                           "Stable: the releases. Nightly: a test build made from every change, before it "
+                                           "is in a release; it can have new bugs, and the bug reports from it help most. "
+                                           "Going back to Stable offers the latest release.", false)) {
+                                g_settings.update_channel = ch ? 2 : 1;
+                                settings_save();
+                                if (g_settings.check_updates) update_check_again();
+                            }
+                        }
                         if (opt_toggle("Open this screen first", &g_settings.start_in_config, true,
                                        "Starting Savage Wind opens this screen, where updates are offered. Turned off, "
                                        "savagewind.exe goes straight into the game."))
                             settings_save();
                     }
-                    if (steam_supported()) {
-                        bool sb = g_steam_busy;
-                        if (sb || busy) opt_disable_next();
-                        if (opt_action("Add to Steam", sb ? tr("Working...") : "", tr("Adds two entries to your Steam library: Savage Wind, which goes straight into the game, and Savage Wind Configuration. Steam closes for a moment and opens again. Do it again if you move this folder."), true)) {
-                            g_steam_busy = true;
-                            set_job(tr("Add to Steam") + std::string("..."));
-                            pthread_t st;
-                            pthread_create(&st, NULL, steam_thread, NULL);
-                            pthread_detach(st);
-                        }
-                    }
-                    // (set up already: asked first, a misclick would throw away the game code build and its shaders, #1079)
-                    bool start_setup = false;
-                    if (ready && g_confirm_setup && !busy) {
-                        if (opt_action("Yes, set up again", "", "Re-extracts and recompiles the game files now.", true))
-                            g_confirm_setup = false, start_setup = true;
-                        if (opt_action("Cancel", "", "Keeps the current game files.", true)) g_confirm_setup = false;
-                    } else {
-                        if (busy || (src.empty() && !check_copied_files(g_root).empty())) opt_disable_next();
-                        if (opt_action("Set up game files", busy ? tr("Working...") : "", ready ? again_d.c_str() : ex_d.c_str(),
-                                       true)) {
-                            if (ready) g_confirm_setup = true;
-                            else start_setup = true;
-                        }
-                    }
-                    if (start_setup) {
-                        settings_save();  // (the colour look as chosen above)
-                        g_file_size.set_suspended(true);
-                        pthread_mutex_lock(&g_lock);
-                        g_busy = true;
-                        pthread_mutex_unlock(&g_lock);
-                        pthread_t t;
-                        pthread_create(&t, NULL, extract_thread, NULL);
-                        pthread_detach(t);
-                    }
                 }
                 if (failed && !busy && post_update_can_rollback()) {  // (the previous version's files are still there)
-                    if (opt_action("Go back to the previous version", "", tr("Puts back the version you had before this update. "
-                                   "Your saves and game files are kept."), true)) {
+                    if (opt_action_button("Go back to the previous version", "", tr("Puts back the version you had before this update. "
+                                   "Your saves and game files are kept."), OPT_BUTTON_PRIMARY)) {
                         settings_save();
                         if (update_rollback_start()) exit(0);
                     }
@@ -3205,6 +3218,46 @@ extern "C" void launcher_run(const char *root, int mode) {
                     ImGui::TextDisabled("%s", tr("To change settings or the game files later, start Savage Wind with --config."));
 #endif
                     ImGui::PopTextWrapPos();
+                }
+                if (setup_bar) {  // the page's actions: Add to Steam, then Set up game files. The next step has the accent:
+                    // setting up at first, Add to Steam once set up (setting up again is the rare one)
+                    // (set up already: asked first, a misclick would throw away the game code build and its shaders, #1079)
+                    bool confirm = ready && g_confirm_setup && !busy, steam = !confirm && steam_supported();
+                    opt_footer(confirm || steam ? 2 : 1);
+                    bool start_setup = false;
+                    if (confirm) {
+                        if (opt_footer_button("Cancel", "", "Keeps the current game files.", OPT_BUTTON_SECONDARY)) g_confirm_setup = false;
+                        if (opt_footer_button("Yes, set up again", "", "Re-extracts and recompiles the game files now.", OPT_BUTTON_PRIMARY))
+                            g_confirm_setup = false, start_setup = true;
+                    } else {
+                        if (steam) {
+                            bool sb = g_steam_busy;
+                            if (sb || busy) opt_disable_next();
+                            if (opt_footer_button("Add to Steam", sb ? tr("Working...") : "", tr("Adds two entries to your Steam library: Savage Wind, which goes straight into the game, and Savage Wind Configuration. Steam closes for a moment and opens again. Do it again if you move this folder."), ready ? OPT_BUTTON_PRIMARY : OPT_BUTTON_SECONDARY)) {
+                                g_steam_busy = true;
+                                set_job(tr("Add to Steam") + std::string("..."));
+                                pthread_t st;
+                                pthread_create(&st, NULL, steam_thread, NULL);
+                                pthread_detach(st);
+                            }
+                        }
+                        if (busy || (src.empty() && !check_copied_files(g_root).empty())) opt_disable_next();
+                        if (opt_footer_button("Set up game files", busy ? tr("Working...") : "", ready ? again_d.c_str() : ex_d.c_str(),
+                                              !ready ? OPT_BUTTON_PRIMARY : OPT_BUTTON_SECONDARY)) {
+                            if (ready) g_confirm_setup = true;
+                            else start_setup = true;
+                        }
+                    }
+                    if (start_setup) {
+                        settings_save();  // (the colour look as chosen above)
+                        g_file_size.set_suspended(true);
+                        pthread_mutex_lock(&g_lock);
+                        g_busy = true;
+                        pthread_mutex_unlock(&g_lock);
+                        pthread_t t;
+                        pthread_create(&t, NULL, extract_thread, NULL);
+                        pthread_detach(t);
+                    }
                 }
                 opt_end();
                 if ((g_confirm_delete || g_confirm_setup) && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
@@ -3309,7 +3362,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                     snprintf(m, sizeof m, tr(on == 1 ? "%d mod" : "%d mods"), on);
                     add(m);
                 }
-                add(std::string("Savage Wind ") + SAVAGEWIND_VERSION);  // (i18n-skip)
+                add(std::string("Savage Wind ") + SW_VERSION);  // (i18n-skip)
                 float rw = font->CalcTextSizeA(fs, FLT_MAX, 0, right.c_str()).x;
                 wdl->AddText(font, fs, ImVec2(ds.x - 14 * u - rw, y), UI_TEXT_DIM, right.c_str());
             }
