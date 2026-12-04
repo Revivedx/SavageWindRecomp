@@ -38,7 +38,8 @@
 #define TRASH 0x7F000000  // rc_off of a draw that was not captured: past the buffer (the program clamps to its last slot)
 
 typedef struct { VkBuffer buf; VkDeviceMemory mem; uint64_t size, addr; void *ptr; } Buf;
-#define MESH_CAP (1u << 16)      // slots of the mesh table (half used at most)
+#define MESH_CAP (1u << 16)      // slots of the mesh table
+#define MESH_MAX (MESH_CAP / 4 * 3)  // ... in use at most, with the marks of the meshes let go
 #define PIDX_CAP (32u << 20)     // indices kept for the meshes
 #define AS_ARENA (384ull << 20)  // bytes of bottom-level structures at least at first (grown by meshes_reset, up to as_cap_max)
 #define SCRATCH_M (96ull << 20)  // build scratch a frame (mode 1 / 2)
@@ -166,6 +167,7 @@ static uint64_t cpu_ns, cpu_ns_log;  // the translating thread's time in here th
 static Mesh *meshes;
 static uint32_t n_meshes, n_tomb, pidx_cur, n_resets, scratch_align = 256, sweep_at;
 static uint64_t as_cur, as_used, n_evicted, as_cap_max;
+static bool mesh_bad;  // (mesh_get's draw is one the structures can't hold at all, not one without room)
 static bool as_grow;  // (a mesh found no room in the structures' arena: the next reset makes it bigger)
 #define TOMB 2ull          // (a key: a mesh let go; real keys are odd)
 #define KEEP_FRAMES 240    // a mesh no draw asked for in this many frames is let go
@@ -1256,7 +1258,11 @@ static void meshes_sweep(void) {
         if (!(m->key & 1) || m->seen + KEEP_FRAMES >= cur_frame || frame_ns - m->seen_ns < KEEP_NS) continue;
         mesh_drop(m);
     }
-    if (n_tomb < MESH_CAP / 8) return;
+    // (made again in time: a mesh's mark is room only once the table is. Open areas at a high draw distance keep 25000
+    //  meshes, and with their marks they filled the half of it that was used: everything was let go and built again, a
+    //  flash of the game's own shadows, #1338)
+    if (n_tomb < MESH_CAP / 8 && n_meshes + n_tomb < MESH_MAX - MESH_CAP / 16) return;
+    if (n_tomb < MESH_CAP / 64) return;  // (full of meshes: making it again would gain nothing)
     Mesh *old = meshes;
     meshes = calloc(MESH_CAP, sizeof *meshes);
     for (uint32_t i = 0; i < MESH_CAP; i++) {
@@ -1304,6 +1310,8 @@ static void dead_add(const Mesh *m) {
 // are 1.5 to 2 times NVIDIA's, and on an RX 9070 XT at 280 fps the meshes in use filled 384 MB every few seconds, each
 // time a frame with the game's own shadows: flashing (#1338)
 static void meshes_reset(void) {
+    LOG("[rt] meshes: all made again (%u kept and %u marks of %u, %u of %u indices, %llu of %llu MB of structures)\n", n_meshes, n_tomb,
+        MESH_MAX, pidx_cur, PIDX_CAP, (unsigned long long)(as_cur >> 20), (unsigned long long)(as_arena.size >> 20));
     wait_idle();
     for (uint32_t i = 0; i < MESH_CAP; i++) if (meshes[i].key && meshes[i].as) fn.destroy(g_vk.dev, meshes[i].as, NULL);
     for (uint32_t i = 0; i < n_dead; i++) if (dead[i].as) fn.destroy(g_vk.dev, dead[i].as, NULL);  // (their room: the arenas start over)
@@ -1349,6 +1357,7 @@ static uint64_t index_hash(uint64_t iaddr, uint32_t itype, uint32_t count) {
 
 // The mesh of a draw (mode 1 / 2): found, or made (its indices copied, its structure given room). NULL: no room.
 static Mesh *mesh_get(uint64_t geo, uint64_t iaddr, uint32_t itype, uint32_t count1, uint32_t first, uint32_t inst, bool opaque) {
+    mesh_bad = false;
     uint32_t count = count1 * inst;  // (an instanced draw: its instances one after the other, as one mesh)
     uint32_t os = (uint32_t)(geo * 0x9E3779B97F4A7C15ull >> 48) & (MESH_CAP - 1);
     while (ords[os].frame == cur_frame && ords[os].geo != geo) os = (os + 1) & (MESH_CAP - 1);
@@ -1359,7 +1368,7 @@ static Mesh *mesh_get(uint64_t geo, uint64_t iaddr, uint32_t itype, uint32_t cou
     Mesh *m = &meshes[ms];
     uint64_t ih = mvec_mix(iaddr ? index_hash(iaddr, itype, count1) : mvec_mix(count1, first), inst);
     if (m->key && m->ihash == ih && m->count == count && m->opaque == opaque) { m->seen = cur_frame, m->seen_ns = frame_ns; return m; }
-    if (!m->key && n_meshes + n_tomb >= MESH_CAP / 2) return NULL;
+    if (!m->key && n_meshes + n_tomb >= MESH_MAX) return NULL;
     // its indices, rebased
     uint64_t ifirst = pidx_cur;
     bool ihole = hole_take(1, count, &ifirst);
@@ -1376,14 +1385,14 @@ static Mesh *mesh_get(uint64_t geo, uint64_t iaddr, uint32_t itype, uint32_t cou
             const uint32_t *s = (const uint32_t *)(uintptr_t)iaddr;
             for (uint32_t i = 0; i < count1; i++) { uint32_t x = s[i]; dst[i] = x; if (x < lo) lo = x; if (x > hi) hi = x; }
         }
-        if (hi - lo >= (1u << 21)) { if (ihole) hole_add(1, ifirst, count); return NULL; }  // (a restart index or garbage)
+        if (hi - lo >= (1u << 21)) { mesh_bad = true; if (ihole) hole_add(1, ifirst, count); return NULL; }  // (a restart index or garbage)
         for (uint32_t i = 0; i < count1; i++) dst[i] -= lo;
     } else {
         lo = first, hi = first + count1 - 1;
         for (uint32_t i = 0; i < count1; i++) dst[i] = i;
     }
     uint32_t stride = hi - lo + 1;
-    if ((uint64_t)stride * inst >= (1u << 21)) { if (ihole) hole_add(1, ifirst, count); return NULL; }
+    if ((uint64_t)stride * inst >= (1u << 21)) { mesh_bad = true; if (ihole) hole_add(1, ifirst, count); return NULL; }
     for (uint32_t k = 1; k < inst; k++)
         for (uint32_t i = 0; i < count1; i++) dst[k * count1 + i] = dst[i] + k * stride;
     hi = lo + stride * inst - 1;
@@ -1559,6 +1568,7 @@ static bool capture_(uint64_t frame, uint64_t geo, const float *cam, uint64_t ia
     Mesh *mesh = NULL;
     if (mode) {
         mesh = mesh_get(geo, iaddr, itype, count, first, inst, opaque);
+        if (!mesh && mesh_bad) return false;  // (letting meshes go would not help it)
         if (!mesh) {
             static uint64_t last, last_room;
             if (last_room != frame) {  // (meshes not used lately make room first: once a frame, a whole-table pass)
