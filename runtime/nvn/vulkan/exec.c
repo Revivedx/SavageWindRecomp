@@ -871,6 +871,7 @@ void renderer_wait_seq(uint64_t seq) {
         if (vk_completed_seq() >= seq) {
             if (seq >= deferred_seq) deferred_seq = 0;  // (in order: the older one is done too)
             pthread_mutex_unlock(&seq_lock);
+            vdyn_check(seq);  // (with a frame rate cap the GPU is done by now in most frames: no real wait below)
             race_probe_check(seq);
             readbacks_apply();
             return;
@@ -5011,9 +5012,10 @@ static void resolve_feedback(Prog *pr) {
             }
             bool fresh = si >= 0 && (fbk.snap_ok[si] || self_write);
             bool cleared = si >= 0 && !fresh && fbk.snap_cleared[si];
-            bool fmt_frame = false, fmt_strict = false;  // (Exact: the frame formats are strict ones, as in #848)
-            if (once && g_settings.scene_copies != SCENE_COPIES_EXACT)
-                for (int k = 0; k < nff; k++) fmt_frame |= t->format == ffmt[k];
+            bool frame_fmt = false, fmt_frame, fmt_strict = false;  // (Exact: the frame formats are strict ones, as in #848)
+            if (once)
+                for (int k = 0; k < nff; k++) frame_fmt |= t->format == ffmt[k];
+            fmt_frame = frame_fmt && g_settings.scene_copies != SCENE_COPIES_EXACT;
             if (!fmt_frame)
                 for (int k = 0; k < nsf; k++) fmt_strict |= t->format == sfmt[k];
             // (strict formats: still reused past writes in the pass the snapshot was taken for - BOTW draws into its
@@ -5025,19 +5027,18 @@ static void resolve_feedback(Prog *pr) {
             // draws of the frames the water lost its sky reflection are one such shader, run every ~10 s: one copy more
             // on those frames. The shaders that read it every frame keep the old copy, as before (a new copy for each
             // of them, every frame, cost frames near water).
-            // Polaris (#1398): the snow's footprints came out as dark patches. Their shader read a strict format's copy
-            // from earlier in its pass, before the snow beside them was drawn. So each shader's first stale read of a
-            // strict format in a pass takes a new copy; its later reads in that pass reuse it, and so does the shader
-            // that reads the R32F target ~34 times in one pass. SAVAGEWIND_VK_ONCE_PASS_READER=0: as before, the
-            // copy reused all pass long (SAVAGEWIND_VK_ONCE_STRICT=1 cured it as well, at 7-10 fps on an RX 570).
-            static struct { uint64_t fs; TexBackend *be; uint64_t frame, copied, pass; } rd[64];  // (copied: a frame format's)
+            // Polaris (#1398): the snow's footprints flickered as dark patches. Their shader reads the frame formats' targets in
+            // the pass that draws the snow under them, and got a copy of its own only in the frames where something else had
+            // broken that pass. So the first stale read of a frame format by each shader in a frame takes a new copy within
+            // one pass too. SAVAGEWIND_VK_ONCE_PASS_READER=0: only past a later pass, as before.
+            static struct { uint64_t fs; TexBackend *be; uint64_t frame, copied; } rd[64];  // (copied: a frame format's)
             static int new_frames = -1, pass_reader = -1;
             static uint64_t n_refresh, n_frame_copy;
             if (new_frames < 0) { const char *e = getenv("SAVAGEWIND_VK_ONCE_NEW_FRAMES"); new_frames = e && atoi(e) > 0 ? atoi(e) : 60; }
             if (pass_reader < 0) {
                 const char *e = getenv("SAVAGEWIND_VK_ONCE_PASS_READER");
                 pass_reader = e ? atoi(e) != 0 : !g_vk.is_mali;  // (Mali: its pass restarts cost most, #332)
-                if (once) LOG("[vk] once-a-frame snapshots: a new copy for each shader's first stale read in a pass: %s\n",
+                if (once) LOG("[vk] once-a-frame snapshots: a new copy for each shader's first stale read in a frame, same pass too: %s\n",
                               pass_reader ? "on" : "off");
             }
             bool new_reader = false, frame_copy = false;
@@ -5050,14 +5051,15 @@ static void resolve_feedback(Prog *pr) {
                 }
                 if (k == 64) k = old;  // (full: the least recently seen goes)
                 bool same = rd[k].fs && rd[k].fs == g_cur_fs_hash && rd[k].be == src;
-                uint64_t pass_now = ps.open && !st.rt_dirty ? ps.serial : ps.serial + 1;
-                if (fmt_strict && (!same || rd[k].frame + (uint64_t)new_frames < fr || (pass_reader && rd[k].pass != pass_now))) {
+                if (!same) rd[k].copied = 0;
+                bool first = frame_fmt && (later || pass_reader) && rd[k].copied != fr;  // (its first stale read this frame)
+                if (fmt_strict && (!same || rd[k].frame + (uint64_t)new_frames < fr || first)) {
                     new_reader = true;
                     n_refresh++;
                 }
-                if (!same) rd[k].copied = 0;
-                if (fmt_frame && later && rd[k].copied != fr) frame_copy = true, rd[k].copied = fr, n_frame_copy++;
-                rd[k].fs = g_cur_fs_hash ? g_cur_fs_hash : 1, rd[k].be = src, rd[k].frame = fr, rd[k].pass = pass_now;
+                if (first) rd[k].copied = fr;
+                if (fmt_frame && first) frame_copy = true, n_frame_copy++;
+                rd[k].fs = g_cur_fs_hash ? g_cur_fs_hash : 1, rd[k].be = src, rd[k].frame = fr;
             }
             bool once_ok = strict == 0 || fresh || (strict == 2 && !cleared && !(fmt_strict && (later || new_reader)) && !frame_copy);
             if (odbg && !nosnap && once && si >= 0 && existing && snap_frame[si] == renderer_present_count() + 1) {
@@ -6791,7 +6793,9 @@ static void gw_check(const uint32_t cbufs[6], bool vertices, uint64_t iaddr, uin
 // within it, chunks refused before may be made; and a chunk the GPU read in place much more than the least fetched
 // live one takes its place. BOTW's geometry (25-56 MB of the 3120 MB heap) sat in 17-20 chunks of 32 MB (~0.6 GB) in
 // every place tried, with ~1 fetch a list across a chunk's edge.
-// Off on integrated GPUs (the import is already their memory), outside Windows, and with SAVAGEWIND_VK_HEAP_COPY=0
+// Without a write watch (Linux: PAGEMAP_SCAN's write protection makes amdgpu wait for the GPU, as the heap is imported
+// as its user memory): the game's own flushes tell what it wrote (hc_soft, below).
+// Off on integrated GPUs (the import is already their memory), and with SAVAGEWIND_VK_HEAP_COPY=0
 // (=1: one buffer whatever the room, =2: chunks whatever the room). SAVAGEWIND_VK_HEAP_COPY_BUDGET_MB=<n>: plan for a
 // card of n MB of video memory (the shape, the chunks' plan and size: a smaller card simulated). _CHUNK_MB=<n>: the
 // chunk size (a power of 2, 4-1024). SAVAGEWIND_VK_HEAP_COPY_LOG=<lists>: what was copied, every that many lists.
@@ -6841,6 +6845,114 @@ static pthread_cond_t hc_make_cond = PTHREAD_COND_INITIALIZER;
 static bool hc_make_req, hc_maker_up;
 static uint64_t hc_gen;  // (under hc_make_lock) bumped by hc_free: a chunk made for the copy before is destroyed
 
+// ---- (hc_soft) the copy kept by the game's flushes, where the system has no write watch
+// The game flushes what it wrote for the GPU to see it (nvnMemoryPoolFlushMappedRange, nvnBufferFlushMappedRange), or
+// wrote it before it made the memory pool. Those flushes are the write watch here. What it writes every frame without a
+// flush (effects' vertices) lies in GPU_UNCACHED pools, always read in place: a tiny part of the geometry fetched.
+// Checked on Windows against the write watch, and by comparing what was drawn over five places: 1 fetch in 7.5 million
+// drew a page that had changed. A page joins the copy only once it stayed the same for HC_SOFT_WAIT lists, a few held
+// pages a list are compared with what was copied, and one found changed leaves the copy, each time for longer.
+// RTX 3060, 1440p, three places: 96 / 90 / 93 fps with no copy, 180 / 149 / 146 with this, 173 / 152 / 150 with the
+// write watch (#1327).
+// SAVAGEWIND_VK_HEAP_COPY_SOFT=1: this instead of the write watch (Windows, to test it).
+#define HC_SOFT_WAIT 16
+#define HC_SOFT_HASHES 256  // (pages hashed a list at most to join, ~0.2 ms)
+#define HC_SOFT_LOOKS 48    // (held pages compared a list)
+#define HC_SOFT_PAGES (HEAP_MAX_LARGEST / HC_PAGE)
+static int hc_soft = -1;
+static _Atomic uint8_t hs_pool[HC_SOFT_PAGES];            // (1: in a pool whose CPU writes are flushed)
+static _Atomic uint64_t hs_flushed[HC_SOFT_PAGES / 64];  // (a bit per page flushed since the last list)
+static struct HsPage { uint32_t hash, due; uint8_t fails, known; } *hs_page;  // (known: joined before: a flush copies it again at once)
+static uint32_t hs_now;
+static size_t hs_look;
+static uint64_t hs_stat_bad, hs_stat_joined;
+
+static bool hc_soft_on(void) {
+    if (hc_soft < 0) {
+        const char *e = getenv("SAVAGEWIND_VK_HEAP_COPY_SOFT");
+        hc_soft = e ? atoi(e) != 0 : plat_any_written(HEAP_BASE, HC_PAGE) < 0;
+    }
+    return hc_soft;
+}
+
+void backend_pool_written(uint64_t addr, uint64_t size) {
+    if (!hc_soft_on() || !size || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX_LARGEST) return;
+    uint64_t p0 = (addr - HEAP_BASE) / HC_PAGE, p1 = (addr + size - 1 - HEAP_BASE) / HC_PAGE;
+    for (uint64_t w = p0 >> 6; w <= p1 >> 6; w++) {
+        uint64_t m = ~0ull;
+        if (w == p0 >> 6) m &= ~0ull << (p0 & 63);
+        if (w == p1 >> 6) m &= ~0ull >> (63 - (p1 & 63));
+        atomic_fetch_or_explicit(&hs_flushed[w], m, memory_order_release);
+    }
+}
+
+void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags) {
+    if (!hc_soft_on() || !size || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX_LARGEST) return;
+    uint8_t v = !(flags & 0x10);  // (GPU_UNCACHED)
+    for (uint64_t p = (addr - HEAP_BASE) / HC_PAGE; p <= (addr + size - 1 - HEAP_BASE) / HC_PAGE; p++)
+        atomic_store_explicit(&hs_pool[p], v, memory_order_relaxed);
+    backend_pool_written(addr, size);
+}
+
+static uint32_t hs_hash(uint64_t p) {
+    uint64_t h = hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)(HEAP_BASE + p * HC_PAGE), HC_PAGE);
+    return (uint32_t)(h ^ h >> 32);
+}
+
+static void hs_fail(struct HsPage *g, uint32_t h) {  // it changed with no flush: out for longer each time
+    if (g->fails < 12) g->fails++;
+    *g = (struct HsPage){h, hs_now + ((uint32_t)HC_SOFT_WAIT << g->fails), g->fails, 0};
+}
+
+// (a list begins) flushed pages leave the copy, and so do the held ones found changed
+static void hc_soft_begin(void) {
+    if (!hs_page) hs_page = calloc(HC_SOFT_PAGES, sizeof *hs_page);
+    hs_now++;
+    for (size_t w = 0; w < hc_words; w++)
+        if (hc_geo[w] && atomic_load_explicit(&hs_flushed[w], memory_order_relaxed)) {
+            uint64_t f = atomic_exchange_explicit(&hs_flushed[w], 0, memory_order_acquire);
+            hc_ok[w] &= ~f;
+            for (f &= hc_geo[w]; f; f &= f - 1) {  // (memory used again: the write before this flush was no miss)
+                struct HsPage *g = &hs_page[w * 64 + (size_t)__builtin_ctzll(f)];
+                if (g->fails) *g = (struct HsPage){0};
+            }
+        }
+    int left = HC_SOFT_LOOKS;
+    for (size_t n = 0; n < hc_words && left > 0; n++, hs_look++) {
+        size_t w = hs_look % hc_words;
+        for (uint64_t m = hc_ok[w]; m; m &= m - 1) {
+            int b = __builtin_ctzll(m);
+            uint64_t p = (uint64_t)w * 64 + (uint64_t)b;
+            uint32_t h = hs_hash(p);
+            left--;
+            if (h == hs_page[p].hash || atomic_load_explicit(&hs_flushed[w], memory_order_acquire) >> b & 1) continue;
+            hs_fail(&hs_page[p], h);
+            hc_ok[w] &= ~(1ull << b);
+            hs_stat_bad++;
+        }
+    }
+}
+
+// The pages of need (a word of them) that may join the copy now
+static uint64_t hc_soft_join(size_t w, uint64_t need, int *hashes) {
+    uint64_t in = 0;
+    for (; need && *hashes > 0; need &= need - 1) {
+        int b = __builtin_ctzll(need);
+        uint64_t p = (uint64_t)w * 64 + (uint64_t)b;
+        struct HsPage *g = &hs_page[p];
+        if (!atomic_load_explicit(&hs_pool[p], memory_order_relaxed) || (!g->known && g->due && (int32_t)(g->due - hs_now) > 0)) continue;
+        uint32_t h = hs_hash(p);
+        --*hashes;
+        if (g->known || (g->due && h == g->hash)) {
+            g->hash = h, g->known = 1;
+            in |= 1ull << b;
+            hs_stat_joined++;
+        } else if (g->due) hs_fail(g, h);
+        else g->hash = h, g->due = hs_now + HC_SOFT_WAIT;
+    }
+    return in;
+}
+
 static uint64_t hc_base(int c) { return (uint64_t)c << hc_shift; }
 static uint64_t hc_chunk_size(int c) { uint64_t b = hc_base(c); return hc_nch == 1 ? hc_size : (hc_size - b < (1ull << hc_shift) ? hc_size - b : 1ull << hc_shift); }
 static bool hc_live(int c) { return atomic_load_explicit(&hc_ch[c].state, memory_order_relaxed) == HC_LIVE; }
@@ -6877,7 +6989,7 @@ static bool hc_on(void) {
     const char *e = getenv("SAVAGEWIND_VK_HEAP_COPY");
     int force = e ? atoi(e) : -1;
     uint64_t probe;
-    bool ww = plat_written_pages(HEAP_BASE, HC_PAGE, &probe, 2) >= 0;
+    bool ww = hc_soft_on() || plat_written_pages(HEAP_BASE, HC_PAGE, &probe, 2) >= 0;
     vk_tex_range_written(HEAP_BASE, HC_PAGE);  // (a texture there lost its flag to the probe)
     uint64_t vram;
     vram_device_local(NULL, NULL, &vram);
@@ -6895,7 +7007,7 @@ static bool hc_on(void) {
     LOG("[vk] heap copy in video memory: %s (%s GPU, %llu MB of video memory%s, heap %llu MB, write watch %s)\n",
         hc_state == 1 ? "on, one buffer" : hc_state == 2 ? "on, in chunks" : "off", discrete ? "discrete" : "not a discrete",
         (unsigned long long)(hc_vram >> 20), bm ? " (SAVAGEWIND_VK_HEAP_COPY_BUDGET_MB)" : "", (unsigned long long)(heap >> 20),
-        ww ? "yes" : "no");
+        hc_soft_on() ? "no, kept by the game's flushes" : ww ? "yes" : "no");
     if (hc_state == 2)
         LOG("[vk] heap copy: chunks of %u MB while video memory in use stays within %llu MB (%llu MB in use now, budget %s)\n",
             mb, (unsigned long long)(lim >> 20), (unsigned long long)(usage >> 20),
@@ -7153,10 +7265,12 @@ static void hc_list_begin(void) {
     bool remade = hc_geo_new, all = hc_all_stale;
     int full = 0;
     if (hc_geo_new) hc_spans_make();
+    int hashes = HC_SOFT_HASHES;
+    if (hc_soft) hc_soft_begin();
     if (hc_all_stale) memset(hc_ok, 0, hc_words * 8), hc_all_stale = false;
     static int peek = -1;
     if (peek < 0) peek = !getenv("SAVAGEWIND_VK_HEAP_COPY_PEEK") || atoi(getenv("SAVAGEWIND_VK_HEAP_COPY_PEEK"));
-    for (int i = 0; i < hc_nspans; i++) {
+    for (int i = 0; i < hc_nspans && !hc_soft; i++) {
         // (a write after the look is in the next list's query, as one after the query is)
         if (peek && plat_any_written(HEAP_BASE + hc_span[i].lo, hc_span[i].hi - hc_span[i].lo) == 0) continue;
         hc_stat_resets++;
@@ -7180,9 +7294,10 @@ static void hc_list_begin(void) {
         if (!need) continue;
         int c = hc_nch == 1 ? 0 : hc_word_chunk(w);
         if (!hc_live(c)) continue;  // (not held: fetched in place)
+        if (hc_soft && !(need = hc_soft_join(w, need, &hashes))) continue;
         if (c != rc) hc_copy_flush(&cb, rc >= 0 ? hc_ch[rc].buf : VK_NULL_HANDLE, rg, &nrg), rc = c;
         uint64_t base = hc_base(c);
-        hc_ok[w] |= hc_geo[w];
+        hc_ok[w] |= need;
         for (; need; need &= need - 1) {
             uint64_t off = ((uint64_t)w * 64 + (uint64_t)__builtin_ctzll(need)) * HC_PAGE;
             if (nrg && rg[nrg - 1].srcOffset + rg[nrg - 1].size == off) { rg[nrg - 1].size += HC_PAGE; continue; }
@@ -7235,6 +7350,8 @@ static void hc_list_begin(void) {
         }
         hc_stat_lists = hc_stat_bytes = hc_stat_runs = hc_stat_inplace = hc_stat_mirror = hc_stat_query_ns = hc_stat_written = 0;
         hc_stat_edge = hc_stat_nochunk = hc_stat_resets = 0;
+        if (hc_soft) LOG("[vk] heap copy kept by flushes: %llu pages joined, %llu changed with no flush so far\n", (unsigned long long)hs_stat_joined,
+                         (unsigned long long)hs_stat_bad);
     }
 }
 
@@ -7266,6 +7383,11 @@ static void hc_list_begin(void) {
 // is drawn for 2 - 3 frames only; one fetch in 32, needing three changes each within a second of the last, never marked
 // it, and with DLSS (the GPU a frame behind) each hit's effect came out stretched across the sky for a frame. A mesh
 // region a streaming pass reuses once changes in one frame, so it is still not marked (#815).
+// The samples are checked at every frame fence, not only after a real wait: with a frame rate cap the GPU has finished
+// by then, so nothing was checked (27 times in 7000 frames at 72 fps), the ring of samples filled up and no region was
+// learned. The particles of every effect share a ring of ~320 KB; a new effect moves the others' data in it, and Death
+// Mountain's cloud came out stretched for a frame at each hit (#1346). The regions beside a marked one are suspect for
+// good: the ring can cross into them.
 // SAVAGEWIND_VK_VDYN=0: off; =2: every fetch up to 4 KB copied (no learning, the cost above).
 #define VDYN_N 4096
 #define VDYN_SAMPLE_MAX 4096
@@ -7333,9 +7455,12 @@ static void vdyn_check(uint64_t seq) {
         if (framepace_loading_ui() || frame == vdyn_last[reg]) continue;
         vdyn_hits[reg] = frame - vdyn_last[reg] <= VDYN_WINDOW && vdyn_hits[reg] < 255 ? vdyn_hits[reg] + 1 : 1;
         vdyn_last[reg] = frame;
-        atomic_store_explicit(&vdyn_suspect[reg], frame + VDYN_WINDOW, memory_order_relaxed);
+        if (atomic_load_explicit(&vdyn_suspect[reg], memory_order_relaxed) != UINT64_MAX)
+            atomic_store_explicit(&vdyn_suspect[reg], frame + VDYN_WINDOW, memory_order_relaxed);
         if (vdyn_hits[reg] < VDYN_HITS) continue;
         if (atomic_exchange_explicit(&vdyn[reg], 1, memory_order_relaxed)) continue;
+        if (reg) atomic_store_explicit(&vdyn_suspect[reg - 1], UINT64_MAX, memory_order_relaxed);
+        if (reg + 1 < sizeof vdyn) atomic_store_explicit(&vdyn_suspect[reg + 1], UINT64_MAX, memory_order_relaxed);
         int n = atomic_fetch_add_explicit(&vdyn_marked, 1, memory_order_relaxed);
         if (n < 32) LOG("[vk] vertex data rewritten while read at %llx (%llu bytes): the %u KB around it copied from now on\n",
                         (unsigned long long)c->addr, (unsigned long long)c->size, 1u << (VDYN_SHIFT - 10));
@@ -7435,7 +7560,10 @@ static void race_probe_submit(uint64_t seq) {
 
 static void vdyn_reset(void) {  // (vk_exec_reset, the GPU idle: another boot, other buffers)
     pthread_mutex_lock(&vdyn_lock);
-    for (size_t i = 0; i < sizeof vdyn; i++) atomic_store_explicit(&vdyn[i], 0, memory_order_relaxed);
+    for (size_t i = 0; i < sizeof vdyn; i++) {
+        atomic_store_explicit(&vdyn[i], 0, memory_order_relaxed);
+        atomic_store_explicit(&vdyn_suspect[i], 0, memory_order_relaxed);
+    }
     memset(vdyn_hits, 0, sizeof vdyn_hits);
     memset(vdyn_last, 0, sizeof vdyn_last);
     atomic_store(&vdyn_marked, 0);
