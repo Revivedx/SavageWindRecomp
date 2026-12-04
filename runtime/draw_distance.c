@@ -344,10 +344,11 @@ void rt_tree_ranges(uint64_t tree) {
         t[i].obj = tree;
         memcpy(t[i].game, r, sizeof t[i].game);
         memcpy(t[i].set, r, sizeof t[i].set);
-    } else if (memcmp(r, t[i].set, sizeof t[i].set)) {
-        memcpy(t[i].game, r, sizeof t[i].game);
-        memcpy(t[i].set, r, sizeof t[i].set);
     }
+    // (each range on its own: the game writes the first three again and leaves the other two, which taken as new here
+    //  were scaled again every time, up to infinity)
+    for (int k = 0; k < 5; k++)
+        if (memcmp(&r[k], &t[i].set[k], sizeof r[k])) t[i].game[k] = t[i].set[k] = r[k];
     // Where they fade in (the first two) stays the game's (100-200 m) at every level. Actor trees made farther out
     // overlap them for longer, but there is always a tree drawn while the game makes the actors entering range a few at
     // a time: with the fade-in moved out with the actors (High: 160-320 m), a tree inside 160 m whose actor was not made

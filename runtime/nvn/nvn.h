@@ -160,7 +160,8 @@ void backend_init(void);
 void backend_execute(uint64_t handle);            // run a recorded command list
 void backend_present(NvnTexture *tex);            // show a texture in the window
 void backend_texture_destroyed(NvnTexture *tex);
-void backend_pool_written(uint64_t addr, uint64_t size);
+void backend_pool_written(uint64_t addr, uint64_t size);  // the game flushed its CPU writes there
+void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags);  // (flags: NVNmemoryPoolFlags)
 void backend_debug_copies_at(uint64_t addr);  // (debugging) log the recent texture-to-buffer copies that wrote addr
 void nvn_debug_textures_at(uint64_t addr);    // (objects.c, debugging) log the textures whose storage holds addr
 

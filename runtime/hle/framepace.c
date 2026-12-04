@@ -178,6 +178,14 @@ bool framepace_dlc_ui(void) { return screen_up(0x3f); }  // (screen 0x3f)
 
 // (screen 0x55: the loading screen with its tip, up from a load's start until its fade into the game is over)
 bool framepace_loading_ui(void) { return screen_up(0x55); }
+// The loading screen hides the world: not while its black fades in over it or out again (screen 0x4e, the black: 1 coming,
+// 2 up, 3 going). A wider window goes to 16:9 and back behind it: at the screen's start the world narrowed before the
+// black had covered it (#1243).
+bool framepace_loading_black(void) {
+    uint64_t black = screen_at(0x4e);
+    int state = black ? VF(uint8_t, black, 0xfe) : 0;
+    return framepace_loading_ui() && state != 1 && state != 3;
+}
 
 // (pause state 2: the pause menu's pages and the map; 4 is the quick menus over the game)
 bool framepace_menu_ui(void) { return *(uint32_t *)(uintptr_t)PAUSE_STATE == 2; }

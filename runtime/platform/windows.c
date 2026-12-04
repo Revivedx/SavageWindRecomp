@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdatomic.h>
@@ -672,12 +673,22 @@ static LONG WINAPI unhandled_filter(EXCEPTION_POINTERS *ep) {
     rt_fault_report(what, fa, ep->ContextRecord->Rip, lr);
 }
 
+// abort() not from FATAL (an uncaught C++ exception, a library's own check): the process ended in ucrtbase with code
+// c0000409 and nothing in the log (#1405). Where it was called from, as for any other crash.
+static void on_abort(int sig) {
+    (void)sig;
+    signal(SIGABRT, SIG_DFL);
+    extern _Noreturn void rt_fatal_trace(void);
+    fprintf(stderr, "FATAL: abort() called (a C++ exception, out of memory or a library's own check)\n");
+}
+
 void plat_crash_handler_install(void) {
     ULONG guarantee = 64 << 10;  // room for the report after a stack overflow
     SetThreadStackGuarantee(&guarantee);
     if (g_report_crashes) return;
     g_report_crashes = true;
     SetUnhandledExceptionFilter(unhandled_filter);
+    signal(SIGABRT, on_abort);
 }
 
 // ---- POSIX shims (win_compat.h)

@@ -2615,7 +2615,7 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     case 1: {  // Write(option, offset, size) <- A
-        if (f->fd < 0 || (bench_active() && is_save_path(f->path))) break;
+        if (f->fd < 0 || (is_save_path(f->path) && bench_drops_save())) break;
         int64_t off = IN(int64_t, 8), size = IN(int64_t, 16);
         IpcBuf *a = in_buf(req, 0);
         if (strstr(f->path, "savedata"))
@@ -2630,12 +2630,12 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     case 2:  // Flush
-        if (f->fd >= 0 && f->written && !(bench_active() && is_save_path(f->path)) && !flush_later(f->path))
+        if (f->fd >= 0 && f->written && !(is_save_path(f->path) && bench_drops_save()) && !flush_later(f->path))
             fsync(f->fd);  // (its result unread, as before)
         f->written = false;
         break;
     case 3: {
-        if (f->fd < 0 || (bench_active() && is_save_path(f->path))) break;
+        if (f->fd < 0 || (is_save_path(f->path) && bench_drops_save())) break;
         int tries = 0, r;
         while ((r = ftruncate(f->fd, IN(int64_t, 0))) && fs_retry(&tries, "resize", f->path)) {}
         if (r) resp->result = errno_result();
@@ -2729,8 +2729,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         LOG("[fs] save: %s %s%s%s\n", req->cmd == 13 ? "clean dir" : what[req->cmd], p,
             req->cmd == 5 || req->cmd == 6 ? " -> " : "", req->cmd == 5 || req->cmd == 6 ? p2 : "");
     }
-    if (bench_active() && is_save_path(p) &&
-        (req->cmd <= 6 || req->cmd == 13 || (req->cmd == 8 && (IN(uint32_t, 0) & 2)))) {
+    if (is_save_path(p) && (req->cmd <= 6 || req->cmd == 13 || (req->cmd == 8 && (IN(uint32_t, 0) & 2))) && bench_drops_save()) {
         if (req->cmd == 8) {
             HostFile *f = calloc(1, sizeof *f);
             f->fd = -1;

@@ -519,6 +519,7 @@ void renderer_mark_gpu_owned(NvnTexture *t) { tex_backend(t)->gpu_owned = true; 
 bool renderer_is_gpu_owned(NvnTexture *t) { return tex_backend(t)->gpu_owned; }
 
 void backend_pool_written(uint64_t addr, uint64_t size) { (void)addr; (void)size; }
+void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags) { (void)addr; (void)size; (void)flags; }
 void backend_debug_copies_at(uint64_t addr) { (void)addr; }
 
 // Host-produced texel data (decoded video): upload straight into the Metal texture.
