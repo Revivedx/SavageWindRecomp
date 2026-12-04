@@ -514,7 +514,7 @@ static int seed_add_jobs(Jobs *J, const SaSet *set, const uint8_t *recs, int nre
 
 // The seed's records into the pipeline list, by the ids their translations have with this translator
 static int seed_import(const SaSet *set, const uint8_t *recs, int nrecs) {
-    int added = 0;
+    int added = 0, rekeyed = 0;
     for (int i = 0; i < nrecs; i++) {
         uint32_t kind;
         uint64_t code[2], id[2] = {0, 0};
@@ -528,7 +528,21 @@ static int seed_import(const SaSet *set, const uint8_t *recs, int nrecs) {
                 id[k] = vk_translate_id_for(set->shaders[sh].code, set->shaders[sh].max_size, stage, &key[k]);
         }
         if (id[0] && (kind != 1 || id[1]) && vk_pso_add((int)kind, id[0], id[1], state, kind == 1 ? vk_pso_state_size() : 12)) added++;
+        // and with the fragment shader this device translates for that draw (an integer output into an integer view:
+        // exec.c vk_pso_fragment_key), translated now so that the pre-warm finds it
+        ShaderKey fk = key[1];
+        int fs = kind == 1 && id[0] && id[1] ? shader_archive_find(set, code[1]) : -1;
+        if (fs >= 0 && vk_pso_fragment_key(state, vk_pso_state_size(), &fk)) {
+            char why[300] = "";
+            maxwell_gmem_base = HEAP_BASE;  // (as worker: global memory relative to the guest heap)
+            maxwell_gmem_size = HEAP_MAX;
+            uint64_t fid = vk_precompile_one(set->shaders[fs].code, set->shaders[fs].max_size, STAGE_FRAGMENT, &fk, why, sizeof why) >= 0
+                               ? vk_translate_id_for(set->shaders[fs].code, set->shaders[fs].max_size, STAGE_FRAGMENT, &fk) : 0;
+            if (fid && vk_pso_add((int)kind, id[0], fid, state, vk_pso_state_size())) rekeyed++;  // (not in added: that counts the seed's own records)
+            else if (!fid) LOG("[precompile] pipeline seed: fragment shader %016llx as drawn here: %s\n", (unsigned long long)code[1], why);
+        }
     }
+    if (rekeyed) LOG("[precompile] pipeline seed: %d records also with the fragment shader as this device draws it\n", rekeyed);
     vk_pso_flush();
     return added;
 }
