@@ -5038,7 +5038,7 @@ static void resolve_feedback(Prog *pr) {
             if (new_frames < 0) { const char *e = getenv("SAVAGEWIND_VK_ONCE_NEW_FRAMES"); new_frames = e && atoi(e) > 0 ? atoi(e) : 60; }
             if (pass_reader < 0) {
                 const char *e = getenv("SAVAGEWIND_VK_ONCE_PASS_READER");
-                pass_reader = e ? atoi(e) != 0 : !g_vk.is_mali;  // (Mali: its pass restarts cost most, #332)
+                pass_reader = e ? atoi(e) != 0 : g_vk.props.vendorID == 0x1002;  // (AMD only: 9 copies of the scene more a frame, ~4 ms on an Iris Xe, #1489)
                 if (once) LOG("[vk] once-a-frame snapshots: a new copy for each shader's first stale read in a frame, same pass too: %s\n",
                               pass_reader ? "on" : "off");
             }
@@ -12437,7 +12437,9 @@ static TexBackend *dlss_scene(VkCommandBuffer cb, TexBackend *color, uint32_t ow
         if (md && !strcmp(md, "off")) jx = jy = 0;
         else if (md && strlen(md) == 2) jx *= md[0] == 'n' ? -1 : 1, jy *= md[1] == 'n' ? -1 : 1;
     }
+    ck_mark(cb, "DLSS", color->width, color->height, 0, 0, 0, 0);  // (a loss in NGX's own work: its mark begun, the next not)
     bool ok = vk_dlss_apply(cb, color, db, mv, bias, o, (unsigned)upscale_quality_now(), jx, jy, sx, sy, reset);
+    ck_mark(cb, "after DLSS", color->width, color->height, 0, 0, 0, 0);
     // (the next frames' jitter sequence: 8 x the upscale's area, NVIDIA's recommended length)
     float area = (float)ow * (float)oh / ((float)w * (float)h);
     rt_jitter_set_phases((uint32_t)ceilf(8.0f * (area > 1 ? area : 1)));
