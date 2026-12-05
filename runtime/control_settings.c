@@ -35,7 +35,7 @@ static const Setting settings[] = {
     I(frame_gen, 0, FG_COUNT - 1, "off|fsr3|dlss"), I(frame_gen_mult, FG_MULT_MIN, FG_MULT_MAX, NULL),
     F(volume, 0, 2), I(audio_output, 0, AUDIO_OUT_COUNT - 1, "stereo|surround_51|headphones_3d"),
     B(reverb), B(movie_audio), B(mute_unfocused),
-    I(shrine_sensor_volume, 0, 100, NULL), I(music_volume, 0, 100, NULL), B(amiibo_random_uid),
+    I(shrine_sensor_volume, 0, 100, NULL), I(music_volume, 0, 100, NULL), B(unlimited_amiibo),
     I(perf_overlay, 0, PERF_FULL, "off|fps|full"), I(fps_limit, 0, 360, NULL), B(fps_display),
     I(vsync, 0, VSYNC_COUNT - 1, "on|fast|adaptive|off"), B(dpad_move), B(menu_wrap), B(menu_xbox_ab), B(freecam_sticks), B(guide_menu_button),
     B(controller_unfocused), B(prompts_follow), B(rumble),

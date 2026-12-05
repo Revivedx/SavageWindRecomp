@@ -72,6 +72,10 @@ uint32_t rt_stamina(uint32_t oldv, uint32_t newv) {
 // any (tools/patches.py _remove_arrows). One arrow is still needed to shoot.
 int rt_infinite_arrows(void) { return g_settings.infinite_arrows; }
 
+// Unlimited amiibo usage: every scan is the first of a new day to the game (tools/patches.py _amiibo_new_day), and the
+// figure keeps its own serial number, which is also what ties Epona to it.
+int rt_unlimited_amiibo(void) { return g_settings.unlimited_amiibo; }
+
 // Enemy HP numbers (tools/patches.py _enemy_hp_numbers): the Champion's Tunic is what normally makes the enemy health
 // gauge print its numbers (Armor_116_Upper and its four upgraded forms, Armor_148 to 151). The gauge's update reads the
 // "show the numbers" flag from its per-enemy data and skips the text when it is clear (1.9.0 0x7000e1bf74: ldrb w20,
