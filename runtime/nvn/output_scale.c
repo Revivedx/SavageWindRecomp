@@ -499,11 +499,12 @@ void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o) {
     bool movie = __atomic_load_n(&g_movie_playing, __ATOMIC_RELAXED) > 0;
     bool cutscene = g_settings.cutscenes_16_9 && framepace_in_event() && !framepace_dialogue_ui();
     extern bool ui_scope_frame_up(void);  // (runtime/ui_layout.c: the scope's frame covers 16:9 only, #1189)
-    bool scope = shape < 1 && ui_scope_frame_up();
+    bool scope = ui_scope_frame_up();
     // The Camera rune open: its pictures are the 16:9 frame, which a wider or taller view came out squeezed or
-    // stretched in (5120x1440, #1251); while it is up the view is 16:9 with bars, as the picture will be
+    // stretched in (5120x1440, #1251); while it is up the view is 16:9 with bars, as the picture will be. On a wider
+    // window too: its frame is laid out for 16:9, and HUD at edges took its corners out to the window's (#1355).
     extern bool rt_camera_rune_active(void);  // (runtime/camera_stealth.c)
-    bool camera = shape < 1 && rt_camera_rune_active();  // (a wider window's targets are made wider: see exec.c)
+    bool camera = rt_camera_rune_active();
     bool reshape = reshape_allowed && fabs(shape - 1.0) > 0.005 && !title_fit && !movie && !cutscene && !scope && !camera &&
                    (shape < 1 || !framepace_loading_black());
     if (!reshape) shape = 1.0;

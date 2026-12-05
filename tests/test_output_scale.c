@@ -197,19 +197,21 @@ int main(void) {
     output_scale(1280, 800, true, &o);
     near(o.shape, .9);
     in_event = false; in_dialogue = false; g_settings.cutscenes_16_9 = false;
-    // The scope's frame up (#1189): 16:9 with bars on a taller window; a wider one keeps filling
+    // The scope's frame up (#1189): 16:9 with bars on a taller window, and on a wider one (#1355)
     scope_up = true;
     output_scale(1280, 800, true, &o);
     near(o.shape, 1); near(o.vh, 720); near(o.vy, 40);
     output_scale(2560, 1080, true, &o);
-    assert(o.shape > 1.3);
+    near(o.shape, 1); near(o.vw, 1920); near(o.vx, 320);
     scope_up = false;
+    output_scale(2560, 1080, true, &o);
+    assert(o.shape > 1.3);
     output_scale(1280, 800, true, &o);
     near(o.shape, .9);
-    // The Camera rune up (#1251): 16:9 with bars on a taller window, as its pictures are
+    // The Camera rune up (#1251, #1355): 16:9 with bars, as its pictures are, on a taller window and a wider one
     camera_up = true;
     output_scale(5120, 1440, true, &o);
-    assert(o.shape > 1.5);  // (a wider window keeps filling: its photo is cropped instead)
+    near(o.shape, 1); near(o.vw, 2560); near(o.vx, 1280);
     output_scale(1280, 800, true, &o);
     near(o.shape, 1); near(o.vh, 720); near(o.vy, 40);
     camera_up = false;
