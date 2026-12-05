@@ -38,6 +38,27 @@ static void native_pane(Cpu *c) {
 static Cpu *status_part;
 static void native_status_layout(Cpu *c) { (void)c; assert(rt_ui_layout_pane_draw(status_part, native_pane)); }
 
+// A pane tree drawn as ui2d does: each pane's draw enters the gate, then draws its children (+0x20 list head, +0x28
+// first link, links 8 bytes into each child, +8 in a link the next)
+static void native_tree_pane(Cpu *c) {
+    if (rt_ui_layout_pane_draw(c, native_tree_pane)) return;
+    calls++;
+    uint64_t head = c->x[0] + 0x20;
+    for (uint64_t link = LD64(c->x[0] + 0x28); link && link != head; link = LD64(link + 8)) {
+        Cpu child = *c; child.x[0] = link - 8;
+        native_tree_pane(&child);
+    }
+}
+static Cpu *tree_root;
+static void native_tree_layout(Cpu *c) { (void)c; native_tree_pane(tree_root); }
+static void tree_pane(uint64_t pane, const char *name, float x, uint64_t first_child, uint64_t next) {
+    memcpy((void *)(uintptr_t)(pane + 0xb8), name, strlen(name) + 1);
+    memcpy((void *)(uintptr_t)(pane + 0x7c), &x, 4);
+    ST8(pane + 0x58, 1);
+    ST64(pane + 0x28, first_child ? first_child + 8 : pane + 0x20);
+    ST64(pane + 0x10, next);
+}
+
 static CmdRec *rec_at(uint64_t at) {
     CmdRec *r = (CmdRec *)(uintptr_t)at;
     return r->op == CMD_JUMP ? (CmdRec *)(uintptr_t)r->x[0] : r;
@@ -225,6 +246,111 @@ int main(void) {
         at = cb->mem + cb->used; rt_ui_layout_draw(&c3d, native_draw);
         assert(scope_at(at) == (UI_LAYOUT_HUD | HUD_WORLD_3D));
         g_settings.wide_view = false;
+        // Mirrored world: each of the root's children (a marker over the world) is drawn in a HUD_MIRROR scope with its
+        // x in layout units; the panes under it are drawn in it, a hidden marker not at all. A group at the root's
+        // place (one child per enemy or NPC) is no marker: each of its children is.
+        uint64_t layout = base + 0xc000, root = base + 0xc100, m1 = base + 0xc300, m1_child = base + 0xc500;
+        uint64_t m2 = base + 0xc700, m3 = base + 0xc900, tree_wrapper = base + 0xcb00;
+        uint64_t group = base + 0xcd00, g1 = base + 0xcf00, g2 = base + 0xd100;
+        ST64(screen3d + 0x30, layout); ST64(layout + 0x18, root); ST64(tree_wrapper + 0xb0, commands);
+        tree_pane(root, "RootPane", 0, m1, 0);
+        tree_pane(m1, "N_Marker_00", 200, m1_child, m2 + 8);
+        tree_pane(m1_child, "T_Name_00", 300, 0, m1 + 0x20);
+        tree_pane(m2, "N_Marker_01", -50, 0, group + 8);
+        tree_pane(group, "N_Group_00", 0, g1, m3 + 8);
+        tree_pane(g1, "Pa_Npc_00", 137, 0, g2 + 8);
+        tree_pane(g2, "Pa_Npc_01", -40, 0, group + 0x20);
+        tree_pane(m3, "N_EnemyGauge_00", 10, 0, root + 0x20);
+        Cpu root_cpu = {0}; root_cpu.x[0] = root; root_cpu.x[2] = tree_wrapper; tree_root = &root_cpu;
+        g_settings.mirrored_world = true; g_settings.hud_hide_enemy_bars = true;
+        previous_calls = calls; at = cb->mem + cb->used;
+        rt_ui_layout_draw(&c3d, native_tree_layout);
+        assert(calls == previous_calls + 7);  // (the root, the markers, the one's text and the group; not the gauge)
+        r = rec_at(at); assert(r->x[0] == UI_LAYOUT_HUD);
+        r = rec_at((uint64_t)(uintptr_t)r + r->size);
+        assert(r->op == CMD_UI_SCOPE && r->x[0] == (UI_LAYOUT_HUD | HUD_MIRROR) && hud_anchor_float(r->x[1]) == 200);
+        r = rec_at((uint64_t)(uintptr_t)r + r->size); assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+        r = rec_at((uint64_t)(uintptr_t)r + r->size);
+        assert(r->op == CMD_UI_SCOPE && r->x[0] == (UI_LAYOUT_HUD | HUD_MIRROR) && hud_anchor_float(r->x[1]) == -50);
+        r = rec_at((uint64_t)(uintptr_t)r + r->size); assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+        r = rec_at((uint64_t)(uintptr_t)r + r->size);
+        assert(r->op == CMD_UI_SCOPE && r->x[0] == (UI_LAYOUT_HUD | HUD_MIRROR) && hud_anchor_float(r->x[1]) == 137);
+        r = rec_at((uint64_t)(uintptr_t)r + r->size); assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+        r = rec_at((uint64_t)(uintptr_t)r + r->size);
+        assert(r->op == CMD_UI_SCOPE && r->x[0] == (UI_LAYOUT_HUD | HUD_MIRROR) && hud_anchor_float(r->x[1]) == -40);
+        r = rec_at((uint64_t)(uintptr_t)r + r->size); assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+        r = rec_at((uint64_t)(uintptr_t)r + r->size); assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+        assert(!layout_mirror && !mirror_level && !mirror_inside && !mirror_entry);
+        g_settings.mirrored_world = false; g_settings.hud_hide_enemy_bars = false;
+        ST64(slots + 8 * 0x2, 0);
+        // The marker at 200 goes to -200, its text 100 to its right stays 100 to its right: 300 -> -100. A view's x
+        // translation moves in layout units, text's projected one by the 16:9 projection's m00.
+        float view[12] = {1, 0, 0, 300, 0, 1, 0, 0, 0, 0, 1, -989};
+        hud_mirror_view(view, hud_mirror_dx(200));
+        assert(view[3] == -100);
+        float text[16] = {HUD_M00, 0, 0, HUD_M00 * 300, 0, -2.7474774f, 0, 0, 0, 0, -1, 0, 0, 0, 0, 989};
+        hud_mirror_matrix(text, hud_mirror_dx(200));
+        assert(fabsf(text[3] / HUD_M00 + 100) < 1e-3f);
+    }
+    // Mirrored world on the full world map (AppMap, paused): its layout's scope carries HUD_MAP, and its markers are
+    // drawn in HUD_MIRROR scopes as MainScreen3D_00's. A null container is descended even away from its parent's place
+    // (it may carry the map's scroll): each icon in it is a marker of its own. The cursor is one marker with its caption;
+    // the Sheikah Sensor's panel is not one.
+    {
+        uint64_t layout = base + 0xe300, root = base + 0xd300, icons = base + 0xd500, shrine = base + 0xd700;
+        uint64_t tower = base + 0xd900, cursor = base + 0xdb00, caption = base + 0xdd00, sensor = base + 0xdf00;
+        uint64_t sensor_all = base + 0xe100, tree_wrapper = base + 0xcb00;
+        ST64(slots + 8 * 0x25, 0); ST64(slots + 8 * 0x2a, screen); ST64(screen + 0x3640, 0);
+        ST64(screen + 0x30, layout); ST64(layout + 0x18, root);
+        tree_pane(root, "RootPane", 0, icons, 0);
+        tree_pane(icons, "N_Icon_00", 75, shrine, cursor + 8);
+        tree_pane(shrine, "Pa_Dungeon_00", 120, 0, tower + 8);
+        tree_pane(tower, "Pa_Tower_00", -310, 0, icons + 0x20);
+        tree_pane(cursor, "Pa_Cursor_00", 42, caption, sensor + 8);
+        tree_pane(caption, "T_Caption_00", 90, 0, cursor + 0x20);
+        tree_pane(sensor, "Pa_SensorBox_00", 400, sensor_all, root + 0x20);
+        tree_pane(sensor_all, "N_All_00", 400, 0, sensor + 0x20);
+        Cpu root_cpu = {0}; root_cpu.x[0] = root; root_cpu.x[2] = tree_wrapper; tree_root = &root_cpu;
+        pause_menu = true;
+        at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_tree_layout);
+        assert(scope_at(at) == UI_LAYOUT_MENU);  // (Mirrored world off: as before)
+        g_settings.mirrored_world = true;
+        previous_calls = calls; at = cb->mem + cb->used;
+        rt_ui_layout_draw(&c, native_tree_layout);
+        assert(calls == previous_calls + 8);  // (every pane drawn once)
+        const unsigned map = UI_LAYOUT_MENU | HUD_MAP, marker = map | HUD_MIRROR;
+        r = rec_at(at); assert(r->op == CMD_UI_SCOPE && r->x[0] == map);
+        const float anchors[3] = {120, -310, 42};
+        for (int i = 0; i < 3; i++) {
+            r = rec_at((uint64_t)(uintptr_t)r + r->size);
+            assert(r->op == CMD_UI_SCOPE && r->x[0] == marker && hud_anchor_float(r->x[1]) == anchors[i]);
+            r = rec_at((uint64_t)(uintptr_t)r + r->size); assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+        }
+        r = rec_at((uint64_t)(uintptr_t)r + r->size); assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+        assert(!layout_mirror && !mirror_level && !mirror_inside && !mirror_entry);
+        // The minimap (the same screen in play): the same markers, in its own HUD_MINIMAP scope (exec.c moves them about
+        // the minimap's centre, not the screen's); with Mirrored world off, the HUD's scope as before
+        pause_menu = false;
+        previous_calls = calls; at = cb->mem + cb->used;
+        rt_ui_layout_draw(&c, native_tree_layout);
+        assert(calls == previous_calls + 8);
+        const unsigned mini = UI_LAYOUT_HUD | HUD_MINIMAP, mini_marker = mini | HUD_MIRROR;
+        r = rec_at(at); assert(r->op == CMD_UI_SCOPE && r->x[0] == mini);
+        for (int i = 0; i < 3; i++) {
+            r = rec_at((uint64_t)(uintptr_t)r + r->size);
+            assert(r->op == CMD_UI_SCOPE && r->x[0] == mini_marker && hud_anchor_float(r->x[1]) == anchors[i]);
+            r = rec_at((uint64_t)(uintptr_t)r + r->size); assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+        }
+        r = rec_at((uint64_t)(uintptr_t)r + r->size); assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+        assert(!layout_mirror && !mirror_level && !mirror_inside && !mirror_entry);
+        // An icon 40 right of a minimap centred at 500 goes 40 left of it: its view 540 -> 460
+        float mini_view[12] = {1, 0, 0, 540, 0, 1, 0, 0, 0, 0, 1, -989};
+        hud_mirror_view(mini_view, hud_mirror_dx(540 - 500));
+        assert(mini_view[3] == 460);
+        g_settings.mirrored_world = false;
+        at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_tree_layout);
+        assert(scope_at(at) == UI_LAYOUT_HUD);
+        ST64(screen + 0x30, 0); ST64(slots + 8 * 0x2a, 0); ST64(slots + 8 * 0x25, screen);
     }
     for (int i = 0; i < 40; i++) hud_scope_enter(&scope, UI_LAYOUT_CONTEXT);
     for (int i = 0; i < 40; i++) hud_scope_leave(&scope);

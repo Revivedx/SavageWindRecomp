@@ -164,3 +164,5 @@ void nvn_debug_textures_at(uint64_t addr);    // (objects.c, debugging) log the 
 
 // A host-only balanced UI scope. kind0 pops the executing scope; no guest command-memory cost.
 bool nvn_ui_scope(uint64_t commands, unsigned kind);
+// ... with a value of the scope's own in the record's x[1] (HUD_MIRROR: its anchor, hud_scale.h hud_anchor_bits)
+bool nvn_ui_scope_at(uint64_t commands, unsigned kind, uint64_t arg);

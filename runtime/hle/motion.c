@@ -1186,6 +1186,20 @@ static int source(double dt, Mat m) {
     return 0;
 }
 
+// Mirrored world (Gameplay page): the scene is flipped left to right (runtime/nvn/vulkan/exec.c scene_post), so the
+// game gets the controller's mirror image, the reflection X -> -X on both the world's and the controller's axes: a
+// turn about Z (left / right) or Y (leaning) goes the other way, one about X (up / down) stays. So the direction's
+// entries that pair X with Y or Z change sign, as does the acceleration's X (a vector) and the angular velocity's and
+// angle's Y and Z (turns, which a reflection flips as a whole besides). Every source alike: the sensors at a shrine
+// apparatus and in motion aiming, the virtual controller (mouse, gyro keys, drag, sticks), a script.
+static void mirror(SixAxisState *st) {
+    static const float sx[3] = {-1, 1, 1};
+    st->acc[0] = -st->acc[0];
+    for (int i = 1; i < 3; i++) st->gyro[i] = -st->gyro[i], st->angle[i] = -st->angle[i];
+    for (int i = 0; i < 3; i++)
+        for (int k = 0; k < 3; k++) st->dir[i][k] *= sx[i] * sx[k];
+}
+
 static void fill(SixAxisState *st, Mat m, const double gyro[3], const double lin[3]) {
     for (int i = 0; i < 3; i++) {
         st->acc[i] = (float)(-m[2][i] + lin[i]);
@@ -1193,6 +1207,7 @@ static void fill(SixAxisState *st, Mat m, const double gyro[3], const double lin
         st->angle[i] = (float)s.angle[i];
         for (int k = 0; k < 3; k++) st->dir[i][k] = (float)m[k][i];
     }
+    if (g_settings.mirrored_world) mirror(st);
     // (an identity direction means "no data" to the game: lying exactly flat and facing ahead, turn it a hair)
     static const float id[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     if (!memcmp(st->dir, id, sizeof id)) st->dir[0][1] = 1e-6f, st->dir[1][0] = -1e-6f;

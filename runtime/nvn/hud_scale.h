@@ -4,6 +4,8 @@
 // screen a point p goes to anchor + (p - anchor) x s.
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
 #include <math.h>
 
 // The anchor of a pane centred at c, on a screen from -edge to edge
@@ -183,12 +185,32 @@ static inline double hud_edge_scissor_dy(double y_center, double gh, double shap
 // icon and each count went to the anchor of the zone it was in, so at another HUD size the column broke apart and
 // icons left their counts (#913). The scope marker carries the part's layout kind (UI_LAYOUT_*, ui_layout.h) in the low
 // bits and its anchor, -1, 0 or 1 on each axis, above them.
-enum { HUD_KIND_MASK = 0xf, HUD_GROUP = 0x10, HUD_WORLD_3D = 0x200, HUD_MARKERS = 0x400 };  // (HUD_MARKERS: MainScreen3D, the names and markers over the world's people)
+// (HUD_MARKERS: MainScreen3D, the names and markers over the world's people; HUD_MIRROR, HUD_MAP, HUD_MINIMAP:
+// Mirrored world, ui_layout.c ui_mirror_marker)
+enum { HUD_KIND_MASK = 0xf, HUD_GROUP = 0x10, HUD_WORLD_3D = 0x200, HUD_MARKERS = 0x400, HUD_MIRROR = 0x800,
+       HUD_MAP = 0x1000, HUD_MINIMAP = 0x2000 };
 static inline unsigned hud_group_kind(unsigned kind, int ax, int ay) {
     return HUD_GROUP | (kind & HUD_KIND_MASK) | (unsigned)(ax + 1) << 5 | (unsigned)(ay + 1) << 7;
 }
 static inline int hud_group_ax(unsigned kind) { return (int)(kind >> 5 & 3) - 1; }
 static inline int hud_group_ay(unsigned kind) { return (int)(kind >> 7 & 3) - 1; }
+
+// Gameplay > Mirrored world (ui_layout.c ui_mirror_marker): the scene is flipped after the game draws it, the HUD isn't.
+// A marker over the world (a subtree of MainScreen3D_00, scope HUD_MIRROR) goes to the mirrored side of the screen
+// about its root's x in layout units (the anchor, the scope's second value), its own panes and text unflipped: every
+// pane of it moves by -2 x anchor, in the layer's view, before the other HUD changes (wide view's world_pos too, which
+// scales the moved translation as it does the game's). The HUD layers' projection is 40 degrees at 16:9, x = HUD_M00 x
+// / -z: a matrix with it in it (text: projection x view) moves by HUD_M00 x dx, a pane's view (3 x 4 rows) by dx.
+// The full world map's markers (AppMap's, the layout's scope marked HUD_MAP) the same way, about the screen's centre
+// where exec.c flips the map's terrain, and only over a frame's terrain that was flipped. The HUD minimap's (AppMap's
+// in play, HUD_MINIMAP) about the minimap's centre instead, where exec.c flips its terrain capture: the anchor less the
+// centre.
+#define HUD_M00 (2.7474774f * 9.0f / 16.0f)
+static inline uint64_t hud_anchor_bits(float x) { uint32_t u; memcpy(&u, &x, 4); return u; }
+static inline float hud_anchor_float(uint64_t bits) { uint32_t u = (uint32_t)bits; float x; memcpy(&x, &u, 4); return x; }
+static inline float hud_mirror_dx(float anchor) { return -2 * anchor; }
+static inline void hud_mirror_view(float *v, float dx) { v[3] += dx; }
+static inline void hud_mirror_matrix(float *m, float dx) { m[3] += HUD_M00 * dx; }
 // On windows wider than 16:9 (shape > 1), outer horizontal anchors move from the 16:9 edge (1/shape) to the window edge (1)
 static inline float hud_edge_dx(float ax, float edge_x, float shape) {
     if (shape <= 1 || edge_x <= 0) return 0;

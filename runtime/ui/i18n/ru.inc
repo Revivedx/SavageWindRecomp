@@ -1531,6 +1531,8 @@ T("Keep crouch after camera", "Оставаться в приседе после
 T("Return to crouching after closing the Camera rune if you were crouched when opening it.", "Возвращает Линка в присед после закрытия фотоаппарата, если он присел до его открытия.")
 T("Day/night cycle length", "Длительность цикла дня и ночи")
 T("Real time for a full day and night while the in-game clock runs.", "Реальное время полного дня и ночи, пока идут игровые часы.")
+T("Mirrored world", "Зеркальный мир")
+T("Flips the whole world left to right, and swaps left and right on the controls to match.", "Отражает весь мир слева направо и соответственно меняет местами лево и право в управлении.")
 T("%d min", "%d мин")
 T("Stars", "Звёзды")
 T("Bright", "Яркие")
