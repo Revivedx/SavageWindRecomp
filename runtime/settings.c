@@ -38,6 +38,8 @@ Settings g_settings = {
     .game_speed = 100,
     .damage_taken = 100,
     .damage_dealt = 100,
+    .perfect_dodge_window = 100,
+    .perfect_guard_window = 100,
     .colour_vision_strength = COLOUR_VISION_STRENGTH_DEFAULT,
     .weapon_wear = 100,
     .item_multiplier = 1,
@@ -771,6 +773,8 @@ void settings_load(void) {
         else if (!strcmp(key, "rune_no_cd")) g_settings.rune_no_cd = atoi(val) != 0;
         else if (!strcmp(key, "damage_taken")) g_settings.damage_taken = atoi(val);  // (percent)
         else if (!strcmp(key, "damage_dealt")) g_settings.damage_dealt = atoi(val);
+        else if (!strcmp(key, "perfect_dodge_window")) g_settings.perfect_dodge_window = atoi(val);  // (percent)
+        else if (!strcmp(key, "perfect_guard_window")) g_settings.perfect_guard_window = atoi(val);
         else if (!strcmp(key, "toggle_zl")) g_settings.toggle_zl = atoi(val) != 0;
         else if (!strcmp(key, "guard_crouch") || !strcmp(key, "guard_scope")) {
             int mode = atoi(val);
@@ -917,6 +921,10 @@ void settings_load(void) {
     g_settings.rumble_strength = CLAMP(g_settings.rumble_strength, RUMBLE_STRENGTH_MIN, RUMBLE_STRENGTH_MAX);
     g_settings.weapon_wear = CLAMP(g_settings.weapon_wear, WEAPON_WEAR_MIN, WEAPON_WEAR_MAX);
     if (g_settings.no_weapon_wear) g_settings.weapon_wear = 0;  // (Unbreakable weapons is Weapon wear's Fairy, 0x)
+    if (g_settings.perfect_dodge_window < 100 || g_settings.perfect_dodge_window > PERFECT_DODGE_WINDOW_MAX)
+        g_settings.perfect_dodge_window = 100;
+    if (g_settings.perfect_guard_window < 100 || g_settings.perfect_guard_window > PERFECT_GUARD_WINDOW_MAX)
+        g_settings.perfect_guard_window = 100;
     if (g_settings.item_multiplier != 2 && g_settings.item_multiplier != 4 && g_settings.item_multiplier != 8)
         g_settings.item_multiplier = 1;
 #undef CLAMP
@@ -1142,6 +1150,8 @@ bool settings_save_to(const char *path) {
     fprintf(f, "rune_no_cd = %d\n", g_settings.rune_no_cd);
     fprintf(f, "damage_taken = %d\n", g_settings.damage_taken);
     fprintf(f, "damage_dealt = %d\n", g_settings.damage_dealt);
+    fprintf(f, "perfect_dodge_window = %d\n", g_settings.perfect_dodge_window);
+    fprintf(f, "perfect_guard_window = %d\n", g_settings.perfect_guard_window);
     fprintf(f, "toggle_zl = %d\n", g_settings.toggle_zl ? 1 : 0);
     fprintf(f, "guard_crouch = %d\n", g_settings.guard_crouch);
     fprintf(f, "guard_scope = %d\n", g_settings.guard_scope);

@@ -312,6 +312,8 @@ typedef struct {
     bool rune_no_cd;         // Sheikah Slate runes can be used again at once (assists.c rt_rune_no_cd)
     int damage_taken;        // percent of the damage Link takes (DAMAGE_CHOICES)
     int damage_dealt;        // percent of the damage everything else takes (DAMAGE_CHOICES)
+    int perfect_dodge_window;  // percent of the game's JustAvoidTime (Accessibility > Perfect dodge window)
+    int perfect_guard_window;  // percent of the game's 4-frame guard-just window (Accessibility > Perfect guard window)
     bool toggle_zl;          // press ZL once in play to hold shield / focus; press again to release (hle/input.c)
     int guard_crouch, guard_scope;  // GUARD_ACTION_* modes for Crouch and Scope
     bool toggle_zr;          // press ZR once in play to draw / hold bow; press again to release (hle/input.c)
@@ -372,6 +374,10 @@ const char *settings_file(void);  // savagewind.ini, or SAVAGEWIND_SETTINGS
 #define WEATHER_COUNT 12  // (weather: 0 the game's, 1 no rain, 2 no thunderstorms, 3 + the game's weather type, held)
 extern const char *const g_weather_keys[WEATHER_COUNT];  // (the ini and `weather` names: game, no_rain, ..., sun_shower)
 #define DAMAGE_CHOICES {25, 50, 75, 100, 150, 200, 300, 400}  // (Accessibility's damage multipliers, percent)
+#define PERFECT_DODGE_WINDOW_CHOICES {100, 125, 150, 200, 300, 500}  // (percent; 100: the game's own, 500: 5 times it)
+#define PERFECT_GUARD_WINDOW_CHOICES {100, 150, 200, 300, 500, 1000, 2000, 3000}  // (percent; 3000: about 2 s at 60 fps)
+#define PERFECT_DODGE_WINDOW_MAX 500
+#define PERFECT_GUARD_WINDOW_MAX 3000  // (the highest the setting goes; the window itself is capped at 2 seconds)
 #define TEXT_SIZE_CHOICES {85, 100, 115, 130, 150}            // (Accessibility > Dialogue text size, percent)
 #define TEXT_SIZE_DEFAULT_INDEX 1
 #define COLOUR_VISION_COUNT 4  // (Accessibility > Colour vision: off, protanopia, deuteranopia, tritanopia)

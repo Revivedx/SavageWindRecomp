@@ -263,6 +263,8 @@ static_assert(k_motion_sens[MOTION_SENS_DEFAULT] == 100);
 constexpr int k_damage[] = DAMAGE_CHOICES;  // Accessibility's damage multipliers, %
 constexpr int DAMAGE_DEFAULT = 3;
 static_assert(k_damage[DAMAGE_DEFAULT] == 100);
+constexpr int k_dodge_window[] = PERFECT_DODGE_WINDOW_CHOICES;  // Accessibility's perfect dodge window, %
+constexpr int k_guard_window[] = PERFECT_GUARD_WINDOW_CHOICES;  // Accessibility's perfect guard window, %
 constexpr int k_fov[] = FOV_CHOICES;  // field of view, % of the game's own
 constexpr int FOV_DEFAULT_INDEX = 3;
 static_assert(k_fov[FOV_DEFAULT_INDEX] == 100);
@@ -1776,6 +1778,30 @@ void build_items(void) {
                            },
                            [](const Item &, int x) { g_settings.game_speed = speeds[x]; }, 2));
     }
+    v.push_back(choice(P_ACCESS, "Perfect dodge window",
+                       "How long after a side hop or backflip a hit counts as a perfect dodge. 100% is the game's own.",
+                       [](const Item &) { return N(k_dodge_window); },
+                       [](const Item &, int x) {
+                           static std::string s;
+                           s = pct(k_dodge_window[x]);
+                           return s.c_str();
+                       },
+                       [](const Item &) {
+                           return nearest(k_dodge_window, N(k_dodge_window), (float)g_settings.perfect_dodge_window);
+                       },
+                       [](const Item &, int x) { g_settings.perfect_dodge_window = k_dodge_window[x]; }, 0));
+    v.push_back(choice(P_ACCESS, "Perfect guard window",
+                       "How long a parry or shield block counts as a perfect guard. 100% is the game's own.",
+                       [](const Item &) { return N(k_guard_window); },
+                       [](const Item &, int x) {
+                           static std::string s;
+                           s = pct(k_guard_window[x]);
+                           return s.c_str();
+                       },
+                       [](const Item &) {
+                           return nearest(k_guard_window, N(k_guard_window), (float)g_settings.perfect_guard_window);
+                       },
+                       [](const Item &, int x) { g_settings.perfect_guard_window = k_guard_window[x]; }, 0));
     v.push_back(toggle(P_ACCESS, "One-hit kill", "Enemies go down in one hit.",
                        [](const Item &) { return (int)g_settings.one_hit_kill; },
                        [](const Item &, int x) { g_settings.one_hit_kill = x; }, 0));
@@ -2444,7 +2470,8 @@ static const char *const k_f1_access[] = {"Colour vision", "Correction strength"
 static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Enemy HP on screen",
                                            "Link health on screen", "Damage taken", "Infinite stamina", "Stamina drain",
                                            "One-hit kill", "Damage dealt", "Weapon wear", "Infinite arrows",
-                                           "Cooking great success", "Game speed"};
+                                           "Cooking great success", "Game speed", "Perfect dodge window",
+                                           "Perfect guard window"};
 
 static void f1_item_row(const Item &it) {
     const char *desc = it.desc_fn ? it.desc_fn(it) : it.desc;
