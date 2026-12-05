@@ -1456,7 +1456,7 @@ static void fill_state(Cpu *c) {
     }
     // Mirrored world (Gameplay page): the scene is flipped left to right (runtime/nvn/vulkan/exec.c scene_post), so in
     // play left and right on the sticks, the keys and the mouse go the other way; the game's menus and the overlay
-    // are not flipped (the gyroscope's turn: runtime/hle/motion.c lr_inverted)
+    // are not flipped (the gyroscope: runtime/hle/motion.c mirror)
     if (mirrored_world_active() && 
       ((!in_menu && !framepace_quick_ui() && !framepace_menu_ui() && !framepace_title_ui()) || // mirror in gameplay and not ui...
       (framepace_map_ui() || map_keys))) // except for map ui
