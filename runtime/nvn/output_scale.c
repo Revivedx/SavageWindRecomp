@@ -811,6 +811,25 @@ void rt_persp_offset(uint64_t proj, uint32_t *x, uint32_t *y) {
     memcpy(x, &ox, 4), memcpy(y, &oy, 4);
 }
 
+void output_scale_fit_source(double dw, double dh, double src_w, double src_h, OutScale *o) {
+    if (src_w <= 0 || src_h <= 0 || dw <= 0 || dh <= 0) return;
+    if (o->crop[0] != 0 || o->crop[1] != 0 || o->crop[2] != 1 || o->crop[3] != 1) return;  // (the taller map's middle)
+    static double wide_test = -1;
+    if (wide_test < 0) wide_test = getenv("SAVAGEWIND_WIDE_TEST") ? atof(getenv("SAVAGEWIND_WIDE_TEST")) : 0;
+    double win = dw / dh, box = 16.0 / 9.0, src = src_w / src_h;
+    if (wide_test > 0 || fabs(win / box - 1) < 0.02) return;  // (a 16:9 window: the same placement either way)
+    bool fills = o->vw >= dw - 0.5 && o->vh >= dh - 0.5;
+    if (fills && fabs(src / box - 1) < 0.02) {  // (a 16:9 frame: fitted with bars)
+        double fit = fmin(dw / 1920.0, dh / 1080.0);
+        o->vw = 1920.0 * fit, o->vh = 1080.0 * fit;
+    } else if (!fills && fabs(src / win - 1) < 0.02) {  // (a frame of the window's shape: filling it)
+        o->vw = dw, o->vh = dh;
+    } else {
+        return;
+    }
+    o->vx = (dw - o->vw) / 2, o->vy = (dh - o->vh) / 2;
+}
+
 void output_scale_screen(double sw, double sh, int iw, int ih, OutScale *o) {
     double k = fmin(sw / iw, sh / ih), ox = (sw - iw * k) / 2, oy = (sh - ih * k) / 2;
     o->vx = ox + o->vx * k; o->vy = oy + o->vy * k;
