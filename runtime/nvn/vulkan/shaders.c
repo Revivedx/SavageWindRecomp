@@ -459,7 +459,7 @@ static uint64_t xlate_id_as(const char *id, const uint8_t *code, size_t max_size
     if (maxwell_wet_lighting(code, max_size, stage)) h = hash64(h, "wet", 3);  // (Video > Wet grass fix: its own translation)
     if (maxwell_stars(code, max_size, stage)) {  // (Video > Stars: each level its own translation)
         float g[2] = {maxwell_star_gain, maxwell_star_size};
-        h = hash64(h, g, sizeof g);
+        h = hash64(hash64(h, g, sizeof g), "stars2", 6);  // (2: whole pixel sizes, #1457)
     }
     return h ? h : 1;
 }

@@ -2575,7 +2575,9 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         // and NVIDIA draws nothing. The night sky's stars (maxwell_stars) set their size as min(theirs, a limit) and
         // got 0: none of their 2048 points was drawn (the missing stars of #589).
         if (info->writes_point_size && !dbg) {
-            if (c->stars == 1) sp(&s, "  gl_PointSize *= %.4ff;\n", maxwell_star_size);  // (Video > Stars)
+            // (Video > Stars) A whole number of pixels: a point of 2.5 covered 2 or 3 pixels a side as it moved across
+            // them, and the bigger stars flickered while the camera turned, more with TAA and FSR 3 (#1457)
+            if (c->stars == 1) sp(&s, "  gl_PointSize = round(gl_PointSize * %.4ff);\n", maxwell_star_size);
             sp(&s, "  gl_PointSize = max(gl_PointSize, 1.0f);\n");
         }
         if (mvec) {

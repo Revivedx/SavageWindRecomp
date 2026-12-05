@@ -1904,12 +1904,17 @@ static void readback_schedule(VkCommandBuffer cb, NvnTexture *t, const NvnTextur
         // in every frame cost the overlap's gain at 4K (21 -> 16 fps), and the 300 first reads it used to wait for cost a
         // GPU at its limit several seconds of low frame rate after every load (#639).
         // SAVAGEWIND_VK_WAIT_TINY_READBACKS=<n>: n reads (0: as before, -1: always).
+        // A cutscene starting or ending counts as a load here: the water went white right after the old man's scene on
+        // the Great Plateau, with no loading screen (#1476).
         extern uint64_t vk_frame_counter(void);
-        extern bool framepace_loading_ui(void);
+        extern bool framepace_loading_ui(void), framepace_in_event(void);
         static struct { uint64_t addr, frame, n; } last[64];
+        static bool was_event;
         uint64_t fr = vk_frame_counter();
-        if (framepace_loading_ui())
+        bool event = framepace_in_event();
+        if (framepace_loading_ui() || event != was_event)
             for (int j = 0; j < 64; j++) last[j].n = 0;
+        was_event = event;
         int k = 0;
         while (k < 63 && last[k].addr && last[k].addr != r->addr) k++;
         bool streaming = last[k].addr == r->addr && last[k].frame + 16 >= fr;
