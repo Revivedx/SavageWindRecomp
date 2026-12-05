@@ -138,7 +138,7 @@ typedef struct {
     int shrine_sensor_volume; // Sheikah sensor volume: 0% (mute) .. 100% (normal)
     int music_volume;         // the game's music: 0% (off) .. 100% (normal); effects and voices keep theirs (music_volume.c)
     char amiibo_reader[128]; // the figure on the virtual reader: its dump as "<series>/<name>" ("": none; runtime/amiibo.h)
-    bool amiibo_random_uid;  // give the figure a fresh tag UID on each scan (unlimited daily uses)
+    bool unlimited_amiibo;   // the once-a-day limit per figure doesn't apply (the figure keeps its own UID)
     int perf_overlay;    // PERF_*: the performance overlay (F10 cycles it)
     int fps_limit;       // frame rate, frames per second (FPS_CHOICES; 0: no limit)
     bool fps_display;    // Frame rate > Match display: fps_limit follows the display (settings_fps_for_display)

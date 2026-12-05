@@ -159,7 +159,9 @@ It reads dumps of your own amiibo figures. Savage Wind does not include any amii
    filter help with a big collection. The figure you pick stays on the reader until you pick another one or **None**.
 5. In the game, use the amiibo rune as usual. The game finds the figure on the reader.
 
-The game's own limits apply: each figure gives its rewards once a day.
+The game's own limits apply: each figure gives its rewards once a day. To scan the same figure as many times as you
+like in one day, turn on **Unlimited amiibo usage** in the amiibo tab. The figure keeps its own serial number, so a
+figure that gave you Epona still won't give her twice.
 
 ## Keep a separate save for cheats
 
