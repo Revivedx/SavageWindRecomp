@@ -506,7 +506,7 @@ void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o) {
     extern bool rt_camera_rune_active(void);  // (runtime/camera_stealth.c)
     bool camera = shape < 1 && rt_camera_rune_active();  // (a wider window's targets are made wider: see exec.c)
     bool reshape = reshape_allowed && fabs(shape - 1.0) > 0.005 && !title_fit && !movie && !cutscene && !scope && !camera &&
-                   (shape < 1 || !framepace_loading_ui());
+                   (shape < 1 || !framepace_loading_black());
     if (!reshape) shape = 1.0;
     // render height in units of the Switch's 1080 lines: the window's (Metal: divided by the upscaler's factor)
     // Video > Render scale: above 100% everything renders bigger than the window and is scaled down to it

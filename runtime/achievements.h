@@ -105,6 +105,7 @@ void ach_live_start(void);  // achievements_live.c: the thread that reads them (
 void ach_live_stop(void);
 // A game data flag's object in the game's memory by the crc32 of its name (bool: value at +0xb bit 0; s32: at +0x18)
 bool ach_live_flag(uint32_t hash, uint64_t *obj, bool *s32);
+int64_t ach_live_play_seconds(void);  // live PlayReport_PlayTime in seconds, or -1 if unavailable / unset
 // Checks every achievement against the contents of the save at save_path (time `now`): the save's own achievements, and
 // when it is the play's save (the game opened it to write, or it is the one being played), toasts for what the save
 // being played until now hadn't. Returns how many toasts that queued.
@@ -161,6 +162,8 @@ void ach_save_run(const char *slot_key, char *out, size_t n);
 // Its reward's names in the text language, joined with ", " (0: none, or the item list isn't read yet)
 size_t ach_reward_text(int index, char *out, size_t n);
 bool ach_has_reward(int index);
+bool ach_reward_claimable(int index);
+void ach_reward_claim(int index);
 // Gives what the save being played has earned and hasn't got yet (the live thread, every LIVE_POLL_MS)
 void ach_rewards_tick(void);
 

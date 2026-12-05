@@ -398,6 +398,10 @@ SITES = [
     # the blades' region test for each cell, near and far parts (tools/patches.py _grass_blade_lateral)
     Site('grass_blade_lateral_near', 'code', BLADE_LATERAL, 8),
     Site('grass_blade_lateral_far', 'code', BLADE_LATERAL, 13),
+    # a tree within range when its group is set up (a save loaded, a warp): the branch that keeps the terrain's distant
+    # tree drawn over it (tools/patches.py _tree_start, #1369)
+    Site('tree_start', 'code', '14000000/fc000000 9ba9297c 910103e2 aa1503e0 78402f81 94000000/fc000000 1e202008 '
+         '54000005/ff00001f', 0),
     # the terrain's distant trees (tools/patches.py _tree_ranges): the entry of their per-frame shader setup
     Site('tree_ranges', 'code', '90000008/9f00001f 91000108/ffc003ff f9400108 b4000008/ff00001f f9452908 '
          'b4000008/ff00001f 39406108 37280008/fff8001f 39402008 36000008/fff8001f d10143ff', 0),
@@ -736,6 +740,7 @@ OPTIONAL_GROUPS = [
      'grass_blade_lateral_near',
      'grass_blade_lateral_far'),
     ('tree_ranges',),
+    ('tree_start',),  # (without it: distant trees drawn over near ones after loading, #1369)
     ('act_hold', 'act_trig', 'act_masks'),
     ('pouch_remove_arrows',),
     ('no_wear_store',),
@@ -1004,6 +1009,7 @@ KNOWN = {
         'grass_blade_lateral_near': 0x70013a8f0c,
         'grass_blade_lateral_far': 0x70013a8f20,
         'tree_ranges': 0x70013c94ac,
+        'tree_start': 0x700122d9f4,
         'game_heap_size': 0x700000071c,
         'game_root_heap_size': 0x7000c617c0,
         'game_fixed_heap_size': 0x700131aef8,

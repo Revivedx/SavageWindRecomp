@@ -178,6 +178,11 @@ static bool list_read(void) {
              arrow = tag("Arrow");
     uint32_t na = byml_count(&b, actors);
     g_items = calloc(na ? na : 1, sizeof *g_items);
+    // Plants, mushrooms, fruit and fish as they are in the world (Item_Plant_I, Animal_Fish_L) have no name of their
+    // own: picked up they are the pouch's item of their group (Item_PlantGet_I, Item_FishGet_L), and the game's item
+    // get is told the world one. Stackable when that one is, for Cheats > Item pickup multiplier (#1278).
+    const char **world = calloc(na ? na : 1, sizeof *world), **group = calloc(na ? na : 1, sizeof *group);
+    int nworld = 0;
     for (uint32_t i = 0; i < na; i++) {
         uint32_t a;
         if (!byml_at(&b, actors, i, &t, &a, NULL)) break;
@@ -194,7 +199,11 @@ static bool list_read(void) {
         if (cat < 0 || (cat == ITEMCAT_ARROW && !has_tag(&b, a, arrow))) continue;
         if (cat == ITEMCAT_MATERIAL && !strncmp(actor, "Obj_", 4) && strstr(actor, "Arrow")) cat = ITEMCAT_ARROW;  // (bundles: Obj_AncientArrow_C_01)
         const char *name = msg_name(actor);
-        if (!name) continue;
+        if (!name) {
+            const char *g = cat == ITEMCAT_MATERIAL ? byml_get_str(&b, a, "systemSameGroupActorName") : NULL;
+            if (g && *g && strcmp(g, actor) && world && group) world[nworld] = actor, group[nworld++] = g;
+            continue;
+        }
         GameItem *it = &g_items[g_nitems++];
         it->actor = copy(actor, strlen(actor)), it->name = name, it->cat = cat;
         char py[256];  // (the MSBT reader stops a name at 160 bytes: the readings always fit)
@@ -209,12 +218,19 @@ static bool list_read(void) {
         it->price = byml_get_int(&b, a, "itemSellingPrice", 0);
         effects(byml_get_str(&b, a, cat == ITEMCAT_ARMOR ? "armorEffectEffectType" : "cureItemEffectType"), it->effect);
     }
-    g_stack_actors = calloc((size_t)(g_nitems ? g_nitems : 1), sizeof *g_stack_actors);
+    g_stack_actors = calloc((size_t)(g_nitems + nworld + 1), sizeof *g_stack_actors);
     if (g_stack_actors) {
         for (int i = 0; i < g_nitems; i++)
             if (g_items[i].stack) g_stack_actors[g_nstack++] = g_items[i].actor;
         qsort(g_stack_actors, (size_t)g_nstack, sizeof *g_stack_actors, str_cmp);
+        int nitems = g_nstack, added = 0;
+        for (int i = 0; i < nworld; i++)
+            if (bsearch(&group[i], g_stack_actors, (size_t)nitems, sizeof *g_stack_actors, str_cmp))
+                g_stack_actors[g_nstack++] = copy(world[i], strlen(world[i])), added++;
+        if (added) qsort(g_stack_actors, (size_t)g_nstack, sizeof *g_stack_actors, str_cmp);
+        LOG("[items] %d world plants, fish and the like stack as their pouch item\n", added);
     }
+    free(world), free(group);
     if ((g_all = malloc(sizeof *g_all * (size_t)(g_nitems ? g_nitems : 1)))) {
         memcpy(g_all, g_items, sizeof *g_all * (size_t)g_nitems);
         g_nall = g_nitems;

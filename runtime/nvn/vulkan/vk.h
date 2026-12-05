@@ -224,6 +224,7 @@ bool vk_frame_hdr(void);            // ... and it is an RGBA16F HDR game image
 void vk_texture_drop_format_list(NvnTexture *t);        // (textures.c) a feedback loop target: no format list
 VkImageView vk_dummy_view(int textype);
 void vk_block_flush(VkCommandBuffer cb, TexBackend *b);  // (outside a pass) b->block's texels into b's blocks
+float vk_user_lod_bias(const NvnSamplerDesc *d);  // (Video > Texture sharpness, textures.c)
 VkSampler vk_sampler(NvnSamplerDesc *d, bool aniso_ok, float bias);  // (aniso_ok: Video > Anisotropic filtering may
                                                                      //  apply; bias: added to the LOD bias)
 VkSampler vk_default_sampler(bool linear);

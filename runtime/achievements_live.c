@@ -172,6 +172,16 @@ bool ach_live_flag(uint32_t hash, uint64_t *obj, bool *s32) {
     return true;
 }
 
+int64_t ach_live_play_seconds(void) {
+    static uint32_t hash;
+    if (!hash) hash = ach_crc32("PlayReport_PlayTime");
+    uint64_t obj = 0;
+    bool s32 = false;
+    if (!ach_live_flag(hash, &obj, &s32) || !s32) return -1;
+    int32_t sec = (int32_t)rd32(obj + 0x18);
+    return sec >= 0 && sec < 100000 * 3600 ? (int64_t)sec : -1;
+}
+
 void ach_live_start(void) {
     if (running || getenv("SAVAGEWIND_NO_LIVE_ACH")) return;
     stop_req = false;

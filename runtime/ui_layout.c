@@ -321,7 +321,8 @@ uint64_t ui_layout_begin(Cpu *c) {
     if (!ui_range(commands, 8)) return 0;
     unsigned scope = kind;
     bool world_3d = kind == UI_LAYOUT_HUD && screen_is_named(screen, "MainScreen3D_00");
-    if (world_3d && g_settings.wide_view) scope |= HUD_WORLD_3D;
+    if (world_3d && (g_settings.wide_view || g_settings.dynamic_hud))
+        scope |= HUD_MARKERS | (g_settings.wide_view ? HUD_WORLD_3D : 0);
     // (Mirrored world: MainScreen3D_00's markers, the full world map's, HUD_MAP, and the minimap's, HUD_MINIMAP; the
     // screen's layout at +0x30, its root pane at +0x18; ui_mirror_marker)
     bool world_map = screen == slots[0x2a] && kind == UI_LAYOUT_MENU;

@@ -10,6 +10,7 @@ bool framepace_menu_ui(void) { return pause; }
 bool framepace_map_ui(void) { return map; }
 bool framepace_title_ui(void) { return title; }
 bool framepace_loading_ui(void) { return loading; }
+bool framepace_loading_black(void) { return loading; }
 bool framepace_in_event(void) { return in_event; }
 bool framepace_dialogue_ui(void) { return in_dialogue; }
 static bool scope_up;

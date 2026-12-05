@@ -96,7 +96,7 @@ static bool replace_range(uint64_t address, uint64_t size) {
 }
 
 bool quick_replace_enabled(void) {
-    return g_settings.quick_replace && !strcmp(g_game_version, "1.9.0") && quick_replace_init();
+    return settings_quick_replace() && !strcmp(g_game_version, "1.9.0") && quick_replace_init();
 }
 
 static int replace_name_category(const char *name) {
@@ -235,7 +235,7 @@ static void replace_capture_discovery_preview(Cpu *c) {
 }
 
 void rt_quick_replace_popup(Cpu *c) {
-    if (!quick_replace_enabled() || replace_popup_suppressed) return;
+    if (!quick_replace_enabled() || !g_settings.quick_replace_ground || replace_popup_suppressed) return;
     uint64_t actor = replace_range(c->x[0], 0x18) ? LD64(c->x[0] + 8) : 0;
     if (quick_replace_enabled() && replace_category < 0 && !replace_resume_chest &&
         replace_range(c->x[1], 4) && LD32(c->x[1]) == 7 && replace_range(c->x[0], 0x18)) {
@@ -297,7 +297,7 @@ static bool replace_capture_ground(Cpu *c, uint64_t string) {
 // older actor/error notification path. Restrict interception to proven A
 // handlers, and retain only the matching current native interaction actor.
 void rt_quick_replace_item_popup(Cpu *c) {
-    if (!quick_replace_enabled()) return;
+    if (!quick_replace_enabled() || !g_settings.quick_replace_ground) return;
     char incoming[97];
     Cpu scratch;
     bool pickup_caller = c->x[30] == g_site.replace_pickup_call_a + 4 ||
@@ -332,7 +332,7 @@ static bool replace_discovery_event(uint64_t event) {
 
 void rt_quick_replace_query(Cpu *c, uint64_t query) {
     uint64_t event = replace_active_event();
-    if (!quick_replace_enabled() || replace_category >= 0 || replace_resume_chest || replace_event || c->x[0] != 0 ||
+    if (!quick_replace_enabled() || !g_settings.quick_replace_ground || replace_category >= 0 || replace_resume_chest || replace_event || c->x[0] != 0 ||
         !replace_discovery_event(event) || !replace_range(query, 0x38)) return;
     if (replace_capture_ground(c, query + 0x28)) {
         replace_event = event;
@@ -657,7 +657,7 @@ unsigned rt_quick_replace_chest_begin(Cpu *c) {
         replace_closing = true;
         return 1;
     }
-    if (!quick_replace_enabled() || replace_category >= 0 || replace_resume_chest ||
+    if (!quick_replace_enabled() || !g_settings.quick_replace_chests || replace_category >= 0 || replace_resume_chest ||
         !replace_range(ai, 0xd8) || !LD8(ai + 0xb0)) {
         return 1;
     }

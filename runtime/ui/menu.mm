@@ -73,6 +73,9 @@ void controls_bindings_draw(float scale);  // controls_ui.mm
 #include "../perfmon.h"
 #include "achievements_ui.h"  // (the Achievements page and the unlock toasts)
 #include "../paths.h"
+#include "../achievements.h"
+#include "../services/save_convert.h"
+#include "../services/save_profiles.h"
 #include "../pc_cursor.h"
 #include "../imageload.h"
 #ifndef SW_METAL
@@ -126,13 +129,15 @@ extern "C" void menu_test_open(void) {
 // and back follow a swap from the next time it opens, so a swap made in the menu doesn't move its own buttons under
 // the player (key_from_pad).
 static std::atomic<bool> g_ab_swapped_open{false};
+static std::atomic<int> g_open_serial{0};
 
 static bool g_had_page_focus, g_restore_on_open;
 void menu_tabs_focus(bool first_tab);
 static void set_open(bool open) {
     if (open == g_open.load()) return;
     if (open) {
-        g_ab_swapped_open.store(bind_ab_swapped());
+        g_ab_swapped_open.store(bind_ab_swapped() || g_settings.menu_xbox_ab);
+        g_open_serial.fetch_add(1);
         g_open.store(true);
     }
     input_reset();  // clear stale inputs while the overlay still owns them
@@ -186,7 +191,7 @@ static ImGuiKey key_from_scancode(SDL_Scancode sc) {
 // one confirms and the right one goes back: in the menu as they were when it opened (g_ab_swapped_open), in the name
 // entry and the console (the menu closed) as they are.
 static ImGuiKey key_from_pad(Uint8 b) {
-    bool swapped = g_open.load() ? g_ab_swapped_open.load() : bind_ab_swapped();
+    bool swapped = g_open.load() ? g_ab_swapped_open.load() : (bind_ab_swapped() || g_settings.menu_xbox_ab);
     if (swapped && (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_SOUTH))
         b = b == SDL_GAMEPAD_BUTTON_EAST ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST;
     switch (b) {
@@ -453,7 +458,8 @@ bool menu_handle_event(const SDL_Event *e) {
         if (e->gbutton.button == SDL_GAMEPAD_BUTTON_BACK) back_down = down;
         if (e->gbutton.button == SDL_GAMEPAD_BUTTON_START) start_down = down;
         if (down && !typing && overlay_enabled() &&
-            ((back_down && start_down) || e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)) {
+            ((back_down && start_down) ||
+             (g_settings.guide_menu_button && e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE))) {
             set_open(!g_open.load());
             return true;
         }
@@ -632,8 +638,8 @@ static void load_fonts(void) {
     ach_ui_fonts(toast_title ? toast_title : g_menu_font_big, g_menu_font);
     g_ach_game_fonts = ach_ui_game_fonts(io.Fonts);  // (their pixels: game_fonts_fill below, once the atlas is built)
     g_hint_font = g_hint_buttons = nullptr;
-    g_hint_font_attempted = g_romfs_dir && (g_settings.quick_sort || g_settings.quick_drop || g_settings.quick_replace ||
-                                            g_settings.collectibles_map);
+    g_hint_font_attempted = g_romfs_dir && (g_settings.quick_sort || g_settings.quick_drop || settings_quick_replace() ||
+                                            settings_collectibles_map());
     g_hint_names = collectibles_names_generation();  // (before the load: names that arrive during it make it again)
     if (g_hint_font_attempted) quick_hint_fonts_load(io.Fonts, &g_hint_font, &g_hint_buttons);
     game_fonts_fill(io.Fonts);
@@ -645,11 +651,11 @@ extern "C" void vk_imgui_fonts_changed(void);  // (runtime/nvn/vulkan/imgui_glue
 extern "C" const char *vk_hdr_icc_description(void);  // (runtime/nvn/vulkan/device.c)
 extern "C" const char *vk_hdr_output_name(void);
 static void fonts_follow_language(void) {
-    bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || g_settings.quick_replace || g_settings.collectibles_map;
+    bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || settings_quick_replace() || settings_collectibles_map();
     bool need_hint_fonts = hint_fonts && g_romfs_dir && !g_hint_font_attempted;
     bool icons_changed = hint_fonts && g_hint_generation != glyphs_font_generation();
     // (Collectible hints on the map: the regions' names arrive from the game files after the fonts were made)
-    bool names_changed = g_settings.collectibles_map && g_hint_font_attempted &&
+    bool names_changed = settings_collectibles_map() && g_hint_font_attempted &&
                          g_hint_names != collectibles_names_generation();
     bool need_ach_fonts = g_romfs_dir && !g_ach_game_fonts;  // (the achievement toasts' game fonts: the romfs is there now)
     int current_fonts_gen = ui_lang_generation() * 10007 + ui_dynamic_generation();
@@ -950,6 +956,8 @@ static void tab_display(void) {
         rt_cost_note();
     }
     draw_vram_bar();
+    opt_toggle("Transparent graphics menu", &g_settings.transparent_gfx_menu, false,
+               "Keep the game visible behind the in-game menu while adjusting Video, Colour, and HDR settings.");
     opt_section("Display");
     bool fs = g_settings.fullscreen;
     if (opt_toggle("Fullscreen", &fs, false, "Fills the screen. Also: F11, Alt+Enter or Cmd+Ctrl+F.")) {
@@ -1728,6 +1736,24 @@ static void hud_rows(void) {
     opt_toggle("Hide action prompts", &g_settings.hud_hide_prompts, false, "Hides the on-screen button prompts during play.");
 }
 
+static int64_t current_play_seconds(void) {
+    int64_t live = ach_live_play_seconds();
+    if (live >= 0) return live;
+    static int cached_serial = -1;
+    static int64_t cached_sec = -1;
+    int cur = g_open_serial.load();
+    if (cur != cached_serial) {
+        cached_serial = cur;
+        char dir[1100];
+        sp_active_save_dir(NULL, dir, sizeof dir);
+        size_t n = strlen(dir);
+        while (n > 1 && (dir[n - 1] == '/' || dir[n - 1] == '\\')) dir[--n] = 0;
+        std::string save0 = std::string(dir) + "/save_0";
+        cached_sec = sc_latest_play_seconds(save0.c_str());
+    }
+    return cached_sec;
+}
+
 static void tab_gameplay(void) {
     void game_items_f1_rows(int which);
     opt_begin("##gameplay", ImGui::GetFontSize() / 34);
@@ -1769,6 +1795,15 @@ static void tab_gameplay(void) {
     if (opt_button("Restore the game's defaults", "Sets these options back to the game's own defaults."))
         game_opt_defaults();
     opt_section("Savage Wind");
+    if (g_page_in_game) {
+        int64_t ps = current_play_seconds();
+        if (ps >= 0) {
+            char pbuf[48];
+            snprintf(pbuf, sizeof pbuf, tr("%d h %02d min"), (int)(ps / 3600), (int)(ps % 3600 / 60));
+            opt_disable_next();
+            opt_action("Save play time", pbuf, "Total play time recorded in the active save.");
+        }
+    }
     game_items_f1_rows(0);
     opt_section("HUD");
     hud_rows();
@@ -2108,20 +2143,37 @@ static std::string item_desc(const GameItem *it) {
 // game's map (collect_map_draw) while D-pad Down is held.
 static void cheats_collectibles(void) {
     bool map_ok = !strcmp(g_game_version, "1.9.0");  // (the map's offsets are 1.9.0's)
-    if (!map_ok) opt_disable_next();
     int key = g_bind_key[BIND_DOWN];  // (the keyboard's key for D-pad Down, as bound in Controls)
-    char desc[768];
-    if (key) snprintf(desc, sizeof desc, tr("Hold D-pad Down or %s on the game's map to see faint circles around the Korok "
-                                            "seeds and shrines you haven't found yet, and how many the region under the "
-                                            "cursor has. Only in regions whose tower you have activated."),
-                      tr(bind_key_label(key)));
-    opt_toggle("Collectible hints on the map", &g_settings.collectibles_map, false,
-               !map_ok ? "Faint circles around the Korok seeds and shrines you haven't found yet, on the game's map. "
+    char desc_k[768], desc_s[768];
+    if (key) {
+        const char *kname = tr(bind_key_label(key));
+        snprintf(desc_k, sizeof desc_k,
+                 tr("Hold D-pad Down or %s on the game's map to see faint circles around the Korok seeds you haven't "
+                    "found yet, and how many the region under the cursor has. Only in regions whose tower you have "
+                    "activated."),
+                 kname);
+        snprintf(desc_s, sizeof desc_s,
+                 tr("Hold D-pad Down or %s on the game's map to see faint circles around the shrines you haven't "
+                    "found yet, and how many the region under the cursor has. Only in regions whose tower you have "
+                    "activated."),
+                 kname);
+    }
+    if (!map_ok) opt_disable_next();
+    opt_toggle("Korok hints on the map", &g_settings.collectibles_map_koroks, false,
+               !map_ok ? "Faint circles around the Korok seeds you haven't found yet, on the game's map. "
                          "Needs version 1.9.0 of the game."
-               : key ? desc
-                     : "Hold D-pad Down on the game's map to see faint circles around the Korok seeds and shrines you "
-                       "haven't found yet, and how many the region under the cursor has. Only in regions whose tower "
-                       "you have activated.");
+               : key ? desc_k
+                     : "Hold D-pad Down on the game's map to see faint circles around the Korok seeds you haven't "
+                       "found yet, and how many the region under the cursor has. Only in regions whose tower you "
+                       "have activated.");
+    if (!map_ok) opt_disable_next();
+    opt_toggle("Shrine hints on the map", &g_settings.collectibles_map_shrines, false,
+               !map_ok ? "Faint circles around the shrines you haven't found yet, on the game's map. "
+                         "Needs version 1.9.0 of the game."
+               : key ? desc_s
+                     : "Hold D-pad Down on the game's map to see faint circles around the shrines you haven't "
+                       "found yet, and how many the region under the cursor has. Only in regions whose tower you "
+                       "have activated.");
 }
 
 // The Cheats tab (in game only): any of the game's items, in any amount, into the pouch through the game's own item
@@ -2312,6 +2364,8 @@ static void tab_about(void) {
     header("Mouse");
     opt_toggle("PC mouse pointer", &g_settings.pc_cursor, true,
                "Point and click in menus and map. Esc pauses/goes back; F2 frees the cursor.");
+    opt_toggle("Custom cursor", &g_settings.custom_cursor, true,
+               "Use Savage Wind's Sheikah arrow cursor instead of the system cursor.");
     toggle("Mouse camera", &g_settings.mouse_camera);
     hint("The mouse turns the camera. Pointer off: Esc frees it; pointer on: F2 frees it.");
     float sens = roundf(g_settings.mouse_sens * 100);
@@ -2390,6 +2444,7 @@ static void tab_about(void) {
 // Reboot (runtime/main.c): the game is gone - menu and name dialog close; the ImGui context stays.
 RT_ON_RESET(menu_reset) {
     set_open(false);
+    g_open_serial.fetch_add(1);
     g_kbd = 0;
     osk_cancel();
     pthread_mutex_lock(&q_lock);
@@ -2619,14 +2674,18 @@ static void collect_panel(ImDrawList *dl, int region, const CollectCounts &c, fl
     const char *name = collectibles_region_name(region);
     if (!name) return;
     if (name != named) ui_register_glyphs(name), named = name;
-    bool done = c.koroks == c.koroks_total && c.shrines_found == c.shrines_total;
+    bool show_k = g_settings.collectibles_map_koroks, show_s = g_settings.collectibles_map_shrines;
+    if (!show_k && !show_s) return;
+    int rows = (show_k ? 1 : 0) + (show_s ? 1 : 0);
+    bool done = (!show_k || c.koroks == c.koroks_total) && (!show_s || c.shrines_found == c.shrines_total);
     ImU32 text = done ? collect_col(150, 185, 200, alpha) : collect_col(238, 250, 255, alpha);
     ImU32 glow = done ? collect_col(30, 90, 130, .16f * alpha) : collect_col(40, 170, 255, .2f * alpha);
     ImU32 line = done ? collect_col(150, 185, 200, .82f * alpha) : collect_col(120, 225, 255, .82f * alpha);
     ImU32 icon = done ? collect_col(150, 185, 200, alpha) : collect_col(120, 225, 255, alpha);
     ImU32 row_glow = done ? 0 : collect_col(40, 170, 255, .1f * alpha);
+    float box_h = rows == 1 ? 132.f : 190.f;
     for (int k = 0; k < 3; k++)  // (layers: a soft edge with round corners, as a blurred box)
-        collect_haze(dl, ImVec2(x + (20 - 10 * k) * u, y + (30 - 10 * k) * u), ImVec2(x + (510 + 10 * k) * u, y + (190 + 10 * k) * u),
+        collect_haze(dl, ImVec2(x + (20 - 10 * k) * u, y + (30 - 10 * k) * u), ImVec2(x + (510 + 10 * k) * u, y + (box_h + 10 * k) * u),
                      (30 + 30 * k) * u, collect_col(0, 10, 20, .26f * alpha));
     ImFont *big = collect_font(name, g_menu_font_big);
     float tw = collect_text(dl, big, 70 * u, ImVec2(x, y - 4 * u), text, glow, 9 * u, name);
@@ -2641,8 +2700,12 @@ static void collect_panel(ImDrawList *dl, int region, const CollectCounts &c, fl
     dl->AddRectFilledMultiColor(ImVec2(x1 - q, ly), ImVec2(x1, ly + 2 * u), line, none, none, line);
     const char *labels[2] = {tr("Korok seeds"), tr("Shrines")};
     int found[2] = {c.koroks, c.shrines_found}, total[2] = {c.koroks_total, c.shrines_total};
+    bool enabled[2] = {show_k, show_s};
+    int row = 0;
     for (int i = 0; i < 2; i++) {
-        float ry = y + (120 + i * 58) * u;
+        if (!enabled[i]) continue;
+        float ry = y + (120 + row * 58) * u;
+        row++;
         if (i == 0) collect_leaf(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
         else collect_temple(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
         collect_text(dl, collect_font(labels[i], g_menu_font), 44 * u, ImVec2(x + 62 * u, ry - 2 * u), text, row_glow, 5 * u,
@@ -2739,6 +2802,8 @@ static void collect_map_draw(ImGuiIO &io) {
     float r = COLLECT_R * k0 * s, near = COLLECT_R * COLLECT_R;
     const char *label = NULL;  // (the kind of the circle under the cursor nearest its centre)
     for (int i = 0; i < n; i++) {
+        if ((pts[i].kind == COLLECT_KOROK && !g_settings.collectibles_map_koroks) ||
+            (pts[i].kind == COLLECT_SHRINE && !g_settings.collectibles_map_shrines)) continue;
         float dx, dz;
         collect_offset(pts[i].seed, &dx, &dz);
         float x = pts[i].x + dx, z = pts[i].z + dz;
@@ -3524,8 +3589,10 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     gyro_scene_draw(io, gyro_scene, gyro_scene_show && !open && !kbd && !sizes && !con && !input_tilt_active());
 
     if (open) {
-        // dim the game behind the menu
-        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 110));
+        bool gfx_see_through = g_settings.transparent_gfx_menu && g_tab == 0;
+        // dim the game behind the menu unless the player wants a live view behind Video/Colour/HDR
+        if (!gfx_see_through)
+            ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 110));
         // the window: Savage Wind Configuration's layout (SWMM+'s look, ui_theme.h) - a header with the name and a
         // close X (B / Esc too), the sidebar and the page, a bar of hints at the foot. ("Title screen" -
         // rt_request_reboot(RT_REBOOT_TITLE) - is to find a new home; user 2026-10-11.)
@@ -3535,6 +3602,10 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+        if (gfx_see_through) {
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.09f, 0.11f, 0.54f));
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.08f, 0.09f, 0.11f, 0.24f));
+        }
         ImGui::Begin("##menu", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
         ImGui::PopStyleVar(2);
         ImFont *keep_big = g_font_big;  // (the window in the menu's font; header() uses g_font_big)
@@ -3543,8 +3614,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImDrawList *dl = ImGui::GetWindowDrawList();
         ImVec2 wp = ImGui::GetWindowPos();
         float head = 42 * u, foot = 28 * u, r = ImGui::GetStyle().WindowRounding;
-        dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + head), UI_BASE, r, ImDrawFlags_RoundCornersTop);
-        dl->AddRectFilled(ImVec2(wp.x, wp.y + h - foot), ImVec2(wp.x + w, wp.y + h), UI_BASE, r, ImDrawFlags_RoundCornersBottom);
+        ImU32 bar_bg = gfx_see_through ? IM_COL32(0x14, 0x16, 0x1a, 175) : UI_BASE;
+        dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + head), bar_bg, r, ImDrawFlags_RoundCornersTop);
+        dl->AddRectFilled(ImVec2(wp.x, wp.y + h - foot), ImVec2(wp.x + w, wp.y + h), bar_bg, r, ImDrawFlags_RoundCornersBottom);
         {   // header: the wordmark, "Settings", the close X
             float wm_h = 20 * u;
             ui_draw_wordmark(dl, ImVec2(wp.x + 16 * u, wp.y + (head - wm_h) * 0.5f), wm_h, false);
@@ -3582,6 +3654,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::PopFont();
         g_font_big = keep_big;
         ImGui::End();
+        if (gfx_see_through) ImGui::PopStyleColor(2);
         osk_draw(g_font_big, scale);  // (a text field activated with the controller)
     }
 

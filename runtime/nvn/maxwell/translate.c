@@ -2456,7 +2456,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
                "  return vec4(mix(g.rgb, m.rgb, m.a * %s), g.a);\n}\n",
            set, RT_REFL_BINDING, maxwell_rt_refl_full ? "1.0f" : "0.5f", maxwell_rt_refl_max, maxwell_rt_refl == 3,
            // (2, testing: whatever the level of detail; 3: the level of detail itself in red, the traced share in green)
-           maxwell_rt_refl == 2 ? "1.0f" : "clamp(1.75f - 0.5f * lod, 0.0f, 1.0f)");
+           maxwell_rt_refl == 2 ? "1.0f" : "clamp(2.0f - lod, 0.0f, 1.0f)");
     if (c->rt_lb && !dbg)
         sp(&s, "layout(set = %d, binding = %d) uniform sampler2D rt_mask;\n"
                "vec4 rt_lb(sampler2D t, vec2 uv, vec4 g) {\n"

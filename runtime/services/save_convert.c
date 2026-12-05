@@ -1602,3 +1602,21 @@ int sc_list_slots(const char *save_0_dir, ScSlot **out) {
     *out = slots;
     return cnt;
 }
+
+int64_t sc_latest_play_seconds(const char *save_0_dir) {
+    if (!save_0_dir || !*save_0_dir) return -1;
+    ScSlot *slots = NULL;
+    int n = sc_list_slots(save_0_dir, &slots);
+    int64_t best_play = -1;
+    time_t best_saved = 0;
+    for (int i = 0; i < n; i++) {
+        if (slots[i].play_seconds < 0) continue;
+        if (best_play < 0 || slots[i].saved > best_saved ||
+            (slots[i].saved == best_saved && slots[i].play_seconds > best_play)) {
+            best_saved = slots[i].saved;
+            best_play = slots[i].play_seconds;
+        }
+    }
+    free(slots);
+    return best_play;
+}
