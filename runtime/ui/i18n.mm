@@ -77,10 +77,10 @@ const Table tables[] = {{"es", es}, {"fr", fr}, {"de", de}, {"it", it}, {"nl", n
                         {"ja", ja}, {"ko", ko}, {"zh-Hans", zh_hans}, {"zh-Hant", zh_hant}, {"th", th}, {"he", he}, {"tr", tr_table}};
 
 struct Lang {
-    const char *code;  // LanguageCode prefix (language_text_code)
+    const char *code;  // LanguageCode prefix (language_menu_code)
     const char *ui;    // menu language
 };
-// (most specific first. "he" and "tr": the game has no Hebrew or Turkish, so only SAVAGEWIND_MENU_LANG=he / tr picks them)
+// (most specific first. "he" and "tr": picked automatically from the host display language when Text is Auto, or via SAVAGEWIND_MENU_LANG)
 const Lang langs[] = {{"es", "es"}, {"fr", "fr"}, {"de", "de"}, {"it", "it"}, {"nl", "nl"}, {"ru", "ru"},
                       {"pt", "pt"}, {"ja", "ja"}, {"ko", "ko"}, {"zh-Hant", "zh-Hant"}, {"zh-Hans", "zh-Hans"},
                       {"zh", "zh-Hans"}, {"th", "th"}, {"he", "he"}, {"tr", "tr"}};
@@ -188,7 +188,7 @@ void visual_line(const char *b, const char *e, char *out);  // (right to left, b
 void refresh(void) {  // (lock held)
     // SAVAGEWIND_MENU_LANG=<LanguageCode> (testing): the menus in that language, whatever the settings say
     static const char *forced = getenv("SAVAGEWIND_MENU_LANG");
-    const char *ui = menu_lang_for(forced && *forced ? forced : language_text_code());
+    const char *ui = menu_lang_for(forced && *forced ? forced : language_menu_code());
     if (ui == cur_ui && generation) return;  // (the first time English too: its pack, if any)
     cur_ui = ui;
     generation++;
