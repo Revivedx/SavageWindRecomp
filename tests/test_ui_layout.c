@@ -188,6 +188,22 @@ int main(void) {
     assert(!layout_kind);
     memcpy((void *)(uintptr_t)(status+0xb8), "Pa_SinJu_04", sizeof "Pa_SinJu_04");
     assert(!rt_ui_layout_pane_draw(&status_cpu, native_pane));
+    // Stamina wheels (regular and extra) stay center-anchored on ultrawide (#1479).
+    const char *stamina_panes[2] = {"Pa_Ganbari_00", "Pa_GanbariEx_00"};
+    for (int i = 0; i < 2; i++) {
+        memcpy((void *)(uintptr_t)(status + 0xb8), stamina_panes[i], strlen(stamina_panes[i]) + 1);
+        at = cb->mem + cb->used;
+        rt_ui_layout_draw(&c, native_status_layout);
+        r = rec_at(at);
+        assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_HUD);
+        r = rec_at((uint64_t)(uintptr_t)r + r->size);
+        assert(r->op == CMD_UI_SCOPE && r->x[0] == hud_group_kind(UI_LAYOUT_HUD, 0, 0));
+        r = rec_at((uint64_t)(uintptr_t)r + r->size);
+        assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+        r = rec_at((uint64_t)(uintptr_t)r + r->size);
+        assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+        assert(!layout_kind);
+    }
     // The quick selectors' D-pad guide is drawn as HUD with the same anchor (#903); in another native screen it stays.
     memcpy((void *)(uintptr_t)(status+0xb8), "N_MainAll_00", sizeof "N_MainAll_00");
     ST64(slots+8*0x25, 0); ST64(slots+8*0x2d, screen);
@@ -223,7 +239,7 @@ int main(void) {
         g_settings.wide_view = true;
         Cpu c3d = c; c3d.x[0] = screen3d;
         at = cb->mem + cb->used; rt_ui_layout_draw(&c3d, native_draw);
-        assert(scope_at(at) == (UI_LAYOUT_HUD | HUD_WORLD_3D));
+        assert(scope_at(at) == (UI_LAYOUT_HUD | HUD_MARKERS | HUD_WORLD_3D));
         g_settings.wide_view = false;
     }
     for (int i = 0; i < 40; i++) hud_scope_enter(&scope, UI_LAYOUT_CONTEXT);

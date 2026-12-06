@@ -48,10 +48,13 @@ static bool ui_pane_is(const char *name, const char *exact) {
     return !strncmp(name, exact, 24) && strlen(exact) < 24;
 }
 
+static bool ui_stamina_wheel(const char *name) {
+    return ui_pane_is(name, "Pa_Ganbari_00") || ui_pane_is(name, "Pa_GanbariEx_00");
+}
+
 static bool hud_pane_hidden(const char *name) {
     if (g_settings.hud_hide_hearts && ui_pane_is(name, "Pa_HeartGauge_00")) return true;
-    if (g_settings.hud_hide_stamina &&
-        (ui_pane_is(name, "Pa_Ganbari_00") || ui_pane_is(name, "Pa_GanbariEx_00"))) return true;
+    if (g_settings.hud_hide_stamina && ui_stamina_wheel(name)) return true;
     if (g_settings.hud_hide_abilities &&
         !memcmp(name, "Pa_SinJu_0", 10) && name[10] >= '0' && name[10] <= '3' && !name[11]) return true;
     if (g_settings.hud_hide_sensors &&
@@ -128,6 +131,8 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
     if (!scope_needed) return false;
     if ((layout_kind == UI_LAYOUT_HUD && ui_champion_row(name)) || (layout_kind == UI_LAYOUT_DIALOGUE && ui_dpad_guide(name)))
         return ui_pane_group(c, native, -1, 1);  // (both under the hearts, in their corner)
+    if (layout_kind == UI_LAYOUT_HUD && ui_stamina_wheel(name))
+        return ui_pane_group(c, native, 0, 0);  // (center-anchored stamina wheels stay centered on ultrawide, #1479)
     if (memcmp((const void *)(uintptr_t)(pane + 0xb8), "Pa_QuestName_00", sizeof "Pa_QuestName_00")) return false;
     uint64_t manager = *(uint64_t *)(uintptr_t)g_site.screen_mgr;
     if (!ui_range(manager, 0x38)) return false;
