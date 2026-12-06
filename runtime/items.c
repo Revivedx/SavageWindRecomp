@@ -183,13 +183,33 @@ static bool list_read(void) {
     // get is told the world one. Stackable when that one is, for Cheats > Item pickup multiplier (#1278).
     const char **world = calloc(na ? na : 1, sizeof *world), **group = calloc(na ? na : 1, sizeof *group);
     int nworld = 0;
+    GameItem *extra = NULL;
+    int nextra = 0, capextra = 0;
     for (uint32_t i = 0; i < na; i++) {
         uint32_t a;
         if (!byml_at(&b, actors, i, &t, &a, NULL)) break;
         if (t != BYML_DICT) continue;
         const char *actor = byml_get_str(&b, a, "name"), *profile = byml_get_str(&b, a, "profile");
-        if (!actor || !profile || !has_tag(&b, a, can_get) || has_tag(&b, a, important) || has_tag(&b, a, cooked) ||
-            has_tag(&b, a, rupee))
+        if (!actor || !profile || !has_tag(&b, a, can_get)) continue;
+        // Horse gear is tagged Important (left out of Cheats > Add items), so keep it in g_all only for items_by_actor.
+        if (!strcmp(profile, "HorseReins") || !strcmp(profile, "HorseSaddle")) {
+            const char *name = msg_name(actor);
+            if (name) {
+                if (nextra == capextra) {
+                    int cap = capextra ? capextra * 2 : 16;
+                    GameItem *p = realloc(extra, sizeof *p * (size_t)cap);
+                    if (p) extra = p, capextra = cap;
+                }
+                if (nextra < capextra) {
+                    extra[nextra++] = (GameItem){
+                        .actor = copy(actor, strlen(actor)), .name = name, .cat = ITEMCAT_ARMOR, .value = 1,
+                    };
+                    ui_register_glyphs(name);
+                }
+            }
+            continue;
+        }
+        if (has_tag(&b, a, important) || has_tag(&b, a, cooked) || has_tag(&b, a, rupee))
             continue;
         // The One-Hit Obliterator belongs to one quest: outside it, Link can't put it away and it drains his hearts (#652)
         if (!strcmp(actor, "Weapon_Sword_502")) continue;
@@ -231,11 +251,13 @@ static bool list_read(void) {
         LOG("[items] %d world plants, fish and the like stack as their pouch item\n", added);
     }
     free(world), free(group);
-    if ((g_all = malloc(sizeof *g_all * (size_t)(g_nitems ? g_nitems : 1)))) {
+    if ((g_all = malloc(sizeof *g_all * (size_t)(g_nitems + nextra ? g_nitems + nextra : 1)))) {
         memcpy(g_all, g_items, sizeof *g_all * (size_t)g_nitems);
-        g_nall = g_nitems;
+        if (nextra) memcpy(g_all + g_nitems, extra, sizeof *g_all * (size_t)nextra);
+        g_nall = g_nitems + nextra;
         qsort(g_all, (size_t)g_nall, sizeof *g_all, actor_cmp);
     }
+    free(extra);
     qsort(g_items, g_nitems, sizeof *g_items, item_cmp);
     int w = 0;  // (one per name and category)
     for (int i = 0; i < g_nitems; i++)
