@@ -408,7 +408,8 @@ void input_cam_frame(float ratio) {
     double dx = (double)atomic_exchange(&cam_dx_milli, 0) / 1000.0, dy = (double)atomic_exchange(&cam_dy_milli, 0) / 1000.0;
     if ((dx != 0 || dy != 0) && cam_log_left())
         LOG("[mouse] frame: %.1f %.1f counts, ratio %.3f, held %d/%d\n", dx, dy, ratio, (int)mouse_held, (int)test_mouse);
-    if (!cam_native_on() || !(mouse_held || test_mouse) || !g_settings.mouse_camera || tilt_held || (dx == 0 && dy == 0)) {
+    extern bool bench_active(void);  // (a benchmark's camera is its own, #1330)
+    if (!cam_native_on() || !(mouse_held || test_mouse) || !g_settings.mouse_camera || tilt_held || (dx == 0 && dy == 0) || bench_active()) {
         cam_mouse = false;
         return;
     }
@@ -1310,7 +1311,7 @@ static uint64_t toggle_sprint(uint64_t b, int32_t lx, int32_t ly, bool in_play) 
     static uint64_t swap_checked;
     static int swap;  // (the game's JumpButtonChange: read twice a second, not every poll)
     uint64_t now = plat_now_ns();
-    if (now - swap_checked > 500000000ull) swap_checked = now, swap = game_opt_get(GOPT_JUMP_SWAP);
+    if (now - swap_checked > 500000000ull) swap_checked = now, swap = game_opt_get(GOPT_JUMP_SWAP), act_jump_swap(swap);
     int btn = swap ? BTN_X : BTN_B;
     bool moving = (int64_t)lx * lx + (int64_t)ly * ly >= 8000ll * 8000;
     sprint_can_latch = g_settings.toggle_sprint && in_play && !horse_riding() && moving;

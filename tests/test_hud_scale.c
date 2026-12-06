@@ -249,6 +249,10 @@ int main(void) {
         assert(!hud_capture_crop(whole, .9f, 0) && whole[24] == 1 && whole[25] == 1);
     }
 
+    // A location's name fading out on a wider window (#1243)
+    assert(hud_text_flat(16.0f / 9, 1) && hud_text_flat(16.0f / 9, 2) && hud_text_flat(1.876f, 2) && hud_text_flat(1.876f, 1.3125f));
+    assert(!hud_text_flat(1.876f, 1) && !hud_text_flat(3.556f, 2) && !hud_text_flat(16.0f / 9 * 1.3125f, 1.3125f));
+
     // Combined matrix layout position recovery for shop text matching (#1126)
     {
         float m11_16_9 = 2.7474774f, m00_16_9 = m11_16_9 / (16.0f / 9.0f), lx, ly;

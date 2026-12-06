@@ -78,6 +78,8 @@ bool fsr4_offered(void) {
 bool frame_gen_available(int fg) {
 #ifdef SW_METAL
     return fg == FG_OFF;
+#elif defined(__APPLE__)
+    return fg == FG_OFF;  // (MoltenVK: AMD FSR 3 frame generation ran at about 2 fps, #1432)
 #else
     return fg == FG_OFF || fg == FG_FSR3 || (fg == FG_DLSS && vk_dlssg_available());
 #endif
@@ -499,13 +501,14 @@ void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o) {
     bool movie = __atomic_load_n(&g_movie_playing, __ATOMIC_RELAXED) > 0;
     bool cutscene = g_settings.cutscenes_16_9 && framepace_in_event() && !framepace_dialogue_ui();
     extern bool ui_scope_frame_up(void);  // (runtime/ui_layout.c: the scope's frame covers 16:9 only, #1189)
-    bool scope = shape < 1 && ui_scope_frame_up();
+    bool scope = ui_scope_frame_up();
     // The Camera rune open: its pictures are the 16:9 frame, which a wider or taller view came out squeezed or
-    // stretched in (5120x1440, #1251); while it is up the view is 16:9 with bars, as the picture will be
+    // stretched in (5120x1440, #1251); while it is up the view is 16:9 with bars, as the picture will be. On a wider
+    // window too: its frame is laid out for 16:9, and HUD at edges took its corners out to the window's (#1355).
     extern bool rt_camera_rune_active(void);  // (runtime/camera_stealth.c)
-    bool camera = shape < 1 && rt_camera_rune_active();  // (a wider window's targets are made wider: see exec.c)
+    bool camera = rt_camera_rune_active();
     bool reshape = reshape_allowed && fabs(shape - 1.0) > 0.005 && !title_fit && !movie && !cutscene && !scope && !camera &&
-                   (shape < 1 || !framepace_loading_ui());
+                   (shape < 1 || !framepace_loading_black());
     if (!reshape) shape = 1.0;
     // render height in units of the Switch's 1080 lines: the window's (Metal: divided by the upscaler's factor)
     // Video > Render scale: above 100% everything renders bigger than the window and is scaled down to it
@@ -809,6 +812,25 @@ void rt_persp_offset(uint64_t proj, uint32_t *x, uint32_t *y) {
         oy += (halton(i, 3) - 0.5f) / (float)h;  // (the projection gets twice the offset: NDC is 2 wide)
     }
     memcpy(x, &ox, 4), memcpy(y, &oy, 4);
+}
+
+void output_scale_fit_source(double dw, double dh, double src_w, double src_h, OutScale *o) {
+    if (src_w <= 0 || src_h <= 0 || dw <= 0 || dh <= 0) return;
+    if (o->crop[0] != 0 || o->crop[1] != 0 || o->crop[2] != 1 || o->crop[3] != 1) return;  // (the taller map's middle)
+    static double wide_test = -1;
+    if (wide_test < 0) wide_test = getenv("SAVAGEWIND_WIDE_TEST") ? atof(getenv("SAVAGEWIND_WIDE_TEST")) : 0;
+    double win = dw / dh, box = 16.0 / 9.0, src = src_w / src_h;
+    if (wide_test > 0 || fabs(win / box - 1) < 0.02) return;  // (a 16:9 window: the same placement either way)
+    bool fills = o->vw >= dw - 0.5 && o->vh >= dh - 0.5;
+    if (fills && fabs(src / box - 1) < 0.02) {  // (a 16:9 frame: fitted with bars)
+        double fit = fmin(dw / 1920.0, dh / 1080.0);
+        o->vw = 1920.0 * fit, o->vh = 1080.0 * fit;
+    } else if (!fills && fabs(src / win - 1) < 0.02) {  // (a frame of the window's shape: filling it)
+        o->vw = dw, o->vh = dh;
+    } else {
+        return;
+    }
+    o->vx = (dw - o->vw) / 2, o->vy = (dh - o->vh) / 2;
 }
 
 void output_scale_screen(double sw, double sh, int iw, int ih, OutScale *o) {

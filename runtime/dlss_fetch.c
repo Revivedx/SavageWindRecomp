@@ -78,6 +78,7 @@ static const char *const k_cores[] = {
     "/run/opengl-driver/lib/libnvidia-ngx.so.1",
     "/usr/lib/libnvidia-ngx.so.1",
     "/usr/lib64/libnvidia-ngx.so.1",
+    "/usr/lib/x86_64-linux-gnu/libnvidia-ngx.so.1",  // (Debian, Ubuntu, Mint, #1257)
 };
 
 const char *dlss_fetch_core(void) {

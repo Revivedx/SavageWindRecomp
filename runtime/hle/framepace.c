@@ -178,6 +178,14 @@ bool framepace_dlc_ui(void) { return screen_up(0x3f); }  // (screen 0x3f)
 
 // (screen 0x55: the loading screen with its tip, up from a load's start until its fade into the game is over)
 bool framepace_loading_ui(void) { return screen_up(0x55); }
+// The loading screen hides the world: not while its black fades in over it or out again (screen 0x4e, the black: 1 coming,
+// 2 up, 3 going). A wider window goes to 16:9 and back behind it: at the screen's start the world narrowed before the
+// black had covered it (#1243).
+bool framepace_loading_black(void) {
+    uint64_t black = screen_at(0x4e);
+    int state = black ? VF(uint8_t, black, 0xfe) : 0;
+    return framepace_loading_ui() && state != 1 && state != 3;
+}
 
 // (pause state 2: the pause menu's pages and the map; 4 is the quick menus over the game)
 bool framepace_menu_ui(void) { return *(uint32_t *)(uintptr_t)PAUSE_STATE == 2; }
@@ -308,11 +316,31 @@ static double on_refresh(double fps) {
 // draws: the frame rate counts the presented frames, so the game draws at half of it (60 with 120 chosen).
 volatile int g_fg_active;  // (vulkan/device.c: how many frames were generated for the last one drawn, 0..3)
 
+// None are generated over the menus, the pause menu and the map included, and generation starts again a few frames
+// after play goes on: those frames took the pace of the presented rate, and the game's step started at half its length
+// at 144 fps (0.208 console frames instead of 0.417), then climbed back over half a second with ~70 ms owed. The
+// physics solver's microsteps jumped from 1 to 9 on the way (rt_solver_steps), and Kay Noh's metal balls jumped out
+// of the water after every pause at 120 fps and over (#425). So in play the count generated in play is kept until
+// generation starts again; 60 frames in a row in play without any (generation turned off) let it go.
+static int g_fg_play;
+static int fg_count(void) {
+    int n = g_fg_active;
+    if (n || !g_fg_play) return n;
+    extern bool menu_is_open(void);
+    if (g_settings.frame_gen == FG_OFF || framepace_paused() || framepace_title_ui() || menu_is_open()) return 0;
+    return g_fg_play;
+}
+static void fg_play_seen(void) {
+    static int none;
+    if (g_fg_active) g_fg_play = g_fg_active, none = 0;
+    else if (g_fg_play && fg_count() && ++none > 60) g_fg_play = 0, none = 0;
+}
+
 uint64_t framepace_period_ns(void) {
     int target = framepace_target();
     double fps = target > 0 ? target : FPS_CEILING, cap = vsync_cap();
     if (cap > 0 && fps > cap) fps = cap;
-    return (uint64_t)((1 + g_fg_active) * 1e9 / on_refresh(fps) + 0.5);
+    return (uint64_t)((1 + fg_count()) * 1e9 / on_refresh(fps) + 0.5);
 }
 
 // The frame loop's vsync wait: the present keeps the pace instead (1: skipped; 0: the game's own wait).
@@ -726,6 +754,7 @@ void rt_vfr_update(uint64_t vfr) {
         real = given = 0;
         last_target = -1;
     } else {
+        fg_play_seen();
         if (s > 0.25) s = 0.25;  // (a load or a pause in a debugger: not owed)
         double period = framepace_period_ns() / 1e9;
         int target = framepace_target();

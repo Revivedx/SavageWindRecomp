@@ -346,6 +346,18 @@ void bind_set2(int dev, int slot, int host) {
     act_refresh();
 }
 
+// A Switch input's main binding set directly (the Controls page's Unbind / Use default): no capture, nothing swaps.
+// host: -1 (pad) / 0 (key) = none; BIND_HOST_DEFAULT = the factory binding.
+void bind_set1(int dev, int slot, int host) {
+    if (slot < 0 || slot >= BIND_KEY_COUNT) return;
+    if (dev == BIND_DEV_PAD) {
+        if (bind_pad_slot(slot)) g_bind_pad[slot] = (int16_t)(host == BIND_HOST_DEFAULT ? k_def_pad[slot] : host);
+    } else {
+        g_bind_key[slot] = (int16_t)(host == BIND_HOST_DEFAULT ? k_def_key[slot] : host);
+    }
+    act_refresh();
+}
+
 // Bind `host` to `slot`. Every input may share its key or button with any other: nothing swaps and nothing else moves.
 static void assign(int dev, int slot, int host) {
     if (cap_alt) {
@@ -508,6 +520,10 @@ int16_t g_act_key2[ACT_COUNT], g_act_pad2[ACT_COUNT];
 static bool a_schema;  // schema 2 or newer: legacy raw-button migration has already happened
 static _Atomic uint64_t a_custom;  // at least one device differs from its factory action default (or live mask swapped)
 static _Atomic uint64_t a_mask_diff;  // k_masks[id] != k_masks_190[id] at the last act_refresh()
+// The game's own "Swap jump and cancel" (JumpButtonChange): isHold / isTrig turn a B mask into X and an X mask into B as
+// they test the pad (1.9.0 0x7000d16f0c), after the table. An answer from the runtime comes before that, so a factory
+// controller binding has to make the same swap itself (#1492).
+static _Atomic bool a_jump_swap;
 static uint64_t a_explicit_key, a_explicit_pad;  // ini/action edits take precedence over legacy raw-button lines
 
 static const uint32_t *k_masks;  // the game's table: one pad mask (sead::Controller bit) per action
@@ -720,16 +736,24 @@ uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode)) {
     return out;
 }
 
+// An action's controller binding as it acts: a factory binding is the button the game reads for it, which the game's
+// Swap jump and cancel moves between B and X (#1492)
+static int act_pad_host(int id) {
+    int k = g_act_pad[id];
+    if (k == act_default(BIND_DEV_PAD, id)) {
+        int b = mask_button((k_masks ? k_masks : k_masks_190)[id]);
+        if (a_jump_swap && (b == BIND_B || b == BIND_X)) b = b == BIND_B ? BIND_X : BIND_B;
+        if (b >= 0) k = k_def_pad[b];
+    }
+    return k;
+}
+
 uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons) {
     (void)pad_buttons;
     uint64_t out = 0, custom = a_custom;
     for (int id = 0; id < ACT_COUNT; id++) {
         if (!(custom >> id & 1)) continue;
-        int k = g_act_pad[id], k2 = g_act_pad2[id];
-        if (k_masks && k_masks[id] != k_masks_190[id] && k == act_default(BIND_DEV_PAD, id)) {
-            int b = mask_button(k_masks[id]);
-            if (b >= 0) k = k_def_pad[b];
-        }
+        int k = act_pad_host(id), k2 = g_act_pad2[id];
         bool on = (k >= 0 && k < PADB_HOST_COUNT && (host_buttons >> k & 1)) ||
                   (k2 >= 0 && k2 < PADB_HOST_COUNT && (host_buttons >> k2 & 1));
         out |= (uint64_t)on << id;
@@ -956,6 +980,7 @@ static uint64_t focus_press(FocusPress *press, uint64_t buttons, unsigned bit,
     return buttons & ~mask;
 }
 
+void act_jump_swap(bool on) { a_jump_swap = on; }
 bool act_sprint_custom(void) { return a_custom >> ACT_SPRINT & 1; }  // (Sprint bound elsewhere than B: input.c)
 
 uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) {

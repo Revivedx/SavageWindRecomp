@@ -1573,7 +1573,8 @@ static float hud_scale_now(void) {
         extern uint64_t rt_link_damage_ns(void);
         uint64_t dmg = rt_link_damage_ns();
         uint64_t now = plat_now_ns();
-        if (!dmg || now < dmg || now - dmg >= HUD_DYNAMIC_HOLD_NS) return 0;
+        // (the action prompts and the names over people are no exploring HUD: nothing said what Link can talk to or open, #1242)
+        if (hud_kind() != UI_LAYOUT_CONTEXT && !(hud_scope.kind & HUD_MARKERS) && (!dmg || now < dmg || now - dmg >= HUD_DYNAMIC_HOLD_NS)) return 0;
         return (float)(g_settings.hud_size ? g_settings.hud_size : 100) / 100;
     }
     return (float)g_settings.hud_size / 100;
@@ -1903,12 +1904,17 @@ static void readback_schedule(VkCommandBuffer cb, NvnTexture *t, const NvnTextur
         // in every frame cost the overlap's gain at 4K (21 -> 16 fps), and the 300 first reads it used to wait for cost a
         // GPU at its limit several seconds of low frame rate after every load (#639).
         // SAVAGEWIND_VK_WAIT_TINY_READBACKS=<n>: n reads (0: as before, -1: always).
+        // A cutscene starting or ending counts as a load here: the water went white right after the old man's scene on
+        // the Great Plateau, with no loading screen (#1476).
         extern uint64_t vk_frame_counter(void);
-        extern bool framepace_loading_ui(void);
+        extern bool framepace_loading_ui(void), framepace_in_event(void);
         static struct { uint64_t addr, frame, n; } last[64];
+        static bool was_event;
         uint64_t fr = vk_frame_counter();
-        if (framepace_loading_ui())
+        bool event = framepace_in_event();
+        if (framepace_loading_ui() || event != was_event)
             for (int j = 0; j < 64; j++) last[j].n = 0;
+        was_event = event;
         int k = 0;
         while (k < 63 && last[k].addr && last[k].addr != r->addr) k++;
         bool streaming = last[k].addr == r->addr && last[k].frame + 16 >= fr;
@@ -5037,7 +5043,7 @@ static void resolve_feedback(Prog *pr) {
             if (new_frames < 0) { const char *e = getenv("SAVAGEWIND_VK_ONCE_NEW_FRAMES"); new_frames = e && atoi(e) > 0 ? atoi(e) : 60; }
             if (pass_reader < 0) {
                 const char *e = getenv("SAVAGEWIND_VK_ONCE_PASS_READER");
-                pass_reader = e ? atoi(e) != 0 : !g_vk.is_mali;  // (Mali: its pass restarts cost most, #332)
+                pass_reader = e ? atoi(e) != 0 : g_vk.props.vendorID == 0x1002;  // (AMD only: 9 copies of the scene more a frame, ~4 ms on an Iris Xe, #1489)
                 if (once) LOG("[vk] once-a-frame snapshots: a new copy for each shader's first stale read in a frame, same pass too: %s\n",
                               pass_reader ? "on" : "off");
             }
@@ -5408,7 +5414,12 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
             // (the Camera rune's picture is a whole-picture capture too and is left whole: what it reads already holds
             // the 16:9 frame. Cropped by the window's shape it showed the middle quarter of the frame, stretched, at
             // 32:9 with Fill wide screens on, #1251)
-            if (hud_capture_crop(crop, shape, hud_layout_dy(shape))) {
+            // The world map's zoom blur (1280x720, for the 80 frames of a zoom) is a whole-picture capture as well, but
+            // is laid over the 16:9 map alone: uncropped, the map squeezed to 1/shape as wide at every zoom (#1243)
+            bool map_zoom = shape > 1 && framepace_map_ui() && st.rt.color[0]->width == 1280 && st.rt.color[0]->height == 720 &&
+                            crop[24] >= 0.999f && crop[25] >= 0.999f;
+            if (map_zoom) crop[24] /= shape;
+            if (map_zoom || hud_capture_crop(crop, shape, hud_layout_dy(shape))) {
                 *out = ubo_span(vk_transient_copy(crop, n, 256), n);
                 return true;
             }
@@ -5420,7 +5431,7 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     // picture it blurs for the menu's background, and they stayed in it). On a wider window they are cut at the 16:9
     // screen's sides too (drw.hud_cut, scissor_rect), but not the panes stretched over the whole window (the blurred
     // picture of the game, a fade).
-    bool menu_cut = shape > 1 && !off && framepace_menu_ui() && !framepace_map_ui();
+    bool menu_cut = shape > 1 && !off && (framepace_menu_ui() || framepace_map_ui());
     // The loading screen on a wider window shows at 16:9 (output_scale, #98), but the status icons it draws over its
     // tip (hearts, stamina, rupees, the figures) use a layout projection the game made in play, widened to the window
     // (rt_persp): they came out squeezed toward the middle, 1/shape as wide (#805). Back to 16:9 here. The scope's frame
@@ -5457,7 +5468,7 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     // positions follow the widened HUD together.
     if (shape >= 1 && size == 128 && g[0] > 0 && g[5] < 0 && g[14] == -1 && g[15] > 0 &&
         !g[1] && !g[2] && !g[4] && !g[6] && !g[8] && !g[9] && !g[12] && !g[13] &&
-        fabsf(-g[5] / g[0] - 16.0f / 9.0f) < 0.002f) {
+        hud_text_flat(-g[5] / g[0], shape)) {
         float text_matrix[32];
         memcpy(text_matrix, g, sizeof text_matrix);
         for (int k = 0; k < (world_3d ? 3 : 4); k++) text_matrix[k] /= shape;
@@ -6997,7 +7008,8 @@ static bool hc_on(void) {
     hc_vram = bm && atoll(bm) > 0 ? (uint64_t)atoll(bm) << 20 : vram;
     bool discrete = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     uint64_t heap = kernel_heap_size();
-    hc_state = force == 0 || gmem_mapped || !ww ? 0 : force == 1 ? 1 : force == 2 ? 2 : !discrete ? 0 : 2;
+    // (gmem_mapped, RADV's heap: no write watch on that mapping, but the game's flushes tell the same there, #1327)
+    hc_state = force == 0 || (gmem_mapped && !hc_soft_on()) || !ww ? 0 : force == 1 ? 1 : force == 2 ? 2 : !discrete ? 0 : 2;
     const char *cm = getenv("SAVAGEWIND_VK_HEAP_COPY_CHUNK_MB");
     unsigned def = hc_vram <= VRAM_SMALL_HEAP ? HC_CHUNK_SMALL_MB : HC_CHUNK_MB;
     unsigned mb = cm ? (unsigned)atoi(cm) : def;
@@ -12430,7 +12442,9 @@ static TexBackend *dlss_scene(VkCommandBuffer cb, TexBackend *color, uint32_t ow
         if (md && !strcmp(md, "off")) jx = jy = 0;
         else if (md && strlen(md) == 2) jx *= md[0] == 'n' ? -1 : 1, jy *= md[1] == 'n' ? -1 : 1;
     }
+    ck_mark(cb, "DLSS", color->width, color->height, 0, 0, 0, 0);  // (a loss in NGX's own work: its mark begun, the next not)
     bool ok = vk_dlss_apply(cb, color, db, mv, bias, o, (unsigned)upscale_quality_now(), jx, jy, sx, sy, reset);
+    ck_mark(cb, "after DLSS", color->width, color->height, 0, 0, 0, 0);
     // (the next frames' jitter sequence: 8 x the upscale's area, NVIDIA's recommended length)
     float area = (float)ow * (float)oh / ((float)w * (float)h);
     rt_jitter_set_phases((uint32_t)ceilf(8.0f * (area > 1 ? area : 1)));

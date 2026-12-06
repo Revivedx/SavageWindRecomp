@@ -102,8 +102,9 @@ static bool ui_pane_group(Cpu *c, void (*native)(Cpu *), int ax, int ay) {
 }
 
 // The scope's frame (#1189): MainScreen_00's walls above and below it (P_WallU_00, P_WallD_00, drawn only while the
-// scope is up) cover the 16:9 band, so on a taller window the world showed above and below them. While they're drawn
-// the picture stays at 16:9 with bars (runtime/nvn/output_scale.c), as with Video > Cutscenes at 16:9.
+// scope is up) cover the 16:9 band, so on a taller window the world showed above and below them, and on a wider one
+// beside them, with HUD at edges pulling the frame's corners out to the window's (#1355). While they're drawn the
+// picture stays at 16:9 with bars (runtime/nvn/output_scale.c), as with Video > Cutscenes at 16:9.
 static _Atomic uint64_t scope_wall_ns;
 bool ui_scope_frame_up(void) {
     uint64_t t = atomic_load_explicit(&scope_wall_ns, memory_order_relaxed);
@@ -115,7 +116,7 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
     return false;
 #else
     uint64_t pane = c->x[0];
-    if (output_window_shape() < 0.995f && ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
+    if (fabsf(output_window_shape() - 1) > 0.005f && ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
         !memcmp((const void *)(uintptr_t)(pane + 0xb8), "P_WallU_00", sizeof "P_WallU_00"))
         atomic_store_explicit(&scope_wall_ns, plat_now_ns(), memory_order_relaxed);
     bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud ||
@@ -206,8 +207,8 @@ uint64_t ui_layout_begin(Cpu *c) {
     commands = *(uint64_t *)(uintptr_t)(commands + 0xb8);
     if (!ui_range(commands, 8)) return 0;
     unsigned scope = kind;
-    if (kind == UI_LAYOUT_HUD && g_settings.wide_view && screen_is_named(screen, "MainScreen3D_00"))
-        scope |= HUD_WORLD_3D;
+    if (kind == UI_LAYOUT_HUD && (g_settings.wide_view || g_settings.dynamic_hud) && screen_is_named(screen, "MainScreen3D_00"))
+        scope |= HUD_MARKERS | (g_settings.wide_view ? HUD_WORLD_3D : 0);
     if (!nvn_ui_scope(commands, scope)) return 0;
     layout_kind = kind; layout_screen = screen; layout_is_minimap = is_minimap;
     return commands;

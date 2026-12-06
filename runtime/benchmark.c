@@ -2,6 +2,7 @@
 #include "benchmark.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -199,6 +200,7 @@ size_t bench_format_markdown(const BenchSnapshot *snap, char *buf, size_t n) {
 extern bool control_fly_set(bool want);
 extern bool control_look_start(bool use_yaw, double yaw, bool use_pitch, double pitch, int settle);
 extern bool control_look_active(void);
+extern bool control_cell_camera_angles(double eye[3], double target[3], double *yaw, double *pitch);
 extern float test_warp_hour(bool *held);
 extern void test_warp_set_hour(float hour);
 extern void test_warp_hold_hour(float hour);
@@ -372,6 +374,33 @@ static void capture_metadata(void) {
              up_names[up], aa_s, sh_names[sh], dd_names[dd]);
 }
 
+// The game's own autosave switch, a game data flag the save manager reads before it autosaves (the 1.9.0 code
+// around 0x7100d4b2cc and 0x7100d4bd00 returns without saving while it is off). Off for the run: the routes' teleports
+// make the game autosave, and dropping those writes (bench_drops_save) still left them in the game's list of saves,
+// where Load showed an autosave of the run that wasn't on disk (#1330). Only in memory: option.sav keeps the player's.
+static int g_orig_autosave = -1;  // the flag before the run (-1: not changed)
+static void autosave_switch(bool off) {
+    static uint32_t hash;
+    if (!hash) hash = ach_crc32("AutoSaveOnOff");
+    uint64_t obj;
+    bool s32;
+    if (!ach_live_flag(hash, &obj, &s32) || s32) {
+        if (off) LOG("[benchmark] the game's autosave switch wasn't found: its autosaves are only dropped\n");
+        g_orig_autosave = -1;
+        return;
+    }
+    volatile uint8_t *b = (volatile uint8_t *)(uintptr_t)(obj + 0xb);
+    if (off) {
+        if (g_orig_autosave < 0) g_orig_autosave = *b & 1;
+        *b = (uint8_t)(*b & ~1u);
+        LOG("[benchmark] the game's autosave off for the run (was %d)\n", g_orig_autosave);
+    } else if (g_orig_autosave >= 0) {
+        *b = (uint8_t)((*b & ~1u) | (unsigned)g_orig_autosave);
+        LOG("[benchmark] the game's autosave back to %d\n", g_orig_autosave);
+        g_orig_autosave = -1;
+    }
+}
+
 static void save_and_apply_overrides(const BenchConfig *cfg) {
     if (!g_overrides_saved) {
         g_orig_fps_limit = g_settings.fps_limit;
@@ -388,6 +417,7 @@ static void save_and_apply_overrides(const BenchConfig *cfg) {
     }
     // Link safe from enemies and falls on every run, the routes' teleports and the way back included (#1330, #1410)
     g_settings.god_mode = g_settings.no_fall_damage = g_settings.silent_link = true;
+    autosave_switch(true);
     if (cfg->uncap_fps) {
         g_settings.fps_limit = 0;
         g_settings.vsync = VSYNC_OFF;
@@ -485,15 +515,21 @@ static void restore_safety(void) {
     g_settings.no_fall_damage = g_orig_no_fall_damage;
     g_settings.silent_link = g_orig_silent_link;
     g_safety_saved = false;
+    autosave_switch(false);
 }
 
 // (given back 3 s after the run ends, not at once: the frame Link lands from the way back's teleport still counted
 // as a fall from the route's height now and then, and he lay on the ground, then Game Over, #1330)
 static uint64_t g_safety_until_ns;
+static _Atomic uint64_t g_run_end_ns;  // (bench_drops_save)
+// The player's camera, given back with Link: the game sets how far it stands by its pitch, and the route's stayed (#1330)
+static double g_orig_yaw, g_orig_pitch;
+static bool g_orig_look, g_look_back;
 
 static void finish_run(void) {
     control_fly_set(false);
     g_safety_until_ns = plat_now_ns() + 3000000000ull;
+    atomic_store(&g_run_end_ns, plat_now_ns());
     g_snap.phase = g_cancelled_run ? BENCH_CANCELLED : BENCH_DONE;
     menu_open_page(15);
 }
@@ -507,6 +543,7 @@ static void enter_restoring(uint64_t now_ns) {
         finish_run();
         return;
     }
+    g_look_back = false;
     begin_phase(BENCH_RESTORING, now_ns, 15.0);
 }
 
@@ -569,7 +606,8 @@ bool bench_start(const BenchConfig *cfg) {
     float pos[3];
     if (!control_tp_link_pos(pos)) return false;
     pthread_mutex_lock(&g_lock);
-    bool busy = (g_snap.phase >= BENCH_TELEPORTING && g_snap.phase <= BENCH_RESTORING) || g_pending_start;
+    // (nor within 3 s of the last run's end: the game is still settling from the way back, #1330)
+    bool busy = (g_snap.phase >= BENCH_TELEPORTING && g_snap.phase <= BENCH_RESTORING) || g_pending_start || g_safety_until_ns;
     if (!busy) {
         g_pending_cfg = *cfg;
         if (g_pending_cfg.duration_s < 3) g_pending_cfg.duration_s = 3;
@@ -600,6 +638,28 @@ bool bench_active(void) {
     return a;
 }
 
+// The teleports of a run make the game autosave, and the one the way back asks for is written a moment after the run
+// ends: it took an autosave slot (#1330). A save is many writes; the first decides for all of them, so a save under way as
+// a run starts or ends is never half written.
+#define SAVE_GAP_NS 2000000000ull
+#define SAVE_HOLD_NS 4000000000ull
+bool bench_drops_save(void) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static uint64_t last;
+    static bool drop;
+    bool active = bench_active();
+    uint64_t now = plat_now_ns(), end = atomic_load(&g_run_end_ns);
+    pthread_mutex_lock(&lock);
+    if (!last || now - last > SAVE_GAP_NS) {
+        drop = active || (end && now - end < SAVE_HOLD_NS);
+        if (drop) LOG("[benchmark] an autosave of the run is not written\n");
+    }
+    last = now;
+    bool d = drop;
+    pthread_mutex_unlock(&lock);
+    return d;
+}
+
 bool bench_hud_visible(void) {
     return bench_active();
 }
@@ -622,6 +682,8 @@ void bench_frame(uint64_t frame) {
         g_pending_start = false;
         g_cancelled_run = false;
         if (control_tp_link_pos(g_orig_pos)) {
+            double eye[3], at[3];
+            g_orig_look = control_cell_camera_angles(eye, at, &g_orig_yaw, &g_orig_pitch);
             g_orig_hour = test_warp_hour(&g_orig_hour_held);
             memset(&g_snap.results, 0, sizeof g_snap.results);
             memset(&g_snap.overall, 0, sizeof g_snap.overall);
@@ -759,6 +821,13 @@ void bench_frame(uint64_t frame) {
             break;
         }
         int st = control_tp_status(NULL, 0);
+        if (st == 2 && g_orig_look && !g_look_back) {
+            g_look_back = control_look_start(true, g_orig_yaw, true, g_orig_pitch, 15);
+            g_orig_look = g_look_back;
+            if (g_look_back) g_phase_t0_ns = now;
+            break;
+        }
+        if (g_look_back && control_look_active() && elapsed < 3.0) break;
         if (st == 2 || st == 3 || elapsed >= 15.0) {
             finish_run();
             LOG("[benchmark] finished (%s), %d routes recorded\n",

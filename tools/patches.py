@@ -1325,6 +1325,19 @@ def _tree_ranges(gen, a):
             f'  /* {a:#x}: adrp x8, {page:#x} (distant trees: their ranges) */')
 
 
+# A placed tree and the terrain's distant tree in the same spot: the game draws the real one within about 85-100 m and
+# fades the distant one out over the 50 m the player walks closer. For a tree already that near when its group is set up
+# (a save loaded, a warp) it starts the same fade from there. A tree 40 m away then had its distant version drawn over it
+# until the player was next to it (#1369). Those trees now start with the distant one hidden, as the game does nearer
+# than that.
+def _tree_start(gen, a):
+    assert _word(gen, a) >> 26 == 0x05, hex(_word(gen, a))  # b <the fade>
+    le = _word(gen, a - 4)
+    assert le & 0xff00001f == 0x5400000d, hex(le)  # b.le <distant tree hidden>
+    near = a - 4 + ((le >> 5 & 0x7ffff) << 2)
+    return f'goto L_{near:x};  /* {a:#x}: b (a tree in range at the start: its distant one hidden) */'
+
+
 # Accessibility > Infinite arrows (runtime/assists.c rt_infinite_arrows). The pause menu data's arrow removal (1.9.0
 # 0x7000d93814; x0 the pause menu data, x1 the arrow's name, w2 how many) returns at once when the actor info doesn't
 # tag the item 0x19f6c13a (an arrow), else takes the count off the pouch's arrows of that name (each item's count at
@@ -1872,6 +1885,7 @@ PATCHES = {
     'grass_blade_lateral_near': _grass_blade_lateral,
     'grass_blade_lateral_far': _grass_blade_lateral,
     'tree_ranges': _tree_ranges,
+    'tree_start': _tree_start,
     'game_heap_size': _game_heap_size,
     'game_root_heap_size': _game_root_heap_size,
     'game_fixed_heap_size': _game_heap_grow(0x52a2ec00, 0, 0x17600000, 'rt_game_fixed_heap'),   # mov w0, #0x17600000

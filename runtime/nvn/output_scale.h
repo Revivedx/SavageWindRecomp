@@ -12,6 +12,11 @@ typedef struct {
 
 // dw x dh: the window's drawable size in pixels
 void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o);
+// The image being presented was drawn with the shape the previous call chose (the game renders the next frame with this
+// one's): when that frame's aspect (src_w x src_h) is the other of the two (the window's or 16:9), place it as that one
+// was. Around fast travel on a wider window the world goes to 16:9 and back, and the first frame of each was shown
+// squeezed to half width or stretched to double (#1243).
+void output_scale_fit_source(double dw, double dh, double src_w, double src_h, OutScale *o);
 // Fullscreen on a size the display has no mode for (runtime/window_size.c): output_scale ran on that iw x ih image
 // size; this moves its placement onto the sw x sh screen (scaled to fit, centred).
 void output_scale_screen(double sw, double sh, int iw, int ih, OutScale *o);

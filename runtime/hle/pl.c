@@ -83,7 +83,18 @@ static uint8_t *ttc_face0(const uint8_t *f, size_t len, size_t *out_len) {
     return out;
 }
 
-static int load_one(const char *path, Font *ft) {
+// TrueType outlines (a 'glyf' table): the game's font engine crashes on CFF ones (most Noto Sans CJK)
+static bool sfnt_has_glyf(const uint8_t *d, size_t len) {
+    if (len < 12) return false;
+    uint32_t nt = (uint32_t)d[4] << 8 | d[5];
+    for (uint32_t i = 0; i < nt && 12 + 16 * (size_t)i + 16 <= len; i++)
+        if (!memcmp(d + 12 + 16 * i, "glyf", 4)) return true;
+    return false;
+}
+
+
+
+static int load_font(const char *path, Font *ft, bool truetype_only) {
     size_t len;
     uint8_t *d = read_file(path, &len);
     if (!d) return 0;
@@ -99,6 +110,7 @@ static int load_one(const char *path, Font *ft) {
         d = f0;
         len = l2;
     }
+    if (truetype_only && !sfnt_has_glyf(d, len)) { LOG("[pl] %s: not TrueType outlines (CFF), left out\n", path); free(d); return 0; }
     void *p = hle_alloc(len + 16);
     memcpy(p, d, len);
     free(d);
@@ -107,6 +119,26 @@ static int load_one(const char *path, Font *ft) {
     LOG("[pl] system font %s (%zu bytes)\n", path, len);
     return 1;
 }
+static int load_one(const char *path, Font *ft) { return load_font(path, ft, false); }
+
+#ifdef __linux__
+// Linux keeps fonts in many places (each distribution's folders, a container's, ~/.local/share/fonts): fontconfig
+// lists the fonts for a pattern and the first with TrueType outlines is taken (#1443). lang: only fonts that have that
+// language's letters (fc-list: hanzi, hangul); NULL: the nearest sans-serif fonts, best first (fc-match).
+static bool load_fc(const char *lang, Font *ft) {
+    char cmd[256], line[1024];
+    if (lang) snprintf(cmd, sizeof cmd, "fc-list -f '%%{file}\n' ':lang=%s:fontformat=TrueType' 2>/dev/null", lang);
+    else snprintf(cmd, sizeof cmd, "fc-match -s -f '%%{file}\n' 'sans-serif:lang=en:fontformat=TrueType' 2>/dev/null");
+    FILE *f = popen(cmd, "r");
+    if (!f) return false;
+    for (int n = 0; n < 40 && !ft->addr && fgets(line, sizeof line, f); n++) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (line[0] == '/') load_font(line, ft, true);
+    }
+    pclose(f);
+    return ft->addr != 0;
+}
+#endif
 
 static int g_fonts_loaded;
 RT_ON_RESET(pl_reset) { g_fonts_loaded = 0; memset(fonts, 0, sizeof fonts); }  // (they were in the HLE heap)
@@ -127,7 +159,9 @@ static void load_fonts(void) {
                          "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"};
     for (size_t i = 0; i < sizeof std / sizeof *std && !fonts[0].addr; i++)
         if (std[i]) load_one(std[i], &fonts[0]);
-    if (!fonts[0].addr) FATAL("no usable system font substitute\n");
+#ifdef __linux__
+    if (!fonts[0].addr) load_fc(NULL, &fonts[0]);
+#endif
     if (!load_one("fonts/nintendo_ext_003.bfttf", &fonts[1])) load_one("fonts/nintendo_ext_003.ttf", &fonts[1]);
 
     // Chinese (ChineseSimple/Ext, ChineseTraditional) and Korean: the Standard font above is a Japanese gothic or
@@ -156,6 +190,13 @@ static void load_fonts(void) {
                             "/System/Library/Fonts/AppleSDGothicNeo.ttc"};
     for (size_t i = 0; i < sizeof cjk_ko / sizeof *cjk_ko && !fonts[3].addr; i++)
         if (cjk_ko[i]) load_one(cjk_ko[i], &fonts[3]);
+#ifdef __linux__
+    if (!fonts[2].addr) load_fc("zh-cn", &fonts[2]);
+    if (!fonts[3].addr) load_fc("ko", &fonts[3]);
+#endif
+    // No Latin font found (a container without DejaVu, #1443): a Chinese or Korean font has Latin letters too
+    if (!fonts[0].addr) fonts[0] = fonts[2].addr ? fonts[2] : fonts[3];
+    if (!fonts[0].addr) FATAL("no usable system font substitute: set SAVAGEWIND_FONT to a TrueType (.ttf) font\n");
 }
 
 // SharedFontType: 0 Standard, 1 ChineseSimple, 2 ChineseSimpleExt, 3 ChineseTraditional, 4 Korean, 5 NintendoExt

@@ -452,14 +452,14 @@ static uint64_t xlate_id_as(const char *id, const uint8_t *code, size_t max_size
     h = hash64(h, code, hd->bin_size);
     if (maxwell_rt_shadow_pass(code, max_size, stage)) h = hash64(h, maxwell_rt_shadow == 1 ? "rtsb1" : "rtsb2", 5);
     if (maxwell_rt_comp_pass(code, max_size, stage)) h = hash64(h, "rtlb1", 5);
-    if (maxwell_rt_refl_pass(code, max_size, stage)) h = hash64(hash64(h, maxwell_rt_refl == 3 ? "rtrD5" : maxwell_rt_refl == 2 ? "rtrF5" : "rtrf5", 5), maxwell_rt_refl_max, sizeof maxwell_rt_refl_max);
+    if (maxwell_rt_refl_pass(code, max_size, stage)) h = hash64(hash64(h, maxwell_rt_refl == 3 ? "rtrD5" : maxwell_rt_refl == 2 ? "rtrF5" : "rtrf6", 5), maxwell_rt_refl_max, sizeof maxwell_rt_refl_max);
     if (maxwell_rt_radd_pass(code, max_size, stage)) h = hash64(hash64(h, "rtra3", 5), &maxwell_rt_radd, sizeof maxwell_rt_radd);
     if (maxwell_rt_gi_pass(code, max_size, stage)) h = hash64(h, "rtgi1", 5);
     if (maxwell_rt_refl_full && (maxwell_rt_refl_pass(code, max_size, stage) || maxwell_rt_radd_pass(code, max_size, stage))) h = hash64(h, "rtfull", 6);
     if (maxwell_wet_lighting(code, max_size, stage)) h = hash64(h, "wet", 3);  // (Video > Wet grass fix: its own translation)
     if (maxwell_stars(code, max_size, stage)) {  // (Video > Stars: each level its own translation)
         float g[2] = {maxwell_star_gain, maxwell_star_size};
-        h = hash64(h, g, sizeof g);
+        h = hash64(hash64(h, g, sizeof g), "stars3", 6);  // (3: soft edges, #1457)
     }
     return h ? h : 1;
 }

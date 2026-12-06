@@ -58,6 +58,14 @@ static inline void hud_scale_view(float *v, float s, float m00, float m11, float
     }
 }
 
+// A text's combined matrix on the console's 16:9 projection, from its y to x scale. A location's name grows and shrinks
+// unevenly as it comes and goes (up to 6 % off 16:9): on a wider window it still counts, or a second name shape times as
+// wide showed beside the fading one (#1243). A projection already widened to the window is shape times 16:9.
+static inline bool hud_text_flat(float ratio, float shape) {
+    float r = ratio * 9 / 16;
+    return fabsf(r - 1) < 0.0011f || (shape > 1 && r > 0.8f && r < fminf(1.12f, sqrtf(shape)));
+}
+
 // Combined HUD matrices need the flat console projection corrected once. ui2d glyphs (128 bytes, Y flipped)
 // already use the taller projection, including nonuniform scale during a location title's appearance. A text placed
 // at the layout's very middle has no translation; in a talk window it is still part of the window (centred_ok): a
@@ -175,7 +183,7 @@ static inline double hud_edge_scissor_dy(double y_center, double gh, double shap
 // icon and each count went to the anchor of the zone it was in, so at another HUD size the column broke apart and
 // icons left their counts (#913). The scope marker carries the part's layout kind (UI_LAYOUT_*, ui_layout.h) in the low
 // bits and its anchor, -1, 0 or 1 on each axis, above them.
-enum { HUD_KIND_MASK = 0xf, HUD_GROUP = 0x10, HUD_WORLD_3D = 0x200 };
+enum { HUD_KIND_MASK = 0xf, HUD_GROUP = 0x10, HUD_WORLD_3D = 0x200, HUD_MARKERS = 0x400 };  // (HUD_MARKERS: MainScreen3D, the names and markers over the world's people)
 static inline unsigned hud_group_kind(unsigned kind, int ax, int ay) {
     return HUD_GROUP | (kind & HUD_KIND_MASK) | (unsigned)(ax + 1) << 5 | (unsigned)(ay + 1) << 7;
 }

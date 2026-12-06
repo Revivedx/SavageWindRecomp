@@ -279,17 +279,38 @@ static void *pipe_worker(void *arg) {
 // left to the driver: their threads are detached and the work they can still touch (w) is kept, never freed. Returns
 // whether any was left. SAVAGEWIND_PRECOMPILE_STALL_S=<seconds> (180).
 #define PIPE_STALL_S 180
+
+// What setup has built so far, kept every PIPE_SAVE_S seconds. A driver that takes setup down (#1307, #1502: Intel's,
+// after the switch from an RTX 2050 to the UHD 770 next to it) lost every library made since the start: the next
+// setup, which leaves out what the crash was compiling, built them all again for as long as the first, and crashed
+// again near the end. Now it finds them in the caches and goes on from about where it stopped. setup's status file
+// (precompiled.txt) goes first, so a setup cut short is still offered again: it is written back at the end.
+#define PIPE_SAVE_S 20
+static void status_path(char *out, size_t n);
+static void pipe_progress_save(bool *unmarked) {
+    if (!*unmarked) {
+        char path[512];
+        status_path(path, sizeof path);
+        remove(path);
+        *unmarked = true;
+    }
+    extern void vk_pipeline_cache_save(void);
+    vk_pipeline_cache_save();
+    if (g_vk.gpl) vk_precompiled_cache_save();
+}
 static bool pipe_watch(Work *w, pthread_t *th, int nt) {
     static int stall_s = -1;
     if (stall_s < 0) { const char *e = getenv("SAVAGEWIND_PRECOMPILE_STALL_S"); stall_s = e && atoi(e) > 0 ? atoi(e) : PIPE_STALL_S; }
     int last = atomic_load(&w->p->done);
-    uint64_t last_t = SDL_GetTicksNS();
+    uint64_t last_t = SDL_GetTicksNS(), saved_t = last_t;
+    bool unmarked = false;
     for (;;) {
         int out = 0;
         for (int i = 0; i < nt; i++) out += atomic_load(&w->th[i].out);
         if (out == nt) break;
         SDL_Delay(100);
         uint64_t now = SDL_GetTicksNS();
+        if (now - saved_t >= PIPE_SAVE_S * 1000000000ull) saved_t = now, pipe_progress_save(&unmarked);
         int d = atomic_load(&w->p->done);
         if (d != last) last = d, last_t = now;
         bool cancel = atomic_load(&w->p->cancel);
@@ -800,14 +821,27 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
         atomic_store(&p->total, nu);
         atomic_store(&p->state, SP_PIPELINES);
         uint64_t tp = SDL_GetTicksNS();
-        inflight_open(nt);
-        for (int i = 0; i < nt; i++) {
+        // After a driver took setup down, one compile at a time: the next crash names the one compile that caused it
+        // (with 8 threads each crash left out 8, 7 of them fine, and setup came back to it over and over: #589, Intel
+        // UHD 620), and a driver that breaks with compiles on several threads at once gets through.
+        int npt = nt;
+        {
+            char ipath[1024];
+            vk_cache_path(ipath, sizeof ipath, "vk_precompile_inflight.bin");
+            FILE *f = fopen(ipath, "rb");
+            if (f) {
+                fclose(f), npt = 1;
+                LOG("[precompile] pipelines one at a time (the last setup was stopped by the driver)\n");
+            }
+        }
+        inflight_open(npt);
+        for (int i = 0; i < npt; i++) {
             pw->th[i].w = pw;
             atomic_store(&pw->th[i].pair, -1);
             atomic_store(&pw->th[i].out, false);
             pthread_create(&th[i], NULL, pipe_worker, &pw->th[i]);
         }
-        bool left = pipe_watch(pw, th, nt);
+        bool left = pipe_watch(pw, th, npt);
         inflight_close();  // (returned: a compile left to a stuck driver is pipe_watch's, not a crash)
         p->pipelines = atomic_load(&pw->built);
         extern void vk_pipeline_cache_save(void);
