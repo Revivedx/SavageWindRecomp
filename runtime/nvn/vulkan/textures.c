@@ -1966,7 +1966,7 @@ static void upload_levels(NvnTexture *t, TexBackend *b, uint32_t level_mask) {
             // spent 284 ms in hw_illust_which and 55 ms in glyphs_apply on it. Those textures go through normal memory.
             uint8_t *mapped = NULL;
             if (lv == 0 && layer == 0 && !expand &&
-                (t->format == 0x01 || t->format == 0x0D || (t->format == 0x49 && t->width == 256 && t->height == 1024))) {
+                (t->format == 0x01 || t->format == 0x0D || ((t->format == 0x49 || t->format == 0x48 || t->format == 0x44) && glyphs_sheet_dims(t->width, t->height)))) {
                 uint8_t *m = malloc(sz);
                 if (m) mapped = lin, lin = m;
             }
@@ -1976,7 +1976,7 @@ static void upload_levels(NvnTexture *t, TexBackend *b, uint32_t level_mask) {
             } else {
                 tegra_deswizzle(src, lin, l.wb, l.hb, l.d, fi->bpb, l.block_height_log2, l.block_depth_log2);
             }
-            if (lv == 0 && layer == 0 && t->format == 0x49 && t->pool &&  // (the game's button glyphs: device icons)
+            if (lv == 0 && layer == 0 && (t->format == 0x49 || t->format == 0x48 || t->format == 0x44) && t->pool &&  // (button glyphs: device icons; BC3: a pack)
                 glyphs_apply(t->addr, t->pool->storage, t->pool->storage + t->pool->size, t->format, t->width,
                              t->height, lin, l.wb, l.hb))
                 b->glyph_gen = glyphs_generation();

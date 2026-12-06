@@ -1,6 +1,7 @@
 // Button icons for the device in use (runtime/nvn/glyphs.c): the game's button glyph font sheet, redrawn.
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // The texture at addr (format: NVN format, w x h texels) is a button glyph sheet: lin holds its texels as uploaded
@@ -8,6 +9,12 @@
 // the texture is such a sheet (whether or not it changed it).
 bool glyphs_apply(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32_t format, uint32_t w, uint32_t h,
                   uint8_t *lin, uint32_t wb, uint32_t hb);
+
+// A button pack mod's own External_00.bffnt (f: n bytes; NULL: none this boot), from fs.c: its sheet is recognised too,
+// and its icons are moved between its cells per the controller bindings (keys drawn into them with the keyboard).
+void glyphs_pack_font(const uint8_t *f, size_t n);
+// w x h is the size of a button glyph sheet (the game's or a pack's)
+bool glyphs_sheet_dims(uint32_t w, uint32_t h);
 
 // Gameplay > Sharper text: the texture at addr is that sheet (create_image gives it a larger image)
 bool glyphs_sheet_known(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32_t format, uint32_t w, uint32_t h);

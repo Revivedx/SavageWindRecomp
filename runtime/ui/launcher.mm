@@ -1781,6 +1781,207 @@ static void swmm_card(int id, float scale) {
     ImGui::Dummy(ImVec2(0, 8 * u));
 }
 
+// ---- Better controllers (Home): Proofeek's Xbox and PlayStation button packs in one click. SWMM+ does the work
+// (swmm controllers install|remove|status, app/src/controllers.rs): it downloads the pack from its author's GameBanana
+// page, converts it on this PC, keeps its button icons and deploys it, so Play loads it with SWMM+'s other mods. Nothing
+// of the packs is shipped (CC BY-NC-ND 4.0). glyphs.c moves the pack's icons to the player's bindings. Without SWMM+,
+// Install installs SWMM+ first (Configuration opens again after it).
+struct PadPack { const char *key, *name, *page; };
+static const PadPack k_pad_packs[2] = {
+    {"xbox", "Ultimate Xbox UI", "https://gamebanana.com/mods/373804"},  // (i18n-skip: names and URLs)
+    {"ps5", "Ultimate PS5 UI", "https://gamebanana.com/mods/406620"},  // (i18n-skip)
+};
+enum { BC_NONE, BC_STATUS, BC_INSTALL, BC_REMOVE };
+static struct {
+    PlatProc proc;
+    int job, pack;
+    uint64_t next_read;
+    float progress;  // (download share, -1: not known yet)
+    bool known, installed[2], enabled[2];
+    std::string exe, error;
+} g_bc;
+
+static std::string bc_log_path(void) { return std::string(rt_data_root()) + "/swmm-controllers.log"; }  // (i18n-skip: a file)
+
+static std::string bc_log_read(void) {
+    std::string out;
+    FILE *f = fopen(bc_log_path().c_str(), "rb");
+    if (!f) return out;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0 && out.size() < (1u << 20)) out.append(buf, n);
+    fclose(f);
+    return out;
+}
+
+static bool bc_start(int job, int pack) {
+    std::string exe = swmm_find(true);
+    if (exe.empty()) return false;
+    swmm_setup_folder(swmm_settings_path(exe), false);  // (SWMM+ knows this Savage Wind)
+    const char *verb = job == BC_STATUS ? "status" : job == BC_INSTALL ? "install" : "remove";  // (i18n-skip: arguments)
+    std::string dir = exe.substr(0, exe.find_last_of("/\\") == std::string::npos ? 0 : exe.find_last_of("/\\"));
+    std::vector<const char *> argv = {exe.c_str()};
+    if (is_dir(dir + "/config")) argv.push_back("--portable");  // (i18n-skip: a portable copy, as swmm_open)
+    argv.insert(argv.end(), {"controllers", verb});  // (i18n-skip: arguments)
+    if (pack >= 0) argv.push_back(k_pad_packs[pack].key);
+    argv.push_back(NULL);
+    g_bc.proc = plat_spawn(argv.data(), bc_log_path().c_str(), false);
+    g_bc.job = g_bc.proc ? job : BC_NONE;
+    g_bc.pack = pack;
+    g_bc.exe = exe;
+    g_bc.progress = -1;
+    if (job != BC_STATUS) g_bc.error.clear();
+    fprintf(stderr, "[launcher] better controllers: %s %s %s\n", verb, pack >= 0 ? k_pad_packs[pack].key : "",
+            g_bc.proc ? "started" : "couldn't start");
+    return g_bc.proc != 0;
+}
+
+// The status JSON ({"ps5": {"installed": true, "enabled": true, ...}, "xbox": {...}})
+static void bc_parse_status(const std::string &t) {
+    for (int i = 0; i < 2; i++) {
+        size_t at = t.find(std::string("\"") + k_pad_packs[i].key + "\"");
+        size_t end = at == std::string::npos ? at : t.find('}', at);
+        std::string obj = at == std::string::npos ? "" : t.substr(at, end == std::string::npos ? std::string::npos : end - at);
+        g_bc.installed[i] = obj.find("\"installed\":true") != std::string::npos;  // (i18n-skip: JSON)
+        g_bc.enabled[i] = obj.find("\"enabled\":true") != std::string::npos;  // (i18n-skip: JSON)
+    }
+    g_bc.known = t.find('{') != std::string::npos;
+}
+
+// Each frame on Home: the job's end, its download progress; the status once SWMM+ is found
+static void bc_poll(void) {
+    if (g_bc.job == BC_NONE) {
+        std::string exe = swmm_find();
+        if (!exe.empty() && (!g_bc.known || exe != g_bc.exe) && g_bc.error.empty()) bc_start(BC_STATUS, -1);
+        return;
+    }
+    int rc = plat_proc_wait(g_bc.proc, false);
+    uint64_t now = SDL_GetTicks();
+    if (rc < 0) {
+        if (g_bc.job == BC_INSTALL && now >= g_bc.next_read) {  // (the last "progress done total" line)
+            g_bc.next_read = now + 250;
+            std::string t = bc_log_read();
+            size_t at = t.rfind("progress ");  // (i18n-skip: SWMM+'s output)
+            unsigned long long done = 0, total = 0;
+            if (at != std::string::npos && sscanf(t.c_str() + at + 9, "%llu %llu", &done, &total) == 2 && total)  // (i18n-skip)
+                g_bc.progress = (float)((double)done / (double)total);
+        }
+        return;
+    }
+    std::string t = bc_log_read();
+    int job = g_bc.job;
+    g_bc.job = BC_NONE;
+    g_bc.proc = 0;
+    fprintf(stderr, "[launcher] better controllers: job %d ended (%d)\n", job, rc);
+    if (job == BC_STATUS) {
+        if (rc == 0) bc_parse_status(t);
+        else g_bc.known = true, g_bc.error = "SWMM+ " + std::to_string(rc);  // (i18n-skip: an exit code; an SWMM+ without the command: older)
+        return;
+    }
+    if (rc != 0) {  // (SWMM+'s last line that isn't progress: what went wrong, in English)
+        std::string last;
+        size_t pos = 0;
+        while (pos < t.size()) {
+            size_t eol = t.find('\n', pos);
+            std::string line = t.substr(pos, (eol == std::string::npos ? t.size() : eol) - pos);
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            if (!line.empty() && line.compare(0, 9, "progress ")) last = line;  // (i18n-skip: SWMM+'s output)
+            pos = eol == std::string::npos ? t.size() : eol + 1;
+        }
+        g_bc.error = last.empty() ? "SWMM+ " + std::to_string(rc) : last;  // (i18n-skip: an exit code)
+    }
+    bc_start(BC_STATUS, -1);
+}
+
+static void better_controllers_card(float u, float w, bool busy) {
+    bc_poll();
+    std::string exe = swmm_find();
+    ui_card_begin("##controllers", u, w);
+    float inner = ImGui::GetContentRegionAvail().x;
+    ImVec4 dim = ImGui::ColorConvertU32ToFloat4(UI_TEXT_DIM), muted = ImGui::ColorConvertU32ToFloat4(UI_MUTED);
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s", ICON_GAMEPAD);
+    ImGui::SameLine(0, 12 * u);
+    ImGui::BeginGroup();
+    ImGui::PushFont(g_ui.semibold);
+    ImGui::TextUnformatted(tr("Better controllers"));
+    ImGui::PopFont();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + inner - 40 * u);
+    ImGui::SetWindowFontScale(12.0f / 14);
+    ImGui::TextColored(muted, "%s", tr("Xbox and PlayStation button icons for the game's menus and prompts, made by "
+                                       "Proofeek. They follow your button bindings."));
+    ImGui::SetWindowFontScale(1);
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    ImGui::Dummy(ImVec2(0, 4 * u));
+    bool running = g_bc.job == BC_INSTALL || g_bc.job == BC_REMOVE;
+    for (int i = 0; i < 2; i++) {
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x - 16 * u, p.y), ImVec2(p.x + inner + 16 * u, p.y), UI_BORDER);
+        ImGui::Dummy(ImVec2(0, 8 * u));
+        ImGui::PushID(i);
+        bool on = g_bc.installed[i], mine = running && g_bc.pack == i;
+        float y0 = ImGui::GetCursorPosY();
+        ImGui::BeginGroup();
+        ImGui::TextUnformatted(k_pad_packs[i].name);
+        if (on) ImGui::SameLine(0, 8 * u), ui_pill(g_bc.enabled[i] ? tr("Installed") : tr("Off in SWMM+"), g_bc.enabled[i] ? UI_TONE_GREEN : UI_TONE_GREY, u);
+        ImGui::SetWindowFontScale(12.0f / 14);
+        ImGui::TextColored(muted, "%s", tr("by Proofeek, on GameBanana"));
+        ImGui::SameLine(0, 6 * u);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT));
+        ImGui::TextUnformatted(ICON_EXTERNAL);
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        if (ImGui::IsItemClicked()) SDL_OpenURL(k_pad_packs[i].page);
+        ImGui::SetWindowFontScale(1);
+        ImGui::EndGroup();
+        const char *btn = mine ? tr(g_bc.job == BC_INSTALL ? "Installing..." : "Removing...") : on ? tr("Remove") : tr("Install");
+        float bw = ImGui::CalcTextSize(btn).x + 44 * u, y1 = ImGui::GetCursorPosY();
+        ImGui::SameLine(ImGui::GetStyle().WindowPadding.x + inner - bw);
+        ImGui::SetCursorPosY(y0 + fmaxf(0, (y1 - y0 - 30 * u - ImGui::GetStyle().ItemSpacing.y) * 0.5f));
+        bool can = !busy && !running && g_bc.job != BC_STATUS && (exe.empty() || g_bc.known);
+        if (ui_button(btn, on ? UI_BTN_SECONDARY : UI_BTN_PRIMARY, u, on ? ICON_TRASH : ICON_DOWNLOAD, ImVec2(bw, 30 * u), can)) {
+            if (exe.empty()) swmm_install_ask();
+            else bc_start(on ? BC_REMOVE : BC_INSTALL, i);
+        }
+        ImGui::SetCursorPosY(fmaxf(y1, ImGui::GetCursorPosY()));
+        if (mine && g_bc.job == BC_INSTALL) {
+            ImGui::Dummy(ImVec2(0, 2 * u));
+            float t = g_bc.progress >= 0 ? g_bc.progress : (float)((SDL_GetTicks() % 1600) / 1600.0);
+            ui_progress(t, inner, u);
+        }
+        ImGui::Dummy(ImVec2(0, 4 * u));
+        ImGui::PopID();
+    }
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + inner);
+    ImGui::SetWindowFontScale(12.0f / 14);
+    if (!g_bc.error.empty()) {
+        char t[700];
+        snprintf(t, sizeof t, tr("Couldn't finish: %s"), g_bc.error.c_str());
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_RED), "%s", t);
+    }
+    if (exe.empty())
+        ImGui::TextColored(dim, "%s", tr("Install sets up SWMM+ first, the mod manager that installs the packs; then "
+                                         "Configuration opens again and you press Install once more."));
+    else if (!g_settings.swmm_mods && (g_bc.installed[0] || g_bc.installed[1]))
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_YELLOW), "%s",
+                           tr("SWMM+'s mods are off on the Mods page, so Play doesn't load the pack."));
+    ImGui::TextColored(muted, "%s", tr("Downloaded from the author's GameBanana page and converted on your PC by SWMM+: "
+                                       "nothing of them comes with Savage Wind. Licence: CC BY-NC-ND 4.0."));
+    ImGui::SetWindowFontScale(1);
+    ImGui::PopTextWrapPos();
+    ui_card_end();
+}
+
+// The start screen's own part of a settings page (menu.mm page_frame): Mods' SWMM+ card, Better controllers at the
+// top of Controls (once the game files are set up: g_bc_ready, set by the main loop with g_bc_busy)
+static bool g_bc_ready, g_bc_busy;
+static void page_before(int id, float scale) {
+    swmm_card(id, scale);
+    if (id != 8 || !g_bc_ready) return;
+    better_controllers_card(scale * 2, 0, g_bc_busy);
+    ImGui::Dummy(ImVec2(0, 8 * scale * 2));
+}
+
 // The mods turned on in the Mods page (runtime/mods.h), counted again every few seconds
 static int mods_enabled_count(void) {
     static uint64_t next;
@@ -2890,7 +3091,8 @@ extern "C" void launcher_run(const char *root, int mode) {
                 prelaunch_tab(sc);
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else if (nav >= 0) {
-                menu_page_draw(nav, sc, g_ui.body, g_ui.bold, g_ui.semibold, enter, swmm_card);
+                g_bc_ready = status.empty(), g_bc_busy = busy;
+                menu_page_draw(nav, sc, g_ui.body, g_ui.bold, g_ui.semibold, enter, page_before);
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else {
                 // ---- Game files: choose the folder with the game files, set up; once set up, delete or set up

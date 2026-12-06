@@ -1441,7 +1441,36 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
 // empty squares, narrower than a letter or with no advance at all, so the letters drawn into them came out clipped and
 // off centre. Each font archive (Font/Font_*.sbfarc, Yaz0 over SARC) with External_00.bffnt gets those cells' widths
 // (CWDH: left, glyph width, advance) set to the letters'; same size unpacked, so the ResourceSizeTable stays.
+// A mod's own External_00 (a button pack, Home > Better controllers): glyphs.c learns its sheet so that its icons follow
+// the bindings too
+static void font_pack_note(const char *host) {
+    FILE *fp = fopen(host, "rb");
+    if (!fp) return;
+    uint8_t *z = NULL, *arc = NULL;
+    size_t zn = 0, an = 0;
+    if (!fseek(fp, 0, SEEK_END)) {
+        long n = ftell(fp);
+        if (n > 16 && n < (64l << 20) && !fseek(fp, 0, SEEK_SET) && (z = malloc((size_t)n)) && fread(z, 1, (size_t)n, fp) == (size_t)n)
+            zn = (size_t)n;
+    }
+    fclose(fp);
+    if (zn && !memcmp(z, "Yaz0", 4)) arc = yaz0_unpack(z, zn, &an);
+    uint32_t doff, s, e;
+    if (arc && sarc_find(arc, an, "External_00.bffnt", &doff, &s, &e) >= 0 && e > s && doff + e <= an)
+        glyphs_pack_font(arc + doff + s, e - s);
+    free(z), free(arc);
+}
+
 static void font_widths_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
+    if (R == &images[0]) glyphs_pack_font(NULL, 0);
+    for (int k = 0; R == &images[0] && k < R->rom_nfiles; k++) {
+        const char *p = R->rom_files[k].path;
+        size_t pl = strlen(p);
+        char host[1200];
+        if (!strncmp(p, "Font/Font_", 10) && pl >= 7 && !strcmp(p + pl - 7, ".sbfarc") &&
+            mods_find_file(R->ov_sub, p, host, sizeof host, NULL, 0))
+            font_pack_note(host);
+    }
     if (getenv("SAVAGEWIND_NO_HUD_LETTERS")) return;
     int done = 0, nf = 0;
     for (int k = 0; k < R->rom_nfiles && nf < 8; k++) {
