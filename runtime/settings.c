@@ -116,6 +116,7 @@ Settings g_settings = {
     .depth_of_field = true,
     .map_zoom_blur = true,
     .ambient_occlusion = true,
+    .finer_ao = false,
     .local_lights = true,
     .light_shafts = true,
     .grass = true,
@@ -795,6 +796,7 @@ void settings_load(void) {
         else if (!strcmp(key, "depth_of_field")) g_settings.depth_of_field = atoi(val) != 0;
         else if (!strcmp(key, "map_zoom_blur")) g_settings.map_zoom_blur = atoi(val) != 0;
         else if (!strcmp(key, "ambient_occlusion")) g_settings.ambient_occlusion = atoi(val) != 0;
+        else if (!strcmp(key, "finer_ao")) g_settings.finer_ao = atoi(val) != 0;
         else if (!strcmp(key, "local_lights")) g_settings.local_lights = atoi(val) != 0;
         else if (!strcmp(key, "light_shafts")) g_settings.light_shafts = atoi(val) != 0;
         else if (!strcmp(key, "grass")) g_settings.grass = atoi(val) != 0;
@@ -1161,6 +1163,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "depth_of_field = %d\n", g_settings.depth_of_field ? 1 : 0);
     fprintf(f, "map_zoom_blur = %d\n", g_settings.map_zoom_blur ? 1 : 0);
     fprintf(f, "ambient_occlusion = %d\n", g_settings.ambient_occlusion ? 1 : 0);
+    fprintf(f, "finer_ao = %d\n", g_settings.finer_ao ? 1 : 0);
     fprintf(f, "local_lights = %d\nlight_shafts = %d\n", g_settings.local_lights ? 1 : 0, g_settings.light_shafts ? 1 : 0);
     fprintf(f, "grass = %d\n", g_settings.grass ? 1 : 0);
     fprintf(f, "grass_quads = %d\n", g_settings.grass_quads ? 1 : 0);

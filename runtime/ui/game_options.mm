@@ -1178,6 +1178,9 @@ void build_items(void) {
     v.push_back(toggle(P_VIDEO_ADV, "Ambient occlusion", "Soft contact shadows in corners and foliage. Off: cleaner, faster.",
                        [](const Item &) { return (int)g_settings.ambient_occlusion; },
                        [](const Item &, int x) { g_settings.ambient_occlusion = x; }, 1));
+    v.push_back(toggle(P_VIDEO_ADV, "Finer ambient occlusion", "Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.",
+                       [](const Item &) { return (int)g_settings.finer_ao; },
+                       [](const Item &, int x) { g_settings.finer_ao = x; }, 0));
     v.push_back(toggle(P_VIDEO_ADV, "Grass", "Grass blades and ground cover. Off: bare terrain, faster.",
                        [](const Item &) { return (int)g_settings.grass; },
                        [](const Item &, int x) { g_settings.grass = x; }, 1));

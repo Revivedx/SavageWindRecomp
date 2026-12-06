@@ -1769,3 +1769,5 @@ T("Custom cursor", "เคอร์เซอร์แบบกำหนดเอ
 T("Use Savage Wind's Sheikah arrow cursor instead of the system cursor.", "ใช้เคอร์เซอร์ลูกศรชีกาห์ของ Savage Wind แทนเคอร์เซอร์ของระบบ")
 T("Achievement rewards", "รางวัลความสำเร็จ")
 T("Some achievements give items, once for each playthrough.", "ความสำเร็จบางอย่างให้ไอเทม ครั้งเดียวต่อการเล่นหนึ่งรอบ")
+T("Finer ambient occlusion", "การบดบังแสงโดยรอบแบบละเอียด")
+T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "เพิ่ม Ambient Occlusion ตามเส้นขอบฟ้าในพื้นที่หน้าจอ (GTAO) จากความลึกของฉาก เพื่อให้เกิดเงาสัมผัสที่คมชัดตามมุม ใต้หญ้า และรอบวัตถุ")

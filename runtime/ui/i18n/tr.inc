@@ -1764,3 +1764,5 @@ T("Hold D-pad Down on the game's map to see faint circles around the shrines you
 T("Listed in SWMM+'s load order, with SWMM+'s numbers: a mod lower in the list wins over the ones above it.", "SWMM+'ın yükleme sırasıyla ve SWMM+'ın numaralarıyla listelenir: listede daha aşağıdaki mod, üstündekilere karşı kazanır.")
 T("Total play time", "Toplam oyun süresi")
 T("Total play time recorded in your most recent save slot.", "En son kayıt yuvanızda kaydedilen toplam oyun süresi.")
+T("Finer ambient occlusion", "Daha ince ortam perdelemesi")
+T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "Köşelerde, çimlerin altında ve nesnelerin çevresinde keskin temas gölgeleri için sahne derinliğinden ekran uzayı ufuk tabanlı ortam perdelemesi (GTAO) ekler.")
