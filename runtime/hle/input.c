@@ -1306,7 +1306,7 @@ static uint64_t toggle_sprint(uint64_t b, int32_t lx, int32_t ly, bool in_play) 
     static uint64_t swap_checked;
     static int swap;  // (the game's JumpButtonChange: read twice a second, not every poll)
     uint64_t now = plat_now_ns();
-    if (now - swap_checked > 500000000ull) swap_checked = now, swap = game_opt_get(GOPT_JUMP_SWAP);
+    if (now - swap_checked > 500000000ull) swap_checked = now, swap = game_opt_get(GOPT_JUMP_SWAP), act_jump_swap(swap);
     int btn = swap ? BTN_X : BTN_B;
     bool moving = (int64_t)lx * lx + (int64_t)ly * ly >= 8000ll * 8000;
     sprint_can_latch = g_settings.toggle_sprint && in_play && !horse_riding() && moving;

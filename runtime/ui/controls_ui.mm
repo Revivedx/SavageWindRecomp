@@ -47,6 +47,12 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
         else bind_capture_begin(dev, slot);
     }
     ImGui::PopStyleColor(pushed);
+    if (ImGui::BeginPopupContextItem()) {  // (#1492: only the action rows had one)
+        const int h = dev == BIND_DEV_PAD ? g_bind_pad[slot] : g_bind_key[slot];
+        if (ImGui::MenuItem(tr("Use default"), NULL, false, !bind_is_default_slot(dev, slot))) { bind_set1(dev, slot, BIND_HOST_DEFAULT); settings_save(); }
+        if (ImGui::MenuItem(tr("Unbind"), NULL, false, dev == BIND_DEV_PAD ? h >= 0 : h > 0)) { bind_set1(dev, slot, dev == BIND_DEV_PAD ? -1 : 0); settings_save(); }
+        ImGui::EndPopup();
+    }
     if (waiting && !ImGui::IsItemVisible()) ImGui::SetScrollHereY(0.5f);  // (a capture started by a test hook)
     ImGui::SameLine();
     int h2 = dev == BIND_DEV_PAD ? g_bind_pad2[slot] : g_bind_key2[slot];

@@ -870,6 +870,43 @@ static void cleared_keyboard_keeps_the_swapped_controller(void) {
     poll_actions(true);
 }
 
+// #1492, the Controls page's way: every action's keyboard binding unbound one by one (act_key_<id> = none) makes the
+// actions custom. The game swaps jump and cancel inside isHold / isTrig (a B mask tested as X and back), not in its
+// table, so the runtime's answers from factory controller bindings must make the same swap: B jumps, X sprints / cancels.
+static void unbound_keyboard_actions_keep_the_swapped_controller(void) {
+    act_reset();
+    for (int id = 0; id < ACT_COUNT; id++)
+        if (!act_hidden(id)) act_set(BIND_DEV_KEY, id, ACT_NONE);
+    act_jump_swap(true);
+    poll_actions(true);
+    host(0, 0, 1u << g_bind_pad[BIND_B]);
+    poll_actions(true);
+    printf("#1492u B: jump %d sprint %d cancel %d\n", hold(2), hold(12), trig(14));
+    assert(hold(2) == 1 && hold(12) == 0 && trig(14) == 0);
+    host(0, 0, 1u << g_bind_pad[BIND_X]);
+    poll_actions(true);
+    printf("#1492u X: jump %d sprint %d cancel %d\n", hold(2), hold(12), trig(14));
+    assert(hold(2) == 0 && hold(12) == 1 && trig(14) == 1);
+    // the swap off again: the factory layout (X jumps)
+    act_jump_swap(false);
+    poll_actions(true);
+    host(0, 0, 1u << g_bind_pad[BIND_X]);
+    poll_actions(true);
+    assert(hold(2) == 1 && hold(12) == 0);
+    // a controller binding of the player's own is never swapped: Jump on Y stays on Y
+    act_set(BIND_DEV_PAD, 2, g_bind_pad[BIND_Y]);
+    act_jump_swap(true);
+    host(0, 0, 0);
+    poll_actions(true);
+    host(0, 0, 1u << g_bind_pad[BIND_Y]);
+    poll_actions(true);
+    assert(hold(2) == 1);
+    host(0, 0, 0);
+    act_jump_swap(false);
+    act_reset();
+    poll_actions(true);
+}
+
 // #1468: while the weapon is held up to throw (R), the game cancels the throw with action 14 (Cancel), asked as a
 // press (SAVAGEWIND_ACTLOG run, 2026-12-05: "pressed: 14" on B with 28 held). Cancel moved to Y: Y cancels, B no more.
 static void a_moved_cancel_stops_the_throw_on_its_new_button(void) {
@@ -905,6 +942,7 @@ int main(void) {
     the_switch_button_comes_from_the_game_table();
     swapped_jump_sprint_masks_keep_keyboard_bindings();
     cleared_keyboard_keeps_the_swapped_controller();
+    unbound_keyboard_actions_keep_the_swapped_controller();
     a_moved_cancel_stops_the_throw_on_its_new_button();
     a_bound_action_follows_its_key();
     a_press_is_not_lost_when_nobody_asked();
