@@ -78,6 +78,8 @@ bool fsr4_offered(void) {
 bool frame_gen_available(int fg) {
 #ifdef SW_METAL
     return fg == FG_OFF;
+#elif defined(__APPLE__)
+    return fg == FG_OFF;  // (MoltenVK: AMD FSR 3 frame generation ran at about 2 fps, #1432)
 #else
     return fg == FG_OFF || fg == FG_FSR3 || (fg == FG_DLSS && vk_dlssg_available());
 #endif

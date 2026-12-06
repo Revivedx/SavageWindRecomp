@@ -3266,6 +3266,11 @@ static int fg_mode(void) {
     // (Video > Advanced > Dynamic resolution measured no net gain from frame generation on this machine: leave it off
     // for the rest of the run. The setting is untouched - a reboot gives it a fresh measurement.)
     if (dynamic_fg_disabled()) return FG_OFF;
+    if (g_vk.moltenvk) {  // (MoltenVK can't keep up with it: about 2 fps, #1432)
+        static int warned;
+        if (!warned++) LOG("[fg] frame generation is off on macOS (MoltenVK)\n");
+        return FG_OFF;
+    }
     if (mode == FG_DLSS && !frame_gen_available(FG_DLSS)) {
         static int warned;
         if (!warned++) LOG("[fg] NVIDIA DLSS Frame Generation can't run here: AMD FSR 3 instead\n");
