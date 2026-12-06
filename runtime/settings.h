@@ -322,6 +322,8 @@ typedef struct {
     int text_language;   // index in g_text_languages (runtime/language.h), 0: the host's
     int voice_language;  // index in g_voice_languages, 0: the text language's voices
     bool save_backups;   // Saves > Back up at each start: a copy of the save folder as the game starts (runtime/save_backup.c)
+    bool retain_manual_saves;  // Save History: archive manual saves as they are written
+    bool native_save_history;  // Save History: include archived checkpoints in the game's Load screen
     char save_dir[512];  // custom save folder path ("": default "save" in data root)
     bool auto_continue;  // Gameplay > Start at Continue: past the start screen into the latest save (hle/input.c)
     int text_speed;      // TEXT_SPEED_*: dialogue text appearance speed (Normal, Fast, Instant)

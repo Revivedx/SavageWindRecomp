@@ -51,6 +51,22 @@
 
 // Optional helpers are zero when their complete feature group was not found.
 #define GAME_SITES_OPTIONAL(X) \
+    X(native_history_tick) \
+    X(native_history_focus) \
+    X(native_history_mode) \
+    X(native_history_open) \
+    X(native_history_pick) \
+    X(native_history_button) \
+    X(pc_cursor_activate) \
+    X(native_history_accept) \
+    X(history_pause_poll) \
+    X(history_title_update) \
+    X(history_slot_info) \
+    X(history_save_manager) \
+    X(history_dialog_row) \
+    X(history_dialog_slot) \
+    X(history_dialog_done) \
+    X(history_dialog_confirmed) \
     X(ui_control_layer)       /* a UI screen's input layer (runtime/menu_wrap.c) */ \
     X(pouch_lock)             /* native recursive inventory mutex */ \
     X(pouch_unlock)           \

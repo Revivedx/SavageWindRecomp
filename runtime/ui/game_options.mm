@@ -45,6 +45,7 @@ extern "C" {
 #include "../problem_report.h"
 #include "../motion.h"
 #include "../settings.h"
+#include "../services/save_convert.h"
 bool rtr_supported(void);  // (nvn/vulkan/raytrace.h)
 bool rtr_started_with(void);
 #include "../gamelib.h"
@@ -3207,6 +3208,72 @@ extern "C" uint64_t rt_opt_screen(void) { return options_screen(); }
 
 // (runtime/services/fs.c, which is C: the title menu's Achievements button text)
 extern "C" const char *rt_tr(const char *en) { return tr(en); }
+
+// SystemWindow_01's File button and confirmation use the native TextBox renderer.
+extern "C" bool rt_native_history_panes(uint64_t layout, bool confirm, uint64_t out[4]) {
+    uint64_t root = two_ptr(layout) ? rd64(layout + 0x18) : 0;
+    if (confirm) root = two_pane(root, "N_FileCheck_00");
+    out[0] = two_pane(root, "T_Day_00");
+    out[1] = two_pane(root, "T_Place_00");
+    out[2] = two_pane(root, "P_GameCapture_00");
+    out[3] = two_pane(root, "N_AutoSave_00");
+    for (unsigned i = 0; i < 2; i++) {
+        if (!out[i] || !two_ptr(rd64(out[i])) || !two_ptr(rd64(rd64(out[i]) + 0x140))) return false;
+    }
+    return out[2] && out[3];
+}
+
+extern "C" void rt_native_history_draw(Cpu *cpu, const uint64_t panes[4], const ScLoadEntry *entry) {
+    extern const char *g_romfs_dir;
+    static std::string romfs, language;
+    static std::unordered_map<std::string, std::string> places;
+    const char *current = language_text_folder();
+    if (g_romfs_dir && current && (romfs != g_romfs_dir || language != current)) {
+        romfs = g_romfs_dir;
+        language = current;
+        places.clear();
+        size_t slash = romfs.find_last_of("/\\\\");
+        if (slash != std::string::npos) {
+            std::string root = romfs.substr(0, slash);
+            auto add = [](void *, const char *key, size_t size, const char *text) {
+                places.emplace(std::string(key, size), text);
+            };
+            sc_history_place_names(root.c_str(), current, add, nullptr);
+            if (places.empty() && language != "USen") sc_history_place_names(root.c_str(), "USen", add, nullptr);  // i18n-skip: locale folder name.
+        }
+    }
+
+    struct tm tmv = {};
+#ifdef _WIN32
+    gmtime_s(&tmv, &entry->save.saved);
+#else
+    gmtime_r(&entry->save.saved, &tmv);
+#endif
+    char date[80], play[40] = "";
+    size_t len = strftime(date, sizeof date, "%Y-%m-%d %H:%M", &tmv);
+    int64_t seconds = entry->save.play_seconds;
+    if (seconds >= 0) {
+        snprintf(play, sizeof play, tr("%d h %02d min"), (int)(seconds / 3600), (int)(seconds % 3600 / 60));
+        snprintf(date + len, sizeof date - len, "   %s", play);
+    }
+    auto place = places.find(entry->save.region_key);
+    if (place == places.end()) place = places.find(entry->save.location_key);
+    const char *texts[] = {date, place == places.end() ? "" : place->second.c_str()};
+    for (unsigned i = 0; i < 2; i++) {
+        std::u16string text = utf16(ui_visual_order(texts[i]).c_str());
+        Cpu call = *cpu;
+        call.x[0] = panes[i];
+        call.x[1] = (uintptr_t)text.c_str();
+        call.x[2] = text.size();
+        call.x[3] = 0;
+        guest_call(&call, rd64(rd64(panes[i]) + 0x140));
+    }
+    // The confirmation's native animation can show the anchor slot's badge.
+    // Hide its text independently when the displayed checkpoint is a manual save.
+    two_show(panes[3], entry->automatic);
+    if (uint64_t label = two_pane(panes[3], "T_AutoSave_00")) two_show(label, entry->automatic);
+    if (uint64_t plate = two_pane(panes[3], "W_FileBase_00")) two_show(plate, entry->automatic);
+}
 
 // ---- Quit: the game's two-button dialog (screen 0x39, type 7) asks: desktop (upper button) or the start screen
 // (lower). Its buttons write their answer to dialog_answer (1.8.2 0x7001c4b308; upper 0x5b: 0, lower 0x5a: 1;

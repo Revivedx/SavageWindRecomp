@@ -1,12 +1,14 @@
 // Wii U / Cemu save import: see save_convert.h. The conversion follows tools/botw_save_convert.py step by step (same
 // output, byte for byte, for Wii U -> Switch); the comments say where a choice comes from rather than what a line does.
 #include "save_convert.h"
+#include "../update_crypto.h"
 
 #include <ctype.h>
 #include <time.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +19,7 @@
 
 #include "../platform.h"
 #include "archive.h"
+#include "msbt.h"
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -1552,6 +1555,40 @@ ScCode sc_export(const char *src_dir, const char *dst_dir, const ScFormat *fmt, 
     return sc_stage_export(st, dst_dir, r);
 }
 
+// Read a single flag from the sorted records without loading the whole save for every history row.
+static int64_t play_seconds(const char *path, const char *flag) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    int64_t result = -1;
+    long len;
+    uint8_t bounds[HEADER + 4];
+    bool le;
+    char why[64];
+    if (fseek(f, 0, SEEK_END) == 0 && (len = ftell(f)) >= (long)sizeof bounds &&
+        len <= 64 * 1024 * 1024 && (len - sizeof bounds) % 8 == 0 &&
+        fseek(f, 0, SEEK_SET) == 0 && fread(bounds, 1, HEADER, f) == HEADER &&
+        fseek(f, -4, SEEK_END) == 0 && fread(bounds + HEADER, 1, 4, f) == 4 &&
+        detect_endian(bounds, sizeof bounds, &le, why, sizeof why)) {
+        uint32_t want = crc32_name(flag);
+        long lo = 0, hi = (len - sizeof bounds) / 8;
+        while (lo < hi) {
+            uint8_t item[8];
+            long mid = lo + (hi - lo) / 2;
+            if (fseek(f, HEADER + 8 * mid, SEEK_SET) != 0 || fread(item, 1, sizeof item, f) != sizeof item) break;
+            uint32_t hash = rd32(item, le);
+            if (hash < want) lo = mid + 1;
+            else if (hash > want) hi = mid;
+            else {
+                uint32_t sec = rd32(item + 4, le);
+                if (sec < 100000 * 3600) result = sec;
+                break;
+            }
+        }
+    }
+    fclose(f);
+    return result;
+}
+
 // ------------------------------------------------------------------ slots
 int sc_list_slots(const char *save_0_dir, ScSlot **out) {
     int n, cnt = 0;
@@ -1571,27 +1608,8 @@ int sc_list_slots(const char *save_0_dir, ScSlot **out) {
         s->number = atoi(v[i]);
         s->saved = stat(have_cap ? cp : gd, &sb) == 0 ? sb.st_mtime : 0;
         s->has_picture = is_file(jp);
-        s->play_seconds = -1;
-        // the play time in seconds: the flag a real save keeps in game_data.sav, else a PlayTime flag in caption.sav
-        const char *play_files[] = {gd, cp};
-        const char *play_flags[] = {"PlayReport_PlayTime", "PlayTime"};
-        for (int k = 0; k < 2 && s->play_seconds < 0; k++) {
-            if (!is_file(play_files[k])) continue;
-            char why[64];
-            size_t len;
-            uint8_t *d = read_file(play_files[k], &len, 1 << 26, why, sizeof why);
-            bool le;
-            if (d && detect_endian(d, len, &le, why, sizeof why)) {
-                uint32_t want = crc32_name(play_flags[k]);
-                for (size_t o = HEADER; o + 8 <= len - 4; o += 8)
-                    if (rd32(d + o, le) == want) {
-                        int32_t sec = (int32_t)rd32(d + o + 4, le);
-                        if (sec >= 0 && sec < 100000 * 3600) s->play_seconds = sec;
-                        break;
-                    }
-            }
-            free(d);
-        }
+        s->play_seconds = play_seconds(gd, "PlayReport_PlayTime");
+        if (s->play_seconds < 0 && have_cap) s->play_seconds = play_seconds(cp, "PlayTime");
     }
     if (v) names_free(v, n);
     for (int i = 1; i < cnt; i++)  // by number (the names sort as text)
@@ -1619,4 +1637,392 @@ int64_t sc_latest_play_seconds(const char *save_0_dir) {
     }
     free(slots);
     return best_play;
+}
+
+// ------------------------------------------------------------------ manual save history
+#define HISTORY_SUFFIX "-manual-history"
+#define NATIVE_SLOTS 8
+
+static bool history_root(const char *save_dir, char out[PATH_CAP]) {
+    size_t n = strlen(save_dir);
+    while (n > 1 && (save_dir[n - 1] == '/' || save_dir[n - 1] == '\\')) n--;
+    return n && n + sizeof HISTORY_SUFFIX <= PATH_CAP &&
+           snprintf(out, PATH_CAP, "%.*s" HISTORY_SUFFIX, (int)n, save_dir) > 0;
+}
+
+static bool load_caption(const char *slot, ScHistoryEntry *entry, bool *automatic) {
+    char path[PATH_CAP], why[64];
+    if (!path_join(path, sizeof path, slot, "caption.sav") || path_is_link(path)) return false;
+    size_t n;
+    uint8_t *d = read_file(path, &n, 64 * 1024, why, sizeof why);
+    bool le, master = false;
+    uint32_t saved = 0, kind = UINT32_MAX;
+    size_t location_len = 0, region_len = 0;
+    if (d && detect_endian(d, n, &le, why, sizeof why) && le && (n - HEADER - 4) % 8 == 0) {
+        uint32_t hard = crc32_name("AoC_HardMode_Enabled");
+        uint32_t location = crc32_name("SaveLocationName");
+        for (size_t i = HEADER; i + 8 <= n - 4; i += 8) {
+            uint32_t flag = rd32(d + i, true), value = rd32(d + i + 4, true);
+            // The caption's save kind is 0 for manual and 1 for auto, independent of the slot number.
+            if (flag == 0x4acb5004u) kind = value;
+            else if (flag == 0x0ba7cf40u) saved = value;  // calendar timestamp from the native Load screen
+            else if (flag == hard) master = value != 0;
+            // Each consecutive record holds four bytes of the location or MapArea_* label.
+            else if (flag == location && location_len + 4 < sizeof entry->location_key) {
+                wr32((uint8_t *)entry->location_key + location_len, value, true);
+                location_len += 4;
+            } else if (flag == 0xf26f1a02u && region_len + 4 < sizeof entry->region_key) {
+                wr32((uint8_t *)entry->region_key + region_len, value, true);
+                region_len += 4;
+            }
+        }
+    }
+    free(d);
+    if (kind > 1 || !saved) return false;
+    entry->location_key[location_len] = 0;
+    entry->region_key[region_len] = 0;
+    entry->saved = (time_t)saved;
+    entry->master = master;
+    *automatic = kind == 1;
+    return true;
+}
+
+static bool history_caption(const char *slot, ScHistoryEntry *entry) {
+    bool automatic;
+    return load_caption(slot, entry, &automatic) && !automatic;
+}
+
+// Read and hash the same bytes the guest will receive, so a changed archive entry can't slip through verification.
+static uint8_t *history_data(const char *slot, char id[65], size_t *size) {
+    char path[PATH_CAP], why[64];
+    if (!path_join(path, sizeof path, slot, "game_data.sav") || path_is_link(path)) return NULL;
+    size_t n;
+    uint8_t *d = read_file(path, &n, 64 * 1024 * 1024, why, sizeof why);
+    bool le;
+    bool ok = d && detect_endian(d, n, &le, why, sizeof why) && le && (n - HEADER - 4) % 8 == 0;
+    if (ok) {
+        uint8_t digest[32];
+        UcSha256 hash;
+        uc_sha256_init(&hash);
+        uc_sha256_update(&hash, d, n);
+        uc_sha256_final(&hash, digest);
+        for (size_t i = 0; i < sizeof digest; i++) snprintf(id + i * 2, 3, "%02x", digest[i]);
+    }
+    if (!ok) {
+        free(d);
+        return NULL;
+    }
+    *size = n;
+    return d;
+}
+
+static bool history_id(const char *slot, char id[65]) {
+    size_t size;
+    uint8_t *data = history_data(slot, id, &size);
+    bool ok = data != NULL;
+    free(data);
+    return ok;
+}
+
+static bool history_id_ok(const char *id) {
+    return strlen(id) == 64 && strspn(id, "0123456789abcdef") == 64;
+}
+
+uint8_t *sc_history_read(const char *save_dir, const char *id, size_t *size, bool *master) {
+    char root[PATH_CAP], from[PATH_CAP], verified_id[65];
+    ScHistoryEntry entry;
+    if (!history_id_ok(id) || !history_root(save_dir, root) || path_is_link(root) ||
+        !path_join(from, sizeof from, root, id) || path_is_link(from) || !history_caption(from, &entry))
+        return NULL;
+    uint8_t *data = history_data(from, verified_id, size);
+    if (!data) return NULL;
+    if (strcmp(id, verified_id)) {
+        free(data);
+        return NULL;
+    }
+    *master = entry.master;
+    return data;
+}
+
+bool sc_history_picture_path(const char *save_dir, const char *id, char *out, size_t cap) {
+    char root[PATH_CAP], entry[PATH_CAP];
+    return history_id_ok(id) && history_root(save_dir, root) && !path_is_link(root) &&
+           path_join(entry, sizeof entry, root, id) && !path_is_link(entry) &&
+           path_join(out, cap, entry, "caption.jpg") && is_file(out) && !path_is_link(out);
+}
+
+static bool history_native_slot(const char *save_dir, int n, char out[PATH_CAP]) {
+    return (size_t)snprintf(out, PATH_CAP, "%s/save_0/%d", save_dir, n) < PATH_CAP;
+}
+
+uint8_t *sc_load_entry_read(const char *save_dir, int slot, const char *id, size_t *size, bool *master) {
+    if (slot < 0) return sc_history_read(save_dir, id, size, master);
+    char path[PATH_CAP], actual[65];
+    ScHistoryEntry entry;
+    bool automatic;
+    if (slot >= NATIVE_SLOTS || !history_native_slot(save_dir, slot, path) || path_is_link(path) ||
+        !load_caption(path, &entry, &automatic)) return NULL;
+    uint8_t *data = history_data(path, actual, size);
+    if (!data || strcmp(id, actual)) {
+        free(data);
+        return NULL;
+    }
+    *master = entry.master;
+    return data;
+}
+
+static bool history_copy(const char *from, const char *to, MadeList *made, ScReport *r) {
+    const char *files[] = {"game_data.sav", "caption.sav", "caption.jpg"};
+    for (int i = 0; i < 3; i++) {
+        char a[PATH_CAP], b[PATH_CAP];
+        if (!path_join(a, sizeof a, from, files[i]) || !path_join(b, sizeof b, to, files[i]) ||
+            path_is_link(a)) {
+            fail(r, SC_IO, "%s: linked or path too long", from);
+            return false;
+        }
+        if (i == 2 && !exists(a)) continue;  // screenshots are optional
+        if (!copy_file(a, b, made, r)) return false;
+    }
+    return true;
+}
+
+static void history_archive_slot(const char *root, const char *slot, int number, ScReport *r) {
+    ScHistoryEntry info;
+    if (path_is_link(slot) || !history_caption(slot, &info)) return;
+    char target[PATH_CAP], prefix[PATH_CAP], stage[PATH_CAP], number_path[PATH_CAP];
+    if (!history_id(slot, info.id)) { fail(r, SC_BAD_SAVE, "%s", slot); return; }
+    if (!path_join(target, sizeof target, root, info.id) ||
+        !path_join(prefix, sizeof prefix, root, ".pending-") || strlen(prefix) + 20 >= sizeof stage) {
+        fail(r, SC_IO, "%s: path too long", root);
+        return;
+    }
+    if (is_dir(target) && !path_is_link(target)) return;
+    unique_path(stage, sizeof stage, prefix);
+    if (mkdir(stage, 0755) != 0) {
+        fail(r, SC_IO, "%s: %s", stage, strerror(errno));
+        return;
+    }
+    MadeList made = {0};
+    bool ok = history_copy(slot, stage, &made, r);
+    if (ok) {
+        char copied_id[65];
+        ScHistoryEntry copied_info;
+        ok = history_id(stage, copied_id) && !strcmp(info.id, copied_id) &&
+             history_caption(stage, &copied_info) && info.saved == copied_info.saved && info.master == copied_info.master;
+        if (!ok) fail(r, SC_IO, "%s: save changed during capture", slot);
+    }
+    if (ok) {
+        ok = path_join(number_path, sizeof number_path, stage, "slot.txt");
+        FILE *file = ok ? fopen(number_path, "wb") : NULL;
+        if (file) {
+            ok = fprintf(file, "%d\n", number) > 0;
+            if (fclose(file) != 0) ok = false;
+        } else ok = false;
+        if (!ok) fail(r, SC_IO, "%s: could not record the slot number", stage);
+    }
+    if (ok && rename(stage, target) != 0) {
+        fail(r, SC_IO, "%s: %s", target, strerror(errno));
+        ok = false;
+    }
+    if (ok) made_clear(&made);
+    else {
+        made_undo(&made);
+        if (path_join(number_path, sizeof number_path, stage, "slot.txt")) remove(number_path);
+        rmdir(stage);
+    }
+}
+
+ScCode sc_history_capture(const char *save_dir, ScReport *r) {
+    r->code = SC_OK;
+    char root[PATH_CAP], game[PATH_CAP], slot[PATH_CAP];
+    if (!history_root(save_dir, root) || !path_join(game, sizeof game, save_dir, "save_0") ||
+        path_is_link(save_dir) || path_is_link(game) || path_is_link(root)) {
+        fail(r, SC_IO, "%s: linked or path too long", save_dir);
+        return r->code;
+    }
+    if (!make_dirs(root, NULL, r)) return r->code;
+    for (int i = 0; i < NATIVE_SLOTS; i++) {
+        if (!history_native_slot(save_dir, i, slot)) {
+            fail(r, SC_IO, "%s: path too long", save_dir);
+            break;
+        }
+        history_archive_slot(root, slot, i, r);
+    }
+    return r->code;
+}
+
+static bool history_lock(const char *save_dir, ScLock **lock, ScReport *r) {
+    ScLockResult result = sc_lock_take(save_dir, lock);
+    if (result == SC_LOCK_OK) return true;
+    fail(r, result == SC_LOCK_BUSY ? SC_IN_USE : SC_IO, "%s", save_dir);
+    return false;
+}
+
+static int history_recent_first(const void *p, const void *q) {
+    const ScHistoryEntry *a = p, *b = q;
+    if (a->saved != b->saved) return a->saved < b->saved ? 1 : -1;
+    return strcmp(a->id, b->id);
+}
+
+int sc_history_list(const char *save_dir, ScHistoryEntry **out) {
+    *out = NULL;
+    char root[PATH_CAP];
+    if (!history_root(save_dir, root) || path_is_link(root)) return 0;
+    int n, count = 0;
+    char **names = names_list(root, &n);
+    if (!names) return 0;
+    ScHistoryEntry *entries = calloc(n ? n : 1, sizeof *entries);
+    for (int i = 0; entries && i < n; i++) {
+        char path[PATH_CAP], data[PATH_CAP];
+        if (!history_id_ok(names[i]) || !path_join(path, sizeof path, root, names[i]) || path_is_link(path) ||
+            !path_join(data, sizeof data, path, "game_data.sav") || !is_file(data) || path_is_link(data) ||
+            !history_caption(path, &entries[count])) continue;
+        entries[count].play_seconds = play_seconds(data, "PlayReport_PlayTime");
+        memcpy(entries[count++].id, names[i], 65);
+    }
+    names_free(names, n);
+    if (count > 1) qsort(entries, count, sizeof *entries, history_recent_first);
+    *out = entries;
+    return count;
+}
+
+static int load_recent_first(const void *p, const void *q) {
+    const ScLoadEntry *a = p, *b = q;
+    int order = history_recent_first(&a->save, &b->save);
+    return order ? order : a->slot - b->slot;
+}
+
+int sc_load_list(const char *save_dir, bool master, ScLoadEntry **out) {
+    *out = NULL;
+    ScHistoryEntry *history = NULL;
+    int archived = sc_history_list(save_dir, &history);
+    if (archived > INT_MAX - NATIVE_SLOTS) {
+        free(history);
+        return 0;
+    }
+    ScLoadEntry *entries = calloc((size_t)archived + NATIVE_SLOTS, sizeof *entries);
+    if (!entries) {
+        free(history);
+        return 0;
+    }
+
+    int native = 0;
+    for (int i = 0; i < NATIVE_SLOTS; i++) {
+        char slot[PATH_CAP], data[PATH_CAP];
+        ScLoadEntry row = {.slot = i};
+        if (!history_native_slot(save_dir, i, slot) || path_is_link(slot) ||
+            !load_caption(slot, &row.save, &row.automatic) || row.save.master != master ||
+            !history_id(slot, row.save.id) || !path_join(data, sizeof data, slot, "game_data.sav")) continue;
+        row.save.play_seconds = play_seconds(data, "PlayReport_PlayTime");
+        entries[native++] = row;
+    }
+    int count = native;
+    for (int i = 0; i < archived; i++) {
+        if (history[i].master != master) continue;
+        int j = 0;
+        while (j < native && strcmp(history[i].id, entries[j].save.id)) j++;
+        if (j == native) entries[count++] = (ScLoadEntry){.save = history[i], .slot = -1};
+    }
+    free(history);
+    if (count > 1) qsort(entries, count, sizeof *entries, load_recent_first);
+    *out = entries;
+    return count;
+}
+
+void sc_history_place_names(const char *game_root, const char *language,
+                            void (*visit)(void *, const char *, size_t, const char *), void *ctx) {
+    char path[PATH_CAP], inner[64], why[64];
+    if (!*game_root || (size_t)snprintf(path, sizeof path, "%s/romfs/Pack/Bootup_%s.pack", game_root, language) >= sizeof path ||
+        (size_t)snprintf(inner, sizeof inner, "Message/Msg_%s.product.ssarc", language) >= sizeof inner) return;
+    size_t n, mn;
+    uint8_t *pack = read_file(path, &n, 64 * 1024 * 1024, why, sizeof why);
+    if (!pack) return;
+    uint32_t off, start, end;
+    uint8_t *messages = NULL;
+    if (sarc_find(pack, n, inner, &off, &start, &end) >= 0)
+        messages = yaz0_unpack(pack + off + start, end - start, &mn);
+    free(pack);
+    if (!messages) return;
+    if (sarc_find(messages, mn, "StaticMsg/LocationMarker.msbt", &off, &start, &end) >= 0)
+        msbt_each(messages + off + start, end - start, visit, ctx);
+    free(messages);
+}
+
+static int history_restore_slot(const char *save_dir, const char *checkpoint, bool master) {
+    char numbered[PATH_CAP], path[PATH_CAP];
+    int preferred = -1, available = -1, newest_slot = -1;
+    time_t newest = 0;
+    if (path_join(numbered, sizeof numbered, checkpoint, "slot.txt") && !path_is_link(numbered)) {
+        FILE *f = fopen(numbered, "rb");
+        if (f) {
+            int v = fgetc(f);
+            if (v >= '0' && v < '0' + NATIVE_SLOTS && fgetc(f) == '\n') preferred = v - '0';
+            fclose(f);
+        }
+    }
+    for (int i = 0; i < NATIVE_SLOTS; i++) {
+        if (!history_native_slot(save_dir, i, path) || path_is_link(path)) continue;
+        if (!exists(path) && (available < 0 || preferred == i)) available = i;
+        ScHistoryEntry info;
+        if (history_caption(path, &info) && info.master == master && info.saved > newest) {
+            newest = info.saved;
+            newest_slot = i;
+        }
+    }
+    return newest_slot >= 0 ? newest_slot : available;
+}
+
+static ScCode history_restore_locked(const char *save_dir, const char *id, ScReport *r) {
+    char root[PATH_CAP], from[PATH_CAP], game[PATH_CAP], verified_id[65];
+    ScHistoryEntry info;
+    if (!history_id_ok(id) || !history_root(save_dir, root) || path_is_link(root) ||
+        !path_join(from, sizeof from, root, id) || path_is_link(from) || !history_caption(from, &info) ||
+        !history_id(from, verified_id) || strcmp(id, verified_id)) {
+        fail(r, SC_BAD_SAVE, "manual save history");
+        return r->code;
+    }
+    if (!path_join(game, sizeof game, save_dir, "save_0") || path_is_link(save_dir) || path_is_link(game)) {
+        fail(r, SC_LINKED, "%s", save_dir);
+        return r->code;
+    }
+    int number = history_restore_slot(save_dir, from, info.master);
+    char current[PATH_CAP];
+    if (number < 0 || !history_native_slot(save_dir, number, current)) {
+        fail(r, SC_IO, "no native slot available for the archived save");
+        return r->code;
+    }
+    if (history_id(current, verified_id) && !strcmp(id, verified_id)) return SC_OK;
+    if (sc_history_capture(save_dir, r) != SC_OK) return r->code;
+
+    // Use the importer's verified staging and backup swap so the previous slots can be recovered after interruption.
+    ScStage *st = calloc(1, sizeof *st);
+    if (!st) { fail(r, SC_IO, "out of memory"); return r->code; }
+    char game_stage[PATH_CAP], slot_stage[PATH_CAP], backup[PATH_CAP];
+    sc_stage_path(save_dir, st->dir, sizeof st->dir);
+    sc_backup_path(save_dir, backup, sizeof backup);
+    bool ok = !exists(st->dir) && path_join(game_stage, sizeof game_stage, st->dir, "save_0") &&
+              history_native_slot(st->dir, number, slot_stage);
+    if (!ok) fail(r, SC_IO, "%s: invalid staging path", st->dir);
+    if (ok && is_dir(game)) ok = copy_tree(game, game_stage, 0, &st->made, r);
+    if (ok && is_dir(slot_stage)) ok = remove_stale(slot_stage, 0, r);
+    if (ok) ok = history_copy(from, slot_stage, &st->made, r);
+    if (ok && (!history_id(slot_stage, verified_id) || strcmp(id, verified_id))) {
+        fail(r, SC_BAD_SAVE, "%s", from);
+        ok = false;
+    }
+    if (ok && install_locked(st, save_dir, backup, r) == SC_OK) return SC_OK;
+    if (r->code == SC_MOVED) {
+        made_clear(&st->made);  // keep both copies for the same recovery screen as an interrupted import
+        free(st);
+    } else sc_stage_discard(st);
+    return r->code;
+}
+
+ScCode sc_history_restore(const char *save_dir, const char *id, ScReport *r) {
+    r->code = SC_OK;
+    ScLock *lock;
+    if (!history_lock(save_dir, &lock, r)) return r->code;
+    ScCode code = history_restore_locked(save_dir, id, r);
+    sc_lock_drop(lock);
+    return code;
 }
