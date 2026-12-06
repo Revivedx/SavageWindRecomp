@@ -247,6 +247,7 @@ typedef struct {
     bool hud_hide_minimap;
     bool hud_hide_sensors;
     bool hud_hide_enemy_bars;
+    bool hud_hide_awareness;
     bool hud_hide_prompts;
     bool transparent_gfx_menu;  // keep the game visible behind the F1 menu on the Video page (ui/menu.mm)
     int menu_speed;      // menu cursor and UI animation speed, percent (MENU_SPEED_CHOICES, runtime/hle/framepace.c)

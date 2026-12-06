@@ -705,6 +705,7 @@ void settings_load(void) {
         else if (!strcmp(key, "hud_hide_minimap")) g_settings.hud_hide_minimap = atoi(val) != 0;
         else if (!strcmp(key, "hud_hide_sensors")) g_settings.hud_hide_sensors = atoi(val) != 0;
         else if (!strcmp(key, "hud_hide_enemy_bars")) g_settings.hud_hide_enemy_bars = atoi(val) != 0;
+        else if (!strcmp(key, "hud_hide_awareness")) g_settings.hud_hide_awareness = atoi(val) != 0;
         else if (!strcmp(key, "enemy_hp_numbers")) g_settings.enemy_hp_numbers = atoi(val) != 0;
         else if (!strcmp(key, "hud_hide_prompts")) g_settings.hud_hide_prompts = atoi(val) != 0;
         else if (!strcmp(key, "transparent_gfx_menu")) g_settings.transparent_gfx_menu = atoi(val) != 0;
@@ -1107,6 +1108,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "hud_hide_minimap = %d\n", g_settings.hud_hide_minimap ? 1 : 0);
     fprintf(f, "hud_hide_sensors = %d\n", g_settings.hud_hide_sensors ? 1 : 0);
     fprintf(f, "hud_hide_enemy_bars = %d\n", g_settings.hud_hide_enemy_bars ? 1 : 0);
+    fprintf(f, "hud_hide_awareness = %d\n", g_settings.hud_hide_awareness ? 1 : 0);
     fprintf(f, "enemy_hp_numbers = %d\n", g_settings.enemy_hp_numbers ? 1 : 0);
     fprintf(f, "hud_hide_prompts = %d\n", g_settings.hud_hide_prompts ? 1 : 0);
     fprintf(f, "transparent_gfx_menu = %d\n", g_settings.transparent_gfx_menu ? 1 : 0);

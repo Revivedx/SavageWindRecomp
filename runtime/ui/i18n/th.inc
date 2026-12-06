@@ -1619,6 +1619,8 @@ T("Hide sensors & weather", "ซ่อนเซนเซอร์และสภ
 T("Hides the Sheikah Sensor, sound meter, temperature gauge, weather and clock.", "ซ่อนเซนเซอร์ชีคาห์ มาตรวัดเสียง อุณหภูมิ สภาพอากาศ และนาฬิกา")
 T("Hide enemy health bars", "ซ่อนแถบพลังศัตรู")
 T("Hides enemy health bars.", "ซ่อนแถบพลังชีวิตของศัตรู")
+T("Hide enemy awareness", "ซ่อนไอคอนการตื่นตัวของศัตรู")
+T("Hides the enemy alert indicators (? and !) above enemies.", "ซ่อนตัวบ่งชี้การตื่นตัว (? และ !) เหนือศัตรู")
 T("Hide action prompts", "ซ่อนปุ่มคำสั่งบนหน้าจอ")
 T("Hides the on-screen button prompts during play.", "ซ่อนคำแนะนำปุ่มบนหน้าจอระหว่างเล่น")
 T("30 FPS (33.3 ms)", "")

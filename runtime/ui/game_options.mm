@@ -575,6 +575,9 @@ void build_items(void) {
     v.push_back(toggle(P_HUD, "Hide enemy health bars", "Hides enemy health bars.",
                        [](const Item &) { return (int)g_settings.hud_hide_enemy_bars; },
                        [](const Item &, int x) { g_settings.hud_hide_enemy_bars = x; }, 0));
+    v.push_back(toggle(P_HUD, "Hide enemy awareness", "Hides the enemy alert indicators (? and !) above enemies.",
+                       [](const Item &) { return (int)g_settings.hud_hide_awareness; },
+                       [](const Item &, int x) { g_settings.hud_hide_awareness = x; }, 0));
     v.push_back(toggle(P_HUD, "Hide action prompts", "Hides the on-screen button prompts during play.",
                        [](const Item &) { return (int)g_settings.hud_hide_prompts; },
                        [](const Item &, int x) { g_settings.hud_hide_prompts = x; }, 0));
