@@ -821,14 +821,27 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
         atomic_store(&p->total, nu);
         atomic_store(&p->state, SP_PIPELINES);
         uint64_t tp = SDL_GetTicksNS();
-        inflight_open(nt);
-        for (int i = 0; i < nt; i++) {
+        // After a driver took setup down, one compile at a time: the next crash names the one compile that caused it
+        // (with 8 threads each crash left out 8, 7 of them fine, and setup came back to it over and over: #589, Intel
+        // UHD 620), and a driver that breaks with compiles on several threads at once gets through.
+        int npt = nt;
+        {
+            char ipath[1024];
+            vk_cache_path(ipath, sizeof ipath, "vk_precompile_inflight.bin");
+            FILE *f = fopen(ipath, "rb");
+            if (f) {
+                fclose(f), npt = 1;
+                LOG("[precompile] pipelines one at a time (the last setup was stopped by the driver)\n");
+            }
+        }
+        inflight_open(npt);
+        for (int i = 0; i < npt; i++) {
             pw->th[i].w = pw;
             atomic_store(&pw->th[i].pair, -1);
             atomic_store(&pw->th[i].out, false);
             pthread_create(&th[i], NULL, pipe_worker, &pw->th[i]);
         }
-        bool left = pipe_watch(pw, th, nt);
+        bool left = pipe_watch(pw, th, npt);
         inflight_close();  // (returned: a compile left to a stuck driver is pipe_watch's, not a crash)
         p->pipelines = atomic_load(&pw->built);
         extern void vk_pipeline_cache_save(void);

@@ -713,17 +713,24 @@ uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode)) {
     return out;
 }
 
+// An action's controller binding as it acts: a factory binding is the button the game reads for it, which the game's
+// Swap jump and cancel moves between B and X (#1492)
+static int act_pad_host(int id) {
+    int k = g_act_pad[id];
+    if (k == act_default(BIND_DEV_PAD, id)) {
+        int b = mask_button((k_masks ? k_masks : k_masks_190)[id]);
+        if (a_jump_swap && (b == BIND_B || b == BIND_X)) b = b == BIND_B ? BIND_X : BIND_B;
+        if (b >= 0) k = k_def_pad[b];
+    }
+    return k;
+}
+
 uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons) {
     (void)pad_buttons;
     uint64_t out = 0, custom = a_custom;
     for (int id = 0; id < ACT_COUNT; id++) {
         if (!(custom >> id & 1)) continue;
-        int k = g_act_pad[id], k2 = g_act_pad2[id];
-        if (k == act_default(BIND_DEV_PAD, id)) {
-            int b = mask_button((k_masks ? k_masks : k_masks_190)[id]);
-            if (a_jump_swap && (b == BIND_B || b == BIND_X)) b = b == BIND_B ? BIND_X : BIND_B;
-            if (b >= 0) k = k_def_pad[b];
-        }
+        int k = act_pad_host(id), k2 = g_act_pad2[id];
         bool on = (k >= 0 && k < PADB_HOST_COUNT && (host_buttons >> k & 1)) ||
                   (k2 >= 0 && k2 < PADB_HOST_COUNT && (host_buttons >> k2 & 1));
         out |= (uint64_t)on << id;
@@ -735,7 +742,7 @@ uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons) {
 
 static bool act_held_host(int id, int (*held)(int scancode), uint32_t host) {
     if (id < 0 || id >= ACT_COUNT) return false;
-    int k = g_act_key[id], k2 = g_act_key2[id], p = g_act_pad[id], p2 = g_act_pad2[id];
+    int k = g_act_key[id], k2 = g_act_key2[id], p = act_pad_host(id), p2 = g_act_pad2[id];
     return (k > 0 && held && held(k)) || (k2 > 0 && held && held(k2)) ||
            (p >= 0 && p < PADB_HOST_COUNT && (host >> p & 1)) ||
            (p2 >= 0 && p2 < PADB_HOST_COUNT && (host >> p2 & 1));
@@ -747,9 +754,12 @@ static bool act_held_host(int id, int (*held)(int scancode), uint32_t host) {
 uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host) {
     raw &= ~((1ull << BIND_Y) | (1ull << BIND_X) | (1ull << BIND_A) | (1ull << BIND_B));
     if (act_held_host(3, held, host) || act_held_host(36, held, host)) raw |= 1ull << BIND_Y;
-    if (act_held_host(2, held, host)) raw |= 1ull << BIND_X;
+    // (With the game's Swap jump and cancel it reads Jump on B and Sprint / Cancel on X: Sprint moved to L3 set B and
+    // jumped as well, #1468)
+    const bool swap = a_jump_swap;
+    if (act_held_host(2, held, host)) raw |= 1ull << (swap ? BIND_B : BIND_X);
     if (act_held_host(0, held, host)) raw |= 1ull << BIND_A;
-    if (act_held_host(12, held, host) || act_held_host(14, held, host)) raw |= 1ull << BIND_B;
+    if (act_held_host(12, held, host) || act_held_host(14, held, host)) raw |= 1ull << (swap ? BIND_X : BIND_B);
     // ZL and ZR too, once Guard / lock on (13) or Bow (18) answers from its own bindings: the game also reads ZL and
     // ZR as buttons, not only through those actions (the shield held up, the lock-on kept), so a moved Menu: previous
     // tab 2 / next tab 2 went on guarding in play and Guard's own key did half of it (#1103). Factory defaults leave

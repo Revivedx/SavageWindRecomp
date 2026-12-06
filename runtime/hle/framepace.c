@@ -316,11 +316,31 @@ static double on_refresh(double fps) {
 // draws: the frame rate counts the presented frames, so the game draws at half of it (60 with 120 chosen).
 volatile int g_fg_active;  // (vulkan/device.c: how many frames were generated for the last one drawn, 0..3)
 
+// None are generated over the menus, the pause menu and the map included, and generation starts again a few frames
+// after play goes on: those frames took the pace of the presented rate, and the game's step started at half its length
+// at 144 fps (0.208 console frames instead of 0.417), then climbed back over half a second with ~70 ms owed. The
+// physics solver's microsteps jumped from 1 to 9 on the way (rt_solver_steps), and Kay Noh's metal balls jumped out
+// of the water after every pause at 120 fps and over (#425). So in play the count generated in play is kept until
+// generation starts again; 60 frames in a row in play without any (generation turned off) let it go.
+static int g_fg_play;
+static int fg_count(void) {
+    int n = g_fg_active;
+    if (n || !g_fg_play) return n;
+    extern bool menu_is_open(void);
+    if (g_settings.frame_gen == FG_OFF || framepace_paused() || framepace_title_ui() || menu_is_open()) return 0;
+    return g_fg_play;
+}
+static void fg_play_seen(void) {
+    static int none;
+    if (g_fg_active) g_fg_play = g_fg_active, none = 0;
+    else if (g_fg_play && fg_count() && ++none > 60) g_fg_play = 0, none = 0;
+}
+
 uint64_t framepace_period_ns(void) {
     int target = framepace_target();
     double fps = target > 0 ? target : FPS_CEILING, cap = vsync_cap();
     if (cap > 0 && fps > cap) fps = cap;
-    return (uint64_t)((1 + g_fg_active) * 1e9 / on_refresh(fps) + 0.5);
+    return (uint64_t)((1 + fg_count()) * 1e9 / on_refresh(fps) + 0.5);
 }
 
 // The frame loop's vsync wait: the present keeps the pace instead (1: skipped; 0: the game's own wait).
@@ -734,6 +754,7 @@ void rt_vfr_update(uint64_t vfr) {
         real = given = 0;
         last_target = -1;
     } else {
+        fg_play_seen();
         if (s > 0.25) s = 0.25;  // (a load or a pause in a debugger: not owed)
         double period = framepace_period_ns() / 1e9;
         int target = framepace_target();

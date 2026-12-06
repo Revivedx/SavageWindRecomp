@@ -907,6 +907,27 @@ static void unbound_keyboard_actions_keep_the_swapped_controller(void) {
     poll_actions(true);
 }
 
+// #1468: Sprint moved to the left stick press with the game's Swap jump and cancel on. The game reads Jump on B then, so
+// the rebuilt Switch buttons must put Sprint on X: L3 set B and Link jumped before he sprinted.
+static void swapped_sprint_on_l3_does_not_jump(void) {
+    act_reset();
+    act_set(BIND_DEV_PAD, 12, SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    act_jump_swap(true);
+    uint64_t raw = act_gameplay_buttons(0, NULL, 1u << SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    assert(!(raw >> BIND_B & 1) && (raw >> BIND_X & 1));
+    raw = act_gameplay_buttons(0, NULL, 1u << g_bind_pad[BIND_B]);  // B: Jump (a factory binding, swapped)
+    assert((raw >> BIND_B & 1) && !(raw >> BIND_X & 1));
+    raw = act_gameplay_buttons(0, NULL, 1u << g_bind_pad[BIND_X]);  // X: Cancel
+    assert(!(raw >> BIND_B & 1) && (raw >> BIND_X & 1));
+    act_jump_swap(false);  // unswapped: L3 is the Switch's B (Sprint), X jumps
+    raw = act_gameplay_buttons(0, NULL, 1u << SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    assert((raw >> BIND_B & 1) && !(raw >> BIND_X & 1));
+    raw = act_gameplay_buttons(0, NULL, 1u << g_bind_pad[BIND_X]);
+    assert(!(raw >> BIND_B & 1) && (raw >> BIND_X & 1));
+    act_reset();
+    poll_actions(true);
+}
+
 // #1468: while the weapon is held up to throw (R), the game cancels the throw with action 14 (Cancel), asked as a
 // press (SAVAGEWIND_ACTLOG run, 2026-12-05: "pressed: 14" on B with 28 held). Cancel moved to Y: Y cancels, B no more.
 static void a_moved_cancel_stops_the_throw_on_its_new_button(void) {
@@ -943,6 +964,7 @@ int main(void) {
     swapped_jump_sprint_masks_keep_keyboard_bindings();
     cleared_keyboard_keeps_the_swapped_controller();
     unbound_keyboard_actions_keep_the_swapped_controller();
+    swapped_sprint_on_l3_does_not_jump();
     a_moved_cancel_stops_the_throw_on_its_new_button();
     a_bound_action_follows_its_key();
     a_press_is_not_lost_when_nobody_asked();
