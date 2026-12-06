@@ -1769,3 +1769,5 @@ T("Custom cursor", "เคอร์เซอร์แบบกำหนดเอ
 T("Use Savage Wind's Sheikah arrow cursor instead of the system cursor.", "ใช้เคอร์เซอร์ลูกศรชีกาห์ของ Savage Wind แทนเคอร์เซอร์ของระบบ")
 T("Achievement rewards", "รางวัลความสำเร็จ")
 T("Some achievements give items, once for each playthrough.", "ความสำเร็จบางอย่างให้ไอเทม ครั้งเดียวต่อการเล่นหนึ่งรอบ")
+T("Reset saved figure data", "รีเซ็ตข้อมูลฟิกเกอร์ที่บันทึกไว้")
+T("Clears Savage Wind's saved copy of this figure's game data so the next scan reads it from the dump again (for example, Wolf Link's 20 hearts after adding key_retail.bin). Your dump file is not touched.", "ลบสำเนาข้อมูลเกมของฟิกเกอร์นี้ที่ Savage Wind บันทึกไว้ เพื่อให้การสแกนครั้งถัดไปอ่านจากไฟล์ดัมพ์ใหม่อีกครั้ง (เช่น หัวใจ 20 ดวงของ Wolf Link หลังเพิ่ม key_retail.bin) โดยไฟล์ดัมพ์ของคุณจะไม่ถูกแก้ไข")

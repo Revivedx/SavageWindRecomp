@@ -1764,3 +1764,5 @@ T("Hold D-pad Down on the game's map to see faint circles around the shrines you
 T("Listed in SWMM+'s load order, with SWMM+'s numbers: a mod lower in the list wins over the ones above it.", "SWMM+'ın yükleme sırasıyla ve SWMM+'ın numaralarıyla listelenir: listede daha aşağıdaki mod, üstündekilere karşı kazanır.")
 T("Total play time", "Toplam oyun süresi")
 T("Total play time recorded in your most recent save slot.", "En son kayıt yuvanızda kaydedilen toplam oyun süresi.")
+T("Reset saved figure data", "Kayıtlı figür verilerini sıfırla")
+T("Clears Savage Wind's saved copy of this figure's game data so the next scan reads it from the dump again (for example, Wolf Link's 20 hearts after adding key_retail.bin). Your dump file is not touched.", "Bir sonraki taramanın oyun verilerini yeniden dökümden okuması için Savage Wind tarafından kaydedilen bu figürün kopyasını siler (örneğin, key_retail.bin eklendikten sonra Wolf Link’in 20 kalbi). Döküm dosyanıza dokunulmaz.")
