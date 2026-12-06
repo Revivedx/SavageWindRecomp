@@ -1764,3 +1764,7 @@ T("Hold D-pad Down on the game's map to see faint circles around the shrines you
 T("Listed in SWMM+'s load order, with SWMM+'s numbers: a mod lower in the list wins over the ones above it.", "SWMM+'ın yükleme sırasıyla ve SWMM+'ın numaralarıyla listelenir: listede daha aşağıdaki mod, üstündekilere karşı kazanır.")
 T("Total play time", "Toplam oyun süresi")
 T("Total play time recorded in your most recent save slot.", "En son kayıt yuvanızda kaydedilen toplam oyun süresi.")
+T("Disable keyboard in play", "Oyunda klavyeyi devre dışı bırak")
+T("Ignore keyboard keys during gameplay for controller-only play. F1, Esc, fullscreen and screenshot shortcuts still work.", "Yalnızca kontrolcüyle oynamak için oyun sırasında klavye tuşlarını yok sayar. F1, Esc, tam ekran ve ekran görüntüsü kısayolları çalışmaya devam eder.")
+T("Clear keyboard bindings", "Klavye atamalarını temizle")
+T("Keyboard bindings cleared.", "Klavye atamaları temizlendi.")

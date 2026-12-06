@@ -143,6 +143,7 @@ static int menu_enter(void) {
 // A key for the game's buttons and sticks: while the gyro keys work, the keys bound to them are theirs (they share the
 // camera's I / J / K / L by default); anywhere else every binding works as it always does
 static int game_key(int sc) {
+    if (g_settings.disable_keyboard && !host_test) return 0;
     if (pc_gyro_enabled() && sc)
         for (int i = BIND_GYRO_UP; i <= BIND_GYRO_CENTER; i++)
             if (sc == g_bind_key[i] || sc == g_bind_key2[i]) return 0;
@@ -164,7 +165,7 @@ static bool held_pad(int slot) {
 
 static bool held_gyro(int slot) {
     if (held_pad(slot) && pad_focused()) return true;
-    if (!win_focused) return false;
+    if (!win_focused || (g_settings.disable_keyboard && !host_test)) return false;
     return held_key(g_bind_key[slot]) || (g_bind_key2[slot] && held_key(g_bind_key2[slot]));
 }
 
@@ -176,7 +177,8 @@ static void recompute_motion(void) {
                         held_gyro(BIND_GYRO_TURN_RIGHT) - held_gyro(BIND_GYRO_TURN_LEFT),
                         held_gyro(BIND_GYRO_CENTER));
     else motion_keyboard(0, 0, 0, false);
-    bool tilt = ((game_key_slot(BIND_TILT) && win_focused) || (held_pad(BIND_TILT) && pad_focused())) && !menu_input_captured();
+    bool kbd_tilt = (!g_settings.disable_keyboard || host_test) && game_key_slot(BIND_TILT) && win_focused;
+    bool tilt = (kbd_tilt || (held_pad(BIND_TILT) && pad_focused())) && !menu_input_captured();
     if (tilt != tilt_held) {
         motion_tilt_held(tilt);
         tilt_held = tilt;
@@ -185,6 +187,16 @@ static void recompute_motion(void) {
 
 // Through the bindings (runtime/hle/bindings.c: g_bind_key), read on every key event, so a rebind applies at once.
 static void recompute_keyboard(void) {
+    if (g_settings.disable_keyboard && !host_test) {
+        map_key_x = map_key_y = 0;
+        key_buttons = 0;
+        act_publish(0, ~0ull);
+        key_lx = key_ly = key_rx = key_ry = 0;
+        menu_lx = menu_ly = 0;
+        menu_confirm = false;
+        recompute_motion();
+        return;
+    }
     map_key_x=held_key(SDL_SCANCODE_D)-held_key(SDL_SCANCODE_A);
     map_key_y=held_key(SDL_SCANCODE_W)-held_key(SDL_SCANCODE_S);
     uint64_t b = 0;
@@ -884,7 +896,8 @@ void input_handle_event(const SDL_Event *e) {
         if (e->key.scancode < SDL_SCANCODE_COUNT) keys_down[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
         // (not the OS's own shortcuts: Print Screen, or a key with the Windows / Command key held, e.g. Win+Shift+S for a
         // screenshot, must not turn a controller's button prompts into keycaps)
-        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode != SDL_SCANCODE_PRINTSCREEN &&
+        if (e->type == SDL_EVENT_KEY_DOWN && !g_settings.disable_keyboard &&
+            e->key.scancode != SDL_SCANCODE_PRINTSCREEN &&
             e->key.scancode != SDL_SCANCODE_LGUI && e->key.scancode != SDL_SCANCODE_RGUI &&
             !(e->key.mod & SDL_KMOD_GUI)) {
             last_device = DEVICE_KEYBOARD;

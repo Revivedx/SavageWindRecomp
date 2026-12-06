@@ -1464,6 +1464,10 @@ void build_items(void) {
                        "Allow Controller use when the game is in the background",
                        [](const Item &) { return (int)g_settings.controller_unfocused; },
                        [](const Item &, int x) { g_settings.controller_unfocused = x; }, 0));
+    v.push_back(toggle(P_CONTROLS, "Disable keyboard in play",
+                       "Ignore keyboard keys during gameplay for controller-only play. F1, Esc, fullscreen and screenshot shortcuts still work.",
+                       [](const Item &) { return (int)g_settings.disable_keyboard; },
+                       [](const Item &, int x) { g_settings.disable_keyboard = x; }, 0));
     v.push_back(toggle(P_CONTROLS, "D-pad as left stick", "The d-pad also moves like the left stick.",
                        [](const Item &) { return (int)g_settings.dpad_move; },
                        [](const Item &, int x) { g_settings.dpad_move = x; }, 0));
@@ -2435,7 +2439,7 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text 
 // ImGui ID conflict, #1337)
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
                                             "Menus wrap around", "Xbox menu confirm/back", "Guide button opens menu",
-                                            "Right stick rotation",
+                                            "Disable keyboard in play", "Right stick rotation",
                                             "Right stick menu debounce", "Motion source",
                                             "Motion sensitivity", "Vertical motion sensitivity", "Invert motion",
                                             "Lean to turn", "Shrine keyboard gyro", "Shrine mouse drag"};

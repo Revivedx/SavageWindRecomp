@@ -148,6 +148,7 @@ typedef struct {
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
     bool guide_menu_button; // controller's Guide / Home button opens the Savage Wind menu (ui/menu.mm)
     bool controller_unfocused; // Controls: the controller keeps working with the window in the background (hle/input.c)
+    bool disable_keyboard;     // Controls: ignore keyboard gameplay inputs for controller-only play (hle/input.c)
     int gpu;             // Vulkan adapter index from the startup log; -1: automatic (restart required)
     bool quick_replace_chests;  // native full-inventory replacement when opening chests (1.9.0)
     bool quick_replace_ground;  // native full-inventory replacement for loose/ground equipment (1.9.0)

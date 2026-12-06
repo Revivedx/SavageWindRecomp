@@ -1769,3 +1769,7 @@ T("Custom cursor", "เคอร์เซอร์แบบกำหนดเอ
 T("Use Savage Wind's Sheikah arrow cursor instead of the system cursor.", "ใช้เคอร์เซอร์ลูกศรชีกาห์ของ Savage Wind แทนเคอร์เซอร์ของระบบ")
 T("Achievement rewards", "รางวัลความสำเร็จ")
 T("Some achievements give items, once for each playthrough.", "ความสำเร็จบางอย่างให้ไอเทม ครั้งเดียวต่อการเล่นหนึ่งรอบ")
+T("Disable keyboard in play", "ปิดการใช้คีย์บอร์ดระหว่างเล่น")
+T("Ignore keyboard keys during gameplay for controller-only play. F1, Esc, fullscreen and screenshot shortcuts still work.", "ละเว้นปุ่มคีย์บอร์ดระหว่างเล่นเพื่อเล่นด้วยคอนโทรลเลอร์อย่างเดียว ปุ่มลัด F1, Esc, เต็มหน้าจอ และภาพหน้าจอยังคงใช้ได้")
+T("Clear keyboard bindings", "ล้างปุ่มคีย์บอร์ดทั้งหมด")
+T("Keyboard bindings cleared.", "ล้างปุ่มคีย์บอร์ดทั้งหมดแล้ว")

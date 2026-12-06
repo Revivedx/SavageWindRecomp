@@ -34,6 +34,7 @@ Settings g_settings = {
     .freecam_sticks = true,
     .guide_menu_button = true,
     .controller_unfocused = false,
+    .disable_keyboard = false,
     .stamina_drain = 100,
     .game_speed = 100,
     .damage_taken = 100,
@@ -502,6 +503,7 @@ void settings_load(void) {
         else if (!strcmp(key, "freecam_sticks")) g_settings.freecam_sticks = atoi(val) != 0;
         else if (!strcmp(key, "guide_menu_button")) g_settings.guide_menu_button = atoi(val) != 0;
         else if (!strcmp(key, "controller_unfocused")) g_settings.controller_unfocused = atoi(val) != 0;
+        else if (!strcmp(key, "disable_keyboard")) g_settings.disable_keyboard = atoi(val) != 0;
         else if (!strcmp(key, "quick_replace")) {
             bool on = atoi(val) != 0;
             g_settings.quick_replace_chests = on;
@@ -1002,6 +1004,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);
     fprintf(f, "guide_menu_button = %d\n", g_settings.guide_menu_button);
     fprintf(f, "controller_unfocused = %d\n", g_settings.controller_unfocused);
+    fprintf(f, "disable_keyboard = %d\n", g_settings.disable_keyboard);
     fprintf(f, "quick_replace_chests = %d\n", g_settings.quick_replace_chests);
     fprintf(f, "quick_replace_ground = %d\n", g_settings.quick_replace_ground);
     fprintf(f, "day_cycle_length = %d\n", g_settings.day_cycle_length);
