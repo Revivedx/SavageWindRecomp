@@ -180,7 +180,7 @@ uint64_t ui_layout_begin(Cpu *c) {
     uint64_t screens = *(uint64_t *)(uintptr_t)(manager + 0x30), screen = c->x[0];
     if (count <= 0x4c || count > 256 || !ui_range(screens, count * 8)) return 0;
     const uint64_t *slots = (const uint64_t *)(uintptr_t)screens;
-    unsigned kind = screen == slots[0x25] || screen == slots[0x2] || screen == slots[0x1c] ? UI_LAYOUT_HUD : screen == slots[0xc] ? UI_LAYOUT_CONTEXT :
+    unsigned kind = screen == slots[0x25] || screen == slots[0x2] || screen == slots[0x3] || screen == slots[0x1c] ? UI_LAYOUT_HUD : screen == slots[0xc] ? UI_LAYOUT_CONTEXT :
                     screen == slots[0x6] || screen == slots[0xb] || screen == slots[0x11] || screen == slots[0x27] ||
                     screen == slots[0x2d] || screen == slots[0x4a] || screen == slots[0x4c] ? UI_LAYOUT_DIALOGUE : UI_LAYOUT_NONE;
     // AppMap renders the minimap in play and the full map in pause. Keep their policies separate.
@@ -207,7 +207,10 @@ uint64_t ui_layout_begin(Cpu *c) {
     commands = *(uint64_t *)(uintptr_t)(commands + 0xb8);
     if (!ui_range(commands, 8)) return 0;
     unsigned scope = kind;
-    if (kind == UI_LAYOUT_HUD && (g_settings.wide_view || g_settings.dynamic_hud) && screen_is_named(screen, "MainScreen3D_00"))
+    // MainScreen3D_00 and Message3D_00 (slot 3: what people say over their heads, "Hoah...") sit on the world, where the
+    // game projects them. Message3D_00 had no layout kind, so HUD at edges moved each bubble by the zone it was in and
+    // Wide view pulled it toward the middle: on a wider window it slid away from its speaker as the camera turned (#1479).
+    if (kind == UI_LAYOUT_HUD && (screen == slots[0x3] || screen_is_named(screen, "MainScreen3D_00")))
         scope |= HUD_MARKERS | (g_settings.wide_view ? HUD_WORLD_3D : 0);
     if (!nvn_ui_scope(commands, scope)) return 0;
     layout_kind = kind; layout_screen = screen; layout_is_minimap = is_minimap;

@@ -366,31 +366,43 @@ void rt_tree_ranges(uint64_t tree) {
     logged = f;
 }
 
-// Potato's enemies (#1361). Potato keeps the actors to 60% of the game's distances, but enemies at that edge stood
-// still and took hits without chasing (the game keeps them farther than it updates them): every actor whose name
-// starts with "Enemy_" keeps the game's own distance. The placed actor's object comes from the function's entry
-// (tools/patches.py _traverse_entry, x0); its name is its placement data's UnitConfigName, read by the game's own
+// What Potato brings nearer. Potato kept every actor to 60% of the game's distances, but enemies at that edge stood
+// still and took hits without chasing (#1361: the game keeps them farther than it updates them), and Riju never came
+// to the lookout post south-east of Gerudo Town for Vah Naboris (#1516, #1519, #954: there at Original, missing at
+// Potato with the same save). Quests hang on actors that draw nothing (link tags, areas, event tags) and on the NPCs
+// they bring, so only the scenery comes nearer: actors whose name starts with "Obj_", "FldObj_", "TwnObj_" or
+// "Item_" (trees, plants, rocks, cliffs, buildings, the plants and fruit to pick: over half of the map's placements
+// and nearly all of its draws). Every other actor keeps the game's own distance. The placed actor's object comes
+// from the function's entry (tools/patches.py _traverse_entry, x0); its name is its placement data's UnitConfigName, read by the game's own
 // al::ByamlIter::tryGetStringByKey on the object's iterator (+0x28), as the placement code reads its other keys. The
 // answer is kept per object (a small table by address; a stale slot only picks the distance of another actor).
 static _Thread_local Cpu *t_cpu;
 static _Thread_local uint64_t t_obj;
 void rt_traverse_obj(Cpu *c) { t_cpu = c, t_obj = c->x[0]; }
 
-enum { ENEMY_SLOTS = 4096 };
-static uint64_t enemy_key[ENEMY_SLOTS];
-static int8_t enemy_val[ENEMY_SLOTS];
+enum { GAME_SLOTS = 4096 };
+static uint64_t game_key[GAME_SLOTS];
+static int8_t game_val[GAME_SLOTS];
 
-static bool traverse_is_enemy(void) {
-    if (!t_cpu || !t_obj || !g_site.byml_get_string || !g_site.byml_sstr_vt) return false;
-    enum { SLOTS = ENEMY_SLOTS };
-    uint64_t *key = enemy_key;
-    int8_t *val = enemy_val;
+static bool traverse_is_scenery(const char *n) {
+    static const char *const k[] = {"Obj_", "FldObj_", "TwnObj_", "Item_"};
+    for (size_t i = 0; i < sizeof k / sizeof *k; i++)
+        if (!strncmp(n, k[i], strlen(k[i]))) return true;
+    return false;
+}
+
+// true: the actor keeps the game's own distance (not scenery, or its name could not be read)
+static bool traverse_keeps_game(void) {
+    if (!t_cpu || !t_obj || !g_site.byml_get_string || !g_site.byml_sstr_vt) return true;
+    enum { SLOTS = GAME_SLOTS };
+    uint64_t *key = game_key;
+    int8_t *val = game_val;
     unsigned slot = (unsigned)((t_obj >> 4) * 0x9E3779B1u) % SLOTS;
     if (key[slot] == t_obj) return val[slot] > 0;
     static uint64_t text;  // "UnitConfigName" in guest memory
     if (!text) {
         void *p = hle_alloc(32);
-        if (!p) return false;
+        if (!p) return true;
         memcpy(p, "UnitConfigName", 15);
         text = (uint64_t)(uintptr_t)p;
     }
@@ -407,21 +419,23 @@ static bool traverse_is_enemy(void) {
     bool found = c->x[0] & 1;
     uint64_t name = *(uint64_t *)(uintptr_t)(buf + 16);
     memcpy(c, &keep, sizeof keep);
-    bool enemy = found && name >= GUEST_LO && name < GUEST_HI && !strncmp((const char *)(uintptr_t)name, "Enemy_", 6);
+    bool named = found && name >= GUEST_LO && name < GUEST_HI;
+    bool game = !named || !traverse_is_scenery((const char *)(uintptr_t)name);
     static int nlog;
-    if (enemy && nlog < 5) nlog++, LOG("[draw distance] Potato: %s at the game's own distance\n", (const char *)(uintptr_t)name);
-    key[slot] = t_obj, val[slot] = enemy ? 1 : -1;
-    return enemy;
+    if (game && named && nlog < 5)
+        nlog++, LOG("[draw distance] Potato: %s at the game's own distance\n", (const char *)(uintptr_t)name);
+    key[slot] = t_obj, val[slot] = game ? 1 : -1;
+    return game;
 }
 
-RT_ON_RESET(traverse_reset) { t_cpu = NULL, t_obj = 0; memset(enemy_key, 0, sizeof enemy_key); }
+RT_ON_RESET(traverse_reset) { t_cpu = NULL, t_obj = 0; memset(game_key, 0, sizeof game_key); }
 
 // the traverse distance scale (float bits) as the game has it, and the actor's own distance (float bits; 0 or less:
 // the game takes 100) -> the scale to use
 uint32_t rt_traverse_scale(uint32_t scale, uint32_t dist) {
     float f = draw_distance_factor();
     if (f == 1.0f) return scale;  // (Original: the game's own, bit for bit)
-    if (f < 1.0f && traverse_is_enemy()) return scale;  // (Potato: enemies at the game's distance)
+    if (f < 1.0f && traverse_keeps_game()) return scale;  // (Potato: only the scenery comes nearer)
     static float near_max = -1, near_min = -1;
     if (near_max < 0) {
         const char *a = getenv("SAVAGEWIND_NEAR_MAX"), *b = getenv("SAVAGEWIND_NEAR_MIN");

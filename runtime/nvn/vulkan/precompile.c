@@ -849,12 +849,18 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
         if (g_vk.gpl) vk_precompiled_cache_save();
         LOG("[precompile] %d %s: %d built in %.1f s\n", nu, g_vk.gpl ? "shaders and compute programs (pipeline libraries)" : "programs",
             p->pipelines, (SDL_GetTicksNS() - tp) / 1e9);
+        int added = 0;
         if (seed && !atomic_load(&p->cancel)) {  // (the list's header names the device: only with one)
-            int added = seed_import(&set, seed, nseed);
+            added = seed_import(&set, seed, nseed);
             LOG("[precompile] pipeline seed: %d pipelines added to the pipeline list (%d were there or have no shader here)\n",
                 added, nseed - added);
-            if (added) vk_pso_rewarm();  // (so that the boot right after this setup pre-warms them, not only the next start)
         }
+        // Pre-warmed again with the seed's new records (so that the boot right after this setup pre-warms them, not only
+        // the next start), and also when translations were made here: the pre-warm of this start ran before them and
+        // skipped every pipeline whose shaders were not translated yet. The first start after an update (a nightly's new
+        // translator: 22159 translations, none cached) skipped all 17950 pipelines of the list, and every one was linked
+        // where first drawn for the whole session - dips at the "You got" box's way in and out, 138 -> 120 fps (#1510).
+        if (!atomic_load(&p->cancel) && (added || atomic_load(&w.made))) vk_pso_rewarm();
         free(first);
         if (!left) {
             free(pairs);

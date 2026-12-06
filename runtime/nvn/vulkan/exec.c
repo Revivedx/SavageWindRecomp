@@ -1550,6 +1550,7 @@ static float talk_scale_now(void) {
 static float hud_anchor_now(float c, float edge, int axis) {
     if (talk_scale_now() != 1) return axis ? -edge : 0;
     if (!axis && hud_kind() == UI_LAYOUT_CONTEXT) return 0;
+    if (hud_scope.kind & HUD_MARKERS) return c;  // (on the world: HUD size about its own place, #1479)
     if (!(hud_scope.kind & HUD_GROUP)) return hud_anchor(c, edge);
     return (float)(axis ? hud_group_ay(hud_scope.kind) : hud_group_ax(hud_scope.kind)) * edge;
 }
@@ -1582,7 +1583,7 @@ static float hud_scale_now(void) {
 // HUD edge placement follows the recorded layout owner.
 static int hud_edges_now(float shape) {
     hud_frame_update();
-    if (hud_native_layout()) return 0;
+    if (hud_native_layout() || (hud_scope.kind & HUD_MARKERS)) return 0;  // (the world's markers stay on it, #1479)
     return hud_edge_mode(g_settings.hud_edges, shape, !hud_owned() && hud_menu, !hud_owned() && hud_title,
                          !hud_owned() && hud_loading, !hud_owned() && (hud_event || hud_event_dialogue));
 }
@@ -6866,14 +6867,26 @@ static uint64_t hc_gen;  // (under hc_make_lock) bumped by hc_free: a chunk made
 // RTX 3060, 1440p, three places: 96 / 90 / 93 fps with no copy, 180 / 149 / 146 with this, 173 / 152 / 150 with the
 // write watch (#1327).
 // SAVAGEWIND_VK_HEAP_COPY_SOFT=1: this instead of the write watch (Windows, to test it).
+// A pool made CPU_UNCACHED is written with no flush at all, and most of the geometry held lies in such pools (~6000 of
+// ~7400 pages at the Great Plateau): the held pages compared a list went round all of them in ~150 lists. The Hero's
+// Path's vertices lie in two of them: written when the path is turned on, held 16 lists later, and written again as the
+// map pans, they were drawn where the map had been for a second or two at 144 fps, longer at lower rates, then snapped
+// into place when the round came to them (#1512). A page of such a pool is young for HC_SOFT_YOUNG lists after it joins,
+// and the young ones are compared every list first (HC_SOFT_YOUNG_LOOKS at most): what the game writes soon after it
+// wrote it before leaves the copy at the next list, and a page that keeps changing stays out longer each time.
 #define HC_SOFT_WAIT 16
 #define HC_SOFT_HASHES 256  // (pages hashed a list at most to join, ~0.2 ms)
 #define HC_SOFT_LOOKS 48    // (held pages compared a list)
+#define HC_SOFT_YOUNG 2048       // (lists a page of a CPU_UNCACHED pool stays young once it joined)
+#define HC_SOFT_YOUNG_LOOKS 128  // (young pages compared a list at most, ~0.1 ms)
+#define HC_SOFT_YOUNG_MAX 16384
 #define HC_SOFT_PAGES (HEAP_MAX_LARGEST / HC_PAGE)
 static int hc_soft = -1;
-static _Atomic uint8_t hs_pool[HC_SOFT_PAGES];            // (1: in a pool whose CPU writes are flushed)
+static _Atomic uint8_t hs_pool[HC_SOFT_PAGES];            // (1: in a pool whose CPU writes are flushed, 2: CPU_UNCACHED)
 static _Atomic uint64_t hs_flushed[HC_SOFT_PAGES / 64];  // (a bit per page flushed since the last list)
-static struct HsPage { uint32_t hash, due; uint8_t fails, known; } *hs_page;  // (known: joined before: a flush copies it again at once)
+static struct HsPage { uint32_t hash, due; uint8_t fails, known, young; } *hs_page;  // (known: joined before: a flush copies it again at once)
+static struct { uint32_t page, until; } *hs_young;  // (the young pages, young until that list)
+static size_t hs_nyoung, hs_young_at;
 static uint32_t hs_now;
 static size_t hs_look;
 static uint64_t hs_stat_bad, hs_stat_joined;
@@ -6899,7 +6912,7 @@ void backend_pool_written(uint64_t addr, uint64_t size) {
 
 void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags) {
     if (!hc_soft_on() || !size || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX_LARGEST) return;
-    uint8_t v = !(flags & 0x10);  // (GPU_UNCACHED)
+    uint8_t v = (flags & 0x10) ? 0 : (flags & 0x2) ? 2 : 1;  // (GPU_UNCACHED, CPU_UNCACHED)
     for (uint64_t p = (addr - HEAP_BASE) / HC_PAGE; p <= (addr + size - 1 - HEAP_BASE) / HC_PAGE; p++)
         atomic_store_explicit(&hs_pool[p], v, memory_order_relaxed);
     backend_pool_written(addr, size);
@@ -6928,6 +6941,26 @@ static void hc_soft_begin(void) {
                 if (g->fails) *g = (struct HsPage){0};
             }
         }
+    for (int left = HC_SOFT_YOUNG_LOOKS; left > 0 && hs_nyoung; left--) {
+        if (hs_young_at >= hs_nyoung) hs_young_at = 0;
+        uint32_t p = hs_young[hs_young_at].page;
+        size_t w = p / 64;
+        int b = (int)(p % 64);
+        struct HsPage *g = &hs_page[p];
+        bool look = w < hc_words && hc_ok[w] >> b & 1 && (int32_t)(hs_young[hs_young_at].until - hs_now) > 0;
+        uint32_t h = look ? hs_hash(p) : 0;
+        if (look && (h == g->hash || atomic_load_explicit(&hs_flushed[w], memory_order_acquire) >> b & 1)) {
+            hs_young_at++;
+            continue;
+        }
+        if (look) {  // (changed with no flush)
+            hs_fail(g, h);
+            hc_ok[w] &= ~(1ull << b);
+            hs_stat_bad++;
+        }
+        g->young = 0;  // (out of the copy, grown up or just failed: off the list)
+        hs_young[hs_young_at] = hs_young[--hs_nyoung];
+    }
     int left = HC_SOFT_LOOKS;
     for (size_t n = 0; n < hc_words && left > 0; n++, hs_look++) {
         size_t w = hs_look % hc_words;
@@ -6958,6 +6991,13 @@ static uint64_t hc_soft_join(size_t w, uint64_t need, int *hashes) {
             g->hash = h, g->known = 1;
             in |= 1ull << b;
             hs_stat_joined++;
+            if (atomic_load_explicit(&hs_pool[p], memory_order_relaxed) == 2 && !g->young) {
+                if (!hs_young) hs_young = malloc(HC_SOFT_YOUNG_MAX * sizeof *hs_young);
+                if (hs_young && hs_nyoung < HC_SOFT_YOUNG_MAX) {
+                    hs_young[hs_nyoung].page = (uint32_t)p, hs_young[hs_nyoung++].until = hs_now + HC_SOFT_YOUNG;
+                    g->young = 1;
+                }
+            }
         } else if (g->due) hs_fail(g, h);
         else g->hash = h, g->due = hs_now + HC_SOFT_WAIT;
     }
