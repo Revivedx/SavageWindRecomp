@@ -3,7 +3,6 @@ import struct
 import sys
 from collections import Counter
 
-import capstone
 from nso import Nso, R_AARCH64_RELATIVE
 
 
@@ -140,6 +139,7 @@ def discover(n):
 
 
 def census(n, words):
+    import capstone
     md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
     c = Counter()
     bad = 0
