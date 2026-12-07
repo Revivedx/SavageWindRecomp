@@ -184,17 +184,44 @@ static int grass_probe(void) {  // (tests) SAVAGEWIND_GRASS_PROBE=1: the grass l
 // empty list says nothing about how full the next field's would be).
 static float g_blades = 1.0f;
 
+// A view much wider than 16:9 (32:9, or 21:9 with Wide view) fills the list even with the game's own region: the
+// grid's cells are listed in their scan order, so the ones past the 512th were left out wherever they were, near Link
+// too, and grass came and went close by as the camera turned (#1537). While the list nears full with the factor at
+// the game's own, cells further than g_list_r are not listed, so the near ones always fit; it shrinks from the
+// furthest listed cell while the list is full and grows back slowly, and off (LIST_R_OFF) the game's own, bit for bit.
+#define LIST_R_OFF 1.0e9f
+#define LIST_R_MIN 12.0f
+static float g_list_r = LIST_R_OFF;
+
+static void list_guard(uint64_t mgr, uint32_t listed) {
+    if (listed >= BLADE_LIST_HIGH && g_blades < 1.02f) {  // (the factor first: it nears the game's own)
+        float r = g_list_r;
+        if (r >= LIST_R_OFF) {  // (the furthest cell listed: u16 cell, u16 squared distance in m^2 each)
+            const uint32_t *m = (const uint32_t *)(uintptr_t)mgr;
+            uint32_t fl = 0;
+            for (uint32_t i = 0; i < listed && i < BLADE_LIST; i++) { uint32_t d = m[0x878 / 4 + 1 + i] >> 16; if (d > fl) fl = d; }
+            r = sqrtf((float)fl);
+        }
+        r *= 0.95f;
+        g_list_r = r < LIST_R_MIN ? LIST_R_MIN : r;
+    } else if (listed < BLADE_LIST_LOW && g_list_r < LIST_R_OFF) {
+        g_list_r += 0.25f;
+        if (g_list_r > 300.0f) g_list_r = LIST_R_OFF;
+    }
+}
+
 static void blades_factor(uint64_t mgr) {
     float target = grass_target(0);
-    if (target == 1.0f) { g_blades = 1.0f; return; }  // (Original)
-    if (getenv("SAVAGEWIND_GRASS_NOGUARD")) { g_blades = target; return; }  // (tests: the target, list or not)
     uint32_t listed = *(const uint32_t *)(uintptr_t)(mgr + 0x878);  // (last frame's: the update clears it later)
+    if (target == 1.0f) { g_blades = 1.0f; list_guard(mgr, listed); return; }  // (Original)
+    if (getenv("SAVAGEWIND_GRASS_NOGUARD")) { g_blades = target; return; }  // (tests: the target, list or not)
     float f = g_blades < 1.0f ? 1.0f : g_blades;
     if (listed == 0) f = 1.0f;
     else if (listed >= BLADE_LIST_HIGH) f = 1.0f + (f - 1.0f) * 0.8f;
-    else if (listed < BLADE_LIST_LOW) f += 0.005f;
+    else if (listed < BLADE_LIST_LOW && g_list_r >= LIST_R_OFF) f += 0.005f;
     if (f > target) f = target;
     g_blades = f;
+    list_guard(mgr, listed);
 }
 
 // The blades' region is two slabs along the view (near, far), each as wide as the view is at its end. Grown 2.5 times
@@ -211,6 +238,7 @@ static float g_cone_from, g_cone_to, g_cone_k;
 // width to use. The far part, which lists cells ahead of the near one to make them early, keeps only CONE_AHEAD m.
 float rt_grass_blade_lateral(int part, float lim, float x, float z, float d2, uint32_t a_bits, uint32_t b_bits) {
     if (!g_settings.grass) return -1.0f;  // (never inside: grass off)
+    if (g_list_r < LIST_R_OFF && d2 > g_list_r * g_list_r) return -1.0f;  // (the list's guard, list_guard)
     if (!g_cone || d2 <= g_cone_from * g_cone_from) return lim;  // (Original, Medium, and the game's own near cells)
     float ahead = g_cone_to + CONE_AHEAD;
     if (part == 1 && d2 > ahead * ahead) return -1.0f;  // (never inside)
@@ -291,8 +319,8 @@ static uint32_t grass_fade(uint64_t mgr, uint32_t k, int quads) {
                 uint32_t ns = m[0x37380 / 4], stale = 0;
                 for (uint32_t i = 1; slots && i < nd && i < ns; i++) stale += slots[i * 0x78 + 0x41] != slots[0x41];
                 LOG("[grass] blades: %u cells drawn (of %u, furthest %.0f m, %u on another half), %u listed (of %d, "
-                    "furthest %.0f m), factor %g (level's %g)\n", nd, ns, sqrt((double)fd), stale, nl, BLADE_LIST,
-                    sqrt((double)fl), f, grass_target(0));
+                    "furthest %.0f m), factor %g (level's %g), list guard %g m\n", nd, ns, sqrt((double)fd), stale, nl,
+                    BLADE_LIST, sqrt((double)fl), f, grass_target(0), g_list_r < LIST_R_OFF ? g_list_r : 0.0f);
             }
         }
     }
