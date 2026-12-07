@@ -7844,12 +7844,14 @@ static void texture_info_(int stage, ShaderInfo *si, int i, VkDescriptorImageInf
     // back - nor in blended draws - particles, effects, decals - whose quads' square edges it brought out)
     bool all = aniso_all(), aniso_ok = all || !(st.color_state[0] & 1), material = false, text_sheet = false, menu_tex = false;
     bool glyph_sheet = false;
+    uint32_t tex_format = 0;
     sc[0] = sc[1] = 1;
     wh[0] = wh[1] = 0;
     if (h && st.tpool && tic < (uint32_t)st.tpool->count) {
         NvnTexEntry *e = &((NvnTexEntry *)st.tpool->entries)[tic];
         NvnTexture *et = e->tex;  // (a finalized one too: textures.c gives it the image of its memory and shape)
         if (et) {
+            tex_format = et->format;
             aniso_ok = aniso_ok && (all || (e->has_view && (e->view.setmask & 1) ? e->view.num_levels : et->levels) > 1);
             // Per-frame memo: ~2400 lookups per overworld frame recomputed the view (format / range math, cache
             // probe). The first lookup of a frame still runs vk_view (upload check); a view that may have been
@@ -7906,15 +7908,22 @@ static void texture_info_(int stage, ShaderInfo *si, int i, VkDescriptorImageInf
     if (h && st.spool && tsc < (uint32_t)st.spool->count) {
         NvnSamplerDesc *sd = &((NvnSamplerDesc *)st.spool->entries)[tsc];
         // (Texture sharpness: the game's own textures only, not cube maps - read by level for reflections, #1357)
-        if (material && st_->type != TEXTYPE_CUBE && st_->type != TEXTYPE_CUBE_ARRAY) bias += vk_user_lod_bias(sd);
-        smp = vk_sampler(sd, aniso_ok, bias);
+        // (and the one-channel BC4 masks and two-channel BC5 normal maps take neither it nor Anisotropic filtering:
+        // they are data for the lighting, not detail to see. Kept sharp at an angle, every bump of a normal map and
+        // every texel of a wetness / roughness mask became its own highlight on rain-wet stone, a field of specks at
+        // the sides of the view, gone with anisotropy off (#1335). SAVAGEWIND_SHARP_MASKS=1: as the other textures)
+        static int sharp_masks = -1;
+        if (sharp_masks < 0) sharp_masks = getenv("SAVAGEWIND_SHARP_MASKS") != NULL;
+        bool mask = !sharp_masks && tex_format >= 0x49 && tex_format <= 0x4C;  // (BC4, BC5: unorm and snorm)
+        bool user = material && !mask && st_->type != TEXTYPE_CUBE && st_->type != TEXTYPE_CUBE_ARRAY;
+        smp = vk_sampler(sd, aniso_ok && !mask, user ? vk_user_lod_bias(sd) : 0, bias);
     }
     if (menu_tex && h && st.spool && tsc < (uint32_t)st.spool->count) {
         // Sharper menus: the game's own sampler, as some of these textures tile, but filtering between the mip levels
         // the enlarged image has and the game doesn't know of
         NvnSamplerDesc d = ((NvnSamplerDesc *)st.spool->entries)[tsc];
         d.min_filter = 5, d.lod_min = 0, d.lod_max = 16;
-        smp = vk_sampler(&d, false, 0);
+        smp = vk_sampler(&d, false, 0, 0);
     } else if (text_sheet) smp = vk_text_sampler();
     else if (glyph_sheet) smp = vk_glyph_sampler();
     if (!view) view = vk_dummy_view(st_->type), layout = VK_IMAGE_LAYOUT_GENERAL;

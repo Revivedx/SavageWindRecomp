@@ -2760,9 +2760,17 @@ static pthread_mutex_t g_sampler_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static VkSampler sampler_create(const NvnSamplerDesc *d, float aniso);
 
-VkSampler vk_sampler(NvnSamplerDesc *d, bool aniso_ok, float bias) {
+VkSampler vk_sampler(NvnSamplerDesc *d, bool aniso_ok, float user_bias, float bias) {
     float an = sampler_aniso(d, aniso_ok);
-    float total_bias = bias;
+    // (Texture sharpness with Anisotropic filtering: anisotropy already keeps the detail of surfaces seen at an angle,
+    // the level chosen by the footprint's short side, and a negative bias on top samples that side too coarsely:
+    // single-texel grain at the angles, ground and walls at the sides of the view, worst on rain-wet stone, where the
+    // wet lighting turns the grain into specks (#1335). Above 2x the bias goes no lower than -0.5 per doubling past
+    // 2x: 4x -1.0, 8x and 16x -0.5. SAVAGEWIND_FULL_LOD_BIAS=1: the full bias with any anisotropy)
+    static int full_bias = -1;
+    if (full_bias < 0) full_bias = getenv("SAVAGEWIND_FULL_LOD_BIAS") != NULL;
+    if (user_bias < 0 && !full_bias && an > 2) user_bias = fmaxf(user_bias, an >= 8 ? -0.5f : -1.0f);
+    float total_bias = bias + user_bias;
     if (d->min_filter <= 1) total_bias = 0;  // (no mip levels: nothing to bias)
     int k = aniso_ok ? 1 : 0;
     void **slot = total_bias != 0 ? &d->backend_bias[k] : aniso_ok ? &d->backend : &d->backend_plain;
