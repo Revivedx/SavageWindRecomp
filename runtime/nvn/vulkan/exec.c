@@ -5379,6 +5379,11 @@ static bool map_capture_patch(const float *g, uint64_t size, float shape, VkDesc
     return true;
 }
 
+// With Wide view a speech bubble (HUD_BUBBLES) narrows about its own middle, where the game projects its speaker; the
+// last bubble pane drawn leaves that middle here (x on the window, -1..1) for the text drawn in it after.
+static float bubble_anchor_x;
+static bool bubble_anchor_set;
+
 static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_NO_HUD_FIX") != NULL;
@@ -5473,6 +5478,10 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         float text_matrix[32];
         memcpy(text_matrix, g, sizeof text_matrix);
         for (int k = 0; k < (world_3d ? 3 : 4); k++) text_matrix[k] /= shape;
+        // (a speech bubble's text: about its bubble's middle, as the bubble narrows, not about the text's own start: with Wide
+        // view the words began left of the bubble, #1479)
+        if (world_3d && (hud_scope.kind & HUD_BUBBLES) && bubble_anchor_set && shape > 1)
+            text_matrix[3] = g[3] / shape + bubble_anchor_x * g[15] * (1 - 1 / shape);
         drw.hud_cut = menu_cut;
         float lx, ly;
         hud_combined_layout_xy(text_matrix, shape, &lx, &ly);
@@ -5686,6 +5695,10 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         else buf[16 + 7] /= shape;
     }
     if (hud_scale) hud_scale_view(buf + 16, hud_s, m00, m11, hud_ax, hud_ay);
+    if (world_pos && (hud_scope.kind & HUD_BUBBLES) && buf[16 + 11] < 0) {  // (the bubble's middle on the window, for its text)
+        bubble_anchor_x = buf[0] * buf[16 + 3] / -buf[16 + 11];
+        bubble_anchor_set = true;
+    }
     if (edge_dx != 0) hud_edge_view_x(buf + 16, m00, edge_dx);
     if (edge_dy != 0) hud_edge_view(buf + 16, m11, edge_dy);
     if (pause_stretch != 1) {

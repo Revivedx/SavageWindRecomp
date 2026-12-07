@@ -212,6 +212,7 @@ uint64_t ui_layout_begin(Cpu *c) {
     // Wide view pulled it toward the middle: on a wider window it slid away from its speaker as the camera turned (#1479).
     if (kind == UI_LAYOUT_HUD && (screen == slots[0x3] || screen_is_named(screen, "MainScreen3D_00")))
         scope |= HUD_MARKERS | (g_settings.wide_view ? HUD_WORLD_3D : 0);
+    if (scope & HUD_MARKERS && screen == slots[0x3]) scope |= HUD_BUBBLES;
     if (!nvn_ui_scope(commands, scope)) return 0;
     layout_kind = kind; layout_screen = screen; layout_is_minimap = is_minimap;
     return commands;
