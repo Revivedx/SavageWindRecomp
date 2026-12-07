@@ -1547,10 +1547,13 @@ static float talk_scale_now(void) {
 // the middle's anchor across. Each pane took its own zone's, so on a window wider than 16:9 with HUD at edges the end of
 // a prompt's bar ("B Get down" at 3840x1600) crossed into the right zone and went off toward the window's edge, a dark
 // box left beside the minimap while the rest of the prompt stayed (#1355).
+// hud_screen_pane: a pane of the world's markers layout (MainScreen3D_00) that sits on the screen, not on anything in the
+// world - the extra stamina wheels by the hearts: HUD at edges takes it with the rest of the HUD (#1479, hud_patch)
+static bool hud_screen_pane;
 static float hud_anchor_now(float c, float edge, int axis) {
     if (talk_scale_now() != 1) return axis ? -edge : 0;
     if (!axis && hud_kind() == UI_LAYOUT_CONTEXT) return 0;
-    if (hud_scope.kind & HUD_MARKERS) return c;  // (on the world: HUD size about its own place, #1479)
+    if ((hud_scope.kind & HUD_MARKERS) && !hud_screen_pane) return c;  // (on the world: HUD size about its own place, #1479)
     if (!(hud_scope.kind & HUD_GROUP)) return hud_anchor(c, edge);
     return (float)(axis ? hud_group_ay(hud_scope.kind) : hud_group_ax(hud_scope.kind)) * edge;
 }
@@ -1583,7 +1586,7 @@ static float hud_scale_now(void) {
 // HUD edge placement follows the recorded layout owner.
 static int hud_edges_now(float shape) {
     hud_frame_update();
-    if (hud_native_layout() || (hud_scope.kind & HUD_MARKERS)) return 0;  // (the world's markers stay on it, #1479)
+    if (hud_native_layout() || ((hud_scope.kind & HUD_MARKERS) && !hud_screen_pane)) return 0;  // (the world's markers stay on it, #1479)
     return hud_edge_mode(g_settings.hud_edges, shape, !hud_owned() && hud_menu, !hud_owned() && hud_title,
                          !hud_owned() && hud_loading, !hud_owned() && (hud_event || hud_event_dialogue));
 }
@@ -5379,9 +5382,11 @@ static bool map_capture_patch(const float *g, uint64_t size, float shape, VkDesc
     return true;
 }
 
-// With Wide view a speech bubble (HUD_BUBBLES) narrows about its own middle, where the game projects its speaker; the
-// last bubble pane drawn leaves that middle here (x on the window, -1..1) for the text drawn in it after.
-static float bubble_anchor_x;
+// With Wide view a speech bubble (HUD_BUBBLES) narrows about the point the game projects its speaker to; the last bubble
+// pane drawn leaves that point here (x on the window, -1..1) for the text drawn in it after. marker_pane_x: the pane of
+// those or of the world's markers, its own offset off that point (runtime/ui_layout.c nvn_ui_pane_x: its global x
+// translation over its x scale), which Wide view doesn't widen.
+static float bubble_anchor_x, marker_pane_x;
 static bool bubble_anchor_set;
 
 static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
@@ -5391,6 +5396,9 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     float shape = off ? 1 : output_view_shape();
     if (size < 64 || !st.rt.ncolor || !st.rt.color[0]) return false;
     const float *g = (const float *)(uintptr_t)addr;
+    // (a markers pane placed on the screen: its view puts it at the layout's origin, all its place its own offset)
+    hud_screen_pane = (hud_scope.kind & HUD_MARKERS) && size >= 28 * 4 && fabsf(marker_pane_x) > 1 &&
+                      fabsf(g[16 + 3] - g[16 + 0] * marker_pane_x) < 1e-3f * fabsf(g[16 + 3]);
     bool map_layout = shape >= 0.75f && shape < 1;
     bool tall_map = map_layout && (hud_kind() == UI_LAYOUT_MENU ||
                     (hud_kind() == UI_LAYOUT_NONE && output_tall_map(shape)));
@@ -5478,7 +5486,7 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         float text_matrix[32];
         memcpy(text_matrix, g, sizeof text_matrix);
         for (int k = 0; k < (world_3d ? 3 : 4); k++) text_matrix[k] /= shape;
-        // (a speech bubble's text: about its bubble's middle, as the bubble narrows, not about the text's own start: with Wide
+        // (a speech bubble's text: about its speaker's point, as the bubble narrows, not about the text's own start: with Wide
         // view the words began left of the bubble, #1479)
         if (world_3d && (hud_scope.kind & HUD_BUBBLES) && bubble_anchor_set && shape > 1)
             text_matrix[3] = g[3] / shape + bubble_anchor_x * g[15] * (1 - 1 / shape);
@@ -5673,7 +5681,7 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         if (hud_scale) {  // (a quick menu's bar: HUD size keeps its middle at the game's size, HUD at edges the bar)
             hud_ax = hud_anchor_now(cx, edge_x, 0);
             hud_ay = hud_anchor_now(cy, edge_y, 1);
-            if (!world_3d && hud_edge_active && hud_edge_moves(edge_mode, cy, edge_y) &&
+            if ((!world_3d || hud_screen_pane) && hud_edge_active && hud_edge_moves(edge_mode, cy, edge_y) &&
                 !(hud_quick && hud_quick_bar(cx, cy, edge_x, edge_y)) && !hud_shop_pane(mv[3], mv[7])) {
                 edge_dx = hud_edge_dx(hud_ax, edge_x, shape);
                 edge_dy = hud_edge_dy(hud_ay, edge_y, shape);
@@ -5691,14 +5699,18 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     memcpy(buf, g, n);
     buf[0] = m00, buf[5] = m11;
     if (world_pos) {
-        if (shape > 1) buf[16 + 3] *= shape;
+        // (a speech bubble or a marker: only the point back where the game projects it, not the pane's offset off it as well,
+        // which put a bubble 2x as far off its speaker on a 32:9 window and the extra stamina wheels by the hearts at the
+        // window's side: the offset narrows with the rest of the HUD, #1479)
+        float own = shape > 1 ? buf[16 + 0] * marker_pane_x : 0;
+        if (shape > 1) buf[16 + 3] = (buf[16 + 3] - own) * shape + own;
         else buf[16 + 7] /= shape;
+        if ((hud_scope.kind & HUD_BUBBLES) && buf[16 + 11] < 0) {  // (the speaker's point on the window, for the text)
+            bubble_anchor_x = buf[0] * (buf[16 + 3] - own) / -buf[16 + 11];
+            bubble_anchor_set = true;
+        }
     }
     if (hud_scale) hud_scale_view(buf + 16, hud_s, m00, m11, hud_ax, hud_ay);
-    if (world_pos && (hud_scope.kind & HUD_BUBBLES) && buf[16 + 11] < 0) {  // (the bubble's middle on the window, for its text)
-        bubble_anchor_x = buf[0] * buf[16 + 3] / -buf[16 + 11];
-        bubble_anchor_set = true;
-    }
     if (edge_dx != 0) hud_edge_view_x(buf + 16, m00, edge_dx);
     if (edge_dy != 0) hud_edge_view(buf + 16, m11, edge_dy);
     if (pause_stretch != 1) {
@@ -13146,6 +13158,8 @@ static void exec_list(uint64_t handle, int depth) {
         if (lst_on) { lst_op(depth, r); lst_depth = depth; }
         switch (r->op) {  // (key_gen: what the program and pipeline keys read)
         case CMD_UI_SCOPE:
+            if (r->x[0] == NVN_UI_PANE_X) { marker_pane_x = r->f[0]; break; }
+            marker_pane_x = 0;  // (a layout's own scope: no pane's offset of another layout)
             if (r->x[0]) hud_scope_enter(&hud_scope, (unsigned)r->x[0]);
             else hud_scope_leave(&hud_scope);
             break;
