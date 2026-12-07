@@ -1764,6 +1764,37 @@ static uint32_t *rstb_entry(uint8_t *d, uint32_t ncrc, uint32_t nname, const cha
     return NULL;
 }
 
+// A mod's table (the overlay folder's) under the game's own (#1547): a table a mod manager left behind once its mods
+// were gone, or one made for other files, had shrine entries smaller than the files the game loads, and entering a
+// shrine stayed on the loading screen forever (the loader waits for room it never gets). Each of its entries gets at
+// least the game's size; a mod's bigger entries stay, and entries it lacks stay out (the game sizes those from the file).
+static void rstb_floor(uint8_t *d, uint32_t ncrc, uint32_t nname, const uint8_t *g, size_t gn) {
+    uint32_t gcrc = 0, gname = 0, raised = 0;
+    if (gn >= 12) memcpy(&gcrc, g + 4, 4), memcpy(&gname, g + 8, 4);
+    if (gn < 12 || memcmp(g, "RSTB", 4) || 12 + (uint64_t)gcrc * 8 + (uint64_t)gname * 132 > gn) return;
+    for (uint32_t i = 0, j = 0; i < ncrc && j < gcrc;) {  // (both sorted by crc32)
+        uint32_t ca, cb, va, vb;
+        memcpy(&ca, d + 12 + (uint64_t)i * 8, 4), memcpy(&cb, g + 12 + (uint64_t)j * 8, 4);
+        if (ca < cb) { i++; continue; }
+        if (cb < ca) { j++; continue; }
+        memcpy(&va, d + 12 + (uint64_t)i * 8 + 4, 4), memcpy(&vb, g + 12 + (uint64_t)j * 8 + 4, 4);
+        if (va < vb) memcpy(d + 12 + (uint64_t)i * 8 + 4, &vb, 4), raised++;
+        i++, j++;
+    }
+    for (uint32_t k = 0; k < gname; k++) {
+        const uint8_t *ge = g + 12 + (uint64_t)gcrc * 8 + (uint64_t)k * 132;
+        char name[129];
+        memcpy(name, ge, 128), name[128] = 0;
+        uint32_t *e = rstb_entry(d, ncrc, nname, name), gv, mv;
+        if (!e) continue;
+        memcpy(&gv, ge + 128, 4), memcpy(&mv, e, 4);
+        if (mv < gv) memcpy(e, &gv, 4), raised++;
+    }
+    if (raised)
+        LOG("[fs] overlay: %u ResourceSizeTable entries smaller than the game's given the game's sizes (a table left "
+            "from other mods makes loads wait forever, #1547)\n", raised);
+}
+
 // A RomFS with the DLC merged into it (#188, #242): some dumping guides copy the DLC's RomFS over the game's, so its
 // main-map files (Map/MainField/D-7/D-7_Dynamic.smubin...) are the DLC's versions, a few KB bigger than the game's.
 // On the console the game reads those from the DLC (aoc:/0010/...), sized by their own "Aoc/0010/<path>" entries,
@@ -1859,6 +1890,14 @@ static void rstb_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
         LOG("[fs] voices: ResourceSizeTable not as expected, %d bigger banks left as they are\n", R->ngrown);
         free(d);
         return;
+    }
+    if (from_overlay) {
+        size_t gzn = R->rom_files[k].size, gn = 0;
+        uint8_t *gz = malloc(gzn), *g = NULL;
+        if (gz && romfs_image_pread(R->img, gz, gzn, R->rom_files[k].off) == (ssize_t)gzn) g = yaz0_unpack(gz, gzn, &gn);
+        free(gz);
+        if (g) rstb_floor(d, ncrc, nname, g, gn);
+        free(g);
     }
     int changed = 0, dlc_changed = 0, mods = 0;
     uint64_t added = 0, dlc_added = 0;
