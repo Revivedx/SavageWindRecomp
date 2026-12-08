@@ -5440,8 +5440,11 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     float shape = off ? 1 : output_view_shape();
     if (size < 64 || !st.rt.ncolor || !st.rt.color[0]) return false;
     const float *g = (const float *)(uintptr_t)addr;
-    // (a markers pane placed on the screen: its view puts it at the layout's origin, all its place its own offset)
-    hud_screen_pane = (hud_scope.kind & HUD_MARKERS) && size >= 28 * 4 && fabsf(marker_pane_x) > 1 &&
+    // (a markers pane placed on the screen: its view puts it at the layout's origin, all its place its own offset, out
+    // by the hearts (the extra wheels sit beside the sword icon, x about -500). The stamina wheel over Link has that shape
+    // too while he is in the middle of the screen, but sits within 100 of it: kept with the world's markers, or its rings
+    // came apart, the red one widened with the world and the green ones not, #1479)
+    hud_screen_pane = (hud_scope.kind & HUD_MARKERS) && size >= 28 * 4 && fabsf(marker_pane_x) > 320 &&
                       fabsf(g[16 + 3] - g[16 + 0] * marker_pane_x) < 1e-3f * fabsf(g[16 + 3]);
     bool map_layout = shape >= 0.75f && shape < 1;
     bool tall_map = map_layout && (hud_kind() == UI_LAYOUT_MENU ||
@@ -5745,8 +5748,9 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     if (world_pos) {
         // (a speech bubble or a marker: only the point back where the game projects it, not the pane's offset off it as well,
         // which put a bubble 2x as far off its speaker on a 32:9 window and the extra stamina wheels by the hearts at the
-        // window's side: the offset narrows with the rest of the HUD, #1479)
-        float own = shape > 1 ? buf[16 + 0] * marker_pane_x : 0;
+        // window's side: the offset narrows with the rest of the HUD, #1479). The other markers widen whole, as before: the
+        // stamina wheel over Link is made of panes laid over each other, and kept apart its rings came out of line (#1479)
+        float own = shape > 1 && ((hud_scope.kind & HUD_BUBBLES) || hud_screen_pane) ? buf[16 + 0] * marker_pane_x : 0;
         if (shape > 1) buf[16 + 3] = (buf[16 + 3] - own) * shape + own;
         else buf[16 + 7] /= shape;
         if ((hud_scope.kind & HUD_BUBBLES) && buf[16 + 11] < 0) {  // (the speaker's point on the window, for the text)
