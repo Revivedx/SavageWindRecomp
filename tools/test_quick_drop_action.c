@@ -4,6 +4,8 @@
 #include <sys/mman.h>
 #include <stdio.h>
 #include "../runtime/quick_drop_action.c"
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 Settings g_settings;
 GameSites g_site;

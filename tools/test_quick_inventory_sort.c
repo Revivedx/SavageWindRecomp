@@ -3,6 +3,8 @@
 #include <assert.h>
 #include <sys/mman.h>
 #include "../runtime/quick_inventory_sort.c"
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 const char *g_game_version = "1.9.0";
 static const uint64_t mgr = 0x7240000000ull, screen = 0x7240050000ull;
