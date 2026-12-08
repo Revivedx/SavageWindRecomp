@@ -3471,6 +3471,14 @@ extern "C" void launcher_run(const char *root, int mode) {
                     ImDrawList *fg = ImGui::GetForegroundDrawList();
                     ImVec2 o = ImGui::GetMainViewport()->Pos;
                     fg->AddRectFilled(o, ImVec2(o.x + ds.x, o.y + ds.y), IM_COL32(0, 0, 0, 150));
+                    // (the dimming and the card are only drawn: an empty, see-through window over all of it takes the
+                    //  mouse, the wheel and the controller's cursor, so nothing under it can be pressed until the work ends)
+                    ImGui::SetNextWindowPos(o);
+                    ImGui::SetNextWindowSize(ds);
+                    ImGui::SetNextWindowFocus();
+                    ImGui::Begin("##busy", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                                     ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+                    ImGui::End();
                     float f = test_busy ? 0.42f : extract_progress();
                     // (while the game code is built: what's happening, on whose files - runtime/gamebuild.c)
                     bool recompiling = g_build_frac >= 0, dlc_check = g_dlc_checking;
