@@ -2100,8 +2100,12 @@ static ssize_t romfs_read(RomImage *m, uint8_t *dst, uint64_t size, uint64_t off
                 r = in < m->ov[i].size ? (ssize_t)(n < m->ov[i].size - in ? n : m->ov[i].size - in) : 0;
                 memcpy(dst + done, m->ov[i].mem + in, (size_t)r);
             } else {
-                if (m->ov[i].fd < 0) m->ov[i].fd = open(m->ov[i].path, O_RDONLY);
-                r = in < m->ov[i].size ? pread(m->ov[i].fd, dst + done, n < m->ov[i].size - in ? n : m->ov[i].size - in, (off_t)in) : 0;
+                // (opened for this read only: kept open, each mod file read held a descriptor to the end, and a
+                // texture pack of 3668 files passed Linux's usual 1024 after two hours of travel; every file read
+                // then failed and the game froze, #1538)
+                int fd = in < m->ov[i].size ? open(m->ov[i].path, O_RDONLY) : -1;
+                r = fd >= 0 ? pread(fd, dst + done, n < m->ov[i].size - in ? n : m->ov[i].size - in, (off_t)in) : 0;
+                if (fd >= 0) close(fd);
             }
             if (r < 0) r = 0;
             if ((uint64_t)r < n) memset(dst + done + r, 0, n - r);
