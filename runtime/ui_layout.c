@@ -34,8 +34,10 @@ int ui_layout_map_mode(uint64_t screen) {
 static _Thread_local unsigned pane_draw_depth, layout_kind;  // (the scope of the layout being drawn, and its screen:)
 static _Thread_local uint64_t layout_screen;
 static _Thread_local bool layout_is_minimap, layout_bubbles;  // (layout_bubbles: MainScreen3D_00 or Message3D_00)
+static _Thread_local bool in_screen_pane;  // (drawing Pa_GanbariEx_00's subtree: rt_ui_layout_pane_draw)
 RT_ON_RESET(ui_layout_reset) {
     pane_draw_depth = 0; layout_kind = UI_LAYOUT_NONE; layout_screen = 0; layout_is_minimap = false; layout_bubbles = false;
+    in_screen_pane = false;
 }
 
 static bool any_hud_hidden(void) {
@@ -119,7 +121,18 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
     // (a speech bubble's pane: its offset off the speaker's point, which the renderer keeps out of Wide view's widening, #1479)
     if (layout_bubbles && ui_range(pane, 0xf8) && ui_range(c->x[2], 0xb8)) {
         const float *global = (const float *)(uintptr_t)(pane + 0x70);  // (nn::ui2d::Pane's global matrix, 3x4)
-        if (global[0] > 1e-4f) nvn_ui_pane_x(*(uint64_t *)(uintptr_t)(c->x[2] + 0xb0), global[3] / global[0]);
+        uint64_t commands = *(uint64_t *)(uintptr_t)(c->x[2] + 0xb0);
+        // (Pa_GanbariEx_00: the extra stamina wheels beside the sword icon, the one part of MainScreen3D_00 placed on the
+        // screen. Its subtree is marked so that the renderer takes it with the HUD, #1479; the other panes are on the world.)
+        if (!in_screen_pane && native && !memcmp((const void *)(uintptr_t)(pane + 0xb8), "Pa_GanbariEx_00", sizeof "Pa_GanbariEx_00")) {
+            if (layout_kind == UI_LAYOUT_HUD && hud_pane_hidden("Pa_GanbariEx_00")) return true;
+            in_screen_pane = true;
+            native(c);  // (the entry gate re-enters once for this pane, then draws its subtree, each pane marked)
+            in_screen_pane = false;
+            if (global[0] > 1e-4f) nvn_ui_pane_x(commands, global[3] / global[0], false);
+            return true;
+        }
+        if (global[0] > 1e-4f) nvn_ui_pane_x(commands, global[3] / global[0], in_screen_pane);
     }
     if (fabsf(output_window_shape() - 1) > 0.005f && ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
         !memcmp((const void *)(uintptr_t)(pane + 0xb8), "P_WallU_00", sizeof "P_WallU_00"))
@@ -185,8 +198,18 @@ uint64_t ui_layout_begin(Cpu *c) {
     uint64_t screens = *(uint64_t *)(uintptr_t)(manager + 0x30), screen = c->x[0];
     if (count <= 0x4c || count > 256 || !ui_range(screens, count * 8)) return 0;
     const uint64_t *slots = (const uint64_t *)(uintptr_t)screens;
-    unsigned kind = screen == slots[0x25] || screen == slots[0x2] || screen == slots[0x3] || screen == slots[0x1c] ? UI_LAYOUT_HUD : screen == slots[0xc] ? UI_LAYOUT_CONTEXT :
-                    screen == slots[0x6] || screen == slots[0xb] || screen == slots[0x11] || screen == slots[0x27] ||
+    // (slot 0x1c, Time_00: the clock that runs while Link rests at a fire, under the choices. Its hour is drawn where the
+    // game puts it, so as HUD its box alone went to the window's edge with HUD at edges, 3440x1440, #1552: it keeps the
+    // game's place with the choices, a dialogue's layout.)
+    // (slot 6, EnergyMeterDLC_00: the Master Cycle's fuel gauge, above the sensor by the minimap. As a dialogue's layout
+    // it kept its 16:9 place while HUD at edges took the minimap to the window's side: at 5120x1440 it sat ~1400 px
+    // away from it, #1479. It is HUD, moved with its corner.)
+    // (slot 0xd, SousaGuide_00: the row of controls at the bottom while riding a horse or the Master Cycle. Without a
+    // layout kind HUD at edges moved each button by the zone it was in, and the rightmost one went to the window's side,
+    // 3440x1440, #1552: the row keeps the game's place, a dialogue's layout.)
+    unsigned kind = screen == slots[0x25] || screen == slots[0x2] || screen == slots[0x3] || screen == slots[0x6] ? UI_LAYOUT_HUD :
+                    screen == slots[0xc] ? UI_LAYOUT_CONTEXT :
+                    screen == slots[0xb] || screen == slots[0xd] || screen == slots[0x1c] || screen == slots[0x11] || screen == slots[0x27] ||
                     screen == slots[0x2d] || screen == slots[0x4a] || screen == slots[0x4c] ? UI_LAYOUT_DIALOGUE : UI_LAYOUT_NONE;
     // AppMap renders the minimap in play and the full map in pause. Keep their policies separate.
     bool is_minimap = false;

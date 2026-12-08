@@ -152,6 +152,7 @@ static int by_need_desc(const void *a, const void *b) {
 // pair is written to cache/vk_precompile_inflight.bin (a slot of 8 bytes a thread), and a setup that returns removes
 // the file. One found at the next setup names the compiles a crash cut short: they go into cache/vk_precompile_skip.bin
 // and are left out from then on (the game builds them where it first draws them, if it ever does).
+#define SETUP_CRASHES_MAX 3
 static FILE *inflight;
 static pthread_mutex_t inflight_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t *skip_ids;
@@ -774,7 +775,32 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
     // (in a walk where the driver had seen nothing: 12.7 -> 8.4 s of compiles on the render thread), since a later
     // draw with other blending, target formats or write masks costs the driver much of a compile again.
     bool graphics = !g_vk.gpl && getenv("SAVAGEWIND_PRECOMPILE_PIPELINES") != NULL;
-    if (g_vk.dev && !atomic_load(&p->cancel) && !getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES")) {
+    // A driver that keeps taking setup down: each crash leaves out the one compile it was in, and Intel's last driver
+    // for Skylake (HD Graphics 530, 31.0.101.2111) died in another one start after start, 12 left out and no end in
+    // sight (#1554): no way into the game. After SETUP_CRASHES_MAX setups in a row stopped by the driver, the pipelines
+    // are left to the game, built where first drawn (as with Esc during setup, which played there: #1307).
+    bool driver_stops = false;
+    {
+        char ipath[1024], cpath[1024];
+        vk_cache_path(ipath, sizeof ipath, "vk_precompile_inflight.bin");
+        vk_cache_path(cpath, sizeof cpath, "vk_precompile_crashes.txt");
+        FILE *f = fopen(ipath, "rb");
+        if (f) {
+            fclose(f);
+            int crashes = 0;
+            FILE *c = fopen(cpath, "r");
+            if (c) { if (fscanf(c, "%d", &crashes) != 1) crashes = 0; fclose(c); }
+            crashes++;
+            if ((c = fopen(cpath, "w"))) fprintf(c, "%d\n", crashes), fclose(c);
+            if (crashes >= SETUP_CRASHES_MAX) {
+                driver_stops = true;
+                remove(ipath);  // (inflight_open would leave out one more compile: nothing is compiled now)
+                LOG("[precompile] the driver stopped setup %d times in a row: the pipelines are left to the game "
+                    "(built where it first draws them)\n", crashes);
+            }
+        } else remove(cpath);  // (the last setup returned)
+    }
+    if (g_vk.dev && !atomic_load(&p->cancel) && !getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES") && !driver_stops) {
         int *first = malloc(sizeof *first * (size_t)(set.nshaders ? set.nshaders : 1));  // shader -> its predicted job
         for (int i = 0; i < set.nshaders; i++) first[i] = -1;
         for (int i = 0; i < njobs; i++)
@@ -843,6 +869,11 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
         }
         bool left = pipe_watch(pw, th, npt);
         inflight_close();  // (returned: a compile left to a stuck driver is pipe_watch's, not a crash)
+        {
+            char cpath[1024];
+            vk_cache_path(cpath, sizeof cpath, "vk_precompile_crashes.txt");
+            remove(cpath);  // (setups stopped in a row: none now)
+        }
         p->pipelines = atomic_load(&pw->built);
         extern void vk_pipeline_cache_save(void);
         vk_pipeline_cache_save();

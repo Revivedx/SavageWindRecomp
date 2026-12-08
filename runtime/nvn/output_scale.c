@@ -392,8 +392,15 @@ void dynamic_res_tick(float fps, float fps_generated, bool fg_on) {
     // (only in play: the title screen, loading screens, menus and cutscenes cost the GPU little or nothing of the
     // scene's, so a step judged there gains nothing. On the title it was judged "CPU-bound" at 141 fps and held at
     // full size for the whole run, while the world at 1440p, render scale 200%, ran GPU-bound at 58 fps)
-    if (framepace_title_ui() || framepace_loading_ui() || framepace_menu_ui() || framepace_map_ui() ||
-        framepace_in_event()) {
+    // In the pause menu, the map and the weapon/rune quick selects the step doesn't move at all, not even back from a
+    // step being measured: the game drew the world behind them once, into a target at the scene's scale, and a new
+    // step made that target again, empty. The quick select's world went black when the governor stepped while it was
+    // up (#1553, FSR 1 Dynamic on a UHD 620). A step being measured is judged once play is back.
+    if (framepace_menu_ui() || framepace_map_ui() || framepace_quick_ui()) {
+        dyn_res_hold = 0;
+        return;
+    }
+    if (framepace_title_ui() || framepace_loading_ui() || framepace_in_event()) {
         dyn_res_hold = 0;
         if (dyn_res_probe_step >= 0) dyn_res_step = dyn_res_probe_step - 1, dyn_res_probe_step = -1;  // (judged later)
         return;

@@ -369,14 +369,14 @@ bool nvn_ui_scope(uint64_t commands, unsigned kind) {
     r->x[0] = kind;
     return true;
 }
-bool nvn_ui_pane_x(uint64_t commands, float x) {
+bool nvn_ui_pane_x(uint64_t commands, float x, bool screen) {
     kmutex_lock(&g_shadow_lock);
     NvnCmdBuf *cb = g_command_buffers;
     while (cb && cb->guest != commands) cb = cb->registry_next;
     kmutex_unlock(&g_shadow_lock);
     if (!cb || !cb->recording || !cb->shadow || !cb->mem) return false;
     CmdRec *r = host_rec(cb, CMD_UI_SCOPE, 0);
-    r->x[0] = NVN_UI_PANE_X;
+    r->x[0] = NVN_UI_PANE_X | (screen ? 1u : 0u);
     r->f[0] = x;
     return true;
 }

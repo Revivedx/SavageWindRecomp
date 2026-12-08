@@ -17,6 +17,8 @@ void kmutex_unlock(KMutex *m) { assert(!pthread_mutex_unlock(&m->pm)); }
 uint64_t renderer_present_count(void) { return 1; }
 uint32_t kernel_current_thread_handle(void) { return 1; }
 uint64_t plat_now_ns(void) { return 1; }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 float output_window_shape(void) { return 1; }  // (16:9: the scope's frame check stays off)
 bool nvn_timeline(void) { return false; }
 void rt_fatal_trace(void) { abort(); }
@@ -112,15 +114,15 @@ int main(void) {
     CmdRec *end = (CmdRec *)((char *)begin + begin->size);
     assert(begin->op == CMD_UI_SCOPE && begin->x[0] == UI_LAYOUT_HUD);
     assert(end->op == CMD_UI_SCOPE && end->x[0] == UI_LAYOUT_NONE);
-    // MainScreen3D and Time use the same stable HUD policy as the flat HUD.
+    // MainScreen3D and the Master Cycle's fuel gauge (EnergyMeterDLC_00) use the same stable HUD policy as the flat HUD.
     ST64(slots+8*0x25, 0); ST64(slots+8*0x2, screen);
     uint64_t at = cb->mem + cb->used;
     rt_ui_layout_draw(&c, native_draw);
     assert(scope_at(at) == UI_LAYOUT_HUD);
-    ST64(slots+8*0x2, 0); ST64(slots+8*0x1c, screen);
+    ST64(slots+8*0x2, 0); ST64(slots+8*0x6, screen);
     at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_draw);
     assert(scope_at(at) == UI_LAYOUT_HUD);
-    ST64(slots+8*0x1c, 0); ST64(slots+8*0x2a, screen);
+    ST64(slots+8*0x6, 0); ST64(slots+8*0x2a, screen);
     for (unsigned paused = 0; paused < 2; paused++) {
         pause_menu = paused; at = cb->mem + cb->used;
         rt_ui_layout_draw(&c, native_draw);
@@ -140,8 +142,9 @@ int main(void) {
     ST64(animation+0x18, GUEST_HI-4); assert(ui_layout_map_mode(screen) == -1);
     ST64(screen+0x3640, 0); assert(ui_layout_map_mode(screen) == -1);
     ST64(slots+8*0x2a, 0);
-    // Camera rune (including its Save to Album modal), quest notifications, item cards and complete quick selectors retain native geometry.
-    const unsigned native_slots[] = {0x6, 0xb, 0x27, 0x2d};
+    // Quest notifications, the controls row while riding (SousaGuide_00), item cards, complete quick selectors and the resting
+    // clock (Time_00) retain native geometry.
+    const unsigned native_slots[] = {0xb, 0xd, 0x1c, 0x27, 0x2d};
     for (unsigned i = 0; i < sizeof native_slots / sizeof native_slots[0]; i++) {
         ST64(slots+8*native_slots[i], screen); at = cb->mem + cb->used;
         rt_ui_layout_draw(&c, native_draw); assert(scope_at(at) == UI_LAYOUT_DIALOGUE);
@@ -211,7 +214,7 @@ int main(void) {
     assert((scope.kind & HUD_KIND_MASK) == UI_LAYOUT_HUD && (scope.kind & HUD_GROUP));
     assert(hud_group_ax(scope.kind) == -1 && hud_group_ay(scope.kind) == 1);
     hud_scope_leave(&scope); assert(scope.kind == UI_LAYOUT_HUD);
-    // MainScreen3D_00 carries HUD_WORLD_3D when wide_view is active
+    // MainScreen3D_00 carries HUD_MARKERS, and HUD_WORLD_3D when wide_view is active
     {
         uint64_t screen3d = base + 0x900, name3d = base + 0xa80;
         memcpy((void *)(uintptr_t)name3d, "MainScreen3D_00", 16);
@@ -223,7 +226,7 @@ int main(void) {
         g_settings.wide_view = true;
         Cpu c3d = c; c3d.x[0] = screen3d;
         at = cb->mem + cb->used; rt_ui_layout_draw(&c3d, native_draw);
-        assert(scope_at(at) == (UI_LAYOUT_HUD | HUD_WORLD_3D));
+        assert(scope_at(at) == (UI_LAYOUT_HUD | HUD_MARKERS | HUD_WORLD_3D));
         g_settings.wide_view = false;
     }
     for (int i = 0; i < 40; i++) hud_scope_enter(&scope, UI_LAYOUT_CONTEXT);

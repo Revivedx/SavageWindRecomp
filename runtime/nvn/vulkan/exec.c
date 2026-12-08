@@ -5431,6 +5431,7 @@ static bool map_capture_patch(const float *g, uint64_t size, float shape, VkDesc
 // those or of the world's markers, its own offset off that point (runtime/ui_layout.c nvn_ui_pane_x: its global x
 // translation over its x scale), which Wide view doesn't widen.
 static float bubble_anchor_x, marker_pane_x;
+static bool marker_on_screen;  // (the pane is one of the markers layout's placed on the screen: ui_layout.c, the extra wheels)
 static bool bubble_anchor_set;
 
 static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
@@ -5440,11 +5441,12 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     float shape = off ? 1 : output_view_shape();
     if (size < 64 || !st.rt.ncolor || !st.rt.color[0]) return false;
     const float *g = (const float *)(uintptr_t)addr;
-    // (a markers pane placed on the screen: its view puts it at the layout's origin, all its place its own offset, out
-    // by the hearts (the extra wheels sit beside the sword icon, x about -500). The stamina wheel over Link has that shape
-    // too while he is in the middle of the screen, but sits within 100 of it: kept with the world's markers, or its rings
-    // came apart, the red one widened with the world and the green ones not, #1479)
-    hud_screen_pane = (hud_scope.kind & HUD_MARKERS) && size >= 28 * 4 && fabsf(marker_pane_x) > 320 &&
+    // (a markers pane placed on the screen: the extra stamina wheels beside the sword icon, Pa_GanbariEx_00, which
+    // ui_layout.c marks. Every other pane of the layout is on the world, also those the game places at the point it
+    // projects them to, which looks the same: the stamina wheel over Link, enemies' arrows and gauges, items' names.
+    // Taken by their place (all of it the pane's own offset, more than 320 out), their rings came apart (#1479) and
+    // those out at the sides went to the window's edge or stayed unwidened, off what they belong to (#1552).)
+    hud_screen_pane = (hud_scope.kind & HUD_MARKERS) && marker_on_screen && size >= 28 * 4 &&
                       fabsf(g[16 + 3] - g[16 + 0] * marker_pane_x) < 1e-3f * fabsf(g[16 + 3]);
     bool map_layout = shape >= 0.75f && shape < 1;
     bool tall_map = map_layout && (hud_kind() == UI_LAYOUT_MENU ||
@@ -6213,10 +6215,17 @@ static bool gmem_sparse_refresh(uint64_t size) {
             goto fail;
         }
         gmem_sparse_bind_seq = signal_value;
+        static uint64_t bound_bytes, logged_bytes;
         for (uint32_t i = 0; i < bind_count; i++) {
             uint64_t first = gmem_sparse_binds[i].resourceOffset / GMEM_SPARSE_PAGE_SIZE;
             uint64_t pages = gmem_sparse_binds[i].size / GMEM_SPARSE_PAGE_SIZE;
             memset(&gmem_sparse_bound_pages[first], 1, (size_t)pages);
+            bound_bytes += gmem_sparse_binds[i].size;
+        }
+        if (bound_bytes - logged_bytes >= (128ull << 20) || !logged_bytes) {  // (#1405: it shares the heap with VMA)
+            logged_bytes = bound_bytes;
+            LOG("[vk] sparse guest heap: %llu MB of the game's heap imported (frame %llu)\n",
+                (unsigned long long)(bound_bytes >> 20), (unsigned long long)renderer_present_count());
         }
     }
     gmem_sparse_generation = generation;
@@ -13208,8 +13217,8 @@ static void exec_list(uint64_t handle, int depth) {
         if (lst_on) { lst_op(depth, r); lst_depth = depth; }
         switch (r->op) {  // (key_gen: what the program and pipeline keys read)
         case CMD_UI_SCOPE:
-            if (r->x[0] == NVN_UI_PANE_X) { marker_pane_x = r->f[0]; break; }
-            marker_pane_x = 0;  // (a layout's own scope: no pane's offset of another layout)
+            if ((r->x[0] & ~1ull) == NVN_UI_PANE_X) { marker_pane_x = r->f[0]; marker_on_screen = r->x[0] & 1; break; }
+            marker_pane_x = 0, marker_on_screen = false;  // (a layout's own scope: no pane's offset of another layout)
             if (r->x[0]) hud_scope_enter(&hud_scope, (unsigned)r->x[0]);
             else hud_scope_leave(&hud_scope);
             break;

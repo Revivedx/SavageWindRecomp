@@ -167,4 +167,4 @@ bool nvn_ui_scope(uint64_t commands, unsigned kind);
 // A speech bubble's pane (Message3D_00, #1479): its global x translation over its x scale, for the renderer to tell the
 // speaker's point from the pane's offset off it. A CMD_UI_SCOPE record with this kind; the value in f[0].
 #define NVN_UI_PANE_X 0x80000000u
-bool nvn_ui_pane_x(uint64_t commands, float x);
+bool nvn_ui_pane_x(uint64_t commands, float x, bool screen);  // (screen: placed on the screen, not on the world)
