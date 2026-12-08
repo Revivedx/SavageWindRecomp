@@ -5404,7 +5404,10 @@ static bool hud_frame_end(const float *g, const float *mv, const float *rc, floa
     // Project the adjacent top or bottom piece, whose size is (window - this end's margins).
     // It must pass the same full-width test as the real horizontal draw; small windows stay untouched.
     float span = (fabsf(mv[0]) * (w - ew) + fabsf(mv[1]) * (h - eh)) * m00 / -mv[11];
-    bool end = (right || left) && span >= 2 / shape - 0.02f;
+    // (and not much wider: the System page's frame, 4660 wide strips that slide between pages, keeps its 16:9 layout
+    // as hud_patch keeps those strips; its ends widened went off the 16:9 cut and its corners and the top band's end
+    // were missing on an ultrawide window, #1551)
+    bool end = (right || left) && span >= 2 / shape - 0.02f && span <= 2 * (1.05f / shape + 0.01f);
     if (end && g_debug_frame)
         LOG("[hud-frame] end %.3f %.3f %.3f %.3f from window %.3fx%.3f (span %.3f)\n",
             ew, eh, rc[2], rc[3], w, h, span);
@@ -5445,9 +5448,11 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     // ui_layout.c marks. Every other pane of the layout is on the world, also those the game places at the point it
     // projects them to, which looks the same: the stamina wheel over Link, enemies' arrows and gauges, items' names.
     // Taken by their place (all of it the pane's own offset, more than 320 out), their rings came apart (#1479) and
-    // those out at the sides went to the window's edge or stayed unwidened, off what they belong to (#1552).)
-    hud_screen_pane = (hud_scope.kind & HUD_MARKERS) && marker_on_screen && size >= 28 * 4 &&
-                      fabsf(g[16 + 3] - g[16 + 0] * marker_pane_x) < 1e-3f * fabsf(g[16 + 3]);
+    // those out at the sides went to the window's edge or stayed unwidened, off what they belong to (#1552). While Link
+    // sprints the game moves the extra wheels next to the wheel over him, from where it projects him: there ui_layout.c
+    // sends their gap off that wheel, under 320, and they follow it, #1479.)
+    hud_screen_pane = (hud_scope.kind & HUD_MARKERS) && marker_on_screen && size >= 28 * 4 && fabsf(marker_pane_x) > 320 &&
+                      fabsf(g[16 + 3] - hypotf(g[16 + 0], g[16 + 4]) * marker_pane_x) < 1e-3f * fabsf(g[16 + 3]);
     bool map_layout = shape >= 0.75f && shape < 1;
     bool tall_map = map_layout && (hud_kind() == UI_LAYOUT_MENU ||
                     (hud_kind() == UI_LAYOUT_NONE && output_tall_map(shape)));
@@ -5567,6 +5572,10 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         if (!world_3d || shape <= 1) buf[3] *= combined_scale[0];
         buf[5] *= combined_scale[1];
         if (!world_3d || shape >= 1) buf[7] *= combined_scale[1];
+        // (the text of a bubble or a marker on a taller window, made with the taller projection: its point back where the game
+        // projects it, as the box's and the arrow's panes are below. Left, the words sat low in the bubble, at its bottom
+        // edge once it was high on the window, and a name over its arrow, #1551)
+        if (world_3d && shape < 1 && combined_scale[1] == 1) buf[7] /= shape;
         float lx, ly;
         hud_combined_layout_xy(buf, shape, &lx, &ly);
         float tx = buf[3] / buf[15], ty = buf[7] / buf[15];
@@ -5699,13 +5708,24 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
             float y0 = m11 * (mv[5] * rc[3] + mv[7]) / -mv[11];
             float y1 = m11 * (mv[5] * (rc[3] - rc[1]) + mv[7]) / -mv[11];
             float center = (y0 + y1) / 2;
-            int part = fabsf(m00 * mv[0] * g[108] / mv[11]) >= 2 ?
-                       hud_pause_frame_part(g + 104, g[108], g[109], rc) : 0;
+            bool full_window = fabsf(m00 * mv[0] * g[108] / mv[11]) >= 2;
+            int part = full_window ? hud_pause_frame_part(g + 104, g[108], g[109], rc) : 0;
+            // (a screen-wide window's pieces about the middle, the album's and the runes' window behind the pictures: the
+            // window grows with the frame, #1551)
+            float win_h = full_window && rc[0] <= g[108] * 1.001f && rc[1] <= g[109] * 1.001f ?
+                          fabsf(m11 * mv[5] * g[109] / mv[11]) : 0, win_y = m11 * mv[7] / -mv[11];
             if (part == 2 && fabsf(y1 - y0) > 0.01f) {
                 pause_stretch += 2 * (1 - shape) / fabsf(y1 - y0);
                 pause_center = center;
             } else if (part) pause_dy = part * (1 - shape);
-            else pause_dy = hud_pause_edge_dy(center, shape);
+            else if (win_h > 0.01f && win_h < 2 * shape - 0.01f && fabsf(win_y) < 0.02f) {
+                pause_stretch += 2 * (1 - shape) / win_h;
+                pause_center = win_y;
+            } else {
+                float x0 = m00 * (mv[0] * rc[2] + mv[3]) / -mv[11], x1 = m00 * (mv[0] * (rc[2] + rc[0]) + mv[3]) / -mv[11];
+                hud_pause_pane_place(fminf(x0, x1), fmaxf(x0, x1), fminf(y0, y1), fmaxf(y0, y1), shape, &pause_dy,
+                                     &pause_stretch, &pause_center);
+            }
         }
     }
     // Gameplay > HUD size: a pane of a 40-degree layer, and not one over about the whole screen (a fade, a picture)
@@ -5752,9 +5772,14 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         // which put a bubble 2x as far off its speaker on a 32:9 window and the extra stamina wheels by the hearts at the
         // window's side: the offset narrows with the rest of the HUD, #1479). The other markers widen whole, as before: the
         // stamina wheel over Link is made of panes laid over each other, and kept apart its rings came out of line (#1479)
-        float own = shape > 1 && ((hud_scope.kind & HUD_BUBBLES) || hud_screen_pane) ? buf[16 + 0] * marker_pane_x : 0;
+        // The extra wheels keep their offset whole: beside the sword icon all of their place, next to the wheel while Link
+        // sprints their gap off it (ui_layout.c sends that one then), which widened put them far off it, #1479.
+        float own = shape > 1 && ((hud_scope.kind & HUD_BUBBLES) || ((hud_scope.kind & HUD_MARKERS) && marker_on_screen)) ?
+                    hypotf(buf[16 + 0], buf[16 + 4]) * marker_pane_x : 0;
         if (shape > 1) buf[16 + 3] = (buf[16 + 3] - own) * shape + own;
-        else buf[16 + 7] /= shape;
+        // (not the extra wheels beside the sword icon on a taller window: HUD at edges takes them up with the icon, and
+        // raised again here they sat on the hearts at 4:3, #1479)
+        else if (!hud_screen_pane) buf[16 + 7] /= shape;
         if ((hud_scope.kind & HUD_BUBBLES) && buf[16 + 11] < 0) {  // (the speaker's point on the window, for the text)
             bubble_anchor_x = buf[0] * (buf[16 + 3] - own) / -buf[16 + 11];
             bubble_anchor_set = true;

@@ -267,5 +267,22 @@ int main(void) {
         assert(NEAR(lx, -280.0f) && NEAR(ly, -190.0f));
     }
 
+    // The pause pages' chrome on a taller window, every piece with the edge it belongs to (#1551)
+    {
+        float dy, st, c;
+        hud_pause_pane_place(-1, 1, .4f, .75f, .75f, &dy, &st, &c);         // header band at the top
+        assert(NEAR(dy, .25f) && st == 1);
+        hud_pause_pane_place(.842f, 1, -.75f, -.40f, .75f, &dy, &st, &c);   // corner ornament at the bottom
+        assert(NEAR(dy, -.25f) && st == 1);
+        hud_pause_pane_place(-1, 1, -.75f, .75f, .75f, &dy, &st, &c);       // a full-height piece stays
+        assert(dy == 0 && st == 1);
+        hud_pause_pane_place(-1, 1, -.5f, .5f, .75f, &dy, &st, &c);         // screen-wide middle band stretches
+        assert(dy == 0 && NEAR(st, 1.5f) && NEAR(c, 0));
+        hud_pause_pane_place(-1, 1, -.6f, -.53f, .75f, &dy, &st, &c);       // screen-wide fog strip low down
+        assert(NEAR(dy, -.25f));
+        hud_pause_pane_place(-.2f, .2f, -.1f, .1f, 1, &dy, &st, &c);        // 16:9: nothing moves
+        assert(dy == 0 && st == 1);
+    }
+
     puts("PASS: hud_scale");
 }

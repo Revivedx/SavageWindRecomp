@@ -13,6 +13,8 @@
 
 Settings g_settings = {.pc_cursor = true};
 GameSites g_site;
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void){}
 static uint64_t now=1000000000,frame=1;
 bool menu_cursor_free(void){return false;}
 uint64_t plat_now_ns(void){return now;}

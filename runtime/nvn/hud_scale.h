@@ -25,6 +25,25 @@ static inline float hud_pause_edge_dy(float y, float shape) {
     return shape > 0 && shape < 1 ? hud_pause_anchor(y, shape) * (1 - shape) : 0;
 }
 
+// Where a pause page's pane (not a window's frame part) goes on a taller window, from its place on the window (x0..x1,
+// bottom..top, -1..1 in the 16:9 band): one at the band's top or bottom edge goes with that edge, a full-width one out
+// in the outer bands too, and a full-width one about the middle (the album's and the runes' panel behind the pictures)
+// grows over the window's height. By its middle alone, parts of the map frame's chrome on those pages stayed in the band
+// while the rest of their piece moved: a light square at its bottom-right corner, a seam under the header (#1551).
+// Gives a move (dy) or a stretch about a centre, in projected y.
+static inline void hud_pause_pane_place(float x0, float x1, float bottom, float top, float shape, float *dy,
+                                        float *stretch, float *about) {
+    *dy = 0, *stretch = 1, *about = 0;
+    if (!(shape > 0 && shape < 1)) return;
+    float center = (top + bottom) / 2, h = top - bottom;
+    bool at_top = top >= shape - 0.005f, at_bottom = bottom <= -shape + 0.005f, wide = x1 - x0 >= 1.98f;
+    if (at_top != at_bottom) *dy = (at_top ? 1 : -1) * (1 - shape);
+    else if (at_top) return;  // (over the band's whole height)
+    else if (wide && fabsf(center) < 0.02f && h > 0.01f) *stretch = 1 + 2 * (1 - shape) / h, *about = center;
+    else if (wide && fabsf(center) > 0.5f * shape) *dy = copysignf(1 - shape, center);
+    else *dy = hud_pause_edge_dy(center, shape);
+}
+
 // ui2d's four window pieces share parent bounds and border margins. Recognize their relationships,
 // so only a screen-wide pause frame expands; an item description or a modal window keeps its geometry.
 // 1/-1: horizontal top/bottom strip; 2: vertical end, which must grow with both strips.

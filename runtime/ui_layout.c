@@ -35,9 +35,12 @@ static _Thread_local unsigned pane_draw_depth, layout_kind;  // (the scope of th
 static _Thread_local uint64_t layout_screen;
 static _Thread_local bool layout_is_minimap, layout_bubbles;  // (layout_bubbles: MainScreen3D_00 or Message3D_00)
 static _Thread_local bool in_screen_pane;  // (drawing Pa_GanbariEx_00's subtree: rt_ui_layout_pane_draw)
+// (the stamina wheel's x, Pa_Ganbari_00's, and whether the extra wheels are next to it: while Link sprints, #1479)
+static _Thread_local float wheel_x;
+static _Thread_local bool extra_by_wheel;
 RT_ON_RESET(ui_layout_reset) {
     pane_draw_depth = 0; layout_kind = UI_LAYOUT_NONE; layout_screen = 0; layout_is_minimap = false; layout_bubbles = false;
-    in_screen_pane = false;
+    in_screen_pane = false; wheel_x = 0; extra_by_wheel = false;
 }
 
 static bool any_hud_hidden(void) {
@@ -122,20 +125,33 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
     if (layout_bubbles && ui_range(pane, 0xf8) && ui_range(c->x[2], 0xb8)) {
         const float *global = (const float *)(uintptr_t)(pane + 0x70);  // (nn::ui2d::Pane's global matrix, 3x4)
         uint64_t commands = *(uint64_t *)(uintptr_t)(c->x[2] + 0xb0);
+        // (its x scale with any turn taken out: an extra wheel's red piece turns about the ring, and over its cosine it
+        // went stale or huge past a quarter turn, the piece left the ring on a wider window, #1479)
+        float sx = hypotf(global[0], global[4]);
         // (Pa_GanbariEx_00: the extra stamina wheels beside the sword icon, the one part of MainScreen3D_00 placed on the
         // screen. Its subtree is marked so that the renderer takes it with the HUD, #1479; the other panes are on the world.)
         if (!in_screen_pane && native && !memcmp((const void *)(uintptr_t)(pane + 0xb8), "Pa_GanbariEx_00", sizeof "Pa_GanbariEx_00")) {
             if (layout_kind == UI_LAYOUT_HUD && hud_pane_hidden("Pa_GanbariEx_00")) return true;
             in_screen_pane = true;
+            extra_by_wheel = fabsf(global[3] - wheel_x) < 320;
             native(c);  // (the entry gate re-enters once for this pane, then draws its subtree, each pane marked)
             in_screen_pane = false;
-            if (global[0] > 1e-4f) nvn_ui_pane_x(commands, global[3] / global[0], false);
+            if (sx > 1e-4f) nvn_ui_pane_x(commands, global[3] / sx, false);
             return true;
         }
-        if (global[0] > 1e-4f) nvn_ui_pane_x(commands, global[3] / global[0], in_screen_pane);
+        // (next to the wheel, while Link sprints, an extra wheel's offset is off the wheel's: the renderer widens the wheel's
+        // place and keeps that gap, which widened with it put the extra wheels far off it on a wider window, #1479)
+        if (in_screen_pane && extra_by_wheel) {
+            if (sx > 1e-4f) nvn_ui_pane_x(commands, (global[3] - wheel_x) / sx, true);
+        } else if (sx > 1e-4f) nvn_ui_pane_x(commands, global[3] / sx, in_screen_pane);
+        if (!in_screen_pane && !memcmp((const void *)(uintptr_t)(pane + 0xb8), "Pa_Ganbari_00", sizeof "Pa_Ganbari_00"))
+            wheel_x = global[3];
     }
+    // (the game draws the walls under the pause menu and the map too: stamped there, the stamp outlived the map's closing
+    // and its last frame went 16:9 with bars, #1551)
     if (fabsf(output_window_shape() - 1) > 0.005f && ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
-        !memcmp((const void *)(uintptr_t)(pane + 0xb8), "P_WallU_00", sizeof "P_WallU_00"))
+        !memcmp((const void *)(uintptr_t)(pane + 0xb8), "P_WallU_00", sizeof "P_WallU_00") &&
+        !framepace_menu_ui() && !framepace_map_ui())
         atomic_store_explicit(&scope_wall_ns, plat_now_ns(), memory_order_relaxed);
     bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud ||
                         (g_settings.text_size >= 85 && g_settings.text_size <= 150 && g_settings.text_size != 100);
