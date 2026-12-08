@@ -1339,6 +1339,88 @@ static void title_footer_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz
         an, nn);
 }
 
+// A button pack made for the Wii U (Home > Better controllers: Proofeek's Ultimate Xbox / PS5 UI) brings its
+// controller's drawing for the Controls page as the Wii U's page: PaAllControllerTips_00 (the GamePad's), with its own
+// pictures (GamePadIllust_00/01) and the lines drawn to them. The Switch game shows PaAllControllerTipsNN_00, which the
+// pack leaves as the game's: its drawing never showed, and the device's drawing (hw_illust.c) came with the Switch's
+// lines, which the pack's own Bootup.pack keeps from being moved. The NN page becomes the pack's Wii U page (its
+// titles in every language, the animations the NN page's), at the end of the archive as the HUD letters' layouts, the
+// archive recompressed into the mod's Bootup.pack, served from memory. Returns true when it did.
+static bool controls_page_from_pack(const char *host, int k, const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
+    FILE *f = fopen(host, "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long fl = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (fl < 0x20 || fl > 128l * 1024 * 1024) { fclose(f); return false; }
+    size_t pn = (size_t)fl, an = 0, nn = 0, zn = 0;
+    uint8_t *pack = malloc(pn), *arc = NULL, *arc2 = NULL, *z2 = NULL;
+    bool got = pack && fread(pack, 1, pn, f) == pn;
+    fclose(f);
+    uint32_t pdoff, ps, pe, adoff, s0, e0;
+    int node = got ? sarc_find(pack, pn, "Layout/Common.sblarc", &pdoff, &ps, &pe) : -1;
+    if (node >= 0) arc = yaz0_unpack(pack + pdoff + ps, pe - ps, &an);
+    if (!arc || sarc_find(arc, an, "blyt/PaAllControllerTips_00.bflyt", &adoff, &s0, &e0) < 0) {
+        free(pack), free(arc);
+        return false;
+    }
+    uint32_t ns, ne0;
+    int li = sarc_find(arc, an, "blyt/PaAllControllerTipsNN_00.bflyt", &adoff, &ns, &ne0);
+    const uint8_t *wu = arc + adoff + s0;
+    size_t at = (an + 0x7F) & ~(size_t)0x7F, ln = e0 - s0;
+    if (li < 0 || ln < 0x14 || memcmp(wu, "FLYT", 4) || wu[4] != 0xFF || wu[5] != 0xFE) {
+        LOG("[fs] Controls page: the button pack's Wii U page isn't as expected, the Switch's stays\n");
+        free(pack), free(arc);
+        return false;
+    }
+    arc2 = malloc(at + ln);
+    memcpy(arc2, arc, an);
+    memset(arc2 + an, 0, at - an);
+    memcpy(arc2 + at, wu, ln);
+    nn = at + ln;
+    uint32_t s = (uint32_t)(at - adoff), e = (uint32_t)(nn - adoff);
+    memcpy(arc2 + 0x20 + li * 16 + 8, &s, 4);
+    memcpy(arc2 + 0x20 + li * 16 + 12, &e, 4);
+    uint32_t total = (uint32_t)nn;
+    memcpy(arc2 + 8, &total, 4);
+    z2 = yaz0_pack(arc2, nn, pack + pdoff + ps, &zn);
+    uint64_t old = pe - ps, delta = zn > old ? (zn - old + 0x1FFF) & ~0x1FFFull : 0;
+    size_t qn = pn + delta;
+    free(R->hud_pack);
+    R->hud_pack = calloc(1, qn);
+    R->hud_pack_size = qn;
+    memcpy(R->hud_pack, pack, pdoff + ps);
+    memcpy(R->hud_pack + pdoff + ps, z2, zn);
+    memcpy(R->hud_pack + pdoff + pe + delta, pack + pdoff + pe, pn - pdoff - pe);
+    uint32_t cnt = pack[0x1A] | pack[0x1B] << 8, ne = (uint32_t)(ps + zn), q32 = (uint32_t)qn;
+    for (uint32_t i = 0; i < cnt; i++) {
+        uint32_t s, e;
+        memcpy(&s, R->hud_pack + 0x20 + i * 16 + 8, 4);
+        memcpy(&e, R->hud_pack + 0x20 + i * 16 + 12, 4);
+        if (i == (uint32_t)node) { memcpy(R->hud_pack + 0x20 + i * 16 + 12, &ne, 4); continue; }
+        if (s >= pe) s += (uint32_t)delta, e += (uint32_t)delta;
+        memcpy(R->hud_pack + 0x20 + i * 16 + 8, &s, 4);
+        memcpy(R->hud_pack + 0x20 + i * 16 + 12, &e, 4);
+    }
+    memcpy(R->hud_pack + 8, &q32, 4);
+    free(pack), free(arc), free(arc2), free(z2);
+    meta_copy(fmeta, foff, fsz);
+    uint64_t rel = R->ov_end - R->rom_data_off, size = qn;
+    memcpy(R->ov_meta + R->rom_files[k].meta + 8, &rel, 8);
+    memcpy(R->ov_meta + R->rom_files[k].meta + 0x10, &size, 8);
+    if (R->ov_n == R->ov_cap) { R->ov_cap = R->ov_cap ? R->ov_cap * 2 : 256; R->ov = realloc(R->ov, sizeof *R->ov * R->ov_cap); }
+    R->ov[R->ov_n++] = (Overlay){R->ov_end, size, NULL, -1, R->hud_pack};
+    R->ov_end = (R->ov_end + size + 0xF) & ~0xFull;
+    R->grown = realloc(R->grown, sizeof *R->grown * (R->ngrown + 1));
+    R->grown[R->ngrown++] = (GrownFile){"Layout/Common.blarc", nn - an};
+    if (delta) {  // (the pack too: a mod's ResourceSizeTable holds its Bootup.pack to its size)
+        R->grown = realloc(R->grown, sizeof *R->grown * (R->ngrown + 1));
+        R->grown[R->ngrown++] = (GrownFile){"Pack/Bootup.pack", delta};
+    }
+    LOG("[fs] Controls page: the button pack's own drawing and lines (its Wii U page, archive %zu -> %zu bytes)\n", an, nn);
+    return true;
+}
+
 static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
     static const char pack_path[] = "Pack/Bootup.pack";
     static const char *const layouts[] = {"blyt/PaDoCommandA_00.bflyt", "blyt/PaDoCommandB_00.bflyt",
@@ -1349,6 +1431,7 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
     if (k == R->rom_nfiles) return;
     if (mods_find_file(R->ov_sub, pack_path, host, sizeof host, NULL, 0)) {
         if (R == &images[0]) inventory_layout_from_overlay(host);
+        if (R == &images[0]) controls_page_from_pack(host, k, fmeta, foff, fsz);
         return;
     }
     uint64_t t0 = plat_now_ns();
