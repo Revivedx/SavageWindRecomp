@@ -3359,11 +3359,55 @@ static char *wet_speckle_source(const ShaderInfo *si, int stage) {
     return NULL;
 }
 
+// BOTW's half-size rain pass (fs af30b64abfe4d6b0: world position from cb4 rows 43-45, a sky-cover map placed by cb4
+// row 39) gives wet ground "drops": each blob of a world-space noise looks up a row of the same 64x64 noise at its own
+// phase plus the game's clock (cb3 [20].y, 30 a second) * 1/8, its one texture read with a bias (-0.5). Lit by the wet
+// composites as near a mirror, the blobs switch on and off from frame to frame: on wet planks and stone a field of
+// ripples that crawl even with the camera still (#1335, the player didn't see them on the consoles). That read takes
+// a higher level here, the drops' row averaged over a few of its texels: the ground keeps its wet sheen and the blobs
+// fade in and out instead of flashing. SAVAGEWIND_NO_RAIN_SPARKLE_FIX=1: the game's read.
+static char *rain_sparkle_source(int stage, const char *s) {
+    static int on = -1;
+    static float add = 2.5f;
+    if (on < 0) {
+        on = getenv("SAVAGEWIND_NO_RAIN_SPARKLE_FIX") == NULL;
+        if (getenv("SAVAGEWIND_RAIN_SPARKLE_BIAS")) add = (float)atof(getenv("SAVAGEWIND_RAIN_SPARKLE_BIAS"));
+    }
+    if (!on || stage != STAGE_FRAGMENT || !s) return NULL;
+    if (!strstr(s, "cb3[20][1]") || !strstr(s, "cb4[39][2]") || !strstr(s, "cb4[43][3]") || !strstr(s, "cb4[45][3]"))
+        return NULL;
+    const char *hit = NULL;
+    int used = 0;
+    for (const char *p = strstr(s, "{ vec4 t = texture(t"); p; p = strstr(p + 1, "{ vec4 t = texture(t")) {
+        int tk, u, v, b, n = 0;
+        if (sscanf(p, "{ vec4 t = texture(t%d, vec2(uintBitsToFloat(r%d), uintBitsToFloat(r%d)), uintBitsToFloat(r%d));%n",
+                   &tk, &u, &v, &b, &n) == 4 && n) {
+            if (hit) return NULL;  // (one biased read only: else not the pass this is for)
+            hit = p, used = n;
+        }
+    }
+    if (!hit) return NULL;
+    const char *end = hit + used - strlen(");");  // (after the bias argument)
+    char add_s[48];
+    snprintf(add_s, sizeof add_s, " + %.3ff", add);
+    size_t n = strlen(s);
+    char *o = malloc(n + sizeof add_s), *w = o;
+    if (!o) return NULL;
+    memcpy(w, s, (size_t)(end - s)); w += end - s;
+    w += sprintf(w, "%s", add_s);
+    strcpy(w, end);
+    static int nlog;
+    if (nlog++ < 3) LOG("[rain] wet ground's drop flashes read %.2f levels softer\n", add);
+    return o;
+}
+
 // The translated source with the fixes above, or NULL for the translation as it is (stage_build and warm_module: the
 // same source, else the precompiled library never matches).
 static char *fixed_source(const ShaderInfo *si, int stage) {
     char *o = blur_edge_source(si, stage);
     if (!o) o = wet_speckle_source(si, stage);
+    char *r = rain_sparkle_source(stage, o ? o : si->msl);  // (on top of the others: one pass may take two)
+    if (r) { free(o); o = r; }
     return o ? o : cascade_blend_source(si, stage);
 }
 
@@ -7926,7 +7970,9 @@ static void texture_info_(int stage, ShaderInfo *si, int i, VkDescriptorImageInf
         // the sides of the view, gone with anisotropy off (#1335). SAVAGEWIND_SHARP_MASKS=1: as the other textures)
         static int sharp_masks = -1;
         if (sharp_masks < 0) sharp_masks = getenv("SAVAGEWIND_SHARP_MASKS") != NULL;
-        bool mask = !sharp_masks && tex_format >= 0x49 && tex_format <= 0x4C;  // (BC4, BC5: unorm and snorm)
+        // (Not in blended draws: there a BC4 is the shape of a particle - the rain's splashes on walls, grass and Link -
+        // that lost Texture sharpness faded to nothing at 100% render scale, #1335; blended draws take no anisotropy)
+        bool mask = !sharp_masks && !(st.color_state[0] & 1) && tex_format >= 0x49 && tex_format <= 0x4C;  // (BC4, BC5)
         bool user = material && !mask && st_->type != TEXTYPE_CUBE && st_->type != TEXTYPE_CUBE_ARRAY;
         smp = vk_sampler(sd, aniso_ok && !mask, user ? vk_user_lod_bias(sd) : 0, bias);
     }
