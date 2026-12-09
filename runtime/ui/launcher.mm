@@ -877,6 +877,34 @@ static bool path_inside(const std::string &path, const std::string &folder) {
     return !strncmp(a, b, n) && (a[n] == '/' || a[n] == '\\' || !a[n]);
 }
 
+// One DLC folder chosen on its own, the other one set up before (each picked in turn, #1565): the chosen one goes in
+// its own folder (the DLC with the data in aoc1, the one-file second DLC in aoc2) and the other one stays. Every choice
+// used to replace all of them, the one chosen always in aoc1, so only the last one was ever set up.
+static bool setup_one_dlc(const std::string &d) {
+    if (path_inside(d, g_root)) return true;  // (Savage Wind's own copy: already in place)
+    bool data = count_files(d, 2) > 1;
+    std::string a1 = g_root + "/" + aoc_name(AOC_DIR, 1), a2 = g_root + "/" + aoc_name(AOC_DIR, 2);
+    // (the one-file DLC that such a choice put in aoc1 before: to aoc2, where it belongs, beside the one with the data)
+    if (data && is_dir(a1) && !rt_is_link(a1.c_str()) && count_files(a1, 2) <= 1 && !file_exists(a2) &&
+        !rt_is_link(a2.c_str()) && rename(a1.c_str(), a2.c_str()) != 0)
+        fprintf(stderr, "[launcher] DLC: moving %s to %s failed\n", a1.c_str(), a2.c_str());
+    int slot = data ? 1 : 2;
+    std::string n = aoc_name(AOC_DIR, slot), to = g_root + "/" + n;
+    rt_remove_game_file(g_root.c_str(), n.c_str());
+    rt_remove_game_file(g_root.c_str(), aoc_name(AOC_IMAGE, slot).c_str());
+    if (file_exists(to) || rt_is_link(to.c_str())) {  // (still there: a link, left alone - never copied into)
+        fprintf(stderr, "[launcher] DLC: %s/%s is in the way (a link?)\n", g_root.c_str(), n.c_str());
+        return false;
+    }
+    fprintf(stderr, "[launcher] DLC %d: %s (%u files, version \"%s\")\n", slot, d.c_str(), count_files(d, ~0u),
+            aoc_version(d).c_str());
+    if (!romfs_copy_tree(d.c_str(), to.c_str(), setup_progress)) {
+        rt_remove_game_file(g_root.c_str(), n.c_str());
+        return false;
+    }
+    return true;
+}
+
 static void *extract_thread(void *) {
     std::string src;
     pthread_mutex_lock(&g_lock);
@@ -912,7 +940,7 @@ static void *extract_thread(void *) {
         }
         g_total = dlc_bytes(dlc);
         set_job("Setting up the downloadable content...");
-        if (!setup_dlc(dlc)) { set_failure(FAIL_COPY); goto done; }
+        if (!(dlc.size() == 1 ? setup_one_dlc(dlc[0]) : setup_dlc(dlc))) { set_failure(FAIL_COPY); goto done; }
         g_copy_skipped = dlc_only = true;
         goto check;
     }

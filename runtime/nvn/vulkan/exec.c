@@ -2838,7 +2838,7 @@ static VkPipeline clear_pipeline(int index, int kind, uint32_t mask, bool depth,
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = pc_layout()};
     VkPipeline p = VK_NULL_HANDLE;
-    if (vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &p) != VK_SUCCESS) LOG("[vk] clear pipeline failed\n");
+    if (vk_create_graphics_pipelines(g_vk.pcache, 1, &pi, &p) != VK_SUCCESS) LOG("[vk] clear pipeline failed\n");
     clear_tab[slot].key = key;
     clear_tab[slot].pipe = p;
     return p;
@@ -4261,7 +4261,7 @@ static VkResult create_pipeline_in(const PipeState *k, VkShaderModule vsm, VkSha
                                        .flags = k->feedback ? VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT : 0};
     *out = VK_NULL_HANDLE;
     uint64_t mlk = mvk_modules_lock(vsm, fsm);
-    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, cache, 1, &pi, NULL, out);
+    VkResult r = vk_create_graphics_pipelines(cache, 1, &pi, out);
     mvk_modules_unlock(mlk);
     if (r != VK_SUCCESS) {
         static int n;
@@ -4308,7 +4308,7 @@ static VkResult gpl_create(VkGraphicsPipelineCreateInfo *pi, VkGraphicsPipelineL
     pi->pNext = &fci;
     pi->flags |= VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
     *out = VK_NULL_HANDLE;
-    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, cache, 1, pi, NULL, out);
+    VkResult r = vk_create_graphics_pipelines(cache, 1, pi, out);
     if (r == VK_PIPELINE_COMPILE_REQUIRED) {
         *out = VK_NULL_HANDLE;  // (lookup only: not in that cache)
     } else if (r != VK_SUCCESS) {
@@ -4519,7 +4519,7 @@ static VkResult make_graphics(const PipeState *s, StageBuild *v, StageBuild *f, 
                                                  .pLibraries = libs};
             VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &li, .layout = layout};
             *out = VK_NULL_HANDLE;
-            VkResult r = vkCreateGraphicsPipelines(g_vk.dev, VK_NULL_HANDLE, 1, &pi, NULL, out);
+            VkResult r = vk_create_graphics_pipelines(VK_NULL_HANDLE, 1, &pi, out);
             if (r == VK_SUCCESS) return r;
             static int n;
             if (n++ < 10) LOG("[vk] pipeline link failed: %d (made whole)\n", r);
@@ -5460,6 +5460,16 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     // must already contain the taller view on the first visible map frame.
     if (map_layout && map_capture_patch(g, size, shape, out)) return true;
     TexBackend *tb = (TexBackend *)st.rt.color[0]->backend;
+    // A Divine Beast's model on the HUD (the hologram by the minimap inside it): drawn into a 768x432 target, a 16:9
+    // scene target that is widened with the views (textures.c RS_SCENE, output_scale.c rt_persp), then shown whole in
+    // the quad's 16:9 place, so the model came out 1/shape as wide on a wider window (#1552). The quad's texture
+    // matrix (c3[9-10]: u and v rows) takes the target's middle 16:9 part instead. Captures at their own scale on both
+    // axes (the map's, the minimap's: RS_MAP) are left alone.
+    bool capture_crop = false;
+    if (shape > 1 && size >= 140 * 4 && g_cur_fs_hash == UINT64_C(0xc94630386244616e) && drw.capture_tex) {
+        TexBackend *cb = (TexBackend *)drw.capture_tex->backend;
+        capture_crop = cb && cb->rs_group == RS_SCENE && cb->sy > 0 && fabsf(cb->sx / cb->sy / shape - 1) < 0.02f;
+    }
     // MessageDialog captures the background before drawing each window. Its crop uses a separate
     // source rectangle; translating the pane alone makes the captured location title/choice text repeat.
     // On every taller window, not only a docked conversation: the window's pane is laid out in the middle 16:9
@@ -5618,6 +5628,9 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         memcpy(buf, g, n);
         if (shape > 1) buf[4] /= shape, buf[7] /= shape;
         else if (shape < 1) buf[9] *= shape, buf[11] *= shape;
+        // (on the map, cut at the 16:9 screen's sides like the rest of it: the stamps scrolled past them were drawn on
+        // the bars beside the map on a wider window, where the console's screen ends, #1552)
+        if (full_map) drw.hud_cut = menu_cut;
         if (minimap) {  // (rows x: scale 0 0 offset, y: 0 scale 0 offset; the offset is the sprite's place)
             float tx = buf[7], ty = buf[11];
             float ax = hud_anchor_now(tx, edge_x, 0), ay = hud_anchor_now(ty, edge_y, 1);
@@ -5762,18 +5775,24 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         (g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) && !g[19] && fabsf(g[23]) == 360)))
         edge_dy = copysignf(1 - shape, g[23]);  // frame chrome and AppMap's black edge strips
     bool world_pos = world_3d && size >= 28 * 4 && shape != 1 && fabsf((tall ? m11 / shape : m11) - 2.74748f) < 0.001f;
-    if (m00 == g[0] && m11 == g[5] && !hud_scale && edge_dx == 0 && edge_dy == 0 && pause_dy == 0 && pause_stretch == 1 && !world_pos) return false;
+    if (m00 == g[0] && m11 == g[5] && !hud_scale && edge_dx == 0 && edge_dy == 0 && pause_dy == 0 && pause_stretch == 1 && !world_pos &&
+        !capture_crop) return false;
     static float buf[0x10000 / 4];
     uint64_t n = size > sizeof buf ? sizeof buf : size;
     memcpy(buf, g, n);
     buf[0] = m00, buf[5] = m11;
+    // (u = c3 row 7 . (s, t, 0, 1) while no texture projection is on, c3 word 136: the target's middle 1/shape)
+    if (capture_crop && !((const uint32_t *)buf)[136]) {
+        for (int k = 28; k < 31; k++) buf[k] /= shape;
+        buf[31] = 0.5f + (buf[31] - 0.5f) / shape;
+    }
     if (world_pos) {
         // (a speech bubble or a marker: only the point back where the game projects it, not the pane's offset off it as well,
         // which put a bubble 2x as far off its speaker on a 32:9 window and the extra stamina wheels by the hearts at the
-        // window's side: the offset narrows with the rest of the HUD, #1479). The other markers widen whole, as before: the
-        // stamina wheel over Link is made of panes laid over each other, and kept apart its rings came out of line (#1479)
-        // The extra wheels keep their offset whole: beside the sword icon all of their place, next to the wheel while Link
-        // sprints their gap off it (ui_layout.c sends that one then), which widened put them far off it, #1479.
+        // window's side: the offset narrows with the rest of the HUD, #1479). The stamina wheel over Link: all its pieces
+        // keep the wheel's offset (ui_layout.c sends that one for each), so its rings stay together and it stays by Link's
+        // head, #1552. The extra wheels keep their offset whole: beside the sword icon all of their place, next to the
+        // wheel while Link sprints the wheel's offset plus their gap. The other markers widen whole, as before.
         float own = shape > 1 && ((hud_scope.kind & HUD_BUBBLES) || ((hud_scope.kind & HUD_MARKERS) && marker_on_screen)) ?
                     hypotf(buf[16 + 0], buf[16 + 4]) * marker_pane_x : 0;
         if (shape > 1) buf[16 + 3] = (buf[16 + 3] - own) * shape + own;
@@ -8710,7 +8729,7 @@ static void cs_make(CsBuild *c) {
                                                     .pSpecializationInfo = &spec},
                                           .layout = c->layout};
         uint64_t mlk = mvk_modules_lock(m, VK_NULL_HANDLE);
-        r = m ? vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &c->pipe) : VK_ERROR_INVALID_SHADER_NV;
+        r = m ? vk_create_compute_pipelines(g_vk.pcache, 1, &ci, &c->pipe) : VK_ERROR_INVALID_SHADER_NV;
         mvk_modules_unlock(mlk);
         if (r == VK_SUCCESS) cache_feedback(&fb);
         else LOG("[compute] pipeline failed: %d\n", r);
@@ -9159,7 +9178,7 @@ bool vk_pso_warm_compute(const ShaderInfo *si, const uint32_t local[3]) {
                                       .layout = l};
     VkPipeline p;
     uint64_t mlk = mvk_modules_lock(m, VK_NULL_HANDLE);
-    bool ok = vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &p) == VK_SUCCESS;
+    bool ok = vk_create_compute_pipelines(g_vk.pcache, 1, &ci, &p) == VK_SUCCESS;
     mvk_modules_unlock(mlk);
     extern void vk_pipeline_cache_note(bool hit);
     if (ok) vk_pipeline_cache_note(false);
@@ -10665,6 +10684,8 @@ have_pipe:
     uint32_t dyn[64];
     int ndyn = 0;
     drw.hud_clip = drw.hud_cut = false;  // (hud_patch, while the vertex stage's constant buffers are bound)
+    drw.capture_tex = g_cur_fs_hash == UINT64_C(0xc94630386244616e) && pr->fi->ntex > 0 ?
+                      shader_texture_object(1, &pr->fi->tex[0]) : NULL;
     VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, dyn, &ndyn);
     PROFD_ADD(prof_sets);
     ProfZone pz4 = PZ_NOW();
@@ -11305,7 +11326,7 @@ static VkPipeline present_pipeline_cvd(VkFormat fmt, bool cvd) {
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = present_layout};
     VkPipeline p;
-    VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &p));
+    VK_CHECK(vk_create_graphics_pipelines(g_vk.pcache, 1, &pi, &p));
     for (int i = 0; i < 8; i++) if (!cache[i].p) { cache[i].f = fmt; cache[i].cvd = cvd; cache[i].p = p; break; }
     return p;
 }
@@ -11366,7 +11387,7 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = post_layout};
     VkPipeline p;
-    VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &p));
+    VK_CHECK(vk_create_graphics_pipelines(g_vk.pcache, 1, &pi, &p));
     for (int i = 0; i < 16; i++) if (!cache[i].p) { cache[i].fs = fs; cache[i].f = fmt; cache[i].p = p; break; }
     return p;
 }
@@ -11553,7 +11574,7 @@ static void cpost_pass(VkCommandBuffer cb, const char *cs, const VkImageView *sr
                                           .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                     .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = vk_builtin_shader(cs), .pName = "main"},
                                           .layout = cpost_layout};
-        VK_CHECK(vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &pipe));
+        VK_CHECK(vk_create_compute_pipelines(g_vk.pcache, 1, &ci, &pipe));
         for (int i = 0; i < 16; i++) if (!cache[i].p) { cache[i].cs = cs; cache[i].p = pipe; break; }
     }
     vk_full_barrier(cb);

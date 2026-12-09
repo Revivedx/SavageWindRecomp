@@ -782,6 +782,17 @@ static void create_device(void) {
     g_vk.turnip = drv.driverID == VK_DRIVER_ID_MESA_TURNIP;
     g_vk.amd_proprietary = drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
     g_vk.moltenvk = drv.driverID == VK_DRIVER_ID_MOLTENVK;
+    // Intel's Windows driver on its integrated GPUs (UHD, driver 32.0.101.7080) crashed inside igvk64.dll making pipelines
+    // on several threads at once: always at the same place, in the precompilation (12 threads), the pre-warm (8) or the
+    // game's start, and never while playing, where they are made one at a time; each try crashed at another pipeline
+    // (#1502). Those are made one at a time there. SAVAGEWIND_VK_SERIAL_PIPELINES=0 / 1: off or on whatever the GPU.
+    {
+        const char *e = getenv("SAVAGEWIND_VK_SERIAL_PIPELINES");
+        g_vk.serial_pipelines = e && *e ? atoi(e) != 0 :
+                                drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS &&
+                                g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        if (g_vk.serial_pipelines) LOG("[vk] pipelines made one at a time (#1502)\n");
+    }
     {   // AMD's own shader compiler (its driver without "LLPC" in driverInfo: RDNA 2 and older on Windows) draws the sky
         // wrong from unoptimized SPIR-V (#359): its fragment shaders go through spirv-opt (spirv.c).
         // SAVAGEWIND_VK_OPT_FS=0 / 1 forces it off or on.
@@ -4185,4 +4196,22 @@ void backend_present(NvnTexture *t) {
     gpu_lock();
     present_locked(t);
     gpu_unlock();
+}
+
+static pthread_mutex_t pipe_create_lock = PTHREAD_MUTEX_INITIALIZER;  // (g_vk.serial_pipelines)
+
+VkResult vk_create_graphics_pipelines(VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, VkPipeline *out) {
+    if (!g_vk.serial_pipelines) return vkCreateGraphicsPipelines(g_vk.dev, cache, n, ci, NULL, out);
+    pthread_mutex_lock(&pipe_create_lock);
+    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, cache, n, ci, NULL, out);
+    pthread_mutex_unlock(&pipe_create_lock);
+    return r;
+}
+
+VkResult vk_create_compute_pipelines(VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, VkPipeline *out) {
+    if (!g_vk.serial_pipelines) return vkCreateComputePipelines(g_vk.dev, cache, n, ci, NULL, out);
+    pthread_mutex_lock(&pipe_create_lock);
+    VkResult r = vkCreateComputePipelines(g_vk.dev, cache, n, ci, NULL, out);
+    pthread_mutex_unlock(&pipe_create_lock);
+    return r;
 }
