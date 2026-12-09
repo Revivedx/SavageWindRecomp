@@ -120,7 +120,7 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 #endif
 
 // The version this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read it).
-#define SAVAGEWIND_VERSION "0.7.0-beta.1"
+#define SAVAGEWIND_VERSION "0.7.1-beta.1"
 // A nightly build (Makefile NIGHTLY, .github/workflows/nightly.yml): this version plus the build's UTC time,
 // "0.7.0-beta.1-nightly.202611281530". Everything that names this build uses SW_VERSION.
 #ifdef SW_NIGHTLY
