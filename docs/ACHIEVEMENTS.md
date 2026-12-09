@@ -1,6 +1,9 @@
 # Achievements
 
 Savage Wind has a small achievement system that never touches the game: it reads the saves the game writes.
+It is off by default (since 0.7.1, settings version 6, which also turns it off once in older settings): Options >
+Gameplay > Achievements turns it on. While it is off nothing is tracked, no rewards are given, and the title screen and
+the pause System page have no Achievements button.
 
 - **Detection** (`runtime/achievements_watch.c`): a thread looks every 2 s at every `game_data.sav` under the save folder.
   A file is read once its size and time stay the same for two looks (the game writes a save in pieces). Every slot

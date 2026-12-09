@@ -1236,7 +1236,12 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         int n = sz == 5 ? 2 : 1;
         char rb[16];
         const char *dyn = a == RZ ? NULL : reg(c, a, rb);
-        for (int i = 0; i < n; i++) {
+        // Both words come from the address as it was before the load. Where the first one lands in the address register
+        // itself (LDC.64 Rn, c[k][Rn + imm]), the second is read first: emitted in order, its address was the first
+        // word's value, and a Korok pinwheel's matrix got one wrong element, so the wheel tumbled (#897).
+        bool last_first = dyn && n == 2 && d == a;
+        for (int k = 0; k < n; k++) {
+            int i = last_first ? n - 1 - k : k;
             char cb[256];
             cbuf_ref(c, idx, off + 4 * i, dyn, cb);
             if (!dyn && (off + 4 * i) & 0) {}
@@ -2084,6 +2089,8 @@ static void glsl_rewrite(Ctx *c, Str *o, const char *src) {
             for (int i = 1; i < n; i++) num = num && id[i] >= '0' && id[i] <= '9';
             if (num && atoi(id + 1) > 255) { fail(c, "register %s out of range", id); return; }
         }
+        // (Video > Stars, #1457: the star's own disc at its middle; its edge is drawn after it, from where the pixel is)
+        if (c->stars == 2 && !strcmp(id, "point_coord")) { sp(o, "vec2(0.5f)"); continue; }
         const char *rep = id;
         for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
             if (!strcmp(id, map[i][0])) { rep = map[i][1]; break; }
@@ -2451,7 +2458,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
                "  return vec4(mix(g.rgb, m.rgb, m.a * %s), g.a);\n}\n",
            set, RT_REFL_BINDING, maxwell_rt_refl_full ? "1.0f" : "0.5f", maxwell_rt_refl_max, maxwell_rt_refl == 3,
            // (2, testing: whatever the level of detail; 3: the level of detail itself in red, the traced share in green)
-           maxwell_rt_refl == 2 ? "1.0f" : "clamp(1.75f - 0.5f * lod, 0.0f, 1.0f)");
+           maxwell_rt_refl == 2 ? "1.0f" : "clamp(2.0f - lod, 0.0f, 1.0f)");
     if (c->rt_lb && !dbg)
         sp(&s, "layout(set = %d, binding = %d) uniform sampler2D rt_mask;\n"
                "vec4 rt_lb(sampler2D t, vec2 uv, vec4 g) {\n"
@@ -2570,7 +2577,8 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         // and NVIDIA draws nothing. The night sky's stars (maxwell_stars) set their size as min(theirs, a limit) and
         // got 0: none of their 2048 points was drawn (the missing stars of #589).
         if (info->writes_point_size && !dbg) {
-            if (c->stars == 1) sp(&s, "  gl_PointSize *= %.4ff;\n", maxwell_star_size);  // (Video > Stars)
+            // (Video > Stars) Two pixels more than the star, for the soft edge its fragment shader draws (#1457)
+            if (c->stars == 1) sp(&s, "  gl_PointSize = gl_PointSize * %.4ff + 2.0f;\n", maxwell_star_size);
             sp(&s, "  gl_PointSize = max(gl_PointSize, 1.0f);\n");
         }
         if (mvec) {
@@ -2608,8 +2616,16 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         if (tint)
             sp(&s, "  if (ltint[0].w > 0.0f) { vec3 g = c0.rgb; float l = dot(g, vec3(0.299f, 0.587f, 0.114f));\n"
                    "    c0.rgb = mix(g, ltint[0].rgb * pow(l, ltint[1].w) + ltint[1].rgb * l, ltint[0].w); }\n");
-        if (c->stars == 2 && !dbg)  // (Video > Stars: maxwell_stars)
-            sp(&s, "  c0.a = min(c0.a * %.4ff, 1.0f); c0.rgb *= %.4ff;\n", maxwell_star_gain, maxwell_star_gain);
+        // (Video > Stars: maxwell_stars) The game shades each star as a disc, 1 - r^2 over its point. Brighter, that
+        // disc became a flat one with a hard edge only 2 or 3 pixels across: each pixel was in or out by where the star
+        // fell, so the stars flickered as the sky turned, and much more with TAA's jitter (#1457). The game's shading
+        // now runs at the disc's middle (point_coord: glsl_rewrite) and the edge is the pixel's share of the disc, by
+        // its distance from the star's exact middle: the same light wherever the star falls.
+        if (c->stars == 2 && !dbg)
+            sp(&s, "  { float sz_ = 1.0f / max(abs(dFdx(gl_PointCoord.x)), 1e-4f);\n"
+                   "    float rad_ = max((sz_ - 2.0f) * 0.45f, 0.5f), d_ = length(gl_PointCoord - 0.5f) * sz_;\n"
+                   "    c0.a = min(c0.a * %.4ff, 1.0f) * clamp(rad_ + 0.5f - d_, 0.0f, 1.0f); c0.rgb *= %.4ff; }\n",
+               maxwell_star_gain, maxwell_star_gain);
         if (c->rt_gi && !dbg && (c->omap_target & 0x7) == 0x7)  // (Ray-traced indirect light: maxwell_rt_gi)
             sp(&s, "  c0.rgb += texture(rt_gi, gl_FragCoord.xy / vec2(textureSize(rt_gi, 0) * 2)).rgb;\n");
         if (c->rt_radd && !dbg && (c->omap_target & 0x7) == 0x7)
@@ -3152,7 +3168,7 @@ static bool walk_path(Ctx *c, WalkSet *ws, Walk *s, const uint64_t *code, size_t
         if (g == 0) { s->i = (uint32_t)next; continue; }
         const InsnWrites *wr = &c->writes[i];
         if (!wr->emitted) return false;  // (dead code by the structured flow, yet reached: not followed)
-        if ((w & 0xfff8000000000000ull) == 0xef90000000000000ull) {  // LDC: the reads, word by word as emitted
+        if ((w & 0xfff8000000000000ull) == 0xef90000000000000ull) {  // LDC: the reads, word by word
             int idx = (int)bits(w, 36, 5), a = (int)bits(w, 8, 8), d = (int)bits(w, 0, 8);
             uint32_t off = (uint32_t)bits(w, 20, 16);
             int words = bits(w, 48, 3) == 5 ? 2 : 1;
@@ -3162,8 +3178,9 @@ static bool walk_path(Ctx *c, WalkSet *ws, Walk *s, const uint64_t *code, size_t
                     if (!wk(s, a) || vec >= 4096) *whole |= 1u << idx;  // (past 64 KB: the clamp reads the last vec4)
                     else if (vec + 1 > reach[idx]) reach[idx] = vec + 1;
                 }
-                if (d + k < RZ) wset(s, d + k, false, 0);  // (before the next word's address: as emitted)
             }
+            for (int k = 0; k < words; k++)  // (after both reads: the second word's address is the first's, as emitted)
+                if (d + k < RZ) wset(s, d + k, false, 0);
         }
         int d = (int)bits(w, 0, 8);
         uint32_t v = 0;

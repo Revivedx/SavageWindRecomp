@@ -45,6 +45,7 @@ enum { DEVICE_KEYBOARD, DEVICE_PAD };
 int input_last_device(void);
 int input_pad_family(void);  // the open controller: 0 Nintendo / other / none, 1 Xbox, 2 PlayStation, 3 Steam Deck
 bool input_window_focused(void);
+bool input_pad_focused(void);  // the controller device with Controls > Controller in background on
 #define BIND_VALVE_VENDOR 0x28de  // (USB vendor of the Steam Deck's controls and of Steam Input's virtual pads)
 #define BIND_DECK_PRODUCT 0x1205  // (the Steam Deck's controls, read directly)
 // A controller's family for its icons and drawings (the numbers above), from what SDL says of it (type, USB vendor and
@@ -111,9 +112,23 @@ extern int16_t g_act_pad2[ACT_COUNT]; // optional secondary controller button, o
 #define BIND_ACTION 0x100
 static inline bool bind_slot_is_action(int slot) { return slot >= BIND_ACTION && slot < BIND_ACTION + ACT_COUNT; }
 
+// Rotate a signed stick vector (+X right, +Y up) in 90-degree clockwise steps (0=off, 1=90 CW, 2=180, 3=90 CCW).
+static inline int32_t input_stick_neg(int32_t v) { return v <= -32767 ? 32767 : v >= 32767 ? -32767 : -v; }
+static inline void input_rotate_stick(int32_t *x, int32_t *y, int rot) {
+    int32_t ox = *x, oy = *y;
+    switch (rot & 3) {
+    case 1: *x = oy; *y = input_stick_neg(ox); break;
+    case 2: *x = input_stick_neg(ox); *y = input_stick_neg(oy); break;
+    case 3: *x = input_stick_neg(oy); *y = ox; break;
+    default: break;
+    }
+}
+
 void act_set(int dev, int id, int host);      // ACT_FOLLOW = restore factory default (not stored); ACT_NONE = nothing
 void act_set2(int dev, int id, int host);     // secondary binding: ACT_NONE = none
 void bind_set2(int dev, int slot, int host);  // secondary Switch/host binding: -1 (pad) / 0 (key) = none
+#define BIND_HOST_DEFAULT (-100)
+void bind_set1(int dev, int slot, int host);  // main binding of a Switch input: -1 (pad) / 0 (key) = none, BIND_HOST_DEFAULT
 bool act_is_default(int id);                  // both sides equal their factory defaults
 bool act_hidden(int id);                      // no code reaches it in the game (or only by a computed number): not on the page
 const char *act_name(int id);                 // what the game does with it, or NULL while unknown
@@ -125,6 +140,11 @@ int act_prompt_host(int dev, int sw);
 // The game asked about action id in the last ms milliseconds (its HUD shows what it can do now: Activate rune while a
 // rune is out)
 bool act_asked_within(int id, unsigned ms);
+#define ACT_SPRINT 12  // (the game's action numbers: "Sprint", bindings.c k_act_names)
+#define ACT_LOWER_SHIELD 9  // ("Lower shield": also puts the weapon away)
+#define ACT_CANCEL 14
+void act_jump_swap(bool on);  // the game's Swap jump and cancel, from runtime/hle/input.c: factory pad answers follow it
+bool act_sprint_custom(void);  // Sprint has a binding of its own: the game asks for the action, not for B (toggle sprint)
 bool act_cycle_live(void);  // the game asks about Cycle accelerate (38) every frame: Link rides the Master Cycle Zero
 // The HUD's A prompt: 0 while it isn't shown, else a hash of its label (the same text: the same prompt, in any language)
 uint32_t act_a_prompt_label(void);

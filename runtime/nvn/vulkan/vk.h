@@ -63,6 +63,7 @@ typedef struct {
     bool turnip;               // the driver is Mesa's Turnip (Qualcomm Adreno; exec.c ubo_dynamic_mark_stage)
     bool amd_proprietary;      // the driver is AMD's own (Windows; textures.c's cube-compatible rule, #59)
     bool moltenvk;             // the driver is MoltenVK (macOS, on Metal: strict output types, no integer blending)
+    bool serial_pipelines;     // pipelines made one at a time (vk_create_graphics_pipelines: Intel's Windows driver, #1502)
     bool present_wait;         // VK_KHR_present_id + present_wait on (SAVAGEWIND_LOG_PRESENT: when frames are shown)
     bool hdr_metadata;         // VK_EXT_hdr_metadata: the HDR10 swapchain carries the peak/game nits
     bool fp16;                 // shaderFloat16 + 16-bit storage on (the FSR 3 upscaler's 16-bit shaders: fsr3.cpp)
@@ -77,6 +78,9 @@ typedef struct {
     VkImageView sc_views[8];
 } VkG;
 extern VkG g_vk;
+// vkCreateGraphicsPipelines / vkCreateComputePipelines on g_vk.dev, one call at a time while g_vk.serial_pipelines (device.c)
+VkResult vk_create_graphics_pipelines(VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, VkPipeline *out);
+VkResult vk_create_compute_pipelines(VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, VkPipeline *out);
 // g_vk.queue from more than one thread: the recorder's submissions (record.c), frame generation's presents (device.c
 // present_thread) and the sparse binds (exec.c)
 extern pthread_mutex_t g_vk_queue_lock;
@@ -156,6 +160,8 @@ typedef struct TexBackend {
     uint8_t text_scale;          // a font sheet enlarged by this much on upload (runtime/nvn/text_upscale.c); 0: not one
     const struct TextSheetInfo *text_info;  // ... and its font: its glyphs drawn again (text_redraw.c)
     uint32_t text_wait;          // ... once their outlines are made: up again when text_redraw_generation() is past this
+    uint64_t enl_key;            // ... up with its texels repeated while a thread enlarges it (textures.c enl_take); 0: no
+    uint32_t enl_seen;           // ... and the enl_gen it was last asked at
     bool heart_half;             // the HUD's half heart, HEART_SCALE times wider on upload (textures.c)
     uint32_t glyph_gen;          // a button glyph sheet (runtime/nvn/glyphs.c): the icons it was uploaded with
     uint8_t glyph_scale;         // Sharper text: that sheet drawn this much larger on upload (glyphs_draw_sheet); 0: not
@@ -205,6 +211,7 @@ VkFormat vk_view_format(TexBackend *b, VkFormat want);  // want, or the image's 
 bool vk_hdr_targets_wanted(void);   // HDR not Off: the game's linear 10-bit final image is made RGBA16F
 bool vk_hdr_game_enabled(void);     // the game's HDR picture: the swapchain is HDR10 and frame generation is off
 bool vk_hdr_output(void);           // the swapchain is HDR10
+const char *vk_hdr_output_name(void);  // "HDR10" or "SDR": the picture now on the swapchain
 void vk_hdr_nits(float *peak, float *game, float *ui);
 // The live HDR tonemap parameters (hdr.c): 5 vec4s, the push constant block of the HDR tonemap program.
 // game/UI, peak/game, SDR pivot, hue | blowout, vanilla saturation, bloom, clamp | tone mapper, exposure,
@@ -221,8 +228,9 @@ bool vk_frame_hdr(void);            // ... and it is an RGBA16F HDR game image
 void vk_texture_drop_format_list(NvnTexture *t);        // (textures.c) a feedback loop target: no format list
 VkImageView vk_dummy_view(int textype);
 void vk_block_flush(VkCommandBuffer cb, TexBackend *b);  // (outside a pass) b->block's texels into b's blocks
-VkSampler vk_sampler(NvnSamplerDesc *d, bool aniso_ok, float bias);  // (aniso_ok: Video > Anisotropic filtering may
-                                                                     //  apply; bias: added to the LOD bias)
+float vk_user_lod_bias(const NvnSamplerDesc *d);  // (Video > Texture sharpness, textures.c)
+VkSampler vk_sampler(NvnSamplerDesc *d, bool aniso_ok, float user_bias, float bias);  // (aniso_ok: Video > Anisotropic
+    // filtering may apply; user_bias: Video > Texture sharpness's, limited with anisotropy; bias: added to the LOD bias)
 VkSampler vk_default_sampler(bool linear);
 VkSampler vk_text_sampler(void);
 VkSampler vk_glyph_sampler(void);  // (the button glyph sheet drawn larger: textures.c upload_glyph_sheet)

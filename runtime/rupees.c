@@ -41,6 +41,7 @@ static int32_t want = -1;              // `rupees <n>`: the count to write once 
 static int32_t last_seen = -1;         // the count the thread last read (-1: not found yet), for `rupees`
 static int32_t want_hearts = -1;       // `hearts <3-30>`: heart containers to write (-1: none); under lock
 static int32_t want_hearts_tick = -1;  // live hearts update for game thread (Cpu *c in rt_item_tick)
+static int32_t want_life_tick = -1;    // (life <quarters>: Link's current life, for tests)
 static int32_t last_hearts = -1;       // heart containers last read (-1: not found yet)
 static int32_t live_cur_q = -1, live_max_q = -1;  // live quarter-hearts for show_health overlay
 static uint64_t vt_s32, hart_max_obj, hart_cur_obj;
@@ -216,13 +217,22 @@ static void cmd_hearts(int argc, char **argv, ControlReply *r) {
     else control_text(r, "Hearts: not read yet (hearts <%d-%d> finds it)", HEARTS_MIN, HEARTS_MAX);
 }
 
+// life <quarters>: Link's current life, in quarter hearts (testing the HUD's partial hearts)
+static void cmd_life(int argc, char **argv, ControlReply *r) {
+    long n = argc == 2 ? strtol(argv[1], NULL, 10) : 0;
+    if (n < 1 || n > HEARTS_MAX * 4) { control_fail(r, "life: a count of quarter hearts from 1 to %d", HEARTS_MAX * 4); return; }
+    __atomic_store_n(&want_life_tick, (int32_t)n, __ATOMIC_RELAXED);
+    control_field_int(r, "set", n);
+}
+
 // (runtime/control_game.c: developer mode only - it writes the game's memory)
 void rupees_control_init(void) {
     static const ControlCmd cmds[] = {
         {"rupees", "[<0-999999> | lock | unlock]", "Cheat: show, set or lock the rupee count", cmd_rupees, 0},
         {"hearts", "[<3-30>]", "Cheat: show or set the heart containers count", cmd_hearts, 0},
+        {"life", "<quarter hearts>", "Set Link's current life, in quarter hearts (testing)", cmd_life, 0},
     };
-    control_register(cmds, 2);
+    control_register(cmds, 3);
 }
 
 // Set the rupee wallet once from the UI (false if the game isn't running or count is out of range)
@@ -257,6 +267,12 @@ void rt_hearts_tick(Cpu *c) {
             __atomic_store_n(&live_cur_q, cur, __ATOMIC_RELAXED);
             __atomic_store_n(&live_max_q, max_h, __ATOMIC_RELAXED);
         }
+    }
+    int32_t life = __atomic_load_n(&want_life_tick, __ATOMIC_RELAXED);
+    if (life > 0 && c && c->x[1] >= GUEST_LO && c->x[1] + 4 <= GUEST_HI) {
+        *(volatile int32_t *)(uintptr_t)c->x[1] = life;
+        __atomic_store_n(&want_life_tick, -1, __ATOMIC_RELAXED);
+        LOG("[cheats] life: %d quarter hearts\n", (int)life);
     }
     int32_t h = __atomic_load_n(&want_hearts_tick, __ATOMIC_RELAXED);
     if (h >= HEARTS_MIN && h <= HEARTS_MAX) {

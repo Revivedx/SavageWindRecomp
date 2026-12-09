@@ -81,6 +81,17 @@ working set (`--ram-mb`, Windows; pages over it go to the standby list, so it sh
 a 2 GB card (`--vram-mb`: the budget the VRAM trim sees and the heap copy's plan), with the console's shadow
 resolution whatever the ini says. Each of the limits can be given on its own. The GPU itself stays as fast as it is.
 
+### On macOS
+
+Run it as on Linux, with `--visible`: macOS throttles a hidden window (App Nap) after about 30 s, so hidden runs measure
+that, not the game. As on Linux there is no stack sampler (`--sample 0`; main and render busy are their CPU time) and
+`pgrep` finds the other games. There is no GPU clock or load sampler, so those columns read -1. `memstats` gives the
+task's resident size as RAM and its physical footprint (Activity Monitor's "Memory") as `private_mb`.
+
+```
+python3 tools/perf_routes.py run --save <scratch save> --ini <settings> --out <dir> --size 1920x1080 --visible --sample 0
+```
+
 ### On the Steam Deck (Linux)
 
 The script runs on the Deck itself (its python3; it needs only `tools/perf_routes.py`, `swctl.py` and

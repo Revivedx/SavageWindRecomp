@@ -13,7 +13,7 @@ L=$PWD/build/linux/$ARCH
 P=$L/deps
 B=$L/game
 APPDIR=$L/AppDir
-VERSION=$(sed -n 's/^#define SAVAGEWIND_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)
+VERSION=$(sed -n 's/^#define SAVAGEWIND_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)${NIGHTLY:+-nightly.$NIGHTLY}  # (NIGHTLY: a nightly build, Makefile NIGHTLY)
 OUT=build/dist/Savage_Wind-$VERSION-$ARCH.AppImage
 JOBS=$(nproc)
 

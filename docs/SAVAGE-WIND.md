@@ -1470,7 +1470,7 @@ Pendiente:
      textos (`ui_merge_fallback_font`), y cada contexto rehace sus fuentes al cambiar el idioma.
      `tools/i18n_check.py` lista los textos que le faltan a cada tabla (`--missing <idioma>` los imprime como
      líneas `T(...)`); `SAVAGEWIND_MENU_LANG=<código>` (p. ej. `ja`) fuerza el idioma de los menús para probar.
-     Las trece tablas están completas (es, fr, de, it, nl, ru, pt, ja, ko, zh-Hans, zh-Hant, th, he). ImGui 1.91.9 solo
+     Las catorce tablas están completas (es, fr, de, it, nl, ru, pt, ja, ko, zh-Hans, zh-Hant, th, he, tr). ImGui 1.91.9 solo
      corta líneas en espacios: `third_party/imgui/imgui_draw.cpp` (`ImFont::CalcWordWrapPositionA`) lleva un
      parche local que también corta entre caracteres CJK, respetando la puntuación. El tailandés no separa
      palabras con espacios: sus textos llevan espacios entre frases, que es donde se cortan las líneas. Su fuente
@@ -1487,6 +1487,8 @@ Pendiente:
      disposición de los menús no se refleja. Las páginas de Opciones del juego reciben cada línea ya reordenada
      (`put_text`) y necesitan una fuente del juego con hebreo. Fuente: Noto Sans Hebrew Medium (OFL,
      `third_party/fonts/NotoSansHebrew`), y si falta, la del sistema (Segoe UI, Arial).
+     El turco (`tr`) tampoco es un idioma de texto del juego: solo `SAVAGEWIND_MENU_LANG=tr` lo elige (los glifos
+     de Latin Extended-A y las mayúsculas `i` -> `İ`, `ı` -> `I` ya vienen en Fira Sans e `i18n.mm`).
    - Ajustes dentro del juego (2026-10-18): la pantalla Ajustes del propio juego (pausa > Sistema > Ajustes, u
      Opciones en el menú del título) lleva las páginas de Savage Wind y sustituye al overlay en el juego (F1, Esc y el
      botón Home ya no lo abren; `SAVAGEWIND_OVERLAY=1` lo devuelve; Esc suelta el cursor). La primera página es una
@@ -1586,8 +1588,8 @@ Pendiente:
      - `SAVAGEWIND_DEBUG_PASS_FROM=<n>`, `SAVAGEWIND_DEBUG_PASS_TO=<n>` y `SAVAGEWIND_DEBUG_MAIN_ONLY=1` (con el
        frame de depuración, F9 en modo desarrollador, `SAVAGEWIND_DEV=1`): guarda solo esos pases y solo el primer target de cada uno. Con
        `SAVAGEWIND_DEBUG_FRAMES=<n>`, n frames seguidos (`build/pass_<frame>_NNN.png`).
-     - F12: guarda una imagen del juego de cada dos en `build/frames/rec_N.png` hasta el siguiente F12, para ver
-       parpadeos de un frame (el juego va más lento mientras graba).
+     - Ctrl+F12: guarda una imagen del juego de cada dos en `build/frames/rec_N.png` hasta el siguiente Ctrl+F12, para
+       ver parpadeos de un frame (el juego va más lento mientras graba).
      - `SAVAGEWIND_TRACE_TEX=<an>x<al>[,...]` o `all`: cada textura (por su memoria) guarda sus últimas escrituras
        (draws con el shader, el uniform buffer del VS y las texturas que muestrean; copias; subidas desde la memoria
        del juego). Al copiarse una a un buffer (la CPU la lee: una captura) se loguea su historia y la de sus
@@ -1866,8 +1868,8 @@ La 1.9.0 (2026-10-22, rama `game-1.9.0`; archivos del usuario en `extracted-1.9.
 
 Video > Upscaler: DLSS (`upscaler = dlss`; greyed where it can't run) renders the 3D scene smaller by the mode's factor
 and NVIDIA's DLSS Super Resolution builds the full-resolution image from it, with the world camera's depth, motion
-vectors, jitter and texture LOD bias (`runtime/nvn/vulkan/exec.c` `dlss_scene`). Windows, NVIDIA RTX graphics cards.
-Elsewhere, or when NGX can't make the feature, a settings file asking for it gets FSR 1.
+vectors, jitter and texture LOD bias (`runtime/nvn/vulkan/exec.c` `dlss_scene`). Windows and Linux x86-64, NVIDIA RTX
+graphics cards. Elsewhere, or when NGX can't make the feature, a settings file asking for it gets FSR 1.
 
 **No SDK.** Nothing of NVIDIA's SDK is compiled in, linked or shipped. `runtime/nvn/vulkan/dlss.c` finds the NVIDIA
 driver's NGX core (`_nvngx.dll`, through `HKLM\SOFTWARE\NVIDIA Corporation\Global\NGXCore`), takes its Vulkan entry
@@ -1879,6 +1881,14 @@ generation, below). The setup page's Download NVIDIA DLSS (on PCs with an NVIDIA
 `LICENSE.txt` as `NVIDIA-DLSS-LICENSE.txt`, from NVIDIA/DLSS on GitHub at release `v310.9.16` (`runtime/dlss_fetch.c`:
 WinHTTP; size and SHA-256 checked, written as `.part` and renamed only when both match). While it is missing on a PC
 with an NVIDIA driver, the menus' greyed DLSS points at Savage Wind Configuration.
+
+Linux x86-64 loads `libnvidia-ngx.so.1` with `dlopen`: the soname, then `/usr/lib` and `/usr/lib64`. NixOS is the
+extra path `/run/opengl-driver/lib`, tried before those two. It calls `NVSDK_NGX_VULKAN_Init` with `NVSDK_NGX_PathListInfo` aimed at the folder that holds
+`libnvidia-ngx-dlss.so.310.9.16`: the executable's folder when it is writable, otherwise the data folder. `wchar_t`
+paths are 32-bit. The parameter vtable is Itanium declaration order, including the two D3D pointer slots; one
+set-then-get round trip checks it, and a failure tries the same order without those slots, once. The download is the
+system's `curl`, with the same size and SHA-256 check. aarch64 is unchanged (no download). Frame generation's Linux
+library is not downloaded.
 
 ## FSR 3 upscaling: held back for now
 

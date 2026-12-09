@@ -10,8 +10,8 @@
 </p>
 
 **Savage Wind Recomp** is a work-in-progress static recompilation of *The Legend of Zelda: Breath of the Wild*
-(Nintendo Switch, version 1.9.0) into a native application for Windows and Linux, built from your own copy of the
-game.
+(Nintendo Switch, version 1.9.0) into a native application for Windows, Linux and macOS on Apple Silicon, built from
+your own copy of the game.
 
 <p align="center">
   <img src="https://i.imgur.com/BaTJyr9.jpg" alt="Screenshot of Savage Wind" width="24%">
@@ -56,13 +56,13 @@ game.
 - Graphics presets from Potato, below console quality, to Savage, far beyond it
 - Longer draw distance, sharper shadows, adjustable field of view, colour grading and HDR
 - Keyboard and mouse with real mouse camera, and any controller, gyro included (Steam Input, DSU servers, handhelds)
-- Button prompts that match your device
+- Button prompts that match your device, and Xbox and PlayStation button packs in one click through SWMM+
 - Save profiles, backups, a custom save folder, and Wii U / Cemu save import
 - Steam Deck and PC handhelds, and Add to Steam
-- One-click updates from Savage Wind Configuration
+- One-click updates from Savage Wind Configuration, with Stable or Nightly builds
 - Mods: a mod loader with load order and conflicts, and [SWMM+](https://github.com/Revivedx/SWMMPlus), which ports
   Wii U and Switch 1.6.0 mods to 1.9.0 ([Mods](#mods))
-- 85 achievements, many with a reward: the items only amiibo figures drop
+- 85 achievements (off by default), many with a reward: the items only amiibo figures drop
 - Photo mode, colour vision filters, accessibility options, cheats and a teleport
   ([Cheats and assists](docs/cheats-and-assists.md))
 - Discord Rich Presence (off by default)
@@ -71,13 +71,17 @@ game.
 
 **You need:** your own game files (see [Game files](docs/game-files.md)), Windows 10 or later or Linux on x86-64, a
 GPU with Vulkan 1.3, 8 GB of RAM (16 GB with integrated graphics), a 4-thread CPU with SSE4.2 (AVX2 runs faster) and
-about 20 GB of free disk space.
+about 20 GB of free disk space. On a Mac: Apple Silicon (M1 or later) and macOS 15 or later; Intel Macs are not
+supported.
 
 1. Download the latest build from [Releases](https://github.com/Revivedx/SavageWindRecomp/releases/latest):
    - **Windows:** the file ending in `windows.zip`. Extract it to a folder you can write to, not Program Files.
    - **Linux and Steam Deck:** the file ending in `x86_64.AppImage`. Make it executable and run it
      ([docs/linux.md](docs/linux.md)).
    - **Linux on ARM:** the file ending in `aarch64.AppImage`. It is highly experimental.
+   - **macOS (Apple Silicon):** the file ending in `macOS.dmg`. Open it and drag **Savage Wind** onto Applications.
+     It isn't notarized, so the first time Control-click the app and choose **Open**
+     ([docs/macos.md](docs/macos.md)). Experimental: the maintainers don't test macOS themselves.
 2. Start it and choose the folder with your extracted game (`exefs/` and `romfs/`). Then choose **Set up game files**.
    It checks the version, copies the files and recompiles the game code once, about 15 minutes on a 12-thread CPU.
    Your own files aren't changed.
@@ -85,15 +89,16 @@ about 20 GB of free disk space.
    rest of the settings.
 
 **Updating:** from version 0.5.1 on, Savage Wind Configuration updates it in one click, on Windows and in the Linux
-AppImages. Before that, extract the new zip over the old folder or use the new AppImage. Your game files, saves and
-settings stay.
+AppImages. Before that, extract the new zip over the old folder or use the new AppImage. On a Mac, drag the new
+release's app over the old one. Your game files, saves and settings stay.
 
 Something wrong? See the [FAQ](docs/FAQ.md), which also lists the known issues.
 
 ## Saves
 
-Saves are in the `save` folder of Savage Wind's data folder: next to `savagewind.exe` on Windows, and in
-`~/.local/share/savagewind/save/` on Linux and the Steam Deck. To back them up or move them, close the game and copy
+Saves are in the `save` folder of Savage Wind's data folder: next to `savagewind.exe` on Windows, in
+`~/.local/share/savagewind/save/` on Linux and the Steam Deck, and in
+`~/Library/Application Support/local.savagewind/save/` on a Mac. To back them up or move them, close the game and copy
 the whole folder. More in [Saves](docs/saves.md), including profiles and Wii U / Cemu import.
 
 ## Cheats, assists and amiibo
@@ -149,7 +154,7 @@ mod off and check that the bug still happens. A bug that goes away without mods 
 
 Open pull requests against the [`test`](https://github.com/Revivedx/SavageWindRecomp/tree/test) branch, which has
 everything ahead of the latest release. See [CONTRIBUTING.md](CONTRIBUTING.md). To build from source:
-[Windows](docs/BUILD-windows.md) and [Linux](docs/linux.md).
+[Windows](docs/BUILD-windows.md), [Linux](docs/linux.md) and [macOS](docs/macos.md).
 
 ## Respect copyright
 

@@ -20,6 +20,10 @@ bool launch_flags_path(char *out, size_t n);
 // the game (--play) with them. Returns when nothing needed to change, or the restart failed. root: the game folder
 // argument of this start ("extracted" is the default).
 void launch_flags_play(const char *root);
+// Starts this program again straight into the game (--play; --no-launch-flags kept), for what takes effect only at a
+// start: changed launch options, or ray tracing changed on the start screen, whose window made the device (#1363).
+// why: for the log. Returns only if the restart failed.
+void launch_play_restart(const char *root, const char *why);
 
 #ifdef __cplusplus
 }

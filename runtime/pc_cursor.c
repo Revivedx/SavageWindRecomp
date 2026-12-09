@@ -15,7 +15,6 @@
 
 static _Atomic bool active, focused = true;
 static _Atomic bool dialogue_active;
-static _Atomic bool dialogue_choices_exist;
 static _Atomic bool item_message_active,preview_available;
 static _Atomic uint64_t item_confirm_until;
 static _Atomic uint64_t quantity_until;
@@ -125,31 +124,11 @@ static void map_release_to_controller(void) {
     click_pending=false;
 }
 
-// Gameplay > Text speed (#921). A B press while the MessageDialog types a line finishes the line at once, as on the
-// console (a press of A doesn't, and holding B doesn't speed it up). Its state (+0x368) is 1 while it types and its
-// clock (+0x798, in 30 fps frames) starts again at 0 with each line. Instant presses B as soon as a line starts, Fast
-// once it has typed for a quarter second; only in a talk or another event, never over play, where B is Link's (Revali's
-// lines in his fight, #486). The first version pressed A and held B for the player: neither finished the typing, and
-// the held B took the player's own Back in the answers.
-static _Atomic uint64_t text_tap_until;
-static void text_speed(uint64_t dlg) {
-    static int taps;
-    static float last=-1,tap_clock;
-    if(!ptr(dlg)||g_settings.text_speed==TEXT_SPEED_NORMAL||LD32(dlg+0x368)!=1||!framepace_in_event()){taps=0;last=-1;return;}
-    float clock=*(const float *)(uintptr_t)(dlg+0x798);
-    if(!isfinite(clock))return;
-    if(clock<last)taps=0;  // (a new line)
-    last=clock;
-    // (pressed again 0.2 s later while the line still types: the box ignores input while it opens on a talk's first line)
-    float at=taps?tap_clock+6.0f:g_settings.text_speed==TEXT_SPEED_INSTANT?1.0f:7.5f;
-    if(taps<5&&clock>=at){taps++;tap_clock=clock;text_tap_until=plat_now_ns()+60000000ull;}
-}
-
 void pc_cursor_frame(void) {
     // Invalidate cached mouse state even when the pointer is outside the
     // window and the native manager hook has no reason to run this frame.
     if(pointer_gamepad_input)map_release_to_controller();
-    uint64_t game_over_modal=0,dialogue_obj=0;
+    uint64_t game_over_modal=0;
     bool dialogue=false,item_message=false,preview=false,quick=false;shop_screen=game_over_screen=dlc_screen=0;
     if(g_site.screen_mgr) {
         uint64_t mgr=LD64(g_site.screen_mgr),arr=mgr?LD64(mgr+0x30):0;
@@ -165,9 +144,7 @@ void pc_cursor_frame(void) {
             if(i==0x30&&LD64(text)==0x7001cef0a8ull)game_over_screen=text;
             if(i==0x39&&LD64(text)==0x7001cfffe0ull)game_over_modal=text;
             if(LD64(text)==0x7001d4ed48ull) {
-                dialogue=true;dialogue_obj=text;
-                uint64_t head=text+0x88;
-                dialogue_choices_exist=ptr(head)&&LD64(head+8)!=head;
+                dialogue=true;
             }
             // New-item descriptions use Confirm without registered button nodes.
             if(LD64(text)==0x7001cf5e78ull)item_message=true;
@@ -204,10 +181,8 @@ void pc_cursor_frame(void) {
         if(!spoken_logged)LOG("[pc-pointer] message box over play: the mouse stays the camera's\n");
         spoken_logged=true;dialogue=false;
     } else if(!dialogue)spoken_logged=false;
-    text_speed(dialogue_obj);  // (a conversation too reads the camera's input: every line the MessageDialog types)
     if(dialogue_active&&!dialogue) {
         confirm_until=0;
-        dialogue_choices_exist=false;
     }
     dialogue_active=dialogue;
     item_message_active=item_message&&!game_over_screen;
@@ -679,10 +654,25 @@ uint64_t pc_cursor_buttons(uint64_t b) {
     if(item_message_active&&pc_cursor_active()&&now<item_confirm_until)b|=1;
     if(now<guide_until)b|=1ull<<guide_bit;
     if(dlc_screen&&now<dlc_back_until)b|=2;
-    if(now<text_tap_until)b|=2;  // (Text speed: B finishes the line being typed)
 
     return b;
 }
+// The native text writer also serves non-dialogue UI; only speed up the
+// MessageDialog's own text objects, even while the camera is active. Do not cache guest pointers across frames.
+int rt_dialogue_fast(uint64_t text) {
+    if(g_settings.text_speed!=TEXT_SPEED_FAST||!text||!g_site.screen_mgr)return 0;
+    uint64_t mgr=LD64(g_site.screen_mgr);
+    if(!ptr(mgr))return 0;
+    uint64_t arr=LD64(mgr+0x30);unsigned count=LD32(mgr+0x28);
+    if(!ptr(arr))return 0;
+    for(unsigned i=0;i<count&&i<256;i++) {
+        uint64_t screen=LD64(arr+8*i);
+        if(ptr(screen)&&LD8(screen+0xfe)==2&&LD64(screen)==0x7001d4ed48ull&&
+           (LD64(screen+0x318)==text||LD64(screen+0x320)==text))return 1;
+    }
+    return 0;
+}
+int rt_dialogue_instant(void) { return g_settings.text_speed == TEXT_SPEED_INSTANT; }
 bool pc_cursor_hover_box(float box[4]) {
     if(!pc_cursor_active()||plat_now_ns()>hover_until)return false;
     uint64_t p[2]={hover_rect[0],hover_rect[1]};memcpy(box,p,16);return true;
@@ -1448,7 +1438,12 @@ static bool pause_headers(Cpu *c,uint64_t screen,uint64_t screens,unsigned count
     uint64_t header=LD64(screens+8*0x2f);
     if(!ptr(header)||LD8(header+0xfe)!=2)return false;
     unsigned current=LD32(screen+0x3a48);
-    if(current>2||LD32(screen+0x3a4c)!=current)return false;
+    if(current>2)return false;
+    // A page change in progress: its leaving state (one per page) runs until the next page becomes the current one. The
+    // two pages alone don't tell: after a teleport the menu opens on the inventory with the next page of its last visit
+    // (#1330).
+    uint64_t state=LD64(screen+0x190);
+    if(LD32(screen+0x3a4c)!=current&&(state==0x7001e2f148ull||state==0x7001e2f3e8ull||state==0x7001e2f448ull))return false;
     for(unsigned side=0;side<2;side++) {
         float half=current==0?(side?40.f:70.f):46.f;
         float center=side?150.f:-150.f;
@@ -1867,7 +1862,6 @@ void rt_pc_cursor_manager(Cpu *c, uint64_t activate, uint64_t bounds) {
 }
 
 RT_ON_RESET(pc_cursor_reset) {
-    dialogue_choices_exist=false;text_tap_until=0;
     dlc_screen=dlc_back_until=0;dlc_frame=UINT64_MAX;dlc_drag=0;
     quest_scroll_frame=UINT64_MAX;
     beast_frame=UINT64_MAX;beast_rotating=false;beast_hover=-1;

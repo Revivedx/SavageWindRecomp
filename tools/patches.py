@@ -13,10 +13,50 @@ The Link's Awakening patches this file held in LASRecomp are kept in the archive
 import struct
 
 from game_sites import adrp_page, sext
+from lifter import emit_asm_batch
 
 
 def _word(gen, a):
     return struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+
+
+def _dialogue_fast_tick(gen, a):
+    # fmadd s0, s1, s0, s2 accumulates the text writer's rate times the game
+    # update step. Only the active conversation's text gets twice the rate.
+    assert _word(gen, a) == 0x1f000820, hex(_word(gen, a))
+    if gen.lifter.sc:
+        add = 'fp_op_s(c, FOP_ADD, 1, 1, 1);'
+        fma = 'fp_fma_s(c, 0, 0, 0, 1, 0, 2);'
+    else:
+        # The native AArch64 SIMD path has no simd.h helpers. Emit the added
+        # fadd and the original fmadd using the same guest-FP machinery.
+        doubled = gen.lifter.lift(0x1e212821, a)  # fadd s1, s1, s1
+        original = gen.lift(a)
+        assert doubled.kind == original.kind == 'asm'
+        add = emit_asm_batch([doubled.asm])
+        fma = emit_asm_batch([original.asm])
+    return ('{ extern int rt_dialogue_fast(uint64_t); __uint128_t saved = c->v[1]; '
+            f'if (rt_dialogue_fast(c->x[19])) {{ {add} }} '
+            f'{fma} c->v[1] = saved; }}')
+
+
+def _dialogue_reveal(gen, a):
+    # The game reaches this gate only while its MessageDialog text is drawing.
+    # Mode 2 on the text object skips reveal delays. Preserve the following
+    # scene/skippability checks, but do not set the separate button-skip flag
+    # on the conversation: it also participates in later choice handling.
+    w = _word(gen, a)
+    assert w & 0xff00001f == 0x34000014, hex(w)  # cbz w20, done
+    guards = (0x395e2a69, 0x7100113f, 0x395e2668, 0x7a400900, 0x1a9f17e8, 0x7100153f)
+    assert tuple(_word(gen, a + 4 + i * 4) for i in range(len(guards))) == guards
+    target = gen.lift(a).target
+    return (f'{{ extern int rt_dialogue_instant(void); uint64_t d = c->x[19]; '
+            'uint32_t kind = LD8(d + 0x78a); '
+            'if (rt_dialogue_instant() && kind != 5 && '
+            '(kind != 4 || LD8(d + 0x789)) && !LD8(d + 0x788)) { '
+            'ST8(c->x[0] + 0x60, 2); uint64_t other = LD64(d + 0x320); '
+            'if (other) ST8(other + 0x60, 2); } '
+            f'if (!(uint32_t)c->x[20]) goto L_{target:x}; }}')
 
 
 def _ui_layout_draw(gen, a):
@@ -75,6 +115,28 @@ def _cjk_font_quad(gen, a):
             '} '
             'c->v[11] = (__uint128_t)u_s11; '
             'c->v[8] = (__uint128_t)u_s8; }')
+
+
+def _cjk_font_evict_width(gen, a):
+    # TextureCache eviction: read texWidth (+0x44, i.e. node_link + 0x34) instead of display width (+0x48),
+    # which _cjk_font_quad divides by scale.
+    assert _word(gen, a) == 0x79407221, hex(_word(gen, a))  # ldrh w1, [x17, #0x38]
+    return '{ c->x[1] = (uint32_t)LD16(c->x[17] + 0x34ull); }'
+
+
+def _cjk_font_evict_prev(gen, a):
+    # TextureCache eviction: read previous live node's texWidth (+0x44, i.e. node_link + 0x34) instead of
+    # display width (+0x48), so gap reclamation doesn't shift the new glyph on top of the previous glyph.
+    assert _word(gen, a) == 0x79407042, hex(_word(gen, a))  # ldrh w2, [x2, #0x38]
+    return '{ c->x[2] = (uint32_t)LD16(c->x[2] + 0x34ull); }'
+
+
+def _cjk_font_evict_tail(gen, a):
+    # TextureCache line-tail cleanup: recalculate line nextX from tail node's texWidth (+0x44, i.e.
+    # node_link + 0x34) instead of display width (+0x48), so removing a tail glyph doesn't pull nextX
+    # backward onto the right half of the new tail glyph.
+    assert _word(gen, a) == 0x79407129, hex(_word(gen, a))  # ldrh w9, [x9, #0x38]
+    return '{ c->x[9] = (uint32_t)LD16(c->x[9] + 0x34ull); }'
 
 
 def _quick_sort_enter(gen, a):
@@ -394,8 +456,21 @@ def _title_event(gen, a):
     # The title screen menu's button handler (x0 = menu, x1 = button, its id at +0x44): the amiibo settings button
     # (0x6c; Savage Wind has no amiibo support) is Quit, which asks where to (1); Options and Achievements open Savage
     # Wind's menu instead of the Options screen (2: the handler does nothing)
+    # 0x6b is Options only in the normal menu: in Master Mode (the handler's first call, bit 0) or with the flag at
+    # title_options_state - 3 set it is New Game (#1259: Master Mode's New Game opened Savage Wind's menu). The handler
+    # asks the same function first thing, so it is asked here too and the runtime is told.
     assert _word(gen, a) == _sub_sp(0x60), hex(_word(gen, a))
-    return ('{ extern int rt_title_event(uint32_t); int r = rt_title_event(LD32(c->x[1] + 0x44)); '
+    bl = a + 0x1c
+    w = _word(gen, bl)
+    assert w >> 26 == 0x25, hex(w)  # bl (the Master Mode check)
+    off = w & 0x3ffffff
+    t = bl + ((off - (1 << 26)) if off & (1 << 25) else off) * 4
+    state = gen.sites['title_options_state']
+    return ('{ uint64_t s0 = c->x[0], s1 = c->x[1], s30 = c->x[30]; '
+            f'extern void f_{t:x}(Cpu *); c->x[30] = {a:#x}ull; f_{t:x}(c); '
+            'int other = (int)(c->x[0] & 1); c->x[0] = s0; c->x[1] = s1; c->x[30] = s30; '
+            f'other |= LD8(c->x[0] + {state - 3:#x}) != 0; '
+            'extern int rt_title_event(uint32_t, int); int r = rt_title_event(LD32(c->x[1] + 0x44), other); '
             f'if (r == 1) {{ {_quit_dialog(gen, a + 4, "c->x[0]")} return; }} '
             'if (r == 2) return; '
             'c->sp -= 0x60; }'
@@ -905,6 +980,16 @@ def _hero_soul_water(gen, a):
             f"  /* {a:#x}: stp x29, x30, [sp, #-0x20]! (the check for Mipha's Grace) */")
 
 
+def _enemy_hp_numbers(gen, a):
+    # The enemy health gauge's update reads "show the HP numbers" from its per-enemy data (1.9.0 0x7000e1bf74: ldrb
+    # w20, [x28, #0x1e]). The Champion's Tunic is what normally sets it; with the option on the runtime answers yes, so
+    # the gauge prints the numbers for every enemy it draws. Off, the flag is read as the game wrote it.
+    assert _word(gen, a) == 0x39407b94, hex(_word(gen, a))  # ldrb w20, [x28, #0x1e]
+    return ('{ extern int rt_enemy_hp_numbers(void); '
+            'c->x[20] = rt_enemy_hp_numbers() ? 1u : (uint64_t)LD8(c->x[28] + 0x1e); }'
+            f'  /* {a:#x}: ldrb w20, [x28, #0x1e] (enemy gauge: show the HP numbers) */')
+
+
 def _cam_stick(gen, a):
     assert _word(gen, a) == _sub_sp(0x30), hex(_word(gen, a))
     return ('{ extern int rt_cam_stick(uint64_t, uint64_t); if (rt_cam_stick(c->x[0], c->x[30])) return; '
@@ -929,6 +1014,42 @@ def _silent_link(gen, a):
             'if (rt_silent_link(c->x[0], (uint32_t)c->x[1])) return; '
             'c->x[9] = (uint32_t)((uint32_t)c->x[1] - 1u); }'
             f'  /* {a:#x}: sub w9, w1, #1 (the noise setter: (object, channel, value)) */')
+
+
+def _rune_no_cd_bomb(gen, a):
+    # The bombs' reload time, as the player's parameter list gives it: the two places that start a bomb's cooldown are
+    # its only callers (0x7000b335c4 and 0x7000b33638, which hand it to Timer::set on the rune's timer for that bomb,
+    # +0x3c8 and +0x3e0). With the option on it reads as zero, and Timer::set takes a zero time as already finished,
+    # so the bomb is usable at once. Only the bombs are affected: the shared timer setter (0x7000e70e58) has 62 other
+    # callers, the stamina wheel's timers among them, and shortening those is what used to break stamina
+    # (runtime/assists.c rt_rune_no_cd).
+    assert _word(gen, a) == 0xbc696900, hex(_word(gen, a))  # ldr s0, [x8, x9]
+    return ('{ extern int rt_rune_no_cd(void); uint64_t ea = c->x[8] + c->x[9]; '
+            'c->v[0] = rt_rune_no_cd() ? 0u : (uint32_t)LD32(ea); }'
+            f'  /* {a:#x}: ldr s0, [x8, x9] (the bombs\' reload time) */')
+
+
+def _rune_no_cd_stasis(gen, a):
+    # The stasis rune's cooldown timer is at +0x144, reached as the +0x100 sub-object's +0x44 (x19 + 0x100 + 0x44);
+    # using stasis writes the value that starts its cooldown there. With the option on the store is skipped, so the
+    # timer stays at zero, which is what makes the rune usable (runtime/assists.c rt_rune_no_cd).
+    assert _word(gen, a) == 0xbd004660, hex(_word(gen, a))  # str s0, [x19, #0x44]
+    return ('{ extern int rt_rune_no_cd(void); '
+            'if (!rt_rune_no_cd()) { uint64_t ea = c->x[19] + 0x44ull; ST32(ea, (uint32_t)c->v[0]); } }'
+            f'  /* {a:#x}: str s0, [x19, #0x44] (rune cooldown reset: stasis) */')
+
+
+def _cook_great_success(gen, a):
+    # The cook result's random bonus check: the dish's success rate (w22) against a random percentage (w8), and when
+    # the rate is above it the branch goes to the bonus, which sets the result's great-success flag and adds the
+    # bonus (runtime/assists.c rt_cook_great_success). With the option on the branch is always taken; off, the
+    # comparison decides as the game wrote it.
+    w = _word(gen, a)
+    assert (w & 0xff00001f) == 0x5400000c, hex(w)  # b.gt
+    target = gen.lift(a).target
+    return ('{ extern int rt_cook_great_success(void); '
+            f'if (rt_cook_great_success() || COND_GT(c)) goto L_{target:x}; }}'
+            f'  /* {a:#x}: b.gt {target:#x} (cooking: great success) */')
 
 
 def _cam_pitch(gen, a):
@@ -999,6 +1120,24 @@ def _traverse_scale(gen, a):
     return ('{ extern uint32_t rt_traverse_scale(uint32_t, uint32_t); '
             'c->v[1] = rt_traverse_scale(LD32(c->x[8] + 0x310), (uint32_t)c->v[0]); }'
             f'  /* {a:#x}: ldr s1, [x8, #0x310] (placement: traverse distance scale) */')
+
+
+def _traverse_entry(gen, a):
+    # x0: the placed actor's object, for the scale below (runtime/draw_distance.c rt_traverse_obj)
+    assert _word(gen, a) == 0x2f00e400, hex(_word(gen, a))  # movi d0, #0
+    return ('{ extern void rt_traverse_obj(Cpu *); rt_traverse_obj(c); c->v[0] = 0; }'
+            f'  /* {a:#x}: movi d0, #0 (placement: the actor the traverse distance is for) */')
+
+
+def _placement_pool_take(gen, a):
+    # x0: the placed object's pool entry, null when the map's pool is full (#1362): then on to the next placement, the
+    # loop's own `add w25, w25, #1`, as the pool's other caller skips a placement without an entry
+    assert _word(gen, a) == 0x39402808, hex(_word(gen, a))  # ldrb w8, [x0, #0xa]
+    nxt = a + 0x78
+    assert _word(gen, nxt) == 0x11000739, hex(_word(gen, nxt))  # add w25, w25, #1
+    return ('{ extern void rt_placement_pool_full(void); '
+            f'if (!c->x[0]) {{ rt_placement_pool_full(); goto L_{nxt:x}; }} c->x[8] = LD8(c->x[0] + 0xa); }}'
+            f'  /* {a:#x}: ldrb w8, [x0, #0xa] (placement: its entry in the placed object pool) */')
 
 
 def _traverse_scale_default(gen, a):
@@ -1144,13 +1283,21 @@ def _game_resource_heap(word, off, which):
     return patch
 
 
-# ... and StarterPackMgr's own heap inside ForResourceL (225 MB, 1.9.0 0x7001209a8c; 20 MB in the mode the csel after
-# it picks), which the resident packs load into: it grows by what ForResourceL grows by.
+# ... and StarterPackMgr's own heap inside ForResourceL (225 MB, 1.9.0 0x7001209a8c), which the resident packs load
+# into: it grows by what ForResourceL grows by. "Quit to Start Screen" makes it again at 20 MB, the mode the csel after
+# it picks (0x7001209a90), for Pack/Title.pack alone: an HD Title.pack (25 MB) did not fit (#1531). That one grows in
+# the same proportion.
 
 def _game_starter_pack(gen, a):
     assert _word(gen, a) == 0x52a1c208, hex(_word(gen, a))  # mov w8, #0xe100000
     return ('{ extern uint64_t rt_game_resource_heap(uint32_t, int); c->x[8] = rt_game_resource_heap(0xe100000, 2); }'
             f'  /* {a:#x}: mov w8, #0xe100000 (StarterPackMgr) */')
+
+
+def _game_starter_pack_title(gen, a):
+    assert _word(gen, a) == 0x52a02809, hex(_word(gen, a))  # mov w9, #0x1400000
+    return ('{ extern uint64_t rt_game_resource_heap(uint32_t, int); c->x[9] = rt_game_resource_heap(0x1400000, 3); }'
+            f'  /* {a:#x}: mov w9, #0x1400000 (StarterPackMgr at the title) */')
 
 
 # The GPU memory pool the models' textures load into (1.9.0 0x700127b6e0: 500 MB, or 400 MB in the mode the csel
@@ -1184,6 +1331,19 @@ def _tree_ranges(gen, a):
     page = adrp_page(w, a)
     return (f'{{ extern void rt_tree_ranges(uint64_t); rt_tree_ranges(c->x[0]); c->x[8] = {page:#x}ull; }}'
             f'  /* {a:#x}: adrp x8, {page:#x} (distant trees: their ranges) */')
+
+
+# A placed tree and the terrain's distant tree in the same spot: the game draws the real one within about 85-100 m and
+# fades the distant one out over the 50 m the player walks closer. For a tree already that near when its group is set up
+# (a save loaded, a warp) it starts the same fade from there. A tree 40 m away then had its distant version drawn over it
+# until the player was next to it (#1369). Those trees now start with the distant one hidden, as the game does nearer
+# than that.
+def _tree_start(gen, a):
+    assert _word(gen, a) >> 26 == 0x05, hex(_word(gen, a))  # b <the fade>
+    le = _word(gen, a - 4)
+    assert le & 0xff00001f == 0x5400000d, hex(le)  # b.le <distant tree hidden>
+    near = a - 4 + ((le >> 5 & 0x7ffff) << 2)
+    return f'goto L_{near:x};  /* {a:#x}: b (a tree in range at the start: its distant one hidden) */'
 
 
 # Accessibility > Infinite arrows (runtime/assists.c rt_infinite_arrows). The pause menu data's arrow removal (1.9.0
@@ -1363,6 +1523,16 @@ def _pouch_item_get(gen, a):
             f'  /* {a:#x}: sub sp, sp, #0x90 (PauseMenuDataMgr::itemGet: item pickup multiplier) */')
 
 
+def _pouch_item_get_one(gen, a):
+    # (the pause menu data, the item's name as a sead::SafeString *): the multiplier's extra copies go in first, through
+    # the item get (runtime/items.c rt_item_get_one), then this adds its one
+    assert _word(gen, a) == _sub_sp(0x40), hex(_word(gen, a))
+    get = gen.sites['pouch_item_get']
+    return ('{ extern void rt_item_get_one(Cpu *, uint64_t); '
+            f'rt_item_get_one(c, {get:#x}ull); c->sp -= 0x40; }}'
+            f'  /* {a:#x}: sub sp, sp, #0x40 (PauseMenuDataMgr: one of an item by name: item pickup multiplier) */')
+
+
 def _item_tick(gen, a):
     assert _word(gen, a) == _sub_sp(0x70), hex(_word(gen, a))
     get = gen.sites['pouch_item_get']
@@ -1375,6 +1545,26 @@ def _item_tick(gen, a):
 
 
 # tools/game_sites.py site -> its patch
+# A material's texture by index (1.9.0 0x7000ec3edc: `ldr x8, [x0, #0x50]; ldr x8, [x8, w1, sxtw #3]`, NULL when the
+# slot is empty) reads past its array when the index is past the material's textures: a shader that assigns a sampler
+# the material doesn't have (index 0xff in the program's table; mods such as Zelda's Ballad and Linkle, SWMMPlus #8).
+# The count is the ResMaterial's texture count (+0xa9, the one 0x7000ec3f54 copies the textures by). Out of range is
+# no texture, which every caller already skips.
+def _mat_texture_get(gen, a):
+    assert _word(gen, a) == 0xf9402808, hex(_word(gen, a))  # ldr x8, [x0, #0x50]
+    return ('{ if ((uint32_t)c->x[1] >= LD8(LD64(c->x[0]) + 0xa9)) { c->x[0] = 0; return; } '
+            'c->x[8] = LD64(c->x[0] + 0x50); }'
+            f'  /* {a:#x}: ldr x8, [x0, #0x50] (material texture by index: none past the material textures) */')
+
+
+# The sampler binding loop (1.9.0 0x7000f9d50c) also reads the caller's texture overrides (x19) by that index before
+# it checks the texture: past the material's textures there is no override either, so the entry is skipped.
+def _mat_texture_override(gen, a):
+    assert _word(gen, a) == 0xf8687a69, hex(_word(gen, a))  # ldr x9, [x19, x8, lsl #3]
+    return ('c->x[9] = c->x[8] < LD8(LD64(c->x[20]) + 0xa9) ? LD64(c->x[19] + (c->x[8] << 3)) : 0;'
+            f'  /* {a:#x}: ldr x9, [x19, x8, lsl #3] (texture override by index: none past the material textures) */')
+
+
 # BOTW's streaming Yaz0 decoder (1.9.0 0x700131d674; x0 its state, x1/w2 the input chunk): in native code
 # (runtime/hle/yaz0.c rt_yaz0, which declines the first call of a stream, the one that reads its header). Its return
 # instruction checks the native result against the game's code with SAVAGEWIND_YAZ0=2.
@@ -1560,10 +1750,14 @@ def _camera_leave(gen, a):
 
 PATCHES = {
     'silent_link': _silent_link,
+    'enemy_hp_numbers': _enemy_hp_numbers,
     'hero_soul_wind': _hero_soul_wind,
     'hero_soul_electric': _hero_soul_electric,
     'hero_soul_fire': _hero_soul_fire,
     'hero_soul_water': _hero_soul_water,
+    'rune_no_cd_bomb': _rune_no_cd_bomb,
+    'rune_no_cd_stasis': _rune_no_cd_stasis,
+    'cook_great_success': _cook_great_success,
     'ui_layout_draw': _ui_layout_draw,
     'ui_layout_pane': _ui_layout_pane,
     'replace_tick_call': _replace_tick_call,
@@ -1616,6 +1810,8 @@ PATCHES = {
     'opt_decide': _opt_decide,
     'opt_update': _opt_tick,
     'opt_back_call': _opt_back,
+    'dialogue_fast_tick': _dialogue_fast_tick,
+    'dialogue_reveal': _dialogue_reveal,
     'dialog_texts': _dialog_texts,
     'dialog_back': _dialog_back,
     'title_update': _title_tick,
@@ -1683,6 +1879,9 @@ PATCHES = {
     'cam_reverse_y': _cam_reverse(1),
     'traverse_scale': _traverse_scale,
     'traverse_scale_default': _traverse_scale_default,
+    'traverse_entry': _traverse_entry,
+    'placement_pool_take': _placement_pool_take,
+    'pouch_item_get_one': _pouch_item_get_one,
     'grass_range': _grass_range,
     'grass_fade_blades': _grass_fade(27, 0x240),
     'grass_fade_quads': _grass_fade(24, 0x4),
@@ -1694,6 +1893,7 @@ PATCHES = {
     'grass_blade_lateral_near': _grass_blade_lateral,
     'grass_blade_lateral_far': _grass_blade_lateral,
     'tree_ranges': _tree_ranges,
+    'tree_start': _tree_start,
     'game_heap_size': _game_heap_size,
     'game_root_heap_size': _game_root_heap_size,
     'game_fixed_heap_size': _game_heap_grow(0x52a2ec00, 0, 0x17600000, 'rt_game_fixed_heap'),   # mov w0, #0x17600000
@@ -1703,6 +1903,7 @@ PATCHES = {
     'game_resource_s': _game_resource_heap(0xb940ce88, 0xcc, 0),   # ldr w8, [x20, #0xcc]
     'game_resource_l': _game_resource_heap(0xb940ca88, 0xc8, 1),   # ldr w8, [x20, #0xc8]
     'game_starter_pack': _game_starter_pack,
+    'game_starter_pack_title': _game_starter_pack_title,
     'game_ui_heap': _game_heap_pick(0x52a03800, 0, 0x1c00000, 0x3600000),        # mov w0, #0x1c00000
     'game_ui_heap_b': _game_heap_pick(0x52a03600, 0, 0x1b00000, 0x3600000),      # mov w0, #0x1b00000
     'game_havok_heap': _game_heap_pick(0x52a05a03, 3, 0x2d00000, 0x3780000),     # mov w3, #0x2d00000
@@ -1712,6 +1913,8 @@ PATCHES = {
     'game_gamedata_work': _game_heap_pick(0x52a00800, 0, 0x400000, 0xc00000),    # mov w0, #0x400000
     'game_gamedata_heap': _game_heap_pick(0x52a01e00, 0, 0xf00000, 0x1280000),   # mov w0, #0xf00000
     'game_save_area': _game_heap_pick(0x52a00a00, 0, 0x500000, 0x780000),        # mov w0, #0x500000
+    'mat_texture_get': _mat_texture_get,
+    'mat_texture_override': _mat_texture_override,
     'menu_wrap': _menu_wrap,
     'act_hold': _act_query(0),
     'act_trig': _act_query(1),
@@ -1744,6 +1947,9 @@ PATCHES = {
     'cjk_font_size': _cjk_font_size,
     'cjk_font_bin': _cjk_font_bin,
     'cjk_font_quad': _cjk_font_quad,
+    'cjk_font_evict_width': _cjk_font_evict_width,
+    'cjk_font_evict_prev': _cjk_font_evict_prev,
+    'cjk_font_evict_tail': _cjk_font_evict_tail,
 }
 
 

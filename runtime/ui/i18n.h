@@ -13,7 +13,7 @@ struct ImFontConfig;
 const char *tr(const char *en);
 // UTF-8 upper case (ASCII, Latin-1, Latin Extended-A, Greek, Cyrillic; other scripts as they are)
 std::string tr_upper(const char *s);
-// The menu language ("en", "es", "fr", "de", "it", "nl", "ru", "pt", "ja", "ko", "zh-Hans", "zh-Hant", "th", "he")
+// The menu language ("en", "es", "fr", "de", "it", "nl", "ru", "pt", "ja", "ko", "zh-Hans", "zh-Hant", "th", "he", "tr")
 // and a number that changes with it: a UI context whose fonts were made for another number makes them again
 // (ui_fonts_*).
 const char *ui_lang(void);

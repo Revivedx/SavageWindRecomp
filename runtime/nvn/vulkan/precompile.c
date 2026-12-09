@@ -34,6 +34,7 @@
 #include <SDL3/SDL_timer.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -146,6 +147,86 @@ static int by_need_desc(const void *a, const void *b) {
     return x < y ? 1 : x > y ? -1 : *(const int *)a - *(const int *)b;
 }
 
+// ---- A driver that dies in a compile. Intel's took setup down while it built the pipeline libraries, with no error of
+// ours to log, every time at the same point (#1307; Esc before it and the game played). So before each compile its
+// pair is written to cache/vk_precompile_inflight.bin (a slot of 8 bytes a thread), and a setup that returns removes
+// the file. One found at the next setup names the compiles a crash cut short: they go into cache/vk_precompile_skip.bin
+// and are left out from then on (the game builds them where it first draws them, if it ever does).
+#define SETUP_CRASHES_MAX 3
+static FILE *inflight;
+static pthread_mutex_t inflight_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t *skip_ids;
+static int nskip;
+
+static uint64_t pair_id(const Work *w, const Pair *pr) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    int js[3] = {pr->vs, pr->fs, pr->cs};
+    for (int k = 0; k < 3; k++) {
+        h = (h ^ (uint64_t)(js[k] + 2)) * 0x100000001b3ull;
+        if (js[k] < 0) continue;
+        const Job *j = &w->jobs[js[k]];
+        h = (h ^ w->set->shaders[j->shader].hash) * 0x100000001b3ull;
+        const uint8_t *b = (const uint8_t *)&j->key;
+        for (size_t i = 0; i < sizeof j->key; i++) h = (h ^ b[i]) * 0x100000001b3ull;
+    }
+    return h | 1;  // (0: a free slot)
+}
+
+static void inflight_open(int nt) {
+    char path[1024], skip_path[1024];
+    vk_cache_path(path, sizeof path, "vk_precompile_inflight.bin");
+    vk_cache_path(skip_path, sizeof skip_path, "vk_precompile_skip.bin");
+    FILE *f = fopen(path, "rb");
+    if (f) {  // (the last setup didn't return: what it was compiling then)
+        uint64_t id;
+        int n = 0;
+        FILE *s = fopen(skip_path, "ab");
+        while (fread(&id, 8, 1, f) == 1)
+            if (id) { if (s) fwrite(&id, 8, 1, s); n++; }
+        if (s) fclose(s);
+        fclose(f);
+        LOG("[precompile] the last setup ended in the middle of %d compiles (the driver stopped it): they are left out "
+            "from now on\n", n);
+    }
+    free(skip_ids), skip_ids = NULL, nskip = 0;
+    if ((f = fopen(skip_path, "rb"))) {
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f) / 8;
+        fseek(f, 0, SEEK_SET);
+        if (n > 0 && (skip_ids = malloc(8 * (size_t)n))) nskip = (int)fread(skip_ids, 8, (size_t)n, f);
+        fclose(f);
+        if (nskip) LOG("[precompile] %d compiles left out (cache/vk_precompile_skip.bin: a driver stopped setup in them)\n", nskip);
+    }
+    if ((inflight = fopen(path, "wb"))) {
+        uint64_t zero = 0;
+        for (int i = 0; i < nt; i++) fwrite(&zero, 8, 1, inflight);
+        fflush(inflight);
+    }
+}
+
+static void inflight_set(int slot, uint64_t id) {
+    pthread_mutex_lock(&inflight_lock);
+    if (inflight && !fseek(inflight, 8L * slot, SEEK_SET)) fwrite(&id, 8, 1, inflight), fflush(inflight);
+    pthread_mutex_unlock(&inflight_lock);
+}
+
+static void inflight_close(void) {
+    pthread_mutex_lock(&inflight_lock);
+    if (inflight) {
+        fclose(inflight), inflight = NULL;
+        char path[1024];
+        vk_cache_path(path, sizeof path, "vk_precompile_inflight.bin");
+        remove(path);
+    }
+    pthread_mutex_unlock(&inflight_lock);
+}
+
+static bool skipped(uint64_t id) {
+    for (int i = 0; i < nskip; i++)
+        if (skip_ids[i] == id) return true;
+    return false;
+}
+
 static void *pipe_worker(void *arg) {
     PipeTh *t = arg;
     Work *w = t->w;
@@ -155,7 +236,10 @@ static void *pipe_worker(void *arg) {
         atomic_store(&t->pair, i);
         const Pair *pr = &w->pairs[i];
         bool ok = false;
-        if (pr->cs >= 0) {
+        uint64_t id = pair_id(w, pr);
+        int slot = (int)(t - w->th);
+        if (skipped(id)) {
+        } else if (inflight_set(slot, id), pr->cs >= 0) {
             const Job *c = &w->jobs[pr->cs];
             const SaShader *s = &w->set->shaders[c->shader];
             ShaderInfo *si = vk_xlate_read(s->code, s->max_size, s->stage, &c->key);
@@ -176,6 +260,7 @@ static void *pipe_worker(void *arg) {
             maxwell_free(vi);
             maxwell_free(fi);
         }
+        inflight_set(slot, 0);
         if (ok) atomic_fetch_add(&w->built, 1);
 #ifdef __GLIBC__
         if (mb >= 128) malloc_trim(0);
@@ -195,17 +280,38 @@ static void *pipe_worker(void *arg) {
 // left to the driver: their threads are detached and the work they can still touch (w) is kept, never freed. Returns
 // whether any was left. SAVAGEWIND_PRECOMPILE_STALL_S=<seconds> (180).
 #define PIPE_STALL_S 180
+
+// What setup has built so far, kept every PIPE_SAVE_S seconds. A driver that takes setup down (#1307, #1502: Intel's,
+// after the switch from an RTX 2050 to the UHD 770 next to it) lost every library made since the start: the next
+// setup, which leaves out what the crash was compiling, built them all again for as long as the first, and crashed
+// again near the end. Now it finds them in the caches and goes on from about where it stopped. setup's status file
+// (precompiled.txt) goes first, so a setup cut short is still offered again: it is written back at the end.
+#define PIPE_SAVE_S 20
+static void status_path(char *out, size_t n);
+static void pipe_progress_save(bool *unmarked) {
+    if (!*unmarked) {
+        char path[512];
+        status_path(path, sizeof path);
+        remove(path);
+        *unmarked = true;
+    }
+    extern void vk_pipeline_cache_save(void);
+    vk_pipeline_cache_save();
+    if (g_vk.gpl) vk_precompiled_cache_save();
+}
 static bool pipe_watch(Work *w, pthread_t *th, int nt) {
     static int stall_s = -1;
     if (stall_s < 0) { const char *e = getenv("SAVAGEWIND_PRECOMPILE_STALL_S"); stall_s = e && atoi(e) > 0 ? atoi(e) : PIPE_STALL_S; }
     int last = atomic_load(&w->p->done);
-    uint64_t last_t = SDL_GetTicksNS();
+    uint64_t last_t = SDL_GetTicksNS(), saved_t = last_t;
+    bool unmarked = false;
     for (;;) {
         int out = 0;
         for (int i = 0; i < nt; i++) out += atomic_load(&w->th[i].out);
         if (out == nt) break;
         SDL_Delay(100);
         uint64_t now = SDL_GetTicksNS();
+        if (now - saved_t >= PIPE_SAVE_S * 1000000000ull) saved_t = now, pipe_progress_save(&unmarked);
         int d = atomic_load(&w->p->done);
         if (d != last) last = d, last_t = now;
         bool cancel = atomic_load(&w->p->cancel);
@@ -669,7 +775,32 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
     // (in a walk where the driver had seen nothing: 12.7 -> 8.4 s of compiles on the render thread), since a later
     // draw with other blending, target formats or write masks costs the driver much of a compile again.
     bool graphics = !g_vk.gpl && getenv("SAVAGEWIND_PRECOMPILE_PIPELINES") != NULL;
-    if (g_vk.dev && !atomic_load(&p->cancel) && !getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES")) {
+    // A driver that keeps taking setup down: each crash leaves out the one compile it was in, and Intel's last driver
+    // for Skylake (HD Graphics 530, 31.0.101.2111) died in another one start after start, 12 left out and no end in
+    // sight (#1554): no way into the game. After SETUP_CRASHES_MAX setups in a row stopped by the driver, the pipelines
+    // are left to the game, built where first drawn (as with Esc during setup, which played there: #1307).
+    bool driver_stops = false;
+    {
+        char ipath[1024], cpath[1024];
+        vk_cache_path(ipath, sizeof ipath, "vk_precompile_inflight.bin");
+        vk_cache_path(cpath, sizeof cpath, "vk_precompile_crashes.txt");
+        FILE *f = fopen(ipath, "rb");
+        if (f) {
+            fclose(f);
+            int crashes = 0;
+            FILE *c = fopen(cpath, "r");
+            if (c) { if (fscanf(c, "%d", &crashes) != 1) crashes = 0; fclose(c); }
+            crashes++;
+            if ((c = fopen(cpath, "w"))) fprintf(c, "%d\n", crashes), fclose(c);
+            if (crashes >= SETUP_CRASHES_MAX) {
+                driver_stops = true;
+                remove(ipath);  // (inflight_open would leave out one more compile: nothing is compiled now)
+                LOG("[precompile] the driver stopped setup %d times in a row: the pipelines are left to the game "
+                    "(built where it first draws them)\n", crashes);
+            }
+        } else remove(cpath);  // (the last setup returned)
+    }
+    if (g_vk.dev && !atomic_load(&p->cancel) && !getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES") && !driver_stops) {
         int *first = malloc(sizeof *first * (size_t)(set.nshaders ? set.nshaders : 1));  // shader -> its predicted job
         for (int i = 0; i < set.nshaders; i++) first[i] = -1;
         for (int i = 0; i < njobs; i++)
@@ -716,25 +847,51 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
         atomic_store(&p->total, nu);
         atomic_store(&p->state, SP_PIPELINES);
         uint64_t tp = SDL_GetTicksNS();
-        for (int i = 0; i < nt; i++) {
+        // After a driver took setup down, one compile at a time: the next crash names the one compile that caused it
+        // (with 8 threads each crash left out 8, 7 of them fine, and setup came back to it over and over: #589, Intel
+        // UHD 620), and a driver that breaks with compiles on several threads at once gets through.
+        int npt = nt;
+        {
+            char ipath[1024];
+            vk_cache_path(ipath, sizeof ipath, "vk_precompile_inflight.bin");
+            FILE *f = fopen(ipath, "rb");
+            if (f) {
+                fclose(f), npt = 1;
+                LOG("[precompile] pipelines one at a time (the last setup was stopped by the driver)\n");
+            }
+        }
+        inflight_open(npt);
+        for (int i = 0; i < npt; i++) {
             pw->th[i].w = pw;
             atomic_store(&pw->th[i].pair, -1);
             atomic_store(&pw->th[i].out, false);
             pthread_create(&th[i], NULL, pipe_worker, &pw->th[i]);
         }
-        bool left = pipe_watch(pw, th, nt);
+        bool left = pipe_watch(pw, th, npt);
+        inflight_close();  // (returned: a compile left to a stuck driver is pipe_watch's, not a crash)
+        {
+            char cpath[1024];
+            vk_cache_path(cpath, sizeof cpath, "vk_precompile_crashes.txt");
+            remove(cpath);  // (setups stopped in a row: none now)
+        }
         p->pipelines = atomic_load(&pw->built);
         extern void vk_pipeline_cache_save(void);
         vk_pipeline_cache_save();
         if (g_vk.gpl) vk_precompiled_cache_save();
         LOG("[precompile] %d %s: %d built in %.1f s\n", nu, g_vk.gpl ? "shaders and compute programs (pipeline libraries)" : "programs",
             p->pipelines, (SDL_GetTicksNS() - tp) / 1e9);
+        int added = 0;
         if (seed && !atomic_load(&p->cancel)) {  // (the list's header names the device: only with one)
-            int added = seed_import(&set, seed, nseed);
+            added = seed_import(&set, seed, nseed);
             LOG("[precompile] pipeline seed: %d pipelines added to the pipeline list (%d were there or have no shader here)\n",
                 added, nseed - added);
-            if (added) vk_pso_rewarm();  // (so that the boot right after this setup pre-warms them, not only the next start)
         }
+        // Pre-warmed again with the seed's new records (so that the boot right after this setup pre-warms them, not only
+        // the next start), and also when translations were made here: the pre-warm of this start ran before them and
+        // skipped every pipeline whose shaders were not translated yet. The first start after an update (a nightly's new
+        // translator: 22159 translations, none cached) skipped all 17950 pipelines of the list, and every one was linked
+        // where first drawn for the whole session - dips at the "You got" box's way in and out, 138 -> 120 fps (#1510).
+        if (!atomic_load(&p->cancel) && (added || atomic_load(&w.made))) vk_pso_rewarm();
         free(first);
         if (!left) {
             free(pairs);

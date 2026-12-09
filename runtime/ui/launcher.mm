@@ -79,6 +79,7 @@ extern "C" bool gamelib_damaged(const char *game_dir);
 #endif
 void controls_bindings_draw(float scale);  // ui/controls_ui.mm
 void ui_window_init(void);
+bool ui_window_init_cli(void);
 SDL_Window *ui_window(void);
 #ifdef SW_METAL
 void *ui_metal_layer(void);
@@ -119,8 +120,15 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 #endif
 
 // The version this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read it).
-#define SAVAGEWIND_VERSION "0.7.0-beta.1"
-extern "C" const char *rt_version(void) { return SAVAGEWIND_VERSION; }  // (the title screen's version line: fs.c)
+#define SAVAGEWIND_VERSION "0.7.1-beta.1"
+// A nightly build (Makefile NIGHTLY, .github/workflows/nightly.yml): this version plus the build's UTC time,
+// "0.7.0-beta.1-nightly.202611281530". Everything that names this build uses SW_VERSION.
+#ifdef SW_NIGHTLY
+#define SW_VERSION SAVAGEWIND_VERSION "-nightly." SW_NIGHTLY
+#else
+#define SW_VERSION SAVAGEWIND_VERSION
+#endif
+extern "C" const char *rt_version(void) { return SW_VERSION; }  // (the title screen's version line: fs.c)
 
 // ------------------------------------------------------------------ game files
 static std::string g_root;  // extracted game: <root>/exefs, <root>/romfs
@@ -584,10 +592,16 @@ static std::atomic<bool> g_stay_on_setup{false}, g_dlc_checking{false};
 // NVIDIA's libraries for Video > Upscaler and Video > Frame generation's NVIDIA DLSS, downloaded from NVIDIA's own
 // repository after a setup when its option is on (the setup page's DOWNLOAD NVIDIA DLSS, settings.dlss_download), or
 // on their own from the game files page. Not needed to play: a failed download leaves DLSS greyed out, nothing else.
+#if defined(__linux__) && defined(__x86_64__)
+static const char k_dlss_text[] = "For NVIDIA DLSS in Video > Upscaler, on NVIDIA RTX graphics cards: downloads "
+                                   "NVIDIA's DLSS library (59 MB) from NVIDIA's own repository on GitHub. It is "
+                                   "NVIDIA's, under NVIDIA's licence, and not part of Savage Wind.";
+#else
 static const char k_dlss_text[] = "For NVIDIA DLSS in Video > Upscaler and Video > Frame generation, on NVIDIA RTX "
                                    "graphics cards: downloads NVIDIA's DLSS libraries (66 MB) from NVIDIA's own "
                                    "repository on GitHub. They are NVIDIA's, under NVIDIA's licence, and not part of "
                                    "Savage Wind.";
+#endif
 static std::atomic<bool> g_dlss_fetching{false};
 static std::atomic<float> g_dlss_frac{0};
 static void dlss_progress(uint64_t done, uint64_t total) { g_dlss_frac = total ? (float)((double)done / (double)total) : 0; }
@@ -863,6 +877,34 @@ static bool path_inside(const std::string &path, const std::string &folder) {
     return !strncmp(a, b, n) && (a[n] == '/' || a[n] == '\\' || !a[n]);
 }
 
+// One DLC folder chosen on its own, the other one set up before (each picked in turn, #1565): the chosen one goes in
+// its own folder (the DLC with the data in aoc1, the one-file second DLC in aoc2) and the other one stays. Every choice
+// used to replace all of them, the one chosen always in aoc1, so only the last one was ever set up.
+static bool setup_one_dlc(const std::string &d) {
+    if (path_inside(d, g_root)) return true;  // (Savage Wind's own copy: already in place)
+    bool data = count_files(d, 2) > 1;
+    std::string a1 = g_root + "/" + aoc_name(AOC_DIR, 1), a2 = g_root + "/" + aoc_name(AOC_DIR, 2);
+    // (the one-file DLC that such a choice put in aoc1 before: to aoc2, where it belongs, beside the one with the data)
+    if (data && is_dir(a1) && !rt_is_link(a1.c_str()) && count_files(a1, 2) <= 1 && !file_exists(a2) &&
+        !rt_is_link(a2.c_str()) && rename(a1.c_str(), a2.c_str()) != 0)
+        fprintf(stderr, "[launcher] DLC: moving %s to %s failed\n", a1.c_str(), a2.c_str());
+    int slot = data ? 1 : 2;
+    std::string n = aoc_name(AOC_DIR, slot), to = g_root + "/" + n;
+    rt_remove_game_file(g_root.c_str(), n.c_str());
+    rt_remove_game_file(g_root.c_str(), aoc_name(AOC_IMAGE, slot).c_str());
+    if (file_exists(to) || rt_is_link(to.c_str())) {  // (still there: a link, left alone - never copied into)
+        fprintf(stderr, "[launcher] DLC: %s/%s is in the way (a link?)\n", g_root.c_str(), n.c_str());
+        return false;
+    }
+    fprintf(stderr, "[launcher] DLC %d: %s (%u files, version \"%s\")\n", slot, d.c_str(), count_files(d, ~0u),
+            aoc_version(d).c_str());
+    if (!romfs_copy_tree(d.c_str(), to.c_str(), setup_progress)) {
+        rt_remove_game_file(g_root.c_str(), n.c_str());
+        return false;
+    }
+    return true;
+}
+
 static void *extract_thread(void *) {
     std::string src;
     pthread_mutex_lock(&g_lock);
@@ -873,7 +915,7 @@ static void *extract_thread(void *) {
     std::vector<std::string> dlc;
     bool unusable = false;  // (game packages rather than its files)
     bool dlc_only = false;  // (the shaders precompiled are the game's: nothing new to precompile)
-    bool new_version = post_update_pending(SAVAGEWIND_VERSION);  // (runtime/post_update.h: a release's first start)
+    bool new_version = post_update_pending(SW_VERSION);  // (runtime/post_update.h: a release's first start)
     if (src.empty() && check_copied_files(g_root).empty()) {  // copied already (an update needs new game code)
         g_copy_skipped = true;
         if (new_version) {  // what a wrong copy of the game would only show as a crash later (the RomFS of another version)
@@ -898,7 +940,7 @@ static void *extract_thread(void *) {
         }
         g_total = dlc_bytes(dlc);
         set_job("Setting up the downloadable content...");
-        if (!setup_dlc(dlc)) { set_failure(FAIL_COPY); goto done; }
+        if (!(dlc.size() == 1 ? setup_one_dlc(dlc[0]) : setup_dlc(dlc))) { set_failure(FAIL_COPY); goto done; }
         g_copy_skipped = dlc_only = true;
         goto check;
     }
@@ -975,7 +1017,7 @@ check:
         if (why.empty() && !dlc_only && (g_settings.precompile_shaders || new_version) && shader_precompile_available())
             run_precompile();  // (a new version: always, the caches were emptied at its start)
 #endif
-        if (why.empty()) post_update_finish(SAVAGEWIND_VERSION);
+        if (why.empty()) post_update_finish(SW_VERSION);
         if (why.empty() && g_settings.dlss_download && dlss_fetch_offered() && !dlss_fetch_present())
             run_dlss_fetch();  // (not needed to play: the game files are ready either way)
         if (why.empty() && g_settings.xess_download && xess_fetch_offered() && !xess_fetch_present())
@@ -999,7 +1041,7 @@ done:
     pthread_mutex_lock(&g_lock);
     if (g_job_failed) {
         g_stay_on_setup = true;
-        if (new_version) post_update_mark_failed(SAVAGEWIND_VERSION);
+        if (new_version) post_update_mark_failed(SW_VERSION);
     }
     g_busy = false;
     pthread_mutex_unlock(&g_lock);
@@ -1029,6 +1071,13 @@ extern "C" int launcher_setup_cli(const char *root, const char *src, bool json) 
     g_src = src ? src : "";
     g_busy = true;
     cli_catch_stop();
+#ifndef SW_METAL
+    // The device first, as the start screen has one: without it the precompile translated the global memory shaders
+    // for no device's switches and built no pipelines, precompiled.txt said so, and the first start precompiled again
+    // (a start past the start screen played on them: frames of 1-2 s as they were translated again).
+    if (shader_precompile_available() && !getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES") && !ui_window_init_cli())
+        fprintf(stderr, "[launcher] no display: shaders precompiled without a device (the first start finishes them)\n");
+#endif
     pthread_t t;
     pthread_create(&t, NULL, extract_thread, NULL);
     std::string last_job;
@@ -1760,6 +1809,207 @@ static void swmm_card(int id, float scale) {
     ImGui::Dummy(ImVec2(0, 8 * u));
 }
 
+// ---- Better controllers (Home): Proofeek's Xbox and PlayStation button packs in one click. SWMM+ does the work
+// (swmm controllers install|remove|status, app/src/controllers.rs): it downloads the pack from its author's GameBanana
+// page, converts it on this PC, keeps its button icons and deploys it, so Play loads it with SWMM+'s other mods. Nothing
+// of the packs is shipped (CC BY-NC-ND 4.0). glyphs.c moves the pack's icons to the player's bindings. Without SWMM+,
+// Install installs SWMM+ first (Configuration opens again after it).
+struct PadPack { const char *key, *name, *page; };
+static const PadPack k_pad_packs[2] = {
+    {"xbox", "Ultimate Xbox UI", "https://gamebanana.com/mods/373804"},  // (i18n-skip: names and URLs)
+    {"ps5", "Ultimate PS5 UI", "https://gamebanana.com/mods/406620"},  // (i18n-skip)
+};
+enum { BC_NONE, BC_STATUS, BC_INSTALL, BC_REMOVE };
+static struct {
+    PlatProc proc;
+    int job, pack;
+    uint64_t next_read;
+    float progress;  // (download share, -1: not known yet)
+    bool known, installed[2], enabled[2];
+    std::string exe, error;
+} g_bc;
+
+static std::string bc_log_path(void) { return std::string(rt_data_root()) + "/swmm-controllers.log"; }  // (i18n-skip: a file)
+
+static std::string bc_log_read(void) {
+    std::string out;
+    FILE *f = fopen(bc_log_path().c_str(), "rb");
+    if (!f) return out;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0 && out.size() < (1u << 20)) out.append(buf, n);
+    fclose(f);
+    return out;
+}
+
+static bool bc_start(int job, int pack) {
+    std::string exe = swmm_find(true);
+    if (exe.empty()) return false;
+    swmm_setup_folder(swmm_settings_path(exe), false);  // (SWMM+ knows this Savage Wind)
+    const char *verb = job == BC_STATUS ? "status" : job == BC_INSTALL ? "install" : "remove";  // (i18n-skip: arguments)
+    std::string dir = exe.substr(0, exe.find_last_of("/\\") == std::string::npos ? 0 : exe.find_last_of("/\\"));
+    std::vector<const char *> argv = {exe.c_str()};
+    if (is_dir(dir + "/config")) argv.push_back("--portable");  // (i18n-skip: a portable copy, as swmm_open)
+    argv.insert(argv.end(), {"controllers", verb});  // (i18n-skip: arguments)
+    if (pack >= 0) argv.push_back(k_pad_packs[pack].key);
+    argv.push_back(NULL);
+    g_bc.proc = plat_spawn(argv.data(), bc_log_path().c_str(), false);
+    g_bc.job = g_bc.proc ? job : BC_NONE;
+    g_bc.pack = pack;
+    g_bc.exe = exe;
+    g_bc.progress = -1;
+    if (job != BC_STATUS) g_bc.error.clear();
+    fprintf(stderr, "[launcher] better controllers: %s %s %s\n", verb, pack >= 0 ? k_pad_packs[pack].key : "",
+            g_bc.proc ? "started" : "couldn't start");
+    return g_bc.proc != 0;
+}
+
+// The status JSON ({"ps5": {"installed": true, "enabled": true, ...}, "xbox": {...}})
+static void bc_parse_status(const std::string &t) {
+    for (int i = 0; i < 2; i++) {
+        size_t at = t.find(std::string("\"") + k_pad_packs[i].key + "\"");
+        size_t end = at == std::string::npos ? at : t.find('}', at);
+        std::string obj = at == std::string::npos ? "" : t.substr(at, end == std::string::npos ? std::string::npos : end - at);
+        g_bc.installed[i] = obj.find("\"installed\":true") != std::string::npos;  // (i18n-skip: JSON)
+        g_bc.enabled[i] = obj.find("\"enabled\":true") != std::string::npos;  // (i18n-skip: JSON)
+    }
+    g_bc.known = t.find('{') != std::string::npos;
+}
+
+// Each frame on Home: the job's end, its download progress; the status once SWMM+ is found
+static void bc_poll(void) {
+    if (g_bc.job == BC_NONE) {
+        std::string exe = swmm_find();
+        if (!exe.empty() && (!g_bc.known || exe != g_bc.exe) && g_bc.error.empty()) bc_start(BC_STATUS, -1);
+        return;
+    }
+    int rc = plat_proc_wait(g_bc.proc, false);
+    uint64_t now = SDL_GetTicks();
+    if (rc < 0) {
+        if (g_bc.job == BC_INSTALL && now >= g_bc.next_read) {  // (the last "progress done total" line)
+            g_bc.next_read = now + 250;
+            std::string t = bc_log_read();
+            size_t at = t.rfind("progress ");  // (i18n-skip: SWMM+'s output)
+            unsigned long long done = 0, total = 0;
+            if (at != std::string::npos && sscanf(t.c_str() + at + 9, "%llu %llu", &done, &total) == 2 && total)  // (i18n-skip)
+                g_bc.progress = (float)((double)done / (double)total);
+        }
+        return;
+    }
+    std::string t = bc_log_read();
+    int job = g_bc.job;
+    g_bc.job = BC_NONE;
+    g_bc.proc = 0;
+    fprintf(stderr, "[launcher] better controllers: job %d ended (%d)\n", job, rc);
+    if (job == BC_STATUS) {
+        if (rc == 0) bc_parse_status(t);
+        else g_bc.known = true, g_bc.error = "SWMM+ " + std::to_string(rc);  // (i18n-skip: an exit code; an SWMM+ without the command: older)
+        return;
+    }
+    if (rc != 0) {  // (SWMM+'s last line that isn't progress: what went wrong, in English)
+        std::string last;
+        size_t pos = 0;
+        while (pos < t.size()) {
+            size_t eol = t.find('\n', pos);
+            std::string line = t.substr(pos, (eol == std::string::npos ? t.size() : eol) - pos);
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            if (!line.empty() && line.compare(0, 9, "progress ")) last = line;  // (i18n-skip: SWMM+'s output)
+            pos = eol == std::string::npos ? t.size() : eol + 1;
+        }
+        g_bc.error = last.empty() ? "SWMM+ " + std::to_string(rc) : last;  // (i18n-skip: an exit code)
+    }
+    bc_start(BC_STATUS, -1);
+}
+
+static void better_controllers_card(float u, float w, bool busy) {
+    bc_poll();
+    std::string exe = swmm_find();
+    ui_card_begin("##controllers", u, w);
+    float inner = ImGui::GetContentRegionAvail().x;
+    ImVec4 dim = ImGui::ColorConvertU32ToFloat4(UI_TEXT_DIM), muted = ImGui::ColorConvertU32ToFloat4(UI_MUTED);
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s", ICON_GAMEPAD);
+    ImGui::SameLine(0, 12 * u);
+    ImGui::BeginGroup();
+    ImGui::PushFont(g_ui.semibold);
+    ImGui::TextUnformatted(tr("Better controllers"));
+    ImGui::PopFont();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + inner - 40 * u);
+    ImGui::SetWindowFontScale(12.0f / 14);
+    ImGui::TextColored(muted, "%s", tr("Xbox and PlayStation button icons for the game's menus and prompts, made by "
+                                       "Proofeek. They follow your button bindings."));
+    ImGui::SetWindowFontScale(1);
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    ImGui::Dummy(ImVec2(0, 4 * u));
+    bool running = g_bc.job == BC_INSTALL || g_bc.job == BC_REMOVE;
+    for (int i = 0; i < 2; i++) {
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x - 16 * u, p.y), ImVec2(p.x + inner + 16 * u, p.y), UI_BORDER);
+        ImGui::Dummy(ImVec2(0, 8 * u));
+        ImGui::PushID(i);
+        bool on = g_bc.installed[i], mine = running && g_bc.pack == i;
+        float y0 = ImGui::GetCursorPosY();
+        ImGui::BeginGroup();
+        ImGui::TextUnformatted(k_pad_packs[i].name);
+        if (on) ImGui::SameLine(0, 8 * u), ui_pill(g_bc.enabled[i] ? tr("Installed") : tr("Off in SWMM+"), g_bc.enabled[i] ? UI_TONE_GREEN : UI_TONE_GREY, u);
+        ImGui::SetWindowFontScale(12.0f / 14);
+        ImGui::TextColored(muted, "%s", tr("by Proofeek, on GameBanana"));
+        ImGui::SameLine(0, 6 * u);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT));
+        ImGui::TextUnformatted(ICON_EXTERNAL);
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        if (ImGui::IsItemClicked()) SDL_OpenURL(k_pad_packs[i].page);
+        ImGui::SetWindowFontScale(1);
+        ImGui::EndGroup();
+        const char *btn = mine ? tr(g_bc.job == BC_INSTALL ? "Installing..." : "Removing...") : on ? tr("Remove") : tr("Install");
+        float bw = ImGui::CalcTextSize(btn).x + 44 * u, y1 = ImGui::GetCursorPosY();
+        ImGui::SameLine(ImGui::GetStyle().WindowPadding.x + inner - bw);
+        ImGui::SetCursorPosY(y0 + fmaxf(0, (y1 - y0 - 30 * u - ImGui::GetStyle().ItemSpacing.y) * 0.5f));
+        bool can = !busy && !running && g_bc.job != BC_STATUS && (exe.empty() || g_bc.known);
+        if (ui_button(btn, on ? UI_BTN_SECONDARY : UI_BTN_PRIMARY, u, on ? ICON_TRASH : ICON_DOWNLOAD, ImVec2(bw, 30 * u), can)) {
+            if (exe.empty()) swmm_install_ask();
+            else bc_start(on ? BC_REMOVE : BC_INSTALL, i);
+        }
+        ImGui::SetCursorPosY(fmaxf(y1, ImGui::GetCursorPosY()));
+        if (mine && g_bc.job == BC_INSTALL) {
+            ImGui::Dummy(ImVec2(0, 2 * u));
+            float t = g_bc.progress >= 0 ? g_bc.progress : (float)((SDL_GetTicks() % 1600) / 1600.0);
+            ui_progress(t, inner, u);
+        }
+        ImGui::Dummy(ImVec2(0, 4 * u));
+        ImGui::PopID();
+    }
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + inner);
+    ImGui::SetWindowFontScale(12.0f / 14);
+    if (!g_bc.error.empty()) {
+        char t[700];
+        snprintf(t, sizeof t, tr("Couldn't finish: %s"), g_bc.error.c_str());
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_RED), "%s", t);
+    }
+    if (exe.empty())
+        ImGui::TextColored(dim, "%s", tr("Install sets up SWMM+ first, the mod manager that installs the packs; then "
+                                         "Configuration opens again and you press Install once more."));
+    else if (!g_settings.swmm_mods && (g_bc.installed[0] || g_bc.installed[1]))
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_YELLOW), "%s",
+                           tr("SWMM+'s mods are off on the Mods page, so Play doesn't load the pack."));
+    ImGui::TextColored(muted, "%s", tr("Downloaded from the author's GameBanana page and converted on your PC by SWMM+: "
+                                       "nothing of them comes with Savage Wind. Licence: CC BY-NC-ND 4.0."));
+    ImGui::SetWindowFontScale(1);
+    ImGui::PopTextWrapPos();
+    ui_card_end();
+}
+
+// The start screen's own part of a settings page (menu.mm page_frame): Mods' SWMM+ card, Better controllers at the
+// top of Controls (once the game files are set up: g_bc_ready, set by the main loop with g_bc_busy)
+static bool g_bc_ready, g_bc_busy;
+static void page_before(int id, float scale) {
+    swmm_card(id, scale);
+    if (id != 8 || !g_bc_ready) return;
+    better_controllers_card(scale * 2, 0, g_bc_busy);
+    ImGui::Dummy(ImVec2(0, 8 * scale * 2));
+}
+
 // The mods turned on in the Mods page (runtime/mods.h), counted again every few seconds
 static int mods_enabled_count(void) {
     static uint64_t next;
@@ -2297,7 +2547,7 @@ extern "C" int launcher_prepare(const char *root, const char *src) {
     g_root = root;
     g_src = src;
     g_busy = true;
-    if (post_update_pending(SAVAGEWIND_VERSION)) post_update_reset_shaders(SAVAGEWIND_VERSION);  // (as a plain start does)
+    if (post_update_pending(SW_VERSION)) post_update_reset_shaders(SW_VERSION);  // (as a plain start does)
     pthread_t t;
     pthread_create(&t, NULL, extract_thread, NULL);
     std::string last_step;
@@ -2391,7 +2641,7 @@ extern "C" void launcher_run(const char *root, int mode) {
     bool test_setup =
         getenv("SAVAGEWIND_LAUNCHER_EXTRACT") || getenv("SAVAGEWIND_SETUP_FROM") || getenv("SAVAGEWIND_LAUNCHER_SETUP");
     bool auto_setup = post_update_shipped() && !getenv("SAVAGEWIND_LAUNCHER_SHOT") && !test_setup && check_copied_files(g_root).empty() &&
-                      (post_update_pending(SAVAGEWIND_VERSION) || !status.empty()) && !post_update_failed_before(SAVAGEWIND_VERSION) &&
+                      (post_update_pending(SW_VERSION) || !status.empty()) && !post_update_failed_before(SW_VERSION) &&
                       status != DLC_MERGED;  // (nothing to set up from: the page says why)
     if (!auto_setup) explain_status(status);
     bool play = false;
@@ -2480,7 +2730,7 @@ extern "C" void launcher_run(const char *root, int mode) {
         if (!status.empty()) page = SETUP;
     }
     bool was_busy = false;
-    g_pad_ab_swapped = bind_ab_swapped();  // (also when the start screen opens on Settings)
+    g_pad_ab_swapped = bind_ab_swapped() || g_settings.menu_xbox_ab;  // (also when the start screen opens on Settings)
     while (!play) {
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
@@ -2489,7 +2739,7 @@ extern "C" void launcher_run(const char *root, int mode) {
             refresh_dlc();
             if (!status.empty()) { bind_capture_cancel(); settings_save(); page = SETUP; }
         }
-        if (page != SETTINGS) g_pad_ab_swapped = bind_ab_swapped();  // (Settings up: as it was when it opened)
+        if (page != SETTINGS) g_pad_ab_swapped = bind_ab_swapped() || g_settings.menu_xbox_ab;  // (Settings up: as it was when it opened)
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (page == SETTINGS && bind_capture_event(&e)) continue;  // (waiting for a new binding: controls_ui.mm)
@@ -2841,6 +3091,18 @@ extern "C" void launcher_run(const char *root, int mode) {
                     if (state_row(ICON_PUZZLE, UI_TEXT_DIM, on ? t : tr("No mods on"), sub.c_str(), "Mods", UI_BTN_SECONDARY))
                         nav = 12;
                 }
+                {   // Old UI: the game's own Options screen with Savage Wind's pages (game_options.mm old_ui) instead of
+                    // the Savage Wind menu, from the Options and Achievements buttons. Supported, not recommended.
+                    bool old = g_settings.old_ui;
+                    if (state_row(ICON_SLIDERS, old ? UI_ACCENT_LIGHT : UI_TEXT_DIM, tr(old ? "Old UI on" : "Old UI off"),
+                                  tr("The game's own Options screen, with Savage Wind's settings as its pages, as in the "
+                                     "first versions. It can look cluttered: we recommend the Savage Wind menu, it is "
+                                     "easier to use. F1 still opens it."),
+                                  old ? "Use new UI" : "Use old UI", UI_BTN_SECONDARY)) {
+                        g_settings.old_ui = !old;
+                        settings_save();
+                    }
+                }
                 {   // Cheats: the developer launch option (SAVAGEWIND_DEV, as starting with -dev; launch_flags_ui.mm), so
                     // the console's cheats and the Cheats and Teleport tabs of the Savage Wind menu, from the next Play
                     bool cheats = launch_flags_dev();
@@ -2857,7 +3119,8 @@ extern "C" void launcher_run(const char *root, int mode) {
                 prelaunch_tab(sc);
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else if (nav >= 0) {
-                menu_page_draw(nav, sc, g_ui.body, g_ui.bold, g_ui.semibold, enter, swmm_card);
+                g_bc_ready = status.empty(), g_bc_busy = busy;
+                menu_page_draw(nav, sc, g_ui.body, g_ui.bold, g_ui.semibold, enter, page_before);
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else {
                 // ---- Game files: choose the folder with the game files, set up; once set up, delete or set up
@@ -2908,7 +3171,10 @@ extern "C" void launcher_run(const char *root, int mode) {
                 auto first_row = [&] {
                     if (focus_first > 0 && focus_first--) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
                 };
-                opt_begin("##files", sc);
+                // (Set up game files and Add to Steam: a bar under the rows, always in sight - as the last rows, they
+                // were below the fold on a long page)
+                bool setup_bar = !ready || !g_confirm_delete;
+                opt_begin("##files", sc, setup_bar);
                 if (ready && !g_setup_only) {
                     // DELETE: frees Savage Wind's copy (runtime/paths.c removes only what the setup made, only inside
                     // the data root). Saves, settings and the user's own files stay.
@@ -2924,7 +3190,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                             g_confirm_delete = true, g_confirm_setup = false;
                         first_row();
                     } else {
-                        if (opt_action("Yes, delete them", gb, "Deletes the extracted game files now.", true)) {
+                        if (opt_action_button("Yes, delete them", gb, "Deletes the extracted game files now.", OPT_BUTTON_DANGER)) {
                             g_file_size.invalidate();
                             bool ok = rt_remove_game_files(g_root.c_str());
                             status = check_game_files(g_root);
@@ -3008,8 +3274,8 @@ extern "C" void launcher_run(const char *root, int mode) {
                     if (!g_confirm_delete && dlss_fetch_offered()) {  // NVIDIA's DLSS libraries, now (or again)
                         bool have = dlss_fetch_present();
                         opt_section("NVIDIA DLSS");
-                        if (have) opt_disable_next();
-                        if (opt_action("NVIDIA DLSS", tr(have ? "Downloaded" : "Not downloaded"), k_dlss_text, true)) {
+                        // Don't grey this once the library is there: a grey row reads as "DLSS is unavailable".
+                        if (opt_action("NVIDIA DLSS", tr(have ? "Downloaded" : "Not downloaded"), k_dlss_text, true) && !have) {
                             pthread_mutex_lock(&g_lock);
                             g_busy = true;
                             pthread_mutex_unlock(&g_lock);
@@ -3132,50 +3398,27 @@ extern "C" void launcher_run(const char *root, int mode) {
                                             "When Savage Wind Configuration opens, asks GitHub if there is a new version and "
                                             "offers it. Nothing is installed until you press Update."))
                             settings_save();
+                        if (!update_launcher()) {  // the update channel (runtime/post_update.h update_channel_apply)
+                            static const char *const channels[] = {"Stable", "Nightly"};
+                            int ch = update_channel_nightly() ? 1 : 0;
+                            if (opt_choice("Updates", &ch, channels, 2, 0,
+                                           "Stable: the releases. Nightly: a test build made from every change, before it "
+                                           "is in a release; it can have new bugs, and the bug reports from it help most. "
+                                           "Going back to Stable offers the latest release.", false)) {
+                                g_settings.update_channel = ch ? 2 : 1;
+                                settings_save();
+                                if (g_settings.check_updates) update_check_again();
+                            }
+                        }
                         if (opt_toggle("Open this screen first", &g_settings.start_in_config, true,
                                        "Starting Savage Wind opens this screen, where updates are offered. Turned off, "
                                        "savagewind.exe goes straight into the game."))
                             settings_save();
                     }
-                    if (steam_supported()) {
-                        bool sb = g_steam_busy;
-                        if (sb || busy) opt_disable_next();
-                        if (opt_action("Add to Steam", sb ? tr("Working...") : "", tr("Adds two entries to your Steam library: Savage Wind, which goes straight into the game, and Savage Wind Configuration. Steam closes for a moment and opens again. Do it again if you move this folder."), true)) {
-                            g_steam_busy = true;
-                            set_job(tr("Add to Steam") + std::string("..."));
-                            pthread_t st;
-                            pthread_create(&st, NULL, steam_thread, NULL);
-                            pthread_detach(st);
-                        }
-                    }
-                    // (set up already: asked first, a misclick would throw away the game code build and its shaders, #1079)
-                    bool start_setup = false;
-                    if (ready && g_confirm_setup && !busy) {
-                        if (opt_action("Yes, set up again", "", "Re-extracts and recompiles the game files now.", true))
-                            g_confirm_setup = false, start_setup = true;
-                        if (opt_action("Cancel", "", "Keeps the current game files.", true)) g_confirm_setup = false;
-                    } else {
-                        if (busy || (src.empty() && !check_copied_files(g_root).empty())) opt_disable_next();
-                        if (opt_action("Set up game files", busy ? tr("Working...") : "", ready ? again_d.c_str() : ex_d.c_str(),
-                                       true)) {
-                            if (ready) g_confirm_setup = true;
-                            else start_setup = true;
-                        }
-                    }
-                    if (start_setup) {
-                        settings_save();  // (the colour look as chosen above)
-                        g_file_size.set_suspended(true);
-                        pthread_mutex_lock(&g_lock);
-                        g_busy = true;
-                        pthread_mutex_unlock(&g_lock);
-                        pthread_t t;
-                        pthread_create(&t, NULL, extract_thread, NULL);
-                        pthread_detach(t);
-                    }
                 }
                 if (failed && !busy && post_update_can_rollback()) {  // (the previous version's files are still there)
-                    if (opt_action("Go back to the previous version", "", tr("Puts back the version you had before this update. "
-                                   "Your saves and game files are kept."), true)) {
+                    if (opt_action_button("Go back to the previous version", "", tr("Puts back the version you had before this update. "
+                                   "Your saves and game files are kept."), OPT_BUTTON_PRIMARY)) {
                         settings_save();
                         if (update_rollback_start()) exit(0);
                     }
@@ -3205,6 +3448,46 @@ extern "C" void launcher_run(const char *root, int mode) {
                     ImGui::TextDisabled("%s", tr("To change settings or the game files later, start Savage Wind with --config."));
 #endif
                     ImGui::PopTextWrapPos();
+                }
+                if (setup_bar) {  // the page's actions: Add to Steam, then Set up game files. The next step has the accent:
+                    // setting up at first, Add to Steam once set up (setting up again is the rare one)
+                    // (set up already: asked first, a misclick would throw away the game code build and its shaders, #1079)
+                    bool confirm = ready && g_confirm_setup && !busy, steam = !confirm && steam_supported();
+                    opt_footer(confirm || steam ? 2 : 1);
+                    bool start_setup = false;
+                    if (confirm) {
+                        if (opt_footer_button("Cancel", "", "Keeps the current game files.", OPT_BUTTON_SECONDARY)) g_confirm_setup = false;
+                        if (opt_footer_button("Yes, set up again", "", "Re-extracts and recompiles the game files now.", OPT_BUTTON_PRIMARY))
+                            g_confirm_setup = false, start_setup = true;
+                    } else {
+                        if (steam) {
+                            bool sb = g_steam_busy;
+                            if (sb || busy) opt_disable_next();
+                            if (opt_footer_button("Add to Steam", sb ? tr("Working...") : "", tr("Adds two entries to your Steam library: Savage Wind, which goes straight into the game, and Savage Wind Configuration. Steam closes for a moment and opens again. Do it again if you move this folder."), ready ? OPT_BUTTON_PRIMARY : OPT_BUTTON_SECONDARY)) {
+                                g_steam_busy = true;
+                                set_job(tr("Add to Steam") + std::string("..."));
+                                pthread_t st;
+                                pthread_create(&st, NULL, steam_thread, NULL);
+                                pthread_detach(st);
+                            }
+                        }
+                        if (busy || (src.empty() && !check_copied_files(g_root).empty())) opt_disable_next();
+                        if (opt_footer_button("Set up game files", busy ? tr("Working...") : "", ready ? again_d.c_str() : ex_d.c_str(),
+                                              !ready ? OPT_BUTTON_PRIMARY : OPT_BUTTON_SECONDARY)) {
+                            if (ready) g_confirm_setup = true;
+                            else start_setup = true;
+                        }
+                    }
+                    if (start_setup) {
+                        settings_save();  // (the colour look as chosen above)
+                        g_file_size.set_suspended(true);
+                        pthread_mutex_lock(&g_lock);
+                        g_busy = true;
+                        pthread_mutex_unlock(&g_lock);
+                        pthread_t t;
+                        pthread_create(&t, NULL, extract_thread, NULL);
+                        pthread_detach(t);
+                    }
                 }
                 opt_end();
                 if ((g_confirm_delete || g_confirm_setup) && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
@@ -3309,7 +3592,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                     snprintf(m, sizeof m, tr(on == 1 ? "%d mod" : "%d mods"), on);
                     add(m);
                 }
-                add(std::string("Savage Wind ") + SAVAGEWIND_VERSION);  // (i18n-skip)
+                add(std::string("Savage Wind ") + SW_VERSION);  // (i18n-skip)
                 float rw = font->CalcTextSizeA(fs, FLT_MAX, 0, right.c_str()).x;
                 wdl->AddText(font, fs, ImVec2(ds.x - 14 * u - rw, y), UI_TEXT_DIM, right.c_str());
             }

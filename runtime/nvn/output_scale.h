@@ -12,6 +12,11 @@ typedef struct {
 
 // dw x dh: the window's drawable size in pixels
 void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o);
+// The image being presented was drawn with the shape the previous call chose (the game renders the next frame with this
+// one's): when that frame's aspect (src_w x src_h) is the other of the two (the window's or 16:9), place it as that one
+// was. Around fast travel on a wider window the world goes to 16:9 and back, and the first frame of each was shown
+// squeezed to half width or stretched to double (#1243).
+void output_scale_fit_source(double dw, double dh, double src_w, double src_h, OutScale *o);
 // Fullscreen on a size the display has no mode for (runtime/window_size.c): output_scale ran on that iw x ih image
 // size; this moves its placement onto the sw x sh screen (scaled to fit, centred).
 void output_scale_screen(double sw, double sh, int iw, int ih, OutScale *o);
@@ -41,6 +46,10 @@ bool rt_temporal(void);  // TAA, FSR 3 / 4, DLSS or XeSS: motion vectors and the
 void rt_jitter_set_phases(uint32_t n);  // (FSR 3: the jitter sequence's length, fsr3_jitter_phases)
 bool upscale_modes_available(void);  // (rendering below the window's size: needs render-target scaling)
 double upscale_mode_factor(int q);
+// The 3D scene's size for mode q, and the window it is brought up to (Video > Window size). Dynamic has no fixed
+// size. The size is the window divided by the mode's factor on each side: DLAA (DLSS's 1x) is the window itself,
+// Ultra Performance a third of it.
+bool upscale_mode_pixels(int q, int *render_w, int *render_h, int *base_w, int *base_h);
 double upscale_factor(void);
 bool upscale_mode_offered(int q);   // mode q can be chosen now (Ultra Performance with FSR 3 / 4 or DLSS: a 4K window)
 bool upscale_mode_is_dlaa(int q);   // mode q is named DLAA in the menus: Native with DLSS chosen

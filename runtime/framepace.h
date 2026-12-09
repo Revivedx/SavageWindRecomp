@@ -22,8 +22,11 @@ bool framepace_title_ui(void);
 bool framepace_dlc_ui(void);
 // The loading screen is up (a 16:9 layout: its tip, the logo)
 bool framepace_loading_ui(void);
+bool framepace_loading_black(void);  // (and the world is hidden by it: not in its fades)
 // The pause menu's pages or the map are up (16:9 layouts that cover the whole picture)
 bool framepace_menu_ui(void);
+// The native quick menus are up over gameplay.
+bool framepace_quick_ui(void);
 // A shop's panes, where they are: up to max (x, y) pairs in layout units; how many
 int framepace_shop_panes(float *xy, int max);
 // The map is active, rather than the inventory (both use pause state 2).

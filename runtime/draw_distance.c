@@ -56,16 +56,22 @@
 // SAVAGEWIND_GRASS_PROBE=1: their numbers in the log; SAVAGEWIND_DRAWDIST_AT=<frame>:<level>,...: levels in one run.
 // SAVAGEWIND_NEAR_MAX=<m>: the nearer actors' cap; SAVAGEWIND_NEAR_MIN=<m>: actors nearer than it at the game's distance.
 #include <math.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "cpu.h"
+#include "game_sites.h"
 #include "hle.h"
 #include "settings.h"
 
 #define FAR_DIST 2000.0f  // (metres)
 #define NEAR_MAX 1000.0f  // (metres: the nearer actors' scaled distance at most)
 #define FAR_MAX 1.5f
+// (Video > Fixed high LOD, removed: it took the far models to 1.5x and the actors to at least High's, and the game
+// then left actors out: rocks and houses by Rito Village (#1311), the Final Trial's placements (#1362), the rocks next
+// to Link by Vah Rudania (#1395).)
 
 // the level in use: the setting's, or (tests) SAVAGEWIND_DRAWDIST_AT=<script frame>:<level 0-3>,... from that frame of
 // SAVAGEWIND_SCRIPT_CLOCK on, so one run (one weather, one camera) shows several levels
@@ -90,11 +96,13 @@ static int level(void) {
 // right next to Link). Walking onto that bridge from a save there (High's other factors kept): 1.1, 1.25 and 1.4 kept
 // them, 1.5 and 1.6 did not. Medium 1.15 and High 1.3 (the user's choice) kept a margin under that, until High left
 // out the wooden bridge with lanterns east of the village and its Rito NPC (user play test 2026-11-05, at
-// -3421.5, 251, -1871.9): there 1.1, 1.2 and 1.25 kept them and 1.3 did not. High is 1.2 since.
+// -3421.5, 251, -1871.9): there 1.1, 1.2 and 1.25 kept them and 1.3 did not. High was 1.2 then, until the bushes
+// on the islands outside Rito Village still vanished at close range at 1.2 and not at Medium's 1.15 (#1311, 2026-11-29):
+// High's actors (and with them the far models) are Medium's 1.15 since; High still goes further in the grass.
 // Potato (Alpha 5): nearer than on the console, for weak PCs, where the render thread's draws are the limit. 0.6 of the
 // game's distances for the actors and the grass, 0.75 for the far models and the distant trees (RTX 3060 limited to
 // 4 cores at 1280x720: Rito 101 -> 120 fps, the castle 148 -> 190-200, Kakariko 148 -> 159, Korok Forest 181 -> 197).
-static const float k_factor[DRAWDIST_COUNT] = {1.0f, 1.15f, 1.2f, 0.6f};  // (DRAWDIST_*)
+static const float k_factor[DRAWDIST_COUNT] = {1.0f, 1.15f, 1.15f, 0.6f};  // (DRAWDIST_*)
 #define POTATO_FAR 0.75f
 
 float draw_distance_factor(void) {
@@ -107,7 +115,6 @@ float draw_distance_factor(void) {
     if (env > 0) return env;
     int d = level();
     float f = d > DRAWDIST_ORIGINAL && d < DRAWDIST_COUNT ? k_factor[d] : 1.0f;
-    if (g_settings.fixed_lod && f < k_factor[DRAWDIST_HIGH]) f = k_factor[DRAWDIST_HIGH];
     return f;
 }
 
@@ -120,7 +127,6 @@ static float far_factor(void) {
         env = f >= 0.25f && f <= 8.0f ? f : 0;
     }
     if (env > 0) return env;
-    if (g_settings.fixed_lod) return FAR_MAX;
     if (level() == DRAWDIST_POTATO && !getenv("SAVAGEWIND_TRAVERSE_SCALE")) return POTATO_FAR;
     float f = draw_distance_factor();
     return f > FAR_MAX ? FAR_MAX : f;
@@ -178,17 +184,44 @@ static int grass_probe(void) {  // (tests) SAVAGEWIND_GRASS_PROBE=1: the grass l
 // empty list says nothing about how full the next field's would be).
 static float g_blades = 1.0f;
 
+// A view much wider than 16:9 (32:9, or 21:9 with Wide view) fills the list even with the game's own region: the
+// grid's cells are listed in their scan order, so the ones past the 512th were left out wherever they were, near Link
+// too, and grass came and went close by as the camera turned (#1537). While the list nears full with the factor at
+// the game's own, cells further than g_list_r are not listed, so the near ones always fit; it shrinks from the
+// furthest listed cell while the list is full and grows back slowly, and off (LIST_R_OFF) the game's own, bit for bit.
+#define LIST_R_OFF 1.0e9f
+#define LIST_R_MIN 12.0f
+static float g_list_r = LIST_R_OFF;
+
+static void list_guard(uint64_t mgr, uint32_t listed) {
+    if (listed >= BLADE_LIST_HIGH && g_blades < 1.02f) {  // (the factor first: it nears the game's own)
+        float r = g_list_r;
+        if (r >= LIST_R_OFF) {  // (the furthest cell listed: u16 cell, u16 squared distance in m^2 each)
+            const uint32_t *m = (const uint32_t *)(uintptr_t)mgr;
+            uint32_t fl = 0;
+            for (uint32_t i = 0; i < listed && i < BLADE_LIST; i++) { uint32_t d = m[0x878 / 4 + 1 + i] >> 16; if (d > fl) fl = d; }
+            r = sqrtf((float)fl);
+        }
+        r *= 0.95f;
+        g_list_r = r < LIST_R_MIN ? LIST_R_MIN : r;
+    } else if (listed < BLADE_LIST_LOW && g_list_r < LIST_R_OFF) {
+        g_list_r += 0.25f;
+        if (g_list_r > 300.0f) g_list_r = LIST_R_OFF;
+    }
+}
+
 static void blades_factor(uint64_t mgr) {
     float target = grass_target(0);
-    if (target == 1.0f) { g_blades = 1.0f; return; }  // (Original)
-    if (getenv("SAVAGEWIND_GRASS_NOGUARD")) { g_blades = target; return; }  // (tests: the target, list or not)
     uint32_t listed = *(const uint32_t *)(uintptr_t)(mgr + 0x878);  // (last frame's: the update clears it later)
+    if (target == 1.0f) { g_blades = 1.0f; list_guard(mgr, listed); return; }  // (Original)
+    if (getenv("SAVAGEWIND_GRASS_NOGUARD")) { g_blades = target; return; }  // (tests: the target, list or not)
     float f = g_blades < 1.0f ? 1.0f : g_blades;
     if (listed == 0) f = 1.0f;
     else if (listed >= BLADE_LIST_HIGH) f = 1.0f + (f - 1.0f) * 0.8f;
-    else if (listed < BLADE_LIST_LOW) f += 0.005f;
+    else if (listed < BLADE_LIST_LOW && g_list_r >= LIST_R_OFF) f += 0.005f;
     if (f > target) f = target;
     g_blades = f;
+    list_guard(mgr, listed);
 }
 
 // The blades' region is two slabs along the view (near, far), each as wide as the view is at its end. Grown 2.5 times
@@ -205,6 +238,7 @@ static float g_cone_from, g_cone_to, g_cone_k;
 // width to use. The far part, which lists cells ahead of the near one to make them early, keeps only CONE_AHEAD m.
 float rt_grass_blade_lateral(int part, float lim, float x, float z, float d2, uint32_t a_bits, uint32_t b_bits) {
     if (!g_settings.grass) return -1.0f;  // (never inside: grass off)
+    if (g_list_r < LIST_R_OFF && d2 > g_list_r * g_list_r) return -1.0f;  // (the list's guard, list_guard)
     if (!g_cone || d2 <= g_cone_from * g_cone_from) return lim;  // (Original, Medium, and the game's own near cells)
     float ahead = g_cone_to + CONE_AHEAD;
     if (part == 1 && d2 > ahead * ahead) return -1.0f;  // (never inside)
@@ -285,8 +319,8 @@ static uint32_t grass_fade(uint64_t mgr, uint32_t k, int quads) {
                 uint32_t ns = m[0x37380 / 4], stale = 0;
                 for (uint32_t i = 1; slots && i < nd && i < ns; i++) stale += slots[i * 0x78 + 0x41] != slots[0x41];
                 LOG("[grass] blades: %u cells drawn (of %u, furthest %.0f m, %u on another half), %u listed (of %d, "
-                    "furthest %.0f m), factor %g (level's %g)\n", nd, ns, sqrt((double)fd), stale, nl, BLADE_LIST,
-                    sqrt((double)fl), f, grass_target(0));
+                    "furthest %.0f m), factor %g (level's %g), list guard %g m\n", nd, ns, sqrt((double)fd), stale, nl,
+                    BLADE_LIST, sqrt((double)fl), f, grass_target(0), g_list_r < LIST_R_OFF ? g_list_r : 0.0f);
             }
         }
     }
@@ -338,10 +372,11 @@ void rt_tree_ranges(uint64_t tree) {
         t[i].obj = tree;
         memcpy(t[i].game, r, sizeof t[i].game);
         memcpy(t[i].set, r, sizeof t[i].set);
-    } else if (memcmp(r, t[i].set, sizeof t[i].set)) {
-        memcpy(t[i].game, r, sizeof t[i].game);
-        memcpy(t[i].set, r, sizeof t[i].set);
     }
+    // (each range on its own: the game writes the first three again and leaves the other two, which taken as new here
+    //  were scaled again every time, up to infinity)
+    for (int k = 0; k < 5; k++)
+        if (memcmp(&r[k], &t[i].set[k], sizeof r[k])) t[i].game[k] = t[i].set[k] = r[k];
     // Where they fade in (the first two) stays the game's (100-200 m) at every level. Actor trees made farther out
     // overlap them for longer, but there is always a tree drawn while the game makes the actors entering range a few at
     // a time: with the fade-in moved out with the actors (High: 160-320 m), a tree inside 160 m whose actor was not made
@@ -359,11 +394,76 @@ void rt_tree_ranges(uint64_t tree) {
     logged = f;
 }
 
+// What Potato brings nearer. Potato kept every actor to 60% of the game's distances, but enemies at that edge stood
+// still and took hits without chasing (#1361: the game keeps them farther than it updates them), and Riju never came
+// to the lookout post south-east of Gerudo Town for Vah Naboris (#1516, #1519, #954: there at Original, missing at
+// Potato with the same save). Quests hang on actors that draw nothing (link tags, areas, event tags) and on the NPCs
+// they bring, so only the scenery comes nearer: actors whose name starts with "Obj_", "FldObj_", "TwnObj_" or
+// "Item_" (trees, plants, rocks, cliffs, buildings, the plants and fruit to pick: over half of the map's placements
+// and nearly all of its draws). Every other actor keeps the game's own distance. The placed actor's object comes
+// from the function's entry (tools/patches.py _traverse_entry, x0); its name is its placement data's UnitConfigName, read by the game's own
+// al::ByamlIter::tryGetStringByKey on the object's iterator (+0x28), as the placement code reads its other keys. The
+// answer is kept per object (a small table by address; a stale slot only picks the distance of another actor).
+static _Thread_local Cpu *t_cpu;
+static _Thread_local uint64_t t_obj;
+void rt_traverse_obj(Cpu *c) { t_cpu = c, t_obj = c->x[0]; }
+
+enum { GAME_SLOTS = 4096 };
+static uint64_t game_key[GAME_SLOTS];
+static int8_t game_val[GAME_SLOTS];
+
+static bool traverse_is_scenery(const char *n) {
+    static const char *const k[] = {"Obj_", "FldObj_", "TwnObj_", "Item_"};
+    for (size_t i = 0; i < sizeof k / sizeof *k; i++)
+        if (!strncmp(n, k[i], strlen(k[i]))) return true;
+    return false;
+}
+
+// true: the actor keeps the game's own distance (not scenery, or its name could not be read)
+static bool traverse_keeps_game(void) {
+    if (!t_cpu || !t_obj || !g_site.byml_get_string || !g_site.byml_sstr_vt) return true;
+    enum { SLOTS = GAME_SLOTS };
+    uint64_t *key = game_key;
+    int8_t *val = game_val;
+    unsigned slot = (unsigned)((t_obj >> 4) * 0x9E3779B1u) % SLOTS;
+    if (key[slot] == t_obj) return val[slot] > 0;
+    static uint64_t text;  // "UnitConfigName" in guest memory
+    if (!text) {
+        void *p = hle_alloc(32);
+        if (!p) return true;
+        memcpy(p, "UnitConfigName", 15);
+        text = (uint64_t)(uintptr_t)p;
+    }
+    static _Thread_local Cpu keep;
+    Cpu *c = t_cpu;
+    memcpy(&keep, c, sizeof keep);
+    uint64_t buf = (c->sp - 0x100) & ~15ull;  // (the key's SafeString, and where the name's address goes)
+    *(uint64_t *)(uintptr_t)buf = g_site.byml_sstr_vt + 0x10;
+    *(uint64_t *)(uintptr_t)(buf + 8) = text;
+    *(uint64_t *)(uintptr_t)(buf + 16) = 0;
+    c->sp = buf - 0x40;
+    c->x[0] = t_obj + 0x28, c->x[1] = buf + 16, c->x[2] = buf;
+    guest_call(c, g_site.byml_get_string);
+    bool found = c->x[0] & 1;
+    uint64_t name = *(uint64_t *)(uintptr_t)(buf + 16);
+    memcpy(c, &keep, sizeof keep);
+    bool named = found && name >= GUEST_LO && name < GUEST_HI;
+    bool game = !named || !traverse_is_scenery((const char *)(uintptr_t)name);
+    static int nlog;
+    if (game && named && nlog < 5)
+        nlog++, LOG("[draw distance] Potato: %s at the game's own distance\n", (const char *)(uintptr_t)name);
+    key[slot] = t_obj, val[slot] = game ? 1 : -1;
+    return game;
+}
+
+RT_ON_RESET(traverse_reset) { t_cpu = NULL, t_obj = 0; memset(game_key, 0, sizeof game_key); }
+
 // the traverse distance scale (float bits) as the game has it, and the actor's own distance (float bits; 0 or less:
 // the game takes 100) -> the scale to use
 uint32_t rt_traverse_scale(uint32_t scale, uint32_t dist) {
     float f = draw_distance_factor();
     if (f == 1.0f) return scale;  // (Original: the game's own, bit for bit)
+    if (f < 1.0f && traverse_keeps_game()) return scale;  // (Potato: only the scenery comes nearer)
     static float near_max = -1, near_min = -1;
     if (near_max < 0) {
         const char *a = getenv("SAVAGEWIND_NEAR_MAX"), *b = getenv("SAVAGEWIND_NEAR_MIN");
@@ -377,4 +477,15 @@ uint32_t rt_traverse_scale(uint32_t scale, uint32_t dist) {
     else if (f > 1.0f && game * f > near_max) f = game < near_max ? near_max / game : 1.0f;  // (never below the game's)
     s.f *= f;
     return s.u;
+}
+
+// A placement left out because the map's pool of placed objects was full (tools/patches.py _placement_pool_take, #1362:
+// the Final Trial with Fixed high LOD crashed reading the missing entry). Logged the first times, with the setting
+// that widens the range most.
+void rt_placement_pool_full(void) {
+    static _Atomic int n;
+    int k = atomic_fetch_add(&n, 1);
+    if (k < 3 || (k & (k + 1)) == 0)
+        LOG("[draw distance] the map's placed object pool is full: a placement skipped (%d so far; draw distance factor "
+            "%.2f)\n", k + 1, draw_distance_factor());
 }

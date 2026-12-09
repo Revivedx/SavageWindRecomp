@@ -47,6 +47,12 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
         else bind_capture_begin(dev, slot);
     }
     ImGui::PopStyleColor(pushed);
+    if (ImGui::BeginPopupContextItem()) {  // (#1492: only the action rows had one)
+        const int h = dev == BIND_DEV_PAD ? g_bind_pad[slot] : g_bind_key[slot];
+        if (ImGui::MenuItem(tr("Use default"), NULL, false, !bind_is_default_slot(dev, slot))) { bind_set1(dev, slot, BIND_HOST_DEFAULT); settings_save(); }
+        if (ImGui::MenuItem(tr("Unbind"), NULL, false, dev == BIND_DEV_PAD ? h >= 0 : h > 0)) { bind_set1(dev, slot, dev == BIND_DEV_PAD ? -1 : 0); settings_save(); }
+        ImGui::EndPopup();
+    }
     if (waiting && !ImGui::IsItemVisible()) ImGui::SetScrollHereY(0.5f);  // (a capture started by a test hook)
     ImGui::SameLine();
     int h2 = dev == BIND_DEV_PAD ? g_bind_pad2[slot] : g_bind_key2[slot];
@@ -186,7 +192,9 @@ static void switch_table(const char *id, const int *order, int rows, int fam, in
             ImGui::TextUnformatted(tr(slot == FIXED_ESC ? "Pause menu / back" : slot == FIXED_F2 ? "Free mouse cursor" :
                                                                                                     "Savage Wind menu"));
             ImGui::TableNextColumn();
-            ImGui::TextDisabled("%s", slot == FIXED_F1 ? tr(bind_pad_label(5 /* guide */, fam)) : "-");
+            ImGui::TextDisabled("%s", slot == FIXED_F1 ? (g_settings.guide_menu_button ? tr(bind_pad_label(5 /* guide */, fam))
+                                                                                       : tr("Back + Start"))
+                                                       : "-");
             ImGui::TableNextColumn();
             ImGui::TextDisabled("%s", tr(bind_key_label(slot == FIXED_ESC ? SDL_SCANCODE_ESCAPE :
                                                         slot == FIXED_F2 ? SDL_SCANCODE_F2 : SDL_SCANCODE_F1)));
@@ -248,27 +256,67 @@ extern "C" void controls_bindings_draw(float scale) {
     }
     if (msg[0]) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s", msg);
 
-    // the page: the game's actions first (they follow the Switch inputs below until given a binding of their own)
-    action_table("##actions", fam, cd, cs, ms);
     bool all_default = true;
     for (int a = 0; a < ACT_COUNT; a++) all_default &= act_is_default(a);
-    ImGui::BeginDisabled(all_default);
-    if (ImGui::Button(tr("Reset actions to defaults"))) { bind_capture_cancel(); act_reset(); settings_save(); }
-    ImGui::EndDisabled();
+    static int mode = -1;
+    if (mode < 0) mode = all_default ? 0 : 1;
 
-    // what no action covers: the game's menus and quick menus, then movement, camera and motion. Raw Switch buttons are
-    // never listed by their name, only by what they do.
-    ImGui::SeparatorText(tr("Menus"));
-    static const int menus[] = {BIND_PLUS, BIND_MINUS, BIND_UP, BIND_LEFT, BIND_RIGHT, BIND_DOWN, BIND_A, BIND_B, BIND_X,
-                                BIND_Y, BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_CONSOLE, FIXED_ESC, FIXED_F2, FIXED_F1};
-    switch_table("##binds_menus", menus, (int)(sizeof menus / sizeof *menus), fam, cd, cs, ms);
-    ImGui::SeparatorText(tr("Movement, camera and motion"));
-    static const int other[] = {BIND_LS_UP, BIND_LS_DOWN, BIND_LS_LEFT, BIND_LS_RIGHT, BIND_RS_UP, BIND_RS_DOWN,
-                                BIND_RS_LEFT, BIND_RS_RIGHT, BIND_WALK, BIND_TILT, BIND_GYRO_UP, BIND_GYRO_DOWN,
-                                BIND_GYRO_LEFT, BIND_GYRO_RIGHT, BIND_GYRO_TURN_LEFT, BIND_GYRO_TURN_RIGHT,
-                                BIND_GYRO_CENTER, BIND_FLY};
-    const int other_rows = (int)(sizeof other / sizeof *other) - (control_enabled() ? 0 : 1);  // (the fly row: test builds only)
-    switch_table("##binds_other", other, other_rows, fam, cd, cs, ms);
+    ImGui::Spacing();
+    for (int m = 0; m < 2; m++) {
+        if (m) ImGui::SameLine();
+        bool active = mode == m;
+        if (active) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(UI_ACCENT));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(UI_ACCENT_HOT));
+        }
+        if (ImGui::Button(tr(m == 0 ? "Simple (Buttons)" : "Advanced (All actions)"))) {
+            if (mode != m) bind_capture_cancel();
+            mode = m;
+        }
+        if (active) ImGui::PopStyleColor(2);
+    }
+
+    if (mode == 0) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("%s", tr("Remap whole controller buttons at once. Every game action on a button moves with it."));
+        ImGui::PopTextWrapPos();
+        if (!all_default) {
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s",
+                               tr("Some individual actions have custom overrides and will not follow button swaps until cleared."));
+            ImGui::PopTextWrapPos();
+            if (ImGui::Button(tr("Clear per-action overrides"))) { bind_capture_cancel(); act_reset(); settings_save(); }
+        }
+        ImGui::SeparatorText(tr("Face buttons"));
+        static const int face[] = {BIND_A, BIND_B, BIND_X, BIND_Y};
+        switch_table("##binds_simple_face", face, (int)(sizeof face / sizeof *face), fam, cd, cs, ms);
+        ImGui::SeparatorText(tr("Shoulders and triggers"));
+        static const int shoulders[] = {BIND_L, BIND_R, BIND_ZL, BIND_ZR};
+        switch_table("##binds_simple_shoulders", shoulders, (int)(sizeof shoulders / sizeof *shoulders), fam, cd, cs, ms);
+        ImGui::SeparatorText(tr("D-pad, sticks and menu"));
+        static const int nav[] = {BIND_UP, BIND_DOWN, BIND_LEFT, BIND_RIGHT, BIND_LSTICK, BIND_RSTICK, BIND_PLUS, BIND_MINUS};
+        switch_table("##binds_simple_nav", nav, (int)(sizeof nav / sizeof *nav), fam, cd, cs, ms);
+    } else {
+        // the page: the game's actions first (they follow the Switch inputs below until given a binding of their own)
+        action_table("##actions", fam, cd, cs, ms);
+        ImGui::BeginDisabled(all_default);
+        if (ImGui::Button(tr("Reset actions to defaults"))) { bind_capture_cancel(); act_reset(); settings_save(); }
+        ImGui::EndDisabled();
+
+        // what no action covers: the game's menus and quick menus, then movement, camera and motion. Raw Switch buttons are
+        // never listed by their name, only by what they do.
+        ImGui::SeparatorText(tr("Menus"));
+        static const int menus[] = {BIND_PLUS, BIND_MINUS, BIND_UP, BIND_LEFT, BIND_RIGHT, BIND_DOWN, BIND_A, BIND_B, BIND_X,
+                                    BIND_Y, BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_CONSOLE, FIXED_ESC, FIXED_F2, FIXED_F1};
+        switch_table("##binds_menus", menus, (int)(sizeof menus / sizeof *menus), fam, cd, cs, ms);
+        ImGui::SeparatorText(tr("Movement, camera and motion"));
+        static const int other[] = {BIND_LS_UP, BIND_LS_DOWN, BIND_LS_LEFT, BIND_LS_RIGHT, BIND_RS_UP, BIND_RS_DOWN,
+                                    BIND_RS_LEFT, BIND_RS_RIGHT, BIND_WALK, BIND_TILT, BIND_GYRO_UP, BIND_GYRO_DOWN,
+                                    BIND_GYRO_LEFT, BIND_GYRO_RIGHT, BIND_GYRO_TURN_LEFT, BIND_GYRO_TURN_RIGHT,
+                                    BIND_GYRO_CENTER, BIND_FLY};
+        const int other_rows = (int)(sizeof other / sizeof *other) - (control_enabled() ? 0 : 1);  // (the fly row: test builds only)
+        switch_table("##binds_other", other, other_rows, fam, cd, cs, ms);
+    }
 
     ImGui::Spacing();
     ImGui::BeginDisabled(bind_is_default(BIND_DEV_PAD));

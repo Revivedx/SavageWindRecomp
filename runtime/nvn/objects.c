@@ -1,7 +1,9 @@
 // NVN objects, builders, and state objects (everything except command recording).
 #include <stdlib.h>
 #include <stddef.h>
+#include <stdatomic.h>
 #include <string.h>
+#include <time.h>
 
 #include "../framepace.h"
 #include "../game_sites.h"
@@ -178,6 +180,10 @@ static uint64_t g_q_done, g_q_put;  // operations run / queued (operation k, fro
 static int g_q_presents, g_q_ahead = 1;
 static pthread_mutex_t g_q_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_q_work = PTHREAD_COND_INITIALIZER, g_q_progress = PTHREAD_COND_INITIALIZER;
+// (exit) nvn_queue_stop(): the thread leaves; queue_put/queue_wait let go. It takes the GPU lock per op, so device.c stops it before taking that lock.
+static _Atomic bool q_stopping;
+static _Atomic bool q_exited;
+static _Atomic bool q_started;   // queue_start made the thread: nvn_queue_stop must not wait for one that never was
 
 static bool async_exec(void) {
     static int on = -1;
@@ -233,7 +239,8 @@ static void *queue_thread(void *arg) {
     control_prof_thread("render");
     pthread_mutex_lock(&g_q_lock);
     for (;;) {
-        while (g_q_done == g_q_put) pthread_cond_wait(&g_q_work, &g_q_lock);
+        while (g_q_done == g_q_put && !atomic_load_explicit(&q_stopping, memory_order_acquire)) pthread_cond_wait(&g_q_work, &g_q_lock);
+        if (atomic_load_explicit(&q_stopping, memory_order_acquire)) break;  // (exit) window gone; the rest go unrun
         QOp o = g_q[g_q_done % QCAP];
         pthread_mutex_unlock(&g_q_lock);
         if (o.op == QOP_EXEC) TL("queue: exec %llx", (unsigned long long)o.a);
@@ -244,16 +251,19 @@ static void *queue_thread(void *arg) {
         if (o.op == QOP_PRESENT) g_q_presents--;
         pthread_cond_broadcast(&g_q_progress);
     }
+    pthread_mutex_unlock(&g_q_lock);
+    atomic_store_explicit(&q_exited, true, memory_order_release);
+    pthread_cond_broadcast(&g_q_progress);
     return NULL;
 }
 
 // (g_q_lock held; returns with it held) until done(): the guest thread's core let go meanwhile
 static void queue_block(bool (*done)(uint64_t), uint64_t arg) {
-    while (!done(arg)) {
+    while (!done(arg) && !atomic_load_explicit(&q_stopping, memory_order_acquire)) {
         pthread_mutex_unlock(&g_q_lock);
         kernel_host_work_begin();
         pthread_mutex_lock(&g_q_lock);
-        while (!done(arg)) pthread_cond_wait(&g_q_progress, &g_q_lock);
+        while (!done(arg) && !atomic_load_explicit(&q_stopping, memory_order_acquire)) pthread_cond_wait(&g_q_progress, &g_q_lock);
         pthread_mutex_unlock(&g_q_lock);
         kernel_host_work_end();  // (taking the core back without the queue's lock: its holder may be queueing)
         pthread_mutex_lock(&g_q_lock);
@@ -264,11 +274,14 @@ static bool q_room(uint64_t present) { return g_q_put - g_q_done < QCAP && (!pre
 
 static void queue_start(void) {
     pthread_t t;
-    pthread_create(&t, NULL, queue_thread, NULL);
+    if (pthread_create(&t, NULL, queue_thread, NULL)) return;  // (exit) q_started stays false, so nothing waits for it
+    atomic_store_explicit(&q_started, true, memory_order_release);
 }
 static uint64_t queue_put(int op, uint64_t a, void *p) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, queue_start);
+    // (exit) nothing would run it after nvn_queue_stop; 0 = nothing to wait for
+    if (atomic_load_explicit(&q_stopping, memory_order_acquire)) return 0;
     pthread_mutex_lock(&g_q_lock);
     queue_block(q_room, op == QOP_PRESENT);
     g_q[g_q_put % QCAP] = (QOp){op, a, p};
@@ -282,12 +295,40 @@ static uint64_t queue_put(int op, uint64_t a, void *p) {
 // until the queue has run operation k (0: nothing to wait for; ~0: everything queued so far)
 static void queue_wait(uint64_t k) {
     if (!k) return;
+    if (atomic_load_explicit(&q_stopping, memory_order_acquire)) return;  // (exit) queue thread has left
     pthread_mutex_lock(&g_q_lock);
     if (k == ~0ull) k = g_q_put;
     queue_block(q_reached, k);
     pthread_mutex_unlock(&g_q_lock);
 }
 void nvn_queue_idle(void) { if (async_exec()) queue_wait(~0ull); }  // (runtime/main.c reboot: guest threads stopped)
+
+static void q_cond_timedwait(pthread_cond_t *cv, uint64_t ns) {  // (g_q_lock held)
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += (long)(ns % 1000000000ull);
+    ts.tv_sec += (time_t)(ns / 1000000000ull);
+    if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+    pthread_cond_timedwait(cv, &g_q_lock, &ts);
+}
+
+// (exit) stop the queue thread; nothing of the game's is submitted after. Bounded wait (never joined); a running list/present finishes.
+void nvn_queue_stop(void) {
+    if (!async_exec() || !atomic_load_explicit(&q_started, memory_order_acquire)) return;  // SAVAGEWIND_ASYNC_EXEC=0, or no submit ever ran
+    if (atomic_load_explicit(&q_exited, memory_order_acquire)) return;
+    atomic_store_explicit(&q_stopping, true, memory_order_release);
+    pthread_mutex_lock(&g_q_lock);
+    pthread_cond_broadcast(&g_q_work);
+    pthread_cond_broadcast(&g_q_progress);  // (queue_block waiters let go too, not just the thread)
+    pthread_mutex_unlock(&g_q_lock);
+    uint64_t t0 = plat_now_ns();
+    while (!atomic_load_explicit(&q_exited, memory_order_acquire)) {
+        if (plat_now_ns() - t0 > 2000000000ull) { LOG("[nvn] queue thread stop timed out\n"); break; }
+        pthread_mutex_lock(&g_q_lock);
+        q_cond_timedwait(&g_q_progress, 2000000);
+        pthread_mutex_unlock(&g_q_lock);
+    }
+}
 
 NVN(nvnQueueSubmitCommands) {
     SW_ZONE("nvnQueueSubmitCommands");
@@ -412,6 +453,7 @@ NVN(nvnMemoryPoolInitialize) {
     p->storage = G(uint64_t, A(1), 0x10);
     p->size = G(uint64_t, A(1), 0x18);
     p->flags = G(uint32_t, A(1), 8);
+    backend_pool_created(p->storage, p->size, p->flags);
     SET_HOST(A(0), p);
     RET(1);
 }

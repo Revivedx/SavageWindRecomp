@@ -243,7 +243,15 @@ int main(void) {
         g[24] = .5f;
         assert(hud_capture_crop(g, .9f, 0));
         assert(NEAR(g[24], .5f) && NEAR(g[25], .225f) && NEAR(g[23], -.2f));
+        float whole[27] = {0};  // (the whole picture: left as it is, #1305)
+        whole[24] = whole[25] = 1;
+        assert(!hud_capture_crop(whole, 2560.0f / 1080 * 9 / 16, 0) && whole[24] == 1 && whole[25] == 1);
+        assert(!hud_capture_crop(whole, .9f, 0) && whole[24] == 1 && whole[25] == 1);
     }
+
+    // A location's name fading out on a wider window (#1243)
+    assert(hud_text_flat(16.0f / 9, 1) && hud_text_flat(16.0f / 9, 2) && hud_text_flat(1.876f, 2) && hud_text_flat(1.876f, 1.3125f));
+    assert(!hud_text_flat(1.876f, 1) && !hud_text_flat(3.556f, 2) && !hud_text_flat(16.0f / 9 * 1.3125f, 1.3125f));
 
     // Combined matrix layout position recovery for shop text matching (#1126)
     {
@@ -257,6 +265,23 @@ int main(void) {
                             0, 0, 0, 0, 0, 0, -1, 1000};
         hud_combined_layout_xy(m_wide, 1.3125f, &lx, &ly);
         assert(NEAR(lx, -280.0f) && NEAR(ly, -190.0f));
+    }
+
+    // The pause pages' chrome on a taller window, every piece with the edge it belongs to (#1551)
+    {
+        float dy, st, c;
+        hud_pause_pane_place(-1, 1, .4f, .75f, .75f, &dy, &st, &c);         // header band at the top
+        assert(NEAR(dy, .25f) && st == 1);
+        hud_pause_pane_place(.842f, 1, -.75f, -.40f, .75f, &dy, &st, &c);   // corner ornament at the bottom
+        assert(NEAR(dy, -.25f) && st == 1);
+        hud_pause_pane_place(-1, 1, -.75f, .75f, .75f, &dy, &st, &c);       // a full-height piece stays
+        assert(dy == 0 && st == 1);
+        hud_pause_pane_place(-1, 1, -.5f, .5f, .75f, &dy, &st, &c);         // screen-wide middle band stretches
+        assert(dy == 0 && NEAR(st, 1.5f) && NEAR(c, 0));
+        hud_pause_pane_place(-1, 1, -.6f, -.53f, .75f, &dy, &st, &c);       // screen-wide fog strip low down
+        assert(NEAR(dy, -.25f));
+        hud_pause_pane_place(-.2f, .2f, -.1f, .1f, 1, &dy, &st, &c);        // 16:9: nothing moves
+        assert(dy == 0 && st == 1);
     }
 
     puts("PASS: hud_scale");

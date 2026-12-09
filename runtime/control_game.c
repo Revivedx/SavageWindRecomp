@@ -237,6 +237,12 @@ static void cmd_gameopt(int argc, char **argv, ControlReply *r) {
     control_field_bool(r, "live", game_opt_live(id));
 }
 
+// The camera's eye (world position) and its yaw and pitch, as control_camera_angles; false with no world.
+bool control_camera_eye(double eye[3], double *yaw, double *pitch) {
+    double fwd[3];
+    return camera_read(eye, fwd, yaw, pitch);
+}
+
 // yaw and pitch in degrees (yaw 0 looks along +z and 90 along +x, pitch positive looks up); false when neither source exists.
 bool control_camera_angles(double *yaw, double *pitch) {
     double eye[3], fwd[3];

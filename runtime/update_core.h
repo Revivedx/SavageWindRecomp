@@ -9,10 +9,16 @@
 extern "C" {
 #endif
 
-// "0.5.1-alpha.5" (a leading v is accepted). Valid: three numbers, optionally -alpha.N / -beta.N / -rc.N.
+// "0.5.1-alpha.5" (a leading v is accepted). Valid: three numbers, optionally -alpha.N / -beta.N / -rc.N, then
+// optionally -nightly.<YYYYMMDDHHMM> (a nightly build of that version: Makefile NIGHTLY).
 bool uc_version_valid(const char *v);
-// <0, 0, >0 as a is older than, the same as or newer than b. A final version is newer than its own pre-releases.
+bool uc_version_nightly(const char *v);  // valid and a nightly build's
+// <0, 0, >0 as a is older than, the same as or newer than b. A final version is newer than its own pre-releases, a
+// nightly newer than the version it was built from and than the nightlies built before it.
 int uc_version_cmp(const char *a, const char *b);
+
+// The rolling release nightly builds come from (.github/workflows/nightly.yml): one, replaced at every build
+#define UC_NIGHTLY_TAG "nightly"
 
 typedef struct {
     char version[64];    // no leading v
@@ -32,7 +38,19 @@ typedef enum {
 // json: GET /repos/<owner>/<repo>/releases (a JSON array, newest first or not). suffix: the end of this platform's
 // asset ("-windows.zip", "-x86_64.AppImage"...). Drafts, tags that aren't versions and releases without both that asset
 // and its ".sig" are passed over; *skipped_unsigned counts newer releases passed over for lack of a signature (may be NULL).
+// current a nightly build's version: only the UC_NIGHTLY_TAG release, its version read from its asset's name; any
+// other current: never a nightly.
 UcPick uc_pick_release(const char *json, const char *current, const char *suffix, UcRelease *out, int *skipped_unsigned);
+
+// The update channel (Configuration > General > Updates, settings update_channel; SW Update reads it from
+// SAVAGEWIND_UPDATE_CHANNEL): the build's own (a nightly build nightly, a release build stable), or one chosen.
+typedef enum { UC_CHANNEL_BUILD, UC_CHANNEL_STABLE, UC_CHANNEL_NIGHTLY } UcChannel;
+UcChannel uc_channel_from_env(void);  // SAVAGEWIND_UPDATE_CHANNEL: "stable", "nightly", else the build's
+// uc_pick_release on a channel. Nightly: the UC_NIGHTLY_TAG release only. Stable: releases only, and from a nightly
+// build the newest release at least as new as the version the nightly was built from (back to stable).
+UcPick uc_pick_release_on(const char *json, const char *current, const char *suffix, UcChannel channel, UcRelease *out,
+                          int *skipped_unsigned);
+bool uc_release_nightly(const UcRelease *r);  // the UC_NIGHTLY_TAG release's: checked with the nightly key
 
 typedef struct {
     char sha256[65];

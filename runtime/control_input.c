@@ -238,10 +238,17 @@ void control_input_frame(uint64_t frame) {
 static int32_t clamp(int32_t v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 void control_input_apply(uint64_t *b, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
     extern bool bench_active(void);
-    if (!atomic_load_explicit(&enabled, memory_order_relaxed)) {
-        if (bench_active()) control_fly_input(b, lx, ly);
+    // The benchmark runs Link itself: the player's buttons and sticks are dropped until it ends (Esc or B, read from the
+    // window's events, still cancel it). Moving him during a run flew him off on his own, and the way back left him
+    // lying on the ground, then Game Over (#1330).
+    if (bench_active()) {
+        *b = 0;
+        if (lx) *lx = *ly = 0;
+        if (rx) *rx = *ry = 0;
+        control_fly_input(b, lx, ly);
         return;
     }
+    if (!atomic_load_explicit(&enabled, memory_order_relaxed)) return;
     *b |= atomic_load(&buttons);
     if (!lx) { control_fly_input(b, NULL, NULL); return; }
     int32_t *x[] = {lx, rx}, *y[] = {ly, ry};

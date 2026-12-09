@@ -716,6 +716,11 @@ static int cmd_shaders(int argc, char **argv) {
     }
     int count = 0;
     char date[32] = "";
+#ifndef SW_METAL
+    // (the status is read against the device: its translation variant, and the GPU and driver the libraries were made
+    // for. Without one every precompilation read as outdated.)
+    { extern bool ui_window_init_cli(void); ui_window_init_cli(); }
+#endif
     int st = shader_precompile_status(&count, date, sizeof date);
     const char *state = st == 1 ? "done" : st == 2 ? "outdated" : "never";
     if (json) fprintf(cli_out, "{\"available\":true,\"state\":\"%s\",\"shaders\":%d,\"date\":\"%s\"}\n", state, count, date);

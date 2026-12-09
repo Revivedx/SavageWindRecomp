@@ -11,6 +11,7 @@
 #include "../game_sites.h"
 #include "../settings.h"
 #include "../framepace.h"
+#include "../motion.h"
 
 _Static_assert(PADB_LTRIGGER == SDL_GAMEPAD_BUTTON_COUNT, "trigger pseudo-buttons follow SDL's buttons");
 
@@ -157,6 +158,9 @@ int bind_pad_family(int type, int vendor, int product, const char *name, bool fi
         type == BIND_TYPE_GAMECUBE || vendor == 0x057e || contains_ci(name, "nintendo") ||
         contains_ci(name, "switch") || contains_ci(name, "joy-con"))
         return 0;
+    // 8BitDo's own ids (0x2dc8): its X-input and PC modes, laid out as an Xbox pad (A at the bottom), and SDL often
+    // types them only "standard" (#1297 2dc8:310b, #1406 2dc8:6012). Its Switch mode says Nintendo's ids instead.
+    if (vendor == 0x2dc8) return 1;
     if (vendor == BIND_VALVE_VENDOR) {
         if (product == BIND_DECK_PRODUCT || (name && strstr(name, "Steam Deck"))) return 3;
         bool unnamed = !name || !*name || strstr(name, "Steam Virtual") || strstr(name, "Steam Controller");
@@ -342,6 +346,18 @@ void bind_set2(int dev, int slot, int host) {
     act_refresh();
 }
 
+// A Switch input's main binding set directly (the Controls page's Unbind / Use default): no capture, nothing swaps.
+// host: -1 (pad) / 0 (key) = none; BIND_HOST_DEFAULT = the factory binding.
+void bind_set1(int dev, int slot, int host) {
+    if (slot < 0 || slot >= BIND_KEY_COUNT) return;
+    if (dev == BIND_DEV_PAD) {
+        if (bind_pad_slot(slot)) g_bind_pad[slot] = (int16_t)(host == BIND_HOST_DEFAULT ? k_def_pad[slot] : host);
+    } else {
+        g_bind_key[slot] = (int16_t)(host == BIND_HOST_DEFAULT ? k_def_key[slot] : host);
+    }
+    act_refresh();
+}
+
 // Bind `host` to `slot`; only legacy host slots swap. Actions, Walk, Tilt and gyro allow shared inputs.
 static void assign(int dev, int slot, int host) {
     if (cap_alt) {
@@ -394,11 +410,10 @@ bool bind_capture_event(const SDL_Event *e) {
             return true;
         }
         // F1 (menu), F9 (frame dump), F11 (fullscreen), PrintScreen (screenshot) and the active Console key stay
-        // the overlay's; a controller capture ignores keys. F12 / Grave can be bound once Console moves elsewhere (#1020).
+        // the overlay's; a controller capture ignores keys. Only Console's own keys open it (#1402).
         bool is_console = cap_slot != BIND_CONSOLE &&
                           ((g_bind_key[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key[BIND_CONSOLE]) ||
-                           (g_bind_key2[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key2[BIND_CONSOLE]) ||
-                           (g_bind_key[BIND_CONSOLE] == SDL_SCANCODE_F12 && e->key.scancode == SDL_SCANCODE_GRAVE));
+                           (g_bind_key2[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key2[BIND_CONSOLE]));
         if (!kd || e->key.scancode == SDL_SCANCODE_F1 || e->key.scancode == SDL_SCANCODE_F9 ||
             e->key.scancode == SDL_SCANCODE_F11 || e->key.scancode == SDL_SCANCODE_PRINTSCREEN ||
             is_console || e->key.scancode >= SDL_SCANCODE_COUNT) return true;
@@ -422,7 +437,10 @@ bool bind_capture_event(const SDL_Event *e) {
         return false;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         // Home / Guide opens the menu; a keyboard capture ignores the controller (it times out, or Esc)
-        if (!pd || e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE || e->gbutton.button >= SDL_GAMEPAD_BUTTON_COUNT) return true;
+        // (and a controller behind Steam Input's pad, whose buttons are Steam's to map: input_pad_id_sensor_only)
+        if (!pd || e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE || e->gbutton.button >= SDL_GAMEPAD_BUTTON_COUNT ||
+            input_pad_id_sensor_only(e->gbutton.which))
+            return true;
         cap_dev = -1;
         assign(BIND_DEV_PAD, cap_slot, e->gbutton.button);
         return true;
@@ -510,6 +528,10 @@ int16_t g_act_key2[ACT_COUNT], g_act_pad2[ACT_COUNT];
 static bool a_schema;  // schema 2 or newer: legacy raw-button migration has already happened
 static _Atomic uint64_t a_custom;  // at least one device differs from its factory action default (or live mask swapped)
 static _Atomic uint64_t a_mask_diff;  // k_masks[id] != k_masks_190[id] at the last act_refresh()
+// The game's own "Swap jump and cancel" (JumpButtonChange): isHold / isTrig turn a B mask into X and an X mask into B as
+// they test the pad (1.9.0 0x7000d16f0c), after the table. An answer from the runtime comes before that, so a factory
+// controller binding has to make the same swap itself (#1492).
+static _Atomic bool a_jump_swap;
 static uint64_t a_explicit_key, a_explicit_pad;  // ini/action edits take precedence over legacy raw-button lines
 
 static const uint32_t *k_masks;  // the game's table: one pad mask (sead::Controller bit) per action
@@ -691,16 +713,24 @@ uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode)) {
     return out;
 }
 
+// An action's controller binding as it acts: a factory binding is the button the game reads for it, which the game's
+// Swap jump and cancel moves between B and X (#1492)
+static int act_pad_host(int id) {
+    int k = g_act_pad[id];
+    if (k == act_default(BIND_DEV_PAD, id)) {
+        int b = mask_button((k_masks ? k_masks : k_masks_190)[id]);
+        if (a_jump_swap && (b == BIND_B || b == BIND_X)) b = b == BIND_B ? BIND_X : BIND_B;
+        if (b >= 0) k = k_def_pad[b];
+    }
+    return k;
+}
+
 uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons) {
     (void)pad_buttons;
     uint64_t out = 0, custom = a_custom;
     for (int id = 0; id < ACT_COUNT; id++) {
         if (!(custom >> id & 1)) continue;
-        int k = g_act_pad[id], k2 = g_act_pad2[id];
-        if (k_masks && k_masks[id] != k_masks_190[id] && k == act_default(BIND_DEV_PAD, id)) {
-            int b = mask_button(k_masks[id]);
-            if (b >= 0) k = k_def_pad[b];
-        }
+        int k = act_pad_host(id), k2 = g_act_pad2[id];
         bool on = (k >= 0 && k < PADB_HOST_COUNT && (host_buttons >> k & 1)) ||
                   (k2 >= 0 && k2 < PADB_HOST_COUNT && (host_buttons >> k2 & 1));
         out |= (uint64_t)on << id;
@@ -712,7 +742,7 @@ uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons) {
 
 static bool act_held_host(int id, int (*held)(int scancode), uint32_t host) {
     if (id < 0 || id >= ACT_COUNT) return false;
-    int k = g_act_key[id], k2 = g_act_key2[id], p = g_act_pad[id], p2 = g_act_pad2[id];
+    int k = g_act_key[id], k2 = g_act_key2[id], p = act_pad_host(id), p2 = g_act_pad2[id];
     return (k > 0 && held && held(k)) || (k2 > 0 && held && held(k2)) ||
            (p >= 0 && p < PADB_HOST_COUNT && (host >> p & 1)) ||
            (p2 >= 0 && p2 < PADB_HOST_COUNT && (host >> p2 & 1));
@@ -724,9 +754,12 @@ static bool act_held_host(int id, int (*held)(int scancode), uint32_t host) {
 uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host) {
     raw &= ~((1ull << BIND_Y) | (1ull << BIND_X) | (1ull << BIND_A) | (1ull << BIND_B));
     if (act_held_host(3, held, host) || act_held_host(36, held, host)) raw |= 1ull << BIND_Y;
-    if (act_held_host(2, held, host)) raw |= 1ull << BIND_X;
+    // (With the game's Swap jump and cancel it reads Jump on B and Sprint / Cancel on X: Sprint moved to L3 set B and
+    // jumped as well, #1468)
+    const bool swap = a_jump_swap;
+    if (act_held_host(2, held, host)) raw |= 1ull << (swap ? BIND_B : BIND_X);
     if (act_held_host(0, held, host)) raw |= 1ull << BIND_A;
-    if (act_held_host(12, held, host) || act_held_host(14, held, host)) raw |= 1ull << BIND_B;
+    if (act_held_host(12, held, host) || act_held_host(14, held, host)) raw |= 1ull << (swap ? BIND_X : BIND_B);
     // ZL and ZR too, once Guard / lock on (13) or Bow (18) answers from its own bindings: the game also reads ZL and
     // ZR as buttons, not only through those actions (the shield held up, the lock-on kept), so a moved Menu: previous
     // tab 2 / next tab 2 went on guarding in play and Guard's own key did half of it (#1103). Factory defaults leave
@@ -960,6 +993,9 @@ static uint64_t focus_press(FocusPress *press, uint64_t buttons, unsigned bit,
     return buttons & ~mask;
 }
 
+void act_jump_swap(bool on) { a_jump_swap = on; }
+bool act_sprint_custom(void) { return a_custom >> ACT_SPRINT & 1; }  // (Sprint bound elsewhere than B: input.c)
+
 uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) {
     static bool was_live;
     uint64_t custom = a_custom;
@@ -967,8 +1003,20 @@ uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) 
     uint64_t now = SDL_GetTicks();
     if (!live) crouch_mode = scope_mode = GUARD_ACTION_ON;
     bool guarding = (buttons >> BIND_ZL & 1) != 0;
+    // Sprint's press is also that of the actions that share B with it: Lower shield (9), which puts the weapon away
+    // before Link runs, and Cancel. The game's own answer reads B, which Sprint sets (act_gameplay_buttons), but one
+    // answered here (its key changed, e.g. act_key_9 = none) saw only its own bindings: Sprint moved to L3 left the
+    // weapon out, and the L3 press crouched instead (#1468)
+    if (live && (cur >> ACT_SPRINT & 1)) cur |= custom & (1ull << ACT_LOWER_SHIELD | 1ull << ACT_CANCEL);
     buttons = focus_press(&focus_presses[0], buttons, BIND_LSTICK, crouch_mode, guarding, now);
     buttons = focus_press(&focus_presses[1], buttons, BIND_RSTICK, scope_mode, guarding, now);
+    // (Accessibility > Toggle sprint with Sprint bound elsewhere, #1251: the game asks for the action, not for B, so the
+    // latch is the action's: runtime/hle/input.c input_toggle_sprint_action)
+    if (custom >> ACT_SPRINT & 1) {
+        extern bool input_toggle_sprint_action(bool held);
+        if (input_toggle_sprint_action(live && (cur >> ACT_SPRINT & 1))) cur |= 1ull << ACT_SPRINT;
+        else cur &= ~(1ull << ACT_SPRINT);
+    }
     uint64_t unfiltered = cur;
     cur = focus_press(&focus_presses[2], cur, 17, crouch_mode, guarding, now);  // Crouch
     cur = focus_press(&focus_presses[3], cur, 15, scope_mode, guarding, now);  // Scope

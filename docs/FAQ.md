@@ -210,6 +210,10 @@ preset, Extreme shadows. Where the CPU is the limit (1080p on a fast card), they
 their anti-aliasing is the reason to use them there. DLSS and FSR 3 look best in Quality or Native mode; Ultra
 Performance is only offered on a 4K window.
 
+FSR 4 on Linux: AMD ships its FSR 4 libraries for Windows only, and Savage Wind doesn't ship or download one for
+Linux. On an AMD Radeon, if an `amd_fidelityfx_upscaler_vk.so` with the FSR API is already next to the executable or in
+the data folder (or `SAVAGEWIND_FSR4_LIB` points at it), Savage Wind loads it; otherwise FSR 4 is not offered there.
+
 ### Does frame generation work everywhere?
 
 It works on Windows. Linux and the Steam Deck aren't tried yet. It adds a cost of its own, and on some systems it is

@@ -1,0 +1,183 @@
+# Nightly builds: every push to test builds the Windows zip and both Linux AppImages as `make dist` / `make appimage`
+# do for a release, with NIGHTLY= set (Makefile: the version becomes <version>-nightly.<UTC time>), signs them with the
+# nightly key and replaces the one rolling release "nightly" (a pre-release, never "Latest"). Release builds never
+# take it: SW Update in a release only follows v* tags and checks them with the release key; a nightly build follows
+# only this release and checks it with the nightly key (runtime/update_core.c, runtime/platform/sw_update_key.h).
+# No game code or Nintendo data in any of it: the start screen builds the game code on the player's machine.
+#
+# Secrets: NIGHTLY_SIGNING_KEY (the nightly key's private half, PEM; without it nothing is published),
+# FEED_WEBHOOK_NIGHTLY (optional: a chat webhook told about each nightly).
+name: Nightly
+
+on:
+  push:
+    branches: [test]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+jobs:
+  stamp:
+    if: github.repository == 'Revivedx/SavageWindRecomp'
+    runs-on: ubuntu-latest
+    outputs:
+      nightly: ${{ steps.s.outputs.nightly }}
+      version: ${{ steps.s.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: s
+        run: |
+          set -eu
+          n=$(date -u +%Y%m%d%H%M)
+          v=$(sed -n 's/^#define SAVAGEWIND_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)-nightly.$n
+          echo "nightly=$n" >> "$GITHUB_OUTPUT"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "### $v" >> "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    needs: stamp
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      NIGHTLY: ${{ needs.stamp.outputs.nightly }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7  # (the generator helper is frozen from a python.org CPython: docs/BUILD-windows.md)
+        with:
+          python-version: '3.12'
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            make git zip unzip mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-vulkan-headers mingw-w64-ucrt-x86_64-vulkan-loader
+            mingw-w64-ucrt-x86_64-shaderc mingw-w64-ucrt-x86_64-spirv-tools mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-compiler-rt
+            mingw-w64-ucrt-x86_64-llvm-tools
+      - uses: actions/cache@v6  # (the LGPL FFmpeg: built from pinned sources, the same until the script changes)
+        with:
+          path: build/deps-win
+          key: deps-win-${{ hashFiles('tools/build_deps_windows.sh') }}
+      - name: Dependencies, generator helper, compiler
+        run: |
+          make deps-windows
+          make gen-helper GEN_PY="$(cygpath -u "$pythonLocation")/python.exe"
+          tools/fetch_zig.sh
+          python3 tools/fetch_fsr_dlls.py
+      - name: Package
+        run: make dist NIGHTLY="$NIGHTLY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: build/dist/SavageWind-*-windows.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  linux:
+    needs: stamp
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    env:
+      NIGHTLY: ${{ needs.stamp.outputs.nightly }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: QEMU for the arm64 container (the aarch64 generator helper is frozen in it)
+        if: matrix.arch == 'aarch64'
+        uses: docker/setup-qemu-action@v4  # (qemu-user-static is only a virtual package on the newer runner images)
+        with:
+          platforms: arm64
+      - uses: actions/cache@v6
+        with:
+          path: build/linux/${{ matrix.arch }}/deps
+          key: linux-deps-${{ matrix.arch }}-${{ hashFiles('tools/linux/build_deps.sh', 'tools/linux/Containerfile') }}
+      - name: AppImage
+        run: tools/linux/appimage.sh ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: build/dist/Savage_Wind-*-${{ matrix.arch }}.AppImage
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: [stamp, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # (the nightly release and its tag)
+      actions: read    # (gh run download)
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.stamp.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Download the builds
+        run: |
+          set -eu
+          gh run download "$GITHUB_RUN_ID" -D dl
+          mkdir dist && find dl -type f \( -name '*.zip' -o -name '*.AppImage' \) -exec mv {} dist/ \;
+          ls -l dist
+          [ "$(ls dist | wc -l)" = 3 ] || { echo "expected the Windows zip and two AppImages"; exit 1; }
+          ! ls dist | grep -v -- "-$VERSION-"  # (every file is this build's)
+      - name: Sign
+        env:
+          KEY: ${{ secrets.NIGHTLY_SIGNING_KEY }}
+        run: |
+          set -eu
+          [ -n "$KEY" ] || { echo "NIGHTLY_SIGNING_KEY is not set: nothing published"; exit 1; }
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/nightly.pem"
+          for f in dist/*; do python3 tools/sign_update.py "$f" "$RUNNER_TEMP/nightly.pem"; done
+          shred -u "$RUNNER_TEMP/nightly.pem"
+      - name: Notes
+        run: |
+          set -eu
+          prev=$(git rev-list -n 1 "refs/tags/nightly" 2>/dev/null || true)
+          {
+            echo "Nightly build of \`test\` at ${GITHUB_SHA::8}: $VERSION. Not a release: it can have new bugs or break"
+            echo "things that work in the last release. Back up your saves before trying it."
+            echo
+            echo "It updates itself to the next nightly from Savage Wind Configuration (only to nightlies: to go back"
+            echo "to the releases, download the last one from the releases page)."
+            echo
+            if [ -n "$prev" ] && git merge-base --is-ancestor "$prev" "$GITHUB_SHA"; then
+              echo "Changes since the previous nightly (${prev::8}):"
+              echo
+              git log --no-merges --format='- %s (%h)' "$prev..$GITHUB_SHA" | head -n 100
+            else
+              echo "Latest changes:"
+              echo
+              git log --no-merges --format='- %s (%h)' -n 30 "$GITHUB_SHA"
+            fi
+          } > notes.md
+          cat notes.md
+      - name: Replace the nightly release
+        run: |
+          set -eu
+          gh release delete nightly --cleanup-tag --yes 2>/dev/null || true
+          git push -q origin ":refs/tags/nightly" 2>/dev/null || true
+          gh release create nightly dist/* --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "Nightly $VERSION" --notes-file notes.md
+      - name: Tell the chat
+        env:
+          HOOK: ${{ secrets.FEED_WEBHOOK_NIGHTLY }}
+        run: |
+          set -eu
+          [ -n "$HOOK" ] || { echo "FEED_WEBHOOK_NIGHTLY not set, skipping"; exit 0; }
+          jq -n --arg title "Nightly: $VERSION" --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/nightly" \
+            '{allowed_mentions: {parse: []}, embeds: [{title: $title, url: $url, color: 15105570}]}' \
+            | curl -fsS -H "Content-Type: application/json" -d @- "$HOOK"

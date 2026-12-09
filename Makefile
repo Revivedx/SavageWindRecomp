@@ -204,6 +204,19 @@ comma    := ,
 SW_SOURCE := $(or $(shell git log -1 --format='commit %h, tree %t' 2>/dev/null),unknown)$(if $(shell git status --porcelain --untracked-files=no -- runtime tools Makefile 2>/dev/null),$(comma) modified)
 $(shell mkdir -p $(B) && [ "$$(cat $(B)/source_id 2>/dev/null)" = '$(SW_SOURCE)' ] || echo '$(SW_SOURCE)' > $(B)/source_id)
 
+# NIGHTLY: a nightly build (.github/workflows/nightly.yml sets it to the build's UTC time, YYYYMMDDHHMM). The version
+# becomes <version>-nightly.<NIGHTLY> (title screen, the log's first line, the release files' names) and SW Update
+# follows the rolling "nightly" release, checked with the nightly key (runtime/platform/sw_update_key.h). Empty: a
+# normal build. $(B)/nightly_id follows it, so the objects that read it are rebuilt when it changes.
+NIGHTLY  ?=
+ifneq ($(NIGHTLY),)
+ifeq ($(shell echo '$(NIGHTLY)' | grep -xE '[0-9]{12}'),)
+$(error NIGHTLY is the build's UTC time as YYYYMMDDHHMM, not "$(NIGHTLY)")
+endif
+endif
+NIGHTLY_FLAGS := $(if $(NIGHTLY),-DSW_NIGHTLY='"$(NIGHTLY)"')
+$(shell mkdir -p $(B) && [ -f $(B)/nightly_id ] && [ "$$(cat $(B)/nightly_id)" = '$(NIGHTLY)' ] || echo '$(NIGHTLY)' > $(B)/nightly_id)
+
 RT_OBJ   := $(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC))
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn -isystem third_party -isystem third_party/stb $(DEPINC) $(OSFLAGS)
 CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn -isystem third_party -Ithird_party/stb $(DEPINC)
@@ -286,6 +299,9 @@ $(B)/rt/nvn/maxwell/translate.o $(B)/rt/nvn/vulkan/spirv.o: $(SHADER_IDS)
 $(B)/rt/nvn/maxwell/translate.o $(B)/rt/nvn/vulkan/spirv.o: RTFLAGS += -include $(SHADER_IDS)
 $(B)/rt/main.o: $(B)/source_id
 $(B)/rt/main.o: RTFLAGS += -DSW_SOURCE='"$(SW_SOURCE)"'
+$(B)/rt/ui/launcher.o $(B)/rt/update_appimage.o: $(B)/nightly_id
+$(B)/rt/ui/launcher.o: CXXFLAGS += $(NIGHTLY_FLAGS)
+$(B)/rt/update_appimage.o: RTFLAGS += $(NIGHTLY_FLAGS)
 $(B)/rt/gamelib.o: $(GAMELIB_SRCS) Makefile
 $(B)/rt/gamelib.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"' $(GAMELIB_TARGETS)
 # the start screen's build of it (runtime/gamebuild.c) uses the same flags
@@ -363,13 +379,6 @@ gen:  # every module of the exefs, at the addresses tools/layout.py gives them
 
 gen-objs: $(GEN_OBJ)
 
-# Discord Rich Presence's place names: the game's own text, written from your extracted/ and never committed
-ifneq ($(wildcard extracted/romfs/Pack/Bootup.pack),)
-PLACE_PY := $(firstword $(PY) python3)
-runtime/game_place_table.inc: tools/gen_place_table.py
-	$(PLACE_PY) tools/gen_place_table.py extracted/romfs/Pack $@
-$(B)/rt/game_place.o: runtime/game_place_table.inc
-endif
 
 # Runtime objects only (no generated code, no link): quick compile check
 runtime-objs: $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ)
@@ -389,16 +398,16 @@ SW_UPDATE_LIBS := -static -fuse-ld=lld -municode -Wl,--subsystem,windows -lwinht
 $(B)/rt/platform/sw_update_rc.o: runtime/platform/sw_update.rc runtime/platform/sw_update.manifest docs/icon/icon.ico
 	@mkdir -p $(dir $@)
 	$(WINDRES) -I docs/icon -I runtime/platform -O coff $< -o $@
-$(B)/rt/platform/windows_update.o: runtime/platform/windows_update.c runtime/update_core.h runtime/platform/sw_update_key.h
+$(B)/rt/platform/windows_update.o: runtime/platform/windows_update.c runtime/update_core.h runtime/platform/sw_update_key.h $(B)/nightly_id
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -Wall -Ithird_party/stb -c $< -o $@
+	$(CC) -O2 -Wall -Ithird_party/stb $(NIGHTLY_FLAGS) -c $< -o $@
 $(B)/rt/platform/sw_update_core.o: runtime/update_core.c runtime/update_core.h
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -Wall -c $< -o $@
 $(B)/sw-update.exe: $(B)/rt/platform/windows_update.o $(B)/rt/platform/sw_update_core.o $(B)/rt/platform/sw_update_rc.o
 	$(CC) -o $@ $^ $(SW_UPDATE_LIBS)
 
-VERSION  := $(shell sed -n 's/^\#define SAVAGEWIND_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)
+VERSION  := $(shell sed -n 's/^\#define SAVAGEWIND_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)$(if $(NIGHTLY),-nightly.$(NIGHTLY))
 
 # macOS: build/Savage Wind.app, runs on macOS $(APP_MIN)+: the game rebuilt for that in build/mac15 against build/deps
 # (`make deps`: SDL3, LGPL FFmpeg, Python, from pinned sources), the generator helper when built
@@ -573,9 +582,16 @@ $(B)/test_pc_settings: tests/test_pc_settings.c runtime/settings.c runtime/setti
 	@mkdir -p $(dir $@)
 	$(CC) -O1 -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< -lSDL3 -lm
 
-$(B)/test_game_place: tests/test_game_place.c runtime/game_place.c runtime/game_place.h runtime/game_place_table.inc
+# Discord Rich Presence's place names, read from the player's own game files (make test-game-place ROMFS=...)
+$(B)/test_game_place: tests/test_game_place.c runtime/game_place.c runtime/game_place.h runtime/services/formats.c                       runtime/services/archive.c $(RT_HDRS)
 	@mkdir -p $(dir $@)
-	$(CC) -O1 -Iruntime -o $@ $<
+	$(CC) -O1 -Iruntime -o $@ $(filter %.c,$^)
+
+test-game-place: $(B)/test_game_place
+	@test -n "$(ROMFS)" || { echo 'Set ROMFS to your own extracted game RomFS directory.'; exit 2; }
+	$(B)/test_game_place "$(ROMFS)"
+
+.PHONY: test-game-place
 
 # Cheats > Collectible hints on the map: the table built from the player's own game files, the same as
 # tools/gen_collectibles.py builds it. The player supplies RomFS locally; nothing of it is distributed.
@@ -636,6 +652,15 @@ test-window-size: $(B)/test_window_size
 	$(B)/test_window_size
 
 .PHONY: test-window-size
+
+$(B)/test_sheikah_cursor: tests/test_sheikah_cursor.c runtime/sheikah_cursor.c runtime/sheikah_cursor.h $(RT_HDRS)
+	@mkdir -p $(B)
+	$(CC) -O1 -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tests/test_sheikah_cursor.c runtime/sheikah_cursor.c -lSDL3 -lpthread -lm
+
+test-sheikah-cursor: $(B)/test_sheikah_cursor
+	$(B)/test_sheikah_cursor
+
+.PHONY: test-sheikah-cursor
 
 $(B)/test_vibration: tools/test_vibration.c runtime/hle/vibration.c runtime/vibration.h runtime/settings.h runtime/services/hid_set.c
 	@mkdir -p $(B)

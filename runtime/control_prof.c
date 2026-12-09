@@ -25,6 +25,7 @@
 #endif
 #ifdef __APPLE__
 #include <mach/mach.h>
+#include <sys/sysctl.h>
 #endif
 
 // sampler.c (the legacy `sample` command): status is a static string; start returns NULL on success, an error otherwise.
@@ -278,6 +279,16 @@ static void cmd_gpuprof(int argc, char **argv, ControlReply *r) {
     control_field_str(r, "status", "requested: GPU time per pass of the next frame, as [gpuprof] lines in the log");
     control_field_int(r, "presents", (int64_t)renderer_present_count());
 }
+// dumpframe: the F9 frame dump (every pass of the next frame as build/pass_<frame>_NNN.png), asked for from a script
+static void cmd_dumpframe(int argc, char **argv, ControlReply *r) {
+    (void)argv;
+    if (argc != 1) { control_fail(r, "Usage: dumpframe"); return; }
+    extern volatile int g_debug_frame_request;
+    extern uint64_t renderer_present_count(void);
+    g_debug_frame_request = 1;
+    control_field_str(r, "status", "requested: every pass of the next frame as build/pass_<frame>_NNN.png");
+    control_field_int(r, "presents", (int64_t)renderer_present_count());
+}
 // skipfs <hash>[,<hash>...] | off: the fragment shaders the renderer skips (as SAVAGEWIND_SKIP_FSHASH), from the next
 // command list on; for telling which draws make an effect without a restart
 char g_skip_fs_live[256];
@@ -456,6 +467,28 @@ static void cmd_memstats(int argc, char **argv, ControlReply *r) {
         control_field_num(r, "sys_total_mb", ms.ullTotalPhys / MB);
         control_field_num(r, "sys_used_mb", (ms.ullTotalPhys - ms.ullAvailPhys) / MB);
     }
+#elif defined(__APPLE__)
+    // (no /proc: the task's resident size and its peak, and its physical footprint, Activity Monitor's "Memory", as
+    // private_mb; system memory in use as perfmon.c counts it: active, wired and compressed pages)
+    task_vm_info_data_t ti;
+    mach_msg_type_number_t tn = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&ti, &tn) == KERN_SUCCESS) {
+        control_field_num(r, "rss_mb", ti.resident_size / MB);
+        control_field_num(r, "rss_peak_mb", ti.resident_size_peak / MB);
+        control_field_num(r, "private_mb", ti.phys_footprint / MB);
+    }
+    static mach_port_t host;  // (one send right, kept: each mach_host_self() call adds a reference)
+    if (!host) host = mach_host_self();
+    uint64_t mem = 0;
+    size_t len = sizeof mem;
+    vm_statistics64_data_t vm;
+    mach_msg_type_number_t vn = HOST_VM_INFO64_COUNT;
+    if (!sysctlbyname("hw.memsize", &mem, &len, NULL, 0) && mem &&
+        host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &vn) == KERN_SUCCESS) {
+        uint64_t used = ((uint64_t)vm.active_count + vm.wire_count + vm.compressor_page_count) * (uint64_t)vm_kernel_page_size;
+        control_field_num(r, "sys_total_mb", mem / MB);
+        control_field_num(r, "sys_used_mb", used / MB);
+    }
 #else
     FILE *f = fopen("/proc/self/status", "r");
     char line[256];
@@ -516,6 +549,7 @@ void control_prof_init(void) {
         {"sample", "start <seconds> [interval_us] | status", "Sample guest stacks to build/samples.txt; show status", cmd_sample},
         {"vkprof", "[0|1|2]", "Vulkan timers (startup setting)", cmd_vkprof},
         {"gpuprof", "", "GPU time per pass of the next frame, to the log", cmd_gpuprof},
+        {"dumpframe", "", "Every pass of the next frame as build/pass_<frame>_NNN.png (as F9)", cmd_dumpframe},
         {"skipfs", "<hash>[,<hash>...] | off", "Skip draws of these fragment shaders (finding an effect's draws)", cmd_skipfs},
         {"threads", "", "CPU time so far of each game thread and the render threads (ms)", cmd_threads},
         {"prof", "[start | stop | toggle | status | report]", "Profiler capture (swprof.py reads the file)", cmd_prof},

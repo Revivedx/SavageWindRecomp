@@ -132,6 +132,7 @@ typedef struct {
     bool fxaa_off;
     bool hud_clip;  // it is a 16:9 layout's pane wholly off a 16:9 screen: not drawn (hud_patch)
     bool hud_cut;   // a pause menu pane across a 16:9 screen's side: cut there, as the console's screen does (hud_patch)
+    NvnTexture *capture_tex;  // (the texture a HUD capture's quad shows, fs c94630386244616e: hud_patch)
 } ExecDraw;
 
 // Command buffer state a draw recorded last, so a draw records only what differs (see dyn_check).

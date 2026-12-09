@@ -46,8 +46,10 @@ extern "C" {
 #include "../game_sites.h"
 #include "../hle.h"
 #include "../items.h"
+#include "../motion.h"
 #include "../settings.h"
 bool rtr_supported(void);  // (nvn/vulkan/raytrace.h)
+bool rtr_started_with(void);
 #include "../gamelib.h"
 #include "../quick_inventory_sort.h"
 #include "../quick_drop.h"
@@ -71,6 +73,9 @@ void controls_bindings_draw(float scale);  // controls_ui.mm
 #include "../perfmon.h"
 #include "achievements_ui.h"  // (the Achievements page and the unlock toasts)
 #include "../paths.h"
+#include "../achievements.h"
+#include "../services/save_convert.h"
+#include "../services/save_profiles.h"
 #include "../pc_cursor.h"
 #include "../imageload.h"
 #ifndef SW_METAL
@@ -124,13 +129,15 @@ extern "C" void menu_test_open(void) {
 // and back follow a swap from the next time it opens, so a swap made in the menu doesn't move its own buttons under
 // the player (key_from_pad).
 static std::atomic<bool> g_ab_swapped_open{false};
+static std::atomic<int> g_open_serial{0};
 
 static bool g_had_page_focus, g_restore_on_open;
 void menu_tabs_focus(bool first_tab);
 static void set_open(bool open) {
     if (open == g_open.load()) return;
     if (open) {
-        g_ab_swapped_open.store(bind_ab_swapped());
+        g_ab_swapped_open.store(bind_ab_swapped() || g_settings.menu_xbox_ab);
+        g_open_serial.fetch_add(1);
         g_open.store(true);
     }
     input_reset();  // clear stale inputs while the overlay still owns them
@@ -184,7 +191,7 @@ static ImGuiKey key_from_scancode(SDL_Scancode sc) {
 // one confirms and the right one goes back: in the menu as they were when it opened (g_ab_swapped_open), in the name
 // entry and the console (the menu closed) as they are.
 static ImGuiKey key_from_pad(Uint8 b) {
-    bool swapped = g_open.load() ? g_ab_swapped_open.load() : bind_ab_swapped();
+    bool swapped = g_open.load() ? g_ab_swapped_open.load() : (bind_ab_swapped() || g_settings.menu_xbox_ab);
     if (swapped && (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_SOUTH))
         b = b == SDL_GAMEPAD_BUTTON_EAST ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST;
     switch (b) {
@@ -271,22 +278,38 @@ static void console_paste(void) {
 }
 
 // A short notice at the top of the screen for two seconds (F5's frame rate cap)
-static char g_notice[160];
+static char g_notice[512];
 static std::atomic<uint64_t> g_notice_until{0};
-static void menu_notice(const char *text) {
+static void menu_notice(const char *text, uint64_t ms = 2000) {
     snprintf(g_notice, sizeof g_notice, "%s", text);
-    g_notice_until.store(SDL_GetTicks() + 2000);
+    g_notice_until.store(SDL_GetTicks() + ms);
 }
+
+#ifndef SW_METAL
+// Once, when the game's first frames show without the start picture over them: a game started with ray tracing says
+// so. Its cost showed only from a later start than the one it was picked at, when nobody linked it to the slower frame
+// rate any more (#1363).
+extern "C" bool boot_splash_active(void);
+static void rt_start_notice(void) {
+    static int frames = -1;
+    if (frames == -2) return;
+    if (!rtr_started_with() || boot_splash_active()) { if (!rtr_started_with()) frames = -2; return; }
+    if (++frames < 90) return;
+    frames = -2;
+    menu_notice(tr("Ray tracing is on: it lowers the frame rate. Too slow? Turn it off on the Savage Wind start screen."), 7000);
+}
+#endif
 static void notice_draw(const ImGuiIO &io, float scale) {
     if (SDL_GetTicks() >= g_notice_until.load()) return;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImFont *f = ImGui::GetFont();  // (the menu font, made the default font when the overlay starts)
     float fs = 30 * scale, pad = 14 * scale;
-    ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, g_notice);
+    float wrap = io.DisplaySize.x * 0.8f;  // (a long notice - a translation - wraps)
+    ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, wrap, g_notice);
     ImVec2 a(io.DisplaySize.x * 0.5f - ts.x * 0.5f - pad, 28 * scale), b(a.x + ts.x + 2 * pad, a.y + ts.y + pad);
     dl->AddRectFilled(a, b, IM_COL32(0x13, 0x14, 0x17, 225), 8 * scale);
     dl->AddRect(a, b, UI_BORDER, 8 * scale, 0, 1.5f * scale);
-    dl->AddText(f, fs, ImVec2(a.x + pad, a.y + pad * 0.5f), UI_TEXT, g_notice);
+    dl->AddText(f, fs, ImVec2(a.x + pad, a.y + pad * 0.5f), UI_TEXT, g_notice, NULL, wrap);
 }
 
 bool menu_handle_event(const SDL_Event *e) {
@@ -357,8 +380,7 @@ bool menu_handle_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_DOWN:
         {
             bool console_key = (g_bind_key[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key[BIND_CONSOLE]) ||
-                               (g_bind_key2[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key2[BIND_CONSOLE]) ||
-                               (g_bind_key[BIND_CONSOLE] == SDL_SCANCODE_F12 && e->key.scancode == SDL_SCANCODE_GRAVE);
+                               (g_bind_key2[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key2[BIND_CONSOLE]);
             if (!e->key.repeat && console_key && !g_open.load() && g_kbd.load() != 1 && !g_sizes.load()) {
                 set_console(!console_is_open());
                 return true;
@@ -430,11 +452,14 @@ bool menu_handle_event(const SDL_Event *e) {
         { QEvent q = {}; q.kind = QEvent::TEXT; strlcpy(q.text, e->text.text, sizeof q.text); push(q); }
         return true;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+        // (a controller behind Steam Input gives its sensors only: Steam's virtual pad has its buttons, #1406)
+        if (input_pad_id_sensor_only(e->gbutton.which)) return true;
         bool down = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
         if (e->gbutton.button == SDL_GAMEPAD_BUTTON_BACK) back_down = down;
         if (e->gbutton.button == SDL_GAMEPAD_BUTTON_START) start_down = down;
         if (down && !typing && overlay_enabled() &&
-            ((back_down && start_down) || e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)) {
+            ((back_down && start_down) ||
+             (g_settings.guide_menu_button && e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE))) {
             set_open(!g_open.load());
             return true;
         }
@@ -456,6 +481,7 @@ bool menu_handle_event(const SDL_Event *e) {
         return true;
     }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+        if (input_pad_id_sensor_only(e->gaxis.which)) return true;  // (its sticks too: Steam's pad has them)
         if (!capturing()) return false;
         float v = e->gaxis.value / 32767.0f;
         QEvent q = {};
@@ -612,8 +638,8 @@ static void load_fonts(void) {
     ach_ui_fonts(toast_title ? toast_title : g_menu_font_big, g_menu_font);
     g_ach_game_fonts = ach_ui_game_fonts(io.Fonts);  // (their pixels: game_fonts_fill below, once the atlas is built)
     g_hint_font = g_hint_buttons = nullptr;
-    g_hint_font_attempted = g_romfs_dir && (g_settings.quick_sort || g_settings.quick_drop || g_settings.quick_replace ||
-                                            g_settings.collectibles_map);
+    g_hint_font_attempted = g_romfs_dir && (g_settings.quick_sort || g_settings.quick_drop || settings_quick_replace() ||
+                                            settings_collectibles_map());
     g_hint_names = collectibles_names_generation();  // (before the load: names that arrive during it make it again)
     if (g_hint_font_attempted) quick_hint_fonts_load(io.Fonts, &g_hint_font, &g_hint_buttons);
     game_fonts_fill(io.Fonts);
@@ -623,12 +649,13 @@ static void load_fonts(void) {
 // Before a frame: another menu language may need other glyphs - the fonts and their texture are made again
 extern "C" void vk_imgui_fonts_changed(void);  // (runtime/nvn/vulkan/imgui_glue.cpp)
 extern "C" const char *vk_hdr_icc_description(void);  // (runtime/nvn/vulkan/device.c)
+extern "C" const char *vk_hdr_output_name(void);
 static void fonts_follow_language(void) {
-    bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || g_settings.quick_replace || g_settings.collectibles_map;
+    bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || settings_quick_replace() || settings_collectibles_map();
     bool need_hint_fonts = hint_fonts && g_romfs_dir && !g_hint_font_attempted;
     bool icons_changed = hint_fonts && g_hint_generation != glyphs_font_generation();
     // (Collectible hints on the map: the regions' names arrive from the game files after the fonts were made)
-    bool names_changed = g_settings.collectibles_map && g_hint_font_attempted &&
+    bool names_changed = settings_collectibles_map() && g_hint_font_attempted &&
                          g_hint_names != collectibles_names_generation();
     bool need_ach_fonts = g_romfs_dir && !g_ach_game_fonts;  // (the achievement toasts' game fonts: the romfs is there now)
     int current_fonts_gen = ui_lang_generation() * 10007 + ui_dynamic_generation();
@@ -694,6 +721,7 @@ static void header(const char *t) {
 }
 
 static void hint(const char *t) {
+    if (opt_section_collapsed()) return;  // (its section is folded)
     ImGui::PushTextWrapPos(0);
     ImGui::TextDisabled("%s", tr(t));
     ImGui::PopTextWrapPos();
@@ -852,6 +880,7 @@ static int vram_estimate_mb(void) {
 }
 
 static void draw_vram_bar(void) {
+    if (opt_section_collapsed()) return;  // (its section is folded)
     int est_mb = vram_estimate_mb();
     int total_mb = 0, budget_mb = 0;
 #ifndef SW_METAL
@@ -883,25 +912,53 @@ static void draw_vram_bar(void) {
     ImGui::Spacing();
 }
 
+static bool g_page_in_game;  // (page_body) the page is drawn in game (the F1 menu), not on the start screen
+
+// Ray tracing's cost, in orange under the rows that turn it on (the start screen): it only showed at a later start,
+// when nobody linked it to the slower frame rate any more (#1363)
+static void rt_cost_note(void) {
+    if (g_page_in_game || !g_settings.rt || !rtr_supported() || opt_section_collapsed()) return;
+    ImGui::TextColored(ImVec4(0.95f, 0.62f, 0.25f, 1.0f), "%s",
+                       tr("Ray tracing is heavy: on many graphics cards it costs a lot of frame rate, around half on "
+                          "mid-range ones. If the game runs too slowly, turn it off here or pick a preset without RT."));
+}
+
 static void tab_display(void) {
     float scale = ImGui::GetFontSize() / 34;
     opt_begin("##video", scale);
-    opt_section("Display");
+    // The preset and the video memory estimate above the sections, which all start folded: the player picks a preset,
+    // and opens a section to change one setting of it
+    opt_fold_sections(false);
     {   // Graphics preset (settings.c k_gpreset): Custom (matching no preset) is shown, never picked
         const char *names[GPRESET_COUNT + 1];
-        const int np = graphics_preset_count();
-        for (int i = 0; i < np; i++) names[i] = g_gpreset_names[graphics_preset_id(i)];
+        // (in game only the presets of the kind the game started with: ray tracing is set on the start screen, #1363)
+        const int kind = g_page_in_game ? (int)rtr_started_with() : -1, np = graphics_preset_count(kind);
+        for (int i = 0; i < np; i++) names[i] = g_gpreset_names[graphics_preset_id(i, kind)];
         names[np] = "Custom";
-        int p = graphics_preset_row(graphics_preset_current()), cur = p < 0 ? np : p;
-        if (opt_choice("Graphics preset", &cur, names, np + 1, graphics_preset_row(GPRESET_ORIGINAL),
-                       "Sets the draw distance, shadows, upscaler, anti-aliasing, texture filtering and the Advanced "
-                       "options at once. Potato: for weak PCs (nearer, smaller shadows, FSR 1, the effects off). "
-                       "Original: as on the console. High and Savage: further and sharper, for faster PCs. Console RT, "
-                       "High RT and Savage RT: the same with ray tracing, on graphics cards that have it (from the next "
-                       "start).", false))
-            graphics_preset_apply(graphics_preset_id(cur));
+        int p = graphics_preset_row(graphics_preset_current(), kind), cur = p < 0 ? np : p;
+        const char *desc = "Sets the draw distance, shadows, upscaler, anti-aliasing, texture filtering and the Advanced "
+                           "options at once. Potato: for weak PCs (nearer, smaller shadows, FSR 1, the effects off). "
+                           "Original: as on the console. High and Savage: further and sharper, for faster PCs. Console RT, "
+                           "High RT and Savage RT: the same with ray tracing, on graphics cards that have it; heavy.";
+        const int def = graphics_preset_row(rtr_started_with() && g_page_in_game ? GPRESET_CONSOLE_RT : GPRESET_ORIGINAL, kind);
+        if (g_page_in_game) {  // (Custom is only shown: it can't be picked)
+            static int shown = -1;
+            bool avail[GPRESET_COUNT + 1];
+            for (int i = 0; i < np; i++) avail[i] = true;
+            avail[np] = false;
+            static std::string d2;
+            d2 = tr(desc);
+            if (rtr_supported()) d2 = d2 + "\n\n" + tr("Ray tracing is changed on the Savage Wind start screen, with the game closed.");
+            if (opt_choice_avail("Graphics preset", &cur, &shown, names, avail, np + 1, def, d2.c_str(), false))
+                graphics_preset_apply(graphics_preset_id(cur, kind));
+        } else if (opt_choice("Graphics preset", &cur, names, np + 1, def, desc, false))
+            graphics_preset_apply(graphics_preset_id(cur, kind));
+        rt_cost_note();
     }
     draw_vram_bar();
+    opt_toggle("Transparent graphics menu", &g_settings.transparent_gfx_menu, false,
+               "Keep the game visible behind the in-game menu while adjusting Video, Colour, and HDR settings.");
+    opt_section("Display");
     bool fs = g_settings.fullscreen;
     if (opt_toggle("Fullscreen", &fs, false, "Fills the screen. Also: F11, Alt+Enter or Cmd+Ctrl+F.")) {
         g_settings.fullscreen = fs;
@@ -1126,7 +1183,7 @@ static void tab_display(void) {
             uds += std::string("\n\n") + tr("AMD FSR 4: like FSR 3, but AMD's machine learning rebuilds the image. For AMD Radeon "
                                               "graphics cards on Windows. Sharpening sets its own sharpening.");
         uds += std::string("\n\n") + tr("NVIDIA DLSS: like FSR 3, but NVIDIA's machine learning rebuilds the image. For NVIDIA "
-                                          "RTX graphics cards on Windows, with NVIDIA's DLSS library, which Savage Wind "
+                                          "RTX graphics cards on Windows and Linux, with NVIDIA's DLSS library, which Savage Wind "
                                           "Configuration downloads.") +
                " " + tr("Its DLAA mode keeps the full resolution and only smooths edges.");  // (own key: the one above keeps its translations)
         if (upscaler_available(UPSCALE_XESS))  // (its own paragraph: the ones above keep their translations)
@@ -1147,9 +1204,11 @@ static void tab_display(void) {
         for (int i = 0; i < NU; i++) if (ups_value[i] == UPSCALE_DEFAULT) udef = i;
         if (opt_choice_avail("Upscaler", &ui, &shown, ups, avail, NU, udef, ud))
             g_settings.upscaler = ups_value[ui], render_scale_fit();  // (FSR 3 / 4, XeSS, DLSS: up to 100%)
-        // its mode (AMD's scale factors, or Dynamic: the dynamic resolution), one step in; greyed when the upscaler
-        // is off
-        bool modes_ok = upscale_modes_available();
+        // The highlight can sit on a greyed technology that was not stored. The mode row follows that highlight:
+        // Off and grey while we don't have it; its presets once an enabled one is chosen.
+        int preview = shown >= 0 && shown < NU ? ups_value[shown] : g_settings.upscaler;
+        bool tech_on = upscale_modes_available() && preview != UPSCALE_OFF && upscaler_available(preview);
+        bool modes_ok = tech_on;
         const int nm = UPQ_COUNT;
         std::string mode_names[UPQ_COUNT];
         const char *mn[UPQ_COUNT];
@@ -1159,15 +1218,24 @@ static void tab_display(void) {
             int q = k_upscale_mode_order[i];
             mode_names[i] = modes_ok ? tr(upscale_mode_name(q))
                                      : std::string(tr(upscale_mode_name(q))) + " " + tr("(coming soon)");
+            int rw, rh, bw, bh;  // (the size this mode renders, next to its name, against the window)
+            if (modes_ok && upscale_mode_pixels(q, &rw, &rh, &bw, &bh)) {
+                char extra[64];
+                if (rw == bw && rh == bh) snprintf(extra, sizeof extra, "  (%d x %d)", rw, rh);
+                else snprintf(extra, sizeof extra, "  (%d x %d / %d x %d)", rw, rh, bw, bh);
+                mode_names[i] += extra;
+            }
             mn[i] = mode_names[i].c_str();
             mavail[i] = modes_ok && upscale_mode_offered(q);
             if (q == g_settings.upscale_quality) mi = i;
             if (q == UPQ_QUALITY) mdef = i;
         }
-        float sx, sy;  // the 3D scene's size (BOTW docked: 1600 x 900 times its scale)
-        renderer_get_scene_scale(&sx, &sy);
-        char rendering[100];
-        snprintf(rendering, sizeof rendering, tr("Rendering at %.0f x %.0f."), 1600.0 * sx, 900.0 * sy);
+        int rw, rh, bw, bh;  // the mode now chosen, against Video > Window size (not the scene's last frame)
+        char rendering[160];
+        if (modes_ok && upscale_mode_pixels(g_settings.upscale_quality, &rw, &rh, &bw, &bh))
+            snprintf(rendering, sizeof rendering, tr("Renders at %d x %d of the %d x %d window."), rw, rh, bw, bh);
+        else
+            snprintf(rendering, sizeof rendering, "%s", "");
         // (the first mode by the name the row gives it: DLAA with DLSS)
         std::string md = std::string(upscale_mode_is_dlaa(UPQ_NATIVE)
                                          ? tr("How much smaller the game renders before the upscaler brings it to the "
@@ -1179,11 +1247,19 @@ static void tab_display(void) {
                                               "Smaller is faster and softer.")) +
                          "\n\n" + tr("Dynamic: renders the 3D scene smaller when frames are slow, sharper when they "
                                      "aren't; stays full size where that gains nothing.") +
-                         "\n\n" + (modes_ok ? rendering : tr("Coming in a later version."));
+                         (!modes_ok ? std::string("\n\n") + tr("Coming in a later version.")
+                                    : rendering[0] ? std::string("\n\n") + rendering : std::string());
         opt_indent(1);
-        if (g_settings.upscaler == UPSCALE_OFF) opt_disable_next();
-        static int mshown = -1;
-        if (opt_choice_avail("Upscaler mode", &mi, &mshown, mn, mavail, nm, mdef, md.c_str()))
+        static int mshown = -1, mode_for = -2;
+        if (mode_for != preview) mode_for = preview, mshown = -1;  // (the list changes: DLAA appears with DLSS)
+        if (!tech_on) {
+            const char *off_names[] = {"Off"};
+            bool off_avail = false;
+            int z = 0;
+            opt_disable_next();
+            opt_choice_avail("Upscaler mode", &z, &mshown, off_names, &off_avail, 1, 0,
+                             "Only with an upscaler: choose one above first.");
+        } else if (opt_choice_avail("Upscaler mode", &mi, &mshown, mn, mavail, nm, mdef, md.c_str()))
             g_settings.upscale_quality = k_upscale_mode_order[mi], render_scale_fit();  // (Native, DLAA: 100%)
         opt_indent(-1);
     }
@@ -1220,38 +1296,6 @@ static void tab_display(void) {
         opt_choice("Stars", &g_settings.stars, stars, STARS_COUNT, STARS_BRIGHTEST,
                    "How bright the night sky's stars are. Original: as the game draws them. From the next start.", false);
     }
-    {   // Ray tracing (vulkan/raytrace.c), as the game's Options screen's rows
-        bool can = rtr_supported();
-        const char *no = "Your graphics card doesn't support ray tracing.";
-        opt_section("Ray tracing");
-        if (!can) opt_disable_next();
-        opt_toggle("Ray tracing", &g_settings.rt, false,
-                   can ? "Traces rays for the effects below. Needs a graphics card with ray tracing; heavy. From the next start." : no);
-        bool sub = can && g_settings.rt;
-        if (!sub) opt_disable_next();
-        opt_toggle("Ray-traced shadows", &g_settings.rt_shadows, true,
-                   can ? "The sun's shadows traced: sharp where things touch, soft further away. From the next start." : no);
-        if (!sub) opt_disable_next();
-        opt_toggle("Ray-traced reflections", &g_settings.rt_reflections, true, can ? "Water reflects the world around it, and Link. From the next start." : no);
-        if (!sub) opt_disable_next();
-        opt_toggle("Reflections on opaque surfaces", &g_settings.rt_opaque, true, can ? "Shiny materials the game gives no reflection, such as metal gear, reflect what is around them. Turning it on: from the next start." : no);
-        if (!sub) opt_disable_next();
-        opt_toggle("Ray-traced indirect light", &g_settings.rt_indirect, true, can ? "Light bounces off nearby surfaces: sunlit walls and ground tint and brighten the shade around them. Turning it on: from the next start." : no);
-        if (!sub) opt_disable_next();
-        opt_toggle("Off-screen reflections", &g_settings.rt_offscreen, true,
-                   can ? "Also reflects what the camera saw before and no longer shows. About 170 MB of video memory. Turning it on: from the next start." : no);
-        static const char *const samples[4] = {"1", "2", "4", "8"};
-        if (!sub) opt_disable_next();
-        opt_choice("Ray tracing samples", &g_settings.rt_samples, samples, 4, 2, can ? "Rays per pixel for the traced shadows and reflections. More: smoother, slower." : no, false);
-        static const char *const res[2] = {"Half size", "Full size"};
-        if (!sub) opt_disable_next();
-        opt_choice("Ray tracing resolution", &g_settings.rt_resolution, res, 2, 0, can ? "The size the reflections are traced at. Full size: sharper, with four times the rays. From the next start." : no, false);
-        static const char *const dist[3] = {"Near", "Medium", "Far"};
-        if (!sub) opt_disable_next();
-        opt_choice("Ray tracing distance", &g_settings.rt_distance, dist, 3, 2,
-                   can ? "How far from the camera the effects are traced. Beyond it, the game's own shadows and reflections. Nearer: faster." : no, false);
-    }
-#endif
     {   // supersampling (nvn/output_scale.c): applies at once
         // (FSR 3 / 4, XeSS, DLSS: up to 100%, in Native and DLAA 100%: output_scale.c render_scale_offered; the sentence
         //  on its own, the first keeps its translations)
@@ -1364,6 +1408,43 @@ static void tab_display(void) {
             g_settings.sharper_menus = cur * 2;
     }
     // Advanced (vulkan/exec.c: bloom's and the distance blur's draws; CMD_REPORT_COUNTER: dynamic resolution)
+    {   // Ray tracing (vulkan/raytrace.c), as the game's Options screen's rows; a section of its own after Rendering's rows
+        // (in the middle of them, the folding sections put Render scale to Sharper menus under it)
+        // In game (the F1 menu) every row is greyed: the game runs with ray tracing as it started; the start screen
+        // changes it, and PLAY then starts the game again with it (main.c, #1363)
+        bool can = rtr_supported() && !g_page_in_game;
+        const char *no = !rtr_supported() ? "Your graphics card doesn't support ray tracing."
+                                          : "Ray tracing is changed on the Savage Wind start screen, with the game closed.";
+        opt_section("Ray tracing");
+        rt_cost_note();
+        if (!can) opt_disable_next();
+        opt_toggle("Ray tracing", &g_settings.rt, false,
+                   can ? "Traces rays for the effects below. Needs a graphics card with ray tracing; heavy. From the next start." : no);
+        bool sub = can && g_settings.rt;
+        if (!sub) opt_disable_next();
+        opt_toggle("Ray-traced shadows", &g_settings.rt_shadows, true,
+                   can ? "The sun's shadows traced: sharp where things touch, soft further away. From the next start." : no);
+        if (!sub) opt_disable_next();
+        opt_toggle("Ray-traced reflections", &g_settings.rt_reflections, true, can ? "Water reflects the world around it, and Link. From the next start." : no);
+        if (!sub) opt_disable_next();
+        opt_toggle("Reflections on opaque surfaces", &g_settings.rt_opaque, true, can ? "Shiny materials the game gives no reflection, such as metal gear, reflect what is around them. Turning it on: from the next start." : no);
+        if (!sub) opt_disable_next();
+        opt_toggle("Ray-traced indirect light", &g_settings.rt_indirect, true, can ? "Light bounces off nearby surfaces: sunlit walls and ground tint and brighten the shade around them. Turning it on: from the next start." : no);
+        if (!sub) opt_disable_next();
+        opt_toggle("Off-screen reflections", &g_settings.rt_offscreen, true,
+                   can ? "Also reflects what the camera saw before and no longer shows. About 170 MB of video memory. Turning it on: from the next start." : no);
+        static const char *const samples[4] = {"1", "2", "4", "8"};
+        if (!sub) opt_disable_next();
+        opt_choice("Ray tracing samples", &g_settings.rt_samples, samples, 4, 2, can ? "Rays per pixel for the traced shadows and reflections. More: smoother, slower." : no, false);
+        static const char *const res[2] = {"Half size", "Full size"};
+        if (!sub) opt_disable_next();
+        opt_choice("Ray tracing resolution", &g_settings.rt_resolution, res, 2, 0, can ? "The size the reflections are traced at. Full size: sharper, with four times the rays. From the next start." : no, false);
+        static const char *const dist[3] = {"Near", "Medium", "Far"};
+        if (!sub) opt_disable_next();
+        opt_choice("Ray tracing distance", &g_settings.rt_distance, dist, 3, 2,
+                   can ? "How far from the camera the effects are traced. Beyond it, the game's own shadows and reflections. Nearer: faster." : no, false);
+    }
+#endif
     opt_section("Advanced");
     // HDR options (settings.h HDR_*: runtime/nvn/vulkan/device.c hdr_wanted): the switch and everything it sets,
     // folded away until opened
@@ -1374,12 +1455,24 @@ static void tab_display(void) {
     if (hdr_open) {
         opt_indent(1);
         {   // HDR (settings.h HDR_*: runtime/nvn/vulkan/device.c hdr_wanted)
-            static const char *const names[HDR_COUNT] = {"Automatic", "On", "Off"};
-            opt_choice("HDR", &g_settings.hdr, names, HDR_COUNT, HDR_AUTO,
-                       "Automatic: HDR while your display is in HDR; the scene keeps detail brighter than white. On: "
-                       "always HDR. Off: always standard (SDR). HDR setting changes apply immediately; switching HDR "
-                       "itself takes effect after a restart.",
-                       false);
+            static const char *const base[HDR_COUNT] = {"Automatic", "On", "Off"};
+            static char labels[HDR_COUNT][48];
+            const char *names[HDR_COUNT];
+            char output[64];
+            snprintf(output, sizeof output, tr("Output: %s."), vk_hdr_output_name());
+            for (int i = 0; i < HDR_COUNT; i++) {
+                if (i == g_settings.hdr)
+                    snprintf(labels[i], sizeof labels[i], "%s  (%s)", tr(base[i]), vk_hdr_output_name());
+                else
+                    snprintf(labels[i], sizeof labels[i], "%s", tr(base[i]));
+                names[i] = labels[i];
+            }
+            std::string hdr_desc = std::string(tr("Automatic: HDR while your display is in HDR; the scene keeps detail "
+                                                  "brighter than white. On: always HDR. Off: always standard (SDR). HDR "
+                                                  "setting changes apply immediately; switching HDR itself takes effect "
+                                                  "after a restart.")) +
+                                   " " + output;
+            opt_choice("HDR", &g_settings.hdr, names, HDR_COUNT, HDR_AUTO, hdr_desc.c_str(), false);
             const bool hdr_off = g_settings.hdr == HDR_OFF;
             auto hdr_sub = [hdr_off]() { if (hdr_off) opt_disable_next(); };
             opt_indent(1);
@@ -1539,8 +1632,6 @@ static void tab_display(void) {
         if (!g_settings.grass) opt_disable_next();
         opt_toggle("Ground cover", &g_settings.grass_quads, true,
                    "Distant grass ground-cover layer. Off: keeps near grass blades only.");
-        opt_toggle("Fixed high LOD", &g_settings.fixed_lod, false,
-                   "Keep high-detail models at distance instead of switching to simplified LODs.");
         if (!g_settings.grass) opt_disable_next();
         opt_choice("Grass distance", &g_settings.grass_distance, gd_names, GRASS_DIST_COUNT, GRASS_DIST_FOLLOW,
                    "How far out grass blades and ground cover are drawn. Follow draw distance matches Draw distance; "
@@ -1645,9 +1736,28 @@ static void hud_rows(void) {
     opt_toggle("Hide action prompts", &g_settings.hud_hide_prompts, false, "Hides the on-screen button prompts during play.");
 }
 
+static int64_t current_play_seconds(void) {
+    int64_t live = ach_live_play_seconds();
+    if (live >= 0) return live;
+    static int cached_serial = -1;
+    static int64_t cached_sec = -1;
+    int cur = g_open_serial.load();
+    if (cur != cached_serial) {
+        cached_serial = cur;
+        char dir[1100];
+        sp_active_save_dir(NULL, dir, sizeof dir);
+        size_t n = strlen(dir);
+        while (n > 1 && (dir[n - 1] == '/' || dir[n - 1] == '\\')) dir[--n] = 0;
+        std::string save0 = std::string(dir) + "/save_0";
+        cached_sec = sc_latest_play_seconds(save0.c_str());
+    }
+    return cached_sec;
+}
+
 static void tab_gameplay(void) {
     void game_items_f1_rows(int which);
     opt_begin("##gameplay", ImGui::GetFontSize() / 34);
+    opt_fold_sections();  // (a long page: its sections fold)
     opt_section("The game's options");
     gopt_toggle("Invert vertical camera", GOPT_INVERT_Y, "Up on the stick or the mouse looks down, and down looks up.");
     gopt_toggle("Invert horizontal camera", GOPT_INVERT_X, "Left on the stick or the mouse turns right, and right turns left.");
@@ -1685,6 +1795,15 @@ static void tab_gameplay(void) {
     if (opt_button("Restore the game's defaults", "Sets these options back to the game's own defaults."))
         game_opt_defaults();
     opt_section("Savage Wind");
+    if (g_page_in_game) {
+        int64_t ps = current_play_seconds();
+        if (ps >= 0) {
+            char pbuf[48];
+            snprintf(pbuf, sizeof pbuf, tr("%d h %02d min"), (int)(ps / 3600), (int)(ps % 3600 / 60));
+            opt_disable_next();
+            opt_action("Save play time", pbuf, "Total play time recorded in the active save.");
+        }
+    }
     game_items_f1_rows(0);
     opt_section("HUD");
     hud_rows();
@@ -1758,6 +1877,8 @@ static void cheats_options(void) {
     opt_toggle("Free sprint out of combat", &g_settings.free_sprint, false,
                "Sprinting takes no stamina while no enemy is fighting you. Once the battle music starts, sprinting "
                "costs stamina again.");
+    opt_toggle("Runes no cooldown", &g_settings.rune_no_cd, false,
+               "The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.");
     {   // the four champion abilities: a row that opens to their four switches
         static bool open = false;
         if (opt_action("Unlock champion abilities", open ? "-" : "+",
@@ -1927,7 +2048,8 @@ static void tab_language(bool in_game) {
     if (opt_choice("Text", &text, tnames, language_text_count(), 0, d1, false)) g_settings.text_language = text;
     opt_choice("Voices", &g_settings.voice_language, vnames, g_nvoice_languages, 0, d2, false);
     if (in_game && language_pending() &&
-        opt_button("Restart now", "Starts the game again with these languages. Progress since your last save is lost.")) {
+        opt_action_button("Restart now", "", "Starts the game again with these languages. Progress since your last save is lost.",
+                          OPT_BUTTON_PRIMARY)) {
         settings_save();
         rt_request_reboot(1);  // (RT_REBOOT_GAME: boot again at once)
     }
@@ -1952,7 +2074,9 @@ static void tab_quit(float scale, bool in_game) {
         if (opt_action("Quit to Start Screen", "", in_game ? d1 : "You're on the start screen.")) ask = 1;
         if (opt_action("Quit to Desktop", "", d2)) ask = 2;
     } else {
-        if (opt_action(ask == 1 ? "Yes, quit to Start Screen" : "Yes, quit to Desktop", "", ask == 1 ? d1 : d2)) {
+        // (in game it loses the progress since the last save: red, as a delete)
+        if (opt_action_button(ask == 1 ? "Yes, quit to Start Screen" : "Yes, quit to Desktop", "", ask == 1 ? d1 : d2,
+                              in_game ? OPT_BUTTON_DANGER : OPT_BUTTON_PRIMARY)) {
             settings_save();
             if (ask == 1) {
                 rt_request_reboot(2);
@@ -2019,20 +2143,37 @@ static std::string item_desc(const GameItem *it) {
 // game's map (collect_map_draw) while D-pad Down is held.
 static void cheats_collectibles(void) {
     bool map_ok = !strcmp(g_game_version, "1.9.0");  // (the map's offsets are 1.9.0's)
-    if (!map_ok) opt_disable_next();
     int key = g_bind_key[BIND_DOWN];  // (the keyboard's key for D-pad Down, as bound in Controls)
-    char desc[768];
-    if (key) snprintf(desc, sizeof desc, tr("Hold D-pad Down or %s on the game's map to see faint circles around the Korok "
-                                            "seeds and shrines you haven't found yet, and how many the region under the "
-                                            "cursor has. Only in regions whose tower you have activated."),
-                      tr(bind_key_label(key)));
-    opt_toggle("Collectible hints on the map", &g_settings.collectibles_map, false,
-               !map_ok ? "Faint circles around the Korok seeds and shrines you haven't found yet, on the game's map. "
+    char desc_k[768], desc_s[768];
+    if (key) {
+        const char *kname = tr(bind_key_label(key));
+        snprintf(desc_k, sizeof desc_k,
+                 tr("Hold D-pad Down or %s on the game's map to see faint circles around the Korok seeds you haven't "
+                    "found yet, and how many the region under the cursor has. Only in regions whose tower you have "
+                    "activated."),
+                 kname);
+        snprintf(desc_s, sizeof desc_s,
+                 tr("Hold D-pad Down or %s on the game's map to see faint circles around the shrines you haven't "
+                    "found yet, and how many the region under the cursor has. Only in regions whose tower you have "
+                    "activated."),
+                 kname);
+    }
+    if (!map_ok) opt_disable_next();
+    opt_toggle("Korok hints on the map", &g_settings.collectibles_map_koroks, false,
+               !map_ok ? "Faint circles around the Korok seeds you haven't found yet, on the game's map. "
                          "Needs version 1.9.0 of the game."
-               : key ? desc
-                     : "Hold D-pad Down on the game's map to see faint circles around the Korok seeds and shrines you "
-                       "haven't found yet, and how many the region under the cursor has. Only in regions whose tower "
-                       "you have activated.");
+               : key ? desc_k
+                     : "Hold D-pad Down on the game's map to see faint circles around the Korok seeds you haven't "
+                       "found yet, and how many the region under the cursor has. Only in regions whose tower you "
+                       "have activated.");
+    if (!map_ok) opt_disable_next();
+    opt_toggle("Shrine hints on the map", &g_settings.collectibles_map_shrines, false,
+               !map_ok ? "Faint circles around the shrines you haven't found yet, on the game's map. "
+                         "Needs version 1.9.0 of the game."
+               : key ? desc_s
+                     : "Hold D-pad Down on the game's map to see faint circles around the shrines you haven't "
+                       "found yet, and how many the region under the cursor has. Only in regions whose tower you "
+                       "have activated.");
 }
 
 // The Cheats tab (in game only): any of the game's items, in any amount, into the pouch through the game's own item
@@ -2214,6 +2355,8 @@ static void tab_teleport(void) {
 }
 
 static void tab_about(void) {
+    float scale = ImGui::GetFontSize() / 34;
+    opt_begin_inline("##controls", scale);
     header("Movement");
     toggle("D-pad as left stick", &g_settings.dpad_move);
     hint("The d-pad (and the arrow keys) also move like the left stick while the stick is at rest.");
@@ -2221,6 +2364,8 @@ static void tab_about(void) {
     header("Mouse");
     opt_toggle("PC mouse pointer", &g_settings.pc_cursor, true,
                "Point and click in menus and map. Esc pauses/goes back; F2 frees the cursor.");
+    opt_toggle("Custom cursor", &g_settings.custom_cursor, true,
+               "Use Savage Wind's Sheikah arrow cursor instead of the system cursor.");
     toggle("Mouse camera", &g_settings.mouse_camera);
     hint("The mouse turns the camera. Pointer off: Esc frees it; pointer on: F2 frees it.");
     float sens = roundf(g_settings.mouse_sens * 100);
@@ -2248,6 +2393,8 @@ static void tab_about(void) {
                "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
                "While it's on: F8 or d-pad up changes the filter, [ and ] or d-pad left and right the hour, F7 or "
                "d-pad down saves a picture in the screenshots folder.");
+    opt_toggle("Allow Controller in background", &g_settings.controller_unfocused, false,
+               "Allow Controller use when the game is in the background");
     opt_toggle("Controller camera speed", &g_settings.stick_cam_on, false,
                "The right stick turns the camera faster than the game allows, at the two speeds below.");
     if (g_settings.stick_cam_on) {
@@ -2259,6 +2406,14 @@ static void tab_about(void) {
                        "100% is the game's own speed."))
             g_settings.stick_cam_y = (int)cy;
     }
+    float dz_l = roundf(g_settings.stick_deadzone[0] * 100);
+    if (opt_slider("Left stick dead zone", &dz_l, 0, 50, 1, STICK_DEADZONE_DEFAULT * 100, "%g%%",
+                   "How far the stick must move before it counts. Raise it if the stick drifts."))
+        g_settings.stick_deadzone[0] = dz_l / 100.0f;
+    float dz_r = roundf(g_settings.stick_deadzone[1] * 100);
+    if (opt_slider("Right stick dead zone", &dz_r, 0, 50, 1, STICK_DEADZONE_DEFAULT * 100, "%g%%",
+                   "How far the stick must move before it counts. Raise it if the stick drifts."))
+        g_settings.stick_deadzone[1] = dz_r / 100.0f;
     opt_toggle("Toggle shield / focus (ZL)", &g_settings.toggle_zl, false,
                "Press ZL once in play to hold your shield or lock on; press ZL again to release.");
     static const char *const guard_modes[] = {"On", "Off", "Hold"};
@@ -2271,14 +2426,13 @@ static void tab_about(void) {
     opt_toggle("Toggle sprint", &g_settings.toggle_sprint, false,
                "Press the sprint button once while moving and Link keeps sprinting until he stops or you press it "
                "again. Not on horseback.");
-    {   // (the rest of the game's Options screen's Controls page: runtime/ui/game_options.mm)
-        void game_items_f1_rows(int which);
-        opt_begin("##controls_more", ImGui::GetFontSize() / 34);
-        opt_section("Prompts and motion");
-        game_items_f1_rows(1);
-        opt_end();
-    }
-    controls_bindings_draw(ImGui::GetFontSize() / 34);
+    ImGui::Spacing();
+    header("Prompts and motion");
+    void game_items_f1_rows(int which);
+    game_items_f1_rows(1);
+    opt_end_inline();
+    ImGui::Spacing();
+    controls_bindings_draw(scale);
     ImGui::Spacing();
     header("Menu");
     ImGui::TextUnformatted(tr("Open / close this menu:  F1, Esc, the controller's Home / Xbox / PlayStation button, or Back + Start"));
@@ -2290,6 +2444,7 @@ static void tab_about(void) {
 // Reboot (runtime/main.c): the game is gone - menu and name dialog close; the ImGui context stays.
 RT_ON_RESET(menu_reset) {
     set_open(false);
+    g_open_serial.fetch_add(1);
     g_kbd = 0;
     osk_cancel();
     pthread_mutex_lock(&q_lock);
@@ -2519,14 +2674,18 @@ static void collect_panel(ImDrawList *dl, int region, const CollectCounts &c, fl
     const char *name = collectibles_region_name(region);
     if (!name) return;
     if (name != named) ui_register_glyphs(name), named = name;
-    bool done = c.koroks == c.koroks_total && c.shrines_found == c.shrines_total;
+    bool show_k = g_settings.collectibles_map_koroks, show_s = g_settings.collectibles_map_shrines;
+    if (!show_k && !show_s) return;
+    int rows = (show_k ? 1 : 0) + (show_s ? 1 : 0);
+    bool done = (!show_k || c.koroks == c.koroks_total) && (!show_s || c.shrines_found == c.shrines_total);
     ImU32 text = done ? collect_col(150, 185, 200, alpha) : collect_col(238, 250, 255, alpha);
     ImU32 glow = done ? collect_col(30, 90, 130, .16f * alpha) : collect_col(40, 170, 255, .2f * alpha);
     ImU32 line = done ? collect_col(150, 185, 200, .82f * alpha) : collect_col(120, 225, 255, .82f * alpha);
     ImU32 icon = done ? collect_col(150, 185, 200, alpha) : collect_col(120, 225, 255, alpha);
     ImU32 row_glow = done ? 0 : collect_col(40, 170, 255, .1f * alpha);
+    float box_h = rows == 1 ? 132.f : 190.f;
     for (int k = 0; k < 3; k++)  // (layers: a soft edge with round corners, as a blurred box)
-        collect_haze(dl, ImVec2(x + (20 - 10 * k) * u, y + (30 - 10 * k) * u), ImVec2(x + (510 + 10 * k) * u, y + (190 + 10 * k) * u),
+        collect_haze(dl, ImVec2(x + (20 - 10 * k) * u, y + (30 - 10 * k) * u), ImVec2(x + (510 + 10 * k) * u, y + (box_h + 10 * k) * u),
                      (30 + 30 * k) * u, collect_col(0, 10, 20, .26f * alpha));
     ImFont *big = collect_font(name, g_menu_font_big);
     float tw = collect_text(dl, big, 70 * u, ImVec2(x, y - 4 * u), text, glow, 9 * u, name);
@@ -2541,8 +2700,12 @@ static void collect_panel(ImDrawList *dl, int region, const CollectCounts &c, fl
     dl->AddRectFilledMultiColor(ImVec2(x1 - q, ly), ImVec2(x1, ly + 2 * u), line, none, none, line);
     const char *labels[2] = {tr("Korok seeds"), tr("Shrines")};
     int found[2] = {c.koroks, c.shrines_found}, total[2] = {c.koroks_total, c.shrines_total};
+    bool enabled[2] = {show_k, show_s};
+    int row = 0;
     for (int i = 0; i < 2; i++) {
-        float ry = y + (120 + i * 58) * u;
+        if (!enabled[i]) continue;
+        float ry = y + (120 + row * 58) * u;
+        row++;
         if (i == 0) collect_leaf(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
         else collect_temple(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
         collect_text(dl, collect_font(labels[i], g_menu_font), 44 * u, ImVec2(x + 62 * u, ry - 2 * u), text, row_glow, 5 * u,
@@ -2639,6 +2802,8 @@ static void collect_map_draw(ImGuiIO &io) {
     float r = COLLECT_R * k0 * s, near = COLLECT_R * COLLECT_R;
     const char *label = NULL;  // (the kind of the circle under the cursor nearest its centre)
     for (int i = 0; i < n; i++) {
+        if ((pts[i].kind == COLLECT_KOROK && !g_settings.collectibles_map_koroks) ||
+            (pts[i].kind == COLLECT_SHRINE && !g_settings.collectibles_map_shrines)) continue;
         float dx, dz;
         collect_offset(pts[i].seed, &dx, &dz);
         float x = pts[i].x + dx, z = pts[i].z + dz;
@@ -3049,6 +3214,7 @@ static UiFonts menu_ui_fonts(void) {
 
 // One page's content, into the current window (in_game: the game is running)
 static void page_body(int id, float scale, bool in_game) {
+    g_page_in_game = in_game;
     switch (id) {
     case 0: tab_display(); break;
     case 1: tab_audio(); break;
@@ -3412,6 +3578,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (!open && !kbd && !sizes && !con) link_health_draw(io, scale);
     if (!open && !kbd && !sizes && !con && bench_hud_visible()) bench_ui_overlay(io.DisplaySize.x, io.DisplaySize.y, scale);
     ach_ui_toasts(io.DisplaySize.x, io.DisplaySize.y, scale);
+#ifndef SW_METAL
+    rt_start_notice();
+#endif
     notice_draw(io, scale);
     if (act_log_enabled()) act_overlay_draw(io, scale);
     if (!open && !kbd && !sizes && !con && (quick_inventory_sort_hint() || quick_drop_hint_state())) quick_inventory_hint_draw(io);
@@ -3420,8 +3589,10 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     gyro_scene_draw(io, gyro_scene, gyro_scene_show && !open && !kbd && !sizes && !con && !input_tilt_active());
 
     if (open) {
-        // dim the game behind the menu
-        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 110));
+        bool gfx_see_through = g_settings.transparent_gfx_menu && g_tab == 0;
+        // dim the game behind the menu unless the player wants a live view behind Video/Colour/HDR
+        if (!gfx_see_through)
+            ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 110));
         // the window: Savage Wind Configuration's layout (SWMM+'s look, ui_theme.h) - a header with the name and a
         // close X (B / Esc too), the sidebar and the page, a bar of hints at the foot. ("Title screen" -
         // rt_request_reboot(RT_REBOOT_TITLE) - is to find a new home; user 2026-10-11.)
@@ -3431,6 +3602,10 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+        if (gfx_see_through) {
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.09f, 0.11f, 0.54f));
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.08f, 0.09f, 0.11f, 0.24f));
+        }
         ImGui::Begin("##menu", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
         ImGui::PopStyleVar(2);
         ImFont *keep_big = g_font_big;  // (the window in the menu's font; header() uses g_font_big)
@@ -3439,8 +3614,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImDrawList *dl = ImGui::GetWindowDrawList();
         ImVec2 wp = ImGui::GetWindowPos();
         float head = 42 * u, foot = 28 * u, r = ImGui::GetStyle().WindowRounding;
-        dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + head), UI_BASE, r, ImDrawFlags_RoundCornersTop);
-        dl->AddRectFilled(ImVec2(wp.x, wp.y + h - foot), ImVec2(wp.x + w, wp.y + h), UI_BASE, r, ImDrawFlags_RoundCornersBottom);
+        ImU32 bar_bg = gfx_see_through ? IM_COL32(0x14, 0x16, 0x1a, 175) : UI_BASE;
+        dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + head), bar_bg, r, ImDrawFlags_RoundCornersTop);
+        dl->AddRectFilled(ImVec2(wp.x, wp.y + h - foot), ImVec2(wp.x + w, wp.y + h), bar_bg, r, ImDrawFlags_RoundCornersBottom);
         {   // header: the wordmark, "Settings", the close X
             float wm_h = 20 * u;
             ui_draw_wordmark(dl, ImVec2(wp.x + 16 * u, wp.y + (head - wm_h) * 0.5f), wm_h, false);
@@ -3478,6 +3654,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::PopFont();
         g_font_big = keep_big;
         ImGui::End();
+        if (gfx_see_through) ImGui::PopStyleColor(2);
         osk_draw(g_font_big, scale);  // (a text field activated with the controller)
     }
 

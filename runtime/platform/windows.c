@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdatomic.h>
@@ -672,12 +673,22 @@ static LONG WINAPI unhandled_filter(EXCEPTION_POINTERS *ep) {
     rt_fault_report(what, fa, ep->ContextRecord->Rip, lr);
 }
 
+// abort() not from FATAL (an uncaught C++ exception, a library's own check): the process ended in ucrtbase with code
+// c0000409 and nothing in the log (#1405). Where it was called from, as for any other crash.
+static void on_abort(int sig) {
+    (void)sig;
+    signal(SIGABRT, SIG_DFL);
+    extern _Noreturn void rt_fatal_trace(void);
+    fprintf(stderr, "FATAL: abort() called (a C++ exception, out of memory or a library's own check)\n");
+}
+
 void plat_crash_handler_install(void) {
     ULONG guarantee = 64 << 10;  // room for the report after a stack overflow
     SetThreadStackGuarantee(&guarantee);
     if (g_report_crashes) return;
     g_report_crashes = true;
     SetUnhandledExceptionFilter(unhandled_filter);
+    signal(SIGABRT, on_abort);
 }
 
 // ---- POSIX shims (win_compat.h)
@@ -685,16 +696,28 @@ static ssize_t prw(int fd, void *buf, size_t n, off_t off, bool write) {
     HANDLE h = (HANDLE)_get_osfhandle(fd);
     if (h == INVALID_HANDLE_VALUE) return -1;
     size_t done = 0;
+    DWORD max = 0x4000000;  // (64 MB a request)
     while (done < n) {
         OVERLAPPED ov = {0};
         uint64_t o = (uint64_t)off + done;
         ov.Offset = (DWORD)o;
         ov.OffsetHigh = (DWORD)(o >> 32);
-        DWORD chunk = n - done > 0x40000000 ? 0x40000000 : (DWORD)(n - done), got = 0;
+        DWORD chunk = n - done > max ? max : (DWORD)(n - done), got = 0;
         BOOL ok = write ? WriteFile(h, (const char *)buf + done, chunk, &got, &ov)
                         : ReadFile(h, (char *)buf + done, chunk, &got, &ov);
         if (!ok) {
-            if (GetLastError() == ERROR_HANDLE_EOF) break;
+            DWORD e = GetLastError();
+            if (e == ERROR_HANDLE_EOF) break;
+            // A big request some drives and drivers turn down for its size alone (an external or network drive: not
+            // enough system resources for one read of a whole pack, #1301): the same bytes in smaller pieces
+            if ((e == ERROR_NO_SYSTEM_RESOURCES || e == ERROR_WORKING_SET_QUOTA || e == ERROR_NOT_ENOUGH_MEMORY ||
+                 e == ERROR_NOT_ENOUGH_QUOTA) && chunk > 0x100000) {
+                max = chunk / 4 > 0x100000 ? chunk / 4 : 0x100000;
+                continue;
+            }
+            fprintf(stderr, "[plat] %s of %lu bytes at %llu failed: Windows error %lu\n", write ? "write" : "read",
+                (unsigned long)chunk, (unsigned long long)o, (unsigned long)e);
+            errno = EIO;
             return done ? (ssize_t)done : -1;
         }
         if (!got) break;

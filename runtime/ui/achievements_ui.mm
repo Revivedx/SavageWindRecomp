@@ -21,14 +21,15 @@
 #include "quick_hint_font.h"
 extern "C" {
 #include "../rt.h"  // (g_romfs_dir)
+#include "../settings.h"
 }
 
 namespace {
 // A panel in the game's own look (its item-get box and its buttons) fades in near the top of the screen (centered),
 // holds, and fades out.
 const double TOAST_SECONDS = 5.5, FADE_IN = 0.30, FADE_OUT = 0.40;
-struct Toast { int index, kind; double start; };  // kind: 0 the achievement, 1 its reward given, 2 no room for it,
-                                                   // 3 in a chest in front of Link
+struct Toast { int index, kind; double start; bool is_progress; unsigned prog_cur, prog_target; };  // kind: 0 the achievement, 1 its reward given, 2 no room for it,
+                                                                                              // 3 in a chest in front of Link
 std::deque<Toast> shown;  // render thread only
 const ImVec4 GOLD(0.93f, 0.76f, 0.33f, 1), GREY(0.62f, 0.62f, 0.60f, 1);
 ImFont *g_title_font, *g_body_font;  // (ach_ui_fonts)
@@ -69,12 +70,36 @@ void pull_new(double now) {
     while (shown.size() < 3 && ((demo_due && !demo_ids.empty()) || ach_toast_take(&i))) {  // (at most 3 at once)
         if (demo_due && !demo_ids.empty()) i = demo_ids.front(), demo_ids.pop_front(), fprintf(stderr, "[achievements] demo toast\n");
         int kind = i >= ACH_TOAST_CHEST ? 3 : i >= ACH_TOAST_WAITING ? 2 : i >= ACH_TOAST_REWARD ? 1 : 0;
-        shown.push_back({i - kind * ACH_TOAST_REWARD, kind, now});
+        shown.push_back({i - kind * ACH_TOAST_REWARD, kind, now, false, 0, 0});
         any = true;
         last |= i >= 0 && i < g_ach_count && g_ach_defs[i].kind == ACH_META;
     }
     if (last) ach_sound_play_final();  // (once for the batch: the last achievement's own, else the game's "Yahaha!")
     else if (any) ach_sound_play();
+}
+
+void poll_progress(double now) {
+    static std::vector<int> prev_cur;
+    static double last_poll = -1.0;
+    if (!g_settings.achievements || !g_settings.ach_progress_popups) {
+        prev_cur.clear();
+        last_poll = -1.0;
+        return;
+    }
+    if (last_poll >= 0.0 && now - last_poll < 0.5) return;
+    last_poll = now;
+    if ((int)prev_cur.size() != g_ach_count) prev_cur.assign(g_ach_count, -1);
+    for (int i = 0; i < g_ach_count; i++) {
+        AchInfo in;
+        ach_info(i, &in);
+        if (!in.def || in.target <= 1 || in.unlocked) { prev_cur[i] = -1; continue; }
+        int c = (int)in.cur;
+        if (prev_cur[i] < 0 || c < prev_cur[i]) { prev_cur[i] = c; continue; }
+        if (c > prev_cur[i]) {
+            prev_cur[i] = c;
+            if (shown.size() < 3) shown.push_back({i, 0, now, true, in.cur, in.target});
+        }
+    }
 }
 float ease_out(float t) { t = 1 - t; return 1 - t * t * t; }
 ImU32 col(float r, float g, float b, float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a)); }
@@ -174,6 +199,7 @@ bool ach_ui_game_fonts(ImFontAtlas *atlas) {
 }
 
 bool ach_ui_active(void) {
+    if (!g_settings.achievements) return false;
     static int demo = -1;  // (SAVAGEWIND_ACH_DEMO: its toasts have to be drawn too, before they are taken; 10 minutes)
     static time_t demo_until;
     if (demo < 0) demo = getenv("SAVAGEWIND_ACH_DEMO") != NULL, demo_until = time(NULL) + 600;
@@ -181,21 +207,42 @@ bool ach_ui_active(void) {
 }
 
 void ach_ui_toasts(float display_w, float display_h, float scale) {
-    (void)display_h;
+    ach_set_enabled(g_settings.achievements);
+    if (!g_settings.achievements) {
+        shown.clear();
+        poll_progress(0.0);
+        return;
+    }
     double now = ImGui::GetTime();
     while (!shown.empty() && now - shown.front().start > TOAST_SECONDS) shown.pop_front();
     pull_new(now);
+    poll_progress(now);
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImFont *font = ImGui::GetFont(), *tf = g_title_font ? g_title_font : font, *bf = g_body_font ? g_body_font : font;
     const float base = ImGui::GetFontSize();
     const float s_head = base * 0.62f, s_name = base * 1.12f, s_desc = base * 0.70f;
-    float y = 64 * scale;  // (resting top of the first panel: below the screen's edge, as the game's own boxes)
-    // a toast's texts: its header, the achievement's name and description, and its reward (in the pouch, or waiting)
-    auto texts = [](const Toast &t, const AchInfo &in, const char **head, const char **name, const char **desc,
+    int style = g_settings.ach_popup_style;
+    if (style < ACH_POPUP_CLASSIC || style >= ACH_POPUP_COUNT) style = ACH_POPUP_CLASSIC;
+    bool bottom_up = style == ACH_POPUP_STEAM || style == ACH_POPUP_XBOX;
+    float y = style == ACH_POPUP_STEAM ? display_h - 24 * scale
+            : style == ACH_POPUP_XBOX ? display_h - 40 * scale
+            : style == ACH_POPUP_PLAYSTATION ? 32 * scale
+            : 64 * scale;
+    // a toast's texts: its header, the achievement's name and description (or progress counter), and its reward
+    auto texts = [](const Toast &t, const AchInfo &in, const char **head, const char **name, std::string &desc,
                     std::string &rew) {
+        if (t.is_progress) {
+            *head = tr("Achievement Progress");
+            *name = tr(in.def->name);
+            char pbuf[64];
+            snprintf(pbuf, sizeof pbuf, "%u / %u — %s", t.prog_cur, t.prog_target, tr(in.def->desc));
+            desc = pbuf;
+            rew.clear();
+            return;
+        }
         *head = tr(t.kind == 3 ? "Reward in a Chest" : t.kind == 2 ? "Reward Waiting" : t.kind == 1 ? "Reward Obtained"
                                                                                                : "Achievement Obtained");
-        *name = tr(in.def->name), *desc = tr(in.def->desc);
+        *name = tr(in.def->name), desc = tr(in.def->desc);
         char items[256];
         rew.clear();
         if (t.kind == 2) rew = tr("No room in the pouch: make some and the reward comes by itself.");
@@ -212,12 +259,12 @@ void ach_ui_toasts(float display_w, float display_h, float scale) {
         AchInfo in;
         ach_info(shown[k].index, &in);
         if (!in.def) continue;
-        const char *head, *name, *desc;
-        std::string rew;
-        texts(shown[k], in, &head, &name, &desc, rew);
+        const char *head, *name;
+        std::string desc, rew;
+        texts(shown[k], in, &head, &name, desc, rew);
         float tw = std::max(pick(g_game_body, bf, head)->CalcTextSizeA(s_head, FLT_MAX, 0, head).x,
                             std::max(pick(g_game_title, tf, name)->CalcTextSizeA(s_name, FLT_MAX, 0, name).x,
-                                     pick(g_game_body, bf, desc)->CalcTextSizeA(s_desc, FLT_MAX, 0, desc).x));
+                                     pick(g_game_body, bf, desc.c_str())->CalcTextSizeA(s_desc, FLT_MAX, 0, desc.c_str()).x));
         if (!rew.empty()) tw = std::max(tw, pick(g_game_body, bf, rew.c_str())->CalcTextSizeA(s_desc, FLT_MAX, 0, rew.c_str()).x);
         all_w = std::max(all_w, (16 + 76 + 18) * scale + tw + 16 * 1.6f * scale);
     }
@@ -225,13 +272,13 @@ void ach_ui_toasts(float display_w, float display_h, float scale) {
         AchInfo in;
         ach_info(shown[k].index, &in);
         if (!in.def) continue;
-        const char *head, *name, *desc;
-        std::string rew;
-        texts(shown[k], in, &head, &name, &desc, rew);
-        ImFont *hf = pick(g_game_body, bf, head), *nf = pick(g_game_title, tf, name), *df = pick(g_game_body, bf, desc);
+        const char *head, *name;
+        std::string desc, rew;
+        texts(shown[k], in, &head, &name, desc, rew);
+        ImFont *hf = pick(g_game_body, bf, head), *nf = pick(g_game_title, tf, name), *df = pick(g_game_body, bf, desc.c_str());
         ImFont *rf = pick(g_game_body, bf, rew.c_str());
         ImVec2 sh = hf->CalcTextSizeA(s_head, FLT_MAX, 0, head), sn = nf->CalcTextSizeA(s_name, FLT_MAX, 0, name),
-               sd = df->CalcTextSizeA(s_desc, FLT_MAX, 0, desc);
+               sd = df->CalcTextSizeA(s_desc, FLT_MAX, 0, desc.c_str());
         ImVec2 sr = rew.empty() ? ImVec2(0, 0) : rf->CalcTextSizeA(s_desc, FLT_MAX, 0, rew.c_str());
         float rgap = rew.empty() ? 0 : 4 * scale;  // (the reward line, under the description)
         ImTextureID pic = ach_icon(in.def->id);  // (the player's picture for it, if there is one)
@@ -240,31 +287,50 @@ void ach_ui_toasts(float display_w, float display_h, float scale) {
         float w = std::max(pad + icon + gap + text_w + pad * 1.6f, all_w);
         float h = std::max(pad + sh.y + 2 * scale + sn.y + 4 * scale + sd.y + rgap + sr.y + pad, icon + 2 * pad);
 
-        // in: a fade, coming down a little; out: a fade
+        // in: a fade, coming down/up a little; out: a fade
         double age = now - shown[k].start, left = TOAST_SECONDS - age;
         float a = age < FADE_IN ? ease_out((float)(age / FADE_IN)) : left < FADE_OUT ? (float)(left / FADE_OUT) : 1.0f;
         a = std::clamp(a, 0.0f, 1.0f);
-        float drop = age < FADE_IN ? (1 - ease_out((float)(age / FADE_IN))) * 10 * scale : 0;
-        float x0 = floorf((display_w - w) * 0.5f), x1 = x0 + w, y0 = floorf(y - drop), y1 = y0 + h;
+        float slide = age < FADE_IN ? (1 - ease_out((float)(age / FADE_IN))) * 10 * scale : 0;
+        float x0 = style == ACH_POPUP_STEAM ? floorf(display_w - w - 24 * scale)
+                 : style == ACH_POPUP_PLAYSTATION ? floorf(24 * scale)
+                 : floorf((display_w - w) * 0.5f);
+        float base_y = bottom_up ? y - h : y;
+        float y0 = floorf(bottom_up ? base_y + slide : base_y - slide);
+        float x1 = x0 + w, y1 = y0 + h;
 
-        // the panel: translucent black with square corners, a thin pale frame and a fainter one just inside it (the
-        // game's buttons), and short bright marks on its corners (its item box)
-        float th = std::max(1.0f, 1.2f * scale), r = 2 * scale;
-        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col(0, 0, 0, 0.72f * a), r);
-        dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x1, y0 + h * 0.5f), col(1, 1, 1, 0.035f * a),
-                                    col(1, 1, 1, 0.035f * a), col(1, 1, 1, 0), col(1, 1, 1, 0));
-        glyph_rain(dl, ImVec2(x0, y0), ImVec2(x1, y1), (float)age, a, scale);
-        dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), col(0.86f, 0.85f, 0.78f, 0.55f * a), r, 0, th);
-        float in4 = 4 * scale;
-        dl->AddRect(ImVec2(x0 + in4, y0 + in4), ImVec2(x1 - in4, y1 - in4), col(0.86f, 0.85f, 0.78f, 0.16f * a), 0, 0, th);
-        ImU32 mark = col(0.97f, 0.96f, 0.90f, 0.85f * a);
-        float m = 9 * scale, mt = std::max(1.0f, 1.6f * scale);
-        const ImVec2 corner[4] = {{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}};
-        for (int c = 0; c < 4; c++) {
-            float dx = c & 1 ? -m : m, dy = c & 2 ? -m : m;
-            ImVec2 p = corner[c];
-            dl->AddLine(p, ImVec2(p.x + dx, p.y), mark, mt);
-            dl->AddLine(p, ImVec2(p.x, p.y + dy), mark, mt);
+        float th = std::max(1.0f, 1.2f * scale);
+        if (style == ACH_POPUP_STEAM) {
+            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col(0.11f, 0.16f, 0.22f, 0.94f * a), 4 * scale);
+            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + 4 * scale, y1), col(0.40f, 0.75f, 0.96f, a), 2 * scale);
+            dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), col(0.32f, 0.44f, 0.58f, 0.65f * a), 4 * scale, 0, th);
+        } else if (style == ACH_POPUP_PLAYSTATION) {
+            float r = h * 0.45f;
+            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col(0.10f, 0.11f, 0.14f, 0.92f * a), r);
+            dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), col(0.75f, 0.85f, 1.0f, 0.45f * a), r, 0, th);
+        } else if (style == ACH_POPUP_XBOX) {
+            float r = h * 0.48f;
+            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col(0.08f, 0.10f, 0.09f, 0.94f * a), r);
+            dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), col(0.06f, 0.49f, 0.06f, 0.85f * a), r, 0, th * 1.4f);
+        } else {
+            // Classic: translucent black with square corners, Sheikah glyph rain, double frame, corner marks
+            float r = 2 * scale;
+            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col(0, 0, 0, 0.72f * a), r);
+            dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x1, y0 + h * 0.5f), col(1, 1, 1, 0.035f * a),
+                                        col(1, 1, 1, 0.035f * a), col(1, 1, 1, 0), col(1, 1, 1, 0));
+            glyph_rain(dl, ImVec2(x0, y0), ImVec2(x1, y1), (float)age, a, scale);
+            dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), col(0.86f, 0.85f, 0.78f, 0.55f * a), r, 0, th);
+            float in4 = 4 * scale;
+            dl->AddRect(ImVec2(x0 + in4, y0 + in4), ImVec2(x1 - in4, y1 - in4), col(0.86f, 0.85f, 0.78f, 0.16f * a), 0, 0, th);
+            ImU32 mark = col(0.97f, 0.96f, 0.90f, 0.85f * a);
+            float m = 9 * scale, mt = std::max(1.0f, 1.6f * scale);
+            const ImVec2 corner[4] = {{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}};
+            for (int c = 0; c < 4; c++) {
+                float dx = c & 1 ? -m : m, dy = c & 2 ? -m : m;
+                ImVec2 p = corner[c];
+                dl->AddLine(p, ImVec2(p.x + dx, p.y), mark, mt);
+                dl->AddLine(p, ImVec2(p.x, p.y + dy), mark, mt);
+            }
         }
 
         // the picture on the left, on a soft glow
@@ -272,8 +338,11 @@ void ach_ui_toasts(float display_w, float display_h, float scale) {
         float text_h = sh.y + 2 * scale + sn.y + 4 * scale + sd.y + rgap + sr.y, gx = x0 + pad;
         float cx = gx + icon * 0.5f, cy = y0 + h * 0.5f, ir = icon * 0.5f;
         float pulse = 0.5f + 0.5f * sinf((float)age * 2.4f);
+        ImVec4 glow_c = style == ACH_POPUP_XBOX ? ImVec4(0.15f, 0.78f, 0.25f, (0.14f + 0.03f * pulse) * a)
+                      : style == ACH_POPUP_STEAM ? ImVec4(0.40f, 0.75f, 0.96f, (0.10f + 0.02f * pulse) * a)
+                      : ImVec4(0.62f, 0.90f, 1.0f, (0.05f + 0.015f * pulse) * a);
         for (int i = 6; i >= 1; i--)
-            dl->AddCircleFilled(ImVec2(cx, cy), ir * (0.35f + 0.13f * i), col(0.62f, 0.90f, 1.0f, (0.05f + 0.015f * pulse) * a), 40);
+            dl->AddCircleFilled(ImVec2(cx, cy), ir * (0.35f + 0.13f * i), ImGui::ColorConvertFloat4ToU32(glow_c), 40);
         if (pic) {
             float pr = ir * 0.86f;
             dl->AddImage(pic, ImVec2(cx - pr, cy - pr), ImVec2(cx + pr, cy + pr), ImVec2(0, 0), ImVec2(1, 1), col(1, 1, 1, a));
@@ -286,14 +355,26 @@ void ach_ui_toasts(float display_w, float display_h, float scale) {
 
         // the text: a small header, the name large in the game's slanted title face, the description in its body text
         float tx = gx + icon + gap, ty = y0 + floorf((h - text_h) * 0.5f);
-        dl->AddText(hf, s_head, ImVec2(tx, ty), col(0.93f, 0.85f, 0.55f, a), head);
+        ImU32 head_col = style == ACH_POPUP_XBOX ? col(0.50f, 0.92f, 0.50f, a)
+                       : style == ACH_POPUP_STEAM ? col(0.45f, 0.80f, 0.98f, a)
+                       : col(0.93f, 0.85f, 0.55f, a);
+        dl->AddText(hf, s_head, ImVec2(tx, ty), head_col, head);
         float ny = ty + sh.y + 2 * scale;
         slanted_text(dl, nf, s_name, ImVec2(tx + 1.5f * scale, ny + 1.5f * scale), col(0, 0, 0, 0.8f * a), name);  // (shadow)
         slanted_text(dl, nf, s_name, ImVec2(tx, ny), col(1, 1, 1, a), name);
-        dl->AddText(df, s_desc, ImVec2(tx, ny + sn.y + 4 * scale), col(0.90f, 0.90f, 0.86f, a), desc);
+        dl->AddText(df, s_desc, ImVec2(tx, ny + sn.y + 4 * scale), col(0.90f, 0.90f, 0.86f, a), desc.c_str());
         if (!rew.empty())  // (in the header's gold)
             dl->AddText(rf, s_desc, ImVec2(tx, ny + sn.y + 4 * scale + sd.y + rgap), col(0.93f, 0.85f, 0.55f, a), rew.c_str());
-        y = y0 + drop + h + 10 * scale;  // (the next one rests below this one)
+        if (shown[k].is_progress && shown[k].prog_target > 0) {
+            float frac = std::clamp((float)shown[k].prog_cur / (float)shown[k].prog_target, 0.0f, 1.0f);
+            float pad_b = (style == ACH_POPUP_PLAYSTATION || style == ACH_POPUP_XBOX) ? h * 0.35f : 6 * scale;
+            float bw = (x1 - x0) - 2 * pad_b;
+            if (bw > 4 * scale) {
+                dl->AddRectFilled(ImVec2(x0 + pad_b, y1 - 5 * scale), ImVec2(x0 + pad_b + bw, y1 - 2 * scale), col(1, 1, 1, 0.14f * a), 1 * scale);
+                dl->AddRectFilled(ImVec2(x0 + pad_b, y1 - 5 * scale), ImVec2(x0 + pad_b + bw * frac, y1 - 2 * scale), head_col, 1 * scale);
+            }
+        }
+        y = bottom_up ? base_y - 10 * scale : base_y + h + 10 * scale;
     }
 }
 
@@ -302,6 +383,10 @@ void ach_ui_tab(void) {
     ImGui::TextColored(GOLD, "%s  %d / %d", tr("Achievements unlocked"), ach_unlocked_total(), total);
     ImGui::TextColored(GREY, "%s", tr("They unlock as you play. Each save has its own and they're only announced once: a new game starts from zero. Some give a reward, once for each save."));
     ImGui::Spacing();
+    if (!g_settings.achievements) {
+        ImGui::TextColored(GREY, "%s", tr("Achievements are turned off in Gameplay settings."));
+        ImGui::Spacing();
+    }
     for (int i = 0; i < total; i++) {
         AchInfo in;
         ach_info(i, &in);
@@ -325,6 +410,10 @@ void ach_ui_tab(void) {
             char line[320];
             snprintf(line, sizeof line, tr("Reward: %s"), items);
             ImGui::TextColored(GOLD, "    %s", line);
+            if (ach_reward_claimable(i)) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton(tr("Claim reward"))) ach_reward_claim(i);
+            }
         }
         if (in.unlocked && in.at > 0) {
             char when[64] = "";
