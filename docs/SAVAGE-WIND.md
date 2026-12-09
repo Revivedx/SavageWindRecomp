@@ -1588,8 +1588,8 @@ Pendiente:
      - `SAVAGEWIND_DEBUG_PASS_FROM=<n>`, `SAVAGEWIND_DEBUG_PASS_TO=<n>` y `SAVAGEWIND_DEBUG_MAIN_ONLY=1` (con el
        frame de depuración, F9 en modo desarrollador, `SAVAGEWIND_DEV=1`): guarda solo esos pases y solo el primer target de cada uno. Con
        `SAVAGEWIND_DEBUG_FRAMES=<n>`, n frames seguidos (`build/pass_<frame>_NNN.png`).
-     - F12: guarda una imagen del juego de cada dos en `build/frames/rec_N.png` hasta el siguiente F12, para ver
-       parpadeos de un frame (el juego va más lento mientras graba).
+     - Ctrl+F12: guarda una imagen del juego de cada dos en `build/frames/rec_N.png` hasta el siguiente Ctrl+F12, para
+       ver parpadeos de un frame (el juego va más lento mientras graba).
      - `SAVAGEWIND_TRACE_TEX=<an>x<al>[,...]` o `all`: cada textura (por su memoria) guarda sus últimas escrituras
        (draws con el shader, el uniform buffer del VS y las texturas que muestrean; copias; subidas desde la memoria
        del juego). Al copiarse una a un buffer (la CPU la lee: una captura) se loguea su historia y la de sus

@@ -1003,6 +1003,11 @@ uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) 
     uint64_t now = SDL_GetTicks();
     if (!live) crouch_mode = scope_mode = GUARD_ACTION_ON;
     bool guarding = (buttons >> BIND_ZL & 1) != 0;
+    // Sprint's press is also that of the actions that share B with it: Lower shield (9), which puts the weapon away
+    // before Link runs, and Cancel. The game's own answer reads B, which Sprint sets (act_gameplay_buttons), but one
+    // answered here (its key changed, e.g. act_key_9 = none) saw only its own bindings: Sprint moved to L3 left the
+    // weapon out, and the L3 press crouched instead (#1468)
+    if (live && (cur >> ACT_SPRINT & 1)) cur |= custom & (1ull << ACT_LOWER_SHIELD | 1ull << ACT_CANCEL);
     buttons = focus_press(&focus_presses[0], buttons, BIND_LSTICK, crouch_mode, guarding, now);
     buttons = focus_press(&focus_presses[1], buttons, BIND_RSTICK, scope_mode, guarding, now);
     // (Accessibility > Toggle sprint with Sprint bound elsewhere, #1251: the game asks for the action, not for B, so the
