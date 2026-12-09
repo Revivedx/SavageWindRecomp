@@ -1334,6 +1334,10 @@ static void title_footer_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz
     R->ov_end = (R->ov_end + size + 0xF) & ~0xFull;
     R->grown = realloc(R->grown, sizeof *R->grown * (R->ngrown + 1));
     R->grown[R->ngrown++] = (GrownFile){"Layout/Title.blarc", nn - an};
+    if (delta) {  // (the pack too: a mod's ResourceSizeTable holds its TitleBG.pack to its size)
+        R->grown = realloc(R->grown, sizeof *R->grown * (R->ngrown + 1));
+        R->grown[R->ngrown++] = (GrownFile){"Pack/TitleBG.pack", delta};
+    }
     LOG("[fs] title footer: \"%s\" under the DLC line%s (archive %zu -> %zu bytes)\n", text,
         ach_added ? ", Achievements button (" TITLE_ACH_PART ")" : ach_n ? ", no Achievements button (Pa_SaveFile_05 not as expected)" : "",
         an, nn);
@@ -1515,6 +1519,10 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
     R->ov_end = (R->ov_end + size + 0xF) & ~0xFull;
     R->grown = realloc(R->grown, sizeof *R->grown * (R->ngrown + 1));
     R->grown[R->ngrown++] = (GrownFile){"Layout/Common.blarc", nn - an};
+    if (delta) {  // (the pack too: a mod's ResourceSizeTable holds its Bootup.pack to its size, and the pack no longer fit)
+        R->grown = realloc(R->grown, sizeof *R->grown * (R->ngrown + 1));
+        R->grown[R->ngrown++] = (GrownFile){"Pack/Bootup.pack", delta};
+    }
     glyphs_hud_positions_built(pos);
     LOG("[fs] HUD letters: %d button letters use the icon font (archive %zu -> %zu bytes, pack +%llu KB, %.0f ms)\n",
         panes, (size_t)old, zn, (unsigned long long)(delta >> 10), (plat_now_ns() - t0) / 1e6);
