@@ -9488,12 +9488,16 @@ static void lst_draw(Prog *pr);
 // With "Asynchronous shaders" on, a draw whose program or pipeline is still being built is skipped. That is fine for
 // what the game draws again every frame, not for what it draws once into a texture it keeps: BOTW copies each terrain
 // tile it streams in once into its layer of the height, normal and material arrays, and a skipped copy left material
-// 0 (grass) there for good: green bands on the sand outside Gerudo Town, in ~3 runs of 4. Draws into array, 3D and
-// cube textures that don't follow the output scale (the scene's own targets do) wait for their build instead.
+// 0 (grass) there for good: green bands on the sand outside Gerudo Town, in ~3 runs of 4. The maps of the terrain
+// around the camera (2D, 128-192 texels square, one per detail ring) are kept too: as the camera moves the game draws
+// only the strip it uncovers, so a "drawn last frame" target still loses that strip for good when its draw is
+// skipped, and a square of sand kept the previous place's material and ripples (#1470: dropping a third of their
+// draws drew such squares). Draws into any target that
+// doesn't follow the output scale (the scene's own targets do) wait for their build instead.
 static bool draw_must_happen(void) {
     for (int i = 0; i < st.rt.ncolor && i < 8; i++) {
         const NvnTexture *t = st.rt.color[i];
-        if (!t || (t->target != 2 && t->target != 3 && t->target != 4 && t->target != 8 && t->target != 9)) continue;
+        if (!t) continue;
         const TexBackend *b = t->backend;
         if (!b || !b->scalable) return true;
     }
@@ -9587,8 +9591,8 @@ static bool one_shot_target(void) {
     return false;
 }
 
-// Draws into one-shot targets (alpha3-glitches) or texture arrays, 3D and cube textures the game fills once (terrain
-// tiles: region-tests) wait for their program or pipeline instead of being skipped while it builds.
+// Draws into one-shot targets (alpha3-glitches) or targets that don't follow the output scale (terrain tiles:
+// region-tests; the terrain's maps around the camera: #1470) wait for their program or pipeline instead of being skipped while it builds.
 // Asynchronous shaders, a pipeline whose stages' libraries are built already (the precompiled shaders', or a draw's
 // before): the draw links it here, now, instead of skipping a frame for a job that takes a fraction of a millisecond
 // (graphics pipeline libraries link without compiling; 0.2 ms each measured on the Steam Deck's RADV). Up to

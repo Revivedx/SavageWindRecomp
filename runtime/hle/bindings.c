@@ -996,6 +996,9 @@ static uint64_t focus_press(FocusPress *press, uint64_t buttons, unsigned bit,
 void act_jump_swap(bool on) { a_jump_swap = on; }
 bool act_sprint_custom(void) { return a_custom >> ACT_SPRINT & 1; }  // (Sprint bound elsewhere than B: input.c)
 
+static bool a_moving;  // the left stick (or the keys that move Link) out of its rest: act_moving, before act_poll
+void act_moving(bool on) { a_moving = on; }
+
 uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) {
     static bool was_live;
     uint64_t custom = a_custom;
@@ -1008,6 +1011,14 @@ uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) 
     // answered here (its key changed, e.g. act_key_9 = none) saw only its own bindings: Sprint moved to L3 left the
     // weapon out, and the L3 press crouched instead (#1468)
     if (live && (cur >> ACT_SPRINT & 1)) cur |= custom & (1ull << ACT_LOWER_SHIELD | 1ull << ACT_CANCEL);
+    // One press that is both Sprint and Crouch (Sprint moved to L3, Crouch left on it) while Link moves is Sprint's:
+    // the game took it as Crouch as well, and Link crouched for a moment before he put the weapon away and ran (#1468).
+    // Standing still it stays Crouch's, as the game has it (Sprint does nothing then).
+    uint64_t held = live ? a_keys | a_pads : 0;
+    if (a_moving && (held >> ACT_SPRINT & 1) && (custom >> ACT_SPRINT & 1)) {
+        if ((held >> ACT_CROUCH & 1) && (custom >> ACT_CROUCH & 1)) cur &= ~(1ull << ACT_CROUCH);
+        if (!(custom >> ACT_CROUCH & 1)) buttons &= ~(1ull << BIND_LSTICK);  // (Crouch unchanged: the game reads L3 itself)
+    }
     buttons = focus_press(&focus_presses[0], buttons, BIND_LSTICK, crouch_mode, guarding, now);
     buttons = focus_press(&focus_presses[1], buttons, BIND_RSTICK, scope_mode, guarding, now);
     // (Accessibility > Toggle sprint with Sprint bound elsewhere, #1251: the game asks for the action, not for B, so the

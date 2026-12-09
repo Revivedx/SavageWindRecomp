@@ -783,14 +783,13 @@ static void create_device(void) {
     g_vk.amd_proprietary = drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
     g_vk.moltenvk = drv.driverID == VK_DRIVER_ID_MOLTENVK;
     // Intel's Windows driver on its integrated GPUs (UHD, driver 32.0.101.7080) crashed inside igvk64.dll making pipelines
-    // on several threads at once: always at the same place, in the precompilation (12 threads), the pre-warm (8) or the
-    // game's start, and never while playing, where they are made one at a time; each try crashed at another pipeline
-    // (#1502). Those are made one at a time there. SAVAGEWIND_VK_SERIAL_PIPELINES=0 / 1: off or on whatever the GPU.
+    // in the precompilation, the pre-warm or the game's start (#1502). Making them one at a time (0.7.1) didn't stop it
+    // (Iris Xe, driver 101.7088, still crashed at 35 % of the precompilation) and made the precompilation and the hitches
+    // in play much longer (#1579); turning the pipeline libraries off did stop it for both reporters (below). So the
+    // pipelines are made on several threads again. SAVAGEWIND_VK_SERIAL_PIPELINES=1: one at a time, whatever the GPU.
     {
         const char *e = getenv("SAVAGEWIND_VK_SERIAL_PIPELINES");
-        g_vk.serial_pipelines = e && *e ? atoi(e) != 0 :
-                                drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS &&
-                                g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        g_vk.serial_pipelines = e && *e && atoi(e) != 0;
         if (g_vk.serial_pipelines) LOG("[vk] pipelines made one at a time (#1502)\n");
     }
     {   // AMD's own shader compiler (its driver without "LLPC" in driverInfo: RDNA 2 and older on Windows) draws the sky
@@ -867,7 +866,12 @@ static void create_device(void) {
     // RADV from a Mesa before 26.2: the world came out white with them, correct without, whatever the chip (#291, #332:
     // Vega 8 / Renoir and RX 580 on Mesa 25.2.8, an RX 580 on 26.0.8, a Legion Go S on SteamOS). On 26.2 they draw right
     // (RX 560, Renoir, the Steam Deck, RX 7900 XTX, 890M); SAVAGEWIND_VK_GPL=1 turns them on anyway.
-    bool gpl_off = (win_legacy || radv_gfx12() || radv_before_mesa_26_2()) && !getenv("SAVAGEWIND_VK_GPL");
+    // Intel's Windows driver on its integrated GPUs crashed inside igvk64.dll with them, making pipelines in the
+    // precompilation, the pre-warm or the game's start (UHD on driver 101.7080, Iris Xe on 101.7088); without them it
+    // didn't, for both reporters, every time (#1502). SAVAGEWIND_VK_GPL=1 turns them on there anyway.
+    bool intel_igpu_win = drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS &&
+                          g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    bool gpl_off = (win_legacy || radv_gfx12() || radv_before_mesa_26_2() || intel_igpu_win) && !getenv("SAVAGEWIND_VK_GPL");
     bool gpl = !getenv("SAVAGEWIND_VK_NO_GPL") && !gpl_off && has_ext(ep, ne, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) &&
                has_ext(ep, ne, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
     // when each frame reached the display (SAVAGEWIND_LOG_PRESENT, tests: "present timing" below)
@@ -916,6 +920,7 @@ static void create_device(void) {
     }
     LOG("[vk] graphics pipeline libraries %s\n", g_vk.gpl ? "on (shaders compiled apart from the fixed state)"
                                                  : gpl_off && radv_before_mesa_26_2() ? "off (RADV before Mesa 26.2)"
+                                                 : gpl_off && intel_igpu_win ? "off (Intel integrated GPU on Windows, #1502)"
                                                                                       : "off");
     g_vk.feedback_loop = fbl && fbl_have.attachmentFeedbackLoopLayout && lr_have.dynamicRenderingLocalRead;
 #ifdef VK_KHR_unified_image_layouts

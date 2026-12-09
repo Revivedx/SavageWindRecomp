@@ -1462,6 +1462,7 @@ static void fill_state(Cpu *c) {
     b = quick_drop_action_filter_buttons(b);
     bool guard_assist = (g_settings.guard_crouch != GUARD_ACTION_ON || g_settings.guard_scope != GUARD_ACTION_ON) &&
                         in_play && !dualstick_on() && !pc_gyro_keyboard_active() && !freecam_active();
+    act_moving((int64_t)lx * lx + (int64_t)ly * ly > 8000ll * 8000);
     b = act_poll(!in_menu, b, guard_assist ? g_settings.guard_crouch : GUARD_ACTION_ON,
                  guard_assist ? g_settings.guard_scope : GUARD_ACTION_ON);
     // stick directions also appear as buttons (bits 16-23)
