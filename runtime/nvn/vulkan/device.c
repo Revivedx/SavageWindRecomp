@@ -548,6 +548,10 @@ cleanup:
     if (buffer) vkDestroyBuffer(g_vk.dev, buffer, NULL);
 }
 
+// The graphics card the game draws with (Savage Wind Configuration's shader precompilation box: which GPU builds them,
+// on a laptop with two, #1502); NULL before the device is chosen
+const char *renderer_gpu_name(void) { return g_vk.phys && g_vk.props.deviceName[0] ? g_vk.props.deviceName : NULL; }
+
 // Video > Upscaler: NVIDIA DLSS needs an NVIDIA RTX GPU (tensor cores: GeForce / Quadro RTX, the RTX A / Ada
 // workstation cards; not the GTX 16 series)
 bool renderer_gpu_rtx(void) {
@@ -785,12 +789,18 @@ static void create_device(void) {
     // Intel's Windows driver on its integrated GPUs (UHD, driver 32.0.101.7080) crashed inside igvk64.dll making pipelines
     // in the precompilation, the pre-warm or the game's start (#1502). Making them one at a time (0.7.1) didn't stop it
     // (Iris Xe, driver 101.7088, still crashed at 35 % of the precompilation) and made the precompilation and the hitches
-    // in play much longer (#1579); turning the pipeline libraries off did stop it for both reporters (below). So the
-    // pipelines are made on several threads again. SAVAGEWIND_VK_SERIAL_PIPELINES=1: one at a time, whatever the GPU.
+    // in play much longer (#1579); turning the pipeline libraries off (below) stopped it, made one at a time. On 12
+    // threads without them a UHD 770 (101.7080) still crashed once in the precompilation, then finished (a setup after a
+    // crash makes them one at a time: precompile.c). So there at most 4 are made at once: a third of the calls into the
+    // driver together, still several times faster than one at a time.
+    // SAVAGEWIND_VK_SERIAL_PIPELINES=N: at most N at once whatever the GPU (1: one at a time, 0: no limit).
     {
+        bool intel_igpu = drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS &&
+                          g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
         const char *e = getenv("SAVAGEWIND_VK_SERIAL_PIPELINES");
-        g_vk.serial_pipelines = e && *e && atoi(e) != 0;
-        if (g_vk.serial_pipelines) LOG("[vk] pipelines made one at a time (#1502)\n");
+        g_vk.pipeline_limit = e && *e ? atoi(e) : intel_igpu ? 4 : 0;
+        if (g_vk.pipeline_limit < 0) g_vk.pipeline_limit = 0;
+        if (g_vk.pipeline_limit) LOG("[vk] pipelines made at most %d at a time (#1502)\n", g_vk.pipeline_limit);
     }
     {   // AMD's own shader compiler (its driver without "LLPC" in driverInfo: RDNA 2 and older on Windows) draws the sky
         // wrong from unoptimized SPIR-V (#359): its fragment shaders go through spirv-opt (spirv.c).
@@ -4203,20 +4213,35 @@ void backend_present(NvnTexture *t) {
     gpu_unlock();
 }
 
-static pthread_mutex_t pipe_create_lock = PTHREAD_MUTEX_INITIALIZER;  // (g_vk.serial_pipelines)
+// (g_vk.pipeline_limit: how many vkCreate*Pipelines calls run at once, 0 no limit)
+static pthread_mutex_t pipe_create_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pipe_create_cond = PTHREAD_COND_INITIALIZER;
+static int pipe_creating;
+static void pipe_create_enter(void) {
+    pthread_mutex_lock(&pipe_create_lock);
+    while (pipe_creating >= g_vk.pipeline_limit) pthread_cond_wait(&pipe_create_cond, &pipe_create_lock);
+    pipe_creating++;
+    pthread_mutex_unlock(&pipe_create_lock);
+}
+static void pipe_create_leave(void) {
+    pthread_mutex_lock(&pipe_create_lock);
+    pipe_creating--;
+    pthread_cond_signal(&pipe_create_cond);
+    pthread_mutex_unlock(&pipe_create_lock);
+}
 
 VkResult vk_create_graphics_pipelines(VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, VkPipeline *out) {
-    if (!g_vk.serial_pipelines) return vkCreateGraphicsPipelines(g_vk.dev, cache, n, ci, NULL, out);
-    pthread_mutex_lock(&pipe_create_lock);
+    if (!g_vk.pipeline_limit) return vkCreateGraphicsPipelines(g_vk.dev, cache, n, ci, NULL, out);
+    pipe_create_enter();
     VkResult r = vkCreateGraphicsPipelines(g_vk.dev, cache, n, ci, NULL, out);
-    pthread_mutex_unlock(&pipe_create_lock);
+    pipe_create_leave();
     return r;
 }
 
 VkResult vk_create_compute_pipelines(VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, VkPipeline *out) {
-    if (!g_vk.serial_pipelines) return vkCreateComputePipelines(g_vk.dev, cache, n, ci, NULL, out);
-    pthread_mutex_lock(&pipe_create_lock);
+    if (!g_vk.pipeline_limit) return vkCreateComputePipelines(g_vk.dev, cache, n, ci, NULL, out);
+    pipe_create_enter();
     VkResult r = vkCreateComputePipelines(g_vk.dev, cache, n, ci, NULL, out);
-    pthread_mutex_unlock(&pipe_create_lock);
+    pipe_create_leave();
     return r;
 }

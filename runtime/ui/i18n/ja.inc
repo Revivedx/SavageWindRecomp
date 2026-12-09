@@ -634,6 +634,7 @@ T("Precompile all shaders", "すべてのシェーダーをプリコンパイル
 T("After the setup, and at a start when they are missing or out of date (a new graphics driver, another PC), translates and compiles every shader of the game, so that none stutters the first time it is drawn, also in places never visited. A few more minutes and about 1.5 GB of disk. It can be done later too, from the game files page of Savage Wind Configuration.", "セットアップ後と、シェーダーがないか古いとき（新しいグラフィックドライバー、別のPC）の起動時に、ゲームのすべてのシェーダーを変換・コンパイルし、まだ訪れていない場所でも、初めて描画されるときにカクつかないようにします。数分余分にかかり、ディスクを約1.5\u00a0GB使用します。あとからSavage\u00a0Wind Configurationのゲームファイルのページで行うこともできます。")
 T("Esc or B stops it: what is done is kept.", "EscまたはBで中止できます。完了した分は保存されます。")
 T("Precompiling shaders", "シェーダーをプリコンパイル中")
+T("Graphics card: %s", "グラフィックカード: %s")
 T("%d shaders, %s", "シェーダー %d 個、%s")
 T("Shadow resolution", "影の解像度")
 T("Console (896)", "本体（896）")

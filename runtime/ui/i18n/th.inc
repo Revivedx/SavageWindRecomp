@@ -424,6 +424,7 @@ T("Setting up the game files", "กำลังตั้งค่าไฟล์
 T("This only needs to be done once and may take a while.", "ทำเพียงครั้งเดียวและอาจใช้เวลาสักพัก")
 T("Esc or B stops it: what is done is kept.", "Esc หรือ B เพื่อหยุด: ส่วนที่ทำเสร็จแล้วจะถูกเก็บไว้")
 T("Precompiling shaders", "กำลังคอมไพล์เชดเดอร์ล่วงหน้า")
+T("Graphics card: %s", "การ์ดจอ: %s")
 T("Setting up the game files...", "กำลังตั้งค่าไฟล์เกม...")
 T("Set up the game files to play.", "ตั้งค่าไฟล์เกมเพื่อเล่น")
 T("Version %s", "เวอร์ชัน %s")

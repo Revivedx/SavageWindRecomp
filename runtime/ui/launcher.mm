@@ -537,6 +537,8 @@ static bool build_game_code(void) {
     return ok;
 }
 
+extern "C" const char *renderer_gpu_name(void);  // (vulkan/device.c; NULL before the device is chosen)
+
 // ------------------------------------------------------------------ shader precompilation (runtime/nvn/precompile.h)
 // After a setup when its option is on (the setup page's PRECOMPILE ALL SHADERS, settings.precompile_shaders), or on
 // its own from the game files page of the configuration screen. The progress overlay shows it; Esc / B stops it
@@ -3504,8 +3506,8 @@ extern "C" void launcher_run(const char *root, int mode) {
                     bool recompiling = g_build_frac >= 0, dlc_check = g_dlc_checking;
                     const char *title = tr(dlc_check ? "Downloadable content"
                                            : recompiling ? "Recompiling the game" : "Setting up the game files");
-                    const char *const notes[] = {tr("This only needs to be done once and may take a while."),
-                                                 tr("Esc or B stops it: what is done is kept.")};
+                    const char *notes[3] = {tr("This only needs to be done once and may take a while."),
+                                            tr("Esc or B stops it: what is done is kept."), NULL};
                     int nnotes = dlc_check ? 0 : recompiling ? 1 : 0;
                     if (update_apply_progress() >= 0) {
                         f = update_apply_progress();
@@ -3518,6 +3520,12 @@ extern "C" void launcher_run(const char *root, int mode) {
                         f = shader_precompile_progress(&g_pc);
                         title = tr("Precompiling shaders");
                         nnotes = 2;
+                        // (which graphics card builds them: on a laptop with two, the one the game will draw with, #1502)
+                        static char gpu_note[200];
+                        if (const char *gpu = renderer_gpu_name()) {
+                            snprintf(gpu_note, sizeof gpu_note, tr("Graphics card: %s"), gpu);
+                            notes[nnotes++] = gpu_note;
+                        }
                         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
                             atomic_store(&g_pc.cancel, true);
                     }

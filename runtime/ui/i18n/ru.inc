@@ -638,6 +638,7 @@ T("Precompile all shaders", "Предкомпилировать все шейд�
 T("After the setup, and at a start when they are missing or out of date (a new graphics driver, another PC), translates and compiles every shader of the game, so that none stutters the first time it is drawn, also in places never visited. A few more minutes and about 1.5 GB of disk. It can be done later too, from the game files page of Savage Wind Configuration.", "После настройки, а также при запуске, если их нет или они устарели (новый графический драйвер, другой ПК), транслирует и компилирует все шейдеры игры, чтобы ни один не вызывал рывков при первой отрисовке, даже в местах, где вы ещё не бывали. Несколько лишних минут и около 1,5 ГБ на диске. Это можно сделать и позже, на странице файлов игры в Savage Wind Configuration.")
 T("Esc or B stops it: what is done is kept.", "Esc или B — остановить: сделанное сохранится.")
 T("Precompiling shaders", "Предкомпиляция шейдеров")
+T("Graphics card: %s", "Видеокарта: %s")
 T("%d shaders, %s", "Шейдеров: %d, %s")
 T("Shadow resolution", "Разрешение теней")
 T("Console (896)", "Консоль (896)")
