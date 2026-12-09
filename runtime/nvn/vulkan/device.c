@@ -1687,7 +1687,7 @@ static void *pc_saver(void *arg) {
 // runtime paces the frames itself (runtime/hle/framepace.c), and with FIFO a compositor that slows down (window
 // captured, covered, busy) slows the game with it (4-21 fps with the GPU mostly idle, before the present thread).
 // With G-SYNC / FreeSync, On is the one that lets the display follow the game without tearing (framepace.c keeps the
-// frame rate a little under the refresh rate then).
+// frame rate at most the refresh rate; SAVAGEWIND_VSYNC_MARGIN=1 a little under it).
 static VkPresentModeKHR wanted_present_mode(void) {
     static const VkPresentModeKHR by_vsync[VSYNC_COUNT] = {
         VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_FIFO_RELAXED_KHR,
