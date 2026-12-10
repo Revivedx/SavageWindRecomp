@@ -948,6 +948,7 @@ static void swapped_sprint_on_l3_does_not_jump(void) {
     host(0, 0, 1u << SDL_GAMEPAD_BUTTON_LEFT_STICK);
     poll_actions(true);
     assert(hold(12) == 1 && hold(2) != 1);
+    assert(hold(9) == 1 && hold(14) == 1);  // and still puts the weapon away
     host(0, 0, 0);
     act_jump_swap(false);
     act_reset();

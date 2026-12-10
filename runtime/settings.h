@@ -61,7 +61,7 @@ int fps_choices(const int **list);  // this machine's frame rates (FPS_CHOICES, 
 // VSync (Video > VSync; runtime/nvn/vulkan/device.c picks the present mode): On waits for the display (FIFO; with
 // G-SYNC / FreeSync the display waits for the game instead), Fast shows the newest frame at each refresh (MAILBOX),
 // Adaptive is On but shows a late frame at once (FIFO_RELAXED), Off shows each frame at once (IMMEDIATE). With On and
-// Adaptive the frame rate stays a little under the display's refresh rate (runtime/hle/framepace.c).
+// Adaptive the frame rate stays at most the display's refresh rate (runtime/hle/framepace.c).
 enum { VSYNC_ON = 0, VSYNC_FAST = 1, VSYNC_ADAPTIVE = 2, VSYNC_OFF = 3, VSYNC_COUNT };
 #define VSYNC_DEFAULT VSYNC_FAST
 // Video > HDR: Auto presents in HDR10 while Windows HDR is on for the window's monitor, On always (where the display

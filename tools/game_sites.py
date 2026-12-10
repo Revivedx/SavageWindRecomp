@@ -652,6 +652,9 @@ SITES = [
          '39009bf7', 0),
     # ... and StarterPackMgr's heap inside ForResourceL: 225 MB (mov w8, #0xe100000; 20 MB in the mode the csel picks)
     Site('game_starter_pack', 'code', '52a1c208 52a02809 9a881120 94000000/fc000000 aa0003e1 f9012e60 52802000 52800102', 0),
+    # ... and the 20 MB it is made with again at "Quit to Start Screen" (mov w9, #0x1400000), Pack/Title.pack alone
+    Site('game_starter_pack_title', 'code', '52a1c208 52a02809 9a881120 94000000/fc000000 aa0003e1 f9012e60 52802000 '
+         '52800102', 1),
     # ... and the smaller heaps the HD texture pack's own emulator patch (for 1.6.0) also enlarges: UiHeap (28 MB, or
     # 27 MB in the mode the branch before it picks), Havok's HavokMainHeap (45 MB), PhysicsSystem (0x24000: mov w0,
     # #0x4000 / movk w0, #2, lsl #16), PhysicsTempDefault / PhysicsTempLow (384 / 192 KB), GameDataWork (4 MB, in
@@ -762,7 +765,7 @@ OPTIONAL_GROUPS = [
     ('game_heap_size', 'game_root_heap_size'),  # (both or neither: the root heap must fit in the heap)
     ('game_fixed_heap_size', 'game_texarc_heap_size'),  # (both or neither: TexArcWork is made inside FixedHeap)
     ('game_texture_pool', 'game_texture_pool_b'),
-    ('game_resource_s', 'game_resource_l', 'game_starter_pack'),  # (StarterPackMgr grows inside ForResourceL)
+    ('game_resource_s', 'game_resource_l', 'game_starter_pack', 'game_starter_pack_title'),  # (StarterPackMgr grows inside ForResourceL)
     ('game_ui_heap', 'game_ui_heap_b'),
     ('game_havok_heap', 'game_physics_system', 'game_physics_temp', 'game_physics_temp_low'),
     ('game_gamedata_work',),
@@ -1019,6 +1022,7 @@ KNOWN = {
         'game_resource_s': 0x700155fda4,
         'game_resource_l': 0x700155fde0,
         'game_starter_pack': 0x7001209a8c,
+        'game_starter_pack_title': 0x7001209a90,
         'game_ui_heap': 0x7000e612ec,
         'game_ui_heap_b': 0x7000e61348,
         'game_havok_heap': 0x700156dfc8,

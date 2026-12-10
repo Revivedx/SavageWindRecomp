@@ -1547,9 +1547,13 @@ static float talk_scale_now(void) {
 // the middle's anchor across. Each pane took its own zone's, so on a window wider than 16:9 with HUD at edges the end of
 // a prompt's bar ("B Get down" at 3840x1600) crossed into the right zone and went off toward the window's edge, a dark
 // box left beside the minimap while the rest of the prompt stayed (#1355).
+// hud_screen_pane: a pane of the world's markers layout (MainScreen3D_00) that sits on the screen, not on anything in the
+// world - the extra stamina wheels by the hearts: HUD at edges takes it with the rest of the HUD (#1479, hud_patch)
+static bool hud_screen_pane;
 static float hud_anchor_now(float c, float edge, int axis) {
     if (talk_scale_now() != 1) return axis ? -edge : 0;
     if (!axis && hud_kind() == UI_LAYOUT_CONTEXT) return 0;
+    if ((hud_scope.kind & HUD_MARKERS) && !hud_screen_pane) return c;  // (on the world: HUD size about its own place, #1479)
     if (!(hud_scope.kind & HUD_GROUP)) return hud_anchor(c, edge);
     return (float)(axis ? hud_group_ay(hud_scope.kind) : hud_group_ax(hud_scope.kind)) * edge;
 }
@@ -1582,7 +1586,7 @@ static float hud_scale_now(void) {
 // HUD edge placement follows the recorded layout owner.
 static int hud_edges_now(float shape) {
     hud_frame_update();
-    if (hud_native_layout()) return 0;
+    if (hud_native_layout() || ((hud_scope.kind & HUD_MARKERS) && !hud_screen_pane)) return 0;  // (the world's markers stay on it, #1479)
     return hud_edge_mode(g_settings.hud_edges, shape, !hud_owned() && hud_menu, !hud_owned() && hud_title,
                          !hud_owned() && hud_loading, !hud_owned() && (hud_event || hud_event_dialogue));
 }
@@ -2834,7 +2838,7 @@ static VkPipeline clear_pipeline(int index, int kind, uint32_t mask, bool depth,
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = pc_layout()};
     VkPipeline p = VK_NULL_HANDLE;
-    if (vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &p) != VK_SUCCESS) LOG("[vk] clear pipeline failed\n");
+    if (vk_create_graphics_pipelines(g_vk.pcache, 1, &pi, &p) != VK_SUCCESS) LOG("[vk] clear pipeline failed\n");
     clear_tab[slot].key = key;
     clear_tab[slot].pipe = p;
     return p;
@@ -3355,11 +3359,55 @@ static char *wet_speckle_source(const ShaderInfo *si, int stage) {
     return NULL;
 }
 
+// BOTW's half-size rain pass (fs af30b64abfe4d6b0: world position from cb4 rows 43-45, a sky-cover map placed by cb4
+// row 39) gives wet ground "drops": each blob of a world-space noise looks up a row of the same 64x64 noise at its own
+// phase plus the game's clock (cb3 [20].y, 30 a second) * 1/8, its one texture read with a bias (-0.5). Lit by the wet
+// composites as near a mirror, the blobs switch on and off from frame to frame: on wet planks and stone a field of
+// ripples that crawl even with the camera still (#1335, the player didn't see them on the consoles). That read takes
+// a higher level here, the drops' row averaged over a few of its texels: the ground keeps its wet sheen and the blobs
+// fade in and out instead of flashing. SAVAGEWIND_NO_RAIN_SPARKLE_FIX=1: the game's read.
+static char *rain_sparkle_source(int stage, const char *s) {
+    static int on = -1;
+    static float add = 2.5f;
+    if (on < 0) {
+        on = getenv("SAVAGEWIND_NO_RAIN_SPARKLE_FIX") == NULL;
+        if (getenv("SAVAGEWIND_RAIN_SPARKLE_BIAS")) add = (float)atof(getenv("SAVAGEWIND_RAIN_SPARKLE_BIAS"));
+    }
+    if (!on || stage != STAGE_FRAGMENT || !s) return NULL;
+    if (!strstr(s, "cb3[20][1]") || !strstr(s, "cb4[39][2]") || !strstr(s, "cb4[43][3]") || !strstr(s, "cb4[45][3]"))
+        return NULL;
+    const char *hit = NULL;
+    int used = 0;
+    for (const char *p = strstr(s, "{ vec4 t = texture(t"); p; p = strstr(p + 1, "{ vec4 t = texture(t")) {
+        int tk, u, v, b, n = 0;
+        if (sscanf(p, "{ vec4 t = texture(t%d, vec2(uintBitsToFloat(r%d), uintBitsToFloat(r%d)), uintBitsToFloat(r%d));%n",
+                   &tk, &u, &v, &b, &n) == 4 && n) {
+            if (hit) return NULL;  // (one biased read only: else not the pass this is for)
+            hit = p, used = n;
+        }
+    }
+    if (!hit) return NULL;
+    const char *end = hit + used - strlen(");");  // (after the bias argument)
+    char add_s[48];
+    snprintf(add_s, sizeof add_s, " + %.3ff", add);
+    size_t n = strlen(s);
+    char *o = malloc(n + sizeof add_s), *w = o;
+    if (!o) return NULL;
+    memcpy(w, s, (size_t)(end - s)); w += end - s;
+    w += sprintf(w, "%s", add_s);
+    strcpy(w, end);
+    static int nlog;
+    if (nlog++ < 3) LOG("[rain] wet ground's drop flashes read %.2f levels softer\n", add);
+    return o;
+}
+
 // The translated source with the fixes above, or NULL for the translation as it is (stage_build and warm_module: the
 // same source, else the precompiled library never matches).
 static char *fixed_source(const ShaderInfo *si, int stage) {
     char *o = blur_edge_source(si, stage);
     if (!o) o = wet_speckle_source(si, stage);
+    char *r = rain_sparkle_source(stage, o ? o : si->msl);  // (on top of the others: one pass may take two)
+    if (r) { free(o); o = r; }
     return o ? o : cascade_blend_source(si, stage);
 }
 
@@ -4213,7 +4261,7 @@ static VkResult create_pipeline_in(const PipeState *k, VkShaderModule vsm, VkSha
                                        .flags = k->feedback ? VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT : 0};
     *out = VK_NULL_HANDLE;
     uint64_t mlk = mvk_modules_lock(vsm, fsm);
-    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, cache, 1, &pi, NULL, out);
+    VkResult r = vk_create_graphics_pipelines(cache, 1, &pi, out);
     mvk_modules_unlock(mlk);
     if (r != VK_SUCCESS) {
         static int n;
@@ -4260,7 +4308,7 @@ static VkResult gpl_create(VkGraphicsPipelineCreateInfo *pi, VkGraphicsPipelineL
     pi->pNext = &fci;
     pi->flags |= VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
     *out = VK_NULL_HANDLE;
-    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, cache, 1, pi, NULL, out);
+    VkResult r = vk_create_graphics_pipelines(cache, 1, pi, out);
     if (r == VK_PIPELINE_COMPILE_REQUIRED) {
         *out = VK_NULL_HANDLE;  // (lookup only: not in that cache)
     } else if (r != VK_SUCCESS) {
@@ -4471,7 +4519,7 @@ static VkResult make_graphics(const PipeState *s, StageBuild *v, StageBuild *f, 
                                                  .pLibraries = libs};
             VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &li, .layout = layout};
             *out = VK_NULL_HANDLE;
-            VkResult r = vkCreateGraphicsPipelines(g_vk.dev, VK_NULL_HANDLE, 1, &pi, NULL, out);
+            VkResult r = vk_create_graphics_pipelines(VK_NULL_HANDLE, 1, &pi, out);
             if (r == VK_SUCCESS) return r;
             static int n;
             if (n++ < 10) LOG("[vk] pipeline link failed: %d (made whole)\n", r);
@@ -5356,7 +5404,10 @@ static bool hud_frame_end(const float *g, const float *mv, const float *rc, floa
     // Project the adjacent top or bottom piece, whose size is (window - this end's margins).
     // It must pass the same full-width test as the real horizontal draw; small windows stay untouched.
     float span = (fabsf(mv[0]) * (w - ew) + fabsf(mv[1]) * (h - eh)) * m00 / -mv[11];
-    bool end = (right || left) && span >= 2 / shape - 0.02f;
+    // (and not much wider: the System page's frame, 4660 wide strips that slide between pages, keeps its 16:9 layout
+    // as hud_patch keeps those strips; its ends widened went off the 16:9 cut and its corners and the top band's end
+    // were missing on an ultrawide window, #1551)
+    bool end = (right || left) && span >= 2 / shape - 0.02f && span <= 2 * (1.05f / shape + 0.01f);
     if (end && g_debug_frame)
         LOG("[hud-frame] end %.3f %.3f %.3f %.3f from window %.3fx%.3f (span %.3f)\n",
             ew, eh, rc[2], rc[3], w, h, span);
@@ -5378,6 +5429,14 @@ static bool map_capture_patch(const float *g, uint64_t size, float shape, VkDesc
     return true;
 }
 
+// With Wide view a speech bubble (HUD_BUBBLES) narrows about the point the game projects its speaker to; the last bubble
+// pane drawn leaves that point here (x on the window, -1..1) for the text drawn in it after. marker_pane_x: the pane of
+// those or of the world's markers, its own offset off that point (runtime/ui_layout.c nvn_ui_pane_x: its global x
+// translation over its x scale), which Wide view doesn't widen.
+static float bubble_anchor_x, marker_pane_x;
+static bool marker_on_screen;  // (the pane is one of the markers layout's placed on the screen: ui_layout.c, the extra wheels)
+static bool bubble_anchor_set;
+
 static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_NO_HUD_FIX") != NULL;
@@ -5385,6 +5444,15 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     float shape = off ? 1 : output_view_shape();
     if (size < 64 || !st.rt.ncolor || !st.rt.color[0]) return false;
     const float *g = (const float *)(uintptr_t)addr;
+    // (a markers pane placed on the screen: the extra stamina wheels beside the sword icon, Pa_GanbariEx_00, which
+    // ui_layout.c marks. Every other pane of the layout is on the world, also those the game places at the point it
+    // projects them to, which looks the same: the stamina wheel over Link, enemies' arrows and gauges, items' names.
+    // Taken by their place (all of it the pane's own offset, more than 320 out), their rings came apart (#1479) and
+    // those out at the sides went to the window's edge or stayed unwidened, off what they belong to (#1552). While Link
+    // sprints the game moves the extra wheels next to the wheel over him, from where it projects him: there ui_layout.c
+    // sends their gap off that wheel, under 320, and they follow it, #1479.)
+    hud_screen_pane = (hud_scope.kind & HUD_MARKERS) && marker_on_screen && size >= 28 * 4 && fabsf(marker_pane_x) > 320 &&
+                      fabsf(g[16 + 3] - hypotf(g[16 + 0], g[16 + 4]) * marker_pane_x) < 1e-3f * fabsf(g[16 + 3]);
     bool map_layout = shape >= 0.75f && shape < 1;
     bool tall_map = map_layout && (hud_kind() == UI_LAYOUT_MENU ||
                     (hud_kind() == UI_LAYOUT_NONE && output_tall_map(shape)));
@@ -5392,6 +5460,16 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     // must already contain the taller view on the first visible map frame.
     if (map_layout && map_capture_patch(g, size, shape, out)) return true;
     TexBackend *tb = (TexBackend *)st.rt.color[0]->backend;
+    // A Divine Beast's model on the HUD (the hologram by the minimap inside it): drawn into a 768x432 target, a 16:9
+    // scene target that is widened with the views (textures.c RS_SCENE, output_scale.c rt_persp), then shown whole in
+    // the quad's 16:9 place, so the model came out 1/shape as wide on a wider window (#1552). The quad's texture
+    // matrix (c3[9-10]: u and v rows) takes the target's middle 16:9 part instead. Captures at their own scale on both
+    // axes (the map's, the minimap's: RS_MAP) are left alone.
+    bool capture_crop = false;
+    if (shape > 1 && size >= 140 * 4 && g_cur_fs_hash == UINT64_C(0xc94630386244616e) && drw.capture_tex) {
+        TexBackend *cb = (TexBackend *)drw.capture_tex->backend;
+        capture_crop = cb && cb->rs_group == RS_SCENE && cb->sy > 0 && fabsf(cb->sx / cb->sy / shape - 1) < 0.02f;
+    }
     // MessageDialog captures the background before drawing each window. Its crop uses a separate
     // source rectangle; translating the pane alone makes the captured location title/choice text repeat.
     // On every taller window, not only a docked conversation: the window's pane is laid out in the middle 16:9
@@ -5472,6 +5550,10 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         float text_matrix[32];
         memcpy(text_matrix, g, sizeof text_matrix);
         for (int k = 0; k < (world_3d ? 3 : 4); k++) text_matrix[k] /= shape;
+        // (a speech bubble's text: about its speaker's point, as the bubble narrows, not about the text's own start: with Wide
+        // view the words began left of the bubble, #1479)
+        if (world_3d && (hud_scope.kind & HUD_BUBBLES) && bubble_anchor_set && shape > 1)
+            text_matrix[3] = g[3] / shape + bubble_anchor_x * g[15] * (1 - 1 / shape);
         drw.hud_cut = menu_cut;
         float lx, ly;
         hud_combined_layout_xy(text_matrix, shape, &lx, &ly);
@@ -5500,6 +5582,10 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         if (!world_3d || shape <= 1) buf[3] *= combined_scale[0];
         buf[5] *= combined_scale[1];
         if (!world_3d || shape >= 1) buf[7] *= combined_scale[1];
+        // (the text of a bubble or a marker on a taller window, made with the taller projection: its point back where the game
+        // projects it, as the box's and the arrow's panes are below. Left, the words sat low in the bubble, at its bottom
+        // edge once it was high on the window, and a name over its arrow, #1551)
+        if (world_3d && shape < 1 && combined_scale[1] == 1) buf[7] /= shape;
         float lx, ly;
         hud_combined_layout_xy(buf, shape, &lx, &ly);
         float tx = buf[3] / buf[15], ty = buf[7] / buf[15];
@@ -5542,6 +5628,9 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         memcpy(buf, g, n);
         if (shape > 1) buf[4] /= shape, buf[7] /= shape;
         else if (shape < 1) buf[9] *= shape, buf[11] *= shape;
+        // (on the map, cut at the 16:9 screen's sides like the rest of it: the stamps scrolled past them were drawn on
+        // the bars beside the map on a wider window, where the console's screen ends, #1552)
+        if (full_map) drw.hud_cut = menu_cut;
         if (minimap) {  // (rows x: scale 0 0 offset, y: 0 scale 0 offset; the offset is the sprite's place)
             float tx = buf[7], ty = buf[11];
             float ax = hud_anchor_now(tx, edge_x, 0), ay = hud_anchor_now(ty, edge_y, 1);
@@ -5632,13 +5721,24 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
             float y0 = m11 * (mv[5] * rc[3] + mv[7]) / -mv[11];
             float y1 = m11 * (mv[5] * (rc[3] - rc[1]) + mv[7]) / -mv[11];
             float center = (y0 + y1) / 2;
-            int part = fabsf(m00 * mv[0] * g[108] / mv[11]) >= 2 ?
-                       hud_pause_frame_part(g + 104, g[108], g[109], rc) : 0;
+            bool full_window = fabsf(m00 * mv[0] * g[108] / mv[11]) >= 2;
+            int part = full_window ? hud_pause_frame_part(g + 104, g[108], g[109], rc) : 0;
+            // (a screen-wide window's pieces about the middle, the album's and the runes' window behind the pictures: the
+            // window grows with the frame, #1551)
+            float win_h = full_window && rc[0] <= g[108] * 1.001f && rc[1] <= g[109] * 1.001f ?
+                          fabsf(m11 * mv[5] * g[109] / mv[11]) : 0, win_y = m11 * mv[7] / -mv[11];
             if (part == 2 && fabsf(y1 - y0) > 0.01f) {
                 pause_stretch += 2 * (1 - shape) / fabsf(y1 - y0);
                 pause_center = center;
             } else if (part) pause_dy = part * (1 - shape);
-            else pause_dy = hud_pause_edge_dy(center, shape);
+            else if (win_h > 0.01f && win_h < 2 * shape - 0.01f && fabsf(win_y) < 0.02f) {
+                pause_stretch += 2 * (1 - shape) / win_h;
+                pause_center = win_y;
+            } else {
+                float x0 = m00 * (mv[0] * rc[2] + mv[3]) / -mv[11], x1 = m00 * (mv[0] * (rc[2] + rc[0]) + mv[3]) / -mv[11];
+                hud_pause_pane_place(fminf(x0, x1), fmaxf(x0, x1), fminf(y0, y1), fmaxf(y0, y1), shape, &pause_dy,
+                                     &pause_stretch, &pause_center);
+            }
         }
     }
     // Gameplay > HUD size: a pane of a 40-degree layer, and not one over about the whole screen (a fade, a picture)
@@ -5663,7 +5763,7 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         if (hud_scale) {  // (a quick menu's bar: HUD size keeps its middle at the game's size, HUD at edges the bar)
             hud_ax = hud_anchor_now(cx, edge_x, 0);
             hud_ay = hud_anchor_now(cy, edge_y, 1);
-            if (!world_3d && hud_edge_active && hud_edge_moves(edge_mode, cy, edge_y) &&
+            if ((!world_3d || hud_screen_pane) && hud_edge_active && hud_edge_moves(edge_mode, cy, edge_y) &&
                 !(hud_quick && hud_quick_bar(cx, cy, edge_x, edge_y)) && !hud_shop_pane(mv[3], mv[7])) {
                 edge_dx = hud_edge_dx(hud_ax, edge_x, shape);
                 edge_dy = hud_edge_dy(hud_ay, edge_y, shape);
@@ -5675,14 +5775,34 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         (g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) && !g[19] && fabsf(g[23]) == 360)))
         edge_dy = copysignf(1 - shape, g[23]);  // frame chrome and AppMap's black edge strips
     bool world_pos = world_3d && size >= 28 * 4 && shape != 1 && fabsf((tall ? m11 / shape : m11) - 2.74748f) < 0.001f;
-    if (m00 == g[0] && m11 == g[5] && !hud_scale && edge_dx == 0 && edge_dy == 0 && pause_dy == 0 && pause_stretch == 1 && !world_pos) return false;
+    if (m00 == g[0] && m11 == g[5] && !hud_scale && edge_dx == 0 && edge_dy == 0 && pause_dy == 0 && pause_stretch == 1 && !world_pos &&
+        !capture_crop) return false;
     static float buf[0x10000 / 4];
     uint64_t n = size > sizeof buf ? sizeof buf : size;
     memcpy(buf, g, n);
     buf[0] = m00, buf[5] = m11;
+    // (u = c3 row 7 . (s, t, 0, 1) while no texture projection is on, c3 word 136: the target's middle 1/shape)
+    if (capture_crop && !((const uint32_t *)buf)[136]) {
+        for (int k = 28; k < 31; k++) buf[k] /= shape;
+        buf[31] = 0.5f + (buf[31] - 0.5f) / shape;
+    }
     if (world_pos) {
-        if (shape > 1) buf[16 + 3] *= shape;
-        else buf[16 + 7] /= shape;
+        // (a speech bubble or a marker: only the point back where the game projects it, not the pane's offset off it as well,
+        // which put a bubble 2x as far off its speaker on a 32:9 window and the extra stamina wheels by the hearts at the
+        // window's side: the offset narrows with the rest of the HUD, #1479). The stamina wheel over Link: all its pieces
+        // keep the wheel's offset (ui_layout.c sends that one for each), so its rings stay together and it stays by Link's
+        // head, #1552. The extra wheels keep their offset whole: beside the sword icon all of their place, next to the
+        // wheel while Link sprints the wheel's offset plus their gap. The other markers widen whole, as before.
+        float own = shape > 1 && ((hud_scope.kind & HUD_BUBBLES) || ((hud_scope.kind & HUD_MARKERS) && marker_on_screen)) ?
+                    hypotf(buf[16 + 0], buf[16 + 4]) * marker_pane_x : 0;
+        if (shape > 1) buf[16 + 3] = (buf[16 + 3] - own) * shape + own;
+        // (not the extra wheels beside the sword icon on a taller window: HUD at edges takes them up with the icon, and
+        // raised again here they sat on the hearts at 4:3, #1479)
+        else if (!hud_screen_pane) buf[16 + 7] /= shape;
+        if ((hud_scope.kind & HUD_BUBBLES) && buf[16 + 11] < 0) {  // (the speaker's point on the window, for the text)
+            bubble_anchor_x = buf[0] * (buf[16 + 3] - own) / -buf[16 + 11];
+            bubble_anchor_set = true;
+        }
     }
     if (hud_scale) hud_scale_view(buf + 16, hud_s, m00, m11, hud_ax, hud_ay);
     if (edge_dx != 0) hud_edge_view_x(buf + 16, m00, edge_dx);
@@ -6139,10 +6259,17 @@ static bool gmem_sparse_refresh(uint64_t size) {
             goto fail;
         }
         gmem_sparse_bind_seq = signal_value;
+        static uint64_t bound_bytes, logged_bytes;
         for (uint32_t i = 0; i < bind_count; i++) {
             uint64_t first = gmem_sparse_binds[i].resourceOffset / GMEM_SPARSE_PAGE_SIZE;
             uint64_t pages = gmem_sparse_binds[i].size / GMEM_SPARSE_PAGE_SIZE;
             memset(&gmem_sparse_bound_pages[first], 1, (size_t)pages);
+            bound_bytes += gmem_sparse_binds[i].size;
+        }
+        if (bound_bytes - logged_bytes >= (128ull << 20) || !logged_bytes) {  // (#1405: it shares the heap with VMA)
+            logged_bytes = bound_bytes;
+            LOG("[vk] sparse guest heap: %llu MB of the game's heap imported (frame %llu)\n",
+                (unsigned long long)(bound_bytes >> 20), (unsigned long long)renderer_present_count());
         }
     }
     gmem_sparse_generation = generation;
@@ -6866,14 +6993,26 @@ static uint64_t hc_gen;  // (under hc_make_lock) bumped by hc_free: a chunk made
 // RTX 3060, 1440p, three places: 96 / 90 / 93 fps with no copy, 180 / 149 / 146 with this, 173 / 152 / 150 with the
 // write watch (#1327).
 // SAVAGEWIND_VK_HEAP_COPY_SOFT=1: this instead of the write watch (Windows, to test it).
+// A pool made CPU_UNCACHED is written with no flush at all, and most of the geometry held lies in such pools (~6000 of
+// ~7400 pages at the Great Plateau): the held pages compared a list went round all of them in ~150 lists. The Hero's
+// Path's vertices lie in two of them: written when the path is turned on, held 16 lists later, and written again as the
+// map pans, they were drawn where the map had been for a second or two at 144 fps, longer at lower rates, then snapped
+// into place when the round came to them (#1512). A page of such a pool is young for HC_SOFT_YOUNG lists after it joins,
+// and the young ones are compared every list first (HC_SOFT_YOUNG_LOOKS at most): what the game writes soon after it
+// wrote it before leaves the copy at the next list, and a page that keeps changing stays out longer each time.
 #define HC_SOFT_WAIT 16
 #define HC_SOFT_HASHES 256  // (pages hashed a list at most to join, ~0.2 ms)
 #define HC_SOFT_LOOKS 48    // (held pages compared a list)
+#define HC_SOFT_YOUNG 2048       // (lists a page of a CPU_UNCACHED pool stays young once it joined)
+#define HC_SOFT_YOUNG_LOOKS 128  // (young pages compared a list at most, ~0.1 ms)
+#define HC_SOFT_YOUNG_MAX 16384
 #define HC_SOFT_PAGES (HEAP_MAX_LARGEST / HC_PAGE)
 static int hc_soft = -1;
-static _Atomic uint8_t hs_pool[HC_SOFT_PAGES];            // (1: in a pool whose CPU writes are flushed)
+static _Atomic uint8_t hs_pool[HC_SOFT_PAGES];            // (1: in a pool whose CPU writes are flushed, 2: CPU_UNCACHED)
 static _Atomic uint64_t hs_flushed[HC_SOFT_PAGES / 64];  // (a bit per page flushed since the last list)
-static struct HsPage { uint32_t hash, due; uint8_t fails, known; } *hs_page;  // (known: joined before: a flush copies it again at once)
+static struct HsPage { uint32_t hash, due; uint8_t fails, known, young; } *hs_page;  // (known: joined before: a flush copies it again at once)
+static struct { uint32_t page, until; } *hs_young;  // (the young pages, young until that list)
+static size_t hs_nyoung, hs_young_at;
 static uint32_t hs_now;
 static size_t hs_look;
 static uint64_t hs_stat_bad, hs_stat_joined;
@@ -6899,7 +7038,7 @@ void backend_pool_written(uint64_t addr, uint64_t size) {
 
 void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags) {
     if (!hc_soft_on() || !size || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX_LARGEST) return;
-    uint8_t v = !(flags & 0x10);  // (GPU_UNCACHED)
+    uint8_t v = (flags & 0x10) ? 0 : (flags & 0x2) ? 2 : 1;  // (GPU_UNCACHED, CPU_UNCACHED)
     for (uint64_t p = (addr - HEAP_BASE) / HC_PAGE; p <= (addr + size - 1 - HEAP_BASE) / HC_PAGE; p++)
         atomic_store_explicit(&hs_pool[p], v, memory_order_relaxed);
     backend_pool_written(addr, size);
@@ -6928,6 +7067,26 @@ static void hc_soft_begin(void) {
                 if (g->fails) *g = (struct HsPage){0};
             }
         }
+    for (int left = HC_SOFT_YOUNG_LOOKS; left > 0 && hs_nyoung; left--) {
+        if (hs_young_at >= hs_nyoung) hs_young_at = 0;
+        uint32_t p = hs_young[hs_young_at].page;
+        size_t w = p / 64;
+        int b = (int)(p % 64);
+        struct HsPage *g = &hs_page[p];
+        bool look = w < hc_words && hc_ok[w] >> b & 1 && (int32_t)(hs_young[hs_young_at].until - hs_now) > 0;
+        uint32_t h = look ? hs_hash(p) : 0;
+        if (look && (h == g->hash || atomic_load_explicit(&hs_flushed[w], memory_order_acquire) >> b & 1)) {
+            hs_young_at++;
+            continue;
+        }
+        if (look) {  // (changed with no flush)
+            hs_fail(g, h);
+            hc_ok[w] &= ~(1ull << b);
+            hs_stat_bad++;
+        }
+        g->young = 0;  // (out of the copy, grown up or just failed: off the list)
+        hs_young[hs_young_at] = hs_young[--hs_nyoung];
+    }
     int left = HC_SOFT_LOOKS;
     for (size_t n = 0; n < hc_words && left > 0; n++, hs_look++) {
         size_t w = hs_look % hc_words;
@@ -6958,6 +7117,13 @@ static uint64_t hc_soft_join(size_t w, uint64_t need, int *hashes) {
             g->hash = h, g->known = 1;
             in |= 1ull << b;
             hs_stat_joined++;
+            if (atomic_load_explicit(&hs_pool[p], memory_order_relaxed) == 2 && !g->young) {
+                if (!hs_young) hs_young = malloc(HC_SOFT_YOUNG_MAX * sizeof *hs_young);
+                if (hs_young && hs_nyoung < HC_SOFT_YOUNG_MAX) {
+                    hs_young[hs_nyoung].page = (uint32_t)p, hs_young[hs_nyoung++].until = hs_now + HC_SOFT_YOUNG;
+                    g->young = 1;
+                }
+            }
         } else if (g->due) hs_fail(g, h);
         else g->hash = h, g->due = hs_now + HC_SOFT_WAIT;
     }
@@ -7791,12 +7957,14 @@ static void texture_info_(int stage, ShaderInfo *si, int i, VkDescriptorImageInf
     // back - nor in blended draws - particles, effects, decals - whose quads' square edges it brought out)
     bool all = aniso_all(), aniso_ok = all || !(st.color_state[0] & 1), material = false, text_sheet = false, menu_tex = false;
     bool glyph_sheet = false;
+    uint32_t tex_format = 0;
     sc[0] = sc[1] = 1;
     wh[0] = wh[1] = 0;
     if (h && st.tpool && tic < (uint32_t)st.tpool->count) {
         NvnTexEntry *e = &((NvnTexEntry *)st.tpool->entries)[tic];
         NvnTexture *et = e->tex;  // (a finalized one too: textures.c gives it the image of its memory and shape)
         if (et) {
+            tex_format = et->format;
             aniso_ok = aniso_ok && (all || (e->has_view && (e->view.setmask & 1) ? e->view.num_levels : et->levels) > 1);
             // Per-frame memo: ~2400 lookups per overworld frame recomputed the view (format / range math, cache
             // probe). The first lookup of a frame still runs vk_view (upload check); a view that may have been
@@ -7853,15 +8021,24 @@ static void texture_info_(int stage, ShaderInfo *si, int i, VkDescriptorImageInf
     if (h && st.spool && tsc < (uint32_t)st.spool->count) {
         NvnSamplerDesc *sd = &((NvnSamplerDesc *)st.spool->entries)[tsc];
         // (Texture sharpness: the game's own textures only, not cube maps - read by level for reflections, #1357)
-        if (material && st_->type != TEXTYPE_CUBE && st_->type != TEXTYPE_CUBE_ARRAY) bias += vk_user_lod_bias(sd);
-        smp = vk_sampler(sd, aniso_ok, bias);
+        // (and the one-channel BC4 masks and two-channel BC5 normal maps take neither it nor Anisotropic filtering:
+        // they are data for the lighting, not detail to see. Kept sharp at an angle, every bump of a normal map and
+        // every texel of a wetness / roughness mask became its own highlight on rain-wet stone, a field of specks at
+        // the sides of the view, gone with anisotropy off (#1335). SAVAGEWIND_SHARP_MASKS=1: as the other textures)
+        static int sharp_masks = -1;
+        if (sharp_masks < 0) sharp_masks = getenv("SAVAGEWIND_SHARP_MASKS") != NULL;
+        // (Not in blended draws: there a BC4 is the shape of a particle - the rain's splashes on walls, grass and Link -
+        // that lost Texture sharpness faded to nothing at 100% render scale, #1335; blended draws take no anisotropy)
+        bool mask = !sharp_masks && !(st.color_state[0] & 1) && tex_format >= 0x49 && tex_format <= 0x4C;  // (BC4, BC5)
+        bool user = material && !mask && st_->type != TEXTYPE_CUBE && st_->type != TEXTYPE_CUBE_ARRAY;
+        smp = vk_sampler(sd, aniso_ok && !mask, user ? vk_user_lod_bias(sd) : 0, bias);
     }
     if (menu_tex && h && st.spool && tsc < (uint32_t)st.spool->count) {
         // Sharper menus: the game's own sampler, as some of these textures tile, but filtering between the mip levels
         // the enlarged image has and the game doesn't know of
         NvnSamplerDesc d = ((NvnSamplerDesc *)st.spool->entries)[tsc];
         d.min_filter = 5, d.lod_min = 0, d.lod_max = 16;
-        smp = vk_sampler(&d, false, 0);
+        smp = vk_sampler(&d, false, 0, 0);
     } else if (text_sheet) smp = vk_text_sampler();
     else if (glyph_sheet) smp = vk_glyph_sampler();
     if (!view) view = vk_dummy_view(st_->type), layout = VK_IMAGE_LAYOUT_GENERAL;
@@ -8552,7 +8729,7 @@ static void cs_make(CsBuild *c) {
                                                     .pSpecializationInfo = &spec},
                                           .layout = c->layout};
         uint64_t mlk = mvk_modules_lock(m, VK_NULL_HANDLE);
-        r = m ? vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &c->pipe) : VK_ERROR_INVALID_SHADER_NV;
+        r = m ? vk_create_compute_pipelines(g_vk.pcache, 1, &ci, &c->pipe) : VK_ERROR_INVALID_SHADER_NV;
         mvk_modules_unlock(mlk);
         if (r == VK_SUCCESS) cache_feedback(&fb);
         else LOG("[compute] pipeline failed: %d\n", r);
@@ -9001,7 +9178,7 @@ bool vk_pso_warm_compute(const ShaderInfo *si, const uint32_t local[3]) {
                                       .layout = l};
     VkPipeline p;
     uint64_t mlk = mvk_modules_lock(m, VK_NULL_HANDLE);
-    bool ok = vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &p) == VK_SUCCESS;
+    bool ok = vk_create_compute_pipelines(g_vk.pcache, 1, &ci, &p) == VK_SUCCESS;
     mvk_modules_unlock(mlk);
     extern void vk_pipeline_cache_note(bool hit);
     if (ok) vk_pipeline_cache_note(false);
@@ -9311,12 +9488,16 @@ static void lst_draw(Prog *pr);
 // With "Asynchronous shaders" on, a draw whose program or pipeline is still being built is skipped. That is fine for
 // what the game draws again every frame, not for what it draws once into a texture it keeps: BOTW copies each terrain
 // tile it streams in once into its layer of the height, normal and material arrays, and a skipped copy left material
-// 0 (grass) there for good: green bands on the sand outside Gerudo Town, in ~3 runs of 4. Draws into array, 3D and
-// cube textures that don't follow the output scale (the scene's own targets do) wait for their build instead.
+// 0 (grass) there for good: green bands on the sand outside Gerudo Town, in ~3 runs of 4. The maps of the terrain
+// around the camera (2D, 128-192 texels square, one per detail ring) are kept too: as the camera moves the game draws
+// only the strip it uncovers, so a "drawn last frame" target still loses that strip for good when its draw is
+// skipped, and a square of sand kept the previous place's material and ripples (#1470: dropping a third of their
+// draws drew such squares). Draws into any target that
+// doesn't follow the output scale (the scene's own targets do) wait for their build instead.
 static bool draw_must_happen(void) {
     for (int i = 0; i < st.rt.ncolor && i < 8; i++) {
         const NvnTexture *t = st.rt.color[i];
-        if (!t || (t->target != 2 && t->target != 3 && t->target != 4 && t->target != 8 && t->target != 9)) continue;
+        if (!t) continue;
         const TexBackend *b = t->backend;
         if (!b || !b->scalable) return true;
     }
@@ -9410,8 +9591,8 @@ static bool one_shot_target(void) {
     return false;
 }
 
-// Draws into one-shot targets (alpha3-glitches) or texture arrays, 3D and cube textures the game fills once (terrain
-// tiles: region-tests) wait for their program or pipeline instead of being skipped while it builds.
+// Draws into one-shot targets (alpha3-glitches) or targets that don't follow the output scale (terrain tiles:
+// region-tests; the terrain's maps around the camera: #1470) wait for their program or pipeline instead of being skipped while it builds.
 // Asynchronous shaders, a pipeline whose stages' libraries are built already (the precompiled shaders', or a draw's
 // before): the draw links it here, now, instead of skipping a frame for a job that takes a fraction of a millisecond
 // (graphics pipeline libraries link without compiling; 0.2 ms each measured on the Steam Deck's RADV). Up to
@@ -10507,6 +10688,8 @@ have_pipe:
     uint32_t dyn[64];
     int ndyn = 0;
     drw.hud_clip = drw.hud_cut = false;  // (hud_patch, while the vertex stage's constant buffers are bound)
+    drw.capture_tex = g_cur_fs_hash == UINT64_C(0xc94630386244616e) && pr->fi->ntex > 0 ?
+                      shader_texture_object(1, &pr->fi->tex[0]) : NULL;
     VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, dyn, &ndyn);
     PROFD_ADD(prof_sets);
     ProfZone pz4 = PZ_NOW();
@@ -11147,7 +11330,7 @@ static VkPipeline present_pipeline_cvd(VkFormat fmt, bool cvd) {
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = present_layout};
     VkPipeline p;
-    VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &p));
+    VK_CHECK(vk_create_graphics_pipelines(g_vk.pcache, 1, &pi, &p));
     for (int i = 0; i < 8; i++) if (!cache[i].p) { cache[i].f = fmt; cache[i].cvd = cvd; cache[i].p = p; break; }
     return p;
 }
@@ -11208,7 +11391,7 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = post_layout};
     VkPipeline p;
-    VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &p));
+    VK_CHECK(vk_create_graphics_pipelines(g_vk.pcache, 1, &pi, &p));
     for (int i = 0; i < 16; i++) if (!cache[i].p) { cache[i].fs = fs; cache[i].f = fmt; cache[i].p = p; break; }
     return p;
 }
@@ -11395,7 +11578,7 @@ static void cpost_pass(VkCommandBuffer cb, const char *cs, const VkImageView *sr
                                           .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                     .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = vk_builtin_shader(cs), .pName = "main"},
                                           .layout = cpost_layout};
-        VK_CHECK(vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &pipe));
+        VK_CHECK(vk_create_compute_pipelines(g_vk.pcache, 1, &ci, &pipe));
         for (int i = 0; i < 16; i++) if (!cache[i].p) { cache[i].cs = cs; cache[i].p = pipe; break; }
     }
     vk_full_barrier(cb);
@@ -13084,6 +13267,8 @@ static void exec_list(uint64_t handle, int depth) {
         if (lst_on) { lst_op(depth, r); lst_depth = depth; }
         switch (r->op) {  // (key_gen: what the program and pipeline keys read)
         case CMD_UI_SCOPE:
+            if ((r->x[0] & ~1ull) == NVN_UI_PANE_X) { marker_pane_x = r->f[0]; marker_on_screen = r->x[0] & 1; break; }
+            marker_pane_x = 0, marker_on_screen = false;  // (a layout's own scope: no pane's offset of another layout)
             if (r->x[0]) hud_scope_enter(&hud_scope, (unsigned)r->x[0]);
             else hud_scope_leave(&hud_scope);
             break;

@@ -142,6 +142,9 @@ int act_prompt_host(int dev, int sw);
 // rune is out)
 bool act_asked_within(int id, unsigned ms);
 #define ACT_SPRINT 12  // (the game's action numbers: "Sprint", bindings.c k_act_names)
+#define ACT_LOWER_SHIELD 9  // ("Lower shield": also puts the weapon away)
+#define ACT_CANCEL 14
+#define ACT_CROUCH 17
 void act_jump_swap(bool on);  // the game's Swap jump and cancel, from runtime/hle/input.c: factory pad answers follow it
 bool act_sprint_custom(void);  // Sprint has a binding of its own: the game asks for the action, not for B (toggle sprint)
 bool act_cycle_live(void);  // the game asks about Cycle accelerate (38) every frame: Link rides the Master Cycle Zero
@@ -165,6 +168,7 @@ uint64_t act_play_pads(uint32_t host_buttons);                 // ... controller
 // Host state in, from runtime/hle/input.c. Main thread, on every key / button event:
 uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode));    // actions the keyboard side holds
 uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons);         // ... the controller side holds
+void act_moving(bool on);                                                    // (Link moving: before act_poll)
 void act_publish(uint64_t keys, uint64_t pads);                             // (bit per action)
 // The controller poll (game thread, once per GetNpadStates): freezes the held / pressed sets the game's queries see.
 // live = false in the game's menus, with the window unfocused or the overlay up: the Switch layer answers then.

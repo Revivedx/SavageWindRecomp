@@ -16,6 +16,7 @@
 // Test overrides: SAVAGEWIND_SCALE=<f> (render height = 1080 x f), SAVAGEWIND_WIDE_TEST=<f> (forced shape).
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -392,8 +393,15 @@ void dynamic_res_tick(float fps, float fps_generated, bool fg_on) {
     // (only in play: the title screen, loading screens, menus and cutscenes cost the GPU little or nothing of the
     // scene's, so a step judged there gains nothing. On the title it was judged "CPU-bound" at 141 fps and held at
     // full size for the whole run, while the world at 1440p, render scale 200%, ran GPU-bound at 58 fps)
-    if (framepace_title_ui() || framepace_loading_ui() || framepace_menu_ui() || framepace_map_ui() ||
-        framepace_in_event()) {
+    // In the pause menu, the map and the weapon/rune quick selects the step doesn't move at all, not even back from a
+    // step being measured: the game drew the world behind them once, into a target at the scene's scale, and a new
+    // step made that target again, empty. The quick select's world went black when the governor stepped while it was
+    // up (#1553, FSR 1 Dynamic on a UHD 620). A step being measured is judged once play is back.
+    if (framepace_menu_ui() || framepace_map_ui() || framepace_quick_ui()) {
+        dyn_res_hold = 0;
+        return;
+    }
+    if (framepace_title_ui() || framepace_loading_ui() || framepace_in_event()) {
         dyn_res_hold = 0;
         if (dyn_res_probe_step >= 0) dyn_res_step = dyn_res_probe_step - 1, dyn_res_probe_step = -1;  // (judged later)
         return;
@@ -501,7 +509,10 @@ void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o) {
     bool movie = __atomic_load_n(&g_movie_playing, __ATOMIC_RELAXED) > 0;
     bool cutscene = g_settings.cutscenes_16_9 && framepace_in_event() && !framepace_dialogue_ui();
     extern bool ui_scope_frame_up(void);  // (runtime/ui_layout.c: the scope's frame covers 16:9 only, #1189)
-    bool scope = ui_scope_frame_up();
+    // (not in the pause menu or the map: going from the map back to the menu draws the scope's walls for a moment, the view
+    // went 16:9 for those frames, and the targets at the window's scale were made again, the menu's blurred picture of
+    // the game with them: black after the map on any window but 16:9, #1551)
+    bool scope = ui_scope_frame_up() && !framepace_menu_ui() && !framepace_map_ui();
     // The Camera rune open: its pictures are the 16:9 frame, which a wider or taller view came out squeezed or
     // stretched in (5120x1440, #1251); while it is up the view is 16:9 with bars, as the picture will be. On a wider
     // window too: its frame is laid out for 16:9, and HUD at edges took its corners out to the window's (#1355).
@@ -585,6 +596,8 @@ float output_view_shape(void) { return g_view_shape; }
 float output_window_shape(void) { return g_window_shape; }
 float output_map_extra_y(void) { return g_map_extra_y; }
 
+// The pause pages' header, footer and frame on a taller window: at its edges, as the map's are. Not with HUD at edges
+// only: without it the inventory and the album stayed 16:9 with bars beside the map that fills the window (#1551).
 float output_pause_extra_y(void) {
 #ifdef SW_METAL
     return 0;
@@ -592,7 +605,7 @@ float output_pause_extra_y(void) {
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_NO_HUD_FIX") != NULL;
     float shape = g_view_shape;
-    return !off && g_settings.hud_edges && shape >= 0.75f && shape < 1 &&
+    return !off && shape >= 0.75f && shape < 1 &&
            framepace_menu_ui() && !framepace_map_ui() ? 360 * (1 / shape - 1) : 0;
 #endif
 }
@@ -600,13 +613,24 @@ float output_pause_extra_y(void) {
 float output_ui_extra_y(void) { return fmaxf(g_map_extra_y, output_pause_extra_y()); }
 
 // The taller world-map layout is implemented by Vulkan. Very narrow windows keep the console frame.
+// One presented frame more after the map closes: the screen manager has already gone back to the minimap while the map's
+// last frame is drawn, which came out 16:9 with bars on a taller window, a flash as the map closed (#1551).
 bool output_tall_map(float shape) {
 #ifdef SW_METAL
     return false;
 #else
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_NO_HUD_FIX") != NULL;
-    return !off && shape >= 0.75f && shape < 1 && framepace_map_ui();
+    if (off || shape < 0.75f || shape >= 1) return false;
+    extern uint64_t renderer_present_count(void);
+    static _Atomic uint64_t last_map;  // (the last presented frame with the map up, + 1)
+    uint64_t frame = renderer_present_count() + 1;
+    if (framepace_map_ui()) {
+        atomic_store_explicit(&last_map, frame, memory_order_relaxed);
+        return true;
+    }
+    uint64_t was = atomic_load_explicit(&last_map, memory_order_relaxed);
+    return was && frame <= was + 1;
 #endif
 }
 

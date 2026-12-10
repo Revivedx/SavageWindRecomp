@@ -359,13 +359,17 @@ uint64_t rt_game_heap_grow(uint64_t size) {
 // does not fit. ForResourceL and StarterPackMgr grow by a sixth of what game_memory_mb adds, at most 512 MB (the
 // pack's own emulator patch: ForResourceL 694 -> 1104 MB), so the rest of ForResourceL keeps its room; ForResourceS
 // stays. The game's own sizes without the setting.
+// "Quit to Start Screen" makes StarterPackMgr again at 20 MB (3) for Pack/Title.pack alone: the HD pack's (25 MB) did
+// not load there, and the title's layout read from it crashed ("access violation: read at 0x38", #1531). It grows in
+// the same proportion as the 225 MB one (64 MB at 6144 MB).
 uint64_t rt_game_resource_heap(uint32_t size, int which) {
     uint64_t add = which ? (game_heap - GAME_HEAP_CONSOLE) / 6 : 0;
     if (add > 0x20000000ull) add = 0x20000000ull;
+    if (which == 3) add = add * size / 0xe100000;
     add &= ~0xFFFFFull;
-    static bool logged[3];
+    static bool logged[4];
     if (add && !logged[which]) {
-        static const char *const names[3] = {"ForResourceS", "ForResourceL", "StarterPackMgr"};
+        static const char *const names[4] = {"ForResourceS", "ForResourceL", "StarterPackMgr", "StarterPackMgr (title)"};
         logged[which] = true;
         LOG("[kernel] game memory: %s %u MB -> %llu MB\n", names[which], size >> 20,
             (unsigned long long)((size + add) >> 20));

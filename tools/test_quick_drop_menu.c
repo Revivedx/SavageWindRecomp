@@ -2,6 +2,8 @@
 #include <assert.h>
 #include <sys/mman.h>
 #include "../runtime/quick_drop.c"
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 GameSites g_site;
 static bool enabled = true, available = true, duplicate;

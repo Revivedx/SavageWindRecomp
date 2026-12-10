@@ -918,7 +918,10 @@ static void begin_rendering(VkCommandBuffer cb, const VkRenderingInfo *ri) {
     rt_crash_note = begin_note;
     begin_cur = ri;
     push_mvec_forget();
+    extern void vk_render_lock(bool on);  // device.c (SAVAGEWIND_VK_RENDER_LOCK, testing #1554)
+    if (g_vk.render_lock) vk_render_lock(true);
     vkCmdBeginRendering(cb, ri);
+    if (g_vk.render_lock) vk_render_lock(false);
     begin_cur = NULL;
 }
 

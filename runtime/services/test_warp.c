@@ -42,6 +42,8 @@ static const WarpPlace warp_places[] = {
     {"korok", 418.1f, 258.5f, -2177.6f},             // Korok Forest (GoddessKorok)
     {"ruta", 48.0f, 6.3f, 3.0f, "MainFieldDungeon", "RemainsWater"},     // inside Divine Beast Vah Ruta (Entrance_1)
     {"rudania", 0.0f, 16.8f, 69.5f, "MainFieldDungeon", "RemainsFire"},  // inside Divine Beast Vah Rudania
+    {"medoh", 0.0f, 3.4f, -77.5f, "MainFieldDungeon", "RemainsWind"},     // inside Divine Beast Vah Medoh (its travel gate)
+    {"naboris", 0.0f, 72.2f, 0.0f, "MainFieldDungeon", "RemainsElectric"}, // inside Divine Beast Vah Naboris (its travel gate)
 };
 
 static uint32_t crc32_of(const char *s) {

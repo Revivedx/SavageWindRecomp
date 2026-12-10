@@ -1966,7 +1966,7 @@ static void upload_levels(NvnTexture *t, TexBackend *b, uint32_t level_mask) {
             // spent 284 ms in hw_illust_which and 55 ms in glyphs_apply on it. Those textures go through normal memory.
             uint8_t *mapped = NULL;
             if (lv == 0 && layer == 0 && !expand &&
-                (t->format == 0x01 || t->format == 0x0D || (t->format == 0x49 && t->width == 256 && t->height == 1024))) {
+                (t->format == 0x01 || t->format == 0x0D || ((t->format == 0x49 || t->format == 0x48 || t->format == 0x44) && glyphs_sheet_dims(t->width, t->height)))) {
                 uint8_t *m = malloc(sz);
                 if (m) mapped = lin, lin = m;
             }
@@ -1976,7 +1976,7 @@ static void upload_levels(NvnTexture *t, TexBackend *b, uint32_t level_mask) {
             } else {
                 tegra_deswizzle(src, lin, l.wb, l.hb, l.d, fi->bpb, l.block_height_log2, l.block_depth_log2);
             }
-            if (lv == 0 && layer == 0 && t->format == 0x49 && t->pool &&  // (the game's button glyphs: device icons)
+            if (lv == 0 && layer == 0 && (t->format == 0x49 || t->format == 0x48 || t->format == 0x44) && t->pool &&  // (button glyphs: device icons; BC3: a pack)
                 glyphs_apply(t->addr, t->pool->storage, t->pool->storage + t->pool->size, t->format, t->width,
                              t->height, lin, l.wb, l.hb))
                 b->glyph_gen = glyphs_generation();
@@ -2208,11 +2208,15 @@ bool renderer_texture_scalable(NvnTexture *t) { return tex_backend(t)->scalable;
 // at the guest size, are dropped: the pass about to run writes it).
 void renderer_make_scalable(NvnTexture *t) { vk_make_scalable_like(t, NULL); }
 
-// ... at the scale of `like` (another attachment of the same pass; NULL: the scene's)
+// ... at the scale of `like` (another attachment of the same pass; NULL: the scene's). Never the shadow maps' scale:
+// BOTW copies each terrain tile it streams in into its layer of the terrain's arrays in a pass with a 512x512 depth
+// target, which the shadow rule takes. The array was made again at that scale (8192x8192x8 at Extreme) with the tiles
+// copied so far lost: after loading a save, the sand around was dark and without grass until a fast travel (#1574,
+// #1470). A colour target in such a pass keeps its size; the pass draws at it (the depth target is the bigger one).
 void vk_make_scalable_like(NvnTexture *t, NvnTexture *like) {
     TexBackend *b = tex_backend(t);
     uint8_t g = like ? tex_backend(like)->rs_group : RS_SCENE;
-    if (b->native_post || b->rs_group || !g || (t->target != 1 && t->target != 4) || t->samples > 1) return;  // (a group stays)
+    if (b->native_post || b->rs_group || !g || g == RS_SHADOW || (t->target != 1 && t->target != 4) || t->samples > 1) return;  // (a group stays)
     b->rs_group = g;
     destroy_image(b);
     create_image(t, b);
@@ -2760,9 +2764,17 @@ static pthread_mutex_t g_sampler_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static VkSampler sampler_create(const NvnSamplerDesc *d, float aniso);
 
-VkSampler vk_sampler(NvnSamplerDesc *d, bool aniso_ok, float bias) {
+VkSampler vk_sampler(NvnSamplerDesc *d, bool aniso_ok, float user_bias, float bias) {
     float an = sampler_aniso(d, aniso_ok);
-    float total_bias = bias;
+    // (Texture sharpness with Anisotropic filtering: anisotropy already keeps the detail of surfaces seen at an angle,
+    // the level chosen by the footprint's short side, and a negative bias on top samples that side too coarsely:
+    // single-texel grain at the angles, ground and walls at the sides of the view, worst on rain-wet stone, where the
+    // wet lighting turns the grain into specks (#1335). Above 2x the bias goes no lower than -0.5 per doubling past
+    // 2x: 4x -1.0, 8x and 16x -0.5. SAVAGEWIND_FULL_LOD_BIAS=1: the full bias with any anisotropy)
+    static int full_bias = -1;
+    if (full_bias < 0) full_bias = getenv("SAVAGEWIND_FULL_LOD_BIAS") != NULL;
+    if (user_bias < 0 && !full_bias && an > 2) user_bias = fmaxf(user_bias, an >= 8 ? -0.5f : -1.0f);
+    float total_bias = bias + user_bias;
     if (d->min_filter <= 1) total_bias = 0;  // (no mip levels: nothing to bias)
     int k = aniso_ok ? 1 : 0;
     void **slot = total_bias != 0 ? &d->backend_bias[k] : aniso_ok ? &d->backend : &d->backend_plain;

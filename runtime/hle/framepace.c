@@ -16,7 +16,7 @@
 //     while playing) updates VFR twice a frame.
 // So the game already runs at any frame rate as long as VFR is told how long a frame really took. Savage Wind:
 //   - paces the presents at the chosen rate on a steady grid (present_pace, framepace_period_ns; Off: 360 fps at
-//     most, FPS_CEILING; with VSync On or Adaptive a little under the display's refresh rate), and skips the frame
+//     most, FPS_CEILING; with VSync On or Adaptive the display's refresh rate), and skips the frame
 //     loop's vsync wait (rt_frame_wait, tools/patches.py);
 //   - tells VFR how long the frame really took (rt_vfr_update, inside updateInterval after the game set its ratio):
 //     ratio = seconds x 30 (0.5 at 60 fps, 0.25 at 120): one period when the frames keep the pace, the measured time
@@ -281,22 +281,17 @@ int framepace_target(void) {
 #define FPS_CEILING 360
 
 // With VSync On or Adaptive (FIFO), a frame rate at or over the display's refresh rate waits for the display: up to a
-// refresh of delay, and with G-SYNC / FreeSync the display leaves its variable rate at the top of its range. So the
-// frame rate stays under it there, at refresh - refresh^2 / 3600 (NVIDIA Reflex's cap: 59 fps at 60 Hz, 138 at 144,
-// 224 at 240). Fast (MAILBOX) and Off (IMMEDIATE) never wait for the display: no cap.
+// refresh of delay, and with G-SYNC / FreeSync the display leaves its variable rate at the top of its range. A cap a
+// little under it (refresh - refresh^2 / 3600, NVIDIA Reflex's: 59 fps at 60 Hz, 138 at 144, 224 at 240) keeps a
+// G-SYNC / FreeSync display in its range, but on a display at a fixed rate, most of them, it repeats a frame every
+// second or so: a hitch once a second at 59 fps on a 60 Hz monitor (#1582, #1450; a MacBook Air too). There's no telling
+// a variable-rate display from here, so the cap is the refresh rate itself; SAVAGEWIND_VSYNC_MARGIN=1 puts it a little
+// under (G-SYNC / FreeSync with VSync On). Fast (MAILBOX) and Off (IMMEDIATE) never wait for the display: no cap.
 static double vsync_cap(void) {
     if (g_settings.vsync != VSYNC_ON && g_settings.vsync != VSYNC_ADAPTIVE) return 0;
     double hz = winsize_refresh_rate();
-    // SAVAGEWIND_VSYNC_MARGIN=0: the cap at the refresh rate itself. The margin is for VRR; on a fixed-rate display (the
-    // Steam Deck in Game Mode) it only costs frames: 87.6 shown at 89.9 Hz
     static int margin = -1;
-#ifdef __APPLE__
-    // macOS: no VRR for the game's window (MoltenVK's FIFO / Metal's display sync show at the panel's fixed rate), so
-    // no margin: 59 under FIFO at 60 Hz repeated a frame every second, a wiggle in the frame times (MacBook Air)
     if (margin < 0) margin = getenv("SAVAGEWIND_VSYNC_MARGIN") && atoi(getenv("SAVAGEWIND_VSYNC_MARGIN")) != 0;
-#else
-    if (margin < 0) margin = !getenv("SAVAGEWIND_VSYNC_MARGIN") || atoi(getenv("SAVAGEWIND_VSYNC_MARGIN")) != 0;
-#endif
     if (!margin) return hz >= 30 ? hz : 0;
     return hz >= 30 ? hz - hz * hz / 3600 : 0;
 }
@@ -304,9 +299,12 @@ static double vsync_cap(void) {
 // A frame rate within 1% of the refresh rate divided by a whole number takes exactly that (60 on a 239.77 Hz display:
 // 59.94, a picture every 4 refreshes; 30: 29.97). Otherwise the frames drift against the refreshes, and on a display
 // without G-SYNC / FreeSync one in a few hundred waits a refresh less or more (a judder every few seconds). With
-// G-SYNC / FreeSync it changes nothing that shows. Not with VSync Off, which doesn't wait for refreshes.
+// G-SYNC / FreeSync it changes nothing that shows. Not with VSync Off, which doesn't wait for refreshes - unless the
+// surface can't tear: on a Steam Deck (Gamescope: mailbox, fifo) Off is mailbox, and 60 fps on its 59.81 Hz screen
+// dropped a picture every ~5 s, a hitch every few seconds in Alpha 6's smooth places (#1588).
+extern bool vk_present_tears(void);
 static double on_refresh(double fps) {
-    double hz = g_settings.vsync == VSYNC_OFF ? 0 : winsize_refresh_rate();
+    double hz = g_settings.vsync == VSYNC_OFF && vk_present_tears() ? 0 : winsize_refresh_rate();
     if (hz < 30 || fps > hz) return fps;
     double n = round(hz / fps);
     return n >= 1 && fabs(hz / n - fps) < fps * 0.01 ? hz / n : fps;
