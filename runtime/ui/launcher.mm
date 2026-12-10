@@ -440,7 +440,15 @@ static bool is_dlc_romfs(const std::string &dir) {
 static void find_game(const std::string &dir, int depth, std::string &exefs, std::string &romfs,
                       std::vector<std::string> &dlc, bool &unusable) {
     if (depth > 4) return;
-    if (exefs.empty() && file_exists(dir + "/main") && file_exists(dir + "/main.npdm")) exefs = dir;
+    // (an ExeFS has only files: one holding a copy of the RomFS as well was taken for the RomFS, "exefs" sorting before
+    // "romfs", and setup said the DLC was merged into the game's romfs folder while romfs/ was fine, #1594)
+    if (file_exists(dir + "/main") && file_exists(dir + "/main.npdm")) {
+        if (exefs.empty()) exefs = dir;
+        if (file_exists(dir + "/System/Version.txt"))
+            fprintf(stderr, "[launcher] %s holds RomFS files as well (System/Version.txt): they are not the game's RomFS\n",
+                    dir.c_str());
+        return;
+    }
     if (is_dlc_romfs(dir)) { dlc.push_back(dir); return; }            // (a DLC's own tree)
     if (romfs.empty() && is_romfs_dir(dir)) { romfs = dir; return; }  // (not searched further: the game's own tree)
     DIR *d = opendir(dir.c_str());
