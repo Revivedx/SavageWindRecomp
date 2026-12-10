@@ -108,6 +108,7 @@ static _Atomic int32_t test_lx, test_ly, test_rx, test_ry;  // ("lstick" and "rs
 static _Atomic bool host_test;  // (then a real controller is left out: the player's own pad must not spoil the test)
 static _Atomic int last_device;  // DEVICE_*: what the player used last
 static _Atomic bool user_touched_kbd;
+static _Atomic bool pad_hid_cursor;  // a controller was used since the mouse last moved: the pointer is hidden (#1481)
 static _Atomic bool tilt_held;  // the tilt binding: the mouse tilts the controller instead of turning the camera
 bool input_tilt_active(void) { return tilt_held; }
 extern bool menu_input_captured(void);  // runtime/ui/menu.mm: overlay menu or name entry up (it has the keys / pad)
@@ -653,6 +654,8 @@ void input_mouse_update(SDL_Window *w) {
     // Absolute map input needs its coordinates but already draws the game's own pointer.
     // Visibility changes independently of relative mode: opening the map keeps relative mode off.
     bool hide = want || (w && win_focused && !menu_input_captured() && !menu_cursor_free() && pc_cursor_hide_system());
+    // A controller in use hides the pointer everywhere (menus too) until the mouse moves again (#1481)
+    if (w && win_focused && pad_hid_cursor && !getenv("SAVAGEWIND_HOST_INPUT")) hide = true;
     if (w && SDL_CursorVisible() == hide) {
         if (hide) SDL_HideCursor();
         else SDL_ShowCursor();
@@ -815,6 +818,11 @@ static void pad_open(SDL_JoystickID id) {
 }
 
 void input_handle_event(const SDL_Event *e) {
+    // Moving the mouse or pressing its buttons brings the pointer back (the controller hid it, #1481). Before the PC
+    // pointer, which takes its own events.
+    if ((e->type == SDL_EVENT_MOUSE_MOTION && fabsf(e->motion.xrel) + fabsf(e->motion.yrel) > 2) ||
+        e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_WHEEL)
+        pad_hid_cursor = false;
     if ((e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) &&
         (e->button.button == SDL_BUTTON_LEFT || e->button.button == SDL_BUTTON_RIGHT)) {
         unsigned bit = e->button.button == SDL_BUTTON_LEFT ? 1u : 2u;
@@ -975,6 +983,7 @@ void input_handle_event(const SDL_Event *e) {
         if (pad_focused() && pad && !host_test && (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
                                   (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e->gaxis.value) > 16000))) {
             last_device = DEVICE_PAD;
+            pad_hid_cursor = true;
             // (a button pressed on another controller: it becomes the one read. Not its sticks: a pad seen twice, by
             // Steam or DS4Windows, or a drifting one would take over by itself. Nor a press on the same controller
             // seen twice - its twin - or on one Steam Input hides: only their sensors are taken)

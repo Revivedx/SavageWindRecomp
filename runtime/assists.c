@@ -1,6 +1,7 @@
 // Options > Accessibility (settings.h): the assists, each off by default. Their patches in the game code
 // (tools/patches.py) ask here while it runs; a game version whose code has no place for one (tools/game_sites.py
 // OPTIONAL_GROUPS) goes without it.
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -8,9 +9,20 @@
 #include "platform.h"
 #include "settings.h"
 #include "rt.h"
+#include "framepace.h"
 
 static uint64_t link_damage_ns;
-RT_ON_RESET(assists_reset) { __atomic_store_n(&link_damage_ns, 0, __ATOMIC_RELAXED); }
+static float guard_just_frame;  // 30 fps frames since PlayerGuardJust began (Perfect guard window; game time, any fps)
+static bool guard_just_active;     // PlayerGuardJust has begun: no window before its enter_ (Perfect guard window)
+static uint64_t guard_just_until_frame;  // the independent window's last game frame, past the action's own life
+static uint64_t guard_just_until_ns;     // the independent window's 2-second cap, in real time
+RT_ON_RESET(assists_reset) {
+    __atomic_store_n(&link_damage_ns, 0, __ATOMIC_RELAXED);
+    guard_just_frame = 0;
+    guard_just_active = false;
+    guard_just_until_frame = 0;
+    guard_just_until_ns = 0;
+}
 uint64_t rt_link_damage_ns(void) { return __atomic_load_n(&link_damage_ns, __ATOMIC_RELAXED); }
 
 // The damage multipliers: d percent of a loss, rounded, and at least 1 while there is a loss
@@ -69,6 +81,58 @@ uint32_t rt_stamina(uint32_t oldv, uint32_t newv) {
     uint32_t out;
     memcpy(&out, &s, 4);
     return out;
+}
+
+// Perfect dodge window: PlayerSideStep and PlayerBackJump's enter_ copy their JustAvoidTime parameter into the action's
+// state (tools/patches.py _just_avoid_time). The parameter is in seconds; at 100% the game's own value stays.
+float rt_just_avoid_time(float time) {
+    int pct = g_settings.perfect_dodge_window;
+    if (pct <= 100) return time;
+    if (pct > PERFECT_DODGE_WINDOW_MAX) pct = PERFECT_DODGE_WINDOW_MAX;
+    return time * ((float)pct / 100.0f);
+}
+
+// Perfect guard window: PlayerGuardJust::calc_ sets the guard-just flag while the action's TypeIndex 14 event runs. The
+// game's own event covers frames 0 to 4 of the action (4 frames), and only that check is widened, never the TypeIndex 3
+// attack check in the same action. The flag itself lives as long as the action does, so a window of the runtime's own
+// counts game frames past the animation, under a hard 2-second cap.
+void rt_guard_just_begin(void) {
+    guard_just_frame = 0;
+    guard_just_active = true;
+    int pct = g_settings.perfect_guard_window;
+    if (pct < 100) pct = 100;
+    if (pct > PERFECT_GUARD_WINDOW_MAX) pct = PERFECT_GUARD_WINDOW_MAX;
+    // (the game's 4 frames are 30 fps ones: at 60 or 120 fps the same time is 2 or 4 times as many game updates)
+    double updates = ceil(4.0 * pct / 100.0 / framepace_frame_ratio());
+    guard_just_until_frame = framepace_game_frame() + (uint64_t)updates;
+    guard_just_until_ns = plat_now_ns() + 2000000000ull;  // (2 seconds at most: a longer one would never end)
+}
+void rt_guard_just_tick(void) {
+    if (guard_just_active && guard_just_frame < 1e6f) guard_just_frame += framepace_frame_ratio();
+}
+int rt_guard_just_window(int original) {
+    if (original & 1) return 1;  // (the tbz tests bit 0: any other value in the register is not "true")
+    if (!guard_just_active) return 0;
+    int pct = g_settings.perfect_guard_window;
+    if (pct <= 100) return 0;
+    if (pct > PERFECT_GUARD_WINDOW_MAX) pct = PERFECT_GUARD_WINDOW_MAX;
+    return guard_just_frame <= 4.0f * (float)pct / 100.0f;
+}
+
+// The independent part of Perfect guard window: Player::isGuardJust's virtual entry (1.9.0 0x7000cec48c) reads only
+// +0xc40 bit 5, PlayerGuardJust's TypeIndex 14 window, and this read is where the game asks for it. While the shield's
+// guard state is set (+0xc40 bit 4; 0x7000cec320 clears it on leaving the guard) and the window has not ended, bit 5 is
+// added for the original tbnz to take the guard-just branch: the window then outlasts the animation, but only with the
+// shield held, and for 2 seconds at most. A player object outside the guest range answers 0, which reads as not guard-just.
+uint32_t rt_guard_just_read(uint64_t player) {
+    if (player < GUEST_LO || player >= GUEST_HI) return 0;
+    uint32_t flags = *(volatile uint8_t *)(uintptr_t)(player + 0xc40);
+    if ((flags & 0x10) == 0) return flags;  // (not in the shield's guard state: no guard-just to add)
+    if (g_settings.perfect_guard_window > 100 && guard_just_until_frame != 0 &&
+        framepace_game_frame() <= guard_just_until_frame && plat_now_ns() <= guard_just_until_ns) {
+        flags |= 0x20;
+    }
+    return flags;
 }
 
 // Infinite arrows: the bow's shot takes its arrows off the pouch through one function, which returns before taking

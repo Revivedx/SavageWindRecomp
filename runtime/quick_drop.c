@@ -12,7 +12,7 @@
 
 extern uint64_t input_buttons_now(void);
 extern void input_consume_buttons(uint64_t);
-enum { QUICK_DROP_BUTTON = 1 << 3, QUICK_BACK_BUTTON = 1 << 1 };
+enum { QUICK_DROP_BUTTON = 1 << 2, QUICK_BACK_BUTTON = 1 << 1 };  // (Switch X drops, Y sorts: as in TotK, #1458)
 static uint64_t menu_screen, menu_buttons;
 static bool guest_range(uint64_t addr, uint64_t size);
 static uint64_t probe_call(Cpu *, uint64_t, uint64_t, uint64_t, uint64_t);

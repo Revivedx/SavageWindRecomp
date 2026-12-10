@@ -623,6 +623,10 @@ float rt_snd_frame_floor(void) {
 
 static uint64_t game_frames;  // rt_vfr_update calls: the game's frames (framepace_game_frame)
 uint64_t framepace_game_frame(void) { return __atomic_load_n(&game_frames, __ATOMIC_RELAXED); }
+float framepace_frame_ratio(void) {
+    float r = g_frame_ratio;
+    return r > 0.01f && r <= 4 ? r : 1;
+}
 // Experimental #305: the surf controller can still report contact on the update after takeoff at 120 fps.
 // Removing its previous 11-unit boost then can cancel the jump. Protect takeoff for one console frame, with
 // one impulse only. Lower rates keep the original path. This hypothesis still needs in-game validation.

@@ -46,7 +46,7 @@ RT_ON_RESET(ui_layout_reset) {
 static bool any_hud_hidden(void) {
     return g_settings.hud_hide_hearts || g_settings.hud_hide_stamina || g_settings.hud_hide_abilities ||
            g_settings.hud_hide_minimap || g_settings.hud_hide_sensors || g_settings.hud_hide_enemy_bars ||
-           g_settings.hud_hide_prompts;
+           g_settings.hud_hide_prompts || g_settings.hud_hide_master_mode;
 }
 
 static bool ui_pane_is(const char *name, const char *exact) {
@@ -65,6 +65,8 @@ static bool hud_pane_hidden(const char *name) {
          ui_pane_is(name, "Pa_Time_00"))) return true;
     if (g_settings.hud_hide_enemy_bars &&
         (ui_pane_is(name, "N_EnemyGauge_00") || ui_pane_is(name, "Pa_EnemyGauge_00"))) return true;
+    // (Master Mode's triforce emblem under the hearts, MainScreen_00: #1391)
+    if (g_settings.hud_hide_master_mode && ui_pane_is(name, "N_ProMode_00")) return true;
     return false;
 }
 

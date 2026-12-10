@@ -42,6 +42,8 @@ int rt_frame_wait(void);
 void rt_vfr_update(uint64_t vfr);
 // The game's frames so far (rt_vfr_update calls, game thread): what the matrices of one frame share (the jitter)
 uint64_t framepace_game_frame(void);
+// The game's last step in 30 fps frames (its VFR ratio: 1 at 30 fps, 0.5 at 60, 0.25 at 120)
+float framepace_frame_ratio(void);
 uint64_t framepace_shown_frame(void);  // (the game's frames that were presented: one per present, paused too)
 
 // SAVAGEWIND_SCRIPT_CLOCK=1: the frame number test scripts use, in 30ths of a second (once per presented frame);

@@ -1117,7 +1117,8 @@ void motion_gizmo_arcball(float w, float x, float y, float z) {
 
 // The sticks at a shrine apparatus (runtime/hle/input.c): the right stick turns the table (its X) and tilts it
 // front / back (its Y), the left stick banks it (X) and tilts it front / back too (Y); 100 degrees per second at full
-// tilt, times the motion sensitivity; the inversion options flip them. reset: recenter. With a gyroscope they take over
+// tilt, times Controls > Shrine stick tilt speed; Invert shrine stick tilt flips them (their own options, not motion
+// aiming's: #1383). reset: recenter. With a gyroscope they take over
 // once pushed past half way (a gyroscope lying still, a handheld's on its dock, left no way to solve it), until the
 // recenter or the end of the apparatus gives it back.
 void motion_dualstick(float lx, float ly, float rx, float ry, double dt, bool reset) {
@@ -1130,9 +1131,11 @@ void motion_dualstick(float lx, float ly, float rx, float ry, double dt, bool re
     }
     if (reset) virtual_recenter();
     else if (isfinite(dt) && dt > 0) {
-        double k = 100 * PI / 180 * (dt > 0.25 ? 0.25 : dt) * sens();
-        double p = (ry + ly) * k * (g_settings.motion_invert & MOTION_INVERT_UD ? -1 : 1), r = lx * k;
-        double y = -rx * k * (g_settings.motion_invert & MOTION_INVERT_LR ? -1 : 1);
+        float ks = g_settings.shrine_stick_sens;
+        double k = 100 * PI / 180 * (dt > 0.25 ? 0.25 : dt) * (ks >= 0.1f && ks <= 10 ? ks : 1);
+        int inv = g_settings.shrine_stick_invert;
+        double p = (ry + ly) * k * (inv & MOTION_INVERT_UD ? -1 : 1), r = lx * k * (inv & MOTION_INVERT_LR ? -1 : 1);
+        double y = -rx * k * (inv & MOTION_INVERT_LR ? -1 : 1);
         double n = sqrt(p * p + r * r + y * y);
         if (n > 1e-9) virtual_turn((Quat){cos(n / 2), p * sin(n / 2) / n, r * sin(n / 2) / n, y * sin(n / 2) / n});
     }

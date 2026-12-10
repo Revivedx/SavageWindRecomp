@@ -38,6 +38,8 @@ Settings g_settings = {
     .game_speed = 100,
     .damage_taken = 100,
     .damage_dealt = 100,
+    .perfect_dodge_window = 100,
+    .perfect_guard_window = 100,
     .colour_vision_strength = COLOUR_VISION_STRENGTH_DEFAULT,
     .weapon_wear = 100,
     .item_multiplier = 1,
@@ -53,6 +55,7 @@ Settings g_settings = {
     .mouse_sens_y = 1.0f,
     .motion_sens = 1.0f,
     .motion_sens_y = 1.0f,
+    .shrine_stick_sens = 1.0f,
     .pc_gyro = true,
     .gyro_scene = true,
     .stick_cam_x = STICK_CAM_DEFAULT,
@@ -566,6 +569,12 @@ void settings_load(void) {
                                        !strcmp(val, "up_down") ? MOTION_INVERT_UD :
                                        !strcmp(val, "left_right") ? MOTION_INVERT_LR : 0;
         }
+        else if (!strcmp(key, "shrine_stick_sensitivity")) g_settings.shrine_stick_sens = (float)atof(val);
+        else if (!strcmp(key, "shrine_stick_invert")) {  // (as motion_invert)
+            g_settings.shrine_stick_invert = !strcmp(val, "both") ? MOTION_INVERT_UD | MOTION_INVERT_LR :
+                                             !strcmp(val, "up_down") ? MOTION_INVERT_UD :
+                                             !strcmp(val, "left_right") ? MOTION_INVERT_LR : 0;
+        }
         else if (!strcmp(key, "button_icons")) {
             for (int i = 0; i < ICONS_COUNT; i++)
                 if (!strcmp(val, k_icons[i])) g_settings.button_icons = i;
@@ -707,6 +716,7 @@ void settings_load(void) {
         else if (!strcmp(key, "hud_hide_enemy_bars")) g_settings.hud_hide_enemy_bars = atoi(val) != 0;
         else if (!strcmp(key, "enemy_hp_numbers")) g_settings.enemy_hp_numbers = atoi(val) != 0;
         else if (!strcmp(key, "hud_hide_prompts")) g_settings.hud_hide_prompts = atoi(val) != 0;
+        else if (!strcmp(key, "hud_hide_master_mode")) g_settings.hud_hide_master_mode = atoi(val) != 0;
         else if (!strcmp(key, "transparent_gfx_menu")) g_settings.transparent_gfx_menu = atoi(val) != 0;
         else if (!strcmp(key, "menu_speed")) g_settings.menu_speed = atoi(val);  // (percent)
         else if (!strcmp(key, "handheld_setup")) g_settings.handheld_setup = atoi(val) != 0;
@@ -771,6 +781,8 @@ void settings_load(void) {
         else if (!strcmp(key, "rune_no_cd")) g_settings.rune_no_cd = atoi(val) != 0;
         else if (!strcmp(key, "damage_taken")) g_settings.damage_taken = atoi(val);  // (percent)
         else if (!strcmp(key, "damage_dealt")) g_settings.damage_dealt = atoi(val);
+        else if (!strcmp(key, "perfect_dodge_window")) g_settings.perfect_dodge_window = atoi(val);  // (percent)
+        else if (!strcmp(key, "perfect_guard_window")) g_settings.perfect_guard_window = atoi(val);
         else if (!strcmp(key, "toggle_zl")) g_settings.toggle_zl = atoi(val) != 0;
         else if (!strcmp(key, "guard_crouch") || !strcmp(key, "guard_scope")) {
             int mode = atoi(val);
@@ -898,6 +910,7 @@ void settings_load(void) {
     if (!(g_settings.mouse_sens_y >= 0.5f && g_settings.mouse_sens_y <= 2.0f)) g_settings.mouse_sens_y = 1.0f;
     if (!(g_settings.motion_sens >= 0.1f && g_settings.motion_sens <= 10.0f)) g_settings.motion_sens = 1.0f;
     if (!(g_settings.motion_sens_y >= 0.5f && g_settings.motion_sens_y <= 2.0f)) g_settings.motion_sens_y = 1.0f;
+    if (!(g_settings.shrine_stick_sens >= 0.1f && g_settings.shrine_stick_sens <= 10.0f)) g_settings.shrine_stick_sens = 1.0f;
     if (g_settings.motion_source < 0 || g_settings.motion_source >= MOTION_SOURCE_COUNT) g_settings.motion_source = MOTION_SOURCE_AUTO;
     if (g_settings.fov < 50 || g_settings.fov > 200) g_settings.fov = 100;
     if (g_settings.hud_size != 0 && (g_settings.hud_size < 50 || g_settings.hud_size > 150)) g_settings.hud_size = 100;
@@ -917,6 +930,10 @@ void settings_load(void) {
     g_settings.rumble_strength = CLAMP(g_settings.rumble_strength, RUMBLE_STRENGTH_MIN, RUMBLE_STRENGTH_MAX);
     g_settings.weapon_wear = CLAMP(g_settings.weapon_wear, WEAPON_WEAR_MIN, WEAPON_WEAR_MAX);
     if (g_settings.no_weapon_wear) g_settings.weapon_wear = 0;  // (Unbreakable weapons is Weapon wear's Fairy, 0x)
+    if (g_settings.perfect_dodge_window < 100 || g_settings.perfect_dodge_window > PERFECT_DODGE_WINDOW_MAX)
+        g_settings.perfect_dodge_window = 100;
+    if (g_settings.perfect_guard_window < 100 || g_settings.perfect_guard_window > PERFECT_GUARD_WINDOW_MAX)
+        g_settings.perfect_guard_window = 100;
     if (g_settings.item_multiplier != 2 && g_settings.item_multiplier != 4 && g_settings.item_multiplier != 8)
         g_settings.item_multiplier = 1;
 #undef CLAMP
@@ -1041,6 +1058,8 @@ bool settings_save_to(const char *path) {
     if (g_settings.motion_dsu_axes[0]) fprintf(f, "motion_dsu_axes = %s\n", g_settings.motion_dsu_axes);
     static const char *const inv[4] = {"off", "up_down", "left_right", "both"};
     fprintf(f, "motion_invert = %s\n", inv[g_settings.motion_invert & 3]);
+    fprintf(f, "shrine_stick_sensitivity = %.2f\n", g_settings.shrine_stick_sens);
+    fprintf(f, "shrine_stick_invert = %s\n", inv[g_settings.shrine_stick_invert & 3]);
     fprintf(f, "button_icons = %s\n", k_icons[g_settings.button_icons >= 0 && g_settings.button_icons < ICONS_COUNT ?
                                                 g_settings.button_icons : ICONS_AUTO]);
     fprintf(f, "button_layout = %s\n",
@@ -1109,6 +1128,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "hud_hide_enemy_bars = %d\n", g_settings.hud_hide_enemy_bars ? 1 : 0);
     fprintf(f, "enemy_hp_numbers = %d\n", g_settings.enemy_hp_numbers ? 1 : 0);
     fprintf(f, "hud_hide_prompts = %d\n", g_settings.hud_hide_prompts ? 1 : 0);
+    fprintf(f, "hud_hide_master_mode = %d\n", g_settings.hud_hide_master_mode ? 1 : 0);
     fprintf(f, "transparent_gfx_menu = %d\n", g_settings.transparent_gfx_menu ? 1 : 0);
     fprintf(f, "menu_speed = %d\n", g_settings.menu_speed);
     if (g_settings.handheld_setup) fprintf(f, "handheld_setup = 1\n");
@@ -1147,6 +1167,8 @@ bool settings_save_to(const char *path) {
     fprintf(f, "rune_no_cd = %d\n", g_settings.rune_no_cd);
     fprintf(f, "damage_taken = %d\n", g_settings.damage_taken);
     fprintf(f, "damage_dealt = %d\n", g_settings.damage_dealt);
+    fprintf(f, "perfect_dodge_window = %d\n", g_settings.perfect_dodge_window);
+    fprintf(f, "perfect_guard_window = %d\n", g_settings.perfect_guard_window);
     fprintf(f, "toggle_zl = %d\n", g_settings.toggle_zl ? 1 : 0);
     fprintf(f, "guard_crouch = %d\n", g_settings.guard_crouch);
     fprintf(f, "guard_scope = %d\n", g_settings.guard_scope);

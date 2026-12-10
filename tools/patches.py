@@ -1425,6 +1425,49 @@ def _stamina(gen, a):
             f'  /* {a:#x}: str s8, [x19, #0xa4] (stamina: Accessibility) */')
 
 
+# Perfect dodge window: PlayerSideStep and PlayerBackJump's enter_ copy JustAvoidTime into the action's state; only that
+# one parameter is scaled.
+def _just_avoid_time(gen, a):
+    assert _word(gen, a) == 0xbd400120, hex(_word(gen, a))  # ldr s0, [x9]
+    return ('{ extern float rt_just_avoid_time(float); union { uint32_t u; float f; } v = '
+            '{ .u = (uint32_t)LD32(c->x[9]) }; v.f = rt_just_avoid_time(v.f); c->v[0] = v.u; }'
+            f'  /* {a:#x}: ldr s0, [x9] (JustAvoidTime: Perfect dodge window) */')
+
+
+# Perfect guard window: PlayerGuardJust::enter_ resets the window's frame count and ::calc_ ticks it every frame; only
+# the action's TypeIndex 14 branch is taken over, not the TypeIndex 3 attack check in the same action.
+def _guard_just_begin(gen, a):
+    assert _word(gen, a) == 0xa9be7bfd, hex(_word(gen, a))  # stp x29, x30, [sp, #-0x20]!
+    return ('{ extern void rt_guard_just_begin(void); rt_guard_just_begin(); '
+            'uint64_t ea = c->sp - 0x20; ST64(ea, (uint64_t)c->x[29]); ST64(ea + 8, (uint64_t)c->x[30]); c->sp = ea; }'
+            f'  /* {a:#x}: stp x29, x30, [sp, #-0x20]! (PlayerGuardJust entry: reset guard-just window) */')
+
+
+def _guard_just_tick(gen, a):
+    assert _word(gen, a) == 0xd101c3ff, hex(_word(gen, a))  # sub sp, sp, #0x70
+    return ('{ extern void rt_guard_just_tick(void); rt_guard_just_tick(); c->sp -= 0x70; }'
+            f'  /* {a:#x}: sub sp, sp, #0x70 (PlayerGuardJust calc: count the window frames) */')
+
+
+def _guard_just_window(gen, a):
+    w = _word(gen, a)
+    assert w & 0xfff8001f == 0x36000000, hex(w)  # tbz w0, #0, <not in the window>
+    target = gen.lift(a).target
+    return (f'{{ extern int rt_guard_just_window(int); '
+            f'if (!rt_guard_just_window((int32_t)c->x[0])) goto L_{target:x}; }}'
+            f'  /* {a:#x}: tbz w0, #0, {target:#x} (perfect guard: TypeIndex 14 window) */')
+
+
+# Perfect guard window's independent part: Player::isGuardJust's virtual entry reads +0xc40; the original ldrb goes
+# through runtime/assists.c rt_guard_just_read, which adds bit 5 while the shield's guard state (bit 4) is set and the
+# window has not ended, before the original tbnz.
+def _guard_just_read(gen, a):
+    assert _word(gen, a) == 0x39710008, hex(_word(gen, a))  # ldrb w8, [x0, #0xc40]
+    return ('{ extern uint32_t rt_guard_just_read(uint64_t); '
+            'c->x[8] = rt_guard_just_read((uint64_t)c->x[0]); }'
+            f'  /* {a:#x}: ldrb w8, [x0, #0xc40] (Player::isGuardJust: independent window) */')
+
+
 # Cheats > Free sprint (runtime/free_sprint.c): Link's Move action, his walk, run and sprint on the ground (its update,
 # 1.9.0 0x7000c84664), loads what a sprint costs from its own parameters: EnergyDash, the stamina a second of sprinting
 # takes (sprint_cost, handed to the per-second cost 0x7000ce9e98), and EnergyDashTrig, what a sprint press takes
@@ -1924,6 +1967,12 @@ PATCHES = {
     'link_life_store': _link_life,
     'link_life_tick': _link_life,
     'stamina_store': _stamina,
+    'just_avoid_time_side_step': _just_avoid_time,
+    'just_avoid_time_back_jump': _just_avoid_time,
+    'guard_just_enter': _guard_just_begin,
+    'guard_just_calc': _guard_just_tick,
+    'guard_just_window': _guard_just_window,
+    'guard_just_read': _guard_just_read,
     'pouch_item_get': _pouch_item_get,
     'sprint_cost': _sprint_cost,
     'sprint_press_cost': _sprint_cost,

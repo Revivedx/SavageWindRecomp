@@ -156,7 +156,7 @@ void bench_ui_tab(bool *want_close) {
     float pos[3];
     bool in_world = control_tp_link_pos(pos) && !framepace_title_ui() && !framepace_loading_ui();
     bool in_pause = in_world && framepace_menu_ui();
-    bool can_start = in_world && !in_pause;
+    bool can_start = in_world;  // (in the pause menu too: the run starts once it closes, #1330)
     if (!in_world && !snap.has_results) {
         ImGui::TextDisabled("%s", tr("Load a save and enter the world to run the benchmark."));
         opt_end();
@@ -199,23 +199,31 @@ void bench_ui_tab(bool *want_close) {
     }
 
     bool active = snap.phase >= BENCH_TELEPORTING && snap.phase <= BENCH_RESTORING;
-    if (in_pause && !active) {
-        ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.30f, 1.0f), "%s", tr("Close the pause menu to run the benchmark."));
+    bool waiting = bench_waiting_for_play();
+    if (waiting && !active) {
+        ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.30f, 1.0f), "%s",
+                           tr("The benchmark starts as soon as you close the pause menu."));
+    } else if (in_pause && !active) {
+        ImGui::TextDisabled("%s", tr("Started from the pause menu, the benchmark runs once you close it."));
     }
-    if (!can_start) opt_disable_next();
+    if (!can_start || waiting) opt_disable_next();
     if (opt_action_button(tr("Start benchmark"),  // (the button says Start: a value only for why it can't)
-                          active ? tr("Running...") : (can_start ? "" : (in_pause ? tr("In play only") : tr("In world only"))),
+                          active ? tr("Running...") : waiting ? tr("Waiting") : (can_start ? "" : tr("In world only")),
                           tr("Runs the selected benchmark suite and returns Link cleanly to his starting position with full results."),
                           OPT_BUTTON_PRIMARY)) {
-        if (!active && can_start) {
+        if (!active && !waiting && can_start) {
             BenchConfig cfg = {mode, single_route, dur_vals[dur_idx], settle_vals[settle_idx], uncap, camera_pan};
             if (bench_start(&cfg)) {
                 notice[0] = 0;
                 selected_row = -1;
-                if (want_close) *want_close = true;
+                // (in the pause menu the menu stays, saying the run waits for the pause menu to close)
+                if (want_close && !in_pause) *want_close = true;
             }
         }
     }
+    if (waiting && !active &&
+        opt_action_button(tr("Cancel"), "", tr("The benchmark doesn't start."), OPT_BUTTON_SECONDARY))
+        bench_cancel();
 
     if (snap.phase == BENCH_CANCELLED && !snap.has_results) {
         ImGui::TextDisabled("%s", tr("Benchmark cancelled."));

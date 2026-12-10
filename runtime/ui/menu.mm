@@ -575,7 +575,18 @@ static void style_init(void) { ui_theme_style(ImGui::GetStyle(), 2.0f); }
 // The fonts, with the menu language's glyphs that Latin fonts lack merged in (runtime/ui/i18n.mm); made again when the
 // menu language changes (fonts_follow_language).
 static int g_fonts_lang = -1;
+// The size the fonts are made at, times 1080 p's (#1316): the output's (and Menu text size's) up to 1.5, so a 1440 p or
+// 4K window draws them sharp instead of stretching 1080 p's glyphs; past 1.5 they still scale up (ui_theme_fonts caps
+// its unit at 3 = 1.5x: a CJK fallback any bigger would not fit the atlas). In quarter steps: a window being resized
+// doesn't make them again on every frame.
+static float g_font_bake = 1, g_font_bake_want = 1;
+static float font_bake_for(float scale) {
+    float k = ceilf(scale * 4 - 0.01f) / 4;
+    return k < 1 ? 1 : k > 1.5f ? 1.5f : k;
+}
 static void load_fonts(void) {
+    g_font_bake = g_font_bake_want;
+    const float k = g_font_bake;
     uint32_t icons_generation = glyphs_font_generation();
     ImGuiIO &io = ImGui::GetIO();
     io.Fonts->Clear();
@@ -595,8 +606,8 @@ static void load_fonts(void) {
     for (const char *p : paths) {
         if (FILE *f = fopen(p, "rb")) fclose(f);  // a missing file is an assertion in ImGui, not a NULL return
         else continue;
-        if (!g_font) g_font = add(p, 34, cfg);
-        if (g_font && !g_font_big) { ImFontConfig b = cfg; b.FontNo = 0; g_font_big = add(p, 56, b); }
+        if (!g_font) g_font = add(p, 34 * k, cfg);
+        if (g_font && !g_font_big) { ImFontConfig b = cfg; b.FontNo = 0; g_font_big = add(p, 56 * k, b); }
     }
     const char *mono_paths[] = {"/System/Library/Fonts/Menlo.ttc", "C:/Windows/Fonts/consola.ttf",
                                 "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
@@ -604,20 +615,20 @@ static void load_fonts(void) {
     for (const char *p : mono_paths) {
         if (FILE *f = fopen(p, "rb")) fclose(f);
         else continue;
-        g_font_mono = add(p, 28, cfg);
+        g_font_mono = add(p, 28 * k, cfg);
         if (g_font_mono) break;
     }
     // the menu window itself: SWMM+'s fonts and icons (ui_theme.h), as Savage Wind Configuration, at 1080 p's sizes;
     // the FPS counter, overlays and on-screen keyboard keep the fonts above
     UiFonts ui;
-    if (ui_theme_fonts(io.Fonts, &ui, latin_ext, 2.0f))
+    if (ui_theme_fonts(io.Fonts, &ui, latin_ext, 2.0f * k))
         g_menu_font = ui.body, g_menu_font_semi = ui.semibold, g_menu_font_big = ui.bold;
     else {  // (none of its faces: Fira Sans, shipped)
         char med[1024], semi[1024];
         if (rt_resource("FiraSans-Medium.ttf", "third_party/fonts/FiraSans/FiraSans-Medium.ttf", med, sizeof med) &&
             rt_resource("FiraSans-SemiBold.ttf", "third_party/fonts/FiraSans/FiraSans-SemiBold.ttf", semi, sizeof semi)) {
-            g_menu_font = add(med, 29, cfg);
-            g_menu_font_big = add(semi, 40, cfg);
+            g_menu_font = add(med, 29 * k, cfg);
+            g_menu_font_big = add(semi, 40 * k, cfg);
         }
     }
     // the achievement toasts' title: a book serif in bold (Palatino, Georgia, DejaVu Serif), else Fira's SemiBold
@@ -629,7 +640,7 @@ static void load_fonts(void) {
     for (const char *p : serif) {
         if (FILE *f = fopen(p, "rb")) fclose(f);
         else continue;
-        if ((toast_title = add(p, 56, cfg))) break;
+        if ((toast_title = add(p, 56 * k, cfg))) break;
     }
     if (!g_font) g_font = io.Fonts->AddFontDefault();
     if (!g_font_big) g_font_big = g_font;
@@ -659,7 +670,8 @@ static void fonts_follow_language(void) {
                          g_hint_names != collectibles_names_generation();
     bool need_ach_fonts = g_romfs_dir && !g_ach_game_fonts;  // (the achievement toasts' game fonts: the romfs is there now)
     int current_fonts_gen = ui_lang_generation() * 10007 + ui_dynamic_generation();
-    if (g_fonts_lang == current_fonts_gen && !need_hint_fonts && !icons_changed && !names_changed && !need_ach_fonts) return;
+    if (g_fonts_lang == current_fonts_gen && !need_hint_fonts && !icons_changed && !names_changed && !need_ach_fonts &&
+        g_font_bake == g_font_bake_want) return;
     load_fonts();
 #ifdef SW_METAL
     ImGui_ImplMetal_DestroyFontsTexture();  // (NewFrame makes it again)
@@ -1734,6 +1746,7 @@ static void hud_rows(void) {
                "Hides the Sheikah Sensor, sound meter, temperature gauge, weather and clock.");
     opt_toggle("Hide enemy health bars", &g_settings.hud_hide_enemy_bars, false, "Hides enemy health bars.");
     opt_toggle("Hide action prompts", &g_settings.hud_hide_prompts, false, "Hides the on-screen button prompts during play.");
+    opt_toggle("Hide Master Mode emblem", &g_settings.hud_hide_master_mode, false, "Hides the triforce emblem Master Mode shows on the HUD.");
 }
 
 static int64_t current_play_seconds(void) {
@@ -3400,8 +3413,8 @@ static void quick_inventory_hint_draw(const ImGuiIO &io) {
     struct Prompt { const char *label, *icon; int binding; bool enabled; } prompts[3];
     int count = 0;
     if (drop >= 4) prompts[count++] = {tr("Replace"), "\xee\x81\x80", BIND_A, drop == 5 || drop == 7};
-    if (drop == 1 || drop == 2) prompts[count++] = {tr("Drop"), "\xee\x81\x83", BIND_Y, drop == 2};
-    if (quick_inventory_sort_hint()) prompts[count++] = {tr("Sort"), "\xee\x81\x82", BIND_X, true};
+    if (drop == 1 || drop == 2) prompts[count++] = {tr("Drop"), "\xee\x81\x82", BIND_X, drop == 2};  // (#1458)
+    if (quick_inventory_sort_hint()) prompts[count++] = {tr("Sort"), "\xee\x81\x83", BIND_Y, true};
     if (drop) prompts[count++] = {tr("Back"), "\xee\x81\x81", BIND_B, true};
     ImFont *fonts[3];
     ImVec2 text[3], key[3];
@@ -3538,7 +3551,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     int text_pct = g_settings.menu_text_size >= 80 && g_settings.menu_text_size <= 150 ? g_settings.menu_text_size : 100;
     float scale = (float)(th / 1080.0) * (text_pct / 100.0f);
     if (scale < 0.45f) scale = 0.45f;
-    io.FontGlobalScale = scale;
+    g_font_bake_want = font_bake_for(scale);  // (fonts_follow_language makes them again at that size, #1316)
 
 #ifdef SW_METAL
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -3556,6 +3569,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         style_scale = scale;
     }
     fonts_follow_language();
+    io.FontGlobalScale = scale / g_font_bake;  // (the fonts are made at g_font_bake times 1080 p's sizes)
 #ifdef SW_METAL
     ImGui_ImplMetal_NewFrame(rp);
 #else

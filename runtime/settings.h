@@ -183,6 +183,8 @@ typedef struct {
     float motion_sens;   // motion controls: how far turning the controller turns the aim, 1 = 100%
     int motion_invert;   // MOTION_INVERT_* bits: turning the controller up / down, left / right goes the other way
     float motion_sens_y; // vertical motion aiming, a fraction of motion_sens (1: the same as horizontal)
+    float shrine_stick_sens;  // the sticks tilting a shrine apparatus (motion.c motion_dualstick), 1 = 100 degrees a second (#1383)
+    int shrine_stick_invert;  // MOTION_INVERT_* bits for those sticks: up / down, left / right the other way (#1383)
     int motion_source;   // MOTION_SOURCE_*: where the motion comes from (Automatic: the controller, then the fallbacks)
     bool motion_lean;    // leaning the controller left / right (a steering wheel) also turns the aim
     char motion_dsu_axes[32];  // DSU server axes as the game takes them ("pitch yaw roll"; a name per slot, - flips it)
@@ -248,6 +250,7 @@ typedef struct {
     bool hud_hide_sensors;
     bool hud_hide_enemy_bars;
     bool hud_hide_prompts;
+    bool hud_hide_master_mode;  // Master Mode's triforce emblem (MainScreen_00 N_ProMode_00, #1391)
     bool transparent_gfx_menu;  // keep the game visible behind the F1 menu on the Video page (ui/menu.mm)
     int menu_speed;      // menu cursor and UI animation speed, percent (MENU_SPEED_CHOICES, runtime/hle/framepace.c)
     int draw_distance;   // DRAWDIST_*: how far placed actors are kept (runtime/draw_distance.c)
@@ -312,6 +315,8 @@ typedef struct {
     bool rune_no_cd;         // Sheikah Slate runes can be used again at once (assists.c rt_rune_no_cd)
     int damage_taken;        // percent of the damage Link takes (DAMAGE_CHOICES)
     int damage_dealt;        // percent of the damage everything else takes (DAMAGE_CHOICES)
+    int perfect_dodge_window;  // percent of the game's JustAvoidTime (Accessibility > Perfect dodge window)
+    int perfect_guard_window;  // percent of the game's 4-frame guard-just window (Accessibility > Perfect guard window)
     bool toggle_zl;          // press ZL once in play to hold shield / focus; press again to release (hle/input.c)
     int guard_crouch, guard_scope;  // GUARD_ACTION_* modes for Crouch and Scope
     bool toggle_zr;          // press ZR once in play to draw / hold bow; press again to release (hle/input.c)
@@ -372,6 +377,10 @@ const char *settings_file(void);  // savagewind.ini, or SAVAGEWIND_SETTINGS
 #define WEATHER_COUNT 12  // (weather: 0 the game's, 1 no rain, 2 no thunderstorms, 3 + the game's weather type, held)
 extern const char *const g_weather_keys[WEATHER_COUNT];  // (the ini and `weather` names: game, no_rain, ..., sun_shower)
 #define DAMAGE_CHOICES {25, 50, 75, 100, 150, 200, 300, 400}  // (Accessibility's damage multipliers, percent)
+#define PERFECT_DODGE_WINDOW_CHOICES {100, 125, 150, 200, 300, 500}  // (percent; 100: the game's own, 500: 5 times it)
+#define PERFECT_GUARD_WINDOW_CHOICES {100, 150, 200, 300, 500, 1000, 2000, 3000}  // (percent; 3000: about 2 s at 60 fps)
+#define PERFECT_DODGE_WINDOW_MAX 500
+#define PERFECT_GUARD_WINDOW_MAX 3000  // (the highest the setting goes; the window itself is capped at 2 seconds)
 #define TEXT_SIZE_CHOICES {85, 100, 115, 130, 150}            // (Accessibility > Dialogue text size, percent)
 #define TEXT_SIZE_DEFAULT_INDEX 1
 #define COLOUR_VISION_COUNT 4  // (Accessibility > Colour vision: off, protanopia, deuteranopia, tritanopia)

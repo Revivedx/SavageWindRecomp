@@ -4,7 +4,7 @@ Enable **Options → Gameplay → Quick inventory sorting**. It defaults off and
 can be changed during play. This feature supports BOTW 1.9.0.
 
 In the weapon, bow or shield quick selector, press the button mapped to Switch
-X to use the game's native sorting order. The Sort hint follows the keyboard
+Y to use the game's native sorting order. The Sort hint follows the keyboard
 or controller binding and the selected button-icon family. Other selector
 categories keep their normal controls.
 
@@ -19,7 +19,7 @@ separate verification.
 
 Sorting preserves the exact highlighted item, including duplicate names with
 different modifiers or durability. The equipped item and inventory counts stay
-the same. Holding X does not repeat sorting, and A, B and Y take priority over
+the same. Holding Y does not repeat sorting, and A, B and X take priority over
 a simultaneous sort request. Native event and modal restrictions still apply.
 
 The hooks use version-aware sites and checked instruction patches. There is no
