@@ -712,6 +712,17 @@ static void create_image(NvnTexture *t, TexBackend *b) {
 #endif
         r = vmaCreateImage(g_vk.vma, &ci, &retry_ai, &b->image, &b->mem, NULL);
     }
+    // (still out of memory: any memory the image may live in, system memory included. An AMD APU with 256 MB set aside
+    // for video in its BIOS has 512 MB of device-local memory in all: a 1024x1024x83 texture array ended the game ~50 s
+    // in, "the GPU ran out of memory", #1592.)
+    if (image_out_of_memory(r)) {
+        VmaAllocationCreateInfo host_ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
+        r = vmaCreateImage(g_vk.vma, &ci, &host_ai, &b->image, &b->mem, NULL);
+        static int nlog;
+        if (nlog++ < 8)
+            LOG("[vk] video memory full: %ux%ux%u image (%u layers) put in system memory: %s\n", tw, th, depth, layers,
+                r == VK_SUCCESS ? "done" : "failed too");
+    }
     if ((sparse ? image_format_fallback_error(r) : r != VK_SUCCESS) && b->feedback_ok) {
         b->feedback_ok = false;
         ci.usage &= ~VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
