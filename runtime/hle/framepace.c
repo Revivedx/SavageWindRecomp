@@ -299,9 +299,12 @@ static double vsync_cap(void) {
 // A frame rate within 1% of the refresh rate divided by a whole number takes exactly that (60 on a 239.77 Hz display:
 // 59.94, a picture every 4 refreshes; 30: 29.97). Otherwise the frames drift against the refreshes, and on a display
 // without G-SYNC / FreeSync one in a few hundred waits a refresh less or more (a judder every few seconds). With
-// G-SYNC / FreeSync it changes nothing that shows. Not with VSync Off, which doesn't wait for refreshes.
+// G-SYNC / FreeSync it changes nothing that shows. Not with VSync Off, which doesn't wait for refreshes - unless the
+// surface can't tear: on a Steam Deck (Gamescope: mailbox, fifo) Off is mailbox, and 60 fps on its 59.81 Hz screen
+// dropped a picture every ~5 s, a hitch every few seconds in Alpha 6's smooth places (#1588).
+extern bool vk_present_tears(void);
 static double on_refresh(double fps) {
-    double hz = g_settings.vsync == VSYNC_OFF ? 0 : winsize_refresh_rate();
+    double hz = g_settings.vsync == VSYNC_OFF && vk_present_tears() ? 0 : winsize_refresh_rate();
     if (hz < 30 || fps > hz) return fps;
     double n = round(hz / fps);
     return n >= 1 && fabs(hz / n - fps) < fps * 0.01 ? hz / n : fps;

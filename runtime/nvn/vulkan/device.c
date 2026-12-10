@@ -1759,6 +1759,12 @@ static const char *present_mode_name(VkPresentModeKHR m) {
          : "other";
 }
 
+// The swapchain's present mode is IMMEDIATE: pictures go out at once, not at a refresh. VSync Off where the surface
+// has no IMMEDIATE (Gamescope on a Steam Deck: mailbox, fifo) still shows each picture at a refresh, and the frame
+// rate is paced to the refresh rate as for Fast (framepace.c on_refresh, #1588).
+static bool g_present_tears;
+bool vk_present_tears(void) { return g_present_tears; }
+
 // The wanted mode, or what comes closest on this surface: Adaptive -> On, Off -> Fast (no waiting either), Fast -> On
 // or Immediate (surfaces without mailbox — Intel's have fifo and immediate — must not land on FIFO: it would queue
 // every present on the display's refresh and fight framepace's own pacing; 120 on a 160 Hz display then judders,
@@ -2150,6 +2156,7 @@ static void create_swapchain(void) {
     VkSwapchainKHR old = g_vk.swapchain;
     char modes[128];
     VkPresentModeKHR mode = present_mode(modes, sizeof modes);
+    g_present_tears = mode == VK_PRESENT_MODE_IMMEDIATE_KHR;
     // (MoltenVK, Fast as FIFO: the surface's fewest images - less input delay - unless frame generation queues a pair)
     if (g_vk.moltenvk && mode == VK_PRESENT_MODE_FIFO_KHR && g_settings.vsync == VSYNC_FAST && !g_settings.frame_gen &&
         !getenv("SAVAGEWIND_VK_PRESENT"))
@@ -4015,7 +4022,12 @@ static void quick_exit_handler(void) {
         rec_drain();
         rec_stop();  // recorder gone before the device-wide wait
         vkDeviceWaitIdle(g_vk.dev);
+#ifndef __linux__
+        // (Linux: not at exit. NVIDIA's NGX library is torn down by then, its own exit handlers having run first, and
+        //  releasing the DLSS feature read a null pointer in NVSDK_NGX_VULKAN_ReleaseFeature: a crash at every quit to
+        //  desktop with DLSS on, #1589. The process ends anyway; the driver frees it.)
         vk_dlss_shutdown();
+#endif
         if (trace) LOG("[vk] exit: saving the pipeline cache\n");
         vk_pipeline_cache_save();
         extern void vk_pso_flush(void);
