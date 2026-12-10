@@ -2,6 +2,7 @@
 #include "gpu_select.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +23,7 @@ const char *settings_file(void) {
 }
 
 Settings g_settings = {
+    .retain_manual_saves = false,  // (off by default: each manual save kept takes about 1 MB, with no cap)
     .fullscreen = false,
     .volume = 1.0f,
     .reverb = true,
@@ -175,6 +177,41 @@ static const char *const k_quality[UPQ_COUNT] = {"ultra_quality", "quality", "ba
                                                  "native", "dynamic"};
 
 static const char *const k_text_speed[TEXT_SPEED_COUNT] = {"normal", "fast", "instant"};
+static const char *const k_forecast_frequency[FORECAST_FREQUENCY_COUNT] = {"normal", "less", "more", "never", "always"};
+static const char *const k_rain_intensity[RAIN_INTENSITY_COUNT] = {"normal", "lighter", "heavier"};
+
+// Publish the three menu settings together for WeatherJob, which can update on a different thread.
+static atomic_uint weather_forecast_options;
+
+static unsigned weather_forecast_options_value(void) {
+    return g_settings.rain_frequency + FORECAST_FREQUENCY_COUNT *
+        (g_settings.storm_frequency + FORECAST_FREQUENCY_COUNT * g_settings.rain_intensity);
+}
+
+static void weather_load_forecast_options(void) {
+    atomic_store_explicit(&weather_forecast_options, weather_forecast_options_value(), memory_order_relaxed);
+}
+
+unsigned settings_weather_forecast_options(void) {
+    return atomic_load_explicit(&weather_forecast_options, memory_order_relaxed);
+}
+
+unsigned settings_take_weather_refresh(void) {
+    return atomic_fetch_and_explicit(&weather_forecast_options, ~FORECAST_REFRESH_PENDING, memory_order_acq_rel);
+}
+
+void settings_set_weather_forecast_option(int *setting, int value) {
+    if (*setting == value) return;
+    *setting = value;
+    atomic_store_explicit(&weather_forecast_options, weather_forecast_options_value() | FORECAST_REFRESH_PENDING,
+                          memory_order_release);
+}
+
+static int forecast_option(const char *value, const char *const *keys, int count) {
+    for (int i = 0; i < count; i++)
+        if (!strcmp(value, keys[i])) return i;
+    return 0;
+}
 
 // Debug overrides seed this boot's options; the Controls switches can still change them at once.
 static void pc_controls_env(void) {
@@ -385,6 +422,7 @@ void settings_load(void) {
     g_loaded = true;
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) {
+        weather_load_forecast_options();
         handheld_first_setup();
         gyro_startup_overrides();
         pc_controls_env();
@@ -496,6 +534,10 @@ void settings_load(void) {
             int x = atoi(val);
             g_settings.frame_gen_mult = x < FG_MULT_MIN ? FG_MULT_MIN : x > FG_MULT_MAX ? FG_MULT_MAX : x;
         }
+        else if (!strcmp(key, "reflex")) {  // (0 off, 1 on, 2 on + boost)
+            int x = atoi(val);
+            g_settings.reflex = x > REFLEX_OFF && x < REFLEX_COUNT ? x : REFLEX_OFF;
+        }
         else if (!strcmp(key, "sharpening")) {  // (percent, in steps of 10)
             int p = atoi(val);
             g_settings.sharpening = p < 0 ? 0 : p > 100 ? 10 : (p + 5) / 10;
@@ -518,6 +560,12 @@ void settings_load(void) {
             g_settings.day_cycle_length = !*end && length >= DAY_CYCLE_DEFAULT && length <= DAY_CYCLE_MAX
                 ? (int)length : DAY_CYCLE_DEFAULT;
         }
+        else if (!strcmp(key, "rain_frequency"))
+            g_settings.rain_frequency = forecast_option(val, k_forecast_frequency, FORECAST_FREQUENCY_COUNT);
+        else if (!strcmp(key, "storm_frequency"))
+            g_settings.storm_frequency = forecast_option(val, k_forecast_frequency, FORECAST_FREQUENCY_COUNT);
+        else if (!strcmp(key, "rain_intensity"))
+            g_settings.rain_intensity = forecast_option(val, k_rain_intensity, RAIN_INTENSITY_COUNT);
         else if (!strcmp(key, "quick_drop")) g_settings.quick_drop = atoi(val) != 0;
         else if (!strcmp(key, "quick_sort")) g_settings.quick_sort = atoi(val) != 0;
         else if (!strcmp(key, "discord_rpc")) g_settings.discord_rpc = atoi(val) != 0;
@@ -729,6 +777,8 @@ void settings_load(void) {
         else if (!strcmp(key, "weapon_wear")) g_settings.weapon_wear = atoi(val);  // (percent)
         else if (!strcmp(key, "infinite_arrows")) g_settings.infinite_arrows = atoi(val) != 0;
         else if (!strcmp(key, "save_backups")) g_settings.save_backups = atoi(val) != 0;
+        else if (!strcmp(key, "retain_manual_saves")) g_settings.retain_manual_saves = atoi(val) != 0;
+        else if (!strcmp(key, "native_save_history")) g_settings.native_save_history = atoi(val) != 0;
         else if (!strcmp(key, "save_dir")) snprintf(g_settings.save_dir, sizeof g_settings.save_dir, "%s", strcmp(val, "default") ? val : "");
         else if (!strcmp(key, "stick_camera_speed")) g_settings.stick_cam_on = atoi(val) != 0;
         else if (!strcmp(key, "stick_camera_x")) g_settings.stick_cam_x = atoi(val);  // (percent)
@@ -858,6 +908,7 @@ void settings_load(void) {
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
+    weather_load_forecast_options();
     if (version < 2) {
         // internal resolution: a share of the display is now the upscaler's nearest mode (75%: Ultra Quality,
         // 1 / 1.3; 50% and 25%: Performance, 1 / 2); the upscaler itself is kept (bilinear: Off)
@@ -1015,6 +1066,7 @@ bool settings_save_to(const char *path) {
     // (a number: builds that knew only FSR 3 read any non-zero value as it)
     fprintf(f, "frame_generation = %d\n", g_settings.frame_gen >= 0 && g_settings.frame_gen < FG_COUNT ? g_settings.frame_gen : FG_OFF);
     fprintf(f, "frame_generation_multiplier = %d\n", g_settings.frame_gen_mult >= FG_MULT_MIN ? g_settings.frame_gen_mult : FG_MULT_MIN);
+    fprintf(f, "reflex = %d\n", g_settings.reflex > REFLEX_OFF && g_settings.reflex < REFLEX_COUNT ? g_settings.reflex : REFLEX_OFF);
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);
@@ -1023,6 +1075,9 @@ bool settings_save_to(const char *path) {
     fprintf(f, "quick_replace_chests = %d\n", g_settings.quick_replace_chests);
     fprintf(f, "quick_replace_ground = %d\n", g_settings.quick_replace_ground);
     fprintf(f, "day_cycle_length = %d\n", g_settings.day_cycle_length);
+    fprintf(f, "rain_frequency = %s\n", k_forecast_frequency[g_settings.rain_frequency]);
+    fprintf(f, "storm_frequency = %s\n", k_forecast_frequency[g_settings.storm_frequency]);
+    fprintf(f, "rain_intensity = %s\n", k_rain_intensity[g_settings.rain_intensity]);
     fprintf(f, "quick_drop = %d\n", g_settings.quick_drop);
     fprintf(f, "quick_sort = %d\n", g_settings.quick_sort);
     fprintf(f, "discord_rpc = %d\n", g_settings.discord_rpc);
@@ -1204,6 +1259,8 @@ bool settings_save_to(const char *path) {
     fprintf(f, "text_language = %s\n", tl > 0 && tl < g_ntext_languages ? g_text_languages[tl].folder : "auto");
     fprintf(f, "voice_language = %s\n", vl > 0 && vl < g_nvoice_languages ? g_voice_languages[vl].folder : "text");
     fprintf(f, "save_backups = %d\n", g_settings.save_backups);
+    fprintf(f, "retain_manual_saves = %d\n", g_settings.retain_manual_saves);
+    fprintf(f, "native_save_history = %d\n", g_settings.native_save_history);
     if (g_settings.save_dir[0]) fprintf(f, "save_dir = %s\n", g_settings.save_dir);
     fprintf(f, "stick_camera_speed = %d\n", g_settings.stick_cam_on);
     fprintf(f, "stick_camera_x = %d\n", g_settings.stick_cam_x);

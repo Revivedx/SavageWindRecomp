@@ -33,6 +33,7 @@ static const Setting settings[] = {
     I(render_scale, 0, RSCALE_COUNT - 1, "50|75|100|125|150|200"),
     I(anisotropy, 0, 4, "game|2x|4x|8x|16x"), I(tex_lod_bias, 0, TEX_LOD_COUNT - 1, "default|sharp|sharper|ultra"), I(sharpening, 0, 10, NULL),
     I(frame_gen, 0, FG_COUNT - 1, "off|fsr3|dlss"), I(frame_gen_mult, FG_MULT_MIN, FG_MULT_MAX, NULL),
+    I(reflex, 0, REFLEX_COUNT - 1, "off|on|boost"),
     F(volume, 0, 2), I(audio_output, 0, AUDIO_OUT_COUNT - 1, "stereo|surround_51|headphones_3d"),
     B(reverb), B(movie_audio), B(mute_unfocused),
     I(shrine_sensor_volume, 0, 100, NULL), I(music_volume, 0, 100, NULL), B(amiibo_random_uid),
@@ -50,6 +51,9 @@ static const Setting settings[] = {
     I(button_layout, 0, BUTTON_LAYOUT_COUNT - 1, "auto|nintendo|swap_ab|xbox|swap_xy|gamecube"),
     B(async_shaders), B(precompile_shaders), B(dlss_download), B(xess_download), B(quick_sort), B(quick_drop), B(quick_replace_chests), B(quick_replace_ground), B(discord_rpc), B(achievements), B(achievement_rewards), B(autosave_achievements), I(ach_popup_style, 0, ACH_POPUP_COUNT - 1, "classic|steam|playstation|xbox"), B(ach_progress_popups), B(manual_reward_claim),
     I(day_cycle_length, DAY_CYCLE_DEFAULT, DAY_CYCLE_MAX, NULL),
+    I(rain_frequency, FORECAST_NORMAL, FORECAST_ALWAYS, "normal|less|more|never|always"),
+    I(storm_frequency, FORECAST_NORMAL, FORECAST_ALWAYS, "normal|less|more|never|always"),
+    I(rain_intensity, RAIN_NORMAL, RAIN_HEAVIER, "normal|lighter|heavier"),
     I(shadow_res, 0, SHADOW_COUNT - 1, "console|high|ultra|extreme|potato"), B(wide_view), B(hud_edges), B(cutscenes_16_9),
     I(hdr, 0, HDR_COUNT - 1, "auto|on|off"), I(hdr_white, 0, 1000, NULL),
     I(hdr_peak_nits, 0, 10000, NULL), I(hdr_game_nits, 0, 1000, NULL), I(hdr_hue, 0, 100, NULL),
@@ -186,7 +190,8 @@ static void cmd_set(int argc, char **argv, ControlReply *r) {
         control_fail(r, "%s is read-only", s->key); return;
     }
 #ifdef SW_METAL
-    if (is(s, "anisotropy") || is(s, "sharpening") || is(s, "frame_gen") || is(s, "frame_gen_mult") || is(s, "game_fxaa") ||
+    if (is(s, "anisotropy") || is(s, "sharpening") || is(s, "frame_gen") || is(s, "frame_gen_mult") || is(s, "reflex") ||
+        is(s, "game_fxaa") ||
         !strncmp(s->key, "color_", 6) || is(s, "hdr") || is(s, "hdr_white") || is(s, "vsync")) {
         control_fail(r, "%s is not supported by this backend", s->key); return;
     }
@@ -259,6 +264,8 @@ static void cmd_set(int argc, char **argv, ControlReply *r) {
 #endif
     if (s->kind == BOOL) *(bool *)s->value = value != 0;
     else if (s->kind == FLOAT) *(float *)s->value = (float)value;
+    else if (s->value == &g_settings.rain_frequency || s->value == &g_settings.storm_frequency ||
+             s->value == &g_settings.rain_intensity) settings_set_weather_forecast_option(s->value, v);
     else *(int *)s->value = v;
     if (is(s, "hdr_peak_nits") || is(s, "hdr_game_nits") || is(s, "hdr_ui_nits")) hdr_look_init_peak();
     if (is(s, "fullscreen")) menu_request_window_apply();

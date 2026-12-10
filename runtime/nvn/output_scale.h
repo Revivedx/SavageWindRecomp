@@ -30,6 +30,7 @@ bool frame_gen_hdr_sdr(void);    // HDR output: frame generation shows the SDR p
 // and the multiplier in use with it (the setting, or the most it makes below that)
 bool frame_gen_mult_available(int fg, int mult);
 int frame_gen_mult(int fg);
+bool reflex_available(void);  // Video > NVIDIA Reflex can run: the driver has VK_NV_low_latency2 (vulkan/reflex.c)
 bool fsr3_upscaler_enabled(void);  // FSR 3 / 4 upscaling offered (SAVAGEWIND_FSR3=0: hidden)
 // The world camera's projection as last made (rt_persp, game thread): tan(fovy / 2), aspect, near, far; zeros before
 void rt_world_projection(float out[4]);

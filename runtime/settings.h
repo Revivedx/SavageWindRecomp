@@ -80,6 +80,9 @@ enum { FG_OFF = 0, FG_FSR3 = 1, FG_DLSS = 2, FG_COUNT };
 // makes that many; FSR 3: 2x)
 #define FG_MULT_MIN 2
 #define FG_MULT_MAX 4
+// Video > NVIDIA Reflex (vulkan/reflex.c, VK_NV_low_latency2): the driver's low latency mode; Boost also keeps the
+// GPU's clocks up
+enum { REFLEX_OFF = 0, REFLEX_ON = 1, REFLEX_BOOST = 2, REFLEX_COUNT };
 // Video > Fullscreen mode (runtime/window_size.c winsize_apply): Automatic is borderless at the desktop's size and the
 // display's own mode at any other size it has; Borderless never changes the display's mode (another size is scaled to
 // the screen); Exclusive always uses a display mode (the desktop's size too, at its highest refresh rate)
@@ -97,6 +100,9 @@ enum { START_PICTURE_ART, START_PICTURE_SCREENSHOT, START_PICTURE_SAVE, START_PI
 // Gameplay > Dialogue text speed (runtime/pc_cursor.c): speed at which dialogue text appears during conversations
 enum { TEXT_SPEED_NORMAL = 0, TEXT_SPEED_FAST = 1, TEXT_SPEED_INSTANT = 2, TEXT_SPEED_COUNT = 3 };
 enum { DAY_CYCLE_DEFAULT = 1, DAY_CYCLE_MAX = 4 };
+enum { FORECAST_NORMAL, FORECAST_LESS, FORECAST_MORE, FORECAST_NEVER, FORECAST_ALWAYS, FORECAST_FREQUENCY_COUNT };
+enum { FORECAST_REFRESH_PENDING = 1u << 16 };
+enum { RAIN_NORMAL, RAIN_LIGHTER, RAIN_HEAVIER, RAIN_INTENSITY_COUNT };
 
 // Video > Stars (maxwell/translate.c maxwell_stars): the game's own, then brighter and bigger
 enum { STARS_ORIGINAL, STARS_BRIGHT, STARS_BRIGHTER, STARS_BRIGHTEST, STARS_COUNT };
@@ -130,6 +136,7 @@ typedef struct {
     int sharpening;      // AMD CAS sharpening of the 3D image, 0 (off) .. 10 (100%) (vulkan/exec.c scene_post)
     int frame_gen;       // FG_*: frame generation, a frame made between each two the game draws
     int frame_gen_mult;  // FG_MULT_MIN..FG_MULT_MAX: frames on screen for each drawn (DLSS's multi frame generation)
+    int reflex;          // REFLEX_*: NVIDIA Reflex, Off by default (it can cost smoothness, most with frame generation)
     float volume;        // master volume, 1 = 100%
     int audio_output;    // AUDIO_OUT_*: Stereo, Surround 5.1, or 3D Headphones
     bool reverb;         // room reverb effect
@@ -152,6 +159,8 @@ typedef struct {
     bool quick_replace_chests;  // native full-inventory replacement when opening chests (1.9.0)
     bool quick_replace_ground;  // native full-inventory replacement for loose/ground equipment (1.9.0)
     int day_cycle_length; // multiple of the original 24-minute day/night cycle
+    int rain_frequency, storm_frequency;  // FORECAST_*
+    int rain_intensity;                   // RAIN_*
     bool quick_drop;      // native dropping from the quick equipment selector
     bool quick_sort;      // native sorting in the quick equipment selector
     bool menu_wrap;      // the game's menus wrap around: past the last button to the first (runtime/menu_wrap.c)
@@ -328,6 +337,8 @@ typedef struct {
     int text_language;   // index in g_text_languages (runtime/language.h), 0: the host's
     int voice_language;  // index in g_voice_languages, 0: the text language's voices
     bool save_backups;   // Saves > Back up at each start: a copy of the save folder as the game starts (runtime/save_backup.c)
+    bool retain_manual_saves;  // Save History: archive manual saves as they are written
+    bool native_save_history;  // Save History: include archived checkpoints in the game's Load screen
     char save_dir[512];  // custom save folder path ("": default "save" in data root)
     bool auto_continue;  // Gameplay > Start at Continue: past the start screen into the latest save (hle/input.c)
     int text_speed;      // TEXT_SPEED_*: dialogue text appearance speed (Normal, Fast, Instant)
@@ -425,6 +436,9 @@ static inline bool settings_collectibles_map(void) {
 }
 
 void settings_load(void);
+unsigned settings_weather_forecast_options(void);
+unsigned settings_take_weather_refresh(void);  // returns the previous options and consumes the refresh request
+void settings_set_weather_forecast_option(int *setting, int value);
 void settings_save(void);
 int hdr_look_current(void);   // 0 Off, 1..3 the selected slot while its values still match, or 4 (Custom)
 void hdr_look_apply(int slot);  // 0 Off, 1..3 a saved slot, into the HDR settings

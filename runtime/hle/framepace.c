@@ -189,6 +189,7 @@ bool framepace_loading_black(void) {
 
 // (pause state 2: the pause menu's pages and the map; 4 is the quick menus over the game)
 bool framepace_menu_ui(void) { return *(uint32_t *)(uintptr_t)PAUSE_STATE == 2; }
+bool framepace_save_load_ui(void) { return (framepace_title_ui() || framepace_menu_ui()) && screen_draws(screen_at(0x38)); }
 bool framepace_map_ui(void) {
     uint64_t screen = screen_at(0x2a);
     int mode = ui_layout_map_mode(screen);

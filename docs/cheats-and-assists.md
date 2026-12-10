@@ -49,6 +49,17 @@ your settings.
 | Infinite stamina | The stamina wheel never runs out. |
 | Cooking great success | Every dish cooked at a cooking pot is a great success, with its bonus effect. |
 
+## Weather in Gameplay
+
+**Rain frequency**, **Thunderstorm frequency**, and **Rain intensity** are under **Gameplay**, beside
+**Day/night cycle length**. Changing an option re-rolls the current and upcoming forecasts when play resumes.
+The game uses its usual weather transitions. Scripted and fixed weather take priority.
+
+Rain and thunderstorm frequency each offer **Normal**, **Less**, **More**, **Never**, and **Always**.
+These choices apply where that weather normally occurs. Thunderstorms have their own setting and can
+still bring rain when Rain frequency is set to Never. Rain intensity shifts the mix between ordinary
+rain and heavy rain without changing the chance of a thunderstorm.
+
 ## Cheats tab
 
 Open the Savage Wind menu (**F1**, **Esc**, the controller's Home / Xbox / PlayStation button, or Back + Start) and

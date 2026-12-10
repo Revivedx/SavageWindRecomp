@@ -24,6 +24,7 @@ import random
 import re
 import shutil
 import struct
+from hashlib import sha256
 import subprocess
 import sys
 import tempfile
@@ -466,7 +467,8 @@ def build_exe(tmp, cc=None):
         if not c or not shutil.which(c):
             continue
         cmd = [c, '-std=gnu11', '-O1', '-D_FILE_OFFSET_BITS=64', '-I' + os.path.join(ROOT, 'runtime'), '-o', exe,
-               os.path.join(HERE, 'test_save_convert.c'), os.path.join(ROOT, 'runtime', 'services', 'archive.c')]
+               os.path.join(HERE, 'test_save_convert.c'), os.path.join(ROOT, 'runtime', 'services', 'archive.c'),
+               os.path.join(ROOT, 'runtime', 'update_crypto.c'), os.path.join(ROOT, 'runtime', 'services', 'formats.c')]
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode == 0:
             return exe
@@ -634,8 +636,9 @@ def build_ui(tmp):
     jobs += [(cxx, ['-x', 'c++'] + cxxflags, os.path.join(rt, 'ui', 'option_rows.mm')),
              (cxx, cxxflags, os.path.join(HERE, 'test_saves_tab.cpp'))]
     cflags = ['-std=gnu11', '-O1', '-D_FILE_OFFSET_BITS=64', '-I' + rt, '-I' + st]
-    jobs += [(cc, cflags, os.path.join(rt, 'imageload.c')), (cc, cflags + ['-DSC_TEST'], os.path.join(rt, 'services', 'save_convert.c')),
+    jobs += [(cc, cflags, os.path.join(rt, 'update_crypto.c')), (cc, cflags, os.path.join(rt, 'imageload.c')), (cc, cflags + ['-DSC_TEST'], os.path.join(rt, 'services', 'save_convert.c')),
              (cc, cflags, os.path.join(rt, 'services', 'archive.c')),
+             (cc, cflags, os.path.join(rt, 'services', 'formats.c')),
              (cc, cflags, os.path.join(rt, 'services', 'save_profiles.c'))]
     procs, objs = [], []
     for i, (c, flags, src) in enumerate(jobs):
@@ -696,6 +699,23 @@ def ui_cases(r):
     def leftovers(data):
         return sorted(n for n in os.listdir(data) if n.startswith('save-import-'))
 
+    data, save, before = fresh('history-scroll')
+    archive = save + '-manual-history'
+    for stamp in range(101, 126):
+        payload = struct.pack('<6I', 1, 0xffffffff, 1, 4, stamp, 0xffffffff)
+        checkpoint = os.path.join(archive, sha256(payload).hexdigest())
+        os.makedirs(checkpoint)
+        with open(os.path.join(checkpoint, 'game_data.sav'), 'wb') as f:
+            f.write(payload)
+        with open(os.path.join(checkpoint, 'caption.sav'), 'wb') as f:
+            f.write(struct.pack('<8I', 1, 0xffffffff, 1, 0x0ba7cf40, stamp, 0x4acb5004, 0, 0xffffffff))
+    archive_before = tree(archive)
+    rc, o, log = ui_run(exe, 'history-scroll', save, game, cwd=data)
+    problems = [] if rc == 0 and o.get('DONE') == '1' else [log[-1000:]]
+    if tree(save) != before or tree(archive) != archive_before:
+        problems.append('browsing or cancelling changed files')
+    r.result('Saves tab: archive scrolls to the oldest checkpoint before entering Load', problems)
+
     # import over an existing save, the question answered with a click on Import
     data, save, before = fresh('import')
     rc, o, log = ui_run(exe, 'import', save, game, os.path.dirname(os.path.dirname(cemu)), cwd=data)
@@ -713,7 +733,7 @@ def ui_cases(r):
         else:
             if tree(os.path.join(backups, names[0])) != before:
                 problems.append('the backup is not the old save folder')
-            if os.path.join(backups, names[0]) != o.get('BACKUP'):
+            if os.path.join(backups, names[0]) != os.path.normpath(o.get('BACKUP', '')):
                 problems.append('the popup named another folder: %s' % o.get('BACKUP'))
         if tree(save).get('sdcard/note.txt') != b'SD':
             problems.append('the SD card folder was not carried over')
@@ -810,7 +830,8 @@ def ui_cases(r):
     old_stage, old_backup = tree(stage), tree(backup)
     rc, o, log = ui_run(exe, 'recovery', save, game, cwd=data)
     r.result('Saves tab: interrupted installation keeps both copies and names the recovery folders',
-             [] if (rc == 0 and o.get('RECOVERY_IMPORT') == stage and o.get('RECOVERY_BACKUP') == backup
+             [] if (rc == 0 and os.path.normpath(o.get('RECOVERY_IMPORT', '')) == stage
+                    and os.path.normpath(o.get('RECOVERY_BACKUP', '')) == backup
                     and not os.path.exists(save) and tree(stage) == old_stage and tree(backup) == old_backup) else [log[-600:]])
 
     # the Back up saves button

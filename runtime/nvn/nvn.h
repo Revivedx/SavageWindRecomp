@@ -72,6 +72,9 @@ typedef struct {
     bool has_view;
 } NvnTexEntry;
 
+// Vulkan resolves the native History preview IDs outside the game's descriptor ranges.
+const NvnTexEntry *nvn_save_preview_entry(uint32_t id);
+
 typedef struct NvnDescPool {
     uint64_t addr;
     int count;
@@ -156,6 +159,17 @@ enum {
 void backend_init(void);
 void backend_execute(uint64_t handle);            // run a recorded command list
 void backend_present(NvnTexture *tex);            // show a texture in the window
+// The game's frames for NVIDIA Reflex (vulkan/reflex.c; nothing on Metal). backend_latency_on: Reflex or its reports
+// are on (false: none of the calls below is needed). The render thread, after a present: backend_frame_start (Reflex's
+// sleep, then the frame's start; its id, 0: none), and backend_frame_end when it presents. The submission thread:
+// backend_frame_submit as it starts on the frame's command lists, backend_present_frame for its present.
+// backend_frame_paced: Reflex's sleep held the frame's start to the pacer's period (objects.c present_pace: no wait).
+bool backend_latency_on(void);
+uint64_t backend_frame_start(void);
+bool backend_frame_paced(void);
+void backend_frame_end(uint64_t frame);
+void backend_frame_submit(uint64_t frame);
+void backend_present_frame(NvnTexture *tex, uint64_t frame);
 void backend_texture_destroyed(NvnTexture *tex);
 void backend_pool_written(uint64_t addr, uint64_t size);  // the game flushed its CPU writes there
 void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags);  // (flags: NVNmemoryPoolFlags)
