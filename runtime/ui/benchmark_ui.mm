@@ -18,8 +18,15 @@ extern "C" {
 
 namespace {
 
+// A results card, its height from the font: a fixed 64 px left the value cut off and the card scrollable at some
+// font sizes (#1591)
+float kpi_card_h() {
+    return ImGui::GetTextLineHeightWithSpacing() + ImGui::GetFontSize() * 1.22f + ImGui::GetStyle().WindowPadding.y * 2.0f +
+           ImGui::GetStyle().ItemSpacing.y;
+}
 void kpi_card(const char *id, const char *label, const char *value, ImVec4 val_col, float w, float u) {
-    ImGui::BeginChild(id, ImVec2(w, 64 * u), ImGuiChildFlags_Border, ImGuiWindowFlags_NoScrollbar);
+    (void)u;
+    ImGui::BeginChild(id, ImVec2(w, kpi_card_h()), ImGuiChildFlags_Border, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::TextDisabled("%s", label);
     ImGui::SetWindowFontScale(1.22f);
     ImGui::TextColored(val_col, "%s", value);
@@ -222,10 +229,15 @@ void bench_ui_tab(bool *want_close) {
         const BenchRouteStats *kpi = snap.overall.valid ? &snap.overall : &snap.results[0];
         const BenchRouteStats *kpi_base = find_baseline_route(baseline, has_baseline, kpi, snap.overall.valid);
         if (kpi && kpi->valid) {
+            // (as many cards a row as fit their widest text, the rest on the next rows: five in a narrow column were
+            // cut off and scrolled sideways, #1591)
             float avail = ImGui::GetContentRegionAvail().x;
             float gap = ImGui::GetStyle().ItemSpacing.x;
-            float cw = (avail - gap * 4.0f) / 5.0f;
-            if (cw < 80 * scale) cw = 80 * scale;
+            float need = ImGui::CalcTextSize("0000.0 (+000.0)").x * 1.22f + ImGui::GetStyle().WindowPadding.x * 2.0f;
+            int per_row = (int)((avail + gap) / (need + gap));
+            if (per_row < 1) per_row = 1;
+            if (per_row > 5) per_row = 5;
+            float cw = (avail - gap * (per_row - 1)) / per_row;
             char v_avg[36], v_1p[36], v_01p[36], v_hit[36], v_vram[36];
             if (kpi_base) {
                 snprintf(v_avg, sizeof v_avg, "%.1f (%+.1f)", kpi->avg_fps, kpi->avg_fps - kpi_base->avg_fps);
@@ -241,19 +253,22 @@ void bench_ui_tab(bool *want_close) {
             if (kpi->vram_peak_mb > 0) snprintf(v_vram, sizeof v_vram, "%.0f MB", kpi->vram_peak_mb);
             else snprintf(v_vram, sizeof v_vram, "-");
 
-            kpi_card("##k1", tr("Avg FPS"), v_avg, ImVec4(0.55f, 0.88f, 0.38f, 1.0f), cw, scale);
-            ImGui::SameLine();
-            kpi_card("##k2", tr("1% Low"), v_1p, ImVec4(0.92f, 0.80f, 0.32f, 1.0f), cw, scale);
-            ImGui::SameLine();
-            kpi_card("##k3", tr("0.1% Low"), v_01p, ImVec4(0.90f, 0.56f, 0.32f, 1.0f), cw, scale);
-            ImGui::SameLine();
-            kpi_card("##k4", tr("Hitches"), v_hit, kpi->hitches ? ImVec4(0.92f, 0.38f, 0.35f, 1.0f) : ImVec4(0.55f, 0.88f, 0.38f, 1.0f), cw, scale);
-            ImGui::SameLine();
-            kpi_card("##k5", tr("Peak VRAM"), v_vram, ImVec4(0.38f, 0.72f, 0.92f, 1.0f), cw, scale);
+            const char *ids[5] = {"##k1", "##k2", "##k3", "##k4", "##k5"};
+            const char *labels[5] = {tr("Avg FPS"), tr("1% Low"), tr("0.1% Low"), tr("Hitches"), tr("Peak VRAM")};
+            const char *values[5] = {v_avg, v_1p, v_01p, v_hit, v_vram};
+            ImVec4 cols[5] = {ImVec4(0.55f, 0.88f, 0.38f, 1.0f), ImVec4(0.92f, 0.80f, 0.32f, 1.0f), ImVec4(0.90f, 0.56f, 0.32f, 1.0f),
+                              kpi->hitches ? ImVec4(0.92f, 0.38f, 0.35f, 1.0f) : ImVec4(0.55f, 0.88f, 0.38f, 1.0f),
+                              ImVec4(0.38f, 0.72f, 0.92f, 1.0f)};
+            for (int k = 0; k < 5; k++) {
+                if (k % per_row) ImGui::SameLine();
+                kpi_card(ids[k], labels[k], values[k], cols[k], cw, scale);
+            }
         }
 
         if (snap.gpu_name[0] || snap.width > 0) {
-            ImGui::TextDisabled("%s | %dx%d | %s", snap.gpu_name[0] ? snap.gpu_name : "GPU", snap.width, snap.height, snap.settings_summary);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("%s | %dx%d | %s", snap.gpu_name[0] ? snap.gpu_name : "GPU", snap.width, snap.height, snap.settings_summary);
+            ImGui::PopStyleColor();
         }
 
         ImGuiTableFlags tf = ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp;

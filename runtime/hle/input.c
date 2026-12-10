@@ -551,6 +551,16 @@ static bool bow_drawn(void) {
     return state >= 1 && state <= 4;
 }
 
+// Magnesis holds an object: in 1.9.0 the Magnesis manager (its pointer at 0x7001e15f18 in main's data) keeps the held
+// object at +0x318 (set by the object's Magnesis component when it is caught, cleared on release and when the rune
+// goes away); guest memory read as it is, checked to lie in the heap
+static bool magnesis_holding(void) {
+    if (!g_game_version || strcmp(g_game_version, "1.9.0")) return false;
+    uint64_t mgr = *(const volatile uint64_t *)(uintptr_t)0x7001e15f18ull;
+    if (mgr < HEAP_BASE || mgr + 0x340 > HEAP_BASE + HEAP_MAX) return false;
+    return *(const volatile uint64_t *)(uintptr_t)(mgr + 0x318) != 0;
+}
+
 // Link aims: the bow drawn, or an aiming camera (the scope, a held item to throw) turned in the last quarter second.
 // Gameplay > Dynamic HUD shows the HUD then, the aiming reticle being HUD (runtime/nvn/vulkan/exec.c hud_scale_now).
 bool input_aiming(void) {
@@ -1451,6 +1461,8 @@ static void fill_state(Cpu *c) {
         uint64_t d = (menu ? 0 : key_buttons) | (pad_menu ? 0 : pad_buttons) | script_buttons;
         int dx = (int)((d >> BTN_RIGHT) & 1) - (int)((d >> BTN_LEFT) & 1);
         int dy = (int)((d >> BTN_UP) & 1) - (int)((d >> BTN_DOWN) & 1);
+        // (while Magnesis holds an object, up and down push it away and pull it closer: Link walked as well, #1581)
+        if (dy && magnesis_holding()) dy = 0;
         int32_t m = dx && dy ? 23170 : 32767;  // diagonals: same speed (32767 / sqrt 2)
         if (dx || dy) lx = dx * m, ly = dy * m;
     }
