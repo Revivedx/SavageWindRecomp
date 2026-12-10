@@ -306,16 +306,30 @@ void mods_tab_draw(bool in_game, bool *want_restart) {
                        "keeps them. SWMM+ merges them into one folder, so here they go on or off together; one by one, "
                        "in SWMM+."))
             settings_save();
-        for (size_t i = 0; i < swmm.size(); i++) {
-            std::string name = swmm[i];
+        // As SWMM+ shows them (#8 on SWMMPlus): its load order, the mod that wins last, with its numbers. The file
+        // lists the mod that wins first, each line from SWMM+ 1.0.6 on starting with its number there ("4. Linkle
+        // Mod ..."); an older file has none, and the mods are numbered by their place here.
+        for (size_t k = 0; k < swmm.size(); k++) {
+            size_t i = swmm.size() - 1 - k;
+            std::string line = swmm[i];
+            int number = (int)k + 1;
+            size_t digits = line.find_first_not_of("0123456789");
+            if (digits > 0 && digits != std::string::npos && line.compare(digits, 2, ". ") == 0) {
+                number = atoi(line.c_str());
+                line.erase(0, digits + 2);
+            }
+            std::string name = line;
             size_t cut = std::min(name.find(" ("), name.find(" ["));  // ("Linkle Mod 1.0.1 (packaged, Switch) [...]")
             if (cut != std::string::npos) name.resize(cut);
-            std::string desc = swmm[i] + "\n\n" +
+            std::string desc = line + "\n\n" +
                                tr("Turned on in SWMM+, which deployed it for Savage Wind: Play loads it. To turn it off or "
-                                  "change it, open SWMM+.");
+                                  "change it, open SWMM+.") +
+                               " " +
+                               tr("Listed in SWMM+'s load order, with SWMM+'s numbers: a mod lower in the list wins over "
+                                  "the ones above it.");
             ImGui::PushID((int)i);
             if (!g_settings.swmm_mods) opt_disable_next();
-            opt_action(fmt("#%d  %s", (int)i + 1, name.c_str()).c_str(), tr(g_settings.swmm_mods ? "On" : "Off"),
+            opt_action(fmt("#%d  %s", number, name.c_str()).c_str(), tr(g_settings.swmm_mods ? "On" : "Off"),
                        desc.c_str(), false);
             ImGui::PopID();
         }

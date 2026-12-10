@@ -178,6 +178,11 @@ static bool list_read(void) {
              arrow = tag("Arrow");
     uint32_t na = byml_count(&b, actors);
     g_items = calloc(na ? na : 1, sizeof *g_items);
+    // Plants, mushrooms, fruit and fish as they are in the world (Item_Plant_I, Animal_Fish_L) have no name of their
+    // own: picked up they are the pouch's item of their group (Item_PlantGet_I, Item_FishGet_L), and the game's item
+    // get is told the world one. Stackable when that one is, for Cheats > Item pickup multiplier (#1278).
+    const char **world = calloc(na ? na : 1, sizeof *world), **group = calloc(na ? na : 1, sizeof *group);
+    int nworld = 0;
     for (uint32_t i = 0; i < na; i++) {
         uint32_t a;
         if (!byml_at(&b, actors, i, &t, &a, NULL)) break;
@@ -194,7 +199,11 @@ static bool list_read(void) {
         if (cat < 0 || (cat == ITEMCAT_ARROW && !has_tag(&b, a, arrow))) continue;
         if (cat == ITEMCAT_MATERIAL && !strncmp(actor, "Obj_", 4) && strstr(actor, "Arrow")) cat = ITEMCAT_ARROW;  // (bundles: Obj_AncientArrow_C_01)
         const char *name = msg_name(actor);
-        if (!name) continue;
+        if (!name) {
+            const char *g = cat == ITEMCAT_MATERIAL ? byml_get_str(&b, a, "systemSameGroupActorName") : NULL;
+            if (g && *g && strcmp(g, actor) && world && group) world[nworld] = actor, group[nworld++] = g;
+            continue;
+        }
         GameItem *it = &g_items[g_nitems++];
         it->actor = copy(actor, strlen(actor)), it->name = name, it->cat = cat;
         char py[256];  // (the MSBT reader stops a name at 160 bytes: the readings always fit)
@@ -209,12 +218,19 @@ static bool list_read(void) {
         it->price = byml_get_int(&b, a, "itemSellingPrice", 0);
         effects(byml_get_str(&b, a, cat == ITEMCAT_ARMOR ? "armorEffectEffectType" : "cureItemEffectType"), it->effect);
     }
-    g_stack_actors = calloc((size_t)(g_nitems ? g_nitems : 1), sizeof *g_stack_actors);
+    g_stack_actors = calloc((size_t)(g_nitems + nworld + 1), sizeof *g_stack_actors);
     if (g_stack_actors) {
         for (int i = 0; i < g_nitems; i++)
             if (g_items[i].stack) g_stack_actors[g_nstack++] = g_items[i].actor;
         qsort(g_stack_actors, (size_t)g_nstack, sizeof *g_stack_actors, str_cmp);
+        int nitems = g_nstack, added = 0;
+        for (int i = 0; i < nworld; i++)
+            if (bsearch(&group[i], g_stack_actors, (size_t)nitems, sizeof *g_stack_actors, str_cmp))
+                g_stack_actors[g_nstack++] = copy(world[i], strlen(world[i])), added++;
+        if (added) qsort(g_stack_actors, (size_t)g_nstack, sizeof *g_stack_actors, str_cmp);
+        LOG("[items] %d world plants, fish and the like stack as their pouch item\n", added);
     }
+    free(world), free(group);
     if ((g_all = malloc(sizeof *g_all * (size_t)(g_nitems ? g_nitems : 1)))) {
         memcpy(g_all, g_items, sizeof *g_all * (size_t)g_nitems);
         g_nall = g_nitems;
@@ -405,9 +421,39 @@ uint32_t rt_item_get_scale(uint64_t safe_str, uint32_t value) {
     uint64_t cstr = *(const uint64_t *)(uintptr_t)(safe_str + 8);
     if (!guest_ptr_ok(cstr, 1)) return value;
     const char *actor = (const char *)(uintptr_t)cstr;
-    if (!items_is_stackable(actor)) return value;
+    static int nlog;  // (what the multiplier did with the first pickups: #1278)
+    if (!items_is_stackable(actor)) {
+        if (nlog++ < 20) LOG("[items] %s x%u: not a pouch material, left as it is\n", actor, value);
+        return value;
+    }
     uint64_t scaled = (uint64_t)value * (uint32_t)mult;
+    if (nlog++ < 20) LOG("[items] %s x%u: x%llu (pickup multiplier x%d)\n", actor, value,
+                         (unsigned long long)(scaled > 999 ? 999 : scaled), mult);
     return scaled > 999 ? 999 : (uint32_t)scaled;
+}
+
+// The game's "one of this item" (tools/patches.py _pouch_item_get_one: at its entry, x0 the pause menu data, x1 the
+// name as a sead::SafeString *), which caught fairies (and the like) come through instead of the item get the
+// multiplier scales: dropped items picked up were multiplied, caught ones came one at a time (#1278). With Cheats >
+// Item pickup multiplier the extra copies go in first through the item get (get), unscaled; the game then adds its
+// one. Only stackable items, as rt_item_get_scale.
+void rt_item_get_one(Cpu *c, uint64_t get) {
+    int mult = g_settings.item_multiplier;
+    if ((mult != 2 && mult != 4 && mult != 8) || g_in_give) return;
+    uint64_t mgr = c->x[0], sstr = c->x[1];
+    if (!guest_ptr_ok(mgr, 8) || !guest_ptr_ok(sstr, 16)) return;
+    uint64_t cstr = *(const uint64_t *)(uintptr_t)(sstr + 8);
+    if (!guest_ptr_ok(cstr, 1) || !items_is_stackable((const char *)(uintptr_t)cstr)) return;
+    static _Thread_local Cpu keep;
+    memcpy(&keep, c, sizeof keep);
+    c->sp = (c->sp - 0x100) & ~15ull;
+    c->x[0] = mgr, c->x[1] = sstr, c->x[2] = (uint32_t)(mult - 1), c->x[3] = 0;
+    g_in_give = true;
+    guest_call(c, get);
+    g_in_give = false;
+    memcpy(c, &keep, sizeof keep);
+    static int nlog;
+    if (nlog++ < 20) LOG("[items] %s caught: %d more (pickup multiplier x%d)\n", (const char *)(uintptr_t)cstr, mult - 1, mult);
 }
 
 // A treasure chest with req's item in it, in front of Link: the amiibo drop's own (iron with gold), or with the
@@ -424,25 +470,46 @@ static bool spawn_chest(Cpu *c, const Request *req, uint64_t sstr_vt) {
     float link[3];
     memcpy(link, (const void *)(uintptr_t)(pinfo + 0x88), sizeof link);
     if (link[0] == 0 && link[1] == 0 && link[2] == 0) return false;
-    // ahead of Link along the camera (where the player looks), the chests of one reward side by side
+    // Between Link and the camera, side by side: the camera keeps that ground in view and clear of walls, so the
+    // chest stands where the player sees it (ahead of Link it could land in whatever Link faced, a wall or a stone).
+    // Without the camera's eye: ahead of Link, as before.
+    extern bool control_camera_eye(double eye[3], double *yaw, double *pitch);
     extern bool control_camera_angles(double *yaw, double *pitch);
-    double yaw_deg = 0, pitch = 0;
-    control_camera_angles(&yaw_deg, &pitch);
+    double eye[3] = {0}, yaw_deg = 0, pitch = 0;
+    bool have_eye = control_camera_eye(eye, &yaw_deg, &pitch);
+    if (!have_eye) control_camera_angles(&yaw_deg, &pitch);
     double yaw = yaw_deg * 3.14159265358979 / 180, fx = sin(yaw), fz = cos(yaw);
-    // (the chests made close together: the first ahead, the next two to its sides, then a row further on)
+    double reach = 3.0;  // (how far from Link the first chest goes)
+    if (have_eye) {
+        double ex = eye[0] - link[0], ez = eye[2] - link[2], d = sqrt(ex * ex + ez * ez);
+        if (d > 0.5) {
+            fx = -ex / d, fz = -ez / d;  // (fx, fz still point from the camera to Link: the chest goes back along them)
+            reach = d * 0.6 < 1.6 ? 1.6 : d * 0.6 > 2.6 ? 2.6 : d * 0.6;
+        }
+    }
+    // (the chests made close together: the first, the next two to its sides, then a row further on)
     static uint64_t last_ns;
     static int made;
     uint64_t now_ns = plat_now_ns();
     if (now_ns - last_ns > 10000000000ull) made = 0;
     last_ns = now_ns;
     int k = made++;
-    double side = k % 3 == 1 ? 1.8 : k % 3 == 2 ? -1.8 : 0, ahead = 3.0 + 2.2 * (k / 3);
-    float pos[3] = {(float)(link[0] + fx * ahead + fz * side), link[1] + 0.2f, (float)(link[2] + fz * ahead - fx * side)};
+    double side = k % 3 == 1 ? 1.8 : k % 3 == 2 ? -1.8 : 0, ahead = (have_eye ? -1 : 1) * (reach + 2.2 * (k / 3));
+    // (a little above the ground: the chest settles onto it)
+    float pos[3] = {(float)(link[0] + fx * ahead + fz * side), link[1] + 0.5f, (float)(link[2] + fz * ahead - fx * side)};
     float rot[3] = {0, (float)(yaw + 3.14159265358979), 0};
 
-    uint64_t buf = (c->sp - 0x800) & ~15ull;
-    uint8_t *m = (uint8_t *)(uintptr_t)buf;
-    memset(m, 0, 0x700);
+    // The request's parameters and the chest's name live in guest memory of their own, a ring of slots: the game
+    // makes the chest later, from what the request points at, and on the guest stack they were overwritten by then,
+    // so the chest never appeared (#1336). The calls themselves run on the guest stack below sp.
+    enum { SLOTS = 32, SLOT_SIZE = 0x700 };
+    static uint64_t slots;
+    static unsigned next_slot;
+    if (!slots) slots = (uint64_t)(uintptr_t)hle_alloc(SLOTS * SLOT_SIZE);
+    if (!slots) return false;
+    uint64_t buf = slots + (uint64_t)(next_slot++ % SLOTS) * SLOT_SIZE;
+    uint64_t stack = (c->sp - 0x800) & ~15ull;
+    memset((void *)(uintptr_t)buf, 0, SLOT_SIZE);
     uint64_t pack = buf, data = buf + 0x400;  // (the parameters' object: 0x10 of its own, then what the setup lays out)
     // sead::SafeStrings (vtable, text) and their texts, after the parameters
     struct { uint64_t ss; const char *text; } strs[] = {{0, "@P"}, {0, "@R"}, {0, "DropActor"}, {0, req->actor}};
@@ -463,19 +530,19 @@ static bool spawn_chest(Cpu *c, const Request *req, uint64_t sstr_vt) {
     memcpy((void *)(uintptr_t)name, chest, strlen(chest) + 1);
 
     *(uint64_t *)(uintptr_t)pack = g_site.inst_params_vt + 0x10;  // (its vtable: the class's address, 0x10 in)
-    c->sp = buf;
+    c->sp = stack;
     c->x[0] = pack + 0x10;
     guest_call(c, g_site.inst_params_init);
-    c->sp = buf, c->x[0] = pack + 0x10, c->x[1] = vpos, c->x[2] = strs[0].ss, c->x[3] = 12, c->x[4] = 4;
+    c->sp = stack, c->x[0] = pack + 0x10, c->x[1] = vpos, c->x[2] = strs[0].ss, c->x[3] = 12, c->x[4] = 4;
     guest_call(c, g_site.inst_params_add);
-    c->sp = buf, c->x[0] = pack + 0x10, c->x[1] = vrot, c->x[2] = strs[1].ss, c->x[3] = 12, c->x[4] = 4;
+    c->sp = stack, c->x[0] = pack + 0x10, c->x[1] = vrot, c->x[2] = strs[1].ss, c->x[3] = 12, c->x[4] = 4;
     guest_call(c, g_site.inst_params_add);
-    c->sp = buf, c->x[0] = pack + 0x10, c->x[1] = strs[3].ss, c->x[2] = strs[2].ss;
+    c->sp = stack, c->x[0] = pack + 0x10, c->x[1] = strs[3].ss, c->x[2] = strs[2].ss;
     guest_call(c, g_site.inst_params_add_string);
     uint64_t creator = *(volatile uint64_t *)(uintptr_t)g_site.actor_creator;
     uint64_t holder = *(volatile uint64_t *)(uintptr_t)g_site.actor_create_heap;
     if (!creator || !holder) return false;
-    c->sp = buf;
+    c->sp = stack;
     c->x[0] = creator, c->x[1] = name, c->x[2] = *(volatile uint64_t *)(uintptr_t)(holder + 0x28);
     c->x[3] = 0, c->x[4] = pack, c->x[5] = 0, c->x[6] = 1;
     guest_call(c, g_site.actor_create);
@@ -628,10 +695,19 @@ static void cmd_take(int argc, char **argv, ControlReply *r) {
     control_field_str(r, "queued", "attempt to remove one unequipped copy on the next frame in play");
 }
 
+// chest <actor>: a reward chest with the item in it, where an achievement's would go (testing the placement)
+static void cmd_chest(int argc, char **argv, ControlReply *r) {
+    if (argc != 2) { control_fail(r, "Usage: chest <actor>"); return; }
+    if (!items_by_actor(argv[1])) { control_fail(r, "No item has this actor"); return; }
+    if (!items_request_chest(argv[1], 0)) { control_fail(r, "The game code has no chests, or too many requests wait"); return; }
+    control_field_str(r, "applied", "next frame in play");
+}
+
 void control_items_init(void) {
     static const ControlCmd cmds[] = {
         {"take", "<armor actor or exact name>", "Remove one unequipped piece of armor, in play", cmd_take},
         {"give", "<actor, part of a name or its pinyin> [count]", "Put an item in the pouch, in play (several matches: lists them)", cmd_give},
+        {"chest", "<actor>", "Put an item in a reward chest near Link, in play", cmd_chest},
     };
     control_register(cmds, (int)(sizeof cmds / sizeof *cmds));
 }

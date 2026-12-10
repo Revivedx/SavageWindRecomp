@@ -646,7 +646,8 @@ static VkFormat g_color_format, g_output_format;
 static float g_mv_sx, g_mv_sy;
 static bool g_mv_scale_set;
 
-static void release_feature(void) {
+void vk_wait_idle_for_contexts(void);  // (device.c)
+static void release_feature(void) {  // (the GPU done with it: dlss_run waits, vk_dlss_shutdown comes after the last frame)
     if (g_feature) N.release(g_feature);
     if (g_params) N.destroy_params(g_params);
     g_feature = NULL, g_params = NULL;
@@ -711,6 +712,7 @@ static void dlss_run(void *arg) {
     if (!g_available) { atomic_store(&g_failed, 1); return; }
     if (!g_feature || g_in_w != cw || g_in_h != ch || g_out_w != ow || g_out_h != oh || g_quality != j->quality ||
         g_color_format != cf || g_output_format != of) {
+        if (g_feature) vk_wait_idle_for_contexts();  // (frames in flight still use it)
         release_feature();
         static const int q[] = {NGX_PERF_ULTRAQUALITY, NGX_PERF_MAXQUALITY, NGX_PERF_BALANCED, NGX_PERF_MAXPERF,
                                 NGX_PERF_ULTRAPERF};  // (UPQ_*: Ultra Performance's 3.0 is DLSS's own)
@@ -742,6 +744,8 @@ static void dlss_run(void *arg) {
             if (NGX_OK(r)) {
                 created = true;
                 if (i) LOG("[dlss] NGX mode %d rejected; using fallback NGX mode %d\n", modes[0], mode);
+                static int made_logged;  // (the first few: what the scene came in at, and the mode it was made in)
+                if (made_logged++ < 16) LOG("[dlss] made for %ux%u -> %ux%u, NGX mode %d (setting %u)\n", cw, ch, ow, oh, mode, j->quality);
                 static bool dlaa_logged;  // (once: Dynamic makes the feature again each time it comes back to full size)
                 if (mode == NGX_PERF_DLAA && !dlaa_logged) dlaa_logged = true, LOG("[dlss] DLAA (NGX's 1x mode) at %ux%u\n", cw, ch);
             } else {
@@ -758,6 +762,11 @@ static void dlss_run(void *arg) {
         }
         g_in_w = cw; g_in_h = ch; g_out_w = ow; g_out_h = oh;
         g_quality = j->quality; g_color_format = cf; g_output_format = of;
+        VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                               .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                               .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
+        VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+        vkCmdPipelineBarrier2(j->cb, &di);  // (what making it recorded, before this frame's evaluation reads it; on the recorder: no queuing)
         p_setf(g_params, "Sharpness", 0.0f);
         p_setu(g_params, "DLSS.Render.Subrect.Dimensions.Width", cw);
         p_setu(g_params, "DLSS.Render.Subrect.Dimensions.Height", ch);
@@ -783,6 +792,7 @@ static void dlss_run(void *arg) {
         g_mv_sx = sx; g_mv_sy = sy; g_mv_scale_set = true;
     }
     if (!ok(N.evaluate(j->cb, g_feature, p, NULL), "evaluate")) {
+        vk_wait_idle_for_contexts();
         release_feature();
         atomic_store(&g_failed, 1);
     }

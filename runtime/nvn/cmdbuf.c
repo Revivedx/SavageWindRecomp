@@ -369,6 +369,17 @@ bool nvn_ui_scope(uint64_t commands, unsigned kind) {
     r->x[0] = kind;
     return true;
 }
+bool nvn_ui_pane_x(uint64_t commands, float x, bool screen) {
+    kmutex_lock(&g_shadow_lock);
+    NvnCmdBuf *cb = g_command_buffers;
+    while (cb && cb->guest != commands) cb = cb->registry_next;
+    kmutex_unlock(&g_shadow_lock);
+    if (!cb || !cb->recording || !cb->shadow || !cb->mem) return false;
+    CmdRec *r = host_rec(cb, CMD_UI_SCOPE, 0);
+    r->x[0] = NVN_UI_PANE_X | (screen ? 1u : 0u);
+    r->f[0] = x;
+    return true;
+}
 
 static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
     return rec_cost(c, cb, op, extra, cmd_cost(op, extra));
@@ -752,7 +763,19 @@ PLAIN(nvnCommandBufferWaitSync, CMD_WAIT_SYNC)
 PLAIN(nvnCommandBufferBarrier, CMD_BARRIER)
 PLAIN(nvnCommandBufferSignalEvent, CMD_SIGNAL_EVENT)
 PLAIN(nvnCommandBufferWaitEvent, CMD_WAIT_EVENT)
-PLAIN(nvnCommandBufferReportCounter, CMD_REPORT_COUNTER)
+// (x[2] and x[3], unused by the call: the return addresses of the two frames above it, read off the guest stack's
+// frame records, which tell the game's sun occlusion query from its others: vulkan/exec.c report_is_sun)
+NVN(nvnCommandBufferReportCounter) {
+    Snap s = snap(c);
+    CmdRec *r = record(c, CMD_REPORT_COUNTER, 0, &s);
+    r->x[2] = r->x[3] = 0;
+    uint64_t fp = c->x[29];
+    for (int k = 2; k < 4; k++) {
+        if (fp < 0x7200000000ull || fp >= 0x7240000000ull || (fp & 7)) break;  // (kernel.h: the guest stacks)
+        r->x[k] = *(const uint64_t *)(uintptr_t)(fp + 8);
+        fp = *(const uint64_t *)(uintptr_t)fp;
+    }
+}
 NVN(nvnCommandBufferReportValue) { (void)c; UNIMPLEMENTED_ONCE("ReportValue"); }
 PLAIN(nvnCommandBufferResetCounter, CMD_RESET_COUNTER)  // (BOTW: before its sun occlusion query)
 NVN(nvnCommandBufferCallCommands) { record_copy(c, CMD_CALL, 2, (uint32_t)A(1) * 8); }

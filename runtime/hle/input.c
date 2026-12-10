@@ -250,6 +250,11 @@ static void recompute_pad(void) {
                           g_settings.stick_deadzone[0]);
                 dead_zone(&rx, &ry, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX), -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY),
                           g_settings.stick_deadzone[1]);
+                if (g_settings.rstick_rotation & 3) {
+                    int32_t tx = rx, ty = ry;
+                    input_rotate_stick(&tx, &ty, g_settings.rstick_rotation);
+                    rx = tx; ry = ty;
+                }
                 freecam_pad(lx / 32767.0f, ly / 32767.0f, rx / 32767.0f, ry / 32767.0f,
                             SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.0f,
                             SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.0f,
@@ -292,6 +297,11 @@ static void recompute_pad(void) {
                   -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY), g_settings.stick_deadzone[0]);
         dead_zone(&pad_rx, &pad_ry, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX),
                   -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY), g_settings.stick_deadzone[1]);
+        if (g_settings.rstick_rotation & 3) {
+            int32_t rx = pad_rx, ry = pad_ry;
+            input_rotate_stick(&rx, &ry, g_settings.rstick_rotation);
+            pad_rx = rx; pad_ry = ry;
+        }
     }
     if (held_pad(BIND_WALK)) { pad_lx = pad_lx * 13107 / 32767; pad_ly = pad_ly * 13107 / 32767; }
 }
@@ -393,7 +403,8 @@ void input_cam_frame(float ratio) {
     double dx = (double)atomic_exchange(&cam_dx_milli, 0) / 1000.0, dy = (double)atomic_exchange(&cam_dy_milli, 0) / 1000.0;
     if ((dx != 0 || dy != 0) && cam_log_left())
         LOG("[mouse] frame: %.1f %.1f counts, ratio %.3f, held %d/%d\n", dx, dy, ratio, (int)mouse_held, (int)test_mouse);
-    if (!cam_native_on() || !(mouse_held || test_mouse) || !g_settings.mouse_camera || tilt_held || (dx == 0 && dy == 0)) {
+    extern bool bench_active(void);  // (a benchmark's camera is its own, #1330)
+    if (!cam_native_on() || !(mouse_held || test_mouse) || !g_settings.mouse_camera || tilt_held || (dx == 0 && dy == 0) || bench_active()) {
         cam_mouse = false;
         return;
     }
@@ -436,6 +447,23 @@ bool rt_link_mounted(void) {
     return horse_riding() || act_cycle_live();
 }
 
+#define AIM_MIN_INPUT 0.08f  // (CameraAiming's smallest input it turns by, with a margin: rt_cam_stick)
+
+// CameraAiming's return address after its camera stick input, in 1.9.0 (the function of tools/game_sites.py
+// cam_pitch_aim; not a site of its own, which would make every player build the game library again for it): taken
+// only when the code there is the one expected (ldr s0, [sp, #0x50]; fcmp s0, #0.0), else the mouse's motion is left
+// as it is
+static uint64_t aim_cam_lr(void) {
+    static uint64_t lr = 1;
+    if (lr == 1) {
+        uint64_t at = g_game_version && !strcmp(g_game_version, "1.9.0") ? 0x7000bf0a44ull : 0;
+        const volatile uint32_t *w = (const volatile uint32_t *)(uintptr_t)at;
+        lr = at && w[0] == 0xbd4053e0u && w[1] == 0x1e202008u ? at : 0;
+        LOG("[mouse] aiming camera's input %s\n", lr ? "found: small motion held back until it turns by it" : "not found");
+    }
+    return lr;
+}
+
 // tools/patches.py _cam_stick: the camera's stick input (two floats at out) when the mouse gives it; 0: the stick's
 int rt_cam_stick(uint64_t out, uint64_t lr) {
     cam_read_ns = plat_now_ns();
@@ -459,10 +487,21 @@ int rt_cam_stick(uint64_t out, uint64_t lr) {
             LOG("[mouse]   x19%s\n", line);
         }
     }
-    if (!mouse) return 0;
+    static float aim_x, aim_y;  // (CameraAiming: the motion held back, below)
+    if (!mouse) { aim_x = aim_y = 0; return 0; }
     float *v = (float *)(uintptr_t)out;
     int rev = cam_reverse;
-    v[0] = rev & 1 ? -cam_vx : cam_vx, v[1] = rev & 2 ? -cam_vy : cam_vy;
+    float vx = cam_vx, vy = cam_vy;
+    // CameraAiming (the bow, its zoom, the scope, the camera rune) turns by the angle between its view and the view
+    // turned by the input, which loses a turn under about 0.07 degrees: a frame's input under ~0.065 (a stick's
+    // slightest tilt at 30 fps is more) turned it not at all, so slow, fine aiming with the mouse stood still (#1256).
+    // Such motion is added up here until the camera can turn by it.
+    if (lr == aim_cam_lr() && lr) {
+        aim_x += vx, aim_y += vy;
+        if (aim_x * aim_x + aim_y * aim_y < AIM_MIN_INPUT * AIM_MIN_INPUT) vx = vy = 0;
+        else vx = aim_x, vy = aim_y, aim_x = aim_y = 0;
+    }
+    v[0] = rev & 1 ? -vx : vx, v[1] = rev & 2 ? -vy : vy;
     return 1;
 }
 
@@ -626,7 +665,7 @@ void input_mouse_update(SDL_Window *w) {
 }
 
 volatile int g_debug_frame_request;  // F9, developer mode only: dump the next frame's passes (build/pass_*.png) + draw log
-volatile int g_record_frames;        // F12: (debugging) save every other game image to build/frames/ until F12 again
+volatile int g_record_frames;        // Ctrl+F12: (debugging) save every other game image to build/frames/ until again
 volatile int g_skip_fs_off;          // F8: (debugging) draw the shaders SAVAGEWIND_SKIP_FSHASH names, until F8 again
 
 // Events a test pushes (SAVAGEWIND_HOST_INPUT type: / sdlkey: / sdlpad: / mclick:) carry this device id: they go the whole way, menu first.
@@ -710,9 +749,28 @@ int input_pad_family(void) {
 // left a controller connected later unread.)
 static SDL_Gamepad *pads[8];
 static int npads;
-// (a controller Steam Input hides is open for its motion sensors only: runtime/hle/motion.c motion_pad_sensor_only)
+// A controller Steam Input shows the game through its virtual gamepad while SDL sees it directly as well (SteamOS's
+// Gaming Mode with an 8BitDo, #1406: Steam's virtual pad carries the controller's vendor and product, and the
+// controller itself came through too). Its buttons went around Steam: Home opened the overlay along with Steam's
+// menu, and the game kept moving while Steam's menus were up. Like the ones Steam hides, it gives its sensors only.
+static bool pad_behind_steam(SDL_Gamepad *p) {
+    if (!p || SDL_GetGamepadSteamHandle(p)) return false;
+    uint16_t vendor = SDL_GetGamepadVendor(p), product = SDL_GetGamepadProduct(p);
+    for (int i = 0; i < npads; i++)
+        if (pads[i] != p && SDL_GetGamepadSteamHandle(pads[i]) && SDL_GetGamepadVendor(pads[i]) == vendor &&
+            SDL_GetGamepadProduct(pads[i]) == product)
+            return true;
+    return false;
+}
+// (a controller Steam Input hides, or shows through its own: open for its motion sensors only. runtime/hle/motion.c)
+bool input_pad_sensor_only(SDL_Gamepad *p) { return p && (motion_pad_sensor_only(p) || pad_behind_steam(p)); }
+bool input_pad_id_sensor_only(SDL_JoystickID id) {
+    for (int i = 0; i < npads; i++)
+        if (SDL_GetGamepadID(pads[i]) == id) return input_pad_sensor_only(pads[i]);
+    return false;
+}
 static void pad_use(SDL_Gamepad *p) {
-    if (p == pad || (p && motion_pad_sensor_only(p))) return;
+    if (p == pad || input_pad_sensor_only(p)) return;
     if (pad) vibration_update(pad, false);
     pad = p;
     if (pad) {
@@ -732,9 +790,16 @@ static void pad_open(SDL_JoystickID id) {
     if (!p) return;
     pads[npads++] = p;
     if (!first_valve && SDL_GetGamepadVendor(p) == BIND_VALVE_VENDOR) first_valve = id;
-    bool sensors_only = motion_pad_sensor_only(p);
-    LOG("[input] gamepad: %s (%04x:%04x)%s\n", SDL_GetGamepadName(p), SDL_GetGamepadVendor(p), SDL_GetGamepadProduct(p),
-        sensors_only ? ", behind Steam Input: its motion sensors only" : "");
+    bool sensors_only = input_pad_sensor_only(p);
+    LOG("[input] gamepad: %s (%04x:%04x)%s%s\n", SDL_GetGamepadName(p), SDL_GetGamepadVendor(p), SDL_GetGamepadProduct(p),
+        SDL_GetGamepadSteamHandle(p) ? ", Steam Input's" : "", sensors_only ? ", behind Steam Input: its motion sensors only" : "");
+    for (int i = 0; i < npads - 1; i++)  // (Steam's pad for one already open: that one gives its sensors only from now on)
+        if (SDL_GetGamepadSteamHandle(p) && pad_behind_steam(pads[i]))
+            LOG("[input] gamepad: %s is behind Steam Input: its motion sensors only\n", SDL_GetGamepadName(pads[i]));
+    if (pad && input_pad_sensor_only(pad)) {
+        vibration_update(pad, false);
+        pad = NULL;
+    }
     if (!pad && !sensors_only) pad_use(p);
     else motion_pads(pad, pads, npads);
 }
@@ -806,7 +871,10 @@ void input_handle_event(const SDL_Event *e) {
             g_debug_frame_request = 1;
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F6 && !e->key.repeat && profiler_key_available())
             prof_toggle();  // start, stop, or acknowledge a full buffer (runtime/prof.h; report: tools/swprof.py)
-        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat && control_enabled())
+        // (Ctrl+F12, not F12: F12 is Steam's screenshot key, and a player with the developer console on recorded at
+        // 5 fps until the next screenshot, #1468)
+        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat &&
+            (e->key.mod & SDL_KMOD_CTRL) && control_enabled())
             g_record_frames = !g_record_frames;
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F8 && !e->key.repeat) {
             g_skip_fs_off = !g_skip_fs_off;
@@ -877,7 +945,7 @@ void input_handle_event(const SDL_Event *e) {
             if (gone == pad) {  // (the one in use: another connected one, if any)
                 SDL_Gamepad *next = NULL;
                 for (int k = 0; k < npads && !next; k++)
-                    if (!motion_pad_sensor_only(pads[k])) next = pads[k];
+                    if (!input_pad_sensor_only(pads[k])) next = pads[k];
                 pad_use(next);
             }
             motion_pads(pad, pads, npads);
@@ -1236,18 +1304,32 @@ static uint64_t toggle_buttons(uint64_t b, bool in_play) {
 static bool sprint_latched, prev_phys_sprint;
 RT_ON_RESET(toggle_sprint_reset) { sprint_latched = prev_phys_sprint = false; }
 static bool horse_riding(void);
+static bool sprint_can_latch;  // (this poll: the setting on, in play, not on a horse, the stick moving)
 static uint64_t toggle_sprint(uint64_t b, int32_t lx, int32_t ly, bool in_play) {
     static uint64_t swap_checked;
     static int swap;  // (the game's JumpButtonChange: read twice a second, not every poll)
     uint64_t now = plat_now_ns();
-    if (now - swap_checked > 500000000ull) swap_checked = now, swap = game_opt_get(GOPT_JUMP_SWAP);
+    if (now - swap_checked > 500000000ull) swap_checked = now, swap = game_opt_get(GOPT_JUMP_SWAP), act_jump_swap(swap);
     int btn = swap ? BTN_X : BTN_B;
-    bool phys = (b >> btn) & 1, moving = (int64_t)lx * lx + (int64_t)ly * ly >= 8000ll * 8000;
-    if (!g_settings.toggle_sprint || !in_play || horse_riding() || !moving) sprint_latched = false;
+    bool moving = (int64_t)lx * lx + (int64_t)ly * ly >= 8000ll * 8000;
+    sprint_can_latch = g_settings.toggle_sprint && in_play && !horse_riding() && moving;
+    // (Sprint bound elsewhere, #1251: B is another action then, and the latch is the action's, below)
+    bool phys = !act_sprint_custom() && ((b >> btn) & 1);
+    if (!sprint_can_latch) sprint_latched = false;
     else if (phys && !prev_phys_sprint) sprint_latched = !sprint_latched;
     prev_phys_sprint = phys;
-    if (sprint_latched) b |= 1ull << btn;
+    if (sprint_latched && !act_sprint_custom()) b |= 1ull << btn;
     return b;
+}
+
+// The same latch for the Sprint action when it has a binding of its own (runtime/hle/bindings.c act_poll, right after
+// toggle_sprint in the same poll): held, whether its binding is down; returns whether the game sees it held
+bool input_toggle_sprint_action(bool held) {
+    static bool prev;
+    if (!sprint_can_latch) sprint_latched = false;
+    else if (held && !prev) sprint_latched = !sprint_latched;
+    prev = held;
+    return sprint_latched || held;
 }
 
 static int32_t clamp_axis(int32_t v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
@@ -1380,6 +1462,7 @@ static void fill_state(Cpu *c) {
     b = quick_drop_action_filter_buttons(b);
     bool guard_assist = (g_settings.guard_crouch != GUARD_ACTION_ON || g_settings.guard_scope != GUARD_ACTION_ON) &&
                         in_play && !dualstick_on() && !pc_gyro_keyboard_active() && !freecam_active();
+    act_moving((int64_t)lx * lx + (int64_t)ly * ly > 8000ll * 8000);
     b = act_poll(!in_menu, b, guard_assist ? g_settings.guard_crouch : GUARD_ACTION_ON,
                  guard_assist ? g_settings.guard_scope : GUARD_ACTION_ON);
     // stick directions also appear as buttons (bits 16-23)

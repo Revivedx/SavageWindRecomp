@@ -5,6 +5,7 @@
 #include <math.h>
 #include <stdbool.h>
 
+#include "settings.h"
 #include "sheikah_cursor.h"
 
 // The arrow, in 100%-scale pixels from its tip (the hot spot)
@@ -107,6 +108,13 @@ SDL_Cursor *sheikah_cursor(SDL_Window *w) {
 }
 
 void sheikah_cursor_use(SDL_Window *w) {
+    if (!g_settings.custom_cursor) {
+        if (g_cursor && SDL_GetCursor() == g_cursor) {
+            SDL_Cursor *def = SDL_GetDefaultCursor();
+            if (def) SDL_SetCursor(def);
+        }
+        return;
+    }
     SDL_Cursor *c = sheikah_cursor(w);
     if (c && SDL_GetCursor() != c) SDL_SetCursor(c);
 }

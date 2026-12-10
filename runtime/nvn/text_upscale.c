@@ -21,6 +21,8 @@
 //
 // The sheets are told from other textures by their contents: fs.c hashes the ones in the game's own font archives.
 #include <math.h>
+#include <pthread.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -111,6 +113,100 @@ static void cell_span(uint32_t n, uint32_t cell, bool flip, int *lo, int *hi) {
     }
 }
 
+// The three passes below, by source row: each row only reads the source (or the finished pass before it) and writes
+// its own rows, so they run on several threads. One 512x512 sheet at 4x took 18 ms on one thread (an M4), and a menu
+// uploads dozens of sheets in the frame it opens: 159 ms of a 214 ms frame when the map first opened.
+typedef struct {
+    const uint8_t *src;
+    uint8_t *dst;
+    float *row;
+    uint8_t *peak;
+    const int *xlo, *xhi, *ylo, *yhi;
+    uint32_t w, h, scale, dw;
+    bool edges;
+    float (*wt)[4];
+    const int *shift;
+} Up;
+
+static void up_horizontal(const Up *u, uint32_t y0, uint32_t y1) {
+    for (uint32_t y = y0; y < y1; y++) {
+        const uint8_t *in = u->src + (size_t)y * u->w;
+        float *out = u->row + (size_t)y * u->dw;
+        for (uint32_t x = 0; x < u->w; x++)
+            for (uint32_t s = 0; s < u->scale; s++) {
+                int b = (int)x + u->shift[s], lo = u->xlo[x], hi = u->xhi[x];
+                const float *k = u->wt[s];
+                out[x * u->scale + s] = k[0] * in[clampi(b - 1, lo, hi)] + k[1] * in[clampi(b, lo, hi)] +
+                                        k[2] * in[clampi(b + 1, lo, hi)] + k[3] * in[clampi(b + 2, lo, hi)];
+            }
+    }
+}
+
+static void up_peak(const Up *u, uint32_t y0, uint32_t y1) {
+    for (uint32_t y = y0; y < y1; y++)
+        for (uint32_t x = 0; x < u->w; x++) {
+            uint8_t m = 0;
+            for (int j = -1; j <= 1; j++)
+                for (int i = -1; i <= 1; i++) {
+                    uint8_t v = u->src[(size_t)clampi((int)y + j, u->ylo[y], u->yhi[y]) * u->w +
+                                       clampi((int)x + i, u->xlo[x], u->xhi[x])];
+                    if (v > m) m = v;
+                }
+            u->peak[(size_t)y * u->w + x] = m;
+        }
+}
+
+static void up_vertical(const Up *u, uint32_t y0, uint32_t y1) {
+    uint32_t dw = u->dw, scale = u->scale;
+    for (uint32_t y = y0; y < y1; y++)
+        for (uint32_t s = 0; s < scale; s++) {
+            int b = (int)y + u->shift[s], lo = u->ylo[y], hi = u->yhi[y];
+            const float *k = u->wt[s];
+            const float *r0 = u->row + (size_t)clampi(b - 1, lo, hi) * dw, *r1 = u->row + (size_t)clampi(b, lo, hi) * dw,
+                        *r2 = u->row + (size_t)clampi(b + 1, lo, hi) * dw, *r3 = u->row + (size_t)clampi(b + 2, lo, hi) * dw;
+            uint8_t *out = u->dst + (size_t)(y * scale + s) * dw;
+            for (uint32_t x = 0; x < dw; x++) {
+                float v = k[0] * r0[x] + k[1] * r1[x] + k[2] * r2[x] + k[3] * r3[x];
+                if (!u->edges) {
+                    out[x] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v + 0.5f);
+                    continue;
+                }
+                float m = u->peak[(size_t)y * u->w + x / scale];
+                if (m < 8) {  // (the empty padding between cells stays empty)
+                    out[x] = 0;
+                    continue;
+                }
+                float t = (v / m - (0.5f - EDGE_HALF_RAMP)) / (2 * EDGE_HALF_RAMP);  // 0 outside the edge, 1 inside
+                t = t < 0 ? 0 : t > 1 ? 1 : t;
+                out[x] = (uint8_t)(m * (t * t * (3 - 2 * t)) + 0.5f);
+            }
+        }
+}
+
+// Rows [0, n) of one pass on up to ROW_THREADS threads, this one included. Small sheets (under 256x256 texels of
+// output) stay on this thread: starting the others would cost more than the rows.
+#define ROW_THREADS 6
+typedef struct { void (*fn)(const Up *, uint32_t, uint32_t); const Up *u; uint32_t y0, y1; } RowJob;
+static void *row_thread(void *arg) {
+    RowJob *j = arg;
+    j->fn(j->u, j->y0, j->y1);
+    return NULL;
+}
+static void rows_parallel(void (*fn)(const Up *, uint32_t, uint32_t), const Up *u, uint32_t n, uint64_t texels) {
+    uint32_t nt = texels < 65536 || n < ROW_THREADS * 4 ? 1 : ROW_THREADS;
+    if (!texels) return;
+    RowJob job[ROW_THREADS];
+    pthread_t th[ROW_THREADS];
+    bool started[ROW_THREADS] = {false};
+    for (uint32_t i = 0; i < nt; i++) job[i] = (RowJob){fn, u, (uint32_t)((uint64_t)n * i / nt), (uint32_t)((uint64_t)n * (i + 1) / nt)};
+    for (uint32_t i = 1; i < nt; i++) started[i] = pthread_create(&th[i], NULL, row_thread, &job[i]) == 0;
+    fn(u, job[0].y0, job[0].y1);
+    for (uint32_t i = 1; i < nt; i++) {
+        if (started[i]) pthread_join(th[i], NULL);
+        else fn(u, job[i].y0, job[i].y1);  // (no thread to be had: here)
+    }
+}
+
 bool text_upscale(const uint8_t *src, uint32_t w, uint32_t h, uint32_t scale, bool edges, uint32_t cell_w, uint32_t cell_h,
                   uint8_t *dst) {
     if (scale < 2 || scale > MAX_SCALE || !w || !h) return false;
@@ -135,50 +231,11 @@ bool text_upscale(const uint8_t *src, uint32_t w, uint32_t h, uint32_t scale, bo
         shift[s] = (int)floorf(p);
         catmull_weights(p - floorf(p), wt[s]);
     }
-    for (uint32_t y = 0; y < h; y++) {
-        const uint8_t *in = src + (size_t)y * w;
-        float *out = row + (size_t)y * dw;
-        for (uint32_t x = 0; x < w; x++)
-            for (uint32_t s = 0; s < scale; s++) {
-                int b = (int)x + shift[s], lo = xlo[x], hi = xhi[x];
-                const float *k = wt[s];
-                out[x * scale + s] = k[0] * in[clampi(b - 1, lo, hi)] + k[1] * in[clampi(b, lo, hi)] +
-                                     k[2] * in[clampi(b + 1, lo, hi)] + k[3] * in[clampi(b + 2, lo, hi)];
-            }
-    }
-    for (uint32_t y = 0; y < h; y++)
-        for (uint32_t x = 0; x < w; x++) {
-            uint8_t m = 0;
-            for (int j = -1; j <= 1; j++)
-                for (int i = -1; i <= 1; i++) {
-                    uint8_t v = src[(size_t)clampi((int)y + j, ylo[y], yhi[y]) * w + clampi((int)x + i, xlo[x], xhi[x])];
-                    if (v > m) m = v;
-                }
-            peak[(size_t)y * w + x] = m;
-        }
-    for (uint32_t y = 0; y < h; y++)
-        for (uint32_t s = 0; s < scale; s++) {
-            int b = (int)y + shift[s], lo = ylo[y], hi = yhi[y];
-            const float *k = wt[s];
-            const float *r0 = row + (size_t)clampi(b - 1, lo, hi) * dw, *r1 = row + (size_t)clampi(b, lo, hi) * dw,
-                        *r2 = row + (size_t)clampi(b + 1, lo, hi) * dw, *r3 = row + (size_t)clampi(b + 2, lo, hi) * dw;
-            uint8_t *out = dst + (size_t)(y * scale + s) * dw;
-            for (uint32_t x = 0; x < dw; x++) {
-                float v = k[0] * r0[x] + k[1] * r1[x] + k[2] * r2[x] + k[3] * r3[x];
-                if (!edges) {
-                    out[x] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v + 0.5f);
-                    continue;
-                }
-                float m = peak[(size_t)y * w + x / scale];
-                if (m < 8) {  // (the empty padding between cells stays empty)
-                    out[x] = 0;
-                    continue;
-                }
-                float t = (v / m - (0.5f - EDGE_HALF_RAMP)) / (2 * EDGE_HALF_RAMP);  // 0 outside the edge, 1 inside
-                t = t < 0 ? 0 : t > 1 ? 1 : t;
-                out[x] = (uint8_t)(m * (t * t * (3 - 2 * t)) + 0.5f);
-            }
-        }
+    Up u = {src, dst, row, peak, xlo, xhi, ylo, yhi, w, h, scale, dw, edges, wt, shift};
+    uint64_t texels = (uint64_t)dw * h * scale;
+    rows_parallel(up_horizontal, &u, h, texels);
+    rows_parallel(up_peak, &u, h, edges ? texels : 0);
+    rows_parallel(up_vertical, &u, h, texels);
     free(row), free(peak), free(xlo), free(xhi), free(ylo), free(yhi);
     return true;
 }

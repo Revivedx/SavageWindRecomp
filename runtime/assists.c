@@ -62,7 +62,10 @@ uint32_t rt_stamina(uint32_t oldv, uint32_t newv) {
     if (pct <= 0) return oldv;
     if (pct == 100) return newv;
     float s = o - (o - n) * ((float)pct / 100.0f);
-    if (s < 0.0f) s = 0.0f;
+    // The game empties the wheel by storing 0 (its drain clamped there), and only an empty wheel tires Link out. Scaled,
+    // that store took only part of what was left, every frame again: the wheel showed empty but never reached 0, and
+    // Link ran on forever (#1530). Below one unit (a wheel is 1000) it is empty.
+    if (s < 0.0f || (n <= 0.0f && s < 1.0f)) s = 0.0f;
     uint32_t out;
     memcpy(&out, &s, 4);
     return out;

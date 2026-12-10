@@ -379,6 +379,20 @@ SITES = [
     # loaded from the actor debug manager, or 1 without it (Video > Draw distance)
     Site('traverse_scale', 'code', TRAVERSE, 13),
     Site('traverse_scale_default', 'code', TRAVERSE, 21),
+    # ... the placed actor it is for (tools/patches.py _traverse_entry: at the function's entry, x0) and the placement
+    # data's text by key (al::ByamlIter::tryGetStringByKey, as the placement code reads a key next to it), with the
+    # SafeString vtable the key is passed in: Video > Draw distance Potato keeps enemies at the game's distance (#1361)
+    Site('traverse_entry', 'code', TRAVERSE, 1),
+    Site('byml_get_string', 'call', '90000008/9f00001f 9100a000 f9400108/ffc003ff 90000009/9f00001f 91000129/ffc003ff '
+         '910063a1 910003e2 91004108 a90027e8 94000000/fc000000 f9400fa9', 9),
+    Site('byml_sstr_vt', 'got', '90000008/9f00001f 9100a000 f9400108/ffc003ff 90000009/9f00001f 91000129/ffc003ff '
+         '910063a1 910003e2 91004108 a90027e8 94000000/fc000000 f9400fa9', 2),
+    # placement: a placed object's entry taken from the map's fixed pool (0x70 bytes each, a capacity per map) for a
+    # placement in range, read without a check: a full pool answered null and the read crashed (#1362: the Champions'
+    # Ballad's Final Trial with Fixed high LOD, whose farther range takes more of them). tools/patches.py
+    # _placement_pool_take skips that placement, as the pool's other caller does.
+    Site('placement_pool_take', 'code', '9100a344 aa1b03e0 b9413a65 2a1f03e1 aa1c03e2 2a1f03e6 94000000/fc000000 '
+         '39402808 aa0003e1 121e1508', 7),
     # the grass's view context (tools/patches.py _grass_range): its entry, with the two screen-size limits in s1, s2
     Site('grass_range', 'code', 'bd400024 bd000004 bd400425 bd000405 bd400825 2d011005 bd001005', 0),
     # ... and each layer's store of the camera scale its distance fades are measured with (_grass_fade)
@@ -398,6 +412,10 @@ SITES = [
     # the blades' region test for each cell, near and far parts (tools/patches.py _grass_blade_lateral)
     Site('grass_blade_lateral_near', 'code', BLADE_LATERAL, 8),
     Site('grass_blade_lateral_far', 'code', BLADE_LATERAL, 13),
+    # a tree within range when its group is set up (a save loaded, a warp): the branch that keeps the terrain's distant
+    # tree drawn over it (tools/patches.py _tree_start, #1369)
+    Site('tree_start', 'code', '14000000/fc000000 9ba9297c 910103e2 aa1503e0 78402f81 94000000/fc000000 1e202008 '
+         '54000005/ff00001f', 0),
     # the terrain's distant trees (tools/patches.py _tree_ranges): the entry of their per-frame shader setup
     Site('tree_ranges', 'code', '90000008/9f00001f 91000108/ffc003ff f9400108 b4000008/ff00001f f9452908 '
          'b4000008/ff00001f 39406108 37280008/fff8001f 39402008 36000008/fff8001f d10143ff', 0),
@@ -530,6 +548,10 @@ SITES = [
     # address is (its load in the pickup code)
     Site('item_tick', 'code', 'd101c3ff fd000be8 a9027bfd a90367fa a9045ff8 a90557f6 a9064ff4 910083fd f9400c14', 0),
     Site('pouch_item_get', 'code', 'd10243ff a9037bfd a9046ffc a90567fa a9065ff8 a90757f6 a9084ff4 9100c3fd f90003e3', 0),
+    # ... and its sibling that adds one of an item by name with no count (a caught fairy, ...): the pickup multiplier
+    # adds the rest through the item get above (runtime/items.c rt_item_get_one, #1278)
+    Site('pouch_item_get_one', 'code', 'd10103ff a9017bfd a90257f6 a9034ff4 910043fd f9400028 90000009/9f00001f aa0003f3 '
+         'f9400129/ffc003ff aa0103e0 aa0103f4 f9400d08 f9400135 d63f0100', 0),
     Site('pouch_item_remove', 'code', 'd10203ff a9027bfd a9036ffc a90467fa a9055ff8 a90657f6 a9074ff4 910083fd 9100a013 aa0003f4 aa0103f6', 0),
     Site('pouch_mgr', 'got', '90000017/9f00001f aa0003f5 f94002f7/ffc003ff 910003e0 f94002f6 94000000/fc000000 2a0003e2 '
          'aa1603e0', 2),
@@ -644,6 +666,9 @@ SITES = [
          '39009bf7', 0),
     # ... and StarterPackMgr's heap inside ForResourceL: 225 MB (mov w8, #0xe100000; 20 MB in the mode the csel picks)
     Site('game_starter_pack', 'code', '52a1c208 52a02809 9a881120 94000000/fc000000 aa0003e1 f9012e60 52802000 52800102', 0),
+    # ... and the 20 MB it is made with again at "Quit to Start Screen" (mov w9, #0x1400000), Pack/Title.pack alone
+    Site('game_starter_pack_title', 'code', '52a1c208 52a02809 9a881120 94000000/fc000000 aa0003e1 f9012e60 52802000 '
+         '52800102', 1),
     # ... and the smaller heaps the HD texture pack's own emulator patch (for 1.6.0) also enlarges: UiHeap (28 MB, or
     # 27 MB in the mode the branch before it picks), Havok's HavokMainHeap (45 MB), PhysicsSystem (0x24000: mov w0,
     # #0x4000 / movk w0, #2, lsl #16), PhysicsTempDefault / PhysicsTempLow (384 / 192 KB), GameDataWork (4 MB, in
@@ -725,11 +750,14 @@ OPTIONAL_GROUPS = [
     ('pause_button', 'msg_find', 'pause_upgrade_offer', 'pause_upgrade_owned', 'pause_upgrade_text'),
     ('cam_stick_end',),  # (Controls > Controller camera speed: without it the setting does nothing)
     ('traverse_scale', 'traverse_scale_default'),
+    ('placement_pool_take',),  # (a full placement pool skips the placement: without it, a crash, #1362)
+    ('traverse_entry', 'byml_get_string', 'byml_sstr_vt'),  # (Potato's enemies at the game's distance: without them they come nearer too)
     ('grass_range', 'grass_fade_blades', 'grass_fade_quads'),
     ('grass_blade_slots', 'grass_blade_cap_a', 'grass_blade_cap_b', 'grass_blade_cap_c', 'grass_blade_cap_c_max',
      'grass_blade_lateral_near',
      'grass_blade_lateral_far'),
     ('tree_ranges',),
+    ('tree_start',),  # (without it: distant trees drawn over near ones after loading, #1369)
     ('act_hold', 'act_trig', 'act_masks'),
     ('pouch_remove_arrows',),
     ('no_wear_store',),
@@ -743,6 +771,7 @@ OPTIONAL_GROUPS = [
     ('tp_gate',),  # (a far teleport of the control endpoint: without it a long jump freezes the world)
     ('title_version_text_a', 'title_version_text_b'),  # (the title's version line in full: without them it stops at 15 letters)
     ('item_tick', 'pouch_item_get', 'pouch_mgr'),
+    ('pouch_item_get_one',),  # (Cheats > Item pickup multiplier for caught things: without it they come one at a time)
     ('pouch_item_remove',),
     ('actor_create', 'actor_creator', 'actor_create_heap', 'inst_params_vt', 'inst_params_init', 'inst_params_add',
      'inst_params_add_string'),  # (reward chests: without them a reward waits for room in the pouch)
@@ -750,7 +779,7 @@ OPTIONAL_GROUPS = [
     ('game_heap_size', 'game_root_heap_size'),  # (both or neither: the root heap must fit in the heap)
     ('game_fixed_heap_size', 'game_texarc_heap_size'),  # (both or neither: TexArcWork is made inside FixedHeap)
     ('game_texture_pool', 'game_texture_pool_b'),
-    ('game_resource_s', 'game_resource_l', 'game_starter_pack'),  # (StarterPackMgr grows inside ForResourceL)
+    ('game_resource_s', 'game_resource_l', 'game_starter_pack', 'game_starter_pack_title'),  # (StarterPackMgr grows inside ForResourceL)
     ('game_ui_heap', 'game_ui_heap_b'),
     ('game_havok_heap', 'game_physics_system', 'game_physics_temp', 'game_physics_temp_low'),
     ('game_gamedata_work',),
@@ -987,6 +1016,10 @@ KNOWN = {
         'cam_reverse_y': 0x7000d1703c,
         'traverse_scale': 0x70010a4674,
         'traverse_scale_default': 0x70010a4694,
+        'traverse_entry': 0x70010a4644,
+        'placement_pool_take': 0x700109cc74,
+        'byml_get_string': 0x700128d8b4,
+        'byml_sstr_vt': 0x7001bc32b8,
         'grass_range': 0x70013ad8b0,
         'grass_fade_blades': 0x70013a85d0,
         'grass_fade_quads': 0x70013baa5c,
@@ -998,6 +1031,7 @@ KNOWN = {
         'grass_blade_lateral_near': 0x70013a8f0c,
         'grass_blade_lateral_far': 0x70013a8f20,
         'tree_ranges': 0x70013c94ac,
+        'tree_start': 0x700122d9f4,
         'game_heap_size': 0x700000071c,
         'game_root_heap_size': 0x7000c617c0,
         'game_fixed_heap_size': 0x700131aef8,
@@ -1007,6 +1041,7 @@ KNOWN = {
         'game_resource_s': 0x700155fda4,
         'game_resource_l': 0x700155fde0,
         'game_starter_pack': 0x7001209a8c,
+        'game_starter_pack_title': 0x7001209a90,
         'game_ui_heap': 0x7000e612ec,
         'game_ui_heap_b': 0x7000e61348,
         'game_havok_heap': 0x700156dfc8,
@@ -1045,6 +1080,7 @@ KNOWN = {
         'horse_play_rate': 0x70006b218c,
         'item_tick': 0x7000cc4c3c,
         'pouch_item_get': 0x7000d921bc,
+        'pouch_item_get_one': 0x7000d92e3c,
         'pouch_item_remove': 0x7000d93320,
         'pouch_mgr': 0x7001e18570,
         'actor_create': 0x7001535b10,

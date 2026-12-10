@@ -4,6 +4,9 @@
 # generator helper (PyInstaller only builds for the machine it runs on).
 FROM docker.io/library/ubuntu:22.04
 ARG DEBIAN_FRONTEND=noninteractive
+# (Ubuntu's main archive through its Azure mirror: archive.ubuntu.com and security.ubuntu.com stopped answering GitHub's
+# runners on 2026-12-01 and the nightly couldn't build; the arm64 image's ports.ubuntu.com is left as it is)
+RUN sed -i 's|http://archive.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl git file xz-utils patchelf make cmake ninja-build pkg-config nasm python3 \
         g++ software-properties-common gpg-agent \
@@ -12,11 +15,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev libdrm-dev libgbm-dev \
         libpulse-dev libasound2-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libibus-1.0-dev \
         libvulkan-dev \
-    && add-apt-repository -y ppa:deadsnakes/ppa \
     # clang 21 from apt.llvm.org: 22.04's clang 15 lacks the __builtin_elementwise_* the lifted FP code uses (simd_fp.h)
     && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc \
     && echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-21 main" > /etc/apt/sources.list.d/llvm.list \
     && apt-get update \
-    && apt-get install -y --no-install-recommends python3.12 python3.12-venv python3.12-dev clang-21 lld-21 llvm-21 \
+    && apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 \
     && rm -rf /var/lib/apt/lists/* \
     && for t in clang clang++ ld.lld llvm-ar llvm-nm llvm-ranlib llvm-strip; do ln -sf $t-21 /usr/bin/$t; done
+# Python 3.12 for the PyInstaller helper (tools/linux/gen_helper.sh): python-build-standalone's build from GitHub, the
+# same release the macOS build uses (tools/build_deps_macos.sh). The deadsnakes PPA it came from answered 503 for hours
+# on 2026-12-03 and blocked the nightly.
+RUN set -e; a=$(uname -m); case "$a" in \
+        x86_64) h=5eae8cf79dd47fc2496a4fccc892936be831ce7a84d984b2299dfb1cdb592682;; \
+        aarch64) h=c0574c9c9fec561eb192ad510e4e79aaad039929b3531b3bb873e2f630fb14a9;; \
+        *) echo "no Python build for $a"; exit 1;; esac; \
+    curl -fsSL -o /tmp/py.tgz \
+        "https://github.com/astral-sh/python-build-standalone/releases/download/20260924/cpython-3.12.14%2B20260924-$a-unknown-linux-gnu-install_only.tar.gz"; \
+    echo "$h  /tmp/py.tgz" | sha256sum -c -; \
+    mkdir -p /opt/python && tar -xzf /tmp/py.tgz -C /opt/python --strip-components 1 && rm /tmp/py.tgz; \
+    ln -s /opt/python/bin/python3.12 /usr/local/bin/python3.12; python3.12 -c "import venv, ssl, zlib"

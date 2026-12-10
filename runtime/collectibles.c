@@ -10,7 +10,7 @@
 // the game's heap that starts with its class (vtable, in main) and keeps the crc32 of its name (layout below, as seen in
 // the game's memory). One pass over the heap finds the objects by their hash; the class most of a kind's hits share is
 // that kind's, so a stray match is dropped. The reading is checked against the game's own count of the Koroks found
-// (HiddenKorok_Number, an s32): nothing is shown when they disagree.
+// (HiddenKorok_Number, an s32): nothing is shown when they disagree by more than a save's own count can (#1478).
 #include <errno.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -45,6 +45,7 @@ static int table_state;
 #define COLLECT_RESCAN_MAX_MS 320000  // failure, up to this (a lasting one, such as an edited save, costs little)
 #define COPIES 2                  // the objects kept per flag (one is expected; a second one is read too)
 #define CANDIDATES 6              // the hits kept per flag before the vote
+#define KOROK_COUNT_SLACK 10      // how far the game's Korok count may run ahead of the flags read (build_index)
 
 // The two kinds of flag object: a bool is 0x18 bytes, its value bit 0 of the byte at +0xb (the rest of that byte and
 // +8..+0xa are the flag's properties) and its hash at +0xc; an s32 is 0x28 bytes, its value at +0x18 and its hash at
@@ -199,10 +200,16 @@ static bool build_index(void) {
     if (stopping() || !vote(K_BOOL) || !vote(K_S32)) return false;
     uint32_t total = flag_value(E_TOTAL), found = 0;
     for (int i = 0; i < N_KOROK; i++) found += flag_value(i) != 0;
-    if (found != total) {
+    // The game's count can run a little ahead of its flags: a save of #1478 holds 50 Korok flags set and
+    // HiddenKorok_Number 52, in the save file itself as in memory. So a few more counted than read is that save's own
+    // state; fewer counted than read, or far more, is a reading gone wrong.
+    if (found > total || total - found > KOROK_COUNT_SLACK) {
         LOG("[collect] %u Koroks read as found, the game counts %u: not shown\n", (unsigned)found, (unsigned)total);
         return false;
     }
+    if (found != total)
+        LOG("[collect] %u Koroks read as found, the game counts %u (the save's own count runs ahead)\n",
+            (unsigned)found, (unsigned)total);
     LOG("[collect] flags read (%.1f s)\n", (double)(plat_now_ns() - t0) / 1e9);
     return indexed = true;
 }
@@ -283,7 +290,7 @@ static void *collect_thread(void *arg) {
     while (!stop_req) {
         bool asked = plat_now_ns() < asked_until;
         pthread_mutex_unlock(&lock);
-        bool early = g_settings.collectibles_map && !table_state;  // (the option on: the table before the map asks)
+        bool early = settings_collectibles_map() && !table_state;  // (the option on: the table before the map asks)
         if ((asked || early) && fs_game_files_open()) table_ready();
         if (asked && table_state > 0 && kernel_heap_size()) {
             if (indexed && !index_holds()) indexed = false;  // (the flags moved: read the heap again)
@@ -302,7 +309,7 @@ static void *collect_thread(void *arg) {
         // asked, or the table still to build early: again in COLLECT_POLL_MS; else asleep until collectibles_poll asks
         // (or a reboot)
         pthread_mutex_lock(&lock);
-        if (plat_now_ns() < asked_until || (g_settings.collectibles_map && !table_state)) {
+        if (plat_now_ns() < asked_until || (settings_collectibles_map() && !table_state)) {
             struct timespec until;
             clock_gettime(CLOCK_REALTIME, &until);
             long long ns = until.tv_nsec + COLLECT_POLL_MS * 1000000LL;

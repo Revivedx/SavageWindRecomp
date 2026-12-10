@@ -15,6 +15,15 @@ extern "C" {
 // writes every piece of the format on its own; on Windows that cost ~2 ms per piece, so the fps line stalled the
 // render thread for ~55 ms every interval. Format into a buffer first and write it once.
 #include <stdarg.h>
+#include <stdint.h>
+// The log stops taking these lines at RT_LOG_CAP bytes (#1533: a line repeated every frame filled a disk with a 112 GB
+// savagewind.log). What was written before stays, so the line that repeats is still there to read; crash reports are
+// written straight to stderr, not through here, and still reach the file. rt_log_bytes: runtime/dispatch.c.
+#ifndef RT_LOG_CAP
+#define RT_LOG_CAP (256ull << 20)
+#endif
+extern uint64_t rt_log_bytes;
+void rt_log_capped(void);
 static inline void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static inline void rt_log(const char *fmt, ...) {
     char buf[8192];
@@ -24,6 +33,9 @@ static inline void rt_log(const char *fmt, ...) {
     va_end(ap);
     if (n < 0) return;
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;  // (cut off, never longer than one line in practice)
+    uint64_t before = __atomic_fetch_add(&rt_log_bytes, (uint64_t)n, __ATOMIC_RELAXED);
+    if (before >= RT_LOG_CAP) return;
+    if (before + (uint64_t)n >= RT_LOG_CAP) { rt_log_capped(); return; }
     fwrite(buf, 1, (size_t)n, stderr);
 }
 #define LOG(...) rt_log(__VA_ARGS__)

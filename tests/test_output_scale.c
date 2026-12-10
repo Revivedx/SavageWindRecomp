@@ -10,10 +10,13 @@ bool framepace_menu_ui(void) { return pause; }
 bool framepace_map_ui(void) { return map; }
 bool framepace_title_ui(void) { return title; }
 bool framepace_loading_ui(void) { return loading; }
+bool framepace_loading_black(void) { return loading; }
 bool framepace_in_event(void) { return in_event; }
 bool framepace_dialogue_ui(void) { return in_dialogue; }
 static bool scope_up;
 bool ui_scope_frame_up(void) { return scope_up; }
+static bool camera_up;
+bool rt_camera_rune_active(void) { return camera_up; }
 bool fsr3_available(void) { return false; }
 bool fsr4_available(void) { return false; }
 static bool dlss_on;  // (the Render scale cases below)
@@ -24,9 +27,13 @@ bool vk_dlssg_available(void) { return false; }
 bool vk_hdr_output(void) { return false; }  // (SDR swapchain: frame_gen_hdr_sdr is false)
 int vk_dlssg_max_mult(void) { return 2; }
 uint64_t plat_now_ns(void) { return 1000000000; }
-uint64_t renderer_present_count(void) { return 0; }
+static uint64_t presented;
+uint64_t renderer_present_count(void) { return presented; }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 uint64_t framepace_shown_frame(void) { return 0; }
 float winsize_refresh_rate(void) { return 60; }
+WinSize winsize_effective(bool fullscreen) { (void)fullscreen; return (WinSize){1920, 1080}; }
 static void near(double actual, double expected) {
     assert(fabs(actual - expected) < 1e-6);
 }
@@ -44,8 +51,8 @@ int main(void) {
 #ifndef SW_METAL
     assert(fabsf(output_pause_extra_y() - 40) < .001f);
     assert(fabsf(output_ui_extra_y() - 40) < .001f);
-    g_settings.hud_edges = false;
-    near(output_pause_extra_y(), 0);
+    g_settings.hud_edges = false;  // (the pause pages fill a taller window as the map does, without HUD at edges too, #1551)
+    assert(fabsf(output_pause_extra_y() - 40) < .001f);
     g_settings.hud_edges = true;
     map = true;
     near(output_pause_extra_y(), 0);
@@ -106,6 +113,22 @@ int main(void) {
     map = false;
     output_scale(1280, 800, true, &o);
     near(o.vh, 800); near(o.crop[3], 1);
+#ifndef SW_METAL
+    // The taller map stays one presented frame after it closes: its last frame is drawn after the game's screen state has
+    // gone back to the minimap (#1551).
+    presented = 100;
+    map = true;
+    assert(output_tall_map(.9f));
+    map = false;
+    assert(output_tall_map(.9f));
+    presented = 101;
+    assert(output_tall_map(.9f));
+    presented = 102;
+    assert(!output_tall_map(.9f));
+    assert(!output_tall_map(1));
+    output_scale(1280, 800, true, &o);
+    near(output_map_extra_y(), 0);
+#endif
 
     // Near-16:9 integer resolutions (1366x768) snap 1:1 instead of rendering 1365px wide (#770).
     for (int wide = 0; wide <= 1; wide++) {
@@ -193,15 +216,26 @@ int main(void) {
     output_scale(1280, 800, true, &o);
     near(o.shape, .9);
     in_event = false; in_dialogue = false; g_settings.cutscenes_16_9 = false;
-    // The scope's frame up (#1189): 16:9 with bars on a taller window; a wider one keeps filling
+    // The scope's frame up (#1189): 16:9 with bars on a taller window, and on a wider one (#1355)
     scope_up = true;
     output_scale(1280, 800, true, &o);
     near(o.shape, 1); near(o.vh, 720); near(o.vy, 40);
     output_scale(2560, 1080, true, &o);
-    assert(o.shape > 1.3);
+    near(o.shape, 1); near(o.vw, 1920); near(o.vx, 320);
     scope_up = false;
+    output_scale(2560, 1080, true, &o);
+    assert(o.shape > 1.3);
     output_scale(1280, 800, true, &o);
     near(o.shape, .9);
+    // The Camera rune up (#1251, #1355): 16:9 with bars, as its pictures are, on a taller window and a wider one
+    camera_up = true;
+    output_scale(5120, 1440, true, &o);
+    near(o.shape, 1); near(o.vw, 2560); near(o.vx, 1280);
+    output_scale(1280, 800, true, &o);
+    near(o.shape, 1); near(o.vh, 720); near(o.vy, 40);
+    camera_up = false;
+    output_scale(5120, 1440, true, &o);
+    assert(o.shape > 1.5);
 
     puts("PASS: taller map viewport, 16:9 fallback, disabled fill, title, loading, movies, cutscenes 16:9, ultrawide, "
          "dynamic floor and render scale with DLSS, scope at 16:9");

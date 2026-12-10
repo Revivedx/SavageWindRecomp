@@ -412,6 +412,12 @@ int main(int argc, char **argv) {
     // every log starts with which Savage Wind made it: the version and the source it was built from (Makefile SW_SOURCE)
     extern const char *rt_version(void);  // (runtime/ui/launcher.mm)
     fprintf(stderr, "[savagewind] Savage Wind %s (%s)\n", rt_version(), SW_SOURCE);
+#ifdef _WIN32
+    // A crash's report from the start, not from the game's: setup and the start screen crashed in drivers (Intel's,
+    // #1502) with nothing in the log to say where (kernel.c installs it again, a no-op)
+    extern void crash_handler_install(void);
+    crash_handler_install();
+#endif
     if (cli_applies_launch_options(cmd)) launch_flags_boot(argc, argv);  // the saved launch options (runtime/launch_flags.h): in the environment before anything reads it
     // -dev (or --dev; a Steam launch option too): the console's developer commands and cheats, as SAVAGEWIND_DEV=1
     for (int i = 1; i < argc; i++)
@@ -579,6 +585,15 @@ int main(int argc, char **argv) {
         if (mode != LAUNCHER_NONE) {
             launcher_run(root, mode);
             launch_flags_play(root);  // changed launch options: restart straight into the game with them
+#ifndef SW_METAL
+            // Ray tracing changed on the start screen: its window made the device, with the rows as they were then,
+            // so the game would run without the change until the next start (#1363). Started again, it has them.
+            extern bool rtr_restart_needed(void);
+            if (rtr_restart_needed()) {
+                settings_save();
+                launch_play_restart(root, "ray tracing changed");
+            }
+#endif
         }
         // The game holds the lock on its save folder while it runs, so the Saves tab of another Savage Wind refuses to
         // swap or copy saves under it. Not getting it (somebody else has it, or no lock file can be made) never stops

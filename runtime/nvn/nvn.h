@@ -157,9 +157,14 @@ void backend_init(void);
 void backend_execute(uint64_t handle);            // run a recorded command list
 void backend_present(NvnTexture *tex);            // show a texture in the window
 void backend_texture_destroyed(NvnTexture *tex);
-void backend_pool_written(uint64_t addr, uint64_t size);
+void backend_pool_written(uint64_t addr, uint64_t size);  // the game flushed its CPU writes there
+void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags);  // (flags: NVNmemoryPoolFlags)
 void backend_debug_copies_at(uint64_t addr);  // (debugging) log the recent texture-to-buffer copies that wrote addr
 void nvn_debug_textures_at(uint64_t addr);    // (objects.c, debugging) log the textures whose storage holds addr
 
 // A host-only balanced UI scope. kind0 pops the executing scope; no guest command-memory cost.
 bool nvn_ui_scope(uint64_t commands, unsigned kind);
+// A speech bubble's pane (Message3D_00, #1479): its global x translation over its x scale, for the renderer to tell the
+// speaker's point from the pane's offset off it. A CMD_UI_SCOPE record with this kind; the value in f[0].
+#define NVN_UI_PANE_X 0x80000000u
+bool nvn_ui_pane_x(uint64_t commands, float x, bool screen);  // (screen: placed on the screen, not on the world)

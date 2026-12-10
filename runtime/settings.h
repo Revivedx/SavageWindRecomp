@@ -61,7 +61,7 @@ int fps_choices(const int **list);  // this machine's frame rates (FPS_CHOICES, 
 // VSync (Video > VSync; runtime/nvn/vulkan/device.c picks the present mode): On waits for the display (FIFO; with
 // G-SYNC / FreeSync the display waits for the game instead), Fast shows the newest frame at each refresh (MAILBOX),
 // Adaptive is On but shows a late frame at once (FIFO_RELAXED), Off shows each frame at once (IMMEDIATE). With On and
-// Adaptive the frame rate stays a little under the display's refresh rate (runtime/hle/framepace.c).
+// Adaptive the frame rate stays at most the display's refresh rate (runtime/hle/framepace.c).
 enum { VSYNC_ON = 0, VSYNC_FAST = 1, VSYNC_ADAPTIVE = 2, VSYNC_OFF = 3, VSYNC_COUNT };
 #define VSYNC_DEFAULT VSYNC_FAST
 // Video > HDR: Auto presents in HDR10 while Windows HDR is on for the window's monitor, On always (where the display
@@ -149,28 +149,37 @@ typedef struct {
     bool rumble;         // controller vibration
     int rumble_strength; // vibration intensity percent: 10..100 (default 100)
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
+    bool guide_menu_button; // controller's Guide / Home button opens the Savage Wind menu (ui/menu.mm)
     bool controller_unfocused; // Controls: the controller keeps working with the window in the background (hle/input.c)
     int gpu;             // Vulkan adapter index from the startup log; -1: automatic (restart required)
-    bool quick_replace;   // native full-inventory replacement (1.9.0)
+    bool quick_replace_chests;  // native full-inventory replacement when opening chests (1.9.0)
+    bool quick_replace_ground;  // native full-inventory replacement for loose/ground equipment (1.9.0)
     int day_cycle_length; // multiple of the original 24-minute day/night cycle
     int rain_frequency, storm_frequency;  // FORECAST_*
     int rain_intensity;                   // RAIN_*
     bool quick_drop;      // native dropping from the quick equipment selector
     bool quick_sort;      // native sorting in the quick equipment selector
     bool menu_wrap;      // the game's menus wrap around: past the last button to the first (runtime/menu_wrap.c)
+    bool menu_xbox_ab;   // use bottom button (Xbox A) to confirm and right button (Xbox B) to go back in Savage Wind menus
     bool prompts_follow; // in play the button prompts follow the per-action bindings, the rune's in its button's corner
                          // (runtime/nvn/glyphs.c resolve_face)
     bool discord_rpc;     // Options > Gameplay: the player's Discord status shows where they are in the game
                           // (Windows; talks to the Discord app's local pipe only, never the network; off by default)
     bool achievements;    // Options > Gameplay: track achievements as you play, show unlock pop-ups, and grant their item rewards (off by default)
+    int ach_popup_style;  // ACH_POPUP_*: notification popup visual style (achievements_ui.mm)
+    bool ach_progress_popups;  // show incremental progress pop-ups for multi-step achievements (achievements_ui.mm)
+    bool manual_reward_claim;  // claim unlocked achievement rewards manually from the Achievements tab (achievements_rewards.c)
+    bool achievement_rewards; // Options > Gameplay > Achievement rewards: some achievements reward the player.
     bool dpad_move;      // the d-pad (and arrow keys) also act as the left stick while it is at rest
     bool stick_cam_on;   // Controls > Controller camera speed: stick_cam_x and _y apply (off: the game's own speed)
     int stick_cam_x, stick_cam_y;  // the right stick's camera speed, left and right / up and down, percent of the game's
     bool menu_stick_debounce;  // ignore horizontal right-stick rebound in menus
     float stick_deadzone[2];  // left, right stick: a controller's stick reads 0 within this much of full tilt (radial)
+    int rstick_rotation;      // RSTICK_ROT_*: rotate right analog stick input in 90-degree steps (hle/input.c)
     bool pc_bow;         // Mouse bow aiming: right button held aims the bow, a left click fires (runtime/pc_bow.h)
     bool mouse_camera;   // the mouse turns the camera (right stick); the cursor is held in the window while playing
     bool pc_cursor;      // mouse pointer in menus, inventory, quick selectors and the map
+    bool custom_cursor;  // Controls > Mouse: Sheikah arrow cursor in place of the system cursor (sheikah_cursor.c)
     float mouse_sens;    // mouse camera speed, 1 = 100% (default MOUSE_SENS_DEFAULT)
     float mouse_sens_y;  // vertical mouse camera speed, a fraction of mouse_sens (1: the same as horizontal)
     bool mouse_invert_y; // mouse up looks down
@@ -244,6 +253,7 @@ typedef struct {
     bool hud_hide_sensors;
     bool hud_hide_enemy_bars;
     bool hud_hide_prompts;
+    bool transparent_gfx_menu;  // keep the game visible behind the F1 menu on the Video page (ui/menu.mm)
     int menu_speed;      // menu cursor and UI animation speed, percent (MENU_SPEED_CHOICES, runtime/hle/framepace.c)
     int draw_distance;   // DRAWDIST_*: how far placed actors are kept (runtime/draw_distance.c)
     int haze;            // the air's haze, percent of the game's (services/fs.c haze_patch; from the next start)
@@ -257,9 +267,9 @@ typedef struct {
                          // draws are skipped: vulkan/exec.c)
     bool grass;          // grass blades and crossed quads (off: draw_distance.c hides both layers)
     bool grass_quads;    // distant ground-cover layer (crossed quads; off: keeps near grass blades only)
-    bool fixed_lod;      // keep high-detail LODs at distance (draw_distance.c)
+    bool fixed_lod;      // (Fixed high LOD, removed: always false; the presets still list it)
     int grass_distance;  // GRASS_DIST_*: independent grass draw distance (0: follow draw_distance)
-    bool lens_flare;     // sun glare / lens flare (off: vulkan/exec.c skips sun occlusion queries)
+    bool lens_flare;     // sun glare / lens flare (off: vulkan/exec.c report_is_sun: the sun occlusion query says 0)
     bool tone_mapper;    // filmic tone mapping and colour grade (off: vulkan/hdr.c passes linear scene + bloom through)
     bool fast_fma;       // CPUs without FMA instructions (gamelib_compat): the game's fused multiply-adds rounded twice,
                          // faster (simd.h simd_fma_unfused); off: exact, as the console
@@ -286,7 +296,8 @@ typedef struct {
     bool free_sprint;        // sprinting takes no stamina while no enemy is fighting Link (runtime/free_sprint.c)
     bool improved_horse;     // the horse steers at once, keeps its speed through a turn, and doesn't stop dead and rear
                              // when it hits something (runtime/improved_horse.c, runtime/sure_footed.c)
-    bool collectibles_map;   // the Korok seeds and shrines not found yet on the game's map (runtime/collectibles_map.c)
+    bool collectibles_map_koroks;   // Korok seeds not found yet on the game's map (runtime/collectibles_map.c)
+    bool collectibles_map_shrines;  // shrines not found yet on the game's map (runtime/collectibles_map.c)
     bool show_all_places;    // every shrine, tower, lab and stable on the map (runtime/place_display.c)
     bool map_clear_rate;     // the map's completion percentage before the game is cleared (runtime/assists.c)
     bool cook_great_success;  // every dish cooked at a pot is a great success (assists.c rt_cook_great_success)
@@ -349,9 +360,13 @@ enum { GPRESET_POTATO, GPRESET_ORIGINAL, GPRESET_HIGH, GPRESET_SAVAGE, GPRESET_C
 extern const char *const g_gpreset_names[GPRESET_COUNT];
 int graphics_preset_current(void);  // the offered preset the settings match, or -1 (Custom)
 void graphics_preset_apply(int preset);
-int graphics_preset_count(void);    // how many presets this machine offers: the rows of Graphics preset
-int graphics_preset_id(int row);    // the preset of an offered row (-1 past the last: Custom)
-int graphics_preset_row(int preset);  // an offered preset's row, or -1
+// a preset with ray tracing (in game only those of the kind the game started with can be picked: #1363)
+static inline bool graphics_preset_rt(int preset) { return preset >= GPRESET_CONSOLE_RT && preset <= GPRESET_SAVAGE_RT; }
+// kind: -1 every offered preset; 0 only those without ray tracing, 1 only those with it (in game the list holds the
+// kind the game started with: picking one of the other kind changed nothing until a later start, #1363)
+int graphics_preset_count(int kind);         // how many presets this machine offers: the rows of Graphics preset
+int graphics_preset_id(int row, int kind);   // the preset of an offered row (-1 past the last: Custom)
+int graphics_preset_row(int preset, int kind);  // an offered preset's row, or -1
 // This machine is a PC handheld (runtime/handheld.h), a Steam Deck; the size of its screen (false: the desktop's)
 bool settings_handheld(void);
 bool settings_steam_deck(void);
@@ -391,8 +406,18 @@ enum {
 };
 
 enum { GUARD_ACTION_ON, GUARD_ACTION_OFF, GUARD_ACTION_HOLD, GUARD_ACTION_COUNT };
+enum { RSTICK_ROT_0, RSTICK_ROT_90, RSTICK_ROT_180, RSTICK_ROT_270, RSTICK_ROT_COUNT };
+enum { ACH_POPUP_CLASSIC, ACH_POPUP_STEAM, ACH_POPUP_PLAYSTATION, ACH_POPUP_XBOX, ACH_POPUP_COUNT };
+extern const char *const g_ach_popup_keys[ACH_POPUP_COUNT];
 
 extern Settings g_settings;
+
+static inline bool settings_quick_replace(void) {
+    return g_settings.quick_replace_chests || g_settings.quick_replace_ground;
+}
+static inline bool settings_collectibles_map(void) {
+    return g_settings.collectibles_map_koroks || g_settings.collectibles_map_shrines;
+}
 
 void settings_load(void);
 unsigned settings_weather_forecast_options(void);

@@ -906,6 +906,22 @@ void saves_tab_draw(void) {
         opt_disable_next();
         opt_action("No saves yet", "",
                    "There are no saves in the save folder yet. They show up here once you have played, or imported one.");
+    } else {
+        int64_t best_play = -1;
+        time_t best_saved = 0;
+        for (const ScSlot &s : g_slots) {
+            if (s.play_seconds < 0) continue;
+            if (best_play < 0 || s.saved > best_saved ||
+                (s.saved == best_saved && s.play_seconds > best_play)) {
+                best_saved = s.saved;
+                best_play = s.play_seconds;
+            }
+        }
+        if (best_play >= 0) {
+            opt_disable_next();
+            opt_action("Total play time", fmt_play(best_play).c_str(),
+                       "Total play time recorded in your most recent save slot.");
+        }
     }
     for (size_t i = 0; i < g_slots.size(); i++) {
         const ScSlot &s = g_slots[i];

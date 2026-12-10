@@ -2,6 +2,8 @@
 #include <assert.h>
 #include <sys/mman.h>
 #include "../runtime/quick_replace.c"
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 
 static void tick_original(Cpu *), fill_original(Cpu *), popup_original(Cpu *), item_popup_original(Cpu *);
@@ -84,7 +86,8 @@ void *hle_alloc(uint64_t size) {
 }
 Settings g_settings;
 const char *g_game_version = "1.9.0";
-#define feature_enabled g_settings.quick_replace
+static inline bool get_feature_enabled(void) { return g_settings.quick_replace_chests || g_settings.quick_replace_ground; }
+static inline void set_feature_enabled(bool on) { g_settings.quick_replace_chests = g_settings.quick_replace_ground = on; }
 bool quick_drop_action_enabled(void) { return g_settings.quick_drop; }
 bool quick_drop_action_init(void) { return true; }
 void quick_drop_action_request(Cpu *c, uint64_t scr, uint64_t mgr, uint64_t item,
@@ -322,7 +325,7 @@ static void test_toast_scope(void) {
 }
 
 static void test_boot_disabled_live_enable(void) {
-    assert(!feature_enabled && !g_settings.quick_drop);
+    assert(!get_feature_enabled() && !g_settings.quick_drop);
     unsigned saved_ticks = ticks, saved_actions = action_ticks, saved_popups = native_popups, saved_fills = fills;
     uint64_t source = input + 0x1600, status = input + 0x1700, actor = input + 0x1a00;
     ST8(source, 1); ST64(source + 8, actor); ST8(actor + 0x64, 1);
@@ -334,14 +337,21 @@ static void test_boot_disabled_live_enable(void) {
     replace_popup(&popup);
     assert(!memcmp(&popup, &original, sizeof popup) && native_popups == saved_popups + 1);
     assert(replace_category == -1 && !replace_handle);
-    feature_enabled = true;
+    g_settings.quick_replace_chests = true;
+    popup = original; replace_popup(&popup);
+    assert(replace_category == -1 && !replace_handle);  // Chest-only ignores ground pickups.
+    g_settings.quick_replace_chests = false; g_settings.quick_replace_ground = true;
+    popup = original; replace_popup(&popup);
+    assert(replace_category == 2 && replace_handle && LD64(replace_handle + 8) == actor);
+    quick_replace_reset();
+    set_feature_enabled(true);
     popup = original; replace_popup(&popup);
     assert(replace_category == 2 && replace_handle && LD64(replace_handle + 8) == actor);
     Cpu fill = {.sp = input + 0x1000}; fill.x[0] = screen; fill.x[30] = g_site.replace_fill_call + 4;
     replace_fill(&fill);
     assert(replace_screen == screen && LD32(screen + 0x3738) == 2);
     assert(!g_settings.quick_drop); // Replacement is independent of ordinary Y.
-    quick_replace_reset(); feature_enabled = false;
+    quick_replace_reset(); set_feature_enabled(false);
     ticks = saved_ticks; action_ticks = saved_actions; native_popups = saved_popups; fills = saved_fills;
 }
 
@@ -571,8 +581,8 @@ static void initial_card_original(Cpu *c) {
 }
 
 static void test_replacement_card_style(void) {
-    bool saved_feature = feature_enabled;
-    quick_replace_reset(); feature_enabled = true;
+    bool saved_chests = g_settings.quick_replace_chests, saved_ground = g_settings.quick_replace_ground;
+    quick_replace_reset(); set_feature_enabled(true);
     uint64_t root = manager + 0x84000, next = root + 0x100;
     visual_pane(root, "RootPane");
     uint64_t hidden[12], kept[12], colors[2], modifiers[2]; unsigned n = 0, k = 0;
@@ -631,8 +641,8 @@ static void test_replacement_card_style(void) {
         for (unsigned i = 0; i < 2; i++) assert(visual_get_x(modifiers[i]) == 145 + i);
         for (unsigned i = 0; i < n; i++) assert(LD8(hidden[i] + 0x58) == 0x91);
     }
-    feature_enabled = false; assert(!replace_card_style_begin(root).count);
-    feature_enabled = true; replace_card_open = false;
+    set_feature_enabled(false); assert(!replace_card_style_begin(root).count);
+    set_feature_enabled(true); replace_card_open = false;
     assert(!replace_card_style_begin(root).count);
     replace_card_open = true; replace_closing = true;
     assert(!replace_card_style_begin(root).count);
@@ -673,11 +683,11 @@ static void test_replacement_card_style(void) {
     for (unsigned i = 0; i < 2; i++) assert(visual_get_x(colors[i]) == 7 * i);
     initial_styled = false;
     draw.x[0] = card + 0x100; installed_card_draw(&draw); // Unrelated native card.
-    draw.x[0] = card; feature_enabled = false;
+    draw.x[0] = card; set_feature_enabled(false);
     Cpu disabled_expected = draw; item_card_thunk_original(&disabled_expected);
     installed_card_draw(&draw);
     assert(!memcmp(&draw, &disabled_expected, sizeof draw));
-    feature_enabled = true; replace_chest_wait = false; replace_ui_draw(&draw); // Discovery.
+    set_feature_enabled(true); replace_chest_wait = false; replace_ui_draw(&draw); // Discovery.
     replace_chest_wait = true; replace_card_open = false; replace_ui_draw(&draw);
     replace_card_open = true; replace_chest = 0; replace_ui_draw(&draw);
     assert(initial_draws == old_draws + 6 && toast_calcs == saved_calcs);
@@ -693,13 +703,15 @@ static void test_replacement_card_style(void) {
     replace_ui_draw_original = saved_draw; toast_calcs = saved_calcs;
     ST64(manager + 0x54018, saved_root); ST64(manager + 0x530f8, saved_context);
     ST64(card + 0x30, saved_layout); ST64(card + 0x68, saved_info);
-    quick_replace_reset(); feature_enabled = saved_feature;
+    quick_replace_reset();
+    g_settings.quick_replace_chests = saved_chests; g_settings.quick_replace_ground = saved_ground;
 }
 
 static void test_selector_blur_scope(void) {
     GuestFn saved_draw = replace_ui_draw_original;
     unsigned saved_calls = pane_calls, saved_calcs = toast_calcs;
-    bool saved_feature = feature_enabled; feature_enabled = true;
+    bool saved_chests = g_settings.quick_replace_chests, saved_ground = g_settings.quick_replace_ground;
+    set_feature_enabled(true);
     uint64_t saved_layout = LD64(screen + 0x30), saved_info = LD64(screen + 0x68);
     uint64_t saved_root = LD64(manager + 0x54018);
     quick_replace_reset();
@@ -744,7 +756,7 @@ static void test_selector_blur_scope(void) {
     assert(replace_selector_blur_pane == manager + 0x82400);
     replace_selector_blur_pane = 0;
     blur_expected = 0; tint_expected = false;
-    feature_enabled = false; test_selector_draw(&c); feature_enabled = true;
+    set_feature_enabled(false); test_selector_draw(&c); set_feature_enabled(true);
     c.x[0] = screen + 0x100; test_selector_draw(&c);
     c.x[0] = screen; replace_card_open = false; test_selector_draw(&c);
     replace_card_open = true; replace_closing = true; test_selector_draw(&c);
@@ -755,7 +767,7 @@ static void test_selector_blur_scope(void) {
     ST64(screen + 0x30, saved_layout); ST64(screen + 0x68, saved_info);
     ST64(manager + 0x54018, saved_root);
     replace_ui_draw_original = saved_draw; pane_calls = saved_calls; toast_calcs = saved_calcs;
-    feature_enabled = saved_feature;
+    g_settings.quick_replace_chests = saved_chests; g_settings.quick_replace_ground = saved_ground;
 }
 
 int main(int argc, char **argv) {
@@ -772,7 +784,7 @@ int main(int argc, char **argv) {
     assert(clock_globals == (void *)(uintptr_t)0x7001e37000ull);
     ST64(0x7001d66260ull, manager);
     ST8(manager + 0x1064, 1); // Live native chest owner.
-    feature_enabled = false;
+    set_feature_enabled(false);
     g_site.actor_index_assign = 0x7001517e60ull;
     g_site.actor_index_release = 0x7001517f8cull;
     g_site.actor_index_resolve = 0x7001517abcull;
@@ -826,7 +838,7 @@ int main(int argc, char **argv) {
     ST64(manager + 0x649f0, input);
     tick_with(0x42, 0x24);
     assert(replace_category == -1 && !replace_screen);
-    feature_enabled = true;
+    set_feature_enabled(true);
     inspect_input = true;
     const uint32_t held = 0xf0025, edge = 0x40;
     for (int category = 0; category < 3; category++) {
@@ -1300,9 +1312,9 @@ int main(int argc, char **argv) {
     replace_pane_draw(&action_draw); assert(pane_calls == pane_before);
     action_draw.x[0] = manager + 0x71300;
     replace_pane_draw(&action_draw); assert(pane_calls == pane_before + 1);
-    action_draw.x[0] = manager + 0x71200; feature_enabled = false;
+    action_draw.x[0] = manager + 0x71200; set_feature_enabled(false);
     replace_pane_draw(&action_draw); assert(pane_calls == pane_before + 2);
-    feature_enabled = true; replace_category = -1;
+    set_feature_enabled(true); replace_category = -1;
     replace_pane_draw(&action_draw); assert(pane_calls == pane_before + 3);
     replace_category = 2;
     // Cancel suppresses just the expected receive event, retaining native AI cleanup.

@@ -56,13 +56,13 @@ your own copy of the game.
 - Graphics presets from Potato, below console quality, to Savage, far beyond it
 - Longer draw distance, sharper shadows, adjustable field of view, colour grading and HDR
 - Keyboard and mouse with real mouse camera, and any controller, gyro included (Steam Input, DSU servers, handhelds)
-- Button prompts that match your device
+- Button prompts that match your device, and Xbox and PlayStation button packs in one click through SWMM+
 - Save profiles, backups, a custom save folder, and Wii U / Cemu save import
 - Steam Deck and PC handhelds, and Add to Steam
-- One-click updates from Savage Wind Configuration
+- One-click updates from Savage Wind Configuration, with Stable or Nightly builds
 - Mods: a mod loader with load order and conflicts, and [SWMM+](https://github.com/Revivedx/SWMMPlus), which ports
   Wii U and Switch 1.6.0 mods to 1.9.0 ([Mods](#mods))
-- 85 achievements, many with a reward: the items only amiibo figures drop
+- 85 achievements (off by default), many with a reward: the items only amiibo figures drop
 - Photo mode, colour vision filters, accessibility options, cheats and a teleport
   ([Cheats and assists](docs/cheats-and-assists.md))
 - Discord Rich Presence (off by default)

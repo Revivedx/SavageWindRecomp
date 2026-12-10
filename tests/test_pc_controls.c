@@ -326,6 +326,18 @@ int main(void) {
         horse_cam_ns = 0;
         puts("PASS: horse keyboard stick allows braking (S) while steering (A/D)");
     }
+
+    // Right stick 90-degree rotation helper (#1394)
+    {
+        int32_t rx, ry;
+        rx = 0; ry = 32767; input_rotate_stick(&rx, &ry, RSTICK_ROT_0); assert(rx == 0 && ry == 32767);
+        rx = 0; ry = 32767; input_rotate_stick(&rx, &ry, RSTICK_ROT_90); assert(rx == 32767 && ry == 0);
+        rx = 0; ry = 32767; input_rotate_stick(&rx, &ry, RSTICK_ROT_180); assert(rx == 0 && ry == -32767);
+        rx = 0; ry = 32767; input_rotate_stick(&rx, &ry, RSTICK_ROT_270); assert(rx == -32767 && ry == 0);
+        rx = -32768; ry = 0; input_rotate_stick(&rx, &ry, RSTICK_ROT_90); assert(rx == 0 && ry == 32767);
+        rx = 0; ry = -32768; input_rotate_stick(&rx, &ry, RSTICK_ROT_270); assert(rx == 32767 && ry == 0);
+        puts("PASS: input_rotate_stick rotates right stick in 90-degree steps and clamps -32768");
+    }
 }
 
 uint64_t quick_replace_buttons(uint64_t b) { return b; }

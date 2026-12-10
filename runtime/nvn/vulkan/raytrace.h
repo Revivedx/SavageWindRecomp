@@ -21,6 +21,8 @@ void rtr_set_supported(bool can);     // (device.c) the device has what ray trac
 bool rtr_supported(void);
 void rtr_device_ready(bool have);     // (device.c, after the device is made) have: the extensions and features are on
 bool rtr_on(void);
+bool rtr_restart_needed(void);        // the rows from the next start changed since the device was made (main.c: PLAY)
+bool rtr_started_with(void);          // this process runs with ray tracing (the menus grey its rows in game)
 bool rtr_shadow_passes(void);         // the shadow maps' draws are captured too (SAVAGEWIND_RT_SHADOW=1, or shadows on)
 VkDescriptorBufferInfo rtr_cap_info(void);
 void rtr_name_address(uint64_t a);  // (a device fault's address: which ray tracing buffer)

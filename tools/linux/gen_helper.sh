@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools/linux/gen_helper.sh <x86_64|aarch64> (inside the build container of that arch, tools/linux/appimage.sh): the
-# game code generator frozen by PyInstaller (tools/swgen.spec, as `make gen-helper`) with Ubuntu 22.04's Python 3.12,
-# into build/linux/<arch>/helper/swgen.
+# game code generator frozen by PyInstaller (tools/swgen.spec, as `make gen-helper`) with the container's Python 3.12
+# (python-build-standalone, see tools/linux/Containerfile), into build/linux/<arch>/helper/swgen.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 L=$PWD/build/linux/$1

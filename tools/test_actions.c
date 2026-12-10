@@ -10,6 +10,8 @@
 #include "game_sites.h"
 #include "input_bind.h"
 #include "settings.h"
+bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }  // (runtime/hle/input.c)
+bool input_toggle_sprint_action(bool held) { return held; }  // (runtime/hle/input.c)
 
 GameSites g_site;  // (no game: the HUD prompt check finds no screens)
 
@@ -839,6 +841,117 @@ static void crouch_and_scope_require_a_hold_while_guarding(void) {
     poll_actions(true);
 }
 
+// #1492: every keyboard binding cleared (bind_key_* = none) makes the actions custom; the controller must still follow
+// the game's own "swap jump and cancel" (B = Jump, X = Sprint) and not the factory layout.
+static void cleared_keyboard_keeps_the_swapped_controller(void) {
+    act_reset();
+    static const char *const slots[] = {"a", "b", "x", "y", "l", "r", "zl", "zr", "plus", "minus"};
+    for (size_t i = 0; i < sizeof slots / sizeof *slots; i++) {
+        char k[32];
+        snprintf(k, sizeof k, "bind_key_%s", slots[i]);
+        bind_settings_load(k, "none");
+    }
+    masks[2] = 0x2;
+    masks[12] = 0x8;
+    poll_actions(true);
+    host(0, 0, 1u << g_bind_pad[BIND_B]);
+    poll_actions(true);
+    printf("#1492 B: jump %d sprint %d\n", hold(2), hold(12));
+    assert(hold(2) == 1 && hold(12) != 1);
+    host(0, 0, 1u << g_bind_pad[BIND_X]);
+    poll_actions(true);
+    printf("#1492 X: jump %d sprint %d\n", hold(2), hold(12));
+    assert(hold(2) != 1 && hold(12) == 1);
+    host(0, 0, 0);
+    masks[2] = 0x8;
+    masks[12] = 0x2;
+    bind_reset(BIND_DEV_KEY);
+    act_reset();
+    poll_actions(true);
+}
+
+// #1492, the Controls page's way: every action's keyboard binding unbound one by one (act_key_<id> = none) makes the
+// actions custom. The game swaps jump and cancel inside isHold / isTrig (a B mask tested as X and back), not in its
+// table, so the runtime's answers from factory controller bindings must make the same swap: B jumps, X sprints / cancels.
+static void unbound_keyboard_actions_keep_the_swapped_controller(void) {
+    act_reset();
+    for (int id = 0; id < ACT_COUNT; id++)
+        if (!act_hidden(id)) act_set(BIND_DEV_KEY, id, ACT_NONE);
+    act_jump_swap(true);
+    poll_actions(true);
+    host(0, 0, 1u << g_bind_pad[BIND_B]);
+    poll_actions(true);
+    printf("#1492u B: jump %d sprint %d cancel %d\n", hold(2), hold(12), trig(14));
+    assert(hold(2) == 1 && hold(12) == 0 && trig(14) == 0);
+    host(0, 0, 1u << g_bind_pad[BIND_X]);
+    poll_actions(true);
+    printf("#1492u X: jump %d sprint %d cancel %d\n", hold(2), hold(12), trig(14));
+    assert(hold(2) == 0 && hold(12) == 1 && trig(14) == 1);
+    // the swap off again: the factory layout (X jumps)
+    act_jump_swap(false);
+    poll_actions(true);
+    host(0, 0, 1u << g_bind_pad[BIND_X]);
+    poll_actions(true);
+    assert(hold(2) == 1 && hold(12) == 0);
+    // a controller binding of the player's own is never swapped: Jump on Y stays on Y
+    act_set(BIND_DEV_PAD, 2, g_bind_pad[BIND_Y]);
+    act_jump_swap(true);
+    host(0, 0, 0);
+    poll_actions(true);
+    host(0, 0, 1u << g_bind_pad[BIND_Y]);
+    poll_actions(true);
+    assert(hold(2) == 1);
+    host(0, 0, 0);
+    act_jump_swap(false);
+    act_reset();
+    poll_actions(true);
+}
+
+// #1468: Sprint moved to the left stick press with the game's Swap jump and cancel on. The game reads Jump on B then, so
+// the rebuilt Switch buttons must put Sprint on X: L3 set B and Link jumped before he sprinted.
+static void swapped_sprint_on_l3_does_not_jump(void) {
+    act_reset();
+    act_set(BIND_DEV_PAD, 12, SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    act_jump_swap(true);
+    uint64_t raw = act_gameplay_buttons(0, NULL, 1u << SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    assert(!(raw >> BIND_B & 1) && (raw >> BIND_X & 1));
+    raw = act_gameplay_buttons(0, NULL, 1u << g_bind_pad[BIND_B]);  // B: Jump (a factory binding, swapped)
+    assert((raw >> BIND_B & 1) && !(raw >> BIND_X & 1));
+    raw = act_gameplay_buttons(0, NULL, 1u << g_bind_pad[BIND_X]);  // X: Cancel
+    assert(!(raw >> BIND_B & 1) && (raw >> BIND_X & 1));
+    act_jump_swap(false);  // unswapped: L3 is the Switch's B (Sprint), X jumps
+    raw = act_gameplay_buttons(0, NULL, 1u << SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    assert((raw >> BIND_B & 1) && !(raw >> BIND_X & 1));
+    raw = act_gameplay_buttons(0, NULL, 1u << g_bind_pad[BIND_X]);
+    assert(!(raw >> BIND_B & 1) && (raw >> BIND_X & 1));
+    act_reset();
+    poll_actions(true);
+}
+
+// #1468: while the weapon is held up to throw (R), the game cancels the throw with action 14 (Cancel), asked as a
+// press (SAVAGEWIND_ACTLOG run, 2026-12-05: "pressed: 14" on B with 28 held). Cancel moved to Y: Y cancels, B no more.
+static void a_moved_cancel_stops_the_throw_on_its_new_button(void) {
+    act_reset();
+    act_set(BIND_DEV_PAD, 14, g_bind_pad[BIND_Y]);
+    poll_actions(true);
+    host(0, 0, 1u << g_bind_pad[BIND_R]);
+    poll_actions(true);
+    assert(hold(28) == -1);  // (Throw weapon at its factory binding: the game reads R itself)
+    host(0, 0, (1u << g_bind_pad[BIND_R]) | (1u << g_bind_pad[BIND_Y]));
+    poll_actions(true);
+    printf("#1468 Y while throwing: cancel %d\n", trig(14));
+    assert(trig(14) == 1);
+    host(0, 0, 1u << g_bind_pad[BIND_R]);
+    poll_actions(true);
+    host(0, 0, (1u << g_bind_pad[BIND_R]) | (1u << g_bind_pad[BIND_B]));
+    poll_actions(true);
+    printf("#1468 B while throwing: cancel %d\n", trig(14));
+    assert(trig(14) != 1 && hold(14) != 1);
+    host(0, 0, 0);
+    act_reset();
+    poll_actions(true);
+}
+
 int main(void) {
     static const uint32_t k_masks_190[ACT_COUNT] = {
         0x1, 0x2, 0x8, 0x10, 0x8, 0x1, 0x8, 0x2, 0x8, 0x2, 0x8, 0x8, 0x2, 0x4, 0x2, 0x40, 0x1, 0x80, 0x20, 0x8, 0x2,
@@ -849,6 +962,10 @@ int main(void) {
     defaults_are_untouched();
     the_switch_button_comes_from_the_game_table();
     swapped_jump_sprint_masks_keep_keyboard_bindings();
+    cleared_keyboard_keeps_the_swapped_controller();
+    unbound_keyboard_actions_keep_the_swapped_controller();
+    swapped_sprint_on_l3_does_not_jump();
+    a_moved_cancel_stops_the_throw_on_its_new_button();
     a_bound_action_follows_its_key();
     a_press_is_not_lost_when_nobody_asked();
     a_press_nobody_asked_about_expires();

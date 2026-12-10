@@ -141,6 +141,7 @@ static struct {
     double bias[3];         // its gyroscope at rest (rad/s, Switch axes)
     double mean[3], var[3]; // its gyroscope's recent mean and variance (rad/s, (rad/s)^2; ~0.2 s)
     double acc_mean, acc_var;  // its accelerometer's recent strength, mean and variance (G, G^2; ~0.2 s)
+    double acc_rest;           // its accelerometer's strength lying or held still (G; 0: not seen yet): sensor_accel
     double gyro_sd;         // (the log: the gyroscope's spread just now, rad/s)
     double acc[3];          // last accelerometer reading (G, gravity's direction, Switch axes)
     double lin[3];          // ... beyond gravity
@@ -221,9 +222,14 @@ static struct {
     float dev_acc_v[3];
 } backend;
 
+// A sensor with no rate (the handheld's own, lent by SDL's sensor fusion) is read by Windows only when it changes: on
+// a ROG Ally lying still, or held steady while aiming, nothing came for a third of a second and more, the source went
+// to none, came back with the next reading and the aim started over each time, so the bow's view went up and down in
+// Automatic (#1501: 29 drops in one run). Quiet is not gone for it: once it has given readings it stays in use.
 static bool native_fresh(uint64_t now) {
-    return backend.enabled && backend.acc_time && backend.gyro_time &&
-           now - backend.acc_time < DSU_TIMEOUT_NS && now - backend.gyro_time < DSU_TIMEOUT_NS;
+    if (!backend.enabled || !backend.acc_time || !backend.gyro_time) return false;
+    if (backend.unrated) return true;
+    return now - backend.acc_time < DSU_TIMEOUT_NS && now - backend.gyro_time < DSU_TIMEOUT_NS;
 }
 
 // Whether the controller's sensors come before DSU now
@@ -246,7 +252,7 @@ static void select_motion(int source) {
     memset(g.lin, 0, sizeof g.lin);
     memset(g.last_gyro, 0, sizeof g.last_gyro);
     g.acc[0] = g.acc[1] = 0, g.acc[2] = -1;
-    g.acc_mean = 1, g.acc_var = g.gyro_sd = 0;
+    g.acc_mean = 1, g.acc_var = g.gyro_sd = 0, g.acc_rest = 0;
     hs.host_ns = 0, hs.bad_run = 0;
     memset(&ck, 0, sizeof ck);
 }
@@ -363,6 +369,11 @@ static bool pad_sensors(SDL_Gamepad *p) {
     return p && SDL_GamepadHasSensor(p, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(p, SDL_SENSOR_ACCEL);
 }
 
+// Steam Input's virtual pad: Valve's ids, or (on Linux) the ids of the controller it stands for, with a Steam handle (#1406)
+static bool steam_virtual(SDL_Gamepad *p) {
+    return p && (SDL_GetGamepadVendor(p) == VALVE_VENDOR || SDL_GetGamepadSteamHandle(p));
+}
+
 // The controllers changed (one connected, gone or now in use, or two found to be twins): which one's sensors to take
 void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
     int mode = g_settings.motion_source;
@@ -375,20 +386,20 @@ void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
             SDL_Gamepad *steam = NULL;
             int nsteam = 0, nvirtual = 0;
             for (int i = 0; i < n && !want; i++) {
-                if (SDL_GetGamepadVendor(pads[i]) == VALVE_VENDOR && !pad_sensors(pads[i])) nvirtual++;
+                if (steam_virtual(pads[i]) && !pad_sensors(pads[i])) nvirtual++;
                 if (pads[i] == in_use || !pad_sensors(pads[i])) continue;
                 if (motion_pads_twins(id, SDL_GetGamepadID(pads[i]))) want = pads[i], why = PAD_TWIN;
-                else if (motion_pad_sensor_only(pads[i])) steam = pads[i], nsteam++;
+                else if (input_pad_sensor_only(pads[i])) steam = pads[i], nsteam++;
             }
             // Steam Input's only gamepad in use and one controller it hides with sensors: that one, before any press
             // (with more - the Deck's own controls and a DualSense - the presses tell which is behind which)
-            if (!want && nsteam == 1 && nvirtual == 1 && SDL_GetGamepadVendor(in_use) == VALVE_VENDOR)
+            if (!want && nsteam == 1 && nvirtual == 1 && steam_virtual(in_use))
                 want = steam, why = PAD_STEAM;
         }
     }
     static SDL_Gamepad *logged = (SDL_Gamepad *)1;  // (the controller in use the last "no motion sensors" line named)
     pthread_mutex_lock(&g_lock);
-    backend.steam_pad = in_use && !pad_sensors(in_use) && SDL_GetGamepadVendor(in_use) == VALVE_VENDOR;
+    backend.steam_pad = in_use && !pad_sensors(in_use) && steam_virtual(in_use);
     snprintf(backend.in_use, sizeof backend.in_use, "%s", in_use && SDL_GetGamepadName(in_use) ? SDL_GetGamepadName(in_use) : "");
     if (want == backend.pad) {
         if (want) backend.pad_why = why;
@@ -435,7 +446,7 @@ void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
             some ? " SDL can use" : "",
             mode == MOTION_SOURCE_OFF ? "motion source Off"
             : mode == MOTION_SOURCE_DSU ? "motion source DSU"
-            : SDL_GetGamepadVendor(in_use) == VALVE_VENDOR ? "Steam Input's gamepad; the Deck's own sensors, a "
+            : steam_virtual(in_use) ? "Steam Input's gamepad; the Deck's own sensors, a "
                                                              "DSU server, or the tilt key and the mouse tilt it"
                                                            : "a DSU server, or the tilt key and the mouse tilt it");
     }
@@ -568,7 +579,27 @@ static void fuse_gyro(const double raw[3], double dt) {
 }
 
 // Shared fusion entry points: acceleration is gravity in G, gyro rad/s, both in Switch axes.
-static void sensor_accel(const double acc[3]) {
+// Some controllers' accelerometers come at another scale: a Switch Pro Controller over USB read 2.05 G lying still
+// (#1365). Gravity's pull on the tilt and the bias learning both wait for about 1 G (fuse_gyro), so neither ever ran:
+// the gyroscope's bias tilted the orientation unchecked, and over minutes up / down turned into a diagonal, then the
+// other diagonal, as the view's right axis came from that tilt. The accelerometer's strength while the gyroscope is
+// quiet is learnt (acc_rest), and a reading clearly off 1 G there (past 15%) is divided by it; one close to 1 G is
+// kept as it is (most read a few % off).
+static void sensor_accel(const double acc_in[3]) {
+    double acc[3] = {acc_in[0], acc_in[1], acc_in[2]};
+    double raw = sqrt(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]);
+    if (raw > 0.3 && raw < 4) {
+        if (!g.acc_rest) g.acc_rest = raw;
+        else if (g.gyro_sd < 0.02) g.acc_rest += (raw - g.acc_rest) * 0.02;  // (still: about gravity alone)
+        if (fabs(g.acc_rest - 1) > 0.15) {
+            static double logged;
+            if (fabs(g.acc_rest - logged) > 0.1) {
+                logged = g.acc_rest;
+                LOG("[motion] the accelerometer reads %.2f G still: taken as 1 G\n", g.acc_rest);
+            }
+            for (int i = 0; i < 3; i++) acc[i] /= g.acc_rest;
+        }
+    }
     memcpy(g.acc, acc, sizeof g.acc);
     hs.accel++;
     double an = sqrt(g.acc[0] * g.acc[0] + g.acc[1] * g.acc[1] + g.acc[2] * g.acc[2]);
@@ -867,7 +898,7 @@ static void poll_pad_sensors(uint64_t now) {
 
     if (!new_gyro && !new_accel) {
         // (nothing new: re-arm a pad we own, bounded, only once it has been silent past the stall window)
-        bool ours = backend.pad_why == PAD_IN_USE && !motion_pad_sensor_only(pad);
+        bool ours = backend.pad_why == PAD_IN_USE && !input_pad_sensor_only(pad);
         if (ours && backend.rearm_count < 3 && now >= backend.rearm_time &&
             (!backend.sample_time || now - backend.sample_time > PAD_POLL_REARM_NS)) {
             uint32_t pad_id = backend.pad_id;
