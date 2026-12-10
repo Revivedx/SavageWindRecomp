@@ -329,6 +329,13 @@ $(B)/inc/smaa_hlsl.inc: third_party/smaa/SMAA.hlsl
 	@mkdir -p $(dir $@)
 	LC_ALL=C tr -d '\r' < $< | LC_ALL=C tr '\200-\377' '?' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' > $@
 $(B)/rt/nvn/smaa_data.o: $(B)/inc/smaa_hlsl.inc
+
+# The game files' sizes and CRC-32s (tools/game_file_hashes.py: hashes only) as C bytes for runtime/game_file_check.c
+$(B)/inc/game_files_%.inc: runtime/data/game_files_%.bin
+	@mkdir -p $(dir $@)
+	od -An -v -tx1 $< | sed -e 's/^ *//' -e 's/  */,0x/g' -e 's/^/0x/' -e 's/$$/,/' > $@
+$(B)/rt/game_file_check.o: $(B)/inc/game_files_1.9.0.inc
+$(B)/rt/game_file_check.o: RTFLAGS += -I$(B)/inc
 $(B)/rt/nvn/smaa_data.o: RTFLAGS += -I$(B)/inc -Ithird_party/smaa/Textures
 
 $(B)/rt/%.o: runtime/%.cpp $(RT_HDRS)
@@ -830,6 +837,14 @@ $(B)/test_dlc_check: tools/test_dlc_check.c runtime/dlc_check.c runtime/dlc_chec
 
 test-dlc-check: $(B)/test_dlc_check
 	$(B)/test_dlc_check
+
+# runtime/game_file_check.c: the built-in table of the game files' sizes and CRC-32s, and the check's verdicts
+.PHONY: test-game-file-check
+$(B)/test_game_file_check: tools/test_game_file_check.c runtime/game_file_check.c runtime/game_file_check.h $(B)/inc/game_files_1.9.0.inc
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) -Iruntime -I$(B)/inc -o $@ tools/test_game_file_check.c runtime/game_file_check.c -lz -lpthread
+test-game-file-check: $(B)/test_game_file_check
+	cd $(B) && ./test_game_file_check
 
 .PHONY: test-game-file-size test-file-size-cache test-dlc-check
 

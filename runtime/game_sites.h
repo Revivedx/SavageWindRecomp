@@ -55,6 +55,8 @@
     X(pouch_lock)             /* native recursive inventory mutex */ \
     X(pouch_unlock)           \
     X(pouch_item_remove)      /* remove one unequipped item by actor name */ \
+    X(autosave_request)       /* the save manager's autosave request (manager, 0, 1) */ \
+    X(save_mgr)               /* the global holding the save manager */ \
     X(pouch_page_count)       /* entries on an inventory page */ \
     X(pouch_page_item)        /* PouchItem * at a page and slot */ \
     X(pouch_item_type)        /* equipment category from an actor name */ \

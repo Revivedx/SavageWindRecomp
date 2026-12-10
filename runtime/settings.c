@@ -530,6 +530,7 @@ void settings_load(void) {
         else if (!strcmp(key, "ach_progress_popups")) g_settings.ach_progress_popups = atoi(val) != 0;
         else if (!strcmp(key, "manual_reward_claim")) g_settings.manual_reward_claim = atoi(val) != 0;
         else if (!strcmp(key, "achievement_rewards")) g_settings.achievement_rewards = atoi(val) != 0;
+        else if (!strcmp(key, "autosave_achievements")) g_settings.autosave_achievements = atoi(val) != 0;
         else if (!strcmp(key, "camera_keep_stealth")) g_settings.camera_keep_stealth = atoi(val) != 0;
         else if (!strcmp(key, "dpad_move")) g_settings.dpad_move = atoi(val) != 0;
         else if (!strcmp(key, "menu_wrap")) g_settings.menu_wrap = atoi(val) != 0;
@@ -1031,6 +1032,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "ach_progress_popups = %d\n", g_settings.ach_progress_popups ? 1 : 0);
     fprintf(f, "manual_reward_claim = %d\n", g_settings.manual_reward_claim ? 1 : 0);
     fprintf(f, "achievement_rewards = %d\n", g_settings.achievement_rewards ? 1 : 0);
+    fprintf(f, "autosave_achievements = %d\n", g_settings.autosave_achievements ? 1 : 0);
     fprintf(f, "dpad_move = %d\n", g_settings.dpad_move);
     fprintf(f, "menu_wrap = %d\n", g_settings.menu_wrap);
     fprintf(f, "menu_xbox_ab = %d\n", g_settings.menu_xbox_ab ? 1 : 0);

@@ -563,6 +563,13 @@ SITES = [
     Site('pouch_item_remove', 'code', 'd10203ff a9027bfd a9036ffc a90467fa a9055ff8 a90657f6 a9074ff4 910083fd 9100a013 aa0003f4 aa0103f6', 0),
     Site('pouch_mgr', 'got', '90000017/9f00001f aa0003f5 f94002f7/ffc003ff 910003e0 f94002f6 94000000/fc000000 2a0003e2 '
          'aa1603e0', 2),
+    # The game's autosave request (runtime/achievements_autosave.c, #1275): the save manager's own entry, which saves only
+    # when the game allows it (not in events, not in its no-save places, with its AutoSaveOnOff switch on), and the
+    # global that holds the save manager. Its area-change trigger calls it with (manager, 0, 1).
+    Site('autosave_request', 'code', '90000008/9f00001f f9400108/ffc003ff f9400108 b4000008/ff00001f d10183ff a9017bfd '
+         'f90013f9 a9035ff8', 0),
+    Site('save_mgr', 'ref', '90000008/9f00001f 91000108/ffc003ff f9400114 b4000014/ff00001f 39427408 aa0003f3 '
+         '36080008/fff8001f 91020260', 1),
     # A treasure chest put in the world with an item in it (runtime/items.c items_request_chest), as the amiibo drop does
     # (its chest: TBox_Field_Iron with DropActor): the actor creation request (creator, name, heap, accessor, its
     # instance parameters, 0, 1), the creator and the object whose +0x28 is the heap it takes, and the instance
@@ -784,6 +791,7 @@ OPTIONAL_GROUPS = [
     ('item_tick', 'pouch_item_get', 'pouch_mgr'),
     ('pouch_item_get_one',),  # (Cheats > Item pickup multiplier for caught things: without it they come one at a time)
     ('pouch_item_remove',),
+    ('autosave_request', 'save_mgr'),  # (Gameplay > Autosave after an achievement: without them it does nothing)
     ('actor_create', 'actor_creator', 'actor_create_heap', 'inst_params_vt', 'inst_params_init', 'inst_params_add',
      'inst_params_add_string'),  # (reward chests: without them a reward waits for room in the pouch)
     ('horse_cam_lr',),
@@ -1095,6 +1103,8 @@ KNOWN = {
         'pouch_item_get_one': 0x7000d92e3c,
         'pouch_item_remove': 0x7000d93320,
         'pouch_mgr': 0x7001e18570,
+        'autosave_request': 0x7000d4b2cc,
+        'save_mgr': 0x7001e166e8,
         'actor_create': 0x7001535b10,
         'actor_creator': 0x7001e95430,
         'actor_create_heap': 0x7001e14cd8,

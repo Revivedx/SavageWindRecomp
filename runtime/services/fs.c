@@ -2614,6 +2614,7 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         ssize_t w;
         while ((w = pwrite(f->fd, (void *)(uintptr_t)a->addr, (size_t)size, off)) < 0 && fs_retry(&tries, "write", f->path)) {}
         if (w < 0) resp->result = errno_result();
+        else if (is_save_path(f->path)) ach_autosave_note_write();  // (#1275)
         f->written = true;
         free(f->patched);  // (the game saved: its own data from now on)
         f->patched = NULL;

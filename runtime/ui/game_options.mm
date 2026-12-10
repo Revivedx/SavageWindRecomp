@@ -1362,6 +1362,14 @@ void build_items(void) {
                        },
                        0));
     v.back().value_off = [](const Item &, int) { return !g_settings.achievements; };
+    v.push_back(toggle(P_GAMEPLAY, "Autosave after an achievement",
+                       "Asks the game for an autosave when an achievement unlocks, so it and its reward are saved. Waits until a fight is over; the game skips it where it never autosaves.",
+                       [](const Item &) { return (int)g_settings.autosave_achievements; },
+                       [](const Item &, int x) {
+                           if (g_settings.achievements) g_settings.autosave_achievements = x != 0;
+                       },
+                       0));
+    v.back().value_off = [](const Item &, int) { return !g_settings.achievements; };
     v.push_back(choice(P_GAMEPLAY, "Achievement popup style",
                        "Visual style and corner placement for achievement notifications.",
                        [](const Item &) { return (int)ACH_POPUP_COUNT; },
@@ -2473,7 +2481,7 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text 
                                             "Day/night cycle length", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick replacement from chests",
                                             "Quick replacement from ground",
-                                            "Show the map completion rate", "Discord Rich Presence", "Achievements", "Achievement rewards",
+                                            "Show the map completion rate", "Discord Rich Presence", "Achievements", "Achievement rewards", "Autosave after an achievement",
                                             "Achievement popup style", "Achievement progress popups",
                                             "Manual achievement reward claim"};
 // (not the stick dead zones: runtime/ui/menu.mm draws them as 1% sliders, and a second row of the same name is an

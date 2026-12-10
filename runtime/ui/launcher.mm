@@ -61,6 +61,7 @@ extern "C" {
 extern "C" bool gamelib_damaged(const char *game_dir);
 #include "game_versions.h"
 #include "dlc_check.h"
+#include "game_file_check.h"
 #include "dlss_fetch.h"
 #include "xess_fetch.h"
 #include "cli.h"
@@ -526,6 +527,52 @@ static bool room_for_build(void) {
     return false;
 }
 
+// The copied game files against a clean dump's sizes and CRC-32s (runtime/game_file_check.h), once per setup, before the
+// game code is built from them: a damaged copy stops here, naming the file, instead of crashing the game later (#1536).
+// Mods never go into these files (the Mods tab, SWMM+ and the HD packs are applied in memory), so only the player's own
+// copy is checked; a mod copied into romfs/ (a Cemu habit) is named as a file the game doesn't have.
+static void check_progress(uint64_t done, uint64_t total) { g_total = total, g_done = done; }
+static bool game_files_intact(void) {
+    std::string id;
+    const GameVersion *v = nso_build_id(g_root + "/exefs/main", &id) ? main_version(id) : NULL;
+    if (!v) return true;  // (check_copied_files says what is wrong with exefs/main)
+    set_job("Checking every game file...");
+    g_done = 0, g_total = 0;
+    char path[600] = "";
+    bool dlc = rt_dlc_check(g_root.c_str()).state == RT_DLC_READY;
+    GfcResult r = gfc_check(g_root.c_str(), v->name, dlc, check_progress, path, sizeof path);
+    for (char *c = path; *c; c++)  // (shown as text: trv fills % in)
+        if (*c == '%' || (unsigned char)*c < 0x20) *c = '?';
+    char head[800];
+    const char *hint;
+    switch (r) {
+    case GFC_OK: case GFC_NO_TABLE: return true;
+    case GFC_DAMAGED:
+        snprintf(head, sizeof head, tr("A game file is damaged: %s"), path);
+        hint = "It isn't the game's own: damaged when the game was dumped or copied, or changed by a mod. Copy that file "
+               "again from your dump (or dump the game again), then choose Set up game files. Mods go in the Mods tab, "
+               "never into the game files.";
+        break;
+    case GFC_MISSING:
+        snprintf(head, sizeof head, tr("Game files are missing: %s"), path);
+        hint = "Your copy lacks some of the game's files (the number in brackets). Extract the game again (version %s, "
+               "with the update applied) and choose that folder.";
+        break;
+    case GFC_EXTRA:
+        snprintf(head, sizeof head, tr("A file that isn't the game's: %s"), path);
+        hint = "Mods go in the Mods tab, never into the game files. Remove that file from the folder you set up from (or "
+               "extract the game again), then choose Set up game files.";
+        break;
+    default:
+        snprintf(head, sizeof head, tr("A game file can't be read: %s"), path);
+        hint = "The disk or an antivirus kept it from being read. Check the disk, add this folder as an exclusion in your "
+               "antivirus, and choose Set up game files.";
+        break;
+    }
+    set_job(head, true, trv(hint));
+    return false;
+}
+
 // Builds the game code from the copied files (a few minutes); false = failed (the job line says so)
 static bool build_game_code(void) {
     if (rt_romfs_dlc_merged((g_root + "/romfs").c_str())) {
@@ -533,6 +580,7 @@ static bool build_game_code(void) {
         set_dlc_merged_failure();
         return false;
     }
+    if (!game_files_intact()) return false;
     int cores = SDL_GetNumLogicalCPUCores(), ram_gb = SDL_GetSystemRAM() / 1024;
     GameBuildOpts o = {build_progress, cores < ram_gb - 2 ? cores : ram_gb - 2 > 1 ? ram_gb - 2 : 1};
     char why[800] = "";
