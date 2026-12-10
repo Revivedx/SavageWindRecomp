@@ -243,6 +243,11 @@ uint64_t ui_layout_begin(Cpu *c) {
         is_minimap = kind == UI_LAYOUT_HUD;
     }
     if (screen == slots[0x4a]) kind = UI_LAYOUT_TALK;
+    // (MainHorse_00: the horse's spurs, a row about the middle at the bottom, 64 apart from x -224. Without a layout kind
+    // HUD at edges moved each by the zone it was in: with five or more the first went to the window's side, #1585. The
+    // row is HUD kept whole, at the bottom's middle.)
+    bool horse_row = !kind && screen_is_named(screen, "MainHorse_00");
+    if (horse_row) kind = UI_LAYOUT_HUD;
     if (!kind || !ui_range(screen, 0x103)) return 0;
     const uint8_t *state = (const uint8_t *)(uintptr_t)screen;
     // The native draw returns here before the render context is required to be initialized.
@@ -265,6 +270,7 @@ uint64_t ui_layout_begin(Cpu *c) {
     if (kind == UI_LAYOUT_HUD && (screen == slots[0x3] || screen_is_named(screen, "MainScreen3D_00")))
         scope |= HUD_MARKERS | (g_settings.wide_view ? HUD_WORLD_3D : 0);
     if (scope & HUD_MARKERS && screen == slots[0x3]) scope |= HUD_BUBBLES;
+    if (horse_row) scope = hud_group_kind(UI_LAYOUT_HUD, 0, -1);
     if (!nvn_ui_scope(commands, scope)) return 0;
     layout_kind = kind; layout_screen = screen; layout_is_minimap = is_minimap;
     layout_bubbles = (scope & HUD_MARKERS) != 0;
