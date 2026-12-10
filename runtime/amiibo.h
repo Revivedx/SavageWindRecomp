@@ -49,6 +49,8 @@ bool amiibo_has_keys(void);
 // once the game has written it, before that the figure's own (amiibo_read_data): its size, -1 if it has none
 int amiibo_area_load(const Amiibo *a, uint32_t *access_id, uint8_t *buf, int cap);
 bool amiibo_area_save(const Amiibo *a, uint32_t access_id, const uint8_t *buf, int size);
+bool amiibo_area_exists(const Amiibo *a);
+bool amiibo_area_reset(const Amiibo *a);
 
 #ifdef __cplusplus
 }

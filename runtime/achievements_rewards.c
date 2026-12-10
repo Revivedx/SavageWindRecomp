@@ -54,6 +54,7 @@ static const AchReward k_rewards[] = {
     {"hearts_20", {"Weapon_Sword_059"}},                                       // Sea-Breeze Boomerang
     {"shrine_60", {"Weapon_Lsword_057"}},                                      // Sword of the Six Sages
     {"eventide", {"Armor_205_Head", "Armor_205_Upper", "Armor_205_Lower"}},    // Cap, Tunic, Trousers of the Wind
+    {"stables", {"GameRomHorseReins_01", "GameRomHorseSaddle_01"}},           // Traveler's Bridle, Traveler's Saddle
     {"lynel_all", {"Weapon_Bow_072"}},                                         // Twilight Bow
     {"memories", {"Armor_200_Head", "Armor_200_Upper", "Armor_200_Lower"}},    // Cap, Tunic, Trousers of Time
     {"cook_100", {"Weapon_Lsword_059"}},                                       // Biggoron's Sword

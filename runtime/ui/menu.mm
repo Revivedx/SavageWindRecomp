@@ -2014,8 +2014,12 @@ static void tab_amiibo(void) {
     char desc[1400];
     snprintf(desc, sizeof desc, tr("The figure the game's reader finds when it looks for an amiibo (the amiibo rune). None: it finds no figure. The figures are the dumps (.bin) in the folder %s."), amiibo_folder());
     opt_action("On the reader", cur ? cur->name : tr("None"), desc);
-    opt_toggle("Randomize amiibo UID", &g_settings.amiibo_random_uid, false,
-               "Gives the figure on the reader a fresh serial number on every scan so it can be used more than once a day.");
+    if (cur && amiibo_area_exists(cur) &&
+        opt_action("Reset saved figure data", tr("Reset"),
+                   "Clears Savage Wind's saved copy of this figure's game data so the next scan reads it from the dump again (for example, Wolf Link's 20 hearts after adding key_retail.bin). Your dump file is not touched."))
+        amiibo_area_reset(cur);
+    opt_toggle("Unlimited amiibo usage", &g_settings.unlimited_amiibo, false,
+               "Scan the same amiibo as many times as you like in one day.");
     auto choose = [](int i) {
         char key[256] = "";
         if (i >= 0) amiibo_key(i, key, sizeof key);

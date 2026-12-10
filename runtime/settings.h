@@ -145,7 +145,7 @@ typedef struct {
     int shrine_sensor_volume; // Sheikah sensor volume: 0% (mute) .. 100% (normal)
     int music_volume;         // the game's music: 0% (off) .. 100% (normal); effects and voices keep theirs (music_volume.c)
     char amiibo_reader[128]; // the figure on the virtual reader: its dump as "<series>/<name>" ("": none; runtime/amiibo.h)
-    bool amiibo_random_uid;  // give the figure a fresh tag UID on each scan (unlimited daily uses)
+    bool unlimited_amiibo;   // the once-a-day limit per figure doesn't apply (the figure keeps its own UID)
     int perf_overlay;    // PERF_*: the performance overlay (F10 cycles it)
     int fps_limit;       // frame rate, frames per second (FPS_CHOICES; 0: no limit)
     bool fps_display;    // Frame rate > Match display: fps_limit follows the display (settings_fps_for_display)
@@ -155,6 +155,7 @@ typedef struct {
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
     bool guide_menu_button; // controller's Guide / Home button opens the Savage Wind menu (ui/menu.mm)
     bool controller_unfocused; // Controls: the controller keeps working with the window in the background (hle/input.c)
+    bool disable_keyboard;     // Controls: ignore keyboard gameplay inputs for controller-only play (hle/input.c)
     int gpu;             // Vulkan adapter index from the startup log; -1: automatic (restart required)
     bool quick_replace_chests;  // native full-inventory replacement when opening chests (1.9.0)
     bool quick_replace_ground;  // native full-inventory replacement for loose/ground equipment (1.9.0)
@@ -259,6 +260,7 @@ typedef struct {
     bool hud_hide_minimap;
     bool hud_hide_sensors;
     bool hud_hide_enemy_bars;
+    bool hud_hide_awareness;
     bool hud_hide_prompts;
     bool hud_hide_master_mode;  // Master Mode's triforce emblem (MainScreen_00 N_ProMode_00, #1391)
     bool transparent_gfx_menu;  // keep the game visible behind the F1 menu on the Video page (ui/menu.mm)

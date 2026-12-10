@@ -1478,7 +1478,8 @@ Pendiente:
      del sistema (Leelawadee UI, Tahoma). ImGui no posiciona marcas combinantes con GPOS: las vocales y tonos de
      Noto Sans Thai tienen avance 0 y caen sobre la letra anterior, que se lee bien en los tamaños del menú.
      Dentro del juego, las páginas de Opciones se dibujan con la fuente tailandesa del propio juego.
-     El hebreo (`he`) no es un idioma de texto del juego: solo `SAVAGEWIND_MENU_LANG=he` lo elige. Se escribe de
+     El hebreo (`he`) no es un idioma de texto del juego: con `Text` en `Auto` sigue el idioma del sistema
+     (`language_menu_code`), o se fuerza con `SAVAGEWIND_MENU_LANG=he`. Se escribe de
      derecha a izquierda: sus textos están en orden lógico (el de lectura) y cada línea se dibuja en orden visual,
      con un subconjunto del algoritmo bidireccional de Unicode (`ui_visual_order` / `visual_line` en `i18n.mm`:
      los tramos latinos y los números conservan su orden, el resto se invierte y los paréntesis se reflejan).
@@ -1487,7 +1488,8 @@ Pendiente:
      disposición de los menús no se refleja. Las páginas de Opciones del juego reciben cada línea ya reordenada
      (`put_text`) y necesitan una fuente del juego con hebreo. Fuente: Noto Sans Hebrew Medium (OFL,
      `third_party/fonts/NotoSansHebrew`), y si falta, la del sistema (Segoe UI, Arial).
-     El turco (`tr`) tampoco es un idioma de texto del juego: solo `SAVAGEWIND_MENU_LANG=tr` lo elige (los glifos
+     El turco (`tr`) tampoco es un idioma de texto del juego: con `Text` en `Auto` sigue el idioma del sistema
+     (`language_menu_code`), o se fuerza con `SAVAGEWIND_MENU_LANG=tr` (los glifos
      de Latin Extended-A y las mayúsculas `i` -> `İ`, `ı` -> `I` ya vienen en Fira Sans e `i18n.mm`).
    - Ajustes dentro del juego (2026-10-18): la pantalla Ajustes del propio juego (pausa > Sistema > Ajustes, u
      Opciones en el menú del título) lleva las páginas de Savage Wind y sustituye al overlay en el juego (F1, Esc y el

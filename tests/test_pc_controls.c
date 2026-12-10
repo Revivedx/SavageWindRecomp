@@ -338,6 +338,32 @@ int main(void) {
         rx = 0; ry = -32768; input_rotate_stick(&rx, &ry, RSTICK_ROT_270); assert(rx == 32767 && ry == 0);
         puts("PASS: input_rotate_stick rotates right stick in 90-degree steps and clamps -32768");
     }
+
+    // Disable keyboard in play ignores gameplay keys while leaving controller-only play intact (#1491)
+    {
+        bool prev_host_test = host_test, prev_focus = win_focused;
+        host_test = false; win_focused = true;
+        memset(keys_down, 0, sizeof keys_down);
+        g_settings.disable_keyboard = false;
+        e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = SDL_SCANCODE_W;
+        input_handle_event(&e);
+        assert(key_ly > 0);
+        g_settings.disable_keyboard = true;
+        recompute_keyboard();
+        assert(key_buttons == 0 && key_lx == 0 && key_ly == 0);
+        e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = SDL_SCANCODE_SPACE;
+        input_handle_event(&e);
+        assert(key_buttons == 0 && key_ly == 0 && !(input_buttons_now() & (1ull << BTN_X)));
+        e.type = SDL_EVENT_KEY_UP; e.key.scancode = SDL_SCANCODE_SPACE; input_handle_event(&e);
+        e.type = SDL_EVENT_KEY_UP; e.key.scancode = SDL_SCANCODE_W; input_handle_event(&e);
+        g_settings.disable_keyboard = false;
+        e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = SDL_SCANCODE_SPACE;
+        input_handle_event(&e);
+        assert(input_buttons_now() & (1ull << BTN_X));
+        e.type = SDL_EVENT_KEY_UP; e.key.scancode = SDL_SCANCODE_SPACE; input_handle_event(&e);
+        host_test = prev_host_test; win_focused = prev_focus;
+        puts("PASS: disable_keyboard ignores gameplay keyboard inputs and restores cleanly");
+    }
 }
 
 uint64_t quick_replace_buttons(uint64_t b) { return b; }

@@ -952,6 +952,28 @@ static void a_moved_cancel_stops_the_throw_on_its_new_button(void) {
     poll_actions(true);
 }
 
+// #1491: bind_clear_keyboard clears all gameplay keyboard slots & actions while leaving controller bindings intact.
+static void clear_keyboard_leaves_controller_intact(void) {
+    reset_bindings();
+    assert(!bind_keyboard_cleared());
+    bind_clear_keyboard();
+    assert(bind_keyboard_cleared());
+    assert(g_bind_key[BIND_CONSOLE] == SDL_SCANCODE_GRAVE);
+    assert(g_bind_pad[BIND_A] == SDL_GAMEPAD_BUTTON_EAST);
+    poll_actions(true);
+    // Pressing Space on the keyboard does not trigger Jump, while controller X still jumps.
+    host(SDL_SCANCODE_SPACE, 0, 0);
+    poll_actions(true);
+    assert(hold(JUMP) != 1);
+    host(0, 0, 1u << SDL_GAMEPAD_BUTTON_NORTH);
+    poll_actions(true);
+    assert(hold(JUMP) == 1);
+    host(0, 0, 0);
+    bind_reset(BIND_DEV_KEY);
+    assert(!bind_keyboard_cleared());
+    reset_bindings();
+}
+
 int main(void) {
     static const uint32_t k_masks_190[ACT_COUNT] = {
         0x1, 0x2, 0x8, 0x10, 0x8, 0x1, 0x8, 0x2, 0x8, 0x2, 0x8, 0x8, 0x2, 0x4, 0x2, 0x40, 0x1, 0x80, 0x20, 0x8, 0x2,
@@ -987,6 +1009,7 @@ int main(void) {
     a_moved_menu_input_leaves_its_actions();
     a_moved_menu_tab_leaves_guard_in_play();
     crouch_and_scope_require_a_hold_while_guarding();
+    clear_keyboard_leaves_controller_intact();
     puts("action bindings: default fallthrough, custom host bindings, schema migration, held / pressed, menus, shared keys, pad capture, contexts, A / B swap, reset and ini passed");
     return 0;
 }

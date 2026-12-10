@@ -5,6 +5,7 @@
 // folder (runtime/services/fs.c, voice_redirect).
 #include "language.h"
 
+#include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -95,27 +96,59 @@ static const char *code_for_locale(const char *loc) {
     return "en-US";
 }
 
-static const char *host_code(void) {
-    static const char *code;
-    if (code) return code;
+static const char *host_locale(void) {
+    static char loc[64];
+    static bool ready;
+    if (ready) return loc;
+    ready = true;
 #ifdef _WIN32
     wchar_t w[LOCALE_NAME_MAX_LENGTH];  // (the display language, not the formats' locale)
-    char n[LOCALE_NAME_MAX_LENGTH] = {0};
     if (LCIDToLocaleName(MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT), w, LOCALE_NAME_MAX_LENGTH, 0))
-        WideCharToMultiByte(CP_UTF8, 0, w, -1, n, sizeof n, NULL, NULL);
-    code = code_for_locale(n);
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, loc, sizeof loc, NULL, NULL);
 #else
     const char *e = getenv("LC_ALL");
     if (!e || !*e) e = getenv("LC_MESSAGES");
     if (!e || !*e) e = getenv("LANG");
-    code = code_for_locale(e && *e && strcmp(e, "C") && strcmp(e, "POSIX") ? e : "en-US");
+    if (e && *e && strcmp(e, "C") && strcmp(e, "POSIX")) snprintf(loc, sizeof loc, "%s", e);
 #endif
+    if (!loc[0]) snprintf(loc, sizeof loc, "en-US");
+    return loc;
+}
+
+static const char *host_code(void) {
+    static const char *code;
+    if (!code) code = code_for_locale(host_locale());
+    return code;
+}
+
+// Menu-only languages the game itself doesn't have (Turkish, Hebrew) and Thai (whose pack only exists from 1.9.0 on):
+// when Text is Auto, Savage Wind's own menus still follow the host's display language while the game gets en-US.
+static const char *menu_code_for_locale(const char *loc) {
+    char l[4] = {0};
+    for (int i = 0; i < 3 && loc[i] && loc[i] != '.' && loc[i] != '@'; i++)
+        l[i] = loc[i] == '_' ? '-' : (char)tolower((unsigned char)loc[i]);
+    if (!l[2] || l[2] == '-') {
+        if (!strncmp(l, "tr", 2)) return "tr";
+        if (!strncmp(l, "he", 2) || !strncmp(l, "iw", 2)) return "he";
+        if (!strncmp(l, "th", 2)) return "th";
+    }
+    return code_for_locale(loc);
+}
+
+static const char *host_menu_code(void) {
+    static const char *code;
+    if (!code) code = menu_code_for_locale(host_locale());
     return code;
 }
 
 const char *language_text_code(void) {
     int i = language_text_index();
     return i > 0 ? g_text_languages[i].code : host_code();
+}
+
+const char *language_menu_code(void) {
+    int i = language_text_index();
+    return i > 0 ? g_text_languages[i].code : host_menu_code();
 }
 
 static int booted_text = -1, booted_voice = -1;
