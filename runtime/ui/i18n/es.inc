@@ -1644,6 +1644,8 @@ T("Distant grass ground-cover layer. Off: keeps near grass blades only.", "Capa 
     {"Ambient occlusion", "Oclusión ambiental"},
     {"Soft contact shadows in corners and foliage. Off: cleaner, faster.", "Sombras suaves de contacto en esquinas y follaje. No: más limpio y rápido."},
     {"Soft contact shadows in corners and foliage. Off: cleaner image, a little faster.", "Sombras suaves de contacto en esquinas y follaje. No: imagen más limpia, algo más rápido."},
+T("Sun contact shadows", "Sombras de contacto del sol")
+T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "Pequeñas sombras del sol donde las cosas se tocan: bajo Link, objetos y piedras. No: solo las sombras del juego.")
 T("Show the map completion rate", "Mostrar el porcentaje del mapa")
 T("The map's completion percentage shows before the game is cleared.", "El porcentaje de completado del mapa se muestra antes de terminar el juego.")
 T("Hide HUD elements", "Ocultar elementos del HUD")
@@ -1845,3 +1847,5 @@ T("Disable keyboard in play", "Desactivar teclado al jugar")
 T("Ignore keyboard keys during gameplay for controller-only play. F1, Esc, fullscreen and screenshot shortcuts still work.", "Ignora las teclas del teclado durante el juego para jugar solo con mando. F1, Esc, pantalla completa y capturas siguen funcionando.")
 T("Clear keyboard bindings", "Borrar teclas asignadas")
 T("Keyboard bindings cleared.", "Teclas asignadas borradas.")
+T("Finer ambient occlusion", "Oclusión ambiental mejorada")
+T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "Añade oclusión ambiental basada en horizonte en espacio de pantalla (GTAO) a partir de la profundidad de escena para sombras de contacto nítidas en esquinas, bajo la hierba y alrededor de objetos.")

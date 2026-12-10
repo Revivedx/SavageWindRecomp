@@ -1645,6 +1645,8 @@ T("Distant grass ground-cover layer. Off: keeps near grass blades only.", "Verre
     {"Ambient occlusion", "Ambient occlusion"},
     {"Soft contact shadows in corners and foliage. Off: cleaner, faster.", "Zachte contactschaduwen in hoeken en gebladerte. Uit: schoner, sneller."},
     {"Soft contact shadows in corners and foliage. Off: cleaner image, a little faster.", "Zachte contactschaduwen in hoeken en gebladerte. Uit: schoner beeld, iets sneller."},
+T("Sun contact shadows", "Zoncontactschaduwen")
+T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "Kleine zonneschaduwen waar dingen elkaar raken: onder Link, voorwerpen en stenen. Uit: alleen de schaduwen van het spel.")
 T("Show the map completion rate", "Kaartvoltooiing tonen")
 T("The map's completion percentage shows before the game is cleared.", "Het voltooiingspercentage van de kaart wordt al voor het uitspelen getoond.")
 T("Hide HUD elements", "HUD-onderdelen verbergen")
@@ -1846,3 +1848,5 @@ T("Disable keyboard in play", "Toetsenbord tijdens spelen uitschakelen")
 T("Ignore keyboard keys during gameplay for controller-only play. F1, Esc, fullscreen and screenshot shortcuts still work.", "Negeert toetsenbordinvoer tijdens het spelen voor alleen spelen met een controller. F1, Esc, volledig scherm en screenshots blijven werken.")
 T("Clear keyboard bindings", "Toetsenbordtoewijzingen wissen")
 T("Keyboard bindings cleared.", "Toetsenbordtoewijzingen gewist.")
+T("Finer ambient occlusion", "Fijnere omgevingsocclusie")
+T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "Voegt horizon-gebaseerde omgevingsocclusie in schermruimte (GTAO) toe op basis van de scènediepte voor scherpe contactschaduwen in hoeken, onder gras en rond objecten.")

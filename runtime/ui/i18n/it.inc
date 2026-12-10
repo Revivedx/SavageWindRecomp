@@ -1645,6 +1645,8 @@ T("Distant grass ground-cover layer. Off: keeps near grass blades only.", "Strat
     {"Ambient occlusion", "Occlusione ambientale"},
     {"Soft contact shadows in corners and foliage. Off: cleaner, faster.", "Ombre di contatto morbide negli angoli e nel fogliame. No: più pulito, più veloce."},
     {"Soft contact shadows in corners and foliage. Off: cleaner image, a little faster.", "Ombre di contatto morbide negli angoli e nel fogliame. No: immagine più pulita, un po’ più veloce."},
+T("Sun contact shadows", "Ombre di contatto del sole")
+T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "Piccole ombre del sole dove le cose si toccano: sotto Link, oggetti e pietre. No: solo le ombre del gioco.")
 T("Show the map completion rate", "Mostra la percentuale della mappa")
 T("The map's completion percentage shows before the game is cleared.", "La percentuale di completamento della mappa compare prima di finire il gioco.")
 T("Hide HUD elements", "Nascondi elementi HUD")
@@ -1846,3 +1848,5 @@ T("Disable keyboard in play", "Disattiva tastiera in gioco")
 T("Ignore keyboard keys during gameplay for controller-only play. F1, Esc, fullscreen and screenshot shortcuts still work.", "Ignora i tasti della tastiera durante il gioco per usare solo il controller. F1, Esc, schermo intero e screenshot continuano a funzionare.")
 T("Clear keyboard bindings", "Cancella tasti tastiera")
 T("Keyboard bindings cleared.", "Tasti tastiera cancellati.")
+T("Finer ambient occlusion", "Occlusione ambientale più fine")
+T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "Aggiunge occlusione ambientale basata sull’orizzonte nello spazio schermo (GTAO) dalla profondità della scena per ombre di contatto nitide negli angoli, sotto l’erba e attorno agli oggetti.")

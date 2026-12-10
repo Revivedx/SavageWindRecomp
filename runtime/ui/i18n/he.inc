@@ -1644,6 +1644,8 @@ T("Distant grass ground-cover layer. Off: keeps near grass blades only.", "שכ�
     {"Ambient occlusion", "הצללת סביבה"},
     {"Soft contact shadows in corners and foliage. Off: cleaner, faster.", "צללי מגע רכים בפינות ובעלווה. כבוי: נקי ומהיר יותר."},
     {"Soft contact shadows in corners and foliage. Off: cleaner image, a little faster.", "צללי מגע רכים בפינות ובעלווה. כבוי: תמונה נקייה יותר, קצת יותר מהיר."},
+T("Sun contact shadows", "צללי מגע של השמש")
+T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "צללי שמש קטנים במקום שבו דברים נוגעים: מתחת ללינק, לחפצים ולאבנים. כבוי: רק הצללים של המשחק.")
 T("Show the map completion rate", "הצג את אחוז השלמת המפה")
 T("The map's completion percentage shows before the game is cleared.", "אחוז השלמת המפה מוצג לפני סיום המשחק.")
 T("Hide HUD elements", "הסתר רכיבי HUD")
@@ -1845,3 +1847,5 @@ T("Disable keyboard in play", "השבתת מקלדת במשחק")
 T("Ignore keyboard keys during gameplay for controller-only play. F1, Esc, fullscreen and screenshot shortcuts still work.", "מתעלם ממקשי המקלדת בזמן משחק למשחק בבקר בלבד. F1, Esc, מסך מלא וצילום מסך ממשיכים לפעול.")
 T("Clear keyboard bindings", "נקה מקשי מקלדת")
 T("Keyboard bindings cleared.", "מקשי המקלדת נוקו.")
+T("Finer ambient occlusion", "הצללה סביבתית עדינה יותר")
+T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "מוסיף הצללה סביבתית מבוססת אופק במרחב המסך (GTAO) מעומק הסצנה לקבלת צללי מגע חדים בפינות, מתחת לעשב ומסביב לעצמים.")

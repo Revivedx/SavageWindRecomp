@@ -271,6 +271,8 @@ typedef struct {
     bool bloom;             // the glow around bright light (off: its draws clear their images: vulkan/exec.c)
     bool depth_of_field;    // the distance blur over far pixels (off: its draw is skipped: vulkan/exec.c)
     bool ambient_occlusion; // quarter-res HBAO contact shadows (off: AO + blur cleared to 1.0: vulkan/exec.c)
+    bool finer_ao;          // screen-space horizon-based AO (GTAO) over scene depth (vulkan/exec.c, off by default)
+    int contact_shadows;    // sun contact shadows after the lighting, percent strength 0-100 (0: off; vulkan/contact.c)
     bool local_lights;      // the light of lamps, torches and fires on their surroundings (off: skipped: vulkan/exec.c)
     bool light_shafts;      // beams of light through trees and openings (off: skipped: vulkan/exec.c)
     bool map_zoom_blur;  // the blur the world map lays over itself as it opens and after each zoom (off: its blend

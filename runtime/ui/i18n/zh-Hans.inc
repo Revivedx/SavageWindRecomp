@@ -1645,6 +1645,8 @@ T("Distant grass ground-cover layer. Off: keeps near grass blades only.", "远�
     {"Ambient occlusion", "环境光遮蔽"},
     {"Soft contact shadows in corners and foliage. Off: cleaner, faster.", "角落与植被处的柔和接触阴影。关：画面更干净、更流畅。"},
     {"Soft contact shadows in corners and foliage. Off: cleaner image, a little faster.", "角落与植被处的柔和接触阴影。关：画面更干净，稍流畅一些。"},
+T("Sun contact shadows", "阳光接触阴影")
+T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "物体相接处的细小阳光阴影：林克、物件和石头下方。关：仅保留游戏原有阴影。")
 T("Show the map completion rate", "显示地图完成度")
 T("The map's completion percentage shows before the game is cleared.", "通关前也会显示地图完成度。")
 T("Hide HUD elements", "隐藏 HUD 元素")
@@ -1846,3 +1848,5 @@ T("Disable keyboard in play", "游戏中禁用键盘")
 T("Ignore keyboard keys during gameplay for controller-only play. F1, Esc, fullscreen and screenshot shortcuts still work.", "在游玩时忽略键盘按键，方便仅使用手柄游玩。F1、Esc、全屏和截图快捷键仍可正常使用。")
 T("Clear keyboard bindings", "清除键盘绑定")
 T("Keyboard bindings cleared.", "已清除所有键盘绑定。")
+T("Finer ambient occlusion", "更精细的环境光遮蔽")
+T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "基于场景深度添加屏幕空间地平线环境光遮蔽（GTAO），在角落、草丛下方及物体周围呈现清晰的接触阴影。")

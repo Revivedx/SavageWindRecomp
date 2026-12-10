@@ -39,6 +39,7 @@
 #include "../output_scale.h"
 #include "../renderer.h"
 #include "dlss.h"
+#include "hdr_session.h"
 
 // SAVAGEWIND_VK_API12=1: the driver used as a Vulkan 1.2 one (api12_usable below)
 static int api12_forced(void) {  // (0: no, 1: yes, 2: and without dynamic rendering)
@@ -69,6 +70,11 @@ static float g_hdr_headroom;  // SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 0 until the
 static bool g_hdr_display;    // the display's own HDR flag, before Video > HDR overrides it
 static float sc_hdr_headroom = -1.f;  // the headroom the current swapchain was made with
 static int sc_hdr_display = -1;
+#ifdef __linux__
+static bool g_gamescope_session;  // GAMESCOPE_WAYLAND_DISPLAY or XDG_CURRENT_DESKTOP=gamescope
+static int g_gamescope_wsi_status = HDR_GS_WSI_UNSET;
+static atomic_int g_gamescope_hdr = -1;  // -1: unprobed, 0: no HDR10 ST2084 format, 1: HDR10 ST2084 exposed
+#endif
 
 // ================================================================== instance / device
 static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT type,
@@ -1852,6 +1858,34 @@ static VkPipeline hdr_pipe;
 static VkDescriptorPool hdr_pool;
 static VkDescriptorSet hdr_sets[8];
 
+static VkSurfaceFormatKHR *query_surface_formats(uint32_t *out_n) {
+    *out_n = 0;
+    if (!g_vk.phys || !g_vk.surface) return NULL;
+    uint32_t nf = 0;
+    if (vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, NULL) != VK_SUCCESS || !nf) return NULL;
+    VkSurfaceFormatKHR *fmts = calloc(nf, sizeof *fmts);
+    if (!fmts) return NULL;
+    VkResult r = vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, fmts);
+    if (r != VK_SUCCESS && r != VK_INCOMPLETE) {
+        free(fmts);
+        return NULL;
+    }
+    *out_n = nf;
+    return fmts;
+}
+
+#ifdef __linux__
+static bool surface_has_hdr10_format(void) {
+    uint32_t nf = 0;
+    VkSurfaceFormatKHR *fmts = query_surface_formats(&nf);
+    if (!fmts) return false;
+    VkSurfaceFormatKHR cands[2];
+    bool found = hdr_collect_swapchain_formats(fmts, nf, cands) > 0;
+    free(fmts);
+    return found;
+}
+#endif
+
 // The Windows HDR calibration profile read at startup, for the peak setting's description.
 #ifdef _WIN32
 static char g_hdr_icc_profile[256];
@@ -1876,8 +1910,20 @@ const char *vk_hdr_icc_description(void) {
         snprintf(desc, sizeof desc,
                  "Display HDR headroom %.2f: %d nits (headroom times 203, the HDR10 reference white). A saved peak is kept.",
                  g_hdr_headroom, peak);
+    } else if (g_gamescope_session) {
+        if (!g_hdr && g_gamescope_wsi_status == HDR_GS_WSI_UNSET)
+            snprintf(desc, sizeof desc,
+                     "Gamescope session: set ENABLE_GAMESCOPE_WSI=1 to enable HDR10. 1000 nits is used until the peak is set.");
+        else if (!g_hdr && (g_gamescope_wsi_status == HDR_GS_WSI_DISABLED ||
+                            g_gamescope_wsi_status == HDR_GS_WSI_DISABLED_BY_FLAG))
+            snprintf(desc, sizeof desc,
+                     "Gamescope session: Gamescope WSI is disabled (ENABLE_GAMESCOPE_WSI=1 is needed for HDR10). 1000 nits is used until the peak is set.");
+        else
+            snprintf(desc, sizeof desc,
+                     "Gamescope session: display peak is not reported here. 1000 nits is used until you set the peak manually.");
     } else if (g_video_driver[0] && strcmp(g_video_driver, "wayland") != 0) {
-        snprintf(desc, sizeof desc, "HDR10 needs a Wayland session (%s has none). 1000 nits is used until the peak is set.",
+        snprintf(desc, sizeof desc,
+                 "HDR10 needs a Wayland or Gamescope session (%s has none). 1000 nits is used until the peak is set.",
                  g_video_driver);
     } else {
         snprintf(desc, sizeof desc,
@@ -1911,6 +1957,21 @@ static bool hdr_wanted(float *white) {
     // reference): that is "unknown", not an SDR white of 80 nits, which came out dim and washed out (KWin, #369). On
     // Windows 1.0 is the real lowest setting of the SDR content brightness slider.
     if (w <= 80) w = 0;
+    bool sdl_hdr_known = SDL_HasProperty(p, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN) || g_hdr_headroom > 0.0f;
+    bool surface_hdr10 = false;
+    if (hdr_linux_should_probe_surface(g_video_driver, g_gamescope_session, display_hdr, sdl_hdr_known, g_cs_ext)) {
+        int cached = atomic_load_explicit(&g_gamescope_hdr, memory_order_acquire);
+        if (cached < 0 && g_vk.phys && g_vk.surface) {
+            cached = surface_has_hdr10_format() ? 1 : 0;
+            atomic_store_explicit(&g_gamescope_hdr, cached, memory_order_release);
+        }
+        surface_hdr10 = cached > 0;
+    }
+    HdrLinuxDecision dec = hdr_linux_session_decide(g_settings.hdr, HDR_AUTO, HDR_ON, HDR_OFF, g_video_driver,
+                                                    g_gamescope_session, display_hdr, surface_hdr10, g_cs_ext);
+    display_hdr = dec.display_hdr;
+    g_hdr_display = dec.display_hdr;
+    on = dec.want_hdr;
     {
         static int logged;
         if (!logged++) {
@@ -1920,18 +1981,26 @@ static bool hdr_wanted(float *white) {
                 SDL_PropertiesID dp = SDL_GetDisplayProperties(display);
                 display_level = SDL_GetBooleanProperty(dp, SDL_PROP_DISPLAY_HDR_ENABLED_BOOLEAN, false);
             }
-            LOG("[hdr] session %s, window HDR %s, display HDR %s, headroom %.2f, colorspace extension %s\n",
-                g_video_driver[0] ? g_video_driver : "unknown", display_hdr ? "on" : "off", display_level ? "on" : "off",
-                g_hdr_headroom, g_cs_ext ? "yes" : "no");
+            if (g_gamescope_session) {
+                LOG("[hdr] session %s (gamescope), window HDR %s, display HDR %s, headroom %.2f, colorspace extension %s, "
+                    "gamescope HDR10 format %s, ENABLE_GAMESCOPE_WSI %s\n",
+                    g_video_driver[0] ? g_video_driver : "unknown", display_hdr ? "on" : "off", display_level ? "on" : "off",
+                    g_hdr_headroom, g_cs_ext ? "yes" : "no", surface_hdr10 ? "yes" : "no",
+                    hdr_linux_gamescope_wsi_name(g_gamescope_wsi_status));
+                if (!surface_hdr10 && g_settings.hdr != HDR_OFF && g_gamescope_wsi_status == HDR_GS_WSI_UNSET)
+                    LOG("[hdr] gamescope session: ENABLE_GAMESCOPE_WSI is not set (set ENABLE_GAMESCOPE_WSI=1 so "
+                        "Gamescope's WSI layer can expose HDR10)\n");
+            } else {
+                LOG("[hdr] session %s, window HDR %s, display HDR %s, headroom %.2f, colorspace extension %s\n",
+                    g_video_driver[0] ? g_video_driver : "unknown", display_hdr ? "on" : "off", display_level ? "on" : "off",
+                    g_hdr_headroom, g_cs_ext ? "yes" : "no");
+            }
         }
     }
-    // HDR10 is the Wayland color description. X11 has no HDR10 swapchain.
-    if (g_video_driver[0] && strcmp(g_video_driver, "wayland") != 0) {
-        if (on) {
-            static int logged;
-            if (!logged++) LOG("[hdr] %s session: HDR10 is not available (Wayland only), SDR\n", g_video_driver);
-        }
-        on = false;
+    // HDR10 requires either a Wayland session or Gamescope's WSI layer. Plain X11 has no HDR10 swapchain.
+    if (dec.blocked_x11) {
+        static int logged;
+        if (!logged++) LOG("[hdr] %s session: HDR10 is not available (Wayland or Gamescope only), SDR\n", g_video_driver);
     } else if (g_settings.hdr_peak_nits <= 0 && display_hdr && g_hdr_headroom > 1.0f) {
         // A saved peak is left alone. 0 is "not set yet", including a headroom that arrives after the first frame.
         int peak = (int)lroundf(g_hdr_headroom * 203.0f);
@@ -2006,12 +2075,13 @@ static void hdr_metadata_send(VkSwapchainKHR sc) {
 // Presets and the peak/game sliders are live, so the HDR metadata has to follow them: re-send it when the values
 // change (a display or compositor that honors MaxCLL would otherwise tone-map against the old peak).
 static void hdr_metadata_tick(VkSwapchainKHR sc) {
-    if (!g_vk.hdr_metadata || !sc) return;
+    if (!g_hdr || !g_vk.hdr_metadata || !sc) return;
+    static VkSwapchainKHR last_sc = VK_NULL_HANDLE;
     static float last_peak = -1.0f, last_game = -1.0f;
     float peak, game, ui;
     vk_hdr_nits(&peak, &game, &ui);
-    if (peak == last_peak && game == last_game) return;
-    last_peak = peak, last_game = game;
+    if (sc == last_sc && peak == last_peak && game == last_game) return;
+    last_sc = sc, last_peak = peak, last_game = game;
     hdr_metadata_send(sc);
 }
 
@@ -2138,32 +2208,20 @@ static void create_swapchain(void) {
     VkExtent2D ext = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : (VkExtent2D){(uint32_t)w, (uint32_t)h};
     if (!ext.width || !ext.height) return;  // minimised
     uint32_t nf = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, NULL);
-    VkSurfaceFormatKHR fmts[64];
-    if (nf > 64) nf = 64;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, fmts);
+    VkSurfaceFormatKHR *fmts = query_surface_formats(&nf);
+    if (!fmts || !nf) FATAL("vkGetPhysicalDeviceSurfaceFormatsKHR: no surface formats\n");
     // scanout shows the bytes the game wrote (see the raw views in the present pass): a UNORM swapchain like Metal's
-    VkSurfaceFormatKHR sf = fmts[0];
+    VkSurfaceFormatKHR sdr_sf = fmts[0];
     for (uint32_t i = 0; i < nf; i++)
-        if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; break; }
-    VkSurfaceFormatKHR draw = sf;  // what the frame is drawn into (the swapchain's format, or the 8-bit images' in HDR)
+        if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+            sdr_sf = fmts[i];
+            break;
+        }
+    VkSurfaceFormatKHR draw = sdr_sf;  // what the frame is drawn into (the swapchain's format, or the 8-bit images' in HDR)
     bool hdr = hdr_wanted(&g_hdr_white), hdr_found = false;
-    for (uint32_t i = 0; hdr && i < nf && !hdr_found; i++)
-        if ((fmts[i].format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || fmts[i].format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) &&
-            fmts[i].colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT && hdr_pipeline(fmts[i].format))
-            sf = fmts[i], hdr_found = true;
-    hdr_failed = hdr && !hdr_found;
-    if (hdr && !hdr_found) {
-#ifdef __linux__
-        if (!strcmp(g_video_driver, "wayland"))
-            LOG("[hdr] Wayland session, HDR wanted, but %s %s offers no HDR10 ST2084 format. Mesa 25.1+ and NVIDIA "
-                "595.58.03+ advertise it; an older NVIDIA driver needs ENABLE_HDR_WSI=1 and the WSI layer. SDR\n",
-                g_driver_name[0] ? g_driver_name : "the Vulkan driver", g_driver_info);
-        else
-#endif
-            LOG("[vk] HDR wanted, but this display offers no HDR10 swapchain format: SDR\n");
-    }
-    if (hdr_found) draw.format = VK_FORMAT_B8G8R8A8_UNORM;
+    VkSurfaceFormatKHR hdr_cands[2];
+    uint32_t n_hdr_cands = hdr ? hdr_collect_swapchain_formats(fmts, nf, hdr_cands) : 0;
+    free(fmts);
     // (+1, and one for each of frame generation's queued frames: present_wait_room; DLSS makes up to 3)
     uint32_t count = caps.minImageCount + 1 + (uint32_t)(vk_dlssg_max_mult() - 1);
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
@@ -2176,13 +2234,18 @@ static void create_swapchain(void) {
     if (g_vk.moltenvk && mode == VK_PRESENT_MODE_FIFO_KHR && g_settings.vsync == VSYNC_FAST && !g_settings.frame_gen &&
         !getenv("SAVAGEWIND_VK_PRESENT"))
         count = caps.minImageCount;
+    VkImageUsageFlags opt_usage = (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) & caps.supportedUsageFlags;
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | opt_usage;
+    VkCompositeAlphaFlagBitsKHR alpha =
+        (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)         ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+      : (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)        ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+      : (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) ? VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR
+                                                                                   : VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
     VkSwapchainCreateInfoKHR ci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_vk.surface, .minImageCount = count,
-        .imageFormat = sf.format, .imageColorSpace = sf.colorSpace, .imageExtent = ext, .imageArrayLayers = 1,
-        .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
-        .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = mode, .clipped = VK_TRUE,
-        .oldSwapchain = old};
+        .imageFormat = sdr_sf.format, .imageColorSpace = sdr_sf.colorSpace, .imageExtent = ext, .imageArrayLayers = 1,
+        .imageUsage = usage, .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
+        .compositeAlpha = alpha, .presentMode = mode, .clipped = VK_TRUE, .oldSwapchain = old};
     // (what decides whether the display can follow the game: the window, the mode, the display's refresh rate)
     SDL_WindowFlags wf = SDL_GetWindowFlags(window);
     const char *kind = !(wf & SDL_WINDOW_FULLSCREEN)   ? "window"
@@ -2198,11 +2261,68 @@ static void create_swapchain(void) {
     if (latency) ci.pNext = &lci;
 #endif
     vk_reflex_swapchain(VK_NULL_HANDLE, false);
-    VK_CHECK(vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain));
-    vk_reflex_swapchain(g_vk.swapchain, latency);
+    VkSwapchainKHR new_sc = VK_NULL_HANDLE;
+    bool hdr_refused = false;
+    for (uint32_t i = 0; i < n_hdr_cands; i++) {
+        if (!hdr_pipeline(hdr_cands[i].format)) continue;
+        ci.imageFormat = hdr_cands[i].format;
+        ci.imageColorSpace = hdr_cands[i].colorSpace;
+        ci.oldSwapchain = old;
+        VkResult r = vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &new_sc);
+        if (r == VK_SUCCESS) {
+            hdr_found = true;
+            break;
+        }
+        hdr_refused = true;
+        LOG("[hdr] HDR10 swapchain format %d refused (%d); trying fallback\n", (int)hdr_cands[i].format, (int)r);
+        // Vulkan retires oldSwapchain even when vkCreateSwapchainKHR fails (VUID-VkSwapchainCreateInfoKHR-oldSwapchain-01933).
+        if (old) {
+            for (uint32_t k = 0; k < g_vk.sc_count; k++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[k], NULL);
+            g_vk.sc_count = 0;
+            hdr_release();
+            vkDestroySwapchainKHR(g_vk.dev, old, NULL);
+            old = VK_NULL_HANDLE;
+            g_vk.swapchain = VK_NULL_HANDLE;
+        }
+    }
+    if (!hdr_found) {
+        ci.imageFormat = sdr_sf.format;
+        ci.imageColorSpace = sdr_sf.colorSpace;
+        ci.oldSwapchain = old;
+        VK_CHECK(vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &new_sc));
+    }
+    hdr_failed = hdr && !hdr_found;
+    if (hdr && !hdr_found && !hdr_refused) {
+#ifdef __linux__
+        if (g_gamescope_session) {
+            if (g_gamescope_wsi_status == HDR_GS_WSI_UNSET)
+                LOG("[hdr] Gamescope session, HDR wanted, but ENABLE_GAMESCOPE_WSI is not set. Launch with "
+                    "ENABLE_GAMESCOPE_WSI=1 so Gamescope's WSI layer (VK_LAYER_FROG_gamescope_wsi) can expose HDR10. SDR\n");
+            else if (g_gamescope_wsi_status == HDR_GS_WSI_DISABLED || g_gamescope_wsi_status == HDR_GS_WSI_DISABLED_BY_FLAG)
+                LOG("[hdr] Gamescope session, HDR wanted, but Gamescope WSI is disabled (%s). Set ENABLE_GAMESCOPE_WSI=1 "
+                    "(and unset DISABLE_GAMESCOPE_WSI) for HDR10. SDR\n",
+                    hdr_linux_gamescope_wsi_name(g_gamescope_wsi_status));
+            else if (!strcmp(g_video_driver, "wayland"))
+                LOG("[hdr] Gamescope (wayland) session, HDR wanted, but no HDR10 ST2084 format was offered. Gamescope's WSI "
+                    "layer currently exposes HDR10 over XWayland (SDL_VIDEO_DRIVER=x11 with ENABLE_GAMESCOPE_WSI=1); check "
+                    "that HDR is enabled in Gamescope. SDR\n");
+            else
+                LOG("[hdr] Gamescope session, HDR wanted, but no HDR10 ST2084 format was offered. Check that HDR is enabled "
+                    "in Gamescope (--hdr-enabled) and that VK_LAYER_FROG_gamescope_wsi is installed and loaded. SDR\n");
+        } else if (!strcmp(g_video_driver, "wayland")) {
+            LOG("[hdr] Wayland session, HDR wanted, but %s %s offers no HDR10 ST2084 format. Mesa 25.1+ and NVIDIA "
+                "595.58.03+ advertise it; an older NVIDIA driver needs ENABLE_HDR_WSI=1 and the WSI layer. SDR\n",
+                g_driver_name[0] ? g_driver_name : "the Vulkan driver", g_driver_info);
+        } else
+#endif
+            LOG("[vk] HDR wanted, but this display offers no HDR10 swapchain format: SDR\n");
+    }
+    if (hdr_found) draw.format = VK_FORMAT_B8G8R8A8_UNORM;
     for (uint32_t i = 0; i < g_vk.sc_count; i++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
     hdr_release();
     if (old) vkDestroySwapchainKHR(g_vk.dev, old, NULL);
+    g_vk.swapchain = new_sc;
+    vk_reflex_swapchain(g_vk.swapchain, latency);
     g_vk.sc_format = draw.format;
     g_vk.sc_extent = ext;
     g_vk.sc_mode = wanted_present_mode();  // (what was asked: a change of Video > VSync makes it again)
@@ -2230,6 +2350,7 @@ static void create_swapchain(void) {
 #ifdef _WIN32
         else why = "Windows HDR is on for this display";
 #elif defined(__linux__)
+        else if (g_gamescope_session) why = "Gamescope HDR is on for this display";
         else if (!strcmp(g_video_driver, "wayland")) why = "Wayland compositor HDR is on for this display";
 #endif
         LOG("[vk] HDR10 output (%s), SDR white at %.0f nits\n", why, g_hdr_white);
@@ -2426,6 +2547,9 @@ static void recreate_swapchain(void) {
     pt_retire();
     rec_drain();
     vkDeviceWaitIdle(g_vk.dev);
+#ifdef __linux__
+    if (g_gamescope_session) atomic_store_explicit(&g_gamescope_hdr, -1, memory_order_release);
+#endif
     create_swapchain();
 }
 
@@ -3477,7 +3601,12 @@ static int boot_splash_thread(void *arg) {
 
 static bool window_hidden;  // (made hidden: ui_window_init_hidden) until ui_window_show
 void ui_window_show(void) {
-    if (window && window_hidden && !getenv("SAVAGEWIND_HIDDEN")) SDL_ShowWindow(window);
+    if (window && window_hidden && !getenv("SAVAGEWIND_HIDDEN")) {
+        SDL_ShowWindow(window);
+#ifdef __linux__
+        if (g_gamescope_session) atomic_store_explicit(&g_gamescope_hdr, -1, memory_order_release);
+#endif
+    }
     window_hidden = false;
 }
 
@@ -3487,7 +3616,11 @@ void boot_splash_start(void) {
     if (!getenv("SAVAGEWIND_HIDDEN") && !getenv("SAVAGEWIND_NO_BOOT_SPLASH") && g_settings.boot_picture) {
         gpu_lock();
         boot_splash_open();
+#ifdef __linux__
+        if (!strcmp(g_video_driver, "wayland") || g_gamescope_session) {
+#else
         if (!strcmp(g_video_driver, "wayland")) {
+#endif
             ui_window_show();
             SDL_PumpEvents();
         }
@@ -4141,6 +4274,11 @@ void ui_window_init(void) {
     atexit(quick_exit_handler);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     settings_load();
+#ifdef __linux__
+    g_gamescope_session = hdr_env_is_gamescope(getenv("GAMESCOPE_WAYLAND_DISPLAY"), getenv("XDG_CURRENT_DESKTOP"));
+    g_gamescope_wsi_status = hdr_linux_gamescope_wsi_status(getenv("ENABLE_GAMESCOPE_WSI"),
+                                                            getenv("DISABLE_GAMESCOPE_WSI"));
+#endif
     { extern void motion_before_sdl_init(void); motion_before_sdl_init(); }  // (hle/motion.c: Steam Input's hidden pads)
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
 #ifndef _WIN32

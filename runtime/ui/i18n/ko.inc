@@ -1645,6 +1645,8 @@ T("Distant grass ground-cover layer. Off: keeps near grass blades only.", "원�
     {"Ambient occlusion", "앰비언트 오클루전"},
     {"Soft contact shadows in corners and foliage. Off: cleaner, faster.", "구석과 수풀의 부드러운 접촉 그림자. 끄기: 더 깔끔하고 빠름."},
     {"Soft contact shadows in corners and foliage. Off: cleaner image, a little faster.", "구석과 수풀의 부드러운 접촉 그림자. 끄기: 더 깔끔한 화면, 약간 더 빠름."},
+T("Sun contact shadows", "태양 접촉 그림자")
+T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "물체가 맞닿는 곳의 작은 햇빛 그림자: 링크, 소품, 돌 아래. 끄기: 게임 본래의 그림자만.")
 T("Show the map completion rate", "지도 달성률 표시")
 T("The map's completion percentage shows before the game is cleared.", "게임 클리어 전에도 지도의 달성률이 표시됩니다.")
 T("Hide HUD elements", "HUD 요소 개별 숨기기")
@@ -1846,3 +1848,5 @@ T("Disable keyboard in play", "플레이 중 키보드 비활성화")
 T("Ignore keyboard keys during gameplay for controller-only play. F1, Esc, fullscreen and screenshot shortcuts still work.", "컨트롤러 전용 플레이를 위해 게임 중 키보드 키를 무시합니다. F1, Esc, 전체 화면, 스크린샷 단축키는 계속 작동합니다.")
 T("Clear keyboard bindings", "키보드 지정 지우기")
 T("Keyboard bindings cleared.", "키보드 지정을 모두 지웠습니다.")
+T("Finer ambient occlusion", "세밀한 앰비언트 오클루전")
+T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "장면 깊이에서 화면 공간 수평선 기반 앰비언트 오클루전(GTAO)을 추가해 모서리, 풀 아래, 물체 주변에 선명한 접촉 그림자를 만듭니다.")

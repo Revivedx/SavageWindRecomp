@@ -938,6 +938,16 @@ test-bloom-scale: $(B)/test_bloom_scale
 
 .PHONY: test-bloom-scale
 
+# Linux / Gamescope HDR10 session policy, WSI env classification, and swapchain format preference.
+$(B)/test_hdr_session: tests/test_hdr_session.c runtime/nvn/vulkan/hdr_session.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror $(DEPINC) -o $@ $<
+
+test-hdr-session: $(B)/test_hdr_session
+	$(B)/test_hdr_session
+
+.PHONY: test-hdr-session
+
 # Both patched glide sites call one helper (runtime/hle/framepace.c): compile its exact source with the synthetic
 # fixtures of tests/test_glide_both.c. Run once per option state: the helper caches the option on first call.
 $(B)/glide_both_helper.c: runtime/hle/framepace.c
