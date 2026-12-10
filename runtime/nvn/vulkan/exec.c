@@ -6736,6 +6736,23 @@ static bool gw_add(uint64_t lo, uint64_t hi) {  // false: no room
     return true;
 }
 
+// The storage ranges of the storing shaders recorded lately, with the submission each went in. vdyn (below) copies
+// a small vertex fetch at translation in a region it marked for the CPU's writes, before the GPU runs a shader recorded
+// ahead of it in the same list. The particles of a sword's hit effect (a sneak strike, a flurry rush) are written by
+// such shaders, each storing exactly the vertices drawn next (16 - 448 bytes), in the ring vdyn marked for the CPU's
+// writes to other effects: the copy held stale vertices and the effect's streaks came out broken into dashes (#1574;
+// fine in Alpha 6, before #1346's sampling at every frame marked the region). A fetch that a storing shader not yet
+// done writes in full is read in place, after it on the GPU. (Waiting for the GPU before such copies instead: ~13 waits
+// a frame in the rain, a quarter of the frame rate lost uncapped on an RTX 3060.)
+#define GW_RECENT 1024  // (by the store's start: fetch and store start at the same address)
+static struct { uint64_t lo, hi, seq; } gw_recent[GW_RECENT];
+static inline uint32_t gw_recent_slot(uint64_t lo) { return (uint32_t)((lo >> 4) * 0x9E3779B1u) >> 22; }
+// A storing shader not yet done on the GPU writes all of [lo, hi): one whose storage range starts at lo
+static inline bool gw_pending_covers(uint64_t lo, uint64_t hi) {
+    const __typeof__(gw_recent[0]) *e = &gw_recent[gw_recent_slot(lo)];
+    return e->lo == lo && hi <= e->hi && e->seq > vk_completed_seq();
+}
+
 static void gsnap_gpu_note(int stage);
 static void gw_note(int stage) {  // a shader of this stage that stores to global memory was recorded
     if (gsnap_mode()) gsnap_gpu_note(stage);  // (the GPU data list is read only by the copies: gsnap on)
@@ -6751,6 +6768,8 @@ static void gw_note(int stage) {  // a shader of this stage that stores to globa
         if (!r.addr || !r.size) continue;
         ok = gw_add(r.addr, r.addr + r.size);
         n++;
+        uint32_t k = gw_recent_slot(r.addr);
+        gw_recent[k].lo = r.addr, gw_recent[k].hi = r.addr + r.size, gw_recent[k].seq = vk_pending_seq();
     }
     if (!ok || !n) { barr.chunk_hold = true; hc_all_stale = true; stat_gw_holds++; }
 }
@@ -7607,7 +7626,8 @@ static bool vdyn_fetch(uint64_t addr, uint64_t size) {
     if (!size || !vdyn_on()) return true;
     bool gw = gw_overlaps(addr, addr + size);
     if (vdyn_mode == 2 && size <= VDYN_SAMPLE_MAX && !gw) return false;
-    if (size <= VDYN_COPY_MAX && vdyn_hit(addr, size)) return false;
+    if (size <= VDYN_COPY_MAX && vdyn_hit(addr, size))
+        return gw && gw_pending_covers(addr, addr + size);  // (written in full by a shader ahead of it: in place)
     if (size > VDYN_SAMPLE_MAX || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX) return true;
     if (!gw && (++vdyn_tick & VDYN_SMASK) &&
         atomic_load_explicit(&vdyn_suspect[(addr - HEAP_BASE) >> VDYN_SHIFT], memory_order_relaxed) <= renderer_present_count())
