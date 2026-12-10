@@ -419,18 +419,26 @@ static bool traverse_is_scenery(const char *n) {
     return false;
 }
 
-// true: the actor keeps the game's own distance (not scenery, or its name could not be read)
-static bool traverse_keeps_game(void) {
-    if (!t_cpu || !t_obj || !g_site.byml_get_string || !g_site.byml_sstr_vt) return true;
+static bool traverse_is_creature(const char *n) {
+    static const char *const k[] = {"Enemy_", "Npc_", "Animal_", "GameRomHorse"};
+    for (size_t i = 0; i < sizeof k / sizeof *k; i++)
+        if (!strncmp(n, k[i], strlen(k[i]))) return true;
+    return false;
+}
+
+// The placed actor's class by its name: 1 scenery, 2 a creature (enemies, people, animals), 0 anything else or a
+// name that could not be read
+static int traverse_class(void) {
+    if (!t_cpu || !t_obj || !g_site.byml_get_string || !g_site.byml_sstr_vt) return 0;
     enum { SLOTS = GAME_SLOTS };
     uint64_t *key = game_key;
     int8_t *val = game_val;
     unsigned slot = (unsigned)((t_obj >> 4) * 0x9E3779B1u) % SLOTS;
-    if (key[slot] == t_obj) return val[slot] > 0;
+    if (key[slot] == t_obj) return val[slot];
     static uint64_t text;  // "UnitConfigName" in guest memory
     if (!text) {
         void *p = hle_alloc(32);
-        if (!p) return true;
+        if (!p) return 0;
         memcpy(p, "UnitConfigName", 15);
         text = (uint64_t)(uintptr_t)p;
     }
@@ -448,15 +456,27 @@ static bool traverse_keeps_game(void) {
     uint64_t name = *(uint64_t *)(uintptr_t)(buf + 16);
     memcpy(c, &keep, sizeof keep);
     bool named = found && name >= GUEST_LO && name < GUEST_HI;
-    bool game = !named || !traverse_is_scenery((const char *)(uintptr_t)name);
+    const char *n = named ? (const char *)(uintptr_t)name : "";
+    int cls = !named ? 0 : traverse_is_scenery(n) ? 1 : traverse_is_creature(n) ? 2 : 0;
+    key[slot] = t_obj, val[slot] = (int8_t)cls;
     static int nlog;
-    if (game && named && nlog < 5)
-        nlog++, LOG("[draw distance] Potato: %s at the game's own distance\n", (const char *)(uintptr_t)name);
-    key[slot] = t_obj, val[slot] = game ? 1 : -1;
-    return game;
+    if (cls == 2 && nlog < 3) nlog++, LOG("[draw distance] creature: %s\n", n);
+    return cls;
+}
+
+// true: the actor keeps the game's own distance (not scenery, or its name could not be read)
+static bool traverse_keeps_game(void) {
+    return traverse_class() != 1;
 }
 
 RT_ON_RESET(traverse_reset) { t_cpu = NULL, t_obj = 0; memset(game_key, 0, sizeof game_key); }
+
+// Enemies, people and animals at Medium and above: CREATURE_FACTOR of the game's distance, the scenery at the level's.
+// Since Fixed high LOD went (#1395) every actor is at 1.15x, and players saw enemies and people pop in close (#1556).
+// The game leaves nearby scenery out once its sorted list of placed actors is long (rocks, houses, walls: #1311,
+// #1395), and creatures are few of those; 1.3 is the actors' factor High had before #1311. Further than that and
+// enemies are made where the game doesn't update them (#1361). SAVAGEWIND_CREATURE_SCALE=<x>: another factor.
+#define CREATURE_FACTOR 1.3f
 
 // the traverse distance scale (float bits) as the game has it, and the actor's own distance (float bits; 0 or less:
 // the game takes 100) -> the scale to use
@@ -464,6 +484,14 @@ uint32_t rt_traverse_scale(uint32_t scale, uint32_t dist) {
     float f = draw_distance_factor();
     if (f == 1.0f) return scale;  // (Original: the game's own, bit for bit)
     if (f < 1.0f && traverse_keeps_game()) return scale;  // (Potato: only the scenery comes nearer)
+    if (f > 1.0f) {
+        static float cf = -1;
+        if (cf < 0) {
+            const char *e = getenv("SAVAGEWIND_CREATURE_SCALE");
+            cf = e && atof(e) >= 1.0 && atof(e) <= 3.0 ? (float)atof(e) : CREATURE_FACTOR;
+        }
+        if (cf > f && traverse_class() == 2) f = cf;
+    }
     static float near_max = -1, near_min = -1;
     if (near_max < 0) {
         const char *a = getenv("SAVAGEWIND_NEAR_MAX"), *b = getenv("SAVAGEWIND_NEAR_MIN");
