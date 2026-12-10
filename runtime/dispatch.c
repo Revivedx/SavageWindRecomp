@@ -317,6 +317,13 @@ static const char *host_sym(uint64_t pc, uint64_t *offset) {
 
 void (*rt_crash_note)(void);
 
+uint64_t rt_log_bytes;  // what rt_log has taken this run (rt.h RT_LOG_CAP)
+
+void rt_log_capped(void) {
+    fprintf(stderr, "[log] this log reached %llu MB: later lines are left out until the next start, crash reports "
+                    "still come through\n", (unsigned long long)(RT_LOG_CAP >> 20));
+}
+
 void rt_fatal_trace(void) {
     fprintf(stderr, "host backtrace (guest functions are f_<addr>):\n");
     plat_print_backtrace();

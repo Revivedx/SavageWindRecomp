@@ -2,6 +2,8 @@
 #include <assert.h>
 #include <sys/mman.h>
 #include "../runtime/quick_replace.c"
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 
 static void tick_original(Cpu *), fill_original(Cpu *), popup_original(Cpu *), item_popup_original(Cpu *);

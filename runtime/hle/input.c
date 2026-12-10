@@ -665,7 +665,7 @@ void input_mouse_update(SDL_Window *w) {
 }
 
 volatile int g_debug_frame_request;  // F9, developer mode only: dump the next frame's passes (build/pass_*.png) + draw log
-volatile int g_record_frames;        // F12: (debugging) save every other game image to build/frames/ until F12 again
+volatile int g_record_frames;        // Ctrl+F12: (debugging) save every other game image to build/frames/ until again
 volatile int g_skip_fs_off;          // F8: (debugging) draw the shaders SAVAGEWIND_SKIP_FSHASH names, until F8 again
 
 // Events a test pushes (SAVAGEWIND_HOST_INPUT type: / sdlkey: / sdlpad: / mclick:) carry this device id: they go the whole way, menu first.
@@ -871,7 +871,10 @@ void input_handle_event(const SDL_Event *e) {
             g_debug_frame_request = 1;
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F6 && !e->key.repeat && profiler_key_available())
             prof_toggle();  // start, stop, or acknowledge a full buffer (runtime/prof.h; report: tools/swprof.py)
-        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat && control_enabled())
+        // (Ctrl+F12, not F12: F12 is Steam's screenshot key, and a player with the developer console on recorded at
+        // 5 fps until the next screenshot, #1468)
+        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat &&
+            (e->key.mod & SDL_KMOD_CTRL) && control_enabled())
             g_record_frames = !g_record_frames;
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F8 && !e->key.repeat) {
             g_skip_fs_off = !g_skip_fs_off;
@@ -1306,7 +1309,7 @@ static uint64_t toggle_sprint(uint64_t b, int32_t lx, int32_t ly, bool in_play) 
     static uint64_t swap_checked;
     static int swap;  // (the game's JumpButtonChange: read twice a second, not every poll)
     uint64_t now = plat_now_ns();
-    if (now - swap_checked > 500000000ull) swap_checked = now, swap = game_opt_get(GOPT_JUMP_SWAP);
+    if (now - swap_checked > 500000000ull) swap_checked = now, swap = game_opt_get(GOPT_JUMP_SWAP), act_jump_swap(swap);
     int btn = swap ? BTN_X : BTN_B;
     bool moving = (int64_t)lx * lx + (int64_t)ly * ly >= 8000ll * 8000;
     sprint_can_latch = g_settings.toggle_sprint && in_play && !horse_riding() && moving;
@@ -1459,6 +1462,7 @@ static void fill_state(Cpu *c) {
     b = quick_drop_action_filter_buttons(b);
     bool guard_assist = (g_settings.guard_crouch != GUARD_ACTION_ON || g_settings.guard_scope != GUARD_ACTION_ON) &&
                         in_play && !dualstick_on() && !pc_gyro_keyboard_active() && !freecam_active();
+    act_moving((int64_t)lx * lx + (int64_t)ly * ly > 8000ll * 8000);
     b = act_poll(!in_menu, b, guard_assist ? g_settings.guard_crouch : GUARD_ACTION_ON,
                  guard_assist ? g_settings.guard_scope : GUARD_ACTION_ON);
     // stick directions also appear as buttons (bits 16-23)

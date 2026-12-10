@@ -2432,10 +2432,11 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text 
                                             "Show the map completion rate", "Discord Rich Presence", "Achievements", "Achievement rewards",
                                             "Achievement popup style", "Achievement progress popups",
                                             "Manual achievement reward claim"};
-// (the stick dead zones too: only the game's Options screen had them, and it opens this menu now, #1337)
+// (not the stick dead zones: runtime/ui/menu.mm draws them as 1% sliders, and a second row of the same name is an
+// ImGui ID conflict, #1337)
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
                                             "Menus wrap around", "Xbox menu confirm/back", "Guide button opens menu",
-                                            "Left stick dead zone", "Right stick dead zone", "Right stick rotation",
+                                            "Right stick rotation",
                                             "Right stick menu debounce", "Motion source",
                                             "Motion sensitivity", "Vertical motion sensitivity", "Invert motion",
                                             "Lean to turn", "Shrine keyboard gyro", "Shrine mouse drag"};

@@ -16,7 +16,7 @@
 //     while playing) updates VFR twice a frame.
 // So the game already runs at any frame rate as long as VFR is told how long a frame really took. Savage Wind:
 //   - paces the presents at the chosen rate on a steady grid (present_pace, framepace_period_ns; Off: 360 fps at
-//     most, FPS_CEILING; with VSync On or Adaptive a little under the display's refresh rate), and skips the frame
+//     most, FPS_CEILING; with VSync On or Adaptive the display's refresh rate), and skips the frame
 //     loop's vsync wait (rt_frame_wait, tools/patches.py);
 //   - tells VFR how long the frame really took (rt_vfr_update, inside updateInterval after the game set its ratio):
 //     ratio = seconds x 30 (0.5 at 60 fps, 0.25 at 120): one period when the frames keep the pace, the measured time
@@ -282,22 +282,17 @@ int framepace_target(void) {
 #define FPS_CEILING 360
 
 // With VSync On or Adaptive (FIFO), a frame rate at or over the display's refresh rate waits for the display: up to a
-// refresh of delay, and with G-SYNC / FreeSync the display leaves its variable rate at the top of its range. So the
-// frame rate stays under it there, at refresh - refresh^2 / 3600 (NVIDIA Reflex's cap: 59 fps at 60 Hz, 138 at 144,
-// 224 at 240). Fast (MAILBOX) and Off (IMMEDIATE) never wait for the display: no cap.
+// refresh of delay, and with G-SYNC / FreeSync the display leaves its variable rate at the top of its range. A cap a
+// little under it (refresh - refresh^2 / 3600, NVIDIA Reflex's: 59 fps at 60 Hz, 138 at 144, 224 at 240) keeps a
+// G-SYNC / FreeSync display in its range, but on a display at a fixed rate, most of them, it repeats a frame every
+// second or so: a hitch once a second at 59 fps on a 60 Hz monitor (#1582, #1450; a MacBook Air too). There's no telling
+// a variable-rate display from here, so the cap is the refresh rate itself; SAVAGEWIND_VSYNC_MARGIN=1 puts it a little
+// under (G-SYNC / FreeSync with VSync On). Fast (MAILBOX) and Off (IMMEDIATE) never wait for the display: no cap.
 static double vsync_cap(void) {
     if (g_settings.vsync != VSYNC_ON && g_settings.vsync != VSYNC_ADAPTIVE) return 0;
     double hz = winsize_refresh_rate();
-    // SAVAGEWIND_VSYNC_MARGIN=0: the cap at the refresh rate itself. The margin is for VRR; on a fixed-rate display (the
-    // Steam Deck in Game Mode) it only costs frames: 87.6 shown at 89.9 Hz
     static int margin = -1;
-#ifdef __APPLE__
-    // macOS: no VRR for the game's window (MoltenVK's FIFO / Metal's display sync show at the panel's fixed rate), so
-    // no margin: 59 under FIFO at 60 Hz repeated a frame every second, a wiggle in the frame times (MacBook Air)
     if (margin < 0) margin = getenv("SAVAGEWIND_VSYNC_MARGIN") && atoi(getenv("SAVAGEWIND_VSYNC_MARGIN")) != 0;
-#else
-    if (margin < 0) margin = !getenv("SAVAGEWIND_VSYNC_MARGIN") || atoi(getenv("SAVAGEWIND_VSYNC_MARGIN")) != 0;
-#endif
     if (!margin) return hz >= 30 ? hz : 0;
     return hz >= 30 ? hz - hz * hz / 3600 : 0;
 }
@@ -305,9 +300,12 @@ static double vsync_cap(void) {
 // A frame rate within 1% of the refresh rate divided by a whole number takes exactly that (60 on a 239.77 Hz display:
 // 59.94, a picture every 4 refreshes; 30: 29.97). Otherwise the frames drift against the refreshes, and on a display
 // without G-SYNC / FreeSync one in a few hundred waits a refresh less or more (a judder every few seconds). With
-// G-SYNC / FreeSync it changes nothing that shows. Not with VSync Off, which doesn't wait for refreshes.
+// G-SYNC / FreeSync it changes nothing that shows. Not with VSync Off, which doesn't wait for refreshes - unless the
+// surface can't tear: on a Steam Deck (Gamescope: mailbox, fifo) Off is mailbox, and 60 fps on its 59.81 Hz screen
+// dropped a picture every ~5 s, a hitch every few seconds in Alpha 6's smooth places (#1588).
+extern bool vk_present_tears(void);
 static double on_refresh(double fps) {
-    double hz = g_settings.vsync == VSYNC_OFF ? 0 : winsize_refresh_rate();
+    double hz = g_settings.vsync == VSYNC_OFF && vk_present_tears() ? 0 : winsize_refresh_rate();
     if (hz < 30 || fps > hz) return fps;
     double n = round(hz / fps);
     return n >= 1 && fabs(hz / n - fps) < fps * 0.01 ? hz / n : fps;
@@ -317,11 +315,31 @@ static double on_refresh(double fps) {
 // draws: the frame rate counts the presented frames, so the game draws at half of it (60 with 120 chosen).
 volatile int g_fg_active;  // (vulkan/device.c: how many frames were generated for the last one drawn, 0..3)
 
+// None are generated over the menus, the pause menu and the map included, and generation starts again a few frames
+// after play goes on: those frames took the pace of the presented rate, and the game's step started at half its length
+// at 144 fps (0.208 console frames instead of 0.417), then climbed back over half a second with ~70 ms owed. The
+// physics solver's microsteps jumped from 1 to 9 on the way (rt_solver_steps), and Kay Noh's metal balls jumped out
+// of the water after every pause at 120 fps and over (#425). So in play the count generated in play is kept until
+// generation starts again; 60 frames in a row in play without any (generation turned off) let it go.
+static int g_fg_play;
+static int fg_count(void) {
+    int n = g_fg_active;
+    if (n || !g_fg_play) return n;
+    extern bool menu_is_open(void);
+    if (g_settings.frame_gen == FG_OFF || framepace_paused() || framepace_title_ui() || menu_is_open()) return 0;
+    return g_fg_play;
+}
+static void fg_play_seen(void) {
+    static int none;
+    if (g_fg_active) g_fg_play = g_fg_active, none = 0;
+    else if (g_fg_play && fg_count() && ++none > 60) g_fg_play = 0, none = 0;
+}
+
 uint64_t framepace_period_ns(void) {
     int target = framepace_target();
     double fps = target > 0 ? target : FPS_CEILING, cap = vsync_cap();
     if (cap > 0 && fps > cap) fps = cap;
-    return (uint64_t)((1 + g_fg_active) * 1e9 / on_refresh(fps) + 0.5);
+    return (uint64_t)((1 + fg_count()) * 1e9 / on_refresh(fps) + 0.5);
 }
 
 // The frame loop's vsync wait: the present keeps the pace instead (1: skipped; 0: the game's own wait).
@@ -735,6 +753,7 @@ void rt_vfr_update(uint64_t vfr) {
         real = given = 0;
         last_target = -1;
     } else {
+        fg_play_seen();
         if (s > 0.25) s = 0.25;  // (a load or a pause in a debugger: not owed)
         double period = framepace_period_ns() / 1e9;
         int target = framepace_target();

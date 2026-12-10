@@ -222,9 +222,14 @@ static struct {
     float dev_acc_v[3];
 } backend;
 
+// A sensor with no rate (the handheld's own, lent by SDL's sensor fusion) is read by Windows only when it changes: on
+// a ROG Ally lying still, or held steady while aiming, nothing came for a third of a second and more, the source went
+// to none, came back with the next reading and the aim started over each time, so the bow's view went up and down in
+// Automatic (#1501: 29 drops in one run). Quiet is not gone for it: once it has given readings it stays in use.
 static bool native_fresh(uint64_t now) {
-    return backend.enabled && backend.acc_time && backend.gyro_time &&
-           now - backend.acc_time < DSU_TIMEOUT_NS && now - backend.gyro_time < DSU_TIMEOUT_NS;
+    if (!backend.enabled || !backend.acc_time || !backend.gyro_time) return false;
+    if (backend.unrated) return true;
+    return now - backend.acc_time < DSU_TIMEOUT_NS && now - backend.gyro_time < DSU_TIMEOUT_NS;
 }
 
 // Whether the controller's sensors come before DSU now

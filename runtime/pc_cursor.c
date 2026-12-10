@@ -1438,7 +1438,12 @@ static bool pause_headers(Cpu *c,uint64_t screen,uint64_t screens,unsigned count
     uint64_t header=LD64(screens+8*0x2f);
     if(!ptr(header)||LD8(header+0xfe)!=2)return false;
     unsigned current=LD32(screen+0x3a48);
-    if(current>2||LD32(screen+0x3a4c)!=current)return false;
+    if(current>2)return false;
+    // A page change in progress: its leaving state (one per page) runs until the next page becomes the current one. The
+    // two pages alone don't tell: after a teleport the menu opens on the inventory with the next page of its last visit
+    // (#1330).
+    uint64_t state=LD64(screen+0x190);
+    if(LD32(screen+0x3a4c)!=current&&(state==0x7001e2f148ull||state==0x7001e2f3e8ull||state==0x7001e2f448ull))return false;
     for(unsigned side=0;side<2;side++) {
         float half=current==0?(side?40.f:70.f):46.f;
         float center=side?150.f:-150.f;

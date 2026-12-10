@@ -548,6 +548,10 @@ cleanup:
     if (buffer) vkDestroyBuffer(g_vk.dev, buffer, NULL);
 }
 
+// The graphics card the game draws with (Savage Wind Configuration's shader precompilation box: which GPU builds them,
+// on a laptop with two, #1502); NULL before the device is chosen
+const char *renderer_gpu_name(void) { return g_vk.phys && g_vk.props.deviceName[0] ? g_vk.props.deviceName : NULL; }
+
 // Video > Upscaler: NVIDIA DLSS needs an NVIDIA RTX GPU (tensor cores: GeForce / Quadro RTX, the RTX A / Ada
 // workstation cards; not the GTX 16 series)
 bool renderer_gpu_rtx(void) {
@@ -782,6 +786,26 @@ static void create_device(void) {
     g_vk.turnip = drv.driverID == VK_DRIVER_ID_MESA_TURNIP;
     g_vk.amd_proprietary = drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
     g_vk.moltenvk = drv.driverID == VK_DRIVER_ID_MOLTENVK;
+    // Intel's Windows driver (integrated GPUs, and Arc per Intel's KB 000103625) faults in vkGetPipelineCacheData
+    // (igvk64.dll, reading 0x170) when another thread is making a pipeline with the same cache: the crashes in the
+    // precompilation, the pre-warm and play of #1502, #1579 and #1587, whichever compile was in flight. Making them one
+    // at a time, at most 4 at once or without pipeline libraries only ordered the makes among themselves: the cache's
+    // copy kept overlapping them. There every make with a cache holds cache_use shared and the copy holds it alone
+    // (pc_write), as TotK PC recomp does (runtime/vk_pipeline.c, MIT). SAVAGEWIND_VK_CACHE_LOCK=0 / 1 forces it.
+    // SAVAGEWIND_VK_SERIAL_PIPELINES=N: at most N makes at once (1: one at a time, 0: no limit, the default).
+    {
+        const char *e = getenv("SAVAGEWIND_VK_CACHE_LOCK");
+        g_vk.cache_lock = e && *e ? atoi(e) != 0 : drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
+        if (g_vk.cache_lock) LOG("[vk] pipeline cache copies wait for the pipelines being made (Intel, #1587)\n");
+        // (testing, #1554: Intel's legacy driver, API 1.3.215, faults in vkCmdBeginRendering on the terrain's 192x192 R16
+        //  pass; SAVAGEWIND_VK_RENDER_LOCK=1: no pipeline is being made on another thread while a pass begins)
+        g_vk.render_lock = getenv("SAVAGEWIND_VK_RENDER_LOCK") && atoi(getenv("SAVAGEWIND_VK_RENDER_LOCK"));
+        if (g_vk.render_lock) LOG("[vk] passes begin with no pipeline being made (SAVAGEWIND_VK_RENDER_LOCK)\n");
+        e = getenv("SAVAGEWIND_VK_SERIAL_PIPELINES");
+        g_vk.pipeline_limit = e && *e ? atoi(e) : 0;
+        if (g_vk.pipeline_limit < 0) g_vk.pipeline_limit = 0;
+        if (g_vk.pipeline_limit) LOG("[vk] pipelines made at most %d at a time\n", g_vk.pipeline_limit);
+    }
     {   // AMD's own shader compiler (its driver without "LLPC" in driverInfo: RDNA 2 and older on Windows) draws the sky
         // wrong from unoptimized SPIR-V (#359): its fragment shaders go through spirv-opt (spirv.c).
         // SAVAGEWIND_VK_OPT_FS=0 / 1 forces it off or on.
@@ -834,11 +858,13 @@ static void create_device(void) {
     // copies; SAVAGEWIND_VK_FEEDBACK_LOOP=1 turns the loops on there anyway.
     // Intel integrated GPUs (Iris Plus on Mesa ANV, UHD / Iris Xe on Intel's Windows driver) drew them wrong as well:
     // flickering text and UI edges, white slivers in the sky, shredded menu labels (#342, #352, #399); with the copies
-    // all of it went away, and 0.3.1 (copies) never had it. They take the copies too.
-    bool intel_igpu = g_vk.props.vendorID == 0x8086 && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    // all of it went away, and 0.3.1 (copies) never had it. They take the copies too. So does Intel Arc: an A770 on
+    // the Windows driver (101.9175) drew orange seams along triangle edges in the world and none on the title screen,
+    // where no pass loops (#1421).
+    bool intel_gpu = g_vk.props.vendorID == 0x8086;
     // Vega (Renoir, Raven) draws the loops right: with the pipeline libraries off (below) the picture was correct at 45 to
     // 60 fps with the loops on and 8 to 12 fps with the copies (#291).
-    bool gcn_off = ((radv_gcn() && !radv_vega()) || win_legacy || intel_igpu) && !getenv("SAVAGEWIND_VK_FEEDBACK_LOOP");
+    bool gcn_off = ((radv_gcn() && !radv_vega()) || win_legacy || intel_gpu) && !getenv("SAVAGEWIND_VK_FEEDBACK_LOOP");
     bool fbl = !getenv("SAVAGEWIND_VK_NO_FEEDBACK_LOOP") && !gcn_off &&
                has_ext(ep, ne, VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME) &&
                has_ext(ep, ne, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
@@ -854,7 +880,12 @@ static void create_device(void) {
     // RADV from a Mesa before 26.2: the world came out white with them, correct without, whatever the chip (#291, #332:
     // Vega 8 / Renoir and RX 580 on Mesa 25.2.8, an RX 580 on 26.0.8, a Legion Go S on SteamOS). On 26.2 they draw right
     // (RX 560, Renoir, the Steam Deck, RX 7900 XTX, 890M); SAVAGEWIND_VK_GPL=1 turns them on anyway.
-    bool gpl_off = (win_legacy || radv_gfx12() || radv_before_mesa_26_2()) && !getenv("SAVAGEWIND_VK_GPL");
+    // Intel's Windows driver on its integrated GPUs crashed inside igvk64.dll with them, making pipelines in the
+    // precompilation, the pre-warm or the game's start (UHD on driver 101.7080, Iris Xe on 101.7088); without them it
+    // didn't, for both reporters, every time (#1502). SAVAGEWIND_VK_GPL=1 turns them on there anyway.
+    bool intel_igpu_win = drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS &&
+                          g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    bool gpl_off = (win_legacy || radv_gfx12() || radv_before_mesa_26_2() || intel_igpu_win) && !getenv("SAVAGEWIND_VK_GPL");
     bool gpl = !getenv("SAVAGEWIND_VK_NO_GPL") && !gpl_off && has_ext(ep, ne, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) &&
                has_ext(ep, ne, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
     // when each frame reached the display (SAVAGEWIND_LOG_PRESENT, tests: "present timing" below)
@@ -903,6 +934,7 @@ static void create_device(void) {
     }
     LOG("[vk] graphics pipeline libraries %s\n", g_vk.gpl ? "on (shaders compiled apart from the fixed state)"
                                                  : gpl_off && radv_before_mesa_26_2() ? "off (RADV before Mesa 26.2)"
+                                                 : gpl_off && intel_igpu_win ? "off (Intel integrated GPU on Windows, #1502)"
                                                                                       : "off");
     g_vk.feedback_loop = fbl && fbl_have.attachmentFeedbackLoopLayout && lr_have.dynamicRenderingLocalRead;
 #ifdef VK_KHR_unified_image_layouts
@@ -916,7 +948,7 @@ static void create_device(void) {
         if (uil) ext[n_ext++] = VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME;
 #endif
     }
-    LOG("[vk] attachment feedback loops %s\n", gcn_off ? win_legacy ? "off (target copies)" : intel_igpu ? "off on this Intel integrated GPU (target copies)" : "off on this GCN chip (target copies)"
+    LOG("[vk] attachment feedback loops %s\n", gcn_off ? win_legacy ? "off (target copies)" : intel_gpu ? "off on Intel GPUs (target copies)" : "off on this GCN chip (target copies)"
                                                : !g_vk.feedback_loop ? "off (target copies)"
                                                : g_vk.feedback_layout ? "on (feedback loop layout)" : "on");
     // What the driver has of the features asked for below: only those are asked for (a driver refuses the device for
@@ -1580,13 +1612,35 @@ void vk_pipeline_cache_note(bool hit) {
     atomic_store(&pc_new_at, SDL_GetTicks());
 }
 
-// The cache's data into the file name in the cache folder, through a temporary file
-static bool pc_write(VkPipelineCache c, const char *name, size_t *size) {
+// g_vk.cache_lock: pipelines made with a cache hold it shared, the cache's copy alone (above, Intel)
+static pthread_rwlock_t cache_use = PTHREAD_RWLOCK_INITIALIZER;
+static _Atomic int pc_postponed;
+// (testing) SAVAGEWIND_VK_CACHE_SAVE_MS=<n>: the saves along the way every n ms, the lock's test without Intel
+static int save_every_ms(void) {
+    static int v = -1;
+    if (v < 0) v = getenv("SAVAGEWIND_VK_CACHE_SAVE_MS") ? atoi(getenv("SAVAGEWIND_VK_CACHE_SAVE_MS")) : 0;
+    return v;
+}
+
+// The cache's data into the file name in the cache folder, through a temporary file. wait = false (the saves along
+// the way): with the lock it is tried for about 2 s, and otherwise the save waits for its next round rather than
+// hold the pipelines being made back behind it (false, *size 0).
+static bool pc_write(VkPipelineCache c, const char *name, size_t *size, bool wait) {
     PcHeader h;
     pc_header(&h);
     size_t sz = 0;
     uint8_t *buf = NULL;
     VkResult r = VK_INCOMPLETE;
+    *size = 0;
+    if (g_vk.cache_lock) {
+        if (wait) pthread_rwlock_wrlock(&cache_use);
+        else {
+            for (int tries = 0; pthread_rwlock_trywrlock(&cache_use) != 0; tries++) {
+                if (tries == 1000) { atomic_fetch_add(&pc_postponed, 1); return false; }
+                SDL_Delay(2);
+            }
+        }
+    }
     for (int tries = 0; tries < 4 && r == VK_INCOMPLETE; tries++) {  // (pipelines made meanwhile make it grow)
         if (vkGetPipelineCacheData(g_vk.dev, c, &sz, NULL) != VK_SUCCESS || !sz) break;
         sz += sz / 16;
@@ -1595,6 +1649,7 @@ static bool pc_write(VkPipelineCache c, const char *name, size_t *size) {
         if (!buf) break;
         r = vkGetPipelineCacheData(g_vk.dev, c, &sz, buf + sizeof h);
     }
+    if (g_vk.cache_lock) pthread_rwlock_unlock(&cache_use);
     char path[512], tmp[540];
     vk_cache_path(path, sizeof path, name);
     snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, (int)getpid());
@@ -1613,21 +1668,28 @@ static bool pc_write(VkPipelineCache c, const char *name, size_t *size) {
     return ok;
 }
 
-void vk_pipeline_cache_save(void) {
+static void pipeline_cache_save(bool wait) {
     vk_pipeline_cache_wait();  // (at exit: not the device torn down under the load)
     if (pc_off || !g_vk.pcache) return;
     pthread_mutex_lock(&pc_save_lock);
     int news = atomic_exchange(&pc_new, 0);
     if (!news) { pthread_mutex_unlock(&pc_save_lock); return; }
     uint64_t t0 = SDL_GetTicksNS();
+    int postponed = atomic_load(&pc_postponed);
     size_t sz;
-    bool ok = pc_write(g_vk.pcache, "vk_pipelines.bin", &sz);
+    bool ok = pc_write(g_vk.pcache, "vk_pipelines.bin", &sz, wait);
     if (!ok) atomic_fetch_add(&pc_new, news);  // (try again later)
     pc_saved_at = SDL_GetTicks();
-    LOG("[vk] pipeline cache %s: %.1f MB, %d new pipelines, %.0f ms\n", ok ? "saved" : "NOT saved", sz / 1048576.0, news,
-        (SDL_GetTicksNS() - t0) / 1e6);
+    if (!ok && atomic_load(&pc_postponed) != postponed) {
+        static int n;
+        if (n++ < 5) LOG("[vk] pipeline cache save postponed: pipelines are being made (%d so far)\n", atomic_load(&pc_postponed));
+    } else if (!save_every_ms() || !ok)
+        LOG("[vk] pipeline cache %s: %.1f MB, %d new pipelines, %.0f ms\n", ok ? "saved" : "NOT saved", sz / 1048576.0, news,
+            (SDL_GetTicksNS() - t0) / 1e6);
     pthread_mutex_unlock(&pc_save_lock);
 }
+void vk_pipeline_cache_save(void) { pipeline_cache_save(true); }
+void vk_pipeline_cache_save_try(void) { pipeline_cache_save(false); }  // (the saves along the way)
 
 // exec.c, after each library made in the precompiled shaders' cache: hit = it had it
 static _Atomic int pre_new;
@@ -1635,18 +1697,25 @@ void vk_precompiled_cache_note(bool hit) {
     if (!hit) atomic_fetch_add(&pre_new, 1);
 }
 
-// precompile.c, at its end (not written again when nothing in it is new)
-bool vk_precompiled_cache_save(void) {
+// precompile.c, at its end (not written again when nothing in it is new); _try: along the way (pc_write's wait)
+static bool precompiled_cache_save(bool wait) {
     if (pc_off || !g_vk.pcache_pre) return false;
-    if (!atomic_exchange(&pre_new, 0) && vk_precompiled_cache_ok()) return true;
+    int news = atomic_exchange(&pre_new, 0);
+    if (!news && vk_precompiled_cache_ok()) return true;
     pthread_mutex_lock(&pc_save_lock);
     uint64_t t0 = SDL_GetTicksNS();
+    int postponed = atomic_load(&pc_postponed);
     size_t sz;
-    bool ok = pc_write(g_vk.pcache_pre, "vk_precompiled.bin", &sz);
-    LOG("[vk] precompiled shaders %s: %.1f MB, %.0f ms\n", ok ? "saved" : "NOT saved", sz / 1048576.0, (SDL_GetTicksNS() - t0) / 1e6);
+    bool ok = pc_write(g_vk.pcache_pre, "vk_precompiled.bin", &sz, wait);
+    if (!ok && atomic_load(&pc_postponed) != postponed) atomic_fetch_add(&pre_new, news ? news : 1);  // (its next round)
+    else if (!save_every_ms() || !ok)
+        LOG("[vk] precompiled shaders %s: %.1f MB, %.0f ms\n", ok ? "saved" : "NOT saved", sz / 1048576.0, (SDL_GetTicksNS() - t0) / 1e6);
     pthread_mutex_unlock(&pc_save_lock);
     return ok;
 }
+bool vk_precompiled_cache_save(void) { return precompiled_cache_save(true); }
+bool vk_precompiled_cache_save_try(void) { return precompiled_cache_save(false); }
+int vk_cache_save_every_ms(void) { return save_every_ms(); }
 
 static void *pc_saver(void *arg) {
     (void)arg;
@@ -1658,7 +1727,7 @@ static void *pc_saver(void *arg) {
         vk_keylog_flush();  // (shaders.c: the shader key log's)
         if (!atomic_load(&pc_new)) continue;
         uint64_t now = SDL_GetTicks(), quiet = now - atomic_load(&pc_new_at), since = now - pc_saved_at;
-        if ((quiet >= 3000 && since >= 30000) || since >= 120000) vk_pipeline_cache_save();
+        if ((quiet >= 3000 && since >= 30000) || since >= 120000) vk_pipeline_cache_save_try();
     }
     return NULL;
 }
@@ -1669,7 +1738,7 @@ static void *pc_saver(void *arg) {
 // runtime paces the frames itself (runtime/hle/framepace.c), and with FIFO a compositor that slows down (window
 // captured, covered, busy) slows the game with it (4-21 fps with the GPU mostly idle, before the present thread).
 // With G-SYNC / FreeSync, On is the one that lets the display follow the game without tearing (framepace.c keeps the
-// frame rate a little under the refresh rate then).
+// frame rate at most the refresh rate; SAVAGEWIND_VSYNC_MARGIN=1 a little under it).
 static VkPresentModeKHR wanted_present_mode(void) {
     static const VkPresentModeKHR by_vsync[VSYNC_COUNT] = {
         VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_FIFO_RELAXED_KHR,
@@ -1689,6 +1758,12 @@ static const char *present_mode_name(VkPresentModeKHR m) {
          : m == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "fifo relaxed" : m == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate"
          : "other";
 }
+
+// The swapchain's present mode is IMMEDIATE: pictures go out at once, not at a refresh. VSync Off where the surface
+// has no IMMEDIATE (Gamescope on a Steam Deck: mailbox, fifo) still shows each picture at a refresh, and the frame
+// rate is paced to the refresh rate as for Fast (framepace.c on_refresh, #1588).
+static bool g_present_tears;
+bool vk_present_tears(void) { return g_present_tears; }
 
 // The wanted mode, or what comes closest on this surface: Adaptive -> On, Off -> Fast (no waiting either), Fast -> On
 // or Immediate (surfaces without mailbox — Intel's have fifo and immediate — must not land on FIFO: it would queue
@@ -2081,6 +2156,7 @@ static void create_swapchain(void) {
     VkSwapchainKHR old = g_vk.swapchain;
     char modes[128];
     VkPresentModeKHR mode = present_mode(modes, sizeof modes);
+    g_present_tears = mode == VK_PRESENT_MODE_IMMEDIATE_KHR;
     // (MoltenVK, Fast as FIFO: the surface's fewest images - less input delay - unless frame generation queues a pair)
     if (g_vk.moltenvk && mode == VK_PRESENT_MODE_FIFO_KHR && g_settings.vsync == VSYNC_FAST && !g_settings.frame_gen &&
         !getenv("SAVAGEWIND_VK_PRESENT"))
@@ -3266,6 +3342,11 @@ static int fg_mode(void) {
     // (Video > Advanced > Dynamic resolution measured no net gain from frame generation on this machine: leave it off
     // for the rest of the run. The setting is untouched - a reboot gives it a fresh measurement.)
     if (dynamic_fg_disabled()) return FG_OFF;
+    if (g_vk.moltenvk) {  // (MoltenVK can't keep up with it: about 2 fps, #1432)
+        static int warned;
+        if (!warned++) LOG("[fg] frame generation is off on macOS (MoltenVK)\n");
+        return FG_OFF;
+    }
     if (mode == FG_DLSS && !frame_gen_available(FG_DLSS)) {
         static int warned;
         if (!warned++) LOG("[fg] NVIDIA DLSS Frame Generation can't run here: AMD FSR 3 instead\n");
@@ -3583,9 +3664,11 @@ static void present_locked(NvnTexture *t) {
         int iw, ih;
         if (winsize_virtual(&iw, &ih) && (iw != (int)dw || ih != (int)dh)) {
             output_scale(iw, ih, g_settings.wide_view, &os);
+            output_scale_fit_source(iw, ih, src->width, src->height, &os);
             output_scale_screen(dw, dh, iw, ih, &os);
         } else {
             output_scale(dw, dh, g_settings.wide_view, &os);
+            output_scale_fit_source(dw, dh, src->width, src->height, &os);
         }
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh;
         float crop[4] = {(float)os.crop[0], (float)os.crop[1], (float)os.crop[2], (float)os.crop[3]};  // (uv origin, size)
@@ -3850,8 +3933,8 @@ presented:
             g_window_shot_request[0] = 0;
         }
     }
-    {   // F12 (runtime/hle/input.c): every other game image -> build/frames/rec_N.png until F12 again (catches flicker
-        // too short to see; the saves slow the game down meanwhile)
+    {   // Ctrl+F12 (runtime/hle/input.c): every other game image -> build/frames/rec_N.png until Ctrl+F12 again
+        // (catches flicker too short to see; the saves slow the game down meanwhile)
         extern volatile int g_record_frames;
         static int recording;
         if (g_record_frames != recording) {
@@ -3939,7 +4022,12 @@ static void quick_exit_handler(void) {
         rec_drain();
         rec_stop();  // recorder gone before the device-wide wait
         vkDeviceWaitIdle(g_vk.dev);
+#ifndef __linux__
+        // (Linux: not at exit. NVIDIA's NGX library is torn down by then, its own exit handlers having run first, and
+        //  releasing the DLSS feature read a null pointer in NVSDK_NGX_VULKAN_ReleaseFeature: a crash at every quit to
+        //  desktop with DLSS on, #1589. The process ends anyway; the driver frees it.)
         vk_dlss_shutdown();
+#endif
         if (trace) LOG("[vk] exit: saving the pipeline cache\n");
         vk_pipeline_cache_save();
         extern void vk_pso_flush(void);
@@ -4176,4 +4264,47 @@ void backend_present(NvnTexture *t) {
     gpu_lock();
     present_locked(t);
     gpu_unlock();
+}
+
+// (g_vk.pipeline_limit: how many vkCreate*Pipelines calls run at once, 0 no limit)
+static pthread_mutex_t pipe_create_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pipe_create_cond = PTHREAD_COND_INITIALIZER;
+static int pipe_creating;
+static void pipe_create_enter(void) {
+    pthread_mutex_lock(&pipe_create_lock);
+    while (pipe_creating >= g_vk.pipeline_limit) pthread_cond_wait(&pipe_create_cond, &pipe_create_lock);
+    pipe_creating++;
+    pthread_mutex_unlock(&pipe_create_lock);
+}
+static void pipe_create_leave(void) {
+    pthread_mutex_lock(&pipe_create_lock);
+    pipe_creating--;
+    pthread_cond_signal(&pipe_create_cond);
+    pthread_mutex_unlock(&pipe_create_lock);
+}
+
+VkResult vk_create_graphics_pipelines(VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, VkPipeline *out) {
+    bool shared = (g_vk.cache_lock && cache) || g_vk.render_lock;
+    if (shared) pthread_rwlock_rdlock(&cache_use);
+    if (g_vk.pipeline_limit) pipe_create_enter();
+    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, cache, n, ci, NULL, out);
+    if (g_vk.pipeline_limit) pipe_create_leave();
+    if (shared) pthread_rwlock_unlock(&cache_use);
+    return r;
+}
+
+VkResult vk_create_compute_pipelines(VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, VkPipeline *out) {
+    bool shared = (g_vk.cache_lock && cache) || g_vk.render_lock;
+    if (shared) pthread_rwlock_rdlock(&cache_use);
+    if (g_vk.pipeline_limit) pipe_create_enter();
+    VkResult r = vkCreateComputePipelines(g_vk.dev, cache, n, ci, NULL, out);
+    if (g_vk.pipeline_limit) pipe_create_leave();
+    if (shared) pthread_rwlock_unlock(&cache_use);
+    return r;
+}
+
+// g_vk.render_lock (record.c): no pipeline is being made while a pass begins
+void vk_render_lock(bool on) {
+    if (on) pthread_rwlock_wrlock(&cache_use);
+    else pthread_rwlock_unlock(&cache_use);
 }

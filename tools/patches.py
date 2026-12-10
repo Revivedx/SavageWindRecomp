@@ -1326,13 +1326,21 @@ def _game_resource_heap(word, off, which):
     return patch
 
 
-# ... and StarterPackMgr's own heap inside ForResourceL (225 MB, 1.9.0 0x7001209a8c; 20 MB in the mode the csel after
-# it picks), which the resident packs load into: it grows by what ForResourceL grows by.
+# ... and StarterPackMgr's own heap inside ForResourceL (225 MB, 1.9.0 0x7001209a8c), which the resident packs load
+# into: it grows by what ForResourceL grows by. "Quit to Start Screen" makes it again at 20 MB, the mode the csel after
+# it picks (0x7001209a90), for Pack/Title.pack alone: an HD Title.pack (25 MB) did not fit (#1531). That one grows in
+# the same proportion.
 
 def _game_starter_pack(gen, a):
     assert _word(gen, a) == 0x52a1c208, hex(_word(gen, a))  # mov w8, #0xe100000
     return ('{ extern uint64_t rt_game_resource_heap(uint32_t, int); c->x[8] = rt_game_resource_heap(0xe100000, 2); }'
             f'  /* {a:#x}: mov w8, #0xe100000 (StarterPackMgr) */')
+
+
+def _game_starter_pack_title(gen, a):
+    assert _word(gen, a) == 0x52a02809, hex(_word(gen, a))  # mov w9, #0x1400000
+    return ('{ extern uint64_t rt_game_resource_heap(uint32_t, int); c->x[9] = rt_game_resource_heap(0x1400000, 3); }'
+            f'  /* {a:#x}: mov w9, #0x1400000 (StarterPackMgr at the title) */')
 
 
 # The GPU memory pool the models' textures load into (1.9.0 0x700127b6e0: 500 MB, or 400 MB in the mode the csel
@@ -1944,6 +1952,7 @@ PATCHES = {
     'game_resource_s': _game_resource_heap(0xb940ce88, 0xcc, 0),   # ldr w8, [x20, #0xcc]
     'game_resource_l': _game_resource_heap(0xb940ca88, 0xc8, 1),   # ldr w8, [x20, #0xc8]
     'game_starter_pack': _game_starter_pack,
+    'game_starter_pack_title': _game_starter_pack_title,
     'game_ui_heap': _game_heap_pick(0x52a03800, 0, 0x1c00000, 0x3600000),        # mov w0, #0x1c00000
     'game_ui_heap_b': _game_heap_pick(0x52a03600, 0, 0x1b00000, 0x3600000),      # mov w0, #0x1b00000
     'game_havok_heap': _game_heap_pick(0x52a05a03, 3, 0x2d00000, 0x3780000),     # mov w3, #0x2d00000

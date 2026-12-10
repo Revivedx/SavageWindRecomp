@@ -127,6 +127,8 @@ static inline void input_rotate_stick(int32_t *x, int32_t *y, int rot) {
 void act_set(int dev, int id, int host);      // ACT_FOLLOW = restore factory default (not stored); ACT_NONE = nothing
 void act_set2(int dev, int id, int host);     // secondary binding: ACT_NONE = none
 void bind_set2(int dev, int slot, int host);  // secondary Switch/host binding: -1 (pad) / 0 (key) = none
+#define BIND_HOST_DEFAULT (-100)
+void bind_set1(int dev, int slot, int host);  // main binding of a Switch input: -1 (pad) / 0 (key) = none, BIND_HOST_DEFAULT
 bool act_is_default(int id);                  // both sides equal their factory defaults
 bool act_hidden(int id);                      // no code reaches it in the game (or only by a computed number): not on the page
 const char *act_name(int id);                 // what the game does with it, or NULL while unknown
@@ -139,6 +141,10 @@ int act_prompt_host(int dev, int sw);
 // rune is out)
 bool act_asked_within(int id, unsigned ms);
 #define ACT_SPRINT 12  // (the game's action numbers: "Sprint", bindings.c k_act_names)
+#define ACT_LOWER_SHIELD 9  // ("Lower shield": also puts the weapon away)
+#define ACT_CANCEL 14
+#define ACT_CROUCH 17
+void act_jump_swap(bool on);  // the game's Swap jump and cancel, from runtime/hle/input.c: factory pad answers follow it
 bool act_sprint_custom(void);  // Sprint has a binding of its own: the game asks for the action, not for B (toggle sprint)
 bool act_cycle_live(void);  // the game asks about Cycle accelerate (38) every frame: Link rides the Master Cycle Zero
 // The HUD's A prompt: 0 while it isn't shown, else a hash of its label (the same text: the same prompt, in any language)
@@ -154,6 +160,7 @@ void act_reset(void);                         // every action back to the defaul
 uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode));    // actions the keyboard side holds
 uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons);         // ... the controller side holds
 uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host_buttons); // gameplay A/B/X/Y from action bindings
+void act_moving(bool on);                                                    // (Link moving: before act_poll)
 void act_publish(uint64_t keys, uint64_t pads);                             // (bit per action)
 // The controller poll (game thread, once per GetNpadStates): freezes the held / pressed sets the game's queries see.
 // live = false in the game's menus, with the window unfocused or the overlay up: the Switch layer answers then.

@@ -213,15 +213,18 @@ __attribute__((constructor)) static void sampler_start(void) {
 // Where a guest thread's host thread is now (the hang watch's thread dump, runtime/kernel.c): its host stack, the
 // innermost frames, each as a recompiled game function (f_<guest address>+offset) or a module and offset. Nothing is
 // allocated while the thread is suspended (it may hold the heap's lock): the function index is built first.
+// The thread asking is left out, by its id: the loading watch dumps from the game's own main thread, and that compared
+// its real handle with GetCurrentThread's pseudo-handle, never equal, so it suspended itself with the kernel lock held
+// and the whole game froze on a loading screen that had only been slow (#1514: 90 s on a cold start).
 int sampler_thread_where(pthread_t host, char *out, size_t n) {
     extern bool dispatch_host_fn(uintptr_t pc, uint64_t *guest, uintptr_t *off);
     static uint8_t copy[(64u << 10) + 65536];
     uint64_t guest;
     uintptr_t off;
+    HANDLE h = (HANDLE)pthread_gethandle(host);
+    if (!h || GetThreadId(h) == GetCurrentThreadId() || n < 2) return 0;
     (void)dispatch_host_fn(0, &guest, &off);  // (builds the index now, not while a thread is suspended)
     images_list();
-    HANDLE h = (HANDLE)pthread_gethandle(host);
-    if (!h || h == GetCurrentThread() || n < 2) return 0;
     if (SuspendThread(h) == (DWORD)-1) return 0;
     DWORD64 pcs[8];
     int d = 0;

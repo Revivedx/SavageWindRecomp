@@ -374,6 +374,33 @@ static void capture_metadata(void) {
              up_names[up], aa_s, sh_names[sh], dd_names[dd]);
 }
 
+// The game's own autosave switch, a game data flag the save manager reads before it autosaves (the 1.9.0 code
+// around 0x7100d4b2cc and 0x7100d4bd00 returns without saving while it is off). Off for the run: the routes' teleports
+// make the game autosave, and dropping those writes (bench_drops_save) still left them in the game's list of saves,
+// where Load showed an autosave of the run that wasn't on disk (#1330). Only in memory: option.sav keeps the player's.
+static int g_orig_autosave = -1;  // the flag before the run (-1: not changed)
+static void autosave_switch(bool off) {
+    static uint32_t hash;
+    if (!hash) hash = ach_crc32("AutoSaveOnOff");
+    uint64_t obj;
+    bool s32;
+    if (!ach_live_flag(hash, &obj, &s32) || s32) {
+        if (off) LOG("[benchmark] the game's autosave switch wasn't found: its autosaves are only dropped\n");
+        g_orig_autosave = -1;
+        return;
+    }
+    volatile uint8_t *b = (volatile uint8_t *)(uintptr_t)(obj + 0xb);
+    if (off) {
+        if (g_orig_autosave < 0) g_orig_autosave = *b & 1;
+        *b = (uint8_t)(*b & ~1u);
+        LOG("[benchmark] the game's autosave off for the run (was %d)\n", g_orig_autosave);
+    } else if (g_orig_autosave >= 0) {
+        *b = (uint8_t)((*b & ~1u) | (unsigned)g_orig_autosave);
+        LOG("[benchmark] the game's autosave back to %d\n", g_orig_autosave);
+        g_orig_autosave = -1;
+    }
+}
+
 static void save_and_apply_overrides(const BenchConfig *cfg) {
     if (!g_overrides_saved) {
         g_orig_fps_limit = g_settings.fps_limit;
@@ -390,6 +417,7 @@ static void save_and_apply_overrides(const BenchConfig *cfg) {
     }
     // Link safe from enemies and falls on every run, the routes' teleports and the way back included (#1330, #1410)
     g_settings.god_mode = g_settings.no_fall_damage = g_settings.silent_link = true;
+    autosave_switch(true);
     if (cfg->uncap_fps) {
         g_settings.fps_limit = 0;
         g_settings.vsync = VSYNC_OFF;
@@ -487,6 +515,7 @@ static void restore_safety(void) {
     g_settings.no_fall_damage = g_orig_no_fall_damage;
     g_settings.silent_link = g_orig_silent_link;
     g_safety_saved = false;
+    autosave_switch(false);
 }
 
 // (given back 3 s after the run ends, not at once: the frame Link lands from the way back's teleport still counted

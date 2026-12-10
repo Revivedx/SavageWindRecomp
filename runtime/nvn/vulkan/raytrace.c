@@ -1275,11 +1275,15 @@ static void meshes_sweep(void) {
     n_tomb = 0;
 }
 
+// (the mesh table full in the middle of a frame: made again at the next frame's start, #1586)
+static bool reset_wanted;
+static void meshes_reset(void);
 static void new_frame(uint64_t frame) {
     if (ngeo) n_dropped++;  // (captured and never built: no draw asked for the flush)
     cur_frame = frame;
     frame_ns = SDL_GetTicksNS();
     ngeo = vcur = icur = ncam = tris_shadow = 0;
+    if (reset_wanted) reset_wanted = false, meshes_reset();
     as_grow = false;  // (a mesh that found no room last frame and then found some: no reason to grow)
     have_origin = have_scene = have_eye = have_sun = memo_ok = false;
     ring = (ring + 1) % NIDX;
@@ -1313,6 +1317,10 @@ static void meshes_reset(void) {
     LOG("[rt] meshes: all made again (%u kept and %u marks of %u, %u of %u indices, %llu of %llu MB of structures)\n", n_meshes, n_tomb,
         MESH_MAX, pidx_cur, PIDX_CAP, (unsigned long long)(as_cur >> 20), (unsigned long long)(as_arena.size >> 20));
     wait_idle();
+    // (the last frame's reflections, traced again after the water or blended into their history, are recorded later
+    //  in this frame: they would trace its top level, whose meshes are let go here and whose indices and colours the
+    //  new meshes write over at once)
+    late_pending = hist_pending = false;
     for (uint32_t i = 0; i < MESH_CAP; i++) if (meshes[i].key && meshes[i].as) fn.destroy(g_vk.dev, meshes[i].as, NULL);
     for (uint32_t i = 0; i < n_dead; i++) if (dead[i].as) fn.destroy(g_vk.dev, dead[i].as, NULL);  // (their room: the arenas start over)
     n_dead = 0;
@@ -1570,12 +1578,15 @@ static bool capture_(uint64_t frame, uint64_t geo, const float *cam, uint64_t ia
         mesh = mesh_get(geo, iaddr, itype, count, first, inst, opaque);
         if (!mesh && mesh_bad) return false;  // (letting meshes go would not help it)
         if (!mesh) {
-            static uint64_t last, last_room;
+            static uint64_t last_room;
             if (last_room != frame) {  // (meshes not used lately make room first: once a frame, a whole-table pass)
                 last_room = frame;
                 if (meshes_make_room()) mesh = mesh_get(geo, iaddr, itype, count, first, inst, opaque);
             }
-            if (!mesh && last != frame && !after) { last = frame; meshes_reset(); mesh = mesh_get(geo, iaddr, itype, count, first, inst, opaque); }
+            // (still no room: the table is made again at the next frame's start, and this frame's later draws wait.
+            //  Made again here, in the middle of the frame, it lost the device in a shrine with the indirect light on,
+            //  #1586)
+            if (!mesh && !after) reset_wanted = true;
             if (!mesh) { n_full++; return false; }
         }
         lo = mesh->lo, hi = mesh->lo + mesh->nverts - 1;

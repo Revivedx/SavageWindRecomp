@@ -1036,7 +1036,12 @@ bool settings_save_to(const char *path) {
     fprintf(f, "mouse_invert_y = %d\n", g_settings.mouse_invert_y);
     fprintf(f, "pc_gyro = %d\n", g_settings.pc_gyro);
     fprintf(f, "gyro_scene = %d\n", g_settings.gyro_scene);
+    int ms = g_settings.motion_source;
+    fprintf(f, "motion_source = %s\n", g_motion_source_keys[ms >= 0 && ms < MOTION_SOURCE_COUNT ? ms : MOTION_SOURCE_AUTO]);
     fprintf(f, "motion_sensitivity = %.2f\n", g_settings.motion_sens);
+    fprintf(f, "motion_vertical_sensitivity = %.2f\n", g_settings.motion_sens_y);
+    fprintf(f, "motion_lean = %d\n", g_settings.motion_lean ? 1 : 0);
+    if (g_settings.motion_dsu_axes[0]) fprintf(f, "motion_dsu_axes = %s\n", g_settings.motion_dsu_axes);
     static const char *const inv[4] = {"off", "up_down", "left_right", "both"};
     fprintf(f, "motion_invert = %s\n", inv[g_settings.motion_invert & 3]);
     fprintf(f, "button_icons = %s\n", k_icons[g_settings.button_icons >= 0 && g_settings.button_icons < ICONS_COUNT ?
