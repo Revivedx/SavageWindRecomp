@@ -110,10 +110,17 @@ static bool ui_pane_group(Cpu *c, void (*native)(Cpu *), int ax, int ay) {
 // scope is up) cover the 16:9 band, so on a taller window the world showed above and below them, and on a wider one
 // beside them, with HUD at edges pulling the frame's corners out to the window's (#1355). While they're drawn the
 // picture stays at 16:9 with bars (runtime/nvn/output_scale.c), as with Video > Cutscenes at 16:9.
-static _Atomic uint64_t scope_wall_ns;
+// Up for 150 ms after the walls were last drawn, or while they were drawn in one of the game's last few frames: a
+// frame can take longer than the 150 ms. With DLSS frame generation the 16:9 box changed the frame's size, and
+// remaking the feature for it took ~330 ms; the stamp had run out by the next frame, the picture went back to the
+// window's shape, the feature was made again, and the scope flickered between 21:9 and 16:9 at 4.5 fps (#1572).
+static _Atomic uint64_t scope_wall_ns, scope_wall_frame;
 bool ui_scope_frame_up(void) {
     uint64_t t = atomic_load_explicit(&scope_wall_ns, memory_order_relaxed);
-    return t && plat_now_ns() - t < 150000000ull;
+    if (!t) return false;
+    extern uint64_t framepace_game_frame(void);
+    return plat_now_ns() - t < 150000000ull ||
+           framepace_game_frame() - atomic_load_explicit(&scope_wall_frame, memory_order_relaxed) <= 2;
 }
 
 bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
@@ -160,7 +167,11 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
     if (fabsf(output_window_shape() - 1) > 0.005f && ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
         !memcmp((const void *)(uintptr_t)(pane + 0xb8), "P_WallU_00", sizeof "P_WallU_00") &&
         !framepace_menu_ui() && !framepace_map_ui())
+    {
+        extern uint64_t framepace_game_frame(void);
+        atomic_store_explicit(&scope_wall_frame, framepace_game_frame(), memory_order_relaxed);
         atomic_store_explicit(&scope_wall_ns, plat_now_ns(), memory_order_relaxed);
+    }
     bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud ||
                         (g_settings.text_size >= 85 && g_settings.text_size <= 150 && g_settings.text_size != 100);
     if (pane_draw_depth || !native || (!scope_needed && !any_hud_hidden()) ||
