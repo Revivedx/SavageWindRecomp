@@ -63,6 +63,8 @@ typedef struct {
     bool turnip;               // the driver is Mesa's Turnip (Qualcomm Adreno; exec.c ubo_dynamic_mark_stage)
     bool amd_proprietary;      // the driver is AMD's own (Windows; textures.c's cube-compatible rule, #59)
     bool moltenvk;             // the driver is MoltenVK (macOS, on Metal: strict output types, no integer blending)
+    bool cache_lock;           // pipelines made with a cache hold it shared, its copy alone (device.c, Intel, #1587)
+    bool render_lock;          // (testing) no pipeline made while a pass begins (SAVAGEWIND_VK_RENDER_LOCK, #1554)
     int pipeline_limit;        // pipelines made at most this many at once, 0 no limit (vk_create_graphics_pipelines: Intel, #1502)
     bool present_wait;         // VK_KHR_present_id + present_wait on (SAVAGEWIND_LOG_PRESENT: when frames are shown)
     bool hdr_metadata;         // VK_EXT_hdr_metadata: the HDR10 swapchain carries the peak/game nits

@@ -176,17 +176,51 @@ static void inflight_open(int nt) {
     char path[1024], skip_path[1024];
     vk_cache_path(path, sizeof path, "vk_precompile_inflight.bin");
     vk_cache_path(skip_path, sizeof skip_path, "vk_precompile_skip.bin");
+    // (Intel: its crashes were the pipeline cache's copy (device.c cache_lock, #1587), and the compiles in flight then
+    //  were bystanders, 4 to 35 good ones left out a player: the list starts over once with the lock)
+    char suspect_path[1024], cleared_path[1024];
+    vk_cache_path(suspect_path, sizeof suspect_path, "vk_precompile_suspect.bin");
+    vk_cache_path(cleared_path, sizeof cleared_path, "vk_precompile_skip_cleared1");
+    if (g_vk.cache_lock) {
+        FILE *c = fopen(cleared_path, "rb");
+        if (c) fclose(c);
+        else {
+            if (!remove(skip_path)) LOG("[precompile] the compiles left out after a crash are tried again (Intel's crashes were the cache's copy)\n");
+            remove(suspect_path);
+            if ((c = fopen(cleared_path, "wb"))) fclose(c);
+        }
+    }
     FILE *f = fopen(path, "rb");
     if (f) {  // (the last setup didn't return: what it was compiling then)
-        uint64_t id;
-        int n = 0;
-        FILE *s = fopen(skip_path, "ab");
-        while (fread(&id, 8, 1, f) == 1)
-            if (id) { if (s) fwrite(&id, 8, 1, s); n++; }
-        if (s) fclose(s);
+        // Left out only when the same compile was in flight at two crashes: one sighting is as likely a bystander of
+        // a crash elsewhere in the driver, and is kept in vk_precompile_suspect.bin
+        uint64_t *sus = NULL, id;
+        long ns = 0;
+        FILE *s = fopen(suspect_path, "rb");
+        if (s) {
+            fseek(s, 0, SEEK_END);
+            ns = ftell(s) / 8;
+            fseek(s, 0, SEEK_SET);
+            if (ns > 0 && (sus = malloc(8 * (size_t)ns))) ns = (long)fread(sus, 8, (size_t)ns, s);
+            else ns = 0;
+            fclose(s);
+        }
+        int n = 0, nleft = 0;
+        FILE *sk = fopen(skip_path, "ab"), *su = fopen(suspect_path, "ab");
+        while (fread(&id, 8, 1, f) == 1) {
+            if (!id) continue;
+            n++;
+            bool again = false;
+            for (long i = 0; i < ns && !again; i++) again = sus[i] == id;
+            if (again) { if (sk) fwrite(&id, 8, 1, sk); nleft++; }
+            else if (su) fwrite(&id, 8, 1, su);
+        }
+        if (sk) fclose(sk);
+        if (su) fclose(su);
+        free(sus);
         fclose(f);
-        LOG("[precompile] the last setup ended in the middle of %d compiles (the driver stopped it): they are left out "
-            "from now on\n", n);
+        LOG("[precompile] the last setup ended in the middle of %d compiles (the driver stopped it): %d of them were in "
+            "flight at a crash before too and are left out from now on\n", n, nleft);
     }
     free(skip_ids), skip_ids = NULL, nskip = 0;
     if ((f = fopen(skip_path, "rb"))) {
@@ -295,9 +329,10 @@ static void pipe_progress_save(bool *unmarked) {
         remove(path);
         *unmarked = true;
     }
-    extern void vk_pipeline_cache_save(void);
-    vk_pipeline_cache_save();
-    if (g_vk.gpl) vk_precompiled_cache_save();
+    extern void vk_pipeline_cache_save_try(void);
+    extern bool vk_precompiled_cache_save_try(void);
+    vk_pipeline_cache_save_try();  // (along the way: never holding the workers back, device.c pc_write)
+    if (g_vk.gpl) vk_precompiled_cache_save_try();
 }
 static bool pipe_watch(Work *w, pthread_t *th, int nt) {
     static int stall_s = -1;
@@ -311,7 +346,9 @@ static bool pipe_watch(Work *w, pthread_t *th, int nt) {
         if (out == nt) break;
         SDL_Delay(100);
         uint64_t now = SDL_GetTicksNS();
-        if (now - saved_t >= PIPE_SAVE_S * 1000000000ull) saved_t = now, pipe_progress_save(&unmarked);
+        extern int vk_cache_save_every_ms(void);
+        uint64_t every = vk_cache_save_every_ms() ? (uint64_t)vk_cache_save_every_ms() * 1000000ull : PIPE_SAVE_S * 1000000000ull;
+        if (now - saved_t >= every) saved_t = now, pipe_progress_save(&unmarked);
         int d = atomic_load(&w->p->done);
         if (d != last) last = d, last_t = now;
         bool cancel = atomic_load(&w->p->cancel);
