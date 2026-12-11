@@ -11,8 +11,9 @@ for another function other than by a call or a return, and before a patch site (
 
 A flag-setting instruction of a known kind (subtract, add or logic result; 32 or 64 bits) stores its operands in F.a
 and F.b. A reader all of whose reaching definitions are of one kind computes its condition from those operands, so
-`cmp x1, x2; b.lt` becomes a signed compare in C. Instructions whose result is only known packed (CCMP, FCMP, MSR
-NZCV, ADCS) write F.nz, the packed form; a reader whose definitions are of several kinds reads F.nz, and those
+`cmp x1, x2; b.lt` becomes a signed compare in C, and `fcmp s0, s1; b.gt` a compare of two floats (fcmp32/64: the
+operands flushed under FZ first). Instructions whose result is only known packed (CCMP, FCCMP, MSR NZCV, ADCS) write
+F.nz, the packed form; a reader whose definitions are of several kinds reads F.nz, and those
 definitions then also write it.
 
 Unlike TotK Recomp's, a read that can see the flags a callee left (or a patch site's hand-written C) reads them: the
@@ -23,13 +24,13 @@ locals there too. Plan.after_call counts them.
 """
 import re
 
-KIND_DEF = re.compile(r'\b(subs|adds|logic)(32|64)\(c, ')
+KIND_DEF = re.compile(r'\b(subs|adds|logic|fcmp)(32|64)\(c, ')
 CARRY_DEF = re.compile(r'\b(adcs|sbcs)(32|64)\(c, ')
 CARRY_USE = re.compile(r'\b(adc|sbc)(32|64)\(c, ')
 COND = re.compile(r'COND_([A-Z]{2})\(c\)')
 NZ_DEF = re.compile(r'c->nzcv\s*=(?!=)')
 NZ_USE = re.compile(r'c->nzcv(?!\s*=(?!=))')   # (MRS: `c->x[n] = c->nzcv;`)
-KIND_NAME = {'subs': 'sub', 'adds': 'add', 'logic': 'logic'}
+KIND_NAME = {'subs': 'sub', 'adds': 'add', 'logic': 'logic', 'fcmp': 'fcmp'}
 
 ENTRY = 'entry'
 MEM = 'mem'   # kind of a definition the function finds in c->nzcv: a call's, a patch site's

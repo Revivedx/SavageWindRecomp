@@ -19,6 +19,8 @@
 typedef struct NvnPool {
     uint64_t storage, size;
     uint32_t flags;
+    uint32_t nflush, nbflush, ninval;  // (SAVAGEWIND_LOG_POOLS: calls since the last [pools] line, objects.c)
+    uint64_t flush_bytes;
 } NvnPool;
 
 typedef struct NvnTexture {
@@ -125,13 +127,21 @@ typedef struct NvnCmdBuf {
 } NvnCmdBuf;
 void cmdbuf_pool_gone(uint64_t lo, uint64_t hi);  // a memory pool is finalized: lists recorded in it die
 
-// One recorded command: header, the call's integer and float arguments, then copied data.
+// One recorded command: header, the call's integer and float arguments, then copied data (REC_DATA).
+// A short record (cmdbuf.c short_x; only where the backend reads the data through REC_DATA: g_cmd_short_ok) ends its
+// x[] after the arguments its reader uses and has no f[]: hdr is then less than sizeof(CmdRec), and the fields past
+// it are the next record's bytes. On a Steam Deck a draw's records were 760 bytes written on one core and read on
+// another, a tenth of the render thread's time; short, they are about 290.
 typedef struct {
-    uint32_t op, size;  // size includes the header, multiple of 8
+    uint16_t op;        // CMD_*
+    uint16_t hdr;       // bytes before the copied data
+    uint32_t size;      // size includes the header, multiple of 8
     uint64_t x[7];      // x1..x7 of the call
     float f[4];         // s0..s3 of the call
-    uint8_t extra[];
+    uint8_t extra[];    // (a full record's data; REC_DATA for either kind)
 } CmdRec;
+#define REC_DATA(r) ((void *)((uint8_t *)(r) + (r)->hdr))
+extern bool g_cmd_short_ok;  // (cmdbuf.c) set by a backend that reads records' data through REC_DATA
 
 enum {
     CMD_END = 0, CMD_JUMP, CMD_CALL,

@@ -40,6 +40,13 @@ bool plat_guest_commit_sparse_range(uint64_t addr, uint64_t size);
 #endif
 enum { PLAT_PROT_NONE = 0, PLAT_PROT_READ = 1, PLAT_PROT_RW = 3 };
 int plat_protect(uint64_t addr, uint64_t size, int prot);  // 0 on success
+#ifdef __linux__
+// (opt tex_track, runtime/nvn/vulkan/textrack.c sets it) A write to a page it made read-only: the crash handler calls
+// it for SIGSEGV with SEGV_ACCERR, before rt_fault_watch; true: the page is writable again, the write is retried.
+// Signal context: it takes no lock and allocates nothing.
+extern bool (*plat_write_trap)(uint64_t addr);
+bool plat_write_trap_ready(void);  // whether SIGSEGV still goes to the runtime's crash handler (not a library's)
+#endif
 #define PLAT_PAGE 0x4000ull  // largest page size we deal with (macOS 16K; multiple of Windows' 4K)
 // The 4K pages of [addr, addr + size) (in the guest window) written since the last call for them, which the call
 // resets: their addresses into pages (ascending, at most max). -1: not known here (only Windows tracks them: the
@@ -55,7 +62,18 @@ void plat_sleep_until_ns(uint64_t t);      // precise wait for plat_now_ns() >= 
 void plat_wait_until_ns(uint64_t t);       // wait for plat_now_ns() >= t without spinning (the OS timer's precision)
 void plat_thread_realtime(uint64_t period_ns);  // periodic timing thread (vsync): don't coalesce its timers
 void plat_thread_elevate(void);            // latency-critical thread (game main, render, recorder): favor P-cores on hybrid architectures
+void plat_thread_background(void);         // work no frame waits for (whole pipelines compiled ahead): the lowest priority
 int plat_cpu_count(void);       // logical processors this process may run on (its affinity, after plat_cpu_placement)
+int plat_core_count(void);      // physical cores among them (0: not known on this system)
+// Whether a thread that waits for work a few microseconds away spins for it before it sleeps (the recorder thread,
+// ksync.c's condition waits), when no setting says. Spinning needs a processor nothing else wants: with fewer than 6
+// logical processors there is none (as before), and with 4 cores or fewer the processors beyond the cores are the
+// working threads' SMT siblings. On the Steam Deck (4 cores, 8 threads, 15 W for CPU and GPU together) the two spins
+// were 16% of the process's CPU time and gave no frame rate: 75.2-75.7 fps with them, 75.2-75.5 without.
+static inline bool plat_spin_default(void) {
+    int cores = plat_core_count();
+    return plat_cpu_count() >= 6 && !(cores > 0 && cores <= 4);
+}
 void plat_cpu_placement(void);  // (game start) one logical processor per core where plat_one_per_core_default says
 // Whether the game runs on one logical processor per core when SAVAGEWIND_ONE_PER_CORE doesn't say (cores: physical
 // cores the process may use, logical: its logical processors). Measured on Windows with a Ryzen 5 5600X: against all

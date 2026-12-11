@@ -295,6 +295,8 @@ class SynthModule(gen.Module):
         self.setjmps, self.sites, self.patches = set(), {}, {}
         self.locals = locals_
         self.entry_flags = {}
+        self.regabi, self.reg_ret, self.wants, self.pass1, self.plt = False, True, {}, False, {}
+        self.disp_fwd, self.measure_liveness = False, False
 
 
 def patch_text(label):
@@ -304,21 +306,32 @@ def patch_text(label):
     return f
 
 
-def generate(words, starts, patches, setjmp, longjmp, locals_):
+def generate(words, starts, patches, setjmp, longjmp, locals_, regabi=False, reg_ret=True):
     m = SynthModule(words, locals_)
     m.setjmps = {setjmp}
     m.patches = {a: patch_text(t) for a, t in patches.items()}
+    m.regabi, m.reg_ret, m.disp_fwd = regabi, reg_ret, regabi
     hle = {longjmp: 'longjmp'}
     out = ['#include "cpu.h"', '#include <setjmp.h>', 'jmp_buf *rt_setjmp_slot(Cpu *c, uint64_t gbuf);',
            'void hle_longjmp(Cpu *c);']
-    out += [f'void {gen.fname(s)}(Cpu *c);' for s in starts]
+    out += [f'uint64_t {gen.fname(s)}(Cpu *c, GFN_PARAMS);' if regabi else f'void {gen.fname(s)}(Cpu *c);'
+            for s in starts]
+    if regabi:   # (gen.generate's first pass)
+        m.pass1 = True
+        for i, s in enumerate(starts):
+            end = starts[i + 1] if i + 1 < len(starts) else m.hi
+            labels, ext, tables = m.scan(s, end)
+            labels |= {t for p, t in patches.items() if s <= p < end}
+            m.emit_function(s, end, labels, tables, hle)
+        m.pass1 = False
     for i, s in enumerate(starts):
         end = starts[i + 1] if i + 1 < len(starts) else m.hi
         labels, ext, tables = m.scan(s, end)
         labels |= {t for p, t in patches.items() if s <= p < end}
         out += m.emit_function(s, end, labels, tables, hle)
     out.append('const uint64_t fn_addrs[] = {' + ', '.join(hx(s) for s in starts) + '};')
-    out.append('const GuestFn fn_ptrs[] = {' + ', '.join(gen.fname(s) for s in starts) + '};')
+    out.append('const GuestFn fn_ptrs[] = {' + ', '.join(('(GuestFn)' if regabi else '') + gen.fname(s)
+                                                       for s in starts) + '};')
     out.append(f'const int fn_count = {len(starts)};')
     return '\n'.join(out) + '\n', m.stats
 
@@ -411,10 +424,23 @@ void fnprof_hit(uint64_t addr, uint64_t lr, uint64_t x0) { (void)addr; (void)lr;
 uint64_t rt_ticks(void) { return 0; }
 void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) { (void)c; fprintf(stderr, "brk %x at %llx\n", imm, (unsigned long long)pc); exit(3); }
 void rt_udf(Cpu *c, uint64_t pc) { (void)c; fprintf(stderr, "udf at %llx\n", (unsigned long long)pc); exit(3); }
+void rt_loop_preempt(Cpu *c) { c->preempt = 0; }  // (runtime/kernel.c: no other thread waits here)
+#if SW_REGABI
+uint64_t rt_dispatch(Cpu *c, GFN_PARAMS) {  // (runtime/dispatch.c: the slots get the Cpu's values)
+    (void)a0_, (void)a1_, (void)a2_, (void)a3_, (void)a4_;
+    for (int i = 0; i < fn_count; i++) if (fn_addrs[i] == c->pc) return ((GuestFnR)fn_ptrs[i])(c, REGABI_CPU(c));
+    fprintf(stderr, "dispatch to %llx\n", (unsigned long long)c->pc); exit(3);
+}
+uint64_t rt_dispatch_r(Cpu *c, GFN_PARAMS) {  // (runtime/dispatch.c: the slots as the caller hands them)
+    for (int i = 0; i < fn_count; i++) if (fn_addrs[i] == c->pc) return ((GuestFnR)fn_ptrs[i])(c, a0_, a1_, a2_, a3_, a4_);
+    fprintf(stderr, "dispatch to %llx\n", (unsigned long long)c->pc); exit(3);
+}
+#else
 void rt_dispatch(Cpu *c) {
     for (int i = 0; i < fn_count; i++) if (fn_addrs[i] == c->pc) { fn_ptrs[i](c); return; }
     fprintf(stderr, "dispatch to %llx\n", (unsigned long long)c->pc); exit(3);
 }
+#endif
 void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {  // (test_locals.py intr: SVC_STUB)
     (void)pc;
     if (imm != 0x7f) { fprintf(stderr, "svc %x\n", imm); exit(3); }
@@ -469,7 +495,11 @@ int main(int argc, char **argv) {
         c.x[30] = 0x72fffff000ull;  // (STOP)
         c.sp = in.sp;
         c.nzcv = in.nzcv;
+#if SW_REGABI
+        GUEST_CALL(fn_ptrs[in.k], &c);
+#else
         fn_ptrs[in.k](&c);
+#endif
         uint32_t crc = 0xffffffffu;
         for (uint64_t i = 0; i < size; i++) crc = crc_tab[(crc ^ ((uint8_t *)data)[i]) & 0xff] ^ (crc >> 8);
         for (int i = 0; i < 31; i++) printf("%llx ", (unsigned long long)c.x[i]);
@@ -487,6 +517,7 @@ def main():
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--reg-locals', type=int, default=gen.regs.LOCALS)
     ap.add_argument('--no-callee-saved-trust', action='store_true')
+    ap.add_argument('--regabi', action='store_true')   # also gen.py --regabi (and --no-reg-ret)
     ap.add_argument('--show', type=int, default=10)
     args = ap.parse_args()
     r = random.Random(args.seed)
@@ -514,13 +545,17 @@ def main():
                                   os.path.join(ROOT, 'runtime')]
     loc = gen.Locals(args.reg_locals, not args.no_callee_saved_trust)
     exes = {}
-    for mode, lc in (('off', None), ('locals', loc)):
-        text, stats = generate(words, starts, patches, ext['SETJMP'], ext['LONGJMP'], lc)
+    modes = [('off', None, False, True), ('locals', loc, False, True)]
+    if args.regabi:
+        modes += [('regabi', loc, True, True), ('regabi-noret', loc, True, False)]
+    for mode, lc, rab, rret in modes:
+        text, stats = generate(words, starts, patches, ext['SETJMP'], ext['LONGJMP'], lc, rab, rret)
         src = os.path.join(work, f'fns_{mode}.c')
         with open(src, 'w') as f:
             f.write(text)
         exe = os.path.join(work, f'harness_{mode}' + ('.exe' if os.name == 'nt' else ''))
-        subprocess.check_call([cc] + flags_c + ['-o', exe, os.path.join(work, 'harness.c'), src])
+        subprocess.check_call([cc] + flags_c + (['-DSW_REGABI=1'] if rab else []) +
+                              ['-o', exe, os.path.join(work, 'harness.c'), src])
         exes[mode] = exe
         if lc:
             print('locals:', {k: v for k, v in sorted(stats.items()) if k.startswith(('local_', 'flag_', 'reg_'))})

@@ -22,7 +22,7 @@ from pathlib import Path
 
 
 def function(source, name):
-    match = re.search(r'^static [^;{}]*?\b' + re.escape(name) + r'\([^;{}]*\)\s*\{', source, re.M)
+    match = re.search(r'^(?:static )?[^;{}]*?\b' + re.escape(name) + r'\([^;{}]*\)\s*\{', source, re.M)
     brace = match.end() - 1
     depth, pos = 1, brace + 1
     while depth:
@@ -32,6 +32,10 @@ def function(source, name):
 
 
 def line(source, prefix):
+    # (a declaration exec_memory.c shares since #1216 has lost its 'static': found either way, made static again here)
+    if prefix not in source and prefix.startswith('static '):
+        i = source.index('\n' + prefix[len('static '):]) + 1
+        return 'static ' + source[i:source.index('\n', i)]
     i = source.index(prefix)
     return source[i:source.index('\n', i)]
 
@@ -47,10 +51,12 @@ typedef struct { uint64_t addr, size; } Range;
 static struct { Range ubuf[6][18]; } st;
 static int opts_value;
 static int stage_cpu_opts(void) { return opts_value; }
+static int vk_cpu_opts(void) { return opts_value; }  // (exec_memory.c's name for it since #1216)
+static void tex_track_gpu_range(uint64_t lo, uint64_t hi) { (void)lo, (void)hi; }  // (opt tex_track, textrack.c)
 @DECLS@
 @FUNCS@
 
-static void reset(void) {  // (the lines of vk_exec_reset that clear the set)
+static void reset(void) {  // (the lines of vk_mem_reset, called by vk_exec_reset, that clear the set)
     ngw = 0;
     gw_gen++;
     gw_lo = ~0ull;
@@ -160,8 +166,8 @@ int main(void) {
 
 
 def build(src, mutate=None):
-    reset = src[src.index('void vk_exec_reset(void) {'):]
-    assert 'memset(gw_blocks, 0, sizeof gw_blocks);' in reset[:reset.index('\n}\n')], 'vk_exec_reset no longer clears the bitmap'
+    reset = src[src.index('void vk_mem_reset(void) {' if 'void vk_mem_reset(void) {' in src else 'void vk_exec_reset(void) {'):]
+    assert 'memset(gw_blocks, 0, sizeof gw_blocks);' in reset[:reset.index('\n}\n')], 'the reset no longer clears the bitmap'
     decls = ['#define GW_MAX 4096',
              line(src, 'static struct { uint64_t lo, hi; } gw[GW_MAX];'),
              line(src, 'static int ngw;'),
@@ -208,6 +214,9 @@ def main():
     ap.add_argument('--self-check', action='store_true')
     a = ap.parse_args()
     src = Path(a.exec).read_text()
+    mem = Path(a.exec).with_name('exec_memory.c')  # (the guest-memory path moved there, #1216)
+    if mem.exists():
+        src += '\n' + mem.read_text()
     with tempfile.TemporaryDirectory() as tmp:
         code, out = run(build(src), tmp)
         print(out.strip().splitlines()[-1] if out.strip() else out)

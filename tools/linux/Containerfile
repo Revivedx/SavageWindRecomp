@@ -19,7 +19,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc \
     && echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-21 main" > /etc/apt/sources.list.d/llvm.list \
     && apt-get update \
-    && apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 \
+    # (libclang-rt: the profile runtime an instrumented build links, make PGO=gen)
+    && apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 libclang-rt-21-dev \
     && rm -rf /var/lib/apt/lists/* \
     && for t in clang clang++ ld.lld llvm-ar llvm-nm llvm-ranlib llvm-strip; do ln -sf $t-21 /usr/bin/$t; done
 # Python 3.12 for the PyInstaller helper (tools/linux/gen_helper.sh): python-build-standalone's build from GitHub, the
