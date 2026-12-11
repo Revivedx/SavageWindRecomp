@@ -62,6 +62,19 @@ PAD_QUERY = ('a9be7bfd a9014ff4 910003fd 7100a43f 90000008/9f00001f 91000108/ffc
 OPT_TWO_SITES = ('opt_two_redraw', 'opt_two_select', 'opt_two_state', 'opt_two_decide', 'opt_two_after', 'opt_two_row_state', 'opt_two_update_control', 'opt_two_initial_control', 'opt_two_left', 'opt_two_right', 'opt_two_text', 'opt_two_help', 'opt_two_pane_calc')
 
 SITES = [
+
+    # Inventory's armor popup: the two equip/remove builders share the three-row button layout.
+    Site('equip_set_open', 'code', 'f95b2663 f9427108 d63f0100 aa1303e0 a9414ff4 a8c27bfd 17fffc86', 2),
+    Site('equip_set_layout_equip', 'code', '5400000c/ff00001f 71000b1f 54000000/ff00001f 1e231000 d63f0100 d2800bc9 5286db88 2a1f03e0 f2c00b89 f8286a69 94000000/fc000000 2a0003f6', 0),
+    Site('equip_set_layout_remove', 'code', '5400000c/ff00001f 71000b1f 54000000/ff00001f 1e231000 d63f0100 d2800bc9 5286db88 2a1f03e0 f2c00b89 f8286a69 94000000/fc000000 2a0003f5', 0),
+    Site('equip_set_text_equip', 'code', 'd10203a2 a93c63a8 94000000/fc000000 90000000/9f00001f 91266000 d10183a1 d10203a2 94000000/fc000000 f95b3a60', 2),
+    Site('equip_set_text_remove', 'code', '9100c3e2 a90067e8 94000000/fc000000 90000000/9f00001f 91266000 910043e1 9100c3e2 94000000/fc000000 f95b3a60', 2),
+    Site('equip_set_choose', 'code', 'b9404688 51016508 7100191f 54000008/ff00001f d0004409 9109a129 1000008a 3868692b', 0),
+    Site('equip_set_answer', 'code', '94000000/fc000000 36000000/fff8001f 94000000/fc000000 51000c08 7100251f 54000008/ff00001f f00044c9 9106e929', 2),
+    Site('inventory_preview_owner', 'ref', '90000008/9f00001f 91000108/ffc003ff f9400114 b4000014/ff00001f f95b1660 94000000/fc000000 b81fc3a0 d10013a1 aa1403e0', 1),
+    Site('inventory_equip_preview', 'code', 'a9be7bfd a9014ff4 910003fd 90000008/9f00001f aa0003f4 f9453d08 aa0103f3 f9400100 94000000/fc000000 b4000000/ff00001f b9401a60', 0),
+    Site('pouch_equip_armor', 'code', 'a9bd7bfd a90157f6 a9024ff4 910003fd 9100a013 aa0003f4 2a0203f5 aa1303e0 2a0103f6', 0),
+    Site('armor_series', 'code', '90000003/9f00001f 90000002/9f00001f 91173c42 f9422c63 52800024 14000000/fc000000 f0002c42 910f5042', 0),
     # Text writer's elapsed-time accumulation (dialogue Fast multiplier).
     Site('dialogue_fast_tick', 'code', '1f000820 bd404a6a bd005660 f9401a68 2a1503f6 2a1503fb 1e204148 8b354515', 0),
     # While MessageDialog is revealing text, the native fast-reveal path is gated by a button.
@@ -761,6 +774,9 @@ SITES = [
 # second group it turns it without the game's camera inversion options. Without the pause System page's sites it
 # has no Achievements button (Achievements are still in Options).
 OPTIONAL_GROUPS = [
+    ('equip_set_open', 'equip_set_layout_equip', 'equip_set_layout_remove', 'equip_set_text_equip',
+     'equip_set_text_remove', 'equip_set_choose', 'equip_set_answer', 'pouch_equip_armor', 'armor_series',
+     'inventory_equip_preview', 'inventory_preview_owner'),
     ('native_history_tick', 'native_history_focus', 'native_history_mode', 'native_history_open',
      'native_history_pick', 'native_history_button', 'native_history_accept'),
     ('history_pause_poll', 'history_title_update', 'history_slot_info', 'history_save_manager', 'history_dialog_row',
@@ -914,6 +930,17 @@ KNOWN = {
         'quick_drop_tick': 0x7000e68168,
         'quick_drop_actor_call': 0x7001223f50,
         'player_drop_forbidden': 0x7000cc0334,
+        'equip_set_open': 0x7000e409ac,
+        'equip_set_layout_equip': 0x7000e5835c,
+        'equip_set_layout_remove': 0x7000e58984,
+        'equip_set_text_equip': 0x7000e586a8,
+        'equip_set_text_remove': 0x7000e58cc8,
+        'equip_set_choose': 0x7000e59984,
+        'equip_set_answer': 0x7000e40a28,
+        'pouch_equip_armor': 0x7000d96fd8,
+        'inventory_equip_preview': 0x7000e3c2d0,
+        'inventory_preview_owner': 0x7001e15fb8,
+        'armor_series': 0x700108d000,
         'actor_info_lookup': 0x700108dc0c,
         'actor_info_has_tag': 0x700108e7a0,
         'pouch_discard': 0x7000d9784c,

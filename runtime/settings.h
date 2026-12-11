@@ -158,6 +158,7 @@ typedef struct {
     bool disable_keyboard;     // Controls: ignore keyboard gameplay inputs for controller-only play (hle/input.c)
     int gpu;             // Vulkan adapter index from the startup log; -1: automatic (restart required)
     bool quick_replace_chests;  // native full-inventory replacement when opening chests (1.9.0)
+    bool equip_armor_sets;     // offer Equip Set in the armor inventory
     bool quick_replace_ground;  // native full-inventory replacement for loose/ground equipment (1.9.0)
     int day_cycle_length; // multiple of the original 24-minute day/night cycle
     int rain_frequency, storm_frequency;  // FORECAST_*

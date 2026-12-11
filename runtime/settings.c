@@ -556,6 +556,7 @@ void settings_load(void) {
             g_settings.quick_replace_ground = on;
         }
         else if (!strcmp(key, "quick_replace_chests")) g_settings.quick_replace_chests = atoi(val) != 0;
+        else if (!strcmp(key, "equip_armor_sets")) g_settings.equip_armor_sets = atoi(val) != 0;
         else if (!strcmp(key, "quick_replace_ground")) g_settings.quick_replace_ground = atoi(val) != 0;
         else if (!strcmp(key, "day_cycle_length")) {
             char *end;
@@ -1084,6 +1085,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "disable_keyboard = %d\n", g_settings.disable_keyboard);
     fprintf(f, "quick_replace_chests = %d\n", g_settings.quick_replace_chests);
     fprintf(f, "quick_replace_ground = %d\n", g_settings.quick_replace_ground);
+    fprintf(f, "equip_armor_sets = %d\n", g_settings.equip_armor_sets);
     fprintf(f, "day_cycle_length = %d\n", g_settings.day_cycle_length);
     fprintf(f, "rain_frequency = %s\n", k_forecast_frequency[g_settings.rain_frequency]);
     fprintf(f, "storm_frequency = %s\n", k_forecast_frequency[g_settings.storm_frequency]);

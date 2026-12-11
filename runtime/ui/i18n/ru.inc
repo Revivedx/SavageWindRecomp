@@ -1854,3 +1854,5 @@ T("Clear keyboard bindings", "Очистить привязки клавиату
 T("Keyboard bindings cleared.", "Привязки клавиатуры очищены.")
 T("Finer ambient occlusion", "Улучшенное фоновое затенение")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "Добавляет экранное фоновое затенение на основе горизонта (GTAO) по глубине сцены для чётких контактных теней в углах, под травой и вокруг объектов.")
+T("Equip Set", "Надеть комплект")
+T("Show Equip Set in the armor menu when you own matching pieces for at least two slots.", "Показывает «Надеть комплект» в меню брони, если у вас есть части одного комплекта для двух или более ячеек.")

@@ -1881,6 +1881,46 @@ def _camera_leave(gen, a):
             f'  /* {a:#x}: ldr x0, [x8] (Camera::leave: clear pending crouch state) */')
 
 
+
+# The armor popup has a native three-row layout for other items. On armor its
+# middle row becomes Equip Set. Keep the usual Equip/Remove and Cancel answers.
+def _equip_set_open(gen, a):
+    assert _word(gen, a) == 0xd63f0100  # blr x8
+    return ('{ extern void rt_equip_set_open(Cpu *, uint64_t); extern void rt_equip_set_enable(Cpu *); '
+            'rt_equip_set_open(c, c->x[19]); '
+            f'c->pc = c->x[8]; c->x[30] = {a + 4:#x}ull; rt_dispatch(c); rt_equip_set_enable(c); }}')
+
+
+def _equip_set_layout(gen, a):
+    assert _word(gen, a) == 0x5400022c  # b.gt to two-row layout
+    target = gen.lift(a).target
+    return ('{ extern int rt_equip_set_menu(uint64_t); '
+            f'if (COND_GT(c) && !rt_equip_set_menu(c->x[19])) goto L_{target:x}; }}')
+
+
+def _equip_set_text(gen, a):
+    w = _word(gen, a)
+    assert w in (0x9400b0a6, 0x9400af1e)
+    dest = gen.lift(a).target
+    return (f'{{ extern void f_{dest:x}(Cpu *); extern int rt_equip_set_menu(uint64_t); '
+            'extern void rt_equip_set_text(uint64_t); '
+            'if (rt_equip_set_menu(c->x[19])) rt_equip_set_text(c->x[2]); '
+            f'c->x[30] = {a + 4:#x}ull; f_{dest:x}(c); }}')
+
+
+def _equip_set_choose(gen, a):
+    assert _word(gen, a) == 0xb9404688  # ldr w8, [x20, #0x44]
+    return ('{ extern void rt_equip_set_choose(uint64_t, uint32_t); '
+            'c->x[8] = LD32(c->x[20] + 0x44); rt_equip_set_choose(c->x[19], c->x[8]); }')
+
+
+def _equip_set_answer(gen, a):
+    assert _word(gen, a) == 0x9400627c
+    dest = gen.lift(a).target
+    return (f'{{ extern void f_{dest:x}(Cpu *); extern void rt_equip_set_answer(Cpu *, uint64_t); '
+            f'c->x[30] = {a + 4:#x}ull; f_{dest:x}(c); rt_equip_set_answer(c, c->x[19]); }}')
+
+
 PATCHES = {
     'silent_link': _silent_link,
     'enemy_hp_numbers': _enemy_hp_numbers,
@@ -1945,6 +1985,13 @@ PATCHES = {
     'opt_back_call': _opt_back,
     'dialogue_fast_tick': _dialogue_fast_tick,
     'dialogue_reveal': _dialogue_reveal,
+    'equip_set_open': _equip_set_open,
+    'equip_set_layout_equip': _equip_set_layout,
+    'equip_set_layout_remove': _equip_set_layout,
+    'equip_set_text_equip': _equip_set_text,
+    'equip_set_text_remove': _equip_set_text,
+    'equip_set_choose': _equip_set_choose,
+    'equip_set_answer': _equip_set_answer,
     'dialog_texts': _dialog_texts,
     'dialog_back': _dialog_back,
     'title_update': _title_tick,
