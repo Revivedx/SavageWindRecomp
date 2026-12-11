@@ -904,10 +904,19 @@ static bool gw_add(uint64_t lo, uint64_t hi) {  // false: no room
 #define GW_RECENT 1024  // (by the store's start: fetch and store start at the same address)
 static struct { uint64_t lo, hi, seq; } gw_recent[GW_RECENT];
 static inline uint32_t gw_recent_slot(uint64_t lo) { return (uint32_t)((lo >> 4) * 0x9E3779B1u) >> 22; }
-// A storing shader not yet done on the GPU writes all of [lo, hi): one whose storage range starts at lo
+// A storing shader not yet done on the GPU writes all of [lo, hi): one whose storage range starts at lo. (Render
+// thread.) The driver is asked how far the GPU is only for a store of a submission already handed over and not yet
+// seen done: vkGetSemaphoreCounterValue is a system call on Linux (RADV), and asked for every such fetch it cost the
+// Steam Deck's render thread ~3 ms a frame at Hyrule Castle (87 -> 74 fps). A store of the list being recorded is
+// pending; one at or before the last completed value seen is done (the counter only grows).
 static inline bool gw_pending_covers(uint64_t lo, uint64_t hi) {
     const __typeof__(gw_recent[0]) *e = &gw_recent[gw_recent_slot(lo)];
-    return e->lo == lo && hi <= e->hi && e->seq > vk_completed_seq();
+    if (e->lo != lo || hi > e->hi) return false;
+    if (e->seq >= vk_pending_seq()) return true;
+    static uint64_t done;
+    if (e->seq <= done) return false;
+    done = vk_completed_seq();
+    return e->seq > done;
 }
 
 static void gsnap_gpu_note(int stage);
