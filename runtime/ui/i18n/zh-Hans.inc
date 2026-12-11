@@ -1906,3 +1906,9 @@ T("File picker failed to open", "无法打开文件选择窗口")
 T("Type or paste the path of the .nup file below instead.", "请在下方输入或粘贴 .nup 文件的路径。")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "可以不用文件夹，而用一个包含你自己游戏副本的 NUP 文件（.nup），版本 %s，不含 DLC 或两个都含。如果游戏分成多个文件（更新、DLC），只要它们与此文件放在一起就会全部读取。")
 T("Or a NUP file", "或一个 NUP 文件")
+
+// Live motion device status.
+T("Active motion device", "")
+T("The sensor currently supplying motion; changes with the controller in use.", "")
+T("No motion sensor", "")
+T("DSU (%s)", "")

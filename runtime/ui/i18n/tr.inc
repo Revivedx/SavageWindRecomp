@@ -1901,3 +1901,9 @@ T("File picker failed to open", "Dosya seçici açılamadı")
 T("Type or paste the path of the .nup file below instead.", "Bunun yerine .nup dosyasının yolunu aşağıya yazın veya yapıştırın.")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "Klasör yerine: kendi oyun kopyanızın olduğu bir NUP dosyası (.nup), sürüm %s, DLC'siz ya da iki DLC ile. Oyun birkaç dosyaya bölünmüşse (güncelleme, DLC), bu dosyanın yanındalarsa hepsi okunur.")
 T("Or a NUP file", "Ya da bir NUP dosyası")
+
+// Live motion device status.
+T("Active motion device", "")
+T("The sensor currently supplying motion; changes with the controller in use.", "")
+T("No motion sensor", "")
+T("DSU (%s)", "")

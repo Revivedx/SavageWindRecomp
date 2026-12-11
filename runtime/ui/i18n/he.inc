@@ -1905,3 +1905,9 @@ T("File picker failed to open", "בורר הקבצים לא נפתח")
 T("Type or paste the path of the .nup file below instead.", "במקום זאת, הקלידו או הדביקו למטה את הנתיב של קובץ ה-.nup.")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "במקום תיקייה: קובץ NUP (.nup) עם עותק המשחק שלכם, גרסה %s, בלי DLC או עם שניהם. אם המשחק מחולק לכמה קבצים (העדכון, ה-DLC), כולם נקראים כשהם ליד הקובץ הזה.")
 T("Or a NUP file", "או קובץ NUP")
+
+// Live motion device status.
+T("Active motion device", "")
+T("The sensor currently supplying motion; changes with the controller in use.", "")
+T("No motion sensor", "")
+T("DSU (%s)", "")

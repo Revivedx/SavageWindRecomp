@@ -1906,3 +1906,9 @@ T("File picker failed to open", "De bestandskiezer kon niet worden geopend")
 T("Type or paste the path of the .nup file below instead.", "Typ of plak hieronder het pad van het .nup-bestand.")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "In plaats van een map: een NUP-bestand (.nup) met je eigen kopie van het spel, versie %s, zonder DLC of met beide. Is het spel over meer bestanden verdeeld (de update, de DLC), dan worden ze allemaal gelezen als ze naast dit bestand staan.")
 T("Or a NUP file", "Of een NUP-bestand")
+
+// Live motion device status.
+T("Active motion device", "")
+T("The sensor currently supplying motion; changes with the controller in use.", "")
+T("No motion sensor", "")
+T("DSU (%s)", "")

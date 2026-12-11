@@ -1906,3 +1906,9 @@ T("File picker failed to open", "파일 선택 창을 열지 못했습니다")
 T("Type or paste the path of the .nup file below instead.", "대신 아래에 .nup 파일의 경로를 입력하거나 붙여 넣으세요.")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "폴더 대신 직접 가진 게임 사본이 든 NUP 파일(.nup)을 사용할 수 있습니다. 버전 %s, DLC가 없거나 둘 다 있는 것입니다. 게임이 여러 파일(업데이트, DLC)로 나뉘어 있으면 이 파일 옆에 있을 때 모두 읽습니다.")
 T("Or a NUP file", "또는 NUP 파일")
+
+// Live motion device status.
+T("Active motion device", "")
+T("The sensor currently supplying motion; changes with the controller in use.", "")
+T("No motion sensor", "")
+T("DSU (%s)", "")
