@@ -666,10 +666,15 @@ static void create_device(void) {
     {
         VkPhysicalDeviceMemoryProperties memory;
         vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &memory);
+        uint64_t local = 0;
         for (uint32_t i = 0; i < memory.memoryHeapCount; i++) {
+            if ((memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && memory.memoryHeaps[i].size > local)
+                local = memory.memoryHeaps[i].size;
             LOG("[vk] memory heap %u: %llu MB, flags %#x\n", i,
                 (unsigned long long)(memory.memoryHeaps[i].size >> 20), memory.memoryHeaps[i].flags);
         }
+        // On integrated GPUs this is the device-local carve-out, which is fine for the overlay's total.
+        perfmon_set_vram_total(local >> 20);
         for (uint32_t i = 0; i < memory.memoryTypeCount; i++) {
             LOG("[vk] memory type %u: heap %u, flags %#x\n", i,
                 memory.memoryTypes[i].heapIndex, memory.memoryTypes[i].propertyFlags);

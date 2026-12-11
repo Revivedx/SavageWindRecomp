@@ -31,6 +31,7 @@ void perfmon_generated_frame(void);        // a generated frame was presented (v
 void perfmon_snapshot(PerfStats *out);     // the latest numbers (machine numbers refresh twice a second)
 bool perfmon_position(float out[3]);       // render thread: Link's position copy now; false when unavailable
 void perfmon_set_gpu_hint(const char *n);  // the Vulkan device's name: which GPU to report
+void perfmon_set_vram_total(uint64_t mb);  // largest Vulkan device-local heap, fallback when sensors have no total
 #ifdef __linux__
 void perfmon_set_gpu_drm(int major, int minor);  // selected Vulkan device's render (or primary) node
 #endif
