@@ -310,6 +310,7 @@ typedef struct {
                              // when it hits something (runtime/improved_horse.c, runtime/sure_footed.c)
     bool collectibles_map_koroks;   // Korok seeds not found yet on the game's map (runtime/collectibles_map.c)
     bool collectibles_map_shrines;  // shrines not found yet on the game's map (runtime/collectibles_map.c)
+    bool collectibles_map_bosses;   // overworld mini-bosses not defeated yet on the game's map (runtime/collectibles_map.c)
     bool show_all_places;    // every shrine, tower, lab and stable on the map (runtime/place_display.c)
     bool map_clear_rate;     // the map's completion percentage before the game is cleared (runtime/assists.c)
     bool cook_great_success;  // every dish cooked at a pot is a great success (assists.c rt_cook_great_success)
@@ -436,7 +437,7 @@ static inline bool settings_quick_replace(void) {
     return g_settings.quick_replace_chests || g_settings.quick_replace_ground;
 }
 static inline bool settings_collectibles_map(void) {
-    return g_settings.collectibles_map_koroks || g_settings.collectibles_map_shrines;
+    return g_settings.collectibles_map_koroks || g_settings.collectibles_map_shrines || g_settings.collectibles_map_bosses;
 }
 
 void settings_load(void);
