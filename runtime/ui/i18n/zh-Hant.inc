@@ -1850,3 +1850,8 @@ T("Clear keyboard bindings", "清除鍵盤設定")
 T("Keyboard bindings cleared.", "已清除所有鍵盤設定。")
 T("Finer ambient occlusion", "更精細的環境光遮蔽")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "依據場景深度加入螢幕空間地平線環境光遮蔽（GTAO），在角落、草叢下方與物件周圍呈現清晰的接觸陰影。")
+
+// Live motion device status.
+T("Active motion device", "")
+T("The sensor currently supplying motion; changes with the controller in use.", "")
+T("No motion sensor", "")

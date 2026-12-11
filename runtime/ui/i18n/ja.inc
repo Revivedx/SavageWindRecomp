@@ -1850,3 +1850,8 @@ T("Clear keyboard bindings", "キーボード割り当てをすべて解除")
 T("Keyboard bindings cleared.", "キーボードの割り当てを解除しました。")
 T("Finer ambient occlusion", "高精度アンビエントオクルージョン")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "シーン深度からスクリーンスペースの地平線ベース AO（GTAO）を追加し、角や草の下、物体の周囲にくっきりとした接地影を描きます。")
+
+// Live motion device status.
+T("Active motion device", "")
+T("The sensor currently supplying motion; changes with the controller in use.", "")
+T("No motion sensor", "")

@@ -374,6 +374,24 @@ static bool steam_virtual(SDL_Gamepad *p) {
     return p && (SDL_GetGamepadVendor(p) == VALVE_VENDOR || SDL_GetGamepadSteamHandle(p));
 }
 
+// Steam's Linux virtual pad can retain the real pad's USB ids. Match a unique hidden sensor
+// with those ids even when a handheld's virtual controller is also connected. Never guess
+// between two identical pads, or borrow an external sensor for the handheld's own controls.
+static SDL_Gamepad *steam_sensor_match(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
+    if (!in_use) return NULL;
+    uint16_t vendor = SDL_GetGamepadVendor(in_use), product = SDL_GetGamepadProduct(in_use);
+    if (!vendor || !product || vendor == VALVE_VENDOR) return NULL;
+    SDL_Gamepad *match = NULL;
+    for (int i = 0; i < n; i++) {
+        SDL_Gamepad *p = pads[i];
+        if (p == in_use || !pad_sensors(p) || !input_pad_sensor_only(p) || steam_virtual(p)) continue;
+        if (SDL_GetGamepadVendor(p) != vendor || SDL_GetGamepadProduct(p) != product) continue;
+        if (match) return NULL;
+        match = p;
+    }
+    return match;
+}
+
 // The controllers changed (one connected, gone or now in use, or two found to be twins): which one's sensors to take
 void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
     int mode = g_settings.motion_source;
@@ -391,6 +409,8 @@ void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
                 if (motion_pads_twins(id, SDL_GetGamepadID(pads[i]))) want = pads[i], why = PAD_TWIN;
                 else if (input_pad_sensor_only(pads[i])) steam = pads[i], nsteam++;
             }
+            if (!want && steam_virtual(in_use))
+                want = steam_sensor_match(in_use, pads, n), why = want ? PAD_STEAM : PAD_NONE;
             // Steam Input's only gamepad in use and one controller it hides with sensors: that one, before any press
             // (with more - the Deck's own controls and a DualSense - the presses tell which is behind which)
             if (!want && nsteam == 1 && nvirtual == 1 && steam_virtual(in_use))

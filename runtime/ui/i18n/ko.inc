@@ -1850,3 +1850,8 @@ T("Clear keyboard bindings", "키보드 지정 지우기")
 T("Keyboard bindings cleared.", "키보드 지정을 모두 지웠습니다.")
 T("Finer ambient occlusion", "세밀한 앰비언트 오클루전")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "장면 깊이에서 화면 공간 수평선 기반 앰비언트 오클루전(GTAO)을 추가해 모서리, 풀 아래, 물체 주변에 선명한 접촉 그림자를 만듭니다.")
+
+// Live motion device status.
+T("Active motion device", "")
+T("The sensor currently supplying motion; changes with the controller in use.", "")
+T("No motion sensor", "")

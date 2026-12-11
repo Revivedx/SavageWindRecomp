@@ -6,6 +6,8 @@
 #include "../runtime/hle/motion.c"
 
 Settings g_settings = {.motion_sens = 1, .motion_sens_y = 1};
+uint64_t rt_log_bytes;
+void rt_log_capped(void) { abort(); }
 static uint64_t clock_ns = 1000000000ull;
 uint64_t plat_now_ns(void) { return clock_ns; }
 static bool in_apparatus;
@@ -218,6 +220,47 @@ static void steam_hidden(void) {
     printf("Steam Input: its hidden controllers opened for their sensors, Valve's and Nintendo's kept hidden PASS\n");
 }
 
+// A handheld and an external pad both have Steam virtual controllers. Only the external
+// pad's unique physical sensor may match its ids; an unrelated or identical second pad is not guessed.
+static SDL_JoystickID sensor_test_pad(uint16_t vendor, uint16_t product, bool sensors) {
+    SDL_VirtualJoystickSensorDesc sensor[] = {{SDL_SENSOR_GYRO, 120}, {SDL_SENSOR_ACCEL, 120}};
+    SDL_VirtualJoystickDesc desc = {0};
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.vendor_id = vendor, desc.product_id = product;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT, desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
+    desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
+    desc.name = "Motion association test";
+    desc.nsensors = sensors ? 2 : 0, desc.sensors = sensors ? sensor : NULL;
+    SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+    assert(id);
+    return id;
+}
+
+static void steam_sensor_identity(void) {
+    assert(SDL_Init(SDL_INIT_GAMEPAD));
+    nhidden = 1, hidden[0].vendor = 0x2dc8, hidden[0].product = 0x6012;
+    SDL_JoystickID ids[] = {
+        sensor_test_pad(0x2dc8, 0x6012, false),  // external Steam virtual pad
+        sensor_test_pad(0x28de, 0x12fd, false), // handheld Steam virtual pad
+        sensor_test_pad(0x2dc8, 0x6012, true),  // physical external sensor
+        sensor_test_pad(0x054c, 0x0ce6, true),  // unrelated sensor
+        sensor_test_pad(0x2dc8, 0x6012, true),  // a second identical pad: ambiguous
+    };
+    SDL_Gamepad *pads[5];
+    for (int i = 0; i < 5; i++) { pads[i] = SDL_OpenGamepad(ids[i]); assert(pads[i]); }
+    assert(steam_sensor_match(pads[0], pads, 4) == pads[2]);
+    assert(steam_sensor_match(pads[1], pads, 4) == NULL); // return to the handheld's fallback
+    assert(steam_sensor_match(pads[0], pads, 2) == NULL); // disconnected external sensor
+    assert(steam_sensor_match(pads[0], pads, 5) == NULL); // do not guess between identical pads
+    nhidden = 0;
+    assert(steam_sensor_match(pads[0], pads, 4) == NULL); // only a sensor hidden by Steam
+    for (int i = 0; i < 5; i++) { SDL_CloseGamepad(pads[i]); assert(SDL_DetachVirtualJoystick(ids[i])); }
+    SDL_Quit();
+    printf("Steam Input sensor identity: external, handheld, disconnected and ambiguous PASS\n");
+}
+
 static void dsu_axes(void) {
     snprintf(g_settings.motion_dsu_axes, sizeof g_settings.motion_dsu_axes, "pitch roll -yaw");
     dsu_axes_parse();
@@ -256,6 +299,7 @@ int main(void) {
     clock_speed();
     apparatus_pose();
     twins_found();
+    steam_sensor_identity();
     steam_hidden();
     dsu_axes();
     scaled_accel();

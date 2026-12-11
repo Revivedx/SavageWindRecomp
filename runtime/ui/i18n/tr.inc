@@ -1845,3 +1845,8 @@ T("Finer ambient occlusion", "Daha ince ortam perdelemesi")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "Köşelerde, çimlerin altında ve nesnelerin çevresinde keskin temas gölgeleri için sahne derinliğinden ekran uzayı ufuk tabanlı ortam perdelemesi (GTAO) ekler.")
 T("Sun contact shadows", "Güneş temas gölgeleri")
 T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "Nesnelerin temas ettiği yerlerde küçük güneş gölgeleri: Link'in, eşyaların ve taşların altında. Kapalı: yalnızca oyunun kendi gölgeleri.")
+
+// Live motion device status.
+T("Active motion device", "")
+T("The sensor currently supplying motion; changes with the controller in use.", "")
+T("No motion sensor", "")

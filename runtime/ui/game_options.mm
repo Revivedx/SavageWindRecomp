@@ -1706,6 +1706,23 @@ void build_items(void) {
         else snprintf(buf, sizeof buf, "%s", tr("No motion sensors. Shrines tilt with the keys or the mouse."));
         return (const char *)buf;
     };
+    // A visible status row, not only the Motion source row's focus-dependent description.
+    v.push_back(button(P_CONTROLS, "Active motion device", "The sensor currently supplying motion; changes with the controller in use.",
+                       nullptr, A_NONE, 0));
+    v.back().label = [](const Item &, int) -> const char * {
+        static char buf[160];
+        MotionStatus st;
+        motion_status(&st);
+        if (st.source == MOTION_FROM_CONTROLLER) snprintf(buf, sizeof buf, "%s", st.name);
+        else if (st.source == MOTION_FROM_DSU) {
+            const char *endpoint = getenv("SAVAGEWIND_DSU_ENDPOINT");
+            snprintf(buf, sizeof buf, "DSU (%s)", endpoint && *endpoint ? endpoint : "127.0.0.1:26760");
+        }
+        else if (st.source == MOTION_FROM_DECK) snprintf(buf, sizeof buf, "%s", tr("the Steam Deck's controller"));
+        else if (st.source == MOTION_FROM_DEVICE) snprintf(buf, sizeof buf, "%s", tr("the handheld's own sensors"));
+        else snprintf(buf, sizeof buf, "%s", tr(st.off ? "Off" : "No motion sensor"));
+        return buf;
+    };
     v.push_back(choice(P_CONTROLS, "Button icons",
                        "The buttons the game's prompts show. Automatic: the device you used last. A controller's icons: "
                        "those while you play with a controller, keys while you use the keyboard.",
