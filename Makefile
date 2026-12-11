@@ -333,7 +333,7 @@ $(B)/rt/nvn/smaa_data.o: $(B)/inc/smaa_hlsl.inc
 # The game files' sizes and CRC-32s (tools/game_file_hashes.py: hashes only) as C bytes for runtime/game_file_check.c
 $(B)/inc/game_files_%.inc: runtime/data/game_files_%.bin
 	@mkdir -p $(dir $@)
-	od -An -v -tx1 $< | sed -e 's/^ *//' -e 's/  */,0x/g' -e 's/^/0x/' -e 's/$$/,/' > $@
+	od -An -v -tx1 $< | sed -e 's/^ *//' -e 's/ *$$//' -e '/^$$/d' -e 's/  */,0x/g' -e 's/^/0x/' -e 's/$$/,/' > $@
 $(B)/rt/game_file_check.o: $(B)/inc/game_files_1.9.0.inc
 $(B)/rt/game_file_check.o: RTFLAGS += -I$(B)/inc
 $(B)/rt/nvn/smaa_data.o: RTFLAGS += -I$(B)/inc -Ithird_party/smaa/Textures
