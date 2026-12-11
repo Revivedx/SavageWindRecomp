@@ -39,6 +39,7 @@
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static PerfStats g_stats;
 static char g_gpu_hint[96];
+static uint64_t g_vram_total_mb;  // Vulkan heap fallback, protected by g_lock
 #ifdef __linux__
 static int g_gpu_drm_major = -1, g_gpu_drm_minor = -1;  // protected by g_lock, like the name
 #endif
@@ -737,6 +738,7 @@ static void *sampler(void *arg) {
 #endif
         last = now;
         pthread_mutex_lock(&g_lock);
+        if (s.vram_total_mb < 0 && g_vram_total_mb) s.vram_total_mb = (float)g_vram_total_mb;
         PerfStats keep = g_stats;
         g_stats = s;
         memcpy(g_stats.frame_ms, keep.frame_ms, sizeof keep.frame_ms);
@@ -744,6 +746,12 @@ static void *sampler(void *arg) {
         plat_sleep_until_ns(plat_now_ns() + 500000000ull);
     }
     return NULL;
+}
+
+void perfmon_set_vram_total(uint64_t mb) {
+    pthread_mutex_lock(&g_lock);
+    g_vram_total_mb = mb;
+    pthread_mutex_unlock(&g_lock);
 }
 
 void perfmon_set_gpu_hint(const char *n) {
