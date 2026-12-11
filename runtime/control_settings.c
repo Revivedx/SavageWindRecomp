@@ -49,7 +49,7 @@ static const Setting settings[] = {
     F(shrine_stick_sens, .1, 10), I(shrine_stick_invert, 0, 3, "off|up_down|left_right|both"),
     I(button_icons, 0, ICONS_COUNT - 1, "auto|keyboard|xbox|playstation|nintendo|steamdeck"),
     I(button_layout, 0, BUTTON_LAYOUT_COUNT - 1, "auto|nintendo|swap_ab|xbox|swap_xy|gamecube"),
-    B(async_shaders), B(precompile_shaders), B(dlss_download), B(xess_download), B(quick_sort), B(quick_drop), B(quick_replace_chests), B(quick_replace_ground), B(discord_rpc), B(achievements), B(achievement_rewards), B(autosave_achievements), I(ach_popup_style, 0, ACH_POPUP_COUNT - 1, "classic|steam|playstation|xbox"), B(ach_progress_popups), B(manual_reward_claim),
+    B(async_shaders), B(precompile_shaders), B(dlss_download), B(xess_download), B(quick_sort), B(quick_drop), B(quick_replace_chests), B(quick_replace_ground), B(equip_armor_sets), B(discord_rpc), B(achievements), B(achievement_rewards), B(autosave_achievements), I(ach_popup_style, 0, ACH_POPUP_COUNT - 1, "classic|steam|playstation|xbox"), B(ach_progress_popups), B(manual_reward_claim),
     I(day_cycle_length, DAY_CYCLE_DEFAULT, DAY_CYCLE_MAX, NULL),
     I(rain_frequency, FORECAST_NORMAL, FORECAST_ALWAYS, "normal|less|more|never|always"),
     I(storm_frequency, FORECAST_NORMAL, FORECAST_ALWAYS, "normal|less|more|never|always"),

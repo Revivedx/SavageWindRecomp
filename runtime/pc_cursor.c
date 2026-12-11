@@ -1736,6 +1736,8 @@ static bool quantity_pointer(Cpu *c,uint64_t screens,unsigned count) {
 }
 
 void rt_pc_cursor_manager(Cpu *c, uint64_t activate, uint64_t bounds) {
+    extern void rt_equip_set_preview_tick(Cpu *);
+    rt_equip_set_preview_tick(c);
     // Restore only our one-call confirm pulse. Some screens retain the last action while input is idle.
     if(injected_manager) {
         if(ptr(injected_manager)&&LD32(injected_manager+0x10)==1)ST32(injected_manager+0x10,saved_action);

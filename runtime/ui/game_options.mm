@@ -95,7 +95,7 @@ const uint32_t GAME_CAMERA_Y = 1, GAME_CAMERA_X = 2, GAME_GYRO = 4, GAME_CAMERA_
                GAME_VOICE_BUTTON = 11, GAME_VOICE_LEVEL = 12, GAME_VR = 13;
 const uint32_t MSG_BASE = 9000;  // this file's message ids: MSG_BASE + item * 256 + part (the game's are 0000-0100)
 enum { MSG_TITLE = 0, MSG_DESC = 1, MSG_BUTTON = 2, MSG_KEY = 3, MSG_PAD = 4, MSG_VALUE = 16 };
-enum { MSG_TITLE_QUIT = 1, MSG_QUIT_QUESTION, MSG_QUIT_DESKTOP, MSG_QUIT_START, MSG_PAUSE_ACH, MSG_ACH_TITLE };  // (storage ids below MSG_BASE)
+enum { MSG_TITLE_QUIT = 1, MSG_QUIT_QUESTION, MSG_QUIT_DESKTOP, MSG_QUIT_START, MSG_PAUSE_ACH, MSG_ACH_TITLE, MSG_EQUIP_SET };  // (storage ids below MSG_BASE)
 
 // Row object (0x98 bytes, FUN_7100d1d828): +0x00 screen, +0x50 entry, +0x54 on/off, +0x58 value, +0x5c max,
 // +0x60 min, +0x64 button state, +0x68 flag type
@@ -1407,6 +1407,10 @@ void build_items(void) {
                        "Choose equipment to drop when its inventory is full while picking up loose gear, then receive the new item. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_replace_ground; },
                        [](const Item &, int x) { g_settings.quick_replace_ground = x; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Equip Set",
+                       "Show Equip Set in the armor menu when you own matching pieces for at least two slots.",
+                       [](const Item &) { return (int)g_settings.equip_armor_sets; },
+                       [](const Item &, int x) { g_settings.equip_armor_sets = x != 0; }, 0));
     v.push_back(toggle(P_GAMEPLAY, "Achievement rewards",
                        "Some achievements give items, once for each playthrough.",
                        [](const Item &) { return (int)g_settings.achievement_rewards; },
@@ -2538,7 +2542,7 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text 
                                             "Day/night cycle length", "Rain frequency", "Thunderstorm frequency",
                                             "Rain intensity", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick replacement from chests",
-                                            "Quick replacement from ground",
+                                            "Quick replacement from ground", "Equip Set",
                                             "Show the map completion rate", "Discord Rich Presence", "Achievements", "Achievement rewards", "Autosave after an achievement",
                                             "Achievement popup style", "Achievement progress popups",
                                             "Manual achievement reward claim"};
@@ -3443,6 +3447,10 @@ extern "C" void rt_quit_dialog_texts(uint64_t msg, uint64_t left, uint64_t right
     // (left: the lower button, 0x5a, the cursor's and B's; right: the upper one, 0x5b)
     put_text(MSG_QUIT_START, tr("Start screen"), left);
     put_text(MSG_QUIT_DESKTOP, tr("Desktop"), right);
+}
+
+extern "C" void rt_equip_set_text(uint64_t out) {
+    put_text(MSG_EQUIP_SET, tr("Equip Set"), out);
 }
 
 extern "C" int rt_quit_dialog_back(void) { return g_quit_dialog != 0; }

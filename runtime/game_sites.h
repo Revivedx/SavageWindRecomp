@@ -11,6 +11,17 @@
     X(opt_two_text)            /* native Options message-to-layout text setter */                                    \
     X(opt_two_help)            /* native row description update */                                                   \
     X(opt_two_pane_calc)       /* verified local transform/dirty-bit contract */                                      \
+    X(equip_set_open) \
+    X(equip_set_layout_equip) \
+    X(equip_set_layout_remove) \
+    X(equip_set_text_equip) \
+    X(equip_set_text_remove) \
+    X(equip_set_choose) \
+    X(equip_set_answer) \
+    X(inventory_preview_owner) \
+    X(inventory_equip_preview) \
+    X(pouch_equip_armor) \
+    X(armor_series) \
     X(screen_mgr)              /* ScreenMgr *: +0x28 screen count, +0x30 screen pointers by id */                      \
     X(beast_focus_axes)                                                                                                \
     X(beast_focus_linear)                                                                                              \
