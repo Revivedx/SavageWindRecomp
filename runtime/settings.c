@@ -120,6 +120,7 @@ Settings g_settings = {
     .color_lut_strength = 100,
     .haze = 100,
     .haze_low = -1,
+    .volumetric_fog = false,
     .bloom = 100,
     .depth_of_field = true,
     .map_zoom_blur = true,
@@ -881,6 +882,7 @@ void settings_load(void) {
             int v = atoi(val);
             g_settings.haze_low = v >= 0 && v < HAZE_MIN ? v : -1;
         }
+        else if (!strcmp(key, "volumetric_fog")) g_settings.volumetric_fog = atoi(val) != 0;
         else if (!strcmp(key, "bloom")) {
             int v = atoi(val);
             // backward compat: old files have 0/1; treat 1 as 100
@@ -1291,6 +1293,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "menu_remember_pos = %d\n", g_settings.menu_remember_pos ? 1 : 0);
     fprintf(f, "haze = %d\n", g_settings.haze);
     if (g_settings.haze_low >= 0) fprintf(f, "haze_low = %d\n", g_settings.haze_low);  // (only when the player wrote it)
+    fprintf(f, "volumetric_fog = %d\n", g_settings.volumetric_fog ? 1 : 0);
     fprintf(f, "bloom = %d\n", g_settings.bloom);
     fprintf(f, "depth_of_field = %d\n", g_settings.depth_of_field ? 1 : 0);
     fprintf(f, "map_zoom_blur = %d\n", g_settings.map_zoom_blur ? 1 : 0);

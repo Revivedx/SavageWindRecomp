@@ -282,6 +282,7 @@ typedef struct {
     int draw_distance;   // DRAWDIST_*: how far placed actors are kept (runtime/draw_distance.c)
     int haze;            // the air's haze, percent of the game's (services/fs.c haze_patch; from the next start)
     int haze_low;           // savagewind.ini only (#915): a haze below the menu's 75 %, 0-74 (the sky turns teal); -1 unset
+    bool volumetric_fog;    // height-aware atmospheric fog and sun scattering from scene depth (vulkan/exec.c, off by default)
     int bloom;              // the glow around bright light, percent (off: 0; 100: the game's bloom; 0-200)
     bool depth_of_field;    // the distance blur over far pixels (off: its draw is skipped: vulkan/exec.c)
     bool ambient_occlusion; // quarter-res HBAO contact shadows (off: AO + blur cleared to 1.0: vulkan/exec.c)
