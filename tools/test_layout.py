@@ -398,7 +398,8 @@ def main():
         want = sorted(b + off for off in fns[n].values())
         check(got == want, f'{n}: generated functions at base + symbol ({[hex(a) for a in got]})')
         chunk = open(os.path.join(gen, n, f'{n}_000.c')).read()
-        check(all(f'void f_{a:x}(Cpu *c)' in chunk for a in want), f'{n}: functions named by address')
+        check(all(re.search(rf'void f_{a:x}\((Cpu \*c|CPU_ARG|CPU_OWN|CPU_OWN_FP)\)', chunk) for a in want),
+              f'{n}: functions named by address')
     check(f'game_module_count = {len(lay)};' in c, 'layout.c module count')
     check('game_version[] = "";' in c and 'game_site_count = 0;' in c, 'layout.c without game sites (--no-sites)')
     r = run('gen.py', 'layout', exefs, os.path.join(root, 'nosites'), ok=False)

@@ -4,11 +4,34 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "benchopt.h"
 #include "ksync.h"
 #include "nvn.h"
 #include "cbreg.h"
 
 #define JUMP_RESERVE (sizeof(CmdRec) + 8)
+
+// Short records (nvn.h CmdRec): for each command, one more than the number of x[] its readers use (0: a full record).
+// From runtime/nvn/vulkan/exec.c exec_list and what it hands a record to (draw, bind_changes, lst_op); no command
+// listed here reads f[]. benchopt.h short_cmds turns them off.
+#define SX(n) ((n) + 1)
+static const uint8_t short_x[CMD_COUNT] = {
+    [CMD_END] = SX(0), [CMD_CALL] = SX(1), [CMD_BARRIER] = SX(1), [CMD_UI_SCOPE] = SX(1),
+    [CMD_BIND_PROGRAM] = SX(1), [CMD_BIND_BLEND] = SX(0), [CMD_BIND_CHANNEL_MASK] = SX(0), [CMD_BIND_COLOR] = SX(0),
+    [CMD_BIND_DEPTH_STENCIL] = SX(0), [CMD_BIND_MULTISAMPLE] = SX(0), [CMD_BIND_POLYGON] = SX(0),
+    [CMD_BIND_VERTEX_ATTRIB] = SX(1), [CMD_BIND_VERTEX_STREAM] = SX(1), [CMD_BIND_VERTEX_BUFFERS] = SX(2),
+    [CMD_BIND_UNIFORM_BUFFERS] = SX(3), [CMD_BIND_STORAGE_BUFFERS] = SX(3), [CMD_BIND_TEXTURES] = SX(3),
+    [CMD_BIND_IMAGES] = SX(3), [CMD_BIND_TEXTURES_DEFERRED] = SX(4),
+    [CMD_SET_TEXTURE_POOL] = SX(1), [CMD_SET_SAMPLER_POOL] = SX(1), [CMD_SET_RENDER_TARGETS] = SX(1),
+    [CMD_SET_VIEWPORTS] = SX(2), [CMD_SET_SCISSORS] = SX(2), [CMD_SET_DEPTH_RANGES] = SX(2), [CMD_SET_BLEND_COLOR] = SX(0),
+    [CMD_SET_STENCIL] = SX(7), [CMD_SET_PRIMITIVE_RESTART] = SX(2), [CMD_SET_DEPTH_CLAMP] = SX(1),
+    [CMD_SET_RASTERIZER_DISCARD] = SX(1), [CMD_SET_COPY_STRIDES] = SX(2),
+    [CMD_DRAW_ARRAYS] = SX(7), [CMD_DRAW_ELEMENTS] = SX(7), [CMD_UPDATE_UNIFORM_BUFFER] = SX(4),
+};
+bool g_cmd_short_ok;
+static inline uint32_t hdr_size(uint32_t op) {
+    return g_cmd_short_ok && OPT_ON(SHORT_CMDS) && op < CMD_COUNT && short_x[op] ? 8u * short_x[op] : (uint32_t)sizeof(CmdRec);
+}
 
 // What the game sees and where the records go are kept apart. The game sizes command memory for the GPU commands
 // real NVN writes, and the records here are larger: BOTW 1.8.2 measures each display list by recording it once
@@ -263,10 +286,11 @@ NVN(nvnCommandBufferFinalize) {
 }
 NVN(nvnCommandBufferSetDebugLabel) { (void)c; }
 
-static CmdRec *raw_rec(uint64_t at, uint32_t op, uint32_t size) {
+static CmdRec *raw_rec(uint64_t at, uint32_t op, uint32_t hdr, uint32_t size) {
     CmdRec *r = (CmdRec *)(uintptr_t)at;
-    memset(r, 0, sizeof *r);
-    r->op = op;
+    memset(r, 0, hdr);
+    r->op = (uint16_t)op;
+    r->hdr = (uint16_t)hdr;
     r->size = size;
     return r;
 }
@@ -276,7 +300,7 @@ static void use_block(NvnCmdBuf *cb, int i, uint64_t want) {
     HBlock b = shadow_block(cb->shadow, i, want);
     uint64_t h = (uint64_t)(uintptr_t)b.mem;
     if (cb->recording && cb->mem) {  // (rec_cost always leaves JUMP_RESERVE free for this)
-        CmdRec *j = raw_rec(cb->mem + cb->used, CMD_JUMP, sizeof(CmdRec));
+        CmdRec *j = raw_rec(cb->mem + cb->used, CMD_JUMP, sizeof(CmdRec), sizeof(CmdRec));
         j->x[0] = h;
     }
     cb->block = i;
@@ -326,12 +350,12 @@ NVN(nvnCommandBufferSetCommandMemoryCallbackEnabled) { (void)c; }
 
 // Append a host record without touching guest command-memory accounting.
 static CmdRec *host_rec(NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
-    uint32_t size = (uint32_t)((sizeof(CmdRec) + extra + 7) & ~7u);
+    uint32_t hdr = hdr_size(op), size = (hdr + extra + 7) & ~7u;
     if (cb->used + size + JUMP_RESERVE > cb->size) {
         uint64_t want = size + JUMP_RESERVE;
         use_block(cb, cb->block + 1, want > cb->size * 2 ? want : cb->size * 2);
     }
-    CmdRec *r = raw_rec(cb->mem + cb->used, op, size);
+    CmdRec *r = raw_rec(cb->mem + cb->used, op, hdr, size);
     cb->used += size;
     return r;
 }
@@ -391,8 +415,8 @@ NVN(nvnCommandBufferBeginRecording) {
     NvnCmdBuf *cb = cb_of(A(0));
     TL("record %llx (lr %llx)", (unsigned long long)A(0), (unsigned long long)c->x[30]);
     cb->recording = true;
-    rec_cost(c, cb, CMD_BARRIER, 0, 0);  // makes sure memory exists; the list starts here
-    cb->start = cb->mem + cb->used - sizeof(CmdRec);
+    CmdRec *first = rec_cost(c, cb, CMD_BARRIER, 0, 0);  // makes sure memory exists; the list starts here
+    cb->start = (uint64_t)(uintptr_t)first;
 }
 NVN(nvnCommandBufferEndRecording) {
     NvnCmdBuf *cb = cb_of(A(0));
@@ -413,15 +437,19 @@ static Snap snap(Cpu *c) {
 }
 static CmdRec *record(Cpu *c, uint32_t op, uint32_t extra, Snap *s) {
     CmdRec *r = rec(c, cb_of(s->x[0]), op, extra);
-    memcpy(r->x, s->x + 1, sizeof r->x);
-    memcpy(r->f, s->f, sizeof r->f);
+    if (r->hdr == sizeof(CmdRec)) {
+        memcpy(r->x, s->x + 1, sizeof r->x);
+        memcpy(r->f, s->f, sizeof r->f);
+    } else {
+        memcpy(r->x, s->x + 1, r->hdr - 8u);  // (a short record: the arguments its reader uses)
+    }
     return r;
 }
 // record with a copy of `len` bytes from the guest pointer in argument `arg`
 static CmdRec *record_copy(Cpu *c, uint32_t op, int arg, uint32_t len) {
     Snap s = snap(c);
     CmdRec *r = record(c, op, len, &s);
-    if (s.x[arg] && len) memcpy(r->extra, (void *)(uintptr_t)s.x[arg], len);
+    if (s.x[arg] && len) memcpy(REC_DATA(r), (void *)(uintptr_t)s.x[arg], len);
     return r;
 }
 #define PLAIN(name, op) NVN(name) { Snap s = snap(c); record(c, op, 0, &s); }
@@ -447,7 +475,7 @@ NVN(nvnCommandBufferBindVertexBuffer) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_VERTEX_BUFFERS, 16, &s);
     r->x[0] = s.x[1]; r->x[1] = 1;
-    memcpy(r->extra, &s.x[2], 16);
+    memcpy(REC_DATA(r), &s.x[2], 16);
 }
 // (cmd, stage, first, count, const NVNbufferRange*)
 NVN(nvnCommandBufferBindUniformBuffers) { record_copy(c, CMD_BIND_UNIFORM_BUFFERS, 4, (uint32_t)A(3) * 16); }
@@ -455,14 +483,14 @@ NVN(nvnCommandBufferBindUniformBuffer) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_UNIFORM_BUFFERS, 16, &s);
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
-    memcpy(r->extra, &s.x[3], 16);
+    memcpy(REC_DATA(r), &s.x[3], 16);
 }
 NVN(nvnCommandBufferBindStorageBuffers) { record_copy(c, CMD_BIND_STORAGE_BUFFERS, 4, (uint32_t)A(3) * 16); }
 NVN(nvnCommandBufferBindStorageBuffer) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_STORAGE_BUFFERS, 16, &s);
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
-    memcpy(r->extra, &s.x[3], 16);
+    memcpy(REC_DATA(r), &s.x[3], 16);
 }
 // (cmd, stage, first, count, const handle*)
 NVN(nvnCommandBufferBindTextures) { record_copy(c, CMD_BIND_TEXTURES, 4, (uint32_t)A(3) * 8); }
@@ -472,14 +500,14 @@ NVN(nvnCommandBufferBindTexture) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_TEXTURES, 8, &s);
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
-    memcpy(r->extra, &s.x[3], 8);
+    memcpy(REC_DATA(r), &s.x[3], 8);
 }
 NVN(nvnCommandBufferBindImages) { record_copy(c, CMD_BIND_IMAGES, 4, (uint32_t)A(3) * 8); }
 NVN(nvnCommandBufferBindImage) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_IMAGES, 8, &s);
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
-    memcpy(r->extra, &s.x[3], 8);
+    memcpy(REC_DATA(r), &s.x[3], 8);
 }
 // Entry points the renderer does not implement: logged on first use, so a game that needs one shows up in the log.
 #define UNIMPLEMENTED_ONCE(what) \
@@ -492,7 +520,7 @@ NVN(nvnCommandBufferBindSeparateTexture) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_TEXTURES, 8, &s);
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
-    memcpy(r->extra, &s.x[3], 8);
+    memcpy(REC_DATA(r), &s.x[3], 8);
 }
 NVN(nvnCommandBufferBindSeparateSamplers) { (void)c; UNIMPLEMENTED_ONCE("BindSeparateSamplers"); }
 NVN(nvnCommandBufferBindSeparateSampler) { (void)c; UNIMPLEMENTED_ONCE("BindSeparateSampler"); }
@@ -538,7 +566,7 @@ NVN(nvnCommandBufferSetRenderTargets) {
     if (s.x[5]) { rt.has_dview = 1; memcpy(&rt.dview, (void *)(uintptr_t)s.x[5], sizeof(NvnTextureView)); }
     CmdRec *r = record(c, CMD_SET_RENDER_TARGETS, sizeof rt, &s);
     r->x[0] = (uint64_t)n;
-    memcpy(r->extra, &rt, sizeof rt);
+    memcpy(REC_DATA(r), &rt, sizeof rt);
 }
 
 // viewports/scissors/depth ranges
@@ -548,7 +576,7 @@ NVN(nvnCommandBufferSetViewport) {
     CmdRec *r = record(c, CMD_SET_VIEWPORTS, 16, &s);
     float v[4] = {(float)(int32_t)s.x[1], (float)(int32_t)s.x[2], (float)(int32_t)s.x[3], (float)(int32_t)s.x[4]};
     r->x[0] = 0; r->x[1] = 1;
-    memcpy(r->extra, v, 16);
+    memcpy(REC_DATA(r), v, 16);
 }
 NVN(nvnCommandBufferSetScissors) { record_copy(c, CMD_SET_SCISSORS, 3, (uint32_t)A(2) * 16); }
 NVN(nvnCommandBufferSetScissor) {
@@ -556,14 +584,14 @@ NVN(nvnCommandBufferSetScissor) {
     CmdRec *r = record(c, CMD_SET_SCISSORS, 16, &s);
     int32_t v[4] = {(int32_t)s.x[1], (int32_t)s.x[2], (int32_t)s.x[3], (int32_t)s.x[4]};
     r->x[0] = 0; r->x[1] = 1;
-    memcpy(r->extra, v, 16);
+    memcpy(REC_DATA(r), v, 16);
 }
 NVN(nvnCommandBufferSetDepthRanges) { record_copy(c, CMD_SET_DEPTH_RANGES, 3, (uint32_t)A(2) * 8); }
 NVN(nvnCommandBufferSetDepthRange) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_SET_DEPTH_RANGES, 8, &s);
     r->x[0] = 0; r->x[1] = 1;
-    memcpy(r->extra, s.f, 8);
+    memcpy(REC_DATA(r), s.f, 8);
 }
 NVN(nvnCommandBufferSetBlendColor) { record_copy(c, CMD_SET_BLEND_COLOR, 1, 16); }
 NVN(nvnCommandBufferSetStencilRef) { Snap s = snap(c); CmdRec *r = record(c, CMD_SET_STENCIL, 0, &s); r->x[6] = 0; }
@@ -630,7 +658,7 @@ static void clear_texture(Cpu *c, int kind) {
     if (s.x[4]) memcpy(ct.color, (void *)(uintptr_t)s.x[4], 16);
     CmdRec *r = record(c, CMD_CLEAR_TEXTURE, sizeof ct, &s);
     r->x[6] = (uint64_t)kind;
-    memcpy(r->extra, &ct, sizeof ct);
+    memcpy(REC_DATA(r), &ct, sizeof ct);
 }
 NVN(nvnCommandBufferClearTexture) { clear_texture(c, 0); }
 NVN(nvnCommandBufferClearTexturei) { clear_texture(c, 1); }
@@ -646,7 +674,7 @@ NVN(nvnCommandBufferDiscardColor) {
     if (keep) return;
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_CLEAR_COLOR, 16, &s);
-    memset(r->extra, 0, 16);
+    memset(REC_DATA(r), 0, 16);
     r->x[2] = 0xF;  // all channels
     r->x[5] = 0;    // float clear
 }
@@ -711,14 +739,14 @@ NVN(nvnCommandBufferCopyBufferToTexture) {  // (cmd, src, dst, dstView, dstRegio
     TexRef t = {0};
     tex_ref(&t, s.x[2], s.x[3], s.x[4]);
     CmdRec *r = record(c, CMD_COPY_BUFFER_TO_TEXTURE, sizeof t, &s);
-    memcpy(r->extra, &t, sizeof t);
+    memcpy(REC_DATA(r), &t, sizeof t);
 }
 NVN(nvnCommandBufferCopyTextureToBuffer) {  // (cmd, src, srcView, srcRegion, dst, flags)
     Snap s = snap(c);
     TexRef t = {0};
     tex_ref(&t, s.x[1], s.x[2], s.x[3]);
     CmdRec *r = record(c, CMD_COPY_TEXTURE_TO_BUFFER, sizeof t, &s);
-    memcpy(r->extra, &t, sizeof t);
+    memcpy(REC_DATA(r), &t, sizeof t);
 }
 NVN(nvnCommandBufferCopyTextureToTexture) {  // (cmd, src, srcView, srcRegion, dst, dstView, dstRegion, flags)
     Snap s = snap(c);
@@ -726,7 +754,7 @@ NVN(nvnCommandBufferCopyTextureToTexture) {  // (cmd, src, srcView, srcRegion, d
     tex_ref(&t[0], s.x[1], s.x[2], s.x[3]);
     tex_ref(&t[1], s.x[4], s.x[5], s.x[6]);
     CmdRec *r = record(c, CMD_COPY_TEXTURE_TO_TEXTURE, sizeof t, &s);
-    memcpy(r->extra, t, sizeof t);
+    memcpy(REC_DATA(r), t, sizeof t);
 }
 PLAIN(nvnCommandBufferCopyBufferToBuffer, CMD_COPY_BUFFER_TO_BUFFER)
 NVN(nvnCommandBufferDownsample) {
@@ -735,7 +763,7 @@ NVN(nvnCommandBufferDownsample) {
     tex_ref(&t[0], s.x[1], 0, 0);
     tex_ref(&t[1], s.x[2], 0, 0);
     CmdRec *r = record(c, CMD_DOWNSAMPLE, sizeof t, &s);
-    memcpy(r->extra, t, sizeof t);
+    memcpy(REC_DATA(r), t, sizeof t);
 }
 NVN(nvnCommandBufferDownsampleTextureView) {
     Snap s = snap(c);
@@ -743,7 +771,7 @@ NVN(nvnCommandBufferDownsampleTextureView) {
     tex_ref(&t[0], s.x[1], s.x[2], 0);
     tex_ref(&t[1], s.x[3], s.x[4], 0);
     CmdRec *r = record(c, CMD_DOWNSAMPLE, sizeof t, &s);
-    memcpy(r->extra, t, sizeof t);
+    memcpy(REC_DATA(r), t, sizeof t);
 }
 NVN(nvnCommandBufferTiledDownsample) { (void)c; }
 NVN(nvnCommandBufferTiledDownsampleTextureView) { (void)c; }

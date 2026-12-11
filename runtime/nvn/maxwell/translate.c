@@ -14,6 +14,7 @@
 #if defined(_WIN32)
 #include <malloc.h>  // alloca
 #endif
+#include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -34,6 +35,10 @@ const uint8_t *maxwell_dbg_vs;
 #define RZ 255
 #define LMEM_WORDS 256  // local memory per invocation (1 KB)
 #define PT 7
+// Ctx.w_reg: W_ATTR + 4 * input + component an input over w as IPA "pass" yields it; W_RCPA + the same, the reciprocal
+// of one (MAXWELL_LEAN_IPA_W)
+enum { W_POS = 1, W_RCP = 2, W_ATTR = 3, W_RCPA = 160 };
+#define W_IS_ATTR(m) ((m) >= W_ATTR && (m) < W_RCPA)
 
 typedef struct {
     char *buf;
@@ -102,6 +107,13 @@ typedef struct {
     // (cb3..cb16) read from the motion history (ph, at the push constants' pb offsets), the outputs to locals
     bool rw_prev;
     bool uses_gather;  // (GLSL) a gather: the GATHER_BIAS specialization constant is declared
+    // (GLSL, fragment) registers known to hold gl_FragCoord.w (W_POS), its reciprocal (W_RCP) or an input as IPA
+    // "pass" yields it, attr / w (W_ATTR + 4 * input + component), at the instruction being translated (ipa_track),
+    // for the folds in attr_load and FMUL. w_entry: those of them set by the code every fragment runs first
+    // (w_first: still in it) and not assigned since, in a program whose flow only goes forward (w_forward).
+    // w_loaded: what the IPA being translated loaded (attr_load)
+    uint16_t w_reg[256], w_entry[256], w_loaded;
+    bool w_first, w_forward;
 } Ctx;
 
 static uint64_t bits(uint64_t w, int lo, int n) { return (w >> lo) & ((n == 64) ? ~0ull : ((1ull << n) - 1)); }
@@ -325,6 +337,7 @@ static void attr_load(Ctx *c, int dst, uint32_t addr, const char *idx) {
                 sprintf(e, "as_type<uint>((in.pos[%d] - rscale[0][%d]) / rscale[0][%d])", comp, comp + 2, comp);
             } else {
                 sprintf(e, "as_type<uint>(in.pos[%d])", comp);
+                if (comp == 3 && c->ipa_mode == 0) c->w_loaded = W_POS;
             }
         } else if (addr >= 0x80 && addr < 0x280) {
             int a = (addr - 0x80) >> 4, comp = (addr >> 2) & 3;
@@ -348,7 +361,21 @@ static void attr_load(Ctx *c, int dst, uint32_t addr, const char *idx) {
                     char rb[16];
                     sprintf(e, "as_type<uint>(in.v%d[%d] * as_type<float>(%s))", a, comp, reg(c, c->ipa_mul, rb));
                 }
-                else if (c->ipa_mode == 0) sprintf(e, "as_type<uint>(in.v%d[%d] * in.pos.w)", a, comp);
+                else if (c->ipa_mode == 0) {
+                    sprintf(e, "as_type<uint>(in.v%d[%d] * in.pos.w)", a, comp);
+                    c->w_loaded = (uint16_t)(W_ATTR + a * 4 + comp);
+                }
+                // "multiply" by a register that holds 1 / gl_FragCoord.w (ipa_track proves it): attr / w * w, the
+                // plain input. Nearly every interpolated input of the game's material shaders is read this way (37
+                // components in the castle's costliest shader); written out, the driver keeps both multiplies.
+                else if (c->ipa_mode == 1 && c->ipa_mul != RZ && c->w_reg[c->ipa_mul] == W_RCP)
+                    sprintf(e, "as_type<uint>(in.v%d[%d])", a, comp);
+                // "multiply" by 1 / (another input over w), MAXWELL_LEAN_IPA_W: attr / w * w / other = attr / other (the
+                // division by an input's own w: soft particles' screen positions, 113 of the castle's reads). The
+                // reciprocal the driver makes of the other input is shared by the inputs divided by it.
+                else if (c->ipa_mode == 1 && c->ipa_mul != RZ && c->w_reg[c->ipa_mul] >= W_RCPA)
+                    sprintf(e, "as_type<uint>(in.v%d[%d] / in.v%d[%d])", a, comp, (c->w_reg[c->ipa_mul] - W_RCPA) / 4,
+                            (c->w_reg[c->ipa_mul] - W_RCPA) % 4);
                 else if (c->ipa_mode == 1 && c->ipa_mul != RZ) {
                     char rb[16];
                     sprintf(e, "as_type<uint>(in.v%d[%d] * in.pos.w * as_type<float>(%s))", a, comp,
@@ -628,9 +655,15 @@ static const char *RSC2(Ctx *c, int slot, const char *fmt, ...) {
     return o;
 }
 
-// TEXS / TLDS: texture_info selects target and coordinate layout
+// TEXS / TLDS: texture_info selects target and coordinate layout. (GLSL: only sampling calls take the layer from here.)
+// The layer of an array texture is clamped to its layers; for sampling Vulkan does that itself (the layer is clamped
+// to [0, layers - 1] after rounding, as here), so with MAXWELL_LEAN_LAYER the clamp is left out: on RADV it was a read
+// of the descriptor's depth, scalar arithmetic and a v_min for every array sample (9 a fragment in the castle's two
+// costliest shaders). A texel fetch (TLD) is not clamped by Vulkan: its layer is written elsewhere and stays.
+static bool layer_clamp(void) { return !(maxwell_lean_forms() & MAXWELL_LEAN_LAYER); }
 static const char *alayer(Ctx *c, const char *r, int slot, char *buf) {
-    if (c->glsl) sprintf(buf, "min(%s, uint(tsize%d(0).z) - 1u)", r, slot);
+    if (c->glsl && !layer_clamp()) sprintf(buf, "%s", r);
+    else if (c->glsl) sprintf(buf, "min(%s, uint(tsize%d(0).z) - 1u)", r, slot);
     else sprintf(buf, "min(%s, t%d.get_array_size() - 1u)", r, slot);
     return buf;
 }
@@ -967,7 +1000,12 @@ static void emit_tld4(Ctx *c, uint64_t w, uint32_t pc, bool bindless) {
     char ra[8][16], lay[96], cs[3][40], ofs[4][96], drv[48], call[4096];
     int ri = 0;
     const char *layp = NULL;
-    if (array) { snprintf(lay, sizeof lay, "min(%s, uint(tsize%d(0).z) - 1u)", reg(c, a, ra[ri++]), slot); layp = lay; if (a != RZ) a++; }
+    if (array) {  // (a gather samples: the layer clamp as alayer)
+        if (layer_clamp()) snprintf(lay, sizeof lay, "min(%s, uint(tsize%d(0).z) - 1u)", reg(c, a, ra[ri++]), slot);
+        else snprintf(lay, sizeof lay, "%s", reg(c, a, ra[ri++]));
+        layp = lay;
+        if (a != RZ) a++;
+    }
     const char *co[3];
     for (int i = 0; i < ncoord; i++) {
         snprintf(cs[i], sizeof cs[i], "as_type<float>(%s)", reg(c, a, ra[ri++]));
@@ -1087,7 +1125,11 @@ static void emit_tex(Ctx *c, uint64_t w, uint32_t pc, bool bindless) {
         char cs[3][40], lay[96], lodv[48], offv[96], drv[48], gcall[4096];
         const char *co[3], *layp = NULL, *lodp = NULL, *offp = NULL, *drp = NULL;
         int ar2 = a, p2 = b, lk = 0;
-        if (array) { sprintf(lay, "min(uint(r%d), uint(tsize%d(0).z) - 1u)", a, slot); c->reg_used[a] = 1; ar2 = a + 1; layp = lay; }
+        if (array) {  // (sampling: the layer clamp as alayer)
+            if (layer_clamp()) sprintf(lay, "min(uint(r%d), uint(tsize%d(0).z) - 1u)", a, slot);
+            else sprintf(lay, "uint(r%d)", a);
+            c->reg_used[a] = 1; ar2 = a + 1; layp = lay;
+        }
         for (int i = 0; i < ncoord; i++) { sprintf(cs[i], "as_type<float>(r%d)", ar2 + i); c->reg_used[ar2 + i] = 1; co[i] = cs[i]; }
         if (lod_mode == 2 || lod_mode == 3 || lod_mode == 6 || lod_mode == 7) {
             c->reg_used[p2] = 1;
@@ -1328,8 +1370,28 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     } else if (OPM(0x5c68000000000000ull, 0xfff8000000000000ull) || OPM(0x4c68000000000000ull, 0xfff8000000000000ull) ||
                OPM(0x3868000000000000ull, 0xfef8000000000000ull)) {  // FMUL
         static const char *const scale[] = {"", " * 0.5f", " * 0.25f", " * 0.125f", " * 8.0f", " * 4.0f", " * 2.0f", ""};
-        sprintf(t, "(%s * %s%s)", F(R(a)), NA(F(B(true)), bits(w, 48, 1), false), scale[bits(w, 41, 3)]);
-        set_reg(c, d, FRES(t, bits(w, 50, 1)));
+        // An input read with IPA "pass" (attr / w) times the register that holds 1 / gl_FragCoord.w: the plain input
+        // (ipa_track; the other way the game's shaders read their inputs, in most screen-space passes: the frame's
+        // 1-3 draw passes ran 34-52 instructions a pixel, 5 of them this round trip)
+        int rb = (int)bits(w, 20, 8), in = 0, over = 0;
+        if (OPM(0x5c68000000000000ull, 0xfff8000000000000ull) && a != RZ && rb != RZ && !bits(w, 48, 1) && !bits(w, 41, 3) &&
+            !bits(w, 50, 1)) {
+            if (c->w_reg[a] == W_RCP && W_IS_ATTR(c->w_reg[rb])) in = c->w_reg[rb];
+            else if (c->w_reg[rb] == W_RCP && W_IS_ATTR(c->w_reg[a])) in = c->w_reg[a];
+            else if (c->w_reg[a] >= W_RCPA && W_IS_ATTR(c->w_reg[rb])) in = c->w_reg[rb], over = c->w_reg[a];
+            else if (c->w_reg[rb] >= W_RCPA && W_IS_ATTR(c->w_reg[a])) in = c->w_reg[a], over = c->w_reg[rb];
+        }
+        if (in && over) {  // (input over w times 1 / (other input over w): MAXWELL_LEAN_IPA_W)
+            sprintf(t, "as_type<uint>(in.v%d[%d] / in.v%d[%d])", (in - W_ATTR) / 4, (in - W_ATTR) % 4, (over - W_RCPA) / 4,
+                    (over - W_RCPA) % 4);
+            set_reg(c, d, t);
+        } else if (in) {
+            sprintf(t, "as_type<uint>(in.v%d[%d])", (in - W_ATTR) / 4, (in - W_ATTR) % 4);
+            set_reg(c, d, t);
+        } else {
+            sprintf(t, "(%s * %s%s)", F(R(a)), NA(F(B(true)), bits(w, 48, 1), false), scale[bits(w, 41, 3)]);
+            set_reg(c, d, FRES(t, bits(w, 50, 1)));
+        }
     } else if (OPM(0x1e00000000000000ull, 0xff00000000000000ull)) {  // FMUL32I
         sprintf(t, "(%s * as_type<float>(0x%08xu))", F(R(a)), (uint32_t)bits(w, 20, 32));
         set_reg(c, d, FRES(t, bits(w, 55, 1)));
@@ -1406,8 +1468,18 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         int rnd = (int)bits(w, 39, 2);
         bool sgn = bits(w, 12, 1), i16 = bits(w, 8, 2) == 1;
         static const char *const rf[] = {"rint", "floor", "ceil", "trunc"};
+        // (MAXWELL_LEAN_F2I, maxwell_plain_minmax: RADV's v_cvt_i32_f32 / v_cvt_u32_f32 truncate, saturate to the
+        // integer's range and give 0 for a NaN, as Maxwell's F2I does; the clamp in front cost a v_med3 and the trunc
+        // a v_trunc. Measured on the Deck with a probe shader: the plain conversion differs from the clamped
+        // one only where the clamped one differs from Maxwell: a NaN to a signed integer (0, not 0x80000000) and a value
+        // past the range (0xffffffff / 0x7fffffff, not the largest float below them, 0xffffff00 / 0x7fffff80).)
+        bool plain = maxwell_plain_minmax && c->glsl && (maxwell_lean_forms() & MAXWELL_LEAN_F2I);
         if (i16)
             sprintf(t, sgn ? "uint(int(clamp(%s(%s), -32768.0f, 32767.0f)))" : "uint(clamp(%s(%s), 0.0f, 65535.0f))", rf[rnd], x);
+        else if (plain && rnd == 3)
+            sprintf(t, sgn ? "uint(int(%s))" : "uint(%s)", x);
+        else if (plain)
+            sprintf(t, sgn ? "uint(int(%s(%s)))" : "uint(%s(%s))", rf[rnd], x);
         else
             sprintf(t, sgn ? "uint(int(clamp(%s(%s), -2147483648.0f, 2147483520.0f)))" : "uint(clamp(%s(%s), 0.0f, 4294967040.0f))", rf[rnd], x);
         set_reg(c, d, t);
@@ -2106,6 +2178,7 @@ static const char glsl_prelude[] =
     "#extension GL_KHR_shader_subgroup_shuffle_relative : require\n"
     "#extension GL_EXT_texture_shadow_lod : require\n"
     "#define cbr(cb, off) cb[min((off) >> 4, uint(cb.length() - 1))][((off) >> 2) & 3u]\n"
+    "#define cbrw(cb, off) cb[min((off) >> 2, uint(cb.length() - 1))]\n"
     "uint as_u(float x) { return floatBitsToUint(x); }\n"
     "uint as_u(uint x) { return x; }\n"
     "uint as_u(int x) { return uint(x); }\n"
@@ -2168,6 +2241,32 @@ static void prelude_mark_calls(Prelude *pr, const char *text, const char *end) {
     }
 }
 
+// (maxwell_plain_minmax) saturate, fmin and fmax without their NaN tests, for a driver whose clamp, min and max
+// already return what the helpers return: RADV on the Deck compiles them to v_min_f32 / v_max_f32 and to the clamp
+// bit of the instruction before, which give the other operand for a NaN and 0 for a clamped NaN (measured with
+// every pair of NaNs, infinities, zeros and numbers in a probe shader: no difference; a denormal next to a NaN
+// comes out as 0, as min and max make of any denormal there). The tests cost 2 instructions a saturate and 3 a
+// fmin / fmax, and kept the clamp from folding: 11-25 saturates and up to 28 fmin / fmax in the heavy shaders.
+bool maxwell_plain_minmax;
+bool maxwell_cbuf_flat;
+// The lean forms (shader.h MAXWELL_LEAN_*): the process's choice, and this thread's for the translation it is making.
+int maxwell_lean = MAXWELL_LEAN_ALL;
+__thread int maxwell_lean_now = -1;
+int maxwell_lean_forms(void) { return (maxwell_lean_now >= 0 ? maxwell_lean_now : maxwell_lean) & MAXWELL_LEAN_ALL; }
+// The per-draw tint (see the MSL assembly in maxwell_translate) in GLSL. Off: the Vulkan backend has no highlight
+// that sets one, and the code for it was in every fragment shader that writes colour target 0 (295 of the castle's
+// 303): its constants bound for every draw, a test and a branch, or, where the driver chose a select over the branch
+// (the screen-space passes with one channel), the tint's dot, pow and mix computed for every pixel: 20 of the 52
+// instructions of such a pass. A backend that gets a highlight sets this before translating, and has to make it
+// part of the translations' ids (shaders.c xlate_id) if it can change between runs. (Not lean: the code as it was.)
+bool maxwell_glsl_tint;
+static const char *plain_helper(const char *name) {
+    if (!strcmp(name, "saturate")) return "float saturate(float x) { return clamp(x, 0.0f, 1.0f); }\n";
+    if (!strcmp(name, "fmin")) return "float fmin(float a, float b) { return min(a, b); }\n";
+    if (!strcmp(name, "fmax")) return "float fmax(float a, float b) { return max(a, b); }\n";
+    return NULL;
+}
+
 // The prelude's directives and the helpers the rest of the shader calls, directly or through another helper:
 // glslang parses every function it is given, ~2 ms a shader for all of them (a quarter of an average shader's
 // GLSL -> SPIR-V time).
@@ -2194,7 +2293,13 @@ static char *glsl_with_prelude(const char *rest) {
         more = memcmp(before, pr.keep, sizeof before) != 0;
     }
     Str s = {0};
-    for (int i = 0; i < pr.n; i++) if (pr.keep[i]) sp(&s, "%.*s", (int)pr.len[i], pr.line[i]);
+    for (int i = 0; i < pr.n; i++) {
+        if (!pr.keep[i]) continue;
+        // (the float helpers: vec2 saturate calls the float one)
+        const char *plain = maxwell_plain_minmax && (maxwell_lean_forms() & MAXWELL_LEAN_MINMAX) && !strncmp(pr.line[i], "float ", 6) ? plain_helper(pr.name[i]) : NULL;
+        if (plain) sp(&s, "%s", plain);
+        else sp(&s, "%.*s", (int)pr.len[i], pr.line[i]);
+    }
     sp(&s, "%s", rest);
     return s.buf;
 }
@@ -2321,6 +2426,48 @@ int maxwell_stars(const uint8_t *blob, size_t max_size, int stage) {
 }
 
 // Declarations + entry point around the (rewritten) body; mirrors the MSL assembly in maxwell_translate.
+// (MAXWELL_LEAN_CBUF, maxwell_cbuf_flat) A constant buffer read at an offset computed in the shader (cbr: skinning
+// matrices, bindless handles, tables) declared as an array of words (scalar block layout: the same bytes as the uvec4
+// array) instead: such a read was a shift, a clamp of the vec4 index, the vec4's load and a select of its component by
+// a second index (RADV: v_cndmask for a value that differs between the shader's invocations), now a shift, a clamp
+// and the word's load (cbrw). Its constant reads go to the words too (cbN[i][j] -> cbNw[i * 4 + j]). An offset past the
+// buffer gives its last word, where the vec4 form gave that component of the last vec4 (Maxwell gives 0 either way).
+static void flat_cbufs(Str *s, int set) {
+    uint32_t flat = 0;
+    for (const char *p = s->buf; (p = strstr(p, "cbr(cb")) != NULL; p += 6) {
+        int i = atoi(p + 6);
+        if (i >= 0 && i < 18 && (p == s->buf || (!isalnum((unsigned char)p[-1]) && p[-1] != '_'))) flat |= 1u << i;
+    }
+    if (!flat) return;
+    Str o = {0};
+    sp(&o, "#extension GL_EXT_scalar_block_layout : require\n");
+    for (const char *p = s->buf; *p;) {
+        bool start = p == s->buf || (!isalnum((unsigned char)p[-1]) && p[-1] != '_');
+        int i, n, a, b, len;
+        if (start && !strncmp(p, "layout(std140, set = ", 21) &&
+            sscanf(p, "layout(std140, set = %*d, binding = %d) uniform CB%*d { uvec4 cb%*d[%d]; };%n", &i, &n, &len) == 2 &&
+            i >= 0 && i < 18 && (flat >> i & 1)) {
+            sp(&o, "layout(scalar, set = %d, binding = %d) uniform CB%dw { uint cb%dw[%d]; };", set, i, i, i, n * 4);
+            p += len;
+        } else if (start && !strncmp(p, "cbr(cb", 6) && sscanf(p, "cbr(cb%d, %n", &i, &len) == 1 && len > 0 && (flat >> i & 1)) {
+            sp(&o, "cbrw(cb%dw, ", i);
+            p += len;
+        } else if (start && p[0] == 'c' && p[1] == 'b' && isdigit((unsigned char)p[2]) &&
+                   sscanf(p, "cb%d[%d][%d]%n", &i, &a, &b, &len) == 3 && i >= 0 && i < 18 && (flat >> i & 1) &&
+                   len > 0 && p[len - 1] == ']') {
+            sp(&o, "cb%dw[%d]", i, a * 4 + b);
+            p += len;
+        } else {  // (up to the next place a rewrite could start)
+            const char *q = p + 1;
+            while (*q && *q != 'c' && *q != 'l') q++;
+            sp(&o, "%.*s", (int)(q - p), p);
+            p = q;
+        }
+    }
+    free(s->buf);
+    *s = o;
+}
+
 static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     ShaderInfo *info = c->info;
     const ShaderKey *key = c->key;
@@ -2420,7 +2567,8 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         sp(&s, "layout(std140, set = %d, binding = 18) uniform RScale { vec4 rscale[65]; };\n", set);
         info->uses_rscale = true;
     }
-    bool tint = stage == STAGE_FRAGMENT && !dbg && (c->omap_target & 0x7) == 0x7 && (!key || key->rt_kind[0] == 0);
+    // (GLSL: only when a backend has a tint to set, maxwell_glsl_tint)
+    bool tint = (maxwell_glsl_tint || !(maxwell_lean_forms() & MAXWELL_LEAN_NO_TINT)) && stage == STAGE_FRAGMENT && !dbg && (c->omap_target & 0x7) == 0x7 && (!key || key->rt_kind[0] == 0);
     if (tint) {
         sp(&s, "layout(std140, set = %d, binding = 19) uniform Tint { vec4 ltint[2]; };\n", set);
         info->uses_tint = true;
@@ -2651,6 +2799,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         }
     }
     sp(&s, "}\n");
+    if (maxwell_cbuf_flat && (maxwell_lean_forms() & MAXWELL_LEAN_CBUF)) flat_cbufs(&s, set);
     info->msl = glsl_with_prelude(s.buf);
     free(s.buf);
     info->mvec = mvec || (mvec_rt >= 0 && !mvec_mask && !mvec_still);
@@ -2701,8 +2850,9 @@ const char *maxwell_translator_id(void) { return TRANSLATOR_ID; }
 bool maxwell_gmem_split, maxwell_gmem_snap, maxwell_gmem_bda;
 const char *maxwell_translation_variant(void) {
     static __thread char v[64];  // (per thread: the precompile's workers ask for it at once)
-    snprintf(v, sizeof v, "%s%s%s %llx+%llx", maxwell_gmem_split ? "s" : "-", maxwell_gmem_snap ? "n" : "-",
+    snprintf(v, sizeof v, "%s%s%s%s %llx+%llx", maxwell_gmem_split ? "s" : "-", maxwell_gmem_snap ? "n" : "-",
              maxwell_gmem_bda ? "a" : "",  // (by address: Turnip; nothing added otherwise, so other caches stay valid)
+             maxwell_plain_minmax ? "p" : "",  // (RADV; in the translations' ids as well, so no file is of another)
              (unsigned long long)maxwell_gmem_base, (unsigned long long)maxwell_gmem_size);
     return v;
 }
@@ -3234,6 +3384,51 @@ static void cbuf_reach(Ctx *c, const uint64_t *code, size_t end) {
     }
 }
 
+// (GLSL, fragment) Which registers hold gl_FragCoord.w, its reciprocal or an input over w after the instruction w
+// (wr: what its code assigned), for the folds of the interpolation round trip: Vulkan's inputs are already
+// perspective-correct, so attr_load writes Maxwell's attr / w as input * gl_FragCoord.w, and the game's shaders
+// multiply that by 1 / gl_FragCoord.w again, in one of two ways. They start with IPA.PASS Rw, a[0x7c]; MUFU.RCP Rw, Rw
+// and then either read every input with IPA "multiply" by Rw (attr_load folds it), or with IPA "pass" and an FMUL by Rw
+// (emit_insn's FMUL folds it). BOTW's soft particles multiply by another value (see attr_load), so only a register
+// proven to hold the reciprocal is folded. The proof is along the address order: an unpredicated, unsaturated IPA
+// "pass" marks its register with what it loaded (the position's w, or an input over w), an unpredicated MUFU.RCP of
+// a register marked as w (no negate, absolute or saturate) marks its own as the reciprocal, any other assignment
+// unmarks. Where code can be entered from elsewhere (branch targets, the braces of structured flow) and after
+// instructions that change the flow (ipa_join) the marks are forgotten, except, in a program made of if / else alone
+// (structured, no jump backwards), the marks made before the first such place and not assigned since: every fragment
+// ran that code, and whatever ran after it lies between there and here, where every assignment has been seen. (The
+// castle's 301 fragment shaders: 3,237 "multiply" reads, 95 of them behind an if; the 113 left as they were multiply
+// by something else, mostly 1 / an input's own w.)
+static void ipa_join(Ctx *c) {
+    if (c->w_first) {
+        c->w_first = false;
+        if (c->w_forward) memcpy(c->w_entry, c->w_reg, sizeof c->w_entry);
+    }
+    memcpy(c->w_reg, c->w_entry, sizeof c->w_reg);  // (zeros unless w_forward)
+}
+
+static void ipa_track(Ctx *c, uint64_t w, const InsnWrites *wr) {
+    int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8);
+    bool always = bits(w, 16, 4) == PT;  // @PT, not negated
+    uint16_t now = 0;
+    if (always && d != RZ) {
+        bool ipa = (w & 0xff0000400000ff00ull) == 0xe00000000000ff00ull;  // (the form without an index register)
+        if (ipa && !bits(w, 51, 1)) now = c->w_loaded;  // (attr_load: "pass" of the position's w or of an input)
+        bool rcp = (w & 0xfff8000000000000ull) == 0x5080000000000000ull && bits(w, 20, 4) == 4;
+        bool plain_rcp = rcp && a != RZ && !bits(w, 48, 1) && !bits(w, 46, 1) && !bits(w, 50, 1);
+        if (plain_rcp && c->w_reg[a] == W_POS) now = W_RCP;
+        else if (plain_rcp && W_IS_ATTR(c->w_reg[a]) && (maxwell_lean_forms() & MAXWELL_LEAN_IPA_W))
+            now = (uint16_t)(W_RCPA + (c->w_reg[a] - W_ATTR));
+    }
+    for (int r = 0; r < 256; r++)
+        if ((wr->regs[r >> 6] >> (r & 63)) & 1) c->w_reg[r] = c->w_entry[r] = 0;
+    if (now && ((wr->regs[d >> 6] >> (d & 63)) & 1)) c->w_reg[d] = now;
+    // (KIL and EXIT only end the fragment or go on to the next instruction: what is known stays)
+    uint64_t top12 = w & 0xfff0000000000000ull;
+    bool flow = flow_kind(w) != FLOW_NONE || (top12 >= 0xe200000000000000ull && top12 <= 0xe3f0000000000000ull);
+    if (flow && top12 != 0xe300000000000000ull && top12 != 0xe330000000000000ull) ipa_join(c);
+}
+
 ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, const ShaderKey *key) {
     ShaderInfo *info = calloc(1, sizeof *info);
     info->stage = stage;
@@ -3272,7 +3467,7 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     // collect branch targets (labels)
     uint8_t *label = calloc(end + 4, 1);
     label[1] = 1;
-    bool any_branch = false;
+    bool any_branch = false, backward = false;
     for (size_t i = 0; i < end; i++) {
         if (i % 4 == 0) continue;
         uint64_t w = ((const uint64_t *)code)[i];
@@ -3284,10 +3479,11 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
         if (is_flow) {
             int64_t t = norm_target((int64_t)pc + 8 + sbits(w, 20, 24));
             if (t >= 0 && (size_t)(t / 8) < end) label[t / 8] = 1;
+            if (t <= (int64_t)pc) backward = true;
             any_branch = true;
         }
         if ((w & 0xfff0000000000000ull) == 0xe250000000000000ull) {  // BRX: any instruction may be a target
-            any_branch = true;
+            any_branch = backward = true;
             memset(label, 1, end);
         }
         if ((w & 0xfff8000000000000ull) == 0xf0f8000000000000ull || (w & 0xfff0000000000000ull) == 0xe340000000000000ull ||
@@ -3302,9 +3498,14 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     static int annotate = -1;
     if (annotate < 0) annotate = getenv("SAVAGEWIND_SAVE_MSL") != NULL;
     c->branchy = any_branch;
+    bool track_w = (maxwell_lean_forms() & MAXWELL_LEAN_IPA) && c->glsl && stage == STAGE_FRAGMENT;
+    c->w_first = true;
+    c->w_forward = c->structured && !backward;
     for (size_t i = 0; i < end && !c->fail; i++) {
         if (i % 4 == 0) continue;
         uint32_t pc = (uint32_t)(i * 8);
+        // (ipa_track) code that can be entered from elsewhere (label[1]: the entry)
+        if (i > 1 && (label[i] || (c->structured && c->flow_before[i].buf))) ipa_join(c);
         if (c->structured) {
             if (c->flow_before[i].buf) sp(&c->body, "%s", c->flow_before[i].buf);
             int kind = flow_kind(((const uint64_t *)code)[i]);
@@ -3314,8 +3515,10 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
         }
         if (annotate) sp(&c->body, "    // pc %x: %016llx\n", pc, (unsigned long long)((const uint64_t *)code)[i]);
         size_t from = c->body.len;
+        c->w_loaded = 0;
         emit_insn(c, ((const uint64_t *)code)[i], pc);
         if (c->body.buf) note_writes(&c->writes[i], c->body.buf, c->body.buf + from, c->body.buf + c->body.len);
+        if (track_w) ipa_track(c, ((const uint64_t *)code)[i], &c->writes[i]);
         if (dbg && pc == maxwell_dbg_pc) {
             int rr = maxwell_dbg_reg % 1000, half = maxwell_dbg_reg / 1000;  // +1000: low f16, +2000: high f16
             c->reg_used[rr] = 1;

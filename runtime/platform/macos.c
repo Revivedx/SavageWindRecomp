@@ -9,6 +9,7 @@
 #include <mach/mach_vm.h>
 #include <mach/thread_policy.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -134,6 +135,7 @@ void plat_wait_until_ns(uint64_t t) { plat_sleep_until_ns(t); }  // (mach_wait_u
 
 int plat_cpu_count(void) { int n = (int)sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? n : 1; }
 
+int plat_core_count(void) { return 0; }  // (not asked for here: the spin defaults stay as they were)
 void plat_cpu_placement(void) {}  // (one logical processor per core: measured on Windows only)
 
 // Real-time (time-constraint) thread: exempt from the timer coalescing macOS applies to
@@ -152,6 +154,7 @@ void plat_thread_realtime(uint64_t period_ns) {
 }
 
 void plat_thread_elevate(void) {}
+void plat_thread_background(void) { pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0); }
 
 const char *plat_log_path(void) { return g_log_path; }  // ("": dev mode, the log goes to stderr)
 
