@@ -83,6 +83,9 @@ void ach_state_load(const char *path);         // reads path (missing = nothing 
 bool ach_enabled(void);                        // false when the Achievements setting is turned off
 void ach_set_enabled(bool on);                 // enables or disables tracking, unlock toasts, and rewards
 void ach_set_blocked(bool blocked);            // true: progress is tracked but nothing unlocks (test warps, future assists)
+bool ach_cheats_active(void);                  // true when a gameplay cheat / assist setting is currently enabled
+bool ach_paused_by_cheats(void);               // true when cheat-pause is enabled and latched for this boot
+void ach_sync_blocked(void);                   // updates ach_set_blocked() from test_warp_active() + cheat latch
 // Achievements belong to a save: each game_data.sav has those its contents meet (a playthrough's progress only adds up).
 // What the menu and ach_info show is the save being played: the one the game loaded (opened to read) or saved last, or
 // before it opens one, the one written last. A save the game writes is announced against the one that was being played:

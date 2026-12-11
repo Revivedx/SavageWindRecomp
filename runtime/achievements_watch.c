@@ -16,11 +16,34 @@
 #ifdef ACH_STANDALONE  // (tools/test_achievements.sh)
 #define LOG(...) fprintf(stderr, __VA_ARGS__)
 static bool watch_enabled(void) { return ach_enabled(); }
+bool ach_cheats_active(void) { return false; }
+bool ach_paused_by_cheats(void) { return false; }
+void ach_sync_blocked(void) {}
 #else
+#include <stdatomic.h>
+#include "hle.h"
 #include "rt.h"
 #include "settings.h"
+static atomic_bool g_cheats_latched;
+RT_ON_RESET(ach_cheats_reset) { atomic_store(&g_cheats_latched, false); }
+bool ach_cheats_active(void) {
+    return g_settings.god_mode || g_settings.one_hit_kill || g_settings.infinite_stamina ||
+           g_settings.infinite_arrows || g_settings.infinite_rupees || g_settings.no_weapon_wear ||
+           g_settings.weapon_wear == 0 || g_settings.no_fall_damage || g_settings.health_regen ||
+           g_settings.free_sprint || g_settings.cook_great_success || g_settings.rune_no_cd ||
+           g_settings.item_multiplier > 1 || g_settings.hero_soul_wind || g_settings.hero_soul_electric ||
+           g_settings.hero_soul_fire || g_settings.hero_soul_water || g_settings.damage_taken < 100 ||
+           g_settings.damage_dealt > 100 || g_settings.stamina_drain < 100 || g_settings.silent_link;
+}
+bool ach_paused_by_cheats(void) { return g_settings.ach_pause_on_cheats && atomic_load(&g_cheats_latched); }
+extern bool test_warp_active(void);
+void ach_sync_blocked(void) {
+    if (g_settings.ach_pause_on_cheats && ach_cheats_active()) atomic_store(&g_cheats_latched, true);
+    ach_set_blocked(test_warp_active() || ach_paused_by_cheats());
+}
 static bool watch_enabled(void) {
     ach_set_enabled(g_settings.achievements);
+    ach_sync_blocked();
     return g_settings.achievements;
 }
 #endif
@@ -206,7 +229,7 @@ void ach_start(void) {
     if (running) return;
     watch_enabled();
     ach_state_load("achievements.txt");  // (the data root is the working directory)
-    ach_set_blocked(test_warp_active());  // test warps / flag edits would hand them out
+    ach_sync_blocked();  // test warps / flag edits or active cheats pause unlocks
     stop_req = false;
     if (pthread_create(&thread, NULL, watch_thread, NULL) == 0) running = true;
     ach_live_start();

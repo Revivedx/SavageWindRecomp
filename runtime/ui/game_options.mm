@@ -1423,6 +1423,17 @@ void build_items(void) {
                        },
                        0));
     v.back().value_off = [](const Item &, int) { return !g_settings.achievements; };
+    v.push_back(toggle(P_GAMEPLAY, "Pause achievements when cheats are used",
+                       "Pauses achievement unlocks for the rest of the current game session whenever a cheat or gameplay assist is active. Restart the game to resume.",
+                       [](const Item &) { return (int)g_settings.ach_pause_on_cheats; },
+                       [](const Item &, int x) {
+                           if (g_settings.achievements) {
+                               g_settings.ach_pause_on_cheats = x != 0;
+                               ach_sync_blocked();
+                           }
+                       },
+                       0));
+    v.back().value_off = [](const Item &, int) { return !g_settings.achievements; };
     v.push_back(choice(P_GAMEPLAY, "Achievement popup style",
                        "Visual style and corner placement for achievement notifications.",
                        [](const Item &) { return (int)ACH_POPUP_COUNT; },
@@ -2540,6 +2551,7 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text 
                                             "Quick inventory dropping", "Quick replacement from chests",
                                             "Quick replacement from ground",
                                             "Show the map completion rate", "Discord Rich Presence", "Achievements", "Achievement rewards", "Autosave after an achievement",
+                                            "Pause achievements when cheats are used",
                                             "Achievement popup style", "Achievement progress popups",
                                             "Manual achievement reward claim"};
 // (not the stick dead zones: runtime/ui/menu.mm draws them as 1% sliders, and a second row of the same name is an
