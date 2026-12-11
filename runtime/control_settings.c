@@ -32,7 +32,7 @@ static const Setting settings[] = {
     I(stars, 0, STARS_COUNT - 1, "original|bright|brighter|brightest"),
     I(render_scale, 0, RSCALE_COUNT - 1, "50|75|100|125|150|200"),
     I(anisotropy, 0, 4, "game|2x|4x|8x|16x"), I(tex_lod_bias, 0, TEX_LOD_COUNT - 1, "default|sharp|sharper|ultra"), I(sharpening, 0, 10, NULL),
-    I(frame_gen, 0, FG_COUNT - 1, "off|fsr3|dlss"), I(frame_gen_mult, FG_MULT_MIN, FG_MULT_MAX, NULL),
+    I(frame_gen, 0, FG_COUNT - 1, "off|fsr3|dlss"), I(frame_gen_mult, FG_MULT_MIN, FG_MULT_MAX, NULL), I(fg_base_fps, 0, 240, NULL),
     I(reflex, 0, REFLEX_COUNT - 1, "off|on|boost"),
     F(volume, 0, 2), I(audio_output, 0, AUDIO_OUT_COUNT - 1, "stereo|surround_51|headphones_3d"),
     B(reverb), B(movie_audio), B(mute_unfocused),

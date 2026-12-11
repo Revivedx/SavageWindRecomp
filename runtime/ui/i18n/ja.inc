@@ -1872,3 +1872,5 @@ T("The station goes on after Link gets off the Master Cycle Zero. Off: it pauses
 T("Tuning...", "選局中...")
 T("Starting YouTube Music...", "YouTube Musicを起動中...")
 T("Waiting for YouTube Music", "YouTube Musicを待機中")
+T("Frame generation base FPS", "フレーム生成のベース FPS")
+T("Caps the game's internal frame rate while Frame generation is on (e.g. 60 internal FPS generated up to 120), saving power and avoiding high-FPS physics quirks. Automatic scales down from the target frame rate.", "フレーム生成が有効な間のゲーム内部フレームレートの上限を設定します（例：内部 60 FPS から 120 へ生成）。消費電力を抑え、高 FPS 特有の物理挙動を防ぎます。自動は目標フレームレートから算出します。")

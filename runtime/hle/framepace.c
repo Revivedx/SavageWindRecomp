@@ -339,7 +339,10 @@ uint64_t framepace_period_ns(void) {
     int target = framepace_target();
     double fps = target > 0 ? target : FPS_CEILING, cap = vsync_cap();
     if (cap > 0 && fps > cap) fps = cap;
-    return (uint64_t)((1 + fg_count()) * 1e9 / on_refresh(fps) + 0.5);
+    int fg = fg_count();
+    double base = on_refresh(fps) / (1 + fg);
+    if (fg > 0 && g_settings.fg_base_fps > 0 && base > g_settings.fg_base_fps) base = g_settings.fg_base_fps;
+    return (uint64_t)(1e9 / base + 0.5);
 }
 
 // The frame loop's vsync wait: the present keeps the pace instead (1: skipped; 0: the game's own wait).

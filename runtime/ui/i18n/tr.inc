@@ -1867,3 +1867,5 @@ T("The station goes on after Link gets off the Master Cycle Zero. Off: it pauses
 T("Tuning...", "Ayarlanıyor...")
 T("Starting YouTube Music...", "YouTube Music başlatılıyor...")
 T("Waiting for YouTube Music", "YouTube Music bekleniyor")
+T("Frame generation base FPS", "Kare oluşturma temel FPS")
+T("Caps the game's internal frame rate while Frame generation is on (e.g. 60 internal FPS generated up to 120), saving power and avoiding high-FPS physics quirks. Automatic scales down from the target frame rate.", "Kare oluşturma etkinken oyunun dahili kare hızını sınırlar (ör. dahili 60 FPS'ten 120'ye üretme), güç tasarrufu sağlar ve yüksek FPS fizik sorunlarını önler. Otomatik, hedef kare hızından ölçekler.")

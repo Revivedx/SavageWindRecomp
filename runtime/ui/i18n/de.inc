@@ -1872,3 +1872,5 @@ T("The station goes on after Link gets off the Master Cycle Zero. Off: it pauses
 T("Tuning...", "Sendersuche...")
 T("Starting YouTube Music...", "YouTube Music wird gestartet...")
 T("Waiting for YouTube Music", "Warten auf YouTube Music")
+T("Frame generation base FPS", "Basis-FPS für Bildgenerierung")
+T("Caps the game's internal frame rate while Frame generation is on (e.g. 60 internal FPS generated up to 120), saving power and avoiding high-FPS physics quirks. Automatic scales down from the target frame rate.", "Begrenzt die interne Bildrate des Spiels bei aktiver Bildgenerierung (z. B. 60 interne FPS auf 120 generiert), um Energie zu sparen und Physikprobleme hoher FPS zu vermeiden. Automatisch skaliert anhand der Ziel-Bildrate.")

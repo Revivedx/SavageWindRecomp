@@ -1872,3 +1872,5 @@ T("The station goes on after Link gets off the Master Cycle Zero. Off: it pauses
 T("Tuning...", "주파수 맞추는 중...")
 T("Starting YouTube Music...", "YouTube Music 시작 중...")
 T("Waiting for YouTube Music", "YouTube Music 대기 중")
+T("Frame generation base FPS", "프레임 생성 기본 FPS")
+T("Caps the game's internal frame rate while Frame generation is on (e.g. 60 internal FPS generated up to 120), saving power and avoiding high-FPS physics quirks. Automatic scales down from the target frame rate.", "프레임 생성이 켜져 있을 때 게임 내부 프레임률을 제한합니다(예: 내부 60 FPS를 120까지 생성). 전력을 절약하고 고 FPS 물리 오류를 방지합니다. 자동은 목표 프레임률에 맞춰 조정합니다.")

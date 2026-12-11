@@ -1872,3 +1872,5 @@ T("The station goes on after Link gets off the Master Cycle Zero. Off: it pauses
 T("Tuning...", "正在调台...")
 T("Starting YouTube Music...", "正在启动 YouTube Music...")
 T("Waiting for YouTube Music", "正在等待 YouTube Music")
+T("Frame generation base FPS", "帧生成基础帧率")
+T("Caps the game's internal frame rate while Frame generation is on (e.g. 60 internal FPS generated up to 120), saving power and avoiding high-FPS physics quirks. Automatic scales down from the target frame rate.", "在开启帧生成时限制游戏内部帧率上限（例如内部 60 FPS 生成至 120 FPS），可降低功耗并避免高帧率物理异常。“自动”将根据目标帧率缩放。")
