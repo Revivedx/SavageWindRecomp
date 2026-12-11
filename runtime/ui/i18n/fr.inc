@@ -1872,3 +1872,6 @@ T("The station goes on after Link gets off the Master Cycle Zero. Off: it pauses
 T("Tuning...", "Recherche de la station...")
 T("Starting YouTube Music...", "Démarrage de YouTube Music...")
 T("Waiting for YouTube Music", "En attente de YouTube Music")
+T("Pause achievements when cheats are used", "Suspendre les succès avec les codes")
+T("Pauses achievement unlocks for the rest of the current game session whenever a cheat or gameplay assist is active. Restart the game to resume.", "Suspend le déverrouillage des succès pour le reste de la session en cours dès qu'une triche ou aide est active. Redémarrez le jeu pour reprendre.")
+T("Achievements paused for this session (cheats were used). Restart the game to resume.", "Succès suspendus pour cette session (codes utilisés). Redémarrez le jeu pour reprendre.")

@@ -1872,3 +1872,6 @@ T("The station goes on after Link gets off the Master Cycle Zero. Off: it pauses
 T("Tuning...", "주파수 맞추는 중...")
 T("Starting YouTube Music...", "YouTube Music 시작 중...")
 T("Waiting for YouTube Music", "YouTube Music 대기 중")
+T("Pause achievements when cheats are used", "치트 사용 시 업적 일시 중지")
+T("Pauses achievement unlocks for the rest of the current game session whenever a cheat or gameplay assist is active. Restart the game to resume.", "치트나 보조 기능이 활성화되면 현재 게임 세션이 끝날 때까지 업적 해제를 일시 중지합니다. 다시 활성화하려면 게임을 재시작하세요.")
+T("Achievements paused for this session (cheats were used). Restart the game to resume.", "이 세션에서는 업적이 일시 중지되었습니다(치트 사용됨). 다시 활성화하려면 게임을 재시작하세요.")

@@ -1872,3 +1872,6 @@ T("The station goes on after Link gets off the Master Cycle Zero. Off: it pauses
 T("Tuning...", "正在調頻...")
 T("Starting YouTube Music...", "正在啟動 YouTube Music...")
 T("Waiting for YouTube Music", "正在等待 YouTube Music")
+T("Pause achievements when cheats are used", "使用作弊時暫停成就")
+T("Pauses achievement unlocks for the rest of the current game session whenever a cheat or gameplay assist is active. Restart the game to resume.", "啟用作弊或輔助功能後，本次遊戲工作階段剩餘時間內將暫停解鎖成就。重啟遊戲即可恢復。")
+T("Achievements paused for this session (cheats were used). Restart the game to resume.", "本次工作階段的成就已暫停（已使用作弊）。請重啟遊戲以恢復。")

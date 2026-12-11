@@ -1867,3 +1867,6 @@ T("The station goes on after Link gets off the Master Cycle Zero. Off: it pauses
 T("Tuning...", "Ayarlanıyor...")
 T("Starting YouTube Music...", "YouTube Music başlatılıyor...")
 T("Waiting for YouTube Music", "YouTube Music bekleniyor")
+T("Pause achievements when cheats are used", "Hile kullanıldığında başarımları duraklat")
+T("Pauses achievement unlocks for the rest of the current game session whenever a cheat or gameplay assist is active. Restart the game to resume.", "Bir hile veya oyun desteği etkin olduğunda mevcut oyun oturumunun geri kalanında başarım açmayı duraklatır. Devam etmek için oyunu yeniden başlatın.")
+T("Achievements paused for this session (cheats were used). Restart the game to resume.", "Başarımlar bu oturum için duraklatıldı (hile kullanıldı). Devam etmek için oyunu yeniden başlatın.")

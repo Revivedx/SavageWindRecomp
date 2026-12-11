@@ -1872,3 +1872,6 @@ T("The station goes on after Link gets off the Master Cycle Zero. Off: it pauses
 T("Tuning...", "選局中...")
 T("Starting YouTube Music...", "YouTube Musicを起動中...")
 T("Waiting for YouTube Music", "YouTube Musicを待機中")
+T("Pause achievements when cheats are used", "チート使用中は実績を一時停止")
+T("Pauses achievement unlocks for the rest of the current game session whenever a cheat or gameplay assist is active. Restart the game to resume.", "チートやアシスト機能が有効になると、そのセッション終了まで実績の解除を一時停止します。再開するにはゲームを再起動してください。")
+T("Achievements paused for this session (cheats were used). Restart the game to resume.", "このセッションでは実績が一時停止中です（チートが使用されました）。再開するには再起動してください。")
