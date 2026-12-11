@@ -176,6 +176,7 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_HLE_SKIP", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_HOST_INPUT", LF_KIND_NUMBER, LF_GROUP_LAUNCHER, "", "Test input that replaces the keyboard and controller."},
     {"SAVAGEWIND_HOST_WORK_CORE", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
+    {"SAVAGEWIND_IMPULSE_KEEP", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_INPUT", LF_KIND_NUMBER, LF_GROUP_LAUNCHER, "", "Plays a recorded input script and blocks the keyboard and controller."},
     {"SAVAGEWIND_JITTER", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_KBD_AUTO", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
@@ -632,4 +633,4 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_XLATE_VERIFY", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_YAZ0", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
 };
-const int LF_TABLE_N = 628;
+const int LF_TABLE_N = 629;
