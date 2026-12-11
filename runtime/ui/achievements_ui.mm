@@ -386,6 +386,9 @@ void ach_ui_tab(void) {
     if (!g_settings.achievements) {
         ImGui::TextColored(GREY, "%s", tr("Achievements are turned off in Gameplay settings."));
         ImGui::Spacing();
+    } else if (ach_paused_by_cheats()) {
+        ImGui::TextColored(GOLD, "%s", tr("Achievements paused for this session (cheats were used). Restart the game to resume."));
+        ImGui::Spacing();
     }
     for (int i = 0; i < total; i++) {
         AchInfo in;

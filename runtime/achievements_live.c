@@ -111,6 +111,7 @@ static void *live_thread(void *arg) {
         pthread_mutex_unlock(&llock);
         bool enabled = g_settings.achievements;
         ach_set_enabled(enabled);
+        ach_sync_blocked();
         bool ok = n_flags && still_flags();
         if (!ok) ok = find_flags();
         if (ok) {

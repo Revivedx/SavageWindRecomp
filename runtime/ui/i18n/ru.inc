@@ -1854,3 +1854,6 @@ T("Clear keyboard bindings", "Очистить привязки клавиату
 T("Keyboard bindings cleared.", "Привязки клавиатуры очищены.")
 T("Finer ambient occlusion", "Улучшенное фоновое затенение")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "Добавляет экранное фоновое затенение на основе горизонта (GTAO) по глубине сцены для чётких контактных теней в углах, под травой и вокруг объектов.")
+T("Pause achievements when cheats are used", "Приостанавливать достижения при читах")
+T("Pauses achievement unlocks for the rest of the current game session whenever a cheat or gameplay assist is active. Restart the game to resume.", "Приостанавливает разблокировку достижений до конца текущего сеанса игры, если включён чит или помощь. Перезапустите игру для возобновления.")
+T("Achievements paused for this session (cheats were used). Restart the game to resume.", "Достижения приостановлены в этом сеансе (использовались читы). Перезапустите игру для возобновления.")

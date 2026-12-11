@@ -1850,3 +1850,6 @@ T("Clear keyboard bindings", "ล้างปุ่มคีย์บอร์�
 T("Keyboard bindings cleared.", "ล้างปุ่มคีย์บอร์ดทั้งหมดแล้ว")
 T("Finer ambient occlusion", "การบดบังแสงโดยรอบแบบละเอียด")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "เพิ่ม Ambient Occlusion ตามเส้นขอบฟ้าในพื้นที่หน้าจอ (GTAO) จากความลึกของฉาก เพื่อให้เกิดเงาสัมผัสที่คมชัดตามมุม ใต้หญ้า และรอบวัตถุ")
+T("Pause achievements when cheats are used", "หยุดความสำเร็จชั่วคราวเมื่อใช้สูตรโกง")
+T("Pauses achievement unlocks for the rest of the current game session whenever a cheat or gameplay assist is active. Restart the game to resume.", "หยุดการปลดล็อกความสำเร็จชั่วคราวตลอดเซสชันปัจจุบันเมื่อมีการเปิดใช้สูตรโกงหรือตัวช่วย รีสตาร์ทเกมเพื่อเปิดใช้งานต่อ")
+T("Achievements paused for this session (cheats were used). Restart the game to resume.", "หยุดความสำเร็จชั่วคราวสำหรับเซสชันนี้ (มีการใช้สูตรโกง) รีสตาร์ทเกมเพื่อเปิดใช้งานต่อ")
