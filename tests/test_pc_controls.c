@@ -43,6 +43,7 @@ void control_fly_wheel(float notches) { (void)notches;abort(); }
 bool freecam_active(void) { return false; }
 void freecam_toggle(void) { abort(); }
 void freecam_key(int scancode, bool down) { (void)scancode; (void)down; abort(); }
+void freecam_pad_buttons(uint32_t buttons) { (void)buttons; }  // (camera path keys: off with the free camera)
 static int photo_takes = 0;
 void photo_take(void) { photo_takes++; }
 void photo_pad(uint32_t buttons) { (void)buttons; }
@@ -62,6 +63,9 @@ SDL_WindowFlags SDL_GetWindowFlags(SDL_Window *w) {
 uint64_t plat_now_ns(void) { return now; }
 void plat_accessibility_shortcuts(bool allow) { (void)allow; }
 GameSites g_site;  // (no game: runtime/hle/bindings.c finds no HUD prompt)
+const char *g_game_version;  // (no game: bow_drawn is false)
+uint64_t g_heap_max;
+void sheikah_cursor_use(SDL_Window *w) { (void)w; }
 bool SDL_SetWindowRelativeMouseMode(SDL_Window *w, bool on) {
     (void)w; relative = on; relative_changes++; return true;
 }
@@ -73,6 +77,8 @@ SDL_MouseButtonFlags SDL_GetMouseState(float *x, float *y) { (void)x; (void)y; r
 // Unrelated game/window entry points must never run in this synthetic test.
 void pc_cursor_frame(void) { abort(); }
 bool framepace_menu_ui(void) { return game_menu; }
+bool framepace_quick_ui(void) { return false; }
+bool framepace_map_ui(void) { return false; }
 bool framepace_title_ui(void) { return title_menu; }
 Cpu *kernel_current_cpu(void) { abort(); }
 bool pc_cursor_event(const SDL_Event *e) { (void)e; return false; }
@@ -91,6 +97,7 @@ bool motion_pad_sensor_only(SDL_Gamepad *p) { (void)p; return false; }
 SDL_JoystickID motion_sensor_pad(void) { return 0; }
 void motion_device_sensor_event(const SDL_Event *e) { (void)e; }
 bool framepace_dialogue_ui(void) { return false; }
+bool framepace_in_event(void) { return false; }
 void watch_arm(void) { abort(); }
 
 static void update(void) { input_mouse_update((SDL_Window *)(uintptr_t)1); }
@@ -274,6 +281,89 @@ int main(void) {
     input_handle_event(&e);
     assert(photo_takes == shots_before + 1);
     puts("PASS: PrintScreen triggers screenshot capture");
+
+    // Mouse bow aiming: releasing right-click cancels bow while ZR is still held, then settles without holding bare B (Sprint)
+    {
+        PcBow bow = {0};
+        uint64_t t = 1000000000ull;
+        pc_bow_aim(&bow, true, t);
+        assert(pc_bow_buttons(&bow, t) == (1ull << 9));  // ZR held
+        pc_bow_aim(&bow, false, t + 50000000ull);
+        assert(pc_bow_buttons(&bow, t + 50000000ull) == ((1ull << 9) | (1ull << 1)));  // ZR + B cancel
+        // After 120ms cancel window, enters settle: must NOT emit bare B (1ull << 1)
+        assert(pc_bow_buttons(&bow, t + 180000000ull) == 0);
+        assert(pc_bow_buttons(&bow, t + 260000000ull) == 0);
+        puts("PASS: pc_bow settle does not emit bare B (Sprint)");
+    }
+
+    // Horseback keyboard steering + braking (#290, #1154)
+    {
+        g_site.horse_cam_lr = 0;
+        horse_cam_ns = 0;
+        int32_t lx = 32767, ly = 32767;
+        horse_keyboard_stick(&lx, &ly);
+        assert(lx == 32767 && ly == 32767);
+        lx = -32767; ly = -32767;
+        horse_keyboard_stick(&lx, &ly);
+        assert(lx == -32767 && ly == -32767);
+
+        g_site.horse_cam_lr = 0x70001234ull;
+        horse_cam_ns = now;
+        lx = 32767; ly = 32767;   // W + D
+        horse_keyboard_stick(&lx, &ly);
+        assert(lx == 32767 && ly == 0);
+        lx = -32767; ly = -32767; // S + A
+        horse_keyboard_stick(&lx, &ly);
+        assert(lx == -13106 && ly == -32767);
+        lx = 32767; ly = -32767;  // S + D
+        horse_keyboard_stick(&lx, &ly);
+        assert(lx == 13106 && ly == -32767);
+        lx = 0; ly = -32767;      // S alone
+        horse_keyboard_stick(&lx, &ly);
+        assert(lx == 0 && ly == -32767);
+
+        g_site.horse_cam_lr = 0;
+        horse_cam_ns = 0;
+        puts("PASS: horse keyboard stick allows braking (S) while steering (A/D)");
+    }
+
+    // Right stick 90-degree rotation helper (#1394)
+    {
+        int32_t rx, ry;
+        rx = 0; ry = 32767; input_rotate_stick(&rx, &ry, RSTICK_ROT_0); assert(rx == 0 && ry == 32767);
+        rx = 0; ry = 32767; input_rotate_stick(&rx, &ry, RSTICK_ROT_90); assert(rx == 32767 && ry == 0);
+        rx = 0; ry = 32767; input_rotate_stick(&rx, &ry, RSTICK_ROT_180); assert(rx == 0 && ry == -32767);
+        rx = 0; ry = 32767; input_rotate_stick(&rx, &ry, RSTICK_ROT_270); assert(rx == -32767 && ry == 0);
+        rx = -32768; ry = 0; input_rotate_stick(&rx, &ry, RSTICK_ROT_90); assert(rx == 0 && ry == 32767);
+        rx = 0; ry = -32768; input_rotate_stick(&rx, &ry, RSTICK_ROT_270); assert(rx == 32767 && ry == 0);
+        puts("PASS: input_rotate_stick rotates right stick in 90-degree steps and clamps -32768");
+    }
+
+    // Disable keyboard in play ignores gameplay keys while leaving controller-only play intact (#1491)
+    {
+        bool prev_host_test = host_test, prev_focus = win_focused;
+        host_test = false; win_focused = true;
+        memset(keys_down, 0, sizeof keys_down);
+        g_settings.disable_keyboard = false;
+        e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = SDL_SCANCODE_W;
+        input_handle_event(&e);
+        assert(key_ly > 0);
+        g_settings.disable_keyboard = true;
+        recompute_keyboard();
+        assert(key_buttons == 0 && key_lx == 0 && key_ly == 0);
+        e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = SDL_SCANCODE_SPACE;
+        input_handle_event(&e);
+        assert(key_buttons == 0 && key_ly == 0 && !(input_buttons_now() & (1ull << BTN_X)));
+        e.type = SDL_EVENT_KEY_UP; e.key.scancode = SDL_SCANCODE_SPACE; input_handle_event(&e);
+        e.type = SDL_EVENT_KEY_UP; e.key.scancode = SDL_SCANCODE_W; input_handle_event(&e);
+        g_settings.disable_keyboard = false;
+        e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = SDL_SCANCODE_SPACE;
+        input_handle_event(&e);
+        assert(input_buttons_now() & (1ull << BTN_X));
+        e.type = SDL_EVENT_KEY_UP; e.key.scancode = SDL_SCANCODE_SPACE; input_handle_event(&e);
+        host_test = prev_host_test; win_focused = prev_focus;
+        puts("PASS: disable_keyboard ignores gameplay keyboard inputs and restores cleanly");
+    }
 }
 
 uint64_t quick_replace_buttons(uint64_t b) { return b; }

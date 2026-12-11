@@ -12,6 +12,11 @@ typedef struct {
 
 // dw x dh: the window's drawable size in pixels
 void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o);
+// The image being presented was drawn with the shape the previous call chose (the game renders the next frame with this
+// one's): when that frame's aspect (src_w x src_h) is the other of the two (the window's or 16:9), place it as that one
+// was. Around fast travel on a wider window the world goes to 16:9 and back, and the first frame of each was shown
+// squeezed to half width or stretched to double (#1243).
+void output_scale_fit_source(double dw, double dh, double src_w, double src_h, OutScale *o);
 // Fullscreen on a size the display has no mode for (runtime/window_size.c): output_scale ran on that iw x ih image
 // size; this moves its placement onto the sw x sh screen (scaled to fit, centred).
 void output_scale_screen(double sw, double sh, int iw, int ih, OutScale *o);
@@ -19,6 +24,13 @@ void output_scale_screen(double sw, double sh, int iw, int ih, OutScale *o);
 // = window / factor per axis), and the factor in use (1: Off)
 bool upscaler_available(int u);
 bool fsr4_offered(void);  // AMD FSR 4 usable on this PC (an AMD Radeon and AMD's DLLs; held back or not)
+bool frame_gen_available(int fg);  // FG_*: Video > Frame generation's choices this GPU can run
+bool frame_gen_hdr_sdr(void);    // HDR output: frame generation shows the SDR picture in it (device.c)
+// Video > Frame generation multiplier: whether frame generation fg (FG_*) makes mult - 1 frames for each drawn here,
+// and the multiplier in use with it (the setting, or the most it makes below that)
+bool frame_gen_mult_available(int fg, int mult);
+int frame_gen_mult(int fg);
+bool reflex_available(void);  // Video > NVIDIA Reflex can run: the driver has VK_NV_low_latency2 (vulkan/reflex.c)
 bool fsr3_upscaler_enabled(void);  // FSR 3 / 4 upscaling offered (SAVAGEWIND_FSR3=0: hidden)
 // The world camera's projection as last made (rt_persp, game thread): tan(fovy / 2), aspect, near, far; zeros before
 void rt_world_projection(float out[4]);
@@ -35,9 +47,24 @@ bool rt_temporal(void);  // TAA, FSR 3 / 4, DLSS or XeSS: motion vectors and the
 void rt_jitter_set_phases(uint32_t n);  // (FSR 3: the jitter sequence's length, fsr3_jitter_phases)
 bool upscale_modes_available(void);  // (rendering below the window's size: needs render-target scaling)
 double upscale_mode_factor(int q);
+// The 3D scene's size for mode q, and the window it is brought up to (Video > Window size). Dynamic has no fixed
+// size. The size is the window divided by the mode's factor on each side: DLAA (DLSS's 1x) is the window itself,
+// Ultra Performance a third of it.
+bool upscale_mode_pixels(int q, int *render_w, int *render_h, int *base_w, int *base_h);
 double upscale_factor(void);
 bool upscale_mode_offered(int q);   // mode q can be chosen now (Ultra Performance with FSR 3 / 4 or DLSS: a 4K window)
+bool upscale_mode_is_dlaa(int q);   // mode q is named DLAA in the menus: Native with DLSS chosen
 int upscale_quality_now(void);      // the mode in use: the setting, or Performance where it is not offered
+bool rt_temporal_upscaler(void);  // FSR 3 / 4, XeSS or DLSS: the upscalers that rebuild the image from several frames
+const char *rt_temporal_upscaler_name(void);  // its name ("FSR 4", "FSR 3", "XeSS", "DLSS"), or NULL
+// Video > Render scale: whether value r (RSCALE_*) can be chosen now (with a temporal upscaler up to 100%, in its Native
+// or DLAA mode 100%), and the one in use
+bool render_scale_offered(int r);
+int render_scale_now(void);
+// The stored render scale to 100% when the upscaler and mode now chosen don't offer it, and back to the value it had
+// when they offer it again; render_scale_chosen: the player set it in its row (that value is never undone)
+void render_scale_fit(void);
+void render_scale_chosen(void);
 // Video > Shadow resolution: the width the game's shadow maps are made at from presented frame `frame` on (0: their
 // own size; vulkan/textures.c RS_SHADOW)
 unsigned shadow_map_size(unsigned long long frame);

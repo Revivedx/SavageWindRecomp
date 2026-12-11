@@ -20,9 +20,9 @@ From an MSYS2 UCRT64 shell, or Git Bash with MSYS2 first on PATH:
     make -j         # -> build/savagewind.exe and the game code library build/swgame.dll
 
 NVIDIA DLSS needs no SDK at build time: `runtime/nvn/vulkan/dlss.c` loads the NVIDIA driver's NGX at run time, and
-NGX loads `nvngx_dlss.dll` from the folder of `savagewind.exe`. It is neither in this repository nor in `make dist`: the
-setup downloads NVIDIA's own copy (`runtime/dlss_fetch.c`, NVIDIA/DLSS `v310.9.16`, size and SHA-256 checked). For a
-source build, run the setup once, or copy that release's `nvngx_dlss.dll` into `build/`.
+NGX loads `nvngx_dlss.dll` and `nvngx_dlssg.dll` from the folder of `savagewind.exe`. Neither is in this repository or
+in `make dist`: the setup downloads NVIDIA's own copies (`runtime/dlss_fetch.c`, NVIDIA/DLSS `v310.9.16`, size and
+SHA-256 checked). For a source build, run the setup once, or copy the two DLLs of that release into `build/`.
 
 Without `generated/` only the app is built: the start screen builds the game code itself when you set up the game
 files (as for players), given the generator and the compiler (`make gen-helper`, `tools/fetch_zig.sh`).
@@ -62,6 +62,18 @@ next to its zip. After `make dist`, sign the zip and upload the `.sig` with it:
 
 Sign the AppImages the same way, or Linux players won't be offered the release. The private key is never in this repository; its public half is `runtime/platform/sw_update_key.h`. `make test-update-core`
 and `make test-sw-update` cover the updater: the second one goes through every failure it knows against a local server.
+
+### Nightly builds
+
+Every push to `test` makes a nightly build (`.github/workflows/nightly.yml`): the Windows zip and both AppImages,
+packaged as above with `NIGHTLY=<UTC time as YYYYMMDDHHMM>`, so the version is `<version>-nightly.<time>`
+(`0.7.0-beta.1-nightly.202611281930`) in the title screen, the log's first line and the files' names. They replace
+the one rolling pre-release `nightly` (never "Latest"), with the commits since the previous nightly as its notes.
+A nightly build's SW Update follows only that release and checks it with the nightly key; a release build's follows
+only `v*` releases and never takes a nightly, and doesn't know the nightly key. Players go back to the releases by
+downloading one. The nightly key's private half is the repository secret `NIGHTLY_SIGNING_KEY` (without it nothing
+is published); `FEED_WEBHOOK_NIGHTLY`, if set, gets a chat message for each one. Locally, `make dist NIGHTLY=...`
+builds the same thing.
 
 ## Differences from macOS
 - Guest window 0x70_0000_0000..0x73_2000_0000 is reserved with VirtualAlloc and committed per region

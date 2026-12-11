@@ -1,6 +1,7 @@
 // Control remapping: tables runtime/hle/input.c reads on every input event (so a change applies at once), the
 // capture used by the "click a binding, then press" UI, and their savagewind.ini lines. See runtime/input_bind.h.
 #include <SDL3/SDL.h>
+#include <ctype.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,7 @@
 #include "../game_sites.h"
 #include "../settings.h"
 #include "../framepace.h"
+#include "../motion.h"
 
 _Static_assert(PADB_LTRIGGER == SDL_GAMEPAD_BUTTON_COUNT, "trigger pseudo-buttons follow SDL's buttons");
 
@@ -26,7 +28,8 @@ _Static_assert(PADB_LTRIGGER == SDL_GAMEPAD_BUTTON_COUNT, "trigger pseudo-button
     SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PADB_LTRIGGER, PADB_RTRIGGER, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_BACK, \
     SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_DOWN, \
     [BIND_WALK ... BIND_GYRO_CENTER] = -1, \
-    [BIND_FLY] = SDL_GAMEPAD_BUTTON_MISC1}  /* fly mode (test builds): the Capture / Share / Mute button, which the game never uses */
+    [BIND_FLY] = SDL_GAMEPAD_BUTTON_MISC1,  /* fly mode (test builds): the Capture / Share / Mute button, which the game never uses */ \
+    [BIND_CONSOLE] = -1}
 #define DEF_KEY { \
     SDL_SCANCODE_E, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_SPACE, BIND_MOUSE + SDL_BUTTON_LEFT, SDL_SCANCODE_LCTRL, \
     BIND_MOUSE + SDL_BUTTON_MIDDLE, SDL_SCANCODE_Q, SDL_SCANCODE_R, BIND_MOUSE + SDL_BUTTON_RIGHT, SDL_SCANCODE_F, \
@@ -35,32 +38,35 @@ _Static_assert(PADB_LTRIGGER == SDL_GAMEPAD_BUTTON_COUNT, "trigger pseudo-button
     SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_I, SDL_SCANCODE_K, \
     SDL_SCANCODE_J, SDL_SCANCODE_L, SDL_SCANCODE_C, SDL_SCANCODE_T, \
     SDL_SCANCODE_I, SDL_SCANCODE_K, SDL_SCANCODE_J, SDL_SCANCODE_L, SDL_SCANCODE_U, SDL_SCANCODE_O, SDL_SCANCODE_P, \
-    SDL_SCANCODE_F7}
+    SDL_SCANCODE_F7, SDL_SCANCODE_GRAVE}
 static const int16_t k_def_pad[BIND_KEY_COUNT] = DEF_PAD, k_def_key[BIND_KEY_COUNT] = DEF_KEY;
 int16_t g_bind_pad[BIND_KEY_COUNT] = DEF_PAD, g_bind_key[BIND_KEY_COUNT] = DEF_KEY;
 int16_t g_bind_pad2[BIND_KEY_COUNT], g_bind_key2[BIND_KEY_COUNT];
 
-bool bind_pad_slot(int slot) { return (slot >= 0 && slot < BIND_PAD_COUNT) || (slot >= BIND_WALK && slot < BIND_KEY_COUNT); }
+bool bind_pad_slot(int slot) { return (slot >= 0 && slot < BIND_PAD_COUNT) || (slot >= BIND_WALK && slot <= BIND_FLY); }
 
 static const char *const k_ini[BIND_KEY_COUNT] = {
     "a", "b", "x", "y", "lstick", "rstick", "l", "r", "zl", "zr", "plus", "minus", "left", "up", "right", "down",
     "ls_up", "ls_down", "ls_left", "ls_right", "rs_up", "rs_down", "rs_left", "rs_right", "walk", "tilt",
     "gyro_up", "gyro_down", "gyro_left", "gyro_right", "gyro_turn_left", "gyro_turn_right", "gyro_center", "fly",
+    "console",
 };
 // What each raw Switch input does apart from the 41 actions: the Key bindings page and the F1 overlay list these by
-// function, never by the Switch button. The two with no function of their own (left stick press, D-pad Down: the
-// actions Crouch, Call horse and Throw distance cover them) are not listed and keep their Switch names.
+// function, never by the Switch button. Left stick press has no function of its own (the action Crouch covers it): it
+// is not listed and keeps its Switch name. D-pad Down's own is Magnesis pulling the object closer (#967; Up, the runes'
+// quick menu, pushes it away).
 static const char *const k_names[BIND_KEY_COUNT] = {
     "Menu: confirm", "Menu: back", "Menu: Hero's Path", "Menu: sort / sensor",
     "Left stick press", "Menu: inspect / zoom", "Menu: previous tab", "Menu: next tab",
     "Menu: previous tab 2", "Menu: next tab 2", "Pause menu", "Map (Sheikah Slate)",
-    "Quick menu: shields", "Quick menu: runes", "Quick menu: weapons", "D-pad Down",
+    "Quick menu: shields", "Quick menu: runes", "Quick menu: weapons", "Magnesis: pull closer",
     "Move forward", "Move back", "Move left",
     "Move right", "Camera up", "Camera down", "Camera left", "Camera right", "Walk",
     "Tilt (hold)",
     "Gyro tilt up", "Gyro tilt down", "Gyro tilt left", "Gyro tilt right",
     "Gyro turn left", "Gyro turn right", "Gyro recenter",
     "Fly mode (test builds)",
+    "Console",
 };
 // controller buttons by position (savagewind.ini)
 static const char *const k_pad_ini[PADB_HOST_COUNT] = {
@@ -120,20 +126,51 @@ const char *bind_key_label(int sc) {
     return n && *n ? n : "(unnamed key)";
 }
 
+static bool contains_ci(const char *hay, const char *needle) {
+    if (!hay || !needle || !*needle) return false;
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (needle[i] && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+        if (!needle[i]) return true;
+    }
+    return false;
+}
+
 // Steam Input (a Deck's Gaming Mode) shows every controller as a virtual one of Valve's, an "Xbox 360" pad; SDL gives
 // the controller behind it (type, name) when Steam says, often it doesn't (an 8BitDo: "Steam Virtual Gamepad"). So:
-// PlayStation by its type; Nintendo's by theirs; a controller not Valve's by its type (Xbox, or none of these); a Valve pad is the Deck's own controls when it says so (the Deck's product, its
-// name) or, saying nothing, when it is the first one opened (Steam Input's for the Deck's controls, there from boot) in
-// Steam Deck mode; Steam Input's for another controller, an Xbox one. (A Valve vendor alone made each the Deck's.)
+// PlayStation by its type, Sony vendor or name; Nintendo's by theirs; a Valve pad is the Deck's own controls when it
+// says so (the Deck's product, its name) or, saying nothing, when it is the first one opened (Steam Input's for the
+// Deck's controls, there from boot) in Steam Deck mode; Steam Input's for another controller, an Xbox one; otherwise
+// Xbox by type, Microsoft vendor or name; fallback Nintendo.
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+#define BIND_TYPE_GAMECUBE SDL_GAMEPAD_TYPE_GAMECUBE
+#else  // (SDL 3.2, a distribution's own: no GameCube type; Nintendo's vendor id still finds those adapters)
+#define BIND_TYPE_GAMECUBE (-1)
+#endif
 int bind_pad_family(int type, int vendor, int product, const char *name, bool first) {
-    if (type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5) return 2;
+    if (type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5 ||
+        vendor == 0x054c || contains_ci(name, "playstation") || contains_ci(name, "dualsense") ||
+        contains_ci(name, "dualshock") || contains_ci(name, "sixaxis") || contains_ci(name, "ps5") ||
+        contains_ci(name, "ps4") || contains_ci(name, "ps3"))
+        return 2;
     if (type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
-        type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR)
+        type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR ||
+        type == BIND_TYPE_GAMECUBE || vendor == 0x057e || contains_ci(name, "nintendo") ||
+        contains_ci(name, "switch") || contains_ci(name, "joy-con"))
         return 0;
-    if (vendor != BIND_VALVE_VENDOR) return type == SDL_GAMEPAD_TYPE_XBOX360 || type == SDL_GAMEPAD_TYPE_XBOXONE ? 1 : 0;
-    if (product == BIND_DECK_PRODUCT || (name && strstr(name, "Steam Deck"))) return 3;
-    bool unnamed = !name || !*name || strstr(name, "Steam Virtual") || strstr(name, "Steam Controller");
-    return unnamed && first && settings_steam_deck() ? 3 : 1;
+    // 8BitDo's own ids (0x2dc8): its X-input and PC modes, laid out as an Xbox pad (A at the bottom), and SDL often
+    // types them only "standard" (#1297 2dc8:310b, #1406 2dc8:6012). Its Switch mode says Nintendo's ids instead.
+    if (vendor == 0x2dc8) return 1;
+    if (vendor == BIND_VALVE_VENDOR) {
+        if (product == BIND_DECK_PRODUCT || (name && strstr(name, "Steam Deck"))) return 3;
+        bool unnamed = !name || !*name || strstr(name, "Steam Virtual") || strstr(name, "Steam Controller");
+        return unnamed && first && settings_steam_deck() ? 3 : 1;
+    }
+    if (type == SDL_GAMEPAD_TYPE_XBOX360 || type == SDL_GAMEPAD_TYPE_XBOXONE || vendor == 0x045e ||
+        contains_ci(name, "xbox") || contains_ci(name, "x-box") || contains_ci(name, "xinput") ||
+        contains_ci(name, "x360"))
+        return 1;
+    return 0;
 }
 
 int bind_label_family(void) {
@@ -152,6 +189,7 @@ int bind_label_family(void) {
 static void result(int kind, int dev, int slot, int other);
 static int act_default(int dev, int id);
 static void act_refresh(void);
+static void act_reset_following_guard(int dev);
 
 void bind_reset(int dev) {
     if (dev == BIND_DEV_PAD) {
@@ -165,8 +203,36 @@ void bind_reset(int dev) {
         act_set(dev, id, ACT_FOLLOW);
         act_set2(dev, id, ACT_NONE);
     }
+    // The hidden lock-on check (29) has no row of its own and follows Guard (#1016), which works while it is nobody's
+    // binding: a reset must leave it following, not make the factory default a binding of its own, or rebinding Guard
+    // afterwards would stop moving it and the old input would go on targeting (#1057).
+    act_reset_following_guard(dev);
     LOG("[input] %s bindings reset to the defaults\n", dev == BIND_DEV_PAD ? "controller" : "keyboard");
     result(5, dev, -1, -1);
+}
+
+void bind_clear_keyboard(void) {
+    for (int i = 0; i < BIND_KEY_COUNT; i++) {
+        if (i == BIND_CONSOLE) continue;
+        g_bind_key[i] = 0;
+        g_bind_key2[i] = 0;
+    }
+    for (int id = 0; id < ACT_COUNT; id++) {
+        act_set(BIND_DEV_KEY, id, ACT_NONE);
+        act_set2(BIND_DEV_KEY, id, ACT_NONE);
+    }
+    LOG("[input] keyboard bindings cleared\n");
+    result(7, BIND_DEV_KEY, -1, -1);
+}
+
+bool bind_keyboard_cleared(void) {
+    for (int i = 0; i < BIND_KEY_COUNT; i++) {
+        if (i == BIND_CONSOLE) continue;
+        if (g_bind_key[i] != 0 || g_bind_key2[i] != 0) return false;
+    }
+    for (int id = 0; id < ACT_COUNT; id++)
+        if (!act_hidden(id) && (g_act_key[id] != ACT_NONE || g_act_key2[id] != ACT_NONE)) return false;
+    return true;
 }
 
 void bind_reset_slot(int slot) {
@@ -274,7 +340,12 @@ void bind_capture_cancel(void) {
 
 bool bind_capture_active(int *dev, int *slot, int *ms_left) {
     int d = cap_dev;
-    if (d >= 0 && SDL_GetTicks() >= cap_deadline) { result(4, d, cap_slot, -1); cap_dev = d = -1; }
+    if (d >= 0 && SDL_GetTicks() >= cap_deadline) {
+        // (a mouse whose own software sends a side button as something else arrives as nothing at all: #1036)
+        LOG("[input] binding %s: nothing pressed in %d s\n", bind_input_name(cap_slot), BIND_CAPTURE_MS / 1000);
+        result(4, d, cap_slot, -1);
+        cap_dev = d = -1;
+    }
     if (dev) *dev = d;
     if (slot) *slot = d >= 0 ? cap_slot : -1;
     if (ms_left) *ms_left = d >= 0 ? (int)(cap_deadline - SDL_GetTicks()) : 0;
@@ -295,6 +366,18 @@ void bind_set2(int dev, int slot, int host) {
         if (bind_pad_slot(slot)) g_bind_pad2[slot] = (int16_t)host;
     } else {
         g_bind_key2[slot] = (int16_t)host;
+    }
+    act_refresh();
+}
+
+// A Switch input's main binding set directly (the Controls page's Unbind / Use default): no capture, nothing swaps.
+// host: -1 (pad) / 0 (key) = none; BIND_HOST_DEFAULT = the factory binding.
+void bind_set1(int dev, int slot, int host) {
+    if (slot < 0 || slot >= BIND_KEY_COUNT) return;
+    if (dev == BIND_DEV_PAD) {
+        if (bind_pad_slot(slot)) g_bind_pad[slot] = (int16_t)(host == BIND_HOST_DEFAULT ? k_def_pad[slot] : host);
+    } else {
+        g_bind_key[slot] = (int16_t)(host == BIND_HOST_DEFAULT ? k_def_key[slot] : host);
     }
     act_refresh();
 }
@@ -344,12 +427,20 @@ bool bind_capture_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_DOWN:
         if (e->key.repeat) return true;
         if (e->key.scancode == SDL_SCANCODE_ESCAPE) { bind_capture_cancel(); return true; }
-        // F1 (menu), F9 (frame dump), F11 (fullscreen), F12 and the key left of 1 (the console), and PrintScreen
-        // (screenshot) stay the overlay's; a controller capture ignores keys
+        // A key SDL has no scancode for (a mouse button its software turned into a key: #1036) would bind "(none)"
+        if (kd && e->key.scancode == SDL_SCANCODE_UNKNOWN) {
+            LOG("[input] binding %s: a key with no scancode (key code %#x) can't be bound\n", bind_input_name(cap_slot),
+                (unsigned)e->key.key);
+            return true;
+        }
+        // F1 (menu), F9 (frame dump), F11 (fullscreen), PrintScreen (screenshot) and the active Console key stay
+        // the overlay's; a controller capture ignores keys. Only Console's own keys open it (#1402).
+        bool is_console = cap_slot != BIND_CONSOLE &&
+                          ((g_bind_key[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key[BIND_CONSOLE]) ||
+                           (g_bind_key2[BIND_CONSOLE] > 0 && e->key.scancode == g_bind_key2[BIND_CONSOLE]));
         if (!kd || e->key.scancode == SDL_SCANCODE_F1 || e->key.scancode == SDL_SCANCODE_F9 ||
-            e->key.scancode == SDL_SCANCODE_F11 || e->key.scancode == SDL_SCANCODE_F12 ||
-            e->key.scancode == SDL_SCANCODE_PRINTSCREEN ||
-            e->key.scancode == SDL_SCANCODE_GRAVE || e->key.scancode >= SDL_SCANCODE_COUNT) return true;
+            e->key.scancode == SDL_SCANCODE_F11 || e->key.scancode == SDL_SCANCODE_PRINTSCREEN ||
+            is_console || e->key.scancode >= SDL_SCANCODE_COUNT) return true;
         cap_dev = -1;
         assign(BIND_DEV_KEY, cap_slot, e->key.scancode);
         return true;
@@ -360,6 +451,8 @@ bool bind_capture_event(const SDL_Event *e) {
     case SDL_EVENT_TEXT_INPUT:
         return true;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:  // a keyboard binding can be a mouse button (a controller capture ignores it)
+        if (kd && (e->button.button < SDL_BUTTON_LEFT || e->button.button > SDL_BUTTON_X2))
+            LOG("[input] binding %s: mouse button %d can't be bound\n", bind_input_name(cap_slot), e->button.button);
         if (!kd || e->button.button < SDL_BUTTON_LEFT || e->button.button > SDL_BUTTON_X2) return true;
         cap_dev = -1;
         assign(BIND_DEV_KEY, cap_slot, BIND_MOUSE + e->button.button);
@@ -368,7 +461,10 @@ bool bind_capture_event(const SDL_Event *e) {
         return false;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         // Home / Guide opens the menu; a keyboard capture ignores the controller (it times out, or Esc)
-        if (!pd || e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE || e->gbutton.button >= SDL_GAMEPAD_BUTTON_COUNT) return true;
+        // (and a controller behind Steam Input's pad, whose buttons are Steam's to map: input_pad_id_sensor_only)
+        if (!pd || e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE || e->gbutton.button >= SDL_GAMEPAD_BUTTON_COUNT ||
+            input_pad_id_sensor_only(e->gbutton.which))
+            return true;
         cap_dev = -1;
         assign(BIND_DEV_PAD, cap_slot, e->gbutton.button);
         return true;
@@ -456,6 +552,10 @@ int16_t g_act_key2[ACT_COUNT], g_act_pad2[ACT_COUNT];
 static bool a_schema;  // schema 2 or newer: legacy raw-button migration has already happened
 static _Atomic uint64_t a_custom;  // at least one device differs from its factory action default (or live mask swapped)
 static _Atomic uint64_t a_mask_diff;  // k_masks[id] != k_masks_190[id] at the last act_refresh()
+// The game's own "Swap jump and cancel" (JumpButtonChange): isHold / isTrig turn a B mask into X and an X mask into B as
+// they test the pad (1.9.0 0x7000d16f0c), after the table. An answer from the runtime comes before that, so a factory
+// controller binding has to make the same swap itself (#1492).
+static _Atomic bool a_jump_swap;
 static uint64_t a_explicit_key, a_explicit_pad;  // ini/action edits take precedence over legacy raw-button lines
 
 static const uint32_t *k_masks;  // the game's table: one pad mask (sead::Controller bit) per action
@@ -523,13 +623,27 @@ bool act_is_default(int id) {
          g_act_key2[id] == ACT_NONE && g_act_pad2[id] == ACT_NONE);
 }
 
+// The raw Switch input b (not a face button) is bound to something other than its defaults. In play the game reads
+// those slots for actions at their factory defaults, so Call horse moved with Magnesis: pull closer and Aim rune with
+// Menu: previous tab. The face buttons need none of this: in play act_gameplay_buttons builds them from the actions.
+static bool raw_moved(int b) {
+    if (b < 0 || b >= BIND_PAD_COUNT || b == BIND_A || b == BIND_B || b == BIND_X || b == BIND_Y) return false;
+    return g_bind_key[b] != k_def_key[b] || g_bind_key2[b] != 0 || g_bind_pad[b] != k_def_pad[b] ||
+           g_bind_pad2[b] != -1;
+}
+
 static void act_refresh(void) {
     uint64_t custom = 0, diff = 0;
     for (int id = 0; id < ACT_COUNT; id++) {
         bool swapped = k_masks && k_masks[id] != k_masks_190[id];
         if (swapped) diff |= 1ull << id;
-        if (!act_is_default(id) || swapped) custom |= 1ull << id;
+        // (an action on the page keeps its own bindings when its Switch input moves; a hidden one, with no row of its
+        // own, goes on following that input)
+        if (!act_is_default(id) || swapped || (!act_hidden(id) && raw_moved(mask_button(k_masks_190[id]))))
+            custom |= 1ull << id;
     }
+    // Action 29 is the hidden Z-targeting/lock-on check sharing BIND_ZL with action 13 ("Guard / lock on", #1016).
+    if (custom >> 13 & 1) custom |= 1ull << 29;
     a_mask_diff = diff;
     a_custom = custom;
 }
@@ -564,6 +678,14 @@ void act_reset(void) {
     }
     a_explicit_key = a_explicit_pad = 0;
     act_refresh();
+}
+
+// A reset puts every action back at its factory default. The hidden lock-on check (29) has no row of its own and goes
+// on following Guard (#1016): a reset must leave it following, not make the default a binding of its own, or rebinding
+// Guard afterwards would stop moving it and Guard's old input would go on targeting (#1057).
+static void act_reset_following_guard(int dev) {
+    if (dev == BIND_DEV_PAD) a_explicit_pad &= ~(1ull << 29);
+    else a_explicit_key &= ~(1ull << 29);
 }
 
 // Initialized before settings or either Controls page can read the public arrays (also in standalone tests).
@@ -610,7 +732,21 @@ uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode)) {
         int k = g_act_key[id], k2 = g_act_key2[id];
         out |= (uint64_t)((k > 0 && held(k)) || (k2 > 0 && held(k2))) << id;
     }
+    if (!(a_explicit_key >> 29 & 1) && (custom >> 13 & 1))
+        out = (out & ~(1ull << 29)) | ((out >> 13 & 1ull) << 29);
     return out;
+}
+
+// An action's controller binding as it acts: a factory binding is the button the game reads for it, which the game's
+// Swap jump and cancel moves between B and X (#1492)
+static int act_pad_host(int id) {
+    int k = g_act_pad[id];
+    if (k == act_default(BIND_DEV_PAD, id)) {
+        int b = mask_button((k_masks ? k_masks : k_masks_190)[id]);
+        if (a_jump_swap && (b == BIND_B || b == BIND_X)) b = b == BIND_B ? BIND_X : BIND_B;
+        if (b >= 0) k = k_def_pad[b];
+    }
+    return k;
 }
 
 uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons) {
@@ -618,21 +754,19 @@ uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons) {
     uint64_t out = 0, custom = a_custom;
     for (int id = 0; id < ACT_COUNT; id++) {
         if (!(custom >> id & 1)) continue;
-        int k = g_act_pad[id], k2 = g_act_pad2[id];
-        if (k_masks && k_masks[id] != k_masks_190[id] && k == act_default(BIND_DEV_PAD, id)) {
-            int b = mask_button(k_masks[id]);
-            if (b >= 0) k = k_def_pad[b];
-        }
+        int k = act_pad_host(id), k2 = g_act_pad2[id];
         bool on = (k >= 0 && k < PADB_HOST_COUNT && (host_buttons >> k & 1)) ||
                   (k2 >= 0 && k2 < PADB_HOST_COUNT && (host_buttons >> k2 & 1));
         out |= (uint64_t)on << id;
     }
+    if (!(a_explicit_pad >> 29 & 1) && (custom >> 13 & 1))
+        out = (out & ~(1ull << 29)) | ((out >> 13 & 1ull) << 29);
     return out;
 }
 
 static bool act_held_host(int id, int (*held)(int scancode), uint32_t host) {
     if (id < 0 || id >= ACT_COUNT) return false;
-    int k = g_act_key[id], k2 = g_act_key2[id], p = g_act_pad[id], p2 = g_act_pad2[id];
+    int k = g_act_key[id], k2 = g_act_key2[id], p = act_pad_host(id), p2 = g_act_pad2[id];
     return (k > 0 && held && held(k)) || (k2 > 0 && held && held(k2)) ||
            (p >= 0 && p < PADB_HOST_COUNT && (host >> p & 1)) ||
            (p2 >= 0 && p2 < PADB_HOST_COUNT && (host >> p2 & 1));
@@ -644,9 +778,25 @@ static bool act_held_host(int id, int (*held)(int scancode), uint32_t host) {
 uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host) {
     raw &= ~((1ull << BIND_Y) | (1ull << BIND_X) | (1ull << BIND_A) | (1ull << BIND_B));
     if (act_held_host(3, held, host) || act_held_host(36, held, host)) raw |= 1ull << BIND_Y;
-    if (act_held_host(2, held, host)) raw |= 1ull << BIND_X;
+    // (With the game's Swap jump and cancel it reads Jump on B and Sprint / Cancel on X: Sprint moved to L3 set B and
+    // jumped as well, #1468)
+    const bool swap = a_jump_swap;
+    if (act_held_host(2, held, host)) raw |= 1ull << (swap ? BIND_B : BIND_X);
     if (act_held_host(0, held, host)) raw |= 1ull << BIND_A;
-    if (act_held_host(12, held, host) || act_held_host(14, held, host)) raw |= 1ull << BIND_B;
+    if (act_held_host(12, held, host) || act_held_host(14, held, host)) raw |= 1ull << (swap ? BIND_X : BIND_B);
+    // ZL and ZR too, once Guard / lock on (13) or Bow (18) answers from its own bindings: the game also reads ZL and
+    // ZR as buttons, not only through those actions (the shield held up, the lock-on kept), so a moved Menu: previous
+    // tab 2 / next tab 2 went on guarding in play and Guard's own key did half of it (#1103). Factory defaults leave
+    // the raw input as it is: the two are the same key then.
+    uint64_t custom = a_custom;
+    if (custom >> 13 & 1) {
+        raw &= ~(1ull << BIND_ZL);
+        if (act_held_host(13, held, host)) raw |= 1ull << BIND_ZL;
+    }
+    if (custom >> 18 & 1) {
+        raw &= ~(1ull << BIND_ZR);
+        if (act_held_host(18, held, host)) raw |= 1ull << BIND_ZR;
+    }
     return raw;
 }
 
@@ -760,7 +910,7 @@ static bool named(uint64_t obj, unsigned off, const char *name) {
     return p >= GUEST_LO && p < GUEST_HI - 64 && !strcmp((const char *)(uintptr_t)p, name);
 }
 static uint64_t a_label;  // the A prompt's label (T_GuideA_01: its text at +0xe0, UTF-16)
-static uint64_t a_group;  // the A slot (N_A_00)
+static uint64_t hud_groups[4];  // N_A_00, N_B_00, N_X_00, N_Y_00
 // The A prompt's opacity (0-255; 0 while it isn't shown, as in a fade from 0 up and back down)
 static int interact_prompt_alpha(void) {
     static uint64_t screen, group, hud;  // DoCommand_00, its N_A_00 and N_InOut_00 (found again when the HUD is rebuilt)
@@ -769,6 +919,7 @@ static int interact_prompt_alpha(void) {
         strncmp((const char *)(uintptr_t)(group + 0xb8), "N_A_00", 8) ||
         strncmp((const char *)(uintptr_t)(hud + 0xb8), "N_InOut_00", 12)) {
         screen = group = hud = 0;
+        memset(hud_groups, 0, sizeof hud_groups);
         uint64_t mgr = LD64(g_site.screen_mgr), arr = mgr ? LD64(mgr + 0x30) : 0;
         unsigned count = mgr ? LD32(mgr + 0x28) : 0;
         for (unsigned i = 0; arr && i < count && i < 256 && !screen; i++)
@@ -776,22 +927,28 @@ static int interact_prompt_alpha(void) {
         uint64_t layout = screen ? LD64(screen + 0x30) : 0, root = layout >= GUEST_LO ? LD64(layout + 0x18) : 0;
         unsigned budget = 64;
         hud = pane_child(root, "N_InOut_00", 0, &budget);
-        budget = 64;
-        group = pane_child(hud, "N_A_00", 0, &budget);
+        static const char *const gnames[4] = {"N_A_00", "N_B_00", "N_X_00", "N_Y_00"};
+        for (int i = 0; i < 4; i++) {
+            budget = 64;
+            hud_groups[i] = pane_child(hud, gnames[i], 0, &budget);
+        }
+        group = hud_groups[0];
         budget = 64;
         a_label = pane_child(group, "T_GuideA_01", 0, &budget);
-        if (!group) { screen = group = hud = a_label = 0; return 0; }
+        if (!group) { screen = group = hud = a_label = 0; memset(hud_groups, 0, sizeof hud_groups); return 0; }
     }
-    a_group = group;
     return (LD8(group + 0x58) & 1) && (LD8(hud + 0x58) & 1) ? LD8(hud + 0x5a) : 0;  // (visible; global alpha)
 }
 static bool interact_prompt_up(void) { return interact_prompt_alpha() >= 0x80; }
 
-uint64_t act_a_slot_pane(const char *name) {
-    interact_prompt_alpha();  // (finds the slot again after the HUD is rebuilt)
+uint64_t act_hud_slot_pane(int slot, const char *name) {
+    interact_prompt_alpha();  // (finds the slots again after the HUD is rebuilt)
+    if (slot < 0 || slot >= 4 || !hud_groups[slot]) return 0;
     unsigned budget = 64;
-    return a_group ? pane_child(a_group, name, 0, &budget) : 0;
+    return pane_child(hud_groups[slot], name, 0, &budget);
 }
+
+uint64_t act_a_slot_pane(const char *name) { return act_hud_slot_pane(0, name); }
 
 uint32_t act_a_prompt_label(void) {  // (while the prompt is on screen at all: fading in or out too)
     if (!interact_prompt_alpha() || !a_label) return 0;
@@ -835,10 +992,69 @@ static bool conversation_up(void) {
 static _Atomic uint64_t a_prev;
 static _Atomic bool a_served;  // a pressed query was answered since the last poll
 
-void act_poll(bool live) {
+typedef struct {
+    uint64_t since;
+    bool down, waiting, cancelled;
+} FocusPress;
+
+static FocusPress focus_presses[4];  // raw stick clicks, then rebound Crouch and Scope
+RT_ON_RESET(focus_presses_reset) { memset(focus_presses, 0, sizeof focus_presses); }
+
+static uint64_t focus_press(FocusPress *press, uint64_t buttons, unsigned bit,
+                            int mode, bool guarding, uint64_t now) {
+    uint64_t mask = 1ull << bit;
+    bool down = (buttons & mask) != 0;
+    if (!down || mode == GUARD_ACTION_ON) *press = (FocusPress){.down = down};
+    else if (!press->down) *press = (FocusPress){.since = now, .down = true, .waiting = guarding};
+
+    if (!press->waiting) return buttons;
+    // Unlocking during a suppressed click must not turn it into a new press.
+    if (!guarding) press->cancelled = true;
+    if (mode == GUARD_ACTION_HOLD && !press->cancelled && now - press->since >= 300) {
+        press->waiting = false;
+        return buttons;
+    }
+    return buttons & ~mask;
+}
+
+void act_jump_swap(bool on) { a_jump_swap = on; }
+bool act_sprint_custom(void) { return a_custom >> ACT_SPRINT & 1; }  // (Sprint bound elsewhere than B: input.c)
+
+static bool a_moving;  // the left stick (or the keys that move Link) out of its rest: act_moving, before act_poll
+void act_moving(bool on) { a_moving = on; }
+
+uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) {
     static bool was_live;
     uint64_t custom = a_custom;
     uint64_t cur = live ? (a_keys | a_pads) & custom : 0, prev = a_prev;
+    uint64_t now = SDL_GetTicks();
+    if (!live) crouch_mode = scope_mode = GUARD_ACTION_ON;
+    bool guarding = (buttons >> BIND_ZL & 1) != 0;
+    // Sprint's press is also that of the actions that share B with it: Lower shield (9), which puts the weapon away
+    // before Link runs, and Cancel. The game's own answer reads B, which Sprint sets (act_gameplay_buttons), but one
+    // answered here (its key changed, e.g. act_key_9 = none) saw only its own bindings: Sprint moved to L3 left the
+    // weapon out, and the L3 press crouched instead (#1468)
+    if (live && (cur >> ACT_SPRINT & 1)) cur |= custom & (1ull << ACT_LOWER_SHIELD | 1ull << ACT_CANCEL);
+    // One press that is both Sprint and Crouch (Sprint moved to L3, Crouch left on it) while Link moves is Sprint's:
+    // the game took it as Crouch as well, and Link crouched for a moment before he put the weapon away and ran (#1468).
+    // Standing still it stays Crouch's, as the game has it (Sprint does nothing then).
+    uint64_t held = live ? a_keys | a_pads : 0;
+    if (a_moving && (held >> ACT_SPRINT & 1) && (custom >> ACT_SPRINT & 1)) {
+        if ((held >> ACT_CROUCH & 1) && (custom >> ACT_CROUCH & 1)) cur &= ~(1ull << ACT_CROUCH);
+        if (!(custom >> ACT_CROUCH & 1)) buttons &= ~(1ull << BIND_LSTICK);  // (Crouch unchanged: the game reads L3 itself)
+    }
+    buttons = focus_press(&focus_presses[0], buttons, BIND_LSTICK, crouch_mode, guarding, now);
+    buttons = focus_press(&focus_presses[1], buttons, BIND_RSTICK, scope_mode, guarding, now);
+    // (Accessibility > Toggle sprint with Sprint bound elsewhere, #1251: the game asks for the action, not for B, so the
+    // latch is the action's: runtime/hle/input.c input_toggle_sprint_action)
+    if (custom >> ACT_SPRINT & 1) {
+        extern bool input_toggle_sprint_action(bool held);
+        if (input_toggle_sprint_action(live && (cur >> ACT_SPRINT & 1))) cur |= 1ull << ACT_SPRINT;
+        else cur &= ~(1ull << ACT_SPRINT);
+    }
+    uint64_t unfiltered = cur;
+    cur = focus_press(&focus_presses[2], cur, 17, crouch_mode, guarding, now);  // Crouch
+    cur = focus_press(&focus_presses[3], cur, 15, scope_mode, guarding, now);  // Scope
     if (live && !was_live) prev = cur;  // held through a menu closing: not a new press
     uint64_t edge = cur & ~prev;
     // A poll nobody read (no pressed query since the last one) keeps its edge for the next, so a press is never lost
@@ -846,7 +1062,7 @@ void act_poll(bool live) {
     // message is up ("You got ..." after a new item) the game asks about no player action, and the press that closed
     // it, kept until the player was asked again, jumped as soon as the message was gone
     static uint64_t edge_ms;
-    uint64_t now = SDL_GetTicks(), kept = a_served ? 0 : a_trig;
+    uint64_t kept = a_served ? 0 : a_trig & ~(unfiltered & ~cur);
     if (kept && now - edge_ms > EDGE_KEEP_MS) kept = 0;
     if (edge) edge_ms = now;
     a_trig = (kept | edge) & custom;
@@ -857,6 +1073,7 @@ void act_poll(bool live) {
     was_live = live;
     if (live && any_shares_interact() && (interact_prompt_up() || conversation_up())) a_prompt_ms = now;
     if (act_log_on()) act_log_poll();
+    return buttons;
 }
 
 // The last time the game asked the Master Cycle Zero's accelerate action (38): it does every frame while Link rides it

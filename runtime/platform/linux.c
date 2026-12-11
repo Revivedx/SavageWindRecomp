@@ -279,8 +279,8 @@ void plat_fatal_notice(void) {
     // (the GPU out of memory, vk.h VK_CHECK: the reason a player can act on, #117; no usable GPU, device.c
     // pick_device: its line names each GPU found and what its driver lacks)
     bool oom = false;
-    static char gpu[700];
-    gpu[0] = 0;
+    static char gpu[700], damaged[700];
+    gpu[0] = damaged[0] = 0;
     FILE *f = fopen(g_log_path, "rb");
     if (f) {
         static char tail[8192];
@@ -290,13 +290,19 @@ void plat_fatal_notice(void) {
         tail[fread(tail, 1, sizeof tail - 1, f)] = 0;
         fclose(f);
         oom = strstr(tail, "FATAL: the GPU ran out of memory") != NULL;
-        const char *g = strstr(tail, "FATAL: no usable GPU.");
+        const char *bad = strstr(tail, "FATAL: your game files have a damaged copy");  // (fs_damaged_note, a bad dump)
+        if (bad) {
+            bad += 7;
+            size_t n = strcspn(bad, "\n");
+            snprintf(damaged, sizeof damaged, "\n\nIt stopped because %.*s", (int)(n < 600 ? n : 600), bad);
+        }
+        const char *g = bad ? NULL : strstr(tail, "FATAL: no usable GPU.");
         if (g) {
             size_t n = strcspn(g, "\n");
             snprintf(gpu, sizeof gpu, "\n\n%.*s", (int)(n < 600 ? n : 600), g);
         }
     }
-    snprintf(text, sizeof text, "Savage Wind stopped because of an error.%s%s%s\n\nDetails: %s", gpu,
+    snprintf(text, sizeof text, "Savage Wind stopped because of an error.%s%s%s%s\n\nDetails: %s", damaged, gpu,
              gpu[0] ? "\n\nSavage Wind needs a graphics driver with Vulkan 1.3, or with Vulkan 1.2 and these extensions: VK_KHR_dynamic_rendering, VK_KHR_synchronization2, VK_EXT_extended_dynamic_state and VK_EXT_extended_dynamic_state2. Update Mesa or the "
                       "driver for the graphics card named above. If its newest driver still lacks them, that card cannot "
                       "run Savage Wind."
@@ -395,6 +401,29 @@ PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_
     posix_spawnattr_destroy(&at);
     posix_spawn_file_actions_destroy(&fa);
     return rc ? 0 : (PlatProc)pid;
+}
+
+// Another program on its own (platform.h): its own session (it stays when this process and its group end), stdin and
+// output to /dev/null
+bool plat_start_program(const char *const argv[]) {
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_adddup2(&fa, 1, 2);
+    posix_spawnattr_t at;
+    posix_spawnattr_init(&at);
+#ifdef POSIX_SPAWN_SETSID
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSID);
+#else
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&at, 0);
+#endif
+    pid_t pid;
+    int rc = posix_spawn(&pid, argv[0], &fa, &at, (char *const *)argv, environ);
+    posix_spawnattr_destroy(&at);
+    posix_spawn_file_actions_destroy(&fa);
+    return rc == 0;
 }
 
 void plat_proc_kill(PlatProc p) {

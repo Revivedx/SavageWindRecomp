@@ -284,12 +284,12 @@ static void hex32(const uint8_t b[32], char out[65]) {
     out[64] = 0;
 }
 
-static bool signature_ok(const uint8_t hash[32], const uint8_t sig[64]) {
+static bool signature_ok(const uint8_t hash[32], const uint8_t sig[64], bool nightly) {
     uint8_t key[64];
 #ifdef SW_UPDATE_TEST_PUBKEY
     if (!uc_hex_decode(SW_UPDATE_TEST_PUBKEY, key, 64)) return false;
 #else
-    memcpy(key, SW_UPDATE_PUBKEY, 64);
+    memcpy(key, nightly ? SW_UPDATE_PUBKEY_NIGHTLY : SW_UPDATE_PUBKEY_RELEASE, 64);
 #endif
     struct { BCRYPT_ECCKEY_BLOB h; uint8_t xy[64]; } blob;
     blob.h.dwMagic = BCRYPT_ECDSA_PUBLIC_P256_MAGIC;
@@ -486,7 +486,11 @@ static bool g_have_old;
 
 static void load_current(void) {
     if (g_have_old) { uc_manifest_free(&g_old); g_have_old = false; }
+#ifdef SW_NIGHTLY
+    snprintf(g_current, sizeof g_current, "0.0.0-nightly.000000000001");  // (still a nightly: it follows the nightly release)
+#else
     snprintf(g_current, sizeof g_current, "0.0.0-alpha.0");
+#endif
     wchar_t p[WPATH];
     app_path(p, "sw-manifest.txt");
     size_t n;
@@ -497,7 +501,10 @@ static void load_current(void) {
         snprintf(g_current, sizeof g_current, "%s", g_old.version);
     } else logf_("this copy's sw-manifest.txt can't be used (%s): treated as an old version", why);
     free(t);
-    logf_("this copy: %s", g_current);
+    UcChannel ch = uc_channel_from_env();
+    bool follows_nightly = ch == UC_CHANNEL_NIGHTLY || (ch == UC_CHANNEL_BUILD && uc_version_nightly(g_current));
+    logf_("this copy: %s (follows %s%s)", g_current, follows_nightly ? "the nightly builds" : "the releases",
+          ch == UC_CHANNEL_BUILD ? "" : ", chosen in Configuration");
 }
 
 // ------------------------------------------------------------------ preflight
@@ -611,7 +618,7 @@ static Result find_release(void) {
     char *json = http_small(url, 8u << 20, &n, "asking for the releases");
     if (!json) return R_PROBLEM;
     int unsig = 0;
-    UcPick pick = uc_pick_release(json, g_current, "-windows.zip", &g_rel, &unsig);
+    UcPick pick = uc_pick_release_on(json, g_current, "-windows.zip", uc_channel_from_env(), &g_rel, &unsig);
     free(json);
     if (pick == UC_PICK_BAD_JSON) {
         tech("%zu bytes that aren't a list of releases", n);
@@ -789,7 +796,7 @@ again:;
     uint8_t sig[64];
     bool sig_read = uc_hex_decode(sig_hex, sig, 64);
     free(sig_hex);
-    if (!sig_read || !signature_ok(hash, sig)) {
+    if (!sig_read || !signature_ok(hash, sig, uc_release_nightly(&g_rel))) {
         tech("zip sha256 %s, signature %s", hex, sig_read ? "doesn't match" : "unreadable");
         free(zip);
         clear_file(zip_path);

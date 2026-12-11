@@ -8,6 +8,11 @@ import tempfile
 
 def function(source, name):
     pos=source.index(name+'(')
+    # Skip forward declarations and calls: the definition is the one whose parameter list is followed by a brace.
+    while True:
+        end_sig=min(i for i in (source.find(';',pos),source.find('{',pos)) if i>=0)
+        if source[end_sig]=='{' and source.rfind('static ',0,pos)>source.rfind('\n\n',0,pos):break
+        pos=source.index(name+'(',pos+1)
     start=source.rfind('static ',0,pos)
     brace=source.index('{',pos)
     end,depth=brace+1,1
@@ -29,6 +34,11 @@ FIXTURE = r'''
 #define GMEM2_BUFFER_INDEX 21
 #define MVEC_HISTORY_BINDING 22
 #define GSNAP_BUFFER_INDEX 23
+#define RTR_CAP_BINDING 62
+#define RT_MASK_BINDING 95
+#define RT_REFL_BINDING 96
+#define RT_RADD_BINDING 97
+#define RT_GI_BINDING 98
 #define DEDUPE_RSCALE_F 0
 #define DEDUPE_RSCALE_V 1
 #define DEDUPE_TINT 2
@@ -42,6 +52,8 @@ typedef struct {
     VkBindingInfo binds[MAX_BIND]; int nbinds;
     uint8_t bind_order[2][MAX_BIND], nstage[2], nlate[2];
     bool reuse_stage[2]; uint32_t reuse_mask[2];
+    uint8_t set_idx[2][MAX_BIND]; uint8_t set_n[2];
+    bool has_rscale[2], has_tint[2];
 } Prog;
 typedef struct {int ntex; uint32_t cbuf_size[18]; bool uses_gmem, writes_gmem;} ShaderInfo;
 typedef struct {VkBuffer buf; uint64_t off; void *ptr;} VkSpan;
@@ -49,13 +61,20 @@ typedef struct {uint64_t code_addr; uint32_t const_offset, const_size;} NvnShade
 typedef struct {NvnShaderStage stages[6];} NvnProgram;
 static struct {Range ubuf[6][18], sbuf[6][16]; NvnProgram *program;} st;
 static uint64_t gcopy_gen=1, uub_serial, gw_gen;
-static struct {float s;} sdw_fix;
-static struct {float sx;} up_fix;
-static bool fxaa_off;
-static float tex_sc[2][64][2];
-static uint32_t tex_wh[2][64][2];
+static struct {
+    struct {float s;} sdw_fix;
+    struct {float sx;} up_fix;
+    bool fxaa_off;
+    float tex_sc[2][64][2];
+    uint32_t tex_wh[2][64][2];
+} drw;
 #define LOG(...) ((void)0)
 static _Atomic int stage_cpu_options=-1;
+#define CPU_OPTS_REUSE 3
+#define CPU_OPTS_VALID (CPU_OPTS_REUSE | 3824)
+#define CPU_OPTS_DEFAULT 3312
+static bool g_opt_dispatch_fast, g_opt_cb_unlink;
+static void stage_cpu_publish(int mask) {g_opt_dispatch_fast=(mask&1024)!=0;g_opt_cb_unlink=(mask&2048)!=0;}
 static _Atomic uint64_t stage_reuse_calls, stage_reuse_eligible, stage_reuse_hits;
 typedef struct {bool failed; int mask;} ControlReply;
 static void control_fail(ControlReply *r,const char *text) {(void)text;r->failed=true;}
@@ -99,6 +118,11 @@ static VkDescriptorBufferInfo gmem_info(void) {calls++; return (VkDescriptorBuff
 static VkDescriptorBufferInfo gmem_info_hi(void) {calls++; return (VkDescriptorBufferInfo){(VkBuffer)52,512,1024};}
 static VkDescriptorBufferInfo mvec_history_info(void) {calls++; return (VkDescriptorBufferInfo){(VkBuffer)53,768,1536};}
 static VkDescriptorBufferInfo gsnap_info(int s) {calls++; return (VkDescriptorBufferInfo){(VkBuffer)54,(uint64_t)s*256,2048};}
+static VkDescriptorBufferInfo rtr_cap_info(void) {calls++; return (VkDescriptorBufferInfo){(VkBuffer)55,0,4096};}
+static VkDescriptorImageInfo rtr_mask_info(void) {calls++; return (VkDescriptorImageInfo){(VkSampler)81,(VkImageView)91,VK_IMAGE_LAYOUT_GENERAL};}
+static VkDescriptorImageInfo rtr_refl_info(void) {calls++; return (VkDescriptorImageInfo){(VkSampler)82,(VkImageView)92,VK_IMAGE_LAYOUT_GENERAL};}
+static VkDescriptorImageInfo rtr_radd_info(void) {calls++; return (VkDescriptorImageInfo){(VkSampler)83,(VkImageView)93,VK_IMAGE_LAYOUT_GENERAL};}
+static VkDescriptorImageInfo rtr_gi_info(void) {calls++; return (VkDescriptorImageInfo){(VkSampler)84,(VkImageView)94,VK_IMAGE_LAYOUT_GENERAL};}
 static VkSampler vk_default_sampler(bool b) {(void)b;return (VkSampler)71;}
 static VkImageView vk_dummy_view(int t) {(void)t;return (VkImageView)72;}
 #define TEXTYPE_2D 1
@@ -115,6 +139,18 @@ static VkSpan copy_dedupe_in(int id,const void *p,uint64_t n,uint64_t total,uint
 }
 static VkSpan copy_dedupe(int id,const void *p,uint64_t n,uint64_t align) {return copy_dedupe_in(id,p,n,n,align);}
 static VkDescriptorBufferInfo ubo_span(VkSpan s,uint64_t n) {return (VkDescriptorBufferInfo){s.buf,s.off,n};}
+// (the identity render-scale row and the zero tint: transient memory of their own, made once a submission)
+static unsigned char transient_mem[1<<16];
+static uint64_t transient_used;
+static VkSpan vk_transient(uint64_t size,uint64_t align) {
+    uint64_t off=(transient_used+align-1)&~(align-1);
+    if(off+size>sizeof transient_mem)off=0;
+    transient_used=off+size;
+    return (VkSpan){(VkBuffer)(uintptr_t)900,off,transient_mem+off};
+}
+static VkSpan vk_transient_copy(const void *p,uint64_t size,uint64_t align) {
+    VkSpan s=vk_transient(size,align);memcpy(s.ptr,p,size);return s;
+}
 '''
 
 MAIN = r'''
@@ -126,6 +162,7 @@ int main(void) {
     Prog p={.nbinds=4,.binds={{1,3,VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC},
         {1,32,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER},{1,18,VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER},
         {1,19,VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER}}};
+    prog_index_sets(&p);
     stage_reuse_plan(&p);
     ShaderInfo si={.ntex=1};
     VkDescriptorImageInfo images[1]={{(VkSampler)5,(VkImageView)6,VK_IMAGE_LAYOUT_GENERAL}};
@@ -149,7 +186,7 @@ int main(void) {
         case 5:pending_seq++;break;case 6:setc_gen++;break;
         case 7:images[0].imageView=(VkImageView)7;break;case 8:images[0].sampler=(VkSampler)8;break;
         case 9:images[0].imageLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;break;
-        case 10:row[0]++;break;case 11:tint[0]++;break;case 12:tex_sc[1][0][0]++;break;
+        case 10:row[0]++;break;case 11:tint[0]++;break;case 12:drw.tex_sc[1][0][0]++;break;
         case 13:si.ntex=0;break;case 14:p2.reuse_mask[1]|=1;st.sbuf[1][0].addr++;break;
         }
         before=calls;call(&p2,&si,images,row,tint,db,&nb);assert(calls>before);
@@ -175,10 +212,10 @@ int main(void) {
         assert(nb==1 && db[0]==768+trial*256);
     }
     for(int special=0;special<6;special++) {
-        if(special==0)sdw_fix.s=2;if(special==1)up_fix.sx=2;if(special==2)fxaa_off=true;
+        if(special==0)drw.sdw_fix.s=2;if(special==1)drw.up_fix.sx=2;if(special==2)drw.fxaa_off=true;
         if(special==3)si.uses_gmem=true;if(special==4)si.writes_gmem=true;if(special==5)p2.reuse_stage[1]=false;
         before=calls;call(&p2,&si,images,row,tint,db,&nb);assert(calls>before);
-        sdw_fix.s=up_fix.sx=0;fxaa_off=si.uses_gmem=si.writes_gmem=false;p2.reuse_stage[1]=true;
+        drw.sdw_fix.s=drw.up_fix.sx=0;drw.fxaa_off=si.uses_gmem=si.writes_gmem=false;p2.reuse_stage[1]=true;
     }
     free(setc);puts("PASS: material reuse, cross-program sharing, used-binding invalidation and 2000 differential cases");
 }
@@ -187,8 +224,9 @@ int main(void) {
 def main():
     root=Path(__file__).resolve().parent.parent
     source=(root/'runtime/nvn/vulkan/exec.c').read_text()
-    c='\n'.join([FIXTURE,function(source,'stage_reuse_plan'),function(source,'stage_cpu_opts_init'),function(source,'stage_cpu_opts'),
-                  function(source,'set_finish'),function(source,'stage_set').replace('stage_set(', 'stage_set_prepare('),
+    c='\n'.join([FIXTURE,function(source,'prog_index_sets'),function(source,'stage_reuse_plan'),function(source,'stage_cpu_opts_init'),function(source,'stage_cpu_opts'),
+                  function(source,'stage_reuse_mode'),function(source,'mum64'),function(source,'set_finish'),
+                  source[source.index('typedef struct {\n    VkWriteDescriptorSet w[MAX_BIND];'):source.index('// STAGE_REUSE_TEST_BEGIN')].replace('stage_set(', 'stage_set_prepare('),
                   source[source.index('// STAGE_REUSE_TEST_BEGIN'):source.index('// STAGE_REUSE_TEST_END')].replace('stage_set(', 'stage_set_prepare(').replace('stage_set_reuse(', 'stage_set('),MAIN])
     with tempfile.TemporaryDirectory(prefix='swr-reuse-') as d:
         path=Path(d)/'test.c';path.write_text(c);exe=Path(d)/'test'

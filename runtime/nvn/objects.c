@@ -1,6 +1,9 @@
 // NVN objects, builders, and state objects (everything except command recording).
 #include <stdlib.h>
+#include <stddef.h>
+#include <stdatomic.h>
 #include <string.h>
+#include <time.h>
 
 #include "../framepace.h"
 #include "../game_sites.h"
@@ -9,6 +12,7 @@
 #include "../prof.h"
 #include "../perfmon.h"
 #include "nvn.h"
+#include "save_preview.h"
 #include "output_scale.h"  // (dynamic_res_tick: Video > Advanced > Dynamic resolution)
 
 void renderer_sync(void);
@@ -170,13 +174,20 @@ bool nvn_timeline(void) {
 // At most QUEUE_AHEAD presents wait in the queue (SAVAGEWIND_QUEUE_AHEAD, default 1): a guest further ahead waits.
 // SAVAGEWIND_ASYNC_EXEC=0: everything runs on the calling thread (as before).
 enum { QOP_EXEC, QOP_FENCE, QOP_PRESENT, QOP_TEXTURE_FINALIZE, QOP_SYNC_FREE };
-typedef struct { int op; uint64_t a; void *p; } QOp;
+typedef struct { int op; uint64_t a; void *p; uint64_t frame; } QOp;  // (frame: the game's frame for NVIDIA Reflex, 0: none)
+// The game's frame being made (NVIDIA Reflex: nvnQueuePresentTexture, backend_frame_start): its command lists and its
+// present carry its id through the queue; 0 while Reflex and its reports are off
+static _Atomic uint64_t g_lat_frame;
 #define QCAP 4096
 static QOp g_q[QCAP];
 static uint64_t g_q_done, g_q_put;  // operations run / queued (operation k, from 1, is done once g_q_done >= k)
 static int g_q_presents, g_q_ahead = 1;
 static pthread_mutex_t g_q_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_q_work = PTHREAD_COND_INITIALIZER, g_q_progress = PTHREAD_COND_INITIALIZER;
+// (exit) nvn_queue_stop(): the thread leaves; queue_put/queue_wait let go. It takes the GPU lock per op, so device.c stops it before taking that lock.
+static _Atomic bool q_stopping;
+static _Atomic bool q_exited;
+static _Atomic bool q_started;   // queue_start made the thread: nvn_queue_stop must not wait for one that never was
 
 static bool async_exec(void) {
     static int on = -1;
@@ -207,15 +218,21 @@ static void frame_split_log(void) {
 }
 
 static void qop_run(const QOp *o) {
+    static uint64_t submit_frame;  // (the frame whose command lists the queue runs)
     switch (o->op) {
     case QOP_EXEC:
+        // (a list another thread queued during the render thread's sleep still has the frame before: not a new one)
+        if (o->frame > submit_frame || (!o->frame && submit_frame)) {
+            submit_frame = o->frame;
+            backend_frame_submit(o->frame);  // (0: Reflex turned off, its submissions carry no id again)
+        }
         if (frame_split()) g_fs_x0 = plat_now_ns();
         backend_execute(o->a);
         if (frame_split()) g_fs_x1 = plat_now_ns();
         break;
     case QOP_FENCE: { NvnSync *s = o->p; s->seq = renderer_fence_seq(); s->signaled = 1; break; }
     case QOP_PRESENT:
-        backend_present(o->p);
+        backend_present_frame(o->p, o->frame);
         if (frame_split()) frame_split_log();
         break;
     case QOP_TEXTURE_FINALIZE: backend_texture_destroyed(o->p); ((NvnTexture *)o->p)->finalized = true; break;
@@ -232,7 +249,8 @@ static void *queue_thread(void *arg) {
     control_prof_thread("render");
     pthread_mutex_lock(&g_q_lock);
     for (;;) {
-        while (g_q_done == g_q_put) pthread_cond_wait(&g_q_work, &g_q_lock);
+        while (g_q_done == g_q_put && !atomic_load_explicit(&q_stopping, memory_order_acquire)) pthread_cond_wait(&g_q_work, &g_q_lock);
+        if (atomic_load_explicit(&q_stopping, memory_order_acquire)) break;  // (exit) window gone; the rest go unrun
         QOp o = g_q[g_q_done % QCAP];
         pthread_mutex_unlock(&g_q_lock);
         if (o.op == QOP_EXEC) TL("queue: exec %llx", (unsigned long long)o.a);
@@ -243,16 +261,19 @@ static void *queue_thread(void *arg) {
         if (o.op == QOP_PRESENT) g_q_presents--;
         pthread_cond_broadcast(&g_q_progress);
     }
+    pthread_mutex_unlock(&g_q_lock);
+    atomic_store_explicit(&q_exited, true, memory_order_release);
+    pthread_cond_broadcast(&g_q_progress);
     return NULL;
 }
 
 // (g_q_lock held; returns with it held) until done(): the guest thread's core let go meanwhile
 static void queue_block(bool (*done)(uint64_t), uint64_t arg) {
-    while (!done(arg)) {
+    while (!done(arg) && !atomic_load_explicit(&q_stopping, memory_order_acquire)) {
         pthread_mutex_unlock(&g_q_lock);
         kernel_host_work_begin();
         pthread_mutex_lock(&g_q_lock);
-        while (!done(arg)) pthread_cond_wait(&g_q_progress, &g_q_lock);
+        while (!done(arg) && !atomic_load_explicit(&q_stopping, memory_order_acquire)) pthread_cond_wait(&g_q_progress, &g_q_lock);
         pthread_mutex_unlock(&g_q_lock);
         kernel_host_work_end();  // (taking the core back without the queue's lock: its holder may be queueing)
         pthread_mutex_lock(&g_q_lock);
@@ -263,14 +284,17 @@ static bool q_room(uint64_t present) { return g_q_put - g_q_done < QCAP && (!pre
 
 static void queue_start(void) {
     pthread_t t;
-    pthread_create(&t, NULL, queue_thread, NULL);
+    if (pthread_create(&t, NULL, queue_thread, NULL)) return;  // (exit) q_started stays false, so nothing waits for it
+    atomic_store_explicit(&q_started, true, memory_order_release);
 }
 static uint64_t queue_put(int op, uint64_t a, void *p) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, queue_start);
+    // (exit) nothing would run it after nvn_queue_stop; 0 = nothing to wait for
+    if (atomic_load_explicit(&q_stopping, memory_order_acquire)) return 0;
     pthread_mutex_lock(&g_q_lock);
     queue_block(q_room, op == QOP_PRESENT);
-    g_q[g_q_put % QCAP] = (QOp){op, a, p};
+    g_q[g_q_put % QCAP] = (QOp){op, a, p, atomic_load_explicit(&g_lat_frame, memory_order_relaxed)};
     uint64_t k = ++g_q_put;
     if (op == QOP_PRESENT) g_q_presents++;
     pthread_cond_signal(&g_q_work);
@@ -281,12 +305,40 @@ static uint64_t queue_put(int op, uint64_t a, void *p) {
 // until the queue has run operation k (0: nothing to wait for; ~0: everything queued so far)
 static void queue_wait(uint64_t k) {
     if (!k) return;
+    if (atomic_load_explicit(&q_stopping, memory_order_acquire)) return;  // (exit) queue thread has left
     pthread_mutex_lock(&g_q_lock);
     if (k == ~0ull) k = g_q_put;
     queue_block(q_reached, k);
     pthread_mutex_unlock(&g_q_lock);
 }
 void nvn_queue_idle(void) { if (async_exec()) queue_wait(~0ull); }  // (runtime/main.c reboot: guest threads stopped)
+
+static void q_cond_timedwait(pthread_cond_t *cv, uint64_t ns) {  // (g_q_lock held)
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += (long)(ns % 1000000000ull);
+    ts.tv_sec += (time_t)(ns / 1000000000ull);
+    if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+    pthread_cond_timedwait(cv, &g_q_lock, &ts);
+}
+
+// (exit) stop the queue thread; nothing of the game's is submitted after. Bounded wait (never joined); a running list/present finishes.
+void nvn_queue_stop(void) {
+    if (!async_exec() || !atomic_load_explicit(&q_started, memory_order_acquire)) return;  // SAVAGEWIND_ASYNC_EXEC=0, or no submit ever ran
+    if (atomic_load_explicit(&q_exited, memory_order_acquire)) return;
+    atomic_store_explicit(&q_stopping, true, memory_order_release);
+    pthread_mutex_lock(&g_q_lock);
+    pthread_cond_broadcast(&g_q_work);
+    pthread_cond_broadcast(&g_q_progress);  // (queue_block waiters let go too, not just the thread)
+    pthread_mutex_unlock(&g_q_lock);
+    uint64_t t0 = plat_now_ns();
+    while (!atomic_load_explicit(&q_exited, memory_order_acquire)) {
+        if (plat_now_ns() - t0 > 2000000000ull) { LOG("[nvn] queue thread stop timed out\n"); break; }
+        pthread_mutex_lock(&g_q_lock);
+        q_cond_timedwait(&g_q_progress, 2000000);
+        pthread_mutex_unlock(&g_q_lock);
+    }
+}
 
 NVN(nvnQueueSubmitCommands) {
     SW_ZONE("nvnQueueSubmitCommands");
@@ -411,6 +463,7 @@ NVN(nvnMemoryPoolInitialize) {
     p->storage = G(uint64_t, A(1), 0x10);
     p->size = G(uint64_t, A(1), 0x18);
     p->flags = G(uint32_t, A(1), 8);
+    backend_pool_created(p->storage, p->size, p->flags);
     SET_HOST(A(0), p);
     RET(1);
 }
@@ -1002,6 +1055,57 @@ NVN(nvnSamplerCompare) { RET(memcmp(HOST(NvnSamplerDesc, A(0)), HOST(NvnSamplerD
 NVN(nvnSamplerGetDebugID) { RET(A(0)); }
 
 // ================================================================== descriptor pools
+#ifndef SW_METAL
+// The native material uses a 20-bit NVN texture ID. Allocate the archive previews outside
+// the game's descriptor pools, and resolve them only for this set of reserved IDs.
+enum { SAVE_PREVIEW_ID = 0xfffe0 };
+static NvnTexture save_preview_textures[NVN_SAVE_PREVIEW_COUNT];
+static NvnTexEntry save_preview_entries[NVN_SAVE_PREVIEW_COUNT];
+
+RT_ON_RESET(save_preview_texture_reset) {
+    memset(save_preview_textures, 0, sizeof save_preview_textures);
+    memset(save_preview_entries, 0, sizeof save_preview_entries);
+}
+
+const NvnTexEntry *nvn_save_preview_entry(uint32_t id) {
+    uint32_t index = id - SAVE_PREVIEW_ID;
+    return index < NVN_SAVE_PREVIEW_COUNT ? &save_preview_entries[index] : NULL;
+}
+
+uint32_t nvn_save_preview_upload(unsigned index, const void *rgba) {
+    if (index >= NVN_SAVE_PREVIEW_COUNT) return 0;
+    NvnTexture *tex = &save_preview_textures[index];
+    enum { W = NVN_SAVE_PREVIEW_WIDTH, H = NVN_SAVE_PREVIEW_HEIGHT, STRIDE = W * 4 };
+    if (!tex->addr) {
+        tex->width = W;
+        tex->height = H;
+        tex->target = tex->depth = tex->levels = tex->samples = 1;
+        tex->format = 0x38;  // RGBA8_SRGB: decoded JPEG bytes are already gamma encoded
+        tex->flags = 0x10;   // linear, with the pitch of the decoded JPEG
+        tex->stride = STRIDE;
+        tex->layout = (TexLayout){.width = W, .height = H, .depth = 1, .layers = 1, .levels = 1,
+                                  .fmt = nvn_format_info(tex->format)};
+        tegra_layout_init(&tex->layout);
+        tex->swizzle[0] = 2; tex->swizzle[1] = 3; tex->swizzle[2] = 4; tex->swizzle[3] = 5;
+        tex->addr = (uintptr_t)hle_alloc(STRIDE * H);
+        memcpy((void *)(uintptr_t)tex->addr, rgba, STRIDE * H);
+        save_preview_entries[index].tex = tex;
+    } else {
+        // Finish handing off previous draws before giving this cache slot to a different checkpoint.
+        nvn_queue_idle();
+        memcpy((void *)(uintptr_t)tex->addr, rgba, STRIDE * H);
+        extern void renderer_upload_rgba(NvnTexture *, const void *, uint32_t, uint32_t, uint32_t);
+        renderer_upload_rgba(tex, rgba, W, H, STRIDE);
+    }
+    return SAVE_PREVIEW_ID + index;
+}
+#else
+uint32_t nvn_save_preview_upload(unsigned index, const void *rgba) {
+    (void)index; (void)rgba;
+    return 0;
+}
+#endif
+
 NvnDescPool *g_texture_pools[64], *g_sampler_pools[64];
 RT_ON_RESET(desc_pools_reset) { memset(g_texture_pools, 0, sizeof g_texture_pools); memset(g_sampler_pools, 0, sizeof g_sampler_pools); }
 
@@ -1048,19 +1152,27 @@ NVN(nvnSamplerPoolSetDebugLabel) { (void)c; }
 NVN(nvnSamplerPoolGetMemoryPool) { RET(G(uint64_t, A(0), 8)); }
 NVN(nvnSamplerPoolGetMemoryOffset) { RET(G(uint64_t, A(0), 16)); }
 NVN(nvnSamplerPoolGetSize) { RET(G(uint32_t, A(0), 24)); }
+static void register_sampler(NvnDescPool *pool, int id, const NvnSamplerDesc *desc) {
+    NvnSamplerDesc *slot = &((NvnSamplerDesc *)pool->entries)[id];
+    // All guest sampling parameters precede the backend's cached sampler handles.
+    if (!memcmp(slot, desc, offsetof(NvnSamplerDesc, backend))) return;
+    *slot = *desc;
+    slot->backend = slot->backend_plain = NULL;
+    __atomic_add_fetch(&pool->sampler_gen, 1, __ATOMIC_RELEASE);
+}
 NVN(nvnSamplerPoolRegisterSampler) {
     NvnDescPool *d = HOST(NvnDescPool, A(0));
     int id = (int)A(1);
-    if (id >= 0 && id < d->count && HOST(NvnSamplerDesc, A(2))) {
-        NvnSamplerDesc s = *HOST(NvnSamplerDesc, A(2));
-        s.backend = s.backend_plain = NULL;  // (the pool entry gets its own VkSamplers)
-        ((NvnSamplerDesc *)d->entries)[id] = s;
-    }
+    if (id >= 0 && id < d->count && HOST(NvnSamplerDesc, A(2)))
+        register_sampler(d, id, HOST(NvnSamplerDesc, A(2)));
 }
 NVN(nvnSamplerPoolRegisterSamplerBuilder) {
     NvnDescPool *d = HOST(NvnDescPool, A(0));
     int id = (int)A(1);
-    if (id >= 0 && id < d->count) ((NvnSamplerDesc *)d->entries)[id] = sampler_desc_from_builder(AP(2));
+    if (id >= 0 && id < d->count) {
+        NvnSamplerDesc s = sampler_desc_from_builder(AP(2));
+        register_sampler(d, id, &s);
+    }
 }
 
 NvnDescPool *nvn_find_pool(NvnDescPool **reg, uint64_t guest_pool) {
@@ -1202,6 +1314,9 @@ NVN(nvnQueueAcquireTexture) {
 // SAVAGEWIND_FRAMEPACE=0 (the game's own pacing): interval x 1/60 s after the last one, and never sooner than
 // SAVAGEWIND_FPS_CAP allows (default 60; 0 = no cap).
 uint64_t g_pace_sleep_ns;  // (VK_PROF hitch lines) time present_pace slept
+// NVIDIA Reflex on (vulkan/reflex.c backend_frame_paced): the driver's sleep held this frame's start to the same period
+// (its minimum interval), so the present goes out at once instead of waiting here after the frame was made, which is
+// the delay Reflex takes away. The grid stays for the game's clock while the presents keep within a period of it.
 static void present_pace(int interval) {
     SW_ZONE("present pace");
     static int cap = -1;
@@ -1215,18 +1330,34 @@ static void present_pace(int interval) {
         if (!period) return;
     }
     uint64_t target = last + period, now = plat_now_ns();
-    if (last && now < target) kernel_sleep_until_ns(target);
+    bool reflex = framepace_on() && backend_frame_paced();
+    if (last && now < target && !reflex) kernel_sleep_until_ns(target);
     uint64_t t1 = plat_now_ns();
     g_pace_sleep_ns += t1 - now;
     now = t1;
-    last = last && now < target + period ? target : now;  // (steady cadence; after a long frame, start again)
+    // (steady cadence; after a long frame, start again; with Reflex also after one a whole period early)
+    last = last && now < target + period && (!reflex || now + period > target) ? target : now;
     framepace_presented(last, last == target);
+}
+
+// NVIDIA Reflex (vulkan/reflex.c): the frame's simulation ends at its present; the next one starts once it is queued,
+// after the driver's sleep (the core let go meanwhile)
+static void frame_next(void) {
+    uint64_t f = 0;
+    if (backend_latency_on()) {
+        if (host_work()) kernel_host_work_begin();
+        f = backend_frame_start();
+        if (host_work()) kernel_host_work_end();
+    }
+    atomic_store_explicit(&g_lat_frame, f, memory_order_relaxed);
 }
 
 NVN(nvnQueuePresentTexture) {
     SW_ZONE("nvnQueuePresentTexture");
     NvnWindow *w = HOST(NvnWindow, A(1));
     int i = (int)A(2);
+    uint64_t frame = atomic_load_explicit(&g_lat_frame, memory_order_relaxed);
+    if (frame) backend_frame_end(frame);
     static int logged = -1;
     if (logged != w->interval) { logged = w->interval; LOG("[nvn] window present interval %d\n", w->interval); }
     TL("present (pace)");
@@ -1246,12 +1377,14 @@ NVN(nvnQueuePresentTexture) {
     if (async_exec()) {
         if (i >= 0 && i < w->num) queue_put(QOP_PRESENT, 0, HOST(NvnTexture, w->textures[i]));
         TL("present queued");
+        frame_next();
         return;
     }
     if (host_work()) kernel_host_work_begin();
-    if (i >= 0 && i < w->num) backend_present(HOST(NvnTexture, w->textures[i]));
+    if (i >= 0 && i < w->num) backend_present_frame(HOST(NvnTexture, w->textures[i]), frame);
     if (host_work()) kernel_host_work_end();
     TL("presented");
+    frame_next();
 }
 
 // ================================================================== small state objects

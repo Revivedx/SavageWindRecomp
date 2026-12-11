@@ -24,7 +24,8 @@ enum {
     BIND_GYRO_UP, BIND_GYRO_DOWN, BIND_GYRO_LEFT, BIND_GYRO_RIGHT,  // key or controller button: virtual gyro during a shrine
     BIND_GYRO_TURN_LEFT, BIND_GYRO_TURN_RIGHT, BIND_GYRO_CENTER,    // apparatus (runtime/hle/motion.c motion_keyboard)
     BIND_FLY,                                            // toggles fly mode (control endpoint builds, runtime/control_fly.c)
-    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks + walk + tilt + gyro + fly
+    BIND_CONSOLE,                                        // opens/closes the console (runtime/ui/menu.mm; keyboard only)
+    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks + walk + tilt + gyro + fly + console
 };
 // BIND_DEV_ANY (a capture only): the next press of either device is taken, a controller button for the controller side,
 // a key or mouse button for the keyboard side (only the stick-direction slots ignore the controller)
@@ -44,6 +45,7 @@ enum { DEVICE_KEYBOARD, DEVICE_PAD };
 int input_last_device(void);
 int input_pad_family(void);  // the open controller: 0 Nintendo / other / none, 1 Xbox, 2 PlayStation, 3 Steam Deck
 bool input_window_focused(void);
+bool input_pad_focused(void);  // the controller device with Controls > Controller in background on
 #define BIND_VALVE_VENDOR 0x28de  // (USB vendor of the Steam Deck's controls and of Steam Input's virtual pads)
 #define BIND_DECK_PRODUCT 0x1205  // (the Steam Deck's controls, read directly)
 // A controller's family for its icons and drawings (the numbers above), from what SDL says of it (type, USB vendor and
@@ -65,6 +67,8 @@ const char *bind_pad_label(int host, int fam); // controller button in the pad f
 const char *bind_key_label(int scancode);
 int bind_label_family(void);                   // the connected controller's family (also on the start screen)
 void bind_reset(int dev);
+void bind_clear_keyboard(void);                // clears all gameplay keyboard bindings (controls_ui.mm)
+bool bind_keyboard_cleared(void);              // true when all gameplay keyboard slots & non-hidden actions are cleared
 void bind_swap_ab(void);                       // the controller's A on the bottom button, B on the right (and their actions)
 bool bind_ab_swapped(void);                    // A on the bottom face button and B on the right one (the Xbox convention)
 void bind_reset_slot(int slot);              // one input (or action: BIND_ACTION + id) back to its defaults, both devices
@@ -110,9 +114,23 @@ extern int16_t g_act_pad2[ACT_COUNT]; // optional secondary controller button, o
 #define BIND_ACTION 0x100
 static inline bool bind_slot_is_action(int slot) { return slot >= BIND_ACTION && slot < BIND_ACTION + ACT_COUNT; }
 
+// Rotate a signed stick vector (+X right, +Y up) in 90-degree clockwise steps (0=off, 1=90 CW, 2=180, 3=90 CCW).
+static inline int32_t input_stick_neg(int32_t v) { return v <= -32767 ? 32767 : v >= 32767 ? -32767 : -v; }
+static inline void input_rotate_stick(int32_t *x, int32_t *y, int rot) {
+    int32_t ox = *x, oy = *y;
+    switch (rot & 3) {
+    case 1: *x = oy; *y = input_stick_neg(ox); break;
+    case 2: *x = input_stick_neg(ox); *y = input_stick_neg(oy); break;
+    case 3: *x = input_stick_neg(oy); *y = ox; break;
+    default: break;
+    }
+}
+
 void act_set(int dev, int id, int host);      // ACT_FOLLOW = restore factory default (not stored); ACT_NONE = nothing
 void act_set2(int dev, int id, int host);     // secondary binding: ACT_NONE = none
 void bind_set2(int dev, int slot, int host);  // secondary Switch/host binding: -1 (pad) / 0 (key) = none
+#define BIND_HOST_DEFAULT (-100)
+void bind_set1(int dev, int slot, int host);  // main binding of a Switch input: -1 (pad) / 0 (key) = none, BIND_HOST_DEFAULT
 bool act_is_default(int id);                  // both sides equal their factory defaults
 bool act_hidden(int id);                      // no code reaches it in the game (or only by a computed number): not on the page
 const char *act_name(int id);                 // what the game does with it, or NULL while unknown
@@ -124,10 +142,19 @@ int act_prompt_host(int dev, int sw);
 // The game asked about action id in the last ms milliseconds (its HUD shows what it can do now: Activate rune while a
 // rune is out)
 bool act_asked_within(int id, unsigned ms);
+#define ACT_SPRINT 12  // (the game's action numbers: "Sprint", bindings.c k_act_names)
+#define ACT_LOWER_SHIELD 9  // ("Lower shield": also puts the weapon away)
+#define ACT_CANCEL 14
+#define ACT_CROUCH 17
+void act_jump_swap(bool on);  // the game's Swap jump and cancel, from runtime/hle/input.c: factory pad answers follow it
+bool act_sprint_custom(void);  // Sprint has a binding of its own: the game asks for the action, not for B (toggle sprint)
+bool act_cycle_live(void);  // the game asks about Cycle accelerate (38) every frame: Link rides the Master Cycle Zero
 // The HUD's A prompt: 0 while it isn't shown, else a hash of its label (the same text: the same prompt, in any language)
 uint32_t act_a_prompt_label(void);
 // A pane of the HUD's A slot by name (DoCommand_00 > N_A_00 > ...), or 0
 uint64_t act_a_slot_pane(const char *name);
+// A pane of one of the HUD's four face-button diamond slots (slot 0..3: N_A_00, N_B_00, N_X_00, N_Y_00), or 0
+uint64_t act_hud_slot_pane(int slot, const char *name);
 void act_masks(const uint32_t *table);        // the game's table of one mask per action (its address, from the patch)
 void act_reset(void);                         // every action back to the default
 
@@ -135,10 +162,12 @@ void act_reset(void);                         // every action back to the defaul
 uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode));    // actions the keyboard side holds
 uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons);         // ... the controller side holds
 uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host_buttons); // gameplay A/B/X/Y from action bindings
+void act_moving(bool on);                                                    // (Link moving: before act_poll)
 void act_publish(uint64_t keys, uint64_t pads);                             // (bit per action)
 // The controller poll (game thread, once per GetNpadStates): freezes the held / pressed sets the game's queries see.
 // live = false in the game's menus, with the window unfocused or the overlay up: the Switch layer answers then.
-void act_poll(bool live);
+// Filters raw and rebound Crouch / Scope together using the effective Guard button.
+uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode);
 // The hook: the answer to hold (kind 0) / trigger (kind 1) of action `id` on game pad object `pad`, or -1 = the game
 // answers (factory defaults, a menu or an id out of range). `masks` is the game's mask table.
 int rt_act_query(int kind, uint64_t pad, uint64_t id, uint64_t lr, uint64_t masks);

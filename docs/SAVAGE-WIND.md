@@ -521,8 +521,15 @@ Pendiente:
          "Precompilar shaders" (dice "Hecho", "Volver a hacer" o "Sin hacer", con el número de shaders y la fecha de
          la última vez). Una barra con el paso (leer los archivos, traducir y compilar, pipelines) y la cuenta; Esc o
          B la para y lo hecho se queda. `savagewind --precompile-shaders` hace lo mismo sin el menú (ventana oculta
-         con `SAVAGEWIND_HIDDEN=1`); `savagewind --scan-shaders` solo cuenta lo que encuentra y cuántos de los shaders
+         con `SAVAGEWIND_HIDDEN=1`); `--precompile-shaders-if-needed`, solo si no están al día (`shader_precompile_status`
+         distinto de 1; si lo están, sale enseguida); `savagewind --scan-shaders` solo cuenta lo que encuentra y cuántos de los shaders
          del registro de claves (abajo) están entre ellos (`SAVAGEWIND_SCAN_LIST=1`: shaders por archivo).
+       - Al iniciar (2026-11-18): con "Precompilar todos los shaders" activado, un inicio normal cuyos shaders no
+         están precompilados para esta GPU y este driver (nunca hechos, o hechos por otro driver o traductor: una
+         actualización del driver, la carpeta de datos de otro PC, archivos del juego preparados sin la pantalla de
+         inicio) pasa antes por la pantalla de inicio (`LAUNCHER_SHADERS` en `runtime/main.c`): los precompila en la
+         barra de progreso (Esc o B la para) y sigue al juego. El estado necesita el dispositivo (driver y GPU de las
+         librerías), así que la ventana se crea oculta antes del arranque, como en Windows.
        - De dónde salen (`runtime/nvn/shader_archive.c`): de la RomFS del propio usuario (`romfs/`), en los
          archivos desde los que el juego sube sus shaders a NVN: FSHA con ficheros BNSH de nn::gfx (materiales,
          terreno, hierba: `*.sbfsha`, `*.bfsha` dentro de `*.ssarc`), SHARCB de agl/gsys (`*.sharcb`: postproceso,
@@ -794,6 +801,27 @@ Pendiente:
        por la razón del frame (`rt_arrow_gravity`, 1 a 30 FPS, sin la cámara lenta, como en la consola). Prueba:
        `SAVAGEWIND_LOG_ARROW=1` y `SAVAGEWIND_SCRIPT_CLOCK=1` disparando con ZR a 30, 60 y 120: la velocidad en el
        tiempo es la misma.
+     - Decaimiento del planeador (experimental, activo por defecto; `SAVAGEWIND_GLIDE_DECAY=0` lo desactiva): la
+       actualización del planeador que comprueba el stick aplica su parámetro `OverSpeedDec` a la velocidad en `+0x181c`
+       y `+0x1824` una vez por actualización del juego, sin paso de tiempo. Hay **cuatro** sites simétricos (1.9.0): dos
+       `fsub` que restan (`+0x181c` en 0x7000c866f0, `+0x1824` en 0x7000c867b4) y dos `fadd` espejo que suman
+       (`+0x181c` en 0x7000c86718, `+0x1824` en 0x7000c867dc). Sin escalar, un sangrado medido de 0,002 por
+       actualización hace perder el impulso de un lanzamiento de windbomb entre 30 y 200 fps (cuantos más fps, antes).
+       La razón es direccional: un objetivo de planeo positivo toma la rama `fsub` (resta) y uno no positivo toma la
+       `fadd` (suma hacia cero); Por defecto una sola opción escala
+       **las cuatro** operaciones por `g_frame_ratio` (la razón del frame: 1 a 30 fps, menor por encima):
+       `rt_glide_overspeed_dec` para los `fsub` y `rt_glide_overspeed_add` para los `fadd`, con el mismo factor en
+       ambos. Con `SAVAGEWIND_GLIDE_DECAY=0` vuelve la operación del juego sin escalar (`v - dec` y `v + dec`) bit a bit
+       a cualquier FPS. A 30 fps (razón 1) los cuatro caminos dan el mismo resultado bit a bit que la consola, así que
+       ahí no cambia nada. **Validación disponible**: el entorno de las trazas fue Windows, NVIDIA GeForce RTX 5080
+       (controlador 621.14), 2560x1440, juego 1.9.0 y Savage Wind 0.6.0-alpha.6 (c9c9a0f). **Datos medidos en las
+       trazas**: a 30 fps (razón ~1,000) el decremento horizontal era 0,00200 por actualización (~0,060 por segundo
+       de juego; 36->30 m/s) y la retención de `a20bc` ~0,97/0,94/0,88 a 0,5/1/2 s de juego; antes del parche, a
+       ~200 fps (paso ~0,083, razón ~0,105) el mismo 0,00200 por actualización suponía ~0,55 por segundo de juego
+       (~9 veces más rápido; 52->10 m/s) y una retención de ~0,61 a 1 s y ~0,27 a 2 s. Ambas componentes `a181c` y
+       `a1824` decaían igual; `a20c8`=0,350, `a209c`=1,0 y `a1844`/`a1848` correctos en tiempo de juego. Esa
+       ejecución registró entre ~180 y ~360 fps (ajuste de 360). No hay constancia en las trazas de que el
+       interruptor `SAVAGEWIND_GLIDE_DECAY=0` se haya probado en el juego.
      - Micropasos del solver de Havok (#161): antes de cada paso de física el juego le da al solver
        round(delta frame x 6) micropasos (1.9.0 0x700156f930): 6 a 30 FPS, 3 a 60, 2 a 120, siempre la misma
        duración de micropaso. Con menos micropasos por paso el solver cede más ante lo que toca a Link: con un cuco
@@ -1167,7 +1195,7 @@ Pendiente:
      (`radv_src_access_flush` añade `AC_BARRIER_INV_L2`); con barreras por imagen no (`radv_image_is_l2_coherent`).
      Si desde la última barrera completa solo hubo pases (ni copias, ni dispatch, ni subidas, ni escrituras a la
      memoria del juego, ni lecturas de targets lineales: todo eso va tras una barrera completa, que marca
-     `bar_other`), la barrera del pase siguiente nombra las imágenes de esos pases (las de sus vistas de attachment,
+     `barr.other`), la barrera del pase siguiente nombra las imágenes de esos pases (las de sus vistas de attachment,
      tras `vk_view`) más una dependencia de ejecución para lo demás; una imagen diferida fuerza la completa.
      `SAVAGEWIND_VK_FULL_PASS_BARRIER=1` vuelve a la barrera completa. La validación de sincronización
      (`VK_LAYER_VALIDATE_SYNC=1` con `VK_LAYER_SYNCVAL_SHADER_ACCESSES_HEURISTIC=1`, mensajes con
@@ -1302,7 +1330,7 @@ Pendiente:
        del panel c3[33]): una capa cuya matriz el juego hizo sin sead (el cursor de selección) recibe la ensanchada;
        un panel de una capa de 40° que cubre todo el ancho 16:9 (fundidos, el negro de la carga, el fondo borroso de
        los menús) recibe la 16:9, que lo estira a la ventana; un panel entero fuera del 16:9 (partes del layout que en
-       la consola no se ven) no se dibuja (`hud_clip`). Los scissors parciales del target final se comprimen igual
+       la consola no se ven) no se dibuja (`drw.hud_clip`). Los scissors parciales del target final se comprimen igual
        (`scissor_rect`: la máscara del minimapa).
      - Menús: con el estado de pausa 2 (páginas del menú de pausa y mapa, `framepace_menu_ui`) se presenta el centro
        16:9 de la imagen con bandas (`OutScale.crop`), igual que en una pantalla 16:9; el menú rápido (estado 4) llena
@@ -1442,7 +1470,7 @@ Pendiente:
      textos (`ui_merge_fallback_font`), y cada contexto rehace sus fuentes al cambiar el idioma.
      `tools/i18n_check.py` lista los textos que le faltan a cada tabla (`--missing <idioma>` los imprime como
      líneas `T(...)`); `SAVAGEWIND_MENU_LANG=<código>` (p. ej. `ja`) fuerza el idioma de los menús para probar.
-     Las trece tablas están completas (es, fr, de, it, nl, ru, pt, ja, ko, zh-Hans, zh-Hant, th, he). ImGui 1.91.9 solo
+     Las catorce tablas están completas (es, fr, de, it, nl, ru, pt, ja, ko, zh-Hans, zh-Hant, th, he, tr). ImGui 1.91.9 solo
      corta líneas en espacios: `third_party/imgui/imgui_draw.cpp` (`ImFont::CalcWordWrapPositionA`) lleva un
      parche local que también corta entre caracteres CJK, respetando la puntuación. El tailandés no separa
      palabras con espacios: sus textos llevan espacios entre frases, que es donde se cortan las líneas. Su fuente
@@ -1450,7 +1478,8 @@ Pendiente:
      del sistema (Leelawadee UI, Tahoma). ImGui no posiciona marcas combinantes con GPOS: las vocales y tonos de
      Noto Sans Thai tienen avance 0 y caen sobre la letra anterior, que se lee bien en los tamaños del menú.
      Dentro del juego, las páginas de Opciones se dibujan con la fuente tailandesa del propio juego.
-     El hebreo (`he`) no es un idioma de texto del juego: solo `SAVAGEWIND_MENU_LANG=he` lo elige. Se escribe de
+     El hebreo (`he`) no es un idioma de texto del juego: con `Text` en `Auto` sigue el idioma del sistema
+     (`language_menu_code`), o se fuerza con `SAVAGEWIND_MENU_LANG=he`. Se escribe de
      derecha a izquierda: sus textos están en orden lógico (el de lectura) y cada línea se dibuja en orden visual,
      con un subconjunto del algoritmo bidireccional de Unicode (`ui_visual_order` / `visual_line` en `i18n.mm`:
      los tramos latinos y los números conservan su orden, el resto se invierte y los paréntesis se reflejan).
@@ -1459,6 +1488,9 @@ Pendiente:
      disposición de los menús no se refleja. Las páginas de Opciones del juego reciben cada línea ya reordenada
      (`put_text`) y necesitan una fuente del juego con hebreo. Fuente: Noto Sans Hebrew Medium (OFL,
      `third_party/fonts/NotoSansHebrew`), y si falta, la del sistema (Segoe UI, Arial).
+     El turco (`tr`) tampoco es un idioma de texto del juego: con `Text` en `Auto` sigue el idioma del sistema
+     (`language_menu_code`), o se fuerza con `SAVAGEWIND_MENU_LANG=tr` (los glifos
+     de Latin Extended-A y las mayúsculas `i` -> `İ`, `ı` -> `I` ya vienen en Fira Sans e `i18n.mm`).
    - Ajustes dentro del juego (2026-10-18): la pantalla Ajustes del propio juego (pausa > Sistema > Ajustes, u
      Opciones en el menú del título) lleva las páginas de Savage Wind y sustituye al overlay en el juego (F1, Esc y el
      botón Home ya no lo abren; `SAVAGEWIND_OVERLAY=1` lo devuelve; Esc suelta el cursor). La primera página es una
@@ -1558,8 +1590,8 @@ Pendiente:
      - `SAVAGEWIND_DEBUG_PASS_FROM=<n>`, `SAVAGEWIND_DEBUG_PASS_TO=<n>` y `SAVAGEWIND_DEBUG_MAIN_ONLY=1` (con el
        frame de depuración, F9 en modo desarrollador, `SAVAGEWIND_DEV=1`): guarda solo esos pases y solo el primer target de cada uno. Con
        `SAVAGEWIND_DEBUG_FRAMES=<n>`, n frames seguidos (`build/pass_<frame>_NNN.png`).
-     - F12: guarda una imagen del juego de cada dos en `build/frames/rec_N.png` hasta el siguiente F12, para ver
-       parpadeos de un frame (el juego va más lento mientras graba).
+     - Ctrl+F12: guarda una imagen del juego de cada dos en `build/frames/rec_N.png` hasta el siguiente Ctrl+F12, para
+       ver parpadeos de un frame (el juego va más lento mientras graba).
      - `SAVAGEWIND_TRACE_TEX=<an>x<al>[,...]` o `all`: cada textura (por su memoria) guarda sus últimas escrituras
        (draws con el shader, el uniform buffer del VS y las texturas que muestrean; copias; subidas desde la memoria
        del juego). Al copiarse una a un buffer (la CPU la lee: una captura) se loguea su historia y la de sus
@@ -1838,19 +1870,27 @@ La 1.9.0 (2026-10-22, rama `game-1.9.0`; archivos del usuario en `extracted-1.9.
 
 Video > Upscaler: DLSS (`upscaler = dlss`; greyed where it can't run) renders the 3D scene smaller by the mode's factor
 and NVIDIA's DLSS Super Resolution builds the full-resolution image from it, with the world camera's depth, motion
-vectors, jitter and texture LOD bias (`runtime/nvn/vulkan/exec.c` `dlss_scene`). Windows, NVIDIA RTX graphics cards.
-Elsewhere, or when NGX can't make the feature, a settings file asking for it gets FSR 1.
+vectors, jitter and texture LOD bias (`runtime/nvn/vulkan/exec.c` `dlss_scene`). Windows and Linux x86-64, NVIDIA RTX
+graphics cards. Elsewhere, or when NGX can't make the feature, a settings file asking for it gets FSR 1.
 
 **No SDK.** Nothing of NVIDIA's SDK is compiled in, linked or shipped. `runtime/nvn/vulkan/dlss.c` finds the NVIDIA
 driver's NGX core (`_nvngx.dll`, through `HKLM\SOFTWARE\NVIDIA Corporation\Global\NGXCore`), takes its Vulkan entry
 points with `GetProcAddress`, and declares the few NGX types, values and parameter names it uses from the SDK's
 documented interface. NGX's parameter object is a C++ class reached through its vtable (MSVC's layout: each group of
 overloads in reverse order); a set-then-get round trip checks the layout first, and DLSS stays off if it fails. NGX is
-loaded only when NVIDIA's `nvngx_dlss.dll` is next to `savagewind.exe`. The setup page's Download NVIDIA DLSS (on PCs
-with an NVIDIA driver; `dlss_download = 1`, the default) and the game files page download it, with NVIDIA's
+loaded only when one of NVIDIA's DLLs is next to `savagewind.exe` (`nvngx_dlss.dll`; `nvngx_dlssg.dll` for frame
+generation, below). The setup page's Download NVIDIA DLSS (on PCs with an NVIDIA driver; `dlss_download = 1`, the default) and the game files page download them, with NVIDIA's
 `LICENSE.txt` as `NVIDIA-DLSS-LICENSE.txt`, from NVIDIA/DLSS on GitHub at release `v310.9.16` (`runtime/dlss_fetch.c`:
 WinHTTP; size and SHA-256 checked, written as `.part` and renamed only when both match). While it is missing on a PC
 with an NVIDIA driver, the menus' greyed DLSS points at Savage Wind Configuration.
+
+Linux x86-64 loads `libnvidia-ngx.so.1` with `dlopen`: the soname, then `/usr/lib` and `/usr/lib64`. NixOS is the
+extra path `/run/opengl-driver/lib`, tried before those two. It calls `NVSDK_NGX_VULKAN_Init` with `NVSDK_NGX_PathListInfo` aimed at the folder that holds
+`libnvidia-ngx-dlss.so.310.9.16`: the executable's folder when it is writable, otherwise the data folder. `wchar_t`
+paths are 32-bit. The parameter vtable is Itanium declaration order, including the two D3D pointer slots; one
+set-then-get round trip checks it, and a failure tries the same order without those slots, once. The download is the
+system's `curl`, with the same size and SHA-256 check. aarch64 is unchanged (no download). Frame generation's Linux
+library is not downloaded.
 
 ## FSR 3 upscaling: held back for now
 
@@ -1869,9 +1909,9 @@ settings file with `upscaler = fsr3` then loads as AMD FSR 1 with the same quali
 
 ## Frame generation (AMD FSR 3)
 
-Video > Frame generation (AMD FSR 3) (Off by default; `frame_generation = 0|1`; `SAVAGEWIND_FG=0|1` overrides it in
-tests) makes a frame between each two the game draws, with the frame interpolation and optical flow of AMD's
-FidelityFX SDK 1.1.4 (MIT, `third_party/FidelityFX`, see its README). Windows and Linux (Vulkan); no row on macOS.
+Video > Frame generation: AMD FSR 3 (Off by default; `frame_generation = 0|1|2`, 2 being NVIDIA DLSS, next section;
+`SAVAGEWIND_FG=0|1|2` or `off|fsr3|dlss` overrides it in tests) makes a frame between each two the game draws, with
+the frame interpolation and optical flow of AMD's FidelityFX SDK 1.1.4 (MIT, `third_party/FidelityFX`, see its README). Windows and Linux (Vulkan); no row on macOS.
 
 **Driving the SDK.** The SDK's own path is its frame interpolation swapchain: it replaces `vkCreateSwapchainKHR`,
 `vkAcquireNextImageKHR` and `vkQueuePresentKHR`, wants a present queue and an acquire queue the game never touches,
@@ -2004,6 +2044,141 @@ frame's PSNR against each is 1.5-2.5 dB over theirs against each other, so it li
   measured: the added latency. The Linux build of the SDK's sources (`ffx_compat.h` has what glibc lacks) isn't
   tried yet.
 
+## Frame generation (NVIDIA DLSS)
+
+Video > Frame generation: NVIDIA DLSS (`frame_generation = 2`; greyed where it can't run) makes the frames between each
+two with NVIDIA's DLSS Frame Generation on GeForce RTX 40 and later (Windows; NVIDIA's `nvngx_dlssg.dll`, which the
+setup downloads: "No SDK" below). Elsewhere, or when NGX can't make the feature, the choice runs AMD FSR 3.
+
+**Multi frame generation.** Video > Frame generation multiplier (`frame_generation_multiplier = 2|3|4`;
+`SAVAGEWIND_FG_MULT` in tests): with DLSS, the frames on screen for each the game draws. 3x and 4x make two or three
+frames between each two, where NGX makes that many (its MultiFrameCountMax: GeForce RTX 50; values above it are greyed
+and the most it makes below the setting runs). FSR 3 is always 2x. `vk_dlssg_dispatch` evaluates once per frame
+(multiFrameIndex 1..n of multiFrameCount n) into its own image (`fg_image` 2..4), all in the frame's command buffer;
+`vk_fg_generate` hands them to `present_locked` in order. The present thread presents the first once it is drawn and
+the others and the game's frame k / (n + 1) of the game's frame time after it (`present_wait_turn`; n = 1 is the half
+frame above); up to n + 1 of a group wait their turn (`present_wait_room`, a present queue of 8), the swapchain has
+one image more for each frame DLSS can make, and the game is paced at 1 / (n + 1) of Video > Frame rate
+(`framepace_period_ns`, `g_fg_active` = n). `SAVAGEWIND_FG_SHOT_AT` saves `_gen`, `_gen2`, `_gen3`.
+
+**Driving it.** NVIDIA's recommended path is Streamline, which takes over the swapchain's present and needs Reflex.
+Savage Wind uses NGX's own frame generation feature instead, with the parameters NVIDIA's SDK documents for it:
+`runtime/nvn/vulkan/dlss.c` `vk_dlssg_dispatch` records the interpolation into the frame's command buffer, in place
+of FSR 3's (`exec.c` `vk_fg_generate`), and everything around it stays as above: the same inputs (the final image, the
+HUD-less copy, the world camera's depth and motion vectors with Link's box), the present thread's pacing of the pair,
+the frame rate at half. The feature is made at the first generated frame and again when the final image's size or
+format or the depth's size changes; switching to FSR 3 or Off frees it (about 0.5 GB at 4K), and FSR 3's contexts
+when switching to DLSS. The device gets what NGX asks for frame generation besides its general list
+(`VK_KHR_buffer_device_address` in place of the EXT one, and bufferDeviceAddress).
+
+**No SDK.** As for Super Resolution (NVIDIA DLSS above): nothing of NVIDIA's SDK is compiled in, linked or shipped.
+The setup downloads NVIDIA's `nvngx_dlssg.dll` with `nvngx_dlss.dll` (same release, size and SHA-256 checked).
+
+**The camera.** Besides the vectors, NGX takes the camera's matrices (clip to the previous frame's clip and back, view
+to clip and back), row-major for a row vector times the matrix (D3D's way, as Streamline's), and its position, axes,
+near / far and vertical field of view. Savage Wind's are OpenGL's (column vectors, y up, z -1..1 with depth (z / w + 1)
+/ 2): `vk_dlssg_dispatch` takes them to D3D's clip space (uv.y down, depth z / w) and transposes them.
+
+**Tests.** `SAVAGEWIND_DLSSG_MTX=col` hands the matrices over untransposed, `SAVAGEWIND_DLSSG_MVSIGN=<x>,<y>` multiplies the vectors' signs, `SAVAGEWIND_DLSSG_MV_TEST=1` clears the
+vectors and says the camera's motion isn't in them (NGX then takes it from depth and the matrices alone).
+`SAVAGEWIND_FG_SHOT_AT` and `SAVAGEWIND_GPUPROF_AT` ("frame generation: DLSS") as for FSR 3.
+
+**Measured** (2026-10-28, RTX 5060 Ti, hidden 3840x2160 window, the 3D scene at 2560x1440 (DLSS Super Resolution
+Quality, PR #111), frame rate 60: 30 drawn + 30 generated; Riverside Stable, turning the camera; NGX's DLSS Frame Generation 310.9.16):
+
+- GPU time per generated frame: DLSS 3.7-4.1 ms, FSR 3 (optical flow + interpolation) 4.7-4.9 ms.
+- The generated frames lie between the game's (PSNR against each 1.8-2.1 dB over theirs against each other; FSR 3
+  1.7). PSNR can't rank them: a plain 50/50 blend scores 6.0 dB. The fine detail (Laplacian energy against the two
+  game frames') tells a blend apart: 0.5 for a blend, FSR 3 1.0 (it warps one frame), DLSS 0.57 with the vectors as
+  they are and lower with them wrong (0.37 with y flipped, 0.30 with x flipped, 0.31 without vectors), so the signs
+  are right; the trunk edges in a turn are where they belong, single and clean, the texture softer than the game's.
+  Untransposed matrices gave 0.49 against 0.57 (single runs).
+- Multi frame generation, frame rate No limit (same scene; the [fg] and [present] lines):
+
+  | Multiplier | Drawn | Presented | DLSS frame generation GPU time per drawn frame |
+  |---|---|---|---|
+  | 2x | ~50 | 97-104 | 3.7-4.1 ms |
+  | 3x | ~43 | 125-133 | 6.7-6.9 ms |
+  | 4x | ~36 | 136-152 | 9.6-9.9 ms |
+
+  Each frame more costs about 3 ms here (NVIDIA's table has the later ones cheaper), so on this GPU 4x adds little to
+  3x. The presents come every 7.0-7.9 ms with a standard deviation of 0.6-1.0 ms. At 4x the three generated frames go
+  from the earlier game frame to the later one in order (PSNR against the earlier 24.9, 23.0, 21.9 dB; against the
+  later 21.9, 22.9, 24.8).
+- Not looked at yet: NVIDIA's debug views (they need NGX's development DLL), latency, Link running, and the frames on
+  a real display. On a PC where the NVIDIA app's DLSS override is on, NGX loads the app's DLL
+  (`C:\ProgramData\NVIDIA\NGX\models\dlssg`) instead of the one next to the game.
+
+## NVIDIA Reflex
+
+Video > NVIDIA Reflex (`reflex = 0|1|2`: Off, On, On + Boost; Off by default) is NVIDIA's low latency mode, through the
+Vulkan extension `VK_NV_low_latency2`, written from the Vulkan specification (`runtime/nvn/vulkan/reflex.c`; nothing of
+NVIDIA's SDK). The row is greyed where the driver has no such extension (AMD, Intel, macOS, old NVIDIA drivers).
+
+**Where the sleep sits.** The game's render thread presents (`nvnQueuePresentTexture`) and only then lets the next
+frame begin; the frame's command lists are translated on the queue thread, submitted by the recorder and drawn while
+the game goes on. Without Reflex a frame made early waits in `present_pace` for its turn on the frame rate's grid,
+after the game made it, and with the GPU the slower side frames wait in that line. With Reflex on, the present is
+queued at once and the render thread calls the driver's sleep (`vkLatencySleepNV`) right after it, before the next
+frame starts: the driver holds the frame's start until it reaches a free GPU, and no sooner than its minimum interval
+after the last one, which is `framepace_period_ns()` (the drawn frame's: the menus, the 30 fps cap and frame
+generation's 1 / (n + 1) are followed as the pacer follows them). `present_pace` keeps its grid for the game's clock
+(`framepace_presented`) without waiting: a present within a period of the grid steps the clock by the period, as
+before; one further off starts the grid again. On + Boost also sets `lowLatencyBoost` (the GPU's clocks kept up).
+
+**Frames and markers.** Each frame the game draws gets an id (a multiple of 8) at its start. It goes with the frame's
+command lists and present through the submission queue (`objects.c` `QOp.frame`), on its submissions
+(`VkLatencySubmissionPresentIdNV`, `record.c`) and its present (`VkPresentIdKHR`, `device.c` `queue_present`), and the
+markers name it: simulation start and end on the render thread, render submit start and end on the queue thread,
+present start and end where it is presented. Frame generation's frames are presented without one. With
+`SAVAGEWIND_LOG_PRESENT` every present gets an id from the same increasing sequence (the gap of 8 leaves room), and
+the timing's waiter waits for the ids given. The swapchain is made with `VkSwapchainLatencyCreateInfoNV` while Reflex
+or its reports are on, and made again when that changes; the sleep mode is set again on every new swapchain and when
+the mode or the interval changes.
+
+**Off.** No call to the extension, and nothing chained to the swapchain, the submissions or the presents; the log
+says `[reflex] off` (or `not available`). The device enables the extension, with `VK_KHR_present_id`, wherever the
+driver has it, so the row can be switched in game; unused, it does nothing.
+
+**Tests.** `SAVAGEWIND_REFLEX=0|1|2` overrides the setting; the control endpoint's `set reflex off|on|boost` changes
+it live. `SAVAGEWIND_REFLEX_STATS=<frames>`: the markers and the driver's reports (`vkGetLatencyTimingsNV`) with Reflex
+off too, and every <frames> drawn frames a `[reflex]` line: frames reported, how many with all six markers, the mean
+and 99th percentile of simulation start to present end and to the end of the frame's GPU work.
+
+**Measured** (2026-12-02, RTX 4080 SUPER, driver 616.92, Windows 11, borderless 3840x2160 at 60 Hz, VSync Fast, DLSS
+Quality; Kakariko Village, Link standing, the camera still; two runs of 60 s per case, off and on alternated; latency
+from the driver's reports, `SAVAGEWIND_REFLEX_STATS=120` in both; the frame columns from `frametrace`):
+
+| Case | Reflex | fps | 1 % low | frames over 25 ms | p99 | simulation start to GPU end, mean (p99) |
+|---|---|---|---|---|---|---|
+| frame rate 60 | Off | 59.9 | 58.5 | 3 | 17.1 ms | 33.6 ms (34.0) |
+| | On | 60.0 | 54.9 | 2 | 18.2 ms | 26.0 ms (27.4) |
+| no limit (~186 fps, the CPU's limit) | Off | 185.9 | 137.5 | 11 | 7.3 ms | 18.5 ms (20.6) |
+| | On | 187.0 | 144.2 | 11 | 6.9 ms | 17.8 ms (20.3) |
+| no limit, upscaler Off, render scale 200 % (GPU 97 %) | Off | 106.5 | 94.7 | 5 | 10.6 ms | 37.3 ms (37.9) |
+| | On | 105.7 | 88.3 | 9 | 11.3 ms | 23.4 ms (24.1) |
+| DLSS frame generation 2x, 120 (60 drawn) | Off | 60.0 | 58.6 | 2 | 17.1 ms | 35.8 ms (36.2) |
+| | On | 60.0 | 55.1 | 4 | 18.2 ms | 31.1 ms (35.8) |
+
+Reflex takes 7.6 ms off at 60, 13.9 ms when the GPU is the limit and 4.7 ms with frame generation (the drawn frames'
+latency), and next to nothing when the CPU is the limit. The cost is in the evenness: in those three cases the 1 % low
+and 99th percentile frame times are 0.7 to 1.3 ms longer (the frame's start follows the driver's sleep, no longer the
+pacer's grid). In fps that is 3.5 to 6.4 off the 1 % low at these rates, and more at high frame rates, where 1 ms is a
+larger share of a frame (17.5 fps at ~180 fps, GPU-limited, on the final build below). So it stays off by default.
+Video memory is the same.
+
+The table is from the build before the last code change, which only made the Reflex calls take the swapchain's lock
+(the validation layer's threading check). The final build gave the same picture, at 2560x1440 (latency mean; 1 % low;
+p99 frame time; Off -> On): at 60, 33.6 -> 26.2 ms; 58.3 -> 54.3 fps; 17.2 -> 18.4 ms. GPU-limited (upscaler Off,
+render scale 200 %, ~182 fps): 21.6 -> 15.7 ms; 146.1 -> 128.6 fps; 6.8 -> 7.8 ms; frames over 25 ms 5 -> 9. With frame
+generation: 35.9 -> 31.4 ms; 58.7 -> 54.6 fps; 17.0 -> 18.3 ms. CPU-limited (~187 fps): 17.2 -> 17.2 ms; 140.6 -> 140.8
+fps; 7.1 -> 7.1 ms.
+
+Frame rate 30, 60, 90 and 120 with Reflex on (final build): `frames 10` 30.00, 59.98, 90.00, 119.97; the game's clock
+ran 0.9995 to 1.0013 game hours a minute with it on and 0.9995 to 1.0005 off (the clock unfrozen for 50 s at each
+rate). All frames reported had their six markers (99 % of the frames drawn: the last of each report is still in
+flight).
+
 ## Colour grading (Options > Colour)
 
 Options > Colour (the game's own Options screen; also the F1 menu's Video tab, section Colour) grades the 3D image:
@@ -2049,6 +2224,45 @@ one view with `SAVAGEWIND_WINDOW_SHOT_AT`. Checked hidden: neutral, each preset,
 1707 x 960 -> 2560 x 1440), with FSR 3 frame generation (generated and real frames graded alike) and with HDR10 on
 (hidden runs on the test PC are HDR10; the shots are the SDR image before the HDR pass, so the PQ output itself was
 not looked at on a display).
+
+## Sun contact shadows (Video > Advanced)
+
+Video > Advanced > Sun contact shadows (ini `contact_shadows`, percent strength 0-100, the row offers Off, 50 % and
+100 %; default 0, off) adds the small sun shadows where things touch, which the sun's shadow cascades (896 texels
+across tens of metres) are too coarse for: under Link's feet and gear, between stones, under props. It is the
+screen-space step of [research/ray-tracing.md](research/ray-tracing.md) ("Fase 0.5"): no ray tracing hardware, any
+GPU. With Ray-traced shadows on it works the same, on top of the traced mask (whose 50 cm + 1 % start,
+`SAVAGEWIND_RT_TMIN`, gives up the shortest contact shadows). Applied live; no quality preset changes it.
+
+**Where.** `runtime/nvn/vulkan/contact.c`, called from `exec.c` before each draw's pass begins (`contact_draw`) and
+before dispatches and copies (`contact_flush`). From the bound targets it notes, each frame, the G-buffer (6 colour
+targets at the scene's size, the first RGBA8, the sixth the B10G11R11 light buffer, over a D32F depth), then the first
+pass at half that size with 6 targets whose sixth is RGBA8: the sun shadow mask, red = the sun's visibility (1 in the
+sun, 0 in the cascades' shadow and under cover), and then the lighting composite (the light buffer as the only target,
+over a depth of its size). At the first draw after the composite, a full-screen draw blends `dst * k` into the light
+buffer, so fog, water, effects, the sky and the post-processing come after it untouched. Nothing runs at 0: no pass is
+recorded and no pipeline is made.
+
+**The march.** Each pixel within 80 m that the mask calls sunlit and whose surface (normal from the depth) faces the
+sun steps 16 times toward the sun (0.6 m at 10 m, from 0.24 m up close to 1.8 m far off, an interleaved-gradient-noise
+start) through the depth, linearized with the camera block's own depth terms. It is in a contact shadow when the ray
+stays 2 cm + 0.2 % to 10 cm + 0.6 % of the distance behind what the depth holds there for 8 cm and two steps at least;
+a nearer start shadows more, the strength scales it, it fades out from 40 to 80 m and takes at most 60 % of the colour.
+Grass: blades are in the scene's depth, so a blade pixel (neighbours about 1.5 cm away on one axis both well behind
+it) is not darkened, and the 8 cm rule keeps a blade from shadowing the blades behind it (with two steps alone, 3 cm
+near the camera, the tall grass of the fields got dark strokes: about 6 % of a grass view's pixels in debug view 1,
+2.5 % with the 8 cm rule).
+
+**Camera.** The composite's fragment constant buffer c3 (0x920 bytes, the scene camera's block): the projection's x and
+y scales (rows 7.x, 8.y), its depth terms (row 9.zw: clip z = A z + B, clip w = -z), near and far (row 14.xy; the game
+moves the near plane, from 0.1 to 1 in the test runs), and row 44.xyz, the first sun cascade's depth axis in view
+space, whose negation points toward the sun. The cascades bind a block of that size too; only a far plane past 10001 is
+the world camera's. The startup log has one `[contact]` line with the scene, depth and mask sizes and formats, the sun
+direction and the near and far planes; a composite without that block is logged once and skipped.
+
+**Debug.** `SAVAGEWIND_CONTACT_DEBUG` (read at the start): 1 the shadow factor in grey, 2 the sun mask's visibility, 3
+the distance (white from 40 m), written into the light buffer instead of the picture (so fog and the post-processing
+still come over them).
 
 ## Audio
 

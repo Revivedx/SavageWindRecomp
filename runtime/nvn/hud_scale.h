@@ -25,6 +25,25 @@ static inline float hud_pause_edge_dy(float y, float shape) {
     return shape > 0 && shape < 1 ? hud_pause_anchor(y, shape) * (1 - shape) : 0;
 }
 
+// Where a pause page's pane (not a window's frame part) goes on a taller window, from its place on the window (x0..x1,
+// bottom..top, -1..1 in the 16:9 band): one at the band's top or bottom edge goes with that edge, a full-width one out
+// in the outer bands too, and a full-width one about the middle (the album's and the runes' panel behind the pictures)
+// grows over the window's height. By its middle alone, parts of the map frame's chrome on those pages stayed in the band
+// while the rest of their piece moved: a light square at its bottom-right corner, a seam under the header (#1551).
+// Gives a move (dy) or a stretch about a centre, in projected y.
+static inline void hud_pause_pane_place(float x0, float x1, float bottom, float top, float shape, float *dy,
+                                        float *stretch, float *about) {
+    *dy = 0, *stretch = 1, *about = 0;
+    if (!(shape > 0 && shape < 1)) return;
+    float center = (top + bottom) / 2, h = top - bottom;
+    bool at_top = top >= shape - 0.005f, at_bottom = bottom <= -shape + 0.005f, wide = x1 - x0 >= 1.98f;
+    if (at_top != at_bottom) *dy = (at_top ? 1 : -1) * (1 - shape);
+    else if (at_top) return;  // (over the band's whole height)
+    else if (wide && fabsf(center) < 0.02f && h > 0.01f) *stretch = 1 + 2 * (1 - shape) / h, *about = center;
+    else if (wide && fabsf(center) > 0.5f * shape) *dy = copysignf(1 - shape, center);
+    else *dy = hud_pause_edge_dy(center, shape);
+}
+
 // ui2d's four window pieces share parent bounds and border margins. Recognize their relationships,
 // so only a screen-wide pause frame expands; an item description or a modal window keeps its geometry.
 // 1/-1: horizontal top/bottom strip; 2: vertical end, which must grow with both strips.
@@ -58,6 +77,14 @@ static inline void hud_scale_view(float *v, float s, float m00, float m11, float
     }
 }
 
+// A text's combined matrix on the console's 16:9 projection, from its y to x scale. A location's name grows and shrinks
+// unevenly as it comes and goes (up to 6 % off 16:9): on a wider window it still counts, or a second name shape times as
+// wide showed beside the fading one (#1243). A projection already widened to the window is shape times 16:9.
+static inline bool hud_text_flat(float ratio, float shape) {
+    float r = ratio * 9 / 16;
+    return fabsf(r - 1) < 0.0011f || (shape > 1 && r > 0.8f && r < fminf(1.12f, sqrtf(shape)));
+}
+
 // Combined HUD matrices need the flat console projection corrected once. ui2d glyphs (128 bytes, Y flipped)
 // already use the taller projection, including nonuniform scale during a location title's appearance. A text placed
 // at the layout's very middle has no translation; in a talk window it is still part of the window (centred_ok): a
@@ -76,6 +103,14 @@ static inline bool hud_combined_shape_at(const float *m, unsigned long long size
 }
 static inline bool hud_combined_shape(const float *m, unsigned long long size, float shape, float scale[2]) {
     return hud_combined_shape_at(m, size, shape, scale, false);
+}
+
+// Recover the 16:9 layout translation (x, y) from a combined projection * view matrix already reshaped for `shape`.
+static inline void hud_combined_layout_xy(const float *m, float shape, float *lx, float *ly) {
+    float m11 = 2.7474774f * fminf(shape, 1.0f);
+    float m00 = 2.7474774f / (16.0f / 9.0f) / fmaxf(shape, 1.0f);
+    *lx = m[3] / m00;
+    *ly = m[7] / m11;
 }
 
 // A matrix with the view already in it (4 x 4 rows, row 3 its w: text, the clock)
@@ -167,7 +202,9 @@ static inline double hud_edge_scissor_dy(double y_center, double gh, double shap
 // icon and each count went to the anchor of the zone it was in, so at another HUD size the column broke apart and
 // icons left their counts (#913). The scope marker carries the part's layout kind (UI_LAYOUT_*, ui_layout.h) in the low
 // bits and its anchor, -1, 0 or 1 on each axis, above them.
-enum { HUD_KIND_MASK = 0xf, HUD_GROUP = 0x10 };
+// (HUD_MARKERS: MainScreen3D, the names and markers over the world's people; HUD_BUBBLES: Message3D_00, what people say
+// over their heads)
+enum { HUD_KIND_MASK = 0xf, HUD_GROUP = 0x10, HUD_WORLD_3D = 0x200, HUD_MARKERS = 0x400, HUD_BUBBLES = 0x800 };
 static inline unsigned hud_group_kind(unsigned kind, int ax, int ay) {
     return HUD_GROUP | (kind & HUD_KIND_MASK) | (unsigned)(ax + 1) << 5 | (unsigned)(ay + 1) << 7;
 }
@@ -216,9 +253,18 @@ static inline void hud_scope_leave(HudScope *s) {
 
 // A window's local background capture samples the final image in console UV coordinates.
 // Reshape that source rectangle and move its center with the window, leaving the local mask alone.
+// A taller window's final image has more rows than the 16:9 band the window sits in (height x shape); a wider one's
+// more columns (width / shape: #1093, a 21:9 screen's conversation box showed the scene beside it).
 static inline bool hud_capture_crop(float *g, float shape, float dy) {
-    if (!(shape > 0 && shape < 1 && isfinite(g[22]) && isfinite(g[23]) &&
+    if (!(shape > 0 && shape != 1 && isfinite(g[22]) && isfinite(g[23]) &&
           isfinite(g[24]) && g[24] > 0 && isfinite(g[25]) && g[25] > 0 && isfinite(g[26]))) return false;
+    // A capture of the whole picture (the quick menus' blurred background, scale 1 x 1) has nothing beside it to leave
+    // out: narrowed, the background showed the middle of the scene stretched over it, the HUD twice (#1305).
+    if (g[24] >= 0.999f && g[25] >= 0.999f) return false;
+    if (shape > 1) {
+        g[24] /= shape;
+        return true;
+    }
     g[25] *= shape;
     float shift = -dy / (2 * g[25]);
     g[22] += sinf(g[26]) * shift;

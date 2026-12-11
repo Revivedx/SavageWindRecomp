@@ -231,15 +231,36 @@ int amiibo_on_reader(void) {
 }
 
 // ---- game data: <data>/amiibo_data/<amiibo ID>-<serial>.bin, the access ID (4 bytes, little-endian) then the data
-static void area_path(const Amiibo *a, char *p, size_t n) {
-    char dir[1100];
-    snprintf(dir, sizeof dir, "%s" SEP "amiibo_data", rt_data_root());
-    mkdir(dir, 0755);
-    int k = snprintf(p, n, "%s" SEP, dir);
+static void area_path_only(const Amiibo *a, char *p, size_t n) {
+    int k = snprintf(p, n, "%s" SEP "amiibo_data" SEP, rt_data_root());
     for (int i = 0; i < 8 && k < (int)n; i++) k += snprintf(p + k, n - k, "%02x", a->id[i]);
     k += snprintf(p + k, n - k, "-");
     for (int i = 0; i < 7 && k < (int)n; i++) k += snprintf(p + k, n - k, "%02x", a->uid[i]);
     snprintf(p + k, n - k, ".bin");
+}
+
+static void area_path(const Amiibo *a, char *p, size_t n) {
+    char dir[1100];
+    snprintf(dir, sizeof dir, "%s" SEP "amiibo_data", rt_data_root());
+    mkdir(dir, 0755);
+    area_path_only(a, p, n);
+}
+
+bool amiibo_area_exists(const Amiibo *a) {
+    if (!a) return false;
+    char p[1300];
+    area_path_only(a, p, sizeof p);
+    struct stat st;
+    return stat(p, &st) == 0;
+}
+
+bool amiibo_area_reset(const Amiibo *a) {
+    if (!a) return false;
+    char p[1300];
+    area_path_only(a, p, sizeof p);
+    if (remove(p) != 0) return false;
+    LOG("[amiibo] %s's saved game data cleared\n", a->name);
+    return true;
 }
 
 int amiibo_area_load(const Amiibo *a, uint32_t *access_id, uint8_t *buf, int cap) {

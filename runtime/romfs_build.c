@@ -42,13 +42,61 @@ struct Dir {
 static int by_name_dir(const void *a, const void *b) { return strcmp((*(Dir *const *)a)->name, (*(Dir *const *)b)->name); }
 static int by_name_file(const void *a, const void *b) { return strcmp((*(File *const *)a)->name, (*(File *const *)b)->name); }
 
+static Dir *scan(const char *path, const char *name, Dir *parent, int depth);
+
+// An entry of dir (p: its path, taken) found by scan: a subdirectory scanned in turn, or a file of size bytes
+static void scan_entry(Dir *dir, char *p, const char *name, bool is_dir, uint64_t size, int depth, int *cd, int *cf) {
+    if (is_dir) {
+        Dir *c = scan(p, name, dir, depth + 1);
+        free(p);
+        if (!c) return;
+        if (dir->ndirs == *cd) dir->dirs = realloc(dir->dirs, sizeof *dir->dirs * (*cd = *cd ? *cd * 2 : 8));
+        dir->dirs[dir->ndirs++] = c;
+        return;
+    }
+    File *f = calloc(1, sizeof *f);
+    f->name = strdup(name), f->path = p, f->size = size, f->parent = dir;
+    if (dir->nfiles == *cf) dir->files = realloc(dir->files, sizeof *dir->files * (*cf = *cf ? *cf * 2 : 16));
+    dir->files[dir->nfiles++] = f;
+}
+
 static Dir *scan(const char *path, const char *name, Dir *parent, int depth) {
     if (depth > 32) return NULL;
+#ifdef _WIN32
+    // The folder's listing carries each entry's size and kind, so no file is looked at by itself: a stat() each read
+    // every file's own record, 41062 of them, which took 108 s from a hard disk (#1224). (The process's code page is
+    // UTF-8, so these -A calls take the same paths opendir and stat did: runtime/platform/windows.rc.)
+    size_t pl = strlen(path);
+    char *pattern = malloc(pl + 3);
+    snprintf(pattern, pl + 3, "%s/*", path);
+    WIN32_FIND_DATAA e;
+    HANDLE h = FindFirstFileExA(pattern, FindExInfoBasic, &e, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    free(pattern);
+    if (h == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_NOT_FOUND) return NULL;  // (not found: empty)
+#else
     DIR *d = opendir(path);
     if (!d) return NULL;
+#endif
     Dir *dir = calloc(1, sizeof *dir);
     dir->name = strdup(name), dir->path = strdup(path), dir->parent = parent;
     int cd = 0, cf = 0;
+#ifdef _WIN32
+    for (bool more = h != INVALID_HANDLE_VALUE; more; more = FindNextFileA(h, &e)) {
+        if (e.cFileName[0] == '.') continue;  // (".", "..", and hidden files such as .DS_Store aren't the game's)
+        size_t n = pl + strlen(e.cFileName) + 2;
+        char *p = malloc(n);
+        snprintf(p, n, "%s/%s", path, e.cFileName);
+        bool is_dir = (e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;  // (a junction too: followed, as by stat)
+        uint64_t size = (uint64_t)e.nFileSizeHigh << 32 | e.nFileSizeLow;
+        if (!is_dir && (e.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {  // (a link to a file: the size is its target's)
+            struct stat st;
+            if (stat(p, &st) != 0 || !S_ISREG(st.st_mode)) { free(p); continue; }
+            size = (uint64_t)st.st_size;
+        }
+        scan_entry(dir, p, e.cFileName, is_dir, size, depth, &cd, &cf);
+    }
+    if (h != INVALID_HANDLE_VALUE) FindClose(h);
+#else
     struct dirent *e;
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.') continue;  // (".", "..", and hidden files such as .DS_Store aren't the game's)
@@ -57,22 +105,11 @@ static Dir *scan(const char *path, const char *name, Dir *parent, int depth) {
         snprintf(p, n, "%s/%s", path, e->d_name);
         struct stat st;
         if (stat(p, &st) != 0) { free(p); continue; }
-        if (S_ISDIR(st.st_mode)) {
-            Dir *c = scan(p, e->d_name, dir, depth + 1);
-            free(p);
-            if (!c) continue;
-            if (dir->ndirs == cd) dir->dirs = realloc(dir->dirs, sizeof *dir->dirs * (cd = cd ? cd * 2 : 8));
-            dir->dirs[dir->ndirs++] = c;
-        } else if (S_ISREG(st.st_mode)) {
-            File *f = calloc(1, sizeof *f);
-            f->name = strdup(e->d_name), f->path = p, f->size = (uint64_t)st.st_size, f->parent = dir;
-            if (dir->nfiles == cf) dir->files = realloc(dir->files, sizeof *dir->files * (cf = cf ? cf * 2 : 16));
-            dir->files[dir->nfiles++] = f;
-        } else {
-            free(p);
-        }
+        if (S_ISDIR(st.st_mode) || S_ISREG(st.st_mode)) scan_entry(dir, p, e->d_name, S_ISDIR(st.st_mode), (uint64_t)st.st_size, depth, &cd, &cf);
+        else free(p);
     }
     closedir(d);
+#endif
     if (dir->ndirs) qsort(dir->dirs, dir->ndirs, sizeof *dir->dirs, by_name_dir);
     if (dir->nfiles) qsort(dir->files, dir->nfiles, sizeof *dir->files, by_name_file);
     return dir;

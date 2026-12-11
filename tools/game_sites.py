@@ -62,6 +62,10 @@ PAD_QUERY = ('a9be7bfd a9014ff4 910003fd 7100a43f 90000008/9f00001f 91000108/ffc
 OPT_TWO_SITES = ('opt_two_redraw', 'opt_two_select', 'opt_two_state', 'opt_two_decide', 'opt_two_after', 'opt_two_row_state', 'opt_two_update_control', 'opt_two_initial_control', 'opt_two_left', 'opt_two_right', 'opt_two_text', 'opt_two_help', 'opt_two_pane_calc')
 
 SITES = [
+    # Text writer's elapsed-time accumulation (dialogue Fast multiplier).
+    Site('dialogue_fast_tick', 'code', '1f000820 bd404a6a bd005660 f9401a68 2a1503f6 2a1503fb 1e204148 8b354515', 0),
+    # While MessageDialog is revealing text, the native fast-reveal path is gated by a button.
+    Site('dialogue_reveal', 'code', '34000014/ff00001f 395e2a69 7100113f 395e2668 7a400900 1a9f17e8 7100153f 54000000/ff00001f', 0),
     # Experimental dual binding cells. Every pattern must match; no KNOWN fallback.
     Site('opt_two_redraw', 'code', 'd10103ff a9017bfd a90257f6 a9034ff4 910043fd 90000009/9f00001f 91000129/ffc003ff b9405008', 0),
     Site('opt_two_select', 'code', 'b976b008 7100051f 5400000b/ff00001f a9be7bfd a9014ff4 910003fd 9000000b/9f00001f 9100016b/ffc003ff', 0),
@@ -115,6 +119,29 @@ SITES = [
          'f9400288 aa0003e1 aa1403e0 f9400908 d63f0100 36000000/fff8001f 394a0688/ffff1fff', 0),
     Site('opt_screen_rows', 'imm', 'b9400008/ffc003ff 7100051f 5400000b/ff00001f f95b5009/fffff3ff f9400120 '
          'b940500a 6b01015f 54000000/ff00001f 91002129 f1000508 54000001/ff00001f d65f03c0 52800021', 0),
+    # System -> Load's confirmation poll, and the selected row / slot it passes to the game's loader.
+    Site('history_pause_poll', 'code', '94000000/fc000000 36000000/fff8001f 94000000/fc000000 3100041f '
+         '54000000/ff00001f 394a0a68 35000008/ff00001f', 0),
+    Site('history_title_update', 'code', 'aa1303e0 94000000/fc000000 36000000/fff8001f 52896688 8b080276 '
+         '39400ec8 35000008/ff00001f 394012c8 35000008/ff00001f', 1),
+    Site('history_slot_info', 'call', '90000008/9f00001f aa1403e0 b9400101/ffc003ff 2a1f03e2 94000000/fc000000 '
+         '394c0008 34000008/ff00001f b942fc08 90000009/9f00001f b9000128/ffc003ff', 4),
+    Site('history_save_manager', 'ref', '90000008/9f00001f 91000108/ffc003ff f9400114 b4000014/ff00001f '
+         '90000008/9f00001f b9400108/ffc003ff 34000008/ff00001f', 1),
+    Site('history_dialog_row', 'ref', '90000013/9f00001f b9400260/ffc003ff 37f80000/fff8001f 90000009/9f00001f '
+         'b9400129/ffc003ff 35000009/ff00001f', 1),
+    Site('history_dialog_slot', 'ref', '90000008/9f00001f b9400100/ffc003ff a8c17bfd d65f03c0', 1),
+    Site('history_dialog_done', 'ref', '90000008/9f00001f 39400108/ffc003ff 7100051f 54000001/ff00001f '
+         '90000008/9f00001f 91000108/ffc003ff f9400108', 1),
+    Site('history_dialog_confirmed', 'ref', '90000008/9f00001f 39400100/ffc003ff a8c17bfd d65f03c0 2a1f03e0', 1),
+    # SystemWindow_01's scroll update and physical focus. Separate from the normal archive load handoff.
+    Site('native_history_tick', 'code', '1e2e1000 52895508 aa0003f3 8b080000 94000000/fc000000 5286ec08 8b080274', 4),
+    Site('native_history_focus', 'ref', 'f0007a69/9f00001f b909d128/ffc003ff 52893709 5280050a 7100191f', 1),
+    Site('native_history_mode', 'ref', 'b0007a88/9f00001f 79000adf b909dd14/ffc003ff 90007868/9f00001f f9421d08/ffc003ff', 2),
+    Site('native_history_open', 'code', 'aa1503e0 2a1f03e1 94000000/fc000000 b90002c0 aa1303e0 94000000/fc000000 52800028', 5),
+    Site('native_history_pick', 'code', 'b949d681/ffc003ff aa1303e0 94000000/fc000000 f9401e68 1e2e1000 b9403909 121e7929 b9003909', 2),
+    Site('native_history_button', 'call', '7100091f 52800c28 1a881501 94000000/fc000000 aa0003e1 aa1303e0 94000000/fc000000 51018ea8', 3),
+    Site('native_history_accept', 'code', 'd10103ff fd000be8 f90017f5 a901fbfd a9034ff4 910063fd b9404428 aa0003f3 7101891f', 0),
     # the game's two-button dialog (Quit asks with it)
     Site('dialog_texts', 'code', 'd10143ff a9017bfd f90013f7 a90357f6 a9044ff4 910043fd d2800b49 5286d888/fffffcff', 0),
     Site('dialog_back', 'code', 'f959c100/ffffc3ff b4000000/ff00001f a9414ff4 2a1f03e1 a8c27bfd 14000000/fc000000 '
@@ -128,6 +155,22 @@ SITES = [
          '91000129/ffc003ff 1000000a/9f00001f 3868692b', 0),
     Site('title_msg_file', 'ref', 'f9000549 90000009/9f00001f 91000129/ffc003ff 9000000a/9f00001f '
          'f900015f/ffc003ff a9002d28 a8c17bfd d65f03c0', 2),
+    # the pause menu's System page: its button handler (buttons 0x4d..0x53; the seventh, 0x53, is Achievements)
+    Site('pause_button', 'code', 'b9404428 51013508 7100191f 54000009/ff00001f d65f03c0 d10183ff a9037bfd f90023f5', 0),
+    # ... and where its setup reads whether to add a seventh button (0x53, the Nintendo Switch 2 Edition upgrade, made
+    # at run time as Pa_Btn_06 in the gap the layout leaves): offered (+0x280) and not owned (+0x281). It is
+    # Achievements.
+    Site('pause_upgrade_offer', 'code', '394a0268 34000008/ff00001f 394a0668 34000008/ff00001f 910703ff a9434ff4 a94257f6 '
+         'a9415ffc', 0),
+    Site('pause_upgrade_owned', 'code', '394a0268 34000008/ff00001f 394a0668 34000008/ff00001f 910703ff a9434ff4 a94257f6 '
+         'a9415ffc', 2),
+    # ... and where that setup gives the button its text, "Nintendo Switch 2 Edition" (a string in the code, not a message):
+    # `mov x1, sp` before the call that sets it ({char16_t *, u32 length} at sp)
+    Site('pause_upgrade_text', 'code', '910003e1 aa1303e0 aa1f03e2 94000000/fc000000 14000000/fc000000 f94002c8 aa0003f7 '
+         'aa1603e0', 0),
+    # ... and the message files' search by label (x0 = file, x1 = label, x8 = {char16_t *, u32 length}), which the
+    # layouts' texts go through: that button's text
+    Site('msg_find', 'code', 'a9bd7bfd a90157f6 a9024ff4 910003fd aa0003f4 f9400400 aa0803f3 94000000/fc000000', 0),
     Site('title_version_format', 'ref', '90000001/9f00001f 91000021/ffc003ff d103c3a0 94000000/fc000000 '
          'f9400294/ffffffdf b940da88 35000008/ff00001f 90000001/9f00001f', 1),
     # BOTW's streaming Yaz0 decoder: its entry and its return (tools/patches.py; runtime/hle/yaz0.c)
@@ -135,6 +178,10 @@ SITES = [
     Site('yaz0_stream_ret', 'code', 'd65f03c0 7100869f 54000003/ff00001f b9400e68 35000008/ff00001f 12800000 '
          '14000000/fc000000 12800020', 0),
     # frame rate (runtime/hle/framepace.c, runtime/nvn/objects.c)
+    # the title screen's version line (tools/patches.py _title_version_text): the load of System/Version.txt's string
+    # for "Ver.%s", at the title's start and at its refresh
+    Site('title_version_text_a', 'code', 'f9408682 90000001/9f00001f 91024821 910063e0 94000000/fc000000', 0),
+    Site('title_version_text_b', 'code', 'f94086a2 90000001/9f00001f 91024821 d103c3a0 94000000/fc000000', 0),
     Site('frame_wait', 'code', 'a9bd7bfd f9000bf5 a9024ff4 910003fd 91078014 aa0003f3 aa1403e0 94000000/fc000000', 0),
     Site('frame_loop_interval_ret', 'code', 'f9400268 aa1303e0 f9409908 d63f0100 14000000/fc000000 1100052a '
          '14000000/fc000000 2a0903e1', 4),
@@ -154,8 +201,37 @@ SITES = [
     # tan(fovy / 2) (y) and of it with the aspect ratio (x)
     Site('persp_unproject_y', 'code', 'bd409800 f900003f 1e201004 1e214000 bd000820 bd409800 bd40ac01 bd400442', 6),
     Site('persp_unproject_x', 'code', 'bd409800 f900003f 1e201004 1e214000 bd000820 bd409800 bd40ac01 bd400442', 18),
+    # TimeMgr's clock step in OnlyUpdateTimeOfDay and normal mode, respectively.
+    Site('day_cycle_time_only', 'code', '90000008/9f00001f bd40c668 f9400108/ffc003ff f9400100 94000000/fc000000 '
+         'bd40ba61 52a87688 1f000500', 1),
+    Site('day_cycle_normal', 'code', '90000008/9f00001f bd40c668 f9400108/ffc003ff f9400100 94000000/fc000000 '
+         '1e200908 bd40ba60 52800028 39053e68', 1),
+    # Ordinary climate forecast: the selection after the four rate comparisons, before the game's weather locks.
+    Site('weather_forecast', 'code', '4b16010a 4b17014c 6b00019f 5280006c 1a8cc1ac 6b17015f 1a8cd16a '
+         '6b16011f 1a8ad128 6b15033f 1a88b3f5 f942e688 f9401900 94000000/fc000000', 10),
+    # WeatherJob update, before the current weather is read, and its native daily forecast rotation.
+    Site('weather_forecast_refresh', 'code', 'aa1403e0 94000000/fc000000 3940a276 90000017/9f00001f 2a0003f5 '
+         'f94002f7/ffc003ff 9000001a/9f00001f 52802289 b946c69c 710022df 54000008/ff00001f', 0),
+    Site('weather_forecast_rotate', 'call', 'b9431e69 6b28013f 54000000/ff00001f 12001d08 aa1303e0 b9031e68 '
+         '94000000/fc000000 b9431a68', 6),
+    # WeatherJob publishes the last HUD slot. The weather pane then decides whether to redraw the strip.
+    Site('weather_forecast_publish', 'code', '14000000/fc000000 aa1103e8 14000000/fc000000 aa1003e8 '
+         '39400108 710001df 1a960108 390a2668 a9434ff4', 7),
+    Site('weather_hud_refresh', 'code', 'a9be7bfd f9000bf3 910003fd aa0003f3 94000000/fc000000 '
+         '36000000/fff8001f 91020260 f9400bf3 90000001/9f00001f 91000021/ffc003ff a8c27bfd '
+         '14000000/fc000000', 5),
     # arrows' fall (tools/patches.py _arrow_gravity): the load of the gravity added to an arrow's velocity per update
     Site('arrow_fall_gravity', 'code', 'bd410a81 1e212849 bd410e81 1e21280a 94000000/fc000000 36000000/fff8001f f9404288 2d400500', 0),
+    # Experimental glide decay (tools/patches.py _glide_overspeed_dec): the paraglider's stick-gated update subtracts
+    # its OverSpeedDec parameter from velocity +0x181c / +0x1824 once per guest update, with no time step. The first
+    # three words are identical at both sites; the store word tells them apart. `at` 2 is the fsub at +8.
+    Site('glide_overspeed_dec_181c', 'code', 'f9403668 bd400101 1e213800 bd181e80', 2),
+    Site('glide_overspeed_dec_1824', 'code', 'f9403668 bd400101 1e213800 bd182680', 2),
+    # The fadd mirrors: with a non-positive target the guest ADDS OverSpeedDec instead of subtracting it. The fadd
+    # word is the same at both sites and the following branch back to the shared store cannot tell them apart, so
+    # the distinguishing fcmp word four words earlier is part of the pattern. `at` 4 is the fadd.
+    Site('glide_overspeed_add_181c', 'code', '1e2e2000 540000a5 f9403668 bd400101 1e212800', 4),
+    Site('glide_overspeed_add_1824', 'code', '1e2d2000 540000a5 f9403668 bd400101 1e212800', 4),
     # Experimental shield-surf takeoff grace (#305): contact update, boost removal and launch request.
     Site('surf_contact', 'code', '3941d2a8 36080008/fff8001f bd4066a0 1e202008 5400000d/ff00001f bd403261 1e202028 5400000d/ff00001f', 0),
     Site('surf_boost_remove', 'code', '1e203820 2f00e401 aa1403e1 1e216800 bd003260 0f016680 f94006a0 94000000/fc000000', 0),
@@ -163,11 +239,16 @@ SITES = [
     # a stale actor in the target manager (tools/patches.py _stale_actor_helper, _stale_actor_target; #391, #393): the
     # helper that asks an actor for its link, and the camera target's inline copy of it
     Site('stale_actor_helper', 'code', 'b4000000/ff00001f f942b808 f9404500 14000000/fc000000 d65f03c0', 0),
+    Site('stale_actor_helper2', 'code', 'b4000000/ff00001f f942b808 528071a1 72a900c1 f9404500 14000000/fc000000 d65f03c0', 0),
     Site('stale_actor_kind', 'code', 'b4000000/ff00001f f942b808 aa0003f3 528ebfc1 72a499a1 f9404500 94000000/fc000000', 0),
     Site('stale_actor_target', 'code', 'f942ba68 f9404500 94000000/fc000000 12000008 390006e8 37000000/fff8001f 394002e8 35000008/ff00001f', 0),
-    # and the two loads of an actor's link in the check of one of its flags by name (1.9.0 0x700120c760; #766)
+    # and the loads of an actor's link in the check of one of its flags by name (1.9.0 0x700120c760; #766, #1011)
     Site('stale_actor_flag', 'code', 'f942ba68 52864261 72b85581 f9404500 94000000/fc000000 36000000/fff8001f 52800020 a9424ff4', 0),
     Site('stale_actor_flag2', 'code', 'f942ba68 528120a1 72a6b2c1 f9404500 94000000/fc000000 2a000288 37000008/fff8001f f942ba68', 0),
+    Site('stale_actor_flag3', 'code', 'f942ba68 528071a1 72a900c1 f9404500 94000000/fc000000 14000000/fc000000 52800034 14000000/fc000000', 0),
+    Site('stale_actor_flag4', 'code', 'f942ba68 528cfa41 72ad8a41 f9404500 94000000/fc000000 36000000/fff8001f 14000000/fc000000', 0),
+    # AI message send to an actor link whose actor may be null (1.9.0 0x7000bbb670; #1130)
+    Site('stale_actor_ai_msg', 'code', 'f942f834 3900501f f9400415 b4000015/ff00001f aa0003f6 2a0203f3 f84106c8 f9400908 d63f0100 f94002a8 aa0003e3 12000264 aa1503e0 aa1403e1 f9400905', 0),
     # the physics step's solver microsteps (tools/patches.py _solver_steps): the delta frame times 6
     Site('phys_solver_steps', 'code', '1e231002 1e3c1004 f9401a68 1e2c1009 1e220822 f9400108 1e202048 f9400514', 4),
     # Havok's deactivation at the console's pace (tools/patches.py _phys_tick, _phys_motion_tick): the world step's
@@ -203,6 +284,13 @@ SITES = [
     Site('quick_menu_capture_alpha', 'code', 'f9400268/ffc003ff bd405100 1e202008 54000000/ff00001f '
          'bd402100 1e2e1001 1e212000 54000001/ff00001f 90000001/9f00001f 91000021/ffc003ff '
          'aa1303e0 94000000/fc000000 52801fe8 39016408', 7),
+    # Scalable font engine (CJK/Chinese TrueType) resolution scaling
+    Site('cjk_font_size', 'code', '53103d01 2a0103e4 94000000/fc000000 f9400660 52800102 b9403381 94000000/fc000000 aa0003f4', 0),
+    Site('cjk_font_bin', 'code', '7d406f81 4b080128 f94c826a 79406b8b 9bba296a bd400940 7e21d821 1f012400', 0),
+    Site('cjk_font_quad', 'code', '2d42212b 79c03aa9 1e220120 1e200960 1e380009 79009389 79c00329 0b090289', 0),
+    Site('cjk_font_evict_width', 'code', '79407221 34000352 79406222 0b010041 79406142 4b020021 eb10015f 540002e0', 0),
+    Site('cjk_font_evict_prev', 'code', '79406044 79407042 0b020082 79406143 4b020062 51000842 0aa27c43 0b010061', 1),
+    Site('cjk_font_evict_tail', 'code', 'f940054a eb09015f 54ffffc1 f9400129 7940612a 79407129 0b090149 11000929', 5),
     # the wait for the ground (tools/patches.py _tp_gate): is the map around Link not loaded yet? (the world pauses for it)
     Site('tp_gate', 'code', 'd10283ff fd002be8 f90037f9 a905fbfd a9075ff8 a90857f6 a9094ff4 910163fd '
          '90000016/9f00001f', 0),
@@ -221,6 +309,53 @@ SITES = [
          '7100001f 5400000c/ff00001f 91314260', 1),
     Site('world_mgr', 'ref', '90000008/9f00001f 91000108/ffc003ff f9400108 b4000008/ff00001f b946b908 7100051f '
          '54000001/ff00001f a9bf7bfd', 1),
+    # the noise setter (tools/patches.py _silent_link; runtime/assists.c): a (object, channel, value) for one of
+    # an actor's four noise channels, channel 1 being the one whistling and the sounds like it go through
+    Site('silent_link', 'code', '51000429 91006008 7100053f 540000c8/ff00001f 8b214908 bd400101 1e202020 '
+         '540000a4/ff00001f', 0),
+    # the enemy health gauge's "show the HP numbers" flag (tools/patches.py _enemy_hp_numbers; runtime/assists.c): the
+    # gauge reads it from its per-enemy data and skips the number text when it is clear, as it is without the Champion's
+    # Tunic; with the option on the runtime sets it (1.9.0 0x7000e1bf74: ldrb w20, [x28, #0x1e])
+    Site('enemy_hp_numbers', 'code', '39407b94 39407398 7e21d821 f87a7900 7e21d800 1e211808 97c817fa 12003c08', 0),
+    # the four champion abilities' "can this be used" checks (tools/patches.py _hero_soul_*; runtime/assists.c
+    # rt_hero_soul): each returns 0 while the game forbids hero souls, as the shrines and the Trial of the Sword do, and
+    # while the ability recharges. The patterns run from a check's entry to the call or the load that tells it apart.
+    Site('hero_soul_wind', 'code',
+         'f0008468/9f00001f d0008469/9f00001f f9420d08/ffc003ff f944c929/ffc003ff 39400108/ffc003ff '
+         '39400129/ffc003ff 2a090108 34000068/ff00001f 2a1f03e0 d65f03c0 a9be7bfd f9000bf3 910003fd '
+         'aa0003f3 2a1f03e0 94017619/fc000000 2a0003e8 2a1f03e0 36000088/ff00001f f9400bf3/ffc003ff '
+         'a8c27bfd d65f03c0 aa1303e0 94003761/fc000000', 0),
+    Site('hero_soul_fire', 'code',
+         'f0008468/9f00001f d0008469/9f00001f f9420d08/ffc003ff f944c929/ffc003ff 39400108/ffc003ff '
+         '39400129/ffc003ff 2a090108 34000068/ff00001f 2a1f03e0 d65f03c0 a9be7bfd f9000bf3 910003fd '
+         'aa0003f3 2a1f03e0 940175f3/fc000000 2a0003e8 2a1f03e0 36000088/ff00001f f9400bf3/ffc003ff '
+         'a8c27bfd d65f03c0 94069c50/fc000000 360000c0/ff00001f bd5e0660', 0),
+    Site('hero_soul_electric', 'code',
+         'f0008468/9f00001f d0008469/9f00001f f9420d08/ffc003ff f944c929/ffc003ff 39400108/ffc003ff '
+         '39400129/ffc003ff 2a090108 34000068/ff00001f 2a1f03e0 d65f03c0 a9be7bfd f9000bf3 910003fd '
+         'aa0003f3 2a1f03e0 940175d4/fc000000 2a0003e8 2a1f03e0 36000088/ff00001f f9400bf3/ffc003ff '
+         'a8c27bfd d65f03c0 94069c45/fc000000 360000c0/ff00001f bd5e1260', 0),
+    Site('hero_soul_water', 'code',
+         'a9be7bfd f9000bf3 910003fd aa0003f3 2a1f03e0 39712268/ffc003ff 370001e8/ff00001f f0008468/9f00001f '
+         'd0008469/9f00001f f9420d08/ffc003ff 39400108/ffc003ff f944c929/ffc003ff 39400129/ffc003ff 7100011f '
+         '7a400920 540000c1/ff00001f 2a1f03e0 940175b3/fc000000 2a0003e8 2a1f03e0 36000088/ff00001f '
+         'f9400bf3/ffc003ff a8c27bfd d65f03c0 94069c38/fc000000', 0),
+    # Rune skills without cooldown (tools/patches.py _rune_no_cd_bomb / _rune_no_cd_stasis; runtime/assists.c
+    # rt_rune_no_cd). The bombs: a bomb that goes off starts the cooldown of the rune's own timer for that bomb (the
+    # rune's +0x3c8 and +0x3e0) with the reload time this getter returns (BombReloadTime; 0x7000b335c4 and
+    # 0x7000b33638 are its only callers). With the option on the time reads as zero, and Timer::set takes a zero time
+    # as "already finished", so the bomb is usable at once. The stasis: the option skips the store its own update makes
+    # at +0x44. Neither goes through the shared timer setter (0x7000e70e58), which 62 other functions ask for, and
+    # shortening its timers is what used to hide the stamina wheel.
+    Site('rune_no_cd_bomb', 'code', '7200001f f8696908 52800a09 9a891149 bc696900 a8c27bfd d65f03c0', 4),
+    Site('rune_no_cd_stasis', 'code', 'bd004660 94000000/fc000000 14000000/fc000000 2f00e402 14000000/fc000000', 0),
+    # Cooking's great success (tools/patches.py _cook_great_success; runtime/assists.c rt_cook_great_success): after a
+    # cook, the result's bonus check adds up the dish's success rate, rolls a random percentage and takes the bonus
+    # when the rate is above it (1.9.0 0x7000cfe9e0: b.gt to the bonus at 0x7000cfea00). With the option on the branch
+    # is always taken, and the result gets the game's own great-success flag and bonus.
+    Site('cook_great_success', 'code', '5400000c/ff00001f a9434ff4 f9400bf7 a94257f6 a8c47bfd d65f03c0 '
+         '35000017/ff00001f 14000000/fc000000', 0),
+
     # the mouse camera (tools/patches.py _cam_stick, _cam_pitch, _cam_pitch_aim; runtime/hle/input.c): the camera's
     # stick input, which every camera action reads, and the square that the chase-like cameras apply to its vertical
     # part
@@ -271,6 +406,20 @@ SITES = [
     # loaded from the actor debug manager, or 1 without it (Video > Draw distance)
     Site('traverse_scale', 'code', TRAVERSE, 13),
     Site('traverse_scale_default', 'code', TRAVERSE, 21),
+    # ... the placed actor it is for (tools/patches.py _traverse_entry: at the function's entry, x0) and the placement
+    # data's text by key (al::ByamlIter::tryGetStringByKey, as the placement code reads a key next to it), with the
+    # SafeString vtable the key is passed in: Video > Draw distance Potato keeps enemies at the game's distance (#1361)
+    Site('traverse_entry', 'code', TRAVERSE, 1),
+    Site('byml_get_string', 'call', '90000008/9f00001f 9100a000 f9400108/ffc003ff 90000009/9f00001f 91000129/ffc003ff '
+         '910063a1 910003e2 91004108 a90027e8 94000000/fc000000 f9400fa9', 9),
+    Site('byml_sstr_vt', 'got', '90000008/9f00001f 9100a000 f9400108/ffc003ff 90000009/9f00001f 91000129/ffc003ff '
+         '910063a1 910003e2 91004108 a90027e8 94000000/fc000000 f9400fa9', 2),
+    # placement: a placed object's entry taken from the map's fixed pool (0x70 bytes each, a capacity per map) for a
+    # placement in range, read without a check: a full pool answered null and the read crashed (#1362: the Champions'
+    # Ballad's Final Trial with Fixed high LOD, whose farther range takes more of them). tools/patches.py
+    # _placement_pool_take skips that placement, as the pool's other caller does.
+    Site('placement_pool_take', 'code', '9100a344 aa1b03e0 b9413a65 2a1f03e1 aa1c03e2 2a1f03e6 94000000/fc000000 '
+         '39402808 aa0003e1 121e1508', 7),
     # the grass's view context (tools/patches.py _grass_range): its entry, with the two screen-size limits in s1, s2
     Site('grass_range', 'code', 'bd400024 bd000004 bd400425 bd000405 bd400825 2d011005 bd001005', 0),
     # ... and each layer's store of the camera scale its distance fades are measured with (_grass_fade)
@@ -290,6 +439,10 @@ SITES = [
     # the blades' region test for each cell, near and far parts (tools/patches.py _grass_blade_lateral)
     Site('grass_blade_lateral_near', 'code', BLADE_LATERAL, 8),
     Site('grass_blade_lateral_far', 'code', BLADE_LATERAL, 13),
+    # a tree within range when its group is set up (a save loaded, a warp): the branch that keeps the terrain's distant
+    # tree drawn over it (tools/patches.py _tree_start, #1369)
+    Site('tree_start', 'code', '14000000/fc000000 9ba9297c 910103e2 aa1503e0 78402f81 94000000/fc000000 1e202008 '
+         '54000005/ff00001f', 0),
     # the terrain's distant trees (tools/patches.py _tree_ranges): the entry of their per-frame shader setup
     Site('tree_ranges', 'code', '90000008/9f00001f 91000108/ffc003ff f9400108 b4000008/ff00001f f9452908 '
          'b4000008/ff00001f 39406108 37280008/fff8001f 39402008 36000008/fff8001f d10143ff', 0),
@@ -317,6 +470,28 @@ SITES = [
          'bd42e660', 0),
     # the stamina setter's store, PlayerInfo +0xa4 (tools/patches.py _stamina)
     Site('stamina_store', 'code', '1e204008 94000000/fc000000 bd00a668 f9400ff3 a940fbfd fc4207e8 d65f03c0', 2),
+    # Perfect dodge window (tools/patches.py _just_avoid_time): PlayerSideStep and PlayerBackJump's enter_ copy their
+    # own JustAvoidTime parameter ([x19 + 0x50] and [x19 + 0x38]) into the action's state, and the patch scales it there.
+    Site('just_avoid_time_side_step', 'code',
+         'bd400120 b9184d14 bd184500 bd184900 f9402e69 f9400668 bd400120 b9185914', 0),
+    Site('just_avoid_time_back_jump', 'code',
+         'bd400120 b9184d14 bd184500 bd184900 f9402269 f9400668 bd400120 b9185914', 0),
+    # Perfect guard window (runtime/assists.c rt_guard_just_window): PlayerGuardJust::enter_ resets the window's frame
+    # count, ::calc_ ticks it every frame, and the action's TypeIndex 14 branch asks whether the widened window still
+    # runs.
+    Site('guard_just_enter', 'code',
+         'a9be7bfd f9000bf3 910003fd aa0003f3 94000000/fc000000 f9400668 90000001/9f00001f 91000021/ffc003ff '
+         '1e3e1000 52800022 b94ced09 32040129', 0),
+    Site('guard_just_calc', 'code',
+         'd101c3ff a9057bfd a9064ff4 910143fd aa0003f3 f9400400 94000000/fc000000 f9400668', 0),
+    Site('guard_just_window', 'code',
+         '36000000/fff8001f b94c4109 321b0129 b90c4109 90000008/9f00001f 90000009/9f00001f f9400108/ffc003ff '
+         'f9400129/ffc003ff', 0),
+    # Perfect guard window's independent part (runtime/assists.c rt_guard_just_read): Player::isGuardJust's virtual
+    # entry reads +0xc40 bit 5. The ldrb is replaced so that, with the shield's guard state (bit 4) set and the window
+    # not ended, bit 5 is added, which carries a hit past the action's own life.
+    Site('guard_just_read', 'code',
+         '39710008 37280008/fff8001f f9400008 f9457101 d61f0020 52800020 d65f03c0', 0),
     # Link's Move action loading what a sprint costs (tools/patches.py _sprint_cost; Cheats > Free sprint): EnergyDash
     # (x19 + 0x20), the cost of a second of sprinting, and EnergyDashTrig (x19 + 0x30), the cost of a sprint press
     Site('sprint_cost', 'code', 'f9401268 2a1f03e1 bd400100 94000000/fc000000 f9400668 52800181 f94be900 '
@@ -330,13 +505,45 @@ SITES = [
     Site('battle_info_b', 'code', 'a9402428 a91da408 d3609d28 34000008/ff00001f 52800048 b901e808 d65f03c0 '
          'b941dc08', 0),
     Site('battle_info_c', 'code', 'b9400028 b901d008 d65f03c0', 0),
-    # the horse's crash check loading its gear, and the entry of its stop check's look-ahead (tools/patches.py
-    # _horse_crash, _horse_look_ahead; Cheats > Sure-footed horse)
+    # the horse's crash check loading its gear, and the entry of its stop check (tools/patches.py _horse_crash,
+    # _horse_stop_check; Cheats > Improved horse controls)
     Site('horse_crash', 'code', 'b9403428 7100111f 54000001/ff00001f d10303ff 6d072beb f90053f5 6d0823e9 a9097bfd', 0),
-    Site('horse_look_ahead', 'code', 'd105c3ff fd00a3e8 f900affc a914fbfd a9164ff4 910523fd aa0103f4 aa0003f3', 0),
+    Site('horse_stop_check', 'code', 'b940382a 3400000a/ff00001f f9400029 b9400928 37100008/fff8001f 3947102b '
+         '2a1f03e8 3500000b/ff00001f', 0),
+    # Gameplay > Keep crouch after camera (tools/patches.py _camera_*; runtime/camera_stealth.c): crouch idle
+    # target in the Player AI selector, Camera entry, the two Camera -> Wait exit branches, and Camera::leave().
+    Site('camera_squat_idle', 'code',
+         'f9400008 f9431d08 d63f0100 36000000/fff8001f 90000001/9f00001f 91000021/ffc003ff 14000000/fc000000 '
+         'aa1303e0 94000000/fc000000 37000000/fff8001f', 4),
+    Site('camera_enter_start', 'code',
+         'f9400668 90000001/9f00001f 91000021/ffc003ff aa1303e0 b94c4109 121e7929 b90c4109 94000000/fc000000', 0),
+    Site('camera_exit_finished', 'code',
+         '90000008/9f00001f 91000108/ffc003ff 91004335 910483e1 a91223f5 aa1303e0 94000000/fc000000 37000000/fff8001f '
+         '90000008/9f00001f 91000108/ffc003ff 910023e1 aa1303e0 a900a3f5 94000000/fc000000 37000000/fff8001f '
+         '90000008/9f00001f 91000108/ffc003ff 91004335 910443e1 a91123f5 aa1303e0 94000000/fc000000 37000000/fff8001f '
+         '90000008/9f00001f 91000108/ffc003ff 910403e1 aa1303e0 a91023f5 94000000/fc000000 37000000/fff8001f '
+         '90000008/9f00001f 91000108/ffc003ff 91004335 9103c3e1', 7),
+    Site('camera_exit_active', 'code',
+         '36000000/fff8001f 14000000/fc000000 f9400268 aa1303e0 f9406908 d63f0100 f9400008 f9401108', 1),
+    Site('camera_leave', 'code',
+         '94000000/fc000000 14000000/fc000000 90000008/9f00001f 91000108/ffc003ff f9400100 14000000/fc000000 '
+         'a9be7bfd f9000bf3 910003fd aa0003f3 f9400400 94000000/fc000000 37000000/fff8001f 94000000/fc000000', 4),
+    # the ridden horse's update after its prologue (x0: the riding action), its steering loading the gear's stick
+    # scale, and its steering storing the horse's play rate (tools/patches.py _horse_ride, _horse_stick_scale,
+    # _horse_play_rate; runtime/improved_horse.c; Cheats > Improved horse controls)
+    Site('horse_ride', 'code', 'd10a03ff aa0003f3 52804702 910123e0 2a1f03e1 910123f6 94000000/fc000000 f9400660', 0),
+    Site('horse_stick_scale', 'code', 'bc697901 1e210800 bc1b43a0 94000000/fc000000 d10153a1 aa1403e0 aa1303e2 '
+         '94000000/fc000000', 0),
+    Site('horse_play_rate', 'code', 'bd015500 14000000/fc000000 3948b669 1e2e2140 3948ba68 54000004/ff00001f '
+         '35000009/ff00001f 34000008/ff00001f', 0),
     # the pouch taking arrows off for the player's bow (tools/patches.py _remove_arrows; Accessibility > Infinite arrows)
     Site('pouch_remove_arrows', 'code', 'd101c3ff a9017bfd a9026ffc a90367fa a9045ff8 a90557f6 a9064ff4 910043fd '
          '90000008/9f00001f aa0003f3 f9400108/ffc003ff aa0103e0', 0),
+    # the amiibo once-a-day limit (tools/patches.py _amiibo_new_day; amiibo > Unlimited amiibo usage)
+    Site('amiibo_new_day', 'code', 'd10183ff a9047bfd a9054ff4 910103fd d10063a0 94000000/fc000000 910083e0 f90013ff '
+         '94000000/fc000000 90000001/9f00001f 91000021/ffc003ff', 0),
+    Site('amiibo_touched', 'code', '90000008/9f00001f aa0103e0 f9400108/ffc003ff f9400108 b40000a8 395f6108 34000068 '
+         '2a1f03e0 d65f03c0', 0),
     # sead::LookAtCamera::doUpdateMatrix (tools/patches.py _lookat_update): its first load of the eye (+0x38); eye,
     # at (+0x44) and up (+0x50) make the view matrix written to x1 (free camera, runtime/hle/freecam.c)
     Site('lookat_update', 'code', '2d470801 2d480c00 1e232020 2d491404 1e240440 1e250400 54000000/ff00001f 1e233823', 0),
@@ -395,8 +602,37 @@ SITES = [
     # address is (its load in the pickup code)
     Site('item_tick', 'code', 'd101c3ff fd000be8 a9027bfd a90367fa a9045ff8 a90557f6 a9064ff4 910083fd f9400c14', 0),
     Site('pouch_item_get', 'code', 'd10243ff a9037bfd a9046ffc a90567fa a9065ff8 a90757f6 a9084ff4 9100c3fd f90003e3', 0),
+    # ... and its sibling that adds one of an item by name with no count (a caught fairy, ...): the pickup multiplier
+    # adds the rest through the item get above (runtime/items.c rt_item_get_one, #1278)
+    Site('pouch_item_get_one', 'code', 'd10103ff a9017bfd a90257f6 a9034ff4 910043fd f9400028 90000009/9f00001f aa0003f3 '
+         'f9400129/ffc003ff aa0103e0 aa0103f4 f9400d08 f9400135 d63f0100', 0),
+    Site('pouch_item_remove', 'code', 'd10203ff a9027bfd a9036ffc a90467fa a9055ff8 a90657f6 a9074ff4 910083fd 9100a013 aa0003f4 aa0103f6', 0),
     Site('pouch_mgr', 'got', '90000017/9f00001f aa0003f5 f94002f7/ffc003ff 910003e0 f94002f6 94000000/fc000000 2a0003e2 '
          'aa1603e0', 2),
+    # The game's autosave request (runtime/achievements_autosave.c, #1275): the save manager's own entry, which saves only
+    # when the game allows it (not in events, not in its no-save places, with its AutoSaveOnOff switch on), and the
+    # global that holds the save manager. Its area-change trigger calls it with (manager, 0, 1).
+    Site('autosave_request', 'code', '90000008/9f00001f f9400108/ffc003ff f9400108 b4000008/ff00001f d10183ff a9017bfd '
+         'f90013f9 a9035ff8', 0),
+    Site('save_mgr', 'ref', '90000008/9f00001f 91000108/ffc003ff f9400114 b4000014/ff00001f 39427408 aa0003f3 '
+         '36080008/fff8001f 91020260', 1),
+    # A treasure chest put in the world with an item in it (runtime/items.c items_request_chest), as the amiibo drop does
+    # (its chest: TBox_Field_Iron with DropActor): the actor creation request (creator, name, heap, accessor, its
+    # instance parameters, 0, 1), the creator and the object whose +0x28 is the heap it takes, and the instance
+    # parameters' class, their setup, and how a raw (@P, @R: 12 bytes, type 4) and a string (DropActor) parameter go in
+    Site('actor_create', 'call', '94000000/fc000000 14000000/fc000000 90000016/9f00001f f94002d6/ffc003ff f94002c0 '
+         '94000000/fc000000 52a7f008 52a7f015', 0),
+    Site('actor_creator', 'got', '90000008/9f00001f aa1403e0 f9400108/ffc003ff f9400115 f9400288 f9400d08 d63f0100 '
+         '90000008/9f00001f 910103e4', 2),
+    Site('actor_create_heap', 'got', '90000008/9f00001f 910103e4 f9400108/ffc003ff f9400681 aa1503e0 f9400108 f9401502 '
+         'aa1303e3', 2),
+    Site('inst_params_vt', 'got', '90000008/9f00001f f9400108/ffc003ff 91004108 a9047fe8 910103e8 91004100 f90007e0 '
+         '94000000/fc000000', 1),
+    Site('inst_params_init', 'call', '94000000/fc000000 f94006a8 9100c3e1 aa1503e0 b9003bff f9001bff bd43a509 bd43b50a', 0),
+    Site('inst_params_add', 'call', '94000000/fc000000 90000008/9f00001f aa1403e0 f9400108/ffc003ff f9400115 f9400288 '
+         'f9400d08 d63f0100 90000008/9f00001f 910103e4', 0),
+    Site('inst_params_add_string', 'call', '94000000/fc000000 aa1403e0 94000000/fc000000 36000000/fff8001f 90000008/9f00001f '
+         '91000108/ffc003ff 910043e1 a93aa3b5', 0),
     # Generic layout draw thunk and its native eligibility checks (runtime/ui_layout.c).
     Site('ui_layout_draw', 'code', '14000000/fc000000 f9013001 b4000001/ff00001f d10403ff a90a7bfd a90b6ffc a90c67fa a90d5ff8', 0),
     Site('ui_layout_native', 'code', '39440008 7100011f 39440809 3943f80a 3943fc0b 7a401920 7a400944 7a421964', 0),
@@ -447,6 +683,77 @@ SITES = [
     Site('replace_toast_tail_b', 'code', 'aa1303e0 52800021 94000000/fc000000 aa1303e0 a9414ff4 a8c27bfd 14000000/fc000000', 6),
     Site('replace_ui_draw_native', 'code', '39440008 7100011f 39440809 3943f80a 3943fc0b 7a401920 7a400944 7a421964', 0),
     Site('replace_full_info_call', 'code', '91238108 90000009/9f00001f 91000129/ffc003ff f9000268 90000008/9f00001f 91000108/ffc003ff 91004129 a9022269 f9400bf3 a8c27bfd d65f03c0 90000008/9f00001f 91000108/ffc003ff 91004108 f8010408 14000000/fc000000 a9be7bfd f9000bf3 910003fd 90000008/9f00001f aa0003f3 f9400108/ffc003ff 91004108 f8010408 94000000/fc000000 aa1303e0 f9400bf3 a8c27bfd 14000000/fc000000 52800020 d65f03c0 a9bf7bfd 910003fd 91008000 94000000/fc000000', 34),
+    # The read of the record's visit count in the marker update (1.9.0 0x7000d7bea4): the map draws a place's marker
+    # from it, so Cheats > Map reads it as 1 for the places it covers (patches.py _place_count_read) - the count in
+    # memory is not touched, the game marks and draws the place itself.
+    Site('place_count_read', 'code', 'b9401d08 7100011f b9403c09 1211012b 120f7929 b9006008 1a9fd7ea 4a4b3d4c', 0),
+    # The travel bit of a place marker (1.9.0 0x7000d7b904): the update computes a marker's flags - 0x400 for its
+    # state and 0x200 for "the map may travel here". Cheats > Map replaces the 0x200 select (patches.py
+    # _place_travel), so a place the option shows is a travel destination without being activated - no tower
+    # activated, so the map fog stays.
+    Site('place_travel', 'code', '1a9f116b 2a0b0108 2a0a0108 b9003c08 37000009/fff8001f d65f03c0 a9bd7bfd a90157f6', 0),
+    # The tower marker's colour decision (1.9.0 0x7000dac488): the map's marker draw reads the marker's flags and
+    # tests the travel bit (0x200) - that test is what draws a tower the option made warpable as an activated one.
+    # Cheats > Map hooks the read (patches.py _place_icon) and clears the bit for places that were never visited,
+    # so they keep the normal look while staying travel destinations.
+    Site('place_icon', 'code', 'b9403e68 7217011f f9406121 a9414ff4 1e200c20 a8c27bfd d61f0020 a9414ff4', 0),
+    # The map's completion rate (tools/patches.py _map_clear_rate; runtime/assists.c rt_map_clear_rate): the map
+    # screen asks the game whether the save has the GameClear flag and hides its rate block when the answer is no
+    # (1.9.0 0x7000dab280: bl isGameClear, then tbz).
+    Site('map_clear_rate', 'code', '2a1f03e0 94000000/fc000000 36000000/ff00001f 90007df8/9f00001f f944cf18 '
+         'f9400300 94000000/fc000000', 1),
+    # The game's memory (tools/patches.py _game_heap_size; runtime/kernel.c kernel_memory_setup): the size nninitStartup
+    # asks SetMemoryHeapSize for (mov w0, #0xc3000000, then the 32 MB block malloc keeps), and the root heap's size
+    # main hands sead's heap manager (mov w8, #0xc1000000: the heap less those 32 MB)
+    Site('game_heap_size', 'code', '52b86000 94000000/fc000000 910023e0 52a04001 94000000/fc000000 f94007e0 52a04001 '
+         '94000000/fc000000', 0),
+    Site('game_root_heap_size', 'code', '52b82008 52800020 a9027fe8 94000000/fc000000 52800020 94000000/fc000000 '
+         '52800020 94000000/fc000000', 0),
+    # ... and the resource system's FixedHeap (mov w0, #0x17600000) and the TexArcWork heap made inside it
+    # (mov w0, #0xc000000), where texture archives are tried first
+    Site('game_fixed_heap_size', 'code', '52a2ec00 94000000/fc000000 f9001a60 b5000000/ff00001f a9434ff4 f94013f5 '
+         'a9417bfd 910103ff', 0),
+    Site('game_texarc_heap_size', 'code', '52a18000 52800103 52800024 52800025 91004108 a90027e8 94000000/fc000000 '
+         'f9009260', 0),
+    # ... and the GPU memory pool the models' textures load into: 500 MB (mov w9, #0x1f400000), or 400 MB in the
+    # other mode the csel after them picks (mov w11, #0x19000000)
+    Site('game_texture_pool', 'code', '52a3e809 f9000feb 52a3200b f9000914 b94003e8 3941427b b940d156 7100091f', 0),
+    Site('game_texture_pool_b', 'code', '52a3200b f9000914 b94003e8 3941427b b940d156 7100091f 39414668 9a89017a', 0),
+    # ... and the resource manager's ForResourceS / ForResourceL heaps, whose sizes it reads from its settings
+    # (ldr w8, [x20, #0xcc] / [x20, #0xc8]): StarterPackMgr, where the resident packs load (Pack/TitleBG.pack), takes
+    # what ForResourceL has left
+    Site('game_resource_s', 'code', 'b940ce88 a904e3fa a93f27ba 290523f9 94000000/fc000000 b980ae68 9102227c 52a8141b', 0),
+    Site('game_resource_l', 'code', 'b940ca88 90000009/9f00001f 91000129/ffc003ff d10043a1 aa1503e0 b90023f6 79004bf7 '
+         '39009bf7', 0),
+    # ... and StarterPackMgr's heap inside ForResourceL: 225 MB (mov w8, #0xe100000; 20 MB in the mode the csel picks)
+    Site('game_starter_pack', 'code', '52a1c208 52a02809 9a881120 94000000/fc000000 aa0003e1 f9012e60 52802000 52800102', 0),
+    # ... and the 20 MB it is made with again at "Quit to Start Screen" (mov w9, #0x1400000), Pack/Title.pack alone
+    Site('game_starter_pack_title', 'code', '52a1c208 52a02809 9a881120 94000000/fc000000 aa0003e1 f9012e60 52802000 '
+         '52800102', 1),
+    # ... and the smaller heaps the HD texture pack's own emulator patch (for 1.6.0) also enlarges: UiHeap (28 MB, or
+    # 27 MB in the mode the branch before it picks), Havok's HavokMainHeap (45 MB), PhysicsSystem (0x24000: mov w0,
+    # #0x4000 / movk w0, #2, lsl #16), PhysicsTempDefault / PhysicsTempLow (384 / 192 KB), GameDataWork (4 MB, in
+    # FixedHeap), GameDataHeap (15 MB) and SaveAreaHeap (5 MB)
+    Site('game_ui_heap', 'code', '52a03800 90000008/9f00001f 90000009/9f00001f 91000129/ffc003ff f9400108/ffc003ff '
+         '910003e1 aa1303e2 52800103', 0),
+    Site('game_ui_heap_b', 'code', '52a03600 14000000/fc000000 90000008/9f00001f f9400100/ffc003ff d65f03c0 d65f03c0 '
+         'd65f03c0 a9be7bfd', 0),
+    Site('game_havok_heap', 'code', '52a05a03 910003e4 aa0103f3 91004115 a90027f5 94000000/fc000000 a9478281 aa1f03e2', 0),
+    Site('game_physics_system', 'code', '72a00040 910003e1 aa1303e2 f90ab909 52800103 52800024 52800025 a9002bf5', 0),
+    Site('game_physics_temp', 'code', '52a000c0 aa1303e2 52800103 a90023f5 52800024 52800025 94000000/fc000000 f900de80',
+         0),
+    Site('game_physics_temp_low', 'code', '52a00060 94000000/fc000000 f900e280 528f3301 aa1303e0 f9400268 52800202 '
+         'f9401908', 0),
+    Site('game_gamedata_work', 'code', '52a00800 52800103 52800024 52800025 91004108 a90027e8 94000000/fc000000 f9002260',
+         0),
+    Site('game_gamedata_heap', 'code', '52a01e00 aa1503e2 aa1f03e3 52800104 52800025 52800026 52800037 910042d8', 0),
+    Site('game_save_area', 'code', '52a00a00 12800005 f9020ff5 911063e1 aa1f03e3 f90213e8 52800104 2a1f03e6', 0),
+    # A model material's texture by its index (MaterialObj, 1.9.0 0x7000ec3edc, found through a call in the loop
+    # 0x7000f9d50c that binds a shading program's samplers), and that loop's read of the caller's texture overrides by
+    # the same index. A model whose shader assigns a sampler its material has no texture for (mods: Zelda's Ballad,
+    # Linkle) gives index 0xff: both read past their arrays (SWMMPlus #8)
+    Site('mat_texture_get', 'call', '94000000/fc000000 39400308 f8687a69 f100013f 9a890009 b4000009/ff00001f f94002ca d1006301', 0),
+    Site('mat_texture_override', 'code', '39400308 f8687a69 f100013f 9a890009 b4000009/ff00001f f94002ca d1006301 d10013a2', 1),
     Site('main_data', 'data', '', 0),
     Site('main_end', 'end', '', 0),
 ]
@@ -455,8 +762,13 @@ SITES = [
 # KNOWN table, the whole group is left out (with its patches) instead of refusing the version. The mouse camera's
 # sites go together: the stick input without the linear vertical part would square the mouse's (unclamped) motion.
 # Without them the mouse turns the camera through the right stick, as before (runtime/hle/input.c); without the
-# second group it turns it without the game's camera inversion options.
+# second group it turns it without the game's camera inversion options. Without the pause System page's sites it
+# has no Achievements button (Achievements are still in Options).
 OPTIONAL_GROUPS = [
+    ('native_history_tick', 'native_history_focus', 'native_history_mode', 'native_history_open',
+     'native_history_pick', 'native_history_button', 'native_history_accept'),
+    ('history_pause_poll', 'history_title_update', 'history_slot_info', 'history_save_manager', 'history_dialog_row',
+     'history_dialog_slot', 'history_dialog_done', 'history_dialog_confirmed'),
     ('ui_layout_draw', 'ui_layout_native', 'ui_layout_pane'),
     ('replace_layout_calculate', 'pouch_can_receive', 'replace_toast_start', 'replace_pickup_status',
      'replace_draw_info_reset', 'actor_link_copy', 'replace_interaction_target', 'actor_link_assign',
@@ -480,10 +792,13 @@ OPTIONAL_GROUPS = [
      'quick_sort_labels', 'pouch_lock', 'pouch_unlock', 'quick_sort_event', 'quick_sort_player_busy'),
     OPT_TWO_SITES,
     ('lookat_update',),  # (the free camera: without it Home does nothing)
+    ('cook_great_success',),  # (the cooking assist: a version without the check goes without it)
     ('gyro_scene_actor',),
     ('surf_contact', 'surf_boost_remove', 'surf_jump_request'),
-    ('stale_actor_helper', 'stale_actor_kind', 'stale_actor_target', 'stale_actor_flag', 'stale_actor_flag2'),
+    ('stale_actor_helper', 'stale_actor_helper2', 'stale_actor_kind', 'stale_actor_target', 'stale_actor_flag',
+     'stale_actor_flag2', 'stale_actor_flag3', 'stale_actor_flag4', 'stale_actor_ai_msg'),
     ('quick_menu_capture_alpha',),
+    ('cjk_font_size', 'cjk_font_bin', 'cjk_font_quad', 'cjk_font_evict_width', 'cjk_font_evict_prev', 'cjk_font_evict_tail'),
     ('kf_angle',),
     ('demo_move_arrive',),
     ('rail_point_radius',),
@@ -497,30 +812,61 @@ OPTIONAL_GROUPS = [
     ('menu_wrap', 'ui_control_layer'),  # (without them the menus stop at their ends, as in the game)
     ('cam_stick', 'cam_pitch_chase', 'cam_pitch_surf', 'cam_pitch_wakeboard', 'cam_pitch_aim', 'cam_pitch_item'),
     ('cam_reverse_x', 'cam_reverse_y'),
+    ('pause_button', 'msg_find', 'pause_upgrade_offer', 'pause_upgrade_owned', 'pause_upgrade_text'),
     ('cam_stick_end',),  # (Controls > Controller camera speed: without it the setting does nothing)
     ('traverse_scale', 'traverse_scale_default'),
+    ('placement_pool_take',),  # (a full placement pool skips the placement: without it, a crash, #1362)
+    ('traverse_entry', 'byml_get_string', 'byml_sstr_vt'),  # (Potato's enemies at the game's distance: without them they come nearer too)
     ('grass_range', 'grass_fade_blades', 'grass_fade_quads'),
     ('grass_blade_slots', 'grass_blade_cap_a', 'grass_blade_cap_b', 'grass_blade_cap_c', 'grass_blade_cap_c_max',
      'grass_blade_lateral_near',
      'grass_blade_lateral_far'),
     ('tree_ranges',),
+    ('tree_start',),  # (without it: distant trees drawn over near ones after loading, #1369)
     ('act_hold', 'act_trig', 'act_masks'),
     ('pouch_remove_arrows',),
+    ('amiibo_new_day', 'amiibo_touched'),
     ('no_wear_store',),
     ('no_wear_hit', 'no_wear_ret'),
     ('link_life_store', 'link_life_tick'),
     ('stamina_store',),
     ('impulse_flush',),  # (without it a hit between bodies can be lost above 60 fps)
+    ('just_avoid_time_side_step', 'just_avoid_time_back_jump'),  # (Perfect dodge window: without both, the setting does nothing)
+    ('guard_just_enter', 'guard_just_calc', 'guard_just_window'),  # (Perfect guard window: without all three, the setting does nothing)
+    ('guard_just_read',),  # (Perfect guard window's independent part: without it, the window ends with the action's animation)
     ('sprint_cost', 'sprint_press_cost', 'battle_info_field', 'battle_info_b', 'battle_info_c'),  # (Cheats > Free sprint: without them it does nothing)
-    ('horse_crash', 'horse_look_ahead'),  # (Cheats > Sure-footed horse: without them it does nothing)
+    ('camera_squat_idle', 'camera_enter_start', 'camera_exit_finished', 'camera_exit_active', 'camera_leave'),
+    ('horse_crash', 'horse_stop_check'),  # (Cheats > Improved horse controls' stops: without them it does nothing)
+    ('horse_ride', 'horse_stick_scale', 'horse_play_rate'),  # (Cheats > Improved horse controls' steering: without them it does nothing)
     ('tp_gate',),  # (a far teleport of the control endpoint: without it a long jump freezes the world)
+    ('title_version_text_a', 'title_version_text_b'),  # (the title's version line in full: without them it stops at 15 letters)
     ('item_tick', 'pouch_item_get', 'pouch_mgr'),
+    ('pouch_item_get_one',),  # (Cheats > Item pickup multiplier for caught things: without it they come one at a time)
+    ('pouch_item_remove',),
+    ('autosave_request', 'save_mgr'),  # (Gameplay > Autosave after an achievement: without them it does nothing)
+    ('actor_create', 'actor_creator', 'actor_create_heap', 'inst_params_vt', 'inst_params_init', 'inst_params_add',
+     'inst_params_add_string'),  # (reward chests: without them a reward waits for room in the pouch)
     ('horse_cam_lr',),
+    ('game_heap_size', 'game_root_heap_size'),  # (both or neither: the root heap must fit in the heap)
+    ('game_fixed_heap_size', 'game_texarc_heap_size'),  # (both or neither: TexArcWork is made inside FixedHeap)
+    ('game_texture_pool', 'game_texture_pool_b'),
+    ('game_resource_s', 'game_resource_l', 'game_starter_pack', 'game_starter_pack_title'),  # (StarterPackMgr grows inside ForResourceL)
+    ('game_ui_heap', 'game_ui_heap_b'),
+    ('game_havok_heap', 'game_physics_system', 'game_physics_temp', 'game_physics_temp_low'),
+    ('game_gamedata_work',),
+    ('game_gamedata_heap', 'game_save_area'),
+    ('mat_texture_get', 'mat_texture_override'),
 ]
 OPTIONAL = {n for g in OPTIONAL_GROUPS for n in g}
 
 KNOWN = {
     '1.9.0': {
+        'cjk_font_size': 0x7000017d40,
+        'cjk_font_bin': 0x7000017d78,
+        'cjk_font_quad': 0x7000017f78,
+        'cjk_font_evict_width': 0x7000018534,
+        'cjk_font_evict_prev': 0x7000018578,
+        'cjk_font_evict_tail': 0x7000018734,
         'ui_layout_draw': 0x70013ee084,
         'ui_layout_native': 0x7000f6f690,
         'ui_layout_pane': 0x7000027d30,
@@ -650,28 +996,52 @@ KNOWN = {
         'beast_world': 0x7001e328d8,
         'pause_options_update': 0x7000dd0384,
         'opt_screen_rows': 0x36b0,
+        'dialogue_fast_tick': 0x7000f551fc,
+        'dialogue_reveal': 0x70013f4a78,
         'dialog_texts': 0x7000e57af8,
         'dialog_back': 0x7000e59714,
         'dialog_answer': 0x7001dac9a8,
         'title_update': 0x7000e5f070,
         'title_button': 0x7000e5f9b0,
+        'pause_button': 0x7000dcfbe8,
+        'pause_upgrade_offer': 0x7000dcecb8,
+        'pause_upgrade_owned': 0x7000dcecc0,
+        'pause_upgrade_text': 0x7000dcf02c,
+        'msg_find': 0x7000f6a04c,
         'title_options_state': 0x3654,
         'title_msg_file': 0x7001e31f50,
         'title_version_format': 0x70015cd092,
+        'title_version_text_a': 0x7000e5eda0,
+        'title_version_text_b': 0x7000e5f248,
         'frame_wait': 0x7000e9487c,
         'frame_loop_interval_ret': 0x70011267c4,
         'vfr_ratio': 0x700151d494,
         'gui_speed': 0x7001280ee8,
         'quick_menu_capture_alpha': 0x7000e26a38,
+        'day_cycle_time_only': 0x70014266d4,
+        'day_cycle_normal': 0x7001426788,
+        'weather_forecast': 0x7001428cf8,
+        'weather_forecast_refresh': 0x7001429d68,
+        'weather_forecast_rotate': 0x70014295c0,
+        'weather_forecast_publish': 0x70014294a8,
+        'weather_hud_refresh': 0x7000ddc7ac,
         'arrow_fall_gravity': 0x70005ee734,
+        'glide_overspeed_dec_181c': 0x7000c866f0,
+        'glide_overspeed_dec_1824': 0x7000c867b4,
+        'glide_overspeed_add_181c': 0x7000c86718,
+        'glide_overspeed_add_1824': 0x7000c867dc,
         'surf_contact': 0x70011e9e74,
         'surf_boost_remove': 0x70011e9e94,
         'surf_jump_request': 0x70011ea3d4,
         'stale_actor_helper': 0x700120bc40,
+        'stale_actor_helper2': 0x700120c740,
         'stale_actor_kind': 0x700120ccdc,
         'stale_actor_target': 0x7000dea400,
         'stale_actor_flag': 0x700120c780,
         'stale_actor_flag2': 0x700120c7f0,
+        'stale_actor_flag3': 0x700120c80c,
+        'stale_actor_flag4': 0x700120c830,
+        'stale_actor_ai_msg': 0x7000bbb670,
         'phys_solver_steps': 0x700156f930,
         'demo_move_arrive': 0x7000c711dc,
         'rail_point_radius': 0x7000c89d4c,
@@ -697,6 +1067,15 @@ KNOWN = {
         'controller_step': 0x7001dad0e0,
         'player_info': 0x7001e13ed0,
         'world_mgr': 0x7001e57580,
+        'silent_link': 0x70010d7e1c,
+        'enemy_hp_numbers': 0x7000e1bf74,
+        'hero_soul_wind': 0x7000cd9390,
+        'hero_soul_electric': 0x7000cd94a4,
+        'hero_soul_fire': 0x7000cd9428,
+        'hero_soul_water': 0x7000cd9520,
+        'rune_no_cd_bomb': 0x7000cc12b8,
+        'rune_no_cd_stasis': 0x7000b3d300,
+        'cook_great_success': 0x7000cfe9e0,
         'cam_stick': 0x7000d57fe0,
         'cam_stick_end': 0x7000d5801c,
         'horse_cam_lr': 0x7000c29000,
@@ -709,6 +1088,10 @@ KNOWN = {
         'cam_reverse_y': 0x7000d1703c,
         'traverse_scale': 0x70010a4674,
         'traverse_scale_default': 0x70010a4694,
+        'traverse_entry': 0x70010a4644,
+        'placement_pool_take': 0x700109cc74,
+        'byml_get_string': 0x700128d8b4,
+        'byml_sstr_vt': 0x7001bc32b8,
         'grass_range': 0x70013ad8b0,
         'grass_fade_blades': 0x70013a85d0,
         'grass_fade_quads': 0x70013baa5c,
@@ -720,26 +1103,79 @@ KNOWN = {
         'grass_blade_lateral_near': 0x70013a8f0c,
         'grass_blade_lateral_far': 0x70013a8f20,
         'tree_ranges': 0x70013c94ac,
+        'tree_start': 0x700122d9f4,
+        'game_heap_size': 0x700000071c,
+        'game_root_heap_size': 0x7000c617c0,
+        'game_fixed_heap_size': 0x700131aef8,
+        'game_texarc_heap_size': 0x700131b49c,
+        'game_texture_pool': 0x700127b6e0,
+        'game_texture_pool_b': 0x700127b6e8,
+        'game_resource_s': 0x700155fda4,
+        'game_resource_l': 0x700155fde0,
+        'game_starter_pack': 0x7001209a8c,
+        'game_starter_pack_title': 0x7001209a90,
+        'game_ui_heap': 0x7000e612ec,
+        'game_ui_heap_b': 0x7000e61348,
+        'game_havok_heap': 0x700156dfc8,
+        'game_physics_system': 0x700156e000,
+        'game_physics_temp': 0x700156e034,
+        'game_physics_temp_low': 0x700156e080,
+        'game_gamedata_work': 0x700131b278,
+        'game_gamedata_heap': 0x700112b198,
+        'game_save_area': 0x700112b360,
+        'mat_texture_get': 0x7000ec3edc,
+        'mat_texture_override': 0x7000f9d558,
         'act_hold': 0x7000d16f0c,
         'act_trig': 0x7000d16f74,
         'act_masks': 0x70016d89b4,
         'pouch_remove_arrows': 0x7000d93814,
+        'amiibo_new_day': 0x7000b0b33c,
+        'amiibo_touched': 0x7000b0a4b4,
         'no_wear_store': 0x7000d93d50,
         'no_wear_hit': 0x7000b9542c,
         'no_wear_ret': 0x70007b09f4,
         'link_life_store': 0x7000cc4e70,
         'link_life_tick': 0x7000cc4da4,
         'stamina_store': 0x7000cc7430,
+        'just_avoid_time_side_step': 0x7000c90be0,
+        'just_avoid_time_back_jump': 0x7000c63fec,
+        'guard_just_enter': 0x7000c77dc4,
+        'guard_just_calc': 0x7000c77e18,
+        'guard_just_window': 0x7000c77e64,
+        'guard_just_read': 0x7000cec48c,
         'sprint_cost': 0x7000c84854,
         'sprint_press_cost': 0x7000c848a0,
         'battle_info_field': 0x7001345060,
         'battle_info_b': 0x700133dcac,
         'battle_info_c': 0x7001349648,
         'horse_crash': 0x70006b16c4,
-        'horse_look_ahead': 0x70006b4218,
+        'horse_stop_check': 0x70006b19c8,
+        'camera_squat_idle': 0x7000ca9ef0,
+        'camera_enter_start': 0x7000caa6f4,
+        'camera_exit_finished': 0x7000cabfb4,
+        'camera_exit_active': 0x7000cacfac,
+        'camera_leave': 0x7000ca3734,
+        'horse_ride': 0x70006afe60,
+        'horse_stick_scale': 0x70006b1cf4,
+        'horse_play_rate': 0x70006b218c,
         'item_tick': 0x7000cc4c3c,
         'pouch_item_get': 0x7000d921bc,
+        'pouch_item_get_one': 0x7000d92e3c,
+        'pouch_item_remove': 0x7000d93320,
         'pouch_mgr': 0x7001e18570,
+        'autosave_request': 0x7000d4b2cc,
+        'save_mgr': 0x7001e166e8,
+        'actor_create': 0x7001535b10,
+        'actor_creator': 0x7001e95430,
+        'actor_create_heap': 0x7001e14cd8,
+        'inst_params_vt': 0x7001bc5530,
+        'inst_params_init': 0x700112615c,
+        'inst_params_add': 0x7001126168,
+        'inst_params_add_string': 0x7000589948,
+        'place_count_read': 0x7000d7bea4,
+        'place_travel': 0x7000d7b904,
+        'place_icon': 0x7000dac488,
+        'map_clear_rate': 0x7000dab280,
         'main_data': 0x7001b7a000,
         'main_end': 0x7001e98000,
     },

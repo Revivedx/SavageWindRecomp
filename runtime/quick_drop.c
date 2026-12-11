@@ -12,7 +12,7 @@
 
 extern uint64_t input_buttons_now(void);
 extern void input_consume_buttons(uint64_t);
-enum { QUICK_DROP_BUTTON = 1 << 3, QUICK_BACK_BUTTON = 1 << 1 };
+enum { QUICK_DROP_BUTTON = 1 << 2, QUICK_BACK_BUTTON = 1 << 1 };  // (Switch X drops, Y sorts: as in TotK, #1458)
 static uint64_t menu_screen, menu_buttons;
 static bool guest_range(uint64_t addr, uint64_t size);
 static uint64_t probe_call(Cpu *, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -29,7 +29,7 @@ static uint64_t hint_now_ms(void) {
 // Expiry also handles reset/load
 // transitions that bypass the normal Menu callback.
 int quick_drop_hint_state(void) {
-    if (!quick_drop_action_enabled() && !g_settings.quick_replace) return 0;
+    if (!quick_drop_action_enabled() && !settings_quick_replace()) return 0;
     uint64_t hint = atomic_load(&drop_hint);
     if (!hint || hint_now_ms() - (hint >> 3) > 150) return 0;
     return hint & 7;

@@ -72,9 +72,13 @@ typedef struct {
     bool has_view;
 } NvnTexEntry;
 
+// Vulkan resolves the native History preview IDs outside the game's descriptor ranges.
+const NvnTexEntry *nvn_save_preview_entry(uint32_t id);
+
 typedef struct NvnDescPool {
     uint64_t addr;
     int count;
+    uint32_t sampler_gen;  // generation of the registered sampler descriptions
     void *entries;  // NvnTexEntry[] or NvnSamplerDesc[]
 } NvnDescPool;
 
@@ -117,7 +121,7 @@ typedef struct NvnCmdBuf {
     uint64_t callback, callback_data;
     bool recording;
     uint64_t guest;  // the guest NVNcommandBuffer*
-    struct NvnCmdBuf *registry_next;
+    struct NvnCmdBuf *registry_next, *registry_prev;  // (cmdbuf.c registry, cbreg.h)
 } NvnCmdBuf;
 void cmdbuf_pool_gone(uint64_t lo, uint64_t hi);  // a memory pool is finalized: lists recorded in it die
 
@@ -155,10 +159,26 @@ enum {
 void backend_init(void);
 void backend_execute(uint64_t handle);            // run a recorded command list
 void backend_present(NvnTexture *tex);            // show a texture in the window
+// The game's frames for NVIDIA Reflex (vulkan/reflex.c; nothing on Metal). backend_latency_on: Reflex or its reports
+// are on (false: none of the calls below is needed). The render thread, after a present: backend_frame_start (Reflex's
+// sleep, then the frame's start; its id, 0: none), and backend_frame_end when it presents. The submission thread:
+// backend_frame_submit as it starts on the frame's command lists, backend_present_frame for its present.
+// backend_frame_paced: Reflex's sleep held the frame's start to the pacer's period (objects.c present_pace: no wait).
+bool backend_latency_on(void);
+uint64_t backend_frame_start(void);
+bool backend_frame_paced(void);
+void backend_frame_end(uint64_t frame);
+void backend_frame_submit(uint64_t frame);
+void backend_present_frame(NvnTexture *tex, uint64_t frame);
 void backend_texture_destroyed(NvnTexture *tex);
-void backend_pool_written(uint64_t addr, uint64_t size);
+void backend_pool_written(uint64_t addr, uint64_t size);  // the game flushed its CPU writes there
+void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags);  // (flags: NVNmemoryPoolFlags)
 void backend_debug_copies_at(uint64_t addr);  // (debugging) log the recent texture-to-buffer copies that wrote addr
 void nvn_debug_textures_at(uint64_t addr);    // (objects.c, debugging) log the textures whose storage holds addr
 
 // A host-only balanced UI scope. kind0 pops the executing scope; no guest command-memory cost.
 bool nvn_ui_scope(uint64_t commands, unsigned kind);
+// A speech bubble's pane (Message3D_00, #1479): its global x translation over its x scale, for the renderer to tell the
+// speaker's point from the pane's offset off it. A CMD_UI_SCOPE record with this kind; the value in f[0].
+#define NVN_UI_PANE_X 0x80000000u
+bool nvn_ui_pane_x(uint64_t commands, float x, bool screen);  // (screen: placed on the screen, not on the world)

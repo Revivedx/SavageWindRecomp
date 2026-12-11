@@ -9,6 +9,9 @@
 
 #include "game_sites.h"
 #include "input_bind.h"
+#include "settings.h"
+bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }  // (runtime/hle/input.c)
+bool input_toggle_sprint_action(bool held) { return held; }  // (runtime/hle/input.c)
 
 GameSites g_site;  // (no game: the HUD prompt check finds no screens)
 
@@ -28,6 +31,7 @@ static const int JUMP = 2, ATTACK = 3, INTERACT = 5, CANCEL = 9;
 static void host(uint64_t key_buttons, uint64_t pad_buttons, uint32_t pad_host) {
     act_publish(act_scan_keys(key_buttons, held), act_scan_pad(pad_buttons, pad_host));
 }
+static void poll_actions(bool live) { act_poll(live, 0, GUARD_ACTION_ON, GUARD_ACTION_ON); }
 static int hold(int id) { return rt_act_query(0, 0, (uint64_t)id, 0x1234, (uint64_t)(uintptr_t)masks); }
 static int trig(int id) { return rt_act_query(1, 0, (uint64_t)id, 0x1234, (uint64_t)(uintptr_t)masks); }
 
@@ -44,7 +48,7 @@ static void defaults_are_untouched(void) {
     }
     act_masks(masks);
     host(1ull << BIND_X, 1ull << BIND_X, 1u << SDL_GAMEPAD_BUTTON_NORTH);
-    act_poll(true);
+    poll_actions(true);
     for (int id = 0; id < ACT_COUNT; id++) assert(hold(id) == -1 && trig(id) == -1);
     host(0, 0, 0);
     assert(rt_act_query(0, 0, 41, 0, 0) == -1 && rt_act_query(1, 0, 4000000000ull, 0, 0) == -1);
@@ -53,34 +57,34 @@ static void defaults_are_untouched(void) {
 static void a_bound_action_follows_its_key(void) {
     act_set(BIND_DEV_KEY, JUMP, SDL_SCANCODE_G);
     assert(!act_is_default(JUMP) && act_is_default(ATTACK));
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 0 && trig(JUMP) == 0);
     assert(hold(ATTACK) == -1);  // factory-default actions leave the game in control
     key_down[SDL_SCANCODE_G] = 1;
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 1 && trig(JUMP) == 1);
-    act_poll(true);  // still down; the press was read
+    poll_actions(true);  // still down; the press was read
     assert(hold(JUMP) == 1 && trig(JUMP) == 0);
     key_down[SDL_SCANCODE_G] = 0;
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 0 && trig(JUMP) == 0);
     // the Switch layer's key for the same button no longer reaches the action: Space is X, but Jump left X
     host(1ull << BIND_X, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 0);
 }
 
 static void a_press_is_not_lost_when_nobody_asked(void) {
     key_down[SDL_SCANCODE_G] = 1;
     host(0, 0, 0);
-    act_poll(true);   // pressed here, but the game does not ask before the next poll
+    poll_actions(true);   // pressed here, but the game does not ask before the next poll
     key_down[SDL_SCANCODE_G] = 0;
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(trig(JUMP) == 1);  // still delivered once
-    act_poll(true);
+    poll_actions(true);
     assert(trig(JUMP) == 0);
 }
 
@@ -89,10 +93,10 @@ static void a_press_is_not_lost_when_nobody_asked(void) {
 static void a_press_nobody_asked_about_expires(void) {
     key_down[SDL_SCANCODE_G] = 1;
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     key_down[SDL_SCANCODE_G] = 0;
     host(0, 0, 0);
-    for (int i = 0; i < 10; i++) now += 50, act_poll(true);  // 500 ms of polls nobody read
+    for (int i = 0; i < 10; i++) now += 50, poll_actions(true);  // 500 ms of polls nobody read
     assert(trig(JUMP) == 0);
 }
 
@@ -106,42 +110,42 @@ static void a_conversation_answer_does_not_jump(void) {
     int a = g_act_pad[0];  // (Interact's controller button)
     act_set(BIND_DEV_PAD, JUMP, a);
     dialogue_up = true;
-    host(0, 0, 0), act_poll(true);
-    host(0, 0, 1u << a), now += 16, act_poll(true);
+    host(0, 0, 0), poll_actions(true);
+    host(0, 0, 1u << a), now += 16, poll_actions(true);
     assert(hold(JUMP) == 0 && trig(JUMP) == 0);
-    host(0, 0, 0), now += 16, act_poll(true);
-    dialogue_up = false, now += 300, act_poll(true);  // closed, and the prompt's moment is over
-    host(0, 0, 1u << a), now += 16, act_poll(true);
+    host(0, 0, 0), now += 16, poll_actions(true);
+    dialogue_up = false, now += 300, poll_actions(true);  // closed, and the prompt's moment is over
+    host(0, 0, 1u << a), now += 16, poll_actions(true);
     assert(trig(JUMP) == 1);
-    host(0, 0, 0), now += 16, act_poll(true);
-    dialogue_up = cam_live = true, act_poll(true);
-    host(0, 0, 1u << a), now += 16, act_poll(true);
+    host(0, 0, 0), now += 16, poll_actions(true);
+    dialogue_up = cam_live = true, poll_actions(true);
+    host(0, 0, 1u << a), now += 16, poll_actions(true);
     assert(trig(JUMP) == 1);
     dialogue_up = cam_live = false;
-    host(0, 0, 0), act_reset(), act_poll(true);
+    host(0, 0, 0), act_reset(), poll_actions(true);
 }
 
 static void menus_use_the_switch_layer(void) {
     key_down[SDL_SCANCODE_G] = 1;
     host(0, 0, 0);
-    act_poll(false);
+    poll_actions(false);
     assert(hold(JUMP) == -1 && trig(JUMP) == -1);
-    act_poll(true);  // held through the menu closing: held, not newly pressed
+    poll_actions(true);  // held through the menu closing: held, not newly pressed
     assert(hold(JUMP) == 1 && trig(JUMP) == 0);
     key_down[SDL_SCANCODE_G] = 0;
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
 }
 
 static void two_actions_share_a_key(void) {
     act_set(BIND_DEV_KEY, ATTACK, SDL_SCANCODE_G);
     key_down[SDL_SCANCODE_G] = 1;
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 1 && hold(ATTACK) == 1 && trig(JUMP) == 1 && trig(ATTACK) == 1);
     key_down[SDL_SCANCODE_G] = 0;
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 0 && hold(ATTACK) == 0);
     act_set(BIND_DEV_KEY, ATTACK, ACT_FOLLOW);
     assert(act_is_default(ATTACK));
@@ -151,67 +155,67 @@ static void the_default_side_keeps_its_factory_binding(void) {
     // Jump has a key of its own; its controller side is left at the default, which is the Switch button X
     assert(g_act_pad[JUMP] == SDL_GAMEPAD_BUTTON_NORTH);
     host(0, 0, 1u << SDL_GAMEPAD_BUTTON_NORTH);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 1);
     host(0, 0, 1u << SDL_GAMEPAD_BUTTON_WEST);  // Attack's default
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 0);
     // ... or a controller button of its own
     act_set(BIND_DEV_PAD, JUMP, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
     host(0, 1ull << BIND_X, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 0);  // X no longer jumps
     host(0, 0, 1u << SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 1);
     // ... or none
     act_set(BIND_DEV_PAD, JUMP, ACT_NONE);
     host(0, 0, 1u << SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 0);
     act_set(BIND_DEV_PAD, JUMP, ACT_FOLLOW);
     assert(!act_is_default(JUMP));  // the changed key still keeps both host sides active
     host(0, 0, 1u << SDL_GAMEPAD_BUTTON_NORTH);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 1);
     act_set(BIND_DEV_KEY, JUMP, ACT_FOLLOW);
     assert(act_is_default(JUMP));
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == -1 && trig(JUMP) == -1);
 }
 
 static void a_pad_only_override_uses_both_host_sides(void) {
     act_set(BIND_DEV_PAD, JUMP, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
     host(1ull << BIND_X, 1ull << BIND_X, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 0);  // custom on one device means raw Switch state is ignored on both
     key_down[SDL_SCANCODE_SPACE] = 1;
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 1 && trig(JUMP) == 1);  // unchanged keyboard side uses its factory host key
     key_down[SDL_SCANCODE_SPACE] = 0;
     host(0, 0, 1u << SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 1);
     bind_reset_slot(BIND_ACTION + JUMP);
     assert(hold(JUMP) == -1 && trig(JUMP) == -1);
     act_set(BIND_DEV_PAD, JUMP, ACT_NONE);
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 0);
     act_reset();
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == -1 && trig(JUMP) == -1);
     assert(bind_settings_load("act_key_2", "G"));
     key_down[SDL_SCANCODE_G] = 1;
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 1 && trig(JUMP) == 1);
     key_down[SDL_SCANCODE_G] = 0;
     act_reset();
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == -1 && trig(JUMP) == -1);
 }
 
@@ -335,7 +339,7 @@ static void migration_and_independent_defaults(void) {
     char legacy[] = "bind_key_x = H\nbind_pad_x = south\nact_key_11 = G\nact_pad_11 = none\n";
     load_bindings(legacy);
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(JUMP) == 0);  // migration refreshed the custom-action gate
     assert(g_bind_key[BIND_X] == SDL_SCANCODE_H && g_bind_pad[BIND_X] == SDL_GAMEPAD_BUTTON_SOUTH);
     assert(g_act_key[JUMP] == SDL_SCANCODE_H && g_act_pad[JUMP] == SDL_GAMEPAD_BUTTON_SOUTH);
@@ -400,7 +404,7 @@ static void schema_migration_is_one_time(void) {
         assert(g_act_key[JUMP] == SDL_SCANCODE_SPACE && g_act_pad[JUMP] == SDL_GAMEPAD_BUTTON_NORTH);
         assert(g_act_key[19] == SDL_SCANCODE_H && g_act_pad[19] == SDL_GAMEPAD_BUTTON_SOUTH);
         host(0, 0, 0);
-        act_poll(true);
+        poll_actions(true);
         assert(hold(JUMP) == -1 && trig(JUMP) == -1 && hold(19) == 0);
         char *again = save_bindings();
         assert(!strcmp(saved, again));
@@ -542,8 +546,10 @@ static void names_and_groups(void) {
     assert(!strcmp(bind_input_name(BIND_PLUS), "Pause menu") && !strcmp(bind_input_name(BIND_MINUS), "Map (Sheikah Slate)"));
     assert(!strcmp(bind_input_name(BIND_UP), "Quick menu: runes") && !strcmp(bind_input_name(BIND_LEFT), "Quick menu: shields"));
     assert(!strcmp(bind_input_name(BIND_RIGHT), "Quick menu: weapons"));
+    assert(!strcmp(bind_input_name(BIND_DOWN), "Magnesis: pull closer"));
     // no listed input is called by its Switch button
-    static const char *const raw[] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "Plus", "Minus", "D-pad Left", "D-pad Up", "D-pad Right"};
+    static const char *const raw[] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "Plus", "Minus", "D-pad Left", "D-pad Up",
+                                      "D-pad Right", "D-pad Down"};
     for (int slot = 0; slot < BIND_PAD_COUNT; slot++)
         for (unsigned i = 0; i < sizeof raw / sizeof *raw; i++) assert(strcmp(bind_input_name(slot), raw[i]));
 }
@@ -553,31 +559,31 @@ static void swapped_jump_sprint_masks_keep_keyboard_bindings(void) {
     masks[2] = 0x2;   // BOTW JumpButtonChange: Jump -> B
     masks[12] = 0x8;  // Sprint -> X
     assert(act_is_default(2) && act_is_default(12));
-    act_poll(true);
+    poll_actions(true);
     assert(hold(2) == 0 && hold(12) == 0);
     // Keyboard still follows its configured bindings (Space = Jump, Left Shift = Sprint)
     key_down[SDL_SCANCODE_SPACE] = 1;
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(2) == 1 && trig(2) == 1 && hold(12) == 0 && trig(12) == 0);
     key_down[SDL_SCANCODE_SPACE] = 0;
     key_down[SDL_SCANCODE_LSHIFT] = 1;
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(2) == 0 && trig(2) == 0 && hold(12) == 1 && trig(12) == 1);
     key_down[SDL_SCANCODE_LSHIFT] = 0;
     // Uncustomized controller still follows the game's swapped Switch layout (B = Jump, X = Sprint)
     host(0, 0, 1u << g_bind_pad[BIND_B]);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(2) == 1 && trig(2) == 1 && hold(12) == 0 && trig(12) == 0);
     host(0, 0, 1u << g_bind_pad[BIND_X]);
-    act_poll(true);
+    poll_actions(true);
     assert(hold(2) == 0 && trig(2) == 0 && hold(12) == 1 && trig(12) == 1);
     host(0, 0, 0);
     // Restoring the 1.9.0 masks returns both to game fallthrough (-1)
     masks[2] = 0x8;
     masks[12] = 0x2;
-    act_poll(true);
+    poll_actions(true);
     assert(hold(2) == -1 && hold(12) == -1);
 }
 
@@ -599,11 +605,373 @@ static void swap_ab_sets_the_xbox_convention(void) {
         }
     }
     host(0, 0, 1u << east);  // Cancel (let go, close the paraglider) on the right button, Interact not
-    act_poll(true);
+    poll_actions(true);
     assert(hold(14) == 1 && hold(0) == 0);
     host(0, 0, 0);
-    act_poll(true);
+    poll_actions(true);
     bind_reset(BIND_DEV_PAD);
+}
+
+static void guard_rebind_updates_hidden_lock_on(void) {
+    // Rebinding action 13 ("Guard / lock on") to R2 (SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER / rtrigger)
+    // must also make hidden action 29 (lock-on) follow R2 instead of staying on L2 (#1016).
+    act_reset();
+    int r2 = SDL_GAMEPAD_BUTTON_EAST;
+    int l2 = g_act_pad[13];
+    assert(l2 != r2);
+    act_set(BIND_DEV_PAD, 13, r2);
+    host(0, 0, 1u << r2);
+    poll_actions(true);
+    assert(hold(13) == 1 && hold(29) == 1);
+    host(0, 0, 1u << l2);
+    poll_actions(true);
+    assert(hold(13) == 0 && hold(29) == 0);
+    host(0, 0, 0);
+    poll_actions(true);
+    act_reset();
+}
+
+// Magnesis: pull closer (the raw D-pad Down, #967) moved to G: Call horse and Throw distance, at their factory
+// defaults on D-pad Down, keep 4 (they answer from their own bindings now), while the raw input, which the game reads
+// for Magnesis and for the hidden actions on D-pad Down, is G. The same for an action on L when Menu: previous tab moves.
+static void a_moved_menu_input_leaves_its_actions(void) {
+    act_reset();
+    bind_reset(BIND_DEV_KEY);
+    const int CALL_HORSE = 35, THROW_DISTANCE = 37, HIDDEN_DOWN = 22, AIM_RUNE = 33;
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(CALL_HORSE) == -1 && hold(THROW_DISTANCE) == -1 && hold(HIDDEN_DOWN) == -1);
+    bind_settings_load("act_schema", "2");  // (a raw line is not a legacy one to migrate into the actions)
+    bind_settings_load("bind_key_down", "G");  // (the ini path: refreshes the actions)
+    assert(g_bind_key[BIND_DOWN] == SDL_SCANCODE_G && act_is_default(CALL_HORSE) && act_is_default(THROW_DISTANCE));
+    key_down[SDL_SCANCODE_4] = 1;
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(CALL_HORSE) == 1 && trig(CALL_HORSE) == 1 && hold(THROW_DISTANCE) == 1);
+    assert(hold(HIDDEN_DOWN) == -1);  // (no row of its own: the game goes on reading the raw input)
+    key_down[SDL_SCANCODE_4] = 0;
+    key_down[SDL_SCANCODE_G] = 1;
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(CALL_HORSE) == 0 && hold(THROW_DISTANCE) == 0);
+    key_down[SDL_SCANCODE_G] = 0;
+    host(0, 0, 0);
+    poll_actions(true);
+    // L on the controller: Aim rune keeps the left bumper when Menu: previous tab moves to the right one
+    assert(hold(AIM_RUNE) == -1);
+    bind_settings_load("bind_pad_l", "rshoulder");
+    host(0, 0, 1u << SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+    poll_actions(true);
+    assert(hold(AIM_RUNE) == 1);
+    host(0, 0, 1u << SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    poll_actions(true);
+    assert(hold(AIM_RUNE) == 0);
+    host(0, 0, 0);
+    poll_actions(true);
+    // ZL on the keyboard (#1103): Menu: previous tab 2 moved to G, Guard / lock on and the hidden lock-on check keep
+    // right click, and G does neither
+    const int GUARD = 13, HIDDEN_LOCK_ON = 29, RIGHT_CLICK = BIND_MOUSE + SDL_BUTTON_RIGHT;
+    assert(g_bind_key[BIND_ZL] == RIGHT_CLICK && act_is_default(GUARD));
+    bind_settings_load("bind_key_zl", "G");
+    assert(g_bind_key[BIND_ZL] == SDL_SCANCODE_G && act_is_default(GUARD));
+    key_down[RIGHT_CLICK] = 1;
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(GUARD) == 1 && hold(HIDDEN_LOCK_ON) == 1);
+    key_down[RIGHT_CLICK] = 0;
+    key_down[SDL_SCANCODE_G] = 1;
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(GUARD) == 0 && hold(HIDDEN_LOCK_ON) == 0);
+    key_down[SDL_SCANCODE_G] = 0;
+    host(0, 0, 0);
+    poll_actions(true);
+    // back to the defaults: the game's own answers again
+    bind_reset(BIND_DEV_KEY);
+    bind_reset(BIND_DEV_PAD);
+    assert(hold(CALL_HORSE) == -1 && hold(AIM_RUNE) == -1);
+    act_reset();
+}
+
+// "Reset keyboard to defaults" then rebinding Guard: the reset must not leave the hidden lock-on check (29) a binding
+// of its own, or Guard's new key would stop moving it (#1016) and the old one would go on targeting (#1057).
+static void a_reset_leaves_the_hidden_lock_on_check_following_guard(void) {
+    act_reset();
+    bind_reset(BIND_DEV_KEY);
+    act_set(BIND_DEV_KEY, 13, SDL_SCANCODE_F);
+    host(0, 0, 0);
+    poll_actions(true);
+    key_down[BIND_MOUSE + SDL_BUTTON_RIGHT] = 1;  // its factory-default input, now nobody's
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(13) == 0 && hold(29) == 0);
+    key_down[BIND_MOUSE + SDL_BUTTON_RIGHT] = 0;
+    key_down[SDL_SCANCODE_F] = 1;
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(13) == 1 && hold(29) == 1);
+    key_down[SDL_SCANCODE_F] = 0;
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(13) == 0 && hold(29) == 0);
+    bind_reset(BIND_DEV_KEY);
+    act_reset();
+}
+
+// The player's report (#1057): Bow on the right mouse button and Guard / lock on on F, the other way round from the
+// factory defaults. The right mouse button must aim the bow only, and the hidden lock-on check (29) must follow
+// Guard's F, so pressing it must not target as well.
+static void bow_and_guard_swapped_on_mouse_and_key_leaves_lock_on_on_the_guard_key(void) {
+    act_reset();
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(g_act_key[18] == SDL_SCANCODE_F && g_act_key[13] == BIND_MOUSE + SDL_BUTTON_RIGHT);  // factory defaults
+    // The swap the Controls page makes: Bow takes the guard's right mouse button, Guard takes the bow's F.
+    act_set(BIND_DEV_KEY, 18, BIND_MOUSE + SDL_BUTTON_RIGHT);
+    act_set(BIND_DEV_KEY, 13, SDL_SCANCODE_F);
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(13) == 0 && hold(18) == 0 && hold(29) == 0);
+    key_down[BIND_MOUSE + SDL_BUTTON_RIGHT] = 1;
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(18) == 1 && trig(18) == 1);   // the bow aims
+    assert(hold(13) == 0 && hold(29) == 0);   // ...and nothing locks on
+    key_down[BIND_MOUSE + SDL_BUTTON_RIGHT] = 0;
+    key_down[SDL_SCANCODE_F] = 1;
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(18) == 0);
+    assert(hold(13) == 1 && hold(29) == 1);  // Guard, and the hidden lock-on check with it
+    key_down[SDL_SCANCODE_F] = 0;
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(13) == 0 && hold(29) == 0);
+    act_reset();
+}
+
+// #1103: Menu: previous tab 2 (ZL) on another key leaves Guard / lock on on its own in play, the game's raw ZL too
+static void a_moved_menu_tab_leaves_guard_in_play(void) {
+    act_reset();
+    bind_reset(BIND_DEV_KEY);
+    const int GUARD = 13, BOW = 18;
+    uint64_t zl = 1ull << BIND_ZL, zr = 1ull << BIND_ZR;
+    int guard_key = g_act_key[GUARD];
+    key_down[guard_key] = 1;  // factory defaults: the raw input as it comes
+    assert(act_gameplay_buttons(zl, held, 0) == zl);
+    key_down[guard_key] = 0;
+    bind_settings_load("act_schema", "2");
+    bind_settings_load("bind_key_zl", "G");
+    assert(g_bind_key[BIND_ZL] == SDL_SCANCODE_G && g_act_key[GUARD] == guard_key);
+    // the menu's key gives the raw ZL (key_buttons): in play it no longer reaches the game
+    key_down[SDL_SCANCODE_G] = 1;
+    assert(!(act_gameplay_buttons(zl, held, 0) & zl));
+    key_down[SDL_SCANCODE_G] = 0;
+    key_down[guard_key] = 1;
+    assert(act_gameplay_buttons(0, held, 0) & zl);
+    key_down[guard_key] = 0;
+    // Bow on another key: ZR in play from it, not from Menu: next tab 2's
+    act_set(BIND_DEV_KEY, BOW, SDL_SCANCODE_H);
+    key_down[SDL_SCANCODE_H] = 1;
+    assert(act_gameplay_buttons(0, held, 0) & zr);
+    key_down[SDL_SCANCODE_H] = 0;
+    assert(!(act_gameplay_buttons(zr, held, 0) & zr));
+    act_reset();
+    bind_reset(BIND_DEV_KEY);
+}
+
+static void crouch_and_scope_require_a_hold_while_guarding(void) {
+    const uint64_t guard = 1ull << BIND_ZL, crouch = 1ull << BIND_LSTICK, scope = 1ull << BIND_RSTICK;
+    assert(act_poll(true, guard | crouch | scope, GUARD_ACTION_ON, GUARD_ACTION_ON) == (guard | crouch | scope));
+    assert(act_poll(true, guard, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD) == guard);
+    assert(act_poll(true, guard | crouch, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD) == guard);
+    now += 60;
+    assert(act_poll(true, guard | crouch | scope, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD) == guard);
+    now += 239;
+    assert(act_poll(true, guard | crouch, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD) == guard);
+    now++;
+    assert(act_poll(true, guard | crouch, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD) == (guard | crouch));
+    assert(act_poll(true, guard | scope, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD) == guard);
+    assert(act_poll(true, scope, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD) == 0);  // releasing guard mid-click does not fire Scope
+    now += 300;
+    assert(act_poll(true, guard | scope, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD) == guard);
+    assert(act_poll(true, 0, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD) == 0);
+    assert(act_poll(true, scope, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD) == scope);
+    assert(act_poll(false, guard | crouch | scope, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD) == (guard | crouch | scope));
+
+    act_poll(true, guard, GUARD_ACTION_OFF, GUARD_ACTION_ON);
+    assert(act_poll(true, guard | crouch | scope, GUARD_ACTION_OFF, GUARD_ACTION_ON) == (guard | scope));
+    now += 500;
+    assert(act_poll(true, guard | crouch | scope, GUARD_ACTION_OFF, GUARD_ACTION_ON) == (guard | scope));
+    assert(act_poll(true, crouch, GUARD_ACTION_OFF, GUARD_ACTION_ON) == 0);
+    act_poll(true, 0, GUARD_ACTION_OFF, GUARD_ACTION_ON);
+    assert(act_poll(true, crouch, GUARD_ACTION_OFF, GUARD_ACTION_ON) == crouch);
+
+    const int scope_action = 15, crouch_action = 17;
+    const int click = SDL_GAMEPAD_BUTTON_LEFT_STICK;
+    act_set(BIND_DEV_PAD, scope_action, SDL_GAMEPAD_BUTTON_BACK);
+    act_set(BIND_DEV_PAD, crouch_action, SDL_GAMEPAD_BUTTON_START);
+    act_set2(BIND_DEV_PAD, crouch_action, click);
+    uint64_t actions = (1ull << scope_action) | (1ull << crouch_action);
+    uint32_t buttons = (1u << SDL_GAMEPAD_BUTTON_BACK) | (1u << click);
+    assert(act_scan_pad(0, buttons) == actions);
+    host(0, 0, 0);
+    act_poll(true, guard, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD);
+    host(0, 0, buttons);
+    act_poll(true, guard, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD);
+    assert(!hold(scope_action) && !trig(scope_action) && !hold(crouch_action) && !trig(crouch_action));
+    now += 299;
+    act_poll(true, guard, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD);
+    assert(!hold(scope_action) && !trig(scope_action) && !hold(crouch_action) && !trig(crouch_action));
+    now++;
+    act_poll(true, guard, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD);
+    assert(hold(scope_action) && trig(scope_action) && hold(crouch_action) && trig(crouch_action));
+    act_poll(true, guard, GUARD_ACTION_HOLD, GUARD_ACTION_HOLD);
+    assert(hold(scope_action) && !trig(scope_action) && hold(crouch_action) && !trig(crouch_action));
+    host(0, 0, 0);
+    act_poll(true, guard, GUARD_ACTION_ON, GUARD_ACTION_OFF);
+    host(0, 0, buttons);
+    act_poll(true, guard, GUARD_ACTION_ON, GUARD_ACTION_OFF);
+    assert(!hold(scope_action) && !trig(scope_action) && hold(crouch_action) && trig(crouch_action));
+    now += 500;
+    act_poll(true, guard, GUARD_ACTION_ON, GUARD_ACTION_OFF);
+    assert(!hold(scope_action) && !trig(scope_action) && hold(crouch_action) && !trig(crouch_action));
+    host(0, 0, 0);
+    act_reset();
+    poll_actions(true);
+}
+
+// #1492: every keyboard binding cleared (bind_key_* = none) makes the actions custom; the controller must still follow
+// the game's own "swap jump and cancel" (B = Jump, X = Sprint) and not the factory layout.
+static void cleared_keyboard_keeps_the_swapped_controller(void) {
+    act_reset();
+    static const char *const slots[] = {"a", "b", "x", "y", "l", "r", "zl", "zr", "plus", "minus"};
+    for (size_t i = 0; i < sizeof slots / sizeof *slots; i++) {
+        char k[32];
+        snprintf(k, sizeof k, "bind_key_%s", slots[i]);
+        bind_settings_load(k, "none");
+    }
+    masks[2] = 0x2;
+    masks[12] = 0x8;
+    poll_actions(true);
+    host(0, 0, 1u << g_bind_pad[BIND_B]);
+    poll_actions(true);
+    printf("#1492 B: jump %d sprint %d\n", hold(2), hold(12));
+    assert(hold(2) == 1 && hold(12) != 1);
+    host(0, 0, 1u << g_bind_pad[BIND_X]);
+    poll_actions(true);
+    printf("#1492 X: jump %d sprint %d\n", hold(2), hold(12));
+    assert(hold(2) != 1 && hold(12) == 1);
+    host(0, 0, 0);
+    masks[2] = 0x8;
+    masks[12] = 0x2;
+    bind_reset(BIND_DEV_KEY);
+    act_reset();
+    poll_actions(true);
+}
+
+// #1492, the Controls page's way: every action's keyboard binding unbound one by one (act_key_<id> = none) makes the
+// actions custom. The game swaps jump and cancel inside isHold / isTrig (a B mask tested as X and back), not in its
+// table, so the runtime's answers from factory controller bindings must make the same swap: B jumps, X sprints / cancels.
+static void unbound_keyboard_actions_keep_the_swapped_controller(void) {
+    act_reset();
+    for (int id = 0; id < ACT_COUNT; id++)
+        if (!act_hidden(id)) act_set(BIND_DEV_KEY, id, ACT_NONE);
+    act_jump_swap(true);
+    poll_actions(true);
+    host(0, 0, 1u << g_bind_pad[BIND_B]);
+    poll_actions(true);
+    printf("#1492u B: jump %d sprint %d cancel %d\n", hold(2), hold(12), trig(14));
+    assert(hold(2) == 1 && hold(12) == 0 && trig(14) == 0);
+    host(0, 0, 1u << g_bind_pad[BIND_X]);
+    poll_actions(true);
+    printf("#1492u X: jump %d sprint %d cancel %d\n", hold(2), hold(12), trig(14));
+    assert(hold(2) == 0 && hold(12) == 1 && trig(14) == 1);
+    // the swap off again: the factory layout (X jumps)
+    act_jump_swap(false);
+    poll_actions(true);
+    host(0, 0, 1u << g_bind_pad[BIND_X]);
+    poll_actions(true);
+    assert(hold(2) == 1 && hold(12) == 0);
+    // a controller binding of the player's own is never swapped: Jump on Y stays on Y
+    act_set(BIND_DEV_PAD, 2, g_bind_pad[BIND_Y]);
+    act_jump_swap(true);
+    host(0, 0, 0);
+    poll_actions(true);
+    host(0, 0, 1u << g_bind_pad[BIND_Y]);
+    poll_actions(true);
+    assert(hold(2) == 1);
+    host(0, 0, 0);
+    act_jump_swap(false);
+    act_reset();
+    poll_actions(true);
+}
+
+// #1468: Sprint moved to the left stick press with the game's Swap jump and cancel on. The game reads Jump on B then, so
+// the rebuilt Switch buttons must put Sprint on X: L3 set B and Link jumped before he sprinted.
+static void swapped_sprint_on_l3_does_not_jump(void) {
+    act_reset();
+    act_set(BIND_DEV_PAD, 12, SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    act_jump_swap(true);
+    uint64_t raw = act_gameplay_buttons(0, NULL, 1u << SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    assert(!(raw >> BIND_B & 1) && (raw >> BIND_X & 1));
+    raw = act_gameplay_buttons(0, NULL, 1u << g_bind_pad[BIND_B]);  // B: Jump (a factory binding, swapped)
+    assert((raw >> BIND_B & 1) && !(raw >> BIND_X & 1));
+    raw = act_gameplay_buttons(0, NULL, 1u << g_bind_pad[BIND_X]);  // X: Cancel
+    assert(!(raw >> BIND_B & 1) && (raw >> BIND_X & 1));
+    act_jump_swap(false);  // unswapped: L3 is the Switch's B (Sprint), X jumps
+    raw = act_gameplay_buttons(0, NULL, 1u << SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    assert((raw >> BIND_B & 1) && !(raw >> BIND_X & 1));
+    raw = act_gameplay_buttons(0, NULL, 1u << g_bind_pad[BIND_X]);
+    assert(!(raw >> BIND_B & 1) && (raw >> BIND_X & 1));
+    act_reset();
+    poll_actions(true);
+}
+
+// #1468: while the weapon is held up to throw (R), the game cancels the throw with action 14 (Cancel), asked as a
+// press (SAVAGEWIND_ACTLOG run, 2026-12-05: "pressed: 14" on B with 28 held). Cancel moved to Y: Y cancels, B no more.
+static void a_moved_cancel_stops_the_throw_on_its_new_button(void) {
+    act_reset();
+    act_set(BIND_DEV_PAD, 14, g_bind_pad[BIND_Y]);
+    poll_actions(true);
+    host(0, 0, 1u << g_bind_pad[BIND_R]);
+    poll_actions(true);
+    assert(hold(28) == -1);  // (Throw weapon at its factory binding: the game reads R itself)
+    host(0, 0, (1u << g_bind_pad[BIND_R]) | (1u << g_bind_pad[BIND_Y]));
+    poll_actions(true);
+    printf("#1468 Y while throwing: cancel %d\n", trig(14));
+    assert(trig(14) == 1);
+    host(0, 0, 1u << g_bind_pad[BIND_R]);
+    poll_actions(true);
+    host(0, 0, (1u << g_bind_pad[BIND_R]) | (1u << g_bind_pad[BIND_B]));
+    poll_actions(true);
+    printf("#1468 B while throwing: cancel %d\n", trig(14));
+    assert(trig(14) != 1 && hold(14) != 1);
+    host(0, 0, 0);
+    act_reset();
+    poll_actions(true);
+}
+
+// #1491: bind_clear_keyboard clears all gameplay keyboard slots & actions while leaving controller bindings intact.
+static void clear_keyboard_leaves_controller_intact(void) {
+    reset_bindings();
+    assert(!bind_keyboard_cleared());
+    bind_clear_keyboard();
+    assert(bind_keyboard_cleared());
+    assert(g_bind_key[BIND_CONSOLE] == SDL_SCANCODE_GRAVE);
+    assert(g_bind_pad[BIND_A] == SDL_GAMEPAD_BUTTON_EAST);
+    poll_actions(true);
+    // Pressing Space on the keyboard does not trigger Jump, while controller X still jumps.
+    host(SDL_SCANCODE_SPACE, 0, 0);
+    poll_actions(true);
+    assert(hold(JUMP) != 1);
+    host(0, 0, 1u << SDL_GAMEPAD_BUTTON_NORTH);
+    poll_actions(true);
+    assert(hold(JUMP) == 1);
+    host(0, 0, 0);
+    bind_reset(BIND_DEV_KEY);
+    assert(!bind_keyboard_cleared());
+    reset_bindings();
 }
 
 int main(void) {
@@ -616,6 +984,10 @@ int main(void) {
     defaults_are_untouched();
     the_switch_button_comes_from_the_game_table();
     swapped_jump_sprint_masks_keep_keyboard_bindings();
+    cleared_keyboard_keeps_the_swapped_controller();
+    unbound_keyboard_actions_keep_the_swapped_controller();
+    swapped_sprint_on_l3_does_not_jump();
+    a_moved_cancel_stops_the_throw_on_its_new_button();
     a_bound_action_follows_its_key();
     a_press_is_not_lost_when_nobody_asked();
     a_press_nobody_asked_about_expires();
@@ -631,6 +1003,13 @@ int main(void) {
     swap_ab_sets_the_xbox_convention();
     names_and_groups();
     a_conversation_answer_does_not_jump();
+    guard_rebind_updates_hidden_lock_on();
+    a_reset_leaves_the_hidden_lock_on_check_following_guard();
+    bow_and_guard_swapped_on_mouse_and_key_leaves_lock_on_on_the_guard_key();
+    a_moved_menu_input_leaves_its_actions();
+    a_moved_menu_tab_leaves_guard_in_play();
+    crouch_and_scope_require_a_hold_while_guarding();
+    clear_keyboard_leaves_controller_intact();
     puts("action bindings: default fallthrough, custom host bindings, schema migration, held / pressed, menus, shared keys, pad capture, contexts, A / B swap, reset and ini passed");
     return 0;
 }

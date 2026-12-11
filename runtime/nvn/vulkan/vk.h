@@ -63,7 +63,12 @@ typedef struct {
     bool turnip;               // the driver is Mesa's Turnip (Qualcomm Adreno; exec.c ubo_dynamic_mark_stage)
     bool amd_proprietary;      // the driver is AMD's own (Windows; textures.c's cube-compatible rule, #59)
     bool moltenvk;             // the driver is MoltenVK (macOS, on Metal: strict output types, no integer blending)
+    bool cache_lock;           // pipelines made with a cache hold it shared, its copy alone (device.c, Intel, #1587)
+    bool render_lock;          // (testing) no pipeline made while a pass begins (SAVAGEWIND_VK_RENDER_LOCK, #1554)
+    int pipeline_limit;        // pipelines made at most this many at once, 0 no limit (vk_create_graphics_pipelines: Intel, #1502)
     bool present_wait;         // VK_KHR_present_id + present_wait on (SAVAGEWIND_LOG_PRESENT: when frames are shown)
+    bool present_id;           // VK_KHR_present_id on (the present timing above, or NVIDIA Reflex)
+    bool low_latency;          // VK_NV_low_latency2 on: NVIDIA Reflex can run (reflex.c)
     bool hdr_metadata;         // VK_EXT_hdr_metadata: the HDR10 swapchain carries the peak/game nits
     bool fp16;                 // shaderFloat16 + 16-bit storage on (the FSR 3 upscaler's 16-bit shaders: fsr3.cpp)
     // window
@@ -77,6 +82,9 @@ typedef struct {
     VkImageView sc_views[8];
 } VkG;
 extern VkG g_vk;
+// vkCreateGraphicsPipelines / vkCreateComputePipelines on g_vk.dev, at most g_vk.pipeline_limit calls at once (device.c)
+VkResult vk_create_graphics_pipelines(VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, VkPipeline *out);
+VkResult vk_create_compute_pipelines(VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, VkPipeline *out);
 // g_vk.queue from more than one thread: the recorder's submissions (record.c), frame generation's presents (device.c
 // present_thread) and the sparse binds (exec.c)
 extern pthread_mutex_t g_vk_queue_lock;
@@ -105,8 +113,18 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout);
 
 // ---- textures (textures.c)
 // Render-target scale groups (textures.c tex_scale_group): none, the 3D scene's (internal resolution), the final
-// image's (the window's resolution), shadow maps (Video > Shadow resolution)
-enum { RS_NONE = 0, RS_SCENE = 1, RS_OUT = 2, RS_SHADOW = 3 };
+// image's (the window's resolution), shadow maps (Video > Shadow resolution), the map's and the minimap's terrain
+// captures (the window's height, without the HUD handling RS_OUT passes get)
+enum { RS_NONE = 0, RS_SCENE = 1, RS_OUT = 2, RS_SHADOW = 3, RS_MAP = 4 };
+
+// A texture's claim on the write watch (textures.c, SAVAGEWIND_VK_CPU_OPTS bit 32): token 0: none
+typedef struct TexWW {
+    uint64_t addr, total;  // the storage it was armed for
+    uint64_t edge;         // hash of the partial pages at either end of it (not the texture's alone)
+    uint64_t page0;        // first whole page (index from GUEST_LO)
+    uint64_t retry;        // frame from which arming is tried again
+    uint32_t token, npages;
+} TexWW;
 
 typedef struct TexBackend {
     VkImage image;
@@ -125,6 +143,7 @@ typedef struct TexBackend {
     VkFormat view_fmt[2];    // (g_vk.lean_usage) the only formats its views may have; nview_fmt 0: any compatible one
     uint8_t nview_fmt;
     uint64_t data_hash, sample_hash, checked_frame, full_frame;
+    TexWW ww;
     bool scalable, presented;
     bool cleared_new;            // made zeroed (create_image): float, scaled and depth targets
     bool native_post;           // shader-identified bloom target: never inherit a scene scale
@@ -145,6 +164,8 @@ typedef struct TexBackend {
     uint8_t text_scale;          // a font sheet enlarged by this much on upload (runtime/nvn/text_upscale.c); 0: not one
     const struct TextSheetInfo *text_info;  // ... and its font: its glyphs drawn again (text_redraw.c)
     uint32_t text_wait;          // ... once their outlines are made: up again when text_redraw_generation() is past this
+    uint64_t enl_key;            // ... up with its texels repeated while a thread enlarges it (textures.c enl_take); 0: no
+    uint32_t enl_seen;           // ... and the enl_gen it was last asked at
     bool heart_half;             // the HUD's half heart, HEART_SCALE times wider on upload (textures.c)
     uint32_t glyph_gen;          // a button glyph sheet (runtime/nvn/glyphs.c): the icons it was uploaded with
     uint8_t glyph_scale;         // Sharper text: that sheet drawn this much larger on upload (glyphs_draw_sheet); 0: not
@@ -192,7 +213,9 @@ VkFormat vk_view_format(TexBackend *b, VkFormat want);  // want, or the image's 
 // made RGBA16F so the tonemap can keep highlights above white; hdr.c records the float image the present copy reads,
 // and device.c presents that instead of the clipped 8-bit copy.
 bool vk_hdr_targets_wanted(void);   // HDR not Off: the game's linear 10-bit final image is made RGBA16F
-bool vk_hdr_game_enabled(void);     // the swapchain is HDR10
+bool vk_hdr_game_enabled(void);     // the game's HDR picture: the swapchain is HDR10 and frame generation is off
+bool vk_hdr_output(void);           // the swapchain is HDR10
+const char *vk_hdr_output_name(void);  // "HDR10" or "SDR": the picture now on the swapchain
 void vk_hdr_nits(float *peak, float *game, float *ui);
 // The live HDR tonemap parameters (hdr.c): 5 vec4s, the push constant block of the HDR tonemap program.
 // game/UI, peak/game, SDR pivot, hue | blowout, vanilla saturation, bloom, clamp | tone mapper, exposure,
@@ -209,8 +232,9 @@ bool vk_frame_hdr(void);            // ... and it is an RGBA16F HDR game image
 void vk_texture_drop_format_list(NvnTexture *t);        // (textures.c) a feedback loop target: no format list
 VkImageView vk_dummy_view(int textype);
 void vk_block_flush(VkCommandBuffer cb, TexBackend *b);  // (outside a pass) b->block's texels into b's blocks
-VkSampler vk_sampler(NvnSamplerDesc *d, bool aniso_ok, float bias);  // (aniso_ok: Video > Anisotropic filtering may
-                                                                     //  apply; bias: added to the LOD bias)
+float vk_user_lod_bias(const NvnSamplerDesc *d);  // (Video > Texture sharpness, textures.c)
+VkSampler vk_sampler(NvnSamplerDesc *d, bool aniso_ok, float user_bias, float bias);  // (aniso_ok: Video > Anisotropic
+    // filtering may apply; user_bias: Video > Texture sharpness's, limited with anisotropy; bias: added to the LOD bias)
 VkSampler vk_default_sampler(bool linear);
 VkSampler vk_text_sampler(void);
 VkSampler vk_glyph_sampler(void);  // (the button glyph sheet drawn larger: textures.c upload_glyph_sheet)
@@ -229,6 +253,11 @@ void renderer_get_scene_scale(float *sx, float *sy);
 void renderer_set_scene_scale(float sx, float sy);
 void renderer_set_shadow_size(uint32_t n);  // shadow maps' width (RS_SHADOW; 0: the game's own)
 uint64_t vk_frame_counter(void);
+int vk_cpu_opts(void);  // exec.c: the live SAVAGEWIND_VK_CPU_OPTS mask
+bool vk_heap_geometry_any(uint64_t lo, uint64_t hi);  // exec.c: a page of [lo, hi) holds vertices or indices the heap copy mirrors
+void vk_tex_pages_written(const uint64_t *pages, long n);  // textures.c: pages whose write-watch flags someone else reset
+void vk_tex_range_written(uint64_t addr, uint64_t size);
+void vk_tex_ww_stats(uint64_t out[5]);  // skipped, found written, missed (validation), armed, refused
 
 // ---- shaders / pipelines (shaders.c)
 VkShaderModule vk_compile_glsl(const char *src, int stage, const char *name);  // NULL on failure (logged)
@@ -237,6 +266,18 @@ VkShaderModule vk_builtin_shader(const char *name);  // internal shaders (clear,
 // ---- device / window (device.c)
 void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
 bool vk_replace_file(const char *tmp, const char *path);  // rename over an existing file, atomically
+
+// ---- NVIDIA Reflex (reflex.c; nvn.h backend_frame_* for the game's side)
+void vk_reflex_init(void);              // after the device is made (g_vk.low_latency: its functions)
+int vk_reflex_mode(void);               // REFLEX_* in use (the setting, or SAVAGEWIND_REFLEX; Off where it can't run)
+bool vk_reflex_latency_wanted(void);    // the swapchain is made with latency reports on (Reflex, or its stats)
+bool vk_reflex_swapchain_stale(void);   // ... and the one now was not, or the other way: make it again
+void vk_reflex_swapchain(VkSwapchainKHR sc, bool latency);  // the swapchain now (NULL while it is made again)
+void vk_reflex_present_marker(VkSwapchainKHR sc, uint64_t id, bool end);  // around frame id's vkQueuePresentKHR
+void vk_swapchain_lock(void);           // device.c: the swapchain's lock (acquires and presents hold it)
+void vk_swapchain_unlock(void);
+uint64_t vk_reflex_submit_id(void);     // (queue thread) the frame its submissions belong to (0: none)
+void vk_reflex_submit_end(uint64_t frame);  // (queue thread) frame's last submission is made
 
 #ifdef __cplusplus
 }  // extern "C"

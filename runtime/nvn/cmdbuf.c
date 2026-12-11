@@ -6,6 +6,7 @@
 
 #include "ksync.h"
 #include "nvn.h"
+#include "cbreg.h"
 
 #define JUMP_RESERVE (sizeof(CmdRec) + 8)
 
@@ -53,6 +54,7 @@ static HBlock *g_grave;  // dead blocks, oldest first, until three frames have p
 static int g_ngrave, g_capgrave;
 static KMutex g_shadow_lock = KMUTEX_INIT;
 static NvnCmdBuf *g_command_buffers;
+volatile int g_opt_cb_unlink;  // cpuopts bit 2048, mirrored by stage_cpu_publish (exec.c); see rt.h
 uint64_t renderer_present_count(void);
 
 static void push_block(HBlock **v, int *n, int *cap, HBlock b) {
@@ -245,7 +247,7 @@ NVN(nvnCommandBufferInitialize) {
     NvnCmdBuf *cb = calloc(1, sizeof *cb);
     cb->guest = A(0);
     kmutex_lock(&g_shadow_lock);
-    cb->registry_next = g_command_buffers; g_command_buffers = cb;
+    cb_registry_add(&g_command_buffers, cb);
     kmutex_unlock(&g_shadow_lock);
     SET_HOST(A(0), cb);
     RET(1);
@@ -253,9 +255,7 @@ NVN(nvnCommandBufferInitialize) {
 NVN(nvnCommandBufferFinalize) {
     NvnCmdBuf *cb = cb_of(A(0));
     kmutex_lock(&g_shadow_lock);
-    NvnCmdBuf **link = &g_command_buffers;
-    while (*link && *link != cb) link = &(*link)->registry_next;
-    if (*link) *link = cb->registry_next;
+    cb_registry_remove(&g_command_buffers, cb, g_opt_cb_unlink);
     kmutex_unlock(&g_shadow_lock);
     if (cb && cb->shadow) shadow_leave(cb->shadow, cb->gused);
     free(cb);
@@ -367,6 +367,17 @@ bool nvn_ui_scope(uint64_t commands, unsigned kind) {
     // A host marker never allocates guest memory or invokes a guest out-of-memory callback.
     CmdRec *r = host_rec(cb, CMD_UI_SCOPE, 0);
     r->x[0] = kind;
+    return true;
+}
+bool nvn_ui_pane_x(uint64_t commands, float x, bool screen) {
+    kmutex_lock(&g_shadow_lock);
+    NvnCmdBuf *cb = g_command_buffers;
+    while (cb && cb->guest != commands) cb = cb->registry_next;
+    kmutex_unlock(&g_shadow_lock);
+    if (!cb || !cb->recording || !cb->shadow || !cb->mem) return false;
+    CmdRec *r = host_rec(cb, CMD_UI_SCOPE, 0);
+    r->x[0] = NVN_UI_PANE_X | (screen ? 1u : 0u);
+    r->f[0] = x;
     return true;
 }
 
@@ -752,7 +763,19 @@ PLAIN(nvnCommandBufferWaitSync, CMD_WAIT_SYNC)
 PLAIN(nvnCommandBufferBarrier, CMD_BARRIER)
 PLAIN(nvnCommandBufferSignalEvent, CMD_SIGNAL_EVENT)
 PLAIN(nvnCommandBufferWaitEvent, CMD_WAIT_EVENT)
-PLAIN(nvnCommandBufferReportCounter, CMD_REPORT_COUNTER)
+// (x[2] and x[3], unused by the call: the return addresses of the two frames above it, read off the guest stack's
+// frame records, which tell the game's sun occlusion query from its others: vulkan/exec.c report_is_sun)
+NVN(nvnCommandBufferReportCounter) {
+    Snap s = snap(c);
+    CmdRec *r = record(c, CMD_REPORT_COUNTER, 0, &s);
+    r->x[2] = r->x[3] = 0;
+    uint64_t fp = c->x[29];
+    for (int k = 2; k < 4; k++) {
+        if (fp < 0x7200000000ull || fp >= 0x7240000000ull || (fp & 7)) break;  // (kernel.h: the guest stacks)
+        r->x[k] = *(const uint64_t *)(uintptr_t)(fp + 8);
+        fp = *(const uint64_t *)(uintptr_t)fp;
+    }
+}
 NVN(nvnCommandBufferReportValue) { (void)c; UNIMPLEMENTED_ONCE("ReportValue"); }
 PLAIN(nvnCommandBufferResetCounter, CMD_RESET_COUNTER)  // (BOTW: before its sun occlusion query)
 NVN(nvnCommandBufferCallCommands) { record_copy(c, CMD_CALL, 2, (uint32_t)A(1) * 8); }

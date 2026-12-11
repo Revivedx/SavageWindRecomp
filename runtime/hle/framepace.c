@@ -1,4 +1,4 @@
-// Frame rate (Video > Frame rate): Off (no limit), 30, 60 (the default), 90, 120, 144, 165, 240 or 360 frames per second, and the game's
+// Frame rate (Video > Frame rate): Off (no limit), 30, 60 (the default), 72, 80, 90, 120, 144, 165, 240 or 360 frames per second, and the game's
 // clock the same at every one of them. Shared by the macOS, Linux and Windows builds.
 //
 // How BOTW 1.8.2 keeps time (main module, runtime addresses):
@@ -16,7 +16,7 @@
 //     while playing) updates VFR twice a frame.
 // So the game already runs at any frame rate as long as VFR is told how long a frame really took. Savage Wind:
 //   - paces the presents at the chosen rate on a steady grid (present_pace, framepace_period_ns; Off: 360 fps at
-//     most, FPS_CEILING; with VSync On or Adaptive a little under the display's refresh rate), and skips the frame
+//     most, FPS_CEILING; with VSync On or Adaptive the display's refresh rate), and skips the frame
 //     loop's vsync wait (rt_frame_wait, tools/patches.py);
 //   - tells VFR how long the frame really took (rt_vfr_update, inside updateInterval after the game set its ratio):
 //     ratio = seconds x 30 (0.5 at 60 fps, 0.25 at 120): one period when the frames keep the pace, the measured time
@@ -39,6 +39,9 @@
 //   SAVAGEWIND_EVENT_FPS=<n>       frame rate in the events (default 0: the chosen one; 30: the console's)
 //   SAVAGEWIND_LOG_FRAMEPACE=<n>   every n clock updates: target, frame length, VFR ratio and interval
 //   SAVAGEWIND_NO_CONTROLLER_STEP=1  the controllers count presented frames (as the game does)
+//   SAVAGEWIND_GLIDE_DECAY=0       keep the paraglider's per-update velocity changes unscaled (guest behaviour) at
+//                                  all four stick-gated sites: fsub (+0x181c / +0x1824) and their fadd mirrors;
+//                                  default: scale all four by the frame ratio (experimental, confirmed in game)
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -175,9 +178,18 @@ bool framepace_dlc_ui(void) { return screen_up(0x3f); }  // (screen 0x3f)
 
 // (screen 0x55: the loading screen with its tip, up from a load's start until its fade into the game is over)
 bool framepace_loading_ui(void) { return screen_up(0x55); }
+// The loading screen hides the world: not while its black fades in over it or out again (screen 0x4e, the black: 1 coming,
+// 2 up, 3 going). A wider window goes to 16:9 and back behind it: at the screen's start the world narrowed before the
+// black had covered it (#1243).
+bool framepace_loading_black(void) {
+    uint64_t black = screen_at(0x4e);
+    int state = black ? VF(uint8_t, black, 0xfe) : 0;
+    return framepace_loading_ui() && state != 1 && state != 3;
+}
 
 // (pause state 2: the pause menu's pages and the map; 4 is the quick menus over the game)
 bool framepace_menu_ui(void) { return *(uint32_t *)(uintptr_t)PAUSE_STATE == 2; }
+bool framepace_save_load_ui(void) { return (framepace_title_ui() || framepace_menu_ui()) && screen_draws(screen_at(0x38)); }
 bool framepace_map_ui(void) {
     uint64_t screen = screen_at(0x2a);
     int mode = ui_layout_map_mode(screen);
@@ -237,6 +249,12 @@ int framepace_shop_panes(float *xy, int max) {
 }
 bool framepace_paused(void) { return in_menu(); }
 
+// F5 (#994): 30 fps until F5 again, over the frame rate setting, for the physics puzzles that misbehave at high frame
+// rates (a chest Cryonis lifts, chains, the Sand Seal); not saved
+static _Atomic bool g_cap30;
+bool framepace_cap30(void) { return g_cap30; }
+bool framepace_cap30_toggle(void) { return g_cap30 = !g_cap30; }
+
 int framepace_target(void) {
     static int forced = -2, movie = -2, menu = -2, event = -2;
     if (forced == -2) forced = env_int("SAVAGEWIND_FPS", -1);
@@ -253,6 +271,7 @@ int framepace_target(void) {
     if (menu > 0 && (fps == 0 || fps > menu) && in_menu()) fps = menu;
     if (event > 0 && (fps == 0 || fps > event) && in_event()) fps = event;
     if (in_event() && event_at_30() && (fps == 0 || fps > 30)) fps = 30;
+    if (g_cap30 && (fps == 0 || fps > 30)) fps = 30;
     return fps;
 }
 
@@ -263,22 +282,17 @@ int framepace_target(void) {
 #define FPS_CEILING 360
 
 // With VSync On or Adaptive (FIFO), a frame rate at or over the display's refresh rate waits for the display: up to a
-// refresh of delay, and with G-SYNC / FreeSync the display leaves its variable rate at the top of its range. So the
-// frame rate stays under it there, at refresh - refresh^2 / 3600 (NVIDIA Reflex's cap: 59 fps at 60 Hz, 138 at 144,
-// 224 at 240). Fast (MAILBOX) and Off (IMMEDIATE) never wait for the display: no cap.
+// refresh of delay, and with G-SYNC / FreeSync the display leaves its variable rate at the top of its range. A cap a
+// little under it (refresh - refresh^2 / 3600, NVIDIA Reflex's: 59 fps at 60 Hz, 138 at 144, 224 at 240) keeps a
+// G-SYNC / FreeSync display in its range, but on a display at a fixed rate, most of them, it repeats a frame every
+// second or so: a hitch once a second at 59 fps on a 60 Hz monitor (#1582, #1450; a MacBook Air too). There's no telling
+// a variable-rate display from here, so the cap is the refresh rate itself; SAVAGEWIND_VSYNC_MARGIN=1 puts it a little
+// under (G-SYNC / FreeSync with VSync On). Fast (MAILBOX) and Off (IMMEDIATE) never wait for the display: no cap.
 static double vsync_cap(void) {
     if (g_settings.vsync != VSYNC_ON && g_settings.vsync != VSYNC_ADAPTIVE) return 0;
     double hz = winsize_refresh_rate();
-    // SAVAGEWIND_VSYNC_MARGIN=0: the cap at the refresh rate itself. The margin is for VRR; on a fixed-rate display (the
-    // Steam Deck in Game Mode) it only costs frames: 87.6 shown at 89.9 Hz
     static int margin = -1;
-#ifdef __APPLE__
-    // macOS: no VRR for the game's window (MoltenVK's FIFO / Metal's display sync show at the panel's fixed rate), so
-    // no margin: 59 under FIFO at 60 Hz repeated a frame every second, a wiggle in the frame times (MacBook Air)
     if (margin < 0) margin = getenv("SAVAGEWIND_VSYNC_MARGIN") && atoi(getenv("SAVAGEWIND_VSYNC_MARGIN")) != 0;
-#else
-    if (margin < 0) margin = !getenv("SAVAGEWIND_VSYNC_MARGIN") || atoi(getenv("SAVAGEWIND_VSYNC_MARGIN")) != 0;
-#endif
     if (!margin) return hz >= 30 ? hz : 0;
     return hz >= 30 ? hz - hz * hz / 3600 : 0;
 }
@@ -286,9 +300,12 @@ static double vsync_cap(void) {
 // A frame rate within 1% of the refresh rate divided by a whole number takes exactly that (60 on a 239.77 Hz display:
 // 59.94, a picture every 4 refreshes; 30: 29.97). Otherwise the frames drift against the refreshes, and on a display
 // without G-SYNC / FreeSync one in a few hundred waits a refresh less or more (a judder every few seconds). With
-// G-SYNC / FreeSync it changes nothing that shows. Not with VSync Off, which doesn't wait for refreshes.
+// G-SYNC / FreeSync it changes nothing that shows. Not with VSync Off, which doesn't wait for refreshes - unless the
+// surface can't tear: on a Steam Deck (Gamescope: mailbox, fifo) Off is mailbox, and 60 fps on its 59.81 Hz screen
+// dropped a picture every ~5 s, a hitch every few seconds in Alpha 6's smooth places (#1588).
+extern bool vk_present_tears(void);
 static double on_refresh(double fps) {
-    double hz = g_settings.vsync == VSYNC_OFF ? 0 : winsize_refresh_rate();
+    double hz = g_settings.vsync == VSYNC_OFF && vk_present_tears() ? 0 : winsize_refresh_rate();
     if (hz < 30 || fps > hz) return fps;
     double n = round(hz / fps);
     return n >= 1 && fabs(hz / n - fps) < fps * 0.01 ? hz / n : fps;
@@ -296,13 +313,33 @@ static double on_refresh(double fps) {
 
 // With frame generation (Video > Frame generation, vulkan/framegen.cpp) a frame is made between each two the game
 // draws: the frame rate counts the presented frames, so the game draws at half of it (60 with 120 chosen).
-volatile int g_fg_active;  // (vulkan/device.c: the last frame was generated)
+volatile int g_fg_active;  // (vulkan/device.c: how many frames were generated for the last one drawn, 0..3)
+
+// None are generated over the menus, the pause menu and the map included, and generation starts again a few frames
+// after play goes on: those frames took the pace of the presented rate, and the game's step started at half its length
+// at 144 fps (0.208 console frames instead of 0.417), then climbed back over half a second with ~70 ms owed. The
+// physics solver's microsteps jumped from 1 to 9 on the way (rt_solver_steps), and Kay Noh's metal balls jumped out
+// of the water after every pause at 120 fps and over (#425). So in play the count generated in play is kept until
+// generation starts again; 60 frames in a row in play without any (generation turned off) let it go.
+static int g_fg_play;
+static int fg_count(void) {
+    int n = g_fg_active;
+    if (n || !g_fg_play) return n;
+    extern bool menu_is_open(void);
+    if (g_settings.frame_gen == FG_OFF || framepace_paused() || framepace_title_ui() || menu_is_open()) return 0;
+    return g_fg_play;
+}
+static void fg_play_seen(void) {
+    static int none;
+    if (g_fg_active) g_fg_play = g_fg_active, none = 0;
+    else if (g_fg_play && fg_count() && ++none > 60) g_fg_play = 0, none = 0;
+}
 
 uint64_t framepace_period_ns(void) {
     int target = framepace_target();
     double fps = target > 0 ? target : FPS_CEILING, cap = vsync_cap();
     if (cap > 0 && fps > cap) fps = cap;
-    return (uint64_t)((g_fg_active ? 2e9 : 1e9) / on_refresh(fps) + 0.5);
+    return (uint64_t)((1 + fg_count()) * 1e9 / on_refresh(fps) + 0.5);
 }
 
 // The frame loop's vsync wait: the present keeps the pace instead (1: skipped; 0: the game's own wait).
@@ -390,6 +427,16 @@ static void log_screens(void);
 // patched to scale a per-update step it doesn't scale itself
 static volatile float g_frame_ratio = 1;
 
+// TimeMgr also uses the normal clock increment for its cloud accumulator. The
+// native frame delta, time gates, and separate Blood Moon timer stay in the game.
+uint32_t rt_day_cycle_step(uint32_t bits) {
+    int length = g_settings.day_cycle_length;
+    if (length <= DAY_CYCLE_DEFAULT || length > DAY_CYCLE_MAX) return bits;
+    union { uint32_t u; float f; } step = { .u = bits };
+    step.f /= (float)length;
+    return step.u;
+}
+
 // An arrow's gravity in its fall, added once per update (tools/patches.py _arrow_gravity, #144): per console frame.
 // SAVAGEWIND_LOG_ARROW=1 logs each falling arrow's update (time, velocity before it).
 float rt_arrow_gravity(uint64_t arrow, float g) {
@@ -400,6 +447,31 @@ float rt_arrow_gravity(uint64_t arrow, float g) {
             (unsigned long long)arrow, g_frame_ratio, g, VF(float, arrow, 0x110), VF(float, arrow, 0x114),
             VF(float, arrow, 0x118));
     return g * g_frame_ratio;
+}
+
+// The paraglider's stick-gated update subtracts its OverSpeedDec parameter from velocity +0x181c / +0x1824 once per
+// guest update, with no time step (1.9.0 0x7000c866f0 / 0x7000c867b4): above 30 fps that bleeds a windbomb launch's
+// momentum ~9x faster than at 30. The subtraction is scaled by the frame's length in console frames by default;
+// SAVAGEWIND_GLIDE_DECAY=0 restores the guest's unscaled subtraction. At 30 fps (ratio 1) both are the guest's own
+// subtraction, bit for bit. The symmetric fix has been confirmed working in game.
+float rt_glide_overspeed_dec(float v, float dec) {
+    static int on = -1;
+    if (on < 0) on = env_int("SAVAGEWIND_GLIDE_DECAY", 1) != 0;
+    if (!on) return v - dec;
+    return v - dec * g_frame_ratio;
+}
+
+// The fadd mirrors of the two sites above: when a component's target is non-positive and it has fallen to or below
+// that target, the guest ADDS OverSpeedDec instead of subtracting it (1.9.0 0x7000c86718 / 0x7000c867dc). Scaling
+// the addition by the frame's length makes both directions agree; without it the negative component still loses
+// momentum at the raw rate while the positive one is scaled. The SAME read-once option controls all four sites:
+// SAVAGEWIND_GLIDE_DECAY=0 restores the guest's unscaled addition. At 30 fps (ratio 1) both are bit for bit the
+// guest's own addition. No sign/abs logic; the symmetric fix has been confirmed working in game.
+float rt_glide_overspeed_add(float v, float dec) {
+    static int on = -1;
+    if (on < 0) on = env_int("SAVAGEWIND_GLIDE_DECAY", 1) != 0;
+    if (!on) return v + dec;
+    return v + dec * g_frame_ratio;
 }
 
 // The physics step's solver microsteps (tools/patches.py _solver_steps, #161, #425): the game asks for delta frame x 6,
@@ -569,6 +641,10 @@ float rt_snd_frame_floor(void) {
 
 static uint64_t game_frames;  // rt_vfr_update calls: the game's frames (framepace_game_frame)
 uint64_t framepace_game_frame(void) { return __atomic_load_n(&game_frames, __ATOMIC_RELAXED); }
+float framepace_frame_ratio(void) {
+    float r = g_frame_ratio;
+    return r > 0.01f && r <= 4 ? r : 1;
+}
 // Experimental #305: the surf controller can still report contact on the update after takeoff at 120 fps.
 // Removing its previous 11-unit boost then can cancel the jump. Protect takeoff for one console frame, with
 // one impulse only. Lower rates keep the original path. This hypothesis still needs in-game validation.
@@ -698,6 +774,7 @@ void rt_vfr_update(uint64_t vfr) {
         real = given = 0;
         last_target = -1;
     } else {
+        fg_play_seen();
         if (s > 0.25) s = 0.25;  // (a load or a pause in a debugger: not owed)
         double period = framepace_period_ns() / 1e9;
         int target = framepace_target();
@@ -730,10 +807,13 @@ void rt_vfr_update(uint64_t vfr) {
     bool held = VF(uint8_t, vfr, VFR_OVERRIDE) && ratio > 1;  // (stage loading: the game asks for single steps)
     if (held) ratio = 1;
     extern bool freecam_active(void);
+    extern float assists_speed_scale(float ratio, bool active);
     if (freecam_active()) ratio = 0.001f;  // (the free camera: the world nearly stops)
+    bool speed_active = !paused && !held && !freecam_active() && !in_menu() && !in_event() && g_settings.game_speed != 100;
+    if (speed_active) ratio = assists_speed_scale(ratio, true);
     if (!paused) {
         given += ratio / 30.0;
-        if (held || fabs(real - given) > 0.25) real = given;  // (nothing owed for a deliberate slow down)
+        if (held || speed_active || fabs(real - given) > 0.25) real = given;  // (nothing owed for a deliberate slow down)
     }
     // The interval switches some of the game's code between its 60 fps and 30 fps ways: only on a lasting change of
     // the frame rate (above ~43 fps: 1; below ~35: 2; below ~23: 3), never back and forth from one frame to the next.

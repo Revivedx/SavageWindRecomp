@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include "../runtime/settings.c"
 #include "../runtime/hle/bindings.c"
+bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }  // (runtime/hle/input.c)
+bool input_toggle_sprint_action(bool held) { return held; }  // (runtime/hle/input.c)
 GameSites g_site;  // (no game: bindings.c finds no HUD prompt)
 
 const TextLanguage g_text_languages[] = {{"Auto", NULL, NULL}};
@@ -14,6 +16,8 @@ bool fsr3_upscaler_enabled(void) { return false; }
 float winsize_refresh_rate(void) { return 0; }
 bool framepace_dialogue_ui(void) { return false; }
 bool input_cam_live(void) { return false; }
+static bool g_rt_card = true;
+bool rtr_supported(void) { return g_rt_card; }  // (settings.c: the ray-traced presets are offered with it)
 
 int main(int argc, char **argv) {
     assert(argc == 6);
@@ -21,21 +25,114 @@ int main(int argc, char **argv) {
     settings_load();
     assert(g_settings.pc_cursor == (atoi(argv[2]) != 0));
     assert(g_settings.rumble == (atoi(argv[3]) != 0));
+    assert(g_settings.guide_menu_button == (atoi(argv[3]) != 0));
+    assert(g_settings.disable_keyboard == (atoi(argv[3]) == 0));
     assert(g_settings.sparse_heap == atoi(argv[4]));
     assert(g_settings.tex_lod_bias == atoi(argv[5]));
     assert(g_settings.audio_output == atoi(argv[4]));
+    assert(g_settings.rstick_rotation == atoi(argv[4]) % RSTICK_ROT_COUNT);
+    assert(g_settings.hud_hide_hearts == (atoi(argv[3]) == 0));
+    assert(g_settings.hud_hide_minimap == (atoi(argv[3]) == 0));
+    assert(g_settings.health_regen == (atoi(argv[3]) == 0));
+    assert(g_settings.show_health == (atoi(argv[3]) == 0));
+    assert(g_settings.text_size == (atoi(argv[3]) == 0 ? 130 : 100));
+    assert(g_settings.tone_mapper == (atoi(argv[3]) != 0));
+    assert(g_settings.transparent_gfx_menu == (atoi(argv[3]) == 0));
+    assert(g_settings.menu_xbox_ab == (atoi(argv[3]) == 0));
+    assert(g_settings.quick_replace_chests == (atoi(argv[3]) == 0));
+    assert(!g_settings.quick_replace_ground);
+    assert(g_settings.collectibles_map_koroks == (atoi(argv[3]) == 0));
+    assert(!g_settings.collectibles_map_shrines);
+    assert(g_settings.custom_cursor == (atoi(argv[3]) != 0));
+    assert(g_settings.achievements == (atoi(argv[3]) == 0));  // (off by default since settings version 6, flipped below)
+    assert(fabsf(g_settings.stick_deadzone[0] - (atoi(argv[3]) != 0 ? STICK_DEADZONE_DEFAULT : 0.25f)) < 0.005f);
+    assert(fabsf(g_settings.stick_deadzone[1] - (atoi(argv[3]) != 0 ? STICK_DEADZONE_DEFAULT : 0.18f)) < 0.005f);
+    assert(g_settings.ach_popup_style == (atoi(argv[3]) == 0 ? ACH_POPUP_STEAM : ACH_POPUP_CLASSIC));
+    assert(g_settings.ach_progress_popups == (atoi(argv[3]) == 0));
+    assert(g_settings.manual_reward_claim == (atoi(argv[3]) == 0));
+    assert(g_settings.contact_shadows == (atoi(argv[3]) == 0 ? 50 : 0));  // (off by default, flipped below)
+    // Video > Frame rate: 72 (#1080) and 80 (#1312) are offered, between 60 and 90, and the list stays ascending
+    {
+        const int *fps;
+        int n = fps_choices(&fps), at60 = -1, at72 = -1, at80 = -1, at90 = -1;
+        for (int i = 0; i < n; i++) {
+            assert(i == 0 || fps[i] > fps[i - 1]);
+            if (fps[i] == 60) at60 = i;
+            if (fps[i] == 72) at72 = i;
+            if (fps[i] == 80) at80 = i;
+            if (fps[i] == 90) at90 = i;
+        }
+        assert(at72 == at60 + 1 && at80 == at72 + 1 && at90 == at80 + 1);
+    }
     g_settings.rumble = !g_settings.rumble;
+    g_settings.guide_menu_button = !g_settings.guide_menu_button;
+    g_settings.disable_keyboard = !g_settings.disable_keyboard;
     // UI changes must remain possible even when startup debug overrides were supplied.
     g_settings.pc_cursor = !g_settings.pc_cursor;
     g_settings.sparse_heap = (g_settings.sparse_heap + 1) % SPARSE_HEAP_COUNT;
     g_settings.tex_lod_bias = (g_settings.tex_lod_bias + 1) % TEX_LOD_COUNT;
     g_settings.audio_output = (g_settings.audio_output + 1) % AUDIO_OUT_COUNT;
+    g_settings.rstick_rotation = (g_settings.rstick_rotation + 1) % RSTICK_ROT_COUNT;
+    g_settings.hud_hide_hearts = !g_settings.hud_hide_hearts;
+    g_settings.hud_hide_minimap = !g_settings.hud_hide_minimap;
+    g_settings.health_regen = !g_settings.health_regen;
+    g_settings.show_health = !g_settings.show_health;
+    g_settings.text_size = g_settings.text_size == 100 ? 130 : 100;
+    g_settings.tone_mapper = !g_settings.tone_mapper;
+    g_settings.transparent_gfx_menu = !g_settings.transparent_gfx_menu;
+    g_settings.menu_xbox_ab = !g_settings.menu_xbox_ab;
+    g_settings.quick_replace_chests = !g_settings.quick_replace_chests;
+    g_settings.collectibles_map_koroks = !g_settings.collectibles_map_koroks;
+    g_settings.custom_cursor = !g_settings.custom_cursor;
+    g_settings.achievements = !g_settings.achievements;
+    g_settings.stick_deadzone[0] = atoi(argv[3]) != 0 ? 0.25f : STICK_DEADZONE_DEFAULT;
+    g_settings.stick_deadzone[1] = atoi(argv[3]) != 0 ? 0.18f : STICK_DEADZONE_DEFAULT;
+    g_settings.ach_popup_style = g_settings.ach_popup_style == ACH_POPUP_CLASSIC ? ACH_POPUP_STEAM : ACH_POPUP_CLASSIC;
+    g_settings.ach_progress_popups = !g_settings.ach_progress_popups;
+    g_settings.manual_reward_claim = !g_settings.manual_reward_claim;
+    g_settings.contact_shadows = g_settings.contact_shadows ? 0 : 50;
     settings_save();
+    const bool keep_tone_mapper = g_settings.tone_mapper;  // (the presets set it; the next boot checks the toggle)
     // Potato: no grass, no lens flare, AMD CAS at 80%; another preset brings grass and the flare back
     graphics_preset_apply(GPRESET_POTATO);
     assert(!g_settings.grass && !g_settings.lens_flare && g_settings.sharpening == 8);
     assert(graphics_preset_current() == GPRESET_POTATO);
+    assert(!g_settings.bloom && !g_settings.depth_of_field && !g_settings.ambient_occlusion && !g_settings.light_shafts &&
+           !g_settings.local_lights && !g_settings.tone_mapper && !g_settings.rt);
     graphics_preset_apply(GPRESET_HIGH);
     assert(g_settings.grass && g_settings.lens_flare && graphics_preset_current() == GPRESET_HIGH);
-    printf("PASS: load cursor=%s, toggle and save for next boot; Potato and High presets\n", argv[2]);
+    assert(g_settings.ambient_occlusion && g_settings.light_shafts && g_settings.local_lights && g_settings.tone_mapper);
+    // (Sun contact shadows is in no preset: the presets leave it, and it does not make them read as Custom)
+    assert(g_settings.contact_shadows == (atoi(argv[3]) != 0 ? 50 : 0));
+    // Savage: no fixed high LOD (#1311), the window's size; Savage RT: the same with every ray-traced row at its most
+    graphics_preset_apply(GPRESET_SAVAGE);
+    assert(!g_settings.fixed_lod && g_settings.render_scale == RSCALE_100 && !g_settings.rt);
+    assert(graphics_preset_current() == GPRESET_SAVAGE);
+    graphics_preset_apply(GPRESET_SAVAGE_RT);
+    assert(g_settings.rt && g_settings.rt_opaque && g_settings.rt_indirect && g_settings.rt_offscreen &&
+           g_settings.rt_samples == 3 && g_settings.rt_resolution == 1 && g_settings.rt_distance == 2 && !g_settings.fixed_lod);
+    assert(graphics_preset_current() == GPRESET_SAVAGE_RT);
+    graphics_preset_apply(GPRESET_CONSOLE_RT);
+    assert(g_settings.rt && !g_settings.rt_opaque && !g_settings.rt_indirect && g_settings.rt_samples == 0 &&
+           g_settings.draw_distance == DRAWDIST_ORIGINAL && graphics_preset_current() == GPRESET_CONSOLE_RT);
+    g_settings.rt_samples = 1;  // (a changed ray-traced row: Custom)
+    assert(graphics_preset_current() == -1);
+    // the rows: the four, then the ray-traced three only on a card with ray tracing
+    assert(graphics_preset_count(-1) == 7 && graphics_preset_id(4, -1) == GPRESET_CONSOLE_RT && graphics_preset_id(7, -1) == -1);
+    // (in game only the kind the game started with: four without ray tracing, three with it)
+    assert(graphics_preset_count(0) == 4 && graphics_preset_count(1) == 3 && graphics_preset_id(0, 1) == GPRESET_CONSOLE_RT && graphics_preset_row(GPRESET_ORIGINAL, 1) == -1);
+    g_rt_card = false;
+    // (without ray tracing on the card its rows count for nothing: Console RT reads as Original)
+    assert(graphics_preset_count(-1) == 4 && graphics_preset_row(GPRESET_SAVAGE_RT, -1) == -1 && graphics_preset_current() == GPRESET_ORIGINAL);
+    graphics_preset_apply(GPRESET_HIGH);
+    assert(!g_settings.rt && graphics_preset_current() == GPRESET_HIGH);
+    g_rt_card = true;
+    g_settings.tone_mapper = keep_tone_mapper;
+    g_settings.grass_quads = false;
+    settings_save();
+    settings_load();
+    assert(!g_settings.grass_quads);
+    g_settings.grass_quads = true;
+    settings_save();
+    printf("PASS: load cursor=%s, toggle and save for next boot; Potato and High presets; 72 fps offered\n", argv[2]);
 }

@@ -19,9 +19,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -30,8 +34,10 @@
 
 #include "i18n.h"
 #include "binding_row_layout.h"
+#include "option_rows.h"
 
 extern "C" {
+#include "../achievements.h"
 #include "../input_bind.h"
 #include "../language.h"
 #include "../game_sites.h"
@@ -39,6 +45,9 @@ extern "C" {
 #include "../problem_report.h"
 #include "../motion.h"
 #include "../settings.h"
+#include "../services/save_convert.h"
+bool rtr_supported(void);  // (nvn/vulkan/raytrace.h)
+bool rtr_started_with(void);
 #include "../gamelib.h"
 #include "../color_grade.h"
 #include "../dlss_fetch.h"
@@ -50,9 +59,11 @@ Cpu *kernel_current_cpu(void);
 void rt_request_reboot(int kind);           // runtime/main.c (1: start the game again)
 void menu_request_window_apply(void);       // menu.mm (fullscreen / window size, applied by the window loop)
 void menu_size_list_open(void);             // menu.mm (Window size's list, over the screen)
+void menu_open_page(int id);                // menu.mm (the F1 menu on a page: the game's Options and Achievements buttons)
 bool menu_size_list_up(void);
 bool renderer_gpu_rtx(void);                // vulkan/device.c, metal.m
 const char *vk_hdr_icc_description(void);   // runtime/nvn/vulkan/device.c
+const char *vk_hdr_output_name(void);       // "HDR10" or "SDR"
 bool vk_feedback_once(void);                // runtime/nvn/vulkan/exec.c (Scene copies; Vulkan only)
 }
 
@@ -84,7 +95,7 @@ const uint32_t GAME_CAMERA_Y = 1, GAME_CAMERA_X = 2, GAME_GYRO = 4, GAME_CAMERA_
                GAME_VOICE_BUTTON = 11, GAME_VOICE_LEVEL = 12, GAME_VR = 13;
 const uint32_t MSG_BASE = 9000;  // this file's message ids: MSG_BASE + item * 256 + part (the game's are 0000-0100)
 enum { MSG_TITLE = 0, MSG_DESC = 1, MSG_BUTTON = 2, MSG_KEY = 3, MSG_PAD = 4, MSG_VALUE = 16 };
-enum { MSG_TITLE_QUIT = 1, MSG_QUIT_QUESTION, MSG_QUIT_DESKTOP, MSG_QUIT_START };  // (storage ids below MSG_BASE)
+enum { MSG_TITLE_QUIT = 1, MSG_QUIT_QUESTION, MSG_QUIT_DESKTOP, MSG_QUIT_START, MSG_PAUSE_ACH, MSG_ACH_TITLE };  // (storage ids below MSG_BASE)
 
 // Row object (0x98 bytes, FUN_7100d1d828): +0x00 screen, +0x50 entry, +0x54 on/off, +0x58 value, +0x5c max,
 // +0x60 min, +0x64 button state, +0x68 flag type
@@ -97,7 +108,8 @@ struct Entry {           // the game's option entry (0x30)
 static_assert(sizeof(Entry) == 0x30);
 enum { KIND_TOGGLE = 0, KIND_CHOICE = 1, KIND_BUTTON = 2 };
 
-enum Page { P_MAIN, P_GAMEPLAY, P_VIDEO, P_COLOUR, P_AUDIO, P_CONTROLS, P_BINDS, P_LANGUAGE, P_ACCESS, P_VIDEO_ADV, P_HDR, P_COUNT };
+enum Page { P_MAIN, P_GAMEPLAY, P_VIDEO, P_COLOUR, P_AUDIO, P_CONTROLS, P_BINDS, P_LANGUAGE, P_ACCESS, P_VIDEO_ADV, P_HDR,
+            P_HUD, P_ACHIEVEMENTS, P_COUNT };
 // A_FIXED: a greyed row for an input that can never be rebound (Item.arg: 0 Esc, 1 F2); A_BIND: Item.arg is a binding slot (an input, or BIND_ACTION + an action); the next key, mouse button or controller button binds it
 enum Action { A_NONE, A_PAGE, A_BIND, A_BINDS_HEADER, A_RESET_BINDS, A_RESTART, A_QUIT, A_SIZE_LIST, A_FIXED, A_REPORT, A_SAVE_HDR_LOOK };
 static char g_report_dir[64];  // Problem report: the zip made this run (its row's description names it)
@@ -120,6 +132,12 @@ struct Item {
 };
 
 std::vector<Item> g_items;
+void build_items(void);
+// (built once, by whichever comes first: the game's Options screen on the game's thread, or the F1 menu)
+void ensure_items(void) {
+    static std::once_flag once;
+    std::call_once(once, [] { if (g_items.empty()) build_items(); });
+}
 std::vector<Entry> g_entries;
 std::vector<uint32_t> g_order[P_COUNT];
 std::vector<std::string> g_names;  // the entries' flag names (never a real game data flag)
@@ -127,6 +145,7 @@ uint64_t g_installed;              // address of g_entries while the game uses i
 int g_cur_page = P_MAIN, g_next_page = P_MAIN;
 bool g_reopen;                     // a page change closed the screen: open it again once it has gone
 bool g_switching;                  // ... and its next opening shows g_next_page (any other opening: the first page)
+bool g_ach_direct;                 // the screen was opened on Achievements by the pause menu's button: B closes it
 uint64_t g_quit_dialog;            // the quit question's dialog while it is up
 uint64_t g_quit_owner;             // ... and the screen it came from (title menu or Options; its input is off meanwhile)
 bool g_quit_texts;                 // ... and its texts are still to be given (its two-button layout comes next)
@@ -155,12 +174,33 @@ const int UPS_DEFAULT = 0;  // (UPSCALE_DEFAULT: Off, the window's resolution)
 #endif
 std::vector<int> g_shown;   // per item: the value shown instead of get(), one that can't be picked yet (-1: none)
 const char16_t GREY = 3;    // (the game's message colour for greyed values)
+const char16_t RED = 0, GREEN = 1;  // (the game's message colours: an achievement locked / unlocked)
 // (shown with Native first, largest to smallest: k_modes_order maps a row index to settings.h UPQ_*)
 const char *const k_modes[] = {"Ultra Quality", "Quality", "Balanced", "Performance", "Ultra Performance", "Native", "Dynamic"};
 const int k_modes_order[] = {UPQ_NATIVE, UPQ_ULTRA, UPQ_QUALITY, UPQ_BALANCED, UPQ_PERFORMANCE, UPQ_ULTRA_PERFORMANCE,
                              UPQ_DYNAMIC};
 int upscale_mode_base(void) {
-    return rt_fsr3() || rt_xess() ? 0 : 1;
+    return rt_temporal_upscaler() ? 0 : 1;
+}
+// The upscaler row may be showing a greyed technology that was not stored. The mode row follows that highlight:
+// a technology we don't have keeps the scale row at Off, greyed; one we do have shows its presets.
+int upscaler_row_value(void) {
+    for (size_t i = 0; i < g_items.size(); i++) {
+        if (!g_items[i].title || strcmp(g_items[i].title, "Upscaler")) continue;
+        int x = g_items[i].get(g_items[i]);
+        if (i < g_shown.size() && g_shown[i] >= 0) x = g_shown[i];
+        if (x < 0 || x >= (int)(sizeof k_ups_value / sizeof k_ups_value[0])) return UPSCALE_OFF;
+        return k_ups_value[x];
+    }
+    return g_settings.upscaler;
+}
+bool upscaler_modes_on(void) {
+    int u = upscaler_row_value();
+    return u != UPSCALE_OFF && upscaler_available(u) && upscale_modes_available();
+}
+// a mode's name: Native is DLAA with DLSS (NVIDIA's name for its 1x)
+const char *upscale_mode_name(int q) {
+    return upscale_mode_is_dlaa(q) ? "DLAA" : k_modes[q];
 }
 // (the last one, Dynamic, is the dynamic resolution)
 int upscale_mode_count(void) { return (int)(sizeof k_modes_order / sizeof k_modes_order[0]); }
@@ -170,13 +210,15 @@ const char *const k_aa[] = {"Off", "SMAA"};
 const char *const k_aa[] = {"Off", "FXAA", "SMAA", "TAA"};  // (settings.h AA_ROW_*)
 #endif
 const char *const k_aniso[] = {"Off", "2x", "4x", "8x", "16x"};  // (settings anisotropy 0..4)
-const char *const k_tex_lod[] = {"Default", "Sharp", "Sharper"};  // (settings tex_lod_bias 0..2)
+const char *const k_tex_lod[] = {"Default", "Sharp", "Sharper", "Ultra"};  // (settings tex_lod_bias 0..3)
+const char *const k_grass_dist[] = {"Follow draw distance", "Potato", "Original", "Medium", "High"};
+const char *const k_ach_popup_styles[] = {"Classic", "Steam", "PlayStation", "Xbox"};
 // (shown with Potato first, the nearest: k_drawdist_order maps a row index to settings.h DRAWDIST_*)
 const char *const k_drawdist[] = {"Original", "High", "Savage", "Potato"};  // (settings.h DRAWDIST_*; the ini: medium, high)
 const int k_drawdist_order[] = {DRAWDIST_POTATO, DRAWDIST_ORIGINAL, DRAWDIST_MEDIUM, DRAWDIST_HIGH};
 constexpr int k_haze[] = HAZE_CHOICES;
 // Accessibility > Weapon wear: percent of the game's wear, a name and the factor shown beside it
-constexpr int k_wear[] = {0, 50, 100, 150, 200, 250, 300};
+constexpr int k_wear[] = {0, 12, 17, 20, 25, 33, 50, 100, 150, 200, 250, 300};
 // Accessibility > Colour vision (runtime/colour_vision.h): the type (settings.h COLOUR_VISION_*) and its strength, %
 const char *const k_cvd_name[COLOUR_VISION_COUNT] = {"Off", "Protanopia", "Deuteranopia", "Tritanopia"};
 const char *const k_cvd_desc[COLOUR_VISION_COUNT] = {
@@ -187,8 +229,8 @@ const char *const k_cvd_desc[COLOUR_VISION_COUNT] = {
 };
 constexpr int k_cvd_strength[] = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
 static_assert(k_cvd_strength[9] == COLOUR_VISION_STRENGTH_DEFAULT);
-const char *const k_wear_name[] = {"Fairy", "Peter Pan", "Hylian", "Hero", "Master", "Legend", "Dude, are you ok?"};
-const char *const k_wear_times[] = {"0x", "0.5x", "1x", "1.5x", "2x", "2.5x", "3x"};  // percent (Video > Haze)
+const char *const k_wear_name[] = {"Fairy", NULL, NULL, NULL, NULL, NULL, "Peter Pan", "Hylian", "Hero", "Master", "Legend", "Dude, are you ok?"};
+const char *const k_wear_times[] = {"0x", "0.12x", "0.17x", "0.2x", "0.25x", "0.33x", "0.5x", "1x", "1.5x", "2x", "2.5x", "3x"};  // percent (Video > Haze)
 // (shown with Potato first, the smallest: k_shadow_order maps a row index to settings.h SHADOW_*)
 const char *const k_shadow[] = {"Console (896)", "High (2048)", "Ultra (4096)", "Savage (8192)", "Potato (448)"};  // (SHADOW_*)
 const int k_shadow_order[] = {SHADOW_POTATO, SHADOW_CONSOLE, SHADOW_HIGH, SHADOW_ULTRA, SHADOW_EXTREME};
@@ -198,6 +240,7 @@ const char *const k_icons[] = {"Automatic", "Keyboard", "Xbox", "PlayStation", "
 const char *const k_button_layout[BUTTON_LAYOUT_COUNT] = {
     "Automatic", "Nintendo", "Swap A / B", "Xbox", "Swap X / Y", "GameCube"
 };  // (BUTTON_LAYOUT_*)
+const char *const k_rstick_rot[RSTICK_ROT_COUNT] = {"Off", "90 deg CW", "180 deg", "90 deg CCW"};  // (RSTICK_ROT_*)
 static int fps_at(int x) { const int *l; fps_choices(&l); return l[x]; }  // frame rate (0: Off, no limit)
 static int fps_count() { const int *l; return fps_choices(&l); }
 static int fps_default_index() {
@@ -221,6 +264,8 @@ static_assert(k_motion_sens[MOTION_SENS_DEFAULT] == 100);
 constexpr int k_damage[] = DAMAGE_CHOICES;  // Accessibility's damage multipliers, %
 constexpr int DAMAGE_DEFAULT = 3;
 static_assert(k_damage[DAMAGE_DEFAULT] == 100);
+constexpr int k_dodge_window[] = PERFECT_DODGE_WINDOW_CHOICES;  // Accessibility's perfect dodge window, %
+constexpr int k_guard_window[] = PERFECT_GUARD_WINDOW_CHOICES;  // Accessibility's perfect guard window, %
 constexpr int k_fov[] = FOV_CHOICES;  // field of view, % of the game's own
 constexpr int FOV_DEFAULT_INDEX = 3;
 static_assert(k_fov[FOV_DEFAULT_INDEX] == 100);
@@ -394,17 +439,31 @@ void build_items(void) {
     // Video (fullscreen and the window size are applied by the window loop: menu.mm)
     // Graphics preset (settings.c k_gpreset): sets rows of the Advanced page; "Custom"
     // (settings matching no preset) is shown, never picked
-    Item gp = choice(P_VIDEO, "Graphics preset", "Potato: for weak PCs. Original: as on the console. High and Savage: further and sharper.",
-                     [](const Item &) { return graphics_preset_count() + 1; },
-                     [](const Item &, int x) { return tr(x < graphics_preset_count() ? g_gpreset_names[x] : "Custom"); },
-                     [](const Item &) {
-                         int p = graphics_preset_current();
-                         return p < 0 ? graphics_preset_count() : p;
+    Item gp = choice(P_VIDEO, "Graphics preset", "Potato: for weak PCs. Original: as on the console. High and Savage: further and sharper. RT: with ray tracing.",
+                     [](const Item &) { return graphics_preset_count(rtr_started_with()) + 1; },
+                     [](const Item &, int x) {
+                         int k = rtr_started_with();
+                         return tr(x < graphics_preset_count(k) ? g_gpreset_names[graphics_preset_id(x, k)] : "Custom");
                      },
-                     [](const Item &, int x) { graphics_preset_apply(x); }, GPRESET_ORIGINAL);
-    gp.value_off = [](const Item &, int x) { return x >= graphics_preset_count(); };
+                     [](const Item &) {
+                         int k = rtr_started_with(), p = graphics_preset_row(graphics_preset_current(), k);
+                         return p < 0 ? graphics_preset_count(k) : p;
+                     },
+                     [](const Item &, int x) { graphics_preset_apply(graphics_preset_id(x, rtr_started_with())); }, GPRESET_ORIGINAL);
+    // (in game only the presets of the kind the game started with: ray tracing is turned on or off on the start screen,
+    //  and one of the other kind changed nothing until a later start, #1363)
+    gp.value_off = [](const Item &, int x) { return x >= graphics_preset_count(rtr_started_with()); };
+    gp.reset = [](const Item &) { graphics_preset_apply(rtr_started_with() ? GPRESET_CONSOLE_RT : GPRESET_ORIGINAL); };
+    gp.desc_fn = [](const Item &it) {
+        return tr(rtr_supported() ? "Potato: for weak PCs. Original: as on the console. High and Savage: further and sharper. RT: set on the start screen."
+                                  : it.desc);
+    };
     v.push_back(gp);
     v.push_back(button(P_VIDEO, "Advanced options", "Draw distance, upscaler, anti-aliasing, shadows, bloom and more.", "Open", A_PAGE, P_VIDEO_ADV));
+    v.push_back(toggle(P_VIDEO, "Transparent graphics menu",
+                       "Keep the game visible behind the in-game menu while adjusting Video, Colour, and HDR settings.",
+                       [](const Item &) { return (int)g_settings.transparent_gfx_menu; },
+                       [](const Item &, int x) { g_settings.transparent_gfx_menu = x; }, 0));
     v.push_back(toggle(P_VIDEO, "Fullscreen", "Fills the screen. Also F11 or Alt+Enter.",
                        [](const Item &) { return (int)g_settings.fullscreen; },
                        [](const Item &, int x) { g_settings.fullscreen = x; menu_request_window_apply(); }, 0));
@@ -464,9 +523,9 @@ void build_items(void) {
     v.push_back(toggle(P_VIDEO, "Fill wide screens", "Shows more of the world on screens that aren't 16:9 (wider or taller), instead of bars.",
                        [](const Item &) { return (int)g_settings.wide_view; },
                        [](const Item &, int x) { g_settings.wide_view = x; }, 1));
-    v.push_back(toggle(P_VIDEO, "HUD at edges", "On windows taller than 16:9 with Fill wide screens, anchors the top and bottom HUD to the window edges.",
-                       [](const Item &) { return (int)g_settings.hud_edges; },
-                       [](const Item &, int x) { g_settings.hud_edges = x; }, 0));
+    v.push_back(toggle(P_VIDEO, "Cutscenes at 16:9", "Keeps in-engine cutscenes at 16:9 with bars instead of filling wider or taller screens.",
+                       [](const Item &) { return (int)g_settings.cutscenes_16_9; },
+                       [](const Item &, int x) { g_settings.cutscenes_16_9 = x; }, 0));
     v.push_back(choice(P_VIDEO, "Field of view", "How much the camera shows in play. Cutscenes keep their own.",
                        [](const Item &) { return N(k_fov); },
                        [](const Item &, int x) {
@@ -485,6 +544,9 @@ void build_items(void) {
                        [](const Item &, int x) { return tr(k_text_speed[x]); },
                        [](const Item &) { return g_settings.text_speed; },
                        [](const Item &, int x) { g_settings.text_speed = x; }, TEXT_SPEED_NORMAL));
+    v.push_back(toggle(P_GAMEPLAY, "HUD at edges", "On windows taller than 16:9 with Fill wide screens, anchors the top and bottom HUD to the window edges.",
+                       [](const Item &) { return (int)g_settings.hud_edges; },
+                       [](const Item &, int x) { g_settings.hud_edges = x; }, 0));
     v.push_back(choice(P_GAMEPLAY, "HUD size", "How big the hearts, stamina, minimap and the rest of the HUD are. Each part stays in its corner.",
                        [](const Item &) { return N(k_hud_size); },
                        [](const Item &, int x) {
@@ -494,6 +556,37 @@ void build_items(void) {
                        },
                        [](const Item &) { return nearest(k_hud_size, N(k_hud_size), (float)g_settings.hud_size); },
                        [](const Item &, int x) { g_settings.hud_size = k_hud_size[x]; }, HUD_SIZE_DEFAULT_INDEX));
+    v.push_back(toggle(P_GAMEPLAY, "Dynamic HUD", "Hides the HUD while exploring and shows it for 5 seconds when Link takes damage.",
+                       [](const Item &) { return (int)g_settings.dynamic_hud; },
+                       [](const Item &, int x) { g_settings.dynamic_hud = x; }, 0));
+    v.push_back(button(P_GAMEPLAY, "Hide HUD elements", "Hide individual parts of the HUD such as hearts, stamina, abilities, sensors, minimap or enemy health bars.", "Open", A_PAGE, P_HUD));
+    v.push_back(toggle(P_HUD, "Hide hearts", "Hides the heart containers on the HUD.",
+                       [](const Item &) { return (int)g_settings.hud_hide_hearts; },
+                       [](const Item &, int x) { g_settings.hud_hide_hearts = x; }, 0));
+    v.push_back(toggle(P_HUD, "Hide stamina wheel", "Hides the stamina wheel.",
+                       [](const Item &) { return (int)g_settings.hud_hide_stamina; },
+                       [](const Item &, int x) { g_settings.hud_hide_stamina = x; }, 0));
+    v.push_back(toggle(P_HUD, "Hide champion abilities", "Hides the champion ability icons under the hearts.",
+                       [](const Item &) { return (int)g_settings.hud_hide_abilities; },
+                       [](const Item &, int x) { g_settings.hud_hide_abilities = x; }, 0));
+    v.push_back(toggle(P_HUD, "Hide minimap", "Hides the minimap during play while keeping the full map.",
+                       [](const Item &) { return (int)g_settings.hud_hide_minimap; },
+                       [](const Item &, int x) { g_settings.hud_hide_minimap = x; }, 0));
+    v.push_back(toggle(P_HUD, "Hide sensors & weather", "Hides the Sheikah Sensor, sound meter, temperature gauge, weather and clock.",
+                       [](const Item &) { return (int)g_settings.hud_hide_sensors; },
+                       [](const Item &, int x) { g_settings.hud_hide_sensors = x; }, 0));
+    v.push_back(toggle(P_HUD, "Hide enemy health bars", "Hides enemy health bars.",
+                       [](const Item &) { return (int)g_settings.hud_hide_enemy_bars; },
+                       [](const Item &, int x) { g_settings.hud_hide_enemy_bars = x; }, 0));
+    v.push_back(toggle(P_HUD, "Hide enemy awareness", "Hides the enemy alert indicators (? and !) above enemies.",
+                       [](const Item &) { return (int)g_settings.hud_hide_awareness; },
+                       [](const Item &, int x) { g_settings.hud_hide_awareness = x; }, 0));
+    v.push_back(toggle(P_HUD, "Hide action prompts", "Hides the on-screen button prompts during play.",
+                       [](const Item &) { return (int)g_settings.hud_hide_prompts; },
+                       [](const Item &, int x) { g_settings.hud_hide_prompts = x; }, 0));
+    v.push_back(toggle(P_HUD, "Hide Master Mode emblem", "Hides the triforce emblem Master Mode shows on the HUD.",
+                       [](const Item &) { return (int)g_settings.hud_hide_master_mode; },
+                       [](const Item &, int x) { g_settings.hud_hide_master_mode = x; }, 0));
     v.push_back(choice(P_GAMEPLAY, "Menu cursor speed", "How fast the cursor and transitions move in menus, inventory, and the map.",
                        [](const Item &) { return N(k_menu_speed); },
                        [](const Item &, int x) {
@@ -539,9 +632,23 @@ void build_items(void) {
                        "always HDR. Off: always standard (SDR). HDR setting changes apply immediately; switching HDR "
                        "itself takes effect after a restart.",
                        [](const Item &) { return (int)HDR_COUNT; },
-                       [](const Item &, int x) { return tr(k_hdr[x]); },
+                       [](const Item &, int x) {
+                           static char buf[HDR_COUNT][48];
+                           if (x == g_settings.hdr) {
+                               snprintf(buf[x], sizeof buf[x], "%s  (%s)", tr(k_hdr[x]), vk_hdr_output_name());
+                               return (const char *)buf[x];
+                           }
+                           return tr(k_hdr[x]);
+                       },
                        [](const Item &) { return g_settings.hdr; },
                        [](const Item &, int x) { g_settings.hdr = x; }, HDR_AUTO));
+    v.back().desc_fn = [](const Item &it) {
+        static char buf[640];
+        char output[64];
+        snprintf(output, sizeof output, tr("Output: %s."), vk_hdr_output_name());
+        snprintf(buf, sizeof buf, "%s %s", tr(it.desc), output);
+        return (const char *)buf;
+    };
     size_t hdr_first = v.size();  // (the HDR settings below: greyed while HDR is Off, like Upscaler mode)
     std::vector<size_t> psy_rows;  // (the rows only the RenoDX PsychoV tone mapper uses)
     v.push_back(choice(P_HDR, "HDR tone mapper",
@@ -756,8 +863,8 @@ void build_items(void) {
                        },
                        [](const Item &, int x) { g_settings.hdr_vanilla_saturation = x; }, 100));
     v.push_back(choice(P_HDR, "HDR bloom strength",
-                       "How much glow around bright objects is kept. 100% is the game's own bloom; 0% removes it.",
-                       [](const Item &) { return 101; },
+                       "How much glow around bright objects is kept. 100% is the game's own bloom; above it, stronger; 0% removes it.",
+                       [](const Item &) { return 201; },
                        [](const Item &, int x) {
                            static char buf[32];
                            snprintf(buf, sizeof buf, "%d %%", x);
@@ -765,7 +872,7 @@ void build_items(void) {
                        },
                        [](const Item &) {
                            int v = g_settings.hdr_bloom;
-                           return v >= 0 && v <= 100 ? v : 100;
+                           return v >= 0 && v <= 200 ? v : 100;
                        },
                        [](const Item &, int x) { g_settings.hdr_bloom = x; }, 100));
     v.push_back(choice(P_HDR, "HDR gamut clamp",
@@ -824,6 +931,23 @@ void build_items(void) {
 #else
                        [](const Item &) { return settings_aa_row(); },
                        [](const Item &, int x) { settings_aa_row_set(x); }, AA_ROW_FXAA));
+    // Under an upscaler that smooths edges itself (rt_temporal_upscaler) the row has one value, that upscaler, greyed; the
+    // choice made before stays stored and comes back without it.
+    v.back().count = [](const Item &) { return rt_temporal_upscaler() ? 1 : N(k_aa); };
+    v.back().label = [](const Item &, int x) {
+        const char *u = rt_temporal_upscaler_name();
+        return tr(u ? u : k_aa[x]);
+    };
+    v.back().get = [](const Item &) { return rt_temporal_upscaler() ? 0 : settings_aa_row(); };
+    v.back().set = [](const Item &, int x) {
+        if (!rt_temporal_upscaler()) settings_aa_row_set(x);
+    };
+    v.back().value_off = [](const Item &, int) { return rt_temporal_upscaler(); };
+    v.back().reset = [](const Item &) { settings_aa_row_set(AA_ROW_FXAA); };  // (also under the upscaler)
+    v.back().desc_fn = [](const Item &) {  // (one line)
+        return rt_temporal_upscaler() ? tr("The upscaler already smooths edges, so this is off.")
+                                : tr("Smooths jagged edges. Best at a lower resolution.");
+    };
 #endif
     v.push_back(choice(P_VIDEO_ADV, "Upscaler", "Off: full resolution. AMD FSR 1: renders smaller, then upscales.",
                        [](const Item &) { return N(k_ups_value); }, ups_label,
@@ -832,7 +956,11 @@ void build_items(void) {
                                if (k_ups_value[i] == g_settings.upscaler) return i;
                            return 0;
                        },
-                       [](const Item &, int x) { g_settings.upscaler = k_ups_value[x]; }, UPS_DEFAULT));
+                       [](const Item &, int x) {
+                           g_settings.upscaler = k_ups_value[x];
+                           render_scale_fit();  // (FSR 3 / 4, XeSS, DLSS: up to 100%)
+                       },
+                       UPS_DEFAULT));
     v.back().value_off = [](const Item &, int x) { return !upscaler_available(k_ups_value[x]); };
     v.back().desc_fn = [](const Item &) {  // (one line)
         return g_settings.upscaler == UPSCALE_FSR4 ? tr("AMD FSR 4: renders smaller, then rebuilds detail with machine learning.")
@@ -845,15 +973,25 @@ void build_items(void) {
     // before stays stored and comes back with an upscaler.
     Item mode = choice(P_VIDEO_ADV, "Upscaler mode", "",
                        [](const Item &) {
-                           return g_settings.upscaler == UPSCALE_OFF ? 1 : upscale_mode_count() - upscale_mode_base();
+                           return upscaler_modes_on() ? upscale_mode_count() - upscale_mode_base() : 1;
                        },
                        [](const Item &, int x) {
-                           if (g_settings.upscaler == UPSCALE_OFF) return tr("Off");
-                           const char *name = k_modes[k_modes_order[x + upscale_mode_base()]];
-                           return upscale_modes_available() ? tr(name) : soon(name);
+                           static char buf[8][96];
+                           if (!upscaler_modes_on()) return tr("Off");
+                           const char *name = upscale_mode_name(k_modes_order[x + upscale_mode_base()]);
+                           if (!upscale_modes_available()) return soon(name);
+                           int rw, rh, bw, bh;
+                           if (x < 0 || x >= 8 || !upscale_mode_pixels(k_modes_order[x + upscale_mode_base()],
+                                                                      &rw, &rh, &bw, &bh))
+                               return tr(name);
+                           if (rw == bw && rh == bh)
+                               snprintf(buf[x], sizeof buf[x], "%s  (%d x %d)", tr(name), rw, rh);
+                           else
+                               snprintf(buf[x], sizeof buf[x], "%s  (%d x %d / %d x %d)", tr(name), rw, rh, bw, bh);
+                           return (const char *)buf[x];
                        },
                        [](const Item &) {
-                           if (g_settings.upscaler == UPSCALE_OFF) return 0;
+                           if (!upscaler_modes_on()) return 0;
                            int base = upscale_mode_base(), end = upscale_mode_count();
                            int q = (g_settings.upscale_quality == UPQ_NATIVE && base)
                                        ? (int)UPQ_QUALITY
@@ -863,20 +1001,24 @@ void build_items(void) {
                            return 0;
                        },
                        [](const Item &, int x) {
-                           if (g_settings.upscaler != UPSCALE_OFF)
-                               g_settings.upscale_quality = k_modes_order[x + upscale_mode_base()];
+                           if (upscaler_modes_on())
+                               g_settings.upscale_quality = k_modes_order[x + upscale_mode_base()], render_scale_fit();
                        },
                        2);
     mode.value_off = [](const Item &, int x) {
-        return !upscale_modes_available() || g_settings.upscaler == UPSCALE_OFF ||
-               !upscale_mode_offered(k_modes_order[x + upscale_mode_base()]);
+        if (!upscaler_modes_on()) return true;
+        return !upscale_mode_offered(k_modes_order[x + upscale_mode_base()]);
     };
     mode.reset = [](const Item &) { g_settings.upscale_quality = UPQ_QUALITY; };  // (also while Off)
     mode.desc_fn = [](const Item &) {
         // (one line: the game's description pane is one English line wide)
-        return !upscale_modes_available()           ? tr("Renders smaller, then upscales. Coming in a later version.")
-               : g_settings.upscaler == UPSCALE_OFF ? tr("Only with an upscaler: choose one above first.")
-                                                    : tr("Ultra Quality is the sharpest, Ultra Performance the fastest.");
+        static char line[160];
+        int rw, rh, bw, bh;
+        if (!upscaler_modes_on()) return tr("Only with an upscaler: choose one above first.");
+        if (!upscale_mode_pixels(g_settings.upscale_quality, &rw, &rh, &bw, &bh))
+            return tr("Ultra Quality is the sharpest, Ultra Performance the fastest.");
+        snprintf(line, sizeof line, tr("Renders at %d x %d of the %d x %d window."), rw, rh, bw, bh);
+        return (const char *)line;
     };
     v.push_back(mode);
     // supersampling (nvn/output_scale.c): applies at once
@@ -886,21 +1028,91 @@ void build_items(void) {
                            static const char *const r[] = {"50%", "75%", "100%", "125%", "150%", "200%"};
                            return r[x];
                        },
-                       [](const Item &) { return g_settings.render_scale; },
-                       [](const Item &, int x) { g_settings.render_scale = x; }, RSCALE_100));
+                       [](const Item &) {
+                           render_scale_fit();  // (a value stored before shows as the 100% it runs at)
+                           return g_settings.render_scale;
+                       },
+                       [](const Item &, int x) { g_settings.render_scale = x, render_scale_chosen(); }, RSCALE_100));
+    // (FSR 3 / 4, XeSS, DLSS: up to 100%, in Native and DLAA 100%)
+    v.back().value_off = [](const Item &, int x) { return !render_scale_offered(x); };
+    v.back().desc_fn = [](const Item &) {  // (one line)
+        return !rt_temporal_upscaler() ? tr("Below 100%: faster, blurrier. Above 100%: renders bigger, then shrinks to the window. Smoothest edges.")
+             : upscale_quality_now() == UPQ_NATIVE ? tr("Always 100% in Native and DLAA modes.")
+                                                   : tr("Up to 100% while FSR 3, FSR 4, XeSS or DLSS is on.");
+    };
 #ifndef SW_METAL
     // the game's own FXAA (vulkan/exec.c fxaa_patch)
     // the wet lighting passes' sun glare (maxwell/translate.c maxwell_wet_lighting): their translations, made at the start
     v.push_back(toggle(P_VIDEO_ADV, "Wet grass fix", "Tames the white glare on grass and roofs in rain with the sun out. From the next start.",
                        [](const Item &) { return (int)g_settings.wet_fix; },
                        [](const Item &, int x) { g_settings.wet_fix = x; }, 0));
+    // the night sky's stars (maxwell/translate.c maxwell_stars): their translations, made at the start
+    v.push_back(choice(P_VIDEO_ADV, "Stars", "How bright the night sky's stars are. Original: as the game draws them. From the next start.",
+                       [](const Item &) { return (int)STARS_COUNT; },
+                       [](const Item &, int x) {
+                           static const char *const stars[STARS_COUNT] = {"Original", "Bright", "Brighter", "Brightest"};
+                           return tr(stars[x >= 0 && x < STARS_COUNT ? x : 0]);
+                       },
+                       [](const Item &) { return g_settings.stars >= 0 && g_settings.stars < STARS_COUNT ? g_settings.stars : 0; },
+                       [](const Item &, int x) { g_settings.stars = x; }, STARS_BRIGHTEST));
+    {   // Ray tracing (vulkan/raytrace.c): the switch and the effects from the next start (the game's passes' translations
+        // are made then, and the resolution with them), the samples and the distance at once. Greyed where the graphics card can't, and under the switch.
+        size_t first = v.size();
+        v.push_back(toggle(P_VIDEO_ADV, "Ray tracing", "Traces rays for the effects below. Needs a graphics card with ray tracing; heavy. From the next start.",
+                           [](const Item &) { return (int)g_settings.rt; }, [](const Item &, int x) { g_settings.rt = x; }, 0));
+        v.push_back(toggle(P_VIDEO_ADV, "Ray-traced shadows", "The sun's shadows traced: sharp where things touch, soft further away. From the next start.",
+                           [](const Item &) { return (int)g_settings.rt_shadows; }, [](const Item &, int x) { g_settings.rt_shadows = x; }, 1));
+        v.push_back(toggle(P_VIDEO_ADV, "Ray-traced reflections", "Water reflects the world around it, and Link. From the next start.",
+                           [](const Item &) { return (int)g_settings.rt_reflections; }, [](const Item &, int x) { g_settings.rt_reflections = x; }, 1));
+        v.push_back(toggle(P_VIDEO_ADV, "Reflections on opaque surfaces", "Shiny materials the game gives no reflection, such as metal gear, reflect what is around them. Turning it on: from the next start.",
+                           [](const Item &) { return (int)g_settings.rt_opaque; }, [](const Item &, int x) { g_settings.rt_opaque = x; }, 1));
+        v.push_back(toggle(P_VIDEO_ADV, "Ray-traced indirect light", "Light bounces off nearby surfaces: sunlit walls and ground tint and brighten the shade around them. Turning it on: from the next start.",
+                           [](const Item &) { return (int)g_settings.rt_indirect; }, [](const Item &, int x) { g_settings.rt_indirect = x; }, 1));
+        v.push_back(toggle(P_VIDEO_ADV, "Off-screen reflections", "Also reflects what the camera saw before and no longer shows. About 170 MB of video memory. Turning it on: from the next start.",
+                           [](const Item &) { return (int)g_settings.rt_offscreen; }, [](const Item &, int x) { g_settings.rt_offscreen = x; }, 1));
+        v.push_back(choice(P_VIDEO_ADV, "Ray tracing samples", "Rays per pixel for the traced shadows and reflections. More: smoother, slower.",
+                           [](const Item &) { return 4; },
+                           [](const Item &, int x) {
+                               static const char *const n[4] = {"1", "2", "4", "8"};
+                               return n[x >= 0 && x < 4 ? x : 2];
+                           },
+                           [](const Item &) { return g_settings.rt_samples >= 0 && g_settings.rt_samples < 4 ? g_settings.rt_samples : 2; },
+                           [](const Item &, int x) { g_settings.rt_samples = x; }, 2));
+        v.push_back(choice(P_VIDEO_ADV, "Ray tracing resolution", "The size the reflections are traced at. Full size: sharper, with four times the rays. From the next start.",
+                           [](const Item &) { return 2; },
+                           [](const Item &, int x) {
+                               static const char *const n[2] = {"Half size", "Full size"};
+                               return tr(n[x == 1 ? 1 : 0]);
+                           },
+                           [](const Item &) { return g_settings.rt_resolution == 1 ? 1 : 0; },
+                           [](const Item &, int x) { g_settings.rt_resolution = x == 1; }, 0));
+        v.push_back(choice(P_VIDEO_ADV, "Ray tracing distance", "How far from the camera the effects are traced. Beyond it, the game's own shadows and reflections. Nearer: faster.",
+                           [](const Item &) { return 3; },
+                           [](const Item &, int x) {
+                               static const char *const n[3] = {"Near", "Medium", "Far"};
+                               return tr(n[x >= 0 && x < 3 ? x : 2]);
+                           },
+                           [](const Item &) { return g_settings.rt_distance >= 0 && g_settings.rt_distance < 3 ? g_settings.rt_distance : 2; },
+                           [](const Item &, int x) { g_settings.rt_distance = x; }, 2));
+        // In game every row is greyed: the game runs with ray tracing as it started, and what a row would change (the
+        // switch, an effect from the next start) only took effect at a later start, when nobody linked it to the slower
+        // frame rate any more (#1363). They are changed on the Savage Wind start screen (Quit game > Start screen).
+        for (size_t i = first; i < v.size(); i++) {
+            v[i].value_off = [](const Item &, int) { return true; };
+            v[i].reset = [](const Item &) {};  // (nor "reset to defaults")
+            v[i].desc_fn = [](const Item &) {
+                return tr(rtr_supported() ? "Ray tracing is changed on the Savage Wind start screen, with the game closed."
+                                          : "Your graphics card doesn't support ray tracing.");
+            };
+        }
+    }
     // Anisotropic filtering and sharpening (Vulkan: vulkan/textures.c sampler_aniso, vulkan/exec.c scene_post)
     v.push_back(choice(P_VIDEO_ADV, "Anisotropic filtering", "Sharper ground and paths at a distance. Off: as on the console.",
                        [](const Item &) { return N(k_aniso); },
                        [](const Item &, int x) { return x ? k_aniso[x] : tr("Off"); },
                        [](const Item &) { return g_settings.anisotropy; },
                        [](const Item &, int x) { g_settings.anisotropy = x; }, 1));
-    v.push_back(choice(P_VIDEO_ADV, "Texture sharpness", "Sharpens textures by biasing mipmap levels. Sharp (-0.5), Sharper (-1.0).",
+    v.push_back(choice(P_VIDEO_ADV, "Texture sharpness", "Sharpens textures by biasing mipmap levels. Sharp (-0.5), Sharper (-1.0), Ultra (-1.5).",
                        [](const Item &) { return N(k_tex_lod); },
                        [](const Item &, int x) { return tr(k_tex_lod[x]); },
                        [](const Item &) { return g_settings.tex_lod_bias; },
@@ -914,18 +1126,57 @@ void build_items(void) {
                        },
                        [](const Item &) { return g_settings.sharpening; },
                        [](const Item &, int x) { g_settings.sharpening = x; }, 0));
-    // AMD FSR 3 frame generation (vulkan/framegen.cpp)
-    Item fg = toggle(P_VIDEO_ADV, "Frame generation (AMD FSR 3)", "Twice the frames on screen. Adds a little delay.",
-                     [](const Item &) { return (int)g_settings.frame_gen; },
-                     [](const Item &, int x) { g_settings.frame_gen = x; }, 0);
-    fg.desc_fn = [](const Item &) {
+    // Frame generation: AMD FSR 3 (vulkan/framegen.cpp) or NVIDIA DLSS (vulkan/dlss.c, greyed where it can't run)
+    v.push_back(choice(P_VIDEO_ADV, "Frame generation", "Twice the frames on screen. Adds a little delay.",
+                       [](const Item &) { return (int)FG_COUNT; },
+                       [](const Item &, int x) {
+                           static const char *const k_fg[FG_COUNT] = {"Off", "AMD FSR 3", "NVIDIA DLSS"};
+                           return tr(k_fg[x]);
+                       },
+                       [](const Item &) { return g_settings.frame_gen; },
+                       [](const Item &, int x) { g_settings.frame_gen = x; }, FG_OFF));
+    v.back().value_off = [](const Item &, int x) { return !frame_gen_available(x); };
+    v.back().desc_fn = [](const Item &) {
         if (dynamic_fg_no_gain())
             return tr("No net gain here: the upscaler's Dynamic mode would switch this off.");
         if (dynamic_fg_disabled())
             return tr("The upscaler's Dynamic mode switched this off: no net gain.");
+        if (frame_gen_hdr_sdr())  // (runtime/nvn/vulkan/device.c: its frames are 8-bit)
+            return tr("Twice the frames on screen. Adds a little delay. With HDR output, the picture is SDR's while this "
+                      "is on: HDR's brighter highlights need it off.");
         return tr("Twice the frames on screen. Adds a little delay.");
     };
-    v.push_back(fg);
+    // DLSS's multi frame generation (3x, 4x where the GPU makes that many)
+    v.push_back(choice(P_VIDEO_ADV, "Frame generation multiplier", "NVIDIA DLSS: frames on screen for each drawn.",
+                       [](const Item &) { return FG_MULT_MAX - FG_MULT_MIN + 1; },
+                       [](const Item &, int x) {
+                           static const char *const k_mult[] = {"2x", "3x", "4x"};
+                           return tr(k_mult[x]);
+                       },
+                       [](const Item &) {
+                           return (g_settings.frame_gen_mult >= FG_MULT_MIN ? g_settings.frame_gen_mult : FG_MULT_MIN) -
+                                  FG_MULT_MIN;
+                       },
+                       [](const Item &, int x) { g_settings.frame_gen_mult = FG_MULT_MIN + x; }, 0));
+    v.back().value_off = [](const Item &, int x) {
+        return g_settings.frame_gen != FG_DLSS ? x != 0 : !frame_gen_mult_available(FG_DLSS, FG_MULT_MIN + x);
+    };
+    // NVIDIA Reflex (vulkan/reflex.c): greyed where the driver has no VK_NV_low_latency2
+    v.push_back(choice(P_VIDEO_ADV, "NVIDIA Reflex",
+                       "Less delay between the controls and the screen. Frame times can be less even, most with frame generation.",
+                       [](const Item &) { return (int)REFLEX_COUNT; },
+                       [](const Item &, int x) {
+                           static const char *const k_reflex[REFLEX_COUNT] = {"Off", "On", "On + Boost"};
+                           return tr(k_reflex[x]);
+                       },
+                       [](const Item &) { return g_settings.reflex; },
+                       [](const Item &, int x) { g_settings.reflex = x; }, REFLEX_OFF));
+    v.back().value_off = [](const Item &, int x) { return x != REFLEX_OFF && !reflex_available(); };
+    v.back().desc_fn = [](const Item &) {
+        return reflex_available() ? tr("Less delay between the controls and the screen. Frame times can be less even, most "
+                                       "with frame generation.")
+                                  : tr("Your graphics card or driver doesn't offer NVIDIA Reflex.");
+    };
 #endif
     v.push_back(toggle(P_VIDEO_ADV, "Asynchronous shaders", "On: no stutter, but some effects appear late.",
                        [](const Item &) { return (int)g_settings.async_shaders; },
@@ -946,12 +1197,46 @@ void build_items(void) {
     v.push_back(toggle(P_VIDEO_ADV, "Depth of field", "Blurs the far distance. Off: sharp out to the horizon.",
                        [](const Item &) { return (int)g_settings.depth_of_field; },
                        [](const Item &, int x) { g_settings.depth_of_field = x; }, 1));
+    v.push_back(toggle(P_VIDEO_ADV, "Map zoom blur", "Blurs the map for a moment when it opens and after each zoom. Off: sharp straight away.",
+                       [](const Item &) { return (int)g_settings.map_zoom_blur; },
+                       [](const Item &, int x) { g_settings.map_zoom_blur = x; }, 1));
+    v.push_back(toggle(P_VIDEO_ADV, "Ambient occlusion", "Soft contact shadows in corners and foliage. Off: cleaner, faster.",
+                       [](const Item &) { return (int)g_settings.ambient_occlusion; },
+                       [](const Item &, int x) { g_settings.ambient_occlusion = x; }, 1));
+    v.push_back(toggle(P_VIDEO_ADV, "Finer ambient occlusion", "Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.",
+                       [](const Item &) { return (int)g_settings.finer_ao; },
+                       [](const Item &, int x) { g_settings.finer_ao = x; }, 0));
+    // sun contact shadows (vulkan/contact.c): percent strength; the ini takes any value, the row the nearest of three
+    v.push_back(choice(P_VIDEO_ADV, "Sun contact shadows", "Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.",
+                       [](const Item &) { return 3; },
+                       [](const Item &, int x) {
+                           static const char *const n[3] = {"Off", "50%", "100%"};
+                           return x == 1 || x == 2 ? n[x] : tr(n[0]);
+                       },
+                       [](const Item &) { return g_settings.contact_shadows <= 0 ? 0 : g_settings.contact_shadows < 75 ? 1 : 2; },
+                       [](const Item &, int x) { g_settings.contact_shadows = x == 2 ? 100 : x == 1 ? 50 : 0; }, 0));
     v.push_back(toggle(P_VIDEO_ADV, "Grass", "Grass blades and ground cover. Off: bare terrain, faster.",
                        [](const Item &) { return (int)g_settings.grass; },
                        [](const Item &, int x) { g_settings.grass = x; }, 1));
+    v.push_back(toggle(P_VIDEO_ADV, "Ground cover", "Distant grass ground-cover layer. Off: keeps near grass blades only.",
+                       [](const Item &) { return (int)g_settings.grass_quads; },
+                       [](const Item &, int x) { g_settings.grass_quads = x; }, 1));
+    v.push_back(choice(P_VIDEO_ADV, "Grass distance", "How far out grass blades are drawn. High reaches about 2.45x independently of Draw distance.",
+                       [](const Item &) { return N(k_grass_dist); }, [](const Item &, int x) { return tr(k_grass_dist[x]); },
+                       [](const Item &) { return g_settings.grass_distance >= 0 && g_settings.grass_distance < GRASS_DIST_COUNT ? g_settings.grass_distance : 0; },
+                       [](const Item &, int x) { g_settings.grass_distance = x; }, 0));
     v.push_back(toggle(P_VIDEO_ADV, "Lens flare", "Sun glare and lens flare. Off: no sun flare.",
                        [](const Item &) { return (int)g_settings.lens_flare; },
                        [](const Item &, int x) { g_settings.lens_flare = x; }, 1));
+    v.push_back(toggle(P_VIDEO_ADV, "Light shafts", "Beams of sunlight through trees and openings. Off: no beams.",
+                       [](const Item &) { return (int)g_settings.light_shafts; },
+                       [](const Item &, int x) { g_settings.light_shafts = x; }, 1));
+    v.push_back(toggle(P_VIDEO_ADV, "Lamp and torch light", "The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.",
+                       [](const Item &) { return (int)g_settings.local_lights; },
+                       [](const Item &, int x) { g_settings.local_lights = x; }, 1));
+    v.push_back(toggle(P_VIDEO_ADV, "Tone mapper", "Filmic tone mapping and colour grade. Off: raw linear output without highlight compression.",
+                       [](const Item &) { return (int)g_settings.tone_mapper; },
+                       [](const Item &, int x) { g_settings.tone_mapper = x; }, 1));
     if (gamelib_compat())  // (runtime/gamelib.h: a CPU without FMA instructions; simd.h simd_fma_unfused)
         v.push_back(toggle(P_VIDEO_ADV, "Fast math", "Your CPU has no FMA instructions. On: faster, some results round a tiny bit differently from the console.",
                            [](const Item &) { return (int)g_settings.fast_fma; },
@@ -964,7 +1249,7 @@ void build_items(void) {
                            [](const Item &) { return g_settings.scene_copies >= 0 && g_settings.scene_copies < SCENE_COPIES_COUNT ? g_settings.scene_copies : 0; },
                            [](const Item &, int x) { g_settings.scene_copies = x; }, SCENE_COPIES_AUTO));
 #endif
-    v.push_back(choice(P_VIDEO_ADV, "Haze", "How hazy the air is. Lower: clearer distances. From the next start.",
+    v.push_back(choice(P_VIDEO_ADV, "Haze", "How hazy the air is. Lower: clearer distances; above 100%: denser atmosphere. From the next start.",
                        [](const Item &) { return N(k_haze); },
                        [](const Item &, int x) {
                            static std::string s;
@@ -972,7 +1257,7 @@ void build_items(void) {
                            return s.c_str();
                        },
                        [](const Item &) { return nearest(k_haze, N(k_haze), (float)g_settings.haze); },
-                       [](const Item &, int x) { g_settings.haze = k_haze[x]; }, N(k_haze) - 1));
+                       [](const Item &, int x) { g_settings.haze = k_haze[x]; }, 2));
     v.push_back(button(P_VIDEO_ADV, "HDR options", "HDR on or off, brightness, the tone mapper, colour and presets.",
                        "Open", A_PAGE, P_HDR));
     // the game's font sheets enlarged (runtime/nvn/text_upscale.c): read when the game starts
@@ -1056,6 +1341,41 @@ void build_items(void) {
 #endif
 
     // Gameplay
+    v.push_back(toggle(P_GAMEPLAY, "Keep crouch after camera",
+                       "Return to crouching after closing the Camera rune if you were crouched when opening it.",
+                       [](const Item &) { return (int)g_settings.camera_keep_stealth; },
+                       [](const Item &, int x) { g_settings.camera_keep_stealth = x; }, 0));
+    v.push_back(choice(P_GAMEPLAY, "Day/night cycle length", "Real time for a full day and night while the in-game clock runs.",
+                       [](const Item &) -> int { return DAY_CYCLE_MAX; },
+                       [](const Item &, int x) {
+                           static char label[32];
+                           snprintf(label, sizeof label, tr("%d min"), 24 * (x + 1));
+                           return (const char *)label;
+                       },
+                       [](const Item &) { return g_settings.day_cycle_length - 1; },
+                       [](const Item &, int x) { g_settings.day_cycle_length = x + 1; }, DAY_CYCLE_DEFAULT - 1));
+
+    static const char *const frequency[] = {"Normal", "Less", "More", "Never", "Always"};
+    static const char *const intensity[] = {"Normal", "Lighter", "Heavier"};
+    v.push_back(choice(P_GAMEPLAY, "Rain frequency",
+                       "How often regular rain falls in regions where it can rain. Thunderstorms have their own setting, and fixed or scripted weather always takes precedence (for example, the desert stays dry).",
+                       [](const Item &) { return N(frequency); },
+                       [](const Item &, int x) { return tr(frequency[x]); },
+                       [](const Item &) { return g_settings.rain_frequency; },
+                       [](const Item &, int x) { settings_set_weather_forecast_option(&g_settings.rain_frequency, x); }, FORECAST_NORMAL));
+    v.push_back(choice(P_GAMEPLAY, "Thunderstorm frequency",
+                       "How often thunderstorms occur in regions where they can happen. Fixed and scripted weather always take precedence.",
+                       [](const Item &) { return N(frequency); },
+                       [](const Item &, int x) { return tr(frequency[x]); },
+                       [](const Item &) { return g_settings.storm_frequency; },
+                       [](const Item &, int x) { settings_set_weather_forecast_option(&g_settings.storm_frequency, x); }, FORECAST_NORMAL));
+    v.push_back(choice(P_GAMEPLAY, "Rain intensity",
+                       "Controls how often regular rain is a light shower or a heavy downpour. Does not affect thunderstorms.",
+                       [](const Item &) { return N(intensity); },
+                       [](const Item &, int x) { return tr(intensity[x]); },
+                       [](const Item &) { return g_settings.rain_intensity; },
+                       [](const Item &, int x) { settings_set_weather_forecast_option(&g_settings.rain_intensity, x); }, RAIN_NORMAL));
+
     v.push_back(toggle(P_GAMEPLAY, "Quick inventory sorting",
                        "Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_sort; },
@@ -1071,10 +1391,60 @@ void build_items(void) {
                        "Discord app on this computer only, and nothing runs while it is off.",
                        [](const Item &) { return (int)g_settings.discord_rpc; },
                        [](const Item &, int x) { g_settings.discord_rpc = x; }, 0));
-    v.push_back(toggle(P_GAMEPLAY, "Quick inventory replacement",
-                       "Choose equipment to drop when its inventory is full, then receive the new item. Requires game version 1.9.0.",
-                       [](const Item &) { return (int)g_settings.quick_replace; },
-                       [](const Item &, int x) { g_settings.quick_replace = x; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Achievements",
+                       "Track achievements as you play, show unlock pop-ups, and grant their item rewards.",
+                       [](const Item &) { return (int)g_settings.achievements; },
+                       [](const Item &, int x) {
+                           g_settings.achievements = x != 0;
+                           ach_set_enabled(g_settings.achievements);
+                       },
+                       0));
+    v.push_back(toggle(P_GAMEPLAY, "Quick replacement from chests",
+                       "Choose equipment to drop when its inventory is full after opening a chest, then receive the new item. Requires game version 1.9.0.",
+                       [](const Item &) { return (int)g_settings.quick_replace_chests; },
+                       [](const Item &, int x) { g_settings.quick_replace_chests = x; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Quick replacement from ground",
+                       "Choose equipment to drop when its inventory is full while picking up loose gear, then receive the new item. Requires game version 1.9.0.",
+                       [](const Item &) { return (int)g_settings.quick_replace_ground; },
+                       [](const Item &, int x) { g_settings.quick_replace_ground = x; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Achievement rewards",
+                       "Some achievements give items, once for each playthrough.",
+                       [](const Item &) { return (int)g_settings.achievement_rewards; },
+                       [](const Item &, int x) {
+                           if (g_settings.achievements) g_settings.achievement_rewards = x != 0;
+                       },
+                       0));
+    v.back().value_off = [](const Item &, int) { return !g_settings.achievements; };
+    v.push_back(toggle(P_GAMEPLAY, "Autosave after an achievement",
+                       "Asks the game for an autosave when an achievement unlocks, so it and its reward are saved. Waits until a fight is over; the game skips it where it never autosaves.",
+                       [](const Item &) { return (int)g_settings.autosave_achievements; },
+                       [](const Item &, int x) {
+                           if (g_settings.achievements) g_settings.autosave_achievements = x != 0;
+                       },
+                       0));
+    v.back().value_off = [](const Item &, int) { return !g_settings.achievements; };
+    v.push_back(choice(P_GAMEPLAY, "Achievement popup style",
+                       "Visual style and corner placement for achievement notifications.",
+                       [](const Item &) { return (int)ACH_POPUP_COUNT; },
+                       [](const Item &, int x) { return tr(k_ach_popup_styles[x]); },
+                       [](const Item &) {
+                           int s = g_settings.ach_popup_style;
+                           return s >= 0 && s < ACH_POPUP_COUNT ? s : ACH_POPUP_CLASSIC;
+                       },
+                       [](const Item &, int x) { g_settings.ach_popup_style = x; }, ACH_POPUP_CLASSIC));
+    v.push_back(toggle(P_GAMEPLAY, "Achievement progress popups",
+                       "Show a brief notification when progress increases on a multi-step achievement.",
+                       [](const Item &) { return (int)g_settings.ach_progress_popups; },
+                       [](const Item &, int x) { g_settings.ach_progress_popups = x != 0; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Manual achievement reward claim",
+                       "Claim unlocked achievement rewards from the Achievements tab instead of granting them automatically.",
+                       [](const Item &) { return (int)g_settings.manual_reward_claim; },
+                       [](const Item &, int x) { g_settings.manual_reward_claim = x != 0; }, 0));
+
+    v.push_back(toggle(P_GAMEPLAY, "Show the map completion rate",
+                       "The map's completion percentage shows before the game is cleared.",
+                       [](const Item &) { return (int)g_settings.map_clear_rate; },
+                       [](const Item &, int x) { g_settings.map_clear_rate = x; }, 0));
 
     // Audio
     v.push_back(choice(P_AUDIO, "Volume", "The game's volume. 100% is its own level.",
@@ -1097,6 +1467,18 @@ void build_items(void) {
                        [](const Item &) { return (int)lroundf(g_settings.shrine_sensor_volume / 10.0f); },
                        [](const Item &, int x) {
                            g_settings.shrine_sensor_volume = x * 10;
+                       }, 10));
+    v.push_back(choice(P_AUDIO, "Music volume",
+                       "Volume of the game's music. Sound effects and voices keep their volume. 0% turns the music off.",
+                       [](const Item &) { return 11; },
+                       [](const Item &, int x) {
+                           static std::string s;
+                           s = x ? pct(x * 10) : std::string(tr("Off"));
+                           return s.c_str();
+                       },
+                       [](const Item &) { return (int)lroundf(g_settings.music_volume / 10.0f); },
+                       [](const Item &, int x) {
+                           g_settings.music_volume = x * 10;
                        }, 10));
     v.push_back(choice(P_AUDIO, "Audio output", "Stereo, 5.1 surround speakers, or 3D spatial sound for headphones. Surround 5.1 is untested on real 5.1 speakers.",
                        [](const Item &) { return (int)AUDIO_OUT_COUNT; },
@@ -1139,6 +1521,19 @@ void build_items(void) {
                        "d-pad down saves a picture in the screenshots folder.",
                        [](const Item &) { return (int)g_settings.freecam_sticks; },
                        [](const Item &, int x) { g_settings.freecam_sticks = x; }, 1));
+    v.push_back(toggle(P_CONTROLS, "Guide button opens menu",
+                       "Let the controller's Guide / Home button open the Savage Wind menu. Turn off on Steam Deck or "
+                       "Steam Input if it opens the Steam menu at the same time; F1, Esc and Back + Start still open this menu.",
+                       [](const Item &) { return (int)g_settings.guide_menu_button; },
+                       [](const Item &, int x) { g_settings.guide_menu_button = x; }, 1));
+    v.push_back(toggle(P_CONTROLS, "Allow Controller in background",
+                       "Allow Controller use when the game is in the background",
+                       [](const Item &) { return (int)g_settings.controller_unfocused; },
+                       [](const Item &, int x) { g_settings.controller_unfocused = x; }, 0));
+    v.push_back(toggle(P_CONTROLS, "Disable keyboard in play",
+                       "Ignore keyboard keys during gameplay for controller-only play. F1, Esc, fullscreen and screenshot shortcuts still work.",
+                       [](const Item &) { return (int)g_settings.disable_keyboard; },
+                       [](const Item &, int x) { g_settings.disable_keyboard = x; }, 0));
     v.push_back(toggle(P_CONTROLS, "D-pad as left stick", "The d-pad also moves like the left stick.",
                        [](const Item &) { return (int)g_settings.dpad_move; },
                        [](const Item &, int x) { g_settings.dpad_move = x; }, 0));
@@ -1146,6 +1541,10 @@ void build_items(void) {
                        "In the game's menus, pressing past the last item goes to the first, and back.",
                        [](const Item &) { return (int)g_settings.menu_wrap; },
                        [](const Item &, int x) { g_settings.menu_wrap = x; }, 0));
+    v.push_back(toggle(P_CONTROLS, "Xbox menu confirm/back",
+                       "Use the bottom button (Xbox A) to confirm and the right button (Xbox B) to go back in Savage Wind menus without swapping in-game controls.",
+                       [](const Item &) { return (int)g_settings.menu_xbox_ab; },
+                       [](const Item &, int x) { g_settings.menu_xbox_ab = x; }, 0));
     v.push_back(toggle(P_CONTROLS, "Prompts follow action bindings",
                        "In play, prompts show the buttons you bound, the rune's in its own spot.",
                        [](const Item &) { return (int)g_settings.prompts_follow; },
@@ -1164,6 +1563,16 @@ void build_items(void) {
                            s ? [](const Item &, int x) { g_settings.stick_deadzone[1] = k_deadzone[x] / 100.0f; }
                              : [](const Item &, int x) { g_settings.stick_deadzone[0] = k_deadzone[x] / 100.0f; },
                            DEADZONE_DEFAULT));
+    v.push_back(choice(P_CONTROLS, "Right stick rotation",
+                       "Rotates the right stick input in 90-degree steps for controllers whose right analog axes are rotated.",
+                       [](const Item &) { return N(k_rstick_rot); },
+                       [](const Item &, int x) { return tr(k_rstick_rot[x]); },
+                       [](const Item &) { return g_settings.rstick_rotation; },
+                       [](const Item &, int x) { g_settings.rstick_rotation = x; }, RSTICK_ROT_0));
+    v.push_back(toggle(P_CONTROLS, "Right stick menu debounce",
+                       "Ignore brief opposite movements when the right stick snaps back in menus and quick menus.",
+                       [](const Item &) { return (int)g_settings.menu_stick_debounce; },
+                       [](const Item &, int x) { g_settings.menu_stick_debounce = x; }, 0));
     v.push_back(toggle(P_CONTROLS, "Controller camera speed",
                        "The right stick turns the camera faster than the game allows, at the two speeds below.",
                        [](const Item &) { return (int)g_settings.stick_cam_on; },
@@ -1186,6 +1595,10 @@ void build_items(void) {
     v.push_back(toggle(P_CONTROLS, "PC mouse pointer", "Point and click in menus and map. Esc pauses/goes back; F2 frees the cursor.",
                        [](const Item &) { return (int)g_settings.pc_cursor; },
                        [](const Item &, int x) { g_settings.pc_cursor = x; }, 1));
+    v.push_back(toggle(P_CONTROLS, "Custom cursor",
+                       "Use Savage Wind's Sheikah arrow cursor instead of the system cursor.",
+                       [](const Item &) { return (int)g_settings.custom_cursor; },
+                       [](const Item &, int x) { g_settings.custom_cursor = x != 0; }, 1));
     v.push_back(toggle(P_CONTROLS, "Mouse camera", "The mouse turns the camera. Pointer off: Esc frees it; pointer on: F2 frees it.",
                        [](const Item &) { return (int)g_settings.mouse_camera; },
                        [](const Item &, int x) { g_settings.mouse_camera = x; }, 1));
@@ -1219,9 +1632,25 @@ void build_items(void) {
                        [](const Item &) { return (int)g_settings.pc_gyro; },
                        [](const Item &, int x) { g_settings.pc_gyro = x; }, 1));
     v.push_back(toggle(P_CONTROLS, "Shrine mouse drag",
-                       "At a shrine apparatus, hold left click and drag to rotate. Release to keep its orientation and re-grip.",
+                       "At a shrine apparatus, left-drag to rotate. Right-drag sideways to bank or vertically to tilt. Release to keep the pose.",
                        [](const Item &) { return (int)g_settings.gyro_scene; },
                        [](const Item &, int x) { g_settings.gyro_scene = x; }, 1));
+    // the sticks at a shrine apparatus (runtime/hle/motion.c motion_dualstick; their own options, not motion aiming's: #1383)
+    v.push_back(choice(P_CONTROLS, "Shrine stick tilt speed", "How fast the sticks tilt a shrine apparatus.",
+                       [](const Item &) { return N(k_motion_sens); },
+                       [](const Item &, int x) {
+                           static std::string s;
+                           s = pct(k_motion_sens[x]);
+                           return s.c_str();
+                       },
+                       [](const Item &) { return nearest(k_motion_sens, N(k_motion_sens), g_settings.shrine_stick_sens * 100); },
+                       [](const Item &, int x) { g_settings.shrine_stick_sens = k_motion_sens[x] / 100.0f; },
+                       MOTION_SENS_DEFAULT));
+    v.push_back(choice(P_CONTROLS, "Invert shrine stick tilt", "The sticks tilt a shrine apparatus the other way.",
+                       [](const Item &) { return N(k_invert); },
+                       [](const Item &, int x) { return tr(k_invert[x]); },
+                       [](const Item &) { return g_settings.shrine_stick_invert & 3; },
+                       [](const Item &, int x) { g_settings.shrine_stick_invert = x; }, 0));
     // motion controls (runtime/hle/motion.c; the game's own Motion Controls option turns motion aiming on and off)
     v.push_back(choice(P_CONTROLS, "Motion sensitivity", "How far turning the controller turns the aim.",
                        [](const Item &) { return N(k_motion_sens); },
@@ -1278,7 +1707,8 @@ void build_items(void) {
         return (const char *)buf;
     };
     v.push_back(choice(P_CONTROLS, "Button icons",
-                       "The buttons the game's prompts show. Automatic: the device you used last.",
+                       "The buttons the game's prompts show. Automatic: the device you used last. A controller's icons: "
+                       "those while you play with a controller, keys while you use the keyboard.",
                        [](const Item &) { return N(k_icons); },
                        [](const Item &, int x) { return tr(k_icons[x]); },
                        [](const Item &) { return g_settings.button_icons; },
@@ -1302,12 +1732,13 @@ void build_items(void) {
     for (int id = 0; id < ACT_COUNT; id++)
         if (!act_hidden(id) && act_name(id)) bind(BIND_ACTION + id, act_name(id));
     // the game's menus: what the Switch buttons do outside the actions, listed by function (never by button name)
-    for (int sl : {BIND_PLUS, BIND_MINUS, BIND_UP, BIND_LEFT, BIND_RIGHT, BIND_A, BIND_B, BIND_X, BIND_Y, BIND_L, BIND_R,
-                   BIND_ZL, BIND_ZR, BIND_RSTICK})
+    for (int sl : {BIND_PLUS, BIND_MINUS, BIND_UP, BIND_LEFT, BIND_RIGHT, BIND_DOWN, BIND_A, BIND_B, BIND_X, BIND_Y,
+                   BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK})
         bind(sl, bind_input_name(sl));
     // Esc and F2 are hard-wired (the game can always be paused, the cursor freed): shown greyed, never rebound
     v.push_back(button(P_BINDS, "Pause menu / back", "Fixed: this key always works.", "", A_FIXED, 0));
     v.push_back(button(P_BINDS, "Free mouse cursor", "Fixed: this key frees the mouse cursor.", "", A_FIXED, 1));
+    bind(BIND_CONSOLE, bind_input_name(BIND_CONSOLE));
     for (int sl = BIND_LS_UP; sl <= BIND_RS_RIGHT; sl++) bind(sl, bind_input_name(sl));
     bind(BIND_WALK, bind_input_name(BIND_WALK));
     bind(BIND_TILT, bind_input_name(BIND_TILT));
@@ -1335,6 +1766,40 @@ void build_items(void) {
     v.push_back(button(P_LANGUAGE, "Restart now",
                        "Starts the game again with these languages. Unsaved progress is lost.", "Restart", A_RESTART, 0));
 
+    // Achievements (runtime/achievements.h): one row per achievement, its state where a button's text goes (Unlocked, or
+    // how far along it is, or Locked); the description line says what it takes, and when it was unlocked. A does nothing.
+    for (int i = 0; i < g_ach_count; i++) {
+        Item it = button(P_ACHIEVEMENTS, g_ach_defs[i].name, g_ach_defs[i].desc, nullptr, A_NONE, i);
+        it.label = [](const Item &row, int) -> const char * {
+            static char buf[48];
+            AchInfo in;
+            ach_info(row.arg, &in);
+            if (in.unlocked) return tr("Unlocked");
+            if (in.target <= 1) return tr("Locked");
+            snprintf(buf, sizeof buf, "%u / %u  (%u%%)", in.cur, in.target, in.cur * 100 / in.target);
+            return buf;
+        };
+        it.desc_fn = [](const Item &row) -> const char * {
+            static char buf[320];
+            AchInfo in;
+            ach_info(row.arg, &in);
+            if (!in.def) return "";
+            if (!in.unlocked || in.at <= 0) return tr(in.def->desc);
+            char when[32] = "";
+            time_t t = in.at;
+            struct tm tmv;
+#ifdef _WIN32
+            localtime_s(&tmv, &t);
+#else
+            localtime_r(&t, &tmv);
+#endif
+            strftime(when, sizeof when, "%Y-%m-%d", &tmv);
+            snprintf(buf, sizeof buf, tr("%s  Unlocked: %s"), tr(in.def->desc), when);
+            return buf;
+        };
+        v.push_back(it);
+    }
+
     // Accessibility > Colour vision first (runtime/colour_vision.h; applied at the present, at once), then the assists
     // (runtime/assists.c): applied at once, while playing
     v.push_back(choice(P_ACCESS, "Colour vision", k_cvd_desc[0], [](const Item &) { return COLOUR_VISION_COUNT; },
@@ -1358,9 +1823,69 @@ void build_items(void) {
                        },
                        [](const Item &) { return nearest(k_cvd_strength, N(k_cvd_strength), g_settings.colour_vision_strength); },
                        [](const Item &, int x) { g_settings.colour_vision_strength = k_cvd_strength[x]; }, N(k_cvd_strength) - 1));
+    static constexpr int k_text_size[] = TEXT_SIZE_CHOICES;
+    v.push_back(choice(P_ACCESS, "Dialogue text size",
+                       "Scales conversation and sign windows along with their text. 100% is the game's own.",
+                       [](const Item &) { return N(k_text_size); },
+                       [](const Item &, int x) {
+                           static std::string s;
+                           s = pct(k_text_size[x]);
+                           return s.c_str();
+                       },
+                       [](const Item &) { return nearest(k_text_size, N(k_text_size), (float)g_settings.text_size); },
+                       [](const Item &, int x) { g_settings.text_size = k_text_size[x]; }, TEXT_SIZE_DEFAULT_INDEX));
     v.push_back(toggle(P_ACCESS, "God mode", "Link takes no damage.",
                        [](const Item &) { return (int)g_settings.god_mode; },
                        [](const Item &, int x) { g_settings.god_mode = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Health regeneration", "Slowly refills Link's hearts over time after taking damage.",
+                       [](const Item &) { return (int)g_settings.health_regen; },
+                       [](const Item &, int x) { g_settings.health_regen = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Enemy HP on screen",
+                       "Shows the exact HP of enemies you fight even without the Champion's Tunic.",
+                       [](const Item &) { return (int)g_settings.enemy_hp_numbers; },
+                       [](const Item &, int x) { g_settings.enemy_hp_numbers = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Link health on screen", "Shows Link's exact numeric health (quarter-hearts) on screen during play.",
+                       [](const Item &) { return (int)g_settings.show_health; },
+                       [](const Item &, int x) { g_settings.show_health = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "No fall damage", "Link takes no damage from falling.",
+                       [](const Item &) { return (int)g_settings.no_fall_damage; },
+                       [](const Item &, int x) { g_settings.no_fall_damage = x; }, 0));
+    {
+        static const char *const speed_names[] = {"50%", "75%", "100%", "125%", "150%", "200%"};
+        static const int speeds[] = {50, 75, 100, 125, 150, 200};
+        v.push_back(choice(P_ACCESS, "Game speed", "How fast the game runs in play. 100% is the game's own.",
+                           [](const Item &) { return N(speed_names); }, [](const Item &, int x) { return tr(speed_names[x]); },
+                           [](const Item &) {
+                               int cur = g_settings.game_speed ? g_settings.game_speed : 100;
+                               for (int i = 0; i < N(speeds); i++) if (speeds[i] == cur) return i;
+                               return 2;
+                           },
+                           [](const Item &, int x) { g_settings.game_speed = speeds[x]; }, 2));
+    }
+    v.push_back(choice(P_ACCESS, "Perfect dodge window",
+                       "How long after a side hop or backflip a hit counts as a perfect dodge. 100% is the game's own.",
+                       [](const Item &) { return N(k_dodge_window); },
+                       [](const Item &, int x) {
+                           static std::string s;
+                           s = pct(k_dodge_window[x]);
+                           return s.c_str();
+                       },
+                       [](const Item &) {
+                           return nearest(k_dodge_window, N(k_dodge_window), (float)g_settings.perfect_dodge_window);
+                       },
+                       [](const Item &, int x) { g_settings.perfect_dodge_window = k_dodge_window[x]; }, 0));
+    v.push_back(choice(P_ACCESS, "Perfect guard window",
+                       "How long a parry or shield block counts as a perfect guard. 100% is the game's own.",
+                       [](const Item &) { return N(k_guard_window); },
+                       [](const Item &, int x) {
+                           static std::string s;
+                           s = pct(k_guard_window[x]);
+                           return s.c_str();
+                       },
+                       [](const Item &) {
+                           return nearest(k_guard_window, N(k_guard_window), (float)g_settings.perfect_guard_window);
+                       },
+                       [](const Item &, int x) { g_settings.perfect_guard_window = k_guard_window[x]; }, 0));
     v.push_back(toggle(P_ACCESS, "One-hit kill", "Enemies go down in one hit.",
                        [](const Item &) { return (int)g_settings.one_hit_kill; },
                        [](const Item &, int x) { g_settings.one_hit_kill = x; }, 0));
@@ -1389,7 +1914,8 @@ void build_items(void) {
                            static char buf[4][64];
                            static int k;
                            char *b = buf[k++ & 3];
-                           snprintf(b, sizeof buf[0], "%s (%s)", tr(k_wear_name[x]), k_wear_times[x]);
+                           if (k_wear_name[x]) snprintf(b, sizeof buf[0], "%s (%s)", tr(k_wear_name[x]), k_wear_times[x]);
+                           else snprintf(b, sizeof buf[0], "%s", k_wear_times[x]);
                            return (const char *)b;
                        },
                        [](const Item &) { return nearest(k_wear, N(k_wear), (float)g_settings.weapon_wear); },
@@ -1397,21 +1923,51 @@ void build_items(void) {
                            g_settings.weapon_wear = k_wear[x];
                            g_settings.no_weapon_wear = k_wear[x] == 0;
                        },
-                       2));
+                       7));
     v.push_back(toggle(P_ACCESS, "Infinite arrows", "Shooting a bow uses up no arrows. You still need one to shoot.",
                        [](const Item &) { return (int)g_settings.infinite_arrows; },
                        [](const Item &, int x) { g_settings.infinite_arrows = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Cooking great success",
+                       "Every dish cooked at a cooking pot is a great success, with its bonus effect.",
+                       [](const Item &) { return (int)g_settings.cook_great_success; },
+                       [](const Item &, int x) { g_settings.cook_great_success = x; }, 0));
     v.push_back(toggle(P_ACCESS, "Infinite stamina", "The stamina wheel never runs out.",
                        [](const Item &) { return (int)g_settings.infinite_stamina; },
                        [](const Item &, int x) { g_settings.infinite_stamina = x; }, 0));
+    v.push_back(choice(P_ACCESS, "Stamina drain", "How fast stamina drains. 100% is the game's own.",
+                       [](const Item &) { return N(k_damage); },
+                       [](const Item &, int x) {
+                           static std::string s;
+                           s = pct(k_damage[x]);
+                           return s.c_str();
+                       },
+                       [](const Item &) { return nearest(k_damage, N(k_damage), g_settings.stamina_drain); },
+                       [](const Item &, int x) { g_settings.stamina_drain = k_damage[x]; }, DAMAGE_DEFAULT));
     v.push_back(toggle(P_ACCESS, "Toggle shield / focus (ZL)",
                        "Press ZL once in play to hold your shield or lock on; press ZL again to release.",
                        [](const Item &) { return (int)g_settings.toggle_zl; },
                        [](const Item &, int x) { g_settings.toggle_zl = x; }, 0));
+    static const char *const guard_modes[] = {"On", "Off", "Hold"};
+    const char *guard_mode_help = "On activates immediately. Off blocks the action. Hold requires 0.3 seconds.";
+    v.push_back(choice(P_ACCESS, "Crouch while guarding", guard_mode_help,
+                       [](const Item &) { return (int)GUARD_ACTION_COUNT; },
+                       [](const Item &, int x) { return tr(guard_modes[x]); },
+                       [](const Item &) { return g_settings.guard_crouch; },
+                       [](const Item &, int x) { g_settings.guard_crouch = x; }, GUARD_ACTION_ON));
+    v.push_back(choice(P_ACCESS, "Scope while guarding", guard_mode_help,
+                       [](const Item &) { return (int)GUARD_ACTION_COUNT; },
+                       [](const Item &, int x) { return tr(guard_modes[x]); },
+                       [](const Item &) { return g_settings.guard_scope; },
+                       [](const Item &, int x) { g_settings.guard_scope = x; }, GUARD_ACTION_ON));
     v.push_back(toggle(P_ACCESS, "Toggle bow aim (ZR)",
                        "Press ZR once in play to draw and hold your bow; press ZR again to shoot.",
                        [](const Item &) { return (int)g_settings.toggle_zr; },
                        [](const Item &, int x) { g_settings.toggle_zr = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Toggle sprint",
+                       "Press the sprint button once while moving and Link keeps sprinting until he stops or you press it "
+                       "again. Not on horseback.",
+                       [](const Item &) { return (int)g_settings.toggle_sprint; },
+                       [](const Item &, int x) { g_settings.toggle_sprint = x; }, 0));
     {
         static const int k_text_sizes[] = {80, 90, 100, 110, 120, 130, 140, 150};
         v.push_back(choice(P_ACCESS, "Overlay text size", "Scale of the text and controls in this F1 overlay.",
@@ -1424,6 +1980,10 @@ void build_items(void) {
                            [](const Item &) { return nearest(k_text_sizes, N(k_text_sizes), (float)g_settings.menu_text_size); },
                            [](const Item &, int x) { g_settings.menu_text_size = k_text_sizes[x]; }, 2));
     }
+    v.push_back(toggle(P_ACCESS, "Remember menu position",
+                       "Keep the selected option and scroll position when reopening this F1 overlay.",
+                       [](const Item &) { return (int)g_settings.menu_remember_pos; },
+                       [](const Item &, int x) { g_settings.menu_remember_pos = x; }, 0));
 
 }
 
@@ -1439,7 +1999,7 @@ bool install(void) {
         g_installed = 0;
         return false;
     }
-    if (g_items.empty()) build_items();
+    ensure_items();
     g_entries.assign((const Entry *)(uintptr_t)ent, (const Entry *)(uintptr_t)ent + count);
     g_names.clear();
     g_names.reserve(g_items.size());
@@ -1925,17 +2485,22 @@ std::u16string utf16(const char *s) {
     return o;
 }
 
-// A message for the game ({char16_t *, u32 length with the terminator} at out); id: its storage. grey: in the
-// game's grey (its message colour tag: 0x0e, group 0, tag 3, 2 bytes of colour; 0xffff back to the text's own).
+// A message for the game ({char16_t *, u32 length with the terminator} at out); id: its storage. colour: one of the
+// game's message colours (its colour tag: 0x0e, group 0, tag 3, 2 bytes of colour; 0xffff back to the text's own).
 // Right-to-left menus: the game draws text left to right, so it gets each line in visual order.
-void put_text(uint32_t id, const char *s, uint64_t out, bool grey = false) {
+void put_text_coloured(uint32_t id, const char *s, uint64_t out, char16_t colour) {
     std::u16string &t = g_text[id];
     std::u16string n = utf16(ui_visual_order(s).c_str());
     static const char16_t tag[] = {0x0e, 0, 3, 2};  // (then the colour)
-    if (grey) n = std::u16string(tag, 4) + GREY + n + std::u16string(tag, 4) + (char16_t)0xffff;
+    if (colour != 0xffff) n = std::u16string(tag, 4) + colour + n + std::u16string(tag, 4) + (char16_t)0xffff;
     if (t != n) t = n;
     wr64(out, (uint64_t)(uintptr_t)t.c_str());
     wr32(out + 8, (uint32_t)t.size() + 1);
+}
+
+// ... in the text's own colour, or the game's grey
+void put_text(uint32_t id, const char *s, uint64_t out, bool grey = false) {
+    put_text_coloured(id, s, out, grey ? GREY : 0xffff);
 }
 
 // The quit question's answer (title menu and Options updates)
@@ -1967,10 +2532,104 @@ void quit_poll(void) {
 
 }  // namespace
 
+// ---- The F1 menu (runtime/ui/menu.mm): the rows of these pages it has none of its own for, through the same Items, so
+// both menus change a setting the same way (the game's Options screen gives way to the F1 menu: rt_pause_button)
+static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text speed", "Keep crouch after camera",
+                                            "Day/night cycle length", "Rain frequency", "Thunderstorm frequency",
+                                            "Rain intensity", "Quick inventory sorting",
+                                            "Quick inventory dropping", "Quick replacement from chests",
+                                            "Quick replacement from ground",
+                                            "Show the map completion rate", "Discord Rich Presence", "Achievements", "Achievement rewards", "Autosave after an achievement",
+                                            "Achievement popup style", "Achievement progress popups",
+                                            "Manual achievement reward claim"};
+// (not the stick dead zones: runtime/ui/menu.mm draws them as 1% sliders, and a second row of the same name is an
+// ImGui ID conflict, #1337)
+static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
+                                            "Menus wrap around", "Xbox menu confirm/back", "Guide button opens menu",
+                                            "Disable keyboard in play", "Right stick rotation",
+                                            "Right stick menu debounce", "Motion source",
+                                            "Motion sensitivity", "Vertical motion sensitivity", "Invert motion",
+                                            "Lean to turn", "Shrine keyboard gyro", "Shrine mouse drag",
+                                            "Shrine stick tilt speed", "Invert shrine stick tilt"};
+static const char *const k_f1_access[] = {"Colour vision", "Correction strength", "Dialogue text size"};
+// (the assists: every player's, so the Gameplay page and not Cheats, which is developer mode only)
+static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Enemy HP on screen",
+                                           "Link health on screen", "Damage taken", "Infinite stamina", "Stamina drain",
+                                           "One-hit kill", "Damage dealt", "Weapon wear", "Infinite arrows",
+                                           "Cooking great success", "Game speed", "Perfect dodge window",
+                                           "Perfect guard window"};
+
+static void f1_item_row(const Item &it) {
+    const char *desc = it.desc_fn ? it.desc_fn(it) : it.desc;
+    if (it.kind == KIND_TOGGLE) {
+        if (it.value_off && it.value_off(it, 0)) return;
+        bool v = it.get(it) != 0;
+        if (opt_toggle(it.title, &v, it.def != 0, desc)) it.set(it, v), settings_save();
+    } else if (it.kind == KIND_CHOICE) {
+        int n = it.count(it), v = it.get(it);
+        if (n <= 0) return;
+        std::vector<std::string> text((size_t)n);
+        for (int i = 0; i < n; i++) text[(size_t)i] = it.label(it, i);
+        std::vector<const char *> names((size_t)n);
+        for (int i = 0; i < n; i++) names[(size_t)i] = text[(size_t)i].c_str();
+        bool changed;
+        if (it.value_off) {
+            std::unique_ptr<bool[]> avail(new bool[(size_t)n]);
+            for (int i = 0; i < n; i++) avail[(size_t)i] = !it.value_off(it, i);
+            int shown = -1;
+            changed = opt_choice_avail(it.title, &v, &shown, names.data(), avail.get(), n, it.def, desc, it.wrap);
+        } else {
+            changed = opt_choice_item(it.title, &v, names.data(), n, it.def, desc, it.wrap, true);
+        }
+        if (changed) it.set(it, v), settings_save();
+    }
+}
+
+// which: 0 Gameplay, 1 Controls, 2 Accessibility (colour vision), 3 Accessibility (the assists)
+void game_items_f1_rows(int which) {
+    ensure_items();
+    const char *const *titles = which == 0   ? k_f1_gameplay
+                                : which == 1 ? k_f1_controls
+                                : which == 2 ? k_f1_access
+                                             : k_f1_assists;
+    size_t n = which == 0   ? std::size(k_f1_gameplay)
+               : which == 1 ? std::size(k_f1_controls)
+               : which == 2 ? std::size(k_f1_access)
+                            : std::size(k_f1_assists);
+    int page = which == 0 ? P_GAMEPLAY : which == 1 ? P_CONTROLS : P_ACCESS;
+    for (size_t t = 0; t < n; t++)  // (in this list's order)
+        for (const Item &it : g_items)
+            if (it.page == page && !strcmp(it.title, titles[t])) { f1_item_row(it); break; }
+}
+
+// The game gets no A while the Achievements page is up (runtime/hle/input.c): A on a row would move the cursor onto
+// its button, and the achievements' rows only show what they say
+extern "C" bool game_options_hold_a(void) {
+    return g_installed && g_cur_page == P_ACHIEVEMENTS && options_screen();
+}
+
 // The game gets no input while a binding capture runs, and briefly after it (the pressed button is still down)
 extern "C" bool game_options_input_hold(void) {
     int d, s, ms;
     return bind_capture_active(&d, &s, &ms) || std::chrono::steady_clock::now() < g_hold_until;
+}
+
+// The Achievements page's rows as on Steam: the unlocked ones first (the latest on top), then the rest by how far
+// along they are; ties keep the table's order (easiest first)
+void ach_order(std::vector<uint32_t> &o) {
+    auto key = [](uint32_t e, AchInfo *in, double *frac) {
+        ach_info(g_items[e - GAME_ENTRIES].arg, in);
+        *frac = in->target ? (double)in->cur / in->target : 0;
+    };
+    std::sort(o.begin(), o.end());  // (the table's order first: entries are in it)
+    std::stable_sort(o.begin(), o.end(), [&](uint32_t a, uint32_t b) {
+        AchInfo ia, ib;
+        double fa, fb;
+        key(a, &ia, &fa), key(b, &ib, &fb);
+        if (ia.unlocked != ib.unlocked) return ia.unlocked;
+        if (ia.unlocked) return ia.at > ib.at;
+        return fa > fb;
+    });
 }
 
 // createRows: the row list of the page to show
@@ -1978,6 +2637,7 @@ extern "C" void rt_opt_rows(void) {
     if (!install()) return;
     int page = g_switching ? g_next_page : P_MAIN;
     g_switching = false;
+    if (page == P_ACHIEVEMENTS) ach_order(g_order[page]);
     std::vector<uint32_t> &o = g_order[page];
     g_shown.assign(g_items.size(), -1);
     if (page == P_COLOUR) g_nluts = color_lut_list();  // (files the player added since the last opening)
@@ -2121,7 +2781,9 @@ extern "C" int rt_opt_read(uint64_t row) {
     const Item *it = item_of_row(row);
     if (!it) return 0;
     if (it->kind == KIND_BUTTON) {
-        wr8(row + 0x64, 0);
+        // +0x64 not 0: the row's redraw (opt_row_redraw) turns its button off, as the game's own unavailable ones -
+        // the achievements' rows, which only show what they say: A on them does nothing (no sound, no press)
+        wr8(row + 0x64, it->action == A_NONE);
         return 1;
     }
     size_t idx = (size_t)(it - g_items.data());
@@ -2139,7 +2801,13 @@ extern "C" int rt_opt_store(uint64_t row) {
     size_t idx = (size_t)(it - g_items.data());
     bool past_end = false;
     if (it->kind == KIND_TOGGLE) {
-        it->set(*it, rd32(row + 0x54) & 0xff ? 1 : 0);
+        int x = rd32(row + 0x54) & 0xff ? 1 : 0;
+        if (it->value_off && it->value_off(*it, x)) {  // (greyed: not stored, the row back on the stored value - ray tracing in game, #1363)
+            wr8(row + 0x54, it->get(*it) != 0);
+            g_dirty.push_back(row);
+            return 1;
+        }
+        it->set(*it, x);
     } else if (it->kind == KIND_CHOICE) {
         int g = (int)rd32(row + 0x58), gn = game_count(*it);
         g = g < 0 ? 0 : g >= gn ? gn - 1 : g;
@@ -2159,7 +2827,10 @@ extern "C" int rt_opt_store(uint64_t row) {
     if (it->page == P_VIDEO || it->page == P_VIDEO_ADV || it->page == P_HDR || it->page == P_COLOUR) {
         for (size_t i = 0; i < g_items.size() && i < g_shown.size(); i++) {
             const Item &o = g_items[i];
-            if (g_shown[i] >= 0 && (!o.value_off || !o.value_off(o, g_shown[i]))) g_shown[i] = -1;
+            // The mode row's values depend on the upscaler (Off is one grey value; DLSS adds DLAA). A highlight
+            // kept from the previous list would stay grey and the arrows would not move onto a real preset.
+            if (!strcmp(it->title, "Upscaler") && !strcmp(o.title, "Upscaler mode")) g_shown[i] = -1;
+            else if (g_shown[i] >= 0 && (!o.value_off || !o.value_off(o, g_shown[i]))) g_shown[i] = -1;
             if (o.kind == KIND_CHOICE) {
                 Entry &e = g_entries[GAME_ENTRIES + i];
                 e.last_value = e.first_value + game_count(o) - 1;
@@ -2204,6 +2875,12 @@ extern "C" int rt_opt_msg(uint32_t id, uint64_t out) {
         s = tr(title);
     }
     else if (part == MSG_DESC) s = it->desc_fn ? it->desc_fn(*it) : tr(it->desc);
+    else if (part == MSG_BUTTON && it->page == P_ACHIEVEMENTS) {  // (an achievement's state: red until unlocked, then green)
+        AchInfo in;
+        ach_info(it->arg, &in);
+        put_text_coloured(id, it->label(*it, -1), out, in.unlocked ? GREEN : RED);
+        return 1;
+    }
     else if (part == MSG_KEY || part == MSG_PAD) {
         bool key = part == MSG_KEY;
         if (is_binds_header(it)) {
@@ -2330,11 +3007,14 @@ extern "C" uint64_t rt_opt_tick(uint64_t screen) {
 extern "C" void rt_opt_back(void) {
     bind_capture_cancel();
     g_cap_row = 0;
-    if (g_installed && g_cur_page != P_MAIN) {
-        g_next_page = g_cur_page == P_VIDEO_ADV ? P_VIDEO : g_cur_page == P_HDR ? P_VIDEO_ADV : P_MAIN;
+    bool direct = g_ach_direct && g_cur_page == P_ACHIEVEMENTS;
+    g_ach_direct = false;
+    if (g_installed && g_cur_page != P_MAIN && !direct) {
+        g_next_page = g_cur_page == P_VIDEO_ADV ? P_VIDEO : g_cur_page == P_HDR ? P_VIDEO_ADV : g_cur_page == P_HUD ? P_GAMEPLAY : P_MAIN;
         g_reopen = g_switching = true;
-    } else {
+    } else {  // (it closes: the next opening is on the first page, unless a button asks for another)
         g_reopen = g_switching = false;
+        g_cur_page = P_MAIN;
     }
 }
 
@@ -2415,9 +3095,144 @@ static void title_hide_dlc(uint64_t menu) {
     }
 }
 
+// ---- The title menu's Achievements button: runtime/services/fs.c adds an eighth button part to the menu's layout
+// (Pa_SaveFile_06, reading Achievements), and the game makes its button like the seven others' - with no id, as the
+// menu knows of seven (its id stays 0: an id the menu doesn't know of would take its cursor). It goes above Options:
+// each update moves its button before Options' in the menu's list (the cursor's order), puts it where Options is, and
+// Options and the buttons after it 40 lower (from their own places in the layout, kept the first time: which buttons
+// show depends on the saves, the downloadable content and the menu's variant). Pressed, it does what Options (0x6b)
+// does - the Options screen - with the Achievements page as the one the screen opens on; B from there goes straight
+// back to the menu.
+// The menu's buttons are a list (head at title_options_state + 0x22c; a button's node at +8: prev, next) of 0x68-byte
+// objects: +0x18 their pane's name, +0x44 the id. A pane (nn::ui2d::Pane) is found by its name, 0xb8 into it: from
+// there, -0xa0 its parent's pane, -0x84 its y in its parent, -0x60 its flags (bit 0: shown), -0x2c its y on the
+// screen.
+const uint32_t TITLE_OPTIONS_BUTTON = 0x6b, TITLE_ACH_BUTTON = 0;
+#define TITLE_ACH_PART "Pa_SaveFile_06"  // (runtime/services/fs.c)
+const float TITLE_BUTTON_STEP = 40;
+uint64_t g_title_ach;      // its Achievements button
+uint64_t g_title_pressed;  // ... while its id reads as Options for a press (given back at the next update)
+uint64_t g_title_head;     // the menu the places below are of
+struct { uint64_t name; float y, put; } g_title_place[16];  // the buttons' own places (y in their parents), and ours
+int g_title_places;
+uint32_t g_title_shown;  // the buttons shown when the places were kept: the menu's variant (normal, Master Mode)
+
+float rdf(uint64_t a) { float f; uint32_t v = rd32(a); memcpy(&f, &v, 4); return f; }
+void wrf(uint64_t a, float f) { uint32_t v; memcpy(&v, &f, 4); wr32(a, v); }
+
+bool pane_shown(uint64_t name) {  // (shown, and every pane it is in)
+    for (int depth = 0; name && depth < 16; depth++) {
+        if (!(rd32(name - 0x60) & 1)) return false;
+        uint64_t parent = rd64(name - 0xa0);
+        name = parent ? parent + 0xb8 : 0;
+    }
+    return true;
+}
+
+float own_place(uint64_t name) {  // (the y the layout and its animations give the pane)
+    for (int i = 0; i < g_title_places; i++)
+        if (g_title_place[i].name == name) return g_title_place[i].y;
+    float y = rdf(name - 0x84);
+    if (g_title_places < 16) g_title_place[g_title_places++] = {name, y, y};
+    return y;
+}
+
+void title_put(uint64_t name, float y) {  // (moved by us: kept, so a variant change can tell our places from the game's)
+    for (int i = 0; i < g_title_places; i++)
+        if (g_title_place[i].name == name) g_title_place[i].put = y;
+    wrf(name - 0x84, y);
+}
+
+bool is_ach(uint64_t b) {
+    uint64_t name = rd64(b + 0x18);
+    return name && !memcmp((const void *)(uintptr_t)name, TITLE_ACH_PART, sizeof TITLE_ACH_PART);
+}
+
+void title_ach_button(uint64_t menu) {
+    uint64_t head = menu + g_site.title_options_state + 0x22c, ach = 0, options = 0;
+    if (head != g_title_head) g_title_head = head, g_title_places = 0;
+    int n = 0;
+    for (uint64_t node = rd64(head + 8); node && node != head && n < 16; node = rd64(node + 8), n++) {
+        uint64_t b = node - 8;
+        if (is_ach(b)) ach = b;
+        else if (rd32(b + 0x44) == TITLE_OPTIONS_BUTTON && !options) options = b;
+    }
+    g_title_ach = ach;
+    {   // (the menu's buttons in the log as they change: which variant this is - normal or Master Mode - and its ids)
+        static uint64_t sig;
+        static int logged;
+        uint64_t s = head;
+        int k = 0;
+        for (uint64_t node = rd64(head + 8); node && node != head && k < 16; node = rd64(node + 8), k++)
+            s = s * 0x100000001b3ull ^ (node - 8) ^ rd32(node - 8 + 0x44) ^ (uint64_t)(rd64(node - 8 + 0x18) && pane_shown(rd64(node - 8 + 0x18))) << 40;
+        if (s != sig && logged < 24) {
+            sig = s, logged++;
+            std::string line;
+            k = 0;
+            for (uint64_t node = rd64(head + 8); node && node != head && k < 16; node = rd64(node + 8), k++) {
+                uint64_t b = node - 8, nm = rd64(b + 0x18);
+                char one[96];
+                snprintf(one, sizeof one, " %.24s=%#x%s(y %.0f, screen %.0f)", nm ? (const char *)(uintptr_t)nm : "?", rd32(b + 0x44),  // i18n-skip (the log)
+                         nm && pane_shown(nm) ? "" : " hidden", nm ? rdf(nm - 0x84) : 0.f, nm ? rdf(nm - 0x2c) : 0.f);  // i18n-skip
+                line += one;
+            }
+            fprintf(stderr, "[options] title menu buttons:%s\n", line.c_str());
+        }
+    }
+    if (!ach || !options) return;
+    // The menu's variant: Master Mode shows other buttons in other places, and no Options (#1259). The places kept were
+    // the normal menu's, written back every update: Master Mode's New Game went under Play in Normal Mode, and the
+    // Achievements button, still shown, took the cursor where New Game was. On a change of the buttons shown, a
+    // button still where we put it goes back to its own place (one the game has moved stays), and they are kept again.
+    uint32_t shown = 0;
+    n = 0;
+    for (uint64_t node = rd64(head + 8); node && node != head && n < 16; node = rd64(node + 8), n++) {
+        uint64_t b = node - 8, name = rd64(b + 0x18);
+        if (b != ach && name && pane_shown(name)) shown |= 1u << n;
+    }
+    if (shown != g_title_shown) {
+        for (int i = 0; i < g_title_places; i++)
+            if (rdf(g_title_place[i].name - 0x84) == g_title_place[i].put) wrf(g_title_place[i].name - 0x84, g_title_place[i].y);
+        g_title_places = 0;
+        g_title_shown = shown;
+    }
+    // Master Mode's menu (the byte at title_options_state - 3, as the game's button handler reads it) has no Options:
+    // its 0x6b is New Game. No Achievements button there either, and nothing moved.
+    bool no_options = *(const uint8_t *)(uintptr_t)(menu + g_site.title_options_state - 3) != 0;
+    uint64_t oname0 = rd64(options + 0x18);
+    if (no_options || !oname0 || !pane_shown(oname0)) {
+        uint64_t an = rd64(ach + 0x18);
+        if (an) wr32(an - 0x60, rd32(an - 0x60) & ~1u);
+        return;
+    }
+    if (rd64(ach + 0x10) != options + 8) {  // (before Options in the list: out of it, in again)
+        uint64_t prev = rd64(ach + 8), next = rd64(ach + 0x10);
+        wr64(prev + 8, next), wr64(next, prev);
+        prev = rd64(options + 8);
+        wr64(ach + 8, prev), wr64(ach + 0x10, options + 8);
+        wr64(prev + 8, ach + 8), wr64(options + 8, ach + 8);
+    }
+    // Options and what follows: 40 lower than their own places; the button: where Options' would be
+    bool after = false;
+    n = 0;
+    for (uint64_t node = rd64(head + 8); node && node != head && n < 16; node = rd64(node + 8), n++) {
+        uint64_t b = node - 8, name = rd64(b + 0x18);
+        if (b == ach) { after = true; continue; }
+        if (!name) continue;
+        title_put(name, own_place(name) - (after ? TITLE_BUTTON_STEP : 0));
+    }
+    uint64_t name = rd64(ach + 0x18), parent = rd64(name - 0xa0), oname = rd64(options + 0x18);
+    if (!parent || !oname || !pane_shown(oname)) return;
+    float at = rdf(oname - 0x2c) - (rdf(oname - 0x84) - own_place(oname));  // (Options' place on the screen, unmoved)
+    wrf(name - 0x84, at - rdf(parent + 0xb8 - 0x2c));  // (its place is in its parent's)
+    wr32(name - 0x60, rd32(name - 0x60) | 1);
+}
+
 // The title menu's update (menu = the screen): 1 = open the Options screen again now (it has gone, a page is due).
 // The quit question's answer is read here too.
 extern "C" int rt_opt_title_tick(uint64_t menu) {
+    if (g_title_pressed) wr32(g_title_pressed + 0x44, TITLE_ACH_BUTTON), g_title_pressed = 0;
+    title_ach_button(menu);
     quit_poll();
     title_hide_dlc(menu);
     if (rd32(menu + g_site.title_options_state) != MENU_OPTIONS_ACTIVE) {  // (the Options button isn't active: next opening, first page)
@@ -2437,14 +3252,166 @@ extern "C" int rt_opt_pause_tick(void) {
     return 1;
 }
 
+// ---- The pause System page's Achievements button: the seventh button the page's setup adds when the Nintendo Switch 2
+// Edition upgrade is offered (0x53, Pa_Btn_06, in the gap the layout leaves under Load; tools/patches.py
+// _pause_upgrade has it added). Pressed, it does what Options (0x4f) does - the Options screen, which the System page
+// waits on in its Options state - with the Achievements page as the one the screen opens on; B from there goes
+// straight back to the System page.
+const uint32_t PAUSE_OPTIONS_BUTTON = 0x4f, PAUSE_ACH_BUTTON = 0x53;
+
+// The System page's setup: whether to add that button
+extern "C" int rt_pause_ach_button(void) { return g_settings.achievements; }  // (none while they are off)
+
+// ... and its text: at str ({char16_t *, u32 length}) the setup has "Nintendo Switch 2 Edition", a string of its code
+extern "C" void rt_pause_ach_text(uint64_t str) {
+    if (!rt_pause_ach_button()) return;
+    std::u16string &t = g_text[MSG_PAUSE_ACH];
+    t = utf16(tr("Achievements"));
+    wr64(str, (uint64_t)(uintptr_t)t.c_str());
+    wr32(str + 8, (uint32_t)t.size());  // (as the game counts it: the characters, not the terminator)
+}
+
+// The game's own Options screen, as before the Savage Wind menu: Configuration's Home > Use old UI (settings old_ui,
+// read at each press so a change applies at once) or SAVAGEWIND_GAME_OPTIONS_SCREEN=1
+static bool old_ui(void) {
+    static int env = -1;
+    if (env < 0) env = getenv("SAVAGEWIND_GAME_OPTIONS_SCREEN") && atoi(getenv("SAVAGEWIND_GAME_OPTIONS_SCREEN"));
+    return env || g_settings.old_ui;
+}
+
+// The System page's button handler (id = the button pressed): the id it goes on with
+extern "C" uint32_t rt_pause_button(uint32_t id) {
+    // Options and Achievements open the F1 menu on its Gameplay / Achievements page instead of this screen: it has every
+    // setting, the game's own options included (menu.mm tab_gameplay). An id the System page has no case for does
+    // nothing there (its switch takes 0x4d..0x53). old_ui: the screen as before.
+    if (!old_ui() && (id == PAUSE_OPTIONS_BUTTON || id == PAUSE_ACH_BUTTON)) {
+        menu_open_page(id == PAUSE_OPTIONS_BUTTON ? 14 : 13);
+        fprintf(stderr, "[options] pause menu %s: Savage Wind's menu\n", id == PAUSE_OPTIONS_BUTTON ? "Options" : "Achievements");
+        return 0;
+    }
+    if (id != PAUSE_ACH_BUTTON) return id;
+    g_next_page = P_ACHIEVEMENTS;
+    g_switching = g_ach_direct = true;
+    return PAUSE_OPTIONS_BUTTON;
+}
+
+// A message file's search by label (label: a C string; out: {char16_t *, u32 length}): the Options screen's title (LayoutMsg/OptionWindow_00 "T_OptionTitle_00") while it shows the Achievements page (the
+// screen opens again on a page change, so the title is looked up once per page). SAVAGEWIND_LOG_PAUSE_MSG=1 logs the
+// System page's labels as they're looked up.
+extern "C" int rt_pause_msg(uint64_t label, uint64_t out) {
+    const char *l = (const char *)(uintptr_t)label;
+    if (!l) return 0;
+    if (!strcmp(l, "T_OptionTitle_00")) {  // (looked up as the screen opens: the page it opens on is the one due)
+        int page = g_switching ? g_next_page : g_cur_page;
+        if (page != P_ACHIEVEMENTS) return 0;
+        char title[96];
+        snprintf(title, sizeof title, "%s  %d / %d", tr("Achievements"), ach_unlocked_total(), g_ach_count);
+        put_text(MSG_ACH_TITLE, title, out);
+        return 1;
+    }
+    if (strncmp(l, "Pa_Save_00-", 11)) return 0;
+    static int log = -1;
+    if (log < 0) log = getenv("SAVAGEWIND_LOG_PAUSE_MSG") && strcmp(getenv("SAVAGEWIND_LOG_PAUSE_MSG"), "0");
+    if (log) fprintf(stderr, "[options] pause message %s\n", l);
+    return 0;
+}
+
 extern "C" uint64_t rt_opt_screen(void) { return options_screen(); }
+
+// (runtime/services/fs.c, which is C: the title menu's Achievements button text)
+extern "C" const char *rt_tr(const char *en) { return tr(en); }
+
+// SystemWindow_01's File button and confirmation use the native TextBox renderer.
+extern "C" bool rt_native_history_panes(uint64_t layout, bool confirm, uint64_t out[4]) {
+    uint64_t root = two_ptr(layout) ? rd64(layout + 0x18) : 0;
+    if (confirm) root = two_pane(root, "N_FileCheck_00");
+    out[0] = two_pane(root, "T_Day_00");
+    out[1] = two_pane(root, "T_Place_00");
+    out[2] = two_pane(root, "P_GameCapture_00");
+    out[3] = two_pane(root, "N_AutoSave_00");
+    for (unsigned i = 0; i < 2; i++) {
+        if (!out[i] || !two_ptr(rd64(out[i])) || !two_ptr(rd64(rd64(out[i]) + 0x140))) return false;
+    }
+    return out[2] && out[3];
+}
+
+extern "C" void rt_native_history_draw(Cpu *cpu, const uint64_t panes[4], const ScLoadEntry *entry) {
+    extern const char *g_romfs_dir;
+    static std::string romfs, language;
+    static std::unordered_map<std::string, std::string> places;
+    const char *current = language_text_folder();
+    if (g_romfs_dir && current && (romfs != g_romfs_dir || language != current)) {
+        romfs = g_romfs_dir;
+        language = current;
+        places.clear();
+        size_t slash = romfs.find_last_of("/\\\\");
+        if (slash != std::string::npos) {
+            std::string root = romfs.substr(0, slash);
+            auto add = [](void *, const char *key, size_t size, const char *text) {
+                places.emplace(std::string(key, size), text);
+            };
+            sc_history_place_names(root.c_str(), current, add, nullptr);
+            if (places.empty() && language != "USen") sc_history_place_names(root.c_str(), "USen", add, nullptr);  // i18n-skip: locale folder name.
+        }
+    }
+
+    struct tm tmv = {};
+#ifdef _WIN32
+    gmtime_s(&tmv, &entry->save.saved);
+#else
+    gmtime_r(&entry->save.saved, &tmv);
+#endif
+    char date[80], play[40] = "";
+    size_t len = strftime(date, sizeof date, "%Y-%m-%d %H:%M", &tmv);
+    int64_t seconds = entry->save.play_seconds;
+    if (seconds >= 0) {
+        snprintf(play, sizeof play, tr("%d h %02d min"), (int)(seconds / 3600), (int)(seconds % 3600 / 60));
+        snprintf(date + len, sizeof date - len, "   %s", play);
+    }
+    auto place = places.find(entry->save.region_key);
+    if (place == places.end()) place = places.find(entry->save.location_key);
+    const char *texts[] = {date, place == places.end() ? "" : place->second.c_str()};
+    for (unsigned i = 0; i < 2; i++) {
+        std::u16string text = utf16(ui_visual_order(texts[i]).c_str());
+        Cpu call = *cpu;
+        call.x[0] = panes[i];
+        call.x[1] = (uintptr_t)text.c_str();
+        call.x[2] = text.size();
+        call.x[3] = 0;
+        guest_call(&call, rd64(rd64(panes[i]) + 0x140));
+    }
+    // The confirmation's native animation can show the anchor slot's badge.
+    // Hide its text independently when the displayed checkpoint is a manual save.
+    two_show(panes[3], entry->automatic);
+    if (uint64_t label = two_pane(panes[3], "T_AutoSave_00")) two_show(label, entry->automatic);
+    if (uint64_t plate = two_pane(panes[3], "W_FileBase_00")) two_show(plate, entry->automatic);
+}
 
 // ---- Quit: the game's two-button dialog (screen 0x39, type 7) asks: desktop (upper button) or the start screen
 // (lower). Its buttons write their answer to dialog_answer (1.8.2 0x7001c4b308; upper 0x5b: 0, lower 0x5a: 1;
 // FUN_7100d46598) and leave the dialog up; B closes it without an answer (rt_quit_dialog_back).
 
-// The title menu's amiibo settings button is Quit (the figure is chosen in the overlay's amiibo tab)
-extern "C" int rt_title_event(uint32_t id) { return id == TITLE_AMIIBO_BUTTON; }
+// The title menu's button handler (id: the button pressed's, read before the handler reads it). The amiibo settings
+// button is Quit: 1 (the figure is chosen in the overlay's amiibo tab). The Achievements button reads as Options for this press, with
+// its page due.
+extern "C" int rt_title_event(uint32_t id, int new_game) {
+    // new_game: the menu's variant has no Options (Master Mode, or the game's flag): 0x6b is New Game there (#1259)
+    if (new_game && id == TITLE_OPTIONS_BUTTON) return 0;
+    // Options and Achievements: Savage Wind's menu on its Gameplay / Achievements page, as from the pause menu
+    // (rt_pause_button); 2: the title menu does nothing with the press
+    bool ach = id == TITLE_ACH_BUTTON && g_title_ach && rd32(g_title_ach + 0x44) == TITLE_ACH_BUTTON;
+    if (!old_ui() && (id == TITLE_OPTIONS_BUTTON || ach)) {
+        menu_open_page(ach ? 13 : 14);
+        return 2;
+    }
+    if (ach) {  // (the only one)
+        g_next_page = P_ACHIEVEMENTS;
+        g_switching = g_ach_direct = true;
+        wr32(g_title_ach + 0x44, TITLE_OPTIONS_BUTTON);
+        g_title_pressed = g_title_ach;
+    }
+    return id == TITLE_AMIIBO_BUTTON;
+}
 
 // LayoutMsg/Title_00 lookups: "0003" (the amiibo settings button) reads Quit
 extern "C" int rt_title_msg(uint64_t label, uint64_t out) {

@@ -1,4 +1,4 @@
-// Addresses in the game's main module that the runtime reads or writes. They differ between game versions:
+﻿// Addresses in the game's main module that the runtime reads or writes. They differ between game versions:
 // tools/game_sites.py finds them for the version the game code was generated from, and the game library carries them
 // (runtime/gamelib.h, the generated layout.c). g_site holds them once the library is loaded (gamelib_load).
 #pragma once
@@ -28,15 +28,52 @@
     X(frame_loop_interval_ret) /* the frame loop's return address from setting the present interval */                \
     X(title_version_format)    /* "Ver.%s": the title screen's version line */                                         \
     X(player_info)             /* uking::act::PlayerInfo * (test tools) */                                              \
+    X(actor_create)            /* the actor creation request (runtime/items.c: reward chests) */                          \
+    X(actor_creator)           /* where the actor creator's address is */                                               \
+    X(actor_create_heap)       /* where the object is whose +0x28 is the heap actors are made on */                      \
+    X(inst_params_vt)          /* the instance parameters' class (its vtable is 0x10 in) */                               \
+    X(inst_params_init)        /* their setup (the object +0x10) */                                                       \
+    X(inst_params_add)         /* a raw parameter: (params + 0x10, value, name, size, type) */                            \
+    X(inst_params_add_string)  /* a string parameter: (params + 0x10, value, name), both sead::SafeString */             \
+    X(byml_get_string)         /* al::ByamlIter::tryGetStringByKey (draw_distance.c: Potato keeps enemies) */         \
+    X(byml_sstr_vt)            /* sead::SafeString's class (its vtable is 0x10 in) */                                   \
+    X(silent_link)             /* the noise setter: (object, channel, value) (runtime/assists.c) */                \
+    X(hero_soul_wind)          /* Revali's Gale: the game's "can this be used" check (assists.c rt_hero_soul) */        \
+    X(hero_soul_electric)      /* Urbosa's Fury: likewise */                                                             \
+    X(hero_soul_fire)          /* Daruk's Protection: likewise */                                                        \
+    X(hero_soul_water)         /* Mipha's Grace: likewise */                                                             \
     X(world_mgr)               /* ksys::world::Manager * (test tools, weather.c)*/                                                \
+    X(weather_forecast_rotate) /* WeatherJob's daily forecast rotation (weather.c) */                                  \
+    X(place_count_read)        /* the map marker update's count read (Cheats > Map, patches.py) */                        \
+    X(place_travel)            /* the marker's travel bit (Cheats > Map, patches.py) */                                     \
+    X(place_icon)              /* the tower marker's colour decision (Cheats > Map, patches.py) */                          \
     X(main_data)               /* main's .data (then .bss, up to main_end) */                                           \
     X(main_end)
 
 // Optional helpers are zero when their complete feature group was not found.
 #define GAME_SITES_OPTIONAL(X) \
+    X(native_history_tick) \
+    X(native_history_focus) \
+    X(native_history_mode) \
+    X(native_history_open) \
+    X(native_history_pick) \
+    X(native_history_button) \
+    X(pc_cursor_activate) \
+    X(native_history_accept) \
+    X(history_pause_poll) \
+    X(history_title_update) \
+    X(history_slot_info) \
+    X(history_save_manager) \
+    X(history_dialog_row) \
+    X(history_dialog_slot) \
+    X(history_dialog_done) \
+    X(history_dialog_confirmed) \
     X(ui_control_layer)       /* a UI screen's input layer (runtime/menu_wrap.c) */ \
     X(pouch_lock)             /* native recursive inventory mutex */ \
     X(pouch_unlock)           \
+    X(pouch_item_remove)      /* remove one unequipped item by actor name */ \
+    X(autosave_request)       /* the save manager's autosave request (manager, 0, 1) */ \
+    X(save_mgr)               /* the global holding the save manager */ \
     X(pouch_page_count)       /* entries on an inventory page */ \
     X(pouch_page_item)        /* PouchItem * at a page and slot */ \
     X(pouch_item_type)        /* equipment category from an actor name */ \

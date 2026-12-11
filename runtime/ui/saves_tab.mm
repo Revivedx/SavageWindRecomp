@@ -27,18 +27,23 @@
 #include <sys/stat.h>
 #include <atomic>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "i18n.h"
 #include "imgui.h"
+#include "ui_theme.h"
 #include "option_rows.h"
 #include "saves_tab.h"
 
 #include "imageload.h"  // (stb_image: the pictures are JPEG)
 
 extern "C" {
+#include "../language.h"
 #include "../paths.h"
 #include "../services/save_convert.h"
+#include "../services/save_history_play.h"
+extern const char *g_romfs_dir;
 #include "../services/save_profiles.h"
 #include "../settings.h"
 SDL_Window *ui_window(void);
@@ -54,8 +59,8 @@ void reveal_folder(const std::string &dir);  // launcher.mm: Explorer / Finder /
 namespace {
 
 enum Phase { IDLE, WORKING, CONFIRM, DONE, LOADING };  // of the worker; DONE: the result stays shown until the next job
-enum Kind { NONE, IMPORTED, IMPORT_FAILED, BACKED_UP, BACKUP_FAILED, CANCELLED, EXPORTED, EXPORT_FAILED, PROFILE_DONE, PROFILE_FAILED };  // (new kinds at the end: tools/test_saves_tab.cpp prints the numbers)
-enum Job { JOB_CONVERT, JOB_INSTALL, JOB_BACKUP, JOB_LIST, JOB_EXPORT_STAGE, JOB_EXPORT_INSTALL, JOB_PROFILE };
+enum Kind { NONE, IMPORTED, IMPORT_FAILED, BACKED_UP, BACKUP_FAILED, CANCELLED, EXPORTED, EXPORT_FAILED, PROFILE_DONE, PROFILE_FAILED, HISTORY_RESTORED, HISTORY_FAILED };  // (new kinds at the end: tools/test_saves_tab.cpp prints the numbers)
+enum Job { JOB_CONVERT, JOB_INSTALL, JOB_BACKUP, JOB_LIST, JOB_EXPORT_STAGE, JOB_EXPORT_INSTALL, JOB_PROFILE, JOB_HISTORY_RESTORE, JOB_HISTORY_LIST };
 enum ProfileOp { PO_SWITCH, PO_CREATE, PO_COPY, PO_RENAME, PO_DELETE };
 
 std::string g_game_root;                // <root>/romfs/Pack/Bootup.pack has the flag tables
@@ -90,6 +95,11 @@ ScRecovery g_recovery;                  // worker writes it with the slot list
 ScCode g_cleanup_code = SC_OK;
 std::string g_cleanup_detail;
 std::vector<Thumb> g_thumbs;
+struct HistoryRow { ScHistoryEntry save; std::string location, region; };
+std::vector<HistoryRow> g_history, g_loaded_history;
+bool g_history_ready;
+int g_history_last_frame = -100;
+std::string g_history_selected;
 // the profiles
 std::vector<SpProfile> g_profiles;
 std::vector<SpProfile> g_loaded_profiles;  // worker writes; the UI takes them with the slots
@@ -169,6 +179,36 @@ void load_one_thumb() {
     }
 }
 
+void read_history(const char *dir, const std::string &root) {
+    ScHistoryEntry *history = NULL;
+    int hn = sc_history_list(dir, &history);
+    g_loaded_history.clear();
+    if (hn) {
+        using PlaceNames = std::unordered_map<std::string, std::string>;
+        PlaceNames names;
+        const char *lang = language_text_folder();
+        auto store_name = [](void *ctx, const char *label, size_t len, const char *name) {
+            static_cast<PlaceNames *>(ctx)->emplace(std::string(label, len), name);
+        };
+        sc_history_place_names(root.c_str(), lang, store_name, &names);
+        if (names.empty() && strcmp(lang, "USen"))
+            sc_history_place_names(root.c_str(), "USen", store_name, &names);  // i18n-skip: game language folder
+        g_loaded_history.reserve(hn);
+        for (int i = 0; i < hn; i++) {
+            const ScHistoryEntry &entry = history[i];
+            g_loaded_history.push_back({entry, names[entry.location_key], names[entry.region_key]});
+        }
+    }
+    free(history);
+    g_history_ready = true;
+}
+
+void take_history() {
+    g_history.swap(g_loaded_history);
+    g_loaded_history.clear();
+    g_history_ready = false;
+}
+
 void read_slots() {  // (worker only: no UI or texture calls)
     ScReport r = {};
     g_cleanup_code = sc_cleanup_stages(save_dir().c_str(), g_stage ? g_stage_dir.c_str() : NULL, &g_recovery, &r);
@@ -182,6 +222,7 @@ void read_slots() {  // (worker only: no UI or texture calls)
     int pn = sp_list(NULL, &pv);
     g_loaded_profiles.assign(pv, pv + pn);
     free(pv);
+    read_history(save_dir().c_str(), g_game_root);
     g_slots_ready = true;
 }
 
@@ -190,6 +231,7 @@ void take_slots() {
     g_slots.swap(g_loaded_slots);
     g_loaded_slots.clear();
     g_thumbs.assign(g_slots.size(), Thumb());
+    take_history();
     g_profiles.swap(g_loaded_profiles);
     g_loaded_profiles.clear();
     if (g_loaded_sel_set) g_sel = g_loaded_sel, g_loaded_sel_set = false;
@@ -208,9 +250,20 @@ void *worker(void *p) {
     Work *w = (Work *)p;
     std::string save = save_dir();
     ScReport r = {};
-    if (w->what == JOB_LIST) {
+    if (w->what == JOB_HISTORY_LIST) {
+        read_history(w->src.c_str(), w->dst);
+        g_phase.store(IDLE, std::memory_order_release);
+    } else if (w->what == JOB_LIST) {
         read_slots();
         g_phase.store(g_list_return_phase, std::memory_order_release);
+    } else if (w->what == JOB_HISTORY_RESTORE) {
+        ScCode c = sc_history_restore(save.c_str(), w->src.c_str(), &r);
+        g_code = c;
+        g_detail = r.detail;
+        g_kind = c == SC_OK ? HISTORY_RESTORED : HISTORY_FAILED;
+        sc_report_free(&r);
+        read_slots();
+        g_phase.store(g_kind == NONE ? IDLE : DONE, std::memory_order_release);
     } else if (w->what == JOB_PROFILE) {
         const char *a = w->src.c_str(), *b = w->dst.c_str();
         sp_cleanup(NULL);  // (what an interrupted copy or delete left)
@@ -351,7 +404,7 @@ void start(int what, const std::string &src = "", const std::string &dst = "", P
         g_kind = NONE, g_code = 0, g_detail.clear(), g_backup.clear(), g_export_dst.clear(), g_warnings = 0, g_files = 0;
     }
     g_seen_done = false;
-    g_phase.store(what == JOB_LIST ? LOADING : WORKING, std::memory_order_release);
+    g_phase.store(what == JOB_LIST || what == JOB_HISTORY_LIST ? LOADING : WORKING, std::memory_order_release);
     Work *w = new Work{what, src, dst, op};
     int err = pthread_create(&g_worker, NULL, worker, w);
     if (!err) g_joinable = true;
@@ -359,7 +412,9 @@ void start(int what, const std::string &src = "", const std::string &dst = "", P
         delete w;
         if (g_stage) sc_stage_discard(g_stage), g_stage = NULL;
         g_code = SC_IO, g_detail = strerror(err);
-        g_kind = what == JOB_BACKUP ? BACKUP_FAILED : what == JOB_PROFILE ? PROFILE_FAILED : (what == JOB_EXPORT_STAGE || what == JOB_EXPORT_INSTALL) ? EXPORT_FAILED : IMPORT_FAILED;
+        if (what == JOB_HISTORY_RESTORE) g_kind = HISTORY_FAILED;
+        else g_kind = what == JOB_BACKUP ? BACKUP_FAILED : what == JOB_PROFILE ? PROFILE_FAILED :
+                      (what == JOB_EXPORT_STAGE || what == JOB_EXPORT_INSTALL) ? EXPORT_FAILED : IMPORT_FAILED;
         g_pop = op, g_pcode = SP_IO, g_pdetail = strerror(err), g_pname_done = dst.empty() ? src : dst;
         g_phase.store(DONE, std::memory_order_release);
     }
@@ -405,12 +460,15 @@ std::string shown_path(const std::string &p) {
 }
 
 // "2026-10-03 15:40", or just the day (the same in every language)
-std::string fmt_time(time_t t, bool day_only = false) {
-    struct tm tmv;
+std::string fmt_time(time_t t, bool day_only = false, bool game_calendar = false) {
+    struct tm tmv = {};
+    // The caption timestamp already encodes the calendar shown on the native Load screen.
 #ifdef _WIN32
-    localtime_s(&tmv, &t);
+    if (game_calendar) gmtime_s(&tmv, &t);
+    else localtime_s(&tmv, &t);
 #else
-    localtime_r(&t, &tmv);
+    if (game_calendar) gmtime_r(&t, &tmv);
+    else localtime_r(&t, &tmv);
 #endif
     char b[32];
     strftime(b, sizeof b, day_only ? "%Y-%m-%d" : "%Y-%m-%d %H:%M", &tmv);
@@ -525,7 +583,7 @@ void profile_failure_text(int code, std::string *head, std::string *hint) {
 
 // The last job's result, as lines in the rows' pane
 void draw_result(int phase) {
-    const ImVec4 gold(0.93f, 0.76f, 0.33f, 1), bad(1, 0.5f, 0.4f, 1);
+    const ImVec4 gold = ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), bad(1, 0.5f, 0.4f, 1);
     ImGui::PushTextWrapPos(0);
     if (phase == WORKING) {
         ImGui::TextColored(gold, "%s", tr("Working..."));
@@ -573,6 +631,14 @@ void draw_result(int phase) {
     } else if (g_kind == BACKED_UP) {
         ImGui::TextColored(gold, "%s", tr("Backup finished"));
         ImGui::TextWrapped("%s", fmt("%d files copied to %s", g_files, shown_path(g_backup).c_str()).c_str());
+    } else if (g_kind == HISTORY_RESTORED) {
+        ImGui::TextWrapped("%s", tr("Save restored. Start the game and select it from the Load screen."));
+    } else if (g_kind == HISTORY_FAILED) {
+        std::string head, hint;
+        failure_text(g_code, g_kind, &head, &hint);
+        ImGui::TextColored(bad, "%s", head.c_str());
+        if (!hint.empty()) ImGui::TextWrapped("%s", hint.c_str());
+        if (!g_detail.empty()) ImGui::TextDisabled("%s", g_detail.c_str());
     } else if (g_kind == PROFILE_DONE) {
         const char *n = g_pname_done.c_str();
         ImGui::TextColored(gold, "%s", g_pop == PO_SWITCH   ? fmt("Now using profile %s", n).c_str()
@@ -612,7 +678,7 @@ void draw_confirm(int phase) {
     if (phase != CONFIRM) g_popup_shown = false;
     if (!g_export_dst.empty()) {
         if (!ImGui::BeginPopupModal("##exportok", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) return;
-        ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "%s", tr("Export this save?"));
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s", tr("Export this save?"));
         ImGui::PushTextWrapPos(fminf(ImGui::GetFontSize() * 34, ImGui::GetIO().DisplaySize.x * 0.7f));
         ImGui::TextWrapped("%s", fmt("Slots: %s", slot_list(g_rep).c_str()).c_str());
         ImGui::TextDisabled("%s", fmt("To: %s", shown_path(g_export_dst).c_str()).c_str());
@@ -640,7 +706,7 @@ void draw_confirm(int phase) {
         return;
     }
     if (!ImGui::BeginPopupModal("##importok", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) return;
-    ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "%s", tr("Import this save?"));
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s", tr("Import this save?"));
     ImGui::PushTextWrapPos(fminf(ImGui::GetFontSize() * 34, ImGui::GetIO().DisplaySize.x * 0.7f));  // (a small window too)
     ImGui::TextWrapped("%s", fmt("Slots: %s", slot_list(g_rep).c_str()).c_str());
     ImGui::TextDisabled("%s", fmt("From: %s", shown_path(g_rep.root).c_str()).c_str());
@@ -695,6 +761,71 @@ void draw_delete_confirm(int phase) {
     } else if (no) {
         ImGui::CloseCurrentPopup();
         g_delete_open = false;
+    }
+    ImGui::EndPopup();
+}
+
+void draw_history_options(bool busy) {
+    if (busy) opt_disable_next();
+    bool changed = opt_toggle("Retain manual saves", &g_settings.retain_manual_saves, false,
+                              "Keep every manual save for this profile. Autosaves keep rotating.");
+    if (changed) fs_manual_history_set_retention(g_settings.retain_manual_saves);
+    if (busy) opt_disable_next();
+    changed |= opt_toggle("Include manual saves in native load screen", &g_settings.native_save_history, false,
+                          "Show archived checkpoints the next time you open Continue or Load.");
+    if (changed) settings_save();
+}
+
+void draw_history(bool busy, bool in_game = false, bool can_load = true) {
+    if (g_history.empty()) {
+        opt_disable_next();
+        opt_action("No manual saves yet", "", "");
+    }
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(g_history.size()));
+    while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++) {
+            const HistoryRow &row = g_history[i];
+            const ScHistoryEntry &entry = row.save;
+            std::string when = fmt_time(entry.saved, false, true);
+            const std::string &place = row.location, &area = row.region;
+            std::string play = entry.play_seconds >= 0 ? fmt_play(entry.play_seconds) : "";
+            std::string summary = area.empty() ? place : area;
+            std::string value = summary.empty() || play.empty() ? summary + play : summary + "   " + play;
+            float room = ImGui::GetContentRegionAvail().x - 2 * ImGui::GetFontSize() - ImGui::CalcTextSize(when.c_str()).x;
+            if (ImGui::CalcTextSize(value.c_str()).x > room) value = play;
+            if (value.empty() && entry.master) value = tr("Master Mode");
+            std::string desc = place;
+            if (!area.empty() && area != place) desc += (desc.empty() ? "" : "\n") + area;
+            if (entry.master) desc += (desc.empty() ? "" : "\n") + std::string(tr("Master Mode"));
+            if (!desc.empty()) desc += "\n\n";
+            desc += play.empty() ? fmt("Saved %s", when.c_str()) : fmt("Saved %s\nPlay time: %s", when.c_str(), play.c_str());
+            if (!in_game) desc += "\n\n" + std::string(tr("Restore this checkpoint to the game's Load screen."));
+            ImGui::PushID(entry.id);
+            if (busy || !can_load) opt_disable_next();
+            if (opt_action(when.c_str(), value.c_str(), desc.c_str()) && !busy && can_load) g_history_selected = entry.id;
+            ImGui::PopID();
+        }
+    }
+}
+
+void draw_history_confirm() {
+    if (g_history_selected.empty()) return;
+    if (!ImGui::IsPopupOpen("##restore-history")) ImGui::OpenPopup("##restore-history");
+    if (!ImGui::BeginPopupModal("##restore-history", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar))
+        return;
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
+    ImGui::TextWrapped("%s", tr("Restore this checkpoint? Your current saves will be backed up first."));
+    ImGui::PopTextWrapPos();
+    bool yes = ImGui::Button(tr("Restore"), ImVec2(ImGui::GetFontSize() * 8, 0));
+    ImGui::SameLine();
+    bool no = ImGui::Button(tr("Cancel"), ImVec2(ImGui::GetFontSize() * 8, 0)) ||
+              ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    ImGui::SetItemDefaultFocus();
+    if (yes) start(JOB_HISTORY_RESTORE, g_history_selected);
+    if (yes || no) {
+        g_history_selected.clear();
+        ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
 }
@@ -777,7 +908,7 @@ void saves_tab_set_game_files(const char *root) { g_game_root = root; }
 
 bool saves_tab_busy(void) {
     int p = g_phase.load(std::memory_order_acquire);
-    return p == WORKING || p == CONFIRM || p == LOADING;
+    return p == WORKING || p == CONFIRM || p == LOADING || !g_history_selected.empty();
 }
 
 void saves_tab_unload(void) {
@@ -785,12 +916,76 @@ void saves_tab_unload(void) {
     free_thumbs();
     g_slots.clear();
     g_loaded_slots.clear();
+    g_history.clear();
+    g_loaded_history.clear();
+    g_history_selected.clear();
+    g_history_ready = false;
+    g_history_last_frame = -100;
     g_slots_ready = false;
     g_phase.store(IDLE);
     sc_report_free(&g_rep);
     g_kind = NONE;
     g_export_dst.clear();
     g_last_frame = -100;
+}
+
+bool saves_history_play_draw(void) {
+    int frame = ImGui::GetFrameCount();
+    int phase = g_phase.load(std::memory_order_acquire);
+    if (phase != LOADING && g_history_ready) take_history();
+    if (phase == IDLE && g_history_last_frame + 3 < frame) {
+        std::string root = g_romfs_dir ? g_romfs_dir : "";
+        size_t slash = root.find_last_of("/\\");
+        root = slash == std::string::npos ? "." : root.substr(0, slash);
+        start(JOB_HISTORY_LIST, sp_session_save_dir(), root);
+        phase = g_phase.load(std::memory_order_acquire);
+    }
+    g_history_last_frame = frame;
+
+    bool ready = fs_history_play_ready();
+    HistoryPlayStatus status = fs_history_play_status();
+    if (!ready) ImGui::TextWrapped("%s", tr("Open Continue on the title screen or System / Load in the game to load an archived checkpoint."));
+    if (status == HISTORY_PLAY_BAD_SAVE || phase == DONE)
+        ImGui::TextWrapped("%s", tr("This checkpoint could not be read."));
+    if (status == HISTORY_PLAY_WRONG_MODE)
+        ImGui::TextWrapped("%s", tr("Open Load in the same difficulty as the checkpoint."));
+    if (status == HISTORY_PLAY_INTERRUPTED)
+        ImGui::TextWrapped("%s", tr("The checkpoint could not be loaded."));
+
+    opt_begin("##history", ImGui::GetFontSize() / 34);
+    bool busy = status == HISTORY_PLAY_QUEUED || status == HISTORY_PLAY_LOADING || !g_history_selected.empty();
+    draw_history_options(busy);
+    if (phase == LOADING || status == HISTORY_PLAY_QUEUED || status == HISTORY_PLAY_LOADING) {
+        opt_disable_next();
+        opt_action("Working...", "", "");
+    } else {
+        draw_history(busy, true, ready);
+    }
+    opt_end();
+
+    bool load = false;
+    if (!g_history_selected.empty()) {
+        if (!ImGui::IsPopupOpen("##load-history")) ImGui::OpenPopup("##load-history");
+        if (ImGui::BeginPopupModal("##load-history", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
+            ImGui::TextWrapped("%s", tr("Load this checkpoint? Unsaved progress will be lost."));
+            ImGui::PopTextWrapPos();
+            ImGui::BeginDisabled(!ready);
+            bool yes = ImGui::Button(tr("Load"), ImVec2(ImGui::GetFontSize() * 8, 0));
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            bool no = ImGui::Button(tr("Cancel"), ImVec2(ImGui::GetFontSize() * 8, 0)) ||
+                      ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+            ImGui::SetItemDefaultFocus();
+            if (yes) load = fs_history_play_request(g_history_selected.c_str());
+            if (yes || no) {
+                g_history_selected.clear();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+    }
+    return load;
 }
 
 void saves_tab_draw(void) {
@@ -897,6 +1092,9 @@ void saves_tab_draw(void) {
         opt_section("Result");
         draw_result(phase);
     }
+    opt_section("Save History");
+    draw_history_options(busy);
+    draw_history(busy || !g_history_selected.empty());
     opt_section("Slots");
     if (phase == LOADING) {
         opt_disable_next();
@@ -905,6 +1103,22 @@ void saves_tab_draw(void) {
         opt_disable_next();
         opt_action("No saves yet", "",
                    "There are no saves in the save folder yet. They show up here once you have played, or imported one.");
+    } else {
+        int64_t best_play = -1;
+        time_t best_saved = 0;
+        for (const ScSlot &s : g_slots) {
+            if (s.play_seconds < 0) continue;
+            if (best_play < 0 || s.saved > best_saved ||
+                (s.saved == best_saved && s.play_seconds > best_play)) {
+                best_saved = s.saved;
+                best_play = s.play_seconds;
+            }
+        }
+        if (best_play >= 0) {
+            opt_disable_next();
+            opt_action("Total play time", fmt_play(best_play).c_str(),
+                       "Total play time recorded in your most recent save slot.");
+        }
     }
     for (size_t i = 0; i < g_slots.size(); i++) {
         const ScSlot &s = g_slots[i];
@@ -924,4 +1138,5 @@ void saves_tab_draw(void) {
     opt_end();
     draw_confirm(phase);
     draw_delete_confirm(phase);
+    draw_history_confirm();
 }

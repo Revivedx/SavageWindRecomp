@@ -534,9 +534,27 @@ int control_console_names(const char *prefix, const char **out, int max) {
     return n;
 }
 
+extern void bench_frame(uint64_t frame);
+extern bool bench_active(void);
+extern void control_tp_frame(uint64_t frame);
+#include "control_cells.h"
+extern bool assists_no_fall_damage_enabled(void);
+
+static void assists_frame(void) {
+    if (!assists_no_fall_damage_enabled()) return;
+    float pos[3];
+    if (!control_tp_link_pos(pos)) return;
+    double y = pos[1];
+    control_cell_set(&control_cell_player_fall_top, &y);
+    control_cell_set(&control_cell_player_fall_top2, &y);
+}
+
 void control_frame(uint64_t frame) {
     if (!initialized) return;
     control_place_frame();
+    bench_frame(frame);
+    assists_frame();
+    if (!dev_mode && bench_active()) control_tp_frame(frame);
     if (dev_mode) control_game_frame(frame);
     console_pump();
     if (!queued) return;
@@ -569,7 +587,18 @@ static void disconnect(int slot) {
     c->socket = BAD_SOCKET;
     c->generation = generation;
 }
-static void stop(void) { fflush(stderr); _exit(0); }
+#ifdef SW_PGO_GENERATE
+// The instrumented runtime (tools/pgo/README.md) writes its profile every 3000 presented frames and when
+// SAVAGEWIND_EXIT_AT ends the run; _exit skips the exit handler, so a run ended by the `exit` command writes it here.
+// (A helper that is empty in the normal build: the callers keep the same statements, so their profile data still fits.)
+static void pgo_dump(void) {
+    extern int __llvm_profile_write_file(void);  // (appends a snapshot of the counts since the last one: device.c resets them after each)
+    if (__llvm_profile_write_file()) LOG("[pgo] could not write the runtime profile\n");
+}
+#else
+static void pgo_dump(void) {}
+#endif
+static void stop(void) { pgo_dump(); fflush(stderr); _exit(0); }
 // A web page in the player's browser can send to 127.0.0.1 too: an HTTP request whose body is lines of commands
 // (fetch with no-cors, a form, a WebSocket handshake). Such a connection starts with an HTTP request line; it is
 // closed before any of its lines run. (The protocol's own first line is a command, never "WORD /path" or "HTTP/".)

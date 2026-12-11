@@ -2,6 +2,7 @@
 #include "gpu_select.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,17 +23,26 @@ const char *settings_file(void) {
 }
 
 Settings g_settings = {
+    .retain_manual_saves = false,  // (off by default: each manual save kept takes about 1 MB, with no cap)
     .fullscreen = false,
     .volume = 1.0f,
     .reverb = true,
     .movie_audio = true,
     .mute_unfocused = false,
     .shrine_sensor_volume = 100,
+    .music_volume = 100,
     .rumble = true,
     .rumble_strength = RUMBLE_STRENGTH_DEFAULT,
     .freecam_sticks = true,
+    .guide_menu_button = true,
+    .controller_unfocused = false,
+    .disable_keyboard = false,
+    .stamina_drain = 100,
+    .game_speed = 100,
     .damage_taken = 100,
     .damage_dealt = 100,
+    .perfect_dodge_window = 100,
+    .perfect_guard_window = 100,
     .colour_vision_strength = COLOUR_VISION_STRENGTH_DEFAULT,
     .weapon_wear = 100,
     .item_multiplier = 1,
@@ -43,15 +53,18 @@ Settings g_settings = {
     .render_scale = RSCALE_100,
     .mouse_camera = true,
     .pc_cursor = true,
+    .custom_cursor = true,
     .mouse_sens = MOUSE_SENS_DEFAULT,
     .mouse_sens_y = 1.0f,
     .motion_sens = 1.0f,
     .motion_sens_y = 1.0f,
+    .shrine_stick_sens = 1.0f,
     .pc_gyro = true,
     .gyro_scene = true,
     .stick_cam_x = STICK_CAM_DEFAULT,
     .stick_cam_y = STICK_CAM_DEFAULT,
     .stick_deadzone = {STICK_DEADZONE_DEFAULT, STICK_DEADZONE_DEFAULT},
+    .rstick_rotation = RSTICK_ROT_0,
     .fps_limit = FPS_DEFAULT,
     .precompile_shaders = true,
     .dlss_download = true,
@@ -60,11 +73,15 @@ Settings g_settings = {
     .start_picture = START_PICTURE_SCREENSHOT,
     .boot_picture = true,
     .check_updates = true,
+    .swmm_mods = true,
     .async_shaders = true,
     .vsync = VSYNC_DEFAULT,
     .gpu = -1,
     .wide_view = true,
+    .rt_shadows = true, .rt_reflections = true, .rt_offscreen = true, .rt_samples = 2, .rt_distance = 2, .rt_opaque = true, .rt_indirect = true,  // (Video > Ray tracing itself: off)
+    .stars = STARS_BRIGHTEST,  // (Video > Stars: the player test picked x8; the game's own barely show on PC)
     .hud_edges = false,
+    .cutscenes_16_9 = false,
     .hdr_peak_nits = 0,  // (not set yet: the first start reads the ICC peak, else 1000; then it is a normal setting)
     .hdr_game_nits = 203,  // (HGIG reference white)
     .hdr_ui_nits = 203,    // (the HUD/menu; HGIG reference white by default)
@@ -92,14 +109,28 @@ Settings g_settings = {
     .hdr_clip_nits = 0,    // (legacy: the final cap is hdr_peak_nits)
     .fov = 100,
     .hud_size = 100,
+    .text_size = 100,
     .menu_speed = 100,
     .menu_text_size = 100,
+    .old_ui = false,
+    .menu_remember_pos = false,
+    .day_cycle_length = DAY_CYCLE_DEFAULT,
     .color_lut_strength = 100,
     .haze = 100,
+    .haze_low = -1,
     .bloom = true,
     .depth_of_field = true,
+    .map_zoom_blur = true,
+    .ambient_occlusion = true,
+    .finer_ao = false,
+    .local_lights = true,
+    .light_shafts = true,
     .grass = true,
+    .grass_quads = true,
     .lens_flare = true,
+    .tone_mapper = true,
+    .achievements = false,  // (off by default since version 6: Options > Gameplay > Achievements turns them on)
+    .achievement_rewards = false,
     .fast_fma = true,
 };
 
@@ -107,9 +138,11 @@ static const char *const k_vsync[VSYNC_COUNT] = {"on", "fast", "adaptive", "off"
 static const char *const k_hdr[HDR_COUNT] = {"auto", "on", "off"};             // (HDR_*)
 static const char *const k_sparse_heap[SPARSE_HEAP_COUNT] = {"auto", "on", "off"};
 static const char *const k_scene_copies[SCENE_COPIES_COUNT] = {"auto", "fast", "exact"};  // (SCENE_COPIES_*)
-static const char *const k_tex_lod_bias[TEX_LOD_COUNT] = {"default", "sharp", "sharper"};
+static const char *const k_tex_lod_bias[TEX_LOD_COUNT] = {"default", "sharp", "sharper", "ultra"};
+static const char *const k_grass_dist[GRASS_DIST_COUNT] = {"auto", "potato", "original", "medium", "high"};
 static const char *const k_fsmode[FSMODE_COUNT] = {"auto", "borderless", "exclusive"};  // (FSMODE_*)
 static const char *const k_audio_out[AUDIO_OUT_COUNT] = {"stereo", "surround_51", "headphones_3d"};  // (AUDIO_OUT_*)
+const char *const g_ach_popup_keys[ACH_POPUP_COUNT] = {"classic", "steam", "playstation", "xbox"};
 
 // settings_version 2 (2026-10-19): the upscaler's mode, the window size and the 300% mouse default. Older files: their
 // "resolution" (the internal resolution, removed) gives the upscaler's mode, and a mouse sensitivity at the old
@@ -123,7 +156,12 @@ static const char *const k_audio_out[AUDIO_OUT_COUNT] = {"stereo", "surround_51"
 // shader compile, and the draws that must not be skipped (one-shot targets, texture arrays, compute) wait. Older files
 // have the old default (off) written in them: version 3 files take the new default (a player who turned it on keeps
 // it; one who left it off was on the default, since the menu wrote every key).
-#define SETTINGS_VERSION 4
+// settings_version 5 (2026-11-29): the Savage presets no longer turn on "Fixed high LOD". It took the far models to
+// FAR_MAX (1.5x) over High's actors (1.2x), and the game then left nearby actors out (#1311: rocks and houses popping
+// in by Rito Village, a platform of the scaffold by Woodland Tower vanishing underfoot). Older files on a Savage preset
+// as it was (Fixed high LOD on, everything else the preset's) have it turned off; one set by hand elsewhere stays.
+// The option itself was removed on 2026-12-02 (#1395): every file now plays without it.
+#define SETTINGS_VERSION 6
 
 static const char *const k_drawdist[DRAWDIST_COUNT] = {"original", "medium", "high", "potato"};  // (DRAWDIST_*)
 
@@ -135,11 +173,47 @@ static const char *const k_icons[ICONS_COUNT] = {"auto", "keyboard", "xbox", "pl
 const char *const g_motion_source_keys[MOTION_SOURCE_COUNT] = {"auto", "controller", "dsu", "off"};
 
 static const char *const k_button_layout[BUTTON_LAYOUT_COUNT] = {"auto", "nintendo", "swap_ab", "xbox", "swap_xy", "gamecube"};
+static const char *const k_rstick_rot[RSTICK_ROT_COUNT] = {"off", "90", "180", "270"};
 
 static const char *const k_quality[UPQ_COUNT] = {"ultra_quality", "quality", "balanced", "performance", "ultra_performance",
                                                  "native", "dynamic"};
 
 static const char *const k_text_speed[TEXT_SPEED_COUNT] = {"normal", "fast", "instant"};
+static const char *const k_forecast_frequency[FORECAST_FREQUENCY_COUNT] = {"normal", "less", "more", "never", "always"};
+static const char *const k_rain_intensity[RAIN_INTENSITY_COUNT] = {"normal", "lighter", "heavier"};
+
+// Publish the three menu settings together for WeatherJob, which can update on a different thread.
+static atomic_uint weather_forecast_options;
+
+static unsigned weather_forecast_options_value(void) {
+    return g_settings.rain_frequency + FORECAST_FREQUENCY_COUNT *
+        (g_settings.storm_frequency + FORECAST_FREQUENCY_COUNT * g_settings.rain_intensity);
+}
+
+static void weather_load_forecast_options(void) {
+    atomic_store_explicit(&weather_forecast_options, weather_forecast_options_value(), memory_order_relaxed);
+}
+
+unsigned settings_weather_forecast_options(void) {
+    return atomic_load_explicit(&weather_forecast_options, memory_order_relaxed);
+}
+
+unsigned settings_take_weather_refresh(void) {
+    return atomic_fetch_and_explicit(&weather_forecast_options, ~FORECAST_REFRESH_PENDING, memory_order_acq_rel);
+}
+
+void settings_set_weather_forecast_option(int *setting, int value) {
+    if (*setting == value) return;
+    *setting = value;
+    atomic_store_explicit(&weather_forecast_options, weather_forecast_options_value() | FORECAST_REFRESH_PENDING,
+                          memory_order_release);
+}
+
+static int forecast_option(const char *value, const char *const *keys, int count) {
+    for (int i = 0; i < count; i++)
+        if (!strcmp(value, keys[i])) return i;
+    return 0;
+}
 
 // Debug overrides seed this boot's options; the Controls switches can still change them at once.
 static void pc_controls_env(void) {
@@ -255,7 +329,7 @@ static int hdr_look_clamp(int i, int x) {
     case 9: return x >= 0 && x <= 100 ? x : 65;
     case 10: return x >= 0 && x <= 60 ? x : 18;
     case 11: return x >= 0 && x <= 100 ? x : 100;
-    case 12: return x >= 0 && x <= 100 ? x : 100;
+    case 12: return x >= 0 && x <= 200 ? x : 100;
     case 13: return x ? 1 : 0;
     case 14: return x == 0 || (x >= 80 && x <= 10000) ? x : 0;
     case 15: return x == 0 || (x >= 80 && x <= 1000) ? x : 0;
@@ -350,6 +424,7 @@ void settings_load(void) {
     g_loaded = true;
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) {
+        weather_load_forecast_options();
         handheld_first_setup();
         gyro_startup_overrides();
         pc_controls_env();
@@ -390,8 +465,9 @@ void settings_load(void) {
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
         else if (!strcmp(key, "mute_unfocused")) g_settings.mute_unfocused = atoi(val) != 0;
         else if (!strcmp(key, "shrine_sensor_volume")) g_settings.shrine_sensor_volume = atoi(val);
+        else if (!strcmp(key, "music_volume")) g_settings.music_volume = atoi(val);
         else if (!strcmp(key, "amiibo_reader")) snprintf(g_settings.amiibo_reader, sizeof g_settings.amiibo_reader, "%s", strcmp(val, "none") ? val : "");
-        else if (!strcmp(key, "amiibo_random_uid")) g_settings.amiibo_random_uid = atoi(val) != 0;
+        else if (!strcmp(key, "unlimited_amiibo") || !strcmp(key, "amiibo_random_uid")) g_settings.unlimited_amiibo = atoi(val) != 0;  // (amiibo_random_uid: the option it replaced)
         else if (!strcmp(key, "show_fps")) g_settings.perf_overlay = atoi(val) ? PERF_FPS : PERF_OFF;  // (older files)
         else if (!strcmp(key, "perf_overlay")) g_settings.perf_overlay = !strcmp(val, "full") ? PERF_FULL : !strcmp(val, "fps") ? PERF_FPS : PERF_OFF;
         else if (!strcmp(key, "frame_rate")) {  // (fps / off / display)
@@ -439,7 +515,31 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "game_fxaa")) g_settings.game_fxaa = atoi(val) != 0;
         else if (!strcmp(key, "wet_fix")) g_settings.wet_fix = atoi(val) != 0;
-        else if (!strcmp(key, "frame_generation")) g_settings.frame_gen = atoi(val) != 0;
+        else if (!strcmp(key, "rt")) g_settings.rt = atoi(val) != 0;
+        else if (!strcmp(key, "rt_shadows")) g_settings.rt_shadows = atoi(val) != 0;
+        else if (!strcmp(key, "rt_reflections")) g_settings.rt_reflections = atoi(val) != 0;
+        else if (!strcmp(key, "rt_offscreen")) g_settings.rt_offscreen = atoi(val) != 0;
+        else if (!strcmp(key, "rt_samples")) { int x = atoi(val); g_settings.rt_samples = x < 0 ? 0 : x > 3 ? 3 : x; }
+        else if (!strcmp(key, "rt_distance")) { int x = atoi(val); g_settings.rt_distance = x < 0 ? 0 : x > 2 ? 2 : x; }
+        else if (!strcmp(key, "rt_opaque")) g_settings.rt_opaque = atoi(val) != 0;
+        else if (!strcmp(key, "rt_resolution")) g_settings.rt_resolution = atoi(val) == 1;
+        else if (!strcmp(key, "rt_indirect")) g_settings.rt_indirect = atoi(val) != 0;
+        else if (!strcmp(key, "stars")) {
+            static const char *const names[STARS_COUNT] = {"original", "bright", "brighter", "brightest"};
+            for (int i = 0; i < STARS_COUNT; i++)
+                if (!strcmp(val, names[i])) g_settings.stars = i;
+        }
+        else if (!strcmp(key, "frame_generation"))  // (0 off, 1 AMD FSR 3, 2 NVIDIA DLSS; or their names)
+            g_settings.frame_gen = !strcmp(val, "dlss") || atoi(val) == FG_DLSS ? FG_DLSS
+                                 : !strcmp(val, "fsr3") || atoi(val) == FG_FSR3 ? FG_FSR3 : FG_OFF;
+        else if (!strcmp(key, "frame_generation_multiplier")) {  // (2, 3 or 4)
+            int x = atoi(val);
+            g_settings.frame_gen_mult = x < FG_MULT_MIN ? FG_MULT_MIN : x > FG_MULT_MAX ? FG_MULT_MAX : x;
+        }
+        else if (!strcmp(key, "reflex")) {  // (0 off, 1 on, 2 on + boost)
+            int x = atoi(val);
+            g_settings.reflex = x > REFLEX_OFF && x < REFLEX_COUNT ? x : REFLEX_OFF;
+        }
         else if (!strcmp(key, "sharpening")) {  // (percent, in steps of 10)
             int p = atoi(val);
             g_settings.sharpening = p < 0 ? 0 : p > 100 ? 10 : (p + 5) / 10;
@@ -447,18 +547,62 @@ void settings_load(void) {
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
         else if (!strcmp(key, "freecam_sticks")) g_settings.freecam_sticks = atoi(val) != 0;
-        else if (!strcmp(key, "quick_replace")) g_settings.quick_replace = atoi(val) != 0;
+        else if (!strcmp(key, "guide_menu_button")) g_settings.guide_menu_button = atoi(val) != 0;
+        else if (!strcmp(key, "controller_unfocused")) g_settings.controller_unfocused = atoi(val) != 0;
+        else if (!strcmp(key, "disable_keyboard")) g_settings.disable_keyboard = atoi(val) != 0;
+        else if (!strcmp(key, "quick_replace")) {
+            bool on = atoi(val) != 0;
+            g_settings.quick_replace_chests = on;
+            g_settings.quick_replace_ground = on;
+        }
+        else if (!strcmp(key, "quick_replace_chests")) g_settings.quick_replace_chests = atoi(val) != 0;
+        else if (!strcmp(key, "quick_replace_ground")) g_settings.quick_replace_ground = atoi(val) != 0;
+        else if (!strcmp(key, "day_cycle_length")) {
+            char *end;
+            long length = strtol(val, &end, 10);
+            g_settings.day_cycle_length = !*end && length >= DAY_CYCLE_DEFAULT && length <= DAY_CYCLE_MAX
+                ? (int)length : DAY_CYCLE_DEFAULT;
+        }
+        else if (!strcmp(key, "rain_frequency"))
+            g_settings.rain_frequency = forecast_option(val, k_forecast_frequency, FORECAST_FREQUENCY_COUNT);
+        else if (!strcmp(key, "storm_frequency"))
+            g_settings.storm_frequency = forecast_option(val, k_forecast_frequency, FORECAST_FREQUENCY_COUNT);
+        else if (!strcmp(key, "rain_intensity"))
+            g_settings.rain_intensity = forecast_option(val, k_rain_intensity, RAIN_INTENSITY_COUNT);
         else if (!strcmp(key, "quick_drop")) g_settings.quick_drop = atoi(val) != 0;
         else if (!strcmp(key, "quick_sort")) g_settings.quick_sort = atoi(val) != 0;
         else if (!strcmp(key, "discord_rpc")) g_settings.discord_rpc = atoi(val) != 0;
+        else if (!strcmp(key, "achievements")) g_settings.achievements = atoi(val) != 0;
+        else if (!strcmp(key, "ach_popup_style")) {
+            g_settings.ach_popup_style = ACH_POPUP_CLASSIC;
+            for (int i = 0; i < ACH_POPUP_COUNT; i++)
+                if (!strcmp(val, g_ach_popup_keys[i])) g_settings.ach_popup_style = i;
+        }
+        else if (!strcmp(key, "ach_progress_popups")) g_settings.ach_progress_popups = atoi(val) != 0;
+        else if (!strcmp(key, "manual_reward_claim")) g_settings.manual_reward_claim = atoi(val) != 0;
+        else if (!strcmp(key, "achievement_rewards")) g_settings.achievement_rewards = atoi(val) != 0;
+        else if (!strcmp(key, "autosave_achievements")) g_settings.autosave_achievements = atoi(val) != 0;
+        else if (!strcmp(key, "camera_keep_stealth")) g_settings.camera_keep_stealth = atoi(val) != 0;
         else if (!strcmp(key, "dpad_move")) g_settings.dpad_move = atoi(val) != 0;
         else if (!strcmp(key, "menu_wrap")) g_settings.menu_wrap = atoi(val) != 0;
+        else if (!strcmp(key, "menu_xbox_ab")) g_settings.menu_xbox_ab = atoi(val) != 0;
         else if (!strcmp(key, "prompts_follow")) g_settings.prompts_follow = atoi(val) != 0;
         else if (!strcmp(key, "left_stick_deadzone")) g_settings.stick_deadzone[0] = (float)atof(val) / 100;  // (percent)
         else if (!strcmp(key, "right_stick_deadzone")) g_settings.stick_deadzone[1] = (float)atof(val) / 100;
+        else if (!strcmp(key, "rstick_rotation")) {
+            bool matched = false;
+            for (int i = 0; i < RSTICK_ROT_COUNT; i++)
+                if (!strcmp(val, k_rstick_rot[i])) { g_settings.rstick_rotation = i; matched = true; break; }
+            if (!matched) {
+                int v = atoi(val);
+                if (v >= 0 && v < RSTICK_ROT_COUNT) g_settings.rstick_rotation = v;
+            }
+        }
+        else if (!strcmp(key, "menu_stick_debounce")) g_settings.menu_stick_debounce = atoi(val) != 0;
         else if (!strcmp(key, "mouse_bow")) g_settings.pc_bow = atoi(val) != 0;
         else if (!strcmp(key, "mouse_camera")) g_settings.mouse_camera = atoi(val) != 0;
         else if (!strcmp(key, "pc_cursor")) g_settings.pc_cursor = atoi(val) != 0;
+        else if (!strcmp(key, "custom_cursor")) g_settings.custom_cursor = atoi(val) != 0;
         else if (!strcmp(key, "mouse_sensitivity")) g_settings.mouse_sens = (float)atof(val);
         else if (!strcmp(key, "mouse_vertical_sensitivity")) g_settings.mouse_sens_y = (float)atof(val);
         else if (!strcmp(key, "mouse_invert_y")) g_settings.mouse_invert_y = atoi(val) != 0;
@@ -476,6 +620,12 @@ void settings_load(void) {
             g_settings.motion_invert = !strcmp(val, "both") ? MOTION_INVERT_UD | MOTION_INVERT_LR :
                                        !strcmp(val, "up_down") ? MOTION_INVERT_UD :
                                        !strcmp(val, "left_right") ? MOTION_INVERT_LR : 0;
+        }
+        else if (!strcmp(key, "shrine_stick_sensitivity")) g_settings.shrine_stick_sens = (float)atof(val);
+        else if (!strcmp(key, "shrine_stick_invert")) {  // (as motion_invert)
+            g_settings.shrine_stick_invert = !strcmp(val, "both") ? MOTION_INVERT_UD | MOTION_INVERT_LR :
+                                             !strcmp(val, "up_down") ? MOTION_INVERT_UD :
+                                             !strcmp(val, "left_right") ? MOTION_INVERT_LR : 0;
         }
         else if (!strcmp(key, "button_icons")) {
             for (int i = 0; i < ICONS_COUNT; i++)
@@ -495,9 +645,13 @@ void settings_load(void) {
             g_settings.start_picture = v >= 0 && v < START_PICTURE_COUNT ? v : START_PICTURE_SCREENSHOT;
         } else if (!strcmp(key, "boot_picture")) g_settings.boot_picture = atoi(val) != 0;
         else if (!strcmp(key, "check_updates")) g_settings.check_updates = atoi(val) != 0;
+        else if (!strcmp(key, "update_channel"))  // (auto: the build's own; stable; nightly)
+            g_settings.update_channel = !strcmp(val, "stable") ? 1 : !strcmp(val, "nightly") ? 2 : 0;
         else if (!strcmp(key, "companion_apps")) g_settings.companion_apps = atoi(val) != 0;
+        else if (!strcmp(key, "swmm_mods")) g_settings.swmm_mods = atoi(val) != 0;
         else if (!strcmp(key, "wide_view")) g_settings.wide_view = atoi(val) != 0;
         else if (!strcmp(key, "hud_edges")) g_settings.hud_edges = atoi(val) != 0;
+        else if (!strcmp(key, "cutscenes_16_9")) g_settings.cutscenes_16_9 = atoi(val) != 0;
         else if (!strcmp(key, "hdr")) {
             for (int i = 0; i < HDR_COUNT; i++)
                 if (!strcmp(val, k_hdr[i])) g_settings.hdr = i;
@@ -544,7 +698,7 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "hdr_bloom")) {  // (HDR bloom strength, percent)
             int n = atoi(val);
-            g_settings.hdr_bloom = n >= 0 && n <= 100 ? n : 100;
+            g_settings.hdr_bloom = n >= 0 && n <= 200 ? n : 100;
         }
         else if (!strcmp(key, "hdr_clamp")) {  // (0: BT.709, 1: BT.2020)
             int n = atoi(val);
@@ -604,6 +758,19 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "field_of_view")) g_settings.fov = atoi(val);  // (percent)
         else if (!strcmp(key, "hud_size")) g_settings.hud_size = atoi(val);  // (percent)
+        else if (!strcmp(key, "text_size")) g_settings.text_size = atoi(val);  // (percent)
+        else if (!strcmp(key, "dynamic_hud")) g_settings.dynamic_hud = atoi(val) != 0;
+        else if (!strcmp(key, "hud_hide_hearts")) g_settings.hud_hide_hearts = atoi(val) != 0;
+        else if (!strcmp(key, "hud_hide_stamina")) g_settings.hud_hide_stamina = atoi(val) != 0;
+        else if (!strcmp(key, "hud_hide_abilities")) g_settings.hud_hide_abilities = atoi(val) != 0;
+        else if (!strcmp(key, "hud_hide_minimap")) g_settings.hud_hide_minimap = atoi(val) != 0;
+        else if (!strcmp(key, "hud_hide_sensors")) g_settings.hud_hide_sensors = atoi(val) != 0;
+        else if (!strcmp(key, "hud_hide_enemy_bars")) g_settings.hud_hide_enemy_bars = atoi(val) != 0;
+        else if (!strcmp(key, "hud_hide_awareness")) g_settings.hud_hide_awareness = atoi(val) != 0;
+        else if (!strcmp(key, "enemy_hp_numbers")) g_settings.enemy_hp_numbers = atoi(val) != 0;
+        else if (!strcmp(key, "hud_hide_prompts")) g_settings.hud_hide_prompts = atoi(val) != 0;
+        else if (!strcmp(key, "hud_hide_master_mode")) g_settings.hud_hide_master_mode = atoi(val) != 0;
+        else if (!strcmp(key, "transparent_gfx_menu")) g_settings.transparent_gfx_menu = atoi(val) != 0;
         else if (!strcmp(key, "menu_speed")) g_settings.menu_speed = atoi(val);  // (percent)
         else if (!strcmp(key, "handheld_setup")) g_settings.handheld_setup = atoi(val) != 0;
         else if (!strcmp(key, "draw_distance")) {
@@ -614,6 +781,8 @@ void settings_load(void) {
         else if (!strcmp(key, "weapon_wear")) g_settings.weapon_wear = atoi(val);  // (percent)
         else if (!strcmp(key, "infinite_arrows")) g_settings.infinite_arrows = atoi(val) != 0;
         else if (!strcmp(key, "save_backups")) g_settings.save_backups = atoi(val) != 0;
+        else if (!strcmp(key, "retain_manual_saves")) g_settings.retain_manual_saves = atoi(val) != 0;
+        else if (!strcmp(key, "native_save_history")) g_settings.native_save_history = atoi(val) != 0;
         else if (!strcmp(key, "save_dir")) snprintf(g_settings.save_dir, sizeof g_settings.save_dir, "%s", strcmp(val, "default") ? val : "");
         else if (!strcmp(key, "stick_camera_speed")) g_settings.stick_cam_on = atoi(val) != 0;
         else if (!strcmp(key, "stick_camera_x")) g_settings.stick_cam_x = atoi(val);  // (percent)
@@ -624,10 +793,21 @@ void settings_load(void) {
                 if (!strcmp(val, k_text_speed[i])) g_settings.text_speed = i;
         }
         else if (!strcmp(key, "infinite_stamina")) g_settings.infinite_stamina = atoi(val) != 0;
+        else if (!strcmp(key, "stamina_drain")) g_settings.stamina_drain = atoi(val);  // (percent)
         else if (!strcmp(key, "infinite_rupees")) g_settings.infinite_rupees = atoi(val) != 0;
         else if (!strcmp(key, "item_multiplier")) g_settings.item_multiplier = atoi(val);
         else if (!strcmp(key, "free_sprint")) g_settings.free_sprint = atoi(val) != 0;
-        else if (!strcmp(key, "sure_footed")) g_settings.sure_footed = atoi(val) != 0;
+        else if (!strcmp(key, "show_all_places")) g_settings.show_all_places = atoi(val) != 0;
+        else if (!strcmp(key, "map_clear_rate")) g_settings.map_clear_rate = atoi(val) != 0;
+        else if (!strcmp(key, "cook_great_success")) g_settings.cook_great_success = atoi(val) != 0;
+        else if (!strcmp(key, "improved_horse")) g_settings.improved_horse = atoi(val) != 0;
+        else if (!strcmp(key, "collectibles_map")) {
+            bool on = atoi(val) != 0;
+            g_settings.collectibles_map_koroks = on;
+            g_settings.collectibles_map_shrines = on;
+        }
+        else if (!strcmp(key, "collectibles_map_koroks")) g_settings.collectibles_map_koroks = atoi(val) != 0;
+        else if (!strcmp(key, "collectibles_map_shrines")) g_settings.collectibles_map_shrines = atoi(val) != 0;
         else if (!strcmp(key, "weather")) {
             g_settings.weather = 0;
             for (int i = 0; i < WEATHER_COUNT; i++)
@@ -640,20 +820,67 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "colour_vision_strength")) g_settings.colour_vision_strength = atoi(val);  // (percent)
         else if (!strcmp(key, "god_mode")) g_settings.god_mode = atoi(val) != 0;
+        else if (!strcmp(key, "health_regen")) g_settings.health_regen = atoi(val) != 0;
+        else if (!strcmp(key, "show_health")) g_settings.show_health = atoi(val) != 0;
+        else if (!strcmp(key, "no_fall_damage")) g_settings.no_fall_damage = atoi(val) != 0;
+        else if (!strcmp(key, "game_speed")) {
+            int v = atoi(val);
+            g_settings.game_speed = v < 50 ? 50 : v > 200 ? 200 : v;
+        }
         else if (!strcmp(key, "one_hit_kill")) g_settings.one_hit_kill = atoi(val) != 0;
+        else if (!strcmp(key, "silent_link")) g_settings.silent_link = atoi(val) != 0;
+        else if (!strcmp(key, "hero_soul_wind")) g_settings.hero_soul_wind = atoi(val) != 0;
+        else if (!strcmp(key, "hero_soul_electric")) g_settings.hero_soul_electric = atoi(val) != 0;
+        else if (!strcmp(key, "hero_soul_fire")) g_settings.hero_soul_fire = atoi(val) != 0;
+        else if (!strcmp(key, "hero_soul_water")) g_settings.hero_soul_water = atoi(val) != 0;
+        else if (!strcmp(key, "rune_no_cd")) g_settings.rune_no_cd = atoi(val) != 0;
         else if (!strcmp(key, "damage_taken")) g_settings.damage_taken = atoi(val);  // (percent)
         else if (!strcmp(key, "damage_dealt")) g_settings.damage_dealt = atoi(val);
+        else if (!strcmp(key, "perfect_dodge_window")) g_settings.perfect_dodge_window = atoi(val);  // (percent)
+        else if (!strcmp(key, "perfect_guard_window")) g_settings.perfect_guard_window = atoi(val);
         else if (!strcmp(key, "toggle_zl")) g_settings.toggle_zl = atoi(val) != 0;
+        else if (!strcmp(key, "guard_crouch") || !strcmp(key, "guard_scope")) {
+            int mode = atoi(val);
+            if (mode < 0 || mode >= GUARD_ACTION_COUNT) mode = GUARD_ACTION_ON;
+            if (!strcmp(key, "guard_crouch")) g_settings.guard_crouch = mode;
+            else g_settings.guard_scope = mode;
+        }
         else if (!strcmp(key, "toggle_zr")) g_settings.toggle_zr = atoi(val) != 0;
+        else if (!strcmp(key, "toggle_sprint")) g_settings.toggle_sprint = atoi(val) != 0;
         else if (!strcmp(key, "menu_text_size")) g_settings.menu_text_size = atoi(val);
+        else if (!strcmp(key, "old_ui")) g_settings.old_ui = atoi(val) != 0;
+        else if (!strcmp(key, "menu_remember_pos")) g_settings.menu_remember_pos = atoi(val) != 0;
         else if (!strcmp(key, "haze")) {  // (percent; an older ini's 0-50 reads as 75: HAZE_MIN)
             int v = atoi(val);
-            g_settings.haze = v < HAZE_MIN ? HAZE_MIN : v > 100 ? 100 : v;
+            g_settings.haze = v < HAZE_MIN ? HAZE_MIN : v > HAZE_MAX ? HAZE_MAX : v;
+        }
+        else if (!strcmp(key, "haze_low")) {  // (#915: below the menu's minimum, from this file only; -1 or none: unset)
+            int v = atoi(val);
+            g_settings.haze_low = v >= 0 && v < HAZE_MIN ? v : -1;
         }
         else if (!strcmp(key, "bloom")) g_settings.bloom = atoi(val) != 0;
         else if (!strcmp(key, "depth_of_field")) g_settings.depth_of_field = atoi(val) != 0;
+        else if (!strcmp(key, "map_zoom_blur")) g_settings.map_zoom_blur = atoi(val) != 0;
+        else if (!strcmp(key, "ambient_occlusion")) g_settings.ambient_occlusion = atoi(val) != 0;
+        else if (!strcmp(key, "finer_ao")) g_settings.finer_ao = atoi(val) != 0;
+        else if (!strcmp(key, "contact_shadows")) {  // (percent; the menu offers 0, 50 and 100)
+            int v = atoi(val);
+            g_settings.contact_shadows = v < 0 ? 0 : v > 100 ? 100 : v;
+        }
+        else if (!strcmp(key, "local_lights")) g_settings.local_lights = atoi(val) != 0;
+        else if (!strcmp(key, "light_shafts")) g_settings.light_shafts = atoi(val) != 0;
         else if (!strcmp(key, "grass")) g_settings.grass = atoi(val) != 0;
+        else if (!strcmp(key, "grass_quads")) g_settings.grass_quads = atoi(val) != 0;
+        else if (!strcmp(key, "fixed_lod")) {  // (removed, #1395: the key of older files is left unread)
+            if (atoi(val)) LOG("[settings] %s: fixed_lod 1 ignored: Fixed high LOD was removed\n", SETTINGS_FILE);
+        }
+        else if (!strcmp(key, "grass_distance")) {
+            g_settings.grass_distance = GRASS_DIST_FOLLOW;
+            for (int i = 0; i < GRASS_DIST_COUNT; i++)
+                if (!strcmp(val, k_grass_dist[i])) g_settings.grass_distance = i;
+        }
         else if (!strcmp(key, "lens_flare")) g_settings.lens_flare = atoi(val) != 0;
+        else if (!strcmp(key, "tone_mapper")) g_settings.tone_mapper = atoi(val) != 0;
         // (dynamic_resolution, the game's own counters, did nothing and was saved on: not read. The frame-rate one is
         // the upscaler's Dynamic mode, upscale_quality.)
         else if (!strcmp(key, "fast_fma")) g_settings.fast_fma = atoi(val) != 0;
@@ -667,6 +894,7 @@ void settings_load(void) {
             g_settings.color_lut_set = true;
         }
         else if (!strcmp(key, "colour_lut_strength")) g_settings.color_lut_strength = atoi(val);  // (percent)
+        else if (!strcmp(key, "game_memory_mb")) g_settings.game_memory_mb = atoi(val);  // (0: the game's own)
         else if (!strcmp(key, "sharper_menus"))  // (off / 2x / 4x)
             g_settings.sharper_menus = !strcmp(val, "4x") ? 4 : !strcmp(val, "2x") ? 2 : 0;
         else if (!strcmp(key, "sharper_text"))  // (off / 2x / 4x)
@@ -689,6 +917,7 @@ void settings_load(void) {
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
+    weather_load_forecast_options();
     if (version < 2) {
         // internal resolution: a share of the display is now the upscaler's nearest mode (75%: Ultra Quality,
         // 1 / 1.3; 50% and 25%: Performance, 1 / 2); the upscaler itself is kept (bilinear: Off)
@@ -712,11 +941,17 @@ void settings_load(void) {
         g_settings.async_shaders = true;
         LOG("[settings] %s: version %d async_shaders 0 -> 1 (the new default)\n", SETTINGS_FILE, version);
     }
+    if (version < 6 && g_settings.achievements) {
+        g_settings.achievements = false;  // (off for everyone once: who wants them turns them on again)
+        LOG("[settings] %s: version %d achievements 1 -> 0 (off by default now)\n", SETTINGS_FILE, version);
+    }
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
     if (g_settings.shrine_sensor_volume < 0) g_settings.shrine_sensor_volume = 0;
     if (g_settings.shrine_sensor_volume > 100) g_settings.shrine_sensor_volume = 100;
+    if (g_settings.music_volume < 0) g_settings.music_volume = 0;
+    if (g_settings.music_volume > 100) g_settings.music_volume = 100;
     if (g_settings.antialias != AA_OFF) g_settings.game_fxaa = false;  // (one anti-aliasing at a time: settings_aa_row)
     handheld_first_setup();
     if (settings_handheld()) {  // (neither is offered on one)
@@ -736,9 +971,11 @@ void settings_load(void) {
     if (!(g_settings.mouse_sens_y >= 0.5f && g_settings.mouse_sens_y <= 2.0f)) g_settings.mouse_sens_y = 1.0f;
     if (!(g_settings.motion_sens >= 0.1f && g_settings.motion_sens <= 10.0f)) g_settings.motion_sens = 1.0f;
     if (!(g_settings.motion_sens_y >= 0.5f && g_settings.motion_sens_y <= 2.0f)) g_settings.motion_sens_y = 1.0f;
+    if (!(g_settings.shrine_stick_sens >= 0.1f && g_settings.shrine_stick_sens <= 10.0f)) g_settings.shrine_stick_sens = 1.0f;
     if (g_settings.motion_source < 0 || g_settings.motion_source >= MOTION_SOURCE_COUNT) g_settings.motion_source = MOTION_SOURCE_AUTO;
     if (g_settings.fov < 50 || g_settings.fov > 200) g_settings.fov = 100;
     if (g_settings.hud_size != 0 && (g_settings.hud_size < 50 || g_settings.hud_size > 150)) g_settings.hud_size = 100;
+    if (g_settings.text_size < 85 || g_settings.text_size > 150) g_settings.text_size = 100;
     if (g_settings.menu_speed < 70 || g_settings.menu_speed > 300) g_settings.menu_speed = 100;
 #define CLAMP(v, lo, hi) ((v) < (lo) ? (lo) : (v) > (hi) ? (hi) : (v))
     g_settings.color_exposure = CLAMP(g_settings.color_exposure, -20, 20);
@@ -754,6 +991,10 @@ void settings_load(void) {
     g_settings.rumble_strength = CLAMP(g_settings.rumble_strength, RUMBLE_STRENGTH_MIN, RUMBLE_STRENGTH_MAX);
     g_settings.weapon_wear = CLAMP(g_settings.weapon_wear, WEAPON_WEAR_MIN, WEAPON_WEAR_MAX);
     if (g_settings.no_weapon_wear) g_settings.weapon_wear = 0;  // (Unbreakable weapons is Weapon wear's Fairy, 0x)
+    if (g_settings.perfect_dodge_window < 100 || g_settings.perfect_dodge_window > PERFECT_DODGE_WINDOW_MAX)
+        g_settings.perfect_dodge_window = 100;
+    if (g_settings.perfect_guard_window < 100 || g_settings.perfect_guard_window > PERFECT_GUARD_WINDOW_MAX)
+        g_settings.perfect_guard_window = 100;
     if (g_settings.item_multiplier != 2 && g_settings.item_multiplier != 4 && g_settings.item_multiplier != 8)
         g_settings.item_multiplier = 1;
 #undef CLAMP
@@ -800,8 +1041,9 @@ bool settings_save_to(const char *path) {
     fprintf(f, "movie_audio = %d\n", g_settings.movie_audio);
     fprintf(f, "mute_unfocused = %d\n", g_settings.mute_unfocused);
     fprintf(f, "shrine_sensor_volume = %d\n", g_settings.shrine_sensor_volume);
+    fprintf(f, "music_volume = %d\n", g_settings.music_volume);
     fprintf(f, "amiibo_reader = %s\n", g_settings.amiibo_reader[0] ? g_settings.amiibo_reader : "none");
-    fprintf(f, "amiibo_random_uid = %d\n", g_settings.amiibo_random_uid);
+    fprintf(f, "unlimited_amiibo = %d\n", g_settings.unlimited_amiibo);
     fprintf(f, "perf_overlay = %s\n", g_settings.perf_overlay == PERF_FULL ? "full" : g_settings.perf_overlay == PERF_FPS ? "fps" : "off");
     static const char *const ups[UPSCALE_COUNT] = {"off", "metalfx", "fsr1", "fsr3", "dlss", "fsr4", "xess"};
     int u = g_settings.upscaler, uq = g_settings.upscale_quality;
@@ -815,36 +1057,76 @@ bool settings_save_to(const char *path) {
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_TAA ? "taa" : g_settings.antialias == AA_SMAA ? "smaa" : "off");
     fprintf(f, "game_fxaa = %d\n", g_settings.game_fxaa ? 1 : 0);
     fprintf(f, "wet_fix = %d\n", g_settings.wet_fix ? 1 : 0);
+    fprintf(f, "rt = %d\nrt_shadows = %d\nrt_reflections = %d\nrt_offscreen = %d\nrt_samples = %d\nrt_distance = %d\n", g_settings.rt ? 1 : 0,
+            g_settings.rt_shadows ? 1 : 0, g_settings.rt_reflections ? 1 : 0, g_settings.rt_offscreen ? 1 : 0, g_settings.rt_samples,
+            g_settings.rt_distance);
+    fprintf(f, "rt_opaque = %d\nrt_resolution = %d\nrt_indirect = %d\n", g_settings.rt_opaque ? 1 : 0, g_settings.rt_resolution == 1 ? 1 : 0,
+            g_settings.rt_indirect ? 1 : 0);
+    {
+        static const char *const names[STARS_COUNT] = {"original", "bright", "brighter", "brightest"};
+        fprintf(f, "stars = %s\n", names[g_settings.stars >= 0 && g_settings.stars < STARS_COUNT ? g_settings.stars : 0]);
+    }
     int an = g_settings.anisotropy;
     if (an >= 1 && an <= 4) fprintf(f, "anisotropy = %dx\n", 1 << an);
     else fprintf(f, "anisotropy = game\n");
     int lb = g_settings.tex_lod_bias;
     fprintf(f, "texture_lod_bias = %s\n", k_tex_lod_bias[lb >= 0 && lb < TEX_LOD_COUNT ? lb : TEX_LOD_DEFAULT]);
     fprintf(f, "sharpening = %d\n", g_settings.sharpening * 10);
-    fprintf(f, "frame_generation = %d\n", g_settings.frame_gen ? 1 : 0);
+    // (a number: builds that knew only FSR 3 read any non-zero value as it)
+    fprintf(f, "frame_generation = %d\n", g_settings.frame_gen >= 0 && g_settings.frame_gen < FG_COUNT ? g_settings.frame_gen : FG_OFF);
+    fprintf(f, "frame_generation_multiplier = %d\n", g_settings.frame_gen_mult >= FG_MULT_MIN ? g_settings.frame_gen_mult : FG_MULT_MIN);
+    fprintf(f, "reflex = %d\n", g_settings.reflex > REFLEX_OFF && g_settings.reflex < REFLEX_COUNT ? g_settings.reflex : REFLEX_OFF);
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);
-    fprintf(f, "quick_replace = %d\n", g_settings.quick_replace);
+    fprintf(f, "guide_menu_button = %d\n", g_settings.guide_menu_button);
+    fprintf(f, "controller_unfocused = %d\n", g_settings.controller_unfocused);
+    fprintf(f, "disable_keyboard = %d\n", g_settings.disable_keyboard);
+    fprintf(f, "quick_replace_chests = %d\n", g_settings.quick_replace_chests);
+    fprintf(f, "quick_replace_ground = %d\n", g_settings.quick_replace_ground);
+    fprintf(f, "day_cycle_length = %d\n", g_settings.day_cycle_length);
+    fprintf(f, "rain_frequency = %s\n", k_forecast_frequency[g_settings.rain_frequency]);
+    fprintf(f, "storm_frequency = %s\n", k_forecast_frequency[g_settings.storm_frequency]);
+    fprintf(f, "rain_intensity = %s\n", k_rain_intensity[g_settings.rain_intensity]);
     fprintf(f, "quick_drop = %d\n", g_settings.quick_drop);
     fprintf(f, "quick_sort = %d\n", g_settings.quick_sort);
     fprintf(f, "discord_rpc = %d\n", g_settings.discord_rpc);
+    fprintf(f, "achievements = %d\n", g_settings.achievements ? 1 : 0);
+    int ap = g_settings.ach_popup_style;
+    fprintf(f, "ach_popup_style = %s\n", g_ach_popup_keys[ap >= 0 && ap < ACH_POPUP_COUNT ? ap : ACH_POPUP_CLASSIC]);
+    fprintf(f, "ach_progress_popups = %d\n", g_settings.ach_progress_popups ? 1 : 0);
+    fprintf(f, "manual_reward_claim = %d\n", g_settings.manual_reward_claim ? 1 : 0);
+    fprintf(f, "achievement_rewards = %d\n", g_settings.achievement_rewards ? 1 : 0);
+    fprintf(f, "autosave_achievements = %d\n", g_settings.autosave_achievements ? 1 : 0);
     fprintf(f, "dpad_move = %d\n", g_settings.dpad_move);
     fprintf(f, "menu_wrap = %d\n", g_settings.menu_wrap);
+    fprintf(f, "menu_xbox_ab = %d\n", g_settings.menu_xbox_ab ? 1 : 0);
     fprintf(f, "prompts_follow = %d\n", g_settings.prompts_follow);
     fprintf(f, "left_stick_deadzone = %.0f\n", g_settings.stick_deadzone[0] * 100);
     fprintf(f, "right_stick_deadzone = %.0f\n", g_settings.stick_deadzone[1] * 100);
+    fprintf(f, "rstick_rotation = %s\n",
+            k_rstick_rot[g_settings.rstick_rotation >= 0 && g_settings.rstick_rotation < RSTICK_ROT_COUNT
+                             ? g_settings.rstick_rotation : RSTICK_ROT_0]);
+    fprintf(f, "menu_stick_debounce = %d\n", g_settings.menu_stick_debounce ? 1 : 0);
     fprintf(f, "mouse_camera = %d\n", g_settings.mouse_camera);
     fprintf(f, "mouse_bow = %d\n", g_settings.pc_bow);
     fprintf(f, "pc_cursor = %d\n", g_settings.pc_cursor);
+    fprintf(f, "custom_cursor = %d\n", g_settings.custom_cursor ? 1 : 0);
     fprintf(f, "mouse_sensitivity = %.2f\n", g_settings.mouse_sens);
     fprintf(f, "mouse_vertical_sensitivity = %.2f\n", g_settings.mouse_sens_y);
     fprintf(f, "mouse_invert_y = %d\n", g_settings.mouse_invert_y);
     fprintf(f, "pc_gyro = %d\n", g_settings.pc_gyro);
     fprintf(f, "gyro_scene = %d\n", g_settings.gyro_scene);
+    int ms = g_settings.motion_source;
+    fprintf(f, "motion_source = %s\n", g_motion_source_keys[ms >= 0 && ms < MOTION_SOURCE_COUNT ? ms : MOTION_SOURCE_AUTO]);
     fprintf(f, "motion_sensitivity = %.2f\n", g_settings.motion_sens);
+    fprintf(f, "motion_vertical_sensitivity = %.2f\n", g_settings.motion_sens_y);
+    fprintf(f, "motion_lean = %d\n", g_settings.motion_lean ? 1 : 0);
+    if (g_settings.motion_dsu_axes[0]) fprintf(f, "motion_dsu_axes = %s\n", g_settings.motion_dsu_axes);
     static const char *const inv[4] = {"off", "up_down", "left_right", "both"};
     fprintf(f, "motion_invert = %s\n", inv[g_settings.motion_invert & 3]);
+    fprintf(f, "shrine_stick_sensitivity = %.2f\n", g_settings.shrine_stick_sens);
+    fprintf(f, "shrine_stick_invert = %s\n", inv[g_settings.shrine_stick_invert & 3]);
     fprintf(f, "button_icons = %s\n", k_icons[g_settings.button_icons >= 0 && g_settings.button_icons < ICONS_COUNT ?
                                                 g_settings.button_icons : ICONS_AUTO]);
     fprintf(f, "button_layout = %s\n",
@@ -858,7 +1140,9 @@ bool settings_save_to(const char *path) {
     fprintf(f, "start_picture = %d\n", g_settings.start_picture);
     fprintf(f, "boot_picture = %d\n", g_settings.boot_picture);
     fprintf(f, "check_updates = %d\n", g_settings.check_updates);
+    fprintf(f, "update_channel = %s\n", g_settings.update_channel == 1 ? "stable" : g_settings.update_channel == 2 ? "nightly" : "auto");
     fprintf(f, "companion_apps = %d\n", g_settings.companion_apps);
+    fprintf(f, "swmm_mods = %d\n", g_settings.swmm_mods);
     static const char *const shadow[SHADOW_COUNT] = {"console", "high", "ultra", "extreme", "potato"};
     int sr = g_settings.shadow_res;
     fprintf(f, "shadow_resolution = %s\n", shadow[sr >= 0 && sr < SHADOW_COUNT ? sr : SHADOW_CONSOLE]);
@@ -866,12 +1150,14 @@ bool settings_save_to(const char *path) {
     fprintf(f, "sharper_text = %s\n", g_settings.sharper_text == 4 ? "4x" : g_settings.sharper_text == 2 ? "2x" : "off");
     fprintf(f, "wide_view = %d\n", g_settings.wide_view);
     fprintf(f, "hud_edges = %d\n", g_settings.hud_edges);
+    fprintf(f, "cutscenes_16_9 = %d\n", g_settings.cutscenes_16_9);
     fprintf(f, "hdr = %s\n", k_hdr[g_settings.hdr >= 0 && g_settings.hdr < HDR_COUNT ? g_settings.hdr : HDR_AUTO]);
     fprintf(f, "sparse_heap = %s\n", k_sparse_heap[g_settings.sparse_heap >= 0 && g_settings.sparse_heap < SPARSE_HEAP_COUNT ?
                                                        g_settings.sparse_heap : SPARSE_HEAP_AUTO]);
     fprintf(f, "scene_copies = %s\n", k_scene_copies[g_settings.scene_copies >= 0 && g_settings.scene_copies < SCENE_COPIES_COUNT ?
                                                          g_settings.scene_copies : SCENE_COPIES_AUTO]);
     if (g_settings.hdr_white) fprintf(f, "hdr_paper_white = %d\n", g_settings.hdr_white);
+    if (g_settings.game_memory_mb) fprintf(f, "game_memory_mb = %d\n", g_settings.game_memory_mb);
     if (g_settings.hdr_peak_nits) fprintf(f, "hdr_peak_nits = %d\n", g_settings.hdr_peak_nits);
     if (g_settings.hdr_game_nits) fprintf(f, "hdr_game_nits = %d\n", g_settings.hdr_game_nits);
     fprintf(f, "hdr_ui_nits = %d\n", g_settings.hdr_ui_nits);  // (0: the scene's white, a state worth keeping)
@@ -899,6 +1185,19 @@ bool settings_save_to(const char *path) {
     }
     fprintf(f, "field_of_view = %d\n", g_settings.fov);
     fprintf(f, "hud_size = %d\n", g_settings.hud_size);
+    fprintf(f, "text_size = %d\n", g_settings.text_size);
+    fprintf(f, "dynamic_hud = %d\n", g_settings.dynamic_hud ? 1 : 0);
+    fprintf(f, "hud_hide_hearts = %d\n", g_settings.hud_hide_hearts ? 1 : 0);
+    fprintf(f, "hud_hide_stamina = %d\n", g_settings.hud_hide_stamina ? 1 : 0);
+    fprintf(f, "hud_hide_abilities = %d\n", g_settings.hud_hide_abilities ? 1 : 0);
+    fprintf(f, "hud_hide_minimap = %d\n", g_settings.hud_hide_minimap ? 1 : 0);
+    fprintf(f, "hud_hide_sensors = %d\n", g_settings.hud_hide_sensors ? 1 : 0);
+    fprintf(f, "hud_hide_enemy_bars = %d\n", g_settings.hud_hide_enemy_bars ? 1 : 0);
+    fprintf(f, "hud_hide_awareness = %d\n", g_settings.hud_hide_awareness ? 1 : 0);
+    fprintf(f, "enemy_hp_numbers = %d\n", g_settings.enemy_hp_numbers ? 1 : 0);
+    fprintf(f, "hud_hide_prompts = %d\n", g_settings.hud_hide_prompts ? 1 : 0);
+    fprintf(f, "hud_hide_master_mode = %d\n", g_settings.hud_hide_master_mode ? 1 : 0);
+    fprintf(f, "transparent_gfx_menu = %d\n", g_settings.transparent_gfx_menu ? 1 : 0);
     fprintf(f, "menu_speed = %d\n", g_settings.menu_speed);
     if (g_settings.handheld_setup) fprintf(f, "handheld_setup = 1\n");
     int dd = g_settings.draw_distance;
@@ -907,27 +1206,60 @@ bool settings_save_to(const char *path) {
     fprintf(f, "weapon_wear = %d\n", g_settings.weapon_wear);
     fprintf(f, "infinite_arrows = %d\n", g_settings.infinite_arrows);
     fprintf(f, "infinite_stamina = %d\n", g_settings.infinite_stamina);
+    fprintf(f, "stamina_drain = %d\n", g_settings.stamina_drain);
     fprintf(f, "infinite_rupees = %d\n", g_settings.infinite_rupees);
     fprintf(f, "item_multiplier = %d\n", g_settings.item_multiplier);
     fprintf(f, "free_sprint = %d\n", g_settings.free_sprint);
-    fprintf(f, "sure_footed = %d\n", g_settings.sure_footed);
+    fprintf(f, "show_all_places = %d\n", g_settings.show_all_places);
+    fprintf(f, "map_clear_rate = %d\n", g_settings.map_clear_rate);
+    fprintf(f, "cook_great_success = %d\n", g_settings.cook_great_success);
+    fprintf(f, "improved_horse = %d\n", g_settings.improved_horse);
+    fprintf(f, "collectibles_map_koroks = %d\n", g_settings.collectibles_map_koroks);
+    fprintf(f, "collectibles_map_shrines = %d\n", g_settings.collectibles_map_shrines);
     int wx = g_settings.weather;
     fprintf(f, "weather = %s\n", g_weather_keys[wx >= 0 && wx < WEATHER_COUNT ? wx : 0]);
     int cv = g_settings.colour_vision;
     fprintf(f, "colour_vision = %s\n", g_colour_vision_keys[cv >= 0 && cv < COLOUR_VISION_COUNT ? cv : 0]);
     fprintf(f, "colour_vision_strength = %d\n", g_settings.colour_vision_strength);
     fprintf(f, "god_mode = %d\n", g_settings.god_mode);
+    fprintf(f, "health_regen = %d\n", g_settings.health_regen);
+    fprintf(f, "show_health = %d\n", g_settings.show_health);
+    fprintf(f, "no_fall_damage = %d\n", g_settings.no_fall_damage);
+    fprintf(f, "game_speed = %d\n", g_settings.game_speed ? g_settings.game_speed : 100);
     fprintf(f, "one_hit_kill = %d\n", g_settings.one_hit_kill);
+    fprintf(f, "silent_link = %d\n", g_settings.silent_link);
+    fprintf(f, "hero_soul_wind = %d\n", g_settings.hero_soul_wind);
+    fprintf(f, "hero_soul_electric = %d\n", g_settings.hero_soul_electric);
+    fprintf(f, "hero_soul_fire = %d\n", g_settings.hero_soul_fire);
+    fprintf(f, "hero_soul_water = %d\n", g_settings.hero_soul_water);
+    fprintf(f, "rune_no_cd = %d\n", g_settings.rune_no_cd);
     fprintf(f, "damage_taken = %d\n", g_settings.damage_taken);
     fprintf(f, "damage_dealt = %d\n", g_settings.damage_dealt);
+    fprintf(f, "perfect_dodge_window = %d\n", g_settings.perfect_dodge_window);
+    fprintf(f, "perfect_guard_window = %d\n", g_settings.perfect_guard_window);
     fprintf(f, "toggle_zl = %d\n", g_settings.toggle_zl ? 1 : 0);
+    fprintf(f, "guard_crouch = %d\n", g_settings.guard_crouch);
+    fprintf(f, "guard_scope = %d\n", g_settings.guard_scope);
     fprintf(f, "toggle_zr = %d\n", g_settings.toggle_zr ? 1 : 0);
+    fprintf(f, "toggle_sprint = %d\n", g_settings.toggle_sprint ? 1 : 0);
     fprintf(f, "menu_text_size = %d\n", g_settings.menu_text_size);
+    fprintf(f, "old_ui = %d\n", g_settings.old_ui ? 1 : 0);
+    fprintf(f, "menu_remember_pos = %d\n", g_settings.menu_remember_pos ? 1 : 0);
     fprintf(f, "haze = %d\n", g_settings.haze);
+    if (g_settings.haze_low >= 0) fprintf(f, "haze_low = %d\n", g_settings.haze_low);  // (only when the player wrote it)
     fprintf(f, "bloom = %d\n", g_settings.bloom ? 1 : 0);
     fprintf(f, "depth_of_field = %d\n", g_settings.depth_of_field ? 1 : 0);
+    fprintf(f, "map_zoom_blur = %d\n", g_settings.map_zoom_blur ? 1 : 0);
+    fprintf(f, "ambient_occlusion = %d\n", g_settings.ambient_occlusion ? 1 : 0);
+    fprintf(f, "finer_ao = %d\n", g_settings.finer_ao ? 1 : 0);
+    fprintf(f, "contact_shadows = %d\n", g_settings.contact_shadows);
+    fprintf(f, "local_lights = %d\nlight_shafts = %d\n", g_settings.local_lights ? 1 : 0, g_settings.light_shafts ? 1 : 0);
     fprintf(f, "grass = %d\n", g_settings.grass ? 1 : 0);
+    fprintf(f, "grass_quads = %d\n", g_settings.grass_quads ? 1 : 0);
+    int gd = g_settings.grass_distance;
+    fprintf(f, "grass_distance = %s\n", k_grass_dist[gd >= 0 && gd < GRASS_DIST_COUNT ? gd : GRASS_DIST_FOLLOW]);
     fprintf(f, "lens_flare = %d\n", g_settings.lens_flare ? 1 : 0);
+    fprintf(f, "tone_mapper = %d\n", g_settings.tone_mapper ? 1 : 0);
     fprintf(f, "fast_fma = %d\n", g_settings.fast_fma ? 1 : 0);
     fprintf(f, "colour_exposure = %.1f\n", g_settings.color_exposure / 10.0);
     fprintf(f, "colour_contrast = %d\n", g_settings.color_contrast);
@@ -940,6 +1272,8 @@ bool settings_save_to(const char *path) {
     fprintf(f, "text_language = %s\n", tl > 0 && tl < g_ntext_languages ? g_text_languages[tl].folder : "auto");
     fprintf(f, "voice_language = %s\n", vl > 0 && vl < g_nvoice_languages ? g_voice_languages[vl].folder : "text");
     fprintf(f, "save_backups = %d\n", g_settings.save_backups);
+    fprintf(f, "retain_manual_saves = %d\n", g_settings.retain_manual_saves);
+    fprintf(f, "native_save_history = %d\n", g_settings.native_save_history);
     if (g_settings.save_dir[0]) fprintf(f, "save_dir = %s\n", g_settings.save_dir);
     fprintf(f, "stick_camera_speed = %d\n", g_settings.stick_cam_on);
     fprintf(f, "stick_camera_x = %d\n", g_settings.stick_cam_x);
@@ -948,13 +1282,18 @@ bool settings_save_to(const char *path) {
     int ts = g_settings.text_speed;
     fprintf(f, "text_speed = %s\n", k_text_speed[ts >= 0 && ts < TEXT_SPEED_COUNT ? ts : TEXT_SPEED_NORMAL]);
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
+    fprintf(f, "camera_keep_stealth = %d\n", g_settings.camera_keep_stealth);
     bind_settings_save(f);
     fclose(f);
     return true;
 }
 
-// (settings.h GPRESET_*). The upscaler's mode counts only with an upscaler. Original is also the defaults above.
-static const struct {
+// (settings.h GPRESET_*). The upscaler's mode counts only with an upscaler, and the ray tracing rows only with ray
+// tracing on. Original is also the defaults above. The effects (Video > Advanced: bloom, depth of field, ambient
+// occlusion, grass, lens flare, light shafts, lamp and torch light, tone mapper) are off in Potato, on in the rest.
+// Ray tracing: Console RT the cheapest (shadows and water reflections, 1 ray, half size, near), High RT about half
+// (with indirect light, 2 rays, medium distance), Savage RT all of it (8 rays, full size, far).
+typedef struct {
     int draw_distance, shadow_res;
     bool bloom, depth_of_field, grass, lens_flare;
     int anisotropy, antialias;
@@ -962,46 +1301,121 @@ static const struct {
     int upscaler, upscale_quality;
     bool async_shaders;
     int render_scale;
-} k_gpreset[GPRESET_COUNT] = {
-    {DRAWDIST_POTATO, SHADOW_POTATO, false, false, false, false, 0, AA_OFF, true, UPSCALE_SPATIAL, UPQ_DYNAMIC, true, RSCALE_50},
-    {DRAWDIST_ORIGINAL, SHADOW_CONSOLE, true, true, true, true, 1 /* 2x */, AA_OFF, true, UPSCALE_DEFAULT, UPQ_QUALITY, true, RSCALE_100},
-    {DRAWDIST_MEDIUM, SHADOW_HIGH, true, true, true, true, 3 /* 8x */, AA_SMAA, false, UPSCALE_DEFAULT, UPQ_QUALITY, false, RSCALE_125},
-    {DRAWDIST_HIGH, SHADOW_EXTREME, true, true, true, true, 4 /* 16x */, AA_TAA_OR_SMAA, false, UPSCALE_DEFAULT, UPQ_QUALITY, false, RSCALE_150},
-    {DRAWDIST_ORIGINAL, SHADOW_CONSOLE, true, true, true, true, 1 /* 2x */, AA_OFF, true, UPSCALE_SPATIAL, UPQ_ULTRA, true, RSCALE_100},
+    bool ambient_occlusion, light_shafts, local_lights, tone_mapper, fixed_lod;
+    bool rt, rt_shadows, rt_reflections, rt_opaque, rt_indirect, rt_offscreen;
+    int rt_samples, rt_resolution, rt_distance;
+} GPreset;
+#define GP_ORIGINAL DRAWDIST_ORIGINAL, SHADOW_CONSOLE, true, true, true, true, 1 /* 2x */, AA_OFF, true, UPSCALE_DEFAULT, \
+                    UPQ_QUALITY, true, RSCALE_100, true, true, true, true, false
+#define GP_HIGH DRAWDIST_MEDIUM, SHADOW_HIGH, true, true, true, true, 3 /* 8x */, AA_SMAA, false, UPSCALE_DEFAULT, \
+                UPQ_QUALITY, false, RSCALE_125, true, true, true, true, false
+#define GP_SAVAGE DRAWDIST_HIGH, SHADOW_EXTREME, true, true, true, true, 4 /* 16x */, AA_TAA_OR_SMAA, false, UPSCALE_DEFAULT, \
+                  UPQ_QUALITY, false, RSCALE_100, true, true, true, true, false /* fixed high LOD: off (#1311) */
+static const GPreset k_gpreset[GPRESET_COUNT] = {
+    {DRAWDIST_POTATO, SHADOW_POTATO, false, false, false, false, 0, AA_OFF, true, UPSCALE_SPATIAL, UPQ_DYNAMIC, true,
+     RSCALE_50, false, false, false, false, false, false},
+    {GP_ORIGINAL, false},
+    {GP_HIGH, false},
+    {GP_SAVAGE, false},
+    // (ray tracing: shadows, reflections, opaque, indirect, off-screen; samples 0..3 = 1..8 rays, half/full size,
+    //  near/medium/far)
+    {GP_ORIGINAL, true, true, true, false, false, false, 0, 0, 0},
+    {GP_HIGH, true, true, true, false, true, false, 1, 0, 1},
+    {GP_SAVAGE, true, true, true, true, true, true, 3, 1, 2},
+    {DRAWDIST_ORIGINAL, SHADOW_CONSOLE, true, true, true, true, 1 /* 2x */, AA_OFF, true, UPSCALE_SPATIAL, UPQ_ULTRA, true,
+     RSCALE_100, true, true, true, true, false, false},
 };
-const char *const g_gpreset_names[GPRESET_COUNT] = {"Potato", "Original", "High", "Savage", "PC Handheld"};
+#undef GP_ORIGINAL
+#undef GP_HIGH
+#undef GP_SAVAGE
+const char *const g_gpreset_names[GPRESET_COUNT] = {"Potato", "Original", "High", "Savage", "Console RT", "High RT",
+                                                    "Savage RT", "PC Handheld"};
 
-int graphics_preset_count(void) { return settings_handheld() ? GPRESET_COUNT : GPRESET_HANDHELD; }
+bool rtr_supported(void);  // (nvn/vulkan/raytrace.h: a graphics card with ray tracing)
+
+// The offered presets in their rows' order: the four, the ray-traced three on a card that has it, PC Handheld on one.
+// kind: -1 all of them; 0 those without ray tracing, 1 those with it (in game: the kind the game started with, #1363)
+static int offered(int *out, int kind) {
+    int n = 0;
+    for (int i = 0; i < GPRESET_COUNT; i++) {
+        if (graphics_preset_rt(i) ? !rtr_supported() : i == GPRESET_HANDHELD && !settings_handheld()) continue;
+        if (kind >= 0 && graphics_preset_rt(i) != (kind != 0)) continue;
+        out[n++] = i;
+    }
+    return n;
+}
+
+int graphics_preset_count(int kind) {
+    int ids[GPRESET_COUNT];
+    return offered(ids, kind);
+}
+
+int graphics_preset_id(int row, int kind) {
+    int ids[GPRESET_COUNT], n = offered(ids, kind);
+    return row >= 0 && row < n ? ids[row] : -1;
+}
+
+int graphics_preset_row(int preset, int kind) {
+    int ids[GPRESET_COUNT], n = offered(ids, kind);
+    for (int i = 0; i < n; i++)
+        if (ids[i] == preset) return i;
+    return -1;
+}
+
+static bool preset_matches(const GPreset *k) {
+    const bool rt = g_settings.rt && rtr_supported();
+    if (g_settings.draw_distance != k->draw_distance || g_settings.shadow_res != k->shadow_res ||
+        g_settings.bloom != k->bloom || g_settings.depth_of_field != k->depth_of_field || g_settings.grass != k->grass ||
+        g_settings.lens_flare != k->lens_flare || g_settings.anisotropy != k->anisotropy ||
+        g_settings.antialias != k->antialias || g_settings.game_fxaa != k->game_fxaa || g_settings.upscaler != k->upscaler ||
+        (g_settings.upscaler != UPSCALE_OFF && g_settings.upscale_quality != k->upscale_quality) ||
+        g_settings.async_shaders != k->async_shaders || g_settings.render_scale != k->render_scale ||
+        g_settings.ambient_occlusion != k->ambient_occlusion || g_settings.light_shafts != k->light_shafts ||
+        g_settings.local_lights != k->local_lights || g_settings.tone_mapper != k->tone_mapper ||
+        g_settings.fixed_lod != k->fixed_lod || rt != k->rt)
+        return false;
+    return !k->rt || (g_settings.rt_shadows == k->rt_shadows && g_settings.rt_reflections == k->rt_reflections &&
+                      g_settings.rt_opaque == k->rt_opaque && g_settings.rt_indirect == k->rt_indirect &&
+                      g_settings.rt_offscreen == k->rt_offscreen && g_settings.rt_samples == k->rt_samples &&
+                      g_settings.rt_resolution == k->rt_resolution && g_settings.rt_distance == k->rt_distance);
+}
+
 
 int graphics_preset_current(void) {
-    for (int i = 0; i < graphics_preset_count(); i++)
-        if (g_settings.draw_distance == k_gpreset[i].draw_distance && g_settings.shadow_res == k_gpreset[i].shadow_res &&
-            g_settings.bloom == k_gpreset[i].bloom && g_settings.depth_of_field == k_gpreset[i].depth_of_field &&
-            g_settings.grass == k_gpreset[i].grass && g_settings.lens_flare == k_gpreset[i].lens_flare &&
-            g_settings.anisotropy == k_gpreset[i].anisotropy &&
-            g_settings.antialias == k_gpreset[i].antialias && g_settings.game_fxaa == k_gpreset[i].game_fxaa &&
-            g_settings.upscaler == k_gpreset[i].upscaler &&
-            (g_settings.upscaler == UPSCALE_OFF || g_settings.upscale_quality == k_gpreset[i].upscale_quality) &&
-            g_settings.async_shaders == k_gpreset[i].async_shaders && g_settings.render_scale == k_gpreset[i].render_scale)
-            return i;
+    int ids[GPRESET_COUNT], n = offered(ids, -1);
+    for (int i = 0; i < n; i++)
+        if (preset_matches(&k_gpreset[ids[i]])) return ids[i];
     return -1;
 }
 
 void graphics_preset_apply(int preset) {
     if (preset < 0 || preset >= GPRESET_COUNT) return;
-    g_settings.draw_distance = k_gpreset[preset].draw_distance;
-    g_settings.shadow_res = k_gpreset[preset].shadow_res;
-    g_settings.bloom = k_gpreset[preset].bloom;
-    g_settings.depth_of_field = k_gpreset[preset].depth_of_field;
-    g_settings.grass = k_gpreset[preset].grass;
-    g_settings.lens_flare = k_gpreset[preset].lens_flare;
-    g_settings.anisotropy = k_gpreset[preset].anisotropy;
-    g_settings.antialias = k_gpreset[preset].antialias;
-    g_settings.game_fxaa = k_gpreset[preset].game_fxaa;
-    g_settings.upscaler = k_gpreset[preset].upscaler;
-    if (g_settings.upscaler != UPSCALE_OFF) g_settings.upscale_quality = k_gpreset[preset].upscale_quality;
-    g_settings.async_shaders = k_gpreset[preset].async_shaders;
-    g_settings.render_scale = k_gpreset[preset].render_scale;
+    const GPreset *k = &k_gpreset[preset];
+    g_settings.draw_distance = k->draw_distance;
+    g_settings.shadow_res = k->shadow_res;
+    g_settings.bloom = k->bloom;
+    g_settings.depth_of_field = k->depth_of_field;
+    g_settings.grass = k->grass;
+    g_settings.lens_flare = k->lens_flare;
+    g_settings.anisotropy = k->anisotropy;
+    g_settings.antialias = k->antialias;
+    g_settings.game_fxaa = k->game_fxaa;
+    g_settings.upscaler = k->upscaler;
+    if (g_settings.upscaler != UPSCALE_OFF) g_settings.upscale_quality = k->upscale_quality;
+    g_settings.async_shaders = k->async_shaders;
+    g_settings.render_scale = k->render_scale;
+    g_settings.ambient_occlusion = k->ambient_occlusion;
+    g_settings.light_shafts = k->light_shafts;
+    g_settings.local_lights = k->local_lights;
+    g_settings.tone_mapper = k->tone_mapper;
+    g_settings.fixed_lod = k->fixed_lod;
+    g_settings.rt = k->rt;  // (the ray tracing rows stay as they are under a preset without it)
+    if (k->rt) {
+        g_settings.rt_shadows = k->rt_shadows, g_settings.rt_reflections = k->rt_reflections;
+        g_settings.rt_opaque = k->rt_opaque, g_settings.rt_indirect = k->rt_indirect;
+        g_settings.rt_offscreen = k->rt_offscreen, g_settings.rt_samples = k->rt_samples;
+        g_settings.rt_resolution = k->rt_resolution, g_settings.rt_distance = k->rt_distance;
+    }
     if (preset == GPRESET_HANDHELD) g_settings.sharpening = 7, g_settings.tex_lod_bias = TEX_LOD_SHARP;  // (the upscaled image's softness)
     if (preset == GPRESET_POTATO) g_settings.sharpening = 8;  // (AMD CAS 80%: FSR 1 from half the lines and Dynamic is soft)
 }

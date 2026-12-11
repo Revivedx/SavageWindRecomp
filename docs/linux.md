@@ -49,6 +49,10 @@ works, the existing still-controller / mouse-tilt fallback remains. This is nati
 motion puzzles), not gyro-to-mouse; the game's own motion-controls option still decides when aiming uses it.
 Controls-page motion sensitivity and inversion apply to either sensor source. No root access is needed by the game.
 
+Steam turns the Deck's motion sensors off while the Steam Input layout in use binds nothing to the gyroscope (its
+default "Gamepad" layout). The game switches them back on whenever that happens, so no gyro mapping in Steam is
+needed; `SAVAGEWIND_DECK_IMU_KEEP=0` leaves them as Steam sets them.
+
 1. Install [SteamDeckGyroDSU](https://github.com/kmicki/SteamDeckGyroDSU) separately in Desktop Mode. Follow its
    current **Install/Update** instructions: download and run the official **Update GyroDSU** desktop shortcut.
    The game does not install or start the service. Follow the project's installer instructions if it requests
@@ -164,6 +168,64 @@ without AVX2 / FMA `GENARCH_COMPAT`'s `-march=x86-64-v2`: the start screen build
 `GENARCH` one). `make gen` passes the matching `--simd`. A cross build (`ARCH=aarch64` on an x86-64 machine, `SYSROOT=<arm64 root filesystem>`)
 keeps its own `generated-aarch64/` and `build/aarch64/`. The build detects whether shaderc is named
 `libshaderc.so` or `libshaderc_shared.so`; override it with `SHADERC=-l<name>` if neither is found.
+
+### NVIDIA DLSS
+
+On x86-64, Video > Upscaler can use NVIDIA DLSS the same way as on Windows: nothing of NVIDIA's SDK is linked or
+shipped. The driver's `libnvidia-ngx.so.1` is loaded at run time. On Debian, Ubuntu, Fedora, Arch and the other
+distributions above, the dynamic linker finds that soname where the NVIDIA driver installed it, usually `/usr/lib` or
+`/usr/lib64`. Savage Wind Configuration downloads `libnvidia-ngx-dlss.so.310.9.16` and NVIDIA's `LICENSE.txt` from
+NVIDIA/DLSS `v310.9.16`,
+checks the size and SHA-256, and writes them with the system's `curl` (without `LD_PRELOAD`). A source build's
+`build/` is writable, so they land next to `savagewind`. An AppImage or a Nix store path is not, so they land in the
+data folder, and NGX is given that folder. aarch64 has no download here. Frame generation's library is not part of
+that download.
+
+The log line is `[dlss] Super Resolution available` once the library is in place and the card is an RTX. It is read at
+startup, so a download applies on the next start.
+
+### HDR on Wayland and Gamescope
+
+The window is SDL3 on the session's video driver (`[window] video driver wayland` or `x11`). HDR10 is the same Vulkan
+swapchain as on Windows (`VK_COLOR_SPACE_HDR10_ST2084_EXT`, PQ, 203 nits as the reference white). Plain X11 outside
+Gamescope cannot do HDR10.
+
+On **Wayland** (KDE Plasma, GNOME, Hyprland, etc.), a first run with no saved peak takes the display peak from SDL's HDR
+headroom times 203 nits when the compositor reports HDR and the headroom is above 1. A peak already saved is kept. If
+the color description arrives late, or HDR is turned on in the compositor while the game is open, the swapchain is made
+again. When Wayland HDR is wanted and the surface has no HDR10 format, the log names the Vulkan driver: Mesa 25.1+ and
+NVIDIA 595.58.03+ advertise it; an older NVIDIA driver needs `ENABLE_HDR_WSI=1` and NVIDIA's WSI layer, which Savage
+Wind does not download.
+
+In a **Gamescope session** (SteamOS / Bazzite / ChimeraOS / CachyOS Game Mode, or nested `gamescope --hdr-enabled`),
+SDL runs on XWayland (`[window] video driver x11`) and HDR10 goes through Gamescope's implicit Vulkan WSI layer
+(`VK_LAYER_FROG_gamescope_wsi`), which requires **`ENABLE_GAMESCOPE_WSI=1`** in the environment (and
+`DISABLE_GAMESCOPE_WSI` unset or `0`). Savage Wind does not set `ENABLE_GAMESCOPE_WSI` automatically: embedded
+`gamescope-session` and nested `gamescope` normally export it, but if a native non-Steam game launch or custom session
+leaves it unset, add `ENABLE_GAMESCOPE_WSI=1 %command%` to Steam's Launch Options (and install
+`org.freedesktop.Platform.VulkanLayer.gamescope` if using Flatpak Steam). With `Video > HDR` set to `Automatic`,
+Savage Wind enables HDR10 whenever Gamescope's WSI layer advertises HDR10 ST2084 formats (which Gamescope only exposes
+while output HDR is active) and stays SDR otherwise. Gamescope's WSI layer currently exposes HDR10 over XWayland
+(`x11`), not `--expose-wayland` (`wayland`). On panels where SDL reports HDR headroom (such as the Steam Deck OLED), a
+first run fills the peak from headroom times 203 nits; otherwise any saved peak is kept, or 1000 nits is used until you
+set **Video > HDR peak brightness** manually.
+
+### NixOS
+
+NixOS builds with `flake.nix`, not with the apt packages above. The flake produces the runtime only (the start screen,
+no game files) for `x86_64-linux` and `aarch64-linux`, with a desktop entry, the window icon and the pictures and
+fonts the menus look for next to the executable. Zig and the game-code generator are next to the executable too, so
+Set up game files can build the game, and curl is on the program's path so Configuration can download NVIDIA DLSS:
+
+    nix build
+    ./result/bin/savagewind
+
+`nix develop` is a shell with clang, lld, SDL3, FFmpeg, shaderc, the Vulkan loader and headers, and Python with lz4,
+capstone and unicorn, for `make` and `make gen` against a game dump that stays outside the Nix store.
+
+The NVIDIA driver is not under `/usr/lib`. `libnvidia-ngx.so.1` is opened from `/run/opengl-driver/lib` by its full
+path. The downloaded DLSS library then loads `libnvidia-ml.so.1` from that same directory, so the installed program
+adds it to `LD_LIBRARY_PATH`. The store path is not writable, so the downloaded library goes to the data folder.
 
 ## AppImages
 Needs podman, and for aarch64 QEMU user emulation with binfmt (`sudo apt install podman qemu-user qemu-user-binfmt`).

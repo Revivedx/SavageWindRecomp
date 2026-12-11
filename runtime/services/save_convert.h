@@ -142,6 +142,42 @@ typedef struct {
 } ScSlot;
 // The slots of save_0_dir, by number; the count (0: none, or the folder isn't there). Free the list with free().
 int sc_list_slots(const char *save_0_dir, ScSlot **out);
+// Total play seconds from the most recently saved slot in save_0_dir (breaking ties by highest play_seconds), or -1 if none.
+int64_t sc_latest_play_seconds(const char *save_0_dir);
+
+typedef struct {
+    char id[65];     // SHA-256 of game_data.sav
+    time_t saved;
+    int64_t play_seconds;   // -1 when the save has no play time
+    char location_key[64], region_key[64];  // labels in the game's LocationMarker.msbt
+    bool master;
+} ScHistoryEntry;
+
+// The archived saves belonging to this profile.
+int sc_history_list(const char *save_dir, ScHistoryEntry **out);
+
+typedef struct {
+    ScHistoryEntry save;
+    int slot;       // Native slot number, or -1 for an archive-only checkpoint.
+    bool automatic;
+} ScLoadEntry;
+
+// Find the archived checkpoint's own preview file, if it has one.
+bool sc_history_picture_path(const char *save_dir, const char *id, char *out, size_t cap);
+
+// One newest-first list for the current difficulty, with live copies preferred over matching archive entries.
+int sc_load_list(const char *save_dir, bool master, ScLoadEntry **out);
+// Verify an entry against its displayed identity, including a live slot that may have changed.
+uint8_t *sc_load_entry_read(const char *save_dir, int slot, const char *id, size_t *size, bool *master);
+
+// Visits the localized place and region names from the extracted game files.
+void sc_history_place_names(const char *game_root, const char *language,
+                            void (*visit)(void *, const char *, size_t, const char *), void *ctx);
+// Reads and verifies one archived payload for an in-game load. Free it with free().
+uint8_t *sc_history_read(const char *save_dir, const char *id, size_t *size, bool *master);
+ScCode sc_history_restore(const char *save_dir, const char *id, ScReport *r);
+// The running game already owns the save lock. Call once at startup and after committed slot writes.
+ScCode sc_history_capture(const char *save_dir, ScReport *r);
 
 #ifdef __cplusplus
 }

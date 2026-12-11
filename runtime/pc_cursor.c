@@ -15,10 +15,6 @@
 
 static _Atomic bool active, focused = true;
 static _Atomic bool dialogue_active;
-static _Atomic bool dialogue_choices_exist;
-static _Atomic uint64_t text_instant_pulse_at;
-static _Atomic bool prev_player_confirmed;
-static _Atomic bool prev_dialogue_active;
 static _Atomic bool item_message_active,preview_available;
 static _Atomic uint64_t item_confirm_until;
 static _Atomic uint64_t quantity_until;
@@ -149,8 +145,6 @@ void pc_cursor_frame(void) {
             if(i==0x39&&LD64(text)==0x7001cfffe0ull)game_over_modal=text;
             if(LD64(text)==0x7001d4ed48ull) {
                 dialogue=true;
-                uint64_t head=text+0x88;
-                dialogue_choices_exist=ptr(head)&&LD64(head+8)!=head;
             }
             // New-item descriptions use Confirm without registered button nodes.
             if(LD64(text)==0x7001cf5e78ull)item_message=true;
@@ -189,7 +183,6 @@ void pc_cursor_frame(void) {
     } else if(!dialogue)spoken_logged=false;
     if(dialogue_active&&!dialogue) {
         confirm_until=0;
-        dialogue_choices_exist=false;
     }
     dialogue_active=dialogue;
     item_message_active=item_message&&!game_over_screen;
@@ -662,35 +655,24 @@ uint64_t pc_cursor_buttons(uint64_t b) {
     if(now<guide_until)b|=1ull<<guide_bit;
     if(dlc_screen&&now<dlc_back_until)b|=2;
 
-    if(g_settings.text_speed==TEXT_SPEED_FAST) {
-        if(dialogue_active&&!dialogue_choices_exist)b|=2;
-    } else if(g_settings.text_speed==TEXT_SPEED_INSTANT) {
-        if(!dialogue_active||dialogue_choices_exist) {
-            text_instant_pulse_at=0;
-            prev_dialogue_active=false;
-            prev_player_confirmed=false;
-        } else {
-            if(!prev_dialogue_active) {
-                text_instant_pulse_at=now+100000000ull;
-                prev_dialogue_active=true;
-            } else {
-                bool player_pressed=(b&1)&&(now>=confirm_until);
-                if(player_pressed&&!prev_player_confirmed) {
-                    text_instant_pulse_at=now+100000000ull;
-                    prev_player_confirmed=true;
-                } else if(!player_pressed) {
-                    prev_player_confirmed=false;
-                }
-            }
-            if(text_instant_pulse_at&&now>=text_instant_pulse_at) {
-                confirm_until=now+50000000ull;
-                b|=1;
-                text_instant_pulse_at=0;
-            }
-        }
-    }
     return b;
 }
+// The native text writer also serves non-dialogue UI; only speed up the
+// MessageDialog's own text objects, even while the camera is active. Do not cache guest pointers across frames.
+int rt_dialogue_fast(uint64_t text) {
+    if(g_settings.text_speed!=TEXT_SPEED_FAST||!text||!g_site.screen_mgr)return 0;
+    uint64_t mgr=LD64(g_site.screen_mgr);
+    if(!ptr(mgr))return 0;
+    uint64_t arr=LD64(mgr+0x30);unsigned count=LD32(mgr+0x28);
+    if(!ptr(arr))return 0;
+    for(unsigned i=0;i<count&&i<256;i++) {
+        uint64_t screen=LD64(arr+8*i);
+        if(ptr(screen)&&LD8(screen+0xfe)==2&&LD64(screen)==0x7001d4ed48ull&&
+           (LD64(screen+0x318)==text||LD64(screen+0x320)==text))return 1;
+    }
+    return 0;
+}
+int rt_dialogue_instant(void) { return g_settings.text_speed == TEXT_SPEED_INSTANT; }
 bool pc_cursor_hover_box(float box[4]) {
     if(!pc_cursor_active()||plat_now_ns()>hover_until)return false;
     uint64_t p[2]={hover_rect[0],hover_rect[1]};memcpy(box,p,16);return true;
@@ -1456,7 +1438,12 @@ static bool pause_headers(Cpu *c,uint64_t screen,uint64_t screens,unsigned count
     uint64_t header=LD64(screens+8*0x2f);
     if(!ptr(header)||LD8(header+0xfe)!=2)return false;
     unsigned current=LD32(screen+0x3a48);
-    if(current>2||LD32(screen+0x3a4c)!=current)return false;
+    if(current>2)return false;
+    // A page change in progress: its leaving state (one per page) runs until the next page becomes the current one. The
+    // two pages alone don't tell: after a teleport the menu opens on the inventory with the next page of its last visit
+    // (#1330).
+    uint64_t state=LD64(screen+0x190);
+    if(LD32(screen+0x3a4c)!=current&&(state==0x7001e2f148ull||state==0x7001e2f3e8ull||state==0x7001e2f448ull))return false;
     for(unsigned side=0;side<2;side++) {
         float half=current==0?(side?40.f:70.f):46.f;
         float center=side?150.f:-150.f;
@@ -1875,7 +1862,6 @@ void rt_pc_cursor_manager(Cpu *c, uint64_t activate, uint64_t bounds) {
 }
 
 RT_ON_RESET(pc_cursor_reset) {
-    dialogue_choices_exist=false;text_instant_pulse_at=0;prev_player_confirmed=false;prev_dialogue_active=false;
     dlc_screen=dlc_back_until=0;dlc_frame=UINT64_MAX;dlc_drag=0;
     quest_scroll_frame=UINT64_MAX;
     beast_frame=UINT64_MAX;beast_rotating=false;beast_hover=-1;

@@ -11,6 +11,8 @@ uint64_t plat_now_ns(void) { return clock_ns; }
 static bool in_apparatus;
 bool pc_gyro_keyboard_active(void) { return in_apparatus; }
 bool settings_handheld(void) { return false; }
+bool input_pad_focused(void) { return true; }
+bool input_pad_sensor_only(SDL_Gamepad *p) { return motion_pad_sensor_only(p); }
 
 static void near(double a, double b, const char *what) {
     if (fabs(a - b) > 1e-6) { fprintf(stderr, "%s: got %.9f, expected %.9f\n", what, a, b); abort(); }
@@ -209,11 +211,11 @@ static void steam_hidden(void) {
     nhidden = 0;
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, "0x054c/0x0ce6,0x28de/0x1205, 0x057e/0x2009");
     motion_before_sdl_init();
-    assert(nhidden == 2);
+    assert(nhidden == 1);
     assert(hidden[0].vendor == 0x054c && hidden[0].product == 0x0ce6);
-    assert(hidden[1].vendor == 0x057e && hidden[1].product == 0x2009);
-    assert(!strcmp(SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES), "0x28de/0x1205"));  // (Valve's stay hidden)
-    printf("Steam Input: its hidden controllers opened for their sensors, Valve's kept hidden PASS\n");
+    // (Valve's and Nintendo's stay hidden: SDL's drivers for them restart the controller Steam is using, #136)
+    assert(!strcmp(SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES), "0x28de/0x1205,0x057e/0x2009"));
+    printf("Steam Input: its hidden controllers opened for their sensors, Valve's and Nintendo's kept hidden PASS\n");
 }
 
 static void dsu_axes(void) {
@@ -228,6 +230,26 @@ static void dsu_axes(void) {
     printf("DSU axes: a server's order and signs set right, a wrong setting refused PASS\n");
 }
 
+// An accelerometer at another scale (a Switch Pro Controller over USB read 2.05 G lying still, #1365): gravity still
+// levels the tilt and the gyroscope's bias is still learnt, so a biased gyroscope doesn't tilt it over minutes
+static void scaled_accel(void) {
+    select_motion(SRC_PAD);
+    settings(1, 1, 0, false);
+    double acc[3] = {0, 0, -2.05}, gyro[3] = {0.03, 0, 0};  // flat, still; 1.7 degrees/s of bias about its X
+    for (int i = 0; i < 200 * 20; i++) {
+        sensor_accel(acc);
+        fuse_gyro(gyro, 0.005);
+    }
+    Mat m;
+    quat_mat(g.q, m);
+    double tilt = acos(m[2][2] > 1 ? 1 : m[2][2]) * 180 / PI;
+    if (tilt > 2) { fprintf(stderr, "scaled accelerometer: tilted %.1f degrees after 20 s\n", tilt); abort(); }
+    near(g.acc[2], -1, "scaled accelerometer: taken as 1 G");
+    if (fabs(g.bias[0] - 0.03) > 0.005) { fprintf(stderr, "scaled accelerometer: bias %.4f, expected 0.03\n", g.bias[0]); abort(); }
+    select_motion(SRC_NONE);
+    printf("accelerometer at 2.05 G: taken as 1 G, the tilt levelled, the bias learnt PASS\n");
+}
+
 int main(void) {
     world_axes();
     repeated_reports();
@@ -236,5 +258,6 @@ int main(void) {
     twins_found();
     steam_hidden();
     dsu_axes();
+    scaled_accel();
     return 0;
 }
