@@ -144,6 +144,7 @@ typedef struct {
     VkPipelineLayout layout;
     VkDescriptorSet sets[2];
     uint32_t ndyn, dyn[32];  // dynamic uniform-buffer offsets bound with them
+    uint32_t ndyn0;          // ... of which the vertex stage's set's (opt set_bind_one)
     uint32_t dt, dw, dop, sten, cull, front, topo, restart, bias_on;
     uint32_t sten_face[2][8];  // fail, pass, depth fail, compare, compare mask, write mask, reference
     float blend[4], bias[3], line_w;
@@ -256,6 +257,12 @@ VkDescriptorBufferInfo gmem_info_hi(void);
 VkDescriptorBufferInfo gsnap_info(int stage);
 void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out, float sc[2], uint32_t wh[2]);
 
+// ---- (opt set_reuse) what exec_desc.c's set memo uses of exec.c
+extern uint64_t gcopy_last_mask;
+extern uint64_t sbuf_gen[6];
+extern uint64_t stat_sr_calls, stat_sr_sets, stat_sr_kept, stat_sr_made;
+bool vk_exec_hud_quiet(void);
+
 // ---- what exec_memory.c uses of exec.c
 extern uint64_t submit_seq;
 extern uint64_t vbuf_gen, ubuf_gen[6];
@@ -264,6 +271,9 @@ extern uint64_t stat_gw_waits, stat_gw_holds, stat_ubo_direct;
 extern bool hc_all_stale;
 extern uint64_t gmem_size;
 extern bool gmem_sparse;
+extern VkBuffer gmem_buf;   // (opt set_reuse, exec_desc.c: the heap import a memo was made with)
+extern bool gmem_mapped;
+extern int ubo_direct_on;
 extern VkSemaphore gmem_sparse_timeline;
 extern uint64_t gmem_sparse_bind_seq;
 extern int profd;
