@@ -2185,7 +2185,7 @@ static std::string item_desc(const GameItem *it) {
 static void cheats_collectibles(void) {
     bool map_ok = !strcmp(g_game_version, "1.9.0");  // (the map's offsets are 1.9.0's)
     int key = g_bind_key[BIND_DOWN];  // (the keyboard's key for D-pad Down, as bound in Controls)
-    char desc_k[768], desc_s[768];
+    char desc_k[768], desc_s[768], desc_c[768];
     if (key) {
         const char *kname = tr(bind_key_label(key));
         snprintf(desc_k, sizeof desc_k,
@@ -2196,6 +2196,11 @@ static void cheats_collectibles(void) {
         snprintf(desc_s, sizeof desc_s,
                  tr("Hold D-pad Down or %s on the game's map to see faint circles around the shrines you haven't "
                     "found yet, and how many the region under the cursor has. Only in regions whose tower you have "
+                    "activated."),
+                 kname);
+        snprintf(desc_c, sizeof desc_c,
+                 tr("Hold D-pad Down or %s on the game's map to see faint circles around the treasure chests you haven't "
+                    "opened yet, and how many the region under the cursor has. Only in regions whose tower you have "
                     "activated."),
                  kname);
     }
@@ -2214,6 +2219,14 @@ static void cheats_collectibles(void) {
                : key ? desc_s
                      : "Hold D-pad Down on the game's map to see faint circles around the shrines you haven't "
                        "found yet, and how many the region under the cursor has. Only in regions whose tower you "
+                       "have activated.");
+    if (!map_ok) opt_disable_next();
+    opt_toggle("Treasure chest hints on the map", &g_settings.collectibles_map_chests, false,
+               !map_ok ? "Faint circles around the treasure chests you haven't opened yet, on the game's map. "
+                         "Needs version 1.9.0 of the game."
+               : key ? desc_c
+                     : "Hold D-pad Down on the game's map to see faint circles around the treasure chests you haven't "
+                       "opened yet, and how many the region under the cursor has. Only in regions whose tower you "
                        "have activated.");
 }
 
@@ -2703,6 +2716,13 @@ static void collect_temple(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
     dl->AddRectFilled(ImVec2(c.x - s, c.y + .75f * s), ImVec2(c.x + s, c.y + .75f * s + w), col);
 }
 
+static void collect_chest(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
+    ImU32 gap = IM_COL32(4, 22, 34, (col >> IM_COL32_A_SHIFT) & 0xff);
+    dl->AddRectFilled(ImVec2(c.x - .88f * s, c.y - .58f * s), ImVec2(c.x + .88f * s, c.y + .62f * s), col, .22f * s);
+    dl->AddRectFilled(ImVec2(c.x - .88f * s, c.y - .12f * s), ImVec2(c.x + .88f * s, c.y + .02f * s), gap);
+    dl->AddRectFilled(ImVec2(c.x - .18f * s, c.y - .20f * s), ImVec2(c.x + .18f * s, c.y + .22f * s), col, .05f * s);
+}
+
 static void collect_check(ImDrawList *dl, ImVec2 c, float s, ImU32 col, float w) {
     ImVec2 pts[3] = {ImVec2(c.x - s, c.y), ImVec2(c.x - .35f * s, c.y + .65f * s), ImVec2(c.x + s, c.y - .8f * s)};
     dl->AddPolyline(pts, 3, col, 0, w);
@@ -2716,16 +2736,18 @@ static void collect_panel(ImDrawList *dl, int region, const CollectCounts &c, fl
     const char *name = collectibles_region_name(region);
     if (!name) return;
     if (name != named) ui_register_glyphs(name), named = name;
-    bool show_k = g_settings.collectibles_map_koroks, show_s = g_settings.collectibles_map_shrines;
-    if (!show_k && !show_s) return;
-    int rows = (show_k ? 1 : 0) + (show_s ? 1 : 0);
-    bool done = (!show_k || c.koroks == c.koroks_total) && (!show_s || c.shrines_found == c.shrines_total);
+    bool show_k = g_settings.collectibles_map_koroks, show_s = g_settings.collectibles_map_shrines,
+         show_c = g_settings.collectibles_map_chests;
+    if (!show_k && !show_s && !show_c) return;
+    int rows = (show_k ? 1 : 0) + (show_s ? 1 : 0) + (show_c ? 1 : 0);
+    bool done = (!show_k || c.koroks == c.koroks_total) && (!show_s || c.shrines_found == c.shrines_total) &&
+                (!show_c || c.chests == c.chests_total);
     ImU32 text = done ? collect_col(150, 185, 200, alpha) : collect_col(238, 250, 255, alpha);
     ImU32 glow = done ? collect_col(30, 90, 130, .16f * alpha) : collect_col(40, 170, 255, .2f * alpha);
     ImU32 line = done ? collect_col(150, 185, 200, .82f * alpha) : collect_col(120, 225, 255, .82f * alpha);
     ImU32 icon = done ? collect_col(150, 185, 200, alpha) : collect_col(120, 225, 255, alpha);
     ImU32 row_glow = done ? 0 : collect_col(40, 170, 255, .1f * alpha);
-    float box_h = rows == 1 ? 132.f : 190.f;
+    float box_h = 132.f + 58.f * (rows - 1);
     for (int k = 0; k < 3; k++)  // (layers: a soft edge with round corners, as a blurred box)
         collect_haze(dl, ImVec2(x + (20 - 10 * k) * u, y + (30 - 10 * k) * u), ImVec2(x + (510 + 10 * k) * u, y + (box_h + 10 * k) * u),
                      (30 + 30 * k) * u, collect_col(0, 10, 20, .26f * alpha));
@@ -2740,16 +2762,17 @@ static void collect_panel(ImDrawList *dl, int region, const CollectCounts &c, fl
     dl->AddRectFilledMultiColor(ImVec2(x0, ly), ImVec2(x0 + q, ly + 2 * u), none, line, line, none);
     dl->AddRectFilled(ImVec2(x0 + q, ly), ImVec2(x1 - q, ly + 2 * u), line);
     dl->AddRectFilledMultiColor(ImVec2(x1 - q, ly), ImVec2(x1, ly + 2 * u), line, none, none, line);
-    const char *labels[2] = {tr("Korok seeds"), tr("Shrines")};
-    int found[2] = {c.koroks, c.shrines_found}, total[2] = {c.koroks_total, c.shrines_total};
-    bool enabled[2] = {show_k, show_s};
+    const char *labels[3] = {tr("Korok seeds"), tr("Shrines"), tr("Treasure chests")};
+    int found[3] = {c.koroks, c.shrines_found, c.chests}, total[3] = {c.koroks_total, c.shrines_total, c.chests_total};
+    bool enabled[3] = {show_k, show_s, show_c};
     int row = 0;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
         if (!enabled[i]) continue;
         float ry = y + (120 + row * 58) * u;
         row++;
         if (i == 0) collect_leaf(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
-        else collect_temple(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
+        else if (i == 1) collect_temple(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
+        else collect_chest(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
         collect_text(dl, collect_font(labels[i], g_menu_font), 44 * u, ImVec2(x + 62 * u, ry - 2 * u), text, row_glow, 5 * u,
                      labels[i]);
         char v[32];
@@ -2804,15 +2827,15 @@ static void collect_map_draw(ImGuiIO &io) {
     collect_prompt(dl, v, cx, cy, s, u);
     if (g_collect_alpha <= 0) return;
     float a = g_collect_alpha * g_collect_alpha * (3 - 2 * g_collect_alpha);  // (eased)
-    static CollectPoint pts[1024];
+    static CollectPoint pts[2400];
     static int n;
     static double taken;
     // On light ground (Eldin's rock, snow) a hint is drawn stronger: the ground under it dimmed, the fill raised. k (0..1)
     // from the ground's lightness in the presenter's copy of the game image: none up to L* 36, full from 42 (green
     // ground, fields and water measured 17-36 under the hints, Goron City 42-50, Hateno's snowfield 41-49). It eases
     // toward the latest copy's value; a hint the copy doesn't show keeps its last.
-    static float k_to[1024], k_now[1024];
-    static uint32_t k_seed[1024];
+    static float k_to[2400], k_now[2400];
+    static uint32_t k_seed[2400];
     static unsigned k_gen;
     double now = SDL_GetTicks() / 1000.0;
     if (now - taken > 0.25) {
@@ -2845,7 +2868,8 @@ static void collect_map_draw(ImGuiIO &io) {
     const char *label = NULL;  // (the kind of the circle under the cursor nearest its centre)
     for (int i = 0; i < n; i++) {
         if ((pts[i].kind == COLLECT_KOROK && !g_settings.collectibles_map_koroks) ||
-            (pts[i].kind == COLLECT_SHRINE && !g_settings.collectibles_map_shrines)) continue;
+            (pts[i].kind == COLLECT_SHRINE && !g_settings.collectibles_map_shrines) ||
+            (pts[i].kind == COLLECT_CHEST && !g_settings.collectibles_map_chests)) continue;
         float dx, dz;
         collect_offset(pts[i].seed, &dx, &dz);
         float x = pts[i].x + dx, z = pts[i].z + dz;
@@ -2854,9 +2878,11 @@ static void collect_map_draw(ImGuiIO &io) {
         float k = k_now[i] > 0 ? k_now[i] : 0;
         if (k > 0) collect_flat(dl, p, r, 20, 16, 12, .45f * k * a);
         if (pts[i].kind == COLLECT_KOROK) collect_disc(dl, p, r, 235, 240, 215, (.30f + .10f * k) * a);
-        else collect_disc(dl, p, r, 255, 175, 80, (.42f + .10f * k) * a);
+        else if (pts[i].kind == COLLECT_SHRINE) collect_disc(dl, p, r, 255, 175, 80, (.42f + .10f * k) * a);
+        else collect_disc(dl, p, r, 190, 198, 206, (.34f + .10f * k) * a);
         float cdx = v.cursor[0] - x, cdz = v.cursor[1] - z, d = cdx * cdx + cdz * cdz;
-        if (d < near) near = d, label = pts[i].kind == COLLECT_KOROK ? "Korok seed" : "Shrine";
+        if (d < near)
+            near = d, label = pts[i].kind == COLLECT_KOROK ? "Korok seed" : pts[i].kind == COLLECT_SHRINE ? "Shrine" : "Treasure chest";
     }
     if (label) {  // (beside the cursor's frame, right: the game's own label for a place goes left)
         ImVec2 c = screen(v.cursor[0], v.cursor[1]);
