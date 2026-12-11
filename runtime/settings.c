@@ -808,6 +808,7 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "collectibles_map_koroks")) g_settings.collectibles_map_koroks = atoi(val) != 0;
         else if (!strcmp(key, "collectibles_map_shrines")) g_settings.collectibles_map_shrines = atoi(val) != 0;
+        else if (!strcmp(key, "collectibles_map_bosses")) g_settings.collectibles_map_bosses = atoi(val) != 0;
         else if (!strcmp(key, "weather")) {
             g_settings.weather = 0;
             for (int i = 0; i < WEATHER_COUNT; i++)
@@ -1216,6 +1217,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "improved_horse = %d\n", g_settings.improved_horse);
     fprintf(f, "collectibles_map_koroks = %d\n", g_settings.collectibles_map_koroks);
     fprintf(f, "collectibles_map_shrines = %d\n", g_settings.collectibles_map_shrines);
+    fprintf(f, "collectibles_map_bosses = %d\n", g_settings.collectibles_map_bosses);
     int wx = g_settings.weather;
     fprintf(f, "weather = %s\n", g_weather_keys[wx >= 0 && wx < WEATHER_COUNT ? wx : 0]);
     int cv = g_settings.colour_vision;

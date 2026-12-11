@@ -8,6 +8,8 @@
 // - Towers: the tower markers (Icon Tower, MessageID TowerNN); MapTower_NN (bool) is set when the tower is activated
 //   (the marker's own Location_TowerNN only says it was seen). Each stands in its own area of MapTower.sbeco: a
 //   region, and the regions are numbered in the order of their areas.
+// - Overworld mini-bosses: Hinox/Stalnox (Enemy_Giant_*), Stone/Igneo/Frost Talus (Enemy_Golem_*) and Molduga
+//   (Enemy_Sandworm) of the main field's map units; each sets its own bool flag MainField_IsDefeat_<actor>_<HashId>.
 // - Every flag is checked in GameData/gamedata.ssarc: there, of its kind (bool_data, s32_data), with the crc32 of its
 //   name as its hash (HashValue), which is how runtime/collectibles.c finds it in the game's memory.
 #include <stdio.h>
@@ -152,49 +154,77 @@ static int shrine_cmp(const void *a, const void *b) {
     if (x->z != y->z) return x->z < y->z ? -1 : 1;
     return x->found < y->found ? -1 : x->found > y->found;
 }
+static int boss_cmp(const void *a, const void *b) {
+    const CollectBoss *x = a, *y = b;
+    if (x->region != y->region) return x->region - y->region;
+    if (x->x != y->x) return x->x < y->x ? -1 : 1;
+    if (x->z != y->z) return x->z < y->z ? -1 : 1;
+    return x->defeated < y->defeated ? -1 : x->defeated > y->defeated;
+}
 
-// The region of a Korok, shrine or tower at x, z; -1 (logged): none
+static bool is_miniboss(const char *actor) {
+    static const char *const actors[] = {
+        "Enemy_Giant_Junior", "Enemy_Giant_Middle", "Enemy_Giant_Senior",
+        "Enemy_Giant_Bone", "Enemy_Giant_Bone_AllDay",
+        "Enemy_Golem_Junior", "Enemy_Golem_Middle", "Enemy_Golem_Senior",
+        "Enemy_Golem_Fire", "Enemy_Golem_Ice", "Enemy_Sandworm",
+    };
+    for (int i = 0; i < (int)(sizeof actors / sizeof *actors); i++)
+        if (!strcmp(actor, actors[i])) return true;
+    return false;
+}
+
+// The region of a Korok, shrine, mini-boss or tower at x, z; -1 (logged): none
 static int region_of(const CollectTable *t, const char *what, float x, float z) {
     int r = collect_table_region(t, x, z);
     if (r < 0) LOG("[collect] %s at %.0f %.0f: in no tower region\n", what, x, z);
     return r;
 }
 
-// The hidden Koroks of a map unit file (none when it isn't there) added to out: their flags wanted; how many out has
-// then. -1 (logged): one doesn't read as expected, or more than max. The main field's Static units, which hold nearly
-// all of them, aren't loose files of the RomFS: they are in Pack/TitleBG.pack (title_bg), where the game reads them.
-// Read loose only, 7 of the 900 were found and the hints were off for everyone (#1248, #1292).
-static int unit_koroks(CollectTable *t, Wants *ws, const uint8_t *title_bg, size_t tn, const char *path, CollectKorok *out,
-                       int n, int max) {
+// The hidden Koroks and overworld mini-bosses of a map unit file (none when it isn't there) added to kout/bout: their
+// flags wanted; false (logged): one doesn't read as expected, or exceeds maxk/maxb. The main field's Static units,
+// which hold nearly all of them, aren't loose files of the RomFS: they are in Pack/TitleBG.pack (title_bg), where the
+// game reads them. Read loose only, 7 of the 900 were found and the hints were off for everyone (#1248, #1292).
+static bool unit_actors(CollectTable *t, Wants *ws, const uint8_t *title_bg, size_t tn, const char *path,
+                        CollectKorok *kout, int *nk, int maxk, CollectBoss *bout, int *nb, int maxb) {
     size_t dn = 0;
     uint8_t *d = game_file_unpacked(path, &dn);
     if (!d && title_bg) d = pack_file(title_bg, tn, path, &dn);
     Byml b;
     uint8_t ty; uint32_t objs;
-    if (!byml_open(&b, d, dn) || !byml_get(&b, b.root, "Objs", &ty, &objs) || ty != BYML_ARRAY) { free(d); return n; }
+    if (!byml_open(&b, d, dn) || !byml_get(&b, b.root, "Objs", &ty, &objs) || ty != BYML_ARRAY) { free(d); return true; }
     for (uint32_t i = 0; i < byml_count(&b, objs); i++) {
         uint32_t o, id, pos;
         uint8_t it, pt;
         float x, z;
         if (!byml_at(&b, objs, i, &ty, &o, NULL) || ty != BYML_DICT) continue;
         const char *actor = byml_get_str(&b, o, "UnitConfigName");
-        if (!actor || (strcmp(actor, "Npc_HiddenKorokGround") && strcmp(actor, "Npc_HiddenKorokFly"))) continue;
+        if (!actor) continue;
+        bool korok = !strcmp(actor, "Npc_HiddenKorokGround") || !strcmp(actor, "Npc_HiddenKorokFly");
+        bool boss = !korok && is_miniboss(actor);
+        if (!korok && !boss) continue;
         if (!byml_get(&b, o, "HashId", &it, &id) || (it != BYML_UINT && it != BYML_INT) ||
             !byml_get(&b, o, "Translate", &pt, &pos) || pt != BYML_ARRAY || !byml_at_float(&b, pos, 0, &x) ||
             !byml_at_float(&b, pos, 2, &z)) {
-            LOG("[collect] %s: a hidden Korok without its HashId or place\n", path);
+            LOG("[collect] %s: %s without its HashId or place\n", path, korok ? "a hidden Korok" : "a mini-boss");
             free(d);
-            return -1;
+            return false;
         }
         char name[64];
-        snprintf(name, sizeof name, "MainField_%s_%u", actor, id);
+        snprintf(name, sizeof name, korok ? "MainField_%s_%u" : "MainField_IsDefeat_%s_%u", actor, id);
         int r = region_of(t, name, x, z);
-        if (n == max) LOG("[collect] more than %d hidden Koroks in the map units\n", max);
-        if (r < 0 || n == max) { free(d); return -1; }
-        out[n++] = (CollectKorok){(uint8_t)r, want(ws, name, KIND_BOOL), x, z};
+        if (korok) {
+            if (*nk == maxk) LOG("[collect] more than %d hidden Koroks in the map units\n", maxk);
+            if (r < 0 || *nk == maxk) { free(d); return false; }
+            kout[(*nk)++] = (CollectKorok){(uint8_t)r, want(ws, name, KIND_BOOL), x, z};
+        } else {
+            if (*nb == maxb) LOG("[collect] more than %d mini-bosses in the map units\n", maxb);
+            if (r < 0 || *nb == maxb) { free(d); return false; }
+            bout[(*nb)++] = (CollectBoss){(uint8_t)r, want(ws, name, KIND_BOOL), x, z};
+        }
     }
     free(d);
-    return n;
+    return true;
 }
 
 // The towers' markers (pass 0: their areas and labels) or the shrines' (pass 1: their flags wanted)
@@ -279,22 +309,24 @@ static bool build(CollectTable *t, Wants *ws, const uint8_t *boot, size_t bn) {
     }
     t->koroks_found = want(ws, "HiddenKorok_Number", KIND_S32);
 
-    // The hidden Koroks of each map unit (A-1 .. J-8), each once
-    enum { MAX = COLLECT_KOROKS + 64 };
+    // The hidden Koroks and overworld mini-bosses of each map unit (A-1 .. J-8), each once
+    enum { MAX = COLLECT_KOROKS + 64, MAX_BOSS = COLLECT_BOSSES + 16 };
     CollectKorok *k = malloc(sizeof *k * MAX);
-    int n = 0;
+    CollectBoss *mb = malloc(sizeof *mb * MAX_BOSS);
+    int n = 0, nb = 0;
+    bool units_ok = k != NULL && mb != NULL;
     size_t tn = 0;
     uint8_t *title_bg = fs_game_file("Pack/TitleBG.pack", &tn);
-    for (char col = 'A'; k && col <= 'J' && n >= 0; col++)
-        for (int row = 1; row <= 8 && n >= 0; row++)
-            for (int kind = 0; kind < 2 && n >= 0; kind++) {
+    for (char col = 'A'; units_ok && col <= 'J'; col++)
+        for (int row = 1; row <= 8 && units_ok; row++)
+            for (int kind = 0; kind < 2 && units_ok; kind++) {
                 char path[64];
                 snprintf(path, sizeof path, "Map/MainField/%c-%d/%c-%d_%s.smubin", col, row, col, row,
                          kind ? "Dynamic" : "Static");
-                n = unit_koroks(t, ws, title_bg, tn, path, k, n, MAX);
+                units_ok = unit_actors(t, ws, title_bg, tn, path, k, &n, MAX, mb, &nb, MAX_BOSS);
             }
     free(title_bg);
-    if (n > 0) {
+    if (units_ok && n > 0) {
         qsort(k, n, sizeof *k, korok_cmp);
         int w = 0;
         for (int i = 0; i < n; i++) {
@@ -304,13 +336,29 @@ static bool build(CollectTable *t, Wants *ws, const uint8_t *boot, size_t bn) {
         }
         n = w;
     }
-    if (n != COLLECT_KOROKS) {
-        if (n >= 0) LOG("[collect] %d hidden Koroks in the map units, %d expected\n", n, COLLECT_KOROKS);
+    if (units_ok && nb > 0) {
+        qsort(mb, nb, sizeof *mb, boss_cmp);
+        int w = 0;
+        for (int i = 0; i < nb; i++) {
+            bool seen = false;
+            for (int j = 0; j < w && !seen; j++) seen = mb[j].defeated == mb[i].defeated;
+            if (!seen) mb[w++] = mb[i];
+        }
+        nb = w;
+    }
+    if (!units_ok || n != COLLECT_KOROKS || nb != COLLECT_BOSSES) {
+        if (units_ok && n != COLLECT_KOROKS)
+            LOG("[collect] %d hidden Koroks in the map units, %d expected\n", n, COLLECT_KOROKS);
+        if (units_ok && nb != COLLECT_BOSSES)
+            LOG("[collect] %d mini-bosses in the map units, %d expected\n", nb, COLLECT_BOSSES);
         free(k);
+        free(mb);
         return false;
     }
     memcpy(t->korok, k, sizeof t->korok);
+    memcpy(t->boss, mb, sizeof t->boss);
     free(k);
+    free(mb);
     qsort(t->shrine, COLLECT_SHRINES, sizeof *t->shrine, shrine_cmp);
     return wants_check(ws, boot, bn);
 }
