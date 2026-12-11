@@ -4269,6 +4269,30 @@ static void quit_log(void) {
     LOG("window closed\n");
 }
 
+#ifdef _WIN32
+// DirectInput init failing inside SDL's Windows joystick backend (e.g. CoCreateInstance 0x80004005) can leave
+// SDL_Init(SDL_INIT_GAMEPAD) succeeding with 0 joysticks even though XInput controllers are connected (#1615).
+static bool win_xinput_any_connected(void) {
+    SDL_SharedObject *mod = SDL_LoadObject("xinput1_4.dll");
+    if (!mod) mod = SDL_LoadObject("xinput9_1_0.dll");
+    if (!mod) return false;
+    typedef uint32_t (__stdcall *XInputGetStateFn)(uint32_t, void *);
+    XInputGetStateFn get_state = (XInputGetStateFn)(void *)SDL_LoadFunction(mod, "XInputGetState");
+    bool connected = false;
+    if (get_state) {
+        unsigned char state[32] = {0};
+        for (uint32_t i = 0; i < 4; i++) {
+            if (get_state(i, state) == 0) {
+                connected = true;
+                break;
+            }
+        }
+    }
+    SDL_UnloadObject(mod);
+    return connected;
+}
+#endif
+
 void ui_window_init(void) {
     if (window) return;
     atexit(quick_exit_handler);
@@ -4281,6 +4305,27 @@ void ui_window_init(void) {
 #endif
     { extern void motion_before_sdl_init(void); motion_before_sdl_init(); }  // (hle/motion.c: Steam Input's hidden pads)
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
+#ifdef _WIN32
+    if (!getenv("SDL_JOYSTICK_DIRECTINPUT")) {
+        int nj = 0;
+        SDL_JoystickID *js = SDL_GetJoysticks(&nj);
+        SDL_free(js);
+        if (nj == 0 && win_xinput_any_connected()) {
+            LOG("[input] SDL found 0 joysticks while XInput reports a controller (%s); retrying with "
+                "SDL_JOYSTICK_DIRECTINPUT=0\n",
+                SDL_GetError());
+            SDL_QuitSubSystem(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK);
+            SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "0");
+            if (SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
+                js = SDL_GetJoysticks(&nj);
+                SDL_free(js);
+                LOG("[input] XInput fallback active (%d joystick(s) found)\n", nj);
+            } else {
+                LOG("[input] XInput fallback SDL_InitSubSystem failed: %s\n", SDL_GetError());
+            }
+        }
+    }
+#endif
 #ifndef _WIN32
     quit_sig_hook();
 #endif
