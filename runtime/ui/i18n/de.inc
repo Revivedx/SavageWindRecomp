@@ -1850,3 +1850,8 @@ T("Clear keyboard bindings", "Tastaturbelegung leeren")
 T("Keyboard bindings cleared.", "Tastaturbelegung geleert.")
 T("Finer ambient occlusion", "Feinere Umgebungsverdeckung")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "Fügt horizontbasierte Umgebungsverdeckung (GTAO) im Bildschirmraum aus der Szenentiefe hinzu – für scharfe Kontaktschatten in Ecken, unter Gras und um Objekte.")
+
+// Live motion device status.
+T("Active motion device", "")
+T("The sensor currently supplying motion; changes with the controller in use.", "")
+T("No motion sensor", "")
