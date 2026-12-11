@@ -69,6 +69,7 @@ extern "C" {
 void input_reset(void);
 bool input_tilt_active(void);
 void input_pc_escape(bool down);
+void input_show_cursor(void);
 void controls_bindings_draw(float scale);  // controls_ui.mm
 #include "../input_bind.h"
 #include "../perfmon.h"
@@ -409,7 +410,11 @@ bool menu_handle_event(const SDL_Event *e) {
                 if (e->key.scancode == (pc_cursor_enabled() ? SDL_SCANCODE_F2 : SDL_SCANCODE_ESCAPE) && !typing) g_cursor_free = !g_cursor_free.load();
                 return true;
             }
-            if (!typing) set_open(!g_open.load());  // (Esc with the menu open goes to ImGui below: it cancels a field)
+            if (!typing) {
+                bool opening = !g_open.load();
+                set_open(opening);  // (Esc with the menu open goes to ImGui below: it cancels a field)
+                if (opening && e->key.scancode == SDL_SCANCODE_F1) input_show_cursor();
+            }
             return true;
         }
         if (!e->key.repeat && e->key.scancode == SDL_SCANCODE_F5 && !typing) {  // 30 fps until F5 again (#994)
@@ -695,7 +700,7 @@ static void init(void) {
     g_ctx = ImGui::CreateContext();
     ImGui::SetCurrentContext(g_ctx);
     ImGuiIO &io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_NoMouseCursorChange;
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     io.IniFilename = NULL;
     load_fonts();
