@@ -1258,6 +1258,9 @@ void build_items(void) {
                        },
                        [](const Item &) { return nearest(k_haze, N(k_haze), (float)g_settings.haze); },
                        [](const Item &, int x) { g_settings.haze = k_haze[x]; }, 2));
+    v.push_back(toggle(P_VIDEO_ADV, "Volumetric fog", "Adds height-aware atmospheric fog and sun scattering from the scene depth for softer distance layering and sunlit haze.",
+                       [](const Item &) { return (int)g_settings.volumetric_fog; },
+                       [](const Item &, int x) { g_settings.volumetric_fog = x; }, 0));
     v.push_back(button(P_VIDEO_ADV, "HDR options", "HDR on or off, brightness, the tone mapper, colour and presets.",
                        "Open", A_PAGE, P_HDR));
     // the game's font sheets enlarged (runtime/nvn/text_upscale.c): read when the game starts

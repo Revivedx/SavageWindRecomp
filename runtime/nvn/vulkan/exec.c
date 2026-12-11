@@ -8978,8 +8978,8 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
 // output, 3, 4: FSR EASU / RCAS of the presented image; 5, 6: FSR EASU / RCAS of the 3D scene, 7: its CAS
 // sharpening (scene_post), 32: its colour grading, 33: the map background before cursor UI, 34: its DLSS output,
 // 35: DLSS's motion vectors (dlss_scene).
-enum { POST_IMAGES = 38 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
-                            //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa; 36-37 GTAO)
+enum { POST_IMAGES = 39 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
+                            //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa; 36-37 GTAO; 38 volumetric fog)
 static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
 static TexBackend *post_image(int i, uint32_t w, uint32_t h, VkFormat f) { return post_image_ex(i, w, h, f, 0); }
 // Keep the map's decorative refraction separate from its interactive UI.
@@ -9478,6 +9478,7 @@ static bool invert4(const double *m, double *o);
 static int cam_best(uint32_t w, uint32_t h);
 static bool scene_camera_and_depth(uint32_t w, uint32_t h, TexBackend **out_db, float inv_proj[16], float *out_near,
                                    float *out_far);
+static bool scene_camera_world(uint32_t w, uint32_t h, TexBackend **out_db, float inv_vp[16], float cam_pos[3]);
 
 static void scene_post(Prog *pr, CmdRec *r) {
     scene_up.t = NULL;
@@ -9489,6 +9490,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
     if (cas_on < 0) cas_on = getenv("SAVAGEWIND_SCENE_CAS") ? atoi(getenv("SAVAGEWIND_SCENE_CAS")) : 1;
     bool dlss = dlss_wanted();
     bool ao = g_settings.finer_ao;
+    bool fog = g_settings.volumetric_fog;
     bool fsr = fsr_on && g_settings.upscaler == UPSCALE_FSR1, cas = cas_on && g_settings.sharpening > 0;
     // (once a frame: this runs for every draw, and only the scene's composite uses it)
     static uint64_t grade_frame = ~0ull;
@@ -9502,7 +9504,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
     bool fsr3 = fsr_on && rt_fsr3() && mvec_enabled();  // (FSR 3 / 4: their own sharpening, RCAS, in place of CAS)
     bool xess = fsr_on && rt_xess() && mvec_enabled();  // (XeSS: the same inputs, its own anti-aliasing)
     if (!fsr3 && !xess && !dlss) rt_jitter_set_phases(8);  // (theirs: set by fsr3_scene, dlss_scene)
-    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao) return;
+    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao && !fog) return;
     NvnTexture *t = scene_composite(pr, r), *rt = st.rt.ncolor ? st.rt.color[0] : NULL;
     if (!t) return;
     const float *vp = st.viewport[0];
@@ -9527,7 +9529,10 @@ static void scene_post(Prog *pr, CmdRec *r) {
         TexBackend *ao_db = NULL;
         float ao_inv_proj[16], ao_near = 0, ao_far = 0;
         bool ao_ok = ao && scene_camera_and_depth(b->width, b->height, &ao_db, ao_inv_proj, &ao_near, &ao_far);
-        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok) return;
+        TexBackend *fog_db = NULL;
+        float fog_inv_vp[16], fog_cam[3];
+        bool fog_ok = fog && scene_camera_world(b->width, b->height, &fog_db, fog_inv_vp, fog_cam);
+        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok && !fog_ok) return;
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return;
@@ -9554,6 +9559,30 @@ static void scene_post(Prog *pr, CmdRec *r) {
             src = post_view(ao_out);
             out = in = ao_out;
         }
+        if (fog_ok) {
+            extern float test_warp_hour(bool *held);
+            float hr = test_warp_hour(NULL);
+            if (hr < 0.0f) hr = 12.0f;
+            float t = (hr - 5.5f) / 14.0f;
+            if (t < 0.0f) t = 0.0f;
+            if (t > 1.0f) t = 1.0f;
+            float elev = sinf(t * 3.14159265f) * 1.15f;
+            float azim = (t - 0.5f) * 2.6f;
+            float sx = sinf(azim) * cosf(elev), sy = sinf(elev), sz = -cosf(azim) * cosf(elev);
+            TexBackend *fog_out = post_image(38, w, h, b->format);
+            VkImageView dv = vk_image_view(fog_db, VK_IMAGE_VIEW_TYPE_2D, fog_db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
+            VkImageView fi[2] = {src, dv};
+            float fpc[28];
+            memcpy(fpc, fog_inv_vp, 64);
+            fpc[16] = fog_cam[0]; fpc[17] = fog_cam[1]; fpc[18] = fog_cam[2]; fpc[19] = hr;
+            fpc[20] = (float)w; fpc[21] = (float)h;
+            fpc[22] = fg_ysign(); fpc[23] = nvn_depth_mode() == 0 ? 1.0f : 0.0f;
+            fpc[24] = sx; fpc[25] = sy; fpc[26] = sz; fpc[27] = 1.0f;
+            gp_mark(cb, "volumetric fog");
+            post_pass_pc(cb, "volfog.frag", fi, 2, fog_out, fpc, sizeof fpc, false);
+            src = post_view(fog_out);
+            out = in = fog_out;
+        }
         if (grade) {
             TexBackend *g = post_image(32, w, h, b->format);
             VkImageView gi[3] = {src, lut};
@@ -9568,7 +9597,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
             out = f3;
             w = ow; h = oh;
             up = cas = false;
-        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok) {
+        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok && !fog_ok) {
             // (xess is not in this test: when it is the mode in use, frs3_scene returning nothing means the frame had
             // no motion vectors yet - the first one after switching to it - and the game's own composite is drawn
             // instead. Leaving the function here with no output image set crashed on the next draw that sampled the
@@ -9739,7 +9768,7 @@ static void fg_before_draw(void) {
 }
 
 static void fg_draw(Prog *pr, CmdRec *r) {
-    if (!g_fg_want && !dlss_wanted() && !rt_xess() && !g_settings.finer_ao) return;  // (DLSS's and XeSS's camera vectors: dlss_scene and
+    if (!g_fg_want && !dlss_wanted() && !rt_xess() && !g_settings.finer_ao && !g_settings.volumetric_fog) return;  // (DLSS's and XeSS's camera vectors: dlss_scene and
                                                              //  fsr3_scene's XeSS branch make them the same way)
     uint64_t fnow = renderer_present_count();
     if (fg.frame_id != fnow) {
@@ -9840,6 +9869,22 @@ static bool scene_camera_and_depth(uint32_t w, uint32_t h, TexBackend **out_db, 
     *out_db = db;
     *out_near = m[56];
     *out_far = m[57];
+    return true;
+}
+
+static bool scene_camera_world(uint32_t w, uint32_t h, TexBackend **out_db, float inv_vp[16], float cam_pos[3]) {
+    int best = cam_best(w, h);
+    if (best < 0) return false;
+    TexBackend *db = vk_tex(fg.cand[best].depth, true);
+    if (!db || !db->image || !(db->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || db->width != w || db->height != h) return false;
+    const float *m = fg.cand[best].m;
+    double vp[16], inv[16];
+    for (int i = 0; i < 16; i++) vp[i] = m[12 + i];
+    if (!invert4(vp, inv)) return false;
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++) inv_vp[c * 4 + r] = (float)inv[r * 4 + c];
+    cam_pos[0] = m[47]; cam_pos[1] = m[51]; cam_pos[2] = m[55];
+    *out_db = db;
     return true;
 }
 
