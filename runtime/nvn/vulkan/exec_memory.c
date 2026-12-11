@@ -21,6 +21,7 @@
 #include <windows.h>
 #endif
 
+#include "../../benchopt.h"
 #include "../../kernel.h"
 #include "../../control.h"
 #include "../../prof.h"
@@ -59,7 +60,7 @@ ExecGsnapCs gsnap_cs;
 // Global memory (shader LDG/STG, maxwell_gmem_base = HEAP_BASE): on Windows, sparse-bind committed guest pages
 // imported with VK_EXT_external_memory_host; other paths retain the whole-heap import. GPU writes land in guest
 // memory. SAVAGEWIND_VK_NO_GMEM=1: no import, reads return zero.
-static VkBuffer gmem_buf;
+VkBuffer gmem_buf;
 static VkDeviceMemory gmem_mem;
 uint64_t gmem_size;
 bool gmem_sparse;
@@ -408,7 +409,7 @@ fail:
 #endif
 
 static uint64_t gmem_tried;  // heap size the import was last attempted for (gmem_info imports / re-imports)
-static bool gmem_mapped;     // the heap is GPU memory mapped at its addresses (backend_heap_set): no import
+bool gmem_mapped;     // the heap is GPU memory mapped at its addresses (backend_heap_set): no import
 // No guest heap for shaders (no host memory import, or it failed, #1375): their global memory reads return zero and
 // their stores go nowhere, so nothing in guest memory waits for the GPU's stores (gw_note)
 static bool gmem_none;
@@ -867,11 +868,13 @@ static bool gw_overlaps_exact(uint64_t lo, uint64_t hi) {
     memo[k].lo = lo, memo[k].hi = hi, memo[k].gen = gw_gen, memo[k].r = r;
     return r;
 }
+bool vk_gpu_stores_to(uint64_t lo, uint64_t hi) { return gw_overlaps(lo, hi); }  // (textrack.c: never protected there)
 
 static bool gw_add(uint64_t lo, uint64_t hi) {  // false: no room
     int i = gw_find(lo);
     if (i < ngw && gw[i].lo <= lo && hi <= gw[i].hi) return true;  // (already in)
     gw_gen++;
+    tex_track_gpu_range(lo, hi);  // (opt tex_track: a shader's store doesn't trap: textures there are sampled again)
     if (i > 0 && gw[i - 1].hi == lo) i--;  // (touching on the left: merge)
     int j = i;
     while (j < ngw && gw[j].lo <= hi) j++;  // [i, j): overlapping or touching
@@ -928,7 +931,7 @@ void gw_note(int stage) {  // a shader of this stage that stores to global memor
         uint32_t k = gw_recent_slot(r.addr);
         gw_recent[k].lo = r.addr, gw_recent[k].hi = r.addr + r.size, gw_recent[k].seq = vk_pending_seq();
     }
-    if (!ok || !n) { barr.chunk_hold = true; hc_all_stale = true; stat_gw_holds++; }
+    if (!ok || !n) { barr.chunk_hold = true; hc_all_stale = true; stat_gw_holds++; tex_track_gpu_unknown(); }
 }
 
 // A constant buffer bound in place (in the set, in the heap, aligned for a uniform buffer descriptor), or false.
@@ -959,7 +962,8 @@ bool gw_ubo_direct(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
 // wrong constants now and then).
 // SAVAGEWIND_VK_UBO_CHECK=1: each direct range hashed when bound and again once its submission is done, mismatches
 // counted (the CPU wrote it while the GPU could still read it; a write after the GPU finished counts too).
-static int ubo_direct_on = -1, ubo_check;
+int ubo_direct_on = -1;
+static int ubo_check;
 #define UBOC_N 65536
 static struct { uint64_t addr, size, hash, seq; } uboc[UBOC_N];
 static uint64_t uboc_w, uboc_r, uboc_bad, uboc_n, uboc_lost, uboc_sub_bad, uboc_sub_n, uboc_s;
@@ -1782,6 +1786,7 @@ static bool vdyn_hit(uint64_t addr, uint64_t size) {
 static bool vdyn_fetch(uint64_t addr, uint64_t size) {
     if (!size || !vdyn_on()) return true;
     bool gw = gw_overlaps(addr, addr + size);
+    if (gw && !OPT_ON(VDYN_GW)) return true;  // (opt vdyn_gw 0: vertex data shaders write is read in place, as before Beta 1)
     if (vdyn_mode == 2 && size <= VDYN_SAMPLE_MAX && !gw) return false;
     if (size <= VDYN_COPY_MAX && vdyn_hit(addr, size))
         return gw && gw_pending_covers(addr, addr + size);  // (written in full by a shader ahead of it: in place)

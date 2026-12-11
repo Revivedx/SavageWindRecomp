@@ -31,12 +31,94 @@ _Static_assert(offsetof(Cpu, v) == 512, "v");
 
 typedef void (*GuestFn)(Cpu *);
 
+// ---- the Cpu as the generated code's own (gen.py: CPU_ARG in every prototype, CPU_OWN in the definitions)
+// Guest loads and stores are may_alias accesses through integer addresses, so without more clang must assume that
+// each guest store can change any field of the Cpu: a register kept in the Cpu (all but the few in locals, every
+// SIMD register, FPCR) is loaded again after every guest store. Nothing does write the Cpu that way: guest memory
+// never holds it, and the runtime reaches a running thread's Cpu only through the c it is handed (rt_dispatch,
+// rt_svc, a patch site's calls). So a generated function says so: its c is restrict (no other pointer reaches the Cpu
+// while it runs) and every function that takes a c keeps no copy of it (noescape), which lets clang keep the Cpu's
+// fields in host registers across guest memory accesses, up to the next call that is handed c. Functions with a
+// patch site or a setjmp call into the runtime without c, where code may reach the Cpu by kernel_current_cpu(), and
+// keep the plain parameter (CPU_ARG). Needs -mllvm -capture-tracking-max-uses-to-explore above the uses of c in a
+// function (LLVM's default of 100 gives up early and treats c as escaped). -DCPU_NOALIAS=0 turns it off.
+// CPU_OWN_FP: a function where more than one instruction in five works on FP/SIMD registers (gen.py). There clang
+// keeps those registers' values live in host registers instead of reading them back from the Cpu, and spills them
+// to the stack (one such function grew 69%): -DCPU_NOALIAS_FP=1 treats them as the others.
+#ifndef CPU_NOALIAS
+#define CPU_NOALIAS 1
+#endif
+#ifndef CPU_NOALIAS_FP
+#define CPU_NOALIAS_FP 1
+#endif
+#if CPU_NOALIAS && defined(__clang__)
+#define CPU_NOESC __attribute__((noescape))
+#define CPU_ARG Cpu *c __attribute__((noescape))
+#define CPU_OWN Cpu *__restrict c __attribute__((noescape))
+#else
+#define CPU_NOESC
+#define CPU_ARG Cpu *c
+#define CPU_OWN Cpu *c
+#endif
+#if CPU_NOALIAS_FP
+#define CPU_OWN_FP CPU_OWN
+#else
+#define CPU_OWN_FP CPU_ARG
+#endif
+
+// ---- register-passing calling convention (gen.py --regabi, the Makefile's GENREGABI=1)
+// Every generated function is uint64_t f(Cpu *c, a0_, a1_, a2_, a3_, a4_): the five slots carry X0, X1, X2, SP and
+// X19 (REGABI_CPU), which the x86-64 System V and AArch64 conventions both pass in host registers, and it returns X0.
+// A function takes from its slots the registers it keeps in locals (gen.py Module.wants), so a caller does not store
+// those to the Cpu before the call and the callee does not load them; the others it reads from the Cpu as before.
+// It still stores X0 to the Cpu when it returns, so code that reads c->x[0] after a call (the runtime, a library of
+// the other kind in a GAMELIB_AB start) sees it. The runtime always calls game functions this way (rt_dispatch,
+// GUEST_CALL): it hands every slot the Cpu's value, which a function of the older kind (void f(Cpu *c)) ignores.
+// Windows x64 passes only four arguments in registers: a fifth and sixth go in the caller's frame, which a function of
+// the older kind, calling rt_dispatch(c) with one argument, never set aside, so rt_dispatch's stores to them (and its
+// tail call's) overwrote that caller's saved registers. There the slots are X0-X2 only (c and three: all in registers),
+// and the generator's GENREGABI=1 (five slots) is refused (Makefile).
+#ifndef SW_REGABI
+#define SW_REGABI 0
+#endif
+#if defined(_WIN32)
+#define GFN_PARAMS uint64_t a0_, uint64_t a1_, uint64_t a2_
+#define REGABI_CPU(c) (c)->x[0], (c)->x[1], (c)->x[2]
+#else
+#define GFN_PARAMS uint64_t a0_, uint64_t a1_, uint64_t a2_, uint64_t a3_, uint64_t a4_
+#define REGABI_CPU(c) (c)->x[0], (c)->x[1], (c)->x[2], (c)->sp, (c)->x[19]
+#endif
+// (a slot the callee ignores: whatever is in the register. An empty asm's output costs no instruction, where clang
+// zeroes __builtin_nondeterministic_value's register: five xors a call.)
+#if defined(__GNUC__)
+#define REGABI_J ({ uint64_t j_; __asm__ volatile("" : "=r"(j_)); j_; })
+#else
+#define REGABI_J ((uint64_t)0)
+#endif
+#if defined(_WIN32)
+#define REGABI_JUNK REGABI_J, REGABI_J, REGABI_J
+typedef uint64_t (*GuestFnR)(Cpu *, uint64_t, uint64_t, uint64_t);
+#else
+#define REGABI_JUNK REGABI_J, REGABI_J, REGABI_J, REGABI_J, REGABI_J
+typedef uint64_t (*GuestFnR)(Cpu *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+#endif
+#define GUEST_CALL(fn, c) ((void)((GuestFnR)(void (*)(void))(fn))((c), REGABI_CPU(c)))
+
 // ---- runtime services (runtime/*.c)
-void rt_dispatch(Cpu *c);                 // call function at c->pc
-void rt_loop_preempt(Cpu *c);             // at a loop's back edge with c->preempt set: give the core to the better thread
-void rt_svc(Cpu *c, uint32_t imm, uint64_t pc);
-void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) __attribute__((noreturn));
-void rt_udf(Cpu *c, uint64_t pc) __attribute__((noreturn));
+#if SW_REGABI || defined(SW_RUNTIME)
+uint64_t rt_dispatch(Cpu *c CPU_NOESC, GFN_PARAMS);  // call function at c->pc (slots: ignored, taken from the Cpu)
+// The same with the slots as the caller hands them (the Cpu's values for X0-X2, SP, X19 must also be in the Cpu): the
+// function gets them without loading them again (gen.py --regabi).
+uint64_t rt_dispatch_r(Cpu *c CPU_NOESC, GFN_PARAMS);
+#define RT_DISPATCH(c) ((void)rt_dispatch((c), REGABI_CPU(c)))
+#else
+void rt_dispatch(Cpu *c CPU_NOESC);       // call function at c->pc
+#define RT_DISPATCH(c) rt_dispatch(c)
+#endif
+void rt_loop_preempt(Cpu *c CPU_NOESC);  // at a loop's back edge with c->preempt set: give the core to the better thread
+void rt_svc(Cpu *c CPU_NOESC, uint32_t imm, uint64_t pc);
+void rt_brk(Cpu *c CPU_NOESC, uint32_t imm, uint64_t pc) __attribute__((noreturn));
+void rt_udf(Cpu *c CPU_NOESC, uint64_t pc) __attribute__((noreturn));
 uint64_t rt_ticks(void);
 
 #if defined(__aarch64__)

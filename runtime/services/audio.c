@@ -1269,7 +1269,7 @@ static void sdk_sensor_volume(uint64_t list) {
 static void sdk_process(Cpu *c) {
     uint64_t list = *(const uint64_t *)(uintptr_t)c->x[0], lr = c->x[30];
     sdk_sensor_volume(list);
-    g_sdk_process(c);
+    GUEST_CALL(g_sdk_process, c);
     c->x[30] = lr;
     sdk_take_sink(&g_sdkren, list);
 }

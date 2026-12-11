@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../benchopt.h"
+#include "../../kernel.h"
 #include "../../rt.h"
 #include "exec/internal.h"
 #include "mvec.h"
@@ -88,8 +90,39 @@ static VkDescriptorSet set_finish(VkDescriptorSetLayout layout, VkWriteDescripto
     stat_sets++;
     SetEnt *e = NULL;
     uint64_t seq = vk_pending_seq() + (setc_gen << 40), h = 0, h2 = 0;
-    bool fast = (vk_cpu_opts() & 16) != 0;
-    if (!off) {
+    if (!off && OPT_ON(SET_HASH_FAST)) {
+        // Two 64-bit words a round through one 64x64 -> 128-bit product (komihash's round): 2 multiplies a binding in
+        // one chain where the two chains below take 8. Both halves of the state are the entry's identity, as before.
+        h = (uint64_t)(uintptr_t)layout ^ 0x243F6A8885A308D3ull;
+        h2 = (uint64_t)n ^ 0x13198A2E03707344ull;
+        for (int i = 0; i < n; i++) {
+            uint64_t v0 = w[i].dstBinding | (uint64_t)w[i].descriptorType << 32, v1, v2, v3;
+            if (w[i].pImageInfo) {
+                v1 = (uint64_t)(uintptr_t)w[i].pImageInfo->sampler;
+                v2 = (uint64_t)(uintptr_t)w[i].pImageInfo->imageView;
+                v3 = w[i].pImageInfo->imageLayout;
+            } else {
+                v1 = (uint64_t)(uintptr_t)w[i].pBufferInfo->buffer;
+                v2 = w[i].pBufferInfo->offset;
+                v3 = w[i].pBufferInfo->range;
+            }
+            __uint128_t m = (__uint128_t)(h ^ v0) * (h2 ^ v1);
+            h2 += (uint64_t)(m >> 64); h = h2 ^ (uint64_t)m;
+            m = (__uint128_t)(h ^ v2) * (h2 ^ v3);
+            h2 += (uint64_t)(m >> 64); h = h2 ^ (uint64_t)m;
+        }
+        {
+            __uint128_t m = (__uint128_t)(h ^ 0xA4093822299F31D0ull) * (h2 ^ 0x082EFA98EC4E6C89ull);  // (a last round: every bit of both)
+            h2 += (uint64_t)(m >> 64); h = h2 ^ (uint64_t)m;
+        }
+        if (!setc) setc = calloc(SETC_TAB, sizeof *setc);
+        e = &setc[(h ^ (h >> 31)) & (SETC_TAB - 1)];
+        if (e->seq == seq && e->hash == h && e->hash2 == h2 && e->layout == layout && e->n == (uint32_t)n) {
+            stat_sets_reused++;
+            return e->set;
+        }
+    } else if (!off) {
+        bool fast = (vk_cpu_opts() & 16) != 0;  // (cpuopts bit 16: Beta 1's hash, where set_hash_fast is off)
         h = (uint64_t)(uintptr_t)layout;
         h2 = h ^ 0x6A09E667F3BCC909ull;
         for (int i = 0; i < n; i++) {
@@ -138,6 +171,289 @@ static VkDescriptorSet set_finish(VkDescriptorSetLayout layout, VkWriteDescripto
     return ds;
 }
 
+// (opt set_ident) set_finish from the contents themselves: key[i] = binding | type << 32, and the entry's image info
+// (combined image samplers) or buffer info. The same hash of the same values as set_finish's fast hash, so the two
+// find each other's sets; the write structs are built only for a set not found (83% of the sets asked for are found).
+static bool setc_off(void) {
+    static int off = -1;
+    if (off < 0) off = getenv("SAVAGEWIND_VK_NO_SET_CACHE") != NULL;
+    return off;
+}
+static VkDescriptorSet set_finish_ident(VkDescriptorSetLayout layout, int n, const uint64_t *key, const VkDescriptorImageInfo *ii,
+                                        const VkDescriptorBufferInfo *bi) {
+    stat_sets++;
+    uint64_t seq = vk_pending_seq() + (setc_gen << 40);
+    uint64_t h = (uint64_t)(uintptr_t)layout ^ 0x243F6A8885A308D3ull, h2 = (uint64_t)n ^ 0x13198A2E03707344ull;
+    for (int i = 0; i < n; i++) {
+        uint64_t v0 = key[i], v1, v2, v3;
+        if ((uint32_t)(key[i] >> 32) == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+            v1 = (uint64_t)(uintptr_t)ii[i].sampler;
+            v2 = (uint64_t)(uintptr_t)ii[i].imageView;
+            v3 = ii[i].imageLayout;
+        } else {
+            v1 = (uint64_t)(uintptr_t)bi[i].buffer;
+            v2 = bi[i].offset;
+            v3 = bi[i].range;
+        }
+        __uint128_t m = (__uint128_t)(h ^ v0) * (h2 ^ v1);
+        h2 += (uint64_t)(m >> 64); h = h2 ^ (uint64_t)m;
+        m = (__uint128_t)(h ^ v2) * (h2 ^ v3);
+        h2 += (uint64_t)(m >> 64); h = h2 ^ (uint64_t)m;
+    }
+    {
+        __uint128_t m = (__uint128_t)(h ^ 0xA4093822299F31D0ull) * (h2 ^ 0x082EFA98EC4E6C89ull);
+        h2 += (uint64_t)(m >> 64); h = h2 ^ (uint64_t)m;
+    }
+    if (!setc) setc = calloc(SETC_TAB, sizeof *setc);
+    SetEnt *e = &setc[(h ^ (h >> 31)) & (SETC_TAB - 1)];
+    if (e->seq == seq && e->hash == h && e->hash2 == h2 && e->layout == layout && e->n == (uint32_t)n) {
+        stat_sets_reused++;
+        return e->set;
+    }
+    VkDescriptorSet ds = vk_alloc_set(layout);
+    if (n) {
+        VkWriteDescriptorSet w[MAX_BIND];
+        for (int i = 0; i < n; i++) {
+            VkDescriptorType t = (VkDescriptorType)(uint32_t)(key[i] >> 32);
+            bool img = t == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = (uint32_t)key[i],
+                                          .descriptorCount = 1, .descriptorType = t, .pImageInfo = img ? &ii[i] : NULL,
+                                          .pBufferInfo = img ? NULL : &bi[i]};
+        }
+        rec_UpdateDescriptorSets((uint32_t)n, w);
+    }
+    e->seq = seq;  // (the set lives in this submission's pools)
+    e->hash = h; e->hash2 = h2; e->layout = layout; e->set = ds; e->n = (uint32_t)n;
+    return ds;
+}
+
+// ---- (opt set_reuse) a draw stage's set from the last draw of the same program
+// Consecutive draws mostly run the same program with the same buffers and textures bound. At Hyrule Castle (the c6
+// hold log: ~3800 pairs of consecutive draws in frames 673-675, 2123, 2594, 2963): 88% the same program; of those,
+// the fragment stage's constant buffers and textures all the same in 95%, the vertex stage's in 81%, single constant
+// buffers in 99% / 96%. Without the particle draws (fs 916ac5cab15ef410: up to 60 a pass, ~800 of a frame's logged
+// ~1100, every binding the same draw after draw, an UpdateUniformBuffer of one small buffer between them): 62% the same
+// program, the fragment stage all the same in 76% of those with the same fragment shader, the vertex stage in 12%
+// (scene draws change their object's constants and geometry), single constant buffers in 89% / 67%. Each stage_set
+// still made every binding again - each constant buffer's bounds, the patches' tests, gw_overlaps, guest_copy's
+// table, the driver constants' 2 KB, the scale table - hashed the set and probed the set cache, mostly to come to the
+// set it had made for the draw before (the game's constant buffers are dynamic uniform buffers: a new copy of an
+// object's constants changes the offset, not the set).
+// Now each draw stage keeps its last stage_set: the program, the layout, and per binding (in the order the set is
+// written: the same program's next call walks that list, not both stages' bindings twice) its inputs and what was
+// made of them. A call of the same program in the same submission (the set and the
+// copies live in its memory: vk_pending_seq with setc_gen), the same list generation (gcopy_gen: guest_copy's copies
+// are the list's), the same set of memory shaders store to (gw_gen: gw_ubo_direct) and the same heap import keeps:
+// - a constant buffer whose input is the same: c3 on its range as bound (cbuf_info's size follows from it and the
+//   program's ShaderInfo), c1 the shader's constants (address and size: st.program's stage), c0 the stage's storage
+//   buffers (sbuf_gen, moved only when one changes); and, for a copy, no UpdateUniformBuffer since over a range it
+//   covers (guest_copy's own test: gcopy_last_mask and uub_serial when it was made). What it gets is what cbuf_info
+//   would give: the same copy, or an equal one where guest_copy's table has let it go since (within the list nothing
+//   else writes guest memory: guest_copy shares copies on that same ground); the zeros of an unbound buffer;
+//   gw_ubo_direct's binding in place; the driver constants' copy (copy_dedupe: any copy of the same bytes);
+// - the scale table and tint where their bytes are the same (copy_dedupe's own test, against this stage's last ones).
+// Textures, storage buffers and the heap binding are made every time, as before, and compared. When every binding comes
+// out as last time, the set is the last one (sets are written once, and live as long as their submission): no hash,
+// no lookup, no write; only the dynamic offsets differ. Otherwise set_finish_ident with the bindings as made: the
+// same arrays the old path hands it. Every texture_info, gsnap_info, gmem_info and mvec_history_info call is made as
+// before, in the same order; cbuf_info and copy_dedupe calls are left out only where their answer is known.
+// Not where a patch may change a constant buffer (cbuf_info): FXAA off (drw.fxaa_off), a bigger shadow map (drw.sdw_fix), a
+// scaled half-size gather (drw.up_fix), and in the vertex stage hud_patch unless it is sure to return false having done
+// nothing (sr_hud_quiet); nor with constant buffers read in place (ubo_direct, whose answer moves with uubt), the sparse
+// heap (Windows: guest_direct commits pages), or without set_ident. Those calls, and compute, take the old path, which
+// drops the stage's memo. Render thread only; a flip at any time is safe: the memo is used only while the switch is
+// on, and every call with it off drops it.
+typedef struct {
+    uint32_t binding;           // the binding and its type (the set's list, for the same program's next call)
+    VkDescriptorType type;
+    uint64_t in0, in1;          // (constant buffers) what it was made from: see above
+    uint64_t mask, serial;      // (copies) the UpdateUniformBuffer ranges it covers, and uub_serial when it was made
+    VkDescriptorBufferInfo made;  // (constant buffers) as cbuf_info gave it (a dynamic one: its offset still in)
+    VkDescriptorBufferInfo bi;  // what went into the set
+    VkDescriptorImageInfo ii;
+} SrBind;
+typedef struct {
+    bool valid;
+    const VkBindingInfo *binds;  // (the program's bindings and this set's indexes into them: one program and set)
+    const uint8_t *idxs;
+    VkDescriptorSetLayout layout;
+    const ShaderInfo *si;
+    uint64_t seq, gen, gmem_size, heap;
+    uint32_t gw;
+    VkBuffer gmem;
+    int n, rows;
+    VkDescriptorSet set;
+    float rs[65][4], tint[8];
+    SrBind b[MAX_BIND];
+} SrMemo;
+static SrMemo sr_memo[2];
+
+static bool sr_bi_eq(const VkDescriptorBufferInfo *a, const VkDescriptorBufferInfo *b) {
+    return a->buffer == b->buffer && a->offset == b->offset && a->range == b->range;
+}
+static bool sr_ii_eq(const VkDescriptorImageInfo *a, const VkDescriptorImageInfo *b) {
+    return a->sampler == b->sampler && a->imageView == b->imageView && a->imageLayout == b->imageLayout;
+}
+
+static bool sr_eligible(int stage) {
+    if (!OPT_ON(SET_IDENT) || !OPT_ON(SET_HASH_FAST) || setc_off() || ubo_direct_on != 0 || gmem_sparse) return false;
+    if (drw.up_fix.sx > 0) return false;  // (up_patch, up_patch_frag)
+    if (stage == 1) return !drw.fxaa_off && !(drw.sdw_fix.s > 1);  // (fxaa_patch, sdw_patch)
+    return vk_exec_hud_quiet();
+}
+
+// (opt set_reuse; not Beta 1's stage_set_reuse in exec.c, the fragment material cache) stage_set (below) for a
+// draw stage, with the memo; the same set, offsets and side effects (drw.tex_sc / drw.tex_wh)
+static VkDescriptorSet stage_set_memo(const VkBindingInfo *binds, const uint8_t *idxs, int nb, bool has_rscale, bool has_tint,
+                                       VkDescriptorSetLayout layout, int stage, ShaderInfo *si,
+                                       const float *rscale_row0, const float tint[8], const VkDescriptorImageInfo *pre_ii,
+                                       uint32_t *dyn, int *ndyn) {
+    SrMemo *m = &sr_memo[stage];
+    uint64_t seq = vk_pending_seq() + (setc_gen << 40), gen = __atomic_load_n(&gcopy_gen, __ATOMIC_RELAXED);
+    uint64_t heap = gmem_mapped ? 0 : kernel_heap_size();  // (guest_direct grows an import when the heap grew)
+    VkBuffer gm0 = gmem_buf;  // (gmem_info, called for a storage binding, may grow the import during the call)
+    uint64_t gs0 = gmem_size;
+    bool same = m->valid && m->binds == binds && m->idxs == idxs && m->layout == layout && m->si == si && m->seq == seq && m->gen == gen &&
+                m->gw == gw_gen && m->gmem == gm0 && m->gmem_size == gs0 && m->heap == heap;
+    bool changed = !same;
+    stat_sr_calls++;
+    // The set's bindings in the order stage_set writes them: the same program's are the records' (written below last
+    // time); another's are picked from its bindings with stage_set's tests (its loop, then rscale / tint), so the
+    // walk over the set's bindings is made only when the program changed
+    int nl = same ? m->n : 0;
+    if (!same) {
+        int ndy = 0;
+        for (int k = 0; k < nb; k++) {
+            const VkBindingInfo *b = &binds[idxs[k]];
+            bool take = (b->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && b->binding >= 32) ||
+                        (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b->binding == GMEM_BUFFER_INDEX && maxwell_gmem_bda) ||
+                        (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b->binding < 17) ||
+                        (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC && ndy < 32 && ++ndy) ||
+                        b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            if (take) m->b[nl].binding = b->binding, m->b[nl].type = b->type, nl++;
+        }
+        if (has_rscale) m->b[nl].binding = 18, m->b[nl].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nl++;
+        if (has_tint) m->b[nl].binding = 19, m->b[nl].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nl++;
+    }
+    struct { uint32_t binding, off; } dv[32];
+    int nd = 0;
+    uint64_t key[MAX_BIND];
+    VkDescriptorBufferInfo bi[MAX_BIND];
+    VkDescriptorImageInfo ii[MAX_BIND];
+    int n = 0;
+    int sg = stage == 1 ? 1 : 0;
+    int rows = 1 + (si->ntex < 64 ? si->ntex : 64);
+    float rs[65][4];
+    if (rscale_row0) memcpy(rs[0], rscale_row0, 16);
+    else rs[0][0] = rs[0][1] = 1, rs[0][2] = rs[0][3] = 0;
+    for (; n < nl; n++) {
+        SrBind *r = &m->b[n];
+        uint32_t binding = r->binding;
+        VkDescriptorType type = r->type;
+        key[n] = binding | (uint64_t)type << 32;
+        if (type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {  // (binding >= 32)
+            int ti = (int)binding - 32;
+            float sc[2]; uint32_t wh[2];
+            if (ti < si->ntex && pre_ii && ti < 64) { ii[n] = pre_ii[ti]; sc[0] = drw.tex_sc[sg][ti][0]; sc[1] = drw.tex_sc[sg][ti][1]; wh[0] = drw.tex_wh[sg][ti][0]; wh[1] = drw.tex_wh[sg][ti][1]; }
+            else if (ti < si->ntex) texture_info(stage, si, ti, &ii[n], sc, wh);
+            else if (binding == RT_MASK_BINDING) { ii[n] = rtr_mask_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }  // (as stage_set)
+            else if (binding == RT_REFL_BINDING) { ii[n] = rtr_refl_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
+            else if (binding == RT_RADD_BINDING) { ii[n] = rtr_radd_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
+            else if (binding == RT_GI_BINDING) { ii[n] = rtr_gi_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
+            else { ii[n] = (VkDescriptorImageInfo){vk_default_sampler(true), vk_dummy_view(TEXTYPE_2D), VK_IMAGE_LAYOUT_GENERAL}; sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
+            if (ti < 64) {
+                drw.tex_sc[sg][ti][0] = sc[0]; drw.tex_sc[sg][ti][1] = sc[1];
+                drw.tex_wh[sg][ti][0] = wh[0]; drw.tex_wh[sg][ti][1] = wh[1];
+            }
+            if (!changed && !sr_ii_eq(&ii[n], &r->ii)) changed = true;
+            r->ii = ii[n];
+            continue;
+        }
+        if (type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && binding == GMEM_BUFFER_INDEX && maxwell_gmem_bda) {
+            bi[n] = gmem_info();
+        } else if ((type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && binding < 17) || type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
+            int k = (int)binding;
+            uint64_t in0, in1;
+            if (k == 0) {  // (driver constants: of the stage's storage buffers, for a draw stage)
+                in0 = sbuf_gen[stage], in1 = 0;
+            } else if (k == 1) {  // (the shader's constants, stored after its code)
+                const NvnShaderStage *ss = &st.program->stages[stage];
+                in0 = ss->code_addr + ss->const_offset, in1 = ss->const_size;
+            } else {
+                int idx = k - 3;
+                Range q = (idx >= 0 && idx < 18) ? st.ubuf[stage][idx] : (Range){0, 0};
+                in0 = q.addr, in1 = q.size;
+            }
+            bool keep = same && r->in0 == in0 && r->in1 == in1 && gmem_buf == gm0 && gmem_size == gs0;
+            for (uint64_t mk = keep ? r->mask : 0; mk && keep; mk &= mk - 1) keep = uubt[__builtin_ctzll(mk)].serial <= r->serial;
+            if (keep) {
+                stat_sr_kept++;
+            } else {
+                gcopy_last_mask = 0;
+                r->made = cbuf_info(stage, si, k, 0, 0, 0);
+                r->in0 = in0, r->in1 = in1, r->mask = gcopy_last_mask, r->serial = uub_serial;
+                stat_sr_made++;
+            }
+            bi[n] = r->made;
+            if (type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
+                int j = nd++;  // (by binding: the order vkCmdBindDescriptorSets takes them in)
+                while (j > 0 && dv[j - 1].binding > binding) { dv[j] = dv[j - 1]; j--; }
+                dv[j].binding = binding;
+                dv[j].off = (uint32_t)bi[n].offset;
+                bi[n].offset = 0;
+            }
+        } else if (type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
+            bi[n] = binding == MVEC_HISTORY_BINDING ? mvec_history_info()
+                  : binding == RTR_CAP_BINDING      ? rtr_cap_info()
+                  : binding == GSNAP_BUFFER_INDEX   ? gsnap_info(stage)
+                  : binding == GMEM2_BUFFER_INDEX   ? gmem_info_hi()
+                                                    : gmem_info();
+        } else if (binding == 18) {  // (the scale table: row 0, then one per texture, as stage_set fills it)
+            for (int t = 0; t < si->ntex && t < 64; t++)
+                rs[1 + t][0] = drw.tex_sc[sg][t][0], rs[1 + t][1] = drw.tex_sc[sg][t][1], rs[1 + t][2] = rs[1 + t][3] = 0;
+            if (same && m->rows == rows && !memcmp(m->rs, rs, (size_t)rows * 16)) {
+                bi[n] = r->bi;
+                stat_sr_kept++;
+            } else {
+                bi[n] = ubo_span(copy_dedupe_in(sg ? DEDUPE_RSCALE_F : DEDUPE_RSCALE_V, rs, (uint64_t)rows * 16, sizeof rs, 256), sizeof rs);
+                m->rows = rows;
+                memcpy(m->rs, rs, (size_t)rows * 16);
+                stat_sr_made++;
+            }
+        } else {  // (19: the tint)
+            float zero[8] = {0};
+            const float *t = tint ? tint : zero;
+            if (same && !memcmp(m->tint, t, 32)) {
+                bi[n] = r->bi;
+                stat_sr_kept++;
+            } else {
+                bi[n] = ubo_span(copy_dedupe(DEDUPE_TINT, t, 32, 256), 32);
+                memcpy(m->tint, t, 32);
+                stat_sr_made++;
+            }
+        }
+        if (!changed && !sr_bi_eq(&bi[n], &r->bi)) changed = true;
+        r->bi = bi[n];
+    }
+    for (int i = 0; i < nd && dyn; i++) dyn[(*ndyn)++] = dv[i].off;
+    VkDescriptorSet ds;
+    if (!changed) {
+        ds = m->set;
+        stat_sets++, stat_sets_reused++;  // (as set_finish_ident counts a set it finds)
+        stat_sr_sets++;
+    } else {
+        ds = set_finish_ident(layout, n, key, ii, bi);
+    }
+    // (the bindings' records were written above; a submission, a new list generation or a new heap import during the
+    // call - the image allocation's out-of-memory retry may submit, gmem_info may grow the import - and the memo is
+    // not kept)
+    m->valid = vk_pending_seq() + (setc_gen << 40) == seq && __atomic_load_n(&gcopy_gen, __ATOMIC_RELAXED) == gen &&
+               gmem_buf == gm0 && gmem_size == gs0;
+    m->binds = binds, m->idxs = idxs, m->layout = layout, m->si = si, m->seq = seq, m->gen = gen, m->gw = gw_gen;
+    m->gmem = gm0, m->gmem_size = gs0, m->heap = heap, m->n = n, m->set = ds;
+    return ds;
+}
+
 // Writes the descriptor set of one stage. gx..gz: compute group counts (driver constants).
 // pre_ii: texture descriptors already resolved by the caller (draw: fragment textures, needed earlier for the
 // viewport decision), or NULL.
@@ -152,6 +468,7 @@ typedef struct {
     VkWriteDescriptorSet w[MAX_BIND];
     VkDescriptorBufferInfo bi[MAX_BIND];
     VkDescriptorImageInfo ii[MAX_BIND];
+    uint64_t key[MAX_BIND];  // (opt set_ident)
 } PrepScratch;
 
 static inline __attribute__((always_inline)) VkDescriptorSet stage_set_prepare_in(PrepScratch *scratch, const VkBindingInfo *binds, const uint8_t *idxs, int nb,
@@ -159,17 +476,25 @@ static inline __attribute__((always_inline)) VkDescriptorSet stage_set_prepare_i
                                  const float tint[8], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
                                  uint32_t *dyn, int *ndyn) {
     vk_exec_gmem_stage_prepare(stage, si);
+    if (stage == 0 || stage == 1) {  // (opt set_reuse: a draw stage)
+        if (OPT_ON(SET_REUSE) && !gx && !gy && !gz && sr_eligible(stage))
+            return stage_set_memo(binds, idxs, nb, has_rscale, has_tint, layout, stage, si, rscale_row0, tint, pre_ii, dyn, ndyn);
+        sr_memo[stage].valid = false;  // (made the old way: the memo may no longer say what the next call would make)
+    }
     struct { uint32_t binding, off; } dv[32];
     int nd = 0;
     VkWriteDescriptorSet *w = scratch->w;
+    uint64_t *key = scratch->key;  // (opt set_ident: binding | type << 32, and no write structs unless the set is new)
+    bool ident = OPT_ON(SET_IDENT) && OPT_ON(SET_HASH_FAST) && !setc_off();
     VkDescriptorBufferInfo *bi = scratch->bi;
     VkDescriptorImageInfo *ii = scratch->ii;
     int n = 0;
     int sg = stage == 1 ? 1 : 0;
     for (int k = 0; k < nb; k++) {
         const VkBindingInfo *b = &binds[idxs[k]];
-        w[n] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = VK_NULL_HANDLE, .dstBinding = b->binding,
-                                      .descriptorCount = 1, .descriptorType = b->type};
+        if (ident) key[n] = b->binding | (uint64_t)b->type << 32;
+        else w[n] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = VK_NULL_HANDLE, .dstBinding = b->binding,
+                                           .descriptorCount = 1, .descriptorType = b->type};
         if (b->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && b->binding >= 32) {
             int ti = (int)b->binding - 32;
             float sc[2]; uint32_t wh[2];
@@ -184,13 +509,13 @@ static inline __attribute__((always_inline)) VkDescriptorSet stage_set_prepare_i
                 drw.tex_sc[sg][ti][0] = sc[0]; drw.tex_sc[sg][ti][1] = sc[1];
                 drw.tex_wh[sg][ti][0] = wh[0]; drw.tex_wh[sg][ti][1] = wh[1];
             }
-            w[n].pImageInfo = &ii[n];
+            if (!ident) w[n].pImageInfo = &ii[n];
         } else if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b->binding == GMEM_BUFFER_INDEX && maxwell_gmem_bda) {
             bi[n] = gmem_info();
-            w[n].pBufferInfo = &bi[n];
+            if (!ident) w[n].pBufferInfo = &bi[n];
         } else if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b->binding < 17) {
             bi[n] = cbuf_info(stage, si, (int)b->binding, gx, gy, gz);
-            w[n].pBufferInfo = &bi[n];
+            if (!ident) w[n].pBufferInfo = &bi[n];
         } else if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC && nd < 32) {
             bi[n] = cbuf_info(stage, si, (int)b->binding, gx, gy, gz);
             int dk = nd++;  // (by binding: the order vkCmdBindDescriptorSets takes them in)
@@ -198,22 +523,23 @@ static inline __attribute__((always_inline)) VkDescriptorSet stage_set_prepare_i
             dv[dk].binding = b->binding;
             dv[dk].off = (uint32_t)bi[n].offset;
             bi[n].offset = 0;
-            w[n].pBufferInfo = &bi[n];
+            if (!ident) w[n].pBufferInfo = &bi[n];
         } else if (b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
             bi[n] = b->binding == MVEC_HISTORY_BINDING ? mvec_history_info()
                   : b->binding == RTR_CAP_BINDING      ? rtr_cap_info()
                   : b->binding == GSNAP_BUFFER_INDEX   ? gsnap_info(stage)
                   : b->binding == GMEM2_BUFFER_INDEX   ? gmem_info_hi()
                                                        : gmem_info();
-            w[n].pBufferInfo = &bi[n];
+            if (!ident) w[n].pBufferInfo = &bi[n];
         } else {
             continue;
         }
         n++;
     }
     if (has_rscale) {
-        w[n] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = VK_NULL_HANDLE, .dstBinding = 18,
-                                      .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
+        if (ident) key[n] = 18 | (uint64_t)VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER << 32;
+        else w[n] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = VK_NULL_HANDLE, .dstBinding = 18,
+                                           .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
         if (!rscale_row0 && !si->ntex) {
             static uint64_t id_seq;
             static VkDescriptorBufferInfo id_bi;
@@ -237,12 +563,13 @@ static inline __attribute__((always_inline)) VkDescriptorSet stage_set_prepare_i
                 rs[1 + t][0] = drw.tex_sc[sg][t][0], rs[1 + t][1] = drw.tex_sc[sg][t][1], rs[1 + t][2] = rs[1 + t][3] = 0;
             bi[n] = ubo_span(copy_dedupe_in(sg ? DEDUPE_RSCALE_F : DEDUPE_RSCALE_V, rs, (uint64_t)rows * 16, sizeof rs, 256), sizeof rs);
         }
-        w[n].pBufferInfo = &bi[n];
+        if (!ident) w[n].pBufferInfo = &bi[n];
         n++;
     }
     if (has_tint) {
-        w[n] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = VK_NULL_HANDLE, .dstBinding = 19,
-                                      .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
+        if (ident) key[n] = 19 | (uint64_t)VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER << 32;
+        else w[n] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = VK_NULL_HANDLE, .dstBinding = 19,
+                                           .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
         if (!tint) {
             static uint64_t zero_seq;
             static VkDescriptorBufferInfo zero_bi;
@@ -256,10 +583,11 @@ static inline __attribute__((always_inline)) VkDescriptorSet stage_set_prepare_i
         } else {
             bi[n] = ubo_span(copy_dedupe(DEDUPE_TINT, tint, 32, 256), 32);
         }
-        w[n].pBufferInfo = &bi[n];
+        if (!ident) w[n].pBufferInfo = &bi[n];
         n++;
     }
     for (int i = 0; i < nd && dyn; i++) dyn[(*ndyn)++] = dv[i].off;
+    if (ident) return set_finish_ident(layout, n, key, ii, bi);
     return set_finish(layout, w, n);
 }
 

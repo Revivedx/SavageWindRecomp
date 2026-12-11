@@ -105,7 +105,7 @@ static bool ui_pane_group(Cpu *c, void (*native)(Cpu *), int ax, int ay) {
     uint64_t commands = *(uint64_t *)(uintptr_t)(wrapper + 0xb0);
     if (!nvn_ui_scope(commands, hud_group_kind(UI_LAYOUT_HUD, ax, ay))) return false;
     pane_draw_depth++;
-    native(c);  // (as below: the entry gate re-enters once, then draws the part's subtree normally)
+    GUEST_CALL(native, c);  // (as below: the entry gate re-enters once, then draws the part's subtree normally)
     pane_draw_depth--;
     nvn_ui_scope(commands, UI_LAYOUT_NONE);
     return true;
@@ -203,7 +203,7 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
     uint64_t commands = *(uint64_t *)(uintptr_t)(wrapper + 0xb0);
     if (!nvn_ui_scope(commands, UI_LAYOUT_DIALOGUE)) return false;
     pane_draw_depth++;
-    native(c);  // the entry gate re-enters once, then draws the original subtree normally
+    GUEST_CALL(native, c);  // the entry gate re-enters once, then draws the original subtree normally
     pane_draw_depth--;
     nvn_ui_scope(commands, UI_LAYOUT_NONE);
     return true;
@@ -304,7 +304,7 @@ void rt_ui_layout_draw(Cpu *c, void (*native)(Cpu *)) {
     uint64_t outer_screen = layout_screen;
     bool outer_minimap = layout_is_minimap, outer_bubbles = layout_bubbles;
     uint64_t commands = ui_layout_begin(c);
-    if (!hud_screen_hidden()) native(c);
+    if (!hud_screen_hidden()) GUEST_CALL(native, c);
     ui_layout_end(c, commands);
     layout_kind = outer; layout_screen = outer_screen; layout_is_minimap = outer_minimap; layout_bubbles = outer_bubbles;
 }

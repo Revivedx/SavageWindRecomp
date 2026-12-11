@@ -457,6 +457,11 @@ static uint64_t xlate_id_as(const char *id, const uint8_t *code, size_t max_size
     if (maxwell_rt_gi_pass(code, max_size, stage)) h = hash64(h, "rtgi1", 5);
     if (maxwell_rt_refl_full && (maxwell_rt_refl_pass(code, max_size, stage) || maxwell_rt_radd_pass(code, max_size, stage))) h = hash64(h, "rtfull", 6);
     if (maxwell_wet_lighting(code, max_size, stage)) h = hash64(h, "wet", 3);  // (Video > Wet grass fix: its own translation)
+    // (the forms left out with benchopt xlate_lean; RADV: saturate / fmin / fmax without NaN tests)
+    int lean = maxwell_lean_forms();
+    if (lean != MAXWELL_LEAN_ALL) { char t[16]; snprintf(t, sizeof t, "lean%d", lean); h = hash64(h, t, strlen(t)); }
+    if (maxwell_plain_minmax && (lean & (MAXWELL_LEAN_MINMAX | MAXWELL_LEAN_F2I))) h = hash64(h, "plain", 5);
+    if (maxwell_cbuf_flat && (lean & MAXWELL_LEAN_CBUF)) h = hash64(h, "flatcb", 6);
     if (maxwell_stars(code, max_size, stage)) {  // (Video > Stars: each level its own translation)
         float g[2] = {maxwell_star_gain, maxwell_star_size};
         h = hash64(hash64(h, g, sizeof g), "stars3", 6);  // (3: soft edges, #1457)
