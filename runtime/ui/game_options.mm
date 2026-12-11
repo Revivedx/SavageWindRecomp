@@ -1191,9 +1191,16 @@ void build_items(void) {
                        },
                        [](const Item &, int x) { g_settings.shadow_res = k_shadow_order[x]; }, 1));
     // bloom's and the distance blur's draws (exec.c); the air's haze (services/fs.c haze_patch, read at the start)
-    v.push_back(toggle(P_VIDEO_ADV, "Bloom", "The glow around bright light. Off: a little faster.",
-                       [](const Item &) { return (int)g_settings.bloom; },
-                       [](const Item &, int x) { g_settings.bloom = x; }, 1));
+    v.push_back(choice(P_VIDEO_ADV, "Bloom",
+                       "How much glow around bright objects is kept. 100% is the game's own bloom; above it, stronger; 0% removes it.",
+                       [](const Item &) { return 21; },  // 0-200 in steps of 10
+                       [](const Item &, int x) {
+                           static std::string str;
+                           str = pct(x * 10);
+                           return str.c_str();
+                       },
+                       [](const Item &) { return g_settings.bloom / 10; },
+                       [](const Item &, int x) { g_settings.bloom = x * 10; }, 10));
     v.push_back(toggle(P_VIDEO_ADV, "Depth of field", "Blurs the far distance. Off: sharp out to the horizon.",
                        [](const Item &) { return (int)g_settings.depth_of_field; },
                        [](const Item &, int x) { g_settings.depth_of_field = x; }, 1));

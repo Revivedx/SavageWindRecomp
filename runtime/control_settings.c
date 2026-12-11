@@ -68,7 +68,7 @@ static const Setting settings[] = {
     B(hud_hide_hearts), B(hud_hide_stamina), B(hud_hide_abilities), B(hud_hide_minimap),
     B(hud_hide_sensors), B(hud_hide_enemy_bars), B(hud_hide_awareness), B(hud_hide_prompts), B(hud_hide_master_mode),
     B(transparent_gfx_menu),
-    I(menu_speed, 70, 300, NULL), B(bloom), B(depth_of_field),
+    I(menu_speed, 70, 300, NULL), I(bloom, 0, 200, NULL), B(depth_of_field),
     B(map_zoom_blur),
     B(ambient_occlusion), B(finer_ao), I(contact_shadows, 0, 100, NULL), B(local_lights), B(light_shafts),
     B(grass), B(grass_quads), I(grass_distance, 0, GRASS_DIST_COUNT - 1, "auto|potato|original|medium|high"), B(lens_flare), B(tone_mapper), B(fast_fma),I(color_exposure, -20, 20, NULL), I(color_contrast, -50, 50, NULL),

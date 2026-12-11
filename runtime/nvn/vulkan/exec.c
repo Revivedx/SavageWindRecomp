@@ -7553,10 +7553,10 @@ static void draw_(CmdRec *r, bool indexed) {
         }
         g_cur_fs_hash = last_hash;
     }
-    // Video > Advanced: Bloom off: the bloom's draws (bloom_scale.h) clear their images instead, so the glow added over
+    // Video > Advanced: Bloom off (0%): the bloom's draws (bloom_scale.h) clear their images instead, so the glow added over
     // the scene is black; Depth of field off: the distance blur's draw (fs f7731492223eb16a, blended over the distant
     // pixels) is skipped.
-    if (!g_settings.bloom) {
+    if (g_settings.bloom == 0) {
         bool bloom = false;
         for (int i = 0; i < st.rt.ncolor; i++) {
             NvnTexture *t = st.rt.color[i];
@@ -7771,7 +7771,12 @@ static void draw_(CmdRec *r, bool indexed) {
         prof_feedback_resolve += now - prof_stage_start;
         prof_stage_start = now;
     }
-    if ((vk_hdr_game_enabled() || !g_settings.tone_mapper) && pr->fi && pr->fi->ntex == 2 && !pr->hdr && !pr->hdr_tried)
+    // HDR replacement shader is needed in SDR mode when: tone mapper is off (the replacement shader
+    // does the bypass), or when bloom strength is scaled (not 0%, not 100%). At bloom=0% with tone
+    // mapper on, the bloom targets are cleared instead and the replacement shader is not loaded.
+    bool bloom_needs_shader = g_settings.bloom != 0 && g_settings.bloom != 100;
+    bool hdr_replacement_needed = vk_hdr_game_enabled() || !g_settings.tone_mapper || bloom_needs_shader;
+    if (hdr_replacement_needed && pr->fi && pr->fi->ntex == 2 && !pr->hdr && !pr->hdr_tried)
         hdr_make_tonemap_prog(pr);
     // (ray traced reflections: the lit scene of this frame, kept for the next frame's rays to take colours from, once
     //  the draw that composites it into the final image comes)
@@ -7791,7 +7796,7 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
     scene_post(pr, r);
-    if (pr->hdr && (vk_hdr_game_enabled() || !g_settings.tone_mapper)) pr = pr->hdr;  // (the game's tonemap draw: HDR or tone mapper off)
+    if (pr->hdr && (vk_hdr_game_enabled() || !g_settings.tone_mapper || bloom_needs_shader)) pr = pr->hdr;  // (the game's tonemap draw: HDR, tone mapper off, or adjustable bloom)
     fg_draw(pr, r);
     snap_reason = "draw-depthwrite";
     if (st.rt.depth && st.ds[0] && st.ds[1]) snapshots_invalidate(st.rt.depth);
