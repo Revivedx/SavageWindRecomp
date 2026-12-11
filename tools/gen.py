@@ -23,6 +23,9 @@ RECOMP_LOCALS=1 (the default) passes --locals, and the start screen's build (run
 import argparse
 import bisect
 import faulthandler
+import hashlib
+import json
+import multiprocessing as mp
 import os
 import platform
 import re
@@ -32,20 +35,20 @@ import sys
 import time
 from collections import Counter
 
-import capstone
-import unicorn as uc
-from unicorn import arm64_const as A
+TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+if TOOLS_DIR not in sys.path:
+    sys.path.insert(0, TOOLS_DIR)
 
-import flags
-import game_sites
-import layout
-import patches
-import regs
-from analyze import eh_frame_extents, eh_frame_functions
-from lifter import Insn, Lifter, Unsupported, bits, emit_asm_batch, hx, sext
-from nso import Nso, R_AARCH64_JUMP_SLOT, R_AARCH64_RELATIVE, header
+import flags  # noqa: E402
+import game_sites  # noqa: E402
+import jumptables  # noqa: E402
+import layout  # noqa: E402
+import patches  # noqa: E402
+import regs  # noqa: E402
+from analyze import eh_frame_extents, eh_frame_functions  # noqa: E402
+from lifter import Insn, Lifter, Unsupported, emit_asm_batch, hx, sext  # noqa: E402
+from nso import Nso, R_AARCH64_JUMP_SLOT, R_AARCH64_RELATIVE, header  # noqa: E402
 
-SCRATCH_MEM = 0x7300000000
 # An instruction's C reads the flags (Module._reads_flags; from PR #324 by Hiorac)
 FLAG_READ = re.compile(r'\b(?:COND_|FLAG_)|\b(?:adc|sbc|adcs|sbcs)\d+\(|c->nzcv(?! =)')
 
@@ -88,14 +91,13 @@ class Module:
         self.nso = Nso(path)
         self.base = base
         n = self.nso
+        self.image = n.image
         self.lo = base + n.text[0]
         self.hi = base + n.text[0] + n.text[1]
         self.words = struct.unpack(f'<{n.text[1] // 4}I', bytes(n.image[n.text[0]:n.text[0] + n.text[1]]))
         self.lifter = Lifter(base, simd)
         self.cache = {}
         self.stats = Counter()
-        self.mu = None
-        self.cs = None  # (capstone, made on first use: writes_gpr)
         # the functions as compiled: discovery may split one into several C functions, a jump table spans all of it
         self.fdes = sorted((base + a, base + b) for a, b in eh_frame_extents(n) if b > a)
         self.fde_starts = [a for a, _ in self.fdes]
@@ -107,6 +109,13 @@ class Module:
 
     def in_text(self, a):
         return self.lo <= a < self.hi and a % 4 == 0
+
+    def in_image(self, a, n=1):
+        img = getattr(self, 'image', None)
+        return img is not None and self.base <= a and a + n <= self.base + len(img)
+
+    def read(self, a, size, signed=False):
+        return int.from_bytes(self.image[a - self.base:a - self.base + size], 'little', signed=signed)
 
     def fde(self, a):
         """(start, end) of the eh_frame function holding a, or None (code without unwind info)."""
@@ -166,27 +175,6 @@ class Module:
 
     # ------------------------------------------------------------ jump tables
 
-    def emu(self):
-        if self.mu is None:
-            mu = uc.Uc(uc.UC_ARCH_ARM64, uc.UC_MODE_ARM)
-            n = self.nso
-            mu.mem_map(self.base, len(n.image))
-            mu.mem_write(self.base, bytes(n.image))
-            mu.mem_map(SCRATCH_MEM, 0x100000)
-            mu.reg_write(A.UC_ARM64_REG_CPACR_EL1, 0x300000)
-
-            # a load before the index is set (often the one that fetches the index) can go through a register
-            # nothing set: it reads zeros instead of stopping the emulation
-            def zero_page(mu, access, addr, size, value, data):
-                try:
-                    mu.mem_map(addr & ~0xFFF, 0x1000)
-                except uc.UcError:
-                    return False
-                return True
-            mu.hook_add(uc.UC_HOOK_MEM_READ_UNMAPPED | uc.UC_HOOK_MEM_WRITE_UNMAPPED, zero_page)
-            self.mu = mu
-        return self.mu
-
     def jump_table(self, br_pc, entry, end):
         """Resolve `br xN` targets from a bounds-checked jump table, or None. The table's base, its index
         math and its targets can be anywhere in the function the br belongs to (its eh_frame range), also
@@ -194,42 +182,8 @@ class Module:
         lo, hi = self.fde(br_pc) or (entry, end)
         key = (br_pc, lo, hi)
         if key not in self.jt_cache:  # (discovery scans a piece again each time it is split)
-            r = self._jump_table_fallthrough(br_pc, lo, hi)
-            if r is None:
-                r = self._jump_table_taken(br_pc, lo, hi)
-            self.jt_cache[key] = r
+            self.jt_cache[key] = jumptables.resolve(self, br_pc, lo, hi)
         return self.jt_cache[key]
-
-    def _index_regs(self, start, at, idx):
-        """The index register plus registers holding the same value in start..at: sources it was
-        copied/masked from, and copies of those (the table lookup sometimes recomputes the index
-        from another copy after the bounds check)."""
-        def copy_src(w):
-            if (w & 0x7F800000) == 0x12000000:  # AND (imm)
-                return bits(w, 5, 5)
-            if (w & 0x7FE0FFE0) == 0x2A0003E0:  # MOV (ORR with zr)
-                return bits(w, 16, 5)
-            if (w & 0x7F800000) in (0x53000000, 0x13000000):  # UBFM/SBFM (uxtb, uxth, sxtw...)
-                return bits(w, 5, 5)
-            return None
-        regs = {idx}
-        changed = True
-        while changed:
-            changed = False
-            for a in range(start, at, 4):
-                w = self.word(a)
-                rd, src = w & 31, copy_src(w)
-                if src is None or src >= 31 or rd >= 31:
-                    continue
-                for x, y in ((rd, src), (src, rd)):
-                    if x in regs and y not in regs:
-                        regs.add(y)
-                        changed = True
-        return sorted(regs)
-
-    def _set_index(self, mu, regs, i):
-        for r in regs:
-            mu.reg_write(A.UC_ARM64_REG_X0 + r if r < 29 else A.UC_ARM64_REG_X29, i)
 
     def _sets_flags(self, a):
         ins = self.lift(a)
@@ -275,139 +229,11 @@ class Module:
             a += 4
         return unknown
 
-    def _guard_cmp(self, guard, lo):
-        """The `cmp idx, #imm` that sets the flags a bounds check at guard tests, or None. Only straight-line
-        code without other flag writes may come in between (cbz/tbz included: the compiler interleaves them)."""
-        a = guard - 4
-        while a >= lo and guard - a <= 4 * 12:
-            w = self.word(a)
-            if (w & 0x7F80001F) == 0x7100001F:  # SUBS (imm) with Rd = zr, i.e. CMP #imm
-                return None if bits(w, 22, 1) else a
-            if self.lift(a).kind not in ('op', 'asm', 'bcond') or self._sets_flags(a):
-                return None
-            a -= 4
-        return None
-
-    def _emulate_table(self, br_pc, lo, hi, start, set_at, idx_regs, count):
-        """Run start..br once per index value (set in idx_regs on reaching set_at) and collect the br
-        targets, which must lie in lo..hi. The window is straight-line code where a conditional branch falls
-        through (the in-bounds path). First replays the address materialization (ADRP/ADR/ADD-imm) from the
-        function entry lo, so table bases computed before loops or branches are known."""
-        mu = self.emu()
-        rn = bits(self.word(br_pc), 5, 5)
-        targets = []
-        try:
-            for r in range(29):
-                mu.reg_write(A.UC_ARM64_REG_X0 + r, SCRATCH_MEM + 0x80000)
-            mu.reg_write(A.UC_ARM64_REG_SP, SCRATCH_MEM + 0x80000)
-            for a in range(lo, start, 4):
-                w = self.word(a)
-                if (w & 0x1F000000) == 0x10000000 or (w & 0xFF800000) == 0x91000000:
-                    mu.emu_start(a, 0, count=1)
-            ctx = mu.context_save()  # (the replay doesn't depend on the index: once per table)
-            for i in range(count):
-                mu.context_restore(ctx)
-                for a in range(start, br_pc, 4):
-                    if a == set_at:
-                        self._set_index(mu, idx_regs, i)
-                    k = self.lift(a).kind
-                    if k == 'bcond':
-                        continue
-                    if k not in ('op', 'asm'):
-                        return None
-                    mu.emu_start(a, 0, count=1)  # (single steps: Unicorn's `until` is unreliable mid translation block)
-                t = mu.reg_read(A.UC_ARM64_REG_X0 + rn if rn < 29 else
-                                (A.UC_ARM64_REG_X29 if rn == 29 else A.UC_ARM64_REG_X30))
-                if not (lo <= t < hi) or t % 4:
-                    return None
-                targets.append(t)
-        except uc.UcError:
-            return None
-        if count > 1 and len(set(targets)) == 1:  # (the index set wasn't the one the table is read with)
-            return None
-        return sorted(set(targets))
-
-    def _jump_table_taken(self, br_pc, lo, hi):
-        """Form: cmp idx, #N ; b.ls/b.lo table ... table: <address math> ; br"""
-        # start of the block holding the br
-        s = br_pc
-        while s - 4 >= lo and br_pc - (s - 4) <= 4 * 12 and self.lift(s - 4).kind in ('op', 'asm'):
-            s -= 4
-        for g in range(lo, hi, 4):
-            w = self.word(g)
-            if (w & 0xFF000010) != 0x54000000 or bits(w, 0, 4) not in (9, 3):
-                continue
-            t = g + sext(bits(w, 5, 19), 19) * 4
-            if t != s:
-                continue
-            cmp = self._guard_cmp(g, lo)
-            if cmp is None:
-                continue
-            limit = bits(self.word(cmp), 10, 12)
-            count = limit + 1 if bits(w, 0, 4) == 9 else limit
-            if count <= 0 or count > 4096:
-                continue
-            return self._emulate_table(br_pc, lo, hi, s, s, [bits(self.word(cmp), 5, 5)], count)
-        return None
-
-    def _jump_table_fallthrough(self, br_pc, lo, hi):
-        """Form: cmp idx, #N ; b.hi/b.hs default ; <address math> ; br"""
-        # find the guarding b.hi / b.hs, scanning backwards
-        a = br_pc - 4
-        guard = None
-        while a >= lo and br_pc - a <= 4 * 32:
-            w = self.word(a)
-            if (w & 0xFF000010) == 0x54000000 and bits(w, 0, 4) in (8, 2):
-                guard = a
-                break
-            if self.lift(a).kind not in ('op', 'asm', 'bcond'):
-                return None
-            a -= 4
-        if guard is None:
-            return None
-        cmp = self._guard_cmp(guard, lo)
-        if cmp is None:
-            return None
-        w = self.word(cmp)
-        limit = bits(w, 10, 12)
-        count = limit + 1 if bits(self.word(guard), 0, 4) == 8 else limit
-        if count <= 0 or count > 4096:
-            return None
-        # window start: back from cmp to the first control-flow instruction
-        start = cmp
-        while start - 4 >= lo and cmp - (start - 4) <= 4 * 12 and self.lift(start - 4).kind in ('op', 'asm'):
-            start -= 4
-        return self._emulate_table(br_pc, lo, hi, start, cmp, self._index_regs(start, cmp, bits(w, 5, 5)), count)
-
     # ------------------------------------------------------------ functions
-
-    def writes_gpr(self, a, rn):
-        """True if the instruction at a writes general register rn (Xn or Wn). Its low 5 bits don't tell: they are
-        also the register a store stores (`stp s9, s8, [sp, #0x80]`) and FP/SIMD destinations."""
-        if self.cs is None:
-            self.cs = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
-            self.cs.detail = True
-        ins = next(self.cs.disasm(struct.pack('<I', self.word(a)), a), None)
-        if ins is None:
-            return True  # (undecoded: stop there, as for a write)
-        return any(ins.reg_name(r) in (f'x{rn}', f'w{rn}') for r in ins.regs_access()[1])
 
     def computed_target(self, br_pc, entry):
         """True if the br register comes from address arithmetic (a table) rather than a load."""
-        rn = bits(self.word(br_pc), 5, 5)
-        a = br_pc - 4
-        while a >= entry and br_pc - a <= 4 * 16:
-            w = self.word(a)
-            if self.lift(a).kind not in ('op', 'asm'):
-                return False
-            if self.writes_gpr(a, rn):
-                if (w & 0x1F000000) == 0x0B000000:  # ADD/SUB (shifted or extended register)
-                    return True
-                if (w & 0x9F000000) == 0x10000000:  # ADR
-                    return True
-                return False
-            a -= 4
-        return False
+        return jumptables.is_computed(self, br_pc, entry)
 
     def scan(self, entry, end):
         """Collect labels and external entries referenced by a function."""
@@ -735,14 +561,196 @@ def single_with_locals(code, loc=None):
 
 def write_if_changed(path, text):
     """Leaves unchanged chunks untouched so make only recompiles what a patch affected."""
+    data = text.encode('utf-8')
     try:
-        with open(path) as f:
-            if f.read() == text:
-                return
+        with open(path, 'rb') as f:
+            if f.read() == data:
+                return False
     except FileNotFoundError:
         pass
-    with open(path, 'w') as f:
-        f.write(text)
+    tmp = f'{path}.{os.getpid()}.tmp'
+    with open(tmp, 'wb') as f:
+        f.write(data)
+    os.replace(tmp, path)
+    return True
+
+
+CACHE_FILE = 'lift_cache.json'
+CACHE_VERSION = 1
+GENERATOR_FILES = (
+    'gen.py', 'jumptables.py', 'lifter.py', 'analyze.py',
+    'flags.py', 'patches.py', 'regs.py', 'simd_c.py', 'nso.py',
+)
+
+
+def _sha256_bytes(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def _sha256_json(obj):
+    return _sha256_bytes(json.dumps(obj, sort_keys=True, separators=(',', ':')).encode('utf-8'))
+
+
+def generator_key(gen_opts):
+    """Digest of generator sources and codegen options that shape lifted C."""
+    files = {}
+    for fn in GENERATOR_FILES:
+        p = os.path.join(TOOLS_DIR, fn)
+        try:
+            with open(p, 'rb') as f:
+                files[fn] = _sha256_bytes(f.read())
+        except OSError:
+            files[fn] = None
+    return _sha256_json({'v': CACHE_VERSION, 'files': files, 'opts': gen_opts})
+
+
+def module_key(gen_key, name, nso_obj, base, order, hle, sites):
+    return _sha256_json({
+        'gen': gen_key,
+        'name': name,
+        'build_id': nso_obj.build_id,
+        'size': nso_obj.size,
+        'base': base,
+        'order': order,
+        'hle': sorted(hle.items()),
+        'sites': sorted(sites.items()) if sites else [],
+    })
+
+
+def chunk_key(mkey, chunk_num, chunk_fns, entries, patched_addrs):
+    chunk_lo = chunk_fns[0]
+    chunk_hi = entries[chunk_fns[-1]][0]
+    fn_specs = []
+    for a in chunk_fns:
+        end, labels, tables = entries[a]
+        tspec = sorted((k, v if v == 'all' else list(v)) for k, v in tables.items())
+        fn_specs.append([a, end, sorted(labels), tspec])
+    pspec = [a for a in patched_addrs if chunk_lo <= a < chunk_hi]
+    return _sha256_json({'mod': mkey, 'num': chunk_num, 'fns': fn_specs, 'patches': pspec})
+
+
+def load_cache(outdir):
+    p = os.path.join(outdir, CACHE_FILE)
+    try:
+        with open(p, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        if data.get('version') != CACHE_VERSION or not isinstance(data.get('chunks'), dict):
+            return {}
+        return data['chunks']
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cache(outdir, name, entries_by_file):
+    p = os.path.join(outdir, CACHE_FILE)
+    tmp = f'{p}.{os.getpid()}.tmp'
+    payload = json.dumps({'module': name, 'version': CACHE_VERSION, 'chunks': entries_by_file},
+                         separators=(',', ':')) + '\n'
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(payload)
+    os.replace(tmp, p)
+
+
+def try_reuse(path, expected_key, cache):
+    ent = cache.get(os.path.basename(path))
+    if not ent or ent.get('key') != expected_key:
+        return None
+    try:
+        st = os.stat(path)
+        if st.st_size != ent.get('size') or st.st_mtime_ns != ent.get('mtime_ns'):
+            return None
+        with open(path, 'rb') as f:
+            sha = _sha256_bytes(f.read())
+        if sha != ent.get('sha256'):
+            return None
+        return ent
+    except OSError:
+        return None
+
+
+def estimate_sizes(m, order, entries):
+    """Cheap per-function emitted C byte estimate matching the prior single-pass chunking budget."""
+    per_insn = 80 if m.locals else 65
+    return {a: ((entries[a][0] - a) // 4) * per_insn + 64 for a in order}
+
+
+def partition(order, est, max_fns, max_bytes, big_fn):
+    """Partition sorted function starts into [(chunk_num, [fn, ...])] matching single-pass chunk rules."""
+    chunks = []
+    fns, size = [], 0
+    for a in order:
+        n = est[a]
+        if n > big_fn and fns:
+            chunks.append((len(chunks), fns))
+            fns, size = [], 0
+        if len(fns) >= max_fns or (size >= max_bytes and fns):
+            chunks.append((len(chunks), fns))
+            fns, size = [], 0
+        fns.append(a)
+        size += n
+        if n > big_fn:
+            chunks.append((len(chunks), fns))
+            fns, size = [], 0
+    if fns:
+        chunks.append((len(chunks), fns))
+    return chunks
+
+
+_W = {}
+
+
+def _worker_init(name, nso_path, base, simd, loc_args, sites, hle):
+    loc = Locals(*loc_args) if loc_args is not None else None
+    m = Module(name, nso_path, base, simd, loc)
+    if name == 'main' and sites:
+        m.sites = sites
+        m.patches = patches.table(sites)
+    _W['m'] = m
+    _W['hle'] = hle
+
+
+def _emit_chunk_with(m, hle, task):
+    chunk_num, path, chunk_fns, fn_entries, key = task
+    before = Counter(m.stats)
+    body, refs = [], set()
+    for a in chunk_fns:
+        end, labels, tables = fn_entries[a]
+        lines = m.emit_function(a, end, labels, tables, hle)
+        r = getattr(m, '_refs', set())
+        m._refs = set()
+        body += lines
+        refs |= r
+    text = ['#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
+    if any('rt_setjmp_slot(' in l for l in body):
+        text += ['#include <setjmp.h>\njmp_buf *rt_setjmp_slot(Cpu *c, uint64_t gbuf);\n']
+    text += [f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs)]
+    text += [f'void {sanitize(hle[a])}(Cpu *c);\n' for a in sorted(set(hle) & set(chunk_fns))]
+    text += ['\n'.join(body), '\n']
+    full_text = ''.join(text)
+    written = write_if_changed(path, full_text)
+    st = os.stat(path)
+    sha = _sha256_bytes(full_text.encode('utf-8'))
+    delta = m.stats - before
+    return chunk_num, len(chunk_fns), key, st.st_size, st.st_mtime_ns, sha, dict(delta), written
+
+
+def _emit_chunk(task):
+    return _emit_chunk_with(_W['m'], _W['hle'], task)
+
+
+def _pick_jobs(requested, pending_count):
+    if requested and requested > 0:
+        return min(requested, max(1, pending_count))
+    env = os.environ.get('SAVAGEWIND_LIFT_JOBS', '').strip()
+    if env:
+        try:
+            v = int(env)
+            if v >= 1:
+                return min(v, max(1, pending_count))
+        except ValueError:
+            pass
+    cpus = os.cpu_count() or 4
+    return min(cpus, 8, max(1, pending_count))
 
 
 def discover(m, starts):
@@ -818,7 +826,8 @@ def main_sites(nso, base, opts):
 
 def generate(name, nso, base, outdir, opts, sites=None):
     t0 = time.time()
-    loc = Locals(opts.reg_locals, not opts.no_callee_saved_trust) if opts.locals and opts.reg_locals >= 0 else None
+    loc_args = (opts.reg_locals, not opts.no_callee_saved_trust) if opts.locals and opts.reg_locals >= 0 else None
+    loc = Locals(*loc_args) if loc_args is not None else None
     m = Module(name, nso, base, opts.simd, loc)
     if name == 'main':
         m.sites = sites if sites is not None else main_sites(m.nso, base, opts)[1]
@@ -839,47 +848,88 @@ def generate(name, nso, base, outdir, opts, sites=None):
     order = sorted(entries)
     if opts.limit:
         order = order[:opts.limit]
-    nchunks = 0
-    ci = 0
-    pending = None  # (address, lines, refs) of a big function that starts the next file
-    while ci < len(order) or pending:
-        body, refs, size, fns = [], set(), 0, []
-        while (pending or ci < len(order)) and len(fns) < opts.chunk and size < opts.chunk_bytes:
-            if pending:
-                a, lines, r = pending
-                pending = None
-            else:
-                a = order[ci]
-                ci += 1
-                end, labels, tables = entries[a]
-                lines = m.emit_function(a, end, labels, tables, hle)
-                r = getattr(m, '_refs', set())
-                m._refs = set()
-            n = sum(len(l) + 1 for l in lines)
-            if n > opts.big_fn and fns:  # (a big function gets a file of its own: they compile in parallel)
-                pending = (a, lines, r)
-                break
-            body += lines
-            size += n
-            fns.append(a)
-            refs |= r
-            if n > opts.big_fn:
-                break
-        path = os.path.join(outdir, f'{name}_{nchunks:03d}.c')
-        text = ['#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
-        if any('rt_setjmp_slot(' in l for l in body):
-            text += ['#include <setjmp.h>\njmp_buf *rt_setjmp_slot(Cpu *c, uint64_t gbuf);\n']
-        text += [f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs)]
-        text += [f'void {sanitize(hle[a])}(Cpu *c);\n' for a in sorted(set(hle) & set(fns))]
-        text += ['\n'.join(body), '\n']
-        write_if_changed(path, ''.join(text))
-        nchunks += 1
+
+    est = estimate_sizes(m, order, entries)
+    chunks = partition(order, est, opts.chunk, opts.chunk_bytes, opts.big_fn)
+    nchunks = len(chunks)
+
+    no_cache = getattr(opts, 'no_cache', False) or os.environ.get('SAVAGEWIND_LIFT_CACHE', '').strip() == '0'
+    gen_opts = {
+        'simd': opts.simd,
+        'locals': bool(loc),
+        'reg_locals': loc.n if loc else None,
+        'callee_saved': (not opts.no_callee_saved_trust) if loc else None,
+    }
+    mkey = module_key(generator_key(gen_opts), name, m.nso, base, order, hle, m.sites)
+    patched_addrs = sorted(m.patches)
+    old_cache = {} if no_cache else load_cache(outdir)
+
+    completed = set()
+    ready_prefix = 0
+    done_fns = 0
+    reused = 0
+    pending = []
+    cache_out = {}
+
+    for chunk_num, chunk_fns in chunks:
+        path = os.path.join(outdir, f'{name}_{chunk_num:03d}.c')
+        key = chunk_key(mkey, chunk_num, chunk_fns, entries, patched_addrs)
+        hit = None if no_cache else try_reuse(path, key, old_cache)
+        if hit is not None:
+            reused += 1
+            done_fns += len(chunk_fns)
+            completed.add(chunk_num)
+            m.stats.update(hit.get('stats', {}))
+            cache_out[os.path.basename(path)] = hit
+        else:
+            fn_entries = {a: entries[a] for a in chunk_fns}
+            pending.append((chunk_num, path, chunk_fns, fn_entries, key))
+
+    while ready_prefix in completed:
+        ready_prefix += 1
+    if reused or not chunks:
         # (the start screen's setup reads these for its progress bar: runtime/gamebuild.c)
-        print(f'{name}: progress {ci}/{len(order)} files {nchunks}', file=sys.stderr, flush=True)
+        print(f'{name}: progress {done_fns}/{len(order)} files {ready_prefix}', file=sys.stderr, flush=True)
+
+    jobs = _pick_jobs(getattr(opts, 'jobs', 0), len(pending))
+    if pending:
+        # Largest chunks first so a parallel pool does not finish on one huge function.
+        pending.sort(key=lambda t: -sum(est[a] for a in t[2]))
+        if jobs <= 1 or len(pending) <= 1:
+            for task in pending:
+                res = _emit_chunk_with(m, hle, task)
+                cnum, nfns, key, size, mtime_ns, sha, delta, _ = res
+                done_fns += nfns
+                completed.add(cnum)
+                while ready_prefix in completed:
+                    ready_prefix += 1
+                fname_c = f'{name}_{cnum:03d}.c'
+                cache_out[fname_c] = {
+                    'key': key, 'size': size, 'mtime_ns': mtime_ns, 'sha256': sha, 'stats': delta,
+                }
+                print(f'{name}: progress {done_fns}/{len(order)} files {ready_prefix}', file=sys.stderr, flush=True)
+        else:
+            ctx = mp.get_context('spawn')
+            initargs = (name, nso, base, opts.simd, loc_args, m.sites, hle)
+            with ctx.Pool(jobs, initializer=_worker_init, initargs=initargs) as pool:
+                for res in pool.imap_unordered(_emit_chunk, pending, chunksize=1):
+                    cnum, nfns, key, size, mtime_ns, sha, delta, _ = res
+                    done_fns += nfns
+                    completed.add(cnum)
+                    m.stats.update(delta)
+                    while ready_prefix in completed:
+                        ready_prefix += 1
+                    fname_c = f'{name}_{cnum:03d}.c'
+                    cache_out[fname_c] = {
+                        'key': key, 'size': size, 'mtime_ns': mtime_ns, 'sha256': sha, 'stats': delta,
+                    }
+                    print(f'{name}: progress {done_fns}/{len(order)} files {ready_prefix}', file=sys.stderr, flush=True)
+
     for fn in os.listdir(outdir):  # an earlier run's extra chunks
         mm = re.fullmatch(re.escape(name) + r'_(\d{3})\.c', fn)
         if mm and int(mm.group(1)) >= nchunks:
             os.remove(os.path.join(outdir, fn))
+    save_cache(outdir, name, cache_out)
     import io
     with io.StringIO() as f:
         f.write('#include "cpu.h"\n')
@@ -897,14 +947,13 @@ def generate(name, nso, base, outdir, opts, sites=None):
     if loc:
         st = {k: v for k, v in sorted(m.stats.items()) if k.startswith(('local_', 'flag_', 'reg_'))}
         print(f'{name}: locals {st}', file=sys.stderr)
-    print(f'{name}: wrote {nchunks} chunks, {time.time() - t0:.0f}s total', file=sys.stderr)
+    print(f'{name}: wrote {nchunks} chunks ({reused} reused), {time.time() - t0:.0f}s total', file=sys.stderr)
 
 
 def main():
-    # a crash in native code (Unicorn, capstone, Python itself) leaves the Python stack in the log instead of nothing
-    # (the setup copies the end of this log into savagewind.log: runtime/gamebuild.c). Not on Windows: there it also
-    # writes a "Windows fatal exception: access violation" stack for each fault Unicorn raises and handles itself (a
-    # dozen or more in a run that works), which reads like the crash; a real one still shows as the exit status.
+    # A crash in native code leaves the Python stack in the log instead of nothing (the setup copies the end of this
+    # log into savagewind.log: runtime/gamebuild.c). Not on Windows: 3.14's C stack, without symbols, would push it out
+    # of the lines the setup keeps.
     if sys.platform != 'win32':
         try:  # (only the Python stack: 3.14's C stack, without symbols, would push it out of the lines the setup keeps)
             faulthandler.enable(**({'c_stack': False} if sys.version_info >= (3, 14) else {}))
@@ -926,6 +975,8 @@ def main():
     ap.add_argument('--locals', action='store_true')  # registers and flags in C locals (tools/regs.py, tools/flags.py)
     ap.add_argument('--reg-locals', type=int, default=regs.LOCALS)  # (with --locals) registers per function
     ap.add_argument('--no-callee-saved-trust', action='store_true')  # (with --locals) reload X19-X29, SP after calls
+    ap.add_argument('--jobs', type=int, default=0)  # emit worker processes (0: auto)
+    ap.add_argument('--no-cache', action='store_true')  # ignore lift_cache.json reuse
     args = ap.parse_args()
     if len(args.paths) != (1 if args.name in ('layout', 'all') else 2):
         ap.error('wrong number of arguments')
@@ -962,4 +1013,5 @@ def main():
 
 
 if __name__ == '__main__':
+    mp.freeze_support()
     main()
