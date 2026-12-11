@@ -1,10 +1,14 @@
 // Cheats > Collectible hints on the map: the table runtime/collectibles_table.c builds from the player's own game files
 // (an extracted RomFS), printed as tools/gen_collectibles.py prints its own (make test-collectibles ROMFS=...).
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "collectibles_table.h"
+
+uint64_t rt_log_bytes;
+void rt_log_capped(void) {}
 
 static const char *romfs;
 
@@ -36,6 +40,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < COLLECT_SHRINES; i++)
         printf("shrine %d %08x %08x %.1f %.1f\n", t.shrine[i].region, t.shrine[i].found, t.shrine[i].cleared, t.shrine[i].x,
                t.shrine[i].z);
+    for (int i = 0; i < COLLECT_CHESTS; i++)
+        printf("chest %d %08x %.1f %.1f\n", t.chest[i].region, t.chest[i].opened, t.chest[i].x, t.chest[i].z);
     printf("total %08x\n", t.koroks_found);
     static const char *const languages[] = {"USen", "EUen", "USes", "EUes", "USfr", "EUfr", "EUde", "EUit",
                                             "EUnl", "EUru", "USpt", "JPja", "KRko", "CNzh", "TWzh", "THth"};
