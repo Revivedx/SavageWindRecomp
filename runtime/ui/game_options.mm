@@ -1161,6 +1161,25 @@ void build_items(void) {
     v.back().value_off = [](const Item &, int x) {
         return g_settings.frame_gen != FG_DLSS ? x != 0 : !frame_gen_mult_available(FG_DLSS, FG_MULT_MIN + x);
     };
+    static constexpr int k_fg_base_fps[] = FG_BASE_FPS_CHOICES;
+    v.push_back(choice(P_VIDEO_ADV, "Frame generation base FPS",
+                       "Caps the game's internal frame rate while Frame generation is on (e.g. 60 internal FPS "
+                       "generated up to 120), saving power and avoiding high-FPS physics quirks. Automatic scales down "
+                       "from the target frame rate.",
+                       [](const Item &) { return (int)(sizeof k_fg_base_fps / sizeof *k_fg_base_fps); },
+                       [](const Item &, int x) {
+                           if (!k_fg_base_fps[x]) return tr("Automatic");
+                           static char buf[32];
+                           snprintf(buf, sizeof buf, tr("%d FPS"), k_fg_base_fps[x]);
+                           return (const char *)buf;
+                       },
+                       [](const Item &) {
+                           for (int i = 0; i < (int)(sizeof k_fg_base_fps / sizeof *k_fg_base_fps); i++)
+                               if (k_fg_base_fps[i] == g_settings.fg_base_fps) return i;
+                           return 0;
+                       },
+                       [](const Item &, int x) { g_settings.fg_base_fps = k_fg_base_fps[x]; }, 0));
+    v.back().value_off = [](const Item &, int x) { return g_settings.frame_gen == FG_OFF && x != 0; };
     // NVIDIA Reflex (vulkan/reflex.c): greyed where the driver has no VK_NV_low_latency2
     v.push_back(choice(P_VIDEO_ADV, "NVIDIA Reflex",
                        "Less delay between the controls and the screen. Frame times can be less even, most with frame generation.",

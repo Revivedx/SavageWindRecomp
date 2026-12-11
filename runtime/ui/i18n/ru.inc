@@ -1854,3 +1854,5 @@ T("Clear keyboard bindings", "Очистить привязки клавиату
 T("Keyboard bindings cleared.", "Привязки клавиатуры очищены.")
 T("Finer ambient occlusion", "Улучшенное фоновое затенение")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "Добавляет экранное фоновое затенение на основе горизонта (GTAO) по глубине сцены для чётких контактных теней в углах, под травой и вокруг объектов.")
+T("Frame generation base FPS", "Базовый FPS генерации кадров")
+T("Caps the game's internal frame rate while Frame generation is on (e.g. 60 internal FPS generated up to 120), saving power and avoiding high-FPS physics quirks. Automatic scales down from the target frame rate.", "Ограничивает внутреннюю частоту кадров игры при включённой генерации кадров (например, 60 внутренних FPS с генерацией до 120), снижая энергопотребление и избегая ошибок физики при высоком FPS. «Автоматически» рассчитывает её от целевого FPS.")
