@@ -1850,3 +1850,7 @@ T("Clear keyboard bindings", "ล้างปุ่มคีย์บอร์�
 T("Keyboard bindings cleared.", "ล้างปุ่มคีย์บอร์ดทั้งหมดแล้ว")
 T("Finer ambient occlusion", "การบดบังแสงโดยรอบแบบละเอียด")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "เพิ่ม Ambient Occlusion ตามเส้นขอบฟ้าในพื้นที่หน้าจอ (GTAO) จากความลึกของฉาก เพื่อให้เกิดเงาสัมผัสที่คมชัดตามมุม ใต้หญ้า และรอบวัตถุ")
+T("Save Windows cursor (.cur)", "บันทึกเคอร์เซอร์ Windows (.cur)")
+T("Write Savage Wind's Sheikah arrow cursor as a multi-DPI sheikah.cur file in the data folder for use in Windows Mouse Pointer settings.", "บันทึกเคอร์เซอร์ลูกศรชีคาห์ของ Savage Wind เป็นไฟล์ sheikah.cur แบบหลาย DPI ในโฟลเดอร์ข้อมูลเพื่อใช้ในการตั้งค่าตัวชี้เมาส์ของ Windows")
+T("Saved to %s", "บันทึกไปที่ %s แล้ว")
+T("Could not save cursor file.", "ไม่สามารถบันทึกไฟล์เคอร์เซอร์ได้")

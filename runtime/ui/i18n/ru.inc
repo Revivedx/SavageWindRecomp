@@ -1854,3 +1854,7 @@ T("Clear keyboard bindings", "Очистить привязки клавиату
 T("Keyboard bindings cleared.", "Привязки клавиатуры очищены.")
 T("Finer ambient occlusion", "Улучшенное фоновое затенение")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "Добавляет экранное фоновое затенение на основе горизонта (GTAO) по глубине сцены для чётких контактных теней в углах, под травой и вокруг объектов.")
+T("Save Windows cursor (.cur)", "Сохранить курсор Windows (.cur)")
+T("Write Savage Wind's Sheikah arrow cursor as a multi-DPI sheikah.cur file in the data folder for use in Windows Mouse Pointer settings.", "Сохраняет курсор-стрелку шиика Savage Wind в файл sheikah.cur (multi-DPI) в папку данных для использования в параметрах указателя Windows.")
+T("Saved to %s", "Сохранено в %s")
+T("Could not save cursor file.", "Не удалось сохранить файл курсора.")
