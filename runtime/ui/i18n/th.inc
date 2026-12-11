@@ -1850,3 +1850,5 @@ T("Clear keyboard bindings", "ล้างปุ่มคีย์บอร์�
 T("Keyboard bindings cleared.", "ล้างปุ่มคีย์บอร์ดทั้งหมดแล้ว")
 T("Finer ambient occlusion", "การบดบังแสงโดยรอบแบบละเอียด")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "เพิ่ม Ambient Occlusion ตามเส้นขอบฟ้าในพื้นที่หน้าจอ (GTAO) จากความลึกของฉาก เพื่อให้เกิดเงาสัมผัสที่คมชัดตามมุม ใต้หญ้า และรอบวัตถุ")
+T("Volumetric fog", "หมอกเชิงปริมาตร")
+T("Adds height-aware atmospheric fog and sun scattering from the scene depth for softer distance layering and sunlit haze.", "เพิ่มหมอกในบรรยากาศตามระดับความสูงและการกระเจิงแสงอาทิตย์จากความลึกของฉาก เพื่อมิติระยะไกลที่นุ่มนวลและไอหมอกต้องแสงแดด")
