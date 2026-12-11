@@ -641,6 +641,7 @@ bool input_pad_focused(void) {  // runtime/hle/motion.c: the controller's own fo
     return pad_focused();
 }
 static void pads_motion_refresh(void);
+void input_show_cursor(void) { pad_hid_cursor = false; }
 void input_mouse_update(SDL_Window *w) {
     static int motion_source = -1;  // (Controls > Motion source changed: which controller's sensors again)
     if (g_settings.motion_source != motion_source) motion_source = g_settings.motion_source, pads_motion_refresh();
@@ -663,30 +664,33 @@ void input_mouse_update(SDL_Window *w) {
     if (w) sheikah_cursor_use(w);  // (the pointer the F1 menu and a free mouse show: Savage Wind's, not the system's)
     bool want = w && win_focused && g_settings.mouse_camera && !pc_cursor_active() && !menu_input_captured() && !menu_cursor_free() &&
                 !getenv("SAVAGEWIND_INPUT") && !getenv("SAVAGEWIND_HOST_INPUT");
+    bool left_rel = want != cur;
+    if (left_rel) {
+        cur = want;
+        SDL_SetWindowRelativeMouseMode(w, want);
+        mouse_held = want;
+        if (!want) {
+            memset(mouse_down, 0, sizeof mouse_down);
+            // A held side button can be what opened the quick selector. Keep it held until its real release.
+            if (pc_cursor_active()) {
+                SDL_MouseButtonFlags buttons = SDL_GetMouseState(NULL, NULL);
+                mouse_down[SDL_BUTTON_X1] = (buttons & SDL_BUTTON_X1MASK) != 0;
+                mouse_down[SDL_BUTTON_X2] = (buttons & SDL_BUTTON_X2MASK) != 0;
+            }
+            recompute_keyboard();
+        }
+        LOG("[input] mouse %s\n", want ? "held in the window (camera)" : "free");
+    }
     // Absolute map input needs its coordinates but already draws the game's own pointer.
-    // Visibility changes independently of relative mode: opening the map keeps relative mode off.
+    // Visibility changes independently of relative mode: apply relative mode first so Windows SDL3 does not
+    // ignore SDL_ShowCursor() while still leaving relative mode (#1614).
     bool hide = want || (w && win_focused && !menu_input_captured() && !menu_cursor_free() && pc_cursor_hide_system());
     // A controller in use hides the pointer everywhere (menus too) until the mouse moves again (#1481)
     if (w && win_focused && pad_hid_cursor && !getenv("SAVAGEWIND_HOST_INPUT")) hide = true;
-    if (w && SDL_CursorVisible() == hide) {
+    if (w && (left_rel || SDL_CursorVisible() == hide)) {
         if (hide) SDL_HideCursor();
         else SDL_ShowCursor();
     }
-    if (want == cur) return;
-    cur = want;
-    SDL_SetWindowRelativeMouseMode(w, want);
-    mouse_held = want;
-    if (!want) {
-        memset(mouse_down, 0, sizeof mouse_down);
-        // A held side button can be what opened the quick selector. Keep it held until its real release.
-        if (pc_cursor_active()) {
-            SDL_MouseButtonFlags buttons = SDL_GetMouseState(NULL, NULL);
-            mouse_down[SDL_BUTTON_X1] = (buttons & SDL_BUTTON_X1MASK) != 0;
-            mouse_down[SDL_BUTTON_X2] = (buttons & SDL_BUTTON_X2MASK) != 0;
-        }
-        recompute_keyboard();
-    }
-    LOG("[input] mouse %s\n", want ? "held in the window (camera)" : "free");
 }
 
 volatile int g_debug_frame_request;  // F9, developer mode only: dump the next frame's passes (build/pass_*.png) + draw log
