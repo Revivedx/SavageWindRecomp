@@ -136,6 +136,7 @@ typedef struct {
     int sharpening;      // AMD CAS sharpening of the 3D image, 0 (off) .. 10 (100%) (vulkan/exec.c scene_post)
     int frame_gen;       // FG_*: frame generation, a frame made between each two the game draws
     int frame_gen_mult;  // FG_MULT_MIN..FG_MULT_MAX: frames on screen for each drawn (DLSS's multi frame generation)
+    int fg_base_fps;     // 0: Automatic (target / (1 + fg)), else max internal game FPS while frame generation is on
     int reflex;          // REFLEX_*: NVIDIA Reflex, Off by default (it can cost smoothness, most with frame generation)
     float volume;        // master volume, 1 = 100%
     int audio_output;    // AUDIO_OUT_*: Stereo, Surround 5.1, or 3D Headphones
@@ -388,6 +389,7 @@ bool settings_handheld(void);
 bool settings_steam_deck(void);
 bool settings_handheld_size(int *w, int *h);
 const char *settings_file(void);  // savagewind.ini, or SAVAGEWIND_SETTINGS
+#define FG_BASE_FPS_CHOICES {0, 30, 40, 45, 60, 72, 90, 120}
 #define WEAPON_WEAR_MIN 0    // (Accessibility > Weapon wear, percent: 0 = never wear out, as no_weapon_wear)
 #define WEAPON_WEAR_MAX 300
 #define WEATHER_COUNT 12  // (weather: 0 the game's, 1 no rain, 2 no thunderstorms, 3 + the game's weather type, held)

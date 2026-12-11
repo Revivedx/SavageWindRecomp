@@ -1850,3 +1850,5 @@ T("Clear keyboard bindings", "ล้างปุ่มคีย์บอร์�
 T("Keyboard bindings cleared.", "ล้างปุ่มคีย์บอร์ดทั้งหมดแล้ว")
 T("Finer ambient occlusion", "การบดบังแสงโดยรอบแบบละเอียด")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "เพิ่ม Ambient Occlusion ตามเส้นขอบฟ้าในพื้นที่หน้าจอ (GTAO) จากความลึกของฉาก เพื่อให้เกิดเงาสัมผัสที่คมชัดตามมุม ใต้หญ้า และรอบวัตถุ")
+T("Frame generation base FPS", "FPS พื้นฐานสำหรับการสร้างเฟรม")
+T("Caps the game's internal frame rate while Frame generation is on (e.g. 60 internal FPS generated up to 120), saving power and avoiding high-FPS physics quirks. Automatic scales down from the target frame rate.", "จำกัดเฟรมเรตภายในของเกมเมื่อเปิดการสร้างเฟรม (เช่น เกมวิ่งภายใน 60 FPS แล้วสร้างเพิ่มเป็น 120) เพื่อประหยัดพลังงานและเลี่ยงบั๊กฟิสิกส์ที่ FPS สูง อัตโนมัติจะคำนวณจากเฟรมเรตเป้าหมาย")
