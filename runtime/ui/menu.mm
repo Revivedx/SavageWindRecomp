@@ -72,6 +72,7 @@ void input_pc_escape(bool down);
 void controls_bindings_draw(float scale);  // controls_ui.mm
 #include "../input_bind.h"
 #include "../perfmon.h"
+#include "../sheikah_cursor.h"
 #include "achievements_ui.h"  // (the Achievements page and the unlock toasts)
 #include "../paths.h"
 #include "../achievements.h"
@@ -2407,6 +2408,15 @@ static void tab_about(void) {
                "Point and click in menus and map. Esc pauses/goes back; F2 frees the cursor.");
     opt_toggle("Custom cursor", &g_settings.custom_cursor, true,
                "Use Savage Wind's Sheikah arrow cursor instead of the system cursor.");
+    static char cur_msg[640];
+    if (opt_button("Save Windows cursor (.cur)",
+                   "Write Savage Wind's Sheikah arrow cursor as a multi-DPI sheikah.cur file in the data folder "
+                   "for use in Windows Mouse Pointer settings.")) {
+        std::string cur_path = std::string(rt_data_root()) + "/sheikah.cur";
+        if (sheikah_cursor_save_cur(cur_path.c_str())) snprintf(cur_msg, sizeof cur_msg, tr("Saved to %s"), cur_path.c_str());
+        else snprintf(cur_msg, sizeof cur_msg, "%s", tr("Could not save cursor file."));
+    }
+    if (cur_msg[0]) hint(cur_msg);
     toggle("Mouse camera", &g_settings.mouse_camera);
     hint("The mouse turns the camera. Pointer off: Esc frees it; pointer on: F2 frees it.");
     float sens = roundf(g_settings.mouse_sens * 100);

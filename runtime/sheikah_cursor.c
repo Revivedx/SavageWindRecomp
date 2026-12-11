@@ -4,6 +4,8 @@
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
 
 #include "settings.h"
 #include "sheikah_cursor.h"
@@ -117,4 +119,84 @@ void sheikah_cursor_use(SDL_Window *w) {
     }
     SDL_Cursor *c = sheikah_cursor(w);
     if (c && SDL_GetCursor() != c) SDL_SetCursor(c);
+}
+
+static void cur_w16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v & 0xff); p[1] = (uint8_t)(v >> 8); }
+static void cur_w32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xff);
+    p[1] = (uint8_t)((v >> 8) & 0xff);
+    p[2] = (uint8_t)((v >> 16) & 0xff);
+    p[3] = (uint8_t)((v >> 24) & 0xff);
+}
+
+bool sheikah_cursor_save_cur(const char *path) {
+    if (!path || !*path) return false;
+    static const float scales[] = {1.0f, 1.5f, 2.0f};
+    enum { NCUR = 3 };
+    SDL_Surface *surfs[NCUR] = {0};
+    int hots[NCUR] = {0};
+    uint32_t offsets[NCUR] = {0}, sizes[NCUR] = {0};
+    uint32_t off = 6 + 16 * NCUR;
+    for (int i = 0; i < NCUR; i++) {
+        surfs[i] = sheikah_cursor_surface(scales[i], &hots[i]);
+        if (!surfs[i] || surfs[i]->w <= 0 || surfs[i]->h <= 0 || surfs[i]->w > 255 || surfs[i]->h > 255) {
+            for (int j = 0; j <= i; j++) SDL_DestroySurface(surfs[j]);
+            return false;
+        }
+        uint32_t w = (uint32_t)surfs[i]->w, h = (uint32_t)surfs[i]->h;
+        uint32_t mstride = ((w + 31u) / 32u) * 4u;
+        sizes[i] = 40u + w * h * 4u + mstride * h;
+        offsets[i] = off;
+        off += sizes[i];
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        for (int i = 0; i < NCUR; i++) SDL_DestroySurface(surfs[i]);
+        return false;
+    }
+    uint8_t hdr[6] = {0};
+    cur_w16(hdr + 2, 2);     // (type 2 = CUR)
+    cur_w16(hdr + 4, NCUR);
+    bool ok = fwrite(hdr, 1, sizeof hdr, f) == sizeof hdr;
+    for (int i = 0; ok && i < NCUR; i++) {
+        uint8_t e[16] = {0};
+        e[0] = (uint8_t)surfs[i]->w;
+        e[1] = (uint8_t)surfs[i]->h;
+        cur_w16(e + 4, (uint16_t)hots[i]);
+        cur_w16(e + 6, (uint16_t)hots[i]);
+        cur_w32(e + 8, sizes[i]);
+        cur_w32(e + 12, offsets[i]);
+        ok = fwrite(e, 1, sizeof e, f) == sizeof e;
+    }
+    for (int i = 0; ok && i < NCUR; i++) {
+        int w = surfs[i]->w, h = surfs[i]->h;
+        uint32_t mstride = (((uint32_t)w + 31u) / 32u) * 4u;
+        uint8_t bih[40] = {0};
+        cur_w32(bih + 0, 40);
+        cur_w32(bih + 4, (uint32_t)w);
+        cur_w32(bih + 8, (uint32_t)(h * 2));
+        cur_w16(bih + 12, 1);
+        cur_w16(bih + 14, 32);
+        cur_w32(bih + 20, (uint32_t)(w * h * 4));
+        ok = fwrite(bih, 1, sizeof bih, f) == sizeof bih;
+        for (int py = h - 1; ok && py >= 0; py--) {
+            const Uint32 *row = (const Uint32 *)((const Uint8 *)surfs[i]->pixels + py * surfs[i]->pitch);
+            for (int px = 0; ok && px < w; px++) {
+                Uint32 pix = row[px];
+                uint8_t bgra[4] = {(uint8_t)(pix & 0xffu), (uint8_t)((pix >> 8) & 0xffu),
+                                   (uint8_t)((pix >> 16) & 0xffu), (uint8_t)((pix >> 24) & 0xffu)};
+                ok = fwrite(bgra, 1, 4, f) == 4;
+            }
+        }
+        for (int py = h - 1; ok && py >= 0; py--) {
+            const Uint32 *row = (const Uint32 *)((const Uint8 *)surfs[i]->pixels + py * surfs[i]->pitch);
+            uint8_t mrow[64] = {0};
+            for (int px = 0; px < w && (size_t)(px >> 3) < sizeof mrow; px++)
+                if (((row[px] >> 24) & 0xffu) == 0) mrow[px >> 3] |= (uint8_t)(0x80u >> (px & 7));
+            ok = fwrite(mrow, 1, mstride, f) == mstride;
+        }
+    }
+    if (fclose(f) != 0) ok = false;
+    for (int i = 0; i < NCUR; i++) SDL_DestroySurface(surfs[i]);
+    return ok;
 }
