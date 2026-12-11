@@ -42,7 +42,7 @@ void kernel_host_work_begin(void) {
 }
 void kernel_host_work_end(void) { atomic_fetch_sub(&g_work_depth, 1); }
 uint64_t input_buttons_now(void) { return 0; }
-void rt_fatal_trace(void) { abort(); }
+void rt_fatal(const char *fmt, ...) { (void)fmt; abort(); }
 
 #include "../runtime/mods.c"
 #include "../runtime/hle/movie.c"

@@ -39,7 +39,7 @@ static inline void rt_log(const char *fmt, ...) {
     fwrite(buf, 1, (size_t)n, stderr);
 }
 #define LOG(...) rt_log(__VA_ARGS__)
-#define FATAL(...) (fprintf(stderr, "FATAL: " __VA_ARGS__), rt_fatal_trace())
+#define FATAL(...) rt_fatal("FATAL: " __VA_ARGS__)
 
 // ---- address space layout (guest addresses == host addresses)
 // macOS reserves 0x2_0000_0000-0x70_0000_0000, and guest addresses must fit in 39 bits, so the
@@ -94,6 +94,7 @@ uint64_t hle_register(const char *name, HostFn fn);  // returns fake guest addre
 HostFn hle_lookup_impl(const char *name);
 void hle_override(uint64_t guest_addr, HostFn fn, const char *name);
 void rt_fatal_trace(void) __attribute__((noreturn));
+void rt_fatal(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 extern void (*rt_crash_note)(void);  // (set by the Vulkan recorder) what it was handing the driver, printed by rt_fatal_trace
 void crash_handler_install(void);  // per thread (alternate signal stack)
 
