@@ -33,13 +33,14 @@ int ui_layout_map_mode(uint64_t screen) {
 
 static _Thread_local unsigned pane_draw_depth, layout_kind;  // (the scope of the layout being drawn, and its screen:)
 static _Thread_local uint64_t layout_screen;
-static _Thread_local bool layout_is_minimap, layout_bubbles;  // (layout_bubbles: MainScreen3D_00 or Message3D_00)
+static _Thread_local bool layout_is_minimap, layout_bubbles, layout_is_hardmode;  // (layout_bubbles: MainScreen3D_00 or Message3D_00)
 static _Thread_local bool in_screen_pane;  // (drawing Pa_GanbariEx_00's subtree: rt_ui_layout_pane_draw)
 // (drawing Pa_Ganbari_00's subtree, the stamina wheel over Link, and its offset off Link's point: #1552)
 static _Thread_local float wheel_x;
 static _Thread_local bool in_wheel;
 RT_ON_RESET(ui_layout_reset) {
     pane_draw_depth = 0; layout_kind = UI_LAYOUT_NONE; layout_screen = 0; layout_is_minimap = false; layout_bubbles = false;
+    layout_is_hardmode = false;
     in_screen_pane = false; wheel_x = 0; in_wheel = false;
 }
 
@@ -65,8 +66,6 @@ static bool hud_pane_hidden(const char *name) {
          ui_pane_is(name, "Pa_Time_00"))) return true;
     if (g_settings.hud_hide_enemy_bars &&
         (ui_pane_is(name, "N_EnemyGauge_00") || ui_pane_is(name, "Pa_EnemyGauge_00"))) return true;
-    // (Master Mode's triforce emblem under the hearts, MainScreen_00: #1391)
-    if (g_settings.hud_hide_master_mode && ui_pane_is(name, "N_ProMode_00")) return true;
     // (the enemies' ? and ! awareness marks: #1500)
     if (g_settings.hud_hide_awareness &&
         (ui_pane_is(name, "N_EnemyMark_00") || ui_pane_is(name, "Pa_EnemyMark_00"))) return true;
@@ -75,6 +74,7 @@ static bool hud_pane_hidden(const char *name) {
 
 static bool hud_screen_hidden(void) {
     if (layout_kind == UI_LAYOUT_HUD && layout_is_minimap && g_settings.hud_hide_minimap) return true;
+    if (layout_kind == UI_LAYOUT_HUD && layout_is_hardmode && g_settings.hud_hide_master_mode) return true;
     if (layout_kind == UI_LAYOUT_CONTEXT && g_settings.hud_hide_prompts) return true;
     return false;
 }
@@ -264,12 +264,16 @@ uint64_t ui_layout_begin(Cpu *c) {
     // row is HUD kept whole, at the bottom's middle.)
     bool horse_row = !kind && screen_is_named(screen, "MainHorse_00");
     if (horse_row) kind = UI_LAYOUT_HUD;
+    // Master Mode's triforce emblem is drawn by its own screen MainHardMode_00 (#1606).
+    bool is_hardmode = !kind && screen_is_named(screen, "MainHardMode_00");
+    if (is_hardmode) kind = UI_LAYOUT_HUD;
     if (!kind || !ui_range(screen, 0x103)) return 0;
     const uint8_t *state = (const uint8_t *)(uintptr_t)screen;
     // The native draw returns here before the render context is required to be initialized.
     if (!state[0x100] || state[0x102] || !state[0xfe] || state[0xff] == 2) return 0;
     if (!scope_needed) {  // (Hide HUD elements alone: the layout's kind for its panes, no scope of its own)
         layout_kind = kind; layout_screen = screen; layout_is_minimap = is_minimap; layout_bubbles = false;
+        layout_is_hardmode = is_hardmode;
         return 0;
     }
     uint64_t context = c->x[1];
@@ -289,6 +293,7 @@ uint64_t ui_layout_begin(Cpu *c) {
     if (horse_row) scope = hud_group_kind(UI_LAYOUT_HUD, 0, -1);
     if (!nvn_ui_scope(commands, scope)) return 0;
     layout_kind = kind; layout_screen = screen; layout_is_minimap = is_minimap;
+    layout_is_hardmode = is_hardmode;
     layout_bubbles = (scope & HUD_MARKERS) != 0;
     return commands;
 #endif
@@ -302,11 +307,12 @@ void ui_layout_end(Cpu *c, uint64_t commands) {
 void rt_ui_layout_draw(Cpu *c, void (*native)(Cpu *)) {
     unsigned outer = layout_kind;
     uint64_t outer_screen = layout_screen;
-    bool outer_minimap = layout_is_minimap, outer_bubbles = layout_bubbles;
+    bool outer_minimap = layout_is_minimap, outer_bubbles = layout_bubbles, outer_hardmode = layout_is_hardmode;
     uint64_t commands = ui_layout_begin(c);
     if (!hud_screen_hidden()) native(c);
     ui_layout_end(c, commands);
     layout_kind = outer; layout_screen = outer_screen; layout_is_minimap = outer_minimap; layout_bubbles = outer_bubbles;
+    layout_is_hardmode = outer_hardmode;
 }
 
 // The layout draw thunk is also the quick replacement's (runtime/quick_replace.c rt_quick_replace_ui_draw, the same
