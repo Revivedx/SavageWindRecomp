@@ -119,6 +119,29 @@ SITES = [
          'f9400288 aa0003e1 aa1403e0 f9400908 d63f0100 36000000/fff8001f 394a0688/ffff1fff', 0),
     Site('opt_screen_rows', 'imm', 'b9400008/ffc003ff 7100051f 5400000b/ff00001f f95b5009/fffff3ff f9400120 '
          'b940500a 6b01015f 54000000/ff00001f 91002129 f1000508 54000001/ff00001f d65f03c0 52800021', 0),
+    # System -> Load's confirmation poll, and the selected row / slot it passes to the game's loader.
+    Site('history_pause_poll', 'code', '94000000/fc000000 36000000/fff8001f 94000000/fc000000 3100041f '
+         '54000000/ff00001f 394a0a68 35000008/ff00001f', 0),
+    Site('history_title_update', 'code', 'aa1303e0 94000000/fc000000 36000000/fff8001f 52896688 8b080276 '
+         '39400ec8 35000008/ff00001f 394012c8 35000008/ff00001f', 1),
+    Site('history_slot_info', 'call', '90000008/9f00001f aa1403e0 b9400101/ffc003ff 2a1f03e2 94000000/fc000000 '
+         '394c0008 34000008/ff00001f b942fc08 90000009/9f00001f b9000128/ffc003ff', 4),
+    Site('history_save_manager', 'ref', '90000008/9f00001f 91000108/ffc003ff f9400114 b4000014/ff00001f '
+         '90000008/9f00001f b9400108/ffc003ff 34000008/ff00001f', 1),
+    Site('history_dialog_row', 'ref', '90000013/9f00001f b9400260/ffc003ff 37f80000/fff8001f 90000009/9f00001f '
+         'b9400129/ffc003ff 35000009/ff00001f', 1),
+    Site('history_dialog_slot', 'ref', '90000008/9f00001f b9400100/ffc003ff a8c17bfd d65f03c0', 1),
+    Site('history_dialog_done', 'ref', '90000008/9f00001f 39400108/ffc003ff 7100051f 54000001/ff00001f '
+         '90000008/9f00001f 91000108/ffc003ff f9400108', 1),
+    Site('history_dialog_confirmed', 'ref', '90000008/9f00001f 39400100/ffc003ff a8c17bfd d65f03c0 2a1f03e0', 1),
+    # SystemWindow_01's scroll update and physical focus. Separate from the normal archive load handoff.
+    Site('native_history_tick', 'code', '1e2e1000 52895508 aa0003f3 8b080000 94000000/fc000000 5286ec08 8b080274', 4),
+    Site('native_history_focus', 'ref', 'f0007a69/9f00001f b909d128/ffc003ff 52893709 5280050a 7100191f', 1),
+    Site('native_history_mode', 'ref', 'b0007a88/9f00001f 79000adf b909dd14/ffc003ff 90007868/9f00001f f9421d08/ffc003ff', 2),
+    Site('native_history_open', 'code', 'aa1503e0 2a1f03e1 94000000/fc000000 b90002c0 aa1303e0 94000000/fc000000 52800028', 5),
+    Site('native_history_pick', 'code', 'b949d681/ffc003ff aa1303e0 94000000/fc000000 f9401e68 1e2e1000 b9403909 121e7929 b9003909', 2),
+    Site('native_history_button', 'call', '7100091f 52800c28 1a881501 94000000/fc000000 aa0003e1 aa1303e0 94000000/fc000000 51018ea8', 3),
+    Site('native_history_accept', 'code', 'd10103ff fd000be8 f90017f5 a901fbfd a9034ff4 910063fd b9404428 aa0003f3 7101891f', 0),
     # the game's two-button dialog (Quit asks with it)
     Site('dialog_texts', 'code', 'd10143ff a9017bfd f90013f7 a90357f6 a9044ff4 910043fd d2800b49 5286d888/fffffcff', 0),
     Site('dialog_back', 'code', 'f959c100/ffffc3ff b4000000/ff00001f a9414ff4 2a1f03e1 a8c27bfd 14000000/fc000000 '
@@ -183,6 +206,20 @@ SITES = [
          'bd40ba61 52a87688 1f000500', 1),
     Site('day_cycle_normal', 'code', '90000008/9f00001f bd40c668 f9400108/ffc003ff f9400100 94000000/fc000000 '
          '1e200908 bd40ba60 52800028 39053e68', 1),
+    # Ordinary climate forecast: the selection after the four rate comparisons, before the game's weather locks.
+    Site('weather_forecast', 'code', '4b16010a 4b17014c 6b00019f 5280006c 1a8cc1ac 6b17015f 1a8cd16a '
+         '6b16011f 1a8ad128 6b15033f 1a88b3f5 f942e688 f9401900 94000000/fc000000', 10),
+    # WeatherJob update, before the current weather is read, and its native daily forecast rotation.
+    Site('weather_forecast_refresh', 'code', 'aa1403e0 94000000/fc000000 3940a276 90000017/9f00001f 2a0003f5 '
+         'f94002f7/ffc003ff 9000001a/9f00001f 52802289 b946c69c 710022df 54000008/ff00001f', 0),
+    Site('weather_forecast_rotate', 'call', 'b9431e69 6b28013f 54000000/ff00001f 12001d08 aa1303e0 b9031e68 '
+         '94000000/fc000000 b9431a68', 6),
+    # WeatherJob publishes the last HUD slot. The weather pane then decides whether to redraw the strip.
+    Site('weather_forecast_publish', 'code', '14000000/fc000000 aa1103e8 14000000/fc000000 aa1003e8 '
+         '39400108 710001df 1a960108 390a2668 a9434ff4', 7),
+    Site('weather_hud_refresh', 'code', 'a9be7bfd f9000bf3 910003fd aa0003f3 94000000/fc000000 '
+         '36000000/fff8001f 91020260 f9400bf3 90000001/9f00001f 91000021/ffc003ff a8c27bfd '
+         '14000000/fc000000', 5),
     # arrows' fall (tools/patches.py _arrow_gravity): the load of the gravity added to an arrow's velocity per update
     Site('arrow_fall_gravity', 'code', 'bd410a81 1e212849 bd410e81 1e21280a 94000000/fc000000 36000000/fff8001f f9404288 2d400500', 0),
     # Experimental glide decay (tools/patches.py _glide_overspeed_dec): the paraglider's stick-gated update subtracts
@@ -429,6 +466,28 @@ SITES = [
          'bd42e660', 0),
     # the stamina setter's store, PlayerInfo +0xa4 (tools/patches.py _stamina)
     Site('stamina_store', 'code', '1e204008 94000000/fc000000 bd00a668 f9400ff3 a940fbfd fc4207e8 d65f03c0', 2),
+    # Perfect dodge window (tools/patches.py _just_avoid_time): PlayerSideStep and PlayerBackJump's enter_ copy their
+    # own JustAvoidTime parameter ([x19 + 0x50] and [x19 + 0x38]) into the action's state, and the patch scales it there.
+    Site('just_avoid_time_side_step', 'code',
+         'bd400120 b9184d14 bd184500 bd184900 f9402e69 f9400668 bd400120 b9185914', 0),
+    Site('just_avoid_time_back_jump', 'code',
+         'bd400120 b9184d14 bd184500 bd184900 f9402269 f9400668 bd400120 b9185914', 0),
+    # Perfect guard window (runtime/assists.c rt_guard_just_window): PlayerGuardJust::enter_ resets the window's frame
+    # count, ::calc_ ticks it every frame, and the action's TypeIndex 14 branch asks whether the widened window still
+    # runs.
+    Site('guard_just_enter', 'code',
+         'a9be7bfd f9000bf3 910003fd aa0003f3 94000000/fc000000 f9400668 90000001/9f00001f 91000021/ffc003ff '
+         '1e3e1000 52800022 b94ced09 32040129', 0),
+    Site('guard_just_calc', 'code',
+         'd101c3ff a9057bfd a9064ff4 910143fd aa0003f3 f9400400 94000000/fc000000 f9400668', 0),
+    Site('guard_just_window', 'code',
+         '36000000/fff8001f b94c4109 321b0129 b90c4109 90000008/9f00001f 90000009/9f00001f f9400108/ffc003ff '
+         'f9400129/ffc003ff', 0),
+    # Perfect guard window's independent part (runtime/assists.c rt_guard_just_read): Player::isGuardJust's virtual
+    # entry reads +0xc40 bit 5. The ldrb is replaced so that, with the shield's guard state (bit 4) set and the window
+    # not ended, bit 5 is added, which carries a hit past the action's own life.
+    Site('guard_just_read', 'code',
+         '39710008 37280008/fff8001f f9400008 f9457101 d61f0020 52800020 d65f03c0', 0),
     # Link's Move action loading what a sprint costs (tools/patches.py _sprint_cost; Cheats > Free sprint): EnergyDash
     # (x19 + 0x20), the cost of a second of sprinting, and EnergyDashTrig (x19 + 0x30), the cost of a sprint press
     Site('sprint_cost', 'code', 'f9401268 2a1f03e1 bd400100 94000000/fc000000 f9400668 52800181 f94be900 '
@@ -476,6 +535,11 @@ SITES = [
     # the pouch taking arrows off for the player's bow (tools/patches.py _remove_arrows; Accessibility > Infinite arrows)
     Site('pouch_remove_arrows', 'code', 'd101c3ff a9017bfd a9026ffc a90367fa a9045ff8 a90557f6 a9064ff4 910043fd '
          '90000008/9f00001f aa0003f3 f9400108/ffc003ff aa0103e0', 0),
+    # the amiibo once-a-day limit (tools/patches.py _amiibo_new_day; amiibo > Unlimited amiibo usage)
+    Site('amiibo_new_day', 'code', 'd10183ff a9047bfd a9054ff4 910103fd d10063a0 94000000/fc000000 910083e0 f90013ff '
+         '94000000/fc000000 90000001/9f00001f 91000021/ffc003ff', 0),
+    Site('amiibo_touched', 'code', '90000008/9f00001f aa0103e0 f9400108/ffc003ff f9400108 b40000a8 395f6108 34000068 '
+         '2a1f03e0 d65f03c0', 0),
     # sead::LookAtCamera::doUpdateMatrix (tools/patches.py _lookat_update): its first load of the eye (+0x38); eye,
     # at (+0x44) and up (+0x50) make the view matrix written to x1 (free camera, runtime/hle/freecam.c)
     Site('lookat_update', 'code', '2d470801 2d480c00 1e232020 2d491404 1e240440 1e250400 54000000/ff00001f 1e233823', 0),
@@ -541,6 +605,13 @@ SITES = [
     Site('pouch_item_remove', 'code', 'd10203ff a9027bfd a9036ffc a90467fa a9055ff8 a90657f6 a9074ff4 910083fd 9100a013 aa0003f4 aa0103f6', 0),
     Site('pouch_mgr', 'got', '90000017/9f00001f aa0003f5 f94002f7/ffc003ff 910003e0 f94002f6 94000000/fc000000 2a0003e2 '
          'aa1603e0', 2),
+    # The game's autosave request (runtime/achievements_autosave.c, #1275): the save manager's own entry, which saves only
+    # when the game allows it (not in events, not in its no-save places, with its AutoSaveOnOff switch on), and the
+    # global that holds the save manager. Its area-change trigger calls it with (manager, 0, 1).
+    Site('autosave_request', 'code', '90000008/9f00001f f9400108/ffc003ff f9400108 b4000008/ff00001f d10183ff a9017bfd '
+         'f90013f9 a9035ff8', 0),
+    Site('save_mgr', 'ref', '90000008/9f00001f 91000108/ffc003ff f9400114 b4000014/ff00001f 39427408 aa0003f3 '
+         '36080008/fff8001f 91020260', 1),
     # A treasure chest put in the world with an item in it (runtime/items.c items_request_chest), as the amiibo drop does
     # (its chest: TBox_Field_Iron with DropActor): the actor creation request (creator, name, heap, accessor, its
     # instance parameters, 0, 1), the creator and the object whose +0x28 is the heap it takes, and the instance
@@ -690,6 +761,10 @@ SITES = [
 # second group it turns it without the game's camera inversion options. Without the pause System page's sites it
 # has no Achievements button (Achievements are still in Options).
 OPTIONAL_GROUPS = [
+    ('native_history_tick', 'native_history_focus', 'native_history_mode', 'native_history_open',
+     'native_history_pick', 'native_history_button', 'native_history_accept'),
+    ('history_pause_poll', 'history_title_update', 'history_slot_info', 'history_save_manager', 'history_dialog_row',
+     'history_dialog_slot', 'history_dialog_done', 'history_dialog_confirmed'),
     ('ui_layout_draw', 'ui_layout_native', 'ui_layout_pane'),
     ('replace_layout_calculate', 'pouch_can_receive', 'replace_toast_start', 'replace_pickup_status',
      'replace_draw_info_reset', 'actor_link_copy', 'replace_interaction_target', 'actor_link_assign',
@@ -746,10 +821,14 @@ OPTIONAL_GROUPS = [
     ('tree_start',),  # (without it: distant trees drawn over near ones after loading, #1369)
     ('act_hold', 'act_trig', 'act_masks'),
     ('pouch_remove_arrows',),
+    ('amiibo_new_day', 'amiibo_touched'),
     ('no_wear_store',),
     ('no_wear_hit', 'no_wear_ret'),
     ('link_life_store', 'link_life_tick'),
     ('stamina_store',),
+    ('just_avoid_time_side_step', 'just_avoid_time_back_jump'),  # (Perfect dodge window: without both, the setting does nothing)
+    ('guard_just_enter', 'guard_just_calc', 'guard_just_window'),  # (Perfect guard window: without all three, the setting does nothing)
+    ('guard_just_read',),  # (Perfect guard window's independent part: without it, the window ends with the action's animation)
     ('sprint_cost', 'sprint_press_cost', 'battle_info_field', 'battle_info_b', 'battle_info_c'),  # (Cheats > Free sprint: without them it does nothing)
     ('camera_squat_idle', 'camera_enter_start', 'camera_exit_finished', 'camera_exit_active', 'camera_leave'),
     ('horse_crash', 'horse_stop_check'),  # (Cheats > Improved horse controls' stops: without them it does nothing)
@@ -759,6 +838,7 @@ OPTIONAL_GROUPS = [
     ('item_tick', 'pouch_item_get', 'pouch_mgr'),
     ('pouch_item_get_one',),  # (Cheats > Item pickup multiplier for caught things: without it they come one at a time)
     ('pouch_item_remove',),
+    ('autosave_request', 'save_mgr'),  # (Gameplay > Autosave after an achievement: without them it does nothing)
     ('actor_create', 'actor_creator', 'actor_create_heap', 'inst_params_vt', 'inst_params_init', 'inst_params_add',
      'inst_params_add_string'),  # (reward chests: without them a reward waits for room in the pouch)
     ('horse_cam_lr',),
@@ -935,6 +1015,11 @@ KNOWN = {
         'quick_menu_capture_alpha': 0x7000e26a38,
         'day_cycle_time_only': 0x70014266d4,
         'day_cycle_normal': 0x7001426788,
+        'weather_forecast': 0x7001428cf8,
+        'weather_forecast_refresh': 0x7001429d68,
+        'weather_forecast_rotate': 0x70014295c0,
+        'weather_forecast_publish': 0x70014294a8,
+        'weather_hud_refresh': 0x7000ddc7ac,
         'arrow_fall_gravity': 0x70005ee734,
         'glide_overspeed_dec_181c': 0x7000c866f0,
         'glide_overspeed_dec_1824': 0x7000c867b4,
@@ -1038,12 +1123,20 @@ KNOWN = {
         'act_trig': 0x7000d16f74,
         'act_masks': 0x70016d89b4,
         'pouch_remove_arrows': 0x7000d93814,
+        'amiibo_new_day': 0x7000b0b33c,
+        'amiibo_touched': 0x7000b0a4b4,
         'no_wear_store': 0x7000d93d50,
         'no_wear_hit': 0x7000b9542c,
         'no_wear_ret': 0x70007b09f4,
         'link_life_store': 0x7000cc4e70,
         'link_life_tick': 0x7000cc4da4,
         'stamina_store': 0x7000cc7430,
+        'just_avoid_time_side_step': 0x7000c90be0,
+        'just_avoid_time_back_jump': 0x7000c63fec,
+        'guard_just_enter': 0x7000c77dc4,
+        'guard_just_calc': 0x7000c77e18,
+        'guard_just_window': 0x7000c77e64,
+        'guard_just_read': 0x7000cec48c,
         'sprint_cost': 0x7000c84854,
         'sprint_press_cost': 0x7000c848a0,
         'battle_info_field': 0x7001345060,
@@ -1064,6 +1157,8 @@ KNOWN = {
         'pouch_item_get_one': 0x7000d92e3c,
         'pouch_item_remove': 0x7000d93320,
         'pouch_mgr': 0x7001e18570,
+        'autosave_request': 0x7000d4b2cc,
+        'save_mgr': 0x7001e166e8,
         'actor_create': 0x7001535b10,
         'actor_creator': 0x7001e95430,
         'actor_create_heap': 0x7001e14cd8,

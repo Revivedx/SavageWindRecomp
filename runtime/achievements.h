@@ -126,6 +126,10 @@ typedef struct {
 } AchInfo;
 void ach_info(int index, AchInfo *out);
 int ach_unlocked_total(void);
+// Gameplay > Autosave after an achievement (achievements_autosave.c, #1275): an unlock asks for a save; each save write
+// is noted (services/fs.c)
+void ach_autosave_wanted(void);
+void ach_autosave_note_write(void);
 // ---- the sound of an unlock ----
 // A short "ya-ha-ha!" made from sine waves into out (at most max samples, mono 16-bit at `rate`); returns the sample count.
 size_t ach_synth_jingle(int16_t *out, size_t max, int rate);

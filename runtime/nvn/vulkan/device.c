@@ -39,6 +39,7 @@
 #include "../output_scale.h"
 #include "../renderer.h"
 #include "dlss.h"
+#include "hdr_session.h"
 
 // SAVAGEWIND_VK_API12=1: the driver used as a Vulkan 1.2 one (api12_usable below)
 static int api12_forced(void) {  // (0: no, 1: yes, 2: and without dynamic rendering)
@@ -69,6 +70,11 @@ static float g_hdr_headroom;  // SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 0 until the
 static bool g_hdr_display;    // the display's own HDR flag, before Video > HDR overrides it
 static float sc_hdr_headroom = -1.f;  // the headroom the current swapchain was made with
 static int sc_hdr_display = -1;
+#ifdef __linux__
+static bool g_gamescope_session;  // GAMESCOPE_WAYLAND_DISPLAY or XDG_CURRENT_DESKTOP=gamescope
+static int g_gamescope_wsi_status = HDR_GS_WSI_UNSET;
+static atomic_int g_gamescope_hdr = -1;  // -1: unprobed, 0: no HDR10 ST2084 format, 1: HDR10 ST2084 exposed
+#endif
 
 // ================================================================== instance / device
 static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT type,
@@ -891,6 +897,13 @@ static void create_device(void) {
     // when each frame reached the display (SAVAGEWIND_LOG_PRESENT, tests: "present timing" below)
     bool pwait = getenv("SAVAGEWIND_LOG_PRESENT") && has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
                  has_ext(ep, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+    // NVIDIA Reflex (reflex.c, Video > NVIDIA Reflex): enabled wherever the driver has it (unused it does nothing), so
+    // the setting can be switched in game; it names frames by their present ids
+#ifdef VK_NV_low_latency2
+    bool ll2 = has_ext(ep, ne, VK_NV_LOW_LATENCY_2_EXTENSION_NAME) && has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME);
+#else
+    bool ll2 = false;
+#endif
 
     // features the backend relies on (all present on current desktop drivers)
     VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT fbl_have = {
@@ -1172,21 +1185,28 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR};
     VkPhysicalDevicePresentIdFeaturesKHR pid_have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
                                                      .pNext = &pw_have};
-    if (pwait) {
+    if (pwait || ll2) {
         VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &pid_have};
         vkGetPhysicalDeviceFeatures2(g_vk.phys, &q);
-        pwait = pid_have.presentId && pw_have.presentWait;
+        pwait = pwait && pid_have.presentId && pw_have.presentWait;
+        ll2 = ll2 && pid_have.presentId;
     }
     VkPhysicalDevicePresentWaitFeaturesKHR pw_on = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, .presentWait = VK_TRUE, .pNext = f.pNext};
     VkPhysicalDevicePresentIdFeaturesKHR pid_on = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
-                                                   .presentId = VK_TRUE, .pNext = &pw_on};
-    if (pwait) {
+                                                   .presentId = VK_TRUE, .pNext = pwait ? (void *)&pw_on : f.pNext};
+    if (pwait || ll2) {
         f.pNext = &pid_on;
         ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
-        ext[n_ext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
     }
+    if (pwait) ext[n_ext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+#ifdef VK_NV_low_latency2
+    if (ll2) ext[n_ext++] = VK_NV_LOW_LATENCY_2_EXTENSION_NAME;
+#endif
     g_vk.present_wait = pwait;
+    g_vk.present_id = pwait || ll2;
+    g_vk.low_latency = ll2;
+    LOG("[reflex] NVIDIA Reflex (VK_NV_low_latency2) %s\n", ll2 ? "available" : "not offered by this driver");
     // The draws' depth test enable is dynamic state (Vulkan 1.3 core). Mesa 26.3+ RADV (ccb8eb5c) then gives fragment
     // shaders that write depth a PS epilog, but only sets up its epilog cache when the EXT extendedDynamicState feature
     // is on: without it a draw crashed in radv_shader_part_cache_get (RX 9060 XT, Mesa 27.0-devel). Asked for wherever
@@ -1362,6 +1382,7 @@ static void create_device(void) {
 #endif
     VK_CHECK(vmaCreateAllocator(&ai, &g_vk.vma));
     vram_start();
+    vk_reflex_init();
 
     VkSemaphoreTypeCreateInfo st = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
                                     .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0};
@@ -1837,6 +1858,34 @@ static VkPipeline hdr_pipe;
 static VkDescriptorPool hdr_pool;
 static VkDescriptorSet hdr_sets[8];
 
+static VkSurfaceFormatKHR *query_surface_formats(uint32_t *out_n) {
+    *out_n = 0;
+    if (!g_vk.phys || !g_vk.surface) return NULL;
+    uint32_t nf = 0;
+    if (vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, NULL) != VK_SUCCESS || !nf) return NULL;
+    VkSurfaceFormatKHR *fmts = calloc(nf, sizeof *fmts);
+    if (!fmts) return NULL;
+    VkResult r = vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, fmts);
+    if (r != VK_SUCCESS && r != VK_INCOMPLETE) {
+        free(fmts);
+        return NULL;
+    }
+    *out_n = nf;
+    return fmts;
+}
+
+#ifdef __linux__
+static bool surface_has_hdr10_format(void) {
+    uint32_t nf = 0;
+    VkSurfaceFormatKHR *fmts = query_surface_formats(&nf);
+    if (!fmts) return false;
+    VkSurfaceFormatKHR cands[2];
+    bool found = hdr_collect_swapchain_formats(fmts, nf, cands) > 0;
+    free(fmts);
+    return found;
+}
+#endif
+
 // The Windows HDR calibration profile read at startup, for the peak setting's description.
 #ifdef _WIN32
 static char g_hdr_icc_profile[256];
@@ -1861,8 +1910,20 @@ const char *vk_hdr_icc_description(void) {
         snprintf(desc, sizeof desc,
                  "Display HDR headroom %.2f: %d nits (headroom times 203, the HDR10 reference white). A saved peak is kept.",
                  g_hdr_headroom, peak);
+    } else if (g_gamescope_session) {
+        if (!g_hdr && g_gamescope_wsi_status == HDR_GS_WSI_UNSET)
+            snprintf(desc, sizeof desc,
+                     "Gamescope session: set ENABLE_GAMESCOPE_WSI=1 to enable HDR10. 1000 nits is used until the peak is set.");
+        else if (!g_hdr && (g_gamescope_wsi_status == HDR_GS_WSI_DISABLED ||
+                            g_gamescope_wsi_status == HDR_GS_WSI_DISABLED_BY_FLAG))
+            snprintf(desc, sizeof desc,
+                     "Gamescope session: Gamescope WSI is disabled (ENABLE_GAMESCOPE_WSI=1 is needed for HDR10). 1000 nits is used until the peak is set.");
+        else
+            snprintf(desc, sizeof desc,
+                     "Gamescope session: display peak is not reported here. 1000 nits is used until you set the peak manually.");
     } else if (g_video_driver[0] && strcmp(g_video_driver, "wayland") != 0) {
-        snprintf(desc, sizeof desc, "HDR10 needs a Wayland session (%s has none). 1000 nits is used until the peak is set.",
+        snprintf(desc, sizeof desc,
+                 "HDR10 needs a Wayland or Gamescope session (%s has none). 1000 nits is used until the peak is set.",
                  g_video_driver);
     } else {
         snprintf(desc, sizeof desc,
@@ -1896,6 +1957,21 @@ static bool hdr_wanted(float *white) {
     // reference): that is "unknown", not an SDR white of 80 nits, which came out dim and washed out (KWin, #369). On
     // Windows 1.0 is the real lowest setting of the SDR content brightness slider.
     if (w <= 80) w = 0;
+    bool sdl_hdr_known = SDL_HasProperty(p, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN) || g_hdr_headroom > 0.0f;
+    bool surface_hdr10 = false;
+    if (hdr_linux_should_probe_surface(g_video_driver, g_gamescope_session, display_hdr, sdl_hdr_known, g_cs_ext)) {
+        int cached = atomic_load_explicit(&g_gamescope_hdr, memory_order_acquire);
+        if (cached < 0 && g_vk.phys && g_vk.surface) {
+            cached = surface_has_hdr10_format() ? 1 : 0;
+            atomic_store_explicit(&g_gamescope_hdr, cached, memory_order_release);
+        }
+        surface_hdr10 = cached > 0;
+    }
+    HdrLinuxDecision dec = hdr_linux_session_decide(g_settings.hdr, HDR_AUTO, HDR_ON, HDR_OFF, g_video_driver,
+                                                    g_gamescope_session, display_hdr, surface_hdr10, g_cs_ext);
+    display_hdr = dec.display_hdr;
+    g_hdr_display = dec.display_hdr;
+    on = dec.want_hdr;
     {
         static int logged;
         if (!logged++) {
@@ -1905,18 +1981,26 @@ static bool hdr_wanted(float *white) {
                 SDL_PropertiesID dp = SDL_GetDisplayProperties(display);
                 display_level = SDL_GetBooleanProperty(dp, SDL_PROP_DISPLAY_HDR_ENABLED_BOOLEAN, false);
             }
-            LOG("[hdr] session %s, window HDR %s, display HDR %s, headroom %.2f, colorspace extension %s\n",
-                g_video_driver[0] ? g_video_driver : "unknown", display_hdr ? "on" : "off", display_level ? "on" : "off",
-                g_hdr_headroom, g_cs_ext ? "yes" : "no");
+            if (g_gamescope_session) {
+                LOG("[hdr] session %s (gamescope), window HDR %s, display HDR %s, headroom %.2f, colorspace extension %s, "
+                    "gamescope HDR10 format %s, ENABLE_GAMESCOPE_WSI %s\n",
+                    g_video_driver[0] ? g_video_driver : "unknown", display_hdr ? "on" : "off", display_level ? "on" : "off",
+                    g_hdr_headroom, g_cs_ext ? "yes" : "no", surface_hdr10 ? "yes" : "no",
+                    hdr_linux_gamescope_wsi_name(g_gamescope_wsi_status));
+                if (!surface_hdr10 && g_settings.hdr != HDR_OFF && g_gamescope_wsi_status == HDR_GS_WSI_UNSET)
+                    LOG("[hdr] gamescope session: ENABLE_GAMESCOPE_WSI is not set (set ENABLE_GAMESCOPE_WSI=1 so "
+                        "Gamescope's WSI layer can expose HDR10)\n");
+            } else {
+                LOG("[hdr] session %s, window HDR %s, display HDR %s, headroom %.2f, colorspace extension %s\n",
+                    g_video_driver[0] ? g_video_driver : "unknown", display_hdr ? "on" : "off", display_level ? "on" : "off",
+                    g_hdr_headroom, g_cs_ext ? "yes" : "no");
+            }
         }
     }
-    // HDR10 is the Wayland color description. X11 has no HDR10 swapchain.
-    if (g_video_driver[0] && strcmp(g_video_driver, "wayland") != 0) {
-        if (on) {
-            static int logged;
-            if (!logged++) LOG("[hdr] %s session: HDR10 is not available (Wayland only), SDR\n", g_video_driver);
-        }
-        on = false;
+    // HDR10 requires either a Wayland session or Gamescope's WSI layer. Plain X11 has no HDR10 swapchain.
+    if (dec.blocked_x11) {
+        static int logged;
+        if (!logged++) LOG("[hdr] %s session: HDR10 is not available (Wayland or Gamescope only), SDR\n", g_video_driver);
     } else if (g_settings.hdr_peak_nits <= 0 && display_hdr && g_hdr_headroom > 1.0f) {
         // A saved peak is left alone. 0 is "not set yet", including a headroom that arrives after the first frame.
         int peak = (int)lroundf(g_hdr_headroom * 203.0f);
@@ -1991,12 +2075,13 @@ static void hdr_metadata_send(VkSwapchainKHR sc) {
 // Presets and the peak/game sliders are live, so the HDR metadata has to follow them: re-send it when the values
 // change (a display or compositor that honors MaxCLL would otherwise tone-map against the old peak).
 static void hdr_metadata_tick(VkSwapchainKHR sc) {
-    if (!g_vk.hdr_metadata || !sc) return;
+    if (!g_hdr || !g_vk.hdr_metadata || !sc) return;
+    static VkSwapchainKHR last_sc = VK_NULL_HANDLE;
     static float last_peak = -1.0f, last_game = -1.0f;
     float peak, game, ui;
     vk_hdr_nits(&peak, &game, &ui);
-    if (peak == last_peak && game == last_game) return;
-    last_peak = peak, last_game = game;
+    if (sc == last_sc && peak == last_peak && game == last_game) return;
+    last_sc = sc, last_peak = peak, last_game = game;
     hdr_metadata_send(sc);
 }
 
@@ -2123,32 +2208,20 @@ static void create_swapchain(void) {
     VkExtent2D ext = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : (VkExtent2D){(uint32_t)w, (uint32_t)h};
     if (!ext.width || !ext.height) return;  // minimised
     uint32_t nf = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, NULL);
-    VkSurfaceFormatKHR fmts[64];
-    if (nf > 64) nf = 64;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, fmts);
+    VkSurfaceFormatKHR *fmts = query_surface_formats(&nf);
+    if (!fmts || !nf) FATAL("vkGetPhysicalDeviceSurfaceFormatsKHR: no surface formats\n");
     // scanout shows the bytes the game wrote (see the raw views in the present pass): a UNORM swapchain like Metal's
-    VkSurfaceFormatKHR sf = fmts[0];
+    VkSurfaceFormatKHR sdr_sf = fmts[0];
     for (uint32_t i = 0; i < nf; i++)
-        if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; break; }
-    VkSurfaceFormatKHR draw = sf;  // what the frame is drawn into (the swapchain's format, or the 8-bit images' in HDR)
+        if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+            sdr_sf = fmts[i];
+            break;
+        }
+    VkSurfaceFormatKHR draw = sdr_sf;  // what the frame is drawn into (the swapchain's format, or the 8-bit images' in HDR)
     bool hdr = hdr_wanted(&g_hdr_white), hdr_found = false;
-    for (uint32_t i = 0; hdr && i < nf && !hdr_found; i++)
-        if ((fmts[i].format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || fmts[i].format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) &&
-            fmts[i].colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT && hdr_pipeline(fmts[i].format))
-            sf = fmts[i], hdr_found = true;
-    hdr_failed = hdr && !hdr_found;
-    if (hdr && !hdr_found) {
-#ifdef __linux__
-        if (!strcmp(g_video_driver, "wayland"))
-            LOG("[hdr] Wayland session, HDR wanted, but %s %s offers no HDR10 ST2084 format. Mesa 25.1+ and NVIDIA "
-                "595.58.03+ advertise it; an older NVIDIA driver needs ENABLE_HDR_WSI=1 and the WSI layer. SDR\n",
-                g_driver_name[0] ? g_driver_name : "the Vulkan driver", g_driver_info);
-        else
-#endif
-            LOG("[vk] HDR wanted, but this display offers no HDR10 swapchain format: SDR\n");
-    }
-    if (hdr_found) draw.format = VK_FORMAT_B8G8R8A8_UNORM;
+    VkSurfaceFormatKHR hdr_cands[2];
+    uint32_t n_hdr_cands = hdr ? hdr_collect_swapchain_formats(fmts, nf, hdr_cands) : 0;
+    free(fmts);
     // (+1, and one for each of frame generation's queued frames: present_wait_room; DLSS makes up to 3)
     uint32_t count = caps.minImageCount + 1 + (uint32_t)(vk_dlssg_max_mult() - 1);
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
@@ -2161,13 +2234,18 @@ static void create_swapchain(void) {
     if (g_vk.moltenvk && mode == VK_PRESENT_MODE_FIFO_KHR && g_settings.vsync == VSYNC_FAST && !g_settings.frame_gen &&
         !getenv("SAVAGEWIND_VK_PRESENT"))
         count = caps.minImageCount;
+    VkImageUsageFlags opt_usage = (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) & caps.supportedUsageFlags;
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | opt_usage;
+    VkCompositeAlphaFlagBitsKHR alpha =
+        (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)         ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+      : (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)        ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+      : (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) ? VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR
+                                                                                   : VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
     VkSwapchainCreateInfoKHR ci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_vk.surface, .minImageCount = count,
-        .imageFormat = sf.format, .imageColorSpace = sf.colorSpace, .imageExtent = ext, .imageArrayLayers = 1,
-        .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
-        .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = mode, .clipped = VK_TRUE,
-        .oldSwapchain = old};
+        .imageFormat = sdr_sf.format, .imageColorSpace = sdr_sf.colorSpace, .imageExtent = ext, .imageArrayLayers = 1,
+        .imageUsage = usage, .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
+        .compositeAlpha = alpha, .presentMode = mode, .clipped = VK_TRUE, .oldSwapchain = old};
     // (what decides whether the display can follow the game: the window, the mode, the display's refresh rate)
     SDL_WindowFlags wf = SDL_GetWindowFlags(window);
     const char *kind = !(wf & SDL_WINDOW_FULLSCREEN)   ? "window"
@@ -2176,10 +2254,75 @@ static void create_swapchain(void) {
     LOG("[vk] swapchain %ux%u, %u images, present mode %s (VSync %s; surface has %s), %s, display %.2f Hz\n",
         ext.width, ext.height, count, present_mode_name(mode), present_mode_name(wanted_present_mode()), modes, kind,
         winsize_refresh_rate());
-    VK_CHECK(vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain));
+    // NVIDIA Reflex, or its reports (reflex.c): the swapchain made for them; Off chains nothing
+    bool latency = vk_reflex_latency_wanted();
+#ifdef VK_NV_low_latency2
+    VkSwapchainLatencyCreateInfoNV lci = {.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV, .latencyModeEnable = VK_TRUE};
+    if (latency) ci.pNext = &lci;
+#endif
+    vk_reflex_swapchain(VK_NULL_HANDLE, false);
+    VkSwapchainKHR new_sc = VK_NULL_HANDLE;
+    bool hdr_refused = false;
+    for (uint32_t i = 0; i < n_hdr_cands; i++) {
+        if (!hdr_pipeline(hdr_cands[i].format)) continue;
+        ci.imageFormat = hdr_cands[i].format;
+        ci.imageColorSpace = hdr_cands[i].colorSpace;
+        ci.oldSwapchain = old;
+        VkResult r = vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &new_sc);
+        if (r == VK_SUCCESS) {
+            hdr_found = true;
+            break;
+        }
+        hdr_refused = true;
+        LOG("[hdr] HDR10 swapchain format %d refused (%d); trying fallback\n", (int)hdr_cands[i].format, (int)r);
+        // Vulkan retires oldSwapchain even when vkCreateSwapchainKHR fails (VUID-VkSwapchainCreateInfoKHR-oldSwapchain-01933).
+        if (old) {
+            for (uint32_t k = 0; k < g_vk.sc_count; k++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[k], NULL);
+            g_vk.sc_count = 0;
+            hdr_release();
+            vkDestroySwapchainKHR(g_vk.dev, old, NULL);
+            old = VK_NULL_HANDLE;
+            g_vk.swapchain = VK_NULL_HANDLE;
+        }
+    }
+    if (!hdr_found) {
+        ci.imageFormat = sdr_sf.format;
+        ci.imageColorSpace = sdr_sf.colorSpace;
+        ci.oldSwapchain = old;
+        VK_CHECK(vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &new_sc));
+    }
+    hdr_failed = hdr && !hdr_found;
+    if (hdr && !hdr_found && !hdr_refused) {
+#ifdef __linux__
+        if (g_gamescope_session) {
+            if (g_gamescope_wsi_status == HDR_GS_WSI_UNSET)
+                LOG("[hdr] Gamescope session, HDR wanted, but ENABLE_GAMESCOPE_WSI is not set. Launch with "
+                    "ENABLE_GAMESCOPE_WSI=1 so Gamescope's WSI layer (VK_LAYER_FROG_gamescope_wsi) can expose HDR10. SDR\n");
+            else if (g_gamescope_wsi_status == HDR_GS_WSI_DISABLED || g_gamescope_wsi_status == HDR_GS_WSI_DISABLED_BY_FLAG)
+                LOG("[hdr] Gamescope session, HDR wanted, but Gamescope WSI is disabled (%s). Set ENABLE_GAMESCOPE_WSI=1 "
+                    "(and unset DISABLE_GAMESCOPE_WSI) for HDR10. SDR\n",
+                    hdr_linux_gamescope_wsi_name(g_gamescope_wsi_status));
+            else if (!strcmp(g_video_driver, "wayland"))
+                LOG("[hdr] Gamescope (wayland) session, HDR wanted, but no HDR10 ST2084 format was offered. Gamescope's WSI "
+                    "layer currently exposes HDR10 over XWayland (SDL_VIDEO_DRIVER=x11 with ENABLE_GAMESCOPE_WSI=1); check "
+                    "that HDR is enabled in Gamescope. SDR\n");
+            else
+                LOG("[hdr] Gamescope session, HDR wanted, but no HDR10 ST2084 format was offered. Check that HDR is enabled "
+                    "in Gamescope (--hdr-enabled) and that VK_LAYER_FROG_gamescope_wsi is installed and loaded. SDR\n");
+        } else if (!strcmp(g_video_driver, "wayland")) {
+            LOG("[hdr] Wayland session, HDR wanted, but %s %s offers no HDR10 ST2084 format. Mesa 25.1+ and NVIDIA "
+                "595.58.03+ advertise it; an older NVIDIA driver needs ENABLE_HDR_WSI=1 and the WSI layer. SDR\n",
+                g_driver_name[0] ? g_driver_name : "the Vulkan driver", g_driver_info);
+        } else
+#endif
+            LOG("[vk] HDR wanted, but this display offers no HDR10 swapchain format: SDR\n");
+    }
+    if (hdr_found) draw.format = VK_FORMAT_B8G8R8A8_UNORM;
     for (uint32_t i = 0; i < g_vk.sc_count; i++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
     hdr_release();
     if (old) vkDestroySwapchainKHR(g_vk.dev, old, NULL);
+    g_vk.swapchain = new_sc;
+    vk_reflex_swapchain(g_vk.swapchain, latency);
     g_vk.sc_format = draw.format;
     g_vk.sc_extent = ext;
     g_vk.sc_mode = wanted_present_mode();  // (what was asked: a change of Video > VSync makes it again)
@@ -2207,6 +2350,7 @@ static void create_swapchain(void) {
 #ifdef _WIN32
         else why = "Windows HDR is on for this display";
 #elif defined(__linux__)
+        else if (g_gamescope_session) why = "Gamescope HDR is on for this display";
         else if (!strcmp(g_video_driver, "wayland")) why = "Wayland compositor HDR is on for this display";
 #endif
         LOG("[vk] HDR10 output (%s), SDR white at %.0f nits\n", why, g_hdr_white);
@@ -2223,12 +2367,12 @@ static void hdr_write(VkCommandBuffer cb, uint32_t i);
 // the 99th percentile of how far one is from the median, and the share 2 ms or more off; and present to shown.
 // SAVAGEWIND_PRESENT_CSV=<file> also writes every present there (pt_report).
 #define PT_RING 2048
-static struct { uint64_t call, shown; } pt[PT_RING];
+static struct { uint64_t call, shown, id; } pt[PT_RING];  // (by the presents' count; id: the present id it was given)
 static pthread_mutex_t pt_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pt_cv = PTHREAD_COND_INITIALIZER;
-static uint64_t pt_id;           // the last present's id (1, 2, ...; one sequence across swapchains)
-static uint64_t pt_next;         // the next id the waiter waits for
-static uint64_t pt_from;         // the first id of the current report
+static uint64_t pt_n;            // the presents timed (1, 2, ...; one count across swapchains)
+static uint64_t pt_next;         // the next one the waiter waits for
+static uint64_t pt_from;         // the first one of the current report
 static VkSwapchainKHR pt_sc;     // the swapchain those presents went to (NULL while it is being made again)
 static bool pt_waiting;          // the waiter is inside vkWaitForPresentKHR
 static int pt_every = -1;
@@ -2264,8 +2408,8 @@ static void pt_report(uint64_t last) {
     int n = 0;
     double lat = 0, lat2 = 0;
     int nl = 0;
-    for (uint64_t id = pt_from; id <= last && n < PT_RING; id++, n++) {
-        call[n] = pt[id % PT_RING].call, shown[n] = pt[id % PT_RING].shown;
+    for (uint64_t k = pt_from; k <= last && n < PT_RING; k++, n++) {
+        call[n] = pt[k % PT_RING].call, shown[n] = pt[k % PT_RING].shown;
         if (shown[n] && call[n] && shown[n] >= call[n]) {
             double l = (shown[n] - call[n]) / 1e6;
             lat += l, lat2 += l * l, nl++;
@@ -2293,8 +2437,8 @@ static void *pt_waiter(void *arg) {
     int timeouts = 0;
     pthread_mutex_lock(&pt_m);
     for (;;) {
-        while (!pt_sc || pt_next > pt_id) pthread_cond_wait(&pt_cv, &pt_m);
-        uint64_t id = pt_next;
+        while (!pt_sc || pt_next > pt_n) pthread_cond_wait(&pt_cv, &pt_m);
+        uint64_t k = pt_next, id = pt[k % PT_RING].id;
         VkSwapchainKHR sc = pt_sc;
         pt_waiting = true;
         pthread_mutex_unlock(&pt_m);
@@ -2303,11 +2447,11 @@ static void *pt_waiter(void *arg) {
         pthread_mutex_lock(&pt_m);
         pt_waiting = false;
         pthread_cond_broadcast(&pt_cv);
-        if (sc != pt_sc || id != pt_next) continue;  // (the swapchain was made again meanwhile)
+        if (sc != pt_sc || k != pt_next) continue;  // (the swapchain was made again meanwhile)
         if (r == VK_SUCCESS) {
-            pt[id % PT_RING].shown = now;
+            pt[k % PT_RING].shown = now;
             pt_next++, timeouts = 0;
-            if (id - pt_from + 1 >= (uint64_t)pt_every) pt_report(id);
+            if (k - pt_from + 1 >= (uint64_t)pt_every) pt_report(k);
         } else if (r == VK_TIMEOUT && ++timeouts < 3) {
         } else {  // (a hidden window is never shown: from here on, the presents alone)
             LOG("[present] waiting for present %llu: %d; reporting the presents alone\n", (unsigned long long)id, r);
@@ -2338,8 +2482,12 @@ static void external_limiter(void) {
 // (exit) set before teardown: no present reaches the driver after it (the surface is gone; a present hook would fault)
 static _Atomic bool g_closing;
 
-// vkQueuePresentKHR, timed and given a present id for the waiter when SAVAGEWIND_LOG_PRESENT asks
-static VkResult queue_present(VkQueue q, const VkPresentInfoKHR *info) {
+// vkQueuePresentKHR, timed and given a present id for the waiter when SAVAGEWIND_LOG_PRESENT asks. rid: NVIDIA Reflex's
+// id of the game's frame presented (reflex.c; 0: none, as frame generation's frames). Present ids: Reflex's, and with
+// the present timing one for every present, for the waiter; one increasing sequence (each must be above the last the
+// swapchain had). A Reflex id not above the last one given (more presents in between than its gap of 8) goes without.
+static uint64_t present_id_last;  // (g_vk_queue_lock: every present is made under it)
+static VkResult queue_present(VkQueue q, const VkPresentInfoKHR *info, uint64_t rid) {
     if (atomic_load_explicit(&g_closing, memory_order_acquire))
         return VK_ERROR_OUT_OF_DATE_KHR;  // (exit) stale, as a closed window is
     external_limiter();
@@ -2354,21 +2502,31 @@ static VkResult queue_present(VkQueue q, const VkPresentInfoKHR *info) {
             if (g_vk.present_wait) { pthread_t t; pthread_create(&t, NULL, pt_waiter, NULL); }
         }
     }
-    if (pt_every <= 0) return vkQueuePresentKHR(q, info);
-    pthread_mutex_lock(&pt_m);
-    uint64_t id = ++pt_id;
-    if (!pt_from) pt_from = id;
-    pthread_mutex_unlock(&pt_m);
+    bool timed = pt_every > 0;
+    uint64_t id = rid > present_id_last ? rid : timed && g_vk.present_wait ? present_id_last + 1 : 0;
+    if (id) present_id_last = id;
     VkPresentIdKHR pid = {.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &id};
     VkPresentInfoKHR pi = *info;
-    if (g_vk.present_wait) pi.pNext = &pid;
+    if (id) pi.pNext = &pid;
+    bool mark = id && id == rid;
+    if (mark) vk_reflex_present_marker(info->pSwapchains[0], id, false);
+    if (!timed) {
+        VkResult r = vkQueuePresentKHR(q, &pi);
+        if (mark) vk_reflex_present_marker(info->pSwapchains[0], id, true);
+        return r;
+    }
+    pthread_mutex_lock(&pt_m);
+    uint64_t k = ++pt_n;
+    if (!pt_from) pt_from = k;
+    pthread_mutex_unlock(&pt_m);
     uint64_t t = SDL_GetTicksNS();
     VkResult r = vkQueuePresentKHR(q, &pi);
+    if (mark) vk_reflex_present_marker(info->pSwapchains[0], id, true);
     pthread_mutex_lock(&pt_m);
-    pt[id % PT_RING].call = t, pt[id % PT_RING].shown = 0;
+    pt[k % PT_RING].call = t, pt[k % PT_RING].shown = 0, pt[k % PT_RING].id = id;
     pt_sc = info->pSwapchains[0];
     if (g_vk.present_wait) pthread_cond_broadcast(&pt_cv);
-    else if (id - pt_from + 1 >= (uint64_t)pt_every) pt_report(id);
+    else if (k - pt_from + 1 >= (uint64_t)pt_every) pt_report(k);
     pthread_mutex_unlock(&pt_m);
     return r;
 }
@@ -2379,7 +2537,7 @@ static void pt_retire(void) {
     pthread_mutex_lock(&pt_m);
     pt_sc = VK_NULL_HANDLE;
     while (pt_waiting) pthread_cond_wait(&pt_cv, &pt_m);
-    pt_next = pt_id + 1;
+    pt_next = pt_n + 1;
     pthread_mutex_unlock(&pt_m);
 }
 
@@ -2389,6 +2547,9 @@ static void recreate_swapchain(void) {
     pt_retire();
     rec_drain();
     vkDeviceWaitIdle(g_vk.dev);
+#ifdef __linux__
+    if (g_gamescope_session) atomic_store_explicit(&g_gamescope_hdr, -1, memory_order_release);
+#endif
     create_swapchain();
 }
 
@@ -2408,8 +2569,11 @@ pthread_mutex_t g_vk_queue_lock = PTHREAD_MUTEX_INITIALIZER;  // (vk.h)
 static pthread_mutex_t pres_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pres_cv = PTHREAD_COND_INITIALIZER;
 static pthread_mutex_t sc_lock = PTHREAD_MUTEX_INITIALIZER;
+// (reflex.c) NVIDIA Reflex's calls name the swapchain from the game's threads while acquires and presents have it
+void vk_swapchain_lock(void) { pthread_mutex_lock(&sc_lock); }
+void vk_swapchain_unlock(void) { pthread_mutex_unlock(&sc_lock); }
 enum { PRES_Q = 8 };
-static struct { VkSwapchainKHR sc; VkSemaphore sem; uint32_t img; int kind, pos, n; uint64_t seq; } presq[PRES_Q];
+static struct { VkSwapchainKHR sc; VkSemaphore sem; uint32_t img; int kind, pos, n; uint64_t seq, rid; } presq[PRES_Q];
 static int presq_head, presq_n;  // (pres_m) queued or being presented
 static _Atomic int pres_stale;   // that present said the swapchain is out of date or suboptimal
 // Frame generation (exec.c vk_fg_generate) presents two frames for each the game draws, the generated one, then the
@@ -2473,7 +2637,7 @@ static void *present_thread(void *arg) {
         pthread_mutex_lock(&sc_lock);
         uint64_t tq = SDL_GetTicksNS();
         pthread_mutex_lock(&g_vk_queue_lock);  // (one queue: the recorder submits on it meanwhile)
-        VkResult r = queue_present(g_vk.present_queue, &pi);
+        VkResult r = queue_present(g_vk.present_queue, &pi, q.rid);
         pthread_mutex_unlock(&g_vk_queue_lock);
         tq = SDL_GetTicksNS() - tq;
         pthread_mutex_unlock(&sc_lock);
@@ -2616,8 +2780,11 @@ static VkResult acquire_image(VkSemaphore sem, uint32_t *img) {
         uint64_t tc = SDL_GetTicksNS();
         VkResult r;
         if (acquire_test_timeout()) r = VK_TIMEOUT;
-        else if (!threaded) r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, ACQUIRE_GIVE_UP_NS, sem, VK_NULL_HANDLE, img);
-        else {
+        else if (!threaded) {  // (sc_lock: Reflex's calls, reflex.c; nobody else presents meanwhile)
+            pthread_mutex_lock(&sc_lock);
+            r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, ACQUIRE_GIVE_UP_NS, sem, VK_NULL_HANDLE, img);
+            pthread_mutex_unlock(&sc_lock);
+        } else {
             pthread_mutex_lock(&sc_lock);
             r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, 2000000, sem, VK_NULL_HANDLE, img);
             pthread_mutex_unlock(&sc_lock);
@@ -2636,7 +2803,7 @@ static VkResult acquire_image(VkSemaphore sem, uint32_t *img) {
 // of date or suboptimal is seen at the next one (rec_present_stale), which makes the swapchain again.
 // SAVAGEWIND_VK_PRESENT_RECORDER=0: presents on the calling thread after its submission, as before.
 #define RECP_N 64
-static struct { VkSwapchainKHR sc; VkSemaphore sem; uint32_t img; } recp[RECP_N];
+static struct { VkSwapchainKHR sc; VkSemaphore sem; uint32_t img; uint64_t rid; } recp[RECP_N];
 static unsigned recp_n;
 static _Atomic int rec_present_stale;
 static void rec_present_run(void *arg) {
@@ -2646,7 +2813,7 @@ static void rec_present_run(void *arg) {
                            .swapchainCount = 1, .pSwapchains = &q->sc, .pImageIndices = &q->img};
     pthread_mutex_lock(&sc_lock);
     pthread_mutex_lock(&g_vk_queue_lock);
-    VkResult r = queue_present(g_vk.queue, &pi);
+    VkResult r = queue_present(g_vk.queue, &pi, q->rid);
     pthread_mutex_unlock(&g_vk_queue_lock);
     pthread_mutex_unlock(&sc_lock);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) atomic_store(&rec_present_stale, 1);
@@ -2662,8 +2829,9 @@ static bool present_on_recorder(void) {
 }
 
 // Present window image img once sem is signalled (kind, seq, pos, n: frame generation's group and the frame's
-// submission, see present_wait_turn). Returns false when the swapchain must be made again.
-static bool present_image(uint32_t img, VkSemaphore sem, int kind, uint64_t seq, int pos, int n) {
+// submission, see present_wait_turn; rid: NVIDIA Reflex's id of the game's frame, queue_present). Returns false when
+// the swapchain must be made again.
+static bool present_image(uint32_t img, VkSemaphore sem, int kind, uint64_t seq, int pos, int n, uint64_t rid) {
     if (atomic_load_explicit(&g_closing, memory_order_acquire)) return true;  // (exit) no present after the close
     bool threaded = present_threaded();
     if (!threaded) {
@@ -2674,7 +2842,7 @@ static bool present_image(uint32_t img, VkSemaphore sem, int kind, uint64_t seq,
     }
     if (!threaded && kind == PRES_PLAIN && present_on_recorder()) {
         __typeof__(recp[0]) *q = &recp[recp_n++ % RECP_N];
-        *q = (__typeof__(recp[0])){g_vk.swapchain, sem, img};
+        *q = (__typeof__(recp[0])){g_vk.swapchain, sem, img, rid};
         rec_custom(rec_present_run, q);
         return !atomic_exchange(&rec_present_stale, 0);
     }
@@ -2683,9 +2851,11 @@ static bool present_image(uint32_t img, VkSemaphore sem, int kind, uint64_t seq,
                                .swapchainCount = 1, .pSwapchains = &g_vk.swapchain, .pImageIndices = &img};
         rec_wait_submitted(seq);  // (as present_thread)
         present_wait_turn(kind, seq, pos, n);
+        pthread_mutex_lock(&sc_lock);  // (Reflex's calls, reflex.c)
         pthread_mutex_lock(&g_vk_queue_lock);
-        VkResult r = queue_present(g_vk.queue, &pi);
+        VkResult r = queue_present(g_vk.queue, &pi, rid);
         pthread_mutex_unlock(&g_vk_queue_lock);
+        pthread_mutex_unlock(&sc_lock);
         if (atomic_load_explicit(&g_closing, memory_order_acquire)) return true;  // (exit) the gate's OUT_OF_DATE is not a stale swapchain
         return !(r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR);
     }
@@ -2694,7 +2864,7 @@ static bool present_image(uint32_t img, VkSemaphore sem, int kind, uint64_t seq,
     // (exit) the thread has left, or the gate landed since the check above: nothing would consume it
     if (presq_n == PRES_Q || atomic_load_explicit(&pres_stopping, memory_order_acquire) ||
         atomic_load_explicit(&g_closing, memory_order_acquire)) { pthread_mutex_unlock(&pres_m); return true; }
-    presq[(presq_head + presq_n) % PRES_Q] = (__typeof__(presq[0])){g_vk.swapchain, sem, img, kind, pos, n, seq};
+    presq[(presq_head + presq_n) % PRES_Q] = (__typeof__(presq[0])){g_vk.swapchain, sem, img, kind, pos, n, seq, rid};
     presq_n++;
     pthread_cond_broadcast(&pres_cv);
     pthread_mutex_unlock(&pres_m);
@@ -3006,7 +3176,7 @@ static bool frame_begin(const float clear[4], bool hdr_game) {
     bool hdr_signal = fabsf(g_hdr_headroom - sc_hdr_headroom) > 0.01f || (g_hdr_display ? 1 : 0) != sc_hdr_display;
     if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height ||
         atomic_exchange(&pres_stale, 0) || g_vk.sc_mode != wanted_present_mode() || hdr != (g_hdr || hdr_failed) ||
-        (hdr && hdr_signal))
+        (hdr && hdr_signal) || vk_reflex_swapchain_stale())
         recreate_swapchain();
     if (!g_vk.swapchain) return false;
     static int trace = -1;
@@ -3145,6 +3315,7 @@ static void save_hdr_game_image(VkCommandBuffer cb, VkSpan *out) {
 // End rendering into the window image and present it. shot_path: also save the window image as PNG.
 static int frame_kind;  // (frame generation: PRES_GEN / PRES_AFTER_GEN for the next vk_frame_end's present,
 static int frame_pos = 1, frame_n = 1;  // its place in the group: present_wait_turn)
+static uint64_t frame_rid;  // (NVIDIA Reflex: the game's frame the next vk_frame_end presents, reflex.c; 0: none)
 void vk_frame_end(const char *shot_path) {
     if (!cur_frame.ok) return;
     VkCommandBuffer cb = vk_cmd();
@@ -3163,12 +3334,14 @@ void vk_frame_end(const char *shot_path) {
     uint64_t seq = vk_pending_seq();
     uint64_t ts = SDL_GetTicksNS();
     { SW_ZONE("present/submit"); vk_submit_extra(cur_frame.acquired, done_sem[img], VK_NULL_HANDLE); }
+    if (frame_rid) vk_reflex_submit_end(frame_rid);
     g_present_split[3] += SDL_GetTicksNS() - ts;
     ts = SDL_GetTicksNS();
     bool presented_ok;
-    { SW_ZONE("present/queue_present"); presented_ok = present_image(img, done_sem[img], frame_kind, seq, frame_pos, frame_n); }
+    { SW_ZONE("present/queue_present"); presented_ok = present_image(img, done_sem[img], frame_kind, seq, frame_pos, frame_n, frame_rid); }
     if (!presented_ok) recreate_swapchain();
     frame_kind = PRES_PLAIN, frame_pos = frame_n = 1;
+    frame_rid = 0;
     g_present_split[4] += SDL_GetTicksNS() - ts;
     cur_frame.ok = false;
     cur_frame.menu = false;
@@ -3428,7 +3601,12 @@ static int boot_splash_thread(void *arg) {
 
 static bool window_hidden;  // (made hidden: ui_window_init_hidden) until ui_window_show
 void ui_window_show(void) {
-    if (window && window_hidden && !getenv("SAVAGEWIND_HIDDEN")) SDL_ShowWindow(window);
+    if (window && window_hidden && !getenv("SAVAGEWIND_HIDDEN")) {
+        SDL_ShowWindow(window);
+#ifdef __linux__
+        if (g_gamescope_session) atomic_store_explicit(&g_gamescope_hdr, -1, memory_order_release);
+#endif
+    }
     window_hidden = false;
 }
 
@@ -3438,7 +3616,11 @@ void boot_splash_start(void) {
     if (!getenv("SAVAGEWIND_HIDDEN") && !getenv("SAVAGEWIND_NO_BOOT_SPLASH") && g_settings.boot_picture) {
         gpu_lock();
         boot_splash_open();
+#ifdef __linux__
+        if (!strcmp(g_video_driver, "wayland") || g_gamescope_session) {
+#else
         if (!strcmp(g_video_driver, "wayland")) {
+#endif
             ui_window_show();
             SDL_PumpEvents();
         }
@@ -3579,7 +3761,7 @@ static void collect_ground_copy(TexBackend *b) {
     seq = vk_pending_seq(), pending = true;
 }
 
-static void present_locked(NvnTexture *t) {
+static void present_locked(NvnTexture *t, uint64_t rid) {
     g_last_presented = t;
     TexBackend *b = vk_tex(t, true);
     ctl_present_tex = b;
@@ -3722,6 +3904,7 @@ static void present_locked(NvnTexture *t) {
             cb = vk_cmd();
         }
         { SW_ZONE("present/draw"); vk_present_draw(cb, src, (float)vx, (float)vy, (float)vw, (float)vh, pv); }
+        frame_rid = rid;  // (this vk_frame_end presents the game's frame: Reflex's id, reflex.c)
         if (held)  // (fading into the game's title screen: the boot picture over it, less each frame)
             boot_splash_draw(vk_frame_cmd(), g_vk.sc_extent.width, g_vk.sc_extent.height, boot_alpha);
         static long menu_at = -1;
@@ -4091,6 +4274,11 @@ void ui_window_init(void) {
     atexit(quick_exit_handler);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     settings_load();
+#ifdef __linux__
+    g_gamescope_session = hdr_env_is_gamescope(getenv("GAMESCOPE_WAYLAND_DISPLAY"), getenv("XDG_CURRENT_DESKTOP"));
+    g_gamescope_wsi_status = hdr_linux_gamescope_wsi_status(getenv("ENABLE_GAMESCOPE_WSI"),
+                                                            getenv("DISABLE_GAMESCOPE_WSI"));
+#endif
     { extern void motion_before_sdl_init(void); motion_before_sdl_init(); }  // (hle/motion.c: Steam Input's hidden pads)
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
 #ifndef _WIN32
@@ -4260,9 +4448,11 @@ int ui_run(void) {
 }
 
 // (game threads present while others submit; the window loop re-presents)
-void backend_present(NvnTexture *t) {
+void backend_present(NvnTexture *t) { backend_present_frame(t, 0); }
+// (frame: NVIDIA Reflex's id of the game's frame, reflex.c; 0: none)
+void backend_present_frame(NvnTexture *t, uint64_t frame) {
     gpu_lock();
-    present_locked(t);
+    present_locked(t, frame);
     gpu_unlock();
 }
 

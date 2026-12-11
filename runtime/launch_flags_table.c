@@ -37,9 +37,11 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_COMPANION", LF_KIND_TEXT, LF_GROUP_PLAY, "7777", "Opens the read only connection for companion apps on this port (the start screen switch uses 7777)."},
     {"SAVAGEWIND_COMPAT_CPU", LF_KIND_TEXT, LF_GROUP_PLAY, "1", "Uses the game code for processors without AVX2 and FMA, if it was built."},
     {"SAVAGEWIND_CONSOLE_TEST", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
+    {"SAVAGEWIND_CONTACT_DEBUG", LF_KIND_NUMBER, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_CONTROL", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_COPY_RAW_SRGB", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_CORES", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
+    {"SAVAGEWIND_CREATURE_SCALE", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_CUBE_ALL", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_CUBE_STRICT", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_CVD_SIMULATE", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
@@ -363,6 +365,8 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_RAIN_SPARKLE_BIAS", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_REBOOT_AT", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_REEXEC", LF_KIND_TEXT, LF_GROUP_INTERNAL, "", "Counter for the automatic restart that finds free memory for the game."},
+    {"SAVAGEWIND_REFLEX", LF_KIND_NUMBER, LF_GROUP_PLAY, "1", "NVIDIA Reflex over the Video setting: 0 off, 1 on, 2 on with boost."},
+    {"SAVAGEWIND_REFLEX_STATS", LF_KIND_NUMBER, LF_GROUP_PLAY, "120", "Logs the graphics driver's latency every so many frames (NVIDIA Reflex reports, also with it off)."},
     {"SAVAGEWIND_REVERB_TOGGLE", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_REWARD_CHEST", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_ROMFS_OVERLAY", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
@@ -628,4 +632,4 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_XLATE_VERIFY", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_YAZ0", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
 };
-const int LF_TABLE_N = 624;
+const int LF_TABLE_N = 628;

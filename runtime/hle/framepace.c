@@ -189,6 +189,7 @@ bool framepace_loading_black(void) {
 
 // (pause state 2: the pause menu's pages and the map; 4 is the quick menus over the game)
 bool framepace_menu_ui(void) { return *(uint32_t *)(uintptr_t)PAUSE_STATE == 2; }
+bool framepace_save_load_ui(void) { return (framepace_title_ui() || framepace_menu_ui()) && screen_draws(screen_at(0x38)); }
 bool framepace_map_ui(void) {
     uint64_t screen = screen_at(0x2a);
     int mode = ui_layout_map_mode(screen);
@@ -623,6 +624,10 @@ float rt_snd_frame_floor(void) {
 
 static uint64_t game_frames;  // rt_vfr_update calls: the game's frames (framepace_game_frame)
 uint64_t framepace_game_frame(void) { return __atomic_load_n(&game_frames, __ATOMIC_RELAXED); }
+float framepace_frame_ratio(void) {
+    float r = g_frame_ratio;
+    return r > 0.01f && r <= 4 ? r : 1;
+}
 // Experimental #305: the surf controller can still report contact on the update after takeoff at 120 fps.
 // Removing its previous 11-unit boost then can cancel the jump. Protect takeoff for one console frame, with
 // one impulse only. Lower rates keep the original path. This hypothesis still needs in-game validation.

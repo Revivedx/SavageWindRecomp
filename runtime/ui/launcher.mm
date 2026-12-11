@@ -61,6 +61,7 @@ extern "C" {
 extern "C" bool gamelib_damaged(const char *game_dir);
 #include "game_versions.h"
 #include "dlc_check.h"
+#include "game_file_check.h"
 #include "dlss_fetch.h"
 #include "xess_fetch.h"
 #include "cli.h"
@@ -440,7 +441,15 @@ static bool is_dlc_romfs(const std::string &dir) {
 static void find_game(const std::string &dir, int depth, std::string &exefs, std::string &romfs,
                       std::vector<std::string> &dlc, bool &unusable) {
     if (depth > 4) return;
-    if (exefs.empty() && file_exists(dir + "/main") && file_exists(dir + "/main.npdm")) exefs = dir;
+    // (an ExeFS has only files: one holding a copy of the RomFS as well was taken for the RomFS, "exefs" sorting before
+    // "romfs", and setup said the DLC was merged into the game's romfs folder while romfs/ was fine, #1594)
+    if (file_exists(dir + "/main") && file_exists(dir + "/main.npdm")) {
+        if (exefs.empty()) exefs = dir;
+        if (file_exists(dir + "/System/Version.txt"))
+            fprintf(stderr, "[launcher] %s holds RomFS files as well (System/Version.txt): they are not the game's RomFS\n",
+                    dir.c_str());
+        return;
+    }
     if (is_dlc_romfs(dir)) { dlc.push_back(dir); return; }            // (a DLC's own tree)
     if (romfs.empty() && is_romfs_dir(dir)) { romfs = dir; return; }  // (not searched further: the game's own tree)
     DIR *d = opendir(dir.c_str());
@@ -518,6 +527,52 @@ static bool room_for_build(void) {
     return false;
 }
 
+// The copied game files against a clean dump's sizes and CRC-32s (runtime/game_file_check.h), once per setup, before the
+// game code is built from them: a damaged copy stops here, naming the file, instead of crashing the game later (#1536).
+// Mods never go into these files (the Mods tab, SWMM+ and the HD packs are applied in memory), so only the player's own
+// copy is checked; a mod copied into romfs/ (a Cemu habit) is named as a file the game doesn't have.
+static void check_progress(uint64_t done, uint64_t total) { g_total = total, g_done = done; }
+static bool game_files_intact(void) {
+    std::string id;
+    const GameVersion *v = nso_build_id(g_root + "/exefs/main", &id) ? main_version(id) : NULL;
+    if (!v) return true;  // (check_copied_files says what is wrong with exefs/main)
+    set_job("Checking every game file...");
+    g_done = 0, g_total = 0;
+    char path[600] = "";
+    bool dlc = rt_dlc_check(g_root.c_str()).state == RT_DLC_READY;
+    GfcResult r = gfc_check(g_root.c_str(), v->name, dlc, check_progress, path, sizeof path);
+    for (char *c = path; *c; c++)  // (shown as text: trv fills % in)
+        if (*c == '%' || (unsigned char)*c < 0x20) *c = '?';
+    char head[800];
+    const char *hint;
+    switch (r) {
+    case GFC_OK: case GFC_NO_TABLE: return true;
+    case GFC_DAMAGED:
+        snprintf(head, sizeof head, tr("A game file is damaged: %s"), path);
+        hint = "It isn't the game's own: damaged when the game was dumped or copied, or changed by a mod. Copy that file "
+               "again from your dump (or dump the game again), then choose Set up game files. Mods go in the Mods tab, "
+               "never into the game files.";
+        break;
+    case GFC_MISSING:
+        snprintf(head, sizeof head, tr("Game files are missing: %s"), path);
+        hint = "Your copy lacks some of the game's files (the number in brackets). Extract the game again (version %s, "
+               "with the update applied) and choose that folder.";
+        break;
+    case GFC_EXTRA:
+        snprintf(head, sizeof head, tr("A file that isn't the game's: %s"), path);
+        hint = "Mods go in the Mods tab, never into the game files. Remove that file from the folder you set up from (or "
+               "extract the game again), then choose Set up game files.";
+        break;
+    default:
+        snprintf(head, sizeof head, tr("A game file can't be read: %s"), path);
+        hint = "The disk or an antivirus kept it from being read. Check the disk, add this folder as an exclusion in your "
+               "antivirus, and choose Set up game files.";
+        break;
+    }
+    set_job(head, true, trv(hint));
+    return false;
+}
+
 // Builds the game code from the copied files (a few minutes); false = failed (the job line says so)
 static bool build_game_code(void) {
     if (rt_romfs_dlc_merged((g_root + "/romfs").c_str())) {
@@ -525,6 +580,7 @@ static bool build_game_code(void) {
         set_dlc_merged_failure();
         return false;
     }
+    if (!game_files_intact()) return false;
     int cores = SDL_GetNumLogicalCPUCores(), ram_gb = SDL_GetSystemRAM() / 1024;
     GameBuildOpts o = {build_progress, cores < ram_gb - 2 ? cores : ram_gb - 2 > 1 ? ram_gb - 2 : 1};
     char why[800] = "";
@@ -3501,6 +3557,14 @@ extern "C" void launcher_run(const char *root, int mode) {
                     ImDrawList *fg = ImGui::GetForegroundDrawList();
                     ImVec2 o = ImGui::GetMainViewport()->Pos;
                     fg->AddRectFilled(o, ImVec2(o.x + ds.x, o.y + ds.y), IM_COL32(0, 0, 0, 150));
+                    // (the dimming and the card are only drawn: an empty, see-through window over all of it takes the
+                    //  mouse, the wheel and the controller's cursor, so nothing under it can be pressed until the work ends)
+                    ImGui::SetNextWindowPos(o);
+                    ImGui::SetNextWindowSize(ds);
+                    ImGui::SetNextWindowFocus();
+                    ImGui::Begin("##busy", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                                     ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+                    ImGui::End();
                     float f = test_busy ? 0.42f : extract_progress();
                     // (while the game code is built: what's happening, on whose files - runtime/gamebuild.c)
                     bool recompiling = g_build_frac >= 0, dlc_check = g_dlc_checking;

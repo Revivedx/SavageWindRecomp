@@ -329,6 +329,13 @@ $(B)/inc/smaa_hlsl.inc: third_party/smaa/SMAA.hlsl
 	@mkdir -p $(dir $@)
 	LC_ALL=C tr -d '\r' < $< | LC_ALL=C tr '\200-\377' '?' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' > $@
 $(B)/rt/nvn/smaa_data.o: $(B)/inc/smaa_hlsl.inc
+
+# The game files' sizes and CRC-32s (tools/game_file_hashes.py: hashes only) as C bytes for runtime/game_file_check.c
+$(B)/inc/game_files_%.inc: runtime/data/game_files_%.bin
+	@mkdir -p $(dir $@)
+	od -An -v -tx1 $< | sed -e 's/^ *//' -e 's/  */,0x/g' -e 's/^/0x/' -e 's/$$/,/' > $@
+$(B)/rt/game_file_check.o: $(B)/inc/game_files_1.9.0.inc
+$(B)/rt/game_file_check.o: RTFLAGS += -I$(B)/inc
 $(B)/rt/nvn/smaa_data.o: RTFLAGS += -I$(B)/inc -Ithird_party/smaa/Textures
 
 $(B)/rt/%.o: runtime/%.cpp $(RT_HDRS)
@@ -760,9 +767,9 @@ test-swkbd: $(B)/test_swkbd
 
 # The Wii U / Cemu save importer against tools/botw_save_convert.py: both convert synthetic saves and every output file
 # is compared (no game files needed). With your own: python3 tools/test_save_convert.py --src <profile> --bootup <pack>
-$(B)/test_save_convert: tools/test_save_convert.c runtime/services/save_convert.c runtime/services/save_convert.h runtime/services/archive.c runtime/services/archive.h
+$(B)/test_save_convert: tools/test_save_convert.c runtime/services/save_convert.c runtime/services/save_convert.h runtime/services/archive.c runtime/services/archive.h runtime/update_crypto.c runtime/update_crypto.h runtime/services/formats.c runtime/services/msbt.h
 	@mkdir -p $(B)
-	$(CC) -O1 -std=gnu11 -D_FILE_OFFSET_BITS=64 -Iruntime -o $@ tools/test_save_convert.c runtime/services/archive.c
+	$(CC) -O1 -std=gnu11 -D_FILE_OFFSET_BITS=64 -Iruntime -o $@ tools/test_save_convert.c runtime/services/archive.c runtime/update_crypto.c runtime/services/formats.c
 
 test-save-convert: $(B)/test_save_convert
 	python3 tools/test_save_convert.py --exe $(B)/test_save_convert
@@ -771,9 +778,9 @@ test-save-convert: $(B)/test_save_convert
 
 # Save profiles (runtime/services/save_profiles.c): names, create / copy / rename / delete, the active profile and the
 # legacy `save` folder, on tiny fake folders in a temporary directory (no game files, no real saves)
-$(B)/test_save_profiles: tools/test_save_profiles.c runtime/services/save_profiles.c runtime/services/save_profiles.h runtime/services/save_convert.c runtime/services/save_convert.h runtime/services/archive.c runtime/services/archive.h
+$(B)/test_save_profiles: tools/test_save_profiles.c runtime/services/save_profiles.c runtime/services/save_profiles.h runtime/services/save_convert.c runtime/services/save_convert.h runtime/services/archive.c runtime/services/archive.h runtime/update_crypto.c runtime/update_crypto.h runtime/services/formats.c runtime/services/msbt.h
 	@mkdir -p $(B)
-	$(CC) -O1 -Wall -std=gnu11 -D_FILE_OFFSET_BITS=64 -Iruntime -o $@ tools/test_save_profiles.c runtime/services/save_profiles.c runtime/services/save_convert.c runtime/services/archive.c
+	$(CC) -O1 -Wall -std=gnu11 -D_FILE_OFFSET_BITS=64 -Iruntime -o $@ tools/test_save_profiles.c runtime/services/save_profiles.c runtime/services/save_convert.c runtime/services/archive.c runtime/update_crypto.c runtime/services/formats.c
 
 test-save-profiles: $(B)/test_save_profiles
 	$(B)/test_save_profiles
@@ -830,6 +837,14 @@ $(B)/test_dlc_check: tools/test_dlc_check.c runtime/dlc_check.c runtime/dlc_chec
 
 test-dlc-check: $(B)/test_dlc_check
 	$(B)/test_dlc_check
+
+# runtime/game_file_check.c: the built-in table of the game files' sizes and CRC-32s, and the check's verdicts
+.PHONY: test-game-file-check
+$(B)/test_game_file_check: tools/test_game_file_check.c runtime/game_file_check.c runtime/game_file_check.h $(B)/inc/game_files_1.9.0.inc
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) -Iruntime -I$(B)/inc -o $@ tools/test_game_file_check.c runtime/game_file_check.c -lz -lpthread
+test-game-file-check: $(B)/test_game_file_check
+	cd $(B) && ./test_game_file_check
 
 .PHONY: test-game-file-size test-file-size-cache test-dlc-check
 
@@ -922,6 +937,16 @@ test-bloom-scale: $(B)/test_bloom_scale
 	$(B)/test_bloom_scale
 
 .PHONY: test-bloom-scale
+
+# Linux / Gamescope HDR10 session policy, WSI env classification, and swapchain format preference.
+$(B)/test_hdr_session: tests/test_hdr_session.c runtime/nvn/vulkan/hdr_session.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror $(DEPINC) -o $@ $<
+
+test-hdr-session: $(B)/test_hdr_session
+	$(B)/test_hdr_session
+
+.PHONY: test-hdr-session
 
 # Both patched glide sites call one helper (runtime/hle/framepace.c): compile its exact source with the synthetic
 # fixtures of tests/test_glide_both.c. Run once per option state: the helper caches the option on first call.

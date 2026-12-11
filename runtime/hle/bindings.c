@@ -211,6 +211,30 @@ void bind_reset(int dev) {
     result(5, dev, -1, -1);
 }
 
+void bind_clear_keyboard(void) {
+    for (int i = 0; i < BIND_KEY_COUNT; i++) {
+        if (i == BIND_CONSOLE) continue;
+        g_bind_key[i] = 0;
+        g_bind_key2[i] = 0;
+    }
+    for (int id = 0; id < ACT_COUNT; id++) {
+        act_set(BIND_DEV_KEY, id, ACT_NONE);
+        act_set2(BIND_DEV_KEY, id, ACT_NONE);
+    }
+    LOG("[input] keyboard bindings cleared\n");
+    result(7, BIND_DEV_KEY, -1, -1);
+}
+
+bool bind_keyboard_cleared(void) {
+    for (int i = 0; i < BIND_KEY_COUNT; i++) {
+        if (i == BIND_CONSOLE) continue;
+        if (g_bind_key[i] != 0 || g_bind_key2[i] != 0) return false;
+    }
+    for (int id = 0; id < ACT_COUNT; id++)
+        if (!act_hidden(id) && (g_act_key[id] != ACT_NONE || g_act_key2[id] != ACT_NONE)) return false;
+    return true;
+}
+
 void bind_reset_slot(int slot) {
     if (bind_slot_is_action(slot)) {
         act_set(BIND_DEV_PAD, slot - BIND_ACTION, ACT_FOLLOW);

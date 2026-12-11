@@ -33,22 +33,27 @@ static const Setting settings[] = {
     I(render_scale, 0, RSCALE_COUNT - 1, "50|75|100|125|150|200"),
     I(anisotropy, 0, 4, "game|2x|4x|8x|16x"), I(tex_lod_bias, 0, TEX_LOD_COUNT - 1, "default|sharp|sharper|ultra"), I(sharpening, 0, 10, NULL),
     I(frame_gen, 0, FG_COUNT - 1, "off|fsr3|dlss"), I(frame_gen_mult, FG_MULT_MIN, FG_MULT_MAX, NULL),
+    I(reflex, 0, REFLEX_COUNT - 1, "off|on|boost"),
     F(volume, 0, 2), I(audio_output, 0, AUDIO_OUT_COUNT - 1, "stereo|surround_51|headphones_3d"),
     B(reverb), B(movie_audio), B(mute_unfocused),
-    I(shrine_sensor_volume, 0, 100, NULL), I(music_volume, 0, 100, NULL), B(amiibo_random_uid),
+    I(shrine_sensor_volume, 0, 100, NULL), I(music_volume, 0, 100, NULL), B(unlimited_amiibo),
     I(perf_overlay, 0, PERF_FULL, "off|fps|full"), I(fps_limit, 0, 360, NULL), B(fps_display),
     I(vsync, 0, VSYNC_COUNT - 1, "on|fast|adaptive|off"), B(dpad_move), B(menu_wrap), B(menu_xbox_ab), B(freecam_sticks), B(guide_menu_button),
-    B(controller_unfocused), B(prompts_follow), B(rumble),
+    B(controller_unfocused), B(disable_keyboard), B(prompts_follow), B(rumble),
     I(rumble_strength, RUMBLE_STRENGTH_MIN, RUMBLE_STRENGTH_MAX, NULL),
     {"stick_deadzone[0]", &g_settings.stick_deadzone[0], FLOAT, 0, .5, NULL},
     {"stick_deadzone[1]", &g_settings.stick_deadzone[1], FLOAT, 0, .5, NULL},
     I(rstick_rotation, 0, RSTICK_ROT_COUNT - 1, "off|90|180|270"),
     B(mouse_camera), B(pc_bow), B(custom_cursor), F(mouse_sens, .1, 10), F(mouse_sens_y, .5, 2), B(mouse_invert_y),
     F(motion_sens, .1, 10), I(motion_invert, 0, 3, "off|up_down|left_right|both"),
+    F(shrine_stick_sens, .1, 10), I(shrine_stick_invert, 0, 3, "off|up_down|left_right|both"),
     I(button_icons, 0, ICONS_COUNT - 1, "auto|keyboard|xbox|playstation|nintendo|steamdeck"),
     I(button_layout, 0, BUTTON_LAYOUT_COUNT - 1, "auto|nintendo|swap_ab|xbox|swap_xy|gamecube"),
-    B(async_shaders), B(precompile_shaders), B(dlss_download), B(xess_download), B(quick_sort), B(quick_drop), B(quick_replace_chests), B(quick_replace_ground), B(discord_rpc), B(achievements), B(achievement_rewards), I(ach_popup_style, 0, ACH_POPUP_COUNT - 1, "classic|steam|playstation|xbox"), B(ach_progress_popups), B(manual_reward_claim),
+    B(async_shaders), B(precompile_shaders), B(dlss_download), B(xess_download), B(quick_sort), B(quick_drop), B(quick_replace_chests), B(quick_replace_ground), B(discord_rpc), B(achievements), B(achievement_rewards), B(autosave_achievements), I(ach_popup_style, 0, ACH_POPUP_COUNT - 1, "classic|steam|playstation|xbox"), B(ach_progress_popups), B(manual_reward_claim),
     I(day_cycle_length, DAY_CYCLE_DEFAULT, DAY_CYCLE_MAX, NULL),
+    I(rain_frequency, FORECAST_NORMAL, FORECAST_ALWAYS, "normal|less|more|never|always"),
+    I(storm_frequency, FORECAST_NORMAL, FORECAST_ALWAYS, "normal|less|more|never|always"),
+    I(rain_intensity, RAIN_NORMAL, RAIN_HEAVIER, "normal|lighter|heavier"),
     I(shadow_res, 0, SHADOW_COUNT - 1, "console|high|ultra|extreme|potato"), B(wide_view), B(hud_edges), B(cutscenes_16_9),
     I(hdr, 0, HDR_COUNT - 1, "auto|on|off"), I(hdr_white, 0, 1000, NULL),
     I(hdr_peak_nits, 0, 10000, NULL), I(hdr_game_nits, 0, 1000, NULL), I(hdr_hue, 0, 100, NULL),
@@ -61,10 +66,11 @@ static const Setting settings[] = {
     I(hdr_ui_nits, 0, 1000, NULL),
     I(fov, 50, 200, NULL), I(hud_size, 0, 150, NULL), I(text_size, 85, 150, NULL), B(dynamic_hud),
     B(hud_hide_hearts), B(hud_hide_stamina), B(hud_hide_abilities), B(hud_hide_minimap),
-    B(hud_hide_sensors), B(hud_hide_enemy_bars), B(hud_hide_prompts), B(transparent_gfx_menu),
+    B(hud_hide_sensors), B(hud_hide_enemy_bars), B(hud_hide_awareness), B(hud_hide_prompts), B(hud_hide_master_mode),
+    B(transparent_gfx_menu),
     I(menu_speed, 70, 300, NULL), B(bloom), B(depth_of_field),
     B(map_zoom_blur),
-    B(ambient_occlusion), B(local_lights), B(light_shafts),
+    B(ambient_occlusion), B(finer_ao), I(contact_shadows, 0, 100, NULL), B(local_lights), B(light_shafts),
     B(grass), B(grass_quads), I(grass_distance, 0, GRASS_DIST_COUNT - 1, "auto|potato|original|medium|high"), B(lens_flare), B(tone_mapper), B(fast_fma),I(color_exposure, -20, 20, NULL), I(color_contrast, -50, 50, NULL),
     I(color_saturation, -100, 100, NULL), I(color_temperature, -100, 100, NULL),
     I(color_tint, -100, 100, NULL),
@@ -185,7 +191,8 @@ static void cmd_set(int argc, char **argv, ControlReply *r) {
         control_fail(r, "%s is read-only", s->key); return;
     }
 #ifdef SW_METAL
-    if (is(s, "anisotropy") || is(s, "sharpening") || is(s, "frame_gen") || is(s, "frame_gen_mult") || is(s, "game_fxaa") ||
+    if (is(s, "anisotropy") || is(s, "sharpening") || is(s, "frame_gen") || is(s, "frame_gen_mult") || is(s, "reflex") ||
+        is(s, "game_fxaa") ||
         !strncmp(s->key, "color_", 6) || is(s, "hdr") || is(s, "hdr_white") || is(s, "vsync")) {
         control_fail(r, "%s is not supported by this backend", s->key); return;
     }
@@ -258,6 +265,8 @@ static void cmd_set(int argc, char **argv, ControlReply *r) {
 #endif
     if (s->kind == BOOL) *(bool *)s->value = value != 0;
     else if (s->kind == FLOAT) *(float *)s->value = (float)value;
+    else if (s->value == &g_settings.rain_frequency || s->value == &g_settings.storm_frequency ||
+             s->value == &g_settings.rain_intensity) settings_set_weather_forecast_option(s->value, v);
     else *(int *)s->value = v;
     if (is(s, "hdr_peak_nits") || is(s, "hdr_game_nits") || is(s, "hdr_ui_nits")) hdr_look_init_peak();
     if (is(s, "fullscreen")) menu_request_window_apply();

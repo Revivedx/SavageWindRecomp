@@ -602,7 +602,8 @@ static void finish_measuring_route(uint64_t now_ns, double elapsed_s) {
 
 bool bench_start(const BenchConfig *cfg) {
     if (!cfg) return false;
-    if (framepace_title_ui() || framepace_loading_ui() || framepace_menu_ui()) return false;
+    // (from the pause menu too: the run waits for it to close, bench_frame, #1330)
+    if (framepace_title_ui() || framepace_loading_ui()) return false;
     float pos[3];
     if (!control_tp_link_pos(pos)) return false;
     pthread_mutex_lock(&g_lock);
@@ -629,6 +630,13 @@ void bench_cancel(void) {
         g_pending_cancel = true;
     }
     pthread_mutex_unlock(&g_lock);
+}
+
+bool bench_waiting_for_play(void) {
+    pthread_mutex_lock(&g_lock);
+    bool w = g_pending_start;
+    pthread_mutex_unlock(&g_lock);
+    return w;
 }
 
 bool bench_active(void) {
@@ -678,7 +686,13 @@ void bench_frame(uint64_t frame) {
     g_prev_frame_ns = now;
 
     pthread_mutex_lock(&g_lock);
-    if (g_pending_start) {
+    // A run started from the pause menu waits until the player closes it (the teleport needs play); back to the
+    // title screen instead drops it (#1330)
+    if (g_pending_start && framepace_title_ui()) {
+        g_pending_start = false;
+        LOG("[benchmark] start dropped: back at the title screen\n");
+    }
+    if (g_pending_start && !framepace_menu_ui() && !framepace_loading_ui()) {
         g_pending_start = false;
         g_cancelled_run = false;
         if (control_tp_link_pos(g_orig_pos)) {

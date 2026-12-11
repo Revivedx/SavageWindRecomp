@@ -22,6 +22,7 @@
 #include "ui_theme.h"
 #include "mods_tab.h"
 #include "saves_tab.h"
+#include "../services/save_history_play.h"
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
 #include "console.h"
@@ -115,6 +116,7 @@ static void push(const QEvent &e) {
 
 bool menu_is_open(void) { return g_open.load(); }
 static void set_open(bool open);
+static constexpr int SAVE_HISTORY_PAGE = 16;
 extern "C" void menu_test_close(void) { set_open(false); }  // (SAVAGEWIND_MENU_CLOSE_AT)
 // From the game's thread (the pause menu's Options and Achievements buttons: runtime/ui/game_options.mm
 // rt_pause_button): open the menu on that page; the presenting thread does it (menu_draws)
@@ -136,6 +138,7 @@ void menu_tabs_focus(bool first_tab);
 static void set_open(bool open) {
     if (open == g_open.load()) return;
     if (open) {
+        if (fs_history_play_ready()) menu_open_page(SAVE_HISTORY_PAGE);
         g_ab_swapped_open.store(bind_ab_swapped() || g_settings.menu_xbox_ab);
         g_open_serial.fetch_add(1);
         g_open.store(true);
@@ -283,6 +286,9 @@ static std::atomic<uint64_t> g_notice_until{0};
 static void menu_notice(const char *text, uint64_t ms = 2000) {
     snprintf(g_notice, sizeof g_notice, "%s", text);
     g_notice_until.store(SDL_GetTicks() + ms);
+}
+extern "C" void rt_native_history_bad_checkpoint(void) {
+    menu_notice(tr("The checkpoint could not be loaded."));
 }
 
 #ifndef SW_METAL
@@ -575,7 +581,18 @@ static void style_init(void) { ui_theme_style(ImGui::GetStyle(), 2.0f); }
 // The fonts, with the menu language's glyphs that Latin fonts lack merged in (runtime/ui/i18n.mm); made again when the
 // menu language changes (fonts_follow_language).
 static int g_fonts_lang = -1;
+// The size the fonts are made at, times 1080 p's (#1316): the output's (and Menu text size's) up to 1.5, so a 1440 p or
+// 4K window draws them sharp instead of stretching 1080 p's glyphs; past 1.5 they still scale up (ui_theme_fonts caps
+// its unit at 3 = 1.5x: a CJK fallback any bigger would not fit the atlas). In quarter steps: a window being resized
+// doesn't make them again on every frame.
+static float g_font_bake = 1, g_font_bake_want = 1;
+static float font_bake_for(float scale) {
+    float k = ceilf(scale * 4 - 0.01f) / 4;
+    return k < 1 ? 1 : k > 1.5f ? 1.5f : k;
+}
 static void load_fonts(void) {
+    g_font_bake = g_font_bake_want;
+    const float k = g_font_bake;
     uint32_t icons_generation = glyphs_font_generation();
     ImGuiIO &io = ImGui::GetIO();
     io.Fonts->Clear();
@@ -595,8 +612,8 @@ static void load_fonts(void) {
     for (const char *p : paths) {
         if (FILE *f = fopen(p, "rb")) fclose(f);  // a missing file is an assertion in ImGui, not a NULL return
         else continue;
-        if (!g_font) g_font = add(p, 34, cfg);
-        if (g_font && !g_font_big) { ImFontConfig b = cfg; b.FontNo = 0; g_font_big = add(p, 56, b); }
+        if (!g_font) g_font = add(p, 34 * k, cfg);
+        if (g_font && !g_font_big) { ImFontConfig b = cfg; b.FontNo = 0; g_font_big = add(p, 56 * k, b); }
     }
     const char *mono_paths[] = {"/System/Library/Fonts/Menlo.ttc", "C:/Windows/Fonts/consola.ttf",
                                 "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
@@ -604,20 +621,20 @@ static void load_fonts(void) {
     for (const char *p : mono_paths) {
         if (FILE *f = fopen(p, "rb")) fclose(f);
         else continue;
-        g_font_mono = add(p, 28, cfg);
+        g_font_mono = add(p, 28 * k, cfg);
         if (g_font_mono) break;
     }
     // the menu window itself: SWMM+'s fonts and icons (ui_theme.h), as Savage Wind Configuration, at 1080 p's sizes;
     // the FPS counter, overlays and on-screen keyboard keep the fonts above
     UiFonts ui;
-    if (ui_theme_fonts(io.Fonts, &ui, latin_ext, 2.0f))
+    if (ui_theme_fonts(io.Fonts, &ui, latin_ext, 2.0f * k))
         g_menu_font = ui.body, g_menu_font_semi = ui.semibold, g_menu_font_big = ui.bold;
     else {  // (none of its faces: Fira Sans, shipped)
         char med[1024], semi[1024];
         if (rt_resource("FiraSans-Medium.ttf", "third_party/fonts/FiraSans/FiraSans-Medium.ttf", med, sizeof med) &&
             rt_resource("FiraSans-SemiBold.ttf", "third_party/fonts/FiraSans/FiraSans-SemiBold.ttf", semi, sizeof semi)) {
-            g_menu_font = add(med, 29, cfg);
-            g_menu_font_big = add(semi, 40, cfg);
+            g_menu_font = add(med, 29 * k, cfg);
+            g_menu_font_big = add(semi, 40 * k, cfg);
         }
     }
     // the achievement toasts' title: a book serif in bold (Palatino, Georgia, DejaVu Serif), else Fira's SemiBold
@@ -629,7 +646,7 @@ static void load_fonts(void) {
     for (const char *p : serif) {
         if (FILE *f = fopen(p, "rb")) fclose(f);
         else continue;
-        if ((toast_title = add(p, 56, cfg))) break;
+        if ((toast_title = add(p, 56 * k, cfg))) break;
     }
     if (!g_font) g_font = io.Fonts->AddFontDefault();
     if (!g_font_big) g_font_big = g_font;
@@ -659,7 +676,8 @@ static void fonts_follow_language(void) {
                          g_hint_names != collectibles_names_generation();
     bool need_ach_fonts = g_romfs_dir && !g_ach_game_fonts;  // (the achievement toasts' game fonts: the romfs is there now)
     int current_fonts_gen = ui_lang_generation() * 10007 + ui_dynamic_generation();
-    if (g_fonts_lang == current_fonts_gen && !need_hint_fonts && !icons_changed && !names_changed && !need_ach_fonts) return;
+    if (g_fonts_lang == current_fonts_gen && !need_hint_fonts && !icons_changed && !names_changed && !need_ach_fonts &&
+        g_font_bake == g_font_bake_want) return;
     load_fonts();
 #ifdef SW_METAL
     ImGui_ImplMetal_DestroyFontsTexture();  // (NewFrame makes it again)
@@ -1367,6 +1385,17 @@ static void tab_display(void) {
                              "quarter of the frame rate above (40 or 30 with 120), and the controls answer at that "
                              "rate. Best with a high refresh rate display."))
             g_settings.frame_gen_mult = FG_MULT_MIN + mi;
+        // NVIDIA Reflex (vulkan/reflex.c): greyed where the driver has no VK_NV_low_latency2
+        static const char *const reflexn[] = {"Off", "On", "On + Boost"};
+        std::string reflex_desc = tr("NVIDIA's low latency mode: the game waits at the start of each frame instead of "
+                                     "after it, so what you press reaches the screen sooner, most when the graphics card "
+                                     "is the limit or with frame generation. It can cost a few frames per second and "
+                                     "make frame times less even, most with frame generation, so it is off by default. "
+                                     "On + Boost also keeps the graphics card's clocks up.");
+        if (!reflex_available())
+            reflex_desc += std::string("\n\n") + tr("Your graphics card or driver doesn't offer NVIDIA Reflex.");
+        if (!reflex_available()) opt_disable_next();
+        opt_choice("NVIDIA Reflex", &g_settings.reflex, reflexn, REFLEX_COUNT, REFLEX_OFF, reflex_desc.c_str());
     }
 #endif
     opt_toggle("Asynchronous shaders", &g_settings.async_shaders, true,
@@ -1625,6 +1654,13 @@ static void tab_display(void) {
                "out to the horizon, a little faster.");
     opt_toggle("Ambient occlusion", &g_settings.ambient_occlusion, true, "Soft contact shadows in corners and foliage. "
                "Off: cleaner image, a little faster.");
+    {   // Sun contact shadows (vulkan/contact.c): percent strength; the ini takes any value, the row the nearest of three
+        static const char *const names[3] = {"Off", "50%", "100%"};
+        int cur = g_settings.contact_shadows <= 0 ? 0 : g_settings.contact_shadows < 75 ? 1 : 2;
+        if (opt_choice("Sun contact shadows", &cur, names, 3, 0,
+                       "Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", false))
+            g_settings.contact_shadows = cur == 2 ? 100 : cur == 1 ? 50 : 0;
+    }
     opt_toggle("Grass", &g_settings.grass, true, "Grass blades and ground cover. Off: bare terrain, faster.");
     {
         static const char *const gd_names[GRASS_DIST_COUNT] = {"Follow draw distance", "Potato", "Original", "Medium", "High"};
@@ -1734,6 +1770,7 @@ static void hud_rows(void) {
                "Hides the Sheikah Sensor, sound meter, temperature gauge, weather and clock.");
     opt_toggle("Hide enemy health bars", &g_settings.hud_hide_enemy_bars, false, "Hides enemy health bars.");
     opt_toggle("Hide action prompts", &g_settings.hud_hide_prompts, false, "Hides the on-screen button prompts during play.");
+    opt_toggle("Hide Master Mode emblem", &g_settings.hud_hide_master_mode, false, "Hides the triforce emblem Master Mode shows on the HUD.");
 }
 
 static int64_t current_play_seconds(void) {
@@ -1984,8 +2021,12 @@ static void tab_amiibo(void) {
     char desc[1400];
     snprintf(desc, sizeof desc, tr("The figure the game's reader finds when it looks for an amiibo (the amiibo rune). None: it finds no figure. The figures are the dumps (.bin) in the folder %s."), amiibo_folder());
     opt_action("On the reader", cur ? cur->name : tr("None"), desc);
-    opt_toggle("Randomize amiibo UID", &g_settings.amiibo_random_uid, false,
-               "Gives the figure on the reader a fresh serial number on every scan so it can be used more than once a day.");
+    if (cur && amiibo_area_exists(cur) &&
+        opt_action("Reset saved figure data", tr("Reset"),
+                   "Clears Savage Wind's saved copy of this figure's game data so the next scan reads it from the dump again (for example, Wolf Link's 20 hearts after adding key_retail.bin). Your dump file is not touched."))
+        amiibo_area_reset(cur);
+    opt_toggle("Unlimited amiibo usage", &g_settings.unlimited_amiibo, false,
+               "Scan the same amiibo as many times as you like in one day.");
     auto choose = [](int i) {
         char key[256] = "";
         if (i >= 0) amiibo_key(i, key, sizeof key);
@@ -2445,6 +2486,7 @@ static void tab_about(void) {
 RT_ON_RESET(menu_reset) {
     set_open(false);
     g_open_serial.fetch_add(1);
+    saves_tab_unload();
     g_kbd = 0;
     osk_cancel();
     pthread_mutex_lock(&q_lock);
@@ -3167,6 +3209,7 @@ static const char *page_name(int id) {
     case 1: return "Audio";
     case 2: return "Language";
     case 3: return "Saves";
+    case SAVE_HISTORY_PAGE: return "Save History";
     case 4: return "amiibo";
     case 14: return "Gameplay";
     case 8: return "Controls";
@@ -3196,6 +3239,7 @@ int menu_settings_pages(UiNavPage *out, int max) {
 static int game_pages(UiNavPage *out) {
     int n = 0;
     out[n++] = {12, "Mods", ICON_PUZZLE, 0, true};
+    if (fs_history_play_available()) out[n++] = {SAVE_HISTORY_PAGE, "Save History", ICON_FOLDER, 0, true};
     out[n++] = {13, "Achievements", ICON_TROPHY, 0, true};  // (runtime/ui/achievements_ui.mm)
     out[n++] = {15, "Benchmark", ICON_SLIDERS, 0, true};    // (runtime/ui/benchmark_ui.mm)
     // (Cheats, Teleport: only when started with -dev or SAVAGEWIND_DEV=1: cheats are developer mode, as the
@@ -3220,6 +3264,9 @@ static void page_body(int id, float scale, bool in_game) {
     case 1: tab_audio(); break;
     case 2: tab_language(in_game); break;
     case 3: saves_tab_draw(); break;
+    case SAVE_HISTORY_PAGE:
+        if (saves_history_play_draw()) set_open(false);
+        break;
     case 4: tab_amiibo(); break;
     case 14: tab_gameplay(); break;
     case 8: tab_about(); break;
@@ -3400,8 +3447,8 @@ static void quick_inventory_hint_draw(const ImGuiIO &io) {
     struct Prompt { const char *label, *icon; int binding; bool enabled; } prompts[3];
     int count = 0;
     if (drop >= 4) prompts[count++] = {tr("Replace"), "\xee\x81\x80", BIND_A, drop == 5 || drop == 7};
-    if (drop == 1 || drop == 2) prompts[count++] = {tr("Drop"), "\xee\x81\x83", BIND_Y, drop == 2};
-    if (quick_inventory_sort_hint()) prompts[count++] = {tr("Sort"), "\xee\x81\x82", BIND_X, true};
+    if (drop == 1 || drop == 2) prompts[count++] = {tr("Drop"), "\xee\x81\x82", BIND_X, drop == 2};  // (#1458)
+    if (quick_inventory_sort_hint()) prompts[count++] = {tr("Sort"), "\xee\x81\x83", BIND_Y, true};
     if (drop) prompts[count++] = {tr("Back"), "\xee\x81\x81", BIND_B, true};
     ImFont *fonts[3];
     ImVec2 text[3], key[3];
@@ -3538,7 +3585,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     int text_pct = g_settings.menu_text_size >= 80 && g_settings.menu_text_size <= 150 ? g_settings.menu_text_size : 100;
     float scale = (float)(th / 1080.0) * (text_pct / 100.0f);
     if (scale < 0.45f) scale = 0.45f;
-    io.FontGlobalScale = scale;
+    g_font_bake_want = font_bake_for(scale);  // (fonts_follow_language makes them again at that size, #1316)
 
 #ifdef SW_METAL
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -3556,6 +3603,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         style_scale = scale;
     }
     fonts_follow_language();
+    io.FontGlobalScale = scale / g_font_bake;  // (the fonts are made at g_font_bake times 1080 p's sizes)
 #ifdef SW_METAL
     ImGui_ImplMetal_NewFrame(rp);
 #else

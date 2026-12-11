@@ -1478,7 +1478,8 @@ Pendiente:
      del sistema (Leelawadee UI, Tahoma). ImGui no posiciona marcas combinantes con GPOS: las vocales y tonos de
      Noto Sans Thai tienen avance 0 y caen sobre la letra anterior, que se lee bien en los tamaños del menú.
      Dentro del juego, las páginas de Opciones se dibujan con la fuente tailandesa del propio juego.
-     El hebreo (`he`) no es un idioma de texto del juego: solo `SAVAGEWIND_MENU_LANG=he` lo elige. Se escribe de
+     El hebreo (`he`) no es un idioma de texto del juego: con `Text` en `Auto` sigue el idioma del sistema
+     (`language_menu_code`), o se fuerza con `SAVAGEWIND_MENU_LANG=he`. Se escribe de
      derecha a izquierda: sus textos están en orden lógico (el de lectura) y cada línea se dibuja en orden visual,
      con un subconjunto del algoritmo bidireccional de Unicode (`ui_visual_order` / `visual_line` en `i18n.mm`:
      los tramos latinos y los números conservan su orden, el resto se invierte y los paréntesis se reflejan).
@@ -1487,7 +1488,8 @@ Pendiente:
      disposición de los menús no se refleja. Las páginas de Opciones del juego reciben cada línea ya reordenada
      (`put_text`) y necesitan una fuente del juego con hebreo. Fuente: Noto Sans Hebrew Medium (OFL,
      `third_party/fonts/NotoSansHebrew`), y si falta, la del sistema (Segoe UI, Arial).
-     El turco (`tr`) tampoco es un idioma de texto del juego: solo `SAVAGEWIND_MENU_LANG=tr` lo elige (los glifos
+     El turco (`tr`) tampoco es un idioma de texto del juego: con `Text` en `Auto` sigue el idioma del sistema
+     (`language_menu_code`), o se fuerza con `SAVAGEWIND_MENU_LANG=tr` (los glifos
      de Latin Extended-A y las mayúsculas `i` -> `İ`, `ı` -> `I` ya vienen en Fira Sans e `i18n.mm`).
    - Ajustes dentro del juego (2026-10-18): la pantalla Ajustes del propio juego (pausa > Sistema > Ajustes, u
      Opciones en el menú del título) lleva las páginas de Savage Wind y sustituye al overlay en el juego (F1, Esc y el
@@ -2107,6 +2109,76 @@ Quality, PR #111), frame rate 60: 30 drawn + 30 generated; Riverside Stable, tur
   a real display. On a PC where the NVIDIA app's DLSS override is on, NGX loads the app's DLL
   (`C:\ProgramData\NVIDIA\NGX\models\dlssg`) instead of the one next to the game.
 
+## NVIDIA Reflex
+
+Video > NVIDIA Reflex (`reflex = 0|1|2`: Off, On, On + Boost; Off by default) is NVIDIA's low latency mode, through the
+Vulkan extension `VK_NV_low_latency2`, written from the Vulkan specification (`runtime/nvn/vulkan/reflex.c`; nothing of
+NVIDIA's SDK). The row is greyed where the driver has no such extension (AMD, Intel, macOS, old NVIDIA drivers).
+
+**Where the sleep sits.** The game's render thread presents (`nvnQueuePresentTexture`) and only then lets the next
+frame begin; the frame's command lists are translated on the queue thread, submitted by the recorder and drawn while
+the game goes on. Without Reflex a frame made early waits in `present_pace` for its turn on the frame rate's grid,
+after the game made it, and with the GPU the slower side frames wait in that line. With Reflex on, the present is
+queued at once and the render thread calls the driver's sleep (`vkLatencySleepNV`) right after it, before the next
+frame starts: the driver holds the frame's start until it reaches a free GPU, and no sooner than its minimum interval
+after the last one, which is `framepace_period_ns()` (the drawn frame's: the menus, the 30 fps cap and frame
+generation's 1 / (n + 1) are followed as the pacer follows them). `present_pace` keeps its grid for the game's clock
+(`framepace_presented`) without waiting: a present within a period of the grid steps the clock by the period, as
+before; one further off starts the grid again. On + Boost also sets `lowLatencyBoost` (the GPU's clocks kept up).
+
+**Frames and markers.** Each frame the game draws gets an id (a multiple of 8) at its start. It goes with the frame's
+command lists and present through the submission queue (`objects.c` `QOp.frame`), on its submissions
+(`VkLatencySubmissionPresentIdNV`, `record.c`) and its present (`VkPresentIdKHR`, `device.c` `queue_present`), and the
+markers name it: simulation start and end on the render thread, render submit start and end on the queue thread,
+present start and end where it is presented. Frame generation's frames are presented without one. With
+`SAVAGEWIND_LOG_PRESENT` every present gets an id from the same increasing sequence (the gap of 8 leaves room), and
+the timing's waiter waits for the ids given. The swapchain is made with `VkSwapchainLatencyCreateInfoNV` while Reflex
+or its reports are on, and made again when that changes; the sleep mode is set again on every new swapchain and when
+the mode or the interval changes.
+
+**Off.** No call to the extension, and nothing chained to the swapchain, the submissions or the presents; the log
+says `[reflex] off` (or `not available`). The device enables the extension, with `VK_KHR_present_id`, wherever the
+driver has it, so the row can be switched in game; unused, it does nothing.
+
+**Tests.** `SAVAGEWIND_REFLEX=0|1|2` overrides the setting; the control endpoint's `set reflex off|on|boost` changes
+it live. `SAVAGEWIND_REFLEX_STATS=<frames>`: the markers and the driver's reports (`vkGetLatencyTimingsNV`) with Reflex
+off too, and every <frames> drawn frames a `[reflex]` line: frames reported, how many with all six markers, the mean
+and 99th percentile of simulation start to present end and to the end of the frame's GPU work.
+
+**Measured** (2026-12-02, RTX 4080 SUPER, driver 616.92, Windows 11, borderless 3840x2160 at 60 Hz, VSync Fast, DLSS
+Quality; Kakariko Village, Link standing, the camera still; two runs of 60 s per case, off and on alternated; latency
+from the driver's reports, `SAVAGEWIND_REFLEX_STATS=120` in both; the frame columns from `frametrace`):
+
+| Case | Reflex | fps | 1 % low | frames over 25 ms | p99 | simulation start to GPU end, mean (p99) |
+|---|---|---|---|---|---|---|
+| frame rate 60 | Off | 59.9 | 58.5 | 3 | 17.1 ms | 33.6 ms (34.0) |
+| | On | 60.0 | 54.9 | 2 | 18.2 ms | 26.0 ms (27.4) |
+| no limit (~186 fps, the CPU's limit) | Off | 185.9 | 137.5 | 11 | 7.3 ms | 18.5 ms (20.6) |
+| | On | 187.0 | 144.2 | 11 | 6.9 ms | 17.8 ms (20.3) |
+| no limit, upscaler Off, render scale 200 % (GPU 97 %) | Off | 106.5 | 94.7 | 5 | 10.6 ms | 37.3 ms (37.9) |
+| | On | 105.7 | 88.3 | 9 | 11.3 ms | 23.4 ms (24.1) |
+| DLSS frame generation 2x, 120 (60 drawn) | Off | 60.0 | 58.6 | 2 | 17.1 ms | 35.8 ms (36.2) |
+| | On | 60.0 | 55.1 | 4 | 18.2 ms | 31.1 ms (35.8) |
+
+Reflex takes 7.6 ms off at 60, 13.9 ms when the GPU is the limit and 4.7 ms with frame generation (the drawn frames'
+latency), and next to nothing when the CPU is the limit. The cost is in the evenness: in those three cases the 1 % low
+and 99th percentile frame times are 0.7 to 1.3 ms longer (the frame's start follows the driver's sleep, no longer the
+pacer's grid). In fps that is 3.5 to 6.4 off the 1 % low at these rates, and more at high frame rates, where 1 ms is a
+larger share of a frame (17.5 fps at ~180 fps, GPU-limited, on the final build below). So it stays off by default.
+Video memory is the same.
+
+The table is from the build before the last code change, which only made the Reflex calls take the swapchain's lock
+(the validation layer's threading check). The final build gave the same picture, at 2560x1440 (latency mean; 1 % low;
+p99 frame time; Off -> On): at 60, 33.6 -> 26.2 ms; 58.3 -> 54.3 fps; 17.2 -> 18.4 ms. GPU-limited (upscaler Off,
+render scale 200 %, ~182 fps): 21.6 -> 15.7 ms; 146.1 -> 128.6 fps; 6.8 -> 7.8 ms; frames over 25 ms 5 -> 9. With frame
+generation: 35.9 -> 31.4 ms; 58.7 -> 54.6 fps; 17.0 -> 18.3 ms. CPU-limited (~187 fps): 17.2 -> 17.2 ms; 140.6 -> 140.8
+fps; 7.1 -> 7.1 ms.
+
+Frame rate 30, 60, 90 and 120 with Reflex on (final build): `frames 10` 30.00, 59.98, 90.00, 119.97; the game's clock
+ran 0.9995 to 1.0013 game hours a minute with it on and 0.9995 to 1.0005 off (the clock unfrozen for 50 s at each
+rate). All frames reported had their six markers (99 % of the frames drawn: the last of each report is still in
+flight).
+
 ## Colour grading (Options > Colour)
 
 Options > Colour (the game's own Options screen; also the F1 menu's Video tab, section Colour) grades the 3D image:
@@ -2152,6 +2224,45 @@ one view with `SAVAGEWIND_WINDOW_SHOT_AT`. Checked hidden: neutral, each preset,
 1707 x 960 -> 2560 x 1440), with FSR 3 frame generation (generated and real frames graded alike) and with HDR10 on
 (hidden runs on the test PC are HDR10; the shots are the SDR image before the HDR pass, so the PQ output itself was
 not looked at on a display).
+
+## Sun contact shadows (Video > Advanced)
+
+Video > Advanced > Sun contact shadows (ini `contact_shadows`, percent strength 0-100, the row offers Off, 50 % and
+100 %; default 0, off) adds the small sun shadows where things touch, which the sun's shadow cascades (896 texels
+across tens of metres) are too coarse for: under Link's feet and gear, between stones, under props. It is the
+screen-space step of [research/ray-tracing.md](research/ray-tracing.md) ("Fase 0.5"): no ray tracing hardware, any
+GPU. With Ray-traced shadows on it works the same, on top of the traced mask (whose 50 cm + 1 % start,
+`SAVAGEWIND_RT_TMIN`, gives up the shortest contact shadows). Applied live; no quality preset changes it.
+
+**Where.** `runtime/nvn/vulkan/contact.c`, called from `exec.c` before each draw's pass begins (`contact_draw`) and
+before dispatches and copies (`contact_flush`). From the bound targets it notes, each frame, the G-buffer (6 colour
+targets at the scene's size, the first RGBA8, the sixth the B10G11R11 light buffer, over a D32F depth), then the first
+pass at half that size with 6 targets whose sixth is RGBA8: the sun shadow mask, red = the sun's visibility (1 in the
+sun, 0 in the cascades' shadow and under cover), and then the lighting composite (the light buffer as the only target,
+over a depth of its size). At the first draw after the composite, a full-screen draw blends `dst * k` into the light
+buffer, so fog, water, effects, the sky and the post-processing come after it untouched. Nothing runs at 0: no pass is
+recorded and no pipeline is made.
+
+**The march.** Each pixel within 80 m that the mask calls sunlit and whose surface (normal from the depth) faces the
+sun steps 16 times toward the sun (0.6 m at 10 m, from 0.24 m up close to 1.8 m far off, an interleaved-gradient-noise
+start) through the depth, linearized with the camera block's own depth terms. It is in a contact shadow when the ray
+stays 2 cm + 0.2 % to 10 cm + 0.6 % of the distance behind what the depth holds there for 8 cm and two steps at least;
+a nearer start shadows more, the strength scales it, it fades out from 40 to 80 m and takes at most 60 % of the colour.
+Grass: blades are in the scene's depth, so a blade pixel (neighbours about 1.5 cm away on one axis both well behind
+it) is not darkened, and the 8 cm rule keeps a blade from shadowing the blades behind it (with two steps alone, 3 cm
+near the camera, the tall grass of the fields got dark strokes: about 6 % of a grass view's pixels in debug view 1,
+2.5 % with the 8 cm rule).
+
+**Camera.** The composite's fragment constant buffer c3 (0x920 bytes, the scene camera's block): the projection's x and
+y scales (rows 7.x, 8.y), its depth terms (row 9.zw: clip z = A z + B, clip w = -z), near and far (row 14.xy; the game
+moves the near plane, from 0.1 to 1 in the test runs), and row 44.xyz, the first sun cascade's depth axis in view
+space, whose negation points toward the sun. The cascades bind a block of that size too; only a far plane past 10001 is
+the world camera's. The startup log has one `[contact]` line with the scene, depth and mask sizes and formats, the sun
+direction and the near and far planes; a composite without that block is logged once and skipped.
+
+**Debug.** `SAVAGEWIND_CONTACT_DEBUG` (read at the start): 1 the shadow factor in grey, 2 the sun mask's visibility, 3
+the distance (white from 40 m), written into the light buffer instead of the picture (so fog and the post-processing
+still come over them).
 
 ## Audio
 

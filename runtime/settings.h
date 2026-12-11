@@ -80,6 +80,9 @@ enum { FG_OFF = 0, FG_FSR3 = 1, FG_DLSS = 2, FG_COUNT };
 // makes that many; FSR 3: 2x)
 #define FG_MULT_MIN 2
 #define FG_MULT_MAX 4
+// Video > NVIDIA Reflex (vulkan/reflex.c, VK_NV_low_latency2): the driver's low latency mode; Boost also keeps the
+// GPU's clocks up
+enum { REFLEX_OFF = 0, REFLEX_ON = 1, REFLEX_BOOST = 2, REFLEX_COUNT };
 // Video > Fullscreen mode (runtime/window_size.c winsize_apply): Automatic is borderless at the desktop's size and the
 // display's own mode at any other size it has; Borderless never changes the display's mode (another size is scaled to
 // the screen); Exclusive always uses a display mode (the desktop's size too, at its highest refresh rate)
@@ -97,6 +100,9 @@ enum { START_PICTURE_ART, START_PICTURE_SCREENSHOT, START_PICTURE_SAVE, START_PI
 // Gameplay > Dialogue text speed (runtime/pc_cursor.c): speed at which dialogue text appears during conversations
 enum { TEXT_SPEED_NORMAL = 0, TEXT_SPEED_FAST = 1, TEXT_SPEED_INSTANT = 2, TEXT_SPEED_COUNT = 3 };
 enum { DAY_CYCLE_DEFAULT = 1, DAY_CYCLE_MAX = 4 };
+enum { FORECAST_NORMAL, FORECAST_LESS, FORECAST_MORE, FORECAST_NEVER, FORECAST_ALWAYS, FORECAST_FREQUENCY_COUNT };
+enum { FORECAST_REFRESH_PENDING = 1u << 16 };
+enum { RAIN_NORMAL, RAIN_LIGHTER, RAIN_HEAVIER, RAIN_INTENSITY_COUNT };
 
 // Video > Stars (maxwell/translate.c maxwell_stars): the game's own, then brighter and bigger
 enum { STARS_ORIGINAL, STARS_BRIGHT, STARS_BRIGHTER, STARS_BRIGHTEST, STARS_COUNT };
@@ -130,6 +136,7 @@ typedef struct {
     int sharpening;      // AMD CAS sharpening of the 3D image, 0 (off) .. 10 (100%) (vulkan/exec.c scene_post)
     int frame_gen;       // FG_*: frame generation, a frame made between each two the game draws
     int frame_gen_mult;  // FG_MULT_MIN..FG_MULT_MAX: frames on screen for each drawn (DLSS's multi frame generation)
+    int reflex;          // REFLEX_*: NVIDIA Reflex, Off by default (it can cost smoothness, most with frame generation)
     float volume;        // master volume, 1 = 100%
     int audio_output;    // AUDIO_OUT_*: Stereo, Surround 5.1, or 3D Headphones
     bool reverb;         // room reverb effect
@@ -138,7 +145,7 @@ typedef struct {
     int shrine_sensor_volume; // Sheikah sensor volume: 0% (mute) .. 100% (normal)
     int music_volume;         // the game's music: 0% (off) .. 100% (normal); effects and voices keep theirs (music_volume.c)
     char amiibo_reader[128]; // the figure on the virtual reader: its dump as "<series>/<name>" ("": none; runtime/amiibo.h)
-    bool amiibo_random_uid;  // give the figure a fresh tag UID on each scan (unlimited daily uses)
+    bool unlimited_amiibo;   // the once-a-day limit per figure doesn't apply (the figure keeps its own UID)
     int perf_overlay;    // PERF_*: the performance overlay (F10 cycles it)
     int fps_limit;       // frame rate, frames per second (FPS_CHOICES; 0: no limit)
     bool fps_display;    // Frame rate > Match display: fps_limit follows the display (settings_fps_for_display)
@@ -148,10 +155,13 @@ typedef struct {
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
     bool guide_menu_button; // controller's Guide / Home button opens the Savage Wind menu (ui/menu.mm)
     bool controller_unfocused; // Controls: the controller keeps working with the window in the background (hle/input.c)
+    bool disable_keyboard;     // Controls: ignore keyboard gameplay inputs for controller-only play (hle/input.c)
     int gpu;             // Vulkan adapter index from the startup log; -1: automatic (restart required)
     bool quick_replace_chests;  // native full-inventory replacement when opening chests (1.9.0)
     bool quick_replace_ground;  // native full-inventory replacement for loose/ground equipment (1.9.0)
     int day_cycle_length; // multiple of the original 24-minute day/night cycle
+    int rain_frequency, storm_frequency;  // FORECAST_*
+    int rain_intensity;                   // RAIN_*
     bool quick_drop;      // native dropping from the quick equipment selector
     bool quick_sort;      // native sorting in the quick equipment selector
     bool menu_wrap;      // the game's menus wrap around: past the last button to the first (runtime/menu_wrap.c)
@@ -165,6 +175,7 @@ typedef struct {
     bool ach_progress_popups;  // show incremental progress pop-ups for multi-step achievements (achievements_ui.mm)
     bool manual_reward_claim;  // claim unlocked achievement rewards manually from the Achievements tab (achievements_rewards.c)
     bool achievement_rewards; // Options > Gameplay > Achievement rewards: some achievements reward the player.
+    bool autosave_achievements; // Options > Gameplay > Autosave after an achievement (achievements_autosave.c, #1275)
     bool dpad_move;      // the d-pad (and arrow keys) also act as the left stick while it is at rest
     bool stick_cam_on;   // Controls > Controller camera speed: stick_cam_x and _y apply (off: the game's own speed)
     int stick_cam_x, stick_cam_y;  // the right stick's camera speed, left and right / up and down, percent of the game's
@@ -183,6 +194,8 @@ typedef struct {
     float motion_sens;   // motion controls: how far turning the controller turns the aim, 1 = 100%
     int motion_invert;   // MOTION_INVERT_* bits: turning the controller up / down, left / right goes the other way
     float motion_sens_y; // vertical motion aiming, a fraction of motion_sens (1: the same as horizontal)
+    float shrine_stick_sens;  // the sticks tilting a shrine apparatus (motion.c motion_dualstick), 1 = 100 degrees a second (#1383)
+    int shrine_stick_invert;  // MOTION_INVERT_* bits for those sticks: up / down, left / right the other way (#1383)
     int motion_source;   // MOTION_SOURCE_*: where the motion comes from (Automatic: the controller, then the fallbacks)
     bool motion_lean;    // leaning the controller left / right (a steering wheel) also turns the aim
     char motion_dsu_axes[32];  // DSU server axes as the game takes them ("pitch yaw roll"; a name per slot, - flips it)
@@ -247,7 +260,9 @@ typedef struct {
     bool hud_hide_minimap;
     bool hud_hide_sensors;
     bool hud_hide_enemy_bars;
+    bool hud_hide_awareness;
     bool hud_hide_prompts;
+    bool hud_hide_master_mode;  // Master Mode's triforce emblem (MainScreen_00 N_ProMode_00, #1391)
     bool transparent_gfx_menu;  // keep the game visible behind the F1 menu on the Video page (ui/menu.mm)
     int menu_speed;      // menu cursor and UI animation speed, percent (MENU_SPEED_CHOICES, runtime/hle/framepace.c)
     int draw_distance;   // DRAWDIST_*: how far placed actors are kept (runtime/draw_distance.c)
@@ -256,6 +271,8 @@ typedef struct {
     bool bloom;             // the glow around bright light (off: its draws clear their images: vulkan/exec.c)
     bool depth_of_field;    // the distance blur over far pixels (off: its draw is skipped: vulkan/exec.c)
     bool ambient_occlusion; // quarter-res HBAO contact shadows (off: AO + blur cleared to 1.0: vulkan/exec.c)
+    bool finer_ao;          // screen-space horizon-based AO (GTAO) over scene depth (vulkan/exec.c, off by default)
+    int contact_shadows;    // sun contact shadows after the lighting, percent strength 0-100 (0: off; vulkan/contact.c)
     bool local_lights;      // the light of lamps, torches and fires on their surroundings (off: skipped: vulkan/exec.c)
     bool light_shafts;      // beams of light through trees and openings (off: skipped: vulkan/exec.c)
     bool map_zoom_blur;  // the blur the world map lays over itself as it opens and after each zoom (off: its blend
@@ -312,6 +329,8 @@ typedef struct {
     bool rune_no_cd;         // Sheikah Slate runes can be used again at once (assists.c rt_rune_no_cd)
     int damage_taken;        // percent of the damage Link takes (DAMAGE_CHOICES)
     int damage_dealt;        // percent of the damage everything else takes (DAMAGE_CHOICES)
+    int perfect_dodge_window;  // percent of the game's JustAvoidTime (Accessibility > Perfect dodge window)
+    int perfect_guard_window;  // percent of the game's 4-frame guard-just window (Accessibility > Perfect guard window)
     bool toggle_zl;          // press ZL once in play to hold shield / focus; press again to release (hle/input.c)
     int guard_crouch, guard_scope;  // GUARD_ACTION_* modes for Crouch and Scope
     bool toggle_zr;          // press ZR once in play to draw / hold bow; press again to release (hle/input.c)
@@ -322,6 +341,8 @@ typedef struct {
     int text_language;   // index in g_text_languages (runtime/language.h), 0: the host's
     int voice_language;  // index in g_voice_languages, 0: the text language's voices
     bool save_backups;   // Saves > Back up at each start: a copy of the save folder as the game starts (runtime/save_backup.c)
+    bool retain_manual_saves;  // Save History: archive manual saves as they are written
+    bool native_save_history;  // Save History: include archived checkpoints in the game's Load screen
     char save_dir[512];  // custom save folder path ("": default "save" in data root)
     bool auto_continue;  // Gameplay > Start at Continue: past the start screen into the latest save (hle/input.c)
     int text_speed;      // TEXT_SPEED_*: dialogue text appearance speed (Normal, Fast, Instant)
@@ -372,6 +393,10 @@ const char *settings_file(void);  // savagewind.ini, or SAVAGEWIND_SETTINGS
 #define WEATHER_COUNT 12  // (weather: 0 the game's, 1 no rain, 2 no thunderstorms, 3 + the game's weather type, held)
 extern const char *const g_weather_keys[WEATHER_COUNT];  // (the ini and `weather` names: game, no_rain, ..., sun_shower)
 #define DAMAGE_CHOICES {25, 50, 75, 100, 150, 200, 300, 400}  // (Accessibility's damage multipliers, percent)
+#define PERFECT_DODGE_WINDOW_CHOICES {100, 125, 150, 200, 300, 500}  // (percent; 100: the game's own, 500: 5 times it)
+#define PERFECT_GUARD_WINDOW_CHOICES {100, 150, 200, 300, 500, 1000, 2000, 3000}  // (percent; 3000: about 2 s at 60 fps)
+#define PERFECT_DODGE_WINDOW_MAX 500
+#define PERFECT_GUARD_WINDOW_MAX 3000  // (the highest the setting goes; the window itself is capped at 2 seconds)
 #define TEXT_SIZE_CHOICES {85, 100, 115, 130, 150}            // (Accessibility > Dialogue text size, percent)
 #define TEXT_SIZE_DEFAULT_INDEX 1
 #define COLOUR_VISION_COUNT 4  // (Accessibility > Colour vision: off, protanopia, deuteranopia, tritanopia)
@@ -415,6 +440,9 @@ static inline bool settings_collectibles_map(void) {
 }
 
 void settings_load(void);
+unsigned settings_weather_forecast_options(void);
+unsigned settings_take_weather_refresh(void);  // returns the previous options and consumes the refresh request
+void settings_set_weather_forecast_option(int *setting, int value);
 void settings_save(void);
 int hdr_look_current(void);   // 0 Off, 1..3 the selected slot while its values still match, or 4 (Custom)
 void hdr_look_apply(int slot);  // 0 Off, 1..3 a saved slot, into the HDR settings

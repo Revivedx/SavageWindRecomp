@@ -109,6 +109,7 @@ static _Atomic int32_t test_lx, test_ly, test_rx, test_ry;  // ("lstick" and "rs
 static _Atomic bool host_test;  // (then a real controller is left out: the player's own pad must not spoil the test)
 static _Atomic int last_device;  // DEVICE_*: what the player used last
 static _Atomic bool user_touched_kbd;
+static _Atomic bool pad_hid_cursor;  // a controller was used since the mouse last moved: the pointer is hidden (#1481)
 static _Atomic bool tilt_held;  // the tilt binding: the mouse tilts the controller instead of turning the camera
 bool input_tilt_active(void) { return tilt_held; }
 extern bool menu_input_captured(void);  // runtime/ui/menu.mm: overlay menu or name entry up (it has the keys / pad)
@@ -144,6 +145,7 @@ static int menu_enter(void) {
 // A key for the game's buttons and sticks: while the gyro keys work, the keys bound to them are theirs (they share the
 // camera's I / J / K / L by default); anywhere else every binding works as it always does
 static int game_key(int sc) {
+    if (g_settings.disable_keyboard && !host_test) return 0;
     if (pc_gyro_enabled() && sc)
         for (int i = BIND_GYRO_UP; i <= BIND_GYRO_CENTER; i++)
             if (sc == g_bind_key[i] || sc == g_bind_key2[i]) return 0;
@@ -165,7 +167,7 @@ static bool held_pad(int slot) {
 
 static bool held_gyro(int slot) {
     if (held_pad(slot) && pad_focused()) return true;
-    if (!win_focused) return false;
+    if (!win_focused || (g_settings.disable_keyboard && !host_test)) return false;
     return held_key(g_bind_key[slot]) || (g_bind_key2[slot] && held_key(g_bind_key2[slot]));
 }
 
@@ -177,7 +179,8 @@ static void recompute_motion(void) {
                         held_gyro(BIND_GYRO_TURN_RIGHT) - held_gyro(BIND_GYRO_TURN_LEFT),
                         held_gyro(BIND_GYRO_CENTER));
     else motion_keyboard(0, 0, 0, false);
-    bool tilt = ((game_key_slot(BIND_TILT) && win_focused) || (held_pad(BIND_TILT) && pad_focused())) && !menu_input_captured();
+    bool kbd_tilt = (!g_settings.disable_keyboard || host_test) && game_key_slot(BIND_TILT) && win_focused;
+    bool tilt = (kbd_tilt || (held_pad(BIND_TILT) && pad_focused())) && !menu_input_captured();
     if (tilt != tilt_held) {
         motion_tilt_held(tilt);
         tilt_held = tilt;
@@ -186,6 +189,16 @@ static void recompute_motion(void) {
 
 // Through the bindings (runtime/hle/bindings.c: g_bind_key), read on every key event, so a rebind applies at once.
 static void recompute_keyboard(void) {
+    if (g_settings.disable_keyboard && !host_test) {
+        map_key_x = map_key_y = 0;
+        key_buttons = 0;
+        act_publish(0, ~0ull);
+        key_lx = key_ly = key_rx = key_ry = 0;
+        menu_lx = menu_ly = 0;
+        menu_confirm = false;
+        recompute_motion();
+        return;
+    }
     map_key_x=held_key(SDL_SCANCODE_D)-held_key(SDL_SCANCODE_A);
     map_key_y=held_key(SDL_SCANCODE_W)-held_key(SDL_SCANCODE_S);
     uint64_t b = 0;
@@ -556,6 +569,16 @@ static bool bow_drawn(void) {
     return state >= 1 && state <= 4;
 }
 
+// Magnesis holds an object: in 1.9.0 the Magnesis manager (its pointer at 0x7001e15f18 in main's data) keeps the held
+// object at +0x318 (set by the object's Magnesis component when it is caught, cleared on release and when the rune
+// goes away); guest memory read as it is, checked to lie in the heap
+static bool magnesis_holding(void) {
+    if (!g_game_version || strcmp(g_game_version, "1.9.0")) return false;
+    uint64_t mgr = *(const volatile uint64_t *)(uintptr_t)0x7001e15f18ull;
+    if (mgr < HEAP_BASE || mgr + 0x340 > HEAP_BASE + HEAP_MAX) return false;
+    return *(const volatile uint64_t *)(uintptr_t)(mgr + 0x318) != 0;
+}
+
 // Link aims: the bow drawn, or an aiming camera (the scope, a held item to throw) turned in the last quarter second.
 // Gameplay > Dynamic HUD shows the HUD then, the aiming reticle being HUD (runtime/nvn/vulkan/exec.c hud_scale_now).
 bool input_aiming(void) {
@@ -648,6 +671,8 @@ void input_mouse_update(SDL_Window *w) {
     // Absolute map input needs its coordinates but already draws the game's own pointer.
     // Visibility changes independently of relative mode: opening the map keeps relative mode off.
     bool hide = want || (w && win_focused && !menu_input_captured() && !menu_cursor_free() && pc_cursor_hide_system());
+    // A controller in use hides the pointer everywhere (menus too) until the mouse moves again (#1481)
+    if (w && win_focused && pad_hid_cursor && !getenv("SAVAGEWIND_HOST_INPUT")) hide = true;
     if (w && SDL_CursorVisible() == hide) {
         if (hide) SDL_HideCursor();
         else SDL_ShowCursor();
@@ -810,6 +835,11 @@ static void pad_open(SDL_JoystickID id) {
 }
 
 void input_handle_event(const SDL_Event *e) {
+    // Moving the mouse or pressing its buttons brings the pointer back (the controller hid it, #1481). Before the PC
+    // pointer, which takes its own events.
+    if ((e->type == SDL_EVENT_MOUSE_MOTION && fabsf(e->motion.xrel) + fabsf(e->motion.yrel) > 2) ||
+        e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_WHEEL)
+        pad_hid_cursor = false;
     if ((e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) &&
         (e->button.button == SDL_BUTTON_LEFT || e->button.button == SDL_BUTTON_RIGHT)) {
         unsigned bit = e->button.button == SDL_BUTTON_LEFT ? 1u : 2u;
@@ -892,7 +922,8 @@ void input_handle_event(const SDL_Event *e) {
         if (e->key.scancode < SDL_SCANCODE_COUNT) keys_down[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
         // (not the OS's own shortcuts: Print Screen, or a key with the Windows / Command key held, e.g. Win+Shift+S for a
         // screenshot, must not turn a controller's button prompts into keycaps)
-        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode != SDL_SCANCODE_PRINTSCREEN &&
+        if (e->type == SDL_EVENT_KEY_DOWN && !g_settings.disable_keyboard &&
+            e->key.scancode != SDL_SCANCODE_PRINTSCREEN &&
             e->key.scancode != SDL_SCANCODE_LGUI && e->key.scancode != SDL_SCANCODE_RGUI &&
             !(e->key.mod & SDL_KMOD_GUI)) {
             last_device = DEVICE_KEYBOARD;
@@ -970,6 +1001,7 @@ void input_handle_event(const SDL_Event *e) {
         if (pad_focused() && pad && !host_test && (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
                                   (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e->gaxis.value) > 16000))) {
             last_device = DEVICE_PAD;
+            pad_hid_cursor = true;
             // (a button pressed on another controller: it becomes the one read. Not its sticks: a pad seen twice, by
             // Steam or DS4Windows, or a drifting one would take over by itself. Nor a press on the same controller
             // seen twice - its twin - or on one Steam Input hides: only their sensors are taken)
@@ -1457,6 +1489,8 @@ static void fill_state(Cpu *c) {
         uint64_t d = (menu ? 0 : key_buttons) | (pad_menu ? 0 : pad_buttons) | script_buttons;
         int dx = (int)((d >> BTN_RIGHT) & 1) - (int)((d >> BTN_LEFT) & 1);
         int dy = (int)((d >> BTN_UP) & 1) - (int)((d >> BTN_DOWN) & 1);
+        // (while Magnesis holds an object, up and down push it away and pull it closer: Link walked as well, #1581)
+        if (dy && magnesis_holding()) dy = 0;
         int32_t m = dx && dy ? 23170 : 32767;  // diagonals: same speed (32767 / sqrt 2)
         if (dx || dy) lx = dx * m, ly = dy * m;
     }

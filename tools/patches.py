@@ -527,6 +527,49 @@ def _pause_button(gen, a):
             f'  /* {a:#x}: ldr w8, [x1, #0x44] (pause System page: button) */')
 
 
+def _native_history_tick(gen, a):
+    word = _word(gen, a)
+    assert word >> 26 == 0x25 and _word(gen, a - 4) == 0x8b080000, hex(word)
+    target = a + sext(word & 0x3ffffff, 26) * 4
+    return (f'{{ extern void rt_native_history_tick(Cpu *); extern void f_{target:x}(Cpu *); '
+            f'rt_native_history_tick(c); c->x[30] = {a + 4:#x}ull; f_{target:x}(c); }}')
+
+
+def _native_history_open(gen, a):
+    word = _word(gen, a)
+    assert word >> 26 == 0x25 and _word(gen, a - 4) == 0xaa1303e0, hex(word)
+    target = a + sext(word & 0x3ffffff, 26) * 4
+    return (f'{{ extern void rt_native_history_open(uint64_t); extern void f_{target:x}(Cpu *); '
+            f'rt_native_history_open(c->x[0]); c->x[30] = {a + 4:#x}ull; f_{target:x}(c); }}')
+
+
+def _native_history_pick(gen, a):
+    word = _word(gen, a)
+    assert word >> 26 == 0x25 and _word(gen, a + 4) == 0xf9401e68, hex(word)
+    target = a + sext(word & 0x3ffffff, 26) * 4
+    return (f'{{ extern void rt_native_history_pick(Cpu *, uint64_t, uint32_t); extern void f_{target:x}(Cpu *); '
+            f'uint64_t screen = c->x[0]; uint32_t row = c->x[1]; c->x[30] = {a + 4:#x}ull; f_{target:x}(c); '
+            'rt_native_history_pick(c, screen, row); }')
+
+
+def _native_history_accept(gen, a):
+    assert _word(gen, a) == 0xd10103ff, hex(_word(gen, a))
+    return ('{ extern _Bool rt_native_history_accept(Cpu *); '
+            'if (!rt_native_history_accept(c)) return; c->sp -= 0x40; }')
+
+
+def _history_confirm(title):
+    def patch(gen, a):
+        # The title's Load screen updates before its caller polls the result.
+        # The pause System page polls that result while its Load screen is open.
+        word = _word(gen, a)
+        assert word >> 26 == 0x25, hex(word)
+        target = a + (((word & 0x3ffffff) ^ 0x2000000) - 0x2000000) * 4
+        return (f'{{ extern void rt_history_confirm(Cpu *, int); extern void f_{target:x}(Cpu *); '
+                f'rt_history_confirm(c, {int(title)}); c->x[30] = {a + 4:#x}ull; f_{target:x}(c); }}')
+    return patch
+
+
 def _pause_option_state(gen, a):
     # The pause menu System page's Options state update (x0 = page): it leaves the state once the screen reports
     # closed. During a page change it waits instead, then opens it again.
@@ -595,12 +638,39 @@ def _day_cycle_step(gen, a):
             'c->v[8] = rt_day_cycle_step((uint32_t)LD32(c->x[19] + 0xc4)); }')
 
 
+def _weather_forecast(gen, a):
+    assert _word(gen, a) == 0x1a88b3f5  # csel w21, wzr, w8, lt
+    return ('{ extern int rt_weather_forecast(unsigned, unsigned, unsigned, unsigned, unsigned, int); '
+            'int vanilla = (int32_t)c->x[25] < (int32_t)c->x[21] ? 0 : (int)c->x[8]; '
+            'c->x[21] = (uint32_t)rt_weather_forecast((uint32_t)c->x[25], (uint32_t)c->x[21], '
+            '(uint32_t)c->x[22], (uint32_t)c->x[23], (uint32_t)c->x[0], vanilla); }')
+
+
+def _weather_forecast_refresh(gen, a):
+    assert _word(gen, a) == 0xaa1403e0  # mov x0, x20
+    return ('{ extern void rt_weather_forecast_refresh(Cpu *, uint64_t, uint64_t); '
+            'rt_weather_forecast_refresh(c, c->x[19], c->x[20]); c->x[0] = c->x[20]; }')
+
+
+def _weather_forecast_publish(gen, a):
+    assert _word(gen, a) == 0x390a2668  # strb w8, [x19, #0x289]
+    return ('{ extern void rt_weather_forecast_published(void); '
+            'ST8(c->x[19] + 0x289, (uint32_t)c->x[8]); rt_weather_forecast_published(); }')
+
+
+def _weather_hud_refresh(gen, a):
+    w = _word(gen, a)
+    assert w & 0xfff8001f == 0x36000000  # tbz w0, #0, <normal weather scroll>
+    normal_scroll = a + 4 * sext((w >> 5) & 0x3fff, 14)
+    return ('{ extern int rt_weather_hud_take_refresh(void); int refresh = rt_weather_hud_take_refresh(); '
+            f'if (!(c->x[0] & 1) && !refresh) goto L_{normal_scroll:x}; }}')
+
+
 # Arrows (#144): once in their fall, an arrow's velocity is its last direction x its speed plus a gravity vector
 # (0, ArrowGravity, 0), added once per update with no time step (1.9.0 0x70005ee668; the straight part before it scales
 # by the delta frame). Above 30 fps it fell 2 or 4 times as fast per second and landed short. The load of its Y part
 # (the only one the game sets) takes the frame's length in console frames as a factor (runtime/hle/framepace.c
 # rt_arrow_gravity: 1 at 30 fps, slow motion left out as on the console).
-
 def _arrow_gravity(gen, a):
     assert _word(gen, a) == 0xbd410a81, hex(_word(gen, a))  # ldr s1, [x20, #0x108]
     return ('{ extern float rt_arrow_gravity(uint64_t, float); union { uint32_t u; float f; } g = { .u = (uint32_t)LD32(c->x[20] + 0x108) }; '
@@ -1360,6 +1430,26 @@ def _remove_arrows(gen, a):
             f'  /* {a:#x}: sub sp, sp, #0x70 (remove arrows: none with Infinite arrows) */')
 
 
+# amiibo > Unlimited amiibo usage (runtime/assists.c rt_unlimited_amiibo). The amiibo rune turns a figure away when
+# today's date is the save's AmiiboLastTouchDate and the hash of its serial number is in AmiiboTouchHistory. With the
+# option on the date check (1.9.0 0x7000b0b33c, x0 true: a new day) always says a new day, so each scan takes the
+# game's own new-day path, and the history check (0x7000b0a4b4, x0 true: scanned already) says no. Serial numbers stay
+# the figure's own: the Horse_*AmiiboUidHash flags tie Epona to one, so she isn't given twice.
+
+def _amiibo_new_day(gen, a):
+    assert _word(gen, a) == _sub_sp(0x60), hex(_word(gen, a))
+    return ('{ extern int rt_unlimited_amiibo(void); if (rt_unlimited_amiibo()) { c->x[0] = 1; return; } c->sp -= 0x60; }'
+            f'  /* {a:#x}: sub sp, sp, #0x60 (amiibo: a new day with Unlimited amiibo usage) */')
+
+
+def _amiibo_touched(gen, a):
+    w = _word(gen, a)
+    assert w & 0x9f00001f == 0x90000008, hex(w)  # adrp x8, <page>
+    page = adrp_page(w, a)
+    return (f'{{ extern int rt_unlimited_amiibo(void); if (rt_unlimited_amiibo()) {{ c->x[0] = 0; return; }} c->x[8] = {page:#x}ull; }}'
+            f'  /* {a:#x}: adrp x8, {page:#x} (amiibo: never scanned already with Unlimited amiibo usage) */')
+
+
 # Accessibility > Unbreakable weapons (runtime/assists.c rt_keep_wear, rt_no_wear; from #296). The pouch's setter for
 # an equipped item's value (type w22: 0 weapon, 1 bow, 2 arrows, 3 shield; new value w20; the item x11, value at
 # +0x20) is where a hit's wear lands, in hundredths (1700 = 17). The runtime keeps the old value when the new one is
@@ -1423,6 +1513,49 @@ def _stamina(gen, a):
     return ('{ extern uint32_t rt_stamina(uint32_t, uint32_t); '
             'ST32(c->x[19] + 0xa4, rt_stamina(LD32(c->x[19] + 0xa4), (uint32_t)c->v[8])); }'
             f'  /* {a:#x}: str s8, [x19, #0xa4] (stamina: Accessibility) */')
+
+
+# Perfect dodge window: PlayerSideStep and PlayerBackJump's enter_ copy JustAvoidTime into the action's state; only that
+# one parameter is scaled.
+def _just_avoid_time(gen, a):
+    assert _word(gen, a) == 0xbd400120, hex(_word(gen, a))  # ldr s0, [x9]
+    return ('{ extern float rt_just_avoid_time(float); union { uint32_t u; float f; } v = '
+            '{ .u = (uint32_t)LD32(c->x[9]) }; v.f = rt_just_avoid_time(v.f); c->v[0] = v.u; }'
+            f'  /* {a:#x}: ldr s0, [x9] (JustAvoidTime: Perfect dodge window) */')
+
+
+# Perfect guard window: PlayerGuardJust::enter_ resets the window's frame count and ::calc_ ticks it every frame; only
+# the action's TypeIndex 14 branch is taken over, not the TypeIndex 3 attack check in the same action.
+def _guard_just_begin(gen, a):
+    assert _word(gen, a) == 0xa9be7bfd, hex(_word(gen, a))  # stp x29, x30, [sp, #-0x20]!
+    return ('{ extern void rt_guard_just_begin(void); rt_guard_just_begin(); '
+            'uint64_t ea = c->sp - 0x20; ST64(ea, (uint64_t)c->x[29]); ST64(ea + 8, (uint64_t)c->x[30]); c->sp = ea; }'
+            f'  /* {a:#x}: stp x29, x30, [sp, #-0x20]! (PlayerGuardJust entry: reset guard-just window) */')
+
+
+def _guard_just_tick(gen, a):
+    assert _word(gen, a) == 0xd101c3ff, hex(_word(gen, a))  # sub sp, sp, #0x70
+    return ('{ extern void rt_guard_just_tick(void); rt_guard_just_tick(); c->sp -= 0x70; }'
+            f'  /* {a:#x}: sub sp, sp, #0x70 (PlayerGuardJust calc: count the window frames) */')
+
+
+def _guard_just_window(gen, a):
+    w = _word(gen, a)
+    assert w & 0xfff8001f == 0x36000000, hex(w)  # tbz w0, #0, <not in the window>
+    target = gen.lift(a).target
+    return (f'{{ extern int rt_guard_just_window(int); '
+            f'if (!rt_guard_just_window((int32_t)c->x[0])) goto L_{target:x}; }}'
+            f'  /* {a:#x}: tbz w0, #0, {target:#x} (perfect guard: TypeIndex 14 window) */')
+
+
+# Perfect guard window's independent part: Player::isGuardJust's virtual entry reads +0xc40; the original ldrb goes
+# through runtime/assists.c rt_guard_just_read, which adds bit 5 while the shield's guard state (bit 4) is set and the
+# window has not ended, before the original tbnz.
+def _guard_just_read(gen, a):
+    assert _word(gen, a) == 0x39710008, hex(_word(gen, a))  # ldrb w8, [x0, #0xc40]
+    return ('{ extern uint32_t rt_guard_just_read(uint64_t); '
+            'c->x[8] = rt_guard_just_read((uint64_t)c->x[0]); }'
+            f'  /* {a:#x}: ldrb w8, [x0, #0xc40] (Player::isGuardJust: independent window) */')
 
 
 # Cheats > Free sprint (runtime/free_sprint.c): Link's Move action, his walk, run and sprint on the ground (its update,
@@ -1817,6 +1950,12 @@ PATCHES = {
     'title_update': _title_tick,
     'title_button': _title_event,
     'pause_button': _pause_button,
+    'native_history_tick': _native_history_tick,
+    'native_history_open': _native_history_open,
+    'native_history_pick': _native_history_pick,
+    'native_history_accept': _native_history_accept,
+    'history_pause_poll': _history_confirm(False),
+    'history_title_update': _history_confirm(True),
     'pause_upgrade_offer': _pause_upgrade(0x280, 1),
     'pause_upgrade_owned': _pause_upgrade(0x281, 0),
     'pause_upgrade_text': _pause_upgrade_text,
@@ -1832,6 +1971,10 @@ PATCHES = {
     'quick_menu_capture_alpha': _quick_menu_capture_alpha,
     'day_cycle_time_only': _day_cycle_step,
     'day_cycle_normal': _day_cycle_step,
+    'weather_forecast': _weather_forecast,
+    'weather_forecast_refresh': _weather_forecast_refresh,
+    'weather_forecast_publish': _weather_forecast_publish,
+    'weather_hud_refresh': _weather_hud_refresh,
     'arrow_fall_gravity': _arrow_gravity,
     'glide_overspeed_dec_181c': _glide_overspeed_dec,
     'glide_overspeed_dec_1824': _glide_overspeed_dec,
@@ -1919,11 +2062,19 @@ PATCHES = {
     'act_hold': _act_query(0),
     'act_trig': _act_query(1),
     'pouch_remove_arrows': _remove_arrows,
+    'amiibo_new_day': _amiibo_new_day,
+    'amiibo_touched': _amiibo_touched,
     'no_wear_store': _no_wear,
     'no_wear_hit': _no_wear_hit,
     'link_life_store': _link_life,
     'link_life_tick': _link_life,
     'stamina_store': _stamina,
+    'just_avoid_time_side_step': _just_avoid_time,
+    'just_avoid_time_back_jump': _just_avoid_time,
+    'guard_just_enter': _guard_just_begin,
+    'guard_just_calc': _guard_just_tick,
+    'guard_just_window': _guard_just_window,
+    'guard_just_read': _guard_just_read,
     'pouch_item_get': _pouch_item_get,
     'sprint_cost': _sprint_cost,
     'sprint_press_cost': _sprint_cost,

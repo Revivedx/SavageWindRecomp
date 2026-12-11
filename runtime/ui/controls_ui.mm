@@ -248,7 +248,8 @@ extern "C" void controls_bindings_draw(float scale) {
         else if (kind == 3) snprintf(msg, sizeof msg, tr("Cancelled: %s unchanged."), name);
         else if (kind == 4) snprintf(msg, sizeof msg, tr("Nothing pressed: %s unchanged."), name);
         else if (kind == 6) snprintf(msg, sizeof msg, "%s", tr("A and B swapped, with the actions on them."));
-        if (kind == 1 || kind == 5 || kind == 6) settings_save();
+        else if (kind == 7) snprintf(msg, sizeof msg, "%s", tr("Keyboard bindings cleared."));
+        if (kind == 1 || kind == 5 || kind == 6 || kind == 7) settings_save();
     }
     if (msg[0]) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s", msg);
 
@@ -321,6 +322,10 @@ extern "C" void controls_bindings_draw(float scale) {
     ImGui::SameLine();
     ImGui::BeginDisabled(bind_is_default(BIND_DEV_KEY));
     if (ImGui::Button(tr("Reset keyboard to defaults"))) { bind_capture_cancel(); bind_reset(BIND_DEV_KEY); }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(bind_keyboard_cleared());
+    if (ImGui::Button(tr("Clear keyboard bindings"))) { bind_capture_cancel(); bind_clear_keyboard(); }
     ImGui::EndDisabled();
     // the Xbox convention (confirm on the bottom button) in one click; Reset goes back to Nintendo's
     const bool swapped = ImGui::Button(tr("Swap A and B (Xbox: A confirms)"));

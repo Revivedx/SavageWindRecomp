@@ -27,7 +27,7 @@ enum { E_DEVICE_NOT_FOUND = 64, E_WRONG_STATE = 73, E_TAG_REMOVED = 97, E_NOT_SE
 
 static _Atomic int g_state = DEV_INITIALIZED;  // the reader's
 static _Atomic int g_fig = -1;                 // the figure on it (amiibo_at), -1 none
-static uint8_t g_uid[7];                       // active tag UID (figure's own or randomized per scan)
+static uint8_t g_uid[7];                       // active tag UID (the figure's own)
 static bool g_initialized;
 static KEvent *g_activate, *g_deactivate;
 static uint32_t g_activate_h, g_deactivate_h, g_avail_h;
@@ -90,17 +90,7 @@ static void nfp_user(Service *s, IpcReq *req, IpcResp *resp) {
         int i = amiibo_on_reader();
         g_fig = i, g_state = i >= 0 ? DEV_FOUND : DEV_SEARCHING;
         if (i >= 0) {
-            if (g_settings.amiibo_random_uid) {
-                static uint64_t seq;
-                uint64_t z = plat_now_ns() ^ (++seq * 0x9e3779b97f4a7c15ull);
-                z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
-                z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
-                z ^= z >> 31;
-                g_uid[0] = 0x04;  // NXP NTAG215 manufacturer ID
-                for (int k = 1; k < 7; k++) g_uid[k] = (uint8_t)(z >> (k * 8));
-            } else {
-                memcpy(g_uid, amiibo_at(i)->uid, 7);
-            }
+            memcpy(g_uid, amiibo_at(i)->uid, 7);
             LOG("[nfp] %s on the reader\n", amiibo_at(i)->name);
             fire(g_activate);
         } else {
