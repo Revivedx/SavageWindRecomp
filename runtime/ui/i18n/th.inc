@@ -1906,3 +1906,5 @@ T("File picker failed to open", "เปิดตัวเลือกไฟล�
 T("Type or paste the path of the .nup file below instead.", "ให้พิมพ์หรือวางเส้นทางของไฟล์ .nup ด้านล่างแทน")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "ใช้แทนโฟลเดอร์ได้: ไฟล์ NUP (.nup) ที่มีสำเนาเกมของคุณเอง เวอร์ชัน %s ไม่มี DLC หรือมีครบทั้งสองชุด หากเกมแบ่งเป็นหลายไฟล์ (อัปเดต, DLC) จะอ่านทั้งหมดเมื่ออยู่ข้างไฟล์นี้")
 T("Or a NUP file", "หรือไฟล์ NUP")
+T("Equip Set", "สวมชุด")
+T("Show Equip Set in the armor menu when you own matching pieces for at least two slots.", "แสดงคำสั่งสวมชุดในเมนูชุดเกราะเมื่อมีชิ้นส่วนชุดเดียวกันอย่างน้อยสองตำแหน่ง")

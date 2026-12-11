@@ -1906,3 +1906,5 @@ T("File picker failed to open", "Die Dateiauswahl konnte nicht geöffnet werden"
 T("Type or paste the path of the .nup file below instead.", "Gib stattdessen unten den Pfad der .nup-Datei ein oder füge ihn ein.")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "Statt eines Ordners: eine NUP-Datei (.nup) mit deiner eigenen Kopie des Spiels, Version %s, ohne DLC oder mit beiden. Ist das Spiel auf mehrere Dateien verteilt (Update, DLC), werden alle gelesen, wenn sie neben dieser liegen.")
 T("Or a NUP file", "Oder eine NUP-Datei")
+T("Equip Set", "Set anlegen")
+T("Show Equip Set in the armor menu when you own matching pieces for at least two slots.", "Zeigt „Set anlegen“ im Rüstungsmenü an, wenn du passende Teile für mindestens zwei Plätze besitzt.")
