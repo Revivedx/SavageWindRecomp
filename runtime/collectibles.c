@@ -53,20 +53,23 @@ static int table_state;
 enum { K_BOOL, K_S32 };
 static const struct { uint8_t size, value, hash; } layout[2] = {{0x18, 0x0b, 0x0c}, {0x28, 0x18, 0x1c}};
 
-// Entries: the Koroks, then the shrines' cleared flags and the towers' (bool), the shrines' found flags (s32), and the
-// Korok count (s32)
+// Entries: the Koroks, the shrines' cleared flags, the towers' and the treasure chests' (bool), the shrines' found flags
+// (s32), and the Korok count (s32)
 #define N_KOROK COLLECT_KOROKS
 #define N_SHRINE COLLECT_SHRINES
 #define N_TOWER COLLECT_REGIONS
+#define N_CHEST COLLECT_CHESTS
 #define E_CLEARED N_KOROK
 #define E_TOWER (E_CLEARED + N_SHRINE)
-#define E_FOUND (E_TOWER + N_TOWER)
+#define E_CHEST (E_TOWER + N_TOWER)
+#define E_FOUND (E_CHEST + N_CHEST)
 #define E_TOTAL (E_FOUND + N_SHRINE)
 #define N_ENTRY (E_TOTAL + 1)
 static int entry_kind(int e) { return e < E_FOUND ? K_BOOL : K_S32; }
 static uint32_t entry_hash(int e) {
     return e < E_CLEARED ? tab.korok[e].found : e < E_TOWER ? tab.shrine[e - E_CLEARED].cleared
-         : e < E_FOUND ? tab.tower[e - E_TOWER] : e < E_TOTAL ? tab.shrine[e - E_FOUND].found : tab.koroks_found;
+         : e < E_CHEST ? tab.tower[e - E_TOWER] : e < E_FOUND ? tab.chest[e - E_CHEST].opened
+         : e < E_TOTAL ? tab.shrine[e - E_FOUND].found : tab.koroks_found;
 }
 
 typedef struct { uint32_t hash; uint16_t entry; } Key;
@@ -86,7 +89,7 @@ static uint64_t asked_until;                  // plat_now_ns; under lock
 static CollectState state = COLLECT_READING;  // under lock
 typedef struct {
     CollectCounts counts[COLLECT_REGIONS + 1];  // [COLLECT_REGIONS]: all of them
-    bool korok_got[N_KOROK], shrine_found[N_SHRINE];  // (found or cleared)
+    bool korok_got[N_KOROK], shrine_found[N_SHRINE], chest_got[N_CHEST];  // (found, cleared, or opened)
 } CollectRead;
 static CollectRead last;  // the last read; under lock
 
@@ -231,6 +234,12 @@ static void read_counts(CollectRead *out) {
         r->shrines_cleared += cleared, all->shrines_cleared += cleared;
     }
     for (int i = 0; i < N_TOWER; i++) out->counts[i].tower = flag_value(E_TOWER + i) != 0;
+    for (int i = 0; i < N_CHEST; i++) {
+        CollectCounts *r = &out->counts[tab.chest[i].region];
+        bool got = out->chest_got[i] = flag_value(E_CHEST + i) != 0;
+        r->chests_total++, all->chests_total++;
+        r->chests += got, all->chests += got;
+    }
 }
 
 static void set_state(CollectState s, const CollectRead *c) {
@@ -262,8 +271,8 @@ static void table_ready(void) {
         if (ok) {
             for (int i = 0; i < N_ENTRY; i++) keys[i] = (Key){entry_hash(i), (uint16_t)i};
             qsort(keys, N_ENTRY, sizeof *keys, key_cmp);
-            LOG("[collect] %d Korok seeds, %d shrines and %d towers from the game files (%.2f s)\n", N_KOROK, N_SHRINE,
-                N_TOWER, (double)(plat_now_ns() - t0) / 1e9);
+            LOG("[collect] %d Korok seeds, %d shrines, %d treasure chests and %d towers from the game files (%.2f s)\n",
+                N_KOROK, N_SHRINE, N_CHEST, N_TOWER, (double)(plat_now_ns() - t0) / 1e9);
         } else
             LOG("[collect] the game files don't have the Korok seeds and shrines as expected: no hints\n");
         __atomic_store_n(&table_state, ok ? 1 : -1, __ATOMIC_RELEASE);
@@ -377,6 +386,11 @@ int collectibles_missing(CollectPoint *out, int max) {
             if (!last.shrine_found[i] && last.counts[sh->region].tower)
                 out[n++] = (CollectPoint){sh->x, sh->z, COLLECT_SHRINE, sh->found};
         }
+        for (int i = 0; i < N_CHEST && n < max; i++) {
+            const CollectChest *ch = &tab.chest[i];
+            if (!last.chest_got[i] && last.counts[ch->region].tower)
+                out[n++] = (CollectPoint){ch->x, ch->z, COLLECT_CHEST, ch->opened};
+        }
     }
     pthread_mutex_unlock(&lock);
     return n;
@@ -409,9 +423,11 @@ static void cmd_collectibles(int argc, char **argv, ControlReply *r) {
             control_field_int(r, "koroks", c.koroks);
             control_field_int(r, "shrines_found", c.shrines_found);
             control_field_int(r, "shrines_cleared", c.shrines_cleared);
+            control_field_int(r, "chests", c.chests);
         }
-        control_text(r, "%s: %d/%d Koroks, %d/%d shrines found, %d cleared%s", i < 0 ? "All of Hyrule" : name, c.koroks,
-                     c.koroks_total, c.shrines_found, c.shrines_total, c.shrines_cleared, i >= 0 && c.tower ? ", tower activated" : "");
+        control_text(r, "%s: %d/%d Koroks, %d/%d shrines found, %d cleared, %d/%d treasure chests%s",
+                     i < 0 ? "All of Hyrule" : name, c.koroks, c.koroks_total, c.shrines_found, c.shrines_total,
+                     c.shrines_cleared, c.chests, c.chests_total, i >= 0 && c.tower ? ", tower activated" : "");
     }
     control_field_str(r, "towers", towers);
 }
