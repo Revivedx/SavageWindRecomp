@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Compile the real dispatch.c with host stubs; no game, GPU or dialogs.
+
+Run with clang on PATH: python tools/test_fatal.py
+All temporary files stay in this checkout.
+"""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+
+HARNESS = r'''
+#include <assert.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include "rt.h"
+#include "control_mem.h"
+
+static _Noreturn void test_abort(void);
+static void (*test_signal(int sig, void (*handler)(int)))(int);
+#define abort test_abort
+#define signal test_signal
+#include "dispatch.c"
+#undef abort
+#undef signal
+
+static atomic_int ready, start, notices, parked, aborted, reset;
+static int reenter, early, fault, message;
+static void pause_thread(void) {
+    struct timespec ts = {0, 1000000};
+    nanosleep(&ts, NULL);
+}
+static void (*test_signal(int sig, void (*handler)(int)))(int) {
+    assert(sig == SIGABRT && handler == SIG_DFL);
+    atomic_fetch_add(&reset, 1);
+    return SIG_DFL;
+}
+static _Noreturn void test_abort(void) {
+    assert(atomic_load(&reset) == 1);
+    atomic_fetch_add(&aborted, 1);
+    pthread_exit(NULL);
+    __builtin_unreachable();  // winpthreads does not declare pthread_exit noreturn
+}
+uint64_t plat_now_ns(void) { return 100; }
+void plat_wait_until_ns(uint64_t t) {
+    static __thread int sleeps;
+    assert(t == 1000000100ull);
+    if (!sleeps++) return;  // wake once: the loser must sleep again without logging another line
+    atomic_fetch_add(&parked, 1);
+    while (!atomic_load(&aborted)) pause_thread();
+    pthread_exit(NULL);  // release test workers only after the owner's stubbed abort
+}
+void plat_fatal_notice(void) {
+    assert(atomic_fetch_add(&notices, 1) == 0);
+    if (reenter) rt_fault_report("nested", 0, 0, 0);
+    while (atomic_load(&parked) != 2) pause_thread();
+}
+void plat_print_backtrace(void) { if (early) rt_fatal_trace(); }
+Cpu *kernel_current_cpu(void) { return NULL; }
+bool control_mem_peek(uint64_t a, void *b, size_t n) { (void)a; (void)b; (void)n; abort(); }
+int fs_recent_files(const char **out, int max) { (void)out; (void)max; return 0; }
+const char *fs_damaged_note(void) { return NULL; }
+const char *plat_symbol(uint64_t pc, uint64_t *offset) { (void)pc; (void)offset; return NULL; }
+
+// Unused runtime dependencies must still resolve on PE/COFF.
+CoreBestWait g_core_best_wait[4];
+volatile int g_rt_unwind;
+uint64_t loader_find_symbol(const char *s) { (void)s; abort(); }
+const char *loader_symbol_at(uint64_t a, uint64_t *o) { (void)a; (void)o; abort(); }
+void plat_commit(uint64_t a, uint64_t n) { (void)a; (void)n; abort(); }
+const GameLibTables *gamelib_tables(void) { abort(); }
+void rt_unwind_point(void) { abort(); }
+void kernel_preempt(KThread *t) { (void)t; abort(); }
+int plat_protect(uint64_t a, uint64_t n, int p) { (void)a; (void)n; (void)p; abort(); }
+uint32_t kernel_current_thread_handle(void) { abort(); }
+void kernel_log_guest_chain(void) { abort(); }
+void plat_crash_handler_install(void) { abort(); }
+#ifdef __linux__
+__attribute__((section("hle_impls"), used)) static const HleImpl hle_anchor = {0, 0};
+#endif
+
+static void *worker(void *arg) {
+    (void)arg;
+    atomic_fetch_add(&ready, 1);
+    while (!atomic_load(&start)) pause_thread();
+    if (fault) rt_fault_report("synthetic", 0, 0, 0);
+    if (message) FATAL("synthetic reason %d\n", 42);
+    rt_fatal_trace();
+}
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    reenter = !strcmp(argv[1], "reentry");
+    early = !strcmp(argv[1], "early-reentry");
+    fault = !strcmp(argv[1], "fault");
+    message = !strcmp(argv[1], "message");
+    int n = reenter || early ? 1 : 3;
+    pthread_t threads[3];
+    for (int i = 0; i < n; i++) assert(!pthread_create(&threads[i], NULL, worker, NULL));
+    while (atomic_load(&ready) != n) pause_thread();
+    atomic_store(&start, 1);
+    for (int i = 0; i < n; i++) assert(!pthread_join(threads[i], NULL));
+    assert(atomic_load(&notices) == (early ? 0 : 1));
+    assert(atomic_load(&parked) == (reenter || early ? 0 : 2));
+    assert(atomic_load(&aborted) == 1);
+    return 0;
+}
+'''
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix='fatal-test-', dir=ROOT) as work:
+        source = Path(work) / 'fatal.c'
+        exe = Path(work) / ('fatal.exe' if os.name == 'nt' else 'fatal')
+        source.write_text(HARNESS, encoding='utf-8')
+        env = dict(os.environ, TMP=work, TEMP=work, TMPDIR=work)
+        flags = ['-Wl,--exclude-all-symbols', '-D_FILE_OFFSET_BITS=64', '-D_CRT_RAND_S'] if os.name == 'nt' else []
+        subprocess.run(['clang', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-Wno-unused-function', '-Wno-format', '-std=gnu11', '-pthread',
+                        '-ffunction-sections', '-fdata-sections', '-fuse-ld=lld', '-Wl,--gc-sections',
+                        *flags, '-I', str(ROOT / 'runtime'), str(source), '-o', str(exe)],
+                       check=True, timeout=60, env=env)
+        for case in ('trace', 'fault', 'message', 'reentry', 'early-reentry'):
+            run = subprocess.run([str(exe), case], capture_output=True, text=True, timeout=10)
+            assert run.returncode == 0, run.stdout + run.stderr
+            lines = run.stderr.splitlines()
+            secondary = [s for s in lines if s.startswith('FATAL: another fault on thread ')]
+            assert len(secondary) == (0 if 'reentry' in case else 2), run.stderr
+            assert all(s.endswith(' while reporting the first one') for s in secondary), run.stderr
+            assert lines.count('host backtrace (guest functions are f_<addr>):') == 1, run.stderr
+            assert sum(s.startswith('*** ') for s in lines) == (1 if case == 'fault' else 0), run.stderr
+            assert lines.count('FATAL: synthetic reason 42') == (1 if case == 'message' else 0), run.stderr
+            print(f'{case}: PASS ({0 if case == "early-reentry" else 1} notice, '
+                  f'one abort, {len(secondary)} secondary lines)')
+
+
+if __name__ == '__main__':
+    main()

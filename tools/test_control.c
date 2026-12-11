@@ -12,7 +12,7 @@
 
 // ---- stubs for what control.c takes from the rest of the runtime
 uint64_t plat_now_ns(void) { return 1; }
-void rt_fatal_trace(void) { abort(); }
+void rt_fatal(const char *fmt, ...) { (void)fmt; abort(); }
 void control_game_frame(uint64_t frame) { (void)frame; }
 void control_place_frame(void) {}
 void bench_frame(void) {}

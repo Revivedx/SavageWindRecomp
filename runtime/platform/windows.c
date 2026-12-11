@@ -445,7 +445,8 @@ void plat_fatal_notice(void) {
         tail[got] = 0;
         fclose(f);
         char *line = NULL;
-        for (char *p = tail; (p = strstr(p, "FATAL: ")) != NULL; p++) line = p;
+        for (char *p = tail; (p = strstr(p, "FATAL: ")) != NULL; p++)
+            if (strncmp(p, "FATAL: another fault on thread ", sizeof("FATAL: another fault on thread ") - 1)) line = p;
         if (!line) for (char *p = tail; (p = strstr(p, "*** ")) != NULL; p++) line = p;
         if (line) {
             char *end = strchr(line, '\n');

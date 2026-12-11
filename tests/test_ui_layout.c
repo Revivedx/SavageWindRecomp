@@ -21,7 +21,7 @@ uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
 void rt_log_capped(void) {}
 float output_window_shape(void) { return 1; }  // (16:9: the scope's frame check stays off)
 bool nvn_timeline(void) { return false; }
-void rt_fatal_trace(void) { abort(); }
+void rt_fatal(const char *fmt, ...) { (void)fmt; abort(); }
 void guest_call(Cpu *c, uint64_t address) { (void)c; (void)address; assert(!"unexpected guest callback"); }
 void nvn_sync_in_list(uint64_t guest) { (void)guest; }
 NvnTexture *nvn_texture_host(uint64_t guest) { (void)guest; return NULL; }
