@@ -1353,14 +1353,27 @@ static uint64_t index_hash(uint64_t iaddr, uint32_t itype, uint32_t count) {
     const uint8_t *s = (const uint8_t *)(uintptr_t)iaddr;
     uint64_t h = mvec_mix(count, itype), w;
     uint32_t n = count * isz;
-    if (n <= 96) { for (uint32_t i = 0; i < n; i++) h = mvec_mix(h, s[i]); return h; }
+    if (n <= 96) {
+        uint32_t i = 0;
+        for (; i + 8 <= n; i += 8) { memcpy(&w, s + i, 8); h = mvec_mix(h, w); }
+        for (; i < n; i++) h = mvec_mix(h, s[i]);
+        return h;
+    }
     static int full = -1;  // (testing) SAVAGEWIND_RT_FULLHASH=1: every index
     if (full < 0) full = getenv("SAVAGEWIND_RT_FULLHASH") != NULL;
     if (full) { for (uint32_t i = 0; i + 8 <= n; i += 8) { memcpy(&w, s + i, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; } return h; }
-    for (uint32_t i = 0; i < 32; i += 8) { memcpy(&w, s + i, 8); h = mvec_mix(h, w); }
-    for (uint32_t i = 0; i < 32; i += 8) { memcpy(&w, s + (n / 2 & ~7u) + i, 8); h = mvec_mix(h, w); }
-    for (uint32_t i = 0; i < 32; i += 8) { memcpy(&w, s + n - 32 + i, 8); h = mvec_mix(h, w); }
-    return h;
+    uint64_t h0 = h, h1 = h ^ 0x6A09E667F3BCC909ull;
+    const uint32_t mid = n / 2 & ~7u, end = n - 32;
+    for (uint32_t i = 0; i < 32; i += 16) {
+        uint64_t w0, w1;
+        memcpy(&w0, s + i, 8); memcpy(&w1, s + i + 8, 8);
+        h0 = mvec_mix(h0, w0); h1 = mvec_mix(h1, w1);
+        memcpy(&w0, s + mid + i, 8); memcpy(&w1, s + mid + i + 8, 8);
+        h0 = mvec_mix(h0, w0); h1 = mvec_mix(h1, w1);
+        memcpy(&w0, s + end + i, 8); memcpy(&w1, s + end + i + 8, 8);
+        h0 = mvec_mix(h0, w0); h1 = mvec_mix(h1, w1);
+    }
+    return mvec_mix(h0, h1);
 }
 
 // The mesh of a draw (mode 1 / 2): found, or made (its indices copied, its structure given room). NULL: no room.
@@ -1372,9 +1385,10 @@ static Mesh *mesh_get(uint64_t geo, uint64_t iaddr, uint32_t itype, uint32_t cou
     if (ords[os].frame != cur_frame) ords[os].frame = cur_frame, ords[os].geo = geo, ords[os].n = 0;
     uint64_t key = mvec_mix(geo, ords[os].n++) | 1;
     uint32_t ms = (uint32_t)(key >> 40) & (MESH_CAP - 1);
+    __builtin_prefetch(&meshes[ms], 0, 1);
+    uint64_t ih = mvec_mix(iaddr ? index_hash(iaddr, itype, count1) : mvec_mix(count1, first), inst);
     while (meshes[ms].key && meshes[ms].key != key) ms = (ms + 1) & (MESH_CAP - 1);
     Mesh *m = &meshes[ms];
-    uint64_t ih = mvec_mix(iaddr ? index_hash(iaddr, itype, count1) : mvec_mix(count1, first), inst);
     if (m->key && m->ihash == ih && m->count == count && m->opaque == opaque) { m->seen = cur_frame, m->seen_ns = frame_ns; return m; }
     if (!m->key && n_meshes + n_tomb >= MESH_MAX) return NULL;
     // its indices, rebased
@@ -2139,9 +2153,9 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
     memcpy(left_log, left, sizeof left);
     memset(left, 0, sizeof left);
     uint32_t n = ngeo, tris = 0;
-    VkAccelerationStructureGeometryKHR *g = calloc(n, sizeof *g);
-    VkAccelerationStructureBuildRangeInfoKHR *rg = calloc(n, sizeof *rg);
-    uint32_t *maxp = malloc(sizeof *maxp * n);
+    VkAccelerationStructureGeometryKHR *g = malloc(n * sizeof *g);
+    VkAccelerationStructureBuildRangeInfoKHR *rg = malloc(n * sizeof *rg);
+    uint32_t *maxp = !mode ? malloc(sizeof *maxp * n) : NULL;
     VkAccelerationStructureBuildGeometryInfoKHR *infos = NULL;
     const VkAccelerationStructureBuildRangeInfoKHR **pranges = NULL;
     uint32_t nb = 0, n_built = 0, tris_built = 0, n_wait = 0, ninst = 0;
@@ -2149,10 +2163,13 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
     if (mode) {
         // a build (a new mesh, within the frame's budget of triangles and scratch) or a refit for every mesh drawn,
         // each with scratch of its own, and an instance for each that has a structure
-        infos = calloc(n, sizeof *infos);
-        pranges = calloc(n, sizeof *pranges);
+        infos = malloc(n * sizeof *infos);
+        pranges = malloc(n * sizeof *pranges);
         VkAccelerationStructureInstanceKHR *in = inst_ring[ring].ptr;
         VkBuildAccelerationStructureFlagsKHR mf = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+        static int wind = -1;  // (testing) SAVAGEWIND_RT_WIND=1: the other winding
+        static int nocull = -1;  // (testing) SAVAGEWIND_RT_NOCULL=1: no face is culled
+        if (wind < 0) wind = getenv("SAVAGEWIND_RT_WIND") != NULL, nocull = getenv("SAVAGEWIND_RT_NOCULL") != NULL;
         for (uint32_t i = 0; i < n; i++) {
             const Geo *e = &geos[i];
             Mesh *m = e->mesh;
@@ -2187,9 +2204,6 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
             tris += e->ntris;
             // The game's face culling, for rays that ask for it (gl_RayFlagsCullBackFacingTrianglesEXT: the check's, which
             // must see what the rasterizer drew): the faces it culls are the instance's back faces.
-            static int wind = -1;  // (testing) SAVAGEWIND_RT_WIND=1: the other winding
-            static int nocull = -1;  // (testing) SAVAGEWIND_RT_NOCULL=1: no face is culled
-            if (wind < 0) wind = getenv("SAVAGEWIND_RT_WIND") != NULL, nocull = getenv("SAVAGEWIND_RT_NOCULL") != NULL;
             in[ninst++] = (VkAccelerationStructureInstanceKHR){
                 .transform = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}}, .instanceCustomIndex = m->ifirst / 3, .mask = e->kind == 2 ? 2 : 1,
                 .flags = !e->cull || nocull ? VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR

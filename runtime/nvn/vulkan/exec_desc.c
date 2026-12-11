@@ -132,7 +132,7 @@ static VkDescriptorSet set_finish(VkDescriptorSetLayout layout, VkWriteDescripto
     for (int i = 0; i < n; i++) w[i].dstSet = ds;
     if (n) rec_UpdateDescriptorSets((uint32_t)n, w);
     if (e) {
-        e->seq = vk_pending_seq() + (setc_gen << 40);  // (the set lives in this submission's pools)
+        e->seq = seq;  // (the set lives in this submission's pools)
         e->hash = h; e->hash2 = h2; e->layout = layout; e->set = ds; e->n = (uint32_t)n;
     }
     return ds;

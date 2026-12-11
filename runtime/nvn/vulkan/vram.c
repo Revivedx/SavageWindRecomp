@@ -191,8 +191,9 @@ void vram_allocator_setup(VmaAllocatorCreateInfo *ai, VmaVulkanFunctions *fn, bo
         // with a few images left in it held the rest; system memory's heap takes the same size. On AMD's Windows
         // driver and integrated GPUs video memory counts as the process's own memory, so that waste was RAM too
         // (TotK Recomp's 64 MB blocks: ~230 MB less on a 10-minute route, valentderah/totk-pc-recomp 8e05d2b4).
-        // SAVAGEWIND_VRAM_BLOCK_MB=<n> (a power of 2, 16 to 256): another size.
-        uint64_t mb = 64;
+        // SAVAGEWIND_VRAM_BLOCK_MB=<n> (a power of 2, 16 to 256): another size. On 4 GB cards (such as RTX 3050
+        // Laptop), default to 32 MB blocks so non-empty blocks trap less free room under budget pressure.
+        uint64_t mb = heap <= (4096ull << 20) ? 32 : 64;
         const char *e = getenv("SAVAGEWIND_VRAM_BLOCK_MB");
         if (e && atoi(e) >= 16 && atoi(e) <= 256 && !(atoi(e) & (atoi(e) - 1))) mb = (uint64_t)atoi(e);
         ai->preferredLargeHeapBlockSize = vr_block = mb << 20;
