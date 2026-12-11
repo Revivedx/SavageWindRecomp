@@ -57,6 +57,17 @@ Your extracted RomFS is incomplete: a complete 1.9.0 RomFS, with the update appl
 files. Setup refuses fewer, because the game crashes as soon as it reads a missing file. Extract your copy again. How you
 extract it is up to you, and we can't help with that part ([why](#how-do-i-get-the-game-files)).
 
+### Setup says "A game file is damaged" or "A file that isn't the game's"
+
+Setup checks individual files' sizes and checksums as well as the version and file count. "Damaged" means the named
+file differs from the original, through a bad copy or a mod. "A file that isn't the game's" means an extra file in
+`romfs/`.
+
+Restore the damaged file from your own clean 1.9.0 copy with the update applied, or remove the extra file from the
+folder you set up from, then choose **Set up game files** again. Translations and other game mods belong in the
+[Mods tab](#can-i-use-mods); keep the [DLC separate](game-files.md#the-dlc) too. If it still fails on the latest release,
+report it with `savagewind.log`.
+
 ### The loading screen never ends after boarding a Divine Beast
 
 Your DLC is merged into `romfs`. Set the game up again with the DLC in its own folders, as
