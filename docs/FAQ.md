@@ -204,15 +204,16 @@ GPU, driver and position.
 
 ### Which upscaler should I use?
 
-Since Alpha 6, Video > Upscaler offers FSR 1, FSR 3, FSR 4 (AMD Radeon RX 9000) and NVIDIA DLSS (RTX cards; Savage
+Since Alpha 6, Video > Upscaler offers FSR 1, FSR 3, FSR 4 (AMD Radeon RX 6000 and newer) and NVIDIA DLSS (RTX cards; Savage
 Wind Configuration downloads NVIDIA's library). They gain the most where the graphics card is the limit: 4K, the Savage
 preset, Extreme shadows. Where the CPU is the limit (1080p on a fast card), they cost about as much as they save, and
 their anti-aliasing is the reason to use them there. DLSS and FSR 3 look best in Quality or Native mode; Ultra
 Performance is only offered on a 4K window.
 
-FSR 4 on an RX 6000 or RX 7000: when AMD's driver offers FSR 4 there, Savage Wind lists it, but it runs without the RX
-9000's AI hardware and costs a few milliseconds per frame. At 1440p and high frame rates that can be 30-40% of the fps,
-more than playing without an upscaler. On those cards, FSR 3 gives most of the image for a fraction of the cost.
+FSR 4 on an RX 6000 or RX 7000: AMD supports it there, with a model of its own for those cards, and Savage Wind lists it
+when AMD's library offers it. It takes more time per frame than FSR 3. On an RX 6800 XT at 1440p we have a report of it
+costing more than it saves, even in Performance, and we are looking into it
+([#1610](https://github.com/Revivedx/SavageWindRecomp/issues/1610)). If it lowers your fps, use FSR 3.
 
 FSR 4 on Linux: AMD ships its FSR 4 libraries for Windows only, and Savage Wind doesn't ship or download one for
 Linux. On an AMD Radeon, if an `amd_fidelityfx_upscaler_vk.so` with the FSR API is already next to the executable or in
