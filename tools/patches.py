@@ -222,6 +222,12 @@ def _replace_card_action(gen, a):
     return _replace_gate(gen, a, _sub_sp(0x90), 'rt_quick_replace_card_action', 'c->sp -= 0x90;')
 
 
+def _replace_target(gen, a):
+    # The interaction target's query, past its null check: stp x29, x30, [sp, #-0x20]!
+    return _replace_gate(gen, a, 0xa9be7bfd, 'rt_quick_replace_target',
+                         'ST64(c->sp - 0x20, c->x[29]); ST64(c->sp - 0x18, c->x[30]); c->sp -= 0x20;')
+
+
 def _replace_pane(gen, a):
     return _replace_gate(gen, a, 0x39416008, 'rt_quick_replace_pane', 'c->x[8] = LD8(c->x[0] + 0x58);')
 
@@ -1899,6 +1905,7 @@ PATCHES = {
     'replace_popup': _replace_popup,
     'replace_item_popup': _replace_item_popup,
     'replace_receive': _replace_receive,
+    'replace_target_gate': _replace_target,
     'replace_card_close_gate': _replace_card_close,
     'replace_card_action': _replace_card_action,
     'replace_pane_draw': _replace_pane,

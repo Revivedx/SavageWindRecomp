@@ -38,7 +38,7 @@ static bool replace_closing;
 static uint64_t replace_chest, replace_resume_chest, replace_owner;
 static uint32_t replace_chest_flags, replace_chest_modifier;
 static char replace_incoming[97];
-static uint64_t replace_handle, replace_retry_until;
+static uint64_t replace_handle, replace_retry_until, replace_press_until;
 static bool replace_confirmed;
 static bool replace_outgoing_pending, replace_source_lost;
 static uint64_t replace_chest_handle;
@@ -167,6 +167,20 @@ static bool replace_index_identity(uint64_t index, uint64_t actor) {
     uint64_t block = LD64(index);
     return replace_range(block, 0x50) && LD32(block + 0x40) == LD32(index + 8) &&
         LD64(block + 0x48) == actor;
+}
+
+// The weapon given up lands at Link's feet, where the game takes it for the interaction target: the A press that takes
+// the chosen one picked the old one up again and the swap started over (#1638). From that press until the pickup, and for this
+// file's own checks once the drop is done, the target is the chosen weapon, as long as it is still the same actor.
+static _Thread_local bool replace_hold_target;
+bool rt_quick_replace_target(Cpu *c) {
+    if (!replace_hold_target && (!replace_retry_until || renderer_present_count() >= replace_retry_until)) return false;
+    uint64_t slot = LD64(g_site.replace_interaction_manager_slot), out = c->x[1];
+    if (!replace_handle || !replace_range(slot, 8) || c->x[0] != LD64(slot) || !replace_range(out, 0x18) ||
+        !replace_index_identity(replace_ground_index, LD64(replace_handle + 8))) return false;
+    replace_call(c, g_site.actor_link_copy, out, replace_handle, 0);
+    c->x[0] = 1;
+    return true;
 }
 
 static void replace_ground_release(Cpu *c) {
@@ -451,7 +465,11 @@ static bool replace_source_valid(Cpu *c, bool full) {
         return replace_chest_owner_live(c) && atomic_load(&replace_chest_context_current) &&
             replace_chest_capacity(c, full);
     }
-    return replace_ground_identity(c) && replace_ground_target(c, full);
+    if (!replace_ground_identity(c)) return false;
+    replace_hold_target = !full;  // (dropped: the old weapon may be the game's target now)
+    bool valid = replace_ground_target(c, full);
+    replace_hold_target = false;
+    return valid;
 }
 
 static QuickDropResult replace_drop_selected(Cpu *c) {
@@ -1158,8 +1176,10 @@ void rt_quick_replace_ui_draw(Cpu *c, GuestFn native) {
 }
 
 static void replace_finish_close(Cpu *c) {
-    if (replace_confirmed && !replace_chest && replace_source_valid(c, false))
-        replace_retry_until = renderer_present_count() + 3;
+    if (replace_confirmed && !replace_chest && replace_source_valid(c, false)) {
+        replace_press_until = renderer_present_count() + 3;
+        replace_retry_until = replace_press_until + 5;  // (the game picks it up a frame or two after the press)
+    }
     else replace_ground_release(c);
     replace_card_close(c);
     replace_category = -1;
@@ -1178,8 +1198,10 @@ static void replace_finish_close(Cpu *c) {
 }
 
 static void replace_pending_tick(Cpu *c, uint64_t manager, GuestFn native) {
+    replace_hold_target = true;
     bool identity = replace_chest ? replace_chest_owner_live(c) && atomic_load(&replace_chest_context_current) :
         replace_ground_identity(c) && (replace_ground_target(c, true) || replace_ground_target(c, false));
+    replace_hold_target = false;
     if (!identity || replace_active_event()) replace_source_lost = true;
     // Retain ownership without fabricating an opening direction. Mask the old
     // direction until native close completes, then let ordinary world ticks run.
@@ -1296,7 +1318,7 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
 // performs the award, including modifiers/durability, through its normal A path.
 uint64_t quick_replace_buttons(uint64_t buttons) {
     if (!replace_retry_until) return buttons;
-    if (renderer_present_count() >= replace_retry_until || !replace_handle || !LD64(replace_handle + 8)) return buttons;
+    if (renderer_present_count() >= replace_press_until || !replace_handle || !LD64(replace_handle + 8)) return buttons;
     // HID cannot resolve a guest ActorLink. Its fixed native control block is
     // safe to inspect without touching the old actor if teardown invalidated
     // the source between the last guest validation and this input sample.
