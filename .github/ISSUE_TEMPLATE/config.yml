@@ -1,5 +1,11 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Feature idea or enhancement? Use Discussions
+    url: https://github.com/Revivedx/SavageWindRecomp/discussions
+    about: "Enhancements are asked for in Discussions, under Ideas & Enhancements. Issues are only for bugs."
+  - name: Question? Use Discussions
+    url: https://github.com/Revivedx/SavageWindRecomp/discussions
+    about: "Questions go in Discussions. Issues are only for bugs."
   - name: FAQ and known issues
     url: https://github.com/Revivedx/SavageWindRecomp/blob/main/docs/FAQ.md
     about: "Read this first: issues about something it already covers are closed right away."
