@@ -63,6 +63,8 @@
 #define SAMPLE_NS 5000000ull  // the Switch's sensor rate, 200 Hz
 #define NSAMPLES 16           // states kept per handle (BOTW reads 16)
 #define KP 0.6                // gravity's pull on the tilt, per radian of error per second
+#define PULL_FULL 0.7         // ... whole up to this turn rate (rad/s), then less,
+#define PULL_NONE 2.5         // ... and none from this one (fuse_gyro)
 #define TILT_PER_PIXEL (0.2 * PI / 180)
 #define PITCH_MAX (85 * PI / 180)
 #define VALVE_VENDOR 0x28de
@@ -566,9 +568,14 @@ static void fuse_gyro(const double raw[3], double dt) {
     if (an > 0.75 && an < 1.25) {  // (shaken or swung hard: the accelerometer isn't gravity, no pull)
         double v[3] = {-m[2][0], -m[2][1], -m[2][2]};  // gravity in the controller's axes, as the orientation has it
         double a[3] = {g.acc[0] / an, g.acc[1] / an, g.acc[2] / an};
-        w[0] += KP * (a[1] * v[2] - a[2] * v[1]);
-        w[1] += KP * (a[2] * v[0] - a[0] * v[2]);
-        w[2] += KP * (a[0] * v[1] - a[1] * v[0]);
+        // (Turning fast, the controller swings around the player's wrists: the accelerometer reads that swing with
+        // gravity and still about 1 G, the tilt followed it, and a level turn took the aim up or down, #1646. The
+        // gyroscope alone carries the tilt through the turn; gravity levels it again as it ends.)
+        double rate = sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+        double kp = KP * fmin(1, fmax(0, (PULL_NONE - rate) / (PULL_NONE - PULL_FULL)));
+        w[0] += kp * (a[1] * v[2] - a[2] * v[1]);
+        w[1] += kp * (a[2] * v[0] - a[0] * v[2]);
+        w[2] += kp * (a[0] * v[1] - a[1] * v[0]);
     }
     g.q = qnorm(qmul(g.q, rotation_step(w, dt)));
     // Each sensor increment is split and scaled here, before a window or game frame can batch turns about several
