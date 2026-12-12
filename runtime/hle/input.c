@@ -834,8 +834,16 @@ static void pad_open(SDL_JoystickID id) {
 void input_handle_event(const SDL_Event *e) {
     // Moving the mouse or pressing its buttons brings the pointer back (the controller hid it, #1481). Before the PC
     // pointer, which takes its own events.
-    if ((e->type == SDL_EVENT_MOUSE_MOTION && fabsf(e->motion.xrel) + fabsf(e->motion.yrel) > 2) ||
-        e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_WHEEL)
+    // (The motion is added up over a quarter of a second: a 1000 Hz mouse sends a pixel at a time, never more than 2 in
+    // one event, and the pointer stayed hidden. A key brings it back too, so it is there when F1 opens the menu: #1614)
+    static float moved;
+    static uint64_t moved_at;
+    if (e->type == SDL_EVENT_MOUSE_MOTION) {
+        if (e->motion.timestamp - moved_at > 250000000ull) moved = 0, moved_at = e->motion.timestamp;
+        moved += fabsf(e->motion.xrel) + fabsf(e->motion.yrel);
+    }
+    if ((e->type == SDL_EVENT_MOUSE_MOTION && moved > 2) || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+        e->type == SDL_EVENT_MOUSE_WHEEL || e->type == SDL_EVENT_KEY_DOWN)
         pad_hid_cursor = false;
     if ((e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) &&
         (e->button.button == SDL_BUTTON_LEFT || e->button.button == SDL_BUTTON_RIGHT)) {
