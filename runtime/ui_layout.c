@@ -71,7 +71,7 @@ static bool hud_pane_hidden(const char *name) {
          ui_pane_is(name, "Pa_Time_00"))) return true;
     if (g_settings.hud_hide_enemy_bars &&
         (ui_pane_is(name, "N_EnemyGauge_00") || ui_pane_is(name, "Pa_EnemyGauge_00"))) return true;
-    // (Master Mode's triforce emblem under the hearts, MainScreen_00: #1391)
+    // (Master Mode's mark under the hearts, MainScreen_00: #1391; its emblem is a layout of its own, rt_ui_layout_draw)
     if (g_settings.hud_hide_master_mode && ui_pane_is(name, "N_ProMode_00")) return true;
     // (the enemies' ? and ! awareness marks: #1500)
     if (g_settings.hud_hide_awareness &&
@@ -476,8 +476,12 @@ void rt_ui_layout_draw(Cpu *c, void (*native)(Cpu *)) {
     uint64_t outer_level = mirror_level;
     bool outer_minimap = layout_is_minimap, outer_bubbles = layout_bubbles, outer_inside = mirror_inside;
     mirror_entry = 0; mirror_inside = false;
+    // (Master Mode's emblem at the bottom left, in play and on the title screen: a screen of its own, MainHardMode_00,
+    // without a layout kind; Hide HUD elements only took the mark under the hearts, #1606)
+    bool emblem = g_settings.hud_hide_master_mode && !strcmp(g_game_version, "1.9.0") &&
+                  screen_is_named(c->x[0], "MainHardMode_00");
     uint64_t commands = ui_layout_begin(c);
-    if (!hud_screen_hidden()) native(c);
+    if (!hud_screen_hidden() && !emblem) native(c);
     ui_layout_end(c, commands);
     layout_kind = outer; layout_screen = outer_screen; layout_is_minimap = outer_minimap; layout_bubbles = outer_bubbles;
     layout_scope = outer_scope; layout_mirror = outer_mirror; mirror_entry = outer_entry; mirror_inside = outer_inside;
