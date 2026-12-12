@@ -634,6 +634,13 @@ static bool radv_gfx12(void) { return strstr(g_vk.props.deviceName, "(RADV GFX12
 bool vk_shader_fp16(void) { return g_vk.fp16; }
 
 static void create_device(void) {
+#ifdef _WIN32
+    VkPhysicalDeviceIDProperties id = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+    VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &id};
+    vkGetPhysicalDeviceProperties2(g_vk.phys, &props);
+    perfmon_set_gpu_luid(id.deviceLUIDValid ? id.deviceLUID : NULL,
+                         g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+#endif
     uint32_t ne = 0;
     static const char *const sparse_heap_modes[SPARSE_HEAP_COUNT] = {"auto", "on", "off"};
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);

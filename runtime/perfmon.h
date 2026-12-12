@@ -34,6 +34,9 @@ void perfmon_set_gpu_hint(const char *n);  // the Vulkan device's name: which GP
 #ifdef __linux__
 void perfmon_set_gpu_drm(int major, int minor);  // selected Vulkan device's render (or primary) node
 #endif
+#ifdef _WIN32
+void perfmon_set_gpu_luid(const uint8_t *luid, bool shared);  // Vulkan's 8 LUID bytes (NULL if unknown); shared on iGPUs
+#endif
 
 #ifdef __cplusplus
 }
