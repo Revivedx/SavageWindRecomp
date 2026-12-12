@@ -362,6 +362,7 @@ void rt_fatal_trace(void) {
     extern const char *fs_damaged_note(void);  // runtime/services/fs.c (a known bad dump's file read just before)
     const char *damaged = fs_damaged_note();
     if (damaged) fprintf(stderr, "FATAL: %s\n", damaged);  // (the line plat_fatal_notice shows)
+    { extern void gfc_recent_report(void); gfc_recent_report(); }
     plat_fatal_notice();
     // our crash handler also catches SIGABRT: without this abort() re-entered it forever (a 5 GB log)
     signal(SIGABRT, SIG_DFL);

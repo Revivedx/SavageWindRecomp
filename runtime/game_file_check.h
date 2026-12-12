@@ -30,6 +30,14 @@ bool gfc_table_info(const char *version, unsigned counts[3]);
 
 uint64_t gfc_path_hash(const char *path);
 
+// Optional crash check. Initialise before game threads start; NULL disables it and clears the last eight opens.
+void gfc_recent_init(const char *version);
+// A successful open of an original loose game file; rel starts with romfs/ or aoc1/. Copies both paths.
+void gfc_recent_open(const char *host, const char *rel);
+// Best effort: no allocation or waiting for locks, at most 64 MiB read, newest first. Uncheckable files are skipped.
+GfcResult gfc_recent_check(char *path, size_t cap);
+void gfc_recent_report(void);
+
 #ifdef __cplusplus
 }
 #endif

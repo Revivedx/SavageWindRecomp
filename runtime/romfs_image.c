@@ -1,6 +1,7 @@
 // The RomFS image served from the romfs/ folder (romfs_image.h). The game reads from several threads, so a read only
 // holds the lock to find its files' descriptors: the pread runs outside it, and a descriptor in use is never closed.
 #include "romfs_image.h"
+#include "game_file_check.h"
 
 #include "platform.h"  // (Windows: pread)
 #include "romfs_build.h"
@@ -33,11 +34,17 @@ struct RomfsImage {
     pthread_mutex_t lock;
     OpenFile open[OPEN_FILES];
     uint64_t tick;
+    int check_prefix;  // start of romfs/ or aoc1/ in the host path; -1 for other folders
 };
 
 RomfsImage *romfs_image_open(const char *dir, char *why, size_t why_size) {
     RomfsImage *img = calloc(1, sizeof *img);
     img->bin_fd = -1;
+    img->check_prefix = -1;
+    const char *name = dir;
+    for (const char *p = dir; *p; p++)
+        if (*p == '/' || *p == '\\') name = p + 1;
+    if (!strcmp(name, "romfs") || !strcmp(name, "aoc1")) img->check_prefix = (int)(name - dir);
     pthread_mutex_init(&img->lock, NULL);
     for (int k = 0; k < OPEN_FILES; k++) img->open[k].fd = -1;
     struct stat sb;
@@ -72,6 +79,8 @@ static int file_fd(RomfsImage *img, int i, int *slot) {
         if (!o->busy && (pick < 0 || o->used < img->open[pick].used)) pick = k;
     }
     int fd = open(img->layout.files[i].path, O_RDONLY | O_BINARY);
+    if (fd >= 0 && img->check_prefix >= 0)
+        gfc_recent_open(img->layout.files[i].path, img->layout.files[i].path + img->check_prefix);
     *slot = fd >= 0 ? pick : -1;
     if (*slot < 0) return fd;
     if (img->open[pick].fd >= 0) close(img->open[pick].fd);

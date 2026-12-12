@@ -291,6 +291,8 @@ void plat_fatal_notice(void) {
         fclose(f);
         oom = strstr(tail, "FATAL: the GPU ran out of memory") != NULL;
         const char *bad = strstr(tail, "FATAL: your game files have a damaged copy");  // (fs_damaged_note, a bad dump)
+        const char *checked = strstr(tail, "FATAL: A game file is damaged:");
+        if (checked) bad = checked;
         if (bad) {
             bad += 7;
             size_t n = strcspn(bad, "\n");

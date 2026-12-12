@@ -53,11 +53,79 @@ int main(int argc, char **argv) {
     snprintf(f, sizeof f, "%s/romfs/System/Version.txt", root), put(f, "1.0.0");
     r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path);
     CHECK(r == GFC_DAMAGED && !strcmp(path, "romfs/System/Version.txt"), "damaged file: %d %s", r, path);
+
+    gfc_recent_init(NULL);
+    gfc_recent_open(f, "romfs/System/Version.txt");
+    CHECK(gfc_recent_check(path, sizeof path) == GFC_NO_TABLE && !*path, "disabled crash check");
+    gfc_recent_init("0.0.0");
+    gfc_recent_open(f, "romfs/System/Version.txt");
+    CHECK(gfc_recent_check(path, sizeof path) == GFC_NO_TABLE && !*path, "absent crash table");
+    gfc_recent_report();  // (must stay silent)
+
+    gfc_recent_init("1.9.0");
+    char host_copy[300], rel_copy[100];
+    strcpy(host_copy, f), strcpy(rel_copy, "romfs/System/Version.txt");
+    gfc_recent_open(host_copy, rel_copy);
+    memset(host_copy, 'x', sizeof host_copy), memset(rel_copy, 'x', sizeof rel_copy);
+    CHECK(gfc_recent_check(path, sizeof path) == GFC_DAMAGED && !strcmp(path, "romfs/System/Version.txt"),
+          "crash check owns its paths: %s", path);
+    // Both line endings, with made-up contents: the table's matching size must still fail its CRC.
+    put(f, "0.0.0\n");
+    CHECK(gfc_recent_check(path, sizeof path) == GFC_DAMAGED, "CRC with LF");
+    put(f, "0.0.0\r\n");
+    CHECK(gfc_recent_check(path, sizeof path) == GFC_DAMAGED, "CRC with CRLF");
+    for (int i = 0; i < 7; i++) gfc_recent_open(f, "romfs/synthetic.txt");
+    CHECK(gfc_recent_check(path, sizeof path) == GFC_DAMAGED, "eighth most recent is retained");
+    gfc_recent_open(f, "romfs/synthetic.txt");
+    CHECK(gfc_recent_check(path, sizeof path) == GFC_OK && !*path, "ninth most recent is evicted");
+    for (int i = 0; i < 25; i++) gfc_recent_open(f, "romfs/synthetic.txt");
+    gfc_recent_open(f, "romfs/System/Version.txt");
+    CHECK(gfc_recent_check(path, sizeof path) == GFC_DAMAGED, "ring wraps repeatedly");
+    char tiny[4];
+    CHECK(gfc_recent_check(tiny, sizeof tiny) == GFC_DAMAGED && !strcmp(tiny, "rom"), "bounded result path");
+    CHECK(gfc_recent_check(NULL, 0) == GFC_DAMAGED, "optional result path");
+    gfc_recent_init("1.9.0");
+    CHECK(gfc_recent_check(path, sizeof path) == GFC_OK && !*path, "new boot clears paths");
+    gfc_recent_open("missing-synthetic-file", "romfs/System/Version.txt");
+    CHECK(gfc_recent_check(path, sizeof path) == GFC_OK && !*path, "unreadable file is skipped");
+
+    char log_path[200], note[1024] = "";
+    snprintf(log_path, sizeof log_path, "%s/crash.log", root);
+    FILE *capture = fopen(log_path, "w+b");
+    int saved = dup(STDERR_FILENO);
+    CHECK(capture && saved >= 0, "capture crash report");
+    if (capture && saved >= 0) {
+        fflush(stderr);
+        int redirected = dup2(fileno(capture), STDERR_FILENO);
+        CHECK(redirected >= 0, "redirect crash report");
+        if (redirected >= 0) {
+            gfc_recent_init("0.0.0");
+            gfc_recent_open(f, "romfs/System/Version.txt");
+            gfc_recent_report();
+            struct stat st;
+            bool silent = !fstat(fileno(capture), &st) && !st.st_size;
+            gfc_recent_init("1.9.0");
+            gfc_recent_open(f, "romfs/System/Version.txt");
+            gfc_recent_report();
+            rewind(capture);
+            fread(note, 1, sizeof note - 1, capture);
+            dup2(saved, STDERR_FILENO);
+            CHECK(silent, "absent table report must be silent");
+            CHECK(strstr(note, "FATAL: A game file is damaged: romfs/System/Version.txt") &&
+                  strstr(note, "then choose Set up game files.") && !strstr(note, root),
+                  "report names relative file and launcher fix: %s", note);
+        }
+    }
+    if (saved >= 0) close(saved);
+    if (capture) fclose(capture);
+    remove(log_path);
+    gfc_recent_init(NULL);
     remove(f), rmdir(d);
     snprintf(d, sizeof d, "%s/romfs", root), rmdir(d);
     rmdir(root);
 
     if (fails) return 1;
     puts("ok: table sorted and counted, unknown version, missing, extra (system files left alone), damaged");
+    puts("ok: crash check disabled/absent table, copied paths, size/CRC, last eight opens, wrap, reset, unreadable, report");
     return 0;
 }

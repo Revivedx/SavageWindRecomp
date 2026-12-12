@@ -11,6 +11,8 @@
 #endif
 
 #include "gamelib.h"
+#include "game_file_check.h"
+#include "game_sites.h"
 #include "achievements.h"
 #include "paths.h"
 #include "post_update.h"
@@ -168,6 +170,8 @@ static void teardown(void) {
     LOG("[reboot] game torn down in %llums (%d reset hooks)\n", (unsigned long long)((plat_now_ns() - t0) / 1000000), n);
 }
 
+RT_ON_RESET(crash_files_reset) { gfc_recent_init(NULL); }
+
 static void boot(const char *root) {
     char exefs[1024], romfs[1024], npdm_path[1024];
     snprintf(exefs, sizeof exefs, "%s/exefs", root);
@@ -179,6 +183,8 @@ static void boot(const char *root) {
 
     char why[512];
     if (!gamelib_load(root, why, sizeof why)) FATAL("%s\n", why);
+    const char *check_files = getenv("SAVAGEWIND_CRASH_FILE_CHECK");
+    gfc_recent_init(check_files && !strcmp(check_files, "1") ? g_game_version : NULL);
     loader_load(exefs);
     { extern void fs_title_version_patch(void); fs_title_version_patch(); }  // (runtime/services/fs.c)
     { extern void settings_load(void); settings_load(); }
