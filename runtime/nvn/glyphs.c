@@ -1259,6 +1259,13 @@ static int redraw_sheet(const SheetFont *f, const uint8_t *orig, const uint8_t *
                 memcpy(rgb + ((uint64_t)sheet_y(f, 1, y0, (int)y) * w + x0) * 3, rgb_base + ((uint64_t)sheet_y(f, 1, sy0, (int)y) * w + sx0) * 3, cw * 3);
             changed++;
         } else if (drawn) {
+            // The enlarged original bleeds into the gutters; clear this cell's border as well as its old icon.
+            int x1 = x0 + (int)cw + 1, y1 = y0 + (int)ch + 1;
+            if (x1 > (int)w) x1 = (int)w;
+            if (y1 > (int)h) y1 = (int)h;
+            for (int y = y0 - 1; y < y1; y++)
+                for (uint32_t r = 0; r < k; r++)
+                    memset(img + (uint64_t)sheet_y(f, k, y, (int)r) * W + (x0 - 1) * k, 0, (x1 - x0 + 1) * k);
             for (uint32_t y = 0; y < nh; y++)
                 for (uint32_t x = 0; x < nw; x++)
                     img[(uint64_t)sheet_y(f, k, y0, (int)y) * W + x0 * k + x] = (uint8_t)lroundf(cv.a[y * n + x] * 255);
