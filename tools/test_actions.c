@@ -12,6 +12,8 @@
 #include "settings.h"
 bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }  // (runtime/hle/input.c)
 bool input_toggle_sprint_action(bool held) { return held; }  // (runtime/hle/input.c)
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 GameSites g_site;  // (no game: the HUD prompt check finds no screens)
 

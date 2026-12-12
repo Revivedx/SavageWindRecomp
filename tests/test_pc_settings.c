@@ -18,6 +18,8 @@ bool framepace_dialogue_ui(void) { return false; }
 bool input_cam_live(void) { return false; }
 static bool g_rt_card = true;
 bool rtr_supported(void) { return g_rt_card; }  // (settings.c: the ray-traced presets are offered with it)
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 int main(int argc, char **argv) {
     assert(argc == 6);

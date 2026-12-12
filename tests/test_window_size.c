@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -9,6 +10,8 @@
 Settings g_settings;
 bool settings_handheld_size(int *w, int *h) { (void)w; (void)h; return false; }
 void settings_fps_for_display(float hz) { (void)hz; }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 int main(void) {
     const char *aspect = winsize_aspect(1600, 900);

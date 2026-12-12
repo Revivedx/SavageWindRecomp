@@ -12,6 +12,8 @@ bool pc_gyro_keyboard_active(void) { return in_apparatus; }
 bool settings_handheld(void) { return false; }  // (runtime/settings.c: a desktop, no handheld sensors)
 bool input_pad_focused(void) { return true; }  // (runtime/hle/input.c)
 bool input_pad_sensor_only(SDL_Gamepad *p) { return motion_pad_sensor_only(p); }  // (runtime/hle/input.c)
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 
 static void fresh(void) {
