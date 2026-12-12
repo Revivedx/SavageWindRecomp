@@ -20,6 +20,7 @@
 #define PSAPI_VERSION 2
 #include <psapi.h>
 #include <pdh.h>
+#include <pdhmsg.h>
 #else
 #include <dirent.h>
 #include <dlfcn.h>
@@ -242,13 +243,74 @@ static void nvml_sample(PerfStats *s) {
 #ifndef PDH_MORE_DATA  // mingw's pdh.h lacks it; PDH returns its own HRESULT, not ERROR_MORE_DATA
 #define PDH_MORE_DATA ((PDH_STATUS)0x800007D2)
 #endif
-static struct { PDH_HQUERY q; PDH_HCOUNTER eng, mem; bool tried, ok, mem_ok; } wp;
+static struct { PDH_HQUERY q; PDH_HCOUNTER eng, mem, shared; bool tried, ok, mem_ok, shared_ok; } wp;
+typedef struct { LUID luid; bool valid, shared; } PdhGpu;
+static PdhGpu g_pdh_gpu;  // protected by g_lock; the launcher can start sampling before device selection
+
+void perfmon_set_gpu_luid(const uint8_t *luid, bool shared) {
+    pthread_mutex_lock(&g_lock);
+    g_pdh_gpu = (PdhGpu){.valid = luid != NULL, .shared = shared};
+    if (luid) memcpy(&g_pdh_gpu.luid, luid, sizeof g_pdh_gpu.luid);
+    pthread_mutex_unlock(&g_lock);
+}
+
+static bool pdh_instance_luid(const char *name, LUID *luid) {
+    const char *p = name ? strstr(name, "luid_0x") : NULL;
+    if (!p || (p != name && p[-1] != '_') || strlen(p) < 33 ||
+        strncmp(p + 15, "_0x", 3) || strncmp(p + 26, "_phys_", 6) || p[32] < '0' || p[32] > '9') return false;
+    uint32_t parts[2] = {0};
+    for (int i = 0; i < 2; i++)
+        for (int j = 0; j < 8; j++) {
+            char c = p[7 + 11 * i + j];
+            unsigned digit;
+            if (c >= '0' && c <= '9') digit = c - '0';
+            else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+            else return false;
+            parts[i] = (parts[i] << 4) | digit;
+        }
+    // PDH prints high then low; the Windows LUID (and Vulkan's bytes) stores low then high.
+    luid->HighPart = (LONG)parts[0];
+    luid->LowPart = parts[1];
+    return true;
+}
+
+static double pdh_sum(const PDH_FMT_COUNTERVALUE_ITEM_A *items, DWORD n, bool engines, const PdhGpu *gpu) {
+    double all = 0, selected = 0;
+    bool valid = false, matched = false;
+    for (DWORD i = 0; i < n; i++) {
+        const PDH_FMT_COUNTERVALUE *v = &items[i].FmtValue;
+        if (v->CStatus != PDH_CSTATUS_VALID_DATA && v->CStatus != PDH_CSTATUS_NEW_DATA) continue;
+        LUID luid;
+        bool match = gpu->valid && pdh_instance_luid(items[i].szName, &luid) &&
+                     luid.HighPart == gpu->luid.HighPart && luid.LowPart == gpu->luid.LowPart;
+        valid = true;
+        matched |= match;
+        if (engines && (!items[i].szName || !strstr(items[i].szName, "engtype_3D"))) continue;
+        double value = engines ? v->doubleValue : (double)v->largeValue;
+        all += value;
+        if (match) selected += value;
+    }
+    return valid ? (matched ? selected : all) : -1;
+}
+
+static double pdh_memory(PDH_HCOUNTER counter, const PdhGpu *gpu) {
+    DWORD need = 0, n = 0;
+    if (PdhGetFormattedCounterArrayA(counter, PDH_FMT_LARGE, &need, &n, NULL) != (PDH_STATUS)PDH_MORE_DATA) return -1;
+    PDH_FMT_COUNTERVALUE_ITEM_A *items = malloc(need);
+    double bytes = -1;
+    if (items && PdhGetFormattedCounterArrayA(counter, PDH_FMT_LARGE, &need, &n, items) == ERROR_SUCCESS)
+        bytes = pdh_sum(items, n, false, gpu);
+    free(items);
+    return bytes;
+}
 
 static void pdh_open(void) {
     wp.tried = true;
     if (PdhOpenQueryA(NULL, 0, &wp.q) != ERROR_SUCCESS) return;
     if (PdhAddEnglishCounterA(wp.q, "\\GPU Engine(*)\\Utilization Percentage", 0, &wp.eng) != ERROR_SUCCESS) return;
     wp.mem_ok = PdhAddEnglishCounterA(wp.q, "\\GPU Adapter Memory(*)\\Dedicated Usage", 0, &wp.mem) == ERROR_SUCCESS;
+    wp.shared_ok = PdhAddEnglishCounterA(wp.q, "\\GPU Adapter Memory(*)\\Shared Usage", 0, &wp.shared) == ERROR_SUCCESS;
     PdhCollectQueryData(wp.q);  // prime: the utilization fractions read from the next sample on
     wp.ok = true;
     LOG("[perf] PDH GPU engine counters (any vendor)\n");
@@ -333,6 +395,9 @@ static void adl_sample(PerfStats *s) {
 static void pdh_sample(PerfStats *s) {
     if (!wp.tried) pdh_open();
     if (!wp.ok || nv.ok) return;  // NVML above is the richer source when it is there
+    pthread_mutex_lock(&g_lock);
+    PdhGpu gpu = g_pdh_gpu;
+    pthread_mutex_unlock(&g_lock);
     if (g_gpu_hint[0] && s->gpu_name[0] == 0) snprintf(s->gpu_name, sizeof s->gpu_name, "%s", g_gpu_hint);
     PDH_STATUS cst = PdhCollectQueryData(wp.q);
     static bool diag;
@@ -340,7 +405,7 @@ static void pdh_sample(PerfStats *s) {
     if (cst != ERROR_SUCCESS) return;
     DWORD need = 0, n = 0;
     PDH_STATUS ast = PdhGetFormattedCounterArrayA(wp.eng, PDH_FMT_DOUBLE, &need, &n, NULL);
-    if (ast != PDH_MORE_DATA) {
+    if (ast != (PDH_STATUS)PDH_MORE_DATA) {
         if (!diag) { diag = true; LOG("[perf] PDH engine array probe: %lx\n", (unsigned long)ast); }
         return;
     }
@@ -351,9 +416,7 @@ static void pdh_sample(PerfStats *s) {
         free(items);
         return;
     }
-    double sum = 0;
-    for (DWORD i = 0; i < n; i++)
-        if (strstr(items[i].szName, "engtype_3D")) sum += items[i].FmtValue.doubleValue;
+    double sum = pdh_sum(items, n, true, &gpu);
     if (!diag) {  // one diagnostic line: how many engine instances, and what they look like
         diag = true;
         LOG("[perf] PDH %lu engine instances; e.g. \"%s\"; 3D sum %.1f\n", (unsigned long)n,
@@ -361,18 +424,12 @@ static void pdh_sample(PerfStats *s) {
     }
     s->gpu_pct = (float)(sum > 100 ? 100 : sum);
     free(items);
-    if (wp.mem_ok) {
-        need = n = 0;
-        if (PdhGetFormattedCounterArrayA(wp.mem, PDH_FMT_LARGE, &need, &n, NULL) == PDH_MORE_DATA) {
-            PDH_FMT_COUNTERVALUE_ITEM_A *items = malloc(need);
-            if (items && PdhGetFormattedCounterArrayA(wp.mem, PDH_FMT_LARGE, &need, &n, items) == ERROR_SUCCESS) {
-                long long bytes = 0;
-                for (DWORD i = 0; i < n; i++) bytes += items[i].FmtValue.largeValue;
-                s->vram_used_mb = (float)(bytes >> 20);
-            }
-            free(items);
-        }
+    double bytes = wp.mem_ok ? pdh_memory(wp.mem, &gpu) : -1;
+    if (gpu.shared && wp.shared_ok) {
+        double shared = pdh_memory(wp.shared, &gpu);
+        if (shared >= 0) bytes = (bytes >= 0 ? bytes : 0) + shared;
     }
+    if (bytes >= 0) s->vram_used_mb = (float)((uint64_t)bytes >> 20);
 }
 
 static uint64_t ft64(FILETIME f) { return (uint64_t)f.dwHighDateTime << 32 | f.dwLowDateTime; }
@@ -751,6 +808,8 @@ void perfmon_set_gpu_hint(const char *n) {
     snprintf(g_gpu_hint, sizeof g_gpu_hint, "%s", n ? n : "");
 #ifdef __linux__
     g_gpu_drm_major = g_gpu_drm_minor = -1;
+#elif defined(_WIN32)
+    g_pdh_gpu = (PdhGpu){0};
 #endif
     pthread_mutex_unlock(&g_lock);
 }
