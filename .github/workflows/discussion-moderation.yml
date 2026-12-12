@@ -1,0 +1,71 @@
+# Discussions only (issues are handled by malware-comments.yml). Deletes a discussion post or comment right away when
+# someone outside the team puts a link in it, or a download-and-run command. Team members (OWNER, MEMBER, COLLABORATOR)
+# are not checked. Only the text is read: nothing from the discussion runs here. The log records who and why, never the text.
+name: Moderate discussions
+
+on:
+  discussion:
+    types: [created, edited]
+  discussion_comment:
+    types: [created, edited]
+
+permissions:
+  discussions: write
+
+jobs:
+  moderate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const d = context.payload.discussion;
+            const c = context.payload.comment;
+            const item = c || d;
+            if (['OWNER', 'MEMBER', 'COLLABORATOR'].includes(item.author_association)) return;
+
+            const raw = c ? (c.body || '') : ((d.title || '') + '\n' + (d.body || ''));
+            // Text with the links this project owns or GitHub's own attachments removed. Anything left that looks
+            // like a link is removed.
+            const allowed = [
+              /https?:\/\/github\.com\/Revivedx\/(SavageWindRecomp|SWMMPlus)(?![\w-])[^\s)>\]]*/gi,
+              /https?:\/\/github\.com\/user-attachments\/(assets|files)\/[^\s)>\]]*/gi,
+              /https?:\/\/(private-user-images|user-images)\.githubusercontent\.com\/[^\s)>\]]*/gi,
+            ];
+            let rest = raw;
+            for (const re of allowed) rest = rest.replace(re, ' ');
+
+            const link = new RegExp([
+              String.raw`\b(https?|hxxps?|ftp)\s*:\s*/*`,            // http://, hxxp://, "https :"
+              String.raw`\bwww\.`,                                    // www.something
+              String.raw`\b[a-z0-9-]+(\[\.\]|\(\.\)|\(dot\))[a-z]{2,}`, // mega[.]nz: obfuscated dots, any ending
+              String.raw`\b[a-z0-9-]+\.(com|net|org|io|gg|me|xyz|ru|cn|top|site|online|link|app|dev|ly|gl|tk|ws|info|biz|tv)\b`,
+              String.raw`\bt\.me/`,
+            ].join('|'), 'i');
+
+            // Commands that download and run code, as in malware-comments.yml (quotes stripped first).
+            const runCmd = [
+              /\b(iex|invoke-expression)\b[\s\S]{0,40}\b(irm|iwr|invoke-restmethod|invoke-webrequest|curl|wget)\b/i,
+              /\b(irm|iwr|invoke-restmethod|invoke-webrequest)\b[^\n]{0,200}\|\s*(iex|invoke-expression)\b/i,
+              /\b(curl|wget)\b[^\n]{0,200}\|\s*(sudo\s+)?(ba|z)?sh\b/i,
+              /\bpowershell(\.exe)?\b[^\n]{0,40}\s-(e|enc|encodedcommand)\s+[A-Za-z0-9+\/=]{20,}/i,
+              /\bmshta(\.exe)?\s+https?:/i,
+            ];
+            const stripped = raw.replace(/[`'"^]/g, '');
+
+            let reason = null;
+            if (link.test(rest)) reason = 'link';
+            else if (runCmd.some(re => re.test(stripped))) reason = 'download-and-run command';
+            if (!reason) return;
+
+            const who = item.user.login;
+            if (c) {
+              await github.graphql(
+                `mutation($id: ID!) { deleteDiscussionComment(input: {id: $id}) { clientMutationId } }`,
+                { id: c.node_id });
+            } else {
+              await github.graphql(
+                `mutation($id: ID!) { deleteDiscussion(input: {id: $id}) { clientMutationId } }`,
+                { id: d.node_id });
+            }
+            core.notice(`deleted ${c ? 'comment' : 'discussion'} #${d.number} by ${who}: ${reason}`);
