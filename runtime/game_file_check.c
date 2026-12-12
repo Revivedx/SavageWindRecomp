@@ -156,7 +156,7 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
     Files files = {0};
     for (int s = 0; s < SECTIONS; s++)
         if (s != SEC_AOC || with_dlc) walk(root, SEC_DIR[s], s, &files);
-    qsort(files.f, files.n, sizeof *files.f, by_rel);
+    if (files.n) qsort(files.f, files.n, sizeof *files.f, by_rel);
     // Each file to its table entry; the entries seen, for the missing ones
     unsigned char *seen[SECTIONS];
     for (int s = 0; s < SECTIONS; s++) seen[s] = calloc(sec[s].n + 1, 1);
