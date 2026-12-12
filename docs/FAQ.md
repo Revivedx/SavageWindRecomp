@@ -9,6 +9,7 @@ then how the recompilation works, and last why the project is the way it is.
 > **Issues about something covered here are closed right away**, with a comment saying why. If you tried what this page
 > says and the problem is still there on the latest release, say so and attach `savagewind.log`.
 
+**[Why no NSP or XCI?](#why-dont-you-support-nsp-or-xci-files)** ·
 **[Getting it running](#getting-it-running)** ·
 **[Crashes](#crashes)** ·
 **[Graphics](#graphics)** ·
@@ -26,6 +27,24 @@ then how the recompilation works, and last why the project is the way it is.
 ---
 
 ## Getting it running
+
+### Why don't you support NSP or XCI files?
+
+Because Savage Wind doesn't decrypt anything, and NSP and XCI files can only be used after decrypting them.
+
+- **What they are.** An NSP is a Switch installation package and an XCI is a cartridge image. Both are encrypted, and
+  reading them takes keys that only the console has. Making them work means getting past the console's protection,
+  which is the thing this project won't do.
+- **The law.** Many countries restrict getting past that protection, separately from whether you own the game. See
+  [How do I get the game files?](#how-do-i-get-the-game-files) for the full reasons.
+- **It would put the project at risk.** Supporting NSP or XCI means shipping decryption code, or instructions and links
+  to tools for it. That is what gets projects like this taken down, and then nobody has it.
+- **The repository stays clean.** It holds no game files, no keys and no decryption tools, and that includes issues.
+
+What works is your own copy, version 1.9.0, extracted from your own console into `exefs/` and `romfs/`. See
+[Game files](game-files.md). How you get there is up to you, and we can't help with that step. NUP is on the
+[roadmap](../README.md#status). Requests for NSP or XCI support are deleted, and asking again or repeatedly gets the
+account banned from the repository.
 
 ### Which version of the game do I need?
 
