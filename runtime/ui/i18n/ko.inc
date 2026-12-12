@@ -1569,6 +1569,8 @@ T("How often regular rain falls in regions where it can rain. Thunderstorms have
 T("How often thunderstorms occur in regions where they can happen. Fixed and scripted weather always take precedence.", "뇌우가 발생할 수 있는 지역에서 뇌우가 일어나는 빈도를 설정합니다. 고정되거나 이벤트로 지정된 날씨가 항상 우선합니다.")
 T("Controls how often regular rain is a light shower or a heavy downpour. Does not affect thunderstorms.", "일반 비가 가벼운 소나기로 내릴지 폭우로 내릴지의 비율을 조절합니다. 뇌우에는 영향을 주지 않습니다.")
 T("Real time for a full day and night while the in-game clock runs.", "게임 내 시계가 흐를 때 낮과 밤이 한 번 지나가는 데 걸리는 실제 시간입니다.")
+T("Mirrored world", "미러 월드")
+T("Flips the whole world left to right, and swaps left and right on the controls to match.", "세계 전체를 좌우로 뒤집고, 그에 맞춰 조작의 좌우도 바꿉니다.")
 T("%d min", "%d분")
 T("Stars", "별")
 T("Bright", "밝게")

@@ -386,3 +386,5 @@ int main(void) {
 }
 
 uint64_t quick_replace_buttons(uint64_t b) { return b; }
+
+bool ui_layout_mirror_rotate(void) { return false; }

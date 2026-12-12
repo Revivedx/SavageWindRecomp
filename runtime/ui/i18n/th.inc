@@ -1569,6 +1569,8 @@ T("How often regular rain falls in regions where it can rain. Thunderstorms have
 T("How often thunderstorms occur in regions where they can happen. Fixed and scripted weather always take precedence.", "กำหนดความถี่ของพายุฝนฟ้าคะนองในพื้นที่ที่สามารถเกิดขึ้นได้ สภาพอากาศที่คงที่และที่ถูกกำหนดตามเนื้อเรื่องจะมีผลก่อนเสมอ")
 T("Controls how often regular rain is a light shower or a heavy downpour. Does not affect thunderstorms.", "ควบคุมความถี่ที่ฝนทั่วไปจะเป็นฝนปรอยเบาหรือฝนตกหนัก ไม่มีผลกับพายุฝนฟ้าคะนอง")
 T("Real time for a full day and night while the in-game clock runs.", "เวลาจริงที่ใช้ครบหนึ่งรอบกลางวันและกลางคืนขณะที่เวลาในเกมเดิน")
+T("Mirrored world", "โลกกระจก")
+T("Flips the whole world left to right, and swaps left and right on the controls to match.", "พลิกโลกทั้งใบจากซ้ายเป็นขวา และสลับซ้ายขวาของการควบคุมให้ตรงกัน")
 T("%d min", "%d นาที")
 T("Stars", "ดวงดาว")
 T("Bright", "สว่าง")

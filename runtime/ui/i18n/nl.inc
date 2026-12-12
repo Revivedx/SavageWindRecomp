@@ -1569,6 +1569,8 @@ T("How often regular rain falls in regions where it can rain. Thunderstorms have
 T("How often thunderstorms occur in regions where they can happen. Fixed and scripted weather always take precedence.", "Hoe vaak onweersbuien voorkomen in gebieden waar ze kunnen ontstaan. Vast en door het spel bepaald weer hebben altijd voorrang.")
 T("Controls how often regular rain is a light shower or a heavy downpour. Does not affect thunderstorms.", "Bepaalt hoe vaak gewone regen een lichte bui of een zware regenbui is. Heeft geen invloed op onweersbuien.")
 T("Real time for a full day and night while the in-game clock runs.", "Werkelijke tijd voor een hele dag en nacht terwijl de spelklok loopt.")
+T("Mirrored world", "Gespiegelde wereld")
+T("Flips the whole world left to right, and swaps left and right on the controls to match.", "Spiegelt de hele wereld van links naar rechts en verwisselt links en rechts in de besturing om erbij te passen.")
 T("%d min", "%d min")
 T("Stars", "Sterren")
 T("Bright", "Helder")

@@ -1573,6 +1573,8 @@ T("How often regular rain falls in regions where it can rain. Thunderstorms have
 T("How often thunderstorms occur in regions where they can happen. Fixed and scripted weather always take precedence.", "Как часто случаются грозы в регионах, где они возможны. Постоянная и сюжетная погода всегда имеют приоритет.")
 T("Controls how often regular rain is a light shower or a heavy downpour. Does not affect thunderstorms.", "Определяет, как часто обычный дождь бывает слабым или сильным ливнем. Не влияет на грозы.")
 T("Real time for a full day and night while the in-game clock runs.", "Реальное время полного дня и ночи, пока идут игровые часы.")
+T("Mirrored world", "Зеркальный мир")
+T("Flips the whole world left to right, and swaps left and right on the controls to match.", "Отражает весь мир слева направо и соответственно меняет местами лево и право в управлении.")
 T("%d min", "%d мин")
 T("Stars", "Звёзды")
 T("Bright", "Яркие")

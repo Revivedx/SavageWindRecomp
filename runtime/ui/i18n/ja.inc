@@ -1569,6 +1569,8 @@ T("How often regular rain falls in regions where it can rain. Thunderstorms have
 T("How often thunderstorms occur in regions where they can happen. Fixed and scripted weather always take precedence.", "雷雨が発生しうる地域で雷雨が起きる頻度を設定します。固定された天候やイベントの天候が常に優先されます。")
 T("Controls how often regular rain is a light shower or a heavy downpour. Does not affect thunderstorms.", "通常の雨が小雨になるか大雨になるかの割合を調整します。雷雨には影響しません。")
 T("Real time for a full day and night while the in-game clock runs.", "ゲーム内の時計が進んでいる間に、昼と夜が一巡するまでの実時間です。")
+T("Mirrored world", "ミラーワールド")
+T("Flips the whole world left to right, and swaps left and right on the controls to match.", "世界全体を左右反転し、それに合わせて操作の左右も入れ替えます。")
 T("%d min", "%d分")
 T("Stars", "星")
 T("Bright", "明るい")

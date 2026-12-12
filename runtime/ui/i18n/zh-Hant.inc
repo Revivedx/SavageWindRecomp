@@ -1569,6 +1569,8 @@ T("How often regular rain falls in regions where it can rain. Thunderstorms have
 T("How often thunderstorms occur in regions where they can happen. Fixed and scripted weather always take precedence.", "調整在可能出現雷暴的區域中雷暴發生的頻率。固定天氣與劇情指定天氣一律優先。")
 T("Controls how often regular rain is a light shower or a heavy downpour. Does not affect thunderstorms.", "控制普通降雨為小雨或大雨的頻率。不影響雷暴。")
 T("Real time for a full day and night while the in-game clock runs.", "遊戲內時鐘走動時，完整一個晝夜所需的現實時間。")
+T("Mirrored world", "鏡像世界")
+T("Flips the whole world left to right, and swaps left and right on the controls to match.", "將整個世界左右翻轉，並相應地交換操作的左右方向。")
 T("%d min", "%d 分鐘")
 T("Stars", "星星")
 T("Bright", "明亮")

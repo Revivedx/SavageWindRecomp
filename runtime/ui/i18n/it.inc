@@ -1569,6 +1569,8 @@ T("How often regular rain falls in regions where it can rain. Thunderstorms have
 T("How often thunderstorms occur in regions where they can happen. Fixed and scripted weather always take precedence.", "Con quale frequenza si verificano i temporali nelle regioni in cui possono avvenire. Il meteo fisso e quello stabilito dal gioco hanno sempre la precedenza.")
 T("Controls how often regular rain is a light shower or a heavy downpour. Does not affect thunderstorms.", "Regola con quale frequenza la pioggia normale è una pioggerella leggera o un acquazzone intenso. Non influisce sui temporali.")
 T("Real time for a full day and night while the in-game clock runs.", "Tempo reale per un giorno e una notte interi mentre scorre l’orologio di gioco.")
+T("Mirrored world", "Mondo specchiato")
+T("Flips the whole world left to right, and swaps left and right on the controls to match.", "Rovescia tutto il mondo da sinistra a destra e scambia di conseguenza sinistra e destra nei comandi.")
 T("%d min", "%d min")
 T("Stars", "Stelle")
 T("Bright", "Luminose")

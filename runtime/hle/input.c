@@ -421,6 +421,7 @@ void input_cam_frame(float ratio) {
         cam_mouse = false;
         return;
     }
+    if (g_settings.mirrored_world && !pc_menu_active) dx = -dx;
     double k = CAM_DEG_PER_COUNT * g_settings.mouse_sens / (CAM_DEG_PER_TILT * (ratio > 0.05f ? ratio : 0.05f));
     cam_vx = (float)(dx * k);
     cam_vy = (float)(-dy * k * CAM_YAW_PER_PITCH * g_settings.mouse_sens_y * (g_settings.mouse_invert_y ? -1 : 1));  // (Controls > Mouse vertical sensitivity)
@@ -1488,6 +1489,15 @@ static void fill_state(Cpu *c) {
         int32_t m = dx && dy ? 23170 : 32767;  // diagonals: same speed (32767 / sqrt 2)
         if (dx || dy) lx = dx * m, ly = dy * m;
     }
+    // Mirrored world (Gameplay page): the scene is flipped left to right (runtime/nvn/vulkan/exec.c scene_post), so in
+    // play left and right on the sticks, the keys and the mouse go the other way; the game's menus and the overlay
+    // are not flipped (the gyroscope: runtime/hle/motion.c mirror)
+    extern bool ui_layout_mirror_rotate(void);  // runtime/ui_layout.c
+    if (g_settings.mirrored_world &&
+        ((!in_menu && !framepace_quick_ui() && !framepace_menu_ui() && !framepace_title_ui()) ||
+         framepace_map_ui() || map_keys || ui_layout_mirror_rotate()))  // (in play, on the map and turning Link in the
+                                                                       //  inventory: those are flipped)
+        lx = -lx, rx = -rx;
     control_input_apply(&b, &lx, &ly, &rx, &ry);
     // (after the control endpoint's buttons and sticks: a scripted press latches as a player's does)
     b = toggle_sprint(b, lx, ly, in_play);

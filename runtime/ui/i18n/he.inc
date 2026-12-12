@@ -1568,6 +1568,8 @@ T("How often regular rain falls in regions where it can rain. Thunderstorms have
 T("How often thunderstorms occur in regions where they can happen. Fixed and scripted weather always take precedence.", "באיזו תדירות מתרחשות סופות רעמים באזורים שבהם הן יכולות לקרות. מזג אוויר קבוע ומתוסרט תמיד מקבלים עדיפות.")
 T("Controls how often regular rain is a light shower or a heavy downpour. Does not affect thunderstorms.", "קובע באיזו תדירות גשם רגיל הוא ממטר קל או גשם כבד. אינו משפיע על סופות רעמים.")
 T("Real time for a full day and night while the in-game clock runs.", "הזמן האמיתי שעוברים יום ולילה שלמים כאשר שעון המשחק פועל.")
+T("Mirrored world", "עולם במראה")
+T("Flips the whole world left to right, and swaps left and right on the controls to match.", "הופך את כל העולם משמאל לימין, ומחליף בהתאם בין שמאל לימין בשליטה.")
 T("%d min", "%d דק׳")
 T("Stars", "כוכבים")
 T("Bright", "בהירים")

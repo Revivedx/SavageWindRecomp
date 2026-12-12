@@ -54,7 +54,7 @@ static const Setting settings[] = {
     I(rain_frequency, FORECAST_NORMAL, FORECAST_ALWAYS, "normal|less|more|never|always"),
     I(storm_frequency, FORECAST_NORMAL, FORECAST_ALWAYS, "normal|less|more|never|always"),
     I(rain_intensity, RAIN_NORMAL, RAIN_HEAVIER, "normal|lighter|heavier"),
-    I(shadow_res, 0, SHADOW_COUNT - 1, "console|high|ultra|extreme|potato"), B(wide_view), B(hud_edges), B(cutscenes_16_9),
+    I(shadow_res, 0, SHADOW_COUNT - 1, "console|high|ultra|extreme|potato"), B(wide_view), B(hud_edges), B(cutscenes_16_9), B(mirrored_world),
     I(hdr, 0, HDR_COUNT - 1, "auto|on|off"), I(hdr_white, 0, 1000, NULL),
     I(hdr_peak_nits, 0, 10000, NULL), I(hdr_game_nits, 0, 1000, NULL), I(hdr_hue, 0, 100, NULL),
     I(hdr_blowout, 0, 100, NULL), I(hdr_sdr_blend, 0, 60, NULL), I(hdr_vanilla_saturation, 0, 100, NULL),

@@ -331,6 +331,7 @@ typedef struct {
     int damage_dealt;        // percent of the damage everything else takes (DAMAGE_CHOICES)
     int perfect_dodge_window;  // percent of the game's JustAvoidTime (Accessibility > Perfect dodge window)
     int perfect_guard_window;  // percent of the game's 4-frame guard-just window (Accessibility > Perfect guard window)
+    bool mirrored_world;     // mirrors the entire world with the player's controls being reversed.
     bool toggle_zl;          // press ZL once in play to hold shield / focus; press again to release (hle/input.c)
     int guard_crouch, guard_scope;  // GUARD_ACTION_* modes for Crouch and Scope
     bool toggle_zr;          // press ZR once in play to draw / hold bow; press again to release (hle/input.c)

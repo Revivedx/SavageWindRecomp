@@ -1354,6 +1354,10 @@ void build_items(void) {
                        },
                        [](const Item &) { return g_settings.day_cycle_length - 1; },
                        [](const Item &, int x) { g_settings.day_cycle_length = x + 1; }, DAY_CYCLE_DEFAULT - 1));
+    v.push_back(toggle(P_GAMEPLAY, "Mirrored world",
+                       "Flips the whole world left to right, and swaps left and right on the controls to match.",
+                       [](const Item &) { return (int)g_settings.mirrored_world; },
+                       [](const Item &, int x) { g_settings.mirrored_world = x; }, 0));
 
     static const char *const frequency[] = {"Normal", "Less", "More", "Never", "Always"};
     static const char *const intensity[] = {"Normal", "Lighter", "Heavier"};
@@ -2535,7 +2539,7 @@ void quit_poll(void) {
 // ---- The F1 menu (runtime/ui/menu.mm): the rows of these pages it has none of its own for, through the same Items, so
 // both menus change a setting the same way (the game's Options screen gives way to the F1 menu: rt_pause_button)
 static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text speed", "Keep crouch after camera",
-                                            "Day/night cycle length", "Rain frequency", "Thunderstorm frequency",
+                                            "Day/night cycle length", "Mirrored world", "Rain frequency", "Thunderstorm frequency",
                                             "Rain intensity", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick replacement from chests",
                                             "Quick replacement from ground",
