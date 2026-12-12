@@ -4280,6 +4280,14 @@ void ui_window_init(void) {
                                                             getenv("DISABLE_GAMESCOPE_WSI"));
 #endif
     { extern void motion_before_sdl_init(void); motion_before_sdl_init(); }  // (hle/motion.c: Steam Input's hidden pads)
+#ifdef _WIN32
+    // SDL starts XInput and DirectInput together: on a PC whose DirectInput doesn't start, no XInput controller was
+    // found either, without an error (#1615). There DirectInput is left out.
+    if (!SDL_GetHint(SDL_HINT_JOYSTICK_DIRECTINPUT) && !plat_directinput_works()) {
+        LOG("[input] DirectInput doesn't start on this PC: controllers without it (XInput)\n");
+        SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "0");
+    }
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
 #ifndef _WIN32
     quit_sig_hook();
