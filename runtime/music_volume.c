@@ -14,6 +14,7 @@
 #include "music_volume.h"
 #include "hle.h"
 #include "settings.h"
+#include "tilinkbeats.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -153,6 +154,7 @@ int music_note_file(const char *path, const uint8_t *data, size_t size) {
 }
 
 float music_gain(int volume_pct) {
+    if (tilinkbeats_music_gain() == 0.0f) return 0.0f;   // (a Tilink Beats station plays: the game's music gives way)
     if (volume_pct >= 100) return 1.0f;
     if (volume_pct <= 0) return 0.0f;
     return powf(volume_pct / 100.0f, 1.5f);   // (perceptual, as the sensor's: 50 % sounds about half as loud)
@@ -188,6 +190,7 @@ static bool hash_known(uint64_t h) {   // g_lock held
 }
 
 void music_voice_set(uint64_t voice, const int16_t *coefs) {
+    if (coefs) tilinkbeats_voice(coefs);   // (the Master Cycle Zero's vanishing sound: runtime/tilinkbeats_cycle.c)
     pthread_mutex_lock(&g_lock);
     int i = voice_index(voice);
     if (!coefs || all_zero((const uint8_t *)coefs)) {   // not ADPCM: a slot reused by another kind of voice

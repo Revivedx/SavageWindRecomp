@@ -54,6 +54,8 @@ bool rtr_started_with(void);
 #include "../gamelib.h"
 #include "../quick_inventory_sort.h"
 #include "../quick_drop.h"
+#include "../tilinkbeats.h"
+#include "tilinkbeats_ui.h"
 #include "../ui/quick_inventory_layout.h"
 #include "../nvn/glyphs.h"
 #include "../color_grade.h"
@@ -1876,6 +1878,35 @@ static void tab_audio(void) {
                "Sound in the game's movies (the opening and the ending). Applies the next time a movie starts.");
     opt_toggle("Mute in background", &g_settings.mute_unfocused, false,
                "Mute audio while the game window is in the background or minimized.");
+    // Tilink Beats, the Master Cycle Zero's radio (runtime/tilinkbeats.c): every station is off until turned on here
+    opt_section("Tilink Beats (experimental)");
+    opt_toggle("Hyrule FM", &g_settings.tilinkbeats_fm, false,
+               "A radio station for the Master Cycle Zero: the game's own music in random order, from your game files. "
+               "While riding, hold R to choose a station; press R to skip a track.");
+    float radio_pct = (float)g_settings.tilinkbeats_volume;
+    if (opt_slider("Radio volume", &radio_pct, 0, 100, 10, 40, "%g%%",
+                   "Volume of the stations. While one plays, numpad + and - change it, and 5 and 6 change the track."))
+        g_settings.tilinkbeats_volume = (int)lroundf(radio_pct);
+    if (!st_media_supported()) opt_disable_next();
+    opt_toggle("YouTube Music", &g_settings.tilinkbeats_ytm, false,
+               "A station that plays your YouTube Music. You need Google Chrome or Microsoft Edge, signed in to "
+               "music.youtube.com: Savage Wind opens it minimized in its own window and sends play, pause and next. "
+               "The music is played by your browser, not by the game. Windows only for now.");
+    if (!st_media_supported() || !g_settings.tilinkbeats_ytm) opt_disable_next();
+    opt_toggle("SheikaTunes", &g_settings.tilinkbeats_list, false,
+               "A station that plays the playlist below in YouTube Music. Needs the YouTube Music station on.");
+    if (!st_media_supported() || !g_settings.tilinkbeats_ytm) opt_disable_next();
+    // (the whole link only while it is typed: a row shows the playlist's id, which fits)
+    static char playlist_short[48];
+    const char *list_at = strstr(g_settings.tilinkbeats_playlist, "list=");
+    snprintf(playlist_short, sizeof playlist_short, "%.40s", list_at ? list_at + 5 : g_settings.tilinkbeats_playlist);
+    bool playlist_edit = opt_text_editing("SheikaTunes playlist");
+    opt_text("SheikaTunes playlist", playlist_edit ? g_settings.tilinkbeats_playlist : playlist_short,
+             playlist_edit ? sizeof g_settings.tilinkbeats_playlist : sizeof playlist_short,
+             "https://music.youtube.com/playlist?list=...",
+             "The link of a public YouTube Music playlist (Share > Copy link).");
+    opt_toggle("Keep playing on foot", &g_settings.tilinkbeats_on_foot, false,
+               "The station goes on after Link gets off the Master Cycle Zero. Off: it pauses until the next ride.");
     opt_end();
 }
 
@@ -3536,7 +3567,7 @@ static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bo
     if (gyro_show) *gyro_show = gyro_on;
     return g_open.load() || g_kbd.load() == 1 || g_sizes.load() || console_is_open() || gyro_on || hover ||
            g_settings.perf_overlay != PERF_OFF || g_settings.show_health || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
-           collect_map_shown() || ach_ui_active() || bench_hud_visible() || SDL_GetTicks() < g_notice_until.load();
+           collect_map_shown() || ach_ui_active() || bench_hud_visible() || tilinkbeats_draws() || SDL_GetTicks() < g_notice_until.load();
 }
 
 bool menu_render_needed(void) { return menu_draws(); }
@@ -3626,6 +3657,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (!open && !kbd && !sizes && !con) link_health_draw(io, scale);
     if (!open && !kbd && !sizes && !con && bench_hud_visible()) bench_ui_overlay(io.DisplaySize.x, io.DisplaySize.y, scale);
     ach_ui_toasts(io.DisplaySize.x, io.DisplaySize.y, scale);
+    if (!open && !kbd && !sizes && !con) tilinkbeats_ui_draw(io.DisplaySize.x, io.DisplaySize.y);
 #ifndef SW_METAL
     rt_start_notice();
 #endif

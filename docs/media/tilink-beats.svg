@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 280" width="140" height="140" role="img" aria-label="Tilink Beats">
+  <!-- Tilink Beats emblem: the same figure runtime/ui/tilinkbeats_ui.mm draws (logo()). Our own drawing. -->
+  <rect width="280" height="280" rx="48" fill="#16181c"/>
+  <polyline points="130,162 114,198 124,232" fill="none" stroke="#ffe8be" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+  <polyline points="154,162 190,190 228,184" fill="none" stroke="#ffe8be" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="128" cy="235" r="11" fill="#966238"/>
+  <circle cx="232" cy="183" r="11" fill="#966238"/>
+  <polyline points="124,116 84,130 90,90" fill="none" stroke="#ffe8be" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+  <polyline points="158,114 198,110 236,102" fill="none" stroke="#ffe8be" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+  <polygon points="120,106 162,104 174,168 108,170" fill="#48be60"/>
+  <line x1="114" y1="142" x2="168" y2="140" stroke="#227a3e" stroke-width="7"/>
+  <circle cx="142" cy="84" r="21" fill="#ffe8be"/>
+  <polygon points="166,74 120,80 142,48" fill="#48be60"/>
+  <polygon points="120,80 142,48 62,44" fill="#48be60"/>
+  <line x1="166" y1="74" x2="120" y2="80" stroke="#227a3e" stroke-width="8"/>
+</svg>

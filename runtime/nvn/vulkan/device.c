@@ -4416,6 +4416,8 @@ int ui_run(void) {
         while (SDL_GetTicks() - t0 < 16 && SDL_WaitEventTimeout(&e, 16)) {
             if (e.type == SDL_EVENT_QUIT) {
                 quit_log();
+                extern void tilinkbeats_shutdown(void);  // runtime/tilinkbeats.c: the radio's browser window closes
+                tilinkbeats_shutdown();
                 vk_close_gate();  // stop producers before exit(0)
                 exit(0);
             }

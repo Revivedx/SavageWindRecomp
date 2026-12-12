@@ -30,6 +30,7 @@
 #include "../sheikah_cursor.h"
 #include "../game_flags.h"
 #include "../quick_drop_action.h"
+#include "../tilinkbeats.h"
 
 extern bool freecam_active(void);
 
@@ -878,6 +879,13 @@ void input_handle_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
         {   // Home: the free camera (hle/freecam.c; F7 is fly mode's default); while it is on, keys move it, not Link
             extern void freecam_toggle(void), freecam_key(int scancode, bool down);
+            // the radio's keys while a station sounds (runtime/tilinkbeats.c): numpad + and -, 5 and 6
+            if (e->type == SDL_EVENT_KEY_DOWN && !menu_input_captured()) {
+                int sc = e->key.scancode;
+                int rk = sc == SDL_SCANCODE_KP_PLUS ? ST_KEY_VOL_UP : sc == SDL_SCANCODE_KP_MINUS ? ST_KEY_VOL_DOWN
+                       : e->key.repeat ? -1 : sc == SDL_SCANCODE_5 ? ST_KEY_PREV : sc == SDL_SCANCODE_6 ? ST_KEY_NEXT : -1;
+                if (rk >= 0 && tilinkbeats_key(rk)) break;
+            }
             if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_HOME && !e->key.repeat) {
                 freecam_toggle();
                 memset(keys_down, 0, sizeof keys_down);  // (Link stops; held keys don't carry over either way)
@@ -928,6 +936,8 @@ void input_handle_event(const SDL_Event *e) {
         recompute_keyboard();
         break;
     case SDL_EVENT_MOUSE_WHEEL:
+        if (!menu_input_captured() &&
+            tilinkbeats_wheel(e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y)) break;
         if (control_enabled() && !menu_input_captured()) control_fly_wheel(e->wheel.y);  // (fly mode speed, test builds)
         if (win_focused && tilt_held && !menu_input_captured() && !framepace_menu_ui() && !framepace_title_ui())
             motion_mouse_yaw(e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y);
@@ -1504,6 +1514,8 @@ static void fill_state(Cpu *c) {
     b = unconsumed_buttons(b);
     { extern uint64_t quick_replace_buttons(uint64_t); b = quick_replace_buttons(b); }
     b = quick_drop_action_filter_buttons(b);
+    // (Tilink Beats, the Master Cycle Zero's radio: R, and the selector's stick and d-pad, are its own while Link rides)
+    tilinkbeats_input(&b, &rx, &ry, in_play, 1ull << BTN_R, 1ull << BTN_LEFT, 1ull << BTN_RIGHT);
     bool guard_assist = (g_settings.guard_crouch != GUARD_ACTION_ON || g_settings.guard_scope != GUARD_ACTION_ON) &&
                         in_play && !dualstick_on() && !pc_gyro_keyboard_active() && !freecam_active();
     act_moving((int64_t)lx * lx + (int64_t)ly * ly > 8000ll * 8000);

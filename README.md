@@ -66,6 +66,8 @@ your own copy of the game.
 - Photo mode, colour vision filters, accessibility options, cheats and a teleport
   ([Cheats and assists](docs/cheats-and-assists.md))
 - Discord Rich Presence (off by default)
+- Tilink Beats (experimental, off by default): a radio for the Master Cycle Zero, with the game's own music or your
+  YouTube Music ([Tilink Beats](docs/tilink-beats.md))
 
 ## Get started
 

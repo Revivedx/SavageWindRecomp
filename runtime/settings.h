@@ -107,6 +107,9 @@ enum { RAIN_NORMAL, RAIN_LIGHTER, RAIN_HEAVIER, RAIN_INTENSITY_COUNT };
 // Video > Stars (maxwell/translate.c maxwell_stars): the game's own, then brighter and bigger
 enum { STARS_ORIGINAL, STARS_BRIGHT, STARS_BRIGHTER, STARS_BRIGHTEST, STARS_COUNT };
 
+// Tilink Beats' playlist until the player sets another (Options > Audio > Tilink Beats)
+#define TILINKBEATS_DEFAULT_PLAYLIST "https://music.youtube.com/playlist?list=PLV0c9yRz6Qq0"
+
 typedef struct {
     bool fullscreen;
     int fullscreen_mode;     // FSMODE_*
@@ -144,6 +147,13 @@ typedef struct {
     bool mute_unfocused; // mute audio while the window is in the background or minimized
     int shrine_sensor_volume; // Sheikah sensor volume: 0% (mute) .. 100% (normal)
     int music_volume;         // the game's music: 0% (off) .. 100% (normal); effects and voices keep theirs (music_volume.c)
+    // Tilink Beats, the Master Cycle Zero's radio (runtime/tilinkbeats.c): every station is off until the player turns it on
+    bool tilinkbeats_fm;           // Hyrule FM: the game's own music, shuffled, from the player's game files
+    bool tilinkbeats_ytm;          // YouTube Music: the player's own app window, started and controlled from the game
+    bool tilinkbeats_list;       // Tilink Beats: the playlist below, in YouTube Music (needs tilinkbeats_ytm)
+    char tilinkbeats_playlist[256]; // Tilink Beats' playlist link (a music.youtube.com playlist)
+    bool tilinkbeats_on_foot;      // the radio keeps playing after Link gets off the cycle
+    int tilinkbeats_volume;        // Hyrule FM's volume, percent of the game's volume
     char amiibo_reader[128]; // the figure on the virtual reader: its dump as "<series>/<name>" ("": none; runtime/amiibo.h)
     bool unlimited_amiibo;   // the once-a-day limit per figure doesn't apply (the figure keeps its own UID)
     int perf_overlay;    // PERF_*: the performance overlay (F10 cycles it)

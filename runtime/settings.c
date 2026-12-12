@@ -31,6 +31,8 @@ Settings g_settings = {
     .mute_unfocused = false,
     .shrine_sensor_volume = 100,
     .music_volume = 100,
+    .tilinkbeats_playlist = TILINKBEATS_DEFAULT_PLAYLIST,
+    .tilinkbeats_volume = 40,
     .rumble = true,
     .rumble_strength = RUMBLE_STRENGTH_DEFAULT,
     .freecam_sticks = true,
@@ -570,6 +572,13 @@ void settings_load(void) {
         else if (!strcmp(key, "rain_intensity"))
             g_settings.rain_intensity = forecast_option(val, k_rain_intensity, RAIN_INTENSITY_COUNT);
         else if (!strcmp(key, "quick_drop")) g_settings.quick_drop = atoi(val) != 0;
+        else if (!strcmp(key, "tilinkbeats_fm")) g_settings.tilinkbeats_fm = atoi(val) != 0;
+        else if (!strcmp(key, "tilinkbeats_ytm")) g_settings.tilinkbeats_ytm = atoi(val) != 0;
+        else if (!strcmp(key, "tilinkbeats_list")) g_settings.tilinkbeats_list = atoi(val) != 0;
+        else if (!strcmp(key, "tilinkbeats_playlist"))
+            snprintf(g_settings.tilinkbeats_playlist, sizeof g_settings.tilinkbeats_playlist, "%s", strcmp(val, "none") ? val : "");
+        else if (!strcmp(key, "tilinkbeats_on_foot")) g_settings.tilinkbeats_on_foot = atoi(val) != 0;
+        else if (!strcmp(key, "tilinkbeats_volume")) g_settings.tilinkbeats_volume = atoi(val);
         else if (!strcmp(key, "quick_sort")) g_settings.quick_sort = atoi(val) != 0;
         else if (!strcmp(key, "discord_rpc")) g_settings.discord_rpc = atoi(val) != 0;
         else if (!strcmp(key, "achievements")) g_settings.achievements = atoi(val) != 0;
@@ -953,6 +962,7 @@ void settings_load(void) {
     if (g_settings.shrine_sensor_volume > 100) g_settings.shrine_sensor_volume = 100;
     if (g_settings.music_volume < 0) g_settings.music_volume = 0;
     if (g_settings.music_volume > 100) g_settings.music_volume = 100;
+    g_settings.tilinkbeats_volume = g_settings.tilinkbeats_volume < 0 ? 0 : g_settings.tilinkbeats_volume > 100 ? 100 : g_settings.tilinkbeats_volume;
     if (g_settings.antialias != AA_OFF) g_settings.game_fxaa = false;  // (one anti-aliasing at a time: settings_aa_row)
     handheld_first_setup();
     if (settings_handheld()) {  // (neither is offered on one)
@@ -1090,6 +1100,12 @@ bool settings_save_to(const char *path) {
     fprintf(f, "storm_frequency = %s\n", k_forecast_frequency[g_settings.storm_frequency]);
     fprintf(f, "rain_intensity = %s\n", k_rain_intensity[g_settings.rain_intensity]);
     fprintf(f, "quick_drop = %d\n", g_settings.quick_drop);
+    fprintf(f, "tilinkbeats_fm = %d\n", g_settings.tilinkbeats_fm);
+    fprintf(f, "tilinkbeats_ytm = %d\n", g_settings.tilinkbeats_ytm);
+    fprintf(f, "tilinkbeats_list = %d\n", g_settings.tilinkbeats_list);
+    fprintf(f, "tilinkbeats_playlist = %s\n", g_settings.tilinkbeats_playlist[0] ? g_settings.tilinkbeats_playlist : "none");
+    fprintf(f, "tilinkbeats_on_foot = %d\n", g_settings.tilinkbeats_on_foot);
+    fprintf(f, "tilinkbeats_volume = %d\n", g_settings.tilinkbeats_volume);
     fprintf(f, "quick_sort = %d\n", g_settings.quick_sort);
     fprintf(f, "discord_rpc = %d\n", g_settings.discord_rpc);
     fprintf(f, "achievements = %d\n", g_settings.achievements ? 1 : 0);
