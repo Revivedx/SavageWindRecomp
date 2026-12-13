@@ -10,8 +10,8 @@ flag of the game's own count of the Koroks found, the regions' names in each lan
 cell of the main field.
 
 - Korok seeds: the hidden Koroks (Npc_HiddenKorokGround, Npc_HiddenKorokFly) of the main field's map units
-  (Map/MainField/<unit>/<unit>_Static.smubin, _Dynamic.smubin); each sets its own bool flag
-  MainField_<actor>_<HashId> when found.
+  (Map/MainField/<unit>/<unit>_Static.smubin, _Dynamic.smubin; the Static ones are not loose files but entries of
+  Pack/TitleBG.pack, where the game reads them); each sets its own bool flag MainField_<actor>_<HashId> when found.
 - Shrines: the shrine markers of Map/MainField/Static.smubin (Pack/Bootup.pack); Location_DungeonNNN (s32, not 0 once
   found) and Clear_DungeonNNN (bool).
 - Towers: MapTower_NN (bool), set when the tower of the region is activated (its marker in Static.smubin is TowerNN; the
@@ -83,10 +83,16 @@ def main():
         return r, x, z
 
     koroks = {}
-    for path in sorted(glob.glob(os.path.join(romfs, 'Map', 'MainField', '*', '*_*.smubin'))):
-        if not path.endswith(('_Static.smubin', '_Dynamic.smubin')):
+    units = {}
+    for unit, data in sarc_files(open(os.path.join(romfs, 'Pack', 'TitleBG.pack'), 'rb').read()).items():
+        if unit.startswith('Map/MainField/'):
+            units[unit] = data
+    for path in glob.glob(os.path.join(romfs, 'Map', 'MainField', '*', '*_*.smubin')):
+        units[os.path.relpath(path, romfs).replace(os.sep, '/')] = open(path, 'rb').read()
+    for unit, data in sorted(units.items()):
+        if not unit.endswith(('_Static.smubin', '_Dynamic.smubin')):
             continue
-        for o in byml(open(path, 'rb').read()).get('Objs', []):
+        for o in byml(data).get('Objs', []):
             if o.get('UnitConfigName') in KOROKS:
                 name = f'MainField_{o["UnitConfigName"]}_{o["HashId"]}'
                 koroks[name] = (*region(o['Translate'], name), flag(name, 'bool_data'))
