@@ -407,7 +407,9 @@ extern const uint64_t fn_addrs[];
 extern const GuestFn fn_ptrs[];
 extern const int fn_count;
 volatile int g_fnprof;
-void fnprof_hit(uint64_t addr, uint64_t lr, uint64_t x0) { (void)addr; (void)lr; (void)x0; }
+uint8_t g_fnhook[FNHOOK_SIZE];
+int fnprof_hit(Cpu *c, uint64_t addr) { (void)c; (void)addr; return 0; }
+void rt_loop_preempt(Cpu *c) { (void)c; }
 uint64_t rt_ticks(void) { return 0; }
 void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) { (void)c; fprintf(stderr, "brk %x at %llx\n", imm, (unsigned long long)pc); exit(3); }
 void rt_udf(Cpu *c, uint64_t pc) { (void)c; fprintf(stderr, "udf at %llx\n", (unsigned long long)pc); exit(3); }

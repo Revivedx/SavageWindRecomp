@@ -363,7 +363,8 @@ def main():
         text = FUNCS_AT + 8 * MODULES[n][3]
         extent = align(text, 0x1000) + align(ro, 0x1000) + data + bss
         check(s == align(extent, layout.PAGE) and b % layout.PAGE == 0, f'{n}: image size {s:#x}')
-        check(nxt is None or nxt[1] == b + s, f'{n}: next module right after it')
+        gap = layout.CODE_MODS_SIZE if nxt and nxt[0] == 'sdk' else 0  # (code mods' room)
+        check(nxt is None or nxt[1] == b + s + gap, f'{n}: next module right after it')
         check(i == bytes([MODULES[n][5]]).hex() * 32, f'{n}: build id')
     check(lay[0][1] + lay[0][2] > OLD_SDK_BASE, 'main is past where LASRecomp put sdk (the case this is for)')
     check(layout.problems(lay) == [], 'loadable')

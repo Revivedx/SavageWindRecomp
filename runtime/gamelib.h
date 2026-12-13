@@ -68,6 +68,8 @@ extern "C" {
 bool gamelib_load(const char *game_dir, char *why, size_t why_size);
 // The tables of the loaded library (NULL before gamelib_load succeeds).
 const GameLibTables *gamelib_tables(void);
+// A code mod's library (runtime/codemods.c): its tables, with one module. NULL: why says what's wrong.
+const GameLibTables *gamelib_open_mod(const char *path, char *why, size_t why_size);
 // Once a game frame: passes settings.h fast_fma on to the compatible target's game code (logs each change)
 void gamelib_sync(void);
 // True when a library usable with this build is in one of those places (without loading it).

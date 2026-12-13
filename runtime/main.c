@@ -24,6 +24,7 @@
 #include "romfs_image.h"
 #include "services/save_convert.h"
 #include "services/save_profiles.h"
+#include "codemods.h"
 #include "mods.h"
 #include "settings.h"
 #include "hle.h"
@@ -69,7 +70,10 @@ static void module_fini(Cpu *c, Module *m) {  // DT_FINI, else the fini_array ba
 static void rtld_init_sdk(Cpu *c) { module_init(c, loader_module("sdk")); }
 static void rtld_init_main(Cpu *c) {
     for (int i = g_nmodules - 1; i >= 0; i--)
-        if (strcmp(g_modules[i].name, "sdk")) module_init(c, &g_modules[i]);
+        if (strcmp(g_modules[i].name, "sdk")) {
+            module_init(c, &g_modules[i]);
+            codemods_sync();
+        }
     extern void rt_title_menu_prepare(void);  // runtime/ui/game_options.mm: tables the constructors filled
     rt_title_menu_prepare();
 }
@@ -179,6 +183,7 @@ static void boot(const char *root) {
 
     char why[512];
     if (!gamelib_load(root, why, sizeof why)) FATAL("%s\n", why);
+    codemods_load(reboot_idle);
     loader_load(exefs);
     { extern void fs_title_version_patch(void); fs_title_version_patch(); }  // (runtime/services/fs.c)
     { extern void settings_load(void); settings_load(); }

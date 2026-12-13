@@ -2,12 +2,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "codemods.h"
 #include "game_versions.h"
 #include "gamelib.h"
 #include "lz4.h"
 #include "rt.h"
 
-Module g_modules[MAX_MODULES];
+Module g_modules[MAX_MODULES + MAX_CODE_MODS];
 int g_nmodules;
 
 enum { DT_NULL = 0, DT_PLTRELSZ = 2, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8,
@@ -257,6 +258,14 @@ void loader_load(const char *exefs) {
         fclose(f);
         if (!known) FATAL("%s is not in the game code: build it again\n", path);
         LOG("[loader] %s is not one of the game's modules (a mod?): left out\n", path);
+    }
+    const char *name, *nso;
+    const GameLibModule *lm;
+    for (int i = 0; codemods_get(i, &name, &nso, &lm); i++) {
+        Module *m = &g_modules[g_nmodules++];
+        memset(m, 0, sizeof *m);
+        m->name = name;
+        load_nso(m, nso, lm);
     }
     for (int i = 0; i < g_nmodules; i++) relocate(&g_modules[i]);
 }

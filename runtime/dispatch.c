@@ -5,13 +5,14 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "codemods.h"
 #include "control_mem.h"
 #include "gamelib.h"
 #include "hle.h"
 #include "kernel.h"
 
 typedef struct { const uint64_t *addrs; const GuestFn *fns; uint64_t count, lo, hi; } FnTable;
-static FnTable tables[MAX_MODULES];  // one per module of the game code (runtime/gamelib.h)
+static FnTable tables[MAX_MODULES + MAX_CODE_MODS];  // one per module of the game code (runtime/gamelib.h) and code mod
 static int ntables;
 
 // HLE stubs live at fake addresses HLE_BASE + 16*i
@@ -116,6 +117,11 @@ void dispatch_init(void) {  // (after gamelib_load)
         uint64_t n = *m->count;
         if (n) tables[ntables++] = (FnTable){m->addrs, m->fns, n, m->addrs[0], m->addrs[n - 1]};
     }
+    const GameLibModule *m;
+    for (int i = 0; codemods_get(i, NULL, NULL, &m); i++) {
+        uint64_t n = *m->count;
+        if (n) tables[ntables++] = (FnTable){m->addrs, m->fns, n, m->addrs[0], m->addrs[n - 1]};
+    }
 }
 
 GuestFn dispatch_lookup(uint64_t addr) {
@@ -189,7 +195,8 @@ static inline __attribute__((always_inline)) GuestFn dispatch_resolve(Cpu *c, in
     }
     for (int i = 0; i < override_count; i++)
         if (overrides[i].addr == pc) return overrides[i].fn;
-    GuestFn f = dispatch_lookup(pc);
+    GuestFn f = codemods_resolve(pc);  // (a hook's way back to the function it took over)
+    if (!f) f = dispatch_lookup(pc);
     if (!f) {
         uint64_t off;
         const char *s = loader_symbol_at(c->x[30], &off);

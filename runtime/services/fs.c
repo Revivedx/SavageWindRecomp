@@ -20,6 +20,7 @@
 #include <libavutil/sha.h>
 
 #include "../achievements.h"
+#include "../codemods.h"
 #include "../dlc_check.h"
 #include "../benchmark.h"
 #include "../game_sites.h"
@@ -148,7 +149,8 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // ---- files the overlay ADDS (names the game's RomFS doesn't have). The game parses the
 // RomFS tables itself, so they're extended: a copy of the file-meta table with the new entries appended (linked
 // into their directory's file list and the name hash buckets) is placed past the end of the image, the header,
-// directory table and hash table are patched to match. New files must go into existing directories.
+// directory table and hash table are patched to match. Directories the game doesn't have are added the same way: the
+// directory table moves past the end of the image too.
 static uint32_t romfs_hash(uint32_t parent, const char *name, uint32_t len) {
     uint32_t hash = parent ^ 123456789;
     for (uint32_t i = 0; i < len; i++) { hash = (hash >> 5) | (hash << 27); hash ^= (uint8_t)name[i]; }
@@ -175,6 +177,7 @@ static void walk_new(const char *root, const char *rel, char **known, int nknown
         snprintf(h2, sizeof h2, "%s/%s", root, r2);
         struct stat sb;
         if (stat(h2, &sb)) continue;
+        if (!rel[0] && !strcmp(e->d_name, CODE_MODS_DIR)) continue;  // (code mods' modules: runtime/codemods.c)
         if (S_ISDIR(sb.st_mode)) { walk_new(root, r2, known, nknown, seen, nseen, out, n, cap); continue; }
         if (!rel[0] && mods_is_ignored_top_file(e->d_name)) continue;
         const char *key = r2;
@@ -205,6 +208,35 @@ static int64_t dir_lookup(const uint8_t *dm, uint64_t dsz, const char *path) {
         }
         if (child == 0xFFFFFFFFu || child + 0x18 > dsz) return -1;
         cur = child;
+    }
+    return cur;
+}
+
+// The directory "a/b/c", with those of its path that are missing added at the end of the table (dm, room for them
+// included) and to the name hash buckets
+static uint32_t dir_add(uint8_t *dm, uint64_t *dsz, uint8_t *hash, uint64_t hsz, const char *path) {
+    uint32_t cur = 0;
+    for (size_t at = 0, len = strlen(path); at < len;) {
+        const char *tok = path + at, *slash = strchr(tok, '/');
+        uint32_t nl = slash ? (uint32_t)(slash - tok) : (uint32_t)(len - at);
+        at += nl + 1;
+        char sofar[1024];
+        snprintf(sofar, sizeof sofar, "%.*s", (int)(tok - path) + (int)nl, path);
+        int64_t have = dir_lookup(dm, *dsz, sofar);
+        if (have >= 0) { cur = (uint32_t)have; continue; }
+        uint32_t entry = (uint32_t)*dsz, none = 0xFFFFFFFFu, bucket = romfs_hash(cur, tok, nl) % (uint32_t)(hsz / 4);
+        uint8_t *e = dm + entry;
+        memcpy(e, &cur, 4);
+        memcpy(e + 4, dm + cur + 8, 4);  // its parent's first child becomes its sibling
+        memcpy(e + 8, &none, 4);
+        memcpy(e + 0xC, &none, 4);
+        memcpy(e + 0x10, hash + 4 * bucket, 4);
+        memcpy(e + 0x14, &nl, 4);
+        memcpy(e + 0x18, tok, nl);
+        memcpy(dm + cur + 8, &entry, 4);
+        memcpy(hash + 4 * bucket, &entry, 4);
+        *dsz += 0x18 + ((nl + 3) & ~3u);
+        cur = entry;
     }
     return cur;
 }
@@ -268,8 +300,29 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
     if (!n) { free(nf); return; }
     R->rom_files = realloc(R->rom_files, sizeof(RomFile) * (R->rom_nfiles + n));
     uint64_t hoff = h[5], hsz = h[6];
-    uint8_t *dcopy = malloc(dsz), *hcopy = malloc(hsz), *head = malloc(0x50);
+    uint64_t ndsz = dsz, dir_room = 0;  // (a directory on the way to a new file: at most one per two letters of its path)
+    for (int i = 0; i < n; i++) {
+        char dirp[1024];
+        strlcpy(dirp, nf[i].rel, sizeof dirp);
+        char *slash = strrchr(dirp, '/');
+        if (!slash) continue;
+        *slash = 0;
+        if (dir_lookup(dmeta, dsz, dirp) < 0) dir_room += (strlen(dirp) / 2 + 1) * 0x18 + strlen(dirp) * 4 + 4;
+    }
+    uint8_t *dcopy = calloc(1, dsz + dir_room), *hcopy = malloc(hsz), *head = malloc(0x50), *dhash = NULL;
     memcpy(dcopy, dmeta, dsz);
+    if (dir_room) {
+        dhash = malloc(h[2]);
+        if (romfs_image_pread(R->img, dhash, h[2], h[1]) != (ssize_t)h[2]) return;
+        for (int i = 0; i < n; i++) {
+            char dirp[1024];
+            strlcpy(dirp, nf[i].rel, sizeof dirp);
+            char *slash = strrchr(dirp, '/');
+            if (!slash) continue;
+            *slash = 0;
+            dir_add(dcopy, &ndsz, dhash, h[2], dirp);
+        }
+    }
     if (romfs_image_pread(R->img, hcopy, hsz, hoff) != (ssize_t)hsz || romfs_image_pread(R->img, head, 0x50, 0) != 0x50)
         return;
     // the file-meta table to extend: the override-patched copy if there is one
@@ -287,6 +340,13 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
     memcpy(meta, base_meta, fsz);
     free(tmp);
     if (!R->ov_end) R->ov_end = (romfs_image_size(R->img) + 0xF) & ~0xFull;
+    uint64_t dir_at = h[3];
+    if (ndsz > dsz) {
+        dir_at = R->ov_end;
+        if (R->ov_n == R->ov_cap) { R->ov_cap = R->ov_cap ? R->ov_cap * 2 : 256; R->ov = realloc(R->ov, sizeof *R->ov * R->ov_cap); }
+        R->ov[R->ov_n++] = (Overlay){dir_at, ndsz, NULL, -1, dcopy};
+        R->ov_end = (dir_at + ndsz + 0xF) & ~0xFull;
+    }
     uint64_t meta_at = R->ov_end;  // the new table first, then the new files' data
     uint64_t data_at = (meta_at + nsz + 0xF) & ~0xFull;
     uint32_t nb = (uint32_t)(hsz / 4);
@@ -298,8 +358,8 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
         char *slash = strrchr(dirp, '/');
         const char *name = slash ? slash + 1 : nf[i].rel;
         if (slash) *slash = 0; else dirp[0] = 0;
-        int64_t dir = dir_lookup(dcopy, dsz, dirp);
-        if (dir < 0) { LOG("[fs] overlay file %s: directory not in the game's RomFS, skipped\n", nf[i].rel); continue; }
+        int64_t dir = dir_lookup(dcopy, ndsz, dirp);
+        if (dir < 0) { LOG("[fs] overlay file %s: its directory couldn't be added, skipped\n", nf[i].rel); continue; }
         uint32_t nl = (uint32_t)strlen(name), d32 = (uint32_t)dir, entry = (uint32_t)o, child;
         memcpy(&child, dcopy + dir + 0xC, 4);  // dir's first file -> becomes our sibling
         uint64_t rel = data_at - R->rom_data_off, size = nf[i].size;
@@ -330,8 +390,11 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
     uint64_t fmeta_off = meta_at, fmeta_size = o;
     memcpy(head + 7 * 8, &fmeta_off, 8);
     memcpy(head + 8 * 8, &fmeta_size, 8);
+    memcpy(head + 3 * 8, &dir_at, 8);
+    memcpy(head + 4 * 8, &ndsz, 8);
     R->patches[R->npatches++] = (Patch){0, 0x50, head};
-    R->patches[R->npatches++] = (Patch){h[3], dsz, dcopy};
+    if (dhash) R->patches[R->npatches++] = (Patch){h[1], h[2], dhash};
+    if (ndsz == dsz) R->patches[R->npatches++] = (Patch){h[3], dsz, dcopy};
     R->patches[R->npatches++] = (Patch){hoff, hsz, hcopy};
     LOG("[fs] overlay: %d new romfs files\n", added);
     free(nf);
@@ -1337,9 +1400,9 @@ static void title_footer_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz
     R->ov_end = (R->ov_end + size + 0xF) & ~0xFull;
     R->grown = realloc(R->grown, sizeof *R->grown * (R->ngrown + 1));
     R->grown[R->ngrown++] = (GrownFile){"Layout/Title.blarc", nn - an};
-    if (delta) {  // (the pack too: a mod's ResourceSizeTable holds its TitleBG.pack to its size)
+    if (delta) {  // (the pack too, when a mod's ResourceSizeTable has an entry for it)
         R->grown = realloc(R->grown, sizeof *R->grown * (R->ngrown + 1));
-        R->grown[R->ngrown++] = (GrownFile){"Pack/TitleBG.pack", delta};
+        R->grown[R->ngrown++] = (GrownFile){pack_path, delta};
     }
     LOG("[fs] title footer: \"%s\" under the DLC line%s (archive %zu -> %zu bytes)\n", text,
         ach_added ? ", Achievements button (" TITLE_ACH_PART ")" : ach_n ? ", no Achievements button (Pa_SaveFile_05 not as expected)" : "",
@@ -1889,6 +1952,28 @@ static void rstb_floor(uint8_t *d, uint32_t ncrc, uint32_t nname, const uint8_t 
             "from other mods makes loads wait forever, #1547)\n", raised);
 }
 
+// The packs in Pack/ have no entry in the game's table: it sizes them from the file. A table a mod manager wrote for a
+// mod's own TitleBG.pack kept that entry once the mod was off, smaller than the game's pack, and the pack no longer
+// loaded: a read at 0x38 while the game started, unless the mod was on again (SWMMPlus #20). An entry for a pack gets
+// at least the room the game's file takes.
+static void rstb_pack_floor(uint8_t *d, uint32_t ncrc, uint32_t nname) {
+    int raised = 0;
+    for (int i = 0; i < R->rom_nfiles; i++) {
+        const char *p = R->rom_files[i].path;
+        size_t n = strlen(p);
+        if (n < 10 || strncmp(p, "Pack/", 5) || strcmp(p + n - 5, ".pack")) continue;
+        uint32_t *e = rstb_entry(d, ncrc, nname, p), v;
+        uint64_t need = ((R->rom_files[i].size + 31) & ~31ull) + 0x1000;
+        if (!e || need > UINT32_MAX) continue;
+        memcpy(&v, e, 4);
+        if (v >= need) continue;
+        v = (uint32_t)need;
+        memcpy(e, &v, 4);
+        raised++;
+    }
+    if (raised) LOG("[fs] overlay: %d pack entries in the mods' ResourceSizeTable smaller than the game's own packs, raised\n", raised);
+}
+
 // A RomFS with the DLC merged into it (#188, #242): some dumping guides copy the DLC's RomFS over the game's, so its
 // main-map files (Map/MainField/D-7/D-7_Dynamic.smubin...) are the DLC's versions, a few KB bigger than the game's.
 // On the console the game reads those from the DLC (aoc:/0010/...), sized by their own "Aoc/0010/<path>" entries,
@@ -1992,6 +2077,7 @@ static void rstb_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
         free(gz);
         if (g) rstb_floor(d, ncrc, nname, g, gn);
         free(g);
+        rstb_pack_floor(d, ncrc, nname);
     }
     int changed = 0, dlc_changed = 0, mods = 0;
     uint64_t added = 0, dlc_added = 0;

@@ -42,7 +42,8 @@ for actor_call in (False, True):
 #include <string.h>
 #include "cpu.h"
 volatile int g_fnprof;
-void fnprof_hit(uint64_t a, uint64_t b, uint64_t d) {{ (void)a; (void)b; (void)d; }}
+uint8_t g_fnhook[FNHOOK_SIZE];
+int fnprof_hit(Cpu *c, uint64_t a) {{ (void)c; (void)a; return 0; }}
 static Cpu expected;
 static int ticks, begins, dispatches, ends;
 static uint64_t token;

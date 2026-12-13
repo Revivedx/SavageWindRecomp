@@ -51,6 +51,7 @@ static inline void rt_log(const char *fmt, ...) {
 // places them; the game code library says where each one is (runtime/gamelib.h). Both bounds: tools/layout.py too.
 #define MAIN_BASE    0x7000000000ull
 #define MODULES_END  0x7080000000ull
+#define CODE_MODS_SIZE 0x4000000ull    // free room right before the sdk for code mods (tools/layout.py CODE_MODS_SIZE)
 #define HLE_BASE     0x7080000000ull   // fake addresses for host-implemented functions
 #define HLE_SIZE     0x0000100000ull
 #define TLS_BASE     0x7090000000ull
@@ -78,7 +79,9 @@ typedef struct Module {
 
 #define MAX_MODULES 12  // main, subsdk0..9, sdk
 
-extern Module g_modules[MAX_MODULES];  // in load order
+#define MAX_CODE_MODS 10
+
+extern Module g_modules[MAX_MODULES + MAX_CODE_MODS];  // in load order, then the code mods' (runtime/codemods.c)
 extern int g_nmodules;
 void loader_load(const char *exefs_dir);  // (again after a reboot: modules are reloaded into wiped memory)
 Module *loader_module(const char *name);  // NULL if the game has no such module
