@@ -142,7 +142,9 @@ See [Saves](saves.md). Wii U and Cemu saves can be imported from **Savage Wind C
 
 ### Can I keep the game files on another drive?
 
-Yes: [Moving the data folder](data-folder.md).
+Yes. In Savage Wind Configuration, on the Game files page, choose a **Place for the game files** and set them up (again):
+they go there, and saves and settings stay where they are. Details, and how to move everything instead: [Moving the data
+folder](data-folder.md).
 
 ---
 

@@ -159,12 +159,90 @@ bool rt_resource(const char *name, const char *dev_rel, char *out, size_t n) {
 }
 
 // ---- game files
-// game_dir must be <data root>/extracted, a real folder (a dev worktree's symlinked extracted/ is refused)
+#define PLACE_MARKER "savage-wind-game-files.txt"
+static const char PLACE_TEXT[] = "Savage Wind's copy of the game files. Savage Wind made this folder and deletes it.";
+static char g_game_dir[1024] = RT_GAME_DIR_DEFAULT;
+
+const char *rt_game_dir(void) { return g_game_dir; }
+
+void rt_set_game_dir(const char *dir) {
+    snprintf(g_game_dir, sizeof g_game_dir, "%s", dir && *dir ? dir : RT_GAME_DIR_DEFAULT);
+}
+
+static bool is_default_dir(const char *dir) { return !strcmp(dir, RT_GAME_DIR_DEFAULT); }
+static bool is_abs(const char *p) { return p[0] == '/' || p[0] == '\\' || (p[0] && p[1] == ':'); }
+
+bool rt_game_path(const char *rel, char *out, size_t n) {
+    if (is_abs(g_game_dir)) return (size_t)snprintf(out, n, "%s/%s", g_game_dir, rel) < n;
+    return (size_t)snprintf(out, n, "%s/%s/%s", g_root, g_game_dir, rel) < n;
+}
+
+static const char *base_name(const char *p) {
+    const char *s = strrchr(p, '/');
+#ifdef _WIN32
+    const char *b = strrchr(p, '\\');
+    if (!s || (b && b > s)) s = b;
+#endif
+    return s ? s + 1 : p;
+}
+
+bool rt_place_dir(const char *parent, char *out, size_t n) {
+#ifdef _WIN32
+    if (n > 160) n = 160;  // (MAX_PATH with the game's longest file names under it)
+#endif
+    char p[1024];
+    if (!parent || !is_abs(parent) || (size_t)snprintf(p, sizeof p, "%s", parent) >= sizeof p) return false;
+    size_t k = strlen(p);
+    while (k > 1 && (p[k - 1] == '/' || p[k - 1] == '\\')) p[--k] = 0;  // ("D:\\" too: the name follows a separator)
+    if (!strcmp(base_name(p), RT_PLACE_NAME)) return (size_t)snprintf(out, n, "%s", p) < n;  // (chosen again)
+    return (size_t)snprintf(out, n, "%s%s" RT_PLACE_NAME, p, !strcmp(p, "/") ? "" : SEP) < n;
+}
+
+// A folder of ours: its name, a real folder, our marker in it
+static bool is_place(const char *dir) {
+    char m[1200], line[sizeof PLACE_TEXT] = "";
+    if (!is_abs(dir) || strcmp(base_name(dir), RT_PLACE_NAME) || is_link(dir) || !is_dir(dir)) return false;
+    snprintf(m, sizeof m, "%s" SEP PLACE_MARKER, dir);
+    FILE *f = is_link(m) ? NULL : fopen(m, "rb");
+    if (!f) return false;
+    size_t k = fread(line, 1, sizeof line - 1, f);
+    fclose(f);
+    return k == sizeof line - 1 && !strcmp(line, PLACE_TEXT);
+}
+
+bool rt_place_create(const char *dir) {
+    if (is_place(dir)) return writable(dir);
+    char m[1200];
+    if (!is_abs(dir) || strcmp(base_name(dir), RT_PLACE_NAME) || is_link(dir)) return false;
+    if (is_dir(dir)) {  // (somebody else's: only an empty one is taken)
+        if (rmdir(dir) != 0) return false;
+    } else if (exists(dir)) return false;
+    if (mkdir(dir, 0755) != 0) return false;
+    snprintf(m, sizeof m, "%s" SEP PLACE_MARKER, dir);
+    FILE *f = fopen(m, "wb");
+    bool ok = f && fwrite(PLACE_TEXT, 1, sizeof PLACE_TEXT - 1, f) == sizeof PLACE_TEXT - 1;
+    if (f && fclose(f) != 0) ok = false;
+    if (!ok) remove(m), rmdir(dir);
+    return ok;
+}
+
+bool rt_game_place_missing(const char *game_dir) { return is_abs(game_dir) && !is_dir(game_dir); }
+
+const char *rt_game_code_dir(const char *game_dir) {
+    return is_place(game_dir) ? RT_GAME_DIR_DEFAULT : game_dir;
+}
+
+// game_dir must be <data root>/extracted, a real folder (a dev worktree's symlinked extracted/ is refused), or a place
 static bool game_dir_ok(const char *game_dir) {
     char want[1100], got[1100];
-    snprintf(want, sizeof want, "%s" SEP "extracted", g_root);
+    if (is_place(game_dir)) return true;
+    snprintf(want, sizeof want, "%s" SEP RT_GAME_DIR_DEFAULT, g_root);
     if (!g_root[0] || is_link(game_dir) || !resolve(game_dir, got, sizeof got)) return false;
     return path_eq(want, got);
+}
+
+static bool is_code_file(const char *name) {
+    return !strcmp(name, GAMELIB_NAME) || !strcmp(name, GAMELIB_NAME ".id") || !strcmp(name, ".gamebuild");
 }
 
 bool rt_remove_game_file(const char *game_dir, const char *name) {
@@ -191,8 +269,26 @@ bool rt_remove_game_files(const char *game_dir) {
         fprintf(stderr, "[paths] refusing to delete game files in %s (not <data root>/extracted)\n", game_dir);
         return false;
     }
-    bool ok = true;
-    for (size_t i = 0; i < sizeof GAME_FILES / sizeof *GAME_FILES; i++) ok &= rt_remove_game_file(game_dir, GAME_FILES[i]);
+    bool ok = true, in_use = !strcmp(game_dir, g_game_dir), place = is_place(game_dir);
+    for (size_t i = 0; i < sizeof GAME_FILES / sizeof *GAME_FILES; i++) {
+        // (the code in extracted/ belongs to the folder in use: kept when extracted/ is the one left behind)
+        if (is_code_file(GAME_FILES[i]) && is_default_dir(game_dir) && !in_use) continue;
+        ok &= rt_remove_game_file(game_dir, GAME_FILES[i]);
+        if (is_code_file(GAME_FILES[i]) && place && in_use && is_dir(RT_GAME_DIR_DEFAULT))
+            ok &= rt_remove_game_file(RT_GAME_DIR_DEFAULT, GAME_FILES[i]);
+    }
+    if (place && ok) {
+        // The marker last, and only from a folder with nothing else left: what somebody put in there stays, ours still
+        char m[1200];
+        snprintf(m, sizeof m, "%s" SEP PLACE_MARKER, game_dir);
+        remove(m);
+        if (rmdir(game_dir) != 0) {
+            FILE *f = fopen(m, "wb");
+            if (f) fwrite(PLACE_TEXT, 1, sizeof PLACE_TEXT - 1, f), fclose(f);
+        }
+        if (in_use) rmdir(RT_GAME_DIR_DEFAULT);
+        return ok;
+    }
     rmdir(game_dir);  // only if empty: anything else in there stays
     return ok;
 }

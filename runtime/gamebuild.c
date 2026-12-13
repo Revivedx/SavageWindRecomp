@@ -649,13 +649,15 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         snprintf(why, why_size, "the game code builder is missing from this copy of Savage Wind");
         return false;
     }
+    const char *code_dir = rt_game_code_dir(game_dir);  // (the library's folder, and the build's work in it)
+    mkdir(code_dir, 0755);
     char work[1100], lib[1100], tmp[1100];
-    snprintf(work, sizeof work, "%s" SEP ".gamebuild", game_dir);
-    snprintf(lib, sizeof lib, "%s" SEP "%s", game_dir, GAMELIB_NAME);
+    snprintf(work, sizeof work, "%s" SEP ".gamebuild", code_dir);
+    snprintf(lib, sizeof lib, "%s" SEP "%s", code_dir, GAMELIB_NAME);
     snprintf(tmp, sizeof tmp, "%s" SEP "%s.tmp", work, GAMELIB_NAME);
-    rt_remove_game_file(game_dir, ".gamebuild");
-    rt_remove_game_file(game_dir, GAMELIB_NAME);
-    rt_remove_game_file(game_dir, GAMELIB_NAME ".id");
+    rt_remove_game_file(code_dir, ".gamebuild");
+    rt_remove_game_file(code_dir, GAMELIB_NAME);
+    rt_remove_game_file(code_dir, GAMELIB_NAME ".id");
     mkdir(work, 0755);
     if (t.zig) {  // its caches in the work folder too (deleted below), not ~/.cache: hundreds of MB, used once
         char zc[1200];
@@ -866,7 +868,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     }
     gc_finish(ok, units.n);
     free(units.u);
-    rt_remove_game_file(game_dir, ".gamebuild");  // the C, the objects, the logs
+    rt_remove_game_file(code_dir, ".gamebuild");  // the C, the objects, the logs
     LOG("[gamebuild] %s in %.0fs\n", ok ? "done" : "failed", (double)(plat_now_ns() - t0) / 1e9);
     if (ok && o->progress) o->progress(1, "Finishing...");
     return ok;

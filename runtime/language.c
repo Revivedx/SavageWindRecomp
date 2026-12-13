@@ -53,8 +53,7 @@ static bool has_thai(void) {
     checked_ns = now;
     char p[1200];
     struct stat st;
-    snprintf(p, sizeof p, "%s/extracted/romfs/Pack/Bootup_THth.pack", rt_data_root());
-    have = stat(p, &st) == 0;
+    have = rt_game_path("romfs/Pack/Bootup_THth.pack", p, sizeof p) && stat(p, &st) == 0;
     return have;
 }
 

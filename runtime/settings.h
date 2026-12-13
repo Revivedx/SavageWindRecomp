@@ -357,6 +357,7 @@ typedef struct {
     bool retain_manual_saves;  // Save History: archive manual saves as they are written
     bool native_save_history;  // Save History: include archived checkpoints in the game's Load screen
     char save_dir[512];  // custom save folder path ("": default "save" in data root)
+    char game_files_dir[512];  // Savage Wind's folder for the game files in a place the player chose ("": extracted/ in the data root; runtime/paths.h)
     bool auto_continue;  // Gameplay > Start at Continue: past the start screen into the latest save (hle/input.c)
     int text_speed;      // TEXT_SPEED_*: dialogue text appearance speed (Normal, Fast, Instant)
     int text_size;       // Accessibility > Dialogue text size, percent (TEXT_SIZE_CHOICES, vulkan/exec.c)

@@ -132,8 +132,8 @@ bool post_update_shipped(void) {
 }
 
 bool post_update_pending(const char *version) {
-    if (!post_update_shipped() || !file_there("extracted/exefs/main")) return false;
     char p[1100], last[80] = "";
+    if (!post_update_shipped() || !rt_game_path("exefs/main", p, sizeof p) || !file_there(p)) return false;
     cache_file(p, sizeof p, "last-version.txt");
     return !read_line(p, last, sizeof last) || strcmp(last, version) != 0;
 }

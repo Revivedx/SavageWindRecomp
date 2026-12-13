@@ -856,6 +856,14 @@ $(B)/test_game_file_check: tools/test_game_file_check.c runtime/game_file_check.
 test-game-file-check: $(B)/test_game_file_check
 	cd $(B) && ./test_game_file_check
 
+# runtime/paths.c: the game files' folder in a place the player chose (made, marked, deleted from)
+.PHONY: test-game-dir
+$(B)/test_game_dir: tools/test_game_dir.c runtime/paths.c runtime/paths.h runtime/game_files.h runtime/gamelib.h
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -std=gnu11 -Wall -ffunction-sections -fdata-sections -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_game_dir.c -fuse-ld=lld -Wl,--gc-sections $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) -lSDL3
+test-game-dir: $(B)/test_game_dir
+	cd $(B) && ./test_game_dir
+
 .PHONY: test-game-file-size test-file-size-cache test-dlc-check
 
 # the command layer of the control endpoint (who may run what, the queue, the text)

@@ -118,7 +118,7 @@ static bool id_matches(const char *lib) {
 bool gamelib_other_cpu(const char *game_dir) {
 #ifdef GAMELIB_ID_COMPAT
     char lib[1100], id[128];
-    snprintf(lib, sizeof lib, "%s/%s", game_dir, GAMELIB_NAME);
+    snprintf(lib, sizeof lib, "%s/%s", rt_game_code_dir(game_dir), GAMELIB_NAME);
     return read_id(lib, id) && !strcmp(id, gamelib_compat() ? GAMELIB_ID : GAMELIB_ID_COMPAT);
 #else
     (void)game_dir;
@@ -173,7 +173,7 @@ static bool lib_intact(const char *p) {
 
 bool gamelib_damaged(const char *game_dir) {
     char lib[1100];
-    snprintf(lib, sizeof lib, "%s/%s", game_dir, GAMELIB_NAME);
+    snprintf(lib, sizeof lib, "%s/%s", rt_game_code_dir(game_dir), GAMELIB_NAME);
     return exists(lib) && id_matches(lib) && !lib_intact(lib);
 }
 
@@ -185,7 +185,7 @@ static int candidates(const char *game_dir, char out[3][1100]) {
     char exe_side[1024];
     if (rt_resource(GAMELIB_NAME, NULL, exe_side, sizeof exe_side) && exists(exe_side))
         snprintf(out[n++], 1100, "%s", exe_side);
-    if (game_dir) snprintf(out[n++], 1100, "%s/%s", game_dir, GAMELIB_NAME);
+    if (game_dir) snprintf(out[n++], 1100, "%s/%s", rt_game_code_dir(game_dir), GAMELIB_NAME);
     return n;
 }
 

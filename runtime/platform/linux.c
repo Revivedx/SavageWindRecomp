@@ -455,7 +455,8 @@ bool plat_file_flush(const char *path) {
 
 // End the process at once, skipping the library teardown: as on Windows, the GPU driver's threads crashed in exit()
 // while the game's threads still submitted work.
-void plat_terminate(void) { _exit(0); }
+int plat_exit_status;
+void plat_terminate(void) { _exit(plat_exit_status); }
 
 bool plat_guest_sparse_heap_enabled(void) { return false; }
 

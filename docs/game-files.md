@@ -27,6 +27,9 @@ extracted/
 The `main` module's build id tells the exact version; `python tools/sw_probe.py` (it reads `extracted/exefs`)
 prints it and what the recompiler will find there.
 
+The copy Savage Wind makes goes in its data folder, or in another place you choose on the same page (another disk, for
+example): see [Moving the data folder](data-folder.md).
+
 ## The DLC
 
 Each DLC's RomFS goes in a folder of its own, named `aoc1/` and `aoc2/` as above, with its folders right inside it
@@ -68,7 +71,7 @@ A launcher that already has your game folder (RecompLauncher passes the one you 
 window:
 
 ```
-savagewind --prepare --game <folder with exefs and romfs>
+savagewind --prepare --game <folder with exefs and romfs> [--to <place for the game files>]
 ```
 
 It copies the game files and builds the game code, printing `progress <0 to 1> <step>` lines, and exits with 0 when
