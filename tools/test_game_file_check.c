@@ -30,6 +30,12 @@ int main(int argc, char **argv) {
     unsigned counts[3];
     CHECK(gfc_table_info("1.9.0", counts), "1.9.0 table missing or not sorted");
     CHECK(counts[0] == 5 && counts[1] == 41062 && counts[2] == 7094, "counts %u %u %u", counts[0], counts[1], counts[2]);
+    CHECK(gfc_has_table("1.9.0") && !gfc_has_table("0.0.0") && !gfc_has_table(NULL), "table lookup");
+    CHECK(gfc_romfs_known("1.9.0", "System/Version.txt"), "known 1.9.0 romfs file");
+    CHECK(!gfc_romfs_known("1.9.0", "Event/EventInfo.sbyml") && !gfc_romfs_known("1.9.0", "my_mod.txt"),
+          "unknown 1.9.0 romfs files");
+    CHECK(gfc_romfs_known("0.0.0", "Event/EventInfo.sbyml") && gfc_romfs_known(NULL, "Event/EventInfo.sbyml"),
+          "unknown version never filters");
     CHECK(gfc_path_hash("") == 0xCBF29CE484222325ull && gfc_path_hash("a") == 0xAF63DC4C8601EC8Cull, "FNV-1a 64");
     CHECK(gfc_check(".", "0.0.0", false, NULL, path, sizeof path) == GFC_NO_TABLE, "unknown version is checked");
 
@@ -39,20 +45,26 @@ int main(int argc, char **argv) {
     GfcResult r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path);
     CHECK(r == GFC_MISSING && !strcmp(path, "exefs (5)"), "empty folder: %d %s", r, path);
 
-    char d[200], f[300];
+    // Extra unrecognized files in romfs/ (e.g. obsolete base-game files from merged dumps, #1699) are ignored rather
+    // than stopping setup, while missing and damaged game files are still reported.
+    char d[200], f[300], ev[200], ef[300];
     snprintf(d, sizeof d, "%s/romfs", root), mkdir(d, 0755);
+    snprintf(ev, sizeof ev, "%s/romfs/Event", root), mkdir(ev, 0755);
+    snprintf(ef, sizeof ef, "%s/romfs/Event/EventInfo.sbyml", root), put(ef, "leftover 1.0.0 file");
     snprintf(f, sizeof f, "%s/romfs/my_mod.txt", root), put(f, "not the game's");
     snprintf(f, sizeof f, "%s/romfs/desktop.ini", root), put(f, "[.ShellClassInfo]");
     r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path);
-    CHECK(r == GFC_EXTRA && !strcmp(path, "romfs/my_mod.txt"), "extra file: %d %s", r, path);
-    snprintf(f, sizeof f, "%s/romfs/my_mod.txt", root), remove(f);
-    snprintf(f, sizeof f, "%s/romfs/desktop.ini", root), remove(f);
+    CHECK(r == GFC_MISSING && !strcmp(path, "exefs (5)"), "extra files ignored: %d %s", r, path);
 
-    // A file of the game's own path with other contents (System/Version.txt is "1.9.0" plus a line end in the game)
+    // A file of the game's own path with other contents (System/Version.txt is "1.9.0" plus a line end in the game);
+    // extra files earlier in sort order must not hide the damaged file.
     snprintf(d, sizeof d, "%s/romfs/System", root), mkdir(d, 0755);
     snprintf(f, sizeof f, "%s/romfs/System/Version.txt", root), put(f, "1.0.0");
     r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path);
     CHECK(r == GFC_DAMAGED && !strcmp(path, "romfs/System/Version.txt"), "damaged file: %d %s", r, path);
+    remove(ef), rmdir(ev);
+    snprintf(ef, sizeof ef, "%s/romfs/my_mod.txt", root), remove(ef);
+    snprintf(ef, sizeof ef, "%s/romfs/desktop.ini", root), remove(ef);
 
     gfc_recent_init(NULL);
     gfc_recent_open(f, "romfs/System/Version.txt");
@@ -125,7 +137,7 @@ int main(int argc, char **argv) {
     rmdir(root);
 
     if (fails) return 1;
-    puts("ok: table sorted and counted, unknown version, missing, extra (system files left alone), damaged");
+    puts("ok: table sorted and counted, romfs lookup, unknown version, missing, extra ignored, damaged");
     puts("ok: crash check disabled/absent table, copied paths, size/CRC, last eight opens, wrap, reset, unreadable, report");
     return 0;
 }

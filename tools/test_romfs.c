@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "platform.h"  // (Windows: POSIX mkdir)
+#include "romfs_build.h"
 #include "romfs_image.h"
 
 #define ROOT "build/romfs_test"
@@ -164,6 +165,11 @@ static void *reader(void *arg) {
     return NULL;
 }
 
+static bool keep_only_pack(const char *rel, void *ctx) {
+    (void)ctx;
+    return !strncmp(rel, "Pack/", 5);
+}
+
 int main(int argc, char **argv) {
     g_rng = argc > 1 ? strtoull(argv[1], NULL, 0) : 1;
     remove_tree();
@@ -194,6 +200,26 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 8; i++) pthread_join(t[i], NULL), bad += r[i].bad;
     CHECK(!bad, "%d of 32000 reads from 8 threads differ", bad);
     romfs_image_close(img);
+
+    // Filtered byte count and copy: skip files outside the predicate and prune subdirs emptied by it (#1699)
+    uint64_t pack_bytes = 0;
+    for (int i = 0; i < g_nfiles; i++)
+        if (!strncmp(g_files[i].rel, "Pack/", 5)) pack_bytes += g_files[i].size;
+    CHECK(romfs_dir_bytes_filtered(ROOT "/romfs", keep_only_pack, NULL) == pack_bytes, "filtered byte count");
+    CHECK(romfs_copy_tree_filtered(ROOT "/romfs", ROOT "/copied", keep_only_pack, NULL, NULL), "filtered copy");
+    struct stat st;
+    CHECK(stat(ROOT "/copied/Pack", &st) == 0 && S_ISDIR(st.st_mode), "filtered copy kept Pack/");
+    CHECK(stat(ROOT "/copied/Empty", &st) == 0 && S_ISDIR(st.st_mode), "filtered copy kept genuinely empty Empty/");
+    CHECK(stat(ROOT "/copied/Sound", &st) != 0, "filtered copy omitted dir emptied by filter");
+    for (int i = 0; i < g_nfiles; i++) {
+        if (strncmp(g_files[i].rel, "Pack/", 5)) continue;
+        char cp[460];
+        snprintf(cp, sizeof cp, ROOT "/copied/%s", g_files[i].rel);
+        remove(cp);
+    }
+    rmdir(ROOT "/copied/Pack");
+    rmdir(ROOT "/copied/Empty");
+    rmdir(ROOT "/copied");
 
     // an older version's romfs.bin, with no folder there
     FILE *f = fopen(ROOT "/romfs.bin", "wb");

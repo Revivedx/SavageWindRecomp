@@ -16,14 +16,22 @@ typedef enum {
     GFC_NO_TABLE,   // no hashes for this version: not checked
     GFC_DAMAGED,    // a file of the game's with other contents (or size)
     GFC_MISSING,    // a file of the game's not there
-    GFC_EXTRA,      // a file in romfs/ the game doesn't have (a mod copied into the game files)
     GFC_UNREADABLE, // a file that can't be read
 } GfcResult;
 
 // root holds exefs/, romfs/ and, with the DLC, aoc1/. progress(done, total) in bytes, from the checking threads.
 // On a problem, path gets the file ("romfs/Pack/Bootup_Graphics.pack"); the first one found (sorted by path).
+// Extra files not in the table (e.g. obsolete base-game files left over when base and update folders are merged on
+// disk, #1699) are logged and ignored rather than stopping setup; setup's copy skips them too.
 GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (*progress)(uint64_t, uint64_t),
                     char *path, size_t cap);
+
+// Whether a hash table is built in for version (e.g. "1.9.0").
+bool gfc_has_table(const char *version);
+
+// Whether rel (relative to romfs/, '/' separators) is one of version's game files.
+// Returns true when no table exists for version so unknown versions are never filtered.
+bool gfc_romfs_known(const char *version, const char *rel);
 
 // The table's own consistency (tools/test_game_file_check.c): its sections sorted, its counts.
 bool gfc_table_info(const char *version, unsigned counts[3]);
