@@ -191,7 +191,9 @@ static void cmd_sample(int argc, char **argv, ControlReply *r) {
 #define PROF_THREADS 8
 static struct { const char *name; pthread_t th; void *h; } named[PROF_THREADS];  // (h: Windows, a handle of its own)
 static _Atomic int nnamed;
+#ifdef _WIN32
 static uint64_t tsc0, ns0;
+#endif
 void control_prof_thread(const char *name) {  // (any thread, once, at its start)
     int i = atomic_fetch_add(&nnamed, 1);
     if (i >= PROF_THREADS) return;
@@ -554,8 +556,8 @@ void control_prof_init(void) {
         {"threads", "", "CPU time so far of each game thread and the render threads (ms)", cmd_threads},
         {"prof", "[start | stop | toggle | status | report]", "Profiler capture (swprof.py reads the file)", cmd_prof},
     };
-    ns0 = plat_now_ns();
 #ifdef _WIN32
+    ns0 = plat_now_ns();
     tsc0 = __rdtsc();
 #endif
     control_register(cmds, (int)(sizeof cmds / sizeof *cmds));
