@@ -53,6 +53,16 @@ bool rt_place_create(const char *dir);
 // extracted/ (a library can't be loaded from every disk: Linux mounts many of them noexec).
 const char *rt_game_code_dir(const char *game_dir);
 
+// With the game files in a place the player chose, extracted/ has links (junctions on Windows) to its exefs, romfs, aoc1
+// and aoc2: SWMM+ and the versions of Savage Wind before that choice look for them there, so going back to one of those
+// works too. update: makes, corrects or removes them for the folder in use; only links of ours are ever touched. place:
+// the place they lead to (its disk connected or not), for a savagewind.ini that lost the choice: an older version
+// writes it without it.
+void rt_game_links_update(void);
+bool rt_game_links_place(char *out, size_t n);
+// path as the disk has it, links followed; false: not there
+bool rt_real_path(const char *path, char *out, size_t n);
+
 // The only way the app deletes game files. Removes the named entry of game_dir only if game_dir is
 // <data root>/extracted itself or a marked folder of ours (above), symlinks resolved (a symlinked extracted/ is
 // refused), and the entry is one the setup creates (exefs, romfs, leftover folders, an older version's romfs.bin) and not a link. The folder the

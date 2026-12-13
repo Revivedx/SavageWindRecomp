@@ -10,6 +10,9 @@ old copy. Saves, settings, the shader cache and the compiled game code stay in t
 - If that disk isn't connected when you start, Savage Wind says that it can't find the folder. Nothing is lost:
   connect it and start again.
 - To bring the files back, choose Savage Wind's own folder as the place and set up again.
+- `extracted/` in the data folder then has links (`exefs`, `romfs`, `aoc1`, `aoc2`) that lead to that folder, because SWMM+
+  and earlier versions of Savage Wind look for the game files there. Leave them: they take no space. Windows can't link
+  to a network drive, so with the files on one of those SWMM+ doesn't find them.
 - Savage Wind only ever deletes the folder it made, recognised by the `savage-wind-game-files.txt` inside.
 
 The rest of this page moves the whole data folder instead, saves and settings included.

@@ -485,7 +485,14 @@ int main(int argc, char **argv) {
     rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)
     // (after it: savagewind.ini is in the data root; before it the file wasn't found where that isn't where we started)
     settings_load();
+    if (!g_settings.game_files_dir[0]) {
+        char place[sizeof g_settings.game_files_dir];
+        if (rt_game_links_place(place, sizeof place)) snprintf(g_settings.game_files_dir, sizeof g_settings.game_files_dir, "%s", place);
+    }
+    if (g_settings.game_files_dir[0])
+        LOG("[settings] game files in %s\n", g_settings.game_files_dir);
     rt_set_game_dir(g_settings.game_files_dir);
+    if (g_settings.game_files_dir[0]) rt_game_links_update();
     if (!root) root = rt_game_dir();
     if (from_swmm) LOG("[launcher] started by SWMM+: straight into the game%s\n", config ? " (--config: Configuration)" : "");
     // Savage Wind Configuration's Companion apps switch: the read-only companion socket (runtime/control.h)

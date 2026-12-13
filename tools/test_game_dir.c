@@ -63,6 +63,53 @@ int main(void) {
     remove(p);
     assert(rt_remove_game_files(place) && !is_dir(place) && rt_game_place_missing(place));
 
+    // extracted/'s links to the place: what SWMM+ and older versions read
+    char real[1200], at[1200];
+    snprintf(p, sizeof p, "%s" SEP "disk2", start);
+    assert(rt_place_dir(p, other, sizeof other));
+    assert(rt_place_create(place) && rt_place_create(other));
+    rt_set_game_dir(place);
+    snprintf(p, sizeof p, "%s/exefs", place), mkdir(p, 0755), put(p, "main");
+    snprintf(p, sizeof p, "%s/romfs", place), mkdir(p, 0755), put(p, "a");
+    rt_game_links_update(), rt_game_links_update();
+    assert(is_link("extracted/exefs") && has("extracted/exefs", "main") && has("extracted/romfs", "a") && !is_link("extracted/aoc1"));
+    assert(rt_real_path("extracted/romfs", real, sizeof real) && rt_real_path(place, at, sizeof at));
+    assert(!strncmp(real, at, strlen(at)));  // (a link of ours is inside the place, not inside extracted/)
+    rt_set_game_dir("");  // (an older version's savagewind.ini: the choice is found again)
+    assert(rt_game_links_place(again, sizeof again) && path_eq(again, place));
+    // the disk away: they stay, and lead there again with it
+    rt_set_game_dir(place);
+    assert(rename("disk", "disk-away") == 0);
+    rt_game_links_update();
+    assert(is_link("extracted/romfs") && !rt_real_path("extracted/romfs", real, sizeof real) && rt_game_links_place(again, sizeof again) &&
+           path_eq(again, place));
+    assert(rename("disk-away", "disk") == 0 && has("extracted/romfs", "a"));
+    // another place: they follow. A folder or a link of the player's own is never touched.
+    snprintf(p, sizeof p, "%s/romfs", other), mkdir(p, 0755);
+    snprintf(p, sizeof p, "%s/aoc2", other), mkdir(p, 0755);
+    snprintf(p, sizeof p, "%s" SEP "mine", start), mkdir(p, 0755), assert(link_make(p, "extracted" SEP "aoc2"));
+    rt_set_game_dir(other);
+    rt_game_links_update();
+    assert(!is_link("extracted/exefs") && is_dir("extracted/romfs") && !has("extracted/romfs", "a"));
+    assert(link_target("extracted" SEP "aoc2", at, sizeof at) && !strcmp(base_name(at), "mine"));
+    // back to extracted/: only ours go, and what they led to stays
+    rt_set_game_dir("");
+    rt_game_links_update();
+    assert(!is_link("extracted/romfs") && is_link("extracted/aoc2"));
+    snprintf(p, sizeof p, "%s/romfs", place);
+    assert(has(p, "a") && is_dir(other));
+    // deleting the folder in use takes them too, never through them
+    rt_set_game_dir(other);
+    rt_game_links_update();
+    assert(is_link("extracted/romfs"));
+    assert(rt_remove_game_files(other) && !is_link("extracted/romfs") && is_link("extracted/aoc2"));
+    assert(link_drop("extracted" SEP "aoc2") && rmdir("mine") == 0);
+    rt_set_game_dir(place);
+    remove(strcat(strcpy(p, place), "/romfs/a")), remove(strcat(strcpy(p, place), "/exefs/main"));
+    assert(rt_remove_game_files(place) && !is_dir(place));
+    rt_set_game_dir("");
+    mkdir("extracted", 0755);
+
     // a folder of that name that isn't ours: never taken over, nor deleted from; an empty one is fine
     snprintf(p, sizeof p, "%s" SEP "disk2", start);
     assert(rt_place_dir(p, other, sizeof other) && mkdir(other, 0755) == 0);

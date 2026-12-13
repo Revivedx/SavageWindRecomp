@@ -997,7 +997,7 @@ static bool setup_dlc(std::vector<std::string> dlc) {
 // path is folder or something inside it?
 static bool path_inside(const std::string &path, const std::string &folder) {
     char a[4096], b[4096];
-    if (!realpath(path.c_str(), a) || !realpath(folder.c_str(), b)) return false;
+    if (!rt_real_path(path.c_str(), a, sizeof a) || !rt_real_path(folder.c_str(), b, sizeof b)) return false;
     size_t n = strlen(b);
     return !strncmp(a, b, n) && (a[n] == '/' || a[n] == '\\' || !a[n]);
 }
@@ -1146,9 +1146,18 @@ static void *extract_thread(void *) {
         } else fprintf(stderr, "[launcher] update: the game code is already right for this version\n");
         goto check;
     }
+    if (src.empty() && rt_game_place_missing(old_root.c_str())) { set_place_missing_failure(); goto done; }
     set_job("Looking for the game files...");
     if (is_nup(src)) nups.push_back(src);
     else find_game(src, 0, exefs, romfs, dlc, nups, unusable);
+    for (std::string *p : {&exefs, &romfs}) {  // (extracted/'s links to the place, rt_game_links_update: what they lead to)
+        char real[1100];
+        if (!p->empty() && rt_is_link(p->c_str()) && rt_real_path(p->c_str(), real, sizeof real)) *p = real;
+    }
+    for (auto &d : dlc) {
+        char real[1100];
+        if (rt_is_link(d.c_str()) && rt_real_path(d.c_str(), real, sizeof real)) d = real;
+    }
     if (nups.size() == 1 && exefs.empty() && romfs.empty() && dlc.empty()) {  // (chosen, or the only thing in the folder)
         std::vector<std::string> set = nup_set(nups[0]);
         std::vector<const char *> paths;
@@ -1347,6 +1356,7 @@ done:
             settings_save();
         }
     }
+    rt_game_links_update();
     pthread_mutex_lock(&g_lock);
     if (moved && !g_job_failed) g_dest.clear();
     if (g_job_failed) {
