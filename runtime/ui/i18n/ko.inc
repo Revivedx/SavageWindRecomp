@@ -1038,6 +1038,8 @@ T("Sharper", "더 선명하게")
 T("Texture sharpness", "텍스처 선명도")
 
 // Quick inventory dropping.
+T("Show Equipment Durability", "장비 내구도 표시")
+T("Show current and maximum durability in the inventory and when choosing equipment to replace.", "인벤토리와 교체할 장비를 선택하는 화면에 현재 내구도와 최대 내구도를 표시합니다.")
 T("Quick inventory dropping", "빠른 인벤토리에서 버리기")
 T("Drop weapons, bows and shields from the quick selector. Requires game version 1.9.0.", "빠른 선택 메뉴에서 무기, 활, 방패를 버립니다. 게임 버전 1.9.0이 필요합니다.")
 T("Drop", "버리기")

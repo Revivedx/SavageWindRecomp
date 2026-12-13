@@ -433,6 +433,14 @@ static void capture_pad(int dev, int slot, int button) {
 
 static void host_pad_slots(void) {
     reset_bindings();
+    assert(g_bind_key[BIND_DURABILITY] == SDL_SCANCODE_LCTRL);
+    assert(g_bind_pad[BIND_DURABILITY] == SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    capture_pad(BIND_DEV_ANY, BIND_DURABILITY, SDL_GAMEPAD_BUTTON_MISC2);
+    assert(g_bind_pad[BIND_LSTICK] == SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    bind_reset_slot(BIND_DURABILITY);
+    capture_pad(BIND_DEV_PAD, BIND_LSTICK, SDL_GAMEPAD_BUTTON_MISC2);
+    assert(g_bind_pad[BIND_DURABILITY] == SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    bind_reset_slot(BIND_LSTICK);
     for (int slot = BIND_WALK; slot <= BIND_GYRO_CENTER; slot++) {
         assert(bind_pad_slot(slot) && g_bind_pad[slot] == -1);
         assert(bind_is_default_slot(BIND_DEV_PAD, slot));

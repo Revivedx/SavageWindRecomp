@@ -1038,6 +1038,8 @@ T("Sharper", "คมชัดยิ่งขึ้น")
 T("Texture sharpness", "ความคมชัดของเท็กซ์เจอร์")
 
 // Quick inventory dropping.
+T("Show Equipment Durability", "แสดงความทนทานของอุปกรณ์")
+T("Show current and maximum durability in the inventory and when choosing equipment to replace.", "แสดงความทนทานปัจจุบันและสูงสุดในช่องเก็บของและเมื่อเลือกอุปกรณ์ที่จะเปลี่ยน")
 T("Quick inventory dropping", "ทิ้งจากช่องเก็บของด่วน")
 T("Drop weapons, bows and shields from the quick selector. Requires game version 1.9.0.", "ทิ้งอาวุธ ธนู และโล่จากเมนูเลือกด่วน ต้องใช้เกมเวอร์ชัน 1.9.0")
 T("Drop", "ทิ้ง")

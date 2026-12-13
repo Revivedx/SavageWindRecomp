@@ -572,6 +572,7 @@ void settings_load(void) {
             g_settings.storm_frequency = forecast_option(val, k_forecast_frequency, FORECAST_FREQUENCY_COUNT);
         else if (!strcmp(key, "rain_intensity"))
             g_settings.rain_intensity = forecast_option(val, k_rain_intensity, RAIN_INTENSITY_COUNT);
+        else if (!strcmp(key, "show_durability")) g_settings.show_durability = atoi(val) != 0;
         else if (!strcmp(key, "quick_drop")) g_settings.quick_drop = atoi(val) != 0;
         else if (!strcmp(key, "tilinkbeats_fm")) g_settings.tilinkbeats_fm = atoi(val) != 0;
         else if (!strcmp(key, "tilinkbeats_ytm")) g_settings.tilinkbeats_ytm = atoi(val) != 0;
@@ -1108,6 +1109,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "rain_frequency = %s\n", k_forecast_frequency[g_settings.rain_frequency]);
     fprintf(f, "storm_frequency = %s\n", k_forecast_frequency[g_settings.storm_frequency]);
     fprintf(f, "rain_intensity = %s\n", k_rain_intensity[g_settings.rain_intensity]);
+    fprintf(f, "show_durability = %d\n", g_settings.show_durability);
     fprintf(f, "quick_drop = %d\n", g_settings.quick_drop);
     fprintf(f, "tilinkbeats_fm = %d\n", g_settings.tilinkbeats_fm);
     fprintf(f, "tilinkbeats_ytm = %d\n", g_settings.tilinkbeats_ytm);

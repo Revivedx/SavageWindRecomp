@@ -1031,6 +1031,8 @@ T("Sharper", "חד יותר")
 T("Texture sharpness", "חדות טקסטורות")
 
 // Quick inventory dropping.
+T("Show Equipment Durability", "הצגת עמידות הציוד")
+T("Show current and maximum durability in the inventory and when choosing equipment to replace.", "הצגת העמידות הנוכחית והמרבית במלאי ובבחירת ציוד להחלפה.")
 T("Quick inventory dropping", "השלכה מהמלאי המהיר")
 T("Drop weapons, bows and shields from the quick selector. Requires game version 1.9.0.", "השלכת נשקים, קשתות ומגנים מתפריט הבחירה המהירה. נדרשת גרסת משחק 1.9.0.")
 T("Drop", "השלכה")

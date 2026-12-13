@@ -1423,6 +1423,11 @@ void build_items(void) {
                        "Choose equipment to drop when its inventory is full while picking up loose gear, then receive the new item. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_replace_ground; },
                        [](const Item &, int x) { g_settings.quick_replace_ground = x; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Show Equipment Durability",
+                       "Show current and maximum durability in the inventory and when choosing equipment to replace.",
+                       [](const Item &) { return (int)g_settings.show_durability; },
+                       [](const Item &, int x) { g_settings.show_durability = x; }, 0));
+
     v.push_back(toggle(P_GAMEPLAY, "Achievement rewards",
                        "Some achievements give items, once for each playthrough.",
                        [](const Item &) { return (int)g_settings.achievement_rewards; },
@@ -1749,7 +1754,7 @@ void build_items(void) {
         if (!act_hidden(id) && act_name(id)) bind(BIND_ACTION + id, act_name(id));
     // the game's menus: what the Switch buttons do outside the actions, listed by function (never by button name)
     for (int sl : {BIND_PLUS, BIND_MINUS, BIND_UP, BIND_LEFT, BIND_RIGHT, BIND_DOWN, BIND_A, BIND_B, BIND_X, BIND_Y,
-                   BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK})
+                   BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_DURABILITY})
         bind(sl, bind_input_name(sl));
     // Esc and F2 are hard-wired (the game can always be paused, the cursor freed): shown greyed, never rebound
     v.push_back(button(P_BINDS, "Pause menu / back", "Fixed: this key always works.", "", A_FIXED, 0));
@@ -2559,7 +2564,7 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text 
                                             "Rain intensity", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick replacement from chests",
                                             "Quick replacement from ground",
-                                            "Show the map completion rate", "Discord Rich Presence", "Achievements", "Achievement rewards", "Autosave after an achievement",
+                                            "Show Equipment Durability", "Show the map completion rate", "Discord Rich Presence", "Achievements", "Achievement rewards", "Autosave after an achievement",
                                             "Achievement popup style", "Achievement progress popups",
                                             "Manual achievement reward claim"};
 // (not the stick dead zones: runtime/ui/menu.mm draws them as 1% sliders, and a second row of the same name is an

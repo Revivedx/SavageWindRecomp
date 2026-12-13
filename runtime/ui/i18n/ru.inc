@@ -1042,6 +1042,8 @@ T("Sharper", "Чётче")
 T("Texture sharpness", "Чёткость текстур")
 
 // Quick inventory dropping.
+T("Show Equipment Durability", "Показывать прочность снаряжения")
+T("Show current and maximum durability in the inventory and when choosing equipment to replace.", "Показывает текущую и максимальную прочность в инвентаре и при выборе снаряжения для замены.")
 T("Quick inventory dropping", "Выбрасывание из быстрого инвентаря")
 T("Drop weapons, bows and shields from the quick selector. Requires game version 1.9.0.", "Выбрасывайте оружие, луки и щиты из меню быстрого выбора. Требуется версия игры 1.9.0.")
 T("Drop", "Выбросить")

@@ -172,6 +172,7 @@ typedef struct {
     int day_cycle_length; // multiple of the original 24-minute day/night cycle
     int rain_frequency, storm_frequency;  // FORECAST_*
     int rain_intensity;                   // RAIN_*
+    bool show_durability;
     bool quick_drop;      // native dropping from the quick equipment selector
     bool quick_sort;      // native sorting in the quick equipment selector
     bool menu_wrap;      // the game's menus wrap around: past the last button to the first (runtime/menu_wrap.c)

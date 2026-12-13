@@ -1038,6 +1038,8 @@ T("Sharper", "Mais nítido")
 T("Texture sharpness", "Nitidez das texturas")
 
 // Quick inventory dropping.
+T("Show Equipment Durability", "Mostrar durabilidade do equipamento")
+T("Show current and maximum durability in the inventory and when choosing equipment to replace.", "Mostra a durabilidade atual e máxima no inventário e ao escolher qual equipamento substituir.")
 T("Quick inventory dropping", "Largar no inventário rápido")
 T("Drop weapons, bows and shields from the quick selector. Requires game version 1.9.0.", "Larga armas, arcos e escudos a partir do seletor rápido. Requer a versão 1.9.0 do jogo.")
 T("Drop", "Descartar")

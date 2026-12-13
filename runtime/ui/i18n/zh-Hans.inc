@@ -1038,6 +1038,8 @@ T("Sharper", "更清晰")
 T("Texture sharpness", "纹理清晰度")
 
 // Quick inventory dropping.
+T("Show Equipment Durability", "显示装备耐久度")
+T("Show current and maximum durability in the inventory and when choosing equipment to replace.", "在背包中和选择要替换的装备时显示当前耐久度和最大耐久度。")
 T("Quick inventory dropping", "从快捷物品栏丢弃")
 T("Drop weapons, bows and shields from the quick selector. Requires game version 1.9.0.", "从快捷选择菜单中丢弃武器、弓和盾。需要游戏版本1.9.0。")
 T("Drop", "丢弃")

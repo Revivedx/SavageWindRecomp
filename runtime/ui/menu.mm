@@ -3490,16 +3490,30 @@ static void quick_inventory_hint_draw(const ImGuiIO &io) {
     float scale = canvas / 1.5f, fs = 32 * scale, radius = 15 * scale, gap = 10 * scale;
     int drop = quick_drop_hint_state();
     float y = quick_inventory_layout(io.DisplaySize.x, io.DisplaySize.y, drop >= 6).controls_y;
-    struct Prompt { const char *label, *icon; int binding; bool enabled; } prompts[3];
+    bool footer = !drop && !quick_inventory_sort_hint() && inventory_durability_active();
+    if (footer) {
+        canvas = fminf(io.DisplaySize.x / 1280.f, io.DisplaySize.y / (720.f + 2 * output_ui_extra_y()));
+        scale = canvas * .64f;
+        fs = 32 * scale;
+        radius = 19 * scale;
+        gap = 12 * scale;
+        y = io.DisplaySize.y * .5f + (317 + output_pause_extra_y()) * canvas;
+    }
+    struct Prompt { const char *label, *icon; int binding; bool enabled; } prompts[4];
     int count = 0;
     if (drop >= 4) prompts[count++] = {tr("Replace"), "\xee\x81\x80", BIND_A, drop == 5 || drop == 7};
     if (drop == 1 || drop == 2) prompts[count++] = {tr("Drop"), "\xee\x81\x82", BIND_X, drop == 2};  // (#1458)
     if (quick_inventory_sort_hint()) prompts[count++] = {tr("Sort"), "\xee\x81\x83", BIND_Y, true};
+    int host = keyboard ? g_bind_key[BIND_DURABILITY] : g_bind_pad[BIND_DURABILITY];
+    if (keyboard ? !host : host < 0) host = keyboard ? g_bind_key2[BIND_DURABILITY] : g_bind_pad2[BIND_DURABILITY];
+    if ((footer || drop >= 4) && (keyboard ? host != 0 : host >= 0))
+        prompts[count++] = {tr("Durability"), nullptr, BIND_DURABILITY, true};
     if (drop) prompts[count++] = {tr("Back"), "\xee\x81\x81", BIND_B, true};
-    ImFont *fonts[3];
-    ImVec2 text[3], key[3];
-    const char *buttons[3];
-    float badges[3], width = 0;
+    if (!count) return;
+    ImFont *fonts[4];
+    ImVec2 text[4], key[4];
+    const char *buttons[4];
+    float badges[4], width = 0;
     for (int i = 0; i < count; i++) {
         fonts[i] = g_hint_font ? g_hint_font : g_menu_font;
         for (const char *p = prompts[i].label; *p;) {
@@ -3510,13 +3524,24 @@ static void quick_inventory_hint_draw(const ImGuiIO &io) {
         }
         int binding = prompts[i].binding;
         buttons[i] = keyboard ? tr(bind_key_label(g_bind_key[binding])) : tr(bind_pad_label(g_bind_pad[binding], family));
+        if (binding == BIND_DURABILITY) {
+            if (keyboard) buttons[i] = tr(bind_key_label(host));
+            else if (host == SDL_GAMEPAD_BUTTON_LEFT_STICK) buttons[i] = family == 2 ? "L3" : "LS";  // i18n-skip: controller legend
+            else if (host == SDL_GAMEPAD_BUTTON_RIGHT_STICK) buttons[i] = family == 2 ? "R3" : "RS";  // i18n-skip: controller legend
+            else buttons[i] = tr(bind_pad_label(host, family));
+        }
         text[i] = fonts[i]->CalcTextSizeA(fs, FLT_MAX, 0, prompts[i].label);
-        key[i] = g_font->CalcTextSizeA(fs * .65f, FLT_MAX, 0, buttons[i]);
-        badges[i] = g_hint_buttons ? 44 * scale : fmaxf(radius * 2, key[i].x + 14 * scale);
+        key[i] = g_font->CalcTextSizeA(fs * (footer ? .8f : .65f), FLT_MAX, 0, buttons[i]);
+        badges[i] = g_hint_buttons && prompts[i].icon ? 44 * scale : fmaxf(radius * 2, key[i].x + 14 * scale);
         width += text[i].x + gap + badges[i];
     }
     width += (count - 1) * 60 * scale;
-    float x = (io.DisplaySize.x - width) * .5f;
+    if (footer && width > 135 * canvas) {
+        float fit = 135 * canvas / width;
+        scale *= fit; fs *= fit; radius *= fit; gap *= fit;
+        text[0].x *= fit; key[0].x *= fit; key[0].y *= fit; badges[0] *= fit; width *= fit;
+    }
+    float x = footer ? io.DisplaySize.x * .5f + 445 * canvas - width : (io.DisplaySize.x - width) * .5f;
     ImDrawList *draw = ImGui::GetForegroundDrawList();
     for (int i = 0; i < count; i++) {
         ImFont *font = fonts[i];
@@ -3530,13 +3555,13 @@ static void quick_inventory_hint_draw(const ImGuiIO &io) {
         label(ImVec2(x + scale, y - fs * .5f + scale), IM_COL32(0, 0, 0, alpha / 3));
         label(ImVec2(x, y - fs * .5f), IM_COL32(245, 246, 232, alpha));
         float bx = x + text[i].x + gap;
-        if (g_hint_buttons) {
+        if (g_hint_buttons && prompts[i].icon) {
             draw->AddText(g_hint_buttons, 54 * scale, ImVec2(bx - 5 * scale, y - 27 * scale),
                           IM_COL32(245, 246, 232, alpha), prompts[i].icon);
         } else {
             ImVec2 a(bx, y - radius), b(bx + badges[i], y + radius);
             draw->AddRectFilled(a, b, IM_COL32(245, 246, 232, alpha), keyboard ? 4 * scale : radius);
-            draw->AddText(g_font, fs * .65f, ImVec2(a.x + (badges[i] - key[i].x) * .5f, y - key[i].y * .5f),
+            draw->AddText(g_font, fs * (footer ? .8f : .65f), ImVec2(a.x + (badges[i] - key[i].x) * .5f, y - key[i].y * .5f),
                           IM_COL32(25, 28, 24, alpha), buttons[i]);
         }
         x += text[i].x + gap + badges[i] + 60 * scale;
@@ -3568,7 +3593,40 @@ static void link_health_draw(ImGuiIO &io, float scale) {
     dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y), col, buf);
 }
 
+static void inventory_durability_draw(const ImGuiIO &io) {
+    DurabilityLabel labels[20];
+    int count = inventory_durability(labels);
+    if (!count) return;
+    int drop = quick_drop_hint_state();
+    float scale = drop >= 4 ? quick_inventory_layout(io.DisplaySize.x, io.DisplaySize.y, drop >= 6).scale
+                            : fminf(io.DisplaySize.x / 1280.f, io.DisplaySize.y / (720.f + 2 * output_ui_extra_y()));
+    ImDrawList *draw = ImGui::GetBackgroundDrawList();
+    for (int i = 0; i < count; i++) {
+        const DurabilityLabel &d = labels[i];
+        char text[32];
+        snprintf(text, sizeof text, "%d/%d", (d.current + 99) / 100, d.maximum);
+        float size = 15 * scale;
+        ImVec2 extent = g_menu_font->CalcTextSizeA(size, FLT_MAX, 0, text);
+        ImVec2 pos(roundf(io.DisplaySize.x * .5f + d.x * scale - extent.x * .5f),
+                   roundf(io.DisplaySize.y * .5f - d.y * scale));
+        ImU32 color = d.current < 20 * d.maximum ? IM_COL32(255, 115, 100, 255) :
+                      d.current <= 50 * d.maximum ? IM_COL32(255, 218, 100, 255) : IM_COL32_WHITE;
+        draw->AddRectFilled(ImVec2(pos.x - 3 * scale, pos.y), ImVec2(pos.x + extent.x + 3 * scale, pos.y + size),
+                            IM_COL32(0, 0, 0, 180), 3 * scale);
+        draw->AddText(g_menu_font, size, pos, color, text);
+    }
+}
+
 static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bool *gyro_show = NULL, GyroScene *gyro = NULL) {
+    // Sample even when no overlay is visible, so a held crouch on entry
+    // cannot toggle the setting. menu_draws can run twice per present.
+    static bool durability_held;
+    bool down = input_durability_down();
+    if (down && !durability_held && inventory_durability_active() && !menu_input_captured()) {
+        g_settings.show_durability = !g_settings.show_durability;
+        settings_save();
+    }
+    durability_held = down;
     if (int page = g_page_open_request.exchange(-1); page >= 0) {
         extern int g_tab_request_ext;
         set_open(true);
@@ -3581,7 +3639,7 @@ static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bo
     if (pointer_hover) *pointer_hover = hover;
     if (gyro_show) *gyro_show = gyro_on;
     return g_open.load() || g_kbd.load() == 1 || g_sizes.load() || console_is_open() || gyro_on || hover ||
-           g_settings.perf_overlay != PERF_OFF || g_settings.show_health || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
+           g_settings.perf_overlay != PERF_OFF || g_settings.show_health || inventory_durability_active() || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
            collect_map_shown() || ach_ui_active() || bench_hud_visible() || tilinkbeats_draws() || SDL_GetTicks() < g_notice_until.load();
 }
 
@@ -3660,6 +3718,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 #endif
     ImGui::NewFrame();
 
+    if (!open && !kbd && !sizes && !con) inventory_durability_draw(io);
     if(pointer_hover&&!open&&!kbd&&!sizes) {
         float s=fminf(io.DisplaySize.x/1280.f,io.DisplaySize.y/(720.f+2*output_ui_extra_y()));
         ImVec2 a(io.DisplaySize.x*.5f+pointer_box[0]*s,io.DisplaySize.y*.5f-pointer_box[3]*s);
@@ -3679,7 +3738,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 #endif
     notice_draw(io, scale);
     if (act_log_enabled()) act_overlay_draw(io, scale);
-    if (!open && !kbd && !sizes && !con && (quick_inventory_sort_hint() || quick_drop_hint_state())) quick_inventory_hint_draw(io);
+    if (!open && !kbd && !sizes && !con && (inventory_durability_active() || quick_inventory_sort_hint() || quick_drop_hint_state())) quick_inventory_hint_draw(io);
     if (!open && !kbd && !sizes && !con) collect_map_draw(io);
     if (!open && !kbd && !sizes && !con) photo_overlay_draw(io, scale);
     gyro_scene_draw(io, gyro_scene, gyro_scene_show && !open && !kbd && !sizes && !con && !input_tilt_active());

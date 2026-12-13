@@ -2,6 +2,10 @@
 #include <stdbool.h>
 #include <SDL3/SDL.h>
 #include "cpu.h"
+typedef struct { float x, y; int current, maximum; } DurabilityLabel;
+int inventory_durability(DurabilityLabel *labels);
+bool inventory_durability_active(void);
+bool input_durability_down(void);
 bool pc_cursor_enabled(void);
 bool pc_cursor_active(void);
 bool pc_cursor_preview_active(void);

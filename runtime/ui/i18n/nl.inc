@@ -1038,6 +1038,8 @@ T("Sharper", "Scherper")
 T("Texture sharpness", "Textuurscherpte")
 
 // Quick inventory dropping.
+T("Show Equipment Durability", "Duurzaamheid van uitrusting tonen")
+T("Show current and maximum durability in the inventory and when choosing equipment to replace.", "Toon de huidige en maximale duurzaamheid in de inventaris en bij het kiezen van de te vervangen uitrusting.")
 T("Quick inventory dropping", "Weggooien uit de snelinventaris")
 T("Drop weapons, bows and shields from the quick selector. Requires game version 1.9.0.", "Gooi wapens, bogen en schilden weg vanuit het snelkeuzemenu. Vereist spelversie 1.9.0.")
 T("Drop", "Weggooien")

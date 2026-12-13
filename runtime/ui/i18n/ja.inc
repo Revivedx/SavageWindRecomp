@@ -1038,6 +1038,8 @@ T("Sharper", "よりくっきり")
 T("Texture sharpness", "テクスチャの鮮明化")
 
 // Quick inventory dropping.
+T("Show Equipment Durability", "装備の耐久値を表示")
+T("Show current and maximum durability in the inventory and when choosing equipment to replace.", "ポーチ内と入れ替える装備の選択時に、現在の耐久値と最大耐久値を表示します。")
 T("Quick inventory dropping", "クイックポーチから捨てる")
 T("Drop weapons, bows and shields from the quick selector. Requires game version 1.9.0.", "クイック選択から武器・弓・盾を捨てられます。ゲームのバージョン1.9.0が必要です。")
 T("Drop", "ポーチから出す")
