@@ -594,8 +594,10 @@ static bool make_root(const std::string &root) {
 
 // The copied game files against a clean dump's sizes and CRC-32s (runtime/game_file_check.h), once per setup, before the
 // game code is built from them: a damaged copy stops here, naming the file, instead of crashing the game later (#1536).
-// Mods never go into these files (the Mods tab, SWMM+ and the HD packs are applied in memory), so only the player's own
-// copy is checked; a mod copied into romfs/ (a Cemu habit) is named as a file the game doesn't have.
+// Mods never go into these files (the Mods tab, SWMM+ and the HD packs are applied in memory), so any game file changed
+// on disk fails the check; extra unrecognized files in romfs/ (such as obsolete base-game files from merged dumps, #1699)
+// are logged and ignored rather than stopping setup, and skipped when copying.
+static bool keep_known_romfs(const char *rel, void *ctx) { return gfc_romfs_known((const char *)ctx, rel); }
 static void check_progress(uint64_t done, uint64_t total) { g_total = total, g_done = done; }
 // (path: the file, or the folder and how many of its files)
 static void set_file_failure(GfcResult r, const std::string &path) {
@@ -612,11 +614,6 @@ static void set_file_failure(GfcResult r, const std::string &path) {
         snprintf(head, sizeof head, tr("Game files are missing: %s"), path.c_str());
         hint = "Your copy lacks some of the game's files (the number in brackets). Extract the game again (version %s, "
                "with the update applied) and choose that folder.";
-        break;
-    case GFC_EXTRA:
-        snprintf(head, sizeof head, tr("A file that isn't the game's: %s"), path.c_str());
-        hint = "Mods go in the Mods tab, never into the game files. Remove that file from the folder you set up from (or "
-               "extract the game again), then choose Set up game files.";
         break;
     default:
         snprintf(head, sizeof head, tr("A game file can't be read: %s"), path.c_str());
@@ -1089,7 +1086,12 @@ static void set_nup_failure(NupResult r, const char *found) {
         set_failure(v ? FAIL_NOT_YET : FAIL_NOT_SUPPORTED);
         return;
     case NUP_DLC_MERGED: set_dlc_merged_failure(); return;
-    case NUP_DAMAGED: case NUP_MISSING: case NUP_EXTRA: set_file_failure(r == NUP_DAMAGED ? GFC_DAMAGED : r == NUP_MISSING ? GFC_MISSING : GFC_EXTRA, what); return;
+    case NUP_DAMAGED: case NUP_MISSING: set_file_failure(r == NUP_DAMAGED ? GFC_DAMAGED : GFC_MISSING, what); return;
+    case NUP_EXTRA:
+        snprintf(head, sizeof head, tr("A file that isn't the game's: %s"), what.c_str());
+        set_job(head, true, tr("Mods go in the Mods tab, never into the game files. Remove that file from the folder you set up from (or "
+                               "extract the game again), then choose Set up game files."));
+        return;
     case NUP_ONE_DLC:
         set_job("The NUP file has only one of the two DLC", true,
                 "The game uses the DLC only when it finds both. Use a NUP file with both of them, or with none.");
@@ -1132,6 +1134,7 @@ static void *extract_thread(void *) {
     bool unusable = false;  // (game packages rather than its files)
     bool dlc_only = false;  // (the shaders precompiled are the game's: nothing new to precompile)
     bool new_version = post_update_pending(SW_VERSION);  // (runtime/post_update.h: a release's first start)
+    const GameVersion *ver = NULL;
     if (src.empty() && check_copied_files(g_root).empty()) {  // copied already (an update needs new game code)
         g_copy_skipped = true;
         if (new_version) {  // what a wrong copy of the game would only show as a crash later (the RomFS of another version)
@@ -1223,9 +1226,9 @@ static void *extract_thread(void *) {
             goto done;
         }
         set_job("Checking the game files...");
-        const GameVersion *v = main_version(id);
-        std::string found = check_romfs(romfs, *v);  // (the RomFS that goes with that ExeFS)
-        if (!found.empty()) { set_romfs_failure(*v, found); goto done; }
+        ver = main_version(id);
+        std::string found = check_romfs(romfs, *ver);  // (the RomFS that goes with that ExeFS)
+        if (!found.empty()) { set_romfs_failure(*ver, found); goto done; }
         if (!movies_complete(romfs)) {
             fprintf(stderr, "[launcher] romfs: Movie/ has fewer than the game's %u videos\n", MOVIE_FILES);
             set_failure(FAIL_MISSING);
@@ -1238,7 +1241,11 @@ static void *extract_thread(void *) {
         }
     }
     {
-        unsigned long long rbytes = nup ? in_nup.bytes : romfs_dir_bytes(romfs.c_str()), all = nup ? rbytes : rbytes + dlc_bytes(dlc);
+        bool filter = ver && gfc_has_table(ver->name);
+        RomfsKeepFile keep = filter ? keep_known_romfs : NULL;
+        void *keep_ctx = filter ? (void *)ver->name : NULL;
+        unsigned long long rbytes = nup ? in_nup.bytes : romfs_dir_bytes_filtered(romfs.c_str(), keep, keep_ctx);
+        unsigned long long all = nup ? rbytes : rbytes + dlc_bytes(dlc);
         const std::string to = moving ? dest : old_root;
         if (!moving && dest.empty() && rt_game_place_missing(to.c_str())) { set_place_missing_failure(); goto done; }
         dev_t from_disk, to_disk;
@@ -1293,7 +1300,7 @@ static void *extract_thread(void *) {
             NupResult r = nup_extract(nup, g_root.c_str(), setup_progress, found, sizeof found);
             if (r != NUP_OK) { set_nup_failure(r, found); goto done; }
         } else if (!romfs_copy_tree(exefs.c_str(), (g_root + "/exefs").c_str(), NULL) ||
-            !romfs_copy_tree(romfs.c_str(), (g_root + "/romfs").c_str(), setup_progress)) {
+            !romfs_copy_tree_filtered(romfs.c_str(), (g_root + "/romfs").c_str(), keep, keep_ctx, setup_progress)) {
             set_failure(FAIL_COPY);
             goto done;
         }

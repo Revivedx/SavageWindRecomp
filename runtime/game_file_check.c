@@ -65,6 +65,18 @@ static long find(const Section *s, uint64_t hash) {
     return -1;
 }
 
+bool gfc_has_table(const char *version) {
+    Section sec[SECTIONS];
+    return version && *version && table(version, sec);
+}
+
+bool gfc_romfs_known(const char *version, const char *rel) {
+    Section sec[SECTIONS];
+    if (!version || !*version || !table(version, sec)) return true;
+    if (!rel || !*rel) return false;
+    return find(&sec[SEC_ROMFS], gfc_path_hash(rel)) >= 0;
+}
+
 bool gfc_table_info(const char *version, unsigned counts[3]) {
     Section sec[SECTIONS];
     if (!table(version, sec)) return false;
@@ -176,11 +188,16 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
     unsigned char *seen[SECTIONS];
     for (int s = 0; s < SECTIONS; s++) seen[s] = calloc(sec[s].n + 1, 1);
     Job job = {root, &files, sec, 0, 0, 0, progress};
+    size_t extra_romfs = 0;
+    const char *first_extra = NULL;
     for (size_t i = 0; i < files.n; i++) {
         File *f = &files.f[i];
         f->entry = find(&sec[f->sec], gfc_path_hash(f->rel + strlen(SEC_DIR[f->sec]) + 1));
         if (f->entry >= 0) seen[f->sec][f->entry] = 1, job.total += f->size;
-        else if (f->sec == SEC_ROMFS) f->result = GFC_EXTRA;  // (exefs and aoc1: other files there are left alone)
+        else if (f->sec == SEC_ROMFS) {  // (obsolete base-game files from merged dumps, #1699: ignored like exefs/aoc1)
+            if (!first_extra) first_extra = f->rel;
+            extra_romfs++;
+        }
     }
     pthread_t th[4];
     int started = 0;
@@ -204,9 +221,11 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
             if (path && cap) snprintf(path, cap, "%s (%u)", SEC_DIR[s], missing);
         }
     }
-    fprintf(stderr, "[launcher] game files checked: %zu files, %llu MB, %s%s\n", files.n,
+    char extra[400] = "";
+    if (extra_romfs) snprintf(extra, sizeof extra, " (%zu extra in romfs ignored, first: %s)", extra_romfs, first_extra);
+    fprintf(stderr, "[launcher] game files checked: %zu files, %llu MB, %s%s%s\n", files.n,
             (unsigned long long)(job.total >> 20), r == GFC_OK ? "all the game's own" : "problem: ",
-            r == GFC_OK || !path ? "" : path);
+            r == GFC_OK || !path ? "" : path, extra);
     for (int s = 0; s < SECTIONS; s++) free(seen[s]);
     for (size_t i = 0; i < files.n; i++) free(files.f[i].rel);
     free(files.f);

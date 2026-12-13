@@ -42,25 +42,50 @@ struct Dir {
 static int by_name_dir(const void *a, const void *b) { return strcmp((*(Dir *const *)a)->name, (*(Dir *const *)b)->name); }
 static int by_name_file(const void *a, const void *b) { return strcmp((*(File *const *)a)->name, (*(File *const *)b)->name); }
 
-static Dir *scan(const char *path, const char *name, Dir *parent, int depth);
+typedef struct {
+    RomfsKeepFile keep;
+    void *ctx;
+    size_t skipped;
+} ScanFilter;
+
+static void free_tree(Dir *d);
+static Dir *scan(const char *path, const char *name, const char *rel, Dir *parent, int depth, ScanFilter *flt);
 
 // An entry of dir (p: its path, taken) found by scan: a subdirectory scanned in turn, or a file of size bytes
-static void scan_entry(Dir *dir, char *p, const char *name, bool is_dir, uint64_t size, int depth, int *cd, int *cf) {
+static void scan_entry(Dir *dir, char *p, const char *name, const char *rel, bool is_dir, uint64_t size, int depth,
+                       int *cd, int *cf, ScanFilter *flt) {
+    char *child_rel = NULL;
+    if (flt && flt->keep) {
+        size_t rn = (rel[0] ? strlen(rel) + 1 : 0) + strlen(name) + 1;
+        child_rel = malloc(rn);
+        if (rel[0]) snprintf(child_rel, rn, "%s/%s", rel, name);
+        else memcpy(child_rel, name, rn);
+    }
     if (is_dir) {
-        Dir *c = scan(p, name, dir, depth + 1);
+        size_t before = flt ? flt->skipped : 0;
+        Dir *c = scan(p, name, child_rel ? child_rel : "", dir, depth + 1, flt);
+        free(child_rel);
         free(p);
         if (!c) return;
+        if (flt && flt->skipped > before && !c->ndirs && !c->nfiles) { free_tree(c); return; }
         if (dir->ndirs == *cd) dir->dirs = realloc(dir->dirs, sizeof *dir->dirs * (*cd = *cd ? *cd * 2 : 8));
         dir->dirs[dir->ndirs++] = c;
         return;
     }
+    if (flt && flt->keep && !flt->keep(child_rel, flt->ctx)) {
+        flt->skipped++;
+        free(child_rel);
+        free(p);
+        return;
+    }
+    free(child_rel);
     File *f = calloc(1, sizeof *f);
     f->name = strdup(name), f->path = p, f->size = size, f->parent = dir;
     if (dir->nfiles == *cf) dir->files = realloc(dir->files, sizeof *dir->files * (*cf = *cf ? *cf * 2 : 16));
     dir->files[dir->nfiles++] = f;
 }
 
-static Dir *scan(const char *path, const char *name, Dir *parent, int depth) {
+static Dir *scan(const char *path, const char *name, const char *rel, Dir *parent, int depth, ScanFilter *flt) {
     if (depth > 32) return NULL;
 #ifdef _WIN32
     // The folder's listing carries each entry's size and kind, so no file is looked at by itself: a stat() each read
@@ -93,7 +118,7 @@ static Dir *scan(const char *path, const char *name, Dir *parent, int depth) {
             if (stat(p, &st) != 0 || !S_ISREG(st.st_mode)) { free(p); continue; }
             size = (uint64_t)st.st_size;
         }
-        scan_entry(dir, p, e.cFileName, is_dir, size, depth, &cd, &cf);
+        scan_entry(dir, p, e.cFileName, rel, is_dir, size, depth, &cd, &cf, flt);
     }
     if (h != INVALID_HANDLE_VALUE) FindClose(h);
 #else
@@ -105,7 +130,8 @@ static Dir *scan(const char *path, const char *name, Dir *parent, int depth) {
         snprintf(p, n, "%s/%s", path, e->d_name);
         struct stat st;
         if (stat(p, &st) != 0) { free(p); continue; }
-        if (S_ISDIR(st.st_mode) || S_ISREG(st.st_mode)) scan_entry(dir, p, e->d_name, S_ISDIR(st.st_mode), (uint64_t)st.st_size, depth, &cd, &cf);
+        if (S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))
+            scan_entry(dir, p, e->d_name, rel, S_ISDIR(st.st_mode), (uint64_t)st.st_size, depth, &cd, &cf, flt);
         else free(p);
     }
     closedir(d);
@@ -155,8 +181,9 @@ static uint64_t align16(uint64_t x) { return (x + 15) & ~15ull; }
 static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 static void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
 
-uint64_t romfs_dir_bytes(const char *dir) {
-    Dir *t = scan(dir, "", NULL, 0);
+uint64_t romfs_dir_bytes_filtered(const char *dir, RomfsKeepFile keep, void *ctx) {
+    ScanFilter flt = {keep, ctx, 0};
+    Dir *t = scan(dir, "", "", NULL, 0, keep ? &flt : NULL);
     if (!t) return 0;
     Lists l = {0};
     flatten(t, &l);
@@ -167,6 +194,8 @@ uint64_t romfs_dir_bytes(const char *dir) {
     return n;
 }
 
+uint64_t romfs_dir_bytes(const char *dir) { return romfs_dir_bytes_filtered(dir, NULL, NULL); }
+
 bool romfs_layout(const char *dir, RomfsLayout *out, char *why, size_t why_size) {
     #define FAIL(...) do { if (why) snprintf(why, why_size, __VA_ARGS__); goto fail; } while (0)
     bool ok = false;
@@ -174,7 +203,7 @@ bool romfs_layout(const char *dir, RomfsLayout *out, char *why, size_t why_size)
     uint32_t *dbuckets = NULL, *fbuckets = NULL;
     Lists l = {0};
     memset(out, 0, sizeof *out);
-    Dir *root = scan(dir, "", NULL, 0);
+    Dir *root = scan(dir, "", "", NULL, 0, NULL);
     if (!root) FAIL("can't read %s", dir);
     // table order: root, then each directory's subdirectories as flatten() lists them; files likewise
     if (l.nd == l.cd) l.dirs = realloc(l.dirs, sizeof *l.dirs * (l.cd = 64));
@@ -333,9 +362,13 @@ static bool copy_dir(Dir *d, const char *dst, uint64_t *done, uint64_t total, vo
     return true;
 }
 
-bool romfs_copy_tree(const char *src, const char *dst, void (*progress)(uint64_t, uint64_t)) {
-    Dir *t = scan(src, "", NULL, 0);
+bool romfs_copy_tree_filtered(const char *src, const char *dst, RomfsKeepFile keep, void *ctx,
+                              void (*progress)(uint64_t, uint64_t)) {
+    ScanFilter flt = {keep, ctx, 0};
+    Dir *t = scan(src, "", "", NULL, 0, keep ? &flt : NULL);
     if (!t) return false;
+    if (flt.skipped)
+        fprintf(stderr, "[romfs] copy %s: %zu extra file%s skipped\n", src, flt.skipped, flt.skipped == 1 ? "" : "s");
     Lists l = {0};
     flatten(t, &l);
     uint64_t total = 0, done = 0;
@@ -344,4 +377,8 @@ bool romfs_copy_tree(const char *src, const char *dst, void (*progress)(uint64_t
     free(l.dirs), free(l.files);
     free_tree(t);
     return ok;
+}
+
+bool romfs_copy_tree(const char *src, const char *dst, void (*progress)(uint64_t, uint64_t)) {
+    return romfs_copy_tree_filtered(src, dst, NULL, NULL, progress);
 }
