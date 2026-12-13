@@ -110,6 +110,9 @@ bool plat_file_flush(const char *path);
 // The display's peak luminance from the active Windows HDR calibration ICC profile (MHC2 tag, nits), 0 if unknown.
 // hwnd: the game window (SDL_PROP_WINDOW_WIN32_HWND_POINTER), may be NULL. profile: the applied ICC file name.
 int plat_hdr_peak_nits(void *hwnd, char *profile, size_t profile_size);
+#ifdef _WIN32
+bool plat_directinput_works(void);  // DirectInput starts on this PC, the way SDL starts it
+#endif
 #endif
 
 // ---- diagnostics

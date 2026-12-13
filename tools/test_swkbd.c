@@ -13,6 +13,8 @@ int menu_keyboard_run(const char *initial, int max_len, char *out, int cap) {
     snprintf(out, (size_t)cap, "%s", answer);
     return 1;
 }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 static size_t u16bytes(const char16_t *s) {
     size_t n = 0;

@@ -9,6 +9,7 @@ then how the recompilation works, and last why the project is the way it is.
 > **Issues about something covered here are closed right away**, with a comment saying why. If you tried what this page
 > says and the problem is still there on the latest release, say so and attach `savagewind.log`.
 
+**[Why no NSP or XCI?](#why-dont-you-support-nsp-or-xci-files)** ·
 **[Getting it running](#getting-it-running)** ·
 **[Crashes](#crashes)** ·
 **[Graphics](#graphics)** ·
@@ -26,6 +27,24 @@ then how the recompilation works, and last why the project is the way it is.
 ---
 
 ## Getting it running
+
+### Why don't you support NSP or XCI files?
+
+Because Savage Wind doesn't decrypt anything, and NSP and XCI files can only be used after decrypting them.
+
+- **What they are.** An NSP is a Switch installation package and an XCI is a cartridge image. Both are encrypted, and
+  reading them takes keys that only the console has. Making them work means getting past the console's protection,
+  which is the thing this project won't do.
+- **The law.** Many countries restrict getting past that protection, separately from whether you own the game. See
+  [How do I get the game files?](#how-do-i-get-the-game-files) for the full reasons.
+- **It would put the project at risk.** Supporting NSP or XCI means shipping decryption code, or instructions and links
+  to tools for it. That is what gets projects like this taken down, and then nobody has it.
+- **The repository stays clean.** It holds no game files, no keys and no decryption tools, and that includes issues.
+
+What works is your own copy, version 1.9.0, extracted from your own console into `exefs/` and `romfs/`. See
+[Game files](game-files.md). How you get there is up to you, and we can't help with that step. NUP is on the
+[roadmap](../README.md#status). Requests for NSP or XCI support are deleted, and asking again or repeatedly gets the
+account banned from the repository.
 
 ### Which version of the game do I need?
 
@@ -56,6 +75,17 @@ newer copy, and asking for one in an issue gets the comment removed.
 Your extracted RomFS is incomplete: a complete 1.9.0 RomFS, with the update applied over the base game, has 41,062
 files. Setup refuses fewer, because the game crashes as soon as it reads a missing file. Extract your copy again. How you
 extract it is up to you, and we can't help with that part ([why](#how-do-i-get-the-game-files)).
+
+### Setup says "A game file is damaged" or "A file that isn't the game's"
+
+Setup checks individual files' sizes and checksums as well as the version and file count. "Damaged" means the named
+file differs from the original, through a bad copy or a mod. "A file that isn't the game's" means an extra file in
+`romfs/`.
+
+Restore the damaged file from your own clean 1.9.0 copy with the update applied, or remove the extra file from the
+folder you set up from, then choose **Set up game files** again. Translations and other game mods belong in the
+[Mods tab](#can-i-use-mods); keep the [DLC separate](game-files.md#the-dlc) too. If it still fails on the latest release,
+report it with `savagewind.log`.
 
 ### The loading screen never ends after boarding a Divine Beast
 
@@ -204,11 +234,16 @@ GPU, driver and position.
 
 ### Which upscaler should I use?
 
-Since Alpha 6, Video > Upscaler offers FSR 1, FSR 3, FSR 4 (AMD Radeon RX 9000) and NVIDIA DLSS (RTX cards; Savage
+Since Alpha 6, Video > Upscaler offers FSR 1, FSR 3, FSR 4 (AMD Radeon RX 6000 and newer) and NVIDIA DLSS (RTX cards; Savage
 Wind Configuration downloads NVIDIA's library). They gain the most where the graphics card is the limit: 4K, the Savage
 preset, Extreme shadows. Where the CPU is the limit (1080p on a fast card), they cost about as much as they save, and
 their anti-aliasing is the reason to use them there. DLSS and FSR 3 look best in Quality or Native mode; Ultra
 Performance is only offered on a 4K window.
+
+FSR 4 on an RX 6000 or RX 7000: AMD supports it there, with a model of its own for those cards, and Savage Wind lists it
+when AMD's library offers it. It takes more time per frame than FSR 3. On an RX 6800 XT at 1440p we have a report of it
+costing more than it saves, even in Performance, and we are looking into it
+([#1610](https://github.com/Revivedx/SavageWindRecomp/issues/1610)). If it lowers your fps, use FSR 3.
 
 FSR 4 on Linux: AMD ships its FSR 4 libraries for Windows only, and Savage Wind doesn't ship or download one for
 Linux. On an AMD Radeon, if an `amd_fidelityfx_upscaler_vk.so` with the FSR API is already next to the executable or in
@@ -383,7 +418,6 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 
 | Problem | Workaround | Issue |
 |---|---|---|
-| Attack key follows the Sort / Sensor binding | None yet | [#608](https://github.com/Revivedx/SavageWindRecomp/issues/608) |
 | Map controls with mouse and keyboard | None yet | [#440](https://github.com/Revivedx/SavageWindRecomp/issues/440) |
 | Button prompts and layout on DualSense | None yet | [#604](https://github.com/Revivedx/SavageWindRecomp/issues/604) |
 | Gyro not found or wrong on some controllers and handhelds | Reworked for Alpha 6, testing: post your controller | [#136](https://github.com/Revivedx/SavageWindRecomp/issues/136) |
@@ -557,6 +591,11 @@ on the start screen, or F1 in game) and restart. The tab also sets the load orde
 the Switch version 1.9.0 fit best; Wii U and Cemu packs need adapting, because the file formats differ. On Alpha 6
 (0.6.0), a mod's `romfs` folder can be loaded with the launch option `SAVAGEWIND_ROMFS_OVERLAY=<folder>`.
 
+HD texture packs use the same mod folders (`mods/<name>/romfs/...`) and enabling steps above. For big packs, also turn
+on **Mods > HD texture packs > More memory for HD textures** (needs 16 GB of RAM), then restart Savage Wind. This gives the game 6 GB
+instead of its own 3 GB, using about 3 GB more RAM; it takes effect on the next start. More memory does not convert
+file formats or make an incompatible pack work.
+
 **Mods are other people's work.** Savage Wind doesn't check, test or support them, and isn't responsible for what they
 do, including if they break the game or your saves. Back up your saves before trying one. `savagewind.log` lists the
 mods each run loads, so a bug report with mods on first gets asked to try again with every mod off. If the bug is still
@@ -566,6 +605,13 @@ releases never include mods, and mods must not be shared with game files in them
 ([#647](https://github.com/Revivedx/SavageWindRecomp/issues/647),
 [#645](https://github.com/Revivedx/SavageWindRecomp/issues/645)). In the future we may point to mods we've found to
 play well with Savage Wind.
+
+**Mods with code** (an `exefs/subsdk9` made with exlaunch or Skyline, such as Navi) install from
+[SWMM+](https://github.com/Revivedx/SWMMPlus) like any other: Savage Wind translates the mod's code on your PC the first
+time, a few seconds, and runs it. It has to be made for version 1.9.0. That code has the same access to your PC as any
+other program, so only turn on mods from authors you trust. Code patches (`.ips`, `.pchtxt`) and mods that change the
+middle of a function aren't supported yet; `savagewind.log` names what couldn't be applied. To start with the mods' files
+but without their code, use the launch option `SAVAGEWIND_NO_CODE_MODS=1`.
 
 Language packs for Savage Wind's own menus are separate: `lang/<language>.txt` in the data folder is read over the
 built-in translations ([menu language packs](menu-language-packs.md)).

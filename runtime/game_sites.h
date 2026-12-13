@@ -130,6 +130,7 @@
     X(replace_pouch_manager_slot) \
     X(replace_safe_string_vtable_slot) \
     X(replace_string_assign) \
+    X(replace_target_gate) \
     X(replace_toast_start) \
     X(replace_toast_vtable) \
     X(replace_weapon_modifier)

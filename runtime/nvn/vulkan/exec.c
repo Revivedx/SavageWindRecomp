@@ -57,15 +57,10 @@ static uint64_t stat_links_now;    // pipelines linked on the render thread with
 static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
 static uint64_t draws_total;  // (every draw since the start, never reset: vk_draw_total)
 uint64_t vk_draw_total(void) { return draws_total; }  // (device.c boot_held: how much the game draws a frame)
-static uint64_t stat_gw_waits, stat_gw_holds;  // draws / dispatches that waited for a storing shader; lists held (gw_check)
+uint64_t stat_gw_waits, stat_gw_holds;  // draws / dispatches that waited for a storing shader; lists held (gw_check)
 static uint64_t stat_uub, stat_uub_same, stat_gcopy_hit, stat_gcopy_miss, stat_gcopy_bytes;  // UpdateUniformBuffer; guest_copy cache
-static uint64_t stat_ubo_direct, stat_chain_barriers;  // constant buffers bound in place (ubo_direct)
-static void ubo_check_done(bool report);
-static void vdyn_check(uint64_t seq);
-static void race_probe_check(uint64_t seq);
-static void race_probe_submit(uint64_t seq);
-static void vdyn_reset(void);
-static void ubo_check_submit(uint64_t seq);
+uint64_t stat_ubo_direct;  // constant buffers bound in place (ubo_direct)
+static uint64_t stat_chain_barriers;
 static uint64_t stat_feedback_live;  // depth attachments sampled as they are (read-only feedback, no copy)
 static uint64_t stat_feedback_loops, stat_feedback_barriers;  // draws sampling a target they write, in a feedback loop
 static uint64_t stat_clear_folds;  // clears that became their pass's load op (clear_fold_on)
@@ -106,7 +101,7 @@ static uint64_t prof_exec, prof_draw, prof_sets, prof_vtx, prof_submit, prof_pre
 static uint64_t prof_program, prof_render_prep, prof_indices, prof_vertex_bind;
 static uint64_t prof_index_direct, prof_index_copy, prof_vertex_direct, prof_vertex_copy;
 static uint64_t prof_feedback_resolve, prof_scene_post, prof_snapshots, prof_gw_check, prof_begin_pass;
-static uint64_t prof_heap_range_checks, prof_heap_range_cached, prof_heap_range_check_ns;
+uint64_t prof_heap_range_checks, prof_heap_range_cached, prof_heap_range_check_ns;
 static VkQueryPool prof_qp;
 static uint64_t cum_exec, cum_wait, cum_draws, cum_submits;  // (profiling) never reset: hitch log
 static uint64_t cum_xwait;  // (profiling) the part of cum_wait spent inside backend_execute
@@ -118,7 +113,7 @@ uint64_t prof_up_ns = ~0ull;  // textures.c upload checks (~0: profiling off)
 #define PROF_ADD(v) do { if (prof) v += SDL_GetTicksNS() - prof_t0_; } while (0)
 // The per-draw timers (draw, pre, key, dyn, sets, tex, vtx) cost ~0.3 us a draw themselves: SAVAGEWIND_VK_PROF=2
 // keeps only the whole-list ones (exec, submit, gpu), for timing the draw path itself.
-static int profd;
+int profd;
 #define PROFD_T0() uint64_t prof_t0_ = profd ? SDL_GetTicksNS() : 0
 #define PROFD_ADD(v) do { if (profd) v += SDL_GetTicksNS() - prof_t0_; } while (0)
 static uint64_t cum_draws;  // draws so far (vk_pso_wait_needed)
@@ -169,10 +164,10 @@ typedef struct {
 } Sub;
 static Sub subs[SUBS];
 static int cur_sub;
-static uint64_t submit_seq;  // last submitted
+uint64_t submit_seq;  // last submitted
 static pthread_mutex_t seq_lock = PTHREAD_MUTEX_INITIALIZER;
-static VkSemaphore gmem_sparse_timeline;
-static uint64_t gmem_sparse_bind_seq;
+VkSemaphore gmem_sparse_timeline;
+uint64_t gmem_sparse_bind_seq;
 static uint64_t deferred_seq;  // (seq_lock; renderer_wait_seq, GPU_OVERLAP) a fence the game was told is done whose
                                // submission wasn't waited for
 static uint64_t oneshot_seq;   // (seq_lock) the latest submission with a one-off readback: a wait on it is never deferred
@@ -190,7 +185,7 @@ void gpu_lock(void) { pthread_once(&gpu_mutex_once, gpu_mutex_init); pthread_mut
 void gpu_unlock(void) { pthread_mutex_unlock(&gpu_mutex); }
 
 static void readbacks_apply(void);
-static bool hc_all_stale;  // a shader stored to guest memory where gw_note could not tell: the next list copies all geometry
+bool hc_all_stale;  // a shader stored to guest memory where gw_note could not tell: the next list copies all geometry
 uint64_t vk_completed_seq(void) {
     uint64_t v = 0;
     vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &v);
@@ -739,7 +734,6 @@ uint64_t renderer_fence_seq(void) {
 // a game built to overlap on the console double-buffers; constant buffers are copied at translation. The render
 // targets the CPU reads back (readback_schedule) arrive a frame later, except a one-off one (a photo): a wait on its
 // submission is never deferred. SAVAGEWIND_GPU_OVERLAP=0: off (the wait on the frame's own fence, as before).
-static int gsnap_mode(void);
 // (device.c, before any translation) the translator's switches that depend on the device: global memory in two bindings
 // where one binding of the whole heap is past maxStorageBufferRange (Mali-G610: 2 GB, the heap 3.25 GB), and read-only
 // global memory through copied ranges where gsnap is on (with the GPU overlap, #263). The split is for Mali, AMD's
@@ -795,7 +789,7 @@ void vk_translator_setup(void) {
         maxwell_gmem_snap ? "through copies" : "in place");
 }
 
-static bool gpu_overlap(void) {
+bool gpu_overlap(void) {
     static int on = -1;
     if (on < 0) {
         on = !getenv("SAVAGEWIND_GPU_OVERLAP") || atoi(getenv("SAVAGEWIND_GPU_OVERLAP"));
@@ -1078,12 +1072,12 @@ VkSpan copy_dedupe(int slot, const void *data, uint64_t size, uint64_t align) {
 typedef struct { uint64_t addr, size, gen, serial, mask; int chunk; VkSpan span; } GcopyEntry;
 static GcopyEntry gcopy[GCOPY_SETS][GCOPY_WAYS];
 static uint8_t gcopy_rr[GCOPY_SETS];
-static uint64_t gcopy_gen = 1;
-static struct { uint64_t lo, hi, serial; } uubt[UUB_MAX];  // ranges UpdateUniformBuffer wrote, with the last update's count
-static int nuub;
-static uint64_t uub_serial;
+uint64_t gcopy_gen = 1;
+UubEntry uubt[UUB_MAX];  // ranges UpdateUniformBuffer wrote, with the last update's count
+int nuub;
+uint64_t uub_serial;
 // (mvec_sync: the motion vector thread reads guest memory after the draw that handed it the ranges, mvec.c)
-static void guest_copy_flush(void) { mvec_sync(); __atomic_fetch_add(&gcopy_gen, 1, __ATOMIC_RELAXED); }
+void guest_copy_flush(void) { mvec_sync(); __atomic_fetch_add(&gcopy_gen, 1, __ATOMIC_RELAXED); }
 
 // UpdateUniformBuffer wrote [lo, hi)
 static void uub_note(uint64_t lo, uint64_t hi) {
@@ -1455,8 +1449,8 @@ const char *renderer_stats(void) {
     return stats_text;
 }
 
-static uint64_t vbuf_gen = 1;
-static uint64_t ubuf_gen[6] = {1, 1, 1, 1, 1, 1};
+uint64_t vbuf_gen = 1;
+uint64_t ubuf_gen[6] = {1, 1, 1, 1, 1, 1};
 static uint64_t rt_gen = 1, tex_gen[6] = {1, 1, 1, 1, 1, 1};
 
 static void st_defaults(void) {
@@ -1514,6 +1508,7 @@ uint64_t renderer_present_count(void);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 // Snapshot shared state once per presented frame. Ownership is recorded alongside the actual UI draw.
 static HudScope hud_scope;
+static float hud_mirror_anchor;  // (the HUD_MIRROR scope's marker x in layout units: hud_scale.h; they don't nest)
 static bool hud_event_dialogue;
 static uint64_t hud_frame = UINT64_MAX, hud_quick_ns;
 static bool hud_event, hud_menu, hud_title, hud_loading;
@@ -1632,7 +1627,20 @@ static TexBackend *map_background;
 static NvnTexture *map_background_target;
 static uint64_t map_background_frame = UINT64_MAX, map_background_main_frame = UINT64_MAX;
 static uint64_t map_chrome_frame = UINT64_MAX;
-static void map_background_before_cursor(void);
+// Gameplay > Mirrored world: the main target the map's terrain was put on, the frame it was, the frame it was flipped
+static NvnTexture *map_mirror_target;
+static uint64_t map_mirror_frame = UINT64_MAX, map_mirrored_frame = UINT64_MAX;
+static void map_background_before_cursor(bool terrain);
+// ... and the HUD minimap's terrain capture, drawn into since it was last flipped (minimap_mirror_capture), its storage,
+// whether what it holds is flipped, whether this draw puts it on the HUD, and the frame one did and the picture's
+// centre then (its pane's x in layout units, and in the 16:9 screen's clip space: hud_patch)
+static NvnTexture *minimap_capture;
+// ... and the map zoom blur's targets drawn into since they were last flipped, by storage (map_blur_mirror)
+static uint64_t map_blur_written[4];
+static uint64_t minimap_capture_addr, minimap_centre_frame = UINT64_MAX;
+static bool minimap_capture_flipped, minimap_terrain_draw, map_terrain_draw;  // (map_terrain_draw: the world map's)
+static float minimap_centre, minimap_centre_clip;
+static bool map_mirror_image(TexBackend *b, int slot);
 
 static VkImageView post_view(TexBackend *d);
 // The motion target for a pass writing `depth` (minw x minh: the pass's size): the internal-resolution scene depth's
@@ -1673,15 +1681,15 @@ typedef struct { VkBuffer buf; VmaAllocation mem; const uint8_t *ptr; uint64_t s
 static uint64_t g_cur_fs_hash;  // (the fragment shader of the draw in progress: defined with the draw code below)
 static Readback readbacks[64];
 static int nreadbacks;
-static pthread_mutex_t readback_lock = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t readback_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // What guest memory held after the last copy back, per linear target, and which image (TexBackend serial) it matches:
 // a different hash later means the CPU wrote there, and the image takes those texels before the GPU draws into it
 // again (the CPU fills BOTW's height tiles in memory it also has the GPU draw into; copying the whole image back over
 // them lost those writes). So does another image: a texture made again at the same memory gets a new one once the old
 // one was let go, and it holds nothing yet.
-static struct { uint64_t addr, size, hash, serial; int pending; } linear_mem[64];
-static int nlinear_mem;
+LinearMem linear_mem[64];
+int nlinear_mem;
 static int linear_mem_find(uint64_t addr, uint64_t size) {  // (readback_lock held)
     for (int i = 0; i < nlinear_mem; i++) if (linear_mem[i].addr == addr && linear_mem[i].size == size) return i;
     if (nlinear_mem == 64) return -1;
@@ -4098,7 +4106,7 @@ static struct {
 
 // 8 bytes a step (PipeKey is ~700 bytes, hashed per draw); in-memory tables only - hmix values are compared with
 // stored constants (fragment-shader hashes) and must not change.
-static uint64_t hash_words(uint64_t h, const void *p, size_t n) {
+uint64_t hash_words(uint64_t h, const void *p, size_t n) {
     const uint8_t *b = p;
     for (; n >= 8; n -= 8, b += 8) { uint64_t w; memcpy(&w, b, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
     for (; n; n--, b++) { h = (h ^ *b) * 0x100000001B3ull; }
@@ -5084,16 +5092,19 @@ static void resolve_feedback(Prog *pr) {
             // Polaris (#1398): the snow's footprints flickered as dark patches. Their shader reads the frame formats' targets in
             // the pass that draws the snow under them, and got a copy of its own only in the frames where something else had
             // broken that pass. So the first stale read of a frame format by each shader in a frame takes a new copy within
-            // one pass too. SAVAGEWIND_VK_ONCE_PASS_READER=0: only past a later pass, as before.
+            // one pass too. Elsewhere (Intel: black footprints on sand, #1066 #1579) only for the footprints' own shader:
+            // 2 copies of the scene more a frame, not 9. SAVAGEWIND_VK_ONCE_PASS_READER=0: only past a later pass, as before;
+            // =1: every shader.
             static struct { uint64_t fs; TexBackend *be; uint64_t frame, copied; } rd[64];  // (copied: a frame format's)
             static int new_frames = -1, pass_reader = -1;
             static uint64_t n_refresh, n_frame_copy;
             if (new_frames < 0) { const char *e = getenv("SAVAGEWIND_VK_ONCE_NEW_FRAMES"); new_frames = e && atoi(e) > 0 ? atoi(e) : 60; }
             if (pass_reader < 0) {
                 const char *e = getenv("SAVAGEWIND_VK_ONCE_PASS_READER");
-                pass_reader = e ? atoi(e) != 0 : g_vk.props.vendorID == 0x1002;  // (AMD only: 9 copies of the scene more a frame, ~4 ms on an Iris Xe, #1489)
+                // (2: the footprints' shader; every shader is 9 copies of the scene more a frame, ~4 ms on an Iris Xe, #1489)
+                pass_reader = e ? atoi(e) != 0 : g_vk.props.vendorID == 0x1002 ? 1 : 2;
                 if (once) LOG("[vk] once-a-frame snapshots: a new copy for each shader's first stale read in a frame, same pass too: %s\n",
-                              pass_reader ? "on" : "off");
+                              pass_reader == 2 ? "footprints only" : pass_reader ? "on" : "off");
             }
             bool new_reader = false, frame_copy = false;
             if (once && (fmt_strict || fmt_frame) && !fresh && si >= 0 && strict == 2) {
@@ -5106,7 +5117,8 @@ static void resolve_feedback(Prog *pr) {
                 if (k == 64) k = old;  // (full: the least recently seen goes)
                 bool same = rd[k].fs && rd[k].fs == g_cur_fs_hash && rd[k].be == src;
                 if (!same) rd[k].copied = 0;
-                bool first = frame_fmt && (later || pass_reader) && rd[k].copied != fr;  // (its first stale read this frame)
+                bool in_pass = pass_reader == 1 || (pass_reader == 2 && g_cur_fs_hash == 0x60f90627d72c7d08ull);
+                bool first = frame_fmt && (later || in_pass) && rd[k].copied != fr;  // (its first stale read this frame)
                 if (fmt_strict && (!same || rd[k].frame + (uint64_t)new_frames < fr || first)) {
                     new_reader = true;
                     n_refresh++;
@@ -5228,8 +5240,6 @@ static void resolve_feedback(Prog *pr) {
 }
 
 // ================================================================== resource binding
-static bool gw_ubo_direct(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out);
-
 // Shadow maps made bigger than the game's (Video > Shadow resolution, textures.c RS_SHADOW): the shaders that filter
 // them offset their taps by a texel size the game passes in a constant buffer (BOTW's deferred sun shadow passes:
 // c[4] words 212-213 = 1/896, four taps at +-0.5 texel). Left as is, the taps stay a console texel apart, several
@@ -5431,7 +5441,7 @@ static float bubble_anchor_x, marker_pane_x;
 static bool marker_on_screen;  // (the pane is one of the markers layout's placed on the screen: ui_layout.c, the extra wheels)
 static bool bubble_anchor_set;
 
-static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
+static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_NO_HUD_FIX") != NULL;
     extern float output_view_shape(void);
@@ -5615,7 +5625,8 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     bool full_map = framepace_map_ui();
     bool minimap = !full_map && !hud_native_layout() && !framepace_menu_ui() && !framepace_title_ui() &&
                    !framepace_loading_ui();
-    if ((full_map ? shape != 1 : minimap) && size >= 64 && g[4] > 0 && g[4] < 1 && !g[5] && !g[6] && !g[8] &&
+    // (Mirrored world's are flipped: a negative x scale, hud_mirror_patch)
+    if ((full_map ? shape != 1 : minimap) && size >= 64 && g[4] && fabsf(g[4]) < 1 && (g[4] > 0 || rt_mirror()) && !g[5] && !g[6] && !g[8] &&
         g[9] > 0 && g[9] < 1 && !g[10] && !g[12] && !g[13] && !g[14] && g[15] == -1) {
         static float buf[0x10000 / 4];
         uint64_t n = size > sizeof buf ? sizeof buf : size;
@@ -5811,6 +5822,67 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     return true;
 }
 
+// Gameplay > Mirrored world: the scene is flipped (scene_post), the HUD isn't; what it draws over the world, the map or the
+// minimap goes to its mirrored place here, before hud_patch_at lays the HUD out for the window's shape, HUD size and HUD
+// at edges as it does any other. False: not such a draw.
+//   - a marker (HUD_MIRROR, ui_layout.c ui_mirror_marker), moved whole, its text and pictures unflipped. The world map's
+//     (HUD_MAP) only over its terrain flipped this frame (map_background_before_cursor); the minimap's (HUD_MINIMAP) about
+//     its centre, over its capture flipped (minimap_mirror_capture): that centre is the capture's own quad's pane's x.
+//     Never the terrain's own quad. Link's arrow (HUD_FLIP) is flipped too, to point the way he faces on the flipped map;
+//   - what people say over their heads (Message3D_00) and the stamina wheel over Link: the point the game projects them to
+//     is in their view, not in a pane's place. It is mirrored, each pane keeping its own offset off it (the extra wheels
+//     beside the sword icon are that offset alone, and stay). A bubble's text follows its box's point;
+//   - the stamps on the map and the minimap: a 2D transform straight to clip space (hud_patch_at), its x row negated.
+static bool hud_mirror_patch(const float *g, uint64_t size, float *m) {
+    TexBackend *tb = st.rt.ncolor && st.rt.color[0] ? (TexBackend *)st.rt.color[0]->backend : NULL;
+    if (size < 64 || !tb || tb->rs_group != RS_OUT) return false;
+    uint64_t frame = renderer_present_count();
+    bool view = size >= 28 * 4 && g[0] > 0 && g[5] > 0 && g[14] == -1 && !g[15] && isfinite(g[19]) && g[27] < 0;
+    bool text = g[0] > 0 && g[5] != 0 && g[14] == -1 && g[15] > 0 && !g[1] && !g[2] && !g[12] && !g[13];
+    if (minimap_terrain_draw && view)
+        minimap_centre = g[19], minimap_centre_clip = HUD_M00 * g[19] / -g[27], minimap_centre_frame = frame;
+    bool full_map = framepace_map_ui(), minimap = !full_map && (hud_scope.kind & HUD_MINIMAP);
+    bool map_flipped = full_map && map_mirrored_frame == frame && !map_terrain_draw;
+    bool minimap_flipped = minimap && minimap_centre_frame == frame && !minimap_terrain_draw;
+    float own = hypotf(g[16 + 0], g[16 + 4]) * marker_pane_x;  // (a pane's offset off the point: hud_patch_at)
+    static float bubble_x;  // (the last bubble's mirrored point, in the 16:9 screen's clip space, for its text)
+    static uint64_t bubble_frame = UINT64_MAX;
+    uint64_t n = size > 0x10000 ? 0x10000 : size;
+    if ((map_flipped || minimap_flipped) && g[4] && fabsf(g[4]) < 1 && !g[5] && !g[6] && !g[8] && g[9] > 0 && g[9] < 1 && !g[10] &&
+        !g[12] && !g[13] && !g[14] && g[15] == -1 && g[4] > 0) {
+        memcpy(m, g, n);
+        m[4] = -g[4], m[7] = 2 * (minimap ? minimap_centre_clip : 0) - g[7];
+        return true;
+    }
+    if (!view && !text) return false;
+    bool bubble = (hud_scope.kind & HUD_BUBBLES) != 0;
+    if (bubble || ((hud_scope.kind & HUD_MARKERS) && marker_on_screen)) {
+        if (text && (!bubble || bubble_frame != frame)) return false;
+        memcpy(m, g, n);
+        if (text) { m[3] += 2 * bubble_x * g[15]; return true; }
+        m[16 + 3] = 2 * own - g[16 + 3];
+        if (bubble) bubble_x = HUD_M00 * (m[16 + 3] - own) / -g[27], bubble_frame = frame;
+        return true;
+    }
+    if (!(hud_scope.kind & HUD_MIRROR) || ((hud_scope.kind & HUD_MAP) && !map_flipped) || (minimap && !minimap_flipped)) return false;
+    float centre = minimap ? minimap_centre : 0, dx = hud_mirror_dx(hud_mirror_anchor - centre);
+    memcpy(m, g, n);
+    if (text) hud_mirror_matrix(m, dx);
+    else if (hud_scope.kind & HUD_FLIP) {
+        for (int k = 16; k < 19; k++) m[k] = -g[k];
+        m[16 + 3] = 2 * centre - g[16 + 3];
+    } else hud_mirror_view(m + 16, dx);
+    return true;
+}
+
+static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
+    static float m[0x10000 / 4];
+    if (!rt_mirror() || !hud_mirror_patch((const float *)(uintptr_t)addr, size, m)) return hud_patch_at(addr, size, out);
+    if (size > sizeof m) size = sizeof m;
+    if (!hud_patch_at((uint64_t)(uintptr_t)m, size, out)) *out = ubo_span(vk_transient_copy(m, size, 256), size);
+    return true;
+}
+
 // Video > Game's FXAA off. BOTW's FXAA (3.11, console) is its scene -> final image composite shader (scene_composite):
 // four diagonal luma taps around the centre, then two or four along the edge. It filters only where the local luma
 // range exceeds max(luma max x c[3].x, c[3].y) of its constant buffer 3 (FXAA's edge threshold and its minimum);
@@ -5831,9 +5903,6 @@ static bool fxaa_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out
     return true;
 }
 
-// (a dispatch's constant buffers, copied: gsnap_cs_prepare) the address the compute shader is given for each, 0: its
-// own; and the buffer the copies are in
-ExecGsnapCs gsnap_cs;
 
 // Ahead of a draw's preparation (cpuopts bit 64): the copy-table slot of every constant buffer the stage reads, asked for
 // at once. Each was read cold, one after the other, when its buffer's turn came (guest_copy: 0.36 ms a frame of the
@@ -5863,1921 +5932,6 @@ bool vk_exec_cbuf_patch(int stage, int k, uint64_t addr, uint64_t size, VkDescri
     return false;
 }
 
-// Global memory (shader LDG/STG, maxwell_gmem_base = HEAP_BASE): on Windows, sparse-bind committed guest pages
-// imported with VK_EXT_external_memory_host; other paths retain the whole-heap import. GPU writes land in guest
-// memory. SAVAGEWIND_VK_NO_GMEM=1: no import, reads return zero.
-static VkBuffer gmem_buf;
-static VkDeviceMemory gmem_mem;
-static uint64_t gmem_size;
-static bool gmem_sparse;
-#define GMEM_SPARSE_PAGE_SIZE 0x10000ull
-#define GMEM_SPARSE_CHUNK_SIZE (1ull << 16)
-#define GMEM_SPARSE_CHUNK_PAGES (GMEM_SPARSE_CHUNK_SIZE / GMEM_SPARSE_PAGE_SIZE)
-#define GMEM_SPARSE_PAGE_COUNT ((HEAP_MAX_LARGEST + GMEM_SPARSE_PAGE_SIZE - 1) / GMEM_SPARSE_PAGE_SIZE)  // (room for the largest heap)
-#define GMEM_SPARSE_MEM_COUNT GMEM_SPARSE_PAGE_COUNT
-static uint8_t gmem_sparse_bound_pages[GMEM_SPARSE_PAGE_COUNT];
-static uint64_t gmem_sparse_generation;
-static VkDeviceMemory gmem_sparse_mem[GMEM_SPARSE_MEM_COUNT];
-static VkSparseMemoryBind gmem_sparse_binds[GMEM_SPARSE_PAGE_COUNT];
-static uint32_t gmem_sparse_nmem;
-
-#ifdef _WIN32
-static bool gmem_sparse_refresh(uint64_t size);
-#endif
-
-// (maxwell_gmem_bda) the heap's memory has to be allocated with a device address
-static const void *gmem_alloc_chain(VkMemoryAllocateFlagsInfo *f, const void *next) {
-    if (!maxwell_gmem_bda) return next;
-    *f = (VkMemoryAllocateFlagsInfo){.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .pNext = next,
-                                     .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
-    return f;
-}
-
-static bool gmem_import(uint64_t size) {
-    PFN_vkGetMemoryHostPointerPropertiesEXT props =
-        (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryHostPointerPropertiesEXT");
-    VkMemoryHostPointerPropertiesEXT mp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    if (!props || props(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, (void *)(uintptr_t)HEAP_BASE, &mp) != VK_SUCCESS ||
-        !mp.memoryTypeBits)
-        return false;
-    VkPhysicalDeviceMemoryProperties memory;
-    vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &memory);
-    uint32_t memory_type = (uint32_t)__builtin_ctz(mp.memoryTypeBits);
-    VkImportMemoryHostPointerInfoEXT imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
-                                            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-                                            .pHostPointer = (void *)(uintptr_t)HEAP_BASE};
-#ifdef VK_EXT_memory_priority
-    VkMemoryPriorityAllocateInfoEXT priority = {.sType = VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT,
-                                                .priority = 0.1f};
-    if (g_vk.memory_priority) imp.pNext = &priority;
-#endif
-    VkMemoryAllocateFlagsInfo af;
-    VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = gmem_alloc_chain(&af, &imp), .allocationSize = size,
-                               .memoryTypeIndex = memory_type};
-    VkDeviceMemory mem;
-    VkResult alloc_result = vkAllocateMemory(g_vk.dev, &ai, NULL, &mem);
-    if (alloc_result != VK_SUCCESS) {
-        LOG("[vk] guest heap import allocation failed (%d)\n", alloc_result);
-        return false;
-    }
-    VkMemoryPropertyFlags chosen_flags = memory.memoryTypes[memory_type].propertyFlags;
-    uint32_t chosen_heap = memory.memoryTypes[memory_type].heapIndex;
-    LOG("[vk] guest heap memory type %u on heap %u (%llu MB, flags %#x)%s\n",
-        memory_type, chosen_heap, (unsigned long long)(memory.memoryHeaps[chosen_heap].size >> 20), chosen_flags,
-        (chosen_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ? "" : " (non-device-local preferred)");
-    VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-                                           .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb, .size = size,
-                             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                                      VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | (maxwell_gmem_bda ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0)};
-    VkBuffer buf;
-    if (vkCreateBuffer(g_vk.dev, &bi, NULL, &buf) != VK_SUCCESS) { vkFreeMemory(g_vk.dev, mem, NULL); return false; }
-    vkBindBufferMemory(g_vk.dev, buf, mem, 0);
-    if (gmem_buf) {  // the heap grew: the old import may still be in use by submitted work
-        vk_wait_seq(submit_seq);
-        vk_dyn_forget();  // (a new buffer may get the old handle: nothing recorded may be taken as still bound)
-        setc_gen++;
-        vkDestroyBuffer(g_vk.dev, gmem_buf, NULL);
-        vkFreeMemory(g_vk.dev, gmem_mem, NULL);
-    }
-    gmem_buf = buf;
-    gmem_mem = mem;
-    gmem_size = size;
-    LOG("[vk] guest heap imported for shader global memory: %llu MB%s\n", (unsigned long long)(size >> 20),
-        g_vk.memory_priority ? " (low memory priority)" : "");
-    return true;
-}
-
-static bool gmem_sparse_create(uint64_t size) {
-#ifdef _WIN32
-    if (!plat_guest_sparse_heap_enabled()) return false;
-    if (!g_vk.sparse_buffer || !g_vk.sparse_queue || !g_vk.sparse_nonresident_strict || !g_vk.sparse_host_import) {
-        LOG("[vk] sparse guest heap incompatible with GPU: \n sparse buffer %s\n sparse queue %s\n strict nonresident access %s\n host import %s\n",
-            g_vk.sparse_buffer ? "available" : "unavailable",
-            g_vk.sparse_queue ? "available" : "unavailable",
-            g_vk.sparse_nonresident_strict ? "available" : "unavailable",
-            g_vk.sparse_host_import ? "available" : "unavailable");
-        return false;
-    }
-    VkPhysicalDeviceExternalBufferInfo ext_info = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
-        .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT,
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
-    VkExternalBufferProperties ext_props = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
-    vkGetPhysicalDeviceExternalBufferProperties(g_vk.phys, &ext_info, &ext_props);
-    if (!(ext_props.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)) {
-        LOG("[vk] sparse guest heap external host import unsupported for full buffer usage\n");
-        return false;
-    }
-    if (!gmem_sparse_timeline) {
-        VkSemaphoreTypeCreateInfo type = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-                                          .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
-                                          .initialValue = 0};
-        VkSemaphoreCreateInfo semaphore = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-                                           .pNext = &type};
-        VkResult sr = vkCreateSemaphore(g_vk.dev, &semaphore, NULL, &gmem_sparse_timeline);
-        if (sr != VK_SUCCESS) {
-            LOG("[vk] sparse guest heap timeline creation failed (%d)\n", sr);
-            return false;
-        }
-    }
-    VkExternalMemoryBufferCreateInfo external = {
-        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
-    VkBufferCreateInfo bi = {
-        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .pNext = &external,
-        .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT,
-        .size = HEAP_MAX,
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT};
-    VkBuffer buf = VK_NULL_HANDLE;
-    VkResult r = vkCreateBuffer(g_vk.dev, &bi, NULL, &buf);
-    if (r != VK_SUCCESS) {
-        LOG("[vk] sparse guest heap buffer creation failed (%d)\n", r);
-        return false;
-    }
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(g_vk.dev, buf, &req);
-    if (req.alignment != 0x10000 || req.size < HEAP_MAX) {
-        LOG("[vk] sparse guest heap alignment/size unsupported (%llu/%llu)\n",
-            (unsigned long long)req.alignment, (unsigned long long)req.size);
-        vkDestroyBuffer(g_vk.dev, buf, NULL);
-        return false;
-    }
-    gmem_buf = buf;
-    gmem_size = size;
-    gmem_sparse = true;
-    memset(gmem_sparse_bound_pages, 0, sizeof gmem_sparse_bound_pages);
-    gmem_sparse_generation = UINT64_MAX;
-    LOG("[vk] sparse guest heap buffer created: %llu MB virtual, %llu KiB binding alignment\n",
-        (unsigned long long)(HEAP_MAX >> 20), (unsigned long long)(req.alignment >> 10));
-    if (!gmem_sparse_refresh(size)) {
-        vkDestroyBuffer(g_vk.dev, gmem_buf, NULL);
-        gmem_buf = VK_NULL_HANDLE;
-        gmem_size = 0;
-        gmem_sparse = false;
-        memset(gmem_sparse_bound_pages, 0, sizeof gmem_sparse_bound_pages);
-        gmem_sparse_generation = UINT64_MAX;
-        return false;
-    }
-    return true;
-#else
-    (void)size;
-    return false;
-#endif
-}
-
-#ifdef _WIN32
-static bool gmem_sparse_import_range(uint64_t offset, uint64_t bytes, VkDeviceMemory *out_mem) {
-    uint64_t address = HEAP_BASE + offset;
-    if (!bytes || (offset % GMEM_SPARSE_PAGE_SIZE) || (bytes % GMEM_SPARSE_PAGE_SIZE) ||
-        offset > gmem_size || bytes > gmem_size - offset) return false;
-    if (!plat_guest_commit_sparse_range(address, bytes)) {
-        LOG("[vk] sparse guest heap could not commit GPU backing window %#llx+%#llx\n",
-            (unsigned long long)address, (unsigned long long)bytes);
-        return false;
-    }
-    static bool cache_ready;
-    static PFN_vkGetMemoryHostPointerPropertiesEXT get_host_props;
-    static VkMemoryRequirements req;
-    static VkPhysicalDeviceExternalMemoryHostPropertiesEXT host_props;
-    static VkPhysicalDeviceMemoryProperties memory;
-    if (!cache_ready) {
-        get_host_props = (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryHostPointerPropertiesEXT");
-        vkGetBufferMemoryRequirements(g_vk.dev, gmem_buf, &req);
-        host_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT;
-        VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &host_props};
-        vkGetPhysicalDeviceProperties2(g_vk.phys, &props);
-        vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &memory);
-        if (!get_host_props || !host_props.minImportedHostPointerAlignment) {
-            LOG("[vk] sparse guest heap host-import properties unavailable\n");
-            return false;
-        }
-        cache_ready = true;
-    }
-    void *host = (void *)(uintptr_t)address;
-    VkMemoryHostPointerPropertiesEXT host_memory = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    if (((uintptr_t)host % host_props.minImportedHostPointerAlignment) != 0 ||
-        get_host_props(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host, &host_memory) != VK_SUCCESS) {
-        LOG("[vk] sparse guest heap host pointer query failed at %#llx\n", (unsigned long long)address);
-        return false;
-    }
-    uint32_t type = UINT32_MAX;
-    uint32_t compatible = req.memoryTypeBits & host_memory.memoryTypeBits;
-    int best_score = -1;
-    for (uint32_t i = 0; i < memory.memoryTypeCount; i++) {
-        if (!(compatible & (1u << i))) continue;
-        VkMemoryPropertyFlags flags = memory.memoryTypes[i].propertyFlags;
-        int score = (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ? 0 : 4;
-        if (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) score += 2;
-        if (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) score++;
-        if (score > best_score) {
-            best_score = score;
-            type = i;
-        }
-    }
-    if (type == UINT32_MAX) {
-        LOG("[vk] sparse guest heap has no compatible memory type at %#llx\n", (unsigned long long)address);
-        return false;
-    }
-    VkImportMemoryHostPointerInfoEXT import = {
-        .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
-        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-        .pHostPointer = host};
-    VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-                               .pNext = &import,
-                               .allocationSize = bytes,
-                               .memoryTypeIndex = type};
-    VkDeviceMemory mem = VK_NULL_HANDLE;
-    VkResult r = vkAllocateMemory(g_vk.dev, &ai, NULL, &mem);
-    if (r != VK_SUCCESS) {
-        LOG("[vk] sparse guest heap import failed for %llu MiB (%d)\n",
-            (unsigned long long)(bytes >> 20), r);
-        return false;
-    }
-    *out_mem = mem;
-    return true;
-}
-
-static bool gmem_sparse_range_bound(uint64_t addr, uint64_t end) {
-    if (!gmem_sparse || addr < HEAP_BASE || end <= addr || end > HEAP_BASE + gmem_size) return false;
-    uint64_t first = (addr - HEAP_BASE) / GMEM_SPARSE_CHUNK_SIZE;
-    uint64_t last = (end - 1 - HEAP_BASE) / GMEM_SPARSE_CHUNK_SIZE;
-    for (uint64_t chunk = first; chunk <= last; chunk++) {
-        uint64_t page = chunk * GMEM_SPARSE_CHUNK_PAGES;
-        if (page >= GMEM_SPARSE_PAGE_COUNT || !gmem_sparse_bound_pages[page]) return false;
-    }
-    return true;
-}
-
-static bool gmem_sparse_refresh(uint64_t size) {
-    uint64_t generation = plat_guest_commit_generation();
-    if (generation == gmem_sparse_generation) return true;
-
-    uint32_t first_new_mem = gmem_sparse_nmem;
-    uint32_t bind_count = 0;
-    uint64_t page_count = size / GMEM_SPARSE_PAGE_SIZE;
-    uint64_t chunk_count = (page_count + GMEM_SPARSE_CHUNK_PAGES - 1) / GMEM_SPARSE_CHUNK_PAGES;
-    uint64_t run_start = UINT64_MAX;
-    for (uint64_t chunk = 0; chunk <= chunk_count; chunk++) {
-        bool active = false;
-        if (chunk < chunk_count) {
-            uint64_t first_page = chunk * GMEM_SPARSE_CHUNK_PAGES;
-            uint64_t end_page = first_page + GMEM_SPARSE_CHUNK_PAGES;
-            if (end_page > page_count) end_page = page_count;
-            if (!gmem_sparse_bound_pages[first_page]) {
-                uint64_t first_word = first_page / 64;
-                uint64_t end_word = (end_page + 63) / 64;
-                for (uint64_t word = first_word; word < end_word && !active; word++) {
-                    uint64_t committed = plat_guest_sparse_heap_committed_word(word);
-                    uint64_t word_first_page = word * 64;
-                    uint64_t lo = first_page > word_first_page ? first_page - word_first_page : 0;
-                    uint64_t hi = end_page < word_first_page + 64 ? end_page - word_first_page : 64;
-                    uint64_t mask = (hi == 64 ? UINT64_MAX : (1ull << hi) - 1) & ~((1ull << lo) - 1);
-                    active = (committed & mask) != 0;
-                }
-            }
-        }
-        if (active && run_start == UINT64_MAX) run_start = chunk;
-        if (!active && run_start != UINT64_MAX) {
-            if (gmem_sparse_nmem >= GMEM_SPARSE_MEM_COUNT) {
-                LOG("[vk] sparse guest heap memory tracking overflow\n");
-                goto fail;
-            }
-            VkDeviceMemory mem = VK_NULL_HANDLE;
-            uint64_t offset = run_start * GMEM_SPARSE_CHUNK_SIZE;
-            uint64_t bytes = (chunk - run_start) * GMEM_SPARSE_CHUNK_SIZE;
-            if (offset + bytes > size) bytes = size - offset;
-            bool imported = gmem_sparse_import_range(offset, bytes, &mem);
-            if (!imported) goto fail;
-            gmem_sparse_mem[gmem_sparse_nmem++] = mem;
-            gmem_sparse_binds[bind_count++] = (VkSparseMemoryBind){
-                .resourceOffset = offset, .size = bytes, .memory = mem, .memoryOffset = 0};
-            run_start = UINT64_MAX;
-        }
-    }
-    if (bind_count) {
-        // Sparse binds and queue submissions share g_vk.queue, which Vulkan requires to be externally synchronized.
-        // Drain prior recorder packets before binding; later submissions wait on this bind's timeline value.
-        rec_drain();
-        VkSparseBufferMemoryBindInfo buffer_bind = {
-            .buffer = gmem_buf, .bindCount = bind_count, .pBinds = gmem_sparse_binds};
-        uint64_t wait_value = submit_seq;
-        uint64_t signal_value = gmem_sparse_bind_seq + 1;
-        VkTimelineSemaphoreSubmitInfo timeline = {
-            .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
-            .waitSemaphoreValueCount = wait_value ? 1u : 0u,
-            .pWaitSemaphoreValues = wait_value ? &wait_value : NULL,
-            .signalSemaphoreValueCount = 1,
-            .pSignalSemaphoreValues = &signal_value};
-        VkBindSparseInfo bind_info = {
-            .sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO,
-            .pNext = &timeline,
-            .waitSemaphoreCount = wait_value ? 1u : 0u,
-            .pWaitSemaphores = wait_value ? &g_vk.timeline : NULL,
-            .bufferBindCount = 1,
-            .pBufferBinds = &buffer_bind,
-            .signalSemaphoreCount = 1,
-            .pSignalSemaphores = &gmem_sparse_timeline};
-        pthread_mutex_lock(&g_vk_queue_lock);
-        VkResult r = vkQueueBindSparse(g_vk.queue, 1, &bind_info, VK_NULL_HANDLE);
-        pthread_mutex_unlock(&g_vk_queue_lock);
-        if (r != VK_SUCCESS) {
-            LOG("[vk] sparse guest heap batch binding failed (%d)\n", r);
-            goto fail;
-        }
-        gmem_sparse_bind_seq = signal_value;
-        static uint64_t bound_bytes, logged_bytes;
-        for (uint32_t i = 0; i < bind_count; i++) {
-            uint64_t first = gmem_sparse_binds[i].resourceOffset / GMEM_SPARSE_PAGE_SIZE;
-            uint64_t pages = gmem_sparse_binds[i].size / GMEM_SPARSE_PAGE_SIZE;
-            memset(&gmem_sparse_bound_pages[first], 1, (size_t)pages);
-            bound_bytes += gmem_sparse_binds[i].size;
-        }
-        if (bound_bytes - logged_bytes >= (128ull << 20) || !logged_bytes) {  // (#1405: it shares the heap with VMA)
-            logged_bytes = bound_bytes;
-            LOG("[vk] sparse guest heap: %llu MB of the game's heap imported (frame %llu)\n",
-                (unsigned long long)(bound_bytes >> 20), (unsigned long long)renderer_present_count());
-        }
-    }
-    gmem_sparse_generation = generation;
-    return true;
-
-fail:
-    while (gmem_sparse_nmem > first_new_mem) vkFreeMemory(g_vk.dev, gmem_sparse_mem[--gmem_sparse_nmem], NULL);
-    return false;
-}
-#endif
-
-static uint64_t gmem_tried;  // heap size the import was last attempted for (gmem_info imports / re-imports)
-static bool gmem_mapped;     // the heap is GPU memory mapped at its addresses (backend_heap_set): no import
-// No guest heap for shaders (no host memory import, or it failed, #1375): their global memory reads return zero and
-// their stores go nowhere, so nothing in guest memory waits for the GPU's stores (gw_note)
-static bool gmem_none;
-
-#ifdef __linux__
-#include <errno.h>
-#include <fcntl.h>
-#if defined(__has_include) && __has_include(<linux/dma-heap.h>)
-#include <linux/dma-heap.h>
-#else  // (kernel headers older than 5.6: the uapi definitions, unchanged since)
-#include <linux/types.h>
-struct dma_heap_allocation_data {
-    __u64 len;
-    __u32 fd;
-    __u32 fd_flags;
-    __u64 heap_flags;
-};
-#define DMA_HEAP_IOC_MAGIC 'H'
-#define DMA_HEAP_IOCTL_ALLOC _IOWR(DMA_HEAP_IOC_MAGIC, 0x0, struct dma_heap_allocation_data)
-#endif
-#include <sys/ioctl.h>
-#include <sys/mman.h>
-// On amdgpu the import is a userptr buffer, and the kernel gets every page of every userptr buffer again at each
-// submission: on the Steam Deck ~4 ms a submit for the 3 GB heap (0.03 ms without it), half of a 40 ms frame. So
-// there the heap is GPU memory from the start: the first SetHeapSize (kernel.c), before the game has touched the
-// heap, backs the heap's addresses with a dma-buf the GPU also has as a buffer; the shaders' global memory and the
-// vertex reads use it in place, as they did the import. ARM's Mali blob (RK3588) faults on the import instead
-// (TRANSLATION_FAULT reading it within seconds), so the backing is chosen with SAVAGEWIND_VK_HEAP:
-//   import   the host-pointer import (gmem_import), no backing here (also SAVAGEWIND_VK_HEAP_IMPORT=1)
-//   export   Vulkan memory exported as a dma-buf and mapped over the heap (the default on RADV)
-//   dmaheap  a dma-buf from the kernel's dma-buf heap (SAVAGEWIND_VK_DMA_HEAP: its name, default "system"), mapped over
-//            the heap and imported into Vulkan, as the Mali wrapper ICDs' WSI shares its images
-// Unset: export on RADV and Turnip (which has no host-pointer import: without a backing the shaders' global memory read
-// zeros), import elsewhere.
-enum { HEAP_IMPORT, HEAP_EXPORT, HEAP_DMAHEAP };
-
-static int heap_mode(void) {
-    const char *e = getenv("SAVAGEWIND_VK_HEAP");
-    if (e && !strcmp(e, "export")) return HEAP_EXPORT;
-    if (e && !strcmp(e, "dmaheap")) return HEAP_DMAHEAP;
-    if (e && !strcmp(e, "import")) return HEAP_IMPORT;
-    if (e && *e) LOG("[vk] SAVAGEWIND_VK_HEAP=%s: not import / export / dmaheap, the default instead\n", e);
-    if (getenv("SAVAGEWIND_VK_HEAP_IMPORT")) return HEAP_IMPORT;
-    return g_vk.radv || g_vk.turnip ? HEAP_EXPORT : HEAP_IMPORT;
-}
-
-static void heap_unmap(uint64_t size) {  // the heap's addresses back to plain memory (nothing has used them yet)
-    mmap((void *)(uintptr_t)HEAP_BASE, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
-}
-
-static VkBuffer heap_buffer(uint64_t size) {
-    VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-                                           .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb, .size = size,
-                             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                                      VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | (maxwell_gmem_bda ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0)};
-    VkBuffer buf = VK_NULL_HANDLE;
-    if (vkCreateBuffer(g_vk.dev, &bi, NULL, &buf) != VK_SUCCESS) return VK_NULL_HANDLE;
-    return buf;
-}
-
-static void heap_done(VkBuffer buf, VkDeviceMemory mem, uint64_t size, const char *how) {
-    gmem_buf = buf;
-    gmem_mem = mem;
-    gmem_size = size;
-    gmem_mapped = true;
-    LOG("[vk] guest heap is GPU memory (%s): %llu MB\n", how, (unsigned long long)(size >> 20));
-}
-
-// export: Vulkan memory of the heap's size, exported as a dma-buf, mapped over the heap. Host-cached first (the game's
-// own memory), not device-local where there is a choice (RADV: VRAM); a unified-memory GPU (Mali) has only
-// device-local types, so there they are allowed.
-static void heap_export(uint64_t size) {
-    uint32_t type = UINT32_MAX;
-    VkPhysicalDeviceMemoryProperties mp;
-    vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
-    VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    for (int pass = 0; pass < 4 && type == UINT32_MAX; pass++)  // (cached / any) x (not device-local / unified memory)
-        for (uint32_t i = 0; i < mp.memoryTypeCount && type == UINT32_MAX; i++) {
-            VkMemoryPropertyFlags f = mp.memoryTypes[i].propertyFlags;
-            bool local_ok = pass >= 2 && !g_vk.radv;
-            if ((f & want) == want && (local_ok || !(f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) &&
-                ((pass & 1) || (f & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) && !(f & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD))
-                type = i;
-        }
-    PFN_vkGetMemoryFdKHR get_fd = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryFdKHR");
-    if (type == UINT32_MAX || !get_fd) { LOG("[vk] guest heap export: no memory type for it, imported instead\n"); return; }
-    VkExportMemoryAllocateInfo ex = {.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
-                                     .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
-    VkMemoryAllocateFlagsInfo af;
-    VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = gmem_alloc_chain(&af, &ex), .allocationSize = size,
-                               .memoryTypeIndex = type};
-    VkDeviceMemory mem;
-    VkResult r = vkAllocateMemory(g_vk.dev, &ai, NULL, &mem);
-    if (r != VK_SUCCESS) { LOG("[vk] guest heap export: allocation failed (%d), imported instead\n", r); return; }
-    VkMemoryGetFdInfoKHR gi = {.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, .memory = mem,
-                               .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
-    int fd = -1;
-    if (get_fd(g_vk.dev, &gi, &fd) != VK_SUCCESS || fd < 0) {
-        LOG("[vk] guest heap export: no dma-buf, imported instead\n");
-        vkFreeMemory(g_vk.dev, mem, NULL);
-        return;
-    }
-    void *p = mmap((void *)(uintptr_t)HEAP_BASE, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
-    close(fd);  // (the mapping keeps the dma-buf)
-    if (p != (void *)(uintptr_t)HEAP_BASE) {
-        LOG("[vk] guest heap export: mapping the dma-buf failed (%s), imported instead\n", strerror(errno));
-        heap_unmap(size);
-        vkFreeMemory(g_vk.dev, mem, NULL);
-        return;
-    }
-    VkBuffer buf = heap_buffer(size);
-    if (!buf || vkBindBufferMemory(g_vk.dev, buf, mem, 0) != VK_SUCCESS) {
-        LOG("[vk] guest heap export: no buffer for it, imported instead\n");
-        if (buf) vkDestroyBuffer(g_vk.dev, buf, NULL);
-        heap_unmap(size);
-        vkFreeMemory(g_vk.dev, mem, NULL);
-        return;
-    }
-    char how[64];
-    snprintf(how, sizeof how, "exported dma-buf mapped at the heap, type %u", type);
-    extern uint64_t g_mem_direct_lo, g_mem_direct_hi;  // (control_mem.h: the control peeks copy in place here)
-    g_mem_direct_lo = HEAP_BASE, g_mem_direct_hi = HEAP_BASE + size;
-    heap_done(buf, mem, size, how);
-}
-
-// dmaheap: a dma-buf from /dev/dma_heap/<name>, mapped over the heap, imported into Vulkan (it then owns the fd).
-static void heap_dmaheap(uint64_t size) {
-    const char *name = getenv("SAVAGEWIND_VK_DMA_HEAP");
-    if (!name || !*name) name = "system";
-    char path[128];
-    snprintf(path, sizeof path, "/dev/dma_heap/%s", name);
-    int hfd = open(path, O_RDONLY | O_CLOEXEC);
-    if (hfd < 0) { LOG("[vk] guest heap dmaheap: can't open %s (%s), imported instead\n", path, strerror(errno)); return; }
-    struct dma_heap_allocation_data d = {.len = size, .fd_flags = O_RDWR | O_CLOEXEC};
-    int r = ioctl(hfd, DMA_HEAP_IOCTL_ALLOC, &d);
-    int err = errno;
-    close(hfd);
-    if (r < 0) { LOG("[vk] guest heap dmaheap: %llu MB from %s failed (%s), imported instead\n", (unsigned long long)(size >> 20), path, strerror(err)); return; }
-    int fd = (int)d.fd;
-    PFN_vkGetMemoryFdPropertiesKHR fdp = (PFN_vkGetMemoryFdPropertiesKHR)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryFdPropertiesKHR");
-    VkMemoryFdPropertiesKHR mfp = {.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
-    VkResult vr = fdp ? fdp(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &mfp) : VK_ERROR_EXTENSION_NOT_PRESENT;
-    VkBuffer buf = heap_buffer(size);
-    VkMemoryRequirements req = {0};
-    if (buf) vkGetBufferMemoryRequirements(g_vk.dev, buf, &req);
-    uint32_t bits = mfp.memoryTypeBits & req.memoryTypeBits;
-    if (vr != VK_SUCCESS || !buf || !bits) {
-        LOG("[vk] guest heap dmaheap: the driver won't take the dma-buf (%d, types %#x & %#x), imported instead\n", vr,
-            mfp.memoryTypeBits, req.memoryTypeBits);
-        if (buf) vkDestroyBuffer(g_vk.dev, buf, NULL);
-        close(fd);
-        return;
-    }
-    void *p = mmap((void *)(uintptr_t)HEAP_BASE, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
-    if (p != (void *)(uintptr_t)HEAP_BASE) {
-        LOG("[vk] guest heap dmaheap: mapping the dma-buf failed (%s), imported instead\n", strerror(errno));
-        heap_unmap(size);
-        vkDestroyBuffer(g_vk.dev, buf, NULL);
-        close(fd);
-        return;
-    }
-    uint32_t type = (uint32_t)__builtin_ctz(bits);
-    VkDeviceMemory mem = VK_NULL_HANDLE;
-    vr = VK_ERROR_UNKNOWN;
-    for (int dedicated = 0; dedicated < 2 && vr != VK_SUCCESS; dedicated++) {  // (some drivers want imports dedicated)
-        int ifd = dup(fd);  // (a successful import owns its fd; a failed one leaves it with us)
-        if (ifd < 0) break;
-        VkMemoryDedicatedAllocateInfo ded = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .buffer = buf};
-        VkImportMemoryFdInfoKHR imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, .pNext = dedicated ? &ded : NULL,
-                                       .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, .fd = ifd};
-        VkMemoryAllocateFlagsInfo af;
-        VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = gmem_alloc_chain(&af, &imp),
-                                   .allocationSize = req.size > size ? req.size : size, .memoryTypeIndex = type};
-        vr = vkAllocateMemory(g_vk.dev, &ai, NULL, &mem);
-        if (vr != VK_SUCCESS) close(ifd);
-    }
-    close(fd);  // (the mapping and the import keep the dma-buf)
-    if (vr != VK_SUCCESS || vkBindBufferMemory(g_vk.dev, buf, mem, 0) != VK_SUCCESS) {
-        LOG("[vk] guest heap dmaheap: importing the dma-buf failed (%d), imported instead\n", vr);
-        if (mem) vkFreeMemory(g_vk.dev, mem, NULL);
-        vkDestroyBuffer(g_vk.dev, buf, NULL);
-        heap_unmap(size);
-        return;
-    }
-    char how[96];
-    snprintf(how, sizeof how, "dma-buf from %s mapped at the heap, imported as type %u", path, type);
-    extern uint64_t g_mem_direct_lo, g_mem_direct_hi;  // (control_mem.h: the control peeks copy in place here)
-    g_mem_direct_lo = HEAP_BASE, g_mem_direct_hi = HEAP_BASE + size;
-    heap_done(buf, mem, size, how);
-}
-
-void backend_heap_set(uint64_t size) {
-    static int off = -1;
-    if (off < 0) off = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL;
-    if (gmem_mapped && size > gmem_size)
-        LOG("[vk] guest heap grew to %llu MB past the %llu MB mapped: the rest is copied, not shared\n",
-            (unsigned long long)(size >> 20), (unsigned long long)(gmem_size >> 20));
-    if (off || gmem_mapped || gmem_buf || !size) return;
-    vk_wait_ready();
-    int mode = heap_mode();
-    if (mode == HEAP_IMPORT) return;
-    if (!g_vk.dmabuf) { LOG("[vk] guest heap: the driver has no dma-buf support, imported instead\n"); return; }
-    size = (size + 0x1FFFFF) & ~0x1FFFFFull;  // (2 MB pages)
-    if (mode == HEAP_EXPORT) heap_export(size);
-    else heap_dmaheap(size);
-}
-#else
-void backend_heap_set(uint64_t size) { (void)size; }
-#endif
-
-// Intel's Xe-architecture GPUs (Arc, and the integrated ones Mesa names by codename: Meteor Lake, Arrow Lake, Lunar
-// Lake, Alchemist, Battlemage). Only on them, for now, does a missing guest heap take the path without it (gmem_none,
-// #1375: an Arc 140T on Mesa's xe driver, whose heap import failed); SAVAGEWIND_VK_NO_GMEM=1 takes it anywhere (tests).
-static bool gpu_intel_arc(void) {
-    if (getenv("SAVAGEWIND_VK_NO_GMEM")) return true;
-    const char *n = g_vk.props.deviceName;
-    return g_vk.props.vendorID == 0x8086 && (strstr(n, "Arc") || strstr(n, "(MTL") || strstr(n, "(ARL") ||
-                                             strstr(n, "(LNL") || strstr(n, "(DG2") || strstr(n, "(BMG"));
-}
-
-VkDescriptorBufferInfo gmem_info(void) {
-    static int off = -1;
-    if (off < 0) off = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL || !g_vk.host_import;
-    uint64_t want = (kernel_heap_size() + 0xFFFF) & ~0xFFFFull;
-    if (want > HEAP_MAX) want = HEAP_MAX;
-    if (!off && !gmem_mapped) {
-#ifdef _WIN32
-        if (plat_guest_sparse_heap_enabled()) {
-            if (gmem_sparse) {
-                if (want > gmem_size) gmem_size = want;
-                if (!gmem_sparse_refresh(gmem_size)) FATAL("sparse guest heap page binding failed\n");
-            } else if (!gmem_buf && want && !gmem_sparse_create(want)) {
-                bool auto_mode = g_settings.sparse_heap == SPARSE_HEAP_AUTO;
-                if (auto_mode) {
-                    char reason[512];
-                    size_t n = 0;
-                    n += (size_t)snprintf(reason + n, sizeof reason - n, "The selected GPU cannot use the sparse guest heap:");
-                    if (!g_vk.sparse_buffer && n < sizeof reason)
-                        n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- sparse buffer or residency support is unavailable");
-                    if (!g_vk.sparse_queue && n < sizeof reason)
-                        n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- no selected queue supports sparse binding");
-                    if (!g_vk.sparse_nonresident_strict && n < sizeof reason)
-                        n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- strict nonresident access is unavailable");
-                    if (!g_vk.sparse_host_import && n < sizeof reason)
-                        n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- the sparse host-memory import probe failed");
-                    if (n < sizeof reason)
-                        snprintf(reason + n, sizeof reason - n,
-                                 "\n- sparse heap initialization or host-memory binding failed (see the log for details)");
-                    LOG("[vk] sparse guest heap initialization failed in auto mode; disabling it, saving sparse_heap=off and restarting after the error dialog closes\n");
-                    g_settings.sparse_heap = SPARSE_HEAP_OFF;
-                    settings_save();
-                    char message[1024];
-                    snprintf(message, sizeof message, "%s\n\nAdapter: %s\nSparse heap has been turned off in savagewind.ini. The game will restart when you close this message.",
-                             reason, g_vk.props.deviceName);
-                    if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Sparse heap unavailable", message, NULL))
-                        LOG("[vk] could not show sparse heap error dialog: %s\n", SDL_GetError());
-                    if (setenv("SAVAGEWIND_VK_SPARSE_HEAP", "0", 1) != 0)
-                        FATAL("could not disable the sparse heap for the automatic restart\n");
-                    plat_exec(NULL);
-                    FATAL("could not restart with the sparse heap disabled\n");
-                }
-                LOG("[vk] sparse guest heap initialization failed with sparse_heap=on; leaving the setting unchanged\n");
-                FATAL("sparse guest heap initialization failed (the lines above say why): this GPU or driver can't use "
-                      "it. Set sparse_heap = auto in savagewind.ini, or start without SAVAGEWIND_VK_SPARSE_HEAP=1\n");
-            }
-        } else
-#endif
-        if (want > gmem_size && !gmem_import(want)) {
-            LOG("[vk] guest heap import failed (%llu MB): shader global memory reads return zero\n", (unsigned long long)(want >> 20));
-            off = 1;
-            if (!gmem_buf) gmem_none = gpu_intel_arc();
-        }
-    } else if (off && !gmem_mapped && !gmem_buf) {
-        gmem_none = gpu_intel_arc();
-    }
-    if (maxwell_gmem_bda) {  // (GMemInfo: the heap's device address and the size mapped there; zeros without one)
-        static VkBuffer addr_of;
-        static VkDeviceAddress addr;
-        if (gmem_buf && addr_of != gmem_buf) {
-            VkBufferDeviceAddressInfo ai = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = gmem_buf};
-            addr = vkGetBufferDeviceAddress(g_vk.dev, &ai);
-            addr_of = gmem_buf;
-        }
-        const uint64_t info[2] = {gmem_buf ? addr : 0, gmem_buf ? gmem_size : 0};
-        return ubo_span(copy_dedupe(DEDUPE_GMEM, info, sizeof info, 256), sizeof info);
-    }
-    if (gmem_buf) {
-        // The heap's first GMEM_SPLIT bytes (GMEM_BUFFER_INDEX); the rest is the second binding (gmem_info_hi): one binding
-        // of all of it is past some drivers' maxStorageBufferRange (Mali-G610: 2 GB, the heap 3 GB)
-        // (maxwell_gmem_split off: one binding of the whole heap, as before)
-        uint64_t range = maxwell_gmem_split && gmem_size > GMEM_SPLIT ? GMEM_SPLIT : gmem_size, lim = g_vk.props.limits.maxStorageBufferRange;
-        if (maxwell_gmem_split && range > lim) range = lim & ~0xFFFFull;
-        return (VkDescriptorBufferInfo){gmem_buf, 0, range};
-    }
-    static uint32_t zero[1024];
-    VkSpan s = vk_transient_copy(zero, sizeof zero, 256);
-    return (VkDescriptorBufferInfo){s.buf, s.off, sizeof zero};
-}
-
-// The heap past GMEM_SPLIT (GMEM2_BUFFER_INDEX), or a small zeroed buffer when it is no larger than that
-VkDescriptorBufferInfo gmem_info_hi(void) {
-    VkDescriptorBufferInfo lo = gmem_info();  // (makes the import first where there is one)
-    if (gmem_buf && lo.buffer == gmem_buf && gmem_size > GMEM_SPLIT) {
-        uint64_t range = gmem_size - GMEM_SPLIT, lim = g_vk.props.limits.maxStorageBufferRange;
-        if (range > lim) range = lim & ~0xFFFFull;
-        return (VkDescriptorBufferInfo){gmem_buf, GMEM_SPLIT, range};
-    }
-    static uint32_t zero[1024];
-    VkSpan z = vk_transient_copy(zero, sizeof zero, 256);
-    return (VkDescriptorBufferInfo){z.buf, z.off, sizeof zero};
-}
-
-// (Windows) before a stage's set is written: bind the guest pages a storing shader may write, and make sure the heap
-// import exists. The descriptor path (exec_desc.c) calls this first.
-#ifdef _WIN32
-void vk_exec_gmem_stage_prepare(int stage, ShaderInfo *si) {
-    if (si->uses_gmem) (void)gmem_info();
-    if (gmem_sparse && si->writes_gmem && stage >= 0 && stage < 6) {
-        bool tracked = false;
-        for (int i = 0; i < 16; i++) {
-            Range r = st.sbuf[stage][i];
-            if (!r.addr || !r.size || r.size > UINT64_MAX - r.addr) continue;
-            uint64_t end = r.addr + r.size;
-            if (r.addr >= HEAP_BASE + gmem_size || end <= HEAP_BASE) continue;
-            tracked = true;
-            uint64_t begin = r.addr < HEAP_BASE ? HEAP_BASE : r.addr;
-            if (end > HEAP_BASE + gmem_size) end = HEAP_BASE + gmem_size;
-            if (!plat_guest_commit_sparse_range(begin, end - begin))
-                FATAL("could not commit guest storage range for sparse GPU access (%#llx+%#llx)\n",
-                      (unsigned long long)begin, (unsigned long long)(end - begin));
-        }
-        if (!tracked) {
-            static bool warned;
-            if (!warned) {
-                LOG("[vk] shader writes guest memory without a tracked storage range; leaving nonresident heap pages unbound\n");
-                warned = true;
-            }
-        }
-    }
-    if (gmem_sparse && si->writes_gmem) (void)gmem_info();
-}
-#endif
-
-// Vertex / index data read in place from the imported guest heap (renderer.m bind_guest does the same with
-// g_guest_buffer): no per-draw copy, no index scan for the copy size. The game fences its CPU writes as on the
-// Switch. Falls back to copies outside the heap or without the import; SAVAGEWIND_VK_COPY_VERTICES=1 forces copies.
-static bool gsnap_verts(void);
-static uint64_t gsnap_verts_max(void);
-static bool guest_direct(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
-    static int copy = -1;
-    if (copy < 0) copy = getenv("SAVAGEWIND_VK_COPY_VERTICES") != NULL;
-    if (copy || addr < HEAP_BASE) return false;
-#ifdef _WIN32
-    if (plat_guest_sparse_heap_enabled() && g_vk.sparse_buffer && g_vk.sparse_queue &&
-        g_vk.sparse_nonresident_strict && g_vk.sparse_host_import && addr < HEAP_BASE + HEAP_MAX &&
-        size && addr + size > addr) {
-        uint64_t end = addr + size;
-        uint64_t heap_size = (kernel_heap_size() + 0xFFFF) & ~0xFFFFull;
-        if (heap_size > HEAP_MAX) heap_size = HEAP_MAX;
-        if (end > HEAP_BASE + heap_size) end = HEAP_BASE + heap_size;
-        if (addr >= end) return false;
-        if (gmem_sparse_range_bound(addr, end)) {
-            if (profd) prof_heap_range_cached++;
-        } else {
-            uint64_t range_check_start = profd ? SDL_GetTicksNS() : 0;
-            bool committed = plat_guest_commit_sparse_range(addr, end - addr);
-            if (profd) {
-                prof_heap_range_checks++;
-                prof_heap_range_check_ns += SDL_GetTicksNS() - range_check_start;
-            }
-            if (!committed) return false;
-        }
-    }
-#endif
-    if (gmem_sparse) gmem_info();
-    if (!gmem_mapped && addr + size > HEAP_BASE + gmem_size && kernel_heap_size() != gmem_tried) { gmem_tried = kernel_heap_size(); gmem_info(); }
-    if (!gmem_buf || addr + size > HEAP_BASE + gmem_size) return false;
-    *buf = gmem_buf;
-    *off = addr - HEAP_BASE;
-    return true;
-}
-
-// ---- shaders that store to global memory, and the CPU's copies of guest memory
-// A shader with STG writes guest memory (the imported heap) on the GPU, while this thread goes on copying guest memory
-// for later draws and dispatches (constant buffers; vertices and indices outside the heap). Run on the GPU while the
-// rest of its list was translated, such a shader wrote memory being copied, the copy came out half-written, and the
-// GPU faulted on a write (~1 world load in 7). So the rest of such a list went to the GPU in one piece at its end: in
-// BOTW's open world ~10 compute dispatches a frame store results this way, the first ~100 draws into the frame, and
-// the GPU sat idle until the whole frame was translated (~10 ms) and then rendered it (~8 ms), while the game waits
-// for that frame's fence early in the next one.
-// Now the memory such a shader may write - its storage buffers - goes into a set of ranges (they come back frame after
-// frame). A constant buffer in it is read in place from the imported heap, as the console's GPU reads it (after the
-// shader: each pass starts with a full barrier), not copied. Any other CPU copy of memory in the set (vertices or
-// indices outside the heap, a constant buffer that can't be bound in place) first waits for the GPU to finish what
-// was submitted. The list goes on to the GPU in pieces. A storing shader without storage buffers (it writes through
-// other pointers), or a full set, holds the rest of its list as before.
-// SAVAGEWIND_VK_GMEM_HOLD=1: hold after every storing shader (as before).
-#define GW_MAX 4096
-static struct { uint64_t lo, hi; } gw[GW_MAX];  // sorted, disjoint, not touching
-static int ngw;
-static uint64_t gw_lo = ~0ull, gw_hi;  // (bounds of the set: most reads are nowhere near it)
-
-static int gw_find(uint64_t addr) {  // the first range ending after addr
-    int a = 0, b = ngw;
-    while (a < b) {
-        int m = (a + b) / 2;
-        if (gw[m].hi <= addr) a = m + 1; else b = m;
-    }
-    return a;
-}
-
-// The set changes rarely (it lasts the boot) while the same buffers are looked up every frame: answers are kept by
-// range, until the set changes (gw_gen). The search was 3% of the render thread's time (4 cores, Rito).
-// SAVAGEWIND_VK_NO_GW_MEMO=1: search every time.
-static uint32_t gw_gen = 1;
-static bool gw_overlaps_exact(uint64_t lo, uint64_t hi);
-
-// A bit a 1 MB block of the set (cpuopts bit 128), so that the many lookups nowhere near it end on one load. The
-// bounds above take the reads outside [gw_lo, gw_hi), but the set's ranges lie all over the heap (the storage buffers
-// of the compute passes) and so did the bounds: in a profile capture gw_overlaps, gw_ubo_copied and the memo
-// of gw_check were 0.32 ms a frame of the queue thread, most of it on reads that answered "no". The bitmap is hashed
-// by block number (4096 bits: the 4 GB the heap holds, one bit each), so a block that shares a bit with one in the set
-// is asked of the exact search; no bit ever clears before the set does. A range wider than 8 blocks is always asked.
-#define GW_BLOCK_SHIFT 20
-#define GW_BLOCK_BITS 4096
-static uint64_t gw_blocks[GW_BLOCK_BITS / 64];
-static inline bool gw_maybe(uint64_t lo, uint64_t hi) {  // false: no range of the set overlaps [lo, hi)
-    if (!ngw || hi <= gw_lo || lo >= gw_hi) return false;
-    if (hi <= lo) return true;  // (empty or wrapped: the exact search answers)
-    uint64_t b0 = lo >> GW_BLOCK_SHIFT, b1 = (hi - 1) >> GW_BLOCK_SHIFT;
-    if (b1 - b0 >= 8) return true;
-    for (uint64_t b = b0; b <= b1; b++)
-        if (gw_blocks[(b & (GW_BLOCK_BITS - 1)) >> 6] >> (b & 63) & 1) return true;
-    return false;
-}
-static void gw_blocks_add(uint64_t lo, uint64_t hi) {  // the blocks of a range just put in the set
-    uint64_t b0 = lo >> GW_BLOCK_SHIFT, b1 = hi > lo ? (hi - 1) >> GW_BLOCK_SHIFT : b0;
-    if (b1 - b0 >= GW_BLOCK_BITS) { memset(gw_blocks, 0xff, sizeof gw_blocks); return; }
-    for (uint64_t b = b0; b <= b1; b++) gw_blocks[(b & (GW_BLOCK_BITS - 1)) >> 6] |= 1ull << (b & 63);
-}
-static inline bool gw_overlaps(uint64_t lo, uint64_t hi) {
-    if ((stage_cpu_opts() & 128) && !gw_maybe(lo, hi)) return false;
-    return gw_overlaps_exact(lo, hi);
-}
-static bool gw_overlaps_exact(uint64_t lo, uint64_t hi) {
-    if (!ngw || hi <= gw_lo || lo >= gw_hi) return false;
-    static struct { uint64_t lo, hi; uint32_t gen; bool r; } memo[1024];
-    static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_VK_NO_GW_MEMO") == NULL;
-    uint32_t k = (uint32_t)(((lo >> 6) ^ (hi >> 4)) * 0x9E3779B1u) >> 22;
-    if (on && memo[k].gen == gw_gen && memo[k].lo == lo && memo[k].hi == hi) return memo[k].r;
-    int i = gw_find(lo);
-    bool r = i < ngw && gw[i].lo < hi;
-    memo[k].lo = lo, memo[k].hi = hi, memo[k].gen = gw_gen, memo[k].r = r;
-    return r;
-}
-
-static bool gw_add(uint64_t lo, uint64_t hi) {  // false: no room
-    int i = gw_find(lo);
-    if (i < ngw && gw[i].lo <= lo && hi <= gw[i].hi) return true;  // (already in)
-    gw_gen++;
-    if (i > 0 && gw[i - 1].hi == lo) i--;  // (touching on the left: merge)
-    int j = i;
-    while (j < ngw && gw[j].lo <= hi) j++;  // [i, j): overlapping or touching
-    if (j == i && ngw == GW_MAX) return false;
-    if (j > i) {
-        if (gw[i].lo < lo) lo = gw[i].lo;
-        if (gw[j - 1].hi > hi) hi = gw[j - 1].hi;
-        memmove(&gw[i + 1], &gw[j], (ngw - j) * sizeof gw[0]);
-        ngw -= j - i - 1;
-    } else {
-        memmove(&gw[i + 1], &gw[i], (ngw - i) * sizeof gw[0]);
-        ngw++;
-    }
-    gw[i].lo = lo;
-    gw[i].hi = hi;
-    if (lo < gw_lo) gw_lo = lo;
-    if (hi > gw_hi) gw_hi = hi;
-    gw_blocks_add(lo, hi);
-    return true;
-}
-
-// The storage ranges of the storing shaders recorded lately, with the submission each went in. vdyn (below) copies
-// a small vertex fetch at translation in a region it marked for the CPU's writes, before the GPU runs a shader recorded
-// ahead of it in the same list. The particles of a sword's hit effect (a sneak strike, a flurry rush) are written by
-// such shaders, each storing exactly the vertices drawn next (16 - 448 bytes), in the ring vdyn marked for the CPU's
-// writes to other effects: the copy held stale vertices and the effect's streaks came out broken into dashes (#1574;
-// fine in Alpha 6, before #1346's sampling at every frame marked the region). A fetch that a storing shader not yet
-// done writes in full is read in place, after it on the GPU. (Waiting for the GPU before such copies instead: ~13 waits
-// a frame in the rain, a quarter of the frame rate lost uncapped on an RTX 3060.)
-#define GW_RECENT 1024  // (by the store's start: fetch and store start at the same address)
-static struct { uint64_t lo, hi, seq; } gw_recent[GW_RECENT];
-static inline uint32_t gw_recent_slot(uint64_t lo) { return (uint32_t)((lo >> 4) * 0x9E3779B1u) >> 22; }
-// A storing shader not yet done on the GPU writes all of [lo, hi): one whose storage range starts at lo
-static inline bool gw_pending_covers(uint64_t lo, uint64_t hi) {
-    const __typeof__(gw_recent[0]) *e = &gw_recent[gw_recent_slot(lo)];
-    return e->lo == lo && hi <= e->hi && e->seq > vk_completed_seq();
-}
-
-static void gsnap_gpu_note(int stage);
-static void gw_note(int stage) {  // a shader of this stage that stores to global memory was recorded
-    if (gsnap_mode()) gsnap_gpu_note(stage);  // (the GPU data list is read only by the copies: gsnap on)
-    barr.vtx_hazard = true;  // (the next pass's vertex stage may read it)
-    if (gmem_none) return;  // (its stores go nowhere: no draw has anything of theirs to wait for, #1375)
-    static int hold = -1;
-    if (hold < 0) hold = getenv("SAVAGEWIND_VK_GMEM_HOLD") != NULL;
-    if (barr.chunk_hold) return;  // (the rest of the list goes in one piece anyway)
-    bool ok = !hold;
-    int n = 0;
-    for (int i = 0; i < 16 && ok; i++) {
-        Range r = st.sbuf[stage][i];
-        if (!r.addr || !r.size) continue;
-        ok = gw_add(r.addr, r.addr + r.size);
-        n++;
-        uint32_t k = gw_recent_slot(r.addr);
-        gw_recent[k].lo = r.addr, gw_recent[k].hi = r.addr + r.size, gw_recent[k].seq = vk_pending_seq();
-    }
-    if (!ok || !n) { barr.chunk_hold = true; hc_all_stale = true; stat_gw_holds++; }
-}
-
-// A constant buffer bound in place (in the set, in the heap, aligned for a uniform buffer descriptor), or false.
-static bool gw_ubo_direct(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
-    if (!gw_overlaps(addr, addr + size) || addr % g_vk.props.limits.minUniformBufferOffsetAlignment) return false;
-    VkBuffer b;
-    VkDeviceSize off;
-    if (!guest_direct(addr, size, &b, &off)) return false;
-    *out = (VkDescriptorBufferInfo){b, off, size};
-    return true;
-}
-
-// Constant buffers read by the GPU in place, from the imported heap, instead of a copy per command list (guest_copy:
-// about a tenth of the render thread at Rito). On an integrated GPU that memory is the GPU's own, so the reads cost
-// what the copy's would, and the copy goes. A discrete GPU reads them across PCIe, a little GPU time (RTX 3060 at the
-// castle, 1280x720: 4.5 -> 4.95 ms) for render thread time (7.6 -> 7.2 ms): where the CPU has 4 cores or fewer to run
-// the game on, the render thread is the limit and it pays off (4 cores: Rito 84 -> 95 fps, the castle 129 -> 141).
-// Read through the heap copy in video memory instead (guest_fetch) was slower on both sides. The game writes the next frame's constants while the GPU draws this one,
-// as on the Switch, whose GPU also reads them in place: it keeps them apart and waits on its fences before it
-// reuses them, and those fences come back once our GPU is done. What stays a copy: ranges UpdateUniformBuffer writes
-// inside a list (uubt: draws before the update must not see it).
-// Not with the GPU overlap (gpu_overlap, the default): its fence waits come one frame late, so the game rewrites
-// constants the GPU has yet to read, which it can only do while they are copied. In place under it, the world turned
-// magenta or white and textures flickered (#332: Vega 7 RADV with the recorder off every time, an RTX 3060 1 boot in 3).
-// The overlap is worth more than the in-place reads (4 cores, 720p: in place without it 112 / 90 / 110 fps at the
-// plateau / Rito / the castle, copies with it 125 / 96 / 141).
-// SAVAGEWIND_VK_UBO_DIRECT=0/1: off / on whatever the GPU (on a discrete GPU the reads cross PCIe; with the overlap,
-// wrong constants now and then).
-// SAVAGEWIND_VK_UBO_CHECK=1: each direct range hashed when bound and again once its submission is done, mismatches
-// counted (the CPU wrote it while the GPU could still read it; a write after the GPU finished counts too).
-static int ubo_direct_on = -1, ubo_check;
-#define UBOC_N 65536
-static struct { uint64_t addr, size, hash, seq; } uboc[UBOC_N];
-static uint64_t uboc_w, uboc_r, uboc_bad, uboc_n, uboc_lost, uboc_sub_bad, uboc_sub_n, uboc_s;
-static void ubo_check_submit(uint64_t seq) {  // (before submission seq goes to the GPU) its ranges hashed again: a change here is certain
-    if (!ubo_check) return;
-    if (uboc_s < uboc_r) uboc_s = uboc_r;
-    for (; uboc_s < uboc_w && uboc[uboc_s % UBOC_N].seq <= seq; uboc_s++) {
-        __typeof__(uboc[0]) *e = &uboc[uboc_s % UBOC_N];
-        uboc_sub_n++;
-        if (hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)e->addr, e->size) != e->hash) uboc_sub_bad++;
-    }
-}
-static void ubo_check_add(uint64_t addr, uint64_t size) {
-    if (uboc_w - uboc_r >= UBOC_N) { uboc_lost++; return; }
-    __typeof__(uboc[0]) *e = &uboc[uboc_w++ % UBOC_N];
-    e->addr = addr, e->size = size, e->seq = vk_pending_seq();
-    e->hash = hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)addr, size);
-}
-static void ubo_check_done(bool report) {  // (the stats line) the ranges whose submissions are done, hashed again
-    if (!ubo_check) return;
-    uint64_t done = vk_completed_seq();
-    for (; uboc_r < uboc_w && uboc[uboc_r % UBOC_N].seq <= done; uboc_r++) {
-        __typeof__(uboc[0]) *e = &uboc[uboc_r % UBOC_N];
-        uboc_n++;
-        if (hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)e->addr, e->size) != e->hash) uboc_bad++;
-    }
-    if (report) LOG("[vk] constant buffers in place: %llu checked, %llu changed before their submission was seen done, %llu not checked; at submission %llu checked, %llu changed\n",
-                    (unsigned long long)uboc_n, (unsigned long long)uboc_bad, (unsigned long long)uboc_lost,
-                    (unsigned long long)uboc_sub_n, (unsigned long long)uboc_sub_bad);
-}
-bool ubo_direct(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
-    if (ubo_direct_on < 0) {
-        const char *e = getenv("SAVAGEWIND_VK_UBO_DIRECT");
-        bool igpu = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-        ubo_direct_on = e ? atoi(e) != 0 : (igpu || plat_cpu_count() <= 4) && !gpu_overlap();
-        ubo_check = getenv("SAVAGEWIND_VK_UBO_CHECK") != NULL;
-        LOG("[vk] constant buffers: %s%s\n", ubo_direct_on ? "read in place" : "copied per list (SAVAGEWIND_VK_UBO_DIRECT=1: in place)",
-            ubo_direct_on && ubo_check ? ", checked" : "");
-    }
-    if (!ubo_direct_on || addr % g_vk.props.limits.minUniformBufferOffsetAlignment) return false;
-    for (int i = 0; i < nuub; i++)
-        if (addr < uubt[i].hi && uubt[i].lo < addr + size) return false;
-    VkBuffer b;
-    VkDeviceSize off;
-    if (!guest_direct(addr, size, &b, &off)) return false;
-    *out = (VkDescriptorBufferInfo){b, off, size};
-    stat_ubo_direct++;
-    if (ubo_check) ubo_check_add(addr, size);
-    return true;
-}
-
-static bool gw_ubo_copied(int stage, uint32_t cbuf_mask) {  // a constant buffer the stage reads would be copied from the set
-    for (uint32_t m = cbuf_mask >> 3; m; m &= m - 1) {  // (cbuf k is bound slot k - 3)
-        int i = __builtin_ctz(m);
-        if (i >= 18) break;
-        Range r = st.ubuf[stage][i];
-        uint64_t size = r.size ? (r.size > 0x10000 ? 0x10000 : r.size) : 0x10000;
-        VkDescriptorBufferInfo d;
-        if (r.addr && gw_overlaps(r.addr, r.addr + size) && !gw_ubo_direct(r.addr, size, &d)) return true;
-    }
-    return false;
-}
-
-// Whether any constant buffer a stage reads is in or near the set (cpuopts bit 128): the cheap form of gw_ubo_copied's
-// loop, bitmap only. False: none overlaps, so none is copied from the set (the answer needs no memo).
-static inline bool gw_ubo_near(int stage, uint32_t cbuf_mask) {
-    for (uint32_t m = cbuf_mask >> 3; m; m &= m - 1) {
-        int i = __builtin_ctz(m);
-        if (i >= 18) break;
-        Range r = st.ubuf[stage][i];
-        uint64_t size = r.size ? (r.size > 0x10000 ? 0x10000 : r.size) : 0x10000;
-        if (r.addr && gw_maybe(r.addr, r.addr + size)) return true;
-    }
-    return false;
-}
-
-// Before a draw's or dispatch's copies (and before its pass begins): copies of memory in the set wait for the GPU.
-// cbufs[stage]: the constant buffers each stage reads (ShaderInfo.cbuf_mask; 0: none).
-static void gw_check(const uint32_t cbufs[6], bool vertices, uint64_t iaddr, uint64_t isize) {
-    if (!ngw) return;
-    static uint64_t chk_vbuf_gen, chk_vbuf_gw, chk_ubuf_gen[6], chk_ubuf_gw[6], chk_ubuf_gc[6];
-    static uint32_t chk_cbuf_mask[6];
-    uint64_t gc = __atomic_load_n(&gcopy_gen, __ATOMIC_RELAXED);
-    int opts = stage_cpu_opts();
-    bool wait = false;
-    for (int s = 0; s < 6 && !wait; s++) {
-        uint32_t m = cbufs[s];
-        if (!m) continue;
-        if ((opts & 128) && !gw_ubo_near(s, m)) continue;
-        if (chk_ubuf_gen[s] == ubuf_gen[s] && chk_ubuf_gw[s] == gw_gen && chk_ubuf_gc[s] == gc && (chk_cbuf_mask[s] & m) == m)
-            continue;
-        wait = gw_ubo_copied(s, m);
-        if (!wait) {
-            if (chk_ubuf_gen[s] != ubuf_gen[s] || chk_ubuf_gw[s] != gw_gen || chk_ubuf_gc[s] != gc) {
-                chk_ubuf_gen[s] = ubuf_gen[s]; chk_ubuf_gw[s] = gw_gen; chk_ubuf_gc[s] = gc; chk_cbuf_mask[s] = m;
-            } else {
-                chk_cbuf_mask[s] |= m;
-            }
-        }
-    }
-    VkBuffer b;
-    VkDeviceSize off;
-    // (the overlap first: it is rarely there, and guest_direct is the dearer of the two)
-    if (vertices && !wait && (chk_vbuf_gen != vbuf_gen || chk_vbuf_gw != gw_gen)) {
-        for (int i = 0; i < 16 && !wait; i++) {
-            Range v = st.vbuf[i];
-            uint64_t n = v.size ? v.size : 256;
-            if (v.addr && gw_overlaps(v.addr, v.addr + n)) wait = !guest_direct(v.addr, n, &b, &off);
-        }
-        if (!wait) { chk_vbuf_gen = vbuf_gen; chk_vbuf_gw = gw_gen; }
-    }
-    if (iaddr && !wait && gw_overlaps(iaddr, iaddr + isize)) wait = !guest_direct(iaddr, isize, &b, &off);
-    if (!wait) return;
-    stat_gw_waits++;
-    vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);
-    vk_wait_seq(submit_seq);
-    guest_copy_flush();  // (the list's shared copies may hold what was there before)
-}
-
-// ---- vertices and indices from a copy of the heap in video memory (discrete GPUs, Windows)
-// The imported heap is system memory on a discrete GPU, so every draw fetched its vertices and indices across PCIe.
-// Now they come from a device-local copy of the heap holding the geometry pages: the 4K pages vertex and index
-// fetches read (hc_geo). Before each list, the ones the CPU wrote since (Windows' write watch, plat_written_pages)
-// and the ones fetched for the first time are copied over from the import, on the GPU, ahead of the list's draws.
-// A fetch from pages the copy doesn't hold as they are now reads the import in place, as before, and its pages join
-// the next list's copy. What shaders store to (the gw set) is always read in place; CPU writes during a list
-// (UpdateUniformBuffer, CopyBufferToBuffer, readbacks) take their pages out of the copy until the next one.
-// Write-watch queries cover only spans around the geometry pages held. One that resets (GetWriteWatch with
-// WRITE_WATCH_FLAG_RESET) costs ~10-15 us a call and ~1 us a MB it covers; one that only looks, ~0.6 us a call. So
-// the spans hug the geometry (up to 128 of them: ~140 MB for BOTW's ~50 MB), each is looked at first, and only the
-// ones written since (~8 a list) are queried and reset: 0.33 ms a list instead of 0.54 (6 spans over ~450 MB).
-// SAVAGEWIND_VK_HEAP_COPY_SPANS=<n>: at most n spans; SAVAGEWIND_VK_HEAP_COPY_PEEK=0: every span queried and reset.
-// Two shapes. One buffer the heap's size, made at once: only with SAVAGEWIND_VK_HEAP_COPY=1 now. It was the shape of
-// cards with room for the whole heap and 4 GB besides it (8 GB and up), but the 3120 MB of video memory are also
-// 3120 MB of the process's commit charge (NVIDIA's Windows driver backs video memory with committed, untouched system
-// memory; AMD's too), which a PC with 8 GB of RAM cannot cover: private bytes 8348 MB against 5868 MB in chunks at the
-// Great Plateau (RTX 3060, 1080p), with the same frame rate in 4 views at 1080p and 1440p (within the 3% between runs).
-// The default on every discrete card: the heap in chunks of HC_CHUNK_MB, each a buffer of its own
-// made where geometry is first fetched - on a thread of their own (hc_maker: a block of video memory can take
-// milliseconds), live from the list after - while the video memory in use (VK_EXT_memory_budget: the process's;
-// else VMA's count) stays within the plan: the smaller of the budget and 90% of the video memory, less HC_RESERVE_MB
-// for the game's own growth. A fetch inside one live chunk binds that chunk's buffer at its offset in it; one across a
-// chunk's edge, or in a chunk not made (over the plan), reads the import in place as before. Every HC_LOOK lists:
-// over the plan (the game's own memory grew), the least fetched live chunk goes (destroyed once the GPU is past it);
-// within it, chunks refused before may be made; and a chunk the GPU read in place much more than the least fetched
-// live one takes its place. BOTW's geometry (25-56 MB of the 3120 MB heap) sat in 17-20 chunks of 32 MB (~0.6 GB) in
-// every place tried, with ~1 fetch a list across a chunk's edge.
-// Without a write watch (Linux: PAGEMAP_SCAN's write protection makes amdgpu wait for the GPU, as the heap is imported
-// as its user memory): the game's own flushes tell what it wrote (hc_soft, below).
-// Off on integrated GPUs (the import is already their memory), and with SAVAGEWIND_VK_HEAP_COPY=0
-// (=1: one buffer whatever the room, =2: chunks whatever the room). SAVAGEWIND_VK_HEAP_COPY_BUDGET_MB=<n>: plan for a
-// card of n MB of video memory (the shape, the chunks' plan and size: a smaller card simulated). _CHUNK_MB=<n>: the
-// chunk size (a power of 2, 4-1024). SAVAGEWIND_VK_HEAP_COPY_LOG=<lists>: what was copied, every that many lists.
-// (Approach from Demetter's fork, savagewind-native-28oct; reimplemented; chunks ours.)
-#define HC_PAGE 4096ull
-#define HC_SPANS_MAX 256
-#define HC_MAXCH 1024
-#define HC_CHUNK_MB 32
-// Where the plan less HC_RESERVE_MB is lower, the plan is the point textures.c starts letting images go
-// (VRAM_TRIM_TARGET of the budget) less one VMA block (vram_block_size): the copy takes what the textures leave and
-// keeps a block's room for the game's own growth under that point. An MX350 (1669 MB budget, blocks of 64 MB): 1157 MB
-// was about what the game's own blocks hold once loaded - after a load peak (a shrine entered from the open world) they
-// stayed over it, every chunk went and none fitted again, the geometry read in place (scene pass 2.7 -> 12 ms, 57 -> 33
-// fps) - and the plan is 1355 MB now. Budgets over ~1.7 GB with 256 MB blocks keep the reserve's plan.
-// Cards of VRAM_SMALL_HEAP or less: chunks of HC_CHUNK_SMALL_MB. BOTW's geometry is scattered over the heap: in 32 MB
-// chunks it took 17-20 of them (~600 MB), in 8 MB chunks 33-44 (~260-350 MB).
-#define HC_CHUNK_SMALL_MB 8
-#define HC_RESERVE_MB 512
-#define HC_LOOK 120
-enum { HC_NONE, HC_WANT, HC_MAKING, HC_MADE, HC_LIVE, HC_DYING, HC_OVER };  // a chunk's state
-typedef struct {
-    VkBuffer buf;
-    VmaAllocation mem;
-    _Atomic int state;       // HC_*: HC_MAKING -> HC_MADE / HC_OVER by hc_maker, every other change by this thread
-    uint64_t fetches, missed;  // fetches from it / in place for want of it, since the last look
-    uint64_t dead_seq;         // (HC_DYING) destroyed once this submission completes
-} HcChunk;
-static int hc_state = -1;  // -1: not decided yet, 0: off, 1: one buffer, 2: chunks
-static HcChunk hc_ch[HC_MAXCH];
-static int hc_nch;              // chunks the heap spans (one buffer: 1); 0: no copy
-static unsigned hc_shift;       // a heap offset's chunk: offset >> hc_shift
-static uint64_t hc_vram;        // video memory planned for (the device's, or SAVAGEWIND_VK_HEAP_COPY_BUDGET_MB)
-static uint64_t hc_size;          // bytes of the heap it mirrors (gmem_size when made)
-static uint64_t *hc_geo, *hc_ok;  // a bit per page: geometry / held by the copy as it is now
-static size_t hc_words;
-static uint64_t *hc_pages;  // (written pages, plat_written_pages)
-static size_t hc_pages_max;
-static struct { uint64_t lo, hi; } hc_span[HC_SPANS_MAX];  // heap offsets the write-watch queries cover
-static int hc_nspans, hc_spans_cap = 128;  // (SAVAGEWIND_VK_HEAP_COPY_SPANS)
-static bool hc_geo_new;  // pages became geometry (or their chunk live) since the spans were made
-static bool hc_want_any, hc_dying_any;
-static uint64_t hc_lists;  // (chunks: lists since made, for HC_LOOK)
-static uint64_t hc_stat_lists, hc_stat_bytes, hc_stat_runs, hc_stat_inplace, hc_stat_mirror, hc_stat_query_ns, hc_stat_written;
-static uint64_t hc_stat_edge, hc_stat_nochunk, hc_made_total, hc_dropped_total, hc_stat_resets;
-static pthread_mutex_t hc_make_lock = PTHREAD_MUTEX_INITIALIZER;  // (hc_maker making a chunk; hc_free waits for it)
-static pthread_cond_t hc_make_cond = PTHREAD_COND_INITIALIZER;
-static bool hc_make_req, hc_maker_up;
-static uint64_t hc_gen;  // (under hc_make_lock) bumped by hc_free: a chunk made for the copy before is destroyed
-
-// ---- (hc_soft) the copy kept by the game's flushes, where the system has no write watch
-// The game flushes what it wrote for the GPU to see it (nvnMemoryPoolFlushMappedRange, nvnBufferFlushMappedRange), or
-// wrote it before it made the memory pool. Those flushes are the write watch here. What it writes every frame without a
-// flush (effects' vertices) lies in GPU_UNCACHED pools, always read in place: a tiny part of the geometry fetched.
-// Checked on Windows against the write watch, and by comparing what was drawn over five places: 1 fetch in 7.5 million
-// drew a page that had changed. A page joins the copy only once it stayed the same for HC_SOFT_WAIT lists, a few held
-// pages a list are compared with what was copied, and one found changed leaves the copy, each time for longer.
-// RTX 3060, 1440p, three places: 96 / 90 / 93 fps with no copy, 180 / 149 / 146 with this, 173 / 152 / 150 with the
-// write watch (#1327).
-// SAVAGEWIND_VK_HEAP_COPY_SOFT=1: this instead of the write watch (Windows, to test it).
-// A pool made CPU_UNCACHED is written with no flush at all, and most of the geometry held lies in such pools (~6000 of
-// ~7400 pages at the Great Plateau): the held pages compared a list went round all of them in ~150 lists. The Hero's
-// Path's vertices lie in two of them: written when the path is turned on, held 16 lists later, and written again as the
-// map pans, they were drawn where the map had been for a second or two at 144 fps, longer at lower rates, then snapped
-// into place when the round came to them (#1512). A page of such a pool is young for HC_SOFT_YOUNG lists after it joins,
-// and the young ones are compared every list first (HC_SOFT_YOUNG_LOOKS at most): what the game writes soon after it
-// wrote it before leaves the copy at the next list, and a page that keeps changing stays out longer each time.
-#define HC_SOFT_WAIT 16
-#define HC_SOFT_HASHES 256  // (pages hashed a list at most to join, ~0.2 ms)
-#define HC_SOFT_LOOKS 48    // (held pages compared a list)
-#define HC_SOFT_YOUNG 2048       // (lists a page of a CPU_UNCACHED pool stays young once it joined)
-#define HC_SOFT_YOUNG_LOOKS 128  // (young pages compared a list at most, ~0.1 ms)
-#define HC_SOFT_YOUNG_MAX 16384
-#define HC_SOFT_PAGES (HEAP_MAX_LARGEST / HC_PAGE)
-static int hc_soft = -1;
-static _Atomic uint8_t hs_pool[HC_SOFT_PAGES];            // (1: in a pool whose CPU writes are flushed, 2: CPU_UNCACHED)
-static _Atomic uint64_t hs_flushed[HC_SOFT_PAGES / 64];  // (a bit per page flushed since the last list)
-static struct HsPage { uint32_t hash, due; uint8_t fails, known, young; } *hs_page;  // (known: joined before: a flush copies it again at once)
-static struct { uint32_t page, until; } *hs_young;  // (the young pages, young until that list)
-static size_t hs_nyoung, hs_young_at;
-static uint32_t hs_now;
-static size_t hs_look;
-static uint64_t hs_stat_bad, hs_stat_joined;
-
-static bool hc_soft_on(void) {
-    if (hc_soft < 0) {
-        const char *e = getenv("SAVAGEWIND_VK_HEAP_COPY_SOFT");
-        hc_soft = e ? atoi(e) != 0 : plat_any_written(HEAP_BASE, HC_PAGE) < 0;
-    }
-    return hc_soft;
-}
-
-void backend_pool_written(uint64_t addr, uint64_t size) {
-    if (!hc_soft_on() || !size || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX_LARGEST) return;
-    uint64_t p0 = (addr - HEAP_BASE) / HC_PAGE, p1 = (addr + size - 1 - HEAP_BASE) / HC_PAGE;
-    for (uint64_t w = p0 >> 6; w <= p1 >> 6; w++) {
-        uint64_t m = ~0ull;
-        if (w == p0 >> 6) m &= ~0ull << (p0 & 63);
-        if (w == p1 >> 6) m &= ~0ull >> (63 - (p1 & 63));
-        atomic_fetch_or_explicit(&hs_flushed[w], m, memory_order_release);
-    }
-}
-
-void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags) {
-    if (!hc_soft_on() || !size || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX_LARGEST) return;
-    uint8_t v = (flags & 0x10) ? 0 : (flags & 0x2) ? 2 : 1;  // (GPU_UNCACHED, CPU_UNCACHED)
-    for (uint64_t p = (addr - HEAP_BASE) / HC_PAGE; p <= (addr + size - 1 - HEAP_BASE) / HC_PAGE; p++)
-        atomic_store_explicit(&hs_pool[p], v, memory_order_relaxed);
-    backend_pool_written(addr, size);
-}
-
-static uint32_t hs_hash(uint64_t p) {
-    uint64_t h = hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)(HEAP_BASE + p * HC_PAGE), HC_PAGE);
-    return (uint32_t)(h ^ h >> 32);
-}
-
-static void hs_fail(struct HsPage *g, uint32_t h) {  // it changed with no flush: out for longer each time
-    if (g->fails < 12) g->fails++;
-    *g = (struct HsPage){h, hs_now + ((uint32_t)HC_SOFT_WAIT << g->fails), g->fails, 0};
-}
-
-// (a list begins) flushed pages leave the copy, and so do the held ones found changed
-static void hc_soft_begin(void) {
-    if (!hs_page) hs_page = calloc(HC_SOFT_PAGES, sizeof *hs_page);
-    hs_now++;
-    for (size_t w = 0; w < hc_words; w++)
-        if (hc_geo[w] && atomic_load_explicit(&hs_flushed[w], memory_order_relaxed)) {
-            uint64_t f = atomic_exchange_explicit(&hs_flushed[w], 0, memory_order_acquire);
-            hc_ok[w] &= ~f;
-            for (f &= hc_geo[w]; f; f &= f - 1) {  // (memory used again: the write before this flush was no miss)
-                struct HsPage *g = &hs_page[w * 64 + (size_t)__builtin_ctzll(f)];
-                if (g->fails) *g = (struct HsPage){0};
-            }
-        }
-    for (int left = HC_SOFT_YOUNG_LOOKS; left > 0 && hs_nyoung; left--) {
-        if (hs_young_at >= hs_nyoung) hs_young_at = 0;
-        uint32_t p = hs_young[hs_young_at].page;
-        size_t w = p / 64;
-        int b = (int)(p % 64);
-        struct HsPage *g = &hs_page[p];
-        bool look = w < hc_words && hc_ok[w] >> b & 1 && (int32_t)(hs_young[hs_young_at].until - hs_now) > 0;
-        uint32_t h = look ? hs_hash(p) : 0;
-        if (look && (h == g->hash || atomic_load_explicit(&hs_flushed[w], memory_order_acquire) >> b & 1)) {
-            hs_young_at++;
-            continue;
-        }
-        if (look) {  // (changed with no flush)
-            hs_fail(g, h);
-            hc_ok[w] &= ~(1ull << b);
-            hs_stat_bad++;
-        }
-        g->young = 0;  // (out of the copy, grown up or just failed: off the list)
-        hs_young[hs_young_at] = hs_young[--hs_nyoung];
-    }
-    int left = HC_SOFT_LOOKS;
-    for (size_t n = 0; n < hc_words && left > 0; n++, hs_look++) {
-        size_t w = hs_look % hc_words;
-        for (uint64_t m = hc_ok[w]; m; m &= m - 1) {
-            int b = __builtin_ctzll(m);
-            uint64_t p = (uint64_t)w * 64 + (uint64_t)b;
-            uint32_t h = hs_hash(p);
-            left--;
-            if (h == hs_page[p].hash || atomic_load_explicit(&hs_flushed[w], memory_order_acquire) >> b & 1) continue;
-            hs_fail(&hs_page[p], h);
-            hc_ok[w] &= ~(1ull << b);
-            hs_stat_bad++;
-        }
-    }
-}
-
-// The pages of need (a word of them) that may join the copy now
-static uint64_t hc_soft_join(size_t w, uint64_t need, int *hashes) {
-    uint64_t in = 0;
-    for (; need && *hashes > 0; need &= need - 1) {
-        int b = __builtin_ctzll(need);
-        uint64_t p = (uint64_t)w * 64 + (uint64_t)b;
-        struct HsPage *g = &hs_page[p];
-        if (!atomic_load_explicit(&hs_pool[p], memory_order_relaxed) || (!g->known && g->due && (int32_t)(g->due - hs_now) > 0)) continue;
-        uint32_t h = hs_hash(p);
-        --*hashes;
-        if (g->known || (g->due && h == g->hash)) {
-            g->hash = h, g->known = 1;
-            in |= 1ull << b;
-            hs_stat_joined++;
-            if (atomic_load_explicit(&hs_pool[p], memory_order_relaxed) == 2 && !g->young) {
-                if (!hs_young) hs_young = malloc(HC_SOFT_YOUNG_MAX * sizeof *hs_young);
-                if (hs_young && hs_nyoung < HC_SOFT_YOUNG_MAX) {
-                    hs_young[hs_nyoung].page = (uint32_t)p, hs_young[hs_nyoung++].until = hs_now + HC_SOFT_YOUNG;
-                    g->young = 1;
-                }
-            }
-        } else if (g->due) hs_fail(g, h);
-        else g->hash = h, g->due = hs_now + HC_SOFT_WAIT;
-    }
-    return in;
-}
-
-static uint64_t hc_base(int c) { return (uint64_t)c << hc_shift; }
-static uint64_t hc_chunk_size(int c) { uint64_t b = hc_base(c); return hc_nch == 1 ? hc_size : (hc_size - b < (1ull << hc_shift) ? hc_size - b : 1ull << hc_shift); }
-static bool hc_live(int c) { return atomic_load_explicit(&hc_ch[c].state, memory_order_relaxed) == HC_LIVE; }
-
-// Whether any page of [lo, hi) holds geometry the copy mirrors: its write-watch flags are the copy's to reset, not a
-// texture's (textures.c)
-bool vk_heap_geometry_any(uint64_t lo, uint64_t hi) {
-    if (hc_state <= 0 || !hc_geo || hi <= HEAP_BASE || lo >= hi) return false;
-    uint64_t p0 = lo > HEAP_BASE ? (lo - HEAP_BASE) / HC_PAGE : 0, p1 = (hi - HEAP_BASE + HC_PAGE - 1) / HC_PAGE;
-    if (p1 > (uint64_t)hc_words * 64) p1 = (uint64_t)hc_words * 64;
-    for (uint64_t p = p0; p < p1;) {
-        uint64_t w = p >> 6, take = 64 - (p & 63);
-        if (take > p1 - p) take = p1 - p;
-        uint64_t m = (take == 64 ? ~0ull : (1ull << take) - 1) << (p & 63);
-        if (hc_geo[w] & m) return true;
-        p += take;
-    }
-    return false;
-}
-
-// What the plan lets video memory in use come to (chunks), and what is in use now
-static uint64_t hc_limit(uint64_t *usage) {
-    uint64_t budget;
-    vram_device_local(usage, &budget, NULL);
-    uint64_t plan = (budget < hc_vram / 10 * 9 ? budget : hc_vram / 10 * 9), reserve = (uint64_t)HC_RESERVE_MB << 20;
-    uint64_t lim = plan > reserve ? plan - reserve : 0, block = vram_block_size();
-    uint64_t trim = (uint64_t)((double)budget * VRAM_TRIM_TARGET), at_trim = trim > block ? trim - block : 0;
-    if (at_trim > plan) at_trim = plan;
-    return lim > at_trim ? lim : at_trim;  // (see HC_CHUNK_SMALL_MB)
-}
-
-static bool hc_on(void) {
-    if (hc_state >= 0) return hc_state;
-    const char *e = getenv("SAVAGEWIND_VK_HEAP_COPY");
-    int force = e ? atoi(e) : -1;
-    uint64_t probe;
-    bool ww = hc_soft_on() || plat_written_pages(HEAP_BASE, HC_PAGE, &probe, 2) >= 0;
-    vk_tex_range_written(HEAP_BASE, HC_PAGE);  // (a texture there lost its flag to the probe)
-    uint64_t vram;
-    vram_device_local(NULL, NULL, &vram);
-    const char *bm = getenv("SAVAGEWIND_VK_HEAP_COPY_BUDGET_MB");
-    hc_vram = bm && atoll(bm) > 0 ? (uint64_t)atoll(bm) << 20 : vram;
-    bool discrete = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-    uint64_t heap = kernel_heap_size();
-    // (gmem_mapped, RADV's heap: no write watch on that mapping, but the game's flushes tell the same there, #1327)
-    hc_state = force == 0 || (gmem_mapped && !hc_soft_on()) || !ww ? 0 : force == 1 ? 1 : force == 2 ? 2 : !discrete ? 0 : 2;
-    const char *cm = getenv("SAVAGEWIND_VK_HEAP_COPY_CHUNK_MB");
-    unsigned def = hc_vram <= VRAM_SMALL_HEAP ? HC_CHUNK_SMALL_MB : HC_CHUNK_MB;
-    unsigned mb = cm ? (unsigned)atoi(cm) : def;
-    if (mb < 4 || mb > 1024 || (mb & (mb - 1))) mb = def;
-    hc_shift = 20 + (unsigned)__builtin_ctz(mb);
-    uint64_t usage, lim = hc_limit(&usage);
-    LOG("[vk] heap copy in video memory: %s (%s GPU, %llu MB of video memory%s, heap %llu MB, write watch %s)\n",
-        hc_state == 1 ? "on, one buffer" : hc_state == 2 ? "on, in chunks" : "off", discrete ? "discrete" : "not a discrete",
-        (unsigned long long)(hc_vram >> 20), bm ? " (SAVAGEWIND_VK_HEAP_COPY_BUDGET_MB)" : "", (unsigned long long)(heap >> 20),
-        hc_soft_on() ? "no, kept by the game's flushes" : ww ? "yes" : "no");
-    if (hc_state == 2)
-        LOG("[vk] heap copy: chunks of %u MB while video memory in use stays within %llu MB (%llu MB in use now, budget %s)\n",
-            mb, (unsigned long long)(lim >> 20), (unsigned long long)(usage >> 20),
-            vram_budget_ext() ? "VK_EXT_memory_budget" : "VMA's estimate");
-    return hc_state;
-}
-
-// (thread) makes the chunks asked for (HC_MAKING): a buffer of video memory each, outside the lock
-static void *hc_maker(void *arg) {
-    (void)arg;
-    pthread_mutex_lock(&hc_make_lock);
-    for (;;) {
-        while (!hc_make_req) pthread_cond_wait(&hc_make_cond, &hc_make_lock);
-        hc_make_req = false;
-        for (int c = 0; c < hc_nch; c++) {
-            if (atomic_load(&hc_ch[c].state) != HC_MAKING) continue;
-            uint64_t gen = hc_gen;
-            VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = hc_chunk_size(c),
-                                     .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
-            VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
-                                          .requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT};
-            VkBuffer b;
-            VmaAllocation m;
-            pthread_mutex_unlock(&hc_make_lock);
-            bool ok = vmaCreateBuffer(g_vk.vma, &bi, &ai, &b, &m, NULL) == VK_SUCCESS;
-            pthread_mutex_lock(&hc_make_lock);
-            if (gen != hc_gen) {  // (hc_free meanwhile: for a copy gone)
-                if (ok) vmaDestroyBuffer(g_vk.vma, b, m);
-                break;
-            }
-            if (ok) hc_ch[c].buf = b, hc_ch[c].mem = m;
-            atomic_store(&hc_ch[c].state, ok ? HC_MADE : HC_OVER);
-        }
-    }
-    return NULL;
-}
-
-static void hc_chunk_destroy(int c) {
-    vmaDestroyBuffer(g_vk.vma, hc_ch[c].buf, hc_ch[c].mem);
-    hc_ch[c].buf = VK_NULL_HANDLE;
-    hc_ch[c].mem = NULL;
-}
-
-static void hc_free(void) {
-    pthread_mutex_lock(&hc_make_lock);  // (hc_maker between chunks)
-    bool any = false;
-    for (int c = 0; c < hc_nch; c++) any |= hc_ch[c].buf != VK_NULL_HANDLE;
-    if (any) {
-        vk_wait_seq(submit_seq);
-        vk_dyn_forget();  // (a new buffer may get the old handle: nothing recorded may be taken as still bound)
-        setc_gen++;
-        for (int c = 0; c < hc_nch; c++)
-            if (hc_ch[c].buf) hc_chunk_destroy(c);
-    }
-    memset(hc_ch, 0, sizeof hc_ch);
-    hc_nch = 0;
-    hc_gen++;
-    pthread_mutex_unlock(&hc_make_lock);
-    hc_size = 0;
-    free(hc_geo), free(hc_ok), free(hc_pages);
-    hc_geo = hc_ok = hc_pages = NULL;
-    hc_nspans = 0;
-    hc_want_any = hc_dying_any = false;
-}
-
-static bool hc_ready(void) {  // the copy, made for the heap as imported now
-    if (!gmem_buf || !hc_on()) return false;
-    if (hc_size == gmem_size) return hc_nch > 0;
-    hc_free();
-    hc_size = gmem_size;
-    while (hc_state == 2 && (hc_size + (1ull << hc_shift) - 1) >> hc_shift > HC_MAXCH) hc_shift++;
-    if (hc_state == 1) {
-        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = gmem_size,
-                                 .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
-        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
-                                      .requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT};
-        if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &hc_ch[0].buf, &hc_ch[0].mem, NULL) != VK_SUCCESS) {
-            LOG("[vk] heap copy: no room for %llu MB in video memory, in chunks\n", (unsigned long long)(gmem_size >> 20));
-            hc_ch[0].buf = VK_NULL_HANDLE;
-            hc_state = 2;
-            hc_size = 0;
-            return hc_ready();
-        }
-        hc_shift = 63;
-        hc_nch = 1;
-        atomic_store(&hc_ch[0].state, HC_LIVE);
-        LOG("[vk] heap copy: %llu MB in video memory\n", (unsigned long long)(gmem_size >> 20));
-    } else {
-        pthread_mutex_lock(&hc_make_lock);
-        hc_nch = (int)((hc_size + (1ull << hc_shift) - 1) >> hc_shift);
-        pthread_mutex_unlock(&hc_make_lock);
-        if (!hc_maker_up) {
-            pthread_t t;
-            hc_maker_up = pthread_create(&t, NULL, hc_maker, NULL) == 0;
-            if (hc_maker_up) pthread_detach(t);
-            else { hc_nch = 0; hc_state = 0; return false; }
-        }
-        hc_lists = 0;
-    }
-    hc_words = (size_t)((gmem_size / HC_PAGE + 63) / 64);
-    hc_geo = calloc(hc_words, 8), hc_ok = calloc(hc_words, 8);
-    hc_pages_max = 65536;
-    hc_pages = malloc(hc_pages_max * sizeof *hc_pages);
-    return true;
-}
-
-// [lo, hi) of the heap (offsets) no longer as the copy holds it
-static void hc_stale(uint64_t lo, uint64_t hi) {
-    if (!hc_ok) return;
-    if (hi > hc_size) hi = hc_size;
-    for (uint64_t p = lo / HC_PAGE; p < (hi + HC_PAGE - 1) / HC_PAGE; p++) hc_ok[p >> 6] &= ~(1ull << (p & 63));
-}
-
-// The CPU wrote guest memory during a list (the write watch tells the next list)
-void hc_cpu_wrote(uint64_t addr, uint64_t size) {
-    if (hc_ok && addr >= HEAP_BASE && addr < HEAP_BASE + hc_size) hc_stale(addr - HEAP_BASE, addr - HEAP_BASE + size);
-}
-
-// (chunks: a word of hc_geo / hc_ok, 64 pages, lies in one chunk)
-static int hc_word_chunk(size_t w) { return (int)(((uint64_t)w * 64 * HC_PAGE) >> hc_shift); }
-
-// The spans the queries cover: runs of geometry words (64 pages, 256 KB) of live chunks joined across gaps, with the
-// smallest gap that leaves at most hc_spans_cap of them
-static void hc_spans_make(void) {
-    static bool env;
-    if (!env) {
-        env = true;
-        const char *e = getenv("SAVAGEWIND_VK_HEAP_COPY_SPANS");
-        if (e && atoi(e) > 0) hc_spans_cap = atoi(e) < HC_SPANS_MAX ? atoi(e) : HC_SPANS_MAX;
-    }
-    for (size_t gap = 1;; gap *= 2) {
-        int n = 0;
-        size_t w = 0;
-        bool over = false;
-        while (w < hc_words) {
-            while (w < hc_words && !(hc_geo[w] && hc_live(hc_word_chunk(w)))) w++;
-            if (w == hc_words) break;
-            size_t lo = w, last = w;
-            for (; w < hc_words && w - last <= gap; w++)
-                if (hc_geo[w] && hc_live(hc_word_chunk(w))) last = w;
-            if (n == hc_spans_cap) { over = true; break; }
-            hc_span[n].lo = (uint64_t)lo * 64 * HC_PAGE;
-            hc_span[n].hi = (uint64_t)(last + 1) * 64 * HC_PAGE;
-            if (hc_span[n].hi > hc_size) hc_span[n].hi = hc_size;
-            n++;
-            w = last + 1;
-        }
-        if (!over) { hc_nspans = n; break; }
-    }
-    hc_geo_new = false;
-}
-
-// A live chunk goes: out of the copy now, its buffer destroyed once the GPU is past what was recorded with it
-static void hc_chunk_drop(int c) {
-    atomic_store(&hc_ch[c].state, HC_DYING);
-    hc_ch[c].dead_seq = vk_pending_seq();
-    hc_stale(hc_base(c), hc_base(c) + hc_chunk_size(c));
-    hc_dying_any = true;
-    hc_geo_new = true;  // (spans without it)
-    hc_dropped_total++;
-}
-
-// (chunks, as a list begins) made chunks go live, dead ones are destroyed, wanted ones are asked for within the plan,
-// and every HC_LOOK lists the plan is looked at again
-static void hc_chunks_step(void) {
-    int live = 0, making = 0;
-    bool req = false;
-    uint64_t done = hc_dying_any ? vk_completed_seq() : 0;
-    bool dying = false;
-    for (int c = 0; c < hc_nch; c++) {
-        int s = atomic_load(&hc_ch[c].state);
-        if (s == HC_MADE) {  // (its pages aren't in hc_ok: this list copies them)
-            atomic_store(&hc_ch[c].state, s = HC_LIVE);
-            hc_geo_new = true;
-            hc_made_total++;
-        } else if (s == HC_DYING) {
-            if (done >= hc_ch[c].dead_seq) {
-                vk_dyn_forget();  // (as hc_free)
-                setc_gen++;
-                hc_chunk_destroy(c);
-                atomic_store(&hc_ch[c].state, s = HC_NONE);
-            } else dying = true;
-        }
-        live += s == HC_LIVE;
-        making += s == HC_MAKING;
-    }
-    hc_dying_any = dying;
-    uint64_t chunk = 1ull << hc_shift;
-    bool look = ++hc_lists % HC_LOOK == 0;
-    if (hc_want_any || look) {
-        uint64_t usage, lim = hc_limit(&usage);
-        usage += (uint64_t)making * chunk;
-        if (look) {
-            int worst = -1, best = -1;  // (the least fetched live chunk, the most missed one not made)
-            for (int c = 0; c < hc_nch; c++) {
-                int s = atomic_load(&hc_ch[c].state);
-                if (s == HC_LIVE && (worst < 0 || hc_ch[c].fetches < hc_ch[worst].fetches)) worst = c;
-                if ((s == HC_OVER || s == HC_WANT) && (best < 0 || hc_ch[c].missed > hc_ch[best].missed)) best = c;
-            }
-            if (worst >= 0 && usage > lim) hc_chunk_drop(worst), live--;  // (over the plan: one a look)
-            else if (worst >= 0 && best >= 0 && hc_ch[best].missed > 64 && hc_ch[best].missed > 4 * hc_ch[worst].fetches + 64 &&
-                     usage + chunk > lim)
-                hc_chunk_drop(worst), live--;  // (the room for a busier one, made from a later look)
-            for (int c = 0; c < hc_nch; c++) {
-                if (atomic_load(&hc_ch[c].state) == HC_OVER) atomic_store(&hc_ch[c].state, hc_ch[c].missed ? HC_WANT : HC_NONE);
-                hc_ch[c].fetches = hc_ch[c].missed = 0;
-            }
-            hc_want_any = true;
-        }
-        if (hc_want_any) {
-            hc_want_any = false;
-            for (;;) {  // (the most missed first)
-                int best = -1;
-                for (int c = 0; c < hc_nch; c++)
-                    if (atomic_load(&hc_ch[c].state) == HC_WANT && (best < 0 || hc_ch[c].missed > hc_ch[best].missed)) best = c;
-                if (best < 0) break;
-                if (usage + chunk > lim || hc_dying_any) { atomic_store(&hc_ch[best].state, HC_OVER); continue; }
-                atomic_store(&hc_ch[best].state, HC_MAKING);
-                usage += chunk;
-                req = true;
-            }
-        }
-    }
-    if (req) {
-        pthread_mutex_lock(&hc_make_lock);
-        hc_make_req = true;
-        pthread_cond_signal(&hc_make_cond);
-        pthread_mutex_unlock(&hc_make_lock);
-    }
-}
-
-static void hc_copy_flush(VkCommandBuffer *cb, VkBuffer dst, VkBufferCopy *rg, int *nrg) {
-    if (!*nrg) return;
-    if (!*cb) {
-        *cb = vk_upload_cmd();
-        VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,  // (earlier lists' fetches of these pages)
-                               .srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT,
-                               .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT};
-        rec_CmdPipelineBarrier2(*cb, &(VkDependencyInfo){.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
-                                                         .pMemoryBarriers = &mb});
-    }
-    rec_CmdCopyBuffer(*cb, gmem_buf, dst, (uint32_t)*nrg, rg);
-    for (int i = 0; i < *nrg; i++) hc_stat_bytes += rg[i].size;
-    hc_stat_runs += (uint64_t)*nrg;
-    *nrg = 0;
-}
-
-// A list begins: the written geometry pages leave the copy, and every geometry page of a live chunk it doesn't hold
-// is copied over (runs of pages, in the list's upload commands: before its draws)
-static void hc_list_begin(void) {
-    if (!hc_ready()) return;
-    uint64_t t0 = SDL_GetTicksNS();
-    uint64_t b0 = hc_stat_bytes, r0 = hc_stat_runs, w0 = hc_stat_written;  // (the slow-list line below)
-    if (hc_state == 2) hc_chunks_step();
-    bool remade = hc_geo_new, all = hc_all_stale;
-    int full = 0;
-    if (hc_geo_new) hc_spans_make();
-    int hashes = HC_SOFT_HASHES;
-    if (hc_soft) hc_soft_begin();
-    if (hc_all_stale) memset(hc_ok, 0, hc_words * 8), hc_all_stale = false;
-    static int peek = -1;
-    if (peek < 0) peek = !getenv("SAVAGEWIND_VK_HEAP_COPY_PEEK") || atoi(getenv("SAVAGEWIND_VK_HEAP_COPY_PEEK"));
-    for (int i = 0; i < hc_nspans && !hc_soft; i++) {
-        // (a write after the look is in the next list's query, as one after the query is)
-        if (peek && plat_any_written(HEAP_BASE + hc_span[i].lo, hc_span[i].hi - hc_span[i].lo) == 0) continue;
-        hc_stat_resets++;
-        long n = plat_written_pages(HEAP_BASE + hc_span[i].lo, hc_span[i].hi - hc_span[i].lo, hc_pages, hc_pages_max);
-        // (the flags it reset are textures' too: they read them from vk_tex_pages_written, textures.c)
-        if (n < 0) { hc_stale(hc_span[i].lo, hc_span[i].hi); full++; vk_tex_range_written(HEAP_BASE + hc_span[i].lo, hc_span[i].hi - hc_span[i].lo); continue; }
-        hc_stat_written += (uint64_t)n;
-        vk_tex_pages_written(hc_pages, n);
-        for (long k = 0; k < n; k++) {
-            uint64_t p = (hc_pages[k] - HEAP_BASE) / HC_PAGE;
-            hc_ok[p >> 6] &= ~(1ull << (p & 63));
-        }
-    }
-    uint64_t tq = SDL_GetTicksNS() - t0;
-    hc_stat_query_ns += tq;
-    VkBufferCopy rg[256];
-    int nrg = 0, rc = -1;  // (rc: the chunk rg's runs go to)
-    VkCommandBuffer cb = VK_NULL_HANDLE;
-    for (size_t w = 0; w < hc_words; w++) {
-        uint64_t need = hc_geo[w] & ~hc_ok[w];
-        if (!need) continue;
-        int c = hc_nch == 1 ? 0 : hc_word_chunk(w);
-        if (!hc_live(c)) continue;  // (not held: fetched in place)
-        if (hc_soft && !(need = hc_soft_join(w, need, &hashes))) continue;
-        if (c != rc) hc_copy_flush(&cb, rc >= 0 ? hc_ch[rc].buf : VK_NULL_HANDLE, rg, &nrg), rc = c;
-        uint64_t base = hc_base(c);
-        hc_ok[w] |= need;
-        for (; need; need &= need - 1) {
-            uint64_t off = ((uint64_t)w * 64 + (uint64_t)__builtin_ctzll(need)) * HC_PAGE;
-            if (nrg && rg[nrg - 1].srcOffset + rg[nrg - 1].size == off) { rg[nrg - 1].size += HC_PAGE; continue; }
-            if (nrg == 256) hc_copy_flush(&cb, hc_ch[c].buf, rg, &nrg);
-            rg[nrg++] = (VkBufferCopy){off, off - base, HC_PAGE};
-        }
-    }
-    if (rc >= 0) hc_copy_flush(&cb, hc_ch[rc].buf, rg, &nrg);
-    if (cb) {
-        VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
-                               .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                               .dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT,
-                               .dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT};
-        rec_CmdPipelineBarrier2(cb, &(VkDependencyInfo){.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
-                                                        .pMemoryBarriers = &mb});
-    }
-    uint64_t tt = SDL_GetTicksNS() - t0;
-    if (tt > 5000000) {  // a list the copy held up: what it did
-        uint64_t spanned = 0;
-        for (int i = 0; i < hc_nspans; i++) spanned += hc_span[i].hi - hc_span[i].lo;
-        LOG("[vk] heap copy, slow list: %.1f ms (query %.1f ms over %d spans, %.0f MB; %llu pages written, %d spans over the "
-            "page list), %.1f MB copied in %llu runs%s%s\n", tt / 1e6, tq / 1e6, hc_nspans, spanned / 1048576.0,
-            (unsigned long long)(hc_stat_written - w0), full, (hc_stat_bytes - b0) / 1048576.0,
-            (unsigned long long)(hc_stat_runs - r0), remade ? ", spans remade" : "", all ? ", all stale" : "");
-    }
-    static int every = -1;
-    if (every < 0) every = getenv("SAVAGEWIND_VK_HEAP_COPY_LOG") ? atoi(getenv("SAVAGEWIND_VK_HEAP_COPY_LOG")) : 0;
-    if (every > 0 && ++hc_stat_lists >= (uint64_t)every) {
-        size_t geo = 0, geo_held = 0;
-        for (size_t w = 0; w < hc_words; w++) {
-            geo += (size_t)__builtin_popcountll(hc_geo[w]);
-            if (hc_live(hc_nch == 1 ? 0 : hc_word_chunk(w))) geo_held += (size_t)__builtin_popcountll(hc_geo[w]);
-        }
-        double f = (double)hc_stat_lists;
-        uint64_t spanned = 0;
-        for (int i = 0; i < hc_nspans; i++) spanned += hc_span[i].hi - hc_span[i].lo;
-        LOG("[vk] heap copy, a list: %.1f KB copied in %.1f runs, %.0f pages written, query %.3f ms over %d spans (%.0f MB, %.1f reset); "
-            "fetches %.0f from the copy, %.0f in place (%.0f across a chunk's edge, %.0f in chunks not held); geometry %.1f MB "
-            "(%.1f MB in held chunks)\n", hc_stat_bytes / f / 1024, hc_stat_runs / f, hc_stat_written / f,
-            hc_stat_query_ns / f / 1e6, hc_nspans, spanned / 1048576.0, hc_stat_resets / f, hc_stat_mirror / f, hc_stat_inplace / f, hc_stat_edge / f,
-            hc_stat_nochunk / f, geo * HC_PAGE / 1048576.0, geo_held * HC_PAGE / 1048576.0);
-        if (hc_state == 2) {
-            int n[HC_OVER + 1] = {0};
-            for (int c = 0; c < hc_nch; c++) n[atomic_load(&hc_ch[c].state)]++;
-            uint64_t usage, lim = hc_limit(&usage);
-            LOG("[vk] heap copy, chunks of %u MB: %d live (%d made, %d dropped so far), %d being made, %d over the plan, "
-                "%d going; video memory in use %llu MB of %llu MB\n", 1u << (hc_shift - 20), n[HC_LIVE],
-                (int)hc_made_total, (int)hc_dropped_total, n[HC_MAKING] + n[HC_MADE], n[HC_OVER] + n[HC_WANT], n[HC_DYING],
-                (unsigned long long)(usage >> 20), (unsigned long long)(lim >> 20));
-        }
-        hc_stat_lists = hc_stat_bytes = hc_stat_runs = hc_stat_inplace = hc_stat_mirror = hc_stat_query_ns = hc_stat_written = 0;
-        hc_stat_edge = hc_stat_nochunk = hc_stat_resets = 0;
-        if (hc_soft) LOG("[vk] heap copy kept by flushes: %llu pages joined, %llu changed with no flush so far\n", (unsigned long long)hs_stat_joined,
-                         (unsigned long long)hs_stat_bad);
-    }
-}
-
-// (GPU overlap) Vertex and index data the CPU rewrites every frame, copied at translation (#620, #629, #683, #717).
-// The overlap tells the game a frame is done one frame early (renderer_wait_seq), and BOTW writes some of its vertex
-// data into a ring it reuses after that wait: rain and torch particles, read in place, came out stretched across the
-// screen for a frame where the GPU was a frame behind (RTX 5060 at 160 fps, the Deck with frame generation). Copying
-// every small fetch cost 151 -> 136 fps in heavy rain (RTX 3060, 1080p); turning the overlap off, 150 -> 95. The data
-// that raced, in the Lanayru rain, was 129 B - 2 KB fetches all within 2 MB of the heap; the rest of the in-place
-// fetches the CPU writes did not change while read. So the regions are learned: some small fetches are hashed when
-// recorded and again right after the real wait on their submission; a change (the CPU wrote it while the GPU could
-// still read it) marks its region, and from then on every fetch in a marked region is copied. Never GPU data (gw).
-// The samples go to the waiting thread through a ring the render thread never waits on (one in 4 under a lock cost
-// 4% of the frame rate). In the rain the ring was learned in its first second, and nothing the CPU wrote changed while
-// read after that; 150.9 -> 149.5 fps (4 runs each, interleaved).
-// A region is marked only once it changed while read in VDYN_HITS different frames, each within a second of the last,
-// and not on a loading screen: a fast travel reuses freed memory for new meshes once, and its load marked ~30 regions in
-// one go; every fetch in them then went through the copy for the rest of the session (upload 200 -> 1200 MB per 2 s,
-// 60 -> 54 fps on a GTX 1070, #815). The ring that races is rewritten every frame, and is still marked in a few frames.
-// In a marked region only fetches up to VDYN_COPY_MAX are copied (the ring's are 129 B - 2 KB), not the meshes around it.
-// Vertex data GPU-written too (gw: storing shaders write it as well) is learned and copied the same way: BOTW's rain
-// particles are such a ring, both the CPU and its shaders write it. It was left out (read in place: a copy made at
-// translation misses what a shader writes before the draw), and on a GPU a frame behind the CPU the rain came out as
-// streaks across the screen (#956: an RTX 2060 at 120 fps; its 6 GB heap copy in chunks). Only a region seen changed
-// while read in VDYN_HITS frames is copied, as for the rest (the rain's ring: one region); every small GPU-written fetch
-// is sampled, not one in 32, so that ring is learned in the rain's first frames.
-// A region seen changed while read once is suspect for VDYN_WINDOW frames: every small fetch in it is sampled, not one in
-// 32, and its VDYN_HITS changes may come anywhere in that window. A hit effect's ring (a sword striking an enemy, #1346)
-// is drawn for 2 - 3 frames only; one fetch in 32, needing three changes each within a second of the last, never marked
-// it, and with DLSS (the GPU a frame behind) each hit's effect came out stretched across the sky for a frame. A mesh
-// region a streaming pass reuses once changes in one frame, so it is still not marked (#815).
-// The samples are checked at every frame fence, not only after a real wait: with a frame rate cap the GPU has finished
-// by then, so nothing was checked (27 times in 7000 frames at 72 fps), the ring of samples filled up and no region was
-// learned. The particles of every effect share a ring of ~320 KB; a new effect moves the others' data in it, and Death
-// Mountain's cloud came out stretched for a frame at each hit (#1346). The regions beside a marked one are suspect for
-// good: the ring can cross into them.
-// SAVAGEWIND_VK_VDYN=0: off; =2: every fetch up to 4 KB copied (no learning, the cost above).
-#define VDYN_N 4096
-#define VDYN_SAMPLE_MAX 4096
-#define VDYN_SHIFT 20  // (a region: 1 MB; 64 KB ones took 10 marks to cover the ring instead of 2)
-#define VDYN_SMASK 31  // (one small fetch in 32 sampled)
-#define VDYN_HITS 3
-#define VDYN_WINDOW 600  // (frames a changed region stays suspect: ~10 s at 60 fps)
-#define VDYN_COPY_MAX (64u << 10)
-static int vdyn_mode = -1;
-static _Atomic uint8_t vdyn[HEAP_MAX_LARGEST >> VDYN_SHIFT];  // (a region: 1 once marked, see above)
-static uint8_t vdyn_hits[HEAP_MAX_LARGEST >> VDYN_SHIFT];       // (vdyn_lock: frames it changed in, in a row)
-static uint64_t vdyn_last[HEAP_MAX_LARGEST >> VDYN_SHIFT];      // (vdyn_lock: the frame of the last change)
-static _Atomic uint64_t vdyn_suspect[HEAP_MAX_LARGEST >> VDYN_SHIFT];  // (sampled in full until this frame, see above)
-static struct { uint64_t addr, size, hash, seq; } vdyn_chk[VDYN_N];
-static _Atomic uint64_t vdyn_w, vdyn_r;  // (written by the render thread / read by a waiting thread)
-static uint64_t vdyn_tick;
-static _Atomic int vdyn_marked;
-static pthread_mutex_t vdyn_lock = PTHREAD_MUTEX_INITIALIZER;  // (the readers)
-
-static int vdyn_on(void) {
-    if (vdyn_mode < 0) {
-        const char *e = getenv("SAVAGEWIND_VK_VDYN");
-        vdyn_mode = !gpu_overlap() ? 0 : e ? atoi(e) : 1;
-        LOG("[vk] vertex data the CPU rewrites while it is read: %s\n",
-            vdyn_mode == 2 ? "every fetch up to 4 KB copied" : vdyn_mode ? "its regions learned and copied" : "read in place");
-    }
-    return vdyn_mode;
-}
-
-static bool vdyn_hit(uint64_t addr, uint64_t size) {
-    if (!atomic_load_explicit(&vdyn_marked, memory_order_relaxed) || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX) return false;
-    for (uint64_t r = (addr - HEAP_BASE) >> VDYN_SHIFT, e = (addr + size - 1 - HEAP_BASE) >> VDYN_SHIFT; r <= e; r++)
-        if (atomic_load_explicit(&vdyn[r], memory_order_relaxed)) return true;
-    return false;
-}
-
-// (render thread) a fetch read in place: copied instead (false) if its region was marked; some small ones sampled
-static bool vdyn_fetch(uint64_t addr, uint64_t size) {
-    if (!size || !vdyn_on()) return true;
-    bool gw = gw_overlaps(addr, addr + size);
-    if (vdyn_mode == 2 && size <= VDYN_SAMPLE_MAX && !gw) return false;
-    if (size <= VDYN_COPY_MAX && vdyn_hit(addr, size))
-        return gw && gw_pending_covers(addr, addr + size);  // (written in full by a shader ahead of it: in place)
-    if (size > VDYN_SAMPLE_MAX || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX) return true;
-    if (!gw && (++vdyn_tick & VDYN_SMASK) &&
-        atomic_load_explicit(&vdyn_suspect[(addr - HEAP_BASE) >> VDYN_SHIFT], memory_order_relaxed) <= renderer_present_count())
-        return true;
-    uint64_t w = atomic_load_explicit(&vdyn_w, memory_order_relaxed);
-    if (w - atomic_load_explicit(&vdyn_r, memory_order_acquire) >= VDYN_N) return true;  // (full: no sample)
-    __typeof__(vdyn_chk[0]) *c = &vdyn_chk[w % VDYN_N];
-    c->addr = addr, c->size = size, c->seq = vk_pending_seq();
-    c->hash = hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)addr, size & ~3ull);
-    atomic_store_explicit(&vdyn_w, w + 1, memory_order_release);
-    return true;
-}
-
-extern bool framepace_loading_ui(void);
-// (renderer_wait_seq, right after a real wait on submission seq) the samples recorded up to it, hashed again
-static void vdyn_check(uint64_t seq) {
-    if (vdyn_mode != 1 || pthread_mutex_trylock(&vdyn_lock)) return;
-    uint64_t r = atomic_load_explicit(&vdyn_r, memory_order_relaxed), w = atomic_load_explicit(&vdyn_w, memory_order_acquire);
-    for (; r < w && vdyn_chk[r % VDYN_N].seq <= seq; r++) {
-        __typeof__(vdyn_chk[0]) *c = &vdyn_chk[r % VDYN_N];
-        if (hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)c->addr, c->size & ~3ull) == c->hash) continue;
-        uint64_t reg = (c->addr - HEAP_BASE) >> VDYN_SHIFT, frame = renderer_present_count();
-        if (framepace_loading_ui() || frame == vdyn_last[reg]) continue;
-        vdyn_hits[reg] = frame - vdyn_last[reg] <= VDYN_WINDOW && vdyn_hits[reg] < 255 ? vdyn_hits[reg] + 1 : 1;
-        vdyn_last[reg] = frame;
-        if (atomic_load_explicit(&vdyn_suspect[reg], memory_order_relaxed) != UINT64_MAX)
-            atomic_store_explicit(&vdyn_suspect[reg], frame + VDYN_WINDOW, memory_order_relaxed);
-        if (vdyn_hits[reg] < VDYN_HITS) continue;
-        if (atomic_exchange_explicit(&vdyn[reg], 1, memory_order_relaxed)) continue;
-        if (reg) atomic_store_explicit(&vdyn_suspect[reg - 1], UINT64_MAX, memory_order_relaxed);
-        if (reg + 1 < sizeof vdyn) atomic_store_explicit(&vdyn_suspect[reg + 1], UINT64_MAX, memory_order_relaxed);
-        int n = atomic_fetch_add_explicit(&vdyn_marked, 1, memory_order_relaxed);
-        if (n < 32) LOG("[vk] vertex data rewritten while read at %llx (%llu bytes): the %u KB around it copied from now on\n",
-                        (unsigned long long)c->addr, (unsigned long long)c->size, 1u << (VDYN_SHIFT - 10));
-    }
-    atomic_store_explicit(&vdyn_r, r, memory_order_release);
-    pthread_mutex_unlock(&vdyn_lock);
-}
-
-// (testing) SAVAGEWIND_VK_RACE_PROBE=1: what the GPU reads of guest memory in place (or through the heap copy, which
-// the GPU fills when it gets to the list) changing between translation and the real wait on its submission, by kind
-// and size, whatever vdyn does: one fetch in 8 of every size up to 256 KB hashed when recorded and again after the
-// wait. A "[race]" line every 600 checks: samples, changes, and the biggest changed fetches.
-enum { RP_VTX_S, RP_VTX_L, RP_IDX_S, RP_IDX_L, RP_GW_VTX, RP_GW_IDX, RP_KINDS };
-static const char *const rp_kind_name[RP_KINDS] = {"vertex<=4K", "vertex>4K", "index<=4K", "index>4K", "gpu-written vertex",
-                                                   "gpu-written index"};
-#define RP_N 16384
-#define RP_MAX (256u << 10)
-static int rp_on = -1;
-static struct { uint64_t addr, size, hash, seq; int kind; } rp_chk[RP_N];
-static _Atomic uint64_t rp_sub_cpu[RP_KINDS];  // (of those: the CPU wrote the pages since translation - write watch)
-static _Atomic uint64_t rp_w, rp_r, rp_s;  // (written by the render thread; read after the wait / in the recorder's turn)
-static uint64_t rp_tick, rp_samples[RP_KINDS], rp_changed[RP_KINDS], rp_checks;
-static _Atomic uint64_t rp_sub_samples[RP_KINDS], rp_sub_changed[RP_KINDS];  // (changed before the GPU had the submission)
-static uint64_t rp_big_addr, rp_big_size;
-static pthread_mutex_t rp_lock = PTHREAD_MUTEX_INITIALIZER;
-static void race_probe_note(uint64_t addr, uint64_t size, bool index) {
-    if (rp_on < 0) {
-        rp_on = getenv("SAVAGEWIND_VK_RACE_PROBE") && atoi(getenv("SAVAGEWIND_VK_RACE_PROBE"));
-        if (rp_on) LOG("[race] probe on: in-place vertex / index fetches hashed at translation and after their wait\n");
-    }
-    if (!rp_on || !size || size > RP_MAX || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX || (++rp_tick & 7)) return;
-    bool gw = gw_overlaps(addr, addr + size);  // (GPU-written: may change by the GPU's own writes too)
-    uint64_t w = atomic_load_explicit(&rp_w, memory_order_relaxed), r = atomic_load_explicit(&rp_r, memory_order_acquire),
-             rs = atomic_load_explicit(&rp_s, memory_order_acquire);
-    if (w - (r < rs ? r : rs) >= RP_N) return;
-    __typeof__(rp_chk[0]) *c = &rp_chk[w % RP_N];
-    c->addr = addr, c->size = size, c->seq = vk_pending_seq();
-    c->kind = gw ? (index ? RP_GW_IDX : RP_GW_VTX) : (index ? RP_IDX_S : RP_VTX_S) + (size > VDYN_SAMPLE_MAX);
-    if (gw) {  // (the CPU's writes from here on, apart from the GPU's: write watch, reset now; the GPU's don't count there)
-        uint64_t pages[64];
-        plat_written_pages(addr & ~0xFFFull, ((addr + size + 0xFFF) & ~0xFFFull) - (addr & ~0xFFFull), pages, 64);
-    }
-    c->hash = hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)addr, size & ~3ull);
-    atomic_store_explicit(&rp_w, w + 1, memory_order_release);
-}
-static void race_probe_check(uint64_t seq) {
-    if (rp_on <= 0 || pthread_mutex_trylock(&rp_lock)) return;
-    uint64_t r = atomic_load_explicit(&rp_r, memory_order_relaxed), w = atomic_load_explicit(&rp_w, memory_order_acquire);
-    for (; r < w && rp_chk[r % RP_N].seq <= seq; r++) {
-        __typeof__(rp_chk[0]) *c = &rp_chk[r % RP_N];
-        rp_samples[c->kind]++;
-        if (hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)c->addr, c->size & ~3ull) == c->hash) continue;
-        rp_changed[c->kind]++;
-        if (c->size > rp_big_size) rp_big_size = c->size, rp_big_addr = c->addr;
-    }
-    atomic_store_explicit(&rp_r, r, memory_order_release);
-    if (++rp_checks % 600 == 0) {
-        char line[512];
-        int n = 0;
-        for (int k = 0; k < RP_KINDS; k++)
-            n += snprintf(line + n, sizeof line - n, " %s %llu/%llu", rp_kind_name[k], (unsigned long long)rp_changed[k],
-                          (unsigned long long)rp_samples[k]);
-        LOG("[race] changed while read (of sampled):%s; biggest %llu bytes at %llx\n", line, (unsigned long long)rp_big_size,
-            (unsigned long long)rp_big_addr);
-        n = 0;
-        for (int k = 0; k < RP_KINDS; k++)
-            n += snprintf(line + n, sizeof line - n, " %s %llu/%llu (CPU %llu)", rp_kind_name[k],
-                          (unsigned long long)atomic_exchange(&rp_sub_changed[k], 0), (unsigned long long)atomic_exchange(&rp_sub_samples[k], 0),
-                          (unsigned long long)atomic_exchange(&rp_sub_cpu[k], 0));
-        LOG("[race] changed before the GPU had the submission:%s\n", line);
-        memset(rp_samples, 0, sizeof rp_samples);
-        memset(rp_changed, 0, sizeof rp_changed);
-        rp_big_size = rp_big_addr = 0;
-    }
-    pthread_mutex_unlock(&rp_lock);
-}
-
-// (recorder's turn, right before submission seq goes to the driver) the samples recorded into it, hashed again: a change
-// here was made after translation and before the GPU could read it
-static void race_probe_submit_run(void *arg) {
-    uint64_t seq = (uint64_t)(uintptr_t)arg;
-    uint64_t s = atomic_load_explicit(&rp_s, memory_order_relaxed), w = atomic_load_explicit(&rp_w, memory_order_acquire);
-    for (; s < w && rp_chk[s % RP_N].seq <= seq; s++) {
-        __typeof__(rp_chk[0]) *c = &rp_chk[s % RP_N];
-        atomic_fetch_add_explicit(&rp_sub_samples[c->kind], 1, memory_order_relaxed);
-        if (hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)c->addr, c->size & ~3ull) != c->hash) {
-            atomic_fetch_add_explicit(&rp_sub_changed[c->kind], 1, memory_order_relaxed);
-            if (plat_any_written(c->addr, c->size) == 1) atomic_fetch_add_explicit(&rp_sub_cpu[c->kind], 1, memory_order_relaxed);
-        }
-    }
-    atomic_store_explicit(&rp_s, s, memory_order_release);
-}
-static void race_probe_submit(uint64_t seq) {
-    if (rp_on > 0) rec_custom(race_probe_submit_run, (void *)(uintptr_t)seq);
-    else if (rp_on == 0) atomic_store_explicit(&rp_s, atomic_load_explicit(&rp_w, memory_order_relaxed), memory_order_relaxed);
-}
-
-static void vdyn_reset(void) {  // (vk_exec_reset, the GPU idle: another boot, other buffers)
-    pthread_mutex_lock(&vdyn_lock);
-    for (size_t i = 0; i < sizeof vdyn; i++) {
-        atomic_store_explicit(&vdyn[i], 0, memory_order_relaxed);
-        atomic_store_explicit(&vdyn_suspect[i], 0, memory_order_relaxed);
-    }
-    memset(vdyn_hits, 0, sizeof vdyn_hits);
-    memset(vdyn_last, 0, sizeof vdyn_last);
-    atomic_store(&vdyn_marked, 0);
-    atomic_store(&vdyn_r, atomic_load(&vdyn_w));
-    pthread_mutex_unlock(&vdyn_lock);
-}
-
-// A vertex or index fetch: from the copy if it holds [addr, addr + size) as it is now - within one live chunk - else
-// in place from the import (guest_direct), its pages then geometry for the next list's copy (and its chunk wanted).
-// While a storing shader whose stores aren't known holds the list (barr.chunk_hold), in place.
-static bool guest_fetch(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
-    if (gsnap_verts() && size && size <= gsnap_verts_max() && !gw_overlaps(addr, addr + size)) return false;  // (copied)
-    if (!vdyn_fetch(addr, size)) return false;  // (copied)
-    if (!guest_direct(addr, size, buf, off)) return false;
-    if (!hc_nch) return true;
-    if (barr.chunk_hold || !size || addr + size > HEAP_BASE + hc_size || gw_overlaps(addr, addr + size)) {
-        hc_stat_inplace++;
-        return true;
-    }
-    uint64_t o = addr - HEAP_BASE, p0 = o / HC_PAGE, p1 = (o + size - 1) / HC_PAGE;
-    bool all = true;
-    for (uint64_t w = p0 >> 6; w <= p1 >> 6; w++) {
-        uint64_t m = ~0ull;
-        if (w == p0 >> 6) m &= ~0ull << (p0 & 63);
-        if (w == p1 >> 6) m &= ~0ull >> (63 - (p1 & 63));
-        if ((hc_ok[w] & m) != m) all = false;
-        if ((hc_geo[w] & m) != m) hc_geo[w] |= m, hc_geo_new = true;
-    }
-    int c = (int)(o >> hc_shift), c1 = (int)((o + size - 1) >> hc_shift);
-    HcChunk *ch = &hc_ch[c];
-    if (c != c1) {  // (both wanted: their other fetches)
-        for (int k = c; k <= c1; k++)
-            if (atomic_load_explicit(&hc_ch[k].state, memory_order_relaxed) == HC_NONE)
-                atomic_store_explicit(&hc_ch[k].state, HC_WANT, memory_order_relaxed), hc_want_any = true;
-        hc_stat_edge++, hc_stat_inplace++;
-        return true;
-    }
-    int s = atomic_load_explicit(&ch->state, memory_order_relaxed);
-    if (s != HC_LIVE) {
-        if (s == HC_NONE) atomic_store_explicit(&ch->state, HC_WANT, memory_order_relaxed), hc_want_any = true;
-        ch->missed++;
-        hc_stat_nochunk++, hc_stat_inplace++;
-        return true;
-    }
-    if (!all) { hc_stat_inplace++; return true; }
-    hc_stat_mirror++;
-    ch->fetches++;
-    *buf = ch->buf;
-    *off = o - hc_base(c);
-    return true;
-}
-
 static struct CsEnt { uint64_t addr; void *cp; } *g_cs_tab;  // (compute program table: compute_program)
 static uint32_t g_cs_cap, g_cs_n;
 
@@ -7785,22 +5939,21 @@ static uint32_t g_cs_cap, g_cs_n;
 // address (the old Prog / Pipe objects are leaked, so pipeline keys holding their pointers can't collide), compute
 // programs, shared copies - and the heap import: its pages are replaced (re-imported on first use).
 void vk_exec_reset(void) {
-    vdyn_reset();
+    vk_mem_reset();
     hud_event_dialogue = false;
     hud_scope = (HudScope){0};
     hud_frame = UINT64_MAX; hud_quick_ns = 0; hud_quick = false;
     map_background_target = NULL;
     map_background_frame = map_background_main_frame = UINT64_MAX;
     map_chrome_frame = UINT64_MAX;
+    map_mirror_target = NULL;
+    map_mirror_frame = map_mirrored_frame = UINT64_MAX;
+    minimap_capture = NULL;
+    memset(map_blur_written, 0, sizeof map_blur_written);
+    minimap_capture_addr = 0, minimap_centre_frame = UINT64_MAX;
+    minimap_capture_flipped = minimap_terrain_draw = map_terrain_draw = false;
     oq_counting = false;
     oq_nrun = oq_nreports = 0;  // (pending reports pointed at the old boot's memory)
-    ngw = 0;
-    gw_gen++;
-    nuub = 0;
-    guest_copy_flush();
-    gw_lo = ~0ull;
-    gw_hi = 0;
-    memset(gw_blocks, 0, sizeof gw_blocks);
     if (prog_tab) memset(prog_tab, 0, prog_cap * sizeof *prog_tab);  // (the grown capacity is kept for the next boot)
     if (pipe_tab) memset(pipe_tab, 0, pipe_cap * sizeof *pipe_tab);
     prog_n = pipe_n = 0;
@@ -7809,24 +5962,9 @@ void vk_exec_reset(void) {
     key_gen++;
     if (g_cs_tab) memset(g_cs_tab, 0, g_cs_cap * sizeof *g_cs_tab);
     g_cs_n = 0;
-    gcopy_gen++;
     scene_depth = NULL;
     memset(scene_depths, 0, sizeof scene_depths);
     scene_up.t = NULL;
-    hc_free();  // (before the import goes: the copy mirrors it)
-    if (gmem_buf) {
-        vkDestroyBuffer(g_vk.dev, gmem_buf, NULL);
-        if (gmem_mem) vkFreeMemory(g_vk.dev, gmem_mem, NULL);
-        gmem_buf = VK_NULL_HANDLE;
-        gmem_mem = VK_NULL_HANDLE;
-    }
-    for (uint32_t i = 0; i < gmem_sparse_nmem; i++) vkFreeMemory(g_vk.dev, gmem_sparse_mem[i], NULL);
-    gmem_sparse_nmem = 0;
-    gmem_size = gmem_tried = 0;
-    gmem_mapped = false;  // (still mapped until main.c resets guest memory: the dma-buf lives on until then)
-    gmem_sparse = false;
-    memset(gmem_sparse_bound_pages, 0, sizeof gmem_sparse_bound_pages);
-    gmem_sparse_generation = UINT64_MAX;
     st_defaults();
 }
 
@@ -8029,301 +6167,6 @@ static void texture_info_(int stage, ShaderInfo *si, int i, VkDescriptorImageInf
     *out = (VkDescriptorImageInfo){smp, view, layout};
 }
 
-// ---- (GPU overlap) the global memory the HUD's shaders read, copied at translation
-// With the GPU overlap the game's wait on its frame fence returns a frame early, so it may write frame N+2's data
-// while the GPU still runs frame N. Constant buffers are copied at translation, but what shaders read through global
-// memory (NVN's storage buffers: BOTW's text vertex shader fetches its glyphs that way) was read in place, when the GPU
-// got to it: at each change of a button prompt's text, a GPU still on the frame before (Mali-G610) read glyph data the
-// game had already rewritten - doubled or shifted letters (X Y B -> T X Y) and the prompt layout's hidden Wii U panes
-// ("Tap here", "Wii U GamePad") for a frame or two. In passes into the final image (the HUD and menus), the storage
-// buffers a read-only stage has bound (and the bytes after them, gsnap_info) are copied with its constants, and its
-// shader reads those ranges from the copy (translate.c GLD, GSNAP_BUFFER_INDEX; the rest in place). Never ranges a
-// storing shader has bound (GPU data: gsnap_gpu_note).
-// Not only Mali: a desktop GPU that falls behind (1440p at 90-120 fps, NVIDIA) read the speech and item text the same
-// way, a frame or two of misplaced letters as the text came up (#263). With the overlap, a dialogue line at the
-// Shrine of Resurrection's pedestal on an RTX 5060: 4 of its bound ranges and 98 times the bytes after them rewritten
-// before the GPU was done with them, none with the overlap off; with the copies, under 1 ms of CPU in 2 s in the game.
-// Every pass, not only the final image (#452): the HUD's button prompt shadows are drawn once into a texture of their
-// own from the prompt's text, and at 120 fps that pass read glyph positions the game had already rewritten - a shadow
-// out of place for as long as the prompt kept its text. In Kakariko uncapped (RTX 3060) 175.1 -> 173.4 fps, ~1.7 ms of
-// CPU in 2 s: every global memory read the game makes is the HUD's.
-// Only with the overlap on, on every GPU. SAVAGEWIND_VK_GSNAP=0: off, =1: final image only; =all (default): every pass
-// (the vertex data still only the HUD's); SAVAGEWIND_VK_GSNAP_MAX=<KB>: the largest storage buffer copied (1024);
-// SAVAGEWIND_DEBUG_GSNAP=1: counts every 2 s.
-// GPU data (ranges a storing shader had bound): kept as sorted, merged intervals. When full, the two closest are
-// joined (the gap between them counts as GPU data too: fewer copies, never a stale one).
-#define GSNAP_GPU_MAX 512
-static struct { uint64_t lo, hi; } gsnap_gpu[GSNAP_GPU_MAX];
-static int ngsnap_gpu;
-static uint64_t gsnap_gpu_stores;  // (debug: storing stages seen)
-
-static int gsnap_mode(void) {
-    static int m = -1;
-    if (m < 0) {
-        const char *e = getenv("SAVAGEWIND_VK_GSNAP");
-        m = !gpu_overlap() ? 0 : !e || !strcmp(e, "all") ? 2 : atoi(e) ? 1 : 0;
-        LOG("[vk] global memory the HUD reads: %s\n",
-            m == 2 ? "copied at translation (every pass, vertex data the HUD's)" : m ? "copied at translation (final image)" : "in place");
-    }
-    return m;
-}
-
-static int gsnap_gpu_find(uint64_t lo) {  // first interval whose hi > lo
-    int a = 0, b = ngsnap_gpu;
-    while (a < b) { int c = (a + b) / 2; if (gsnap_gpu[c].hi <= lo) a = c + 1; else b = c; }
-    return a;
-}
-
-static void gsnap_gpu_add(uint64_t lo, uint64_t hi) {
-    int i = gsnap_gpu_find(lo);
-    if (i < ngsnap_gpu && gsnap_gpu[i].lo <= lo && hi <= gsnap_gpu[i].hi) return;  // (already in)
-    if (i > 0 && gsnap_gpu[i - 1].hi == lo) i--;  // (touching on the left)
-    int j = i;
-    while (j < ngsnap_gpu && gsnap_gpu[j].lo <= hi) j++;  // [i, j): overlapping or touching
-    if (j > i) {
-        if (gsnap_gpu[i].lo < lo) lo = gsnap_gpu[i].lo;
-        if (gsnap_gpu[j - 1].hi > hi) hi = gsnap_gpu[j - 1].hi;
-        memmove(&gsnap_gpu[i + 1], &gsnap_gpu[j], (size_t)(ngsnap_gpu - j) * sizeof gsnap_gpu[0]);
-        ngsnap_gpu -= j - i - 1;
-        gsnap_gpu[i].lo = lo, gsnap_gpu[i].hi = hi;
-        return;
-    }
-    if (ngsnap_gpu == GSNAP_GPU_MAX) {  // full: join every neighbour closer than the median gap (about half), once
-        static uint64_t gaps[GSNAP_GPU_MAX];
-        int ng = ngsnap_gpu - 1;
-        for (int k = 0; k < ng; k++) gaps[k] = gsnap_gpu[k + 1].lo - gsnap_gpu[k].hi;
-        int a = 0, b = ng - 1, want = ng / 2;  // (quickselect: the median gap)
-        while (a < b) {
-            uint64_t piv = gaps[(a + b) / 2];
-            int x = a, y = b;
-            while (x <= y) {
-                while (gaps[x] < piv) x++;
-                while (gaps[y] > piv) y--;
-                if (x <= y) { uint64_t tmp = gaps[x]; gaps[x] = gaps[y]; gaps[y] = tmp; x++; y--; }
-            }
-            if (want <= y) b = y; else if (want >= x) a = x; else break;
-        }
-        uint64_t lim = gaps[want];
-        int o = 0;
-        for (int k = 1; k < ngsnap_gpu; k++) {
-            if (gsnap_gpu[k].lo - gsnap_gpu[o].hi <= lim) gsnap_gpu[o].hi = gsnap_gpu[k].hi;
-            else gsnap_gpu[++o] = gsnap_gpu[k];
-        }
-        ngsnap_gpu = o + 1;
-        gsnap_gpu_add(lo, hi);
-        return;
-    }
-    memmove(&gsnap_gpu[i + 1], &gsnap_gpu[i], (size_t)(ngsnap_gpu - i) * sizeof gsnap_gpu[0]);
-    gsnap_gpu[i].lo = lo, gsnap_gpu[i].hi = hi;
-    ngsnap_gpu++;
-}
-
-static void gsnap_gpu_note(int stage) {
-    gsnap_gpu_stores++;
-    for (int i = 0; i < 16; i++) {
-        Range r = st.sbuf[stage][i];
-        if (r.addr && r.size) gsnap_gpu_add(r.addr, r.addr + r.size);
-    }
-}
-
-static bool gsnap_gpu_hit(Range r) {
-    int i = gsnap_gpu_find(r.addr);
-    return i < ngsnap_gpu && gsnap_gpu[i].lo < r.addr + r.size;
-}
-
-// The HUD's vertex and index data copied too (guest_fetch), in passes into the final image: fetches of up to
-// SAVAGEWIND_VK_GSNAP_VERTS_MAX KB (64) that no storing shader wrote. Every fetch there copied, with constant buffers
-// and fetches in the set of GPU writes waiting for the GPU, cost 30 -> 17 FPS on Mali-G610 and 176 -> 94 fps in
-// Kakariko uncapped (RTX 3060); the small ones alone 174.2 -> 176.0 (noise). SAVAGEWIND_VK_GSNAP_VERTS=0: off.
-static bool gsnap_verts(void) {
-    static int on = -1;
-    if (on < 0) on = !getenv("SAVAGEWIND_VK_GSNAP_VERTS") || atoi(getenv("SAVAGEWIND_VK_GSNAP_VERTS"));
-    return on && gsnap_mode() && ps.out;
-}
-static uint64_t gsnap_verts_max(void) {
-    static int64_t kb = -1;
-    if (kb < 0) { const char *e = getenv("SAVAGEWIND_VK_GSNAP_VERTS_MAX"); kb = e ? atoll(e) : 64; }
-    return (uint64_t)kb << 10;
-}
-
-static bool gsnap_linear_hit(Range r) {  // (render targets also written into the heap on the GPU: GPU data)
-    if (!__atomic_load_n(&nlinear_mem, __ATOMIC_RELAXED)) return false;
-    bool hit = false;
-    pthread_mutex_lock(&readback_lock);
-    for (int i = 0; i < nlinear_mem && !hit; i++)
-        hit = r.addr < linear_mem[i].addr + linear_mem[i].size && linear_mem[i].addr < r.addr + r.size;
-    pthread_mutex_unlock(&readback_lock);
-    return hit;
-}
-
-// A compute shader has no constant buffer bindings of its own: the driver's block (cbuf_info, k == 0) gives it their
-// addresses and it reads them through global memory, so they were read in place, when the GPU got to the dispatch,
-// while every other stage's are copied at translation. With the GPU overlap that can be a frame after the game was
-// told the frame is done, and it has reused the memory by then. In the Lost Woods at 240 fps (RTX 5070 Ti, the GPU the
-// limit: ~190 fps at 2560x1440, DLSS ultra quality, render scale 125%) the mist's two particle shaders then ran on
-// whatever the game had since put where two of their constant buffers were, and marked every particle of the emitter
-// dead: the mist flickered, redrawn from nothing in another shape 4 to 6 times a second in play (with the upscaler off
-// at 200%, standing still: 24 to 36
-// emitters wiped in 35 s, each time with the frame before's dispatch not done when this one was translated).
-// So the constant buffers a compute shader reads (the addresses it takes from the driver's block: rows 0x21 + i of
-// its cbuf 0, ShaderInfo.cbuf_rows) are copied with the dispatch, one after the other into the buffer bound at
-// GSNAP_BUFFER_INDEX, and the driver's block gives it addresses past the heap's window instead, HEAP_BASE +
-// maxwell_gmem_size + the copy's place: its global memory reads of those come from that buffer (translate.c GLD),
-// at one comparison a read. Not ranges a storing shader had bound: GPU data, which keeps its own address. When none
-// is copied, the binding is one empty buffer per submission, as gsnap_info's.
-// In play there, the copies on and off every 10 s in one run: 194.7 fps with them and 193.3 without (median frame
-// 5.07 and 5.11 ms), 186 KB in ~195 copies a frame, 0.018 ms of the render thread. No emitter wiped with them.
-// (Tried first: the shader walking a table of the copied ranges at every read, as the HUD's shaders do. With every
-// bound buffer copied, 190 -> 170 fps, 2.2 MB in 250 copies a frame and a fifth more GPU time in the dispatches; with
-// only the buffers read and the table skipped for reads outside the span they lie in, 187.6 -> 183.6.)
-// Only with the overlap on (maxwell_gmem_snap). SAVAGEWIND_VK_GSNAP_CS=0: off (read in place, as before).
-static void gsnap_cs_prepare(const ShaderInfo *si) {  // (dispatch_compute, before the stage's set is made)
-    static int on = -1;
-    if (on < 0) on = !getenv("SAVAGEWIND_VK_GSNAP_CS") || atoi(getenv("SAVAGEWIND_VK_GSNAP_CS"));
-    memset(&gsnap_cs, 0, sizeof gsnap_cs);
-    if (!si->uses_gmem || !maxwell_gmem_snap) return;  // (its translation has no such buffer)
-    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + kernel_heap_size(), total = 0, at[16];
-    Range r[16] = {{0}};
-    uint32_t read = !on ? 0 : si->cbuf_rows_all & 1 ? 0xffff : (uint32_t)(si->cbuf_rows[0][0] >> 0x21) & 0xffff;
-    for (int i = 0; i < 16 && read >> i; i++) {
-        Range q = st.ubuf[5][i];
-        if (!(read >> i & 1) || !q.addr || !q.size || (q.addr & 3) || q.addr < lo || q.addr >= hi) continue;
-        if (q.size > 0x10000) q.size = 0x10000;  // (a constant buffer's most: 16 of them fill GSNAP_CS_SPAN)
-        if (q.addr + q.size > hi) q.size = hi - q.addr;
-        q.size &= ~3ull;
-        if (!q.size || gsnap_gpu_hit(q) || gsnap_linear_hit(q)) continue;
-        r[i] = q, at[i] = total;
-        total += (q.size + 15) & ~15ull;
-    }
-    if (!total) {
-        static uint64_t eseq = ~0ull;
-        static VkDescriptorBufferInfo ebi;
-        uint64_t sq = vk_pending_seq();
-        if (eseq != sq) {
-            VkSpan e = vk_transient(16, 256);
-            memset(e.ptr, 0, 16);
-            ebi = (VkDescriptorBufferInfo){e.buf, e.off, 16};
-            eseq = sq;
-        }
-        gsnap_cs.bi = ebi;
-        return;
-    }
-    VkSpan span = vk_transient(total, 256);
-    for (int i = 0; i < 16; i++) {
-        if (!r[i].size) continue;
-        uint64_t padded = (r[i].size + 15) & ~15ull;
-        memcpy((uint8_t *)span.ptr + at[i], (const void *)(uintptr_t)r[i].addr, r[i].size);
-        memset((uint8_t *)span.ptr + at[i] + r[i].size, 0, padded - r[i].size);
-        gsnap_cs.addr[i] = HEAP_BASE + maxwell_gmem_size + at[i];
-    }
-    gsnap_cs.bi = (VkDescriptorBufferInfo){span.buf, span.off, total};
-}
-
-// The ranges a read-only stage's global memory reads are copied from (translate.c GLD: up to GSNAP_N): its storage
-// buffers, each with SAVAGEWIND_VK_GSNAP_EXT bytes after it. BOTW's HUD text shader reads its glyphs past the size its storage
-// buffer is bound with: copied at the bound size (~500 bytes) the prompt still broke, with the bytes after it it
-// didn't. (Where that reaches GPU data, the bound size only.) In every pass; SAVAGEWIND_VK_GSNAP=1: passes into the
-// final image only. SAVAGEWIND_VK_GSNAP_EXT=<KB>: the bytes after (16).
-#define GSNAP_N 4
-VkDescriptorBufferInfo gsnap_info(int stage) {
-    if (stage == 5) return gsnap_cs.bi;  // (a compute shader's constant buffers: gsnap_cs_prepare)
-    static struct { uint64_t seq; int n; Range r[GSNAP_N]; VkDescriptorBufferInfo bi; } cache[32];
-    static int cpos;
-    static uint64_t maxsz, ext, t_log;
-    static uint64_t n_draw, n_other, n_copy, n_bytes, n_reuse, n_skip, n_short, n_ns;
-    static int dbg = -1;
-    if (!maxsz) {
-        const char *e = getenv("SAVAGEWIND_VK_GSNAP_MAX"), *x = getenv("SAVAGEWIND_VK_GSNAP_EXT");
-        maxsz = (e && atoi(e) > 0 ? (uint64_t)atoi(e) : 1024) << 10;
-        ext = (x && atoi(x) >= 0 ? (uint64_t)atoi(x) : 16) << 10;
-        dbg = getenv("SAVAGEWIND_DEBUG_GSNAP") != NULL;
-    }
-    int m = gsnap_mode();
-    // (without a guest heap for shaders, #1375, the copies are all they read of it: the texts' glyphs, the HUD's; every
-    // pass, the window being the game's heap)
-    bool here = m && (m == 2 || ps.out || gmem_none) && (stage == 0 || stage == 1) && (gmem_size || gmem_none);
-    if (!here) {  // (no copies here: one empty table per submission, the shader looks at none of it)
-        if (m && (stage == 0 || stage == 1)) n_other++;
-        static uint64_t eseq = ~0ull;
-        static VkDescriptorBufferInfo ebi;
-        uint64_t sq = vk_pending_seq();
-        if (eseq != sq) {
-            VkSpan e = vk_transient(GSNAP_N * 16 + 16, 256);
-            memset(e.ptr, 0, GSNAP_N * 16 + 16);
-            ebi = (VkDescriptorBufferInfo){e.buf, e.off, GSNAP_N * 16 + 16};
-            eseq = sq;
-        }
-        return ebi;
-    }
-    uint64_t t_in = dbg ? SDL_GetTicksNS() : 0;
-    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + (gmem_size ? gmem_size : (kernel_heap_size() + 0xFFFF) & ~0xFFFFull);
-    Range r[GSNAP_N];
-    int n = 0;
-    n_draw++;
-    for (int i = 0; i < 16 && n < GSNAP_N; i++) {
-        Range q = st.sbuf[stage][i];
-        if (!q.addr || !q.size) continue;
-        if (q.size > maxsz || (q.addr & 3) || q.addr < lo || q.addr + q.size > hi || gsnap_gpu_hit(q) || gsnap_linear_hit(q)) {
-            n_skip++;
-            continue;
-        }
-        Range x = {q.addr, q.size + ext};
-        if (x.addr + x.size > hi) x.size = hi - x.addr;
-        if (ext && (gsnap_gpu_hit(x) || gsnap_linear_hit(x))) { x = q; n_short++; }
-        x.size = (x.size + 3) & ~3ull;
-        if (x.addr + x.size > hi) x.size = (hi - x.addr) & ~3ull;
-        r[n++] = x;
-    }
-    uint64_t seq = vk_pending_seq();
-    for (int c = 0; c < 32; c++)  // (the same ranges again in this submission: the same copy)
-        if (cache[c].seq == seq && cache[c].n == n && !memcmp(cache[c].r, r, sizeof r[0] * (size_t)n)) {
-            n_reuse++;
-            if (dbg) n_ns += SDL_GetTicksNS() - t_in;
-            return cache[c].bi;
-        }
-    uint64_t hdr = GSNAP_N * 16, total = hdr;
-    for (int k = 0; k < n; k++) total += (r[k].size + 15) & ~15ull;
-    if (!n) total += 16;
-    VkSpan span = vk_transient(total, 256);
-    uint32_t *h = (uint32_t *)span.ptr;
-    memset(h, 0, hdr);
-    uint64_t at = hdr;
-    for (int k = 0; k < n; k++) {
-        uint64_t padded = (r[k].size + 15) & ~15ull;
-        h[k * 4 + 0] = (uint32_t)((r[k].addr - HEAP_BASE) >> 2);
-        h[k * 4 + 1] = (uint32_t)(r[k].size >> 2);
-        h[k * 4 + 2] = (uint32_t)((at - hdr) >> 2);
-        memcpy((uint8_t *)span.ptr + at, (const void *)(uintptr_t)r[k].addr, r[k].size);
-        memset((uint8_t *)span.ptr + at + r[k].size, 0, padded - r[k].size);
-        at += padded;
-        n_copy++;
-        n_bytes += r[k].size;
-    }
-    h[3] = (uint32_t)n;  // (gs_r[0].w: the shader looks at this many)
-    if (!n) memset((uint8_t *)span.ptr + hdr, 0, 16);
-    VkDescriptorBufferInfo bi = {span.buf, span.off, total};
-    cache[cpos].seq = seq;
-    cache[cpos].n = n;
-    memcpy(cache[cpos].r, r, sizeof r[0] * (size_t)n);
-    cache[cpos].bi = bi;
-    cpos = (cpos + 1) & 31;
-    if (dbg) {
-        uint64_t now = SDL_GetTicksNS();
-        n_ns += now - t_in;
-        if (!t_log) t_log = now;
-        if (now - t_log > 2000000000ull) {
-            LOG("[gsnap] 2 s: %llu HUD draws, %llu elsewhere; %llu ranges copied (%.2f MB), %llu reused, %llu skipped, %llu not "
-                "extended (GPU data after); %llu storing shaders, GPU data in %d ranges; %.2f ms CPU\n",
-                (unsigned long long)n_draw, (unsigned long long)n_other, (unsigned long long)n_copy, n_bytes / 1048576.0,
-                (unsigned long long)n_reuse, (unsigned long long)n_skip, (unsigned long long)n_short,
-                (unsigned long long)gsnap_gpu_stores, ngsnap_gpu, n_ns / 1e6);
-            gsnap_gpu_stores = 0;
-            n_draw = n_other = n_copy = n_bytes = n_reuse = n_skip = n_short = n_ns = 0;
-            t_log = now;
-        }
-    }
-    return bi;
-}
 
 // Writes the descriptor set of one stage (exec_desc.c: vk_exec_stage_set).
 static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
@@ -8772,10 +6615,78 @@ int vk_pso_records(int (*fn)(void *ctx, int kind, const uint64_t id[2], const vo
     return sent;
 }
 
+// The seed's records carry the fixed state of the device that made it, and this one draws some of the same pipelines
+// with another: the record as it is never matches a draw here, and its pipeline was built where first drawn after all.
+// On an M4 (MoltenVK) 6499 of the seed's 12936 graphics records were such, and a 90 s walk from a fresh install built
+// 115-268 pipelines in play (5-50 ms each without pipeline libraries, their draws skipped until then: materials
+// appearing late), 94% of them a seeded record with only this changed:
+//   - Mali and MoltenVK attach a texture bound to two colour slots once (begin_pass: BOTW's G-buffer passes bind
+//     targets 1 and 3 again as 2 and 4, so slots 2 and 4 have no format in their passes; another of its passes binds
+//     targets 3 and 2 again as 4 and 5);
+//   - without attachment feedback loops a pipeline is never made with one (the draw samples a copy instead).
+// The record has formats, not views: a slot repeating another's format is taken as a duplicate only in these layouts.
+// s becomes what this device draws it as; false: the same.
+static bool pso_host_variant(PipeState *s) {
+    bool changed = false;
+    static int dedup = -1;  // (as begin_pass)
+    if (dedup < 0) dedup = getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS") && atoi(getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS")) != 0;
+    if (g_vk.is_mali || g_vk.moltenvk || dedup) {
+        static const int8_t dups[][4] = {{2, 1, 4, 3}, {4, 3, 5, 2}};  // (slot, the slot it repeats) twice
+        for (size_t d = 0; d < sizeof dups / sizeof *dups; d++) {
+            int a = dups[d][0], ao = dups[d][1], b = dups[d][2], bo = dups[d][3];
+            if (s->color[ao] && s->color[a] == s->color[ao] && s->color[bo] && s->color[b] == s->color[bo]) {
+                s->color[a] = s->color[b] = VK_FORMAT_UNDEFINED;
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (s->feedback && !g_vk.feedback_loop) {
+        s->feedback = 0;
+        changed = true;
+    }
+    return changed;
+}
+
 bool vk_pso_add(int kind, uint64_t id0, uint64_t id1, const void *state, size_t n) {
     pso_load();
     if ((kind != 1 && kind != 2) || n > sizeof(((PsoRec *)0)->u)) return false;
-    return pso_record(kind, id0, id1, state, n);
+    bool added = pso_record(kind, id0, id1, state, n);
+    if (kind == 1 && n == sizeof(PipeState)) {  // (and as this device draws it: both, the record's own may be drawn too)
+        PipeState s;
+        memcpy(&s, state, sizeof s);
+        if (pso_host_variant(&s) && pso_record(kind, id0, id1, &s, sizeof s)) added = true;
+    }
+    return added;
+}
+
+// The output kind (ShaderKey rt_kind, as rt_kind() gives it for a format) of a colour target drawn in Vulkan format f
+static int rt_kind_of_vk(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8_SINT: case VK_FORMAT_R8G8_SINT: case VK_FORMAT_R8G8B8A8_SINT: return g_vk.is_mali ? 8 : 1;
+    case VK_FORMAT_R16_SINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16B16A16_SINT: return g_vk.is_mali ? 7 : 1;
+    case VK_FORMAT_R32_SINT: case VK_FORMAT_R32G32_SINT: case VK_FORMAT_R32G32B32A32_SINT: return 1;
+    case VK_FORMAT_R8_UINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8B8A8_UINT: return g_vk.is_mali ? 6 : 2;
+    case VK_FORMAT_R16_UINT: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16B16A16_UINT: return g_vk.is_mali ? 5 : 2;
+    case VK_FORMAT_R32_UINT: case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32B32A32_UINT: return 2;
+    default: return 0;
+    }
+}
+
+// (precompile.c, the pipeline seed) The fragment shader's key as this device translates a seeded draw's. Mali and
+// MoltenVK write a colour target in its view's format (rt_format): a float texture drawn through an integer view
+// (BOTW's NPC speech bubbles, a BC4 texture through an RGBA16 UINT view) has an integer output here, where the GPU
+// that made the seed kept the float one, so the seed's translation is never the one drawn. The record's target
+// formats are the views' (the attachments), so the kind follows from them. false: the key is the same.
+bool vk_pso_fragment_key(const void *state, size_t n, ShaderKey *fk) {
+    if ((!g_vk.is_mali && !g_vk.moltenvk) || n != sizeof(PipeState)) return false;
+    const PipeState *s = state;
+    bool changed = false;
+    for (uint32_t i = 0; i < s->ncolor && i < 8; i++) {
+        int k = s->color[i] ? rt_kind_of_vk(s->color[i]) : 0;
+        if (k && fk->rt_kind[i] != k) fk->rt_kind[i] = (uint8_t)k, changed = true;
+    }
+    return changed;
 }
 
 // The fixed state of a record is something this device can build (the list is not keyed by driver).
@@ -9624,6 +7535,69 @@ static void map_hold_copy(TexBackend *b, bool save) {
 }
 RT_ON_RESET(map_hold_reset) { map_hold.valid = false; }
 
+// Gameplay > Mirrored world, the HUD minimap: AppMap draws the map's tiles around Link into its terrain capture (288x288,
+// the 192x192 pane at 1.5x: textures.c RS_MAP), then puts that through the round mask onto the HUD. Before the first
+// draw reading what was drawn into it, the capture is flipped left to right about its centre, where Link is (post
+// image 42), so the minimap shows the mirrored world. Once per drawing into it: a capture kept over several frames
+// isn't flipped back. True: this draw puts the flipped capture on the HUD, the minimap's icons over it are moved about
+// its centre (hud_patch, HUD_MINIMAP). The pool's entry it is read through is another host object than the render
+// target: matched by its storage (as shadow_copy_note).
+static bool minimap_capture_is(const NvnTexture *t) {
+    return t && t->target == 1 && t->width == 288 && t->height == 288 && t->format == 0x3d;
+}
+static bool minimap_mirror_capture(Prog *pr) {
+    if (!rt_mirror()) { minimap_capture = NULL; minimap_capture_flipped = false; return false; }
+    NvnTexture *rt = st.rt.ncolor > 0 ? st.rt.color[0] : NULL;
+    if (minimap_capture_is(rt)) {  // (drawn into: flipped before it is read)
+        minimap_capture = rt, minimap_capture_addr = rt->addr, minimap_capture_flipped = false;
+        return false;
+    }
+    if (minimap_capture) {
+        for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
+            NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
+            if (!t || t->addr != minimap_capture_addr) continue;
+            TexBackend *b = vk_tex(minimap_capture, true);
+            minimap_capture = NULL;  // (tried once: a failed flip leaves it as it was)
+            minimap_capture_flipped = map_mirror_image(b, 42);
+            break;
+        }
+    }
+    TexBackend *out = rt ? rt->backend : NULL;
+    if (!minimap_capture_flipped || !minimap_capture_addr || !out || out->rs_group != RS_OUT) return false;
+    for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
+        NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
+        if (t && t->addr == minimap_capture_addr) return true;
+    }
+    return false;
+}
+
+// Map zoom blur with Mirrored world: the blurred map (1280x720) a zoom blends back over it (the blend: a draw reading it
+// and a square mask, after the map's terrain this frame, as draw_'s Map zoom blur off has it) is made from the map
+// before its flip (map_background_before_cursor), so it is flipped too: in place (post image 39), once each time it is
+// drawn into, at the first blend reading it after the terrain was flipped this frame. The blur's targets drawn into are
+// noted by their storage: the pool's entry the blend reads one through is another host object for the same image
+// (textures.c keyed_find), which is the one flipped.
+static void map_blur_mirror(Prog *pr, bool map_now) {
+    NvnTexture *rt = st.rt.ncolor > 0 ? st.rt.color[0] : NULL;
+    if (rt && rt->target == 1 && rt->width == 1280 && rt->height == 720 && rt->addr) {
+        for (int i = 0; i < 4; i++)
+            if (map_blur_written[i] == rt->addr) return;
+        memmove(map_blur_written + 1, map_blur_written, 3 * sizeof *map_blur_written);
+        map_blur_written[0] = rt->addr;
+        return;
+    }
+    if (!map_now || map_mirrored_frame != renderer_present_count() || pr->fi->ntex < 2) return;
+    NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]), *m = shader_texture_object(1, &pr->fi->tex[1]);
+    if (!t || !m || t->width != 1280 || t->height != 720 || m->width != m->height || m->width > 256 || !t->addr) return;
+    for (int i = 0; i < 4; i++)
+        if (map_blur_written[i] == t->addr) {
+            map_blur_written[i] = 0;  // (flipped: until it is drawn into again)
+            map_mirror_image(vk_tex(t, true), 39);
+            return;
+        }
+}
+
+static void pause_link_mirror(Prog *pr, CmdRec *r);
 static void draw_(CmdRec *r, bool indexed) {
     if (profd) prof_tp_ = SDL_GetTicksNS();
     ProfZone pz0 = PZ_NOW();
@@ -9728,10 +7702,10 @@ static void draw_(CmdRec *r, bool indexed) {
         }
         g_cur_fs_hash = last_hash;
     }
-    // Video > Advanced: Bloom off: the bloom's draws (bloom_scale.h) clear their images instead, so the glow added over
+    // Video > Advanced: Bloom off (0%): the bloom's draws (bloom_scale.h) clear their images instead, so the glow added over
     // the scene is black; Depth of field off: the distance blur's draw (fs f7731492223eb16a, blended over the distant
     // pixels) is skipped.
-    if (!g_settings.bloom) {
+    if (g_settings.bloom == 0) {
         bool bloom = false;
         for (int i = 0; i < st.rt.ncolor; i++) {
             NvnTexture *t = st.rt.color[i];
@@ -9759,7 +7733,8 @@ static void draw_(CmdRec *r, bool indexed) {
     static unsigned map_last_fine, map_last_coarse, map_same;  // (the previous map frame's, and frames unchanged since)
     static unsigned map_whole_fine;  // (the held picture's)
     NvnTexture *rt0 = st.rt.ncolor > 0 ? st.rt.color[0] : NULL;
-    if (!g_settings.map_zoom_blur && rt0 && rt0->target == 1 && rt0->width == 2250 && rt0->height == 1080 &&
+    bool zoom_blur = g_settings.map_zoom_blur;  // (with Mirrored world: map_blur_mirror)
+    if (!zoom_blur && rt0 && rt0->target == 1 && rt0->width == 2250 && rt0->height == 1080 &&
         pr->fi->ntex > 0) {  // (a tile of the map's picture: finer than the coarsest level's 135x135)
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
         if (map_target_frame != renderer_present_count()) map_fine = map_coarse = 0;
@@ -9767,13 +7742,15 @@ static void draw_(CmdRec *r, bool indexed) {
         if (t && t->width == t->height && t->width >= 300) map_fine += t->width >= 3000 ? 4 : 1;
         else if (t && t->width == t->height && t->width >= 64) map_coarse++;
     }
+    bool map_terrain = false;  // (this draw puts the terrain picture on screen: map_background_before_cursor)
     if (g_cur_fs_hash == UINT64_C(0xc94630386244616e) && pr->fi->ntex > 0) {
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
         if (t && t->width == 2250 && t->height == 1080) {
+            map_terrain = true;
             if (map_frame + 1 != renderer_present_count() && map_frame != renderer_present_count())
                 map_hold.valid = false, map_whole_fine = 0;  // (the map just opened: not last visit's picture)
             map_frame = renderer_present_count();
-            if (!g_settings.map_zoom_blur && map_target_frame == map_frame) {
+            if (!zoom_blur && map_target_frame == map_frame) {
                 TexBackend *b = vk_tex(map_target, true);
                 if (b && b->image && b->samples == 1 && b->levels >= 1 && b->layers >= 1) {
                     map_same = map_fine == map_last_fine && map_coarse == map_last_coarse ? map_same + 1 : 0;
@@ -9788,14 +7765,14 @@ static void draw_(CmdRec *r, bool indexed) {
             }
         }
     }
-    if (!g_settings.map_zoom_blur && map_frame == renderer_present_count() && pr->fi->ntex == 2) {
+    if (!zoom_blur && map_frame == renderer_present_count() && pr->fi->ntex == 2) {
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]), *m = shader_texture_object(1, &pr->fi->tex[1]);
         if (t && m && t->width == 1280 && t->height == 720 && m->width == m->height && m->width <= 256) {
             stat_skipped++;
             return;
         }
     }
-    if (!g_settings.map_zoom_blur && (g_cur_fs_hash == UINT64_C(0x6da1591e7d7e6726) ||
+    if (!zoom_blur && (g_cur_fs_hash == UINT64_C(0x6da1591e7d7e6726) ||
         g_cur_fs_hash == UINT64_C(0xdfddd20310007579)) &&
         (map_frame == renderer_present_count() || framepace_map_ui())) { stat_skipped++; return; }
     // Ambient occlusion off: clear the 400x225 HBAO target to 1.0 (unoccluded) on the final blur pass and skip
@@ -9837,7 +7814,11 @@ static void draw_(CmdRec *r, bool indexed) {
             st.rt_dirty = true;
         }
     }
-    map_background_before_cursor();
+    map_background_before_cursor(map_terrain);
+    map_terrain_draw = map_terrain;
+    if (zoom_blur && rt_mirror()) map_blur_mirror(pr, map_frame == renderer_present_count());
+    minimap_terrain_draw = minimap_mirror_capture(pr);
+    pause_link_mirror(pr, r);
     if (g_debug_frame) { debug_draw(pr, r, indexed); ps.dbg_draws++; }
     {   // (debugging) SAVAGEWIND_LOG_FS_CB=<fs hash>:<k>:<first float>:<count>: each frame, those floats of fragment cbuf k
         // (c[k], as the debug frame's fcb<k>) at the first draw of that shader: a parameter's course over a scripted walk
@@ -9946,7 +7927,12 @@ static void draw_(CmdRec *r, bool indexed) {
         prof_feedback_resolve += now - prof_stage_start;
         prof_stage_start = now;
     }
-    if ((vk_hdr_game_enabled() || !g_settings.tone_mapper) && pr->fi && pr->fi->ntex == 2 && !pr->hdr && !pr->hdr_tried)
+    // HDR replacement shader is needed in SDR mode when: tone mapper is off (the replacement shader
+    // does the bypass), or when bloom strength is scaled (not 0%, not 100%). At bloom=0% with tone
+    // mapper on, the bloom targets are cleared instead and the replacement shader is not loaded.
+    bool bloom_needs_shader = g_settings.bloom != 0 && g_settings.bloom != 100;
+    bool hdr_replacement_needed = vk_hdr_game_enabled() || !g_settings.tone_mapper || bloom_needs_shader;
+    if (hdr_replacement_needed && pr->fi && pr->fi->ntex == 2 && !pr->hdr && !pr->hdr_tried)
         hdr_make_tonemap_prog(pr);
     // (ray traced reflections: the lit scene of this frame, kept for the next frame's rays to take colours from, once
     //  the draw that composites it into the final image comes)
@@ -9966,7 +7952,7 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
     scene_post(pr, r);
-    if (pr->hdr && (vk_hdr_game_enabled() || !g_settings.tone_mapper)) pr = pr->hdr;  // (the game's tonemap draw: HDR or tone mapper off)
+    if (pr->hdr && (vk_hdr_game_enabled() || !g_settings.tone_mapper || bloom_needs_shader)) pr = pr->hdr;  // (the game's tonemap draw: HDR, tone mapper off, or adjustable bloom)
     fg_draw(pr, r);
     snap_reason = "draw-depthwrite";
     if (st.rt.depth && st.ds[0] && st.ds[1]) snapshots_invalidate(st.rt.depth);
@@ -10288,7 +8274,7 @@ static void draw_(CmdRec *r, bool indexed) {
     // Map zoom blur off: on a zoom the map's terrain capture (2250x1080) fades the old level's tiles out and the new
     // level's in (fs 10e88719ecc264ca, alpha-blended), over the coarsest level magnified many times: the blur seen in
     // the zoom. Those tiles are drawn opaque instead (colour only; the capture's alpha is left as it is).
-    if (!g_settings.map_zoom_blur && g_cur_fs_hash == UINT64_C(0x10e88719ecc264ca) && st.rt.color[0] &&
+    if (!zoom_blur && g_cur_fs_hash == UINT64_C(0x10e88719ecc264ca) && st.rt.color[0] &&
         st.rt.color[0]->target == 1 && st.rt.color[0]->width == 2250 && st.rt.color[0]->height == 1080) {
         k.s.blend_on &= (uint8_t)~1u;
         k.s.write_mask[0] &= 0x7;
@@ -11152,23 +9138,131 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
 // Post image `i` at w x h in format f (kept until the size or format changes). 0, 1: SMAA edges / weights, 2: SMAA
 // output, 3, 4: FSR EASU / RCAS of the presented image; 5, 6: FSR EASU / RCAS of the 3D scene, 7: its CAS
 // sharpening (scene_post), 32: its colour grading, 33: the map background before cursor UI, 34: its DLSS output,
-// 35: DLSS's motion vectors (dlss_scene).
-enum { POST_IMAGES = 38 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
+// 35: DLSS's motion vectors (dlss_scene); Mirrored world's flipped copies: 38 the scene's (scene_post), 41 the world
+// map's, 42 the minimap's (map_mirror_image), 39 / 40 the map zoom blur's and frame generation's (map_blur_mirror,
+// vk_fg_generate), 43 / 44 the pause menu without and with Link (pause_link_mirror).
+enum { POST_IMAGES = 45 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
                             //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa; 36-37 GTAO)
 static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
 static TexBackend *post_image(int i, uint32_t w, uint32_t h, VkFormat f) { return post_image_ex(i, w, h, f, 0); }
+// Gameplay > Mirrored world: whether a mirrored blit can read and write image `b` (one sample, colour, a format the
+// GPU blits from and to)
+static bool mirror_blit_ok(const TexBackend *b) {
+    if (!b || !b->image || b->samples != 1 || b->aspect != VK_IMAGE_ASPECT_COLOR_BIT) return false;
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
+    VkFormatFeatureFlags blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    return (fp.optimalTilingFeatures & blit) == blit;
+}
+// ... and that blit: all of `src` onto all of `dst`, left and right swapped (both in the general layout, outside a pass)
+static void mirror_blit(VkCommandBuffer cb, const TexBackend *src, const TexBackend *dst) {
+    vk_full_barrier(cb);
+    int32_t sw = (int32_t)src->width, sh = (int32_t)src->height, dw = (int32_t)dst->width, dh = (int32_t)dst->height;
+    VkImageBlit flip = {
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .srcOffsets = {{sw, 0, 0}, {0, sh, 1}},  // (x reversed: the blit mirrors)
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .dstOffsets = {{0, 0, 0}, {dw, dh, 1}}
+    };
+    rec_CmdBlitImage(cb, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &flip, VK_FILTER_NEAREST);
+    vk_full_barrier(cb);
+}
+// Image `b` flipped left to right in place, through post image `slot` (the mirrored blit there, copied back): about
+// its centre, where the map's 16:9 layout is centred at every window shape (the minimap's capture: where Link is).
+// False: left as it was.
+static bool map_mirror_image(TexBackend *b, int slot) {
+    if (!mirror_blit_ok(b)) return false;
+    vk_end_pass();
+    TexBackend *m = post_image_ex(slot, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    if (!m) return false;
+    VkCommandBuffer cb = vk_cmd();
+    mirror_blit(cb, b, m);
+    VkImageCopy back = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                        .extent = {b->width, b->height, 1}};
+    rec_CmdCopyImage(cb, m->image, VK_IMAGE_LAYOUT_GENERAL, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &back);
+    vk_full_barrier(cb);
+    vk_dyn_forget();
+    return true;
+}
+
+// Gameplay > Mirrored world, the pause menu: Link's model there is a scene of its own (G-buffer, light, bloom) over a copy
+// of the menu's background, put back into the final image by one full-screen draw (with the scene's depth bound) before
+// any of the menu's panes. The background is the world's last picture, flipped already, and the panes aren't flipped, so
+// only he is: the image is kept before that draw, and at the next one he is drawn again over it, flipped about the
+// image's middle (pause_link.frag): the game was made to draw him as far to the other side (rt_persp_offset), so he lands
+// in his own place on every window, with nothing of what he holds missing. That draw is told by both images' format (the
+// scene's own full-screen passes use others). Not a scene_composite: its source is not at the scene's resolution.
+static void pause_link_copy(VkCommandBuffer cb, const TexBackend *from, const TexBackend *to) {
+    VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                     .extent = {from->width, from->height, 1}};
+    vk_full_barrier(cb);
+    rec_CmdCopyImage(cb, from->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    vk_full_barrier(cb);
+}
+static void post_pass(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, TexBackend *dst, const float pc[8],
+                      bool clear);
+static void pause_link_mirror(Prog *pr, CmdRec *r) {
+    static uint64_t frame = UINT64_MAX;  // (the frame the background was kept in, the model's draw just made)
+    static TexBackend *image, *depth;
+    if (frame != UINT64_MAX) {
+        bool now = frame == renderer_present_count();
+        frame = UINT64_MAX;
+        TexBackend *bg = now ? post_image_ex(43, image->width, image->height, image->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT) : NULL;
+        TexBackend *all = bg ? post_image_ex(44, image->width, image->height, image->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT) : NULL;
+        if (all) {
+            vk_end_pass();
+            VkCommandBuffer cb = vk_cmd();
+            pause_link_copy(cb, image, all);
+            static const VkComponentMapping id = {0};
+            VkImageView src[3] = {post_view(all), post_view(bg),
+                                  vk_image_view(depth, VK_IMAGE_VIEW_TYPE_2D, depth->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT)};
+            const float pc[8] = {0, 0, 0, 0, (float)image->width, (float)image->height, 0, 0};
+            post_pass(cb, "pause_link.frag", src, 3, image, pc, false);
+            vk_full_barrier(cb);
+            vk_dyn_forget();
+            st.rt_dirty = true;
+        }
+    }
+    if (!rt_mirror() || !rt_pause_link_flipped() || r->x[2] > 6 || st.rt.ncolor != 1 || !st.rt.depth) return;
+    NvnTexture *rt = st.rt.color[0];
+    if (!rt || rt->target != 1 || rt->width != 1920 || rt->height != 1080 || rt->format != 0x3d || vk_texture_scale_group(rt) != RS_OUT ||
+        st.viewport[0][2] < 1920 || pr->fi->ntex != 1) return;
+    NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
+    if (!t || t == rt || t->addr == rt->addr || t->width != 1920 || t->height != 1080 || t->format != 0x3d) return;
+    TexBackend *b = vk_tex(rt, true), *d = vk_tex(st.rt.depth, true);
+    if (!b || !b->image || b->samples != 1 || !d || !d->image || d->samples != 1 || !(d->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) return;
+    vk_end_pass();
+    TexBackend *bg = post_image_ex(43, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    if (!bg) return;
+    pause_link_copy(vk_cmd(), b, bg);
+    st.rt_dirty = true;
+    image = b, depth = d, frame = renderer_present_count();
+}
+
 // Keep the map's decorative refraction separate from its interactive UI.
 // The 830x160 caption capture precedes the cursor's arrows and text. At that
 // point the main target still contains only the map and its world markers.
-static void map_background_before_cursor(void) {
+// Gameplay > Mirrored world: AppMap's terrain quad (terrain: fs c94630386244616e
+// drawing the 2250x1080 picture) is the first thing on the main target. At the
+// next draw, before any icon, label or the cursor, the target is flipped so the
+// terrain matches the mirrored world; what is drawn over it stays unflipped (its
+// markers moved to their mirrored places instead: hud_patch, HUD_MAP), and the
+// caption capture below already sees the flipped map.
+static void map_background_before_cursor(bool terrain) {
     uint64_t frame = renderer_present_count();
     if (!g_site.pause_state || LD32(g_site.pause_state) != 2) {
         map_background_target = NULL; map_background_main_frame = map_background_frame = UINT64_MAX;
+        map_mirror_target = NULL; map_mirror_frame = map_mirrored_frame = UINT64_MAX;
         return;
+    }
+    if (!terrain && map_mirror_frame == frame) {
+        map_mirror_frame = UINT64_MAX;  // (tried once: later draws are over the terrain)
+        if (map_mirror_image(map_mirror_target->backend, 41)) map_mirrored_frame = frame;
     }
     NvnTexture *rt = st.rt.ncolor == 1 ? st.rt.color[0] : NULL;
     if (!rt) return;
     if (rt->width == 1920 && rt->height == 1080 && rt->backend) {
+        if (terrain && rt_mirror()) { map_mirror_target = rt; map_mirror_frame = frame; }
         map_background_target = rt; map_background_main_frame = frame; return;
     }
     if (rt->width != 830 || rt->height != 160 || !map_background_target ||
@@ -11674,10 +9768,11 @@ static void scene_post(Prog *pr, CmdRec *r) {
         grade_frame = renderer_present_count();
         grade = grade_wanted(&lut, gpc);
     }
+    bool mirror = rt_mirror();
     bool fsr3 = fsr_on && rt_fsr3() && mvec_enabled();  // (FSR 3 / 4: their own sharpening, RCAS, in place of CAS)
     bool xess = fsr_on && rt_xess() && mvec_enabled();  // (XeSS: the same inputs, its own anti-aliasing)
     if (!fsr3 && !xess && !dlss) rt_jitter_set_phases(8);  // (theirs: set by fsr3_scene, dlss_scene)
-    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao) return;
+    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao && !mirror) return;
     NvnTexture *t = scene_composite(pr, r), *rt = st.rt.ncolor ? st.rt.color[0] : NULL;
     if (!t) return;
     const float *vp = st.viewport[0];
@@ -11702,7 +9797,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
         TexBackend *ao_db = NULL;
         float ao_inv_proj[16], ao_near = 0, ao_far = 0;
         bool ao_ok = ao && scene_camera_and_depth(b->width, b->height, &ao_db, ao_inv_proj, &ao_near, &ao_far);
-        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok) return;
+        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok && !mirror) return;
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return;
@@ -11743,7 +9838,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
             out = f3;
             w = ow; h = oh;
             up = cas = false;
-        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok) {
+        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok && !mirror) {
             // (xess is not in this test: when it is the mode in use, frs3_scene returning nothing means the frame had
             // no motion vectors yet - the first one after switching to it - and the game's own composite is drawn
             // instead. Leaving the function here with no output image set crashed on the next draw that sampled the
@@ -11789,6 +9884,19 @@ static void scene_post(Prog *pr, CmdRec *r) {
             post_pass(cb, taa ? "rcas.frag" : "cas.frag", ci, 1, c, pc, false);
             out = c;
         }
+        // Mirrored world: the finished scene flipped left to right, a mirrored blit into post image 38. Last, so that
+        // TAA, DLSS, FSR 3 / 4 and XeSS take the game's unflipped scene with its unflipped depth and motion vectors and
+        // keep their history as it is (the game's target and the upscalers' outputs left as they are). A format the GPU
+        // can't blit: the scene unflipped, this frame.
+        if (mirror) {
+            TexBackend *from = out ? out : in;
+            TexBackend *m = post_image_ex(38, w, h, from->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            if (m && mirror_blit_ok(from) && mirror_blit_ok(m)) {
+                gp_mark(cb, "mirrored world");
+                mirror_blit(cb, from, m);
+                out = m;
+            }
+        }
         vk_full_barrier(cb);
         {   // (debug) SAVAGEWIND_SCENE_POST_DUMP=<frame> (counted as SAVAGEWIND_SHOT_AT): that frame's scene, its EASU
             // and its RCAS output
@@ -11814,11 +9922,14 @@ static void scene_post(Prog *pr, CmdRec *r) {
         static uint32_t lw, lh, low, loh;
         static int lcas = -1, lgrade = -1;
         static bool ltaa, lf3;
+        static int lups = -1;  // (FSR 3, FSR 4 and XeSS all go through f3: a switch between them at one size is logged too, #1610)
+        int ups = f3 ? (int)g_settings.upscaler : -1;
         if (b->width != lw || b->height != lh || w != low || h != loh || g_settings.sharpening != lcas || !!taa != ltaa ||
-            !!f3 != lf3 || grade != lgrade)
+            !!f3 != lf3 || grade != lgrade || ups != lups)
             LOG("[post] scene %ux%u%s%s%s%s -> %ux%u%s (format %d)\n", b->width, b->height, grade ? " graded" : "",
-                taa ? " taa" : "", dlss ? " dlss" : up ? " fsr1" : "", f3 ? " fsr3" : "", w, h, cas ? taa ? " rcas" : " cas" : "", b->format);
-        lw = b->width; lh = b->height; low = w; loh = h; lcas = g_settings.sharpening; ltaa = !!taa; lf3 = !!f3; lgrade = grade;
+                taa ? " taa" : "", dlss ? " dlss" : up ? " fsr1" : "",
+                !f3 ? "" : ups == UPSCALE_FSR4 ? " fsr4" : ups == UPSCALE_XESS ? " xess" : " fsr3", w, h, cas ? taa ? " rcas" : " cas" : "", b->format);
+        lw = b->width; lh = b->height; low = w; loh = h; lcas = g_settings.sharpening; ltaa = !!taa; lf3 = !!f3; lgrade = grade; lups = ups;
         return;
     }
 }
@@ -11860,7 +9971,8 @@ static struct {
 // Its own images (with storage use, which post_image's lack): 0 the HUD-less copy, 1 motion vectors, 2..4 the
 // interpolated frames (DLSS's multi frame generation: up to 3)
 static TexBackend *fg_image(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage) {
-    static TexBackend img[5];
+    static TexBackend img[7];  // (0 the HUD-less copy, 1 the camera's motion vectors, 2-4 the generated frames, 5 / 6 the
+                               //  final and HUD-less images unflipped with Mirrored world: vk_fg_generate)
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h || d->format != f)) {
         vk_views_forget(d);
@@ -12205,13 +10317,30 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
             int n = dlss ? frame_gen_mult(FG_DLSS) - 1 : 1;
             TexBackend *outs[3];
             for (int k = 0; k < n; k++)
-                outs[k] = fg_image(2 + k, b->width, b->height, unorm_of(b->format), VK_IMAGE_USAGE_STORAGE_BIT);
+                outs[k] = fg_image(2 + k, b->width, b->height, unorm_of(b->format),
+                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
             TexBackend *o = outs[0];
+            // Mirrored world: the final and HUD-less images are flipped (scene_post, after the upscalers), the scene's
+            // depth, the motion vectors and the camera aren't. Generation runs on copies of the two flipped back (fg
+            // images 5 and 6, a mirrored blit each), all of it as the game made it, and what it makes is flipped after
+            // (mirrored): no motion vector or matrix changes. A format the GPU can't blit: generated as it was.
+            TexBackend *color = b, *hudless = hl;
+            bool mirrored = false;
+            if (rt_mirror()) {
+                TexBackend *uc = fg_image(5, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                TexBackend *uh = fg_image(6, hl->width, hl->height, hl->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                if (mirror_blit_ok(b) && mirror_blit_ok(uc) && mirror_blit_ok(hl) && mirror_blit_ok(uh)) {
+                    gp_mark(cb, "frame generation: mirrored world, inputs unflipped");
+                    mirror_blit(cb, b, uc);
+                    mirror_blit(cb, hl, uh);
+                    color = uc, hudless = uh, mirrored = true;
+                }
+            }
             FgConfig cfg = {b->width, b->height, db->width, db->height, unorm_of(b->format), unorm_of(hl->format), false};
             static int dbg = -1;
             if (dbg < 0) dbg = getenv("SAVAGEWIND_FG_DEBUG_VIEW") != NULL;
-            FgFrame f = {.color = {b->image, unorm_of(b->format), b->width, b->height},
-                         .hudless = {hl->image, unorm_of(hl->format), hl->width, hl->height},
+            FgFrame f = {.color = {color->image, unorm_of(color->format), color->width, color->height},
+                         .hudless = {hudless->image, unorm_of(hudless->format), hudless->width, hudless->height},
                          .depth = {db->image, db->format, db->width, db->height},
                          .motion = {mv->image, mv->format, mv->width, mv->height},
                          .out = {o->image, o->format, o->width, o->height},
@@ -12233,10 +10362,11 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
             if (test == 2) {
                 outs[0] = hl, n = 1;
                 ok = true;
+                mirrored = false;  // (hl itself, flipped already)
             } else if (dlss) {
                 // NVIDIA DLSS Frame Generation (dlss.c): the same inputs, and the camera's matrices. NGX records into cb
                 // on the recorder thread, in its turn, as FidelityFX does below (dlss.c dlssg_run)
-                DlssgFrame d = {.color = b, .hudless = hl, .view_format = unorm_of(b->format), .depth = db, .motion = mv,
+                DlssgFrame d = {.color = color, .hudless = hudless, .view_format = unorm_of(b->format), .depth = db, .motion = mv,
                                 .out = {outs[0], outs[n > 1 ? 1 : 0], outs[n > 2 ? 2 : 0]}, .count = n,
                                 .ysign = fg_ysign(), .gl_depth = nvn_depth_mode() == 0, .near_ = f.near_, .far_ = f.far_, .fovy = f.fovy,
                                 .reset = reset};
@@ -12258,6 +10388,11 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                 ok = true;
             }
             vk_full_barrier(cb);
+            if (ok && mirrored) {  // (in place, through post image 40: the frames generated unflipped, as presented)
+                gp_mark(cb, "frame generation: mirrored world, outputs flipped");
+                for (int k = 0; k < n; k++) map_mirror_image(outs[k], 40);
+                cb = vk_cmd();
+            }
             gp_mark(cb, "frame generation: done");
             vk_dyn_forget();
             if (ok) {
@@ -13076,6 +11211,7 @@ static void exec_list(uint64_t handle, int depth) {
             marker_pane_x = 0, marker_on_screen = false;  // (a layout's own scope: no pane's offset of another layout)
             if (r->x[0]) hud_scope_enter(&hud_scope, (unsigned)r->x[0]);
             else hud_scope_leave(&hud_scope);
+            if (r->x[0] & HUD_MIRROR) hud_mirror_anchor = hud_anchor_float(r->x[1]);
             break;
         case CMD_BIND_PROGRAM: case CMD_BIND_BLEND: case CMD_BIND_CHANNEL_MASK: case CMD_BIND_COLOR: case CMD_BIND_MULTISAMPLE:
         case CMD_BIND_POLYGON: case CMD_BIND_VERTEX_ATTRIB: case CMD_BIND_VERTEX_STREAM: case CMD_SET_RENDER_TARGETS:

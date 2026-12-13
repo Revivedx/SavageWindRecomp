@@ -349,6 +349,10 @@ SITES = [
     # shortening its timers is what used to hide the stamina wheel.
     Site('rune_no_cd_bomb', 'code', '7200001f f8696908 52800a09 9a891149 bc696900 a8c27bfd d65f03c0', 4),
     Site('rune_no_cd_stasis', 'code', 'bd004660 94000000/fc000000 14000000/fc000000 2f00e402 14000000/fc000000', 0),
+    # Master Mode's healing enemies (tools/patches.py _enemy_regen; runtime/assists.c rt_no_enemy_regen): an enemy's
+    # life recovery counts its timer down and heals when it runs out (1.9.0 0x70010cbc5c: b.ls to the heal).
+    Site('enemy_regen', 'code', '1e283800 1e212000 bd000260 54000009/ff00001f 91003260 94000000/fc000000 bd400e60 '
+         '0f016681 1e283800 1e212000 bd000e60 54000008/ff00001f', 3),
     # Cooking's great success (tools/patches.py _cook_great_success; runtime/assists.c rt_cook_great_success): after a
     # cook, the result's bonus check adds up the dish's success rate, rolls a random percentage and takes the bonus
     # when the rate is above it (1.9.0 0x7000cfe9e0: b.gt to the bonus at 0x7000cfea00). With the option on the branch
@@ -645,6 +649,8 @@ SITES = [
     Site('replace_draw_info_reset', 'code', 'a9bd7bfd f9000bf5 a9024ff4 910003fd f9408814 91042013 eb13029f 54000000/ff00001f', 0),
     Site('actor_link_copy', 'code', 'a9be7bfd a9014ff4 910003fd f9400434 aa0003f3 b5000014/ff00001f aa1f03f4 aa1303e0', 0),
     Site('replace_interaction_target', 'code', 'b5000001/ff00001f 2a1f03e0 d65f03c0 a9be7bfd f9000bf3 910003fd aa0103f3 2a1f03e1', 0),
+    # (the same function past its null check: runtime/quick_replace.c rt_quick_replace_target, #1638)
+    Site('replace_target_gate', 'code', 'b5000001/ff00001f 2a1f03e0 d65f03c0 a9be7bfd f9000bf3 910003fd aa0103f3 2a1f03e1', 3),
     Site('actor_link_assign', 'code', 'a9be7bfd a9014ff4 910003fd aa0003f3 f9400400 aa0103f4 b4000000/ff00001f 39400268', 0),
     Site('replace_card_prepare', 'code', 'a9be7bfd a9014ff4 910003fd aa0103f3 aa0003f4 52800160 aa1f03e1 94000000/fc000000', 0),
     Site('replace_card_close', 'code', '90000008/9f00001f 91000108/ffc003ff f9400108 b9402909 f9401908 71002d3f 52800b09 9a9f8129 f8696900 b4000000/ff00001f f9400008 12800001', 0),
@@ -666,6 +672,8 @@ SITES = [
     Site('replace_popup', 'code', 'd10103ff a9027bfd f9001bf3 910083fd b9400028 71001d1f 54000000/ff00001f 7100191f', 0),
     Site('replace_item_popup', 'code', 'f9400408 39400108 34000008/ff00001f d10103ff a9017bfd a90257f6 a9034ff4 910043fd', 0),
     Site('replace_receive', 'code', 'd106c3ff a9167bfd f900bbfc a9185ff8 a91957f6 a91a4ff4 910583fd 90000008/9f00001f', 0),
+    # (every event flow the game loads, as it fixes its pointers up: runtime/event_flow.c rt_event_flow)
+    Site('event_flow', 'code', 'a9be7bfd f9000bf3 910003fd aa0003f3 94000000/fc000000 37000000/fff8001f aa1303e0 94000000/fc000000 94000000/fc000000 aa1303e0 52800021 94000000/fc000000', 0),
     Site('replace_card_close_gate', 'code', 'd100c3ff a9017bfd a9024ff4 910043fd aa0003f4 b940c000 2a0103f3 94000000/fc000000', 0),
     Site('replace_card_action', 'code', 'd10243ff a9067bfd f9003bf5 a9084ff4 910183fd f9400008 aa0003f3 f9401508', 0),
     Site('replace_chest_update', 'code', 'd101c3ff a9037bfd a9045ff8 a90557f6 a9064ff4 9100c3fd 90000017/9f00001f 90000008/9f00001f 91000108/ffc003ff f94002f7/ffc003ff 910023e1', 0),
@@ -781,7 +789,9 @@ OPTIONAL_GROUPS = [
      'replace_chest_update', 'replace_query', 'replace_toast_update', 'replace_pane_draw', 'replace_anim_advance',
      'replace_ui_draw', 'replace_tick_call', 'replace_fill_call', 'replace_chest_return', 'replace_query_return',
      'replace_toast_return', 'replace_toast_tail_a', 'replace_toast_tail_b', 'replace_ui_draw_native',
-     'replace_full_info_call'),
+     'replace_full_info_call', 'replace_target_gate'),
+    ('event_flow',),  # (without it: the chest's selector comes first, and fast travel keeps its animation)
+    ('enemy_regen',),
     ('quick_drop_tick', 'quick_drop_actor_call', 'player_drop_forbidden', 'actor_info_lookup',
      'actor_info_has_tag', 'pouch_discard', 'player_equipment', 'pouch_default_name',
      'player_schedule_equip', 'pouch_equipped_snapshot', 'actor_index_assign', 'actor_index_resolve',
@@ -877,6 +887,7 @@ KNOWN = {
         'replace_draw_info_reset': 0x7000f60944,
         'actor_link_copy': 0x7001070ce0,
         'replace_interaction_target': 0x70010d544c,
+        'replace_target_gate': 0x70010d5458,
         'actor_link_assign': 0x700112649c,
         'replace_card_prepare': 0x70013e942c,
         'replace_card_close': 0x70013e99c4,
@@ -1076,6 +1087,8 @@ KNOWN = {
         'rune_no_cd_bomb': 0x7000cc12b8,
         'rune_no_cd_stasis': 0x7000b3d300,
         'cook_great_success': 0x7000cfe9e0,
+        'event_flow': 0x70000a57a0,
+        'enemy_regen': 0x70010cbc5c,
         'cam_stick': 0x7000d57fe0,
         'cam_stick_end': 0x7000d5801c,
         'horse_cam_lr': 0x7000c29000,

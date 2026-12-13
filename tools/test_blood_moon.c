@@ -15,6 +15,8 @@ bool framepace_title_ui(void) { return title; }
 bool framepace_loading_ui(void) { return false; }
 bool framepace_paused(void) { return false; }
 bool framepace_in_event(void) { return false; }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 int main(void) {
     uint32_t code[128] = {0};

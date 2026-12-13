@@ -59,10 +59,18 @@ typedef uint32_t __attribute__((aligned(1), may_alias)) u32u;
 typedef uint64_t __attribute__((aligned(1), may_alias)) u64u;
 typedef uint8_t __attribute__((may_alias)) u8a;
 
-// Function-entry profiler (runtime/fnprof.c, SAVAGEWIND_FNPROF): one predictable branch per call when off.
-extern volatile int g_fnprof;
-void fnprof_hit(uint64_t addr, uint64_t lr, uint64_t x0);
-#define FN_ENTER(a) do { if (__builtin_expect(g_fnprof, 0)) fnprof_hit(a, c->x[30], c->x[0]); } while (0)
+// Function entries: the profiler (runtime/fnprof.c, SAVAGEWIND_FNPROF) and the hooks of code mods (runtime/codemods.c).
+// One predictable branch per call when both are off. With code mods on, g_fnhook (a byte per 4-byte address, modulo its
+// size) picks out the few functions to look up; fnprof_hit returns 1 when a hook ran in the function's place.
+extern volatile int g_fnprof;  // FNPROF_*
+#define FNPROF_PROFILE 1
+#define FNPROF_HOOKS 2
+#define FNHOOK_SIZE 0x10000
+extern uint8_t g_fnhook[FNHOOK_SIZE];
+int fnprof_hit(Cpu *c, uint64_t addr);
+#define FN_ENTER(a) do { \
+    if (__builtin_expect(g_fnprof, 0) && g_fnhook[((a) >> 2) & (FNHOOK_SIZE - 1)] && fnprof_hit(c, a)) return; \
+} while (0)
 
 #define LD8(a)  (*(const u8a *)(uintptr_t)(a))
 #define LD16(a) (*(const u16u *)(uintptr_t)(a))

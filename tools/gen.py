@@ -3,10 +3,14 @@
 Usage: gen.py <name> <nso> <layout.txt> <outdir> [--hle hle_symbols.txt] [--chunk N] [--simd asm|c]
        gen.py layout <exefs> <outdir>
        gen.py all <exefs> <outdir> [--hle hle_symbols.txt] [--simd asm|c]
+       gen.py mod <nso> <base> <outdir> [--hle hle_symbols.txt] [--simd asm|c]
 
 The module's guest address comes from layout.txt, which `gen.py layout` writes (with layout.c) from the exefs
 (tools/layout.py). `all` does that and then generates every module into <outdir>/<name>, with --hle for all of them
 but main (`make gen`).
+
+`mod` generates a code mod's module (runtime/codemods.c) at a guest address, with its own layout.c, for a library of
+its own.
 
 The main module has to be a game version Savage Wind supports (tools/game_sites.py VERSIONS): its sites are looked
 up there, for tools/patches.py and for the runtime (layout.c). --any-version takes any main module whose sites the
@@ -155,6 +159,7 @@ class Module:
         starts = set()
         for a in eh_frame_functions(n):
             starts.add(b + a)
+        starts.update(b + n.dyn[tag] for tag in (12, 13) if tag in n.dyn)  # DT_INIT, DT_FINI
         for name, info, shndx, value, size in n.syms:
             if shndx and (info & 0xF) == 2:
                 starts.add(b + value)
@@ -760,6 +765,8 @@ def discover(m, starts):
     # there instead, a jump table's base: as a boundary it would split the function away from its table.
     def own_label(pc, t):
         f = m.fde(pc)
+        if f is None and m.name == 'mod':  # no unwind info: a switch, based on what follows its `br`
+            return pc < t <= pc + 32 and (m.word(t - 4) & 0xFFFFFC1F) == 0xD61F0000
         return f is not None and f[0] < t < f[1]
 
     adrp_regs = {}
@@ -949,6 +956,11 @@ def main():
                     args.hle = hle if n != 'main' else None
                     generate(n, os.path.join(exefs, n), base, os.path.join(outdir, n), args,
                              sites if n == 'main' else None)
+            return
+        if args.name == 'mod':
+            h, base, outdir = header(args.input), int(args.paths[0], 16), args.paths[1]
+            layout.write([('mod', base, layout.image_size(h), h['build_id'])], outdir)
+            generate('mod', args.input, base, outdir, args)
             return
         lay = {n: (b, i) for n, b, s, i in layout.read(args.paths[0])}
         if args.name not in lay:

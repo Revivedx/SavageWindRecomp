@@ -46,6 +46,8 @@ KSharedMem *kernel_create_shared_memory(uint64_t size, void (*on_map)(KSharedMem
 }
 KEvent *kernel_create_event_pair(uint32_t *w, uint32_t *r) { (void)w; (void)r; abort(); }
 const char *language_text_code(void) { return "en-US"; }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 static IpcResp command(uint32_t cmd, const void *data, uint32_t size) {
     IpcReq req = {.cmd = cmd, .data = data, .data_size = size};

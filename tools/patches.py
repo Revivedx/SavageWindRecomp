@@ -214,12 +214,24 @@ def _replace_receive(gen, a):
     return _replace_gate(gen, a, _sub_sp(0x1b0), 'rt_quick_replace_receive', 'c->sp -= 0x1b0;')
 
 
+def _event_flow(gen, a):
+    assert _word(gen, a) == 0xa9be7bfd, hex(_word(gen, a))  # stp x29, x30, [sp, #-0x20]!
+    return ('{ extern void rt_event_flow(Cpu *); rt_event_flow(c); '
+            'ST64(c->sp - 0x20, c->x[29]); ST64(c->sp - 0x18, c->x[30]); c->sp -= 0x20; }')
+
+
 def _replace_card_close(gen, a):
     return _replace_gate(gen, a, _sub_sp(0x30), 'rt_quick_replace_card_close', 'c->sp -= 0x30;')
 
 
 def _replace_card_action(gen, a):
     return _replace_gate(gen, a, _sub_sp(0x90), 'rt_quick_replace_card_action', 'c->sp -= 0x90;')
+
+
+def _replace_target(gen, a):
+    # The interaction target's query, past its null check: stp x29, x30, [sp, #-0x20]!
+    return _replace_gate(gen, a, 0xa9be7bfd, 'rt_quick_replace_target',
+                         'ST64(c->sp - 0x20, c->x[29]); ST64(c->sp - 0x18, c->x[30]); c->sp -= 0x20;')
 
 
 def _replace_pane(gen, a):
@@ -1125,6 +1137,16 @@ def _rune_no_cd_stasis(gen, a):
             f'  /* {a:#x}: str s0, [x19, #0x44] (rune cooldown reset: stasis) */')
 
 
+def _enemy_regen(gen, a):
+    # Master Mode's enemies: the time left before the next heal ran out (runtime/assists.c rt_no_enemy_regen)
+    w = _word(gen, a)
+    assert (w & 0xff00001f) == 0x54000009, hex(w)  # b.ls
+    target = gen.lift(a).target
+    return ('{ extern int rt_no_enemy_regen(void); '
+            f'if (COND_LS(c) && !rt_no_enemy_regen()) goto L_{target:x}; }}'
+            f'  /* {a:#x}: b.ls {target:#x} (an enemy heals) */')
+
+
 def _cook_great_success(gen, a):
     # The cook result's random bonus check: the dish's success rate (w22) against a random percentage (w8), and when
     # the rate is above it the branch goes to the bonus, which sets the result's great-success flag and adds the
@@ -1907,6 +1929,7 @@ PATCHES = {
     'rune_no_cd_bomb': _rune_no_cd_bomb,
     'rune_no_cd_stasis': _rune_no_cd_stasis,
     'cook_great_success': _cook_great_success,
+    'enemy_regen': _enemy_regen,
     'ui_layout_draw': _ui_layout_draw,
     'ui_layout_pane': _ui_layout_pane,
     'replace_tick_call': _replace_tick_call,
@@ -1915,6 +1938,8 @@ PATCHES = {
     'replace_popup': _replace_popup,
     'replace_item_popup': _replace_item_popup,
     'replace_receive': _replace_receive,
+    'replace_target_gate': _replace_target,
+    'event_flow': _event_flow,
     'replace_card_close_gate': _replace_card_close,
     'replace_card_action': _replace_card_action,
     'replace_pane_draw': _replace_pane,

@@ -38,6 +38,8 @@ void plat_sleep_until_ns(uint64_t t) {
         nanosleep(&ts, NULL);
     }
 }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 static int failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL line %d: %s  ", __LINE__, #c); printf(__VA_ARGS__); printf("\n"); } } while (0)

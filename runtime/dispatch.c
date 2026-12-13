@@ -1,17 +1,19 @@
 // Guest address -> recompiled function lookup, and host (HLE) function registry.
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+#include "codemods.h"
 #include "control_mem.h"
 #include "gamelib.h"
 #include "hle.h"
 #include "kernel.h"
 
 typedef struct { const uint64_t *addrs; const GuestFn *fns; uint64_t count, lo, hi; } FnTable;
-static FnTable tables[MAX_MODULES];  // one per module of the game code (runtime/gamelib.h)
+static FnTable tables[MAX_MODULES + MAX_CODE_MODS];  // one per module of the game code (runtime/gamelib.h) and code mod
 static int ntables;
 
 // HLE stubs live at fake addresses HLE_BASE + 16*i
@@ -116,6 +118,11 @@ void dispatch_init(void) {  // (after gamelib_load)
         uint64_t n = *m->count;
         if (n) tables[ntables++] = (FnTable){m->addrs, m->fns, n, m->addrs[0], m->addrs[n - 1]};
     }
+    const GameLibModule *m;
+    for (int i = 0; codemods_get(i, NULL, NULL, &m); i++) {
+        uint64_t n = *m->count;
+        if (n) tables[ntables++] = (FnTable){m->addrs, m->fns, n, m->addrs[0], m->addrs[n - 1]};
+    }
 }
 
 GuestFn dispatch_lookup(uint64_t addr) {
@@ -189,7 +196,8 @@ static inline __attribute__((always_inline)) GuestFn dispatch_resolve(Cpu *c, in
     }
     for (int i = 0; i < override_count; i++)
         if (overrides[i].addr == pc) return overrides[i].fn;
-    GuestFn f = dispatch_lookup(pc);
+    GuestFn f = codemods_resolve(pc);  // (a hook's way back to the function it took over)
+    if (!f) f = dispatch_lookup(pc);
     if (!f) {
         uint64_t off;
         const char *s = loader_symbol_at(c->x[30], &off);
@@ -324,7 +332,21 @@ void rt_log_capped(void) {
                     "still come through\n", (unsigned long long)(RT_LOG_CAP >> 20));
 }
 
-void rt_fatal_trace(void) {
+static void fatal_claim(void) {
+    static atomic_flag reporting = ATOMIC_FLAG_INIT;
+    static __thread volatile sig_atomic_t entered;
+    // Mark entry before claiming: a fault during the claim must not park this thread behind itself.
+    if (entered) { signal(SIGABRT, SIG_DFL); abort(); }
+    entered = 1;
+    if (atomic_flag_test_and_set(&reporting)) {
+        fprintf(stderr, "FATAL: another fault on thread %llu while reporting the first one\n",
+                (unsigned long long)(uintptr_t)pthread_self());
+        for (;;) plat_wait_until_ns(plat_now_ns() + 1000000000ull);
+    }
+}
+
+static void fatal_trace(void) __attribute__((noreturn));
+static void fatal_trace(void) {
     fprintf(stderr, "host backtrace (guest functions are f_<addr>):\n");
     plat_print_backtrace();
     if (rt_crash_note) rt_crash_note();
@@ -362,10 +384,25 @@ void rt_fatal_trace(void) {
     extern const char *fs_damaged_note(void);  // runtime/services/fs.c (a known bad dump's file read just before)
     const char *damaged = fs_damaged_note();
     if (damaged) fprintf(stderr, "FATAL: %s\n", damaged);  // (the line plat_fatal_notice shows)
+    { extern void gfc_recent_report(void); gfc_recent_report(); }
     plat_fatal_notice();
     // our crash handler also catches SIGABRT: without this abort() re-entered it forever (a 5 GB log)
     signal(SIGABRT, SIG_DFL);
     abort();
+}
+
+void rt_fatal_trace(void) {
+    fatal_claim();
+    fatal_trace();
+}
+
+void rt_fatal(const char *fmt, ...) {
+    fatal_claim();
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fatal_trace();
 }
 
 void rt_udf(Cpu *c, uint64_t pc) {
@@ -507,12 +544,13 @@ bool rt_fault_watch(uint64_t fa, uint64_t pc) {
 }
 
 void rt_fault_report(const char *what, uint64_t fa, uint64_t pc, uint64_t lr) {
+    fatal_claim();
     uint64_t po = 0, lo = 0;
     const char *ps = host_sym(pc, &po), *ls = host_sym(lr, &lo);
     fprintf(stderr, "\n*** %s accessing %#llx\n    host pc %llx (%s+%llx)\n    host lr %llx (%s)\n", what,
             (unsigned long long)fa, (unsigned long long)pc, ps ? ps : "?", (unsigned long long)po,
             (unsigned long long)lr, ls ? ls : "?");
-    rt_fatal_trace();
+    fatal_trace();
 }
 
 void crash_handler_install(void) { plat_crash_handler_install(); }

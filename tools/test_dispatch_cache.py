@@ -71,6 +71,8 @@ static __thread int nev;
 static __thread void *tl_last;
 static void evlog(char ch) { if (nev < 15) { ev[nev++] = ch; ev[nev] = 0; } }
 void rt_unwind_point(void) { evlog('U'); }
+GuestFn codemods_resolve(uint64_t pc) { (void)pc; return NULL; }  // (no code mods here)
+bool codemods_get(int i, const char **name, const char **nso, const GameLibModule **m) { (void)i, (void)name, (void)nso, (void)m; return false; }
 void kernel_preempt(KThread *t) { evlog('P'); g_core_best_wait[t->core_held].v = 1000; }
 static uint32_t nmod = 1;
 static uint64_t gcount = NGUEST;
@@ -290,7 +292,7 @@ int main(int argc, char **argv) {
 }
 '''
 
-UNREACHED = ['control_mem_peek', 'fs_recent_files', 'kernel_current_cpu', 'kernel_current_thread_handle',
+UNREACHED = ['fs_damaged_note', 'control_mem_peek', 'fs_recent_files', 'kernel_current_cpu', 'kernel_current_thread_handle',
              'kernel_log_guest_chain', 'loader_find_symbol', 'loader_symbol_at', 'plat_commit',
              'plat_crash_handler_install', 'plat_fatal_notice', 'plat_now_ns', 'plat_print_backtrace', 'plat_protect',
              'plat_symbol']

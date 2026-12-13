@@ -15,6 +15,8 @@ float winsize_refresh_rate(void) { return 0; }
 bool framepace_dialogue_ui(void) { return false; }  // (act_poll's conversation check)
 bool input_cam_live(void) { return false; }
 bool rtr_supported(void) { return false; }  // (settings.c: the ray-traced graphics presets are offered with it)
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 int main(int argc, char **argv) {
     assert(argc == 4 || argc == 5);

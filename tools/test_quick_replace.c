@@ -1074,11 +1074,14 @@ int main(int argc, char **argv) {
         assert(quick_replace_menu(&menu_cpu) && replace_closing && replace_confirmed && drops == 1);
         assert(!mouse_open); clicks = 0;
         tick_with(0, 0);
-        assert(replace_retry_until == presents + 3 && LD64(replace_handle + 8) == actor);
+        // A is held for 3 frames; the weapon stays the target for 5 more, until the game picks it up (#1638).
+        assert(replace_press_until == presents + 3 && replace_retry_until == presents + 8 && LD64(replace_handle + 8) == actor);
         assert(quick_replace_buttons(0x40) == 0x41);
         presents += 3;
         assert(quick_replace_buttons(0x40) == 0x40);
-        unsigned old_releases = releases; tick_with(0, 0);
+        tick_with(0, 0);
+        assert(replace_retry_until == presents + 5 && LD64(replace_handle + 8) == actor);
+        unsigned old_releases = releases; presents += 5; tick_with(0, 0);
         assert(!replace_retry_until && !LD64(replace_handle + 8) && releases == old_releases + 1);
         // Capture another handle to verify cancel release below.
         buttons = 0; replace_popup(&popup); replace_fill(&menu_cpu);
@@ -1375,7 +1378,7 @@ int main(int argc, char **argv) {
             chest_emits_receive = false;
             assert(receive_calls == old_receives + 1 && !replace_resume_chest && !LD64(retained + 8));
         } else {
-            assert(replace_retry_until == presents + 3 && quick_replace_buttons(0) == 1);
+            assert(replace_press_until == presents + 3 && replace_retry_until == presents + 8 && quick_replace_buttons(0) == 1);
             uint64_t retry_block = LD64(replace_ground_index);
             ST32(retry_block + 0x40, LD32(retry_block + 0x40) + 1);
             uint64_t retry_actor_page = actor & ~0xfffull;
@@ -1383,7 +1386,7 @@ int main(int argc, char **argv) {
             assert(quick_replace_buttons(0) == 0); // No stale A before the next guest poll.
             assert(!mprotect((void *)(uintptr_t)retry_actor_page, 0x1000, PROT_READ | PROT_WRITE));
             ST32(retry_block + 0x40, LD32(retry_block + 0x40) - 1);
-            presents += 3; tick_with(0, 0);
+            presents += 8; tick_with(0, 0);
             assert(!replace_retry_until && !LD64(retained + 8));
         }
     }

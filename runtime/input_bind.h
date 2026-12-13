@@ -80,6 +80,7 @@ bool bind_is_default_slot(int dev, int slot);
 #define BIND_CAPTURE_MS 5000
 void bind_capture_begin(int dev, int slot);
 void bind_capture_begin_alt(int dev, int slot, bool alt);
+void bind_capture_begin_whole(int dev, int slot);  // the press moves the input with all its actions (bind_move_whole)
 bool bind_capture_is_alt(void);
 void bind_capture_cancel(void);
 // capturing: dev / slot (else -1), ms left
@@ -131,6 +132,9 @@ void act_set2(int dev, int id, int host);     // secondary binding: ACT_NONE = n
 void bind_set2(int dev, int slot, int host);  // secondary Switch/host binding: -1 (pad) / 0 (key) = none
 #define BIND_HOST_DEFAULT (-100)
 void bind_set1(int dev, int slot, int host);  // main binding of a Switch input: -1 (pad) / 0 (key) = none, BIND_HOST_DEFAULT
+int bind_move_whole(int dev, int slot, int host);  // a Switch input and its actions to another button, the two change places
+bool bind_actions_follow(void);               // every action is on the button of its Switch input
+void bind_actions_follow_now(void);           // put them there
 bool act_is_default(int id);                  // both sides equal their factory defaults
 bool act_hidden(int id);                      // no code reaches it in the game (or only by a computed number): not on the page
 const char *act_name(int id);                 // what the game does with it, or NULL while unknown
