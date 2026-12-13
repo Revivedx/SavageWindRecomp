@@ -51,7 +51,9 @@ ROUTES = [
     ('korok',    '462.6,249.6,-2110.1', 0.0, -8.0, 10.0, None),
 ]
 
-CONTINUE = '150:A:2,170:A:2,190:A:2,210:A:2'  # (SAVAGEWIND_SCRIPT_CLOCK=1: 30ths of a second) title, Continue
+# (SAVAGEWIND_SCRIPT_CLOCK=1: 30ths of a second) title, Continue. With add-on content the game opens its
+# downloaded content notice by itself after the title: B closes it, and B does nothing on the title menu.
+CONTINUE = '165:B:2,190:B:2,215:B:2,250:A:2,270:A:2,290:A:2,310:A:2,330:A:2,350:A:2,370:A:2'
 
 VK_LINE = re.compile(r'^\[vk\] t=([\d.]+) frame (\d+) ([\d.]+) fps max (\d+)ms \((.*)\)\s*$')
 
