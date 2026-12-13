@@ -311,7 +311,7 @@ bool bind_is_default_slot(int dev, int slot) {
 
 // ------------------------------------------------------------------ capture
 static _Atomic int cap_dev = -1, cap_slot = -1;
-static _Atomic bool cap_alt;
+static _Atomic bool cap_alt, cap_whole;
 static _Atomic uint64_t cap_deadline;
 static _Atomic int res_kind, res_dev, res_slot, res_other, res_serial;
 
@@ -326,10 +326,16 @@ void bind_capture_begin_alt(int dev, int slot, bool alt) {
     if (dev == BIND_DEV_ANY && !bind_slot_is_action(slot) && slot >= BIND_KEY_COUNT) return;
     cap_deadline = SDL_GetTicks() + BIND_CAPTURE_MS;
     cap_alt = alt;
+    cap_whole = false;
     cap_slot = slot;
     cap_dev = dev;
 }
 void bind_capture_begin(int dev, int slot) { bind_capture_begin_alt(dev, slot, false); }
+void bind_capture_begin_whole(int dev, int slot) {
+    if (slot < 0 || slot >= BIND_KEY_COUNT) return;
+    bind_capture_begin(dev, slot);
+    cap_whole = true;
+}
 bool bind_capture_is_alt(void) { return cap_dev >= 0 && cap_alt; }
 
 void bind_capture_cancel(void) {
@@ -382,8 +388,75 @@ void bind_set1(int dev, int slot, int host) {
     act_refresh();
 }
 
-// Bind `host` to `slot`. Every input may share its key or button with any other: nothing swaps and nothing else moves.
+// A host button as actions store it: none is ACT_NONE there, -1 / 0 in the Switch layer
+static int act_host(int dev, int host) { return host < 0 || (dev == BIND_DEV_KEY && !host) ? ACT_NONE : host; }
+
+// The Switch input `slot` moved to `host` with everything on it, menus and actions alike (the Controls page's Simple
+// mode): the input and the actions that were on `host` take its old button, as if the two buttons of the controller
+// changed places (#1344, #1024). Moving only the Switch input left every action of the game where it was. Returns the
+// input that gave its button up, or -1.
+int bind_move_whole(int dev, int slot, int host) {
+    if (slot < 0 || slot >= BIND_KEY_COUNT || (dev == BIND_DEV_PAD && !bind_pad_slot(slot))) return -1;
+    int16_t *t = dev == BIND_DEV_PAD ? g_bind_pad : g_bind_key;
+    int16_t *t2 = dev == BIND_DEV_PAD ? g_bind_pad2 : g_bind_key2;
+    const int16_t *a = dev == BIND_DEV_PAD ? g_act_pad : g_act_key, *a2 = dev == BIND_DEV_PAD ? g_act_pad2 : g_act_key2;
+    if (host == BIND_HOST_DEFAULT) host = dev == BIND_DEV_PAD ? k_def_pad[slot] : k_def_key[slot];
+    const int old = t[slot], from = act_host(dev, old), to = act_host(dev, host);
+    if (from == to || to == ACT_NONE) return -1;
+    int other = -1;
+    for (int i = 0; i < BIND_KEY_COUNT; i++) {
+        if (i == slot || (dev == BIND_DEV_PAD && !bind_pad_slot(i)) || !bind_key_same_context(i, slot)) continue;
+        if (t[i] == host) other = i, t[i] = (int16_t)old;
+        if (t2[i] == host) t2[i] = (int16_t)old;
+        else if (from != ACT_NONE && t2[i] == old) t2[i] = (int16_t)host;
+    }
+    if (t2[slot] == host) t2[slot] = (int16_t)old;
+    t[slot] = (int16_t)host;
+    for (int id = 0; id < ACT_COUNT; id++) {
+        if (act_hidden(id)) continue;  // (no row of their own: they go on following their Switch input)
+        const bool mine = from == ACT_NONE ? a[id] == ACT_NONE && act_switch_button(id) == slot : a[id] == from;
+        if (mine) act_set(dev, id, to);
+        else if (a[id] == to) act_set(dev, id, from);
+        if (a2[id] == to) act_set2(dev, id, from);
+        else if (from != ACT_NONE && a2[id] == from) act_set2(dev, id, to);
+    }
+    act_refresh();
+    LOG("[input] %s %s -> %s with its actions%s%s\n", dev == BIND_DEV_PAD ? "controller" : "keyboard", k_names[slot],
+        dev == BIND_DEV_PAD ? k_pad_ini[host] : bind_key_label(host), other >= 0 ? ", swapped with " : "",
+        other >= 0 ? k_names[other] : "");
+    return other;
+}
+
+// Every action on the page is on the button of its Switch input (so the Simple mode says what each button does)
+bool bind_actions_follow(void) {
+    for (int id = 0; id < ACT_COUNT; id++) {
+        const int b = act_switch_button(id);
+        if (act_hidden(id) || b < 0) continue;
+        if (g_act_pad[id] != act_host(BIND_DEV_PAD, g_bind_pad[b]) || g_act_key[id] != act_host(BIND_DEV_KEY, g_bind_key[b]) ||
+            g_act_pad2[id] != act_host(BIND_DEV_PAD, g_bind_pad2[b]) || g_act_key2[id] != act_host(BIND_DEV_KEY, g_bind_key2[b]))
+            return false;
+    }
+    return true;
+}
+void bind_actions_follow_now(void) {
+    for (int id = 0; id < ACT_COUNT; id++) {
+        const int b = act_switch_button(id);
+        if (act_hidden(id) || b < 0) continue;
+        act_set(BIND_DEV_PAD, id, act_host(BIND_DEV_PAD, g_bind_pad[b]));
+        act_set(BIND_DEV_KEY, id, act_host(BIND_DEV_KEY, g_bind_key[b]));
+        act_set2(BIND_DEV_PAD, id, act_host(BIND_DEV_PAD, g_bind_pad2[b]));
+        act_set2(BIND_DEV_KEY, id, act_host(BIND_DEV_KEY, g_bind_key2[b]));
+    }
+}
+
+// Bind `host` to `slot`. Every input may share its key or button with any other: nothing swaps and nothing else moves
+// (only the Controls page's Simple mode moves a whole button, bind_move_whole).
 static void assign(int dev, int slot, int host) {
+    if (cap_whole && !bind_slot_is_action(slot)) {
+        int moved = bind_move_whole(dev, slot, host);
+        result(moved >= 0 ? 2 : 1, dev, slot, moved);
+        return;
+    }
     if (cap_alt) {
         if (bind_slot_is_action(slot)) {
             act_set2(dev, slot - BIND_ACTION, host);
@@ -767,8 +840,14 @@ uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode)) {
 // Swap jump and cancel moves between B and X (#1492)
 static int act_pad_host(int id) {
     int k = g_act_pad[id];
+    const int own = mask_button((k_masks ? k_masks : k_masks_190)[id]);
+    if (a_jump_swap && (own == BIND_B || own == BIND_X) && k == g_bind_pad[own]) {
+        // (the two buttons moved whole, bind_move_whole: the swap is between where they are now)
+        const int to = own == BIND_B ? BIND_X : BIND_B;
+        if (g_act_pad[to == BIND_X ? 2 : ACT_SPRINT] == g_bind_pad[to]) return g_bind_pad[to];
+    }
     if (k == act_default(BIND_DEV_PAD, id)) {
-        int b = mask_button((k_masks ? k_masks : k_masks_190)[id]);
+        int b = own;
         if (a_jump_swap && (b == BIND_B || b == BIND_X)) b = b == BIND_B ? BIND_X : BIND_B;
         if (b >= 0) k = k_def_pad[b];
     }

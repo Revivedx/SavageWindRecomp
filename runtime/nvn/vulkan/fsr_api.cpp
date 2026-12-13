@@ -275,7 +275,8 @@ static bool env_on(const char *name) {
 static bool linear_colour(void) { static int on = -1; if (on < 0) on = env_on("SAVAGEWIND_FSR4_LINEAR"); return on; }
 static bool debug_view(void) { static int on = -1; if (on < 0) on = env_on("SAVAGEWIND_FSR3_VIEW"); return on; }
 
-static bool make_context(const Fsr3Dispatch *d, int major) {
+// (rw x rh -> ow x oh: the largest scene and output the context takes, at least this frame's: fits() below)
+static bool make_context(const Fsr3Dispatch *d, int major, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh) {
     fsr_api_destroy();
     ffxCreateContextDescUpscale cd = {};
     cd.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
@@ -292,8 +293,8 @@ static bool make_context(const Fsr3Dispatch *d, int major) {
         cd.flags |= FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
     }
 #endif
-    cd.maxRenderSize = {d->color.width, d->color.height};
-    cd.maxUpscaleSize = {d->output.width, d->output.height};
+    cd.maxRenderSize = {rw, rh};
+    cd.maxUpscaleSize = {ow, oh};
     cd.fpMessage = message;
     dev_ctx = {d->dev, d->phys, device_proc};
     ffxCreateBackendVKDesc bd = {};
@@ -318,8 +319,7 @@ static bool make_context(const Fsr3Dispatch *d, int major) {
 #endif
     ffxReturnCode_t e = create_context(&ctx, &cd.header, nullptr);
     if (e != FFX_API_RETURN_OK) {
-        LOG("[fsr] FSR %s context %ux%u -> %ux%u: error %u\n", ver_name[major], d->color.width, d->color.height,
-            d->output.width, d->output.height, (unsigned)e);
+        LOG("[fsr] FSR %s context %ux%u -> %ux%u: error %u\n", ver_name[major], rw, rh, ow, oh, (unsigned)e);
         ctx = nullptr;
         return false;
     }
@@ -338,7 +338,7 @@ static bool make_context(const Fsr3Dispatch *d, int major) {
         return false;
     }
 #endif
-    ctx_rw = d->color.width, ctx_rh = d->color.height, ctx_ow = d->output.width, ctx_oh = d->output.height;
+    ctx_rw = rw, ctx_rh = rh, ctx_ow = ow, ctx_oh = oh;
     LOG("[fsr] AMD FSR API context %ux%u -> %ux%u (asked for %s, got %s)\n", ctx_rw, ctx_rh, ctx_ow, ctx_oh,
         major == 4 ? "the newest" : ver_name[major], got);
 #ifndef _WIN32
@@ -378,11 +378,35 @@ extern "C" bool fsr_api_dispatch(const Fsr3Dispatch *d, int major) {
     }
     if (ctx && d->color.format != ctx_format) fsr_api_destroy();  // (HDR turned on or off: another context)
 #endif
-    if ((!ctx || ctx_major != major || d->color.width != ctx_rw || d->color.height != ctx_rh ||
-         d->output.width != ctx_ow || d->output.height != ctx_oh) && !make_context(d, major)) {
-        failed[major] = true;
-        return false;
+    // A context takes any scene and output up to the sizes it was made for (FSR 3.1's renderSize and upscaleSize), so
+    // a smaller frame keeps it: the 16:9 scene of an event on an ultrawide screen, or a lower render scale. Making it
+    // again waited for the GPU to go idle and built FSR 4's pipelines, a stall of up to a second each way at every
+    // item-get or chest event (#1595). A larger frame makes it again at the larger of both sizes, so the two settle.
+    // (fsr4-vk on Linux copies an unread scene format into an image of the context's size: that one keeps exact sizes)
+    bool fits = ctx && ctx_major == major && d->color.width <= ctx_rw && d->color.height <= ctx_rh &&
+                d->output.width <= ctx_ow && d->output.height <= ctx_oh;
+#ifndef _WIN32
+    if (fits && own_colour.image && (d->color.width != ctx_rw || d->color.height != ctx_rh)) fits = false;
+#endif
+    if (!fits) {
+        bool grow = ctx && ctx_major == major;
+        uint32_t rw = grow && ctx_rw > d->color.width ? ctx_rw : d->color.width;
+        uint32_t rh = grow && ctx_rh > d->color.height ? ctx_rh : d->color.height;
+        uint32_t ow = grow && ctx_ow > d->output.width ? ctx_ow : d->output.width;
+        uint32_t oh = grow && ctx_oh > d->output.height ? ctx_oh : d->output.height;
+#ifndef _WIN32
+        if (!reads_colour(d->color.format)) rw = d->color.width, rh = d->color.height;
+#endif
+        if (!make_context(d, major, rw, rh, ow, oh)) {
+            failed[major] = true;
+            return false;
+        }
     }
+    // (another size than the last frame's: its history does not line up with this frame)
+    static uint32_t last_rw, last_rh, last_ow, last_oh;
+    bool resized = d->color.width != last_rw || d->color.height != last_rh || d->output.width != last_ow ||
+                   d->output.height != last_oh;
+    last_rw = d->color.width, last_rh = d->color.height, last_ow = d->output.width, last_oh = d->output.height;
     ffxDispatchDescUpscale dd = {};
     dd.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
     dd.commandList = (void *)d->cb;
@@ -430,7 +454,7 @@ extern "C" bool fsr_api_dispatch(const Fsr3Dispatch *d, int major) {
     dd.sharpness = d->sharpness;
     dd.frameTimeDelta = d->dt_ms;
     dd.preExposure = 1.0f;
-    dd.reset = d->reset;
+    dd.reset = d->reset || resized;
     dd.cameraNear = d->near_;
     dd.cameraFar = d->far_;
     dd.cameraFovAngleVertical = d->fov_y;

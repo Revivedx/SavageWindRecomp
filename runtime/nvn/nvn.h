@@ -182,3 +182,5 @@ bool nvn_ui_scope(uint64_t commands, unsigned kind);
 // speaker's point from the pane's offset off it. A CMD_UI_SCOPE record with this kind; the value in f[0].
 #define NVN_UI_PANE_X 0x80000000u
 bool nvn_ui_pane_x(uint64_t commands, float x, bool screen);  // (screen: placed on the screen, not on the world)
+// ... with a value of the scope's own in the record's x[1] (HUD_MIRROR: its anchor, hud_scale.h hud_anchor_bits)
+bool nvn_ui_scope_at(uint64_t commands, unsigned kind, uint64_t arg);

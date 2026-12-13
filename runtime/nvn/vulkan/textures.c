@@ -195,7 +195,8 @@ static bool format_is_float(VkFormat f) {  // (uncompressed: these can hold NaN 
 //   RS_MAP    AppMap's terrain capture (2250x1080: its 1500x720 layout at 1.5x, exec.c map_capture_patch): RS_OUT's
 //             vertical scale on both axes. At its guest size it held one map texel per 1080p pixel, so at 4K the map
 //             was the 1080p picture stretched 2x. Also the HUD minimap's capture (288x288: its 192x192 pane at 1.5x,
-//             drawn from the map tiles and put through the round mask onto the HUD), for the same reason
+//             drawn from the map tiles and put through the round mask onto the HUD), for the same reason. With Sharper
+//             text, also the layouts' own RGBA8 captures of a pane (tex_scale_group, #1316)
 static float g_rs[4][2] = {{1, 1}, {1, 1}, {1, 1}, {1, 1}};
 static uint32_t g_shadow_size;
 void renderer_get_scale(float *sx, float *sy) { *sx = g_rs[RS_OUT][0]; *sy = g_rs[RS_OUT][1]; }
@@ -258,6 +259,13 @@ static uint8_t tex_scale_group(const NvnTexture *t) {
     if (t->target == 1 && t->width == 2250 && t->height == 1080) return RS_MAP;  // (and its depth target, if any)
     if (t->target == 1 && t->width == 288 && t->height == 288 && t->format == 0x3d) return RS_MAP;  // (the minimap's)
     float a = (float)t->width / (float)t->height;
+    // Gameplay > Sharper text: the layouts' captures (ui2d panes drawn into a target of their own and then onto the
+    // screen: about 40, from 23x15 to 940x180; the map screen draws text into several), RGBA8 render targets of the
+    // pane's size at 1080p. At their guest size their text was drawn at 1080p and stretched, soft next to the text
+    // drawn straight onto the screen at the window's resolution (#1316).
+    if (g_settings.sharper_text && t->target == 1 && t->format == 0x25 && t->flags == 8 && t->depth <= 1 &&
+        t->layout.levels == 1 && (a < 1.74f || a > 1.81f))
+        return RS_MAP;
     if (a < 1.74f || a > 1.81f) return RS_NONE;
     if (t->flags & 1) return RS_OUT;  // NVN_TEXTURE_FLAGS_DISPLAY: the images the game presents
     for (int k = 0; k < 4; k++)       // the final image's 1920x1080 and its halves (rounded either way)

@@ -59,7 +59,7 @@ void vk_hdr_params(VkHdrParams *p) {
     if (vp > 100) vp = 100;
     int bl = g_settings.hdr_bloom;
     if (bl < 0) bl = 0;
-    if (bl > 100) bl = 100;
+    if (bl > 200) bl = 200;
     int ep = g_settings.hdr_exposure;
     if (ep < 50) ep = 50;
     if (ep > 200) ep = 200;
@@ -89,7 +89,7 @@ void vk_hdr_params(VkHdrParams *p) {
     p->v[3] = hp / 100.0f;
     p->v[4] = bp / 100.0f;
     p->v[5] = vp / 100.0f;
-    p->v[6] = bl / 100.0f;
+    p->v[6] = bl / 100.0f * (g_settings.bloom / 100.0f);  // (Video > Bloom on top of HDR's own)
     p->v[7] = g_settings.hdr_clamp == 1 ? 1.0f : 0.0f;
     p->v[8] = g_settings.hdr_tonemapper == 0 ? 0.0f : 1.0f;
     p->v[9] = ep / 100.0f;
@@ -105,12 +105,18 @@ void vk_hdr_params(VkHdrParams *p) {
     if (!g_settings.tone_mapper) {
         if (!vk_hdr_game_enabled()) {
             p->v[0] = 1.0f;  // (SDR: no HDR white scaling)
-            p->v[6] = 1.0f;  // (SDR: keep the game's own bloom strength)
+            p->v[6] = g_settings.bloom / 100.0f;  // (SDR tone mapper off: adjustable bloom strength, 0-200%)
             p->v[17] = 0.0f;
         } else {
             p->v[17] = 1.0f; // (HDR: keep highlights above 1.0)
         }
         p->v[8] = -1.0f;     // (bypass filmic curve and grade)
+    } else if (!vk_hdr_game_enabled()) {
+        // SDR mode with tone mapper on: use vanilla tonemap but with adjustable bloom strength
+        p->v[0] = 1.0f;  // (SDR: no HDR white scaling)
+        p->v[6] = g_settings.bloom / 100.0f;  // (SDR: adjustable bloom strength, 0-200%)
+        p->v[8] = 0.0f;  // (use game's vanilla tonemap curve)
+        p->v[17] = 0.0f; // (SDR: clamp highlights to 1.0)
     }
 }
 

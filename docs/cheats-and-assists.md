@@ -44,6 +44,7 @@ your settings.
 | Unlock champion abilities | The four champion abilities are usable anywhere from the start of the game, in shrines and in the Trial of the Sword too; the pause menu cannot switch them off. |
 | Damage taken | How much damage Link takes: 25% to 400%. 100% is the game's own. |
 | Damage dealt | How much damage enemies take: 25% to 400%. 100% is the game's own. |
+| No enemy health regeneration | In Master Mode, enemies no longer get their health back over time. Off by default. |
 | Weapon wear | How fast weapons, bows and shields wear out: Fairy (never), Peter Pan (0.5x), Hylian (1x, the game's own), Hero (1.5x), Master (2x), Legend (2.5x), Dude, are you ok? (3x). |
 | Infinite arrows | Shooting a bow uses up no arrows. You still need one arrow to shoot. |
 | Infinite stamina | The stamina wheel never runs out. |

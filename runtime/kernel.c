@@ -5,6 +5,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "codemods.h"
 #include "hle.h"
 #include "kernel.h"
 #include "platform.h"
@@ -463,6 +464,11 @@ static void query_memory(uint64_t addr, uint64_t out) {
     }
     info[0] = prev_end;
     info[1] = (1ull << 39) - prev_end;
+    if (addr >= 1ull << 39) {  // past the address space: what is left of 64 bits, so that a walk wraps around to 0
+        info[0] = 1ull << 39;
+        info[1] = 0 - (1ull << 39);
+        info[2] = 0x10;
+    }
     memcpy((void *)out, info, 0x28);
 }
 
@@ -1267,6 +1273,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         // UserExceptionContextAddress: a zeroed page at the top of the TLS region. BOTW 1.8.2's
         // nn::os::SetDyingMessageRegion stores its dying-message pointer at +0x1c0 there.
         case 20: v = TLS_BASE + TLS_SIZE - 0x1000; break;
+        case 65001: v = 0xFFFF8001u; break;  // MesosphereCurrentProcess (Atmosphere's: code mods ask it for a handle)
         case 28: v = 0; break;  // AliasRegionExtraSize (HOS 18+; BOTW 1.8.2's SDK asks): none
         default: r = R_INVALID_ENUM; LOG("[kernel] GetInfo unknown id %u/%llu\n", id0, x[3]);
         }
@@ -1286,6 +1293,20 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         break;
     case 0x34: x[0] = svc_wait_for_address(x[0], (uint32_t)x[1], (int32_t)x[2], (int64_t)x[3]); break;
     case 0x35: x[0] = svc_signal_to_address(x[0], (uint32_t)x[1], (int32_t)x[2], (int32_t)x[3]); break;
+    // Code mods write to code through a second mapping of it. Here it is a copy, whose changes runtime/codemods.c carries
+    // over (and reads the hooks from).
+    case 0x73: x[0] = R_OK; break;  // SetProcessMemoryPermission
+    case 0x74:  // MapProcessMemory(dst, process, src, size)
+        region_add(x[0], x[3], 3, 3);
+        memcpy((void *)x[0], (void *)x[2], x[3]);
+        codemods_map(x[0], x[2], x[3]);
+        x[0] = R_OK;
+        break;
+    case 0x75:  // UnmapProcessMemory(dst, process, src, size)
+        codemods_unmap(x[0]);
+        if (region_remove(x[0])) plat_decommit(x[0], x[3]);
+        x[0] = R_OK;
+        break;
     case 0x45: {  // CreateEvent -> w1 writable, w2 readable
         KObject *ev = calloc(1, sizeof *ev);
         ev->type = KOBJ_EVENT;
@@ -1557,6 +1578,14 @@ void kernel_init(void) {
         region_add(m->base + m->text_off, m->ro_off - m->text_off, 3, 5);
         region_add(m->base + m->ro_off, m->data_off - m->ro_off, 3, 1);
         region_add(m->base + m->data_off, m->size - m->data_off, 4, 3);
+    }
+    uint64_t rtld = codemods_rtld();
+    if (rtld) {  // what code mods expect of the address space: rtld before main, nothing free where the runtime keeps things
+        region_add_impl(rtld, 0x1000, 3, 5, false);
+        region_add_impl(rtld + 0x1000, 0x1000, 3, 1, false);
+        region_add_impl(rtld + 0x2000, 0x1000, 4, 3, false);
+        region_add_impl(HLE_BASE, HLE_SIZE, 0x10, 0, false);
+        region_add_impl(HLE_HEAP, HLE_HEAP_SIZE, 0x10, 0, false);
     }
 }
 

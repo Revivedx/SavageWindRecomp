@@ -4,6 +4,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include "../runtime/hle/motion.c"
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 Settings g_settings = {.motion_sens = 1, .motion_sens_y = 1};
 static uint64_t clock_ns = 1000000000ull;
@@ -13,6 +15,8 @@ bool pc_gyro_keyboard_active(void) { return in_apparatus; }
 bool settings_handheld(void) { return false; }
 bool input_pad_focused(void) { return true; }
 bool input_pad_sensor_only(SDL_Gamepad *p) { return motion_pad_sensor_only(p); }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 static void near(double a, double b, const char *what) {
     if (fabs(a - b) > 1e-6) { fprintf(stderr, "%s: got %.9f, expected %.9f\n", what, a, b); abort(); }
@@ -250,6 +254,27 @@ static void scaled_accel(void) {
     printf("accelerometer at 2.05 G: taken as 1 G, the tilt levelled, the bias learnt PASS\n");
 }
 
+// A fast level turn: the controller swings around the player's wrists, so the accelerometer reads the swing with gravity
+// and still about 1 G (0.6 G sideways, 1.17 G in all). The tilt must stay level (#1646: it went some 7 degrees off)
+static void fast_turn(void) {
+    select_motion(SRC_PAD);
+    settings(1, 1, 0, false);
+    double flat[3] = {0, 0, -1}, swung[3] = {0, 0.6, -1}, still[3] = {0, 0, 0}, yaw[3] = {0, 0, 6.5};
+    for (int i = 0; i < 200; i++) { sensor_accel(flat); fuse_gyro(still, 0.005); }
+    double worst = 0;
+    for (int i = 0; i < 200; i++) {
+        yaw[2] = i / 50 % 2 ? -6.5 : 6.5;  // (side to side: the swing stays on the same side)
+        sensor_accel(swung);
+        fuse_gyro(yaw, 0.005);
+        Mat m;
+        quat_mat(g.q, m);
+        worst = fmax(worst, acos(m[2][2] > 1 ? 1 : m[2][2]) * 180 / PI);
+    }
+    if (worst > 1) { fprintf(stderr, "fast turn: tilted %.1f degrees\n", worst); abort(); }
+    select_motion(SRC_NONE);
+    printf("fast level turn: the tilt stays level PASS\n");
+}
+
 int main(void) {
     world_axes();
     repeated_reports();
@@ -259,5 +284,6 @@ int main(void) {
     steam_hidden();
     dsu_axes();
     scaled_accel();
+    fast_turn();
     return 0;
 }

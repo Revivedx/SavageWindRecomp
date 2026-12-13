@@ -1501,6 +1501,26 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4(max(r, 0.0), e4.a);\n"
                "}\n";
     }
+    // Mirrored world: Link's model in the pause menu flipped left to right, the background kept (exec.c
+    // pause_link_mirror). t0: the picture with him, t1: without him, t2: his depth (1: none). Where he is, his colours;
+    // around him (the glow of what he holds, his smoothed edges), what he adds to the background there.
+    if (!strcmp(name, "pause_link.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+               "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy), q = ivec2(int(pc.b.x) - 1 - p.x, p.y);\n"
+               "  o = texelFetch(t1, p, 0);\n"
+               "  vec3 link = texelFetch(t0, q, 0).rgb, under = texelFetch(t1, q, 0).rgb;\n"
+               "  ivec2 ds = textureSize(t2, 0);\n"
+               "  float z = texelFetch(t2, clamp(ivec2((vec2(q) + 0.5) / pc.b.xy * vec2(ds)), ivec2(0), ds - 1), 0).r;\n"
+               "  o.rgb = z < 1.0 ? link : max(o.rgb + link - under, 0.0);\n"
+               "}\n";
+    }
     // Colour grading of the 3D scene (Video > Colour; exec.c scene_post, runtime/color_grade.h). The scene holds
     // linear light (BOTW's 10-bit composite input; the game sRGB-encodes the final image when it presents it). In
     // linear light: g.rgb = exposure x white balance, a.x = saturation (Rec. 709 luma kept). Then, sRGB-encoded as the

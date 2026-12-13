@@ -1149,10 +1149,13 @@ static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *cop
     }
 }
 
-// Where glyph index i's cell is in the uploaded sheet: its top-left pixel and whether rows run bottom-up
+// Where glyph index i's cell is in the uploaded sheet: its top-left pixel (rows run bottom-up: sheet_y). The one-texel
+// gutter comes before each cell, on its left and above it (as text_redraw.c's cell_origin): taken as after it, a redrawn
+// cell kept the game's last row and column. U+E090 and U+E091, the dim A and B of the HUD's diamond, are grey blocks in
+// the game's sheet, and their last row showed as a line under the button (#1598).
 static void cell_origin(const SheetFont *f, uint32_t i, int *x0, int *y0) {
-    *x0 = (int)(i % f->cols) * (int)(f->cw + 1);
-    *y0 = (int)(i / f->cols) * (int)(f->ch + 1);
+    *x0 = (int)(i % f->cols) * (int)(f->cw + 1) + 1;
+    *y0 = (int)(i / f->cols) * (int)(f->ch + 1) + 1;
 }
 // The row of a cell's pixel y (y down) in the sheet as stored (bottom-up), k pixels for each of the game's texels
 static int sheet_y(const SheetFont *f, uint32_t k, int y0, int y) { return (int)(f->sheet_h * k) - 1 - (y0 * (int)k + y); }
@@ -1256,6 +1259,13 @@ static int redraw_sheet(const SheetFont *f, const uint8_t *orig, const uint8_t *
                 memcpy(rgb + ((uint64_t)sheet_y(f, 1, y0, (int)y) * w + x0) * 3, rgb_base + ((uint64_t)sheet_y(f, 1, sy0, (int)y) * w + sx0) * 3, cw * 3);
             changed++;
         } else if (drawn) {
+            // The enlarged original bleeds into the gutters; clear this cell's border as well as its old icon.
+            int x1 = x0 + (int)cw + 1, y1 = y0 + (int)ch + 1;
+            if (x1 > (int)w) x1 = (int)w;
+            if (y1 > (int)h) y1 = (int)h;
+            for (int y = y0 - 1; y < y1; y++)
+                for (uint32_t r = 0; r < k; r++)
+                    memset(img + (uint64_t)sheet_y(f, k, y, (int)r) * W + (x0 - 1) * k, 0, (x1 - x0 + 1) * k);
             for (uint32_t y = 0; y < nh; y++)
                 for (uint32_t x = 0; x < nw; x++)
                     img[(uint64_t)sheet_y(f, k, y0, (int)y) * W + x0 * k + x] = (uint8_t)lroundf(cv.a[y * n + x] * 255);

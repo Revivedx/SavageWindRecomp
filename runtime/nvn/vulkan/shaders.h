@@ -36,6 +36,7 @@ uint64_t vk_translate_id_for(const uint8_t *code, size_t max_size, int stage, co
 size_t vk_pso_state_size(void);
 int vk_pso_records(int (*fn)(void *ctx, int kind, const uint64_t id[2], const void *state, size_t n), void *ctx);
 bool vk_pso_add(int kind, uint64_t id0, uint64_t id1, const void *state, size_t n);
+bool vk_pso_fragment_key(const void *state, size_t n, ShaderKey *fk);  // (a seeded draw's fragment key as drawn here)
 void vk_pso_flush(void);
 void vk_pso_rewarm(void);  // the list read again and pre-warmed (after the seed's records joined it in this process)
 // Only what the translation reads of a key (the Shader Program Header's inputs and outputs); vk_sph_inputs: the

@@ -113,6 +113,7 @@ int frame_gen_mult(int fg) {
     return m;
 }
 
+bool rt_mirror(void) { return g_settings.mirrored_world; }
 bool rt_fsr4(void) { return g_settings.upscaler == UPSCALE_FSR4 && upscaler_available(UPSCALE_FSR4); }
 // FSR 4 takes the same inputs and does the same jobs (anti-aliasing, sharpening) as FSR 3: everything that asks for
 // FSR 3 asks for either; vulkan/exec.c fsr3_scene picks the one to run
@@ -818,7 +819,10 @@ static float halton(uint32_t i, uint32_t b) {
 // A perspective view's offset (x, y: fractions of its width and height, as float bits; tools/patches.py
 // _persp_matrix_offset), for a view rt_persp widens: the same distance in its 16:9 part (x / shape; on a taller window
 // y x shape), so what the game moves to a side lines up with the 16:9 layout around it. The world camera's also gets
-// the jitter.
+// the jitter. Mirrored world: the pause menu's Link is drawn as far to the other side, and his picture flipped about the
+// image's middle brings him back to his place (vulkan/exec.c pause_link_mirror, told by rt_pause_link_flipped).
+static _Atomic bool pause_link_flipped;
+bool rt_pause_link_flipped(void) { return atomic_load_explicit(&pause_link_flipped, memory_order_relaxed); }
 void rt_persp_offset(uint64_t proj, uint32_t *x, uint32_t *y) {
     float a, ox, oy, shape = g_view_shape, nf[2];
     memcpy(&a, (const void *)(uintptr_t)(proj + 0xb0), 4);
@@ -827,6 +831,15 @@ void rt_persp_offset(uint64_t proj, uint32_t *x, uint32_t *y) {
     if (shape != 1 && fabsf(a - 16.0f / 9.0f) < 0.01f) {
         if (shape > 1) ox /= shape;
         else oy *= shape;  // (a taller window: the vertical one, a fraction of the taller height)
+    }
+    if (nf[1] <= 10001 && fabsf(ox) > 0.05f) {
+        bool flip = rt_mirror() && framepace_menu_ui() && !framepace_map_ui();
+        if (flip) ox = -ox;
+        atomic_store_explicit(&pause_link_flipped, flip, memory_order_relaxed);
+        static int log = -1;
+        if (log < 0) log = getenv("SAVAGEWIND_LOG_MIRROR") != NULL;
+        static float last;
+        if (log && ox != last) LOG("[mirror] view offset %.4f (shape %.3f)\n", last = ox, shape);
     }
     uint32_t w = __atomic_load_n(&jitter_size[0], __ATOMIC_RELAXED), h = __atomic_load_n(&jitter_size[1], __ATOMIC_RELAXED);
     if (nf[1] > 10001 && rt_jitter_on() && w && h) {

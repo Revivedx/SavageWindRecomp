@@ -63,6 +63,8 @@
 #define SAMPLE_NS 5000000ull  // the Switch's sensor rate, 200 Hz
 #define NSAMPLES 16           // states kept per handle (BOTW reads 16)
 #define KP 0.6                // gravity's pull on the tilt, per radian of error per second
+#define PULL_FULL 0.7         // ... whole up to this turn rate (rad/s), then less,
+#define PULL_NONE 2.5         // ... and none from this one (fuse_gyro)
 #define TILT_PER_PIXEL (0.2 * PI / 180)
 #define PITCH_MAX (85 * PI / 180)
 #define VALVE_VENDOR 0x28de
@@ -566,9 +568,14 @@ static void fuse_gyro(const double raw[3], double dt) {
     if (an > 0.75 && an < 1.25) {  // (shaken or swung hard: the accelerometer isn't gravity, no pull)
         double v[3] = {-m[2][0], -m[2][1], -m[2][2]};  // gravity in the controller's axes, as the orientation has it
         double a[3] = {g.acc[0] / an, g.acc[1] / an, g.acc[2] / an};
-        w[0] += KP * (a[1] * v[2] - a[2] * v[1]);
-        w[1] += KP * (a[2] * v[0] - a[0] * v[2]);
-        w[2] += KP * (a[0] * v[1] - a[1] * v[0]);
+        // (Turning fast, the controller swings around the player's wrists: the accelerometer reads that swing with
+        // gravity and still about 1 G, the tilt followed it, and a level turn took the aim up or down, #1646. The
+        // gyroscope alone carries the tilt through the turn; gravity levels it again as it ends.)
+        double rate = sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+        double kp = KP * fmin(1, fmax(0, (PULL_NONE - rate) / (PULL_NONE - PULL_FULL)));
+        w[0] += kp * (a[1] * v[2] - a[2] * v[1]);
+        w[1] += kp * (a[2] * v[0] - a[0] * v[2]);
+        w[2] += kp * (a[0] * v[1] - a[1] * v[0]);
     }
     g.q = qnorm(qmul(g.q, rotation_step(w, dt)));
     // Each sensor increment is split and scaled here, before a window or game frame can batch turns about several
@@ -1189,6 +1196,20 @@ static int source(double dt, Mat m) {
     return 0;
 }
 
+// Mirrored world (Gameplay page): the scene is flipped left to right (runtime/nvn/vulkan/exec.c scene_post), so the
+// game gets the controller's mirror image, the reflection X -> -X on both the world's and the controller's axes: a
+// turn about Z (left / right) or Y (leaning) goes the other way, one about X (up / down) stays. So the direction's
+// entries that pair X with Y or Z change sign, as does the acceleration's X (a vector) and the angular velocity's and
+// angle's Y and Z (turns, which a reflection flips as a whole besides). Every source alike: the sensors at a shrine
+// apparatus and in motion aiming, the virtual controller (mouse, gyro keys, drag, sticks), a script.
+static void mirror(SixAxisState *st) {
+    static const float sx[3] = {-1, 1, 1};
+    st->acc[0] = -st->acc[0];
+    for (int i = 1; i < 3; i++) st->gyro[i] = -st->gyro[i], st->angle[i] = -st->angle[i];
+    for (int i = 0; i < 3; i++)
+        for (int k = 0; k < 3; k++) st->dir[i][k] *= sx[i] * sx[k];
+}
+
 static void fill(SixAxisState *st, Mat m, const double gyro[3], const double lin[3]) {
     for (int i = 0; i < 3; i++) {
         st->acc[i] = (float)(-m[2][i] + lin[i]);
@@ -1196,6 +1217,7 @@ static void fill(SixAxisState *st, Mat m, const double gyro[3], const double lin
         st->angle[i] = (float)s.angle[i];
         for (int k = 0; k < 3; k++) st->dir[i][k] = (float)m[k][i];
     }
+    if (g_settings.mirrored_world) mirror(st);
     // (an identity direction means "no data" to the game: lying exactly flat and facing ahead, turn it a hair)
     static const float id[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     if (!memcmp(st->dir, id, sizeof id)) st->dir[0][1] = 1e-6f, st->dir[1][0] = -1e-6f;

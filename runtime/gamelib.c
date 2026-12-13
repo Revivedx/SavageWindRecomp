@@ -18,6 +18,7 @@
 #include "rt.h"
 #include "settings.h"
 
+extern int simd_fma_unfused;
 static const GameLibTables *g_tables;
 static char g_error[256];
 
@@ -213,6 +214,13 @@ static const GameLibTables *open_lib(const char *path) {
         snprintf(g_error, sizeof g_error, "%s was built for another version", path);
         return NULL;  // (left loaded: nothing of it runs)
     }
+    return t;
+}
+
+const GameLibTables *gamelib_open_mod(const char *path, char *why, size_t why_size) {
+    const GameLibTables *t = open_lib(path);
+    if (!t) snprintf(why, why_size, "%s", g_error);
+    else if (t->fma_unfused) *t->fma_unfused = simd_fma_unfused;
     return t;
 }
 

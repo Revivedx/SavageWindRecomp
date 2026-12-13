@@ -7,6 +7,7 @@
 #include <string.h>
 #include "hle.h"
 #include "game_sites.h"
+#include "event_flow.h"
 #include "ui/quick_inventory_layout.h"
 
 static bool replace_ready;
@@ -38,19 +39,34 @@ static bool replace_closing;
 static uint64_t replace_chest, replace_resume_chest, replace_owner;
 static uint32_t replace_chest_flags, replace_chest_modifier;
 static char replace_incoming[97];
-static uint64_t replace_handle, replace_retry_until;
+static uint64_t replace_handle, replace_retry_until, replace_press_until;
 static bool replace_confirmed;
 static bool replace_outgoing_pending, replace_source_lost;
 static uint64_t replace_chest_handle;
 static uint64_t replace_ground_index, replace_chest_index;
 static _Atomic bool replace_chest_context_current;
 static bool replace_receive_observed;
+// A chest with no room for what it holds: the game's own opening first, then the selector over the open chest (#1474).
+enum { CHEST_IDLE, CHEST_ASKED, CHEST_OPENING, CHEST_OPEN };
+static _Atomic int replace_opening;
+static unsigned replace_opening_frames;
+static bool replace_opened;  // the selector's chest is already open
+static uint64_t replace_lid_text, replace_lid_at, replace_lid_was;  // what its closed wait plays: replace_lid_hold
+static _Atomic bool replace_flows_release;  // the last event over the open chest has started: rewired until it ends
 extern uint64_t input_buttons_now(void);
 extern void input_consume_buttons(uint64_t);
 // The mouse's left and right clicks, A and B while the selector is open (runtime/hle/input.c)
 extern void input_replace_mouse(bool open);
 extern uint64_t input_replace_clicks(void);
 extern uint64_t renderer_present_count(void);
+
+// The chest's event flows (Demo000_2 with no room, Demo000_0 with it, and GetDemo which both call), as the game has them
+// in memory once relocated: the order of their events changes for one chest and goes back when its event ends.
+enum { FLOW_FULL, FLOW_RECEIVE, FLOW_GET, FLOW_COUNT };
+static uint64_t flow_file[FLOW_COUNT];
+static struct { uint64_t at; uint16_t next; } flow_undo[8];
+static int flow_undo_count;
+static uint64_t flow_text, flow_text_at, flow_text_was;  // our animation name, and the parameter that holds it meanwhile
 
 bool quick_replace_active(void) { return replace_category >= 0 && replace_screen && !replace_closing; }
 bool quick_replace_bottom_layout(void) { return quick_replace_active() && replace_card_open; }
@@ -71,6 +87,13 @@ RT_ON_RESET(quick_replace_reset) {
     replace_ground_index = replace_chest_index = 0;
     atomic_store(&replace_chest_context_current, false);
     replace_receive_observed = false;
+    memset(flow_file, 0, sizeof flow_file);
+    flow_undo_count = 0;
+    flow_text = flow_text_at = 0;
+    atomic_store(&replace_opening, CHEST_IDLE);
+    replace_opened = false;
+    replace_lid_text = replace_lid_at = 0;
+    atomic_store(&replace_flows_release, false);
     replace_card = replace_receive_ai = replace_award_until = 0;
     replace_card_open = replace_card_requested = replace_card_drop = replace_receive_cancel = false;
     replace_chest_wait = replace_card_paused = replace_chest_previewed = false;
@@ -167,6 +190,20 @@ static bool replace_index_identity(uint64_t index, uint64_t actor) {
     uint64_t block = LD64(index);
     return replace_range(block, 0x50) && LD32(block + 0x40) == LD32(index + 8) &&
         LD64(block + 0x48) == actor;
+}
+
+// The weapon given up lands at Link's feet, where the game takes it for the interaction target: the A press that takes
+// the chosen one picked the old one up again and the swap started over (#1638). From that press until the pickup, and for this
+// file's own checks once the drop is done, the target is the chosen weapon, as long as it is still the same actor.
+static _Thread_local bool replace_hold_target;
+bool rt_quick_replace_target(Cpu *c) {
+    if (!replace_hold_target && (!replace_retry_until || renderer_present_count() >= replace_retry_until)) return false;
+    uint64_t slot = LD64(g_site.replace_interaction_manager_slot), out = c->x[1];
+    if (!replace_handle || !replace_range(slot, 8) || c->x[0] != LD64(slot) || !replace_range(out, 0x18) ||
+        !replace_index_identity(replace_ground_index, LD64(replace_handle + 8))) return false;
+    replace_call(c, g_site.actor_link_copy, out, replace_handle, 0);
+    c->x[0] = 1;
+    return true;
 }
 
 static void replace_ground_release(Cpu *c) {
@@ -422,6 +459,100 @@ static void replace_chest_release(Cpu *c) {
     atomic_store(&replace_chest_context_current, false);
 }
 
+// ---- the chest's event flows (runtime/event_flow.h)
+void quick_replace_flow(uint64_t file, const char *name) {
+    static const char *const names[FLOW_COUNT] = {"Demo000_2", "Demo000_0", "GetDemo"};
+    for (int i = 0; i < FLOW_COUNT; i++)
+        if (!strcmp(name, names[i])) flow_file[i] = file;
+}
+static uint64_t flow_chart(int which) { return flow_chart_of(flow_file[which]); }
+static void flow_set(uint64_t chart, int i, int next) {
+    const uint64_t at = flow_event(chart, i) + 0xa;
+    flow_undo[flow_undo_count].at = at;
+    flow_undo[flow_undo_count++].next = LD16(at);
+    ST16(at, next);
+}
+static void flows_restore(void) {
+    if (flow_text_at) ST64(flow_text_at, flow_text_was);
+    flow_text_at = 0;
+    while (flow_undo_count) flow_undo_count--, ST16(flow_undo[flow_undo_count].at, flow_undo[flow_undo_count].next);
+    atomic_store(&replace_flows_release, false);
+}
+// No room: the chest opens and shows what it holds, and the event ends there, before "Your inventory is full." and the
+// lid coming down
+static bool flows_open_only(void) {
+    const uint64_t get = flow_chart(FLOW_GET);
+    const int close = flow_find(get, NULL, "Demo000_2", "Close"), message = flow_before(get, close),
+        card = flow_before(get, message);
+    if (flow_undo_count || card < 0 || !flow_is_action(get, message, "Demo_OpenMessageDialog")) return false;
+    flow_set(get, card, 0xffff);
+    return true;
+}
+// Over the open chest: the item goes straight to the pouch (no second opening, fanfare or card), or, with the swap
+// cancelled, the lid comes down
+static bool flows_already_open(bool apply) {
+    const uint64_t get = flow_chart(FLOW_GET), receive = flow_chart(FLOW_RECEIVE), full = flow_chart(FLOW_FULL);
+    const int equip = flow_find(get, "Demo_CheckAndCreateEquip", NULL, NULL), show = equip < 0 ? -1 : flow_next(get, equip);
+    const int open = flow_before(receive, flow_find(receive, NULL, "", "Open"));
+    const int take = flow_find(receive, NULL, "GetDemo", "GetItemByName");
+    int play = -1;
+    for (int i = 0; receive && i < LD16(receive + 0x16); i++)
+        if (flow_is_action(receive, i, "Demo_PlayASForDemo") && flow_param(receive, i, "Open")) play = i;
+    const int open2 = flow_before(full, flow_find(full, NULL, "Demo000_0", "Open"));
+    const int close = flow_find(full, "Demo_PlayASForDemo", NULL, NULL);
+    const int no_room = flow_find(full, NULL, "GetDemo", "TresureBoxPorchFull");
+    if (flow_undo_count || open < 0 || take < 0 || open2 < 0 || play < 0 || close < 0 || no_room < 0 || show < 0 ||
+        !flow_is_sub(get, show, "", "ShowGetDemoDialogByName")) return false;
+    if (!apply) return true;
+    if (!flow_text) {
+        flow_text = (uint64_t)(uintptr_t)hle_alloc(0x10);
+        if (!replace_range(flow_text, 0x10)) { flow_text = 0; return false; }
+        ST16(flow_text, 8);
+        memcpy((void *)(uintptr_t)(flow_text + 2), "OpenWait", 9);
+    }
+    flow_text_at = flow_param(receive, play, "Open");
+    flow_set(get, equip, flow_next(get, show));
+    // (the chest has to play something in the event to end up open: the open lid's own wait, not the opening)
+    flow_set(receive, open, play);
+    flow_set(receive, play, take);
+    flow_text_was = LD64(flow_text_at);
+    ST64(flow_text_at, flow_text);
+    flow_set(full, open2, close);
+    flow_set(full, close, flow_next(full, no_room));
+    return true;
+}
+static bool replace_event_is(const char *want) {
+    const uint64_t event = replace_active_event(), name = replace_range(event, 0x70) ? LD64(event + 0x68) : 0;
+    return replace_range(name, 10) && !strncmp((const char *)(uintptr_t)name, want, 10);
+}
+static void replace_lid_release(void);
+static void replace_opening_abort(Cpu *c, const char *why) {
+    replace_lid_release();
+    LOG("[quick-replace] chest opening given up: %s\n", why);
+    atomic_store(&replace_opening, CHEST_IDLE);
+    replace_chest = 0;
+    replace_chest_release(c);
+    memset(replace_incoming, 0, sizeof replace_incoming);
+}
+// From the menu's tick: the event over the chest, from its start to its end
+static void replace_opening_tick(Cpu *c) {
+    const int state = atomic_load(&replace_opening);
+    if (state == CHEST_ASKED) {
+        if (replace_event_is("Demo000_2")) atomic_store(&replace_opening, CHEST_OPENING);
+        else if (++replace_opening_frames > 300) flows_restore(), replace_opening_abort(c, "its event did not start");
+    } else if (state == CHEST_OPENING && !replace_active_event()) {
+        flows_restore();
+        replace_opening_frames = 0;
+        atomic_store(&replace_opening, CHEST_OPEN);
+    } else if (state == CHEST_OPEN && ++replace_opening_frames > 300) replace_opening_abort(c, "the chest is gone");
+    if (atomic_load(&replace_flows_release)) {  // the second event: rewired from before it starts until it has ended
+        static bool seen;
+        const bool now = replace_event_is("Demo000_0") || replace_event_is("Demo000_2");
+        if ((seen && !now) || ++replace_opening_frames > 900) flows_restore(), seen = false;
+        else seen |= now;
+    }
+}
+
 static bool replace_chest_capacity(Cpu *c, bool full) {
     Cpu scratch;
     if (!replace_scratch(c, &scratch) || !replace_incoming[0]) return false;
@@ -451,7 +582,11 @@ static bool replace_source_valid(Cpu *c, bool full) {
         return replace_chest_owner_live(c) && atomic_load(&replace_chest_context_current) &&
             replace_chest_capacity(c, full);
     }
-    return replace_ground_identity(c) && replace_ground_target(c, full);
+    if (!replace_ground_identity(c)) return false;
+    replace_hold_target = !full;  // (dropped: the old weapon may be the game's target now)
+    bool valid = replace_ground_target(c, full);
+    replace_hold_target = false;
+    return valid;
 }
 
 static QuickDropResult replace_drop_selected(Cpu *c) {
@@ -590,7 +725,7 @@ bool rt_quick_replace_receive(Cpu *c) {
         c->x[4] == ai + 0xc8;
     if (owned) replace_receive_observed = true;
     if (owned && replace_receive_cancel) return true; // Native cleanup still runs.
-    if (owned && replace_confirmed && replace_chest_previewed) {
+    if (owned && replace_confirmed && replace_chest_previewed && !replace_opened) {
         memcpy(replace_award_name, replace_incoming, sizeof replace_award_name);
         replace_award_until = renderer_present_count() + 600;
     }
@@ -617,10 +752,61 @@ bool rt_quick_replace_card_action(Cpu *c) {
     return false;
 }
 
+// This is the native TreasureBox closed-wait child predicate. Suspend before
+// it clears +b0 and the original receive/modifier context, never after.
+static bool replace_chest_closed_wait(Cpu *c, uint64_t ai) {
+    Cpu scratch;
+    if (!replace_scratch(c, &scratch)) return false;
+    ST64(scratch.sp + 0x10, LD64(g_site.replace_safe_string_vtable_slot) + 0x10);
+    ST64(scratch.sp + 0x18, g_site.replace_chest_closed_wait_name);
+    return replace_call(&scratch, g_site.replace_ai_child_matches, ai, scratch.sp + 0x10, 0);
+}
+
+// The chest goes back to its closed wait when the event ends, whose animation (CloseWait) would shut the lid behind the
+// selector: until the swap is decided that wait plays the open one. One chest's own action, not the resource.
+static void replace_lid_release(void) {
+    if (replace_lid_at && LD64(replace_lid_at) == replace_lid_text) ST64(replace_lid_at, replace_lid_was);
+    replace_lid_at = 0;
+}
+static void replace_lid_hold(Cpu *c, uint64_t ai) {
+    Cpu scratch;
+    replace_lid_release();
+    if (!replace_lid_text) {
+        replace_lid_text = (uint64_t)(uintptr_t)hle_alloc(0x10);
+        if (!replace_range(replace_lid_text, 0x10)) { replace_lid_text = 0; return; }
+        memcpy((void *)(uintptr_t)replace_lid_text, "OpenWait", 9);
+    }
+    if (!replace_scratch(c, &scratch)) return;
+    const uint64_t wait = replace_call(&scratch, LD64(LD64(ai) + 0xd0), ai, 0, 0);  // (the AI's current child)
+    for (int at = 0x20; at < 0x80 && replace_range(wait, 0x80); at += 8) {
+        const uint64_t text = LD64(wait + at);
+        if (!replace_range(text, 10) || memcmp((const void *)(uintptr_t)text, "CloseWait", 10)) continue;
+        replace_lid_at = wait + at;
+        replace_lid_was = text;
+        ST64(replace_lid_at, replace_lid_text);
+        return;
+    }
+}
+
+static void replace_chest_begin_wait(uint64_t ai) {
+    // A fresh chest opens its card before replace_start runs. Initialize its
+    // transaction now rather than inheriting the preceding selector's close.
+    replace_closing = false;
+    replace_source_lost = false;
+    atomic_store(&replace_chest_context_current, true);
+    replace_chest_wait = true;
+    replace_chest_wait_frames = 0;
+    replace_chest_previewed = false;
+    replace_confirmed = false;
+    input_consume_buttons(input_buttons_now() & 3);
+    LOG("[quick-replace] TreasureBox %s name=%s ai=%" PRIx64 "\n", replace_opened ? "open" : "deferred", replace_incoming, ai);
+}
+
 unsigned rt_quick_replace_chest_begin(Cpu *c) {
     uint64_t ai = c->x[0];
     if (ai == replace_resume_chest) {
         replace_resume_chest = 0;
+        replace_lid_release();
         if (!replace_chest_live(c, ai)) {
             replace_confirmed = false;
             replace_chest_release(c);
@@ -633,8 +819,26 @@ unsigned rt_quick_replace_chest_begin(Cpu *c) {
         bool pending = LD8(ai + 0xb0) != 0;
         replace_receive_ai = ai;
         replace_receive_cancel = !replace_confirmed && replace_chest_previewed;
+        if (replace_opened && pending && flows_already_open(true)) {
+            // (cancelled: the game's own event for a full pouch, down to the lid coming down)
+            replace_receive_cancel = false;
+            replace_opening_frames = 0;
+            atomic_store(&replace_flows_release, true);
+        }
         replace_receive_observed = false;
         return pending ? 3 : 2;
+    }
+    if (atomic_load(&replace_opening) != CHEST_IDLE) {
+        if (ai != replace_chest || atomic_load(&replace_opening) != CHEST_OPEN || !replace_chest_live(c, ai) ||
+            !replace_chest_closed_wait(c, ai)) return 1;
+        // The open chest waits again, as before the press: the press is put back and the selector opens over it
+        ST8(ai + 0xb0, 1);
+        ST32(ai + 0xc8, replace_chest_flags);
+        ST32(ai + 0xcc, replace_chest_modifier);
+        atomic_store(&replace_opening, CHEST_IDLE);
+        replace_opened = true;
+        replace_chest_begin_wait(ai);
+        return 0;
     }
     if (replace_chest == ai && (replace_category >= 0 || replace_chest_wait)) {
         if (replace_chest_context(c, ai)) return 0;
@@ -666,11 +870,7 @@ unsigned rt_quick_replace_chest_begin(Cpu *c) {
     Cpu scratch;
     if (!replace_string(LD64(ai + 0x70), name) || (category = replace_name_category(name)) < 0 ||
         !replace_scratch(c, &scratch)) { return 1; }
-    // This is the native TreasureBox closed-wait child predicate. Suspend before
-    // it clears +b0 and the original receive/modifier context, never after.
-    ST64(scratch.sp + 0x10, LD64(g_site.replace_safe_string_vtable_slot) + 0x10);
-    ST64(scratch.sp + 0x18, g_site.replace_chest_closed_wait_name);
-    if (!replace_call(&scratch, g_site.replace_ai_child_matches, ai, scratch.sp + 0x10, 0) ||
+    if (!replace_chest_closed_wait(c, ai) ||
         replace_call(&scratch, g_site.pouch_can_receive, LD64(ai + 0x70), 0, 0)) {
         return 1;
     }
@@ -689,17 +889,15 @@ unsigned rt_quick_replace_chest_begin(Cpu *c) {
     replace_owner = owner;
     replace_chest_flags = LD32(ai + 0xc8);
     replace_chest_modifier = LD32(ai + 0xcc);
-    // A fresh chest opens its card before replace_start runs. Initialize its
-    // transaction now rather than inheriting the preceding selector's close.
-    replace_closing = false;
-    replace_source_lost = false;
-    atomic_store(&replace_chest_context_current, true);
-    replace_chest_wait = true;
-    replace_chest_wait_frames = 0;
-    replace_chest_previewed = false;
-    replace_confirmed = false;
-    input_consume_buttons(input_buttons_now() & 3);
-    LOG("[quick-replace] TreasureBox deferred name=%s ai=%" PRIx64 "\n", name, ai);
+    replace_opened = false;
+    if (flows_already_open(false) && flows_open_only()) {
+        replace_opening_frames = 0;
+        atomic_store(&replace_opening, CHEST_ASKED);
+        replace_lid_hold(c, ai);
+        LOG("[quick-replace] TreasureBox opens first name=%s ai=%" PRIx64 "\n", name, ai);
+        return 1;
+    }
+    replace_chest_begin_wait(ai);
     return 0;
 }
 
@@ -1158,8 +1356,10 @@ void rt_quick_replace_ui_draw(Cpu *c, GuestFn native) {
 }
 
 static void replace_finish_close(Cpu *c) {
-    if (replace_confirmed && !replace_chest && replace_source_valid(c, false))
-        replace_retry_until = renderer_present_count() + 3;
+    if (replace_confirmed && !replace_chest && replace_source_valid(c, false)) {
+        replace_press_until = renderer_present_count() + 3;
+        replace_retry_until = replace_press_until + 5;  // (the game picks it up a frame or two after the press)
+    }
     else replace_ground_release(c);
     replace_card_close(c);
     replace_category = -1;
@@ -1178,8 +1378,10 @@ static void replace_finish_close(Cpu *c) {
 }
 
 static void replace_pending_tick(Cpu *c, uint64_t manager, GuestFn native) {
+    replace_hold_target = true;
     bool identity = replace_chest ? replace_chest_owner_live(c) && atomic_load(&replace_chest_context_current) :
         replace_ground_identity(c) && (replace_ground_target(c, true) || replace_ground_target(c, false));
+    replace_hold_target = false;
     if (!identity || replace_active_event()) replace_source_lost = true;
     // Retain ownership without fabricating an opening direction. Mask the old
     // direction until native close completes, then let ordinary world ticks run.
@@ -1202,6 +1404,7 @@ static void replace_pending_tick(Cpu *c, uint64_t manager, GuestFn native) {
 void rt_quick_replace_tick(Cpu *c, GuestFn native) {
     uint64_t manager = c->x[0];
     if (!replace_range(manager, 0x64c60)) { native(c); return; }
+    replace_opening_tick(c);
     if (replace_retry_until && (renderer_present_count() >= replace_retry_until || !replace_ground_target(c, false))) {
         replace_retry_until = 0;
         replace_ground_release(c);
@@ -1296,7 +1499,7 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
 // performs the award, including modifiers/durability, through its normal A path.
 uint64_t quick_replace_buttons(uint64_t buttons) {
     if (!replace_retry_until) return buttons;
-    if (renderer_present_count() >= replace_retry_until || !replace_handle || !LD64(replace_handle + 8)) return buttons;
+    if (renderer_present_count() >= replace_press_until || !replace_handle || !LD64(replace_handle + 8)) return buttons;
     // HID cannot resolve a guest ActorLink. Its fixed native control block is
     // safe to inspect without touching the old actor if teardown invalidated
     // the source between the last guest validation and this input sample.

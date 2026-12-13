@@ -107,6 +107,9 @@ enum { RAIN_NORMAL, RAIN_LIGHTER, RAIN_HEAVIER, RAIN_INTENSITY_COUNT };
 // Video > Stars (maxwell/translate.c maxwell_stars): the game's own, then brighter and bigger
 enum { STARS_ORIGINAL, STARS_BRIGHT, STARS_BRIGHTER, STARS_BRIGHTEST, STARS_COUNT };
 
+// Tilink Beats' playlist until the player sets another (Options > Audio > Tilink Beats)
+#define TILINKBEATS_DEFAULT_PLAYLIST "https://music.youtube.com/playlist?list=PLV0c9yRz6Qq0"
+
 typedef struct {
     bool fullscreen;
     int fullscreen_mode;     // FSMODE_*
@@ -144,6 +147,13 @@ typedef struct {
     bool mute_unfocused; // mute audio while the window is in the background or minimized
     int shrine_sensor_volume; // Sheikah sensor volume: 0% (mute) .. 100% (normal)
     int music_volume;         // the game's music: 0% (off) .. 100% (normal); effects and voices keep theirs (music_volume.c)
+    // Tilink Beats, the Master Cycle Zero's radio (runtime/tilinkbeats.c): every station is off until the player turns it on
+    bool tilinkbeats_fm;           // Hyrule FM: the game's own music, shuffled, from the player's game files
+    bool tilinkbeats_ytm;          // YouTube Music: the player's own app window, started and controlled from the game
+    bool tilinkbeats_list;       // Tilink Beats: the playlist below, in YouTube Music (needs tilinkbeats_ytm)
+    char tilinkbeats_playlist[256]; // Tilink Beats' playlist link (a music.youtube.com playlist)
+    bool tilinkbeats_on_foot;      // the radio keeps playing after Link gets off the cycle
+    int tilinkbeats_volume;        // Hyrule FM's volume, percent of the game's volume
     char amiibo_reader[128]; // the figure on the virtual reader: its dump as "<series>/<name>" ("": none; runtime/amiibo.h)
     bool unlimited_amiibo;   // the once-a-day limit per figure doesn't apply (the figure keeps its own UID)
     int perf_overlay;    // PERF_*: the performance overlay (F10 cycles it)
@@ -268,7 +278,7 @@ typedef struct {
     int draw_distance;   // DRAWDIST_*: how far placed actors are kept (runtime/draw_distance.c)
     int haze;            // the air's haze, percent of the game's (services/fs.c haze_patch; from the next start)
     int haze_low;           // savagewind.ini only (#915): a haze below the menu's 75 %, 0-74 (the sky turns teal); -1 unset
-    bool bloom;             // the glow around bright light (off: its draws clear their images: vulkan/exec.c)
+    int bloom;              // the glow around bright light, percent (off: 0; 100: the game's bloom; 0-200)
     bool depth_of_field;    // the distance blur over far pixels (off: its draw is skipped: vulkan/exec.c)
     bool ambient_occlusion; // quarter-res HBAO contact shadows (off: AO + blur cleared to 1.0: vulkan/exec.c)
     bool finer_ao;          // screen-space horizon-based AO (GTAO) over scene depth (vulkan/exec.c, off by default)
@@ -312,6 +322,8 @@ typedef struct {
     bool collectibles_map_shrines;  // shrines not found yet on the game's map (runtime/collectibles_map.c)
     bool show_all_places;    // every shrine, tower, lab and stable on the map (runtime/place_display.c)
     bool map_clear_rate;     // the map's completion percentage before the game is cleared (runtime/assists.c)
+    bool skip_travel_anim;  // fast travel without its two cutscenes (event_flow.c)
+    bool no_enemy_regen;    // Master Mode's enemies do not heal over time (assists.c rt_no_enemy_regen)
     bool cook_great_success;  // every dish cooked at a pot is a great success (assists.c rt_cook_great_success)
     int weather;             // WEATHER_COUNT: the game's, rain or thunderstorms kept out, or one weather held (weather.c)
     bool god_mode;           // Link takes no damage
@@ -331,6 +343,7 @@ typedef struct {
     int damage_dealt;        // percent of the damage everything else takes (DAMAGE_CHOICES)
     int perfect_dodge_window;  // percent of the game's JustAvoidTime (Accessibility > Perfect dodge window)
     int perfect_guard_window;  // percent of the game's 4-frame guard-just window (Accessibility > Perfect guard window)
+    bool mirrored_world;     // mirrors the entire world with the player's controls being reversed.
     bool toggle_zl;          // press ZL once in play to hold shield / focus; press again to release (hle/input.c)
     int guard_crouch, guard_scope;  // GUARD_ACTION_* modes for Crouch and Scope
     bool toggle_zr;          // press ZR once in play to draw / hold bow; press again to release (hle/input.c)

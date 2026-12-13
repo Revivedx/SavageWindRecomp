@@ -30,6 +30,7 @@
 #include "../sheikah_cursor.h"
 #include "../game_flags.h"
 #include "../quick_drop_action.h"
+#include "../tilinkbeats.h"
 
 extern bool freecam_active(void);
 
@@ -426,6 +427,7 @@ void input_cam_frame(float ratio) {
         cam_mouse = false;
         return;
     }
+    if (g_settings.mirrored_world && !pc_menu_active) dx = -dx;
     double k = CAM_DEG_PER_COUNT * g_settings.mouse_sens / (CAM_DEG_PER_TILT * (ratio > 0.05f ? ratio : 0.05f));
     cam_vx = (float)(dx * k);
     cam_vy = (float)(-dy * k * CAM_YAW_PER_PITCH * g_settings.mouse_sens_y * (g_settings.mouse_invert_y ? -1 : 1));  // (Controls > Mouse vertical sensitivity)
@@ -834,12 +836,30 @@ static void pad_open(SDL_JoystickID id) {
     else motion_pads(pad, pads, npads);
 }
 
-void input_handle_event(const SDL_Event *e) {
-    // Moving the mouse or pressing its buttons brings the pointer back (the controller hid it, #1481). Before the PC
-    // pointer, which takes its own events.
-    if ((e->type == SDL_EVENT_MOUSE_MOTION && fabsf(e->motion.xrel) + fabsf(e->motion.yrel) > 2) ||
-        e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_WHEEL)
+// Moving the mouse or pressing its buttons brings the pointer back (the controller hid it, #1481). Every event of the
+// window comes here before the F1 menu gets it: the menu keeps F1 and, open, the mouse, so from input_handle_event the
+// pointer stayed hidden in it (#1614, the F1 case found by jfpaardoo, PR #1619).
+void input_pointer_event(const SDL_Event *e) {
+    // (The motion is added up over a quarter of a second: a 1000 Hz mouse sends a pixel at a time, never more than 2 in
+    // one event, and the pointer stayed hidden. A key brings it back too, as it means keyboard and mouse are in use, but
+    // not F1: after a controller it opens the menu without a pointer, until the mouse is used: #1614)
+    static float moved;
+    static uint64_t moved_at;
+    if (e->type == SDL_EVENT_MOUSE_MOTION) {
+        if (e->motion.timestamp - moved_at > 250000000ull) moved = 0, moved_at = e->motion.timestamp;
+        moved += fabsf(e->motion.xrel) + fabsf(e->motion.yrel);
+    }
+    if ((e->type == SDL_EVENT_MOUSE_MOTION && moved > 2) || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+        e->type == SDL_EVENT_MOUSE_WHEEL || (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode != SDL_SCANCODE_F1))
         pad_hid_cursor = false;
+    // (and the controller hides it again here: the open menu keeps its buttons and sticks too)
+    if (pad_focused() && pad && !host_test &&
+        ((e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !input_pad_id_sensor_only(e->gbutton.which)) ||
+         (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e->gaxis.value) > 16000 &&
+          !input_pad_id_sensor_only(e->gaxis.which))))
+        pad_hid_cursor = true;
+}
+void input_handle_event(const SDL_Event *e) {
     if ((e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) &&
         (e->button.button == SDL_BUTTON_LEFT || e->button.button == SDL_BUTTON_RIGHT)) {
         unsigned bit = e->button.button == SDL_BUTTON_LEFT ? 1u : 2u;
@@ -882,6 +902,13 @@ void input_handle_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
         {   // Home: the free camera (hle/freecam.c; F7 is fly mode's default); while it is on, keys move it, not Link
             extern void freecam_toggle(void), freecam_key(int scancode, bool down);
+            // the radio's keys while a station sounds (runtime/tilinkbeats.c): numpad + and -, 5 and 6
+            if (e->type == SDL_EVENT_KEY_DOWN && !menu_input_captured()) {
+                int sc = e->key.scancode;
+                int rk = sc == SDL_SCANCODE_KP_PLUS ? ST_KEY_VOL_UP : sc == SDL_SCANCODE_KP_MINUS ? ST_KEY_VOL_DOWN
+                       : e->key.repeat ? -1 : sc == SDL_SCANCODE_5 ? ST_KEY_PREV : sc == SDL_SCANCODE_6 ? ST_KEY_NEXT : -1;
+                if (rk >= 0 && tilinkbeats_key(rk)) break;
+            }
             if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_HOME && !e->key.repeat) {
                 freecam_toggle();
                 memset(keys_down, 0, sizeof keys_down);  // (Link stops; held keys don't carry over either way)
@@ -932,6 +959,8 @@ void input_handle_event(const SDL_Event *e) {
         recompute_keyboard();
         break;
     case SDL_EVENT_MOUSE_WHEEL:
+        if (!menu_input_captured() &&
+            tilinkbeats_wheel(e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y)) break;
         if (control_enabled() && !menu_input_captured()) control_fly_wheel(e->wheel.y);  // (fly mode speed, test builds)
         if (win_focused && tilt_held && !menu_input_captured() && !framepace_menu_ui() && !framepace_title_ui())
             motion_mouse_yaw(e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y);
@@ -1001,7 +1030,6 @@ void input_handle_event(const SDL_Event *e) {
         if (pad_focused() && pad && !host_test && (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
                                   (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e->gaxis.value) > 16000))) {
             last_device = DEVICE_PAD;
-            pad_hid_cursor = true;
             // (a button pressed on another controller: it becomes the one read. Not its sticks: a pad seen twice, by
             // Steam or DS4Windows, or a drifting one would take over by itself. Nor a press on the same controller
             // seen twice - its twin - or on one Steam Input hides: only their sensors are taken)
@@ -1494,12 +1522,23 @@ static void fill_state(Cpu *c) {
         int32_t m = dx && dy ? 23170 : 32767;  // diagonals: same speed (32767 / sqrt 2)
         if (dx || dy) lx = dx * m, ly = dy * m;
     }
+    // Mirrored world (Gameplay page): the scene is flipped left to right (runtime/nvn/vulkan/exec.c scene_post), so in
+    // play left and right on the sticks, the keys and the mouse go the other way; the game's menus and the overlay
+    // are not flipped (the gyroscope: runtime/hle/motion.c mirror)
+    extern bool ui_layout_mirror_rotate(void);  // runtime/ui_layout.c
+    if (g_settings.mirrored_world &&
+        ((!in_menu && !framepace_quick_ui() && !framepace_menu_ui() && !framepace_title_ui()) ||
+         framepace_map_ui() || map_keys || ui_layout_mirror_rotate()))  // (in play, on the map and turning Link in the
+                                                                       //  inventory: those are flipped)
+        lx = -lx, rx = -rx;
     control_input_apply(&b, &lx, &ly, &rx, &ry);
     // (after the control endpoint's buttons and sticks: a scripted press latches as a player's does)
     b = toggle_sprint(b, lx, ly, in_play);
     b = unconsumed_buttons(b);
     { extern uint64_t quick_replace_buttons(uint64_t); b = quick_replace_buttons(b); }
     b = quick_drop_action_filter_buttons(b);
+    // (Tilink Beats, the Master Cycle Zero's radio: R, and the selector's stick and d-pad, are its own while Link rides)
+    tilinkbeats_input(&b, &rx, &ry, in_play, 1ull << BTN_R, 1ull << BTN_LEFT, 1ull << BTN_RIGHT);
     bool guard_assist = (g_settings.guard_crouch != GUARD_ACTION_ON || g_settings.guard_scope != GUARD_ACTION_ON) &&
                         in_play && !dualstick_on() && !pc_gyro_keyboard_active() && !freecam_active();
     act_moving((int64_t)lx * lx + (int64_t)ly * ly > 8000ll * 8000);

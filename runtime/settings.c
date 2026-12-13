@@ -31,6 +31,8 @@ Settings g_settings = {
     .mute_unfocused = false,
     .shrine_sensor_volume = 100,
     .music_volume = 100,
+    .tilinkbeats_playlist = TILINKBEATS_DEFAULT_PLAYLIST,
+    .tilinkbeats_volume = 40,
     .rumble = true,
     .rumble_strength = RUMBLE_STRENGTH_DEFAULT,
     .freecam_sticks = true,
@@ -118,7 +120,7 @@ Settings g_settings = {
     .color_lut_strength = 100,
     .haze = 100,
     .haze_low = -1,
-    .bloom = true,
+    .bloom = 100,
     .depth_of_field = true,
     .map_zoom_blur = true,
     .ambient_occlusion = true,
@@ -161,7 +163,8 @@ const char *const g_ach_popup_keys[ACH_POPUP_COUNT] = {"classic", "steam", "play
 // in by Rito Village, a platform of the scaffold by Woodland Tower vanishing underfoot). Older files on a Savage preset
 // as it was (Fixed high LOD on, everything else the preset's) have it turned off; one set by hand elsewhere stays.
 // The option itself was removed on 2026-12-02 (#1395): every file now plays without it.
-#define SETTINGS_VERSION 6
+// settings_version 7 (2026-12-11): bloom is now adjustable 0-200% (was on/off). Old files with bloom=1 become 100%.
+#define SETTINGS_VERSION 7
 
 static const char *const k_drawdist[DRAWDIST_COUNT] = {"original", "medium", "high", "potato"};  // (DRAWDIST_*)
 
@@ -570,6 +573,13 @@ void settings_load(void) {
         else if (!strcmp(key, "rain_intensity"))
             g_settings.rain_intensity = forecast_option(val, k_rain_intensity, RAIN_INTENSITY_COUNT);
         else if (!strcmp(key, "quick_drop")) g_settings.quick_drop = atoi(val) != 0;
+        else if (!strcmp(key, "tilinkbeats_fm")) g_settings.tilinkbeats_fm = atoi(val) != 0;
+        else if (!strcmp(key, "tilinkbeats_ytm")) g_settings.tilinkbeats_ytm = atoi(val) != 0;
+        else if (!strcmp(key, "tilinkbeats_list")) g_settings.tilinkbeats_list = atoi(val) != 0;
+        else if (!strcmp(key, "tilinkbeats_playlist"))
+            snprintf(g_settings.tilinkbeats_playlist, sizeof g_settings.tilinkbeats_playlist, "%s", strcmp(val, "none") ? val : "");
+        else if (!strcmp(key, "tilinkbeats_on_foot")) g_settings.tilinkbeats_on_foot = atoi(val) != 0;
+        else if (!strcmp(key, "tilinkbeats_volume")) g_settings.tilinkbeats_volume = atoi(val);
         else if (!strcmp(key, "quick_sort")) g_settings.quick_sort = atoi(val) != 0;
         else if (!strcmp(key, "discord_rpc")) g_settings.discord_rpc = atoi(val) != 0;
         else if (!strcmp(key, "achievements")) g_settings.achievements = atoi(val) != 0;
@@ -799,6 +809,8 @@ void settings_load(void) {
         else if (!strcmp(key, "free_sprint")) g_settings.free_sprint = atoi(val) != 0;
         else if (!strcmp(key, "show_all_places")) g_settings.show_all_places = atoi(val) != 0;
         else if (!strcmp(key, "map_clear_rate")) g_settings.map_clear_rate = atoi(val) != 0;
+        else if (!strcmp(key, "skip_travel_anim")) g_settings.skip_travel_anim = atoi(val) != 0;
+        else if (!strcmp(key, "no_enemy_regen")) g_settings.no_enemy_regen = atoi(val) != 0;
         else if (!strcmp(key, "cook_great_success")) g_settings.cook_great_success = atoi(val) != 0;
         else if (!strcmp(key, "improved_horse")) g_settings.improved_horse = atoi(val) != 0;
         else if (!strcmp(key, "collectibles_map")) {
@@ -838,6 +850,7 @@ void settings_load(void) {
         else if (!strcmp(key, "damage_dealt")) g_settings.damage_dealt = atoi(val);
         else if (!strcmp(key, "perfect_dodge_window")) g_settings.perfect_dodge_window = atoi(val);  // (percent)
         else if (!strcmp(key, "perfect_guard_window")) g_settings.perfect_guard_window = atoi(val);
+        else if (!strcmp(key, "mirrored_world")) g_settings.mirrored_world = atoi(val) != 0;
         else if (!strcmp(key, "toggle_zl")) g_settings.toggle_zl = atoi(val) != 0;
         else if (!strcmp(key, "guard_crouch") || !strcmp(key, "guard_scope")) {
             int mode = atoi(val);
@@ -858,7 +871,12 @@ void settings_load(void) {
             int v = atoi(val);
             g_settings.haze_low = v >= 0 && v < HAZE_MIN ? v : -1;
         }
-        else if (!strcmp(key, "bloom")) g_settings.bloom = atoi(val) != 0;
+        else if (!strcmp(key, "bloom")) {
+            int v = atoi(val);
+            // backward compat: old files have 0/1; treat 1 as 100
+            if (version < 7 && v == 1) v = 100;
+            g_settings.bloom = v >= 0 && v <= 200 ? v : 100;
+        }
         else if (!strcmp(key, "depth_of_field")) g_settings.depth_of_field = atoi(val) != 0;
         else if (!strcmp(key, "map_zoom_blur")) g_settings.map_zoom_blur = atoi(val) != 0;
         else if (!strcmp(key, "ambient_occlusion")) g_settings.ambient_occlusion = atoi(val) != 0;
@@ -952,6 +970,7 @@ void settings_load(void) {
     if (g_settings.shrine_sensor_volume > 100) g_settings.shrine_sensor_volume = 100;
     if (g_settings.music_volume < 0) g_settings.music_volume = 0;
     if (g_settings.music_volume > 100) g_settings.music_volume = 100;
+    g_settings.tilinkbeats_volume = g_settings.tilinkbeats_volume < 0 ? 0 : g_settings.tilinkbeats_volume > 100 ? 100 : g_settings.tilinkbeats_volume;
     if (g_settings.antialias != AA_OFF) g_settings.game_fxaa = false;  // (one anti-aliasing at a time: settings_aa_row)
     handheld_first_setup();
     if (settings_handheld()) {  // (neither is offered on one)
@@ -1089,6 +1108,12 @@ bool settings_save_to(const char *path) {
     fprintf(f, "storm_frequency = %s\n", k_forecast_frequency[g_settings.storm_frequency]);
     fprintf(f, "rain_intensity = %s\n", k_rain_intensity[g_settings.rain_intensity]);
     fprintf(f, "quick_drop = %d\n", g_settings.quick_drop);
+    fprintf(f, "tilinkbeats_fm = %d\n", g_settings.tilinkbeats_fm);
+    fprintf(f, "tilinkbeats_ytm = %d\n", g_settings.tilinkbeats_ytm);
+    fprintf(f, "tilinkbeats_list = %d\n", g_settings.tilinkbeats_list);
+    fprintf(f, "tilinkbeats_playlist = %s\n", g_settings.tilinkbeats_playlist[0] ? g_settings.tilinkbeats_playlist : "none");
+    fprintf(f, "tilinkbeats_on_foot = %d\n", g_settings.tilinkbeats_on_foot);
+    fprintf(f, "tilinkbeats_volume = %d\n", g_settings.tilinkbeats_volume);
     fprintf(f, "quick_sort = %d\n", g_settings.quick_sort);
     fprintf(f, "discord_rpc = %d\n", g_settings.discord_rpc);
     fprintf(f, "achievements = %d\n", g_settings.achievements ? 1 : 0);
@@ -1212,6 +1237,8 @@ bool settings_save_to(const char *path) {
     fprintf(f, "free_sprint = %d\n", g_settings.free_sprint);
     fprintf(f, "show_all_places = %d\n", g_settings.show_all_places);
     fprintf(f, "map_clear_rate = %d\n", g_settings.map_clear_rate);
+    fprintf(f, "skip_travel_anim = %d\n", g_settings.skip_travel_anim);
+    fprintf(f, "no_enemy_regen = %d\n", g_settings.no_enemy_regen);
     fprintf(f, "cook_great_success = %d\n", g_settings.cook_great_success);
     fprintf(f, "improved_horse = %d\n", g_settings.improved_horse);
     fprintf(f, "collectibles_map_koroks = %d\n", g_settings.collectibles_map_koroks);
@@ -1237,6 +1264,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "damage_dealt = %d\n", g_settings.damage_dealt);
     fprintf(f, "perfect_dodge_window = %d\n", g_settings.perfect_dodge_window);
     fprintf(f, "perfect_guard_window = %d\n", g_settings.perfect_guard_window);
+    fprintf(f, "mirrored_world = %d\n", g_settings.mirrored_world ? 1 : 0);
     fprintf(f, "toggle_zl = %d\n", g_settings.toggle_zl ? 1 : 0);
     fprintf(f, "guard_crouch = %d\n", g_settings.guard_crouch);
     fprintf(f, "guard_scope = %d\n", g_settings.guard_scope);
@@ -1247,7 +1275,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "menu_remember_pos = %d\n", g_settings.menu_remember_pos ? 1 : 0);
     fprintf(f, "haze = %d\n", g_settings.haze);
     if (g_settings.haze_low >= 0) fprintf(f, "haze_low = %d\n", g_settings.haze_low);  // (only when the player wrote it)
-    fprintf(f, "bloom = %d\n", g_settings.bloom ? 1 : 0);
+    fprintf(f, "bloom = %d\n", g_settings.bloom);
     fprintf(f, "depth_of_field = %d\n", g_settings.depth_of_field ? 1 : 0);
     fprintf(f, "map_zoom_blur = %d\n", g_settings.map_zoom_blur ? 1 : 0);
     fprintf(f, "ambient_occlusion = %d\n", g_settings.ambient_occlusion ? 1 : 0);
@@ -1295,7 +1323,8 @@ bool settings_save_to(const char *path) {
 // (with indirect light, 2 rays, medium distance), Savage RT all of it (8 rays, full size, far).
 typedef struct {
     int draw_distance, shadow_res;
-    bool bloom, depth_of_field, grass, lens_flare;
+    int bloom;
+    bool depth_of_field, grass, lens_flare;
     int anisotropy, antialias;
     bool game_fxaa;
     int upscaler, upscale_quality;
@@ -1305,15 +1334,15 @@ typedef struct {
     bool rt, rt_shadows, rt_reflections, rt_opaque, rt_indirect, rt_offscreen;
     int rt_samples, rt_resolution, rt_distance;
 } GPreset;
-#define GP_ORIGINAL DRAWDIST_ORIGINAL, SHADOW_CONSOLE, true, true, true, true, 1 /* 2x */, AA_OFF, true, UPSCALE_DEFAULT, \
+#define GP_ORIGINAL DRAWDIST_ORIGINAL, SHADOW_CONSOLE, 100, true, true, true, 1 /* 2x */, AA_OFF, true, UPSCALE_DEFAULT, \
                     UPQ_QUALITY, true, RSCALE_100, true, true, true, true, false
-#define GP_HIGH DRAWDIST_MEDIUM, SHADOW_HIGH, true, true, true, true, 3 /* 8x */, AA_SMAA, false, UPSCALE_DEFAULT, \
+#define GP_HIGH DRAWDIST_MEDIUM, SHADOW_HIGH, 100, true, true, true, 3 /* 8x */, AA_SMAA, false, UPSCALE_DEFAULT, \
                 UPQ_QUALITY, false, RSCALE_125, true, true, true, true, false
-#define GP_SAVAGE DRAWDIST_HIGH, SHADOW_EXTREME, true, true, true, true, 4 /* 16x */, AA_TAA_OR_SMAA, false, UPSCALE_DEFAULT, \
+#define GP_SAVAGE DRAWDIST_HIGH, SHADOW_EXTREME, 100, true, true, true, 4 /* 16x */, AA_TAA_OR_SMAA, false, UPSCALE_DEFAULT, \
                   UPQ_QUALITY, false, RSCALE_100, true, true, true, true, false /* fixed high LOD: off (#1311) */
 static const GPreset k_gpreset[GPRESET_COUNT] = {
-    {DRAWDIST_POTATO, SHADOW_POTATO, false, false, false, false, 0, AA_OFF, true, UPSCALE_SPATIAL, UPQ_DYNAMIC, true,
-     RSCALE_50, false, false, false, false, false, false},
+    {DRAWDIST_POTATO, SHADOW_POTATO, 0, false, false, false, 0, AA_OFF, true, UPSCALE_SPATIAL, UPQ_DYNAMIC, true,
+     RSCALE_50, false, false, false, false, false},
     {GP_ORIGINAL, false},
     {GP_HIGH, false},
     {GP_SAVAGE, false},
@@ -1322,7 +1351,7 @@ static const GPreset k_gpreset[GPRESET_COUNT] = {
     {GP_ORIGINAL, true, true, true, false, false, false, 0, 0, 0},
     {GP_HIGH, true, true, true, false, true, false, 1, 0, 1},
     {GP_SAVAGE, true, true, true, true, true, true, 3, 1, 2},
-    {DRAWDIST_ORIGINAL, SHADOW_CONSOLE, true, true, true, true, 1 /* 2x */, AA_OFF, true, UPSCALE_SPATIAL, UPQ_ULTRA, true,
+    {DRAWDIST_ORIGINAL, SHADOW_CONSOLE, 100, true, true, true, 1 /* 2x */, AA_OFF, true, UPSCALE_SPATIAL, UPQ_ULTRA, true,
      RSCALE_100, true, true, true, true, false, false},
 };
 #undef GP_ORIGINAL
