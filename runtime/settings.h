@@ -173,6 +173,7 @@ typedef struct {
     int rain_frequency, storm_frequency;  // FORECAST_*
     int rain_intensity;                   // RAIN_*
     bool quick_drop;      // native dropping from the quick equipment selector
+    bool champion_staged_recharge; // recharge champion abilities one charge at a time right after use
     bool quick_sort;      // native sorting in the quick equipment selector
     bool menu_wrap;      // the game's menus wrap around: past the last button to the first (runtime/menu_wrap.c)
     bool menu_xbox_ab;   // use bottom button (Xbox A) to confirm and right button (Xbox B) to go back in Savage Wind menus
@@ -357,6 +358,7 @@ typedef struct {
     bool retain_manual_saves;  // Save History: archive manual saves as they are written
     bool native_save_history;  // Save History: include archived checkpoints in the game's Load screen
     char save_dir[512];  // custom save folder path ("": default "save" in data root)
+    char game_dir[512];  // custom extracted/built game files folder path ("": default "extracted" in data root)
     bool auto_continue;  // Gameplay > Start at Continue: past the start screen into the latest save (hle/input.c)
     int text_speed;      // TEXT_SPEED_*: dialogue text appearance speed (Normal, Fast, Instant)
     int text_size;       // Accessibility > Dialogue text size, percent (TEXT_SIZE_CHOICES, vulkan/exec.c)
