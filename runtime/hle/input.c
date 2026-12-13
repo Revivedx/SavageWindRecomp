@@ -1505,6 +1505,11 @@ static void fill_state(Cpu *c) {
     if (!menu) mouse_stick(&mx, &my);
     int32_t rx = clamp_axis(((menu ? 0 : key_rx + mx) + (pad_menu ? 0 : prx)) + script_rx),
              ry = clamp_axis(((menu ? 0 : key_ry + my) + (pad_menu ? 0 : pry)) + script_ry);
+    if (!menu && framepace_menu_ui() && !framepace_map_ui()) {
+        int32_t sub_k = (game_key_slot(BIND_MENU_SUBTAB_NEXT) - game_key_slot(BIND_MENU_SUBTAB_PREV)) * 32767;
+        int32_t sub_p = ((held_pad(BIND_MENU_SUBTAB_NEXT) ? 1 : 0) - (held_pad(BIND_MENU_SUBTAB_PREV) ? 1 : 0)) * 32767;
+        if (sub_k || sub_p) rx = clamp_axis(rx + sub_k + sub_p);
+    }
     // d-pad / arrow keys walk (setting) while the stick is at rest. "At rest" has a dead zone: a controller's stick
     // never reads exactly 0 (a DualSense rests at a few hundred), which used to turn the d-pad off altogether.
     if ((!menu || !pad_menu) && g_settings.dpad_move && (int64_t)lx * lx + (int64_t)ly * ly < 8000ll * 8000) {
