@@ -575,7 +575,7 @@ test-actions: $(B)/test_actions
 # the Accessibility assists' arithmetic (runtime/assists.c): wear, damage, stamina drain
 $(B)/test_assists: tools/test_assists.c runtime/assists.c runtime/settings.h
 	@mkdir -p $(B)
-	$(CC) -O1 $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_assists.c runtime/assists.c
+	$(CC) -O1 $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_assists.c runtime/assists.c -lm
 
 test-assists: $(B)/test_assists
 	$(B)/test_assists
