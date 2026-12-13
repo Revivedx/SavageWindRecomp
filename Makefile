@@ -481,6 +481,7 @@ dist:
 	cp third_party/fonts/NotoSansHebrew/OFL.txt "$(DIST)/NotoSansHebrew-OFL.txt"
 	cp third_party/fonts/FontAwesome/fa-solid-900.ttf "$(DIST)/"  # (the menus' icons, as SWMM+'s: OFL)
 	cp third_party/fonts/FontAwesome/LICENSE.txt "$(DIST)/FontAwesome-LICENSE.txt"
+	cp third_party/zstd/LICENSE.txt "$(DIST)/Zstandard-LICENSE.txt"  # (NUP files: the decoder, BSD)
 	cp docs/media/wordmark.png docs/media/wordmark_config.png docs/media/wordmark_boot.png docs/media/default_splash.jpg "$(DIST)/"  # (the name in the menus' header: runtime/ui/ui_theme.h)
 	cp third_party/FidelityFX/LICENSE.txt "$(DIST)/FidelityFX-LICENSE.txt"  # (AMD FidelityFX SDK, MIT: README "License")
 	if [ -f build/fsr-dlls/amd_fidelityfx_loader_vk.dll ]; then cp build/fsr-dlls/amd_fidelityfx_*_vk.dll \
@@ -855,6 +856,14 @@ $(B)/test_game_file_check: tools/test_game_file_check.c runtime/game_file_check.
 	$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) -Iruntime -I$(B)/inc -o $@ tools/test_game_file_check.c runtime/game_file_check.c -lz -lpthread
 test-game-file-check: $(B)/test_game_file_check
 	cd $(B) && ./test_game_file_check
+
+# runtime/nup.c: the NUP reader on containers made by the test, broken ones too (no game files)
+.PHONY: test-nup
+$(B)/test_nup: tools/test_nup.c runtime/nup.c runtime/nup.h runtime/zstd_decode.c runtime/game_file_check.c runtime/update_crypto.c $(B)/inc/game_files_1.9.0.inc
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -std=gnu11 -Wall $(OSFLAGS) $(NUP_TEST_FLAGS) -Iruntime -I$(B)/inc -isystem third_party -o $@ tools/test_nup.c runtime/zstd_decode.c runtime/game_file_check.c runtime/update_crypto.c -lz -lpthread
+test-nup: $(B)/test_nup
+	cd $(B) && ./test_nup
 
 # runtime/paths.c: the game files' folder in a place the player chose (made, marked, deleted from)
 .PHONY: test-game-dir

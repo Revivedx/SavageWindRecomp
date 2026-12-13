@@ -76,6 +76,15 @@ bool gfc_table_info(const char *version, unsigned counts[3]) {
     return true;
 }
 
+bool gfc_entry(const char *version, int section, const char *path, unsigned *index, uint32_t *size) {
+    Section sec[SECTIONS];
+    if (section < 0 || section >= SECTIONS || !table(version, sec)) return false;
+    long at = find(&sec[section], gfc_path_hash(path));
+    if (at < 0) return false;
+    *index = (unsigned)at, *size = entry(&sec[section], (unsigned)at).size;
+    return true;
+}
+
 typedef struct {
     char *rel;        // relative to root ("romfs/Pack/Bootup.pack")
     uint64_t size;

@@ -14,6 +14,7 @@
   PsychoV test17 and Neutwo shader code: game mod by souperman9, tonemapper by Musa, RenoDX by ShortFuse (Carlos
   Lopez Jr.), RenoVK fork by Ritsu, and the TotK port by ProSep ([totk-pc-recomp#281](https://github.com/valentderah/totk-pc-recomp/pull/281));
   see `docs/hdr.md`.
+- The NUP container format's specification, version 1 (MIT): the reader in `runtime/nup.c` is our own, written from it.
 - [envytools](https://github.com/envytools/envytools) - NVIDIA GPU documentation used for the shader translator.
 - The Switch homebrew community's documentation ([Switchbrew](https://switchbrew.org)).
 - [Ghidra](https://github.com/NationalSecurityAgency/ghidra) and the
@@ -34,7 +35,7 @@
   (SIL OFL 1.1), [Noto Sans Hebrew](https://github.com/notofonts/hebrew) (SIL OFL 1.1),
   [Font Awesome Free 6](https://fontawesome.com) (font: SIL OFL 1.1; icons: CC BY 4.0), [stb_image / stb_image_write](https://github.com/nothings/stb)
   (public domain / MIT), [shaderc](https://github.com/google/shaderc)
-  (Apache 2.0), [Zig](https://ziglang.org) (MIT), [Capstone](https://www.capstone-engine.org) (BSD),
+  (Apache 2.0), [Zstandard](https://github.com/facebook/zstd) 1.5.7, the decoder only (BSD, `third_party/zstd`), [Zig](https://ziglang.org) (MIT), [Capstone](https://www.capstone-engine.org) (BSD),
   [Unicorn](https://www.unicorn-engine.org) (GPL 2.0), [python-lz4](https://github.com/python-lz4/python-lz4) (BSD).
 - [Unicode Han Database (Unihan)](https://www.unicode.org/Public/UCD/latest/ucd/Unihan.zip) - the readings behind the
   menus' pinyin search, `kMandarin` of `Unihan_Readings.txt` (`runtime/pinyin_data.inc`, `tools/gen_pinyin_table.py`;
@@ -63,6 +64,7 @@ The Windows release zip also bundles, unchanged unless noted, under their own li
 - AMD FidelityFX SDK 1.1.4 (MIT, `FidelityFX-LICENSE.txt`), compiled into savagewind.exe: FSR 3 frame interpolation,
   optical flow and the Vulkan backend, from [its source](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v1.1.4)
   with two alignment fixes (`third_party/FidelityFX/README.md`) and shaders compiled by `tools/ffx_shaders.py`.
+- The decoder of Zstandard 1.5.7 (BSD, `Zstandard-LICENSE.txt`), compiled into savagewind.exe: it reads NUP files.
 - The Fira Sans font, Medium and SemiBold (SIL OFL 1.1, `FiraSans-OFL.txt`), and the Noto Sans Thai and Noto Sans
   Hebrew fonts, Medium, for the menus in Thai and Hebrew (SIL OFL 1.1, `NotoSansThai-OFL.txt`,
   `NotoSansHebrew-OFL.txt`).

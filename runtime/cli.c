@@ -59,10 +59,11 @@ typedef struct {
 } Command;
 
 static const Command k_commands[] = {
-    {"setup", "install build", "setup [<folder>] [--to <folder>] [--json]", "set the game files up and build the game code",
+    {"setup", "install build", "setup [<folder> | <file.nup>] [--to <folder>] [--json]", "set the game files up and build the game code",
      "Sets the game files up from <folder>: the extracted exefs/ and romfs/ (the 1.9.0 update applied), and the DLC's\n"
      "RomFS folders if you have them. It checks them, copies them, builds the game code and, when that option is on,\n"
-     "precompiles the shaders, as Set up game files does. With no folder, builds the game code again from the copy\n"
+     "precompiles the shaders, as Set up game files does. <file.nup>: a NUP file with the same in it, with no DLC or\n"
+     "with both. With no folder, builds the game code again from the copy\n"
      "already set up. Ctrl+C stops it; the next setup starts over.\n"
      "--to <folder>: keeps the game files in a folder of Savage Wind's own inside that one, on another disk for example\n"
      "(the data root: back to extracted/ in it). With no <folder>, moves the copy already set up there.\n"

@@ -30,6 +30,10 @@ bool gfc_table_info(const char *version, unsigned counts[3]);
 
 uint64_t gfc_path_hash(const char *path);
 
+// One file of the table: section 0 exefs, 1 romfs, 2 aoc1; path relative to it. false: the game has no such file.
+// index: its place in the section, 0 to its count - 1 (gfc_table_info), for marking the files seen (runtime/nup.c).
+bool gfc_entry(const char *version, int section, const char *path, unsigned *index, uint32_t *size);
+
 // Optional crash check. Initialise before game threads start; NULL disables it and clears the last eight opens.
 void gfc_recent_init(const char *version);
 // A successful open of an original loose game file; rel starts with romfs/ or aoc1/. Copies both paths.
