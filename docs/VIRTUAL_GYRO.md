@@ -28,6 +28,8 @@ Options > Controls:
 - **Shrine keyboard gyro** (on): the gyro keys, only while controlling a mechanism. Anywhere else the keys they share
   (I / J / K / L turn the camera by default) work as they always do.
 - **Shrine mouse drag** (on): enables left and right drag. The tilt key and gyro keys also work with it off.
+- **Shrine stick tilt speed** (100%): how fast the sticks of a controller without a gyroscope turn the mechanism.
+- **Invert shrine stick tilt** (off): those sticks turn it the other way: up and down, left and right, or both.
 
 `SAVAGEWIND_PC_GYRO=0|1` and `SAVAGEWIND_GYRO_SCENE=0|1` set the two switches at start.
 
