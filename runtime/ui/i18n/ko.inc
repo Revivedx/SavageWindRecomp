@@ -1032,6 +1032,9 @@ T("Check downloadable content", "추가 콘텐츠 확인")
 T("DLC %s ready.", "DLC %s 준비 완료.")
 T("DLC not ready: see Game Files.", "DLC 준비 안 됨: 게임 파일을 확인하세요.")
 
+// Champion staged recharge.
+T("Champion staged recharge", "영걸 능력 단계별 충전")
+T("Recharge Revali's Gale, Daruk's Protection and Urbosa's Fury one charge at a time right after use. Requires game version 1.9.0.", "리발의 용맹, 다르케르의 수호, 우르보사의 분노를 사용한 직후부터 1회분씩 충전합니다. 게임 버전 1.9.0이 필요합니다.")
 // Quick inventory sorting.
 T("Quick inventory sorting", "빠른 인벤토리 정렬")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "빠른 선택 메뉴에서 무기, 활, 방패를 정렬합니다. 게임 버전 1.9.0이 필요합니다.")

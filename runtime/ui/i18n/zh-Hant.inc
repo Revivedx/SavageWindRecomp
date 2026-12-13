@@ -1032,6 +1032,9 @@ T("Check downloadable content", "檢查追加內容")
 T("DLC %s ready.", "DLC %s 已就緒。")
 T("DLC not ready: see Game Files.", "DLC 未就緒：請查看「遊戲檔案」。")
 
+// Champion staged recharge.
+T("Champion staged recharge", "英傑能力分段充能")
+T("Recharge Revali's Gale, Daruk's Protection and Urbosa's Fury one charge at a time right after use. Requires game version 1.9.0.", "使用一次力巴爾、達爾克爾或烏爾波札的能力後立即逐格恢復，無須耗盡全部次數。需要遊戲版本 1.9.0。")
 // Quick inventory sorting.
 T("Quick inventory sorting", "快捷物品欄排序")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "在快捷選擇選單中為武器、弓和盾排序。需要遊戲版本1.9.0。")

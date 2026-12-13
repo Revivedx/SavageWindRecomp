@@ -1036,6 +1036,9 @@ T("Check downloadable content", "Проверить загружаемый ко�
 T("DLC %s ready.", "DLC %s готов.")
 T("DLC not ready: see Game Files.", "DLC не готов: см. «Файлы игры».")
 
+// Champion staged recharge.
+T("Champion staged recharge", "Поэтапная перезарядка даров Воинов")
+T("Recharge Revali's Gale, Daruk's Protection and Urbosa's Fury one charge at a time right after use. Requires game version 1.9.0.", "Восстанавливает Ярость Ревали, Защиту Дарука и Гнев Урбозы по одному заряду сразу после использования. Требуется версия игры 1.9.0.")
 // Quick inventory sorting.
 T("Quick inventory sorting", "Сортировка быстрого инвентаря")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "Сортируйте оружие, луки и щиты в меню быстрого выбора. Требуется версия игры 1.9.0.")

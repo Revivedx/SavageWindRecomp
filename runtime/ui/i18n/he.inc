@@ -1025,6 +1025,9 @@ T("Check downloadable content", "בדיקת תוכן להורדה")
 T("DLC %s ready.", "DLC %s מוכן.")
 T("DLC not ready: see Game Files.", "ה-DLC לא מוכן: ראו קובצי המשחק.")
 
+// Champion staged recharge.
+T("Champion staged recharge", "טעינה מדורגת של יכולות האלופים")
+T("Recharge Revali's Gale, Daruk's Protection and Urbosa's Fury one charge at a time right after use. Requires game version 1.9.0.", "טוען מחדש את הסופה של רוואלי, המגן של דארוק והזעם של אורבוסה טעינה אחת בכל פעם מיד לאחר השימוש. דורש גרסת משחק 1.9.0.")
 // Quick inventory sorting.
 T("Quick inventory sorting", "מיון המלאי המהיר")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "מיון נשקים, קשתות ומגנים בתפריט הבחירה המהירה. נדרשת גרסת משחק 1.9.0.")

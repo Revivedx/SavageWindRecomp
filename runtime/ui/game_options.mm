@@ -1406,6 +1406,11 @@ void build_items(void) {
                        [](const Item &) { return g_settings.rain_intensity; },
                        [](const Item &, int x) { settings_set_weather_forecast_option(&g_settings.rain_intensity, x); }, RAIN_NORMAL));
 
+    v.push_back(toggle(P_GAMEPLAY, "Champion staged recharge",
+                       "Recharge Revali's Gale, Daruk's Protection and Urbosa's Fury one charge at a time right after use. Requires game version 1.9.0.",
+                       [](const Item &) { return (int)g_settings.champion_staged_recharge; },
+                       [](const Item &, int x) { g_settings.champion_staged_recharge = x; }, 0));
+
     v.push_back(toggle(P_GAMEPLAY, "Quick inventory sorting",
                        "Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_sort; },
@@ -2614,7 +2619,7 @@ void quit_poll(void) {
 // both menus change a setting the same way (the game's Options screen gives way to the F1 menu: rt_pause_button)
 static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text speed", "Keep crouch after camera",
                                             "Day/night cycle length", "Mirrored world", "Rain frequency", "Thunderstorm frequency",
-                                            "Rain intensity", "Quick inventory sorting",
+                                            "Rain intensity", "Champion staged recharge", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick replacement from chests",
                                             "Quick replacement from ground", "Equip Set", "Show Equipment Durability",
                                             "Show the map completion rate", "Discord Rich Presence", "Achievements", "Achievement rewards", "Autosave after an achievement",

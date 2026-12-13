@@ -1032,6 +1032,9 @@ T("Check downloadable content", "追加コンテンツを確認")
 T("DLC %s ready.", "DLC %s 準備完了。")
 T("DLC not ready: see Game Files.", "DLC 未完了: ゲームファイルを確認してください。")
 
+// Champion staged recharge.
+T("Champion staged recharge", "英傑の加護の段階回復")
+T("Recharge Revali's Gale, Daruk's Protection and Urbosa's Fury one charge at a time right after use. Requires game version 1.9.0.", "リーバルの猛り、ダルケルの護り、ウルボザの怒りを使用直後から1回分ずつ回復します。ゲームバージョン1.9.0が必要です。")
 // Quick inventory sorting.
 T("Quick inventory sorting", "クイックポーチの並べ替え")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "クイック選択で武器・弓・盾を並べ替えます。ゲームのバージョン1.9.0が必要です。")
