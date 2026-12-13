@@ -32,6 +32,8 @@ int kernel_running_threads(pthread_t *h, uint32_t *k, uint64_t *e, int max) {
     }
     return 1;
 }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 static void *sample_victim(void *arg) {
     (void)arg;
     prof_thread_name("short-lived guest");

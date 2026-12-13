@@ -192,6 +192,10 @@ int rt_map_clear_rate(void) { return g_settings.map_clear_rate; }
 // flag and its extra hearts, stamina or effect time. With the option on the check passes every time.
 int rt_cook_great_success(void) { return g_settings.cook_great_success; }
 
+// Master Mode's healing enemies (tools/patches.py _enemy_regen, #1429): each enemy counts down the time since it was
+// last hit and then heals a share of its life at every turn. With the option on that turn never comes.
+int rt_no_enemy_regen(void) { return g_settings.no_enemy_regen; }
+
 bool assists_no_fall_damage_enabled(void) { return g_settings.no_fall_damage; }
 float assists_speed_scale(float ratio, bool active) {
     int pct = g_settings.game_speed;

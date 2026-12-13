@@ -1191,9 +1191,16 @@ void build_items(void) {
                        },
                        [](const Item &, int x) { g_settings.shadow_res = k_shadow_order[x]; }, 1));
     // bloom's and the distance blur's draws (exec.c); the air's haze (services/fs.c haze_patch, read at the start)
-    v.push_back(toggle(P_VIDEO_ADV, "Bloom", "The glow around bright light. Off: a little faster.",
-                       [](const Item &) { return (int)g_settings.bloom; },
-                       [](const Item &, int x) { g_settings.bloom = x; }, 1));
+    v.push_back(choice(P_VIDEO_ADV, "Bloom",
+                       "How much glow around bright objects is kept. 100% is the game's own bloom; above it, stronger; 0% removes it.",
+                       [](const Item &) { return 21; },  // 0-200 in steps of 10
+                       [](const Item &, int x) {
+                           static std::string str;
+                           str = pct(x * 10);
+                           return str.c_str();
+                       },
+                       [](const Item &) { return g_settings.bloom / 10; },
+                       [](const Item &, int x) { g_settings.bloom = x * 10; }, 10));
     v.push_back(toggle(P_VIDEO_ADV, "Depth of field", "Blurs the far distance. Off: sharp out to the horizon.",
                        [](const Item &) { return (int)g_settings.depth_of_field; },
                        [](const Item &, int x) { g_settings.depth_of_field = x; }, 1));
@@ -1389,6 +1396,11 @@ void build_items(void) {
                        "Drop weapons, bows and shields from the quick selector. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_drop; },
                        [](const Item &, int x) { g_settings.quick_drop = x; }, 0));
+
+    v.push_back(toggle(P_GAMEPLAY, "Skip fast travel animation",
+                       "Fast travel starts loading at once, and Link is ready to move as soon as he arrives.",
+                       [](const Item &) { return (int)g_settings.skip_travel_anim; },
+                       [](const Item &, int x) { g_settings.skip_travel_anim = x; }, 0));
 
     v.push_back(toggle(P_GAMEPLAY, "Discord Rich Presence",
                        "Your Discord status shows where you are in the game, in the game's language. It talks to the "
@@ -1911,6 +1923,10 @@ void build_items(void) {
         it.set = [](const Item &i, int x) { (i.arg ? g_settings.damage_dealt : g_settings.damage_taken) = k_damage[x]; };
         v.push_back(it);
     }
+    v.push_back(toggle(P_ACCESS, "No enemy health regeneration",
+                       "In Master Mode, enemies no longer get their health back over time.",
+                       [](const Item &) { return (int)g_settings.no_enemy_regen; },
+                       [](const Item &, int x) { g_settings.no_enemy_regen = x; }, 0));
     // Weapon wear (assists.c rt_life_cost): Fairy never wears out (what Unbreakable weapons was), Hylian is the game's
     v.push_back(choice(P_ACCESS, "Weapon wear", "How fast weapons, bows and shields wear out. Fairy: never. Hylian: the game's own.",
                        [](const Item &) { return N(k_wear); },

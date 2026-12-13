@@ -278,7 +278,7 @@ typedef struct {
     int draw_distance;   // DRAWDIST_*: how far placed actors are kept (runtime/draw_distance.c)
     int haze;            // the air's haze, percent of the game's (services/fs.c haze_patch; from the next start)
     int haze_low;           // savagewind.ini only (#915): a haze below the menu's 75 %, 0-74 (the sky turns teal); -1 unset
-    bool bloom;             // the glow around bright light (off: its draws clear their images: vulkan/exec.c)
+    int bloom;              // the glow around bright light, percent (off: 0; 100: the game's bloom; 0-200)
     bool depth_of_field;    // the distance blur over far pixels (off: its draw is skipped: vulkan/exec.c)
     bool ambient_occlusion; // quarter-res HBAO contact shadows (off: AO + blur cleared to 1.0: vulkan/exec.c)
     bool finer_ao;          // screen-space horizon-based AO (GTAO) over scene depth (vulkan/exec.c, off by default)
@@ -322,6 +322,8 @@ typedef struct {
     bool collectibles_map_shrines;  // shrines not found yet on the game's map (runtime/collectibles_map.c)
     bool show_all_places;    // every shrine, tower, lab and stable on the map (runtime/place_display.c)
     bool map_clear_rate;     // the map's completion percentage before the game is cleared (runtime/assists.c)
+    bool skip_travel_anim;  // fast travel without its two cutscenes (event_flow.c)
+    bool no_enemy_regen;    // Master Mode's enemies do not heal over time (assists.c rt_no_enemy_regen)
     bool cook_great_success;  // every dish cooked at a pot is a great success (assists.c rt_cook_great_success)
     int weather;             // WEATHER_COUNT: the game's, rain or thunderstorms kept out, or one weather held (weather.c)
     bool god_mode;           // Link takes no damage

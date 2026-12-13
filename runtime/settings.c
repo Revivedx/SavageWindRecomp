@@ -120,7 +120,7 @@ Settings g_settings = {
     .color_lut_strength = 100,
     .haze = 100,
     .haze_low = -1,
-    .bloom = true,
+    .bloom = 100,
     .depth_of_field = true,
     .map_zoom_blur = true,
     .ambient_occlusion = true,
@@ -163,7 +163,8 @@ const char *const g_ach_popup_keys[ACH_POPUP_COUNT] = {"classic", "steam", "play
 // in by Rito Village, a platform of the scaffold by Woodland Tower vanishing underfoot). Older files on a Savage preset
 // as it was (Fixed high LOD on, everything else the preset's) have it turned off; one set by hand elsewhere stays.
 // The option itself was removed on 2026-12-02 (#1395): every file now plays without it.
-#define SETTINGS_VERSION 6
+// settings_version 7 (2026-12-11): bloom is now adjustable 0-200% (was on/off). Old files with bloom=1 become 100%.
+#define SETTINGS_VERSION 7
 
 static const char *const k_drawdist[DRAWDIST_COUNT] = {"original", "medium", "high", "potato"};  // (DRAWDIST_*)
 
@@ -808,6 +809,8 @@ void settings_load(void) {
         else if (!strcmp(key, "free_sprint")) g_settings.free_sprint = atoi(val) != 0;
         else if (!strcmp(key, "show_all_places")) g_settings.show_all_places = atoi(val) != 0;
         else if (!strcmp(key, "map_clear_rate")) g_settings.map_clear_rate = atoi(val) != 0;
+        else if (!strcmp(key, "skip_travel_anim")) g_settings.skip_travel_anim = atoi(val) != 0;
+        else if (!strcmp(key, "no_enemy_regen")) g_settings.no_enemy_regen = atoi(val) != 0;
         else if (!strcmp(key, "cook_great_success")) g_settings.cook_great_success = atoi(val) != 0;
         else if (!strcmp(key, "improved_horse")) g_settings.improved_horse = atoi(val) != 0;
         else if (!strcmp(key, "collectibles_map")) {
@@ -868,7 +871,12 @@ void settings_load(void) {
             int v = atoi(val);
             g_settings.haze_low = v >= 0 && v < HAZE_MIN ? v : -1;
         }
-        else if (!strcmp(key, "bloom")) g_settings.bloom = atoi(val) != 0;
+        else if (!strcmp(key, "bloom")) {
+            int v = atoi(val);
+            // backward compat: old files have 0/1; treat 1 as 100
+            if (version < 7 && v == 1) v = 100;
+            g_settings.bloom = v >= 0 && v <= 200 ? v : 100;
+        }
         else if (!strcmp(key, "depth_of_field")) g_settings.depth_of_field = atoi(val) != 0;
         else if (!strcmp(key, "map_zoom_blur")) g_settings.map_zoom_blur = atoi(val) != 0;
         else if (!strcmp(key, "ambient_occlusion")) g_settings.ambient_occlusion = atoi(val) != 0;
@@ -1229,6 +1237,8 @@ bool settings_save_to(const char *path) {
     fprintf(f, "free_sprint = %d\n", g_settings.free_sprint);
     fprintf(f, "show_all_places = %d\n", g_settings.show_all_places);
     fprintf(f, "map_clear_rate = %d\n", g_settings.map_clear_rate);
+    fprintf(f, "skip_travel_anim = %d\n", g_settings.skip_travel_anim);
+    fprintf(f, "no_enemy_regen = %d\n", g_settings.no_enemy_regen);
     fprintf(f, "cook_great_success = %d\n", g_settings.cook_great_success);
     fprintf(f, "improved_horse = %d\n", g_settings.improved_horse);
     fprintf(f, "collectibles_map_koroks = %d\n", g_settings.collectibles_map_koroks);
@@ -1265,7 +1275,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "menu_remember_pos = %d\n", g_settings.menu_remember_pos ? 1 : 0);
     fprintf(f, "haze = %d\n", g_settings.haze);
     if (g_settings.haze_low >= 0) fprintf(f, "haze_low = %d\n", g_settings.haze_low);  // (only when the player wrote it)
-    fprintf(f, "bloom = %d\n", g_settings.bloom ? 1 : 0);
+    fprintf(f, "bloom = %d\n", g_settings.bloom);
     fprintf(f, "depth_of_field = %d\n", g_settings.depth_of_field ? 1 : 0);
     fprintf(f, "map_zoom_blur = %d\n", g_settings.map_zoom_blur ? 1 : 0);
     fprintf(f, "ambient_occlusion = %d\n", g_settings.ambient_occlusion ? 1 : 0);
@@ -1313,7 +1323,8 @@ bool settings_save_to(const char *path) {
 // (with indirect light, 2 rays, medium distance), Savage RT all of it (8 rays, full size, far).
 typedef struct {
     int draw_distance, shadow_res;
-    bool bloom, depth_of_field, grass, lens_flare;
+    int bloom;
+    bool depth_of_field, grass, lens_flare;
     int anisotropy, antialias;
     bool game_fxaa;
     int upscaler, upscale_quality;
@@ -1323,15 +1334,15 @@ typedef struct {
     bool rt, rt_shadows, rt_reflections, rt_opaque, rt_indirect, rt_offscreen;
     int rt_samples, rt_resolution, rt_distance;
 } GPreset;
-#define GP_ORIGINAL DRAWDIST_ORIGINAL, SHADOW_CONSOLE, true, true, true, true, 1 /* 2x */, AA_OFF, true, UPSCALE_DEFAULT, \
+#define GP_ORIGINAL DRAWDIST_ORIGINAL, SHADOW_CONSOLE, 100, true, true, true, 1 /* 2x */, AA_OFF, true, UPSCALE_DEFAULT, \
                     UPQ_QUALITY, true, RSCALE_100, true, true, true, true, false
-#define GP_HIGH DRAWDIST_MEDIUM, SHADOW_HIGH, true, true, true, true, 3 /* 8x */, AA_SMAA, false, UPSCALE_DEFAULT, \
+#define GP_HIGH DRAWDIST_MEDIUM, SHADOW_HIGH, 100, true, true, true, 3 /* 8x */, AA_SMAA, false, UPSCALE_DEFAULT, \
                 UPQ_QUALITY, false, RSCALE_125, true, true, true, true, false
-#define GP_SAVAGE DRAWDIST_HIGH, SHADOW_EXTREME, true, true, true, true, 4 /* 16x */, AA_TAA_OR_SMAA, false, UPSCALE_DEFAULT, \
+#define GP_SAVAGE DRAWDIST_HIGH, SHADOW_EXTREME, 100, true, true, true, 4 /* 16x */, AA_TAA_OR_SMAA, false, UPSCALE_DEFAULT, \
                   UPQ_QUALITY, false, RSCALE_100, true, true, true, true, false /* fixed high LOD: off (#1311) */
 static const GPreset k_gpreset[GPRESET_COUNT] = {
-    {DRAWDIST_POTATO, SHADOW_POTATO, false, false, false, false, 0, AA_OFF, true, UPSCALE_SPATIAL, UPQ_DYNAMIC, true,
-     RSCALE_50, false, false, false, false, false, false},
+    {DRAWDIST_POTATO, SHADOW_POTATO, 0, false, false, false, 0, AA_OFF, true, UPSCALE_SPATIAL, UPQ_DYNAMIC, true,
+     RSCALE_50, false, false, false, false, false},
     {GP_ORIGINAL, false},
     {GP_HIGH, false},
     {GP_SAVAGE, false},
@@ -1340,7 +1351,7 @@ static const GPreset k_gpreset[GPRESET_COUNT] = {
     {GP_ORIGINAL, true, true, true, false, false, false, 0, 0, 0},
     {GP_HIGH, true, true, true, false, true, false, 1, 0, 1},
     {GP_SAVAGE, true, true, true, true, true, true, 3, 1, 2},
-    {DRAWDIST_ORIGINAL, SHADOW_CONSOLE, true, true, true, true, 1 /* 2x */, AA_OFF, true, UPSCALE_SPATIAL, UPQ_ULTRA, true,
+    {DRAWDIST_ORIGINAL, SHADOW_CONSOLE, 100, true, true, true, 1 /* 2x */, AA_OFF, true, UPSCALE_SPATIAL, UPQ_ULTRA, true,
      RSCALE_100, true, true, true, true, false, false},
 };
 #undef GP_ORIGINAL

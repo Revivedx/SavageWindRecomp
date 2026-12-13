@@ -76,6 +76,17 @@ Your extracted RomFS is incomplete: a complete 1.9.0 RomFS, with the update appl
 files. Setup refuses fewer, because the game crashes as soon as it reads a missing file. Extract your copy again. How you
 extract it is up to you, and we can't help with that part ([why](#how-do-i-get-the-game-files)).
 
+### Setup says "A game file is damaged" or "A file that isn't the game's"
+
+Setup checks individual files' sizes and checksums as well as the version and file count. "Damaged" means the named
+file differs from the original, through a bad copy or a mod. "A file that isn't the game's" means an extra file in
+`romfs/`.
+
+Restore the damaged file from your own clean 1.9.0 copy with the update applied, or remove the extra file from the
+folder you set up from, then choose **Set up game files** again. Translations and other game mods belong in the
+[Mods tab](#can-i-use-mods); keep the [DLC separate](game-files.md#the-dlc) too. If it still fails on the latest release,
+report it with `savagewind.log`.
+
 ### The loading screen never ends after boarding a Divine Beast
 
 Your DLC is merged into `romfs`. Set the game up again with the DLC in its own folders, as
@@ -407,7 +418,6 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 
 | Problem | Workaround | Issue |
 |---|---|---|
-| Attack key follows the Sort / Sensor binding | None yet | [#608](https://github.com/Revivedx/SavageWindRecomp/issues/608) |
 | Map controls with mouse and keyboard | None yet | [#440](https://github.com/Revivedx/SavageWindRecomp/issues/440) |
 | Button prompts and layout on DualSense | None yet | [#604](https://github.com/Revivedx/SavageWindRecomp/issues/604) |
 | Gyro not found or wrong on some controllers and handhelds | Reworked for Alpha 6, testing: post your controller | [#136](https://github.com/Revivedx/SavageWindRecomp/issues/136) |
@@ -580,6 +590,11 @@ Wind (`mods/<name>/romfs/Actor/...`, or `mods/<name>/Actor/...` directly), then 
 on the start screen, or F1 in game) and restart. The tab also sets the load order and shows conflicts. Mods made for
 the Switch version 1.9.0 fit best; Wii U and Cemu packs need adapting, because the file formats differ. On Alpha 6
 (0.6.0), a mod's `romfs` folder can be loaded with the launch option `SAVAGEWIND_ROMFS_OVERLAY=<folder>`.
+
+HD texture packs use the same mod folders (`mods/<name>/romfs/...`) and enabling steps above. For big packs, also turn
+on **Mods > HD texture packs > More memory for HD textures** (needs 16 GB of RAM), then restart Savage Wind. This gives the game 6 GB
+instead of its own 3 GB, using about 3 GB more RAM; it takes effect on the next start. More memory does not convert
+file formats or make an incompatible pack work.
 
 **Mods are other people's work.** Savage Wind doesn't check, test or support them, and isn't responsible for what they
 do, including if they break the game or your saves. Back up your saves before trying one. `savagewind.log` lists the

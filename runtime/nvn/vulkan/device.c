@@ -634,6 +634,13 @@ static bool radv_gfx12(void) { return strstr(g_vk.props.deviceName, "(RADV GFX12
 bool vk_shader_fp16(void) { return g_vk.fp16; }
 
 static void create_device(void) {
+#ifdef _WIN32
+    VkPhysicalDeviceIDProperties id = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+    VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &id};
+    vkGetPhysicalDeviceProperties2(g_vk.phys, &props);
+    perfmon_set_gpu_luid(id.deviceLUIDValid ? id.deviceLUID : NULL,
+                         g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+#endif
     uint32_t ne = 0;
     static const char *const sparse_heap_modes[SPARSE_HEAP_COUNT] = {"auto", "on", "off"};
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
@@ -666,10 +673,17 @@ static void create_device(void) {
     {
         VkPhysicalDeviceMemoryProperties memory;
         vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &memory);
+        uint64_t local = 0, all = 0;
         for (uint32_t i = 0; i < memory.memoryHeapCount; i++) {
+            if ((memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && memory.memoryHeaps[i].size > local)
+                local = memory.memoryHeaps[i].size;
+            all += memory.memoryHeaps[i].size;
             LOG("[vk] memory heap %u: %llu MB, flags %#x\n", i,
                 (unsigned long long)(memory.memoryHeaps[i].size >> 20), memory.memoryHeaps[i].flags);
         }
+        // (An integrated GPU's use counts the shared memory too, perfmon.c: its total is every heap, or the use went past
+        // the few hundred MB an AMD one has of its own.)
+        perfmon_set_vram_total((g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? all : local) >> 20);
         for (uint32_t i = 0; i < memory.memoryTypeCount; i++) {
             LOG("[vk] memory type %u: heap %u, flags %#x\n", i,
                 memory.memoryTypes[i].heapIndex, memory.memoryTypes[i].propertyFlags);
@@ -3987,6 +4001,8 @@ presented:
     weather_frame();
     extern void blood_moon_frame(void);  // runtime/blood_moon.c (Cheats > Blood moon now, the console's bloodmoon)
     blood_moon_frame();
+    extern void fast_travel_frame(void);  // runtime/event_flow.c (Gameplay > Skip fast travel animation)
+    fast_travel_frame();
     extern void control_frame(uint64_t frame);  // runtime/control.c (SAVAGEWIND_CONTROL)
     control_frame(total_frames);
     static long shot_every = -1;
@@ -4431,6 +4447,7 @@ int ui_run(void) {
             }
             window_event_log(&e);
             if (input_user_blocked(&e)) continue;
+            input_pointer_event(&e);
             if (menu_handle_event(&e)) continue;
             input_handle_event(&e);
         }

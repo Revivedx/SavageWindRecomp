@@ -214,6 +214,18 @@ def main():
         check(False, 'reveal: changed native guards accepted')
     except AssertionError:
         check(True, 'reveal: changed native guards refused')
+    # Master Mode's regeneration: the game's own branch to the heal unless the option is on
+    g = SimpleNamespace(base=BASE, nso=SimpleNamespace(image=struct.pack('<I', 0x54000249)),
+                        lift=lambda _: SimpleNamespace(target=BASE + 0x48))
+    code = patches.PATCHES['enemy_regen'](g, BASE)
+    check('COND_LS(c) && !rt_no_enemy_regen()' in code and 'goto L_7000000048;' in code,
+          'enemy regeneration: the heal only with the option off')
+    g.nso.image = struct.pack('<I', 0x54000248)  # b.hi
+    try:
+        patches.PATCHES['enemy_regen'](g, BASE)
+        check(False, 'enemy regeneration: a changed branch accepted')
+    except AssertionError:
+        check(True, 'enemy regeneration: a changed branch refused')
     # The cooking assist keeps the game's own comparison when off, and must refuse anything but the b.gt it replaces
     g = SimpleNamespace(base=BASE, nso=SimpleNamespace(image=struct.pack('<I', 0x5400010c)),
                         lift=lambda _: SimpleNamespace(target=BASE + 0x100))

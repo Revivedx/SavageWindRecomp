@@ -15,6 +15,8 @@ bool pc_gyro_keyboard_active(void) { return in_apparatus; }
 bool settings_handheld(void) { return false; }
 bool input_pad_focused(void) { return true; }
 bool input_pad_sensor_only(SDL_Gamepad *p) { return motion_pad_sensor_only(p); }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 static void near(double a, double b, const char *what) {
     if (fabs(a - b) > 1e-6) { fprintf(stderr, "%s: got %.9f, expected %.9f\n", what, a, b); abort(); }

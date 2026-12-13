@@ -1078,6 +1078,8 @@ void backend_present(NvnTexture *t) {
     weather_frame();
     extern void blood_moon_frame(void);  // runtime/blood_moon.c (Cheats > Blood moon now, the console's bloodmoon)
     blood_moon_frame();
+    extern void fast_travel_frame(void);  // runtime/event_flow.c (Gameplay > Skip fast travel animation)
+    fast_travel_frame();
     extern void control_frame(uint64_t frame);  // runtime/control.c (SAVAGEWIND_CONTROL)
     control_frame(total_frames);
     static long shot_every = -1;
@@ -1176,6 +1178,7 @@ int ui_run(void) {
         while (SDL_GetTicks() - t0 < 16 && SDL_WaitEventTimeout(&e, 16)) {
             if (e.type == SDL_EVENT_QUIT) { LOG("window closed\n"); exit(0); }
             if (input_user_blocked(&e)) continue;  // scripted test runs: the real keyboard / mouse / pads do nothing
+            input_pointer_event(&e);
             if (menu_handle_event(&e)) continue;
             input_handle_event(&e);
         }

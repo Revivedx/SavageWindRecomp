@@ -831,11 +831,13 @@ static void pad_open(SDL_JoystickID id) {
     else motion_pads(pad, pads, npads);
 }
 
-void input_handle_event(const SDL_Event *e) {
-    // Moving the mouse or pressing its buttons brings the pointer back (the controller hid it, #1481). Before the PC
-    // pointer, which takes its own events.
+// Moving the mouse or pressing its buttons brings the pointer back (the controller hid it, #1481). Every event of the
+// window comes here before the F1 menu gets it: the menu keeps F1 and, open, the mouse, so from input_handle_event the
+// pointer stayed hidden in it (#1614, the F1 case found by jfpaardoo, PR #1619).
+void input_pointer_event(const SDL_Event *e) {
     // (The motion is added up over a quarter of a second: a 1000 Hz mouse sends a pixel at a time, never more than 2 in
-    // one event, and the pointer stayed hidden. A key brings it back too, so it is there when F1 opens the menu: #1614)
+    // one event, and the pointer stayed hidden. A key brings it back too, as it means keyboard and mouse are in use, but
+    // not F1: after a controller it opens the menu without a pointer, until the mouse is used: #1614)
     static float moved;
     static uint64_t moved_at;
     if (e->type == SDL_EVENT_MOUSE_MOTION) {
@@ -843,8 +845,16 @@ void input_handle_event(const SDL_Event *e) {
         moved += fabsf(e->motion.xrel) + fabsf(e->motion.yrel);
     }
     if ((e->type == SDL_EVENT_MOUSE_MOTION && moved > 2) || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
-        e->type == SDL_EVENT_MOUSE_WHEEL || e->type == SDL_EVENT_KEY_DOWN)
+        e->type == SDL_EVENT_MOUSE_WHEEL || (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode != SDL_SCANCODE_F1))
         pad_hid_cursor = false;
+    // (and the controller hides it again here: the open menu keeps its buttons and sticks too)
+    if (pad_focused() && pad && !host_test &&
+        ((e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !input_pad_id_sensor_only(e->gbutton.which)) ||
+         (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e->gaxis.value) > 16000 &&
+          !input_pad_id_sensor_only(e->gaxis.which))))
+        pad_hid_cursor = true;
+}
+void input_handle_event(const SDL_Event *e) {
     if ((e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) &&
         (e->button.button == SDL_BUTTON_LEFT || e->button.button == SDL_BUTTON_RIGHT)) {
         unsigned bit = e->button.button == SDL_BUTTON_LEFT ? 1u : 2u;
@@ -1015,7 +1025,6 @@ void input_handle_event(const SDL_Event *e) {
         if (pad_focused() && pad && !host_test && (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
                                   (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e->gaxis.value) > 16000))) {
             last_device = DEVICE_PAD;
-            pad_hid_cursor = true;
             // (a button pressed on another controller: it becomes the one read. Not its sticks: a pad seen twice, by
             // Steam or DS4Windows, or a drifting one would take over by itself. Nor a press on the same controller
             // seen twice - its twin - or on one Steam Input hides: only their sensors are taken)
