@@ -2547,7 +2547,7 @@ static bool bc4d_init(void) {
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
                                       .layout = g_bc4d.pl};
-    VkResult r = vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &ci, NULL, &g_bc4d.pipe);
+    VkResult r = vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &ci, &g_bc4d.pipe);
     vkDestroyShaderModule(g_vk.dev, m, NULL);
     if (r != VK_SUCCESS) goto fail;
     g_bc4d.ok = true;

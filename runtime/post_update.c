@@ -217,8 +217,11 @@ void post_update_reset_shaders(const char *version) {
     if (read_line(p, done, sizeof done) && !strcmp(done, version)) return;  // (an update cut off after this: keep what's made)
     // Only what is derived from the shaders. Not vk_shader_keys.list or vk_pipelines.list: those record what this
     // player's game has drawn, are what the precompilation works from, and nothing can make them again but playing.
+    // And precompile.c's count of setups a driver stopped in a row: at three it leaves the pipelines out for good, and
+    // this version may be the one that gets through (#1502).
     static const char *const dirs[] = {"xlate", "spirv"};
-    static const char *const files[] = {"vk_pipelines.bin", "vk_precompiled.bin", "precompiled.txt"};
+    static const char *const files[] = {"vk_pipelines.bin", "vk_precompiled.bin", "precompiled.txt",
+                                        "vk_precompile_crashes.txt"};
     char q[1100];
     for (size_t i = 0; i < sizeof dirs / sizeof *dirs; i++) {
         cache_file(q, sizeof q, dirs[i]);

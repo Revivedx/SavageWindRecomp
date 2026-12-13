@@ -63,7 +63,7 @@ typedef struct {
     bool turnip;               // the driver is Mesa's Turnip (Qualcomm Adreno; exec.c ubo_dynamic_mark_stage)
     bool amd_proprietary;      // the driver is AMD's own (Windows; textures.c's cube-compatible rule, #59)
     bool moltenvk;             // the driver is MoltenVK (macOS, on Metal: strict output types, no integer blending)
-    bool cache_lock;           // pipelines made with a cache hold it shared, its copy alone (device.c, Intel, #1587)
+    bool cache_lock;           // the pipeline cache's copy never overlaps a pipeline being made (device.c, Intel, #1587)
     bool render_lock;          // (testing) no pipeline made while a pass begins (SAVAGEWIND_VK_RENDER_LOCK, #1554)
     int pipeline_limit;        // pipelines made at most this many at once, 0 no limit (vk_create_graphics_pipelines: Intel, #1502)
     bool present_wait;         // VK_KHR_present_id + present_wait on (SAVAGEWIND_LOG_PRESENT: when frames are shown)
@@ -85,6 +85,9 @@ extern VkG g_vk;
 // vkCreateGraphicsPipelines / vkCreateComputePipelines on g_vk.dev, at most g_vk.pipeline_limit calls at once (device.c)
 VkResult vk_create_graphics_pipelines(VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, VkPipeline *out);
 VkResult vk_create_compute_pipelines(VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, VkPipeline *out);
+void vk_destroy_pipeline(VkPipeline p);
+void vk_pipelines_enter(void);  // around a library that makes its own pipelines (FSR, XeSS, ImGui): device.c cache_gate
+void vk_pipelines_leave(void);
 // g_vk.queue from more than one thread: the recorder's submissions (record.c), frame generation's presents (device.c
 // present_thread) and the sparse binds (exec.c)
 extern pthread_mutex_t g_vk_queue_lock;

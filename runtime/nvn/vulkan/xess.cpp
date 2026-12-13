@@ -233,7 +233,9 @@ static bool init_for(const Fsr3Dispatch *d) {
     // over too (mvec's .z, shaders.c fsr3_reactive.frag).)
     ip.qualitySetting = xess_quality(d->quality);
     ip.initFlags = XESS_INIT_FLAG_LDR_INPUT_COLOR | XESS_INIT_FLAG_RESPONSIVE_PIXEL_MASK;
+    vk_pipelines_enter();  // (it makes its pipelines: device.c cache_gate)
     xess_result_t r = f_init(ctx, &ip);
+    vk_pipelines_leave();
     if (r != XESS_RESULT_SUCCESS) {
         static int logged;
         if (logged++ < 8)

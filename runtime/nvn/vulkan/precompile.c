@@ -172,24 +172,32 @@ static uint64_t pair_id(const Work *w, const Pair *pr) {
     return h | 1;  // (0: a free slot)
 }
 
+// Intel: its crashes were the pipeline cache's copy (device.c cache_gate, #1502), not the compiles in flight then: what
+// they left behind goes once, before anything reads it. The compiles left out (4 to 35 good ones a player), and the
+// count of crashes in a row: a player with three from 0.7.1 had the fixed version leave the whole step out, for good.
+static void intel_crashes_forget(void) {
+    if (!g_vk.cache_lock) return;
+    char path[1024], cleared[1024];
+    vk_cache_path(cleared, sizeof cleared, "vk_precompile_skip_cleared2");
+    FILE *c = fopen(cleared, "rb");
+    if (c) { fclose(c); return; }
+    static const char *const names[] = {"vk_precompile_skip.bin", "vk_precompile_suspect.bin", "vk_precompile_inflight.bin",
+                                        "vk_precompile_crashes.txt", "vk_precompile_skip_cleared1"};
+    int n = 0;
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        vk_cache_path(path, sizeof path, names[i]);
+        n += remove(path) == 0;
+    }
+    if (n) LOG("[precompile] earlier crashes of setup forgotten: every pipeline is tried again (Intel's were the cache's copy)\n");
+    if ((c = fopen(cleared, "wb"))) fclose(c);
+}
+
 static void inflight_open(int nt) {
     char path[1024], skip_path[1024];
     vk_cache_path(path, sizeof path, "vk_precompile_inflight.bin");
     vk_cache_path(skip_path, sizeof skip_path, "vk_precompile_skip.bin");
-    // (Intel: its crashes were the pipeline cache's copy (device.c cache_lock, #1587), and the compiles in flight then
-    //  were bystanders, 4 to 35 good ones left out a player: the list starts over once with the lock)
-    char suspect_path[1024], cleared_path[1024];
+    char suspect_path[1024];
     vk_cache_path(suspect_path, sizeof suspect_path, "vk_precompile_suspect.bin");
-    vk_cache_path(cleared_path, sizeof cleared_path, "vk_precompile_skip_cleared1");
-    if (g_vk.cache_lock) {
-        FILE *c = fopen(cleared_path, "rb");
-        if (c) fclose(c);
-        else {
-            if (!remove(skip_path)) LOG("[precompile] the compiles left out after a crash are tried again (Intel's crashes were the cache's copy)\n");
-            remove(suspect_path);
-            if ((c = fopen(cleared_path, "wb"))) fclose(c);
-        }
-    }
     FILE *f = fopen(path, "rb");
     if (f) {  // (the last setup didn't return: what it was compiling then)
         // Left out only when the same compile was in flight at two crashes: one sighting is as likely a bystander of
@@ -329,10 +337,9 @@ static void pipe_progress_save(bool *unmarked) {
         remove(path);
         *unmarked = true;
     }
-    extern void vk_pipeline_cache_save_try(void);
-    extern bool vk_precompiled_cache_save_try(void);
-    vk_pipeline_cache_save_try();  // (along the way: never holding the workers back, device.c pc_write)
-    if (g_vk.gpl) vk_precompiled_cache_save_try();
+    extern void vk_pipeline_cache_save(void);
+    vk_pipeline_cache_save();  // (Intel: the next compiles wait for it. With 12 threads compiling without a pause a save
+    if (g_vk.gpl) vk_precompiled_cache_save();  //  that waited for a free moment never came: device.c cache_gate)
 }
 static bool pipe_watch(Work *w, pthread_t *th, int nt) {
     static int stall_s = -1;
@@ -831,6 +838,7 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
     // sight (#1554): no way into the game. After SETUP_CRASHES_MAX setups in a row stopped by the driver, the pipelines
     // are left to the game, built where first drawn (as with Esc during setup, which played there: #1307).
     bool driver_stops = false;
+    intel_crashes_forget();
     {
         char ipath[1024], cpath[1024];
         vk_cache_path(ipath, sizeof ipath, "vk_precompile_inflight.bin");

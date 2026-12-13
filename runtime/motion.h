@@ -38,7 +38,7 @@ void motion_mouse(float dx, float dy);         // mouse motion while the tilt ke
 void motion_mouse_yaw(float steps);            // tilt key + wheel: six degrees per wheel step
 // The virtual gyro at a shrine apparatus (runtime/pc_gyro_scene.c): the gyro keys (-1 / 0 / 1 per axis, held; reset:
 // recenter), the drag (an incremental quaternion in the virtual controller's axes, the render thread), the sticks
-// (-1..1, dt seconds; with a gyroscope only once pushed past half way), and leaving it (lie flat, nothing queued)
+// (-1..1, dt seconds; with a gyroscope only while it lies still), and leaving it (lie flat, nothing queued)
 void motion_keyboard(int pitch, int roll, int yaw, bool reset);
 void motion_gizmo_arcball(float w, float x, float y, float z);
 void motion_dualstick(float lx, float ly, float rx, float ry, double dt, bool reset);

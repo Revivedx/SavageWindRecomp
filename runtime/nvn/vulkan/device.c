@@ -34,6 +34,7 @@
 #include "vram.h"
 #include "record.h"
 #include "vk13.h"
+#include "cache_gate.h"
 #include "fsr_api.h"
 #include "xess.h"
 #include "../output_scale.h"
@@ -810,8 +811,10 @@ static void create_device(void) {
     // (igvk64.dll, reading 0x170) when another thread is making a pipeline with the same cache: the crashes in the
     // precompilation, the pre-warm and play of #1502, #1579 and #1587, whichever compile was in flight. Making them one
     // at a time, at most 4 at once or without pipeline libraries only ordered the makes among themselves: the cache's
-    // copy kept overlapping them. There every make with a cache holds cache_use shared and the copy holds it alone
-    // (pc_write), as TotK PC recomp does (runtime/vk_pipeline.c, MIT). SAVAGEWIND_VK_CACHE_LOCK=0 / 1 forces it.
+    // copy kept overlapping them (0.7.1 also copied them every 20 s of setup, even with one thread making them:
+    // setup ended there over and over). There every make, with a cache or not, ours or a library's (ImGui, FSR, XeSS),
+    // goes through cache_gate shared and the copy alone (pc_write), as TotK PC recomp does (runtime/vk_pipeline.c,
+    // MIT). SAVAGEWIND_VK_CACHE_LOCK=0 / 1 forces it.
     // SAVAGEWIND_VK_SERIAL_PIPELINES=N: at most N makes at once (1: one at a time, 0: no limit, the default).
     {
         const char *e = getenv("SAVAGEWIND_VK_CACHE_LOCK");
@@ -1647,8 +1650,9 @@ void vk_pipeline_cache_note(bool hit) {
     atomic_store(&pc_new_at, SDL_GetTicks());
 }
 
-// g_vk.cache_lock: pipelines made with a cache hold it shared, the cache's copy alone (above, Intel)
-static pthread_rwlock_t cache_use = PTHREAD_RWLOCK_INITIALIZER;
+// g_vk.cache_lock: pipelines being made go in shared, the cache's copy alone (above, Intel)
+static CacheGate cache_gate = CACHE_GATE_INIT;
+#define PC_WAIT_MS 10000
 static _Atomic int pc_postponed;
 // (testing) SAVAGEWIND_VK_CACHE_SAVE_MS=<n>: the saves along the way every n ms, the lock's test without Intel
 static int save_every_ms(void) {
@@ -1658,8 +1662,9 @@ static int save_every_ms(void) {
 }
 
 // The cache's data into the file name in the cache folder, through a temporary file. wait = false (the saves along
-// the way): with the lock it is tried for about 2 s, and otherwise the save waits for its next round rather than
-// hold the pipelines being made back behind it (false, *size 0).
+// the way in play): with the gate it is tried for about 2 s, and otherwise the save waits for its next round rather
+// than hold the pipelines being made back behind it (false, *size 0). wait = true (setup, the way out): the next ones
+// wait until the copy is done, and it gives up when one being made doesn't end in PC_WAIT_MS.
 static bool pc_write(VkPipelineCache c, const char *name, size_t *size, bool wait) {
     PcHeader h;
     pc_header(&h);
@@ -1667,14 +1672,10 @@ static bool pc_write(VkPipelineCache c, const char *name, size_t *size, bool wai
     uint8_t *buf = NULL;
     VkResult r = VK_INCOMPLETE;
     *size = 0;
-    if (g_vk.cache_lock) {
-        if (wait) pthread_rwlock_wrlock(&cache_use);
-        else {
-            for (int tries = 0; pthread_rwlock_trywrlock(&cache_use) != 0; tries++) {
-                if (tries == 1000) { atomic_fetch_add(&pc_postponed, 1); return false; }
-                SDL_Delay(2);
-            }
-        }
+    bool gated = g_vk.cache_lock;
+    if (gated && !cache_gate_copy(&cache_gate, wait ? PC_WAIT_MS : 2000, wait)) {
+        atomic_fetch_add(&pc_postponed, 1);
+        return false;
     }
     for (int tries = 0; tries < 4 && r == VK_INCOMPLETE; tries++) {  // (pipelines made meanwhile make it grow)
         if (vkGetPipelineCacheData(g_vk.dev, c, &sz, NULL) != VK_SUCCESS || !sz) break;
@@ -1684,7 +1685,7 @@ static bool pc_write(VkPipelineCache c, const char *name, size_t *size, bool wai
         if (!buf) break;
         r = vkGetPipelineCacheData(g_vk.dev, c, &sz, buf + sizeof h);
     }
-    if (g_vk.cache_lock) pthread_rwlock_unlock(&cache_use);
+    if (gated) cache_gate_copied(&cache_gate);
     char path[512], tmp[540];
     vk_cache_path(path, sizeof path, name);
     snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, (int)getpid());
@@ -1724,7 +1725,7 @@ static void pipeline_cache_save(bool wait) {
     pthread_mutex_unlock(&pc_save_lock);
 }
 void vk_pipeline_cache_save(void) { pipeline_cache_save(true); }
-void vk_pipeline_cache_save_try(void) { pipeline_cache_save(false); }  // (the saves along the way)
+static void vk_pipeline_cache_save_try(void) { pipeline_cache_save(false); }  // (the saves along the way in play)
 
 // exec.c, after each library made in the precompiled shaders' cache: hit = it had it
 static _Atomic int pre_new;
@@ -1732,8 +1733,8 @@ void vk_precompiled_cache_note(bool hit) {
     if (!hit) atomic_fetch_add(&pre_new, 1);
 }
 
-// precompile.c, at its end (not written again when nothing in it is new); _try: along the way (pc_write's wait)
-static bool precompiled_cache_save(bool wait) {
+// precompile.c, along the way and at its end (not written again when nothing in it is new)
+bool vk_precompiled_cache_save(void) {
     if (pc_off || !g_vk.pcache_pre) return false;
     int news = atomic_exchange(&pre_new, 0);
     if (!news && vk_precompiled_cache_ok()) return true;
@@ -1741,28 +1742,26 @@ static bool precompiled_cache_save(bool wait) {
     uint64_t t0 = SDL_GetTicksNS();
     int postponed = atomic_load(&pc_postponed);
     size_t sz;
-    bool ok = pc_write(g_vk.pcache_pre, "vk_precompiled.bin", &sz, wait);
+    bool ok = pc_write(g_vk.pcache_pre, "vk_precompiled.bin", &sz, true);
     if (!ok && atomic_load(&pc_postponed) != postponed) atomic_fetch_add(&pre_new, news ? news : 1);  // (its next round)
     else if (!save_every_ms() || !ok)
         LOG("[vk] precompiled shaders %s: %.1f MB, %.0f ms\n", ok ? "saved" : "NOT saved", sz / 1048576.0, (SDL_GetTicksNS() - t0) / 1e6);
     pthread_mutex_unlock(&pc_save_lock);
     return ok;
 }
-bool vk_precompiled_cache_save(void) { return precompiled_cache_save(true); }
-bool vk_precompiled_cache_save_try(void) { return precompiled_cache_save(false); }
 int vk_cache_save_every_ms(void) { return save_every_ms(); }
 
 static void *pc_saver(void *arg) {
     (void)arg;
     for (;;) {
-        SDL_Delay(1000);
+        SDL_Delay(save_every_ms() > 0 ? (Uint32)save_every_ms() : 1000);
         extern void vk_pso_flush(void);
         vk_pso_flush();  // (exec.c: the pipeline list's new records)
         extern void vk_keylog_flush(void);
         vk_keylog_flush();  // (shaders.c: the shader key log's)
         if (!atomic_load(&pc_new)) continue;
         uint64_t now = SDL_GetTicks(), quiet = now - atomic_load(&pc_new_at), since = now - pc_saved_at;
-        if ((quiet >= 3000 && since >= 30000) || since >= 120000) vk_pipeline_cache_save_try();
+        if ((quiet >= 3000 && since >= 30000) || since >= 120000 || save_every_ms() > 0) vk_pipeline_cache_save_try();
     }
     return NULL;
 }
@@ -2162,7 +2161,7 @@ static bool hdr_pipeline(VkFormat fmt) {
                                            .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
                                            .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms,
                                            .pColorBlendState = &cb, .pDynamicState = &ds, .layout = hdr_layout};
-        if (vkCreateGraphicsPipelines(g_vk.dev, VK_NULL_HANDLE, 1, &gi, NULL, &hdr_pipe) != VK_SUCCESS) hdr_pipe = VK_NULL_HANDLE;
+        if (vk_create_graphics_pipelines(VK_NULL_HANDLE, 1, &gi, &hdr_pipe) != VK_SUCCESS) hdr_pipe = VK_NULL_HANDLE;
     }
     if (vs) vkDestroyShaderModule(g_vk.dev, vs, NULL);
     if (fs) vkDestroyShaderModule(g_vk.dev, fs, NULL);
@@ -3035,7 +3034,7 @@ static VkPipeline hdr_fullscreen_pipe(const char *fs, bool blend) {
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &dss,
                                        .pColorBlendState = &cb, .pDynamicState = &ds, .layout = layout};
     VkPipeline p = VK_NULL_HANDLE;
-    if (vkCreateGraphicsPipelines(g_vk.dev, VK_NULL_HANDLE, 1, &gi, NULL, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
+    if (vk_create_graphics_pipelines(VK_NULL_HANDLE, 1, &gi, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
     vkDestroyShaderModule(g_vk.dev, vs, NULL);
     vkDestroyShaderModule(g_vk.dev, fm, NULL);
     return p;
@@ -4285,6 +4284,36 @@ static void quit_log(void) {
     LOG("window closed\n");
 }
 
+// SDL's start and the window. Windows can be out of room for a window for a moment (its desktop heap, shared by every
+// program's windows; not RAM): "SetProp() failed: Not enough memory resources are available" ended the start of one
+// player now and then, after an update or a switch of graphics card, and the next start was fine (#1502). So they are
+// tried again for WINDOW_TRY_MS. (SDL's own texts: what Windows adds is in its language. Any other failure is told at
+// once.)
+#define WINDOW_TRY_MS 15000
+static bool window_retry(int tries, uint64_t t0) {
+    const char *err = SDL_GetError();
+    if (SDL_GetTicks() - t0 >= WINDOW_TRY_MS ||
+        (!strstr(err, "SetProp") && !strstr(err, "create window") && !strstr(err, "create Helper Window"))) return false;
+    if (tries == 1) LOG("[window] could not be made (%s): trying again for %d s\n", err, WINDOW_TRY_MS / 1000);
+    SDL_Delay(250);
+    return true;
+}
+static bool init_sdl(SDL_InitFlags what) {
+    uint64_t t0 = SDL_GetTicks();
+    for (int tries = 1; !SDL_Init(what); tries++)
+        if (!window_retry(tries, t0)) return false;
+    return true;
+}
+static SDL_Window *create_window(SDL_PropertiesID props) {
+    uint64_t t0 = SDL_GetTicks();
+    SDL_Window *w;
+    int tries = 1;
+    for (; !(w = SDL_CreateWindowWithProperties(props)); tries++)
+        if (!window_retry(tries, t0)) return NULL;
+    if (tries > 1) LOG("[window] made at try %d, after %llu ms\n", tries, (unsigned long long)(SDL_GetTicks() - t0));
+    return w;
+}
+
 void ui_window_init(void) {
     if (window) return;
     atexit(quick_exit_handler);
@@ -4304,7 +4333,7 @@ void ui_window_init(void) {
         SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "0");
     }
 #endif
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
+    if (!init_sdl(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
 #ifndef _WIN32
     quit_sig_hook();
 #endif
@@ -4331,7 +4360,7 @@ void ui_window_init(void) {
         SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, (Sint64)SDL_WINDOWPOS_CENTERED_DISPLAY(disp));
         SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, (Sint64)SDL_WINDOWPOS_CENTERED_DISPLAY(disp));
     }
-    window = SDL_CreateWindowWithProperties(props);
+    window = create_window(props);
     SDL_DestroyProperties(props);
     if (!window) FATAL("SDL_CreateWindow: %s\n", SDL_GetError());
     {
@@ -4500,28 +4529,38 @@ static void pipe_create_leave(void) {
     pthread_mutex_unlock(&pipe_create_lock);
 }
 
+// Around anything that makes pipelines on g_vk.dev: vk_create_*_pipelines below, and the libraries that make their own
+// (ImGui, FSR, XeSS). Not nested (cache_gate.h).
+void vk_pipelines_enter(void) { if (g_vk.cache_lock || g_vk.render_lock) cache_gate_enter(&cache_gate); }
+void vk_pipelines_leave(void) { if (g_vk.cache_lock || g_vk.render_lock) cache_gate_leave(&cache_gate); }
+
 VkResult vk_create_graphics_pipelines(VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, VkPipeline *out) {
-    bool shared = (g_vk.cache_lock && cache) || g_vk.render_lock;
-    if (shared) pthread_rwlock_rdlock(&cache_use);
+    vk_pipelines_enter();
     if (g_vk.pipeline_limit) pipe_create_enter();
     VkResult r = vkCreateGraphicsPipelines(g_vk.dev, cache, n, ci, NULL, out);
     if (g_vk.pipeline_limit) pipe_create_leave();
-    if (shared) pthread_rwlock_unlock(&cache_use);
+    vk_pipelines_leave();
     return r;
 }
 
 VkResult vk_create_compute_pipelines(VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, VkPipeline *out) {
-    bool shared = (g_vk.cache_lock && cache) || g_vk.render_lock;
-    if (shared) pthread_rwlock_rdlock(&cache_use);
+    vk_pipelines_enter();
     if (g_vk.pipeline_limit) pipe_create_enter();
     VkResult r = vkCreateComputePipelines(g_vk.dev, cache, n, ci, NULL, out);
     if (g_vk.pipeline_limit) pipe_create_leave();
-    if (shared) pthread_rwlock_unlock(&cache_use);
+    vk_pipelines_leave();
     return r;
+}
+
+// (a pipeline the cache was filled with: thrown away while others are made and the cache is copied)
+void vk_destroy_pipeline(VkPipeline p) {
+    vk_pipelines_enter();
+    vkDestroyPipeline(g_vk.dev, p, NULL);
+    vk_pipelines_leave();
 }
 
 // g_vk.render_lock (record.c): no pipeline is being made while a pass begins
 void vk_render_lock(bool on) {
-    if (on) pthread_rwlock_wrlock(&cache_use);
-    else pthread_rwlock_unlock(&cache_use);
+    if (on) while (!cache_gate_copy(&cache_gate, 1000, true)) {}
+    else cache_gate_copied(&cache_gate);
 }

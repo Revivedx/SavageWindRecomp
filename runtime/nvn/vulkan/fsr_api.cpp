@@ -26,6 +26,8 @@
 #include <FidelityFX/api/api/include/vk/ffx_api_vk.h>
 #include <FidelityFX/api/upscalers/include/ffx_upscale.h>
 
+extern "C" void vk_pipelines_enter(void);  // (device.c)
+extern "C" void vk_pipelines_leave(void);
 static PfnFfxCreateContext create_context;
 static PfnFfxDestroyContext destroy_context;
 static PfnFfxQuery query;
@@ -317,7 +319,9 @@ static bool make_context(const Fsr3Dispatch *d, int major, uint32_t rw, uint32_t
     old_bd.vkDevice = d->dev, old_bd.vkPhysicalDevice = d->phys, old_bd.vkDeviceProcAddr = device_proc;
     (major != 4 ? ov.header.pNext : vd.header.pNext) = &old_bd.header;
 #endif
+    vk_pipelines_enter();  // (it makes its pipelines: device.c cache_gate)
     ffxReturnCode_t e = create_context(&ctx, &cd.header, nullptr);
+    vk_pipelines_leave();
     if (e != FFX_API_RETURN_OK) {
         LOG("[fsr] FSR %s context %ux%u -> %ux%u: error %u\n", ver_name[major], rw, rh, ow, oh, (unsigned)e);
         ctx = nullptr;

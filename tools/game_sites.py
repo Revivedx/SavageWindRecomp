@@ -645,8 +645,8 @@ SITES = [
     Site('replace_draw_info_reset', 'code', 'a9bd7bfd f9000bf5 a9024ff4 910003fd f9408814 91042013 eb13029f 54000000/ff00001f', 0),
     Site('actor_link_copy', 'code', 'a9be7bfd a9014ff4 910003fd f9400434 aa0003f3 b5000014/ff00001f aa1f03f4 aa1303e0', 0),
     Site('replace_interaction_target', 'code', 'b5000001/ff00001f 2a1f03e0 d65f03c0 a9be7bfd f9000bf3 910003fd aa0103f3 2a1f03e1', 0),
-    # (the same function past its null check: runtime/quick_replace.c rt_quick_replace_target, #1638)
-    Site('replace_target_gate', 'code', 'b5000001/ff00001f 2a1f03e0 d65f03c0 a9be7bfd f9000bf3 910003fd aa0103f3 2a1f03e1', 3),
+    # (the search of its list that every query and the pickup itself use: runtime/quick_replace.c rt_quick_replace_target, #1638)
+    Site('replace_target_gate', 'code', 'd10143ff a9017bfd a9025ff8 a90357f6 a9044ff4 910043fd 2a0103f3 aa0003f4 b9000be2 36000141 b81fc3a2 12bfd008', 0),
     Site('actor_link_assign', 'code', 'a9be7bfd a9014ff4 910003fd aa0003f3 f9400400 aa0103f4 b4000000/ff00001f 39400268', 0),
     Site('replace_card_prepare', 'code', 'a9be7bfd a9014ff4 910003fd aa0103f3 aa0003f4 52800160 aa1f03e1 94000000/fc000000', 0),
     Site('replace_card_close', 'code', '90000008/9f00001f 91000108/ffc003ff f9400108 b9402909 f9401908 71002d3f 52800b09 9a9f8129 f8696900 b4000000/ff00001f f9400008 12800001', 0),
@@ -882,7 +882,7 @@ KNOWN = {
         'replace_draw_info_reset': 0x7000f60944,
         'actor_link_copy': 0x7001070ce0,
         'replace_interaction_target': 0x70010d544c,
-        'replace_target_gate': 0x70010d5458,
+        'replace_target_gate': 0x70010d52e0,
         'actor_link_assign': 0x700112649c,
         'replace_card_prepare': 0x70013e942c,
         'replace_card_close': 0x70013e99c4,

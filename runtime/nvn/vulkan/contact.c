@@ -223,7 +223,7 @@ static bool make_pipeline(VkFormat fmt) {
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = C.layout};
     VkPipeline p;
-    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &p);
+    VkResult r = vk_create_graphics_pipelines(g_vk.pcache, 1, &pi, &p);
     vkDestroyShaderModule(g_vk.dev, fs, NULL);
     if (r != VK_SUCCESS) {
         LOG("[contact] off: its pipeline could not be made (%d)\n", r);

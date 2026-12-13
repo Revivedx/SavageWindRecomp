@@ -186,24 +186,28 @@ static bool drop_cache_compatible(uint64_t cached, uint64_t item, bool equipped)
 
 // The equipped flag is authoritative only when one live category entry owns
 // it. Pin that identity before preparing the native pause-style snapshot.
-static bool drop_unique_equipped(Cpu *cpu, uint64_t mgr, uint64_t item, int type) {
+static int drop_equipped_count(Cpu *cpu, uint64_t mgr, uint64_t item, int type, bool *target) {
     int tabs = (int32_t)LD32(mgr + 0x44498), equipped = 0;
-    bool target = false;
-    if (tabs < 1 || tabs > 50) return false;
+    if (tabs < 1 || tabs > 50) return -1;
     for (int tab = 0; tab < tabs; tab++) {
         int count = (int32_t)drop_call(cpu, g_site.pouch_page_count, mgr, tab, 0);
-        if (count < 0 || count > 20) return false;
+        if (count < 0 || count > 20) return -1;
         for (int slot = 0; slot < count; slot++) {
             uint64_t candidate = drop_call(cpu, g_site.pouch_page_item, mgr, tab, slot);
             if (!candidate) continue;
-            if (!drop_range(candidate, 0x26)) return false;
+            if (!drop_range(candidate, 0x26)) return -1;
             if ((int32_t)LD32(candidate + 0x18) == type && LD8(candidate + 0x24)) {
                 equipped++;
-                target |= candidate == item;
+                if (target) *target |= candidate == item;
             }
         }
     }
-    return equipped == 1 && target;
+    return equipped;
+}
+
+static bool drop_unique_equipped(Cpu *cpu, uint64_t mgr, uint64_t item, int type) {
+    bool target = false;
+    return drop_equipped_count(cpu, mgr, item, type, &target) == 1 && target;
 }
 
 static void drop_execute(Cpu *c);
@@ -367,6 +371,10 @@ static void drop_release_indices(Cpu *cpu) {
     drop_call(cpu, g_site.actor_index_release, drop_links + 0x10, 0, 0);
 }
 
+static bool drop_hand_stable(uint64_t actor) {
+    return drop_range(actor, 0xfa0) && LD8(actor + 0x64) == 1 && !LD8(actor + 0x934) && LD64(actor + 0x190);
+}
+
 // Called with the source pouch identity pinned. All checks and reference
 // acquisition precede invalidation; after trashItem this code never reads item.
 static bool drop_equipped_begin(Cpu *cpu, const DropRequest *request, int tab, int slot) {
@@ -385,8 +393,7 @@ static bool drop_equipped_begin(Cpu *cpu, const DropRequest *request, int tab, i
     drop_call(cpu, g_site.pouch_unlock, pending_mutex, 0, 0);
     if (equip_pending || drop_pending) return drop_reject("equipped-category-already-pending");
     uint64_t actor = drop_call(cpu, g_site.player_equipment, player, category, 0);
-    if (!drop_range(actor, 0xfa0) || LD8(actor + 0x64) != 1 ||
-        LD8(actor + 0x934) || !LD64(actor + 0x190))
+    if (!drop_hand_stable(actor))
         return drop_reject("equipped-actor-not-stable");
     if (!drop_call(cpu, g_site.actor_link_alive, actor + 0x938, 0, 0))
         return drop_reject("equipped-actor-owner-missing");
@@ -465,6 +472,29 @@ static bool drop_equipped_begin(Cpu *cpu, const DropRequest *request, int tab, i
         equipped_drop.name, category, actor);
     drop_release_locals(cpu);
     return true;
+}
+
+// The pouch equips what a chest gives to an empty hand and the game creates its actor, but Link only takes it in the
+// equip animation of the chest's demo or when player+c98 bit 5 says so (native virtual+858 sets it too). The shortened
+// event of a replacement has no time for that animation: he stayed without the weapon until the next change (#1638).
+bool quick_drop_action_hand_ready(Cpu *c, int category) {
+    Cpu scratch;
+    if (!quick_drop_action_init() || category < 0 || category > 2 || !drop_scratch(c, &scratch)) return true;
+    uint64_t site = LD64(g_site.replace_pouch_manager_slot), mgr = drop_range(site, 8) ? LD64(site) : 0;
+    uint64_t player = drop_player(&scratch);
+    if (!drop_range(mgr, 0x45000) || !drop_range(player, 0x1471)) return true;
+    const int type = category == 0 ? 0 : category == 1 ? 3 : 1;
+    drop_call(&scratch, g_site.pouch_lock, mgr + 0x28, 0, 0);
+    bool equipped = drop_equipped_count(&scratch, mgr, 0, type, NULL) > 0;
+    drop_call(&scratch, g_site.pouch_unlock, mgr + 0x28, 0, 0);
+    uint64_t actor = drop_call(&scratch, g_site.player_equipment, player, category, 0);
+    if (!equipped || drop_hand_stable(actor)) return true;
+    if (!actor) {
+        drop_call(&scratch, g_site.pouch_lock, player + 0xc58, 0, 0);
+        ST32(player + 0xc98, LD32(player + 0xc98) | 0x20);
+        drop_call(&scratch, g_site.pouch_unlock, player + 0xc58, 0, 0);
+    }
+    return false;
 }
 
 void quick_drop_action_tick(Cpu *c) {

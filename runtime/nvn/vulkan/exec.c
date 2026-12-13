@@ -4405,7 +4405,7 @@ static VkPipeline gpl_stage_lib(StageBuild *b, int stage, const PipeState *s) {
     if (!p) return VK_NULL_HANDLE;
     uint64_t want = 0;
     if (!atomic_compare_exchange_strong(&b->lib[variant], &want, (uint64_t)(uintptr_t)p)) {  // (another thread made it)
-        vkDestroyPipeline(g_vk.dev, p, NULL);
+        vk_destroy_pipeline(p);
         return (VkPipeline)(uintptr_t)want;
     }
     return p;
@@ -5435,9 +5435,9 @@ static bool map_capture_patch(const float *g, uint64_t size, float shape, VkDesc
 
 // With Wide view a speech bubble (HUD_BUBBLES) narrows about the point the game projects its speaker to; the last bubble
 // pane drawn leaves that point here (x on the window, -1..1) for the text drawn in it after. marker_pane_x: the pane of
-// those or of the world's markers, its own offset off that point (runtime/ui_layout.c nvn_ui_pane_x: its global x
-// translation over its x scale), which Wide view doesn't widen.
-static float bubble_anchor_x, marker_pane_x;
+// those or of the world's markers, its own offset off that point (runtime/ui_layout.c nvn_ui_pane_x, over its x scale),
+// which Wide view doesn't widen. The same in y (marker_pane_y: a bubble's alone) on a window taller than 16:9.
+static float bubble_anchor_x, bubble_anchor_y, marker_pane_x, marker_pane_y;
 static bool marker_on_screen;  // (the pane is one of the markers layout's placed on the screen: ui_layout.c, the extra wheels)
 static bool bubble_anchor_set;
 
@@ -5538,7 +5538,8 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
     bool world_3d = (hud_scope.kind & HUD_WORLD_3D) != 0;
     int edge_mode = hud_edges_now(shape);
     bool hud_edge_active = edge_mode != 0;
-    bool pause_edges = output_pause_extra_y() > 0;
+    // (a page's last frames as it closes: not the HUD that comes back in them)
+    bool pause_edges = output_pause_extra_y() > 0 && (framepace_menu_ui() || hud_kind() == UI_LAYOUT_NONE);
     float edge_x = 1 / fmaxf(shape, 1), edge_y = fminf(shape, 1);  // (where the 16:9 HUD ends on this window)
     // AppHome's first map-frame fog strip follows the world labels and marker panes.
     if (tall_map && g_cur_fs_hash == UINT64_C(0x3911f651724ed296) &&
@@ -5589,7 +5590,10 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
         // (the text of a bubble or a marker on a taller window, made with the taller projection: its point back where the game
         // projects it, as the box's and the arrow's panes are below. Left, the words sat low in the bubble, at its bottom
         // edge once it was high on the window, and a name over its arrow, #1551)
-        if (world_3d && shape < 1 && combined_scale[1] == 1) buf[7] /= shape;
+        // (a bubble's: only its speaker's point, the text's offset off it stays as the box's does)
+        if (world_3d && shape < 1 && (hud_scope.kind & HUD_BUBBLES) && bubble_anchor_set)
+            buf[7] = g[7] * (combined_scale[1] == 1 ? 1 : shape) + bubble_anchor_y * g[15] * (1 - shape);
+        else if (world_3d && shape < 1 && combined_scale[1] == 1) buf[7] /= shape;
         float lx, ly;
         hud_combined_layout_xy(buf, shape, &lx, &ly);
         float tx = buf[3] / buf[15], ty = buf[7] / buf[15];
@@ -5664,14 +5668,22 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
     if (!is_flat && !is_wide) return false;
     float m00 = is_flat && !tall ? g[0] / shape : g[0];  // the widened matrix's
     float m11 = is_flat && tall ? g[5] * shape : g[5];
-    if (tall_map && g_cur_fs_hash == UINT64_C(0xc94630386244616e)) {
-        m11 /= shape;  // AppMap's terrain capture display quad
+    if (tall_map && size >= 34 * 16 && g[132] == 1500 && g[133] == 720) {
+        // AppMap's terrain capture display quad, by its size: the game draws it with another program while the map slides
+        // in or out (the terrain was squeezed into the 16:9 middle then), and the album's pictures with the settled map's
+        // (they stretched as the album gave way to the map, #1551)
+        m11 /= shape;
         map_chrome_frame = UINT64_MAX;
+    } else if (tall_map && (g_cur_fs_hash == UINT64_C(0x6da1591e7d7e6726) || g_cur_fs_hash == UINT64_C(0xdfddd20310007579)) &&
+               size >= 34 * 16 && g[132] == 1280 && g[133] == 720) {
+        // The zoom's blurred picture (draw_'s Map zoom blur off), taken of the whole window: over the whole window, as the
+        // terrain. In the 16:9 middle the map looked squeezed while it was up, as the map opened and after each zoom (#1551).
+        m11 /= shape;
     }
     // The frame's refraction and the map shadow both end at the inner edges of the bezel.
     if (tall_map && (g_cur_fs_hash == UINT64_C(0xe91b1fb6e1eb920b) ||
         (g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) && size >= 114 * 4 &&
-         !g[19] && !g[23] && g[108] == 1500 && g[109] == 608 &&
+         !g[23] && g[108] == 1500 && g[109] == 608 &&
          fabsf(g[112] - 1.0f / 352) < 1e-6f && fabsf(g[113] - 1.0f / 162) < 1e-6f)))
         m11 *= (720 / shape - 112) / 608;
 
@@ -5708,7 +5720,7 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
             bool stretched = false;
             if (lo < 1e8f && (tall ? lo <= -edge + 0.01f && hi >= edge - 0.01f && lo >= -over && hi <= over
                                     : (hi - lo >= 2 / shape - 0.02f && hi - lo <= 2 * over) || frame_end) &&
-                !framepace_map_ui()) {
+                !framepace_map_ui() && !(hud_scope.kind & HUD_LIST_MASK)) {
                 if (tall) m11 /= shape;
                 else m00 *= shape;
                 stretched = true;
@@ -5730,7 +5742,7 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
             int part = full_window ? hud_pause_frame_part(g + 104, g[108], g[109], rc) : 0;
             // (a screen-wide window's pieces about the middle, the album's and the runes' window behind the pictures: the
             // window grows with the frame, #1551)
-            float win_h = full_window && rc[0] <= g[108] * 1.001f && rc[1] <= g[109] * 1.001f ?
+            float win_h = full_window && hud_window_piece(g[108], g[109], rc) ?
                           fabsf(m11 * mv[5] * g[109] / mv[11]) : 0, win_y = m11 * mv[7] / -mv[11];
             if (part == 2 && fabsf(y1 - y0) > 0.01f) {
                 pause_stretch += 2 * (1 - shape) / fabsf(y1 - y0);
@@ -5777,7 +5789,7 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
         }
     }
     if (tall_map && size >= 28 * 4 && ((map_chrome && fabsf(g[23]) > 200) ||
-        (g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) && !g[19] && fabsf(g[23]) == 360)))
+        (g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) && fabsf(g[23]) == 360 && (!g[19] || (size >= 34 * 16 && g[132] >= 1280)))))
         edge_dy = copysignf(1 - shape, g[23]);  // frame chrome and AppMap's black edge strips
     bool world_pos = world_3d && size >= 28 * 4 && shape != 1 && fabsf((tall ? m11 / shape : m11) - 2.74748f) < 0.001f;
     if (m00 == g[0] && m11 == g[5] && !hud_scale && edge_dx == 0 && edge_dy == 0 && pause_dy == 0 && pause_stretch == 1 && !world_pos &&
@@ -5803,7 +5815,11 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
         if (shape > 1) buf[16 + 3] = (buf[16 + 3] - own) * shape + own;
         // (not the extra wheels beside the sword icon on a taller window: HUD at edges takes them up with the icon, and
         // raised again here they sat on the hearts at 4:3, #1479)
-        else if (!hud_screen_pane) buf[16 + 7] /= shape;
+        else if (!hud_screen_pane) {
+            float own_y = hud_scope.kind & HUD_BUBBLES ? hypotf(buf[16 + 0], buf[16 + 4]) * marker_pane_y : 0;
+            buf[16 + 7] = (buf[16 + 7] - own_y) / shape + own_y;
+            bubble_anchor_y = buf[5] * (buf[16 + 7] - own_y) / -buf[16 + 11];
+        }
         if ((hud_scope.kind & HUD_BUBBLES) && buf[16 + 11] < 0) {  // (the speaker's point on the window, for the text)
             bubble_anchor_x = buf[0] * (buf[16 + 3] - own) / -buf[16 + 11];
             bubble_anchor_set = true;
@@ -6813,7 +6829,7 @@ bool vk_pso_warm_stage(const ShaderInfo *si, int stage) {
     int nv = stage == STAGE_VERTEX ? (g_vk.depth_clamp ? 2 : 1) : 1;
     for (int i = 0; i < nv; i++) {
         VkPipeline p = gpl_shader_lib(b.m, stage, b.lib_layout, vv[i], cache, false);
-        if (p) vkDestroyPipeline(g_vk.dev, p, NULL);
+        if (p) vk_destroy_pipeline(p);
         else ok = false;
     }
     vkDestroyPipelineLayout(g_vk.dev, b.lib_layout, NULL);
@@ -6843,7 +6859,7 @@ bool vk_pso_warm_compute(const ShaderInfo *si, const uint32_t local[3]) {
     mvk_modules_unlock(mlk);
     extern void vk_pipeline_cache_note(bool hit);
     if (ok) vk_pipeline_cache_note(false);
-    if (ok) vkDestroyPipeline(g_vk.dev, p, NULL);
+    if (ok) vk_destroy_pipeline(p);
     vkDestroyPipelineLayout(g_vk.dev, l, NULL);
     vkDestroyDescriptorSetLayout(g_vk.dev, sl[0], NULL);
     vkDestroyShaderModule(g_vk.dev, m, NULL);
@@ -6894,7 +6910,7 @@ bool vk_pso_warm(const ShaderInfo *vi, const ShaderInfo *fi, const uint8_t attr_
         }
         VkPipeline p;
         ok = create_pipeline_in(&s, v, f, l, g_vk.pcache, &p) == VK_SUCCESS;
-        if (ok) vkDestroyPipeline(g_vk.dev, p, NULL);
+        if (ok) vk_destroy_pipeline(p);
         vkDestroyPipelineLayout(g_vk.dev, l, NULL);
         for (int i = 0; i < 2; i++) vkDestroyDescriptorSetLayout(g_vk.dev, sl[i], NULL);
     }
@@ -11207,8 +11223,8 @@ static void exec_list(uint64_t handle, int depth) {
         if (lst_on) { lst_op(depth, r); lst_depth = depth; }
         switch (r->op) {  // (key_gen: what the program and pipeline keys read)
         case CMD_UI_SCOPE:
-            if ((r->x[0] & ~1ull) == NVN_UI_PANE_X) { marker_pane_x = r->f[0]; marker_on_screen = r->x[0] & 1; break; }
-            marker_pane_x = 0, marker_on_screen = false;  // (a layout's own scope: no pane's offset of another layout)
+            if ((r->x[0] & ~1ull) == NVN_UI_PANE_X) { marker_pane_x = r->f[0], marker_pane_y = r->f[1]; marker_on_screen = r->x[0] & 1; break; }
+            marker_pane_x = marker_pane_y = 0, marker_on_screen = false;  // (a layout's own scope: no pane's offset of another layout)
             if (r->x[0]) hud_scope_enter(&hud_scope, (unsigned)r->x[0]);
             else hud_scope_leave(&hud_scope);
             if (r->x[0] & HUD_MIRROR) hud_mirror_anchor = hud_anchor_float(r->x[1]);

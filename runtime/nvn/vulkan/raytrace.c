@@ -995,16 +995,16 @@ static void init(void) {
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = playout,
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"}};
-    VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &ci, NULL, &pipe));
+    VK_CHECK(vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &ci, &pipe));
     if (rtr_shadows()) {
         VkShaderModule sm = vk_compile_glsl(k_shadow_src, STAGE_COMPUTE, "rt_shadow");
         if (!sm) FATAL("[rt] the shadow shader did not compile\n");
         ci.stage.module = sm;
-        VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &ci, NULL, &shadow_pipe));
+        VK_CHECK(vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &ci, &shadow_pipe));
         VkShaderModule bm = vk_compile_glsl(k_blur_src, STAGE_COMPUTE, "rt_blur");
         if (!bm) FATAL("[rt] the shadow filter did not compile\n");
         ci.stage.module = bm;
-        VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &ci, NULL, &blur_pipe));
+        VK_CHECK(vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &ci, &blur_pipe));
         for (int i = 0; i < NRES; i++) {
             VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
                                               .descriptorSetCount = 1, .pSetLayouts = &dlayout};
@@ -1035,12 +1035,12 @@ static void init(void) {
         VkComputePipelineCreateInfo rci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = rplayout,
                                            .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                      .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = rm, .pName = "main"}};
-        VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &rci, NULL, &refl_pipe));
+        VK_CHECK(vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &rci, &refl_pipe));
         cc_on = mode && (getenv("SAVAGEWIND_RT_REFL_CACHE") ? atoi(getenv("SAVAGEWIND_RT_REFL_CACHE")) != 0 : from_env() || g_settings.rt_offscreen);
         VkShaderModule fm = vk_compile_glsl(k_fill_src, STAGE_COMPUTE, "rt_fill");
         if (!fm) FATAL("[rt] the colour cache's shader did not compile\n");
         rci.stage.module = fm;
-        VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &rci, NULL, &fill_pipe));
+        VK_CHECK(vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &rci, &fill_pipe));
         // (without the cache: a few cells, so the binding has something)
         buf_make(&ccache, cc_on ? (uint64_t)(PIDX_CAP / 3 + 1) * CC_K * 4 : 4096, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
         LOG("[rt] reflections: the colour cache %s, %u MB\n", cc_on ? "on" : "off", (unsigned)(ccache.size >> 20));
@@ -1063,7 +1063,7 @@ static void init(void) {
             if (!gm) FATAL("[rt] the indirect light's shader did not compile\n");
             rci.stage.module = gm;
             rci.stage.pSpecializationInfo = &spi;
-            VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &rci, NULL, &gi_pipe));
+            VK_CHECK(vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &rci, &gi_pipe));
             for (int i = 0; i < NRES; i++) {
                 VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
                                                   .descriptorSetCount = 1, .pSetLayouts = &rlayout};

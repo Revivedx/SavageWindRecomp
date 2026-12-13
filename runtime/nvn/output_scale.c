@@ -606,8 +606,19 @@ float output_pause_extra_y(void) {
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_NO_HUD_FIX") != NULL;
     float shape = g_view_shape;
-    return !off && shape >= 0.75f && shape < 1 &&
-           framepace_menu_ui() && !framepace_map_ui() ? 360 * (1 / shape - 1) : 0;
+    if (off || shape < 0.75f || shape >= 1 || framepace_map_ui()) return 0;
+    // Three presented frames more once the menu is gone: the page's last ones are still being drawn then, and its header,
+    // footer and frame went back to the 16:9 place for them, a flash as it closed (#1551).
+    extern uint64_t renderer_present_count(void);
+    static _Atomic uint64_t last_page;  // (the last presented frame with a page up, + 1)
+    uint64_t frame = renderer_present_count() + 1;
+    if (framepace_menu_ui()) {
+        atomic_store_explicit(&last_page, frame, memory_order_relaxed);
+    } else {
+        uint64_t was = atomic_load_explicit(&last_page, memory_order_relaxed);
+        if (!was || frame > was + 3) return 0;
+    }
+    return 360 * (1 / shape - 1);
 #endif
 }
 
@@ -630,8 +641,10 @@ bool output_tall_map(float shape) {
         atomic_store_explicit(&last_map, frame, memory_order_relaxed);
         return true;
     }
+    // (not from the map to another pause page, whose layout takes over at once: with both, its header and footer moved out
+    // twice, off the window for that frame)
     uint64_t was = atomic_load_explicit(&last_map, memory_order_relaxed);
-    return was && frame <= was + 1;
+    return was && frame <= was + 1 && !framepace_menu_ui();
 #endif
 }
 
@@ -676,6 +689,29 @@ static struct { uint64_t proj; uint32_t set_t, set_a, wrote_t, wrote_a; } wide_c
 static unsigned wide_cam_next;
 static pthread_mutex_t wide_cam_lock = PTHREAD_MUTEX_INITIALIZER;
 
+// What the game set for a projection whose values this wrote back, each of the two on its own (wide_cam_lock held). The
+// game sets the angle of the projection it places the markers with first and the aspect after, while another of its
+// threads makes matrices from it: between the two the angle is the game's and the aspect still the widened one. Taken as
+// a view that isn't 16:9 that went out with the narrow angle, and on a taller window the NPCs' names and arrows were
+// placed 1 / shape too far from the middle for a frame, again and again (#1551). An angle that is none of the game's (a
+// copy of a widened projection, made with its angle and aspect) is left with its aspect, as it is already wide.
+static void wide_cam_restore(uint64_t proj, uint32_t *tan_fovy, uint32_t *aspect) {
+    unsigned k = 0;
+    while (k < 16 && wide_cam[k].proj != proj) k++;
+    if (k == 16) return;
+    bool wrote_t = wide_cam[k].wrote_t == *tan_fovy, wrote_a = wide_cam[k].wrote_a == *aspect;
+    if (wrote_a && !wrote_t) {
+        float t, w;
+        memcpy(&t, tan_fovy, 4);
+        for (unsigned i = 0; i < 16; i++) {
+            memcpy(&w, &wide_cam[i].wrote_t, 4);
+            if (wide_cam[i].proj && wide_cam[i].wrote_t != wide_cam[i].set_t && fabsf(t - w) < 1e-5f) return;
+        }
+    }
+    if (wrote_t) *tan_fovy = wide_cam[k].set_t;
+    if (wrote_a) *aspect = wide_cam[k].set_a;
+}
+
 void rt_persp(uint64_t proj, uint32_t *tan_fovy, uint32_t *aspect) {
     float t, a, nf[2];
     memcpy(nf, (const void *)(uintptr_t)(proj + 0x98), 8);
@@ -686,11 +722,7 @@ void rt_persp(uint64_t proj, uint32_t *tan_fovy, uint32_t *aspect) {
     bool world = nf[1] > 10001;
     if (world) {  // (values this wrote back: the game's own instead)
         pthread_mutex_lock(&wide_cam_lock);
-        for (unsigned i = 0; i < 16; i++)
-            if (wide_cam[i].proj == proj && wide_cam[i].wrote_t == *tan_fovy && wide_cam[i].wrote_a == *aspect) {
-                *tan_fovy = wide_cam[i].set_t, *aspect = wide_cam[i].set_a;
-                break;
-            }
+        wide_cam_restore(proj, tan_fovy, aspect);
         pthread_mutex_unlock(&wide_cam_lock);
     }
     uint32_t set_t = *tan_fovy, set_a = *aspect;
@@ -717,11 +749,6 @@ void rt_persp(uint64_t proj, uint32_t *tan_fovy, uint32_t *aspect) {
     memcpy(tan_fovy, &t, 4), memcpy(aspect, &a, 4);
     if (world) output_world_proj_set(t, a, nf[0], nf[1]);
     if (world && wide_fix && (*tan_fovy != set_t || *aspect != set_a)) {  // (the world's camera: written back)
-        memcpy((void *)(uintptr_t)(proj + 0xac), tan_fovy, 4), memcpy((void *)(uintptr_t)(proj + 0xb0), aspect, 4);
-        if (*tan_fovy != set_t && wide_fov) {  // fovy, sin and cos of its half too
-            float h = atanf(t), fsc[3] = {2 * h, sinf(h), cosf(h)};
-            memcpy((void *)(uintptr_t)(proj + 0xa0), fsc, 12);
-        }
         pthread_mutex_lock(&wide_cam_lock);
         unsigned k = 16;
         for (unsigned i = 0; i < 16 && k == 16; i++)
@@ -729,6 +756,11 @@ void rt_persp(uint64_t proj, uint32_t *tan_fovy, uint32_t *aspect) {
         if (k == 16) k = wide_cam_next++ & 15;
         wide_cam[k].proj = proj, wide_cam[k].set_t = set_t, wide_cam[k].set_a = set_a;
         wide_cam[k].wrote_t = *tan_fovy, wide_cam[k].wrote_a = *aspect;
+        memcpy((void *)(uintptr_t)(proj + 0xac), tan_fovy, 4), memcpy((void *)(uintptr_t)(proj + 0xb0), aspect, 4);
+        if (*tan_fovy != set_t && wide_fov) {  // fovy, sin and cos of its half too
+            float h = atanf(t), fsc[3] = {2 * h, sinf(h), cosf(h)};
+            memcpy((void *)(uintptr_t)(proj + 0xa0), fsc, 12);
+        }
         pthread_mutex_unlock(&wide_cam_lock);
     }
     if (nf[1] > 10001) {  // the world camera's projection as made (vulkan/mvec.c checks the scene's matrices with it)

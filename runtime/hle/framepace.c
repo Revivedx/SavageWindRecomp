@@ -728,6 +728,8 @@ void rt_vfr_update(uint64_t vfr) {
     g_fs_vfr = plat_now_ns();
     extern void freecam_frame(void);  // (hle/freecam.c)
     freecam_frame();
+    extern void game_opt_tick(void);  // (runtime/game_flags.c)
+    game_opt_tick();
     clock_probe(vfr);
     log_screens();
     extern void input_cam_frame(float ratio);  // runtime/hle/input.c: the mouse's motion in the frame, for the cameras

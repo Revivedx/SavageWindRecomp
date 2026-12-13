@@ -229,9 +229,7 @@ def _replace_card_action(gen, a):
 
 
 def _replace_target(gen, a):
-    # The interaction target's query, past its null check: stp x29, x30, [sp, #-0x20]!
-    return _replace_gate(gen, a, 0xa9be7bfd, 'rt_quick_replace_target',
-                         'ST64(c->sp - 0x20, c->x[29]); ST64(c->sp - 0x18, c->x[30]); c->sp -= 0x20;')
+    return _replace_gate(gen, a, _sub_sp(0x50), 'rt_quick_replace_target', 'c->sp -= 0x50;')
 
 
 def _replace_pane(gen, a):

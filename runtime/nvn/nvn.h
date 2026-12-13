@@ -178,9 +178,9 @@ void nvn_debug_textures_at(uint64_t addr);    // (objects.c, debugging) log the 
 
 // A host-only balanced UI scope. kind0 pops the executing scope; no guest command-memory cost.
 bool nvn_ui_scope(uint64_t commands, unsigned kind);
-// A speech bubble's pane (Message3D_00, #1479): its global x translation over its x scale, for the renderer to tell the
-// speaker's point from the pane's offset off it. A CMD_UI_SCOPE record with this kind; the value in f[0].
+// A speech bubble's pane (Message3D_00, #1479): its x and y offsets off the speaker's point over its scale, for the renderer
+// to tell the point from them. A CMD_UI_SCOPE record with this kind; the values in f[0] and f[1].
 #define NVN_UI_PANE_X 0x80000000u
-bool nvn_ui_pane_x(uint64_t commands, float x, bool screen);  // (screen: placed on the screen, not on the world)
+bool nvn_ui_pane_x(uint64_t commands, float x, float y, bool screen);  // (screen: placed on the screen, not on the world)
 // ... with a value of the scope's own in the record's x[1] (HUD_MIRROR: its anchor, hud_scale.h hud_anchor_bits)
 bool nvn_ui_scope_at(uint64_t commands, unsigned kind, uint64_t arg);

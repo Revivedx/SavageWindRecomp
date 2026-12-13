@@ -395,7 +395,7 @@ static bool cam_reading(void) {
 bool input_cam_live(void) { return cam_reading(); }
 
 // At a shrine apparatus (or with the tilt key held, without a gyroscope): the sticks turn the virtual controller
-// (runtime/hle/motion.c motion_dualstick; with a gyroscope once pushed past half way), and R3 / L3 recenter it
+// (runtime/hle/motion.c motion_dualstick; with a gyroscope only while it lies still), and R3 / L3 recenter it
 static bool dualstick_on(void) {
     return pad && !host_test && (pc_gyro_keyboard_active() || (tilt_held && !motion_has_sensors())) &&
            !menu_input_captured() && !framepace_menu_ui() && !framepace_title_ui();

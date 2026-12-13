@@ -59,6 +59,11 @@ int main(void) {
     map = false;
 #endif
     pause = false;
+#ifndef SW_METAL
+    presented = 3;  // (a page's last frames are drawn after the menu is gone)
+    assert(fabsf(output_pause_extra_y() - 40) < .001f);
+#endif
+    presented = 4;
     near(output_pause_extra_y(), 0);
     output_scale(1280, 800, false, &o);
     near(o.shape, 1); near(o.vh, 720); near(o.vy, 40);
@@ -126,9 +131,49 @@ int main(void) {
     presented = 102;
     assert(!output_tall_map(.9f));
     assert(!output_tall_map(1));
+    presented = 103, map = true;
+    assert(output_tall_map(.9f));
+    map = false, pause = true;  // (the album, from the map: its own layout at once)
+    assert(!output_tall_map(.9f) && output_pause_extra_y() > 0);
+    pause = false, presented = 107;  // (past both holds)
     output_scale(1280, 800, true, &o);
     near(output_map_extra_y(), 0);
 #endif
+
+    // The world camera's widened values are written back, and what the game sets between two of them starts from its own:
+    // also with only the angle or only the aspect set yet, by another thread (#1551: the NPCs' markers jumped).
+    {
+        static _Alignas(8) unsigned char proj[0x100], copy[0x100];
+        float game_t = tanf(.4363323f), game_a = 16.0f / 9.0f, nf[2] = {.1f, 25000}, *pt = (float *)(proj + 0xac), *pa = (float *)(proj + 0xb0);
+        memcpy(proj + 0x98, nf, 8), memcpy(copy + 0x98, nf, 8);
+        output_scale(1280, 800, true, &o);
+        for (int half = 0; half < 4; half++) {  // (bit 0: the game has set the angle, bit 1: the aspect)
+            *pt = game_t, *pa = game_a;
+            for (int pass = 0; pass < 3; pass++) {
+                uint32_t t, a;
+                memcpy(&t, pt, 4), memcpy(&a, pa, 4);
+                rt_persp((uint64_t)(uintptr_t)proj, &t, &a);
+                float ft, fa;
+                memcpy(&ft, &t, 4), memcpy(&fa, &a, 4);
+                assert(fabsf(ft - game_t / .9f) < 1e-5f && fabsf(fa - 1.6f) < 1e-5f);
+                if (half & 1) *pt = game_t;
+                if (half & 2) *pa = game_a;
+            }
+        }
+        // (a copy of the widened projection, its tan made again from the angle: already wide, left alone)
+        float *ct = (float *)(copy + 0xac), *ca = (float *)(copy + 0xb0), fovy;
+        uint32_t t, a;
+        *ct = game_t * 1.1f, *ca = game_a;
+        memcpy(&t, ct, 4), memcpy(&a, ca, 4);
+        rt_persp((uint64_t)(uintptr_t)copy, &t, &a);
+        memcpy(&fovy, proj + 0xa0, 4);
+        *ct = tanf(fovy / 2);  // (its aspect still as written back)
+        memcpy(&t, ct, 4), memcpy(&a, ca, 4);
+        rt_persp((uint64_t)(uintptr_t)copy, &t, &a);
+        float ft, fa;
+        memcpy(&ft, &t, 4), memcpy(&fa, &a, 4);
+        assert(fabsf(ft - game_t / .9f) < 1e-5f && fabsf(fa - 1.6f) < 1e-5f);
+    }
 
     // Near-16:9 integer resolutions (1366x768) snap 1:1 instead of rendering 1365px wide (#770).
     for (int wide = 0; wide <= 1; wide++) {

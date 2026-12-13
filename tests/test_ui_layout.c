@@ -29,6 +29,8 @@ void rt_quick_replace_ui_draw(Cpu *c, void (*native)(Cpu *)) { native(c); }
 
 static bool pause_menu;
 bool framepace_menu_ui(void) { return pause_menu; }
+bool framepace_title_ui(void) { return false; }
+bool framepace_map_ui(void) { return false; }
 static unsigned calls;
 static void native_draw(Cpu *c) { calls++; c->x[5] = 123; }
 
@@ -178,6 +180,44 @@ int main(void) {
         rt_ui_layout_draw(&c, native_draw); assert(scope_at(at) == UI_LAYOUT_DIALOGUE);
         ST64(slots+8*native_slots[i], 0);
     }
+    // So do the shops' screens, their selection box and the windows, each a panel over the middle of the screen (#1552), but
+    // not while the pause menu is up: its pages are the renderer's.
+    pause_menu = false;
+    const unsigned whole_slots[] = {0x4, 0x9, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x30, 0x33, 0x36, 0x39, 0x44};
+    for (unsigned i = 0; i < sizeof whole_slots / sizeof whole_slots[0]; i++) {
+        ST64(slots+8*whole_slots[i], screen); at = cb->mem + cb->used;
+        rt_ui_layout_draw(&c, native_draw); assert(scope_at(at) == UI_LAYOUT_DIALOGUE);
+        pause_menu = true; assert(!ui_layout_begin(&c)); pause_menu = false;
+        ST64(slots+8*whole_slots[i], 0);
+    }
+    // The band drawn over the ends of the list to sell from keeps its 16:9 place in its own scope, in that screen only.
+    {
+        uint64_t mask = base + 0xe500, mask_wrapper = base + 0xe700, list_name = base + 0xe800;
+        strcpy((char *)(uintptr_t)(mask + 0xb8), "P_CaptureMask_00"); ST64(mask_wrapper + 0xb0, commands);
+        strcpy((char *)(uintptr_t)list_name, "ShopBtnList20_00"); ST64(screen + 0xd0, list_name);
+        Cpu mask_cpu = {0}; mask_cpu.x[0] = mask; mask_cpu.x[2] = mask_wrapper; status_part = &mask_cpu;
+        ST64(slots+8*0x14, screen);
+        unsigned before = calls; at = cb->mem + cb->used;
+        rt_ui_layout_draw(&c, native_status_layout); assert(calls == before + 1);
+        CmdRec *m = rec_at(at); assert(m->x[0] == UI_LAYOUT_DIALOGUE);
+        m = next_scope(m); assert(m->op == CMD_UI_SCOPE && m->x[0] == (UI_LAYOUT_DIALOGUE | HUD_LIST_MASK));
+        m = next_scope(m); assert(m->op == CMD_UI_SCOPE && m->x[0] == UI_LAYOUT_NONE);
+        strcpy((char *)(uintptr_t)list_name, "ShopBtnList5_00");
+        layout_kind = UI_LAYOUT_DIALOGUE; layout_screen = screen;
+        assert(!rt_ui_layout_pane_draw(&mask_cpu, native_pane));
+        // The row of buttons under the shopkeeper's words goes with the conversation.
+        strcpy((char *)(uintptr_t)(mask + 0xb8), "N_Align_00");
+        at = cb->mem + cb->used; assert(rt_ui_layout_pane_draw(&mask_cpu, native_pane));
+        assert(scope_at(at) == UI_LAYOUT_TALK);
+        strcpy((char *)(uintptr_t)list_name, "SystemWindow_00"); assert(!rt_ui_layout_pane_draw(&mask_cpu, native_pane));
+        layout_kind = UI_LAYOUT_NONE; layout_screen = 0;
+        ST64(slots+8*0x14, 0); ST64(screen + 0xd0, 0);
+    }
+    // The counters, the notes and the like go by zones as before (no scope), and so do the pause pages as they fade out.
+    const unsigned zone_slots[] = {0x5, 0x8, 0xa, 0x18, 0x19, 0x1b, 0x26, 0x28, 0x29, 0x2c, 0x2e, 0x2f, 0x53, 0x54};
+    for (unsigned i = 0; i < sizeof zone_slots / sizeof zone_slots[0]; i++) {
+        ST64(slots+8*zone_slots[i], screen); assert(!ui_layout_begin(&c)); ST64(slots+8*zone_slots[i], 0);
+    }
     ST64(slots+8*0x4a, screen);
     at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_draw);
     assert(scope_at(at) == UI_LAYOUT_TALK);
@@ -242,6 +282,27 @@ int main(void) {
     assert((scope.kind & HUD_KIND_MASK) == UI_LAYOUT_HUD && (scope.kind & HUD_GROUP));
     assert(hud_group_ax(scope.kind) == -1 && hud_group_ay(scope.kind) == 1);
     hud_scope_leave(&scope); assert(scope.kind == UI_LAYOUT_HUD);
+    // A speech bubble's panes: only what isn't the speaker's point is their own offset (the game moves the bubble's pane to
+    // the point, plus up to 20 for a near speaker, its scale 0.95). Taken whole the bubble wasn't widened at all (#1479)
+    {
+        uint64_t root = base + 0x9300, bubble = base + 0x9500, text = base + 0x9700;
+        memset((void *)(uintptr_t)root, 0, 0x600);
+        ST64(bubble + 0x18, root); ST64(text + 0x18, bubble);
+        const float size[2] = {0.95f, 0.75f}, right[2] = {20, 0};
+        for (int i = 0; i < 2; i++) {
+            float *b = (float *)(uintptr_t)bubble, *t = (float *)(uintptr_t)text;
+            b[0x30 / 4] = b[0x7c / 4] = -400 + right[i], b[0x34 / 4] = b[0x8c / 4] = 120;
+            b[0x48 / 4] = size[i];
+            t[0x30 / 4] = 10, t[0x34 / 4] = -8;
+            t[0x7c / 4] = b[0x7c / 4] + 10 * size[i], t[0x8c / 4] = 120 - 8 * size[i];
+            float x = t[0x7c / 4], y = t[0x8c / 4];
+            ui_bubble_offset(text, &x, &y);
+            assert(fabsf(x - (right[i] + 10 * size[i])) < 0.001f && fabsf(y + 8 * size[i]) < 0.001f);
+            x = b[0x7c / 4], y = b[0x8c / 4];
+            ui_bubble_offset(bubble, &x, &y);
+            assert(fabsf(x - right[i]) < 0.001f && fabsf(y) < 0.001f);
+        }
+    }
     // MainScreen3D_00 carries HUD_MARKERS, and HUD_WORLD_3D when wide_view is active
     {
         uint64_t screen3d = base + 0x900, name3d = base + 0xa80;

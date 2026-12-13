@@ -49,6 +49,12 @@ RT_ON_RESET(ui_layout_reset) {
     layout_scope = 0; layout_mirror = 0; mirror_level = 0; mirror_entry = 0; mirror_inside = false;
 }
 
+static bool screen_is_named(uint64_t screen, const char *want) {
+    if (!ui_range(screen, 0xd8)) return false;
+    uint64_t name = *(uint64_t *)(uintptr_t)(screen + 0xd0);
+    return ui_range(name, 32) && !strcmp((const char *)(uintptr_t)name, want);
+}
+
 static bool any_hud_hidden(void) {
     return g_settings.hud_hide_hearts || g_settings.hud_hide_stamina || g_settings.hud_hide_abilities ||
            g_settings.hud_hide_minimap || g_settings.hud_hide_sensors || g_settings.hud_hide_enemy_bars ||
@@ -104,17 +110,36 @@ static bool ui_dpad_guide(const char *name) {
            layout_screen == *(uint64_t *)(uintptr_t)(screens + 8 * 0x2d);
 }
 
-// A HUD part whose panes all take one anchor (hud_group_kind, #913)
-static bool ui_pane_group(Cpu *c, void (*native)(Cpu *), int ax, int ay) {
+// A part drawn in a scope of its own, such as a HUD part whose panes all take one anchor (hud_group_kind, #913)
+static bool ui_pane_scope(Cpu *c, void (*native)(Cpu *), unsigned scope) {
     uint64_t wrapper = c->x[2];
     if (!ui_range(wrapper, 0xb8)) return false;
     uint64_t commands = *(uint64_t *)(uintptr_t)(wrapper + 0xb0);
-    if (!nvn_ui_scope(commands, hud_group_kind(UI_LAYOUT_HUD, ax, ay))) return false;
+    if (!nvn_ui_scope(commands, scope)) return false;
     pane_draw_depth++;
     native(c);  // (as below: the entry gate re-enters once, then draws the part's subtree normally)
     pane_draw_depth--;
     nvn_ui_scope(commands, UI_LAYOUT_NONE);
     return true;
+}
+
+// Two parts of a shop's screens that don't go with the rest of the screen:
+// - The list to sell from, the dyes' and the materials' (ShopBtnList20_00), is drawn wider than its place, and a capture
+//   of what was behind it, a band 1280 wide and 400 high (P_CaptureMask_00), is then drawn over its ends to fade them
+//   out. The capture holds the middle 16:9 part of a wider window (hud_scale.h hud_capture_crop), so its band has to stay
+//   there: stretched over the window as a full-width pane, it put the background 1/3 larger at both sides on a 21:9
+//   window, with an edge above and below it, and left the list's end cut instead of faded (#1552).
+// - The row of buttons at the bottom (N_Align_00) sits under the shopkeeper's words. On a taller window HUD at edges
+//   takes the conversation to the window's bottom, and it covered the row: the row goes with it.
+static unsigned ui_shop_part(const char *name) {
+    if (layout_kind != UI_LAYOUT_DIALOGUE) return 0;
+    if (ui_pane_is(name, "P_CaptureMask_00"))
+        return screen_is_named(layout_screen, "ShopBtnList20_00") ? UI_LAYOUT_DIALOGUE | HUD_LIST_MASK : 0;
+    if (ui_pane_is(name, "N_Align_00") &&
+        (screen_is_named(layout_screen, "ShopBtnList5_00") || screen_is_named(layout_screen, "ShopBtnList15_00") ||
+         screen_is_named(layout_screen, "ShopBtnList20_00") || screen_is_named(layout_screen, "ShopHorse_00")))
+        return UI_LAYOUT_TALK;
+    return 0;
 }
 
 // The scope's frame (#1189): MainScreen_00's walls above and below it (P_WallU_00, P_WallD_00, drawn only while the
@@ -126,6 +151,7 @@ static bool ui_pane_group(Cpu *c, void (*native)(Cpu *), int ax, int ay) {
 // remaking the feature for it took ~330 ms; the stamp had run out by the next frame, the picture went back to the
 // window's shape, the feature was made again, and the scope flickered between 21:9 and 16:9 at 4.5 fps (#1572).
 static _Atomic uint64_t scope_wall_ns, scope_wall_frame;
+static _Atomic uint64_t scope_wall_menu;  // (the last of the game's frames they were drawn in under the pause menu, + 1)
 bool ui_scope_frame_up(void) {
     uint64_t t = atomic_load_explicit(&scope_wall_ns, memory_order_relaxed);
     if (!t) return false;
@@ -274,6 +300,27 @@ static void ui_mirror_rotate_note(uint64_t pane) {
         return;
     }
 }
+
+// A speech bubble's pane (Message3D_00): its offset off the point the game projects its speaker to. The game writes that
+// point into the bubble's own pane (1.9.0 0x70013f08e8: translation = the point's place on the screen in layout units, plus
+// up to 20 to the right by how near the speaker is), so every pane of the bubble has the point in its global translation.
+// Passed whole as the offset, nothing of it was widened: the bubble kept its 16:9 place, 1/shape of the speaker's, and
+// slid away from the head as the camera turned (#1479, #1552). The bubble's pane is the topmost one that is moved; its
+// scale, 0.75 to 0.95 by the same nearness, tells the part of its place that isn't the point.
+// (+0x18 the parent, +0x30 the translation, +0x48 the x scale)
+static void ui_bubble_offset(uint64_t pane, float *x, float *y) {
+    uint64_t bubble = 0;
+    for (int k = 0; k < 16 && ui_range(pane, 0xd0); k++, pane = *(uint64_t *)(uintptr_t)(pane + 0x18)) {
+        const float *t = (const float *)(uintptr_t)(pane + 0x30);
+        if (t[0] != 0 || t[1] != 0) bubble = pane;
+    }
+    if (!bubble) return;
+    const float *global = (const float *)(uintptr_t)(bubble + 0x70);
+    float by = (*(const float *)(uintptr_t)(bubble + 0x48) - 0.75f) / 0.2f;
+    *x -= global[3] - 20 * fminf(fmaxf(by, 0), 1);
+    *y -= global[7];
+}
+
 bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
 #ifdef SW_METAL
     return false;
@@ -294,7 +341,7 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
             in_screen_pane = true;
             native(c);  // (the entry gate re-enters once for this pane, then draws its subtree, each pane marked)
             in_screen_pane = false;
-            if (sx > 1e-4f) nvn_ui_pane_x(commands, global[3] / sx, false);
+            if (sx > 1e-4f) nvn_ui_pane_x(commands, global[3] / sx, 0, false);
             return true;
         }
         // (Pa_Ganbari_00: the stamina wheel over Link. The game draws it at the point it projects Link to plus the wheel's
@@ -309,20 +356,26 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
             in_wheel = true;
             native(c);  // (as for Pa_GanbariEx_00 above: its subtree, each pane marked)
             in_wheel = false;
-            if (sx > 1e-4f) nvn_ui_pane_x(commands, wheel_x / sx, false);
+            if (sx > 1e-4f) nvn_ui_pane_x(commands, wheel_x / sx, 0, false);
             return true;
         }
-        if (sx > 1e-4f) nvn_ui_pane_x(commands, (in_wheel ? wheel_x : global[3]) / sx, in_screen_pane || in_wheel);
+        float px = in_wheel ? wheel_x : global[3], py = 0;
+        if (layout_scope & HUD_BUBBLES) py = global[7], ui_bubble_offset(pane, &px, &py);
+        if (sx > 1e-4f) nvn_ui_pane_x(commands, px / sx, py / sx, in_screen_pane || in_wheel);
     }
     // (the game draws the walls under the pause menu and the map too: stamped there, the stamp outlived the map's closing
-    // and its last frame went 16:9 with bars, #1551)
+    // and its last frame went 16:9 with bars, #1551. They are still drawn in the first frame after the menu is gone too:
+    // stamped there, the game came back from the inventory, the runes and the album at 16:9 for those 150 ms)
     if (fabsf(output_window_shape() - 1) > 0.005f && ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
-        !memcmp((const void *)(uintptr_t)(pane + 0xb8), "P_WallU_00", sizeof "P_WallU_00") &&
-        !framepace_menu_ui() && !framepace_map_ui())
-    {
+        !memcmp((const void *)(uintptr_t)(pane + 0xb8), "P_WallU_00", sizeof "P_WallU_00")) {
         extern uint64_t framepace_game_frame(void);
-        atomic_store_explicit(&scope_wall_frame, framepace_game_frame(), memory_order_relaxed);
-        atomic_store_explicit(&scope_wall_ns, plat_now_ns(), memory_order_relaxed);
+        uint64_t frame = framepace_game_frame(), menu = atomic_load_explicit(&scope_wall_menu, memory_order_relaxed);
+        if (framepace_menu_ui() || framepace_map_ui()) {
+            atomic_store_explicit(&scope_wall_menu, frame + 1, memory_order_relaxed);
+        } else if (!menu || frame - (menu - 1) > 3) {
+            atomic_store_explicit(&scope_wall_frame, frame, memory_order_relaxed);
+            atomic_store_explicit(&scope_wall_ns, plat_now_ns(), memory_order_relaxed);
+        }
     }
     if (pane && pane == mirror_entry) {  // (ui_mirror_marker's own native call)
         mirror_entry = 0;
@@ -332,6 +385,10 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
         int drawn = ui_mirror_marker(c, native);
         if (drawn >= 0) return drawn;
     }
+    if (!pane_draw_depth && native && ui_range(pane, 0xf8)) {
+        unsigned part = ui_shop_part((const char *)(uintptr_t)(pane + 0xb8));
+        if (part && ui_pane_scope(c, native, part)) return true;
+    }
     bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud ||
                         (g_settings.text_size >= 85 && g_settings.text_size <= 150 && g_settings.text_size != 100);
     if (pane_draw_depth || !native || (!scope_needed && !any_hud_hidden()) ||
@@ -340,7 +397,7 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
     if (layout_kind == UI_LAYOUT_HUD && hud_pane_hidden(name)) return true;
     if (!scope_needed) return false;
     if ((layout_kind == UI_LAYOUT_HUD && ui_champion_row(name)) || (layout_kind == UI_LAYOUT_DIALOGUE && ui_dpad_guide(name)))
-        return ui_pane_group(c, native, -1, 1);  // (both under the hearts, in their corner)
+        return ui_pane_scope(c, native, hud_group_kind(UI_LAYOUT_HUD, -1, 1));  // (both under the hearts, in their corner)
     if (memcmp((const void *)(uintptr_t)(pane + 0xb8), "Pa_QuestName_00", sizeof "Pa_QuestName_00")) return false;
     uint64_t manager = *(uint64_t *)(uintptr_t)g_site.screen_mgr;
     if (!ui_range(manager, 0x38)) return false;
@@ -374,10 +431,36 @@ uint32_t rt_cjk_font_scale(void) {
     return (g_settings.sharper_text >= 2) ? 2 : 1;
 }
 
-static bool screen_is_named(uint64_t screen, const char *want) {
-    if (!ui_range(screen, 0xd8)) return false;
-    uint64_t name = *(uint64_t *)(uintptr_t)(screen + 0xd0);
-    return ui_range(name, 32) && !strcmp((const char *)(uintptr_t)name, want);
+// The other screens, the ones ui_layout_begin gives no layout kind of their own. HUD at edges and HUD size take a pane
+// by the zone of the screen it is in, which is right for the HUD, small parts each in its corner, and tears any other
+// screen: a panel over the middle has panes in several zones. So only these go by zones: the wolf's hearts, a
+// minigame's counters, the keys, the rupees and the other counters, the hearts of the trials and of the one-hit
+// obliterator, a dungeon's names, the notes at the right (an item picked up, a tip), Master Mode's emblem, the save icon.
+static bool ui_zone_screen(uint32_t slot) {
+    switch (slot) {
+    case 0x05: case 0x08: case 0x0a: case 0x18: case 0x19: case 0x1a: case 0x1b: case 0x23: case 0x24: case 0x26:
+    case 0x28: case 0x29: case 0x49: case 0x53: case 0x54: return true;
+    default: return false;
+    }
+}
+// The pause menu's pages and the Sheikah Slate's, the title screen: the renderer lays these out itself while they are up
+// (exec.c hud_patch: pause_edges, tall_map), and the map's a few frames longer.
+static bool ui_page_screen(uint32_t slot) {
+    switch (slot) {
+    case 0x01: case 0x1d: case 0x1e: case 0x20: case 0x21: case 0x22: case 0x2a: case 0x2c: case 0x2e: case 0x2f:
+    case 0x3a: case 0x3b: case 0x3c: case 0x3d: return true;
+    default: return framepace_menu_ui() || framepace_map_ui() || framepace_title_ui();
+    }
+}
+// Every other one is a panel or a picture, laid out whole for 16:9: the shops' (ShopBG_00, ShopBtnList5_00, _20_00,
+// _15_00, ShopInfo_00, ShopHorse_00 and the list's BoxCursorTV), the windows, the tips, Game Over, the Camera rune's frame.
+// The shops were told by their panes' places, up to 512 of them (exec.c hud_shop_pane): the list to sell from alone
+// has over 800, so the item's panel and the list's own tabs were never among them and went off to the window's side
+// by pieces (3440x1440, #1552).
+static bool ui_whole_screen(const uint64_t *slots, uint32_t count, uint64_t screen) {
+    for (uint32_t i = 0; i < count; i++)
+        if (slots[i] == screen) return !ui_zone_screen(i) && !ui_page_screen(i);
+    return false;
 }
 
 uint64_t ui_layout_begin(Cpu *c) {
@@ -420,6 +503,7 @@ uint64_t ui_layout_begin(Cpu *c) {
     // row is HUD kept whole, at the bottom's middle.)
     bool horse_row = !kind && screen_is_named(screen, "MainHorse_00");
     if (horse_row) kind = UI_LAYOUT_HUD;
+    if (!kind && screen && ui_whole_screen(slots, count, screen)) kind = UI_LAYOUT_DIALOGUE;
     if (!kind || !ui_range(screen, 0x103)) return 0;
     const uint8_t *state = (const uint8_t *)(uintptr_t)screen;
     // The native draw returns here before the render context is required to be initialized.
