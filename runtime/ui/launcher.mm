@@ -133,6 +133,7 @@ extern "C" const char *rt_version(void) { return SW_VERSION; }  // (the title sc
 
 // ------------------------------------------------------------------ game files
 static std::string g_root;  // extracted game: <root>/exefs, <root>/romfs
+static std::string g_picked_game_dir;
 static FileSizeCache g_file_size;
 
 static bool file_exists(const std::string &p) {
@@ -517,7 +518,10 @@ static void set_build_failure(const char *why) {
 static bool room_for_build(void) {
     static const unsigned long long NEED = 5ull << 30;  // (measured: 1.5 GB at the peak, shaders included)
     std::error_code ec;
-    std::filesystem::space_info si = std::filesystem::space(rt_data_root(), ec);
+    std::filesystem::path probe = std::filesystem::path(g_root);
+    if (!std::filesystem::exists(probe, ec) && probe.has_parent_path()) probe = probe.parent_path();
+    std::filesystem::space_info si = std::filesystem::space(probe, ec);
+    if (ec) si = std::filesystem::space(rt_data_root(), ec);
     if (const char *t = getenv("SAVAGEWIND_TEST_FREE_GB")) si.available = strtoull(t, NULL, 10) << 30;
     if (ec || si.available >= NEED) return true;
     char hint[400];
@@ -1311,6 +1315,13 @@ static void SDLCALL picked(void *, const char *const *files, int) {
     }
     if (!files[0]) return;
     select_game_folder(files[0]);
+}
+
+static void SDLCALL picked_game_dir(void *, const char *const *files, int) {
+    if (!files || !files[0]) return;
+    pthread_mutex_lock(&g_lock);
+    g_picked_game_dir = files[0];
+    pthread_mutex_unlock(&g_lock);
 }
 
 // ------------------------------------------------------------------ the user's own Nintendo fonts (not shipped)
@@ -3193,8 +3204,21 @@ extern "C" void launcher_run(const char *root, int mode) {
                 bool back = false;
                 pthread_mutex_lock(&g_lock);
                 std::string src = g_src, job = g_job, job_hint = g_job_hint;
+                std::string picked_gd;
+                if (!busy && !g_picked_game_dir.empty()) picked_gd.swap(g_picked_game_dir);
                 bool failed = g_job_failed;
                 pthread_mutex_unlock(&g_lock);
+                if (!picked_gd.empty()) {
+                    snprintf(g_settings.game_dir, sizeof g_settings.game_dir, "%s", picked_gd.c_str());
+                    settings_save();
+                    g_root = g_settings.game_dir;
+                    g_file_size.reset(g_root);
+                    status = check_game_files(g_root);
+                    refresh_dlc();
+                    dlc_st = g_dlc;
+                    g_confirm_delete = false;
+                    g_confirm_setup = false;
+                }
                 bool ready = status.empty() && !busy;  // (set up: the window offers to delete them, or set them up again)
                 bool shipped_release = post_update_shipped();
                 // chosen: "Selected" with a green check (long paths ran over the label); the path is in the
@@ -3357,6 +3381,30 @@ extern "C" void launcher_run(const char *root, int mode) {
                     }
                 }
                 if (!ready || !g_confirm_delete) {  // choose the folder, set up (again: from it, or the game code alone)
+                    if (!getenv("SAVAGEWIND_GAME_DIR")) {
+                        opt_section("Built game files folder");
+                        std::string gd_v = g_settings.game_dir[0] ? g_settings.game_dir : tr("Default");
+                        std::string gd_d = tr("Where Savage Wind stores the copied game files and compiled game library. "
+                                              "Useful when your main drive is low on space.");
+                        if (busy) opt_disable_next();
+                        if (opt_action("Change built game files folder...", gd_v.c_str(), gd_d.c_str(), true))
+                            SDL_ShowOpenFolderDialog(picked_game_dir, NULL, win, NULL, false);
+                        if (g_settings.game_dir[0]) {
+                            if (busy) opt_disable_next();
+                            if (opt_action("Reset built game files folder", "",
+                                           "Use the default extracted folder inside Savage Wind's data folder again.", true)) {
+                                g_settings.game_dir[0] = 0;
+                                settings_save();
+                                g_root = "extracted";
+                                g_file_size.reset(g_root);
+                                status = check_game_files(g_root);
+                                refresh_dlc();
+                                dlc_st = g_dlc;
+                                g_confirm_delete = false;
+                                g_confirm_setup = false;
+                            }
+                        }
+                    }
                     opt_section(!ready ? "Your copy of the game" : "Set up again");
                     if (busy) opt_disable_next();
                     if (opt_action("Game files folder", src_v.c_str(), src_d.c_str(), true))

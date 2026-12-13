@@ -481,6 +481,11 @@ int main(int argc, char **argv) {
     rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)
     // (after it: savagewind.ini is in the data root; before it the file wasn't found where that isn't where we started)
     settings_load();
+    if (!arg_root[0]) {
+        const char *gd = getenv("SAVAGEWIND_GAME_DIR");
+        if ((!gd || !*gd) && g_settings.game_dir[0]) gd = g_settings.game_dir;
+        if (gd && *gd) root = gd;
+    }
     if (from_swmm) LOG("[launcher] started by SWMM+: straight into the game%s\n", config ? " (--config: Configuration)" : "");
     // Savage Wind Configuration's Companion apps switch: the read-only companion socket (runtime/control.h)
     if (g_settings.companion_apps) control_companion_start(CONTROL_COMPANION_PORT);
@@ -595,6 +600,11 @@ int main(int argc, char **argv) {
     for (;;) {
         if (mode != LAUNCHER_NONE) {
             launcher_run(root, mode);
+            if (!arg_root[0]) {
+                const char *gd = getenv("SAVAGEWIND_GAME_DIR");
+                if ((!gd || !*gd) && g_settings.game_dir[0]) gd = g_settings.game_dir;
+                root = (gd && *gd) ? gd : "extracted";
+            }
             launch_flags_play(root);  // changed launch options: restart straight into the game with them
 #ifndef SW_METAL
             // Ray tracing changed on the start screen: its window made the device, with the rows as they were then,

@@ -16,6 +16,7 @@
 #include "imageload.h"
 #include "paths.h"
 #include "platform.h"
+#include "settings.h"
 
 static char g_root[1024], g_start[1024], g_exe_dir[1024];
 
@@ -164,7 +165,10 @@ static bool game_dir_ok(const char *game_dir) {
     char want[1100], got[1100];
     snprintf(want, sizeof want, "%s" SEP "extracted", g_root);
     if (!g_root[0] || is_link(game_dir) || !resolve(game_dir, got, sizeof got)) return false;
-    return path_eq(want, got);
+    if (path_eq(want, got)) return true;
+    const char *env = getenv("SAVAGEWIND_GAME_DIR");
+    const char *custom = (env && *env) ? env : (g_settings.game_dir[0] ? g_settings.game_dir : NULL);
+    return custom && resolve(custom, want, sizeof want) && path_eq(want, got);
 }
 
 bool rt_remove_game_file(const char *game_dir, const char *name) {
