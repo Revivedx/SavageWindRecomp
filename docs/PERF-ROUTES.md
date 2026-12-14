@@ -32,7 +32,7 @@ Every route: hour 10:00, held (`time set 10`, `time freeze`), clear weather (`SA
    34 ms) and `threads` (CPU time per thread), with `nvidia-smi` read once a second (GPU clock, load, power).
 2. `gpuprof`: the GPU time per pass of one frame; the top three labels (same label summed) go in the CSV. Pass sizes in
    the labels are the game's own (1600x900 docked), before the runtime scales them.
-3. 4 s of `sample` stack samples every 2 ms. Per thread they give the share of time working or waiting:
+3. 5 s (`--sample`) of `sample` stack samples every 2 ms. Per thread they give the share of time working or waiting:
    - main thread (the game's first thread, handle 0x101): busy, waiting for the render thread (`queue_wait`), waiting
      for the GPU (`vk_wait_seq`, `renderer_sync`) or another wait (other game threads, sleeps, a free core);
    - render thread (the NVN queue thread, 0xf000: translation and command recording): busy, waiting for the GPU or idle.
