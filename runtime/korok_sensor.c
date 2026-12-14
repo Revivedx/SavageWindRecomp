@@ -2,6 +2,7 @@
 #include "game_sites.h"
 #include "hle.h"
 #include "platform.h"
+#include "settings.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -23,6 +24,10 @@ bool rt_korok_panel_align(uint64_t layout, bool koroks);
 bool rt_korok_selected(void) {
     if (!g_site.korok_search) return false;
     if (ENV("SAVAGEWIND_TEST_KOROK_SENSOR")) return true;
+    if (!g_settings.korok_sensor) {
+        selected = false;
+        return false;
+    }
     if (!selected) return false;
     uint64_t slate = LD64(g_site.korok_slate_state);
     // Koroks uses the game's Shrine signal path. Selecting a Compendium entry
@@ -69,7 +74,7 @@ bool rt_korok_panel_focus(Cpu *cpu) {
 
     uint64_t hovered = cpu->x[1];
     if (hovered == button) return false;
-    if (hovered == LD64(panel + 0x178)) {
+    if (!g_settings.korok_sensor || hovered == LD64(panel + 0x178)) {
         if (korok_button == button) {
             rt_korok_panel_align(LD64(panel + 0x20), false);
             layout_label(cpu, LD64(button + 0x20), "T_Btn_00", "0031");
@@ -100,9 +105,9 @@ void rt_korok_panel_select(Cpu *cpu) {
     uint64_t shrine = LD64(panel + 0x160);
     uint64_t off = LD64(panel + 0x148);
     if (button && button == korok_button && button == LD64(panel + 0x190) && shrine) {
-        selected = true;
+        selected = g_settings.korok_sensor;
         next_scan = 0;
-        LOG("[korok-sensor] selected in the Slate\n");
+        if (selected) LOG("[korok-sensor] selected in the Slate\n");
         // Enter the native Shrine signal mode and close the picker as usual.
         cpu->x[1] = shrine;
     } else if (button == shrine || button == off) {

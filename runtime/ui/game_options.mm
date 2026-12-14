@@ -1863,6 +1863,9 @@ void build_items(void) {
     v.push_back(toggle(P_ACCESS, "Link health on screen", "Shows Link's exact numeric health (quarter-hearts) on screen during play.",
                        [](const Item &) { return (int)g_settings.show_health; },
                        [](const Item &, int x) { g_settings.show_health = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Korok Sensor", "Adds undiscovered Koroks as a Sheikah Sensor target.",
+                       [](const Item &) { return (int)g_settings.korok_sensor; },
+                       [](const Item &, int x) { g_settings.korok_sensor = x; }, 0));
     v.push_back(toggle(P_ACCESS, "No fall damage", "Link takes no damage from falling.",
                        [](const Item &) { return (int)g_settings.no_fall_damage; },
                        [](const Item &, int x) { g_settings.no_fall_damage = x; }, 0));
@@ -2577,7 +2580,7 @@ static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "N
                                            "Link health on screen", "Damage taken", "Infinite stamina", "Stamina drain",
                                            "One-hit kill", "Damage dealt", "Weapon wear", "Infinite arrows",
                                            "Cooking great success", "Game speed", "Perfect dodge window",
-                                           "Perfect guard window"};
+                                           "Perfect guard window", "Korok Sensor"};
 
 static void f1_item_row(const Item &it) {
     const char *desc = it.desc_fn ? it.desc_fn(it) : it.desc;
