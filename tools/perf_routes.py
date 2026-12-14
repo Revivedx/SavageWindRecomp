@@ -502,6 +502,7 @@ def hitch_analysis(trace_path, out_path):
     with open(trace_path, encoding='utf-8') as f:
         rows = [{k: float(v) for k, v in r.items()} for r in csv.DictReader(f)]
     if len(rows) < 10:
+        print('{}: {} frames, too few for the hitch analysis (hitches -1)'.format(trace_path, len(rows)))
         return {'hitches': -1, 'hitch_causes': '', 'hitch_ms': -1}
     rows = rows[1:]  # (the first frame began before the trace)
     med = statistics.median(r['frame_ms'] for r in rows)
@@ -635,7 +636,7 @@ def measure(game, args, log_path, route, run_dir, tag):
         'cpu_main_ms': cpu_main, 'cpu_render_ms': cpu_render,
         'spinning': sum(1 for k, v in cpu.items() if k.startswith('guest.') and frame_ms and v / frame_ms > 0.9),
         'compiles': int(sum(r['compile'] for r in rows)),
-        'compile_ms': sum(r['tr_ms'] + r['pipe_ms'] for r in rows), 'hitches': hitches,
+        'compile_ms': sum(r['tr_ms'] + r['pipe_ms'] for r in rows), 'log_hitches': hitches,
         'gpu_clock_mhz': statistics.mean(g[0] for g in gpu) if gpu else -1,
         'cpu_clock_mhz': statistics.mean(g[3] for g in gpu) if gpu and len(gpu[0]) > 3 else -1,
         'gpu_util_pct': statistics.mean(g[1] for g in gpu) if gpu else -1,
@@ -665,7 +666,7 @@ def limiter(r):
 FIELDS = ['config', 'size', 'run', 'route', 'fps_avg', 'low1_fps', 'frame_ms_avg', 'p99_ms', 'max_ms', 'over33', 'over50',
           'game_ms', 'render_ms', 'gpu_ms', 'limiter', 'main_wait_render', 'main_wait_gpu', 'main_wait_other',
           'render_wait_gpu', 'render_idle', 'exec_ms', 'gpu_wait_ms', 'cpu_ms', 'cpu_main_ms', 'cpu_render_ms',
-          'spinning', 'compiles', 'compile_ms', 'hitches', 'gpu_clock_mhz', 'gpu_util_pct', 'gpu_power_w', 'gpuprof_ms',
+          'spinning', 'compiles', 'compile_ms', 'log_hitches', 'gpu_clock_mhz', 'gpu_util_pct', 'gpu_power_w', 'gpuprof_ms',
           'top_passes', 'look', 'place', 'others', 'shot',
           # memory (memstats) and hitches (frametrace)
           'busy_from', 'recorder_ms', 'ram_peak_mb', 'ram_med_mb', 'ram_hwm_mb', 'sys_used_peak_mb', 'gpu_local_peak_mb',
