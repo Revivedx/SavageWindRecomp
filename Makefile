@@ -750,6 +750,11 @@ test-prof: $(B)/test_prof $(B)/test_prof_lifecycle
 
 .PHONY: test-prof
 
+test-fault-detector:
+	python3 -m unittest tools.test_fault_detector
+
+.PHONY: test-fault-detector
+
 # The input test includes input.c; discard its unused HLE functions and their runtime dependencies.
 $(B)/test_input_focus: tools/test_input_focus.c tools/test_pointer_disabled.h runtime/hle/input.c $(RT_HDRS)
 	@mkdir -p $(B)

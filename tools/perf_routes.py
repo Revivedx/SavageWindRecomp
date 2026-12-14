@@ -477,6 +477,27 @@ STALLS = (('build_wait', 'build_wait_ms'), ('astc', 'astc_ms'), ('gpu_wait', 'gp
 SPIKES = (('main_cpu', 'main_excess'), ('render_cpu', 'render_excess'), ('recorder_cpu', 'recorder_excess'))
 
 
+def hitch_cause(r, med, med_faults):
+    excess = r['frame_ms'] - med
+    name, ms = max(((n, r[k]) for n, k in STALLS), key=lambda x: x[1])
+    spike, sms = max(((n, r[k]) for n, k in SPIKES), key=lambda x: x[1])
+    if ms >= 0.25 * excess:
+        cause = name
+    elif r['build_ms'] >= 0.25 * excess:  # (synchronous shaders, the default: built on the render thread itself)
+        cause = 'pipeline_build'
+    elif sms >= 0.25 * excess:
+        cause = spike
+    elif r['builds'] > 0:
+        cause = 'builds'
+    elif r['upload_mb'] >= 4:
+        cause = 'upload'
+    elif r['faults'] > 4 * max(1.0, med_faults):
+        cause = 'faults'
+    else:
+        cause = 'unknown'
+    return cause
+
+
 def hitch_analysis(trace_path, out_path):
     with open(trace_path, encoding='utf-8') as f:
         rows = [{k: float(v) for k, v in r.items()} for r in csv.DictReader(f)]
@@ -494,24 +515,7 @@ def hitch_analysis(trace_path, out_path):
         r = dict(r, gpu_wait_excess=max(0.0, r['gpu_wait_ms'] - med_wait), index=i)
         for k in ('present', 'main', 'render', 'recorder'):
             r[k + '_excess'] = max(0.0, r.get(k + '_ms', 0.0) - medk[k + '_ms'])
-        excess = r['frame_ms'] - med
-        name, ms = max(((n, r[k]) for n, k in STALLS), key=lambda x: x[1])
-        spike, sms = max(((n, r[k]) for n, k in SPIKES), key=lambda x: x[1])
-        if ms >= 0.25 * excess:
-            cause = name
-        elif r['build_ms'] >= 0.25 * excess:  # (synchronous shaders, the default: built on the render thread itself)
-            cause = 'pipeline_build'
-        elif sms >= 0.25 * excess:
-            cause = spike
-        elif r['builds'] > 0:
-            cause = 'builds'
-        elif r['upload_mb'] >= 4:
-            cause = 'upload'
-        elif r['faults'] > 4 * max(1.0, med_faults):
-            cause = 'faults'
-        else:
-            cause = 'unknown'
-        r['cause'] = cause
+        r['cause'] = hitch_cause(r, med, med_faults)
         hits.append(r)
     cols = ['index', 'end_ms', 'frame_ms', 'cause', 'builds', 'build_ms', 'build_waits', 'build_wait_ms', 'upload_mb',
             'tex_mb', 'astc_ms', 'astc_mb', 'gpu_wait_ms', 'gpu_wait_excess', 'file_reads', 'file_mb', 'file_ms',
