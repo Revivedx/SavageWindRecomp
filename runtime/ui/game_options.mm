@@ -95,7 +95,7 @@ const uint32_t GAME_CAMERA_Y = 1, GAME_CAMERA_X = 2, GAME_GYRO = 4, GAME_CAMERA_
                GAME_VOICE_BUTTON = 11, GAME_VOICE_LEVEL = 12, GAME_VR = 13;
 const uint32_t MSG_BASE = 9000;  // this file's message ids: MSG_BASE + item * 256 + part (the game's are 0000-0100)
 enum { MSG_TITLE = 0, MSG_DESC = 1, MSG_BUTTON = 2, MSG_KEY = 3, MSG_PAD = 4, MSG_VALUE = 16 };
-enum { MSG_TITLE_QUIT = 1, MSG_QUIT_QUESTION, MSG_QUIT_DESKTOP, MSG_QUIT_START, MSG_PAUSE_ACH, MSG_ACH_TITLE };  // (storage ids below MSG_BASE)
+enum { MSG_TITLE_QUIT = 1, MSG_QUIT_QUESTION, MSG_QUIT_DESKTOP, MSG_QUIT_START, MSG_PAUSE_ACH, MSG_ACH_TITLE, MSG_KOROKS, MSG_KOROK_NEARBY, MSG_KOROK_SEARCHING };  // (storage ids below MSG_BASE)
 
 // Row object (0x98 bytes, FUN_7100d1d828): +0x00 screen, +0x50 entry, +0x54 on/off, +0x58 value, +0x5c max,
 // +0x60 min, +0x64 button state, +0x68 flag type
@@ -3431,6 +3431,92 @@ extern "C" int rt_title_event(uint32_t id, int new_game) {
         g_title_pressed = g_title_ach;
     }
     return id == TITLE_AMIIBO_BUTTON;
+}
+
+extern "C" bool rt_korok_selected(void);
+
+extern "C" void rt_korok_label(uint64_t out) {
+    put_text(MSG_KOROKS, tr("Koroks"), out);
+}
+
+extern "C" bool rt_korok_panel_align(uint64_t layout, bool koroks) {
+    uint64_t root = two_ptr(layout) ? rd64(layout + 0x18) : 0;
+    uint64_t group = two_pane(root, "N_SubIn_00");
+    if (!group) return false;
+
+    // The side-button animation owns the group's X and alpha. Keep its Y at
+    // the asset's origin for Change, or align the group to the Shrine row.
+    float y = 0.0f;
+    if (koroks) {
+        uint64_t shrine = two_pane(root, "Pa_Btn_01");
+        uint64_t button = two_pane(group, "Pa_SubBtnChange_00");
+        uint64_t rows = shrine ? rd64(shrine + 0x18) : 0;
+        if (!two_ptr(rows) || !button) return false;
+        y = *(const float *)(uintptr_t)(rows + 0x34) + *(const float *)(uintptr_t)(shrine + 0x34)
+            - *(const float *)(uintptr_t)(button + 0x34);
+    }
+    two_float(group, 0x34, y);
+    return true;
+}
+
+// AppMap's Sensor icon is a parts pane with a layout of its own.
+extern "C" bool rt_korok_map_label(Cpu *cpu, uint64_t root, bool koroks) {
+    uint64_t part = two_pane(root, "Pa_SensorIcon_00");
+    uint64_t layout = part ? rd64(part + 0xf0) : 0;
+    uint64_t icon_root = two_ptr(layout) ? rd64(layout + 0x18) : 0;
+    if (!two_ptr(icon_root)) return false;
+
+    uint64_t message[2] = {};
+    if (koroks) {
+        rt_korok_label((uintptr_t)message);
+    } else {
+        uint64_t vt = rd64(g_site.replace_safe_string_vtable_slot) + 0x10;
+        uint64_t file[] = {vt, (uintptr_t)"StaticMsg/Reference"};  // i18n-skip: native message identifier.
+        uint64_t key[] = {vt, (uintptr_t)"Shline"};  // i18n-skip: native message identifier.
+        Cpu lookup = *cpu;
+        lookup.x[0] = (uintptr_t)file;
+        lookup.x[1] = (uintptr_t)key;
+        lookup.x[2] = (uintptr_t)message;
+        guest_call(&lookup, g_site.msg_lookup);
+    }
+    const auto *text = (const char16_t *)(uintptr_t)message[0];
+    uint32_t length = (uint32_t)message[1];
+    if (!text || !length) return false;
+    // The host descriptor counts the terminator. The native lookup's length can exclude it.
+    if (!text[length - 1]) length--;
+
+    bool updated = false;
+    for (const char *name : {"T_SensorOn_00", "T_SensorOn_01"}) {
+        uint64_t pane = two_pane(icon_root, name);
+        uint64_t vt = pane ? rd64(pane) : 0;
+        uint64_t setter = two_ptr(vt) ? rd64(vt + 0x140) : 0;
+        if (!two_ptr(setter)) continue;
+        Cpu call = *cpu;
+        call.x[0] = pane;
+        call.x[1] = message[0];
+        call.x[2] = length;
+        call.x[3] = 0;
+        guest_call(&call, setter);
+        updated = true;
+    }
+    return updated;
+}
+
+extern "C" bool rt_korok_message(uint64_t file, uint64_t label, uint64_t out) {
+    if (!rt_korok_selected() || !file || !label || !out) return false;
+    const char *path = (const char *)(uintptr_t)rd64(file + 8);
+    const char *key = (const char *)(uintptr_t)rd64(label + 8);
+    if (!path || !key) return false;
+    if (!strcmp(path, "LayoutMsg/MainScreen_00") && !strcmp(key, "0030")) {
+        put_text(MSG_KOROK_NEARBY, tr("Korok Nearby"), out);
+        fprintf(stderr, "[korok-sensor] Korok notification shown\n");
+        return true;
+    }
+    if (!strcmp(path, "LayoutMsg/AppSystemWindowNoBtn_00") && !strcmp(key, "0001")) {
+        put_text(MSG_KOROK_SEARCHING, tr("Searching for Koroks."), out);
+        return true;
+    }
+    return false;
 }
 
 // LayoutMsg/Title_00 lookups: "0003" (the amiibo settings button) reads Quit

@@ -20,6 +20,38 @@ def _word(gen, a):
     return struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
 
 
+def _korok_radar_begin(gen, a):
+    assert _word(gen, a) == 0xb9405c08  # ldr w8, [x0, #0x5c]
+    return ('{ extern void rt_korok_radar_restore(uint64_t); rt_korok_radar_restore(c->x[0]); '
+            'c->x[8] = LD32(c->x[0] + 0x5c); }')
+
+
+def _korok_panel_focus(gen, a):
+    assert _word(gen, a) == _sub_sp(0x80)
+    return ('{ extern _Bool rt_korok_panel_focus(Cpu *); if (rt_korok_panel_focus(c)) return; '
+            'c->sp -= 0x80; }')
+
+
+def _korok_panel_select(gen, a):
+    assert _word(gen, a) == 0xa9bc7bfd  # stp x29, x30, [sp, #-0x40]!
+    return ('{ extern void rt_korok_panel_select(Cpu *); rt_korok_panel_select(c); '
+            'c->sp -= 0x40; ST64(c->sp, c->x[29]); ST64(c->sp + 8, c->x[30]); }')
+
+
+def _korok_radar_update(gen, a):
+    assert _word(gen, a) == 0x9400016e
+    target = a + 0x16e * 4
+    return ('{ extern void rt_korok_radar_update(Cpu *, uint64_t); '
+            f'c->x[30] = {a + 4:#x}ull; rt_korok_radar_update(c, {target:#x}ull); }}')
+
+
+def _korok_search_found(gen, a):
+    # These branches set the detection bit but leave the mask's target vector alone.
+    assert _word(gen, a) == 0x39012268
+    return ('{ extern void rt_korok_search_found(uint64_t, uint64_t); '
+            'ST8(c->x[19] + 0x48, c->x[8]); rt_korok_search_found(c->x[19], c->x[21]); }')
+
+
 def _dialogue_fast_tick(gen, a):
     # fmadd s0, s1, s0, s2 accumulates the text writer's rate times the game
     # update step. Only the active conversation's text gets twice the rate.
@@ -493,7 +525,9 @@ def _title_msg(gen, a):
     assert _word(gen, a) == _sub_sp(0x40), hex(_word(gen, a))
     title = gen.sites['title_msg_file']
     return ('{ extern int rt_title_msg(uint64_t, uint64_t); '
-            f'if (c->x[0] == {title:#x}ull && rt_title_msg(c->x[1], c->x[2])) {{ c->x[0] = 0; return; }} '
+            'extern _Bool rt_korok_message(uint64_t, uint64_t, uint64_t); '
+            f'if ((c->x[0] == {title:#x}ull && rt_title_msg(c->x[1], c->x[2])) || '
+            'rt_korok_message(c->x[0], c->x[1], c->x[2])) { c->x[0] = 0; return; } '
             'c->sp -= 0x40; }'
             f'  /* {a:#x}: sub sp, sp, #0x40 (message lookup) */')
 
@@ -2011,6 +2045,12 @@ PATCHES = {
     'title_update': _title_tick,
     'title_button': _title_event,
     'pause_button': _pause_button,
+    'korok_radar_begin': _korok_radar_begin,
+    'korok_panel_focus': _korok_panel_focus,
+    'korok_panel_select': _korok_panel_select,
+    'korok_radar_update': _korok_radar_update,
+    'korok_search_npc': _korok_search_found,
+    'korok_search_linked': _korok_search_found,
     'native_history_tick': _native_history_tick,
     'native_history_open': _native_history_open,
     'native_history_pick': _native_history_pick,

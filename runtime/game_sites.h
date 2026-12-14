@@ -21,6 +21,7 @@
     X(beast_wrap_yaw)                                                                                                  \
     X(beast_world)                                                                                                     \
     X(opt_screen_rows)         /* field: the Options screen's row count, +8 its rows (1.8.2 +0x3698, 1.9.0 +0x36b0) */ \
+    X(msg_lookup) \
     X(title_options_state)     /* field: the title menu's active button screen (0x6a: Options; 1.8.2 +0x363c) */       \
     X(dialog_answer)           /* the two-button dialog's answer (u32) */                                              \
     X(pause_state)             /* u32: 0 playing, 2 in the pause menu or the map */                                    \
@@ -53,6 +54,16 @@
 
 // Optional helpers are zero when their complete feature group was not found.
 #define GAME_SITES_OPTIONAL(X) \
+    X(korok_radar_begin) \
+    X(korok_panel_focus) \
+    X(korok_panel_select) \
+    X(korok_panel_set_text) \
+    X(korok_panel_messages) \
+    X(korok_slate_state) \
+    X(korok_radar_update) \
+    X(korok_search) \
+    X(korok_search_npc) \
+    X(korok_search_linked) \
     X(native_history_tick) \
     X(native_history_focus) \
     X(native_history_mode) \

@@ -774,6 +774,17 @@ SITES = [
     # Linkle) gives index 0xff: both read past their arrays (SWMMPlus #8)
     Site('mat_texture_get', 'call', '94000000/fc000000 39400308 f8687a69 f100013f 9a890009 b4000009/ff00001f f94002ca d1006301', 0),
     Site('mat_texture_override', 'code', '39400308 f8687a69 f100013f 9a890009 b4000009/ff00001f f94002ca d1006301 d10013a2', 1),
+    # Radar target evaluation and the Korok Mask's live actor search (Switch 1.9.0).
+    Site('korok_radar_begin', 'code', 'b9405c08 7100011f 5400004d d65f03c0 d10303ff 6d0433ed f90043f9', 0),
+    Site('korok_panel_focus', 'code', 'd10203ff a9067bfd a9074ff4 910183fd b9410408 52800029 7100191f 1ac82128', 0),
+    Site('korok_panel_select', 'code', '54000060 d65f03c0 14000088 14000001 a9bc7bfd a9015ff8 a90257f6 a9034ff4 910003fd f9409413 aa0103f5 aa0003f4', 4),
+    Site('korok_panel_set_text', 'call', '910023e1 910063e2 a900d7f6 f9401100 9402ca9a f940ca68 f00042a1 9137b821', 4),
+    Site('korok_panel_messages', 'ref', 'b0008240 9124c000 910023e1 a900a3f6 910063e2 9402ca6c f940ca68', 1),
+    Site('korok_slate_state', 'ref', '2a1f03f5 b0008228 913be108 f9400100 97fee956 6b0002bf 54000080', 2),
+    Site('korok_radar_update', 'code', '1e212000 1a9fd7e1 aa1303e0 9400016e 91030260 97e8c892 f9006a60', 3),
+    Site('korok_search', 'code', '9000b348 91062108 f9400108 b4002c68 d10483ff fd005be8 a90c7bfd', 0),
+    Site('korok_search_npc', 'code', '54ffe6c8 52800028 39012268 f943e6a8 f9402108 b4ffe628 f9402d18', 2),
+    Site('korok_search_linked', 'code', '3707d360 52800028 39012268 17fffe98 aa1a03fc 3607d2cc 17fffff5', 2),
     Site('main_data', 'data', '', 0),
     Site('main_end', 'end', '', 0),
 ]
@@ -785,6 +796,8 @@ SITES = [
 # second group it turns it without the game's camera inversion options. Without the pause System page's sites it
 # has no Achievements button (Achievements are still in Options).
 OPTIONAL_GROUPS = [
+    ('korok_radar_begin', 'korok_radar_update', 'korok_search', 'korok_search_npc', 'korok_search_linked',
+     'korok_panel_focus', 'korok_panel_select', 'korok_panel_set_text', 'korok_panel_messages', 'korok_slate_state'),
     ('native_history_tick', 'native_history_focus', 'native_history_mode', 'native_history_open',
      'native_history_pick', 'native_history_button', 'native_history_accept'),
     ('history_pause_poll', 'history_title_update', 'history_slot_info', 'history_save_manager', 'history_dialog_row',
