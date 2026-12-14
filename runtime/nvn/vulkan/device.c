@@ -633,6 +633,8 @@ static bool radv_before_mesa_26_2(void) {
 // RADV on an RDNA 4 chip (RX 9060 / 9070): "AMD Radeon RX 9070 XT (RADV GFX1201)"
 static bool radv_gfx12(void) { return strstr(g_vk.props.deviceName, "(RADV GFX12") != NULL; }
 bool vk_shader_fp16(void) { return g_vk.fp16; }
+static bool pipeline_robustness;
+bool vk_pipeline_robustness(void) { return pipeline_robustness; }  // (VK_EXT_pipeline_robustness on: fsr_api.cpp)
 
 static void create_device(void) {
 #ifdef _WIN32
@@ -1269,6 +1271,20 @@ static void create_device(void) {
     VkPhysicalDeviceDescriptorBufferFeaturesEXT db_on = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT,
                                                          .descriptorBuffer = VK_TRUE};
 #endif
+    // (fsr_api.cpp: AMD's own pipelines without this device's bounds checks on buffers, robustBufferAccess above)
+    VkPhysicalDevicePipelineRobustnessFeaturesEXT pr_on = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_ROBUSTNESS_FEATURES_EXT,
+                                                           .pipelineRobustness = VK_TRUE};
+    if ((g_vk.props.vendorID == 0x1002 || getenv("SAVAGEWIND_FSR4_TEST")) && fsr_api_present() &&
+        has_ext(ep, ne, VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME)) {
+        VkPhysicalDevicePipelineRobustnessFeaturesEXT q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_ROBUSTNESS_FEATURES_EXT};
+        VkPhysicalDeviceFeatures2 q2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &q};
+        vkGetPhysicalDeviceFeatures2(g_vk.phys, &q2);
+        if (q.pipelineRobustness) {
+            ext[n_ext++] = VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME;
+            pr_on.pNext = f.pNext, f.pNext = &pr_on;
+            pipeline_robustness = true;
+        }
+    }
     if (g_vk.props.vendorID == 0x1002 && fsr_api_present()) {
         const char *got[5];
         int n_got = 0;
