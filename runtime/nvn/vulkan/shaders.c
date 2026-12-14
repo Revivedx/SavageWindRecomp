@@ -51,7 +51,7 @@ void vk_cache_path(char *out, size_t n, const char *name) {
 
 // ---- translated shaders (Maxwell -> GLSL): 1-4 ms each in the open world, on the GPU thread while compiles are
 // synchronous, and programs share their vertex and fragment shaders. Kept in memory by stage, binary and key, and on
-// disk as cache/xlate/<hash>.bin, so a shader seen in an earlier session costs a file read. The hash covers the bytes
+// disk in cache/xlate (a pack: cache_pack.h), so a shader seen in an earlier session costs a read. The hash covers the bytes
 // the translator reads, the key and the translator's build (a new build of translate.c starts over).
 // The hash is also the translation's id (vk_translate_id): the pipeline list (exec.c) names shaders by it.
 // The variant (maxwell_translation_variant: the device's global memory switches) is not in the hash: a file records
@@ -67,7 +67,7 @@ static pthread_mutex_t xlate_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // want: the header the file must have (all but msl_len), or NULL to take the one in the file (by id: the hash
 // covers it) when it is sane and of that stage.
-// A file: the header, the ShaderInfo, the variant it was made under (XLATE_VARIANT bytes), the GLSL's deflated size
+// An entry: the header, the ShaderInfo, the variant it was made under (XLATE_VARIANT bytes), the GLSL's deflated size
 // and the GLSL deflated (zlib: a sixth of the size). In cache/xlate/<id>/ (the translator's id and the file format,
 // xlate_dir_id): another build's folder is removed (vk_cache_cleanup).
 static char xlate_dir[20];
@@ -88,48 +88,88 @@ static void xlate_path(char *path, size_t n, uint64_t h) {
     vk_cache_path(path, n, name);
 }
 
-static ShaderInfo *xlate_load(uint64_t h, const XlateHeader *want, int stage) {
-    char path[512];
-    xlate_path(path, sizeof path, h);
+// The pack of cache/xlate/<id>/ (cache_pack.h). The files by themselves are read too: earlier builds', and those of a
+// process that found the pack taken.
+static CachePack *xlate_pack;
+static pthread_once_t xlate_pack_once = PTHREAD_ONCE_INIT;
+static void xlate_pack_init(void) { xlate_pack = vk_cache_pack("xlate", xlate_dir_id()); }
+
+CachePack *vk_cache_pack(const char *sub, const char *id) {
+    char name[96], path[512];
+    vk_cache_path(path, sizeof path, sub);
+    mkdir(path, 0755);
+    snprintf(name, sizeof name, "%s/%s", sub, id);
+    vk_cache_path(path, sizeof path, name);
+    mkdir(path, 0755);
+    CachePack *p = cache_pack_open(path);
+    if (!p) LOG("[shader] %s/pack.bin can't be used: a file for each shader\n", path);
+    return p;
+}
+
+uint8_t *vk_cache_file_read(const char *path, size_t *n) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *d = len > 0 && len < (64l << 20) ? malloc((size_t)len) : NULL;
+    if (d && fread(d, 1, (size_t)len, f) != (size_t)len) free(d), d = NULL;
+    fclose(f);
+    *n = d ? (size_t)len : 0;
+    return d;
+}
+
+static ShaderInfo *xlate_parse(uint64_t h, const uint8_t *d, size_t n, const XlateHeader *want, int stage) {
     XlateHeader hd;
-    ShaderInfo *si = NULL;
-    bool ok = fread(&hd, sizeof hd, 1, f) == 1 && hd.msl_len < (64u << 20);
+    uint32_t zn;
+    const size_t fixed = sizeof hd + sizeof(ShaderInfo) + XLATE_VARIANT + 4;
+    if (n < fixed) return NULL;
+    memcpy(&hd, d, sizeof hd);
+    memcpy(&zn, d + fixed - 4, 4);
+    bool ok = hd.msl_len < (64u << 20) && zn <= n - fixed;
     if (ok && want)
         ok = !memcmp(&hd, want, offsetof(XlateHeader, msl_len)) && hd.bin_size == want->bin_size &&
              !memcmp(&hd.key, &want->key, sizeof hd.key) && hd.stage == want->stage;
     else if (ok)
         ok = !memcmp(hd.magic, XLATE_MAGIC, 4) && hd.info_size == sizeof(ShaderInfo) && hd.stage == stage && hd.msl_len;
-    uint32_t zn = 0;
-    if (ok) {
-        si = malloc(sizeof *si);
-        char *msl = malloc(hd.msl_len + 1);
-        uint8_t *z = NULL;
-        char variant[XLATE_VARIANT];
-        bool got = si && msl && fread(si, sizeof *si, 1, f) == 1 && fread(variant, sizeof variant, 1, f) == 1 &&
-                   fread(&zn, 4, 1, f) == 1 && zn < (64u << 20) && (z = malloc(zn ? zn : 1)) && fread(z, 1, zn, f) == zn &&
-                   si->stage == hd.stage;
-        variant[XLATE_VARIANT - 1] = 0;
-        // (made under other global memory switches: only a shader that reads global memory translates differently)
-        if (got && si->uses_gmem && strcmp(variant, maxwell_translation_variant())) {
-            static int nlog;
-            if (nlog++ < 3) LOG("[xlate] translation %016llx made under other global memory switches (%s, now %s): translated again\n",
-                                (unsigned long long)h, variant, maxwell_translation_variant());
-            got = false;
-        }
-        uLongf len = hd.msl_len;
-        if (got && uncompress((Bytef *)msl, &len, z, zn) == Z_OK && len == hd.msl_len) {
-            msl[hd.msl_len] = 0;
-            si->msl = msl;
-        } else {
-            free(si);
-            free(msl);
-            si = NULL;
-        }
-        free(z);
+    if (!ok) return NULL;
+    ShaderInfo *si = malloc(sizeof *si);
+    char *msl = malloc(hd.msl_len + 1);
+    char variant[XLATE_VARIANT];
+    if (si) memcpy(si, d + sizeof hd, sizeof *si);
+    memcpy(variant, d + sizeof hd + sizeof *si, sizeof variant);
+    variant[XLATE_VARIANT - 1] = 0;
+    bool got = si && msl && si->stage == hd.stage;
+    // (made under other global memory switches: only a shader that reads global memory translates differently)
+    if (got && si->uses_gmem && strcmp(variant, maxwell_translation_variant())) {
+        static int nlog;
+        if (nlog++ < 3) LOG("[xlate] translation %016llx made under other global memory switches (%s, now %s): translated again\n",
+                            (unsigned long long)h, variant, maxwell_translation_variant());
+        got = false;
     }
-    fclose(f);
+    uLongf len = hd.msl_len;
+    if (got && uncompress((Bytef *)msl, &len, d + fixed, zn) == Z_OK && len == hd.msl_len) {
+        msl[hd.msl_len] = 0;
+        si->msl = msl;
+        return si;
+    }
+    free(si);
+    free(msl);
+    return NULL;
+}
+
+static ShaderInfo *xlate_load(uint64_t h, const XlateHeader *want, int stage) {
+    pthread_once(&xlate_pack_once, xlate_pack_init);
+    size_t n;
+    uint8_t *d = cache_pack_get(xlate_pack, h, &n);
+    ShaderInfo *si = d ? xlate_parse(h, d, n, want, stage) : NULL;
+    free(d);
+    if (si) return si;
+    char path[512];
+    xlate_path(path, sizeof path, h);
+    d = vk_cache_file_read(path, &n);
+    si = d ? xlate_parse(h, d, n, want, stage) : NULL;
+    free(d);
     return si;
 }
 
@@ -178,35 +218,32 @@ ShaderInfo *vk_translate_load_id(uint64_t id, int stage) {
 }
 
 static void xlate_store(uint64_t h, const XlateHeader *hd, const ShaderInfo *si) {
-    static int made;
-    char path[512], tmp[540], name[96];
-    if (!made) {
-        made = 1;
-        vk_cache_path(path, sizeof path, "xlate");
-        mkdir(path, 0755);
-        snprintf(name, sizeof name, "xlate/%s", xlate_dir_id());
-        vk_cache_path(path, sizeof path, name);
-        mkdir(path, 0755);
-    }
-    xlate_path(path, sizeof path, h);
-    snprintf(tmp, sizeof tmp, "%s.%llx", path, (unsigned long long)(uintptr_t)si);
+    pthread_once(&xlate_pack_once, xlate_pack_init);
+    const size_t fixed = sizeof *hd + sizeof *si + XLATE_VARIANT + 4;
     uLongf zn = compressBound(hd->msl_len);
-    uint8_t *z = malloc(zn);
-    if (!z) return;
-    bool ok = compress2(z, &zn, (const Bytef *)si->msl, hd->msl_len, 1) == Z_OK;
+    uint8_t *d = calloc(1, fixed + zn);
+    if (!d) return;
+    bool ok = compress2(d + fixed, &zn, (const Bytef *)si->msl, hd->msl_len, 1) == Z_OK;
     ShaderInfo copy = *si;
     copy.msl = NULL;
-    char variant[XLATE_VARIANT] = {0};
-    snprintf(variant, sizeof variant, "%s", maxwell_translation_variant());
     uint32_t zn32 = (uint32_t)zn;
-    FILE *f = ok ? fopen(tmp, "wb") : NULL;
-    ok = f && fwrite(hd, sizeof *hd, 1, f) == 1 && fwrite(&copy, sizeof copy, 1, f) == 1 &&
-         fwrite(variant, sizeof variant, 1, f) == 1 && fwrite(&zn32, 4, 1, f) == 1 && fwrite(z, 1, zn, f) == zn;
-    if (f && fclose(f)) ok = false;
-    free(z);
-    // (another thread may have stored it first; a file of another variant is replaced)
-    if (f && ok && !vk_replace_file(tmp, path)) ok = false;
-    if (f && !ok) remove(tmp);
+    memcpy(d, hd, sizeof *hd);
+    memcpy(d + sizeof *hd, &copy, sizeof copy);
+    snprintf((char *)d + sizeof *hd + sizeof copy, XLATE_VARIANT, "%s", maxwell_translation_variant());
+    memcpy(d + fixed - 4, &zn32, 4);
+    if (ok && !cache_pack_put(xlate_pack, h, d, fixed + zn)) {
+        char path[512], tmp[540];
+        xlate_path(path, sizeof path, h);
+        snprintf(tmp, sizeof tmp, "%s.%llx", path, (unsigned long long)(uintptr_t)si);
+        FILE *f = fopen(tmp, "wb");
+        ok = f && fwrite(d, 1, fixed + zn, f) == fixed + zn;
+        if (f && fclose(f)) ok = false;
+        // (another thread may have stored it first; a file of another variant is replaced. Not vk_replace_file: that
+        //  one waits for the disk each time, which held up the whole program while setup stored 22000 of these, the
+        //  window too, #1502. One lost to a power cut is made again)
+        if (f && (!ok || !vk_replace_file_nowait(tmp, path))) remove(tmp);
+    }
+    free(d);
 }
 
 // A cache folder's name for an id (TRANSLATOR_ID / SPIRV_ID are 16 hex digits; built without the Makefile, a date)

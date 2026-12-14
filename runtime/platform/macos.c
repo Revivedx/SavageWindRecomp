@@ -152,6 +152,7 @@ void plat_thread_realtime(uint64_t period_ns) {
 }
 
 void plat_thread_elevate(void) {}
+void plat_thread_background(void) {}
 
 const char *plat_log_path(void) { return g_log_path; }  // ("": dev mode, the log goes to stderr)
 

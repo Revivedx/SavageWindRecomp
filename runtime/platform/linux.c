@@ -135,6 +135,7 @@ void plat_thread_realtime(uint64_t period_ns) {
 }
 
 void plat_thread_elevate(void) {}
+void plat_thread_background(void) { setpriority(PRIO_PROCESS, (id_t)gettid(), 5); }
 
 // ---- process
 // stdout / stderr go to savagewind.log in the data folder (runtime/paths.h; rt_paths_init runs later, so the same rule

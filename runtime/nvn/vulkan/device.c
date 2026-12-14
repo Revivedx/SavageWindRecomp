@@ -1650,6 +1650,13 @@ bool vk_replace_file(const char *tmp, const char *path) {
     return rename(tmp, path) == 0;
 #endif
 }
+bool vk_replace_file_nowait(const char *tmp, const char *path) {
+#ifdef _WIN32
+    return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return rename(tmp, path) == 0;
+#endif
+}
 
 // exec.c, after each pipeline made: hit = the pipeline cache had it (creation feedback; false when unknown).
 void vk_pipeline_cache_note(bool hit) {

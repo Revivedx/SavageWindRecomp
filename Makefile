@@ -190,6 +190,11 @@ TRANSLATOR_SRCS := runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h
 SPIRV_SRCS := runtime/nvn/vulkan/spirv.c
 TRANSLATOR_ID := $(shell cat $(TRANSLATOR_SRCS) | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 SPIRV_ID := $(shell cat $(SPIRV_SRCS) | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
+# spirv.c changed in how its cache is stored, not in what it makes: the id of before, so that the caches and the list of
+# the pipelines a player has seen stay good (the next change of that file has an id of its own)
+ifeq ($(SPIRV_ID),66b660b010ff1109)
+SPIRV_ID := 689d452ed68adf16
+endif
 SHADER_IDS := $(B)/inc/shader_ids.h
 # (compared with cat and test, not cmp: MSYS2 has no diffutils unless installed, and a rewrite at every make would
 # recompile the translator each time)
@@ -974,6 +979,16 @@ test-cache-gate: $(B)/test_cache_gate
 	$(B)/test_cache_gate
 
 .PHONY: test-cache-gate
+
+# The translations and the SPIR-V in one file each (runtime/nvn/vulkan/cache_pack.c): reopened, damaged, cut short (#1502)
+$(B)/test_cache_pack: tests/test_cache_pack.c runtime/nvn/vulkan/cache_pack.c runtime/nvn/vulkan/cache_pack.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -o $@ tests/test_cache_pack.c runtime/nvn/vulkan/cache_pack.c -lz -lpthread
+
+test-cache-pack: $(B)/test_cache_pack
+	$(B)/test_cache_pack $(B)/test_cache_pack.d
+
+.PHONY: test-cache-pack
 
 # The readbacks of render targets the GPU overlap waits for: the water materials, not exposure in play (#1595).
 $(B)/test_readback_wait: tests/test_readback_wait.c runtime/nvn/vulkan/readback_wait.h

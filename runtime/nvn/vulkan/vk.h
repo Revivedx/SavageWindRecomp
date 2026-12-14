@@ -269,6 +269,7 @@ VkShaderModule vk_builtin_shader(const char *name);  // internal shaders (clear,
 // ---- device / window (device.c)
 void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
 bool vk_replace_file(const char *tmp, const char *path);  // rename over an existing file, atomically
+bool vk_replace_file_nowait(const char *tmp, const char *path);  // the same, not waiting for the disk (one of many small files)
 
 // ---- NVIDIA Reflex (reflex.c; nvn.h backend_frame_* for the game's side)
 void vk_reflex_init(void);              // after the device is made (g_vk.low_latency: its functions)

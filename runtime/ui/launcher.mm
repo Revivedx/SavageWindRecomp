@@ -3170,9 +3170,36 @@ extern "C" void launcher_run(const char *root, int mode) {
         fprintf(stderr, "[launcher] delete %.1f GB: %s -> %s\n", gb, ok ? "ok" : "refused", status.c_str());
         if (!status.empty()) page = SETUP;
     }
+    // SAVAGEWIND_LAUNCHER_PRECOMPILE=1 (test): the shaders precompiled at once, with the overlay's frames timed into the log
+    // (a progress bar that stutters), then exit
+    const bool pc_test = getenv("SAVAGEWIND_LAUNCHER_PRECOMPILE") != NULL;
+    int pc_st = SP_IDLE, pc_frames = 0, pc_slow = 0;
+    uint64_t pc_last = 0, pc_worst = 0, pc_t0 = 0;
+#ifndef SW_METAL
+    if (pc_test) {
+        page = SETUP;
+        g_busy = true;
+        pthread_t th;
+        pthread_create(&th, NULL, precompile_thread, NULL);
+        pthread_detach(th);
+    }
+#endif
     bool was_busy = false;
     g_pad_ab_swapped = bind_ab_swapped() || g_settings.menu_xbox_ab;  // (also when the start screen opens on Settings)
     while (!play) {
+#ifndef SW_METAL
+        if (pc_test) {
+            uint64_t now = SDL_GetTicksNS(), dt = pc_last ? now - pc_last : 0;
+            pc_frames++, pc_slow += dt > 100000000, pc_worst = dt > pc_worst ? dt : pc_worst, pc_last = now;
+            if (int st = atomic_load(&g_pc.state); st != pc_st) {
+                if (pc_st != SP_IDLE)
+                    fprintf(stderr, "[launcher] precompile step %d: %.1f s, %d frames, %d over 100 ms, the longest %.0f ms\n", pc_st,
+                            (now - pc_t0) / 1e9, pc_frames, pc_slow, pc_worst / 1e6);
+                pc_st = st, pc_t0 = now, pc_frames = pc_slow = 0, pc_worst = 0;
+                if (st >= SP_DONE) exit(0);
+            }
+        }
+#endif
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
             g_files_deleted = false;

@@ -192,6 +192,7 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_LAUNCHER_EXTRACT", LF_KIND_TEXT, LF_GROUP_LAUNCHER, "", "Test hook of the start screen."},
     {"SAVAGEWIND_LAUNCHER_FONT", LF_KIND_TEXT, LF_GROUP_LAUNCHER, "", "Test hook of the start screen."},
     {"SAVAGEWIND_LAUNCHER_MODE", LF_KIND_TEXT, LF_GROUP_LAUNCHER, "", "Test hook of the start screen."},
+    {"SAVAGEWIND_LAUNCHER_PRECOMPILE", LF_KIND_SWITCH, LF_GROUP_LAUNCHER, "", "Test hook of the start screen."},
     {"SAVAGEWIND_LAUNCHER_PRESS_PLAY", LF_KIND_NUMBER, LF_GROUP_LAUNCHER, "", "Test hook of the start screen."},
     {"SAVAGEWIND_LAUNCHER_SETUP", LF_KIND_TEXT, LF_GROUP_LAUNCHER, "", "Test hook of the start screen."},
     {"SAVAGEWIND_LAUNCHER_SHOT", LF_KIND_NUMBER, LF_GROUP_LAUNCHER, "", "Test hook of the start screen."},
@@ -638,4 +639,4 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_XLATE_VERIFY", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_YAZ0", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
 };
-const int LF_TABLE_N = 634;
+const int LF_TABLE_N = 635;

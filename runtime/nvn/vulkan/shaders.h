@@ -2,6 +2,7 @@
 #pragma once
 #include <stddef.h>
 
+#include "cache_pack.h"
 #include "vk.h"
 
 typedef struct { uint32_t set, binding; VkDescriptorType type; } VkBindingInfo;
@@ -56,6 +57,8 @@ void vk_cache_path(char *out, size_t n, const char *name);
 // full one adds the device's translation variant (maxwell_translation_variant): what a precompilation was made under.
 const char *vk_shader_version(void);
 const char *vk_shader_version_full(void);
+CachePack *vk_cache_pack(const char *sub, const char *id);  // cache/<sub>/<id>/'s pack, the folders made; NULL: none
+uint8_t *vk_cache_file_read(const char *path, size_t *n);   // a whole cache file, malloc'd; NULL: not there
 const char *vk_spirv_id(void);
 // Fragment shaders through spirv-opt (device.c turns it on for AMD's own shader compiler; vk_glsl_to_spirv)
 void vk_spirv_optimize_fragments(bool on);

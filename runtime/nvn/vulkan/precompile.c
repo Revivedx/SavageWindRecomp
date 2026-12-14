@@ -45,6 +45,7 @@
 
 #include <zlib.h>
 
+#include "../../platform.h"
 #include "../../kernel.h"
 #include "../../paths.h"
 #include "../precompile.h"
@@ -86,6 +87,9 @@ typedef struct Work {
 
 static void *worker(void *arg) {
     Work *w = arg;
+    // Below the window's thread: with one of these on every core its frames waited for a turn (#1502; the longer waits
+    // were the disk's: shaders.c xlate_store)
+    plat_thread_background();
     maxwell_gmem_base = HEAP_BASE;  // (as the game translates: global memory relative to the guest heap)
     maxwell_gmem_size = HEAP_MAX;
     for (int i; !atomic_load(&w->p->cancel) && (i = atomic_fetch_add(&w->next, 1)) < w->njobs;) {
@@ -272,6 +276,7 @@ static bool skipped(uint64_t id) {
 static void *pipe_worker(void *arg) {
     PipeTh *t = arg;
     Work *w = t->w;
+    plat_thread_background();  // (as worker)
     int64_t mb;
     for (int i; (i = pipe_take(w, &mb)) >= 0;) {
         atomic_store(&t->since, SDL_GetTicksNS());
