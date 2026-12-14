@@ -162,6 +162,11 @@ Then from the repo root:
 Run `./build/savagewind` from the repo root: with `extracted/` in the starting folder it uses that folder for
 everything (dev mode) instead of `~/.local/share/savagewind`.
 
+To give that build a menu entry and the right window icon (on KDE / Wayland the window is matched to
+`savagewind.desktop` by its app_id), run `tools/linux/install_desktop.sh` once after building. It installs
+`savagewind.desktop`, which starts `build/savagewind` from the repo root, and the game icon under
+`~/.local/share` (or `$XDG_DATA_HOME`); `tools/linux/install_desktop.sh --uninstall` removes both.
+
 `ARCH` picks the target, separately from the OS: the generated code differs per arch (aarch64 runs the guest's
 FP/SIMD as inline asm, like Apple Silicon; x86-64 lowers it to C with `-march=x86-64-v3`, like Windows, or for CPUs
 without AVX2 / FMA `GENARCH_COMPAT`'s `-march=x86-64-v2`: the start screen builds the one the CPU runs, `make` the
