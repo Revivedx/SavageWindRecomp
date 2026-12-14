@@ -1,6 +1,6 @@
 # Performance routes
 
-`tools/perf_routes.py` measures the same six views the same way every time, so a change can be judged in fps and
+`tools/perf_routes.py` measures the same seven views the same way every time, so a change can be judged in fps and
 milliseconds against a baseline. It needs a game build with the control endpoint (`threads`, `gpuprof`, `memstats`,
 `frametrace`; docs/CONTROL.md), Windows for the thread shares (the stack sampler; Linux uses CPU time per thread), and a
 scratch copy of a save that is not the player's.
@@ -20,6 +20,7 @@ area, and hover there with fly mode.
 | rito | Rito Village, hovering 75 m south of the goddess statue | north at the village spire (yaw 180, pitch -8) |
 | castle | above castle town, hovering 145 m south of the castle gate | north at Hyrule Castle (yaw 180, pitch 0) |
 | hateno | Hateno Village, goddess statue | east over the village (yaw 90, pitch -8) |
+| korok | `462.6,249.6,-2110.1` (coordinates) | south (yaw 0, pitch -8) |
 
 Every route: hour 10:00, held (`time set 10`, `time freeze`), clear weather (`SAVAGEWIND_TEST_WEATHER=0`), camera set with
 `look`, then 12 s to settle. Each run keeps a screenshot of its view next to its log, to check it is the same view.
