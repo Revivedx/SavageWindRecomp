@@ -712,6 +712,25 @@ static void wide_cam_restore(uint64_t proj, uint32_t *tan_fovy, uint32_t *aspect
     if (wrote_a) *aspect = wide_cam[k].set_a;
 }
 
+// Projections the game makes from the widened camera with half its aspect (tools/patches.py _persp_own): as made. On a
+// 32:9 window that half is 16:9: they were widened once more and took the world camera's place in output_world_proj and
+// rt_world_projection, so vulkan/mvec.c found no camera in the scene's matrices and TAA, FSR 3, DLSS and XeSS got no
+// jitter and no objects' vectors (#1244). One per thread that makes them.
+static _Atomic uint64_t persp_own[8];
+
+void rt_persp_own(uint64_t proj, int on) {
+    for (int i = 0; i < 8; i++) {
+        uint64_t was = on ? 0 : proj;
+        if (atomic_compare_exchange_strong(&persp_own[i], &was, on ? proj : 0)) return;
+    }
+}
+
+static bool persp_is_own(uint64_t proj) {
+    for (int i = 0; i < 8; i++)
+        if (atomic_load_explicit(&persp_own[i], memory_order_relaxed) == proj) return true;
+    return false;
+}
+
 void rt_persp(uint64_t proj, uint32_t *tan_fovy, uint32_t *aspect) {
     float t, a, nf[2];
     memcpy(nf, (const void *)(uintptr_t)(proj + 0x98), 8);
@@ -720,6 +739,7 @@ void rt_persp(uint64_t proj, uint32_t *tan_fovy, uint32_t *aspect) {
     static int wide_fov = -1;
     if (wide_fov < 0) wide_fov = getenv("SAVAGEWIND_NO_FOV_CAMERA_FIX") == NULL;
     bool world = nf[1] > 10001;
+    if (world && persp_is_own(proj)) return;
     if (world) {  // (values this wrote back: the game's own instead)
         pthread_mutex_lock(&wide_cam_lock);
         wide_cam_restore(proj, tan_fovy, aspect);

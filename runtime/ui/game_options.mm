@@ -914,7 +914,7 @@ void build_items(void) {
                        [](const Item &, int x) { g_settings.perf_overlay = x; }, PERF_OFF));
     // Advanced options: what the graphics presets set (settings.c k_gpreset), and the rest of the image quality.
     // Draw distance (runtime/draw_distance.c): applied while playing, from the next placed actor the game looks at
-    v.push_back(choice(P_VIDEO_ADV, "Draw distance", "How far out grass, trees, rocks, buildings and enemies appear. Higher costs more CPU and GPU time. Potato: nearer than on the console, for weak PCs.",
+    v.push_back(choice(P_VIDEO_ADV, "Draw distance", "How far out grass, trees, rocks, buildings and enemies appear. Higher costs more CPU and GPU time. Potato: nearer than on the console, for weak PCs. Savage: rocks, buildings and creatures from further away than High, for a stronger PC.",
                        [](const Item &) { return (int)DRAWDIST_COUNT; },
                        [](const Item &, int x) { return tr(k_drawdist[k_drawdist_order[x]]); },
                        [](const Item &) {

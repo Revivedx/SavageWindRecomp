@@ -900,7 +900,7 @@ static int vram_estimate_mb(void) {
     int fg_mb = g_settings.frame_gen ? 150 : 0;
     int text_mb = g_settings.sharper_text == 4 ? 160 : g_settings.sharper_text == 2 ? 40 : 0;
     int menu_mb = g_settings.sharper_menus == 4 ? 120 : g_settings.sharper_menus == 2 ? 30 : 0;
-    static const int dd_mb[DRAWDIST_COUNT] = {0, 80, 180, -80};
+    static const int dd_mb[DRAWDIST_COUNT] = {0, 80, 125, -80};
     int dd = g_settings.draw_distance >= 0 && g_settings.draw_distance < DRAWDIST_COUNT ? dd_mb[g_settings.draw_distance] : 0;
     int grass_mb = !g_settings.grass ? -30 : (g_settings.grass_distance == GRASS_DIST_HIGH ? 30 : 0);
     int hdr_mb = g_settings.hdr == HDR_ON ? 60 : 0;
@@ -1123,7 +1123,8 @@ static void tab_display(void) {
             if (order[i] == g_settings.draw_distance) cur = i;
         if (opt_choice("Draw distance", &cur, names, DRAWDIST_COUNT, 1,
                        "How far out grass, trees, rocks, buildings and enemies appear. Higher costs more CPU and GPU time. "
-                       "Potato: nearer than on the console, for weak PCs.",
+                       "Potato: nearer than on the console, for weak PCs. "
+                       "Savage: rocks, buildings and creatures from further away than High, for a stronger PC.",
                        true))
             g_settings.draw_distance = order[cur];
     }

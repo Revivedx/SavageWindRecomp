@@ -1954,8 +1954,10 @@ static void rstb_floor(uint8_t *d, uint32_t ncrc, uint32_t nname, const uint8_t 
 
 // The packs in Pack/ have no entry in the game's table: it sizes them from the file. A table a mod manager wrote for a
 // mod's own TitleBG.pack kept that entry once the mod was off, smaller than the game's pack, and the pack no longer
-// loaded: a read at 0x38 while the game started, unless the mod was on again (SWMMPlus #20). An entry for a pack gets
-// at least the room the game's file takes.
+// loaded: a read at 0x38 while the game started, unless the mod was on again (SWMMPlus #20). An entry smaller than a
+// mod's own Dungeon pack (HD texture packs) never let the shrine load: its pack wasn't read and the loading screen
+// stayed forever (SWMMPlus #16). An entry for a pack gets at least the room the file the game will read takes, a mod's
+// or its own.
 static void rstb_pack_floor(uint8_t *d, uint32_t ncrc, uint32_t nname) {
     int raised = 0;
     for (int i = 0; i < R->rom_nfiles; i++) {
@@ -1963,7 +1965,9 @@ static void rstb_pack_floor(uint8_t *d, uint32_t ncrc, uint32_t nname) {
         size_t n = strlen(p);
         if (n < 10 || strncmp(p, "Pack/", 5) || strcmp(p + n - 5, ".pack")) continue;
         uint32_t *e = rstb_entry(d, ncrc, nname, p), v;
-        uint64_t need = ((R->rom_files[i].size + 31) & ~31ull) + 0x1000;
+        uint64_t size = R->rom_files[i].size;
+        if (R->ov_meta) memcpy(&size, R->ov_meta + R->rom_files[i].meta + 0x10, 8);  // (the overlay's file, when it has one)
+        uint64_t need = ((size + 31) & ~31ull) + 0x1000;
         if (!e || need > UINT32_MAX) continue;
         memcpy(&v, e, 4);
         if (v >= need) continue;
@@ -1971,7 +1975,8 @@ static void rstb_pack_floor(uint8_t *d, uint32_t ncrc, uint32_t nname) {
         memcpy(e, &v, 4);
         raised++;
     }
-    if (raised) LOG("[fs] overlay: %d pack entries in the mods' ResourceSizeTable smaller than the game's own packs, raised\n", raised);
+    if (raised) LOG("[fs] overlay: %d pack entries in the mods' ResourceSizeTable smaller than the packs, raised (shrines never loaded, the "
+                    "game crashed at start)\n", raised);
 }
 
 // A RomFS with the DLC merged into it (#188, #242): some dumping guides copy the DLC's RomFS over the game's, so its

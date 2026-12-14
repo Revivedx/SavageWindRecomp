@@ -201,6 +201,11 @@ SITES = [
     # tan(fovy / 2) (y) and of it with the aspect ratio (x)
     Site('persp_unproject_y', 'code', 'bd409800 f900003f 1e201004 1e214000 bd000820 bd409800 bd40ac01 bd400442', 6),
     Site('persp_unproject_x', 'code', 'bd409800 f900003f 1e201004 1e214000 bd000820 bd409800 bd40ac01 bd400442', 18),
+    # the two wider views made from the camera's (tools/patches.py _persp_own): their projection's address loaded for
+    # its constructor, and for its destructor
+    Site('persp_own_begin', 'code', '910b43e0 1e282842 bd44b3e0 bd44b7e1 94000000/fc000000 910033e0 910b43e2 aa1403e1', 0),
+    Site('persp_own_end', 'code', '910b43e0 11000508 b922be68 94000000/fc000000 14000000/fc000000 aa1303e0 '
+         '94000000/fc000000 14000000/fc000000', 0),
     # TimeMgr's clock step in OnlyUpdateTimeOfDay and normal mode, respectively.
     Site('day_cycle_time_only', 'code', '90000008/9f00001f bd40c668 f9400108/ffc003ff f9400100 94000000/fc000000 '
          'bd40ba61 52a87688 1f000500', 1),
@@ -420,6 +425,17 @@ SITES = [
     # _placement_pool_take skips that placement, as the pool's other caller does.
     Site('placement_pool_take', 'code', '9100a344 aa1b03e0 b9413a65 2a1f03e1 aa1c03e2 2a1f03e6 94000000/fc000000 '
          '39402808 aa0003e1 121e1508', 7),
+    # ... and the room for the placed objects in range (tools/patches.py _placement_cap): the lists the placement
+    # manager fills every frame (two buffers each: every object in range, and the ones made as actors), how many of
+    # them its MassRenderer draws, and that renderer's heap
+    Site('placement_list_a', 'code', '52820001 aa1903e2 52800103 94000000/fc000000 911c8260 52820001 aa1903e2 52800103', 0),
+    Site('placement_list_b', 'code', '52820001 aa1903e2 52800103 94000000/fc000000 5280bb9a 911ac260 aa1903e2 2a1a03e1', 0),
+    Site('placement_list_made', 'code', '5280bb9a 911ac260 aa1903e2 2a1a03e1 52800103 94000000/fc000000 911cc260 2a1a03e1', 0),
+    Site('placement_mass_units', 'code', 'd281a908 910043e1 f903da7a f2c2ee08 aa1a03e0 a90223f8 529999a8 72a7c988', 0),
+    Site('placement_mass_heap', 'code', '52a02808 f9413129 eb08001f 910043e1 aa1603e2 9a883000 90000008/9f00001f 91000108/ffc003ff', 0),
+    # ... and how many entries that pool of placed objects is made with (the overworld's own count becomes 80600 in there)
+    Site('placement_pool_size', 'code', 'aa1603e0 52800102 94000000/fc000000 2a1f03e1 aa1603e2 aa0003f7 94000000/fc000000 '
+         'b85fc3a2 aa1703e0 aa1403e1 f9003677 94000000/fc000000', 7),
     # the grass's view context (tools/patches.py _grass_range): its entry, with the two screen-size limits in s1, s2
     Site('grass_range', 'code', 'bd400024 bd000004 bd400425 bd000405 bd400825 2d011005 bd001005', 0),
     # ... and each layer's store of the camera scale its distance fades are measured with (_grass_fade)
@@ -822,6 +838,8 @@ OPTIONAL_GROUPS = [
     ('cam_stick_end',),  # (Controls > Controller camera speed: without it the setting does nothing)
     ('traverse_scale', 'traverse_scale_default'),
     ('placement_pool_take',),  # (a full placement pool skips the placement: without it, a crash, #1362)
+    ('placement_list_a', 'placement_list_b', 'placement_list_made', 'placement_mass_units', 'placement_mass_heap',
+     'placement_pool_size'),
     ('traverse_entry', 'byml_get_string', 'byml_sstr_vt'),  # (Potato's enemies at the game's distance: without them they come nearer too)
     ('grass_range', 'grass_fade_blades', 'grass_fade_quads'),
     ('grass_blade_slots', 'grass_blade_cap_a', 'grass_blade_cap_b', 'grass_blade_cap_c', 'grass_blade_cap_c_max',
@@ -1066,6 +1084,8 @@ KNOWN = {
         'frustum_tb0': 0x7000eb4f60,
         'frustum_tb1': 0x7000eb4f80,
         'persp_unproject_x': 0x7000eb4b58,
+        'persp_own_begin': 0x70010bb2ec,
+        'persp_own_end': 0x70010bb478,
         'pause_state': 0x7001e1611c,
         'tp_gate': 0x70010b7a40,
         'event_mgr': 0x7001e3a638,
@@ -1097,6 +1117,12 @@ KNOWN = {
         'traverse_scale_default': 0x70010a4694,
         'traverse_entry': 0x70010a4644,
         'placement_pool_take': 0x700109cc74,
+        'placement_list_a': 0x700153db7c,
+        'placement_list_b': 0x700153db90,
+        'placement_list_made': 0x700153dba0,
+        'placement_mass_units': 0x700153dd58,
+        'placement_mass_heap': 0x700153a2e4,
+        'placement_pool_size': 0x70010abf8c,
         'byml_get_string': 0x700128d8b4,
         'byml_sstr_vt': 0x7001bc32b8,
         'grass_range': 0x70013ad8b0,

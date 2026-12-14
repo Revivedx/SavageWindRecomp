@@ -985,6 +985,16 @@ test-readback-wait: $(B)/test_readback_wait
 
 .PHONY: test-readback-wait
 
+# Draw distance (runtime/draw_distance.c): Original keeps the game's numbers, the levels above reach further (#1556).
+$(B)/test_draw_distance: tests/test_draw_distance.c runtime/draw_distance.c runtime/game_sites.h runtime/settings.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< -lm
+
+test-draw-distance: $(B)/test_draw_distance
+	$(B)/test_draw_distance
+
+.PHONY: test-draw-distance
+
 # Linux / Gamescope HDR10 session policy, WSI env classification, and swapchain format preference.
 $(B)/test_hdr_session: tests/test_hdr_session.c runtime/nvn/vulkan/hdr_session.h
 	@mkdir -p $(B)
