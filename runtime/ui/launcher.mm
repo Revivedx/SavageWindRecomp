@@ -244,7 +244,8 @@ static bool movies_complete(const std::string &romfs) { return count_files(romfs
 // The RomFS of version v, update applied? "" = yes, else what was found, said to the player (in the menu language).
 // A common mistake used to pass this far and the game then failed with no explanation: the update's ExeFS with the
 // cartridge's RomFS, which says its own older version, or with the update's RomFS alone, which has far fewer files.
-static std::string check_romfs(const std::string &romfs, const GameVersion &v) {
+// (sums false: the files' total size is left to copy_source_intact, which names the files that are wrong)
+static std::string check_romfs(const std::string &romfs, const GameVersion &v, bool sums = true) {
     char found[64] = "";
     if (FILE *f = fopen((romfs + "/System/Version.txt").c_str(), "rb")) {
         size_t n = fread(found, 1, sizeof found - 1, f);
@@ -271,7 +272,7 @@ static std::string check_romfs(const std::string &romfs, const GameVersion &v) {
         snprintf(msg, sizeof msg, tr("Its System/Version.txt says %s."), found);
     } else if (files < v.romfs_files)
         snprintf(msg, sizeof msg, tr("It has %u files; with the update applied it has %u."), files, v.romfs_files);
-    else if (bytes < v.romfs_bytes)
+    else if (sums && bytes < v.romfs_bytes)
         snprintf(msg, sizeof msg, tr("Its files add up to %llu MB; with the update applied they are %llu MB."), bytes >> 20,
                  v.romfs_bytes >> 20);
     return msg;
@@ -598,33 +599,69 @@ static bool make_root(const std::string &root) {
 // copy is checked; a mod copied into romfs/ (a Cemu habit) is named as a file the game doesn't have.
 static void check_progress(uint64_t done, uint64_t total) { g_total = total, g_done = done; }
 // (path: the file, or the folder and how many of its files)
-static void set_file_failure(GfcResult r, const std::string &path) {
-    char head[800];
-    const char *hint;
-    switch (r) {
-    case GFC_DAMAGED:
-        snprintf(head, sizeof head, tr("A game file is damaged: %s"), path.c_str());
-        hint = "It isn't the game's own: damaged when the game was dumped or copied, or changed by a mod. Copy that file "
-               "again from your dump (or dump the game again), then choose Set up game files. Mods go in the Mods tab, "
-               "never into the game files.";
-        break;
-    case GFC_MISSING:
-        snprintf(head, sizeof head, tr("Game files are missing: %s"), path.c_str());
-        hint = "Your copy lacks some of the game's files (the number in brackets). Extract the game again (version %s, "
-               "with the update applied) and choose that folder.";
-        break;
-    case GFC_EXTRA:
-        snprintf(head, sizeof head, tr("A file that isn't the game's: %s"), path.c_str());
-        hint = "Mods go in the Mods tab, never into the game files. Remove that file from the folder you set up from (or "
-               "extract the game again), then choose Set up game files.";
-        break;
-    default:
-        snprintf(head, sizeof head, tr("A game file can't be read: %s"), path.c_str());
-        hint = "The disk or an antivirus kept it from being read. Check the disk, add this folder as an exclusion in your "
-               "antivirus, and choose Set up game files.";
-        break;
+// Every file with a problem, by kind: the message names them all, not one per setup (#1699)
+struct BadFiles {
+    std::vector<std::string> extra, damaged;
+    static void add(void *ctx, GfcResult what, const char *rel) {
+        BadFiles *b = (BadFiles *)ctx;
+        if (what == GFC_EXTRA) b->extra.push_back(plain_text(rel));
+        else if (what == GFC_DAMAGED) b->damaged.push_back(plain_text(rel));
     }
-    set_job(head, true, trv(hint));
+};
+static std::string file_list(const std::vector<std::string> &files) {
+    const size_t SHOWN = 20;
+    std::string list;
+    for (size_t i = 0; i < files.size() && i < SHOWN; i++) list += files[i] + "\n";
+    if (files.size() > SHOWN) {
+        char more[160];
+        snprintf(more, sizeof more, tr("... and %d more"), (int)(files.size() - SHOWN));
+        list += std::string(more) + "\n";
+    }
+    return list + "\n";
+}
+// What is wrong with these files of one kind, and what to do about it
+static void file_problem(const std::vector<std::string> &files, bool extra, std::string *head, std::string *hint) {
+    char h[800];
+    if (files.size() == 1)
+        snprintf(h, sizeof h, tr(extra ? "A file that isn't the game's: %s" : "A game file is damaged: %s"), files[0].c_str());
+    else snprintf(h, sizeof h, tr(extra ? "%d files that aren't the game's" : "%d game files are damaged"), (int)files.size());
+    *head = h;
+    if (files.size() == 1)
+        *hint = trv(extra ? "Mods go in the Mods tab, never into the game files. Remove that file from the folder you set up from (or "
+                            "extract the game again), then choose Set up game files."
+                          : "It isn't the game's own: damaged when the game was dumped or copied, or changed by a mod. Copy that file "
+                            "again from your dump (or dump the game again), then choose Set up game files. Mods go in the Mods tab, "
+                            "never into the game files.");
+    else
+        *hint = file_list(files) +
+                trv(extra ? "Mods go in the Mods tab, never into the game files. Remove those files from the folder you set up from "
+                            "(or extract the game again), then choose Set up game files."
+                          : "They aren't the game's own: damaged when the game was dumped or copied, or changed by a mod. Copy those "
+                            "files again from your dump (or dump the game again), then choose Set up game files. Mods go in the Mods "
+                            "tab, never into the game files.");
+}
+static void set_file_failure(GfcResult r, const std::string &path, BadFiles bad) {
+    if (r == GFC_DAMAGED && bad.damaged.empty()) bad.damaged.push_back(path);  // (a NUP file's: one path)
+    if (r == GFC_EXTRA && bad.extra.empty()) bad.extra.push_back(path);
+    std::string head, hint;
+    if (r == GFC_DAMAGED || r == GFC_EXTRA) {
+        if (!bad.damaged.empty()) file_problem(bad.damaged, false, &head, &hint);
+        if (!bad.extra.empty()) {
+            std::string h, t;
+            file_problem(bad.extra, true, &h, &t);
+            if (head.empty()) head = h, hint = t;
+            else hint += "\n\n" + h + "\n" + t;
+        }
+        set_job(head, true, hint);
+        return;
+    }
+    char h[800];
+    snprintf(h, sizeof h, tr(r == GFC_MISSING ? "Game files are missing: %s" : "A game file can't be read: %s"), path.c_str());
+    set_job(h, true, trv(r == GFC_MISSING
+        ? "Your copy lacks some of the game's files (the number in brackets). Extract the game again (version %s, "
+          "with the update applied) and choose that folder."
+        : "The disk or an antivirus kept it from being read. Check the disk, add this folder as an exclusion in your "
+          "antivirus, and choose Set up game files."));
 }
 static bool game_files_intact(void) {
     std::string id;
@@ -634,9 +671,25 @@ static bool game_files_intact(void) {
     g_done = 0, g_total = 0;
     char path[600] = "";
     bool dlc = rt_dlc_check(g_root.c_str()).state == RT_DLC_READY;
-    GfcResult r = gfc_check(g_root.c_str(), v->name, dlc, check_progress, path, sizeof path);
+    BadFiles bad;
+    GfcResult r = gfc_check(g_root.c_str(), v->name, dlc, check_progress, path, sizeof path, BadFiles::add, &bad);
     if (r == GFC_OK || r == GFC_NO_TABLE) return true;
-    set_file_failure(r, plain_text(path));
+    set_file_failure(r, plain_text(path), bad);
+    return false;
+}
+
+// The folder chosen, before 15 GB are copied from it: the files with another size, missing, or not the game's. What only the
+// contents tell, game_files_intact finds in the copy.
+static bool copy_source_intact(const std::string &romfs, const GameVersion &v) {
+    char path[600] = "";
+    BadFiles bad;
+    GfcResult r = gfc_check_sizes(romfs.c_str(), v.name, path, sizeof path, BadFiles::add, &bad);
+    if (r == GFC_OK) return true;
+    if (r == GFC_NO_TABLE) {
+        std::string found = check_romfs(romfs, v);
+        if (found.empty()) return true;
+        set_romfs_failure(v, found);
+    } else set_file_failure(r, plain_text(path), bad);
     return false;
 }
 
@@ -1089,7 +1142,7 @@ static void set_nup_failure(NupResult r, const char *found) {
         set_failure(v ? FAIL_NOT_YET : FAIL_NOT_SUPPORTED);
         return;
     case NUP_DLC_MERGED: set_dlc_merged_failure(); return;
-    case NUP_DAMAGED: case NUP_MISSING: case NUP_EXTRA: set_file_failure(r == NUP_DAMAGED ? GFC_DAMAGED : r == NUP_MISSING ? GFC_MISSING : GFC_EXTRA, what); return;
+    case NUP_DAMAGED: case NUP_MISSING: case NUP_EXTRA: set_file_failure(r == NUP_DAMAGED ? GFC_DAMAGED : r == NUP_MISSING ? GFC_MISSING : GFC_EXTRA, what, {}); return;
     case NUP_ONE_DLC:
         set_job("The NUP file has only one of the two DLC", true,
                 "The game uses the DLC only when it finds both. Use a NUP file with both of them, or with none.");
@@ -1224,7 +1277,7 @@ static void *extract_thread(void *) {
         }
         set_job("Checking the game files...");
         const GameVersion *v = main_version(id);
-        std::string found = check_romfs(romfs, *v);  // (the RomFS that goes with that ExeFS)
+        std::string found = check_romfs(romfs, *v, false);  // (the RomFS that goes with that ExeFS)
         if (!found.empty()) { set_romfs_failure(*v, found); goto done; }
         if (!movies_complete(romfs)) {
             fprintf(stderr, "[launcher] romfs: Movie/ has fewer than the game's %u videos\n", MOVIE_FILES);
@@ -1236,6 +1289,7 @@ static void *extract_thread(void *) {
             set_dlc_merged_failure();
             goto done;
         }
+        if (!copy_source_intact(romfs, *v)) goto done;
     }
     {
         unsigned long long rbytes = nup ? in_nup.bytes : romfs_dir_bytes(romfs.c_str()), all = nup ? rbytes : rbytes + dlc_bytes(dlc);
@@ -3864,6 +3918,12 @@ extern "C" void launcher_run(const char *root, int mode) {
                                               : ImVec4(0.45f, 0.95f, 0.55f, 1), "%s", trv(job_line).c_str());
                     if (failed && !job_hint.empty())  // (what to do next, in the rows' own text colour)
                         ImGui::TextColored(ImVec4(0.86f, 0.85f, 0.80f, 1), "%s", trv(job_hint).c_str());
+                    // (below the fold once there are game files: a setup that has just stopped shows why)
+                    static std::string shown;
+                    static int scroll;
+                    std::string now = failed ? job + job_hint : "";
+                    if (now != shown) shown = now, scroll = failed ? 4 : 0;  // (a few frames: the text's height settles)
+                    if (scroll > 0) scroll--, ImGui::SetScrollHereY(1.0f);
                     ImGui::PopTextWrapPos();
                 }
                 if (g_setup_only && !busy) {  // where the rest is, later

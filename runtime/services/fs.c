@@ -2411,12 +2411,16 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         if (!b) { resp->result = MAKE_RESULT(2, 6001); break; }
         if (size > b->size) size = b->size;
         kernel_watch_write("romfs read", b->addr, size);
+        // As on the console, a thread waiting for a file lets its core go. Holding it, a read from a cold hard drive
+        // stopped every game thread of that core, the main one too, and with it the frame (#1580)
+        kernel_host_work_begin();
         uint64_t ft0 = plat_now_ns();
         ssize_t n = romfs_read(m, (uint8_t *)(uintptr_t)b->addr, size, off);
         perfcount_add(PC_FILE_READS, 1), perfcount_add(PC_FILE_NS, plat_now_ns() - ft0);
         if (n > 0) perfcount_add(PC_FILE_BYTES, (uint64_t)n);
         if (n < 0) LOG("[fs] storage read failed at %llx: %s\n", off, strerror(errno));
         if (n > 0) music_note_read(m, off);
+        kernel_host_work_end();
         if (m != &images[0]) {  // (add-on content: its shrines and Divine Beasts)
             const char *path = image_file_at(m, off);
             static const char *last;
@@ -2833,7 +2837,7 @@ static void dir_close(Service *s) {
     free(d);
 }
 
-static void file(Service *s, IpcReq *req, IpcResp *resp) {
+static void file_op(Service *s, IpcReq *req, IpcResp *resp) {
     HostFile *f = s->state;
     switch (req->cmd) {
     case 0: {  // Read(option, offset, size) -> B
@@ -2903,6 +2907,13 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
     }
 }
 
+// (the disk's work, and the waits of fs_retry, with the thread's core let go: see storage)
+static void file(Service *s, IpcReq *req, IpcResp *resp) {
+    kernel_host_work_begin();
+    file_op(s, req, resp);
+    kernel_host_work_end();
+}
+
 static void directory(Service *s, IpcReq *req, IpcResp *resp) {
     HostDir *d = s->state;
     switch (req->cmd) {
@@ -2967,7 +2978,7 @@ static int rm_rf(const char *p, bool keep_root) {
     return keep_root ? 0 : rmdir(p);
 }
 
-static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
+static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
     HostFs *fs = s->state;
     char p[2048], p2[2048];
     host_path(fs, in_path(req, 0), p, sizeof p);
@@ -3090,6 +3101,12 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     case 14: memset(resp->data, 0, 0x20); resp_size(resp, 0x20); break;
     default: LOG("[fs] IFileSystem cmd %u (ok)\n", req->cmd);
     }
+}
+
+static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {  // (its core let go, as file)
+    kernel_host_work_begin();
+    filesystem_op(s, req, resp);
+    kernel_host_work_end();
 }
 
 static Service *open_host_fs(const char *sub) {

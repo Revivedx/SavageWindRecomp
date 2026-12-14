@@ -34,6 +34,7 @@
 #include "fsr3.h"
 #include "fsr_api.h"
 #include "mvec.h"
+#include "readback_wait.h"
 #include "raytrace.h"
 #include "xess.h"
 #include "../output_scale.h"
@@ -1909,34 +1910,22 @@ static void readback_schedule(VkCommandBuffer cb, NvnTexture *t, const NvnTextur
     nreadbacks++;
     {   // (GPU_OVERLAP) a target not read back within the last 16 frames (a photo; not the sky / exposure ones, read
         // every frame or in turns: 8 128x128 targets one after another): the wait on this submission is a real one,
-        // so the game reads this frame's pixels. The 1x1 ones (light and exposure values) are waited for too: read a
-        // frame late in their first reads after a start or a load, the water could stay milky white until the next
-        // load (#362, #332). It took a GPU slower than the game (Vega 7 every time; an RTX 3060 at 4K, 21 fps, 11 runs
-        // in 14), and none in 11 with the first 30 reads waited for. Only those, after a loading screen: waiting for them
-        // in every frame cost the overlap's gain at 4K (21 -> 16 fps), and the 300 first reads it used to wait for cost a
-        // GPU at its limit several seconds of low frame rate after every load (#639).
-        // SAVAGEWIND_VK_WAIT_TINY_READBACKS=<n>: n reads (0: as before, -1: always).
-        // A cutscene starting or ending counts as a load here: the water went white right after the old man's scene on
-        // the Great Plateau, with no loading screen (#1476).
+        // so the game reads this frame's pixels. The table of water materials (readback_wait.h) is waited for too,
+        // whenever the game reads it: one read a frame late gave each material another one's colours, and the water
+        // stayed milky white until the next load (#362, #332, #1476). And any tiny target while the loading screen is
+        // up, where waiting costs no frames, in case another game version draws that table with another shader.
+        // Not the other tiny ones during play (exposure, sky light): they change little from a frame to the next.
+        // Waiting for their first 30 reads whenever an event started or ended, or one came into view, held the CPU
+        // back until the GPU was done, 60 frames in a row: an item get or a chest fell from 125 to 55 fps, twice, and
+        // turning the camera did it too (#1595).
+        // SAVAGEWIND_VK_WAIT_TINY_READBACKS=<n>: the first n reads after a load as well (-1: always).
         extern uint64_t vk_frame_counter(void);
-        extern bool framepace_loading_ui(void), framepace_in_event(void);
-        static struct { uint64_t addr, frame, n; } last[64];
-        static bool was_event;
-        uint64_t fr = vk_frame_counter();
-        bool event = framepace_in_event();
-        if (framepace_loading_ui() || event != was_event)
-            for (int j = 0; j < 64; j++) last[j].n = 0;
-        was_event = event;
-        int k = 0;
-        while (k < 63 && last[k].addr && last[k].addr != r->addr) k++;
-        bool streaming = last[k].addr == r->addr && last[k].frame + 16 >= fr;
-        if (last[k].addr != r->addr) last[k].n = 0;
-        last[k].addr = r->addr;
-        last[k].frame = fr;
-        last[k].n++;
-        static int tiny_wait = -1;
-        if (tiny_wait < 0) tiny_wait = getenv("SAVAGEWIND_VK_WAIT_TINY_READBACKS") ? atoi(getenv("SAVAGEWIND_VK_WAIT_TINY_READBACKS")) : 30;
-        if (!streaming || (w * h <= 16 && (tiny_wait < 0 || last[k].n <= (uint64_t)tiny_wait))) {
+        extern bool framepace_loading_ui(void);
+        static ReadbackSeen seen[READBACK_SEEN];
+        static int tiny_wait = -2;
+        if (tiny_wait == -2) tiny_wait = getenv("SAVAGEWIND_VK_WAIT_TINY_READBACKS") ? atoi(getenv("SAVAGEWIND_VK_WAIT_TINY_READBACKS")) : 0;
+        bool wait = readback_wait(seen, r->addr, vk_frame_counter(), w * h, ps.fs, framepace_loading_ui(), tiny_wait);
+        if (wait) {
             pthread_mutex_lock(&seq_lock);
             if (r->seq > oneshot_seq) oneshot_seq = r->seq;
             pthread_mutex_unlock(&seq_lock);
@@ -2395,6 +2384,7 @@ static void begin_pass(void) {
                     st.rt.color[i]->depth, st.rt.color[i]->format, st.rt.color[i]->target, st.rt.cview[i].base_level,
                     st.rt.cview[i].min_layer, st.rt.has_cview[i] ? st.rt.cview[i].setmask : 0), n++;
     }
+    ps.fs = g_cur_fs_hash;
     ps.nlinear = 0;
     for (int i = 0; i < ps.dbg_n; i++)
         if (st.rt.color[i] && (st.rt.color[i]->flags & 0x40)) {  // NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET
@@ -7471,9 +7461,11 @@ static void rtr_scene_flush(void) {
         if (ab->width == b->width && ab->height == b->height)
             av = vk_image_view(ab, VK_IMAGE_VIEW_TYPE_2D, ab->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
     }
+    ck_mark(vk_cmd(), "ray tracing", b->width, b->height, 0, 0, 0, 0);
     rtr_flush_albedo(av);
     rtr_flush(vk_cmd(), v, nv, b->width, b->height, mb ? mb->width : b->width / 2, mb ? mb->height : b->height / 2, rtr_flip, rtr_dm1,
               g_cur_fs_hash);
+    ck_mark(vk_cmd(), "ray tracing done", b->width, b->height, 0, 0, 0, 0);
     st.rt_dirty = true;
 }
 
@@ -7503,7 +7495,9 @@ static void rtr_scene_reflect(void) {
         if (ab->width == b->width && ab->height == b->height)
             av = vk_image_view(ab, VK_IMAGE_VIEW_TYPE_2D, ab->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
     }
+    ck_mark(vk_cmd(), "ray tracing after the late draws", b->width, b->height, 0, 0, 0, 0);
     rtr_reflect_late(vk_cmd(), v, nv, av);
+    ck_mark(vk_cmd(), "ray tracing done", b->width, b->height, 0, 0, 0, 0);
     st.rt_dirty = true;
 }
 // Map zoom blur off: switching levels, the game stops drawing the old level's tiles a frame or two before the new

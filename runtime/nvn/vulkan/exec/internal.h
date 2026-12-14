@@ -86,6 +86,7 @@ typedef struct {
     NvnTextureView linear_view[8];
     bool linear_has_view[8];
     int nlinear;
+    uint64_t fs;             // the fragment shader of the draw it began with
     TexBackend *twin;        // (it draws into the shadow copy: its twin made again after it)
     NvnTexture *dbg[8];      // (debug frame) its color targets
     int dbg_n, dbg_draws;

@@ -80,7 +80,7 @@ extract it is up to you, and we can't help with that part ([why](#how-do-i-get-t
 
 Setup checks individual files' sizes and checksums as well as the version and file count. "Damaged" means the named
 file differs from the original, through a bad copy or a mod. "A file that isn't the game's" means an extra file in
-`romfs/`.
+`romfs/`. Setup lists them all (`savagewind.log` too), most of them before it copies anything.
 
 Restore the damaged file from your own clean 1.9.0 copy with the update applied, or remove the extra file from the
 folder you set up from, then choose **Set up game files** again. Translations and other game mods belong in the

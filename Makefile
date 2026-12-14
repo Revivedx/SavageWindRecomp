@@ -975,6 +975,16 @@ test-cache-gate: $(B)/test_cache_gate
 
 .PHONY: test-cache-gate
 
+# The readbacks of render targets the GPU overlap waits for: the water materials, not exposure in play (#1595).
+$(B)/test_readback_wait: tests/test_readback_wait.c runtime/nvn/vulkan/readback_wait.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -o $@ $<
+
+test-readback-wait: $(B)/test_readback_wait
+	$(B)/test_readback_wait
+
+.PHONY: test-readback-wait
+
 # Linux / Gamescope HDR10 session policy, WSI env classification, and swapchain format preference.
 $(B)/test_hdr_session: tests/test_hdr_session.c runtime/nvn/vulkan/hdr_session.h
 	@mkdir -p $(B)

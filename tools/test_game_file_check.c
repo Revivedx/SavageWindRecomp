@@ -20,10 +20,17 @@ static void put(const char *path, const char *text) {
     if (f) fputs(text, f), fclose(f);
 }
 
+static char all[400];
+static void each(void *ctx, GfcResult r, const char *path) {
+    (*(int *)ctx)++;
+    size_t n = strlen(all);
+    snprintf(all + n, sizeof all - n, "%d %s;", r, path);
+}
+
 int main(int argc, char **argv) {
     char path[600];
     if (argc > 1) {
-        GfcResult r = gfc_check(argv[1], argc > 2 ? argv[2] : "1.9.0", argc > 3 && !strcmp(argv[3], "dlc"), NULL, path, sizeof path);
+        GfcResult r = gfc_check(argv[1], argc > 2 ? argv[2] : "1.9.0", argc > 3 && !strcmp(argv[3], "dlc"), NULL, path, sizeof path, NULL, NULL);
         printf("result %d %s\n", r, path);
         return r != GFC_OK;
     }
@@ -31,28 +38,50 @@ int main(int argc, char **argv) {
     CHECK(gfc_table_info("1.9.0", counts), "1.9.0 table missing or not sorted");
     CHECK(counts[0] == 5 && counts[1] == 41062 && counts[2] == 7094, "counts %u %u %u", counts[0], counts[1], counts[2]);
     CHECK(gfc_path_hash("") == 0xCBF29CE484222325ull && gfc_path_hash("a") == 0xAF63DC4C8601EC8Cull, "FNV-1a 64");
-    CHECK(gfc_check(".", "0.0.0", false, NULL, path, sizeof path) == GFC_NO_TABLE, "unknown version is checked");
+    CHECK(gfc_check(".", "0.0.0", false, NULL, path, sizeof path, NULL, NULL) == GFC_NO_TABLE, "unknown version is checked");
 
     char root[64];
     snprintf(root, sizeof root, "gfc_test_%d", (int)getpid());
     mkdir(root, 0755);
-    GfcResult r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path);
+    GfcResult r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, NULL, NULL);
     CHECK(r == GFC_MISSING && !strcmp(path, "exefs (5)"), "empty folder: %d %s", r, path);
 
     char d[200], f[300];
     snprintf(d, sizeof d, "%s/romfs", root), mkdir(d, 0755);
     snprintf(f, sizeof f, "%s/romfs/my_mod.txt", root), put(f, "not the game's");
     snprintf(f, sizeof f, "%s/romfs/desktop.ini", root), put(f, "[.ShellClassInfo]");
-    r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path);
+    r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, NULL, NULL);
     CHECK(r == GFC_EXTRA && !strcmp(path, "romfs/my_mod.txt"), "extra file: %d %s", r, path);
+    // Every extra file, not only the first
+    snprintf(f, sizeof f, "%s/romfs/a_mod.txt", root), put(f, "not the game's");
+    int found = 0;
+    r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, each, &found);
+    CHECK(r == GFC_EXTRA && found == 2 && !strcmp(path, "romfs/a_mod.txt"), "two extra files: %d %d %s", r, found, path);
+    CHECK(!strcmp(all, "4 romfs/a_mod.txt;4 romfs/my_mod.txt;"), "extra files: %s", all);
+    // The same from names and sizes, of a folder with another name's path
+    *all = 0, found = 0;
+    r = gfc_check_sizes(d, "1.9.0", path, sizeof path, each, &found);
+    CHECK(r == GFC_EXTRA && !strcmp(all, "4 romfs/a_mod.txt;4 romfs/my_mod.txt;"), "extra files by size: %d %s", r, all);
+    remove(f);
     snprintf(f, sizeof f, "%s/romfs/my_mod.txt", root), remove(f);
     snprintf(f, sizeof f, "%s/romfs/desktop.ini", root), remove(f);
 
     // A file of the game's own path with other contents (System/Version.txt is "1.9.0" plus a line end in the game)
     snprintf(d, sizeof d, "%s/romfs/System", root), mkdir(d, 0755);
     snprintf(f, sizeof f, "%s/romfs/System/Version.txt", root), put(f, "1.0.0");
-    r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path);
+    r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, NULL, NULL);
     CHECK(r == GFC_DAMAGED && !strcmp(path, "romfs/System/Version.txt"), "damaged file: %d %s", r, path);
+    char rd[200];
+    snprintf(rd, sizeof rd, "%s/romfs", root);
+    r = gfc_check_sizes(rd, "1.9.0", path, sizeof path, NULL, NULL);
+    CHECK(r == GFC_MISSING && !strcmp(path, "romfs (41061)"), "right size, other contents: %d %s", r, path);
+    put(f, "1.0");
+    r = gfc_check_sizes(rd, "1.9.0", path, sizeof path, NULL, NULL);
+    CHECK(r == GFC_DAMAGED && !strcmp(path, "romfs/System/Version.txt"), "file of another size: %d %s", r, path);
+    remove(f);
+    r = gfc_check_sizes(rd, "1.9.0", path, sizeof path, NULL, NULL);
+    CHECK(r == GFC_MISSING && !strcmp(path, "romfs (41062)"), "missing by name: %d %s", r, path);
+    put(f, "1.0.0");
 
     gfc_recent_init(NULL);
     gfc_recent_open(f, "romfs/System/Version.txt");
