@@ -537,6 +537,15 @@ uint32_t rt_placement_cap(uint32_t game) {
     return game * k;
 }
 
+// What the game's heap grows by for them (runtime/kernel.c kernel_memory_setup). The game makes the renderer's heap with
+// the smaller of its cap (20 MiB) and what its parent heap has free (39.4 MiB): at twice the cap alone it took all of it,
+// and nothing was left for what the game makes there later. The 2 MiB are for the lists.
+#define MASS_HEAP 0x1400000u
+uint64_t rt_placement_heap_extra(void) {
+    uint32_t more = rt_placement_cap(MASS_HEAP) - MASS_HEAP;
+    return more ? more + 0x200000u : 0;
+}
+
 // The map's pool of placed objects (tools/patches.py _placement_pool_size): the entries the game makes it with -> the
 // ones to make. A dungeon's pool has 4096: the Final Trial, which also places Hyrule's far models, uses 3553 at 1.15x
 // and needs more at 1.5x, and what came after was skipped, the trial's own objects or not. Past POOL_FIELD the game

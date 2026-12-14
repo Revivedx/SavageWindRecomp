@@ -1067,6 +1067,14 @@ static void create_device(void) {
         vkGetPhysicalDeviceFeatures2(g_vk.phys, &q);
         g_vk.fp16 = q12.shaderFloat16 && q11.uniformAndStorageBuffer16BitAccess && q11.storageBuffer16BitAccess &&
                     q.features.shaderInt16;
+        // AMD's Windows driver for its older cards (RX 400 / 500, Vega: the branch without maintenance5) ended the game
+        // while FSR 3 made its pipelines, two of them in 32 bits already (#1611): all of them in 32 bits there
+        // (SAVAGEWIND_VK_FP16=0 / 1: off on any GPU, on there)
+        const char *f16 = getenv("SAVAGEWIND_VK_FP16");
+        if (g_vk.fp16 && (f16 ? !atoi(f16) : drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && !m5)) {
+            g_vk.fp16 = false;
+            LOG("[vk] 16-bit shaders off%s\n", f16 ? "" : " (AMD's driver for older cards, #1611)");
+        }
     }
     VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                             .shaderFloat16 = g_vk.fp16,

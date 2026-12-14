@@ -37,7 +37,7 @@ static uint64_t g_lo, g_hi;
 #define COMMIT_CHUNK 0x10000ull
 #define SPARSE_HEAP_MAX_PAGES (0x0190000000ull / COMMIT_CHUNK)  // (the heap at its largest: HEAP_MAX_LARGEST, rt.h)
 #define SPARSE_HEAP_BITMAP_WORDS ((SPARSE_HEAP_MAX_PAGES + 63) / 64)
-static atomic_uint_fast64_t guest_commit_gen;
+static atomic_uint_fast64_t guest_commit_gen;  // (counted after the pages are noted: who sees the new count sees them)
 static uint64_t sparse_heap_base, sparse_heap_size;
 static atomic_uint_fast64_t sparse_heap_pages[SPARSE_HEAP_BITMAP_WORDS];
 static bool sparse_heap_enabled;
@@ -94,8 +94,8 @@ static bool lazy_commit(uint64_t a, ULONG_PTR access) {
         if (mi.State == MEM_RESERVE) {
             uint64_t base = a & ~(COMMIT_CHUNK - 1);
             if (VirtualAlloc((void *)(uintptr_t)base, COMMIT_CHUNK, MEM_COMMIT, PAGE_READWRITE)) {
-                atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_relaxed);
                 sparse_heap_note_commit(base, COMMIT_CHUNK);
+                atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_release);
                 handled = true;
             } else if (VirtualQuery((void *)(uintptr_t)a, &mi, sizeof mi) && mi.State == MEM_COMMIT) {
                 handled = guest_page_allows_access(mi.Protect, access);
@@ -202,13 +202,13 @@ void plat_commit(uint64_t addr, uint64_t size) {
         fprintf(stderr, "[plat] commit %llx+%llx failed (%lu)\n", (unsigned long long)addr,
                 (unsigned long long)size, GetLastError());
     else {
-        atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_relaxed);
         sparse_heap_note_commit(a, e - a);
+        atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_release);
     }
 }
 
 uint64_t plat_guest_commit_generation(void) {
-    return atomic_load_explicit(&guest_commit_gen, memory_order_relaxed);
+    return atomic_load_explicit(&guest_commit_gen, memory_order_acquire);
 }
 
 void plat_guest_sparse_heap_range(uint64_t base, uint64_t size) {
@@ -241,8 +241,8 @@ bool plat_guest_commit_sparse_range(uint64_t addr, uint64_t size) {
                 (unsigned long long)addr, (unsigned long long)size, GetLastError());
         return false;
     }
-    atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_relaxed);
     sparse_heap_note_commit(begin, end - begin);
+    atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_release);
     return true;
 }
 

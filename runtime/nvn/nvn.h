@@ -174,6 +174,8 @@ void backend_texture_destroyed(NvnTexture *tex);
 void backend_pool_written(uint64_t addr, uint64_t size);  // the game flushed its CPU writes there
 void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags);  // (flags: NVNmemoryPoolFlags)
 void backend_debug_copies_at(uint64_t addr);  // (debugging) log the recent texture-to-buffer copies that wrote addr
+// The n ranges (address, size) of a bind command, copied to the bindings; one outside the game's memory is left unbound (cmdbuf.c)
+void nvn_bind_ranges(void *to, const void *from, uint64_t n, const char *what, uint64_t stage, uint64_t first);
 void nvn_debug_textures_at(uint64_t addr);    // (objects.c, debugging) log the textures whose storage holds addr
 
 // A host-only balanced UI scope. kind0 pops the executing scope; no guest command-memory cost.

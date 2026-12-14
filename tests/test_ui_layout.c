@@ -190,7 +190,8 @@ int main(void) {
         pause_menu = true; assert(!ui_layout_begin(&c)); pause_menu = false;
         ST64(slots+8*whole_slots[i], 0);
     }
-    // The band drawn over the ends of the list to sell from keeps its 16:9 place in its own scope, in that screen only.
+    // The band drawn over the ends of the list to sell from keeps its 16:9 place in its own scope, and so does the one of
+    // the list to buy from (#1551); in the shops' screens only.
     {
         uint64_t mask = base + 0xe500, mask_wrapper = base + 0xe700, list_name = base + 0xe800;
         strcpy((char *)(uintptr_t)(mask + 0xb8), "P_CaptureMask_00"); ST64(mask_wrapper + 0xb0, commands);
@@ -204,9 +205,12 @@ int main(void) {
         m = next_scope(m); assert(m->op == CMD_UI_SCOPE && m->x[0] == UI_LAYOUT_NONE);
         strcpy((char *)(uintptr_t)list_name, "ShopBtnList5_00");
         layout_kind = UI_LAYOUT_DIALOGUE; layout_screen = screen;
-        assert(!rt_ui_layout_pane_draw(&mask_cpu, native_pane));
-        // The row of buttons under the shopkeeper's words goes with the conversation.
+        at = cb->mem + cb->used; assert(rt_ui_layout_pane_draw(&mask_cpu, native_pane));
+        assert(scope_at(at) == (UI_LAYOUT_DIALOGUE | HUD_LIST_MASK));
+        // The row of buttons under the shopkeeper's words goes with the conversation; a price in the list, named the same, stays.
         strcpy((char *)(uintptr_t)(mask + 0xb8), "N_Align_00");
+        assert(!rt_ui_layout_pane_draw(&mask_cpu, native_pane));
+        *(float *)(uintptr_t)(mask + 0x70 + 7 * 4) = -300;
         at = cb->mem + cb->used; assert(rt_ui_layout_pane_draw(&mask_cpu, native_pane));
         assert(scope_at(at) == UI_LAYOUT_TALK);
         strcpy((char *)(uintptr_t)list_name, "SystemWindow_00"); assert(!rt_ui_layout_pane_draw(&mask_cpu, native_pane));

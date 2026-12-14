@@ -443,6 +443,27 @@ NVN(nvnCommandBufferBindPolygonState) { record_copy(c, CMD_BIND_POLYGON, 1, 4); 
 NVN(nvnCommandBufferBindVertexAttribState) { record_copy(c, CMD_BIND_VERTEX_ATTRIB, 2, (uint32_t)A(1) * 4); }
 NVN(nvnCommandBufferBindVertexStreamState) { record_copy(c, CMD_BIND_VERTEX_STREAM, 2, (uint32_t)A(1) * 8); }
 
+// Buffer ranges as they are bound, when the commands run. One with its address outside the game's memory (a list of the
+// game's with 0x5000000000 or 0x5000000001 in it, rare and where from still unknown: #640, #1709) becomes an unbound one,
+// which every reader of the bindings checks for: its copy, or the motion vectors' of it, ended the game.
+void nvn_bind_ranges(void *to, const void *from, uint64_t n, const char *what, uint64_t stage, uint64_t first) {
+    uint64_t (*t)[2] = to;
+    memcpy(t, from, n * 16);
+    for (uint64_t i = 0; i < n; i++) {
+        if (!t[i][0]) continue;
+        if (t[i][0] >= GUEST_LO && t[i][0] < GUEST_HI) {
+            if (t[i][1] > GUEST_HI - t[i][0]) t[i][1] = GUEST_HI - t[i][0];
+            continue;
+        }
+        static int logged;
+        if (logged++ < 16)
+            LOG("[nvn] %s buffer %llu of stage %llu at %llx (%llu bytes) is outside the game's memory: unbound\n", what,
+                (unsigned long long)(first + i), (unsigned long long)stage, (unsigned long long)t[i][0],
+                (unsigned long long)t[i][1]);
+        t[i][0] = t[i][1] = 0;
+    }
+}
+
 // (cmd, first, count, const NVNbufferRange*) and the single-binding forms
 NVN(nvnCommandBufferBindVertexBuffers) { record_copy(c, CMD_BIND_VERTEX_BUFFERS, 3, (uint32_t)A(2) * 16); }
 NVN(nvnCommandBufferBindVertexBuffer) {

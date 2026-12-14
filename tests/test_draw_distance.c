@@ -35,6 +35,7 @@ int main(void) {
     CHECK(rt_grass_blade_slots(0x100) == BLADE_SLOTS_HIGH);
     CHECK(rt_placement_cap(0xd48) == 0xd48 * PLACEMENT_ROOM);
     CHECK(rt_placement_cap(0xd48) * 3 <= 0xffff);  // (a placed model's units keep their u16 index)
+    CHECK(rt_placement_heap_extra() >= rt_placement_cap(MASS_HEAP) - MASS_HEAP && rt_placement_heap_extra() < 208u << 20);
     CHECK(rt_placement_pool_size(4096) == 8192 && rt_placement_pool_size(9000) == POOL_FIELD);
     CHECK(rt_placement_pool_size(20000) == 20000);  // (the overworld's: the game makes its own size)
     printf("%d checks, %d failures\n", checks, fails);

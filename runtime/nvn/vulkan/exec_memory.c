@@ -64,7 +64,10 @@ static VkDeviceMemory gmem_mem;
 uint64_t gmem_size;
 bool gmem_sparse;
 #define GMEM_SPARSE_PAGE_SIZE 0x10000ull
-#define GMEM_SPARSE_CHUNK_SIZE (1ull << 16)
+// Imported 2 MB at a time (what the game has not touched of them committed too). 64 KB pieces, as the game touches them,
+// were 7000 imports and 3300 binds three minutes into the open world, past the 4096 allocations a driver may stop at
+// (maxMemoryAllocationCount): an Iris Xe with 8 GB lost the device (#1644). Now 1200, for 5 % more memory.
+#define GMEM_SPARSE_CHUNK_SIZE (2ull << 20)
 #define GMEM_SPARSE_CHUNK_PAGES (GMEM_SPARSE_CHUNK_SIZE / GMEM_SPARSE_PAGE_SIZE)
 #define GMEM_SPARSE_PAGE_COUNT ((HEAP_MAX_LARGEST + GMEM_SPARSE_PAGE_SIZE - 1) / GMEM_SPARSE_PAGE_SIZE)  // (room for the largest heap)
 #define GMEM_SPARSE_MEM_COUNT GMEM_SPARSE_PAGE_COUNT
@@ -144,6 +147,12 @@ static bool gmem_import(uint64_t size) {
 
 static bool gmem_sparse_create(uint64_t size) {
 #ifdef _WIN32
+    // (by address, the default past the storage buffer limit: the Iris Xe's 1023 MB, #1644. Both the buffer and the
+    // memory bound to it say so, as the whole-heap import does; without it the address was never valid to read through)
+    const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                     VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                                     (maxwell_gmem_bda ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0);
     if (!plat_guest_sparse_heap_enabled()) return false;
     if (!g_vk.sparse_buffer || !g_vk.sparse_queue || !g_vk.sparse_nonresident_strict || !g_vk.sparse_host_import) {
         LOG("[vk] sparse guest heap incompatible with GPU: \n sparse buffer %s\n sparse queue %s\n strict nonresident access %s\n host import %s\n",
@@ -156,8 +165,7 @@ static bool gmem_sparse_create(uint64_t size) {
     VkPhysicalDeviceExternalBufferInfo ext_info = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
         .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT,
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+        .usage = usage,
         .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
     VkExternalBufferProperties ext_props = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
     vkGetPhysicalDeviceExternalBufferProperties(g_vk.phys, &ext_info, &ext_props);
@@ -185,8 +193,7 @@ static bool gmem_sparse_create(uint64_t size) {
         .pNext = &external,
         .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT,
         .size = HEAP_MAX,
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT};
+        .usage = usage};
     VkBuffer buf = VK_NULL_HANDLE;
     VkResult r = vkCreateBuffer(g_vk.dev, &bi, NULL, &buf);
     if (r != VK_SUCCESS) {
@@ -282,8 +289,9 @@ static bool gmem_sparse_import_range(uint64_t offset, uint64_t bytes, VkDeviceMe
         .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
         .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
         .pHostPointer = host};
+    VkMemoryAllocateFlagsInfo af;
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-                               .pNext = &import,
+                               .pNext = gmem_alloc_chain(&af, &import),
                                .allocationSize = bytes,
                                .memoryTypeIndex = type};
     VkDeviceMemory mem = VK_NULL_HANDLE;
@@ -394,8 +402,8 @@ static bool gmem_sparse_refresh(uint64_t size) {
         }
         if (bound_bytes - logged_bytes >= (128ull << 20) || !logged_bytes) {  // (#1405: it shares the heap with VMA)
             logged_bytes = bound_bytes;
-            LOG("[vk] sparse guest heap: %llu MB of the game's heap imported (frame %llu)\n",
-                (unsigned long long)(bound_bytes >> 20), (unsigned long long)renderer_present_count());
+            LOG("[vk] sparse guest heap: %llu MB of the game's heap imported in %u pieces (frame %llu)\n",
+                (unsigned long long)(bound_bytes >> 20), gmem_sparse_nmem, (unsigned long long)renderer_present_count());
         }
     }
     gmem_sparse_generation = generation;

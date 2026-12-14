@@ -5664,10 +5664,13 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
         // (they stretched as the album gave way to the map, #1551)
         m11 /= shape;
         map_chrome_frame = UINT64_MAX;
-    } else if (tall_map && (g_cur_fs_hash == UINT64_C(0x6da1591e7d7e6726) || g_cur_fs_hash == UINT64_C(0xdfddd20310007579)) &&
-               size >= 34 * 16 && g[132] == 1280 && g[133] == 720) {
+    } else if (tall_map && size >= 34 * 16 && g[132] == 1280 && g[133] == 720 &&
+               (g_cur_fs_hash == UINT64_C(0x6da1591e7d7e6726) || g_cur_fs_hash == UINT64_C(0xdfddd20310007579) ||
+                g_cur_fs_hash == UINT64_C(0xd1d87dfe0c81ad63) ||
+                (g_cur_fs_hash == UINT64_C(0xc94630386244616e) && drw.capture_tex && drw.capture_tex->width == 1280))) {
         // The zoom's blurred picture (draw_'s Map zoom blur off), taken of the whole window: over the whole window, as the
         // terrain. In the 16:9 middle the map looked squeezed while it was up, as the map opened and after each zoom (#1551).
+        // The last two: the zoom to the closest level, which fades its picture in through a dot mask and then shows it whole.
         m11 /= shape;
     }
     // The frame's refraction and the map shadow both end at the inner edges of the bezel.
@@ -5707,10 +5710,13 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
             bool frame_end = !tall && hud_frame_end(g, mv, rc, m00, shape);
             // Map views keep their 16:9 coordinate space (cropped/centred at presentation in output_scale.c).
             // Stretching a scrollable pane here separates its pan/zoom from the icons and terrain over it.
+            // On a wider window neither are the Slate's other pages: their frame ends at the 16:9 screen's sides, and their
+            // background, stretched, went on past it with a seam, its lines of light spread wide, where the map has black
+            // sides (#1707).
             bool stretched = false;
             if (lo < 1e8f && (tall ? lo <= -edge + 0.01f && hi >= edge - 0.01f && lo >= -over && hi <= over
                                     : (hi - lo >= 2 / shape - 0.02f && hi - lo <= 2 * over) || frame_end) &&
-                !framepace_map_ui() && !(hud_scope.kind & HUD_LIST_MASK)) {
+                !(tall ? framepace_map_ui() : framepace_slate_ui()) && !(hud_scope.kind & HUD_LIST_MASK)) {
                 if (tall) m11 /= shape;
                 else m00 *= shape;
                 stretched = true;
@@ -11261,12 +11267,12 @@ static void exec_list(uint64_t handle, int depth) {
             memcpy(st.stream, x, st.nstream * 8);
             break;
         case CMD_BIND_VERTEX_BUFFERS:
-            for (uint64_t i = 0; i < r->x[1] && r->x[0] + i < 16; i++) memcpy(&st.vbuf[r->x[0] + i], (uint8_t *)x + i * 16, 16);
+            if (r->x[0] < 16) nvn_bind_ranges(&st.vbuf[r->x[0]], x, r->x[1] < 16 - r->x[0] ? r->x[1] : 16 - r->x[0], "vertex", 0, r->x[0]);
             vbuf_gen++;
             break;
         case CMD_BIND_UNIFORM_BUFFERS:
-            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 18 && r->x[0] < 6; i++)
-                memcpy(&st.ubuf[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 16, 16);
+            if (r->x[0] < 6 && r->x[1] < 18)
+                nvn_bind_ranges(&st.ubuf[r->x[0]][r->x[1]], x, r->x[2] < 18 - r->x[1] ? r->x[2] : 18 - r->x[1], "constant", r->x[0], r->x[1]);
             if (r->x[0] < 6) ubuf_gen[r->x[0]]++;
             if (g_debug_frame && getenv("SAVAGEWIND_LOG_BINDS")) {
                 LOG("[bind] ubuf stage %llu slots %llu+%llu:", (unsigned long long)r->x[0], (unsigned long long)r->x[1],
@@ -11279,8 +11285,8 @@ static void exec_list(uint64_t handle, int depth) {
             }
             break;
         case CMD_BIND_STORAGE_BUFFERS:
-            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 16 && r->x[0] < 6; i++)
-                memcpy(&st.sbuf[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 16, 16);
+            if (r->x[0] < 6 && r->x[1] < 16)
+                nvn_bind_ranges(&st.sbuf[r->x[0]][r->x[1]], x, r->x[2] < 16 - r->x[1] ? r->x[2] : 16 - r->x[1], "storage", r->x[0], r->x[1]);
             break;
         case CMD_BIND_TEXTURES:
             for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 32 && r->x[0] < 6; i++)

@@ -129,17 +129,20 @@ static bool ui_pane_scope(Cpu *c, void (*native)(Cpu *), unsigned scope) {
 //   out. The capture holds the middle 16:9 part of a wider window (hud_scale.h hud_capture_crop), so its band has to stay
 //   there: stretched over the window as a full-width pane, it put the background 1/3 larger at both sides on a 21:9
 //   window, with an edge above and below it, and left the list's end cut instead of faded (#1552).
+//   The list to buy from has its own two, a band 480 wide over the screen's height: on a taller window they were
+//   stretched to the window's height, a strip of enlarged background behind the list (#1551).
 // - The row of buttons at the bottom (N_Align_00) sits under the shopkeeper's words. On a taller window HUD at edges
 //   takes the conversation to the window's bottom, and it covered the row: the row goes with it.
-static unsigned ui_shop_part(const char *name) {
+static unsigned ui_shop_part(uint64_t pane) {
     if (layout_kind != UI_LAYOUT_DIALOGUE) return 0;
-    if (ui_pane_is(name, "P_CaptureMask_00"))
-        return screen_is_named(layout_screen, "ShopBtnList20_00") ? UI_LAYOUT_DIALOGUE | HUD_LIST_MASK : 0;
-    if (ui_pane_is(name, "N_Align_00") &&
-        (screen_is_named(layout_screen, "ShopBtnList5_00") || screen_is_named(layout_screen, "ShopBtnList15_00") ||
-         screen_is_named(layout_screen, "ShopBtnList20_00") || screen_is_named(layout_screen, "ShopHorse_00")))
-        return UI_LAYOUT_TALK;
-    return 0;
+    const char *name = (const char *)(uintptr_t)(pane + 0xb8);
+    bool mask = ui_pane_is(name, "P_CaptureMask_00") || ui_pane_is(name, "P_CaptureMask_01"), row = ui_pane_is(name, "N_Align_00");
+    if (!mask && !row) return 0;
+    if (!screen_is_named(layout_screen, "ShopBtnList5_00") && !screen_is_named(layout_screen, "ShopBtnList15_00") &&
+        !screen_is_named(layout_screen, "ShopBtnList20_00") && !screen_is_named(layout_screen, "ShopHorse_00")) return 0;
+    if (mask) return UI_LAYOUT_DIALOGUE | HUD_LIST_MASK;
+    // (the price in each row of the list to buy from has the same name: the buttons' row is the one at the bottom)
+    return ((const float *)(uintptr_t)(pane + 0x70))[7] < -240 ? UI_LAYOUT_TALK : 0;
 }
 
 // The scope's frame (#1189): MainScreen_00's walls above and below it (P_WallU_00, P_WallD_00, drawn only while the
@@ -386,7 +389,7 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
         if (drawn >= 0) return drawn;
     }
     if (!pane_draw_depth && native && ui_range(pane, 0xf8)) {
-        unsigned part = ui_shop_part((const char *)(uintptr_t)(pane + 0xb8));
+        unsigned part = ui_shop_part(pane);
         if (part && ui_pane_scope(c, native, part)) return true;
     }
     bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud ||

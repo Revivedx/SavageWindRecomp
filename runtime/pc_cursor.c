@@ -109,7 +109,12 @@ static bool enabled(void) {
 }
 bool pc_cursor_enabled(void) { return enabled(); }
 extern bool menu_cursor_free(void);
-bool pc_cursor_active(void) { return enabled() && active && (focused || pointer_test()) && !menu_cursor_free(); }
+// Savage Wind's own menu, console or size list over a game menu has the mouse: the game's buttons below it lit up and
+// sounded as the pointer passed over them (#1710).
+extern bool menu_input_captured(void);
+bool pc_cursor_active(void) {
+    return enabled() && active && (focused || pointer_test()) && !menu_cursor_free() && !menu_input_captured();
+}
 bool pc_cursor_preview_active(void) { return pc_cursor_active()&&preview_available; }
 bool pc_cursor_map_navigation(void) { return pc_cursor_active() && map_canvas_active && !pointer_gamepad_input; }
 bool pc_cursor_sensor_active(void) { return pc_cursor_map_navigation(); }
