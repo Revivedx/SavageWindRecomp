@@ -367,7 +367,9 @@ bool pc_cursor_event(const SDL_Event *e) {
     }
     // Native Options captures game buttons, so input_buttons_now() may be
     // zero even while a navigation key is down. Track the real SDL source.
-    if(e->type==SDL_EVENT_KEY_DOWN||pad_input) {
+    // (not a held key's repeats: Tab held since it opened the menu hid the pointer again at each one, and the moving
+    // mouse showed it, over and over, #1691)
+    if((e->type==SDL_EVENT_KEY_DOWN&&!e->key.repeat)||pad_input) {
         pointer_keyboard_input=true;hover_until=0;
     }
     if((e->type==SDL_EVENT_MOUSE_MOTION&&(e->motion.xrel!=0||e->motion.yrel!=0))||

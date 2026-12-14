@@ -479,10 +479,33 @@ static uint64_t aim_cam_lr(void) {
     return lr;
 }
 
+// The cameras that aim (the bow, its zoom and the scope; an item or a rune; the one at 0x7000c12824) turn by the
+// gyroscope only while the stick reads exactly 0, as it does at rest on the console. A controller's stick never does with
+// a small dead zone (Controls > Stick dead zone 0): motion aiming was dead then (#1712). Their return addresses after the
+// stick input, in 1.9.0, taken only when the code there compares the stick's two values with 0.
+static uint64_t g_stick_lr;  // (the camera whose stick input is being worked out: game thread)
+static bool gyro_cam(uint64_t lr) {
+    static uint64_t known[3];
+    static bool checked;
+    if (!checked) {
+        checked = true;
+        static const struct { uint64_t at; uint32_t first; } k[3] = {
+            {0x7000bf0a44ull, 0xbd4053e0u}, {0x7000bf2af8ull, 0xbd405be0u}, {0x7000c12824ull, 0xbc5f83a0u}};
+        int n = 0;
+        for (int i = 0; i < 3 && g_game_version && !strcmp(g_game_version, "1.9.0"); i++) {
+            const volatile uint32_t *w = (const volatile uint32_t *)(uintptr_t)k[i].at;
+            if (w[0] == k[i].first && w[1] == 0x1e202008u) known[i] = k[i].at, n++;
+        }
+        LOG("[motion] aiming cameras found: %d of 3 (a resting stick's noise leaves them to the gyroscope)\n", n);
+    }
+    return lr && (lr == known[0] || lr == known[1] || lr == known[2]);
+}
+
 // tools/patches.py _cam_stick: the camera's stick input (two floats at out) when the mouse gives it; 0: the stick's
 int rt_cam_stick(uint64_t out, uint64_t lr) {
     cam_read_ns = plat_now_ns();
     cam_caller(lr, cam_read_ns);
+    g_stick_lr = lr;
     bool mouse = cam_mouse && cam_native_on();
     if (cam_log_left()) {
         const float *p = (const float *)(uintptr_t)out;  // (CameraChase's main update: radius, pitch, yaw after it)
@@ -530,8 +553,10 @@ void rt_cam_reverse(int axis, int on) {
 // tools/patches.py _cam_stick_end: the stick's value for the camera, as the game worked it out (the mouse's doesn't come
 // here). Controls > Controller camera speed: faster than the game's top speed, as it scales the value past full tilt.
 void rt_cam_stick_end(uint64_t out) {
-    if (!g_settings.stick_cam_on) return;
     float *v = (float *)(uintptr_t)out;
+    // (under this the aiming cameras hardly turn, if at all: AIM_MIN_INPUT)
+    if (v[0] * v[0] + v[1] * v[1] < AIM_MIN_INPUT * AIM_MIN_INPUT && gyro_cam(g_stick_lr)) v[0] = v[1] = 0;
+    if (!g_settings.stick_cam_on) return;
     v[0] *= g_settings.stick_cam_x / 100.0f, v[1] *= g_settings.stick_cam_y / 100.0f;
 }
 

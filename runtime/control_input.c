@@ -242,7 +242,8 @@ void control_input_apply(uint64_t *b, int32_t *lx, int32_t *ly, int32_t *rx, int
     // window's events, still cancel it). Moving him during a run flew him off on his own, and the way back left him
     // lying on the ground, then Game Over (#1330).
     if (bench_active()) {
-        *b = 0;
+        extern bool bench_taps_a(void);  // (a talk the route's place started, #1711)
+        *b = bench_taps_a() ? 1u : 0;
         if (lx) *lx = *ly = 0;
         if (rx) *rx = *ry = 0;
         control_fly_input(b, lx, ly);
