@@ -49,7 +49,9 @@ jobs:
       - name: Checksum
         run: |
           cd build/dist
-          for f in *.dmg; do shasum -a 256 "$f" > "$f.sha256"; done
+          # (GitHub stores a release asset's spaces as dots: name the image that way here, or its .sha256 names a file
+          # nobody downloads and `shasum -c` fails)
+          for f in *.dmg; do g="${f// /.}"; [ "$f" = "$g" ] || mv "$f" "$g"; shasum -a 256 "$g" > "$g.sha256"; done
           ls -l
       - uses: actions/upload-artifact@v7
         with:
