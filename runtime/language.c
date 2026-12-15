@@ -12,6 +12,8 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "game_sites.h"
+#include "mods.h"
 #include "paths.h"
 #include "platform.h"
 #include "settings.h"
@@ -37,27 +39,39 @@ const TextLanguage g_text_languages[] = {
     // (the switch's own codes, as the game compares them: it has zh-Hans / zh-Hant in its table, not zh-CN / zh-TW)
     {"Chinese (Simplified)", "zh-Hans", "CNzh"},
     {"Chinese (Traditional)", "zh-Hant", "TWzh"},
-    {"Thai", "th", "THth"},  // (1.9.0 on: language_text_count; last, so the others keep their place)
+    {"Thai", "th", "THth"},
+    [TEXT_ARABIC] = {"Arabic", "en-US", "USen"},  // Arabic RomFS translation, same game locale as US English
 };
 const int g_ntext_languages = sizeof g_text_languages / sizeof g_text_languages[0];
 
-// Thai came with 1.9.0 (Pack/Bootup_THth.pack and its fonts; the game takes the LanguageCode "th"): offered when the
-// game files have it. On 1.8.2 a Thai setting is kept but reads as Auto.
-// (every menu text asks, through language_text_code: a stat a call was hundreds a frame with the overlay up; the answer
-// is looked at again at most once a second, as a setup may extract the pack meanwhile)
-static bool has_thai(void) {
-    static bool have;
+// Only offer the translation on 1.9.0 with the matching pack, bitmap fonts and size table.
+// The menus query this every frame. Recheck once a second while files are being installed.
+static bool pack_file(const char *path) {
+    struct stat st;
+    return !stat(path, &st) && S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
+static int text_count(bool refresh) {
+    static int count;
     static uint64_t checked_ns;
     uint64_t now = plat_now_ns();
-    if (checked_ns && now - checked_ns < 1000000000ull) return have;
+    if (!refresh && checked_ns && now - checked_ns < 1000000000ull) return count;
     checked_ns = now;
     char p[1200];
     struct stat st;
-    have = rt_game_path("romfs/Pack/Bootup_THth.pack", p, sizeof p) && stat(p, &st) == 0;
-    return have;
+    int available = TEXT_ARABIC - 1;
+    if (rt_game_path("romfs/Pack/Bootup_THth.pack", p, sizeof p) && stat(p, &st) == 0) {
+        available++;  // Thai
+        if (pack_file(ARABIC_ROMFS "/Pack/Bootup_USen.pack") &&
+            pack_file(ARABIC_ROMFS "/Font/Font_US.sbfarc") &&
+            pack_file(ARABIC_ROMFS "/System/Resource/ResourceSizeTable.product.srsizetable"))
+            available++;
+    }
+    count = available;
+    return count;
 }
 
-int language_text_count(void) { return has_thai() ? g_ntext_languages : g_ntext_languages - 1; }
+int language_text_count(void) { return text_count(false); }
 
 int language_text_index(void) {
     int i = g_settings.text_language;
@@ -151,7 +165,17 @@ const char *language_menu_code(void) {
 }
 
 static int booted_text = -1, booted_voice = -1;
-void language_booted(void) { booted_text = g_settings.text_language, booted_voice = g_settings.voice_language; }
+static int arabic;
+void language_booted(void) {
+    booted_text = g_settings.text_language;
+    booted_voice = g_settings.voice_language;
+    // The generator emits the seven sites together. A library without them must keep stock USen.
+    arabic = booted_text == TEXT_ARABIC && g_site.arabic_reader && text_count(true) > TEXT_ARABIC &&
+             mods_session_language(ARABIC_ROMFS, "Arabic");
+}
+
+// Keep the writer consistent with the loaded resources until the next boot.
+int language_arabic(void) { return arabic; }
 int language_pending(void) {
     return booted_text >= 0 && (booted_text != g_settings.text_language || booted_voice != g_settings.voice_language);
 }

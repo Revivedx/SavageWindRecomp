@@ -1966,7 +1966,26 @@ def _camera_leave(gen, a):
             f'  /* {a:#x}: ldr x0, [x8] (Camera::leave: clear pending crouch state) */')
 
 
+def _arabic_reader(gen, a):
+    assert _word(gen, a) == 0xf9400009
+    return ('{ extern int rt_arabic_reader(Cpu *); if (rt_arabic_reader(c)) return; '
+            'c->x[9] = LD64(c->x[0]); }')
+
+
+def _arabic_layouter(gen, a):
+    # The glyph-array path bypasses the character reader. Use the writer path for Arabic panes.
+    assert _word(gen, a) == 0xf900b2c8
+    return '{ extern int language_arabic(void); ST64(c->x[22] + 0x160, language_arabic() ? 0 : c->x[8]); }'
+
+
 PATCHES = {
+    'arabic_reader': _arabic_reader,
+    'arabic_layouter': _arabic_layouter,
+    'arabic_print': lambda g, a: _replace_call(g, a, 0x94000030, 'rt_arabic_print'),
+    'arabic_lines': lambda g, a: _replace_call(g, a, 0x9400000e, 'rt_arabic_print'),
+    'arabic_glyph': lambda g, a: _replace_call(g, a, 0x94000451, 'rt_arabic_glyph'),
+    'arabic_begin': lambda g, a: _replace_call(g, a, 0x97ffb9d0, 'rt_arabic_begin'),
+    'arabic_end': lambda g, a: _replace_call(g, a, 0x97ffb9ab, 'rt_arabic_end'),
     'silent_link': _silent_link,
     'enemy_hp_numbers': _enemy_hp_numbers,
     'hero_soul_wind': _hero_soul_wind,
