@@ -278,6 +278,28 @@ static void log_gen_tail(const char *path, int exit_code) {
     for (int i = 0; i < n; i++) LOG("[gamebuild]   | %s\n", line[i]);
 }
 
+// The compiler itself died, the code being fine: no message at all, or clang's own words for a crash and then its stack
+// (#1718: "clang frontend command failed due to signal", after 12 minutes with 12 of them at once). Its first lines say
+// why ("LLVM ERROR: out of memory"); the stack after them fills the log's tail.
+static bool compiler_crashed(const char *path, char *first, size_t n) {
+    first[0] = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return true;
+    char line[1024];
+    bool any = false, crash = false;
+    while (!crash && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!line[0]) continue;
+        any = true;
+        if (strstr(line, "error: ") && !strstr(line, "command failed") && !strstr(line, "unable to execute")) break;
+        if (!first[0]) snprintf(first, n, "%s", line);
+        crash = strstr(line, "PLEASE submit a bug report") || strstr(line, "PLEASE ATTACH") || strstr(line, "LLVM ERROR") ||
+                strstr(line, "out of memory") || strstr(line, "command failed due to signal") || strstr(line, "Stack dump:");
+    }
+    fclose(f);
+    return crash || !any;
+}
+
 // ------------------------------------------------------------------ compiling
 typedef struct {
     char src[1100], obj[1100], log[1100];
@@ -649,13 +671,15 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         snprintf(why, why_size, "the game code builder is missing from this copy of Savage Wind");
         return false;
     }
+    const char *code_dir = rt_game_code_dir(game_dir);  // (the library's folder, and the build's work in it)
+    mkdir(code_dir, 0755);
     char work[1100], lib[1100], tmp[1100];
-    snprintf(work, sizeof work, "%s" SEP ".gamebuild", game_dir);
-    snprintf(lib, sizeof lib, "%s" SEP "%s", game_dir, GAMELIB_NAME);
+    snprintf(work, sizeof work, "%s" SEP ".gamebuild", code_dir);
+    snprintf(lib, sizeof lib, "%s" SEP "%s", code_dir, GAMELIB_NAME);
     snprintf(tmp, sizeof tmp, "%s" SEP "%s.tmp", work, GAMELIB_NAME);
-    rt_remove_game_file(game_dir, ".gamebuild");
-    rt_remove_game_file(game_dir, GAMELIB_NAME);
-    rt_remove_game_file(game_dir, GAMELIB_NAME ".id");
+    rt_remove_game_file(code_dir, ".gamebuild");
+    rt_remove_game_file(code_dir, GAMELIB_NAME);
+    rt_remove_game_file(code_dir, GAMELIB_NAME ".id");
     mkdir(work, 0755);
     if (t.zig) {  // its caches in the work folder too (deleted below), not ~/.cache: hundreds of MB, used once
         char zc[1200];
@@ -730,9 +754,9 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     int next = 0, jobs = o->jobs < 1 ? 1 : o->jobs > 64 ? 64 : o->jobs;
     struct { PlatProc p; int unit; } run[64];
     int nrun = 0;
-    // A compile that ended with no message (the compiler itself crashed: out of memory with many at once, a scanner
-    // holding a file) is done again once, with half as many compiles at once from then on (#1023)
-    enum { MAX_RETRIES = 4 };
+    // A compile whose compiler crashed (compiler_crashed: out of memory with many at once, a scanner holding a file) is
+    // done again once, with half as many compiles at once from then on (#1023, #1718)
+    enum { MAX_RETRIES = 8 };
     int retry[MAX_RETRIES], tried[MAX_RETRIES], nretry = 0, ntried = 0;
     unsigned long long done_bytes = 0;
     double shown = 0;
@@ -809,19 +833,25 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
             if (r != 0) {
                 char last[300];
                 log_tail(u->log, last, sizeof last);
-                bool again = !last[0] && ntried < MAX_RETRIES;
+                char first[300];
+                const bool crashed = compiler_crashed(u->log, first, sizeof first);
+                bool again = crashed && ntried < MAX_RETRIES;
                 for (int i = 0; again && i < ntried; i++) again = tried[i] != run[k].unit;
                 if (again) {
                     jobs = jobs > 1 ? jobs / 2 : 1;
-                    LOG("[gamebuild] compiling %s ended with no message (exit status %d): once more, %d at once from now\n",
-                        u->src, r, jobs);
+                    LOG("[gamebuild] compiling %s: the compiler crashed (exit status %d, %s): once more, %d at once from now\n",
+                        u->src, r, first[0] ? first : "no message", jobs);
                     tried[ntried++] = retry[nretry++] = run[k].unit;
                     run[k--] = run[--nrun];
                     continue;
                 }
                 LOG("[gamebuild] compiling %s failed: %s\n", u->src, last);
                 log_gen_tail(u->log, r);  // (the compiler's errors: its last line is only "1 error generated", #123)
-                snprintf(why, why_size, "the game code didn't compile: %s", last);
+                if (crashed) {
+                    LOG("[gamebuild]   its first line: %s\n", first[0] ? first : "none");
+                    snprintf(why, why_size, "the compiler crashed twice on the same file: usually too little free memory, "
+                             "an antivirus in its way, or an unstable overclock");
+                } else snprintf(why, why_size, "the game code didn't compile: %s", last);
                 ok = false;
             }
             if (r == 0 && run[k].unit > 0 && gc_seed) gc_store(u);
@@ -866,7 +896,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     }
     gc_finish(ok, units.n);
     free(units.u);
-    rt_remove_game_file(game_dir, ".gamebuild");  // the C, the objects, the logs
+    rt_remove_game_file(code_dir, ".gamebuild");  // the C, the objects, the logs
     LOG("[gamebuild] %s in %.0fs\n", ok ? "done" : "failed", (double)(plat_now_ns() - t0) / 1e9);
     if (ok && o->progress) o->progress(1, "Finishing...");
     return ok;

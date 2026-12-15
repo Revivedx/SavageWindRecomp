@@ -140,12 +140,13 @@ static void label(Paint *p, const char *s, float cx, float cy, float h, uint8_t 
 }
 
 // The palette of the originals
-enum { OUTLINE = 135, BODY = 193, BEZEL = 103, SCREEN = 5, DARK = 13, BUTTON = 29, CAP = 55, PAD = 172, MARK = 150, GRIP = 158 };
+enum { OUTLINE = 135, BODY = 193, BEZEL = 103, SCREEN = 5, DARK = 13, BUTTON = 29, CAP = 55, PAD = 172, MARK = 150 };
 
 // The body: its pieces as one shape, their joins rounded `k` texels (a controller's grips flow into it), less `cut`
 // (the arch between a controller's grips; NULL: none), its edges rounded too; the outline colour, then the body 3 in,
-// in GRIP where it is inside one of the `ntone` shapes `tone` (a controller's darker grips, up to the outline)
-static void body_tone(Paint *p, const Shape *parts, int n, float k, const Shape *cut, const Shape *tone, int ntone) {
+// in `shade` where it is inside one of the `ntone` shapes `tone` (a controller's band, up to the outline)
+static void body_tone(Paint *p, const Shape *parts, int n, float k, const Shape *cut, const Shape *tone, int ntone,
+                      uint8_t shade) {
     for (uint32_t y = 0; y < p->h; y++)
         for (uint32_t x = 0; x < p->w; x++) {
             float d = 1e9f, px = x + 0.5f, py = y + 0.5f;
@@ -165,7 +166,7 @@ static void body_tone(Paint *p, const Shape *parts, int n, float k, const Shape 
             float in = clampf(0.5f - (d + 3), 0, 1), fill = BODY;
             for (int i = 0; i < ntone; i++) {
                 float g = clampf(0.5f - sd(&tone[i], px, py), 0, 1);
-                fill = fill * (1 - g) + GRIP * g;
+                fill = fill * (1 - g) + shade * g;
             }
             uint8_t *t = p->lin + (uint64_t)y * p->row + x * 2;
             float a0 = t[1] / 255.0f, a = c + a0 * (1 - c), l = OUTLINE * (1 - in) + fill * in;
@@ -173,7 +174,7 @@ static void body_tone(Paint *p, const Shape *parts, int n, float k, const Shape 
             t[1] = (uint8_t)lroundf(a * 255);
         }
 }
-static void body_k(Paint *p, const Shape *parts, int n, float k) { body_tone(p, parts, n, k, NULL, NULL, 0); }
+static void body_k(Paint *p, const Shape *parts, int n, float k) { body_tone(p, parts, n, k, NULL, NULL, 0, 0); }
 static void body(Paint *p, const Shape *parts, int n) { body_k(p, parts, n, 0); }
 
 static void stick(Paint *p, float x, float y) {
@@ -287,15 +288,16 @@ static void pad_stick(Paint *p, float x, float y, float r) {
 // at the top centre, View and Menu below it, Share under them; the bumpers over the top edge
 static void xbox_drawn(Paint *p) {
     // (an Xbox One / Series controller is 153 x 102 mm from the front: the photo's positions, its width to that)
-    paint(p, box(176, 12, 40, 10, 9), DARK), paint(p, box(400, 12, 40, 10, 9), DARK);  // the bumpers, behind
+    // Its shape: narrow shoulders, the grips spread outwards down to well apart, a nearly flat edge between them; its
+    // black band along the top, from bumper to bumper and down around the guide button
+    paint(p, box(182, 14, 48, 10, 9), DARK), paint(p, box(394, 14, 48, 10, 9), DARK);  // the bumpers, behind
     const Shape parts[] = {
-        box(288, 130, 182, 122, 78),
-        circle(140, 125, 48), circle(436, 125, 48),                // the shoulders' widest
-        seg(150, 150, 172, 238, 42), seg(426, 150, 404, 238, 42),  // the grips
+        box(288, 102, 128, 86, 44),
+        circle(168, 72, 50), circle(408, 72, 50),                  // the shoulders
+        seg(153, 130, 144, 208, 40), seg(423, 130, 432, 208, 40),  // the grips
     };
-    const Shape arch = ellipse(288, 283, 82, 88);                  // between the grips
-    const Shape grips[] = {circle(118, 300, 128), circle(458, 300, 128)};  // (their darker outer part)
-    body_tone(p, parts, 5, 34, &arch, grips, 2);
+    const Shape band[] = {box(288, 4, 100, 19, 4), ellipse(288, 18, 70, 44)};
+    body_tone(p, parts, 5, 46, NULL, band, 2, BUTTON);
     paint(p, circle(180, 86, 27), OUTLINE), paint(p, circle(180, 86, 25.5f), BODY);      // the sticks' and d-pad's rims
     paint(p, circle(340, 142, 27), OUTLINE), paint(p, circle(340, 142, 25.5f), BODY);
     paint(p, circle(234, 148, 25), OUTLINE), paint(p, circle(234, 148, 23.5f), BODY);
@@ -307,7 +309,7 @@ static void xbox_drawn(Paint *p) {
     face_button_r(p, 375, 86, "X", 10.5f);
     face_button_r(p, 429, 86, "B", 10.5f);
     face_button_r(p, 402, 113, "A", 10.5f);
-    paint(p, circle(288, 41, 13), CAP), paint(p, circle(288, 41, 11), BUTTON);          // the guide button (plain: no logo)
+    paint(p, circle(288, 41, 13.5f), CAP), paint(p, circle(288, 41, 11.5f), BODY);      // the guide button (plain: no logo)
     paint(p, circle(257, 81, 6.5f), BUTTON), paint(p, circle(319, 81, 6.5f), BUTTON);   // View, Menu
     paint_ring(p, box(255.5f, 79.5f, 2, 1.6f, 0.4f), 0.8f, MARK), paint_ring(p, box(258.5f, 82.5f, 2, 1.6f, 0.4f), 0.8f, MARK);
     for (int i = -1; i <= 1; i++) paint(p, seg(316, 81 + i * 2.2f, 322, 81 + i * 2.2f, 0.55f), MARK);

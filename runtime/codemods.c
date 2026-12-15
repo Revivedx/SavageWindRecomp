@@ -317,7 +317,7 @@ int codemods_enter(Cpu *c, uint64_t addr) {
     for (int i = 0, n = nhooks; i < n; i++)
         if (hooks[i].addr == addr) {
             c->pc = hooks[i].target;
-            rt_dispatch(c);
+            RT_DISPATCH(c);
             return 1;
         }
     return 0;

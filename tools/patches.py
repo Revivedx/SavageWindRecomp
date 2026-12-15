@@ -229,9 +229,7 @@ def _replace_card_action(gen, a):
 
 
 def _replace_target(gen, a):
-    # The interaction target's query, past its null check: stp x29, x30, [sp, #-0x20]!
-    return _replace_gate(gen, a, 0xa9be7bfd, 'rt_quick_replace_target',
-                         'ST64(c->sp - 0x20, c->x[29]); ST64(c->sp - 0x18, c->x[30]); c->sp -= 0x20;')
+    return _replace_gate(gen, a, _sub_sp(0x50), 'rt_quick_replace_target', 'c->sp -= 0x50;')
 
 
 def _replace_pane(gen, a):
@@ -1032,6 +1030,21 @@ def _persp_unproject_x(gen, a):
             f'  /* {a:#x}: ldp s2, s3, [x0, #0xac] (screen to camera: tan(fovy / 2), aspect) */')
 
 
+# Two views the game makes every frame from its camera's (1.9.0 0x70010bb1c8), in one projection on its stack: the
+# camera's near and far, a wider angle and half its aspect. That aspect comes from the camera as widened, so they are
+# never widened themselves; on a 32:9 window half of it is 16:9 and they were taken for the world's camera (#1244).
+# From the projection's constructor to its destructor the runtime leaves them alone (runtime/nvn/output_scale.c
+# rt_persp_own).
+
+def _persp_own(on):
+    def patch(gen, a):
+        assert _word(gen, a) == 0x910b43e0, hex(_word(gen, a))  # add x0, sp, #0x2d0
+        return ('{ extern void rt_persp_own(uint64_t, int); c->x[0] = c->sp + 0x2d0; '
+                f'rt_persp_own(c->x[0], {on}); }}'
+                f'  /* {a:#x}: add x0, sp, #0x2d0 (a view with its own shape, {"made" if on else "gone"}) */')
+    return patch
+
+
 # The mouse camera (runtime/hle/input.c). Every camera action (CameraChase, CameraAiming, CameraHorse...) reads the
 # right stick through one function (1.9.0 0x7000d57fe0), which applies a dead zone, squares the tilt (v |v|) and
 # keeps it in the unit circle; the chase-like ones (CameraChase, CameraShieldSurfing, CameraWakeboard) square the
@@ -1248,6 +1261,29 @@ def _placement_pool_take(gen, a):
             f'  /* {a:#x}: ldrb w8, [x0, #0xa] (placement: its entry in the placed object pool) */')
 
 
+# The room for the placed objects in range. Every frame the placement manager lists them in the order of its map cells,
+# not by distance, into arrays made with the field: every object in range (4096), and those made as actors (1500). Its
+# MassRenderer, which draws every placed model whose actor isn't made, takes the first 3400 of the first list. What
+# doesn't fit is left out without a word, near Link or not: rocks, houses and walls by Link went missing with a longer
+# Video > Draw distance (#1556). runtime/draw_distance.c rt_placement_cap gives them more room.
+
+def _placement_cap(word, reg, size):
+    def patch(gen, a):
+        assert _word(gen, a) == word, hex(_word(gen, a))
+        return (f'{{ extern uint32_t rt_placement_cap(uint32_t); c->x[{reg}] = rt_placement_cap({size:#x}); }}'
+                f'  /* {a:#x}: mov {reg}, #{size:#x} (placement: room for the objects in range) */')
+    return patch
+
+
+def _placement_pool_size(gen, a):
+    # the entries of the map's pool of placed objects: a dungeon's 4096 filled at 1.5x in the Final Trial, which also
+    # places Hyrule's far models, and the placements past it were skipped (_placement_pool_take)
+    assert _word(gen, a) == 0xb85fc3a2, hex(_word(gen, a))  # ldur w2, [x29, #-4]
+    return ('{ extern uint32_t rt_placement_pool_size(uint32_t); '
+            'c->x[2] = rt_placement_pool_size(LD32(c->x[29] - 4)); }'
+            f'  /* {a:#x}: ldur w2, [x29, #-4] (placement: room in the pool of placed objects) */')
+
+
 def _traverse_scale_default(gen, a):
     assert _word(gen, a) == 0x1e2e1001, hex(_word(gen, a))  # fmov s1, #1.0
     return ('{ extern uint32_t rt_traverse_scale(uint32_t, uint32_t); '
@@ -1406,6 +1442,33 @@ def _game_starter_pack_title(gen, a):
     assert _word(gen, a) == 0x52a02809, hex(_word(gen, a))  # mov w9, #0x1400000
     return ('{ extern uint64_t rt_game_resource_heap(uint32_t, int); c->x[9] = rt_game_resource_heap(0x1400000, 3); }'
             f'  /* {a:#x}: mov w9, #0x1400000 (StarterPackMgr at the title) */')
+
+
+# The save manager's buffer for game_data.sav (1 MB) and its heap (3 MB), one register with both (1.9.0 0x700112b228).
+# The game's own save takes all but 21 KB of the buffer: with a mod that adds game data (a 1000 item pouch) the save did
+# not fit and the game stopped saving without a word (SWMMPlus #22, #24). 1.5 and 4 MB, the sizes that mod's own patch for
+# the console uses. Always, not only with such a mod: without the room, a save made with it starts a new game once the
+# mod is off. The game's own save is the same file as before.
+
+def _game_save_buffer(gen, a):
+    assert _word(gen, a) == 0xf2e00209, hex(_word(gen, a))  # movk x9, #0x10, lsl #48 (after mov x9, #0x300000)
+    return f'c->x[9] = 0x18000000400000ull;  /* {a:#x}: movk x9, #0x10, lsl #48 */'
+
+
+# The texture streamer's buffer (30 MB, 1.9.0 0x700156087c) and DungeonPackMgr's heap (0x7000d0389c), made in it as a
+# shrine loads: a mod's bigger Pack/Dungeon*.pack never loaded. The buffer is made bigger and only that heap uses the
+# extra (runtime/kernel.c rt_game_shrine_room; nothing when the packs fit).
+
+def _game_shrine_buffer(gen, a):
+    assert _word(gen, a) == 0x72a03c00, hex(_word(gen, a))  # movk w0, #0x1e0, lsl #16 (after mov w0, #0x1000)
+    return ('{ extern uint64_t rt_game_shrine_room(uint64_t); c->x[0] = rt_game_shrine_room(0x1e01000); }'
+            f'  /* {a:#x}: movk w0, #0x1e0, lsl #16 */')
+
+
+def _game_shrine_heap(gen, a):
+    assert _word(gen, a) == 0x8b080121, hex(_word(gen, a))  # add x1, x9, x8
+    return ('{ extern uint64_t rt_game_shrine_room(uint64_t); c->x[1] = rt_game_shrine_room(c->x[9] + c->x[8]); }'
+            f'  /* {a:#x}: add x1, x9, x8 (DungeonPackMgr) */')
 
 
 # The GPU memory pool the models' textures load into (1.9.0 0x700127b6e0: 500 MB, or 400 MB in the mode the csel
@@ -2047,6 +2110,8 @@ PATCHES = {
     'persp_matrix_offset': _persp_matrix_offset,
     'persp_unproject_y': _persp_unproject_y,
     'persp_unproject_x': _persp_unproject_x,
+    'persp_own_begin': _persp_own(1),
+    'persp_own_end': _persp_own(0),
     'proj_update': _proj_update,
     'frustum_lr0': _frustum_load(0x2d550001, (1, 0), 'lr'),
     'frustum_lr1': _frustum_load(0x2d550c02, (2, 3), 'lr'),
@@ -2066,6 +2131,12 @@ PATCHES = {
     'traverse_scale_default': _traverse_scale_default,
     'traverse_entry': _traverse_entry,
     'placement_pool_take': _placement_pool_take,
+    'placement_list_a': _placement_cap(0x52820001, 1, 0x1000),          # mov w1, #0x1000
+    'placement_list_b': _placement_cap(0x52820001, 1, 0x1000),          # mov w1, #0x1000
+    'placement_list_made': _placement_cap(0x5280bb9a, 26, 0x5dc),       # mov w26, #0x5dc
+    'placement_mass_units': _placement_cap(0xd281a908, 8, 0xd48),       # mov x8, #0xd48 (a movk adds the type count)
+    'placement_mass_heap': _placement_cap(0x52a02808, 8, 0x1400000),    # mov w8, #0x1400000
+    'placement_pool_size': _placement_pool_size,
     'pouch_item_get_one': _pouch_item_get_one,
     'grass_range': _grass_range,
     'grass_fade_blades': _grass_fade(27, 0x240),
@@ -2089,6 +2160,9 @@ PATCHES = {
     'game_resource_l': _game_resource_heap(0xb940ca88, 0xc8, 1),   # ldr w8, [x20, #0xc8]
     'game_starter_pack': _game_starter_pack,
     'game_starter_pack_title': _game_starter_pack_title,
+    'game_save_buffer': _game_save_buffer,
+    'game_shrine_buffer': _game_shrine_buffer,
+    'game_shrine_heap': _game_shrine_heap,
     'game_ui_heap': _game_heap_pick(0x52a03800, 0, 0x1c00000, 0x3600000),        # mov w0, #0x1c00000
     'game_ui_heap_b': _game_heap_pick(0x52a03600, 0, 0x1b00000, 0x3600000),      # mov w0, #0x1b00000
     'game_havok_heap': _game_heap_pick(0x52a05a03, 3, 0x2d00000, 0x3780000),     # mov w3, #0x2d00000

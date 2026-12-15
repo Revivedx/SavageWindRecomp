@@ -76,6 +76,15 @@ bool gfc_table_info(const char *version, unsigned counts[3]) {
     return true;
 }
 
+bool gfc_entry(const char *version, int section, const char *path, unsigned *index, uint32_t *size) {
+    Section sec[SECTIONS];
+    if (section < 0 || section >= SECTIONS || !table(version, sec)) return false;
+    long at = find(&sec[section], gfc_path_hash(path));
+    if (at < 0) return false;
+    *index = (unsigned)at, *size = entry(&sec[section], (unsigned)at).size;
+    return true;
+}
+
 typedef struct {
     char *rel;        // relative to root ("romfs/Pack/Bootup.pack")
     uint64_t size;
@@ -154,8 +163,54 @@ static void *worker(void *arg) {
 
 static int by_rel(const void *a, const void *b) { return strcmp(((const File *)a)->rel, ((const File *)b)->rel); }
 
+// Every file with a problem, to the log and the caller; skip: characters of rel left out, "romfs/" in their place
+static GfcResult report(const Files *files, size_t skip, char *path, size_t cap, GfcEach each, void *ctx) {
+    GfcResult r = GFC_OK;
+    unsigned problems = 0;
+    for (size_t i = 0; i < files->n; i++) {
+        const File *f = &files->f[i];
+        if (f->result == GFC_OK) continue;
+        char rel[4200];
+        snprintf(rel, sizeof rel, "%s%s", skip ? "romfs/" : "", f->rel + skip);
+        if (r == GFC_OK) {
+            r = f->result;
+            if (path && cap) snprintf(path, cap, "%s", rel);
+        }
+        if (each) each(ctx, f->result, rel);
+        if (problems++ < 200)  // (a whole mod or another version's files: the count says the rest)
+            fprintf(stderr, "[launcher] game files: %s %s\n", rel, f->result == GFC_EXTRA ? "isn't the game's" :
+                    f->result == GFC_DAMAGED ? "is damaged" : "can't be read");
+    }
+    if (problems > 1) fprintf(stderr, "[launcher] game files: %u with a problem\n", problems);
+    return r;
+}
+
+GfcResult gfc_check_sizes(const char *romfs, const char *version, char *path, size_t cap, GfcEach each, void *ctx) {
+    Section sec[SECTIONS];
+    if (path && cap) *path = 0;
+    if (!table(version, sec)) return GFC_NO_TABLE;
+    Files files = {0};
+    walk(romfs, ".", SEC_ROMFS, &files);
+    if (files.n) qsort(files.f, files.n, sizeof *files.f, by_rel);
+    unsigned known = 0;
+    for (size_t i = 0; i < files.n; i++) {
+        File *f = &files.f[i];
+        f->entry = find(&sec[SEC_ROMFS], gfc_path_hash(f->rel + 2));
+        if (f->entry < 0) f->result = GFC_EXTRA;
+        else if (known++, f->size != entry(&sec[SEC_ROMFS], (unsigned)f->entry).size) f->result = GFC_DAMAGED;
+    }
+    GfcResult r = report(&files, 2, path, cap, each, ctx);
+    if (r == GFC_OK && known < sec[SEC_ROMFS].n) {
+        r = GFC_MISSING;
+        if (path && cap) snprintf(path, cap, "romfs (%u)", sec[SEC_ROMFS].n - known);
+    }
+    for (size_t i = 0; i < files.n; i++) free(files.f[i].rel);
+    free(files.f);
+    return r;
+}
+
 GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (*progress)(uint64_t, uint64_t),
-                    char *path, size_t cap) {
+                    char *path, size_t cap, GfcEach each, void *ctx) {
     Section sec[SECTIONS];
     if (path && cap) *path = 0;
     if (!table(version, sec)) return GFC_NO_TABLE;
@@ -179,12 +234,7 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
         if (pthread_create(&th[started], NULL, worker, &job)) break;
     if (!started) worker(&job);
     for (int t = 0; t < started; t++) pthread_join(th[t], NULL);
-    GfcResult r = GFC_OK;
-    for (size_t i = 0; i < files.n && r == GFC_OK; i++)
-        if (files.f[i].result != GFC_OK) {
-            r = files.f[i].result;
-            if (path && cap) snprintf(path, cap, "%s", files.f[i].rel);
-        }
+    GfcResult r = report(&files, 0, path, cap, each, ctx);
     // A missing file: its path isn't in the table, only its hash - the player is told which folder and how many
     for (int s = 0; s < SECTIONS && r == GFC_OK; s++) {
         if (s == SEC_AOC && !with_dlc) continue;

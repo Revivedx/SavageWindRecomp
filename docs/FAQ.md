@@ -42,8 +42,8 @@ Because Savage Wind doesn't decrypt anything, and NSP and XCI files can only be 
 - **The repository stays clean.** It holds no game files, no keys and no decryption tools, and that includes issues.
 
 What works is your own copy, version 1.9.0, extracted from your own console into `exefs/` and `romfs/`. See
-[Game files](game-files.md). How you get there is up to you, and we can't help with that step. NUP is on the
-[roadmap](../README.md#status). Requests for NSP or XCI support are deleted, and asking again or repeatedly gets the
+[Game files](game-files.md). The same files packed as a [NUP file](game-files.md#a-nup-file) work too: that format has no
+encryption. How you get there is up to you, and we can't help with that step. Requests for NSP or XCI support are deleted, and asking again or repeatedly gets the
 account banned from the repository.
 
 ### Which version of the game do I need?
@@ -80,7 +80,7 @@ extract it is up to you, and we can't help with that part ([why](#how-do-i-get-t
 
 Setup checks individual files' sizes and checksums as well as the version and file count. "Damaged" means the named
 file differs from the original, through a bad copy or a mod. "A file that isn't the game's" means an extra file in
-`romfs/`.
+`romfs/`. Setup lists them all (`savagewind.log` too), most of them before it copies anything.
 
 Restore the damaged file from your own clean 1.9.0 copy with the update applied, or remove the extra file from the
 folder you set up from, then choose **Set up game files** again. Translations and other game mods belong in the
@@ -142,7 +142,9 @@ See [Saves](saves.md). Wii U and Cemu saves can be imported from **Savage Wind C
 
 ### Can I keep the game files on another drive?
 
-Yes: [Moving the data folder](data-folder.md).
+Yes. In Savage Wind Configuration, on the Game files page, choose a **Place for the game files** and set them up (again):
+they go there, and saves and settings stay where they are. Details, and how to move everything instead: [Moving the data
+folder](data-folder.md).
 
 ---
 

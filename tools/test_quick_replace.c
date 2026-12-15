@@ -90,6 +90,8 @@ static inline bool get_feature_enabled(void) { return g_settings.quick_replace_c
 static inline void set_feature_enabled(bool on) { g_settings.quick_replace_chests = g_settings.quick_replace_ground = on; }
 bool quick_drop_action_enabled(void) { return g_settings.quick_drop; }
 bool quick_drop_action_init(void) { return true; }
+static int hand_waits, hand_category = -1;
+bool quick_drop_action_hand_ready(Cpu *c, int category) { (void)c; hand_category = category; return !hand_waits || !--hand_waits; }
 void quick_drop_action_request(Cpu *c, uint64_t scr, uint64_t mgr, uint64_t item,
                                int tab, int slot, const char *name) {
     (void)c; assert(scr == screen && mgr == manager && item == input + 0x2000);
@@ -912,6 +914,17 @@ int main(int argc, char **argv) {
     quick_replace_reset();
     assert(replace_category == -1 && !replace_screen && !replace_buttons);
     assert(!replace_frames && !replace_closing);
+    // #1638: from the ground, no direction is held (the world runs) until Link holds what he was just given
+    buttons = 0; inspect_input = true; replace_start(1); hand_waits = 3;
+    for (int i = 0; i < 2; i++) { expected_held = 0x1234; expected_edge = 0x55; tick_with(0x1234, 0x55); }
+    assert(hand_category == 1 && replace_frames < 0);
+    expected_held = 0x1234 | 1u << 18; expected_edge = 0x55 | 1u << 18; tick_with(0x1234, 0x55);
+    assert(replace_frames == 1);
+    quick_replace_reset(); replace_start(1); hand_waits = 1000;  // (never: it opens anyway, after a while)
+    expected_held = 0x1234; expected_edge = 0x55;
+    for (int i = 0; i < 119; i++) tick_with(0x1234, 0x55);
+    expected_held |= 1u << 18; expected_edge |= 1u << 18; tick_with(0x1234, 0x55);
+    hand_waits = 0; quick_replace_reset(); inspect_input = false;
     uint64_t string = input + 0x200, name = input + 0x300;
     ST64(string + 8, name);
     strcpy((char *)(uintptr_t)name, "Weapon_Sword_001");
@@ -1073,10 +1086,33 @@ int main(int argc, char **argv) {
         strcpy((char *)(uintptr_t)(input + 0x2100), "Weapon_Bow_002");
         assert(quick_replace_menu(&menu_cpu) && replace_closing && replace_confirmed && drops == 1);
         assert(!mouse_open); clicks = 0;
+        assert(quick_replace_buttons(0x41) == 0x40);  // (A does nothing while the selector closes)
         tick_with(0, 0);
         // A is held for 3 frames; the weapon stays the target for 5 more, until the game picks it up (#1638).
         assert(replace_press_until == presents + 3 && replace_retry_until == presents + 8 && LD64(replace_handle + 8) == actor);
         assert(quick_replace_buttons(0x40) == 0x41);
+        // The old weapon is the first in the game's list: its search answers the chosen one, asked for any action or for
+        // its own, and nothing without it there. Once the time is over the game answers.
+        {
+            uint64_t list = input + 0x1080, entries = input + 0x10a0, infos = input + 0x1100, data = manager + 0x6000;
+            ST64(manager + 0x7b0, list); ST32(manager + 0x7a8, 2);
+            for (int i = 0; i < 2; i++) {
+                ST64(list + i * 8, entries + i * 16);
+                ST64(entries + i * 16, i ? actor : actor + 0x10); ST64(entries + i * 16 + 8, infos + i * 0x100);
+                ST64(infos + i * 0x100 + 0xa0, data + i * 0x1000); ST32(data + i * 0x1000 + 0x2b4, 0x1800010 + i);
+            }
+            struct { uint64_t only, kind, want; } asked[] = {{0, 0x1800000, entries + 16}, {1, 0x1800011, entries + 16}, {1, 0x1800010, 0}};
+            for (int i = 0; i < 3; i++) {
+                Cpu find = {.sp = input + 0x1000}; find.x[0] = manager; find.x[1] = asked[i].only; find.x[2] = asked[i].kind;
+                assert(rt_quick_replace_target(&find) && find.x[0] == asked[i].want);
+            }
+            Cpu find = {.sp = input + 0x1000}; find.x[0] = manager;
+            ST32(manager + 0x7a8, 1);
+            assert(rt_quick_replace_target(&find) && !find.x[0]);
+            find.x[0] = manager; presents += 8;
+            assert(!rt_quick_replace_target(&find) && find.x[0] == manager);
+            presents -= 8; ST32(manager + 0x7a8, 0);
+        }
         presents += 3;
         assert(quick_replace_buttons(0x40) == 0x40);
         tick_with(0, 0);

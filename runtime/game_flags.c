@@ -1,10 +1,14 @@
 // The game's own options (the console game's pause menu > System > Options), for the F1 menu's Gameplay page: game data
 // flags kept in option.sav (save format 7 in the player's Bootup.pack: GameData/savedataformat), with their kinds,
-// defaults and ranges from GameData/gamedata. While the game runs they are read and written in its memory
-// (achievements_live.c ach_live_flag), where the game reads them as it goes (camera, jump button, minimap...); and in
-// option.sav, so the next start has them too (the game itself saves that file only when its Options screen closes).
+// defaults and ranges from GameData/gamedata. While the game runs they are read in its memory (achievements_live.c
+// ach_live_flag), where the game reads them as it goes (camera, jump button, minimap...), and set through the game's
+// own code on its thread (game_opt_tick), as its Options screen does. The game keeps the image of option.sav in memory
+// and only a flag set that way gets into it: every autosave writes that image over the file, and loading a save reads
+// the options back from the file, so a value only put in the flag came back as it was before (#1652). Set in
+// option.sav too, so the next start has it even without a save in between.
 //
 // option.sav: u32 version (0x4730), u32 0xffffffff, u32 1, then (u32 crc32 of the flag's name, u32 value) pairs.
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -12,6 +16,8 @@
 
 #include "achievements.h"
 #include "game_flags.h"
+#include "game_sites.h"
+#include "hle.h"
 #include "services/save_profiles.h"
 
 typedef struct { const char *name; bool s32; int def, lo, hi; } GameOpt;
@@ -90,12 +96,68 @@ bool game_opt_live(int id) {
     return id >= 0 && id < GOPT_COUNT && ach_live_flag(hash_of(id), &obj, &s32);
 }
 
-int game_opt_get(int id) {
-    if (id < 0 || id >= GOPT_COUNT) return 0;
+// The flag's value in the game's memory (false: not found there)
+static bool live_get(int id, int *v) {
     uint64_t obj;
     bool s32;
-    if (ach_live_flag(hash_of(id), &obj, &s32))
-        return clamp(id, s32 ? (int)*(volatile int32_t *)(uintptr_t)(obj + 0x18) : *(volatile uint8_t *)(uintptr_t)(obj + 0xb) & 1);
+    if (!ach_live_flag(hash_of(id), &obj, &s32)) return false;
+    *v = s32 ? (int)*(volatile int32_t *)(uintptr_t)(obj + 0x18) : *(volatile uint8_t *)(uintptr_t)(obj + 0xb) & 1;
+    return true;
+}
+
+static _Atomic int want[GOPT_COUNT];  // a value to set on the game's thread, + 1 (0: none)
+static _Atomic bool ticking;          // the game runs its frames: it takes them
+
+RT_ON_RESET(game_opt_reset) {
+    atomic_store(&ticking, false);
+    for (int i = 0; i < GOPT_COUNT; i++) atomic_store(&want[i], 0);
+}
+
+// The game's option entry (0x30 bytes: +8 the flag's name) for an option: its index in the Options screen's table, -1: none
+static int entry_of(int id) {
+    uint32_t n = LD32(g_site.opt_table);
+    uint64_t e = LD64(g_site.opt_table + 8);
+    for (uint32_t i = 0; e && i < n; i++) {
+        uint64_t name = LD64(e + i * 0x30ull + 8);
+        if (name && !strcmp((const char *)(uintptr_t)name, k_opts[id].name)) return (int)i;
+    }
+    return -1;
+}
+
+// The game's thread, once a frame (runtime/hle/framepace.c rt_vfr_update): the values asked for, stored by the code that
+// stores a row of its Options screen (opt_store). It refuses while a save is being loaded: asked again the next frame.
+void game_opt_tick(void) {
+    atomic_store_explicit(&ticking, true, memory_order_relaxed);
+    for (int id = 0; id < GOPT_COUNT; id++) {
+        int w = atomic_load_explicit(&want[id], memory_order_relaxed), v, entry;
+        Cpu *c;
+        if (!w || !live_get(id, &v)) continue;
+        if (v != w - 1) {
+            if ((entry = entry_of(id)) < 0 || !(c = kernel_current_cpu())) continue;
+            // a row object, as far as opt_store reads it: +0x50 entry, +0x54 on/off, +0x58 value, +0x64 button state,
+            // +0x68 the flag's type (0 bool, 1 s32)
+            Cpu saved = *c;
+            uint64_t row = (c->sp - 0x100) & ~15ull;
+            memset((void *)(uintptr_t)row, 0, 0x98);
+            ST32(row + 0x50, (uint32_t)entry);
+            ST8(row + 0x54, w - 1 != 0);
+            ST32(row + 0x58, (uint32_t)(w - 1));
+            ST8(row + 0x64, w - 1 != 0);
+            ST32(row + 0x68, k_opts[id].s32);
+            c->sp = row, c->x[0] = row;
+            guest_call(c, g_site.opt_store);
+            *c = saved;
+            if (!live_get(id, &v) || v != w - 1) continue;
+        }
+        atomic_compare_exchange_strong(&want[id], &w, 0);  // (not a newer one)
+    }
+}
+
+int game_opt_get(int id) {
+    if (id < 0 || id >= GOPT_COUNT) return 0;
+    int w = atomic_load(&want[id]), cur;
+    if (w) return w - 1;
+    if (live_get(id, &cur)) return clamp(id, cur);
     uint32_t v;
     if (file_get(hash_of(id), &v)) return clamp(id, (int)v);
     return k_opts[id].def;
@@ -106,7 +168,8 @@ void game_opt_set(int id, int v) {
     v = clamp(id, v);
     uint64_t obj;
     bool s32;
-    if (ach_live_flag(hash_of(id), &obj, &s32)) {
+    if (g_site.opt_store && g_site.opt_table && atomic_load(&ticking)) atomic_store(&want[id], v + 1);
+    else if (ach_live_flag(hash_of(id), &obj, &s32)) {
         if (s32) *(volatile int32_t *)(uintptr_t)(obj + 0x18) = v;
         else {
             volatile uint8_t *b = (volatile uint8_t *)(uintptr_t)(obj + 0xb);

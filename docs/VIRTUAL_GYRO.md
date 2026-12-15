@@ -14,8 +14,9 @@ the Switch. Without one, Savage Wind turns a virtual controller instead, while t
   move neither Link nor the camera meanwhile. Raise Motion sensitivity in Options > Controls for a faster turn.
   A fully deflected stick turns a single axis at 100 degrees per second at 100% sensitivity. The inversion options apply.
 - **A controller with a gyroscope**: the gyroscope tilts it as it is held (no sensitivity, inversion or lean). The
-  sticks take over once pushed past half way (a gyroscope lying still, a handheld on its dock); R3 or L3 gives it back
-  to the gyroscope.
+  sticks leave it alone while the controller is in your hands. While it lies still (a handheld on its dock) they take
+  over once pushed past half way; tilting the controller, R3 or L3 gives it back to the gyroscope. The mouse and the
+  gyro keys take over when they are used, until the controller is tilted or its stick pushed past half way.
 
 Leaving the mechanism levels the virtual controller and drops any turn still to come.
 

@@ -59,11 +59,14 @@ typedef struct {
 } Command;
 
 static const Command k_commands[] = {
-    {"setup", "install build", "setup [<folder>] [--json]", "set the game files up and build the game code",
+    {"setup", "install build", "setup [<folder> | <file.nup>] [--to <folder>] [--json]", "set the game files up and build the game code",
      "Sets the game files up from <folder>: the extracted exefs/ and romfs/ (the 1.9.0 update applied), and the DLC's\n"
      "RomFS folders if you have them. It checks them, copies them, builds the game code and, when that option is on,\n"
-     "precompiles the shaders, as Set up game files does. With no folder, builds the game code again from the copy\n"
+     "precompiles the shaders, as Set up game files does. <file.nup>: a NUP file with the same in it, with no DLC or\n"
+     "with both. With no folder, builds the game code again from the copy\n"
      "already set up. Ctrl+C stops it; the next setup starts over.\n"
+     "--to <folder>: keeps the game files in a folder of Savage Wind's own inside that one, on another disk for example\n"
+     "(the data root: back to extracted/ in it). With no <folder>, moves the copy already set up there.\n"
      "--json: progress and the result as JSON lines (stage: copy / build / shaders; done / total bytes when copying).\n"
      "Exit status 0: the game files are ready. 130: stopped.", false},
     {"run", "play", "run [--profile <name>]", "start the game",
@@ -688,7 +691,7 @@ static int cmd_saves(int argc, char **argv) {
 static int cmd_paths(int argc, char **argv) {
     bool json = cli_has(argc, argv, "--json");
     char game[1100], settings[1100], flags[1100] = "", save[1024], saves[1100], backups[1100], cache[1100];
-    absolute("extracted", game, sizeof game);
+    absolute(rt_game_dir(), game, sizeof game);
     absolute(settings_file(), settings, sizeof settings);
     launch_flags_path(flags, sizeof flags);
     sp_active_save_dir(NULL, save, sizeof save);

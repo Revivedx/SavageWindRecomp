@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "codemods.h"
+#include "benchopt.h"
 #include "hle.h"
 #include "kernel.h"
 #include "platform.h"
@@ -118,19 +119,23 @@ static KCond g_nothread_cond = KCOND_INIT;
 // number, then first come); a thread that sees a better one waiting for its core at a syscall gives it up.
 // Generated code has no preemption points of its own, so a long stretch without syscalls keeps the core.
 // SAVAGEWIND_CORES=0 lets every thread run at once, as before.
+// A waiter sleeps on its own condition (KThread.core_cv) and a release wakes only the one that gets the core next; one
+// that isn't on the waiting list (more than 64), or that waited while the core_wake_one switch was off, sleeps on the
+// core's cv, which every release wakes (nshared: how many do).
 typedef struct {
     KMutex m;
     KCond cv;
     KThread *owner;
     KThread *waiting[64];
     int nwaiting;
+    int nshared;
     uint64_t next_ticket;
 } Core;
 static Core g_cores[4] = {
-    {KMUTEX_INIT, KCOND_INIT, NULL, {0}, 0, 0},
-    {KMUTEX_INIT, KCOND_INIT, NULL, {0}, 0, 0},
-    {KMUTEX_INIT, KCOND_INIT, NULL, {0}, 0, 0},
-    {KMUTEX_INIT, KCOND_INIT, NULL, {0}, 0, 0},
+    {KMUTEX_INIT, KCOND_INIT, NULL, {0}, 0, 0, 0},
+    {KMUTEX_INIT, KCOND_INIT, NULL, {0}, 0, 0, 0},
+    {KMUTEX_INIT, KCOND_INIT, NULL, {0}, 0, 0, 0},
+    {KMUTEX_INIT, KCOND_INIT, NULL, {0}, 0, 0, 0},
 };
 static int g_cores_on = -1;
 // The best (lowest) priority among the threads waiting for each core, INT_MAX with none: what dispatch.c checks at every
@@ -138,9 +143,13 @@ static int g_cores_on = -1;
 // One cache line per core, written only when it changes: every indirect call of every guest thread reads its core's
 // entry, and one shared line rewritten at each core hand-over missed in their caches.
 CoreBestWait g_core_best_wait[4] = {{INT_MAX}, {INT_MAX}, {INT_MAX}, {INT_MAX}};
+static int g_no_preempt = -1;
+static bool no_preempt(void) {
+    if (g_no_preempt < 0) g_no_preempt = getenv("SAVAGEWIND_NO_PREEMPT") != NULL;
+    return g_no_preempt;
+}
 static void core_best_update(Core *k) {  // (k->m held)
-    static int off = -1;
-    if (off < 0) off = getenv("SAVAGEWIND_NO_PREEMPT") != NULL;
+    bool off = no_preempt();
     int best = INT_MAX;
     for (int i = 0; i < k->nwaiting && !off; i++)
         if (k->waiting[i]->prio < best) best = k->waiting[i]->prio;
@@ -154,13 +163,31 @@ static bool cores_on(void) {
     return g_cores_on;
 }
 
+// Whether o goes before t for a core: a better priority, then first come.
+static bool core_before(const KThread *o, const KThread *t) {
+    return o->prio < t->prio || (o->prio == t->prio && o->core_ticket < t->core_ticket);
+}
+
 // Whether t is the waiter that gets the core next. Caller holds k->m.
 static bool core_next(Core *k, KThread *t) {
     for (int i = 0; i < k->nwaiting; i++) {
         KThread *o = k->waiting[i];
-        if (o != t && (o->prio < t->prio || (o->prio == t->prio && o->core_ticket < t->core_ticket))) return false;
+        if (o != t && core_before(o, t)) return false;
     }
     return true;
+}
+
+// The core is free (or its waiters' order changed): wake the waiter that gets it next, or every waiter (all: a reboot).
+// Those on the core's shared cv are all woken, as before. Caller holds k->m.
+static void core_wake(Core *k, bool all) {
+    if (k->nshared) kcond_broadcast(&k->cv);
+    KThread *next = NULL;
+    for (int i = 0; i < k->nwaiting; i++) {
+        KThread *o = k->waiting[i];
+        if (all && o->core_cv_own) kcond_signal(&o->core_cv);
+        if (!next || core_before(o, next)) next = o;
+    }
+    if (!all && next && next->core_cv_own) kcond_signal(&next->core_cv);
 }
 
 static void core_acquire(KThread *t) {
@@ -171,10 +198,30 @@ static void core_acquire(KThread *t) {
     Core *k = &g_cores[idx];
     kmutex_lock(&k->m);
     t->core_ticket = k->next_ticket++;
-    if (k->nwaiting < 64) k->waiting[k->nwaiting++] = t;
+    bool one = OPT_ON(CORE_WAKE_ONE);
+    if (one && !k->owner && !k->nwaiting) {  // (free, nobody waiting: taken without going on the list)
+        k->owner = t;
+        t->core_held = idx;
+        t->cpu.preempt = 0;  // (nobody waiting)
+        kmutex_unlock(&k->m);
+        return;
+    }
+    bool listed = k->nwaiting < 64;
+    if (listed) k->waiting[k->nwaiting++] = t;
     core_best_update(k);
     t->core_waiting = idx;
-    while ((k->owner || !core_next(k, t)) && !g_rt_unwind) kcond_wait(&k->cv, &k->m);
+    while ((k->owner || !core_next(k, t)) && !g_rt_unwind) {
+        if (one && listed) {
+            t->core_cv_own = true;
+            kcond_wait(&t->core_cv, &k->m);
+        } else {
+            k->nshared++;
+            kcond_wait(&k->cv, &k->m);
+            k->nshared--;
+        }
+        t->core_cv_own = false;
+        one = OPT_ON(CORE_WAKE_ONE);
+    }
     t->core_waiting = -1;
     for (int i = 0; i < k->nwaiting; i++)
         if (k->waiting[i] == t) { k->waiting[i] = k->waiting[--k->nwaiting]; break; }
@@ -191,7 +238,7 @@ static void core_release(KThread *t) {
     if (k->owner == t) k->owner = NULL;
     t->core_held = -1;
     t->cpu.preempt = 0;
-    kcond_broadcast(&k->cv);
+    core_wake(k, false);
     kmutex_unlock(&k->m);
 }
 
@@ -268,9 +315,28 @@ static __attribute__((noinline)) void guest_sleep(uint64_t ns) {
         plat_wait_until_ns(end - now < 50000000 ? end : now + 50000000);  // (not nanosleep: see plat_wait_until_ns)
 }
 
-// svcSleepThread(0) and friends: let the threads of the same priority waiting for this core go first.
+// Whether a thread of priority prio or a better one waits for core k (the yield of a thread of priority prio hands
+// the core to such a one only).
+static bool core_wanted(int core, int prio) {
+    if (!no_preempt()) return __atomic_load_n(&g_core_best_wait[core].v, __ATOMIC_RELAXED) <= prio;
+    Core *k = &g_cores[core];
+    kmutex_lock(&k->m);
+    bool r = false;
+    for (int i = 0; i < k->nwaiting && !r; i++) r = k->waiting[i]->prio <= prio;
+    kmutex_unlock(&k->m);
+    return r;
+}
+
+// svcSleepThread(0), (-1) and (-2): let the threads of the same priority waiting for this core go first. All three
+// are the same here: a thread runs on the one core its affinity names (no migration), and on the console none of the
+// three lets a thread of a worse priority run on the yielding thread's core.
+// With nobody of the same or a better priority waiting (yield_fast), the core is kept: no release, no wake-up. A
+// release woke every waiter of the core only for them to find the yielding thread back on it; the game's background
+// threads of core 2 (151 and 154 at Kakariko, priorities 48 and 49) yield ~180,000 and ~50,000 times a second, half of
+// them with a worse thread waiting, and 38% of thread 151's time went into those wake-ups.
 static void core_yield(KThread *t) {
     if (!t || t->core_held < 0) { sched_yield(); return; }
+    if (OPT_ON(YIELD_FAST) && !core_wanted(t->core_held, t->prio)) return;
     core_release(t);
     core_acquire(t);
 }
@@ -320,23 +386,29 @@ uint64_t kernel_heap_size(void) { return heap_size; }  // bytes from HEAP_BASE s
 // gives its root heap that less the 32 MB it keeps for malloc (0x7000c617c0); its resource heap (res::System) takes
 // what the root heap has left, so a bigger heap is room for bigger resources (HD texture packs). Both sites read the
 // size from here (tools/patches.py _game_heap_size). The renderer sizes its view of the heap by HEAP_MAX, so the size
-// is decided once, at start, and kept across "Quit to Start Screen".
+// is decided once, at start, and kept across "Quit to Start Screen". The map's bigger placement lists add their own part
+// (runtime/draw_distance.c rt_placement_heap_extra, #1556, from PR #1407): inside the 208 MB the heap has under its limit,
+// as another limit would translate the shaders again, and kept out of what game_memory_mb adds (memory_added).
 #define GAME_HEAP_CONSOLE 0xC3000000ull  // 3120 MB
 uint64_t g_heap_max = HEAP_MAX_CONSOLE;
-static uint64_t game_heap = GAME_HEAP_CONSOLE;
+static uint64_t game_heap = GAME_HEAP_CONSOLE, placement_heap;
+static uint64_t memory_added(void) { return game_heap - placement_heap - GAME_HEAP_CONSOLE; }
 
 void kernel_memory_setup(int mb) {
     static bool done;
     if (done) return;
     done = true;
+    extern uint64_t rt_placement_heap_extra(void);
+    placement_heap = rt_placement_heap_extra();
+    game_heap += placement_heap;
     if (mb <= 0) return;
     uint64_t want = (uint64_t)mb << 20, room = HEAP_MAX_CONSOLE - GAME_HEAP_CONSOLE;
     if (want < GAME_HEAP_CONSOLE) want = GAME_HEAP_CONSOLE;
     if (want > HEAP_MAX_LARGEST - room) want = HEAP_MAX_LARGEST - room;
     want &= ~0xFFFFFull;  // (whole MB)
-    game_heap = want;
+    game_heap = want + placement_heap;
     g_heap_max = (want + room + 0xFFFFFFull) & ~0xFFFFFFull;  // (16 MB steps)
-    LOG("[kernel] game memory: %llu MB heap (the game's own: %llu MB), limit %llu MB\n", (unsigned long long)(want >> 20),
+    LOG("[kernel] game memory: %llu MB heap (the game's own: %llu MB), limit %llu MB\n", (unsigned long long)(game_heap >> 20),
         (unsigned long long)(GAME_HEAP_CONSOLE >> 20), (unsigned long long)(g_heap_max >> 20));
 }
 
@@ -350,7 +422,7 @@ uint64_t rt_game_heap_size(void) { return game_heap; }
 // memory while loading models 12 to 60 minutes into every session with the pack (5 in a row); at the pack's size it
 // ran 2.9 hours. The game's own sizes without the setting.
 uint64_t rt_game_heap_grow(uint64_t size) {
-    uint64_t add = (game_heap - GAME_HEAP_CONSOLE) / 4;
+    uint64_t add = memory_added() / 4;
     if (add > 0x2B000000ull) add = 0x2B000000ull;
     return size + (add & ~0xFFFFFull);
 }
@@ -363,11 +435,13 @@ uint64_t rt_game_heap_grow(uint64_t size) {
 // "Quit to Start Screen" makes StarterPackMgr again at 20 MB (3) for Pack/Title.pack alone: the HD pack's (25 MB) did
 // not load there, and the title's layout read from it crashed ("access violation: read at 0x38", #1531). It grows in
 // the same proportion as the 225 MB one (64 MB at 6144 MB).
+static uint64_t shrine_extra(void);
 uint64_t rt_game_resource_heap(uint32_t size, int which) {
-    uint64_t add = which ? (game_heap - GAME_HEAP_CONSOLE) / 6 : 0;
+    uint64_t add = which ? memory_added() / 6 : 0;
     if (add > 0x20000000ull) add = 0x20000000ull;
     if (which == 3) add = add * size / 0xe100000;
     add &= ~0xFFFFFull;
+    if (which == 1) add += shrine_extra();
     static bool logged[4];
     if (add && !logged[which]) {
         static const char *const names[4] = {"ForResourceS", "ForResourceL", "StarterPackMgr", "StarterPackMgr (title)"};
@@ -384,7 +458,7 @@ uint64_t rt_game_resource_heap(uint32_t size, int which) {
 // The pool stays at the pack's own patch's size at most, 2032 MB (0x7f000000; SAVAGEWIND_TEXTURE_POOL_UNCAPPED=1:
 // about 2.5 GB at 6 GB, as before).
 uint64_t rt_game_texture_pool(uint64_t size) {
-    uint64_t add = (game_heap - GAME_HEAP_CONSOLE) / 3 * 2;
+    uint64_t add = memory_added() / 3 * 2;
     if (add > 0x80000000ull) add = 0x80000000ull;
     uint64_t total = size + (add & ~0xFFFFFull);
     if (total > 0x7f000000ull && !getenv("SAVAGEWIND_TEXTURE_POOL_UNCAPPED")) total = 0x7f000000ull;
@@ -396,10 +470,32 @@ uint64_t rt_game_texture_pool(uint64_t size) {
     }
     return total;
 }
+// Shrines and Divine Beasts: DungeonPackMgr reads their Pack/Dungeon*.pack / Remains*.pack into the 30 MB buffer of a
+// texture streamer that has no use for it in there. The game's own are 24 MB at most. A mod's that did not fit was never
+// read, and the loading screen stayed forever (SWMMPlus #16: an HD pack's shrines at about 60 MB; its Divine Beasts go
+// up to 47). The buffer is made at start, from ForResourceL: with such a pack both grow by what the biggest one lacks.
+// It must be the game's own memory: a heap anywhere else is not found by the resources in it, and nothing loads.
+#define GAME_SHRINE_BUFFER 0x1E00000ull
+static uint64_t shrine_extra(void) {
+    if (game_heap <= GAME_HEAP_CONSOLE) return 0;  // (no room without game_memory_mb)
+    static uint64_t extra;
+    static bool done;
+    if (done) return extra;
+    done = true;
+    uint64_t need = (fs_shrine_pack_max() + 0x200000 + 0xFFFFF) & ~0xFFFFFull;  // (the heap's own blocks, the pack's alignment)
+    if (need > 0x10000000ull) need = 0x10000000ull;
+    if (need > GAME_SHRINE_BUFFER) {
+        extra = need - GAME_SHRINE_BUFFER;
+        LOG("[kernel] game memory: shrine packs %llu MB -> %llu MB\n", GAME_SHRINE_BUFFER >> 20, (unsigned long long)(need >> 20));
+    }
+    return extra;
+}
+uint64_t rt_game_shrine_room(uint64_t size) { return size + shrine_extra(); }
+
 // The smaller heaps the HD texture pack's own emulator patch also enlarges (UiHeap, HavokMainHeap, PhysicsSystem,
 // PhysicsTempDefault / Low, GameDataWork, GameDataHeap, SaveAreaHeap: tools/patches.py _game_heap_pick): the pack's
 // sizes with game_memory_mb, the game's own without it.
-uint64_t rt_game_heap_pick(uint64_t size, uint64_t more) { return game_heap > GAME_HEAP_CONSOLE ? more : size; }
+uint64_t rt_game_heap_pick(uint64_t size, uint64_t more) { return memory_added() ? more : size; }
 
 // FixedHeap itself (rt_game_heap_grow's growth goes to TexArcWork, which it makes inside itself) also makes room for
 // GameDataWork's bigger size there (4 -> 12 MB): without it the next heap made in FixedHeap fails at start. It has the
@@ -552,6 +648,7 @@ static void thread_free(KThread *t, bool join) {
     if (ntls_free < 1024) tls_free[ntls_free++] = t->tlr;
     kunlock();
     kcond_destroy(&t->cond);
+    kcond_destroy(&t->core_cv);
     free(t->dcache);
     free(t);
 }
@@ -559,6 +656,7 @@ static void thread_free(KThread *t, bool join) {
 static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int prio, int core) {
     KThread *t = calloc(1, sizeof *t);
     kcond_init(&t->cond);
+    kcond_init(&t->core_cv);
     t->obj.type = KOBJ_THREAD;
     t->entry = entry;
     t->prio = t->base_prio = prio;
@@ -655,7 +753,7 @@ static void prio_set(KThread *t, int p) {
     Core *k = &g_cores[t->core & 3];  // (waiting for its core or holding it: the waiters' order and the best wait change)
     kmutex_lock(&k->m);
     core_best_update(k);
-    kcond_broadcast(&k->cv);
+    if (!k->owner) core_wake(k, false);  // (held: its release wakes the next in the new order)
     kmutex_unlock(&k->m);
 }
 
@@ -1337,7 +1435,7 @@ void kernel_stop_threads(void (*idle)(void)) {
         kunlock();
         for (int i = 0; i < 4; i++) {  // threads waiting for a core run on to their next safe point
             kmutex_lock(&g_cores[i].m);
-            kcond_broadcast(&g_cores[i].cv);
+            core_wake(&g_cores[i], true);
             kmutex_unlock(&g_cores[i].m);
         }
         if (!live) break;
@@ -1367,6 +1465,7 @@ void kernel_reset(void) {
     for (KThread *t = g_threads, *next; t; t = next) {
         next = t->anext;
         kcond_destroy(&t->cond);
+        kcond_destroy(&t->core_cv);
         free(t);
     }
     g_threads = NULL;
@@ -1382,6 +1481,7 @@ void kernel_reset(void) {
     for (int i = 0; i < 4; i++) {
         g_cores[i].owner = NULL;
         g_cores[i].nwaiting = 0;
+        g_cores[i].nshared = 0;
     }
     g_rt_unwind = 0;
     kunlock();
@@ -1498,6 +1598,30 @@ void kernel_watch_write(const char *what, uint64_t addr, uint64_t len) {
         (d && deref_len && addr < d + deref_len && d < addr + len))
         LOG("[watch] %s writes %llx+%llx over a watched range (thread %x)\n", what, (unsigned long long)addr,
             (unsigned long long)len, t_cur ? t_cur->handle : 0);
+}
+
+// (opt tex_track) The OS's writes into guest memory and the pages the renderer keeps read-only (kernel.h). A read-write
+// lock: OS writes share it (uncontended, two atomics a file read), the renderer holds it alone only while it makes
+// pages read-only, and only if it gets it at once (trywrlock: else that texture waits for its next check).
+void (*g_guest_unprotect)(uint64_t addr, uint64_t len);
+#ifdef __linux__
+static pthread_rwlock_t os_write_lock = PTHREAD_RWLOCK_INITIALIZER;
+void guest_os_write_begin(uint64_t addr, uint64_t len) {
+    pthread_rwlock_rdlock(&os_write_lock);
+    guest_unprotect_range(addr, len);
+}
+void guest_os_write_end(void) { pthread_rwlock_unlock(&os_write_lock); }
+bool guest_protect_trylock(void) { return pthread_rwlock_trywrlock(&os_write_lock) == 0; }
+void guest_protect_unlock(void) { pthread_rwlock_unlock(&os_write_lock); }
+#else
+void guest_os_write_begin(uint64_t addr, uint64_t len) { (void)addr, (void)len; }
+void guest_os_write_end(void) {}
+bool guest_protect_trylock(void) { return false; }
+void guest_protect_unlock(void) {}
+#endif
+void guest_unprotect_range(uint64_t addr, uint64_t len) {
+    void (*f)(uint64_t, uint64_t) = __atomic_load_n(&g_guest_unprotect, __ATOMIC_ACQUIRE);
+    if (f) f(addr, len);
 }
 
 // Logs the bytes at [addr, addr+len) when they differ from prev (len up to 64); returns whether they did.

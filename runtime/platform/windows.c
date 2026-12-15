@@ -37,7 +37,7 @@ static uint64_t g_lo, g_hi;
 #define COMMIT_CHUNK 0x10000ull
 #define SPARSE_HEAP_MAX_PAGES (0x0190000000ull / COMMIT_CHUNK)  // (the heap at its largest: HEAP_MAX_LARGEST, rt.h)
 #define SPARSE_HEAP_BITMAP_WORDS ((SPARSE_HEAP_MAX_PAGES + 63) / 64)
-static atomic_uint_fast64_t guest_commit_gen;
+static atomic_uint_fast64_t guest_commit_gen;  // (counted after the pages are noted: who sees the new count sees them)
 static uint64_t sparse_heap_base, sparse_heap_size;
 static atomic_uint_fast64_t sparse_heap_pages[SPARSE_HEAP_BITMAP_WORDS];
 static bool sparse_heap_enabled;
@@ -94,8 +94,8 @@ static bool lazy_commit(uint64_t a, ULONG_PTR access) {
         if (mi.State == MEM_RESERVE) {
             uint64_t base = a & ~(COMMIT_CHUNK - 1);
             if (VirtualAlloc((void *)(uintptr_t)base, COMMIT_CHUNK, MEM_COMMIT, PAGE_READWRITE)) {
-                atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_relaxed);
                 sparse_heap_note_commit(base, COMMIT_CHUNK);
+                atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_release);
                 handled = true;
             } else if (VirtualQuery((void *)(uintptr_t)a, &mi, sizeof mi) && mi.State == MEM_COMMIT) {
                 handled = guest_page_allows_access(mi.Protect, access);
@@ -202,13 +202,13 @@ void plat_commit(uint64_t addr, uint64_t size) {
         fprintf(stderr, "[plat] commit %llx+%llx failed (%lu)\n", (unsigned long long)addr,
                 (unsigned long long)size, GetLastError());
     else {
-        atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_relaxed);
         sparse_heap_note_commit(a, e - a);
+        atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_release);
     }
 }
 
 uint64_t plat_guest_commit_generation(void) {
-    return atomic_load_explicit(&guest_commit_gen, memory_order_relaxed);
+    return atomic_load_explicit(&guest_commit_gen, memory_order_acquire);
 }
 
 void plat_guest_sparse_heap_range(uint64_t base, uint64_t size) {
@@ -241,8 +241,8 @@ bool plat_guest_commit_sparse_range(uint64_t addr, uint64_t size) {
                 (unsigned long long)addr, (unsigned long long)size, GetLastError());
         return false;
     }
-    atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_relaxed);
     sparse_heap_note_commit(begin, end - begin);
+    atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_release);
     return true;
 }
 
@@ -376,6 +376,8 @@ void plat_thread_elevate(void) {
     if (on) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 }
 
+void plat_thread_background(void) { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
+
 // ---- process
 // Release builds are GUI-subsystem executables (no console window): stdout / stderr go to savagewind.log next to the
 // exe, and a fatal error shows a message box (plat_fatal_notice) instead of vanishing. Processes started by this one
@@ -475,6 +477,11 @@ void plat_fatal_notice(void) {
                 snprintf(text + l, sizeof text - l, "\n\nNo Vulkan graphics driver was found. Install the latest driver "
                          "for your GPU from NVIDIA, AMD or Intel: the one Windows installs by itself often has no Vulkan. "
                          "Savage Wind needs Vulkan 1.3, or 1.2 with the extensions the FAQ lists.");
+            } else if (strstr(line, "SetProp() failed") || strstr(line, "create window") || strstr(line, "create Helper Window")) {  // (device.c create_window, #1502)
+                size_t l = strlen(text);
+                snprintf(text + l, sizeof text - l, "\n\nWindows has no room left for another window. This is a limit "
+                         "shared by all open programs, not your RAM. Close some programs, or sign out of Windows and "
+                         "back in, and start Savage Wind again.");
             } else if (strstr(line, "Vulkan") || strstr(line, "VK_") || strstr(line, "vk")) {  // (any other driver error)
                 size_t l = strlen(text);
                 snprintf(text + l, sizeof text - l, "\n\nThe graphics driver reported an error. Updating the driver for "
@@ -551,6 +558,8 @@ void plat_cpu_placement(void) {
             wine && !x ? " (Wine)" : hybrid && !x ? " (hybrid architecture)" : "");
     if (on) SetProcessAffinityMask(GetCurrentProcess(), one);
 }
+
+int plat_core_count(void) { return 0; }  // (not asked for here: the spin defaults stay as they were)
 
 int plat_cpu_count(void) {
     DWORD_PTR proc, sys;
@@ -1075,8 +1084,9 @@ void plat_accessibility_shortcuts(bool allow) {
     }
 }
 
-// End the process at once, skipping DLL teardown (from an atexit handler, after flushing). Exit status 0.
+// End the process at once, skipping DLL teardown (from an atexit handler, after flushing).
+int plat_exit_status;
 void plat_terminate(void) {
     plat_accessibility_shortcuts(true);  // (the atexit handlers after this one don't run)
-    TerminateProcess(GetCurrentProcess(), 0);
+    TerminateProcess(GetCurrentProcess(), (UINT)plat_exit_status);
 }

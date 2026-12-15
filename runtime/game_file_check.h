@@ -22,13 +22,24 @@ typedef enum {
 
 // root holds exefs/, romfs/ and, with the DLC, aoc1/. progress(done, total) in bytes, from the checking threads.
 // On a problem, path gets the file ("romfs/Pack/Bootup_Graphics.pack"); the first one found (sorted by path).
+// each (or NULL) gets every file with a problem, sorted by path, once the check is over: the player fixes them all in one
+// go instead of one per setup (#1699). Not the missing ones, whose names the table doesn't have.
+typedef void (*GfcEach)(void *ctx, GfcResult result, const char *path);
 GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (*progress)(uint64_t, uint64_t),
-                    char *path, size_t cap);
+                    char *path, size_t cap, GfcEach each, void *ctx);
+
+// The same for a folder about to be copied, from names and sizes alone (seconds, nothing read): romfs is the game's RomFS,
+// whatever its folder is called; the paths still start with romfs/. A file of the right size can still be damaged.
+GfcResult gfc_check_sizes(const char *romfs, const char *version, char *path, size_t cap, GfcEach each, void *ctx);
 
 // The table's own consistency (tools/test_game_file_check.c): its sections sorted, its counts.
 bool gfc_table_info(const char *version, unsigned counts[3]);
 
 uint64_t gfc_path_hash(const char *path);
+
+// One file of the table: section 0 exefs, 1 romfs, 2 aoc1; path relative to it. false: the game has no such file.
+// index: its place in the section, 0 to its count - 1 (gfc_table_info), for marking the files seen (runtime/nup.c).
+bool gfc_entry(const char *version, int section, const char *path, unsigned *index, uint32_t *size);
 
 // Optional crash check. Initialise before game threads start; NULL disables it and clears the last eight opens.
 void gfc_recent_init(const char *version);

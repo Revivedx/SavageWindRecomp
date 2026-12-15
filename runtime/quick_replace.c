@@ -52,6 +52,7 @@ static _Atomic int replace_opening;
 static unsigned replace_opening_frames;
 static bool replace_opened;  // the selector's chest is already open
 static uint64_t replace_lid_text, replace_lid_at, replace_lid_was;  // what its closed wait plays: replace_lid_hold
+static int replace_hand_category, replace_hand_frames;  // the chest's item on its way to Link's hand: frames left to see to it
 static _Atomic bool replace_flows_release;  // the last event over the open chest has started: rewired until it ends
 extern uint64_t input_buttons_now(void);
 extern void input_consume_buttons(uint64_t);
@@ -94,6 +95,7 @@ RT_ON_RESET(quick_replace_reset) {
     replace_opened = false;
     replace_lid_text = replace_lid_at = 0;
     atomic_store(&replace_flows_release, false);
+    replace_hand_frames = 0;
     replace_card = replace_receive_ai = replace_award_until = 0;
     replace_card_open = replace_card_requested = replace_card_drop = replace_receive_cancel = false;
     replace_chest_wait = replace_card_paused = replace_chest_previewed = false;
@@ -192,17 +194,28 @@ static bool replace_index_identity(uint64_t index, uint64_t actor) {
         LD64(block + 0x48) == actor;
 }
 
-// The weapon given up lands at Link's feet, where the game takes it for the interaction target: the A press that takes
-// the chosen one picked the old one up again and the swap started over (#1638). From that press until the pickup, and for this
-// file's own checks once the drop is done, the target is the chosen weapon, as long as it is still the same actor.
+// The weapon given up lands at Link's feet, first in the game's list of what he can interact with: the A press that takes
+// the chosen one picked the old one up again and the swap started over (#1638). From that press until the pickup, and for
+// this file's own checks once the drop is done, the list's search answers the chosen weapon, as long as it is still the
+// same actor, or nothing: every query goes through it, and so does the pickup itself, on the manager's next update.
 static _Thread_local bool replace_hold_target;
 bool rt_quick_replace_target(Cpu *c) {
     if (!replace_hold_target && (!replace_retry_until || renderer_present_count() >= replace_retry_until)) return false;
-    uint64_t slot = LD64(g_site.replace_interaction_manager_slot), out = c->x[1];
-    if (!replace_handle || !replace_range(slot, 8) || c->x[0] != LD64(slot) || !replace_range(out, 0x18) ||
-        !replace_index_identity(replace_ground_index, LD64(replace_handle + 8))) return false;
-    replace_call(c, g_site.actor_link_copy, out, replace_handle, 0);
-    c->x[0] = 1;
+    uint64_t slot = LD64(g_site.replace_interaction_manager_slot), mgr = c->x[0];
+    uint64_t actor = replace_handle ? LD64(replace_handle + 8) : 0;
+    if (!replace_range(slot, 8) || mgr != LD64(slot) || !replace_range(mgr, 0xe24) ||
+        !replace_index_identity(replace_ground_index, actor)) return false;
+    int count = (int32_t)LD32(mgr + 0x7a8);
+    uint64_t list = LD64(mgr + 0x7b0), found = 0;
+    for (int i = 0; i < count && i < 64 && replace_range(list, 8ull * count) && !found; i++) {
+        uint64_t entry = LD64(list + 8ull * i);
+        if (replace_range(entry, 0x10) && LD64(entry) == actor) found = entry;
+    }
+    if (found && (c->x[1] & 1)) {  // (asked for one kind of action only)
+        uint64_t info = LD64(found + 8), data = replace_range(info, 0xa8) ? LD64(info + 0xa0) : 0;
+        if (!replace_range(data, 0x2b8) || LD32(data + 0x2b4) != (uint32_t)c->x[2]) found = 0;
+    }
+    c->x[0] = found;
     return true;
 }
 
@@ -215,7 +228,7 @@ static void replace_ground_release(Cpu *c) {
 
 static void replace_start(int category) {
     replace_category = category;
-    replace_frames = 0;
+    replace_frames = replace_chest ? 0 : -120;
     replace_closing = false;
     replace_confirmed = false;
     replace_screen = 0;
@@ -388,7 +401,7 @@ void rt_quick_replace_full_info(Cpu *c, GuestFn native) {
     bool matching = replace_event && replace_active_event() == replace_event &&
         replace_string(c->x[0], name) &&
         !strcmp(name, replace_incoming);
-    native(c); // Preserve the native notification and result.
+    GUEST_CALL(native, c); // Preserve the native notification and result.
     if (matching) {
         replace_event_ready = true;
         LOG("[quick-replace] discovery full notification observed name=%s\n", name);
@@ -548,9 +561,11 @@ static void replace_opening_tick(Cpu *c) {
     if (atomic_load(&replace_flows_release)) {  // the second event: rewired from before it starts until it has ended
         static bool seen;
         const bool now = replace_event_is("Demo000_0") || replace_event_is("Demo000_2");
-        if ((seen && !now) || ++replace_opening_frames > 900) flows_restore(), seen = false;
+        if ((seen && !now) || ++replace_opening_frames > 900) flows_restore(), seen = false, replace_hand_frames = 600;
         else seen |= now;
     }
+    if (replace_hand_frames && !replace_active_event() &&
+        (!--replace_hand_frames || quick_drop_action_hand_ready(c, replace_hand_category))) replace_hand_frames = 0;
 }
 
 static bool replace_chest_capacity(Cpu *c, bool full) {
@@ -823,6 +838,8 @@ unsigned rt_quick_replace_chest_begin(Cpu *c) {
             // (cancelled: the game's own event for a full pouch, down to the lid coming down)
             replace_receive_cancel = false;
             replace_opening_frames = 0;
+            replace_hand_category = replace_name_category(replace_incoming);
+            replace_hand_frames = 0;
             atomic_store(&replace_flows_release, true);
         }
         replace_receive_observed = false;
@@ -926,7 +943,7 @@ void rt_quick_replace_fill(Cpu *c, GuestFn native) {
         replace_buttons = input_buttons_now() | input_replace_clicks();
         LOG("[quick-replace] selector opened category=%d\n", replace_category);
     }
-    native(c);
+    GUEST_CALL(native, c);
     if (replace_screen == c->x[0] || replace_screen) replace_card_show(c);
 }
 
@@ -1140,7 +1157,7 @@ static void replace_selector_native_draw(Cpu *c, uint64_t filtered_pane, uint64_
         replace_call(c, g_site.replace_layout_calculate, layout, info, 0);
     }
     replace_selector_blur_pane = filtered_pane;
-    native(c);
+    GUEST_CALL(native, c);
     replace_selector_blur_pane = saved;
     for (unsigned i = 0; i < 4; i++) if (pictures[i])
         memcpy((void *)(uintptr_t)(pictures[i] + 0xe8), colors[i], 16);
@@ -1305,7 +1322,7 @@ void rt_quick_replace_ui_draw(Cpu *c, GuestFn native) {
             // drawn here; restore every native visibility/state byte afterward.
             ST8(replace_card + 0x100, 1); ST8(replace_card + 0x102, 0);
             ST8(replace_card + 0xfe, 2); ST8(replace_card + 0xff, 0);
-            native(&card_draw);
+            GUEST_CALL(native, &card_draw);  // (with the slots and the library's Cpu bias, as every call of the game code)
             replace_card_style_end(&style);
             if (style.count || style.shift_count) {
                 ST64(info + 0xf8, before.x[1]);
@@ -1390,7 +1407,7 @@ static void replace_pending_tick(Cpu *c, uint64_t manager, GuestFn native) {
         (LD32(manager + 0x64c24) == 3 || LD32(manager + 0x64c2c));
     uint32_t held = mask ? LD32(input + 0x114) : 0, edge = mask ? LD32(input + 8) : 0;
     if (mask) { ST32(input + 0x114, held & ~0xf0000u); ST32(input + 8, edge & ~0xf0000u); }
-    native(c);
+    GUEST_CALL(native, c);
     if (mask) { ST32(input + 0x114, held); ST32(input + 8, edge); }
     QuickDropResult result = quick_drop_action_result();
     if (result == QUICK_DROP_PENDING || LD32(manager + 0x64c24) == 3 || LD32(manager + 0x64c2c)) return;
@@ -1403,7 +1420,7 @@ static void replace_pending_tick(Cpu *c, uint64_t manager, GuestFn native) {
 
 void rt_quick_replace_tick(Cpu *c, GuestFn native) {
     uint64_t manager = c->x[0];
-    if (!replace_range(manager, 0x64c60)) { native(c); return; }
+    if (!replace_range(manager, 0x64c60)) { GUEST_CALL(native, c); return; }
     replace_opening_tick(c);
     if (replace_retry_until && (renderer_present_count() >= replace_retry_until || !replace_ground_target(c, false))) {
         replace_retry_until = 0;
@@ -1446,7 +1463,12 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
         }
     }
     uint64_t input = LD64(manager + 0x649f0);
-    if (replace_category < 0 || !replace_range(input, 0x118)) { native(c); return; }
+    if (replace_category < 0 || !replace_range(input, 0x118)) { GUEST_CALL(native, c); return; }
+    // The world stops under the selector: let what Link was just given reach his hand first, or it could not be given up
+    if (!replace_chest && !replace_screen && !replace_closing && replace_frames < 0) {
+        if (++replace_frames && !quick_drop_action_hand_ready(c, replace_category)) { GUEST_CALL(native, c); return; }
+        replace_frames = 0;
+    }
     replace_toast_prepare(c);
     if (++replace_frames > 180 && !replace_screen) {
         LOG("[quick-replace] selector open timed out; inventory unchanged\n");
@@ -1468,7 +1490,7 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
         }
         replace_ground_release(c);
         memset(replace_incoming, 0, sizeof replace_incoming);
-        native(c);
+        GUEST_CALL(native, c);
         return;
     }
     uint32_t held = LD32(input + 0x114), edge = LD32(input + 8);
@@ -1486,7 +1508,7 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
         ST32(input + 0x114, held & ~0xf0000u);
         ST32(input + 8, edge & ~0xf0000u);
     }
-    native(c);
+    GUEST_CALL(native, c);
     ST32(input + 0x114, held);
     ST32(input + 8, edge);
     if (replace_closing && LD32(manager + 0x64c24) != 3 && LD32(manager + 0x64c2c) == 0) {
@@ -1498,6 +1520,8 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
 // Called after consumption in HID sampling; the native pickup action still
 // performs the award, including modifiers/durability, through its normal A path.
 uint64_t quick_replace_buttons(uint64_t buttons) {
+    // Until then the world already runs: an early A would take the weapon just given up, and no new press would follow (#1638).
+    if (replace_category >= 0 && replace_closing && !replace_chest && (replace_confirmed || replace_outgoing_pending)) return buttons & ~1ull;
     if (!replace_retry_until) return buttons;
     if (renderer_present_count() >= replace_press_until || !replace_handle || !LD64(replace_handle + 8)) return buttons;
     // HID cannot resolve a guest ActorLink. Its fixed native control block is

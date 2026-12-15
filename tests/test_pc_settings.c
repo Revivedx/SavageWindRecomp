@@ -137,6 +137,20 @@ int main(int argc, char **argv) {
     graphics_preset_apply(GPRESET_HIGH);
     assert(!g_settings.rt && graphics_preset_current() == GPRESET_HIGH);
     g_rt_card = true;
+    // every Draw distance level comes back from the file; of the presets only Savage and Savage RT pick High
+    const Settings keep_all = g_settings;
+    for (int d = 0; d < DRAWDIST_COUNT; d++) {
+        g_settings.draw_distance = d;
+        settings_save();
+        g_settings.draw_distance = DRAWDIST_ORIGINAL, g_loaded = false;  // (read again, as at the next boot)
+        settings_load();
+        assert(g_settings.draw_distance == d);
+    }
+    for (int p = 0; p < GPRESET_COUNT; p++) {
+        graphics_preset_apply(p);
+        assert((g_settings.draw_distance == DRAWDIST_HIGH) == (p == GPRESET_SAVAGE || p == GPRESET_SAVAGE_RT));
+    }
+    g_settings = keep_all;
     g_settings.tone_mapper = keep_tone_mapper;
     g_settings.grass_quads = false;
     settings_save();

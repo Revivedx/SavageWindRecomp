@@ -56,14 +56,17 @@ typedef struct {
     bool occlusion_precise;    // occlusionQueryPrecise: SAMPLES_PASSED counts samples, not just "any"
     bool feedback_loop;        // attachment feedback loops + barriers inside dynamic rendering (exec.c)
     bool feedback_layout;      // ... in ATTACHMENT_FEEDBACK_LOOP_OPTIMAL layout (no VK_KHR_unified_image_layouts: GENERAL otherwise)
-    bool lean_usage;           // colour images list their view formats instead of a bare MUTABLE_FORMAT (textures.c)
+    uint8_t lean_usage;        // colour images list their view formats instead of a bare MUTABLE_FORMAT (textures.c);
+                               // 2: only those the game marks compressible
     bool gpl;                  // graphics pipeline libraries with fast linking (exec.c)
+    bool shader_stats;         // SAVAGEWIND_VK_SHADER_STATS=1 and VK_KHR_pipeline_executable_properties (exec.c [shstat])
+    bool scalar_block;         // scalarBlockLayout on (translated constant buffers as words: translate.c flat_cbufs)
     bool dmabuf;               // memory exported as dma-bufs (Linux: the guest heap, exec.c backend_heap_set)
     bool radv;                 // the driver is Mesa's RADV
     bool turnip;               // the driver is Mesa's Turnip (Qualcomm Adreno; exec.c ubo_dynamic_mark_stage)
     bool amd_proprietary;      // the driver is AMD's own (Windows; textures.c's cube-compatible rule, #59)
     bool moltenvk;             // the driver is MoltenVK (macOS, on Metal: strict output types, no integer blending)
-    bool cache_lock;           // pipelines made with a cache hold it shared, its copy alone (device.c, Intel, #1587)
+    bool cache_lock;           // the pipeline cache's copy never overlaps a pipeline being made (device.c, Intel, #1587)
     bool render_lock;          // (testing) no pipeline made while a pass begins (SAVAGEWIND_VK_RENDER_LOCK, #1554)
     int pipeline_limit;        // pipelines made at most this many at once, 0 no limit (vk_create_graphics_pipelines: Intel, #1502)
     bool present_wait;         // VK_KHR_present_id + present_wait on (SAVAGEWIND_LOG_PRESENT: when frames are shown)
@@ -85,6 +88,9 @@ extern VkG g_vk;
 // vkCreateGraphicsPipelines / vkCreateComputePipelines on g_vk.dev, at most g_vk.pipeline_limit calls at once (device.c)
 VkResult vk_create_graphics_pipelines(VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, VkPipeline *out);
 VkResult vk_create_compute_pipelines(VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, VkPipeline *out);
+void vk_destroy_pipeline(VkPipeline p);
+void vk_pipelines_enter(void);  // around a library that makes its own pipelines (FSR, XeSS, ImGui): device.c cache_gate
+void vk_pipelines_leave(void);
 // g_vk.queue from more than one thread: the recorder's submissions (record.c), frame generation's presents (device.c
 // present_thread) and the sparse binds (exec.c)
 extern pthread_mutex_t g_vk_queue_lock;
@@ -142,6 +148,10 @@ typedef struct TexBackend {
     bool in_feedback_layout; // in ATTACHMENT_FEEDBACK_LOOP_OPTIMAL now (g_vk.feedback_layout: a pass that loops, exec.c)
     VkFormat view_fmt[2];    // (g_vk.lean_usage) the only formats its views may have; nview_fmt 0: any compatible one
     uint8_t nview_fmt;
+    bool rt_noted, unlisted_noted;  // (logged once: drawn into as a large colour target, a view outside its list)
+    bool r8dcc;                  // (opt r8_dcc) its view format list is r8_dcc's (textures.c create_image)
+    bool no_r8dcc;               // (opt r8_dcc) never one: uploaded from guest memory, viewed in another format, drawn
+                                 // into through a view of its blocks (kept when the image is made again)
     uint64_t data_hash, sample_hash, checked_frame, full_frame;
     TexWW ww;
     bool scalable, presented;
@@ -195,7 +205,34 @@ typedef struct TexBackend {
     uint16_t block_slice;
     bool gpu_bc4;                // BC4 kept as BC4 though SAVAGEWIND_VK_BC4_CPU is on: the GPU draws into its blocks
     bool block_pending;          // (exec.c) the attachment view just made is block's: copy it after the pass
+    // Write generation (game textures): a new vk_wgen value whenever its texels may change - the image made (again), an
+    // upload, a pass that has it attached, a clear, a copy into it - so an equal value means nothing wrote it since.
+    // Kept whatever the switches say; exec.c's depth twins (opt twin_gen) compare it.
+    uint64_t wgen;
+    // (opt tex_track, textrack.c) the run keeping its whole guest pages read-only (0: none); track_off: never one again
+    // (written too often, written by shaders, no whole page of its own, pages another run has): sampled as before
+    uint32_t track;
+    bool track_off;
 } TexBackend;
+
+extern uint64_t vk_wgen;  // (textures.c) the last write generation given out (every image's: an equal one is no write)
+static inline void vk_tex_wrote(TexBackend *b) { if (b) b->wgen = __atomic_add_fetch(&vk_wgen, 1, __ATOMIC_RELAXED); }
+
+// ---- (opt tex_track) texture change tracking by page protection (textrack.c; Linux, the guest heap's dma-buf)
+// textures.c's check of a static texture asks tex_track_check first: TT_SKIP its pages were not written since its last
+// check (no hash), TT_FULL they were (hash it whole), TT_SAMPLE it has none protected (sampled as before); TT_OFF is
+// the switch off. tex_track_full comes right before each whole hash: protect, then hash.
+enum { TT_OFF, TT_SAMPLE, TT_SKIP, TT_FULL };
+int tex_track_check(TexBackend *b, uint64_t addr, uint64_t size);
+void tex_track_full(TexBackend *b, const NvnTexture *t, uint64_t addr, uint64_t size);
+bool tex_track_wants(TexBackend *b, const NvnTexture *t, uint64_t size);  // one too big for the refresh budget: hash it whole?
+void tex_track_drop(TexBackend *b);   // its pages read-write again (texture let go, image destroyed)
+void tex_track_frame(void);           // (GPU lock) once a presented frame: the switch turned off, slots, the [textrack] line
+void tex_track_gpu_range(uint64_t lo, uint64_t hi);  // (exec.c gw_add) shaders store to [lo, hi) from now on
+void tex_track_gpu_unknown(void);     // (exec.c gw_note) a shader stores where gw_note can't tell
+void tex_track_reset(void);           // (reboot, GPU idle) nothing protected
+void tex_track_stats(char *out, size_t n);  // (renderer_stats) ", tex track ..." since the last call, while it acts
+bool vk_gpu_stores_to(uint64_t lo, uint64_t hi);  // (exec.c) a storing shader recorded this boot writes some of [lo, hi)
 
 TexBackend *vk_tex(NvnTexture *t, bool for_render);  // backend image (uploads CPU contents unless for_render)
 VkFormat vk_format(uint32_t nvn_format);
@@ -206,6 +243,7 @@ VkComponentMapping vk_sample_swizzle(NvnTexture *t, const NvnTextureView *v);  /
 VkImageView vk_image_view(TexBackend *b, VkImageViewType type, VkFormat fmt, uint32_t lv0, uint32_t nlv, uint32_t ly0,
                           uint32_t nly, VkComponentMapping sw, VkImageAspectFlags aspect);
 VkFormat vk_view_format(TexBackend *b, VkFormat want);  // want, or the image's own format where want is not listed
+extern bool vk_tex_rt_scope;  // (exec.c begin_pass, opt r8_dcc) images made now are made for the pass to draw into
 
 // ---- HDR (runtime/nvn/vulkan/hdr.c)
 // The game's final image is linear 10-bit (A2B10G10R10) with the HUD drawn into it, then copied sRGB-encoded into the
@@ -266,6 +304,7 @@ VkShaderModule vk_builtin_shader(const char *name);  // internal shaders (clear,
 // ---- device / window (device.c)
 void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
 bool vk_replace_file(const char *tmp, const char *path);  // rename over an existing file, atomically
+bool vk_replace_file_nowait(const char *tmp, const char *path);  // the same, not waiting for the disk (one of many small files)
 
 // ---- NVIDIA Reflex (reflex.c; nvn.h backend_frame_* for the game's side)
 void vk_reflex_init(void);              // after the device is made (g_vk.low_latency: its functions)

@@ -50,7 +50,7 @@ static void check_sheet(unsigned k, unsigned target, bool clipped, Result *resul
                 orig[(h - 1 - y) * w + x] = (uint8_t)(128 + 7 * (y / 7 * 3 + x / 9));
     for (size_t i = 0; i < (size_t)w * h * 3; i++) rgb_base[i] = (uint8_t)(i % 251);
     if (k == 1) memcpy(base, orig, bytes);
-    else assert(text_upscale(orig, w, h, k, true, 0, 0, base));
+    else assert(text_upscale(orig, w, h, k, true, f.cw, f.ch, base));  // (as glyphs_draw_sheet)
 
     unsigned x0 = (target % 3 * 9 + 1) * k, y0 = (target / 3 * 7 + 1) * k;
     unsigned sx = (from % 3 * 9 + 1) * k, sy = (from / 3 * 7 + 1) * k;
@@ -63,11 +63,14 @@ static void check_sheet(unsigned k, unsigned target, bool clipped, Result *resul
             for (unsigned x = 0; x < W; x++) {
                 size_t p = (size_t)(H - 1 - y) * W + x;
                 bool inside = x >= x0 && x < x0 + 8 * k && y >= y0 && y < y0 + 6 * k;
-                bool border = !inside && x >= x0 - k && x < x0 + 9 * k && y >= y0 - k && y < y0 + 7 * k;
+                // (its own gutter, on its left and above it: the one after it is the next cell's)
+                bool border = !inside && x >= x0 - k && x < x0 + 8 * k && y >= y0 - k && y < y0 + 6 * k;
                 uint8_t expected = base[p];
                 if (mode == DRAW && border) {
                     bleed += base[p] != 0;
                     result->dirty += img[p] != 0;
+                } else if (mode == COPY && border) {  // (the copied cell's: not the old icon's)
+                    result->dirty += img[p] != base[(size_t)(H - 1 - (sy + y - y0)) * W + sx + x - x0];
                 } else if (inside && mode != KEEP) {
                     if (mode == DRAW) expected = x == x0 + 4 * k && y == y0 + 3 * k ? 255 : 0;
                     else expected = base[(size_t)(H - 1 - (sy + y - y0)) * W + sx + x - x0];

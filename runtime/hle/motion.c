@@ -133,6 +133,8 @@ static double sens_y(void) {  // (vertical aiming, a fraction of sens)
     return k >= 0.5f && k <= 2 ? k : 1;
 }
 
+enum { BY_MOUSE, BY_DRAG, BY_STICKS, BY_KEYS };  // what turns the virtual controller
+
 // ---- the source orientation (main thread writes, the game's controller thread reads)
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
@@ -149,11 +151,16 @@ static struct {
     double lin[3];          // ... beyond gravity
     uint64_t gyro_ts;       // last gyroscope reading's sensor time (ns)
     float last_gyro[3];     // last gyroscope reading as SDL gave it (a report repeated: the same time and values)
+    double still_s;         // how long it has been lying still (seconds of readings)
+    double lying_s;         // above 0: lying still, or moved only just now (sensors_lying)
+    double turned[3];       // its turn over about the last two seconds (rad, Switch axes)
     bool tilt_held;
     // The virtual controller (no sensors needed): continuous angles in radians, so whole turns keep their winding.
     // The tilt key's mouse, the drag at a shrine apparatus and the sticks of a controller without a gyroscope add to
     // tilt_*; the gyro keys turn `keyboard` (degrees). Outside an apparatus a let-go tilt levels again.
     double tilt_pitch, tilt_roll, tilt_yaw;
+    int by;                            // what turned it last (BY_*)
+    uint64_t used_ns;                  // ... and when
     PcGyro keyboard;
     int key_pitch, key_roll, key_yaw;  // gyro keys held: -1 / 0 / 1 per axis
     bool recenter;                     // the recenter key: take the nearest level pose, drop the turns still to come
@@ -253,6 +260,8 @@ static void select_motion(int source) {
     memset(g.var, 0, sizeof g.var);
     memset(g.lin, 0, sizeof g.lin);
     memset(g.last_gyro, 0, sizeof g.last_gyro);
+    g.still_s = g.lying_s = 0;
+    memset(g.turned, 0, sizeof g.turned);
     g.acc[0] = g.acc[1] = 0, g.acc[2] = -1;
     g.acc_mean = 1, g.acc_var = g.gyro_sd = 0, g.acc_rest = 0;
     hs.host_ns = 0, hs.bad_run = 0;
@@ -563,6 +572,11 @@ static void fuse_gyro(const double raw[3], double dt) {
         for (int i = 0; i < 3; i++) g.bias[i] += (g.mean[i] - g.bias[i]) * k;
     }
     double w[3] = {raw[0] - g.bias[0], raw[1] - g.bias[1], raw[2] - g.bias[2]};
+    // (whether it lies on a table or a dock or is in the player's hands, which are never that still for a whole second:
+    // sensors_lying, sensors_moved)
+    g.still_s = only_gravity && sd < 0.006 ? g.still_s + dt : 0;
+    g.lying_s = g.still_s >= 1 ? 0.5 : fmax(0, g.lying_s - dt);
+    for (int i = 0; i < 3; i++) g.turned[i] += (w[i] - g.turned[i] / 2) * dt;
     Mat m;
     quat_mat(g.q, m);
     if (an > 0.75 && an < 1.25) {  // (shaken or swung hard: the accelerometer isn't gravity, no pull)
@@ -1012,6 +1026,28 @@ void motion_poll(void) {
     pthread_mutex_unlock(&g_lock);
 }
 
+// The virtual controller against the real one's sensors at a shrine apparatus (under g_lock). The sensors drive it while
+// the controller is in the player's hands. Something else takes over only when it is used: the mouse, the gyro keys, or
+// the sticks of a controller lying still (a handheld on its dock: they are the only way to solve it). Tilting the real
+// controller gives it back. (Any stick pushed past half way took over until R3 or the end of the apparatus, and the
+// gyroscope of a DualSense in the player's hands looked dead: #1685.)
+static bool virtual_posed(void) { return g.keyboard.active || g.tilt_pitch || g.tilt_roll || g.tilt_yaw; }
+static bool sensors_lying(void) { return g.lying_s > 0; }
+static bool sensors_moved(void) {  // (about 10 degrees within two seconds: picked up or tilted, not a knock on the table)
+    return sqrt(g.turned[0] * g.turned[0] + g.turned[1] * g.turned[1] + g.turned[2] * g.turned[2]) > 10 * PI / 180;
+}
+static void virtual_used(int by) {
+    if (by != BY_STICKS) memset(g.turned, 0, sizeof g.turned);  // (what it turned before or during that doesn't count)
+    g.by = by, g.used_ns = plat_now_ns();
+}
+static bool virtual_busy(void) {  // (the mouse or the keys are being used now)
+    return g.tilt_held || g.key_pitch || g.key_roll || g.key_yaw || plat_now_ns() - g.used_ns < 500000000ull;
+}
+static void virtual_drop(void) {
+    memset(&g.keyboard, 0, sizeof g.keyboard);
+    g.tilt_pitch = g.tilt_roll = g.tilt_yaw = 0;
+}
+
 void motion_tilt_held(bool held) {
     pthread_mutex_lock(&g_lock);
     g.tilt_held = held;
@@ -1021,14 +1057,17 @@ void motion_tilt_held(bool held) {
 // Mouse forward tilts the controller's front down, mouse right its right side down (as a tilt maze leans)
 void motion_mouse(float dx, float dy) {
     pthread_mutex_lock(&g_lock);
-    if (g.tilt_held && isfinite(dx) && isfinite(dy)) g.tilt_pitch += dy * TILT_PER_PIXEL, g.tilt_roll += dx * TILT_PER_PIXEL;
+    if (g.tilt_held && isfinite(dx) && isfinite(dy)) {
+        g.tilt_pitch += dy * TILT_PER_PIXEL, g.tilt_roll += dx * TILT_PER_PIXEL;
+        virtual_used(BY_MOUSE);
+    }
     pthread_mutex_unlock(&g_lock);
 }
 
 // The tilt key and the mouse wheel: the third axis, six degrees per wheel step
 void motion_mouse_yaw(float steps) {
     pthread_mutex_lock(&g_lock);
-    if (g.tilt_held && isfinite(steps)) g.tilt_yaw += steps * 6 * PI / 180;
+    if (g.tilt_held && isfinite(steps)) g.tilt_yaw += steps * 6 * PI / 180, virtual_used(BY_MOUSE);
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1040,13 +1079,13 @@ void motion_script(float pitch_deg, float roll_deg, float pitch_speed, float yaw
 }
 
 static void virtual_recenter(void) {  // (under g_lock)
-    memset(&g.keyboard, 0, sizeof g.keyboard);
-    g.tilt_pitch = g.tilt_roll = g.tilt_yaw = 0;
+    virtual_drop();
     g.recenter = true;
 }
 
 void motion_keyboard(int pitch, int roll, int yaw, bool reset) {
     pthread_mutex_lock(&g_lock);
+    if (pitch || roll || yaw || g.key_pitch || g.key_roll || g.key_yaw) virtual_used(BY_KEYS);
     g.key_pitch = pitch, g.key_roll = roll, g.key_yaw = yaw;
     if (reset) virtual_recenter();
     pthread_mutex_unlock(&g_lock);
@@ -1119,6 +1158,7 @@ void motion_gizmo_arcball(float w, float x, float y, float z) {
     if (length < 1e-8) return;
     pthread_mutex_lock(&g_lock);
     virtual_turn((Quat){w / length, x / length, y / length, z / length});
+    virtual_used(BY_DRAG);
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1126,15 +1166,19 @@ void motion_gizmo_arcball(float w, float x, float y, float z) {
 // front / back (its Y), the left stick banks it (X) and tilts it front / back too (Y); 100 degrees per second at full
 // tilt, times Controls > Shrine stick tilt speed; Invert shrine stick tilt flips them (their own options, not motion
 // aiming's: #1383). reset: recenter. With a gyroscope they take over
-// once pushed past half way (a gyroscope lying still, a handheld's on its dock, left no way to solve it), until the
-// recenter or the end of the apparatus gives it back.
+// only while it lies still (a handheld on its dock, left no way to solve it) and once pushed past half way, until it is
+// tilted, the recenter or the end of the apparatus. In the player's hands they leave it to the gyroscope, and pushed
+// past half way they take it back from the mouse or the keys.
 void motion_dualstick(float lx, float ly, float rx, float ry, double dt, bool reset) {
     if (!isfinite(lx) || !isfinite(ly) || !isfinite(rx) || !isfinite(ry)) return;
     pthread_mutex_lock(&g_lock);
-    if (!reset && g.sensors && !g.keyboard.active && !g.tilt_pitch && !g.tilt_roll && !g.tilt_yaw &&
-        fmax(fmax(fabs(lx), fabs(ly)), fmax(fabs(rx), fabs(ry))) < 0.5) {
-        pthread_mutex_unlock(&g_lock);
-        return;
+    if (!reset && g.sensors && g.started && !(virtual_posed() && g.by == BY_STICKS)) {
+        bool pushed = fmax(fmax(fabs(lx), fabs(ly)), fmax(fabs(rx), fabs(ry))) >= 0.5;
+        if (!pushed || !sensors_lying()) {
+            if (pushed && !virtual_busy()) virtual_drop();
+            pthread_mutex_unlock(&g_lock);
+            return;
+        }
     }
     if (reset) virtual_recenter();
     else if (isfinite(dt) && dt > 0) {
@@ -1144,7 +1188,10 @@ void motion_dualstick(float lx, float ly, float rx, float ry, double dt, bool re
         double p = (ry + ly) * k * (inv & MOTION_INVERT_UD ? -1 : 1), r = lx * k * (inv & MOTION_INVERT_LR ? -1 : 1);
         double y = -rx * k * (inv & MOTION_INVERT_LR ? -1 : 1);
         double n = sqrt(p * p + r * r + y * y);
-        if (n > 1e-9) virtual_turn((Quat){cos(n / 2), p * sin(n / 2) / n, r * sin(n / 2) / n, y * sin(n / 2) / n});
+        if (n > 1e-9) {
+            virtual_turn((Quat){cos(n / 2), p * sin(n / 2) / n, r * sin(n / 2) / n, y * sin(n / 2) / n});
+            virtual_used(BY_STICKS);
+        }
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -1179,6 +1226,10 @@ static int source(double dt, Mat m) {
         if (fabs(g.tilt_pitch) < 1e-4 && fabs(g.tilt_roll) < 1e-4 && fabs(g.tilt_yaw) < 1e-4)
             g.tilt_pitch = g.tilt_roll = g.tilt_yaw = 0;
     }
+    // (the real controller tilted again: it is the one in use)
+    if (g.sensors && g.started && pc_gyro_keyboard_active() && virtual_posed() && sensors_moved() &&
+        (g.by == BY_STICKS || !virtual_busy()))
+        virtual_drop();
     s.sc_yaw += g.sc_yaw_speed * dt;
     s.sc_pitch += g.sc_pitch_speed * dt;
     if (s.sc_pitch > PITCH_MAX) s.sc_pitch = PITCH_MAX;
@@ -1308,9 +1359,11 @@ static void update(uint64_t now) {
     int kind = source(dt, src);
     if (kind != s.src && hs.notes < 64) {  // (what the motion comes from now, and why)
         hs.notes++;
+        static const char *const virtual_by[] = {"the mouse (tilt key)", "the mouse (shrine drag)", "the sticks", "the gyro keys"};
         LOG("[motion] the game's motion now comes from %s\n",
             kind                                                ? "the controller's sensors"
             : g.tilt_held                                       ? "the mouse (tilt key held)"
+            : virtual_posed() && pc_gyro_keyboard_active()      ? virtual_by[g.by]
             : g.tilt_pitch || g.tilt_roll                       ? "the mouse tilt, levelling"
             : g.sc_pitch || g.sc_roll || s.sc_yaw || s.sc_pitch ? "a script"
             : !g.sensors                                        ? "nothing: no controller sensors (lying still)"

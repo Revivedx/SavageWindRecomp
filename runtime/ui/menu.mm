@@ -34,6 +34,7 @@
 extern "C" bool vk_imgui_backend_init(void);  // runtime/nvn/vulkan/imgui_glue.cpp
 extern "C" bool vram_query_mb(int *total_mb, int *budget_mb);  // runtime/nvn/vulkan/vram.c
 extern "C" void rec_queue_lock(void), rec_queue_unlock(void);  // (runtime/nvn/vulkan/record.c)
+extern "C" const char *vk_cache_dir(void);  // runtime/nvn/vulkan/shaders.c
 #endif
 extern "C" bool vk_feedback_once(void);  // runtime/nvn/vulkan/exec.c (Video > Scene copies; Vulkan only)
 
@@ -592,8 +593,23 @@ static float font_bake_for(float scale) {
     float k = ceilf(scale * 4 - 0.01f) / 4;
     return k < 1 ? 1 : k > 1.5f ? 1.5f : k;
 }
+// Gameplay > Sharper text: how much larger than the game's texels the game's letters drawn over the map are made (the
+// largest, a region's name, shows at 1.35 times them at 1080 p: collect_panel); 1 with it off, as the game's text.
+static int g_hint_scale = 1, g_hint_scale_want = 1;
+static int hint_scale_for(float output_h) {
+    if (!g_settings.sharper_text) return 1;
+    int k = (int)ceilf(output_h / 1080 * 1.35f - 0.05f);
+    return k < 2 ? 2 : k > 4 ? 4 : k;
+}
+static const char *text_cache_dir(void) {
+#ifdef SW_METAL
+    return NULL;
+#else
+    return vk_cache_dir();
+#endif
+}
 static void load_fonts(void) {
-    g_font_bake = g_font_bake_want;
+    g_font_bake = g_font_bake_want, g_hint_scale = g_hint_scale_want;
     const float k = g_font_bake;
     uint32_t icons_generation = glyphs_font_generation();
     ImGuiIO &io = ImGui::GetIO();
@@ -660,7 +676,7 @@ static void load_fonts(void) {
     g_hint_font_attempted = g_romfs_dir && (g_settings.quick_sort || g_settings.quick_drop || settings_quick_replace() ||
                                             settings_collectibles_map());
     g_hint_names = collectibles_names_generation();  // (before the load: names that arrive during it make it again)
-    if (g_hint_font_attempted) quick_hint_fonts_load(io.Fonts, &g_hint_font, &g_hint_buttons);
+    if (g_hint_font_attempted) quick_hint_fonts_load(io.Fonts, &g_hint_font, &g_hint_buttons, g_hint_scale, text_cache_dir());
     game_fonts_fill(io.Fonts);
     g_hint_generation = icons_generation;
 }
@@ -679,7 +695,7 @@ static void fonts_follow_language(void) {
     bool need_ach_fonts = g_romfs_dir && !g_ach_game_fonts;  // (the achievement toasts' game fonts: the romfs is there now)
     int current_fonts_gen = ui_lang_generation() * 10007 + ui_dynamic_generation();
     if (g_fonts_lang == current_fonts_gen && !need_hint_fonts && !icons_changed && !names_changed && !need_ach_fonts &&
-        g_font_bake == g_font_bake_want) return;
+        g_font_bake == g_font_bake_want && !(hint_fonts && (g_hint_scale != g_hint_scale_want || quick_hint_fonts_ready()))) return;
     load_fonts();
 #ifdef SW_METAL
     ImGui_ImplMetal_DestroyFontsTexture();  // (NewFrame makes it again)
@@ -884,7 +900,7 @@ static int vram_estimate_mb(void) {
     int fg_mb = g_settings.frame_gen ? 150 : 0;
     int text_mb = g_settings.sharper_text == 4 ? 160 : g_settings.sharper_text == 2 ? 40 : 0;
     int menu_mb = g_settings.sharper_menus == 4 ? 120 : g_settings.sharper_menus == 2 ? 30 : 0;
-    static const int dd_mb[DRAWDIST_COUNT] = {0, 80, 180, -80};
+    static const int dd_mb[DRAWDIST_COUNT] = {0, 80, 125, -80};
     int dd = g_settings.draw_distance >= 0 && g_settings.draw_distance < DRAWDIST_COUNT ? dd_mb[g_settings.draw_distance] : 0;
     int grass_mb = !g_settings.grass ? -30 : (g_settings.grass_distance == GRASS_DIST_HIGH ? 30 : 0);
     int hdr_mb = g_settings.hdr == HDR_ON ? 60 : 0;
@@ -1107,7 +1123,8 @@ static void tab_display(void) {
             if (order[i] == g_settings.draw_distance) cur = i;
         if (opt_choice("Draw distance", &cur, names, DRAWDIST_COUNT, 1,
                        "How far out grass, trees, rocks, buildings and enemies appear. Higher costs more CPU and GPU time. "
-                       "Potato: nearer than on the console, for weak PCs.",
+                       "Potato: nearer than on the console, for weak PCs. "
+                       "Savage: rocks, buildings and creatures from further away than High, for a stronger PC.",
                        true))
             g_settings.draw_distance = order[cur];
     }
@@ -3615,6 +3632,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     int text_pct = g_settings.menu_text_size >= 80 && g_settings.menu_text_size <= 150 ? g_settings.menu_text_size : 100;
     float scale = (float)(th / 1080.0) * (text_pct / 100.0f);
     if (scale < 0.45f) scale = 0.45f;
+    g_hint_scale_want = hint_scale_for((float)th);
     g_font_bake_want = font_bake_for(scale);  // (fonts_follow_language makes them again at that size, #1316)
 
 #ifdef SW_METAL

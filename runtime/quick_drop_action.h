@@ -10,6 +10,9 @@ void quick_drop_action_close(Cpu *);
 // Pump only from the existing native e68168 UI-manager guest callback (x0).
 void quick_drop_action_tick(Cpu *);
 QuickDropResult quick_drop_action_result(void);
+// Whether Link holds the actor of what the pouch has equipped (category 0 weapon, 1 shield, 2 bow), or has nothing
+// equipped there. Until then the drop would be refused; a false answer asks the game to put the actor in his hands.
+bool quick_drop_action_hand_ready(Cpu *, int category);
 bool quick_drop_action_busy(void);
 // Final HID gate, after every injection/retry. Retains analog direction bits;
 // consumes other held buttons until release, even if the setting is disabled.

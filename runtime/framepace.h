@@ -32,6 +32,7 @@ bool framepace_quick_ui(void);
 int framepace_shop_panes(float *xy, int max);
 // The map is active, rather than the inventory (both use pause state 2).
 bool framepace_map_ui(void);
+bool framepace_slate_ui(void);  // any of the Sheikah Slate's pages, the map too
 // The game is paused (the pause menu, the map) or the start screen's menu is up
 bool framepace_paused(void);
 // present_pace: a frame was presented at t (plat_now_ns), on its pace's grid or not.

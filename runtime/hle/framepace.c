@@ -202,6 +202,9 @@ bool framepace_map_ui(void) {
     uint64_t map = VF(uint64_t, arr, 8 * 0x2a);
     return map && VF(uint8_t, map, 0xfe) == 2;  // same active map screen as pc_cursor.c
 }
+// The Sheikah Slate is up: the map, the runes, the album or the compendium (screen 0x2c is drawn for as long, between its
+// pages too)
+bool framepace_slate_ui(void) { return framepace_map_ui() || screen_draws(screen_at(0x2c)); }
 bool framepace_quick_ui(void) { return *(uint32_t *)(uintptr_t)PAUSE_STATE == 4; }
 // A shop's panes, where they are (#599): ShopInfo_00 over a counter, ShopBtnList5_00 / ShopBtnList20_00 and ShopBG_00
 // at a merchant, ShopHorse_00 at a stable, and the list's selection box (BoxCursorTV) while one is up. The game makes
@@ -745,6 +748,8 @@ void rt_vfr_update(uint64_t vfr) {
     g_fs_vfr = plat_now_ns();
     extern void freecam_frame(void);  // (hle/freecam.c)
     freecam_frame();
+    extern void game_opt_tick(void);  // (runtime/game_flags.c)
+    game_opt_tick();
     clock_probe(vfr);
     log_screens();
     extern void input_cam_frame(float ratio);  // runtime/hle/input.c: the mouse's motion in the frame, for the cameras

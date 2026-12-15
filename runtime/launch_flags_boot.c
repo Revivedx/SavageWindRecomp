@@ -61,7 +61,7 @@ void launch_play_restart(const char *root, const char *why) {
     char *av[5] = {exe, (char *)"--play", NULL, NULL, NULL};
     int n = 2;
     if (g_off) av[n++] = (char *)LF_OFF_SWITCH;  // (this start's recovery switch, kept)
-    if (root && *root && strcmp(root, "extracted")) av[n++] = (char *)root;
+    if (root && *root && strcmp(root, rt_game_dir())) av[n++] = (char *)root;
     fprintf(stderr, "[flags] %s: restarting into the game\n", why);
     plat_exec(av);
     fprintf(stderr, "[flags] could not restart\n");

@@ -1365,6 +1365,16 @@ Pendiente:
        los estandartes desde 1,75x (1,75 x2, 2 x2, 2,25, 4) y estaban con 1, 1,5 x2 y 1,6 x2; la carga se caía desde 2,5x
        (llamada nula desde `0x7001405cd8` o acceso a 0: 2,5 en Gerudo, 3 en el Bosque Kolog y Gerudo, 4 en Kakariko,
        Hateno y Gerudo; 2,25 cargó en los seis sitios).
+       Lo que se pierde por densidad (#1556): el MassRenderer (modelos colocados sin actor) toma los 3400 primeros de la
+       lista 0 del gestor de colocación (orden de celda, 4096 como mucho; la de los hechos como actor, 1500) y el resto
+       no se dibuja. `rt_placement_cap` les da el doble (`placement_*`, `0x700153db7c`...). A 1,75x en la torre de
+       Lanayru faltaban 549 objetos (rocas, las costillas del gigante); a 1,15x el máximo en 42 sitios fue 3401.
+       Hoy: `medium` ("High" en el menú) 1,15, criaturas 1,3; `high` ("Savage" en el menú y en los preajustes Savage y
+       Savage RT) 1,5 en actores, criaturas y modelos lejanos. Lo propio de menos de 2000 m llega a 1000 m como mucho
+       (`NEAR_MAX`). Las pérdidas cercanas de antes a 1,2-1,5x (#1311, #1395) eran esas listas llenas (puente
+       Orni a 1,5x: 4558 objetos recién cargada la partida, 2628 después). La reserva de
+       objetos colocados de una mazmorra (4096; la del mundo, 80600) también va al doble (`placement_pool_size`): en la
+       Prueba final, que carga además los modelos lejanos de Hyrule, usa 3553 a 1,15x y se llenaba a 1,5x (#1362).
      - Hierba (`grass_range` `0x70013ad8b0`, `grass_fade_blades` `0x70013a85d0`, `grass_fade_quads`
        `0x70013baa5c`): cada capa (briznas: celdas de 3 m en una rejilla de 47, +-69 m; quads cruzados: 10 m, 59 celdas,
        +-290 m) hace hierba en las celdas de una región delante de la cámara, las lista de la más cercana a la más

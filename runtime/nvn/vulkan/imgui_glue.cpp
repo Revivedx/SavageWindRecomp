@@ -31,7 +31,9 @@ extern "C" bool vk_imgui_backend_init(void) {
     ii.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;
     ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
     ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &g_vk.sc_format;
+    vk_pipelines_enter();  // (it makes its pipeline in our cache)
     bool ok = ImGui_ImplVulkan_Init(&ii);
+    vk_pipelines_leave();
     if (!ok) LOG("[vk] ImGui Vulkan backend init failed\n");
     return ok;
 }

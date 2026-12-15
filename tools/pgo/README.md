@@ -37,6 +37,19 @@ Beta 1 with the old and the new profile):
 | Castle | 158.5 fps | 158.2 fps | 160.3 fps |
 | Hateno | 170.3 fps | 164.3 fps | 175.8 fps |
 
+Retrained for 0.7.2 (2026-12-14, the same full `train.py` run, 12 boots, with #1579's ideas of a 1920x1200 Iris Xe
+player's settings as the base ini): the old profile had 123 out-of-date warnings and none for the functions #1214 /
+#1216 moved, and the code before it measured below 0.7.0 at Hateno (155-160 fps against 184-187). With this one, 2
+warnings. Against the official 0.7.0 zip on the 5600X + RTX 3060 at 1920x1200, interleaved over two rounds, each place
+visited twice a round (fps, the mean of four):
+
+| Place | 0.7.0 | This profile |
+| --- | ---: | ---: |
+| Kakariko | 187.6 | 186.7 |
+| Hateno | 182.9 | 178.8 |
+| Korok Forest | 189.2 | 186.7 |
+| Plateau | 238.5 | 236.9 |
+
 Earlier profiles, for comparison: the November 18 one (trained on `main` at b948239f with `perf_routes.py` over five
 routes, TAA) gave plateau +6.9% and castle +7.3% over the Alpha 6 one it replaced (PR #889, Fayberr's finding). The one
 before it (from `test` at 04aa642) measured on a 5700X3D + 3080 Ti against the plain build: with `PGO=use LTO=thin`
@@ -80,3 +93,25 @@ first boot compiles shaders for about two minutes, so give `--boot` 420) and a s
 For a quick profile without `train.py`, run `perf_routes.py` over the routes with the same `LLVM_PROFILE_FILE`:
 `python tools/perf_routes.py run --exe build-gen/savagewind.exe --routes kakariko field hateno korok rito ...`. Regenerate
 instead of merging a new profile with an old one: a merge of the two was worse than the new one alone.
+
+## Linux (`runtime-linux.profdata`)
+
+`tools/linux/package.sh` builds the x86_64 AppImage's runtime with `PGO=use LTO=thin` and this profile
+(`SW_NO_PGO=1` builds it plain). Made with clang 21.1.8 (the build container's version) on a Steam Deck OLED
+(SteamOS 3.9.5, RADV), from four instrumented runs of about two minutes each, native 1280x800, High shadows, the
+upscaler off, the game code built with the default flags: starts into Hyrule Castle, Kakariko, Hateno and Rito,
+scripted walking and camera turns at a 90 and a 45 frame cap, and one `goto` to another place in each (loading,
+first draws). The switches of `runtime/benchopt.h` at their defaults. Trained on `test` 639bdbb with the Steam Deck
+changes on top (2026-12-08).
+
+Measured on that Deck at 15 W against the plain build of the same source (no profile, no LTO), Hyrule Castle,
+uncapped, two starts each (with the profile made the same way on the base before, 381b85c): 76.0 -> 80.2 fps (+5.5%), the render thread's CPU time a frame 12.5 -> 9.8 ms (-21%),
+all threads 48.9 -> 46.9 ms.
+
+To make it again, inside the build container (which has `libclang-rt-21-dev` for the instrumented link):
+
+```
+make PGO=gen B=build/linux/x86_64/pgogen DEPS=$PWD/build/linux/x86_64/deps ARCH=x86_64 build/linux/x86_64/pgogen/savagewind
+# run it with LLVM_PROFILE_FILE=<dir>/rt-%p.profraw and SAVAGEWIND_EXIT_AT=<script frame>, or play 3000 frames or more
+llvm-profdata-21 merge -o tools/pgo/runtime-linux.profdata <dir>/*.profraw
+```

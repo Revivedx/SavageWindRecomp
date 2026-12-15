@@ -32,6 +32,7 @@ jobs:
       translate: ${{ steps.filter.outputs.translate }}
       feedback_alias: ${{ steps.filter.outputs.feedback_alias }}
       launch_flags: ${{ steps.filter.outputs.launch_flags }}
+      nup: ${{ steps.filter.outputs.nup }}
     steps:
       - uses: dorny/paths-filter@v4
         id: filter
@@ -69,6 +70,12 @@ jobs:
               - 'runtime/**'
               - 'tools/gen_launch_flags.py'
               - 'tools/launch_flags_curated.txt'
+              - '.github/workflows/tests.yml'
+            nup:
+              - 'runtime/nup.*'
+              - 'runtime/game_file_check.*'
+              - 'third_party/zstd/**'
+              - 'tools/test_nup.c'
               - '.github/workflows/tests.yml'
 
   # Every text the menus use has a translation in each runtime/ui/i18n/<lang>.inc, and none is left unused.
@@ -153,3 +160,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: python3 tools/gen_launch_flags.py --check
+
+  # The NUP reader on containers the test makes, broken ones too, with the memory checks on (no game files).
+  nup:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.nup == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends clang zlib1g-dev
+      - run: make test-nup NUP_TEST_FLAGS="-g -fsanitize=address,undefined -fno-sanitize-recover=undefined"

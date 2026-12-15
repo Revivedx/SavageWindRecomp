@@ -9,7 +9,8 @@
 //
 // Shared state and how it is protected (T = the translating thread(s), one at a time under gpu_lock; R = the recorder):
 //   ring bytes          written by T before `head` is published (release), read by R after it loads `head`
-//                       (acquire); reused by T only past `tail` (R's release store after each packet, T's acquire)
+//                       (acquire); reused by T only past `tail` (R's release store after each packet, T's acquire;
+//                       opt rec_tail: R's store after each run of packets and every 64 KB of one)
 //   head / tail         _Atomic; the only hand-off. `wpos` (T's unpublished end) is T's alone
 //   wake-up             R sets `asleep` under `mu` and re-checks `head` before waiting on cv_work (seq_cst stores and
 //                       loads on both sides: no lost wake-up); T signals only when it sees `asleep`
@@ -42,6 +43,7 @@
 #include <time.h>
 
 #include "../../platform.h"
+#include "../../benchopt.h"
 
 // ================================================================== the ring
 typedef void (*PktFn)(const void *args);
@@ -202,13 +204,32 @@ static uint64_t spin_for_work(uint64_t t) {  // the published end once it moves 
 }
 
 // run every packet published up to h, in order; the new recorded end (a packet's args are its own bytes)
+#define TAIL_EVERY (64u << 10)  // (opt rec_tail) bytes recorded before R stores `tail` within a run of packets
 static uint64_t run_packets(uint64_t t, uint64_t h) {
+    if (!OPT_ON(REC_TAIL)) {
+        while (t != h) {
+            const PktHdr *p = (const PktHdr *)(ring + (t & (ring_cap - 1)));
+            if (p->fn) p->fn(p + 1);
+            t += p->size;
+            atomic_store_explicit(&tail_end.v, t, memory_order_release);
+        }
+        return t;
+    }
+    // (opt rec_tail) `tail` stored once the run is done, not after every packet: T reads it only when the ring looks
+    // full (wait_room) and its waiters (rec_drain, a full ring) are woken by notify_done after the run. Every 64 KB too,
+    // with a wake-up, so a T waiting for room in a small ring doesn't wait for the whole run
+    uint64_t stored = t;
     while (t != h) {
         const PktHdr *p = (const PktHdr *)(ring + (t & (ring_cap - 1)));
         if (p->fn) p->fn(p + 1);
         t += p->size;
-        atomic_store_explicit(&tail_end.v, t, memory_order_release);
+        if (t - stored >= TAIL_EVERY) {
+            atomic_store_explicit(&tail_end.v, t, memory_order_release);
+            stored = t;
+            notify_done();
+        }
     }
+    atomic_store_explicit(&tail_end.v, t, memory_order_release);
     return t;
 }
 
@@ -257,7 +278,7 @@ void rec_init(void) {
     {
         const char *sp = getenv("SAVAGEWIND_VK_RECORDER_SPIN");
         long us = sp ? atol(sp) : 60;
-        if (!sp && plat_cpu_count() < 6) us = 0;
+        if (!sp && !plat_spin_default()) us = 0;
         spin_ns = us > 0 ? (uint64_t)us * 1000 : 0;
     }
     // Where R sleeps at once (no spin: fewer than 6 logical processors), each publish of 4 KB woke it, a syscall on T

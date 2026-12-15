@@ -65,6 +65,15 @@ static inline int hud_pause_frame_part(const float *margin, float w, float h, co
     return 0;
 }
 
+// A piece of a w x h window of ui2d: each of the four has one of its corners at the window's. A pane that is no window
+// leaves the last window's size in its constants, so the size alone can't tell (#1551).
+static inline bool hud_window_piece(float w, float h, const float *rc) {
+    float tol = 1e-5f * fmaxf(w, h);
+    return w > 0 && h > 0 && rc[0] > 0 && rc[1] > 0 && rc[0] <= w + tol && rc[1] <= h + tol &&
+           (fabsf(rc[2] + w / 2) < tol || fabsf(rc[2] + rc[0] - w / 2) < tol) &&
+           (fabsf(rc[3] - h / 2) < tol || fabsf(rc[3] - rc[1] + h / 2) < tol);
+}
+
 // DoCommand's action cluster stays in the same native band as conversation prompts through event entry/exit.
 static inline bool hud_context_keeps(bool enabled, float x, float y, float edge_x, float edge_y) {
     return enabled && x > -0.2f * edge_x && x < 0.45f * edge_x &&
@@ -205,9 +214,10 @@ static inline double hud_edge_scissor_dy(double y_center, double gh, double shap
 // icons left their counts (#913). The scope marker carries the part's layout kind (UI_LAYOUT_*, ui_layout.h) in the low
 // bits and its anchor, -1, 0 or 1 on each axis, above them.
 // (HUD_MARKERS: MainScreen3D, the names and markers over the world's people; HUD_BUBBLES: Message3D_00, what people say
-// over their heads; HUD_MIRROR, HUD_MAP, HUD_MINIMAP, HUD_FLIP: Mirrored world, ui_layout.c ui_mirror_marker)
+// over their heads; HUD_MIRROR, HUD_MAP, HUD_MINIMAP, HUD_FLIP: Mirrored world, ui_layout.c ui_mirror_marker;
+// HUD_LIST_MASK: the background drawn back over the ends of a shop's list, ui_layout.c ui_shop_part)
 enum { HUD_KIND_MASK = 0xf, HUD_GROUP = 0x10, HUD_WORLD_3D = 0x200, HUD_MARKERS = 0x400, HUD_BUBBLES = 0x800,
-       HUD_MIRROR = 0x1000, HUD_MAP = 0x2000, HUD_MINIMAP = 0x4000, HUD_FLIP = 0x8000 };
+       HUD_MIRROR = 0x1000, HUD_MAP = 0x2000, HUD_MINIMAP = 0x4000, HUD_FLIP = 0x8000, HUD_LIST_MASK = 0x10000 };
 static inline unsigned hud_group_kind(unsigned kind, int ax, int ay) {
     return HUD_GROUP | (kind & HUD_KIND_MASK) | (unsigned)(ax + 1) << 5 | (unsigned)(ay + 1) << 7;
 }

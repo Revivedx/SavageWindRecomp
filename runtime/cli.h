@@ -36,7 +36,7 @@ void cli_catch_stop(void);
 bool cli_stop_requested(void);
 
 // (runtime/ui/launcher.mm)
-int launcher_setup_cli(const char *root, const char *src, bool json);
+int launcher_setup_cli(const char *root, const char *src, const char *to, bool json);
 int launcher_status_cli(const char *root, bool json);
 int launcher_verify_cli(const char *root, bool json);
 int launcher_delete_cli(const char *root);

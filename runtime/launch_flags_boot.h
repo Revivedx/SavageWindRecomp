@@ -18,7 +18,7 @@ bool launch_flags_disabled(void);
 bool launch_flags_path(char *out, size_t n);
 // PLAY on the start screen: if the saved flags differ from the ones this process started with, restarts straight into
 // the game (--play) with them. Returns when nothing needed to change, or the restart failed. root: the game folder
-// argument of this start ("extracted" is the default).
+// argument of this start (rt_game_dir() is the default).
 void launch_flags_play(const char *root);
 // Starts this program again straight into the game (--play; --no-launch-flags kept), for what takes effect only at a
 // start: changed launch options, or ray tracing changed on the start screen, whose window made the device (#1363).

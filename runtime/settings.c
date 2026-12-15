@@ -793,6 +793,7 @@ void settings_load(void) {
         else if (!strcmp(key, "save_backups")) g_settings.save_backups = atoi(val) != 0;
         else if (!strcmp(key, "retain_manual_saves")) g_settings.retain_manual_saves = atoi(val) != 0;
         else if (!strcmp(key, "native_save_history")) g_settings.native_save_history = atoi(val) != 0;
+        else if (!strcmp(key, "game_files_dir")) snprintf(g_settings.game_files_dir, sizeof g_settings.game_files_dir, "%s", strcmp(val, "default") ? val : "");
         else if (!strcmp(key, "save_dir")) snprintf(g_settings.save_dir, sizeof g_settings.save_dir, "%s", strcmp(val, "default") ? val : "");
         else if (!strcmp(key, "stick_camera_speed")) g_settings.stick_cam_on = atoi(val) != 0;
         else if (!strcmp(key, "stick_camera_x")) g_settings.stick_cam_x = atoi(val);  // (percent)
@@ -1302,6 +1303,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "save_backups = %d\n", g_settings.save_backups);
     fprintf(f, "retain_manual_saves = %d\n", g_settings.retain_manual_saves);
     fprintf(f, "native_save_history = %d\n", g_settings.native_save_history);
+    if (g_settings.game_files_dir[0]) fprintf(f, "game_files_dir = %s\n", g_settings.game_files_dir);
     if (g_settings.save_dir[0]) fprintf(f, "save_dir = %s\n", g_settings.save_dir);
     fprintf(f, "stick_camera_speed = %d\n", g_settings.stick_cam_on);
     fprintf(f, "stick_camera_x = %d\n", g_settings.stick_cam_x);

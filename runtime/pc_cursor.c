@@ -109,7 +109,12 @@ static bool enabled(void) {
 }
 bool pc_cursor_enabled(void) { return enabled(); }
 extern bool menu_cursor_free(void);
-bool pc_cursor_active(void) { return enabled() && active && (focused || pointer_test()) && !menu_cursor_free(); }
+// Savage Wind's own menu, console or size list over a game menu has the mouse: the game's buttons below it lit up and
+// sounded as the pointer passed over them (#1710).
+extern bool menu_input_captured(void);
+bool pc_cursor_active(void) {
+    return enabled() && active && (focused || pointer_test()) && !menu_cursor_free() && !menu_input_captured();
+}
 bool pc_cursor_preview_active(void) { return pc_cursor_active()&&preview_available; }
 bool pc_cursor_map_navigation(void) { return pc_cursor_active() && map_canvas_active && !pointer_gamepad_input; }
 bool pc_cursor_sensor_active(void) { return pc_cursor_map_navigation(); }
@@ -362,7 +367,9 @@ bool pc_cursor_event(const SDL_Event *e) {
     }
     // Native Options captures game buttons, so input_buttons_now() may be
     // zero even while a navigation key is down. Track the real SDL source.
-    if(e->type==SDL_EVENT_KEY_DOWN||pad_input) {
+    // (not a held key's repeats: Tab held since it opened the menu hid the pointer again at each one, and the moving
+    // mouse showed it, over and over, #1691)
+    if((e->type==SDL_EVENT_KEY_DOWN&&!e->key.repeat)||pad_input) {
         pointer_keyboard_input=true;hover_until=0;
     }
     if((e->type==SDL_EVENT_MOUSE_MOTION&&(e->motion.xrel!=0||e->motion.yrel!=0))||

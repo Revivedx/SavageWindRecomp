@@ -286,6 +286,8 @@ int main(int argc, char **argv) {
     const char *dir = argc > 5 ? argv[5] : NULL;
     bool do_msl = strcmp(mode, "glsl") != 0 && strcmp(mode, "glsl-bda") != 0, do_glsl = strcmp(mode, "msl") != 0;
     maxwell_gmem_bda = !strcmp(mode, "glsl-bda");  // (global memory by address: Turnip)
+    // (RADV's forms: plain saturate / fmin / fmax and float -> integer, constant buffers as words; TT_PLAIN=0: off)
+    maxwell_plain_minmax = maxwell_cbuf_flat = !getenv("TT_PLAIN") || atoi(getenv("TT_PLAIN")) != 0;
     maxwell_gmem_base = 0x80000000ull;
     maxwell_gmem_size = 0x10000000ull;
 #ifdef MSL_REF
@@ -358,6 +360,9 @@ int main(int argc, char **argv) {
                     spv_diagnostic diag = NULL;
                     spv_const_binary_t bin = {(const uint32_t *)shaderc_result_get_bytes(res), shaderc_result_get_length(res) / 4};
                     spv_validator_options vo = spvValidatorOptionsCreate();
+                    // the runtime turns scalar block layout on where the device has it (RADV does): the flat constant
+                    // buffer views need it
+                    if (maxwell_cbuf_flat) spvValidatorOptionsSetScalarBlockLayout(vo, true);
                     spv_result_t vr = spvValidateWithOptions(spv, vo, &bin, &diag);
                     spvValidatorOptionsDestroy(vo);
                     if (vr != SPV_SUCCESS) {

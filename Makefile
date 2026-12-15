@@ -47,14 +47,32 @@ CXX      := clang++ $(MINFLAG) $(CROSS)
 IMGUI    := third_party/imgui
 # The game code's optimization: -O2 since Beta 1 (on a 5600X the game's thread did 6-8% less work a frame than with
 # -O1, the whole CPU ~5% less; the setup's build took 31% longer, 395 -> 519 s on 12 threads; tools/test_simd.py
-# --locals passes at -O2). GENOPT=-O1 builds it as before. Part of GAMELIB_ID, as every flag here.
+# --locals passes at -O2). GENOPT=-O1 builds it as before. Part of GAMELIB_ID, as every flag here, so a library built at
+# another level is rebuilt, never loaded (the start screen's build of it: GENFLAGS_ZIG below takes the same level).
 GENOPT   ?= -O2
 GENFLAGS := $(GENOPT) -fno-strict-aliasing -Wno-return-type -Wno-unused-label -fvisibility=hidden -Iruntime
+# The Cpu as each generated function's own (runtime/cpu.h CPU_OWN): clang's capture tracking must look at every use of
+# c in a function, or it gives up after 100 and treats c as escaped (gen.py keeps functions with more than 9,000 uses
+# out of it). GENFNPROF=0: no SAVAGEWIND_FNPROF check at the entry of every function (runtime/cpu.h SW_FNPROF).
+GENFNPROF ?= 1
+GENFLAGS += -mllvm -capture-tracking-max-uses-to-explore=100000 $(if $(filter 0,$(GENFNPROF)),-DSW_FNPROF=0)
 # RECOMP_LOCALS=1 (the default since Alpha 5): the generator keeps each function's most used registers and its flags in
 # C locals (gen.py --locals, docs/RECOMP-LOCALS.md); RECOMP_LOCALS=0 builds the plain game code. It is part of
 # GAMELIB_ID, so a library built one way is never loaded for the other.
 RECOMP_LOCALS ?= 1
 GENLOCALS := $(if $(filter 1,$(RECOMP_LOCALS)),--locals)
+# GENREGABI=1: game functions pass X0-X2, SP and X19 in host registers and return X0 (gen.py --regabi, runtime/cpu.h
+# SW_REGABI), and a PLT stub whose import is bound to a game function calls it directly (--plt-direct; --plt-hle names
+# the runtime's HLE_FUNC replacements, build/hle_names.txt). The runtime calls game code that way either way
+# (SW_RUNTIME), so it runs both kinds of library. docs/RECOMP-LOCALS.md.
+GENREGABI ?= 0
+ifeq ($(GENREGABI),1)
+ifeq ($(PLATFORM),windows)
+$(error GENREGABI=1 needs the Cpu and five slots in registers, which Windows x64 does not pass (runtime/cpu.h GFN_PARAMS))
+endif
+GENLOCALS += --regabi --plt-direct --plt-hle ../build/hle_names.txt
+GENFLAGS += -DSW_REGABI=1
+endif
 # The start screen's zig cc reads -O1 as its own "fast" mode (clang -O2 with the loop and SLP vectorizers) and adds
 # debug info and frame pointers: these give it what clang -O1 builds here, in a third less time (runtime/gamebuild.c)
 GENFLAGS_ZIG := -Xclang $(filter -O%,$(GENFLAGS)) -fno-vectorize -fno-slp-vectorize -g0 -fomit-frame-pointer
@@ -190,6 +208,11 @@ TRANSLATOR_SRCS := runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h
 SPIRV_SRCS := runtime/nvn/vulkan/spirv.c
 TRANSLATOR_ID := $(shell cat $(TRANSLATOR_SRCS) | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 SPIRV_ID := $(shell cat $(SPIRV_SRCS) | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
+# spirv.c changed in how its cache is stored, not in what it makes: the id of before, so that the caches and the list of
+# the pipelines a player has seen stay good (the next change of that file has an id of its own)
+ifeq ($(SPIRV_ID),66b660b010ff1109)
+SPIRV_ID := 689d452ed68adf16
+endif
 SHADER_IDS := $(B)/inc/shader_ids.h
 # (compared with cat and test, not cmp: MSYS2 has no diffutils unless installed, and a rewrite at every make would
 # recompile the translator each time)
@@ -218,7 +241,7 @@ NIGHTLY_FLAGS := $(if $(NIGHTLY),-DSW_NIGHTLY='"$(NIGHTLY)"')
 $(shell mkdir -p $(B) && [ -f $(B)/nightly_id ] && [ "$$(cat $(B)/nightly_id)" = '$(NIGHTLY)' ] || echo '$(NIGHTLY)' > $(B)/nightly_id)
 
 RT_OBJ   := $(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC))
-RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn -isystem third_party -isystem third_party/stb $(DEPINC) $(OSFLAGS)
+RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -DSW_RUNTIME -Iruntime -Iruntime/nvn -isystem third_party -isystem third_party/stb $(DEPINC) $(OSFLAGS)
 CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn -isystem third_party -Ithird_party/stb $(DEPINC)
 
 # Optional runtime-only optimization. The generated game library keeps GENFLAGS and its build ID.
@@ -250,6 +273,11 @@ ifeq ($(wildcard $(PGO_PROFILE)),)
 $(error PGO=use needs PGO_PROFILE pointing to a merged runtime profile)
 endif
 RUNTIME_OPTFLAGS += -fprofile-instr-use=$(PGO_PROFILE)
+endif
+# GAMELIB_AB=1 (bench builds): a second game-code library is loaded beside the first (SAVAGEWIND_GAME_LIB_B) and the
+# `gamelib a|b` control command picks whose functions run (runtime/dispatch.c). One read more per indirect call.
+ifeq ($(GAMELIB_AB),1)
+RUNTIME_OPTFLAGS += -DSW_GAMELIB_AB=1
 endif
 LDFLAGS += $(RUNTIME_LINKFLAGS)
 RUNTIME_CONFIG := $(strip $(RUNTIME_OPTFLAGS) $(if $(filter macos,$(PLATFORM)),renderer=$(RENDERER)))  # (macOS: SW_METAL or not)
@@ -383,6 +411,7 @@ PY := $(firstword $(wildcard tools/venv/bin/python) $(wildcard tools/venv/Script
 
 # GENARGS=--any-version: a game version not supported yet (tools/game_sites.py; docs/SAVAGE-WIND.md)
 gen:  # every module of the exefs, at the addresses tools/layout.py gives them
+	mkdir -p build && grep -rhoE 'HLE_FUNC\("[^"]+"' runtime | sed 's/^HLE_FUNC("//; s/"$$//' | sort -u > build/hle_names.txt
 	cd tools && ../$(PY) gen.py all ../extracted/exefs ../$(GEN) --hle ../runtime/hle/hle_symbols.txt $(GENSIMD) $(GENLOCALS) $(GENARGS)
 
 gen-objs: $(GEN_OBJ)
@@ -481,6 +510,7 @@ dist:
 	cp third_party/fonts/NotoSansHebrew/OFL.txt "$(DIST)/NotoSansHebrew-OFL.txt"
 	cp third_party/fonts/FontAwesome/fa-solid-900.ttf "$(DIST)/"  # (the menus' icons, as SWMM+'s: OFL)
 	cp third_party/fonts/FontAwesome/LICENSE.txt "$(DIST)/FontAwesome-LICENSE.txt"
+	cp third_party/zstd/LICENSE.txt "$(DIST)/Zstandard-LICENSE.txt"  # (NUP files: the decoder, BSD)
 	cp docs/media/wordmark.png docs/media/wordmark_config.png docs/media/wordmark_boot.png docs/media/default_splash.jpg "$(DIST)/"  # (the name in the menus' header: runtime/ui/ui_theme.h)
 	cp third_party/FidelityFX/LICENSE.txt "$(DIST)/FidelityFX-LICENSE.txt"  # (AMD FidelityFX SDK, MIT: README "License")
 	if [ -f build/fsr-dlls/amd_fidelityfx_loader_vk.dll ]; then cp build/fsr-dlls/amd_fidelityfx_*_vk.dll \
@@ -581,6 +611,15 @@ test-assists: $(B)/test_assists
 	$(B)/test_assists
 
 .PHONY: test-assists
+
+$(B)/test_game_opts: tools/test_game_opts.c runtime/game_flags.c $(RT_HDRS)
+	@mkdir -p $(B)
+	$(CC) -O1 $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $<
+
+test-game-opts: $(B)/test_game_opts
+	$(B)/test_game_opts
+
+.PHONY: test-game-opts
 
 $(B)/test_pc_controls: tests/test_pc_controls.c runtime/hle/input.c runtime/hle/bindings.c runtime/settings.h
 	@mkdir -p $(dir $@)
@@ -847,6 +886,22 @@ $(B)/test_game_file_check: tools/test_game_file_check.c runtime/game_file_check.
 test-game-file-check: $(B)/test_game_file_check
 	cd $(B) && ./test_game_file_check
 
+# runtime/nup.c: the NUP reader on containers made by the test, broken ones too (no game files)
+.PHONY: test-nup
+$(B)/test_nup: tools/test_nup.c runtime/nup.c runtime/nup.h runtime/zstd_decode.c runtime/game_file_check.c runtime/update_crypto.c $(B)/inc/game_files_1.9.0.inc
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -std=gnu11 -Wall $(OSFLAGS) $(NUP_TEST_FLAGS) -Iruntime -I$(B)/inc -isystem third_party -o $@ tools/test_nup.c runtime/zstd_decode.c runtime/game_file_check.c runtime/update_crypto.c -lz -lpthread
+test-nup: $(B)/test_nup
+	cd $(B) && ./test_nup
+
+# runtime/paths.c: the game files' folder in a place the player chose (made, marked, deleted from)
+.PHONY: test-game-dir
+$(B)/test_game_dir: tools/test_game_dir.c runtime/paths.c runtime/paths.h runtime/game_files.h runtime/gamelib.h
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -std=gnu11 -Wall -ffunction-sections -fdata-sections -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_game_dir.c -fuse-ld=lld -Wl,--gc-sections $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) -lSDL3
+test-game-dir: $(B)/test_game_dir
+	cd $(B) && ./test_game_dir
+
 .PHONY: test-game-file-size test-file-size-cache test-dlc-check
 
 # the command layer of the control endpoint (who may run what, the queue, the text)
@@ -938,6 +993,46 @@ test-bloom-scale: $(B)/test_bloom_scale
 	$(B)/test_bloom_scale
 
 .PHONY: test-bloom-scale
+
+# The pipeline cache's gate (Intel, #1502): its copy never overlaps a pipeline being made
+$(B)/test_cache_gate: tests/test_cache_gate.c runtime/nvn/vulkan/cache_gate.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $< -lpthread
+
+test-cache-gate: $(B)/test_cache_gate
+	$(B)/test_cache_gate
+
+.PHONY: test-cache-gate
+
+# The translations and the SPIR-V in one file each (runtime/nvn/vulkan/cache_pack.c): reopened, damaged, cut short (#1502)
+$(B)/test_cache_pack: tests/test_cache_pack.c runtime/nvn/vulkan/cache_pack.c runtime/nvn/vulkan/cache_pack.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -o $@ tests/test_cache_pack.c runtime/nvn/vulkan/cache_pack.c -lz -lpthread
+
+test-cache-pack: $(B)/test_cache_pack
+	$(B)/test_cache_pack $(B)/test_cache_pack.d
+
+.PHONY: test-cache-pack
+
+# The readbacks of render targets the GPU overlap waits for: the water materials, not exposure in play (#1595).
+$(B)/test_readback_wait: tests/test_readback_wait.c runtime/nvn/vulkan/readback_wait.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -o $@ $<
+
+test-readback-wait: $(B)/test_readback_wait
+	$(B)/test_readback_wait
+
+.PHONY: test-readback-wait
+
+# Draw distance (runtime/draw_distance.c): Original keeps the game's numbers, the levels above reach further (#1556).
+$(B)/test_draw_distance: tests/test_draw_distance.c runtime/draw_distance.c runtime/game_sites.h runtime/settings.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< -lm
+
+test-draw-distance: $(B)/test_draw_distance
+	$(B)/test_draw_distance
+
+.PHONY: test-draw-distance
 
 # Linux / Gamescope HDR10 session policy, WSI env classification, and swapchain format preference.
 $(B)/test_hdr_session: tests/test_hdr_session.c runtime/nvn/vulkan/hdr_session.h
@@ -1060,7 +1155,8 @@ test-quick-inventory-sort: $(B)/test_quick_inventory_sort $(B)/test_gamelib_site
 
 $(B)/test_quick_hint_font: tools/test_quick_hint_font.cpp runtime/ui/quick_hint_font.mm runtime/ui/quick_hint_font.h runtime/mods.h \
                          $(B)/imgui/imgui.o $(B)/imgui/imgui_draw.o $(B)/imgui/imgui_tables.o $(B)/imgui/imgui_widgets.o \
-                         $(B)/rt/mods.o $(B)/rt/services/archive.o $(B)/rt/nvn/tegra.o $(B)/rt/nvn/glyphs.o $(B)/rt/hle/bindings.o
+                         $(B)/rt/mods.o $(B)/rt/services/archive.o $(B)/rt/nvn/tegra.o $(B)/rt/nvn/glyphs.o $(B)/rt/hle/bindings.o \
+                         $(B)/rt/nvn/text_upscale.o $(B)/rt/nvn/text_redraw.o
 	@mkdir -p $(B)
 	$(CXX) $(CXXFLAGS) -o $@ $< $(filter %.o,$^) $(TEST_LD) -lSDL3 -lm
 

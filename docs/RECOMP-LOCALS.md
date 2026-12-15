@@ -48,11 +48,67 @@ for the other, and players set up again when it changes.
 - **Diagnostics.** The hang watch and crash dumps (`runtime/kernel.c`, `runtime/dispatch.c`) read other threads'
   registers from the Cpu, which can now be older than the locals.
 
+## Registers passed in host registers (`--regabi`, `--plt-direct`; the Makefile's `GENREGABI=1`)
+
+With locals alone a call still goes through memory: the caller stores the registers it changed to the Cpu, the
+callee loads the ones it keeps in locals, stores them again when it returns, and the caller loads X0 back. With
+`--regabi` every generated function is `uint64_t f(Cpu *c, GFN_PARAMS)` (`runtime/cpu.h`): five slots carry X0, X1,
+X2, SP and X19 (`regs.SLOTS`; c plus five is what x86-64 System V passes in registers) and X0 is the return value.
+Windows x64 passes only four arguments in registers, so there the runtime uses three slots (X0-X2) and `GENREGABI=1`
+is refused.
+
+- **What a function takes.** A first pass over the module plans every function as before and records the slot
+  registers it keeps in locals (`Module.wants`; how locals are chosen does not change, since a call's arguments are a
+  marker the plan does not count). A direct call or tail call hands the callee exactly those, from the caller's
+  locals or its Cpu, and does not store them first (`regs.plan` `passed`); a callee-saved one (SP, X19) the caller
+  had changed stays changed after the call. The callee starts those locals from its slots, as changed (`args`). The
+  other slots carry whatever is in the register (an empty `asm volatile` output: no instruction).
+- **What stays as it was.** A function still stores X0 to the Cpu when it returns, so everything that reads
+  `c->x[0]` after a call works unchanged: the runtime, a call through `rt_dispatch`, a library of the other kind.
+  `rt_dispatch` hands every slot the Cpu's value (its callers stored everything), calls host (HLE) functions and
+  returns their X0, and is a tail call with the same signature at every step. The runtime always calls game code
+  this way (`-DSW_RUNTIME`, `GUEST_CALL`, `RT_DISPATCH`), which a library of the older kind (`void f(Cpu *c)`)
+  ignores, so one runtime runs both; a patch site's C is rewritten for the convention (`gen.regabi_patch`).
+- **Direct PLT calls (`--plt-direct`).** 15% of all calls in the game's own profile are PLT stubs (main calling
+  `memcmp` or the TLS getter in sdk), each a trip through `rt_dispatch`. The generator binds each import as
+  `runtime/loader.c` does (the module's own symbol, else the first module in load order that defines it; the
+  runtime's `HLE_FUNC` names, `--plt-hle`, stay with `rt_dispatch`), and the stub calls that function directly with
+  its slots, as the callee takes them (every module's first pass is written first: `--wants-out`, `--wants-in`;
+  `gen.py all` does both). The stub checks that its GOT slot holds that address and goes through `rt_dispatch`
+  otherwise. Every `rt_dispatch` is also where a thread hands its core to a better one waiting for it
+  (`kernel_preempt`); without it the frame rate fell by up to 1.3% although the main thread had 3% less to do. The
+  kernel keeps that test in the thread's own Cpu (`preempt`, which generated loops check too), and a direct stub goes
+  through `rt_dispatch` when a better thread waits.
+- **Indirect calls** (virtual functions, `blr`, calls outside the module) still store every changed register first,
+  the target being unknown, but hand the slots as they are to `rt_dispatch_r`, which passes them on instead of loading
+  them from the Cpu, and take X0 from its return value (`--no-disp-fwd`: through `rt_dispatch` as before). Measured
+  in one start against the same code without it: main thread instructions -0.7%, cycles -0.1 / -0.4 / -0.6%
+  (Kakariko, castle, Hateno), fps within noise. `rt_dispatch` reads the core hand-over test from the Cpu too
+  (benchopt `dispatch_hand`): instructions -1.6%, cycles -0.1 / -0.6%.
+- **Not done: the stores of X2-X18 and X30 at a return** (about one a call, weighted by the game's own profile),
+  though AAPCS64 callers never read those registers after a call. `gen.py --measure-liveness` (first pass) finds
+  which registers a caller reads after a call before it writes them: in main, X9-X18 and X30 after 4-233 of 442,000
+  call sites, also after indirect ones, and 36 functions (9 in subsdk0, 79 in sdk) read X9-X18 on entry, the mark of
+  code that does not follow AAPCS64. Leaving those stores out safely would need, per function, every caller known
+  (also every indirect one), which the generator cannot see.
+
+Measured on the Steam Deck, native 1280x800, cap 90, both libraries in one start (`GAMELIB_AB`, 8 rounds of 4 s),
+against a `--regabi-neutral` build of the same code (the signatures, nothing in the slots; within half a percent of
+the old convention), main thread / fps:
+
+| | Kakariko | Hyrule Castle | Hateno |
+|---|---|---|---|
+| `--regabi` (2026-11-20) | cycles -0.4%, fps +1.1% | -0.3%, +0.2% | -0.7%, +0.4% |
+| `--regabi --plt-direct`, hand-over in the stub | cycles -1.3%, instructions -2.8%, fps +0.9% | -1.7%, -2.5%, +0.4% | -2.2%, -3.9%, +1.3% |
+
+A scripted walk with a fixed step ends every leg where the old code does.
+
 ## Tests
 
 - `tools/test_locals.py`: random hand-assembled functions (compares and their readers, stack loads and stores, a
   loop, calls, blr, SVCs, patch sites with a `goto`, setjmp/longjmp, tail exits through b, b.cond and br) generated
-  through `gen.py` with and without `--locals`, compiled and run against Unicorn. `--no-callee-saved-trust` and
+  through `gen.py` with and without `--locals`, compiled and run against Unicorn (`--regabi`: also with the
+  register-passing convention, with and without the return value used). `--no-callee-saved-trust` and
   `--reg-locals N` test the variants.
 - `tools/test_lift.py <nso> <base> [count] [seed] --locals` and `tools/test_simd.py --locals`: every instruction as a
   one-instruction function with locals (`gen.single_with_locals`), against Unicorn.

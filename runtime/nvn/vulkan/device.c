@@ -15,6 +15,7 @@
 #include <malloc.h>
 #endif
 
+#include "../../benchopt.h"
 #include "../../collectibles.h"
 #include "../../framepace.h"
 #include "../../hash.h"
@@ -34,6 +35,7 @@
 #include "vram.h"
 #include "record.h"
 #include "vk13.h"
+#include "cache_gate.h"
 #include "fsr_api.h"
 #include "xess.h"
 #include "../output_scale.h"
@@ -181,6 +183,21 @@ static void create_instance(void) {
                                .flags = g_portability ? VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR : 0,
                                .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext,
                                .enabledLayerCount = validate ? 1 : 0, .ppEnabledLayerNames = layers};
+#ifdef __linux__
+    // RADV's forced half-rate shading (the Steam Deck's "Half Rate Shading": RADV_FORCE_VRS_CONFIG_FILE names a file
+    // holding 2x2, RADV_FORCE_VRS the rate itself) is not wanted here. The driver leaves out pipelines whose fragment
+    // shader reads gl_FragCoord, which every translated shader did for Maxwell's interpolation, so the switch never
+    // did anything; with the shaders that no longer read it (translate.c ipa_track) it took effect: the world shaded
+    // in 2x2 blocks and the HUD too (drawn with w != 1, which the driver takes for 3D), the frame's GPU time the same
+    // (castle, frozen frame: 10.8 ms either way). Taken out of the environment before the driver reads it.
+    // SAVAGEWIND_VK_DRIVER_VRS=1: left in.
+    if (!getenv("SAVAGEWIND_VK_DRIVER_VRS") && (getenv("RADV_FORCE_VRS_CONFIG_FILE") || getenv("RADV_FORCE_VRS"))) {
+        LOG("[vk] the driver's forced shading rate (RADV_FORCE_VRS%s) is not used: shading stays at full rate\n",
+            getenv("RADV_FORCE_VRS_CONFIG_FILE") ? "_CONFIG_FILE" : "");
+        unsetenv("RADV_FORCE_VRS_CONFIG_FILE");
+        unsetenv("RADV_FORCE_VRS");
+    }
+#endif
     VkResult r = vkCreateInstance(&ci, NULL, &g_vk.inst);
     if (r != VK_SUCCESS && validate) {
         LOG("[vk] validation layer unavailable (%d); continuing without\n", r);
@@ -380,22 +397,26 @@ static void pick_device(void) {
     LOG("[vk] using %s\n", g_vk.props.deviceName);
     // Colour images with a list of their view formats (textures.c create_image), on integrated GPUs by default: there
     // the memory traffic it saves pays (Radeon 660M; LAS Recomp 03ee802f measured an Intel UHD 770 faster and an
-    // RTX 3080 Ti slightly slower). Not on Linux AMD (RADV: the Steam Deck): there the game showed small purple specks
-    // flickering on the ground with them and none without (Great Plateau, user play test 2026-10-29).
-    // SAVAGEWIND_VK_LEAN_USAGE=0 / =1 overrides.
+    // RTX 3080 Ti slightly slower). =2: lists only for the colour targets the game marks compressible
+    // (NVN_TEXTURE_FLAGS_COMPRESSIBLE, what Maxwell compresses); uploaded, decoded and aliased textures keep none. The
+    // default on Linux AMD (RADV: the Steam Deck), where lists on every colour target showed small purple specks
+    // flickering on the ground (Great Plateau, user play test 2026-10-29): Steam Deck 2026-11-23, 4 starts each, castle
+    // about +0.5% fps, Kakariko +0.1-1.8%; Plateau speck count 40 against 55 with lists off (no DCC specks).
+    // SAVAGEWIND_VK_LEAN_USAGE=0 / =1 / =2 overrides (0: no lists, as Linux AMD had before).
     const char *lean = getenv("SAVAGEWIND_VK_LEAN_USAGE");
-    bool lean_default = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    int lean_default = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
 #ifdef __linux__
-    if (g_vk.props.vendorID == 0x1002) lean_default = false;
+    if (g_vk.props.vendorID == 0x1002) lean_default = 2;
 #endif
 #ifdef _WIN32
     // Intel's last Windows drivers for its older integrated GPUs (API 1.3.215: UHD 620, UHD 10th gen) read 0x298 in
     // vkCmdBeginRendering at a 192x192 R16 terrain target (#596, #622). Off there as a likely cause, not a confirmed one.
     if (g_vk.props.vendorID == 0x8086 && lean_default && g_vk.props.apiVersion <= VK_MAKE_API_VERSION(0, 1, 3, 215))
-        lean_default = false;
+        lean_default = 0;
 #endif
-    g_vk.lean_usage = lean && *lean ? atoi(lean) != 0 : lean_default;
-    LOG("[vk] view format lists %s\n", g_vk.lean_usage ? "on" : "off");
+    int lean_v = lean && *lean ? atoi(lean) : lean_default;
+    g_vk.lean_usage = lean_v == 2 ? 2 : lean_v != 0;
+    LOG("[vk] view format lists %s\n", g_vk.lean_usage == 2 ? "on for compressible targets" : g_vk.lean_usage ? "on" : "off");
     perfmon_set_gpu_hint(g_vk.props.deviceName);
 #ifdef __linux__
     // DRM numbering is independent of Vulkan's enumeration: card0 can be the iGPU while the dGPU renders.
@@ -622,16 +643,23 @@ static bool radv_vega(void) {
            (!strncmp(r, "VEGA", 4) && strncmp(r, "VEGAM", 5));
 }
 
-// RADV from a Mesa before 26.2 (its driverVersion is Mesa's own major.minor.patch, "26.2.0-devel" included)
+// RADV from a Mesa before 26.2 (its driverVersion is Mesa's own major.minor.patch). A development snapshot does not
+// report the version it is named after: Mesa counts "26.2.0-devel" down to 26.1.99 (vk_get_driver_version), which is
+// what SteamOS 3.9 ships (Mesa 26.2.0-devel, git-5c65d4fc31, on the Steam Deck). That one draws right with pipeline
+// libraries (Kakariko, Goron City) and links a new pipeline in 7.6 ms where a whole one took 30-95 ms, so 26.1.99
+// counts as 26.2. An earlier snapshot of the same name could still be before the fix: SAVAGEWIND_VK_NO_GPL=1 there.
 static bool radv_before_mesa_26_2(void) {
     if (!strstr(g_vk.props.deviceName, "(RADV ")) return false;
     uint32_t v = g_vk.props.driverVersion, major = VK_VERSION_MAJOR(v), minor = VK_VERSION_MINOR(v);
+    if (major == 26 && minor == 1 && VK_VERSION_PATCH(v) >= 99) return false;
     return major < 26 || (major == 26 && minor < 2);
 }
 
 // RADV on an RDNA 4 chip (RX 9060 / 9070): "AMD Radeon RX 9070 XT (RADV GFX1201)"
 static bool radv_gfx12(void) { return strstr(g_vk.props.deviceName, "(RADV GFX12") != NULL; }
 bool vk_shader_fp16(void) { return g_vk.fp16; }
+static bool pipeline_robustness;
+bool vk_pipeline_robustness(void) { return pipeline_robustness; }  // (VK_EXT_pipeline_robustness on: fsr_api.cpp)
 
 static void create_device(void) {
 #ifdef _WIN32
@@ -810,8 +838,10 @@ static void create_device(void) {
     // (igvk64.dll, reading 0x170) when another thread is making a pipeline with the same cache: the crashes in the
     // precompilation, the pre-warm and play of #1502, #1579 and #1587, whichever compile was in flight. Making them one
     // at a time, at most 4 at once or without pipeline libraries only ordered the makes among themselves: the cache's
-    // copy kept overlapping them. There every make with a cache holds cache_use shared and the copy holds it alone
-    // (pc_write), as TotK PC recomp does (runtime/vk_pipeline.c, MIT). SAVAGEWIND_VK_CACHE_LOCK=0 / 1 forces it.
+    // copy kept overlapping them (0.7.1 also copied them every 20 s of setup, even with one thread making them:
+    // setup ended there over and over). There every make, with a cache or not, ours or a library's (ImGui, FSR, XeSS),
+    // goes through cache_gate shared and the copy alone (pc_write), as TotK PC recomp does (runtime/vk_pipeline.c,
+    // MIT). SAVAGEWIND_VK_CACHE_LOCK=0 / 1 forces it.
     // SAVAGEWIND_VK_SERIAL_PIPELINES=N: at most N makes at once (1: one at a time, 0: no limit, the default).
     {
         const char *e = getenv("SAVAGEWIND_VK_CACHE_LOCK");
@@ -959,6 +989,10 @@ static void create_device(void) {
         ext[n_ext++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME;
         ext[n_ext++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME;
     }
+    // SAVAGEWIND_VK_SHADER_STATS=1: the driver's statistics of every whole pipeline (exec.c, "[shstat]" in the log);
+    // =2: its code listings of the fragment shaders as well (build/isa)
+    g_vk.shader_stats = getenv("SAVAGEWIND_VK_SHADER_STATS") && has_ext(ep, ne, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+    if (g_vk.shader_stats) ext[n_ext++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
     LOG("[vk] graphics pipeline libraries %s\n", g_vk.gpl ? "on (shaders compiled apart from the fixed state)"
                                                  : gpl_off && radv_before_mesa_26_2() ? "off (RADV before Mesa 26.2)"
                                                  : gpl_off && intel_igpu_win ? "off (Intel integrated GPU on Windows, #1502)"
@@ -1064,6 +1098,14 @@ static void create_device(void) {
         vkGetPhysicalDeviceFeatures2(g_vk.phys, &q);
         g_vk.fp16 = q12.shaderFloat16 && q11.uniformAndStorageBuffer16BitAccess && q11.storageBuffer16BitAccess &&
                     q.features.shaderInt16;
+        // AMD's Windows driver for its older cards (RX 400 / 500, Vega: the branch without maintenance5) ended the game
+        // while FSR 3 made its pipelines, two of them in 32 bits already (#1611): all of them in 32 bits there
+        // (SAVAGEWIND_VK_FP16=0 / 1: off on any GPU, on there)
+        const char *f16 = getenv("SAVAGEWIND_VK_FP16");
+        if (g_vk.fp16 && (f16 ? !atoi(f16) : drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && !m5)) {
+            g_vk.fp16 = false;
+            LOG("[vk] 16-bit shaders off%s\n", f16 ? "" : " (AMD's driver for older cards, #1611)");
+        }
     }
     VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                             .shaderFloat16 = g_vk.fp16,
@@ -1122,6 +1164,10 @@ static void create_device(void) {
     VkPhysicalDeviceProvokingVertexFeaturesEXT pv_on = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT,
                                                          .provokingVertexLast = VK_TRUE, .pNext = next_feature};
     if (g_vk.provoking_last) next_feature = &pv_on;
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pe_on = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, .pipelineExecutableInfo = VK_TRUE,
+        .pNext = next_feature};
+    if (g_vk.shader_stats) next_feature = &pe_on;
     // (Intel XeSS's feature chain last: the library patched its own structures onto it; its fields reach the device
     // whichever end of the chain they hang on, but its pointer is only valid when the library asked for features)
     if (xess_dev_reqs && xess_features) {
@@ -1258,6 +1304,20 @@ static void create_device(void) {
     VkPhysicalDeviceDescriptorBufferFeaturesEXT db_on = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT,
                                                          .descriptorBuffer = VK_TRUE};
 #endif
+    // (fsr_api.cpp: AMD's own pipelines without this device's bounds checks on buffers, robustBufferAccess above)
+    VkPhysicalDevicePipelineRobustnessFeaturesEXT pr_on = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_ROBUSTNESS_FEATURES_EXT,
+                                                           .pipelineRobustness = VK_TRUE};
+    if ((g_vk.props.vendorID == 0x1002 || getenv("SAVAGEWIND_FSR4_TEST")) && fsr_api_present() &&
+        has_ext(ep, ne, VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME)) {
+        VkPhysicalDevicePipelineRobustnessFeaturesEXT q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_ROBUSTNESS_FEATURES_EXT};
+        VkPhysicalDeviceFeatures2 q2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &q};
+        vkGetPhysicalDeviceFeatures2(g_vk.phys, &q2);
+        if (q.pipelineRobustness) {
+            ext[n_ext++] = VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME;
+            pr_on.pNext = f.pNext, f.pNext = &pr_on;
+            pipeline_robustness = true;
+        }
+    }
     if (g_vk.props.vendorID == 0x1002 && fsr_api_present()) {
         const char *got[5];
         int n_got = 0;
@@ -1353,6 +1413,7 @@ static void create_device(void) {
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f, .queueCreateInfoCount = 1,
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VK_CHECK(vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev));
+    g_vk.scalar_block = f12_have.scalarBlockLayout;  // (WANT above turned it on where the device has it)
     free(ep);  // (read up to here: extended dynamic state and the FSR 4 checks above, #488)
     vk13_load();
     rtr_device_ready(rtr);
@@ -1639,6 +1700,13 @@ bool vk_replace_file(const char *tmp, const char *path) {
     return rename(tmp, path) == 0;
 #endif
 }
+bool vk_replace_file_nowait(const char *tmp, const char *path) {
+#ifdef _WIN32
+    return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return rename(tmp, path) == 0;
+#endif
+}
 
 // exec.c, after each pipeline made: hit = the pipeline cache had it (creation feedback; false when unknown).
 void vk_pipeline_cache_note(bool hit) {
@@ -1647,8 +1715,9 @@ void vk_pipeline_cache_note(bool hit) {
     atomic_store(&pc_new_at, SDL_GetTicks());
 }
 
-// g_vk.cache_lock: pipelines made with a cache hold it shared, the cache's copy alone (above, Intel)
-static pthread_rwlock_t cache_use = PTHREAD_RWLOCK_INITIALIZER;
+// g_vk.cache_lock: pipelines being made go in shared, the cache's copy alone (above, Intel)
+static CacheGate cache_gate = CACHE_GATE_INIT;
+#define PC_WAIT_MS 10000
 static _Atomic int pc_postponed;
 // (testing) SAVAGEWIND_VK_CACHE_SAVE_MS=<n>: the saves along the way every n ms, the lock's test without Intel
 static int save_every_ms(void) {
@@ -1658,8 +1727,9 @@ static int save_every_ms(void) {
 }
 
 // The cache's data into the file name in the cache folder, through a temporary file. wait = false (the saves along
-// the way): with the lock it is tried for about 2 s, and otherwise the save waits for its next round rather than
-// hold the pipelines being made back behind it (false, *size 0).
+// the way in play): with the gate it is tried for about 2 s, and otherwise the save waits for its next round rather
+// than hold the pipelines being made back behind it (false, *size 0). wait = true (setup, the way out): the next ones
+// wait until the copy is done, and it gives up when one being made doesn't end in PC_WAIT_MS.
 static bool pc_write(VkPipelineCache c, const char *name, size_t *size, bool wait) {
     PcHeader h;
     pc_header(&h);
@@ -1667,14 +1737,10 @@ static bool pc_write(VkPipelineCache c, const char *name, size_t *size, bool wai
     uint8_t *buf = NULL;
     VkResult r = VK_INCOMPLETE;
     *size = 0;
-    if (g_vk.cache_lock) {
-        if (wait) pthread_rwlock_wrlock(&cache_use);
-        else {
-            for (int tries = 0; pthread_rwlock_trywrlock(&cache_use) != 0; tries++) {
-                if (tries == 1000) { atomic_fetch_add(&pc_postponed, 1); return false; }
-                SDL_Delay(2);
-            }
-        }
+    bool gated = g_vk.cache_lock;
+    if (gated && !cache_gate_copy(&cache_gate, wait ? PC_WAIT_MS : 2000, wait)) {
+        atomic_fetch_add(&pc_postponed, 1);
+        return false;
     }
     for (int tries = 0; tries < 4 && r == VK_INCOMPLETE; tries++) {  // (pipelines made meanwhile make it grow)
         if (vkGetPipelineCacheData(g_vk.dev, c, &sz, NULL) != VK_SUCCESS || !sz) break;
@@ -1684,7 +1750,7 @@ static bool pc_write(VkPipelineCache c, const char *name, size_t *size, bool wai
         if (!buf) break;
         r = vkGetPipelineCacheData(g_vk.dev, c, &sz, buf + sizeof h);
     }
-    if (g_vk.cache_lock) pthread_rwlock_unlock(&cache_use);
+    if (gated) cache_gate_copied(&cache_gate);
     char path[512], tmp[540];
     vk_cache_path(path, sizeof path, name);
     snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, (int)getpid());
@@ -1724,7 +1790,7 @@ static void pipeline_cache_save(bool wait) {
     pthread_mutex_unlock(&pc_save_lock);
 }
 void vk_pipeline_cache_save(void) { pipeline_cache_save(true); }
-void vk_pipeline_cache_save_try(void) { pipeline_cache_save(false); }  // (the saves along the way)
+static void vk_pipeline_cache_save_try(void) { pipeline_cache_save(false); }  // (the saves along the way in play)
 
 // exec.c, after each library made in the precompiled shaders' cache: hit = it had it
 static _Atomic int pre_new;
@@ -1732,8 +1798,8 @@ void vk_precompiled_cache_note(bool hit) {
     if (!hit) atomic_fetch_add(&pre_new, 1);
 }
 
-// precompile.c, at its end (not written again when nothing in it is new); _try: along the way (pc_write's wait)
-static bool precompiled_cache_save(bool wait) {
+// precompile.c, along the way and at its end (not written again when nothing in it is new)
+bool vk_precompiled_cache_save(void) {
     if (pc_off || !g_vk.pcache_pre) return false;
     int news = atomic_exchange(&pre_new, 0);
     if (!news && vk_precompiled_cache_ok()) return true;
@@ -1741,28 +1807,26 @@ static bool precompiled_cache_save(bool wait) {
     uint64_t t0 = SDL_GetTicksNS();
     int postponed = atomic_load(&pc_postponed);
     size_t sz;
-    bool ok = pc_write(g_vk.pcache_pre, "vk_precompiled.bin", &sz, wait);
+    bool ok = pc_write(g_vk.pcache_pre, "vk_precompiled.bin", &sz, true);
     if (!ok && atomic_load(&pc_postponed) != postponed) atomic_fetch_add(&pre_new, news ? news : 1);  // (its next round)
     else if (!save_every_ms() || !ok)
         LOG("[vk] precompiled shaders %s: %.1f MB, %.0f ms\n", ok ? "saved" : "NOT saved", sz / 1048576.0, (SDL_GetTicksNS() - t0) / 1e6);
     pthread_mutex_unlock(&pc_save_lock);
     return ok;
 }
-bool vk_precompiled_cache_save(void) { return precompiled_cache_save(true); }
-bool vk_precompiled_cache_save_try(void) { return precompiled_cache_save(false); }
 int vk_cache_save_every_ms(void) { return save_every_ms(); }
 
 static void *pc_saver(void *arg) {
     (void)arg;
     for (;;) {
-        SDL_Delay(1000);
+        SDL_Delay(save_every_ms() > 0 ? (Uint32)save_every_ms() : 1000);
         extern void vk_pso_flush(void);
         vk_pso_flush();  // (exec.c: the pipeline list's new records)
         extern void vk_keylog_flush(void);
         vk_keylog_flush();  // (shaders.c: the shader key log's)
         if (!atomic_load(&pc_new)) continue;
         uint64_t now = SDL_GetTicks(), quiet = now - atomic_load(&pc_new_at), since = now - pc_saved_at;
-        if ((quiet >= 3000 && since >= 30000) || since >= 120000) vk_pipeline_cache_save_try();
+        if ((quiet >= 3000 && since >= 30000) || since >= 120000 || save_every_ms() > 0) vk_pipeline_cache_save_try();
     }
     return NULL;
 }
@@ -2162,7 +2226,7 @@ static bool hdr_pipeline(VkFormat fmt) {
                                            .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
                                            .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms,
                                            .pColorBlendState = &cb, .pDynamicState = &ds, .layout = hdr_layout};
-        if (vkCreateGraphicsPipelines(g_vk.dev, VK_NULL_HANDLE, 1, &gi, NULL, &hdr_pipe) != VK_SUCCESS) hdr_pipe = VK_NULL_HANDLE;
+        if (vk_create_graphics_pipelines(VK_NULL_HANDLE, 1, &gi, &hdr_pipe) != VK_SUCCESS) hdr_pipe = VK_NULL_HANDLE;
     }
     if (vs) vkDestroyShaderModule(g_vk.dev, vs, NULL);
     if (fs) vkDestroyShaderModule(g_vk.dev, fs, NULL);
@@ -3035,7 +3099,7 @@ static VkPipeline hdr_fullscreen_pipe(const char *fs, bool blend) {
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &dss,
                                        .pColorBlendState = &cb, .pDynamicState = &ds, .layout = layout};
     VkPipeline p = VK_NULL_HANDLE;
-    if (vkCreateGraphicsPipelines(g_vk.dev, VK_NULL_HANDLE, 1, &gi, NULL, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
+    if (vk_create_graphics_pipelines(VK_NULL_HANDLE, 1, &gi, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
     vkDestroyShaderModule(g_vk.dev, vs, NULL);
     vkDestroyShaderModule(g_vk.dev, fm, NULL);
     return p;
@@ -3557,8 +3621,11 @@ static int fg_wanted(void) {
 // The image being presented, for the control endpoint's `shot` (runtime/control_game.c; commands run in this frame).
 static TexBackend *ctl_present_tex;
 bool control_shot_now(const char *path) {
-    if (!ctl_present_tex) return false;
-    renderer_save_texture_tex(ctl_present_tex, path);
+    extern bool nvn_replay_on(void);  // (objects.c: the frozen frame, drawn again and again)
+    extern TexBackend *vk_last_display_drawn(void);  // (exec.c)
+    TexBackend *b = nvn_replay_on() && vk_last_display_drawn() ? vk_last_display_drawn() : ctl_present_tex;
+    if (!b) return false;
+    renderer_save_texture_tex(b, path);
     return true;
 }
 
@@ -3964,6 +4031,7 @@ presented:
     vk_prof_frame(total_frames, SDL_GetTicksNS() - t0);
     extern void vk_list_stats_frame(void);
     vk_list_stats_frame();
+    tex_track_frame();  // (opt tex_track: switched off, every page read-write again; the [textrack] line every 4 s)
     {   // SAVAGEWIND_FRAME_LOG=1: "[ft] <ms> <frame> <target fps>" at every present (frame time statistics)
         static int ft = -1;
         if (ft < 0) ft = getenv("SAVAGEWIND_FRAME_LOG") != NULL;
@@ -4285,6 +4353,36 @@ static void quit_log(void) {
     LOG("window closed\n");
 }
 
+// SDL's start and the window. Windows can be out of room for a window for a moment (its desktop heap, shared by every
+// program's windows; not RAM): "SetProp() failed: Not enough memory resources are available" ended the start of one
+// player now and then, after an update or a switch of graphics card, and the next start was fine (#1502). So they are
+// tried again for WINDOW_TRY_MS. (SDL's own texts: what Windows adds is in its language. Any other failure is told at
+// once.)
+#define WINDOW_TRY_MS 15000
+static bool window_retry(int tries, uint64_t t0) {
+    const char *err = SDL_GetError();
+    if (SDL_GetTicks() - t0 >= WINDOW_TRY_MS ||
+        (!strstr(err, "SetProp") && !strstr(err, "create window") && !strstr(err, "create Helper Window"))) return false;
+    if (tries == 1) LOG("[window] could not be made (%s): trying again for %d s\n", err, WINDOW_TRY_MS / 1000);
+    SDL_Delay(250);
+    return true;
+}
+static bool init_sdl(SDL_InitFlags what) {
+    uint64_t t0 = SDL_GetTicks();
+    for (int tries = 1; !SDL_Init(what); tries++)
+        if (!window_retry(tries, t0)) return false;
+    return true;
+}
+static SDL_Window *create_window(SDL_PropertiesID props) {
+    uint64_t t0 = SDL_GetTicks();
+    SDL_Window *w;
+    int tries = 1;
+    for (; !(w = SDL_CreateWindowWithProperties(props)); tries++)
+        if (!window_retry(tries, t0)) return NULL;
+    if (tries > 1) LOG("[window] made at try %d, after %llu ms\n", tries, (unsigned long long)(SDL_GetTicks() - t0));
+    return w;
+}
+
 void ui_window_init(void) {
     if (window) return;
     atexit(quick_exit_handler);
@@ -4304,7 +4402,7 @@ void ui_window_init(void) {
         SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "0");
     }
 #endif
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
+    if (!init_sdl(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
 #ifndef _WIN32
     quit_sig_hook();
 #endif
@@ -4331,7 +4429,7 @@ void ui_window_init(void) {
         SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, (Sint64)SDL_WINDOWPOS_CENTERED_DISPLAY(disp));
         SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, (Sint64)SDL_WINDOWPOS_CENTERED_DISPLAY(disp));
     }
-    window = SDL_CreateWindowWithProperties(props);
+    window = create_window(props);
     SDL_DestroyProperties(props);
     if (!window) FATAL("SDL_CreateWindow: %s\n", SDL_GetError());
     {
@@ -4425,6 +4523,37 @@ static void window_event_log(const SDL_Event *e) {
     if (n++ < 400) LOG("[window] %s (frame %llu)\n", what, (unsigned long long)total_frames);
 }
 
+// One window event (the main thread's loop, ui_run).
+static void ui_event(const SDL_Event *e) {
+    static int evlog = -1;  // (debug) SAVAGEWIND_EVENT_LOG=1: every 2 s, the window loop's events by type
+    if (evlog < 0) evlog = getenv("SAVAGEWIND_EVENT_LOG") != NULL;
+    if (evlog) {
+        static uint32_t types[64], counts[64], loops;
+        static uint64_t at;
+        int i = 0;
+        while (i < 63 && types[i] && types[i] != e->type) i++;
+        types[i] = e->type, counts[i]++, loops++;
+        if (SDL_GetTicks() - at >= 2000) {
+            LOG("[events] %u in %llu ms:", loops, (unsigned long long)(SDL_GetTicks() - at));
+            for (int k = 0; k < 64 && types[k]; k++) LOG(" %#x:%u", types[k], counts[k]), counts[k] = 0;
+            LOG("\n");
+            loops = 0, at = SDL_GetTicks();
+        }
+    }
+    if (e->type == SDL_EVENT_QUIT) {
+        quit_log();
+        extern void tilinkbeats_shutdown(void);  // runtime/tilinkbeats.c: the radio's browser window closes
+        tilinkbeats_shutdown();
+        vk_close_gate();  // stop producers before exit(0)
+        exit(0);
+    }
+    window_event_log(e);
+    if (input_user_blocked(e)) return;
+    input_pointer_event(e);
+    if (menu_handle_event(e)) return;
+    input_handle_event(e);
+}
+
 int ui_run(void) {
     ui_window_init();
     ui_window_show();  // (made hidden for a boot picture that couldn't be shown)
@@ -4433,24 +4562,26 @@ int ui_run(void) {
     for (;;) {
         if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
         SDL_Event e;
+        int poll_ms = OPT_VAL(WINDOW_POLL);
+        if (poll_ms > 0) {
+            // Every poll_ms the events that came meanwhile (SDL_PollEvent pumps once, then hands out the queue), then
+            // the window requests. SDL_WaitEventTimeout polls every millisecond while a controller is open, and each
+            // event woke the loop too: with the Deck's controller (its motion sensors, sticks) that was ~1,600 wake-ups
+            // a second, each a pump of X11, D-Bus and the controller. Its reports come every 4 ms anyway.
+            uint64_t t0 = SDL_GetTicksNS();
+            for (int n = 0; n < 4096 && SDL_PollEvent(&e); n++) ui_event(&e);
+            menu_apply_window_requests(window);
+            extern void input_mouse_update(SDL_Window *w);  // runtime/hle/input.c: hold the cursor while the game has it
+            input_mouse_update(window);
+            uint64_t next = t0 + (uint64_t)poll_ms * 1000000, now = SDL_GetTicksNS();
+            if (now < next) SDL_DelayNS(next - now);
+            continue;
+        }
         // at most a frame's time of events, then the window requests: a controller's motion sensors (gyro) send about
         // a thousand updates a second, so the queue may never run empty, and Fullscreen, Window size and Monitor
         // waited for that until the next restart
         uint64_t t0 = SDL_GetTicks();
-        while (SDL_GetTicks() - t0 < 16 && SDL_WaitEventTimeout(&e, 16)) {
-            if (e.type == SDL_EVENT_QUIT) {
-                quit_log();
-                extern void tilinkbeats_shutdown(void);  // runtime/tilinkbeats.c: the radio's browser window closes
-                tilinkbeats_shutdown();
-                vk_close_gate();  // stop producers before exit(0)
-                exit(0);
-            }
-            window_event_log(&e);
-            if (input_user_blocked(&e)) continue;
-            input_pointer_event(&e);
-            if (menu_handle_event(&e)) continue;
-            input_handle_event(&e);
-        }
+        while (SDL_GetTicks() - t0 < 16 && SDL_WaitEventTimeout(&e, 16)) ui_event(&e);
         menu_apply_window_requests(window);
         extern void input_mouse_update(SDL_Window *w);  // runtime/hle/input.c: hold the cursor while the game has it
         input_mouse_update(window);
@@ -4500,28 +4631,38 @@ static void pipe_create_leave(void) {
     pthread_mutex_unlock(&pipe_create_lock);
 }
 
+// Around anything that makes pipelines on g_vk.dev: vk_create_*_pipelines below, and the libraries that make their own
+// (ImGui, FSR, XeSS). Not nested (cache_gate.h).
+void vk_pipelines_enter(void) { if (g_vk.cache_lock || g_vk.render_lock) cache_gate_enter(&cache_gate); }
+void vk_pipelines_leave(void) { if (g_vk.cache_lock || g_vk.render_lock) cache_gate_leave(&cache_gate); }
+
 VkResult vk_create_graphics_pipelines(VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, VkPipeline *out) {
-    bool shared = (g_vk.cache_lock && cache) || g_vk.render_lock;
-    if (shared) pthread_rwlock_rdlock(&cache_use);
+    vk_pipelines_enter();
     if (g_vk.pipeline_limit) pipe_create_enter();
     VkResult r = vkCreateGraphicsPipelines(g_vk.dev, cache, n, ci, NULL, out);
     if (g_vk.pipeline_limit) pipe_create_leave();
-    if (shared) pthread_rwlock_unlock(&cache_use);
+    vk_pipelines_leave();
     return r;
 }
 
 VkResult vk_create_compute_pipelines(VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, VkPipeline *out) {
-    bool shared = (g_vk.cache_lock && cache) || g_vk.render_lock;
-    if (shared) pthread_rwlock_rdlock(&cache_use);
+    vk_pipelines_enter();
     if (g_vk.pipeline_limit) pipe_create_enter();
     VkResult r = vkCreateComputePipelines(g_vk.dev, cache, n, ci, NULL, out);
     if (g_vk.pipeline_limit) pipe_create_leave();
-    if (shared) pthread_rwlock_unlock(&cache_use);
+    vk_pipelines_leave();
     return r;
+}
+
+// (a pipeline the cache was filled with: thrown away while others are made and the cache is copied)
+void vk_destroy_pipeline(VkPipeline p) {
+    vk_pipelines_enter();
+    vkDestroyPipeline(g_vk.dev, p, NULL);
+    vk_pipelines_leave();
 }
 
 // g_vk.render_lock (record.c): no pipeline is being made while a pass begins
 void vk_render_lock(bool on) {
-    if (on) pthread_rwlock_wrlock(&cache_use);
-    else pthread_rwlock_unlock(&cache_use);
+    if (on) while (!cache_gate_copy(&cache_gate, 1000, true)) {}
+    else cache_gate_copied(&cache_gate);
 }

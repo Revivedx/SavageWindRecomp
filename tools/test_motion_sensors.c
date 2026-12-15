@@ -15,8 +15,6 @@ bool pc_gyro_keyboard_active(void) { return in_apparatus; }
 bool settings_handheld(void) { return false; }
 bool input_pad_focused(void) { return true; }
 bool input_pad_sensor_only(SDL_Gamepad *p) { return motion_pad_sensor_only(p); }
-uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
-void rt_log_capped(void) {}
 
 static void near(double a, double b, const char *what) {
     if (fabs(a - b) > 1e-6) { fprintf(stderr, "%s: got %.9f, expected %.9f\n", what, a, b); abort(); }
@@ -275,6 +273,122 @@ static void fast_turn(void) {
     printf("fast level turn: the tilt stays level PASS\n");
 }
 
+// A DualSense at a shrine apparatus (#1685), as SDL's events at 250 Hz: `seconds` of it turning by w (rad/s, Switch
+// axes), `hand` adding the unsteadiness of the hands holding it, while the sticks are where they are. real: its true pose.
+static Quat real;
+static float stick_lx, stick_rx;
+static bool play_gyro_driven;  // the game got the sensors' pose at the end
+static void play(double seconds, double wx, double wy, double wz, bool hand) {
+    static uint64_t sensor_ts = 1000;
+    static int tick;
+    for (int i = 0, n = (int)(seconds * 250 + 0.5); i < n; i++, tick++) {
+        double shake = hand ? 0.03 : 0, w[3] = {wx + shake * sin(tick * 0.15), wy + shake * sin(tick * 0.11), wz};
+        real = qnorm(qmul(real, rotation_step(w, 0.004)));
+        Mat m;
+        quat_mat(real, m);
+        clock_ns += 4000000, sensor_ts += 4000000;
+        SDL_Event e = {0};
+        e.gsensor.which = 7, e.gsensor.timestamp = clock_ns, e.gsensor.sensor_timestamp = sensor_ts;
+        e.gsensor.sensor = SDL_SENSOR_ACCEL;  // (SDL's axes: X right, Y up, Z toward the player)
+        e.gsensor.data[0] = (float)(m[2][0] * SDL_STANDARD_GRAVITY), e.gsensor.data[1] = (float)(m[2][2] * SDL_STANDARD_GRAVITY);
+        e.gsensor.data[2] = (float)(-m[2][1] * SDL_STANDARD_GRAVITY);
+        motion_sensor_event(&e);
+        e.gsensor.sensor = SDL_SENSOR_GYRO;
+        e.gsensor.data[0] = (float)w[0], e.gsensor.data[1] = (float)w[2], e.gsensor.data[2] = (float)-w[1];
+        motion_sensor_event(&e);
+        if (tick % 4 == 0) motion_dualstick(stick_lx, 0, stick_rx, 0, 0.016, false);
+        update(clock_ns);
+    }
+    // the sensors' pose reached the game: gravity as the real controller has it
+    Mat m;
+    quat_mat(real, m);
+    double d = 0;
+    for (int i = 0; i < 3; i++) d += fabs(s.ring[s.head].acc[i] + m[2][i]);
+    play_gyro_driven = s.src > 0 && d < 0.1;
+}
+static void play_start(void) {
+    motion_reboot_reset();
+    select_motion(SRC_NONE);
+    memset(&g, 0, sizeof g), g.q.w = g.aim_q.w = 1, g.acc[2] = -1;
+    memset(&hs, 0, sizeof hs), memset(&ck, 0, sizeof ck);
+    memset(&backend, 0, sizeof backend);
+    backend.enabled = true, backend.pad_id = 7;
+    real = (Quat){1, 0, 0, 0};
+    stick_lx = stick_rx = 0;
+    in_apparatus = true;
+    play(0.5, 0, 0, 0, true);
+}
+static void sticks_and_sensors(void) {
+    settings(1, 1, 0, false);
+    g_settings.shrine_stick_sens = 1;
+    // In the hands: the sticks, however far and long, leave it to the gyroscope
+    play_start();
+    play(2, 0.2, 0, 0, true);
+    assert(play_gyro_driven);
+    for (int k = 0; k < 6; k++) {
+        stick_lx = k % 2 ? 1 : -1, stick_rx = k % 3 ? 0.6f : 0;
+        play(0.7, 0, 0.3, 0, true);
+        assert(play_gyro_driven);
+    }
+    play(3, 0, 0, 0, true);  // (held steady, a stick held)
+    assert(play_gyro_driven);
+    stick_lx = stick_rx = 0;
+    play(1, -0.4, 0, 0, true);
+    assert(play_gyro_driven);
+    // The mouse takes over when it is used, and keeps its pose
+    motion_gizmo_arcball((float)cos(0.3), (float)sin(0.3), 0, 0);
+    play(2, 0, 0, 0, true);
+    assert(s.src == 0 && virtual_posed());
+    motion_mouse(50, 50);  // (without the tilt key the mouse moves nothing)
+    // ... until the controller is tilted
+    play(0.8, 0, 0.6, 0, true);
+    assert(play_gyro_driven && !virtual_posed());
+    // ... or its stick pushed
+    motion_gizmo_arcball((float)cos(0.3), (float)sin(0.3), 0, 0);
+    play(1, 0, 0, 0, true);
+    assert(s.src == 0);
+    stick_lx = 1;
+    play(0.2, 0, 0, 0, true);
+    assert(play_gyro_driven);
+    // ... but not while the mouse is at it
+    stick_lx = 0;
+    for (int k = 0; k < 20; k++) {
+        motion_gizmo_arcball((float)cos(0.02), (float)sin(0.02), 0, 0);
+        play(0.1, 0, k % 2 ? 1 : -1, 0, true);
+        assert(s.src == 0);
+    }
+    // The gyro keys the same
+    play_start();
+    motion_keyboard(1, 0, 0, false);
+    play(1, 0, 0.5, 0, true);
+    assert(s.src == 0);
+    motion_keyboard(0, 0, 0, false);
+    play(1.5, 0, -0.5, 0, true);
+    assert(play_gyro_driven);
+    // Lying still (a handheld on its dock): the sticks turn it, and go on from any position; picked up, the gyroscope again
+    play_start();
+    play(2, 0, 0, 0, false);
+    stick_lx = 0.4f;
+    play(0.5, 0, 0, 0, false);
+    assert(play_gyro_driven);
+    stick_lx = 1;
+    play(0.5, 0, 0, 0, false);
+    assert(s.src == 0);
+    stick_lx = 0.2f;
+    double roll = virtual_roll();
+    play(0.5, 0, 0, 0, false);
+    assert(s.src == 0 && virtual_roll() > roll + 0.1);
+    stick_lx = 0;
+    play(60, 0, 0, 0, false);
+    assert(s.src == 0);
+    play(1, 0.5, 0, 0, true);
+    assert(play_gyro_driven);
+    in_apparatus = false;
+    select_motion(SRC_NONE);
+    printf("shrine apparatus: the sticks leave it to a gyroscope in the hands, the mouse and keys take over while used, the "
+           "sticks with the controller lying still PASS\n");
+}
+
 int main(void) {
     world_axes();
     repeated_reports();
@@ -285,5 +399,6 @@ int main(void) {
     dsu_axes();
     scaled_accel();
     fast_turn();
+    sticks_and_sensors();
     return 0;
 }

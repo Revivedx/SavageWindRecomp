@@ -7,6 +7,7 @@
 // name (as in tools/game_sites.py) and what is there
 #define GAME_SITES(X)                                                                                                  \
     X(opt_table)               /* the Options screen's option table: u32 count, +8 entries, +0x10 rows, +0x18 order */ \
+    X(opt_store)               /* stores a row of the Options screen in its flag (x0: the row; runtime/game_flags.c) */\
     X(opt_two_redraw)          /* optional all-or-nothing dual-row spike gate */                                      \
     X(opt_two_text)            /* native Options message-to-layout text setter */                                    \
     X(opt_two_help)            /* native row description update */                                                   \

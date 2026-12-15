@@ -1954,8 +1954,10 @@ static void rstb_floor(uint8_t *d, uint32_t ncrc, uint32_t nname, const uint8_t 
 
 // The packs in Pack/ have no entry in the game's table: it sizes them from the file. A table a mod manager wrote for a
 // mod's own TitleBG.pack kept that entry once the mod was off, smaller than the game's pack, and the pack no longer
-// loaded: a read at 0x38 while the game started, unless the mod was on again (SWMMPlus #20). An entry for a pack gets
-// at least the room the game's file takes.
+// loaded: a read at 0x38 while the game started, unless the mod was on again (SWMMPlus #20). An entry smaller than a
+// mod's own Dungeon pack (HD texture packs) never let the shrine load: its pack wasn't read and the loading screen
+// stayed forever (SWMMPlus #16). An entry for a pack gets at least the room the file the game will read takes, a mod's
+// or its own.
 static void rstb_pack_floor(uint8_t *d, uint32_t ncrc, uint32_t nname) {
     int raised = 0;
     for (int i = 0; i < R->rom_nfiles; i++) {
@@ -1963,7 +1965,9 @@ static void rstb_pack_floor(uint8_t *d, uint32_t ncrc, uint32_t nname) {
         size_t n = strlen(p);
         if (n < 10 || strncmp(p, "Pack/", 5) || strcmp(p + n - 5, ".pack")) continue;
         uint32_t *e = rstb_entry(d, ncrc, nname, p), v;
-        uint64_t need = ((R->rom_files[i].size + 31) & ~31ull) + 0x1000;
+        uint64_t size = R->rom_files[i].size;
+        if (R->ov_meta) memcpy(&size, R->ov_meta + R->rom_files[i].meta + 0x10, 8);  // (the overlay's file, when it has one)
+        uint64_t need = ((size + 31) & ~31ull) + 0x1000;
         if (!e || need > UINT32_MAX) continue;
         memcpy(&v, e, 4);
         if (v >= need) continue;
@@ -1971,7 +1975,25 @@ static void rstb_pack_floor(uint8_t *d, uint32_t ncrc, uint32_t nname) {
         memcpy(e, &v, 4);
         raised++;
     }
-    if (raised) LOG("[fs] overlay: %d pack entries in the mods' ResourceSizeTable smaller than the game's own packs, raised\n", raised);
+    if (raised) LOG("[fs] overlay: %d pack entries in the mods' ResourceSizeTable smaller than the packs, raised (shrines never loaded, the "
+                    "game crashed at start)\n", raised);
+}
+
+// The biggest pack DungeonPackMgr may load from the mods in use (kernel.c shrine_extra). It asks at start, before the
+// add-on content is mounted, so this looks in the overlay folders themselves.
+uint64_t fs_shrine_pack_max(void) {
+    static const char *const subs[] = {"", "aoc/0010"}, *const more[] = {"RemainsFire", "RemainsWater", "RemainsWind", "RemainsElectric", "FinalTrial"};
+    uint64_t most = 0;
+    for (size_t k = 0; k < 2; k++)
+        for (int i = 0; i < 137 + 5; i++) {  // (Dungeon000-136: 120 up are the DLC's)
+            char p[64], host[4096];
+            struct stat sb;
+            if (i < 137) snprintf(p, sizeof p, "Pack/Dungeon%03d.pack", i);
+            else snprintf(p, sizeof p, "Pack/%s.pack", more[i - 137]);
+            if (mods_find_file(subs[k], p, host, sizeof host, NULL, 0) && !stat(host, &sb) && (uint64_t)sb.st_size > most)
+                most = (uint64_t)sb.st_size;
+        }
+    return most;
 }
 
 // A RomFS with the DLC merged into it (#188, #242): some dumping guides copy the DLC's RomFS over the game's, so its
@@ -2411,12 +2433,18 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         if (!b) { resp->result = MAKE_RESULT(2, 6001); break; }
         if (size > b->size) size = b->size;
         kernel_watch_write("romfs read", b->addr, size);
+        // As on the console, a thread waiting for a file lets its core go. Holding it, a read from a cold hard drive
+        // stopped every game thread of that core, the main one too, and with it the frame (#1580)
+        kernel_host_work_begin();
         uint64_t ft0 = plat_now_ns();
+        guest_os_write_begin(b->addr, size);  // (opt tex_track: pread into read-only pages fails)
         ssize_t n = romfs_read(m, (uint8_t *)(uintptr_t)b->addr, size, off);
+        guest_os_write_end();
         perfcount_add(PC_FILE_READS, 1), perfcount_add(PC_FILE_NS, plat_now_ns() - ft0);
         if (n > 0) perfcount_add(PC_FILE_BYTES, (uint64_t)n);
         if (n < 0) LOG("[fs] storage read failed at %llx: %s\n", off, strerror(errno));
         if (n > 0) music_note_read(m, off);
+        kernel_host_work_end();
         if (m != &images[0]) {  // (add-on content: its shrines and Divine Beasts)
             const char *path = image_file_at(m, off);
             static const char *last;
@@ -2833,7 +2861,7 @@ static void dir_close(Service *s) {
     free(d);
 }
 
-static void file(Service *s, IpcReq *req, IpcResp *resp) {
+static void file_op(Service *s, IpcReq *req, IpcResp *resp) {
     HostFile *f = s->state;
     switch (req->cmd) {
     case 0: {  // Read(option, offset, size) -> B
@@ -2852,7 +2880,9 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
             n = 0;
         } else {
             uint64_t ft0 = plat_now_ns();
+            guest_os_write_begin(b->addr, size > 0 ? (uint64_t)size : 0);  // (opt tex_track: pread into read-only pages fails)
             n = pread(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, off);
+            guest_os_write_end();
             perfcount_add(PC_FILE_READS, 1), perfcount_add(PC_FILE_NS, plat_now_ns() - ft0);
             if (n > 0) perfcount_add(PC_FILE_BYTES, (uint64_t)n);
         }
@@ -2901,6 +2931,13 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
     }
     default: LOG("[fs] IFile cmd %u (ok)\n", req->cmd);
     }
+}
+
+// (the disk's work, and the waits of fs_retry, with the thread's core let go: see storage)
+static void file(Service *s, IpcReq *req, IpcResp *resp) {
+    kernel_host_work_begin();
+    file_op(s, req, resp);
+    kernel_host_work_end();
 }
 
 static void directory(Service *s, IpcReq *req, IpcResp *resp) {
@@ -2967,7 +3004,7 @@ static int rm_rf(const char *p, bool keep_root) {
     return keep_root ? 0 : rmdir(p);
 }
 
-static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
+static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
     HostFs *fs = s->state;
     char p[2048], p2[2048];
     host_path(fs, in_path(req, 0), p, sizeof p);
@@ -3090,6 +3127,12 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     case 14: memset(resp->data, 0, 0x20); resp_size(resp, 0x20); break;
     default: LOG("[fs] IFileSystem cmd %u (ok)\n", req->cmd);
     }
+}
+
+static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {  // (its core let go, as file)
+    kernel_host_work_begin();
+    filesystem_op(s, req, resp);
+    kernel_host_work_end();
 }
 
 static Service *open_host_fs(const char *sub) {
