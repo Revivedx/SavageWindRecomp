@@ -106,3 +106,4 @@ uint64_t rt_game_heap_size(void);  // the heap the game asks for (tools/patches.
 uint64_t rt_game_heap_grow(uint64_t size);  // a resource heap's size with game_memory_mb (tools/patches.py _game_heap_grow)
 uint64_t rt_game_texture_pool(uint64_t size);  // the models' texture pool with game_memory_mb (the same)
 uint64_t rt_game_resource_heap(uint32_t size, int which);  // ForResourceS (0) / L (1) / StarterPackMgr (2, 3 at the title), the same
+uint64_t rt_game_shrine_room(uint64_t size);  // the buffer shrine packs load into (tools/patches.py _game_shrine_buffer)

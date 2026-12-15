@@ -1428,6 +1428,33 @@ def _game_starter_pack_title(gen, a):
             f'  /* {a:#x}: mov w9, #0x1400000 (StarterPackMgr at the title) */')
 
 
+# The save manager's buffer for game_data.sav (1 MB) and its heap (3 MB), one register with both (1.9.0 0x700112b228).
+# The game's own save takes all but 21 KB of the buffer: with a mod that adds game data (a 1000 item pouch) the save did
+# not fit and the game stopped saving without a word (SWMMPlus #22, #24). 1.5 and 4 MB, the sizes that mod's own patch for
+# the console uses. Always, not only with such a mod: without the room, a save made with it starts a new game once the
+# mod is off. The game's own save is the same file as before.
+
+def _game_save_buffer(gen, a):
+    assert _word(gen, a) == 0xf2e00209, hex(_word(gen, a))  # movk x9, #0x10, lsl #48 (after mov x9, #0x300000)
+    return f'c->x[9] = 0x18000000400000ull;  /* {a:#x}: movk x9, #0x10, lsl #48 */'
+
+
+# The texture streamer's buffer (30 MB, 1.9.0 0x700156087c) and DungeonPackMgr's heap (0x7000d0389c), made in it as a
+# shrine loads: a mod's bigger Pack/Dungeon*.pack never loaded. The buffer is made bigger and only that heap uses the
+# extra (runtime/kernel.c rt_game_shrine_room; nothing when the packs fit).
+
+def _game_shrine_buffer(gen, a):
+    assert _word(gen, a) == 0x72a03c00, hex(_word(gen, a))  # movk w0, #0x1e0, lsl #16 (after mov w0, #0x1000)
+    return ('{ extern uint64_t rt_game_shrine_room(uint64_t); c->x[0] = rt_game_shrine_room(0x1e01000); }'
+            f'  /* {a:#x}: movk w0, #0x1e0, lsl #16 */')
+
+
+def _game_shrine_heap(gen, a):
+    assert _word(gen, a) == 0x8b080121, hex(_word(gen, a))  # add x1, x9, x8
+    return ('{ extern uint64_t rt_game_shrine_room(uint64_t); c->x[1] = rt_game_shrine_room(c->x[9] + c->x[8]); }'
+            f'  /* {a:#x}: add x1, x9, x8 (DungeonPackMgr) */')
+
+
 # The GPU memory pool the models' textures load into (1.9.0 0x700127b6e0: 500 MB, or 400 MB in the mode the csel
 # after it picks). It is made at boot and never grows: with an HD texture pack it runs out and models whose textures
 # do not fit are left out (the Shrine of Resurrection without walls). It grows with game_memory_mb
@@ -2116,6 +2143,9 @@ PATCHES = {
     'game_resource_l': _game_resource_heap(0xb940ca88, 0xc8, 1),   # ldr w8, [x20, #0xc8]
     'game_starter_pack': _game_starter_pack,
     'game_starter_pack_title': _game_starter_pack_title,
+    'game_save_buffer': _game_save_buffer,
+    'game_shrine_buffer': _game_shrine_buffer,
+    'game_shrine_heap': _game_shrine_heap,
     'game_ui_heap': _game_heap_pick(0x52a03800, 0, 0x1c00000, 0x3600000),        # mov w0, #0x1c00000
     'game_ui_heap_b': _game_heap_pick(0x52a03600, 0, 0x1b00000, 0x3600000),      # mov w0, #0x1b00000
     'game_havok_heap': _game_heap_pick(0x52a05a03, 3, 0x2d00000, 0x3780000),     # mov w3, #0x2d00000

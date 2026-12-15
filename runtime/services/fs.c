@@ -1979,6 +1979,23 @@ static void rstb_pack_floor(uint8_t *d, uint32_t ncrc, uint32_t nname) {
                     "game crashed at start)\n", raised);
 }
 
+// The biggest pack DungeonPackMgr may load from the mods in use (kernel.c shrine_extra). It asks at start, before the
+// add-on content is mounted, so this looks in the overlay folders themselves.
+uint64_t fs_shrine_pack_max(void) {
+    static const char *const subs[] = {"", "aoc/0010"}, *const more[] = {"RemainsFire", "RemainsWater", "RemainsWind", "RemainsElectric", "FinalTrial"};
+    uint64_t most = 0;
+    for (size_t k = 0; k < 2; k++)
+        for (int i = 0; i < 137 + 5; i++) {  // (Dungeon000-136: 120 up are the DLC's)
+            char p[64], host[4096];
+            struct stat sb;
+            if (i < 137) snprintf(p, sizeof p, "Pack/Dungeon%03d.pack", i);
+            else snprintf(p, sizeof p, "Pack/%s.pack", more[i - 137]);
+            if (mods_find_file(subs[k], p, host, sizeof host, NULL, 0) && !stat(host, &sb) && (uint64_t)sb.st_size > most)
+                most = (uint64_t)sb.st_size;
+        }
+    return most;
+}
+
 // A RomFS with the DLC merged into it (#188, #242): some dumping guides copy the DLC's RomFS over the game's, so its
 // main-map files (Map/MainField/D-7/D-7_Dynamic.smubin...) are the DLC's versions, a few KB bigger than the game's.
 // On the console the game reads those from the DLC (aoc:/0010/...), sized by their own "Aoc/0010/<path>" entries,

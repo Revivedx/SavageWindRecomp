@@ -435,11 +435,13 @@ uint64_t rt_game_heap_grow(uint64_t size) {
 // "Quit to Start Screen" makes StarterPackMgr again at 20 MB (3) for Pack/Title.pack alone: the HD pack's (25 MB) did
 // not load there, and the title's layout read from it crashed ("access violation: read at 0x38", #1531). It grows in
 // the same proportion as the 225 MB one (64 MB at 6144 MB).
+static uint64_t shrine_extra(void);
 uint64_t rt_game_resource_heap(uint32_t size, int which) {
     uint64_t add = which ? memory_added() / 6 : 0;
     if (add > 0x20000000ull) add = 0x20000000ull;
     if (which == 3) add = add * size / 0xe100000;
     add &= ~0xFFFFFull;
+    if (which == 1) add += shrine_extra();
     static bool logged[4];
     if (add && !logged[which]) {
         static const char *const names[4] = {"ForResourceS", "ForResourceL", "StarterPackMgr", "StarterPackMgr (title)"};
@@ -468,6 +470,28 @@ uint64_t rt_game_texture_pool(uint64_t size) {
     }
     return total;
 }
+// Shrines and Divine Beasts: DungeonPackMgr reads their Pack/Dungeon*.pack / Remains*.pack into the 30 MB buffer of a
+// texture streamer that has no use for it in there. The game's own are 24 MB at most. A mod's that did not fit was never
+// read, and the loading screen stayed forever (SWMMPlus #16: an HD pack's shrines at about 60 MB; its Divine Beasts go
+// up to 47). The buffer is made at start, from ForResourceL: with such a pack both grow by what the biggest one lacks.
+// It must be the game's own memory: a heap anywhere else is not found by the resources in it, and nothing loads.
+#define GAME_SHRINE_BUFFER 0x1E00000ull
+static uint64_t shrine_extra(void) {
+    if (game_heap <= GAME_HEAP_CONSOLE) return 0;  // (no room without game_memory_mb)
+    static uint64_t extra;
+    static bool done;
+    if (done) return extra;
+    done = true;
+    uint64_t need = (fs_shrine_pack_max() + 0x200000 + 0xFFFFF) & ~0xFFFFFull;  // (the heap's own blocks, the pack's alignment)
+    if (need > 0x10000000ull) need = 0x10000000ull;
+    if (need > GAME_SHRINE_BUFFER) {
+        extra = need - GAME_SHRINE_BUFFER;
+        LOG("[kernel] game memory: shrine packs %llu MB -> %llu MB\n", GAME_SHRINE_BUFFER >> 20, (unsigned long long)(need >> 20));
+    }
+    return extra;
+}
+uint64_t rt_game_shrine_room(uint64_t size) { return size + shrine_extra(); }
+
 // The smaller heaps the HD texture pack's own emulator patch also enlarges (UiHeap, HavokMainHeap, PhysicsSystem,
 // PhysicsTempDefault / Low, GameDataWork, GameDataHeap, SaveAreaHeap: tools/patches.py _game_heap_pick): the pack's
 // sizes with game_memory_mb, the game's own without it.
