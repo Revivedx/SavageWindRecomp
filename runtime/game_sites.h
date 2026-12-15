@@ -12,6 +12,17 @@
     X(opt_two_text)            /* native Options message-to-layout text setter */                                    \
     X(opt_two_help)            /* native row description update */                                                   \
     X(opt_two_pane_calc)       /* verified local transform/dirty-bit contract */                                      \
+    X(equip_set_open) \
+    X(equip_set_layout_equip) \
+    X(equip_set_layout_remove) \
+    X(equip_set_text_equip) \
+    X(equip_set_text_remove) \
+    X(equip_set_choose) \
+    X(equip_set_answer) \
+    X(inventory_preview_owner) \
+    X(inventory_equip_preview) \
+    X(pouch_equip_armor) \
+    X(armor_series) \
     X(screen_mgr)              /* ScreenMgr *: +0x28 screen count, +0x30 screen pointers by id */                      \
     X(beast_focus_axes)                                                                                                \
     X(beast_focus_linear)                                                                                              \
@@ -21,6 +32,7 @@
     X(beast_wrap_yaw)                                                                                                  \
     X(beast_world)                                                                                                     \
     X(opt_screen_rows)         /* field: the Options screen's row count, +8 its rows (1.8.2 +0x3698, 1.9.0 +0x36b0) */ \
+    X(msg_lookup) \
     X(title_options_state)     /* field: the title menu's active button screen (0x6a: Options; 1.8.2 +0x363c) */       \
     X(dialog_answer)           /* the two-button dialog's answer (u32) */                                              \
     X(pause_state)             /* u32: 0 playing, 2 in the pause menu or the map */                                    \
@@ -53,6 +65,16 @@
 
 // Optional helpers are zero when their complete feature group was not found.
 #define GAME_SITES_OPTIONAL(X) \
+    X(korok_radar_begin) \
+    X(korok_panel_focus) \
+    X(korok_panel_select) \
+    X(korok_panel_set_text) \
+    X(korok_panel_messages) \
+    X(korok_slate_state) \
+    X(korok_radar_update) \
+    X(korok_search) \
+    X(korok_search_npc) \
+    X(korok_search_linked) \
     X(native_history_tick) \
     X(native_history_focus) \
     X(native_history_mode) \

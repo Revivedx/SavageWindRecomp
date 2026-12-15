@@ -171,8 +171,14 @@ static bool held_gyro(int slot) {
     return held_key(g_bind_key[slot]) || (g_bind_key2[slot] && held_key(g_bind_key2[slot]));
 }
 
-// Both event paths publish one combined motion state: releasing either device must not cancel the other.
+static _Atomic bool durability_down;
+bool input_durability_down(void) { return durability_down; }
+
+// Combine both devices so releasing one does not cancel the other.
 static void recompute_motion(void) {
+    bool stick = (pad_focused() || host_test) && held_pad(BIND_DURABILITY);
+    bool key = ((win_focused && !g_settings.disable_keyboard) || host_test) && game_key_slot(BIND_DURABILITY);
+    durability_down = !menu_input_captured() && (stick || key);
     if (gyro_keys_live())
         motion_keyboard(held_gyro(BIND_GYRO_DOWN) - held_gyro(BIND_GYRO_UP),
                         held_gyro(BIND_GYRO_RIGHT) - held_gyro(BIND_GYRO_LEFT),

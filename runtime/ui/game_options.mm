@@ -95,7 +95,7 @@ const uint32_t GAME_CAMERA_Y = 1, GAME_CAMERA_X = 2, GAME_GYRO = 4, GAME_CAMERA_
                GAME_VOICE_BUTTON = 11, GAME_VOICE_LEVEL = 12, GAME_VR = 13;
 const uint32_t MSG_BASE = 9000;  // this file's message ids: MSG_BASE + item * 256 + part (the game's are 0000-0100)
 enum { MSG_TITLE = 0, MSG_DESC = 1, MSG_BUTTON = 2, MSG_KEY = 3, MSG_PAD = 4, MSG_VALUE = 16 };
-enum { MSG_TITLE_QUIT = 1, MSG_QUIT_QUESTION, MSG_QUIT_DESKTOP, MSG_QUIT_START, MSG_PAUSE_ACH, MSG_ACH_TITLE };  // (storage ids below MSG_BASE)
+enum { MSG_TITLE_QUIT = 1, MSG_QUIT_QUESTION, MSG_QUIT_DESKTOP, MSG_QUIT_START, MSG_PAUSE_ACH, MSG_ACH_TITLE, MSG_EQUIP_SET, MSG_KOROKS, MSG_KOROK_NEARBY, MSG_KOROK_SEARCHING };  // (storage ids below MSG_BASE)
 
 // Row object (0x98 bytes, FUN_7100d1d828): +0x00 screen, +0x50 entry, +0x54 on/off, +0x58 value, +0x5c max,
 // +0x60 min, +0x64 button state, +0x68 flag type
@@ -1442,6 +1442,14 @@ void build_items(void) {
                        "Choose equipment to drop when its inventory is full while picking up loose gear, then receive the new item. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_replace_ground; },
                        [](const Item &, int x) { g_settings.quick_replace_ground = x; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Equip Set",
+                       "Show Equip Set in the armor menu when you own matching pieces for at least two slots.",
+                       [](const Item &) { return (int)g_settings.equip_armor_sets; },
+                       [](const Item &, int x) { g_settings.equip_armor_sets = x != 0; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Show Equipment Durability",
+                       "Show current and maximum durability in the inventory and when choosing equipment to replace.",
+                       [](const Item &) { return (int)g_settings.show_durability; },
+                       [](const Item &, int x) { g_settings.show_durability = x; }, 0));
     v.push_back(toggle(P_GAMEPLAY, "Achievement rewards",
                        "Some achievements give items, once for each playthrough.",
                        [](const Item &) { return (int)g_settings.achievement_rewards; },
@@ -1785,7 +1793,7 @@ void build_items(void) {
         if (!act_hidden(id) && act_name(id)) bind(BIND_ACTION + id, act_name(id));
     // the game's menus: what the Switch buttons do outside the actions, listed by function (never by button name)
     for (int sl : {BIND_PLUS, BIND_MINUS, BIND_UP, BIND_LEFT, BIND_RIGHT, BIND_DOWN, BIND_A, BIND_B, BIND_X, BIND_Y,
-                   BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_MENU_SUBTAB_PREV, BIND_MENU_SUBTAB_NEXT})
+                   BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_MENU_SUBTAB_PREV, BIND_MENU_SUBTAB_NEXT, BIND_DURABILITY})
         bind(sl, bind_input_name(sl));
     // Esc and F2 are hard-wired (the game can always be paused, the cursor freed): shown greyed, never rebound
     v.push_back(button(P_BINDS, "Pause menu / back", "Fixed: this key always works.", "", A_FIXED, 0));
@@ -1899,6 +1907,9 @@ void build_items(void) {
     v.push_back(toggle(P_ACCESS, "Link health on screen", "Shows Link's exact numeric health (quarter-hearts) on screen during play.",
                        [](const Item &) { return (int)g_settings.show_health; },
                        [](const Item &, int x) { g_settings.show_health = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Korok Sensor", "Adds undiscovered Koroks as a Sheikah Sensor target.",
+                       [](const Item &) { return (int)g_settings.korok_sensor; },
+                       [](const Item &, int x) { g_settings.korok_sensor = x; }, 0));
     v.push_back(toggle(P_ACCESS, "No fall damage", "Link takes no damage from falling.",
                        [](const Item &) { return (int)g_settings.no_fall_damage; },
                        [](const Item &, int x) { g_settings.no_fall_damage = x; }, 0));
@@ -2594,7 +2605,7 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text 
                                             "Day/night cycle length", "Mirrored world", "Rain frequency", "Thunderstorm frequency",
                                             "Rain intensity", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick replacement from chests",
-                                            "Quick replacement from ground",
+                                            "Quick replacement from ground", "Equip Set", "Show Equipment Durability",
                                             "Show the map completion rate", "Discord Rich Presence", "Achievements", "Achievement rewards", "Autosave after an achievement",
                                             "Achievement popup style", "Achievement progress popups",
                                             "Manual achievement reward claim"};
@@ -2613,7 +2624,7 @@ static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "N
                                            "Link health on screen", "Damage taken", "Infinite stamina", "Stamina drain",
                                            "One-hit kill", "Damage dealt", "Weapon wear", "Infinite arrows",
                                            "Cooking great success", "Game speed", "Perfect dodge window",
-                                           "Perfect guard window"};
+                                           "Perfect guard window", "Korok Sensor"};
 
 static void f1_item_row(const Item &it) {
     const char *desc = it.desc_fn ? it.desc_fn(it) : it.desc;
@@ -3471,6 +3482,92 @@ extern "C" int rt_title_event(uint32_t id, int new_game) {
     return id == TITLE_AMIIBO_BUTTON;
 }
 
+extern "C" bool rt_korok_selected(void);
+
+extern "C" void rt_korok_label(uint64_t out) {
+    put_text(MSG_KOROKS, tr("Koroks"), out);
+}
+
+extern "C" bool rt_korok_panel_align(uint64_t layout, bool koroks) {
+    uint64_t root = two_ptr(layout) ? rd64(layout + 0x18) : 0;
+    uint64_t group = two_pane(root, "N_SubIn_00");
+    if (!group) return false;
+
+    // The side-button animation owns the group's X and alpha. Keep its Y at
+    // the asset's origin for Change, or align the group to the Shrine row.
+    float y = 0.0f;
+    if (koroks) {
+        uint64_t shrine = two_pane(root, "Pa_Btn_01");
+        uint64_t button = two_pane(group, "Pa_SubBtnChange_00");
+        uint64_t rows = shrine ? rd64(shrine + 0x18) : 0;
+        if (!two_ptr(rows) || !button) return false;
+        y = *(const float *)(uintptr_t)(rows + 0x34) + *(const float *)(uintptr_t)(shrine + 0x34)
+            - *(const float *)(uintptr_t)(button + 0x34);
+    }
+    two_float(group, 0x34, y);
+    return true;
+}
+
+// AppMap's Sensor icon is a parts pane with a layout of its own.
+extern "C" bool rt_korok_map_label(Cpu *cpu, uint64_t root, bool koroks) {
+    uint64_t part = two_pane(root, "Pa_SensorIcon_00");
+    uint64_t layout = part ? rd64(part + 0xf0) : 0;
+    uint64_t icon_root = two_ptr(layout) ? rd64(layout + 0x18) : 0;
+    if (!two_ptr(icon_root)) return false;
+
+    uint64_t message[2] = {};
+    if (koroks) {
+        rt_korok_label((uintptr_t)message);
+    } else {
+        uint64_t vt = rd64(g_site.replace_safe_string_vtable_slot) + 0x10;
+        uint64_t file[] = {vt, (uintptr_t)"StaticMsg/Reference"};  // i18n-skip: native message identifier.
+        uint64_t key[] = {vt, (uintptr_t)"Shline"};  // i18n-skip: native message identifier.
+        Cpu lookup = *cpu;
+        lookup.x[0] = (uintptr_t)file;
+        lookup.x[1] = (uintptr_t)key;
+        lookup.x[2] = (uintptr_t)message;
+        guest_call(&lookup, g_site.msg_lookup);
+    }
+    const auto *text = (const char16_t *)(uintptr_t)message[0];
+    uint32_t length = (uint32_t)message[1];
+    if (!text || !length) return false;
+    // The host descriptor counts the terminator. The native lookup's length can exclude it.
+    if (!text[length - 1]) length--;
+
+    bool updated = false;
+    for (const char *name : {"T_SensorOn_00", "T_SensorOn_01"}) {
+        uint64_t pane = two_pane(icon_root, name);
+        uint64_t vt = pane ? rd64(pane) : 0;
+        uint64_t setter = two_ptr(vt) ? rd64(vt + 0x140) : 0;
+        if (!two_ptr(setter)) continue;
+        Cpu call = *cpu;
+        call.x[0] = pane;
+        call.x[1] = message[0];
+        call.x[2] = length;
+        call.x[3] = 0;
+        guest_call(&call, setter);
+        updated = true;
+    }
+    return updated;
+}
+
+extern "C" bool rt_korok_message(uint64_t file, uint64_t label, uint64_t out) {
+    if (!rt_korok_selected() || !file || !label || !out) return false;
+    const char *path = (const char *)(uintptr_t)rd64(file + 8);
+    const char *key = (const char *)(uintptr_t)rd64(label + 8);
+    if (!path || !key) return false;
+    if (!strcmp(path, "LayoutMsg/MainScreen_00") && !strcmp(key, "0030")) {
+        put_text(MSG_KOROK_NEARBY, tr("Korok Nearby"), out);
+        fprintf(stderr, "[korok-sensor] Korok notification shown\n");
+        return true;
+    }
+    if (!strcmp(path, "LayoutMsg/AppSystemWindowNoBtn_00") && !strcmp(key, "0001")) {
+        put_text(MSG_KOROK_SEARCHING, tr("Searching for Koroks."), out);
+        return true;
+    }
+    return false;
+}
+
 // LayoutMsg/Title_00 lookups: "0003" (the amiibo settings button) reads Quit
 extern "C" int rt_title_msg(uint64_t label, uint64_t out) {
     const char *l = label ? (const char *)(uintptr_t)rd64(label + 8) : nullptr;
@@ -3501,6 +3598,10 @@ extern "C" void rt_quit_dialog_texts(uint64_t msg, uint64_t left, uint64_t right
     // (left: the lower button, 0x5a, the cursor's and B's; right: the upper one, 0x5b)
     put_text(MSG_QUIT_START, tr("Start screen"), left);
     put_text(MSG_QUIT_DESKTOP, tr("Desktop"), right);
+}
+
+extern "C" void rt_equip_set_text(uint64_t out) {
+    put_text(MSG_EQUIP_SET, tr("Equip Set"), out);
 }
 
 extern "C" int rt_quit_dialog_back(void) { return g_quit_dialog != 0; }

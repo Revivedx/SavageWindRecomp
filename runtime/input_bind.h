@@ -26,7 +26,8 @@ enum {
     BIND_FLY,                                            // toggles fly mode (control endpoint builds, runtime/control_fly.c)
     BIND_MENU_SUBTAB_PREV, BIND_MENU_SUBTAB_NEXT,        // pause menu sub-tab switch (mirrors right stick left/right)
     BIND_CONSOLE,                                        // opens/closes the console (runtime/ui/menu.mm; keyboard only)
-    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks + walk + tilt + gyro + fly + sub-tab + console
+    BIND_DURABILITY,                                     // inventory and Quick Replace only
+    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks + walk + tilt + gyro + fly + sub-tab + console + durability
 };
 // BIND_DEV_ANY (a capture only): the next press of either device is taken, a controller button for the controller side,
 // a key or mouse button for the keyboard side (only the stick-direction slots ignore the controller)
@@ -35,6 +36,8 @@ enum { BIND_DEV_PAD, BIND_DEV_KEY, BIND_DEV_ANY };
 // in swaps, including when a legacy slot is rebound to their input. Other host slots keep their shared context.
 static inline bool bind_key_gyro(int slot) { return slot >= BIND_GYRO_UP && slot <= BIND_GYRO_CENTER; }
 static inline bool bind_key_same_context(int a, int b) {
+    // A menu shortcut may share the stick click with gameplay crouch.
+    if (a == BIND_DURABILITY || b == BIND_DURABILITY) return false;
     if ((a == BIND_MENU_SUBTAB_PREV || a == BIND_MENU_SUBTAB_NEXT) &&
         (b == BIND_MENU_SUBTAB_PREV || b == BIND_MENU_SUBTAB_NEXT))
         return true;
