@@ -163,6 +163,16 @@ jobs:
               echo
               git log --no-merges --format='- %s (%h)' -n 30 "$GITHUB_SHA"
             fi
+            # (the nightly before this one is deleted: without this list its changes could only be read in the commits)
+            last=$(git for-each-ref --count=1 --sort=-creatordate --format='%(refname:short)' 'refs/tags/v*')
+            if [ -n "$last" ]; then
+              echo
+              echo "<details><summary>Everything since the last release (${last#v})</summary>"
+              echo
+              git log --no-merges --format='- %cs: %s (%h)' "$last..$GITHUB_SHA" | head -n 500
+              echo
+              echo "</details>"
+            fi
           } > notes.md
           cat notes.md
       - name: Replace the nightly release

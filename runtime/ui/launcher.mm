@@ -1765,6 +1765,7 @@ static int g_refocus = MAIN;  // (unused since the sidebar: kept for the older p
 // A big menu line: gold + a marker when focused / hovered (keyboard, gamepad or mouse), grey when disabled
 static bool g_menu_small;  // sub pages: buttons in the small font
 int menu_settings_pages(UiNavPage *out, int max);                                                    // menu.mm
+int menu_page_goto_take(void);  // menu.mm: the page a result of the Search page opens, or -999
 void menu_page_draw(int id, float scale, ImFont *font, ImFont *font_big, ImFont *font_semi, bool enter,  // menu.mm
                     void (*before)(int id, float scale));
 void menu_tabs_focus(bool first_tab);
@@ -3591,6 +3592,7 @@ extern "C" void launcher_run(const char *root, int mode) {
             } else if (nav >= 0) {
                 g_bc_ready = status.empty(), g_bc_busy = busy;
                 menu_page_draw(nav, sc, g_ui.body, g_ui.bold, g_ui.semibold, enter, page_before);
+                if (int p = menu_page_goto_take(); p != -999) nav = p;
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else {
                 // ---- Game files: choose the folder with the game files, set up; once set up, delete or set up

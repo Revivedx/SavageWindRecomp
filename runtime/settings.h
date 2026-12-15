@@ -189,6 +189,7 @@ typedef struct {
     bool manual_reward_claim;  // claim unlocked achievement rewards manually from the Achievements tab (achievements_rewards.c)
     bool achievement_rewards; // Options > Gameplay > Achievement rewards: some achievements reward the player.
     bool autosave_achievements; // Options > Gameplay > Autosave after an achievement (achievements_autosave.c, #1275)
+    bool ach_pause_on_cheats;   // Options > Gameplay > Pause achievements when cheats are used (#1561)
     bool dpad_move;      // the d-pad (and arrow keys) also act as the left stick while it is at rest
     bool stick_cam_on;   // Controls > Controller camera speed: stick_cam_x and _y apply (off: the game's own speed)
     int stick_cam_x, stick_cam_y;  // the right stick's camera speed, left and right / up and down, percent of the game's
