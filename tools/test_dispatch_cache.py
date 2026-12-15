@@ -72,6 +72,7 @@ static __thread void *tl_last;
 static void evlog(char ch) { if (nev < 15) { ev[nev++] = ch; ev[nev] = 0; } }
 void rt_unwind_point(void) { evlog('U'); }
 GuestFn codemods_resolve(uint64_t pc) { (void)pc; return NULL; }  // (no code mods here)
+bool codemods_extra(int i, const uint64_t **a, const GuestFn **f, uint64_t *n) { (void)i, (void)a, (void)f, (void)n; return false; }
 bool codemods_get(int i, const char **name, const char **nso, const GameLibModule **m) { (void)i, (void)name, (void)nso, (void)m; return false; }
 void kernel_preempt(KThread *t) { evlog('P'); g_core_best_wait[t->core_held].v = 1000; }
 static uint32_t nmod = 1;

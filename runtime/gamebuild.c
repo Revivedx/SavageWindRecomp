@@ -580,8 +580,9 @@ static bool run_tool(Args *a, const char *log, const char *what, void (*idle)(vo
     return false;
 }
 
-bool gamebuild_mod(const char *nso, uint64_t base, const char *dir, const char *lib, void (*idle)(void), char *why,
-                   size_t why_size) {
+// patch: NULL for a mod's own module, or what changes in one of the game's
+static bool build_small(const char *nso, uint64_t base, const GamePatch *patch, const char *dir, const char *lib,
+                        void (*idle)(void), char *why, size_t why_size) {
     static bool registered;
     if (!registered) registered = true, atexit(end_all);
     Tools t;
@@ -601,12 +602,19 @@ bool gamebuild_mod(const char *nso, uint64_t base, const char *dir, const char *
     Args a = {0};
     add(&a, t.gen);
     if (t.gen_script[0]) add(&a, t.gen_script);
-    add(&a, "mod");
+    add(&a, patch ? "patch" : "mod");
     add(&a, nso);
     add(&a, at);
     add(&a, work);
-    add(&a, "--hle");
-    add(&a, t.hle);
+    if (patch) {
+        add(&a, "--module"), add(&a, patch->module);
+        add(&a, "--changes"), add(&a, patch->changes);
+        add(&a, "--entries"), add(&a, patch->entries);
+        if (patch->splits) add(&a, "--splits"), add(&a, patch->splits);
+    } else {
+        add(&a, "--hle");
+        add(&a, t.hle);
+    }
     add_split(&a, GAMELIB_GENARGS);
     bool ok = run_tool(&a, log, "translating the mod's code", idle, why, why_size);
 
@@ -660,6 +668,16 @@ bool gamebuild_mod(const char *nso, uint64_t base, const char *dir, const char *
     free(units.u);
     plat_remove_tree(work);
     return ok;
+}
+
+bool gamebuild_mod(const char *nso, uint64_t base, const char *dir, const char *lib, void (*idle)(void), char *why,
+                   size_t why_size) {
+    return build_small(nso, base, NULL, dir, lib, idle, why, why_size);
+}
+
+bool gamebuild_patch(const char *nso, uint64_t base, const GamePatch *patch, const char *dir, const char *lib,
+                     void (*idle)(void), char *why, size_t why_size) {
+    return build_small(nso, base, patch, dir, lib, idle, why, why_size);
 }
 
 bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size_t why_size) {

@@ -34,7 +34,7 @@
 #define DGO(f) __attribute__((musttail)) return ((GuestFnR)(void (*)(void))(f))(DPASS)
 
 typedef struct { const uint64_t *addrs; const GuestFn *fns; uint64_t count, lo, hi; } FnTable;
-static FnTable tables[MAX_MODULES + MAX_CODE_MODS];  // one per module of the game code (runtime/gamelib.h) and code mod
+static FnTable tables[3 * MAX_MODULES + 2 * MAX_CODE_MODS];  // one per module of the game code (runtime/gamelib.h) and code mod
 static int ntables;
 
 // Bench builds (make GAMELIB_AB=1): a second build of the game code, loaded beside the first
@@ -184,6 +184,11 @@ void dispatch_init(void) {  // (after gamelib_load)
         uint64_t n = *m->count;
         if (n) tables[ntables++] = (FnTable){m->addrs, m->fns, n, m->addrs[0], m->addrs[n - 1]};
     }
+    const uint64_t *addrs;
+    const GuestFn *fns;
+    uint64_t count;
+    for (int i = 0; codemods_extra(i, &addrs, &fns, &count); i++)
+        if (count) tables[ntables++] = (FnTable){addrs, fns, count, addrs[0], addrs[count - 1]};
     extern uintptr_t dispatch_fn_base;
     if (ntables) dispatch_fn_base = (uintptr_t)tables[0].fns[0];
     dispatch_hash_build(0, tables);
