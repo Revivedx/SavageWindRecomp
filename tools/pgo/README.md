@@ -50,6 +50,20 @@ visited twice a round (fps, the mean of four):
 | Korok Forest | 189.2 | 186.7 |
 | Plateau | 238.5 | 236.9 |
 
+Retrained with 0.7.2's code frozen (2026-12-15, `test` 5ea9bbe6, the same full `train.py` run and base ini, 11 boots): the
+Steam Deck changes (#1285-#1288) edit hot functions, and the profile above gave 34 out-of-date warnings and 5 of no
+data with them; this one, 2. On the 5600X + RTX 3060 at 1920x1200, hidden, a 240 fps limit (Plateau is at it), the
+builds interleaved, Kakariko and Hateno visited twice a round (fps, the mean; rounds):
+
+| Place | 0.7.1 official (2) | Before the Deck changes (2) | 5ea9bbe6, profile above (2) | 5ea9bbe6, this profile (4) |
+| --- | ---: | ---: | ---: | ---: |
+| Kakariko | 178.6 | 193.9 | 192.8 | 186.8 |
+| Hateno | 165.8 | 182.2 | 182.3 | 198.2 |
+| Korok Forest | 192.1 | 188.6 | 194.4 | 198.9 |
+| Plateau | 238.5 | 236.0 | 239.7 | 239.8 |
+
+Kakariko varies too much to tell the last three apart: one build's visits went from 173 to 217 fps.
+
 Earlier profiles, for comparison: the November 18 one (trained on `main` at b948239f with `perf_routes.py` over five
 routes, TAA) gave plateau +6.9% and castle +7.3% over the Alpha 6 one it replaced (PR #889, Fayberr's finding). The one
 before it (from `test` at 04aa642) measured on a 5700X3D + 3080 Ti against the plain build: with `PGO=use LTO=thin`
