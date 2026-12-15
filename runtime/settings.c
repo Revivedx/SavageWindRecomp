@@ -934,7 +934,7 @@ void settings_load(void) {
         else if (!strcmp(key, "text_language")) {  // (a region language: USen, EUes, ...; auto)
             g_settings.text_language = 0;
             for (int i = 1; i < g_ntext_languages; i++)
-                if (!strcmp(val, g_text_languages[i].folder)) g_settings.text_language = i;
+                if (!strcmp(val, language_text_key(i))) g_settings.text_language = i;
         }
         else if (!strcmp(key, "voice_language")) {  // (a Voice/ folder; text)
             g_settings.voice_language = 0;
@@ -1313,7 +1313,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "colour_lut = %s\n", g_settings.color_lut[0] ? g_settings.color_lut : "none");
     fprintf(f, "colour_lut_strength = %d\n", g_settings.color_lut_strength);
     int tl = g_settings.text_language, vl = g_settings.voice_language;
-    fprintf(f, "text_language = %s\n", tl > 0 && tl < g_ntext_languages ? g_text_languages[tl].folder : "auto");
+    fprintf(f, "text_language = %s\n", tl > 0 && tl < g_ntext_languages ? language_text_key(tl) : "auto");
     fprintf(f, "voice_language = %s\n", vl > 0 && vl < g_nvoice_languages ? g_voice_languages[vl].folder : "text");
     fprintf(f, "save_backups = %d\n", g_settings.save_backups);
     fprintf(f, "retain_manual_saves = %d\n", g_settings.retain_manual_saves);

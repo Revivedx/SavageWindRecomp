@@ -1145,9 +1145,45 @@ static void menu_tex_scan(void) {
 
 // Gameplay > Sharper text: the font sheets in the game's own archives, so that their textures can be told from others
 // (runtime/nvn/text_upscale.c). External_00 is left out: glyphs.c redraws those, and Ancient_00's sheet is too small.
-static void text_sheets_scan(void) {
+static void text_sheets_archive(const char *path, const uint8_t *arc, size_t an, bool overlay) {
     static const char *const fonts[] = {"Normal_00.bffnt", "NormalS_00.bffnt", "Caption_00.bffnt", "Special_00.bffnt"};
     static const int kinds[] = {TEXT_FONT_NORMAL, TEXT_FONT_OUTLINE, TEXT_FONT_CAPTION, TEXT_FONT_OTHER};
+    for (size_t i = 0; arc && i < sizeof fonts / sizeof *fonts; i++) {
+        uint32_t doff, s, e;
+        if (sarc_find(arc, an, fonts[i], &doff, &s, &e) < 0 || e - s < 0x40) continue;
+        const uint8_t *f = arc + doff + s;
+        size_t n = e - s, p = *(const uint16_t *)(f + 6);
+        while (p + 32 <= n) {  // (FFNT sections: TGLP holds the sheets)
+            uint32_t size = *(const uint32_t *)(f + p + 4);
+            if (!memcmp(f + p, "TGLP", 4)) {  // (its sheets: the layers of one texture in a BNTX, texels after "BRTD")
+                size_t off = *(const uint32_t *)(f + p + 28), format = *(const uint16_t *)(f + p + 18);
+                uint32_t w = *(const uint16_t *)(f + p + 24), h = *(const uint16_t *)(f + p + 26);
+                if (overlay && (!w || !h || off >= n || !f[p + 8] || !f[p + 9] ||
+                    (uint32_t)*(const uint16_t *)(f + p + 20) * (f[p + 8] + 1) > w ||
+                    (uint32_t)*(const uint16_t *)(f + p + 22) * (f[p + 9] + 1) > h)) break;
+                uint64_t bytes = (uint64_t)w * h / (format == 8 ? 1 : 2);  // (8: R8, 12: BC4)
+                for (size_t a = off; a + 0x10 + bytes <= n && a < off + 0x2000; a += 4)
+                    if (!memcmp(f + a, "BRTD", 4)) {
+                        if (overlay && text_sheet_known(f + a + 0x10, bytes)) break;
+                        // (its cells: f[p + 8], f[p + 9] in size; cols and rows at p + 20, p + 22)
+                        TextSheetInfo *info = calloc(1, sizeof *info);
+                        if (info) {
+                            *info = (TextSheetInfo){kinds[i], f[p + 8], f[p + 9], *(const uint16_t *)(f + p + 20),
+                                                    *(const uint16_t *)(f + p + 22)};
+                            snprintf(info->name, sizeof info->name, "%.20s/%s", path + 5, fonts[i]);
+                        }
+                        text_sheet_add(f + a + 0x10, bytes, info);
+                        break;
+                    }
+                break;
+            }
+            if (size < 8 || (overlay && size > n - p)) break;
+            p += size;
+        }
+    }
+}
+
+static void text_sheets_scan(void) {
     static bool done;
     if (done || !g_settings.sharper_text || R != &images[0]) return;
     done = true;
@@ -1157,35 +1193,7 @@ static void text_sheets_scan(void) {
         size_t zn = R->rom_files[k].size, an = 0;
         uint8_t *z = malloc(zn), *arc = NULL;
         if (romfs_image_pread(R->img, z, zn, R->rom_files[k].off) == (ssize_t)zn) arc = yaz0_unpack(z, zn, &an);
-        for (size_t i = 0; arc && i < sizeof fonts / sizeof *fonts; i++) {
-            uint32_t doff, s, e;
-            if (sarc_find(arc, an, fonts[i], &doff, &s, &e) < 0 || e - s < 0x40) continue;
-            const uint8_t *f = arc + doff + s;
-            uint32_t n = e - s, p = *(const uint16_t *)(f + 6);
-            while (p + 32 <= n) {  // (FFNT sections: TGLP holds the sheets)
-                uint32_t size = *(const uint32_t *)(f + p + 4);
-                if (!memcmp(f + p, "TGLP", 4)) {  // (its sheets: the layers of one texture in a BNTX, texels after "BRTD")
-                    uint32_t off = *(const uint32_t *)(f + p + 28), format = *(const uint16_t *)(f + p + 18);
-                    uint32_t w = *(const uint16_t *)(f + p + 24), h = *(const uint16_t *)(f + p + 26);
-                    uint64_t bytes = (uint64_t)w * h / (format == 8 ? 1 : 2);  // (8: R8, 12: BC4)
-                    for (uint32_t a = off; a + 0x10 + bytes <= n && a < off + 0x2000; a += 4)
-                        if (!memcmp(f + a, "BRTD", 4)) {
-                            // (its cells: f[p + 8], f[p + 9] in size; cols and rows at p + 20, p + 22)
-                            TextSheetInfo *info = calloc(1, sizeof *info);
-                            if (info) {
-                                *info = (TextSheetInfo){kinds[i], f[p + 8], f[p + 9], *(const uint16_t *)(f + p + 20),
-                                                        *(const uint16_t *)(f + p + 22)};
-                                snprintf(info->name, sizeof info->name, "%.20s/%s", path + 5, fonts[i]);
-                            }
-                            text_sheet_add(f + a + 0x10, bytes, info);
-                            break;
-                        }
-                    break;
-                }
-                if (size < 8) break;
-                p += size;
-            }
-        }
+        text_sheets_archive(path, arc, an, false);
         free(z);
         free(arc);
     }
@@ -1603,7 +1611,7 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
 // (CWDH: left, glyph width, advance) set to the letters'; same size unpacked, so the ResourceSizeTable stays.
 // A mod's own External_00 (a button pack, Home > Better controllers): glyphs.c learns its sheet so that its icons follow
 // the bindings too
-static void font_pack_note(const char *host) {
+static void font_pack_note(const char *host, const char *path) {
     FILE *fp = fopen(host, "rb");
     if (!fp) return;
     uint8_t *z = NULL, *arc = NULL;
@@ -1618,6 +1626,10 @@ static void font_pack_note(const char *host) {
     uint32_t doff, s, e;
     if (arc && sarc_find(arc, an, "External_00.bffnt", &doff, &s, &e) >= 0 && e > s && doff + e <= an)
         glyphs_pack_font(arc + doff + s, e - s);
+    // The stock scan runs only once per process. Learn the translation's different sheet hashes
+    // even when Arabic was first selected on an in-place restart.
+    if (arc && g_settings.sharper_text && language_arabic() && !strcmp(path, "Font/Font_US.sbfarc"))
+        text_sheets_archive(path, arc, an, true);
     free(z), free(arc);
 }
 
@@ -1629,7 +1641,7 @@ static void font_widths_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
         char host[1200];
         if (!strncmp(p, "Font/Font_", 10) && pl >= 7 && !strcmp(p + pl - 7, ".sbfarc") &&
             mods_find_file(R->ov_sub, p, host, sizeof host, NULL, 0))
-            font_pack_note(host);
+            font_pack_note(host, p);
     }
     if (getenv("SAVAGEWIND_NO_HUD_LETTERS")) return;
     int done = 0, nf = 0, mods = 0;
