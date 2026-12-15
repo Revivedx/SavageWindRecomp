@@ -3363,8 +3363,20 @@ static std::string search_fold(const char *s) {
     return out;
 }
 
+// The first letters of a folded name of three words or more ("FOV": Field of view), else ""
+static std::string search_initials(const std::string &s) {
+    std::string out;
+    int words = 0;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == ' ' || (i && s[i - 1] != ' ')) continue;
+        words++, out += s[i];
+        while (i + 1 < s.size() && ((unsigned char)s[i + 1] & 0xC0) == 0x80) out += s[++i];  // (the rest of the letter)
+    }
+    return words >= 3 ? out : "";
+}
+
 static void tab_search(bool in_game) {
-    struct Entry { OptFound f; std::string name, all; };
+    struct Entry { OptFound f; std::string name, all, initials[2]; };
     static std::vector<Entry> list;
     static char text[64];
     static int last_frame = -10, last_lang = -1;
@@ -3389,7 +3401,9 @@ static void tab_search(bool in_game) {
         list.clear();
         for (OptFound &f : found) {
             Entry e;
-            e.name = search_fold(tr(f.label.c_str())) + "\n" + search_fold(f.label.c_str());
+            std::string shown = search_fold(tr(f.label.c_str())), english = search_fold(f.label.c_str());
+            e.initials[0] = search_initials(shown), e.initials[1] = search_initials(english);
+            e.name = shown + "\n" + english;
             e.all = e.name + "\n" + search_fold(tr(f.section.c_str())) + "\n" + search_fold(tr(page_name(f.page))) + "\n" +
                     search_fold(tr(f.desc.c_str()));
             e.f = std::move(f);
@@ -3407,17 +3421,17 @@ static void tab_search(bool in_game) {
         if (e > i) words.push_back(q.substr(i, e - i));
         i = e + 1;
     }
-    auto has = [&](const std::string &s) {
+    auto has = [&](const Entry &e, const std::string &s) {
         for (const std::string &w : words)
-            if (s.find(w) == std::string::npos) return false;
+            if (s.find(w) == std::string::npos && w != e.initials[0] && w != e.initials[1]) return false;
         return true;
     };
     int shown = 0;
     for (int pass = 0; pass < 2 && !words.empty(); pass++)  // (by name first, then by the rest)
         for (size_t i = 0; i < list.size(); i++) {
             const Entry &e = list[i];
-            bool name = has(e.name);
-            if (pass == 0 ? !name : name || !has(e.all)) continue;
+            bool name = has(e, e.name);
+            if (pass == 0 ? !name : name || !has(e, e.all)) continue;
             ImGui::PushID((int)i);
             if (opt_action(e.f.label.c_str(), tr(page_name(e.f.page)), e.f.desc.c_str(), false)) {
                 g_page_goto = e.f.page;
