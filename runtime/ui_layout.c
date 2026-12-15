@@ -117,7 +117,7 @@ static bool ui_pane_scope(Cpu *c, void (*native)(Cpu *), unsigned scope) {
     uint64_t commands = *(uint64_t *)(uintptr_t)(wrapper + 0xb0);
     if (!nvn_ui_scope(commands, scope)) return false;
     pane_draw_depth++;
-    native(c);  // (as below: the entry gate re-enters once, then draws the part's subtree normally)
+    GUEST_CALL(native, c);  // (as below: the entry gate re-enters once, then draws the part's subtree normally)
     pane_draw_depth--;
     nvn_ui_scope(commands, UI_LAYOUT_NONE);
     return true;
@@ -256,7 +256,7 @@ static int ui_mirror_marker(Cpu *c, void (*native)(Cpu *)) {
     if (ui_mirror_group(mirror_level, pane)) {  // (the game draws the group; its children come back here as markers)
         uint64_t outer = mirror_level;
         mirror_level = pane, mirror_entry = pane;
-        native(c);
+        GUEST_CALL(native, c);
         mirror_level = outer, mirror_entry = 0;
         return 1;
     }
@@ -269,7 +269,7 @@ static int ui_mirror_marker(Cpu *c, void (*native)(Cpu *)) {
                     ui_pane_is((const char *)(uintptr_t)(pane + 0xb8), "Pa_MapIconPlayer_00") ? HUD_FLIP : 0;
     if (!nvn_ui_scope_at(commands, layout_scope | HUD_MIRROR | flip, hud_anchor_bits(ax))) return -1;
     mirror_inside = true, mirror_entry = pane;
-    native(c);  // (the gate re-enters once for this pane: the game draws it, and its children come back to the gate)
+    GUEST_CALL(native, c);  // (the gate re-enters once for this pane: the game draws it, and its children come back to the gate)
     mirror_inside = false, mirror_entry = 0;
     nvn_ui_scope(commands, UI_LAYOUT_NONE);
     return 1;
@@ -342,7 +342,7 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
         if (!in_screen_pane && native && !memcmp((const void *)(uintptr_t)(pane + 0xb8), "Pa_GanbariEx_00", sizeof "Pa_GanbariEx_00")) {
             if (layout_kind == UI_LAYOUT_HUD && hud_pane_hidden("Pa_GanbariEx_00")) return true;
             in_screen_pane = true;
-            native(c);  // (the entry gate re-enters once for this pane, then draws its subtree, each pane marked)
+            GUEST_CALL(native, c);  // (the entry gate re-enters once for this pane, then draws its subtree, each pane marked)
             in_screen_pane = false;
             if (sx > 1e-4f) nvn_ui_pane_x(commands, global[3] / sx, 0, false);
             return true;
@@ -357,7 +357,7 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
             if (layout_kind == UI_LAYOUT_HUD && hud_pane_hidden("Pa_Ganbari_00")) return true;
             wheel_x = global[3];
             in_wheel = true;
-            native(c);  // (as for Pa_GanbariEx_00 above: its subtree, each pane marked)
+            GUEST_CALL(native, c);  // (as for Pa_GanbariEx_00 above: its subtree, each pane marked)
             in_wheel = false;
             if (sx > 1e-4f) nvn_ui_pane_x(commands, wheel_x / sx, 0, false);
             return true;
@@ -418,7 +418,7 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
     uint64_t commands = *(uint64_t *)(uintptr_t)(wrapper + 0xb0);
     if (!nvn_ui_scope(commands, UI_LAYOUT_DIALOGUE)) return false;
     pane_draw_depth++;
-    native(c);  // the entry gate re-enters once, then draws the original subtree normally
+    GUEST_CALL(native, c);  // the entry gate re-enters once, then draws the original subtree normally
     pane_draw_depth--;
     nvn_ui_scope(commands, UI_LAYOUT_NONE);
     return true;
@@ -568,7 +568,7 @@ void rt_ui_layout_draw(Cpu *c, void (*native)(Cpu *)) {
     bool emblem = g_settings.hud_hide_master_mode && !strcmp(g_game_version, "1.9.0") &&
                   screen_is_named(c->x[0], "MainHardMode_00");
     uint64_t commands = ui_layout_begin(c);
-    if (!hud_screen_hidden() && !emblem) native(c);
+    if (!hud_screen_hidden() && !emblem) GUEST_CALL(native, c);
     ui_layout_end(c, commands);
     layout_kind = outer; layout_screen = outer_screen; layout_is_minimap = outer_minimap; layout_bubbles = outer_bubbles;
     layout_scope = outer_scope; layout_mirror = outer_mirror; mirror_entry = outer_entry; mirror_inside = outer_inside;

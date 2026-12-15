@@ -313,8 +313,9 @@ SI double simd_s2d(Cpu *c, float x) {
     }
     return (double)fv_s(u);
 }
-SN float simd_d2s_slow(Cpu *c, double x) {
+SN float simd_d2s_slow(uint64_t fpcr_, double x) {
 #pragma STDC FENV_ACCESS ON
+    Cpu cl_; cl_.fpcr = fpcr_; Cpu *c = &cl_;
     int mode = simd_fe_mode(c->fpcr);
     if (mode == FE_TONEAREST) return (float)x;  // (FZ alone: flushed by the caller)
     int old = simd_getround();
@@ -333,7 +334,7 @@ SI float simd_d2s(Cpu *c, double x) {
     x = fv_d(u);
     if (__builtin_expect(c->fpcr & FPCR_SLOW, 0)) {
         if ((c->fpcr & FPCR_FZ) && __builtin_fabs(x) < 0x1p-126 && x != 0) return fv_s((uint32_t)(u >> 63) << 31);
-        return simd_d2s_slow(c, x);
+        return simd_d2s_slow(c->fpcr, x);
     }
     return (float)x;
 }
@@ -592,8 +593,88 @@ SI uint64_t lop(int op, int sz, uint64_t a, uint64_t b, uint64_t d) {
 // Generic lane loop: ne lanes; result lane i (size szd) goes to lane offd+i of d (other lanes kept when keep,
 // else zero); a = n lane offn+i (size szn), b = m lane offm+i (size szm), or lane bidx of m when bidx >= 0,
 // or the constant bimm when m < 0; the accumulator is d's old lane offd+i.
+// Vector forms of the lane ops BOTW's audio mixing runs in its inner loops (the SDK's DSP, on the audio render thread:
+// half of that thread's game code at the castle and Kakariko on the Steam Deck). Lane by lane, each was ~10 scalar
+// instructions and 2 branches a lane (a 128-bit multiply, shld, adc/sbb, compares). Bit-exact with lop:
+// - SQRDMULH .4S/.2S (vector or by element): sat((2ab + 2^31) >> 32) = sat((ab + 2^30) >> 31); only INT_MIN * INT_MIN
+//   saturates (upwards);
+// - signed SMULL / SMLAL .4H->.4S and .2S->.2D (low or high half, vector or by element);
+// - SQRSHRN .2D->.2S #s, 1 <= s <= 32: round((v) / 2^s) = (v >> s) + ((v >> (s - 1)) & 1), which never overflows,
+//   saturated to 32 bits.
+// The other forms (and SIMD_LANE_LOOP builds) take the generic loop below. Op, sizes and offsets are constants at every
+// call site, so the tests fold away.
+typedef int16_t sl_v8s __attribute__((vector_size(16)));
+typedef int32_t sl_v4i __attribute__((vector_size(16)));
+typedef int64_t sl_v2l __attribute__((vector_size(16)));
+typedef int64_t sl_v4l __attribute__((vector_size(32)));
+typedef uint32_t sl_v4u __attribute__((vector_size(16)));
+typedef uint64_t sl_v2u __attribute__((vector_size(16)));
+SI int sl_fast(Cpu *c, int op, int sz, int ne, int d, int szd, int offd, int keep, int n, int szn, int offn, int m,
+                int szm, int offm, int bidx, uint64_t bimm) {
+#if defined(__clang__) && !defined(SIMD_LANE_LOOP)
+    if (op == LOP_SQRDMULH && sz == 2 && szd == 2 && szn == 2 && szm == 2 && !offd && !offn && !offm && !keep && m >= 0 &&
+        (ne == 4 || ne == 2)) {
+        sl_v4i A, B;
+        u128 va = c->v[n], vb = c->v[m];
+        __builtin_memcpy(&A, &va, 16), __builtin_memcpy(&B, &vb, 16);
+        if (bidx >= 0) B = (sl_v4i){} + B[bidx & 3];
+        sl_v4l P = __builtin_convertvector(A, sl_v4l) * __builtin_convertvector(B, sl_v4l);
+        P = __builtin_elementwise_min((P + (1ll << 30)) >> 31, (sl_v4l){} + 0x7fffffffll);
+        sl_v4i R = __builtin_convertvector(P, sl_v4i);
+        if (ne == 2) R[2] = 0, R[3] = 0;
+        u128 r;
+        __builtin_memcpy(&r, &R, 16);
+        c->v[d] = r;
+        return 1;
+    }
+    if ((op == LOP_MULL || op == LOP_MLAL) && (sz == 1 || sz == 2) && szd == sz + 1 && szn == sz && szm == sz && !offd &&
+        !keep && m >= 0 && ne == (8 >> sz)) {
+        u128 va = c->v[n], vb = c->v[m], vo = c->v[d], r;
+        if (sz == 1) {
+            sl_v8s A8, B8;
+            sl_v4i A, B, O;
+            __builtin_memcpy(&A8, &va, 16), __builtin_memcpy(&B8, &vb, 16), __builtin_memcpy(&O, &vo, 16);
+            for (int i = 0; i < 4; i++) A[i] = A8[(offn + i) & 7], B[i] = B8[bidx >= 0 ? bidx & 7 : (offm + i) & 7];
+            sl_v4i R = A * B;  // (16 x 16 bits: the product fits 32 bits)
+            if (op == LOP_MLAL) R = (sl_v4i)((sl_v4u)O + (sl_v4u)R);  // (wraps, as lop's lane add)
+            __builtin_memcpy(&r, &R, 16);
+        } else {
+            sl_v4i A4, B4;
+            sl_v2l A, B, O;
+            __builtin_memcpy(&A4, &va, 16), __builtin_memcpy(&B4, &vb, 16), __builtin_memcpy(&O, &vo, 16);
+            for (int i = 0; i < 2; i++) A[i] = A4[(offn + i) & 3], B[i] = B4[bidx >= 0 ? bidx & 3 : (offm + i) & 3];
+            sl_v2l R = A * B;  // (32 x 32 bits: the product fits 64 bits)
+            if (op == LOP_MLAL) R = (sl_v2l)((sl_v2u)O + (sl_v2u)R);
+            __builtin_memcpy(&r, &R, 16);
+        }
+        c->v[d] = r;
+        return 1;
+    }
+    if (op == LOP_QRSHRN && sz == 2 && szn == 3 && szd == 2 && ne == 2 && m < 0 && !offn && bimm >= 1 && bimm <= 32 &&
+        (offd == 0 || offd == 2) && keep == (offd == 2)) {
+        u128 va = c->v[n], vo = c->v[d], r;
+        sl_v2l V;
+        sl_v4i R;
+        __builtin_memcpy(&V, &va, 16);
+        if (keep) __builtin_memcpy(&R, &vo, 16);
+        else R = (sl_v4i){};
+        int s = (int)bimm;
+        sl_v2l Q = (V >> s) + ((V >> (s - 1)) & 1);
+        Q = __builtin_elementwise_max(__builtin_elementwise_min(Q, (sl_v2l){} + 0x7fffffffll), (sl_v2l){} - 0x80000000ll);
+        R[offd & 3] = (int32_t)Q[0], R[(offd + 1) & 3] = (int32_t)Q[1];
+        __builtin_memcpy(&r, &R, 16);
+        c->v[d] = r;
+        return 1;
+    }
+#endif
+    (void)c, (void)op, (void)sz, (void)ne, (void)d, (void)szd, (void)offd, (void)keep, (void)n, (void)szn, (void)offn;
+    (void)m, (void)szm, (void)offm, (void)bidx, (void)bimm;
+    return 0;
+}
+
 SI void sl_gen(Cpu *c, int op, int sz, int ne, int d, int szd, int offd, int keep, int n, int szn, int offn, int m,
                int szm, int offm, int bidx, uint64_t bimm) {
+    if (sl_fast(c, op, sz, ne, d, szd, offd, keep, n, szn, offn, m, szm, offm, bidx, bimm)) return;
     u128 a = c->v[n], b = m >= 0 ? c->v[m] : 0, o = c->v[d], r = keep ? o : 0;
     for (int i = 0; i < ne; i++) {
         uint64_t y = m < 0 ? bimm : lget(&b, szm, bidx >= 0 ? bidx : offm + i);

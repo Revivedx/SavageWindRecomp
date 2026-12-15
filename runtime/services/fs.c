@@ -2420,7 +2420,9 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         // stopped every game thread of that core, the main one too, and with it the frame (#1580)
         kernel_host_work_begin();
         uint64_t ft0 = plat_now_ns();
+        guest_os_write_begin(b->addr, size);  // (opt tex_track: pread into read-only pages fails)
         ssize_t n = romfs_read(m, (uint8_t *)(uintptr_t)b->addr, size, off);
+        guest_os_write_end();
         perfcount_add(PC_FILE_READS, 1), perfcount_add(PC_FILE_NS, plat_now_ns() - ft0);
         if (n > 0) perfcount_add(PC_FILE_BYTES, (uint64_t)n);
         if (n < 0) LOG("[fs] storage read failed at %llx: %s\n", off, strerror(errno));
@@ -2861,7 +2863,9 @@ static void file_op(Service *s, IpcReq *req, IpcResp *resp) {
             n = 0;
         } else {
             uint64_t ft0 = plat_now_ns();
+            guest_os_write_begin(b->addr, size > 0 ? (uint64_t)size : 0);  // (opt tex_track: pread into read-only pages fails)
             n = pread(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, off);
+            guest_os_write_end();
             perfcount_add(PC_FILE_READS, 1), perfcount_add(PC_FILE_NS, plat_now_ns() - ft0);
             if (n > 0) perfcount_add(PC_FILE_BYTES, (uint64_t)n);
         }

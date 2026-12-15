@@ -559,6 +559,8 @@ void plat_cpu_placement(void) {
     if (on) SetProcessAffinityMask(GetCurrentProcess(), one);
 }
 
+int plat_core_count(void) { return 0; }  // (not asked for here: the spin defaults stay as they were)
+
 int plat_cpu_count(void) {
     DWORD_PTR proc, sys;
     if (GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys) && proc) return __builtin_popcountll((unsigned long long)proc);
