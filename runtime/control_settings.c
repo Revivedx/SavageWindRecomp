@@ -208,7 +208,7 @@ static void cmd_set(int argc, char **argv, ControlReply *r) {
     if (text || voice) {
         if (!strcmp(argv[2], text ? "auto" : "text")) n = 0;
         for (int i = 1; i < languages; i++) {
-            if (!strcmp(argv[2], text ? g_text_languages[i].folder : g_voice_languages[i].folder) ||
+            if (!strcmp(argv[2], text ? language_text_key(i) : g_voice_languages[i].folder) ||
                 !strcmp(argv[2], text ? g_text_languages[i].name : g_voice_languages[i].name)) n = i;
         }
     }
