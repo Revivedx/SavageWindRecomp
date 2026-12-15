@@ -37,6 +37,19 @@ Beta 1 with the old and the new profile):
 | Castle | 158.5 fps | 158.2 fps | 160.3 fps |
 | Hateno | 170.3 fps | 164.3 fps | 175.8 fps |
 
+Retrained for 0.7.2 (2026-12-14, the same full `train.py` run, 12 boots, with #1579's ideas of a 1920x1200 Iris Xe
+player's settings as the base ini): the old profile had 123 out-of-date warnings and none for the functions #1214 /
+#1216 moved, and the code before it measured below 0.7.0 at Hateno (155-160 fps against 184-187). With this one, 2
+warnings. Against the official 0.7.0 zip on the 5600X + RTX 3060 at 1920x1200, interleaved over two rounds, each place
+visited twice a round (fps, the mean of four):
+
+| Place | 0.7.0 | This profile |
+| --- | ---: | ---: |
+| Kakariko | 187.6 | 186.7 |
+| Hateno | 182.9 | 178.8 |
+| Korok Forest | 189.2 | 186.7 |
+| Plateau | 238.5 | 236.9 |
+
 Earlier profiles, for comparison: the November 18 one (trained on `main` at b948239f with `perf_routes.py` over five
 routes, TAA) gave plateau +6.9% and castle +7.3% over the Alpha 6 one it replaced (PR #889, Fayberr's finding). The one
 before it (from `test` at 04aa642) measured on a 5700X3D + 3080 Ti against the plain build: with `PGO=use LTO=thin`

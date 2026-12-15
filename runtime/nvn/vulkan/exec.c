@@ -762,6 +762,7 @@ void vk_translator_setup(void) {
     bool over = HEAP_MAX > lim;
     bool past = lim < GMEM_SPLIT || HEAP_MAX - GMEM_SPLIT > lim;
     maxwell_gmem_bda = can_bda && (bda ? atoi(bda) != 0 : (drv.driverID == VK_DRIVER_ID_MESA_TURNIP || over) && past);
+    maxwell_gmem_bda64 = bda && atoi(bda) == 2;  // (=2: the addresses worked out in 64 bits, as before #1579)
     if (bda && atoi(bda) && !can_bda) LOG("[vk] SAVAGEWIND_VK_GMEM_BDA=1: the driver lacks bufferDeviceAddress or shaderInt64\n");
     if (over && past && !maxwell_gmem_bda) LOG("[vk] the game's memory (%llu MB) is past what the shaders can read here\n",
                                               (unsigned long long)(HEAP_MAX >> 20));

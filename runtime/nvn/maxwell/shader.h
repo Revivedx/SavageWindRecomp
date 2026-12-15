@@ -118,7 +118,7 @@ extern uint64_t maxwell_gmem_base, maxwell_gmem_size;
 // two bindings can't cover the heap, Turnip's 128 MB) through its buffer device address: binding GMEM_BUFFER_INDEX is
 // then a uniform buffer { uint64_t address, size } and every access is checked against that size. All change
 // translations.
-extern bool maxwell_gmem_split, maxwell_gmem_snap, maxwell_gmem_bda;
+extern bool maxwell_gmem_split, maxwell_gmem_snap, maxwell_gmem_bda, maxwell_gmem_bda64;
 // Video > Wet grass fix (settings.h wet_fix), set by the Vulkan backend before translating. It changes the
 // translations of the game's wet lighting passes only (maxwell_wet_lighting), and is part of their ids
 // (shaders.c xlate_id), so each choice keeps its own cached translations of them.

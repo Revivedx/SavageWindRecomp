@@ -110,6 +110,11 @@ static int64_t sbits(uint64_t w, int lo, int n) {
     return (v & (1ll << (n - 1))) ? v - (1ll << n) : v;
 }
 
+// (maxwell_gmem_bda) Addresses in 32 bits, the heap under 4 GB: Intel's Xe integrated graphics have no 64-bit integers
+// (each operation is several), and a particle shader reads 300-550 words of global memory, each with six or more of
+// them since the heap went by address there (#1579). maxwell_gmem_bda64: in 64 bits, for a bigger heap and for tests.
+static bool gmem_bda32(void) { return maxwell_gmem_bda && !maxwell_gmem_bda64 && maxwell_gmem_size < 0xFF000000ull; }
+
 static void fail(Ctx *c, const char *fmt, ...) {
     if (c->fail) return;
     c->fail = true;
@@ -1759,16 +1764,26 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         if (a == RZ) sprintf(addr, "ulong(%lld)", (long long)off);
         else if (wide) sprintf(addr, "((ulong(%s) << 32 | ulong(%s)) + ulong(%lld))", R(a + 1), R(a), (long long)off);
         else sprintf(addr, "(ulong(%s) + ulong(%lld))", R(a), (long long)off);
-        sp(&c->body, "    { ulong ga = %s - 0x%llxul; bool ok = ga < 0x%llxul;\n", addr,
-           (unsigned long long)maxwell_gmem_base, (unsigned long long)maxwell_gmem_size);
-        if (c->glsl && maxwell_gmem_bda) {
+        bool g32 = c->glsl && gmem_bda32();
+        if (g32) {
+            // (gmem_bda32) The same in 32 bits: the register pair plus one constant, the offset less the heap's start.
+            // Past the heap, the high word is not zero; gmem_i.z, the bytes mapped (0: none), bounds the whole access.
+            unsigned bytes = size < 5 ? 4 : size == 5 ? 8 : 16;
+            uint64_t k = (uint64_t)off - maxwell_gmem_base;
+            sp(&c->body, "    { uint gc; uint ga = uaddCarry(%s, 0x%xu, gc); gc += %s + 0x%xu; bool ok = gc == 0u && ga < 0x%xu && (ga & ~3u) + %uu <= gmem_i.z;\n",
+               a == RZ ? "0u" : R(a), (unsigned)k, a != RZ && wide ? R(a + 1) : "0u", (unsigned)(k >> 32), (unsigned)maxwell_gmem_size, bytes);
+        } else
+            sp(&c->body, "    { ulong ga = %s - 0x%llxul; bool ok = ga < 0x%llxul;\n", addr,
+               (unsigned long long)maxwell_gmem_base, (unsigned long long)maxwell_gmem_size);
+        if (c->glsl && maxwell_gmem_bda && !g32) {
             // An address has no robustBufferAccess bounds: check the whole access (a sub-word one's containing word)
             // against the memory actually mapped, before any read or write through it.
             unsigned bytes = size < 4 ? 4 : size == 5 ? 8 : size >= 6 ? 16 : 4;
             sp(&c->body, "      ok = ok && gmem_addr != 0ul && gmem_size >= %uu && (ga & ~3ul) <= gmem_size - %uu;\n", bytes, bytes);
         }
         if (c->glsl && c->stage == STAGE_COMPUTE && maxwell_gmem_snap && !store)  // (a copied constant buffer: see GLD)
-            sp(&c->body, "      ok = ok || ga - 0x%llxul < 0x%xul;\n", (unsigned long long)maxwell_gmem_size, GSNAP_CS_SPAN);
+            sp(&c->body, g32 ? "      ok = ok || (gc == 0u && ga - 0x%llxu < 0x%xu);\n" : "      ok = ok || ga - 0x%llxul < 0x%xul;\n",
+               (unsigned long long)maxwell_gmem_size, GSNAP_CS_SPAN);
         static const char *const ld_small[] = {"uint(gmem[ga])", "uint(int(char(gmem[ga])))",
                                                "uint(*(device ushort *)(gmem + ga))", "uint(int(*(device short *)(gmem + ga)))"};
         int nw = size == 5 ? 2 : size >= 6 ? 4 : 1;
@@ -1781,6 +1796,10 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
             if (!store) {
                 if (size < 4) {
                     if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      if (ok) r%d = %s; else r%d = 0u;\n", d, gl_small[size], d); }
+                } else if (g32 && nw > 1) {  // (one read of the whole vector)
+                    sp(&c->body, "      uvec%d gv = uvec%d(0u); if (ok) gv = GLD%d(ga >> 2);\n", nw, nw, nw);
+                    for (int k = 0; k < nw; k++)
+                        if (d != RZ && d + k < RZ) { c->reg_used[d + k] = 1; sp(&c->body, "      r%d = gv[%d];\n", d + k, k); }
                 } else {
                     for (int k = 0; k < nw; k++)
                         if (d != RZ && d + k < RZ) {
@@ -2365,7 +2384,16 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         // access. Each word's address is made in 64 bits (GW_). As a 32-bit index into one array from the heap's start,
         // a 6 GB heap (game_memory_mb) put words past 2-4 GB elsewhere on NVIDIA: particles read and wrote the wrong
         // memory, and the horse's gallop wind drew as long lines.
-        if (maxwell_gmem_bda)
+        bool ro = !c->uses_gmem_store;
+        if (gmem_bda32())
+            sp(&s, "#extension GL_EXT_buffer_reference : require\n#extension GL_EXT_buffer_reference_uvec2 : require\n"
+                   "layout(buffer_reference, std430, buffer_reference_align = 4) %sbuffer GMem { uint v; };\n"
+                   "layout(buffer_reference, std430, buffer_reference_align = 4) buffer GMemV2 { uvec2 v; };\n"
+                   "layout(buffer_reference, std430, buffer_reference_align = 4) buffer GMemV4 { uvec4 v; };\n"
+                   "layout(std140, set = %d, binding = %d) uniform GMemInfo { uvec4 gmem_i; };\n"  // (address, bytes mapped)
+                   "uvec2 gmem_at(uint i) { uint c; uint l = uaddCarry(gmem_i.x, i << 2, c); return uvec2(l, gmem_i.y + c); }\n"
+                   "#define GW_(i) GMem(gmem_at(i)).v\n", ro ? "readonly " : "", set, GMEM_BUFFER_INDEX);
+        else if (maxwell_gmem_bda)
             sp(&s, "#extension GL_EXT_buffer_reference : require\n"
                    "layout(buffer_reference, std430, buffer_reference_align = 4) %sbuffer GMem { uint v; };\n"
                    "layout(std140, set = %d, binding = %d) uniform GMemInfo { uint64_t gmem_addr; uint64_t gmem_size; };\n"
@@ -2414,6 +2442,14 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
                    "  uint n_ = min(gsnap_.gs_r[0].w, 4u);\n"
                    "  for (uint k_ = 0u; k_ < n_; k_++) { uvec4 q_ = gsnap_.gs_r[k_]; if (i - q_.x < q_.y) return gsnap_.w[q_.z + (i - q_.x)]; }\n"
                    "  return GLD0(i);\n}\n");
+        }
+        if (gmem_bda32()) {  // (vectors: one read where all of it is in the heap, word by word where copies may hold some)
+            const char *whole = stage == STAGE_COMPUTE && maxwell_gmem_snap ? "i + 4u <= gmem_w" :
+                                ro && maxwell_gmem_snap ? "gsnap_.gs_r[0].w == 0u" : "true";
+            sp(&s, "const uint gmem_w = 0x%xu;\n"
+                   "uvec2 GLD2(uint i) { if (%s) return GMemV2(gmem_at(i)).v; return uvec2(GLD(i), GLD(i + 1u)); }\n"
+                   "uvec4 GLD4(uint i) { if (%s) return GMemV4(gmem_at(i)).v; return uvec4(GLD(i), GLD(i + 1u), GLD(i + 2u), GLD(i + 3u)); }\n",
+               (unsigned)(maxwell_gmem_size >> 2), whole, whole);
         }
     }
     if (c->uses_rscale) {  // (vertex shaders too: texel fetches from scaled targets, e.g. depth under the sun's flare)
@@ -2698,11 +2734,11 @@ const char *maxwell_translator_id(void) { return TRANSLATOR_ID; }
 // the variant it was made under; one of a global memory shader made under another is translated again
 // (shaders.c xlate_load), the rest are kept: a change of these switches (a device, a driver, a new default in exec.c)
 // no longer throws every cache away, as it did when they were part of the translator's id.
-bool maxwell_gmem_split, maxwell_gmem_snap, maxwell_gmem_bda;
+bool maxwell_gmem_split, maxwell_gmem_snap, maxwell_gmem_bda, maxwell_gmem_bda64;
 const char *maxwell_translation_variant(void) {
     static __thread char v[64];  // (per thread: the precompile's workers ask for it at once)
     snprintf(v, sizeof v, "%s%s%s %llx+%llx", maxwell_gmem_split ? "s" : "-", maxwell_gmem_snap ? "n" : "-",
-             maxwell_gmem_bda ? "a" : "",  // (by address: Turnip; nothing added otherwise, so other caches stay valid)
+             gmem_bda32() ? "a32" : maxwell_gmem_bda ? "a" : "",  // (by address: Turnip; nothing added otherwise, so other caches stay valid)
              (unsigned long long)maxwell_gmem_base, (unsigned long long)maxwell_gmem_size);
     return v;
 }
