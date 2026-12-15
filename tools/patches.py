@@ -1210,6 +1210,32 @@ def _cam_pitch_aim(gen, a):
             f'  /* {a:#x}: ldr s1, [x8] (camera: latStickScale) */')
 
 
+# CameraAiming (the bow, its zoom, the scope) keeps its direction as the eye and the point it looks at. The scope's point
+# is 0.1 m from the eye, so in world coordinates (a float there has steps of 0.12 or 0.24 mm) the direction comes in
+# steps of 0.07 or 0.14 degrees; worse, each frame the camera reads its angles back from those two points and adds the
+# frame's turn, so a turn smaller than a step is lost. At 30 fps a frame's turn was above most steps; at 60 or 120 it
+# isn't, and the scope moved in jumps. The runtime keeps the offset the camera computed, before it is added to the
+# point (rt_aim_offset), and gives it back for the next frame's angles (rt_aim_angles) and for the view (rt_lookat).
+
+def _aim_angles(gen, a):
+    w = _word(gen, a)
+    assert w >> 26 == 0x25, hex(w)  # bl <a vector's length and angles>: x0 = where to, x1 = eye - at
+    t = a + sext(w & 0x3FFFFFF, 26) * 4
+    return (f'{{ extern void f_{t:x}(Cpu *); extern void rt_aim_angles(uint64_t, uint64_t); '
+            f'rt_aim_angles(c->x[20], c->x[1]); c->x[30] = {a + 4:#x}ull; f_{t:x}(c); }}'
+            f'  /* {a:#x}: bl {t:#x} (CameraAiming: its angles from eye - at) */')
+
+
+def _aim_offset(gen, a):
+    w = _word(gen, a)
+    assert w >> 26 == 0x25, hex(w)  # bl <the vector of a length and angles>: s0, s1, s2 = eye - at
+    t = a + sext(w & 0x3FFFFFF, 26) * 4
+    return (f'{{ extern void f_{t:x}(Cpu *); extern void rt_aim_offset(uint32_t, uint32_t, uint32_t); '
+            f'c->x[30] = {a + 4:#x}ull; f_{t:x}(c); '
+            'rt_aim_offset((uint32_t)c->v[0], (uint32_t)c->v[1], (uint32_t)c->v[2]); }'
+            f'  /* {a:#x}: bl {t:#x} (CameraAiming: eye - at from its angles) */')
+
+
 # The game's Camera X-axis / Y-axis options (Inverted) are applied by the cameras' controller (the one the camera
 # input reads, id 3 of the controller manager): every frame it reads the flags (CameraRLReverse, CameraUpDownReverse)
 # and turns that axis of its right stick around. The mouse's camera input doesn't go through it, so the runtime is
@@ -2153,6 +2179,8 @@ PATCHES = {
     'quick_sort_enter': _quick_sort_enter,
     'quick_sort_menu': _quick_sort_menu,
     'lookat_update': _lookat_update,
+    'aim_angles': _aim_angles,
+    'aim_offset': _aim_offset,
     'pc_map_focus': _pc_map_focus(False),
     'pc_map_focus_target': _pc_map_focus(True),
     'pc_map_focus_now': _pc_map_focus(True),

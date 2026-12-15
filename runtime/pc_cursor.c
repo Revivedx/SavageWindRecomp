@@ -1900,6 +1900,9 @@ static void durability_tick(Cpu *c, uint64_t bounds) {
 
     durability_active_until = plat_now_ns() + 80000000;
     if (durability_hidden) return;
+    // A window over the items (Equip / Drop / Cancel: SystemWindow_00) covers them, and the numbers are drawn over it (#1732)
+    uint64_t window = LD32(m + 0x28) > 0x39 && screens <= GUEST_HI - 8 * 0x3a ? LD64(screens + 8 * 0x39) : 0;
+    if (ptr(window) && window <= GUEST_HI - 0x100 && LD8(window + 0xfe)) goto publish;
     if (!items_count()) goto publish;
     call(&scratch, g_site.pouch_lock, pouch + 0x28, 0, 0);
     int slots = page < LD32(pouch + 0x44498) ? (int)call(&scratch, g_site.pouch_page_count, pouch, page, 0) : 0;

@@ -13,10 +13,12 @@
 
 // Short records (nvn.h CmdRec): for each command, one more than the number of x[] its readers use (0: a full record).
 // From runtime/nvn/vulkan/exec.c exec_list and what it hands a record to (draw, bind_changes, lst_op); no command
-// listed here reads f[]. benchopt.h short_cmds turns them off.
+// listed here reads f[]. CMD_UI_SCOPE is not listed: it carries a pane's position in f[] and the mirror's anchor in
+// x[1] (short, both were the next record's bytes: the stamina wheel lost its ring, #1552 #1731). benchopt.h short_cmds
+// turns them off.
 #define SX(n) ((n) + 1)
 static const uint8_t short_x[CMD_COUNT] = {
-    [CMD_END] = SX(0), [CMD_CALL] = SX(1), [CMD_BARRIER] = SX(1), [CMD_UI_SCOPE] = SX(1),
+    [CMD_END] = SX(0), [CMD_CALL] = SX(1), [CMD_BARRIER] = SX(1),
     [CMD_BIND_PROGRAM] = SX(1), [CMD_BIND_BLEND] = SX(0), [CMD_BIND_CHANNEL_MASK] = SX(0), [CMD_BIND_COLOR] = SX(0),
     [CMD_BIND_DEPTH_STENCIL] = SX(0), [CMD_BIND_MULTISAMPLE] = SX(0), [CMD_BIND_POLYGON] = SX(0),
     [CMD_BIND_VERTEX_ATTRIB] = SX(1), [CMD_BIND_VERTEX_STREAM] = SX(1), [CMD_BIND_VERTEX_BUFFERS] = SX(2),
