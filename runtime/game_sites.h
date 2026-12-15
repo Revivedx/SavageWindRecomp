@@ -73,6 +73,8 @@
     X(pouch_lock)             /* native recursive inventory mutex */ \
     X(pouch_unlock)           \
     X(pouch_item_remove)      /* remove one unequipped item by actor name */ \
+    X(stamp_icon)             /* a marker gets an icon of the map screen, or none (marker, icon) */ \
+    X(stamp_add)              /* a marker of the save goes on the map (map, icon, position) */ \
     X(autosave_request)       /* the save manager's autosave request (manager, 0, 1) */ \
     X(save_mgr)               /* the global holding the save manager */ \
     X(pouch_page_count)       /* entries on an inventory page */ \

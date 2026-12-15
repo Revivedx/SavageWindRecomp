@@ -1404,6 +1404,22 @@ static void tab_display(void) {
                              "quarter of the frame rate above (40 or 30 with 120), and the controls answer at that "
                              "rate. Best with a high refresh rate display."))
             g_settings.frame_gen_mult = FG_MULT_MIN + mi;
+        static const int fg_base_vals[] = FG_BASE_FPS_CHOICES;
+        static const int fg_base_n = (int)(sizeof fg_base_vals / sizeof *fg_base_vals);
+        static char fg_base_buf[fg_base_n][32];
+        const char *fg_base_names[fg_base_n];
+        int fg_bi = 0;
+        for (int i = 0; i < fg_base_n; i++) {
+            if (fg_base_vals[i]) snprintf(fg_base_buf[i], sizeof fg_base_buf[i], tr("%d FPS"), fg_base_vals[i]);
+            fg_base_names[i] = fg_base_vals[i] ? fg_base_buf[i] : "Automatic";
+            if (fg_base_vals[i] == g_settings.fg_base_fps) fg_bi = i;
+        }
+        if (g_settings.frame_gen == FG_OFF) opt_disable_next();
+        if (opt_choice("Frame generation base FPS", &fg_bi, fg_base_names, fg_base_n, 0,
+                       "Caps the game's internal frame rate while Frame generation is on (e.g. 60 internal FPS "
+                       "generated up to 120), saving power and avoiding high-FPS physics quirks. Automatic scales down "
+                       "from the target frame rate."))
+            g_settings.fg_base_fps = fg_base_vals[fg_bi];
         // NVIDIA Reflex (vulkan/reflex.c): greyed where the driver has no VK_NV_low_latency2
         static const char *const reflexn[] = {"Off", "On", "On + Boost"};
         std::string reflex_desc = tr("NVIDIA's low latency mode: the game waits at the start of each frame instead of "
@@ -2282,6 +2298,9 @@ static void tab_cheats(void) {
                "Shows every shrine, tower, stable and ancient lab on the map, and makes the shrines, towers and "
                "labs travel destinations (a stable is shown but never travelled to). Nothing is saved and no "
                "tower is activated, so the map fog stays as it is.");
+    opt_toggle("More map stamps", &g_settings.more_stamps, false,
+               "Up to 99,999 stamps on the map instead of 100. Those you placed stay when you turn it off. The game "
+               "without Savage Wind only keeps 100 of them.");
     opt_section("Add items");
     hint(tr("These are cheats: they put items in your pouch. The list comes from your game files; nothing of the game is shipped."));
     if (!items_available()) {

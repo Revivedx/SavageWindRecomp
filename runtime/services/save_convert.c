@@ -1772,15 +1772,15 @@ uint8_t *sc_load_entry_read(const char *save_dir, int slot, const char *id, size
 }
 
 static bool history_copy(const char *from, const char *to, MadeList *made, ScReport *r) {
-    const char *files[] = {"game_data.sav", "caption.sav", "caption.jpg"};
-    for (int i = 0; i < 3; i++) {
+    const char *files[] = {"game_data.sav", "caption.sav", "caption.jpg", STAMPS_FILE};
+    for (int i = 0; i < 4; i++) {
         char a[PATH_CAP], b[PATH_CAP];
         if (!path_join(a, sizeof a, from, files[i]) || !path_join(b, sizeof b, to, files[i]) ||
             path_is_link(a)) {
             fail(r, SC_IO, "%s: linked or path too long", from);
             return false;
         }
-        if (i == 2 && !exists(a)) continue;  // screenshots are optional
+        if (i >= 2 && !exists(a)) continue;  // screenshots are optional, and few saves have so many map stamps
         if (!copy_file(a, b, made, r)) return false;
     }
     return true;

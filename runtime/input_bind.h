@@ -24,8 +24,9 @@ enum {
     BIND_GYRO_UP, BIND_GYRO_DOWN, BIND_GYRO_LEFT, BIND_GYRO_RIGHT,  // key or controller button: virtual gyro during a shrine
     BIND_GYRO_TURN_LEFT, BIND_GYRO_TURN_RIGHT, BIND_GYRO_CENTER,    // apparatus (runtime/hle/motion.c motion_keyboard)
     BIND_FLY,                                            // toggles fly mode (control endpoint builds, runtime/control_fly.c)
+    BIND_MENU_SUBTAB_PREV, BIND_MENU_SUBTAB_NEXT,        // pause menu sub-tab switch (mirrors right stick left/right)
     BIND_CONSOLE,                                        // opens/closes the console (runtime/ui/menu.mm; keyboard only)
-    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks + walk + tilt + gyro + fly + console
+    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks + walk + tilt + gyro + fly + sub-tab + console
 };
 // BIND_DEV_ANY (a capture only): the next press of either device is taken, a controller button for the controller side,
 // a key or mouse button for the keyboard side (only the stick-direction slots ignore the controller)
@@ -34,7 +35,12 @@ enum { BIND_DEV_PAD, BIND_DEV_KEY, BIND_DEV_ANY };
 // in swaps, including when a legacy slot is rebound to their input. Other host slots keep their shared context.
 static inline bool bind_key_gyro(int slot) { return slot >= BIND_GYRO_UP && slot <= BIND_GYRO_CENTER; }
 static inline bool bind_key_same_context(int a, int b) {
-    return (a < BIND_WALK || a > BIND_GYRO_CENTER) && (b < BIND_WALK || b > BIND_GYRO_CENTER);
+    if ((a == BIND_MENU_SUBTAB_PREV || a == BIND_MENU_SUBTAB_NEXT) &&
+        (b == BIND_MENU_SUBTAB_PREV || b == BIND_MENU_SUBTAB_NEXT))
+        return true;
+    return (a < BIND_WALK || a > BIND_GYRO_CENTER) && (b < BIND_WALK || b > BIND_GYRO_CENTER) &&
+           a != BIND_MENU_SUBTAB_PREV && a != BIND_MENU_SUBTAB_NEXT &&
+           b != BIND_MENU_SUBTAB_PREV && b != BIND_MENU_SUBTAB_NEXT;
 }
 // A keyboard binding can also be a mouse button: BIND_MOUSE + SDL_BUTTON_LEFT (1) .. SDL_BUTTON_X2 (5), past every
 // SDL scancode.

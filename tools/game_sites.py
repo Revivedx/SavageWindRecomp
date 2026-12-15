@@ -555,6 +555,29 @@ SITES = [
     # the pouch taking arrows off for the player's bow (tools/patches.py _remove_arrows; Accessibility > Infinite arrows)
     Site('pouch_remove_arrows', 'code', 'd101c3ff a9017bfd a9026ffc a90367fa a9045ff8 a90557f6 a9064ff4 910043fd '
          '90000008/9f00001f aa0003f3 f9400108/ffc003ff aa0103e0', 0),
+    # the map's limit of 100 stamps (tools/patches.py _stamp*; runtime/map_stamps.c; Cheats > More map stamps): the map
+    # reading the save's markers as the world loads (before and after), writing them to the save's flags, being taken
+    # apart, and putting one marker on the map (map, icon, position); whether one more can be placed, and the stamp
+    # window's numbers (left, at most)
+    Site('stamps_load', 'code', 'b946d268 7100051f 5400000b/ff00001f 90000008/9f00001f 2a1f03f4 bd400108/ffc003ff '
+         '910013e0 2a1403e1', 0),
+    Site('stamps_loaded', 'code', '94000000/fc000000 14000000/fc000000 fd400be8 a9444ff4 a94357f6 f94017f7 a941fbfd '
+         '910143ff', 3),
+    Site('stamps_store', 'code', 'd10103ff a9017bfd a90257f6 a9034ff4 910043fd b946b008 aa0003f3 7100011f', 0),
+    Site('stamps_free', 'code', 'a9bd7bfd a90157f6 a9024ff4 910003fd b9824008 aa0003f3 91090014 34000008/ff00001f', 0),
+    Site('stamp_add', 'code', 'd10103ff a9027bfd a9034ff4 910083fd b9000be1 528005a9 aa0203f3 b9400be8', 0),
+    # how many icons the map screen makes for stamps, giving one to a marker, and the screen's look at the stamps
+    Site('stamps_icons', 'code', 'd2800c88 f2c000a8 b9020e75 b9023675 f9010a76 f9011668', 0),
+    Site('stamp_icon', 'code', 'a9be7bfd a9014ff4 910003fd aa0103f3 aa0003f4 b40001e1 f9400668 f9000e74', 0),
+    Site('stamps_view', 'code', 'f9431515 91188109 eb0902bf 54000000/ff00001f 91186117', 0),
+    Site('stamp_next', 'code', 'f9432809 aa0003e8 f100013f b978e10a 1a9f07e0 3400000a/ff00001f 7100055f '
+         '54000001/ff00001f', 0),
+    Site('stamps_left', 'code', '2a1f03e9 4b090100 d65f03c0 b9461400 d65f03c0', 1),
+    Site('stamps_max', 'code', '2a1f03e9 4b090100 d65f03c0 b9461400 d65f03c0', 3),
+    Site('stamps_text', 'code', 'd101c3ff fd0023e8 a9057bfd a9064ff4 910143fd 90000008/9f00001f aa0003f3 '
+         'f9400108/ffc003ff', 0),
+    Site('stamps_text_max', 'code', 'd10183ff a9047bfd f9002bf3 910103fd 90000008/9f00001f aa0003f3 '
+         'f9400108/ffc003ff f9400100', 0),
     # the amiibo once-a-day limit (tools/patches.py _amiibo_new_day; amiibo > Unlimited amiibo usage)
     Site('amiibo_new_day', 'code', 'd10183ff a9047bfd a9054ff4 910103fd d10063a0 94000000/fc000000 910083e0 f90013ff '
          '94000000/fc000000 90000001/9f00001f 91000021/ffc003ff', 0),
@@ -856,6 +879,9 @@ OPTIONAL_GROUPS = [
     ('tree_start',),  # (without it: distant trees drawn over near ones after loading, #1369)
     ('act_hold', 'act_trig', 'act_masks'),
     ('pouch_remove_arrows',),
+    ('stamps_load', 'stamps_loaded', 'stamps_store', 'stamps_free', 'stamp_add', 'stamps_icons', 'stamp_icon',
+     'stamps_view', 'stamp_next', 'stamps_left',
+     'stamps_max', 'stamps_text', 'stamps_text_max'),
     ('amiibo_new_day', 'amiibo_touched'),
     ('no_wear_store',),
     ('no_wear_hit', 'no_wear_ret'),
@@ -1174,6 +1200,19 @@ KNOWN = {
         'act_trig': 0x7000d16f74,
         'act_masks': 0x70016d89b4,
         'pouch_remove_arrows': 0x7000d93814,
+        'stamps_load': 0x7000d86bc4,
+        'stamps_loaded': 0x7000d86c40,
+        'stamps_store': 0x7000d8a034,
+        'stamps_free': 0x7000d86cf4,
+        'stamp_add': 0x7000d8b6b8,
+        'stamps_icons': 0x7000d844e0,
+        'stamp_icon': 0x7000d7b438,
+        'stamps_view': 0x7000db0000,
+        'stamp_next': 0x7000d8a8c4,
+        'stamps_left': 0x7000d8b1a4,
+        'stamps_max': 0x7000d8b1ac,
+        'stamps_text': 0x7000dd9700,
+        'stamps_text_max': 0x7000dd96a0,
         'amiibo_new_day': 0x7000b0b33c,
         'amiibo_touched': 0x7000b0a4b4,
         'no_wear_store': 0x7000d93d50,

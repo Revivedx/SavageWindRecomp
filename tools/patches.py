@@ -1898,6 +1898,80 @@ def _place_icon(gen, a):
             f'  /* {a:#x}: ldr w8, [x19, #0x3c] (map markers: Cheats > Map) */')
 
 
+# Cheats > More map stamps (runtime/map_stamps.c). The map makes 100 stamp objects; the runtime makes more as they are
+# needed, puts on the map those the save's flags have no room for, keeps them when the game writes the flags, chooses
+# which get one of the map screen's icons (STAMPS_ICONS) when there are more stamps than those, and says
+# how many may be placed: for whether the map screen may place one more, and for the stamp window's two numbers.
+def _stamps_load(gen, a):
+    assert _word(gen, a) == 0xb946d268, hex(_word(gen, a))  # ldr w8, [x19, #0x6d0]
+    return ('{ extern void rt_stamps_load(Cpu *, uint64_t); rt_stamps_load(c, c->x[19]); c->x[8] = LD32(c->x[19] + 0x6d0); }'
+            f'  /* {a:#x}: ldr w8, [x19, #0x6d0] (map: before the save\'s markers are read) */')
+
+
+def _stamps_loaded(gen, a):
+    assert _word(gen, a) == 0xa9444ff4, hex(_word(gen, a))  # ldp x20, x19, [sp, #0x40]
+    return ('{ extern void rt_stamps_loaded(Cpu *, uint64_t); rt_stamps_loaded(c, c->x[19]); '
+            'c->x[20] = LD64(c->sp + 0x40); c->x[19] = LD64(c->sp + 0x48); }'
+            f'  /* {a:#x}: ldp x20, x19, [sp, #0x40] (map: the save\'s markers are read) */')
+
+
+def _stamps_store(gen, a):
+    assert _word(gen, a) == _sub_sp(0x40), hex(_word(gen, a))
+    return ('{ extern void rt_stamps_store(uint64_t); rt_stamps_store(c->x[0]); c->sp -= 0x40; }'
+            f'  /* {a:#x}: sub sp, sp, #0x40 (map: its markers go to the save\'s flags) */')
+
+
+def _stamps_free(gen, a):
+    assert _word(gen, a) == 0xa9bd7bfd, hex(_word(gen, a))  # stp x29, x30, [sp, #-0x30]!
+    return ('{ extern void rt_stamps_free(uint64_t); rt_stamps_free(c->x[0]); '
+            'c->sp -= 0x30; ST64(c->sp, c->x[29]); ST64(c->sp + 8, c->x[30]); }'
+            f'  /* {a:#x}: stp x29, x30, [sp, #-0x30]! (map: its markers go away) */')
+
+
+STAMPS_ICONS = 3000  # (runtime/map_stamps.h)
+
+
+def _stamps_icons(gen, a):
+    assert _word(gen, a) == 0xd2800c88, hex(_word(gen, a))  # mov x8, #100
+    return f'c->x[8] = {STAMPS_ICONS};  /* {a:#x}: mov x8, #100 (map: icons made for the stamps) */'
+
+
+def _stamps_view(gen, a):
+    assert _word(gen, a) == 0xf9431515, hex(_word(gen, a))  # ldr x21, [x8, #0x628]
+    return ('{ extern void rt_stamps_view(Cpu *, uint64_t); uint64_t map = c->x[8]; rt_stamps_view(c, map); '
+            'c->x[21] = LD64(map + 0x628); }'
+            f'  /* {a:#x}: ldr x21, [x8, #0x628] (map screen: the stamps that have no icon yet) */')
+
+
+def _stamp_next(gen, a):
+    assert _word(gen, a) == 0xf9432809, hex(_word(gen, a))  # ldr x9, [x0, #0x650]
+    return ('{ extern uint64_t rt_stamp_next(uint64_t); c->x[9] = rt_stamp_next(c->x[0]); }'
+            f'  /* {a:#x}: ldr x9, [x0, #0x650] (map: the next stamp, if one may be placed) */')
+
+
+def _stamps_left(gen, a):
+    assert _word(gen, a) == 0x4b090100, hex(_word(gen, a))  # sub w0, w8, w9
+    return ('{ extern uint32_t rt_stamps_left(uint32_t); '
+            'c->x[0] = rt_stamps_left((uint32_t)c->x[9]); }'
+            f'  /* {a:#x}: sub w0, w8, w9 (map: stamps left) */')
+
+
+def _stamps_max(gen, a):
+    assert _word(gen, a) == 0xb9461400, hex(_word(gen, a))  # ldr w0, [x0, #0x614]
+    return ('{ extern uint32_t rt_stamps_max(uint32_t); c->x[0] = rt_stamps_max(LD32(c->x[0] + 0x614)); }'
+            f'  /* {a:#x}: ldr w0, [x0, #0x614] (map: stamps at most) */')
+
+
+# The stamp window writes how many stamps there can be once, when it is made, and how many are left while it is up.
+# The second first writes the first again when the option moved the limit since.
+def _stamps_text(gen, a):
+    assert _word(gen, a) == _sub_sp(0x70), hex(_word(gen, a))
+    fn = _fn(gen, 'stamps_text_max')
+    return (f'{{ extern int rt_stamps_max_moved(void); extern void {fn}(Cpu *); if (rt_stamps_max_moved()) {{ '
+            f'uint64_t self = c->x[0]; {fn}(c); c->x[0] = self; }} c->sp -= 0x70; }}'
+            f'  /* {a:#x}: sub sp, sp, #0x70 (map: the stamp window\'s numbers) */')
+
+
 # The map's completion rate (tools/game_sites.py map_clear_rate; runtime/assists.c rt_map_clear_rate): the map screen
 # asks the game whether the save has the GameClear flag (1.9.0 0x7000d36aa0) and hides its rate block when the answer is
 # no. With the option on the answer is 1, so the rate shows before the game is cleared.
@@ -2194,6 +2268,16 @@ PATCHES = {
     'place_travel': _place_travel,
     'place_icon': _place_icon,
     'map_clear_rate': _map_clear_rate,
+    'stamps_load': _stamps_load,
+    'stamps_loaded': _stamps_loaded,
+    'stamps_store': _stamps_store,
+    'stamps_free': _stamps_free,
+    'stamps_icons': _stamps_icons,
+    'stamps_view': _stamps_view,
+    'stamp_next': _stamp_next,
+    'stamps_left': _stamps_left,
+    'stamps_max': _stamps_max,
+    'stamps_text': _stamps_text,
     'cjk_font_size': _cjk_font_size,
     'cjk_font_bin': _cjk_font_bin,
     'cjk_font_quad': _cjk_font_quad,

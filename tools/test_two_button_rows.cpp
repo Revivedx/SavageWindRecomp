@@ -22,7 +22,12 @@ int graphics_preset_current(void) { abort(); }
 void graphics_preset_apply(int) { abort(); }
 int settings_aa_row(void) { abort(); }
 void settings_aa_row_set(int) { abort(); }
-int graphics_preset_count(void) { abort(); }
+int graphics_preset_count(int) { abort(); }
+void hdr_look_store(int) { abort(); }
+void ach_info(int, AchInfo *) { abort(); }
+bool input_pad_id_sensor_only(SDL_JoystickID) { return false; }  // (runtime/hle/input.c)
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 bool settings_handheld(void) { return false; }
 bool settings_steam_deck(void) { return false; }
 int fps_choices(const int **list) { static const int l[] = FPS_CHOICES; *list = l; return (int)(sizeof l / sizeof *l); }

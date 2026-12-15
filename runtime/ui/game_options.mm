@@ -1161,6 +1161,25 @@ void build_items(void) {
     v.back().value_off = [](const Item &, int x) {
         return g_settings.frame_gen != FG_DLSS ? x != 0 : !frame_gen_mult_available(FG_DLSS, FG_MULT_MIN + x);
     };
+    static constexpr int k_fg_base_fps[] = FG_BASE_FPS_CHOICES;
+    v.push_back(choice(P_VIDEO_ADV, "Frame generation base FPS",
+                       "Caps the game's internal frame rate while Frame generation is on (e.g. 60 internal FPS "
+                       "generated up to 120), saving power and avoiding high-FPS physics quirks. Automatic scales down "
+                       "from the target frame rate.",
+                       [](const Item &) { return (int)(sizeof k_fg_base_fps / sizeof *k_fg_base_fps); },
+                       [](const Item &, int x) {
+                           if (!k_fg_base_fps[x]) return tr("Automatic");
+                           static char buf[32];
+                           snprintf(buf, sizeof buf, tr("%d FPS"), k_fg_base_fps[x]);
+                           return (const char *)buf;
+                       },
+                       [](const Item &) {
+                           for (int i = 0; i < (int)(sizeof k_fg_base_fps / sizeof *k_fg_base_fps); i++)
+                               if (k_fg_base_fps[i] == g_settings.fg_base_fps) return i;
+                           return 0;
+                       },
+                       [](const Item &, int x) { g_settings.fg_base_fps = k_fg_base_fps[x]; }, 0));
+    v.back().value_off = [](const Item &, int x) { return g_settings.frame_gen == FG_OFF && x != 0; };
     // NVIDIA Reflex (vulkan/reflex.c): greyed where the driver has no VK_NV_low_latency2
     v.push_back(choice(P_VIDEO_ADV, "NVIDIA Reflex",
                        "Less delay between the controls and the screen. Frame times can be less even, most with frame generation.",
@@ -1722,6 +1741,23 @@ void build_items(void) {
         else snprintf(buf, sizeof buf, "%s", tr("No motion sensors. Shrines tilt with the keys or the mouse."));
         return (const char *)buf;
     };
+    // A visible status row, not only the Motion source row's focus-dependent description.
+    v.push_back(button(P_CONTROLS, "Active motion device", "The sensor currently supplying motion; changes with the controller in use.",
+                       nullptr, A_NONE, 0));
+    v.back().label = [](const Item &, int) -> const char * {
+        static char buf[160];
+        MotionStatus st;
+        motion_status(&st);
+        if (st.source == MOTION_FROM_CONTROLLER) snprintf(buf, sizeof buf, "%s", st.name);
+        else if (st.source == MOTION_FROM_DSU) {
+            const char *endpoint = getenv("SAVAGEWIND_DSU_ENDPOINT");
+            snprintf(buf, sizeof buf, "DSU (%s)", endpoint && *endpoint ? endpoint : "127.0.0.1:26760");
+        }
+        else if (st.source == MOTION_FROM_DECK) snprintf(buf, sizeof buf, "%s", tr("the Steam Deck's controller"));
+        else if (st.source == MOTION_FROM_DEVICE) snprintf(buf, sizeof buf, "%s", tr("the handheld's own sensors"));
+        else snprintf(buf, sizeof buf, "%s", tr(st.off ? "Off" : "No motion sensor"));
+        return buf;
+    };
     v.push_back(choice(P_CONTROLS, "Button icons",
                        "The buttons the game's prompts show. Automatic: the device you used last. A controller's icons: "
                        "those while you play with a controller, keys while you use the keyboard.",
@@ -1749,7 +1785,7 @@ void build_items(void) {
         if (!act_hidden(id) && act_name(id)) bind(BIND_ACTION + id, act_name(id));
     // the game's menus: what the Switch buttons do outside the actions, listed by function (never by button name)
     for (int sl : {BIND_PLUS, BIND_MINUS, BIND_UP, BIND_LEFT, BIND_RIGHT, BIND_DOWN, BIND_A, BIND_B, BIND_X, BIND_Y,
-                   BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK})
+                   BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_MENU_SUBTAB_PREV, BIND_MENU_SUBTAB_NEXT})
         bind(sl, bind_input_name(sl));
     // Esc and F2 are hard-wired (the game can always be paused, the cursor freed): shown greyed, never rebound
     v.push_back(button(P_BINDS, "Pause menu / back", "Fixed: this key always works.", "", A_FIXED, 0));
@@ -2567,7 +2603,7 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text 
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
                                             "Menus wrap around", "Xbox menu confirm/back", "Guide button opens menu",
                                             "Disable keyboard in play", "Right stick rotation",
-                                            "Right stick menu debounce", "Motion source",
+                                            "Right stick menu debounce", "Motion source", "Active motion device",
                                             "Motion sensitivity", "Vertical motion sensitivity", "Invert motion",
                                             "Lean to turn", "Shrine keyboard gyro", "Shrine mouse drag",
                                             "Shrine stick tilt speed", "Invert shrine stick tilt"};
@@ -2602,6 +2638,8 @@ static void f1_item_row(const Item &it) {
             changed = opt_choice_item(it.title, &v, names.data(), n, it.def, desc, it.wrap, true);
         }
         if (changed) it.set(it, v), settings_save();
+    } else if (it.label) {  // (a button row that only shows a state: Active motion device)
+        opt_action(it.title, it.label(it, 0), desc, false);
     }
 }
 
