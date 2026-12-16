@@ -1700,6 +1700,8 @@ static void tab_display(void) {
                        "Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", false))
             g_settings.contact_shadows = cur == 2 ? 100 : cur == 1 ? 50 : 0;
     }
+    opt_toggle("Debanding", &g_settings.debanding, false,
+               "Smooths colour banding in the sky and distant fog without blurring textures or affecting the HUD.");
     opt_toggle("Grass", &g_settings.grass, true, "Grass blades and ground cover. Off: bare terrain, faster.");
     {
         static const char *const gd_names[GRASS_DIST_COUNT] = {"Follow draw distance", "Potato", "Original", "Medium", "High"};

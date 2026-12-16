@@ -1598,6 +1598,45 @@ static const char *builtin_src(const char *name, int *stage) {
         return "#version 450\n" GRADE_BODY;
 #undef GRADE_BODY
     }
+    // 3D-scene spatial debanding (Video > Advanced > Debanding; exec.c scene_post): smooths quantized sky/fog bands in
+    // sRGB space where neighbor differences stay under pc.p.w, plus a subtle triangular-PDF dither, preserving HDR and alpha.
+    if (!strcmp(name, "deband.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 p; vec4 q; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "float hash12(vec2 p) {\n"
+               "  vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n"
+               "  p3 += dot(p3, p3.yzx + 33.33);\n"
+               "  return fract((p3.x + p3.y) * p3.z);\n"
+               "}\n"
+               "vec3 enc(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }\n"
+               "vec3 dec(vec3 c) { return mix(c / 12.92, pow(max((c + 0.055) / 1.055, 0.0), vec3(2.4)), step(0.04045, c)); }\n"
+               "void main() {\n"
+               "  vec4 s = texelFetch(t, ivec2(gl_FragCoord.xy), 0);\n"
+               "  vec2 px = pc.p.xy, uv = gl_FragCoord.xy * px, lo = 0.5 * px, hi = 1.0 - 0.5 * px;\n"
+               "  float h = hash12(gl_FragCoord.xy + vec2(pc.p.z * 17.0, pc.p.z * 31.0));\n"
+               "  float ang = h * 6.2831853, rad = 4.0 + 12.0 * fract(h * 13.7);\n"
+               "  mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));\n"
+               "  vec2 d1 = rot * vec2(rad, 0.0) * px, d2 = rot * vec2(0.0, rad) * px;\n"
+               "  vec3 a = enc(clamp(texture(t, clamp(uv + d1, lo, hi)).rgb, 0.0, 1.0));\n"
+               "  vec3 b = enc(clamp(texture(t, clamp(uv - d1, lo, hi)).rgb, 0.0, 1.0));\n"
+               "  vec3 c = enc(clamp(texture(t, clamp(uv + d2, lo, hi)).rgb, 0.0, 1.0));\n"
+               "  vec3 d = enc(clamp(texture(t, clamp(uv - d2, lo, hi)).rgb, 0.0, 1.0));\n"
+               "  vec3 avg = 0.25 * (a + b + c + d);\n"
+               "  vec3 hdr = max(s.rgb - vec3(1.0), vec3(0.0));\n"
+               "  vec3 cur = enc(clamp(s.rgb, 0.0, 1.0));\n"
+               "  vec3 maxdiff = max(max(abs(cur - a), abs(cur - b)), max(abs(cur - c), abs(cur - d)));\n"
+               "  float thr = pc.p.w;\n"
+               "  vec3 w = step(maxdiff, vec3(thr)) * smoothstep(thr, 0.0, abs(cur - avg));\n"
+               "  vec3 out_srgb = mix(cur, avg, w);\n"
+               "  float n1 = hash12(gl_FragCoord.xy + vec2(pc.p.z * 7.0, 13.0));\n"
+               "  float n2 = hash12(gl_FragCoord.xy + vec2(23.0, pc.p.z * 11.0));\n"
+               "  out_srgb = clamp(out_srgb + vec3((n1 - n2) * (1.0 / 255.0)), 0.0, 1.0);\n"
+               "  o = vec4(dec(out_srgb) + hdr, s.a);\n"
+               "}\n";
+    }
     // Frame generation's camera motion vectors (exec.c vk_fg_generate): the 3D scene's depth at each pixel back to
     // NDC, through m (the previous frame's view-projection x this one's inverse) to where that point was, as a uv
     // offset (previous - this). b = depth size, the rows' direction in NDC (+1: row 0 at the bottom), 1 when the depth
