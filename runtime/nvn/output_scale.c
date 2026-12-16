@@ -517,8 +517,9 @@ void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o) {
     // The Camera rune open: its pictures are the 16:9 frame, which a wider or taller view came out squeezed or
     // stretched in (5120x1440, #1251); while it is up the view is 16:9 with bars, as the picture will be. On a wider
     // window too: its frame is laid out for 16:9, and HUD at edges took its corners out to the window's (#1355).
+    // (not in the album, the inventory and the other pages opened from it, which fill the window as they do from play, #1551)
     extern bool rt_camera_rune_active(void);  // (runtime/camera_stealth.c)
-    bool camera = rt_camera_rune_active();
+    bool camera = rt_camera_rune_active() && !framepace_menu_ui() && !framepace_map_ui();
     bool reshape = reshape_allowed && fabs(shape - 1.0) > 0.005 && !title_fit && !movie && !cutscene && !scope && !camera &&
                    (shape < 1 || !framepace_loading_black());
     if (!reshape) shape = 1.0;

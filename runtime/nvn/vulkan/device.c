@@ -1237,6 +1237,10 @@ static void create_device(void) {
     b->fragmentStoresAndAtomics = h->fragmentStoresAndAtomics;
     b->vertexPipelineStoresAndAtomics = h->vertexPipelineStoresAndAtomics;
     b->robustBufferAccess = h->robustBufferAccess;  // guest shaders index cbufs freely: keep OOB reads harmless
+    if (getenv("SAVAGEWIND_FSR4_TEST") && atoi(getenv("SAVAGEWIND_FSR4_TEST")) == 2) {  // (fsr_api.cpp's test, #1610)
+        b->robustBufferAccess = VK_FALSE;
+        LOG("[vk] bounds checks on buffers off (SAVAGEWIND_FSR4_TEST=2)\n");
+    }
     b->shaderClipDistance = h->shaderClipDistance;
     b->sparseBinding = g_vk.sparse_buffer && g_vk.sparse_queue;
     b->sparseResidencyBuffer = b->sparseBinding;

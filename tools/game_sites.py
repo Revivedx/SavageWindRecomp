@@ -1415,6 +1415,21 @@ def compile_pattern(p):
     return re.compile(b''.join(parts), re.DOTALL)
 
 
+def fixed_run(p):
+    """(bytes, offset) of the longest run of words without masked bits in a pattern; (b'', 0) when it has none"""
+    best, at, run, start = b'', 0, b'', 0
+    for i, (v, m) in enumerate(parse_pattern(p)):
+        if m != 0xFFFFFFFF:
+            run = b''
+            continue
+        if not run:
+            start = 4 * i
+        run += struct.pack('<I', v)
+        if len(run) > len(best):
+            best, at = run, start
+    return best, at
+
+
 # ------------------------------------------------------------------ a main module
 
 class Main:
@@ -1429,15 +1444,28 @@ class Main:
     def find(self, pattern, limit=2):
         """Addresses (word-aligned, in .text) where the pattern matches; at most `limit`."""
         rx, out, pos = compile_pattern(pattern), [], 0
+        key, off = fixed_run(pattern)
         while len(out) < limit:
-            m = rx.search(self.text, pos)
-            if not m:
-                break
-            if m.start() % 4:
-                pos = m.start() + 1
-                continue
-            out.append(self.base + self.text_off + m.start())
-            pos = m.start() + 4
+            # (the longest run of whole words looked for first: the regular expression alone over the 30 MB of code
+            # took a third of the setup's "Reading the game code", #1551)
+            if key:
+                hit = self.text.find(key, pos + off)
+                if hit < 0:
+                    break
+                start = hit - off
+                if start % 4 or not rx.match(self.text, start):
+                    pos = start + 1
+                    continue
+            else:
+                m = rx.search(self.text, pos)
+                if not m:
+                    break
+                start = m.start()
+                if start % 4:
+                    pos = start + 1
+                    continue
+            out.append(self.base + self.text_off + start)
+            pos = start + 4
         return out
 
     def target(self, kind, a):

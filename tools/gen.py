@@ -43,6 +43,7 @@ rt_dispatch without the check.
 import argparse
 import bisect
 import faulthandler
+import functools
 import os
 import platform
 import re
@@ -83,6 +84,11 @@ SETJMP_SYMS = ('setjmp', '_setjmp', '__setjmp')
 # A lifted instruction that works on the FP/SIMD registers (simd_c.py's helpers and accessors)
 CPU_OWN_USES = 9000
 FP_OP = re.compile(r'c->v\[|\bV[A-Z]*[0-9]*\(|\b(?:fp|sl|rt_v)\w*\(')
+
+
+@functools.lru_cache(maxsize=1 << 18)
+def is_fp_op(code):  # (most lines of the game's code come up many times)
+    return FP_OP.search(code) is not None
 
 
 def setjmp_call(t, ret, regabi=False):
@@ -704,7 +710,7 @@ class Module:
             # registers instead of reloading them from the Cpu and spills them to the stack: their own switch)
             if own:
                 codes = [self.lift(a).code or '' for a in range(entry, end, 4)]
-                if sum(1 for t in codes if FP_OP.search(t)) * 5 > len(codes):
+                if sum(map(is_fp_op, codes)) * 5 > len(codes):
                     own = 'fp'
             kind = 'CPU_OWN_FP' if own == 'fp' else 'CPU_OWN' if own else 'CPU_ARG'
             out = [f'uint64_t {fname(entry)}({kind}, GFN_PARAMS) {{' if self.regabi else f'void {fname(entry)}({kind}) {{',

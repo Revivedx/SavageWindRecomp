@@ -1,4 +1,5 @@
 // AMD's FSR API: FSR 4 and AMD's FSR 3.1 through the FSR SDK 2.4.0's signed DLLs (fsr_api.h)
+#include "perfmon.h"
 #include "fsr_api.h"
 
 #include <atomic>
@@ -110,7 +111,9 @@ static void layout(VkCommandBuffer cb, VkImage image, VkImageLayout from, VkImag
 // SAVAGEWIND_FSR4_TEST=1 (#1610: on an RX 6800 XT FSR 4 took about three times what AMD measures): the GPU time of AMD's
 // dispatch in the log, FSR4_TEST_FRAMES frames each of: as usual, its pipelines without the device's bounds checks on
 // buffers (robustBufferAccess, VK_EXT_pipeline_robustness), the inputs handed over in the layout AMD's manual asks for,
-// and both. Twice over, then as usual. SAVAGEWIND_FSR4_VARIANT=0-3: that one, all the time.
+// and both. Twice over, then as usual. SAVAGEWIND_FSR4_VARIANT=0-3: that one, all the time. =2: as usual only, on a device
+// made without those bounds checks at all (device.c), for AMD's Windows driver, which has no pipeline robustness.
+// Each line also says the GPU's clock and power meanwhile: a GPU at a third of its clock takes three times as long.
 #define FSR4_TEST_FRAMES 400
 #define FSR4_TEST_SKIP 100  // (after a switch: a context made again, its history, the GPU's clock)
 #define FSR4_TEST_RING 8
@@ -140,8 +143,9 @@ static struct {
     VkQueryPool pool;
     bool used[FSR4_TEST_RING];
     int slot, frames, count, round;
-    double sum, lo, hi, ns;
-    bool on, done;
+    double sum, lo, hi, ns, mhz, watts;
+    int sensed;
+    bool on, done, device;
 } tm;
 
 static void test_begin(const Fsr3Dispatch *d) {  // (before the context is looked at: it picks this frame's variant)
@@ -149,6 +153,7 @@ static void test_begin(const Fsr3Dispatch *d) {  // (before the context is looke
     if (mode < 0) {
         const char *v = getenv("SAVAGEWIND_FSR4_VARIANT"), *t = getenv("SAVAGEWIND_FSR4_TEST");
         mode = t && atoi(t) ? 1 : 0;
+        tm.device = t && atoi(t) == 2;
         if (v) variant = atoi(v) & 3;
         if (mode) {
             VkPhysicalDeviceProperties p;
@@ -158,7 +163,7 @@ static void test_begin(const Fsr3Dispatch *d) {  // (before the context is looke
             q.queryType = VK_QUERY_TYPE_TIMESTAMP, q.queryCount = 2 * FSR4_TEST_RING;
             tm.on = p.limits.timestampComputeAndGraphics && vkCreateQueryPool(d->dev, &q, nullptr, &tm.pool) == VK_SUCCESS;
             LOG("[fsr-test] GPU time of AMD's upscaler: %s, pipelines without bounds checks %s\n", tm.on ? "on" : "no timestamps here",
-                vk_pipeline_robustness() ? "possible" : "not possible here");
+                tm.device ? "only (the whole device's are off)" : vk_pipeline_robustness() ? "possible" : "not possible here");
         }
     }
     if (!tm.on) return;
@@ -173,11 +178,21 @@ static void test_begin(const Fsr3Dispatch *d) {  // (before the context is looke
             tm.sum += ms, tm.count++;
         }
     }
+    if (tm.frames > FSR4_TEST_SKIP && tm.frames % 50 == 0) {
+        PerfStats ps;
+        perfmon_snapshot(&ps);
+        if (ps.gpu_clock_mhz > 0) tm.mhz += ps.gpu_clock_mhz, tm.watts += ps.gpu_power_w > 0 ? ps.gpu_power_w : 0, tm.sensed++;
+    }
     if (++tm.frames > FSR4_TEST_FRAMES + FSR4_TEST_SKIP) {
-        LOG("[fsr-test] %ux%u -> %ux%u, %s: %.2f ms on the GPU (%.2f to %.2f, %d frames)\n", d->color.width, d->color.height,
-            d->output.width, d->output.height, variant_name[variant], tm.count ? tm.sum / tm.count : 0, tm.lo, tm.hi, tm.count);
-        tm.frames = tm.count = 0, tm.sum = 0;
-        if (!tm.done && !getenv("SAVAGEWIND_FSR4_VARIANT")) {
+        int n = tm.sensed ? tm.sensed : 1;
+        LOG("[fsr-test] %ux%u -> %ux%u, %s: %.2f ms on the GPU (%.2f to %.2f, %d frames), GPU at %.0f MHz, %.0f W\n",
+            d->color.width, d->color.height, d->output.width, d->output.height,
+            tm.device ? "no bounds checks on the device" : variant_name[variant], tm.count ? tm.sum / tm.count : 0, tm.lo, tm.hi,
+            tm.count, tm.mhz / n, tm.watts / n);
+        tm.frames = tm.count = tm.sensed = 0, tm.sum = tm.mhz = tm.watts = 0;
+        if (tm.device) {
+            if (++tm.round == 4) LOG("[fsr-test] done: you can close the game\n");
+        } else if (!tm.done && !getenv("SAVAGEWIND_FSR4_VARIANT")) {
             variant = (variant + 1) & 3;
             if (!variant && ++tm.round == 2) tm.done = true, LOG("[fsr-test] done: you can close the game\n");
         }
