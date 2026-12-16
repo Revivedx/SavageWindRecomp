@@ -1842,7 +1842,9 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
             // Past the heap, the high word is not zero; gmem_i.z, the bytes mapped (0: none), bounds the whole access.
             unsigned bytes = size < 5 ? 4 : size == 5 ? 8 : 16;
             uint64_t k = (uint64_t)off - maxwell_gmem_base;
-            sp(&c->body, "    { uint gc; uint ga = uaddCarry(%s, 0x%xu, gc); gc += %s + 0x%xu; bool ok = gc == 0u && ga < 0x%xu && (ga & ~3u) + %uu <= gmem_i.z;\n",
+            sp(&c->body, !store
+                   ? "    { uint gc; uint ga = uaddCarry(%s, 0x%xu, gc); gc += %s + 0x%xu; bool ok = gc == 0u && ga < 0x%xu && (((ga & ~3u) + %uu <= gmem_i.z) || GSNAP_OK);\n"
+                   : "    { uint gc; uint ga = uaddCarry(%s, 0x%xu, gc); gc += %s + 0x%xu; bool ok = gc == 0u && ga < 0x%xu && (ga & ~3u) + %uu <= gmem_i.z;\n",
                a == RZ ? "0u" : R(a), (unsigned)k, a != RZ && wide ? R(a + 1) : "0u", (unsigned)(k >> 32), (unsigned)maxwell_gmem_size, bytes);
         } else
             sp(&c->body, "    { ulong ga = %s - 0x%llxul; bool ok = ga < 0x%llxul;\n", addr,
@@ -1851,7 +1853,9 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
             // An address has no robustBufferAccess bounds: check the whole access (a sub-word one's containing word)
             // against the memory actually mapped, before any read or write through it.
             unsigned bytes = size < 4 ? 4 : size == 5 ? 8 : size >= 6 ? 16 : 4;
-            sp(&c->body, "      ok = ok && gmem_addr != 0ul && gmem_size >= %uu && (ga & ~3ul) <= gmem_size - %uu;\n", bytes, bytes);
+            sp(&c->body, !store
+                   ? "      ok = ok && ((gmem_addr != 0ul && gmem_size >= %uu && (ga & ~3ul) <= gmem_size - %uu) || GSNAP_OK);\n"
+                   : "      ok = ok && gmem_addr != 0ul && gmem_size >= %uu && (ga & ~3ul) <= gmem_size - %uu;\n", bytes, bytes);
         }
         if (c->glsl && c->stage == STAGE_COMPUTE && maxwell_gmem_snap && !store)  // (a copied constant buffer: see GLD)
             sp(&c->body, g32 ? "      ok = ok || (gc == 0u && ga - 0x%llxu < 0x%xu);\n" : "      ok = ok || ga - 0x%llxul < 0x%xul;\n",
@@ -2552,9 +2556,13 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         if (split)
             sp(&s, "layout(std430, set = %d, binding = %d) %sbuffer GMem2 { uint w[]; } gmem2_;\n", set, GMEM2_BUFFER_INDEX,
                c->uses_gmem_store ? "" : "readonly ");
+        bool has_ro_gsnap = stage != STAGE_COMPUTE && !c->uses_gmem_store && maxwell_gmem_snap;
         if (split) sp(&s, "#define GSPLIT 0x%xu\n#define GLD0(i) ((i) < GSPLIT ? gmem_.w[(i)] : gmem2_.w[(i) - GSPLIT])\n", (unsigned)(GMEM_SPLIT >> 2));
+        else if (gmem_bda32() && has_ro_gsnap) sp(&s, "#define GLD0(i) (((i) < (gmem_i.z >> 2)) ? GW_(i) : 0u)\n");
+        else if (maxwell_gmem_bda && !gmem_bda32() && has_ro_gsnap) sp(&s, "#define GLD0(i) ((gmem_addr != 0ul && gmem_size >= 4ul && (uint64_t(i) << 2) <= gmem_size - 4ul) ? GW_(i) : 0u)\n");
         else if (maxwell_gmem_bda) sp(&s, "#define GLD0(i) GW_(i)\n");
         else sp(&s, "#define GLD0(i) gmem_.w[(i)]\n");
+        if (maxwell_gmem_bda) sp(&s, has_ro_gsnap ? "#define GSNAP_OK (gsnap_.gs_r[0].w != 0u)\n" : "#define GSNAP_OK false\n");
         if (stage == STAGE_COMPUTE && maxwell_gmem_snap) {
             // A compute shader reads its constant buffers through global memory, by the addresses the driver's block
             // gives it (cb0). Those are copied at translation into the buffer here (exec.c gsnap_cs_prepare), and
