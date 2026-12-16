@@ -341,6 +341,8 @@ bool items_available(void) {
     return false;
 }
 
+bool items_remove_available(void) { return g_site.pouch_item_remove != 0 && items_available(); }
+
 // ---- requests, carried out on the game thread
 typedef struct { char actor[64]; int item, value, times, asked; unsigned seq; bool stack, remove; int chest; } Request;
 static Request g_req[32];
@@ -415,6 +417,12 @@ static unsigned request(const GameItem *it, int i, int count, int chest, bool re
 }
 
 unsigned items_request_seq(int i, int count) { return request(items_at(i), i, count, 0, false); }
+
+bool items_request_remove(int i) {
+    const GameItem *item = items_at(i);
+    if (!items_remove_available() || !item || item->cat != ITEMCAT_ARMOR || item->stack) return false;
+    return request(item, i, 1, 0, true) != 0;
+}
 
 unsigned items_request_actor(const char *actor, int count) { return request(items_by_actor(actor), 0, count, 0, false); }
 
@@ -630,7 +638,7 @@ void rt_item_tick(Cpu *c, uint64_t get, uint64_t mgr, uint64_t sstr_vt) {
             }
             LOG("[items] take %s: %s\n", req[r].actor, result);
             pthread_mutex_lock(&g_req_lock);
-            g_results[req[r].seq % 64] = (ItemResult){req[r].seq, req[r].item, 1, after >= 0 && after == before - 1};
+            g_result = g_results[req[r].seq % 64] = (ItemResult){req[r].seq, req[r].item, 1, after >= 0 && after == before - 1};
             pthread_mutex_unlock(&g_req_lock);
             continue;
         }
