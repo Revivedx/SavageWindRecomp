@@ -6,6 +6,8 @@
 
 // A RomFS path of a music file: Sound/Resource/Stream/BGM_*.bfstm or Bgm*.bfstm, or Sound/Resource/*Bgm*.bars.
 bool music_path(const char *path);
+// A RomFS path of a voice file: Voice/*.bars or Voice/*.bfstm.
+bool voice_path(const char *path);
 // The bytes of a music file (a whole BARS bank, or at least a BFSTM's header and INFO block): its DSP-ADPCM channels'
 // coefficient tables are noted as music. Returns the number of tables found.
 int music_note_file(const char *path, const uint8_t *data, size_t size);

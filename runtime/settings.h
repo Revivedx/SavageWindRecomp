@@ -148,6 +148,8 @@ typedef struct {
     bool mute_unfocused; // mute audio while the window is in the background or minimized
     int shrine_sensor_volume; // Sheikah sensor volume: 0% (mute) .. 100% (normal)
     int music_volume;         // the game's music: 0% (off) .. 100% (normal); effects and voices keep theirs (music_volume.c)
+    int voice_volume;         // the game's voice clips: 0% (off) .. 100% (normal) (music_volume.c)
+    int sfx_volume;           // the game's sound effects: 0% (off) .. 100% (normal) (music_volume.c)
     // Tilink Beats, the Master Cycle Zero's radio (runtime/tilinkbeats.c): every station is off until the player turns it on
     bool tilinkbeats_fm;           // Hyrule FM: the game's own music, shuffled, from the player's game files
     bool tilinkbeats_ytm;          // YouTube Music: the player's own app window, started and controlled from the game
