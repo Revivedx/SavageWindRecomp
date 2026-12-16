@@ -41,8 +41,10 @@ def state(conn):
     return data
 
 
-def stats(values):
-    return {'min': min(values), 'avg': sum(values) / len(values), 'max': max(values)}
+def stats(values, avg=None):
+    if avg is None:
+        avg = sum(values) / len(values)
+    return {'min': min(values), 'avg': avg, 'max': max(values)}
 
 
 def run(args):
@@ -72,8 +74,11 @@ def run(args):
             previous, previous_time = data, now
         frames = command(conn, ['frames', str(args.duration)], optional=True)
         shot = command(conn, ['shot', args.shot]) if args.shot else None
+    # Intervals can differ in length, especially the last one. Use the full measured span.
+    last = samples[-1]
+    mean_rate = (last['frame'] - baseline['frame']) / last['elapsed_s']
     summary = {'fps': stats([s['fps'] for s in samples]),
-               'frames_per_second': stats([s['frames_per_second'] for s in samples]),
+               'frames_per_second': stats([s['frames_per_second'] for s in samples], mean_rate),
                'frame_times': frames}
     result = {'label': args.label, 'time': datetime.datetime.now(datetime.timezone.utc).isoformat(),
               'args': vars(args), 'hour': baseline['hour'], 'baseline': baseline,

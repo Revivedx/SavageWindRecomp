@@ -132,7 +132,7 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(connect.call_args.args[-1], 7)
 
     def test_one_second_schedule(self):
-        replies = [ok(frame=i * 60, fps=60, hour=12) for i in range(4)] + [ok(avg_ms=16)]
+        replies = [ok(frame=100 + i * 60, fps=60, hour=12) for i in range(4)] + [ok(avg_ms=16)]
         clock = [0.0]
         def sleep(seconds):
             clock[0] += seconds
@@ -143,6 +143,8 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(requests, ['state'] * 4 + ['frames 2.5'])
         self.assertEqual(clock[0], 2.5)
         self.assertIn('sample[2].frames_per_second: 120.000', result[1])
+        # 180 frames in 2.5 s. The last sample covers only half a second.
+        self.assertIn('frames_per_second.avg: 72\n', result[1])
 
     def test_compare_noise_hours_and_percent(self):
         with tempfile.TemporaryDirectory() as folder:
