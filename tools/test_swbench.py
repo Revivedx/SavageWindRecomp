@@ -82,7 +82,7 @@ class BenchTests(unittest.TestCase):
             result, requests = self.run_server(replies, '--hour', '18', '--set', 'aa=off',
                                               'name=a b', '--shot', 'a b.png', '--label', 'test', '--out', path)
             self.assertEqual(result[0], 0, result)
-            self.assertEqual(requests[:4], ['hour 18.0', 'set aa off', 'set name "a b"', 'state'])
+            self.assertEqual(requests[:4], ['time set 18.0', 'set aa off', 'set name "a b"', 'state'])
             self.assertEqual(requests[-2:], ['frames 0.01', 'shot "a b.png"'])
             data = json.loads(Path(path).read_text())
             self.assertEqual(data['label'], 'test')

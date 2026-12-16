@@ -49,7 +49,7 @@ def run(args):
     # Retry only the initial connection, never a command that might have taken effect.
     with swctl.connect('127.0.0.1', args.port, 5, args.wait) as conn:
         if args.hour is not None:
-            command(conn, ['hour', str(args.hour)])
+            command(conn, ['time', 'set', str(args.hour)])
         for setting in args.settings:
             command(conn, ['set', *setting.split('=', 1)])
         time.sleep(args.warmup)
