@@ -1041,6 +1041,18 @@ test-cache-pack: $(B)/test_cache_pack
 
 .PHONY: test-cache-pack
 
+# Shader setup under thread pressure: real workers, synthetic archive, no GPU or game files.
+ifneq ($(PLATFORM),macos)
+$(B)/test_precompile_threads: tests/test_precompile_threads.c runtime/nvn/vulkan/precompile.c $(RT_HDRS)
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Wno-unused-parameter $(OSFLAGS) $(DEPINC) -Iruntime -Iruntime/nvn -isystem third_party -o $@ $< $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lz -lpthread -lm
+
+test-precompile-threads: $(B)/test_precompile_threads
+	$(B)/test_precompile_threads
+
+.PHONY: test-precompile-threads
+endif
+
 # The readbacks of render targets the GPU overlap waits for: the water materials, not exposure in play (#1595).
 $(B)/test_readback_wait: tests/test_readback_wait.c runtime/nvn/vulkan/readback_wait.h
 	@mkdir -p $(B)
