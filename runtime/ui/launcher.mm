@@ -354,7 +354,20 @@ static void set_job(const std::string &s, bool failed = false, const std::string
 }
 
 // (check_game_files' DLC_MERGED: what to do about it)
-static void set_dlc_merged_failure(void) {
+static std::string plain_text(std::string t);
+static void set_dlc_merged_failure(const std::string &where = "") {
+    std::string base = where;
+    while (!base.empty() && (base.back() == '/' || base.back() == '\\')) base.pop_back();
+    size_t slash = base.find_last_of("/\\");
+    if (slash != std::string::npos) base = base.substr(slash + 1);
+    if (!base.empty() && SDL_strcasecmp(base.c_str(), "romfs") != 0) {  // (i18n-skip: folder name)
+        set_job("The game files are set up wrong", true,
+                plain_text(where) + "\n\n" +
+                    tr("A copy of RomFS with the DLC merged in was found in this folder instead of romfs. Remove the extra "
+                       "RomFS files from it, extract the base game + update RomFS and the two DLC into separate folders, "
+                       "then choose Set up game files again."));
+        return;
+    }
     set_job("The game files are set up wrong", true,
             "The DLC is merged into the game's romfs folder, so Savage Wind doesn't build the game code from it: with "
             "the DLC merged, the Divine Beasts' loading screens never end and the DLC isn't unlocked. Extract the base "
@@ -1286,7 +1299,7 @@ static void *extract_thread(void *) {
         }
         if (rt_romfs_dlc_merged(romfs.c_str())) {  // (before copying 15 GB)
             fprintf(stderr, "[launcher] romfs: the DLC is merged into %s\n", romfs.c_str());
-            set_dlc_merged_failure();
+            set_dlc_merged_failure(romfs);
             goto done;
         }
         if (!copy_source_intact(romfs, *v)) goto done;
