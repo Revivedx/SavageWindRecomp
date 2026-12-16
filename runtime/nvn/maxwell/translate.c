@@ -1856,6 +1856,9 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         if (c->glsl && c->stage == STAGE_COMPUTE && maxwell_gmem_snap && !store)  // (a copied constant buffer: see GLD)
             sp(&c->body, g32 ? "      ok = ok || (gc == 0u && ga - 0x%llxu < 0x%xu);\n" : "      ok = ok || ga - 0x%llxul < 0x%xul;\n",
                (unsigned long long)maxwell_gmem_size, GSNAP_CS_SPAN);
+        if (c->glsl && c->stage == STAGE_COMPUTE && maxwell_gmem_snap && maxwell_gmem_snap_w && store)
+            sp(&c->body, "      ok = ok || ga - 0x%llxul < 0x%xul;\n",
+               (unsigned long long)maxwell_gmem_size, GSNAP_CS_SPAN);
         static const char *const ld_small[] = {"uint(gmem[ga])", "uint(int(char(gmem[ga])))",
                                                "uint(*(device ushort *)(gmem + ga))", "uint(int(*(device short *)(gmem + ga)))"};
         int nw = size == 5 ? 2 : size >= 6 ? 4 : 1;
@@ -1881,15 +1884,20 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
                 }
             } else {
                 c->uses_gmem_store = true;
-                if (size < 4)
-                    sp(&c->body, "      if (ok) { uint wi = uint(ga >> 2); uint sh = uint(ga & %s) * 8u; uint gm = ~(0x%xu << sh), gv = (%s & 0x%xu) << sh; "
-                       "%s }\n", size < 2 ? "3ul" : "2ul", size < 2 ? 0xFFu : 0xFFFFu, R(d),
-                       size < 2 ? 0xFFu : 0xFFFFu,
+                if (size < 4) {
+                    sp(&c->body, "      if (ok) { uint wi = uint(ga >> 2); uint sh = uint(ga & %s) * 8u; uint gm = ~(0x%xu << sh), gv = (%s & 0x%xu) << sh; ",
+                       size < 2 ? "3ul" : "2ul", size < 2 ? 0xFFu : 0xFFFFu, R(d), size < 2 ? 0xFFu : 0xFFFFu);
+                    if (c->stage == STAGE_COMPUTE && maxwell_gmem_snap && maxwell_gmem_snap_w)
+                        sp(&c->body,
+                           "if (wi >= 0x%xu) { uint wj_ = wi - 0x%xu; if (wj_ < uint(gsnap_.w.length())) { atomicAnd(gsnap_.w[wj_], gm); "
+                           "atomicOr(gsnap_.w[wj_], gv); } } else ",
+                           (unsigned)(maxwell_gmem_size >> 2), (unsigned)(maxwell_gmem_size >> 2));
+                    sp(&c->body, "%s }\n",
                        maxwell_gmem_bda ? "atomicAnd(GW_(wi), gm); atomicOr(GW_(wi), gv);"
                        : maxwell_gmem_split ? "if (wi < GSPLIT) { atomicAnd(gmem_.w[wi], gm); atomicOr(gmem_.w[wi], gv); } "
                                               "else { atomicAnd(gmem2_.w[wi - GSPLIT], gm); atomicOr(gmem2_.w[wi - GSPLIT], gv); }"
                                             : "atomicAnd(gmem_.w[wi], gm); atomicOr(gmem_.w[wi], gv);");
-                else
+                } else
                     for (int k = 0; k < nw; k++)
                         sp(&c->body, "      if (ok) GST(uint(ga >> 2) + %du, %s);\n", k, R(d == RZ ? RZ : d + k));
             }
@@ -2560,12 +2568,22 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
             // gives it (cb0). Those are copied at translation into the buffer here (exec.c gsnap_cs_prepare), and
             // the block gives addresses past the heap's window for them: such a read comes from the copies (and
             // never past them), the rest and every store in place.
-            sp(&s, "layout(std430, set = %d, binding = %d) readonly buffer GSnap { uint w[]; } gsnap_;\n", set, GSNAP_BUFFER_INDEX);
+            bool snap_w = maxwell_gmem_snap_w && c->uses_gmem_store;
+            if (snap_w)
+                sp(&s, "layout(std430, set = %d, binding = %d) buffer GSnap { uint w[]; } gsnap_;\n", set, GSNAP_BUFFER_INDEX);
+            else
+                sp(&s, "layout(std430, set = %d, binding = %d) readonly buffer GSnap { uint w[]; } gsnap_;\n", set, GSNAP_BUFFER_INDEX);
             sp(&s, "uint GLD(uint i) {\n"
                    "  if (i < 0x%xu) return GLD0(i);\n"
                    "  return gsnap_.w[min(i - 0x%xu, uint(gsnap_.w.length()) - 1u)];\n}\n",
                (unsigned)(maxwell_gmem_size >> 2), (unsigned)(maxwell_gmem_size >> 2));
-            if (split)
+            if (snap_w && split)
+                sp(&s, "#define GST(i, v) { uint gi_ = (i); if (gi_ < GSPLIT) gmem_.w[gi_] = (v); else if (gi_ < 0x%xu) gmem2_.w[gi_ - GSPLIT] = (v); else if (gi_ - 0x%xu < uint(gsnap_.w.length())) gsnap_.w[gi_ - 0x%xu] = (v); }\n",
+                   (unsigned)(maxwell_gmem_size >> 2), (unsigned)(maxwell_gmem_size >> 2), (unsigned)(maxwell_gmem_size >> 2));
+            else if (snap_w)
+                sp(&s, "#define GST(i, v) { uint gi_ = (i); if (gi_ < 0x%xu) gmem_.w[gi_] = (v); else if (gi_ - 0x%xu < uint(gsnap_.w.length())) gsnap_.w[gi_ - 0x%xu] = (v); }\n",
+                   (unsigned)(maxwell_gmem_size >> 2), (unsigned)(maxwell_gmem_size >> 2), (unsigned)(maxwell_gmem_size >> 2));
+            else if (split)
                 sp(&s, "#define GST(i, v) { uint gi_ = (i); if (gi_ < GSPLIT) gmem_.w[gi_] = (v); else gmem2_.w[gi_ - GSPLIT] = (v); }\n");
             else if (maxwell_gmem_bda)
                 sp(&s, "#define GST(i, v) { GW_(i) = (v); }\n");
@@ -2883,10 +2901,11 @@ const char *maxwell_translator_id(void) { return TRANSLATOR_ID; }
 // the variant it was made under; one of a global memory shader made under another is translated again
 // (shaders.c xlate_load), the rest are kept: a change of these switches (a device, a driver, a new default in exec.c)
 // no longer throws every cache away, as it did when they were part of the translator's id.
-bool maxwell_gmem_split, maxwell_gmem_snap, maxwell_gmem_bda, maxwell_gmem_bda64;
+bool maxwell_gmem_split, maxwell_gmem_snap, maxwell_gmem_snap_w, maxwell_gmem_bda, maxwell_gmem_bda64;
 const char *maxwell_translation_variant(void) {
     static __thread char v[64];  // (per thread: the precompile's workers ask for it at once)
-    snprintf(v, sizeof v, "%s%s%s%s %llx+%llx", !maxwell_gmem_split ? "-" : maxwell_gmem_split_at == GMEM_SPLIT ? "s" : "S", maxwell_gmem_snap ? "n" : "-",
+    snprintf(v, sizeof v, "%s%s%s%s%s %llx+%llx", !maxwell_gmem_split ? "-" : maxwell_gmem_split_at == GMEM_SPLIT ? "s" : "S", maxwell_gmem_snap ? "n" : "-",
+             maxwell_gmem_snap_w ? "w" : "",
              gmem_bda32() ? "a32" : maxwell_gmem_bda ? "a" : "",  // (by address: Turnip; nothing added otherwise, so other caches stay valid)
              maxwell_plain_minmax ? "p" : "",  // (RADV; in the translations' ids as well, so no file is of another)
              (unsigned long long)maxwell_gmem_base, (unsigned long long)maxwell_gmem_size);
