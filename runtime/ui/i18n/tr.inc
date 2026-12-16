@@ -1708,6 +1708,8 @@ T("Started from the pause menu, the benchmark runs once you close it.", "Durakla
 T("Waiting", "Bekliyor")
 T("The benchmark doesn't start.", "Kıyaslama başlamaz.")
 T("Camera sweep", "Kamera taraması")
+T("Show benchmark overlay", "Benchmark katmanını göster")
+T("Display the live progress and frametime window in the top-right corner while the benchmark runs.", "Benchmark çalışırken sağ üst köşede canlı ilerleme ve kare süresi penceresini gösterir.")
 T("Gently pans the camera during measurement to stress streaming and LODs instead of holding a fixed view.", "Sabit bir açı tutmak yerine veri akışı ve LOD'ları zorlamak için ölçüm sırasında kamerayı yavaşça döndürür.")
 T("Baseline comparison", "Temel karşılaştırma")
 T("Update baseline", "Temeli güncelle")

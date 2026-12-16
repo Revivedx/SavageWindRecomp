@@ -1744,6 +1744,8 @@ T("Started from the pause menu, the benchmark runs once you close it.", "Iniciad
 T("Waiting", "Aguardando")
 T("The benchmark doesn't start.", "O benchmark não começa.")
 T("Camera sweep", "Varredura de câmera")
+T("Show benchmark overlay", "Mostrar sobreposição do benchmark")
+T("Display the live progress and frametime window in the top-right corner while the benchmark runs.", "Exibe a janela de progresso ao vivo e tempos de quadro no canto superior direito durante o benchmark.")
 T("Gently pans the camera during measurement to stress streaming and LODs instead of holding a fixed view.", "Move a câmera suavemente durante a medição para exigir streaming e LODs em vez de manter uma vista fixa.")
 T("Baseline comparison", "Comparação A/B")
 T("Update baseline", "Atualizar referência")
