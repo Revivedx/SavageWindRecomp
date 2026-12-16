@@ -38,7 +38,7 @@ static const Setting settings[] = {
     B(reverb), B(movie_audio), B(mute_unfocused),
     I(shrine_sensor_volume, 0, 100, NULL), I(music_volume, 0, 100, NULL), B(unlimited_amiibo),
     I(perf_overlay, 0, PERF_FULL, "off|fps|full"), I(fps_limit, 0, 360, NULL), B(fps_display),
-    I(vsync, 0, VSYNC_COUNT - 1, "on|fast|adaptive|off"), B(dpad_move), B(menu_wrap), B(menu_xbox_ab), B(freecam_sticks), B(guide_menu_button),
+    I(vsync, 0, VSYNC_COUNT - 1, "on|fast|adaptive|off"), B(dpad_move), B(menu_wrap), B(menu_xbox_ab), B(game_menu_swap_ab), B(freecam_sticks), B(guide_menu_button),
     B(controller_unfocused), B(disable_keyboard), B(prompts_follow), B(rumble),
     I(rumble_strength, RUMBLE_STRENGTH_MIN, RUMBLE_STRENGTH_MAX, NULL),
     {"stick_deadzone[0]", &g_settings.stick_deadzone[0], FLOAT, 0, .5, NULL},

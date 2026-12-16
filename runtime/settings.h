@@ -179,6 +179,7 @@ typedef struct {
     bool quick_sort;      // native sorting in the quick equipment selector
     bool menu_wrap;      // the game's menus wrap around: past the last button to the first (runtime/menu_wrap.c)
     bool menu_xbox_ab;   // use bottom button (Xbox A) to confirm and right button (Xbox B) to go back in Savage Wind menus
+    bool game_menu_swap_ab; // swap A and B controller buttons inside the game's own menus and title screen
     bool prompts_follow; // in play the button prompts follow the per-action bindings, the rune's in its button's corner
                          // (runtime/nvn/glyphs.c resolve_face)
     bool discord_rpc;     // Options > Gameplay: the player's Discord status shows where they are in the game
