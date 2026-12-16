@@ -658,6 +658,10 @@ $(B)/test_discord_rpc: tests/test_discord_rpc.c runtime/discord_rpc.c runtime/di
 	@mkdir -p $(dir $@)
 	$(CC) -O1 -Iruntime -o $@ $<
 
+$(B)/test_wrapper_cmd: tests/test_wrapper_cmd.c runtime/wrapper_cmd.c runtime/wrapper_cmd.h
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -Iruntime -o $@ tests/test_wrapper_cmd.c runtime/wrapper_cmd.c
+
 $(B)/test_options_pointer: tests/test_options_pointer.c runtime/pc_cursor.c runtime/pc_cursor.h runtime/pc_cursor_math.h runtime/nvn/hud_scale.h
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -ffunction-sections -fdata-sections -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -isystem third_party -o $@ $< -fuse-ld=lld -Wl,--gc-sections $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) -lSDL3 -lm

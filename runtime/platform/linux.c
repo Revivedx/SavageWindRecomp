@@ -281,7 +281,7 @@ static char **self_argv(void) {
 }
 
 void plat_exec(char *const argv[]) {
-    if (argv) { execv(argv[0], argv); return; }
+    if (argv) { execvp(argv[0], argv); return; }
     char path[4096];
     char **av = self_argv();
     if (av && plat_exe_path(path, sizeof path)) execv(path, av);

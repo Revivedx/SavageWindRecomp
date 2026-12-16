@@ -23,9 +23,11 @@ internal SAVAGEWIND_SETTINGS | | Another settings file. It is read before launch
 internal SAVAGEWIND_UPDATE_CHANNEL | | Set by Savage Wind for SW Update: the channel chosen in General > Updates.
 internal SAVAGEWIND_LOG_QUIET | | Set by savagewind <command>: the log is not shown in the terminal.
 internal SAVAGEWIND_CLI_OUT_FD | | Set by savagewind <command>: where its own output goes after a restart.
+internal SAVAGEWIND_WRAPPED | | Remembers that this process was already started inside its wrapper command.
 internal SAVAGEWIND_X | | An example name in a code comment.
 
 launcher SAVAGEWIND_NO_LAUNCHER | | Skips the start screen.
+launcher SAVAGEWIND_WRAPPER | | Command line override for the Launch options wrapper command.
 launcher SAVAGEWIND_INPUT | | Plays a recorded input script and blocks the keyboard and controller.
 launcher SAVAGEWIND_HOST_INPUT | | Test input that replaces the keyboard and controller.
 launcher SAVAGEWIND_NO_USER_INPUT | | Blocks the keyboard and controller.

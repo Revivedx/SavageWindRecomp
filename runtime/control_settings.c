@@ -76,6 +76,7 @@ static const Setting settings[] = {
     I(color_saturation, -100, 100, NULL), I(color_temperature, -100, 100, NULL),
     I(color_tint, -100, 100, NULL),
     {"color_lut", g_settings.color_lut, TEXT, 0, 0, NULL},
+    {"wrapper_cmd", g_settings.wrapper_cmd, TEXT, 0, 0, NULL},
     I(color_lut_strength, 0, 100, NULL), B(color_lut_set), B(no_weapon_wear),
     I(weapon_wear, WEAPON_WEAR_MIN, WEAPON_WEAR_MAX, NULL), B(infinite_arrows),
     B(infinite_stamina), B(infinite_rupees), I(item_multiplier, 1, 8, NULL), B(free_sprint), B(improved_horse), B(collectibles_map_koroks), B(collectibles_map_shrines), B(show_all_places), B(more_stamps), B(map_clear_rate), B(cook_great_success), B(skip_travel_anim), B(no_enemy_regen), I(weather, 0, WEATHER_COUNT - 1,
@@ -186,7 +187,10 @@ static void cmd_set(int argc, char **argv, ControlReply *r) {
         control_fail(r, "Width and height must change together: use window_size WIDTHxHEIGHT or default"); return;
     }
     if (s->kind == TEXT) {
-        control_fail(r, "LUT selection is only available in the Colour menu"); return;
+        control_fail(r, is(s, "wrapper_cmd")
+                            ? "Wrapper command is only available in Launch options or savagewind.ini"
+                            : "LUT selection is only available in the Colour menu");
+        return;
     }
     if (is(s, "color_lut_set") || is(s, "menu_tip_seen")) {
         control_fail(r, "%s is read-only", s->key); return;

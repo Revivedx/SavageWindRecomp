@@ -650,6 +650,8 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_WINDOW", LF_KIND_NUMBER, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_WINDOW_SHOT", LF_KIND_NUMBER, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_WINDOW_SHOT_AT", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
+    {"SAVAGEWIND_WRAPPED", LF_KIND_TEXT, LF_GROUP_INTERNAL, "", "Remembers that this process was already started inside its wrapper command."},
+    {"SAVAGEWIND_WRAPPER", LF_KIND_TEXT, LF_GROUP_LAUNCHER, "", "Command line override for the Launch options wrapper command."},
     {"SAVAGEWIND_X", LF_KIND_TEXT, LF_GROUP_INTERNAL, "", "An example name in a code comment."},
     {"SAVAGEWIND_XESS_OFFER", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_XLATE_NO_STRUCTURE", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
@@ -657,4 +659,4 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_XLATE_VERIFY", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_YAZ0", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
 };
-const int LF_TABLE_N = 653;
+const int LF_TABLE_N = 655;

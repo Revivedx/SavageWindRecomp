@@ -616,6 +616,8 @@ int main(int argc, char **argv) {
     if (test_mode || getenv("SAVAGEWIND_LAUNCHER_SHOT") || getenv("SAVAGEWIND_LAUNCHER_EXTRACT") ||
         getenv("SAVAGEWIND_LAUNCHER_SETUP") || getenv("SAVAGEWIND_LAUNCHER_DELETE"))
         mode = test_mode && !strcmp(test_mode, "setup") ? LAUNCHER_SETUP : LAUNCHER_CONFIG;
+    if (mode == LAUNCHER_NONE && !launch_flags_disabled() && !getenv("SAVAGEWIND_WRAPPED"))
+        launch_wrapper_boot(argc, argv);
 #ifdef _WIN32
     if (mode == LAUNCHER_NONE) {
         // Select the GPU before the game's SetHeapSize chooses eager or lazy backing. (Hidden: shown with the boot
