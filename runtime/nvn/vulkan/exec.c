@@ -3876,6 +3876,75 @@ static void save_glsl(const char *src, uint64_t addr, const char *suffix) {
     if (f) { fputs(src, f); fclose(f); }
 }
 
+// (developer) SAVAGEWIND_LOAD_MSL=<dir>: a program whose shader has <dir>/<hash>_<cs|vs|fs>.glsl (the hash save_glsl
+// names its file with, and [dispatch] / skipcs / [draw] use) is built from that GLSL instead of the translation: for
+// measuring a change to one shader in the game. The file must keep the translation's bindings. If it does not compile,
+// the translation is kept. One log line per shader replaced.
+static ShaderInfo *load_glsl(ShaderInfo *si, uint64_t addr, const char *suffix);
+
+#define LOAD_GLSL_MAX 64
+static struct { const ShaderInfo *from; ShaderInfo *to; } load_glsl_tab[LOAD_GLSL_MAX];
+static int nload_glsl;
+static pthread_mutex_t load_glsl_lock = PTHREAD_MUTEX_INITIALIZER;
+static ShaderInfo *load_glsl(ShaderInfo *si, uint64_t addr, const char *suffix) {
+    static const char *dir; static int dir_set;
+    if (!dir_set) { dir = getenv("SAVAGEWIND_LOAD_MSL"); dir_set = 1; }
+    if (!dir || !*dir || !addr || !si || !si->msl) return si;
+    pthread_mutex_lock(&load_glsl_lock);
+    for (int i = 0; i < nload_glsl; i++)
+        if (load_glsl_tab[i].from == si) {
+            ShaderInfo *to = load_glsl_tab[i].to;
+            pthread_mutex_unlock(&load_glsl_lock);
+            return to;
+        }
+    uint64_t h = hmix(1469598103934665603ull, (const void *)(uintptr_t)(addr + 0x30), 0x200);
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%016llx_%s.glsl", dir, (unsigned long long)h, suffix);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        pthread_mutex_unlock(&load_glsl_lock);
+        return si;
+    }
+    char *src = NULL;
+    if (fseek(f, 0, SEEK_END) == 0) {
+        long sz = ftell(f);
+        if (sz >= 0) {
+            rewind(f);
+            src = malloc((size_t)sz + 1);
+            if (src) {
+                size_t got = fread(src, 1, (size_t)sz, f);
+                src[got] = '\0';
+            }
+        }
+    }
+    fclose(f);
+    if (!src) {
+        pthread_mutex_unlock(&load_glsl_lock);
+        return si;
+    }
+    int stage = !strcmp(suffix, "cs") ? STAGE_COMPUTE : !strcmp(suffix, "vs") ? STAGE_VERTEX : STAGE_FRAGMENT;
+    size_t n;
+    uint32_t *spv = vk_glsl_to_spirv(src, stage, "load", &n);
+    if (!spv) {
+        LOG("[shader] %s %016llx: %s does not compile, the translation kept\n", suffix, (unsigned long long)h, path);
+        free(src);
+        pthread_mutex_unlock(&load_glsl_lock);
+        return si;
+    }
+    free(spv);
+    ShaderInfo *c = malloc(sizeof *c);
+    *c = *si;
+    c->msl = src;
+    if (nload_glsl < LOAD_GLSL_MAX) {
+        load_glsl_tab[nload_glsl].from = si;
+        load_glsl_tab[nload_glsl].to = c;
+        nload_glsl++;
+    }
+    LOG("[shader] %s %016llx: GLSL from %s\n", suffix, (unsigned long long)h, path);
+    pthread_mutex_unlock(&load_glsl_lock);
+    return c;
+}
+
 // One stage's SPIR-V module and bindings, per translated shader: programs share their vertex and fragment shaders
 // (the same ShaderInfo, vk_translate_cached), so a stage seen in another program costs no SPIR-V load, reflection or
 // module creation again.
@@ -4366,6 +4435,8 @@ static void translate_program(void *arg) {
         atomic_store(&p->state, 2);
         return;
     }
+    p->vi = load_glsl(p->vi, p->code[0], "vs");
+    p->fi = load_glsl(p->fi, p->code[1], "fs");
     p->vs_uses_vid = strstr(p->vi->msl, "gl_VertexIndex") != NULL;
     save_glsl(p->vi->msl, p->code[0], "vs");
     save_glsl(p->fi->msl, p->code[1], "fs");
@@ -7364,6 +7435,7 @@ static CsProg *compute_program(NvnProgram *np) {
         if (!cp->local[i]) cp->local[i] = 1;
     }
     save_glsl(cp->si->msl, ss->code_addr, "cs");
+    cp->si = load_glsl(cp->si, ss->code_addr, "cs"); cp->p.vi = cp->si;
     run_job(build_compute, cp);
     return cp;
 }
