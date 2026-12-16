@@ -164,7 +164,7 @@ bool plat_exe_path(char *buf, size_t size) {
 }
 
 void plat_exec(char *const argv[]) {
-    if (argv) { execv(argv[0], argv); return; }
+    if (argv) { execvp(argv[0], argv); return; }
     char path[4096];
     if (plat_exe_path(path, sizeof path)) execv(path, *_NSGetArgv());
 }

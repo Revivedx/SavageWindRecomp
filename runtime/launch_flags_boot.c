@@ -7,8 +7,48 @@
 #include "launch_flags.h"
 #include "paths.h"
 #include "platform.h"
+#include "settings.h"
+#include "wrapper_cmd.h"
+
+#include <stdlib.h>
 
 static bool g_off;
+
+static const char *active_wrapper(void) {
+    if (g_off || getenv("SAVAGEWIND_WRAPPED")) return NULL;
+    const char *env = getenv("SAVAGEWIND_WRAPPER");
+    if (env && *env) return env;
+    if (g_settings.wrapper_cmd[0]) return g_settings.wrapper_cmd;
+    return NULL;
+}
+
+static void mark_wrapped(void) {
+#ifdef _WIN32
+    _putenv_s("SAVAGEWIND_WRAPPED", "1");
+#else
+    setenv("SAVAGEWIND_WRAPPED", "1", 1);
+#endif
+}
+
+static void exec_with_wrapper(char *const base_av[], const char *why) {
+    const char *wrap = active_wrapper();
+    if (!wrap) {
+        plat_exec(base_av);
+        return;
+    }
+    char buf[1024];
+    char *wrapped_av[128];
+    int n = wrapper_cmd_build_argv(wrap, base_av, buf, sizeof buf, wrapped_av, 128);
+    if (n > 0) {
+        fprintf(stderr, "[wrapper] %s: running through '%s'\n", why, wrap);
+        mark_wrapped();
+        plat_exec_wait(wrapped_av);
+        fprintf(stderr, "[wrapper] failed to launch wrapper command '%s'\n", wrap);
+        return;
+    }
+    if (n < 0) fprintf(stderr, "[wrapper] invalid wrapper command '%s'; launching directly\n", wrap);
+    plat_exec(base_av);
+}
 
 bool launch_flags_disabled(void) { return g_off; }
 
@@ -48,11 +88,10 @@ void launch_flags_play(const char *root) {
     if (g_off) return;
     char path[1100];
     static LfList l;
-    if (!launch_flags_path(path, sizeof path)) return;
-    lf_load(&l, path);
-    if (lf_in_effect(&l)) return;
-    lf_apply(&l);
-    launch_play_restart(root, "launch options changed");
+    bool flags_changed = launch_flags_path(path, sizeof path) && (lf_load(&l, path), !lf_in_effect(&l));
+    if (!flags_changed && !active_wrapper()) return;
+    if (flags_changed) lf_apply(&l);
+    launch_play_restart(root, flags_changed ? "launch options changed" : "wrapper command");
 }
 
 void launch_play_restart(const char *root, const char *why) {
@@ -63,6 +102,17 @@ void launch_play_restart(const char *root, const char *why) {
     if (g_off) av[n++] = (char *)LF_OFF_SWITCH;  // (this start's recovery switch, kept)
     if (root && *root && strcmp(root, rt_game_dir())) av[n++] = (char *)root;
     fprintf(stderr, "[flags] %s: restarting into the game\n", why);
-    plat_exec(av);
+    exec_with_wrapper(av, why);
     fprintf(stderr, "[flags] could not restart\n");
+}
+
+void launch_wrapper_boot(int argc, char **argv) {
+    if (!active_wrapper() || argc < 1) return;
+    char exe[4096];
+    char *base_av[64];
+    int n = 0;
+    base_av[n++] = plat_exe_path(exe, sizeof exe) ? exe : argv[0];
+    for (int i = 1; i < argc && n < 63; i++) base_av[n++] = argv[i];
+    base_av[n] = NULL;
+    exec_with_wrapper(base_av, "startup");
 }
