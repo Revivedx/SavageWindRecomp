@@ -959,6 +959,8 @@ void vk_translator_setup(void) {
     maxwell_gmem_split = maxwell_gmem_bda ? false : split ? atoi(split) != 0 : (g_vk.is_mali && HEAP_MAX > g_vk.props.limits.maxStorageBufferRange) ||
                                                     drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || over || gmem_two_imports;
     maxwell_gmem_snap = gsnap_mode() != 0;
+    maxwell_gmem_snap_w = maxwell_gmem_snap && !maxwell_gmem_bda && OPT_VAL(GSNAP_CS_W);
+    if (maxwell_gmem_snap_w) LOG("[vk] compute storage buffers through VRAM copies: slots %#x\n", (unsigned)OPT_VAL(GSNAP_CS_W));
     // (the heap window too, from here on: translate_program and the precompile set it before translating, but the
     // pre-warm's loads of cached translations read the variant before any translation - with 0+0 there, the global
     // memory shaders' translations were taken for another variant and their pipelines skipped)
@@ -8131,13 +8133,22 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     DfRange dr[DF_ONE];
     if (dfv != df_val) df_val = dfv, df_n = -1;
     if (dfv) dn = df_ranges(cp->si, dfv > 1 ? (uint64_t)(dfv - 1) << 10 : 0, dr);
-    bool freed = chain && barr.after_dispatch && dn >= 0 && df_n >= 0 && df_n + dn <= DF_MAX && df_apart(dr, dn);
+    bool plan = gsnap_cs_w_plan(cp->si);
+    bool freed = !plan && chain && barr.after_dispatch && dn >= 0 && df_n >= 0 && df_n + dn <= DF_MAX && df_apart(dr, dn);
     if (freed) {
         stat_disp_free++;
     } else if (chain && barr.after_dispatch) {
-        VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                               .srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                               .dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_UNIFORM_READ_BIT};
+        VkPipelineStageFlags2 src_stage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, dst_stage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        VkAccessFlags2 src_access = VK_ACCESS_2_SHADER_WRITE_BIT;
+        VkAccessFlags2 dst_access = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_UNIFORM_READ_BIT;
+        if (maxwell_gmem_snap_w) {
+            src_stage |= VK_PIPELINE_STAGE_2_COPY_BIT;
+            dst_stage |= VK_PIPELINE_STAGE_2_COPY_BIT;
+            src_access |= VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            dst_access |= VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        }
+        VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = src_stage,
+                               .srcAccessMask = src_access, .dstStageMask = dst_stage, .dstAccessMask = dst_access};
         rec_CmdPipelineBarrier2(cb, &(VkDependencyInfo){.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
                                                         .pMemoryBarriers = &mb});
         stat_chain_barriers++;
@@ -8165,6 +8176,17 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
     rec_CmdDispatch(cb, gx, gy, gz);
     stat_dispatches++;
+    if (plan) {
+        if (gsnap_cs_check_on()) {
+            gsnap_cs_check_copy(cb);
+            ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, NULL, NULL, gx, gy, gz, NULL, NULL, NULL);
+            rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
+            rec_CmdDispatch(cb, gx, gy, gz);
+            gsnap_cs_check_inplace(cb);
+        } else {
+            gsnap_cs_finish(cb);
+        }
+    }
     barr.after_dispatch = true;
     barr.chunk_draws++;
     if (cp->si->writes_gmem) {
