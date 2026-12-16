@@ -109,6 +109,8 @@ static _Atomic int32_t test_lx, test_ly, test_rx, test_ry;  // ("lstick" and "rs
 static _Atomic bool host_test;  // (then a real controller is left out: the player's own pad must not spoil the test)
 static _Atomic int last_device;  // DEVICE_*: what the player used last
 static _Atomic bool user_touched_kbd;
+static _Atomic uint64_t pad_used_ns;  // when a controller's button or stick was last used
+#define PAD_MOTION_HOLD_NS 2000000000ull
 static _Atomic bool pad_hid_cursor;  // a controller was used since the mouse last moved: the pointer is hidden (#1481)
 static _Atomic bool tilt_held;  // the tilt binding: the mouse tilts the controller instead of turning the camera
 bool input_tilt_active(void) { return tilt_held; }
@@ -996,7 +998,11 @@ void input_handle_event(const SDL_Event *e) {
             extern void freecam_mouse(float dx, float dy);
             if (freecam_active()) { freecam_mouse(e->motion.xrel, e->motion.yrel); break; }
         }
-        if ((tilt_held || mouse_held) && fabsf(e->motion.xrel) + fabsf(e->motion.yrel) > 4) {
+        // (not while the controller is in use as well: Steam Input sends a trackpad's or the gyroscope's camera as a
+        // mouse, and the prompts went from its buttons to keys and back all the time on a Steam Deck, #1744. A key or a
+        // click still changes them at once.)
+        if ((tilt_held || mouse_held) && fabsf(e->motion.xrel) + fabsf(e->motion.yrel) > 4 &&
+            !(last_device == DEVICE_PAD && plat_now_ns() - pad_used_ns < PAD_MOTION_HOLD_NS)) {
             last_device = DEVICE_KEYBOARD;
             user_touched_kbd = true;
         }
@@ -1056,6 +1062,7 @@ void input_handle_event(const SDL_Event *e) {
         if (pad_focused() && pad && !host_test && (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
                                   (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e->gaxis.value) > 16000))) {
             last_device = DEVICE_PAD;
+            pad_used_ns = plat_now_ns();
             // (a button pressed on another controller: it becomes the one read. Not its sticks: a pad seen twice, by
             // Steam or DS4Windows, or a drifting one would take over by itself. Nor a press on the same controller
             // seen twice - its twin - or on one Steam Input hides: only their sensors are taken)

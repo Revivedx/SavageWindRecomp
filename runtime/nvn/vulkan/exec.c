@@ -1756,11 +1756,15 @@ static float hud_mirror_anchor;  // (the HUD_MIRROR scope's marker x in layout u
 // (opt set_reuse, exec_desc.c) hud_patch returns false for every constant buffer of this draw without doing anything:
 // its tests before it looks at the buffer's bytes or changes anything, in its order (the map capture's 2250x1080
 // target, the dialogue's capture crop, then a target that is not the output's)
+static uint64_t g_cur_fs_hash;  // (the fragment shader of the draw in progress: defined with the draw code below)
 bool vk_exec_hud_quiet(void) {
     NvnTexture *rt = st.rt.ncolor ? st.rt.color[0] : NULL;
     if (!rt) return true;
     if (rt->width == 2250 && rt->height == 1080 && rt->format == 0x3d) return false;  // (map_capture_patch)
     if (hud_scope.kind == UI_LAYOUT_TALK) return false;
+    // (the background captures of small windows, cropped on a window that isn't 16:9: the one that fades the right end of
+    // the quick menus' row took the left end's, and at 16:10 a box of other background showed there, #1551)
+    if (g_cur_fs_hash == UINT64_C(0x90b79e85a3d120e3)) return false;
     const TexBackend *tb = rt->backend;
     return !tb || tb->rs_group != RS_OUT;
 }

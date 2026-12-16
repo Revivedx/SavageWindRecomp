@@ -694,9 +694,12 @@ static void fonts_follow_language(void) {
                          g_hint_names != collectibles_names_generation();
     bool need_ach_fonts = g_romfs_dir && !g_ach_game_fonts;  // (the achievement toasts' game fonts: the romfs is there now)
     int current_fonts_gen = ui_lang_generation() * 10007 + ui_dynamic_generation();
-    if (g_fonts_lang == current_fonts_gen && !need_hint_fonts && !icons_changed && !names_changed && !need_ach_fonts &&
-        g_font_bake == g_font_bake_want && !(hint_fonts && (g_hint_scale != g_hint_scale_want || quick_hint_fonts_ready()))) return;
-    load_fonts();
+    bool others_same = g_fonts_lang == current_fonts_gen && !need_hint_fonts && !names_changed && !need_ach_fonts &&
+        g_font_bake == g_font_bake_want && !(hint_fonts && (g_hint_scale != g_hint_scale_want || quick_hint_fonts_ready()));
+    if (others_same && !icons_changed) return;
+    uint32_t icons_generation = glyphs_font_generation();
+    if (others_same && quick_hint_icons_redraw(ImGui::GetIO().Fonts)) g_hint_generation = icons_generation;
+    else load_fonts();
 #ifdef SW_METAL
     ImGui_ImplMetal_DestroyFontsTexture();  // (NewFrame makes it again)
 #else

@@ -1,5 +1,8 @@
 // Vulkan textures: NVN formats, images, change-detected uploads from guest memory, views and samplers
 // (counterpart of the texture half of metal.m and the view helpers of renderer.m).
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <SDL3/SDL_timer.h>
 #include <float.h>
 #include <stdarg.h>
@@ -908,6 +911,13 @@ static void log_memory_budget(const char *when) {
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
     vmaGetHeapBudgets(g_vk.vma, budgets);
     LOG("[vk] memory budget %s (VK_EXT_memory_budget %s)\n", when, g_vk.memory_budget ? "enabled" : "unavailable; VMA estimates");
+#ifdef _WIN32
+    MEMORYSTATUSEX ms = {.dwLength = sizeof ms};  // (the GPU of an 8 GB laptop takes its memory from the same RAM, #1644)
+    if (GlobalMemoryStatusEx(&ms))
+        LOG("[vk]   the PC: %llu MB of RAM free of %llu, %llu MB more it can promise (RAM and page file)\n",
+            (unsigned long long)(ms.ullAvailPhys >> 20), (unsigned long long)(ms.ullTotalPhys >> 20),
+            (unsigned long long)(ms.ullAvailPageFile >> 20));
+#endif
     for (uint32_t i = 0; i < mp.memoryHeapCount; i++) {
         LOG("[vk]   heap %u flags %#x (device-local flag %s): size %llu MB, budget %llu MB, usage %llu MB; "
             "VMA blocks %llu MB, allocations %llu MB\n",

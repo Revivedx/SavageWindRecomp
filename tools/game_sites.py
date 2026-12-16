@@ -395,6 +395,9 @@ SITES = [
     # into angles and the new angles into eye - at
     Site('aim_angles', 'code', '94000000/fc000000 f85b43a8 9101c3e0 3901c3ff f9003fff 390203ff f81a83a8 b85bc3a8', 0),
     Site('aim_offset', 'code', '94000000/fc000000 bd486e83 1e202863 bd487280 bd487684 1e242842 1e212801 bd086283', 0),
+    # ... and the same two calls of the Camera rune's camera
+    Site('finder_angles', 'code', '94000000/fc000000 f84443e8 aa1603e0 f9001fe8 b9404fe8 b90043e8 94000000/fc000000 360000a0', 0),
+    Site('finder_offset', 'code', '94000000/fc000000 bd486e63 1e202860 bd487263 1e212861 bd487663 bd086260 1e232842', 0),
     # ... and CameraAiming2's (the camera for a held item)
     Site('cam_pitch_item', 'code', '94000000/fc000000 1e20400b 94000000/fc000000 f9400268/ffc003ff 1e200960 bd400101 '
          '90000008/9f00001f 1e210800', 5),
@@ -897,6 +900,7 @@ OPTIONAL_GROUPS = [
     ('menu_wrap', 'ui_control_layer'),  # (without them the menus stop at their ends, as in the game)
     ('cam_stick', 'cam_pitch_chase', 'cam_pitch_surf', 'cam_pitch_wakeboard', 'cam_pitch_aim', 'cam_pitch_item'),
     ('aim_angles', 'aim_offset'),  # (without them the scope turns in steps at high frame rates)
+    ('finder_angles', 'finder_offset'),  # (... and the Camera rune)
     ('cam_reverse_x', 'cam_reverse_y'),
     ('pause_button', 'msg_find', 'pause_upgrade_offer', 'pause_upgrade_owned', 'pause_upgrade_text'),
     ('cam_stick_end',),  # (Controls > Controller camera speed: without it the setting does nothing)
@@ -1192,6 +1196,8 @@ KNOWN = {
         'cam_pitch_aim': 0x7000bf0bfc,
         'aim_angles': 0x7000bf096c,
         'aim_offset': 0x7000bf118c,
+        'finder_angles': 0x7000c0d348,
+        'finder_offset': 0x7000c0dab4,
         'cam_pitch_item': 0x7000bf2c0c,
         'cam_reverse_x': 0x7000d17024,
         'cam_reverse_y': 0x7000d1703c,

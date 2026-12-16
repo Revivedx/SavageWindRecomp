@@ -1217,13 +1217,17 @@ def _cam_pitch_aim(gen, a):
 # isn't, and the scope moved in jumps. The runtime keeps the offset the camera computed, before it is added to the
 # point (rt_aim_offset), and gives it back for the next frame's angles (rt_aim_angles) and for the view (rt_lookat).
 
-def _aim_angles(gen, a):
-    w = _word(gen, a)
-    assert w >> 26 == 0x25, hex(w)  # bl <a vector's length and angles>: x0 = where to, x1 = eye - at
-    t = a + sext(w & 0x3FFFFFF, 26) * 4
-    return (f'{{ extern void f_{t:x}(Cpu *); extern void rt_aim_angles(uint64_t, uint64_t); '
-            f'rt_aim_angles(c->x[20], c->x[1]); c->x[30] = {a + 4:#x}ull; f_{t:x}(c); }}'
-            f'  /* {a:#x}: bl {t:#x} (CameraAiming: its angles from eye - at) */')
+# The Camera rune's camera does the same with its point just as near (finder_angles, finder_offset).
+
+def _aim_angles(cam):  # cam: the register with the game's camera
+    def patch(gen, a):
+        w = _word(gen, a)
+        assert w >> 26 == 0x25, hex(w)  # bl <a vector's length and angles>: x0 = where to, x1 = eye - at
+        t = a + sext(w & 0x3FFFFFF, 26) * 4
+        return (f'{{ extern void f_{t:x}(Cpu *); extern void rt_aim_angles(uint64_t, uint64_t); '
+                f'rt_aim_angles(c->x[{cam}], c->x[1]); c->x[30] = {a + 4:#x}ull; f_{t:x}(c); }}'
+                f'  /* {a:#x}: bl {t:#x} (an aiming camera: its angles from eye - at) */')
+    return patch
 
 
 def _aim_offset(gen, a):
@@ -1233,7 +1237,7 @@ def _aim_offset(gen, a):
     return (f'{{ extern void f_{t:x}(Cpu *); extern void rt_aim_offset(uint32_t, uint32_t, uint32_t); '
             f'c->x[30] = {a + 4:#x}ull; f_{t:x}(c); '
             'rt_aim_offset((uint32_t)c->v[0], (uint32_t)c->v[1], (uint32_t)c->v[2]); }'
-            f'  /* {a:#x}: bl {t:#x} (CameraAiming: eye - at from its angles) */')
+            f'  /* {a:#x}: bl {t:#x} (an aiming camera: eye - at from its angles) */')
 
 
 # The game's Camera X-axis / Y-axis options (Inverted) are applied by the cameras' controller (the one the camera
@@ -2179,8 +2183,10 @@ PATCHES = {
     'quick_sort_enter': _quick_sort_enter,
     'quick_sort_menu': _quick_sort_menu,
     'lookat_update': _lookat_update,
-    'aim_angles': _aim_angles,
+    'aim_angles': _aim_angles(20),
     'aim_offset': _aim_offset,
+    'finder_angles': _aim_angles(19),
+    'finder_offset': _aim_offset,
     'pc_map_focus': _pc_map_focus(False),
     'pc_map_focus_target': _pc_map_focus(True),
     'pc_map_focus_now': _pc_map_focus(True),

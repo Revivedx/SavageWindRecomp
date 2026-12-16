@@ -272,12 +272,41 @@ void game_fonts_fill(ImFontAtlas *atlas) {
     g_game_cells.clear();
 }
 
+// What quick_hint_icons_redraw needs of the last load: the icons' font, their scale and their places in the atlas
+static struct { std::vector<unsigned char> font; std::vector<unsigned> chars; std::vector<int> rects; int scale; ImFontAtlas *atlas; } g_icons;
+
+// Making every font again for five icons froze the game for ~150 ms on a Steam Deck, at each change between its controls
+// and its trackpad or gyroscope used as a mouse (#1744).
+bool quick_hint_icons_redraw(ImFontAtlas *atlas) {
+    if (g_icons.atlas != atlas || g_icons.rects.empty() || !atlas->TexPixelsAlpha8) return false;
+    ImFontAtlas scratch;  // (append places glyphs in an atlas: only their pixels are used)
+    std::vector<Cell> cells;
+    if (!append(&scratch, g_icons.font.data(), g_icons.font.size(), g_icons.chars, cells, true, g_icons.scale) ||
+        cells.size() != g_icons.rects.size()) return false;
+    for (size_t i = 0; i < cells.size(); i++) {
+        const ImFontAtlasCustomRect *r = atlas->GetCustomRectByIndex(g_icons.rects[i]);
+        if (cells[i].pixels.size() != (size_t)r->Width * r->Height) return false;
+    }
+    for (size_t i = 0; i < cells.size(); i++) {
+        const ImFontAtlasCustomRect *r = atlas->GetCustomRectByIndex(g_icons.rects[i]);
+        for (unsigned y = 0; y < r->Height; y++)
+            for (unsigned x = 0; x < r->Width; x++) {
+                size_t at = (size_t)(r->Y + y) * atlas->TexWidth + r->X + x;
+                unsigned char a = cells[i].pixels[(size_t)y * r->Width + x];
+                atlas->TexPixelsAlpha8[at] = a;
+                if (atlas->TexPixelsRGBA32) atlas->TexPixelsRGBA32[at] = IM_COL32(255, 255, 255, a);
+            }
+    }
+    return true;
+}
+
 bool quick_hint_fonts_ready(void) {
     return !g_sharp.sheets.empty() && g_sharp.seen != text_redraw_generation() && g_sharp.draw();
 }
 
 void quick_hint_fonts_load(ImFontAtlas *atlas, ImFont **text, ImFont **buttons, int scale, const char *cache_dir) {
     *text = *buttons = nullptr;
+    g_icons.rects.clear();
     if (!g_romfs_dir) return;
     char path[1200];
     FILE *file = nullptr;
@@ -318,8 +347,13 @@ void quick_hint_fonts_load(ImFontAtlas *atlas, ImFont **text, ImFont **buttons, 
     std::vector<Cell> cells;
     for (int i = 0; i < 2; i++) {
         uint32_t base, lo, hi;
-        if (sarc_find(archive, size, i ? "External_00.bffnt" : "Normal_00.bffnt", &base, &lo, &hi) >= 0)
-            *(i ? buttons : text) = append(atlas, archive + base + lo, hi - lo, i ? icons : chars, cells, i != 0, scale, cache_dir);
+        if (sarc_find(archive, size, i ? "External_00.bffnt" : "Normal_00.bffnt", &base, &lo, &hi) < 0) continue;
+        size_t first = cells.size();
+        *(i ? buttons : text) = append(atlas, archive + base + lo, hi - lo, i ? icons : chars, cells, i != 0, scale, cache_dir);
+        if (!i) continue;
+        g_icons.font.assign(archive + base + lo, archive + base + hi);
+        g_icons.chars = icons, g_icons.scale = scale, g_icons.atlas = atlas;
+        for (size_t c = first; c < cells.size(); c++) g_icons.rects.push_back(cells[c].rect);
     }
     free(archive);
     if (cells.empty()) return;

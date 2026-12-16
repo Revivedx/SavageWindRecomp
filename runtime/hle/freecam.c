@@ -66,8 +66,8 @@ static void log_cameras(uint64_t cam) {
         f[3], f[4], f[5], f[6], f[7], f[8]);
 }
 
-// The aiming camera's direction at full precision (tools/patches.py _aim_angles, _aim_offset): the last eye - at it
-// computed, before it was rounded to the world coordinates of its two points.
+// The aiming camera's direction (the scope's, the Camera rune's) at full precision (tools/patches.py _aim_angles,
+// _aim_offset): the last eye - at it computed, before it was rounded to the world coordinates of its two points.
 static float aim_off[3];
 
 // Whether v, the difference of two points near p, is that offset after the rounding (a few steps of a float there)
