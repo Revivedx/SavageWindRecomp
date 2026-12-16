@@ -588,6 +588,7 @@ void settings_load(void) {
         else if (!strcmp(key, "tilinkbeats_volume")) g_settings.tilinkbeats_volume = atoi(val);
         else if (!strcmp(key, "quick_sort")) g_settings.quick_sort = atoi(val) != 0;
         else if (!strcmp(key, "discord_rpc")) g_settings.discord_rpc = atoi(val) != 0;
+        else if (!strcmp(key, "album_hq_export")) g_settings.album_hq_export = atoi(val) != 0;
         else if (!strcmp(key, "achievements")) g_settings.achievements = atoi(val) != 0;
         else if (!strcmp(key, "ach_popup_style")) {
             g_settings.ach_popup_style = ACH_POPUP_CLASSIC;
@@ -1129,6 +1130,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "tilinkbeats_volume = %d\n", g_settings.tilinkbeats_volume);
     fprintf(f, "quick_sort = %d\n", g_settings.quick_sort);
     fprintf(f, "discord_rpc = %d\n", g_settings.discord_rpc);
+    fprintf(f, "album_hq_export = %d\n", g_settings.album_hq_export ? 1 : 0);
     fprintf(f, "achievements = %d\n", g_settings.achievements ? 1 : 0);
     int ap = g_settings.ach_popup_style;
     fprintf(f, "ach_popup_style = %s\n", g_ach_popup_keys[ap >= 0 && ap < ACH_POPUP_COUNT ? ap : ACH_POPUP_CLASSIC]);

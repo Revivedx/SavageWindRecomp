@@ -2738,7 +2738,7 @@ void fs_manual_history_start(bool have_save_lock) {
     atomic_store(&g_save_history_dirty, false);
     if (g_save_history_session) capture_manual_saves();
 }
-typedef struct { int fd; char path[1100]; uint8_t *patched; uint64_t patched_size; bool written, save_written; } HostFile;  // (written: since its last Flush)
+typedef struct { int fd; char path[1100]; uint8_t *patched; uint64_t patched_size; bool written, save_written, album_written; } HostFile;  // (written: since its last Flush)
 
 // The game wrote a file of a save (game_data.sav, or caption.sav next to it: Master Mode's mark): the achievements
 // read the save now, as played - before the game may load it back (after Ganon's end it does at once)
@@ -2852,6 +2852,10 @@ static void file_close(Service *s) {
     s->state = NULL;
     if (f->fd >= 0) close(f->fd);
     if (f->save_written) save_written(f->path);
+    if (f->album_written) {
+        extern void photo_album_export(const char *save_path);
+        photo_album_export(f->path);
+    }
     free(f->patched);
     free(f);
 }
@@ -3062,7 +3066,14 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
         while ((r = rename(p, p2)) && fs_retry(&tries, "rename", p)) {}
         if (r) resp->result = errno_result();
         else if (strlen(p2) >= 13 && !strcmp(p2 + strlen(p2) - 13, "game_data.sav")) ach_set_active(p2);  // (saved via a temp file)
-        if (!r) save_written(p2);
+        if (!r) {
+            save_written(p2);
+            if (is_save_path(p2) && (strstr(p2, "/album/") || strstr(p2, "\\album\\")) && strlen(p2) >= 4 &&
+                !strcmp(p2 + strlen(p2) - 4, ".jpg")) {
+                extern void photo_album_export(const char *save_path);
+                photo_album_export(p2);
+            }
+        }
         break;
     case 7: {  // GetEntryType
         struct stat sb;
@@ -3082,6 +3093,8 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
         size_t pl = strlen(p);
         f->save_written = (mode & 2) && ((pl >= 13 && !strcmp(p + pl - 13, "game_data.sav")) ||
                                          (pl >= 11 && !strcmp(p + pl - 11, "caption.sav")));
+        f->album_written = (mode & 2) && is_save_path(p) && (strstr(p, "/album/") || strstr(p, "\\album\\")) &&
+                           pl >= 4 && !strcmp(p + pl - 4, ".jpg");
         if (pl >= 13 && !strcmp(p + pl - 13, "game_data.sav")) {  // the playthrough being played (achievements)
             ach_set_active(p);
             if (!(mode & 2)) ach_game_loaded(p);  // (opened to read: loaded; to write, it's being saved over)
