@@ -90,6 +90,9 @@ const AchDef g_ach_defs[] = {
     // ---- late game ----
     // Dark Beast Ganon is Calamity Ganon's last form: beating it ends the game.
     {"ganon", "End of the Calamity", "Defeat Calamity Ganon.", ACH_FLAG, "Defeated_Enemy_GanonBeast_Num", 0, 0, 1},
+    {"ganon_no_beasts", "Straight to the Castle", "Defeat Calamity Ganon without freeing any Divine Beasts.", ACH_FLAG_NONE,
+     "Defeated_Enemy_GanonBeast_Num,Clear_RemainsWater,Clear_RemainsFire,Clear_RemainsElectric,Clear_RemainsWind",
+     0, 0, 1},
     {"hearts_20", "Stronger Heart", "Reach 20 hearts.", ACH_FLAG, "MaxHartValue", 0, 4, 20},
     {"shrine_60", "Shrine Veteran", "Complete 60 shrines.", ACH_COUNT, "Clear_Dungeon%03d", 0, 119, 60},
     // "Stranded on Eventide" (QL_NakedIsland): the island's trial finished
@@ -162,6 +165,7 @@ const AchGameIcon g_ach_game_icons[] = {
     {"master_sword", "Weapon_Sword_070"}, {"lost_woods", "@Npc_HiddenKorokGround"}, {"maracas", "Obj_Maracas"},
     {"gerudo_outfit", "Armor_053_Upper"}, {"arrows", "Obj_ArrowBundle_A_01"}, {"old_memories", "Weapon_Shield_030"},
     {"ancient_parts", "Item_Enemy_31"}, {"cook_50", "Item_Cook_A_01"}, {"ganon", "@Enemy_GanonBeast"},
+    {"ganon_no_beasts", "@Enemy_GanonBeast"},
     {"hearts_20", "Obj_HeartUtuwa_A_01"}, {"shrine_60", "Item_Ore_E"}, {"eventide", "Obj_FireWoodBundle"},
     {"stables", "GameRomHorseReins_00"}, {"lynel_all", "@Enemy_Lynel_Senior"}, {"memories", "Obj_Camera"},
     {"korok_mask", "Armor_176_Head"}, {"majora_mask", "Armor_172_Head"}, {"phantom_ganon", "Armor_180_Head"},
