@@ -1066,6 +1066,28 @@ static void tab_display(void) {
             if (picked) g_want_window_apply.store(true);
             else menu_request_window_size_apply();  // (stepping: the size where it stops)
         }
+        static char size_buf[32];
+        static int synced_w, synced_h;
+        if (!opt_text_editing("Custom window size") && (synced_w != e.w || synced_h != e.h)) {
+            snprintf(size_buf, sizeof size_buf, "%dx%d", e.w, e.h);  // (i18n-skip: format)
+            synced_w = e.w, synced_h = e.h;
+        }
+        if (opt_text("Custom window size", size_buf, sizeof size_buf, tr("e.g. 1920x1080"),
+                     "Enter a custom width and height (e.g. 2560x1080) for any resolution or aspect ratio.")) {
+            int w = 0, h = 0;
+            char trailing = 0;
+            if (sscanf(size_buf, " %d %*[xX*] %d %c", &w, &h, &trailing) == 2 &&  // (i18n-skip: format)
+                w >= 320 && h >= 240 && w <= 16384 && h <= 16384) {
+                g_settings.window_w = w;
+                g_settings.window_h = h;
+                synced_w = w, synced_h = h;
+                snprintf(size_buf, sizeof size_buf, "%dx%d", w, h);  // (i18n-skip: format)
+                g_want_window_apply.store(true);
+                settings_save();
+            } else {
+                snprintf(size_buf, sizeof size_buf, "%dx%d", e.w, e.h);  // (i18n-skip: format)
+            }
+        }
     }
     {   // Fill wide screens (runtime/nvn/output_scale.c rt_persp)
         bool wv = g_settings.wide_view;
