@@ -577,6 +577,7 @@ static const char *host_sym(uint64_t pc, uint64_t *offset) {
 }
 
 void (*rt_crash_note)(void);
+void (*rt_setup_crash_note)(void);
 
 uint64_t rt_log_bytes;  // what rt_log has taken this run (rt.h RT_LOG_CAP)
 
@@ -603,6 +604,7 @@ static void fatal_trace(void) {
     fprintf(stderr, "host backtrace (guest functions are f_<addr>):\n");
     plat_print_backtrace();
     if (rt_crash_note) rt_crash_note();
+    if (rt_setup_crash_note) rt_setup_crash_note();
     Cpu *c = kernel_current_cpu();
     if (c) {
         fprintf(stderr, "guest: sp=%llx lr=%llx\n", c->sp, c->x[30]);

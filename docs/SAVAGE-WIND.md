@@ -777,7 +777,11 @@ Pendiente:
        cincuentava parte de lo que se dio de más o de menos frente al tiempo real, y como mucho un 3 % distinto del
        paso anterior: el juego lee algunos deltas con un frame de retraso y un paso que salta entre frames separa la
        cámara de Link (en la segunda prueba de juego, visto de lado, Link parecía retroceder en su sitio cuando el
-       paso alternaba entre el periodo exacto y el medido). Así el tiempo del juego sigue al real. Un paso es 1/20 s como mucho (razón 1,5, la más larga de la consola): un tirón se
+       paso alternaba entre el periodo exacto y el medido). Con un ritmo duradero bajo ~43 FPS (intervalo 2 o 3) cada
+       frame cuenta doble en la media y en lo que se debe, para que los dos tarden lo mismo en segundos que a 60: a 30
+       necesitaban más de un segundo, y un límite de 30 que perdía frames iba lento y luego rápido durante segundos
+       (#1764); allí un tirón tampoco entra en la media más allá de 1,5 veces ella. Así el tiempo del juego sigue al real.
+       Un paso es 1/20 s como mucho (razón 1,5, la más larga de la consola): un tirón se
        recupera después, pero si se deben más de 0,25 s el juego se ralentiza, como en la consola, en vez de dar pasos
        que rompen la física. Con intervalo fijo pedido por el juego (cargas de escenario), 1 como mucho. El intervalo
        entero (las ramas de 60 del juego con 1) sigue la media de unos 20 frames con histéresis: 1 por encima de
@@ -1697,9 +1701,9 @@ integrada Intel cuya memoria compartida no llega a 6144 MiB (no cabe el heap ent
 desactiva en las demás (#596, #619 y #695: las Intel con memoria de sobra fallaban en el código del juego con el
 heap sparse); el cambio se aplica al reiniciar. `SAVAGEWIND_VK_SPARSE_HEAP=1` fuerza
 la activación y cualquier otro valor explícito la desactiva. En GPUs compatibles, conserva el espacio de direcciones
-completo del heap y crea un buffer Vulkan sparse virtual de hasta 3328 MiB. Las páginas confirmadas del heap se
-exponen por ventanas de 1 MiB (alineación sparse de 64 KiB), mediante importación de la memoria host ya existente y
-enlaces sparse; no se copian las páginas a un pool de VRAM separado. En una Intel UHD, la memoria de GPU es memoria
+completo del heap y crea un buffer Vulkan sparse virtual de hasta 3328 MiB. Las partes del heap que la GPU usa en su
+sitio se exponen por ventanas de 2 MiB (alineación sparse de 64 KiB), mediante importación de la memoria host ya
+existente y enlaces sparse; no se copian las páginas a un pool de VRAM separado. En una Intel UHD, la memoria de GPU es memoria
 del sistema compartida. El tamaño virtual del buffer y los bytes enlazados no significan que exista esa cantidad de
 VRAM dedicada ni que el contador de memoria compartida de Windows aumente en la misma cantidad.
 
@@ -1709,11 +1713,13 @@ sus páginas se confirmen al usarse; sin esa selección temprana, el modo `auto`
 saber que la GPU era Intel integrada. Desde la pantalla de inicio, la ventana y Vulkan ya se inicializan antes de
 iniciar el juego.
 
-Las ventanas enlazadas quedan enlazadas hasta limpiar el backend: no hay política de desalojo ni recarga de páginas
-en este mecanismo. Solo se omite la validación de rango del sistema operativo cuando la tabla confirma que todas las
-ventanas del rango están enlazadas; los rangos no confirmados siguen el camino de compromiso y validación normal.
-Esta ruta evita repetir consultas caras de memoria sin cambiar el tamaño del heap ni asumir que cualquier rango es
-seguro.
+Una ventana se importa la primera vez que la GPU la necesita: vértices e índices leídos en su sitio, constantes que
+escribió un shader y los buffers de almacenamiento de los shaders con memoria global (los punteros de las tablas de c0).
+Se enlaza antes del envío de esa lista. Hasta la 0.7.1 se importaba todo lo que el juego hubiera tocado (texturas,
+archivos y sonido incluidos) y no se soltaba nunca: 2106 MiB de los 3937 que una Iris Xe con 8 GB de RAM comparte con
+Windows, y al cuarto de hora Windows retiraba la GPU (#1644). Con la memoria de vídeo por encima del 85 % del presupuesto
+se sueltan primero las ventanas sin usar en 600 frames (`vk_gmem_sparse_trim`), antes que ninguna textura, y se vuelven a
+importar al usarse. Si una importación falla, los vértices, índices y constantes de esa lista se copian.
 
 La prioridad Vulkan de memoria es independiente del heap sparse y está desactivada por defecto. Para probar la
 política de prioridad del driver en imágenes y en el heap denso importado, iniciar con

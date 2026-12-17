@@ -800,6 +800,9 @@ SITES = [
     Site('game_shrine_buffer', 'code', '52820000 72a03c00 52800102 94000000/fc000000 aa0003e1 f901eaa0 f941dea0 52a03c02', 1),
     Site('game_shrine_heap', 'code', '8b080121 f940014a/ffc003ff 91004156 a901d7f6 94000000/fc000000 f900ae60 '
          'b4000000/ff00001f', 0),
+    # ... and TextureHandle's second try at a texture that found no room in that pool: mov w0, #1 / ret, empty in the
+    # game (the words after it are the next function's start)
+    Site('texture_retry', 'code', '52800020 d65f03c0 a9bd7bfd f9000bf5 a9024ff4 910003fd 39406008 9104c015', 0),
     # ... and the smaller heaps the HD texture pack's own emulator patch (for 1.6.0) also enlarges: UiHeap (28 MB, or
     # 27 MB in the mode the branch before it picks), Havok's HavokMainHeap (45 MB), PhysicsSystem (0x24000: mov w0,
     # #0x4000 / movk w0, #2, lsl #16), PhysicsTempDefault / PhysicsTempLow (384 / 192 KB), GameDataWork (4 MB, in
@@ -947,6 +950,7 @@ OPTIONAL_GROUPS = [
     ('game_save_buffer',),
     ('game_shrine_buffer', 'game_shrine_heap'),  # (both or neither: the heap is the buffer's whole size)
     ('game_resource_s', 'game_resource_l', 'game_starter_pack', 'game_starter_pack_title'),  # (StarterPackMgr grows inside ForResourceL)
+    ('texture_retry',),  # (a model texture that found no room once: without it, missing until its model loads again)
     ('game_ui_heap', 'game_ui_heap_b'),
     ('game_havok_heap', 'game_physics_system', 'game_physics_temp', 'game_physics_temp_low'),
     ('game_gamedata_work',),
@@ -1238,6 +1242,7 @@ KNOWN = {
         'game_save_buffer': 0x700112b228,
         'game_shrine_buffer': 0x700156087c,
         'game_shrine_heap': 0x7000d0389c,
+        'texture_retry': 0x700131ed0c,
         'game_ui_heap': 0x7000e612ec,
         'game_ui_heap_b': 0x7000e61348,
         'game_havok_heap': 0x700156dfc8,

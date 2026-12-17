@@ -392,6 +392,10 @@ const char *uc_launcher_installed(const char *dir, const char *up, bool (*has)(c
     return strstr(low, "/recomp library/") ? "RecompLauncher" : NULL;
 }
 
+bool uc_launcher_updates(const char *launcher, const char *version) {
+    return launcher && !(!strcmp(launcher, "RecompLauncher") && uc_version_nightly(version));
+}
+
 bool uc_path_inside(const char *exe, const char *appdir) {
     size_t n = strlen(appdir);
     while (n > 1 && appdir[n - 1] == '/') n--;  // ("/tmp/.mount_x/" and "/tmp/.mount_x" are the same folder)

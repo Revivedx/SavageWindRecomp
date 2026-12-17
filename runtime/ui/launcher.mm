@@ -95,6 +95,8 @@ bool vk_imgui_backend_init(void);
 void vk_imgui_backend_shutdown(void);
 uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);
 void rec_drain(void);  // (runtime/nvn/vulkan/record.c)
+void rec_queue_lock(void);
+void rec_queue_unlock(void);
 #endif
 }
 #ifdef SW_METAL
@@ -465,6 +467,11 @@ static void find_game(const std::string &dir, int depth, std::string &exefs, std
     // (an ExeFS has only files: one holding a copy of the RomFS as well was taken for the RomFS, "exefs" sorting before
     // "romfs", and setup said the DLC was merged into the game's romfs folder while romfs/ was fine, #1594)
     if (file_exists(dir + "/main") && file_exists(dir + "/main.npdm")) {
+        // (a folder named romfs with the ExeFS's files in it too, beside the ExeFS found before it: the RomFS, #1767)
+        size_t sl = dir.find_last_of("/\\");
+        std::string n = sl == std::string::npos ? dir : dir.substr(sl + 1);
+        for (auto &ch : n) ch = (char)tolower((unsigned char)ch);
+        if (!exefs.empty() && romfs.empty() && n == "romfs" && file_exists(dir + "/System/Version.txt")) { romfs = dir; return; }
         if (exefs.empty()) exefs = dir;
         if (file_exists(dir + "/System/Version.txt"))
             fprintf(stderr, "[launcher] %s holds RomFS files as well (System/Version.txt): they are not the game's RomFS\n",
@@ -2915,7 +2922,9 @@ extern "C" void boot_splash_draw(void *cmd, uint32_t w, uint32_t h, float alpha)
     uint64_t now = SDL_GetTicksNS();
     io.DeltaTime = g_boot_last && now > g_boot_last ? (float)((now - g_boot_last) / 1e9) : 1.0f / 60;
     g_boot_last = now;
+    rec_queue_lock();  // (its first one uploads the fonts on the queue the recorder thread submits and presents on)
     ImGui_ImplVulkan_NewFrame();
+    rec_queue_unlock();
     ImGui::NewFrame();
     ImVec2 ds = io.DisplaySize;
     float s = ds.y / 720.0f;  // (the start screen's layout scale)

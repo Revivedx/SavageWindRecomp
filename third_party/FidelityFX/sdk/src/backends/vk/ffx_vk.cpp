@@ -406,6 +406,11 @@ uint32_t findMemoryTypeIndex(VkPhysicalDevice physicalDevice, VkMemoryRequiremen
     for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
         if ((memRequirements.memoryTypeBits & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags & requestedProperties)) {
 
+            // Savage Wind: not AMD's uncached types. Its drivers list them last, so they were the ones chosen here where
+            // allowed: slower, and not for a device without deviceCoherentMemory (#1610; fsr_api.cpp: the same for AMD's DLL)
+            if (memProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD)
+                continue;
+
             // if just device-local memory is requested, make sure this is the invisible heap to prevent over-subscribing the local heap
             if (requestedProperties == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT && (memProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
                 continue;
@@ -2476,7 +2481,9 @@ FfxErrorCode CreateResourceVK(
         uploadDesc.initialState = FFX_RESOURCE_STATE_GENERIC_READ;
         uploadDesc.initData = createResourceDescription->initData;
 
-        backendInterface->fpCreateResource(backendInterface, &uploadDesc, effectContextId, &copySrc);
+        // Savage Wind: its result was ignored, and the copy then read a buffer that was not made (out of memory: #1749)
+        const FfxErrorCode uploadError = backendInterface->fpCreateResource(backendInterface, &uploadDesc, effectContextId, &copySrc);
+        if (uploadError != FFX_OK) return uploadError;
 
         // setup the upload job
         FfxGpuJobDescription copyJob  = { FFX_GPU_JOB_COPY, L"Resource Initialization Copy" };

@@ -1525,6 +1525,28 @@ def _game_shrine_heap(gen, a):
 # (runtime/kernel.c rt_game_texture_pool; nothing without it).
 
 
+# TextureHandle's second try at a texture that found no room in that pool (1.9.0 0x700131ed0c). The game comes here every
+# 2 seconds with each such texture, its archive loaded again, and the function is empty (mov w0, #1 / ret): the texture
+# stayed out with room for it, and after 60 seconds the game asked for a "panic" blood moon to load everything again
+# (#1762). runtime/texture_retry.c loads it, with these functions of the game (their first two instructions are checked).
+
+_TEXTURE_RETRY_USES = {
+    0x700131ea78: (0xd10103ff, 0xa9027bfd),  # TextureHandle: the load into the pool
+    0x700131e890: (0xa9be7bfd, 0xf9000bf3),  # ... and its end
+    0x7001329524: (0xaa0003e8, 0xf9401800),  # tells a user of the handle that its texture has loaded
+    0x7000eaff08: (0x91008000, 0x141bc185),  # a lock
+    0x7000eaff18: (0x91008000, 0x141bc185),  # ... let go
+}
+
+
+def _texture_retry(gen, a):
+    assert (_word(gen, a), _word(gen, a + 4)) == (0x52800020, 0xd65f03c0), hex(_word(gen, a))
+    for fn, words in _TEXTURE_RETRY_USES.items():
+        assert (_word(gen, fn), _word(gen, fn + 4)) == words, hex(fn)
+    return ('{ extern uint32_t rt_texture_retry(Cpu *); c->x[0] = rt_texture_retry(c); }'
+            f'  /* {a:#x}: mov w0, #1 */')
+
+
 # The smaller heaps the HD texture pack's own emulator patch also enlarges (UI, Havok physics, game data, save area):
 # the pack's sizes with game_memory_mb, the game's own without it (runtime/kernel.c rt_game_heap_pick).
 
@@ -2341,6 +2363,7 @@ PATCHES = {
     'game_save_buffer': _game_save_buffer,
     'game_shrine_buffer': _game_shrine_buffer,
     'game_shrine_heap': _game_shrine_heap,
+    'texture_retry': _texture_retry,
     'game_ui_heap': _game_heap_pick(0x52a03800, 0, 0x1c00000, 0x3600000),        # mov w0, #0x1c00000
     'game_ui_heap_b': _game_heap_pick(0x52a03600, 0, 0x1b00000, 0x3600000),      # mov w0, #0x1b00000
     'game_havok_heap': _game_heap_pick(0x52a05a03, 3, 0x2d00000, 0x3780000),     # mov w3, #0x2d00000

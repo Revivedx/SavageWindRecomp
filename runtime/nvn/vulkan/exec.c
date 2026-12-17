@@ -40,6 +40,7 @@
 #include "xess.h"
 #include "../output_scale.h"
 #include "record.h"
+#include "dummy_depth.h"
 #include "../renderer.h"
 #include "../../settings.h"
 #include "../../color_grade.h"
@@ -821,6 +822,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     if (wait)
         wt[nwt++] = (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = wait,
                                              .stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT};
+    vk_gmem_sparse_submit();
     if (gmem_sparse_bind_seq)
         wt[nwt++] = (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
                                              .semaphore = gmem_sparse_timeline,
@@ -913,8 +915,15 @@ uint64_t renderer_fence_seq(void) {
 // (SAVAGEWIND_VK_GMEM_BDA=0/1 turns it off or on). AMD's driver (26.10, RX 9070 XT) lost the device seconds into every
 // boot with one 3 GB binding and gsnap's shaders, a "read invalid" GPU page fault (#331): it ran with both bindings
 // under 2 GB, with gsnap off, or with gsnap copying in every pass, so the in-place read of GLD, not the copies.
+// NVIDIA's Windows drivers up to the 592 branch - the last one of the GTX 900 and 10 series is 582 - allocate at most
+// 4094 MB at once (maxMemoryAllocationSize). They take a bigger import without an error, but cut its size to 32 bits:
+// of a 6 GB heap (More memory for HD textures) 2 GB were mapped, and the GPU faulted as the title screen first drew
+// from the rest (#1748: a GTX 1080 and a GTX 1080 Ti on 582.78; the 595 branch and later have no limit, and the same
+// heap works there). With one, the heap is two imports, each no bigger than the game's own heap, and two bindings split
+// where they meet. SAVAGEWIND_VK_GMEM_SPLIT=2: so on any device with such a heap (tests).
 void vk_translator_setup(void) {
-    VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceMaintenance3Properties m3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
+    VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, .pNext = &m3};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv};
     vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
     const char *split = getenv("SAVAGEWIND_VK_GMEM_SPLIT"), *bda = getenv("SAVAGEWIND_VK_GMEM_BDA");
@@ -929,14 +938,25 @@ void vk_translator_setup(void) {
     // the first gigabyte of one binding, and the game's vertex data there came out broken - the beach sand, the
     // pinwheels spinning wild, holes where water meets a waterfall (#1307)
     bool over = HEAP_MAX > lim;
-    bool past = lim < GMEM_SPLIT || HEAP_MAX - GMEM_SPLIT > lim;
+#ifdef _WIN32
+    gmem_two_imports = drv.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY && HEAP_MAX > m3.maxMemoryAllocationSize;
+    if (gmem_two_imports) LOG("[vk] the game's memory (%llu MB) is past what this driver allocates at once (%llu MB): two imports\n",
+                              (unsigned long long)(HEAP_MAX >> 20), (unsigned long long)(m3.maxMemoryAllocationSize >> 20));
+#endif
+    if (split && atoi(split) == 2) gmem_two_imports = HEAP_MAX > GMEM_SPLIT_IMPORT;
+    maxwell_gmem_split_at = gmem_two_imports ? GMEM_SPLIT_IMPORT : GMEM_SPLIT;
+    bool past = lim < maxwell_gmem_split_at || HEAP_MAX - maxwell_gmem_split_at > lim;
+    // (two imports have no one address. No heap for the shaders, SAVAGEWIND_VK_NO_GMEM, has none either: by address they
+    // read nothing then, the HUD's copies included, and every text was invisible, #1748; a binding reads the copies)
+    bool no_gmem = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL;
+    if (gmem_two_imports || no_gmem) can_bda = false;
     maxwell_gmem_bda = can_bda && (bda ? atoi(bda) != 0 : (drv.driverID == VK_DRIVER_ID_MESA_TURNIP || over) && past);
     maxwell_gmem_bda64 = bda && atoi(bda) == 2;  // (=2: the addresses worked out in 64 bits, as before #1579)
-    if (bda && atoi(bda) && !can_bda) LOG("[vk] SAVAGEWIND_VK_GMEM_BDA=1: the driver lacks bufferDeviceAddress or shaderInt64\n");
+    if (bda && atoi(bda) && !can_bda) LOG("[vk] SAVAGEWIND_VK_GMEM_BDA=1: no one address to read the game's memory by here, or the driver lacks bufferDeviceAddress or shaderInt64\n");
     if (over && past && !maxwell_gmem_bda) LOG("[vk] the game's memory (%llu MB) is past what the shaders can read here\n",
                                               (unsigned long long)(HEAP_MAX >> 20));
     maxwell_gmem_split = maxwell_gmem_bda ? false : split ? atoi(split) != 0 : (g_vk.is_mali && HEAP_MAX > g_vk.props.limits.maxStorageBufferRange) ||
-                                                    drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || over;
+                                                    drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || over || gmem_two_imports;
     maxwell_gmem_snap = gsnap_mode() != 0;
     // (the heap window too, from here on: translate_program and the precompile set it before translating, but the
     // pre-warm's loads of cached translations read the variant before any translation - with 0+0 there, the global
@@ -3175,6 +3195,7 @@ static void begin_pass(void) {
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {minw, minh}}, .layerCount = 1,
                           .colorAttachmentCount = ps.ncolor, .pColorAttachments = ca,
                           .pDepthAttachment = has_d ? &da : NULL, .pStencilAttachment = has_s ? &sa : NULL};
+    if (g_vk.dummy_depth && dummy_depth_pass(&ri)) vk_dummy_depth(cb, &ri, &da, ps.samples);  // (here: the targets' samples)
     rec_CmdBeginRendering(cb, &ri);
     ps.open = true;
     key_gen++;  // (the pass's formats are in the pipeline key)
@@ -10791,8 +10812,14 @@ static int cam_best(uint32_t w, uint32_t h);
 static bool scene_camera_and_depth(uint32_t w, uint32_t h, TexBackend **out_db, float inv_proj[16], float *out_near,
                                    float *out_far);
 
+static _Atomic int xess_failed;  // (xess_run: XeSS is not used again this run)
+
 static void scene_post(Prog *pr, CmdRec *r) {
     scene_up.t = NULL;
+    if (g_settings.upscaler == UPSCALE_XESS && atomic_load(&xess_failed)) {
+        g_settings.upscaler = upscaler_available(UPSCALE_FSR3) ? UPSCALE_FSR3 : UPSCALE_FSR1;
+        LOG("[xess] failed: FSR %s instead\n", g_settings.upscaler == UPSCALE_FSR3 ? "3" : "1");
+    }
     NvnTexture *taa_t = NULL;
     TexBackend *taa = NULL;  // (TAA's output for the scene taa_t: what FSR 1 and CAS start from)
     if (mvec_enabled() && mvec_scene_view(pr, r, &taa_t, &taa)) return;
@@ -11871,7 +11898,6 @@ static void fsr3_run(void *arg) {
 // xess_dispatch opens and closes the layouts of its inputs around the library's own commands; nothing it does may be
 // queued from the recorder thread itself, so it takes that path when recorder.c says so.
 typedef struct { Fsr3Dispatch d; } XessJob;
-static _Atomic int xess_failed;
 static void xess_run(void *arg) {
     XessJob *j = arg;
     if (!xess_dispatch(&j->d)) atomic_store(&xess_failed, 1);
@@ -11929,33 +11955,19 @@ static TexBackend *fsr3_scene(VkCommandBuffer cb, TexBackend *b, uint32_t ow, ui
     static int last_api = -1;  // (another upscaler: its own history, from none)
     if (api != last_api) d.reset = true;
     last_api = api;
-    bool ok = false;
     if (xess) {
-        // XeSS through the recorder thread, as FSR 3 below (the library records into cb itself). A size change runs
-        // xessVKInit, which wants the device idle: that frame waits here (a resize, not every frame), and the library's
-        // own resources are made before the scene's commands go on.
+        // XeSS through the recorder thread, as FSR 3 below (the library records into cb itself). A new size or mode runs
+        // xessVKInit there, with the frames before it waited for (xess.cpp init_for).
         gp_mark(cb, "XeSS upscaler");
-        if (atomic_load(&xess_failed)) {
-            if (fsr3_available()) {  // (XeSS's first failure: the built-in FSR 3.1 from here on, its history starting over)
-                g_settings.upscaler = UPSCALE_FSR3;
-                d.reset = true;
-                gp_mark(cb, "FSR 3 upscaler (XeSS failed)");
-                ok = fsr3_dispatch(&d);
-            }
-            return ok ? out : NULL;
-        }
         static XessJob jobs[8];  // (the recorder is never 8 frames behind: a submission a frame waits for it)
         static unsigned nj;
-        // A new output size runs xessVKInit, which the API asks for with the device idle: that frame alone waits here
-        // (the recorder drained first, so what it has of this frame is recorded). Not every frame: the cost would be
-        // the whole point of the recorder-thread dispatch, lost.
-        if (xess_output_changed(&d)) {
-            rec_drain();
-            vkDeviceWaitIdle(g_vk.dev);
-        }
         XessJob *j = &jobs[nj++ & 7];
         j->d = d;
+        j->d.color.view = post_view(b), j->d.motion.view = post_view(v), j->d.depth.view = post_view(dep);
+        j->d.reactive.view = post_view(rea), j->d.output.view = post_view(out);
+        ck_mark(cb, "XeSS", w, h, 0, 0, 0, 0);  // (a loss in its work: this mark begun, the next not, as DLSS's)
         rec_custom(xess_run, j);
+        ck_mark(cb, "after XeSS", w, h, 0, 0, 0, 0);
         last = frame;
         vk_dyn_forget();  // (XeSS's own pipelines and sets were bound)
         vk_full_barrier(cb);
@@ -11972,7 +11984,9 @@ static TexBackend *fsr3_scene(VkCommandBuffer cb, TexBackend *b, uint32_t ow, ui
     static unsigned nj;
     FsrJob *j = &jobs[nj++ & 7];
     j->d = d, j->api = api;
+    ck_mark(cb, "FSR", w, h, 0, 0, 0, 0);
     rec_custom(fsr3_run, j);
+    ck_mark(cb, "after FSR", w, h, 0, 0, 0, 0);
     gp_mark(cb, api == 4 ? "after FSR 4" : "after FSR 3");
     last = frame;
     vk_dyn_forget();  // (FSR's own pipelines and sets were bound)

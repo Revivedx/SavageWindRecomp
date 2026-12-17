@@ -26,7 +26,7 @@ typedef struct {
 #define F(k, lo, hi) {#k, &g_settings.k, FLOAT, lo, hi, NULL}
 static const Setting settings[] = {
     B(fullscreen), I(window_w, 0, 16384, NULL), I(window_h, 0, 16384, NULL),
-    I(upscaler, 0, UPSCALE_COUNT - 1, "off|metalfx|fsr1|fsr3|dlss|fsr4"),
+    I(upscaler, 0, UPSCALE_COUNT - 1, "off|metalfx|fsr1|fsr3|dlss|fsr4|xess"),
     I(upscale_quality, 0, UPQ_COUNT - 1, "ultra_quality|quality|balanced|performance|ultra_performance|native|dynamic"),
     I(antialias, 0, AA_TAA, "off|smaa|taa"), B(game_fxaa), B(wet_fix), B(rt), B(rt_shadows), B(rt_reflections), B(rt_offscreen), I(rt_samples, 0, 3, NULL), I(rt_distance, 0, 2, "near|medium|far"), B(rt_opaque), B(rt_indirect), I(rt_resolution, 0, 1, "half|full"),
     I(stars, 0, STARS_COUNT - 1, "original|bright|brighter|brightest"),
@@ -118,8 +118,9 @@ static void emit(const Setting *s, ControlReply *r) {
     if (s->kind == FLOAT) { control_field_num(r, s->key, *(float *)s->value); return; }
     int v = *(int *)s->value;
     const char *name = s->names;
+    for (int i = 0; name && i < v; i++)
+        if ((name = strchr(name, '|'))) name++;  // (no name for it in the list: its number, below)
     if (name && v >= 0 && v <= s->max) {
-        for (int i = 0; i < v; i++) name = strchr(name, '|') + 1;
         size_t n = strcspn(name, "|");
         char buf[64];
         memcpy(buf, name, n); buf[n] = 0;

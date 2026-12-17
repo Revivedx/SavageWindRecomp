@@ -15,6 +15,7 @@ typedef struct {
     VkImage image;
     VkFormat format;
     uint32_t width, height;
+    VkImageView view;  // (XeSS only: the others make their own)
 } Fsr3Image;
 
 typedef struct {

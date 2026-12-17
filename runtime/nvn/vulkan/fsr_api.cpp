@@ -1,6 +1,7 @@
 // AMD's FSR API: FSR 4 and AMD's FSR 3.1 through the FSR SDK 2.4.0's signed DLLs (fsr_api.h)
 #include "perfmon.h"
 #include "fsr_api.h"
+#include "fsr_passes.h"
 
 #include <atomic>
 #include <stdio.h>
@@ -113,19 +114,29 @@ static void layout(VkCommandBuffer cb, VkImage image, VkImageLayout from, VkImag
 // buffers (robustBufferAccess, VK_EXT_pipeline_robustness), the inputs handed over in the layout AMD's manual asks for,
 // and both. Twice over, then as usual. SAVAGEWIND_FSR4_VARIANT=0-3: that one, all the time. =2: as usual only, on a device
 // made without those bounds checks at all (device.c), for AMD's Windows driver, which has no pipeline robustness.
+// =3: each pass by itself (fsr_passes.h), on a device with every feature AMD's sample turns on (device.c): as usual, and
+// with its shaders at 32 and at 64 lanes (those AMD's library asks no wave size for).
 // Each line also says the GPU's clock and power meanwhile: a GPU at a third of its clock takes three times as long.
 #define FSR4_TEST_FRAMES 400
 #define FSR4_TEST_SKIP 100  // (after a switch: a context made again, its history, the GPU's clock)
 #define FSR4_TEST_RING 8
 extern "C" bool vk_pipeline_robustness(void);  // (device.c)
-enum { VAR_NO_ROBUST = 1, VAR_READ_LAYOUT = 2 };
+enum { VAR_NO_ROBUST = 1, VAR_READ_LAYOUT = 2, VAR_WAVE32 = 4, VAR_WAVE64 = 8 };
 static int variant, ctx_variant;
 static int norobust_pipes;
-static const char *const variant_name[4] = {"as usual", "no bounds checks", "read-only layouts", "no bounds checks, read-only layouts"};
+static const char *variant_name(void) {
+    static const char *const n[4] = {"as usual", "no bounds checks", "read-only layouts", "no bounds checks, read-only layouts"};
+    return variant == VAR_WAVE32 ? "32 lanes" : variant == VAR_WAVE64 ? "64 lanes" : n[variant & 3];
+}
+static int variant_next(void) {  // (0 again after the last one)
+    if (!fsr_passes_on()) return (variant + 1) & 3;
+    if (!variant && fsr_passes_wave_ok(32)) return VAR_WAVE32;
+    return variant != VAR_WAVE64 && fsr_passes_wave_ok(64) ? VAR_WAVE64 : 0;
+}
 
 static VkResult VKAPI_PTR compute_pipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci,
                                             const VkAllocationCallbacks *a, VkPipeline *out) {
-    if (!(variant & VAR_NO_ROBUST) || !vk_pipeline_robustness() || n > 8) return vkCreateComputePipelines(dev, cache, n, ci, a, out);
+    if (!(variant & VAR_NO_ROBUST) || !vk_pipeline_robustness() || n > 8) return fsr_passes_pipelines(dev, cache, n, ci, a, out);
     VkComputePipelineCreateInfo c[8];
     VkPipelineRobustnessCreateInfoEXT r[8];
     for (uint32_t i = 0; i < n; i++) {
@@ -164,6 +175,7 @@ static void test_begin(const Fsr3Dispatch *d) {  // (before the context is looke
             tm.on = p.limits.timestampComputeAndGraphics && vkCreateQueryPool(d->dev, &q, nullptr, &tm.pool) == VK_SUCCESS;
             LOG("[fsr-test] GPU time of AMD's upscaler: %s, pipelines without bounds checks %s\n", tm.on ? "on" : "no timestamps here",
                 tm.device ? "only (the whole device's are off)" : vk_pipeline_robustness() ? "possible" : "not possible here");
+            if (tm.on && fsr_passes_on()) fsr_passes_init(d->dev, d->phys, tm.ns);
         }
     }
     if (!tm.on) return;
@@ -187,13 +199,14 @@ static void test_begin(const Fsr3Dispatch *d) {  // (before the context is looke
         int n = tm.sensed ? tm.sensed : 1;
         LOG("[fsr-test] %ux%u -> %ux%u, %s: %.2f ms on the GPU (%.2f to %.2f, %d frames), GPU at %.0f MHz, %.0f W\n",
             d->color.width, d->color.height, d->output.width, d->output.height,
-            tm.device ? "no bounds checks on the device" : variant_name[variant], tm.count ? tm.sum / tm.count : 0, tm.lo, tm.hi,
+            tm.device ? "no bounds checks on the device" : variant_name(), tm.count ? tm.sum / tm.count : 0, tm.lo, tm.hi,
             tm.count, tm.mhz / n, tm.watts / n);
+        fsr_passes_report(variant_name(), !tm.round);
         tm.frames = tm.count = tm.sensed = 0, tm.sum = tm.mhz = tm.watts = 0;
         if (tm.device) {
             if (++tm.round == 4) LOG("[fsr-test] done: you can close the game\n");
         } else if (!tm.done && !getenv("SAVAGEWIND_FSR4_VARIANT")) {
-            variant = (variant + 1) & 3;
+            variant = variant_next();
             if (!variant && ++tm.round == 2) tm.done = true, LOG("[fsr-test] done: you can close the game\n");
         }
     }
@@ -206,11 +219,79 @@ static void test_mark(VkCommandBuffer cb, int which) {
     tm.used[tm.slot] = true;
 }
 
+// The memory the DLL asks for. It carries on without some of it: refused the 64 bytes of one of its small host buffers it
+// still reports a good context, and the next dispatch loses the device (tested; perhaps how #1749 ended in AMD's driver).
+// A context made with an allocation that failed is not used (make_context).
+static int alloc_failed;
+static VkResult VKAPI_PTR allocate_memory(VkDevice dev, const VkMemoryAllocateInfo *ai, const VkAllocationCallbacks *a,
+                                          VkDeviceMemory *out) {
+    VkResult r = vkAllocateMemory(dev, ai, a, out);
+    if (r != VK_SUCCESS && alloc_failed++ < 8)
+        LOG("[fsr] AMD's library got no memory: %llu bytes of type %u: error %d\n", (unsigned long long)ai->allocationSize,
+            ai->memoryTypeIndex, (int)r);
+    if (r == VK_SUCCESS) fsr_passes_memory(ai);
+    return r;
+}
+
+// AMD's drivers list their video memory again as "device coherent, uncached" types, after the normal ones (RX 6600:
+// types 4 and 12). For a GPU-only image or buffer the DLL takes the last type offered (tested with such a list), so where
+// the driver offers these, FSR's own images go into uncached memory: slow for the GPU (perhaps #1610), and not to be
+// allocated by a device without deviceCoherentMemory. They are left out of what the DLL is told, as VMA leaves them
+// out for the game's own memory (ffx_vk.cpp findMemoryTypeIndex: the same for the built-in FSR 3.1 and frame generation).
+static uint32_t uncached_types;  // (a bit for each: fsr_api_probe)
+static void cached_only(VkMemoryRequirements *r) {
+    uint32_t left = r->memoryTypeBits & ~uncached_types;
+    if (left == r->memoryTypeBits || !left) return;
+    static bool logged;
+    if (!logged) LOG("[fsr] AMD's library is not offered uncached video memory (types %#x of %#x)\n",
+                     r->memoryTypeBits & uncached_types, r->memoryTypeBits);
+    logged = true;
+    r->memoryTypeBits = left;
+}
+static PFN_vkGetImageMemoryRequirements image_req;
+static PFN_vkGetBufferMemoryRequirements buffer_req;
+static PFN_vkGetImageMemoryRequirements2 image_req2;
+static PFN_vkGetBufferMemoryRequirements2 buffer_req2;
+static PFN_vkGetDeviceImageMemoryRequirements device_image_req;
+static PFN_vkGetDeviceBufferMemoryRequirements device_buffer_req;
+static void VKAPI_PTR image_reqs(VkDevice dev, VkImage i, VkMemoryRequirements *r) { image_req(dev, i, r), cached_only(r); }
+static void VKAPI_PTR buffer_reqs(VkDevice dev, VkBuffer b, VkMemoryRequirements *r) { buffer_req(dev, b, r), cached_only(r); }
+static void VKAPI_PTR image_reqs2(VkDevice dev, const VkImageMemoryRequirementsInfo2 *i, VkMemoryRequirements2 *r) {
+    image_req2(dev, i, r), cached_only(&r->memoryRequirements);
+}
+static void VKAPI_PTR buffer_reqs2(VkDevice dev, const VkBufferMemoryRequirementsInfo2 *i, VkMemoryRequirements2 *r) {
+    buffer_req2(dev, i, r), cached_only(&r->memoryRequirements);
+}
+static void VKAPI_PTR device_image_reqs(VkDevice dev, const VkDeviceImageMemoryRequirements *i, VkMemoryRequirements2 *r) {
+    device_image_req(dev, i, r), cached_only(&r->memoryRequirements);
+}
+static void VKAPI_PTR device_buffer_reqs(VkDevice dev, const VkDeviceBufferMemoryRequirements *i, VkMemoryRequirements2 *r) {
+    device_buffer_req(dev, i, r), cached_only(&r->memoryRequirements);
+}
+// name's function f, or ours around it
+static PFN_vkVoidFunction memory_reqs(const char *name, PFN_vkVoidFunction f) {
+#define REQ(fn, real, ours)                                                     \
+    if (!strcmp(name, fn) || !strcmp(name, fn "KHR")) {                         \
+        real = (decltype(real))f;                                               \
+        return (PFN_vkVoidFunction)ours;                                        \
+    }
+    REQ("vkGetImageMemoryRequirements", image_req, image_reqs)
+    REQ("vkGetBufferMemoryRequirements", buffer_req, buffer_reqs)
+    REQ("vkGetImageMemoryRequirements2", image_req2, image_reqs2)
+    REQ("vkGetBufferMemoryRequirements2", buffer_req2, buffer_reqs2)
+    REQ("vkGetDeviceImageMemoryRequirements", device_image_req, device_image_reqs)
+    REQ("vkGetDeviceBufferMemoryRequirements", device_buffer_req, device_buffer_reqs)
+#undef REQ
+    return f;
+}
+
 // The device functions handed to the DLL: an extension's KHR name this device was not made with is the core
 // function it was promoted to (as fsr3.cpp's backend wants)
 static PFN_vkVoidFunction VKAPI_PTR device_proc(VkDevice dev, const char *name) {
+    if (PFN_vkVoidFunction p = fsr_passes_proc(name)) return p;
     PFN_vkVoidFunction f = vkGetDeviceProcAddr(dev, name);
     if (f && !strcmp(name, "vkCreateComputePipelines")) return (PFN_vkVoidFunction)compute_pipelines;
+    if (f && !strcmp(name, "vkAllocateMemory")) return (PFN_vkVoidFunction)allocate_memory;
     size_t n = strlen(name);
     if (!f && n > 3 && n < 128 && !strcmp(name + n - 3, "KHR")) {
         char core[128];
@@ -218,7 +299,7 @@ static PFN_vkVoidFunction VKAPI_PTR device_proc(VkDevice dev, const char *name) 
         core[n - 3] = 0;
         f = vkGetDeviceProcAddr(dev, core);
     }
-    return f;
+    return f && uncached_types ? memory_reqs(name, f) : f;
 }
 static VkDeviceContext dev_ctx;
 
@@ -227,6 +308,10 @@ extern "C" void fsr_api_probe(VkDevice dev, VkPhysicalDevice phys) {
     VkPhysicalDeviceProperties p;
     vkGetPhysicalDeviceProperties(phys, &p);
     amd_gpu = p.vendorID == 0x1002;
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+    for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
+        if (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD) uncached_types |= 1u << i;
     dev_ctx = {dev, phys, device_proc};
     ffxQueryDescGetVersions q = {};
     q.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
@@ -419,13 +504,19 @@ static bool make_context(const Fsr3Dispatch *d, int major, uint32_t rw, uint32_t
     old_bd.vkDevice = d->dev, old_bd.vkPhysicalDevice = d->phys, old_bd.vkDeviceProcAddr = device_proc;
     (major != 4 ? ov.header.pNext : vd.header.pNext) = &old_bd.header;
 #endif
-    norobust_pipes = 0;
+    norobust_pipes = alloc_failed = 0;
+    fsr_passes_context(variant == VAR_WAVE32 ? 32 : variant == VAR_WAVE64 ? 64 : 0);
     vk_pipelines_enter();  // (it makes its pipelines: device.c cache_gate)
     ffxReturnCode_t e = create_context(&ctx, &cd.header, nullptr);
     vk_pipelines_leave();
     if (e != FFX_API_RETURN_OK) {
         LOG("[fsr] FSR %s context %ux%u -> %ux%u: error %u\n", ver_name[major], rw, rh, ow, oh, (unsigned)e);
         ctx = nullptr;
+        return false;
+    }
+    if (alloc_failed) {
+        LOG("[fsr] FSR %s context %ux%u -> %ux%u: made without all its memory, not used\n", ver_name[major], rw, rh, ow, oh);
+        fsr_api_destroy();
         return false;
     }
     ffxQueryGetProviderVersion pv = {};
@@ -490,8 +581,8 @@ extern "C" bool fsr_api_dispatch(const Fsr3Dispatch *d, int major) {
     // item-get or chest event (#1595). A larger frame makes it again at the larger of both sizes, so the two settle.
     // (fsr4-vk on Linux copies an unread scene format into an image of the context's size: that one keeps exact sizes)
     test_begin(d);
-    bool no_robust = (variant ^ ctx_variant) & VAR_NO_ROBUST;  // (other pipelines: the context made again)
-    bool fits = ctx && !no_robust && ctx_major == major && d->color.width <= ctx_rw && d->color.height <= ctx_rh &&
+    bool remake = (variant ^ ctx_variant) & ~VAR_READ_LAYOUT;  // (other pipelines: the context made again)
+    bool fits = ctx && !remake && ctx_major == major && d->color.width <= ctx_rw && d->color.height <= ctx_rh &&
                 d->output.width <= ctx_ow && d->output.height <= ctx_oh;
 #ifndef _WIN32
     if (fits && own_colour.image && (d->color.width != ctx_rw || d->color.height != ctx_rh)) fits = false;
@@ -580,7 +671,9 @@ extern "C" bool fsr_api_dispatch(const Fsr3Dispatch *d, int major) {
     if (debug_view()) dd.flags |= FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW;
     vk_gpuprof_mark(d->cb, major == 4 ? "AMD FSR 4 upscale" : "AMD FSR API upscale");  // (SAVAGEWIND_GPUPROF_AT)
     test_mark(d->cb, 0);
+    fsr_passes_begin(d->cb, tm.frames > FSR4_TEST_SKIP);
     ffxReturnCode_t e = dispatch(&ctx, &dd.header);
+    fsr_passes_end();
     test_mark(d->cb, 1);
 #ifdef _WIN32
     if (rl) for (VkImage im : in) layout(d->cb, im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);

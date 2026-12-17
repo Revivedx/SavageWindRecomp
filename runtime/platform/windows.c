@@ -35,29 +35,8 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 // does not fault: such buffers must be inside committed regions.
 static uint64_t g_lo, g_hi;
 #define COMMIT_CHUNK 0x10000ull
-#define SPARSE_HEAP_MAX_PAGES (0x0190000000ull / COMMIT_CHUNK)  // (the heap at its largest: HEAP_MAX_LARGEST, rt.h)
-#define SPARSE_HEAP_BITMAP_WORDS ((SPARSE_HEAP_MAX_PAGES + 63) / 64)
-static atomic_uint_fast64_t guest_commit_gen;  // (counted after the pages are noted: who sees the new count sees them)
-static uint64_t sparse_heap_base, sparse_heap_size;
-static atomic_uint_fast64_t sparse_heap_pages[SPARSE_HEAP_BITMAP_WORDS];
 static bool sparse_heap_enabled;
 static bool sparse_heap_configured;
-
-static void sparse_heap_note_commit(uint64_t addr, uint64_t size) {
-    if (!size || addr >= sparse_heap_base + sparse_heap_size ||
-        (addr < sparse_heap_base && size <= sparse_heap_base - addr)) return;
-    uint64_t end = addr + size;
-    if (end < addr || end > sparse_heap_base + sparse_heap_size) end = sparse_heap_base + sparse_heap_size;
-    uint64_t first = (addr < sparse_heap_base ? 0 : addr - sparse_heap_base) / COMMIT_CHUNK;
-    uint64_t last = (end - sparse_heap_base + COMMIT_CHUNK - 1) / COMMIT_CHUNK;
-    for (uint64_t page = first; page < last && page < SPARSE_HEAP_MAX_PAGES; page++)
-        atomic_fetch_or_explicit(&sparse_heap_pages[page / 64], 1ull << (page % 64), memory_order_relaxed);
-}
-
-static void sparse_heap_clear_pages(void) {
-    for (size_t i = 0; i < SPARSE_HEAP_BITMAP_WORDS; i++)
-        atomic_store_explicit(&sparse_heap_pages[i], 0, memory_order_relaxed);
-}
 
 static bool guest_page_allows_access(DWORD protect, ULONG_PTR access) {
     if (protect & PAGE_GUARD) return false;
@@ -94,8 +73,6 @@ static bool lazy_commit(uint64_t a, ULONG_PTR access) {
         if (mi.State == MEM_RESERVE) {
             uint64_t base = a & ~(COMMIT_CHUNK - 1);
             if (VirtualAlloc((void *)(uintptr_t)base, COMMIT_CHUNK, MEM_COMMIT, PAGE_READWRITE)) {
-                sparse_heap_note_commit(base, COMMIT_CHUNK);
-                atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_release);
                 handled = true;
             } else if (VirtualQuery((void *)(uintptr_t)a, &mi, sizeof mi) && mi.State == MEM_COMMIT) {
                 handled = guest_page_allows_access(mi.Protect, access);
@@ -186,13 +163,7 @@ int plat_any_written(uint64_t addr, uint64_t size) {
 
 // Decommit everything: the range stays reserved, and pages come back zeroed when committed again (lazily).
 bool plat_reset_guest(uint64_t lo, uint64_t hi) {
-    bool ok = VirtualFree((void *)(uintptr_t)lo, hi - lo, MEM_DECOMMIT) != 0;
-    if (ok) {
-        atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_relaxed);
-        if (lo < sparse_heap_base + sparse_heap_size && hi > sparse_heap_base)
-            sparse_heap_clear_pages();
-    }
-    return ok;
+    return VirtualFree((void *)(uintptr_t)lo, hi - lo, MEM_DECOMMIT) != 0;
 }
 
 void plat_commit(uint64_t addr, uint64_t size) {
@@ -201,25 +172,6 @@ void plat_commit(uint64_t addr, uint64_t size) {
     if (!VirtualAlloc((void *)(uintptr_t)a, e - a, MEM_COMMIT, PAGE_READWRITE))
         fprintf(stderr, "[plat] commit %llx+%llx failed (%lu)\n", (unsigned long long)addr,
                 (unsigned long long)size, GetLastError());
-    else {
-        sparse_heap_note_commit(a, e - a);
-        atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_release);
-    }
-}
-
-uint64_t plat_guest_commit_generation(void) {
-    return atomic_load_explicit(&guest_commit_gen, memory_order_acquire);
-}
-
-void plat_guest_sparse_heap_range(uint64_t base, uint64_t size) {
-    sparse_heap_base = base;
-    sparse_heap_size = size;
-    sparse_heap_clear_pages();
-}
-
-uint64_t plat_guest_sparse_heap_committed_word(uint64_t word) {
-    if (word >= SPARSE_HEAP_BITMAP_WORDS) return 0;
-    return atomic_load_explicit(&sparse_heap_pages[word], memory_order_relaxed);
 }
 
 bool plat_guest_commit_sparse_range(uint64_t addr, uint64_t size) {
@@ -241,8 +193,6 @@ bool plat_guest_commit_sparse_range(uint64_t addr, uint64_t size) {
                 (unsigned long long)addr, (unsigned long long)size, GetLastError());
         return false;
     }
-    sparse_heap_note_commit(begin, end - begin);
-    atomic_fetch_add_explicit(&guest_commit_gen, 1, memory_order_release);
     return true;
 }
 
@@ -646,17 +596,36 @@ const char *plat_symbol(uint64_t pc, uint64_t *offset) {
 
 const char *rt_host_fn_name(uint64_t pc, uint64_t *offset);  // runtime/dispatch.c
 
+static void print_frame(int i, uint64_t pc) {
+    uint64_t off = 0;
+    const char *s = plat_symbol(pc, &off);
+    if (!s) s = rt_host_fn_name(pc, &off);
+    if (s) fprintf(stderr, "  #%-2d %016llx %s+%llx\n", i, (unsigned long long)pc, s, (unsigned long long)off);
+    else fprintf(stderr, "  #%-2d %016llx savagewind+%llx\n", i, (unsigned long long)pc,
+                 (unsigned long long)(pc - (uint64_t)(uintptr_t)GetModuleHandleA(NULL)));
+}
+
+static const CONTEXT *g_bad_call;  // (unhandled_filter) a call to an address in no module
+
 void plat_print_backtrace(void) {
     void *bt[64];
     USHORT n = RtlCaptureStackBackTrace(0, 64, bt, NULL);
-    uint64_t exe = (uint64_t)(uintptr_t)GetModuleHandleA(NULL);
-    for (int i = 0; i < n; i++) {
-        uint64_t pc = (uint64_t)(uintptr_t)bt[i], off = 0;
-        const char *s = plat_symbol(pc, &off);
-        if (!s) s = rt_host_fn_name(pc, &off);
-        if (s) fprintf(stderr, "  #%-2d %016llx %s+%llx\n", i, (unsigned long long)pc, s, (unsigned long long)off);
-        else fprintf(stderr, "  #%-2d %016llx savagewind+%llx\n", i, (unsigned long long)pc,
-                     (unsigned long long)(pc - exe));
+    for (int i = 0; i < n; i++) print_frame(i, (uint64_t)(uintptr_t)bt[i]);
+    if (!g_bad_call) return;
+    // The walk above ends at that address, which has no unwind data: from its return address on, on top of the stack,
+    // it is the function that made the call and its callers (#1735: only amdvlk64.dll was known, not what called it)
+    CONTEXT c = *g_bad_call;
+    ULONG_PTR lo, hi;
+    GetCurrentThreadStackLimits(&lo, &hi);
+    fprintf(stderr, "called from:\n");
+    for (int i = n; i < n + 48 && c.Rsp >= lo && c.Rsp + 8 <= hi; i++) {
+        if (i == n) c.Rip = *(uint64_t *)(uintptr_t)c.Rsp, c.Rsp += 8;
+        DWORD64 base, frame;
+        void *data;
+        PRUNTIME_FUNCTION f = c.Rip ? RtlLookupFunctionEntry(c.Rip, &base, NULL) : NULL;
+        if (!f) break;
+        print_frame(i, c.Rip);
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, f, &c, &data, &frame, NULL);
     }
 }
 
@@ -683,6 +652,10 @@ static LONG WINAPI unhandled_filter(EXCEPTION_POINTERS *ep) {
     MEMORY_BASIC_INFORMATION mi;
     if (VirtualQuery((void *)(uintptr_t)ep->ContextRecord->Rsp, &mi, sizeof mi) && mi.State == MEM_COMMIT)
         lr = *(uint64_t *)(uintptr_t)ep->ContextRecord->Rsp;
+    HMODULE m;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCSTR)(uintptr_t)ep->ContextRecord->Rip, &m))
+        g_bad_call = ep->ContextRecord;
     rt_fault_report(what, fa, ep->ContextRecord->Rip, lr);
 }
 

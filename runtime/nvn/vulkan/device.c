@@ -36,6 +36,7 @@
 #include "record.h"
 #include "vk13.h"
 #include "cache_gate.h"
+#include "dummy_depth.h"
 #include "fsr_api.h"
 #include "xess.h"
 #include "../output_scale.h"
@@ -410,7 +411,8 @@ static void pick_device(void) {
 #endif
 #ifdef _WIN32
     // Intel's last Windows drivers for its older integrated GPUs (API 1.3.215: UHD 620, UHD 10th gen) read 0x298 in
-    // vkCmdBeginRendering at a 192x192 R16 terrain target (#596, #622). Off there as a likely cause, not a confirmed one.
+    // vkCmdBeginRendering at a 192x192 R16 terrain target (#596, #622). Off there as a likely cause: it was not (the
+    // crash came without them too; dummy_depth.h has the cause, #1554), left as it was, not measured there.
     if (g_vk.props.vendorID == 0x8086 && lean_default && g_vk.props.apiVersion <= VK_MAKE_API_VERSION(0, 1, 3, 215))
         lean_default = 0;
 #endif
@@ -661,6 +663,33 @@ bool vk_shader_fp16(void) { return g_vk.fp16; }
 static bool pipeline_robustness;
 bool vk_pipeline_robustness(void) { return pipeline_robustness; }  // (VK_EXT_pipeline_robustness on: fsr_api.cpp)
 
+// Intel XeSS's chain of the device features it wants (theirs, or NULL) joined to the game's (ours: a feature structure at
+// least). A chain holds one structure of a kind, and XeSS's has the Vulkan 1.0, 1.2 and 1.3 ones, as the game's: with both
+// in it, it was up to the driver which set counted (the validation layer reports it). Theirs go into ours, the features the
+// device has (have); a structure ours lacks goes to its end.
+static void add_features(VkBaseOutStructure *ours, VkBaseOutStructure *theirs, const VkBaseOutStructure *have) {
+    for (VkBaseOutStructure *next; theirs; theirs = next) {
+        next = theirs->pNext;
+        VkStructureType t = theirs->sType;
+        VkBaseOutStructure *o = ours;
+        while (o->sType != t && o->pNext) o = o->pNext;
+        if (o->sType != t) {
+            o->pNext = theirs;
+            theirs->pNext = NULL;
+            continue;
+        }
+        const VkBaseOutStructure *h = have;
+        while (h && h->sType != t) h = h->pNext;
+        size_t n = t == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2            ? sizeof(VkPhysicalDeviceFeatures2)
+                   : t == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES ? sizeof(VkPhysicalDeviceVulkan11Features)
+                   : t == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES ? sizeof(VkPhysicalDeviceVulkan12Features)
+                   : t == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES ? sizeof(VkPhysicalDeviceVulkan13Features)
+                                                                                : 0;
+        for (size_t i = sizeof *o / sizeof(VkBool32); i < n / sizeof(VkBool32); i++)
+            if (((VkBool32 *)theirs)[i] && h && ((const VkBool32 *)h)[i]) ((VkBool32 *)o)[i] = VK_TRUE;
+    }
+}
+
 static void create_device(void) {
 #ifdef _WIN32
     VkPhysicalDeviceIDProperties id = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
@@ -849,6 +878,10 @@ static void create_device(void) {
         if (g_vk.cache_lock) LOG("[vk] pipeline cache copies wait for the pipelines being made (Intel, #1587)\n");
         // (testing, #1554: Intel's legacy driver, API 1.3.215, faults in vkCmdBeginRendering on the terrain's 192x192 R16
         //  pass; SAVAGEWIND_VK_RENDER_LOCK=1: no pipeline is being made on another thread while a pass begins)
+        // (the cause was another one, dummy_depth.h; SAVAGEWIND_VK_DUMMY_DEPTH=0 / 1 forces that fix off or on)
+        e = getenv("SAVAGEWIND_VK_DUMMY_DEPTH");
+        g_vk.dummy_depth = dummy_depth_wanted(drv.driverID, g_vk.props.apiVersion, e);
+        if (g_vk.dummy_depth) LOG("[vk] passes without a depth target get a dummy one%s\n", e && *e ? "" : " (Intel's legacy driver, #1554)");
         g_vk.render_lock = getenv("SAVAGEWIND_VK_RENDER_LOCK") && atoi(getenv("SAVAGEWIND_VK_RENDER_LOCK"));
         if (g_vk.render_lock) LOG("[vk] passes begin with no pipeline being made (SAVAGEWIND_VK_RENDER_LOCK)\n");
         e = getenv("SAVAGEWIND_VK_SERIAL_PIPELINES");
@@ -860,11 +893,11 @@ static void create_device(void) {
         // wrong from unoptimized SPIR-V (#359): its fragment shaders go through spirv-opt (spirv.c).
         // SAVAGEWIND_VK_OPT_FS=0 / 1 forces it off or on.
         const char *e = getenv("SAVAGEWIND_VK_OPT_FS");
-        bool sc = g_vk.amd_proprietary && !strstr(drv.driverInfo, "LLPC");
-        bool on = e && *e ? atoi(e) != 0 : sc;
+        g_vk.amd_sc = g_vk.amd_proprietary && !strstr(drv.driverInfo, "LLPC");
+        bool on = e && *e ? atoi(e) != 0 : g_vk.amd_sc;
         vk_spirv_optimize_fragments(on);
-        if (on || sc)
-            LOG("[vk] fragment shaders optimized (spirv-opt): %s\n", on ? sc ? "on, AMD's own shader compiler" : "on" : "off");
+        if (on || g_vk.amd_sc)
+            LOG("[vk] fragment shaders optimized (spirv-opt): %s\n", on ? g_vk.amd_sc ? "on, AMD's own shader compiler" : "on" : "off");
     }
     {   // (for bug reports: the driver's version, and whether ASTC textures reach the GPU as they are or decoded)
         VkFormatProperties ap;
@@ -1168,15 +1201,6 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, .pipelineExecutableInfo = VK_TRUE,
         .pNext = next_feature};
     if (g_vk.shader_stats) next_feature = &pe_on;
-    // (Intel XeSS's feature chain last: the library patched its own structures onto it; its fields reach the device
-    // whichever end of the chain they hang on, but its pointer is only valid when the library asked for features)
-    if (xess_dev_reqs && xess_features) {
-        // (walk to the end of the library's chain and attach ours, so both are seen: ours is the chain head)
-        void *tail = xess_features;
-        for (VkBaseOutStructure *s = (VkBaseOutStructure *)tail; s->pNext; s = s->pNext) tail = s->pNext;
-        ((VkBaseOutStructure *)tail)->pNext = next_feature;
-        next_feature = xess_features;
-    }
     VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = next_feature};
     // Ray tracing (raytrace.c, SAVAGEWIND_RT=1): acceleration structures and ray queries, where the device has them
     VkPhysicalDeviceAccelerationStructureFeaturesKHR as_on = {
@@ -1240,6 +1264,18 @@ static void create_device(void) {
     if (getenv("SAVAGEWIND_FSR4_TEST") && atoi(getenv("SAVAGEWIND_FSR4_TEST")) == 2) {  // (fsr_api.cpp's test, #1610)
         b->robustBufferAccess = VK_FALSE;
         LOG("[vk] bounds checks on buffers off (SAVAGEWIND_FSR4_TEST=2)\n");
+    }
+    if (getenv("SAVAGEWIND_FSR4_TEST") && atoi(getenv("SAVAGEWIND_FSR4_TEST")) == 3 && fsr_api_present()) {
+        // (what AMD's own sample turns on for its library, off on this device otherwise)
+        b->shaderStorageImageWriteWithoutFormat = h->shaderStorageImageWriteWithoutFormat;
+        b->shaderStorageImageReadWithoutFormat = h->shaderStorageImageReadWithoutFormat;
+        b->shaderImageGatherExtended = h->shaderImageGatherExtended;
+        f12.vulkanMemoryModel = f12_have.vulkanMemoryModel;
+        f12.vulkanMemoryModelDeviceScope = f12_have.vulkanMemoryModelDeviceScope;
+        f12.shaderSubgroupExtendedTypes = f12_have.shaderSubgroupExtendedTypes;
+        f12.shaderStorageBufferArrayNonUniformIndexing = f12_have.shaderStorageBufferArrayNonUniformIndexing;
+        f12.descriptorBindingPartiallyBound = f12_have.descriptorBindingPartiallyBound;
+        LOG("[vk] the features of AMD's sample that the game does without: on (SAVAGEWIND_FSR4_TEST=3)\n");
     }
     b->shaderClipDistance = h->shaderClipDistance;
     b->sparseBinding = g_vk.sparse_buffer && g_vk.sparse_queue;
@@ -1414,6 +1450,7 @@ static void create_device(void) {
         }
         n_ext = k;
     }
+    add_features((VkBaseOutStructure *)&f, xess_features, (const VkBaseOutStructure *)&have2);
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f, .queueCreateInfoCount = 1,
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VK_CHECK(vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev));
@@ -4640,7 +4677,38 @@ static void pipe_create_leave(void) {
 void vk_pipelines_enter(void) { if (g_vk.cache_lock || g_vk.render_lock) cache_gate_enter(&cache_gate); }
 void vk_pipelines_leave(void) { if (g_vk.cache_lock || g_vk.render_lock) cache_gate_leave(&cache_gate); }
 
+// (GPU thread) One image for each sample count, as large as the largest pass so far
+void vk_dummy_depth(VkCommandBuffer cb, VkRenderingInfo *ri, VkRenderingAttachmentInfo *at, uint32_t samples) {
+    static struct { VkImage img; VmaAllocation mem; VkImageView view; uint32_t w, h; } dummy[7];
+    int k = 0;
+    while (k < 6 && (1u << k) < samples) k++;
+    uint32_t w = (uint32_t)ri->renderArea.offset.x + ri->renderArea.extent.width;
+    uint32_t h = (uint32_t)ri->renderArea.offset.y + ri->renderArea.extent.height;
+    if (w > dummy[k].w || h > dummy[k].h) {
+        if (dummy[k].img) {
+            vk_defer_view(dummy[k].view);
+            vk_defer_image(dummy[k].img, dummy[k].mem);
+        }
+        if (w > dummy[k].w) dummy[k].w = w;
+        if (h > dummy[k].h) dummy[k].h = h;
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                                .format = DUMMY_DEPTH_FORMAT, .extent = {dummy[k].w, dummy[k].h, 1}, .mipLevels = 1, .arrayLayers = 1,
+                                .samples = (VkSampleCountFlagBits)(1u << k), .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &dummy[k].img, &dummy[k].mem, NULL));
+        VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = dummy[k].img,
+                                    .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = DUMMY_DEPTH_FORMAT,
+                                    .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1}};
+        VK_CHECK(vkCreateImageView(g_vk.dev, &vi, NULL, &dummy[k].view));
+        vk_image_init_layout(cb, dummy[k].img, VK_IMAGE_ASPECT_DEPTH_BIT);
+    }
+    *at = dummy_depth_attachment(dummy[k].view);
+    ri->pDepthAttachment = at;
+}
+
 VkResult vk_create_graphics_pipelines(VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, VkPipeline *out) {
+    if (g_vk.dummy_depth) for (uint32_t i = 0; i < n; i++) dummy_depth_pipeline(&ci[i]);
     vk_pipelines_enter();
     if (g_vk.pipeline_limit) pipe_create_enter();
     VkResult r = vkCreateGraphicsPipelines(g_vk.dev, cache, n, ci, NULL, out);

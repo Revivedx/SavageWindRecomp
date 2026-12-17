@@ -1152,9 +1152,6 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             #ifdef _WIN32
             bool eager = !plat_guest_sparse_heap_enabled();
 
-            if (plat_guest_sparse_heap_enabled())
-                plat_guest_sparse_heap_range(HEAP_BASE, size);
-
             LOG("[kernel] guest heap backing: %s commit (sparse opt-in %s)\n",
                 eager ? "eager" : "lazy",
                 eager ? "off" : "on");

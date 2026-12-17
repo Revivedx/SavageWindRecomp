@@ -29,13 +29,10 @@ void plat_decommit(uint64_t addr, uint64_t size);
 bool plat_committed_range(uint64_t addr, uint64_t end, uint64_t *a, uint64_t *e);
 // In-place reboot: every page of [lo, hi) back to zero (and unbacked), the window still claimed.
 bool plat_reset_guest(uint64_t lo, uint64_t hi);
-// Vulkan sparse guest-heap backing: report committed 64 KiB pages in a reserved guest range.
+// Vulkan sparse guest-heap backing: the heap's pages commit as they are touched, 64 KiB at a time.
 bool plat_guest_sparse_heap_enabled(void);
 #ifdef _WIN32
-uint64_t plat_guest_commit_generation(void);
 void plat_guest_sparse_heap_configure(bool auto_on);  // (auto_on: what sparse_heap = auto picks for this GPU)
-void plat_guest_sparse_heap_range(uint64_t base, uint64_t size);
-uint64_t plat_guest_sparse_heap_committed_word(uint64_t word);
 bool plat_guest_commit_sparse_range(uint64_t addr, uint64_t size);
 #endif
 enum { PLAT_PROT_NONE = 0, PLAT_PROT_READ = 1, PLAT_PROT_RW = 3 };

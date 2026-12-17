@@ -213,6 +213,12 @@ SPIRV_ID := $(shell cat $(SPIRV_SRCS) | (shasum -a 256 2>/dev/null || sha256sum)
 ifeq ($(SPIRV_ID),66b660b010ff1109)
 SPIRV_ID := 689d452ed68adf16
 endif
+# The same for translate.c and shader.h: where the two bindings of the game's memory meet is a variable now (#1748). Where
+# it has another value the translations record a variant of their own (maxwell_translation_variant); every other device's
+# are the same text as before, so the shaders players have built stay good.
+ifeq ($(TRANSLATOR_ID),7cd1ae0566e64c19)
+TRANSLATOR_ID := 16eae4533ae9ef34
+endif
 SHADER_IDS := $(B)/inc/shader_ids.h
 # (compared with cat and test, not cmp: MSYS2 has no diffutils unless installed, and a rewrite at every make would
 # recompile the translator each time)
@@ -590,6 +596,16 @@ test-blood-moon: $(B)/test_blood_moon
 
 .PHONY: test-blood-moon
 
+# A model texture that found no room in the texture pool, loaded on the second try (#1762)
+$(B)/test_texture_retry: tools/test_texture_retry.c runtime/texture_retry.c
+	@mkdir -p $(B)
+	$(CC) -O1 -g -Wall $(OSFLAGS) -Iruntime -o $@ tools/test_texture_retry.c
+
+test-texture-retry: $(B)/test_texture_retry
+	$(B)/test_texture_retry
+
+.PHONY: test-texture-retry
+
 # Per-action bindings (docs/ACTIONS.md): the answers to the game's hold / pressed queries, menus, shared keys, capture and
 # savagewind.ini, then the patch the hook is written with (no game files)
 $(B)/test_actions: tools/test_actions.c runtime/hle/bindings.c runtime/input_bind.h runtime/settings.h
@@ -914,6 +930,7 @@ test-control: $(B)/test_control
 	env -u SAVAGEWIND_CONTROL -u SAVAGEWIND_DEV $(B)/test_control
 	env -u SAVAGEWIND_CONTROL SAVAGEWIND_DEV=1 $(B)/test_control dev
 	env -u SAVAGEWIND_CONTROL -u SAVAGEWIND_DEV SAVAGEWIND_COMPANION=47977 $(B)/test_control companion
+	$(firstword $(PY) python3) tools/test_setting_names.py $(CC)
 
 .PHONY: test-control
 
@@ -1003,6 +1020,16 @@ test-cache-gate: $(B)/test_cache_gate
 	$(B)/test_cache_gate
 
 .PHONY: test-cache-gate
+
+# Intel's legacy driver: passes without a depth target get a dummy one, and their pipelines its format (#1554)
+$(B)/test_dummy_depth: tests/test_dummy_depth.c runtime/nvn/vulkan/dummy_depth.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-dummy-depth: $(B)/test_dummy_depth
+	$(B)/test_dummy_depth
+
+.PHONY: test-dummy-depth
 
 # The translations and the SPIR-V in one file each (runtime/nvn/vulkan/cache_pack.c): reopened, damaged, cut short (#1502)
 $(B)/test_cache_pack: tests/test_cache_pack.c runtime/nvn/vulkan/cache_pack.c runtime/nvn/vulkan/cache_pack.h
