@@ -1744,6 +1744,8 @@ T("Started from the pause menu, the benchmark runs once you close it.", "หา�
 T("Waiting", "กำลังรอ")
 T("The benchmark doesn't start.", "การทดสอบประสิทธิภาพจะไม่เริ่ม")
 T("Camera sweep", "แพนกล้องอัตโนมัติ")
+T("Show benchmark overlay", "แสดงโอเวอร์เลย์เบนช์มาร์ก")
+T("Display the live progress and frametime window in the top-right corner while the benchmark runs.", "แสดงหน้าต่างความคืบหน้าและเวลาเฟรมแบบเรียลไทม์ที่มุมขวาบนระหว่างการทดสอบประสิทธิภาพ")
 T("Gently pans the camera during measurement to stress streaming and LODs instead of holding a fixed view.", "หมุนกล้องอย่างนุ่มนวลระหว่างวัดผลเพื่อทดสอบการสตรีมและ LOD แทนการมองมุมคงที่")
 T("Baseline comparison", "เปรียบเทียบค่าอ้างอิง (A/B)")
 T("Update baseline", "อัปเดตค่าอ้างอิง")

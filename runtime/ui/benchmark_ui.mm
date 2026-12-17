@@ -16,6 +16,8 @@ extern "C" {
 #include "../framepace.h"
 }
 
+static bool g_show_overlay = true;
+
 namespace {
 
 // A results card, its height from the font: a fixed 64 px left the value cut off and the card scrollable at some
@@ -197,6 +199,9 @@ void bench_ui_tab(bool *want_close) {
         opt_toggle(tr("Camera sweep"), &camera_pan, false,
                    tr("Gently pans the camera during measurement to stress streaming and LODs instead of holding a fixed view."));
     }
+
+    opt_toggle(tr("Show benchmark overlay"), &g_show_overlay, true,
+               tr("Display the live progress and frametime window in the top-right corner while the benchmark runs."));
 
     bool active = snap.phase >= BENCH_TELEPORTING && snap.phase <= BENCH_RESTORING;
     bool waiting = bench_waiting_for_play();
@@ -384,6 +389,7 @@ void bench_ui_tab(bool *want_close) {
 
 void bench_ui_overlay(float display_w, float display_h, float scale) {
     (void)display_h;
+    if (!g_show_overlay) return;
     BenchSnapshot snap;
     bench_snapshot(&snap);
     if (snap.phase < BENCH_TELEPORTING || snap.phase > BENCH_RESTORING) return;

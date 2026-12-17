@@ -1744,6 +1744,8 @@ T("Started from the pause menu, the benchmark runs once you close it.", "ポー�
 T("Waiting", "待機中")
 T("The benchmark doesn't start.", "ベンチマークを開始しません。")
 T("Camera sweep", "カメラパン")
+T("Show benchmark overlay", "ベンチマークのオーバーレイを表示")
+T("Display the live progress and frametime window in the top-right corner while the benchmark runs.", "ベンチマーク実行中に右上に進行状況とフレーム時間のウィンドウを表示します。")
 T("Gently pans the camera during measurement to stress streaming and LODs instead of holding a fixed view.", "固定視点ではなく計測中にカメラをゆっくり動かし、ストリーミングやLODに負荷をかけます。")
 T("Baseline comparison", "ベースライン比較 (A/B)")
 T("Update baseline", "ベースラインを更新")

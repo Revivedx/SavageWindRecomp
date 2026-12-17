@@ -1743,6 +1743,8 @@ T("Started from the pause menu, the benchmark runs once you close it.", "אם מ
 T("Waiting", "ממתין")
 T("The benchmark doesn't start.", "מבחן הביצועים לא יתחיל.")
 T("Camera sweep", "סיבוב מצלמה")
+T("Show benchmark overlay", "הצג שכבת-על של מדד הביצועים")
+T("Display the live progress and frametime window in the top-right corner while the benchmark runs.", "מציג בפינה הימנית העליונה חלון עם ההתקדמות וזמני הפריימים בזמן אמת במהלך הבדיקה.")
 T("Gently pans the camera during measurement to stress streaming and LODs instead of holding a fixed view.", "מזיז בעדינות את המצלמה בזמן המדידה כדי לבדוק טעינה ו-LOD במקום מבט קבוע.")
 T("Baseline comparison", "השוואת בסיס (A/B)")
 T("Update baseline", "עדכן בסיס")

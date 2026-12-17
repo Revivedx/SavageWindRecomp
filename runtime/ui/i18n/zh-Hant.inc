@@ -1744,6 +1744,8 @@ T("Started from the pause menu, the benchmark runs once you close it.", "在暫�
 T("Waiting", "等待中")
 T("The benchmark doesn't start.", "不啟動基準測試。")
 T("Camera sweep", "鏡頭掃視")
+T("Show benchmark overlay", "顯示基準測試浮窗")
+T("Display the live progress and frametime window in the top-right corner while the benchmark runs.", "在執行基準測試期間於右上角顯示即時進度與影格時間視窗。")
 T("Gently pans the camera during measurement to stress streaming and LODs instead of holding a fixed view.", "在測量期間緩慢平移鏡頭，以測試資源串流與 LOD，而非固定視角。")
 T("Baseline comparison", "基準對比 (A/B)")
 T("Update baseline", "更新基準")

@@ -1744,6 +1744,8 @@ T("Started from the pause menu, the benchmark runs once you close it.", "Gestart
 T("Waiting", "Wacht")
 T("The benchmark doesn't start.", "De benchmark start niet.")
 T("Camera sweep", "Camerabeweging")
+T("Show benchmark overlay", "Benchmark-overlay tonen")
+T("Display the live progress and frametime window in the top-right corner while the benchmark runs.", "Toont tijdens de benchmark rechtsboven het venster met live voortgang en frametijden.")
 T("Gently pans the camera during measurement to stress streaming and LODs instead of holding a fixed view.", "Draait de camera zachtjes tijdens de meting om streaming en LODs te belasten in plaats van een vast beeld.")
 T("Baseline comparison", "Referentievergelijking (A/B)")
 T("Update baseline", "Referentie bijwerken")

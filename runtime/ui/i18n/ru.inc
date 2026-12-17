@@ -1748,6 +1748,8 @@ T("Started from the pause menu, the benchmark runs once you close it.", "Есл�
 T("Waiting", "Ожидание")
 T("The benchmark doesn't start.", "Тест не запустится.")
 T("Camera sweep", "Плавный поворот камеры")
+T("Show benchmark overlay", "Показывать оверлей бенчмарка")
+T("Display the live progress and frametime window in the top-right corner while the benchmark runs.", "Отображает окно прогресса и времени кадра в правом верхнем углу во время тестирования.")
 T("Gently pans the camera during measurement to stress streaming and LODs instead of holding a fixed view.", "Плавно поворачивает камеру во время замера для нагрузки на стриминг и LOD вместо статичного вида.")
 T("Baseline comparison", "Сравнение A/B")
 T("Update baseline", "Обновить эталон")

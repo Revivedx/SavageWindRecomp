@@ -1744,6 +1744,8 @@ T("Started from the pause menu, the benchmark runs once you close it.", "일시�
 T("Waiting", "대기 중")
 T("The benchmark doesn't start.", "벤치마크를 시작하지 않습니다.")
 T("Camera sweep", "카메라 회전")
+T("Show benchmark overlay", "벤치마크 오버레이 표시")
+T("Display the live progress and frametime window in the top-right corner while the benchmark runs.", "벤치마크가 실행되는 동안 오른쪽 상단에 실시간 진행 상황과 프레임 시간 창을 표시합니다.")
 T("Gently pans the camera during measurement to stress streaming and LODs instead of holding a fixed view.", "고정 시점 대신 측정 중 카메라를 부드럽게 회전해 스트리밍과 LOD 부하를 시험합니다.")
 T("Baseline comparison", "기준 비교 (A/B)")
 T("Update baseline", "기준 업데이트")
