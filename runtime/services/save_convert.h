@@ -15,6 +15,8 @@
 #include <stdint.h>
 #include <time.h>
 
+#define STAMPS_FILE "savagewind_stamps.bin"  // next to a slot's game_data.sav: the map stamps past those the save holds
+
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -45,6 +45,7 @@
 #include "../perfcount.h"
 #include "../platform.h"
 #include "../game_place.h"
+#include "../map_stamps.h"
 
 #define FS_PATH_NOT_FOUND MAKE_RESULT(2, 1)
 #define FS_PATH_EXISTS MAKE_RESULT(2, 2)
@@ -2437,6 +2438,11 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         // stopped every game thread of that core, the main one too, and with it the frame (#1580)
         kernel_host_work_begin();
         uint64_t ft0 = plat_now_ns();
+#ifdef _WIN32
+        // (the heap's pages commit as they are touched: a mod's file, or any from one romfs.bin, read into pages nothing had
+        // touched yet failed and the game got zeros)
+        if (plat_guest_sparse_heap_enabled()) plat_commit(b->addr, size);
+#endif
         guest_os_write_begin(b->addr, size);  // (opt tex_track: pread into read-only pages fails)
         ssize_t n = romfs_read(m, (uint8_t *)(uintptr_t)b->addr, size, off);
         guest_os_write_end();
@@ -2743,8 +2749,10 @@ typedef struct { int fd; char path[1100]; uint8_t *patched; uint64_t patched_siz
 // read the save now, as played - before the game may load it back (after Ganon's end it does at once)
 static void save_written(const char *path) {
     size_t n = strlen(path);
-    if (n >= 13 && !strcmp(path + n - 13, "game_data.sav")) ach_game_wrote(path);
-    else if (n >= 11 && !strcmp(path + n - 11, "caption.sav") && n < 1100) {
+    if (n >= 13 && !strcmp(path + n - 13, "game_data.sav")) {
+        ach_game_wrote(path);
+        map_stamps_save_written(path);
+    } else if (n >= 11 && !strcmp(path + n - 11, "caption.sav") && n < 1100) {
         char g[1100];
         snprintf(g, sizeof g, "%.*sgame_data.sav", (int)(n - 11), path);
         if (!access(g, F_OK)) ach_game_wrote(g);
@@ -3096,6 +3104,12 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
                 free(f->patched);
                 f->patched = NULL;
             }
+        }
+        if (pl >= 13 && !strcmp(p + pl - 13, "game_data.sav") && !(mode & 2)) {
+            char from[1300] = "";  // (a manual checkpoint's folder: save_convert.c sc_history_read)
+            if (f->patched && fs->save_history)
+                snprintf(from, sizeof from, "%s-manual-history/%s", sp_session_save_dir(), history_play.id);
+            map_stamps_save_read(p, f->patched, f->patched_size, *from ? from : NULL);
         }
         Service *fsvc = service_new("IFile", file, f);
         fsvc->on_close = file_close;

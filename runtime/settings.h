@@ -139,6 +139,7 @@ typedef struct {
     int sharpening;      // AMD CAS sharpening of the 3D image, 0 (off) .. 10 (100%) (vulkan/exec.c scene_post)
     int frame_gen;       // FG_*: frame generation, a frame made between each two the game draws
     int frame_gen_mult;  // FG_MULT_MIN..FG_MULT_MAX: frames on screen for each drawn (DLSS's multi frame generation)
+    int fg_base_fps;     // 0: Automatic (target / (1 + fg)), else max internal game FPS while frame generation is on
     int reflex;          // REFLEX_*: NVIDIA Reflex, Off by default (it can cost smoothness, most with frame generation)
     float volume;        // master volume, 1 = 100%
     int audio_output;    // AUDIO_OUT_*: Stereo, Surround 5.1, or 3D Headphones
@@ -168,10 +169,12 @@ typedef struct {
     bool disable_keyboard;     // Controls: ignore keyboard gameplay inputs for controller-only play (hle/input.c)
     int gpu;             // Vulkan adapter index from the startup log; -1: automatic (restart required)
     bool quick_replace_chests;  // native full-inventory replacement when opening chests (1.9.0)
+    bool equip_armor_sets;     // offer Equip Set in the armor inventory
     bool quick_replace_ground;  // native full-inventory replacement for loose/ground equipment (1.9.0)
     int day_cycle_length; // multiple of the original 24-minute day/night cycle
     int rain_frequency, storm_frequency;  // FORECAST_*
     int rain_intensity;                   // RAIN_*
+    bool show_durability;  // equipment durability numbers in the inventory and Quick Replace (pc_cursor.c); a key hides them
     bool quick_drop;      // native dropping from the quick equipment selector
     bool quick_sort;      // native sorting in the quick equipment selector
     bool menu_wrap;      // the game's menus wrap around: past the last button to the first (runtime/menu_wrap.c)
@@ -186,6 +189,7 @@ typedef struct {
     bool manual_reward_claim;  // claim unlocked achievement rewards manually from the Achievements tab (achievements_rewards.c)
     bool achievement_rewards; // Options > Gameplay > Achievement rewards: some achievements reward the player.
     bool autosave_achievements; // Options > Gameplay > Autosave after an achievement (achievements_autosave.c, #1275)
+    bool ach_pause_on_cheats;   // Options > Gameplay > Pause achievements when cheats are used (#1561)
     bool dpad_move;      // the d-pad (and arrow keys) also act as the left stick while it is at rest
     bool stick_cam_on;   // Controls > Controller camera speed: stick_cam_x and _y apply (off: the game's own speed)
     int stick_cam_x, stick_cam_y;  // the right stick's camera speed, left and right / up and down, percent of the game's
@@ -320,6 +324,7 @@ typedef struct {
                              // when it hits something (runtime/improved_horse.c, runtime/sure_footed.c)
     bool collectibles_map_koroks;   // Korok seeds not found yet on the game's map (runtime/collectibles_map.c)
     bool collectibles_map_shrines;  // shrines not found yet on the game's map (runtime/collectibles_map.c)
+    bool more_stamps;        // up to 99,999 stamps on the map instead of 100 (runtime/map_stamps.c)
     bool show_all_places;    // every shrine, tower, lab and stable on the map (runtime/place_display.c)
     bool map_clear_rate;     // the map's completion percentage before the game is cleared (runtime/assists.c)
     bool skip_travel_anim;  // fast travel without its two cutscenes (event_flow.c)
@@ -330,6 +335,7 @@ typedef struct {
     bool health_regen;       // Link's hearts slowly refill over time after taking damage (rupees.c rt_hearts_tick)
     bool show_health;        // show Link's numeric health on screen in play (menu.mm, rupees.c)
     bool enemy_hp_numbers;   // show the HP numbers the Champion's Tunic adds without wearing it (assists.c)
+    bool korok_sensor;       // offer undiscovered Koroks as a Sheikah Sensor target
     bool no_fall_damage;     // Link takes no fall damage (assists.c)
     int game_speed;          // gameplay speed percent (50..200, 100 = normal)
     bool one_hit_kill;       // whatever else takes damage loses all its life at once
@@ -402,6 +408,7 @@ bool settings_handheld(void);
 bool settings_steam_deck(void);
 bool settings_handheld_size(int *w, int *h);
 const char *settings_file(void);  // savagewind.ini, or SAVAGEWIND_SETTINGS
+#define FG_BASE_FPS_CHOICES {0, 30, 40, 45, 60, 72, 90, 120}
 #define WEAPON_WEAR_MIN 0    // (Accessibility > Weapon wear, percent: 0 = never wear out, as no_weapon_wear)
 #define WEAPON_WEAR_MAX 300
 #define WEATHER_COUNT 12  // (weather: 0 the game's, 1 no rain, 2 no thunderstorms, 3 + the game's weather type, held)

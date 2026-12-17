@@ -63,6 +63,18 @@ int main(int argc, char **argv) {
     r = gfc_check_sizes(d, "1.9.0", path, sizeof path, each, &found);
     CHECK(r == GFC_EXTRA && !strcmp(all, "4 romfs/a_mod.txt;4 romfs/my_mod.txt;"), "extra files by size: %d %s", r, all);
     remove(f);
+    // The ExeFS's files in romfs/ as well are left alone, at its root only (#1767)
+    static const char *const exe[] = {"main", "main.npdm", "rtld", "sdk", "subsdk0"};
+    for (int i = 0; i < 5; i++) snprintf(f, sizeof f, "%s/romfs/%s", root, exe[i]), put(f, "code");
+    snprintf(f, sizeof f, "%s/romfs/subsdk0x", root), put(f, "not the game's");
+    *all = 0, found = 0;
+    r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, each, &found);
+    CHECK(r == GFC_EXTRA && !strcmp(all, "4 romfs/my_mod.txt;4 romfs/subsdk0x;"), "ExeFS files in romfs: %d %s", r, all);
+    *all = 0, found = 0;
+    r = gfc_check_sizes(d, "1.9.0", path, sizeof path, each, &found);
+    CHECK(r == GFC_EXTRA && !strcmp(all, "4 romfs/my_mod.txt;4 romfs/subsdk0x;"), "ExeFS files by size: %d %s", r, all);
+    remove(f);
+    for (int i = 0; i < 5; i++) snprintf(f, sizeof f, "%s/romfs/%s", root, exe[i]), remove(f);
     snprintf(f, sizeof f, "%s/romfs/my_mod.txt", root), remove(f);
     snprintf(f, sizeof f, "%s/romfs/desktop.ini", root), remove(f);
 

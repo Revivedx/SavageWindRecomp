@@ -425,6 +425,10 @@ static void launcher_find(void) {
     if (cut && cut > up && cut[-1] != ':') *cut = 0;  // (none above a drive's or the disk's top)
     else up[0] = 0;
     g_launcher = uc_launcher_installed(dir, up, launcher_file, getenv("RECOMPLAUNCHER"));
+    if (g_launcher && !uc_launcher_updates(g_launcher, rt_version())) {
+        fprintf(stderr, "[update] installed by %s, which doesn't offer newer nightly builds: checking for them here\n", g_launcher);
+        g_launcher = NULL;
+    }
     if (g_launcher) fprintf(stderr, "[update] installed by %s, which updates it: no update checks of its own\n", g_launcher);
 }
 

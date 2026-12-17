@@ -246,8 +246,10 @@ bool vk_exec_cbuf_patch(int stage, int k, uint64_t addr, uint64_t size, VkDescri
 bool ubo_direct(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out);
 #ifdef _WIN32
 void vk_exec_gmem_stage_prepare(int stage, ShaderInfo *si);
+void vk_gmem_sparse_submit(void);  // (sparse heap) before a submission: the pieces its list uses bound
 #else
 static inline void vk_exec_gmem_stage_prepare(int stage, ShaderInfo *si) { (void)stage; (void)si; }
+static inline void vk_gmem_sparse_submit(void) {}
 #endif
 int vk_cpu_opts(void);
 VkSpan guest_copy(uint64_t addr, uint64_t size);
@@ -273,6 +275,7 @@ extern bool hc_all_stale;
 extern uint64_t gmem_size;
 extern bool gmem_sparse;
 extern VkBuffer gmem_buf;   // (opt set_reuse, exec_desc.c: the heap import a memo was made with)
+extern bool gmem_two_imports;  // (vk_translator_setup) the heap is imported in two pieces, split at maxwell_gmem_split_at
 extern bool gmem_mapped;
 extern int ubo_direct_on;
 extern VkSemaphore gmem_sparse_timeline;

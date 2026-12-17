@@ -46,7 +46,7 @@ void opt_indent(int step) { g_indent = g_indent + step < 0 ? 0 : g_indent + step
 static bool g_fold, g_collapsed, g_first_open;  // (g_fold: this page's sections fold, opt_fold_sections)
 static int g_section_n;
 static std::unordered_map<std::string, bool> g_section_open;
-bool opt_section_collapsed(void) { return g_collapsed; }
+bool opt_section_collapsed(void) { return g_collapsed || opt_collecting(); }
 void opt_fold_sections(bool first_open) { g_fold = true, g_first_open = first_open; }
 
 // the bar of main actions under the rows (opt_begin footer): kept for this page, drawn after opt_footer
@@ -57,7 +57,48 @@ static float g_col_w, g_col_h;
 static float footer_button_h(void) { return ImGui::GetFontSize() * 2.6f; }  // (as tall as a row)
 static float footer_gap(void) { return U(10); }
 
+// ---- the Search page: rows collected instead of drawn, and the row to go to
+static std::vector<OptFound> *g_collect;
+static std::string g_section_now, g_goto_label, g_goto_section;
+static int g_goto_frames;
+void opt_collect(std::vector<OptFound> *into) { g_collect = into, g_section_now.clear(); }
+bool opt_collecting(void) { return g_collect != NULL; }
+bool opt_collect_section(const char *title) {
+    g_section_now = title;
+    return g_collect != NULL;
+}
+bool opt_collect_row(const char *label, const char *desc) {
+    if (!g_collect) return false;
+    g_next_disabled = g_value_dim = false;
+    OptFound f;
+    f.label = label, f.desc = desc ? desc : "", f.section = g_section_now;
+    g_collect->push_back(f);
+    return true;
+}
+void opt_collect_hint(const char *text) {
+    if (g_collect && !g_collect->empty() && g_collect->back().desc.empty()) g_collect->back().desc = text;
+}
+void opt_goto(const char *label, const char *section) {
+    g_goto_label = label, g_goto_section = section, g_goto_frames = 20;
+}
+bool opt_goto_hit(const char *label) {
+    if (!g_goto_frames || g_collect || g_goto_label != label || g_goto_section != g_section_now) return false;
+    if (g_goto_frames > 2) g_goto_frames = 2;  // (once more: a page's first frame doesn't know its height yet)
+    return true;
+}
+void opt_goto_tick(void) {
+    if (g_goto_frames) g_goto_frames--;
+}
+static void goto_item(ImGuiID id) {
+    ImGui::SetFocusID(id, ImGui::GetCurrentWindow());
+    ImGui::SetNavCursorVisible(true);
+    ImGui::SetScrollHereY(0.35f);
+    g_take_first = g_take_restore = false;
+}
+
 void opt_begin(const char *id, float scale, bool footer) {
+    if (g_collect) return;
+    g_section_now.clear();
     g_scale = scale;
     g_footer = footer, g_in_footer = false;
     static std::string page;  // (another page: its first row's description, not the last page's)
@@ -100,12 +141,15 @@ void opt_begin(const char *id, float scale, bool footer) {
 }
 
 void opt_begin_inline(const char *id, float scale) {
+    if (g_collect) return;
+    g_section_now.clear();
     g_scale = scale;
     g_inline_rows = true;
     ImGui::PushID(id);
 }
 
 void opt_end_inline(void) {
+    if (g_collect) return;
     ImGui::PopID();
     g_inline_rows = false;
 }
@@ -115,6 +159,7 @@ void opt_end_inline(void) {
 // right) folds and unfolds it
 static void chevron(ImDrawList *dl, float x, float cy, int dir, float a, ImU32 c);
 void opt_section(const char *title) {
+    if (opt_collect_section(title)) return;
     g_collapsed = false;  // (the header itself always shows)
     if (!g_fold) {  // a plain header
         std::string t = tr_upper(tr(title));
@@ -130,6 +175,7 @@ void opt_section(const char *title) {
     std::string key = g_cur_page + "/" + title;
     auto it = g_section_open.find(key);
     bool open = it != g_section_open.end() ? it->second : g_first_open && g_section_n == 0;
+    if (g_goto_frames && g_goto_section == title) open = true;
     g_section_n++;
     std::string t = tr_upper(tr(title));
     bool first = ImGui::GetCursorPosY() <= ImGui::GetStyle().WindowPadding.y + 1;
@@ -195,6 +241,7 @@ static int g_order_move;
 static int row(const char *label, const std::string &value, bool changed, const char *desc, bool upper = true,
                bool arrows = false, bool drop = false, int toggle = -1, int order = -1) {
     (void)upper;  // (labels are shown as written, SWMM+'s way)
+    if (opt_collect_row(label, desc)) return 0;
     if (g_collapsed) {  // (a folded section's row: not drawn)
         g_next_disabled = g_value_dim = false;
         return 0;
@@ -218,6 +265,7 @@ static int row(const char *label, const std::string &value, bool changed, const 
         ImGui::SetNavCursorVisible(true);
         ImGui::SetScrollHereY(0);
     }
+    if (opt_goto_hit(label)) goto_item(item_id);
     bool off = g_next_disabled;  // (greyed out: still selectable, so its description shows, but it can't change)
     g_next_disabled = false;
     bool dim = off || g_value_dim;
@@ -386,7 +434,7 @@ bool opt_choice_item(const char *label, int *v, const char *const *names, int n,
 static bool list_row(const char *label, int *v, const char *const *names, int n, int def, const char *desc, bool *picked,
                      bool drop) {
     *picked = false;
-    if (g_collapsed) return false;
+    if (g_collapsed || opt_collect_row(label, desc)) return false;
     int cur = *v >= 0 && *v < n ? *v : 0;
     int step = row(label, tr(names[cur]), cur != def, desc, true, !drop, drop);
     *picked = false;
@@ -485,6 +533,7 @@ void opt_desc_image(unsigned long long tex, int w, int h) {
 bool opt_button(const char *label, const char *desc) { return row(label, "", false, desc) == 2; }
 
 bool opt_radio(const char *label, bool selected, const char *desc) {
+    if (opt_collect_row(label, desc)) return false;
     if (g_collapsed) return row(label, "", false, desc), false;
     bool off = g_next_disabled;
     bool chosen = row(label, "", false, desc) == 2;
@@ -512,7 +561,7 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
     ImGuiID &editing = g_text_editing;
     static int focus;        // frames left to give it the keyboard focus
     ImGuiID id = ImGui::GetID(label);
-    if (g_collapsed) return false;
+    if (g_collapsed || opt_collect_row(label, desc)) return false;
     if (editing != id) {
         if (row(label, buf[0] ? buf : (hint ? tr(hint) : ""), false, desc) == 2) editing = id, focus = 2;
         return false;
@@ -520,7 +569,7 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
     ImGui::PushID(label);
     ImGui::SetNextItemWidth(-1);
     if (focus > 0) ImGui::SetKeyboardFocusHere(), focus--;
-    bool done = ui_input_text("##text", buf, cap, ImGuiInputTextFlags_EnterReturnsTrue, hint, label);
+    bool done = ui_input_text("##text", buf, cap, ImGuiInputTextFlags_EnterReturnsTrue, hint ? tr(hint) : NULL, label);
     if (ImGui::IsItemFocused()) g_desc_focus = desc ? tr(desc) : "";
     if (done || ui_input_text_cancelled() || (focus == 0 && !ImGui::IsItemActive() && !osk_is_open())) editing = 0;
     ImGui::PopID();
@@ -535,6 +584,7 @@ static void rows_end(void) {
 }
 
 void opt_footer(int n) {
+    if (g_collect) return;
     if (!g_footer || g_in_footer) return;
     rows_end();
     g_in_footer = true, g_footer_n = n > 0 ? n : 1, g_footer_i = 0;
@@ -602,7 +652,7 @@ static bool button_at(const char *label, const char *value, const char *desc, in
 }
 
 bool opt_footer_button(const char *label, const char *value, const char *desc, int kind) {
-    if (!g_in_footer) return opt_action_button(label, value, desc, kind);  // (no bar on this page: in the rows)
+    if (g_collect || !g_in_footer) return opt_action_button(label, value, desc, kind);  // (no bar on this page: in the rows)
     float gap = footer_gap(), h = footer_button_h();
     float w = (g_col_w - gap * (g_footer_n - 1)) / g_footer_n;
     ImVec2 p(g_col_p.x + g_footer_i * (w + gap), g_col_p.y + g_col_h - h);
@@ -612,6 +662,7 @@ bool opt_footer_button(const char *label, const char *value, const char *desc, i
 
 // In the rows: as wide as a row, a little shorter, with room above and below so it reads as a button, not a lit row
 bool opt_action_button(const char *label, const char *value, const char *desc, int kind) {
+    if (opt_collect_row(label, desc)) return false;
     float m = U(4);
     ImGui::Dummy(ImVec2(0, m));
     ImVec2 p = ImGui::GetCursorScreenPos();
@@ -623,6 +674,7 @@ bool opt_action_button(const char *label, const char *value, const char *desc, i
 }
 
 void opt_end(void) {
+    if (g_collect) return;
     g_collapsed = false;
     if (!g_in_footer) rows_end();
     bool footer = g_footer;

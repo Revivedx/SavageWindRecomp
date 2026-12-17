@@ -3,6 +3,8 @@
 // leaves the timing, the cutscene and the respawn of monsters and materials to the game, exactly as a blood moon it
 // started itself: nothing here simulates exhausted memory or touches the clock.
 #include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
 #include "blood_moon.h"
 #include "framepace.h"
 #include "game_sites.h"
@@ -69,7 +71,84 @@ bool blood_moon_request(void) {
 
 bool blood_moon_pending(void) { return atomic_load(&pending); }
 
+// The blood moons the game starts by itself, in the log with their reason (#1762). Its scene update (1.9.0 +0xc3ed94)
+// asks for one when a resource heap, Havok's or the actors' has under 5 % left, or when a model's textures have not
+// fitted in the texture pool for 60 s (+0x1326ab0; runtime/texture_retry.c). It notes which in a word only its play
+// reports read (WHY_*), taken and cleared here. Layouts of 1.9.0, checked by the code that writes the word.
+enum {
+    WHY_RESOURCES = 1, WHY_HAVOK = 2, WHY_ACTORS = 4, WHY_HEAP_S = 8, WHY_HEAP_L = 0x10, WHY_AUDIO = 0x20,
+    WHY_TEXTURES = 0x40, WHY_ASKED = WHY_RESOURCES | WHY_HAVOK | WHY_ACTORS,
+};
+#define WHY_OWNER 0x1e465b0     // (offsets in main: the object whose +0x28 holds the word, at +8)
+#define WHY_CODE 0xc3ee88       // ldr x8, [x0, #0x28]; ldr w9, [x8, #8]; orr w9, w9, #4; str w9, [x8, #8]
+#define RESOURCE_MGR 0x1e967b0
+static const uint32_t k_why_code[4] = {0xf9401408, 0xb9400909, 0x321e0129, 0xb9000909};
+
+static uint64_t guest_u64(uint64_t a) { return guest_pointer(a, 8) ? *(uint64_t *)(uintptr_t)a : 0; }
+static const char *guest_name(uint64_t a, char *b, size_t cap) {  // (a string pointer in guest memory)
+    size_t n = 0;
+    uint64_t s = guest_u64(a);
+    if (guest_pointer(s, cap))
+        while (n + 1 < cap && ((const char *)(uintptr_t)s)[n]) b[n] = ((const char *)(uintptr_t)s)[n], n++;
+    b[n] = 0;
+    return b;
+}
+
+static uint32_t take_reason(uint64_t owner) {
+    uint64_t status = guest_u64(guest_u64(owner) + 0x28);
+    if (!guest_pointer(status, 12) || !(*(uint32_t *)(uintptr_t)(status + 8) & WHY_ASKED)) return 0;
+    return __atomic_exchange_n((uint32_t *)(uintptr_t)(status + 8), 0, __ATOMIC_ACQ_REL);
+}
+
+// The resource heaps the check watches (a list of them, each with the share that must stay free), then the texture pool
+static void resource_figures(uint64_t mgr, char *b, size_t cap) {
+    size_t n = 0;
+    char name[64];
+    b[0] = 0;
+    if (!guest_pointer(mgr, 0x9c0c48)) return;
+    uint64_t head = mgr + 0x9c0928, node = guest_u64(head + 8);
+    int32_t off = *(int32_t *)(uintptr_t)(head + 0x14);
+    for (int i = 0; i < 16 && node != head && guest_pointer(node - off, 0x110); i++, node = guest_u64(node + 8)) {
+        uint64_t u = node - off, heap = guest_u64(u + 0x20);
+        if (!heap || *(float *)(uintptr_t)(u + 0x28) <= 0) continue;
+        int64_t used = *(int64_t *)(uintptr_t)(u + 0xa8) + *(int32_t *)(uintptr_t)(u + 0xbc);
+        int k = snprintf(b + n, cap - n, "%s %lld of %u MB, ", guest_name(heap + 0x28, name, sizeof name),
+                         (long long)(used >> 20), *(uint32_t *)(uintptr_t)(u + 0xd0) >> 20);
+        if (k < 0 || (n += (size_t)k) >= cap) return;
+    }
+    uint64_t tex = guest_u64(mgr + 0x9c0c40), pool = guest_pointer(tex, 0x130) ? guest_u64(tex + 0x20) : 0;
+    if (!guest_pointer(pool, 0x5dc8)) return;
+    uint64_t used = guest_u64(pool + 0x5db8), left = guest_u64(pool + 0x5dc0);
+    head = tex + 0x118, node = guest_u64(head + 8), off = *(int32_t *)(uintptr_t)(head + 0x14);
+    int out = 0;
+    char first[64] = "";
+    for (int i = 0; i < 5000 && node != head && guest_pointer(node - off, 0x180); i++, node = guest_u64(node + 8)) {
+        uint8_t state = *(uint8_t *)(uintptr_t)(node - off + 0x19);  // (2, 5: no room for it in the pool)
+        if ((state == 2 || state == 5) && !out++) guest_name(node - off + 0x168, first, sizeof first);
+    }
+    snprintf(b + n, cap - n, "texture pool %llu of %llu MB, %d textures without room%s%s", (unsigned long long)(used >> 20),
+             (unsigned long long)((used + left) >> 20), out, out ? ", first " : "", first);
+}
+
+static void log_reason(void) {
+    static uint32_t last;
+    static unsigned quiet;
+    if (quiet) quiet--;
+    if (!g_site.main_data || memcmp((const void *)(uintptr_t)(MAIN_BASE + WHY_CODE), k_why_code, sizeof k_why_code)) return;
+    uint32_t why = take_reason(MAIN_BASE + WHY_OWNER);
+    // (a heap still low asks again every frame until the moon starts; Cheats > Blood moon now has no reason of its own)
+    if (!why || why == WHY_RESOURCES || (why == last && quiet)) return;
+    last = why, quiet = 3600;
+    char fig[600];
+    resource_figures(guest_u64(MAIN_BASE + RESOURCE_MGR), fig, sizeof fig);
+    LOG("[blood-moon] the game asks for one by itself, low on memory:%s%s%s%s%s%s (0x%x) | %s\n",
+        why & WHY_TEXTURES ? " textures that don't fit for 60 s;" : "", why & WHY_HEAP_S ? " ForResourceS;" : "",
+        why & WHY_HEAP_L ? " ForResourceL;" : "", why & WHY_AUDIO ? " Audio;" : "", why & WHY_HAVOK ? " HavokMainHeap;" : "",
+        why & WHY_ACTORS ? " the actors' heap;" : "", why, fig);
+}
+
 void blood_moon_frame(void) {
+    log_reason();
     if (!atomic_load(&pending)) return;
     // (the Cheats tab and the console are open when it is asked for: it waits for them, and for a loading screen or a
     // cutscene, so the game's own check meets it in play)

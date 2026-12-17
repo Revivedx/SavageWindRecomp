@@ -8,6 +8,9 @@
 void quick_hint_fonts_load(ImFontAtlas *atlas, ImFont **text, ImFont **buttons, int scale = 1, const char *cache_dir = nullptr);
 // The letters loaded last were only enlarged, their outlines still being made, and are drawn from them now: load again
 bool quick_hint_fonts_ready(void);
+// Other button icons (keys for a controller's, or back): the few icons drawn again in the atlas as it is, whose texture
+// then has to be made again. false: load the fonts again instead.
+bool quick_hint_icons_redraw(ImFontAtlas *atlas);
 
 // The same, for other overlays: each fonts[i] (a font of Font_EU, e.g. "Caption_00.bffnt") with the characters in
 // chars only, into out[i] (NULL: not there). Their glyphs' pixels go in with game_fonts_fill, once every font is in the

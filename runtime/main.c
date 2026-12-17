@@ -72,11 +72,12 @@ static void module_fini(Cpu *c, Module *m) {  // DT_FINI, else the fini_array ba
 // reverse of load order, subsdk9..0 then main. x4 undoes x3 in load order: main, then subsdk0..9.
 static void rtld_init_sdk(Cpu *c) { module_init(c, loader_module("sdk")); }
 static void rtld_init_main(Cpu *c) {
-    for (int i = g_nmodules - 1; i >= 0; i--)
-        if (strcmp(g_modules[i].name, "sdk")) {
-            module_init(c, &g_modules[i]);
-            codemods_sync();
-        }
+    for (int i = g_nmodules - 1; i >= 0; i--) {
+        if (i == (int)*gamelib_tables()->nmodules - 1) codemods_started();  // (the mods' modules come after the game's)
+        if (!strcmp(g_modules[i].name, "sdk")) continue;
+        module_init(c, &g_modules[i]);
+        codemods_sync();
+    }
     extern void rt_title_menu_prepare(void);  // runtime/ui/game_options.mm: tables the constructors filled
     rt_title_menu_prepare();
 }
@@ -190,7 +191,7 @@ static void boot(const char *root) {
     if (!gamelib_load(root, why, sizeof why)) FATAL("%s\n", why);
     const char *check_files = getenv("SAVAGEWIND_CRASH_FILE_CHECK");
     gfc_recent_init(check_files && !strcmp(check_files, "1") ? g_game_version : NULL);
-    codemods_load(reboot_idle);
+    codemods_load(exefs, reboot_idle);
     loader_load(exefs);
     { extern void fs_title_version_patch(void); fs_title_version_patch(); }  // (runtime/services/fs.c)
     { extern void settings_load(void); settings_load(); }

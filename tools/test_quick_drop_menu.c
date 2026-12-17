@@ -2,6 +2,9 @@
 #include <assert.h>
 #include <sys/mman.h>
 #include "../runtime/quick_drop.c"
+void quick_replace_durability(uint64_t screen, int count, int selected, bool bottom) {
+    (void)screen; (void)count; (void)selected; (void)bottom;
+}
 uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
 void rt_log_capped(void) {}
 

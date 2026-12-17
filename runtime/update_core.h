@@ -86,6 +86,11 @@ bool uc_hex_decode(const char *hex, uint8_t *out, size_t n);
 const char *uc_launcher_installed(const char *dir, const char *up, bool (*has)(const char *dir, const char *name),
                                   const char *recomplauncher);
 
+// Whether that launcher (NULL: none) updates a copy of this version. RecompLauncher tells releases apart only by their
+// tag (its lib.rs offered_update) and every nightly build is the "nightly" release: it shows the newest one as installed
+// and never offers it, so a nightly build keeps its own update check (#1598).
+bool uc_launcher_updates(const char *launcher, const char *version);
+
 // Whether the program at exe (a real path) is inside the folder appdir (a real path): an AppImage's own program runs
 // from its runtime's mount ($APPDIR). Another AppImage's $APPIMAGE / $APPDIR, inherited, fail it.
 bool uc_path_inside(const char *exe, const char *appdir);

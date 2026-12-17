@@ -66,10 +66,42 @@ static void log_cameras(uint64_t cam) {
         f[3], f[4], f[5], f[6], f[7], f[8]);
 }
 
+// The aiming camera's direction (the scope's, the Camera rune's) at full precision (tools/patches.py _aim_angles,
+// _aim_offset): the last eye - at it computed, before it was rounded to the world coordinates of its two points.
+static float aim_off[3];
+
+// Whether v, the difference of two points near p, is that offset after the rounding (a few steps of a float there)
+static bool aim_matches(const float *v, const float *p, const float *off) {
+    for (int i = 0; i < 3; i++)
+        if (!(fabsf(v[i] - off[i]) <= fabsf(p[i]) * 4e-7f + 1e-6f)) return false;
+    return off[0] != 0 || off[1] != 0 || off[2] != 0;
+}
+
+void rt_aim_offset(uint32_t x, uint32_t y, uint32_t z) {
+    uint32_t v[3] = { x, y, z };
+    memcpy(aim_off, v, sizeof aim_off);
+}
+
+// v = eye - at, which the camera is about to turn into angles; obj: the game's camera, its at is at +0x86c
+void rt_aim_angles(uint64_t obj, uint64_t v) {
+    if (aim_matches((float *)(uintptr_t)v, (const float *)(uintptr_t)(obj + 0x86c), aim_off))
+        memcpy((void *)(uintptr_t)v, aim_off, sizeof aim_off);
+}
+
+// The scope's view: its at, 0.1 m from the eye, goes 10 m away in the same direction, where the rounding doesn't show
+static void aim_view(float *f) {
+    float off[3], v[3] = { f[0] - f[3], f[1] - f[4], f[2] - f[5] };
+    memcpy(off, aim_off, sizeof off);
+    float len = sqrtf(off[0] * off[0] + off[1] * off[1] + off[2] * off[2]);
+    if (len > 0.5f || !aim_matches(v, f, off)) return;
+    for (int i = 0; i < 3; i++) f[3 + i] = f[i] - off[i] * (10.f / len);
+}
+
 void rt_lookat(uint64_t cam) {
     log_cameras(cam);
     float *f = (float *)(uintptr_t)(cam + 0x38);
     if (!view_camera(f)) return;
+    aim_view(f);
     {   // (testing) SAVAGEWIND_TEST_CAM="ex,ey,ez,ax,ay,az": the view cameras stand at e and look at a, Link plays on
         static int tc = -1;
         static float tv[6];

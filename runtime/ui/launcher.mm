@@ -95,6 +95,8 @@ bool vk_imgui_backend_init(void);
 void vk_imgui_backend_shutdown(void);
 uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);
 void rec_drain(void);  // (runtime/nvn/vulkan/record.c)
+void rec_queue_lock(void);
+void rec_queue_unlock(void);
 #endif
 }
 #ifdef SW_METAL
@@ -465,6 +467,11 @@ static void find_game(const std::string &dir, int depth, std::string &exefs, std
     // (an ExeFS has only files: one holding a copy of the RomFS as well was taken for the RomFS, "exefs" sorting before
     // "romfs", and setup said the DLC was merged into the game's romfs folder while romfs/ was fine, #1594)
     if (file_exists(dir + "/main") && file_exists(dir + "/main.npdm")) {
+        // (a folder named romfs with the ExeFS's files in it too, beside the ExeFS found before it: the RomFS, #1767)
+        size_t sl = dir.find_last_of("/\\");
+        std::string n = sl == std::string::npos ? dir : dir.substr(sl + 1);
+        for (auto &ch : n) ch = (char)tolower((unsigned char)ch);
+        if (!exefs.empty() && romfs.empty() && n == "romfs" && file_exists(dir + "/System/Version.txt")) { romfs = dir; return; }
         if (exefs.empty()) exefs = dir;
         if (file_exists(dir + "/System/Version.txt"))
             fprintf(stderr, "[launcher] %s holds RomFS files as well (System/Version.txt): they are not the game's RomFS\n",
@@ -1765,6 +1772,7 @@ static int g_refocus = MAIN;  // (unused since the sidebar: kept for the older p
 // A big menu line: gold + a marker when focused / hovered (keyboard, gamepad or mouse), grey when disabled
 static bool g_menu_small;  // sub pages: buttons in the small font
 int menu_settings_pages(UiNavPage *out, int max);                                                    // menu.mm
+int menu_page_goto_take(void);  // menu.mm: the page a result of the Search page opens, or -999
 void menu_page_draw(int id, float scale, ImFont *font, ImFont *font_big, ImFont *font_semi, bool enter,  // menu.mm
                     void (*before)(int id, float scale));
 void menu_tabs_focus(bool first_tab);
@@ -2914,7 +2922,9 @@ extern "C" void boot_splash_draw(void *cmd, uint32_t w, uint32_t h, float alpha)
     uint64_t now = SDL_GetTicksNS();
     io.DeltaTime = g_boot_last && now > g_boot_last ? (float)((now - g_boot_last) / 1e9) : 1.0f / 60;
     g_boot_last = now;
+    rec_queue_lock();  // (its first one uploads the fonts on the queue the recorder thread submits and presents on)
     ImGui_ImplVulkan_NewFrame();
+    rec_queue_unlock();
     ImGui::NewFrame();
     ImVec2 ds = io.DisplaySize;
     float s = ds.y / 720.0f;  // (the start screen's layout scale)
@@ -3591,6 +3601,7 @@ extern "C" void launcher_run(const char *root, int mode) {
             } else if (nav >= 0) {
                 g_bc_ready = status.empty(), g_bc_busy = busy;
                 menu_page_draw(nav, sc, g_ui.body, g_ui.bold, g_ui.semibold, enter, page_before);
+                if (int p = menu_page_goto_take(); p != -999) nav = p;
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else {
                 // ---- Game files: choose the folder with the game files, set up; once set up, delete or set up

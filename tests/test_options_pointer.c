@@ -15,6 +15,10 @@ Settings g_settings = {.pc_cursor = true};
 GameSites g_site;
 uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
 void rt_log_capped(void){}
+const char *g_game_version="1.9.0";
+int items_count(void){return 0;}
+int items_base_durability(const char *actor){(void)actor;return 0;}
+void rt_equip_set_preview_tick(Cpu *c){(void)c;}
 static uint64_t now=1000000000,frame=1;
 bool menu_cursor_free(void){return false;}
 static bool own_menu;  // Savage Wind's menu is open over the game's

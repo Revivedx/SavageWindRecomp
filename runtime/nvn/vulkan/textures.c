@@ -1,5 +1,8 @@
 // Vulkan textures: NVN formats, images, change-detected uploads from guest memory, views and samplers
 // (counterpart of the texture half of metal.m and the view helpers of renderer.m).
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <SDL3/SDL_timer.h>
 #include <float.h>
 #include <stdarg.h>
@@ -392,6 +395,7 @@ void vk_collect_dead(void) {
         else vmaDestroyImage(g_vk.vma, dead[i].img, dead[i].mem);
     }
     ndead = k;
+    vk_gmem_sparse_collect();
 }
 
 static uint64_t storage_size(const NvnTexture *t);
@@ -760,6 +764,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         log_memory_budget("at image allocation failure");
         LOG("[vk] image allocation ran out of memory (%ux%ux%u, %u layers, %u levels); draining GPU work and retrying\n",
             tw, th, depth, layers, levels);
+        (void)vk_gmem_sparse_trim(UINT64_MAX);
         renderer_flush();
         vk_collect_dead();
         evict_idle_images();
@@ -907,7 +912,14 @@ static void log_memory_budget(const char *when) {
     VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {0};
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
     vmaGetHeapBudgets(g_vk.vma, budgets);
-    LOG("[vk] memory budget %s (VK_EXT_memory_budget %s)\n", when, g_vk.memory_budget ? "enabled" : "unavailable; VMA estimates");
+    LOG("[vk] memory budget %s (VK_EXT_memory_budget %s)\n", when, vram_budget_ext() ? "enabled" : "unavailable; VMA estimates");
+#ifdef _WIN32
+    MEMORYSTATUSEX ms = {.dwLength = sizeof ms};  // (the GPU of an 8 GB laptop takes its memory from the same RAM, #1644)
+    if (GlobalMemoryStatusEx(&ms))
+        LOG("[vk]   the PC: %llu MB of RAM free of %llu, %llu MB more it can promise (RAM and page file)\n",
+            (unsigned long long)(ms.ullAvailPhys >> 20), (unsigned long long)(ms.ullTotalPhys >> 20),
+            (unsigned long long)(ms.ullAvailPageFile >> 20));
+#endif
     for (uint32_t i = 0; i < mp.memoryHeapCount; i++) {
         LOG("[vk]   heap %u flags %#x (device-local flag %s): size %llu MB, budget %llu MB, usage %llu MB; "
             "VMA blocks %llu MB, allocations %llu MB\n",
@@ -1188,6 +1200,9 @@ static void vram_trim(void) {  // (gpu lock held; once a frame from tex_backend)
     vram_device_local(&usage, NULL, NULL);
     uint64_t target = (uint64_t)(budget * VT_TARGET), held = usage > allocated ? usage : allocated;
     if (!budget || held <= target) return;
+    // (sparse heap) what the GPU no longer uses of the game's heap first: it counts in usage, and nothing is uploaded again
+    held -= vk_gmem_sparse_trim(held - target < VT_MAX_BYTES ? held - target : VT_MAX_BYTES);
+    if (held <= target) return;
     static TexBackend **cand;
     static int cap;
     int n = 0;

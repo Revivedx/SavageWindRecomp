@@ -26,13 +26,13 @@ typedef struct {
 #define F(k, lo, hi) {#k, &g_settings.k, FLOAT, lo, hi, NULL}
 static const Setting settings[] = {
     B(fullscreen), I(window_w, 0, 16384, NULL), I(window_h, 0, 16384, NULL),
-    I(upscaler, 0, UPSCALE_COUNT - 1, "off|metalfx|fsr1|fsr3|dlss|fsr4"),
+    I(upscaler, 0, UPSCALE_COUNT - 1, "off|metalfx|fsr1|fsr3|dlss|fsr4|xess"),
     I(upscale_quality, 0, UPQ_COUNT - 1, "ultra_quality|quality|balanced|performance|ultra_performance|native|dynamic"),
     I(antialias, 0, AA_TAA, "off|smaa|taa"), B(game_fxaa), B(wet_fix), B(rt), B(rt_shadows), B(rt_reflections), B(rt_offscreen), I(rt_samples, 0, 3, NULL), I(rt_distance, 0, 2, "near|medium|far"), B(rt_opaque), B(rt_indirect), I(rt_resolution, 0, 1, "half|full"),
     I(stars, 0, STARS_COUNT - 1, "original|bright|brighter|brightest"),
     I(render_scale, 0, RSCALE_COUNT - 1, "50|75|100|125|150|200"),
     I(anisotropy, 0, 4, "game|2x|4x|8x|16x"), I(tex_lod_bias, 0, TEX_LOD_COUNT - 1, "default|sharp|sharper|ultra"), I(sharpening, 0, 10, NULL),
-    I(frame_gen, 0, FG_COUNT - 1, "off|fsr3|dlss"), I(frame_gen_mult, FG_MULT_MIN, FG_MULT_MAX, NULL),
+    I(frame_gen, 0, FG_COUNT - 1, "off|fsr3|dlss"), I(frame_gen_mult, FG_MULT_MIN, FG_MULT_MAX, NULL), I(fg_base_fps, 0, 240, NULL),
     I(reflex, 0, REFLEX_COUNT - 1, "off|on|boost"),
     F(volume, 0, 2), I(audio_output, 0, AUDIO_OUT_COUNT - 1, "stereo|surround_51|headphones_3d"),
     B(reverb), B(movie_audio), B(mute_unfocused),
@@ -49,7 +49,7 @@ static const Setting settings[] = {
     F(shrine_stick_sens, .1, 10), I(shrine_stick_invert, 0, 3, "off|up_down|left_right|both"),
     I(button_icons, 0, ICONS_COUNT - 1, "auto|keyboard|xbox|playstation|nintendo|steamdeck"),
     I(button_layout, 0, BUTTON_LAYOUT_COUNT - 1, "auto|nintendo|swap_ab|xbox|swap_xy|gamecube"),
-    B(async_shaders), B(precompile_shaders), B(dlss_download), B(xess_download), B(quick_sort), B(quick_drop), B(quick_replace_chests), B(quick_replace_ground), B(discord_rpc), B(achievements), B(achievement_rewards), B(autosave_achievements), I(ach_popup_style, 0, ACH_POPUP_COUNT - 1, "classic|steam|playstation|xbox"), B(ach_progress_popups), B(manual_reward_claim),
+    B(async_shaders), B(precompile_shaders), B(dlss_download), B(xess_download), B(quick_sort), B(quick_drop), B(show_durability), B(quick_replace_chests), B(quick_replace_ground), B(equip_armor_sets), B(discord_rpc), B(achievements), B(achievement_rewards), B(autosave_achievements), B(ach_pause_on_cheats), I(ach_popup_style, 0, ACH_POPUP_COUNT - 1, "classic|steam|playstation|xbox"), B(ach_progress_popups), B(manual_reward_claim),
     I(day_cycle_length, DAY_CYCLE_DEFAULT, DAY_CYCLE_MAX, NULL),
     I(rain_frequency, FORECAST_NORMAL, FORECAST_ALWAYS, "normal|less|more|never|always"),
     I(storm_frequency, FORECAST_NORMAL, FORECAST_ALWAYS, "normal|less|more|never|always"),
@@ -78,9 +78,9 @@ static const Setting settings[] = {
     {"color_lut", g_settings.color_lut, TEXT, 0, 0, NULL},
     I(color_lut_strength, 0, 100, NULL), B(color_lut_set), B(no_weapon_wear),
     I(weapon_wear, WEAPON_WEAR_MIN, WEAPON_WEAR_MAX, NULL), B(infinite_arrows),
-    B(infinite_stamina), B(infinite_rupees), I(item_multiplier, 1, 8, NULL), B(free_sprint), B(improved_horse), B(collectibles_map_koroks), B(collectibles_map_shrines), B(show_all_places), B(map_clear_rate), B(cook_great_success), B(skip_travel_anim), B(no_enemy_regen), I(weather, 0, WEATHER_COUNT - 1,
+    B(infinite_stamina), B(infinite_rupees), I(item_multiplier, 1, 8, NULL), B(free_sprint), B(improved_horse), B(collectibles_map_koroks), B(collectibles_map_shrines), B(show_all_places), B(more_stamps), B(map_clear_rate), B(cook_great_success), B(skip_travel_anim), B(no_enemy_regen), I(weather, 0, WEATHER_COUNT - 1,
                            "game|no_rain|no_storms|clear|cloudy|rain|heavy_rain|snow|heavy_snow|thunderstorm|thunder_rain|sun_shower"),
-    B(god_mode), B(health_regen), B(no_fall_damage), B(show_health), B(enemy_hp_numbers), B(one_hit_kill), B(silent_link), B(hero_soul_wind), B(hero_soul_electric), B(hero_soul_fire),
+    B(god_mode), B(health_regen), B(no_fall_damage), B(korok_sensor), B(show_health), B(enemy_hp_numbers), B(one_hit_kill), B(silent_link), B(hero_soul_wind), B(hero_soul_electric), B(hero_soul_fire),
     B(hero_soul_water), I(damage_taken, 25, 400, NULL), I(damage_dealt, 25, 400, NULL),
     I(stamina_drain, 25, 400, NULL),
     I(game_speed, 50, 200, NULL),
@@ -118,8 +118,9 @@ static void emit(const Setting *s, ControlReply *r) {
     if (s->kind == FLOAT) { control_field_num(r, s->key, *(float *)s->value); return; }
     int v = *(int *)s->value;
     const char *name = s->names;
+    for (int i = 0; name && i < v; i++)
+        if ((name = strchr(name, '|'))) name++;  // (no name for it in the list: its number, below)
     if (name && v >= 0 && v <= s->max) {
-        for (int i = 0; i < v; i++) name = strchr(name, '|') + 1;
         size_t n = strcspn(name, "|");
         char buf[64];
         memcpy(buf, name, n); buf[n] = 0;

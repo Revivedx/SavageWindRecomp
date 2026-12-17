@@ -33,7 +33,8 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
     int pushed = 0;
     bool dup = false;
     for (int i = 0; i < BIND_KEY_COUNT; i++)
-        dup |= i != slot && (dev == BIND_DEV_KEY ? bind_key_same_context(i, slot) : bind_pad_slot(i)) && t[i] == t[slot] &&
+        dup |= i != slot && i != BIND_DURABILITY && slot != BIND_DURABILITY &&
+               (dev == BIND_DEV_KEY ? bind_key_same_context(i, slot) : bind_pad_slot(i)) && t[i] == t[slot] &&
                t[slot] > (dev == BIND_DEV_PAD ? -1 : 0);
     if (waiting) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.42f, 0.12f, 1)); pushed++; }
     else if (dup) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.16f, 0.12f, 1)); pushed++; }
@@ -372,7 +373,8 @@ extern "C" void controls_bindings_draw(float scale) {
         // never listed by their name, only by what they do.
         ImGui::SeparatorText(tr("Menus"));
         static const int menus[] = {BIND_PLUS, BIND_MINUS, BIND_UP, BIND_LEFT, BIND_RIGHT, BIND_DOWN, BIND_A, BIND_B, BIND_X,
-                                    BIND_Y, BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_CONSOLE, FIXED_ESC, FIXED_F2, FIXED_F1};
+                                    BIND_Y, BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_MENU_SUBTAB_PREV,
+                                    BIND_MENU_SUBTAB_NEXT, BIND_DURABILITY, BIND_CONSOLE, FIXED_ESC, FIXED_F2, FIXED_F1};
         switch_table("##binds_menus", menus, (int)(sizeof menus / sizeof *menus), fam, cd, cs, ms);
         ImGui::SeparatorText(tr("Movement, camera and motion"));
         static const int other[] = {BIND_LS_UP, BIND_LS_DOWN, BIND_LS_LEFT, BIND_LS_RIGHT, BIND_RS_UP, BIND_RS_DOWN,

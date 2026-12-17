@@ -75,6 +75,7 @@
 #define ICON_ZIP          "\xef\x87\x86"  // f1c6
 #define ICON_FONT         "\xef\x80\xb1"  // f031
 #define ICON_HARD_DRIVE   "\xef\x82\xa0"  // f0a0
+#define ICON_SEARCH       "\xef\x80\x82"  // f002
 #define ICON_ROTATE       "\xef\x8b\xb1"  // f2f1
 
 // The fonts a context uses (ui_theme_fonts): body text (and its icons), its semibold, the bold headings, built for

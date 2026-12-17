@@ -138,7 +138,7 @@ class App:
         os.makedirs(self.work, exist_ok=True)
 
     def run(self, cmd, env=None, feed=None):
-        e = dict(os.environ, APPIMAGE=self.path, SW_UPDATE_TEST_FEED=feed or S.url('/feed'))
+        e = dict(os.environ, APPIMAGE=self.path, APPDIR=os.path.dirname(TOOL), SW_UPDATE_TEST_FEED=feed or S.url('/feed'))
         e.update(env or {})
         p = subprocess.run([TOOL, cmd, self.work, OLD], env=e, capture_output=True, timeout=120)
         self.result = dict(line.split('=', 1) for line in p.stdout.decode().splitlines() if '=' in line)

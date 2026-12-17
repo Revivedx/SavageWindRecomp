@@ -608,12 +608,13 @@ releases never include mods, and mods must not be shared with game files in them
 [#645](https://github.com/Revivedx/SavageWindRecomp/issues/645)). In the future we may point to mods we've found to
 play well with Savage Wind.
 
-**Mods with code** (an `exefs/subsdk9` made with exlaunch or Skyline, such as Navi) install from
-[SWMM+](https://github.com/Revivedx/SWMMPlus) like any other: Savage Wind translates the mod's code on your PC the first
-time, a few seconds, and runs it. It has to be made for version 1.9.0. That code has the same access to your PC as any
-other program, so only turn on mods from authors you trust. Code patches (`.ips`, `.pchtxt`) and mods that change the
-middle of a function aren't supported yet; `savagewind.log` names what couldn't be applied. To start with the mods' files
-but without their code, use the launch option `SAVAGEWIND_NO_CODE_MODS=1`.
+**Mods with code** (an `exefs/subsdk9` made with exlaunch or Skyline, such as Navi, or patches to the game's code:
+`.pchtxt`, `.ips`) install from [SWMM+](https://github.com/Revivedx/SWMMPlus) like any other: Savage Wind translates the
+mod's code, and the game's functions it changes, on your PC the first time (up to a minute) and runs them. It has to be
+made for version 1.9.0. That code has the same access to your PC as any other program, so only turn on mods from authors
+you trust. Changes a mod makes to the game's code once the game is running aren't supported; `savagewind.log` names what
+couldn't be applied. To start with the mods' files but without their code, use the launch option
+`SAVAGEWIND_NO_CODE_MODS=1`.
 
 Language packs for Savage Wind's own menus are separate: `lang/<language>.txt` in the data folder is read over the
 built-in translations ([menu language packs](menu-language-packs.md)).

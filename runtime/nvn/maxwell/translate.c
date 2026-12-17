@@ -26,7 +26,7 @@
 #define RT_SINT(k) ((k) == 1 || (k) == 7 || (k) == 8)
 #define RT_UINT(k) ((k) == 2 || (k) == 5 || (k) == 6)
 
-uint64_t maxwell_gmem_base, maxwell_gmem_size;
+uint64_t maxwell_gmem_base, maxwell_gmem_size, maxwell_gmem_split_at = GMEM_SPLIT;
 const uint8_t *maxwell_dbg_code;
 uint32_t maxwell_dbg_pc;
 int maxwell_dbg_reg;
@@ -2525,7 +2525,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     info->writes_gmem = info->uses_gmem && c->uses_gmem_store;
     if (info->uses_gmem) {
         // The heap in one storage buffer, or (maxwell_gmem_split: the device's maxStorageBufferRange is below the heap,
-        // Mali-G610's 2 GB against 3 GB) in two, split at GMEM_SPLIT. GLD / GST read and write a word of it.
+        // Mali-G610's 2 GB against 3 GB) in two, split at maxwell_gmem_split_at. GLD / GST read and write a word of it.
         bool split = maxwell_gmem_split && !maxwell_gmem_bda;
         // (maxwell_gmem_bda) The heap by address: GMemInfo holds it and its mapped size, and emit_insn checks every
         // access. Each word's address is made in 64 bits (GW_). As a 32-bit index into one array from the heap's start,
@@ -2552,7 +2552,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         if (split)
             sp(&s, "layout(std430, set = %d, binding = %d) %sbuffer GMem2 { uint w[]; } gmem2_;\n", set, GMEM2_BUFFER_INDEX,
                c->uses_gmem_store ? "" : "readonly ");
-        if (split) sp(&s, "#define GSPLIT 0x%xu\n#define GLD0(i) ((i) < GSPLIT ? gmem_.w[(i)] : gmem2_.w[(i) - GSPLIT])\n", (unsigned)(GMEM_SPLIT >> 2));
+        if (split) sp(&s, "#define GSPLIT 0x%xu\n#define GLD0(i) ((i) < GSPLIT ? gmem_.w[(i)] : gmem2_.w[(i) - GSPLIT])\n", (unsigned)(maxwell_gmem_split_at >> 2));
         else if (maxwell_gmem_bda) sp(&s, "#define GLD0(i) GW_(i)\n");
         else sp(&s, "#define GLD0(i) gmem_.w[(i)]\n");
         if (stage == STAGE_COMPUTE && maxwell_gmem_snap) {
@@ -2886,7 +2886,7 @@ const char *maxwell_translator_id(void) { return TRANSLATOR_ID; }
 bool maxwell_gmem_split, maxwell_gmem_snap, maxwell_gmem_bda, maxwell_gmem_bda64;
 const char *maxwell_translation_variant(void) {
     static __thread char v[64];  // (per thread: the precompile's workers ask for it at once)
-    snprintf(v, sizeof v, "%s%s%s%s %llx+%llx", maxwell_gmem_split ? "s" : "-", maxwell_gmem_snap ? "n" : "-",
+    snprintf(v, sizeof v, "%s%s%s%s %llx+%llx", !maxwell_gmem_split ? "-" : maxwell_gmem_split_at == GMEM_SPLIT ? "s" : "S", maxwell_gmem_snap ? "n" : "-",
              gmem_bda32() ? "a32" : maxwell_gmem_bda ? "a" : "",  // (by address: Turnip; nothing added otherwise, so other caches stay valid)
              maxwell_plain_minmax ? "p" : "",  // (RADV; in the translations' ids as well, so no file is of another)
              (unsigned long long)maxwell_gmem_base, (unsigned long long)maxwell_gmem_size);

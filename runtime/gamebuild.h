@@ -22,6 +22,15 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *opts, char *why, s
 // folder for the work files. idle: called now and then while it works (a few seconds).
 bool gamebuild_mod(const char *nso, uint64_t base, const char *dir, const char *lib, void (*idle)(void), char *why,
                    size_t why_size);
+// The same for the functions of a game module (nso: its file) that mods' code patches change (tools/gen.py patch).
+typedef struct {
+    const char *module;   // main, subsdk0, sdk
+    const char *changes;  // a file with a line for each change: its offset in the image and its bytes, in hex
+    const char *entries;  // a file with the addresses of the module's functions, one a line
+    const char *splits;   // a file with the addresses in their middle that are to be functions too, or NULL
+} GamePatch;
+bool gamebuild_patch(const char *nso, uint64_t base, const GamePatch *patch, const char *dir, const char *lib,
+                     void (*idle)(void), char *why, size_t why_size);
 // The generator and the compiler are there (shipped builds; a source checkout with tools/venv and clang).
 bool gamebuild_available(void);
 

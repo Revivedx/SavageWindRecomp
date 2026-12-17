@@ -39,6 +39,11 @@ Changes to the SDK's files (marked "Savage Wind" in them):
 - `sdk/src/backends/vk/ffx_vk.cpp`: the global descriptor pool is created with all six of the sizes it lists. It passed
   five, leaving out the storage buffers, which the FSR 3 upscaler's passes allocate from it (the Vulkan validation
   layer reports it; NVIDIA's driver allocates them anyway).
+- `sdk/src/backends/vk/ffx_vk.cpp`: AMD's "device coherent, uncached" memory types are never chosen. Its drivers list
+  them last, and the backend takes the last type that fits; they are slower and need a feature the device is not made
+  with.
+- `sdk/src/backends/vk/ffx_vk.cpp`: a resource whose upload buffer can't be made fails. The result was ignored, and the
+  next dispatch copied from a buffer that does not exist, which lost the device.
 
 ## AMD FSR 4 (FidelityFX SDK 2.4.0, `api/`)
 

@@ -100,6 +100,7 @@ game is shipped with Savage Wind.
 | Item pickup multiplier | Multiplies the stackable items you pick up (materials, monster parts, arrows) by 2, 4 or 8, up to 999. |
 | Improved horse controls | The horse answers the stick at once, small nudges included, and turns sharper at a canter and gallop without losing speed in the turn. The horse no longer stops dead and rears when it runs into something, even a small rock, at any pace. It doesn't stop at cliff edges either, even at a walk: mind where you ride. |
 | Show shrines and towers | Shows every shrine, tower, stable and ancient lab on the map, and makes the shrines, towers and labs travel destinations (a stable is shown but never travelled to). Nothing is saved and no tower is activated, so the map fog stays as it is. |
+| More map stamps | Lets you place up to 99,999 stamps on the map instead of 100. The save has 200 places for them, the 5 pins and the travel medallion; Savage Wind keeps the rest in `savagewind_stamps.bin`, next to each slot's `game_data.sav`: copy both if you move a save by hand. With it off you can't place more than 100, but the ones already there stay. The game without Savage Wind, or an older version of it, only keeps 100 of them: it drops the rest the next time you change a stamp or pin there. |
 
 ### Collectible hints on the map
 

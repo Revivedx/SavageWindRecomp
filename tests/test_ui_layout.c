@@ -12,6 +12,7 @@
 GameSites g_site;
 const char *g_game_version = "1.9.0";
 Settings g_settings = {.hud_edges = true, .hud_size = 100};
+int g_opt[OPT_COUNT];
 void kmutex_lock(KMutex *m) { assert(!pthread_mutex_lock(&m->pm)); }
 void kmutex_unlock(KMutex *m) { assert(!pthread_mutex_unlock(&m->pm)); }
 uint64_t renderer_present_count(void) { return 1; }

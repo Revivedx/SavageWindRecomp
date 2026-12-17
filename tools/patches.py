@@ -20,6 +20,38 @@ def _word(gen, a):
     return struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
 
 
+def _korok_radar_begin(gen, a):
+    assert _word(gen, a) == 0xb9405c08  # ldr w8, [x0, #0x5c]
+    return ('{ extern void rt_korok_radar_restore(uint64_t); rt_korok_radar_restore(c->x[0]); '
+            'c->x[8] = LD32(c->x[0] + 0x5c); }')
+
+
+def _korok_panel_focus(gen, a):
+    assert _word(gen, a) == _sub_sp(0x80)
+    return ('{ extern _Bool rt_korok_panel_focus(Cpu *); if (rt_korok_panel_focus(c)) return; '
+            'c->sp -= 0x80; }')
+
+
+def _korok_panel_select(gen, a):
+    assert _word(gen, a) == 0xa9bc7bfd  # stp x29, x30, [sp, #-0x40]!
+    return ('{ extern void rt_korok_panel_select(Cpu *); rt_korok_panel_select(c); '
+            'c->sp -= 0x40; ST64(c->sp, c->x[29]); ST64(c->sp + 8, c->x[30]); }')
+
+
+def _korok_radar_update(gen, a):
+    assert _word(gen, a) == 0x9400016e
+    target = a + 0x16e * 4
+    return ('{ extern void rt_korok_radar_update(Cpu *, uint64_t); '
+            f'c->x[30] = {a + 4:#x}ull; rt_korok_radar_update(c, {target:#x}ull); }}')
+
+
+def _korok_search_found(gen, a):
+    # These branches set the detection bit but leave the mask's target vector alone.
+    assert _word(gen, a) == 0x39012268
+    return ('{ extern void rt_korok_search_found(uint64_t, uint64_t); '
+            'ST8(c->x[19] + 0x48, c->x[8]); rt_korok_search_found(c->x[19], c->x[21]); }')
+
+
 def _dialogue_fast_tick(gen, a):
     # fmadd s0, s1, s0, s2 accumulates the text writer's rate times the game
     # update step. Only the active conversation's text gets twice the rate.
@@ -493,7 +525,9 @@ def _title_msg(gen, a):
     assert _word(gen, a) == _sub_sp(0x40), hex(_word(gen, a))
     title = gen.sites['title_msg_file']
     return ('{ extern int rt_title_msg(uint64_t, uint64_t); '
-            f'if (c->x[0] == {title:#x}ull && rt_title_msg(c->x[1], c->x[2])) {{ c->x[0] = 0; return; }} '
+            'extern _Bool rt_korok_message(uint64_t, uint64_t, uint64_t); '
+            f'if ((c->x[0] == {title:#x}ull && rt_title_msg(c->x[1], c->x[2])) || '
+            'rt_korok_message(c->x[0], c->x[1], c->x[2])) { c->x[0] = 0; return; } '
             'c->sp -= 0x40; }'
             f'  /* {a:#x}: sub sp, sp, #0x40 (message lookup) */')
 
@@ -1192,6 +1226,36 @@ def _cam_pitch_aim(gen, a):
             f'  /* {a:#x}: ldr s1, [x8] (camera: latStickScale) */')
 
 
+# CameraAiming (the bow, its zoom, the scope) keeps its direction as the eye and the point it looks at. The scope's point
+# is 0.1 m from the eye, so in world coordinates (a float there has steps of 0.12 or 0.24 mm) the direction comes in
+# steps of 0.07 or 0.14 degrees; worse, each frame the camera reads its angles back from those two points and adds the
+# frame's turn, so a turn smaller than a step is lost. At 30 fps a frame's turn was above most steps; at 60 or 120 it
+# isn't, and the scope moved in jumps. The runtime keeps the offset the camera computed, before it is added to the
+# point (rt_aim_offset), and gives it back for the next frame's angles (rt_aim_angles) and for the view (rt_lookat).
+
+# The Camera rune's camera does the same with its point just as near (finder_angles, finder_offset).
+
+def _aim_angles(cam):  # cam: the register with the game's camera
+    def patch(gen, a):
+        w = _word(gen, a)
+        assert w >> 26 == 0x25, hex(w)  # bl <a vector's length and angles>: x0 = where to, x1 = eye - at
+        t = a + sext(w & 0x3FFFFFF, 26) * 4
+        return (f'{{ extern void f_{t:x}(Cpu *); extern void rt_aim_angles(uint64_t, uint64_t); '
+                f'rt_aim_angles(c->x[{cam}], c->x[1]); c->x[30] = {a + 4:#x}ull; f_{t:x}(c); }}'
+                f'  /* {a:#x}: bl {t:#x} (an aiming camera: its angles from eye - at) */')
+    return patch
+
+
+def _aim_offset(gen, a):
+    w = _word(gen, a)
+    assert w >> 26 == 0x25, hex(w)  # bl <the vector of a length and angles>: s0, s1, s2 = eye - at
+    t = a + sext(w & 0x3FFFFFF, 26) * 4
+    return (f'{{ extern void f_{t:x}(Cpu *); extern void rt_aim_offset(uint32_t, uint32_t, uint32_t); '
+            f'c->x[30] = {a + 4:#x}ull; f_{t:x}(c); '
+            'rt_aim_offset((uint32_t)c->v[0], (uint32_t)c->v[1], (uint32_t)c->v[2]); }'
+            f'  /* {a:#x}: bl {t:#x} (an aiming camera: eye - at from its angles) */')
+
+
 # The game's Camera X-axis / Y-axis options (Inverted) are applied by the cameras' controller (the one the camera
 # input reads, id 3 of the controller manager): every frame it reads the flags (CameraRLReverse, CameraUpDownReverse)
 # and turns that axis of its right stick around. The mouse's camera input doesn't go through it, so the runtime is
@@ -1475,6 +1539,28 @@ def _game_shrine_heap(gen, a):
 # after it picks). It is made at boot and never grows: with an HD texture pack it runs out and models whose textures
 # do not fit are left out (the Shrine of Resurrection without walls). It grows with game_memory_mb
 # (runtime/kernel.c rt_game_texture_pool; nothing without it).
+
+
+# TextureHandle's second try at a texture that found no room in that pool (1.9.0 0x700131ed0c). The game comes here every
+# 2 seconds with each such texture, its archive loaded again, and the function is empty (mov w0, #1 / ret): the texture
+# stayed out with room for it, and after 60 seconds the game asked for a "panic" blood moon to load everything again
+# (#1762). runtime/texture_retry.c loads it, with these functions of the game (their first two instructions are checked).
+
+_TEXTURE_RETRY_USES = {
+    0x700131ea78: (0xd10103ff, 0xa9027bfd),  # TextureHandle: the load into the pool
+    0x700131e890: (0xa9be7bfd, 0xf9000bf3),  # ... and its end
+    0x7001329524: (0xaa0003e8, 0xf9401800),  # tells a user of the handle that its texture has loaded
+    0x7000eaff08: (0x91008000, 0x141bc185),  # a lock
+    0x7000eaff18: (0x91008000, 0x141bc185),  # ... let go
+}
+
+
+def _texture_retry(gen, a):
+    assert (_word(gen, a), _word(gen, a + 4)) == (0x52800020, 0xd65f03c0), hex(_word(gen, a))
+    for fn, words in _TEXTURE_RETRY_USES.items():
+        assert (_word(gen, fn), _word(gen, fn + 4)) == words, hex(fn)
+    return ('{ extern uint32_t rt_texture_retry(Cpu *); c->x[0] = rt_texture_retry(c); }'
+            f'  /* {a:#x}: mov w0, #1 */')
 
 
 # The smaller heaps the HD texture pack's own emulator patch also enlarges (UI, Havok physics, game data, save area):
@@ -1914,6 +2000,80 @@ def _place_icon(gen, a):
             f'  /* {a:#x}: ldr w8, [x19, #0x3c] (map markers: Cheats > Map) */')
 
 
+# Cheats > More map stamps (runtime/map_stamps.c). The map makes 100 stamp objects; the runtime makes more as they are
+# needed, puts on the map those the save's flags have no room for, keeps them when the game writes the flags, chooses
+# which get one of the map screen's icons (STAMPS_ICONS) when there are more stamps than those, and says
+# how many may be placed: for whether the map screen may place one more, and for the stamp window's two numbers.
+def _stamps_load(gen, a):
+    assert _word(gen, a) == 0xb946d268, hex(_word(gen, a))  # ldr w8, [x19, #0x6d0]
+    return ('{ extern void rt_stamps_load(Cpu *, uint64_t); rt_stamps_load(c, c->x[19]); c->x[8] = LD32(c->x[19] + 0x6d0); }'
+            f'  /* {a:#x}: ldr w8, [x19, #0x6d0] (map: before the save\'s markers are read) */')
+
+
+def _stamps_loaded(gen, a):
+    assert _word(gen, a) == 0xa9444ff4, hex(_word(gen, a))  # ldp x20, x19, [sp, #0x40]
+    return ('{ extern void rt_stamps_loaded(Cpu *, uint64_t); rt_stamps_loaded(c, c->x[19]); '
+            'c->x[20] = LD64(c->sp + 0x40); c->x[19] = LD64(c->sp + 0x48); }'
+            f'  /* {a:#x}: ldp x20, x19, [sp, #0x40] (map: the save\'s markers are read) */')
+
+
+def _stamps_store(gen, a):
+    assert _word(gen, a) == _sub_sp(0x40), hex(_word(gen, a))
+    return ('{ extern void rt_stamps_store(uint64_t); rt_stamps_store(c->x[0]); c->sp -= 0x40; }'
+            f'  /* {a:#x}: sub sp, sp, #0x40 (map: its markers go to the save\'s flags) */')
+
+
+def _stamps_free(gen, a):
+    assert _word(gen, a) == 0xa9bd7bfd, hex(_word(gen, a))  # stp x29, x30, [sp, #-0x30]!
+    return ('{ extern void rt_stamps_free(uint64_t); rt_stamps_free(c->x[0]); '
+            'c->sp -= 0x30; ST64(c->sp, c->x[29]); ST64(c->sp + 8, c->x[30]); }'
+            f'  /* {a:#x}: stp x29, x30, [sp, #-0x30]! (map: its markers go away) */')
+
+
+STAMPS_ICONS = 3000  # (runtime/map_stamps.h)
+
+
+def _stamps_icons(gen, a):
+    assert _word(gen, a) == 0xd2800c88, hex(_word(gen, a))  # mov x8, #100
+    return f'c->x[8] = {STAMPS_ICONS};  /* {a:#x}: mov x8, #100 (map: icons made for the stamps) */'
+
+
+def _stamps_view(gen, a):
+    assert _word(gen, a) == 0xf9431515, hex(_word(gen, a))  # ldr x21, [x8, #0x628]
+    return ('{ extern void rt_stamps_view(Cpu *, uint64_t); uint64_t map = c->x[8]; rt_stamps_view(c, map); '
+            'c->x[21] = LD64(map + 0x628); }'
+            f'  /* {a:#x}: ldr x21, [x8, #0x628] (map screen: the stamps that have no icon yet) */')
+
+
+def _stamp_next(gen, a):
+    assert _word(gen, a) == 0xf9432809, hex(_word(gen, a))  # ldr x9, [x0, #0x650]
+    return ('{ extern uint64_t rt_stamp_next(uint64_t); c->x[9] = rt_stamp_next(c->x[0]); }'
+            f'  /* {a:#x}: ldr x9, [x0, #0x650] (map: the next stamp, if one may be placed) */')
+
+
+def _stamps_left(gen, a):
+    assert _word(gen, a) == 0x4b090100, hex(_word(gen, a))  # sub w0, w8, w9
+    return ('{ extern uint32_t rt_stamps_left(uint32_t); '
+            'c->x[0] = rt_stamps_left((uint32_t)c->x[9]); }'
+            f'  /* {a:#x}: sub w0, w8, w9 (map: stamps left) */')
+
+
+def _stamps_max(gen, a):
+    assert _word(gen, a) == 0xb9461400, hex(_word(gen, a))  # ldr w0, [x0, #0x614]
+    return ('{ extern uint32_t rt_stamps_max(uint32_t); c->x[0] = rt_stamps_max(LD32(c->x[0] + 0x614)); }'
+            f'  /* {a:#x}: ldr w0, [x0, #0x614] (map: stamps at most) */')
+
+
+# The stamp window writes how many stamps there can be once, when it is made, and how many are left while it is up.
+# The second first writes the first again when the option moved the limit since.
+def _stamps_text(gen, a):
+    assert _word(gen, a) == _sub_sp(0x70), hex(_word(gen, a))
+    fn = _fn(gen, 'stamps_text_max')
+    return (f'{{ extern int rt_stamps_max_moved(void); extern void {fn}(Cpu *); if (rt_stamps_max_moved()) {{ '
+            f'uint64_t self = c->x[0]; {fn}(c); c->x[0] = self; }} c->sp -= 0x70; }}'
+            f'  /* {a:#x}: sub sp, sp, #0x70 (map: the stamp window\'s numbers) */')
+
+
 # The map's completion rate (tools/game_sites.py map_clear_rate; runtime/assists.c rt_map_clear_rate): the map screen
 # asks the game whether the save has the GameClear flag (1.9.0 0x7000d36aa0) and hides its rate block when the answer is
 # no. With the option on the answer is 1, so the rate shows before the game is cleared.
@@ -1982,6 +2142,46 @@ def _camera_leave(gen, a):
             f'  /* {a:#x}: ldr x0, [x8] (Camera::leave: clear pending crouch state) */')
 
 
+
+# The armor popup has a native three-row layout for other items. On armor its
+# middle row becomes Equip Set. Keep the usual Equip/Remove and Cancel answers.
+def _equip_set_open(gen, a):
+    assert _word(gen, a) == 0xd63f0100  # blr x8
+    return ('{ extern void rt_equip_set_open(Cpu *, uint64_t); extern void rt_equip_set_enable(Cpu *); '
+            'rt_equip_set_open(c, c->x[19]); '
+            f'c->pc = c->x[8]; c->x[30] = {a + 4:#x}ull; rt_dispatch(c); rt_equip_set_enable(c); }}')
+
+
+def _equip_set_layout(gen, a):
+    assert _word(gen, a) == 0x5400022c  # b.gt to two-row layout
+    target = gen.lift(a).target
+    return ('{ extern int rt_equip_set_menu(uint64_t); '
+            f'if (COND_GT(c) && !rt_equip_set_menu(c->x[19])) goto L_{target:x}; }}')
+
+
+def _equip_set_text(gen, a):
+    w = _word(gen, a)
+    assert w in (0x9400b0a6, 0x9400af1e)
+    dest = gen.lift(a).target
+    return (f'{{ extern void f_{dest:x}(Cpu *); extern int rt_equip_set_menu(uint64_t); '
+            'extern void rt_equip_set_text(uint64_t); '
+            'if (rt_equip_set_menu(c->x[19])) rt_equip_set_text(c->x[2]); '
+            f'c->x[30] = {a + 4:#x}ull; f_{dest:x}(c); }}')
+
+
+def _equip_set_choose(gen, a):
+    assert _word(gen, a) == 0xb9404688  # ldr w8, [x20, #0x44]
+    return ('{ extern void rt_equip_set_choose(uint64_t, uint32_t); '
+            'c->x[8] = LD32(c->x[20] + 0x44); rt_equip_set_choose(c->x[19], c->x[8]); }')
+
+
+def _equip_set_answer(gen, a):
+    assert _word(gen, a) == 0x9400627c
+    dest = gen.lift(a).target
+    return (f'{{ extern void f_{dest:x}(Cpu *); extern void rt_equip_set_answer(Cpu *, uint64_t); '
+            f'c->x[30] = {a + 4:#x}ull; f_{dest:x}(c); rt_equip_set_answer(c, c->x[19]); }}')
+
+
 PATCHES = {
     'silent_link': _silent_link,
     'enemy_hp_numbers': _enemy_hp_numbers,
@@ -2021,6 +2221,10 @@ PATCHES = {
     'quick_sort_enter': _quick_sort_enter,
     'quick_sort_menu': _quick_sort_menu,
     'lookat_update': _lookat_update,
+    'aim_angles': _aim_angles(20),
+    'aim_offset': _aim_offset,
+    'finder_angles': _aim_angles(19),
+    'finder_offset': _aim_offset,
     'pc_map_focus': _pc_map_focus(False),
     'pc_map_focus_target': _pc_map_focus(True),
     'pc_map_focus_now': _pc_map_focus(True),
@@ -2049,11 +2253,24 @@ PATCHES = {
     'opt_back_call': _opt_back,
     'dialogue_fast_tick': _dialogue_fast_tick,
     'dialogue_reveal': _dialogue_reveal,
+    'equip_set_open': _equip_set_open,
+    'equip_set_layout_equip': _equip_set_layout,
+    'equip_set_layout_remove': _equip_set_layout,
+    'equip_set_text_equip': _equip_set_text,
+    'equip_set_text_remove': _equip_set_text,
+    'equip_set_choose': _equip_set_choose,
+    'equip_set_answer': _equip_set_answer,
     'dialog_texts': _dialog_texts,
     'dialog_back': _dialog_back,
     'title_update': _title_tick,
     'title_button': _title_event,
     'pause_button': _pause_button,
+    'korok_radar_begin': _korok_radar_begin,
+    'korok_panel_focus': _korok_panel_focus,
+    'korok_panel_select': _korok_panel_select,
+    'korok_radar_update': _korok_radar_update,
+    'korok_search_npc': _korok_search_found,
+    'korok_search_linked': _korok_search_found,
     'native_history_tick': _native_history_tick,
     'native_history_open': _native_history_open,
     'native_history_pick': _native_history_pick,
@@ -2163,6 +2380,7 @@ PATCHES = {
     'game_save_buffer': _game_save_buffer,
     'game_shrine_buffer': _game_shrine_buffer,
     'game_shrine_heap': _game_shrine_heap,
+    'texture_retry': _texture_retry,
     'game_ui_heap': _game_heap_pick(0x52a03800, 0, 0x1c00000, 0x3600000),        # mov w0, #0x1c00000
     'game_ui_heap_b': _game_heap_pick(0x52a03600, 0, 0x1b00000, 0x3600000),      # mov w0, #0x1b00000
     'game_havok_heap': _game_heap_pick(0x52a05a03, 3, 0x2d00000, 0x3780000),     # mov w3, #0x2d00000
@@ -2211,6 +2429,16 @@ PATCHES = {
     'place_travel': _place_travel,
     'place_icon': _place_icon,
     'map_clear_rate': _map_clear_rate,
+    'stamps_load': _stamps_load,
+    'stamps_loaded': _stamps_loaded,
+    'stamps_store': _stamps_store,
+    'stamps_free': _stamps_free,
+    'stamps_icons': _stamps_icons,
+    'stamps_view': _stamps_view,
+    'stamp_next': _stamp_next,
+    'stamps_left': _stamps_left,
+    'stamps_max': _stamps_max,
+    'stamps_text': _stamps_text,
     'cjk_font_size': _cjk_font_size,
     'cjk_font_bin': _cjk_font_bin,
     'cjk_font_quad': _cjk_font_quad,

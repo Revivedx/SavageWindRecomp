@@ -10,7 +10,7 @@ The module's guest address comes from layout.txt, which `gen.py layout` writes (
 but main (`make gen`).
 
 `mod` generates a code mod's module (runtime/codemods.c) at a guest address, with its own layout.c, for a library of
-its own.
+its own. `patch` generates the functions of a game module that a mod's code patches change (--changes), the same way.
 
 The main module has to be a game version Savage Wind supports (tools/game_sites.py VERSIONS): its sites are looked
 up there, for tools/patches.py and for the runtime (layout.c). --any-version takes any main module whose sites the
@@ -43,6 +43,7 @@ rt_dispatch without the check.
 import argparse
 import bisect
 import faulthandler
+import functools
 import os
 import platform
 import re
@@ -83,6 +84,11 @@ SETJMP_SYMS = ('setjmp', '_setjmp', '__setjmp')
 # A lifted instruction that works on the FP/SIMD registers (simd_c.py's helpers and accessors)
 CPU_OWN_USES = 9000
 FP_OP = re.compile(r'c->v\[|\bV[A-Z]*[0-9]*\(|\b(?:fp|sl|rt_v)\w*\(')
+
+
+@functools.lru_cache(maxsize=1 << 18)
+def is_fp_op(code):  # (most lines of the game's code come up many times)
+    return FP_OP.search(code) is not None
 
 
 def setjmp_call(t, ret, regabi=False):
@@ -704,7 +710,7 @@ class Module:
             # registers instead of reloading them from the Cpu and spills them to the stack: their own switch)
             if own:
                 codes = [self.lift(a).code or '' for a in range(entry, end, 4)]
-                if sum(1 for t in codes if FP_OP.search(t)) * 5 > len(codes):
+                if sum(map(is_fp_op, codes)) * 5 > len(codes):
                     own = 'fp'
             kind = 'CPU_OWN_FP' if own == 'fp' else 'CPU_OWN' if own else 'CPU_ARG'
             out = [f'uint64_t {fname(entry)}({kind}, GFN_PARAMS) {{' if self.regabi else f'void {fname(entry)}({kind}) {{',
@@ -1199,6 +1205,86 @@ def generate(name, nso, base, outdir, opts, sites=None):
     print(f'{name}: wrote {nchunks} chunks, {time.time() - t0:.0f}s total', file=sys.stderr)
 
 
+def read_changes(path):
+    """{offset in the image: byte} from a list of `<offset> <bytes>` lines (hex; runtime/codemods.c writes it)"""
+    out = {}
+    with open(path) as f:
+        for line in f:
+            off, data = line.split()
+            out.update((int(off, 16) + i, b) for i, b in enumerate(bytes.fromhex(data)))
+    return out
+
+
+def generate_patched(name, nso, base, outdir, opts):
+    """The functions of a game module that a mod's code patches change (--changes), as they are with the changes, for
+    a library of their own that the runtime runs in their place. --entries: every function of the game code library. The
+    pieces are the same as there, so what these jump to is there too; a place only a change jumps to is added. All
+    calls go through rt_dispatch: the library has nothing else of the game's code, and a hook or another patched
+    function is found that way."""
+    loc = Locals(opts.reg_locals, not opts.no_callee_saved_trust) if opts.locals and opts.reg_locals >= 0 else None
+    m = Module(name, nso, base, opts.simd, loc)
+    m.regabi = bool((opts.regabi or opts.regabi_neutral) and loc)
+    m.reg_ret = not opts.no_reg_ret and not opts.regabi_neutral
+    if name == 'main':  # (looked up in the game's own code, before the changes)
+        m.sites = main_sites(m.nso, base, opts)[1]
+        m.patches = patches.table(m.sites) if m.sites else {}
+    changes = read_changes(opts.changes)
+    for a in sorted(m.patches):
+        if any(a - base + k in changes for k in range(4)):
+            print(f'{name}: {a:#x} is changed by Savage Wind too: its own change stays', file=sys.stderr)
+            for k in range(4):
+                changes.pop(a - base + k, None)
+    for off, b in changes.items():
+        m.nso.image[off] = b
+    n = m.nso
+    m.words = struct.unpack(f'<{n.text[1] // 4}I', bytes(n.image[n.text[0]:n.text[0] + n.text[1]]))
+    with open(opts.entries) as f:
+        starts = sorted(int(l, 16) for l in f)
+    known = set(starts)
+    splits = []
+    if opts.splits:  # (hooks in the middle of a function: what is behind them becomes a function of its own)
+        with open(opts.splits) as f:
+            splits = [int(l, 16) for l in f]
+        starts = sorted(known | set(splits))
+
+    def piece(a):  # the function a is in
+        i = bisect.bisect_right(starts, a) - 1
+        return (starts[i], starts[i + 1] if i + 1 < len(starts) else m.hi) if i >= 0 else None
+
+    at = [base + (off & ~3) for off in changes] + splits + [a - 4 for a in splits]
+    todo = sorted({p for p in (piece(a) for a in at if m.in_text(a)) if p})
+    entries = {}
+    while todo:
+        a, end = todo.pop()
+        if a in entries:
+            continue
+        labels, ext, tables = m.scan(a, end)
+        entries[a] = end, labels, tables
+        todo += [(t, piece(t)[1]) for t in ext if t not in known]
+    m.in_text = lambda a: False  # (from here on nothing outside a function is called directly)
+    body, order = [], sorted(entries)
+    for a in order:
+        # (no FN_ENTER in one of the game's functions: the game's own has it, and brought us here)
+        body += [l for l in m.emit_function(a, *entries[a], {}) if a not in known or not l.startswith('    FN_ENTER(')]
+    text = '\n'.join(body)
+    fn = (lambda f: f'uint64_t {f}(CPU_ARG, GFN_PARAMS)') if m.regabi else (lambda f: f'void {f}(CPU_ARG)')
+    head = ['#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
+    if 'rt_setjmp_slot(' in text:
+        head += ['#include <setjmp.h>\njmp_buf *rt_setjmp_slot(Cpu *c, uint64_t gbuf);\n']
+    # (game functions that tools/patches.py calls by name, and setjmp)
+    for f in sorted(set(re.findall(r'\bf_[0-9a-f]+\b', text)) - {fname(a) for a in order}):
+        head += [f'{fn(f)} {{ c->pc = 0x{f[2:]}ull; ' +
+                 ('return rt_dispatch(c, REGABI_JUNK); }\n' if m.regabi else 'rt_dispatch(c); }\n')]
+    head += [fn(fname(a)) + ';\n' for a in order]
+    write_if_changed(os.path.join(outdir, 'mod_000.c'), ''.join(head) + text + '\n')
+    table = ['#include "cpu.h"\n'] + [fn(fname(a)).replace('CPU_ARG', 'Cpu *c') + ';\n' for a in order]
+    table += ['const uint64_t mod_fn_addrs[] = {', ', '.join(hx(a) for a in order) or '0', '};\n',
+              'const GuestFn mod_fn_ptrs[] = {', ', '.join(f'(GuestFn){fname(a)}' for a in order) or '0', '};\n',
+              f'const uint64_t mod_fn_count = {len(order)};\n']
+    write_if_changed(os.path.join(outdir, 'mod_table.c'), ''.join(table))
+    print(f'{name}: {len(changes)} bytes changed in {len(order)} functions', file=sys.stderr)
+
+
 def main():
     # a crash in native code (Unicorn, capstone, Python itself) leaves the Python stack in the log instead of nothing
     # (the setup copies the end of this log into savagewind.log: runtime/gamebuild.c). Not on Windows: there it also
@@ -1235,6 +1321,10 @@ def main():
     ap.add_argument('--wants-in')    # (with --regabi) every module's first pass from DIR
     ap.add_argument('--plt-direct', action='store_true')   # (with --wants-in) PLT stubs call their game function
     ap.add_argument('--plt-hle')     # (with --plt-direct) names the runtime replaces: left to rt_dispatch
+    ap.add_argument('--module', default='main')  # (patch) which of the game's modules the NSO is
+    ap.add_argument('--changes')     # (patch) the bytes the mods change: lines of <offset in the image> <bytes>
+    ap.add_argument('--splits')      # (patch) addresses to start a function at, one a line
+    ap.add_argument('--entries')     # (patch) the addresses of the game code library's functions, one a line
     args = ap.parse_args()
     if len(args.paths) != (1 if args.name in ('layout', 'all') else 2):
         ap.error('wrong number of arguments')
@@ -1268,6 +1358,11 @@ def main():
                     args.hle = hle if n != 'main' else None
                     generate(n, os.path.join(exefs, n), base, os.path.join(outdir, n), args,
                              sites if n == 'main' else None)
+            return
+        if args.name == 'patch':
+            h, base, outdir = header(args.input), int(args.paths[0], 16), args.paths[1]
+            layout.write([('mod', base, layout.image_size(h), h['build_id'])], outdir)
+            generate_patched(args.module, args.input, base, outdir, args)
             return
         if args.name == 'mod':
             h, base, outdir = header(args.input), int(args.paths[0], 16), args.paths[1]

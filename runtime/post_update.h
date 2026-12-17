@@ -28,7 +28,8 @@ bool post_update_can_rollback(void);                 // the previous version's f
 
 typedef enum { UPDATE_IDLE, UPDATE_CHECKING, UPDATE_AVAILABLE, UPDATE_CURRENT, UPDATE_ERROR } UpdateState;
 
-// The launcher that installed this release and updates it (Quiver Launcher, GitHub Launcher, RecompLauncher), or NULL.
+// The launcher that installed this release and updates it (Quiver Launcher, GitHub Launcher, RecompLauncher), or NULL
+// (also for a nightly build under RecompLauncher, which never offers the next one: uc_launcher_updates).
 // Then update_check_start does nothing: two updaters on one folder would fight over its files. The first start of a
 // version the launcher put there still sets it up (post_update_pending), as for a zip unpacked by hand.
 const char *update_launcher(void);

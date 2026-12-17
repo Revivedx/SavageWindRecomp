@@ -13,7 +13,9 @@ BOTW 1.8.2's do. Then it checks:
 - sw_probe.py reports the same addresses;
 - jump tables (jump_table_module(): no layout involved): gen.py keeps a function with tables whole (an adr of a table
   base inside it is a label, not a new function), finds each table's cases wherever the base and the cases are in the
-  function's eh_frame range, and when the function is split anyway reaches the cases in another piece by tail calls.
+  function's eh_frame range, and when the function is split anyway reaches the cases in another piece by tail calls;
+- `gen.py patch`: only the functions a mod's changes touch are generated, with the changes, and a split starts a
+  function of its own that the one before it goes on to.
 
 --keep DIR leaves DIR/exefs and DIR/gen behind: `make GEN=DIR/gen` builds a game code library from them, and the
 runtime started on DIR (`<exe> --play DIR`) loads the modules where that library's layout says, then stops at the
@@ -414,6 +416,32 @@ def main():
     r = run('gen.py', 'sdk', os.path.join(exefs, 'main'), os.path.join(gen, 'layout.txt'), one, ok=False)
     check('not the sdk' in r.stderr, 'another file than the layout was made from: refused')
     shutil.rmtree(one)
+
+    # ---- gen.py patch
+    out, lists = os.path.join(root, 'patch'), {k: os.path.join(root, k) for k in ('changes', 'entries', 'splits')}
+    base = lay[1][1]
+    funcs = sorted(base + off for off in fns['subsdk0'].values())
+
+    def lines(name, text):
+        with open(lists[name], 'w') as f:
+            f.write(text)
+
+    def patch(*more):
+        run('gen.py', 'patch', os.path.join(exefs, 'subsdk0'), f'{base:x}', out, '--module', 'subsdk0', '--simd', 'c',
+            '--changes', lists['changes'], '--entries', lists['entries'], *more)
+        return table(os.path.join(out, 'mod_table.c')), open(os.path.join(out, 'mod_000.c')).read()
+
+    lines('entries', ''.join(f'{a:x}\n' for a in funcs))
+    lines('changes', f'{funcs[1] - base:x} {struct.pack("<I", MOVZ_X0 | (0x777 << 5)).hex()}\n')
+    got, c = patch()
+    check(got == [funcs[1]], f'patch: only the changed function ({[hex(a) for a in got]})')
+    check(re.search(r'0x777|1911', c) is not None, 'patch: it has the changed instruction')
+    lines('changes', '')
+    lines('splits', f'{funcs[1] + 4:x}\n')
+    got, c = patch('--splits', lists['splits'])
+    check(got == [funcs[1], funcs[1] + 4], f'patch: split in two ({[hex(a) for a in got]})')
+    check(f'f_{funcs[1] + 4:x}(' in c.split(f'f_{funcs[1]:x}(')[-1], 'patch: the first piece goes on to the second')
+    shutil.rmtree(out)
 
     # ---- sw_probe.py
     rep = os.path.join(root, 'probe.json')

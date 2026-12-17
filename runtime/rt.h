@@ -102,6 +102,7 @@ uint64_t hle_override_stub(uint64_t guest_addr);  // the host stub address the o
 void rt_fatal_trace(void) __attribute__((noreturn));
 void rt_fatal(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 extern void (*rt_crash_note)(void);  // (set by the Vulkan recorder) what it was handing the driver, printed by rt_fatal_trace
+extern void (*rt_setup_crash_note)(void);  // (set by the shader precompilation) what the driver was compiling
 void crash_handler_install(void);  // per thread (alternate signal stack)
 
 // ---- kernel.c

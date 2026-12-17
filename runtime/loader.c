@@ -263,6 +263,7 @@ void loader_load(const char *exefs) {
         m->name = g->modules[i].name;
         snprintf(path, sizeof path, "%s/%s", exefs, m->name);
         load_nso(m, path, &g->modules[i]);
+        codemods_patch_image(m->name, m->base);
     }
     // A subsdk the code doesn't have: other game files than it was built from, unless main is a known game version,
     // whose code leaves out the subsdks that aren't the game's (a mod copied into the ExeFS, #165; tools/layout.py

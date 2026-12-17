@@ -342,7 +342,10 @@ uint64_t framepace_period_ns(void) {
     int target = framepace_target();
     double fps = target > 0 ? target : FPS_CEILING, cap = vsync_cap();
     if (cap > 0 && fps > cap) fps = cap;
-    return (uint64_t)((1 + fg_count()) * 1e9 / on_refresh(fps) + 0.5);
+    int fg = fg_count();
+    double base = on_refresh(fps) / (1 + fg);
+    if (fg > 0 && g_settings.fg_base_fps > 0 && base > g_settings.fg_base_fps) base = g_settings.fg_base_fps;
+    return (uint64_t)(1e9 / base + 0.5);
 }
 
 // The frame loop's vsync wait: the present keeps the pace instead (1: skipped; 0: the game's own wait).
@@ -764,7 +767,7 @@ void rt_vfr_update(uint64_t vfr) {
     static double last_step;    // the step handed out last, seconds (0: none yet)
     static int last_target = -1;
     static double slow = 1;     // the step in console frames, averaged over about 20 (the interval follows it)
-    static uint32_t last_iv;
+    static uint32_t last_iv, iv = 2;
     static int log_every = -1;
     static uint64_t nframe;
     if (log_every < 0) log_every = env_int("SAVAGEWIND_LOG_FRAMEPACE", 0);
@@ -785,13 +788,18 @@ void rt_vfr_update(uint64_t vfr) {
         int target = framepace_target();
         if (target != last_target) smooth = period, last_step = 0;  // (a new pace: start from it)
         last_target = target;
-        smooth += (s - smooth) * 0.05;
+        // Under a lasting ~43 fps (iv, below) a frame counts twice: the average and what is owed then follow in the time
+        // they take at 60 fps. Frame by frame they needed over a second at 30, and a 30 fps lock that missed frames for
+        // a moment ran the game slow and then fast for seconds (#1764). There one long frame is also owed only once:
+        // what is over half a frame more stays out of the average.
+        int weight = iv > 1 ? 2 : 1;
+        smooth += ((weight > 1 && s > smooth * 1.5 ? smooth * 1.5 : s) - smooth) * 0.05 * weight;
         real += s;
         // The step changes slowly: the game reads some deltas a frame late, and a step that jumps between frames
         // moves the camera and Link apart (Link seemed to step back in place, seen from the side). One period once
         // the presents have kept the pace for half a second, else the average of ~20 frames; plus a fiftieth of what
-        // is owed; and at most 3% away from the last step.
-        double step = (g_grid_streak >= 30 ? period : smooth) + (real - given) * 0.02;
+        // is owed (both twice as fast under ~43 fps, above); and at most 3% away from the last step.
+        double step = (g_grid_streak >= 30 ? period : smooth) + (real - given) * 0.02 * weight;
         if (last_step > 0 && step > last_step * 1.03) step = last_step * 1.03;
         if (last_step > 0 && step < last_step * 0.97) step = last_step * 0.97;
         if (step < 1.0 / FPS_CEILING) step = 1.0 / FPS_CEILING;
@@ -823,7 +831,6 @@ void rt_vfr_update(uint64_t vfr) {
     // The interval switches some of the game's code between its 60 fps and 30 fps ways: only on a lasting change of
     // the frame rate (above ~43 fps: 1; below ~35: 2; below ~23: 3), never back and forth from one frame to the next.
     slow += (ratio - slow) * 0.05;
-    static uint32_t iv = 2;
     if (iv == 1 && slow > 0.85) iv = 2;
     else if (iv == 2 && slow < 0.7) iv = 1;
     else if (iv == 2 && slow > 1.3) iv = 3;

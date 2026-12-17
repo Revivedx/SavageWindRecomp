@@ -43,7 +43,9 @@ static _Thread_local uint64_t layout_mirror;    // (MainScreen3D_00's root pane 
 static _Thread_local uint64_t mirror_level;     // (the pane whose children are the markers: the root, or a group in it)
 static _Thread_local uint64_t mirror_entry;     // (the marker ui_mirror_marker is drawing: the gate's re-entry for it)
 static _Thread_local bool mirror_inside;
+static _Thread_local uint64_t korok_legend_root;
 RT_ON_RESET(ui_layout_reset) {
+    korok_legend_root = 0;
     pane_draw_depth = 0; layout_kind = UI_LAYOUT_NONE; layout_screen = 0; layout_is_minimap = false; layout_bubbles = false;
     in_screen_pane = false; wheel_x = 0; in_wheel = false;
     layout_scope = 0; layout_mirror = 0; mirror_level = 0; mirror_entry = 0; mirror_inside = false;
@@ -557,6 +559,19 @@ void ui_layout_end(Cpu *c, uint64_t commands) {
     if (commands) nvn_ui_scope(commands, UI_LAYOUT_NONE);
 }
 
+static void ui_korok_map_legend(Cpu *c) {
+    extern bool rt_korok_selected(void);
+    extern bool rt_korok_map_label(Cpu *, uint64_t, bool);
+    uint64_t screen = c->x[0];
+    if (!framepace_map_ui() || !ui_range(screen, 0xc4) || LD32(screen + 0xc0) != 0x2a) return;
+    bool koroks = rt_korok_selected();
+    if (!koroks && !korok_legend_root) return;
+    uint64_t layout = LD64(screen + 0x30);
+    uint64_t root = ui_range(layout, 0x20) ? LD64(layout + 0x18) : 0;
+    if (!ui_range(root, 0xf8) || koroks == (root == korok_legend_root)) return;
+    if (rt_korok_map_label(c, root, koroks)) korok_legend_root = koroks ? root : 0;
+}
+
 void rt_ui_layout_draw(Cpu *c, void (*native)(Cpu *)) {
     unsigned outer = layout_kind, outer_scope = layout_scope;
     uint64_t outer_screen = layout_screen, outer_mirror = layout_mirror, outer_entry = mirror_entry;
@@ -568,6 +583,7 @@ void rt_ui_layout_draw(Cpu *c, void (*native)(Cpu *)) {
     bool emblem = g_settings.hud_hide_master_mode && !strcmp(g_game_version, "1.9.0") &&
                   screen_is_named(c->x[0], "MainHardMode_00");
     uint64_t commands = ui_layout_begin(c);
+    ui_korok_map_legend(c);
     if (!hud_screen_hidden() && !emblem) GUEST_CALL(native, c);
     ui_layout_end(c, commands);
     layout_kind = outer; layout_screen = outer_screen; layout_is_minimap = outer_minimap; layout_bubbles = outer_bubbles;

@@ -104,6 +104,13 @@ static bool system_file(const char *name) {
            !strncmp(name, "._", 2);
 }
 
+// The ExeFS's own files, in romfs/ as well: some dumps put both in one folder. The game never opens them there, and the
+// game code is built from exefs/, so they are no reason to stop either (#1767). path: relative to romfs/
+static bool exefs_file(const char *path) {
+    return !strcmp(path, "main") || !strcmp(path, "main.npdm") || !strcmp(path, "rtld") || !strcmp(path, "sdk") ||
+           (!strncmp(path, "subsdk", 6) && path[6] >= '0' && path[6] <= '9' && !path[7]);
+}
+
 static void walk(const char *root, const char *rel, int sec, Files *out) {
     char dir[4096];
     snprintf(dir, sizeof dir, "%s/%s", root, rel);
@@ -196,7 +203,7 @@ GfcResult gfc_check_sizes(const char *romfs, const char *version, char *path, si
     for (size_t i = 0; i < files.n; i++) {
         File *f = &files.f[i];
         f->entry = find(&sec[SEC_ROMFS], gfc_path_hash(f->rel + 2));
-        if (f->entry < 0) f->result = GFC_EXTRA;
+        if (f->entry < 0) f->result = exefs_file(f->rel + 2) ? GFC_OK : GFC_EXTRA;
         else if (known++, f->size != entry(&sec[SEC_ROMFS], (unsigned)f->entry).size) f->result = GFC_DAMAGED;
     }
     GfcResult r = report(&files, 2, path, cap, each, ctx);
@@ -226,7 +233,7 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
         File *f = &files.f[i];
         f->entry = find(&sec[f->sec], gfc_path_hash(f->rel + strlen(SEC_DIR[f->sec]) + 1));
         if (f->entry >= 0) seen[f->sec][f->entry] = 1, job.total += f->size;
-        else if (f->sec == SEC_ROMFS) f->result = GFC_EXTRA;  // (exefs and aoc1: other files there are left alone)
+        else if (f->sec == SEC_ROMFS && !exefs_file(f->rel + strlen("romfs/"))) f->result = GFC_EXTRA;  // (exefs and aoc1: other files there are left alone)
     }
     pthread_t th[4];
     int started = 0;

@@ -57,29 +57,44 @@
 // own; and the buffer the copies are in
 ExecGsnapCs gsnap_cs;
 
-// Global memory (shader LDG/STG, maxwell_gmem_base = HEAP_BASE): on Windows, sparse-bind committed guest pages
+// Global memory (shader LDG/STG, maxwell_gmem_base = HEAP_BASE): on Windows, sparse-bind the guest pages the GPU uses,
 // imported with VK_EXT_external_memory_host; other paths retain the whole-heap import. GPU writes land in guest
 // memory. SAVAGEWIND_VK_NO_GMEM=1: no import, reads return zero.
 VkBuffer gmem_buf;
 static VkDeviceMemory gmem_mem;
+// (gmem_two_imports, exec.c vk_translator_setup) the heap past maxwell_gmem_split_at, an import of its own; gmem_buf ends there
+bool gmem_two_imports;
+static VkBuffer gmem_buf_hi;
+static VkDeviceMemory gmem_mem_hi;
 uint64_t gmem_size;
 bool gmem_sparse;
 #define GMEM_SPARSE_PAGE_SIZE 0x10000ull
 // Imported 2 MB at a time (what the game has not touched of them committed too). 64 KB pieces, as the game touches them,
 // were 7000 imports and 3300 binds three minutes into the open world, past the 4096 allocations a driver may stop at
-// (maxMemoryAllocationCount): an Iris Xe with 8 GB lost the device (#1644). Now 1200, for 5 % more memory.
+// (maxMemoryAllocationCount): an Iris Xe with 8 GB lost the device (#1644).
+// And only the pieces the GPU reads or writes in place: vertices and indices, constant buffers stores went to, and the
+// storage buffers of shaders with global memory. Every piece the game had touched was imported before, its textures,
+// archives and sound with them, for good: 2106 MB of the 3937 MB an Iris Xe with 8 GB of RAM shares with Windows, and
+// after a quarter of an hour the device was lost (#1644). A piece unused for GMEM_SPARSE_IDLE frames is let go when
+// video memory runs short (vk_gmem_sparse_trim), and imported again when next asked for.
 #define GMEM_SPARSE_CHUNK_SIZE (2ull << 20)
-#define GMEM_SPARSE_CHUNK_PAGES (GMEM_SPARSE_CHUNK_SIZE / GMEM_SPARSE_PAGE_SIZE)
-#define GMEM_SPARSE_PAGE_COUNT ((HEAP_MAX_LARGEST + GMEM_SPARSE_PAGE_SIZE - 1) / GMEM_SPARSE_PAGE_SIZE)  // (room for the largest heap)
-#define GMEM_SPARSE_MEM_COUNT GMEM_SPARSE_PAGE_COUNT
-static uint8_t gmem_sparse_bound_pages[GMEM_SPARSE_PAGE_COUNT];
-static uint64_t gmem_sparse_generation;
-static VkDeviceMemory gmem_sparse_mem[GMEM_SPARSE_MEM_COUNT];
-static VkSparseMemoryBind gmem_sparse_binds[GMEM_SPARSE_PAGE_COUNT];
-static uint32_t gmem_sparse_nmem;
+#define GMEM_SPARSE_CHUNKS ((HEAP_MAX_LARGEST + GMEM_SPARSE_CHUNK_SIZE - 1) / GMEM_SPARSE_CHUNK_SIZE)  // (room for the largest heap)
+#define GMEM_SPARSE_IDLE 600
+#define GMEM_SPARSE_PAST 0x10000ull  // (shaders read past a storage buffer's size: gsnap_info)
+static struct {
+    VkDeviceMemory mem;  // the import, or null: not resident
+    uint64_t used;       // the frame it was last asked for
+    bool drop;           // to be let go at the next submission, if still unused
+} gmem_chunk[GMEM_SPARSE_CHUNKS];
+static uint32_t gmem_sparse_nnew, gmem_sparse_ndrop, gmem_sparse_nmem;
+static struct { VkDeviceMemory mem; uint64_t seq; } gmem_sparse_dead[GMEM_SPARSE_CHUNKS];  // unbound, freed past that bind
+static uint32_t gmem_sparse_ndead;
+static uint64_t gmem_sparse_retry;  // an import failed: no other before this frame
 
 #ifdef _WIN32
-static bool gmem_sparse_refresh(uint64_t size);
+static uint32_t gmem_sparse_new[GMEM_SPARSE_CHUNKS];  // (gmem_sparse_nnew of them) imported, to be bound before the next submission
+static bool gmem_sparse_want(uint64_t addr, uint64_t end);
+static bool gmem_sparse_bind(void);
 #endif
 
 // (maxwell_gmem_bda) the heap's memory has to be allocated with a device address
@@ -90,19 +105,22 @@ static const void *gmem_alloc_chain(VkMemoryAllocateFlagsInfo *f, const void *ne
     return f;
 }
 
-static bool gmem_import(uint64_t size) {
-    PFN_vkGetMemoryHostPointerPropertiesEXT props =
-        (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryHostPointerPropertiesEXT");
-    VkMemoryHostPointerPropertiesEXT mp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    if (!props || props(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, (void *)(uintptr_t)HEAP_BASE, &mp) != VK_SUCCESS ||
-        !mp.memoryTypeBits)
-        return false;
-    VkPhysicalDeviceMemoryProperties memory;
-    vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &memory);
-    uint32_t memory_type = (uint32_t)__builtin_ctz(mp.memoryTypeBits);
+static void gmem_import_free(void) {
+    VkBuffer b[2] = {gmem_buf, gmem_buf_hi};
+    VkDeviceMemory m[2] = {gmem_mem, gmem_mem_hi};
+    for (int i = 0; i < 2; i++) {
+        if (b[i]) vkDestroyBuffer(g_vk.dev, b[i], NULL);
+        if (m[i]) vkFreeMemory(g_vk.dev, m[i], NULL);
+    }
+    gmem_buf = gmem_buf_hi = VK_NULL_HANDLE;
+    gmem_mem = gmem_mem_hi = VK_NULL_HANDLE;
+}
+
+// [at, at + size) of the heap as a buffer of its own
+static bool gmem_import_piece(uint64_t at, uint64_t size, uint32_t memory_type, VkBuffer *out_buf, VkDeviceMemory *out_mem) {
     VkImportMemoryHostPointerInfoEXT imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
                                             .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-                                            .pHostPointer = (void *)(uintptr_t)HEAP_BASE};
+                                            .pHostPointer = (void *)(uintptr_t)(HEAP_BASE + at)};
 #ifdef VK_EXT_memory_priority
     VkMemoryPriorityAllocateInfoEXT priority = {.sType = VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT,
                                                 .priority = 0.1f};
@@ -117,11 +135,6 @@ static bool gmem_import(uint64_t size) {
         LOG("[vk] guest heap import allocation failed (%d)\n", alloc_result);
         return false;
     }
-    VkMemoryPropertyFlags chosen_flags = memory.memoryTypes[memory_type].propertyFlags;
-    uint32_t chosen_heap = memory.memoryTypes[memory_type].heapIndex;
-    LOG("[vk] guest heap memory type %u on heap %u (%llu MB, flags %#x)%s\n",
-        memory_type, chosen_heap, (unsigned long long)(memory.memoryHeaps[chosen_heap].size >> 20), chosen_flags,
-        (chosen_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ? "" : " (non-device-local preferred)");
     VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
                                            .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb, .size = size,
@@ -131,18 +144,46 @@ static bool gmem_import(uint64_t size) {
     VkBuffer buf;
     if (vkCreateBuffer(g_vk.dev, &bi, NULL, &buf) != VK_SUCCESS) { vkFreeMemory(g_vk.dev, mem, NULL); return false; }
     vkBindBufferMemory(g_vk.dev, buf, mem, 0);
+    *out_buf = buf;
+    *out_mem = mem;
+    return true;
+}
+
+static bool gmem_import(uint64_t size) {
+    PFN_vkGetMemoryHostPointerPropertiesEXT props =
+        (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryHostPointerPropertiesEXT");
+    VkMemoryHostPointerPropertiesEXT mp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+    if (!props || props(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, (void *)(uintptr_t)HEAP_BASE, &mp) != VK_SUCCESS ||
+        !mp.memoryTypeBits)
+        return false;
+    VkPhysicalDeviceMemoryProperties memory;
+    vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &memory);
+    uint32_t memory_type = (uint32_t)__builtin_ctz(mp.memoryTypeBits);
+    uint64_t lo = gmem_two_imports && size > maxwell_gmem_split_at ? maxwell_gmem_split_at : size;
+    VkBuffer buf, buf_hi = VK_NULL_HANDLE;
+    VkDeviceMemory mem, mem_hi = VK_NULL_HANDLE;
+    if (!gmem_import_piece(0, lo, memory_type, &buf, &mem)) return false;
+    if (lo < size && !gmem_import_piece(lo, size - lo, memory_type, &buf_hi, &mem_hi)) {
+        vkDestroyBuffer(g_vk.dev, buf, NULL);
+        vkFreeMemory(g_vk.dev, mem, NULL);
+        return false;
+    }
+    VkMemoryPropertyFlags chosen_flags = memory.memoryTypes[memory_type].propertyFlags;
+    uint32_t chosen_heap = memory.memoryTypes[memory_type].heapIndex;
+    LOG("[vk] guest heap memory type %u on heap %u (%llu MB, flags %#x)%s\n",
+        memory_type, chosen_heap, (unsigned long long)(memory.memoryHeaps[chosen_heap].size >> 20), chosen_flags,
+        (chosen_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ? "" : " (non-device-local preferred)");
     if (gmem_buf) {  // the heap grew: the old import may still be in use by submitted work
         vk_wait_seq(submit_seq);
         vk_dyn_forget();  // (a new buffer may get the old handle: nothing recorded may be taken as still bound)
         setc_gen++;
-        vkDestroyBuffer(g_vk.dev, gmem_buf, NULL);
-        vkFreeMemory(g_vk.dev, gmem_mem, NULL);
+        gmem_import_free();
     }
-    gmem_buf = buf;
-    gmem_mem = mem;
+    gmem_buf = buf, gmem_buf_hi = buf_hi;
+    gmem_mem = mem, gmem_mem_hi = mem_hi;
     gmem_size = size;
-    LOG("[vk] guest heap imported for shader global memory: %llu MB%s\n", (unsigned long long)(size >> 20),
-        g_vk.memory_priority ? " (low memory priority)" : "");
+    LOG("[vk] guest heap imported for shader global memory: %llu MB%s%s\n", (unsigned long long)(size >> 20),
+        buf_hi ? " in two pieces" : "", g_vk.memory_priority ? " (low memory priority)" : "");
     return true;
 }
 
@@ -212,17 +253,13 @@ static bool gmem_sparse_create(uint64_t size) {
     gmem_buf = buf;
     gmem_size = size;
     gmem_sparse = true;
-    memset(gmem_sparse_bound_pages, 0, sizeof gmem_sparse_bound_pages);
-    gmem_sparse_generation = UINT64_MAX;
     LOG("[vk] sparse guest heap buffer created: %llu MB virtual, %llu KiB binding alignment\n",
         (unsigned long long)(HEAP_MAX >> 20), (unsigned long long)(req.alignment >> 10));
-    if (!gmem_sparse_refresh(size)) {
+    if (!gmem_sparse_want(HEAP_BASE, HEAP_BASE + 1) || !gmem_sparse_bind()) {  // (the first piece: whether it works here)
         vkDestroyBuffer(g_vk.dev, gmem_buf, NULL);
         gmem_buf = VK_NULL_HANDLE;
         gmem_size = 0;
         gmem_sparse = false;
-        memset(gmem_sparse_bound_pages, 0, sizeof gmem_sparse_bound_pages);
-        gmem_sparse_generation = UINT64_MAX;
         return false;
     }
     return true;
@@ -306,113 +343,151 @@ static bool gmem_sparse_import_range(uint64_t offset, uint64_t bytes, VkDeviceMe
     return true;
 }
 
-static bool gmem_sparse_range_bound(uint64_t addr, uint64_t end) {
-    if (!gmem_sparse || addr < HEAP_BASE || end <= addr || end > HEAP_BASE + gmem_size) return false;
-    uint64_t first = (addr - HEAP_BASE) / GMEM_SPARSE_CHUNK_SIZE;
-    uint64_t last = (end - 1 - HEAP_BASE) / GMEM_SPARSE_CHUNK_SIZE;
-    for (uint64_t chunk = first; chunk <= last; chunk++) {
-        uint64_t page = chunk * GMEM_SPARSE_CHUNK_PAGES;
-        if (page >= GMEM_SPARSE_PAGE_COUNT || !gmem_sparse_bound_pages[page]) return false;
+// Piece c for the GPU: imported now, bound with the next submission (gmem_sparse_bind). Out of memory, the pieces nobody
+// used lately go, and nothing else is imported for half a second; vertices and constants are copied meanwhile.
+static bool gmem_sparse_import(uint64_t c) {
+    uint64_t now = renderer_present_count(), offset = c * GMEM_SPARSE_CHUNK_SIZE, bytes = gmem_size - offset;
+    if (now < gmem_sparse_retry) return false;
+    if (bytes > GMEM_SPARSE_CHUNK_SIZE) bytes = GMEM_SPARSE_CHUNK_SIZE;
+    uint64_t t0 = profd ? SDL_GetTicksNS() : 0;
+    VkDeviceMemory mem;
+    if (!gmem_sparse_import_range(offset, bytes, &mem)) {
+        gmem_sparse_retry = now + 30;
+        (void)vk_gmem_sparse_trim(UINT64_MAX);
+        return false;
+    }
+    if (profd) prof_heap_range_checks++, prof_heap_range_check_ns += SDL_GetTicksNS() - t0;
+    gmem_chunk[c].mem = mem;
+    gmem_sparse_new[gmem_sparse_nnew++] = (uint32_t)c;
+    gmem_sparse_nmem++;
+    static uint32_t logged;
+    if (gmem_sparse_nmem >= logged + (64ull << 20) / GMEM_SPARSE_CHUNK_SIZE || !logged) {  // (#1405: it shares the heap with VMA)
+        logged = gmem_sparse_nmem;
+        LOG("[vk] sparse guest heap: %llu MB of the game's heap imported in %u pieces (frame %llu)\n",
+            (unsigned long long)(gmem_sparse_nmem * GMEM_SPARSE_CHUNK_SIZE >> 20), gmem_sparse_nmem, (unsigned long long)now);
     }
     return true;
 }
 
-static bool gmem_sparse_refresh(uint64_t size) {
-    uint64_t generation = plat_guest_commit_generation();
-    if (generation == gmem_sparse_generation) return true;
-
-    uint32_t first_new_mem = gmem_sparse_nmem;
-    uint32_t bind_count = 0;
-    uint64_t page_count = size / GMEM_SPARSE_PAGE_SIZE;
-    uint64_t chunk_count = (page_count + GMEM_SPARSE_CHUNK_PAGES - 1) / GMEM_SPARSE_CHUNK_PAGES;
-    uint64_t run_start = UINT64_MAX;
-    for (uint64_t chunk = 0; chunk <= chunk_count; chunk++) {
-        bool active = false;
-        if (chunk < chunk_count) {
-            uint64_t first_page = chunk * GMEM_SPARSE_CHUNK_PAGES;
-            uint64_t end_page = first_page + GMEM_SPARSE_CHUNK_PAGES;
-            if (end_page > page_count) end_page = page_count;
-            if (!gmem_sparse_bound_pages[first_page]) {
-                uint64_t first_word = first_page / 64;
-                uint64_t end_word = (end_page + 63) / 64;
-                for (uint64_t word = first_word; word < end_word && !active; word++) {
-                    uint64_t committed = plat_guest_sparse_heap_committed_word(word);
-                    uint64_t word_first_page = word * 64;
-                    uint64_t lo = first_page > word_first_page ? first_page - word_first_page : 0;
-                    uint64_t hi = end_page < word_first_page + 64 ? end_page - word_first_page : 64;
-                    uint64_t mask = (hi == 64 ? UINT64_MAX : (1ull << hi) - 1) & ~((1ull << lo) - 1);
-                    active = (committed & mask) != 0;
-                }
-            }
-        }
-        if (active && run_start == UINT64_MAX) run_start = chunk;
-        if (!active && run_start != UINT64_MAX) {
-            if (gmem_sparse_nmem >= GMEM_SPARSE_MEM_COUNT) {
-                LOG("[vk] sparse guest heap memory tracking overflow\n");
-                goto fail;
-            }
-            VkDeviceMemory mem = VK_NULL_HANDLE;
-            uint64_t offset = run_start * GMEM_SPARSE_CHUNK_SIZE;
-            uint64_t bytes = (chunk - run_start) * GMEM_SPARSE_CHUNK_SIZE;
-            if (offset + bytes > size) bytes = size - offset;
-            bool imported = gmem_sparse_import_range(offset, bytes, &mem);
-            if (!imported) goto fail;
-            gmem_sparse_mem[gmem_sparse_nmem++] = mem;
-            gmem_sparse_binds[bind_count++] = (VkSparseMemoryBind){
-                .resourceOffset = offset, .size = bytes, .memory = mem, .memoryOffset = 0};
-            run_start = UINT64_MAX;
-        }
+// The GPU will use [addr, end) of the heap in this list, in place. False: not all of it can be.
+static bool gmem_sparse_want(uint64_t addr, uint64_t end) {
+    if (addr < HEAP_BASE) addr = HEAP_BASE;
+    if (end > HEAP_BASE + gmem_size) end = HEAP_BASE + gmem_size;
+    if (end <= addr) return end == addr;
+    uint64_t now = renderer_present_count();
+    for (uint64_t c = (addr - HEAP_BASE) / GMEM_SPARSE_CHUNK_SIZE; c <= (end - 1 - HEAP_BASE) / GMEM_SPARSE_CHUNK_SIZE; c++) {
+        gmem_chunk[c].used = now;
+        if (!gmem_chunk[c].mem && !gmem_sparse_import(c)) return false;
     }
-    if (bind_count) {
-        // Sparse binds and queue submissions share g_vk.queue, which Vulkan requires to be externally synchronized.
-        // Drain prior recorder packets before binding; later submissions wait on this bind's timeline value.
-        rec_drain();
-        VkSparseBufferMemoryBindInfo buffer_bind = {
-            .buffer = gmem_buf, .bindCount = bind_count, .pBinds = gmem_sparse_binds};
-        uint64_t wait_value = submit_seq;
-        uint64_t signal_value = gmem_sparse_bind_seq + 1;
-        VkTimelineSemaphoreSubmitInfo timeline = {
-            .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
-            .waitSemaphoreValueCount = wait_value ? 1u : 0u,
-            .pWaitSemaphoreValues = wait_value ? &wait_value : NULL,
-            .signalSemaphoreValueCount = 1,
-            .pSignalSemaphoreValues = &signal_value};
-        VkBindSparseInfo bind_info = {
-            .sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO,
-            .pNext = &timeline,
-            .waitSemaphoreCount = wait_value ? 1u : 0u,
-            .pWaitSemaphores = wait_value ? &g_vk.timeline : NULL,
-            .bufferBindCount = 1,
-            .pBufferBinds = &buffer_bind,
-            .signalSemaphoreCount = 1,
-            .pSignalSemaphores = &gmem_sparse_timeline};
-        pthread_mutex_lock(&g_vk_queue_lock);
-        VkResult r = vkQueueBindSparse(g_vk.queue, 1, &bind_info, VK_NULL_HANDLE);
-        pthread_mutex_unlock(&g_vk_queue_lock);
-        if (r != VK_SUCCESS) {
-            LOG("[vk] sparse guest heap batch binding failed (%d)\n", r);
-            goto fail;
-        }
-        gmem_sparse_bind_seq = signal_value;
-        static uint64_t bound_bytes, logged_bytes;
-        for (uint32_t i = 0; i < bind_count; i++) {
-            uint64_t first = gmem_sparse_binds[i].resourceOffset / GMEM_SPARSE_PAGE_SIZE;
-            uint64_t pages = gmem_sparse_binds[i].size / GMEM_SPARSE_PAGE_SIZE;
-            memset(&gmem_sparse_bound_pages[first], 1, (size_t)pages);
-            bound_bytes += gmem_sparse_binds[i].size;
-        }
-        if (bound_bytes - logged_bytes >= (128ull << 20) || !logged_bytes) {  // (#1405: it shares the heap with VMA)
-            logged_bytes = bound_bytes;
-            LOG("[vk] sparse guest heap: %llu MB of the game's heap imported in %u pieces (frame %llu)\n",
-                (unsigned long long)(bound_bytes >> 20), gmem_sparse_nmem, (unsigned long long)renderer_present_count());
-        }
-    }
-    gmem_sparse_generation = generation;
+    if (profd) prof_heap_range_cached++;
     return true;
+}
 
-fail:
-    while (gmem_sparse_nmem > first_new_mem) vkFreeMemory(g_vk.dev, gmem_sparse_mem[--gmem_sparse_nmem], NULL);
-    return false;
+// Before a submission: the pieces its list asked for bound, and the ones to let go unbound.
+static bool gmem_sparse_bind(void) {
+    static VkSparseMemoryBind binds[GMEM_SPARSE_CHUNKS];
+    uint32_t n = 0, ndead = gmem_sparse_ndead;
+    uint64_t now = renderer_present_count(), signal_value = gmem_sparse_bind_seq + 1;
+    for (uint32_t i = 0; i < gmem_sparse_nnew; i++)
+        binds[n++] = (VkSparseMemoryBind){.resourceOffset = gmem_sparse_new[i] * GMEM_SPARSE_CHUNK_SIZE,
+                                          .size = GMEM_SPARSE_CHUNK_SIZE, .memory = gmem_chunk[gmem_sparse_new[i]].mem};
+    for (uint64_t c = 0; c < GMEM_SPARSE_CHUNKS && gmem_sparse_ndrop; c++) {
+        if (!gmem_chunk[c].drop) continue;
+        gmem_chunk[c].drop = false;
+        gmem_sparse_ndrop--;
+        if (now - gmem_chunk[c].used <= GMEM_SPARSE_IDLE || gmem_sparse_ndead == GMEM_SPARSE_CHUNKS) continue;
+        binds[n++] = (VkSparseMemoryBind){.resourceOffset = c * GMEM_SPARSE_CHUNK_SIZE, .size = GMEM_SPARSE_CHUNK_SIZE};
+        gmem_sparse_dead[gmem_sparse_ndead].mem = gmem_chunk[c].mem;
+        gmem_sparse_dead[gmem_sparse_ndead++].seq = signal_value;
+        gmem_chunk[c].mem = VK_NULL_HANDLE;
+        gmem_sparse_nmem--;
+    }
+    if (!n) return true;
+    for (uint32_t i = 0; i < n; i++)  // (the heap's last piece)
+        if (binds[i].size > gmem_size - binds[i].resourceOffset) binds[i].size = gmem_size - binds[i].resourceOffset;
+    // Sparse binds and queue submissions share g_vk.queue, which Vulkan requires to be externally synchronized.
+    // Drain prior recorder packets before binding; later submissions wait on this bind's timeline value.
+    rec_drain();
+    VkSparseBufferMemoryBindInfo buffer_bind = {.buffer = gmem_buf, .bindCount = n, .pBinds = binds};
+    uint64_t wait_value = submit_seq;
+    VkTimelineSemaphoreSubmitInfo timeline = {
+        .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+        .waitSemaphoreValueCount = wait_value ? 1u : 0u,
+        .pWaitSemaphoreValues = wait_value ? &wait_value : NULL,
+        .signalSemaphoreValueCount = 1,
+        .pSignalSemaphoreValues = &signal_value};
+    VkBindSparseInfo bind_info = {
+        .sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO,
+        .pNext = &timeline,
+        .waitSemaphoreCount = wait_value ? 1u : 0u,
+        .pWaitSemaphores = wait_value ? &g_vk.timeline : NULL,
+        .bufferBindCount = 1,
+        .pBufferBinds = &buffer_bind,
+        .signalSemaphoreCount = 1,
+        .pSignalSemaphores = &gmem_sparse_timeline};
+    pthread_mutex_lock(&g_vk_queue_lock);
+    VkResult r = vkQueueBindSparse(g_vk.queue, 1, &bind_info, VK_NULL_HANDLE);
+    pthread_mutex_unlock(&g_vk_queue_lock);
+    if (r != VK_SUCCESS) {
+        // (a list that can't see the new pieces reads zeros there; they are asked for again by the next one)
+        LOG("[vk] sparse guest heap batch binding failed (%d): %u pieces\n", r, n);
+        for (uint32_t i = 0; i < gmem_sparse_nnew; i++) {
+            vkFreeMemory(g_vk.dev, gmem_chunk[gmem_sparse_new[i]].mem, NULL);
+            gmem_chunk[gmem_sparse_new[i]].mem = VK_NULL_HANDLE;
+            gmem_sparse_nmem--;
+        }
+        for (uint32_t i = gmem_sparse_nnew, d = ndead; i < n; i++, d++)  // (still bound)
+            gmem_chunk[binds[i].resourceOffset / GMEM_SPARSE_CHUNK_SIZE].mem = gmem_sparse_dead[d].mem, gmem_sparse_nmem++;
+        gmem_sparse_ndead = ndead;
+        gmem_sparse_nnew = 0;
+        gmem_sparse_retry = now + 30;
+        return false;
+    }
+    gmem_sparse_bind_seq = signal_value;
+    gmem_sparse_nnew = 0;
+    return true;
+}
+
+void vk_gmem_sparse_submit(void) {
+    if (gmem_sparse && (gmem_sparse_nnew || gmem_sparse_ndrop)) (void)gmem_sparse_bind();
+}
+
+void vk_gmem_sparse_collect(void) {
+    if (!gmem_sparse_ndead) return;
+    uint64_t done = 0;
+    if (vkGetSemaphoreCounterValue(g_vk.dev, gmem_sparse_timeline, &done) != VK_SUCCESS) return;
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < gmem_sparse_ndead; i++) {
+        if (gmem_sparse_dead[i].seq > done) gmem_sparse_dead[k++] = gmem_sparse_dead[i];
+        else vkFreeMemory(g_vk.dev, gmem_sparse_dead[i].mem, NULL);
+    }
+    gmem_sparse_ndead = k;
+}
+
+// Room wanted in video memory: up to `bytes` of the pieces unused for GMEM_SPARSE_IDLE frames go with the next
+// submission, the longest unused first. How many bytes. (Not with the heap copy, a discrete GPU's: it copies from them.)
+static int hc_nch;
+uint64_t vk_gmem_sparse_trim(uint64_t bytes) {
+    if (!gmem_sparse || hc_nch) return 0;
+    uint64_t now = renderer_present_count(), got = 0;
+    while (got < bytes) {
+        int old = -1;
+        for (uint64_t c = 0; c < GMEM_SPARSE_CHUNKS; c++)
+            if (gmem_chunk[c].mem && !gmem_chunk[c].drop && now - gmem_chunk[c].used > GMEM_SPARSE_IDLE &&
+                (old < 0 || gmem_chunk[c].used < gmem_chunk[old].used))
+                old = (int)c;
+        if (old < 0) break;
+        gmem_chunk[old].drop = true;
+        gmem_sparse_ndrop++;
+        got += GMEM_SPARSE_CHUNK_SIZE;
+    }
+    static uint64_t last_log;
+    if (got && (now - last_log > 600 || !last_log)) {
+        last_log = now;
+        LOG("[vk] sparse guest heap: %llu MB of %u MB let go, unused for %d+ frames (frame %llu)\n", (unsigned long long)(got >> 20),
+            (unsigned)(gmem_sparse_nmem * GMEM_SPARSE_CHUNK_SIZE >> 20), GMEM_SPARSE_IDLE, (unsigned long long)now);
+    }
+    return got;
 }
 #endif
 
@@ -650,7 +725,6 @@ VkDescriptorBufferInfo gmem_info(void) {
         if (plat_guest_sparse_heap_enabled()) {
             if (gmem_sparse) {
                 if (want > gmem_size) gmem_size = want;
-                if (!gmem_sparse_refresh(gmem_size)) FATAL("sparse guest heap page binding failed\n");
             } else if (!gmem_buf && want && !gmem_sparse_create(want)) {
                 bool auto_mode = g_settings.sparse_heap == SPARSE_HEAP_AUTO;
                 if (auto_mode) {
@@ -707,10 +781,10 @@ VkDescriptorBufferInfo gmem_info(void) {
         return ubo_span(copy_dedupe(DEDUPE_GMEM, info, sizeof info, 256), sizeof info);
     }
     if (gmem_buf) {
-        // The heap's first GMEM_SPLIT bytes (GMEM_BUFFER_INDEX); the rest is the second binding (gmem_info_hi): one binding
+        // The heap's first maxwell_gmem_split_at bytes (GMEM_BUFFER_INDEX); the rest is the second binding (gmem_info_hi): one binding
         // of all of it is past some drivers' maxStorageBufferRange (Mali-G610: 2 GB, the heap 3 GB)
         // (maxwell_gmem_split off: one binding of the whole heap, as before)
-        uint64_t range = maxwell_gmem_split && gmem_size > GMEM_SPLIT ? GMEM_SPLIT : gmem_size, lim = g_vk.props.limits.maxStorageBufferRange;
+        uint64_t range = maxwell_gmem_split && gmem_size > maxwell_gmem_split_at ? maxwell_gmem_split_at : gmem_size, lim = g_vk.props.limits.maxStorageBufferRange;
         if (maxwell_gmem_split && range > lim) range = lim & ~0xFFFFull;
         return (VkDescriptorBufferInfo){gmem_buf, 0, range};
     }
@@ -719,47 +793,42 @@ VkDescriptorBufferInfo gmem_info(void) {
     return (VkDescriptorBufferInfo){s.buf, s.off, sizeof zero};
 }
 
-// The heap past GMEM_SPLIT (GMEM2_BUFFER_INDEX), or a small zeroed buffer when it is no larger than that
+// The heap past maxwell_gmem_split_at (GMEM2_BUFFER_INDEX), or a small zeroed buffer when it is no larger than that
 VkDescriptorBufferInfo gmem_info_hi(void) {
     VkDescriptorBufferInfo lo = gmem_info();  // (makes the import first where there is one)
-    if (gmem_buf && lo.buffer == gmem_buf && gmem_size > GMEM_SPLIT) {
-        uint64_t range = gmem_size - GMEM_SPLIT, lim = g_vk.props.limits.maxStorageBufferRange;
+    if (gmem_buf && lo.buffer == gmem_buf && gmem_size > maxwell_gmem_split_at) {
+        uint64_t range = gmem_size - maxwell_gmem_split_at, lim = g_vk.props.limits.maxStorageBufferRange;
         if (range > lim) range = lim & ~0xFFFFull;
-        return (VkDescriptorBufferInfo){gmem_buf, GMEM_SPLIT, range};
+        return gmem_buf_hi ? (VkDescriptorBufferInfo){gmem_buf_hi, 0, range} : (VkDescriptorBufferInfo){gmem_buf, maxwell_gmem_split_at, range};
     }
     static uint32_t zero[1024];
     VkSpan z = vk_transient_copy(zero, sizeof zero, 256);
     return (VkDescriptorBufferInfo){z.buf, z.off, sizeof zero};
 }
 
-// (Windows) before a stage's set is written: bind the guest pages a storing shader may write, and make sure the heap
-// import exists. The descriptor path (exec_desc.c) calls this first.
+// (Windows) before a stage's set is written: make sure the heap import exists, with the sparse heap the pieces its shader
+// may read or write resident. Those are the pointers it finds in c0's tables (cbuf_info): its storage buffers, and a
+// compute shader's constant buffers where they aren't copied (gsnap_cs_prepare). The descriptor path (exec_desc.c)
+// calls this first.
 #ifdef _WIN32
 void vk_exec_gmem_stage_prepare(int stage, ShaderInfo *si) {
-    if (si->uses_gmem) (void)gmem_info();
-    if (gmem_sparse && si->writes_gmem && stage >= 0 && stage < 6) {
-        bool tracked = false;
-        for (int i = 0; i < 16; i++) {
-            Range r = st.sbuf[stage][i];
-            if (!r.addr || !r.size || r.size > UINT64_MAX - r.addr) continue;
-            uint64_t end = r.addr + r.size;
-            if (r.addr >= HEAP_BASE + gmem_size || end <= HEAP_BASE) continue;
-            tracked = true;
-            uint64_t begin = r.addr < HEAP_BASE ? HEAP_BASE : r.addr;
-            if (end > HEAP_BASE + gmem_size) end = HEAP_BASE + gmem_size;
-            if (!plat_guest_commit_sparse_range(begin, end - begin))
-                FATAL("could not commit guest storage range for sparse GPU access (%#llx+%#llx)\n",
-                      (unsigned long long)begin, (unsigned long long)(end - begin));
-        }
-        if (!tracked) {
-            static bool warned;
-            if (!warned) {
-                LOG("[vk] shader writes guest memory without a tracked storage range; leaving nonresident heap pages unbound\n");
-                warned = true;
-            }
-        }
+    if (!si->uses_gmem) return;
+    (void)gmem_info();
+    if (!gmem_sparse || stage < 0 || stage > 5) return;
+    uint32_t cbufs = stage != 5 ? 0 : si->cbuf_rows_all & 1 ? 0xffff : (uint32_t)(si->cbuf_rows[0][0] >> 0x21) & 0xffff;
+    bool any = false;
+    for (int i = 0; i < 16; i++) {
+        Range r = st.sbuf[stage][i], u = cbufs >> i & 1 && !gsnap_cs.addr[i] ? st.ubuf[5][i] : (Range){0};
+        if (r.addr && r.size <= gmem_size) any = true, (void)gmem_sparse_want(r.addr, r.addr + r.size + GMEM_SPARSE_PAST);
+        if (u.addr && u.size <= gmem_size) any = true, (void)gmem_sparse_want(u.addr, u.addr + u.size + GMEM_SPARSE_PAST);
+        any |= gsnap_cs.addr[i] != 0 && stage == 5;
     }
-    if (gmem_sparse && si->writes_gmem) (void)gmem_info();
+    static bool warned;
+    if (!any && !warned) {
+        warned = true;
+        LOG("[vk] shader %llx uses guest memory without a storage buffer bound: it reads zeros\n",
+            (unsigned long long)st.program->stages[stage].code_addr);
+    }
 }
 #endif
 
@@ -772,33 +841,18 @@ static bool guest_direct(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSi
     static int copy = -1;
     if (copy < 0) copy = getenv("SAVAGEWIND_VK_COPY_VERTICES") != NULL;
     if (copy || addr < HEAP_BASE) return false;
-#ifdef _WIN32
-    if (plat_guest_sparse_heap_enabled() && g_vk.sparse_buffer && g_vk.sparse_queue &&
-        g_vk.sparse_nonresident_strict && g_vk.sparse_host_import && addr < HEAP_BASE + HEAP_MAX &&
-        size && addr + size > addr) {
-        uint64_t end = addr + size;
-        uint64_t heap_size = (kernel_heap_size() + 0xFFFF) & ~0xFFFFull;
-        if (heap_size > HEAP_MAX) heap_size = HEAP_MAX;
-        if (end > HEAP_BASE + heap_size) end = HEAP_BASE + heap_size;
-        if (addr >= end) return false;
-        if (gmem_sparse_range_bound(addr, end)) {
-            if (profd) prof_heap_range_cached++;
-        } else {
-            uint64_t range_check_start = profd ? SDL_GetTicksNS() : 0;
-            bool committed = plat_guest_commit_sparse_range(addr, end - addr);
-            if (profd) {
-                prof_heap_range_checks++;
-                prof_heap_range_check_ns += SDL_GetTicksNS() - range_check_start;
-            }
-            if (!committed) return false;
-        }
-    }
-#endif
-    if (gmem_sparse) gmem_info();
     if (!gmem_mapped && addr + size > HEAP_BASE + gmem_size && kernel_heap_size() != gmem_tried) { gmem_tried = kernel_heap_size(); gmem_info(); }
     if (!gmem_buf || addr + size > HEAP_BASE + gmem_size) return false;
+#ifdef _WIN32
+    if (gmem_sparse && !gmem_sparse_want(addr, addr + size)) return false;
+#endif
     *buf = gmem_buf;
     *off = addr - HEAP_BASE;
+    if (gmem_buf_hi && *off + size > maxwell_gmem_split_at) {
+        if (*off < maxwell_gmem_split_at) return false;  // (in both imports: copied)
+        *buf = gmem_buf_hi;
+        *off -= maxwell_gmem_split_at;
+    }
     return true;
 }
 
@@ -1624,7 +1678,11 @@ static void hc_copy_flush(VkCommandBuffer *cb, VkBuffer dst, VkBufferCopy *rg, i
         rec_CmdPipelineBarrier2(*cb, &(VkDependencyInfo){.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
                                                          .pMemoryBarriers = &mb});
     }
-    rec_CmdCopyBuffer(*cb, gmem_buf, dst, (uint32_t)*nrg, rg);
+    int lo = *nrg;  // (two imports: the runs from the first, then those from the second, whose offsets start at the split)
+    if (gmem_buf_hi) for (lo = 0; lo < *nrg && rg[lo].srcOffset < maxwell_gmem_split_at; lo++) {}
+    for (int i = lo; i < *nrg; i++) rg[i].srcOffset -= maxwell_gmem_split_at;
+    if (lo) rec_CmdCopyBuffer(*cb, gmem_buf, dst, (uint32_t)lo, rg);
+    if (lo < *nrg) rec_CmdCopyBuffer(*cb, gmem_buf_hi, dst, (uint32_t)(*nrg - lo), rg + lo);
     for (int i = 0; i < *nrg; i++) hc_stat_bytes += rg[i].size;
     hc_stat_runs += (uint64_t)*nrg;
     *nrg = 0;
@@ -1675,7 +1733,7 @@ void hc_list_begin(void) {
         hc_ok[w] |= need;
         for (; need; need &= need - 1) {
             uint64_t off = ((uint64_t)w * 64 + (uint64_t)__builtin_ctzll(need)) * HC_PAGE;
-            if (nrg && rg[nrg - 1].srcOffset + rg[nrg - 1].size == off) { rg[nrg - 1].size += HC_PAGE; continue; }
+            if (nrg && rg[nrg - 1].srcOffset + rg[nrg - 1].size == off && !(gmem_buf_hi && off == maxwell_gmem_split_at)) { rg[nrg - 1].size += HC_PAGE; continue; }
             if (nrg == 256) hc_copy_flush(&cb, hc_ch[c].buf, rg, &nrg);
             rg[nrg++] = (VkBufferCopy){off, off - base, HC_PAGE};
         }
@@ -2005,19 +2063,16 @@ void vk_mem_reset(void) {
     memset(gw_blocks, 0, sizeof gw_blocks);
     gcopy_gen++;
     hc_free();  // (before the import goes: the copy mirrors it)
-    if (gmem_buf) {
-        vkDestroyBuffer(g_vk.dev, gmem_buf, NULL);
-        if (gmem_mem) vkFreeMemory(g_vk.dev, gmem_mem, NULL);
-        gmem_buf = VK_NULL_HANDLE;
-        gmem_mem = VK_NULL_HANDLE;
-    }
-    for (uint32_t i = 0; i < gmem_sparse_nmem; i++) vkFreeMemory(g_vk.dev, gmem_sparse_mem[i], NULL);
-    gmem_sparse_nmem = 0;
+    gmem_import_free();
+    for (uint64_t c = 0; c < GMEM_SPARSE_CHUNKS; c++)
+        if (gmem_chunk[c].mem) vkFreeMemory(g_vk.dev, gmem_chunk[c].mem, NULL);
+    for (uint32_t i = 0; i < gmem_sparse_ndead; i++) vkFreeMemory(g_vk.dev, gmem_sparse_dead[i].mem, NULL);
+    memset(gmem_chunk, 0, sizeof gmem_chunk);
+    gmem_sparse_nnew = gmem_sparse_ndrop = gmem_sparse_nmem = gmem_sparse_ndead = 0;
+    gmem_sparse_retry = 0;
     gmem_size = gmem_tried = 0;
     gmem_mapped = false;  // (still mapped until main.c resets guest memory: the dma-buf lives on until then)
     gmem_sparse = false;
-    memset(gmem_sparse_bound_pages, 0, sizeof gmem_sparse_bound_pages);
-    gmem_sparse_generation = UINT64_MAX;
 }
 
 // ---- (GPU overlap) the global memory the HUD's shaders read, copied at translation
@@ -2052,7 +2107,9 @@ int gsnap_mode(void) {
     static int m = -1;
     if (m < 0) {
         const char *e = getenv("SAVAGEWIND_VK_GSNAP");
-        m = !gpu_overlap() ? 0 : !e || !strcmp(e, "all") ? 2 : atoi(e) ? 1 : 0;
+        // (no guest heap for shaders: the copies are all they read of it, with the overlap off too)
+        bool no_gmem = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL;
+        m = !gpu_overlap() && !no_gmem ? 0 : !e || !strcmp(e, "all") ? 2 : atoi(e) ? 1 : 0;
         LOG("[vk] global memory the HUD reads: %s\n",
             m == 2 ? "copied at translation (every pass, vertex data the HUD's)" : m ? "copied at translation (final image)" : "in place");
     }
