@@ -17,7 +17,7 @@ STUBS = r'''
 #include "nvn/precompile.h"
 
 int plat_exit_status;
-static int fail_start, fail_compile, cached, attempts, joins, runs, saves;
+static int fail_start, fail_compile, cached, attempts, joins, runs, saves, stops;
 static void *precompile_progress(void *arg) { return arg; }
 static int start(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
     attempts++;
@@ -38,6 +38,7 @@ static int join(pthread_t t, void **result) {
 #define pthread_join join
 void ui_window_init(void) {}
 bool vk_pso_prewarm_running(void) { return false; }
+void vk_pso_prewarm_stop(void) { stops++; }
 void vk_pipeline_cache_save(void) { saves++; }
 static uint64_t plat_now_ns(void) { return 0; }
 static void SDL_Delay(int ms) { (void)ms; }
@@ -55,7 +56,7 @@ CASES = r'''
 int main(void) {
     cached = 1;
     assert(precompile_shaders(".", true) == 0);
-    assert(!attempts && !joins && !runs && !saves);
+    assert(!attempts && !joins && !runs && !saves && stops == 1);
     cached = 0;
     for (fail_start = 0; fail_start <= 1; fail_start++) {
         for (fail_compile = 0; fail_compile <= 1; fail_compile++) {

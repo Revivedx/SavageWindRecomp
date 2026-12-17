@@ -42,6 +42,7 @@ int vk_pso_records(int (*fn)(void *ctx, int kind, const uint64_t id[2], const vo
 bool vk_pso_add(int kind, uint64_t id0, uint64_t id1, const void *state, size_t n);
 bool vk_pso_fragment_key(const void *state, size_t n, ShaderKey *fk);  // (a seeded draw's fragment key as drawn here)
 void vk_pso_flush(void);
+void vk_pso_prewarm_stop(void);  // stopped and waited for, before the process exits
 void vk_pso_rewarm(void);  // the list read again and pre-warmed (after the seed's records joined it in this process)
 // (the pre-warm, first) whether cache/ is on a hard drive; the packs of cache/xlate and cache/spirv read whole into the
 // system's file cache; those packs, and the entry of a source's SPIR-V in its own (spirv.c)

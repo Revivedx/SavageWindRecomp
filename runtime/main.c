@@ -316,6 +316,7 @@ static int precompile_shaders(const char *root, bool if_needed) {
         int nsh = 0;
         if (shader_precompile_status(&nsh, date, sizeof date) == 1) {
             fprintf(stderr, "[precompile] up to date: %d shaders, %s\n", nsh, date);
+            vk_pso_prewarm_stop();  // (the pre-warm the device started: stopped before the exit)
             return 0;
         }
     }

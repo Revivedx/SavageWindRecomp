@@ -8399,6 +8399,15 @@ static void pso_init(void) {
 // down beneath them, a crash on MoltenVK)
 bool vk_pso_prewarm_running(void) { return atomic_load(&pso_running); }
 
+// (before exit: device.c's close gate, main.c) The pre-warm stopped and waited for: its workers build pipelines on the
+// device, and libraries that registered exit handlers after ours (the validation layer, as pipelines are made) tear
+// down under them first. Each worker ends after the pipeline it is building; the wait is bounded, should one never
+// have started.
+void vk_pso_prewarm_stop(void) {
+    atomic_store(&pso_next, pso_nrecs);
+    for (int t = 0; t < 10000 && atomic_load(&pso_running); t += 5) SDL_Delay(5);
+}
+
 // precompile.c, once the pipeline seed's records have joined the list in this process: the start screen's
 // precompilation runs after vk_exec_init read the list (at the window's creation), so the pre-warm of this start never
 // saw them, and the first boot after the setup would link every seeded pipeline where first drawn, as if there were

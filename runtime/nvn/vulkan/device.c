@@ -5079,6 +5079,7 @@ static void vk_close_gate(void) {
     rec_stop_request();
     { extern void nvn_queue_stop(void); nvn_queue_stop(); }
     present_thread_stop();
+    vk_pso_prewarm_stop();  // (the pipeline pre-warm builds on the device: stopped before exit runs any handler)
 }
 
 // (exit, GPU lock held, after vk_close_gate) the GPU's work finished, once, then NVIDIA's NGX shut down (ngx) while its
