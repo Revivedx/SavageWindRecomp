@@ -336,6 +336,9 @@ static int precompile_shaders(const char *root, bool if_needed) {
         vk_pipeline_cache_save();
         fprintf(stderr, "[precompile] pipelines pre-warmed and saved (%.1f s)\n", plat_now_ns() / 1e9 - w0);
     }
+#if defined(_WIN32) || defined(__linux__)
+    plat_exit_status = ok ? 0 : 1;  // (with a graphics device up, the exit goes through plat_terminate)
+#endif
     return ok ? 0 : 1;
 }
 
@@ -349,6 +352,9 @@ static int export_pipeline_seed(const char *root, const char *out) {
     snprintf(image, sizeof image, "%s/romfs", root);
     bool ok = shader_precompile_export_seed(image, out, why, sizeof why);
     fprintf(stderr, "[precompile] pipeline seed %s: %s%s\n", ok ? "written" : "NOT written", out, ok ? "" : why);
+#if defined(_WIN32) || defined(__linux__)
+    plat_exit_status = ok ? 0 : 1;  // (with a graphics device up, the exit goes through plat_terminate)
+#endif
     return ok ? 0 : 1;
 }
 #endif

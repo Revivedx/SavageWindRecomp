@@ -16,6 +16,7 @@ STUBS = r'''
 #include <string.h>
 #include "nvn/precompile.h"
 
+int plat_exit_status;
 static int fail_start, fail_compile, cached, attempts, joins, runs, saves;
 static void *precompile_progress(void *arg) { return arg; }
 static int start(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
@@ -59,8 +60,12 @@ int main(void) {
     for (fail_start = 0; fail_start <= 1; fail_start++) {
         for (fail_compile = 0; fail_compile <= 1; fail_compile++) {
             attempts = joins = runs = saves = 0;
+            plat_exit_status = -1;
             assert(precompile_shaders(".", false) == fail_compile);
             assert(attempts == 1 && runs == 1 && joins == !fail_start && saves == 1);
+#if defined(_WIN32) || defined(__linux__)
+            assert(plat_exit_status == fail_compile);
+#endif
         }
     }
     return 0;
