@@ -1,5 +1,5 @@
-// Cheats > Collectible hints on the map (runtime/collectibles.c): the Korok seeds and shrines found in each tower region
-// and the towers activated, read from the game's own records while the map shows them.
+// Cheats > Collectible hints on the map (runtime/collectibles.c): the Korok seeds, shrines and overworld mini-bosses
+// found or defeated in each tower region and the towers activated, read from the game's own records while the map shows them.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,7 +17,7 @@ typedef enum {
 } CollectState;
 
 typedef struct {
-    int koroks, koroks_total, shrines_found, shrines_cleared, shrines_total;
+    int koroks, koroks_total, shrines_found, shrines_cleared, shrines_total, bosses, bosses_total;
     bool tower;  // the region's tower is activated (a region only; all of Hyrule: false)
 } CollectCounts;
 
@@ -33,10 +33,10 @@ int collectibles_region_at(float x, float z);
 const char *collectibles_region_name(int region);
 unsigned collectibles_names_generation(void);
 
-// The Korok seeds not found yet and the shrines not found yet in the regions whose tower is activated, where they are
-// (world x, z), as last read: up to max; how many (none until collectibles_poll says COLLECT_READY). seed: the same
-// number for the same one each time (its flag's hash)
-typedef enum { COLLECT_KOROK, COLLECT_SHRINE } CollectKind;
+// The Korok seeds and shrines not found yet and the overworld mini-bosses not defeated yet in the regions whose tower is
+// activated, where they are (world x, z), as last read: up to max; how many (none until collectibles_poll says
+// COLLECT_READY). seed: the same number for the same one each time (its flag's hash)
+typedef enum { COLLECT_KOROK, COLLECT_SHRINE, COLLECT_BOSS } CollectKind;
 typedef struct { float x, z; CollectKind kind; uint32_t seed; } CollectPoint;
 int collectibles_missing(CollectPoint *out, int max);
 
