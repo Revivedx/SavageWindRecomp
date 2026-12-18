@@ -79,6 +79,8 @@ static void full_info_original(Cpu *c) { (void)c; full_info_calls++; }
 static uint64_t presents = 100, ground_actor;
 static int ground_result = 7;
 uint64_t renderer_present_count(void) { return presents; }
+static int test_fps = 60;
+int framepace_target(void) { return test_fps; }
 void *hle_alloc(uint64_t size) {
     assert(size == 0x18 || size == 0x10);
     void *p = (void *)(uintptr_t)(manager + 0x88000 + allocations++ * 0x20);
@@ -774,6 +776,12 @@ static void test_selector_blur_scope(void) {
 
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
+    // (#425) waits written for 60 fps last as long above it, and are left as they were at 60 fps and below
+    assert(replace_limit(240) == 240);
+    test_fps = 165; assert(replace_limit(240) == 660);
+    test_fps = 0; assert(replace_limit(60) == 360);
+    test_fps = 30; assert(replace_limit(240) == 240);
+    test_fps = 60;
     void *mem = mmap((void *)(uintptr_t)manager, 0x90000, PROT_READ | PROT_WRITE,
                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     assert(mem == (void *)(uintptr_t)manager);
