@@ -1710,13 +1710,15 @@ void kernel_init(void) {
     }
 }
 
-KEvent *kernel_create_event_pair(uint32_t *w, uint32_t *r) {
+// HLE services signal the object directly. Only the readable handle goes to the game. A writable
+// handle here would occupy a slot until reboot even after the game closed its end.
+uint32_t kernel_create_event(KEvent **event) {
     KObject *ev = calloc(1, sizeof *ev);
     ev->type = KOBJ_EVENT;
-    *w = kernel_new_handle(ev);
-    *r = kernel_new_handle(ev);
-    if (ENV("SAVAGEWIND_PROF_SVC")) { const char *s = plat_symbol((uint64_t)(uintptr_t)__builtin_return_address(0), NULL); LOG("[evt] hle w=%x r=%x from %s\n", *w, *r, s ? s : "?"); }
-    return ev;
+    uint32_t r = kernel_new_handle(ev);
+    if (event) *event = ev;
+    if (ENV("SAVAGEWIND_PROF_SVC")) { const char *s = plat_symbol((uint64_t)(uintptr_t)__builtin_return_address(0), NULL); LOG("[evt] hle r=%x from %s\n", r, s ? s : "?"); }
+    return r;
 }
 
 KSharedMem *kernel_create_shared_memory(uint64_t size, void (*on_map)(KSharedMem *), uint32_t *handle) {
