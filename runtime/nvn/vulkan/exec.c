@@ -1496,11 +1496,37 @@ static void *translator(void *a) {
     }
     return NULL;
 }
-static bool sync_shaders(void);
+
+// These queues live for the process. Only publish work if a consumer started: a draw can help with a
+// compile, but nothing else drains the translation queue. The translator and renderer can both start the pool.
+static bool start_shader_threads(void *(*fn)(void *), int n, const char *name) {
+    int started = 0, error = 0;
+    for (int i = 0; i < n; i++) {
+        pthread_t t;
+        int rc = pthread_create(&t, NULL, fn, NULL);
+        if (rc) error = rc;
+        else started++;
+    }
+    if (started < n) LOG("[vk] %s: started %d of %d threads (pthread_create: %d)\n", name, started, n, error);
+    return started != 0;
+}
+
+static bool translator_ready, workers_ready;
+static void start_translator(void) { translator_ready = start_shader_threads(translator, 1, "shader translator"); }
+static void start_workers(void) {
+    // first entry into an area builds dozens of pipelines at once: use most of the CPU (draws wait for them). The
+    // processors the game runs on (plat_cpu_placement may leave out SMT siblings), not every one of the system's.
+    int n = plat_cpu_count() - 4;
+    if (n < 4) n = 4;
+    if (n > 16) n = 16;
+    workers_ready = start_shader_threads(worker, n, "shader workers");
+}
+
 static void run_translate(void (*fn)(void *), void *arg) {
     if (sync_shaders()) { fn(arg); return; }
-    static bool started;
-    if (!started) { started = true; pthread_t t; pthread_create(&t, NULL, translator, NULL); }
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, start_translator);
+    if (!translator_ready) { fn(arg); return; }
     Job *j = malloc(sizeof *j);
     j->fn = fn; j->arg = arg; j->next = NULL;
     pthread_mutex_lock(&tjobs_lock);
@@ -1512,16 +1538,9 @@ static void run_translate(void (*fn)(void *), void *arg) {
 
 static void run_job(void (*fn)(void *), void *arg) {
     if (sync_shaders()) { fn(arg); return; }
-    static bool started;
-    if (!started) {
-        started = true;
-        // first entry into an area builds dozens of pipelines at once: use most of the CPU (draws wait for them). The
-        // processors the game runs on (plat_cpu_placement may leave out SMT siblings), not every one of the system's.
-        int n = plat_cpu_count() - 4;
-        if (n < 4) n = 4;
-        if (n > 16) n = 16;
-        for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, worker, NULL); }
-    }
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, start_workers);
+    if (!workers_ready) { fn(arg); return; }
     Job *j = malloc(sizeof *j);
     j->fn = fn; j->arg = arg; j->next = NULL;
     pthread_mutex_lock(&jobs_lock);
@@ -5375,11 +5394,16 @@ static void whole_for(WarmPipe *w, VkShaderModule vsm, VkShaderModule fsm, VkPip
     __atomic_store_n(&w->can_whole, 1, __ATOMIC_RELEASE);
 }
 
+static bool upgrader_ready;
+static void start_upgrader(void) { upgrader_ready = start_shader_threads(pipe_upgrader, 1, "pipeline upgrade"); }
+
 static void whole_queue(WarmPipe *w) {
-    if (!__atomic_load_n(&w->can_whole, __ATOMIC_ACQUIRE) || __atomic_exchange_n(&w->queued, 1, __ATOMIC_ACQ_REL)) return;
-    static bool started;
+    if (!__atomic_load_n(&w->can_whole, __ATOMIC_ACQUIRE) || __atomic_load_n(&w->queued, __ATOMIC_RELAXED)) return;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, start_upgrader);
+    // Optional: keep drawing with the fast link if the upgrade thread could not start.
+    if (!upgrader_ready || __atomic_exchange_n(&w->queued, 1, __ATOMIC_ACQ_REL)) return;
     pthread_mutex_lock(&up_lock);
-    if (!started) { started = true; pthread_t t; pthread_create(&t, NULL, pipe_upgrader, NULL); }
     w->up_next = NULL;
     if (up_tail) up_tail->up_next = w; else up_head = w;
     up_tail = w;
