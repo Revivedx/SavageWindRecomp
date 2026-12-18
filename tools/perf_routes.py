@@ -517,6 +517,8 @@ def hitch_analysis(trace_path, out_path):
             'tex_mb', 'astc_ms', 'astc_mb', 'gpu_wait_ms', 'gpu_wait_excess', 'file_reads', 'file_mb', 'file_ms',
             'valloc_ms', 'present_ms', 'faults', 'hard_faults', 'main_ms', 'render_ms', 'recorder_ms', 'main_excess',
             'render_excess', 'recorder_excess']
+    # The recorder and its waiters can overlap. Keep both timings for inspection, out of the stall ranking.
+    cols.extend(k for k in ('rec_wait_ms', 'rec_present_ms') if k in rows[0])
     with open(out_path, 'w', newline='', encoding='utf-8') as f:
         w = csv.DictWriter(f, cols, extrasaction='ignore')
         w.writeheader()

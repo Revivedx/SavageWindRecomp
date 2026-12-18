@@ -23,6 +23,7 @@
 #include "../../paths.h"
 #include "../../platform.h"
 #include "../../perfmon.h"
+#include "../../perfcount.h"
 #include "../../prof.h"
 #include "../../settings.h"
 #include "../../gpu_select.h"
@@ -2928,6 +2929,9 @@ static _Atomic int rec_present_stale;
 static void rec_present_run(void *arg) {
     if (atomic_load_explicit(&g_closing, memory_order_acquire)) return;  // (exit) queued before the close, dropped
     const __typeof__(recp[0]) *q = arg;
+    // The presenting thread only queued this work. Its present_ms does not time the recorder's call.
+    bool trace = atomic_load_explicit(&g_frametrace_on, memory_order_relaxed);
+    uint64_t start = trace ? SDL_GetTicksNS() : 0;
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &q->sem,
                            .swapchainCount = 1, .pSwapchains = &q->sc, .pImageIndices = &q->img};
     pthread_mutex_lock(&sc_lock);
@@ -2935,6 +2939,7 @@ static void rec_present_run(void *arg) {
     VkResult r = queue_present(g_vk.queue, &pi, q->rid);
     pthread_mutex_unlock(&g_vk_queue_lock);
     pthread_mutex_unlock(&sc_lock);
+    if (trace) perfcount_add(PC_REC_PRESENT_NS, SDL_GetTicksNS() - start);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) atomic_store(&rec_present_stale, 1);
 }
 static bool present_on_recorder(void) {
