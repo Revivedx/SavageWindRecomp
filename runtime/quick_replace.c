@@ -8,6 +8,7 @@
 #include "hle.h"
 #include "game_sites.h"
 #include "event_flow.h"
+#include "framepace.h"
 #include "ui/quick_inventory_layout.h"
 
 static bool replace_ready;
@@ -25,14 +26,14 @@ static bool replace_chest_wait, replace_card_paused, replace_chest_previewed;
 static uint8_t replace_card_pause_saved;
 static uint64_t replace_preview_record, replace_preview_mgr;
 static uint8_t replace_preview_saved[0xb8];
-static unsigned replace_chest_wait_frames;
+static int replace_chest_wait_frames;
 static char replace_award_name[97];
 static uint64_t replace_event;
 static bool replace_event_ready;
 static bool replace_ground_preview;
 static bool replace_ground_shop;
 static uint32_t replace_ground_flags, replace_ground_modifier;
-static unsigned replace_event_wait;
+static int replace_event_wait;
 static int replace_category = -1, replace_frames;
 static uint64_t replace_screen, replace_buttons;
 static bool replace_closing;
@@ -49,7 +50,7 @@ static bool replace_receive_observed;
 // A chest with no room for what it holds: the game's own opening first, then the selector over the open chest (#1474).
 enum { CHEST_IDLE, CHEST_ASKED, CHEST_OPENING, CHEST_OPEN };
 static _Atomic int replace_opening;
-static unsigned replace_opening_frames;
+static int replace_opening_frames;
 static bool replace_opened;  // the selector's chest is already open
 static uint64_t replace_lid_text, replace_lid_at, replace_lid_was;  // what its closed wait plays: replace_lid_hold
 static int replace_hand_category, replace_hand_frames;  // the chest's item on its way to Link's hand: frames left to see to it
@@ -60,6 +61,15 @@ extern void input_consume_buttons(uint64_t);
 extern void input_replace_mouse(bool open);
 extern uint64_t input_replace_clicks(void);
 extern uint64_t renderer_present_count(void);
+
+// The waits here count the game's frames as written for 60 fps. Above that they are stretched to last as long, or a high
+// frame rate ran them out before the game got there (#425: Quick replacement from chests gave up above 165 fps).
+// shortcut: an unlimited frame rate counts as 360 fps; a measured rate would fit better if that ever runs short.
+static int replace_limit(int frames) {
+    int fps = framepace_target();
+    if (fps <= 0) fps = 360;
+    return fps > 60 ? (int)((int64_t)frames * fps / 60) : frames;
+}
 
 // The chest's event flows (Demo000_2 with no room, Demo000_0 with it, and GetDemo which both call), as the game has them
 // in memory once relocated: the order of their events changes for one chest and goes back when its event ends.
@@ -228,7 +238,7 @@ static void replace_ground_release(Cpu *c) {
 
 static void replace_start(int category) {
     replace_category = category;
-    replace_frames = replace_chest ? 0 : -120;
+    replace_frames = replace_chest ? 0 : -replace_limit(120);
     replace_closing = false;
     replace_confirmed = false;
     replace_screen = 0;
@@ -552,16 +562,16 @@ static void replace_opening_tick(Cpu *c) {
     const int state = atomic_load(&replace_opening);
     if (state == CHEST_ASKED) {
         if (replace_event_is("Demo000_2")) atomic_store(&replace_opening, CHEST_OPENING);
-        else if (++replace_opening_frames > 300) flows_restore(), replace_opening_abort(c, "its event did not start");
+        else if (++replace_opening_frames > replace_limit(300)) flows_restore(), replace_opening_abort(c, "its event did not start");
     } else if (state == CHEST_OPENING && !replace_active_event()) {
         flows_restore();
         replace_opening_frames = 0;
         atomic_store(&replace_opening, CHEST_OPEN);
-    } else if (state == CHEST_OPEN && ++replace_opening_frames > 300) replace_opening_abort(c, "the chest is gone");
+    } else if (state == CHEST_OPEN && ++replace_opening_frames > replace_limit(300)) replace_opening_abort(c, "the chest is gone");
     if (atomic_load(&replace_flows_release)) {  // the second event: rewired from before it starts until it has ended
         static bool seen;
         const bool now = replace_event_is("Demo000_0") || replace_event_is("Demo000_2");
-        if ((seen && !now) || ++replace_opening_frames > 900) flows_restore(), seen = false, replace_hand_frames = 600;
+        if ((seen && !now) || ++replace_opening_frames > replace_limit(900)) flows_restore(), seen = false, replace_hand_frames = replace_limit(600);
         else seen |= now;
     }
     if (replace_hand_frames && !replace_active_event() &&
@@ -742,7 +752,7 @@ bool rt_quick_replace_receive(Cpu *c) {
     if (owned && replace_receive_cancel) return true; // Native cleanup still runs.
     if (owned && replace_confirmed && replace_chest_previewed && !replace_opened) {
         memcpy(replace_award_name, replace_incoming, sizeof replace_award_name);
-        replace_award_until = renderer_present_count() + 600;
+        replace_award_until = renderer_present_count() + replace_limit(600);
     }
     return false;
 }
@@ -1437,7 +1447,7 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
             replace_card_paused = true;
             replace_start(replace_name_category(replace_incoming));
             LOG("[quick-replace] chest card ready; selector requested\n");
-        } else if (++replace_chest_wait_frames > 240) {
+        } else if (++replace_chest_wait_frames > replace_limit(240)) {
             LOG("[quick-replace] chest card timed out; native receive restored\n");
             replace_chest_wait = false;
             replace_card_close(c);
@@ -1454,7 +1464,7 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
             replace_start(replace_name_category(replace_incoming));
             LOG("[quick-replace] discovery event ended; selector and notification requested\n");
         } else if ((active && active != replace_event) ||
-                   (!active && (!replace_event_ready || ++replace_event_wait > 180))) {
+                   (!active && (!replace_event_ready || ++replace_event_wait > replace_limit(180)))) {
             replace_event = 0;
             replace_event_ready = false;
             replace_ground_preview = false;
@@ -1470,7 +1480,7 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
         replace_frames = 0;
     }
     replace_toast_prepare(c);
-    if (++replace_frames > 180 && !replace_screen) {
+    if (++replace_frames > replace_limit(180) && !replace_screen) {
         LOG("[quick-replace] selector open timed out; inventory unchanged\n");
         replace_card_close(c);
         replace_category = -1;
