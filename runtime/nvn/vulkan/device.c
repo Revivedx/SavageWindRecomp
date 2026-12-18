@@ -2779,18 +2779,22 @@ static void *present_thread(void *arg) {
 }
 
 // The present thread, made by whichever of present_threaded and fg_pacer wants one (each its own).
-static void present_thread_start(void) {
+static bool present_thread_start(void) {
     atomic_fetch_add_explicit(&pres_threads, 1, memory_order_relaxed);  // before the create: the stopper must not miss it
     pthread_t t;
-    if (pthread_create(&t, NULL, present_thread, NULL)) atomic_fetch_sub_explicit(&pres_threads, 1, memory_order_relaxed);
+    int rc = pthread_create(&t, NULL, present_thread, NULL);
+    if (!rc) return true;
+    // With nobody draining presq, present_wait_room would wait forever on the next plain frame or group.
+    atomic_fetch_sub_explicit(&pres_threads, 1, memory_order_relaxed);
+    LOG("[vk] could not start the present thread (pthread_create: %d)\n", rc);
+    return false;
 }
 
 static bool present_threaded(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("SAVAGEWIND_VK_PRESENT_THREAD");
-        on = g_vk.present_queue != g_vk.queue && !(e && !strcmp(e, "0"));
-        if (on) present_thread_start();
+        on = g_vk.present_queue != g_vk.queue && !(e && !strcmp(e, "0")) && present_thread_start();
         LOG("[vk] presents on %s\n", on ? "a thread of their own (second queue)" : "the calling thread");
     }
     return on;
@@ -2808,8 +2812,7 @@ static bool fg_pacer(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("SAVAGEWIND_VK_FG_PACER");
-        on = !(e && !strcmp(e, "0"));
-        if (on) present_thread_start();
+        on = !(e && !strcmp(e, "0")) && present_thread_start();
         LOG("[vk] frame generation's presents made by %s\n", on ? "the present thread, on the game's queue" : "the calling thread");
     }
     return on;
