@@ -35,6 +35,7 @@
 #include "i18n.h"
 #include "binding_row_layout.h"
 #include "option_rows.h"
+#include "../korok_sensor.h"
 
 extern "C" {
 #include "../achievements.h"
@@ -1918,7 +1919,10 @@ void build_items(void) {
     v.push_back(toggle(P_ACCESS, "Link health on screen", "Shows Link's exact numeric health (quarter-hearts) on screen during play.",
                        [](const Item &) { return (int)g_settings.show_health; },
                        [](const Item &, int x) { g_settings.show_health = x; }, 0));
-    v.push_back(toggle(P_ACCESS, "Korok Sensor", "Adds undiscovered Koroks as a Sheikah Sensor target.",
+    v.push_back(toggle(P_ACCESS, "Early Sensor+", "Unlocks Sensor+ as soon as Link has the Sheikah Sensor, so Korok Sensor can find Koroks from the start.",
+                       [](const Item &) { return (int)g_settings.sensor_plus_early; },
+                       [](const Item &, int x) { g_settings.sensor_plus_early = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Korok Sensor", "Adds undiscovered Koroks as a Sensor+ target.",
                        [](const Item &) { return (int)g_settings.korok_sensor; },
                        [](const Item &, int x) { g_settings.korok_sensor = x; }, 0));
     v.push_back(toggle(P_ACCESS, "No fall damage", "Link takes no damage from falling.",
@@ -2637,7 +2641,8 @@ static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "N
                                            "Link health on screen", "Damage taken", "Infinite stamina", "Stamina drain",
                                            "One-hit kill", "Damage dealt", "No enemy health regeneration", "Weapon wear",
                                            "Infinite arrows", "Cooking great success", "Game speed",
-                                           "Perfect dodge window", "Perfect guard window", "Korok Sensor"};
+                                           "Perfect dodge window", "Perfect guard window", "Early Sensor+",
+                                           "Korok Sensor"};
 
 static void f1_item_row(const Item &it) {
     const char *desc = it.desc_fn ? it.desc_fn(it) : it.desc;
@@ -3495,29 +3500,25 @@ extern "C" int rt_title_event(uint32_t id, int new_game) {
     return id == TITLE_AMIIBO_BUTTON;
 }
 
-extern "C" bool rt_korok_selected(void);
 
 extern "C" void rt_korok_label(uint64_t out) {
     put_text(MSG_KOROKS, tr("Koroks"), out);
 }
 
-extern "C" bool rt_korok_panel_align(uint64_t layout, bool koroks) {
-    uint64_t root = two_ptr(layout) ? rd64(layout + 0x18) : 0;
-    uint64_t group = two_pane(root, "N_SubIn_00");
-    if (!group) return false;
+static bool korok_pane_text(Cpu *cpu, uint64_t pane, const uint64_t message[2]) {
+    uint64_t vt = pane ? rd64(pane) : 0;
+    uint64_t setter = two_ptr(vt) ? rd64(vt + 0x140) : 0;
+    const auto *text = (const char16_t *)(uintptr_t)message[0];
+    uint32_t length = (uint32_t)message[1];
+    if (!two_ptr(setter) || !text || !length) return false;
+    if (!text[length - 1]) length--;
 
-    // The side-button animation owns the group's X and alpha. Keep its Y at
-    // the asset's origin for Change, or align the group to the Shrine row.
-    float y = 0.0f;
-    if (koroks) {
-        uint64_t shrine = two_pane(root, "Pa_Btn_01");
-        uint64_t button = two_pane(group, "Pa_SubBtnChange_00");
-        uint64_t rows = shrine ? rd64(shrine + 0x18) : 0;
-        if (!two_ptr(rows) || !button) return false;
-        y = *(const float *)(uintptr_t)(rows + 0x34) + *(const float *)(uintptr_t)(shrine + 0x34)
-            - *(const float *)(uintptr_t)(button + 0x34);
-    }
-    two_float(group, 0x34, y);
+    Cpu call = *cpu;
+    call.x[0] = pane;
+    call.x[1] = message[0];
+    call.x[2] = length;
+    call.x[3] = 0;
+    guest_call(&call, setter);
     return true;
 }
 
@@ -3528,53 +3529,37 @@ extern "C" bool rt_korok_map_label(Cpu *cpu, uint64_t root, bool koroks) {
     uint64_t icon_root = two_ptr(layout) ? rd64(layout + 0x18) : 0;
     if (!two_ptr(icon_root)) return false;
 
+    if (!koroks) return true;  // the native Compendium label refreshes when its actor changes
     uint64_t message[2] = {};
-    if (koroks) {
-        rt_korok_label((uintptr_t)message);
-    } else {
-        uint64_t vt = rd64(g_site.replace_safe_string_vtable_slot) + 0x10;
-        uint64_t file[] = {vt, (uintptr_t)"StaticMsg/Reference"};  // i18n-skip: native message identifier.
-        uint64_t key[] = {vt, (uintptr_t)"Shline"};  // i18n-skip: native message identifier.
-        Cpu lookup = *cpu;
-        lookup.x[0] = (uintptr_t)file;
-        lookup.x[1] = (uintptr_t)key;
-        lookup.x[2] = (uintptr_t)message;
-        guest_call(&lookup, g_site.msg_lookup);
-    }
-    const auto *text = (const char16_t *)(uintptr_t)message[0];
-    uint32_t length = (uint32_t)message[1];
-    if (!text || !length) return false;
-    // The host descriptor counts the terminator. The native lookup's length can exclude it.
-    if (!text[length - 1]) length--;
-
+    rt_korok_label((uintptr_t)message);
     bool updated = false;
-    for (const char *name : {"T_SensorOn_00", "T_SensorOn_01"}) {
+    for (const char *name : {"T_Name_00", "T_Name_01", "T_ItemName_00", "T_ItemName_01"}) {
         uint64_t pane = two_pane(icon_root, name);
-        uint64_t vt = pane ? rd64(pane) : 0;
-        uint64_t setter = two_ptr(vt) ? rd64(vt + 0x140) : 0;
-        if (!two_ptr(setter)) continue;
-        Cpu call = *cpu;
-        call.x[0] = pane;
-        call.x[1] = message[0];
-        call.x[2] = length;
-        call.x[3] = 0;
-        guest_call(&call, setter);
-        updated = true;
+        updated |= korok_pane_text(cpu, pane, message);
     }
     return updated;
 }
 
-extern "C" bool rt_korok_message(uint64_t file, uint64_t label, uint64_t out) {
-    if (!rt_korok_selected() || !file || !label || !out) return false;
+extern "C" bool rt_korok_message(Cpu *cpu, uint64_t file, uint64_t label, uint64_t out) {
+    if (!file || !label || !out) return false;
     const char *path = (const char *)(uintptr_t)rd64(file + 8);
     const char *key = (const char *)(uintptr_t)rd64(label + 8);
     if (!path || !key) return false;
-    if (!strcmp(path, "LayoutMsg/MainScreen_00") && !strcmp(key, "0030")) {
+    // The actor itself (the guide bar's key) and its name, which the game's own label refreshes look up as
+    // ActorType/<profile> "<actor>_Name" (FUN_7000e84d90): unanswered, the map's sensor icon went blank after the
+    // Hyrule Castle map refreshed it.
+    if (!strcmp(key, KOROK_SENSOR_ACTOR) || !strcmp(key, KOROK_SENSOR_ACTOR "_Name")) {
+        rt_korok_label(out);
+        return true;
+    }
+    if (strcmp(path, "LayoutMsg/MainScreen_00") && strcmp(path, "LayoutMsg/AppSystemWindowNoBtn_00")) return false;
+    if (!rt_korok_selected(cpu)) return false;
+    if (!strcmp(path, "LayoutMsg/MainScreen_00") && (!strcmp(key, "0030") || !strcmp(key, "0053"))) {
         put_text(MSG_KOROK_NEARBY, tr("Korok Nearby"), out);
         fprintf(stderr, "[korok-sensor] Korok notification shown\n");
         return true;
     }
-    if (!strcmp(path, "LayoutMsg/AppSystemWindowNoBtn_00") && !strcmp(key, "0001")) {
+    if (!strcmp(path, "LayoutMsg/AppSystemWindowNoBtn_00") && (!strcmp(key, "0000") || !strcmp(key, "0001"))) {
         put_text(MSG_KOROK_SEARCHING, tr("Searching for Koroks."), out);
         return true;
     }
