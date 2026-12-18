@@ -1000,8 +1000,10 @@ void input_handle_event(const SDL_Event *e) {
         }
         // (not while the controller is in use as well: Steam Input sends a trackpad's or the gyroscope's camera as a
         // mouse, and the prompts went from its buttons to keys and back all the time on a Steam Deck, #1744. A key or a
-        // click still changes them at once.)
+        // click still changes them at once.) Nor with a controller's Button icons (not Automatic): those stay while the
+        // mouse moves, as a Steam Deck's trackpads do through Steam Input (#1770); a key or a click still brings the keys.
         if ((tilt_held || mouse_held) && fabsf(e->motion.xrel) + fabsf(e->motion.yrel) > 4 &&
+            g_settings.button_icons <= ICONS_KEYBOARD &&
             !(last_device == DEVICE_PAD && plat_now_ns() - pad_used_ns < PAD_MOTION_HOLD_NS)) {
             last_device = DEVICE_KEYBOARD;
             user_touched_kbd = true;

@@ -383,6 +383,28 @@ int main(void) {
     steering_axes(32767, 32767, 5000, true, 32767, 5000);
     steering_axes(32767, 32767, 0, false, 32767, 32767);
 
+    // Button icons set to a controller (#1770): moving the mouse keeps its icons; a click brings the keys. Automatic
+    // still switches on the motion.
+    SDL_Event move = {0};
+    move.type = SDL_EVENT_MOUSE_MOTION;
+    move.motion.xrel = 10;
+    mouse_held = true;
+    test_now_ns += 10 * PAD_MOTION_HOLD_NS;
+    g_settings.button_icons = ICONS_STEAMDECK;
+    last_device = DEVICE_PAD;
+    input_handle_event(&move);
+    assert(last_device == DEVICE_PAD);  // (input_last_device needs the pad open)
+    SDL_Event click = {0};
+    click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    click.button.button = SDL_BUTTON_LEFT;
+    input_handle_event(&click);
+    assert(last_device == DEVICE_KEYBOARD);
+    g_settings.button_icons = ICONS_AUTO;
+    last_device = DEVICE_PAD;
+    input_handle_event(&move);
+    assert(last_device == DEVICE_KEYBOARD);
+    mouse_held = false;
+
     menu_stick_rebound();
     SDL_Quit();
     puts("input focus and menu stick checks passed");

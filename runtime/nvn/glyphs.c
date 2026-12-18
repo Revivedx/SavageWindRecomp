@@ -763,7 +763,8 @@ static void keys_icon(Canvas *c, Box b, const int *slots, int dirs) {
 }
 
 // Controls > Button icons: Keyboard always shows keys; a controller's choice (Xbox, PlayStation...) picks the icons the
-// controller shows, and keys still show while the keyboard and mouse are in use, as with Automatic
+// controller shows, and keys still show while the keyboard is in use, as with Automatic (a key or a click: moving the
+// mouse alone keeps the controller's icons, runtime/hle/input.c)
 static int resolve_kind(void) {
     int k = g_settings.button_icons;
     if (k == ICONS_KEYBOARD || input_last_device() == DEVICE_KEYBOARD) return ICONS_KEYBOARD;
