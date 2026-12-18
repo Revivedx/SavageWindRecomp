@@ -7683,6 +7683,15 @@ static void pso_warm_one(const PsoRec *r) {
     atomic_fetch_add(&pso_built, 1);
 }
 
+static void pso_worker_done(void) {
+    if (atomic_fetch_sub(&pso_workers, 1) == 1) {
+        LOG("[pso] pre-warm done in %.0f ms: %d pipelines built, %d built first by draws, %d skipped (shaders missing or "
+            "state unsupported); pipeline cache %d hits, %d misses\n", (SDL_GetTicksNS() - pso_t0) / 1e6, atomic_load(&pso_built),
+            atomic_load(&pso_found), atomic_load(&pso_skipped), atomic_load(&pso_cache_hits), atomic_load(&pso_cache_misses));
+        atomic_store(&pso_running, false);
+    }
+}
+
 static void *pso_worker(void *arg) {
     (void)arg;
     prof_thread_name("pso-worker");
@@ -7696,12 +7705,7 @@ static void *pso_worker(void *arg) {
         if (slow > 0) SDL_Delay((Uint32)slow);
         atomic_fetch_add(&pso_finished, 1);
     }
-    if (atomic_fetch_sub(&pso_workers, 1) == 1) {
-        LOG("[pso] pre-warm done in %.0f ms: %d pipelines built, %d built first by draws, %d skipped (shaders missing or "
-            "state unsupported); pipeline cache %d hits, %d misses\n", (SDL_GetTicksNS() - pso_t0) / 1e6, atomic_load(&pso_built),
-            atomic_load(&pso_found), atomic_load(&pso_skipped), atomic_load(&pso_cache_hits), atomic_load(&pso_cache_misses));
-        atomic_store(&pso_running, false);
-    }
+    pso_worker_done();
     return NULL;
 }
 
@@ -7879,8 +7883,18 @@ static void pso_start(void) {  // the list read, and its pre-warm started
     atomic_store(&pso_skipped, 0);
     atomic_store(&pso_workers, n);
     atomic_store(&pso_running, true);
-    LOG("[pso] pre-warm: %d pipelines on %d threads\n", pso_nrecs, n);
-    for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, pso_worker, NULL); }
+    LOG("[pso] pre-warm: %d pipelines on up to %d threads\n", pso_nrecs, n);
+    // A worker can finish before the next one starts. Give back a failed start's slot here, or play
+    // and --precompile-shaders wait forever for a thread that will never call pso_worker_done.
+    for (int i = 0; i < n; i++) {
+        pthread_t t;
+        int err = pthread_create(&t, NULL, pso_worker, NULL);
+        if (!err) pthread_detach(t);
+        else {
+            LOG("[pso] could not start a pre-warm thread (pthread_create: %d)\n", err);
+            pso_worker_done();
+        }
+    }
 }
 
 static void pso_init(void) {
