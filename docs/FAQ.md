@@ -344,15 +344,16 @@ Any controller SDL knows. Button prompts follow the device you use, set in **Con
 
 ### Does gyro work?
 
-Yes, with any controller SDL reads a gyro from: DualSense, DualShock 4, Switch Pro and Joy-Con, the Steam Deck, and
-others such as the 8BitDo Ultimate 2 in its Switch or DInput mode. **Options > Controls > Motion source** says where the
+Yes, with any controller SDL reads a gyro from: DualSense, DualShock 4, Switch Pro and Joy-Con, the Steam Deck, the
+2026 Steam Controller, and others such as the 8BitDo Ultimate 2 in its Switch or DInput mode. **Options > Controls > Motion source** says where the
 motion comes from right now, or why there is none.
 
 | Your controller | What to do |
 | --- | --- |
 | DualSense, DualShock 4, Switch Pro, Joy-Con | Nothing. With Steam Input on, the game opens the controller behind it for its gyro. |
 | Steam Deck | Nothing, in Gaming mode or Desktop mode. |
-| Steam Controller | Close Steam before starting the game, or set its gyro to act as a mouse in Steam Input. |
+| Steam Controller (2026) | Nothing. With Steam Input on, the game opens the controller behind it for its gyro. |
+| Steam Controller (2015) | Close Steam before starting the game, or set its gyro to act as a mouse in Steam Input. |
 | Xbox and other XInput pads | XInput has no gyro. If yours has one, switch it to its Switch, DS4 or DInput mode. |
 | ROG Ally, Legion Go, MSI Claw and other PC handhelds | Run Handheld Companion (or the handheld's own tool) with its DSU server on, or have it show a DualShock 4 with gyro. A DSU server that answers comes before the sensor SDL lends the handheld's gamepad. |
 | A DSU server (DS4Windows, BetterJoy, SteamDeckGyroDSU...) | Start it; the game finds it at 127.0.0.1:26760 when the controller has no gyro. Motion source: DSU server takes it first. |
