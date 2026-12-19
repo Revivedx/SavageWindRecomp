@@ -371,7 +371,7 @@ Yes, the mouse turns the camera directly with no acceleration, and sensitivity i
 
 ### The mouse cursor escaped, or I can't click
 
-Esc frees the cursor, and clicking inside the window takes it back.
+F2 frees the cursor (Esc, with Controls > PC mouse pointer off), and clicking inside the window takes it back.
 
 ---
 
