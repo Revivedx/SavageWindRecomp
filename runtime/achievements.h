@@ -30,6 +30,7 @@ typedef enum {
     ACH_META,   // every other achievement unlocked: not from the save, from what the playthrough has (ach_update)
     ACH_MASTER, // as ACH_FLAG, in a Master Mode save (AoC_HardMode_Enabled in its caption.sav, any slot): once met,
                 // it is unlocked for every save, a new game's too (kept apart: "@<tab>*" in achievements.txt)
+    ACH_FLAG_NONE,  // first comma-separated flag in `flag` >= min, and every remaining flag in `flag` == 0
 } AchKind;
 
 typedef struct {

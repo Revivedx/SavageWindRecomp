@@ -168,6 +168,18 @@ bool ach_eval(const AchDef *d, const AchSave *s, uint32_t *cur, uint32_t *target
         }
         break;
     }
+    case ACH_FLAG_NONE: {
+        char list[512];
+        snprintf(list, sizeof list, "%s", d->flag);
+        char *save = NULL, *first = strtok_r(list, ",", &save);
+        bool ok = first && at_least(s, first, t);
+        if (ok) {
+            for (char *n = strtok_r(NULL, ",", &save); n; n = strtok_r(NULL, ",", &save))
+                if (at_least(s, n, 1)) { ok = false; break; }
+        }
+        c = ok ? t : 0;
+        break;
+    }
     case ACH_STR: {
         char slots[16][ACH_STR_MAX];
         int n = ach_save_strings(s, flag_hash(d->flag), d->first > 0 ? d->first : 16, slots, 16);
@@ -230,7 +242,8 @@ void ach_def_flags(const AchDef *d, void (*cb)(const char *name, void *user), vo
             cb(name, user);
         }
         break;
-    case ACH_ALL: {
+    case ACH_ALL:
+    case ACH_FLAG_NONE: {
         char list[512];
         snprintf(list, sizeof list, "%s", d->flag);
         for (char *save = NULL, *n = strtok_r(list, ",", &save); n; n = strtok_r(NULL, ",", &save)) cb(n, user);
