@@ -482,7 +482,7 @@ Use the Launch options list on the start screen, so you don't need a terminal:
 
 ### What is `vk_pipelines.seed`?
 
-A list of shader hashes and draw states met in a full playthrough, next to the executable (about 4,000 pipelines, 100
+A list of shader hashes and draw states met in a full playthrough, next to the executable (about 18,000 pipelines, 410
 KB; it holds nothing of the game itself). The shader precompilation reads it so that the first boot already has every
 pipeline that playthrough needed. Deleting it only costs some stutter on the first boots.
 
@@ -650,7 +650,8 @@ Not supported. The AppImage exists so that Linux doesn't need them
 
 ### macOS?
 
-Not planned as a target. The Metal code inherited from LAS Recomp is still there, but nobody maintains it.
+Yes, on Apple Silicon (M1 or later, macOS 15 or later): the same Vulkan renderer runs through MoltenVK. It's
+experimental and the maintainers don't test it themselves; see [macOS](macos.md).
 
 ### Linux on ARM? Android?
 
