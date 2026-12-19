@@ -1504,6 +1504,10 @@ static void fill_state(Cpu *c) {
     bool in_menu = pad_menu || ui_menu;
     uint64_t kbtn = menu ? 0 : key_buttons;
     uint64_t pbtn = pad_menu ? 0 : pad_buttons;
+    if (g_settings.game_menu_swap_ab && !pad_menu && (framepace_menu_ui() || framepace_title_ui())) {
+        uint64_t a = (pbtn >> BTN_A) & 1ull, bb = (pbtn >> BTN_B) & 1ull;
+        pbtn = (pbtn & ~((1ull << BTN_A) | (1ull << BTN_B))) | (bb << BTN_A) | (a << BTN_B);
+    }
     uint64_t raw = in_menu ? (kbtn | pbtn)
                            : act_gameplay_buttons(kbtn | pbtn, game_key, pad_menu ? 0 : host_buttons);
     uint64_t b = raw | (menu ? 0 : escape_buttons | bow) | script_buttons;
