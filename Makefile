@@ -978,6 +978,18 @@ test-hour: $(B)/test_hour
 # the link allows them.
 GC_TEST_UNDEF := $(if $(filter windows,$(PLATFORM)),-Wl$(comma)-Xlink=-force:unresolved)
 
+ifneq ($(PLATFORM),macos)
+$(B)/test_service_events: tests/test_service_events.c runtime/kernel.c runtime/services/am.c $(RT_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< -fuse-ld=lld -Wl,--gc-sections \
+	    $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) $(GC_TEST_UNDEF) -lpthread
+
+test-service-events: $(B)/test_service_events
+	$(B)/test_service_events
+
+.PHONY: test-service-events
+endif
+
 # The BC5 view format (NVN 0x4C, SAVAGEWIND_BC5_UNORM): vk_format is the only function the section GC keeps from
 # textures.c, so no Vulkan device is needed. Run twice so both initial environment states cache the right format.
 ifneq ($(PLATFORM),macos)
@@ -1059,6 +1071,18 @@ test-cache-pack: $(B)/test_cache_pack
 	$(B)/test_cache_pack $(B)/test_cache_pack.d
 
 .PHONY: test-cache-pack
+
+# Shader setup under thread pressure: real workers, synthetic archive, no GPU or game files.
+ifneq ($(PLATFORM),macos)
+$(B)/test_precompile_threads: tests/test_precompile_threads.c runtime/nvn/vulkan/precompile.c $(RT_HDRS)
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Wno-unused-parameter $(OSFLAGS) $(DEPINC) -Iruntime -Iruntime/nvn -isystem third_party -o $@ $< $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lz -lpthread -lm
+
+test-precompile-threads: $(B)/test_precompile_threads
+	$(B)/test_precompile_threads
+
+.PHONY: test-precompile-threads
+endif
 
 # The readbacks of render targets the GPU overlap waits for: the water materials, not exposure in play (#1595).
 $(B)/test_readback_wait: tests/test_readback_wait.c runtime/nvn/vulkan/readback_wait.h

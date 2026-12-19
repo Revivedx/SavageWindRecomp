@@ -1657,8 +1657,8 @@ HLE_FUNC("_ZN2nn3hid15GetNpadStyleSetERKj", hid_style_set) {
 // controller connected.
 #include "../kernel.h"
 HLE_FUNC("_ZN2nn3hid27BindNpadStyleSetUpdateEventERKjPNS_2os15SystemEventTypeENS3_14EventClearModeE", hid_bind_style_event) {
-    uint32_t w, r;
-    KEvent *ev = kernel_create_event_pair(&w, &r);
+    KEvent *ev;
+    uint32_t r = kernel_create_event(&ev);
     klock();
     kernel_signal(ev);
     kunlock();

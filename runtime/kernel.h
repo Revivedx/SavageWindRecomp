@@ -84,7 +84,7 @@ void guest_unprotect_range(uint64_t addr, uint64_t len);
 extern void (*g_guest_unprotect)(uint64_t addr, uint64_t len);  // (textrack.c sets it once it protects pages)
 bool guest_protect_trylock(void);  // (textrack.c, around making pages read-only) false: an OS write is in progress
 void guest_protect_unlock(void);
-KEvent *kernel_create_event_pair(uint32_t *writable, uint32_t *readable);
+uint32_t kernel_create_event(KEvent **event);  // readable handle for the guest, optional event for the service to signal
 KThread *kernel_current_thread(void);
 void kernel_thread_off_cores(void);  // the current thread stops taking part in core scheduling (runtime/kernel.c)
 void kernel_sleep_until_ns(uint64_t t);  // host code on a guest thread waits until t (plat_now_ns), its core let go

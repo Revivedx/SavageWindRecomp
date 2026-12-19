@@ -517,6 +517,8 @@ def hitch_analysis(trace_path, out_path):
             'tex_mb', 'astc_ms', 'astc_mb', 'gpu_wait_ms', 'gpu_wait_excess', 'file_reads', 'file_mb', 'file_ms',
             'valloc_ms', 'present_ms', 'faults', 'hard_faults', 'main_ms', 'render_ms', 'recorder_ms', 'main_excess',
             'render_excess', 'recorder_excess']
+    # The recorder and its waiters can overlap. Keep both timings for inspection, out of the stall ranking.
+    cols.extend(k for k in ('rec_wait_ms', 'rec_present_ms') if k in rows[0])
     with open(out_path, 'w', newline='', encoding='utf-8') as f:
         w = csv.DictWriter(f, cols, extrasaction='ignore')
         w.writeheader()
@@ -568,14 +570,17 @@ def measure(game, args, log_path, route, run_dir, tag):
             polls.append(m)
         time.sleep(max(0.0, min(1.0, end - time.monotonic())))
     th_b = game.cmd('threads')
-    trace_rel = 'build/frametrace_{}.csv'.format(os.getpid())
-    dump = game.cmd('frametrace', 'dump', trace_rel, ok=False) if trace else {'error': 'off'}
-    traced = 'error' not in dump
-    mem_last = polls[-1] if polls else {}
+    # The presenting thread writes the CSV synchronously. End the trace now, dump it after both windows.
+    if trace:
+        game.cmd('frametrace', 'stop', ok=False)
     frames = game.cmd('frames', min(args.duration, 60))
     time.sleep(1.2)  # (the next fps line, which covers the end of the window)
     log_b = os.path.getsize(log_path)
     stop.set()
+    trace_rel = 'build/frametrace_{}.csv'.format(os.getpid())
+    dump = game.cmd('frametrace', 'dump', trace_rel, ok=False) if trace else {'error': 'off'}
+    traced = 'error' not in dump
+    mem_last = polls[-1] if polls else {}
     # 2. the view, the GPU time per pass of one frame, then stack samples (both slow the game a little)
     pos = game.cmd('pos', ok=False)
     shot_rel = 'build/perf_routes_{}.png'.format(os.getpid())

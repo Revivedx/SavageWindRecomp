@@ -9,7 +9,7 @@
 #define AM_NO_MESSAGE MAKE_RESULT(128, 3)
 #define AM_NO_DATA MAKE_RESULT(128, 2)
 
-static uint32_t msg_event_r, msg_event_w;
+static uint32_t msg_event_r;
 static KEvent *msg_event;
 static uint32_t msg_queue[16];
 static int msg_count;
@@ -17,30 +17,24 @@ static int msg_count;
 static bool preselected_popped;
 RT_ON_RESET(am_reset) {  // (reboot: the message queue starts over with FocusStateChanged)
     msg_event = NULL;
-    msg_event_r = msg_event_w = 0;
+    msg_event_r = 0;
     msg_count = 0;
     preselected_popped = false;
 }
 
 static void am_init_once(void) {
     if (msg_event) return;
-    msg_event = kernel_create_event_pair(&msg_event_w, &msg_event_r);
+    msg_event_r = kernel_create_event(&msg_event);
     msg_queue[msg_count++] = 15;  // FocusStateChanged
     klock();
     kernel_signal(msg_event);
     kunlock();
 }
 
-static uint32_t new_event(void) {
-    uint32_t w, r;
-    kernel_create_event_pair(&w, &r);
-    return r;
-}
-
 // An event that is already signaled: the state it reports has been reached.
 static uint32_t new_signaled_event(void) {
-    uint32_t w, r;
-    KEvent *ev = kernel_create_event_pair(&w, &r);
+    KEvent *ev;
+    uint32_t r = kernel_create_event(&ev);
     klock();
     kernel_signal(ev);
     kunlock();
@@ -82,7 +76,7 @@ static void common_state_getter(Service *s, IpcReq *req, IpcResp *resp) {
     case 6: OUT(uint32_t, 0) = 1; resp_size(resp, 4); break;  // GetPerformanceMode: boost
     case 8: OUT(uint8_t, 0) = 0; resp_size(resp, 1); break;   // GetBootMode
     case 9: OUT(uint8_t, 0) = 1; resp_size(resp, 1); break;   // GetCurrentFocusState: in focus
-    case 13: case 61: resp->copy_handles[resp->ncopy++] = new_event(); break;
+    case 13: case 61: resp->copy_handles[resp->ncopy++] = kernel_create_event(NULL); break;
     case 60: {  // GetDefaultDisplayResolution
         int w = getenv("SAVAGEWIND_DISPLAY_W") ? atoi(getenv("SAVAGEWIND_DISPLAY_W")) : 1920;
         LOG("[am] GetDefaultDisplayResolution -> %dx1080\n", w);
@@ -96,7 +90,7 @@ static void self_controller(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     switch (req->cmd) {
     case 0: LOG("[am] application requested exit\n"); exit(0);
-    case 9: resp->copy_handles[resp->ncopy++] = new_event(); break;
+    case 9: resp->copy_handles[resp->ncopy++] = kernel_create_event(NULL); break;
     case 40: OUT(uint64_t, 0) = 1; resp_size(resp, 8); break;  // CreateManagedDisplayLayer
     case 69: OUT(uint8_t, 0) = 0; resp_size(resp, 1); break;
     default: UNHANDLED("ISelfController");
@@ -184,7 +178,7 @@ static void application_functions(Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 23: memcpy(resp->data, "1.0.0", 6); resp_size(resp, 0x10); break;
     case 40: OUT(uint8_t, 0) = 0; resp_size(resp, 1); break;  // NotifyRunning
-    case 130: case 140: resp->copy_handles[resp->ncopy++] = new_event(); break;
+    case 130: case 140: resp->copy_handles[resp->ncopy++] = kernel_create_event(NULL); break;
     // GetHealthWarningDisappearedSystemEvent: BOTW 1.8.2 waits on it before its first frame; there is no
     // health warning screen here, so it is gone from the start
     case 210: resp->copy_handles[resp->ncopy++] = new_signaled_event(); break;

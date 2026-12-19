@@ -912,11 +912,19 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
     if (nt < 1) nt = 1;
     if (nt > 32) nt = 32;
     pthread_t th[32];
-    for (int i = 0; i < nt; i++) pthread_create(&th[i], NULL, worker, &w);
-    for (int i = 0; i < nt; i++) pthread_join(th[i], NULL);
+    // Even one worker can drain the queue. Only join threads that started.
+    p->pipelines = 0;
+    const char *no_workers = NULL;
+    int started = 0, err = 0;
+    for (int i = 0; i < nt; i++) {
+        err = pthread_create(&th[started], NULL, worker, &w);
+        if (!err) started++;
+    }
+    if (!started && njobs) { no_workers = "shader"; goto finish; }
+    for (int i = 0; i < started; i++) pthread_join(th[i], NULL);
     vk_keylog_flush();
     LOG("[precompile] %d translations in %.1f s on %d threads: %d made, %d were cached, %d failed, %d motion variants the "
-        "translator refuses (not drawn either)\n", njobs, (SDL_GetTicksNS() - t0) / 1e9, nt, atomic_load(&w.made),
+        "translator refuses (not drawn either)\n", njobs, (SDL_GetTicksNS() - t0) / 1e9, started, atomic_load(&w.made),
         atomic_load(&w.cached), atomic_load(&w.failed), atomic_load(&w.mvec_failed));
     // into the pipeline cache: the compute pipelines (their whole state is known: the group size); with graphics
     // pipeline libraries (exec.c), every vertex and fragment shader's libraries, into a cache of their own
@@ -1034,10 +1042,16 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
         }
         atomic_store(&note_work, pw);
         rt_setup_crash_note = pipe_crash_note;
-        for (int i = 0; i < npt; i++) pthread_create(&th[i], NULL, pipe_worker, &pw->th[i]);
-        bool left = pipe_watch(pw, th, npt);
+        // Keep the slots contiguous: pipe_watch would take an unstarted thread for a stalled driver.
+        started = 0;
+        for (int i = 0; i < npt; i++) {
+            err = pthread_create(&th[started], NULL, pipe_worker, &pw->th[started]);
+            if (!err) started++;
+        }
+        bool left = started && pipe_watch(pw, th, started);
         if (!left) atomic_store(&note_work, NULL);
         inflight_close();  // (returned: a compile left to a stuck driver is pipe_watch's, not a crash)
+        if (!started && nu) { no_workers = "pipeline"; goto release_pipelines; }
         {
             char cpath[1024];
             vk_cache_path(cpath, sizeof cpath, "vk_precompile_crashes.txt");
@@ -1061,6 +1075,7 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
         // translator: 22159 translations, none cached) skipped all 17950 pipelines of the list, and every one was linked
         // where first drawn for the whole session - dips at the "You got" box's way in and out, 138 -> 120 fps (#1510).
         if (!atomic_load(&p->cancel) && (added || atomic_load(&w.made))) vk_pso_rewarm();
+release_pipelines:
         free(first);
         if (!left) {
             free(pairs);
@@ -1071,6 +1086,7 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
             free(pw);
         }
     }
+finish:
     free(seed);
     p->shaders = set.nshaders;
     p->keys = njobs;
@@ -1081,6 +1097,11 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
     shader_archive_free(&set);
     if (atomic_load(&p->cancel)) {
         atomic_store(&p->state, SP_CANCELLED);
+        return false;
+    }
+    if (no_workers) {
+        snprintf(p->why, sizeof p->why, "could not start any %s workers (pthread_create: %d)", no_workers, err);
+        atomic_store(&p->state, SP_FAILED);
         return false;
     }
     p->seconds = (SDL_GetTicksNS() - t0) / 1e9;

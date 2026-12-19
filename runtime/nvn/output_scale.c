@@ -25,6 +25,7 @@
 #include "../hle.h"
 #include "../platform.h"
 #include "../settings.h"
+#include "../ui/menu.h"
 #include "../window_size.h"  // (winsize_refresh_rate: the display's rate, the dynamic resolution's default target)
 #include "output_scale.h"
 
@@ -289,6 +290,14 @@ static bool dyn_fg_no_gain;                // the same verdict, outside the Dyna
 static float dyn_fg_baseline;              // real fps measured with frame generation off, before it was enabled
 static int dyn_fg_hold;                    // frames frame generation has been on and measured
 static bool dyn_fg_was_on;
+static uint64_t dyn_fg_since;              // start of continuous play with the same frame generation state
+
+RT_ON_RESET(dynamic_fg_reset) {
+    dyn_fg_disabled = dyn_fg_no_gain = dyn_fg_was_on = false;
+    dyn_fg_baseline = 0;
+    dyn_fg_hold = 0;
+    dyn_fg_since = 0;
+}
 
 // Whether frame generation was switched off by the dynamic mode for having no net gain. Never touches the setting:
 // fg_wanted() simply reads this, so the menu still shows what the player chose and a reboot gets a fresh chance.
@@ -356,19 +365,32 @@ static bool dynamic_res_sync(void) {
 #define DYN_FG_HOLD 90         // presented frames FG is left on before its net gain is judged (1.5 s at 60 fps)
 static void dynamic_fg_check(float fps, float fps_generated, bool fg_on) {
     if (dyn_fg_disabled || dyn_fg_no_gain) return;  // (the verdict is for the run; a reboot clears it)
-    if (!fg_on) {
-        if (fps > 0) dyn_fg_baseline = fps;  // (the rate without FG: the reference for the next time it is on)
+    // FG pauses on the title screen and in menus. Their rate is not the game's rate with FG off.
+    // Nor is the time before the first generated frame, or the tail of the counter after switching it off.
+    if (fg_on != (g_settings.frame_gen != FG_OFF) || (fg_on && dyn_fg_baseline <= 0) ||
+        fps <= 0 || framepace_shown_frame() < 180 || framepace_title_ui() || framepace_loading_ui() ||
+        framepace_paused() || framepace_in_event() || menu_is_open()) {
+        dyn_fg_since = 0;
         dyn_fg_hold = 0;
-        dyn_fg_was_on = false;
         return;
     }
-    bool first = !dyn_fg_was_on;
-    dyn_fg_was_on = true;
-    if (first && dyn_fg_baseline <= 0) return;  // (FG was on from the start: no baseline, leave it alone)
-    if (++dyn_fg_hold < DYN_FG_HOLD) return;
+    uint64_t now = plat_now_ns();
+    if (!dyn_fg_since || fg_on != dyn_fg_was_on) {
+        dyn_fg_since = now;
+        dyn_fg_was_on = fg_on;
+        dyn_fg_hold = 0;
+    }
+    if (fg_on) dyn_fg_hold++;
+    // Both rates from perfmon cover the last second. Let the menu or the previous mode age out first.
+    if (now - dyn_fg_since < 1000000000ull) return;
+    if (!fg_on) {
+        dyn_fg_baseline = fps;
+        return;
+    }
+    if (dyn_fg_hold < DYN_FG_HOLD) return;
     dyn_fg_hold = 0;
     float presented = fps + fps_generated;
-    if (dyn_fg_baseline > 0 && presented < dyn_fg_baseline * DYN_FG_GAIN) {
+    if (presented < dyn_fg_baseline * DYN_FG_GAIN) {
         if (dynamic_res_active()) {
             dyn_fg_disabled = true;
             LOG("[dynamic] frame generation off: %.0f presented fps against %.0f without it (no net gain)\n", presented,
