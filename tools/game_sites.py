@@ -827,10 +827,32 @@ SITES = [
     # Linkle) gives index 0xff: both read past their arrays (SWMMPlus #8)
     Site('mat_texture_get', 'call', '94000000/fc000000 39400308 f8687a69 f100013f 9a890009 b4000009/ff00001f f94002ca d1006301', 0),
     Site('mat_texture_override', 'code', '39400308 f8687a69 f100013f 9a890009 b4000009/ff00001f f94002ca d1006301 d10013a2', 1),
+    # The sensor UI and slate's dedicated IsGet_Obj_SheikSensorLv2 accessor.
+    Site('sensor_plus_get', 'code', 'f0008368 2a0003e1 b94c2100 17fff665 f0008368 2a0003e1 b94c2500 17fff661 '
+         'f0008368 2a0003e1 b94c2900 17fff65d', 4),
+    # AppPictureBook's ownership query, independent of the Camera rune and Album.
+    Site('sensor_compendium_get', 'code', '90008388 2a0003e1 b94c1100 17fff675 f0008368 2a0003e1 b94c1500 '
+         '17fff671 f0008368 2a0003e1 b94c1900 17fff66d', 4),
+    Site('korok_picker_tick', 'code', 'a9be7bfd a9014ff4 910003fd d0007ca8 aa0003f3 f944cd08 f9400100 '
+         '97feebc6 36000060', 0),
+    # The sensor picker's open handler (its vtable +0xd8), which sets AppHome_00's sensor guides next; their case in
+    # AppHome's guide modes (mode 0xc: Select, Back); the guide bar's add (id, message key, button) and the call that
+    # sets the sensor guides.
+    Site('korok_picker_open', 'code', 'a9be7bfd f9000bf3 910003fd aa0003f3 94000000/fc000000 94000000/fc000000 '
+         '34000000/ff00001f 2a0003e1', 0),
+    Site('korok_guides', 'code', 'f95b3a60 f9400008 f9406908 d63f0100 90000016/9f00001f 910002d6/ffc003ff b94002c3 '
+         '5286d708 8b080274 910022c2 aa1403e0 2a1f03e1', 0),
+    Site('korok_guide_add', 'call', '94000000/fc000000 b94032c3 9100e2c2 aa1403e0 14000000/fc000000 '
+         '90000016/9f00001f 910002d6/ffc003ff b94002c3', 0),
+    Site('korok_guide_sensor', 'call', '94000000/fc000000 90000008/9f00001f 91000108/ffc003ff f9400108 b9402909 '
+         'f9401908 7100b13f 52802c09 9a9f8129 f8696913 94000000/fc000000 b4000013/ff00001f f9400268 aa0003e1 '
+         'aa1303e0 f9400908 d63f0100 36000000/fff8001f aa1303e0 f9400bf3 a8c27bfd 14000000/fc000000', 21),
     # Radar target evaluation and the Korok Mask's live actor search (Switch 1.9.0).
     Site('korok_radar_begin', 'code', 'b9405c08 7100011f 5400004d d65f03c0 d10303ff 6d0433ed f90043f9', 0),
+    Site('korok_actor_get', 'code', 'd0008189 aa0003e8 f9423d29 f9400120 b5000040 d65f03c0 d0008389 b9491122 36000061 aa0803e1 14001575 aa0803e1 14001582', 0),
+    Site('korok_actor_set', 'code', 'd0008388 2a0103e2 b9491101 17ffff91 d0008388 2a0003e1 b9491100 17ffffc1', 0),
     Site('korok_panel_focus', 'code', 'd10203ff a9067bfd a9074ff4 910183fd b9410408 52800029 7100191f 1ac82128', 0),
-    Site('korok_panel_select', 'code', '54000060 d65f03c0 14000088 14000001 a9bc7bfd a9015ff8 a90257f6 a9034ff4 910003fd f9409413 aa0103f5 aa0003f4', 4),
+    Site('korok_panel_select', 'code', 'f9409408 b40000c8 b940c108 7100891f 54000080 7100a91f 54000060 d65f03c0 14000088 14000001', 0),
     Site('korok_panel_set_text', 'call', '910023e1 910063e2 a900d7f6 f9401100 9402ca9a f940ca68 f00042a1 9137b821', 4),
     Site('korok_panel_messages', 'ref', 'b0008240 9124c000 910023e1 a900a3f6 910063e2 9402ca6c f940ca68', 1),
     Site('korok_slate_state', 'ref', '2a1f03f5 b0008228 913be108 f9400100 97fee956 6b0002bf 54000080', 2),
@@ -849,11 +871,13 @@ SITES = [
 # second group it turns it without the game's camera inversion options. Without the pause System page's sites it
 # has no Achievements button (Achievements are still in Options).
 OPTIONAL_GROUPS = [
+    ('sensor_plus_get', 'sensor_compendium_get'),
     ('equip_set_open', 'equip_set_layout_equip', 'equip_set_layout_remove', 'equip_set_text_equip',
      'equip_set_text_remove', 'equip_set_choose', 'equip_set_answer', 'pouch_equip_armor', 'armor_series',
      'inventory_equip_preview', 'inventory_preview_owner'),
     ('korok_radar_begin', 'korok_radar_update', 'korok_search', 'korok_search_npc', 'korok_search_linked',
-     'korok_panel_focus', 'korok_panel_select', 'korok_panel_set_text', 'korok_panel_messages', 'korok_slate_state'),
+     'korok_panel_focus', 'korok_panel_select', 'korok_picker_tick', 'korok_panel_set_text', 'korok_panel_messages', 'korok_slate_state',
+     'korok_actor_get', 'korok_actor_set', 'korok_picker_open', 'korok_guides', 'korok_guide_add', 'korok_guide_sensor'),
     ('native_history_tick', 'native_history_focus', 'native_history_mode', 'native_history_open',
      'native_history_pick', 'native_history_button', 'native_history_accept'),
     ('history_pause_poll', 'history_title_update', 'history_slot_info', 'history_save_manager', 'history_dialog_row',
