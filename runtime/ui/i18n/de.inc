@@ -1914,6 +1914,10 @@ T("File picker failed to open", "Die Dateiauswahl konnte nicht geöffnet werden"
 T("Type or paste the path of the .nup file below instead.", "Gib stattdessen unten den Pfad der .nup-Datei ein oder füge ihn ein.")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "Statt eines Ordners: eine NUP-Datei (.nup) mit deiner eigenen Kopie des Spiels, Version %s, ohne DLC oder mit beiden. Ist das Spiel auf mehrere Dateien verteilt (Update, DLC), werden alle gelesen, wenn sie neben dieser liegen.")
 T("Or a NUP file", "Oder eine NUP-Datei")
+T("NUP files come in version 0.7.3", "NUP-Dateien kommen mit Version 0.7.3")
+T("Savage Wind can already read them, but playing the game straight from a NUP file, without a second copy on the disk, needs more work. Until then, choose the folder with the extracted game files (exefs and romfs).", "Savage Wind kann sie schon lesen, aber das Spiel direkt aus einer NUP-Datei zu spielen, ohne zweite Kopie auf dem Datenträger, braucht noch Arbeit. Wähle bis dahin den Ordner mit den extrahierten Spieldateien (exefs und romfs).")
+T("In version 0.7.3", "Mit Version 0.7.3")
+T("Savage Wind can already read NUP files, but playing the game straight from one, without a second copy on the disk, needs more work: it comes in version 0.7.3. Until then, choose the folder with the extracted game files.", "Savage Wind kann NUP-Dateien schon lesen, aber das Spiel direkt aus einer zu spielen, ohne zweite Kopie auf dem Datenträger, braucht noch Arbeit: Das kommt mit Version 0.7.3. Wähle bis dahin den Ordner mit den extrahierten Spieldateien.")
 
 // Live motion device status.
 T("Active motion device", "Aktives Bewegungsgerät")

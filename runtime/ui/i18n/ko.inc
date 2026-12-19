@@ -1914,6 +1914,10 @@ T("File picker failed to open", "파일 선택 창을 열지 못했습니다")
 T("Type or paste the path of the .nup file below instead.", "대신 아래에 .nup 파일의 경로를 입력하거나 붙여 넣으세요.")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "폴더 대신 직접 가진 게임 사본이 든 NUP 파일(.nup)을 사용할 수 있습니다. 버전 %s, DLC가 없거나 둘 다 있는 것입니다. 게임이 여러 파일(업데이트, DLC)로 나뉘어 있으면 이 파일 옆에 있을 때 모두 읽습니다.")
 T("Or a NUP file", "또는 NUP 파일")
+T("NUP files come in version 0.7.3", "NUP 파일은 버전 0.7.3에서 지원됩니다")
+T("Savage Wind can already read them, but playing the game straight from a NUP file, without a second copy on the disk, needs more work. Until then, choose the folder with the extracted game files (exefs and romfs).", "Savage Wind는 이미 NUP 파일을 읽을 수 있지만, 디스크에 두 번째 사본 없이 NUP 파일에서 바로 플레이하려면 작업이 더 필요합니다. 그때까지는 추출한 게임 파일(exefs와 romfs)이 있는 폴더를 선택하세요.")
+T("In version 0.7.3", "버전 0.7.3에서 지원")
+T("Savage Wind can already read NUP files, but playing the game straight from one, without a second copy on the disk, needs more work: it comes in version 0.7.3. Until then, choose the folder with the extracted game files.", "Savage Wind는 이미 NUP 파일을 읽을 수 있지만, 디스크에 두 번째 사본 없이 NUP 파일에서 바로 플레이하려면 작업이 더 필요합니다. 버전 0.7.3에서 지원됩니다. 그때까지는 추출한 게임 파일이 있는 폴더를 선택하세요.")
 
 // Live motion device status.
 T("Active motion device", "사용 중인 모션 장치")

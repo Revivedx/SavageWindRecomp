@@ -1914,6 +1914,10 @@ T("File picker failed to open", "無法開啟檔案選擇視窗")
 T("Type or paste the path of the .nup file below instead.", "請在下方輸入或貼上 .nup 檔案的路徑。")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "可以不用資料夾，而用一個包含你自己遊戲副本的 NUP 檔案（.nup），版本 %s，不含 DLC 或兩個都含。如果遊戲分成多個檔案（更新、DLC），只要它們與此檔案放在一起就會全部讀取。")
 T("Or a NUP file", "或一個 NUP 檔案")
+T("NUP files come in version 0.7.3", "NUP 檔案將在 0.7.3 版本中支援")
+T("Savage Wind can already read them, but playing the game straight from a NUP file, without a second copy on the disk, needs more work. Until then, choose the folder with the extracted game files (exefs and romfs).", "Savage Wind 已經能讀取 NUP 檔案，但要直接從 NUP 檔案遊玩、不在磁碟上保留第二份副本，還需要更多工作。在此之前，請選擇包含已解開遊戲檔案（exefs和romfs）的資料夾。")
+T("In version 0.7.3", "在 0.7.3 版本中")
+T("Savage Wind can already read NUP files, but playing the game straight from one, without a second copy on the disk, needs more work: it comes in version 0.7.3. Until then, choose the folder with the extracted game files.", "Savage Wind 已經能讀取 NUP 檔案，但要直接從 NUP 檔案遊玩、不在磁碟上保留第二份副本，還需要更多工作：這將在 0.7.3 版本中推出。在此之前，請選擇包含已解開遊戲檔案的資料夾。")
 
 // Live motion device status.
 T("Active motion device", "目前的體感裝置")

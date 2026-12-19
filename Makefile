@@ -342,8 +342,9 @@ $(B)/rt/nvn/maxwell/translate.o $(B)/rt/nvn/vulkan/spirv.o: $(SHADER_IDS)
 $(B)/rt/nvn/maxwell/translate.o $(B)/rt/nvn/vulkan/spirv.o: RTFLAGS += -include $(SHADER_IDS)
 $(B)/rt/main.o: $(B)/source_id
 $(B)/rt/main.o: RTFLAGS += -DSW_SOURCE='"$(SW_SOURCE)"'
-$(B)/rt/ui/launcher.o $(B)/rt/update_appimage.o: $(B)/nightly_id
+$(B)/rt/ui/launcher.o $(B)/rt/update_appimage.o $(B)/rt/cli.o: $(B)/nightly_id
 $(B)/rt/ui/launcher.o: CXXFLAGS += $(NIGHTLY_FLAGS)
+$(B)/rt/cli.o: RTFLAGS += $(NIGHTLY_FLAGS)
 $(B)/rt/update_appimage.o: RTFLAGS += $(NIGHTLY_FLAGS)
 $(B)/rt/gamelib.o: $(GAMELIB_SRCS) Makefile
 $(B)/rt/gamelib.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"' $(GAMELIB_TARGETS)

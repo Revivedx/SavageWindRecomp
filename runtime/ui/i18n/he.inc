@@ -1913,6 +1913,10 @@ T("File picker failed to open", "בורר הקבצים לא נפתח")
 T("Type or paste the path of the .nup file below instead.", "במקום זאת, הקלידו או הדביקו למטה את הנתיב של קובץ ה-.nup.")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "במקום תיקייה: קובץ NUP (.nup) עם עותק המשחק שלכם, גרסה %s, בלי DLC או עם שניהם. אם המשחק מחולק לכמה קבצים (העדכון, ה-DLC), כולם נקראים כשהם ליד הקובץ הזה.")
 T("Or a NUP file", "או קובץ NUP")
+T("NUP files come in version 0.7.3", "קובצי NUP יגיעו בגרסה 0.7.3")
+T("Savage Wind can already read them, but playing the game straight from a NUP file, without a second copy on the disk, needs more work. Until then, choose the folder with the extracted game files (exefs and romfs).", "Savage Wind כבר יודע לקרוא אותם, אבל משחק ישירות מקובץ NUP, בלי עותק שני בדיסק, דורש עוד עבודה. עד אז, בחרו את התיקייה עם קובצי המשחק שחולצו (exefs ו-romfs).")
+T("In version 0.7.3", "בגרסה 0.7.3")
+T("Savage Wind can already read NUP files, but playing the game straight from one, without a second copy on the disk, needs more work: it comes in version 0.7.3. Until then, choose the folder with the extracted game files.", "Savage Wind כבר יודע לקרוא קובצי NUP, אבל משחק ישירות מקובץ כזה, בלי עותק שני בדיסק, דורש עוד עבודה: זה יגיע בגרסה 0.7.3. עד אז, בחרו את התיקייה עם קובצי המשחק שחולצו.")
 
 // Live motion device status.
 T("Active motion device", "התקן התנועה הפעיל")

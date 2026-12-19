@@ -53,18 +53,25 @@ bool cli_applies_launch_options(const char *cmd) {
 }
 
 // ------------------------------------------------------------------ the commands and their help
+// NUP files: nightly builds only until version 0.7.3 (runtime/ui/launcher.mm, k_nup_setup)
+#ifdef SW_NIGHTLY
+#define NUP_USAGE " | <file.nup>"
+#define NUP_HELP "<file.nup>: a NUP file with the same in it, with no DLC or with\nboth. "
+#else
+#define NUP_USAGE ""
+#define NUP_HELP "\nNUP files come in version 0.7.3 (the nightly builds take them already).\n"
+#endif
 typedef struct {
     const char *name, *aliases, *usage, *summary, *details;
     bool own_args;  // reads its own arguments (main.c doesn't)
 } Command;
 
 static const Command k_commands[] = {
-    {"setup", "install build", "setup [<folder> | <file.nup>] [--to <folder>] [--json]", "set the game files up and build the game code",
+    {"setup", "install build", "setup [<folder>" NUP_USAGE "] [--to <folder>] [--json]", "set the game files up and build the game code",
      "Sets the game files up from <folder>: the extracted exefs/ and romfs/ (the 1.9.0 update applied), and the DLC's\n"
      "RomFS folders if you have them. It checks them, copies them, builds the game code and, when that option is on,\n"
-     "precompiles the shaders, as Set up game files does. <file.nup>: a NUP file with the same in it, with no DLC or\n"
-     "with both. With no folder, builds the game code again from the copy\n"
-     "already set up. Ctrl+C stops it; the next setup starts over.\n"
+     "precompiles the shaders, as Set up game files does. " NUP_HELP "With no folder, builds the game code again from\n"
+     "the copy already set up. Ctrl+C stops it; the next setup starts over.\n"
      "--to <folder>: keeps the game files in a folder of Savage Wind's own inside that one, on another disk for example\n"
      "(the data root: back to extracted/ in it). With no <folder>, moves the copy already set up there.\n"
      "--json: progress and the result as JSON lines (stage: copy / build / shaders; done / total bytes when copying).\n"

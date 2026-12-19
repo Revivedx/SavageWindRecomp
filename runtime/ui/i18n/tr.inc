@@ -1909,6 +1909,10 @@ T("File picker failed to open", "Dosya seçici açılamadı")
 T("Type or paste the path of the .nup file below instead.", "Bunun yerine .nup dosyasının yolunu aşağıya yazın veya yapıştırın.")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "Klasör yerine: kendi oyun kopyanızın olduğu bir NUP dosyası (.nup), sürüm %s, DLC'siz ya da iki DLC ile. Oyun birkaç dosyaya bölünmüşse (güncelleme, DLC), bu dosyanın yanındalarsa hepsi okunur.")
 T("Or a NUP file", "Ya da bir NUP dosyası")
+T("NUP files come in version 0.7.3", "NUP dosyaları 0.7.3 sürümüyle geliyor")
+T("Savage Wind can already read them, but playing the game straight from a NUP file, without a second copy on the disk, needs more work. Until then, choose the folder with the extracted game files (exefs and romfs).", "Savage Wind onları zaten okuyabiliyor, ancak oyunu diskte ikinci bir kopya olmadan doğrudan bir NUP dosyasından oynamak daha fazla çalışma gerektiriyor. O zamana kadar ayıklanmış oyun dosyalarını (exefs ve romfs) içeren klasörü seçin.")
+T("In version 0.7.3", "0.7.3 sürümünde")
+T("Savage Wind can already read NUP files, but playing the game straight from one, without a second copy on the disk, needs more work: it comes in version 0.7.3. Until then, choose the folder with the extracted game files.", "Savage Wind NUP dosyalarını zaten okuyabiliyor, ancak oyunu diskte ikinci bir kopya olmadan doğrudan birinden oynamak daha fazla çalışma gerektiriyor: bu 0.7.3 sürümüyle geliyor. O zamana kadar ayıklanmış oyun dosyalarını içeren klasörü seçin.")
 
 // Live motion device status.
 T("Active motion device", "Etkin hareket aygıtı")

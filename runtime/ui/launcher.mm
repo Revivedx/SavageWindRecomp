@@ -1091,6 +1091,19 @@ static bool setup_one_dlc(const std::string &d) {
 }
 
 // ---- a NUP file instead of a folder (runtime/nup.h)
+// Nightly builds only until version 0.7.3, which plays the game straight from the NUP file, without a second copy on the
+// disk: a stable build (Makefile NIGHTLY unset) greys the choice out and says so, and takes the extracted folders alone.
+#ifdef SW_NIGHTLY
+static const bool k_nup_setup = true;
+#else
+static const bool k_nup_setup = false;
+#endif
+static void set_nup_later(void) {
+    set_job("NUP files come in version 0.7.3", true,
+            "Savage Wind can already read them, but playing the game straight from a NUP file, without a second copy on "
+            "the disk, needs more work. Until then, choose the folder with the extracted game files (exefs and romfs).");
+}
+
 static bool is_nup(const std::string &p) {
     if (p.size() < 5) return false;
     std::string ext = p.substr(p.size() - 4);
@@ -1218,6 +1231,7 @@ static void *extract_thread(void *) {
         char real[1100];
         if (rt_is_link(d.c_str()) && rt_real_path(d.c_str(), real, sizeof real)) d = real;
     }
+    if (!k_nup_setup && !nups.empty() && exefs.empty() && romfs.empty() && dlc.empty()) { set_nup_later(); goto done; }
     if (nups.size() == 1 && exefs.empty() && romfs.empty() && dlc.empty()) {  // (chosen, or the only thing in the folder)
         std::vector<std::string> set = nup_set(nups[0]);
         std::vector<const char *> paths;
@@ -3785,7 +3799,13 @@ extern "C" void launcher_run(const char *root, int mode) {
                     if (opt_action("Game files folder", src_v.c_str(), src_d.c_str(), true))
                         SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false);
                     if (!src.empty() && !is_nup(src)) check_left_of_value(src_v);
-                    {   // or a NUP file
+                    if (!k_nup_setup) {  // (version 0.7.3: set_nup_later)
+                        opt_disable_next();
+                        opt_action("Or a NUP file", tr("In version 0.7.3"),
+                                   tr("Savage Wind can already read NUP files, but playing the game straight from one, "
+                                      "without a second copy on the disk, needs more work: it comes in version 0.7.3. Until "
+                                      "then, choose the folder with the extracted game files."));
+                    } else {   // or a NUP file
                         static const SDL_DialogFileFilter nup_f[] = {{"NUP", "nup"}};  // i18n-skip
                         bool chosen = is_nup(src);
                         std::string nup_v = tr(chosen ? "Selected" : "Choose...");

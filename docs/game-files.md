@@ -32,6 +32,10 @@ example): see [Moving the data folder](data-folder.md).
 
 ## A NUP file
 
+> **Nightly builds only, until version 0.7.3.** In the stable version (0.7.2) the choice is greyed out: Savage Wind can
+> already read NUP files, but playing the game straight from one, without a second copy on the disk, needs more work, and
+> it comes in 0.7.3. Until then the stable version takes the folder with the extracted game files.
+
 Instead of a folder, the setup takes a **NUP file** (`.nup`): an open container, without encryption, that holds the
 extracted files of a game in one piece. Choose it under **Or a NUP file** on the game files page (or type its path, or
 `setup <file.nup>` on the command line). It must hold your own copy of version **1.9.0**:

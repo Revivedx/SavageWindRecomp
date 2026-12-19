@@ -1914,6 +1914,10 @@ T("File picker failed to open", "เปิดตัวเลือกไฟล�
 T("Type or paste the path of the .nup file below instead.", "ให้พิมพ์หรือวางเส้นทางของไฟล์ .nup ด้านล่างแทน")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "ใช้แทนโฟลเดอร์ได้: ไฟล์ NUP (.nup) ที่มีสำเนาเกมของคุณเอง เวอร์ชัน %s ไม่มี DLC หรือมีครบทั้งสองชุด หากเกมแบ่งเป็นหลายไฟล์ (อัปเดต, DLC) จะอ่านทั้งหมดเมื่ออยู่ข้างไฟล์นี้")
 T("Or a NUP file", "หรือไฟล์ NUP")
+T("NUP files come in version 0.7.3", "ไฟล์ NUP จะมาในเวอร์ชัน 0.7.3")
+T("Savage Wind can already read them, but playing the game straight from a NUP file, without a second copy on the disk, needs more work. Until then, choose the folder with the extracted game files (exefs and romfs).", "Savage Wind อ่านไฟล์เหล่านี้ได้แล้ว แต่การเล่นเกมจากไฟล์ NUP โดยตรงโดยไม่มีสำเนาที่สองบนดิสก์ยังต้องใช้งานเพิ่ม ระหว่างนี้ ให้เลือกโฟลเดอร์ที่มีไฟล์เกมที่แตกไว้ (exefs และ romfs)")
+T("In version 0.7.3", "ในเวอร์ชัน 0.7.3")
+T("Savage Wind can already read NUP files, but playing the game straight from one, without a second copy on the disk, needs more work: it comes in version 0.7.3. Until then, choose the folder with the extracted game files.", "Savage Wind อ่านไฟล์ NUP ได้แล้ว แต่การเล่นเกมจากไฟล์ NUP โดยตรงโดยไม่มีสำเนาที่สองบนดิสก์ยังต้องใช้งานเพิ่ม ซึ่งจะมาในเวอร์ชัน 0.7.3 ระหว่างนี้ ให้เลือกโฟลเดอร์ที่มีไฟล์เกมที่แตกไว้")
 
 // Live motion device status.
 T("Active motion device", "อุปกรณ์จับการเคลื่อนไหวที่ใช้อยู่")

@@ -1918,6 +1918,10 @@ T("File picker failed to open", "Не удалось открыть окно в�
 T("Type or paste the path of the .nup file below instead.", "Введите или вставьте путь к файлу .nup ниже.")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "Вместо папки: файл NUP (.nup) с вашей копией игры версии %s, без DLC или с обоими. Если игра разделена на несколько файлов (обновление, DLC), читаются все, когда они лежат рядом с этим.")
 T("Or a NUP file", "Или файл NUP")
+T("NUP files come in version 0.7.3", "Файлы NUP появятся в версии 0.7.3")
+T("Savage Wind can already read them, but playing the game straight from a NUP file, without a second copy on the disk, needs more work. Until then, choose the folder with the extracted game files (exefs and romfs).", "Savage Wind уже умеет их читать, но играть прямо из файла NUP, без второй копии на диске, требует ещё работы. До тех пор выберите папку с извлечёнными файлами игры (exefs и romfs).")
+T("In version 0.7.3", "В версии 0.7.3")
+T("Savage Wind can already read NUP files, but playing the game straight from one, without a second copy on the disk, needs more work: it comes in version 0.7.3. Until then, choose the folder with the extracted game files.", "Savage Wind уже умеет читать файлы NUP, но играть прямо из такого файла, без второй копии на диске, требует ещё работы: это появится в версии 0.7.3. До тех пор выберите папку с извлечёнными файлами игры.")
 
 // Live motion device status.
 T("Active motion device", "Активное устройство движения")
