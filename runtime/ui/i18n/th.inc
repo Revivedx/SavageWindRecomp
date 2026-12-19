@@ -1032,6 +1032,9 @@ T("Check downloadable content", "ตรวจสอบเนื้อหาด�
 T("DLC %s ready.", "DLC %s พร้อมแล้ว")
 T("DLC not ready: see Game Files.", "DLC ยังไม่พร้อม: ดูที่ไฟล์เกม")
 
+// Champion staged recharge.
+T("Champion staged recharge", "ฟื้นฟูพลังผู้กล้าทีละขั้น")
+T("Recharge Revali's Gale, Daruk's Protection and Urbosa's Fury one charge at a time right after use. Requires game version 1.9.0.", "ฟื้นฟูพลังพายุของเรวาลี โล่ของดารุก และสายฟ้าของอูร์โบซาทีละหนึ่งครั้งทันทีหลังใช้ ต้องใช้เกมเวอร์ชัน 1.9.0")
 // Quick inventory sorting.
 T("Quick inventory sorting", "จัดเรียงช่องเก็บของด่วน")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "จัดเรียงอาวุธ ธนู และโล่ในเมนูเลือกด่วน ต้องใช้เกมเวอร์ชัน 1.9.0")

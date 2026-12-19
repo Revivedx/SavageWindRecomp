@@ -1016,6 +1016,9 @@ T("Both DLC are set up (aoc1 + aoc2, version %s). The title screen shows DLC Ver
 T("Check downloadable content", "İndirilebilir içeriği kontrol et")
 T("DLC %s ready.", "DLC %s hazır.")
 T("DLC not ready: see Game Files.", "DLC hazır değil: Oyun Dosyaları'na bakın.")
+// Champion staged recharge.
+T("Champion staged recharge", "Şampiyon yetenekleri kademeli dolum")
+T("Recharge Revali's Gale, Daruk's Protection and Urbosa's Fury one charge at a time right after use. Requires game version 1.9.0.", "Revali'nin Fırtınası, Daruk'un Koruması ve Urbosa'nın Öfkesini kullanımdan hemen sonra birer yük olarak doldurur. Oyun sürümü 1.9.0 gerektirir.")
 T("Quick inventory sorting", "Hızlı envanter sıralama")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "Hızlı seçicide silah, yay ve kalkanları sıralayın. Oyun sürümü 1.9.0 gerektirir.")
 T("Sort", "Sırala")

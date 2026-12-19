@@ -176,6 +176,7 @@ typedef struct {
     int rain_intensity;                   // RAIN_*
     bool show_durability;  // equipment durability numbers in the inventory and Quick Replace (pc_cursor.c); a key hides them
     bool quick_drop;      // native dropping from the quick equipment selector
+    bool champion_staged_recharge; // recharge champion abilities one charge at a time right after use
     bool quick_sort;      // native sorting in the quick equipment selector
     bool menu_wrap;      // the game's menus wrap around: past the last button to the first (runtime/menu_wrap.c)
     bool menu_xbox_ab;   // use bottom button (Xbox A) to confirm and right button (Xbox B) to go back in Savage Wind menus

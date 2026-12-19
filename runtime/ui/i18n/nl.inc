@@ -1032,6 +1032,9 @@ T("Check downloadable content", "Downloadbare content controleren")
 T("DLC %s ready.", "DLC %s klaar.")
 T("DLC not ready: see Game Files.", "DLC niet klaar: zie Spelbestanden.")
 
+// Champion staged recharge.
+T("Champion staged recharge", "Gefaseerd opladen van Uitverkorenen")
+T("Recharge Revali's Gale, Daruk's Protection and Urbosa's Fury one charge at a time right after use. Requires game version 1.9.0.", "Laadt Revali's storm, Daruks bescherming en Urbosa's woede direct na gebruik lading voor lading op. Vereist spelversie 1.9.0.")
 // Quick inventory sorting.
 T("Quick inventory sorting", "Snelinventaris sorteren")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "Sorteer wapens, bogen en schilden in het snelkeuzemenu. Vereist spelversie 1.9.0.")

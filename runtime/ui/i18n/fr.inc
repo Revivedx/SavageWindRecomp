@@ -1032,6 +1032,9 @@ T("Check downloadable content", "Vérifier le contenu téléchargeable")
 T("DLC %s ready.", "DLC %s prêt.")
 T("DLC not ready: see Game Files.", "DLC pas prêt : voir Fichiers du jeu.")
 
+// Champion staged recharge.
+T("Champion staged recharge", "Recharge échelonnée des Prodiges")
+T("Recharge Revali's Gale, Daruk's Protection and Urbosa's Fury one charge at a time right after use. Requires game version 1.9.0.", "Recharge la Rage de Revali, le Bouclier de Daruk et la Colère d'Urbosa une charge à la fois juste après utilisation. Nécessite la version 1.9.0 du jeu.")
 // Quick inventory sorting.
 T("Quick inventory sorting", "Tri de l’inventaire rapide")
 T("Sort weapons, bows and shields in the quick selector. Requires game version 1.9.0.", "Trie les armes, arcs et boucliers dans le sélecteur rapide. Nécessite la version 1.9.0 du jeu.")
