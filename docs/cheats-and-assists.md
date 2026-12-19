@@ -10,7 +10,7 @@ a virtual amiibo reader. None of them is on until you turn it on, and none of th
 | [Cheats tab](#cheats-tab) | Savage Wind menu (F1) > Cheats and Teleport | Being in game, started with `-dev` |
 | [Teleport and console cheats](#teleport-and-console-cheats) | The console (`) | Started with `-dev` |
 | [amiibo](#amiibo) | Savage Wind menu (F1) > amiibo | Your own figure dumps |
-| [Save profiles](#keep-a-separate-save-for-cheats) | Savage Wind Configuration > Settings > Saves | The game closed |
+| [Save profiles](#keep-a-separate-save-for-cheats) | Savage Wind Configuration > Saves | The game closed |
 
 ## Colour vision
 
@@ -183,7 +183,7 @@ keep your own playthrough clean, use a second save profile for cheating. A save 
 its own slots, options, Hero's Path, album and compendium, and profiles never touch each other.
 
 1. Close the game. Profiles are only on the start screen, because the game must not be running while saves change.
-2. Open **Savage Wind Configuration** and go to **Settings > Saves**. The **Profiles** section is at the top. Your
+2. Open **Savage Wind Configuration** and go to **Saves**. The **Profiles** section is at the top. Your
    existing saves are the profile called **Default**; they are not moved or changed.
 3. To cheat on a copy of your playthrough: select **Default**, type a name in **Name for a new profile** (for example
    `Cheats`) and choose **Copy this profile**. To start from scratch instead, type the name and choose **Create empty
