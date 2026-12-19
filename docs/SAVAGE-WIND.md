@@ -1721,6 +1721,12 @@ Windows, y al cuarto de hora Windows retiraba la GPU (#1644). Con la memoria de 
 se sueltan primero las ventanas sin usar en 600 frames (`vk_gmem_sparse_trim`), antes que ninguna textura, y se vuelven a
 importar al usarse. Si una importación falla, los vértices, índices y constantes de esa lista se copian.
 
+El heap entero, en los demás PC con Windows, se importa en `SetHeapSize` (`backend_heap_committed`), con la memoria
+confirmada y antes de que el juego tenga su dirección: nadie puede estar escribiendo en él, y la importación no pierde
+nada: en Windows, una importación pierde lo que otro hilo escribe en el primer byte de una página en ese momento
+(1094 de 2000 importaciones en un programa de prueba, RTX 3060). Hasta la 0.7.1 era en el primer dibujo, con los hilos del juego ya en marcha. Si falla, se intenta otra
+vez en el primer dibujo, como antes.
+
 La prioridad Vulkan de memoria es independiente del heap sparse y está desactivada por defecto. Para probar la
 política de prioridad del driver en imágenes y en el heap denso importado, iniciar con
 `SAVAGEWIND_VK_MEMORY_PRIORITY=1`. Sin el flag, las imágenes usan el asignador normal de VMA y no se solicita

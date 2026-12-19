@@ -1132,6 +1132,7 @@ static void svc_entry(Cpu *c, uint32_t imm, uint64_t pc) {
 }
 
 void backend_heap_set(uint64_t size);  // renderer: the game set its heap's size (runtime/nvn)
+void backend_heap_committed(void);  // ... and its memory is there, the game without its address yet (Windows)
 
 static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     uint64_t *x = c->x;
@@ -1159,6 +1160,9 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             bool eager = true;
             #endif
             region_add_impl(HEAP_BASE, size, 5, 3, eager);
+            #ifdef _WIN32
+            backend_heap_committed();
+            #endif
         }
         LOG("[kernel] SetHeapSize accepted: %llu MB at %llx\n",
             (unsigned long long)(size >> 20), (unsigned long long)HEAP_BASE);

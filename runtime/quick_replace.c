@@ -3,6 +3,7 @@
 #include "quick_replace.h"
 #include "settings.h"
 #include "quick_drop_action.h"
+#include "framepace.h"
 #include <stdatomic.h>
 #include <string.h>
 #include "hle.h"
@@ -26,6 +27,8 @@ static uint8_t replace_card_pause_saved;
 static uint64_t replace_preview_record, replace_preview_mgr;
 static uint8_t replace_preview_saved[0xb8];
 static unsigned replace_chest_wait_frames;
+static unsigned replace_step;  // what this tick adds to the waits' frame counts, and their sum: replace_count_step
+static uint64_t replace_clock;
 static char replace_award_name[97];
 static uint64_t replace_event;
 static bool replace_event_ready;
@@ -538,6 +541,16 @@ static bool replace_event_is(const char *want) {
     const uint64_t event = replace_active_event(), name = replace_range(event, 0x70) ? LD64(event + 0x68) : 0;
     return replace_range(name, 10) && !strncmp((const char *)(uintptr_t)name, want, 10);
 }
+// The limits on the waits are counts of 60 fps frames: the menu ticks once a frame, and at 240 fps the 240 frames for the
+// item's card, which takes 1.3 s to open, were over in 1 s: the selector never came (#425). Up to 60 fps every tick counts.
+static void replace_count_step(void) {
+    static float part;
+    const float frames = 2 * framepace_frame_ratio();
+    part += frames < 1 ? frames : 1;
+    replace_step = part >= 1;
+    part -= replace_step;
+    replace_clock += replace_step;
+}
 static void replace_lid_release(void);
 static void replace_opening_abort(Cpu *c, const char *why) {
     replace_lid_release();
@@ -552,20 +565,20 @@ static void replace_opening_tick(Cpu *c) {
     const int state = atomic_load(&replace_opening);
     if (state == CHEST_ASKED) {
         if (replace_event_is("Demo000_2")) atomic_store(&replace_opening, CHEST_OPENING);
-        else if (++replace_opening_frames > 300) flows_restore(), replace_opening_abort(c, "its event did not start");
+        else if ((replace_opening_frames += replace_step) > 300) flows_restore(), replace_opening_abort(c, "its event did not start");
     } else if (state == CHEST_OPENING && !replace_active_event()) {
         flows_restore();
         replace_opening_frames = 0;
         atomic_store(&replace_opening, CHEST_OPEN);
-    } else if (state == CHEST_OPEN && ++replace_opening_frames > 300) replace_opening_abort(c, "the chest is gone");
+    } else if (state == CHEST_OPEN && (replace_opening_frames += replace_step) > 300) replace_opening_abort(c, "the chest is gone");
     if (atomic_load(&replace_flows_release)) {  // the second event: rewired from before it starts until it has ended
         static bool seen;
         const bool now = replace_event_is("Demo000_0") || replace_event_is("Demo000_2");
-        if ((seen && !now) || ++replace_opening_frames > 900) flows_restore(), seen = false, replace_hand_frames = 600;
+        if ((seen && !now) || (replace_opening_frames += replace_step) > 900) flows_restore(), seen = false, replace_hand_frames = 600;
         else seen |= now;
     }
     if (replace_hand_frames && !replace_active_event() &&
-        (!--replace_hand_frames || quick_drop_action_hand_ready(c, replace_hand_category))) replace_hand_frames = 0;
+        (!(replace_hand_frames -= replace_step) || quick_drop_action_hand_ready(c, replace_hand_category))) replace_hand_frames = 0;
 }
 
 static bool replace_chest_capacity(Cpu *c, bool full) {
@@ -742,7 +755,7 @@ bool rt_quick_replace_receive(Cpu *c) {
     if (owned && replace_receive_cancel) return true; // Native cleanup still runs.
     if (owned && replace_confirmed && replace_chest_previewed && !replace_opened) {
         memcpy(replace_award_name, replace_incoming, sizeof replace_award_name);
-        replace_award_until = renderer_present_count() + 600;
+        replace_award_until = replace_clock + 600;
     }
     return false;
 }
@@ -754,7 +767,7 @@ bool rt_quick_replace_card_action(Cpu *c) {
     bool chest_event = replace_range(event_name, 10) &&
         (!memcmp((void *)(uintptr_t)event_name, "Demo000_0", 10) ||
          !memcmp((void *)(uintptr_t)event_name, "Demo002_0", 10));
-    if (chest_event && replace_award_until && renderer_present_count() < replace_award_until && event &&
+    if (chest_event && replace_award_until && replace_clock < replace_award_until && event &&
         replace_range(action, 0x50) && replace_string(action + 0x38, name) &&
         !strcmp(name, replace_award_name)) {
         // Complete only the repeated visual action. Native GetDemo keeps its
@@ -1101,7 +1114,7 @@ static void replace_toast_prepare(Cpu *c) {
         if (replace_toast_tick != renderer_present_count())
             replace_call(c, g_site.replace_component_update, component, 0, 0);
         replace_toast_animate(c, component);
-        if (replace_frames == 30 || replace_frames == 60) {
+        if (replace_step && (replace_frames == 30 || replace_frames == 60)) {
             uint64_t anim = LD64(component + 0x110);
             LOG("[quick-replace] native toast frame=%d state=%u anim_frame=%08x draw_count=%u\n",
                 replace_frames, LD32(component + 0x104), replace_range(anim, 0x24) ? LD32(anim + 0x20) : 0,
@@ -1421,6 +1434,7 @@ static void replace_pending_tick(Cpu *c, uint64_t manager, GuestFn native) {
 void rt_quick_replace_tick(Cpu *c, GuestFn native) {
     uint64_t manager = c->x[0];
     if (!replace_range(manager, 0x64c60)) { GUEST_CALL(native, c); return; }
+    replace_count_step();
     replace_opening_tick(c);
     if (replace_retry_until && (renderer_present_count() >= replace_retry_until || !replace_ground_target(c, false))) {
         replace_retry_until = 0;
@@ -1437,7 +1451,7 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
             replace_card_paused = true;
             replace_start(replace_name_category(replace_incoming));
             LOG("[quick-replace] chest card ready; selector requested\n");
-        } else if (++replace_chest_wait_frames > 240) {
+        } else if ((replace_chest_wait_frames += replace_step) > 240) {
             LOG("[quick-replace] chest card timed out; native receive restored\n");
             replace_chest_wait = false;
             replace_card_close(c);
@@ -1454,7 +1468,7 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
             replace_start(replace_name_category(replace_incoming));
             LOG("[quick-replace] discovery event ended; selector and notification requested\n");
         } else if ((active && active != replace_event) ||
-                   (!active && (!replace_event_ready || ++replace_event_wait > 180))) {
+                   (!active && (!replace_event_ready || (replace_event_wait += replace_step) > 180))) {
             replace_event = 0;
             replace_event_ready = false;
             replace_ground_preview = false;
@@ -1466,11 +1480,11 @@ void rt_quick_replace_tick(Cpu *c, GuestFn native) {
     if (replace_category < 0 || !replace_range(input, 0x118)) { GUEST_CALL(native, c); return; }
     // The world stops under the selector: let what Link was just given reach his hand first, or it could not be given up
     if (!replace_chest && !replace_screen && !replace_closing && replace_frames < 0) {
-        if (++replace_frames && !quick_drop_action_hand_ready(c, replace_category)) { GUEST_CALL(native, c); return; }
+        if ((replace_frames += replace_step) && !quick_drop_action_hand_ready(c, replace_category)) { GUEST_CALL(native, c); return; }
         replace_frames = 0;
     }
     replace_toast_prepare(c);
-    if (++replace_frames > 180 && !replace_screen) {
+    if ((replace_frames += replace_step) > 180 && !replace_screen) {
         LOG("[quick-replace] selector open timed out; inventory unchanged\n");
         replace_card_close(c);
         replace_category = -1;
