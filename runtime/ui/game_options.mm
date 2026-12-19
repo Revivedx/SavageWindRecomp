@@ -1426,6 +1426,11 @@ void build_items(void) {
                        "Discord app on this computer only, and nothing runs while it is off.",
                        [](const Item &) { return (int)g_settings.discord_rpc; },
                        [](const Item &, int x) { g_settings.discord_rpc = x; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Save high-res Camera photos",
+                       "Also save a full-resolution PNG copy in screenshots/album/ whenever you take a photo with the "
+                       "Camera Rune. The save file's own album image stays unchanged.",
+                       [](const Item &) { return (int)g_settings.album_hq_export; },
+                       [](const Item &, int x) { g_settings.album_hq_export = x != 0; }, 0));
     v.push_back(toggle(P_GAMEPLAY, "Achievements",
                        "Track achievements as you play, show unlock pop-ups, and grant their item rewards.",
                        [](const Item &) { return (int)g_settings.achievements; },
@@ -2617,7 +2622,7 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text 
                                             "Rain intensity", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick replacement from chests",
                                             "Quick replacement from ground", "Equip Set", "Show Equipment Durability",
-                                            "Show the map completion rate", "Discord Rich Presence", "Achievements", "Achievement rewards", "Autosave after an achievement",
+                                            "Show the map completion rate", "Discord Rich Presence", "Save high-res Camera photos", "Achievements", "Achievement rewards", "Autosave after an achievement",
                                             "Pause achievements when cheats are used",
                                             "Achievement popup style", "Achievement progress popups",
                                             "Manual achievement reward claim"};

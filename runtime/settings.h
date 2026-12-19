@@ -183,6 +183,7 @@ typedef struct {
                          // (runtime/nvn/glyphs.c resolve_face)
     bool discord_rpc;     // Options > Gameplay: the player's Discord status shows where they are in the game
                           // (Windows; talks to the Discord app's local pipe only, never the network; off by default)
+    bool album_hq_export; // Options > Gameplay: save a full-resolution PNG copy in screenshots/album/ on Camera Rune capture
     bool achievements;    // Options > Gameplay: track achievements as you play, show unlock pop-ups, and grant their item rewards (off by default)
     int ach_popup_style;  // ACH_POPUP_*: notification popup visual style (achievements_ui.mm)
     bool ach_progress_popups;  // show incremental progress pop-ups for multi-step achievements (achievements_ui.mm)
