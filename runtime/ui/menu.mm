@@ -2301,6 +2301,8 @@ static void tab_cheats(void) {
     static float amount = 1;
     static char notice[160];
     static unsigned waiting;  // the request the notice waits to tell the result of
+    static bool waiting_remove;
+    static int mode;          // 0 add, 1 remove unequipped armor
     opt_begin("##cheats", ImGui::GetFontSize() / 34);
     cheats_options();
     opt_section("Map");
@@ -2326,37 +2328,57 @@ static void tab_cheats(void) {
     enum { C_NONE, C_WEAPON, C_BOW, C_SHIELD, C_ARROW, C_ARMOR, C_MATERIAL, C_CRITTER, C_ALL, C_COUNT };
     static const char *cats[C_COUNT] = {"Choose a category", "Weapons", "Bows", "Shields", "Arrows", "Armour", "Materials",
                                         "Critters and fairies", "All"};
+    bool can_remove = items_remove_available();
+    if (can_remove) {
+        static const char *const modes[] = {"Add", "Remove armor"};
+        opt_choice(tr("Action"), &mode, modes, 2, 0,
+                   tr("Add items to the pouch, or remove one unequipped piece of armor (useful for duplicate or quest armor)."));
+    } else
+        mode = 0;
     opt_text(tr("Search"), search, sizeof search, "", tr("Only the items whose name, actor or pinyin contains this text ('luyu' finds 鲈鱼)."));
-    opt_dropdown(tr("Category"), &cat, cats, C_COUNT, C_NONE, tr("The items of one kind."));
-    opt_slider(tr("Amount"), &amount, 1, 99, 1, 1, "%g",
-               tr("How many the Add button puts in the pouch. Stacks (arrows, materials) take them at once."));
+    if (mode == 0) {
+        opt_dropdown(tr("Category"), &cat, cats, C_COUNT, C_NONE, tr("The items of one kind."));
+        opt_slider(tr("Amount"), &amount, 1, 99, 1, 1, "%g",
+                   tr("How many the Add button puts in the pouch. Stacks (arrows, materials) take them at once."));
+    }
     if (waiting) {
         ItemResult done = items_last_result();
         if (done.seq >= waiting) {
             waiting = 0;
+            bool was_remove = waiting_remove;
+            waiting_remove = false;
             const GameItem *got = items_at(done.item);
             if (!got) notice[0] = 0;
+            else if (was_remove && done.added > 0) snprintf(notice, sizeof notice, tr("Removed one unequipped %s from the pouch."), got->name);
+            else if (was_remove) snprintf(notice, sizeof notice, tr("No unequipped copy of %s found in the pouch."), got->name);
             else if (done.added == done.asked) snprintf(notice, sizeof notice, tr("Added %d x %s to the pouch."), done.added, got->name);
             else snprintf(notice, sizeof notice, tr("No room in the pouch: added %d of %d x %s."), done.added, done.asked, got->name);
         }
     }
     if (notice[0]) ImGui::TextDisabled("%s", notice);
-    if (cat == C_NONE && !search[0]) hint(tr("Choose a category, or type in Search, to see the items."));
-    for (int i = 0, n = items_count(); i < n && (cat != C_NONE || search[0]); i++) {
+    if (mode == 0 && cat == C_NONE && !search[0]) hint(tr("Choose a category, or type in Search, to see the items."));
+    for (int i = 0, n = items_count(); i < n && (mode == 1 || cat != C_NONE || search[0]); i++) {
         const GameItem *it = items_at(i);
-        bool critter = !strncmp(it->actor, "Animal_Insect", 13);
-        int c = critter ? C_CRITTER : it->cat == ITEMCAT_WEAPON ? C_WEAPON : it->cat == ITEMCAT_BOW ? C_BOW
-              : it->cat == ITEMCAT_SHIELD ? C_SHIELD : it->cat == ITEMCAT_ARROW ? C_ARROW
-              : it->cat == ITEMCAT_ARMOR ? C_ARMOR : C_MATERIAL;
-        if (cat != C_NONE && cat != C_ALL && c != cat) continue;
+        if (mode == 1) {
+            if (it->cat != ITEMCAT_ARMOR || it->stack) continue;
+        } else {
+            bool critter = !strncmp(it->actor, "Animal_Insect", 13);
+            int c = critter ? C_CRITTER : it->cat == ITEMCAT_WEAPON ? C_WEAPON : it->cat == ITEMCAT_BOW ? C_BOW
+                  : it->cat == ITEMCAT_SHIELD ? C_SHIELD : it->cat == ITEMCAT_ARROW ? C_ARROW
+                  : it->cat == ITEMCAT_ARMOR ? C_ARMOR : C_MATERIAL;
+            if (cat != C_NONE && cat != C_ALL && c != cat) continue;
+        }
         if (search[0] && !items_matches(i, search)) continue;
         // (only a row on screen can be hovered or selected: the list is long, its other rows need no description)
         bool seen = ImGui::IsRectVisible(ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 1.9f));
-        if (opt_action(it->name, tr("Add"), seen ? item_desc(it).c_str() : NULL, false)) {
-            if (items_request(i, (int)amount)) {
+        if (opt_action(it->name, tr(mode == 1 ? "Remove" : "Add"), seen ? item_desc(it).c_str() : NULL, false)) {
+            bool queued = mode == 1 ? items_request_remove(i) : items_request(i, (int)amount);
+            if (queued) {
                 ach_cheat_used();
                 waiting = items_requested();
-                snprintf(notice, sizeof notice, tr("Waiting until you are in play: %d x %s."), (int)amount, it->name);
+                waiting_remove = mode == 1;
+                if (mode == 1) snprintf(notice, sizeof notice, tr("Waiting until you are in play: remove %s."), it->name);
+                else snprintf(notice, sizeof notice, tr("Waiting until you are in play: %d x %s."), (int)amount, it->name);
             } else
                 snprintf(notice, sizeof notice, "%s", tr("Too many requests waiting; try again in a moment."));
         }
