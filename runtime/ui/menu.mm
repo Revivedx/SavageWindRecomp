@@ -2855,9 +2855,9 @@ static void collect_prompt(ImDrawList *dl, const CollectMapView &v, float cx, fl
     char name[64] = "";
     float iw = 36 * u;
     if (!g_hint_buttons) {
-        bool keyboard = input_last_device() == DEVICE_KEYBOARD;
+        bool keyboard = glyphs_icons() == ICONS_KEYBOARD;
         snprintf(name, sizeof name, "%s", keyboard ? tr(bind_key_label(g_bind_key[BIND_DOWN]))
-                                                   : tr(bind_pad_label(g_bind_pad[BIND_DOWN], bind_label_family())));
+                                                   : tr(bind_pad_label(g_bind_pad[BIND_DOWN], glyphs_pad_family())));
         iw = fmaxf(iw, g_menu_font->CalcTextSizeA(fs * .7f, FLT_MAX, 0, name).x + 16 * u);
     }
     // where the leftmost prompt's label starts: its picture's right edge less the padding, its button and the gap before
@@ -3627,12 +3627,7 @@ extern "C" void rec_drain(void);  // (runtime/nvn/vulkan/record.c)
 
 // Native-style selector prompt. Draw-only: input still belongs to the game.
 static void quick_inventory_hint_draw(const ImGuiIO &io) {
-    int kind = g_settings.button_icons;  // (as runtime/nvn/glyphs.c resolve_kind: keys while the keyboard is in use)
-    if (input_last_device() == DEVICE_KEYBOARD) kind = ICONS_KEYBOARD;
-    if (kind <= ICONS_AUTO || kind >= ICONS_COUNT) {
-        int family = input_pad_family();
-        kind = family == 1 ? ICONS_XBOX : family == 2 ? ICONS_PLAYSTATION : family == 3 ? ICONS_STEAMDECK : ICONS_NINTENDO;
-    }
+    int kind = glyphs_icons();  // (the game's prompts' icons: a chosen controller's stay with the keyboard in use, #1770)
     bool keyboard = kind == ICONS_KEYBOARD;
     int family = kind == ICONS_XBOX ? 1 : kind == ICONS_PLAYSTATION ? 2 : kind == ICONS_STEAMDECK ? 3 : 0;
     float canvas = fminf(io.DisplaySize.x / 1280.f, io.DisplaySize.y / 720.f);

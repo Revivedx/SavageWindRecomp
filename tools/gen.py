@@ -83,6 +83,13 @@ def fname(a):
 SETJMP_SYMS = ('setjmp', '_setjmp', '__setjmp')
 # A lifted instruction that works on the FP/SIMD registers (simd_c.py's helpers and accessors)
 CPU_OWN_USES = 9000
+# A function whose normal path is the all-instruction fallback (an unresolved jump table: a label on every instruction
+# and a switch over all of them) is a nest of thousands of loops to LLVM, and its LICM scalar promotion takes minutes
+# from a few thousand instructions on. In 1.9.0 two are that big, 3,964 and ~5,400 instructions: 6 and 22 minutes with
+# the setup's zig on a Steam Deck, while its build sat at 95% (#1771); the next, 1,941, takes 23 s. A file holding one
+# starts with NO_PROMOTION and is compiled without that promotion (runtime/gamebuild.c, Makefile GENFLAGS_NOPROMO).
+NO_PROMOTION = '// swgen: no-licm-promotion\n'
+NO_PROMOTION_INSNS = 3000
 FP_OP = re.compile(r'c->v\[|\bV[A-Z]*[0-9]*\(|\b(?:fp|sl|rt_v)\w*\(')
 
 
@@ -538,6 +545,7 @@ class Module:
         raise Unsupported(k)
 
     def emit_function(self, entry, end, labels, tables, hle):
+        self._no_promotion = False
         if entry in self.plt and end - entry == 16 and not self.pass1:
             return self._emit_plt(entry)
         if entry in hle:
@@ -554,6 +562,7 @@ class Module:
         refs = set()
         if not tables or 'all' in tables.values():
             out = self._emit_body(entry, end, labels, tables, refs, 'plain')
+            self._no_promotion = bool(tables) and (end - entry) // 4 >= NO_PROMOTION_INSNS
         elif self.pass1:
             out = self._emit_body(entry, end, labels, tables, refs, 'fast')
         else:
@@ -1145,12 +1154,12 @@ def generate(name, nso, base, outdir, opts, sites=None):
         print(f'{name}: plt-direct: {len(m.plt)} stubs bound to game functions', file=sys.stderr, flush=True)
     nchunks = 0
     ci = 0
-    pending = None  # (address, lines, refs) of a big function that starts the next file
+    pending = None  # (address, lines, refs, NO_PROMOTION) of a big function that starts the next file
     while ci < len(order) or pending:
-        body, refs, size, fns = [], set(), 0, []
+        body, refs, size, fns, nopromo = [], set(), 0, [], False
         while (pending or ci < len(order)) and len(fns) < opts.chunk and size < opts.chunk_bytes:
             if pending:
-                a, lines, r = pending
+                a, lines, r, np_ = pending
                 pending = None
             else:
                 a = order[ci]
@@ -1159,18 +1168,23 @@ def generate(name, nso, base, outdir, opts, sites=None):
                 lines = m.emit_function(a, end, labels, tables, hle)
                 r = getattr(m, '_refs', set())
                 m._refs = set()
+                np_ = m._no_promotion
             n = sum(len(l) + 1 for l in lines)
             if n > opts.big_fn and fns:  # (a big function gets a file of its own: they compile in parallel)
-                pending = (a, lines, r)
+                pending = (a, lines, r, np_)
                 break
             body += lines
             size += n
             fns.append(a)
             refs |= r
+            if np_:
+                print(f'{name}: {fname(a)}, {(entries[a][0] - a) // 4} instructions behind an all-instruction fallback: '
+                      f'{name}_{nchunks:03d}.c without LICM promotion', file=sys.stderr)
+            nopromo |= np_
             if n > opts.big_fn:
                 break
         path = os.path.join(outdir, f'{name}_{nchunks:03d}.c')
-        text = ['#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
+        text = [(NO_PROMOTION if nopromo else '') + '#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
         if any('rt_setjmp_slot(' in l for l in body):
             text += ['#include <setjmp.h>\njmp_buf *rt_setjmp_slot(Cpu *c, uint64_t gbuf);\n']
         text += [f'uint64_t {fname(r)}(CPU_ARG, GFN_PARAMS);\n' if m.regabi else f'void {fname(r)}(CPU_ARG);\n'
@@ -1262,13 +1276,16 @@ def generate_patched(name, nso, base, outdir, opts):
         entries[a] = end, labels, tables
         todo += [(t, piece(t)[1]) for t in ext if t not in known]
     m.in_text = lambda a: False  # (from here on nothing outside a function is called directly)
-    body, order = [], sorted(entries)
+    body, order, nopromo = [], sorted(entries), False
     for a in order:
         # (no FN_ENTER in one of the game's functions: the game's own has it, and brought us here)
         body += [l for l in m.emit_function(a, *entries[a], {}) if a not in known or not l.startswith('    FN_ENTER(')]
+        if m._no_promotion:
+            print(f'{name}: {fname(a)}: mod_000.c without LICM promotion', file=sys.stderr)
+        nopromo |= m._no_promotion
     text = '\n'.join(body)
     fn = (lambda f: f'uint64_t {f}(CPU_ARG, GFN_PARAMS)') if m.regabi else (lambda f: f'void {f}(CPU_ARG)')
-    head = ['#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
+    head = [(NO_PROMOTION if nopromo else '') + '#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
     if 'rt_setjmp_slot(' in text:
         head += ['#include <setjmp.h>\njmp_buf *rt_setjmp_slot(Cpu *c, uint64_t gbuf);\n']
     # (game functions that tools/patches.py calls by name, and setjmp)

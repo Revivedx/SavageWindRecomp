@@ -1521,15 +1521,20 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
         vkEnumerateDeviceExtensionProperties(backendContext->physicalDevice, nullptr, &backendContext->numDeviceExtensions, backendContext->extensionProperties);
 
         // create a global descriptor pool to hold all descriptors we'll need
-        VkDescriptorPoolCreateInfo descriptorPoolCreateInfo = {};
+        // Savage Wind: each type sized for the pool's sets at 16 descriptors of a type a set. It was FFX_MAX_RESOURCE_COUNT
+        // (512) a set: 2 million of each type for the upscaler's two contexts, 312.6 MB of video memory on the Steam Deck (RADV),
+        // 9.8 MB now (#1611). The most any shader here binds in one set is 12 of a type (frame interpolation's
+        // inpainting pyramid, storage images), and 2 samplers; at most maxSets sets are allocated.
+        const uint32_t descriptorsPerType = backendContext->maxEffectContexts * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME * 16;
         VkDescriptorPoolSize poolSizes[] = {
-            { VK_DESCRIPTOR_TYPE_SAMPLER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_SAMPLER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
+            { VK_DESCRIPTOR_TYPE_SAMPLER, descriptorsPerType },
+            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptorsPerType },
+            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, descriptorsPerType },
+            { VK_DESCRIPTOR_TYPE_SAMPLER, descriptorsPerType },
+            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, descriptorsPerType },
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptorsPerType },
         };
+        VkDescriptorPoolCreateInfo descriptorPoolCreateInfo = {};
 
         descriptorPoolCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         descriptorPoolCreateInfo.pNext = nullptr;

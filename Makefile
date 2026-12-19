@@ -76,6 +76,9 @@ endif
 # The start screen's zig cc reads -O1 as its own "fast" mode (clang -O2 with the loop and SLP vectorizers) and adds
 # debug info and frame pointers: these give it what clang -O1 builds here, in a third less time (runtime/gamebuild.c)
 GENFLAGS_ZIG := -Xclang $(filter -O%,$(GENFLAGS)) -fno-vectorize -fno-slp-vectorize -g0 -fomit-frame-pointer
+# A generated file that starts with tools/gen.py's NO_PROMOTION line (a huge function LLVM's LICM promotion takes many
+# minutes on, #1771) is compiled with these too, here and by the start screen (runtime/gamebuild.c)
+GENFLAGS_NOPROMO := -mllvm -disable-licm-promotion
 
 # The game code (made by `make gen` from your own game files) is its own library next to the app (runtime/gamelib.h);
 # the app itself holds none of it. $(GEN)/layout.c, then a folder per module (main, subsdk*, sdk)
@@ -183,7 +186,7 @@ GAMELIB_SRCS := tools/gen.py tools/lifter.py tools/analyze.py tools/nso.py tools
                 tools/simd_c.py tools/regs.py tools/flags.py tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
                 runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/simd_softfma.h runtime/gamelib.h
 GAMELIB_SRCS += tools/layout.py tools/game_sites.py
-GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(strip $(GENFLAGS))'; echo '$(GENFLAGS_ZIG)'; echo 'gen $(GENLOCALS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
+GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(strip $(GENFLAGS))'; echo '$(GENFLAGS_ZIG)'; echo '$(GENFLAGS_NOPROMO)'; echo 'gen $(GENLOCALS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 # The compatible target (#9): x86-64 CPUs without AVX2 / FMA / BMI2 get the game code built with GENARCH_COMPAT in
 # place of GENARCH (no -mfma: simd.h's fma is runtime/simd_softfma.h, slower). The start screen builds the one the CPU
 # runs (runtime/gamelib.h gamelib_compat); its id differs, so neither library is ever loaded in place of the other.
@@ -191,7 +194,7 @@ GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(strip $(GENFLAGS))'; echo '$
 ifneq ($(strip $(GENARCH)),)
 ifneq ($(strip $(GENARCH_COMPAT)),)
 GENFLAGS_COMPAT := $(subst $(strip $(GENARCH)),$(strip $(GENARCH_COMPAT)),$(GENFLAGS))
-GAMELIB_ID_COMPAT := $(shell (cat $(GAMELIB_SRCS); echo '$(strip $(GENFLAGS_COMPAT))'; echo '$(GENFLAGS_ZIG)'; echo 'gen $(GENLOCALS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
+GAMELIB_ID_COMPAT := $(shell (cat $(GAMELIB_SRCS); echo '$(strip $(GENFLAGS_COMPAT))'; echo '$(GENFLAGS_ZIG)'; echo '$(GENFLAGS_NOPROMO)'; echo 'gen $(GENLOCALS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 GAMELIB_TARGETS := -DGAMELIB_ARCH='"$(strip $(GENARCH))"' -DGAMELIB_ARCH_COMPAT='"$(strip $(GENARCH_COMPAT))"' \
                    -DGAMELIB_ID_COMPAT='"$(GAMELIB_ID_COMPAT)"'
 endif
@@ -204,7 +207,7 @@ endif
 # at run time are not in here (runtime/nvn/maxwell/translate.c maxwell_translation_variant: a translation records
 # them itself). Baked into the generated header $(B)/inc/shader_ids.h, rewritten only when a hash changes, which
 # translate.o and spirv.o include ahead of their source (-include) and depend on.
-TRANSLATOR_SRCS := runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h
+TRANSLATOR_SRCS := runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h runtime/nvn/maxwell/loop_shadow.h
 SPIRV_SRCS := runtime/nvn/vulkan/spirv.c
 TRANSLATOR_ID := $(shell cat $(TRANSLATOR_SRCS) | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 SPIRV_ID := $(shell cat $(SPIRV_SRCS) | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
@@ -217,6 +220,12 @@ endif
 # it has another value the translations record a variant of their own (maxwell_translation_variant); every other device's
 # are the same text as before, so the shaders players have built stay good.
 ifeq ($(TRANSLATOR_ID),7cd1ae0566e64c19)
+TRANSLATOR_ID := 16eae4533ae9ef34
+endif
+# The same again: AMD's driver has the light shafts' depth-compare samples in loops with their derivatives given
+# (translate.c maxwell_dref_grad, #1766), a translation of their own there (shaders.c xlate_id); every other
+# translation is the same text as before (all 13973 of the game's shaders compared).
+ifeq ($(TRANSLATOR_ID),8391d9bf65479a36)
 TRANSLATOR_ID := 16eae4533ae9ef34
 endif
 SHADER_IDS := $(B)/inc/shader_ids.h
@@ -323,7 +332,7 @@ all: $(EXE) $(CONFIG_EXE) $(if $(strip $(GEN_SRC)),$(GAMELIB))  # (GEN_SRC is a 
 
 $(B)/obj/%.o: $(GEN)/%.c runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/simd_softfma.h  # (cpu.h includes them)
 	@mkdir -p $(dir $@)
-	@$(CC) $(GENFLAGS) -c $< -o $@
+	@$(CC) $(GENFLAGS) $$(head -n 1 $< | grep -q '^// swgen: no-licm-promotion' && echo '$(GENFLAGS_NOPROMO)') -c $< -o $@
 $(B)/obj/layout.o: runtime/gamelib.h
 
 $(B)/obj/tools/gamelib_entry.o: tools/gamelib_entry.c $(GAMELIB_SRCS) Makefile  # (the id: the flags are in here too)
@@ -342,7 +351,7 @@ $(B)/rt/gamelib.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"' $(GAMELIB_TARGETS)
 $(B)/rt/gamebuild.o: $(GAMELIB_SRCS) Makefile
 $(B)/rt/gamebuild.o: RTFLAGS += -DGAMELIB_CFLAGS='"$(strip $(filter-out -Iruntime,$(GENFLAGS)))"' \
                                 $(if $(GENFLAGS_COMPAT),-DGAMELIB_CFLAGS_COMPAT='"$(strip $(filter-out -Iruntime,$(GENFLAGS_COMPAT)))"') \
-                                -DGAMELIB_ZIGFLAGS='"$(GENFLAGS_ZIG)"' -DGAMELIB_SHARED='"$(GAMELIB_SHARED)"' -DGAMELIB_GENARGS='"$(GENLOCALS)"'
+                                -DGAMELIB_ZIGFLAGS='"$(GENFLAGS_ZIG)"' -DGAMELIB_NOPROMO='"$(GENFLAGS_NOPROMO)"' -DGAMELIB_SHARED='"$(GAMELIB_SHARED)"' -DGAMELIB_GENARGS='"$(GENLOCALS)"'
 
 # The profiler's Windows sampler guards its stack walks with SEH (__try).
 $(B)/rt/prof_sampler.o: RTFLAGS += -fms-extensions
@@ -1031,6 +1040,16 @@ test-dummy-depth: $(B)/test_dummy_depth
 
 .PHONY: test-dummy-depth
 
+# AMD's driver: the shaders setup leaves to the game, a depth-compare sample in a loop (#1766)
+$(B)/test_loop_shadow: tests/test_loop_shadow.c runtime/nvn/maxwell/loop_shadow.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-loop-shadow: $(B)/test_loop_shadow
+	$(B)/test_loop_shadow
+
+.PHONY: test-loop-shadow
+
 # The translations and the SPIR-V in one file each (runtime/nvn/vulkan/cache_pack.c): reopened, damaged, cut short (#1502)
 $(B)/test_cache_pack: tests/test_cache_pack.c runtime/nvn/vulkan/cache_pack.c runtime/nvn/vulkan/cache_pack.h
 	@mkdir -p $(B)
@@ -1050,6 +1069,16 @@ test-readback-wait: $(B)/test_readback_wait
 	$(B)/test_readback_wait
 
 .PHONY: test-readback-wait
+
+# Per-object motion vectors: a previous frame's draw whose fingerprint jumped is another object's (#1785).
+$(B)/test_mvec_match: tests/test_mvec_match.c runtime/nvn/vulkan/mvec_match.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -o $@ $< -lm
+
+test-mvec-match: $(B)/test_mvec_match
+	$(B)/test_mvec_match
+
+.PHONY: test-mvec-match
 
 # Draw distance (runtime/draw_distance.c): Original keeps the game's numbers, the levels above reach further (#1556).
 $(B)/test_draw_distance: tests/test_draw_distance.c runtime/draw_distance.c runtime/game_sites.h runtime/settings.h

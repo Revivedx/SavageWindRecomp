@@ -416,8 +416,9 @@ Pendiente:
      asignaciones del mando no son las de fábrica. Formas trazadas con SDF; rótulos en Fira Sans (OFL, ya incluida).
      Ajuste `button_icons` (Controles > Iconos de botones: Automático, Teclado, Xbox, PlayStation, Nintendo);
      Automático sigue al último dispositivo usado (tecla, botón o giro del ratón, o botón / stick del mando) y la
-     hoja se vuelve a subir al cambiar (`glyphs_generation`). `SAVAGEWIND_GLYPH_DUMP=1` guarda cada hoja subida en
-     `build/glyph_sheet_<n>.pgm`.
+     hoja se vuelve a subir al cambiar (`glyphs_generation`); Teclado o un mando elegido se quedan siempre, se use lo
+     que se use (el trackpad del Steam Deck llega como ratón, #1770). `SAVAGEWIND_GLYPH_DUMP=1` guarda cada hoja
+     subida en `build/glyph_sheet_<n>.pgm`.
      Pendiente (2026-10-22, visto por el usuario jugando con teclado y ratón): el aviso de acción del HUD (el rombo
      de cuatro botones con "A Take" al recoger un objeto) sigue mostrando los botones de Switch. Ese rombo no sale de
      `External_00.bffnt`: lo más probable es que sea una imagen del layout del HUD (bflim), que `glyphs.c` no cubre.

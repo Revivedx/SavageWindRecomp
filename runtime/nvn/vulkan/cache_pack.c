@@ -8,6 +8,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <winioctl.h>
 typedef HANDLE File;
 #define NO_FILE INVALID_HANDLE_VALUE
 // (shared for everything, deleting too: emptying the caches must work with the game open)
@@ -157,6 +158,54 @@ bool cache_pack_put(CachePack *p, uint64_t id, const void *data, size_t n) {
     if (ok) p->end += n, p->idx_end += sizeof e;  // (else the next one goes over it: a full disk)
     pthread_mutex_unlock(&p->m);
     return ok;
+}
+
+// The entries are read one at a time where they are needed, scattered over the file: from a hard drive whose cache
+// is empty (the first start after the PC starts) each read is a seek of ~10 ms. Read in file order instead, the drive
+// gives the whole file at its full speed. The bytes pass through a buffer, nothing is kept here.
+uint64_t cache_pack_read_ahead(const char *dir) {
+    char path[1200];
+    snprintf(path, sizeof path, "%s/pack.bin", dir);
+#ifdef _WIN32
+    File f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                         FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+#else
+    File f = open(path, O_RDONLY | O_CLOEXEC);
+#endif
+    if (f == NO_FILE) return 0;
+    uint64_t end = file_size(f), at = 0;
+    const size_t chunk = 4u << 20;
+    uint8_t *buf = malloc(chunk);
+    while (buf && at < end) {
+        size_t n = end - at < chunk ? (size_t)(end - at) : chunk;
+        if (!file_at(f, buf, n, at, false)) break;
+        at += n;
+    }
+    free(buf);
+    file_close(f);
+    return at;
+}
+
+// Whether the drive dir is on has a seek penalty (a hard drive; unknown: no). Windows only: elsewhere no.
+bool cache_pack_on_hard_drive(const char *dir) {
+#ifdef _WIN32
+    char full[MAX_PATH], vol[MAX_PATH], dev[MAX_PATH + 8];
+    if (!GetFullPathNameA(dir, sizeof full, full, NULL) || !GetVolumePathNameA(full, vol, sizeof vol)) return false;
+    size_t n = strlen(vol);
+    if (n && vol[n - 1] == '\\') vol[--n] = 0;
+    snprintf(dev, sizeof dev, "\\\\.\\%s", vol);  // ("D:\" -> "\\.\D:": no rights needed to ask)
+    HANDLE h = CreateFileA(dev, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    STORAGE_PROPERTY_QUERY q = {.PropertyId = StorageDeviceSeekPenaltyProperty, .QueryType = PropertyStandardQuery};
+    DEVICE_SEEK_PENALTY_DESCRIPTOR d = {0};
+    DWORD got = 0;
+    bool ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, &d, sizeof d, &got, NULL) && got >= sizeof d;
+    CloseHandle(h);
+    return ok && d.IncursSeekPenalty;
+#else
+    (void)dir;
+    return false;
+#endif
 }
 
 void cache_pack_close(CachePack *p) {

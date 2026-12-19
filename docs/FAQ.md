@@ -340,7 +340,8 @@ Yes, every action in **Options > Key bindings**. Default keys are in [Controls](
 
 ### Which controllers work?
 
-Any controller SDL knows. Button prompts follow the device you use, set in **Controls > Button icons**.
+Any controller SDL knows. Button prompts follow the device you use, or stay on the keyboard or controller you pick in
+**Controls > Button icons**.
 
 ### Does gyro work?
 

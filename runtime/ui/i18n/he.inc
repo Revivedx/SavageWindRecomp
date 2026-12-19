@@ -225,7 +225,7 @@ T("No motion sensors on %s. A DSU server can give them; shrines tilt with the st
 T("No motion sensors. Shrines tilt with the keys or the mouse.", "אין חיישני תנועה. המקדשים נוטים עם המקשים או העכבר.")
 T("Hold it and move the mouse to tilt the controller. Press A, then the new key.", "החזיקו אותו והזיזו את העכבר כדי להטות את הבקר. לחצו על A ואז על המקש החדש.")
 T("Button icons", "סמלי כפתורים")
-T("The buttons the game's prompts show. Automatic: the device you used last. A controller's icons: those while you play with a controller, keys while you use the keyboard.", "אילו כפתורים מוצגים בהנחיות המשחק. אוטומטי: ההתקן האחרון שהשתמשתם בו. בקר: הכפתורים שלו כשמשחקים עם בקר, והמקשים כשמשתמשים במקלדת.")
+T("The buttons the game's prompts show. Automatic: the device you used last. Keyboard or a controller: always its buttons, whatever you play with.", "אילו כפתורים מוצגים בהנחיות המשחק. אוטומטי: ההתקן האחרון שהשתמשתם בו. מקלדת או בקר: תמיד הכפתורים שלו, לא משנה במה משחקים.")
 T("Press A, then the new key. Esc cancels.", "לחצו על A ואז על המקש החדש. Esc מבטל.")
 T("Reset", "איפוס")
 T("Text", "טקסט")

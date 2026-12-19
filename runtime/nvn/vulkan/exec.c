@@ -971,6 +971,11 @@ void vk_translator_setup(void) {
     maxwell_plain_minmax = plain ? atoi(plain) != 0 : drv.driverID == VK_DRIVER_ID_MESA_RADV;
     if (maxwell_plain_minmax) LOG("[vk] translated shaders: saturate / fmin / fmax and float -> integer as the driver's own\n");
     maxwell_cbuf_flat = g_vk.scalar_block;  // (constant buffers read at a computed offset as words: translate.c flat_cbufs)
+    // AMD's driver: the light shafts' depth-compare samples in loops with their derivatives given (translate.c
+    // maxwell_dref_grad, #1766). SAVAGEWIND_XLATE_DREF_GRAD=0 / 1: off / on with any driver.
+    const char *dgrad = getenv("SAVAGEWIND_XLATE_DREF_GRAD");
+    maxwell_dref_grad = dgrad && *dgrad ? atoi(dgrad) != 0 : drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
+    if (maxwell_dref_grad) LOG("[vk] translated shaders: depth-compare samples in loops with their derivatives given (#1766)\n");
     if (maxwell_wet_fix) LOG("[vk] wet grass fix on\n");
     {   // (Video > Stars: from the next start, as the translations are made; settings.h STARS_*)
         static const float gain[STARS_COUNT] = {1.0f, 4.0f, 6.0f, 8.0f}, size[STARS_COUNT] = {1.0f, 2.0f, 2.5f, 3.0f};
@@ -5061,7 +5066,10 @@ static VkPipeline gpl_shader_lib(VkShaderModule m, int stage, VkPipelineLayout l
 
 static int samples_log2(uint32_t n) { int l = 0; while ((1u << l) < n && l < 6) l++; return l; }
 
-// A stage's library for this state: made once (the first thread to make it keeps it)
+// A stage's library for this state: made once (the first thread to make it keeps it). pre_libs_*: how many the
+// precompiled shaders' cache had and did not have (#1803: a start whose pre-warm compiled ~5800 of them for 40 s, its
+// precompiled shaders loaded, says nothing of which were missing)
+static _Atomic int pre_libs_found, pre_libs_missed;
 static VkPipeline gpl_stage_lib(StageBuild *b, int stage, const PipeState *s) {
     int variant = stage == STAGE_VERTEX ? (s->depth_clamp ? 1 : 0) | (s->poly_fill ? 2 : 0)
                                         : (samples_log2(s->samples) << 1) | (s->a2c ? 1 : 0);
@@ -5069,6 +5077,7 @@ static VkPipeline gpl_stage_lib(StageBuild *b, int stage, const PipeState *s) {
     uint64_t have = atomic_load(&b->lib[variant]);
     if (have) return (VkPipeline)(uintptr_t)have;
     VkPipeline p = g_vk.pcache_pre ? gpl_shader_lib(b->m, stage, b->lib_layout, variant, g_vk.pcache_pre, true) : VK_NULL_HANDLE;
+    if (g_vk.pcache_pre) atomic_fetch_add(p ? &pre_libs_found : &pre_libs_missed, 1);  // (the pre-warm's line)
     // (testing) SAVAGEWIND_LOG_LIBS=1: each shader library the precompiled shaders' cache did not have (precompile.c)
     static int log_libs = -1;
     if (log_libs < 0) log_libs = getenv("SAVAGEWIND_LOG_LIBS") != NULL;
@@ -7688,6 +7697,8 @@ static void *pso_worker(void *arg) {
     prof_thread_name("pso-worker");
     extern void vk_pipeline_cache_wait(void);
     vk_pipeline_cache_wait();  // (MoltenVK: the pipeline cache loading on a thread of its own, device.c)
+    static pthread_once_t ahead = PTHREAD_ONCE_INIT;
+    pthread_once(&ahead, vk_shader_cache_read_ahead);  // (one worker reads, the others wait: shaders.c)
     // (debugging) SAVAGEWIND_PSO_SLOW_MS=<n>: each pipeline takes n ms longer, to see the wait and its bar (device.c
     // then saves the first bar frame as build/pso_wait.png)
     int slow = getenv("SAVAGEWIND_PSO_SLOW_MS") ? atoi(getenv("SAVAGEWIND_PSO_SLOW_MS")) : 0;
@@ -7698,8 +7709,9 @@ static void *pso_worker(void *arg) {
     }
     if (atomic_fetch_sub(&pso_workers, 1) == 1) {
         LOG("[pso] pre-warm done in %.0f ms: %d pipelines built, %d built first by draws, %d skipped (shaders missing or "
-            "state unsupported); pipeline cache %d hits, %d misses\n", (SDL_GetTicksNS() - pso_t0) / 1e6, atomic_load(&pso_built),
-            atomic_load(&pso_found), atomic_load(&pso_skipped), atomic_load(&pso_cache_hits), atomic_load(&pso_cache_misses));
+            "state unsupported); pipeline cache %d hits, %d misses; shader libraries %d from the precompiled shaders, %d not "
+            "in them\n", (SDL_GetTicksNS() - pso_t0) / 1e6, atomic_load(&pso_built), atomic_load(&pso_found), atomic_load(&pso_skipped),
+            atomic_load(&pso_cache_hits), atomic_load(&pso_cache_misses), atomic_load(&pre_libs_found), atomic_load(&pre_libs_missed));
         atomic_store(&pso_running, false);
     }
     return NULL;

@@ -40,6 +40,7 @@ bool vk_pso_add(int kind, uint64_t id0, uint64_t id1, const void *state, size_t 
 bool vk_pso_fragment_key(const void *state, size_t n, ShaderKey *fk);  // (a seeded draw's fragment key as drawn here)
 void vk_pso_flush(void);
 void vk_pso_rewarm(void);  // the list read again and pre-warmed (after the seed's records joined it in this process)
+void vk_shader_cache_read_ahead(void);  // (the pre-warm, first) cache/xlate's and cache/spirv's packs into the file cache
 // Only what the translation reads of a key (the Shader Program Header's inputs and outputs); vk_sph_inputs: the
 // vertex attributes / fragment inputs a shader reads (bit i: attribute or varying i).
 void vk_key_normalize(const uint8_t *code, int stage, ShaderKey *key);

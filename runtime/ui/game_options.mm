@@ -1778,8 +1778,8 @@ void build_items(void) {
         return buf;
     };
     v.push_back(choice(P_CONTROLS, "Button icons",
-                       "The buttons the game's prompts show. Automatic: the device you used last. A controller's icons: "
-                       "those while you play with a controller, keys while you use the keyboard.",
+                       "The buttons the game's prompts show. Automatic: the device you used last. Keyboard or a controller: "
+                       "always its buttons, whatever you play with.",
                        [](const Item &) { return N(k_icons); },
                        [](const Item &, int x) { return tr(k_icons[x]); },
                        [](const Item &) { return g_settings.button_icons; },

@@ -509,6 +509,19 @@ static bool gyro_cam(uint64_t lr) {
     return lr && (lr == known[0] || lr == known[1] || lr == known[2]);
 }
 
+// Whether the stick's value for a camera (the game's, at v) is only a resting stick's noise: a tilt within GYRO_REST_TILT,
+// less what Controls > Stick dead zone takes (it rescales the tilt past it from 0; the default 10 % takes it all), as the
+// game makes it a value (1.9.0 0x7000d57fe0: its own 0.5 % dead zone, the rest over 0.99, squared). Not AIM_MIN_INPUT,
+// the aiming cameras' smallest turn: its 0.08 is a 28 % tilt, so small tilts stopped turning them, in all of play with a
+// camera mod that makes one of them the camera of play (#1772).
+#define GYRO_REST_TILT 0.08f
+static bool gyro_rest(const float *v) {
+    float dz = g_settings.stick_deadzone[1];
+    float t = dz < GYRO_REST_TILT ? (GYRO_REST_TILT - dz) / (1 - dz) : 0;  // (the noise left past the dead zone)
+    float k = t > 0.005f ? (t - 0.005f) / 0.99f : 0;
+    return v[0] * v[0] + v[1] * v[1] < k * k * k * k;
+}
+
 // tools/patches.py _cam_stick: the camera's stick input (two floats at out) when the mouse gives it; 0: the stick's
 int rt_cam_stick(uint64_t out, uint64_t lr) {
     cam_read_ns = plat_now_ns();
@@ -562,8 +575,8 @@ void rt_cam_reverse(int axis, int on) {
 // here). Controls > Controller camera speed: faster than the game's top speed, as it scales the value past full tilt.
 void rt_cam_stick_end(uint64_t out) {
     float *v = (float *)(uintptr_t)out;
-    // (under this the aiming cameras hardly turn, if at all: AIM_MIN_INPUT)
-    if (v[0] * v[0] + v[1] * v[1] < AIM_MIN_INPUT * AIM_MIN_INPUT && gyro_cam(g_stick_lr)) v[0] = v[1] = 0;
+    // (a resting stick's noise: the aiming cameras are the gyroscope's, #1712)
+    if (gyro_rest(v) && gyro_cam(g_stick_lr)) v[0] = v[1] = 0;
     if (!g_settings.stick_cam_on) return;
     v[0] *= g_settings.stick_cam_x / 100.0f, v[1] *= g_settings.stick_cam_y / 100.0f;
 }

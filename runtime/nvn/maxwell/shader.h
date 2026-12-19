@@ -125,6 +125,11 @@ extern bool maxwell_gmem_split, maxwell_gmem_snap, maxwell_gmem_bda, maxwell_gme
 // translations of the game's wet lighting passes only (maxwell_wet_lighting), and is part of their ids
 // (shaders.c xlate_id), so each choice keeps its own cached translations of them.
 extern bool maxwell_wet_fix;
+// Set by the Vulkan backend before translating (AMD's driver): the depth-compare samples of the fragment shaders that
+// make them in loops (loop_shadow.h) give their derivatives (translate.c maxwell_dref_grad). Only those shaders'
+// translations change, and maxwell_dref_grad_shader is part of their ids (shaders.c xlate_id).
+extern bool maxwell_dref_grad;
+bool maxwell_dref_grad_shader(const uint8_t *blob, size_t max_size, int stage);
 // Set by the Vulkan backend before translating: saturate / fmin / fmax as the driver's plain clamp / min / max,
 // without the NaN tests that give them Metal's results on any driver (translate.c plain_helper; RADV only). Part of
 // the translations' ids (shaders.c xlate_id), so each choice keeps its own cached translations.

@@ -39,6 +39,10 @@ Changes to the SDK's files (marked "Savage Wind" in them):
 - `sdk/src/backends/vk/ffx_vk.cpp`: the global descriptor pool is created with all six of the sizes it lists. It passed
   five, leaving out the storage buffers, which the FSR 3 upscaler's passes allocate from it (the Vulkan validation
   layer reports it; NVIDIA's driver allocates them anyway).
+- `sdk/src/backends/vk/ffx_vk.cpp`: that pool holds 16 descriptors of each type per set it allows, not 512
+  (`FFX_MAX_RESOURCE_COUNT`). The most any of these shaders binds in one set is 12 of a type, and 2 samplers. With 512,
+  the upscaler's pool asked for 2 million descriptors of each type: 312.6 MB of video memory on the Steam Deck (RADV),
+  9.8 MB now (#1611).
 - `sdk/src/backends/vk/ffx_vk.cpp`: AMD's "device coherent, uncached" memory types are never chosen. Its drivers list
   them last, and the backend takes the last type that fits; they are slower and need a feature the device is not made
   with.

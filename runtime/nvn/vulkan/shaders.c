@@ -10,6 +10,7 @@
 #include <zlib.h>
 
 #include "../../hash.h"
+#include "../../platform.h"
 #include "../shader_archive.h"
 #include "shaders.h"
 
@@ -104,6 +105,24 @@ CachePack *vk_cache_pack(const char *sub, const char *id) {
     CachePack *p = cache_pack_open(path);
     if (!p) LOG("[shader] %s/pack.bin can't be used: a file for each shader\n", path);
     return p;
+}
+
+// (exec.c's pre-warm, before its first pipeline) On a hard drive, the packs of the translations and their SPIR-V read
+// ahead, each whole and in file order. The pre-warm reads the ~10000 entries of the pipeline list's shaders one at a
+// time, scattered over ~0.6 GB: with the files out of the system's cache, as at the first start after the PC starts,
+// that is a seek each (#1580). SAVAGEWIND_CACHE_READ_AHEAD=1 / =0: on / off whatever the drive (testing).
+void vk_shader_cache_read_ahead(void) {
+    char name[96], dir[512];
+    const char *e = getenv("SAVAGEWIND_CACHE_READ_AHEAD");
+    if (e ? !atoi(e) : !cache_pack_on_hard_drive(vk_cache_dir())) return;
+    uint64_t t0 = plat_now_ns(), n = 0;
+    snprintf(name, sizeof name, "xlate/%s", xlate_dir_id());
+    vk_cache_path(dir, sizeof dir, name);
+    n += cache_pack_read_ahead(dir);
+    snprintf(name, sizeof name, "spirv/%s", vk_cache_dir_id(vk_spirv_id()));
+    vk_cache_path(dir, sizeof dir, name);
+    n += cache_pack_read_ahead(dir);
+    LOG("[shader] shader caches read ahead: %llu MB in %.0f ms\n", (unsigned long long)(n >> 20), (plat_now_ns() - t0) / 1e6);
 }
 
 uint8_t *vk_cache_file_read(const char *path, size_t *n) {
@@ -494,6 +513,7 @@ static uint64_t xlate_id_as(const char *id, const uint8_t *code, size_t max_size
     if (maxwell_rt_gi_pass(code, max_size, stage)) h = hash64(h, "rtgi1", 5);
     if (maxwell_rt_refl_full && (maxwell_rt_refl_pass(code, max_size, stage) || maxwell_rt_radd_pass(code, max_size, stage))) h = hash64(h, "rtfull", 6);
     if (maxwell_wet_lighting(code, max_size, stage)) h = hash64(h, "wet", 3);  // (Video > Wet grass fix: its own translation)
+    if (maxwell_dref_grad_shader(code, max_size, stage)) h = hash64(h, "dgrad", 5);  // (AMD: the light shafts' samples)
     // (the forms left out with benchopt xlate_lean; RADV: saturate / fmin / fmax without NaN tests)
     int lean = maxwell_lean_forms();
     if (lean != MAXWELL_LEAN_ALL) { char t[16]; snprintf(t, sizeof t, "lean%d", lean); h = hash64(h, t, strlen(t)); }
