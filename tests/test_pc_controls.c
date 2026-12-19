@@ -158,6 +158,7 @@ int main(void) {
 
     // Rebinding "Menu: sort / sensor" to a key must not hijack Attack in play (#608)
     int16_t saved_bind_y = g_bind_key[BIND_Y];
+    act_masks(k_masks_190);  // the game has asked about an action: play reads the actions, not the menu rows
     g_bind_key[BIND_Y] = SDL_SCANCODE_Y;
     e.type=SDL_EVENT_KEY_DOWN;e.key.scancode=SDL_SCANCODE_Y;
     input_handle_event(&e);
