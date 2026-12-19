@@ -1079,6 +1079,8 @@ static void tab_display(void) {
                        "16:9."))
             g_settings.wide_view = wv;
     }
+    opt_toggle("Cutscenes at 16:9", &g_settings.cutscenes_16_9, false,
+               "Keeps in-engine cutscenes at 16:9 with bars instead of filling wider or taller screens.");
     {   // Field of view (runtime/nvn/output_scale.c rt_persp)
         static const int fov[] = FOV_CHOICES;
         enum { NV = sizeof fov / sizeof fov[0] };
@@ -1694,8 +1696,13 @@ static void tab_display(void) {
     opt_int("Bloom", &g_settings.bloom, 0, 200, 10, 100, "%d%%", "How much glow around bright objects is kept. 100% is the game's own bloom; above it, stronger; 0% removes it.");
     opt_toggle("Depth of field", &g_settings.depth_of_field, true, "The game blurs the far distance a little. Off: sharp "
                "out to the horizon, a little faster.");
+    opt_toggle("Map zoom blur", &g_settings.map_zoom_blur, true,
+               "Blurs the map for a moment when it opens and after each zoom. Off: sharp straight away.");
     opt_toggle("Ambient occlusion", &g_settings.ambient_occlusion, true, "Soft contact shadows in corners and foliage. "
                "Off: cleaner image, a little faster.");
+    opt_toggle("Finer ambient occlusion", &g_settings.finer_ao, false,
+               "Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows "
+               "in corners, under grass and around objects.");
     {   // Sun contact shadows (vulkan/contact.c): percent strength; the ini takes any value, the row the nearest of three
         static const char *const names[3] = {"Off", "50%", "100%"};
         int cur = g_settings.contact_shadows <= 0 ? 0 : g_settings.contact_shadows < 75 ? 1 : 2;
