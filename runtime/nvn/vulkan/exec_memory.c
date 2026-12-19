@@ -86,12 +86,12 @@ static struct {
     uint64_t used;       // the frame it was last asked for
     bool drop;           // to be let go at the next submission, if still unused
 } gmem_chunk[GMEM_SPARSE_CHUNKS];
-static uint32_t gmem_sparse_nnew, gmem_sparse_ndrop, gmem_sparse_nmem;
 static struct { VkDeviceMemory mem; uint64_t seq; } gmem_sparse_dead[GMEM_SPARSE_CHUNKS];  // unbound, freed past that bind
 static uint32_t gmem_sparse_ndead;
-static uint64_t gmem_sparse_retry;  // an import failed: no other before this frame
 
 #ifdef _WIN32
+static uint32_t gmem_sparse_nnew, gmem_sparse_ndrop, gmem_sparse_nmem;
+static uint64_t gmem_sparse_retry;  // an import failed: no other before this frame
 static uint32_t gmem_sparse_new[GMEM_SPARSE_CHUNKS];  // (gmem_sparse_nnew of them) imported, to be bound before the next submission
 static bool gmem_sparse_want(uint64_t addr, uint64_t end);
 static bool gmem_sparse_bind(void);
@@ -2083,8 +2083,11 @@ void vk_mem_reset(void) {
         if (gmem_chunk[c].mem) vkFreeMemory(g_vk.dev, gmem_chunk[c].mem, NULL);
     for (uint32_t i = 0; i < gmem_sparse_ndead; i++) vkFreeMemory(g_vk.dev, gmem_sparse_dead[i].mem, NULL);
     memset(gmem_chunk, 0, sizeof gmem_chunk);
-    gmem_sparse_nnew = gmem_sparse_ndrop = gmem_sparse_nmem = gmem_sparse_ndead = 0;
+    gmem_sparse_ndead = 0;
+#ifdef _WIN32
+    gmem_sparse_nnew = gmem_sparse_ndrop = gmem_sparse_nmem = 0;
     gmem_sparse_retry = 0;
+#endif
     gmem_size = gmem_tried = 0;
     gmem_mapped = false;  // (still mapped until main.c resets guest memory: the dma-buf lives on until then)
     gmem_sparse = false;

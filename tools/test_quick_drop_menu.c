@@ -83,3 +83,11 @@ bool quick_replace_menu(Cpu *c) { (void)c; return false; }
 bool quick_replace_bottom_layout(void) { return false; }
 
 Settings g_settings;
+
+// The synthetic guest memory sits at a fixed guest address, inside the shadow gap AddressSanitizer keeps
+// inaccessible: let the fixed mapping there succeed.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+const char *__asan_default_options(void) { return "protect_shadow_gap=0"; }
+#endif
+#endif
