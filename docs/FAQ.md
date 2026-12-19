@@ -392,7 +392,6 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 | Problem | Seen on | Issue |
 |---|---|---|
 | Fog glitches in the intro | Under investigation | [#630](https://github.com/Revivedx/SavageWindRecomp/issues/630) |
-| Graphical bugs | ROG Ally Z1E on SteamOS | [#614](https://github.com/Revivedx/SavageWindRecomp/issues/614) |
 | Corrupted footprints in sand | Under investigation | [#634](https://github.com/Revivedx/SavageWindRecomp/issues/634) |
 | Corrupted picture | Under investigation | [#632](https://github.com/Revivedx/SavageWindRecomp/issues/632) |
 | Flicker on distant surfaces with fast camera (not reproduced yet) | Under investigation | [#105](https://github.com/Revivedx/SavageWindRecomp/issues/105) |
@@ -403,7 +402,6 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 |---|---|---|
 | Crashes on Intel integrated graphics and Arc | `sparse_heap = off` in `savagewind.ini` | [#619](https://github.com/Revivedx/SavageWindRecomp/issues/619), [#596](https://github.com/Revivedx/SavageWindRecomp/issues/596), [#594](https://github.com/Revivedx/SavageWindRecomp/issues/594) |
 | Crash at startup on older Intel UHD graphics | Testers needed, attach your log | [#622](https://github.com/Revivedx/SavageWindRecomp/issues/622), [#589](https://github.com/Revivedx/SavageWindRecomp/issues/589) |
-| Crash after about two hours of play, memory grows | Restart the game now and then | [#640](https://github.com/Revivedx/SavageWindRecomp/issues/640) |
 | Crash in the old man's cutscene before the paraglider, every time | A damaged game file from a bad dump: [check it](#it-crashes-in-the-old-mans-cutscene-on-top-of-the-temple-of-time) and dump again | [#1025](https://github.com/Revivedx/SavageWindRecomp/issues/1025) |
 | High RAM use | None yet | [#525](https://github.com/Revivedx/SavageWindRecomp/issues/525) |
 
@@ -414,7 +412,6 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 | Older GPUs and integrated graphics | Potato preset, and report on the tracker | [#589](https://github.com/Revivedx/SavageWindRecomp/issues/589) |
 | Frame generation slower instead of faster on some systems | Turn it off | [#635](https://github.com/Revivedx/SavageWindRecomp/issues/635) |
 | TAA is expensive | Use another anti-aliasing option | [#654](https://github.com/Revivedx/SavageWindRecomp/issues/654) |
-| FSR 3 and FSR 4 upscaling held back | FSR 1; redesign planned for Alpha 6 | [#597](https://github.com/Revivedx/SavageWindRecomp/issues/597) |
 
 ### Input and interface
 
@@ -429,7 +426,6 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 
 | Problem | Workaround | Issue |
 |---|---|---|
-| "No game files found" when reusing an install | [See above](#setup-says-no-game-files-found-in-that-folder) | [#590](https://github.com/Revivedx/SavageWindRecomp/issues/590) |
 | Setup stops at the start of the build | [See above](#setup-stops-at-5-10-or-the-game-code-didnt-build) | [#618](https://github.com/Revivedx/SavageWindRecomp/issues/618) |
 
 ---
