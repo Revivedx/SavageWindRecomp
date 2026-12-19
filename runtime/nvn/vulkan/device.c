@@ -3891,6 +3891,13 @@ static void collect_ground_copy(TexBackend *b) {
     seq = vk_pending_seq(), pending = true;
 }
 
+// (the [perf] line) a number from the performance overlay, or "?" where the machine doesn't give it
+static const char *perf_num(char b[16], float v) {
+    if (v < 0) return "?";
+    snprintf(b, 16, "%.0f", v);
+    return b;
+}
+
 static void present_locked(NvnTexture *t, uint64_t rid) {
     g_last_presented = t;
     TexBackend *b = vk_tex(t, true);
@@ -4295,6 +4302,31 @@ presented:
                 LOG("[vram] t=%.1f video memory %s its budget: %llu MB in use of %llu MB (%llu MB on the card)\n", now,
                     over ? "over" : "back under", (unsigned long long)(usage >> 20), (unsigned long long)(budget >> 20),
                     (unsigned long long)(size >> 20));
+            }
+        }
+        {   // Every 10 s, the machine's numbers the performance overlay shows, and the game's video memory. A report of slow
+            // frames then tells a GPU at its limit (busy near 100%) from one held back (its clock or power down, hot), the
+            // processor's clock falling under a power or heat limit, and video memory running short: one player's frame
+            // rate fell by two thirds a minute into play, with the renderer's work per frame the same as before (#1803).
+            static double perf_t;
+            if (now - perf_t >= 10.0) {
+                perf_t = now;
+                PerfStats p;
+                perfmon_snapshot(&p);
+                uint64_t usage, budget;
+                vram_device_local(&usage, &budget, NULL);
+                int held, all, dropped;
+                vk_heap_copy_chunks(&held, &all, &dropped);
+                char b[13][16];
+                LOG("[perf] t=%.1f gpu %s%% busy, %s MHz, %s C, %s W, video memory %s of %s MB | cpu %s%% busy (this game %s%%), "
+                    "%s MHz, %s C | memory %s of %s MB (this game %s) | this game's video memory %llu MB of %llu MB, heap copy %d "
+                    "of %d chunks held (%d let go)\n",
+                    now, perf_num(b[0], p.gpu_pct), perf_num(b[1], p.gpu_clock_mhz), perf_num(b[2], p.gpu_temp_c),
+                    perf_num(b[3], p.gpu_power_w), perf_num(b[4], p.vram_used_mb), perf_num(b[5], p.vram_total_mb),
+                    perf_num(b[6], p.cpu_total_pct), perf_num(b[7], p.cpu_game_pct), perf_num(b[8], p.cpu_clock_mhz),
+                    perf_num(b[9], p.cpu_temp_c), perf_num(b[10], p.ram_used_mb), perf_num(b[11], p.ram_total_mb),
+                    perf_num(b[12], p.ram_game_mb), (unsigned long long)(usage >> 20), (unsigned long long)(budget >> 20), held,
+                    all, dropped);
             }
         }
         if (gen_frames && last_fps_time > 0)

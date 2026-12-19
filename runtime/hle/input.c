@@ -575,8 +575,9 @@ void rt_cam_reverse(int axis, int on) {
 // here). Controls > Controller camera speed: faster than the game's top speed, as it scales the value past full tilt.
 void rt_cam_stick_end(uint64_t out) {
     float *v = (float *)(uintptr_t)out;
-    // (a resting stick's noise: the aiming cameras are the gyroscope's, #1712)
-    if (gyro_rest(v) && gyro_cam(g_stick_lr)) v[0] = v[1] = 0;
+    // (a resting stick's noise while the controller is turned: the aiming cameras are the gyroscope's then, #1712. Not
+    // otherwise: with a small dead zone and the controller held still, the stick's smallest tilts aim, #1772)
+    if (gyro_rest(v) && gyro_cam(g_stick_lr) && motion_turning()) v[0] = v[1] = 0;
     if (!g_settings.stick_cam_on) return;
     v[0] *= g_settings.stick_cam_x / 100.0f, v[1] *= g_settings.stick_cam_y / 100.0f;
 }

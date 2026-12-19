@@ -1400,6 +1400,14 @@ static uint64_t hc_base(int c) { return (uint64_t)c << hc_shift; }
 static uint64_t hc_chunk_size(int c) { uint64_t b = hc_base(c); return hc_nch == 1 ? hc_size : (hc_size - b < (1ull << hc_shift) ? hc_size - b : 1ull << hc_shift); }
 static bool hc_live(int c) { return atomic_load_explicit(&hc_ch[c].state, memory_order_relaxed) == HC_LIVE; }
 
+// (device.c's [perf] line) the copy in chunks: the chunks held in video memory now, all the heap spans, and those let go
+// so far for room (all 0 when the copy is one buffer or off)
+void vk_heap_copy_chunks(int *held, int *all, int *dropped) {
+    int n = 0, nch = hc_state == 2 ? hc_nch : 0;
+    for (int c = 0; c < nch; c++) n += hc_live(c);
+    *held = n, *all = nch, *dropped = (int)hc_dropped_total;
+}
+
 // Whether any page of [lo, hi) holds geometry the copy mirrors: its write-watch flags are the copy's to reset, not a
 // texture's (textures.c)
 bool vk_heap_geometry_any(uint64_t lo, uint64_t hi) {

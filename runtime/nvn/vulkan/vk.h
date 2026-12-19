@@ -297,6 +297,7 @@ void renderer_set_shadow_size(uint32_t n);  // shadow maps' width (RS_SHADOW; 0:
 uint64_t vk_frame_counter(void);
 int vk_cpu_opts(void);  // exec.c: the live SAVAGEWIND_VK_CPU_OPTS mask
 bool vk_heap_geometry_any(uint64_t lo, uint64_t hi);  // exec.c: a page of [lo, hi) holds vertices or indices the heap copy mirrors
+void vk_heap_copy_chunks(int *held, int *all, int *dropped);  // exec_memory.c: the heap copy's chunks, for the log
 #ifdef _WIN32
 uint64_t vk_gmem_sparse_trim(uint64_t bytes);  // exec_memory.c: (sparse heap) pieces of the game's heap the GPU left let go
 void vk_gmem_sparse_collect(void);             // ... and freed once it is past them

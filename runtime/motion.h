@@ -49,6 +49,7 @@ void motion_virtual_end(void);
 void motion_script(float pitch_deg, float roll_deg, float pitch_speed, float yaw_speed);
 
 bool motion_has_sensors(void);  // a usable motion source: fresh readings from a controller, the Deck, DSU, a handheld
+bool motion_turning(void);      // ... and it is being turned now (not held or lying still)
 
 // Where the motion comes from now (Controls > Motion source's description)
 enum { MOTION_FROM_NONE, MOTION_FROM_CONTROLLER, MOTION_FROM_DSU, MOTION_FROM_DECK, MOTION_FROM_DEVICE };

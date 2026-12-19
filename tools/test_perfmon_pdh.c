@@ -9,8 +9,10 @@
 static PDH_STATUS WINAPI fake_collect(PDH_HQUERY query);
 static PDH_STATUS WINAPI fake_array(PDH_HCOUNTER counter, DWORD format, DWORD *size, DWORD *count,
                                     PDH_FMT_COUNTERVALUE_ITEM_A *items);
+static PDH_STATUS WINAPI fake_value(PDH_HCOUNTER counter, DWORD format, DWORD *type, PDH_FMT_COUNTERVALUE *value);
 #define PdhCollectQueryData fake_collect
 #define PdhGetFormattedCounterArrayA fake_array
+#define PdhGetFormattedCounterValue fake_value
 #include "../runtime/perfmon.c"
 
 uint64_t rt_log_bytes;
@@ -55,6 +57,20 @@ static PDH_STATUS WINAPI fake_array(PDH_HCOUNTER counter, DWORD format, DWORD *s
     if (!items) { *size = bytes; return PDH_MORE_DATA; }
     assert(*size >= bytes);
     memcpy(items, src, bytes);
+    return ERROR_SUCCESS;
+}
+
+// (cpu_clock_mhz) the rated frequency, and the performance over it: Task Manager's "Speed" is their product
+static double freq_mhz = 3700, perf_pct = 121.6;
+static bool perf_missing;
+static PDH_STATUS WINAPI fake_value(PDH_HCOUNTER counter, DWORD format, DWORD *type, PDH_FMT_COUNTERVALUE *value) {
+    (void)type;
+    assert(counter == cc.freq || counter == cc.perf);
+    // (the performance goes past 100% while the cores boost: uncapped)
+    assert(format == (counter == cc.perf ? (PDH_FMT_DOUBLE | PDH_FMT_NOCAP100) : PDH_FMT_DOUBLE));
+    if (counter == cc.perf && perf_missing) return PDH_INVALID_DATA;
+    value->CStatus = PDH_CSTATUS_VALID_DATA;
+    value->doubleValue = counter == cc.freq ? freq_mhz : perf_pct;
     return ERROR_SUCCESS;
 }
 
@@ -138,4 +154,19 @@ int main(void) {
     pdh_sample(&s);
     assert(s.gpu_pct == 77 && s.vram_used_mb == 123);
     puts("ok: PDH leaves NVML readings unchanged");
+
+    cc.tried = cc.ok = true;
+    cc.freq = (PDH_HCOUNTER)4;
+    cc.perf = (PDH_HCOUNTER)5;
+    assert(fabsf(cpu_clock_mhz() - 4499.2f) < 0.5f);
+    perf_pct = 54;  // (held back: a power or heat limit)
+    assert(fabsf(cpu_clock_mhz() - 1998) < 0.5f);
+    perf_missing = true;
+    assert(cpu_clock_mhz() == -1);
+    perf_missing = false;
+    freq_mhz = 0;
+    assert(cpu_clock_mhz() == -1);
+    cc.ok = false;
+    assert(cpu_clock_mhz() == -1);
+    puts("ok: CPU clock past and under the rated one, missing counters");
 }

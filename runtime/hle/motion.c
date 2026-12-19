@@ -278,6 +278,20 @@ bool motion_has_sensors(void) {
     return sensors;
 }
 
+// The controller is being turned now: a gyroscope whose last ~0.2 s is not "held still" as the bias learning takes it
+// (spread under 0.02 rad/s and within 0.05 rad/s, ~3 degrees a second, of the bias). False without sensors.
+bool motion_turning(void) {
+    pthread_mutex_lock(&g_lock);
+    bool turning = false;
+    if (g.sensors) {
+        double off2 = 0;
+        for (int i = 0; i < 3; i++) off2 += (g.mean[i] - g.bias[i]) * (g.mean[i] - g.bias[i]);
+        turning = g.gyro_sd >= 0.02 || off2 >= 0.05 * 0.05;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return turning;
+}
+
 // ---- the controllers Steam Input hides
 // Steam Input hands the game its virtual gamepad, without sensors, and asks SDL (SDL_GAMECONTROLLER_IGNORE_DEVICES) to
 // leave the controllers behind it alone, so the game never saw their gyroscopes (#136, #812). They are opened anyway,

@@ -11003,10 +11003,12 @@ static void scene_post(Prog *pr, CmdRec *r) {
             if (one) cas = false;
         }
         if (cas) {  // (after TAA: RCAS, as FSR 3 sharpens, its noise term keeping the residual flicker from being
-                    //  pushed up the way CAS did; its strength FSR 3's: 2 - 2 x sharpness stops)
+                    //  pushed up the way CAS did; its strength FSR 3's: 2 - 2 x sharpness stops. Without TAA: CAS
+                    //  with that noise measure, so far detail the camera can't resolve doesn't turn into flickering
+                    //  dots, #1720. OPT CAS_NOISE off: CAS as before)
             TexBackend *c = post_image(7, w, h, b->format);
             float sh = g_settings.sharpening / 10.0f;
-            float pc[8] = {taa ? exp2f(-(2.0f - 2.0f * sh)) : sh, 0, 0, 0, (float)w, (float)h};
+            float pc[8] = {taa ? exp2f(-(2.0f - 2.0f * sh)) : sh, OPT_ON(CAS_NOISE) ? 1.0f : 0.0f, 0, 0, (float)w, (float)h};
             VkImageView ci[3] = {src};
             post_pass(cb, taa ? "rcas.frag" : "cas.frag", ci, 1, c, pc, false);
             out = c;

@@ -18,6 +18,7 @@ static bool gyro_active, game_menu, title_menu, motion_tilt, gyro_reset;
 static int gyro_pitch, gyro_roll, gyro_yaw;
 static float tilt_mouse_x, tilt_mouse_y, tilt_mouse_yaw;
 static bool sensor_pad;
+static bool sensor_turning;  // (motion_turning: the controller is being turned)
 static int relative_changes, visibility_changes;
 static uint64_t now = 1000000000;
 
@@ -88,6 +89,7 @@ void motion_sensor_event(const SDL_Event *e) { (void)e; abort(); }
 void motion_mouse(float x, float y) { tilt_mouse_x=x;tilt_mouse_y=y; }
 void motion_mouse_yaw(float steps) { tilt_mouse_yaw=steps; }
 bool motion_has_sensors(void) { return sensor_pad; }
+bool motion_turning(void) { return sensor_pad && sensor_turning; }
 void motion_script(float p, float r, float x, float y) { (void)p; (void)r; (void)x; (void)y; abort(); }
 void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *p, int n) { (void)in_use; (void)p; (void)n; }
 void motion_pad_removed(SDL_Gamepad *p) { (void)p; }
