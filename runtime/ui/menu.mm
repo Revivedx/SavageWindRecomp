@@ -45,6 +45,7 @@ extern "C" {
 #include "../collectibles.h"
 #include "../control.h"
 #include "../control_places.h"
+#include "../discord_rpc.h"
 #include "../game_sites.h"
 #include "../hle.h"
 #include "../items.h"
@@ -1886,6 +1887,28 @@ static void tab_gameplay(void) {
         }
     }
     game_items_f1_rows(0);
+    {
+        static char discord_id_buf[32];
+        if (!opt_text_editing("Discord application ID"))
+            snprintf(discord_id_buf, sizeof discord_id_buf, "%s", g_settings.discord_app_id);
+        if (opt_text("Discord application ID", discord_id_buf, sizeof discord_id_buf, tr("Default"),
+                     "Optional custom Discord application ID for Rich Presence (from the Discord Developer Portal, to "
+                     "set your own app name and icon). Leave blank for the default; takes effect on next start.")) {
+            char *p = discord_id_buf;
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            size_t len = strlen(p);
+            while (len && (p[len - 1] == ' ' || p[len - 1] == '\t' || p[len - 1] == '\r' || p[len - 1] == '\n'))
+                p[--len] = 0;
+            if (!len) {
+                g_settings.discord_app_id[0] = 0;
+                settings_save();
+            } else if (discord_app_id_valid(p)) {
+                snprintf(g_settings.discord_app_id, sizeof g_settings.discord_app_id, "%s", p);
+                settings_save();
+            }
+            snprintf(discord_id_buf, sizeof discord_id_buf, "%s", g_settings.discord_app_id);
+        }
+    }
     opt_section("HUD");
     hud_rows();
     opt_section("Accessibility");  // (the Options screen's Accessibility assists: runtime/assists.c)

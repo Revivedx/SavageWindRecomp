@@ -206,9 +206,10 @@ void discord_rpc_set(const char *details, const char *state) {
     static bool up;  // the thread exists and an application id is set (else nothing runs, whatever the switch says)
     if (!up) {
         const char *id = getenv("SAVAGEWIND_DISCORD_APP_ID");
+        if (!id || !*id) id = g_settings.discord_app_id;
         if (!id || !*id) id = SAVAGEWIND_DISCORD_DEFAULT_APP_ID;
         snprintf(app_id, sizeof app_id, "%s", id);
-        if (!app_id[0]) LOG("[discord] off: no Discord application id (built-in default or SAVAGEWIND_DISCORD_APP_ID)\n");
+        if (!app_id[0]) LOG("[discord] off: no Discord application id (built-in default, discord_app_id, or SAVAGEWIND_DISCORD_APP_ID)\n");
         else if (!discord_app_id_valid(app_id)) {
             LOG("[discord] off: the application id is not valid\n");
             app_id[0] = 0;
