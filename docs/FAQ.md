@@ -367,6 +367,12 @@ If the gyro still misbehaves, start the game with `SAVAGEWIND_MOTION_LOG=1` and 
 
 Yes, the mouse turns the camera directly with no acceleration, and sensitivity is in **Options > Controls**.
 
+### Small right stick tilts don't turn the camera while aiming
+
+That is the game's own aiming camera. Through the scope, a right stick tilt of a quarter or less doesn't turn it, where
+the normal camera already turns. Builds from December 10 and December 17 behave the same. Tilt the stick further, or aim
+with the gyro or the mouse.
+
 ### The mouse cursor escaped, or I can't click
 
 Esc frees the cursor, and clicking inside the window takes it back.
