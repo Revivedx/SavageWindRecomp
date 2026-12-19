@@ -2239,13 +2239,149 @@ static bool gsnap_linear_hit(Range r) {  // (render targets also written into th
 // (Tried first: the shader walking a table of the copied ranges at every read, as the HUD's shaders do. With every
 // bound buffer copied, 190 -> 170 fps, 2.2 MB in 250 copies a frame and a fifth more GPU time in the dispatches; with
 // only the buffers read and the table skipped for reads outside the span they lie in, 187.6 -> 183.6.)
-// Only with the overlap on (maxwell_gmem_snap). SAVAGEWIND_VK_GSNAP_CS=0: off (read in place, as before).
-void gsnap_cs_prepare(const ShaderInfo *si) {  // (dispatch_compute, before the stage's set is made)
+// Storage buffers of a storing compute shader through VRAM copies (gsnap_cs_w): before the dispatch their contents
+// are copied into a device-local range of our ring, the shader reads and writes them there, and after it they are
+// copied back into the imported heap in block (a scattered store across PCIe costs ~45 ns). The range is bound at
+// GSNAP_BUFFER_INDEX (its addresses are past the heap's window, as the constant buffers' copies) and is laid out
+// after those constants: each slot aligned to 256, its bytes and GSNAP_W_GAP after it. SAVAGEWIND_OPT_ON=gsnap_cs_w=<mask>
+// and maxwell_gmem_snap_w decide the shader's translation; SAVAGEWIND_VK_GSNAP_CS_W_CHECK=1 compares each dispatch
+// with the in-place one in a debug frame.
+#define GSNAP_W_CHUNK (4ull << 20)
+#define GSNAP_W_GAP 256
+#define GSNAP_W_CHECK (4ull << 20)
+#define GSNAP_W_SLOTS 12
+
+typedef struct {
+    int slot;
+    uint64_t addr, size;
+    VkBuffer buf;
+    VkDeviceSize off;
+    uint64_t voff;  // (offset in the VRAM range: set by gsnap_cs_prepare)
+} GsnapWSlot;
+static struct { int n; GsnapWSlot s[GSNAP_W_SLOTS]; } gsnap_w_plan;
+
+// (device-local chunks reused once every submission that used them is done, as vk_transient)
+typedef struct { VkBuffer buf; VmaAllocation mem; uint64_t size, used, seq; } GsnapWChunk;
+static GsnapWChunk *gsnap_w_chunks;
+static int gsnap_w_nch, gsnap_w_active = -1;
+
+static bool gsnap_cs_on(void) {
     static int on = -1;
     if (on < 0) on = !getenv("SAVAGEWIND_VK_GSNAP_CS") || atoi(getenv("SAVAGEWIND_VK_GSNAP_CS"));
+    return on != 0;
+}
+
+static bool gsnap_w_row(const ShaderInfo *si, int row) {  // the shader reads vec4 row of c0
+    return (si->cbuf_rows_all & 1) || ((si->cbuf_rows[0][row >> 6] >> (row & 63)) & 1);
+}
+
+static bool gsnap_w_overlap(const ShaderInfo *si, int self, uint64_t addr, uint64_t size) {
+    for (int j = 0; j < 16; j++) {  // (the dispatch's other storage buffers, chosen ones included)
+        if (j == self) continue;
+        Range r = st.sbuf[5][j];
+        if (!r.addr || !r.size) continue;
+        if (addr < r.addr + r.size && r.addr < addr + size) return true;
+    }
+    for (uint32_t m = si->cbuf_mask >> 3; m; m &= m - 1) {  // (hardware constant buffers read, as df_ranges)
+        int i = __builtin_ctz(m);
+        if (i >= 18) break;
+        Range r = st.ubuf[5][i];
+        if (!r.addr) continue;
+        uint64_t sz = r.size ? r.size : 0x20000;
+        if (addr < r.addr + sz && r.addr < addr + size) return true;
+    }
+    if (!si->uses_gmem) return false;
+    for (int i = 0; i < 16; i++) {  // (constant buffers read through c0 rows 0x21 + i, as df_ranges)
+        if (!gsnap_w_row(si, 0x21 + i)) continue;
+        Range r = st.ubuf[5][i];
+        if (!r.addr) continue;
+        if (!r.size) return true;  // (unbounded here: never overlap it)
+        if (addr < r.addr + r.size && r.addr < addr + size) return true;
+    }
+    return false;
+}
+
+bool gsnap_cs_w_plan(const ShaderInfo *si) {
+    memset(&gsnap_w_plan, 0, sizeof gsnap_w_plan);
+    if (!maxwell_gmem_snap_w) return false;
+    uint32_t mask = (uint32_t)OPT_VAL(GSNAP_CS_W) & 0xfffu;
+    if (!mask) return false;
+    if (!si->writes_gmem) return false;
+    if (!gsnap_cs_on()) return false;
+    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + kernel_heap_size();
+    GsnapWSlot cand[GSNAP_W_SLOTS];
+    int n = 0;
+    for (int i = 0; i <= 11; i++) {
+        if (!(mask >> i & 1)) continue;
+        if (!gsnap_w_row(si, 0x31 + i)) continue;
+        Range q = st.sbuf[5][i];
+        if (!q.addr || !q.size || (q.addr & 3) || (q.size & 3) || q.size > 0x10000) continue;
+        if (q.addr < lo || q.addr + q.size > hi) continue;
+        VkBuffer buf;
+        VkDeviceSize off;
+        if (!guest_direct(q.addr, q.size, &buf, &off)) continue;
+        cand[n++] = (GsnapWSlot){.slot = i, .addr = q.addr, .size = q.size, .buf = buf, .off = off};
+    }
+    if (!n) return false;
+    for (int k = 0; k < n; k++)
+        if (gsnap_w_overlap(si, cand[k].slot, cand[k].addr, cand[k].size)) return false;
+    memcpy(gsnap_w_plan.s, cand, (size_t)n * sizeof cand[0]);
+    gsnap_w_plan.n = n;
+    return true;
+}
+
+static int gsnap_w_new_chunk(void) {
+    gsnap_w_chunks = realloc(gsnap_w_chunks, (gsnap_w_nch + 1) * sizeof *gsnap_w_chunks);
+    GsnapWChunk *c = &gsnap_w_chunks[gsnap_w_nch];
+    memset(c, 0, sizeof *c);
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = GSNAP_W_CHUNK,
+                             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VK_CHECK(vmaCreateBuffer(g_vk.vma, &bi, &ai, &c->buf, &c->mem, NULL));
+    c->size = GSNAP_W_CHUNK;
+    return gsnap_w_nch++;
+}
+
+static void gsnap_w_ring_alloc(uint64_t size, VkBuffer *buf, uint64_t *off) {
+    uint64_t pending = vk_pending_seq();
+    if (gsnap_w_active >= 0) {
+        GsnapWChunk *c = &gsnap_w_chunks[gsnap_w_active];
+        uint64_t o = (c->used + 255) & ~255ull;
+        if (o + size <= c->size) {
+            c->used = o + size;
+            c->seq = pending;
+            *buf = c->buf, *off = o;
+            return;
+        }
+    }
+    uint64_t done = vk_completed_seq();
+    int pick = -1;
+    for (int i = 0; i < gsnap_w_nch; i++)
+        if (i != gsnap_w_active && gsnap_w_chunks[i].seq <= done && gsnap_w_chunks[i].size >= size) { pick = i; break; }
+    if (pick < 0) pick = gsnap_w_new_chunk();
+    gsnap_w_active = pick;
+    gsnap_w_chunks[pick].used = size;
+    gsnap_w_chunks[pick].seq = pending;
+    *buf = gsnap_w_chunks[pick].buf, *off = 0;
+}
+
+static void gsnap_cs_copy_constants(uint8_t *dst, const Range r[16], const uint64_t at[16]) {
+    for (int i = 0; i < 16; i++) {
+        if (!r[i].size) continue;
+        uint64_t padded = (r[i].size + 15) & ~15ull;
+        memcpy(dst + at[i], (const void *)(uintptr_t)r[i].addr, r[i].size);
+        memset(dst + at[i] + r[i].size, 0, padded - r[i].size);
+        gsnap_cs.addr[i] = HEAP_BASE + maxwell_gmem_size + at[i];
+    }
+}
+
+// Only with the overlap on (maxwell_gmem_snap). SAVAGEWIND_VK_GSNAP_CS=0: off (read in place, as before).
+void gsnap_cs_prepare(const ShaderInfo *si) {  // (dispatch_compute, before the stage's set is made)
+    bool on = gsnap_cs_on();
     memset(&gsnap_cs, 0, sizeof gsnap_cs);
     if (!si->uses_gmem || !maxwell_gmem_snap) return;  // (its translation has no such buffer)
-    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + kernel_heap_size(), total = 0, at[16];
+    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + kernel_heap_size(), ctotal = 0, at[16];
     Range r[16] = {{0}};
     uint32_t read = !on ? 0 : si->cbuf_rows_all & 1 ? 0xffff : (uint32_t)(si->cbuf_rows[0][0] >> 0x21) & 0xffff;
     for (int i = 0; i < 16 && read >> i; i++) {
@@ -2255,31 +2391,225 @@ void gsnap_cs_prepare(const ShaderInfo *si) {  // (dispatch_compute, before the 
         if (q.addr + q.size > hi) q.size = hi - q.addr;
         q.size &= ~3ull;
         if (!q.size || gsnap_gpu_hit(q) || gsnap_linear_hit(q)) continue;
-        r[i] = q, at[i] = total;
-        total += (q.size + 15) & ~15ull;
+        r[i] = q, at[i] = ctotal;
+        ctotal += (q.size + 15) & ~15ull;
     }
-    if (!total) {
-        static uint64_t eseq = ~0ull;
-        static VkDescriptorBufferInfo ebi;
-        uint64_t sq = vk_pending_seq();
-        if (eseq != sq) {
-            VkSpan e = vk_transient(16, 256);
-            memset(e.ptr, 0, 16);
-            ebi = (VkDescriptorBufferInfo){e.buf, e.off, 16};
-            eseq = sq;
+    bool w = gsnap_w_plan.n > 0;
+    uint64_t total = ctotal;
+    if (w) {
+        for (int k = 0; k < gsnap_w_plan.n; k++) {
+            total = (total + 255) & ~255ull;
+            gsnap_w_plan.s[k].voff = total;
+            total += gsnap_w_plan.s[k].size + GSNAP_W_GAP;
         }
-        gsnap_cs.bi = ebi;
+        if (total > GSNAP_CS_SPAN) {  // (no room: the constants-only copy, in place, as before)
+            memset(&gsnap_w_plan, 0, sizeof gsnap_w_plan);
+            w = false;
+        }
+    }
+    if (!w) {
+        if (!ctotal) {
+            static uint64_t eseq = ~0ull;
+            static VkDescriptorBufferInfo ebi;
+            uint64_t sq = vk_pending_seq();
+            if (eseq != sq) {
+                VkSpan e = vk_transient(16, 256);
+                memset(e.ptr, 0, 16);
+                ebi = (VkDescriptorBufferInfo){e.buf, e.off, 16};
+                eseq = sq;
+            }
+            gsnap_cs.bi = ebi;
+            return;
+        }
+        VkSpan span = vk_transient(ctotal, 256);
+        gsnap_cs_copy_constants((uint8_t *)span.ptr, r, at);
+        gsnap_cs.bi = (VkDescriptorBufferInfo){span.buf, span.off, ctotal};
         return;
     }
+    VkBuffer vbuf;
+    uint64_t voff;
+    gsnap_w_ring_alloc(total, &vbuf, &voff);
     VkSpan span = vk_transient(total, 256);
-    for (int i = 0; i < 16; i++) {
-        if (!r[i].size) continue;
-        uint64_t padded = (r[i].size + 15) & ~15ull;
-        memcpy((uint8_t *)span.ptr + at[i], (const void *)(uintptr_t)r[i].addr, r[i].size);
-        memset((uint8_t *)span.ptr + at[i] + r[i].size, 0, padded - r[i].size);
-        gsnap_cs.addr[i] = HEAP_BASE + maxwell_gmem_size + at[i];
+    gsnap_cs_copy_constants((uint8_t *)span.ptr, r, at);
+    for (int k = 0; k < gsnap_w_plan.n; k++) {
+        GsnapWSlot *s = &gsnap_w_plan.s[k];
+        memset((uint8_t *)span.ptr + s->voff + s->size, 0, GSNAP_W_GAP);
     }
-    gsnap_cs.bi = (VkDescriptorBufferInfo){span.buf, span.off, total};
+    VkCommandBuffer cb = vk_cmd();
+    if (ctotal)
+        rec_CmdCopyBuffer(cb, span.buf, vbuf, 1,
+                          &(VkBufferCopy){.srcOffset = span.off, .dstOffset = voff, .size = ctotal});
+    for (int k = 0; k < gsnap_w_plan.n; k++) {  // (the gaps from the transient; the slots never from it)
+        GsnapWSlot *s = &gsnap_w_plan.s[k];
+        rec_CmdCopyBuffer(cb, span.buf, vbuf, 1,
+                          &(VkBufferCopy){.srcOffset = span.off + s->voff + s->size, .dstOffset = voff + s->voff + s->size,
+                                          .size = GSNAP_W_GAP});
+    }
+    for (int k = 0; k < gsnap_w_plan.n; k++) {  // (each slot's bytes only from the heap)
+        GsnapWSlot *s = &gsnap_w_plan.s[k];
+        rec_CmdCopyBuffer(cb, s->buf, vbuf, 1,
+                          &(VkBufferCopy){.srcOffset = s->off, .dstOffset = voff + s->voff, .size = s->size});
+    }
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                           .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                           .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                           .dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT};
+    rec_CmdPipelineBarrier2(cb, &(VkDependencyInfo){.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
+                                                    .pMemoryBarriers = &mb});
+    gsnap_cs.bi = (VkDescriptorBufferInfo){vbuf, voff, total};
+    uint64_t bytes = 0;
+    for (int k = 0; k < gsnap_w_plan.n; k++) {
+        GsnapWSlot *s = &gsnap_w_plan.s[k];
+        gsnap_cs.saddr[s->slot] = HEAP_BASE + maxwell_gmem_size + s->voff;
+        bytes += s->size;
+    }
+    if (g_debug_frame)
+        LOG("[gsnap-w] cs %llx: %d buffers, %llu bytes\n", (unsigned long long)st.program->stages[5].code_addr,
+            gsnap_w_plan.n, (unsigned long long)bytes);
+}
+
+void gsnap_cs_finish(VkCommandBuffer cb) {
+    if (!gsnap_w_plan.n) return;
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                           .srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                           .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT};
+    rec_CmdPipelineBarrier2(cb, &(VkDependencyInfo){.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
+                                                    .pMemoryBarriers = &mb});
+    for (int k = 0; k < gsnap_w_plan.n; k++) {
+        GsnapWSlot *s = &gsnap_w_plan.s[k];
+        rec_CmdCopyBuffer(cb, gsnap_cs.bi.buffer, s->buf, 1,
+                          &(VkBufferCopy){.srcOffset = gsnap_cs.bi.offset + s->voff, .dstOffset = s->off, .size = s->size});
+    }
+    memset(&gsnap_w_plan, 0, sizeof gsnap_w_plan);
+    memset(gsnap_cs.saddr, 0, sizeof gsnap_cs.saddr);
+}
+
+typedef struct {
+    uint64_t cs;         // (the shader's address in the dispatch)
+    int slot;
+    VkBuffer buf;        // (the heap buffer the slot lies in)
+    VkDeviceSize off;
+    uint64_t size, gap;
+    uint64_t hoff;       // (the first snapshot in the host buffer: the VRAM one)
+    uint64_t hoff2;      // (the second snapshot in the host buffer: the in-place one)
+} GsnapWCheckRec;
+static struct {
+    VkBuffer buf;
+    VmaAllocation mem;
+    uint8_t *ptr;
+    GsnapWCheckRec *rec;
+    int n, cap, dispatches;
+    int cur_lo, cur_n;   // (the records of the current dispatch)
+    uint64_t used;
+} gsnap_w_check;
+
+bool gsnap_cs_check_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("SAVAGEWIND_VK_GSNAP_CS_W_CHECK");
+        on = e && atoi(e) != 0;
+    }
+    return on && g_debug_frame && gsnap_w_plan.n > 0;
+}
+
+void gsnap_cs_check_copy(VkCommandBuffer cb) {
+    if (!gsnap_w_plan.n) return;
+    if (!gsnap_w_check.buf) {
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = GSNAP_W_CHECK,
+                                 .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                      .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+        VmaAllocationInfo info;
+        VK_CHECK(vmaCreateBuffer(g_vk.vma, &bi, &ai, &gsnap_w_check.buf, &gsnap_w_check.mem, &info));
+        gsnap_w_check.ptr = info.pMappedData;
+    }
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                           .srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                           .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT};
+    rec_CmdPipelineBarrier2(cb, &(VkDependencyInfo){.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
+                                                    .pMemoryBarriers = &mb});
+    VkBufferCopy copies[GSNAP_W_SLOTS];
+    GsnapWCheckRec recs[GSNAP_W_SLOTS];
+    int n = 0;
+    uint64_t cs = st.program->stages[5].code_addr;
+    for (int k = 0; k < gsnap_w_plan.n; k++) {
+        GsnapWSlot *s = &gsnap_w_plan.s[k];
+        uint64_t need = s->size + GSNAP_W_GAP;
+        if (gsnap_w_check.used + need + s->size > GSNAP_W_CHECK) continue;
+        uint64_t hoff = gsnap_w_check.used;
+        gsnap_w_check.used += need;
+        uint64_t hoff2 = gsnap_w_check.used;
+        gsnap_w_check.used += s->size;
+        copies[n] = (VkBufferCopy){.srcOffset = gsnap_cs.bi.offset + s->voff, .dstOffset = hoff, .size = need};
+        recs[n] = (GsnapWCheckRec){.cs = cs, .slot = s->slot, .buf = s->buf, .off = s->off, .size = s->size,
+                                   .gap = GSNAP_W_GAP, .hoff = hoff, .hoff2 = hoff2};
+        n++;
+    }
+    gsnap_w_check.cur_lo = gsnap_w_check.n;
+    gsnap_w_check.cur_n = n;
+    if (n) {
+        rec_CmdCopyBuffer(cb, gsnap_cs.bi.buffer, gsnap_w_check.buf, (uint32_t)n, copies);
+        if (gsnap_w_check.n + n > gsnap_w_check.cap) {
+            gsnap_w_check.cap = gsnap_w_check.cap ? gsnap_w_check.cap * 2 : 64;
+            while (gsnap_w_check.cap < gsnap_w_check.n + n) gsnap_w_check.cap *= 2;
+            gsnap_w_check.rec = realloc(gsnap_w_check.rec, (size_t)gsnap_w_check.cap * sizeof *gsnap_w_check.rec);
+        }
+        memcpy(gsnap_w_check.rec + gsnap_w_check.n, recs, (size_t)n * sizeof recs[0]);
+        gsnap_w_check.n += n;
+    }
+    gsnap_w_check.dispatches++;
+    memset(&gsnap_w_plan, 0, sizeof gsnap_w_plan);
+    memset(gsnap_cs.saddr, 0, sizeof gsnap_cs.saddr);
+}
+
+void gsnap_cs_check_inplace(VkCommandBuffer cb) {
+    if (!gsnap_w_check.cur_n) return;
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                           .srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                           .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT};
+    rec_CmdPipelineBarrier2(cb, &(VkDependencyInfo){.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
+                                                    .pMemoryBarriers = &mb});
+    for (int i = 0; i < gsnap_w_check.cur_n; i++) {
+        const GsnapWCheckRec *r = &gsnap_w_check.rec[gsnap_w_check.cur_lo + i];
+        rec_CmdCopyBuffer(cb, r->buf, gsnap_w_check.buf, 1,
+                          &(VkBufferCopy){.srcOffset = r->off, .dstOffset = r->hoff2, .size = r->size});
+    }
+    gsnap_w_check.cur_n = 0;
+}
+
+void gsnap_cs_check_report(void) {
+    if (!gsnap_w_check.n) return;
+    renderer_flush();
+    vmaInvalidateAllocation(g_vk.vma, gsnap_w_check.mem, 0, VK_WHOLE_SIZE);
+    int buffers = 0, differ = 0, past = 0;
+    for (int i = 0; i < gsnap_w_check.n; i++) {
+        const GsnapWCheckRec *r = &gsnap_w_check.rec[i];
+        const uint8_t *a = gsnap_w_check.ptr + r->hoff;
+        const uint8_t *b = gsnap_w_check.ptr + r->hoff2;
+        buffers++;
+        uint64_t diff = 0, first = 0;
+        for (uint64_t k = 0; k < r->size; k++) {
+            if (a[k] == b[k]) continue;
+            if (!diff) first = k;
+            diff++;
+        }
+        if (diff) {
+            differ++;
+            LOG("[gsnap-w] differ cs %llx slot %d: %llu bytes from +%llu\n", (unsigned long long)r->cs, r->slot,
+                (unsigned long long)diff, (unsigned long long)first);
+        }
+        bool nz = false;
+        for (uint64_t k = 0; k < r->gap && !nz; k++)
+            if (a[r->size + k]) nz = true;
+        if (nz) past++;
+    }
+    LOG("[gsnap-w] check: %d dispatches, %d buffers, %d differ, %d written past their size\n", gsnap_w_check.dispatches,
+        buffers, differ, past);
+    gsnap_w_check.n = 0;
+    gsnap_w_check.dispatches = 0;
+    gsnap_w_check.cur_lo = 0;
+    gsnap_w_check.cur_n = 0;
+    gsnap_w_check.used = 0;
 }
 
 // The ranges a read-only stage's global memory reads are copied from (translate.c GLD: up to GSNAP_N): its storage
