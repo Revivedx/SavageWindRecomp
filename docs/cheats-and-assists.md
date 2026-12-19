@@ -5,8 +5,8 @@ a virtual amiibo reader. None of them is on until you turn it on, and none of th
 
 | What | Where | Needs |
 |---|---|---|
-| [Colour vision](#colour-vision) | The game's Options > Accessibility | Nothing |
-| [Assists](#assists) | The game's Options > Accessibility | Nothing |
+| [Colour vision](#colour-vision) | Savage Wind menu (F1) > Video > Colour vision | Nothing |
+| [Assists](#assists) | Savage Wind menu (F1) > Gameplay > Accessibility | Nothing |
 | [Cheats tab](#cheats-tab) | Savage Wind menu (F1) > Cheats and Teleport | Being in game, started with `-dev` |
 | [Teleport and console cheats](#teleport-and-console-cheats) | The console (`) | Started with `-dev` |
 | [amiibo](#amiibo) | Savage Wind menu (F1) > amiibo | Your own figure dumps |
@@ -14,7 +14,7 @@ a virtual amiibo reader. None of them is on until you turn it on, and none of th
 
 ## Colour vision
 
-For colour-blind players. Open the game's own menu, then **Options > Accessibility**; Colour vision is at the top.
+For colour-blind players. Open the Savage Wind menu (F1, or the game's own Options button), then **Video > Colour vision**.
 It shifts the colours of the whole picture, the game's HUD and menus included, so colours that look alike to you come
 apart: a red Chuchu from a green one, the stamina wheel turning red when it runs out. The change shows at once, so you can try each type and strength while the menu is open.
 
@@ -32,7 +32,7 @@ Notes:
 
 ## Assists
 
-Open the game's own menu, then **Options > Accessibility**. Changes apply at once, while you play, and are saved with
+Open the Savage Wind menu (F1, or the game's own Options button), then **Gameplay > Accessibility**. Changes apply at once, while you play, and are saved with
 your settings.
 
 | Option | What it does |
@@ -40,8 +40,6 @@ your settings.
 | God mode | Link takes no damage. |
 | One-hit kill | Enemies go down in one hit. |
 | Enemy HP on screen | The exact HP of the enemies you fight, even without the Champion's Tunic. |
-| Silent Link | Link stays quiet, so enemies do not hear him. |
-| Unlock champion abilities | The four champion abilities are usable anywhere from the start of the game, in shrines and in the Trial of the Sword too; the pause menu cannot switch them off. |
 | Damage taken | How much damage Link takes: 25% to 400%. 100% is the game's own. |
 | Damage dealt | How much damage enemies take: 25% to 400%. 100% is the game's own. |
 | No enemy health regeneration | In Master Mode, enemies no longer get their health back over time. Off by default. |
@@ -88,6 +86,8 @@ game is shipped with Savage Wind.
 
 | Option | What it does |
 |---|---|
+| Silent Link | Link stays quiet, so enemies do not hear him. |
+| Unlock champion abilities | The four champion abilities are usable anywhere from the start of the game, in shrines and in the Trial of the Sword too; the pause menu cannot switch them off. |
 | Infinite rupees | Keeps your wallet at 9999 rupees, topped up every few seconds. |
 | Set rupees | Sets your wallet to an exact number (0 to 999999). Turn off Infinite rupees first. |
 | God mode, Infinite stamina, One-hit kill, Infinite arrows, Weapon wear, Damage taken, Damage dealt | The same settings as the [Assists](#assists): changing one here changes it there too. |
