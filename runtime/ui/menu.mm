@@ -1910,6 +1910,16 @@ static void tab_audio(void) {
                    "Volume of the game's music. Sound effects and voices keep their volume. 0% turns the music off.")) {
         g_settings.music_volume = (int)lroundf(music_pct);
     }
+    float voice_pct = (float)g_settings.voice_volume;
+    if (opt_slider("Voice volume", &voice_pct, 0, 100, 10, 100, "%g%%",
+                   "Volume of the game's voices. Music and sound effects keep their volume. 0% mutes voices.")) {
+        g_settings.voice_volume = (int)lroundf(voice_pct);
+    }
+    float sfx_pct = (float)g_settings.sfx_volume;
+    if (opt_slider("Sound effects volume", &sfx_pct, 0, 100, 10, 100, "%g%%",
+                   "Volume of the game's sound effects. Music and voices keep their volume. 0% mutes sound effects.")) {
+        g_settings.sfx_volume = (int)lroundf(sfx_pct);
+    }
     static const char *const audio_out[AUDIO_OUT_COUNT] = {"Stereo", "Surround 5.1", "3D Headphones"};
     opt_choice("Audio output", &g_settings.audio_output, audio_out, AUDIO_OUT_COUNT, AUDIO_OUT_STEREO,
                "Stereo: two-channel mix. Surround 5.1: all six channels (front, centre, subwoofer and rear) for a 5.1 "

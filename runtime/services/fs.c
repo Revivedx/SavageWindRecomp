@@ -2397,7 +2397,7 @@ static void music_note_read(RomImage *m, uint64_t off) {
         else if (off >= m->rom_files[mid].off + m->rom_files[mid].size) lo = mid + 1;
         else f = &m->rom_files[mid];
     }
-    if (!f || !music_path(f->path)) return;
+    if (!f || (!music_path(f->path) && !voice_path(f->path))) return;
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     static const RomFile *done[2048];
     static int ndone;

@@ -31,6 +31,8 @@ Settings g_settings = {
     .mute_unfocused = false,
     .shrine_sensor_volume = 100,
     .music_volume = 100,
+    .voice_volume = 100,
+    .sfx_volume = 100,
     .tilinkbeats_playlist = TILINKBEATS_DEFAULT_PLAYLIST,
     .tilinkbeats_volume = 40,
     .rumble = true,
@@ -469,6 +471,8 @@ void settings_load(void) {
         else if (!strcmp(key, "mute_unfocused")) g_settings.mute_unfocused = atoi(val) != 0;
         else if (!strcmp(key, "shrine_sensor_volume")) g_settings.shrine_sensor_volume = atoi(val);
         else if (!strcmp(key, "music_volume")) g_settings.music_volume = atoi(val);
+        else if (!strcmp(key, "voice_volume")) g_settings.voice_volume = atoi(val);
+        else if (!strcmp(key, "sfx_volume")) g_settings.sfx_volume = atoi(val);
         else if (!strcmp(key, "amiibo_reader")) snprintf(g_settings.amiibo_reader, sizeof g_settings.amiibo_reader, "%s", strcmp(val, "none") ? val : "");
         else if (!strcmp(key, "unlimited_amiibo") || !strcmp(key, "amiibo_random_uid")) g_settings.unlimited_amiibo = atoi(val) != 0;  // (amiibo_random_uid: the option it replaced)
         else if (!strcmp(key, "show_fps")) g_settings.perf_overlay = atoi(val) ? PERF_FPS : PERF_OFF;  // (older files)
@@ -980,6 +984,10 @@ void settings_load(void) {
     if (g_settings.shrine_sensor_volume > 100) g_settings.shrine_sensor_volume = 100;
     if (g_settings.music_volume < 0) g_settings.music_volume = 0;
     if (g_settings.music_volume > 100) g_settings.music_volume = 100;
+    if (g_settings.voice_volume < 0) g_settings.voice_volume = 0;
+    if (g_settings.voice_volume > 100) g_settings.voice_volume = 100;
+    if (g_settings.sfx_volume < 0) g_settings.sfx_volume = 0;
+    if (g_settings.sfx_volume > 100) g_settings.sfx_volume = 100;
     g_settings.tilinkbeats_volume = g_settings.tilinkbeats_volume < 0 ? 0 : g_settings.tilinkbeats_volume > 100 ? 100 : g_settings.tilinkbeats_volume;
     if (g_settings.antialias != AA_OFF) g_settings.game_fxaa = false;  // (one anti-aliasing at a time: settings_aa_row)
     handheld_first_setup();
@@ -1071,6 +1079,8 @@ bool settings_save_to(const char *path) {
     fprintf(f, "mute_unfocused = %d\n", g_settings.mute_unfocused);
     fprintf(f, "shrine_sensor_volume = %d\n", g_settings.shrine_sensor_volume);
     fprintf(f, "music_volume = %d\n", g_settings.music_volume);
+    fprintf(f, "voice_volume = %d\n", g_settings.voice_volume);
+    fprintf(f, "sfx_volume = %d\n", g_settings.sfx_volume);
     fprintf(f, "amiibo_reader = %s\n", g_settings.amiibo_reader[0] ? g_settings.amiibo_reader : "none");
     fprintf(f, "unlimited_amiibo = %d\n", g_settings.unlimited_amiibo);
     fprintf(f, "perf_overlay = %s\n", g_settings.perf_overlay == PERF_FULL ? "full" : g_settings.perf_overlay == PERF_FPS ? "fps" : "off");
