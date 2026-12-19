@@ -189,6 +189,7 @@ name, fix it in `achievements_defs.c`.
 | id | what it reads |
 | --- | --- |
 | `ancient_parts` | `IsGet_Item_Enemy_26` .. `31`: Ancient Gear, Screw, Spring, Shaft, Core and Giant Ancient Core |
+| `plus_ultra` | `IsGet_Obj_SheikSensorLv2`, `IsGet_Obj_RemoteBombLv2`, `IsGet_Obj_StopTimerLv2`: the three runes Purah upgrades in "Slated for Upgrades" (names from the game's own flag list in `Bootup.pack`, all three kept in `game_data.sav`) |
 | `dark_armor` | `IsGet_Armor_160_Head`, `_Upper`, `_Lower`: the Dark Set (Dark Hood, Tunic, Trousers) |
 | `hylian_shield` | `IsGet_Weapon_Shield_030` |
 | `old_memories` | `IsGet_Weapon_Sword_070` (Master Sword) + `IsGet_Weapon_Shield_030` |
@@ -211,27 +212,3 @@ empty on a save that has a registered horse, the hash or the layout is not what 
 save before and after registering a horse to see what changes.
 
 An `IsGet_` flag stays at 1 once you have had the item, even if it breaks or you sell it.
-
-## Waiting for its flags: "Plus Ultra"
-
-"Plus Ultra" (*Mejora la tableta Sheika al máximo*) is the side quest "Slated for Upgrades" (*Mejora la tableta sheikah*):
-Purah upgrades the Sheikah Sensor (3 Ancient Screws), the Remote Bombs (3 Ancient Shafts) and Stasis (3 Ancient Cores).
-It isn't in `g_ach_defs` because the flags those upgrades set are not known, and an achievement whose flags aren't in the
-save can't unlock. To find them (no need to do all three at once):
-
-1. Copy `game_data.sav` as `before.sav` right before talking to Purah (have the materials with you), then upgrade one
-   rune, save, and copy it as `after.sav`.
-2. `build/ach_tool diff before.sav after.sav`: the flag of that upgrade is the entry that went `0 -> 1`; play time,
-   position and the spent materials change too. Do the same for the other two runes.
-3. Add it to `achievements_defs.c`, with the hashes of the three upgrades (`"#<hex crc32>"`):
-
-```c
-    {"plus_ultra", "Plus Ultra", "Upgrade the Sheikah Slate to the max.", ACH_ALL, "#aaaaaaaa,#bbbbbbbb,#cccccccc", 0, 0, 3},
-```
-
-and the Spanish text in `es.inc`:
-
-```c
-T("Plus Ultra", "Plus ultra")
-T("Upgrade the Sheikah Slate to the max.", "Mejora la tableta Sheika al máximo.")
-```
