@@ -10205,8 +10205,9 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
 // 35: DLSS's motion vectors (dlss_scene); Mirrored world's flipped copies: 38 the scene's (scene_post), 41 the world
 // map's, 42 the minimap's (map_mirror_image), 39 / 40 the map zoom blur's and frame generation's (map_blur_mirror,
 // vk_fg_generate), 43 / 44 the pause menu without and with Link (pause_link_mirror).
-enum { POST_IMAGES = 45 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
-                            //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa; 36-37 GTAO)
+enum { POST_IMAGES = 46 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
+                            //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa; 36-37 GTAO;
+                            //  45: debanding)
 static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
 static TexBackend *post_image(int i, uint32_t w, uint32_t h, VkFormat f) { return post_image_ex(i, w, h, f, 0); }
 // Gameplay > Mirrored world: whether a mirrored blit can read and write image `b` (one sample, colour, a format the
@@ -10828,6 +10829,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
     if (cas_on < 0) cas_on = getenv("SAVAGEWIND_SCENE_CAS") ? atoi(getenv("SAVAGEWIND_SCENE_CAS")) : 1;
     bool dlss = dlss_wanted();
     bool ao = g_settings.finer_ao;
+    bool deband = g_settings.debanding;
     bool fsr = fsr_on && g_settings.upscaler == UPSCALE_FSR1, cas = cas_on && g_settings.sharpening > 0;
     // (once a frame: this runs for every draw, and only the scene's composite uses it)
     static uint64_t grade_frame = ~0ull;
@@ -10842,7 +10844,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
     bool fsr3 = fsr_on && rt_fsr3() && mvec_enabled();  // (FSR 3 / 4: their own sharpening, RCAS, in place of CAS)
     bool xess = fsr_on && rt_xess() && mvec_enabled();  // (XeSS: the same inputs, its own anti-aliasing)
     if (!fsr3 && !xess && !dlss) rt_jitter_set_phases(8);  // (theirs: set by fsr3_scene, dlss_scene)
-    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao && !mirror) return;
+    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao && !deband && !mirror) return;
     NvnTexture *t = scene_composite(pr, r), *rt = st.rt.ncolor ? st.rt.color[0] : NULL;
     if (!t) return;
     const float *vp = st.viewport[0];
@@ -10867,7 +10869,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
         TexBackend *ao_db = NULL;
         float ao_inv_proj[16], ao_near = 0, ao_far = 0;
         bool ao_ok = ao && scene_camera_and_depth(b->width, b->height, &ao_db, ao_inv_proj, &ao_near, &ao_far);
-        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok && !mirror) return;
+        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok && !deband && !mirror) return;
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return;
@@ -10902,13 +10904,21 @@ static void scene_post(Prog *pr, CmdRec *r) {
             src = post_view(g);
             out = in = g;
         }
+        if (deband) {
+            TexBackend *db_out = post_image(45, w, h, b->format);
+            float dpc[8] = {1.0f / (float)w, 1.0f / (float)h, (float)(renderer_present_count() & 63), 0.018f, 0, 0, 0, 0};
+            gp_mark(cb, "debanding");
+            post_pass(cb, "deband.frag", &src, 1, db_out, dpc, false);
+            src = post_view(db_out);
+            out = in = db_out;
+        }
         TexBackend *f3 = (fsr3 || xess) ? fsr3_scene(cb, in, ow, oh) : NULL;  // (FSR 3 / 4 / XeSS: fsr3_scene picks)
         if (f3) {
             src = post_view(f3);
             out = f3;
             w = ow; h = oh;
             up = cas = false;
-        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok && !mirror) {
+        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok && !deband && !mirror) {
             // (xess is not in this test: when it is the mode in use, frs3_scene returning nothing means the frame had
             // no motion vectors yet - the first one after switching to it - and the game's own composite is drawn
             // instead. Leaving the function here with no output image set crashed on the next draw that sampled the

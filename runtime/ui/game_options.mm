@@ -1241,6 +1241,9 @@ void build_items(void) {
                        },
                        [](const Item &) { return g_settings.contact_shadows <= 0 ? 0 : g_settings.contact_shadows < 75 ? 1 : 2; },
                        [](const Item &, int x) { g_settings.contact_shadows = x == 2 ? 100 : x == 1 ? 50 : 0; }, 0));
+    v.push_back(toggle(P_VIDEO_ADV, "Debanding", "Smooths colour banding in the sky and distant fog without blurring textures or affecting the HUD.",
+                       [](const Item &) { return (int)g_settings.debanding; },
+                       [](const Item &, int x) { g_settings.debanding = x != 0; }, 0));
     v.push_back(toggle(P_VIDEO_ADV, "Grass", "Grass blades and ground cover. Off: bare terrain, faster.",
                        [](const Item &) { return (int)g_settings.grass; },
                        [](const Item &, int x) { g_settings.grass = x; }, 1));
