@@ -1178,6 +1178,15 @@ def _enemy_regen(gen, a):
             f'  /* {a:#x}: b.ls {target:#x} (an enemy heals) */')
 
 
+def _blss(gen, a):
+    # While Link steps up onto something, a ray ahead of him finds a body there and he takes on its velocity (a moving
+    # platform carries him along). x3 is the collision group the ray ignores: none in 1.6.0, so it also hit the object
+    # he holds (the Bow Lift Smuggle Slide), and Link's own in 1.9.0, which misses it. The option brings back none.
+    assert _word(gen, a) == 0xaa0003e3, hex(_word(gen, a))  # mov x3, x0
+    return ('{ extern int rt_blss(void); c->x[3] = rt_blss() ? 0ull : c->x[0]; }'
+            f'  /* {a:#x}: mov x3, x0 (the group the step-up ray ignores) */')
+
+
 def _cook_great_success(gen, a):
     # The cook result's random bonus check: the dish's success rate (w22) against a random percentage (w8), and when
     # the rate is above it the branch goes to the bonus, which sets the result's great-success flag and adds the
@@ -2177,6 +2186,7 @@ PATCHES = {
     'rune_no_cd_stasis': _rune_no_cd_stasis,
     'cook_great_success': _cook_great_success,
     'enemy_regen': _enemy_regen,
+    'blss_step_ray': _blss,
     'ui_layout_draw': _ui_layout_draw,
     'ui_layout_pane': _ui_layout_pane,
     'replace_tick_call': _replace_tick_call,

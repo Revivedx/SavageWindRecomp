@@ -195,6 +195,9 @@ int rt_cook_great_success(void) { return g_settings.cook_great_success; }
 // Master Mode's healing enemies (tools/patches.py _enemy_regen, #1429): each enemy counts down the time since it was
 // last hit and then heals a share of its life at every turn. With the option on that turn never comes.
 int rt_no_enemy_regen(void) { return g_settings.no_enemy_regen; }
+// Bow Lift Smuggle Slide (tools/patches.py _blss): 1 = the ray Link casts ahead of him while he steps up hits the
+// object he holds, as in 1.6.0, and he slides along with it; 0 = it misses it, as in 1.9.0, and he floats on the spot.
+int rt_blss(void) { return g_settings.blss; }
 
 bool assists_no_fall_damage_enabled(void) { return g_settings.no_fall_damage; }
 float assists_speed_scale(float ratio, bool active) {

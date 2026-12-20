@@ -367,6 +367,9 @@ SITES = [
     # life recovery counts its timer down and heals when it runs out (1.9.0 0x70010cbc5c: b.ls to the heal).
     Site('enemy_regen', 'code', '1e283800 1e212000 bd000260 54000009/ff00001f 91003260 94000000/fc000000 bd400e60 '
          '0f016681 1e283800 1e212000 bd000e60 54000008/ff00001f', 3),
+    # Bow Lift Smuggle Slide (tools/patches.py _blss; runtime/assists.c rt_blss): mov x3, x0, the collision group
+    # ignored by the ray Link casts ahead of him while he steps up.
+    Site('blss_step_ray', 'code', 'aa0003e3 f9422ce7/ffc003ff 9101a3e0 52800061 528001e2 52801004 390003ff 2a1f03e5', 0),
     # Cooking's great success (tools/patches.py _cook_great_success; runtime/assists.c rt_cook_great_success): after a
     # cook, the result's bonus check adds up the dish's success rate, rolls a random percentage and takes the bonus
     # when the rate is above it (1.9.0 0x7000cfe9e0: b.gt to the bonus at 0x7000cfea00). With the option on the branch
@@ -884,6 +887,7 @@ OPTIONAL_GROUPS = [
     OPT_TWO_SITES,
     ('lookat_update',),  # (the free camera: without it Home does nothing)
     ('cook_great_success',),  # (the cooking assist: a version without the check goes without it)
+    ('blss_step_ray',),  # (Bow Lift Smuggle Slide: a version whose ray has no group never lost it)
     ('gyro_scene_actor',),
     ('surf_contact', 'surf_boost_remove', 'surf_jump_request'),
     ('stale_actor_helper', 'stale_actor_helper2', 'stale_actor_kind', 'stale_actor_target', 'stale_actor_flag',
@@ -1191,6 +1195,7 @@ KNOWN = {
         'cook_great_success': 0x7000cfe9e0,
         'event_flow': 0x70000a57a0,
         'enemy_regen': 0x70010cbc5c,
+        'blss_step_ray': 0x7000c95f60,
         'cam_stick': 0x7000d57fe0,
         'cam_stick_end': 0x7000d5801c,
         'horse_cam_lr': 0x7000c29000,

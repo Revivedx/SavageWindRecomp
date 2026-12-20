@@ -1897,6 +1897,10 @@ static void tab_gameplay(void) {
     hud_rows();
     opt_section("Accessibility");  // (the Options screen's Accessibility assists: runtime/assists.c)
     game_items_f1_rows(3);
+    opt_section("Glitches");  // (runtime/assists.c rt_blss)
+    opt_toggle("Bow Lift Smuggle Slide (BLSS)", &g_settings.blss, false,
+               "Brings back the speedrun glitch that version 1.8.0 of the game removed: Link slides along with the "
+               "object he holds.");
     opt_end();
 }
 

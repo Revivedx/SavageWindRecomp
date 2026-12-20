@@ -7,6 +7,7 @@ a virtual amiibo reader. None of them is on until you turn it on, and none of th
 |---|---|---|
 | [Colour vision](#colour-vision) | The game's Options > Accessibility | Nothing |
 | [Assists](#assists) | The game's Options > Accessibility | Nothing |
+| [Glitches](#glitches) | Savage Wind menu (F1) > Gameplay | Nothing |
 | [Cheats tab](#cheats-tab) | Savage Wind menu (F1) > Cheats and Teleport | Being in game, started with `-dev` |
 | [Teleport and console cheats](#teleport-and-console-cheats) | The console (`) | Started with `-dev` |
 | [amiibo](#amiibo) | Savage Wind menu (F1) > amiibo | Your own figure dumps |
@@ -60,6 +61,15 @@ Rain and thunderstorm frequency each offer **Normal**, **Less**, **More**, **Nev
 These choices apply where that weather normally occurs. Thunderstorms have their own setting and can
 still bring rain when Rain frequency is set to Never. Rain intensity shifts the mix between ordinary
 rain and heavy rain without changing the chance of a thunderstorm.
+
+## Glitches
+
+Open the Savage Wind menu (**F1**, or the controller's Home button) and go to **Gameplay > Glitches**. The change
+applies at once and is saved with your settings. Off by default.
+
+| Option | What it does |
+|---|---|
+| Bow Lift Smuggle Slide (BLSS) | Brings back the speedrun glitch that version 1.8.0 of the game removed: Link slides along with the object he holds. Off, he only floats on the spot, as on a 1.9.0 console. |
 
 ## Cheats tab
 

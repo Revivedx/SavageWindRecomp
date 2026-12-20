@@ -345,6 +345,7 @@ typedef struct {
     bool hero_soul_fire;     // Daruk's Protection, likewise
     bool hero_soul_water;    // Mipha's Grace, likewise
     bool rune_no_cd;         // Sheikah Slate runes can be used again at once (assists.c rt_rune_no_cd)
+    bool blss;               // Bow Lift Smuggle Slide works as before the game's version 1.8.0 (assists.c rt_blss)
     int damage_taken;        // percent of the damage Link takes (DAMAGE_CHOICES)
     int damage_dealt;        // percent of the damage everything else takes (DAMAGE_CHOICES)
     int perfect_dodge_window;  // percent of the game's JustAvoidTime (Accessibility > Perfect dodge window)
