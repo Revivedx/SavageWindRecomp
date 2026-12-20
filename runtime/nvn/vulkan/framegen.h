@@ -36,6 +36,7 @@ typedef struct {
     uint64_t frame_id; // +1 per real frame (a gap resets the interpolation)
     bool reset;        // the camera cut: no history
     bool debug_view;   // (SAVAGEWIND_FG_DEBUG_VIEW) the SDK's debug view instead of the interpolated frame
+    float max_nits;   // HDR: color and HUD-less in PQ (HDR10), this the peak in nits; 0: sRGB, as before
 } FgFrame;
 
 typedef struct {

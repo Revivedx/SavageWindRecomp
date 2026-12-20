@@ -11680,8 +11680,9 @@ static struct {
 // Its own images (with storage use, which post_image's lack): 0 the HUD-less copy, 1 motion vectors, 2..4 the
 // interpolated frames (DLSS's multi frame generation: up to 3)
 static TexBackend *fg_image(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage) {
-    static TexBackend img[7];  // (0 the HUD-less copy, 1 the camera's motion vectors, 2-4 the generated frames, 5 / 6 the
-                               //  final and HUD-less images unflipped with Mirrored world: vk_fg_generate)
+    static TexBackend img[12];  // (0 the HUD-less copy, 1 the camera's motion vectors, 2-4 the generated frames, 5 / 6 the
+                                //  final and HUD-less images unflipped with Mirrored world, 7 / 8 the final and HUD-less
+                                //  images in PQ and 9-11 the generated frames back in float, with HDR: vk_fg_generate)
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h || d->format != f)) {
         vk_views_forget(d);
@@ -12053,6 +12054,8 @@ static struct {
     float prev_link[3];
 } cam_mv_cache = {.frame = ~0ull};
 
+extern bool vk_hdr_pq_pass(VkCommandBuffer cb, VkImageView src, VkImageView dst, uint32_t w, uint32_t h, bool decode);  // (device.c)
+
 // At the game's present (device.c), outside the window image's rendering: the frames between the previous one and
 // t (b: its image) into gens[], in order; how many (DLSS: Video > Frame generation multiplier - 1, FSR 3: 1), or 0
 // (not wanted, or this frame lacks what it needs: the next one starts over).
@@ -12143,30 +12146,47 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                     cb = vk_cmd();
                 }
             }
+            // HDR (b is the game's float picture, device.c present_locked): FSR 3 and DLSS-G get it and the HUD-less
+            // copy in PQ, A2B10G10R10, as HDR10 carries them; what they make is in PQ too, back to float below
+            bool pq = b->format == VK_FORMAT_R16G16B16A16_SFLOAT;
+            VkFormat io = pq ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : unorm_of(b->format);
+            TexBackend *in_c = b, *in_h = hl;
+            float peak = 0, gw, uw;
+            if (pq) {
+                in_c = fg_image(7, b->width, b->height, io, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                in_h = fg_image(8, hl->width, hl->height, io, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                vk_hdr_nits(&peak, &gw, &uw);
+                vk_full_barrier(cb);
+                ok = vk_hdr_pq_pass(cb, raw_view(b), raw_view(in_c), b->width, b->height, false) &&
+                     vk_hdr_pq_pass(cb, raw_view(hl), raw_view(in_h), hl->width, hl->height, false);
+                vk_full_barrier(cb);
+                static int told;
+                if (!told++) LOG("[fg] frame generation in PQ (A2B10G10R10), its frames back to the float picture\n");
+            }
             bool dlss = g_fg_want == FG_DLSS;
             int n = dlss ? frame_gen_mult(FG_DLSS) - 1 : 1;
             TexBackend *outs[3];
             for (int k = 0; k < n; k++)
-                outs[k] = fg_image(2 + k, b->width, b->height, unorm_of(b->format),
+                outs[k] = fg_image(2 + k, b->width, b->height, io,
                                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
             TexBackend *o = outs[0];
             // Mirrored world: the final and HUD-less images are flipped (scene_post, after the upscalers), the scene's
             // depth, the motion vectors and the camera aren't. Generation runs on copies of the two flipped back (fg
             // images 5 and 6, a mirrored blit each), all of it as the game made it, and what it makes is flipped after
             // (mirrored): no motion vector or matrix changes. A format the GPU can't blit: generated as it was.
-            TexBackend *color = b, *hudless = hl;
+            TexBackend *color = in_c, *hudless = in_h;
             bool mirrored = false;
             if (rt_mirror()) {
-                TexBackend *uc = fg_image(5, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-                TexBackend *uh = fg_image(6, hl->width, hl->height, hl->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-                if (mirror_blit_ok(b) && mirror_blit_ok(uc) && mirror_blit_ok(hl) && mirror_blit_ok(uh)) {
+                TexBackend *uc = fg_image(5, in_c->width, in_c->height, in_c->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                TexBackend *uh = fg_image(6, in_h->width, in_h->height, in_h->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                if (mirror_blit_ok(in_c) && mirror_blit_ok(uc) && mirror_blit_ok(in_h) && mirror_blit_ok(uh)) {
                     gp_mark(cb, "frame generation: mirrored world, inputs unflipped");
-                    mirror_blit(cb, b, uc);
-                    mirror_blit(cb, hl, uh);
+                    mirror_blit(cb, in_c, uc);
+                    mirror_blit(cb, in_h, uh);
                     color = uc, hudless = uh, mirrored = true;
                 }
             }
-            FgConfig cfg = {b->width, b->height, db->width, db->height, unorm_of(b->format), unorm_of(hl->format), false};
+            FgConfig cfg = {b->width, b->height, db->width, db->height, unorm_of(color->format), unorm_of(hudless->format), false};
             static int dbg = -1;
             if (dbg < 0) dbg = getenv("SAVAGEWIND_FG_DEBUG_VIEW") != NULL;
             FgFrame f = {.color = {color->image, unorm_of(color->format), color->width, color->height},
@@ -12175,7 +12195,7 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                          .motion = {mv->image, mv->format, mv->width, mv->height},
                          .out = {o->image, o->format, o->width, o->height},
                          .near_ = m[56], .far_ = m[57], .fovy = 2 * atanf(1 / m[33]), .frame_ms = frame_ms,
-                         .frame_id = ++fg.frame_id, .reset = reset, .debug_view = dbg};
+                         .frame_id = ++fg.frame_id, .reset = reset, .debug_view = dbg, .max_nits = pq ? peak : 0};
             if (objv) f.motion_scale[0] = -0.5f * (float)db->width, f.motion_scale[1] = 0.5f * (float)db->height;
             {
                 static int lo = -1;
@@ -12189,14 +12209,16 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
             gp_mark(cb, dlss ? "frame generation: DLSS" : "frame generation: FSR 3 optical flow + interpolation");
             static int test = -1;  // (measuring) SAVAGEWIND_FG_TEST=2: no interpolation (the HUD-less copy shown instead)
             if (test < 0) test = getenv("SAVAGEWIND_FG_TEST") ? atoi(getenv("SAVAGEWIND_FG_TEST")) : 0;
-            if (test == 2) {
+            if (!ok) {
+                // (HDR: the PQ passes unavailable: no frame made this time)
+            } else if (test == 2) {
                 outs[0] = hl, n = 1;
                 ok = true;
                 mirrored = false;  // (hl itself, flipped already)
             } else if (dlss) {
                 // NVIDIA DLSS Frame Generation (dlss.c): the same inputs, and the camera's matrices. NGX records into cb
                 // on the recorder thread, in its turn, as FidelityFX does below (dlss.c dlssg_run)
-                DlssgFrame d = {.color = color, .hudless = hudless, .view_format = unorm_of(b->format), .depth = db, .motion = mv,
+                DlssgFrame d = {.color = color, .hudless = hudless, .view_format = unorm_of(color->format), .depth = db, .motion = mv,
                                 .out = {outs[0], outs[n > 1 ? 1 : 0], outs[n > 2 ? 2 : 0]}, .count = n,
                                 .ysign = fg_ysign(), .gl_depth = nvn_depth_mode() == 0, .near_ = f.near_, .far_ = f.far_, .fovy = f.fovy,
                                 .reset = reset};
@@ -12225,6 +12247,16 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                 gp_mark(cb, "frame generation: mirrored world, outputs flipped");
                 for (int k = 0; k < n; k++) map_mirror_image(outs[k], 40);
                 cb = vk_cmd();
+            }
+            if (ok && pq && test != 2) {  // (the frames made, in PQ, back to float: presented as the game's are)
+                vk_full_barrier(cb);
+                for (int k = 0; k < n && ok; k++) {
+                    TexBackend *fl = fg_image(9 + k, outs[k]->width, outs[k]->height, VK_FORMAT_R16G16B16A16_SFLOAT,
+                                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                    ok = vk_hdr_pq_pass(cb, raw_view(outs[k]), raw_view(fl), fl->width, fl->height, true);
+                    outs[k] = fl;
+                }
+                vk_full_barrier(cb);
             }
             gp_mark(cb, "frame generation: done");
             vk_dyn_forget();

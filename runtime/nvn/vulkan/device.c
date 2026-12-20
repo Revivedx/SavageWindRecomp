@@ -2079,6 +2079,7 @@ static VkSampler hdr_pres_sampler;
 static VkDescriptorSetLayout hdr_pres_dsl;
 static VkPipelineLayout hdr_pq_layout, hdr_ui_layout;
 static VkPipeline hdr_pq_pipe, hdr_ui_pipe;
+static VkPipeline hdr_fg_enc_pipe, hdr_fg_dec_pipe;
 static VkFormat hdr_pres_fmt;
 static VkDescriptorSetLayout hdr_dsl;
 static VkPipelineLayout hdr_layout;
@@ -2273,9 +2274,9 @@ static bool hdr_wanted(float *white) {
 }
 
 static int fg_mode(void);
-// The game's HDR picture: an HDR10 swapchain and frame generation off (its frames are 8-bit, so with it the game's
-// tonemap stays SDR's and the 8-bit image is presented in HDR10, its frames and the generated ones alike)
-bool vk_hdr_game_enabled(void) { return g_hdr && !fg_mode(); }
+// The game's HDR picture: an HDR10 swapchain. With frame generation too: its frames are made from it in PQ and come
+// back to float (exec.c vk_fg_generate)
+bool vk_hdr_game_enabled(void) { return g_hdr; }
 bool vk_hdr_output(void) { return g_hdr; }  // (the swapchain is HDR10, frame generation or not)
 const char *vk_hdr_output_name(void) { return g_hdr ? "HDR10" : "SDR"; }
 bool vk_hdr_targets_wanted(void) {  // (hdr.c: the final linear 10-bit image as RGBA16F)
@@ -3491,8 +3492,30 @@ static const char k_hdr_ui_fs[] =
     "  if (pc.p.w > 0.0) nits = min(nits, vec3(pc.p.w));\n"
     "  o = vec4(pq(nits), u.a);\n"
     "}\n";
+static const char k_hdr_fg_enc_fs[] =  // (float picture -> PQ: .z the UI white in nits; no cap, the present caps)
+    "#version 450\n"
+    "layout(set = 0, binding = 0) uniform sampler2D src;\n"
+    "layout(push_constant) uniform P { vec4 p; } pc;\n"
+    "layout(location = 0) out vec4 o;\n"
+    "const mat3 to2020 = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);\n"
+    "void main() {\n"
+    "  vec3 c = max(texelFetch(src, ivec2(gl_FragCoord.xy), 0).rgb, vec3(0.0));\n"
+    "  vec3 y = pow(clamp(to2020 * c * pc.p.z / 10000.0, 0.0, 1.0), vec3(0.1593017578125));\n"
+    "  o = vec4(pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), vec3(78.84375)), 1.0);\n"
+    "}\n";
+static const char k_hdr_fg_dec_fs[] =  // (PQ -> float picture: the exact inverse of k_hdr_fg_enc_fs)
+    "#version 450\n"
+    "layout(set = 0, binding = 0) uniform sampler2D src;\n"
+    "layout(push_constant) uniform P { vec4 p; } pc;\n"
+    "layout(location = 0) out vec4 o;\n"
+    "const mat3 to2020 = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);\n"
+    "void main() {\n"
+    "  vec3 e = pow(texelFetch(src, ivec2(gl_FragCoord.xy), 0).rgb, vec3(1.0 / 78.84375));\n"
+    "  vec3 n = 10000.0 * pow(max(e - 0.8359375, 0.0) / (18.8515625 - 18.6875 * e), vec3(1.0 / 0.1593017578125));\n"
+    "  o = vec4(inverse(to2020) * n / pc.p.z, 1.0);\n"
+    "}\n";
 
-static VkPipeline hdr_fullscreen_pipe(const char *fs, bool blend) {
+static VkPipeline hdr_fullscreen_pipe(const char *fs, bool blend, VkFormat fmt) {
     VkShaderModule vs = vk_compile_glsl(k_hdr_present_vs, STAGE_VERTEX, "hdr_present.vert");
     VkShaderModule fm = vk_compile_glsl(fs, STAGE_FRAGMENT, "hdr_present.frag");
     if (!vs || !fm) {
@@ -3528,7 +3551,7 @@ static VkPipeline hdr_fullscreen_pipe(const char *fs, bool blend) {
     VkPipelineDynamicStateCreateInfo ds = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
                                            .dynamicStateCount = 2, .pDynamicStates = dyn};
     VkPipelineRenderingCreateInfo ri = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
-                                        .colorAttachmentCount = 1, .pColorAttachmentFormats = &hdr_format};
+                                        .colorAttachmentCount = 1, .pColorAttachmentFormats = &fmt};
     VkPipelineDepthStencilStateCreateInfo dss = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     VkPipelineLayout layout = blend ? hdr_ui_layout : hdr_pq_layout;
     VkGraphicsPipelineCreateInfo gi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri, .stageCount = 2,
@@ -3545,6 +3568,8 @@ static VkPipeline hdr_fullscreen_pipe(const char *fs, bool blend) {
 static void hdr_present_release(void) {
     if (hdr_pq_pipe) vkDestroyPipeline(g_vk.dev, hdr_pq_pipe, NULL), hdr_pq_pipe = VK_NULL_HANDLE;
     if (hdr_ui_pipe) vkDestroyPipeline(g_vk.dev, hdr_ui_pipe, NULL), hdr_ui_pipe = VK_NULL_HANDLE;
+    if (hdr_fg_enc_pipe) vkDestroyPipeline(g_vk.dev, hdr_fg_enc_pipe, NULL), hdr_fg_enc_pipe = VK_NULL_HANDLE;
+    if (hdr_fg_dec_pipe) vkDestroyPipeline(g_vk.dev, hdr_fg_dec_pipe, NULL), hdr_fg_dec_pipe = VK_NULL_HANDLE;
     if (hdr_pq_layout) vkDestroyPipelineLayout(g_vk.dev, hdr_pq_layout, NULL), hdr_pq_layout = VK_NULL_HANDLE;
     if (hdr_ui_layout) vkDestroyPipelineLayout(g_vk.dev, hdr_ui_layout, NULL), hdr_ui_layout = VK_NULL_HANDLE;
     if (hdr_pres_dsl) vkDestroyDescriptorSetLayout(g_vk.dev, hdr_pres_dsl, NULL), hdr_pres_dsl = VK_NULL_HANDLE;
@@ -3576,8 +3601,8 @@ static bool hdr_present_init(void) {
     if (vkCreatePipelineLayout(g_vk.dev, &plq, NULL, &hdr_pq_layout) != VK_SUCCESS) hdr_pq_layout = VK_NULL_HANDLE;
     plu.pSetLayouts = &hdr_pres_dsl;
     if (vkCreatePipelineLayout(g_vk.dev, &plu, NULL, &hdr_ui_layout) != VK_SUCCESS) hdr_ui_layout = VK_NULL_HANDLE;
-    if (hdr_pq_layout) hdr_pq_pipe = hdr_fullscreen_pipe(k_hdr_pq_fs, false);
-    if (hdr_ui_layout) hdr_ui_pipe = hdr_fullscreen_pipe(k_hdr_ui_fs, true);
+    if (hdr_pq_layout) hdr_pq_pipe = hdr_fullscreen_pipe(k_hdr_pq_fs, false, hdr_format);
+    if (hdr_ui_layout) hdr_ui_pipe = hdr_fullscreen_pipe(k_hdr_ui_fs, true, hdr_format);
     if (!hdr_pq_pipe || !hdr_ui_pipe) {
         LOG("[vk] HDR present passes unavailable; the picture goes out unconverted\n");
         hdr_present_release();
@@ -3585,6 +3610,22 @@ static bool hdr_present_init(void) {
     }
     hdr_pres_fmt = hdr_format;
     return true;
+}
+
+// One full-screen draw of the HDR passes: view (in the layout given) through the sampler, nits as the push constants
+static void hdr_pass_draw(VkCommandBuffer cb, VkPipeline p, VkPipelineLayout l, VkImageView view, VkImageLayout lay,
+                          const float nits[4]) {
+    VkDescriptorSet ds = vk_alloc_set(hdr_pres_dsl);
+    VkDescriptorImageInfo ii = {hdr_pres_sampler, view, lay};
+    VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0,
+                              .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                              .pImageInfo = &ii};
+    rec_UpdateDescriptorSets(1, &w);
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    vk_dyn_forget();
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, l, 0, 1, &ds, 0, NULL);
+    rec_CmdPushConstants(cb, l, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, nits);
+    rec_CmdDraw(cb, 3, 1, 0, 0);
 }
 
 // After the game's frame, the float picture in hdr_game_images[i] into the HDR10 swapchain. menu: g_vk.sc_images[i]
@@ -3614,32 +3655,41 @@ static void hdr_game_write(VkCommandBuffer cb, uint32_t i, bool menu) {
     nits[3] = nits[0];  // the display peak is the final cap for every element: scene, flashes, particles, menu
     static int logged;
     if (!logged++) LOG("[hdr] present: paper white %.0f nits, peak %.0f nits (final cap)\n", nits[2], nits[0]);
-    VkDescriptorSet ds = vk_alloc_set(hdr_pres_dsl);
-    VkDescriptorImageInfo ii = {hdr_pres_sampler, hdr_game_views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0,
-                              .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                              .pImageInfo = &ii};
-    rec_UpdateDescriptorSets(1, &w);
-    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hdr_pq_pipe);
-    vk_dyn_forget();
-    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hdr_pq_layout, 0, 1, &ds, 0, NULL);
-    rec_CmdPushConstants(cb, hdr_pq_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof nits, nits);
-    rec_CmdDraw(cb, 3, 1, 0, 0);
-    if (menu) {
-        ds = vk_alloc_set(hdr_pres_dsl);
-        VkDescriptorImageInfo mi = {hdr_pres_sampler, g_vk.sc_views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkWriteDescriptorSet mw = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0,
-                                   .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                   .pImageInfo = &mi};
-        rec_UpdateDescriptorSets(1, &mw);
-        rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hdr_ui_pipe);
-        rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hdr_ui_layout, 0, 1, &ds, 0, NULL);
-        rec_CmdPushConstants(cb, hdr_ui_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof nits, nits);
-        rec_CmdDraw(cb, 3, 1, 0, 0);
-    }
+    hdr_pass_draw(cb, hdr_pq_pipe, hdr_pq_layout, hdr_game_views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, nits);
+    if (menu) hdr_pass_draw(cb, hdr_ui_pipe, hdr_ui_layout, g_vk.sc_views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, nits);
     rec_CmdEndRendering(cb);
     vk_dyn_forget();
     image_barrier(cb, hdr_sc_images[i], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+}
+
+// Frame generation with HDR (exec.c vk_fg_generate): the game's float picture (linear, 1.0 the UI white) into an
+// A2B10G10R10 image in PQ, as HDR10 carries it, and the frames made back to float (decode). src and dst the same
+// size, both in VK_IMAGE_LAYOUT_GENERAL. false: the passes are unavailable.
+bool vk_hdr_pq_pass(VkCommandBuffer cb, VkImageView src, VkImageView dst, uint32_t w, uint32_t h, bool decode) {
+    if (!hdr_present_init()) return false;
+    const char *fs = decode ? k_hdr_fg_dec_fs : k_hdr_fg_enc_fs;
+    VkFormat fmt = decode ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+    VkPipeline *pipe = decode ? &hdr_fg_dec_pipe : &hdr_fg_enc_pipe;
+    if (!*pipe) *pipe = hdr_fullscreen_pipe(fs, false, fmt);
+    if (!*pipe) return false;
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dst,
+                                    .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                    .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkExtent2D ext = {w, h};
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, ext}, .layerCount = 1,
+                          .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    rec_CmdBeginRendering(cb, &ri);
+    VkViewport vp = {0, 0, (float)w, (float)h, 0, 1};
+    VkRect2D sc = {{0, 0}, ext};
+    rec_CmdSetViewport(cb, 0, 1, &vp);
+    rec_CmdSetScissor(cb, 0, 1, &sc);
+    float nits[4];
+    vk_hdr_nits(&nits[0], &nits[1], &nits[2]);
+    nits[3] = 0;
+    hdr_pass_draw(cb, *pipe, hdr_pq_layout, src, VK_IMAGE_LAYOUT_GENERAL, nits);
+    rec_CmdEndRendering(cb);
+    vk_dyn_forget();
+    return true;
 }
 
 uint64_t g_present_split[6];  // (VK_PROF) acquire, end pass, draw + menu, submit, present, slot wait
@@ -4300,19 +4350,13 @@ static void present_locked(NvnTexture *t, uint64_t rid) {
     if (!held && boot_splash_active()) boot_splash_close();  // (the game's own frames from here on)
     // HDR: the game copied its float 10-bit image (linear, HUD included) into the 8-bit image it presents (hdr.c). Use
     // the float source instead, so the picture keeps the tonemap's highlights. The boot picture is SDR and has its own
-    // 8-bit pipeline, so HDR waits until it is gone. With frame generation on, the 8-bit image is presented in HDR10
-    // instead, in play and in the menus alike: the generated frames are 8-bit copies, and the game's frames between
-    // them must look the same (the float picture needs frame generation off).
+    // 8-bit pipeline, so HDR waits until it is gone. With frame generation on, it is made from the float picture too
+    // (exec.c vk_fg_generate).
     VkImage hsrc = VK_NULL_HANDLE;
     VkFormat hfmt = VK_FORMAT_UNDEFINED;
     uint32_t hw = 0, hh = 0;
-    bool fg_chosen = fg_mode() != 0;
-    if (g_hdr && fg_chosen) {
-        static int told;
-        if (!told++) LOG("[fg] HDR10 output with frame generation: the 8-bit picture is presented (as SDR's)\n");
-    }
-    bool hdr_src = g_hdr && !held && !fg_chosen && vk_hdr_source(b->image, &hsrc, &hfmt, &hw, &hh);
-    if (!hdr_src && g_hdr && !held && !fg_chosen && b->hdr_upgraded) {  // (a game that presents its float image directly)
+    bool hdr_src = g_hdr && !held && vk_hdr_source(b->image, &hsrc, &hfmt, &hw, &hh);
+    if (!hdr_src && g_hdr && !held && b->hdr_upgraded) {  // (a game that presents its float image directly)
         hdr_src = true;
         hsrc = b->image, hfmt = b->format, hw = b->width, hh = b->height;
     }
@@ -4334,14 +4378,13 @@ static void present_locked(NvnTexture *t, uint64_t rid) {
     if (hdr_src) {
         hdr_missing = 0;
         if (!hdr_found_told++) LOG("[hdr] presenting the game's float picture (HDR)\n");
-    } else if (g_hdr && !held && !fg_chosen && ++hdr_missing == 10) {
+    } else if (g_hdr && !held && ++hdr_missing == 10) {
         LOG("[hdr] HDR10 output, but the game's float picture was not found (the 8-bit copy is shown)\n");
     }
-    // Frame generation: the frames between the last one and this (exec.c vk_fg_generate), presented first. Their
-    // copies are 8-bit and would clip the HDR picture, so none while the game's float picture is presented (above).
+    // Frame generation: the frames between the last one and this (exec.c vk_fg_generate), presented first.
     TexBackend *gens[3];
     int ngen;
-    { SW_ZONE("present/frame_gen"); ngen = (held || hdr_src) ? 0 : vk_fg_generate(t, b, gens); }
+    { SW_ZONE("present/frame_gen"); ngen = held ? 0 : vk_fg_generate(t, src, gens); }
     {   // (measuring) SAVAGEWIND_FG_TEST=1: the frames made, not presented
         static int test = -1;
         if (test < 0) test = getenv("SAVAGEWIND_FG_TEST") ? atoi(getenv("SAVAGEWIND_FG_TEST")) : 0;
@@ -4354,7 +4397,7 @@ static void present_locked(NvnTexture *t, uint64_t rid) {
     if (hdr_src && !vk_frame_hdr()) {  // (HDR was turned off while the swapchain was remade)
         hdr_src = false;
         src = b;
-        ngen = 0;  // (the generated frames' path was skipped above for HDR)
+        ngen = 0;  // (the generated frames are float: for the HDR picture)
     }
     uint64_t nd = SDL_GetTicksNS() - t0;
     if (nd > 30000000) {
@@ -4394,7 +4437,10 @@ static void present_locked(NvnTexture *t, uint64_t rid) {
         // the generated frames, as the game's are (crop, anti-aliasing, menu), then this one: spaced evenly over a frame
         for (int k = 0; k < ngen; k++) {
             vk_present_draw(cb, gens[k], (float)vx, (float)vy, (float)vw, (float)vh, pv);
-            if (menu_render_needed()) rec_drain();  // (ImGui records into cb itself, and may upload its fonts on the queue)
+            if (menu_render_needed()) {
+                rec_drain();  // (ImGui records into cb itself, and may upload its fonts on the queue)
+                if (hdr_src) frame_menu_begin(cb);  // (as the game's frame below: the float picture is not the menu's target)
+            }
             menu_render((void *)cb, g_vk.sc_extent.width, g_vk.sc_extent.height);
             // SAVAGEWIND_FG_SHOT_AT=<frame>,... (counted as SAVAGEWIND_SHOT_AT): the window at two presents in a row
             // from there, each generated frame and the game's after it -> build/frames/window_N_<0|1>_<gen|real>.png
@@ -4425,7 +4471,7 @@ static void present_locked(NvnTexture *t, uint64_t rid) {
             frame_kind = PRES_AFTER_GEN, frame_pos = ngen, frame_n = ngen;  // (the next generated frame, or the game's)
             gen_frames++;
             perfmon_generated_frame();
-            if (!vk_frame_begin(black)) { renderer_submit(); goto presented; }
+            if (!frame_begin(black, hdr_src)) { renderer_submit(); goto presented; }
             cb = vk_cmd();
         }
         { SW_ZONE("present/draw"); vk_present_draw(cb, src, (float)vx, (float)vy, (float)vw, (float)vh, pv); }
