@@ -75,9 +75,11 @@ bool perfmon_position(float out[3]) {
 }
 
 // ------------------------------------------------------------------ frames
+// A second of presents at the 360 fps ceiling needs more samples than the 120 points in the graph.
+enum { FRAME_WINDOW = 512 };
 static uint64_t g_last_frame_ns;
-static float g_ring[PERF_HISTORY];
-static uint64_t g_ring_at[PERF_HISTORY];  // when each frame ended
+static float g_ring[FRAME_WINDOW];
+static uint64_t g_ring_at[FRAME_WINDOW];  // when each frame ended
 static int g_ring_n, g_ring_pos;
 
 void perfmon_frame(void) {
@@ -86,8 +88,8 @@ void perfmon_frame(void) {
     if (g_last_frame_ns) {
         g_ring[g_ring_pos] = (float)((now - g_last_frame_ns) / 1e6);
         g_ring_at[g_ring_pos] = now;
-        g_ring_pos = (g_ring_pos + 1) % PERF_HISTORY;
-        if (g_ring_n < PERF_HISTORY) g_ring_n++;
+        g_ring_pos = (g_ring_pos + 1) % FRAME_WINDOW;
+        if (g_ring_n < FRAME_WINDOW) g_ring_n++;
     }
     g_last_frame_ns = now;
     pthread_mutex_unlock(&g_lock);
@@ -111,7 +113,7 @@ static void frames_summary(PerfStats *s) {  // (lock held)
     double sum = 0, mx = 0;
     int n = 0;
     for (int i = 0; i < g_ring_n; i++) {
-        int k = (g_ring_pos - 1 - i + PERF_HISTORY) % PERF_HISTORY;
+        int k = (g_ring_pos - 1 - i + FRAME_WINDOW) % FRAME_WINDOW;
         if (now - g_ring_at[k] > 1000000000ull) break;  // the last second
         sum += g_ring[k];
         if (g_ring[k] > mx) mx = g_ring[k];
@@ -122,7 +124,7 @@ static void frames_summary(PerfStats *s) {  // (lock held)
     s->frame_ms_max = (float)mx;
     for (int i = 0; i < PERF_HISTORY; i++) {  // oldest first; frames not seen yet read 0
         int age = PERF_HISTORY - 1 - i;
-        s->frame_ms[i] = age < g_ring_n ? g_ring[(g_ring_pos - 1 - age + 2 * PERF_HISTORY) % PERF_HISTORY] : 0;
+        s->frame_ms[i] = age < g_ring_n ? g_ring[(g_ring_pos - 1 - age + FRAME_WINDOW) % FRAME_WINDOW] : 0;
     }
 }
 
