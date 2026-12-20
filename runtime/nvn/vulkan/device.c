@@ -733,6 +733,10 @@ static void add_features(VkBaseOutStructure *ours, VkBaseOutStructure *theirs, c
     }
 }
 
+#ifdef __linux__
+static void vk_exit_first(void);  // (exit_save_locked's comment)
+#endif
+
 static void create_device(void) {
 #ifdef _WIN32
     VkPhysicalDeviceIDProperties id = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
@@ -1497,6 +1501,12 @@ static void create_device(void) {
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f, .queueCreateInfoCount = 1,
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VK_CHECK(vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev));
+#ifdef __linux__
+    {  // (after the instance's layers loaded: this exit handler runs before their teardown, #1808)
+        static bool first_hooked;
+        if (!first_hooked) first_hooked = true, atexit(vk_exit_first);
+    }
+#endif
     g_vk.scalar_block = f12_have.scalarBlockLayout;  // (WANT above turned it on where the device has it)
     free(ep);  // (read up to here: extended dynamic state and the FSR 4 checks above, #488)
     vk13_load();
@@ -4449,13 +4459,34 @@ static void exit_quiet_locked(bool ngx) {
     if (ngx) vk_dlss_shutdown();  // (once: it does nothing after)
 }
 
+// (exit, GPU lock held, after exit_quiet_locked) the pipeline cache and lists written, once. vkGetPipelineCacheData
+// goes through every layer, and on Linux a layer's own teardown runs in exit()'s handler list like NGX's above: Steam's
+// fossilize layer, loaded with the instance after quick_exit_handler was registered, was torn down first and aborted
+// the exit when the cache was saved from there (#1808, launched from Steam). The quit path saves before exit() now,
+// and so does device.c's own exit handler registered after the device (vk_exit_first), before any layer's teardown.
+static void exit_save_locked(void) {
+    static bool saved;
+    if (saved) return;
+    saved = true;
+    vk_pipeline_cache_save();
+    extern void vk_pso_flush(void);
+    vk_pso_flush();
+    extern void vk_keylog_flush(void);
+    vk_keylog_flush();
+}
+
 void vk_exit_quiet(void) {
     vk_close_gate();
     if (!g_vk.dev) return;
     gpu_lock();
     exit_quiet_locked(true);
+    exit_save_locked();
     gpu_unlock();
 }
+
+#ifdef __linux__
+static void vk_exit_first(void) { vk_exit_quiet(); }  // (registered once the device is made: see exit_save_locked)
+#endif
 
 static void quick_exit_handler(void) {
     static int trace = -1;
@@ -4471,11 +4502,7 @@ static void quick_exit_handler(void) {
         exit_quiet_locked(true);
 #endif
         if (trace) LOG("[vk] exit: saving the pipeline cache\n");
-        vk_pipeline_cache_save();
-        extern void vk_pso_flush(void);
-        vk_pso_flush();
-        extern void vk_keylog_flush(void);
-        vk_keylog_flush();
+        exit_save_locked();  // (nothing when the quit path or vk_exit_first saved already)
         gpu_unlock();
     }
     if (trace) LOG("[vk] exit: terminating\n");
