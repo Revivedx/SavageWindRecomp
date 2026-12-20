@@ -304,6 +304,7 @@ static bool compiler_crashed(const char *path, char *first, size_t n) {
 typedef struct {
     char src[1100], obj[1100], log[1100];
     unsigned long long bytes;
+    bool no_promotion;  // (compiled with GAMELIB_NOPROMO too)
 } Unit;
 
 typedef struct {
@@ -322,6 +323,16 @@ static void add_unit(Units *us, const char *src, const char *work, const char *s
     snprintf(u->log, sizeof u->log, "%s" SEP "%s.log", work, stem);
     struct stat st;
     u->bytes = stat(src, &st) == 0 ? (unsigned long long)st.st_size : 0;
+    // A file that starts with tools/gen.py's NO_PROMOTION line: a function LLVM's LICM promotion would take many
+    // minutes on (#1771), compiled without it
+    char head[64] = "";
+    FILE *f = fopen(src, "rb");
+    if (f) {
+        if (!fgets(head, sizeof head, f)) head[0] = 0;
+        fclose(f);
+    }
+    u->no_promotion = !strncmp(head, "// swgen: no-licm-promotion", 27);
+    if (u->no_promotion) LOG("[gamebuild] %s.c: without LICM promotion (a huge all-instruction fallback)\n", stem);
 }
 
 // The flags the game code is built with: this CPU's target's (gamelib.h; part of its id). zig cc reads -march=<cpu>
@@ -427,9 +438,15 @@ static void gc_note(uint64_t key) {
     gc_used[gc_nused++] = key;
 }
 
+static uint64_t gc_key(const Unit *u) {  // (its C, and the flags only it is compiled with)
+    uint64_t key = gc_seed ? gc_hash_file(gc_seed, u->src) : 0;
+    if (key && u->no_promotion) key = gc_hash_bytes(key, GAMELIB_NOPROMO, strlen(GAMELIB_NOPROMO)) | 1;
+    return key;
+}
+
 // A piece compiled before: its object put in place, true
 static bool gc_take(const Unit *u) {
-    uint64_t key = gc_seed ? gc_hash_file(gc_seed, u->src) : 0;
+    uint64_t key = gc_key(u);
     char p[1200];
     gc_path(key, p, sizeof p);
     if (!key || !gc_copy(p, u->obj)) return false;
@@ -439,7 +456,7 @@ static bool gc_take(const Unit *u) {
 }
 
 static void gc_store(const Unit *u) {
-    uint64_t key = gc_seed ? gc_hash_file(gc_seed, u->src) : 0;
+    uint64_t key = gc_key(u);
     char p[1200], tmp[1300];
     gc_path(key, p, sizeof p);
     snprintf(tmp, sizeof tmp, "%s.tmp", p);  // (then renamed: a build stopped midway leaves no half piece behind)
@@ -481,6 +498,7 @@ static PlatProc start_compile(const Tools *t, const Unit *u) {
     Args a = {0};
     compiler(&a, t);
     add_cflags(&a, t);
+    if (u->no_promotion) add_split(&a, GAMELIB_NOPROMO);
     char inc[1200];
     snprintf(inc, sizeof inc, "-I%s", t->inc);
     add(&a, inc);

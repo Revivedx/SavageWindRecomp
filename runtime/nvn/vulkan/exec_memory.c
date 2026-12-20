@@ -705,6 +705,22 @@ void backend_heap_set(uint64_t size) {
 void backend_heap_set(uint64_t size) { (void)size; }
 #endif
 
+static uint64_t gmem_want(void) {
+    uint64_t want = (kernel_heap_size() + 0xFFFF) & ~0xFFFFull;
+    return want > HEAP_MAX ? HEAP_MAX : want;
+}
+
+#ifdef _WIN32
+// The whole heap is imported as the game makes it (its one SetHeapSize a boot, kernel.c), before it has the address: an
+// import on Windows loses what is written to the first byte of a page at that moment (1094 of 2000 in a test program, RTX 3060), and
+// the first draw, where it was until now, comes with the game's threads at work. If it can't be, gmem_info tries then.
+void backend_heap_committed(void) {
+    if (getenv("SAVAGEWIND_VK_NO_GMEM") || plat_guest_sparse_heap_enabled()) return;
+    vk_wait_ready();
+    if (g_vk.host_import && !gmem_buf) (void)gmem_import(gmem_want());
+}
+#endif
+
 // Intel's Xe-architecture GPUs (Arc, and the integrated ones Mesa names by codename: Meteor Lake, Arrow Lake, Lunar
 // Lake, Alchemist, Battlemage). Only on them, for now, does a missing guest heap take the path without it (gmem_none,
 // #1375: an Arc 140T on Mesa's xe driver, whose heap import failed); SAVAGEWIND_VK_NO_GMEM=1 takes it anywhere (tests).
@@ -718,8 +734,7 @@ static bool gpu_intel_arc(void) {
 VkDescriptorBufferInfo gmem_info(void) {
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL || !g_vk.host_import;
-    uint64_t want = (kernel_heap_size() + 0xFFFF) & ~0xFFFFull;
-    if (want > HEAP_MAX) want = HEAP_MAX;
+    uint64_t want = gmem_want();
     if (!off && !gmem_mapped) {
 #ifdef _WIN32
         if (plat_guest_sparse_heap_enabled()) {
@@ -1384,6 +1399,14 @@ static uint64_t hc_soft_join(size_t w, uint64_t need, int *hashes) {
 static uint64_t hc_base(int c) { return (uint64_t)c << hc_shift; }
 static uint64_t hc_chunk_size(int c) { uint64_t b = hc_base(c); return hc_nch == 1 ? hc_size : (hc_size - b < (1ull << hc_shift) ? hc_size - b : 1ull << hc_shift); }
 static bool hc_live(int c) { return atomic_load_explicit(&hc_ch[c].state, memory_order_relaxed) == HC_LIVE; }
+
+// (device.c's [perf] line) the copy in chunks: the chunks held in video memory now, all the heap spans, and those let go
+// so far for room (all 0 when the copy is one buffer or off)
+void vk_heap_copy_chunks(int *held, int *all, int *dropped) {
+    int n = 0, nch = hc_state == 2 ? hc_nch : 0;
+    for (int c = 0; c < nch; c++) n += hc_live(c);
+    *held = n, *all = nch, *dropped = (int)hc_dropped_total;
+}
 
 // Whether any page of [lo, hi) holds geometry the copy mirrors: its write-watch flags are the copy's to reset, not a
 // texture's (textures.c)

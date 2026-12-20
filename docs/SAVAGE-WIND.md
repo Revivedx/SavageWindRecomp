@@ -416,8 +416,9 @@ Pendiente:
      asignaciones del mando no son las de fábrica. Formas trazadas con SDF; rótulos en Fira Sans (OFL, ya incluida).
      Ajuste `button_icons` (Controles > Iconos de botones: Automático, Teclado, Xbox, PlayStation, Nintendo);
      Automático sigue al último dispositivo usado (tecla, botón o giro del ratón, o botón / stick del mando) y la
-     hoja se vuelve a subir al cambiar (`glyphs_generation`). `SAVAGEWIND_GLYPH_DUMP=1` guarda cada hoja subida en
-     `build/glyph_sheet_<n>.pgm`.
+     hoja se vuelve a subir al cambiar (`glyphs_generation`); Teclado o un mando elegido se quedan siempre, se use lo
+     que se use (el trackpad del Steam Deck llega como ratón, #1770). `SAVAGEWIND_GLYPH_DUMP=1` guarda cada hoja
+     subida en `build/glyph_sheet_<n>.pgm`.
      Pendiente (2026-10-22, visto por el usuario jugando con teclado y ratón): el aviso de acción del HUD (el rombo
      de cuatro botones con "A Take" al recoger un objeto) sigue mostrando los botones de Switch. Ese rombo no sale de
      `External_00.bffnt`: lo más probable es que sea una imagen del layout del HUD (bflim), que `glyphs.c` no cubre.
@@ -1720,6 +1721,12 @@ archivos y sonido incluidos) y no se soltaba nunca: 2106 MiB de los 3937 que una
 Windows, y al cuarto de hora Windows retiraba la GPU (#1644). Con la memoria de vídeo por encima del 85 % del presupuesto
 se sueltan primero las ventanas sin usar en 600 frames (`vk_gmem_sparse_trim`), antes que ninguna textura, y se vuelven a
 importar al usarse. Si una importación falla, los vértices, índices y constantes de esa lista se copian.
+
+El heap entero, en los demás PC con Windows, se importa en `SetHeapSize` (`backend_heap_committed`), con la memoria
+confirmada y antes de que el juego tenga su dirección: nadie puede estar escribiendo en él, y la importación no pierde
+nada: en Windows, una importación pierde lo que otro hilo escribe en el primer byte de una página en ese momento
+(1094 de 2000 importaciones en un programa de prueba, RTX 3060). Hasta la 0.7.1 era en el primer dibujo, con los hilos del juego ya en marcha. Si falla, se intenta otra
+vez en el primer dibujo, como antes.
 
 La prioridad Vulkan de memoria es independiente del heap sparse y está desactivada por defecto. Para probar la
 política de prioridad del driver en imágenes y en el heap denso importado, iniciar con

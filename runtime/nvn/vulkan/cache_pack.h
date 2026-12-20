@@ -14,4 +14,8 @@ CachePack *cache_pack_open(const char *dir);
 bool cache_pack_has(CachePack *p, uint64_t id);
 uint8_t *cache_pack_get(CachePack *p, uint64_t id, size_t *n);  // malloc'd; NULL: not there, or damaged (then forgotten)
 bool cache_pack_put(CachePack *p, uint64_t id, const void *data, size_t n);  // (an id again: the last one counts)
+// The pack.bin of folder dir read whole, in file order, so that the system's file cache has it: the bytes read
+// (shaders.c; by folder, without opening the pack, so the process's own one stays its only writer)
+uint64_t cache_pack_read_ahead(const char *dir);
+bool cache_pack_on_hard_drive(const char *dir);  // (a seek penalty: what the read ahead is for)
 void cache_pack_close(CachePack *p);  // (tests: the game leaves it open)

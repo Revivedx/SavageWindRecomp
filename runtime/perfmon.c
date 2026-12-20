@@ -475,6 +475,26 @@ static float thermal_zone_c(void) {
     return best;
 }
 
+// The cores' clock now, as Task Manager's "Speed": their rated frequency times "% Processor Performance" (over 100
+// while they boost, under it while a power or heat limit holds them back). -1 when the counters aren't there.
+static struct { bool tried, ok; PDH_HQUERY q; PDH_HCOUNTER freq, perf; } cc;
+static float cpu_clock_mhz(void) {
+    if (!cc.tried) {
+        cc.tried = true;
+        cc.ok = PdhOpenQueryA(NULL, 0, &cc.q) == ERROR_SUCCESS &&
+                PdhAddEnglishCounterA(cc.q, "\\Processor Information(_Total)\\Processor Frequency", 0, &cc.freq) == ERROR_SUCCESS &&
+                PdhAddEnglishCounterA(cc.q, "\\Processor Information(_Total)\\% Processor Performance", 0, &cc.perf) == ERROR_SUCCESS;
+        if (cc.ok) PdhCollectQueryData(cc.q);  // (prime: the performance is a rate, read from the next sample on)
+    }
+    PDH_FMT_COUNTERVALUE f, p;
+    if (!cc.ok || PdhCollectQueryData(cc.q) != ERROR_SUCCESS ||
+        PdhGetFormattedCounterValue(cc.freq, PDH_FMT_DOUBLE, NULL, &f) != ERROR_SUCCESS ||
+        PdhGetFormattedCounterValue(cc.perf, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, NULL, &p) != ERROR_SUCCESS)
+        return -1;
+    double mhz = f.doubleValue * p.doubleValue / 100.0;
+    return mhz > 0 ? (float)mhz : -1;
+}
+
 static void platform_sample(PerfStats *s, double dt) {
     static uint64_t p_idle, p_kern, p_user, p_proc;
     FILETIME idle, kern, user, cr, ex, pk, pu;
@@ -497,6 +517,7 @@ static void platform_sample(PerfStats *s, double dt) {
     if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc)) s->ram_game_mb = (float)(pmc.WorkingSetSize >> 20);
     s->cpu_temp_c = thermal_zone_c();
     s->cpu_temp_source = "ACPI thermal zone";
+    s->cpu_clock_mhz = cpu_clock_mhz();
 }
 #else
 static float read_float_file(const char *path) {
@@ -779,7 +800,7 @@ static void *sampler(void *arg) {
     (void)arg;
     PerfStats s;
     memset(&s, 0, sizeof s);
-    s.cpu_temp_c = s.gpu_pct = s.gpu_temp_c = s.gpu_power_w = s.gpu_clock_mhz = s.vram_used_mb = s.vram_total_mb = -1;
+    s.cpu_temp_c = s.cpu_clock_mhz = s.gpu_pct = s.gpu_temp_c = s.gpu_power_w = s.gpu_clock_mhz = s.vram_used_mb = s.vram_total_mb = -1;
     cpu_name(s.cpu_name, sizeof s.cpu_name);
     uint64_t last = plat_now_ns();
     for (;;) {
@@ -835,7 +856,7 @@ void perfmon_snapshot(PerfStats *out) {
     static bool started;
     if (!started) {
         started = true;
-        g_stats.cpu_temp_c = g_stats.gpu_pct = g_stats.gpu_temp_c = g_stats.gpu_power_w = -1;
+        g_stats.cpu_temp_c = g_stats.cpu_clock_mhz = g_stats.gpu_pct = g_stats.gpu_temp_c = g_stats.gpu_power_w = -1;
         g_stats.gpu_clock_mhz = g_stats.vram_used_mb = g_stats.vram_total_mb = -1;
         pthread_t th;
         pthread_create(&th, NULL, sampler, NULL);

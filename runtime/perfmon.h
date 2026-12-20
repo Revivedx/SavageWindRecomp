@@ -19,6 +19,7 @@ typedef struct {
     char cpu_name[64];
     float cpu_total_pct, cpu_game_pct, cpu_temp_c;
     const char *cpu_temp_source;  // where the temperature comes from ("k10temp", "ACPI thermal zone", ...)
+    float cpu_clock_mhz;          // the cores' clock now, as Task Manager's "Speed" (Windows only; -1 elsewhere)
     // memory, MB
     float ram_used_mb, ram_total_mb, ram_game_mb;
     // GPU (NVIDIA through NVML, AMD through sysfs on Linux)

@@ -6,12 +6,6 @@
 #include "../language.h"
 #include "../vibration.h"
 
-static uint32_t new_event_handle(void) {
-    uint32_t w, r;
-    kernel_create_event_pair(&w, &r);
-    return r;
-}
-
 // ------------------------------------------------------------------ hid
 KSharedMem *g_hid_shmem;
 static uint32_t hid_shmem_handle;
@@ -33,7 +27,7 @@ SERVICE("hid", hid) {
     (void)s;
     switch (req->cmd) {
     case 0: ipc_return_object(resp, service_new("IAppletResource", applet_resource, NULL)); break;
-    case 40: case 106: resp->copy_handles[resp->ncopy++] = new_event_handle(); break;
+    case 40: case 106: resp->copy_handles[resp->ncopy++] = kernel_create_event(NULL); break;
     case 101: OUT(uint32_t, 0) = 0x1F; resp_size(resp, 4); break;  // GetSupportedNpadStyleSet
     case 121: OUT(int64_t, 0) = 0; resp_size(resp, 8); break;      // GetNpadJoyHoldType
     case 129: OUT(int64_t, 0) = 0; resp_size(resp, 8); break;      // GetNpadHandheldActivationMode

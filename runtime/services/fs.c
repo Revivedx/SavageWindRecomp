@@ -933,7 +933,9 @@ static void inventory_layout_from_overlay(const char *host) {
 // its alignment) and the pack is served from memory; the archive's ResourceSizeTable entry grows with it.
 // SAVAGEWIND_NO_HUD_LETTERS=1: the game's letters.
 
-#define HUD_ICON_SCALE 1.5f
+// (the size each dim icon is drawn at, from the letter's: at 1.5 the wide keys, Space and Shift, reached into the lit
+// button's circle, #1799)
+#define HUD_ICON_SCALE 1.25f
 
 // One layout (FLYT, little-endian, a single font), patched into out (room for n + 64 bytes); returns its size or 0
 static size_t hud_letters_flyt(const uint8_t *b, size_t n, uint8_t *out, int which, const int pos[4], int *panes) {
@@ -1630,18 +1632,24 @@ static void font_widths_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
             font_pack_note(host);
     }
     if (getenv("SAVAGEWIND_NO_HUD_LETTERS")) return;
-    int done = 0, nf = 0;
+    int done = 0, nf = 0, mods = 0;
     for (int k = 0; k < R->rom_nfiles && nf < 8; k++) {
         const char *p = R->rom_files[k].path;
         size_t pl = strlen(p);
         if (strncmp(p, "Font/Font_", 10) || pl < 7 || strcmp(p + pl - 7, ".sbfarc")) continue;
         char host[1200];
-        if (mods_find_file(R->ov_sub, p, host, sizeof host, NULL, 0)) continue;  // (a mod's own font: left as it is)
-        size_t zn = R->rom_files[k].size, an = 0, outn = 0;
-        if (zn < 16 || zn > (64u << 20)) continue;
+        // (a mod's own font, a translation's: its copy gets the widths. Left as it was, the dim B and Y were drawn from
+        // those cells' own places, off centre and over the A, #1799)
+        bool mod = mods_find_file(R->ov_sub, p, host, sizeof host, NULL, 0);
+        FILE *hf = mod ? fopen(host, "rb") : NULL;
+        long hn = hf && !fseek(hf, 0, SEEK_END) ? ftell(hf) : -1;
+        size_t zn = mod ? (hn > 0 ? (size_t)hn : 0) : R->rom_files[k].size, an = 0, outn = 0;
+        if (zn < 16 || zn > (64u << 20)) { if (hf) fclose(hf); continue; }
         uint8_t *z = malloc(zn), *arc = NULL, *out = NULL;
-        if (z && romfs_image_pread(R->img, z, zn, R->rom_files[k].off) == (ssize_t)zn && !memcmp(z, "Yaz0", 4))
-            arc = yaz0_unpack(z, zn, &an);
+        bool got = z && (mod ? !fseek(hf, 0, SEEK_SET) && fread(z, 1, zn, hf) == zn
+                             : romfs_image_pread(R->img, z, zn, R->rom_files[k].off) == (ssize_t)zn);
+        if (hf) fclose(hf);
+        if (got && !memcmp(z, "Yaz0", 4)) arc = yaz0_unpack(z, zn, &an);
         uint32_t doff, s, e;
         bool changed = false;
         if (arc && sarc_find(arc, an, "External_00.bffnt", &doff, &s, &e) >= 0 && e > s && doff + e <= an) {
@@ -1674,11 +1682,11 @@ static void font_widths_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
             if (R->ov_n == R->ov_cap) { R->ov_cap = R->ov_cap ? R->ov_cap * 2 : 256; R->ov = realloc(R->ov, sizeof *R->ov * R->ov_cap); }
             R->ov[R->ov_n++] = (Overlay){R->ov_end, size, NULL, -1, out};
             R->ov_end = (R->ov_end + size + 0xF) & ~0xFull;
-            done++;
+            done++, mods += mod;
         }
         free(z), free(arc);
     }
-    if (nf || done) LOG("[fs] HUD letters: %d font archive(s) with the letters' widths\n", done);
+    if (nf || done) LOG("[fs] HUD letters: %d font archive(s) with the letters' widths (%d of them a mod's)\n", done, mods);
 }
 
 // (Savage Wind+) Video > Haze: the air's haze. BOTW's outdoor haze is its atmospheric scattering, set per climate in

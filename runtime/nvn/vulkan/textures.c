@@ -13,6 +13,7 @@
 
 #include "../../benchopt.h"
 #include "vk.h"
+#include "fsr_api.h"
 #include "vram.h"
 #include "../../prof.h"
 #include "record.h"
@@ -392,7 +393,7 @@ void vk_collect_dead(void) {
     for (int i = 0; i < ndead; i++) {
         if (dead[i].seq > done) { dead[k++] = dead[i]; continue; }
         if (dead[i].view) vkDestroyImageView(g_vk.dev, dead[i].view, NULL);
-        else vmaDestroyImage(g_vk.vma, dead[i].img, dead[i].mem);
+        else fsr_api_image_gone(dead[i].img), vmaDestroyImage(g_vk.vma, dead[i].img, dead[i].mem);  // (#1798: before its handle can be another's)
     }
     ndead = k;
     vk_gmem_sparse_collect();
@@ -2469,7 +2470,7 @@ static void evict_idle_images(void) {
         idle_remove(b);
         images_remove(b);
         if (b->image) vk_hdr_image_gone(b->image);  // (a present record may still name it)
-        if (b->image) vmaDestroyImage(g_vk.vma, b->image, b->mem);
+        if (b->image) fsr_api_image_gone(b->image), vmaDestroyImage(g_vk.vma, b->image, b->mem);
         pending_drop(b);
         free(b);
     }

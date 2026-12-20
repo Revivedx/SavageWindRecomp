@@ -1079,6 +1079,8 @@ static void tab_display(void) {
                        "16:9."))
             g_settings.wide_view = wv;
     }
+    opt_toggle("Cutscenes at 16:9", &g_settings.cutscenes_16_9, false,
+               "Keeps in-engine cutscenes at 16:9 with bars instead of filling wider or taller screens.");
     {   // Field of view (runtime/nvn/output_scale.c rt_persp)
         static const int fov[] = FOV_CHOICES;
         enum { NV = sizeof fov / sizeof fov[0] };
@@ -1694,8 +1696,13 @@ static void tab_display(void) {
     opt_int("Bloom", &g_settings.bloom, 0, 200, 10, 100, "%d%%", "How much glow around bright objects is kept. 100% is the game's own bloom; above it, stronger; 0% removes it.");
     opt_toggle("Depth of field", &g_settings.depth_of_field, true, "The game blurs the far distance a little. Off: sharp "
                "out to the horizon, a little faster.");
+    opt_toggle("Map zoom blur", &g_settings.map_zoom_blur, true,
+               "Blurs the map for a moment when it opens and after each zoom. Off: sharp straight away.");
     opt_toggle("Ambient occlusion", &g_settings.ambient_occlusion, true, "Soft contact shadows in corners and foliage. "
                "Off: cleaner image, a little faster.");
+    opt_toggle("Finer ambient occlusion", &g_settings.finer_ao, false,
+               "Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows "
+               "in corners, under grass and around objects.");
     {   // Sun contact shadows (vulkan/contact.c): percent strength; the ini takes any value, the row the nearest of three
         static const char *const names[3] = {"Off", "50%", "100%"};
         int cur = g_settings.contact_shadows <= 0 ? 0 : g_settings.contact_shadows < 75 ? 1 : 2;
@@ -2855,9 +2862,9 @@ static void collect_prompt(ImDrawList *dl, const CollectMapView &v, float cx, fl
     char name[64] = "";
     float iw = 36 * u;
     if (!g_hint_buttons) {
-        bool keyboard = input_last_device() == DEVICE_KEYBOARD;
+        bool keyboard = glyphs_icons() == ICONS_KEYBOARD;
         snprintf(name, sizeof name, "%s", keyboard ? tr(bind_key_label(g_bind_key[BIND_DOWN]))
-                                                   : tr(bind_pad_label(g_bind_pad[BIND_DOWN], bind_label_family())));
+                                                   : tr(bind_pad_label(g_bind_pad[BIND_DOWN], glyphs_pad_family())));
         iw = fmaxf(iw, g_menu_font->CalcTextSizeA(fs * .7f, FLT_MAX, 0, name).x + 16 * u);
     }
     // where the leftmost prompt's label starts: its picture's right edge less the padding, its button and the gap before
@@ -3627,12 +3634,7 @@ extern "C" void rec_drain(void);  // (runtime/nvn/vulkan/record.c)
 
 // Native-style selector prompt. Draw-only: input still belongs to the game.
 static void quick_inventory_hint_draw(const ImGuiIO &io) {
-    int kind = g_settings.button_icons;  // (as runtime/nvn/glyphs.c resolve_kind: keys while the keyboard is in use)
-    if (input_last_device() == DEVICE_KEYBOARD) kind = ICONS_KEYBOARD;
-    if (kind <= ICONS_AUTO || kind >= ICONS_COUNT) {
-        int family = input_pad_family();
-        kind = family == 1 ? ICONS_XBOX : family == 2 ? ICONS_PLAYSTATION : family == 3 ? ICONS_STEAMDECK : ICONS_NINTENDO;
-    }
+    int kind = glyphs_icons();  // (the game's prompts' icons: a chosen controller's stay with the keyboard in use, #1770)
     bool keyboard = kind == ICONS_KEYBOARD;
     int family = kind == ICONS_XBOX ? 1 : kind == ICONS_PLAYSTATION ? 2 : kind == ICONS_STEAMDECK ? 3 : 0;
     float canvas = fminf(io.DisplaySize.x / 1280.f, io.DisplaySize.y / 720.f);

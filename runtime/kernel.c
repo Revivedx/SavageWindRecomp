@@ -1132,6 +1132,7 @@ static void svc_entry(Cpu *c, uint32_t imm, uint64_t pc) {
 }
 
 void backend_heap_set(uint64_t size);  // renderer: the game set its heap's size (runtime/nvn)
+void backend_heap_committed(void);  // ... and its memory is there, the game without its address yet (Windows)
 
 static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     uint64_t *x = c->x;
@@ -1159,6 +1160,9 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             bool eager = true;
             #endif
             region_add_impl(HEAP_BASE, size, 5, 3, eager);
+            #ifdef _WIN32
+            backend_heap_committed();
+            #endif
         }
         LOG("[kernel] SetHeapSize accepted: %llu MB at %llx\n",
             (unsigned long long)(size >> 20), (unsigned long long)HEAP_BASE);
@@ -1710,13 +1714,15 @@ void kernel_init(void) {
     }
 }
 
-KEvent *kernel_create_event_pair(uint32_t *w, uint32_t *r) {
+// HLE services signal the object directly. Only the readable handle goes to the game. A writable
+// handle here would occupy a slot until reboot even after the game closed its end.
+uint32_t kernel_create_event(KEvent **event) {
     KObject *ev = calloc(1, sizeof *ev);
     ev->type = KOBJ_EVENT;
-    *w = kernel_new_handle(ev);
-    *r = kernel_new_handle(ev);
-    if (ENV("SAVAGEWIND_PROF_SVC")) { const char *s = plat_symbol((uint64_t)(uintptr_t)__builtin_return_address(0), NULL); LOG("[evt] hle w=%x r=%x from %s\n", *w, *r, s ? s : "?"); }
-    return ev;
+    uint32_t r = kernel_new_handle(ev);
+    if (event) *event = ev;
+    if (ENV("SAVAGEWIND_PROF_SVC")) { const char *s = plat_symbol((uint64_t)(uintptr_t)__builtin_return_address(0), NULL); LOG("[evt] hle r=%x from %s\n", r, s ? s : "?"); }
+    return r;
 }
 
 KSharedMem *kernel_create_shared_memory(uint64_t size, void (*on_map)(KSharedMem *), uint32_t *handle) {

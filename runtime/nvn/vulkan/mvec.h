@@ -51,6 +51,7 @@ typedef struct {
     uint32_t ord;   // among this frame's draws with the same key, in draw order
     int32_t prev;   // the matching record of the previous frame, -1: none
     float dist;     // its fingerprint's distance from that record's (mvec.c fingerprint_distance)
+    float jump;     // the largest change of a fingerprint value since that record (mvec_match.h; 0: none)
     uint8_t nfeat;
     float feat[MVEC_FEAT];  // the fingerprint: what tells apart draws of one key (the object's own constants)
     uint8_t ncb, ninst;

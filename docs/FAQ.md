@@ -42,8 +42,8 @@ Because Savage Wind doesn't decrypt anything, and NSP and XCI files can only be 
 - **The repository stays clean.** It holds no game files, no keys and no decryption tools, and that includes issues.
 
 What works is your own copy, version 1.9.0, extracted from your own console into `exefs/` and `romfs/`. See
-[Game files](game-files.md). The same files packed as a [NUP file](game-files.md#a-nup-file) work too: that format has no
-encryption. How you get there is up to you, and we can't help with that step. Requests for NSP or XCI support are deleted, and asking again or repeatedly gets the
+[Game files](game-files.md). The same files packed as a [NUP file](game-files.md#a-nup-file) work too (in the nightly builds
+until version 0.7.3): that format has no encryption. How you get there is up to you, and we can't help with that step. Requests for NSP or XCI support are deleted, and asking again or repeatedly gets the
 account banned from the repository.
 
 ### Which version of the game do I need?
@@ -340,19 +340,21 @@ Yes, every action in **Options > Key bindings**. Default keys are in [Controls](
 
 ### Which controllers work?
 
-Any controller SDL knows. Button prompts follow the device you use, set in **Controls > Button icons**.
+Any controller SDL knows. Button prompts follow the device you use, or stay on the keyboard or controller you pick in
+**Controls > Button icons**.
 
 ### Does gyro work?
 
-Yes, with any controller SDL reads a gyro from: DualSense, DualShock 4, Switch Pro and Joy-Con, the Steam Deck, and
-others such as the 8BitDo Ultimate 2 in its Switch or DInput mode. **Options > Controls > Motion source** says where the
+Yes, with any controller SDL reads a gyro from: DualSense, DualShock 4, Switch Pro and Joy-Con, the Steam Deck, the
+2026 Steam Controller, and others such as the 8BitDo Ultimate 2 in its Switch or DInput mode. **Options > Controls > Motion source** says where the
 motion comes from right now, or why there is none.
 
 | Your controller | What to do |
 | --- | --- |
 | DualSense, DualShock 4, Switch Pro, Joy-Con | Nothing. With Steam Input on, the game opens the controller behind it for its gyro. |
 | Steam Deck | Nothing, in Gaming mode or Desktop mode. |
-| Steam Controller | Close Steam before starting the game, or set its gyro to act as a mouse in Steam Input. |
+| Steam Controller (2026) | Nothing. With Steam Input on, the game opens the controller behind it for its gyro. |
+| Steam Controller (2015) | Close Steam before starting the game, or set its gyro to act as a mouse in Steam Input. |
 | Xbox and other XInput pads | XInput has no gyro. If yours has one, switch it to its Switch, DS4 or DInput mode. |
 | ROG Ally, Legion Go, MSI Claw and other PC handhelds | Run Handheld Companion (or the handheld's own tool) with its DSU server on, or have it show a DualShock 4 with gyro. A DSU server that answers comes before the sensor SDL lends the handheld's gamepad. |
 | A DSU server (DS4Windows, BetterJoy, SteamDeckGyroDSU...) | Start it; the game finds it at 127.0.0.1:26760 when the controller has no gyro. Motion source: DSU server takes it first. |
@@ -392,7 +394,6 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 | Problem | Seen on | Issue |
 |---|---|---|
 | Fog glitches in the intro | Under investigation | [#630](https://github.com/Revivedx/SavageWindRecomp/issues/630) |
-| Graphical bugs | ROG Ally Z1E on SteamOS | [#614](https://github.com/Revivedx/SavageWindRecomp/issues/614) |
 | Corrupted footprints in sand | Under investigation | [#634](https://github.com/Revivedx/SavageWindRecomp/issues/634) |
 | Corrupted picture | Under investigation | [#632](https://github.com/Revivedx/SavageWindRecomp/issues/632) |
 | Flicker on distant surfaces with fast camera (not reproduced yet) | Under investigation | [#105](https://github.com/Revivedx/SavageWindRecomp/issues/105) |
@@ -403,7 +404,6 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 |---|---|---|
 | Crashes on Intel integrated graphics and Arc | `sparse_heap = off` in `savagewind.ini` | [#619](https://github.com/Revivedx/SavageWindRecomp/issues/619), [#596](https://github.com/Revivedx/SavageWindRecomp/issues/596), [#594](https://github.com/Revivedx/SavageWindRecomp/issues/594) |
 | Crash at startup on older Intel UHD graphics | Testers needed, attach your log | [#622](https://github.com/Revivedx/SavageWindRecomp/issues/622), [#589](https://github.com/Revivedx/SavageWindRecomp/issues/589) |
-| Crash after about two hours of play, memory grows | Restart the game now and then | [#640](https://github.com/Revivedx/SavageWindRecomp/issues/640) |
 | Crash in the old man's cutscene before the paraglider, every time | A damaged game file from a bad dump: [check it](#it-crashes-in-the-old-mans-cutscene-on-top-of-the-temple-of-time) and dump again | [#1025](https://github.com/Revivedx/SavageWindRecomp/issues/1025) |
 | High RAM use | None yet | [#525](https://github.com/Revivedx/SavageWindRecomp/issues/525) |
 
@@ -414,7 +414,6 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 | Older GPUs and integrated graphics | Potato preset, and report on the tracker | [#589](https://github.com/Revivedx/SavageWindRecomp/issues/589) |
 | Frame generation slower instead of faster on some systems | Turn it off | [#635](https://github.com/Revivedx/SavageWindRecomp/issues/635) |
 | TAA is expensive | Use another anti-aliasing option | [#654](https://github.com/Revivedx/SavageWindRecomp/issues/654) |
-| FSR 3 and FSR 4 upscaling held back | FSR 1; redesign planned for Alpha 6 | [#597](https://github.com/Revivedx/SavageWindRecomp/issues/597) |
 
 ### Input and interface
 
@@ -429,7 +428,6 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 
 | Problem | Workaround | Issue |
 |---|---|---|
-| "No game files found" when reusing an install | [See above](#setup-says-no-game-files-found-in-that-folder) | [#590](https://github.com/Revivedx/SavageWindRecomp/issues/590) |
 | Setup stops at the start of the build | [See above](#setup-stops-at-5-10-or-the-game-code-didnt-build) | [#618](https://github.com/Revivedx/SavageWindRecomp/issues/618) |
 
 ---
@@ -482,7 +480,7 @@ Use the Launch options list on the start screen, so you don't need a terminal:
 
 ### What is `vk_pipelines.seed`?
 
-A list of shader hashes and draw states met in a full playthrough, next to the executable (about 4,000 pipelines, 100
+A list of shader hashes and draw states met in a full playthrough, next to the executable (about 18,000 pipelines, 410
 KB; it holds nothing of the game itself). The shader precompilation reads it so that the first boot already has every
 pipeline that playthrough needed. Deleting it only costs some stutter on the first boots.
 
@@ -650,7 +648,8 @@ Not supported. The AppImage exists so that Linux doesn't need them
 
 ### macOS?
 
-Not planned as a target. The Metal code inherited from LAS Recomp is still there, but nobody maintains it.
+Yes, on Apple Silicon (M1 or later, macOS 15 or later): the same Vulkan renderer runs through MoltenVK. It's
+experimental and the maintainers don't test it themselves; see [macOS](macos.md).
 
 ### Linux on ARM? Android?
 

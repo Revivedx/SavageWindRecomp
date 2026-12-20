@@ -126,6 +126,9 @@ int main(int argc, char **argv) {
     assert(button_mask(ICONS_AUTO) == ps_remapped);
     device = DEVICE_KEYBOARD;
     assert(button_mask(ICONS_AUTO) == mouse);
+    // A controller picked in Button icons keeps its buttons while the keyboard and mouse are in use: a Steam Deck's
+    // trackpad camera is a mouse (#1770)
+    assert(button_mask(ICONS_PLAYSTATION) == ps_remapped);
 
     // A synthetic replacement sheet must retain its own art, like a mod.
     std::vector<unsigned char> modified(0x20000, 0), linear(0x20000, 0x5a), before = linear;

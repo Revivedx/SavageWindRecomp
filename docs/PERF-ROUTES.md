@@ -56,6 +56,17 @@ Every route: hour 10:00, held (`time set 10`, `time freeze`), clear weather (`SA
    `unknown`. `table` prints a memory table and a hitch-cause table after the speed table; `rehitch <dir>` works the
    hitch columns out again from the kept traces.
 
+On Vulkan the recorder can present the image after the render thread has queued it. In that case `present_ms`
+only covers the render thread's side. The frame and hitch CSVs report the other work in two columns.
+
+- `rec_wait_ms` sums time spent by callers waiting for the recorder to submit work to the driver.
+- `rec_present_ms` measures plain presents made by the recorder, including the queue and swapchain locks.
+  It stays zero when another thread presents.
+
+Each duration counts in the interval in which the call returns, even when it started in an earlier one.
+Recorder presents already in flight at trace start are not timed. The waits can overlap each other and
+the present. Don't add them to the frame time. The automatic hitch classification stays the same.
+
 `game_ms` and `render_ms` are those busy shares times the frame time. **limiter** is the largest of main busy, render
 busy and GPU time as a share of the frame time ("none" under 80%). The stack samples slow the game a little, which is why
 they come after the timed window. CPU time from `threads` is not used for the limiter: three game threads spin while

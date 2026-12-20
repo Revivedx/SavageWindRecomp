@@ -971,6 +971,11 @@ void vk_translator_setup(void) {
     maxwell_plain_minmax = plain ? atoi(plain) != 0 : drv.driverID == VK_DRIVER_ID_MESA_RADV;
     if (maxwell_plain_minmax) LOG("[vk] translated shaders: saturate / fmin / fmax and float -> integer as the driver's own\n");
     maxwell_cbuf_flat = g_vk.scalar_block;  // (constant buffers read at a computed offset as words: translate.c flat_cbufs)
+    // AMD's driver: the light shafts' depth-compare samples in loops with their derivatives given (translate.c
+    // maxwell_dref_grad, #1766). SAVAGEWIND_XLATE_DREF_GRAD=0 / 1: off / on with any driver.
+    const char *dgrad = getenv("SAVAGEWIND_XLATE_DREF_GRAD");
+    maxwell_dref_grad = dgrad && *dgrad ? atoi(dgrad) != 0 : drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
+    if (maxwell_dref_grad) LOG("[vk] translated shaders: depth-compare samples in loops with their derivatives given (#1766)\n");
     if (maxwell_wet_fix) LOG("[vk] wet grass fix on\n");
     {   // (Video > Stars: from the next start, as the translations are made; settings.h STARS_*)
         static const float gain[STARS_COUNT] = {1.0f, 4.0f, 6.0f, 8.0f}, size[STARS_COUNT] = {1.0f, 2.0f, 2.5f, 3.0f};
@@ -1496,11 +1501,37 @@ static void *translator(void *a) {
     }
     return NULL;
 }
-static bool sync_shaders(void);
+
+// These queues live for the process. Only publish work if a consumer started: a draw can help with a
+// compile, but nothing else drains the translation queue. The translator and renderer can both start the pool.
+static bool start_shader_threads(void *(*fn)(void *), int n, const char *name) {
+    int started = 0, error = 0;
+    for (int i = 0; i < n; i++) {
+        pthread_t t;
+        int rc = pthread_create(&t, NULL, fn, NULL);
+        if (rc) error = rc;
+        else started++;
+    }
+    if (started < n) LOG("[vk] %s: started %d of %d threads (pthread_create: %d)\n", name, started, n, error);
+    return started != 0;
+}
+
+static bool translator_ready, workers_ready;
+static void start_translator(void) { translator_ready = start_shader_threads(translator, 1, "shader translator"); }
+static void start_workers(void) {
+    // first entry into an area builds dozens of pipelines at once: use most of the CPU (draws wait for them). The
+    // processors the game runs on (plat_cpu_placement may leave out SMT siblings), not every one of the system's.
+    int n = plat_cpu_count() - 4;
+    if (n < 4) n = 4;
+    if (n > 16) n = 16;
+    workers_ready = start_shader_threads(worker, n, "shader workers");
+}
+
 static void run_translate(void (*fn)(void *), void *arg) {
     if (sync_shaders()) { fn(arg); return; }
-    static bool started;
-    if (!started) { started = true; pthread_t t; pthread_create(&t, NULL, translator, NULL); }
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, start_translator);
+    if (!translator_ready) { fn(arg); return; }
     Job *j = malloc(sizeof *j);
     j->fn = fn; j->arg = arg; j->next = NULL;
     pthread_mutex_lock(&tjobs_lock);
@@ -1512,16 +1543,9 @@ static void run_translate(void (*fn)(void *), void *arg) {
 
 static void run_job(void (*fn)(void *), void *arg) {
     if (sync_shaders()) { fn(arg); return; }
-    static bool started;
-    if (!started) {
-        started = true;
-        // first entry into an area builds dozens of pipelines at once: use most of the CPU (draws wait for them). The
-        // processors the game runs on (plat_cpu_placement may leave out SMT siblings), not every one of the system's.
-        int n = plat_cpu_count() - 4;
-        if (n < 4) n = 4;
-        if (n > 16) n = 16;
-        for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, worker, NULL); }
-    }
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, start_workers);
+    if (!workers_ready) { fn(arg); return; }
     Job *j = malloc(sizeof *j);
     j->fn = fn; j->arg = arg; j->next = NULL;
     pthread_mutex_lock(&jobs_lock);
@@ -5061,7 +5085,10 @@ static VkPipeline gpl_shader_lib(VkShaderModule m, int stage, VkPipelineLayout l
 
 static int samples_log2(uint32_t n) { int l = 0; while ((1u << l) < n && l < 6) l++; return l; }
 
-// A stage's library for this state: made once (the first thread to make it keeps it)
+// A stage's library for this state: made once (the first thread to make it keeps it). pre_libs_*: how many the
+// precompiled shaders' cache had and did not have (#1803: a start whose pre-warm compiled ~5800 of them for 40 s, its
+// precompiled shaders loaded, says nothing of which were missing)
+static _Atomic int pre_libs_found, pre_libs_missed;
 static VkPipeline gpl_stage_lib(StageBuild *b, int stage, const PipeState *s) {
     int variant = stage == STAGE_VERTEX ? (s->depth_clamp ? 1 : 0) | (s->poly_fill ? 2 : 0)
                                         : (samples_log2(s->samples) << 1) | (s->a2c ? 1 : 0);
@@ -5069,6 +5096,7 @@ static VkPipeline gpl_stage_lib(StageBuild *b, int stage, const PipeState *s) {
     uint64_t have = atomic_load(&b->lib[variant]);
     if (have) return (VkPipeline)(uintptr_t)have;
     VkPipeline p = g_vk.pcache_pre ? gpl_shader_lib(b->m, stage, b->lib_layout, variant, g_vk.pcache_pre, true) : VK_NULL_HANDLE;
+    if (g_vk.pcache_pre) atomic_fetch_add(p ? &pre_libs_found : &pre_libs_missed, 1);  // (the pre-warm's line)
     // (testing) SAVAGEWIND_LOG_LIBS=1: each shader library the precompiled shaders' cache did not have (precompile.c)
     static int log_libs = -1;
     if (log_libs < 0) log_libs = getenv("SAVAGEWIND_LOG_LIBS") != NULL;
@@ -5375,11 +5403,16 @@ static void whole_for(WarmPipe *w, VkShaderModule vsm, VkShaderModule fsm, VkPip
     __atomic_store_n(&w->can_whole, 1, __ATOMIC_RELEASE);
 }
 
+static bool upgrader_ready;
+static void start_upgrader(void) { upgrader_ready = start_shader_threads(pipe_upgrader, 1, "pipeline upgrade"); }
+
 static void whole_queue(WarmPipe *w) {
-    if (!__atomic_load_n(&w->can_whole, __ATOMIC_ACQUIRE) || __atomic_exchange_n(&w->queued, 1, __ATOMIC_ACQ_REL)) return;
-    static bool started;
+    if (!__atomic_load_n(&w->can_whole, __ATOMIC_ACQUIRE) || __atomic_load_n(&w->queued, __ATOMIC_RELAXED)) return;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, start_upgrader);
+    // Optional: keep drawing with the fast link if the upgrade thread could not start.
+    if (!upgrader_ready || __atomic_exchange_n(&w->queued, 1, __ATOMIC_ACQ_REL)) return;
     pthread_mutex_lock(&up_lock);
-    if (!started) { started = true; pthread_t t; pthread_create(&t, NULL, pipe_upgrader, NULL); }
     w->up_next = NULL;
     if (up_tail) up_tail->up_next = w; else up_head = w;
     up_tail = w;
@@ -7683,11 +7716,23 @@ static void pso_warm_one(const PsoRec *r) {
     atomic_fetch_add(&pso_built, 1);
 }
 
+static void pso_worker_done(void) {
+    if (atomic_fetch_sub(&pso_workers, 1) == 1) {
+        LOG("[pso] pre-warm done in %.0f ms: %d pipelines built, %d built first by draws, %d skipped (shaders missing or "
+            "state unsupported); pipeline cache %d hits, %d misses; shader libraries %d from the precompiled shaders, %d not "
+            "in them\n", (SDL_GetTicksNS() - pso_t0) / 1e6, atomic_load(&pso_built), atomic_load(&pso_found), atomic_load(&pso_skipped),
+            atomic_load(&pso_cache_hits), atomic_load(&pso_cache_misses), atomic_load(&pre_libs_found), atomic_load(&pre_libs_missed));
+        atomic_store(&pso_running, false);
+    }
+}
+
 static void *pso_worker(void *arg) {
     (void)arg;
     prof_thread_name("pso-worker");
     extern void vk_pipeline_cache_wait(void);
     vk_pipeline_cache_wait();  // (MoltenVK: the pipeline cache loading on a thread of its own, device.c)
+    static pthread_once_t ahead = PTHREAD_ONCE_INIT;
+    pthread_once(&ahead, vk_shader_cache_read_ahead);  // (one worker reads, the others wait: shaders.c)
     // (debugging) SAVAGEWIND_PSO_SLOW_MS=<n>: each pipeline takes n ms longer, to see the wait and its bar (device.c
     // then saves the first bar frame as build/pso_wait.png)
     int slow = getenv("SAVAGEWIND_PSO_SLOW_MS") ? atoi(getenv("SAVAGEWIND_PSO_SLOW_MS")) : 0;
@@ -7696,12 +7741,7 @@ static void *pso_worker(void *arg) {
         if (slow > 0) SDL_Delay((Uint32)slow);
         atomic_fetch_add(&pso_finished, 1);
     }
-    if (atomic_fetch_sub(&pso_workers, 1) == 1) {
-        LOG("[pso] pre-warm done in %.0f ms: %d pipelines built, %d built first by draws, %d skipped (shaders missing or "
-            "state unsupported); pipeline cache %d hits, %d misses\n", (SDL_GetTicksNS() - pso_t0) / 1e6, atomic_load(&pso_built),
-            atomic_load(&pso_found), atomic_load(&pso_skipped), atomic_load(&pso_cache_hits), atomic_load(&pso_cache_misses));
-        atomic_store(&pso_running, false);
-    }
+    pso_worker_done();
     return NULL;
 }
 
@@ -7879,8 +7919,18 @@ static void pso_start(void) {  // the list read, and its pre-warm started
     atomic_store(&pso_skipped, 0);
     atomic_store(&pso_workers, n);
     atomic_store(&pso_running, true);
-    LOG("[pso] pre-warm: %d pipelines on %d threads\n", pso_nrecs, n);
-    for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, pso_worker, NULL); }
+    LOG("[pso] pre-warm: %d pipelines on up to %d threads\n", pso_nrecs, n);
+    // A worker can finish before the next one starts. Give back a failed start's slot here, or play
+    // and --precompile-shaders wait forever for a thread that will never call pso_worker_done.
+    for (int i = 0; i < n; i++) {
+        pthread_t t;
+        int err = pthread_create(&t, NULL, pso_worker, NULL);
+        if (!err) pthread_detach(t);
+        else {
+            LOG("[pso] could not start a pre-warm thread (pthread_create: %d)\n", err);
+            pso_worker_done();
+        }
+    }
 }
 
 static void pso_init(void) {
@@ -10953,10 +11003,12 @@ static void scene_post(Prog *pr, CmdRec *r) {
             if (one) cas = false;
         }
         if (cas) {  // (after TAA: RCAS, as FSR 3 sharpens, its noise term keeping the residual flicker from being
-                    //  pushed up the way CAS did; its strength FSR 3's: 2 - 2 x sharpness stops)
+                    //  pushed up the way CAS did; its strength FSR 3's: 2 - 2 x sharpness stops. Without TAA: CAS
+                    //  with that noise measure, so far detail the camera can't resolve doesn't turn into flickering
+                    //  dots, #1720. OPT CAS_NOISE off: CAS as before)
             TexBackend *c = post_image(7, w, h, b->format);
             float sh = g_settings.sharpening / 10.0f;
-            float pc[8] = {taa ? exp2f(-(2.0f - 2.0f * sh)) : sh, 0, 0, 0, (float)w, (float)h};
+            float pc[8] = {taa ? exp2f(-(2.0f - 2.0f * sh)) : sh, OPT_ON(CAS_NOISE) ? 1.0f : 0.0f, 0, 0, (float)w, (float)h};
             VkImageView ci[3] = {src};
             post_pass(cb, taa ? "rcas.frag" : "cas.frag", ci, 1, c, pc, false);
             out = c;

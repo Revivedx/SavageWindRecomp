@@ -42,6 +42,7 @@
 #include "../maxwell/shader.h"
 #include "../output_scale.h"
 #include "mvec.h"
+#include "mvec_match.h"
 #include "record.h"
 
 #define MVEC_SLOTS 5
@@ -96,6 +97,7 @@ static struct {  // since the last log line
     uint64_t moved_checked, moved_order, moved_fp;
     uint64_t masked;  // blended effects drawn into the reactive mask
     uint64_t loose;   // matched by shaders and vertex buffers (prev_match_loose)
+    uint64_t jumped;  // draws that refused a nearer candidate whose fingerprint jumped (match_plausible)
     uint64_t still;   // matched draws whose inputs did not change (mvec_still)
     uint64_t drawn;   // matched draws that moved but whose vertex shader samples a texture the GPU draws (w_draw)
     uint64_t frames, draws, matched, repeated, unmatched, dropped, cb_bytes, inst_bytes, copied, dedupe_hits, max_used, motion,
@@ -289,7 +291,8 @@ static void log_stats(uint64_t frame) {
             "%.0f more%s", g ? "several candidates" : "one candidate", mstat.dist_hist[g][0] / f, mstat.dist_hist[g][1] / f,
             mstat.dist_hist[g][2] / f, mstat.dist_hist[g][3] / f, mstat.dist_hist[g][4] / f, mstat.dist_hist[g][5] / f,
             g ? "" : "\n");
-    LOG("; %.0f a frame matched differently than by draw order\n", mstat.not_ordinal / f);
+    LOG("; %.0f a frame matched differently than by draw order, %.0f refused a candidate that jumped\n", mstat.not_ordinal / f,
+        mstat.jumped / f);
     LOG("[mvec]   of %.0f draws with a world matrix, moved > 1 cm: %.1f matched by fingerprint (%.1f by draw order)\n",
         mstat.moved_checked / f, mstat.moved_fp / f, mstat.moved_order / f);
     memset(&mstat, 0, sizeof mstat);
@@ -579,6 +582,27 @@ static float fingerprint_distance(const MvecRec *a, const MvecRec *b) {
     return d / (float)n;
 }
 
+// Whether the previous frame's record q can be the draw r's (d: their fingerprint distance), by how far its values
+// moved (mvec_match.h): an object moves about as far in a frame as in the one before, so at most twice its record's
+// own jump, or 1 world unit when that record stood still or was new. The distance alone can't tell two objects of one
+// mesh apart: it is relative, and two trees 70 m apart at x = 2000 differ by 0.001. Standing still, BOTW's trees came
+// and went from the frame's draws on some frames of the jitter's 8-frame cycle (none with SAVAGEWIND_JITTER=0); each
+// one that came back took the nearest record, another tree's, and that tree's draw the next one: dozens of trunks got a
+// vector of tens of metres for one frame (#1785). Refused, the one that came back gets no match (the camera's motion:
+// it stands still) and leaves the others theirs. A new record that is its key's only one (lone) is kept at any
+// distance: nothing else can be the draw (an arrow just shot, far faster than 1 unit a frame). *jump: the change (0
+// when equal).
+// SAVAGEWIND_MVEC_JUMP=<units>: (testing) that limit, 0: none.
+static bool match_plausible(const MvecRec *r, const MvecRec *q, float d, bool lone, float *jump) {
+    static float limit = -1;
+    if (limit < 0) {
+        limit = getenv("SAVAGEWIND_MVEC_JUMP") ? (float)atof(getenv("SAVAGEWIND_MVEC_JUMP")) : 1.0f;
+        if (!(limit > 0)) limit = INFINITY;
+    }
+    *jump = d > 0 ? mvec_fingerprint_jump(r->feat, q->feat, r->nfeat < q->nfeat ? r->nfeat : q->nfeat) : 0;
+    return (lone && q->prev < 0) || mvec_jump_plausible(*jump, q->jump, limit);
+}
+
 // The previous frame's record for a draw: among the ones with its key and not taken yet, the nearest fingerprint.
 // Culling shifts a key's draws by a few places, not hundreds: the search starts at the draw's own place in the key's
 // order and looks MATCH_WINDOW places either way (a key can have hundreds of draws: comparing all of them took ~40 us a
@@ -594,14 +618,19 @@ static int32_t prev_match(MvecRec *r) {
     if (!ncand) return -1;
     if (at >= end) at = end - 1;
     int best = -1;
-    float bd = 2;
+    float bd = 2, bj = 0, j;
+    bool refused = false;
     for (int k = 0; k <= 2 * MATCH_WINDOW && bd > 0; k++) {  // (at, at + 1, at - 1, at + 2, ...)
         int i = at + (k & 1 ? (k + 1) / 2 : -(k / 2));
         if (i < lo || i >= end || ptaken[i] || rtaken[pidx[i]]) continue;
-        if (slots[w_prev].rec[pidx[i]].ninst != r->ninst) continue;
-        float d = fingerprint_distance(r, &slots[w_prev].rec[pidx[i]]);
-        if (d < bd) bd = d, best = i;
+        const MvecRec *q = &slots[w_prev].rec[pidx[i]];
+        if (q->ninst != r->ninst) continue;
+        float d = fingerprint_distance(r, q);
+        if (d >= bd) continue;
+        if (match_plausible(r, q, d, ncand == 1, &j)) bd = d, best = i, bj = j;
+        else refused = true;
     }
+    if (refused) mstat.jumped++;
     if (best < 0) return -1;
     static float limit = -1;  // SAVAGEWIND_MVEC_MATCH_LIMIT: the largest fingerprint distance of a match (default 0.2)
     if (limit < 0) limit = getenv("SAVAGEWIND_MVEC_MATCH_LIMIT") ? (float)atof(getenv("SAVAGEWIND_MVEC_MATCH_LIMIT")) : 0.2f;
@@ -610,6 +639,7 @@ static int32_t prev_match(MvecRec *r) {
     ptaken[best] = true;
     rtaken[pidx[best]] = true;
     r->dist = bd;
+    r->jump = bj;
     static const float edges[5] = {1e-4f, 1e-3f, 0.01f, 0.05f, 0.2f};
     int bucket = 0;
     while (bucket < 5 && bd >= edges[bucket]) bucket++;
@@ -627,15 +657,21 @@ static int32_t prev_match_loose(MvecRec *r) {
     int lo = 0, hi = npk;
     while (lo < hi) { int m = (lo + hi) / 2; if (pkeys2[m] < r->key2) lo = m + 1; else hi = m; }
     int best = -1;
-    float bd = 0.01f;
+    float bd = 0.01f, bj = 0, j;
+    bool refused = false;
     for (int i = lo, n = 0; i < npk && pkeys2[i] == r->key2 && n < 64 && bd > 0; i++, n++) {
         if (rtaken[pidx2[i]]) continue;
-        float d = fingerprint_distance(r, &slots[w_prev].rec[pidx2[i]]);
-        if (d < bd) bd = d, best = i;
+        const MvecRec *q = &slots[w_prev].rec[pidx2[i]];
+        float d = fingerprint_distance(r, q);
+        if (d >= bd) continue;
+        if (match_plausible(r, q, d, false, &j)) bd = d, best = i, bj = j;
+        else refused = true;
     }
+    if (refused) mstat.jumped++;
     if (best < 0) return -1;
     rtaken[pidx2[best]] = true;
     r->dist = bd;
+    r->jump = bj;
     mstat.loose++;
     return pidx2[best];
 }

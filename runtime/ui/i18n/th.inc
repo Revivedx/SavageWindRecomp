@@ -195,7 +195,7 @@ T("No motion sensors on %s. A DSU server can give them; shrines tilt with the st
 T("No motion sensors. Shrines tilt with the keys or the mouse.", "ไม่มีเซ็นเซอร์การเคลื่อนไหว เอียงศาลเจ้าด้วยปุ่มหรือเมาส์")
 T("Hold it and move the mouse to tilt the controller. Press A, then the new key.", "กดค้างแล้วขยับเมาส์เพื่อเอียงคอนโทรลเลอร์ กด A แล้วกดแป้นใหม่")
 T("Button icons", "ไอคอนปุ่ม")
-T("The buttons the game's prompts show. Automatic: the device you used last. A controller's icons: those while you play with a controller, keys while you use the keyboard.", "ปุ่มที่คำแนะนำในเกมแสดง อัตโนมัติ: อุปกรณ์ที่คุณใช้ล่าสุด เลือกคอนโทรลเลอร์: แสดงปุ่มของคอนโทรลเลอร์ขณะเล่นด้วยคอนโทรลเลอร์ และแสดงปุ่มคีย์บอร์ดขณะใช้คีย์บอร์ด")
+T("The buttons the game's prompts show. Automatic: the device you used last. Keyboard or a controller: always its buttons, whatever you play with.", "ปุ่มที่คำแนะนำในเกมแสดง อัตโนมัติ: อุปกรณ์ที่คุณใช้ล่าสุด เลือกคีย์บอร์ดหรือคอนโทรลเลอร์: แสดงปุ่มของอุปกรณ์นั้นเสมอ ไม่ว่าคุณจะเล่นด้วยอะไร")
 T("Press A, then the new key. Esc cancels.", "กด A แล้วกดแป้นใหม่ Esc ยกเลิก")
 T("Reset", "รีเซ็ต")
 T("Text", "ข้อความ")
@@ -1914,6 +1914,10 @@ T("File picker failed to open", "เปิดตัวเลือกไฟล�
 T("Type or paste the path of the .nup file below instead.", "ให้พิมพ์หรือวางเส้นทางของไฟล์ .nup ด้านล่างแทน")
 T("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, with no DLC or with both. A game packed in several files (its update, its DLC) is read whole when they are beside this one.", "ใช้แทนโฟลเดอร์ได้: ไฟล์ NUP (.nup) ที่มีสำเนาเกมของคุณเอง เวอร์ชัน %s ไม่มี DLC หรือมีครบทั้งสองชุด หากเกมแบ่งเป็นหลายไฟล์ (อัปเดต, DLC) จะอ่านทั้งหมดเมื่ออยู่ข้างไฟล์นี้")
 T("Or a NUP file", "หรือไฟล์ NUP")
+T("NUP files come in version 0.7.3", "ไฟล์ NUP จะมาในเวอร์ชัน 0.7.3")
+T("Savage Wind can already read them, but playing the game straight from a NUP file, without a second copy on the disk, needs more work. Until then, choose the folder with the extracted game files (exefs and romfs).", "Savage Wind อ่านไฟล์เหล่านี้ได้แล้ว แต่การเล่นเกมจากไฟล์ NUP โดยตรงโดยไม่มีสำเนาที่สองบนดิสก์ยังต้องใช้งานเพิ่ม ระหว่างนี้ ให้เลือกโฟลเดอร์ที่มีไฟล์เกมที่แตกไว้ (exefs และ romfs)")
+T("In version 0.7.3", "ในเวอร์ชัน 0.7.3")
+T("Savage Wind can already read NUP files, but playing the game straight from one, without a second copy on the disk, needs more work: it comes in version 0.7.3. Until then, choose the folder with the extracted game files.", "Savage Wind อ่านไฟล์ NUP ได้แล้ว แต่การเล่นเกมจากไฟล์ NUP โดยตรงโดยไม่มีสำเนาที่สองบนดิสก์ยังต้องใช้งานเพิ่ม ซึ่งจะมาในเวอร์ชัน 0.7.3 ระหว่างนี้ ให้เลือกโฟลเดอร์ที่มีไฟล์เกมที่แตกไว้")
 
 // Live motion device status.
 T("Active motion device", "อุปกรณ์จับการเคลื่อนไหวที่ใช้อยู่")

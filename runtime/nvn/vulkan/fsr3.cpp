@@ -78,8 +78,32 @@ static VKAPI_ATTR void VKAPI_CALL no_label(VkCommandBuffer cb, const VkDebugUtil
     vk_gpuprof_mark(cb, buf);
 }
 static VKAPI_ATTR void VKAPI_CALL no_label_end(VkCommandBuffer) {}
+// The first context's descriptor pool and memory in the log, each before it is made, and any of them failing (#1611:
+// an RX 580 ended the game without a word between "making the context" and its first shader)
+static bool trace;
+static PFN_vkCreateDescriptorPool real_pool;
+static PFN_vkAllocateMemory real_alloc;
+static VKAPI_ATTR VkResult VKAPI_CALL trace_pool(VkDevice dev, const VkDescriptorPoolCreateInfo *ci, const VkAllocationCallbacks *a,
+                                                 VkDescriptorPool *out) {
+    uint64_t n = 0;
+    for (uint32_t i = 0; i < ci->poolSizeCount; i++) n += ci->pPoolSizes[i].descriptorCount;
+    if (trace) LOG("[fsr3] its descriptor pool: %u sets, %llu descriptors\n", ci->maxSets, (unsigned long long)n);
+    VkResult r = real_pool(dev, ci, a, out);
+    if (r != VK_SUCCESS) LOG("[fsr3] its descriptor pool: error %d\n", (int)r);
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL trace_alloc(VkDevice dev, const VkMemoryAllocateInfo *ai, const VkAllocationCallbacks *a,
+                                                  VkDeviceMemory *out) {
+    const double mb = (double)ai->allocationSize / (1 << 20);
+    if (trace) LOG("[fsr3] its memory: %.2f MB of type %u\n", mb, ai->memoryTypeIndex);
+    VkResult r = real_alloc(dev, ai, a, out);
+    if (r != VK_SUCCESS) LOG("[fsr3] its memory (%.2f MB of type %u): error %d\n", mb, ai->memoryTypeIndex, (int)r);
+    return r;
+}
 static PFN_vkVoidFunction VKAPI_PTR device_proc(VkDevice dev, const char *name) {
     PFN_vkVoidFunction f = vkGetDeviceProcAddr(dev, name);
+    if (f && !strcmp(name, "vkCreateDescriptorPool")) return real_pool = (PFN_vkCreateDescriptorPool)f, (PFN_vkVoidFunction)trace_pool;
+    if (f && !strcmp(name, "vkAllocateMemory")) return real_alloc = (PFN_vkAllocateMemory)f, (PFN_vkVoidFunction)trace_alloc;
     if (!f && !strcmp(name, "vkCmdBeginDebugUtilsLabelEXT")) return (PFN_vkVoidFunction)no_label;
     if (!f && !strcmp(name, "vkCmdEndDebugUtilsLabelEXT")) return (PFN_vkVoidFunction)no_label_end;
     size_t n = strlen(name);
@@ -112,16 +136,19 @@ static bool make_context(const Fsr3Dispatch *d, uint32_t rw, uint32_t rh, uint32
     cd.maxUpscaleSize = {ow, oh};
     cd.fpMessage = message;
     LOG("[fsr3] making the context %ux%u -> %ux%u (16-bit shaders %s)\n", rw, rh, ow, oh, vk_shader_fp16() ? "on" : "off");
+    static bool traced;
+    trace = !traced, traced = true;  // (until its shared images are made)
     vk_pipelines_enter();  // (it makes its pipelines: device.c cache_gate)
     e = ffxFsr3UpscalerContextCreate(&ctx, &cd);
     vk_pipelines_leave();
-    if (e != FFX_OK) { LOG("[fsr3] context: error %d\n", (int)e); scratch_free(scratch); scratch = NULL; return false; }
+    if (e != FFX_OK) { LOG("[fsr3] context: error %d\n", (int)e); trace = false; scratch_free(scratch); scratch = NULL; return false; }
     iface = cd.backendInterface;
     FfxFsr3UpscalerSharedResourceDescriptions sd = {};
     e = ffxFsr3UpscalerGetSharedResourceDescriptions(&ctx, &sd);
     if (e == FFX_OK) e = iface.fpCreateBackendContext(&iface, FFX_EFFECT_SHAREDRESOURCES, nullptr, &shared_ctx);
     const FfxCreateResourceDescription *rd[3] = {&sd.dilatedDepth, &sd.dilatedMotionVectors, &sd.reconstructedPrevNearestDepth};
     for (int i = 0; i < 3 && e == FFX_OK; i++) e = iface.fpCreateResource(&iface, rd[i], shared_ctx, &shared[i]);
+    trace = false;
     if (e != FFX_OK) {
         LOG("[fsr3] shared images: error %d\n", (int)e);
         ffxFsr3UpscalerContextDestroy(&ctx);

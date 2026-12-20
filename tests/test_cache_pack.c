@@ -75,6 +75,9 @@ int main(int argc, char **argv) {
 
     p = cache_pack_open(dir);  // reopened
     for (uint64_t i = 0; i <= 9000; i++) CHECK(good(p, i, i == 7));
+    struct stat st;  // read ahead: the whole of pack.bin, past several of its 4 MB pieces
+    CHECK(stat(bin, &st) == 0 && st.st_size > (8 << 20) && cache_pack_read_ahead(dir) == (uint64_t)st.st_size);
+    CHECK(cache_pack_read_ahead("no such folder") == 0 && good(p, 4321, 0) && put(p, 9002, 0));  // (still the writer)
     CHECK(put(p, 9001, 0));
     cache_pack_close(p);
 

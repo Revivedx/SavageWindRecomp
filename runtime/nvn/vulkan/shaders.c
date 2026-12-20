@@ -10,6 +10,7 @@
 #include <zlib.h>
 
 #include "../../hash.h"
+#include "../../platform.h"
 #include "../shader_archive.h"
 #include "shaders.h"
 
@@ -104,6 +105,24 @@ CachePack *vk_cache_pack(const char *sub, const char *id) {
     CachePack *p = cache_pack_open(path);
     if (!p) LOG("[shader] %s/pack.bin can't be used: a file for each shader\n", path);
     return p;
+}
+
+// (exec.c's pre-warm, before its first pipeline) On a hard drive, the packs of the translations and their SPIR-V read
+// ahead, each whole and in file order. The pre-warm reads the ~10000 entries of the pipeline list's shaders one at a
+// time, scattered over ~0.6 GB: with the files out of the system's cache, as at the first start after the PC starts,
+// that is a seek each (#1580). SAVAGEWIND_CACHE_READ_AHEAD=1 / =0: on / off whatever the drive (testing).
+void vk_shader_cache_read_ahead(void) {
+    char name[96], dir[512];
+    const char *e = getenv("SAVAGEWIND_CACHE_READ_AHEAD");
+    if (e ? !atoi(e) : !cache_pack_on_hard_drive(vk_cache_dir())) return;
+    uint64_t t0 = plat_now_ns(), n = 0;
+    snprintf(name, sizeof name, "xlate/%s", xlate_dir_id());
+    vk_cache_path(dir, sizeof dir, name);
+    n += cache_pack_read_ahead(dir);
+    snprintf(name, sizeof name, "spirv/%s", vk_cache_dir_id(vk_spirv_id()));
+    vk_cache_path(dir, sizeof dir, name);
+    n += cache_pack_read_ahead(dir);
+    LOG("[shader] shader caches read ahead: %llu MB in %.0f ms\n", (unsigned long long)(n >> 20), (plat_now_ns() - t0) / 1e6);
 }
 
 uint8_t *vk_cache_file_read(const char *path, size_t *n) {
@@ -494,6 +513,7 @@ static uint64_t xlate_id_as(const char *id, const uint8_t *code, size_t max_size
     if (maxwell_rt_gi_pass(code, max_size, stage)) h = hash64(h, "rtgi1", 5);
     if (maxwell_rt_refl_full && (maxwell_rt_refl_pass(code, max_size, stage) || maxwell_rt_radd_pass(code, max_size, stage))) h = hash64(h, "rtfull", 6);
     if (maxwell_wet_lighting(code, max_size, stage)) h = hash64(h, "wet", 3);  // (Video > Wet grass fix: its own translation)
+    if (maxwell_dref_grad_shader(code, max_size, stage)) h = hash64(h, "dgrad", 5);  // (AMD: the light shafts' samples)
     // (the forms left out with benchopt xlate_lean; RADV: saturate / fmin / fmax without NaN tests)
     int lean = maxwell_lean_forms();
     if (lean != MAXWELL_LEAN_ALL) { char t[16]; snprintf(t, sizeof t, "lean%d", lean); h = hash64(h, t, strlen(t)); }
@@ -1419,6 +1439,9 @@ static const char *builtin_src(const char *name, int *stage) {
     // path): a 3x3 neighbourhood's soft minimum and maximum set how far each pixel may be pushed away from its cross
     // neighbours, so edges sharpen without halos and flat or noisy areas stay. a.x = sharpness 0..1 (peak -1/8 ..
     // -1/5), b.xy = image size. Alpha passes through (exec.c scene_post).
+    // a.y = 1: RCAS's noise measure on top (how far the pixel sits from its cross neighbours' average, against their
+    // range), taking the sharpening off a pixel that stands alone, as the far detail the camera can't resolve does
+    // (a tower's glyphs and lattice at a distance: dots that flicker as it moves, #1720); a.y = 0: CAS as before.
     // Motion vectors over the scene (SAVAGEWIND_MVEC_VIEW, exec.c mvec_scene_view): t0 the scene, t1 the motion vectors
     // (exec.c mvec_fill: NDC distance from the previous frame in .xy; .a 1 for a draw's own vector, 0.5 for the camera's,
     // 0 for none). The scene's grey mixed with a hue for the direction, as strong as the length against a.x pixels;
@@ -1519,6 +1542,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
                "layout(location = 0) out vec4 o;\n"
                "vec3 tap(ivec2 p) { return texelFetch(t, clamp(p, ivec2(0), ivec2(pc.b.xy) - 1), 0).rgb; }\n"
+               "float lum(vec3 c) { return c.g + 0.5 * (c.r + c.b); }\n"
                "void main() {\n"
                "  ivec2 ip = ivec2(gl_FragCoord.xy);\n"
                "  //  a b c\n"
@@ -1539,6 +1563,9 @@ static const char *builtin_src(const char *name, int *stage) {
                "  amp = sqrt(amp);\n"
                "  float peak = -1.0 / mix(8.0, 5.0, clamp(pc.a.x, 0.0, 1.0));\n"
                "  float w = amp.g * peak;\n"
+               "  float bL = lum(b), dL = lum(d), eL = lum(e), fL = lum(f), hL = lum(h);\n"
+               "  float rng = max(max(max(bL, dL), max(eL, fL)), hL) - min(min(min(bL, dL), min(eL, fL)), hL);\n"
+               "  w *= 1.0 - pc.a.y * clamp(abs(0.25 * (bL + dL + fL + hL) - eL) / max(rng, 1.0 / 65536.0), 0.0, 1.0);\n"
                "  vec3 r = (b * w + d * w + f * w + h * w + e) / (1.0 + 4.0 * w);\n"
                "  o = vec4(max(r, 0.0), e4.a);\n"
                "}\n";

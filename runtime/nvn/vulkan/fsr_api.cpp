@@ -4,6 +4,7 @@
 #include "fsr_passes.h"
 
 #include <atomic>
+#include <mutex>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -423,11 +424,13 @@ static bool hdr_scene(VkFormat f) {
 }
 #endif
 
+static void given_forget(void);  // (#1798, below)
 extern "C" void fsr_api_destroy(void) {
     if (!ctx) return;
     vk_wait_idle_for_contexts();
     destroy_context(&ctx, nullptr);
     ctx = nullptr;
+    given_forget();  // (the next context has been given nothing)
 #ifndef _WIN32
     own_free(ctx_dev, &own_exposure);
     own_free(ctx_dev, &own_colour);
@@ -561,6 +564,61 @@ static FfxApiResource resource(const Fsr3Image *m, bool uav, bool read_layout = 
 #endif
 }
 
+// The images a context is given (#1798). AMD's library may keep what it makes for an image by the image's handle, and
+// a driver gives a destroyed image's handle to an image it makes later. The scene's images are made anew at every new
+// size (exec.c post_image_ex) while the context is kept (#1595), so one of them can come back under a handle the context
+// was given for an image destroyed since: what the library holds for the old image would be used for the new one. So
+// the context is made again before it is given such a handle (textures.c calls fsr_api_image_gone as it destroys an
+// image, once the GPU is done with it); new handles alone keep it. FSR 4 had read a null pointer in AMD's driver on the
+// first frame back at full size after a minute at three quarters of it, every input a new image.
+static std::mutex given_lock;
+static struct { VkImage image; bool gone; } given[256];
+static int ngiven;  // (given_lock: images are destroyed on another thread than the one dispatching)
+
+extern "C" void fsr_api_image_gone(VkImage image) {
+    if (!image) return;
+    std::lock_guard<std::mutex> l(given_lock);
+    for (int i = 0; i < ngiven; i++)
+        if (given[i].image == image) given[i].gone = true;
+}
+
+static void given_forget(void) {
+    std::lock_guard<std::mutex> l(given_lock);
+    ngiven = 0;
+}
+
+// This frame's images into the context's list (before[i]: it had been given now[i] already). 1: one is a handle it was
+// given for an image destroyed since; 2: no room left to remember another. Either way the context is made again.
+static int given_take(const VkImage now[5], bool before[5]) {
+    std::lock_guard<std::mutex> l(given_lock);
+    int why = 0;
+    for (int i = 0; i < 5; i++) {
+        int k = 0;
+        while (k < ngiven && given[k].image != now[i]) k++;
+        before[i] = k < ngiven;
+        if (before[i] && given[k].gone) why = 1;
+        else if (!before[i] && ngiven < 256) given[ngiven].image = now[i], given[ngiven++].gone = false;
+        else if (!before[i] && !why) why = 2;
+    }
+    return why;
+}
+
+// The images in the log at each change: "again", a handle the context had been given before, not last frame
+static VkImage in_last[5];
+static int in_logged;
+static void note_inputs(const Fsr3Dispatch *d, int major, const VkImage now[5], const bool before[5], bool remade, bool reset) {
+    if (!remade && !memcmp(now, in_last, sizeof in_last)) return;
+    const char *again[5];
+    for (int i = 0; i < 5; i++) again[i] = before[i] && now[i] != in_last[i] ? " again" : "";
+    memcpy(in_last, now, sizeof in_last);
+    if (in_logged++ < 100)
+        LOG("[fsr] FSR %s images %ux%u -> %ux%u%s: colour %llx%s, depth %llx%s, vectors %llx%s, reactive %llx%s, output %llx%s\n",
+            ver_name[major], d->color.width, d->color.height, d->output.width, d->output.height, reset ? " (reset)" : "",
+            (unsigned long long)(uintptr_t)now[0], again[0], (unsigned long long)(uintptr_t)now[1], again[1],
+            (unsigned long long)(uintptr_t)now[2], again[2], (unsigned long long)(uintptr_t)now[3], again[3],
+            (unsigned long long)(uintptr_t)now[4], again[4]);
+}
+
 static bool failed[5];  // (a version that failed once is not tried again this run)
 extern "C" bool fsr_api_usable(int major) { return fsr_api_has(major) && !failed[major]; }
 
@@ -587,6 +645,16 @@ extern "C" bool fsr_api_dispatch(const Fsr3Dispatch *d, int major) {
 #ifndef _WIN32
     if (fits && own_colour.image && (d->color.width != ctx_rw || d->color.height != ctx_rh)) fits = false;
 #endif
+    // (#1798: a handle the context had been given for an image destroyed since: the context made again first)
+    const VkImage now[5] = {d->color.image, d->depth.image, d->motion.image, d->reactive.image, d->output.image};
+    bool before[5];
+    int why = fits ? given_take(now, before) : 0;
+    if (why) {
+        static int remakes;
+        LOG("[fsr] FSR %s: the context made again (%d so far): %s\n", ver_name[major], ++remakes,
+            why == 1 ? "an image's handle it was given before is now another image's" : "256 images given to it");
+        fits = false;
+    }
     if (!fits) {
         bool grow = ctx && ctx_major == major;
         uint32_t rw = grow && ctx_rw > d->color.width ? ctx_rw : d->color.width;
@@ -600,6 +668,7 @@ extern "C" bool fsr_api_dispatch(const Fsr3Dispatch *d, int major) {
             failed[major] = true;
             return false;
         }
+        given_take(now, before);
     }
     // (another size than the last frame's: its history does not line up with this frame)
     static uint32_t last_rw, last_rh, last_ow, last_oh;
@@ -659,7 +728,7 @@ extern "C" bool fsr_api_dispatch(const Fsr3Dispatch *d, int major) {
     dd.sharpness = d->sharpness;
     dd.frameTimeDelta = d->dt_ms;
     dd.preExposure = 1.0f;
-    dd.reset = d->reset || resized;
+    dd.reset = d->reset || resized || !fits;  // (!fits: a new context, no history)
     dd.cameraNear = d->near_;
     dd.cameraFar = d->far_;
     dd.cameraFovAngleVertical = d->fov_y;
@@ -669,6 +738,7 @@ extern "C" bool fsr_api_dispatch(const Fsr3Dispatch *d, int major) {
     if (ctx_hdr) dd.flags &= ~(uint32_t)FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
 #endif
     if (debug_view()) dd.flags |= FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW;
+    note_inputs(d, major, now, before, !fits, dd.reset);
     vk_gpuprof_mark(d->cb, major == 4 ? "AMD FSR 4 upscale" : "AMD FSR API upscale");  // (SAVAGEWIND_GPUPROF_AT)
     test_mark(d->cb, 0);
     fsr_passes_begin(d->cb, tm.frames > FSR4_TEST_SKIP);

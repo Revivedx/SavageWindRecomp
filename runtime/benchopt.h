@@ -10,6 +10,7 @@
 
 #define BENCHOPT_LIST(X) \
     X(FSR1_ONE_SHARPEN, "fsr1_one_sharpen", "FSR 1: the sharpening setting goes into RCAS, no CAS pass after it") \
+    X(CAS_NOISE, "cas_noise", "sharpening without TAA: CAS leaves a lone pixel alone (RCAS's noise measure), far detail doesn't turn to flickering dots") \
     X(SHADOW_TWIN_LAYER, "shadow_twin_layer", "shadow copy: only the layer a pass wrote goes to its depth twin") \
     X(SET_HASH_FAST, "set_hash_fast", "descriptor sets: told apart by a 128-bit product hash, 2 multiplies a binding for 8 (0: Beta 1's hash, its own fast one with SAVAGEWIND_VK_CPU_OPTS bit 16)") \
     X(KEY_GEN_DIFF, "key_gen_diff", "pipeline keys: a state bind that changes nothing does not rebuild them") \

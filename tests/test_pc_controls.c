@@ -18,6 +18,7 @@ static bool gyro_active, game_menu, title_menu, motion_tilt, gyro_reset;
 static int gyro_pitch, gyro_roll, gyro_yaw;
 static float tilt_mouse_x, tilt_mouse_y, tilt_mouse_yaw;
 static bool sensor_pad;
+static bool sensor_turning;  // (motion_turning: the controller is being turned)
 static int relative_changes, visibility_changes;
 static uint64_t now = 1000000000;
 
@@ -88,6 +89,7 @@ void motion_sensor_event(const SDL_Event *e) { (void)e; abort(); }
 void motion_mouse(float x, float y) { tilt_mouse_x=x;tilt_mouse_y=y; }
 void motion_mouse_yaw(float steps) { tilt_mouse_yaw=steps; }
 bool motion_has_sensors(void) { return sensor_pad; }
+bool motion_turning(void) { return sensor_pad && sensor_turning; }
 void motion_script(float p, float r, float x, float y) { (void)p; (void)r; (void)x; (void)y; abort(); }
 void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *p, int n) { (void)in_use; (void)p; (void)n; }
 void motion_pad_removed(SDL_Gamepad *p) { (void)p; }
@@ -101,6 +103,16 @@ bool framepace_in_event(void) { return false; }
 void watch_arm(void) { abort(); }
 
 static void update(void) { input_mouse_update((SDL_Window *)(uintptr_t)1); }
+// A tilt of the right stick (a fraction of full, along X) as a camera gets it: the Controls dead zone, then the game's
+// stick input (its 0.5 % dead zone, the rest over 0.99, squared); whether that is a resting stick's noise
+static bool stick_rest(float tilt) {
+    _Atomic int32_t x, y;
+    dead_zone(&x, &y, (int32_t)lroundf(tilt * 32767), 0, g_settings.stick_deadzone[1]);
+    float m = x / 32767.0f;
+    m = m > 0.005f ? (m - 0.005f) / 0.99f : 0;
+    float v[2] = {m * m, 0};
+    return gyro_rest(v);
+}
 int main(void) {
     unsetenv("SAVAGEWIND_INPUT"); unsetenv("SAVAGEWIND_HOST_INPUT");
     assert(g_bind_key[BIND_RIGHT] == SDL_SCANCODE_1);
@@ -363,6 +375,21 @@ int main(void) {
         e.type = SDL_EVENT_KEY_UP; e.key.scancode = SDL_SCANCODE_SPACE; input_handle_event(&e);
         host_test = prev_host_test; win_focused = prev_focus;
         puts("PASS: disable_keyboard ignores gameplay keyboard inputs and restores cleanly");
+    }
+
+    // The aiming cameras leave a resting stick's noise to the gyroscope (#1712), and only that: small tilts of the stick
+    // still turn them (#1772: a 28 % tilt did nothing)
+    {
+        float prev = g_settings.stick_deadzone[1];
+        g_settings.stick_deadzone[1] = 0;
+        assert(stick_rest(0.02f) && stick_rest(0.05f));
+        assert(!stick_rest(0.10f) && !stick_rest(0.15f) && !stick_rest(0.20f) && !stick_rest(0.25f));
+        g_settings.stick_deadzone[1] = 0.05f;
+        assert(stick_rest(0.06f) && !stick_rest(0.10f) && !stick_rest(0.15f));
+        g_settings.stick_deadzone[1] = 0.10f;  // (the default: a resting stick reads 0 already)
+        assert(!stick_rest(0.11f) && !stick_rest(0.15f));
+        g_settings.stick_deadzone[1] = prev;
+        puts("PASS: a resting stick's noise, not a small tilt, leaves the aiming cameras to the gyroscope");
     }
 }
 

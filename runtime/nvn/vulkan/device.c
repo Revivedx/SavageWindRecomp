@@ -23,6 +23,7 @@
 #include "../../paths.h"
 #include "../../platform.h"
 #include "../../perfmon.h"
+#include "../../perfcount.h"
 #include "../../prof.h"
 #include "../../settings.h"
 #include "../../gpu_select.h"
@@ -2779,18 +2780,22 @@ static void *present_thread(void *arg) {
 }
 
 // The present thread, made by whichever of present_threaded and fg_pacer wants one (each its own).
-static void present_thread_start(void) {
+static bool present_thread_start(void) {
     atomic_fetch_add_explicit(&pres_threads, 1, memory_order_relaxed);  // before the create: the stopper must not miss it
     pthread_t t;
-    if (pthread_create(&t, NULL, present_thread, NULL)) atomic_fetch_sub_explicit(&pres_threads, 1, memory_order_relaxed);
+    int rc = pthread_create(&t, NULL, present_thread, NULL);
+    if (!rc) return true;
+    // With nobody draining presq, present_wait_room would wait forever on the next plain frame or group.
+    atomic_fetch_sub_explicit(&pres_threads, 1, memory_order_relaxed);
+    LOG("[vk] could not start the present thread (pthread_create: %d)\n", rc);
+    return false;
 }
 
 static bool present_threaded(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("SAVAGEWIND_VK_PRESENT_THREAD");
-        on = g_vk.present_queue != g_vk.queue && !(e && !strcmp(e, "0"));
-        if (on) present_thread_start();
+        on = g_vk.present_queue != g_vk.queue && !(e && !strcmp(e, "0")) && present_thread_start();
         LOG("[vk] presents on %s\n", on ? "a thread of their own (second queue)" : "the calling thread");
     }
     return on;
@@ -2808,8 +2813,7 @@ static bool fg_pacer(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("SAVAGEWIND_VK_FG_PACER");
-        on = !(e && !strcmp(e, "0"));
-        if (on) present_thread_start();
+        on = !(e && !strcmp(e, "0")) && present_thread_start();
         LOG("[vk] frame generation's presents made by %s\n", on ? "the present thread, on the game's queue" : "the calling thread");
     }
     return on;
@@ -2928,6 +2932,9 @@ static _Atomic int rec_present_stale;
 static void rec_present_run(void *arg) {
     if (atomic_load_explicit(&g_closing, memory_order_acquire)) return;  // (exit) queued before the close, dropped
     const __typeof__(recp[0]) *q = arg;
+    // The presenting thread only queued this work. Its present_ms does not time the recorder's call.
+    bool trace = atomic_load_explicit(&g_frametrace_on, memory_order_relaxed);
+    uint64_t start = trace ? SDL_GetTicksNS() : 0;
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &q->sem,
                            .swapchainCount = 1, .pSwapchains = &q->sc, .pImageIndices = &q->img};
     pthread_mutex_lock(&sc_lock);
@@ -2935,6 +2942,7 @@ static void rec_present_run(void *arg) {
     VkResult r = queue_present(g_vk.queue, &pi, q->rid);
     pthread_mutex_unlock(&g_vk_queue_lock);
     pthread_mutex_unlock(&sc_lock);
+    if (trace) perfcount_add(PC_REC_PRESENT_NS, SDL_GetTicksNS() - start);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) atomic_store(&rec_present_stale, 1);
 }
 static bool present_on_recorder(void) {
@@ -3883,6 +3891,13 @@ static void collect_ground_copy(TexBackend *b) {
     seq = vk_pending_seq(), pending = true;
 }
 
+// (the [perf] line) a number from the performance overlay, or "?" where the machine doesn't give it
+static const char *perf_num(char b[16], float v) {
+    if (v < 0) return "?";
+    snprintf(b, 16, "%.0f", v);
+    return b;
+}
+
 static void present_locked(NvnTexture *t, uint64_t rid) {
     g_last_presented = t;
     TexBackend *b = vk_tex(t, true);
@@ -4287,6 +4302,31 @@ presented:
                 LOG("[vram] t=%.1f video memory %s its budget: %llu MB in use of %llu MB (%llu MB on the card)\n", now,
                     over ? "over" : "back under", (unsigned long long)(usage >> 20), (unsigned long long)(budget >> 20),
                     (unsigned long long)(size >> 20));
+            }
+        }
+        {   // Every 10 s, the machine's numbers the performance overlay shows, and the game's video memory. A report of slow
+            // frames then tells a GPU at its limit (busy near 100%) from one held back (its clock or power down, hot), the
+            // processor's clock falling under a power or heat limit, and video memory running short: one player's frame
+            // rate fell by two thirds a minute into play, with the renderer's work per frame the same as before (#1803).
+            static double perf_t;
+            if (now - perf_t >= 10.0) {
+                perf_t = now;
+                PerfStats p;
+                perfmon_snapshot(&p);
+                uint64_t usage, budget;
+                vram_device_local(&usage, &budget, NULL);
+                int held, all, dropped;
+                vk_heap_copy_chunks(&held, &all, &dropped);
+                char b[13][16];
+                LOG("[perf] t=%.1f gpu %s%% busy, %s MHz, %s C, %s W, video memory %s of %s MB | cpu %s%% busy (this game %s%%), "
+                    "%s MHz, %s C | memory %s of %s MB (this game %s) | this game's video memory %llu MB of %llu MB, heap copy %d "
+                    "of %d chunks held (%d let go)\n",
+                    now, perf_num(b[0], p.gpu_pct), perf_num(b[1], p.gpu_clock_mhz), perf_num(b[2], p.gpu_temp_c),
+                    perf_num(b[3], p.gpu_power_w), perf_num(b[4], p.vram_used_mb), perf_num(b[5], p.vram_total_mb),
+                    perf_num(b[6], p.cpu_total_pct), perf_num(b[7], p.cpu_game_pct), perf_num(b[8], p.cpu_clock_mhz),
+                    perf_num(b[9], p.cpu_temp_c), perf_num(b[10], p.ram_used_mb), perf_num(b[11], p.ram_total_mb),
+                    perf_num(b[12], p.ram_game_mb), (unsigned long long)(usage >> 20), (unsigned long long)(budget >> 20), held,
+                    all, dropped);
             }
         }
         if (gen_frames && last_fps_time > 0)

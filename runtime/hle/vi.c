@@ -6,7 +6,7 @@
 #include "../kernel.h"
 #include "../prof.h"
 
-static uint32_t vsync_r, vsync_w;
+static uint32_t vsync_r;
 static KEvent *vsync_event;
 uint32_t vi_vsync_handle(void) { return vsync_r; }
 uint64_t g_native_window;
@@ -57,19 +57,18 @@ HLE_FUNC("_ZN2nn2vi15GetNativeWindowEPPvPNS0_5LayerE", vi_get_native_window) {
     c->x[0] = 0;
 }
 
-// Reboot: the vsync timer and its event live on (the kernel's handle table doesn't): new handles at the next boot.
+// Reboot: the vsync timer and its event live on (the kernel's handle table doesn't): a new handle at the next boot.
 RT_ON_RESET(vi_reset) {
-    vsync_r = vsync_w = 0;
+    vsync_r = 0;
     g_native_window = 0;  // (HLE heap)
 }
 
 HLE_FUNC("_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE", vi_get_vsync_event) {
     if (!vsync_event) {
-        vsync_event = kernel_create_event_pair(&vsync_w, &vsync_r);
+        vsync_r = kernel_create_event(&vsync_event);
         pthread_t t;
         pthread_create(&t, NULL, vsync_thread, NULL);
     } else if (!vsync_r) {
-        vsync_w = kernel_new_handle(vsync_event);
         vsync_r = kernel_new_handle(vsync_event);
     }
     // nn::os::AttachReadableHandleToSystemEvent(event, handle, managed=false, clear_mode=AutoClear)

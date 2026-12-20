@@ -762,15 +762,17 @@ static void keys_icon(Canvas *c, Box b, const int *slots, int dirs) {
     keycap(c, b, NULL, dirs);  // (a mix: show the directions)
 }
 
-// Controls > Button icons: Keyboard always shows keys; a controller's choice (Xbox, PlayStation...) picks the icons the
-// controller shows, and keys still show while the keyboard and mouse are in use, as with Automatic
+// Controls > Button icons: Keyboard always shows keys, and a controller's choice (Xbox, PlayStation...) always that
+// controller's buttons, also while the keyboard and mouse are in use: a Steam Deck's trackpad camera reaches the game as
+// a mouse, and its prompts went to keys though Steam Deck was chosen (#1770). Automatic: the device used last.
 static int resolve_kind(void) {
     int k = g_settings.button_icons;
-    if (k == ICONS_KEYBOARD || input_last_device() == DEVICE_KEYBOARD) return ICONS_KEYBOARD;
     if (k > ICONS_AUTO && k < ICONS_COUNT) return k;
+    if (input_last_device() == DEVICE_KEYBOARD) return ICONS_KEYBOARD;
     int f = input_pad_family();
     return f == 1 ? ICONS_XBOX : f == 2 ? ICONS_PLAYSTATION : f == 3 ? ICONS_STEAMDECK : ICONS_NINTENDO;
 }
+int glyphs_icons(void) { return resolve_kind(); }
 
 static int face_vertex(int host) {
     switch (host) {

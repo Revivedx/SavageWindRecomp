@@ -1778,8 +1778,8 @@ void build_items(void) {
         return buf;
     };
     v.push_back(choice(P_CONTROLS, "Button icons",
-                       "The buttons the game's prompts show. Automatic: the device you used last. A controller's icons: "
-                       "those while you play with a controller, keys while you use the keyboard.",
+                       "The buttons the game's prompts show. Automatic: the device you used last. Keyboard or a controller: "
+                       "always its buttons, whatever you play with.",
                        [](const Item &) { return N(k_icons); },
                        [](const Item &, int x) { return tr(k_icons[x]); },
                        [](const Item &) { return g_settings.button_icons; },
@@ -2612,7 +2612,8 @@ void quit_poll(void) {
 
 // ---- The F1 menu (runtime/ui/menu.mm): the rows of these pages it has none of its own for, through the same Items, so
 // both menus change a setting the same way (the game's Options screen gives way to the F1 menu: rt_pause_button)
-static const char *const k_f1_gameplay[] = {"Start at Continue", "Dialogue text speed", "Keep crouch after camera",
+static const char *const k_f1_gameplay[] = {"Start at Continue", "Skip fast travel animation", "Dialogue text speed",
+                                            "Keep crouch after camera",
                                             "Day/night cycle length", "Mirrored world", "Rain frequency", "Thunderstorm frequency",
                                             "Rain intensity", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick replacement from chests",
@@ -2634,9 +2635,9 @@ static const char *const k_f1_access[] = {"Colour vision", "Correction strength"
 // (the assists: every player's, so the Gameplay page and not Cheats, which is developer mode only)
 static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Enemy HP on screen",
                                            "Link health on screen", "Damage taken", "Infinite stamina", "Stamina drain",
-                                           "One-hit kill", "Damage dealt", "Weapon wear", "Infinite arrows",
-                                           "Cooking great success", "Game speed", "Perfect dodge window",
-                                           "Perfect guard window", "Korok Sensor"};
+                                           "One-hit kill", "Damage dealt", "No enemy health regeneration", "Weapon wear",
+                                           "Infinite arrows", "Cooking great success", "Game speed",
+                                           "Perfect dodge window", "Perfect guard window", "Korok Sensor"};
 
 static void f1_item_row(const Item &it) {
     const char *desc = it.desc_fn ? it.desc_fn(it) : it.desc;

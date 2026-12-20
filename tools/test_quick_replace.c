@@ -79,6 +79,8 @@ static void full_info_original(Cpu *c) { (void)c; full_info_calls++; }
 static uint64_t presents = 100, ground_actor;
 static int ground_result = 7;
 uint64_t renderer_present_count(void) { return presents; }
+static float frame_ratio = 0.5f;  // (60 fps)
+float framepace_frame_ratio(void) { return frame_ratio; }
 void *hle_alloc(uint64_t size) {
     assert(size == 0x18 || size == 0x10);
     void *p = (void *)(uintptr_t)(manager + 0x88000 + allocations++ * 0x20);
@@ -437,6 +439,31 @@ static void test_sequential_chests(uint64_t actor, uint64_t ai) {
         assert(!replace_resume_chest && !replace_chest && !replace_chest_wait);
         assert(receive_calls == received && drops == requested);
     }
+}
+
+// The card takes 1.3 s to open whatever the frame rate: the wait for it, and for the selector after it, must not be over
+// before that at 165 and 240 fps (#425), and still ends for one that never opens.
+static void test_wait_rates(uint64_t ai) {
+    static const int rates[] = {30, 60, 120, 165, 240};
+    for (unsigned i = 0; i < sizeof rates / sizeof *rates; i++) for (int opens = 0; opens < 2; opens++) {
+        const int fps = rates[i], end = fps > 60 ? 4 * fps : 240;
+        quick_replace_reset(); buttons = 0; chest_capacity = false; ST8(ai + 0xb0, 1);
+        frame_ratio = 30.0f / fps;
+        Cpu chest = {.sp = input + 0x1000}; chest.x[0] = ai;
+        replace_chest_update(&chest);
+        ST8(manager + 0x650fe, 1);
+        for (int n = 0; n < (opens ? fps * 13 / 10 : end - 2); n++) {
+            tick_with(0, 0);
+            assert(replace_chest_wait && replace_category == -1);
+        }
+        if (opens) ST8(manager + 0x650fe, 2);
+        for (int n = 0; n < (opens ? 1 : 10); n++) tick_with(0, 0);
+        assert(!replace_chest_wait && replace_category == (opens ? 2 : -1) && replace_resume_chest == (opens ? 0 : ai));
+        for (int n = 0; opens && n < fps * 13 / 10; n++) tick_with(0, 0);
+        assert(!opens || (replace_category == 2 && !replace_screen));
+    }
+    frame_ratio = 0.5f; ST8(manager + 0x650fe, 2);
+    quick_replace_reset();
 }
 
 static void test_ground_retry_handoff(void) {
@@ -1518,6 +1545,7 @@ int main(int argc, char **argv) {
     chest_emits_receive = true; replace_chest_update(&chest_cpu); chest_emits_receive = false;
     assert(receive_calls == old_receives && !LD64(retained + 8));
     test_sequential_chests(actor, ai);
+    test_wait_rates(ai);
     // Native acquisition may return a non-retaining thread-local reference;
     // the separate retained generation link establishes cross-frame ownership.
     quick_replace_reset(); ST8(ai + 0xb0, 1); chest_capacity = false;

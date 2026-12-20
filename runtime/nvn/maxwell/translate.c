@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "shader.h"
+#include "loop_shadow.h"
 // fragment output kinds (ShaderKey rt_kind): 1 / 2 signed / unsigned integer; 5 / 6 unsigned 16 / 8-bit, 7 / 8 signed
 #define RT_SINT(k) ((k) == 1 || (k) == 7 || (k) == 8)
 #define RT_UINT(k) ((k) == 2 || (k) == 5 || (k) == 6)
@@ -70,6 +71,7 @@ typedef struct {
     bool rt_shadow;        // one of the game's deferred sun shadow passes, with ray traced shadows on (maxwell_rt_shadow_pass)
     bool rt_lb;            // one of the game's light composition passes, with the light buffer smoothed (maxwell_rt_comp_pass)
     bool wet;              // one of the game's wet lighting passes, with Video > Wet grass fix on (maxwell_wet_lighting)
+    bool dref_grad;        // depth-compare samples with their derivatives given (maxwell_dref_grad_shader)
     int stars;             // the night sky's stars (maxwell_stars): 1 their vertex shader, 2 their fragment shader
     const ShaderKey *key;
     ShaderInfo *info;
@@ -735,7 +737,9 @@ static void glsl_sample(Ctx *c, char *out, int slot, const char *const *co, cons
     }
     char e[2000], ex[300] = "";
     if (extra) snprintf(ex, sizeof ex, ", %s", extra);
-    if (lod_kind == 0) snprintf(e, sizeof e, "texture(t%d, %s%s)", slot, P, ex);
+    if (lod_kind == 0 && t->shadow && c->dref_grad && n == 2 && !extra)  // (2D and 2D array: maxwell_dref_grad)
+        snprintf(e, sizeof e, "textureGrad(t%d, %s, dFdx(%s), dFdy(%s))", slot, P, xs, xs);
+    else if (lod_kind == 0) snprintf(e, sizeof e, "texture(t%d, %s%s)", slot, P, ex);
     else if (lod_kind == 1) snprintf(e, sizeof e, "textureLod(t%d, %s%s, %s)", slot, P, ex, lod);
     else snprintf(e, sizeof e, "texture(t%d, %s%s, %s)", slot, P, ex, lod);
     if (!t->shadow && c->rt_refl && type == TEXTYPE_CUBE) sprintf(out, "rt_rf(%s, %s)", e, lod_kind == 1 ? lod : "0.0f");
@@ -2420,6 +2424,17 @@ int maxwell_rt_radd_pass(const uint8_t *blob, size_t max_size, int stage) {
     return h == 0x885045460b17b7fbull || h == 0x966dae9aeabc743aull || h == 0x513a7bc28dd8faf8ull || h == 0x93be9efe796c375bull;
 }
 
+// (maxwell_dref_grad) The light shafts of agl_technique.sharcb sample the shadow cascades with depth compare and the LOD
+// the hardware works out in loops whose length differs from pixel to pixel (loop_shadow.h). AMD's Windows driver
+// crashed in the compile of three of them, at once and every time (#1766, #1796, #1800, #1797), while the setups had
+// got through the game's other samples in such loops (no depth compare, 28 shaders, compiled before them) and its
+// depth-compare samples outside loops. There these samples give their derivatives themselves: textureGrad with dFdx /
+// dFdy of the same coordinates, which is how Vulkan defines the implicit LOD's, so the result is the same.
+bool maxwell_dref_grad;
+bool maxwell_dref_grad_shader(const uint8_t *blob, size_t max_size, int stage) {
+    return maxwell_dref_grad && stage == STAGE_FRAGMENT && loop_shadow_sample(blob, max_size);
+}
+
 bool maxwell_wet_fix;
 bool maxwell_wet_lighting(const uint8_t *blob, size_t max_size, int stage) {
     if (!maxwell_wet_fix || stage != STAGE_FRAGMENT || max_size < 0x230) return false;
@@ -3483,6 +3498,7 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     if (stage == STAGE_COMPUTE) code = blob;
     c->code = code;
     c->wet = maxwell_wet_lighting(blob, max_size, stage);
+    c->dref_grad = maxwell_dref_grad_shader(blob, max_size, stage);
     c->rt_shadow = maxwell_rt_shadow_pass(blob, max_size, stage);
     c->rt_lb = maxwell_rt_comp_pass(blob, max_size, stage);
     c->rt_refl = maxwell_rt_refl_pass(blob, max_size, stage);

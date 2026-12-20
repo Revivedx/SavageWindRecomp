@@ -9,12 +9,6 @@ static void ok_logger(Service *s, IpcReq *req, IpcResp *resp) {
     resp_size(resp, 0x10);
 }
 
-static uint32_t new_event_handle(void) {
-    uint32_t w, r;
-    kernel_create_event_pair(&w, &r);
-    return r;
-}
-
 // ------------------------------------------------------------------ pctl
 static void pctl_service(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
@@ -64,7 +58,7 @@ SERVICE("aoc:u", aoc_u) {
     }
     case 4: case 5: OUT(uint64_t, 0) = fs_aoc_base_id(); resp_size(resp, 8); break;  // GetAddOnContentBaseId
     case 6: case 7: LOG("[aoc] PrepareAddOnContent %u\n", IN(uint32_t, 0)); break;
-    case 8: case 10: resp->copy_handles[resp->ncopy++] = new_event_handle(); break;  // ...ListChangedEvent
+    case 8: case 10: resp->copy_handles[resp->ncopy++] = kernel_create_event(NULL); break;  // ...ListChangedEvent
     default: ok_logger(s, req, resp);
     }
 }

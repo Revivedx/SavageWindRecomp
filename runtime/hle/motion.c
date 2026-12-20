@@ -70,6 +70,9 @@
 #define VALVE_VENDOR 0x28de
 #define NINTENDO_VENDOR 0x057e  // (Pro Controller, Joy-Con: SDL's Switch driver starts them itself)
 #define DECK_PRODUCT 0x1205              // (the Steam Deck's own controls; deck_imu owns their sensors)
+// The 2026 Steam Controller, "Triton" (SDL's usb_ids.h): 0x1302 wired, 0x1303 Bluetooth, 0x1304 the Puck receiver,
+// 0x1305 the Nereid receiver. SDL's Triton driver is the only way to read its IMU, so it is the one Valve device
+// revealed from Steam's hide list (motion_before_sdl_init).
 #define PAD_POLL_REARM_NS 1200000000ull  // (poll: re-arm the sensors after this long with no new sample)
 #define ACCEL_MIN_SQ 0.01                // (accelerometer sanity, squared magnitude in G)
 #define ACCEL_MAX_SQ 100000.0
@@ -275,14 +278,32 @@ bool motion_has_sensors(void) {
     return sensors;
 }
 
+// The controller is being turned now: a gyroscope whose last ~0.2 s is not "held still" as the bias learning takes it
+// (spread under 0.02 rad/s and within 0.05 rad/s, ~3 degrees a second, of the bias). False without sensors.
+bool motion_turning(void) {
+    pthread_mutex_lock(&g_lock);
+    bool turning = false;
+    if (g.sensors) {
+        double off2 = 0;
+        for (int i = 0; i < 3; i++) off2 += (g.mean[i] - g.bias[i]) * (g.mean[i] - g.bias[i]);
+        turning = g.gyro_sd >= 0.02 || off2 >= 0.05 * 0.05;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return turning;
+}
+
 // ---- the controllers Steam Input hides
 // Steam Input hands the game its virtual gamepad, without sensors, and asks SDL (SDL_GAMECONTROLLER_IGNORE_DEVICES) to
 // leave the controllers behind it alone, so the game never saw their gyroscopes (#136, #812). They are opened anyway,
 // for their sensors only: their buttons never reach the game (motion_pad_sensor_only), Steam's virtual pad keeps
 // those. Valve's own stay hidden: SDL's Steam Controller and Deck drivers reset the controller's settings, which Steam
-// is using (the Deck's sensors are read from its HID node instead). Nintendo's too: SDL's Switch driver starts a Pro
-// Controller or a Joy-Con with its own commands, and about 20 s later Steam's reads of it failed, Steam closed it and
-// opened it again, and its virtual pad no longer reached the game at all (#136). SAVAGEWIND_STEAM_SENSORS=0: leave
+// is using (the Deck's sensors are read from its HID node instead). The 2026 Steam Controller (Triton, 0x1302-0x1305)
+// is the exception: SDL's Triton driver is the only way to read its IMU (it turns lizard mode off and asks for the raw
+// gyro and accelerometer), and it coexists with Steam reading the same controller - totk-pc-recomp reads the motion of
+// a revealed Triton this way while Steam's virtual pad keeps the buttons - so it is revealed like the others and gives
+// its sensors only. Nintendo's too: SDL's Switch driver starts a Pro Controller or a Joy-Con with its own commands,
+// and about 20 s later Steam's reads of it failed, Steam closed it and opened it again, and its virtual pad no longer
+// reached the game at all (#136). SAVAGEWIND_STEAM_SENSORS=0: leave
 // them all hidden.
 static struct { uint16_t vendor, product; } hidden[16];
 static int nhidden;
@@ -306,7 +327,9 @@ void motion_before_sdl_init(void) {
             ok = end != q && (*end == ',' || *end == ' ' || !*end);
         }
         if (ok && vendor <= 0xffff && product <= 0xffff) {
-            if (vendor == VALVE_VENDOR || vendor == NINTENDO_VENDOR) {
+            bool triton = vendor == VALVE_VENDOR && (product == 0x1302 || product == 0x1303 ||
+                                                     product == 0x1304 || product == 0x1305);
+            if ((vendor == VALVE_VENDOR || vendor == NINTENDO_VENDOR) && !triton) {
                 int n = snprintf(keep + kept, sizeof keep - kept, "%s0x%04lx/0x%04lx", kept ? "," : "", vendor, product);
                 if (n > 0 && (size_t)n < sizeof keep - kept) kept += n;
             } else if (nhidden < (int)(sizeof hidden / sizeof *hidden)) {
@@ -324,6 +347,10 @@ void motion_before_sdl_init(void) {
 
 bool motion_pad_sensor_only(SDL_Gamepad *p) {
     if (!p || !nhidden) return false;
+    // (Steam Input's own virtual pad is never one of the hidden controllers: its buttons are the game's. It can
+    // carry the same vendor and product as the controller it stands for (#1406), and a revealed Triton's ids are
+    // the ones Steam's virtual pad shows for it, so match the handle-less pad only)
+    if (SDL_GetGamepadSteamHandle(p)) return false;
     uint16_t vendor = SDL_GetGamepadVendor(p), product = SDL_GetGamepadProduct(p);
     for (int i = 0; i < nhidden; i++)
         if (hidden[i].vendor == vendor && hidden[i].product == product) return true;

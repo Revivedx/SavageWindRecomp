@@ -44,6 +44,7 @@
 #include <time.h>
 
 #include "../../platform.h"
+#include "../../perfcount.h"
 #include "../../benchopt.h"
 
 // ================================================================== the ring
@@ -349,6 +350,7 @@ void rec_wait_submitted(uint64_t seq) {
     uint64_t dt = NOW() - t0;
     ADD(a_seq_waits, 1);
     ADD(a_seq_wait_ns, dt);
+    perfcount_add(PC_REC_WAIT_NS, dt);
     slow_wait("a submission", dt);
 }
 

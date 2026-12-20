@@ -57,8 +57,11 @@ jobs:
               if (c.user && issue.user && c.user.login === issue.user.login) authorText += '\n' + c.body;
 
             const body = issue.body || '';
+            // RecompLauncher has no log section (#1737). Its own excerpt, screenshots and saves don't count.
+            const launcherLog = /^Crash: closed with code/i.test(issue.title) &&
+              /(?:^|[\s(<])https:\/\/github\.com\/user-attachments\/files\/\d+\/(?:savagewind(?:\.prev)?\.log|problem-report-(?:\d{8}-\d{6}|0)\.zip)(?=[\s)>?#]|$)/i.test(body);
             const missing = [];
-            if (!hasLog(section(body, 'savagewind.log')) && !hasLog(authorText))
+            if (!launcherLog && !hasLog(section(body, 'savagewind.log')) && !hasLog(authorText))
               missing.push('- **savagewind.log** of the run where it happened. On Windows it is next to `savagewind.exe`, in ' +
                            'the Savage Wind folder; on Linux, in `~/.local/share/savagewind/`. The game writes a new one ' +
                            'each time it starts, so take it right after the bug, before starting the game again.');
