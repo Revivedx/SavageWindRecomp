@@ -4091,11 +4091,63 @@ static char *rain_sparkle_source(int stage, const char *s) {
     return o;
 }
 
+// BOTW's heat haze (fs f1d0967087d7b48b: Death Mountain, Goron City, around lava) bends the scene by a 32x32 noise
+// placed in perspective (t1 at v0.zw / w) and softens it by reading the scene's copy with a bias, log2 of 1 + its
+// strength (from depth) times cb3 [0].y - 1. The copy has two levels, the game's own 2x2 downsample in the second, so
+// where the haze is strong the picture is that half-size level magnified: 800x450 on the console, 1920x1080 at 4K. Next
+// to the scene at the window's resolution the hazed ground and air looked drawn at a lower resolution. The read takes
+// the first level instead, four bilinear taps around the place spread over about the texels the biased level would
+// have covered: the same softening, at the scene's resolution. Found by the biased read and the noise's perspective
+// placement. SAVAGEWIND_NO_HAZE_FIX=1: the game's own read.
+static char *heat_haze_source(const ShaderInfo *si, int stage) {
+    static int on = -1;
+    if (on < 0) on = getenv("SAVAGEWIND_NO_HAZE_FIX") == NULL;
+    if (!on || stage != STAGE_FRAGMENT || !si->msl || si->ntex != 3) return NULL;
+    const char *s = si->msl, *body = strstr(s, "void main()");
+    if (!body || !strstr(s, "v0[2] * gl_FragCoord.w") || !strstr(s, "v0[3] * gl_FragCoord.w") || !strstr(s, "log2(") ||
+        !strstr(s, "cb3[0][1]") || !strstr(s, "cb3[1][2]") || !strstr(s, "cb3[1][3]"))
+        return NULL;
+    const char *hit = NULL;
+    int tk = -1;
+    for (const char *p = strstr(body, "{ vec4 t = texture(t"); p; p = strstr(p + 1, "{ vec4 t = texture(t")) {
+        int k, u, v, b, n = 0;
+        if (sscanf(p, "{ vec4 t = texture(t%d, vec2(uintBitsToFloat(r%d), uintBitsToFloat(r%d)), uintBitsToFloat(r%d));%n",
+                   &k, &u, &v, &b, &n) == 4 && n) {
+            if (hit) return NULL;  // (one biased read only: else not the pass this is for)
+            hit = p, tk = k;
+        }
+    }
+    char want[40];
+    snprintf(want, sizeof want, "uniform sampler2D t%d;", tk);
+    if (!hit || !strstr(s, want)) return NULL;
+    static const char fn[] =
+        "// (SavageWind: the haze's biased read of the scene copy, taken from its first level over the same texels)\n"
+        "vec4 sw_haze_read(sampler2D s, vec2 uv, float bias) {\n"
+        "  float lod = clamp(bias, 0.0, float(textureQueryLevels(s) - 1));\n"
+        "  vec2 d = 0.75 * (exp2(lod) - 1.0) / vec2(textureSize(s, 0));\n"
+        "  return 0.25 * (textureLod(s, uv + vec2(-d.x, -d.y), 0.0) + textureLod(s, uv + vec2(d.x, -d.y), 0.0) +\n"
+        "                 textureLod(s, uv + vec2(-d.x, d.y), 0.0) + textureLod(s, uv + vec2(d.x, d.y), 0.0));\n"
+        "}\n";
+    const char *call = hit + strlen("{ vec4 t = ");
+    size_t n = strlen(s), nfn = sizeof fn - 1;
+    char *o = malloc(n + nfn + 32), *w = o;
+    if (!o) return NULL;
+    memcpy(w, s, (size_t)(body - s)); w += body - s;
+    memcpy(w, fn, nfn); w += nfn;
+    memcpy(w, body, (size_t)(call - body)); w += call - body;
+    w += sprintf(w, "sw_haze_read(");
+    strcpy(w, call + strlen("texture("));
+    static int nlog;
+    if (nlog++ < 3) LOG("[haze] heat haze's read of the scene (t%d) taken at full resolution\n", tk);
+    return o;
+}
+
 // The translated source with the fixes above, or NULL for the translation as it is (stage_build and warm_module: the
 // same source, else the precompiled library never matches).
 static char *fixed_source(const ShaderInfo *si, int stage) {
     char *o = blur_edge_source(si, stage);
     if (!o) o = wet_speckle_source(si, stage);
+    if (!o) o = heat_haze_source(si, stage);
     char *r = rain_sparkle_source(stage, o ? o : si->msl);  // (on top of the others: one pass may take two)
     if (r) { free(o); o = r; }
     return o ? o : cascade_blend_source(si, stage);
