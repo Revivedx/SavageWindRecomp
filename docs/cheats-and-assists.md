@@ -38,15 +38,23 @@ your settings.
 | Option | What it does |
 |---|---|
 | God mode | Link takes no damage. |
+| Health regeneration | Link's hearts slowly refill over time after he takes damage. |
+| No fall damage | Link takes no damage from falling. |
 | One-hit kill | Enemies go down in one hit. |
 | Enemy HP on screen | The exact HP of the enemies you fight, even without the Champion's Tunic. |
+| Link health on screen | Link's exact health, in quarter-hearts, on screen while you play. |
 | Damage taken | How much damage Link takes: 25% to 400%. 100% is the game's own. |
 | Damage dealt | How much damage enemies take: 25% to 400%. 100% is the game's own. |
 | No enemy health regeneration | In Master Mode, enemies no longer get their health back over time. Off by default. |
 | Weapon wear | How fast weapons, bows and shields wear out: Fairy (never), 0.12x, 0.17x, 0.2x, 0.25x, 0.33x, Peter Pan (0.5x), Hylian (1x, the game's own), Hero (1.5x), Master (2x), Legend (2.5x), Dude, are you ok? (3x). |
 | Infinite arrows | Shooting a bow uses up no arrows. You still need one arrow to shoot. |
 | Infinite stamina | The stamina wheel never runs out. |
+| Stamina drain | How fast stamina drains: 25% to 400%. 100% is the game's own. |
 | Cooking great success | Every dish cooked at a cooking pot is a great success, with its bonus effect. |
+| Game speed | How fast the game runs in play: 50% to 200%. 100% is the game's own. |
+| Perfect dodge window | How long after a side hop or backflip a hit still counts as a perfect dodge: 100% (the game's own) to 500%. |
+| Perfect guard window | How long a parry or shield block counts as a perfect guard: 100% (the game's own) to 3000%. |
+| Korok Sensor | Adds undiscovered Koroks as a Sheikah Sensor target. |
 
 ## Weather in Gameplay
 
@@ -61,7 +69,7 @@ rain and heavy rain without changing the chance of a thunderstorm.
 
 ## Cheats tab
 
-Open the Savage Wind menu (**F1**, **Esc**, the controller's Home / Xbox / PlayStation button, or Back + Start) and
+Open the Savage Wind menu (**F1**, **Esc** with Controls > PC mouse pointer off, the controller's Home / Xbox / PlayStation button, or Back + Start) and
 go to the **Cheats** tab. The tab, and the Teleport tab next to it, only show up while you are in game and when
 Savage Wind was started with `-dev` (see [Teleport and console cheats](#teleport-and-console-cheats) for how).
 
@@ -82,15 +90,15 @@ If the pouch is full, you get as many as fit, and the tab says how many were add
 cutscene, the request waits until you are back in play. The item list comes from your own game files; nothing of the
 game is shipped with Savage Wind.
 
-### Rupees, assists, time, weather and more
+### Rupees, time, weather and more
 
 | Option | What it does |
 |---|---|
 | Silent Link | Link stays quiet, so enemies do not hear him. |
-| Unlock champion abilities | The four champion abilities are usable anywhere from the start of the game, in shrines and in the Trial of the Sword too; the pause menu cannot switch them off. |
+| Unlock champion abilities | Opens a switch for each champion ability (Revali's Gale, Urbosa's Fury, Daruk's Protection, Mipha's Grace). One turned on is usable anywhere from the start of the game, in shrines and in the Trial of the Sword too; the pause menu cannot switch it off. |
+| Runes no cooldown | The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge. |
 | Infinite rupees | Keeps your wallet at 9999 rupees, topped up every few seconds. |
 | Set rupees | Sets your wallet to an exact number (0 to 999999). Turn off Infinite rupees first. |
-| God mode, Infinite stamina, One-hit kill, Infinite arrows, Weapon wear, Damage taken, Damage dealt | The same settings as the [Assists](#assists): changing one here changes it there too. |
 | Set hearts | Sets your heart containers to an exact number (3 to 30). It is written into your save. |
 | Time of day | Sets the game's clock to an hour. The day goes on from there. |
 | Freeze time | Stops the clock at the hour it is. Off: the day goes on. |
