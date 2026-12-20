@@ -11106,7 +11106,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
             if (dump_at >= 0 && framepace_script_frame(renderer_present_count() + 1) >= (uint64_t)dump_at) {
                 LOG("[post] scene dump at frame %llu\n", (unsigned long long)renderer_present_count());
                 dump_at = -1;
-                mkdir("build/frames", 0755);
+                SDL_CreateDirectory("build/frames");
                 save_view_png(b, vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, b->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT),
                               "build/frames/scene_in.png");
                 if (up) save_view_png(post_image(5, ow, oh, b->format), post_view(post_image(5, ow, oh, b->format)),
@@ -11506,7 +11506,7 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                 static long at = -1;
                 if (at < 0) at = getenv("SAVAGEWIND_FG_INPUTS_AT") ? atol(getenv("SAVAGEWIND_FG_INPUTS_AT")) : 0;
                 if (at && (long)fg.frame_id + 1 == at) {
-                    mkdir("build/frames", 0755);
+                    SDL_CreateDirectory("build/frames");
                     save_view_png(hl, raw_view(hl), "build/frames/fg_hudless.png");
                     save_view_png(mv, post_view(mv), "build/frames/fg_motion.png");
                     save_view_png(b, raw_view(b), "build/frames/fg_color.png");
