@@ -12724,6 +12724,7 @@ void backend_execute(uint64_t handle) {
     { SW_ACC("exec_lock"); gpu_lock(); }
     if (g_debug_frame && getenv("SAVAGEWIND_LOG_OPS")) LOG("[submit] %llx\n", (unsigned long long)handle);
     PROF_T0();
+    uint64_t exec_t0 = SDL_GetTicksNS();  // (always: the [perf] line's frame split, device.c)
     in_execute = true;
     {
         SW_ACC("exec");
@@ -12735,6 +12736,7 @@ void backend_execute(uint64_t handle) {
     in_execute = false;
     PROF_ADD(prof_exec);
     if (prof) cum_exec += SDL_GetTicksNS() - prof_t0_;
+    perfcount_add(PC_EXEC_NS, SDL_GetTicksNS() - exec_t0);
     static int sync_submit = -1;
     if (sync_submit < 0) sync_submit = getenv("SAVAGEWIND_SYNC_SUBMIT") ? 1 : 0;
     if (sync_submit) renderer_flush();

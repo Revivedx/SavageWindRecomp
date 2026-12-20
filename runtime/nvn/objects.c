@@ -13,6 +13,7 @@
 #include "../prof.h"
 #include "../benchopt.h"
 #include "../perfmon.h"
+#include "../perfcount.h"
 #include "nvn.h"
 #include "save_preview.h"
 #include "output_scale.h"  // (dynamic_res_tick: Video > Advanced > Dynamic resolution)
@@ -1461,6 +1462,7 @@ static void present_pace(int interval) {
     if (last && now < target && !reflex) kernel_sleep_until_ns(target);
     uint64_t t1 = plat_now_ns();
     g_pace_sleep_ns += t1 - now;
+    perfcount_add(PC_PACE_NS, t1 - now);
     now = t1;
     // (steady cadence; after a long frame, start again; with Reflex also after one a whole period early)
     last = last && now < target + period && (!reflex || now + period > target) ? target : now;

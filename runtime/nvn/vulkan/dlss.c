@@ -585,6 +585,18 @@ static bool ngx_start(void) {
 #endif
 }
 
+#ifdef __linux__
+// exit() runs one list of exit handlers, newest first, for the game and its libraries. NGX's libraries add their own
+// teardown as they load (libnvidia-ngx.so.1 with the instance, its DLSS library when NGX starts or makes a feature),
+// after device.c's quick_exit_handler, and shutting NGX down after that teardown freed its memory twice (#1589, #1808).
+// Registered after each of those steps, this runs before them: the GPU finished and NGX shut down while it is whole.
+void vk_exit_quiet(void);  // (device.c)
+static void dlss_at_exit(void) { vk_exit_quiet(); }
+static void dlss_exit_first(void) { atexit(dlss_at_exit); }
+#else
+static void dlss_exit_first(void) {}  // (Windows: a DLL's teardown comes after the program's exit handlers)
+#endif
+
 bool vk_dlss_init(void) {
     if (g_ngx_up) return true;
     if (!g_vk.phys || !g_vk.dev) return false;  // (the menu can ask before the device exists)
@@ -594,7 +606,9 @@ bool vk_dlss_init(void) {
     if (!core_load()) return false;
     if (!ngx_start()) return false;
     g_ngx_up = true;
-    if (!ok(N.caps(&g_capability_params), "capabilities") || !g_capability_params) return true;
+    bool caps = ok(N.caps(&g_capability_params), "capabilities") && g_capability_params;
+    dlss_exit_first();  // (after NGX's start and its capability query)
+    if (!caps) return true;
     int sr = 0, fg = 0, sr_driver = 0, fg_driver = 0;
     g_available = (dlls_here() & 1) && p_geti(g_capability_params, "SuperSampling.Available", &sr) && sr != 0;
     g_fg_available = (dlls_here() & 2) && p_geti(g_capability_params, "FrameGeneration.Available", &fg) && fg == 1;
@@ -617,10 +631,11 @@ void vk_dlss_shutdown(void) {
     vk_dlssg_release();
     release_feature();
     unsigned left = 0;
-    if (g_ngx_up && N.shutdown) N.shutdown(g_vk.dev, &left);
+    if (g_ngx_up && N.shutdown && ok(N.shutdown(g_vk.dev, &left), "shutdown")) LOG("[dlss] NGX shut down\n");
     g_ngx_up = g_fg_available = g_available = false;
     g_capability_params = NULL;
-    g_initialized = false;
+    // (g_initialized stays set: only the exit shuts NGX down, and frames the game still draws until the process ends
+    //  must not start it again through vk_dlss_available)
 }
 
 static NgxResourceVK image_resource(TexBackend *b, VkFormat f, bool rw) {
@@ -743,6 +758,8 @@ static void dlss_run(void *arg) {
             NgxResult r = N.create(j->cb, NGX_FEATURE_SUPERSAMPLING, p, &g_feature);
             if (NGX_OK(r)) {
                 created = true;
+                static bool made_once;  // (the first: NGX's DLSS library may have loaded just now)
+                if (!made_once) made_once = true, dlss_exit_first();
                 if (i) LOG("[dlss] NGX mode %d rejected; using fallback NGX mode %d\n", modes[0], mode);
                 static int made_logged;  // (the first few: what the scene came in at, and the mode it was made in)
                 if (made_logged++ < 16) LOG("[dlss] made for %ux%u -> %ux%u, NGX mode %d (setting %u)\n", cw, ch, ow, oh, mode, j->quality);
@@ -967,6 +984,8 @@ static void dlssg_run(void *arg) {
             atomic_store(&g_fg_failed, 2);  // (FSR 3 from then on: vk_dlssg_dispatch, device.c fg_wanted)
             return;
         }
+        static bool made_once;  // (the first: NGX's frame generation library may have loaded just now)
+        if (!made_once) made_once = true, dlss_exit_first();
     }
     if (j->motion_image) {
         VkClearColorValue zero;

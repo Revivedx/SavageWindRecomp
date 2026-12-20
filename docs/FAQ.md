@@ -473,6 +473,13 @@ with a warning in the log. Adapter numbers can change after hardware or driver c
 necessary. The `SAVAGEWIND_GPU` environment variable overrides this setting for one launch (an index or `auto`). This
 selects the rendering GPU. The `display` setting selects the monitor.
 
+On a laptop with an NVIDIA or AMD card beside the Intel or AMD integrated GPU, the card's driver can hide it from
+Savage Wind: then only the integrated GPU is in the `[vk] gpu` lines, and the log says which card Windows has but
+Vulkan was not offered. Set `savagewind.exe` to **High performance** in Windows Settings > System > Display > Graphics,
+and in the NVIDIA Control Panel (Manage 3D settings > Program settings) or AMD Software, then start it again. If the
+card is missing from the log's `[vk] Windows adapter` lines too, it is switched off: check the laptop's GPU mode (an
+"Eco" or integrated-only mode in its control app or BIOS) and Device Manager.
+
 ### We asked you to try a test setting
 
 Use the Launch options list on the start screen, so you don't need a terminal:

@@ -15,6 +15,7 @@
 #include <objbase.h>
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
+#include <dxgi.h>
 #include <io.h>
 
 #include "../gamelib.h"
@@ -954,6 +955,43 @@ bool plat_directinput_works(void) {
     }
     if (SUCCEEDED(co)) CoUninitialize();
     return SUCCEEDED(hr);
+}
+
+int plat_gpu_adapters(PlatGpuAdapter *out, int max) {
+    static const GUID iid = {0x770aae78, 0xf26f, 0x4dba, {0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}};  // IDXGIFactory1
+    HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
+    HRESULT(WINAPI * create)(REFIID, void **) =
+        dxgi ? (HRESULT(WINAPI *)(REFIID, void **))(void *)GetProcAddress(dxgi, "CreateDXGIFactory1") : NULL;
+    IDXGIFactory1 *f = NULL;
+    int n = 0;
+    if (create && SUCCEEDED(create(&iid, (void **)&f)) && f) {
+        IDXGIAdapter1 *a = NULL;
+        for (UINT i = 0; n < max && f->lpVtbl->EnumAdapters1(f, i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
+            DXGI_ADAPTER_DESC1 d;
+            if (a && SUCCEEDED(a->lpVtbl->GetDesc1(a, &d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+                PlatGpuAdapter *o = &out[n++];
+                WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, o->name, sizeof o->name, NULL, NULL);
+                o->name[sizeof o->name - 1] = 0;
+                o->vendor = d.VendorId;
+                o->luid = (uint64_t)(uint32_t)d.AdapterLuid.HighPart << 32 | d.AdapterLuid.LowPart;
+                o->vram_mb = d.DedicatedVideoMemory >> 20;
+            }
+            if (a) a->lpVtbl->Release(a);
+            a = NULL;
+        }
+        f->lpVtbl->Release(f);
+    }
+    if (dxgi) FreeLibrary(dxgi);
+    return n;
+}
+
+bool plat_gpu_preference(char *out, size_t size) {
+    wchar_t exe[MAX_PATH], v[256];
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH), bytes = sizeof v;
+    if (!n || n >= MAX_PATH || RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\DirectX\\UserGpuPreferences", exe,
+                                            RRF_RT_REG_SZ, NULL, v, &bytes) != ERROR_SUCCESS)
+        return false;
+    return WideCharToMultiByte(CP_UTF8, 0, v, -1, out, (int)size, NULL, NULL) > 0;
 }
 
 int plat_hdr_peak_nits(void *hwnd_, char *profile, size_t profile_size) {

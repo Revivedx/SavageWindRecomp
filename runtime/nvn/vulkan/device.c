@@ -290,14 +290,55 @@ static void vk13_load(void) {
 #undef FN
 }
 
+#ifdef _WIN32
+// Windows' graphics adapters and the Vulkan device each one is (gpu_select.h): a card Windows has and no Vulkan driver
+// offered is named, with where a hybrid laptop picks the GPU for a program; a card missing from both is switched off.
+static void log_windows_adapters(VkPhysicalDevice *pd, uint32_t n) {
+    uint64_t luid[16] = {0};
+    char names[16][VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+    const char *name[16];
+    int nvk = n < 16 ? (int)n : 16;
+    for (int i = 0; i < nvk; i++) {
+        VkPhysicalDeviceIDProperties id = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &id};
+        vkGetPhysicalDeviceProperties(pd[i], &p2.properties);
+        if (p2.properties.apiVersion >= VK_API_VERSION_1_1) {
+            vkGetPhysicalDeviceProperties2(pd[i], &p2);
+            if (id.deviceLUIDValid) memcpy(&luid[i], id.deviceLUID, sizeof luid[i]);
+        }
+        snprintf(names[i], sizeof names[i], "%s", p2.properties.deviceName);
+        name[i] = names[i];
+    }
+    PlatGpuAdapter a[16];
+    int na = plat_gpu_adapters(a, 16);
+    for (int i = 0; i < na; i++) {
+        int k = gpu_adapter_vulkan(a[i].vendor, a[i].luid, a[i].name, nvk, luid, name);
+        char where[32];
+        snprintf(where, sizeof where, "Vulkan gpu %d", k);
+        LOG("[vk] Windows adapter %d: %s (vendor %#06x, %llu MB of its own): %s\n", i, a[i].name, a[i].vendor,
+            (unsigned long long)a[i].vram_mb, k >= 0 ? where : k == -1 ? "no Vulkan device" : "not a Vulkan one");
+        if (gpu_adapter_hidden(k, a[i].vram_mb))
+            LOG("[vk] %s: Windows has it but no Vulkan driver offered it to Savage Wind. A hybrid laptop's driver hides "
+                "it from a program it runs on the integrated GPU: High performance for savagewind.exe in Windows "
+                "Settings > System > Display > Graphics and in the card's control panel (NVIDIA: Manage 3D settings > "
+                "Program settings). Otherwise its driver's install is damaged\n", a[i].name);
+    }
+    char pref[160];
+    if (plat_gpu_preference(pref, sizeof pref)) LOG("[vk] Windows' graphics preference for savagewind.exe: %s\n", pref);
+}
+#endif
+
 // Discrete GPU first (SAVAGEWIND_GPU=<index> picks one), needs Vulkan 1.3 (or 1.2 with the extensions above) and a
 // queue that can present.
 static void pick_device(void) {
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(g_vk.inst, &n, NULL);
+    VkPhysicalDevice *pd = calloc(n ? n : 1, sizeof *pd);
+    if (n) vkEnumeratePhysicalDevices(g_vk.inst, &n, pd);
+#ifdef _WIN32
+    log_windows_adapters(pd, n);
+#endif
     if (!n) FATAL("no Vulkan device\n");
-    VkPhysicalDevice *pd = calloc(n, sizeof *pd);
-    vkEnumeratePhysicalDevices(g_vk.inst, &n, pd);
     const char *override = getenv("SAVAGEWIND_GPU");
     int want = override && *override ? gpu_index_parse(override) : g_settings.gpu;
     if (override && *override && want < 0 && strcmp(override, "auto"))
@@ -4308,7 +4349,7 @@ presented:
             // frames then tells a GPU at its limit (busy near 100%) from one held back (its clock or power down, hot), the
             // processor's clock falling under a power or heat limit, and video memory running short: one player's frame
             // rate fell by two thirds a minute into play, with the renderer's work per frame the same as before (#1803).
-            static double perf_t;
+            static double perf_t, perf_t0;
             if (now - perf_t >= 10.0) {
                 perf_t = now;
                 PerfStats p;
@@ -4327,6 +4368,27 @@ presented:
                     perf_num(b[9], p.cpu_temp_c), perf_num(b[10], p.ram_used_mb), perf_num(b[11], p.ram_total_mb),
                     perf_num(b[12], p.ram_game_mb), (unsigned long long)(usage >> 20), (unsigned long long)(budget >> 20), held,
                     all, dropped);
+                // Where a frame's time went since the last line, each part averaged per frame: the render thread inside the
+                // game's command lists (with the heap copy's write-watch queries and its waits for the GPU), waits for
+                // the recorder thread, the present, and the wait for the frame rate's turn. The game's own threads run
+                // beside the lists, so the parts don't add up to the frame: lists near the whole frame mean the render
+                // thread sets the pace; little in every part means the game's threads do. The processor's load above
+                // can't tell: Windows counts it by samples and misses threads that run in short bursts (#1803 read 3%
+                // busy at 70 fps with nothing waiting for the GPU).
+                static uint64_t pc0[PC_COUNT], frames0;
+                uint64_t pc[PC_COUNT], nf = total_frames - frames0;
+                for (int i = 0; i < PC_COUNT; i++) pc[i] = atomic_load_explicit(&g_perfcount[i], memory_order_relaxed);
+                if (frames0 && nf) {
+                    #define PER_FRAME(k) ((double)(pc[k] - pc0[k]) / 1e6 / (double)nf)
+                    LOG("[perf] t=%.1f a frame %.2f ms over %llu frames: command lists %.2f ms (of it the heap copy's look %.2f, "
+                        "waits for the GPU %.2f), waits for the recorder %.2f, present %.2f, frame rate's wait %.2f\n",
+                        now, (now - perf_t0) * 1000.0 / (double)nf, (unsigned long long)nf, PER_FRAME(PC_EXEC_NS),
+                        PER_FRAME(PC_HEAP_LOOK_NS), PER_FRAME(PC_GPU_WAIT_NS), PER_FRAME(PC_REC_WAIT_NS),
+                        PER_FRAME(PC_PRESENT_NS), PER_FRAME(PC_PACE_NS));
+                    #undef PER_FRAME
+                }
+                memcpy(pc0, pc, sizeof pc0);
+                frames0 = total_frames, perf_t0 = now;
             }
         }
         if (gen_frames && last_fps_time > 0)
@@ -4358,6 +4420,33 @@ static void vk_close_gate(void) {
     present_thread_stop();
 }
 
+// (exit, GPU lock held, after vk_close_gate) the GPU's work finished, once, then NVIDIA's NGX shut down (ngx) while its
+// libraries are whole. On Linux exit() runs one list of exit handlers, newest first, for the game and its libraries,
+// and libnvidia-ngx.so.1 and the DLSS library it loads add their own teardown when they load: after
+// quick_exit_handler, which ui_window_init registers before the Vulkan instance. So NGX tore itself down first, and
+// shutting it down from quick_exit_handler freed its memory again: malloc_printerr in libnvidia-ngx.so.1 or a crash in
+// vk_dlss_shutdown at every quit, DLSS on or off (#1589, #1808). The quit path (vk_exit_quiet, before exit) and
+// dlss.c's own exit handler, registered once NGX is up, do it before that teardown; quick_exit_handler on Linux never.
+static void exit_quiet_locked(bool ngx) {
+    static bool quiet;
+    if (!quiet) {
+        quiet = true;
+        vk_present_idle();
+        rec_drain();  // the translator owns the recorder ring; rec_drain publishes from here
+        rec_stop();   // recorder gone before the device-wide wait
+        vkDeviceWaitIdle(g_vk.dev);
+    }
+    if (ngx) vk_dlss_shutdown();  // (once: it does nothing after)
+}
+
+void vk_exit_quiet(void) {
+    vk_close_gate();
+    if (!g_vk.dev) return;
+    gpu_lock();
+    exit_quiet_locked(true);
+    gpu_unlock();
+}
+
 static void quick_exit_handler(void) {
     static int trace = -1;
     if (trace < 0) trace = getenv("SAVAGEWIND_VK_TRACE") != NULL;
@@ -4365,16 +4454,11 @@ static void quick_exit_handler(void) {
     vk_close_gate();
     if (trace) LOG("[vk] exit: waiting for the GPU\n");
     if (g_vk.dev) {
-        gpu_lock();  // the translator owns the recorder ring; rec_drain publishes from here
-        vk_present_idle();
-        rec_drain();
-        rec_stop();  // recorder gone before the device-wide wait
-        vkDeviceWaitIdle(g_vk.dev);
-#ifndef __linux__
-        // (Linux: not at exit. NVIDIA's NGX library is torn down by then, its own exit handlers having run first, and
-        //  releasing the DLSS feature read a null pointer in NVSDK_NGX_VULKAN_ReleaseFeature: a crash at every quit to
-        //  desktop with DLSS on, #1589. The process ends anyway; the driver frees it.)
-        vk_dlss_shutdown();
+        gpu_lock();
+#ifdef __linux__
+        exit_quiet_locked(false);  // (NGX's own teardown has run by now: vk_exit_quiet shut NGX down before it)
+#else
+        exit_quiet_locked(true);
 #endif
         if (trace) LOG("[vk] exit: saving the pipeline cache\n");
         vk_pipeline_cache_save();
@@ -4625,7 +4709,7 @@ static void ui_event(const SDL_Event *e) {
         quit_log();
         extern void tilinkbeats_shutdown(void);  // runtime/tilinkbeats.c: the radio's browser window closes
         tilinkbeats_shutdown();
-        vk_close_gate();  // stop producers before exit(0)
+        vk_exit_quiet();  // stop producers, finish the GPU's work and shut NGX down before exit(0) (#1808)
         exit(0);
     }
     window_event_log(e);

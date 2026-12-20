@@ -129,6 +129,11 @@ int plat_hdr_peak_nits(void *hwnd, char *profile, size_t profile_size);
 #ifdef _WIN32
 bool plat_directinput_works(void);  // DirectInput starts on this PC, the way SDL starts it
 #endif
+// Windows' graphics adapters (DXGI's, software ones left out; up to max), for the log beside Vulkan's devices (#1806)
+typedef struct { char name[128]; unsigned vendor; uint64_t luid, vram_mb; } PlatGpuAdapter;
+int plat_gpu_adapters(PlatGpuAdapter *out, int max);
+// Windows' graphics preference for this program (Settings > System > Display > Graphics), as stored: false if none
+bool plat_gpu_preference(char *out, size_t size);
 #endif
 
 // ---- diagnostics
