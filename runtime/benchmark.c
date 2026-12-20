@@ -177,9 +177,12 @@ size_t bench_format_markdown(const BenchSnapshot *snap, char *buf, size_t n) {
                         "\n- **Frame-time distribution**: `<8.3ms`: %.1f%% | `8.3-16.7ms`: %.1f%% | `16.7-33.3ms`: %.1f%% | `>33.3ms`: %.1f%%\n",
                         r->hist[0] * inv, r->hist[1] * inv, r->hist[2] * inv, r->hist[3] * inv);
         }
-        if (r->gpu_load_avg > 0.0f || r->gpu_temp_peak > 0.0f || r->gpu_clock_avg > 0.0f) {
-            o = appendf(buf, n, o, "- **GPU telemetry**: load %.0f%% | peak temp %.0f C | avg clock %.0f MHz\n",
-                        r->gpu_load_avg, r->gpu_temp_peak, r->gpu_clock_avg);
+        if (r->gpu_load_avg >= 0 || r->gpu_temp_peak >= 0 || r->gpu_clock_avg > 0) {
+            char load[24] = "-", temp[24] = "-", clock[24] = "-";
+            if (r->gpu_load_avg >= 0) snprintf(load, sizeof load, "%.0f%%", r->gpu_load_avg);
+            if (r->gpu_temp_peak >= 0) snprintf(temp, sizeof temp, "%.0f C", r->gpu_temp_peak);
+            if (r->gpu_clock_avg > 0) snprintf(clock, sizeof clock, "%.0f MHz", r->gpu_clock_avg);
+            o = appendf(buf, n, o, "- **GPU telemetry**: load %s | peak temp %s | avg clock %s\n", load, temp, clock);
         }
     }
     return o;
@@ -484,7 +487,7 @@ static void compute_overall_stats(void) {
     }
     snprintf(g_snap.overall.id, sizeof g_snap.overall.id, "overall");
     snprintf(g_snap.overall.name, sizeof g_snap.overall.name, "Overall");
-    float vram_max = 0, ram_max = 0, temp_max = 0;
+    float vram_max = 0, ram_max = 0, temp_max = -1.0f;
     double gload_sum = 0, gclk_sum = 0;
     int gload_n = 0, gclk_n = 0;
     for (int i = 0; i < g_snap.nresults; i++) {
@@ -850,7 +853,7 @@ void bench_frame(uint64_t frame) {
             g_route_frames = 0;
             g_vram_peak = 0.0f;
             g_ram_peak = 0.0f;
-            g_temp_peak = 0.0f;
+            g_temp_peak = -1.0f;  // Like load and clock, keep -1 in the CSV until a sample is available.
             g_load_sum = 0.0;
             g_clk_sum = 0.0;
             g_load_n = 0;
