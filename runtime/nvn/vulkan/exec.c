@@ -30,6 +30,7 @@
 #include "exec/internal.h"
 #include "exec_feedback.h"
 #include "bloom_scale.h"
+#include "cube_pace.h"
 #include "exec_copy.h"
 #include "vram.h"
 #include "fsr3.h"
@@ -8673,6 +8674,68 @@ static void map_blur_mirror(Prog *pr, bool map_now) {
         }
 }
 
+// A blend into the surroundings cube (64x64, R11G11B10F) with a constant alpha: 0.2, or 1 after a load or a warp
+static bool env_cube_blend(void) {
+    const NvnTexture *c = st.rt.color[0];
+    return st.rt.ncolor == 1 && c && c->target == 8 && c->format == 0x3f && (st.color_state[0] & 1) && st.blend[0][1] == 0x63 &&
+           st.blend[0][2] == 0x64 && st.blend_color[3] > 0 && st.blend_color[3] <= 1;
+}
+
+// Is this draw a blend of the surroundings cube (64x64, R11G11B10F, constant alpha 0.2) that comes sooner than on the
+// console? See cube_pace.h (#1765). The blends of 1.0 after a load or a warp, the cube filled at once, are never held.
+// SAVAGEWIND_CUBE_PACE=0: every blend, as the game sends them.
+static bool env_cube_held(void) {
+    const NvnTexture *c = st.rt.color[0];
+    if (!env_cube_blend() || !(st.blend_color[3] < 1)) return false;
+    static int on = -1;
+    if (on < 0) on = getenv("SAVAGEWIND_CUBE_PACE") ? atoi(getenv("SAVAGEWIND_CUBE_PACE")) != 0 : 1;
+    if (!on) return false;
+    static CubePace pace;
+    const NvnTextureView *v = st.rt.has_cview[0] ? &st.rt.cview[0] : NULL;
+    return cube_pace_held(&pace, c->addr, v && (v->setmask & 2) ? v->min_layer : 0, v && (v->setmask & 1) ? v->base_level : 0,
+                          renderer_present_count(), framepace_frame_ratio());
+}
+
+// The surroundings cube's thin lights at about their width (#1765). The game draws that cube a face at a time at 64x64,
+// 1.4 degrees a texel, and a light much thinner than a texel (the glow along a tower's sides 300 m away, a fifth of
+// one) lights a whole texel where it crosses the texel's centre: a line of texels 50 times as bright as the sky beside
+// them, which calm water reflects from the cube's sharpest level as a hard bar about 3 degrees wide. Before a face of
+// the cube the game has drawn is mixed into the one the lighting reads, a texel more than 4 times as bright as its
+// sides (+ 0.25) and only one texel across (its neighbours left and right both darker, or those above and below) is
+// scaled down to that, its colour kept: about what it holds with the light spread over its width. Wider lights, the
+// sky and everything else keep their texels; the blurred levels are the game's own. In place: done again on the same
+// face (the next round mixes it in again), it changes no more. SAVAGEWIND_CUBE_THIN=<times>: how much brighter than its
+// sides (4), 0: the cube as the game draws it.
+static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
+static void post_pass_view(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, VkImageView dv, VkFormat f,
+                           uint32_t w, uint32_t h, const float *pc, uint32_t pc_bytes, bool clear);
+static void env_cube_thin(Prog *pr) {
+    static float times = -1;
+    if (times < 0) times = getenv("SAVAGEWIND_CUBE_THIN") ? fmaxf(0, (float)atof(getenv("SAVAGEWIND_CUBE_THIN"))) : 4;
+    const NvnTextureView *v = st.rt.has_cview[0] ? &st.rt.cview[0] : NULL;
+    if (!(times > 0) || !env_cube_blend() || (v && (v->setmask & 1) && v->base_level) || !pr || !pr->fi || pr->fi->ntex < 1) return;
+    const NvnTexEntry *te = shader_texture_entry(1, &pr->fi->tex[0]);  // (the cube it mixes in)
+    NvnTexture *c = st.rt.color[0], *src = te ? te->tex : NULL;
+    if (!src || src == c || src->target != 8 || src->format != 0x3f || src->width != c->width || src->height != c->height) return;
+    TexBackend *b = vk_tex(src, true);
+    uint32_t face = v && (v->setmask & 2) ? v->min_layer : 0;
+    if (!b || !b->image || b->samples != 1 || b->not_attachable || b->in_feedback_layout || face >= b->layers) return;
+    vk_end_pass();
+    TexBackend *t = post_image_ex(45, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    VkImageCopy cp = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, face, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                      .extent = {b->width, b->height, 1}};
+    rec_CmdCopyImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, t->image, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    static const VkComponentMapping id = {0};
+    VkImageView sv = post_view(t), dv = vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, b->format, 0, 1, face, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
+    const float pc[8] = {times, 0.25f};  // (how much brighter than its sides, + how much)
+    post_pass_view(cb, "cube_thin.frag", &sv, 1, dv, b->format, b->width, b->height, pc, sizeof pc, false);
+    vk_full_barrier(cb);
+    vk_dyn_forget();
+    st.rt_dirty = true;
+}
+
 static void pause_link_mirror(Prog *pr, CmdRec *r);
 static void draw_(CmdRec *r, bool indexed) {
     if (profd) prof_tp_ = SDL_GetTicksNS();
@@ -8794,6 +8857,8 @@ static void draw_(CmdRec *r, bool indexed) {
         if (bloom) { stat_skipped++; return; }
     }
     if (!g_settings.depth_of_field && g_cur_fs_hash == UINT64_C(0xf7731492223eb16a)) { stat_skipped++; return; }
+    if (env_cube_held()) { stat_skipped++; return; }
+    env_cube_thin(pr);
     // Map zoom blur off: as it opens and after each zoom, the world map blurs the screen (1280x720, four passes each
     // way) and blends that back over the map for about half a second, through a mask and a ramp. Its two blend draws
     // are skipped while the map is open (the blur passes themselves are shared with other effects): known open from the
@@ -10254,8 +10319,9 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
 // sharpening (scene_post), 32: its colour grading, 33: the map background before cursor UI, 34: its DLSS output,
 // 35: DLSS's motion vectors (dlss_scene); Mirrored world's flipped copies: 38 the scene's (scene_post), 41 the world
 // map's, 42 the minimap's (map_mirror_image), 39 / 40 the map zoom blur's and frame generation's (map_blur_mirror,
-// vk_fg_generate), 43 / 44 the pause menu without and with Link (pause_link_mirror).
-enum { POST_IMAGES = 45 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
+// vk_fg_generate), 43 / 44 the pause menu without and with Link (pause_link_mirror), 45 a face of the surroundings cube
+// (env_cube_thin).
+enum { POST_IMAGES = 46 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
                             //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa; 36-37 GTAO)
 static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
 static TexBackend *post_image(int i, uint32_t w, uint32_t h, VkFormat f) { return post_image_ex(i, w, h, f, 0); }
@@ -10471,39 +10537,44 @@ static VkImageView smaa_lut(int i) {
 
 // One post pass (outside the window image's rendering): srcs (bindings 0..n-1) -> dst, fragment shader `fs`.
 // clear: start from zero (SMAA's edge pass only writes edge pixels; its weights / output read them).
-static void post_pass_pc(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, TexBackend *dst, const float *pc,
-                         uint32_t pc_bytes, bool clear) {
-    VkPipeline pipe = post_pipeline(fs, dst->format);  // (before the rendering begins: created inside it, the NVIDIA driver crashed)
+// (into view `dv`, w x h in format f: post_pass_pc's, for a view other than the image's first layer and level)
+static void post_pass_view(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, VkImageView dv, VkFormat f,
+                           uint32_t w, uint32_t h, const float *pc, uint32_t pc_bytes, bool clear) {
+    VkPipeline pipe = post_pipeline(fs, f);  // (before the rendering begins: created inside it, the NVIDIA driver crashed)
     vk_full_barrier(cb);
-    gp_mark(cb, "post %s %ux%u", fs, dst->width, dst->height);
-    ck_mark(cb, fs, dst->width, dst->height, 0, 0, 0, 0);
-    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(dst),
+    gp_mark(cb, "post %s %ux%u", fs, w, h);
+    ck_mark(cb, fs, w, h, 0, 0, 0, 0);
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dv,
                                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
                                     .loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                                     .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
-    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {dst->width, dst->height}},
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}},
                           .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
     rec_CmdBeginRendering(cb, &ri);
     VkDescriptorSet ds = vk_alloc_set(post_set_layout);
     VkDescriptorImageInfo ii[3];
-    VkWriteDescriptorSet w[3];
+    VkWriteDescriptorSet wr[3];
     for (int i = 0; i < n; i++) {
         ii[i] = (VkDescriptorImageInfo){vk_default_sampler(true), srcs[i], VK_IMAGE_LAYOUT_GENERAL};
-        w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = (uint32_t)i,
-                                      .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                      .pImageInfo = &ii[i]};
+        wr[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = (uint32_t)i,
+                                       .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                       .pImageInfo = &ii[i]};
     }
-    rec_UpdateDescriptorSets((uint32_t)n, w);
+    rec_UpdateDescriptorSets((uint32_t)n, wr);
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     vk_dyn_forget();
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, post_layout, 0, 1, &ds, 0, NULL);
-    VkViewport vp = {0, 0, (float)dst->width, (float)dst->height, 0, 1};
-    VkRect2D sc = {{0, 0}, {dst->width, dst->height}};
+    VkViewport vp = {0, 0, (float)w, (float)h, 0, 1};
+    VkRect2D sc = {{0, 0}, {w, h}};
     rec_CmdSetViewport(cb, 0, 1, &vp);
     rec_CmdSetScissor(cb, 0, 1, &sc);
     rec_CmdPushConstants(cb, post_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, pc_bytes, pc);
     rec_CmdDraw(cb, 3, 1, 0, 0);
     rec_CmdEndRendering(cb);
+}
+static void post_pass_pc(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, TexBackend *dst, const float *pc,
+                         uint32_t pc_bytes, bool clear) {
+    post_pass_view(cb, fs, srcs, n, post_view(dst), dst->format, dst->width, dst->height, pc, pc_bytes, clear);
 }
 
 static void post_pass(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, TexBackend *dst, const float pc[8],

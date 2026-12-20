@@ -1590,6 +1590,28 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o.rgb = z < 1.0 ? link : max(o.rgb + link - under, 0.0);\n"
                "}\n";
     }
+    // A face of the surroundings cube with its thin lights at about their width (exec.c env_cube_thin, #1765). t0: a
+    // copy of the face. A texel brighter (its brightest channel) than a.x times its sides along one way, plus a.y, is
+    // scaled down to that: the brighter of left and right, or of above and below, whichever is the darker.
+    if (!strcmp(name, "cube_thin.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "float m3(ivec2 p, ivec2 hi) {\n"
+               "  vec3 c = texelFetch(t0, clamp(p, ivec2(0), hi), 0).rgb;\n"
+               "  return max(c.r, max(c.g, c.b));\n"
+               "}\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy), hi = textureSize(t0, 0) - 1;\n"
+               "  vec3 c = min(texelFetch(t0, p, 0).rgb, vec3(65000.0));\n"
+               "  float x = max(m3(p - ivec2(1, 0), hi), m3(p + ivec2(1, 0), hi));\n"
+               "  float y = max(m3(p - ivec2(0, 1), hi), m3(p + ivec2(0, 1), hi));\n"
+               "  float top = pc.a.x * min(x, y) + pc.a.y, v = max(c.r, max(c.g, c.b));\n"
+               "  o = vec4(v > top ? c * (top / v) : c, 1.0);\n"
+               "}\n";
+    }
     // Colour grading of the 3D scene (Video > Colour; exec.c scene_post, runtime/color_grade.h). The scene holds
     // linear light (BOTW's 10-bit composite input; the game sRGB-encodes the final image when it presents it). In
     // linear light: g.rgb = exposure x white balance, a.x = saturation (Rec. 709 luma kept). Then, sRGB-encoded as the

@@ -1033,6 +1033,16 @@ test-bloom-scale: $(B)/test_bloom_scale
 
 .PHONY: test-bloom-scale
 
+# The surroundings cube's fade (water's reflections) takes the console's time at any frame rate (#1765).
+$(B)/test_cube_pace: tests/test_cube_pace.c runtime/nvn/vulkan/cube_pace.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -o $@ $<
+
+test-cube-pace: $(B)/test_cube_pace
+	$(B)/test_cube_pace
+
+.PHONY: test-cube-pace
+
 # The pipeline cache's gate (Intel, #1502): its copy never overlaps a pipeline being made
 $(B)/test_cache_gate: tests/test_cache_gate.c runtime/nvn/vulkan/cache_gate.h
 	@mkdir -p $(B)
