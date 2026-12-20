@@ -73,6 +73,7 @@ typedef struct {
     bool wet;              // one of the game's wet lighting passes, with Video > Wet grass fix on (maxwell_wet_lighting)
     bool dref_grad;        // depth-compare samples with their derivatives given (maxwell_dref_grad_shader)
     int stars;             // the night sky's stars (maxwell_stars): 1 their vertex shader, 2 their fragment shader
+    bool exact;            // (GLSL) adds a tiny constant (eps_add): its registers are precise
     const ShaderKey *key;
     ShaderInfo *info;
     Str body;
@@ -1191,6 +1192,17 @@ static void emit_tex(Ctx *c, uint64_t w, uint32_t pc, bool bindless) {
 }
 
 // ------------------------------------------------------------------ instruction translation
+// (GLSL) A float add of a tiny constant: a guard such as x + 1e-10 before a reciprocal. The GPU runs each Maxwell
+// instruction as written, but a Vulkan driver may regroup plain arithmetic: in BOTW's forward materials
+// (1 - min/max) + 1e-10 became (1 + 1e-10) - min/max, which is 0 for a grey or white texel, then 1 / 0 and 0 * inf:
+// NaN, saturated to black. Link's hair and teeth went black when he faded near the camera (NVIDIA). Such a shader's
+// registers are precise (NoContraction), so its arithmetic is kept in the order the code gives.
+static void eps_add(Ctx *c, uint32_t bits_) {
+    float f;
+    memcpy(&f, &bits_, sizeof f);
+    if (c->glsl && f != 0.0f && fabsf(f) < 1e-5f) c->exact = true;
+}
+
 static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     char t[2048], u[2048];
     int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8);
@@ -1370,9 +1382,12 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         set_reg(c, d, FRES(x, false));
     } else if (OPM(0x5c58000000000000ull, 0xfff8000000000000ull) || OPM(0x4c58000000000000ull, 0xfff8000000000000ull) ||
                OPM(0x3858000000000000ull, 0xfef8000000000000ull)) {  // FADD
+        if (OPM(0x3858000000000000ull, 0xfef8000000000000ull))
+            eps_add(c, ((uint32_t)bits(w, 20, 19) | ((uint32_t)bits(w, 56, 1) << 19)) << 12);
         sprintf(t, "(%s + %s)", NA(F(R(a)), bits(w, 48, 1), bits(w, 46, 1)), NA(F(B(true)), bits(w, 45, 1), bits(w, 49, 1)));
         set_reg(c, d, FRES(t, bits(w, 50, 1)));
     } else if (OPM(0x0800000000000000ull, 0xfc00000000000000ull)) {  // FADD32I
+        eps_add(c, (uint32_t)bits(w, 20, 32));
         sprintf(u, "as_type<float>(0x%08xu)", (uint32_t)bits(w, 20, 32));
         sprintf(t, "(%s + %s)", NA(F(R(a)), bits(w, 56, 1), bits(w, 54, 1)), NA(u, bits(w, 53, 1), bits(w, 57, 1)));
         set_reg(c, d, FRES(t, false));
@@ -2340,7 +2355,7 @@ static const char *glsl_sampler_type(const ShaderTexture *t) {
 // variables (glsl_finish: main's, or a block of its own for the previous frame's copy, key->mvec)
 static void glsl_body(Ctx *c, Str *s, const char *body, bool any_branch, bool dbg) {
     for (int i = 0; i < 256; i++)
-        if (c->reg_used[i]) sp(s, "  uint r%d = 0u;\n", i);
+        if (c->reg_used[i]) sp(s, "  %suint r%d = 0u;\n", c->exact ? "precise " : "", i);
     for (int i = 0; i < 7; i++)
         if (c->pred_used[i]) sp(s, "  bool p%d = false;\n", i);
     if (c->uses_cc) sp(s, "  uint cc = 0u; bool ccz = false, ccs = false;\n");
