@@ -1570,6 +1570,32 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4(max(r, 0.0), e4.a);\n"
                "}\n";
     }
+    // The 3D scene rendered larger than its place in the final image (Render scale over 100%) brought down to it (exec.c
+    // scene_post): each output pixel is the average of the scene over its own area, each scene pixel weighted by how
+    // much of it lies inside (a box filter, exact at any ratio up to 3; at 2x a plain 2x2 average). a.xy = scene pixels
+    // per output pixel, b.xy = the scene's size. In the scene's own linear light, alpha averaged too.
+    if (!strcmp(name, "area_down.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  vec2 p0 = floor(gl_FragCoord.xy) * pc.a.xy, p1 = p0 + pc.a.xy;\n"
+               "  ivec2 i0 = ivec2(floor(p0)), i1 = ivec2(ceil(p1)) - 1, lim = ivec2(pc.b.xy) - 1;\n"
+               "  vec4 s = vec4(0.0);\n"
+               "  float ws = 0.0;\n"
+               "  for (int y = i0.y; y <= min(i1.y, i0.y + 3); y++) {\n"
+               "    float wy = min(float(y + 1), p1.y) - max(float(y), p0.y);\n"
+               "    for (int x = i0.x; x <= min(i1.x, i0.x + 3); x++) {\n"
+               "      float w = wy * (min(float(x + 1), p1.x) - max(float(x), p0.x));\n"
+               "      s += w * texelFetch(t, clamp(ivec2(x, y), ivec2(0), lim), 0);\n"
+               "      ws += w;\n"
+               "    }\n"
+               "  }\n"
+               "  o = s / max(ws, 1.0 / 65536.0);\n"
+               "}\n";
+    }
     // Mirrored world: Link's model in the pause menu flipped left to right, the background kept (exec.c
     // pause_link_mirror). t0: the picture with him, t1: without him, t2: his depth (1: none). Where he is, his colours;
     // around him (the glow of what he holds, his smoothed edges), what he adds to the background there.

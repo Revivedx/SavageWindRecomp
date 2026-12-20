@@ -10315,7 +10315,8 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
 }
 
 // Post image `i` at w x h in format f (kept until the size or format changes). 0, 1: SMAA edges / weights, 2: SMAA
-// output, 3, 4: FSR EASU / RCAS of the presented image; 5, 6: FSR EASU / RCAS of the 3D scene, 7: its CAS
+// output, 3, 4: FSR EASU / RCAS of the presented image; 5, 6: FSR EASU / RCAS of the 3D scene (5 also the scene
+// brought down to the window's size, Render scale over 100%), 7: its CAS
 // sharpening (scene_post), 32: its colour grading, 33: the map background before cursor UI, 34: its DLSS output,
 // 35: DLSS's motion vectors (dlss_scene); Mirrored world's flipped copies: 38 the scene's (scene_post), 41 the world
 // map's, 42 the minimap's (map_mirror_image), 39 / 40 the map zoom blur's and frame generation's (map_blur_mirror,
@@ -10963,7 +10964,9 @@ static void scene_post(Prog *pr, CmdRec *r) {
     bool fsr3 = fsr_on && rt_fsr3() && mvec_enabled();  // (FSR 3 / 4: their own sharpening, RCAS, in place of CAS)
     bool xess = fsr_on && rt_xess() && mvec_enabled();  // (XeSS: the same inputs, its own anti-aliasing)
     if (!fsr3 && !xess && !dlss) rt_jitter_set_phases(8);  // (theirs: set by fsr3_scene, dlss_scene)
-    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao && !mirror) return;
+    // (Render scale over 100%: the scene larger than its place in the final image, brought down to it below)
+    bool big = OPT_ON(SCENE_AREA_DOWN) && render_scale_now() > RSCALE_100;
+    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao && !mirror && !big) return;
     NvnTexture *t = scene_composite(pr, r), *rt = st.rt.ncolor ? st.rt.color[0] : NULL;
     if (!t) return;
     const float *vp = st.viewport[0];
@@ -10977,6 +10980,17 @@ static void scene_post(Prog *pr, CmdRec *r) {
         // (else at its size in the window already; FSR 3: FSR 1 for a frame it can't do, its first)
         bool smaller = ow > b->width + 1 || oh > b->height + 1;
         bool up = (fsr || fsr3 || xess) && smaller;
+        // Render scale over 100% (supersampling): the game's composite took the larger scene down to the window with
+        // one bilinear tap per pixel, and at 125% and 150% that weighs the scene's pixels unevenly (at 125% two rows
+        // and columns in five count a sixth more than the other three, at 150% one in three a third less), and a lone
+        // bright pixel lands whole in one window pixel or spread over four: far detail smaller than a pixel - a tower's
+        // glowing markings and lattice - pulsed and flickered as it moved across them (#1720), the very thing
+        // supersampling should take away. The scene is averaged over each window pixel's area instead (area_down.frag),
+        // each of its pixels counting by how much of it lies there, and the composite samples that at 1:1. Exactly 2x
+        // (200%) the tap is a 2x2 average already: left to it. OPT SCENE_AREA_DOWN off: the composite's bilinear tap
+        // again.
+        bool down = big && !up && b->width >= ow && b->height >= oh && (b->width > ow + 1 || b->height > oh + 1) &&
+                    !(b->width == 2 * ow && b->height == 2 * oh);
         // (DLSS also at the window's size: DLAA, its anti-aliasing at 1x (Native, or Dynamic at full size); not on a
         //  scene larger than the window - Render scale over 100% - which NGX can't take: the game's composite then)
         dlss = dlss && b->width <= ow && b->height <= oh;
@@ -10988,7 +11002,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
         TexBackend *ao_db = NULL;
         float ao_inv_proj[16], ao_near = 0, ao_far = 0;
         bool ao_ok = ao && scene_camera_and_depth(b->width, b->height, &ao_db, ao_inv_proj, &ao_near, &ao_far);
-        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok && !mirror) return;
+        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok && !mirror && !down) return;
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return;
@@ -11028,8 +11042,8 @@ static void scene_post(Prog *pr, CmdRec *r) {
             src = post_view(f3);
             out = f3;
             w = ow; h = oh;
-            up = cas = false;
-        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok && !mirror) {
+            up = cas = down = false;
+        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok && !mirror && !down) {
             // (xess is not in this test: when it is the mode in use, frs3_scene returning nothing means the frame had
             // no motion vectors yet - the first one after switching to it - and the game's own composite is drawn
             // instead. Leaving the function here with no output image set crashed on the next draw that sampled the
@@ -11084,6 +11098,15 @@ static void scene_post(Prog *pr, CmdRec *r) {
             post_pass(cb, taa ? "rcas.frag" : "cas.frag", ci, 1, c, pc, false);
             out = c;
         }
+        if (down) {  // (last before the mirror: TAA, colour grading and sharpening keep working at the scene's size)
+            gp_mark(cb, "scene area down");
+            TexBackend *d = post_image(5, ow, oh, b->format);
+            float pd[8] = {(float)w / (float)ow, (float)h / (float)oh, 0, 0, (float)w, (float)h};
+            VkImageView di[3] = {cas ? post_view(out) : src};
+            post_pass(cb, "area_down.frag", di, 1, d, pd, false);
+            out = d;
+            w = ow; h = oh;
+        }
         // Mirrored world: the finished scene flipped left to right, a mirrored blit into post image 38. Last, so that
         // TAA, DLSS, FSR 3 / 4 and XeSS take the game's unflipped scene with its unflipped depth and motion vectors and
         // keep their history as it is (the game's target and the upscalers' outputs left as they are). A format the GPU
@@ -11127,7 +11150,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
         if (b->width != lw || b->height != lh || w != low || h != loh || g_settings.sharpening != lcas || !!taa != ltaa ||
             !!f3 != lf3 || grade != lgrade || ups != lups)
             LOG("[post] scene %ux%u%s%s%s%s -> %ux%u%s (format %d)\n", b->width, b->height, grade ? " graded" : "",
-                taa ? " taa" : "", dlss ? " dlss" : up ? " fsr1" : "",
+                taa ? " taa" : "", dlss ? " dlss" : up ? " fsr1" : down ? " area" : "",
                 !f3 ? "" : ups == UPSCALE_FSR4 ? " fsr4" : ups == UPSCALE_XESS ? " xess" : " fsr3", w, h, cas ? taa ? " rcas" : " cas" : "", b->format);
         lw = b->width; lh = b->height; low = w; loh = h; lcas = g_settings.sharpening; ltaa = !!taa; lf3 = !!f3; lgrade = grade; lups = ups;
         return;
