@@ -192,16 +192,7 @@ static _Atomic bool q_stopping;
 static _Atomic bool q_exited;
 static _Atomic bool q_started;   // queue_start made the thread: nvn_queue_stop must not wait for one that never was
 
-static bool async_exec(void) {
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("SAVAGEWIND_ASYNC_EXEC");
-        on = !e || atoi(e) != 0;
-        if (getenv("SAVAGEWIND_QUEUE_AHEAD")) g_q_ahead = atoi(getenv("SAVAGEWIND_QUEUE_AHEAD")) > 0 ? atoi(getenv("SAVAGEWIND_QUEUE_AHEAD")) : 1;
-        LOG("[nvn] command lists run %s\n", on ? "on the submission thread" : "on the submitting thread");
-    }
-    return on;
-}
+static bool queue_started(void) { return atomic_load_explicit(&q_started, memory_order_acquire); }
 
 // SAVAGEWIND_FRAME_LOG=2: an "[fsplit]" line per present with when each step of the frame happened, in ms before the
 // present ends: the main thread's VFR update and its GPU wait (nvnSyncWait), the submit, the list's translation, the
@@ -324,13 +315,27 @@ static bool q_reached(uint64_t k) { return g_q_done >= k; }
 static bool q_room(uint64_t present) { return g_q_put - g_q_done < QCAP && (!present || g_q_presents < g_q_ahead); }
 
 static void queue_start(void) {
-    pthread_t t;
-    if (pthread_create(&t, NULL, queue_thread, NULL)) return;  // (exit) q_started stays false, so nothing waits for it
-    atomic_store_explicit(&q_started, true, memory_order_release);
+    const char *e = getenv("SAVAGEWIND_ASYNC_EXEC");
+    if (!e || atoi(e) != 0) {
+        const char *ahead = getenv("SAVAGEWIND_QUEUE_AHEAD"); int n = ahead ? atoi(ahead) : 0;
+        if (n > 0) g_q_ahead = n;
+
+        pthread_t t;
+        int err = pthread_create(&t, NULL, queue_thread, NULL);
+        if (!err) atomic_store_explicit(&q_started, true, memory_order_release);
+        else LOG("[nvn] could not start the submission thread (error %d)\n", err);
+    }
+    LOG("[nvn] command lists run %s\n", queue_started() ? "on the submission thread" : "on the submitting thread");
 }
-static uint64_t queue_put(int op, uint64_t a, void *p) {
+
+// Decide before choosing the path for the first operation. No worker means the same path as ASYNC_EXEC=0.
+static bool async_exec(void) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, queue_start);
+    return queue_started();
+}
+
+static uint64_t queue_put(int op, uint64_t a, void *p) {
     // (exit) nothing would run it after nvn_queue_stop; 0 = nothing to wait for
     if (atomic_load_explicit(&q_stopping, memory_order_acquire)) return 0;
     pthread_mutex_lock(&g_q_lock);
@@ -352,7 +357,7 @@ static void queue_wait(uint64_t k) {
     queue_block(q_reached, k);
     pthread_mutex_unlock(&g_q_lock);
 }
-void nvn_queue_idle(void) { if (async_exec()) queue_wait(~0ull); }  // (runtime/main.c reboot: guest threads stopped)
+void nvn_queue_idle(void) { if (queue_started()) queue_wait(~0ull); }  // (runtime/main.c reboot: guest threads stopped)
 
 static void q_cond_timedwait(pthread_cond_t *cv, uint64_t ns) {  // (g_q_lock held)
     struct timespec ts;
@@ -365,7 +370,7 @@ static void q_cond_timedwait(pthread_cond_t *cv, uint64_t ns) {  // (g_q_lock he
 
 // (exit) stop the queue thread; nothing of the game's is submitted after. Bounded wait (never joined); a running list/present finishes.
 void nvn_queue_stop(void) {
-    if (!async_exec() || !atomic_load_explicit(&q_started, memory_order_acquire)) return;  // SAVAGEWIND_ASYNC_EXEC=0, or no submit ever ran
+    if (!queue_started()) return;  // SAVAGEWIND_ASYNC_EXEC=0, or no submit ever ran
     if (atomic_load_explicit(&q_exited, memory_order_acquire)) return;
     atomic_store_explicit(&q_stopping, true, memory_order_release);
     pthread_mutex_lock(&g_q_lock);
@@ -399,7 +404,7 @@ NVN(nvnQueueSubmitCommands) {
 NVN(nvnQueueFlush) { (void)c; }
 NVN(nvnQueueFinish) {
     (void)c;
-    if (async_exec()) queue_wait(~0ull);
+    if (queue_started()) queue_wait(~0ull);
     if (host_work()) kernel_host_work_begin();
     renderer_sync();
     if (host_work()) kernel_host_work_end();
@@ -455,7 +460,7 @@ NVN(nvnSyncWait) {  // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED
        (unsigned long long)vk_completed_seq(), (unsigned long long)c->x[30]);
     // the queue first: up to the fence that sets it (a fence inside a command list: everything submitted so far)
     if (frame_split() && s->ticket) g_fs_sync0 = plat_now_ns();
-    if (async_exec()) queue_wait(flush || whole || s->in_list ? ~0ull : s->ticket);
+    if (queue_started()) queue_wait(flush || whole || s->in_list ? ~0ull : s->ticket);
     if (host_work()) kernel_host_work_begin();
     if (flush) renderer_flush();
     else if (whole) renderer_sync();
