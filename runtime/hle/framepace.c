@@ -137,13 +137,17 @@ static bool event_at_30(void) {
     uint64_t evt = *(uint64_t *)(uintptr_t)g_site.event_mgr;
     uint64_t ev = evt ? *(uint64_t *)(uintptr_t)(evt + 0x1d2b8) : 0;
     const char *name = event_name();
-    bool hold = false;
+    // With Skip fast travel animation, starting Demo005_0 at high frame rates prolongs the load (#1812).
+    // Use the console pace only until the loading screen appears. The load itself and arrival run at the chosen rate.
+    bool departing = g_settings.skip_travel_anim && !strcmp(name, "Demo005_0") && !framepace_loading_ui();
+    bool hold = departing;
     for (size_t i = 0; i < sizeof events_at_30 / sizeof *events_at_30; i++)
         if (!strcmp(name, events_at_30[i].name) && link_near(events_at_30[i].x, events_at_30[i].z, events_at_30[i].r))
             hold = true;
     if (ev != last && *name) {
         last = ev;
-        LOG("[event] %s%s\n", name, hold ? ": at 30 fps (its waits count frames)" : "");
+        LOG("[event] %s%s\n", name, departing ? ": at 30 fps until the loading screen" :
+                                    hold ? ": at 30 fps (its waits count frames)" : "");
     }
     return hold;
 }
