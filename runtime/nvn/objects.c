@@ -1447,6 +1447,7 @@ uint64_t g_pace_sleep_ns;  // (VK_PROF hitch lines) time present_pace slept
 // the delay Reflex takes away. The grid stays for the game's clock while the presents keep within a period of it.
 static void present_pace(int interval) {
     SW_ZONE("present pace");
+    kernel_frame_thread();
     static int cap = -1;
     static uint64_t last;
     if (cap < 0) cap = getenv("SAVAGEWIND_FPS_CAP") ? atoi(getenv("SAVAGEWIND_FPS_CAP")) : 60;

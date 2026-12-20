@@ -59,6 +59,13 @@ void plat_decommit(uint64_t addr, uint64_t size) {
     if (e > a) madvise((void *)(uintptr_t)a, e - a, MADV_DONTNEED);  // (private anonymous memory: freed, reads as zero)
 }
 
+uint64_t plat_thread_cpu_ns(pthread_t th) {
+    clockid_t c;
+    struct timespec ts;
+    if (pthread_getcpuclockid(th, &c) || clock_gettime(c, &ts)) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
 int plat_protect(uint64_t addr, uint64_t size, int prot) {
     int p = prot == PLAT_PROT_NONE ? PROT_NONE : prot == PLAT_PROT_READ ? PROT_READ : PROT_READ | PROT_WRITE;
     return mprotect((void *)(uintptr_t)addr, size, p);

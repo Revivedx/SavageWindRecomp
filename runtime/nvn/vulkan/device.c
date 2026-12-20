@@ -22,6 +22,7 @@
 #include "../../imageload.h"
 #include "../../paths.h"
 #include "../../platform.h"
+#include "../../kernel.h"
 #include "../../perfmon.h"
 #include "../../perfcount.h"
 #include "../../prof.h"
@@ -4354,6 +4355,8 @@ presented:
                 perf_t = now;
                 PerfStats p;
                 perfmon_snapshot(&p);
+                float cost_all, cost_clock;
+                perfmon_sample_cost(&cost_all, &cost_clock);
                 uint64_t usage, budget;
                 vram_device_local(&usage, &budget, NULL);
                 int held, all, dropped;
@@ -4361,13 +4364,13 @@ presented:
                 char b[13][16];
                 LOG("[perf] t=%.1f gpu %s%% busy, %s MHz, %s C, %s W, video memory %s of %s MB | cpu %s%% busy (this game %s%%), "
                     "%s MHz, %s C | memory %s of %s MB (this game %s) | this game's video memory %llu MB of %llu MB, heap copy %d "
-                    "of %d chunks held (%d let go)\n",
+                    "of %d chunks held (%d let go) | reading these took up to %.1f ms (the processor's clock %.1f)\n",
                     now, perf_num(b[0], p.gpu_pct), perf_num(b[1], p.gpu_clock_mhz), perf_num(b[2], p.gpu_temp_c),
                     perf_num(b[3], p.gpu_power_w), perf_num(b[4], p.vram_used_mb), perf_num(b[5], p.vram_total_mb),
                     perf_num(b[6], p.cpu_total_pct), perf_num(b[7], p.cpu_game_pct), perf_num(b[8], p.cpu_clock_mhz),
                     perf_num(b[9], p.cpu_temp_c), perf_num(b[10], p.ram_used_mb), perf_num(b[11], p.ram_total_mb),
                     perf_num(b[12], p.ram_game_mb), (unsigned long long)(usage >> 20), (unsigned long long)(budget >> 20), held,
-                    all, dropped);
+                    all, dropped, (double)cost_all, (double)cost_clock);
                 // Where a frame's time went since the last line, each part averaged per frame: the render thread inside the
                 // game's command lists (with the heap copy's write-watch queries and its waits for the GPU), waits for
                 // the recorder thread, the present, and the wait for the frame rate's turn. The game's own threads run
@@ -4387,6 +4390,13 @@ presented:
                         PER_FRAME(PC_PRESENT_NS), PER_FRAME(PC_PACE_NS));
                     #undef PER_FRAME
                 }
+                // The game's own threads over the same frames (kernel.c kernel_frame_split): their processor time, counted
+                // exactly, and their waits for the four cores they share. Slow frames with little in the line above and
+                // little processor time here are threads kept waiting, and these say whether for a core or for the system.
+                static KFrameSplit split;
+                char sb[512];
+                kernel_frame_split(&split, (double)nf, sb, sizeof sb);
+                if (frames0 && nf) LOG("[perf] t=%.1f the game's threads in a frame: %s\n", now, sb);
                 memcpy(pc0, pc, sizeof pc0);
                 frames0 = total_frames, perf_t0 = now;
             }

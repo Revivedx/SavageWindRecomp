@@ -11,6 +11,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include <shellapi.h>
+#include <intrin.h>
 #include <timeapi.h>
 #include <objbase.h>
 #define DIRECTINPUT_VERSION 0x0800
@@ -278,6 +279,24 @@ void plat_wait_until_ns(uint64_t t) {
     }
 }
 
+// (cycles into ns by the time stamp counter's rate, measured once over the first second from plat_init and kept: a
+// rate measured anew at each call would move a thread's total back and forth. 0 until then)
+static uint64_t g_cpu_tsc0, g_cpu_ns0;
+uint64_t plat_thread_cpu_ns(pthread_t th) {
+    static _Atomic uint64_t ns_per_2_32_cycles;
+    uint64_t rate = atomic_load_explicit(&ns_per_2_32_cycles, memory_order_relaxed);
+    if (!rate) {
+        uint64_t ns = plat_now_ns(), tsc = __rdtsc();
+        if (!g_cpu_tsc0 || ns < g_cpu_ns0 + 1000000000ull || tsc <= g_cpu_tsc0) return 0;
+        rate = (uint64_t)((double)(ns - g_cpu_ns0) / (double)(tsc - g_cpu_tsc0) * 4294967296.0);
+        atomic_store_explicit(&ns_per_2_32_cycles, rate, memory_order_relaxed);
+    }
+    HANDLE h = pthread_gethandle(th);
+    ULONG64 cycles;
+    if (!h || !QueryThreadCycleTime(h, &cycles)) return 0;
+    return (uint64_t)(((unsigned __int128)cycles * rate) >> 32);
+}
+
 void plat_thread_realtime(uint64_t period_ns) {
     (void)period_ns;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
@@ -446,6 +465,7 @@ void plat_fatal_notice(void) {
 }
 
 void plat_init(void) {
+    g_cpu_tsc0 = __rdtsc(), g_cpu_ns0 = plat_now_ns();
     log_to_file_without_console();
     require_cpu();
     _fmode = _O_BINARY;  // fopen/open default to binary (the runtime's "r"/"w" files are binary or LF text)

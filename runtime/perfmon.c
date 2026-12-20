@@ -38,6 +38,7 @@
 #endif
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static float g_cost_clock_ms;  // (the sampler thread) the slowest read of the processor's clock since the last sample
 static PerfStats g_stats;
 static char g_gpu_hint[96];
 static uint64_t g_vram_total_mb;  // Vulkan heap fallback, protected by g_lock
@@ -517,7 +518,17 @@ static void platform_sample(PerfStats *s, double dt) {
     if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc)) s->ram_game_mb = (float)(pmc.WorkingSetSize >> 20);
     s->cpu_temp_c = thermal_zone_c();
     s->cpu_temp_source = "ACPI thermal zone";
-    s->cpu_clock_mhz = cpu_clock_mhz();
+    // The clock is read once in 10 s, for the log's [perf] line alone (the average since the last read): not with every
+    // sample. It is the one reading the build that #1803 found slower had added to this thread, the same night its
+    // reporter's title screen went from a worst frame of 12-28 ms each second to 57-176 ms; reading the processors'
+    // clock can stop every core for a moment. g_cost_clock_ms tells the log what it took.
+    static int turn;
+    if (turn++ % 20 == 0) {
+        uint64_t t0 = plat_now_ns();
+        s->cpu_clock_mhz = cpu_clock_mhz();
+        float ms = (float)((double)(plat_now_ns() - t0) / 1e6);
+        if (ms > g_cost_clock_ms) g_cost_clock_ms = ms;  // (the sampler thread's own; handed over under g_lock)
+    }
 }
 #else
 static float read_float_file(const char *path) {
@@ -796,6 +807,17 @@ static void platform_sample(PerfStats *s, double dt) {
 #endif
 
 // ------------------------------------------------------------------ sampler thread
+static float g_cost_all_ms, g_cost_clock_out_ms;  // (g_lock) the slowest sample since perfmon_sample_cost, and its clock read
+
+// How long the slowest reading of the machine's numbers took since the last call, ms, and the slowest read of the
+// processor's clock in it: a machine where they are slow shows it in its log.
+void perfmon_sample_cost(float *all_ms, float *clock_ms) {
+    pthread_mutex_lock(&g_lock);
+    *all_ms = g_cost_all_ms, *clock_ms = g_cost_clock_out_ms;
+    g_cost_all_ms = g_cost_clock_out_ms = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
 static void *sampler(void *arg) {
     (void)arg;
     PerfStats s;
@@ -815,7 +837,11 @@ static void *sampler(void *arg) {
         adl_sample(&s);  // (after PDH: an AMD GPU's numbers replace its)
 #endif
         last = now;
+        float cost = (float)((double)(plat_now_ns() - now) / 1e6);
         pthread_mutex_lock(&g_lock);
+        if (cost > g_cost_all_ms) g_cost_all_ms = cost;
+        if (g_cost_clock_ms > g_cost_clock_out_ms) g_cost_clock_out_ms = g_cost_clock_ms;
+        g_cost_clock_ms = 0;
         if (s.vram_total_mb < 0 && g_vram_total_mb) s.vram_total_mb = (float)g_vram_total_mb;
         PerfStats keep = g_stats;
         g_stats = s;
