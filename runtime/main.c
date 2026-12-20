@@ -319,9 +319,9 @@ static int precompile_shaders(const char *root, bool if_needed) {
     snprintf(image, sizeof image, "%s/romfs", root);
     static ShaderPrecompile p;
     pthread_t t;
-    pthread_create(&t, NULL, precompile_progress, &p);
+    bool started = pthread_create(&t, NULL, precompile_progress, &p) == 0;
     bool ok = shader_precompile_run(&p, image);
-    pthread_join(t, NULL);
+    if (started) pthread_join(t, NULL);
     fprintf(stderr, "\n[precompile] %s: %d shaders, %d translations (%d made, %d cached, %d failed) in %.1f s%s%s\n",
             ok ? "done" : "stopped", p.shaders, p.keys, p.made, p.cached, p.failed, p.seconds, ok ? "" : ": ", ok ? "" : p.why);
     if (!getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES")) {  // the seeded pipelines' pre-warm it started: built and kept
