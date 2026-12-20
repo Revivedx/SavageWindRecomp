@@ -50,14 +50,15 @@ static bool travel_set(const struct Travel *t, bool skip) {
     return true;
 }
 
+static int travel_hold;
+
 // The flow Link leaves by stays loaded. The game binds its actors by walking it from the start, so one shortened at that
 // time has no camera bound: put back whole later, it crashed at the camera's first action. It is only shortened from the
 // map (or another page of the pause menu) until the loading screen, and whole the rest of the time.
 static bool travel_leaving(void) {
-    static int held;
-    if (framepace_title_ui() || framepace_loading_ui()) return held = 0, false;
-    if (framepace_menu_ui()) return held = 120, true;
-    return held > 0 && (framepace_in_event() || --held > 0);  // (the map closes some frames before the travel starts)
+    if (framepace_title_ui() || framepace_loading_ui()) return travel_hold = 0, false;
+    if (framepace_menu_ui()) return travel_hold = 120, true;
+    return travel_hold > 0 && (framepace_in_event() || --travel_hold > 0);  // (the map closes some frames before the travel starts)
 }
 
 void fast_travel_frame(void) {
@@ -98,5 +99,6 @@ void rt_event_flow(Cpu *c) {
 }
 
 RT_ON_RESET(event_flow_reset) {
+    travel_hold = 0;
     for (int i = 0; i < 2; i++) atomic_store(&travel[i].file, 0), travel[i].skipping = false;
 }

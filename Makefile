@@ -1299,6 +1299,15 @@ $(B)/test_ui_layout: tests/test_ui_layout.c runtime/ui_layout.c runtime/ui_layou
 test-ui-layout: $(B)/test_ui_layout
 	$(B)/test_ui_layout
 .PHONY: test-ui-layout
+
+$(B)/test_travel_reset: tests/test_travel_reset.c runtime/event_flow.c runtime/event_flow.h $(RT_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) -std=gnu11 -O1 -g $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $<
+
+test-travel-reset: $(B)/test_travel_reset
+	$(B)/test_travel_reset
+.PHONY: test-travel-reset
+
 ifeq ($(PLATFORM),linux)
 $(B)/test_quick_replace: tools/test_quick_replace.c runtime/quick_replace.c runtime/quick_replace.h runtime/event_flow.h $(RT_HDRS)
 	@mkdir -p $(B)
