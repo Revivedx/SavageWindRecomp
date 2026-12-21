@@ -12135,10 +12135,13 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
         }
         if (ok) {
             TexBackend *hl = fg_image(0, b->width, b->height, srgb_of(unorm_of(b->format)), VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-            {   // (testing) SAVAGEWIND_FG_INPUTS_AT=<n>: the n-th generated frame's HUD-less image and motion vectors
+            {   // (testing) SAVAGEWIND_FG_INPUTS_AT=<n> (counted as SAVAGEWIND_FG_SHOT_AT): the first generated frame
+                // from there, its HUD-less image, motion vectors and final image, once
+                extern uint64_t framepace_script_frame(uint64_t presented);
                 static long at = -1;
                 if (at < 0) at = getenv("SAVAGEWIND_FG_INPUTS_AT") ? atol(getenv("SAVAGEWIND_FG_INPUTS_AT")) : 0;
-                if (at && (long)fg.frame_id + 1 == at) {
+                if (at && (long)framepace_script_frame(renderer_present_count() + 1) >= at) {
+                    at = 0;
                     SDL_CreateDirectory("build/frames");
                     save_view_png(hl, raw_view(hl), "build/frames/fg_hudless.png");
                     save_view_png(mv, post_view(mv), "build/frames/fg_motion.png");

@@ -2013,7 +2013,7 @@ memory are 64-byte aligned (they were 4: clang's aligned SSE stores faulted).
   the ground beside it went with him too.) His limbs and what he holds are still the optical flow's. The matrices are
   the camera's without the sub-pixel offset TAA and the temporal upscalers give it (`cam_view_proj`).
   `SAVAGEWIND_FG_MV_DEBUG=1` paints the pixels taken as him into the motion
-  vectors (dump them with `SAVAGEWIND_FG_INPUTS_AT=<n>`); `SAVAGEWIND_FG_NO_LINK=1` leaves him out. That is the
+  vectors (dump them with `SAVAGEWIND_FG_INPUTS_AT=<n>`, counted as `SAVAGEWIND_FG_SHOT_AT`); `SAVAGEWIND_FG_NO_LINK=1` leaves him out. That is the
   default again. `SAVAGEWIND_FG_OBJECT_VECTORS=1` makes the per-object motion vectors too (`mvec.c`, from PR #194:
   every scene draw matched with the previous frame's and run again on its inputs, jitter taken out), and frame
   generation takes them
