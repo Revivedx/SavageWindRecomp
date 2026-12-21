@@ -1133,7 +1133,7 @@ static void a_moved_sprint_puts_the_weapon_away(void) {
     key_down[SDL_SCANCODE_LSHIFT] = 1;
     uint64_t shift = tap(0);
     key_down[SDL_SCANCODE_LSHIFT] = 0;
-    assert(shift & BIT(LOWER_SHIELD));
+    assert(shift & BIT(LOWER_SHIELD) && act_effective(BIND_DEV_KEY, LOWER_SHIELD, NULL) == SDL_SCANCODE_LSHIFT);
     // Lower shield on a button of its own no longer follows Sprint (on that device), and the follow survives a reload
     act_set(BIND_DEV_PAD, LOWER_SHIELD, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
     assert(tap(PAD(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) & BIT(LOWER_SHIELD));
@@ -1165,8 +1165,37 @@ static void a_secondary_on_interacts_button(void) {
     play_reset();
     act_set(BIND_DEV_PAD, JUMP, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), act_set2(BIND_DEV_PAD, JUMP, EAST);
     dialogue_up = true, cam_live = false;
-    assert(tap(PAD(EAST)) & BIT(JUMP));  // today (P4): only the primary binding is compared
-    dialogue_up = false, now += 300;
+    assert(!(tap(PAD(EAST)) & BIT(JUMP)));
+    dialogue_up = false, cam_live = true, now += 300;
+    // ... and Jump left at its factory binding, on Interact's button through the game's swap: the game answers it, and
+    // the prompt still has the button
+    play_reset();
+    play_swap(true);
+    act_set(BIND_DEV_PAD, 0, SOUTH);
+    dialogue_up = true, cam_live = false;
+    uint64_t talk = tap(PAD(SOUTH));
+    assert(talk & BIT(0) && !(talk & BIT(JUMP)));
+    dialogue_up = false, cam_live = true, now += 300;
+    assert(tap(PAD(SOUTH)) & BIT(JUMP));  // the conversation over: the button jumps again
+    play_reset();
+}
+
+// The prompts' characters stand for what the actions answer to now. With the game's swap it draws B for Jump; with
+// Interact on A and Cancel on B (the hybrid), the B character shows Jump's button, the A character Interact's, and the
+// X character, Sprint's family split between Y (Sprint) and B (Cancel), shows Cancel's.
+static void prompt_characters_follow_the_actions(void) {
+    play_reset();
+    play_swap(true);
+    act_set(BIND_DEV_PAD, 0, SOUTH), act_set(BIND_DEV_PAD, CANCEL, EAST);
+    assert(act_prompt_host(BIND_DEV_PAD, BIND_B) == SOUTH);  // Jump, where the game's swap puts it
+    assert(act_prompt_host(BIND_DEV_PAD, BIND_A) == SOUTH);  // Interact (Shield bash and the rest stay on the right)
+    assert(act_prompt_host(BIND_DEV_PAD, BIND_X) == EAST);   // Cancel
+    int how;
+    assert(act_effective(BIND_DEV_PAD, JUMP, &how) == SOUTH && how == 1);
+    assert(act_effective(BIND_DEV_PAD, SHIELD_BASH, &how) == EAST && how == 1);
+    assert(act_effective(BIND_DEV_PAD, CANCEL, &how) == EAST && how == 0);
+    act_set(BIND_DEV_PAD, SPRINT, SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    assert(act_effective(BIND_DEV_PAD, LOWER_SHIELD, &how) == SDL_GAMEPAD_BUTTON_LEFT_STICK && how == 2);
     play_reset();
 }
 
@@ -1279,6 +1308,7 @@ int main(void) {
     the_keyboard_keeps_its_keys_under_the_swap();
     the_hybrid_survives_a_reload();
     a_reset_forgets_explicit_bindings();
+    prompt_characters_follow_the_actions();
     puts("action bindings: default fallthrough, custom host bindings, schema migration, held / pressed, menus, shared keys, pad capture, contexts, A / B swap, reset and ini passed");
     return 0;
 }

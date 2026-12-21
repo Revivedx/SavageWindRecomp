@@ -779,13 +779,21 @@ static void act_migrate(int dev, int slot) {
 }
 
 int act_prompt_host(int dev, int sw) {
-    const int16_t *actions = dev == BIND_DEV_PAD ? g_act_pad : g_act_key;
+    // (with the game's Swap jump and cancel the game draws B for the actions it reads on X, Jump, and X for those on B,
+    // Sprint and Cancel: the character stands for that family)
+    const int family = a_jump_swap && (sw == BIND_B || sw == BIND_X) ? (sw == BIND_B ? BIND_X : BIND_B) : sw;
     int host = -1;
     for (int id = 0; id < ACT_COUNT; id++) {
-        if (act_hidden(id) || act_switch_button(id) != sw) continue;
-        int h = actions[id];
+        if (act_hidden(id) || act_switch_button(id) != family) continue;
+        int h = act_effective(dev, id, NULL);
         if (h == ACT_NONE || (dev != BIND_DEV_PAD && h <= 0)) continue;  // (unbound: says nothing about the others)
-        if (host >= 0 && h != host) return -1;
+        if (host >= 0 && h != host) {
+            // (the family is split: the character stands for the action its prompts mostly name, Interact's Talk and
+            // Pick up, Cancel's Back, Jump, Attack; a rune and the Master Cycle Zero are glyphs.c's own cases)
+            static const int8_t k_rep[4] = {0, 14, 2, 3};
+            int r = act_effective(dev, k_rep[family - BIND_A], NULL);
+            return r == ACT_NONE || (dev != BIND_DEV_PAD && r <= 0) ? -1 : r;
+        }
         host = h;
     }
     return host;
@@ -794,11 +802,13 @@ int act_prompt_host(int dev, int sw) {
 // Lower shield takes Sprint's state on a device where its binding is still the factory one (and it has no second one)
 // and Sprint has one there: the stored values, so a reload keeps it. Moved elsewhere, or with Sprint unbound on that
 // device, it answers from its own binding only.
-static uint64_t act_follows_sprint(int dev, uint64_t out) {
+static bool lower_shield_follows(int dev) {
     const int16_t *a = dev == BIND_DEV_PAD ? g_act_pad : g_act_key, *a2 = dev == BIND_DEV_PAD ? g_act_pad2 : g_act_key2;
-    if (!(a_custom >> ACT_SPRINT & 1) || a[ACT_SPRINT] == ACT_NONE ||
-        a[ACT_LOWER_SHIELD] != act_default(dev, ACT_LOWER_SHIELD) || a2[ACT_LOWER_SHIELD] != ACT_NONE)
-        return out;
+    return (a_custom >> ACT_SPRINT & 1) && a[ACT_SPRINT] != ACT_NONE &&
+           a[ACT_LOWER_SHIELD] == act_default(dev, ACT_LOWER_SHIELD) && a2[ACT_LOWER_SHIELD] == ACT_NONE;
+}
+static uint64_t act_follows_sprint(int dev, uint64_t out) {
+    if (!lower_shield_follows(dev)) return out;
     return (out & ~(1ull << ACT_LOWER_SHIELD)) | ((out >> ACT_SPRINT & 1ull) << ACT_LOWER_SHIELD);
 }
 
@@ -846,6 +856,23 @@ uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons) {
     if (!(a_explicit_pad >> 29 & 1) && (custom >> 13 & 1))
         out = (out & ~(1ull << 29)) | ((out >> 13 & 1ull) << 29);
     return act_follows_sprint(BIND_DEV_PAD, out);
+}
+
+// What an action answers to on one device now, for everything that shows it (the Controls page, the game's Key bindings
+// page, the prompts) and for the prompt's claim on Interact's button: its own binding; a factory controller binding
+// where the game's Swap jump and cancel moves it (act_pad_host); Lower shield on Sprint's button while it follows a
+// moved Sprint. *how: 0 a binding of its own (or none), 1 its factory binding, 2 following Sprint.
+int act_effective(int dev, int id, int *how) {
+    int dummy;
+    if (!how) how = &dummy;
+    if (id < 0 || id >= ACT_COUNT) return *how = 0, ACT_NONE;
+    if (id == ACT_LOWER_SHIELD && lower_shield_follows(dev)) {
+        *how = 2;
+        return act_effective(dev, ACT_SPRINT, NULL);
+    }
+    const int h = dev == BIND_DEV_PAD ? g_act_pad[id] : g_act_key[id];
+    *how = h != ACT_NONE && h == act_default(dev, id);
+    return dev == BIND_DEV_PAD && h != ACT_NONE ? act_pad_host(id) : h;
 }
 
 static bool act_held_host(int id, int (*held)(int scancode), uint32_t host) {
@@ -898,6 +925,7 @@ uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t 
 // on their own, and Cancel's button lowered the shield, sprinted and dismounted. The bit pressed is the one the game
 // will test: its Swap jump and cancel tests a B mask as X and an X mask as B, so the controller side goes through
 // act_pad_host (the swap between where the two families are now, #1492), and the keyboard, never swapped, keeps its keys.
+static bool prompt_takes_button(int id);
 uint64_t act_game_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host) {
     raw &= ~((1ull << BIND_Y) | (1ull << BIND_X) | (1ull << BIND_A) | (1ull << BIND_B));
     const bool swap = a_jump_swap;
@@ -905,6 +933,7 @@ uint64_t act_game_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host
     for (int id = 0; id < ACT_COUNT; id++) {
         const int slot = act_switch_button(id);
         if (slot < BIND_A || slot > BIND_Y || (custom >> id & 1)) continue;
+        if (prompt_takes_button(id)) continue;  // (Jump left to the game's swap on Interact's button: the prompt's)
         const int tested = swap && (slot == BIND_B || slot == BIND_X) ? (slot == BIND_B ? BIND_X : BIND_B) : slot;
         const int k = g_act_key[id], p = act_pad_host(id);
         if ((k > 0 && held && held(k)) || (p >= 0 && p < PADB_HOST_COUNT && (host >> p & 1))) raw |= 1ull << tested;
@@ -1081,15 +1110,29 @@ uint32_t act_a_prompt_label(void) {  // (while the prompt is on screen at all: f
 static _Atomic uint64_t a_prompt_ms;
 static _Atomic uint64_t a_suppress_logged;  // (logging build: actions already reported muted in this run of the prompt)
 
-// id would answer through Interact's button although the game puts it on another Switch button
+static bool shares_interact(int id);
+// The HUD's A prompt or a conversation had Interact's button within the grace, and id answers on that button too: the
+// press is the prompt's. Both where the runtime answers (rt_act_query) and where the game does (act_game_buttons).
+static bool prompt_takes_button(int id) {
+    return SDL_GetTicks() - a_prompt_ms < PROMPT_GRACE_MS && shares_interact(id);
+}
+
+// id would answer through Interact's button although the game puts it on another Switch button: any binding of it
+// (main or second, either device, where it acts now: act_effective) is one of Interact's
 static bool shares_interact(int id) {
     if (id <= 0 || id >= ACT_COUNT || mask_button(k_masks_190[id]) == mask_button(k_masks_190[0])) return false;
-    int p = g_act_pad[id], k = g_act_key[id];
-    return (p >= 0 && p == g_act_pad[0]) || (k > 0 && k == g_act_key[0]);
+    const int ip[2] = {act_effective(BIND_DEV_PAD, 0, NULL), g_act_pad2[0]};
+    const int ik[2] = {act_effective(BIND_DEV_KEY, 0, NULL), g_act_key2[0]};
+    const int p[2] = {act_effective(BIND_DEV_PAD, id, NULL), g_act_pad2[id]};
+    const int k[2] = {act_effective(BIND_DEV_KEY, id, NULL), g_act_key2[id]};
+    for (int i = 0; i < 2; i++)
+        for (int j = 0; j < 2; j++)
+            if ((p[i] >= 0 && p[i] == ip[j]) || (k[i] > 0 && k[i] == ik[j])) return true;
+    return false;
 }
 static bool any_shares_interact(void) {
     for (int id = 1; id < ACT_COUNT; id++)
-        if (a_custom >> id & 1 && shares_interact(id)) return true;
+        if (shares_interact(id)) return true;
     return false;
 }
 
@@ -1226,7 +1269,7 @@ int rt_act_query(int kind, uint64_t pad, uint64_t id, uint64_t lr, uint64_t mask
     } else {
         r = (int)(a_hold >> id & 1);
     }
-    if (r && shares_interact((int)id) && SDL_GetTicks() - a_prompt_ms < PROMPT_GRACE_MS) {
+    if (r && prompt_takes_button((int)id)) {
         r = 0;  // (the prompt's button answers the prompt)
         if (act_log_on() && !(a_suppress_logged >> id & 1)) {
             a_suppress_logged |= 1ull << id;

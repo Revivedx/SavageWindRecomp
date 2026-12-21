@@ -373,26 +373,18 @@ const char *fps_label(const Item &, int x) {
     return buf;
 }
 
-// What a slot is bound to on the keyboard / mouse and on the controller. An action without a binding of its own shows
-// the button its Switch input has (what it follows).
+// What a slot is bound to on the keyboard / mouse and on the controller. An action shows the button it answers to now
+// (act_effective: where the game's Swap jump and cancel puts a factory binding, Sprint's for a following Lower shield).
 const char *slot_key_text(int slot) {
     if (bind_slot_is_action(slot)) {
-        int h = g_act_key[slot - BIND_ACTION];
-        if (h == ACT_FOLLOW) {
-            int b = act_switch_button(slot - BIND_ACTION);
-            h = b < 0 ? ACT_NONE : g_bind_key[b];
-        }
+        int h = act_effective(BIND_DEV_KEY, slot - BIND_ACTION, NULL);
         return h == ACT_NONE ? tr("Unbound") : tr(bind_key_label(h));
     }
     return tr(bind_key_label(g_bind_key[slot]));
 }
 const char *slot_pad_text(int slot) {
     if (bind_slot_is_action(slot)) {
-        int h = g_act_pad[slot - BIND_ACTION];
-        if (h == ACT_FOLLOW) {
-            int b = act_switch_button(slot - BIND_ACTION);
-            h = b < 0 ? ACT_NONE : g_bind_pad[b];
-        }
+        int h = act_effective(BIND_DEV_PAD, slot - BIND_ACTION, NULL);
         return h == ACT_NONE ? tr("Unbound") : tr(bind_pad_label(h, bind_label_family()));
     }
     return tr(bind_pad_label(g_bind_pad[slot], bind_label_family()));

@@ -149,9 +149,14 @@ bool act_hidden(int id);                      // no code reaches it in the game 
 const char *act_name(int id);                 // what the game does with it, or NULL while unknown
 int act_switch_button(int id);                // the Switch input (BIND_*) in the game table (1.9.0 fallback before boot)
 // The host button a Switch face button's prompt character stands for in play (dev BIND_DEV_PAD / BIND_DEV_KEY, sw
-// BIND_A..BIND_Y): the one every action the game asks about on that Switch button is bound to, or -1 when they differ
-// (the character keeps following the Switch layer, g_bind_pad / g_bind_key)
+// BIND_A..BIND_Y, the character the game draws: with its Swap jump and cancel, B for Jump and X for Sprint / Cancel):
+// the one every action of that family answers to (act_effective), or, when they differ, the one of the action its
+// prompts mostly name (Interact, Cancel, Jump, Attack); -1 when that one is unbound (the character keeps following the
+// Switch layer, g_bind_pad / g_bind_key)
 int act_prompt_host(int dev, int sw);
+// What action id answers to on one device now (act_pad_host's swap, Lower shield following Sprint); *how (may be NULL):
+// 0 a binding of its own or none, 1 its factory binding, 2 following Sprint
+int act_effective(int dev, int id, int *how);
 // The game asked about action id in the last ms milliseconds (its HUD shows what it can do now: Activate rune while a
 // rune is out)
 bool act_asked_within(int id, unsigned ms);

@@ -169,9 +169,16 @@ before the next poll is kept for the next query, so a short tap is not lost.
 - Raw Switch injection (`SAVAGEWIND_INPUT` or a control-endpoint button) reaches factory-default actions through the
   game, but customized actions require host key/controller injection.
 - The button icons the game draws follow the Switch layer and the controller family. With Controls > Prompts follow
-  action bindings, the face buttons' characters follow the actions in play: the button every action of that Switch
-  button is on, Activate rune's while a rune is out, Cycle accelerate's and Cycle brake's on the Master Cycle Zero
-  (#967). The other buttons' icons (D-pad, L, R...) show their raw inputs.
+  action bindings, the face buttons' characters follow the actions in play (`act_prompt_host`): the button every action
+  of that character's family answers to (with the game's Swap jump and cancel it draws B for Jump and X for Sprint and
+  Cancel), or, when the family is split, the button of the action its prompts mostly name (Interact, Cancel, Jump,
+  Attack); Activate rune's while a rune is out, Cycle accelerate's and Cycle brake's on the Master Cycle Zero (#967).
+  The other buttons' icons (D-pad, L, R...) show their raw inputs.
+- The Controls page and the game's Key bindings page show the button an action answers to now (`act_effective`): its
+  own binding in gold, grey for its factory binding (where the game's swap puts it) or, for Lower shield, Sprint's.
+- While the HUD's A prompt or a conversation is up, any action answering on Interact's button (a main or second
+  binding, either device, or a factory binding the game's swap puts there) is not pressed: the button does what the
+  prompt says, as on the Switch where they are different buttons.
 - The 13 ids the game never asks about (1, 4, 6, 7, 8, 16, 20 to 24, 29, 30) are not on the page. No id above 40 is used:
   all 175 query sites (157 calls and 18 tail branches, in 91 functions) pass a constant from 0 to 40.
 
