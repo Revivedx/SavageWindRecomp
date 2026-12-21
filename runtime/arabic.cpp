@@ -1,4 +1,5 @@
-// Adapted from 7akeem0's HeshamRTL. Guest addresses are host addresses (cpu.h).
+// Adapted from HeshamRTL by Hesham (7akeem0), its author, who licenses this adaptation
+// under the project's MIT License (see arabic.h). Guest addresses are host addresses (cpu.h).
 // Measure and draw with the same UTF-16 reader. Reposition the resulting glyphs
 // per line, preserving the writer's advances, style tags and inline values.
 #include "hle.h"

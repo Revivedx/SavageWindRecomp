@@ -1,4 +1,6 @@
-// Arabic shaping and bidi from 7akeem0's HeshamRTL.
+// Arabic shaping and bidi adapted from HeshamRTL by Hesham (7akeem0), its author.
+// HeshamRTL itself is not under the MIT License. Its author licenses this adaptation
+// (this file, arabic.cpp and their tests) to Savage Wind Recomp under the project's MIT License.
 #pragma once
 
 typedef unsigned char u8;
