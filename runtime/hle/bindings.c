@@ -1048,6 +1048,7 @@ uint32_t act_a_prompt_label(void) {  // (while the prompt is on screen at all: f
 // game asks about Jump, so the press that picked something up still counts as the prompt's for a moment
 #define PROMPT_GRACE_MS 250
 static _Atomic uint64_t a_prompt_ms;
+static _Atomic uint64_t a_suppress_logged;  // (logging build: actions already reported muted in this run of the prompt)
 
 // id would answer through Interact's button although the game puts it on another Switch button
 static bool shares_interact(int id) {
@@ -1152,7 +1153,18 @@ uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) 
     a_prev = cur;
     a_live = live;
     was_live = live;
-    if (live && any_shares_interact() && (interact_prompt_up() || conversation_up())) a_prompt_ms = now;
+    if (live && any_shares_interact()) {
+        bool prompt = interact_prompt_up(), talk = !prompt && conversation_up();
+        if (prompt || talk) {
+            // (logging build: when a run of polls with the prompt's button taken starts, and why)
+            if (act_log_on() && now - a_prompt_ms >= PROMPT_GRACE_MS) {
+                a_suppress_logged = 0;
+                LOG("[act] prompt takes Interact's button: %s (alpha %d, label %#x) at t=%.2f s\n",
+                    prompt ? "HUD A prompt" : "conversation", interact_prompt_alpha(), act_a_prompt_label(), now / 1000.0);
+            }
+            a_prompt_ms = now;
+        }
+    }
     if (act_log_on()) act_log_poll();
     return buttons;
 }
@@ -1185,8 +1197,14 @@ int rt_act_query(int kind, uint64_t pad, uint64_t id, uint64_t lr, uint64_t mask
     } else {
         r = (int)(a_hold >> id & 1);
     }
-    if (r && shares_interact((int)id) && SDL_GetTicks() - a_prompt_ms < PROMPT_GRACE_MS)
+    if (r && shares_interact((int)id) && SDL_GetTicks() - a_prompt_ms < PROMPT_GRACE_MS) {
         r = 0;  // (the prompt's button answers the prompt)
+        if (act_log_on() && !(a_suppress_logged >> id & 1)) {
+            a_suppress_logged |= 1ull << id;
+            LOG("[act] %s of action %u answered no: Interact's button is the prompt's (%llu ms ago)\n",
+                kind ? "pressed" : "held", (unsigned)id, (unsigned long long)(SDL_GetTicks() - a_prompt_ms));
+        }
+    }
     if (r && act_log_on()) l_true[kind] |= 1ull << id;
     return r;
 }
