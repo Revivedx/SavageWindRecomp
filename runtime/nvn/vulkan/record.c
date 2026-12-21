@@ -490,6 +490,7 @@ static void submit_run(const void *p) {
     if (a->frame) si.pNext = &lp;
 #endif
     SW_ZONE("vkQueueSubmit2");
+    { extern void vk_present_submit_gate(uint64_t seq); vk_present_submit_gate(a->seq); }  // (device.c: frame generation's presents)
     uint64_t t0 = NOW();
     pthread_mutex_lock(&g_vk_queue_lock);
     VkResult r = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);

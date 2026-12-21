@@ -31,7 +31,8 @@ static void (*test_signal(int sig, void (*handler)(int)))(int);
 #undef signal
 
 static atomic_int ready, start, notices, parked, aborted, reset;
-static int reenter, early, fault, message;
+static int reenter, early, fault, message, objects;
+static Cpu test_cpu;  // (objects) the guest registers the report reads
 static void pause_thread(void) {
     struct timespec ts = {0, 1000000};
     nanosleep(&ts, NULL);
@@ -62,8 +63,13 @@ void plat_fatal_notice(void) {
     while (atomic_load(&parked) != 2) pause_thread();
 }
 void plat_print_backtrace(void) { if (early) rt_fatal_trace(); }
-Cpu *kernel_current_cpu(void) { return NULL; }
-bool control_mem_peek(uint64_t a, void *b, size_t n) { (void)a; (void)b; (void)n; abort(); }
+Cpu *kernel_current_cpu(void) { return objects ? &test_cpu : NULL; }
+bool control_mem_peek(uint64_t a, void *b, size_t n) {  // (objects) 0x1000 bytes of heap: each word holds twice its offset
+    if (!objects) abort();
+    if (a < HEAP_BASE || a + n > HEAP_BASE + 0x1000) return false;
+    for (size_t k = 0; k < n / 8; k++) ((uint64_t *)b)[k] = (a - HEAP_BASE) / 8 * 0x10 + 0x10 * k;
+    return true;
+}
 int fs_recent_files(const char **out, int max) { (void)out; (void)max; return 0; }
 const char *fs_damaged_note(void) { return NULL; }
 void gfc_recent_report(void) {}  // (runtime/game_file_check.c)
@@ -82,6 +88,9 @@ int plat_protect(uint64_t a, uint64_t n, int p) { (void)a; (void)n; (void)p; abo
 uint32_t kernel_current_thread_handle(void) { abort(); }
 void kernel_log_guest_chain(void) { abort(); }
 void plat_crash_handler_install(void) { abort(); }
+int loader_rebind_plt(uint64_t f, uint64_t t) { (void)f; (void)t; abort(); }
+GuestFn codemods_resolve(uint64_t pc) { (void)pc; abort(); }
+int g_opt[OPT_COUNT];
 #ifdef __linux__
 __attribute__((section("hle_impls"), used)) static const HleImpl hle_anchor = {0, 0};
 #endif
@@ -100,6 +109,14 @@ int main(int argc, char **argv) {
     early = !strcmp(argv[1], "early-reentry");
     fault = !strcmp(argv[1], "fault");
     message = !strcmp(argv[1], "message");
+    objects = !strcmp(argv[1], "objects");
+    test_cpu.x[19] = HEAP_BASE + 0x100;  // dumped
+    test_cpu.x[21] = HEAP_BASE + 0x100;  // (the same object again: once)
+    test_cpu.x[22] = HEAP_BASE + 0x104;  // (unaligned)
+    test_cpu.x[24] = MAIN_BASE + 0x1000;  // (the game's module, not the heap)
+    test_cpu.x[26] = HEAP_BASE + 0x2000;  // (not readable)
+    test_cpu.x[28] = HEAP_BASE + 0x200;  // dumped
+    test_cpu.x[0] = HEAP_BASE + 0x300;  // (not callee-saved)
     int n = reenter || early ? 1 : 3;
     pthread_t threads[3];
     for (int i = 0; i < n; i++) assert(!pthread_create(&threads[i], NULL, worker, NULL));
@@ -122,11 +139,11 @@ def main():
         env = dict(os.environ, TMP=work, TEMP=work, TMPDIR=work)
         flags = ['-Wl,--exclude-all-symbols', '-D_FILE_OFFSET_BITS=64', '-D_CRT_RAND_S'] if os.name == 'nt' else []
         subprocess.run(['clang', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                        '-Wno-unused-function', '-Wno-format', '-std=gnu11', '-pthread',
+                        '-Wno-unused-function', '-Wno-format', '-std=gnu11', '-pthread', '-DSW_RUNTIME',
                         '-ffunction-sections', '-fdata-sections', '-fuse-ld=lld', '-Wl,--gc-sections',
                         *flags, '-I', str(ROOT / 'runtime'), str(source), '-o', str(exe)],
                        check=True, timeout=60, env=env)
-        for case in ('trace', 'fault', 'message', 'reentry', 'early-reentry'):
+        for case in ('trace', 'fault', 'message', 'reentry', 'early-reentry', 'objects'):
             run = subprocess.run([str(exe), case], capture_output=True, text=True, timeout=10)
             assert run.returncode == 0, run.stdout + run.stderr
             lines = run.stderr.splitlines()
@@ -136,6 +153,12 @@ def main():
             assert lines.count('host backtrace (guest functions are f_<addr>):') == 1, run.stderr
             assert sum(s.startswith('*** ') for s in lines) == (1 if case == 'fault' else 0), run.stderr
             assert lines.count('FATAL: synthetic reason 42') == (1 if case == 'message' else 0), run.stderr
+            dumps = [s for s in lines if s.startswith('  [x')]
+            if case == 'objects':  # the objects in x19-x28, 16 words each in two lines (#1805)
+                assert dumps == ['  [x19] 200 210 220 230 240 250 260 270', '  [x28] 400 410 420 430 440 450 460 470'], run.stderr
+                assert lines[lines.index(dumps[0]) + 1] == '       280 290 2a0 2b0 2c0 2d0 2e0 2f0', run.stderr
+            else:
+                assert not dumps, run.stderr
             print(f'{case}: PASS ({0 if case == "early-reentry" else 1} notice, '
                   f'one abort, {len(secondary)} secondary lines)')
 

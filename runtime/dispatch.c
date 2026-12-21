@@ -630,6 +630,18 @@ static void fatal_trace(void) {
                 continue;
             fprintf(stderr, "  x%d -> %llx\n", i, (unsigned long long)w);
         }
+        // The objects the callee-saved registers hold, 0x80 bytes each from their address: a pointer read from one of
+        // them can be garbage (#1805: 0xbfe8c244 in an effect holder, a float where its effect pointer was), and
+        // whether the rest of the object is whole or another object's memory tells a stray write from a stale object.
+        for (int i = 19; i < 29; i++) {
+            uint64_t p = c->x[i], w[16];
+            bool seen = false;
+            for (int j = 19; j < i; j++) seen |= c->x[j] == p;
+            if (seen || (p & 7) || p < HEAP_BASE || !control_mem_peek(p, w, sizeof w)) continue;
+            fprintf(stderr, "  [x%d]", i);
+            for (int k = 0; k < 16; k++) fprintf(stderr, "%s%llx", k == 8 ? "\n       " : " ", (unsigned long long)w[k]);
+            fprintf(stderr, "\n");
+        }
     }
     extern int fs_recent_files(const char **out, int max);  // runtime/services/fs.c
     const char *files[8];

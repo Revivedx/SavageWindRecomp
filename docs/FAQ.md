@@ -243,9 +243,12 @@ their anti-aliasing is the reason to use them there. DLSS and FSR 3 look best in
 Performance is only offered on a 4K window.
 
 FSR 4 on an RX 6000 or RX 7000: AMD supports it there, with a model of its own for those cards, and Savage Wind lists it
-when AMD's library offers it. It takes more time per frame than FSR 3. On an RX 6800 XT at 1440p we have a report of it
-costing more than it saves, even in Performance, and we are looking into it
-([#1610](https://github.com/Revivedx/SavageWindRecomp/issues/1610)). If it lowers your fps, use FSR 3.
+when AMD's library offers it. On Vulkan it is slow there: in AMD's own FSR sample on an RX 6800 XT at 1440p, FSR 4
+costs about 4.6 ms a frame more than FSR 3 on Vulkan, against about 1 ms on DirectX 12, so it can cost more than it
+saves, even in Performance. The time is
+spent inside AMD's own library, and we have reported it to AMD
+([FidelityFX-SDK#222](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/issues/222),
+[#1610](https://github.com/Revivedx/SavageWindRecomp/issues/1610)). On these cards FSR 3 or XeSS run faster.
 
 FSR 4 on Linux: AMD ships its FSR 4 libraries for Windows only, and Savage Wind doesn't ship or download one for
 Linux. On an AMD Radeon, if an `amd_fidelityfx_upscaler_vk.so` with the FSR API is already next to the executable or in
@@ -303,8 +306,8 @@ A GPU with a Vulkan 1.3 driver, a CPU with SSE4.2 and 4 threads, and 8 GB of RAM
 Without AVX2 and FMA the game code runs in a slower compatibility mode. With 2 threads the game runs but stutters.
 
 A GPU whose driver stops at Vulkan 1.2 is taken when the driver has dynamic rendering, synchronization2 and extended
-dynamic state 1 and 2 as extensions; FSR 3, FSR 4 and frame generation are off there. This path is new on the `test`
-branch and no such card has confirmed it yet: if yours doesn't start, the log names the extension that is missing, and
+dynamic state 1 and 2 as extensions; FSR 3, FSR 4 and frame generation are off there. This path is new and no
+such card has confirmed it yet: if yours doesn't start, the log names the extension that is missing, and
 a report with that log helps.
 
 ### Is this faster than an emulator?
@@ -406,6 +409,7 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 | Crash at startup on older Intel UHD graphics | Testers needed, attach your log | [#622](https://github.com/Revivedx/SavageWindRecomp/issues/622), [#589](https://github.com/Revivedx/SavageWindRecomp/issues/589) |
 | Crash in the old man's cutscene before the paraglider, every time | A damaged game file from a bad dump: [check it](#it-crashes-in-the-old-mans-cutscene-on-top-of-the-temple-of-time) and dump again | [#1025](https://github.com/Revivedx/SavageWindRecomp/issues/1025) |
 | High RAM use | None yet | [#525](https://github.com/Revivedx/SavageWindRecomp/issues/525) |
+| Intel integrated graphics with 8 GB of RAM run out of memory | 16 GB of RAM with integrated graphics; a fix is planned for 0.7.3 | [#1554](https://github.com/Revivedx/SavageWindRecomp/issues/1554) |
 
 ### Performance
 
@@ -413,6 +417,7 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 |---|---|---|
 | Older GPUs and integrated graphics | Potato preset, and report on the tracker | [#589](https://github.com/Revivedx/SavageWindRecomp/issues/589) |
 | Frame generation slower instead of faster on some systems | Turn it off | [#635](https://github.com/Revivedx/SavageWindRecomp/issues/635) |
+| Frame generation ghosting around the Master Cycle Zero while the camera circles it | Turn frame generation off; a fix is planned for 0.7.3 | - |
 | TAA is expensive | Use another anti-aliasing option | [#654](https://github.com/Revivedx/SavageWindRecomp/issues/654) |
 
 ### Input and interface
@@ -472,6 +477,13 @@ restart. `gpu = auto` (the default) prefers a discrete GPU. An unavailable adapt
 with a warning in the log. Adapter numbers can change after hardware or driver changes, so check the log again if
 necessary. The `SAVAGEWIND_GPU` environment variable overrides this setting for one launch (an index or `auto`). This
 selects the rendering GPU. The `display` setting selects the monitor.
+
+On a laptop with an NVIDIA or AMD card beside the Intel or AMD integrated GPU, the card's driver can hide it from
+Savage Wind: then only the integrated GPU is in the `[vk] gpu` lines, and the log says which card Windows has but
+Vulkan was not offered. Set `savagewind.exe` to **High performance** in Windows Settings > System > Display > Graphics,
+and in the NVIDIA Control Panel (Manage 3D settings > Program settings) or AMD Software, then start it again. If the
+card is missing from the log's `[vk] Windows adapter` lines too, it is switched off: check the laptop's GPU mode (an
+"Eco" or integrated-only mode in its control app or BIOS) and Device Manager.
 
 ### We asked you to try a test setting
 

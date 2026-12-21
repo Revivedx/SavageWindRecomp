@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <pthread.h>
 
 #ifdef _WIN32
 #include "platform/win_compat.h"
@@ -37,6 +38,9 @@ bool plat_guest_commit_sparse_range(uint64_t addr, uint64_t size);
 #endif
 enum { PLAT_PROT_NONE = 0, PLAT_PROT_READ = 1, PLAT_PROT_RW = 3 };
 int plat_protect(uint64_t addr, uint64_t size, int prot);  // 0 on success
+// The processor time a thread has used so far, in ns, counted exactly (Windows: the thread's cycle count, not the
+// sampled times that miss threads running in short bursts); 0 where that is not available. For the log's [perf] lines.
+uint64_t plat_thread_cpu_ns(pthread_t th);
 #ifdef __linux__
 // (opt tex_track, runtime/nvn/vulkan/textrack.c sets it) A write to a page it made read-only: the crash handler calls
 // it for SIGSEGV with SEGV_ACCERR, before rt_fault_watch; true: the page is writable again, the write is retried.
@@ -129,6 +133,11 @@ int plat_hdr_peak_nits(void *hwnd, char *profile, size_t profile_size);
 #ifdef _WIN32
 bool plat_directinput_works(void);  // DirectInput starts on this PC, the way SDL starts it
 #endif
+// Windows' graphics adapters (DXGI's, software ones left out; up to max), for the log beside Vulkan's devices (#1806)
+typedef struct { char name[128]; unsigned vendor; uint64_t luid, vram_mb; } PlatGpuAdapter;
+int plat_gpu_adapters(PlatGpuAdapter *out, int max);
+// Windows' graphics preference for this program (Settings > System > Display > Graphics), as stored: false if none
+bool plat_gpu_preference(char *out, size_t size);
 #endif
 
 // ---- diagnostics

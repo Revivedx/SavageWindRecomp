@@ -64,6 +64,17 @@ builds interleaved, Kakariko and Hateno visited twice a round (fps, the mean; ro
 
 Kakariko varies too much to tell the last three apart: one build's visits went from 173 to 217 fps.
 
+Retrained again before the 0.7.2 release (2026-12-20, `test` 007696b1, same run, 11 boots): 17 commits since had changed
+27 files of `runtime/nvn/vulkan`, and the profile above gave 33 out-of-date warnings and 2 of no data; this one, 2 and 0.
+Same machine and method, three rounds:
+
+| Place | 0.7.1 official | 007696b1, profile above | 007696b1, this profile |
+| --- | ---: | ---: | ---: |
+| Kakariko | 184.7 | 189.2 | 191.2 |
+| Hateno | 170.7 | 190.4 | 199.5 |
+| Korok Forest | 187.3 | 197.8 | 197.4 |
+| Plateau | 239.4 | 239.8 | 239.6 |
+
 Earlier profiles, for comparison: the November 18 one (trained on `main` at b948239f with `perf_routes.py` over five
 routes, TAA) gave plateau +6.9% and castle +7.3% over the Alpha 6 one it replaced (PR #889, Fayberr's finding). The one
 before it (from `test` at 04aa642) measured on a 5700X3D + 3080 Ti against the plain build: with `PGO=use LTO=thin`
@@ -121,6 +132,12 @@ changes on top (2026-12-08).
 Measured on that Deck at 15 W against the plain build of the same source (no profile, no LTO), Hyrule Castle,
 uncapped, two starts each (with the profile made the same way on the base before, 381b85c): 76.0 -> 80.2 fps (+5.5%), the render thread's CPU time a frame 12.5 -> 9.8 ms (-21%),
 all threads 48.9 -> 46.9 ms.
+
+Retrained on the same Deck for 0.7.2 (2026-12-20, `test` 007696b1), as one `tools/pgo/train.py --configs play` run
+with the window at 1280x800 (seven places, a boot each, about 7 minutes): the profile above had gone stale for 236 of
+4,419 functions, this one 2. Against the profile above, same code, `SAVAGEWIND_HANDHELD=0` (no handheld frame cap),
+render scale 150, three interleaved rounds: Hyrule Castle 63.2 -> 63.5 fps, Kakariko 68.0 -> 68.8, Hateno 69.7 -> 69.2,
+Plateau 80.3 -> 79.8 (within the noise: at that scale the GPU sets the pace).
 
 To make it again, inside the build container (which has `libclang-rt-21-dev` for the instrumented link):
 

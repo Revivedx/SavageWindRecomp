@@ -11,10 +11,12 @@
 #include <stdatomic.h>
 #include <string.h>
 #include <shellapi.h>
+#include <intrin.h>
 #include <timeapi.h>
 #include <objbase.h>
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
+#include <dxgi.h>
 #include <io.h>
 
 #include "../gamelib.h"
@@ -277,6 +279,24 @@ void plat_wait_until_ns(uint64_t t) {
     }
 }
 
+// (cycles into ns by the time stamp counter's rate, measured once over the first second from plat_init and kept: a
+// rate measured anew at each call would move a thread's total back and forth. 0 until then)
+static uint64_t g_cpu_tsc0, g_cpu_ns0;
+uint64_t plat_thread_cpu_ns(pthread_t th) {
+    static _Atomic uint64_t ns_per_2_32_cycles;
+    uint64_t rate = atomic_load_explicit(&ns_per_2_32_cycles, memory_order_relaxed);
+    if (!rate) {
+        uint64_t ns = plat_now_ns(), tsc = __rdtsc();
+        if (!g_cpu_tsc0 || ns < g_cpu_ns0 + 1000000000ull || tsc <= g_cpu_tsc0) return 0;
+        rate = (uint64_t)((double)(ns - g_cpu_ns0) / (double)(tsc - g_cpu_tsc0) * 4294967296.0);
+        atomic_store_explicit(&ns_per_2_32_cycles, rate, memory_order_relaxed);
+    }
+    HANDLE h = pthread_gethandle(th);
+    ULONG64 cycles;
+    if (!h || !QueryThreadCycleTime(h, &cycles)) return 0;
+    return (uint64_t)(((unsigned __int128)cycles * rate) >> 32);
+}
+
 void plat_thread_realtime(uint64_t period_ns) {
     (void)period_ns;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
@@ -445,6 +465,7 @@ void plat_fatal_notice(void) {
 }
 
 void plat_init(void) {
+    g_cpu_tsc0 = __rdtsc(), g_cpu_ns0 = plat_now_ns();
     log_to_file_without_console();
     require_cpu();
     _fmode = _O_BINARY;  // fopen/open default to binary (the runtime's "r"/"w" files are binary or LF text)
@@ -954,6 +975,43 @@ bool plat_directinput_works(void) {
     }
     if (SUCCEEDED(co)) CoUninitialize();
     return SUCCEEDED(hr);
+}
+
+int plat_gpu_adapters(PlatGpuAdapter *out, int max) {
+    static const GUID iid = {0x770aae78, 0xf26f, 0x4dba, {0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}};  // IDXGIFactory1
+    HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
+    HRESULT(WINAPI * create)(REFIID, void **) =
+        dxgi ? (HRESULT(WINAPI *)(REFIID, void **))(void *)GetProcAddress(dxgi, "CreateDXGIFactory1") : NULL;
+    IDXGIFactory1 *f = NULL;
+    int n = 0;
+    if (create && SUCCEEDED(create(&iid, (void **)&f)) && f) {
+        IDXGIAdapter1 *a = NULL;
+        for (UINT i = 0; n < max && f->lpVtbl->EnumAdapters1(f, i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
+            DXGI_ADAPTER_DESC1 d;
+            if (a && SUCCEEDED(a->lpVtbl->GetDesc1(a, &d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+                PlatGpuAdapter *o = &out[n++];
+                WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, o->name, sizeof o->name, NULL, NULL);
+                o->name[sizeof o->name - 1] = 0;
+                o->vendor = d.VendorId;
+                o->luid = (uint64_t)(uint32_t)d.AdapterLuid.HighPart << 32 | d.AdapterLuid.LowPart;
+                o->vram_mb = d.DedicatedVideoMemory >> 20;
+            }
+            if (a) a->lpVtbl->Release(a);
+            a = NULL;
+        }
+        f->lpVtbl->Release(f);
+    }
+    if (dxgi) FreeLibrary(dxgi);
+    return n;
+}
+
+bool plat_gpu_preference(char *out, size_t size) {
+    wchar_t exe[MAX_PATH], v[256];
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH), bytes = sizeof v;
+    if (!n || n >= MAX_PATH || RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\DirectX\\UserGpuPreferences", exe,
+                                            RRF_RT_REG_SZ, NULL, v, &bytes) != ERROR_SUCCESS)
+        return false;
+    return WideCharToMultiByte(CP_UTF8, 0, v, -1, out, (int)size, NULL, NULL) > 0;
 }
 
 int plat_hdr_peak_nits(void *hwnd_, char *profile, size_t profile_size) {

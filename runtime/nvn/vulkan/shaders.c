@@ -1570,6 +1570,32 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4(max(r, 0.0), e4.a);\n"
                "}\n";
     }
+    // The 3D scene rendered larger than its place in the final image (Render scale over 100%) brought down to it (exec.c
+    // scene_post): each output pixel is the average of the scene over its own area, each scene pixel weighted by how
+    // much of it lies inside (a box filter, exact at any ratio up to 3; at 2x a plain 2x2 average). a.xy = scene pixels
+    // per output pixel, b.xy = the scene's size. In the scene's own linear light, alpha averaged too.
+    if (!strcmp(name, "area_down.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  vec2 p0 = floor(gl_FragCoord.xy) * pc.a.xy, p1 = p0 + pc.a.xy;\n"
+               "  ivec2 i0 = ivec2(floor(p0)), i1 = ivec2(ceil(p1)) - 1, lim = ivec2(pc.b.xy) - 1;\n"
+               "  vec4 s = vec4(0.0);\n"
+               "  float ws = 0.0;\n"
+               "  for (int y = i0.y; y <= min(i1.y, i0.y + 3); y++) {\n"
+               "    float wy = min(float(y + 1), p1.y) - max(float(y), p0.y);\n"
+               "    for (int x = i0.x; x <= min(i1.x, i0.x + 3); x++) {\n"
+               "      float w = wy * (min(float(x + 1), p1.x) - max(float(x), p0.x));\n"
+               "      s += w * texelFetch(t, clamp(ivec2(x, y), ivec2(0), lim), 0);\n"
+               "      ws += w;\n"
+               "    }\n"
+               "  }\n"
+               "  o = s / max(ws, 1.0 / 65536.0);\n"
+               "}\n";
+    }
     // Mirrored world: Link's model in the pause menu flipped left to right, the background kept (exec.c
     // pause_link_mirror). t0: the picture with him, t1: without him, t2: his depth (1: none). Where he is, his colours;
     // around him (the glow of what he holds, his smoothed edges), what he adds to the background there.
@@ -1588,6 +1614,76 @@ static const char *builtin_src(const char *name, int *stage) {
                "  ivec2 ds = textureSize(t2, 0);\n"
                "  float z = texelFetch(t2, clamp(ivec2((vec2(q) + 0.5) / pc.b.xy * vec2(ds)), ivec2(0), ds - 1), 0).r;\n"
                "  o.rgb = z < 1.0 ? link : max(o.rgb + link - under, 0.0);\n"
+               "}\n";
+    }
+    // A face of the surroundings cube with its thin lights spread out (exec.c env_cube_thin, #1765). t0: a copy of the
+    // face. CUBE_EXCESS(p, c): what texel p has over its surroundings, c the texel. Its surroundings: of the pairs of
+    // texels beside it, one and two texels to the left and right, above and below, the pair whose brighter one is the
+    // darkest. Over a.x times that (its brightest channel) + a.y the texel goes over to the pair's colour, all of it at
+    // twice that: a light one or two texels across (the glow along a tower's sides, much thinner than a texel) goes,
+    // the sky, wider lights and everything else stay. cube_haze_x.frag: that excess blurred left and right (a Gaussian
+    // of a.z texels, the face's own texels: none from past its edges). cube_haze_y.frag: t0 that, blurred up and down
+    // (a.x), mixed into t1, the face's blur so far, by a.y (1: replaced). cube_thin.frag: the texel without its excess
+    // + a.z times t1, the blur.
+    if (!strcmp(name, "cube_haze_x.frag") || !strcmp(name, "cube_thin.frag")) {
+        *stage = STAGE_FRAGMENT;
+#define CUBE_EXCESS                                                                                             \
+    "#version 450\n"                                                                                            \
+    "layout(set = 0, binding = 0) uniform sampler2D t0;\n"                                                      \
+    "layout(set = 0, binding = 1) uniform sampler2D t1;\n"                                                      \
+    "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"                                                 \
+    "layout(location = 0) out vec4 o;\n"                                                                        \
+    "float m3(vec3 c) { return max(c.r, max(c.g, c.b)); }\n"                                                    \
+    "vec3 tx(ivec2 p) { return min(texelFetch(t0, clamp(p, ivec2(0), textureSize(t0, 0) - 1), 0).rgb, vec3(65000.0)); }\n" \
+    "vec3 excess(ivec2 p, out vec3 c) {\n"                                                                      \
+    "  c = tx(p);\n"                                                                                            \
+    "  vec3 s[8] = vec3[8](tx(p - ivec2(1, 0)), tx(p + ivec2(1, 0)), tx(p - ivec2(0, 1)), tx(p + ivec2(0, 1)),\n" \
+    "                      tx(p - ivec2(2, 0)), tx(p + ivec2(2, 0)), tx(p - ivec2(0, 2)), tx(p + ivec2(0, 2)));\n" \
+    "  float ref = 3.0e38; vec3 bg = c;\n"                                                                      \
+    "  for (int i = 0; i < 8; i += 2) {\n"                                                                      \
+    "    float m = max(m3(s[i]), m3(s[i + 1]));\n"                                                              \
+    "    if (m < ref) { ref = m; bg = 0.5 * (s[i] + s[i + 1]); }\n"                                             \
+    "  }\n"                                                                                                     \
+    "  float th = pc.a.x * ref + pc.a.y;\n"                                                                     \
+    "  return clamp((m3(c) - th) / th, 0.0, 1.0) * (c - min(bg, c));\n"                                         \
+    "}\n"
+        if (!strcmp(name, "cube_thin.frag"))
+            return CUBE_EXCESS "void main() {\n"
+                               "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+                               "  vec3 c, e = excess(p, c);\n"
+                               "  o = vec4(c - e + pc.a.z * texelFetch(t1, p, 0).rgb, 1.0);\n"
+                               "}\n";
+        return CUBE_EXCESS "void main() {\n"
+                           "  ivec2 p = ivec2(gl_FragCoord.xy), n = textureSize(t0, 0);\n"
+                           "  float k = -0.5 / (pc.a.z * pc.a.z), ws = 0.0;\n"
+                           "  vec3 s = vec3(0.0), c;\n"
+                           "  for (int d = -7; d <= 7; d++) {\n"
+                           "    float w = exp(k * float(d * d));\n"
+                           "    ws += w;\n"
+                           "    if (p.x + d >= 0 && p.x + d < n.x) s += w * excess(p + ivec2(d, 0), c);\n"
+                           "  }\n"
+                           "  o = vec4(s / ws, 1.0);\n"
+                           "}\n";
+#undef CUBE_EXCESS
+    }
+    if (!strcmp(name, "cube_haze_y.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy), n = textureSize(t0, 0);\n"
+               "  float k = -0.5 / (pc.a.x * pc.a.x), ws = 0.0;\n"
+               "  vec3 s = vec3(0.0);\n"
+               "  for (int d = -7; d <= 7; d++) {\n"
+               "    float w = exp(k * float(d * d));\n"
+               "    ws += w;\n"
+               "    if (p.y + d >= 0 && p.y + d < n.y) s += w * texelFetch(t0, p + ivec2(0, d), 0).rgb;\n"
+               "  }\n"
+               "  s /= ws;\n"
+               "  o = vec4(pc.a.y >= 1.0 ? s : mix(min(texelFetch(t1, p, 0).rgb, vec3(65000.0)), s, pc.a.y), 1.0);\n"
                "}\n";
     }
     // Colour grading of the 3D scene (Video > Colour; exec.c scene_post, runtime/color_grade.h). The scene holds

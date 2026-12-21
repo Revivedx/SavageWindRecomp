@@ -42,6 +42,7 @@ struct KThread {
     // core scheduling (runtime/kernel.c "cores"): the core it runs on, the one it holds (-1: none) and its turn
     int core_held;
     int core_waiting;  // the core it waits for in core_acquire (-1: none), for the thread dump
+    uint64_t core_wait_ns;  // all its waits for a core so far (atomic adds: kernel_frame_split reads it)
     uint64_t core_ticket;
     bool off_cores;  // runs beside the cores, never holding one (kernel_thread_off_cores)
     KCond core_cv;     // waiting for its core (Core.m held): the release that makes it next signals this
@@ -91,6 +92,11 @@ void kernel_sleep_until_ns(uint64_t t);  // host code on a guest thread waits un
 // host work on a guest thread that runs no guest code (the GPU backend: translating command lists, presenting, waiting
 // for the GPU), between these two: its core is let go meanwhile, as the console's GPU works beside the CPU cores
 void kernel_host_work_begin(void);
+// Where the game's threads spent their time since the caller's last call, as text for the log's [perf] and [hitch]
+// lines (kernel.c). st: the caller's own, zeroed before the first call; frames: what to divide by.
+typedef struct KFrameSplit { uint32_t handle[160]; uint64_t cpu[160], wait[160], pres[3]; int n; } KFrameSplit;
+void kernel_frame_thread(void);  // the calling thread presents the frames
+void kernel_frame_split(KFrameSplit *st, double frames, char *out, size_t size);
 void kernel_host_work_end(void);
 // (profiling, runtime/prof_sampler.c) the host threads of the guest threads running now: up to max, with their handles
 // and entry points; returns how many

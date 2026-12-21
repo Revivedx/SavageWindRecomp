@@ -1033,6 +1033,16 @@ test-bloom-scale: $(B)/test_bloom_scale
 
 .PHONY: test-bloom-scale
 
+# The surroundings cube's fade (water's reflections) takes the console's time at any frame rate (#1765).
+$(B)/test_cube_pace: tests/test_cube_pace.c runtime/nvn/vulkan/cube_pace.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -o $@ $<
+
+test-cube-pace: $(B)/test_cube_pace
+	$(B)/test_cube_pace
+
+.PHONY: test-cube-pace
+
 # The pipeline cache's gate (Intel, #1502): its copy never overlaps a pipeline being made
 $(B)/test_cache_gate: tests/test_cache_gate.c runtime/nvn/vulkan/cache_gate.h
 	@mkdir -p $(B)
@@ -1052,6 +1062,16 @@ test-dummy-depth: $(B)/test_dummy_depth
 	$(B)/test_dummy_depth
 
 .PHONY: test-dummy-depth
+
+# Windows' graphics adapters matched to Vulkan's devices: a card no Vulkan driver offered is named in the log (#1806)
+$(B)/test_gpu_adapters: tests/test_gpu_adapters.c runtime/gpu_select.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-gpu-adapters: $(B)/test_gpu_adapters
+	$(B)/test_gpu_adapters
+
+.PHONY: test-gpu-adapters
 
 # AMD's driver: the shaders setup leaves to the game, a depth-compare sample in a loop (#1766)
 $(B)/test_loop_shadow: tests/test_loop_shadow.c runtime/nvn/maxwell/loop_shadow.h

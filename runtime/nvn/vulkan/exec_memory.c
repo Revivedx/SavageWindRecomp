@@ -1742,6 +1742,7 @@ void hc_list_begin(void) {
     }
     uint64_t tq = SDL_GetTicksNS() - t0;
     hc_stat_query_ns += tq;
+    perfcount_add(PC_HEAP_LOOK_NS, tq);
     VkBufferCopy rg[256];
     int nrg = 0, rc = -1;  // (rc: the chunk rg's runs go to)
     VkCommandBuffer cb = VK_NULL_HANDLE;
