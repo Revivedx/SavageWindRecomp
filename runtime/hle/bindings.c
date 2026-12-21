@@ -192,7 +192,6 @@ int bind_label_family(void) {
 static void result(int kind, int dev, int slot, int other);
 static int act_default(int dev, int id);
 static void act_refresh(void);
-static void act_reset_following_guard(int dev);
 
 void bind_reset(int dev) {
     if (dev == BIND_DEV_PAD) {
@@ -206,10 +205,6 @@ void bind_reset(int dev) {
         act_set(dev, id, ACT_FOLLOW);
         act_set2(dev, id, ACT_NONE);
     }
-    // The hidden lock-on check (29) has no row of its own and follows Guard (#1016), which works while it is nobody's
-    // binding: a reset must leave it following, not make the factory default a binding of its own, or rebinding Guard
-    // afterwards would stop moving it and the old input would go on targeting (#1057).
-    act_reset_following_guard(dev);
     LOG("[input] %s bindings reset to the defaults\n", dev == BIND_DEV_PAD ? "controller" : "keyboard");
     result(5, dev, -1, -1);
 }
@@ -726,16 +721,17 @@ static void act_refresh(void) {
     a_custom = custom;
 }
 
+// ACT_FOLLOW puts the factory binding back and forgets that the action was set: a binding the player gave (or an ini
+// line) is explicit, a reset is not. Before, a reset marked every action explicit, and the hidden lock-on check (29)
+// stopped following Guard after one (#1057).
 void act_set(int dev, int id, int host) {
     if (id < 0 || id >= ACT_COUNT) return;
-    if (host < 0 && host != ACT_NONE) host = act_default(dev, id);
-    if (dev == BIND_DEV_PAD) {
-        g_act_pad[id] = (int16_t)host;
-        a_explicit_pad |= 1ull << id;
-    } else {
-        g_act_key[id] = (int16_t)host;
-        a_explicit_key |= 1ull << id;
-    }
+    const bool reset = host < 0 && host != ACT_NONE;
+    if (reset) host = act_default(dev, id);
+    uint64_t *explicit = dev == BIND_DEV_PAD ? &a_explicit_pad : &a_explicit_key;
+    if (dev == BIND_DEV_PAD) g_act_pad[id] = (int16_t)host;
+    else g_act_key[id] = (int16_t)host;
+    *explicit = reset ? *explicit & ~(1ull << id) : *explicit | 1ull << id;
     act_refresh();
 }
 
@@ -758,13 +754,6 @@ void act_reset(void) {
     act_refresh();
 }
 
-// A reset puts every action back at its factory default. The hidden lock-on check (29) has no row of its own and goes
-// on following Guard (#1016): a reset must leave it following, not make the default a binding of its own, or rebinding
-// Guard afterwards would stop moving it and Guard's old input would go on targeting (#1057).
-static void act_reset_following_guard(int dev) {
-    if (dev == BIND_DEV_PAD) a_explicit_pad &= ~(1ull << 29);
-    else a_explicit_key &= ~(1ull << 29);
-}
 
 // Initialized before settings or either Controls page can read the public arrays (also in standalone tests).
 __attribute__((constructor)) static void act_init(void) {
@@ -1154,11 +1143,9 @@ uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) 
     uint64_t now = SDL_GetTicks();
     if (!live) crouch_mode = scope_mode = GUARD_ACTION_ON;
     bool guarding = (buttons >> BIND_ZL & 1) != 0;
-    // Sprint's press is also that of the actions that share B with it: Lower shield (9), which puts the weapon away
-    // before Link runs, and Cancel. The game's own answer reads B, which Sprint sets (act_gameplay_buttons), but one
-    // answered here (its key changed, e.g. act_key_9 = none) saw only its own bindings: Sprint moved to L3 left the
-    // weapon out, and the L3 press crouched instead (#1468)
-    if (live && (cur >> ACT_SPRINT & 1)) cur |= custom & (1ull << ACT_LOWER_SHIELD | 1ull << ACT_CANCEL);
+    // (Sprint's press puts the weapon away through Lower shield, which follows a moved Sprint in act_scan_*. Cancel keeps
+    // its own binding: forcing it from Sprint, #1468, made Sprint's button let go of walls and close the paraglider
+    // when Cancel was bound elsewhere.)
     // One press that is both Sprint and Crouch (Sprint moved to L3, Crouch left on it) while Link moves is Sprint's:
     // the game took it as Crouch as well, and Link crouched for a moment before he put the weapon away and ran (#1468).
     // Standing still it stays Crouch's, as the game has it (Sprint does nothing then).

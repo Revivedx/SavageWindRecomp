@@ -1114,7 +1114,8 @@ static void sprint_does_not_cancel_elsewhere(void) {
     act_set(BIND_DEV_PAD, SPRINT, NORTH), act_set(BIND_DEV_PAD, LOWER_SHIELD, NORTH), act_set(BIND_DEV_PAD, CANCEL, EAST);
     uint64_t y = tap(PAD(NORTH));
     assert(y & BIT(SPRINT) && y & BIT(LOWER_SHIELD));
-    assert(y & BIT(CANCEL));  // today (P2): forced by act_poll
+    assert(!(y & BIT(CANCEL)));
+    assert(tap(PAD(EAST)) & BIT(CANCEL));
     play_reset();
 }
 
@@ -1180,6 +1181,27 @@ static void the_keyboard_keeps_its_keys_under_the_swap(void) {
     key_down[SDL_SCANCODE_LSHIFT] = 0;
     assert(space & BIT(JUMP) && !(space & BIT(SPRINT)));
     assert(shift & BIT(SPRINT) && !(shift & BIT(JUMP)));
+    play_reset();
+}
+
+// A reset forgets which actions were set: the hidden lock-on check (29) follows a Guard rebound after a reset on
+// either device (#1057), now that act_set(ACT_FOLLOW) clears the explicit mark instead of setting it
+static void a_reset_forgets_explicit_bindings(void) {
+    play_reset();
+    for (int dev = 0; dev < 2; dev++) {
+        bind_reset(dev);
+        act_set(dev, 13, dev == BIND_DEV_PAD ? SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER : SDL_SCANCODE_G);
+    }
+    host(0, 0, 1u << SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    poll_actions(true);
+    assert(hold(29) == 1);
+    host(0, 0, 0);
+    key_down[SDL_SCANCODE_G] = 1;
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(29) == 1);
+    key_down[SDL_SCANCODE_G] = 0;
+    host(0, 0, 0);
     play_reset();
 }
 
@@ -1256,6 +1278,7 @@ int main(void) {
     a_secondary_on_interacts_button();
     the_keyboard_keeps_its_keys_under_the_swap();
     the_hybrid_survives_a_reload();
+    a_reset_forgets_explicit_bindings();
     puts("action bindings: default fallthrough, custom host bindings, schema migration, held / pressed, menus, shared keys, pad capture, contexts, A / B swap, reset and ini passed");
     return 0;
 }
