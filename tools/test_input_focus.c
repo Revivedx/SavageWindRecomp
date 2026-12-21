@@ -19,6 +19,7 @@ const char *g_game_version;  // (no game: bow_drawn is false)
 uint64_t g_heap_max;
 void sheikah_cursor_use(SDL_Window *w) { (void)w; }
 int game_opt_get(int id) { (void)id; return 0; }  // (the game's defaults: no jump swap)
+bool game_opt_live(int id) { (void)id; return false; }
 Settings g_settings;
 int16_t g_bind_key[BIND_KEY_COUNT], g_bind_pad[BIND_KEY_COUNT];
 int16_t g_bind_key2[BIND_KEY_COUNT], g_bind_pad2[BIND_KEY_COUNT];  // (second bindings: none, as bindings.c act_init)

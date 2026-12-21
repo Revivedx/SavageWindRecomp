@@ -1417,11 +1417,28 @@ static bool sprint_latched, prev_phys_sprint;
 RT_ON_RESET(toggle_sprint_reset) { sprint_latched = prev_phys_sprint = false; }
 static bool horse_riding(void);
 static bool sprint_can_latch;  // (this poll: the setting on, in play, not on a horse, the stick moving)
+// The game's Swap jump and cancel (JumpButtonChange), for the sprint button here and the action answers
+// (act_jump_swap). Every poll from the game's memory once the flag is there (a lookup and a byte): read twice a second,
+// the runtime's copy lagged the game's after a load or a change, and meanwhile Cancel's own button jumped. Before the
+// game has the flag, from option.sav twice a second (a file read).
+static int jump_swap(void) {
+    static int swap;
+    static uint64_t file_checked;
+    const int was = swap;
+    if (game_opt_live(GOPT_JUMP_SWAP)) swap = game_opt_get(GOPT_JUMP_SWAP);
+    else {
+        uint64_t now = plat_now_ns();
+        if (now - file_checked > 500000000ull) file_checked = now, swap = game_opt_get(GOPT_JUMP_SWAP);
+    }
+    if (swap != was) {
+        act_jump_swap(swap);
+        if (act_log_enabled()) LOG("[act] Swap jump and cancel is %s\n", swap ? "on" : "off");
+    }
+    return swap;
+}
+
 static uint64_t toggle_sprint(uint64_t b, int32_t lx, int32_t ly, bool in_play) {
-    static uint64_t swap_checked;
-    static int swap;  // (the game's JumpButtonChange: read twice a second, not every poll)
-    uint64_t now = plat_now_ns();
-    if (now - swap_checked > 500000000ull) swap_checked = now, swap = game_opt_get(GOPT_JUMP_SWAP), act_jump_swap(swap);
+    const int swap = jump_swap();
     int btn = swap ? BTN_X : BTN_B;
     bool moving = (int64_t)lx * lx + (int64_t)ly * ly >= 8000ll * 8000;
     sprint_can_latch = g_settings.toggle_sprint && in_play && !horse_riding() && moving;
