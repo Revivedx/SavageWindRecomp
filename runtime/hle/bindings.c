@@ -719,6 +719,9 @@ static void act_refresh(void) {
     }
     // Action 29 is the hidden Z-targeting/lock-on check sharing BIND_ZL with action 13 ("Guard / lock on", #1016).
     if (custom >> 13 & 1) custom |= 1ull << 29;
+    // Lower shield (9), which puts the weapon away before Link runs, follows a moved Sprint while it is on its factory
+    // binding (act_follows_sprint), as it shares B with Sprint on the Switch; a moved Sprint presses no Switch B (#1468)
+    if (custom >> ACT_SPRINT & 1) custom |= 1ull << ACT_LOWER_SHIELD;
     a_mask_diff = diff;
     a_custom = custom;
 }
@@ -799,6 +802,17 @@ int act_prompt_host(int dev, int sw) {
     return host;
 }
 
+// Lower shield takes Sprint's state on a device where its binding is still the factory one (and it has no second one)
+// and Sprint has one there: the stored values, so a reload keeps it. Moved elsewhere, or with Sprint unbound on that
+// device, it answers from its own binding only.
+static uint64_t act_follows_sprint(int dev, uint64_t out) {
+    const int16_t *a = dev == BIND_DEV_PAD ? g_act_pad : g_act_key, *a2 = dev == BIND_DEV_PAD ? g_act_pad2 : g_act_key2;
+    if (!(a_custom >> ACT_SPRINT & 1) || a[ACT_SPRINT] == ACT_NONE ||
+        a[ACT_LOWER_SHIELD] != act_default(dev, ACT_LOWER_SHIELD) || a2[ACT_LOWER_SHIELD] != ACT_NONE)
+        return out;
+    return (out & ~(1ull << ACT_LOWER_SHIELD)) | ((out >> ACT_SPRINT & 1ull) << ACT_LOWER_SHIELD);
+}
+
 uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode)) {
     (void)key_buttons;  // kept for callers; actions read host inputs, never the live Switch layout
     uint64_t out = 0, custom = a_custom;
@@ -809,7 +823,7 @@ uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode)) {
     }
     if (!(a_explicit_key >> 29 & 1) && (custom >> 13 & 1))
         out = (out & ~(1ull << 29)) | ((out >> 13 & 1ull) << 29);
-    return out;
+    return act_follows_sprint(BIND_DEV_KEY, out);
 }
 
 // An action's controller binding as it acts: a factory binding is the button the game reads for it, which the game's
@@ -842,7 +856,7 @@ uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons) {
     }
     if (!(a_explicit_pad >> 29 & 1) && (custom >> 13 & 1))
         out = (out & ~(1ull << 29)) | ((out >> 13 & 1ull) << 29);
-    return out;
+    return act_follows_sprint(BIND_DEV_PAD, out);
 }
 
 static bool act_held_host(int id, int (*held)(int scancode), uint32_t host) {
@@ -853,22 +867,11 @@ static bool act_held_host(int id, int (*held)(int scancode), uint32_t host) {
            (p2 >= 0 && p2 < PADB_HOST_COUNT && (host >> p2 & 1));
 }
 
-// During gameplay, decouple in-game action buttons (Y/X/A/B) from raw menu rebinds
-// so that rebinding a menu slot (e.g. "Menu: sort / sensor") never hijacks actions in play.
-// Only the raw keyboard/pad mask is rewritten; script/console/cursor/auto-continue bits stay untouched.
-uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host) {
-    raw &= ~((1ull << BIND_Y) | (1ull << BIND_X) | (1ull << BIND_A) | (1ull << BIND_B));
-    if (act_held_host(3, held, host) || act_held_host(36, held, host)) raw |= 1ull << BIND_Y;
-    // (With the game's Swap jump and cancel it reads Jump on B and Sprint / Cancel on X: Sprint moved to L3 set B and
-    // jumped as well, #1468)
-    const bool swap = a_jump_swap;
-    if (act_held_host(2, held, host)) raw |= 1ull << (swap ? BIND_B : BIND_X);
-    if (act_held_host(0, held, host)) raw |= 1ull << BIND_A;
-    if (act_held_host(12, held, host) || act_held_host(14, held, host)) raw |= 1ull << (swap ? BIND_X : BIND_B);
-    // ZL and ZR too, once Guard / lock on (13) or Bow (18) answers from its own bindings: the game also reads ZL and
-    // ZR as buttons, not only through those actions (the shield held up, the lock-on kept), so a moved Menu: previous
-    // tab 2 / next tab 2 went on guarding in play and Guard's own key did half of it (#1103). Factory defaults leave
-    // the raw input as it is: the two are the same key then.
+// ZL and ZR in play, once Guard / lock on (13) or Bow (18) answers from its own bindings: the game also reads ZL and ZR
+// as buttons, not only through those actions (the shield held up, the lock-on kept), so a moved Menu: previous tab 2 /
+// next tab 2 went on guarding in play and Guard's own key did half of it (#1103). Factory defaults leave the raw input
+// as it is: the two are the same key then.
+static uint64_t act_trigger_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host) {
     uint64_t custom = a_custom;
     if (custom >> 13 & 1) {
         raw &= ~(1ull << BIND_ZL);
@@ -879,6 +882,45 @@ uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t 
         if (act_held_host(18, held, host)) raw |= 1ull << BIND_ZR;
     }
     return raw;
+}
+
+// The runtime's own view of the face buttons in play (input_buttons_now: the quick replace selector, sorting, movies):
+// A is Interact's button, B Sprint's or Cancel's, X Jump's, Y Attack's or Water spin attack's, so a rebound Interact
+// still confirms there. Decoupled from raw menu rebinds, so that rebinding a menu slot (e.g. "Menu: sort / sensor")
+// never hijacks them in play. Only the raw keyboard/pad mask is rewritten; script/console/cursor/auto-continue bits
+// stay untouched. Not what the game reads: act_game_buttons.
+uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host) {
+    raw &= ~((1ull << BIND_Y) | (1ull << BIND_X) | (1ull << BIND_A) | (1ull << BIND_B));
+    if (act_held_host(3, held, host) || act_held_host(36, held, host)) raw |= 1ull << BIND_Y;
+    // (With the game's Swap jump and cancel it reads Jump on B and Sprint / Cancel on X: Sprint moved to L3 set B and
+    // jumped as well, #1468)
+    const bool swap = a_jump_swap;
+    if (act_held_host(2, held, host)) raw |= 1ull << (swap ? BIND_B : BIND_X);
+    if (act_held_host(0, held, host)) raw |= 1ull << BIND_A;
+    if (act_held_host(12, held, host) || act_held_host(14, held, host)) raw |= 1ull << (swap ? BIND_X : BIND_B);
+    return act_trigger_buttons(raw, held, host);
+}
+
+// The game's A / B / X / Y in play (runtime/hle/input.c fill_state). The game answers only the actions still at their
+// factory binding from these bits (the others rt_act_query answers), so a bit is pressed only through the own binding
+// of such an action. They used to be rebuilt from six actions (Interact, Jump, Sprint, Cancel, Attack, Water spin
+// attack), and every factory action on the same Switch button followed whichever of those moved: Interact on another
+// button took Shield bash, Speed up horse, Activate rune and Cycle accelerate with it while the page still showed them
+// on their own, and Cancel's button lowered the shield, sprinted and dismounted. The bit pressed is the one the game
+// will test: its Swap jump and cancel tests a B mask as X and an X mask as B, so the controller side goes through
+// act_pad_host (the swap between where the two families are now, #1492), and the keyboard, never swapped, keeps its keys.
+uint64_t act_game_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host) {
+    raw &= ~((1ull << BIND_Y) | (1ull << BIND_X) | (1ull << BIND_A) | (1ull << BIND_B));
+    const bool swap = a_jump_swap;
+    const uint64_t custom = a_custom;
+    for (int id = 0; id < ACT_COUNT; id++) {
+        const int slot = act_switch_button(id);
+        if (slot < BIND_A || slot > BIND_Y || (custom >> id & 1)) continue;
+        const int tested = swap && (slot == BIND_B || slot == BIND_X) ? (slot == BIND_B ? BIND_X : BIND_B) : slot;
+        const int k = g_act_key[id], p = act_pad_host(id);
+        if ((k > 0 && held && held(k)) || (p >= 0 && p < PADB_HOST_COUNT && (host >> p & 1))) raw |= 1ull << tested;
+    }
+    return act_trigger_buttons(raw, held, host);
 }
 
 // Each side publishes its own half (the keyboard and the controller change at different times)

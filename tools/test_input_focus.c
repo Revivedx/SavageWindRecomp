@@ -66,6 +66,7 @@ void bind_reset(int dev) { (void)dev; unexpected_helper(); }
 uint64_t act_scan_keys(uint64_t b, int (*held)(int)) { (void)b; (void)held; return 0; }
 uint64_t act_scan_pad(uint64_t b, uint32_t host) { (void)b; (void)host; return 0; }
 uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int), uint32_t host) { (void)held; (void)host; return raw; }
+uint64_t act_game_buttons(uint64_t raw, int (*held)(int), uint32_t host) { (void)held; (void)host; return raw; }
 void act_publish(uint64_t keys, uint64_t pads) { (void)keys; (void)pads; }
 uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) {
     (void)live; (void)crouch_mode; (void)scope_mode; return buttons;
