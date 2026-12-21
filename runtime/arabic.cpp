@@ -220,6 +220,17 @@ static float glyph_height(const ThreadLog* L, const DispBuf* b) {
 static bool is_sticky(const ThreadLog* L, const TextBox* tb);
 static bool looks_like_prose(const u16* s, u32 len);
 
+// NPC speech balloons (Message3D) fit their background to the measured line,
+// so wrapping or moving the glyphs to the pane edge puts them outside the
+// balloon. The two PaMessage panes, the JP variants and the Message3D part
+// overrides are the only panes with these sizes on 1.9.0.
+static bool is_npc_balloon(const TextBox* tb) {
+    if (!tb) return false;
+    unsigned pos = tb->flags2 & 3;
+    return (pos == 1 && tb->height == 22.0f && (tb->width == 224.0f || tb->width == 174.0f)) ||
+           (pos == 0 && tb->width == 320.0f && tb->height == 250.0f);
+}
+
 // Width to wrap at: Arabic prose in a TextBox wraps at the pane width, other
 // Arabic text at the writer's own width limit. Latin text, labels, boxes with
 // room for a single line and anchor panes narrower than a few glyphs keep the
@@ -234,6 +245,7 @@ static float wrap_limit(const ThreadLog* L, const Writer* w, int* rows) {
     float limit = w->width_limit;
     const TextBox* tb = L->tb;
     if (tb && tb->disp == w->buf) {
+        if (is_npc_balloon(tb)) return 0.0f;
         float h = glyph_height(L, w->buf);
         bool one_line = true;
         for (int i = 1; i < n && one_line; ++i) one_line = L->g[i].y == L->g[0].y;
@@ -501,6 +513,14 @@ extern "C" void rt_arabic_end(Cpu* c, GuestFn native) {
     if (L->tb != tb) return;
     L->tb = 0;
     if (L->depth != 0 || !L->has_rtl || L->nlines <= 0 || !w->buf) return;
+
+    // Balloons keep the engine's position: the glyphs are already reordered
+    // within the measured line. A reused balloon pane must neither inherit
+    // nor seed sticky alignment.
+    if (is_npc_balloon(tb)) {
+        L->nlines = 0;
+        return;
+    }
 
     bool prose = L->nlines > 1 || looks_like_prose(tb->text, tb->text_len) || is_sticky(L, tb);
     if (!prose) return;
