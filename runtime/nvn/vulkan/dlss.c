@@ -520,6 +520,15 @@ static bool vtable_ok(bool log_fail) {
     return good;
 }
 
+#ifndef _WIN32
+// (debug) NGX's own log lines (SAVAGEWIND_DLSS_NGX_LOG), from any of its threads, into this one
+static void ngx_log(const char *msg, int level, int feature) {
+    (void)level, (void)feature;
+    size_t len = msg ? strlen(msg) : 0;
+    LOG("[ngx] %s%s", msg ? msg : "", len && msg[len - 1] == '\n' ? "" : "\n");
+}
+#endif
+
 static bool ngx_start(void) {
 #ifdef _WIN32
     slots_msvc();
@@ -556,6 +565,10 @@ static bool ngx_start(void) {
     const wchar_t *snippet_paths[1] = {g_snippet_dir};
     path_info.paths.path = snippet_paths;
     path_info.paths.length = g_snippet_dir[0] ? 1u : 0u;
+    {   // (debug) SAVAGEWIND_DLSS_NGX_LOG=<1|2>: NGX's own log (1 on, 2 verbose) as [ngx] lines
+        const char *lv = getenv("SAVAGEWIND_DLSS_NGX_LOG");
+        if (lv && atoi(lv) > 0) path_info.logging.callback = (void *)ngx_log, path_info.logging.min_level = atoi(lv);
+    }
 #endif
     bool inited = ok(N.init(NGX_APP_ID, g_data_dir, g_vk.inst, g_vk.phys, g_vk.dev, vkGetInstanceProcAddr,
                             vkGetDeviceProcAddr, NGX_VERSION_API,
@@ -941,9 +954,10 @@ static const char *const k_fg_null[] = {"DLSSG.UI", "DLSSG.UIAlpha", "DLSSG.Bidi
 typedef struct {
     VkCommandBuffer cb;
     NgxResourceVK color, hudless, depth, motion, out[3];
+    NgxResourceVK ui_alpha;  // (has_ui_alpha: DLSSG.UIAlpha)
     VkImage motion_image;  // (SAVAGEWIND_DLSSG_MV_TEST: cleared first)
     int count;
-    bool make, reset, camera_motion;
+    bool make, reset, camera_motion, has_ui_alpha;
     uint32_t w, h, rw, rh;
     VkFormat format;
     float clip_to_prev[4][4], prev_to_clip[4][4], view_to_clip[4][4], clip_to_view[4][4], to_lens[4][4];
@@ -1000,7 +1014,12 @@ static void dlssg_run(void *arg) {
     p_setp(p, "DLSSG.Depth", &j->depth);
     p_setp(p, "DLSSG.HUDLess", &j->hudless);
     for (size_t i = 0; i < sizeof k_fg_null / sizeof *k_fg_null; i++) p_setp(p, k_fg_null[i], NULL);
+    if (j->has_ui_alpha) p_setp(p, "DLSSG.UIAlpha", &j->ui_alpha);  // (set to NULL just above when there is none)
     for (size_t i = 0; i < sizeof k_fg_zero_u / sizeof *k_fg_zero_u; i++) p_setu(p, k_fg_zero_u[i], 0);
+    // The HUD interpolated apart from the scene and put back over it (SAVAGEWIND_DLSSG_UI_RECOMP=1; with DLSSG.UIAlpha)
+    static int recomp = -1;
+    if (recomp < 0) recomp = getenv("SAVAGEWIND_DLSSG_UI_RECOMP") != NULL;
+    p_setu(p, "DLSSG.UserInterfaceRecompositionEnabled", j->has_ui_alpha && recomp);
     p_setu(p, "DLSSG.ColorBuffersHDR", j->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);  // (HDR: PQ, exec.c vk_fg_generate)
     for (size_t i = 0; i < sizeof k_fg_zero_f / sizeof *k_fg_zero_f; i++) p_setf(p, k_fg_zero_f[i], 0);
     p_setp(p, "DLSSG.CameraViewToClip", j->view_to_clip);
@@ -1097,6 +1116,8 @@ bool vk_dlssg_dispatch(VkCommandBuffer cb, const DlssgFrame *f) {
     j->count = f->count;
     j->color = image_resource(f->color, f->view_format, false);
     j->hudless = image_resource(f->hudless, f->view_format, false);
+    j->has_ui_alpha = f->ui_alpha != NULL;
+    if (j->has_ui_alpha) j->ui_alpha = image_resource(f->ui_alpha, f->ui_alpha->format, false);
     j->depth = image_resource(f->depth, f->depth->format, false);
     j->motion = image_resource(f->motion, f->motion->format, false);
     for (int k = 0; k < f->count; k++) j->out[k] = image_resource(f->out[k], f->out[k]->format, true);

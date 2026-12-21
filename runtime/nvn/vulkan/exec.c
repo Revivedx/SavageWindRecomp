@@ -11680,9 +11680,9 @@ static struct {
 // Its own images (with storage use, which post_image's lack): 0 the HUD-less copy, 1 motion vectors, 2..4 the
 // interpolated frames (DLSS's multi frame generation: up to 3)
 static TexBackend *fg_image(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage) {
-    static TexBackend img[12];  // (0 the HUD-less copy, 1 the camera's motion vectors, 2-4 the generated frames, 5 / 6 the
+    static TexBackend img[17];  // (0 the HUD-less copy, 1 the camera's motion vectors, 2-4 the generated frames, 5 / 6 the
                                 //  final and HUD-less images unflipped with Mirrored world, 7 / 8 the final and HUD-less
-                                //  images in PQ and 9-11 the generated frames back in float, with HDR: vk_fg_generate)
+                                //  images in PQ and 9-11 the generated frames back in float, with HDR: vk_fg_generate; 12 the HUD's opacity, 13 the HUD's layer and 14-16 the generated frames with the HUD for DLSS)
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h || d->format != f)) {
         vk_views_forget(d);
@@ -11822,6 +11822,20 @@ static void fg_draw(Prog *pr, CmdRec *r) {
         fg.ncand = 0;
         fg.hudless_ok = fg.copy_pending = false;
         fg.out_rt = fg.scene = NULL;
+    }
+    {   // (testing) SAVAGEWIND_FG_HUD_DRAWS=<n> (counted as SAVAGEWIND_FG_SHOT_AT): from there, one frame's draws over the
+        // HUD-less copy's image (the HUD's), with their blend, as [fg] HUD draw lines
+        extern uint64_t framepace_script_now(void);
+        static long at = -1;
+        static uint64_t on;
+        if (at < 0) at = getenv("SAVAGEWIND_FG_HUD_DRAWS") ? atol(getenv("SAVAGEWIND_FG_HUD_DRAWS")) : 0;
+        uint64_t t = framepace_script_now() ? framepace_script_now() : fnow;
+        if (at && (long)t >= at) on = fnow, at = 0;
+        if (on && on == fnow && fg.hudless_ok && st.rt.ncolor && st.rt.color[0] == fg.out_rt)
+            LOG("[fg] HUD draw: fs %016llx, %d textures, blend %d: colour %d %d op %d, alpha %d %d op %d, write %x\n",
+                (unsigned long long)g_cur_fs_hash, (int)pr->fi->ntex, (int)(st.color_state[0] & 1),
+                blend_factor(st.blend[0][1]), blend_factor(st.blend[0][2]), blend_op(st.blend[0][5]),
+                blend_factor(st.blend[0][3]), blend_factor(st.blend[0][4]), blend_op(st.blend[0][6]), st.channel_mask & 0xF);
     }
     if (st.rt.depth && vk_texture_scale_group(st.rt.depth) == RS_SCENE) {
         Range u = st.ubuf[0][0];
@@ -12178,7 +12192,7 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
             // images 5 and 6, a mirrored blit each), all of it as the game made it, and what it makes is flipped after
             // (mirrored): no motion vector or matrix changes. A format the GPU can't blit: generated as it was.
             TexBackend *color = in_c, *hudless = in_h;
-            bool mirrored = false;
+            bool mirrored = false, hud_back = false;  // (hud_back: DLSS made the frames without the HUD)
             if (rt_mirror()) {
                 TexBackend *uc = fg_image(5, in_c->width, in_c->height, in_c->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
                 TexBackend *uh = fg_image(6, in_h->width, in_h->height, in_h->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -12221,8 +12235,32 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
             } else if (dlss) {
                 // NVIDIA DLSS Frame Generation (dlss.c): the same inputs, and the camera's matrices. NGX records into cb
                 // on the recorder thread, in its turn, as FidelityFX does below (dlss.c dlssg_run)
-                DlssgFrame d = {.color = color, .hudless = hudless, .view_format = unorm_of(color->format), .depth = db, .motion = mv,
+                // The HUD kept out of generation: NGX gets the HUD-less image as its frame too, and each frame it makes
+                // gets the HUD back over it at the end (hud_back: fg_ui_layer.frag, fg_ui_over.frag), from the game's own
+                // final and HUD-less images. Handed to NGX (DLSSG.UIAlpha) the opacity left blocks around
+                // the HUD's soft shadows, and a mask smears under them. The HUD is the newer real frame's.
+                // (A/B) SAVAGEWIND_DLSSG_UI_IN=1: NGX gets the final image and the opacity instead;
+                // SAVAGEWIND_DLSSG_NO_UI_ALPHA=1, with it: no opacity either
+                TexBackend *ua = NULL;
+                static const float zero[8];
+                static int ui_in = -1, no_ua;
+                if (ui_in < 0) {
+                    ui_in = getenv("SAVAGEWIND_DLSSG_UI_IN") != NULL;
+                    no_ua = getenv("SAVAGEWIND_DLSSG_NO_UI_ALPHA") != NULL;
+                }
+                if (ui_in && !no_ua) {
+                    VkImageView uv[2] = {raw_view(color), raw_view(hudless)};
+                    ua = fg_image(12, color->width, color->height, VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                    gp_mark(cb, "frame generation: DLSS UI alpha");
+                    post_pass(cb, "fg_ui_alpha.frag", uv, 2, ua, zero, false);
+                    vk_full_barrier(cb);
+                }
+                static int told;
+                if (!told++) LOG("[fg] DLSS frame generation: %s\n", ui_in ? "the HUD's opacity from the final and HUD-less images"
+                                                                             : "the HUD kept out, put back over the frames made");
+                DlssgFrame d = {.color = ui_in ? color : hudless, .hudless = hudless, .view_format = unorm_of(color->format), .depth = db, .motion = mv,
                                 .out = {outs[0], outs[n > 1 ? 1 : 0], outs[n > 2 ? 2 : 0]}, .count = n,
+                                .ui_alpha = ui_in ? ua : NULL,
                                 .ysign = fg_ysign(), .gl_depth = nvn_depth_mode() == 0, .near_ = f.near_, .far_ = f.far_, .fovy = f.fovy,
                                 .reset = reset};
                 memcpy(d.vp, vp, sizeof vp), memcpy(d.prev_vp, fg.prev_vp, sizeof d.prev_vp);
@@ -12233,6 +12271,7 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                 memcpy(d.cam_pos, pos, sizeof pos), memcpy(d.cam_up, up, sizeof up);
                 memcpy(d.cam_right, right, sizeof right), memcpy(d.cam_fwd, fwd, sizeof fwd);
                 ok = vk_dlssg_dispatch(cb, &d);
+                hud_back = ok && !ui_in;
             } else if (atomic_load(&fg_failed)) {
                 ok = false;
             } else {
@@ -12258,6 +12297,25 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
                     ok = vk_hdr_pq_pass(cb, raw_view(outs[k]), raw_view(fl), fl->width, fl->height, true);
                     outs[k] = fl;
+                }
+                vk_full_barrier(cb);
+            }
+            if (ok && hud_back) {  // (DLSS: the HUD back over each frame made, from the game's own final and HUD-less
+                                   //  images, as presented: linear with HDR, the frames back in float; into images of
+                                   //  their own)
+                static const float zero[8];
+                vk_full_barrier(cb);
+                gp_mark(cb, "frame generation: DLSS, the HUD put back");
+                TexBackend *ul = fg_image(13, b->width, b->height, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                VkImageView lv[2] = {raw_view(b), raw_view(hl)};
+                post_pass(cb, "fg_ui_layer.frag", lv, 2, ul, zero, false);
+                vk_full_barrier(cb);
+                for (int k = 0; k < n; k++) {
+                    TexBackend *w = fg_image(14 + k, outs[k]->width, outs[k]->height, outs[k]->format,
+                                             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                    VkImageView ov[2] = {raw_view(outs[k]), raw_view(ul)};
+                    post_pass(cb, "fg_ui_over.frag", ov, 2, w, zero, false);
+                    outs[k] = w;
                 }
                 vk_full_barrier(cb);
             }

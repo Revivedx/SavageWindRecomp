@@ -1874,6 +1874,57 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(location = 0) out vec4 o;\n"
                "void main() { o = texelFetch(t, ivec2(gl_FragCoord.xy), 0); }\n";
     }
+    // Frame generation's HUD (exec.c vk_fg_generate, DLSS's): per pixel, the least opacity k that explains the final
+    // image (f) over the HUD-less one (h) with NVIDIA's blend, final = ui + (1 - k) * hudless, ui premultiplied
+    // (0 <= ui <= k), in each channel as stored; 0 where the two are equal (no HUD), at least one step where they differ
+    if (!strcmp(name, "fg_ui_alpha.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D f;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D h;\n"
+               "layout(location = 0) out float o;\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+               "  vec3 c = texelFetch(f, p, 0).rgb, u = texelFetch(h, p, 0).rgb;\n"
+               "  vec3 a = max(max((c - u) / max(1.0 - u, 1e-4), (u - c) / max(u, 1e-4)), 0.0);\n"
+               "  float m = clamp(max(a.r, max(a.g, a.b)), 0.0, 1.0);\n"
+               "  o = m > 0.0 ? max(m, 1.0 / 255.0) : 0.0;\n"
+               "}\n";
+    }
+    // The HUD as a layer of its own, once a real frame, from the final image (f) and the HUD-less one (h) as the game
+    // made them (linear with HDR, 1 the HUD's white): a the HUD's least opacity (as fg_ui_alpha.frag; no brightening
+    // bound where the scene is at or over the HUD's white), rgb its light, f - (1 - a) * h (premultiplied, in float as it
+    // can dip under 0)
+    if (!strcmp(name, "fg_ui_layer.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D f;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D h;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+               "  vec3 c = texelFetch(f, p, 0).rgb, u = texelFetch(h, p, 0).rgb;\n"
+               "  vec3 up = mix((c - u) / max(1.0 - u, 1e-4), vec3(0.0), step(1.0, u));\n"
+               "  vec3 a = max(max(up, (u - c) / max(u, 1e-4)), 0.0);\n"
+               "  float k = clamp(max(a.r, max(a.g, a.b)), 0.0, 1.0);\n"
+               "  o = vec4(c - (1.0 - k) * u, k);\n"
+               "}\n";
+    }
+    // The HUD put back over a frame made without it (g), from its layer (l): g * (1 - k) + the HUD's light;
+    // g where there is no HUD, the final image under opaque HUD (no upper clamp: HDR's float frames go over 1)
+    if (!strcmp(name, "fg_ui_over.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D g;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D l;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+               "  vec4 gen = texelFetch(g, p, 0);\n"
+               "  vec4 ui = texelFetch(l, p, 0);\n"
+               "  o = vec4(max(gen.rgb * (1.0 - ui.a) + ui.rgb, 0.0), gen.a);\n"
+               "}\n";
+    }
     if (!strcmp(name, "gtao.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"

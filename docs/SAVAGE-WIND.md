@@ -2150,8 +2150,21 @@ to clip and back), row-major for a row vector times the matrix (D3D's way, as St
 near / far and vertical field of view. Savage Wind's are OpenGL's (column vectors, y up, z -1..1 with depth (z / w + 1)
 / 2): `vk_dlssg_dispatch` takes them to D3D's clip space (uv.y down, depth z / w) and transposes them.
 
+**The HUD.** Frame generation doesn't get it: NGX gets the HUD-less copy as its frame as well as the HUD-less one, and
+the HUD is put back over each frame it makes (`shaders.c` `fg_ui_layer.frag`, `fg_ui_over.frag`): made x (1 - alpha) + (final - (1 -
+alpha) x HUD-less), alpha the HUD's least opacity (`fg_ui_layer.frag`: the least that explains the final image over
+the HUD-less one with NVIDIA's blend, final = UI + (1 - alpha) x HUD-less), both as the game made them (linear with
+HDR, 1 the HUD's white), over the frames made back in that form. Where there is no HUD that is NGX's frame,
+under opaque HUD the final image. The HUD on the frames made is the newer real frame's, at the game's frame rate.
+Handed to NGX instead (`DLSSG.UIAlpha`, as NVIDIA's guide asks), the opacity left blocks with straight edges around
+the soft dark shadows of the button prompts, with or without NGX's HUD recomposition, and a mask (1 wherever the two
+images differ, as FSR 3 does) smeared the scene under them.
+
 **Tests.** `SAVAGEWIND_DLSSG_MTX=col` hands the matrices over untransposed, `SAVAGEWIND_DLSSG_MVSIGN=<x>,<y>` multiplies the vectors' signs, `SAVAGEWIND_DLSSG_MV_TEST=1` clears the
-vectors and says the camera's motion isn't in them (NGX then takes it from depth and the matrices alone).
+vectors and says the camera's motion isn't in them (NGX then takes it from depth and the matrices alone). `SAVAGEWIND_DLSSG_UI_IN=1` hands NGX the final image and the HUD's opacity instead (`SAVAGEWIND_DLSSG_NO_UI_ALPHA=1`
+with it: no opacity; `SAVAGEWIND_DLSSG_UI_RECOMP=1`: NGX's HUD recomposition on). `SAVAGEWIND_DLSS_NGX_LOG=<1|2>` puts
+NGX's own log in this one (`[ngx]` lines, 2 verbose), and `SAVAGEWIND_FG_HUD_DRAWS=<n>` (counted as
+`SAVAGEWIND_FG_SHOT_AT`) lists one frame's HUD draws with their blend.
 `SAVAGEWIND_FG_SHOT_AT` and `SAVAGEWIND_GPUPROF_AT` ("frame generation: DLSS") as for FSR 3.
 
 **Measured** (2026-10-28, RTX 5060 Ti, hidden 3840x2160 window, the 3D scene at 2560x1440 (DLSS Super Resolution
