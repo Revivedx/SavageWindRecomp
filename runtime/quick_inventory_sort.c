@@ -12,7 +12,7 @@
 extern uint64_t input_buttons_now(void);
 extern void input_consume_buttons(uint64_t);
 
-enum { SORT_X = 1 << 2, SORT_OTHER_ACTIONS = 1 | 2 | 8 };
+enum { SORT_Y = 1 << 3, SORT_OTHER_ACTIONS = 1 | 2 | 4 };  // (Switch Y sorts, as in the inventory and TotK, #1458)
 static bool sort_ready;
 static uint64_t sort_screen, sort_buttons;
 static _Atomic uint64_t sort_hint_time;
@@ -173,11 +173,11 @@ void rt_quick_inventory_sort_menu(Cpu *c) {
     uint64_t buttons = input_buttons_now(), pressed = buttons & ~sort_buttons;
     sort_buttons = buttons;
     if (c->x[0] != sort_screen) { sort_screen = c->x[0]; return; }
-    if (!(pressed & SORT_X) || !sort_ready || !quick_inventory_sort_enabled()) return;
+    if (!(pressed & SORT_Y) || !sort_ready || !quick_inventory_sort_enabled()) return;
     // Cancel and other mutations win even when X has the newest edge.
     if (buttons & SORT_OTHER_ACTIONS) return;
     if (!sort_shape(c->x[0])) return;
-    input_consume_buttons(SORT_X);
+    input_consume_buttons(SORT_Y);
     sort_execute(c);
 }
 

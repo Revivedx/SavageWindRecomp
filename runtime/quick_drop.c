@@ -12,7 +12,7 @@
 
 extern uint64_t input_buttons_now(void);
 extern void input_consume_buttons(uint64_t);
-enum { QUICK_DROP_BUTTON = 1 << 3, QUICK_BACK_BUTTON = 1 << 1 };
+enum { QUICK_DROP_BUTTON = 1 << 2, QUICK_BACK_BUTTON = 1 << 1 };  // (Switch X drops, Y sorts: as in TotK, #1458)
 static uint64_t menu_screen, menu_buttons;
 static bool guest_range(uint64_t addr, uint64_t size);
 static uint64_t probe_call(Cpu *, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -52,6 +52,10 @@ static void update_drop_hint(Cpu *c) {
     if (!guest_range(mgr, 0x45000)) return;
     int state = 1;
     probe_call(c, g_site.pouch_lock, mgr + 0x28, 0, 0);
+    if (quick_replace_active()) {
+        extern void quick_replace_durability(uint64_t, int, int, bool);
+        quick_replace_durability(screen, count, selected, quick_replace_bottom_layout());
+    }
     if (count > 0 && count <= 20 && selected >= 0 && selected < count) {
         uint64_t item = LD64(screen + 0x37c8 + (uint64_t)selected * 8);
         if (guest_range(item, 0x38) && LD8(item + 0x25) &&

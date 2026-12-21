@@ -762,15 +762,17 @@ static void keys_icon(Canvas *c, Box b, const int *slots, int dirs) {
     keycap(c, b, NULL, dirs);  // (a mix: show the directions)
 }
 
-// Controls > Button icons: Keyboard always shows keys; a controller's choice (Xbox, PlayStation...) picks the icons the
-// controller shows, and keys still show while the keyboard and mouse are in use, as with Automatic
+// Controls > Button icons: Keyboard always shows keys, and a controller's choice (Xbox, PlayStation...) always that
+// controller's buttons, also while the keyboard and mouse are in use: a Steam Deck's trackpad camera reaches the game as
+// a mouse, and its prompts went to keys though Steam Deck was chosen (#1770). Automatic: the device used last.
 static int resolve_kind(void) {
     int k = g_settings.button_icons;
-    if (k == ICONS_KEYBOARD || input_last_device() == DEVICE_KEYBOARD) return ICONS_KEYBOARD;
     if (k > ICONS_AUTO && k < ICONS_COUNT) return k;
+    if (input_last_device() == DEVICE_KEYBOARD) return ICONS_KEYBOARD;
     int f = input_pad_family();
     return f == 1 ? ICONS_XBOX : f == 2 ? ICONS_PLAYSTATION : f == 3 ? ICONS_STEAMDECK : ICONS_NINTENDO;
 }
+int glyphs_icons(void) { return resolve_kind(); }
 
 static int face_vertex(int host) {
     switch (host) {
@@ -1149,10 +1151,13 @@ static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *cop
     }
 }
 
-// Where glyph index i's cell is in the uploaded sheet: its top-left pixel and whether rows run bottom-up
+// Where glyph index i's cell is in the uploaded sheet: its top-left pixel (rows run bottom-up: sheet_y). The one-texel
+// gutter comes before each cell, on its left and above it (as text_redraw.c's cell_origin): taken as after it, a redrawn
+// cell kept the game's last row and column. U+E090 and U+E091, the dim A and B of the HUD's diamond, are grey blocks in
+// the game's sheet, and their last row showed as a line under the button (#1598).
 static void cell_origin(const SheetFont *f, uint32_t i, int *x0, int *y0) {
-    *x0 = (int)(i % f->cols) * (int)(f->cw + 1);
-    *y0 = (int)(i / f->cols) * (int)(f->ch + 1);
+    *x0 = (int)(i % f->cols) * (int)(f->cw + 1) + 1;
+    *y0 = (int)(i / f->cols) * (int)(f->ch + 1) + 1;
 }
 // The row of a cell's pixel y (y down) in the sheet as stored (bottom-up), k pixels for each of the game's texels
 static int sheet_y(const SheetFont *f, uint32_t k, int y0, int y) { return (int)(f->sheet_h * k) - 1 - (y0 * (int)k + y); }
@@ -1214,6 +1219,8 @@ static const SheetFont *sheet_of(uint64_t addr, uint64_t pool_lo, uint64_t pool_
 // The icons for the device in use, into img: the sheet as stored, k pixels for each of the game's texels. orig: the
 // game's sheet; base: the same at img's size (orig itself at 1x), for the glyphs kept or moved. Returns how many changed.
 // rgb (a BC3 pack's colour, 3 bytes a pixel, at 1x; NULL for BC4): moved with the cells, white where drawn.
+// A cell goes with its gutter (on its left and above it): the enlarged sheet's edges reach into it (glyphs_draw_sheet
+// keeps them out of the others'), and the grey blocks' showed as a faint box around the dim A and B (#1598).
 static int redraw_sheet(const SheetFont *f, const uint8_t *orig, const uint8_t *base, uint32_t k, int kind, uint8_t *img,
                         const uint8_t *rgb_base, uint8_t *rgb) {
     uint32_t w = f->sheet_w, h = f->sheet_h, W = w * k, n = CELL * k, cw = f->cw, ch = f->ch, nw = cw * k, nh = ch * k;
@@ -1250,12 +1257,14 @@ static int redraw_sheet(const SheetFont *f, const uint8_t *orig, const uint8_t *
         if (ci != 0xffff && ci < f->cols * f->rows) {  // the game's (or the pack's) glyph from another cell
             int sx0, sy0;
             cell_origin(f, ci, &sx0, &sy0);
-            for (uint32_t y = 0; y < nh; y++)
-                memcpy(img + (uint64_t)sheet_y(f, k, y0, (int)y) * W + x0 * k, base + (uint64_t)sheet_y(f, k, sy0, (int)y) * W + sx0 * k, nw);
+            for (int y = -(int)k; y < (int)nh; y++)
+                memcpy(img + (uint64_t)sheet_y(f, k, y0, y) * W + (x0 - 1) * k, base + (uint64_t)sheet_y(f, k, sy0, y) * W + (sx0 - 1) * k, nw + k);
             for (uint32_t y = 0; rgb && y < ch; y++)
                 memcpy(rgb + ((uint64_t)sheet_y(f, 1, y0, (int)y) * w + x0) * 3, rgb_base + ((uint64_t)sheet_y(f, 1, sy0, (int)y) * w + sx0) * 3, cw * 3);
             changed++;
         } else if (drawn) {
+            for (int y = -(int)k; y < 0; y++) memset(img + (uint64_t)sheet_y(f, k, y0, y) * W + (x0 - 1) * k, 0, nw + k);
+            for (uint32_t y = 0; y < nh; y++) memset(img + (uint64_t)sheet_y(f, k, y0, (int)y) * W + (x0 - 1) * k, 0, k);
             for (uint32_t y = 0; y < nh; y++)
                 for (uint32_t x = 0; x < nw; x++)
                     img[(uint64_t)sheet_y(f, k, y0, (int)y) * W + x0 * k + x] = (uint8_t)lroundf(cv.a[y * n + x] * 255);
@@ -1348,7 +1357,7 @@ bool glyphs_draw_sheet(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32
     if (g_big_k != k || g_big_f != f) {
         free(g_big);
         g_big = malloc(bytes);
-        g_big_k = g_big && text_upscale(orig, w, h, k, true, 0, 0, g_big) ? k : 0;
+        g_big_k = g_big && text_upscale(orig, w, h, k, true, f->cw, f->ch, g_big) ? k : 0;
         g_big_f = f;
     }
     pthread_mutex_unlock(&g_sheet_lock);

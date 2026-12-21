@@ -1,6 +1,8 @@
 // The RomFS image served from the romfs/ folder (romfs_image.h). The game reads from several threads, so a read only
-// holds the lock to find its files' descriptors: the pread runs outside it, and a descriptor in use is never closed.
+// holds the lock to find its files' descriptors: the open (a seek or two on a cold hard drive) and the pread run outside
+// it, and a descriptor in use is never closed.
 #include "romfs_image.h"
+#include "game_file_check.h"
 
 #include "platform.h"  // (Windows: pread)
 #include "romfs_build.h"
@@ -33,11 +35,17 @@ struct RomfsImage {
     pthread_mutex_t lock;
     OpenFile open[OPEN_FILES];
     uint64_t tick;
+    int check_prefix;  // start of romfs/ or aoc1/ in the host path; -1 for other folders
 };
 
 RomfsImage *romfs_image_open(const char *dir, char *why, size_t why_size) {
     RomfsImage *img = calloc(1, sizeof *img);
     img->bin_fd = -1;
+    img->check_prefix = -1;
+    const char *name = dir;
+    for (const char *p = dir; *p; p++)
+        if (*p == '/' || *p == '\\') name = p + 1;
+    if (!strcmp(name, "romfs") || !strcmp(name, "aoc1")) img->check_prefix = (int)(name - dir);
     pthread_mutex_init(&img->lock, NULL);
     for (int k = 0; k < OPEN_FILES; k++) img->open[k].fd = -1;
     struct stat sb;
@@ -60,8 +68,9 @@ RomfsImage *romfs_image_open(const char *dir, char *why, size_t why_size) {
 
 uint64_t romfs_image_size(const RomfsImage *img) { return img->size; }
 
-// The descriptor of file i, marked busy in its slot (*slot; -1: every slot busy, the caller closes it). lock held.
-static int file_fd(RomfsImage *img, int i, int *slot) {
+// The open descriptor of file i, marked busy in its slot (*slot), or -1 (*slot: the one to reuse, -1: every slot busy).
+// lock held.
+static int open_fd(RomfsImage *img, int i, int *slot) {
     int pick = -1;
     for (int k = 0; k < OPEN_FILES; k++) {
         OpenFile *o = &img->open[k];
@@ -71,19 +80,34 @@ static int file_fd(RomfsImage *img, int i, int *slot) {
         }
         if (!o->busy && (pick < 0 || o->used < img->open[pick].used)) pick = k;
     }
-    int fd = open(img->layout.files[i].path, O_RDONLY | O_BINARY);
-    *slot = fd >= 0 ? pick : -1;
-    if (*slot < 0) return fd;
-    if (img->open[pick].fd >= 0) close(img->open[pick].fd);
-    img->open[pick] = (OpenFile){i, fd, 1, ++img->tick};
-    return fd;
+    *slot = pick;
+    return -1;
+}
+
+// The same, opening the file when it isn't (*slot -1: the caller closes it). Takes the lock; the open runs without it.
+static int file_fd(RomfsImage *img, int i, int *slot) {
+    pthread_mutex_lock(&img->lock);
+    int fd = open_fd(img, i, slot);
+    pthread_mutex_unlock(&img->lock);
+    if (fd >= 0) return fd;
+    *slot = -1;
+    int mine = open(img->layout.files[i].path, O_RDONLY | O_BINARY), old = -1;
+    if (mine < 0) return -1;
+    if (img->check_prefix >= 0) gfc_recent_open(img->layout.files[i].path, img->layout.files[i].path + img->check_prefix);
+    pthread_mutex_lock(&img->lock);
+    fd = open_fd(img, i, slot);  // (another thread may have opened it meanwhile)
+    if (fd >= 0) old = mine;
+    else if (*slot >= 0) {
+        old = img->open[*slot].fd;
+        img->open[*slot] = (OpenFile){i, mine, 1, ++img->tick};
+    }
+    pthread_mutex_unlock(&img->lock);
+    if (old >= 0) close(old);
+    return fd >= 0 ? fd : mine;
 }
 
 static bool read_file(RomfsImage *img, int i, uint8_t *dst, uint64_t n, uint64_t off) {
-    int slot;
-    pthread_mutex_lock(&img->lock);
-    int fd = file_fd(img, i, &slot);
-    pthread_mutex_unlock(&img->lock);
+    int slot, fd = file_fd(img, i, &slot);
     if (fd < 0) return false;
     bool ok = pread(fd, dst, n, (off_t)off) == (ssize_t)n;
     pthread_mutex_lock(&img->lock);

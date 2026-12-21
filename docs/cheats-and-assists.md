@@ -44,10 +44,22 @@ your settings.
 | Unlock champion abilities | The four champion abilities are usable anywhere from the start of the game, in shrines and in the Trial of the Sword too; the pause menu cannot switch them off. |
 | Damage taken | How much damage Link takes: 25% to 400%. 100% is the game's own. |
 | Damage dealt | How much damage enemies take: 25% to 400%. 100% is the game's own. |
+| No enemy health regeneration | In Master Mode, enemies no longer get their health back over time. Off by default. |
 | Weapon wear | How fast weapons, bows and shields wear out: Fairy (never), Peter Pan (0.5x), Hylian (1x, the game's own), Hero (1.5x), Master (2x), Legend (2.5x), Dude, are you ok? (3x). |
 | Infinite arrows | Shooting a bow uses up no arrows. You still need one arrow to shoot. |
 | Infinite stamina | The stamina wheel never runs out. |
 | Cooking great success | Every dish cooked at a cooking pot is a great success, with its bonus effect. |
+
+## Weather in Gameplay
+
+**Rain frequency**, **Thunderstorm frequency**, and **Rain intensity** are under **Gameplay**, beside
+**Day/night cycle length**. Changing an option re-rolls the current and upcoming forecasts when play resumes.
+The game uses its usual weather transitions. Scripted and fixed weather take priority.
+
+Rain and thunderstorm frequency each offer **Normal**, **Less**, **More**, **Never**, and **Always**.
+These choices apply where that weather normally occurs. Thunderstorms have their own setting and can
+still bring rain when Rain frequency is set to Never. Rain intensity shifts the mix between ordinary
+rain and heavy rain without changing the chance of a thunderstorm.
 
 ## Cheats tab
 
@@ -88,6 +100,7 @@ game is shipped with Savage Wind.
 | Item pickup multiplier | Multiplies the stackable items you pick up (materials, monster parts, arrows) by 2, 4 or 8, up to 999. |
 | Improved horse controls | The horse answers the stick at once, small nudges included, and turns sharper at a canter and gallop without losing speed in the turn. The horse no longer stops dead and rears when it runs into something, even a small rock, at any pace. It doesn't stop at cliff edges either, even at a walk: mind where you ride. |
 | Show shrines and towers | Shows every shrine, tower, stable and ancient lab on the map, and makes the shrines, towers and labs travel destinations (a stable is shown but never travelled to). Nothing is saved and no tower is activated, so the map fog stays as it is. |
+| More map stamps | Lets you place up to 99,999 stamps on the map instead of 100. The save has 200 places for them, the 5 pins and the travel medallion; Savage Wind keeps the rest in `savagewind_stamps.bin`, next to each slot's `game_data.sav`: copy both if you move a save by hand. With it off you can't place more than 100, but the ones already there stay. The game without Savage Wind, or an older version of it, only keeps 100 of them: it drops the rest the next time you change a stamp or pin there. |
 
 ### Collectible hints on the map
 
@@ -159,7 +172,9 @@ It reads dumps of your own amiibo figures. Savage Wind does not include any amii
    filter help with a big collection. The figure you pick stays on the reader until you pick another one or **None**.
 5. In the game, use the amiibo rune as usual. The game finds the figure on the reader.
 
-The game's own limits apply: each figure gives its rewards once a day.
+The game's own limits apply: each figure gives its rewards once a day. To scan the same figure as many times as you
+like in one day, turn on **Unlimited amiibo usage** in the amiibo tab. The figure keeps its own serial number, so a
+figure that gave you Epona still won't give her twice.
 
 ## Keep a separate save for cheats
 

@@ -2,6 +2,7 @@
 #pragma once
 #include <stddef.h>
 
+#include "cache_pack.h"
 #include "vk.h"
 
 typedef struct { uint32_t set, binding; VkDescriptorType type; } VkBindingInfo;
@@ -36,8 +37,10 @@ uint64_t vk_translate_id_for(const uint8_t *code, size_t max_size, int stage, co
 size_t vk_pso_state_size(void);
 int vk_pso_records(int (*fn)(void *ctx, int kind, const uint64_t id[2], const void *state, size_t n), void *ctx);
 bool vk_pso_add(int kind, uint64_t id0, uint64_t id1, const void *state, size_t n);
+bool vk_pso_fragment_key(const void *state, size_t n, ShaderKey *fk);  // (a seeded draw's fragment key as drawn here)
 void vk_pso_flush(void);
 void vk_pso_rewarm(void);  // the list read again and pre-warmed (after the seed's records joined it in this process)
+void vk_shader_cache_read_ahead(void);  // (the pre-warm, first) cache/xlate's and cache/spirv's packs into the file cache
 // Only what the translation reads of a key (the Shader Program Header's inputs and outputs); vk_sph_inputs: the
 // vertex attributes / fragment inputs a shader reads (bit i: attribute or varying i).
 void vk_key_normalize(const uint8_t *code, int stage, ShaderKey *key);
@@ -55,6 +58,8 @@ void vk_cache_path(char *out, size_t n, const char *name);
 // full one adds the device's translation variant (maxwell_translation_variant): what a precompilation was made under.
 const char *vk_shader_version(void);
 const char *vk_shader_version_full(void);
+CachePack *vk_cache_pack(const char *sub, const char *id);  // cache/<sub>/<id>/'s pack, the folders made; NULL: none
+uint8_t *vk_cache_file_read(const char *path, size_t *n);   // a whole cache file, malloc'd; NULL: not there
 const char *vk_spirv_id(void);
 // Fragment shaders through spirv-opt (device.c turns it on for AMD's own shader compiler; vk_glsl_to_spirv)
 void vk_spirv_optimize_fragments(bool on);

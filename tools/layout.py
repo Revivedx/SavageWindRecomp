@@ -28,6 +28,11 @@ class LayoutError(Exception):
     pass
 
 
+# Left free before the sdk for the modules of code mods (CODE_MODS_SIZE in runtime/rt.h; runtime/codemods.c): mods that
+# look for the game's modules in memory take the first as rtld, the second as main and the last as the sdk.
+CODE_MODS_SIZE = 0x4000000
+
+
 def image_size(h):
     """Bytes a module takes in memory (nso.header): its segments' furthest end, page-rounded."""
     end = max(h['text'][0] + h['text'][1], h['rodata'][0] + h['rodata'][1], h['data'][0] + h['data'][1] + h['bss'])
@@ -61,6 +66,8 @@ def compute(exefs):
     for name in LOAD_ORDER:
         path = os.path.join(exefs, name)
         if os.path.isfile(path) and name not in skip:
+            if name == 'sdk':
+                base += CODE_MODS_SIZE
             h = header(path)
             out.append((name, base, image_size(h), h['build_id']))
             base += out[-1][2]

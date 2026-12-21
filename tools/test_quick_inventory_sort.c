@@ -114,60 +114,60 @@ int main(void) {
     c.x[0] = screen; c.x[3] = 31; c.v[0] = 99; c.pc = 0x7000123456;
     Cpu original = c;
     for (int cat = 0; cat < 3; cat++) {
-        setup(cat); buttons = SORT_X; rt_quick_inventory_sort_begin(&c);
+        setup(cat); buttons = SORT_Y; rt_quick_inventory_sort_begin(&c);
         int before = sorts; rt_quick_inventory_sort_menu(&c); assert(sorts == before);
         unsigned char saved_items[0x300]; memcpy(saved_items, (void *)(uintptr_t)item_base, sizeof saved_items);
         uint64_t selected_item = live[1]; expected_cursor = 2 + (cat != 2); expected_cells = count + (cat != 2);
-        edge(&c, SORT_X);
+        edge(&c, SORT_Y);
         assert(sorts == before + 1 && LD64(screen + 0x37c8 + LD32(screen + 0x387c) * 8) == selected_item);
         assert(LD64(screen + 0x37c8 + LD32(screen + 0x3878) * 8) == item_base);
         assert(LD64(mgr + 0x447e0 + sort_types[cat] * 8) == item_base);
         assert(!memcmp(saved_items, (void *)(uintptr_t)item_base, sizeof saved_items));
         rt_quick_inventory_sort_menu(&c); assert(sorts == before + 1); // held: no repeat
-        expected_cursor = cat != 2; edge(&c, SORT_X);
+        expected_cursor = cat != 2; edge(&c, SORT_Y);
         assert(sorts == before + 2 && LD64(screen + 0x37c8 + LD32(screen + 0x387c) * 8) == selected_item);
         assert(!memcmp(&c, &original, sizeof c) && depth == 0 && locks == unlocks);
     }
     setup(0); buttons = 0; rt_quick_inventory_sort_begin(&c);
     int before = sorts;
-    edge(&c, SORT_X | 2); edge(&c, SORT_X | 1); edge(&c, SORT_X | 8); assert(sorts == before);
-    unknown = true; edge(&c, SORT_X); unknown = false; assert(sorts == before);
-    duplicate = true; edge(&c, SORT_X); duplicate = false; assert(sorts == before);
-    event = true; edge(&c, SORT_X); event = false; assert(sorts == before);
-    modal = true; edge(&c, SORT_X); modal = false; assert(sorts == before);
-    g_settings.quick_sort = false; edge(&c, SORT_X); g_settings.quick_sort = true; assert(sorts == before);
-    ST8(live[1] + 0x25, 0); edge(&c, SORT_X); ST8(live[1] + 0x25, 1); assert(sorts == before);
-    ST32(live[1] + 0x18, 3); edge(&c, SORT_X); ST32(live[1] + 0x18, 0); assert(sorts == before);
-    ST32(screen + 0x3738, 3); edge(&c, SORT_X); ST32(screen + 0x3738, 0); assert(sorts == before);
-    ST8(screen + 0x38e4, 2); edge(&c, SORT_X); ST8(screen + 0x38e4, 0); assert(sorts == before);
-    c.sp++; edge(&c, SORT_X); c = original; assert(sorts == before);
-    ST32(screen + 0x3880, 21); edge(&c, SORT_X); ST32(screen + 0x3880, 3); assert(sorts == before);
+    edge(&c, SORT_Y | 2); edge(&c, SORT_Y | 1); edge(&c, SORT_Y | 4); assert(sorts == before);
+    unknown = true; edge(&c, SORT_Y); unknown = false; assert(sorts == before);
+    duplicate = true; edge(&c, SORT_Y); duplicate = false; assert(sorts == before);
+    event = true; edge(&c, SORT_Y); event = false; assert(sorts == before);
+    modal = true; edge(&c, SORT_Y); modal = false; assert(sorts == before);
+    g_settings.quick_sort = false; edge(&c, SORT_Y); g_settings.quick_sort = true; assert(sorts == before);
+    ST8(live[1] + 0x25, 0); edge(&c, SORT_Y); ST8(live[1] + 0x25, 1); assert(sorts == before);
+    ST32(live[1] + 0x18, 3); edge(&c, SORT_Y); ST32(live[1] + 0x18, 0); assert(sorts == before);
+    ST32(screen + 0x3738, 3); edge(&c, SORT_Y); ST32(screen + 0x3738, 0); assert(sorts == before);
+    ST8(screen + 0x38e4, 2); edge(&c, SORT_Y); ST8(screen + 0x38e4, 0); assert(sorts == before);
+    c.sp++; edge(&c, SORT_Y); c = original; assert(sorts == before);
+    ST32(screen + 0x3880, 21); edge(&c, SORT_Y); ST32(screen + 0x3880, 3); assert(sorts == before);
     ST64(screen + 0x37d0, GUEST_LO + 0x1000); // unmapped stale UI pointer: never dereference it
-    edge(&c, SORT_X); ST64(screen + 0x37d0, live[1]); assert(sorts == before);
-    c.x[0] += 0x100; edge(&c, SORT_X); c = original;
+    edge(&c, SORT_Y); ST64(screen + 0x37d0, live[1]); assert(sorts == before);
+    c.x[0] += 0x100; edge(&c, SORT_Y); c = original;
     rt_quick_inventory_sort_menu(&c); assert(sorts == before); // new screen suppresses old edge
     // Synthetic unequip survives; source selected/equipped identities stay distinct.
     ST32(screen + 0x387c, -1); expected_cursor = 0; expected_cells = 4;
-    edge(&c, SORT_X); assert(sorts == before + 1 && (int32_t)LD32(screen + 0x387c) == -1);
+    edge(&c, SORT_Y); assert(sorts == before + 1 && (int32_t)LD32(screen + 0x387c) == -1);
     // Full-capacity gear with an unequip cell has 21 widget positions. The
     // selected last instance moves to index zero and remains visible there.
     count = 20; setup(0); ST32(screen + 0x387c, 19);
     uint64_t last = live[19]; expected_cursor = 1; expected_cells = 21;
-    edge(&c, SORT_X);
+    edge(&c, SORT_Y);
     assert(sorts == before + 2 && LD32(screen + 0x387c) == 0 && LD64(screen + 0x37c8) == last);
     quick_inventory_sort_publish(screen); assert(quick_inventory_sort_hint());
     atomic_store(&sort_hint_time, sort_now() - 200); assert(!quick_inventory_sort_hint());
     quick_inventory_sort_reset(); assert(!quick_inventory_sort_hint());
     assert(!memcmp(&c, &original, sizeof c) && depth == 0 && locks == unlocks);
-    assert(fill_calls == sorts && labels == sorts && widget_calls == sorts && consumed == SORT_X);
+    assert(fill_calls == sorts && labels == sorts && widget_calls == sorts && consumed == SORT_Y);
     count = 3; expected_cursor = 3; expected_cells = 4;
     setup(0); buttons = 0; rt_quick_inventory_sort_begin(&c);
     modal = owned_card = true;
     int owned_before = sorts;
-    edge(&c, SORT_X); assert(sorts == owned_before + 1);
-    event = true; edge(&c, SORT_X); assert(sorts == owned_before + 1);
+    edge(&c, SORT_Y); assert(sorts == owned_before + 1);
+    event = true; edge(&c, SORT_Y); assert(sorts == owned_before + 1);
     event = false; g_settings.quick_sort = false;
-    edge(&c, SORT_X); assert(sorts == owned_before + 1);
+    edge(&c, SORT_Y); assert(sorts == owned_before + 1);
     modal = owned_card = false;
     munmap(mem, 0x60000);
     puts("ok: native sort categories, duplicate instance identity, equipment, CPU/locks, edges, cancel priority and guards");

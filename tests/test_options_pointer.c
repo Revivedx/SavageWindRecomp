@@ -15,8 +15,14 @@ Settings g_settings = {.pc_cursor = true};
 GameSites g_site;
 uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
 void rt_log_capped(void){}
+const char *g_game_version="1.9.0";
+int items_count(void){return 0;}
+int items_base_durability(const char *actor){(void)actor;return 0;}
+void rt_equip_set_preview_tick(Cpu *c){(void)c;}
 static uint64_t now=1000000000,frame=1;
 bool menu_cursor_free(void){return false;}
+static bool own_menu;  // Savage Wind's menu is open over the game's
+bool menu_input_captured(void){return own_menu;}
 uint64_t plat_now_ns(void){return now;}
 uint64_t renderer_present_count(void){return frame;}
 static bool test_menu_ui=true;
@@ -377,6 +383,8 @@ int main(void) {
     g_site.pause_state=GUEST_LO+0x9980;ST32(g_site.pause_state,0);
     ST32(sm+0x28,0x4b);ST8(header+0xfe,2);
     pc_cursor_frame();assert(dialogue_active&&pc_cursor_active());
+    own_menu=true;pc_cursor_frame();assert(!pc_cursor_active());  // the mouse is that menu's, #1710
+    own_menu=false;pc_cursor_frame();assert(dialogue_active&&pc_cursor_active());
     ST64(sa+8*0x4a,0);ST64(sa+8*0x49,header);
     pc_cursor_frame();assert(dialogue_active);
     ST64(header,0x7001ce59b8ull);pc_cursor_frame();assert(!dialogue_active);

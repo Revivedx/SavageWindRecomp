@@ -8,14 +8,15 @@ scheduler's preemption condition true now and then. After every call the harness
 
   - which function ran (an ordinary one, an override, a host function, "unimplemented" with the right slot),
   - the events before it and their order: a preemption when the thread's core has a better waiter, the reboot's unwind
-    point at every host call while the unwind flag is up (the cached path must not skip it),
+    point at every HLE call (including hits), and the value returned from X0,
   - at the end of each phase, every entry of every thread's table: an even address holds the function at that address,
     an odd one (the host tag) holds an implemented host function of the right slot, never an unimplemented one.
 
-Further: a call from a Cpu without a thread, an override at an odd address (it must not be cached where it would answer
-for the even address below it), and four host threads calling at once (their tables are their own).
+Further: a call from a Cpu without a thread, an odd address within an implemented HLE slot, an odd override and four
+host threads calling at once (their tables are their own). Also check the lean dispatcher with both hand-over checks.
 
     tools/test_dispatch_cache.py [--source runtime/dispatch.c]
+    tools/test_dispatch_cache.py --trap-ubsan    (for Clang installations without sanitizer runtimes)
     tools/test_dispatch_cache.py --self-check    (breaks the code in eight ways; each must be caught)
 """
 import argparse
@@ -36,12 +37,12 @@ NOVER = 4          # overrides (the last one at an odd address)
 def harness(dispatch_c):
     gen = []
     for i in range(NGUEST):
-        gen.append(f'static void gf{i}(Cpu *c) {{ (void)c; tl_last = (void *)gf{i}; }}')
+        gen.append(f'static uint64_t gf{i}(Cpu *c, GFN_PARAMS) {{ tl_last = (void *)gf{i}; return c->x[0]; }}')
     for i in range(NHLE):
-        gen.append(f'static void hf{i}(Cpu *c) {{ (void)c; tl_last = (void *)hf{i}; }}')
+        gen.append(f'static void hf{i}(Cpu *c) {{ c->x[0] = {i + 1}; tl_last = (void *)hf{i}; }}')
     for i in range(NOVER):
         gen.append(f'static void of{i}(Cpu *c) {{ (void)c; tl_last = (void *)of{i}; }}')
-    gen.append('static const GuestFn gfs[NGUEST] = {' + ','.join(f'gf{i}' for i in range(NGUEST)) + '};')
+    gen.append('static const GuestFn gfs[NGUEST] = {' + ','.join(f'(GuestFn)gf{i}' for i in range(NGUEST)) + '};')
     gen.append('static const HostFn hfs[NHLE] = {' + ','.join(f'hf{i}' for i in range(NHLE)) + '};')
     gen.append('static const HostFn ofs[NOVER] = {' + ','.join(f'of{i}' for i in range(NOVER)) + '};')
     return FIXTURE.replace('@GEN@', '\n'.join(gen)).replace('@DISPATCH@', str(dispatch_c)) \
@@ -65,12 +66,17 @@ __attribute__((section("hle_impls"), used)) static const HleImpl hle_section_anc
 
 // ---- stand-ins for the rest of the runtime ----
 CoreBestWait g_core_best_wait[4];
+int g_opt[OPT_COUNT];  // dispatch_lean = 0 selects the paths compared here
 volatile int g_rt_unwind;
 static __thread char ev[16];
 static __thread int nev;
 static __thread void *tl_last;
 static void evlog(char ch) { if (nev < 15) { ev[nev++] = ch; ev[nev] = 0; } }
 void rt_unwind_point(void) { evlog('U'); }
+int loader_rebind_plt(uint64_t from, uint64_t to) { (void)from; (void)to; return 0; }  // no PLT here
+GuestFn codemods_resolve(uint64_t pc) { (void)pc; return NULL; }  // (no code mods here)
+bool codemods_extra(int i, const uint64_t **a, const GuestFn **f, uint64_t *n) { (void)i, (void)a, (void)f, (void)n; return false; }
+bool codemods_get(int i, const char **name, const char **nso, const GameLibModule **m) { (void)i, (void)name, (void)nso, (void)m; return false; }
 void kernel_preempt(KThread *t) { evlog('P'); g_core_best_wait[t->core_held].v = 1000; }
 static uint32_t nmod = 1;
 static uint64_t gcount = NGUEST;
@@ -81,7 +87,7 @@ const GameLibTables *gamelib_tables(void) { return &gtab; }
 
 @GEN@
 
-static uint64_t rng_state;
+static __thread uint64_t rng_state;
 static uint64_t rnd(void) { rng_state ^= rng_state << 13; rng_state ^= rng_state >> 7; rng_state ^= rng_state << 17; return rng_state; }
 
 // ---- the world the oracle knows ----
@@ -119,7 +125,9 @@ static void call_checked(Rig *r, uint64_t pc, int fast, int unwinding) {
     int want_p = t && t->core_held >= 0 && g_core_best_wait[t->core_held].v < t->prio;
     int before = slot >= 0 ? unimpl_counts[slot] : 0;
     tl_last = (void *)1; nev = 0; ev[0] = 0;
-    rt_dispatch(c);
+    c->x[0] = pc;
+    uint64_t result = rt_dispatch(c, REGABI_CPU(c));
+    if (result != c->x[0]) { fprintf(stderr, "wrong X0 on return from %llx\n", (unsigned long long)pc); exit(1); }
     checked++;
     if (want_p) pre_seen++;
     if (slot >= 0) {
@@ -133,14 +141,9 @@ static void call_checked(Rig *r, uint64_t pc, int fast, int unwinding) {
         exit(1);
     }
     // events: P (preemption) first, then U (the unwind point) at a host call
-    char exp_a[4], exp_b[4];
-    snprintf(exp_a, sizeof exp_a, "%s%s", want_p ? "P" : "", is_hle ? "U" : "");  // every call passes it (the old body)
-    snprintf(exp_b, sizeof exp_b, "%s", want_p ? "P" : "");                       // a hit of the new body needs not
-    int ok;
-    if (!is_hle || !t || !fast) ok = !strcmp(ev, exp_a);
-    else if (unwinding) ok = !strcmp(ev, exp_a);                                  // while rebooting it must
-    else ok = !strcmp(ev, exp_a) || !strcmp(ev, exp_b);
-    if (!ok) {
+    char exp_a[4];
+    snprintf(exp_a, sizeof exp_a, "%s%s", want_p ? "P" : "", is_hle ? "U" : "");
+    if (strcmp(ev, exp_a)) {
         fprintf(stderr, "pc %llx: events \"%s\", expected \"%s\" (hle=%d fast=%d unwinding=%d thread=%d)\n",
                 (unsigned long long)pc, ev, exp_a, is_hle, fast, unwinding, t != NULL);
         exit(1);
@@ -191,7 +194,8 @@ static void *worker_main(void *arg) {
         int is_hle, slot;
         void *want = expected(pc, &is_hle, &slot);
         tl_last = (void *)1;
-        rt_dispatch(w->r.c);
+        if (slot >= 0) continue;  // unimpl_counts is shared, checked in the single-thread phases
+        RT_DISPATCH(w->r.c);
         if (slot >= 0 ? tl_last != (void *)1 : tl_last != want) { w->bad = 1; return NULL; }
     }
     return NULL;
@@ -201,7 +205,7 @@ int main(int argc, char **argv) {
     long calls = argc > 1 ? atol(argv[1]) : 400000;
     rng_state = 0x9e3779b97f4a7c15ull;
     // guest functions: sorted addresses, some sharing a slot of the 4096-entry table (0x4000 apart), some neighbours
-    uint64_t a = 0x7100000;
+    uint64_t a = GUEST_CODE_LO + 0x7100000;  // in range for the lean dispatcher's 32-bit keys
     for (int i = 0; i < NGUEST; i++) {
         a += (rnd() % 3 == 0) ? 0x4000 : 4 * (1 + rnd() % 40);
         gaddr[i] = a;
@@ -223,7 +227,7 @@ int main(int argc, char **argv) {
     // overrides: three on guest-style addresses (above the function table), the last at an odd address just above one
     // of the guest functions (the even address below it is the function)
     for (int i = 0; i < NOVER - 1; i++) {
-        over_pc[i] = 0x7300000 + 0x40 * i;
+        over_pc[i] = GUEST_CODE_LO + 0x7300000 + 0x40 * i;
         hle_override(over_pc[i], ofs[i], "o");
     }
     odd_below_pc = gaddr[NGUEST / 2];
@@ -245,6 +249,13 @@ int main(int argc, char **argv) {
         call_checked(r, pool[rnd() % npool], 0, 0);
         if (r->t->dcache) { fprintf(stderr, "the old body allocated a thread table\n"); return 1; }
     }
+    // Overrides are never cacheable. To exercise the odd-address guard use a cacheable HLE slot on an empty table.
+    g_opt_dispatch_fast = 1;
+    uint64_t odd = hle_pc[0] + 1;
+    call_checked(&rigs[0], odd, 1, 0);
+    DEntry *tab = rigs[0].t->dcache;
+    if (tab && tab[(odd >> 2) & (DCACHE - 1)].addr) { fprintf(stderr, "cached an odd HLE address\n"); return 1; }
+
     // phase 2: the flag is on, switched off and on again at random, the unwind flag up in stretches
     int fast = 1, unwinding = 0;
     for (long i = 0; i < calls; i++) {
@@ -258,11 +269,26 @@ int main(int argc, char **argv) {
         if (i % 20011 == 0) for (int k = 0; k < 3; k++) check_table(rigs[k].t);
     }
     for (int k = 0; k < 3; k++) check_table(rigs[k].t);
-    if (!rigs[3].t->dcache == 0) { fprintf(stderr, "a Cpu without a thread got a table\n"); return 1; }
+    if (rigs[3].t->dcache) { fprintf(stderr, "a Cpu without a thread got a table\n"); return 1; }
     int used = 0;
     for (int k = 0; k < 3; k++) used += rigs[k].t->dcache != NULL;
     if (used != 3) { fprintf(stderr, "only %d of 3 threads used a table with the flag on\n", used); return 1; }
     if (!pre_seen || !unwind_seen) { fprintf(stderr, "the run never preempted (%ld) or unwound at a host call (%ld)\n", pre_seen, unwind_seen); return 1; }
+
+    // The lean dispatcher uses the same guest calling convention. Visit each target twice for misses and hits.
+    g_opt[OPT_DISPATCH_LEAN] = 1;
+    for (int hand = 0; hand < 2; hand++) {
+        g_opt[OPT_DISPATCH_HAND] = hand;
+        for (int i = 0; i < npool; i++) {
+            for (int repeat = 0; repeat < 2; repeat++) {
+                g_rt_unwind = repeat;
+                g_core_best_wait[0].v = repeat ? 10 : 1000;
+                rigs[0].c->preempt = repeat;
+                call_checked(&rigs[0], pool[i], 0, repeat);
+            }
+        }
+    }
+    g_opt[OPT_DISPATCH_LEAN] = g_opt[OPT_DISPATCH_HAND] = 0;
 
     // phase 3: four host threads call at once with the flag on (and off in between); each has its own table
     g_rt_unwind = 0;
@@ -290,10 +316,10 @@ int main(int argc, char **argv) {
 }
 '''
 
-UNREACHED = ['control_mem_peek', 'fs_recent_files', 'kernel_current_cpu', 'kernel_current_thread_handle',
+UNREACHED = ['fs_damaged_note', 'control_mem_peek', 'fs_recent_files', 'kernel_current_cpu', 'kernel_current_thread_handle',
              'kernel_log_guest_chain', 'loader_find_symbol', 'loader_symbol_at', 'plat_commit',
              'plat_crash_handler_install', 'plat_fatal_notice', 'plat_now_ns', 'plat_print_backtrace', 'plat_protect',
-             'plat_symbol']
+             'plat_symbol', 'plat_wait_until_ns', 'gfc_recent_report']
 
 ENVS = [
     ('-O2', []),
@@ -301,14 +327,14 @@ ENVS = [
 ]
 
 MUTANTS = [
-    ('the hit of a host entry ignores the unwind flag', ' && !g_rt_unwind) __attribute__', ') __attribute__'),
+    ('a cached host call loses X0', 'e->fn(c);\n        return c->x[0];', 'e->fn(c);\n        return 0;'),
     ('an unimplemented stub is cached', 'kind <= 1 && !(pc & 1)', 'kind <= 2 && !(pc & 1)'),
-    ('host entries are not tagged', 'e->addr = kind ? pc | 1 : pc;', 'e->addr = pc;'),
+    ('host entries are not tagged', 'e->addr = kind ? pc | 1 : AB_KEY(pc, ab);', 'e->addr = pc;'),
     ('an odd address is cached', 'kind <= 1 && !(pc & 1)', 'kind <= 1'),
-    ('the hit path never looks at the preemption', 'if (__builtin_expect(t->core_held >= 0 && g_core_best_wait[t->core_held].v < t->prio, 0))\n        __attribute__((musttail)) return dispatch_fast_slow(c);', ''),
-    ('the slow path skips the preemption', 'if (t->core_held >= 0 && g_core_best_wait[t->core_held].v < t->prio) kernel_preempt(t);\n    uint64_t pc = c->pc;\n    DEntry *tab', 'uint64_t pc = c->pc;\n    DEntry *tab'),
+    ('the hit path never looks at the preemption', 'if (__builtin_expect(t->core_held >= 0 && g_core_best_wait[t->core_held].v < t->prio, 0))\n        __attribute__((musttail)) return dispatch_fast_slow(DPASS);', ''),
+    ('the slow path skips the preemption', 'if (t->core_held >= 0 && g_core_best_wait[t->core_held].v < t->prio) kernel_preempt(t);\n    uint64_t pc = c->pc, ab = AB_NOW();', 'uint64_t pc = c->pc, ab = AB_NOW();'),
     ('the slow path skips the unwind point of a cached host entry', 'if (e && e->addr == (pc | 1)) {  // (an HLE target)\n        rt_unwind_point();', 'if (e && e->addr == (pc | 1)) {  // (an HLE target)\n        '),
-    ('a Cpu without a thread is not sent to the old body', 'if (__builtin_expect(!t, 0)) __attribute__((musttail)) return dispatch_old(c);', ''),
+    ('a Cpu without a thread is not sent to the old body', 'if (__builtin_expect(!t, 0)) __attribute__((musttail)) return dispatch_old(DPASS);', 'if (!t) return 0;'),
 ]
 
 
@@ -320,7 +346,7 @@ def build(source_text, workdir, tag, opt, extra):
     exe = Path(workdir) / f'harness_{tag}'
     stubs = Path(workdir) / 'stubs.c'  # (the runtime's other functions dispatch.c names but this test never reaches)
     stubs.write_text('#include <stdlib.h>\n' + ''.join(f'void {n}(void) {{ abort(); }}\n' for n in UNREACHED))
-    cmd = ['clang', opt, '-g', '-pthread', '-I', str(ROOT / 'runtime'), '-I', str(ROOT), '-w',
+    cmd = ['clang', opt, '-g', '-pthread', '-DSW_RUNTIME', '-I', str(ROOT / 'runtime'), '-I', str(ROOT), '-w',
            *extra, str(h), str(stubs), '-o', str(exe)]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
@@ -339,11 +365,15 @@ def main():
     ap.add_argument('--source', default=str(ROOT / 'runtime' / 'dispatch.c'))
     ap.add_argument('--calls', type=int, default=400000)
     ap.add_argument('--self-check', action='store_true')
+    ap.add_argument('--trap-ubsan', action='store_true', help='use trapping UBSan instead of the ASan/UBSan runtime build')
     args = ap.parse_args()
     original = Path(args.source).read_text()
     with tempfile.TemporaryDirectory() as work:
         if not args.self_check:
-            for i, (opt, extra) in enumerate(ENVS):
+            envs = ENVS
+            if args.trap_ubsan:
+                envs = [ENVS[0], ('-O1', ['-fsanitize=undefined', '-fsanitize-trap=undefined'])]
+            for i, (opt, extra) in enumerate(envs):
                 code, out = run(build(original, work, f'e{i}', opt, extra), args.calls)
                 done = [l for l in out.splitlines() if l.startswith('dispatch cache:')]
                 print(done[-1] if done else '(no result line)', f'[{opt} {" ".join(extra)}]')
@@ -358,7 +388,7 @@ def main():
                 return 2
             exe = build(original.replace(old, new), work, f'm{n}', '-O2', [])
             code, out = run(exe, args.calls)
-            out = '\n'.join(l for l in out.splitlines() if not l.startswith('[hle] UNIMPLEMENTED'))
+            out = '\n'.join(l for l in out.splitlines() if not l.startswith('[hle] '))
             caught = code != 0
             print(f'mutant {n}: {what}: {"caught" if caught else "NOT CAUGHT"}' + (f' ({out.splitlines()[0][:90]})' if caught and out else ''), flush=True)
             if not caught:

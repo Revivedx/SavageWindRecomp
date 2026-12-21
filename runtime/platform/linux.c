@@ -59,6 +59,13 @@ void plat_decommit(uint64_t addr, uint64_t size) {
     if (e > a) madvise((void *)(uintptr_t)a, e - a, MADV_DONTNEED);  // (private anonymous memory: freed, reads as zero)
 }
 
+uint64_t plat_thread_cpu_ns(pthread_t th) {
+    clockid_t c;
+    struct timespec ts;
+    if (pthread_getcpuclockid(th, &c) || clock_gettime(c, &ts)) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
 int plat_protect(uint64_t addr, uint64_t size, int prot) {
     int p = prot == PLAT_PROT_NONE ? PROT_NONE : prot == PLAT_PROT_READ ? PROT_READ : PROT_READ | PROT_WRITE;
     return mprotect((void *)(uintptr_t)addr, size, p);
@@ -105,6 +112,15 @@ static int core_first(int cpu, const cpu_set_t *all) {
     return first;
 }
 
+int plat_core_count(void) {
+    cpu_set_t all;
+    if (sched_getaffinity(0, sizeof all, &all)) return 0;
+    int cores = 0;
+    for (int c = 0; c < CPU_SETSIZE; c++)
+        if (CPU_ISSET(c, &all) && core_first(c, &all) == c) cores++;
+    return cores;
+}
+
 // One logical processor per physical core, as on Windows (runtime/platform/windows.c): the first of each core's
 // SMT siblings within the process's affinity, set on every thread the process has so far (later ones inherit it).
 void plat_cpu_placement(void) {
@@ -135,6 +151,7 @@ void plat_thread_realtime(uint64_t period_ns) {
 }
 
 void plat_thread_elevate(void) {}
+void plat_thread_background(void) { setpriority(PRIO_PROCESS, (id_t)gettid(), 5); }
 
 // ---- process
 // stdout / stderr go to savagewind.log in the data folder (runtime/paths.h; rt_paths_init runs later, so the same rule
@@ -220,7 +237,26 @@ static void require_cpu(void) {
     exit(1);
 }
 
+// malloc's memory on 2 MB pages. glibc grows the heap of each thread's arena a page at a time, so the kernel never gets
+// to back it with a huge page, even where transparent huge pages are on for everything (SteamOS): on a Steam Deck
+// some 500 MB of the runtime's own memory (the translation thread's caches, the Vulkan driver's command buffers) sat on
+// 4 KB pages, with 60,000 data-TLB misses a frame on the render thread. With glibc.malloc.hugetlb=1 the heaps grow
+// 2 MB at a time. Measured there at Hyrule Castle, native resolution, two starts each way: the render thread 37.4 ->
+// 35.4 million cycles a frame (-5.3%), the recorder thread 16.2 -> 15.8 (-2.6%), 73.8 -> 75.6 frames a second; 1,370
+// of the process's 1,500 MB are then on huge pages (365 of 1,350 before), 150 MB more resident.
+// glibc reads the tunable when the process starts, so this sets it and starts the program again in place, once (the
+// second start finds it set). SAVAGEWIND_MALLOC_HUGE=0: not.
+static void malloc_huge(void) {
+    const char *off = getenv("SAVAGEWIND_MALLOC_HUGE"), *t = getenv("GLIBC_TUNABLES");
+    if ((off && !strcmp(off, "0")) || (t && strstr(t, "glibc.malloc.hugetlb"))) return;
+    char buf[1024];
+    if (snprintf(buf, sizeof buf, "%s%sglibc.malloc.hugetlb=1", t ? t : "", t && *t ? ":" : "") >= (int)sizeof buf) return;
+    if (setenv("GLIBC_TUNABLES", buf, 1) != 0) return;
+    plat_exec(NULL);  // (returns only when it failed: on with the memory as it was)
+}
+
 void plat_init(void) {
+    malloc_huge();
     log_to_file();
     require_cpu();
 }
@@ -291,6 +327,8 @@ void plat_fatal_notice(void) {
         fclose(f);
         oom = strstr(tail, "FATAL: the GPU ran out of memory") != NULL;
         const char *bad = strstr(tail, "FATAL: your game files have a damaged copy");  // (fs_damaged_note, a bad dump)
+        const char *checked = strstr(tail, "FATAL: A game file is damaged:");
+        if (checked) bad = checked;
         if (bad) {
             bad += 7;
             size_t n = strcspn(bad, "\n");
@@ -340,8 +378,6 @@ void plat_print_backtrace(void) {
 
 static void crash_handler(int sig, siginfo_t *si, void *ctx) {
     ucontext_t *uc = ctx;
-    static volatile int depth;
-    if (sig == SIGABRT && depth++ > 0) { signal(SIGABRT, SIG_DFL); abort(); }  // (nested: just die)
     uint64_t fa = (uint64_t)(uintptr_t)si->si_addr;
 #if defined(__aarch64__)
     uint64_t pc = uc->uc_mcontext.pc, lr = uc->uc_mcontext.regs[30];
@@ -350,10 +386,24 @@ static void crash_handler(int sig, siginfo_t *si, void *ctx) {
     uint64_t pc = (uint64_t)uc->uc_mcontext.gregs[REG_RIP], sp = (uint64_t)uc->uc_mcontext.gregs[REG_RSP], lr = 0;
     if (sig != SIGSEGV || (fa & ~0xFFFull) != (sp & ~0xFFFull)) lr = *(uint64_t *)(uintptr_t)sp;
 #endif
+    bool (*trap)(uint64_t) = __atomic_load_n(&plat_write_trap, __ATOMIC_ACQUIRE);  // (opt tex_track: texture pages)
+#if defined(__x86_64__)
+    bool write = (uc->uc_mcontext.gregs[REG_ERR] & 0x12) == 2;  // (page-fault error code: bit 1 write, 4 instruction fetch)
+#else
+    bool write = true;  // (not looked up here: the hook gives up on a fault that keeps coming back)
+#endif
+    if (trap && sig == SIGSEGV && si->si_code == SEGV_ACCERR && write && trap(fa)) return;
     if (rt_fault_watch(fa, pc)) return;
     char what[32];
     snprintf(what, sizeof what, "signal %d", sig);
     rt_fault_report(what, fa, pc, lr);
+}
+
+bool (*plat_write_trap)(uint64_t addr);
+
+bool plat_write_trap_ready(void) {
+    struct sigaction cur;
+    return sigaction(SIGSEGV, NULL, &cur) == 0 && (cur.sa_flags & SA_SIGINFO) && cur.sa_sigaction == crash_handler;
 }
 
 void plat_crash_handler_install(void) {
@@ -455,7 +505,8 @@ bool plat_file_flush(const char *path) {
 
 // End the process at once, skipping the library teardown: as on Windows, the GPU driver's threads crashed in exit()
 // while the game's threads still submitted work.
-void plat_terminate(void) { _exit(0); }
+int plat_exit_status;
+void plat_terminate(void) { _exit(plat_exit_status); }
 
 bool plat_guest_sparse_heap_enabled(void) { return false; }
 

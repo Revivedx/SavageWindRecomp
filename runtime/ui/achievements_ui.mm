@@ -12,6 +12,8 @@
 #include <vector>
 #include <string>
 
+#include <SDL3/SDL.h>
+
 #include "i18n.h"
 #include "imgui.h"
 #include "imgui_internal.h"  // (ImTextCharFromUtf8)
@@ -67,7 +69,12 @@ void pull_new(double now) {
         if (demo > 0 && demo_ids.empty()) demo_ids.push_back(0);
     }
     bool demo_due = demo > 0 && now >= demo;
-    while (shown.size() < 3 && ((demo_due && !demo_ids.empty()) || ach_toast_take(&i))) {  // (at most 3 at once)
+    auto progress_one = [] { return std::find_if(shown.begin(), shown.end(), [](const Toast &t) { return t.is_progress; }); };
+    auto due = [&] { return (demo_due && !demo_ids.empty()) || ach_toast_pending() > 0; };
+    // (at most 3 at once; an achievement doesn't wait for a progress notice to leave: it takes its place, #1654)
+    while ((shown.size() < 3 || progress_one() != shown.end()) && due()) {
+        if (!(demo_due && !demo_ids.empty()) && !ach_toast_take(&i)) break;
+        if (shown.size() >= 3) shown.erase(progress_one());
         if (demo_due && !demo_ids.empty()) i = demo_ids.front(), demo_ids.pop_front(), fprintf(stderr, "[achievements] demo toast\n");
         int kind = i >= ACH_TOAST_CHEST ? 3 : i >= ACH_TOAST_WAITING ? 2 : i >= ACH_TOAST_REWARD ? 1 : 0;
         shown.push_back({i - kind * ACH_TOAST_REWARD, kind, now, false, 0, 0});
@@ -78,28 +85,39 @@ void pull_new(double now) {
     else if (any) ach_sound_play();
 }
 
-void poll_progress(double now) {
+// Counts that went up since the last look, twice a second. Looked at with nothing on screen too (ach_ui_active): only
+// looking while something was drawn held each notice back until then (F1, another toast, #1654).
+struct Progress { int index; unsigned cur, target; };
+std::vector<Progress> g_progress;  // (render thread only) not shown yet
+
+void look_progress() {
     static std::vector<int> prev_cur;
-    static double last_poll = -1.0;
+    static uint64_t last_look;
     if (!g_settings.achievements || !g_settings.ach_progress_popups) {
-        prev_cur.clear();
-        last_poll = -1.0;
+        prev_cur.clear(), g_progress.clear();
         return;
     }
-    if (last_poll >= 0.0 && now - last_poll < 0.5) return;
-    last_poll = now;
+    uint64_t now = SDL_GetTicks();
+    if (!prev_cur.empty() && now - last_look < 500) return;
+    last_look = now;
     if ((int)prev_cur.size() != g_ach_count) prev_cur.assign(g_ach_count, -1);
     for (int i = 0; i < g_ach_count; i++) {
         AchInfo in;
         ach_info(i, &in);
         if (!in.def || in.target <= 1 || in.unlocked) { prev_cur[i] = -1; continue; }
         int c = (int)in.cur;
-        if (prev_cur[i] < 0 || c < prev_cur[i]) { prev_cur[i] = c; continue; }
-        if (c > prev_cur[i]) {
-            prev_cur[i] = c;
-            if (shown.size() < 3) shown.push_back({i, 0, now, true, in.cur, in.target});
-        }
+        if (prev_cur[i] >= 0 && c > prev_cur[i]) g_progress.push_back({i, in.cur, in.target});
+        prev_cur[i] = c;
     }
+}
+
+void show_progress(double now) {
+    for (const Progress &p : g_progress) {
+        auto same = std::find_if(shown.begin(), shown.end(), [&](const Toast &t) { return t.is_progress && t.index == p.index; });
+        if (same != shown.end()) same->prog_cur = p.cur, same->prog_target = p.target;  // (still up: its count goes on)
+        else if (shown.size() < 3) shown.push_back({p.index, 0, now, true, p.cur, p.target});
+    }
+    g_progress.clear();
 }
 float ease_out(float t) { t = 1 - t; return 1 - t * t * t; }
 ImU32 col(float r, float g, float b, float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a)); }
@@ -203,20 +221,22 @@ bool ach_ui_active(void) {
     static int demo = -1;  // (SAVAGEWIND_ACH_DEMO: its toasts have to be drawn too, before they are taken; 10 minutes)
     static time_t demo_until;
     if (demo < 0) demo = getenv("SAVAGEWIND_ACH_DEMO") != NULL, demo_until = time(NULL) + 600;
-    return !shown.empty() || ach_toast_pending() > 0 || (demo && time(NULL) < demo_until);
+    look_progress();
+    return !shown.empty() || !g_progress.empty() || ach_toast_pending() > 0 || (demo && time(NULL) < demo_until);
 }
 
 void ach_ui_toasts(float display_w, float display_h, float scale) {
     ach_set_enabled(g_settings.achievements);
     if (!g_settings.achievements) {
         shown.clear();
-        poll_progress(0.0);
+        look_progress();  // (forgets its counts)
         return;
     }
     double now = ImGui::GetTime();
     while (!shown.empty() && now - shown.front().start > TOAST_SECONDS) shown.pop_front();
     pull_new(now);
-    poll_progress(now);
+    look_progress();
+    show_progress(now);
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImFont *font = ImGui::GetFont(), *tf = g_title_font ? g_title_font : font, *bf = g_body_font ? g_body_font : font;
     const float base = ImGui::GetFontSize();
@@ -235,7 +255,7 @@ void ach_ui_toasts(float display_w, float display_h, float scale) {
             *head = tr("Achievement Progress");
             *name = tr(in.def->name);
             char pbuf[64];
-            snprintf(pbuf, sizeof pbuf, "%u / %u — %s", t.prog_cur, t.prog_target, tr(in.def->desc));
+            snprintf(pbuf, sizeof pbuf, "%u / %u: %s", t.prog_cur, t.prog_target, tr(in.def->desc));
             desc = pbuf;
             rew.clear();
             return;
@@ -385,6 +405,9 @@ void ach_ui_tab(void) {
     ImGui::Spacing();
     if (!g_settings.achievements) {
         ImGui::TextColored(GREY, "%s", tr("Achievements are turned off in Gameplay settings."));
+        ImGui::Spacing();
+    } else if (ach_paused_by_cheats()) {
+        ImGui::TextColored(GOLD, "%s", tr("Achievements paused for this session (cheats were used). Restart the game to resume."));
         ImGui::Spacing();
     }
     for (int i = 0; i < total; i++) {

@@ -19,6 +19,8 @@
 typedef struct NvnPool {
     uint64_t storage, size;
     uint32_t flags;
+    uint32_t nflush, nbflush, ninval;  // (SAVAGEWIND_LOG_POOLS: calls since the last [pools] line, objects.c)
+    uint64_t flush_bytes;
 } NvnPool;
 
 typedef struct NvnTexture {
@@ -72,6 +74,9 @@ typedef struct {
     bool has_view;
 } NvnTexEntry;
 
+// Vulkan resolves the native History preview IDs outside the game's descriptor ranges.
+const NvnTexEntry *nvn_save_preview_entry(uint32_t id);
+
 typedef struct NvnDescPool {
     uint64_t addr;
     int count;
@@ -122,13 +127,21 @@ typedef struct NvnCmdBuf {
 } NvnCmdBuf;
 void cmdbuf_pool_gone(uint64_t lo, uint64_t hi);  // a memory pool is finalized: lists recorded in it die
 
-// One recorded command: header, the call's integer and float arguments, then copied data.
+// One recorded command: header, the call's integer and float arguments, then copied data (REC_DATA).
+// A short record (cmdbuf.c short_x; only where the backend reads the data through REC_DATA: g_cmd_short_ok) ends its
+// x[] after the arguments its reader uses and has no f[]: hdr is then less than sizeof(CmdRec), and the fields past
+// it are the next record's bytes. On a Steam Deck a draw's records were 760 bytes written on one core and read on
+// another, a tenth of the render thread's time; short, they are about 290.
 typedef struct {
-    uint32_t op, size;  // size includes the header, multiple of 8
+    uint16_t op;        // CMD_*
+    uint16_t hdr;       // bytes before the copied data
+    uint32_t size;      // size includes the header, multiple of 8
     uint64_t x[7];      // x1..x7 of the call
     float f[4];         // s0..s3 of the call
-    uint8_t extra[];
+    uint8_t extra[];    // (a full record's data; REC_DATA for either kind)
 } CmdRec;
+#define REC_DATA(r) ((void *)((uint8_t *)(r) + (r)->hdr))
+extern bool g_cmd_short_ok;  // (cmdbuf.c) set by a backend that reads records' data through REC_DATA
 
 enum {
     CMD_END = 0, CMD_JUMP, CMD_CALL,
@@ -156,15 +169,33 @@ enum {
 void backend_init(void);
 void backend_execute(uint64_t handle);            // run a recorded command list
 void backend_present(NvnTexture *tex);            // show a texture in the window
+// The game's frames for NVIDIA Reflex (vulkan/reflex.c; nothing on Metal). backend_latency_on: Reflex or its reports
+// are on (false: none of the calls below is needed). The render thread, after a present: backend_frame_start (Reflex's
+// sleep, then the frame's start; its id, 0: none), and backend_frame_end when it presents. The submission thread:
+// backend_frame_submit as it starts on the frame's command lists, backend_present_frame for its present.
+// backend_frame_paced: Reflex's sleep held the frame's start to the pacer's period (objects.c present_pace: no wait).
+bool backend_latency_on(void);
+uint64_t backend_frame_start(void);
+bool backend_frame_paced(void);
+void backend_frame_end(uint64_t frame);
+void backend_frame_submit(uint64_t frame);
+void backend_present_frame(NvnTexture *tex, uint64_t frame);
 void backend_texture_destroyed(NvnTexture *tex);
 void backend_pool_written(uint64_t addr, uint64_t size);  // the game flushed its CPU writes there
 void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags);  // (flags: NVNmemoryPoolFlags)
 void backend_debug_copies_at(uint64_t addr);  // (debugging) log the recent texture-to-buffer copies that wrote addr
+// The n ranges (address, size) of a bind command, copied to the bindings; one outside the game's memory is left unbound (cmdbuf.c)
+void nvn_bind_ranges(void *to, const void *from, uint64_t n, const char *what, uint64_t stage, uint64_t first);
 void nvn_debug_textures_at(uint64_t addr);    // (objects.c, debugging) log the textures whose storage holds addr
+// (objects.c) Link's position when the game submitted the command list being run (false: none), for the renderer's
+// Link box (vulkan/exec.c fg_draw): the frame's own, where PlayerInfo may already hold the next frame's
+bool nvn_exec_link(float pos[3]);
 
 // A host-only balanced UI scope. kind0 pops the executing scope; no guest command-memory cost.
 bool nvn_ui_scope(uint64_t commands, unsigned kind);
-// A speech bubble's pane (Message3D_00, #1479): its global x translation over its x scale, for the renderer to tell the
-// speaker's point from the pane's offset off it. A CMD_UI_SCOPE record with this kind; the value in f[0].
+// A speech bubble's pane (Message3D_00, #1479): its x and y offsets off the speaker's point over its scale, for the renderer
+// to tell the point from them. A CMD_UI_SCOPE record with this kind; the values in f[0] and f[1].
 #define NVN_UI_PANE_X 0x80000000u
-bool nvn_ui_pane_x(uint64_t commands, float x, bool screen);  // (screen: placed on the screen, not on the world)
+bool nvn_ui_pane_x(uint64_t commands, float x, float y, bool screen);  // (screen: placed on the screen, not on the world)
+// ... with a value of the scope's own in the record's x[1] (HUD_MIRROR: its anchor, hud_scale.h hud_anchor_bits)
+bool nvn_ui_scope_at(uint64_t commands, unsigned kind, uint64_t arg);

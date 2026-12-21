@@ -22,6 +22,19 @@ guarded action as quick drop. Equipped items finish their asynchronous native
 detach before the incoming pickup is retried. Source replacement, actor teardown
 or a changed interaction target cancels that retry.
 
+The weapon given up lands at Link's feet, first in the game's list of things to
+interact with. From the moment the selector closes until the pickup, the search
+of that list answers only the chosen weapon (`replace_target_gate`): every query
+goes through it, and so does the pickup itself, which runs on the manager's next
+update. The player's own A press is ignored while the selector closes (#1638).
+
+The chest gives its item to an empty hand when the equipped one was given up: the
+pouch marks it equipped and the game creates its actor, but Link takes that actor
+in the demo's equip animation, which the shortened event has no time for. So once
+the event ends, `quick_drop_action_hand_ready` asks for it through the player's
+own flag. A ground selector also waits (120 frames at most) until Link holds what
+he was given, as the world stops under it and that item could not be given up.
+
 Ordinary ground gear uses the native capacity check. Shop sources retain their
 purchase eligibility check; ordinary pickups never depend on the item's buying
 price or the player's rupees.

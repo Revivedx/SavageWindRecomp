@@ -65,6 +65,8 @@ bool control_mem_poke(uint64_t addr, const void *buf, size_t n) {
     memcpy((void *)(uintptr_t)addr, buf, n);
     return true;
 }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 static void expect(float hour, bool held) {
     bool actual_held;

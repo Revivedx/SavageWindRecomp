@@ -66,7 +66,7 @@ static uint64_t os_page_faults(uint64_t *major) {
 typedef struct { uint64_t end, ns, d[FT_COLS]; } FtRow;
 static FtRow *ft_rows;
 static unsigned ft_n, ft_cap;
-static bool ft_on;
+_Atomic bool g_frametrace_on;
 static uint64_t ft_last[FT_COLS];
 static pthread_t ft_th;  // (the main thread; render and recorder: ft_named)
 static int ft_named[3];
@@ -103,7 +103,8 @@ static void ft_frame(uint64_t now, uint64_t ns) {
 void control_prof_frame(uint64_t frame) {
     uint64_t now = plat_now_ns();
     if (hooked && frame == last_frame) return;
-    if (ft_on && hooked && frame > last_frame && now > last_ns) ft_frame(now, now - last_ns);
+    if (atomic_load_explicit(&g_frametrace_on, memory_order_relaxed) && hooked && frame > last_frame && now > last_ns)
+        ft_frame(now, now - last_ns);
     if (hooked && frame > last_frame && now > last_ns) {
         frames[head].end = now;
         frames[head].ns = now - last_ns;
@@ -332,33 +333,34 @@ static void cmd_frametrace(int argc, char **argv, ControlReply *r) {
         if (ns > ns0 + 100000000) ft_tsc_per_ms = (double)(__rdtsc() - tsc0) / ((double)(ns - ns0) / 1e6);
 #endif
         ft_snapshot(ft_last);
-        ft_on = true;
+        atomic_store_explicit(&g_frametrace_on, true, memory_order_relaxed);
         control_field_str(r, "status", "tracing");
         control_field_int(r, "capacity", ft_cap);
         return;
     }
     if (argc == 2 && !strcmp(argv[1], "stop")) {
-        ft_on = false;
+        atomic_store_explicit(&g_frametrace_on, false, memory_order_relaxed);
         control_field_int(r, "frames", ft_n);
         return;
     }
     if (argc == 3 && !strcmp(argv[1], "dump")) {
-        ft_on = false;
+        atomic_store_explicit(&g_frametrace_on, false, memory_order_relaxed);
         FILE *f = fopen(argv[2], "w");
         if (!f) { control_fail(r, "frametrace: cannot write %s: %s", argv[2], strerror(errno)); return; }
         fprintf(f, "end_ms,frame_ms,builds,build_ms,build_waits,build_wait_ms,upload_mb,tex_mb,astc_ms,astc_mb,gpu_wait_ms,"
-                   "file_reads,file_mb,file_ms,valloc_ms,present_ms,faults,hard_faults,main_ms,render_ms,recorder_ms\n");
+                   "file_reads,file_mb,file_ms,valloc_ms,present_ms,faults,hard_faults,main_ms,render_ms,recorder_ms,"
+                   "rec_wait_ms,rec_present_ms\n");
         for (unsigned i = 0; i < ft_n; i++) {
             const FtRow *w = &ft_rows[i];
             const uint64_t *d = w->d;
-            fprintf(f, "%.3f,%.3f,%llu,%.3f,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%llu,%.3f,%.3f,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%.3f\n",
+            fprintf(f, "%.3f,%.3f,%llu,%.3f,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%llu,%.3f,%.3f,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%.3f,%.3f,%.3f\n",
                     w->end / 1e6,
                     w->ns / 1e6, (unsigned long long)d[PC_BUILDS], d[PC_BUILD_NS] / 1e6, (unsigned long long)d[PC_BUILD_WAITS],
                     d[PC_BUILD_WAIT_NS] / 1e6, d[PC_UPLOAD_BYTES] / 1048576.0, d[PC_TEX_BYTES] / 1048576.0, d[PC_ASTC_NS] / 1e6,
                     d[PC_ASTC_BYTES] / 1048576.0, d[PC_GPU_WAIT_NS] / 1e6, (unsigned long long)d[PC_FILE_READS],
                     d[PC_FILE_BYTES] / 1048576.0, d[PC_FILE_NS] / 1e6, d[PC_VALLOC_NS] / 1e6, d[PC_PRESENT_NS] / 1e6,
                     (unsigned long long)d[PC_COUNT], (unsigned long long)d[PC_COUNT + 1], d[PC_COUNT + 2] / 1e3,
-                    d[PC_COUNT + 3] / 1e3, d[PC_COUNT + 4] / 1e3);
+                    d[PC_COUNT + 3] / 1e3, d[PC_COUNT + 4] / 1e3, d[PC_REC_WAIT_NS] / 1e6, d[PC_REC_PRESENT_NS] / 1e6);
         }
         bool ok = fclose(f) == 0;
         if (!ok) { control_fail(r, "frametrace: writing %s failed", argv[2]); return; }

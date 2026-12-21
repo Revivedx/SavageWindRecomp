@@ -1,6 +1,7 @@
 // GLSL -> SPIR-V: shaderc, the vertex-shader post-processing (no_contraction) and the SPIR-V disk cache. What this
 // file makes is part of every shader cache's key (vk_spirv_id: a hash of this file, from the Makefile), so it holds
 // only that step.
+#include <pthread.h>
 #include <shaderc/shaderc.h>
 #include <stdlib.h>
 #include <zlib.h>
@@ -57,45 +58,43 @@ static void spirv_path(char *path, size_t n, uint64_t h) {
     vk_cache_path(path, n, name);
 }
 
-static uint32_t *cache_load(uint64_t h, size_t *nwords) {
-    char path[512];
-    spirv_path(path, sizeof path, h);
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
-    long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t *z = n > 8 && n < (64l << 20) ? malloc((size_t)n) : NULL;
-    if (z && fread(z, 1, (size_t)n, f) != (size_t)n) { free(z); z = NULL; }
-    fclose(f);
-    uint32_t *d = NULL, words = 0;
-    if (z && !memcmp(z, "SPZ1", 4)) {
-        memcpy(&words, z + 4, 4);
-        uLongf len = (uLongf)words * 4;
-        d = words && words < (16u << 20) ? malloc(len) : NULL;
-        if (d && (uncompress((Bytef *)d, &len, z + 8, (uLong)(n - 8)) != Z_OK || len != (uLongf)words * 4 || d[0] != 0x07230203)) {
-            free(d);
-            d = NULL;
-        }
+// (in that folder's pack: cache_pack.h. The files by themselves are read too: earlier builds', and those of a process
+//  that found the pack taken)
+static CachePack *pack;
+static pthread_once_t pack_once = PTHREAD_ONCE_INIT;
+static void pack_init(void) { pack = vk_cache_pack("spirv", vk_cache_dir_id(vk_spirv_id())); }
+
+static uint32_t *unpack(const uint8_t *z, size_t n, size_t *nwords) {
+    uint32_t words;
+    if (n <= 8 || memcmp(z, "SPZ1", 4)) return NULL;
+    memcpy(&words, z + 4, 4);
+    uLongf len = (uLongf)words * 4;
+    uint32_t *d = words && words < (16u << 20) ? malloc(len) : NULL;
+    if (d && (uncompress((Bytef *)d, &len, z + 8, (uLong)(n - 8)) != Z_OK || len != (uLongf)words * 4 || d[0] != 0x07230203)) {
+        free(d);
+        d = NULL;
     }
-    free(z);
     if (d) *nwords = words;
     return d;
 }
 
-static void cache_store(uint64_t h, const uint32_t *spv, size_t nwords) {
-    static int made;
-    char path[512], tmp[540], name[96];
-    if (!made) {
-        made = 1;
-        vk_cache_path(path, sizeof path, "spirv");
-        mkdir(path, 0755);
-        snprintf(name, sizeof name, "spirv/%s", vk_cache_dir_id(vk_spirv_id()));
-        vk_cache_path(path, sizeof path, name);
-        mkdir(path, 0755);
-    }
+static uint32_t *cache_load(uint64_t h, size_t *nwords) {
+    pthread_once(&pack_once, pack_init);
+    size_t n;
+    uint8_t *z = cache_pack_get(pack, h, &n);
+    uint32_t *d = z ? unpack(z, n, nwords) : NULL;
+    free(z);
+    if (d) return d;
+    char path[512];
     spirv_path(path, sizeof path, h);
-    snprintf(tmp, sizeof tmp, "%s.%llx", path, (unsigned long long)(uintptr_t)&made ^ (unsigned long long)(uintptr_t)spv);
+    z = vk_cache_file_read(path, &n);
+    d = z ? unpack(z, n, nwords) : NULL;
+    free(z);
+    return d;
+}
+
+static void cache_store(uint64_t h, const uint32_t *spv, size_t nwords) {
+    pthread_once(&pack_once, pack_init);
     uLongf zn = compressBound((uLong)(nwords * 4));
     uint8_t *z = malloc(8 + zn);
     if (!z) return;
@@ -103,11 +102,16 @@ static void cache_store(uint64_t h, const uint32_t *spv, size_t nwords) {
     uint32_t w = (uint32_t)nwords;
     memcpy(z + 4, &w, 4);
     bool ok = compress2(z + 8, &zn, (const Bytef *)spv, (uLong)(nwords * 4), 1) == Z_OK;  // (fast: stores happen at draws too)
-    FILE *f = ok ? fopen(tmp, "wb") : NULL;
-    ok = f && fwrite(z, 1, 8 + zn, f) == 8 + zn;
-    if (f && fclose(f)) ok = false;
+    if (ok && !cache_pack_put(pack, h, z, 8 + zn)) {
+        char path[512], tmp[540];
+        spirv_path(path, sizeof path, h);
+        snprintf(tmp, sizeof tmp, "%s.%llx", path, (unsigned long long)(uintptr_t)spv);
+        FILE *f = fopen(tmp, "wb");
+        ok = f && fwrite(z, 1, 8 + zn, f) == 8 + zn;
+        if (f && fclose(f)) ok = false;
+        if (f && (!ok || rename(tmp, path) != 0)) remove(tmp);  // (another thread may have stored it first)
+    }
     free(z);
-    if (f && (!ok || rename(tmp, path) != 0)) remove(tmp);  // (another thread may have stored it first)
 }
 
 // Vertex shaders: every float add/sub/mul/div/fma gets NoContraction, so no compiler fuses or splits them. Depth
@@ -172,9 +176,11 @@ static uint32_t *no_contraction(uint32_t *spv, size_t *nwords) {
 // The SPIR-V of src in the disk cache (compiled now if missing): 0 it was there, 1 compiled, -1 failed.
 int vk_spirv_ensure(const char *src, int stage) {
     char path[512];
-    spirv_path(path, sizeof path, src_hash(src, stage));
+    uint64_t h = src_hash(src, stage);
+    spirv_path(path, sizeof path, h);
     struct stat st;
-    if (!getenv("SAVAGEWIND_VK_NO_SPIRV_CACHE") && !stat(path, &st) && st.st_size > 20) return 0;
+    pthread_once(&pack_once, pack_init);
+    if (!getenv("SAVAGEWIND_VK_NO_SPIRV_CACHE") && (cache_pack_has(pack, h) || (!stat(path, &st) && st.st_size > 20))) return 0;
     size_t n = 0;
     uint32_t *spv = vk_glsl_to_spirv(src, stage, "precompile", &n);
     free(spv);

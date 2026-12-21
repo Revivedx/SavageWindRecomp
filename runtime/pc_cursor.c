@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "pc_cursor.h"
+#include "items.h"
+#include "ui/quick_inventory_layout.h"
 #include "pc_cursor_math.h"
 #include "game_sites.h"
 #include "framepace.h"
@@ -109,7 +111,12 @@ static bool enabled(void) {
 }
 bool pc_cursor_enabled(void) { return enabled(); }
 extern bool menu_cursor_free(void);
-bool pc_cursor_active(void) { return enabled() && active && (focused || pointer_test()) && !menu_cursor_free(); }
+// Savage Wind's own menu, console or size list over a game menu has the mouse: the game's buttons below it lit up and
+// sounded as the pointer passed over them (#1710).
+extern bool menu_input_captured(void);
+bool pc_cursor_active(void) {
+    return enabled() && active && (focused || pointer_test()) && !menu_cursor_free() && !menu_input_captured();
+}
 bool pc_cursor_preview_active(void) { return pc_cursor_active()&&preview_available; }
 bool pc_cursor_map_navigation(void) { return pc_cursor_active() && map_canvas_active && !pointer_gamepad_input; }
 bool pc_cursor_sensor_active(void) { return pc_cursor_map_navigation(); }
@@ -362,7 +369,9 @@ bool pc_cursor_event(const SDL_Event *e) {
     }
     // Native Options captures game buttons, so input_buttons_now() may be
     // zero even while a navigation key is down. Track the real SDL source.
-    if(e->type==SDL_EVENT_KEY_DOWN||pad_input) {
+    // (not a held key's repeats: Tab held since it opened the menu hid the pointer again at each one, and the moving
+    // mouse showed it, over and over, #1691)
+    if((e->type==SDL_EVENT_KEY_DOWN&&!e->key.repeat)||pad_input) {
         pointer_keyboard_input=true;hover_until=0;
     }
     if((e->type==SDL_EVENT_MOUSE_MOTION&&(e->motion.xrel!=0||e->motion.yrel!=0))||
@@ -698,6 +707,7 @@ static void inventory_rotate(Cpu *c,float dx) {
     if(!ptr(actor)||!isfinite(dx)||dx==0)return;
     float *yaw=(float*)(uintptr_t)0x7001e15fa8ull;
     if(!isfinite(yaw[0])||!isfinite(yaw[1]))return;
+    if(g_settings.mirrored_world)dx=-dx;  // (his model is drawn flipped: exec.c pause_link_mirror)
     if(!preview_defaults_saved) {
         memcpy(preview_defaults,yaw,sizeof preview_defaults);preview_defaults_saved=true;
     }
@@ -1019,6 +1029,12 @@ static bool native_special(Cpu *c,uint64_t screens,uint64_t bounds) {
     }
     float zoom=*(float*)(d+0x878);
     if(!isfinite(zoom)||zoom<=0)return true;
+    // Gameplay > Mirrored world: the canvas is drawn flipped about the layout's middle (exec.c flips the terrain, and
+    // ui_layout.c moves the icons and the cursor to their mirrored places), while everything below works in the game's
+    // own layout: the pointer is taken at its mirrored x here (the cursor sent, the icons snapped to, drags, the wheel's
+    // anchor and the edge pan), and given back at the end. The prompt bar and the sensor's panel above aren't mirrored.
+    bool mirrored=g_settings.mirrored_world;
+    if(mirrored)point[0]=-point[0];
     // Wheel-zoom diagnostics (SAVAGEWIND_PC_CURSOR_LOG): the world point under the pointer as the game left the view last frame.
     float zoom_in_world[2]={(point[0]-*(float*)(d+0x870))/zoom,(point[1]-*(float*)(d+0x874))/zoom};
     // Recover an already escaped view as well as limiting future input. Clamp
@@ -1142,6 +1158,7 @@ static bool native_special(Cpu *c,uint64_t screens,uint64_t bounds) {
     if(native_snap&&!map_native_snapped&&getenv("SAVAGEWIND_PC_CURSOR_LOG"))LOG("[pc-map-snap-native] frame %llu point %.1f %.1f cursor %.1f %.1f distance %.1f\n",f,point[0],point[1],cursor[0],cursor[1],best_snap);
     map_native_snapped=native_snap;
     float keys[2],pan[2];extern void input_pc_map_axes(float out[2]);input_pc_map_axes(keys);
+    if(mirrored)keys[0]=-keys[0];  // (A and D pan the way they go on screen, as the pointer at the edge does)
     pc_map_navigation(point,keys[0],keys[1],!frame_held&&!snapped&&!native_snap&&(pointer_test()||position_inside),nav_dt,zoom,extra_y,pan);
     if(!frame_held&&(pan[0]||pan[1])) {
         map_zoom_anchored=false;
@@ -1180,6 +1197,7 @@ static bool native_special(Cpu *c,uint64_t screens,uint64_t bounds) {
         if(getenv("SAVAGEWIND_PC_CURSOR_LOG"))LOG("[pc-map-release] drag %d select %d point %.1f %.1f\n",map_dragged,!map_dragged&&area,point[0],point[1]);
         map_down=false;
     }
+    if(mirrored)point[0]=-point[0];  // (the pointer as it is on screen again, for the rest of the frame)
     return true;
 }
 
@@ -1735,7 +1753,195 @@ static bool quantity_pointer(Cpu *c,uint64_t screens,unsigned count) {
     return false;
 }
 
+// The game thread publishes only numbers and pane coordinates. Expire the
+// snapshot when the inventory manager stops ticking (including on close).
+static SDL_SpinLock durability_lock;
+static DurabilityLabel durability_labels[20];
+static int durability_count;
+static uint64_t durability_until;
+static _Atomic bool durability_hidden;  // (the key: the numbers hidden until it is pressed again, with the option on)
+
+static bool durability_on(void) { return g_settings.show_durability && !strcmp(g_game_version, "1.9.0"); }
+void inventory_durability_toggle(void) { durability_hidden = !durability_hidden; }
+
+int inventory_durability(DurabilityLabel *labels) {
+    if (!durability_on() || durability_hidden) return 0;
+    SDL_LockSpinlock(&durability_lock);
+    int n = plat_now_ns() < durability_until ? durability_count : 0;
+    if (labels && n) memcpy(labels, durability_labels, n * sizeof *labels);
+    SDL_UnlockSpinlock(&durability_lock);
+    return n;
+}
+
+// The caller holds the pouch lock. Both views refer to the same live records.
+static bool durability_read(uint64_t item, DurabilityLabel *label) {
+    if (!ptr(item) || !LD8(item + 0x25)) return false;
+    unsigned type = LD32(item + 0x18);
+    if (type > 3 || type == 2) return false;
+    uint64_t name = LD64(item + 0x30);
+    if (!ptr(name) || !memchr((const void *)name, 0, 97)) return false;
+    int maximum = items_base_durability((const char *)name);
+    int current = (int32_t)LD32(item + 0x20);
+    // Life Up is bit 1, independent of the gold tier bit. Its bonus
+    // is in whole points, while the pouch stores wear in hundredths.
+    unsigned bonus = (LD32(item + 0x88) & 2) ? LD32(item + 0x80) : 0;
+    if (maximum <= 0 || maximum > 100000 || bonus > 100000) return false;
+    maximum += bonus;
+    if (current < 0) return false;  // (above the maximum is fine: durability moved from another weapon in the game)
+    label->current = current;
+    label->maximum = maximum;
+    return true;
+}
+
+static _Atomic uint64_t durability_active_until;
+static int durability_center = -1;
+static uint64_t durability_settle_until;
+bool inventory_durability_active(void) {
+    return plat_now_ns() < durability_active_until;
+}
+
+static void durability_publish(const DurabilityLabel *visible, int count) {
+    SDL_LockSpinlock(&durability_lock);
+    memcpy(durability_labels, visible, count * sizeof *visible);
+    durability_count = count;
+    durability_until = plat_now_ns() + 80000000;
+    SDL_UnlockSpinlock(&durability_lock);
+}
+
+// Quick Replace uses the native selector's display order. Its optional
+// unequip cell is -1 and the highlighted item is always in the middle.
+void quick_replace_durability(uint64_t screen, int count, int selected, bool bottom) {
+    if (!durability_on()) return;
+    durability_active_until = plat_now_ns() + 80000000;
+    if (durability_hidden) return;
+    DurabilityLabel visible[7] = {0};
+    int n = 0;
+    uint64_t list = LD64(screen + 0x37a8);
+    int total = ptr(list) && list < GUEST_HI - 0x2b0 ? (int32_t)LD32(list + 0x2ac) : 0;
+    int center = -1;
+    if (count > 0 && count <= 20 && total >= count && total <= count + 1) {
+        for (int i = 0; i < total; i++)
+            if ((int32_t)LD32(screen + 0x3884 + 4 * i) == selected) center = i;
+    }
+    // Selection changes before the tiles slide into position. Withhold
+    // the numbers during the slide rather than label the previous item.
+    uint64_t now = plat_now_ns();
+    if (center != durability_center) {
+        durability_center = center;
+        durability_settle_until = now + 150000000;
+    }
+    if (now < durability_settle_until) center = -1;
+    for (int i = 0; center >= 0 && i < total; i++) {
+        int delta = i - center;
+        if (delta < -3 || delta > 3) continue;
+        unsigned index = LD32(screen + 0x3884 + 4 * i);
+        if (index >= (unsigned)count) continue;
+        uint64_t item = LD64(screen + 0x37c8 + 8 * index);
+        if (!durability_read(item, &visible[n])) continue;
+        // MainShortCut_00 centers 76-unit tiles on a 94-unit pitch.
+        // Leave the upper-left modifier and lower-right stat uncovered.
+        visible[n].x = delta * 94 + 6;
+        visible[n].y = 128 - (bottom ? QUICK_INVENTORY_CHEST_SHIFT : 0);
+        n++;
+    }
+    durability_publish(visible, n);
+}
+
+// Keep Rotate anchored on the right. Move the other native guides with
+// their hit targets, restoring only translations we still own.
+static void durability_guides(Cpu *c, uint64_t screens, bool show) {
+    uint64_t info = LD64(screens + 8 * 0x2f), name = ptr(info) ? LD64(info + 0xd0) : 0;
+    if (!ptr(name) || strncmp((char *)(uintptr_t)name, "PauseMenuInfo_00", 17)) return;
+    if (LD8(info + 0xfe) != 2) return;
+    static const char *const slots[] = {"Pa_Guide_00", "Pa_Guide_01", "Pa_Guide_02", "Pa_Guide_03", "Pa_Guide_04"};
+    static uint64_t panes[5];
+    static float base[5];
+    // Pa_Guide_00 is Rotate in the inventory footer.
+    for (int i = 1; i < 5; i++) {
+        if (!show && !panes[i]) continue;
+        uint64_t p = call(c, 0x7000f6f800, info, (uintptr_t)slots[i], 0);
+        if (!ptr(p) || p > GUEST_HI - 0x59) continue;
+        float *x = (float *)(uintptr_t)(p + 0x30);
+        if (panes[i] != p || *x != base[i] - 150) base[i] = *x;
+        float target = base[i] - (show ? 150 : 0);
+        if (*x != target) {
+            *x = target;
+            ST8(p + 0x58, LD8(p + 0x58) | 0x10);  // recalculate pane transform
+        }
+        panes[i] = show ? p : 0;
+    }
+}
+
+static void durability_tick(Cpu *c, uint64_t bounds) {
+    // With the option off nothing of this runs, but for the footer's guides going back to their places
+    static bool was_on;
+    bool on = durability_on();
+    if (!on && !was_on) return;
+    if (!g_site.pause_state || LD32(g_site.pause_state) != 2 ||
+        !g_site.screen_mgr || !g_site.pouch_page_item || !g_site.pouch_page_count ||
+        !g_site.pouch_lock || !g_site.pouch_unlock || !bounds) return;
+    uint64_t m = LD64(g_site.screen_mgr);
+    if (!ptr(m) || LD32(m + 0x28) <= 0x2f) return;
+    uint64_t screens = LD64(m + 0x30);
+    if (!ptr(screens) || screens > GUEST_HI - 8 * 0x30) return;
+    uint64_t s = LD64(screens + 8 * 0x2e);
+    Cpu scratch = *c;
+    scratch.sp -= 0x100;
+    bool open = ptr(s) && s <= GUEST_HI - 0x3a50 && LD8(s + 0xfe) == 2;
+    durability_guides(&scratch, screens, on && open && !LD32(s + 0x3a48) && !LD32(s + 0x368c));
+    was_on = on;
+    if (!open || !on) return;
+    uint64_t pouch = LD64(s + 0x3628);
+    unsigned page = LD32(s + 0x365c), ring = LD8(s + 0x3a30);
+    DurabilityLabel labels[20] = {0}, visible[20];
+    int count = 0;
+    if (!ptr(pouch) || pouch > GUEST_HI - 0x444a0 || page >= 50 || ring >= 3 ||
+        LD32(s + 0x3a48) || LD32(s + 0x368c)) goto publish;
+
+    durability_active_until = plat_now_ns() + 80000000;
+    if (durability_hidden) return;
+    // A window over the items (Equip / Drop / Cancel: SystemWindow_00) covers them, and the numbers are drawn over it (#1732)
+    uint64_t window = LD32(m + 0x28) > 0x39 && screens <= GUEST_HI - 8 * 0x3a ? LD64(screens + 8 * 0x39) : 0;
+    if (ptr(window) && window <= GUEST_HI - 0x100 && LD8(window + 0xfe)) goto publish;
+    if (!items_count()) goto publish;
+    call(&scratch, g_site.pouch_lock, pouch + 0x28, 0, 0);
+    int slots = page < LD32(pouch + 0x44498) ? (int)call(&scratch, g_site.pouch_page_count, pouch, page, 0) : 0;
+    for (int i = 0; i < slots && slots <= 20; i++) {
+        uint64_t item = call(&scratch, g_site.pouch_page_item, pouch, page, i);
+        durability_read(item, &labels[i]);
+    }
+    call(&scratch, g_site.pouch_unlock, pouch + 0x28, 0, 0);
+    // The three cached pages each own twenty buttons. Use the same
+    // bounds and pause-screen adjustment as the native cursor hit test.
+    uint64_t head = s + 0x88, link = LD64(head + 8);
+    int offset = (int32_t)LD32(s + 0x9c);
+    for (int i = 0; i < 256 && link != head && ptr(link); i++, link = LD64(link + 8)) {
+        uint64_t node = link - offset;
+        if (!ptr(node)) break;
+        uint64_t button = LD64(node + 0x18);
+        if (!ptr(button)) continue;
+        unsigned slot = LD32(button + 0x44) - 9 - ring * 20;
+        if (slot >= 20 || !labels[slot].maximum) continue;
+        uint64_t pane = LD64(button + 0x60);
+        if (!ptr(pane)) continue;
+        float box[4] = {0};
+        call(&scratch, bounds, (uintptr_t)box, pane, 0);
+        float x = (box[0] + box[2]) * .5f, y = (box[1] + box[3]) * .5f;
+        if (!isfinite(x) || !isfinite(y) || fabsf(x) > 640 || fabsf(y) > 360) continue;
+        DurabilityLabel d = labels[slot];
+        d.x = x + 5;
+        d.y = box[3] + hud_pause_anchor(y, 360) * output_pause_extra_y() - 6;
+        visible[count++] = d;
+        if (count == 20) break;
+    }
+publish:
+    durability_publish(visible, count);
+}
+
 void rt_pc_cursor_manager(Cpu *c, uint64_t activate, uint64_t bounds) {
+    extern void rt_equip_set_preview_tick(Cpu *);
+    rt_equip_set_preview_tick(c);
+    durability_tick(c, bounds);
     // Restore only our one-call confirm pulse. Some screens retain the last action while input is idle.
     if(injected_manager) {
         if(ptr(injected_manager)&&LD32(injected_manager+0x10)==1)ST32(injected_manager+0x10,saved_action);
@@ -1862,6 +2068,13 @@ void rt_pc_cursor_manager(Cpu *c, uint64_t activate, uint64_t bounds) {
 }
 
 RT_ON_RESET(pc_cursor_reset) {
+    durability_active_until = 0;
+    durability_center = -1;
+    durability_settle_until = 0;
+    SDL_LockSpinlock(&durability_lock);
+    durability_count = 0;
+    durability_until = 0;
+    SDL_UnlockSpinlock(&durability_lock);
     dlc_screen=dlc_back_until=0;dlc_frame=UINT64_MAX;dlc_drag=0;
     quest_scroll_frame=UINT64_MAX;
     beast_frame=UINT64_MAX;beast_rotating=false;beast_hover=-1;

@@ -1,9 +1,10 @@
 // (profiling) Cumulative event counters for the benchmark (tools/perf_routes.py, docs/PERF-ROUTES.md): the `frametrace`
 // control command takes their difference at every presented frame, `memstats` reads the texture memory ones. Each is
 // one relaxed atomic add at an event that costs far more itself (a pipeline build, an upload, an ASTC decode, a file
-// read), always on: no clock is read for them unless the event already timed itself. Defined in runtime/control_prof.c.
+// read). Outside a trace no clock is read for them unless the event already timed itself. Defined in runtime/control_prof.c.
 #pragma once
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 enum {
@@ -21,8 +22,14 @@ enum {
     PC_FILE_NS,
     PC_VALLOC_NS,      // vkAllocateMemory on the game's threads (vulkan/vram.c)
     PC_PRESENT_NS,     // the back end's present (acquire, blit, present: vulkan/device.c -> exec.c vk_prof_frame)
+    PC_REC_WAIT_NS,    // time waiting for the recorder to hand submissions to the driver (all callers)
+    PC_REC_PRESENT_NS, // plain presents run by the recorder, including lock waits (only timed during a trace)
+    PC_EXEC_NS,        // the render thread inside the game's command lists, its GPU waits included (exec.c backend_execute)
+    PC_PACE_NS,        // waiting for the frame rate's turn (nvn/objects.c present_pace)
+    PC_HEAP_LOOK_NS,   // the heap copy's write-watch queries (exec_memory.c hc_list_begin)
     PC_COUNT
 };
+extern _Atomic bool g_frametrace_on;
 extern _Atomic uint64_t g_perfcount[PC_COUNT];
 static inline void perfcount_add(int k, uint64_t v) { atomic_fetch_add_explicit(&g_perfcount[k], v, memory_order_relaxed); }
 

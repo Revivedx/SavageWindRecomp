@@ -10,6 +10,7 @@
 #include <zlib.h>
 
 #include "../../hash.h"
+#include "../../platform.h"
 #include "../shader_archive.h"
 #include "shaders.h"
 
@@ -51,7 +52,7 @@ void vk_cache_path(char *out, size_t n, const char *name) {
 
 // ---- translated shaders (Maxwell -> GLSL): 1-4 ms each in the open world, on the GPU thread while compiles are
 // synchronous, and programs share their vertex and fragment shaders. Kept in memory by stage, binary and key, and on
-// disk as cache/xlate/<hash>.bin, so a shader seen in an earlier session costs a file read. The hash covers the bytes
+// disk in cache/xlate (a pack: cache_pack.h), so a shader seen in an earlier session costs a read. The hash covers the bytes
 // the translator reads, the key and the translator's build (a new build of translate.c starts over).
 // The hash is also the translation's id (vk_translate_id): the pipeline list (exec.c) names shaders by it.
 // The variant (maxwell_translation_variant: the device's global memory switches) is not in the hash: a file records
@@ -67,7 +68,7 @@ static pthread_mutex_t xlate_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // want: the header the file must have (all but msl_len), or NULL to take the one in the file (by id: the hash
 // covers it) when it is sane and of that stage.
-// A file: the header, the ShaderInfo, the variant it was made under (XLATE_VARIANT bytes), the GLSL's deflated size
+// An entry: the header, the ShaderInfo, the variant it was made under (XLATE_VARIANT bytes), the GLSL's deflated size
 // and the GLSL deflated (zlib: a sixth of the size). In cache/xlate/<id>/ (the translator's id and the file format,
 // xlate_dir_id): another build's folder is removed (vk_cache_cleanup).
 static char xlate_dir[20];
@@ -88,48 +89,106 @@ static void xlate_path(char *path, size_t n, uint64_t h) {
     vk_cache_path(path, n, name);
 }
 
-static ShaderInfo *xlate_load(uint64_t h, const XlateHeader *want, int stage) {
-    char path[512];
-    xlate_path(path, sizeof path, h);
+// The pack of cache/xlate/<id>/ (cache_pack.h). The files by themselves are read too: earlier builds', and those of a
+// process that found the pack taken.
+static CachePack *xlate_pack;
+static pthread_once_t xlate_pack_once = PTHREAD_ONCE_INIT;
+static void xlate_pack_init(void) { xlate_pack = vk_cache_pack("xlate", xlate_dir_id()); }
+
+CachePack *vk_cache_pack(const char *sub, const char *id) {
+    char name[96], path[512];
+    vk_cache_path(path, sizeof path, sub);
+    mkdir(path, 0755);
+    snprintf(name, sizeof name, "%s/%s", sub, id);
+    vk_cache_path(path, sizeof path, name);
+    mkdir(path, 0755);
+    CachePack *p = cache_pack_open(path);
+    if (!p) LOG("[shader] %s/pack.bin can't be used: a file for each shader\n", path);
+    return p;
+}
+
+// (exec.c's pre-warm, before its first pipeline) On a hard drive, the packs of the translations and their SPIR-V read
+// ahead, each whole and in file order. The pre-warm reads the ~10000 entries of the pipeline list's shaders one at a
+// time, scattered over ~0.6 GB: with the files out of the system's cache, as at the first start after the PC starts,
+// that is a seek each (#1580). SAVAGEWIND_CACHE_READ_AHEAD=1 / =0: on / off whatever the drive (testing).
+void vk_shader_cache_read_ahead(void) {
+    char name[96], dir[512];
+    const char *e = getenv("SAVAGEWIND_CACHE_READ_AHEAD");
+    if (e ? !atoi(e) : !cache_pack_on_hard_drive(vk_cache_dir())) return;
+    uint64_t t0 = plat_now_ns(), n = 0;
+    snprintf(name, sizeof name, "xlate/%s", xlate_dir_id());
+    vk_cache_path(dir, sizeof dir, name);
+    n += cache_pack_read_ahead(dir);
+    snprintf(name, sizeof name, "spirv/%s", vk_cache_dir_id(vk_spirv_id()));
+    vk_cache_path(dir, sizeof dir, name);
+    n += cache_pack_read_ahead(dir);
+    LOG("[shader] shader caches read ahead: %llu MB in %.0f ms\n", (unsigned long long)(n >> 20), (plat_now_ns() - t0) / 1e6);
+}
+
+uint8_t *vk_cache_file_read(const char *path, size_t *n) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *d = len > 0 && len < (64l << 20) ? malloc((size_t)len) : NULL;
+    if (d && fread(d, 1, (size_t)len, f) != (size_t)len) free(d), d = NULL;
+    fclose(f);
+    *n = d ? (size_t)len : 0;
+    return d;
+}
+
+static ShaderInfo *xlate_parse(uint64_t h, const uint8_t *d, size_t n, const XlateHeader *want, int stage) {
     XlateHeader hd;
-    ShaderInfo *si = NULL;
-    bool ok = fread(&hd, sizeof hd, 1, f) == 1 && hd.msl_len < (64u << 20);
+    uint32_t zn;
+    const size_t fixed = sizeof hd + sizeof(ShaderInfo) + XLATE_VARIANT + 4;
+    if (n < fixed) return NULL;
+    memcpy(&hd, d, sizeof hd);
+    memcpy(&zn, d + fixed - 4, 4);
+    bool ok = hd.msl_len < (64u << 20) && zn <= n - fixed;
     if (ok && want)
         ok = !memcmp(&hd, want, offsetof(XlateHeader, msl_len)) && hd.bin_size == want->bin_size &&
              !memcmp(&hd.key, &want->key, sizeof hd.key) && hd.stage == want->stage;
     else if (ok)
         ok = !memcmp(hd.magic, XLATE_MAGIC, 4) && hd.info_size == sizeof(ShaderInfo) && hd.stage == stage && hd.msl_len;
-    uint32_t zn = 0;
-    if (ok) {
-        si = malloc(sizeof *si);
-        char *msl = malloc(hd.msl_len + 1);
-        uint8_t *z = NULL;
-        char variant[XLATE_VARIANT];
-        bool got = si && msl && fread(si, sizeof *si, 1, f) == 1 && fread(variant, sizeof variant, 1, f) == 1 &&
-                   fread(&zn, 4, 1, f) == 1 && zn < (64u << 20) && (z = malloc(zn ? zn : 1)) && fread(z, 1, zn, f) == zn &&
-                   si->stage == hd.stage;
-        variant[XLATE_VARIANT - 1] = 0;
-        // (made under other global memory switches: only a shader that reads global memory translates differently)
-        if (got && si->uses_gmem && strcmp(variant, maxwell_translation_variant())) {
-            static int nlog;
-            if (nlog++ < 3) LOG("[xlate] translation %016llx made under other global memory switches (%s, now %s): translated again\n",
-                                (unsigned long long)h, variant, maxwell_translation_variant());
-            got = false;
-        }
-        uLongf len = hd.msl_len;
-        if (got && uncompress((Bytef *)msl, &len, z, zn) == Z_OK && len == hd.msl_len) {
-            msl[hd.msl_len] = 0;
-            si->msl = msl;
-        } else {
-            free(si);
-            free(msl);
-            si = NULL;
-        }
-        free(z);
+    if (!ok) return NULL;
+    ShaderInfo *si = malloc(sizeof *si);
+    char *msl = malloc(hd.msl_len + 1);
+    char variant[XLATE_VARIANT];
+    if (si) memcpy(si, d + sizeof hd, sizeof *si);
+    memcpy(variant, d + sizeof hd + sizeof *si, sizeof variant);
+    variant[XLATE_VARIANT - 1] = 0;
+    bool got = si && msl && si->stage == hd.stage;
+    // (made under other global memory switches: only a shader that reads global memory translates differently)
+    if (got && si->uses_gmem && strcmp(variant, maxwell_translation_variant())) {
+        static int nlog;
+        if (nlog++ < 3) LOG("[xlate] translation %016llx made under other global memory switches (%s, now %s): translated again\n",
+                            (unsigned long long)h, variant, maxwell_translation_variant());
+        got = false;
     }
-    fclose(f);
+    uLongf len = hd.msl_len;
+    if (got && uncompress((Bytef *)msl, &len, d + fixed, zn) == Z_OK && len == hd.msl_len) {
+        msl[hd.msl_len] = 0;
+        si->msl = msl;
+        return si;
+    }
+    free(si);
+    free(msl);
+    return NULL;
+}
+
+static ShaderInfo *xlate_load(uint64_t h, const XlateHeader *want, int stage) {
+    pthread_once(&xlate_pack_once, xlate_pack_init);
+    size_t n;
+    uint8_t *d = cache_pack_get(xlate_pack, h, &n);
+    ShaderInfo *si = d ? xlate_parse(h, d, n, want, stage) : NULL;
+    free(d);
+    if (si) return si;
+    char path[512];
+    xlate_path(path, sizeof path, h);
+    d = vk_cache_file_read(path, &n);
+    si = d ? xlate_parse(h, d, n, want, stage) : NULL;
+    free(d);
     return si;
 }
 
@@ -178,35 +237,32 @@ ShaderInfo *vk_translate_load_id(uint64_t id, int stage) {
 }
 
 static void xlate_store(uint64_t h, const XlateHeader *hd, const ShaderInfo *si) {
-    static int made;
-    char path[512], tmp[540], name[96];
-    if (!made) {
-        made = 1;
-        vk_cache_path(path, sizeof path, "xlate");
-        mkdir(path, 0755);
-        snprintf(name, sizeof name, "xlate/%s", xlate_dir_id());
-        vk_cache_path(path, sizeof path, name);
-        mkdir(path, 0755);
-    }
-    xlate_path(path, sizeof path, h);
-    snprintf(tmp, sizeof tmp, "%s.%llx", path, (unsigned long long)(uintptr_t)si);
+    pthread_once(&xlate_pack_once, xlate_pack_init);
+    const size_t fixed = sizeof *hd + sizeof *si + XLATE_VARIANT + 4;
     uLongf zn = compressBound(hd->msl_len);
-    uint8_t *z = malloc(zn);
-    if (!z) return;
-    bool ok = compress2(z, &zn, (const Bytef *)si->msl, hd->msl_len, 1) == Z_OK;
+    uint8_t *d = calloc(1, fixed + zn);
+    if (!d) return;
+    bool ok = compress2(d + fixed, &zn, (const Bytef *)si->msl, hd->msl_len, 1) == Z_OK;
     ShaderInfo copy = *si;
     copy.msl = NULL;
-    char variant[XLATE_VARIANT] = {0};
-    snprintf(variant, sizeof variant, "%s", maxwell_translation_variant());
     uint32_t zn32 = (uint32_t)zn;
-    FILE *f = ok ? fopen(tmp, "wb") : NULL;
-    ok = f && fwrite(hd, sizeof *hd, 1, f) == 1 && fwrite(&copy, sizeof copy, 1, f) == 1 &&
-         fwrite(variant, sizeof variant, 1, f) == 1 && fwrite(&zn32, 4, 1, f) == 1 && fwrite(z, 1, zn, f) == zn;
-    if (f && fclose(f)) ok = false;
-    free(z);
-    // (another thread may have stored it first; a file of another variant is replaced)
-    if (f && ok && !vk_replace_file(tmp, path)) ok = false;
-    if (f && !ok) remove(tmp);
+    memcpy(d, hd, sizeof *hd);
+    memcpy(d + sizeof *hd, &copy, sizeof copy);
+    snprintf((char *)d + sizeof *hd + sizeof copy, XLATE_VARIANT, "%s", maxwell_translation_variant());
+    memcpy(d + fixed - 4, &zn32, 4);
+    if (ok && !cache_pack_put(xlate_pack, h, d, fixed + zn)) {
+        char path[512], tmp[540];
+        xlate_path(path, sizeof path, h);
+        snprintf(tmp, sizeof tmp, "%s.%llx", path, (unsigned long long)(uintptr_t)si);
+        FILE *f = fopen(tmp, "wb");
+        ok = f && fwrite(d, 1, fixed + zn, f) == fixed + zn;
+        if (f && fclose(f)) ok = false;
+        // (another thread may have stored it first; a file of another variant is replaced. Not vk_replace_file: that
+        //  one waits for the disk each time, which held up the whole program while setup stored 22000 of these, the
+        //  window too, #1502. One lost to a power cut is made again)
+        if (f && (!ok || !vk_replace_file_nowait(tmp, path))) remove(tmp);
+    }
+    free(d);
 }
 
 // A cache folder's name for an id (TRANSLATOR_ID / SPIRV_ID are 16 hex digits; built without the Makefile, a date)
@@ -457,6 +513,12 @@ static uint64_t xlate_id_as(const char *id, const uint8_t *code, size_t max_size
     if (maxwell_rt_gi_pass(code, max_size, stage)) h = hash64(h, "rtgi1", 5);
     if (maxwell_rt_refl_full && (maxwell_rt_refl_pass(code, max_size, stage) || maxwell_rt_radd_pass(code, max_size, stage))) h = hash64(h, "rtfull", 6);
     if (maxwell_wet_lighting(code, max_size, stage)) h = hash64(h, "wet", 3);  // (Video > Wet grass fix: its own translation)
+    if (maxwell_dref_grad_shader(code, max_size, stage)) h = hash64(h, "dgrad", 5);  // (AMD: the light shafts' samples)
+    // (the forms left out with benchopt xlate_lean; RADV: saturate / fmin / fmax without NaN tests)
+    int lean = maxwell_lean_forms();
+    if (lean != MAXWELL_LEAN_ALL) { char t[16]; snprintf(t, sizeof t, "lean%d", lean); h = hash64(h, t, strlen(t)); }
+    if (maxwell_plain_minmax && (lean & (MAXWELL_LEAN_MINMAX | MAXWELL_LEAN_F2I))) h = hash64(h, "plain", 5);
+    if (maxwell_cbuf_flat && (lean & MAXWELL_LEAN_CBUF)) h = hash64(h, "flatcb", 6);
     if (maxwell_stars(code, max_size, stage)) {  // (Video > Stars: each level its own translation)
         float g[2] = {maxwell_star_gain, maxwell_star_size};
         h = hash64(hash64(h, g, sizeof g), "stars3", 6);  // (3: soft edges, #1457)
@@ -1377,6 +1439,9 @@ static const char *builtin_src(const char *name, int *stage) {
     // path): a 3x3 neighbourhood's soft minimum and maximum set how far each pixel may be pushed away from its cross
     // neighbours, so edges sharpen without halos and flat or noisy areas stay. a.x = sharpness 0..1 (peak -1/8 ..
     // -1/5), b.xy = image size. Alpha passes through (exec.c scene_post).
+    // a.y = 1: RCAS's noise measure on top (how far the pixel sits from its cross neighbours' average, against their
+    // range), taking the sharpening off a pixel that stands alone, as the far detail the camera can't resolve does
+    // (a tower's glyphs and lattice at a distance: dots that flicker as it moves, #1720); a.y = 0: CAS as before.
     // Motion vectors over the scene (SAVAGEWIND_MVEC_VIEW, exec.c mvec_scene_view): t0 the scene, t1 the motion vectors
     // (exec.c mvec_fill: NDC distance from the previous frame in .xy; .a 1 for a draw's own vector, 0.5 for the camera's,
     // 0 for none). The scene's grey mixed with a hue for the direction, as strong as the length against a.x pixels;
@@ -1477,6 +1542,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
                "layout(location = 0) out vec4 o;\n"
                "vec3 tap(ivec2 p) { return texelFetch(t, clamp(p, ivec2(0), ivec2(pc.b.xy) - 1), 0).rgb; }\n"
+               "float lum(vec3 c) { return c.g + 0.5 * (c.r + c.b); }\n"
                "void main() {\n"
                "  ivec2 ip = ivec2(gl_FragCoord.xy);\n"
                "  //  a b c\n"
@@ -1497,8 +1563,127 @@ static const char *builtin_src(const char *name, int *stage) {
                "  amp = sqrt(amp);\n"
                "  float peak = -1.0 / mix(8.0, 5.0, clamp(pc.a.x, 0.0, 1.0));\n"
                "  float w = amp.g * peak;\n"
+               "  float bL = lum(b), dL = lum(d), eL = lum(e), fL = lum(f), hL = lum(h);\n"
+               "  float rng = max(max(max(bL, dL), max(eL, fL)), hL) - min(min(min(bL, dL), min(eL, fL)), hL);\n"
+               "  w *= 1.0 - pc.a.y * clamp(abs(0.25 * (bL + dL + fL + hL) - eL) / max(rng, 1.0 / 65536.0), 0.0, 1.0);\n"
                "  vec3 r = (b * w + d * w + f * w + h * w + e) / (1.0 + 4.0 * w);\n"
                "  o = vec4(max(r, 0.0), e4.a);\n"
+               "}\n";
+    }
+    // The 3D scene rendered larger than its place in the final image (Render scale over 100%) brought down to it (exec.c
+    // scene_post): each output pixel is the average of the scene over its own area, each scene pixel weighted by how
+    // much of it lies inside (a box filter, exact at any ratio up to 3; at 2x a plain 2x2 average). a.xy = scene pixels
+    // per output pixel, b.xy = the scene's size. In the scene's own linear light, alpha averaged too.
+    if (!strcmp(name, "area_down.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  vec2 p0 = floor(gl_FragCoord.xy) * pc.a.xy, p1 = p0 + pc.a.xy;\n"
+               "  ivec2 i0 = ivec2(floor(p0)), i1 = ivec2(ceil(p1)) - 1, lim = ivec2(pc.b.xy) - 1;\n"
+               "  vec4 s = vec4(0.0);\n"
+               "  float ws = 0.0;\n"
+               "  for (int y = i0.y; y <= min(i1.y, i0.y + 3); y++) {\n"
+               "    float wy = min(float(y + 1), p1.y) - max(float(y), p0.y);\n"
+               "    for (int x = i0.x; x <= min(i1.x, i0.x + 3); x++) {\n"
+               "      float w = wy * (min(float(x + 1), p1.x) - max(float(x), p0.x));\n"
+               "      s += w * texelFetch(t, clamp(ivec2(x, y), ivec2(0), lim), 0);\n"
+               "      ws += w;\n"
+               "    }\n"
+               "  }\n"
+               "  o = s / max(ws, 1.0 / 65536.0);\n"
+               "}\n";
+    }
+    // Mirrored world: Link's model in the pause menu flipped left to right, the background kept (exec.c
+    // pause_link_mirror). t0: the picture with him, t1: without him, t2: his depth (1: none). Where he is, his colours;
+    // around him (the glow of what he holds, his smoothed edges), what he adds to the background there.
+    if (!strcmp(name, "pause_link.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+               "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy), q = ivec2(int(pc.b.x) - 1 - p.x, p.y);\n"
+               "  o = texelFetch(t1, p, 0);\n"
+               "  vec3 link = texelFetch(t0, q, 0).rgb, under = texelFetch(t1, q, 0).rgb;\n"
+               "  ivec2 ds = textureSize(t2, 0);\n"
+               "  float z = texelFetch(t2, clamp(ivec2((vec2(q) + 0.5) / pc.b.xy * vec2(ds)), ivec2(0), ds - 1), 0).r;\n"
+               "  o.rgb = z < 1.0 ? link : max(o.rgb + link - under, 0.0);\n"
+               "}\n";
+    }
+    // A face of the surroundings cube with its thin lights spread out (exec.c env_cube_thin, #1765). t0: a copy of the
+    // face. CUBE_EXCESS(p, c): what texel p has over its surroundings, c the texel. Its surroundings: of the pairs of
+    // texels beside it, one and two texels to the left and right, above and below, the pair whose brighter one is the
+    // darkest. Over a.x times that (its brightest channel) + a.y the texel goes over to the pair's colour, all of it at
+    // twice that: a light one or two texels across (the glow along a tower's sides, much thinner than a texel) goes,
+    // the sky, wider lights and everything else stay. cube_haze_x.frag: that excess blurred left and right (a Gaussian
+    // of a.z texels, the face's own texels: none from past its edges). cube_haze_y.frag: t0 that, blurred up and down
+    // (a.x), mixed into t1, the face's blur so far, by a.y (1: replaced). cube_thin.frag: the texel without its excess
+    // + a.z times t1, the blur.
+    if (!strcmp(name, "cube_haze_x.frag") || !strcmp(name, "cube_thin.frag")) {
+        *stage = STAGE_FRAGMENT;
+#define CUBE_EXCESS                                                                                             \
+    "#version 450\n"                                                                                            \
+    "layout(set = 0, binding = 0) uniform sampler2D t0;\n"                                                      \
+    "layout(set = 0, binding = 1) uniform sampler2D t1;\n"                                                      \
+    "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"                                                 \
+    "layout(location = 0) out vec4 o;\n"                                                                        \
+    "float m3(vec3 c) { return max(c.r, max(c.g, c.b)); }\n"                                                    \
+    "vec3 tx(ivec2 p) { return min(texelFetch(t0, clamp(p, ivec2(0), textureSize(t0, 0) - 1), 0).rgb, vec3(65000.0)); }\n" \
+    "vec3 excess(ivec2 p, out vec3 c) {\n"                                                                      \
+    "  c = tx(p);\n"                                                                                            \
+    "  vec3 s[8] = vec3[8](tx(p - ivec2(1, 0)), tx(p + ivec2(1, 0)), tx(p - ivec2(0, 1)), tx(p + ivec2(0, 1)),\n" \
+    "                      tx(p - ivec2(2, 0)), tx(p + ivec2(2, 0)), tx(p - ivec2(0, 2)), tx(p + ivec2(0, 2)));\n" \
+    "  float ref = 3.0e38; vec3 bg = c;\n"                                                                      \
+    "  for (int i = 0; i < 8; i += 2) {\n"                                                                      \
+    "    float m = max(m3(s[i]), m3(s[i + 1]));\n"                                                              \
+    "    if (m < ref) { ref = m; bg = 0.5 * (s[i] + s[i + 1]); }\n"                                             \
+    "  }\n"                                                                                                     \
+    "  float th = pc.a.x * ref + pc.a.y;\n"                                                                     \
+    "  return clamp((m3(c) - th) / th, 0.0, 1.0) * (c - min(bg, c));\n"                                         \
+    "}\n"
+        if (!strcmp(name, "cube_thin.frag"))
+            return CUBE_EXCESS "void main() {\n"
+                               "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+                               "  vec3 c, e = excess(p, c);\n"
+                               "  o = vec4(c - e + pc.a.z * texelFetch(t1, p, 0).rgb, 1.0);\n"
+                               "}\n";
+        return CUBE_EXCESS "void main() {\n"
+                           "  ivec2 p = ivec2(gl_FragCoord.xy), n = textureSize(t0, 0);\n"
+                           "  float k = -0.5 / (pc.a.z * pc.a.z), ws = 0.0;\n"
+                           "  vec3 s = vec3(0.0), c;\n"
+                           "  for (int d = -7; d <= 7; d++) {\n"
+                           "    float w = exp(k * float(d * d));\n"
+                           "    ws += w;\n"
+                           "    if (p.x + d >= 0 && p.x + d < n.x) s += w * excess(p + ivec2(d, 0), c);\n"
+                           "  }\n"
+                           "  o = vec4(s / ws, 1.0);\n"
+                           "}\n";
+#undef CUBE_EXCESS
+    }
+    if (!strcmp(name, "cube_haze_y.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy), n = textureSize(t0, 0);\n"
+               "  float k = -0.5 / (pc.a.x * pc.a.x), ws = 0.0;\n"
+               "  vec3 s = vec3(0.0);\n"
+               "  for (int d = -7; d <= 7; d++) {\n"
+               "    float w = exp(k * float(d * d));\n"
+               "    ws += w;\n"
+               "    if (p.y + d >= 0 && p.y + d < n.y) s += w * texelFetch(t0, p + ivec2(0, d), 0).rgb;\n"
+               "  }\n"
+               "  s /= ws;\n"
+               "  o = vec4(pc.a.y >= 1.0 ? s : mix(min(texelFetch(t1, p, 0).rgb, vec3(65000.0)), s, pc.a.y), 1.0);\n"
                "}\n";
     }
     // Colour grading of the 3D scene (Video > Colour; exec.c scene_post, runtime/color_grade.h). The scene holds
@@ -1555,6 +1740,93 @@ static const char *builtin_src(const char *name, int *stage) {
                "  bool inbox = all(greaterThanEqual(uv, pc.box.xy)) && all(lessThanEqual(uv, pc.box.zw));\n"
                "  if (inbox && z >= pc.lk.x && z <= pc.lk.y) o = pc.lk.zw;\n"
                "  if (pc.b.w > 1.5) o = vec2(inbox ? 1.0 : 0.0, inbox && z >= pc.lk.x && z <= pc.lk.y ? 1.0 : 0.0);  // (debug)\n"
+               "}\n";
+    }
+    if (!strcmp(name, "gtao.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D depth_tex;\n"
+               "layout(push_constant) uniform P { mat4 inv_proj; vec4 dims; vec4 params; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "vec3 vpos(vec2 uv) {\n"
+               "  ivec2 px = clamp(ivec2(uv * pc.dims.xy), ivec2(0), ivec2(pc.dims.xy) - 1);\n"
+               "  float z = texelFetch(depth_tex, px, 0).r;\n"
+               "  vec2 cuv = (vec2(px) + 0.5) / pc.dims.xy;\n"
+               "  float nz = pc.dims.w > 0.5 ? z * 2.0 - 1.0 : z;\n"
+               "  vec4 c = pc.inv_proj * vec4(cuv.x * 2.0 - 1.0, (cuv.y * 2.0 - 1.0) * pc.dims.z, nz, 1.0);\n"
+               "  return c.xyz / (sign(c.w == 0.0 ? 1.0 : c.w) * max(abs(c.w), 1e-6));\n"
+               "}\n"
+               "void main() {\n"
+               "  vec2 px = 1.0 / pc.dims.xy;\n"
+               "  vec2 uv = gl_FragCoord.xy * px;\n"
+               "  float dc = texelFetch(depth_tex, ivec2(gl_FragCoord.xy), 0).r;\n"
+               "  if (dc >= 0.9999) { o = vec4(1.0); return; }\n"
+               "  vec3 P = vpos(uv);\n"
+               "  float dist = abs(P.z);\n"
+               "  if (dist > pc.params.y * 0.9 || dist > 140.0) { o = vec4(1.0); return; }\n"
+               "  vec3 Pr = vpos(uv + vec2(px.x, 0.0)), Pl = vpos(uv - vec2(px.x, 0.0));\n"
+               "  vec3 Pd = vpos(uv + vec2(0.0, px.y)), Pu = vpos(uv - vec2(0.0, px.y));\n"
+               "  vec3 dPdx = abs(Pr.z - P.z) < abs(P.z - Pl.z) ? (Pr - P) : (P - Pl);\n"
+               "  vec3 dPdy = abs(Pd.z - P.z) < abs(P.z - Pu.z) ? (Pd - P) : (P - Pu);\n"
+               "  vec3 N = normalize(cross(dPdx, dPdy));\n"
+               "  if (dot(N, -P) < 0.0) N = -N;\n"
+               "  float tan_half = max(abs(pc.inv_proj[1][1]), 0.1);\n"
+               "  float R = pc.params.z;\n"
+               "  float uv_r = clamp(0.5 * R / max(dist * tan_half, 0.05), 3.0 * px.y, 48.0 * px.y);\n"
+               "  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n"
+               "  float occ = 0.0;\n"
+               "  for (int d = 0; d < 4; d++) {\n"
+               "    float a = (float(d) + ign) * 0.78539816;\n"
+               "    vec2 dir = vec2(cos(a), sin(a)) * vec2(pc.dims.y * px.x, 1.0);\n"
+               "    float hpos = 0.0, hneg = 0.0;\n"
+               "    for (int s = 1; s <= 3; s++) {\n"
+               "      vec2 off = dir * (uv_r * (float(s) + ign * 0.35) / 3.35);\n"
+               "      vec3 vp = vpos(uv + off) - P;\n"
+               "      float lp = dot(vp, vp);\n"
+               "      float wp = clamp(1.0 - sqrt(lp) / (R * 2.2), 0.0, 1.0);\n"
+               "      hpos = max(hpos, clamp(dot(vp * inversesqrt(max(lp, 1e-6)), N) - 0.05, 0.0, 1.0) * wp);\n"
+               "      vec3 vn = vpos(uv - off) - P;\n"
+               "      float ln = dot(vn, vn);\n"
+               "      float wn = clamp(1.0 - sqrt(ln) / (R * 2.2), 0.0, 1.0);\n"
+               "      hneg = max(hneg, clamp(dot(vn * inversesqrt(max(ln, 1e-6)), N) - 0.05, 0.0, 1.0) * wn);\n"
+               "    }\n"
+               "    occ += 0.5 * (hpos + hneg);\n"
+               "  }\n"
+               "  float ao = clamp(1.0 - (occ * 0.25) * pc.params.w, 0.25, 1.0);\n"
+               "  ao = mix(ao, 1.0, smoothstep(60.0, 140.0, dist));\n"
+               "  o = vec4(ao, ao, ao, 1.0);\n"
+               "}\n";
+    }
+    if (!strcmp(name, "gtao_apply.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D scene_tex;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D ao_tex;\n"
+               "layout(set = 0, binding = 2) uniform sampler2D depth_tex;\n"
+               "layout(push_constant) uniform P { vec4 dims; vec4 params; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+               "  vec4 col = texelFetch(scene_tex, p, 0);\n"
+               "  float zc = texelFetch(depth_tex, p, 0).r;\n"
+               "  if (zc >= 0.9999) { o = col; return; }\n"
+               "  float sum = 0.0, wsum = 0.0;\n"
+               "  ivec2 lim = ivec2(pc.dims.xy) - 1;\n"
+               "  float inv_d = 1.0 / max(1.0 - zc, 1e-4);\n"
+               "  for (int y = -2; y <= 2; y++) {\n"
+               "    for (int x = -2; x <= 2; x++) {\n"
+               "      ivec2 sp = clamp(p + ivec2(x, y), ivec2(0), lim);\n"
+               "      float zs = texelFetch(depth_tex, sp, 0).r;\n"
+               "      float dz = (zc - zs) * inv_d;\n"
+               "      float w = exp(-dz * dz * pc.params.y) * exp(-0.12 * float(x * x + y * y));\n"
+               "      sum += texelFetch(ao_tex, sp, 0).r * w;\n"
+               "      wsum += w;\n"
+               "    }\n"
+               "  }\n"
+               "  float ao = wsum > 0.0 ? sum / wsum : 1.0;\n"
+               "  float luma = dot(max(col.rgb, 0.0), vec3(0.2126, 0.7152, 0.0722));\n"
+               "  float k = clamp(pc.params.x / (1.0 + luma * 0.8), 0.0, 1.0);\n"
+               "  o = vec4(col.rgb * mix(1.0, ao, k), col.a);\n"
                "}\n";
     }
     if (!strcmp(name, "clear.vert")) {

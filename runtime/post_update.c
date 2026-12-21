@@ -132,8 +132,8 @@ bool post_update_shipped(void) {
 }
 
 bool post_update_pending(const char *version) {
-    if (!post_update_shipped() || !file_there("extracted/exefs/main")) return false;
     char p[1100], last[80] = "";
+    if (!post_update_shipped() || !rt_game_path("exefs/main", p, sizeof p) || !file_there(p)) return false;
     cache_file(p, sizeof p, "last-version.txt");
     return !read_line(p, last, sizeof last) || strcmp(last, version) != 0;
 }
@@ -217,8 +217,11 @@ void post_update_reset_shaders(const char *version) {
     if (read_line(p, done, sizeof done) && !strcmp(done, version)) return;  // (an update cut off after this: keep what's made)
     // Only what is derived from the shaders. Not vk_shader_keys.list or vk_pipelines.list: those record what this
     // player's game has drawn, are what the precompilation works from, and nothing can make them again but playing.
+    // And precompile.c's count of setups a driver stopped in a row: at three it leaves the pipelines out for good, and
+    // this version may be the one that gets through (#1502).
     static const char *const dirs[] = {"xlate", "spirv"};
-    static const char *const files[] = {"vk_pipelines.bin", "vk_precompiled.bin", "precompiled.txt"};
+    static const char *const files[] = {"vk_pipelines.bin", "vk_precompiled.bin", "precompiled.txt",
+                                        "vk_precompile_crashes.txt"};
     char q[1100];
     for (size_t i = 0; i < sizeof dirs / sizeof *dirs; i++) {
         cache_file(q, sizeof q, dirs[i]);
@@ -422,6 +425,10 @@ static void launcher_find(void) {
     if (cut && cut > up && cut[-1] != ':') *cut = 0;  // (none above a drive's or the disk's top)
     else up[0] = 0;
     g_launcher = uc_launcher_installed(dir, up, launcher_file, getenv("RECOMPLAUNCHER"));
+    if (g_launcher && !uc_launcher_updates(g_launcher, rt_version())) {
+        fprintf(stderr, "[update] installed by %s, which doesn't offer newer nightly builds: checking for them here\n", g_launcher);
+        g_launcher = NULL;
+    }
     if (g_launcher) fprintf(stderr, "[update] installed by %s, which updates it: no update checks of its own\n", g_launcher);
 }
 

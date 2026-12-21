@@ -416,8 +416,9 @@ Pendiente:
      asignaciones del mando no son las de fábrica. Formas trazadas con SDF; rótulos en Fira Sans (OFL, ya incluida).
      Ajuste `button_icons` (Controles > Iconos de botones: Automático, Teclado, Xbox, PlayStation, Nintendo);
      Automático sigue al último dispositivo usado (tecla, botón o giro del ratón, o botón / stick del mando) y la
-     hoja se vuelve a subir al cambiar (`glyphs_generation`). `SAVAGEWIND_GLYPH_DUMP=1` guarda cada hoja subida en
-     `build/glyph_sheet_<n>.pgm`.
+     hoja se vuelve a subir al cambiar (`glyphs_generation`); Teclado o un mando elegido se quedan siempre, se use lo
+     que se use (el trackpad del Steam Deck llega como ratón, #1770). `SAVAGEWIND_GLYPH_DUMP=1` guarda cada hoja
+     subida en `build/glyph_sheet_<n>.pgm`.
      Pendiente (2026-10-22, visto por el usuario jugando con teclado y ratón): el aviso de acción del HUD (el rombo
      de cuatro botones con "A Take" al recoger un objeto) sigue mostrando los botones de Switch. Ese rombo no sale de
      `External_00.bffnt`: lo más probable es que sea una imagen del layout del HUD (bflim), que `glyphs.c` no cubre.
@@ -777,7 +778,11 @@ Pendiente:
        cincuentava parte de lo que se dio de más o de menos frente al tiempo real, y como mucho un 3 % distinto del
        paso anterior: el juego lee algunos deltas con un frame de retraso y un paso que salta entre frames separa la
        cámara de Link (en la segunda prueba de juego, visto de lado, Link parecía retroceder en su sitio cuando el
-       paso alternaba entre el periodo exacto y el medido). Así el tiempo del juego sigue al real. Un paso es 1/20 s como mucho (razón 1,5, la más larga de la consola): un tirón se
+       paso alternaba entre el periodo exacto y el medido). Con un ritmo duradero bajo ~43 FPS (intervalo 2 o 3) cada
+       frame cuenta doble en la media y en lo que se debe, para que los dos tarden lo mismo en segundos que a 60: a 30
+       necesitaban más de un segundo, y un límite de 30 que perdía frames iba lento y luego rápido durante segundos
+       (#1764); allí un tirón tampoco entra en la media más allá de 1,5 veces ella. Así el tiempo del juego sigue al real.
+       Un paso es 1/20 s como mucho (razón 1,5, la más larga de la consola): un tirón se
        recupera después, pero si se deben más de 0,25 s el juego se ralentiza, como en la consola, en vez de dar pasos
        que rompen la física. Con intervalo fijo pedido por el juego (cargas de escenario), 1 como mucho. El intervalo
        entero (las ramas de 60 del juego con 1) sigue la media de unos 20 frames con histéresis: 1 por encima de
@@ -1365,6 +1370,16 @@ Pendiente:
        los estandartes desde 1,75x (1,75 x2, 2 x2, 2,25, 4) y estaban con 1, 1,5 x2 y 1,6 x2; la carga se caía desde 2,5x
        (llamada nula desde `0x7001405cd8` o acceso a 0: 2,5 en Gerudo, 3 en el Bosque Kolog y Gerudo, 4 en Kakariko,
        Hateno y Gerudo; 2,25 cargó en los seis sitios).
+       Lo que se pierde por densidad (#1556): el MassRenderer (modelos colocados sin actor) toma los 3400 primeros de la
+       lista 0 del gestor de colocación (orden de celda, 4096 como mucho; la de los hechos como actor, 1500) y el resto
+       no se dibuja. `rt_placement_cap` les da el doble (`placement_*`, `0x700153db7c`...). A 1,75x en la torre de
+       Lanayru faltaban 549 objetos (rocas, las costillas del gigante); a 1,15x el máximo en 42 sitios fue 3401.
+       Hoy: `medium` ("High" en el menú) 1,15, criaturas 1,3; `high` ("Savage" en el menú y en los preajustes Savage y
+       Savage RT) 1,5 en actores, criaturas y modelos lejanos. Lo propio de menos de 2000 m llega a 1000 m como mucho
+       (`NEAR_MAX`). Las pérdidas cercanas de antes a 1,2-1,5x (#1311, #1395) eran esas listas llenas (puente
+       Orni a 1,5x: 4558 objetos recién cargada la partida, 2628 después). La reserva de
+       objetos colocados de una mazmorra (4096; la del mundo, 80600) también va al doble (`placement_pool_size`): en la
+       Prueba final, que carga además los modelos lejanos de Hyrule, usa 3553 a 1,15x y se llenaba a 1,5x (#1362).
      - Hierba (`grass_range` `0x70013ad8b0`, `grass_fade_blades` `0x70013a85d0`, `grass_fade_quads`
        `0x70013baa5c`): cada capa (briznas: celdas de 3 m en una rejilla de 47, +-69 m; quads cruzados: 10 m, 59 celdas,
        +-290 m) hace hierba en las celdas de una región delante de la cámara, las lista de la más cercana a la más
@@ -1478,7 +1493,8 @@ Pendiente:
      del sistema (Leelawadee UI, Tahoma). ImGui no posiciona marcas combinantes con GPOS: las vocales y tonos de
      Noto Sans Thai tienen avance 0 y caen sobre la letra anterior, que se lee bien en los tamaños del menú.
      Dentro del juego, las páginas de Opciones se dibujan con la fuente tailandesa del propio juego.
-     El hebreo (`he`) no es un idioma de texto del juego: solo `SAVAGEWIND_MENU_LANG=he` lo elige. Se escribe de
+     El hebreo (`he`) no es un idioma de texto del juego: con `Text` en `Auto` sigue el idioma del sistema
+     (`language_menu_code`), o se fuerza con `SAVAGEWIND_MENU_LANG=he`. Se escribe de
      derecha a izquierda: sus textos están en orden lógico (el de lectura) y cada línea se dibuja en orden visual,
      con un subconjunto del algoritmo bidireccional de Unicode (`ui_visual_order` / `visual_line` en `i18n.mm`:
      los tramos latinos y los números conservan su orden, el resto se invierte y los paréntesis se reflejan).
@@ -1487,7 +1503,8 @@ Pendiente:
      disposición de los menús no se refleja. Las páginas de Opciones del juego reciben cada línea ya reordenada
      (`put_text`) y necesitan una fuente del juego con hebreo. Fuente: Noto Sans Hebrew Medium (OFL,
      `third_party/fonts/NotoSansHebrew`), y si falta, la del sistema (Segoe UI, Arial).
-     El turco (`tr`) tampoco es un idioma de texto del juego: solo `SAVAGEWIND_MENU_LANG=tr` lo elige (los glifos
+     El turco (`tr`) tampoco es un idioma de texto del juego: con `Text` en `Auto` sigue el idioma del sistema
+     (`language_menu_code`), o se fuerza con `SAVAGEWIND_MENU_LANG=tr` (los glifos
      de Latin Extended-A y las mayúsculas `i` -> `İ`, `ı` -> `I` ya vienen en Fira Sans e `i18n.mm`).
    - Ajustes dentro del juego (2026-10-18): la pantalla Ajustes del propio juego (pausa > Sistema > Ajustes, u
      Opciones en el menú del título) lleva las páginas de Savage Wind y sustituye al overlay en el juego (F1, Esc y el
@@ -1685,9 +1702,9 @@ integrada Intel cuya memoria compartida no llega a 6144 MiB (no cabe el heap ent
 desactiva en las demás (#596, #619 y #695: las Intel con memoria de sobra fallaban en el código del juego con el
 heap sparse); el cambio se aplica al reiniciar. `SAVAGEWIND_VK_SPARSE_HEAP=1` fuerza
 la activación y cualquier otro valor explícito la desactiva. En GPUs compatibles, conserva el espacio de direcciones
-completo del heap y crea un buffer Vulkan sparse virtual de hasta 3328 MiB. Las páginas confirmadas del heap se
-exponen por ventanas de 1 MiB (alineación sparse de 64 KiB), mediante importación de la memoria host ya existente y
-enlaces sparse; no se copian las páginas a un pool de VRAM separado. En una Intel UHD, la memoria de GPU es memoria
+completo del heap y crea un buffer Vulkan sparse virtual de hasta 3328 MiB. Las partes del heap que la GPU usa en su
+sitio se exponen por ventanas de 2 MiB (alineación sparse de 64 KiB), mediante importación de la memoria host ya
+existente y enlaces sparse; no se copian las páginas a un pool de VRAM separado. En una Intel UHD, la memoria de GPU es memoria
 del sistema compartida. El tamaño virtual del buffer y los bytes enlazados no significan que exista esa cantidad de
 VRAM dedicada ni que el contador de memoria compartida de Windows aumente en la misma cantidad.
 
@@ -1697,11 +1714,19 @@ sus páginas se confirmen al usarse; sin esa selección temprana, el modo `auto`
 saber que la GPU era Intel integrada. Desde la pantalla de inicio, la ventana y Vulkan ya se inicializan antes de
 iniciar el juego.
 
-Las ventanas enlazadas quedan enlazadas hasta limpiar el backend: no hay política de desalojo ni recarga de páginas
-en este mecanismo. Solo se omite la validación de rango del sistema operativo cuando la tabla confirma que todas las
-ventanas del rango están enlazadas; los rangos no confirmados siguen el camino de compromiso y validación normal.
-Esta ruta evita repetir consultas caras de memoria sin cambiar el tamaño del heap ni asumir que cualquier rango es
-seguro.
+Una ventana se importa la primera vez que la GPU la necesita: vértices e índices leídos en su sitio, constantes que
+escribió un shader y los buffers de almacenamiento de los shaders con memoria global (los punteros de las tablas de c0).
+Se enlaza antes del envío de esa lista. Hasta la 0.7.1 se importaba todo lo que el juego hubiera tocado (texturas,
+archivos y sonido incluidos) y no se soltaba nunca: 2106 MiB de los 3937 que una Iris Xe con 8 GB de RAM comparte con
+Windows, y al cuarto de hora Windows retiraba la GPU (#1644). Con la memoria de vídeo por encima del 85 % del presupuesto
+se sueltan primero las ventanas sin usar en 600 frames (`vk_gmem_sparse_trim`), antes que ninguna textura, y se vuelven a
+importar al usarse. Si una importación falla, los vértices, índices y constantes de esa lista se copian.
+
+El heap entero, en los demás PC con Windows, se importa en `SetHeapSize` (`backend_heap_committed`), con la memoria
+confirmada y antes de que el juego tenga su dirección: nadie puede estar escribiendo en él, y la importación no pierde
+nada: en Windows, una importación pierde lo que otro hilo escribe en el primer byte de una página en ese momento
+(1094 de 2000 importaciones en un programa de prueba, RTX 3060). Hasta la 0.7.1 era en el primer dibujo, con los hilos del juego ya en marcha. Si falla, se intenta otra
+vez en el primer dibujo, como antes.
 
 La prioridad Vulkan de memoria es independiente del heap sparse y está desactivada por defecto. Para probar la
 política de prioridad del driver en imágenes y en el heap denso importado, iniciar con
@@ -1945,14 +1970,17 @@ memory are 64-byte aligned (they were 4: clang's aligned SSE stores faulted).
   in the wind, water, particles) gets the vector of a still object at its place, and the interpolation's optical flow
   has to find the rest. Link gets his own: the camera orbits him, so on screen he stays where he is while the camera's
   vectors took him along with the world behind him, and players saw a smear around him whenever the camera turned
-  sideways onto him (not from behind). His position (uking::act::PlayerInfo +0x88, read with the camera's buffer)
-  gives a box around him, his feet + 0.1 to 1.9 m and 0.7 m to each side, projected to the screen and to a depth
-  range; the pixels inside both (him, and a strip of ground at his feet) take the motion of his centre on screen
-  between the two frames. His limbs and what he holds are still the optical flow's. `SAVAGEWIND_FG_MV_DEBUG=1` paints
-  the box (red) and the pixels taken as him (yellow) into the motion vectors (dump them with
-  `SAVAGEWIND_FG_INPUTS_AT=<n>`); `SAVAGEWIND_FG_NO_LINK=1` leaves him out. That is the default again.
-  `SAVAGEWIND_FG_OBJECT_VECTORS=1` makes the per-object motion vectors too (`mvec.c`, from PR #194: every scene draw
-  matched with the previous frame's and run again on its inputs, jitter taken out), and frame generation takes them
+  sideways onto him (not from behind). His position (uking::act::PlayerInfo +0x88, taken when the game submits the
+  frame's command list, `objects.c` `nvn_exec_link`: read while the list was translated, it was mostly the next
+  frame's, as the game moves him once the render thread has presented, and the box moved by 0 or two steps, Link
+  stepping forward and back in the generated frames) gives a box around him, his feet + 0.1 to 1.9 m and 0.7 m to
+  each side, projected to the screen and to a depth range; the pixels inside both (him, and a strip of ground at his
+  feet) take the motion of his centre on screen between the two frames. His limbs and what he holds are still the
+  optical flow's. `SAVAGEWIND_FG_MV_DEBUG=1` paints the box (red) and the pixels taken as him (yellow) into the motion
+  vectors (dump them with `SAVAGEWIND_FG_INPUTS_AT=<n>`); `SAVAGEWIND_FG_NO_LINK=1` leaves him out. That is the
+  default again. `SAVAGEWIND_FG_OBJECT_VECTORS=1` makes the per-object motion vectors too (`mvec.c`, from PR #194:
+  every scene draw matched with the previous frame's and run again on its inputs, jitter taken out), and frame
+  generation takes them
   when they are this frame's and at the depth's size (their .xy are clip-space NDC differences: FSR's motion vector
   scale (-w / 2, h / 2), as for the FSR 3 upscaler). Link running, enemies and animals then interpolate without the
   double image, but on grass and trees some draws match the wrong draw of the previous frame and get motion they
@@ -2107,6 +2135,76 @@ Quality, PR #111), frame rate 60: 30 drawn + 30 generated; Riverside Stable, tur
   a real display. On a PC where the NVIDIA app's DLSS override is on, NGX loads the app's DLL
   (`C:\ProgramData\NVIDIA\NGX\models\dlssg`) instead of the one next to the game.
 
+## NVIDIA Reflex
+
+Video > NVIDIA Reflex (`reflex = 0|1|2`: Off, On, On + Boost; Off by default) is NVIDIA's low latency mode, through the
+Vulkan extension `VK_NV_low_latency2`, written from the Vulkan specification (`runtime/nvn/vulkan/reflex.c`; nothing of
+NVIDIA's SDK). The row is greyed where the driver has no such extension (AMD, Intel, macOS, old NVIDIA drivers).
+
+**Where the sleep sits.** The game's render thread presents (`nvnQueuePresentTexture`) and only then lets the next
+frame begin; the frame's command lists are translated on the queue thread, submitted by the recorder and drawn while
+the game goes on. Without Reflex a frame made early waits in `present_pace` for its turn on the frame rate's grid,
+after the game made it, and with the GPU the slower side frames wait in that line. With Reflex on, the present is
+queued at once and the render thread calls the driver's sleep (`vkLatencySleepNV`) right after it, before the next
+frame starts: the driver holds the frame's start until it reaches a free GPU, and no sooner than its minimum interval
+after the last one, which is `framepace_period_ns()` (the drawn frame's: the menus, the 30 fps cap and frame
+generation's 1 / (n + 1) are followed as the pacer follows them). `present_pace` keeps its grid for the game's clock
+(`framepace_presented`) without waiting: a present within a period of the grid steps the clock by the period, as
+before; one further off starts the grid again. On + Boost also sets `lowLatencyBoost` (the GPU's clocks kept up).
+
+**Frames and markers.** Each frame the game draws gets an id (a multiple of 8) at its start. It goes with the frame's
+command lists and present through the submission queue (`objects.c` `QOp.frame`), on its submissions
+(`VkLatencySubmissionPresentIdNV`, `record.c`) and its present (`VkPresentIdKHR`, `device.c` `queue_present`), and the
+markers name it: simulation start and end on the render thread, render submit start and end on the queue thread,
+present start and end where it is presented. Frame generation's frames are presented without one. With
+`SAVAGEWIND_LOG_PRESENT` every present gets an id from the same increasing sequence (the gap of 8 leaves room), and
+the timing's waiter waits for the ids given. The swapchain is made with `VkSwapchainLatencyCreateInfoNV` while Reflex
+or its reports are on, and made again when that changes; the sleep mode is set again on every new swapchain and when
+the mode or the interval changes.
+
+**Off.** No call to the extension, and nothing chained to the swapchain, the submissions or the presents; the log
+says `[reflex] off` (or `not available`). The device enables the extension, with `VK_KHR_present_id`, wherever the
+driver has it, so the row can be switched in game; unused, it does nothing.
+
+**Tests.** `SAVAGEWIND_REFLEX=0|1|2` overrides the setting; the control endpoint's `set reflex off|on|boost` changes
+it live. `SAVAGEWIND_REFLEX_STATS=<frames>`: the markers and the driver's reports (`vkGetLatencyTimingsNV`) with Reflex
+off too, and every <frames> drawn frames a `[reflex]` line: frames reported, how many with all six markers, the mean
+and 99th percentile of simulation start to present end and to the end of the frame's GPU work.
+
+**Measured** (2026-12-02, RTX 4080 SUPER, driver 616.92, Windows 11, borderless 3840x2160 at 60 Hz, VSync Fast, DLSS
+Quality; Kakariko Village, Link standing, the camera still; two runs of 60 s per case, off and on alternated; latency
+from the driver's reports, `SAVAGEWIND_REFLEX_STATS=120` in both; the frame columns from `frametrace`):
+
+| Case | Reflex | fps | 1 % low | frames over 25 ms | p99 | simulation start to GPU end, mean (p99) |
+|---|---|---|---|---|---|---|
+| frame rate 60 | Off | 59.9 | 58.5 | 3 | 17.1 ms | 33.6 ms (34.0) |
+| | On | 60.0 | 54.9 | 2 | 18.2 ms | 26.0 ms (27.4) |
+| no limit (~186 fps, the CPU's limit) | Off | 185.9 | 137.5 | 11 | 7.3 ms | 18.5 ms (20.6) |
+| | On | 187.0 | 144.2 | 11 | 6.9 ms | 17.8 ms (20.3) |
+| no limit, upscaler Off, render scale 200 % (GPU 97 %) | Off | 106.5 | 94.7 | 5 | 10.6 ms | 37.3 ms (37.9) |
+| | On | 105.7 | 88.3 | 9 | 11.3 ms | 23.4 ms (24.1) |
+| DLSS frame generation 2x, 120 (60 drawn) | Off | 60.0 | 58.6 | 2 | 17.1 ms | 35.8 ms (36.2) |
+| | On | 60.0 | 55.1 | 4 | 18.2 ms | 31.1 ms (35.8) |
+
+Reflex takes 7.6 ms off at 60, 13.9 ms when the GPU is the limit and 4.7 ms with frame generation (the drawn frames'
+latency), and next to nothing when the CPU is the limit. The cost is in the evenness: in those three cases the 1 % low
+and 99th percentile frame times are 0.7 to 1.3 ms longer (the frame's start follows the driver's sleep, no longer the
+pacer's grid). In fps that is 3.5 to 6.4 off the 1 % low at these rates, and more at high frame rates, where 1 ms is a
+larger share of a frame (17.5 fps at ~180 fps, GPU-limited, on the final build below). So it stays off by default.
+Video memory is the same.
+
+The table is from the build before the last code change, which only made the Reflex calls take the swapchain's lock
+(the validation layer's threading check). The final build gave the same picture, at 2560x1440 (latency mean; 1 % low;
+p99 frame time; Off -> On): at 60, 33.6 -> 26.2 ms; 58.3 -> 54.3 fps; 17.2 -> 18.4 ms. GPU-limited (upscaler Off,
+render scale 200 %, ~182 fps): 21.6 -> 15.7 ms; 146.1 -> 128.6 fps; 6.8 -> 7.8 ms; frames over 25 ms 5 -> 9. With frame
+generation: 35.9 -> 31.4 ms; 58.7 -> 54.6 fps; 17.0 -> 18.3 ms. CPU-limited (~187 fps): 17.2 -> 17.2 ms; 140.6 -> 140.8
+fps; 7.1 -> 7.1 ms.
+
+Frame rate 30, 60, 90 and 120 with Reflex on (final build): `frames 10` 30.00, 59.98, 90.00, 119.97; the game's clock
+ran 0.9995 to 1.0013 game hours a minute with it on and 0.9995 to 1.0005 off (the clock unfrozen for 50 s at each
+rate). All frames reported had their six markers (99 % of the frames drawn: the last of each report is still in
+flight).
+
 ## Colour grading (Options > Colour)
 
 Options > Colour (the game's own Options screen; also the F1 menu's Video tab, section Colour) grades the 3D image:
@@ -2152,6 +2250,45 @@ one view with `SAVAGEWIND_WINDOW_SHOT_AT`. Checked hidden: neutral, each preset,
 1707 x 960 -> 2560 x 1440), with FSR 3 frame generation (generated and real frames graded alike) and with HDR10 on
 (hidden runs on the test PC are HDR10; the shots are the SDR image before the HDR pass, so the PQ output itself was
 not looked at on a display).
+
+## Sun contact shadows (Video > Advanced)
+
+Video > Advanced > Sun contact shadows (ini `contact_shadows`, percent strength 0-100, the row offers Off, 50 % and
+100 %; default 0, off) adds the small sun shadows where things touch, which the sun's shadow cascades (896 texels
+across tens of metres) are too coarse for: under Link's feet and gear, between stones, under props. It is the
+screen-space step of [research/ray-tracing.md](research/ray-tracing.md) ("Fase 0.5"): no ray tracing hardware, any
+GPU. With Ray-traced shadows on it works the same, on top of the traced mask (whose 50 cm + 1 % start,
+`SAVAGEWIND_RT_TMIN`, gives up the shortest contact shadows). Applied live; no quality preset changes it.
+
+**Where.** `runtime/nvn/vulkan/contact.c`, called from `exec.c` before each draw's pass begins (`contact_draw`) and
+before dispatches and copies (`contact_flush`). From the bound targets it notes, each frame, the G-buffer (6 colour
+targets at the scene's size, the first RGBA8, the sixth the B10G11R11 light buffer, over a D32F depth), then the first
+pass at half that size with 6 targets whose sixth is RGBA8: the sun shadow mask, red = the sun's visibility (1 in the
+sun, 0 in the cascades' shadow and under cover), and then the lighting composite (the light buffer as the only target,
+over a depth of its size). At the first draw after the composite, a full-screen draw blends `dst * k` into the light
+buffer, so fog, water, effects, the sky and the post-processing come after it untouched. Nothing runs at 0: no pass is
+recorded and no pipeline is made.
+
+**The march.** Each pixel within 80 m that the mask calls sunlit and whose surface (normal from the depth) faces the
+sun steps 16 times toward the sun (0.6 m at 10 m, from 0.24 m up close to 1.8 m far off, an interleaved-gradient-noise
+start) through the depth, linearized with the camera block's own depth terms. It is in a contact shadow when the ray
+stays 2 cm + 0.2 % to 10 cm + 0.6 % of the distance behind what the depth holds there for 8 cm and two steps at least;
+a nearer start shadows more, the strength scales it, it fades out from 40 to 80 m and takes at most 60 % of the colour.
+Grass: blades are in the scene's depth, so a blade pixel (neighbours about 1.5 cm away on one axis both well behind
+it) is not darkened, and the 8 cm rule keeps a blade from shadowing the blades behind it (with two steps alone, 3 cm
+near the camera, the tall grass of the fields got dark strokes: about 6 % of a grass view's pixels in debug view 1,
+2.5 % with the 8 cm rule).
+
+**Camera.** The composite's fragment constant buffer c3 (0x920 bytes, the scene camera's block): the projection's x and
+y scales (rows 7.x, 8.y), its depth terms (row 9.zw: clip z = A z + B, clip w = -z), near and far (row 14.xy; the game
+moves the near plane, from 0.1 to 1 in the test runs), and row 44.xyz, the first sun cascade's depth axis in view
+space, whose negation points toward the sun. The cascades bind a block of that size too; only a far plane past 10001 is
+the world camera's. The startup log has one `[contact]` line with the scene, depth and mask sizes and formats, the sun
+direction and the near and far planes; a composite without that block is logged once and skipped.
+
+**Debug.** `SAVAGEWIND_CONTACT_DEBUG` (read at the start): 1 the shadow factor in grey, 2 the sun mask's visibility, 3
+the distance (white from 40 m), written into the light buffer instead of the picture (so fog and the post-processing
+still come over them).
 
 ## Audio
 

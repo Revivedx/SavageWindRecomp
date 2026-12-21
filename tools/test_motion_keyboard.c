@@ -12,6 +12,8 @@ bool pc_gyro_keyboard_active(void) { return in_apparatus; }
 bool settings_handheld(void) { return false; }  // (runtime/settings.c: a desktop, no handheld sensors)
 bool input_pad_focused(void) { return true; }  // (runtime/hle/input.c)
 bool input_pad_sensor_only(SDL_Gamepad *p) { return motion_pad_sensor_only(p); }  // (runtime/hle/input.c)
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 
 static void fresh(void) {
@@ -206,10 +208,12 @@ static void dualstick_turns(void) {
             for (int b = 0; b < 3; b++) assert(fabs(target[a][b] - expected[a][b]) < 1e-5);
         update(clock_ns += 16000000);
     }
-    // Inversion flips the stick's tilt and turn once (not twice), sensitivity scales it once
+    // Their own inversion and speed (#1383) apply once, motion aiming's don't
     fresh();
-    g_settings.motion_invert = MOTION_INVERT_UD | MOTION_INVERT_LR;
-    g_settings.motion_sens = 2;
+    g_settings.motion_invert = MOTION_INVERT_LR;
+    g_settings.motion_sens = 3;
+    g_settings.shrine_stick_invert = MOTION_INVERT_UD | MOTION_INVERT_LR;
+    g_settings.shrine_stick_sens = 2;
     for (int i = 1; i <= 50; i++) {
         motion_dualstick(0, 0, 0, 1.0f, 0.01, false);
         update(clock_ns += 10000000);
@@ -218,6 +222,8 @@ static void dualstick_turns(void) {
     orientation(-100, 0, 0);
     g_settings.motion_invert = 0;
     g_settings.motion_sens = 1;
+    g_settings.shrine_stick_invert = 0;
+    g_settings.shrine_stick_sens = 1;
 
     // Recenter/Reset via stick press (R3/L3)
     motion_dualstick(0, 0, 0, 0, 0, true);

@@ -13,12 +13,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "cascade_blend.h"
+#include "contact.h"
 #include "../../ui_layout.h"
 #ifdef _WIN32
 #define NOUSER
 #include <windows.h>
 #endif
 
+#include "../../benchopt.h"
 #include "../../kernel.h"
 #include "../../control.h"
 #include "../../prof.h"
@@ -28,15 +30,18 @@
 #include "exec/internal.h"
 #include "exec_feedback.h"
 #include "bloom_scale.h"
+#include "cube_pace.h"
 #include "exec_copy.h"
 #include "vram.h"
 #include "fsr3.h"
 #include "fsr_api.h"
 #include "mvec.h"
+#include "readback_wait.h"
 #include "raytrace.h"
 #include "xess.h"
 #include "../output_scale.h"
 #include "record.h"
+#include "dummy_depth.h"
 #include "../renderer.h"
 #include "../../settings.h"
 #include "../../color_grade.h"
@@ -56,18 +61,25 @@ static uint64_t stat_links_now;    // pipelines linked on the render thread with
 static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
 static uint64_t draws_total;  // (every draw since the start, never reset: vk_draw_total)
 uint64_t vk_draw_total(void) { return draws_total; }  // (device.c boot_held: how much the game draws a frame)
-static uint64_t stat_gw_waits, stat_gw_holds;  // draws / dispatches that waited for a storing shader; lists held (gw_check)
+uint64_t stat_gw_waits, stat_gw_holds;  // draws / dispatches that waited for a storing shader; lists held (gw_check)
 static uint64_t stat_uub, stat_uub_same, stat_gcopy_hit, stat_gcopy_miss, stat_gcopy_bytes;  // UpdateUniformBuffer; guest_copy cache
-static uint64_t stat_ubo_direct, stat_chain_barriers;  // constant buffers bound in place (ubo_direct)
-static void ubo_check_done(bool report);
-static void vdyn_check(uint64_t seq);
-static void race_probe_check(uint64_t seq);
-static void race_probe_submit(uint64_t seq);
-static void vdyn_reset(void);
-static void ubo_check_submit(uint64_t seq);
+uint64_t stat_ubo_direct;  // constant buffers bound in place (ubo_direct)
+static uint64_t stat_chain_barriers;
+static uint64_t stat_disp_free;  // dispatches recorded with no barrier before them (opt disp_free)
+// (opt set_reuse) draw stage sets made with the switch on; of them, those that were the last set of their stage as it
+// was; bindings kept from the last set / made again (constant buffers, the scale table and tint)
+uint64_t stat_sr_calls, stat_sr_sets, stat_sr_kept, stat_sr_made;
 static uint64_t stat_feedback_live;  // depth attachments sampled as they are (read-only feedback, no copy)
 static uint64_t stat_feedback_loops, stat_feedback_barriers;  // draws sampling a target they write, in a feedback loop
 static uint64_t stat_clear_folds;  // clears that became their pass's load op (clear_fold_on)
+static uint64_t stat_twin_kept, stat_twin_copied;  // compute depth twins up to date already / copied again (opt twin_gen)
+static uint8_t pass_color_unsynced_other;  // those of ps.color_unsynced written by a clear or a draw that is no feedback loop (opt fb_barrier 2)
+// (opt fb_barrier 3) BOTW's terrain (fs 50fc37edcd79cf02, ~240 draws a frame in the open world) reads G-buffer target 0
+// at its own pixel only to OR a constant into its G channel: G = G | K, K its c6 word at 0x208 (the same for a run of
+// draws of one material). Draws that OR the same K need no barrier between them: a draw that reads the value from
+// before the previous one's write still writes what it would have, G | K | K = G | K. The feedback writes since the
+// last barrier: fb_or_state 0 none, 1 | K << 8 only terrain draws ORing K, 2 anything else. fb_or_draw: the draw's own.
+static uint64_t fb_or_state, fb_or_draw;
 // A clear that is the first command of its pass and covers the whole render area is recorded as the attachment's load op
 // (CLEAR) instead of a LOAD followed by vkCmdClearAttachments: the target is not read just to be overwritten.
 // clear() offers it (want, the value) and begin_pass() takes what it can (c, d, s: the aspects it folded).
@@ -85,13 +97,67 @@ static bool clear_fold_on(void) {  // SAVAGEWIND_VK_NO_CLEAR_FOLD=1: every clear
     if (v < 0) { v = getenv("SAVAGEWIND_VK_NO_CLEAR_FOLD") == NULL; LOG("[vk] clears folded into the load op: %s\n", v ? "on" : "off"); }
     return v;
 }
+// ---- (opt cascade_clear_all) A layered depth image whose layers are cleared one at a time, a pass each: BOTW's three
+// 2048x2048 D16 shadow cascades (High), one layer by vkCmdClearAttachments and two by load-op CLEAR, ~0.11 ms each on
+// the Steam Deck. RADV fast-clears depth (HTILE) only when the clear covers every layer of the image
+// (radv_meta_clear.c radv_is_clear_rect_full, radv_image_view.c radv_image_view_can_fast_clear), so each of these is a
+// slow full write. Instead, at the first layer's clear the whole image is cleared with vkCmdClearDepthStencilImage over
+// all its layers (radv_cmd_clear_image tries radv_fast_clear_range on such a range first: one HTILE clear, ~0.01 ms),
+// and the other layers' own clears that follow are skipped (load op LOAD, no vkCmdClearAttachments) where they come in
+// the same chain of passes into the image, with the same value, nothing written into the layer in between (a clear of
+// part of it, or another value: it is cleared again, as before - a fallback). The chain is depth-only passes into the
+// image, one after another; anything else ends it: another pass, a dispatch, a copy (every such path ends the open pass
+// first, vk_end_pass), a draw sampling the image, a draw into a layer cleared early before its own clear (its depth
+// test reads that layer), the frame's end. Those layers lost their old contents at the first clear, so the image is
+// cleared whole only where the last two frames each had the plain pattern in one chain: every layer cleared once, by a
+// clear of the whole layer, before anything drew into it or sampled the image, all with one value (the history below;
+// RADV's TC-compatible HTILE fast-clears only 0 and 1, other values are left alone). A chain that ends with a layer
+// cleared early whose own clear has not come is counted ("broken": that frame may differ where that layer is read
+// before the game clears it) and logged, and the image is held off for 600 frames (for good after three). State on the
+// render thread; a flip of the switch drops all of it.
+enum { CCA_NORMAL, CCA_SKIP, CCA_WHOLE };
+typedef struct { const TexBackend *b; uint64_t serial, good_frame, hold_until; uint32_t streak, misses; } CcaHist;
+static struct {
+    int opt;               // the switch's value the state below was made under
+    bool chain;            // a chain of passes into one image is in progress
+    bool benign_end;       // (begin_pass, vk_submit_extra, clear) the open pass ends with no other work after it
+    const TexBackend *b;   // the chain's image (compared, and dereferenced only while one of its passes is open)
+    VkImage image;
+    uint64_t serial, frame;
+    uint32_t w, h, layers;
+    uint32_t all, seen;    // its layers; those whose own whole-layer clear came in this chain
+    bool mixed;            // a layer cleared twice, or another value: not the plain pattern
+    bool dirty;            // a layer drawn into before its own clear (its old contents read by the depth test)
+    bool whole;            // the image was cleared whole in this chain
+    float dval, wdval;     // the chain's first clear value; the whole clear's
+    uint32_t spec;         // layers the whole clear cleared whose own clear has not come yet
+    uint32_t pending;      // ... of them, not drawn into since: their own clear (the same value) is skipped
+    uint32_t touched;      // layers drawn into (or cleared in part) in this chain: never cleared early
+    int layer;             // the layer the open pass draws into (-1: no pass of the chain is open)
+    uint64_t addr, end;    // the guest storage of the render target (a sampled texture there is the image)
+    CcaHist hist[4];
+    int nhist;
+} cca = {.layer = -1};
+static uint64_t stat_cca_all, stat_cca_skip, stat_cca_fallback, stat_cca_broken;
+static void cca_end(const char *why);
+// (debugging) SAVAGEWIND_FB_TRACE=1: in the frame a gpuprof capture records, a log line for each pass and for each draw
+// of a pass with a feedback loop: its shaders, depth and blend state, scissor, and for a feedback draw whether the
+// target had been written since the last barrier (by any draw: bit 0; by another draw or a clear: bit 1), whether a
+// barrier was recorded (4) or the pass restarted (8)
+static uint8_t fbt_need;
+extern bool g_gpuprof_frame;
+static bool fbt_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("SAVAGEWIND_FB_TRACE") != NULL;
+    return on && g_gpuprof_frame;
+}
 static uint64_t stat_upload_bytes;
 // PC_UPLOAD_BYTES not added to perfcount yet: added once a frame (vk_prof_frame), not for each span. A locked add on x86
 // waits for the stores before it to drain, the write-combined copy into the ring just made among them, so the add in
 // vk_transient made each constant-buffer copy wait for the one before to leave for the GPU: 331 of vk_transient's 365
 // samples sat on it, ~4.5% of the render thread at the Castle (plain build, 1080p).
 static uint64_t upload_unflushed;
-static uint64_t stat_sets, stat_sets_reused;  // descriptor sets asked for / shared with an identical one
+uint64_t stat_sets, stat_sets_reused;  // descriptor sets asked for / shared with an identical one
 static struct { NvnTexture *t; TexBackend *img; float sx, sy; } scene_up;
 static NvnTexture *scene_depth;
 // The scene's depth targets by size, as drawn in the frame `frame` (renderer_present_count): with the game's dynamic
@@ -105,19 +171,20 @@ static uint64_t prof_exec, prof_draw, prof_sets, prof_vtx, prof_submit, prof_pre
 static uint64_t prof_program, prof_render_prep, prof_indices, prof_vertex_bind;
 static uint64_t prof_index_direct, prof_index_copy, prof_vertex_direct, prof_vertex_copy;
 static uint64_t prof_feedback_resolve, prof_scene_post, prof_snapshots, prof_gw_check, prof_begin_pass;
-static uint64_t prof_heap_range_checks, prof_heap_range_cached, prof_heap_range_check_ns;
+uint64_t prof_heap_range_checks, prof_heap_range_cached, prof_heap_range_check_ns;
 static VkQueryPool prof_qp;
 static uint64_t cum_exec, cum_wait, cum_draws, cum_submits;  // (profiling) never reset: hitch log
 static uint64_t cum_xwait;  // (profiling) the part of cum_wait spent inside backend_execute
 static __thread bool in_execute;  // (this thread is in backend_execute)
 static uint32_t prof_end_line[4096];  // passes ended, by the exec.c line that ended them (0: submit / present)
 uint64_t prof_views_created;  // textures.c vk_image_view cache misses
+uint64_t prof_view_unlisted;  // textures.c vk_view_format: a view format outside the image's list (its own instead)
 uint64_t prof_up_ns = ~0ull;  // textures.c upload checks (~0: profiling off)
 #define PROF_T0() uint64_t prof_t0_ = prof ? SDL_GetTicksNS() : 0
 #define PROF_ADD(v) do { if (prof) v += SDL_GetTicksNS() - prof_t0_; } while (0)
 // The per-draw timers (draw, pre, key, dyn, sets, tex, vtx) cost ~0.3 us a draw themselves: SAVAGEWIND_VK_PROF=2
 // keeps only the whole-list ones (exec, submit, gpu), for timing the draw path itself.
-static int profd;
+int profd;
 #define PROFD_T0() uint64_t prof_t0_ = profd ? SDL_GetTicksNS() : 0
 #define PROFD_ADD(v) do { if (profd) v += SDL_GetTicksNS() - prof_t0_; } while (0)
 static uint64_t cum_draws;  // draws so far (vk_pso_wait_needed)
@@ -149,6 +216,7 @@ uint64_t key_gen = 1;
 uint64_t setc_gen;  // bumped to drop the shared descriptor sets (set_finish) of the submission in progress
 static _Atomic int stat_compiles;  // programs and pipelines built where first needed
 static _Atomic int stat_warm;      // ... found built: by the pre-warm (pso_init) or for other programs with the same stages
+static _Atomic int stat_whole_hit, stat_whole_queued, stat_whole_built, stat_whole_failed;  // (pipe_whole)
 static void pso_init(void);
 static _Atomic uint64_t prof_c_tr, prof_c_prog, prof_c_pipe, prof_c_comp, prof_c_ntr, prof_c_nprog, prof_c_npipe;  // (VK_PROF) compile ns / counts
 static uint64_t op_counts[CMD_COUNT];
@@ -168,10 +236,10 @@ typedef struct {
 } Sub;
 static Sub subs[SUBS];
 static int cur_sub;
-static uint64_t submit_seq;  // last submitted
+uint64_t submit_seq;  // last submitted
 static pthread_mutex_t seq_lock = PTHREAD_MUTEX_INITIALIZER;
-static VkSemaphore gmem_sparse_timeline;
-static uint64_t gmem_sparse_bind_seq;
+VkSemaphore gmem_sparse_timeline;
+uint64_t gmem_sparse_bind_seq;
 static uint64_t deferred_seq;  // (seq_lock; renderer_wait_seq, GPU_OVERLAP) a fence the game was told is done whose
                                // submission wasn't waited for
 static uint64_t oneshot_seq;   // (seq_lock) the latest submission with a one-off readback: a wait on it is never deferred
@@ -189,7 +257,7 @@ void gpu_lock(void) { pthread_once(&gpu_mutex_once, gpu_mutex_init); pthread_mut
 void gpu_unlock(void) { pthread_mutex_unlock(&gpu_mutex); }
 
 static void readbacks_apply(void);
-static bool hc_all_stale;  // a shader stored to guest memory where gw_note could not tell: the next list copies all geometry
+bool hc_all_stale;  // a shader stored to guest memory where gw_note could not tell: the next list copies all geometry
 uint64_t vk_completed_seq(void) {
     uint64_t v = 0;
     vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &v);
@@ -370,6 +438,20 @@ static int gp_n;
 static char gp_label[GP_MAX][112];
 static uint32_t gp_draws[GP_MAX];
 static bool gp_failed;
+// SAVAGEWIND_GPUPROF_DRAWS=1: in that frame also a timestamp after every draw (and at every mark, so a pass's setup is
+// not its first draw's), reported per fragment shader and per vertex + fragment pair (vk_gpuprof_report). A draw's row
+// is the GPU time from the previous timestamp to its own: draws that overlap share it out roughly, the total is right.
+#define GPD_MAX 32768
+static VkQueryPool gpd_qp;
+static int gpd_n, gpd_on = -1;
+static struct { uint64_t fs, vs; } gpd_rec[GPD_MAX];  // fs: the fragment shader hash ([draw], save_glsl), 0: a mark
+static void gpd_stamp(VkCommandBuffer cb, uint64_t fs, uint64_t vs) {
+    if (gpd_on < 0) gpd_on = getenv("SAVAGEWIND_GPUPROF_DRAWS") != NULL;
+    if (!gpd_on || !gpd_qp || !g_gpuprof_frame || gpd_n >= GPD_MAX) return;
+    rec_CmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, gpd_qp, (uint32_t)gpd_n);
+    gpd_rec[gpd_n].fs = fs, gpd_rec[gpd_n].vs = vs;
+    gpd_n++;
+}
 static uint8_t gp_fifo[SUBS];  // submissions with timestamps not read yet, oldest first
 static unsigned gp_head, gp_tail;
 static uint64_t gp_prev_end;  // CPU ticks where the GPU finished its last read submission (0: none in this capture)
@@ -472,7 +554,17 @@ void gp_mark(VkCommandBuffer cb, const char *fmt, ...) {
             if (vkCreateQueryPool(g_vk.dev, &qi, NULL, &gp_qp) != VK_SUCCESS) { g_gpuprof_frame = false; legacy = false; }
         }
         if (legacy) {
-            if (!gp_n) rec_CmdResetQueryPool(cb, gp_qp, 0, GP_MAX);
+            if (!gp_n) {
+                rec_CmdResetQueryPool(cb, gp_qp, 0, GP_MAX);
+                if (gpd_on < 0) gpd_on = getenv("SAVAGEWIND_GPUPROF_DRAWS") != NULL;
+                if (gpd_on && !gpd_qp) {  // (made at the frame's first mark, outside a pass, and reset there)
+                    VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = GPD_MAX};
+                    if (vkCreateQueryPool(g_vk.dev, &qi, NULL, &gpd_qp) != VK_SUCCESS) gpd_on = 0, gpd_qp = VK_NULL_HANDLE;
+                }
+                if (gpd_on) rec_CmdResetQueryPool(cb, gpd_qp, 0, GPD_MAX);
+                gpd_n = 0;
+            }
+            gpd_stamp(cb, 0, 0);
             rec_CmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, gp_qp, (uint32_t)gp_n);
             snprintf(gp_label[gp_n], sizeof gp_label[0], "%s", buf);
             gp_draws[gp_n] = 0;
@@ -554,6 +646,7 @@ void vk_gpuprof_mark(VkCommandBuffer cb, const char *what) {
     gp_mark(cb, "%s", what);
 }
 void renderer_flush(void);
+static uint64_t gp_mask(void);
 void vk_gpuprof_report(void) {
     if (!gp_n) return;
     renderer_flush();
@@ -567,7 +660,72 @@ void vk_gpuprof_report(void) {
             if (gp_draws[i]) LOG(", %u draws\n", gp_draws[i]);
         }
     }
+    int nmarks = gp_n;  // (gp_label stays: the depth-only passes below are named by it)
     gp_n = 0;
+    if (gpd_n > 1) {  // (SAVAGEWIND_GPUPROF_DRAWS) per fragment shader, and per vertex + fragment pair
+        static uint64_t td[GPD_MAX];
+        int n = gpd_n;
+        gpd_n = 0;
+        if (vkGetQueryPoolResults(g_vk.dev, gpd_qp, 0, (uint32_t)n, sizeof td, td, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS) return;
+        double per = g_vk.props.limits.timestampPeriod / 1e6;
+        enum { K = 4096 };
+        static struct { uint64_t fs, vs; double ms; uint32_t draws; } agg[2][K];
+        int na[2] = {0, 0};
+        double draws_ms = 0;
+        for (int i = 1; i < n; i++) {
+            if (!gpd_rec[i].fs) continue;
+            double ms = (double)((td[i] - td[i - 1]) & gp_mask()) * per;
+            draws_ms += ms;
+            for (int a = 0; a < 2; a++) {
+                uint64_t vs = a ? gpd_rec[i].vs : 0;
+                int j = 0;
+                while (j < na[a] && !(agg[a][j].fs == gpd_rec[i].fs && agg[a][j].vs == vs)) j++;
+                if (j == na[a]) { if (na[a] == K) continue; agg[a][j].fs = gpd_rec[i].fs, agg[a][j].vs = vs, agg[a][j].ms = 0, agg[a][j].draws = 0; na[a]++; }
+                agg[a][j].ms += ms, agg[a][j].draws++;
+            }
+        }
+        for (int a = 0; a < 2; a++) {
+            for (int x = 1; x < na[a]; x++)  // (by time, most first)
+                for (int y = x; y > 0 && agg[a][y].ms > agg[a][y - 1].ms; y--) { __typeof__(agg[a][0]) t = agg[a][y]; agg[a][y] = agg[a][y - 1]; agg[a][y - 1] = t; }
+            LOG("[gpudraw] %s: %d draws, %.2f ms in draws; the first 40:\n", a ? "per vertex + fragment shader" : "per fragment shader",
+                n, draws_ms);
+            for (int j = 0; j < na[a] && j < 40; j++)
+                LOG("[gpudraw] %6.3f ms %5.1f%% %5u draws  fs %016llx%s%llx\n", agg[a][j].ms, 100 * agg[a][j].ms / (draws_ms > 0 ? draws_ms : 1),
+                    agg[a][j].draws, (unsigned long long)agg[a][j].fs, a ? "  vs " : "", a ? (unsigned long long)agg[a][j].vs : 0ull);
+        }
+        // Depth-only passes (the shadow cascades): each one's draws per fragment shader. Every mark stamped this pool too
+        // (gp_mark), so the k-th mark here is gp_label[k].
+        enum { DP = 32, DF = 24 };
+        static struct { int mark; double ms; uint32_t draws; int nf; struct { uint64_t fs; double ms; uint32_t draws; } f[DF]; } dp[DP];
+        int ndp = 0, m = -1, cur = -1;
+        for (int i = 0; i < n; i++) {
+            if (!gpd_rec[i].fs) {
+                m++;
+                cur = -1;
+                if (m < nmarks && !strncmp(gp_label[m], "pass: 0 color", 13) && ndp < DP) {
+                    cur = ndp++;
+                    dp[cur].mark = m, dp[cur].ms = 0, dp[cur].draws = 0, dp[cur].nf = 0;
+                }
+                continue;
+            }
+            if (cur < 0 || i == 0) continue;
+            double ms = (double)((td[i] - td[i - 1]) & gp_mask()) * per;
+            dp[cur].ms += ms, dp[cur].draws++;
+            int j = 0;
+            while (j < dp[cur].nf && dp[cur].f[j].fs != gpd_rec[i].fs) j++;
+            if (j == dp[cur].nf) { if (j == DF) continue; dp[cur].f[j].fs = gpd_rec[i].fs, dp[cur].f[j].ms = 0, dp[cur].f[j].draws = 0; dp[cur].nf++; }
+            dp[cur].f[j].ms += ms, dp[cur].f[j].draws++;
+        }
+        for (int k = 0; k < ndp; k++) {
+            if (dp[k].ms < 0.05) continue;
+            for (int x = 1; x < dp[k].nf; x++)
+                for (int y = x; y > 0 && dp[k].f[y].ms > dp[k].f[y - 1].ms; y--) { __typeof__(dp[k].f[0]) t = dp[k].f[y]; dp[k].f[y] = dp[k].f[y - 1]; dp[k].f[y - 1] = t; }
+            LOG("[gpudraw] depth-only pass, mark %d (%s): %u draws, %.3f ms in draws, %d fragment shaders\n", dp[k].mark,
+                gp_label[dp[k].mark], dp[k].draws, dp[k].ms, dp[k].nf);
+            for (int j = 0; j < dp[k].nf && j < 8; j++)
+                LOG("[gpudraw]   %6.3f ms %5u draws  fs %016llx\n", dp[k].f[j].ms, dp[k].f[j].draws, (unsigned long long)dp[k].f[j].fs);
+        }
+    }
 }
 
 // Differences of GPU timestamps wrap at the queue's valid bits (36 on some Intel chips).
@@ -629,9 +787,19 @@ void vk_gpu_collect(void) {
 }
 
 // Submit the pending work (if any). wait/signal: binary semaphores for presentation (may be null).
+// The display image (one the game presents) a pass last drew into. The game presents the image it finished a frame
+// earlier, so on a frozen frame (objects.c replay) the presented image never changes: `shot` saves this one there.
+static NvnTexture *last_display_drawn;
+TexBackend *vk_last_display_drawn(void) { return last_display_drawn ? (TexBackend *)last_display_drawn->backend : NULL; }
+void vk_display_forget(const NvnTexture *t) { if (last_display_drawn == t) last_display_drawn = NULL; }
+static void depth_twin_flush(void);
 void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra) {
     (void)extra;
+    bool benign = cca.benign_end;  // (a submission reads and writes nothing: a cascade_clear_all chain goes on)
+    cca.benign_end = true;
     vk_end_pass();
+    cca.benign_end = benign;
+    depth_twin_flush();  // (the shadow copy's twin, if its passes were the last thing drawn)
     Sub *s = sub();
     if (!s->main_begun && !s->upload_begun && !wait && !signal) return;
     VkCommandBufferSubmitInfo cbs[2];
@@ -655,6 +823,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     if (wait)
         wt[nwt++] = (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = wait,
                                              .stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT};
+    vk_gmem_sparse_submit();
     if (gmem_sparse_bind_seq)
         wt[nwt++] = (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
                                              .semaphore = gmem_sparse_timeline,
@@ -738,7 +907,6 @@ uint64_t renderer_fence_seq(void) {
 // a game built to overlap on the console double-buffers; constant buffers are copied at translation. The render
 // targets the CPU reads back (readback_schedule) arrive a frame later, except a one-off one (a photo): a wait on its
 // submission is never deferred. SAVAGEWIND_GPU_OVERLAP=0: off (the wait on the frame's own fence, as before).
-static int gsnap_mode(void);
 // (device.c, before any translation) the translator's switches that depend on the device: global memory in two bindings
 // where one binding of the whole heap is past maxStorageBufferRange (Mali-G610: 2 GB, the heap 3.25 GB), and read-only
 // global memory through copied ranges where gsnap is on (with the GPU overlap, #263). The split is for Mali, AMD's
@@ -748,8 +916,15 @@ static int gsnap_mode(void);
 // (SAVAGEWIND_VK_GMEM_BDA=0/1 turns it off or on). AMD's driver (26.10, RX 9070 XT) lost the device seconds into every
 // boot with one 3 GB binding and gsnap's shaders, a "read invalid" GPU page fault (#331): it ran with both bindings
 // under 2 GB, with gsnap off, or with gsnap copying in every pass, so the in-place read of GLD, not the copies.
+// NVIDIA's Windows drivers up to the 592 branch - the last one of the GTX 900 and 10 series is 582 - allocate at most
+// 4094 MB at once (maxMemoryAllocationSize). They take a bigger import without an error, but cut its size to 32 bits:
+// of a 6 GB heap (More memory for HD textures) 2 GB were mapped, and the GPU faulted as the title screen first drew
+// from the rest (#1748: a GTX 1080 and a GTX 1080 Ti on 582.78; the 595 branch and later have no limit, and the same
+// heap works there). With one, the heap is two imports, each no bigger than the game's own heap, and two bindings split
+// where they meet. SAVAGEWIND_VK_GMEM_SPLIT=2: so on any device with such a heap (tests).
 void vk_translator_setup(void) {
-    VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceMaintenance3Properties m3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
+    VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, .pNext = &m3};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv};
     vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
     const char *split = getenv("SAVAGEWIND_VK_GMEM_SPLIT"), *bda = getenv("SAVAGEWIND_VK_GMEM_BDA");
@@ -764,13 +939,25 @@ void vk_translator_setup(void) {
     // the first gigabyte of one binding, and the game's vertex data there came out broken - the beach sand, the
     // pinwheels spinning wild, holes where water meets a waterfall (#1307)
     bool over = HEAP_MAX > lim;
-    bool past = lim < GMEM_SPLIT || HEAP_MAX - GMEM_SPLIT > lim;
+#ifdef _WIN32
+    gmem_two_imports = drv.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY && HEAP_MAX > m3.maxMemoryAllocationSize;
+    if (gmem_two_imports) LOG("[vk] the game's memory (%llu MB) is past what this driver allocates at once (%llu MB): two imports\n",
+                              (unsigned long long)(HEAP_MAX >> 20), (unsigned long long)(m3.maxMemoryAllocationSize >> 20));
+#endif
+    if (split && atoi(split) == 2) gmem_two_imports = HEAP_MAX > GMEM_SPLIT_IMPORT;
+    maxwell_gmem_split_at = gmem_two_imports ? GMEM_SPLIT_IMPORT : GMEM_SPLIT;
+    bool past = lim < maxwell_gmem_split_at || HEAP_MAX - maxwell_gmem_split_at > lim;
+    // (two imports have no one address. No heap for the shaders, SAVAGEWIND_VK_NO_GMEM, has none either: by address they
+    // read nothing then, the HUD's copies included, and every text was invisible, #1748; a binding reads the copies)
+    bool no_gmem = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL;
+    if (gmem_two_imports || no_gmem) can_bda = false;
     maxwell_gmem_bda = can_bda && (bda ? atoi(bda) != 0 : (drv.driverID == VK_DRIVER_ID_MESA_TURNIP || over) && past);
-    if (bda && atoi(bda) && !can_bda) LOG("[vk] SAVAGEWIND_VK_GMEM_BDA=1: the driver lacks bufferDeviceAddress or shaderInt64\n");
+    maxwell_gmem_bda64 = bda && atoi(bda) == 2;  // (=2: the addresses worked out in 64 bits, as before #1579)
+    if (bda && atoi(bda) && !can_bda) LOG("[vk] SAVAGEWIND_VK_GMEM_BDA=1: no one address to read the game's memory by here, or the driver lacks bufferDeviceAddress or shaderInt64\n");
     if (over && past && !maxwell_gmem_bda) LOG("[vk] the game's memory (%llu MB) is past what the shaders can read here\n",
                                               (unsigned long long)(HEAP_MAX >> 20));
     maxwell_gmem_split = maxwell_gmem_bda ? false : split ? atoi(split) != 0 : (g_vk.is_mali && HEAP_MAX > g_vk.props.limits.maxStorageBufferRange) ||
-                                                    drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || over;
+                                                    drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || over || gmem_two_imports;
     maxwell_gmem_snap = gsnap_mode() != 0;
     // (the heap window too, from here on: translate_program and the precompile set it before translating, but the
     // pre-warm's loads of cached translations read the variant before any translation - with 0+0 there, the global
@@ -778,6 +965,18 @@ void vk_translator_setup(void) {
     maxwell_gmem_base = HEAP_BASE;
     maxwell_gmem_size = HEAP_MAX;
     maxwell_wet_fix = g_settings.wet_fix;  // (Video > Wet grass fix: from the next start, as the translations are made)
+    // saturate / fmin / fmax without their NaN tests where the driver's clamp / min / max are known to return the
+    // same (translate.c plain_helper): RADV. SAVAGEWIND_XLATE_PLAIN_MINMAX=0 / 1: off / on with any driver.
+    maxwell_lean = OPT_VAL(XLATE_LEAN) & MAXWELL_LEAN_ALL;  // (benchopt.h; SAVAGEWIND_OPT_OFF=xlate_lean: what precompilation makes too)
+    const char *plain = getenv("SAVAGEWIND_XLATE_PLAIN_MINMAX");
+    maxwell_plain_minmax = plain ? atoi(plain) != 0 : drv.driverID == VK_DRIVER_ID_MESA_RADV;
+    if (maxwell_plain_minmax) LOG("[vk] translated shaders: saturate / fmin / fmax and float -> integer as the driver's own\n");
+    maxwell_cbuf_flat = g_vk.scalar_block;  // (constant buffers read at a computed offset as words: translate.c flat_cbufs)
+    // AMD's driver: the light shafts' depth-compare samples in loops with their derivatives given (translate.c
+    // maxwell_dref_grad, #1766). SAVAGEWIND_XLATE_DREF_GRAD=0 / 1: off / on with any driver.
+    const char *dgrad = getenv("SAVAGEWIND_XLATE_DREF_GRAD");
+    maxwell_dref_grad = dgrad && *dgrad ? atoi(dgrad) != 0 : drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
+    if (maxwell_dref_grad) LOG("[vk] translated shaders: depth-compare samples in loops with their derivatives given (#1766)\n");
     if (maxwell_wet_fix) LOG("[vk] wet grass fix on\n");
     {   // (Video > Stars: from the next start, as the translations are made; settings.h STARS_*)
         static const float gain[STARS_COUNT] = {1.0f, 4.0f, 6.0f, 8.0f}, size[STARS_COUNT] = {1.0f, 2.0f, 2.5f, 3.0f};
@@ -794,7 +993,7 @@ void vk_translator_setup(void) {
         maxwell_gmem_snap ? "through copies" : "in place");
 }
 
-static bool gpu_overlap(void) {
+bool gpu_overlap(void) {
     static int on = -1;
     if (on < 0) {
         on = !getenv("SAVAGEWIND_GPU_OVERLAP") || atoi(getenv("SAVAGEWIND_GPU_OVERLAP"));
@@ -1047,10 +1246,9 @@ VkSpan vk_transient_copy(const void *data, uint64_t size, uint64_t align) {
 }
 
 // Per-draw constants that usually repeat the previous draw's (scale table, tint, driver constants): reuse that copy
-// while it's identical, within one submission. slot: one per kind of data.
-enum { DEDUPE_RSCALE_V, DEDUPE_RSCALE_F, DEDUPE_TINT, DEDUPE_DRV_V, DEDUPE_DRV_F, DEDUPE_DRV_C, DEDUPE_GMEM, DEDUPE_SLOTS };
+// while it's identical, within one submission. slot: one per kind of data (DEDUPE_*, exec/internal.h).
 // alloc: the span's size when more than the bytes compared and copied (the rest is never read)
-static VkSpan copy_dedupe_in(int slot, const void *data, uint64_t size, uint64_t alloc, uint64_t align) {
+VkSpan copy_dedupe_in(int slot, const void *data, uint64_t size, uint64_t alloc, uint64_t align) {
     static struct { uint64_t seq, size; uint8_t data[0x800]; VkSpan span; } last[DEDUPE_SLOTS];
     uint64_t seq = vk_pending_seq();
     if (size > sizeof last[0].data) return vk_transient_copy(data, size, align);
@@ -1060,7 +1258,7 @@ static VkSpan copy_dedupe_in(int slot, const void *data, uint64_t size, uint64_t
     last[slot].seq = seq; last[slot].size = size; memcpy(last[slot].data, data, size); last[slot].span = s;
     return s;
 }
-static VkSpan copy_dedupe(int slot, const void *data, uint64_t size, uint64_t align) {
+VkSpan copy_dedupe(int slot, const void *data, uint64_t size, uint64_t align) {
     return copy_dedupe_in(slot, data, size, 0, align);
 }
 
@@ -1078,12 +1276,13 @@ static VkSpan copy_dedupe(int slot, const void *data, uint64_t size, uint64_t al
 typedef struct { uint64_t addr, size, gen, serial, mask; int chunk; VkSpan span; } GcopyEntry;
 static GcopyEntry gcopy[GCOPY_SETS][GCOPY_WAYS];
 static uint8_t gcopy_rr[GCOPY_SETS];
-static uint64_t gcopy_gen = 1;
-static struct { uint64_t lo, hi, serial; } uubt[UUB_MAX];  // ranges UpdateUniformBuffer wrote, with the last update's count
-static int nuub;
-static uint64_t uub_serial;
+uint64_t gcopy_gen = 1;
+uint64_t gcopy_last_mask;  // (opt set_reuse) the UpdateUniformBuffer ranges (uubt bits) the copy guest_copy last returned covers
+UubEntry uubt[UUB_MAX];  // ranges UpdateUniformBuffer wrote, with the last update's count
+int nuub;
+uint64_t uub_serial;
 // (mvec_sync: the motion vector thread reads guest memory after the draw that handed it the ranges, mvec.c)
-static void guest_copy_flush(void) { mvec_sync(); __atomic_fetch_add(&gcopy_gen, 1, __ATOMIC_RELAXED); }
+void guest_copy_flush(void) { mvec_sync(); __atomic_fetch_add(&gcopy_gen, 1, __ATOMIC_RELAXED); }
 
 // UpdateUniformBuffer wrote [lo, hi)
 static void uub_note(uint64_t lo, uint64_t hi) {
@@ -1124,6 +1323,17 @@ typedef struct { uint64_t addr, gen, serial, mask; uint32_t size, chunk; VkSpan 
 _Static_assert(sizeof(GCopyLine) == 64, "a guest copy entry is one cache line");
 static GCopyLine gcopy_line[GCOPY_SETS][GCOPY_WAYS] __attribute__((aligned(64)));
 static uint8_t gcopy_line_rr[GCOPY_SETS];
+// opt gcopy_tags: each set's ways also have a 32-byte tag line (the low 32 bits of their gen and a 32-bit key of addr and
+// size, independent of the set index), 64 KB in all. A lookup reads that one line, and a way's 64-byte entry only on a
+// key match (still compared whole) or to fill it: a miss read all four entry lines of a 512 KB table, the size of the
+// core's L2, each set touched ~5 times a frame (the sampler put 0.42 of guest_copy's 0.48 ms a frame at the castle on
+// the loads of the ways' gen). The tags are kept with the entries whether the switch is on or off; same ways, same
+// replacement, the same answers.
+static struct { uint32_t gen[GCOPY_WAYS], key[GCOPY_WAYS]; } gcopy_tag[GCOPY_SETS] __attribute__((aligned(32)));
+static inline uint32_t gcopy_key(uint64_t addr, uint64_t size) {
+    uint64_t h = (addr * 0xC2B2AE3D27D4EB4Full) ^ (size * 0x165667B19E3779F9ull);
+    return (uint32_t)(h >> 32) | 1;
+}
 static inline uint32_t gcopy_slot(uint64_t addr, uint64_t size) {
     uint64_t h = (addr * 0x9E3779B97F4A7C15ull) ^ (size * 0xC2B2AE3D27D4EB4Full);
     return (uint32_t)(h ^ (h >> 32)) & (GCOPY_SETS - 1);
@@ -1133,7 +1343,16 @@ static VkSpan guest_copy_line(uint64_t addr, uint64_t size) {
     GCopyLine *ways = gcopy_line[set];
     uint64_t gen = __atomic_load_n(&gcopy_gen, __ATOMIC_RELAXED);
     int victim = -1;
+    bool tags = OPT_ON(GCOPY_TAGS);
+    uint32_t key = gcopy_key(addr, size);
     for (int w = 0; w < GCOPY_WAYS; w++) {
+        if (tags) {  // (the tag line: an entry's own line read only on a key match)
+            if (gcopy_tag[set].gen[w] != (uint32_t)gen) {
+                if (victim < 0) victim = w;
+                continue;
+            }
+            if (gcopy_tag[set].key[w] != key) continue;
+        }
         GCopyLine *e = &ways[w];
         if (e->gen != gen) {
             if (victim < 0) victim = w;
@@ -1146,6 +1365,7 @@ static VkSpan guest_copy_line(uint64_t addr, uint64_t size) {
                 uint64_t pending = vk_pending_seq();
                 if (chunks[e->chunk].seq < pending) chunks[e->chunk].seq = pending;
                 stat_gcopy_hit++;
+                gcopy_last_mask = e->mask;  // (opt set_reuse: as the table above)
                 return e->span;
             }
             victim = w;  // reuse the stale entry directly
@@ -1164,10 +1384,12 @@ static VkSpan guest_copy_line(uint64_t addr, uint64_t size) {
         if (addr < uubt[i].hi && uubt[i].lo < addr + size) mask |= 1ull << i;
     GCopyLine *e = &ways[victim];
     e->addr = addr; e->size = (uint32_t)size; e->gen = gen; e->serial = uub_serial; e->mask = mask; e->chunk = (uint32_t)active; e->span = s;
+    gcopy_tag[set].gen[victim] = (uint32_t)gen, gcopy_tag[set].key[victim] = key;
+    gcopy_last_mask = mask;  // (opt set_reuse: as the table above)
     return s;
 }
 
-static VkSpan guest_copy(uint64_t addr, uint64_t size) {
+VkSpan guest_copy(uint64_t addr, uint64_t size) {
     if (size <= UINT32_MAX && (stage_cpu_opts() & 64)) return guest_copy_line(addr, size);
     uint64_t h = (addr * 0x9E3779B97F4A7C15ull) ^ (size * 0xC2B2AE3D27D4EB4Full);
     uint32_t set = (uint32_t)(h ^ (h >> 32)) & (GCOPY_SETS - 1);
@@ -1187,6 +1409,7 @@ static VkSpan guest_copy(uint64_t addr, uint64_t size) {
                 uint64_t pending = vk_pending_seq();
                 if (chunks[e->chunk].seq < pending) chunks[e->chunk].seq = pending;
                 stat_gcopy_hit++;
+                gcopy_last_mask = e->mask;  // (opt set_reuse)
                 return e->span;
             }
             victim = w;  // reuse the stale entry directly
@@ -1204,6 +1427,7 @@ static VkSpan guest_copy(uint64_t addr, uint64_t size) {
     for (int i = 0; i < nuub; i++)
         if (addr < uubt[i].hi && uubt[i].lo < addr + size) mask |= 1ull << i;
     ways[victim] = (GcopyEntry){addr, size, gen, uub_serial, mask, active, s};
+    gcopy_last_mask = mask;
     return s;
 }
 
@@ -1278,11 +1502,37 @@ static void *translator(void *a) {
     }
     return NULL;
 }
-static bool sync_shaders(void);
+
+// These queues live for the process. Only publish work if a consumer started: a draw can help with a
+// compile, but nothing else drains the translation queue. The translator and renderer can both start the pool.
+static bool start_shader_threads(void *(*fn)(void *), int n, const char *name) {
+    int started = 0, error = 0;
+    for (int i = 0; i < n; i++) {
+        pthread_t t;
+        int rc = pthread_create(&t, NULL, fn, NULL);
+        if (rc) error = rc;
+        else started++;
+    }
+    if (started < n) LOG("[vk] %s: started %d of %d threads (pthread_create: %d)\n", name, started, n, error);
+    return started != 0;
+}
+
+static bool translator_ready, workers_ready;
+static void start_translator(void) { translator_ready = start_shader_threads(translator, 1, "shader translator"); }
+static void start_workers(void) {
+    // first entry into an area builds dozens of pipelines at once: use most of the CPU (draws wait for them). The
+    // processors the game runs on (plat_cpu_placement may leave out SMT siblings), not every one of the system's.
+    int n = plat_cpu_count() - 4;
+    if (n < 4) n = 4;
+    if (n > 16) n = 16;
+    workers_ready = start_shader_threads(worker, n, "shader workers");
+}
+
 static void run_translate(void (*fn)(void *), void *arg) {
     if (sync_shaders()) { fn(arg); return; }
-    static bool started;
-    if (!started) { started = true; pthread_t t; pthread_create(&t, NULL, translator, NULL); }
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, start_translator);
+    if (!translator_ready) { fn(arg); return; }
     Job *j = malloc(sizeof *j);
     j->fn = fn; j->arg = arg; j->next = NULL;
     pthread_mutex_lock(&tjobs_lock);
@@ -1294,16 +1544,9 @@ static void run_translate(void (*fn)(void *), void *arg) {
 
 static void run_job(void (*fn)(void *), void *arg) {
     if (sync_shaders()) { fn(arg); return; }
-    static bool started;
-    if (!started) {
-        started = true;
-        // first entry into an area builds dozens of pipelines at once: use most of the CPU (draws wait for them). The
-        // processors the game runs on (plat_cpu_placement may leave out SMT siblings), not every one of the system's.
-        int n = plat_cpu_count() - 4;
-        if (n < 4) n = 4;
-        if (n > 16) n = 16;
-        for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, worker, NULL); }
-    }
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, start_workers);
+    if (!workers_ready) { fn(arg); return; }
     Job *j = malloc(sizeof *j);
     j->fn = fn; j->arg = arg; j->next = NULL;
     pthread_mutex_lock(&jobs_lock);
@@ -1333,18 +1576,22 @@ void vk_prof_frame(uint64_t frame, uint64_t present_ns) {
     uint64_t now = SDL_GetTicksNS();
     uint64_t comp = prof_c_tr + prof_c_prog + prof_c_pipe + prof_c_comp, valloc = atomic_load(&g_vram_alloc_ns);
     if (comp < l_comp) l_comp = 0;  // (the fps line took the counters)
+    // (the game's threads in this frame, kernel.c kernel_frame_split: what "other" is made of)
+    static KFrameSplit split;
+    char sb[512];
+    kernel_frame_split(&split, 1, sb, sizeof sb);
     if (last_t && now - last_t > hitch_ns) {
         uint64_t dt = now - last_t, ex = cum_exec - l_exec, wt = cum_wait - l_wait;
         extern uint64_t g_present_split[6];
         LOG("[hitch] frame %llu: %.0f ms = backend exec %.1f (of which GPU waits %.1f, compiles %.1f) + present %.1f (acquire %.1f "
             "end %.1f draw %.1f submit %.1f present %.1f slot %.1f) + other %.1f (pace %.1f); %llu draws, %llu submits, compiles %d pending; "
-            "exec waits %.1f; vkAllocateMemory %.1f\n",
+            "exec waits %.1f; vkAllocateMemory %.1f; the game's threads: %s\n",
             (unsigned long long)frame, dt / 1e6, ex / 1e6, wt / 1e6, (comp - l_comp) / 1e6, present_ns / 1e6,
             g_present_split[0] / 1e6, g_present_split[1] / 1e6, g_present_split[2] / 1e6, g_present_split[3] / 1e6,
             g_present_split[4] / 1e6, g_present_split[5] / 1e6,
             ((double)dt - ex - present_ns) / 1e6, g_pace_sleep_ns / 1e6, (unsigned long long)(cum_draws - l_draws),
             (unsigned long long)(cum_submits - l_subs),
-            atomic_load(&stat_compiles), (cum_xwait - l_xwait) / 1e6, (valloc - l_valloc) / 1e6);
+            atomic_load(&stat_compiles), (cum_xwait - l_xwait) / 1e6, (valloc - l_valloc) / 1e6, sb);
     }
     { extern uint64_t g_present_split[6]; memset(g_present_split, 0, sizeof g_present_split); }
     g_pace_sleep_ns = 0;
@@ -1373,6 +1620,12 @@ const char *renderer_stats(void) {
                  (unsigned long long)stat_sets, (unsigned long long)stat_sets_reused, (unsigned long long)stat_feedback_loops,
                  (unsigned long long)stat_feedback_barriers, (unsigned long long)stat_gw_waits, (unsigned long long)stat_gw_holds);
         n = strlen(stats_text);
+        int wq = atomic_load(&stat_whole_queued), wb = atomic_load(&stat_whole_built), wf = atomic_load(&stat_whole_failed);
+        int wh = atomic_load(&stat_whole_hit);
+        if (wq)
+            snprintf(stats_text + n, sizeof stats_text - n, ", whole pipes %d cached %d built %d failed %d waiting",
+                     wh, wb, wf, wq - wh - wb - wf);
+        n = strlen(stats_text);
         snprintf(stats_text + n, sizeof stats_text - n, ", uub %llu (%llu same), gcopy %llu hit %llu miss (%.1f MB)",
                  (unsigned long long)stat_uub, (unsigned long long)stat_uub_same, (unsigned long long)stat_gcopy_hit,
                  (unsigned long long)stat_gcopy_miss, stat_gcopy_bytes / 1048576.0);
@@ -1380,6 +1633,9 @@ const char *renderer_stats(void) {
         if (stat_ubo_direct) snprintf(stats_text + n, sizeof stats_text - n, ", cbuf in place %llu", (unsigned long long)stat_ubo_direct);
         n = strlen(stats_text);
         if (stat_chain_barriers) snprintf(stats_text + n, sizeof stats_text - n, ", dispatch chain barriers %llu", (unsigned long long)stat_chain_barriers);
+        n = strlen(stats_text);
+        if (stat_disp_free) snprintf(stats_text + n, sizeof stats_text - n, ", dispatches free %llu", (unsigned long long)stat_disp_free);
+        stat_disp_free = 0;
         n = strlen(stats_text);
         if (stat_build_waits) snprintf(stats_text + n, sizeof stats_text - n, ", build waits %llu", (unsigned long long)stat_build_waits);
         stat_build_waits = 0;
@@ -1389,6 +1645,32 @@ const char *renderer_stats(void) {
         n = strlen(stats_text);
         if (stat_clear_folds) snprintf(stats_text + n, sizeof stats_text - n, ", clears folded %llu", (unsigned long long)stat_clear_folds);
         stat_clear_folds = 0;
+        n = strlen(stats_text);
+        if (stat_cca_all || stat_cca_skip || stat_cca_fallback)  // (opt cascade_clear_all)
+            snprintf(stats_text + n, sizeof stats_text - n, ", cascade clears all %llu (layers skipped %llu, fallbacks %llu)",
+                     (unsigned long long)stat_cca_all, (unsigned long long)stat_cca_skip, (unsigned long long)stat_cca_fallback);
+        n = strlen(stats_text);
+        if (stat_cca_broken) snprintf(stats_text + n, sizeof stats_text - n, ", cascade chains broken %llu", (unsigned long long)stat_cca_broken);
+        stat_cca_all = stat_cca_skip = stat_cca_fallback = stat_cca_broken = 0;
+        n = strlen(stats_text);
+        extern uint64_t vk_r8dcc_made;  // (opt r8_dcc: since the start)
+        if (vk_r8dcc_made) snprintf(stats_text + n, sizeof stats_text - n, ", r8_dcc images %llu", (unsigned long long)vk_r8dcc_made);
+        n = strlen(stats_text);
+        if (stat_twin_kept || stat_twin_copied)
+            snprintf(stats_text + n, sizeof stats_text - n, ", compute twins kept %llu copied %llu", (unsigned long long)stat_twin_kept,
+                     (unsigned long long)stat_twin_copied);
+        stat_twin_kept = stat_twin_copied = 0;
+        n = strlen(stats_text);
+        if (prof_view_unlisted) snprintf(stats_text + n, sizeof stats_text - n, ", unlisted views %llu", (unsigned long long)prof_view_unlisted);
+        prof_view_unlisted = 0;
+        n = strlen(stats_text);
+        if (stat_sr_calls)  // (opt set_reuse)
+            snprintf(stats_text + n, sizeof stats_text - n, ", set reuse %llu (sets kept %llu, bindings kept %llu made %llu)",
+                     (unsigned long long)stat_sr_calls, (unsigned long long)stat_sr_sets, (unsigned long long)stat_sr_kept,
+                     (unsigned long long)stat_sr_made);
+        stat_sr_calls = stat_sr_sets = stat_sr_kept = stat_sr_made = 0;
+        n = strlen(stats_text);
+        tex_track_stats(stats_text + n, sizeof stats_text - n);  // (opt tex_track: textures protected, checks with no hash)
         stat_uub = stat_uub_same = stat_gcopy_hit = stat_gcopy_miss = stat_gcopy_bytes = stat_ubo_direct = stat_chain_barriers = 0;
         ubo_check_done(true);
         stat_gw_waits = stat_gw_holds = 0;
@@ -1455,14 +1737,18 @@ const char *renderer_stats(void) {
     return stats_text;
 }
 
-static uint64_t vbuf_gen = 1;
-static uint64_t ubuf_gen[6] = {1, 1, 1, 1, 1, 1};
+uint64_t vbuf_gen = 1;
+uint64_t ubuf_gen[6] = {1, 1, 1, 1, 1, 1};
 static uint64_t rt_gen = 1, tex_gen[6] = {1, 1, 1, 1, 1, 1};
+// (opt set_reuse) a stage's storage buffers as bound: moved only by a bind that changes one (and st_defaults), with the
+// switch on or off (only set_reuse reads it: c0, the driver constants, is made of them)
+uint64_t sbuf_gen[6] = {1, 1, 1, 1, 1, 1};
 
 static void st_defaults(void) {
     memset(&st, 0, sizeof st);
+    key_gen++;  // (the keys' state changed without a bind: the binds that follow may equal these defaults)
     vbuf_gen++;
-    for (int i = 0; i < 6; i++) ubuf_gen[i]++;
+    for (int i = 0; i < 6; i++) ubuf_gen[i]++, sbuf_gen[i]++;
     rt_gen++;
     for (int i = 0; i < 6; i++) tex_gen[i]++;
     for (int i = 0; i < 16; i++) {
@@ -1514,6 +1800,23 @@ uint64_t renderer_present_count(void);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 // Snapshot shared state once per presented frame. Ownership is recorded alongside the actual UI draw.
 static HudScope hud_scope;
+static float hud_mirror_anchor;  // (the HUD_MIRROR scope's marker x in layout units: hud_scale.h; they don't nest)
+
+// (opt set_reuse, exec_desc.c) hud_patch returns false for every constant buffer of this draw without doing anything:
+// its tests before it looks at the buffer's bytes or changes anything, in its order (the map capture's 2250x1080
+// target, the dialogue's capture crop, then a target that is not the output's)
+static uint64_t g_cur_fs_hash;  // (the fragment shader of the draw in progress: defined with the draw code below)
+bool vk_exec_hud_quiet(void) {
+    NvnTexture *rt = st.rt.ncolor ? st.rt.color[0] : NULL;
+    if (!rt) return true;
+    if (rt->width == 2250 && rt->height == 1080 && rt->format == 0x3d) return false;  // (map_capture_patch)
+    if (hud_scope.kind == UI_LAYOUT_TALK) return false;
+    // (the background captures of small windows, cropped on a window that isn't 16:9: the one that fades the right end of
+    // the quick menus' row took the left end's, and at 16:10 a box of other background showed there, #1551)
+    if (g_cur_fs_hash == UINT64_C(0x90b79e85a3d120e3)) return false;
+    const TexBackend *tb = rt->backend;
+    return !tb || tb->rs_group != RS_OUT;
+}
 static bool hud_event_dialogue;
 static uint64_t hud_frame = UINT64_MAX, hud_quick_ns;
 static bool hud_event, hud_menu, hud_title, hud_loading;
@@ -1632,7 +1935,20 @@ static TexBackend *map_background;
 static NvnTexture *map_background_target;
 static uint64_t map_background_frame = UINT64_MAX, map_background_main_frame = UINT64_MAX;
 static uint64_t map_chrome_frame = UINT64_MAX;
-static void map_background_before_cursor(void);
+// Gameplay > Mirrored world: the main target the map's terrain was put on, the frame it was, the frame it was flipped
+static NvnTexture *map_mirror_target;
+static uint64_t map_mirror_frame = UINT64_MAX, map_mirrored_frame = UINT64_MAX;
+static void map_background_before_cursor(bool terrain);
+// ... and the HUD minimap's terrain capture, drawn into since it was last flipped (minimap_mirror_capture), its storage,
+// whether what it holds is flipped, whether this draw puts it on the HUD, and the frame one did and the picture's
+// centre then (its pane's x in layout units, and in the 16:9 screen's clip space: hud_patch)
+static NvnTexture *minimap_capture;
+// ... and the map zoom blur's targets drawn into since they were last flipped, by storage (map_blur_mirror)
+static uint64_t map_blur_written[4];
+static uint64_t minimap_capture_addr, minimap_centre_frame = UINT64_MAX;
+static bool minimap_capture_flipped, minimap_terrain_draw, map_terrain_draw;  // (map_terrain_draw: the world map's)
+static float minimap_centre, minimap_centre_clip;
+static bool map_mirror_image(TexBackend *b, int slot);
 
 static VkImageView post_view(TexBackend *d);
 // The motion target for a pass writing `depth` (minw x minh: the pass's size): the internal-resolution scene depth's
@@ -1669,19 +1985,32 @@ static int debug_pass_no;
 // (and 1x1 / 3x3 ones for exposure); without this it read zeros. After each pass that drew one, its level is copied
 // to a host buffer, and once that submission has completed (any wait on the GPU checks) the rows go to the texture's
 // storage with its stride.
-typedef struct { VkBuffer buf; VmaAllocation mem; const uint8_t *ptr; uint64_t seq, addr, stride, fs, serial; uint32_t row, rows, fmt; } Readback;
+typedef struct { VkBuffer buf; VmaAllocation mem; const uint8_t *ptr; uint64_t seq, addr, stride, fs, serial, cap; uint32_t row, rows, fmt; } Readback;
+// opt readback_keep: a readback's buffer, once its rows are applied, is kept for the next readback that fits (up to
+// RB_KEEP of them) instead of being destroyed. Each was a dedicated allocation of its own (VMA: a GEM create, a VA map,
+// an mmap, and on destroy a VA unmap, a munmap and a GEM close): BOTW reads back its sky, exposure and other small
+// linear targets every frame, 6.6 of them a frame at the castle and 7.6 in Kakariko on the Steam Deck, ~0.6-0.75 ms of
+// system calls a frame on the render thread (counted with an LD_PRELOAD wrapper of ioctl, mmap and munmap). The invalidate before the rows are read
+// stays: a kept buffer's bytes may still be in the CPU's caches.
+// When the list is full, the buffer used least recently goes, not the new one: started with the switch on, the list
+// filled during the load with sizes play never asks for, and every readback made a buffer again (800 in 4 s).
+#define RB_KEEP 64
+static struct { VkBuffer buf; VmaAllocation mem; const uint8_t *ptr; uint64_t cap, used; } rb_kept[RB_KEEP];
+static int nrb_kept;
+static uint64_t rb_tick;
+static uint64_t stat_rb_reused, stat_rb_made;
 static uint64_t g_cur_fs_hash;  // (the fragment shader of the draw in progress: defined with the draw code below)
 static Readback readbacks[64];
 static int nreadbacks;
-static pthread_mutex_t readback_lock = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t readback_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // What guest memory held after the last copy back, per linear target, and which image (TexBackend serial) it matches:
 // a different hash later means the CPU wrote there, and the image takes those texels before the GPU draws into it
 // again (the CPU fills BOTW's height tiles in memory it also has the GPU draw into; copying the whole image back over
 // them lost those writes). So does another image: a texture made again at the same memory gets a new one once the old
 // one was let go, and it holds nothing yet.
-static struct { uint64_t addr, size, hash, serial; int pending; } linear_mem[64];
-static int nlinear_mem;
+LinearMem linear_mem[64];
+int nlinear_mem;
 static int linear_mem_find(uint64_t addr, uint64_t size) {  // (readback_lock held)
     for (int i = 0; i < nlinear_mem; i++) if (linear_mem[i].addr == addr && linear_mem[i].size == size) return i;
     if (nlinear_mem == 64) return -1;
@@ -1844,7 +2173,19 @@ static void readbacks_apply(void) {
             for (uint32_t y = 0; y < r->rows; y++)
                 memcpy((void *)(uintptr_t)(r->addr + y * r->stride), r->ptr + (uint64_t)y * r->row, r->row);
             guest_copy_flush();
-            vmaDestroyBuffer(g_vk.vma, r->buf, r->mem);
+            if (OPT_ON(READBACK_KEEP)) {
+                int slot = nrb_kept < RB_KEEP ? nrb_kept++ : -1;
+                if (slot < 0) {  // (full: the least recently used one goes)
+                    slot = 0;
+                    for (int j = 1; j < RB_KEEP; j++)
+                        if (rb_kept[j].used < rb_kept[slot].used) slot = j;
+                    vmaDestroyBuffer(g_vk.vma, rb_kept[slot].buf, rb_kept[slot].mem);
+                }
+                rb_kept[slot].buf = r->buf, rb_kept[slot].mem = r->mem, rb_kept[slot].ptr = r->ptr, rb_kept[slot].cap = r->cap;
+                rb_kept[slot].used = ++rb_tick;
+            } else {
+                vmaDestroyBuffer(g_vk.vma, r->buf, r->mem);
+            }
             int m = linear_mem_find(r->addr, r->stride * r->rows);
             if (m >= 0) {
                 if (linear_mem[m].pending > 0) linear_mem[m].pending--;
@@ -1888,8 +2229,31 @@ static void readback_schedule(VkCommandBuffer cb, NvnTexture *t, const NvnTextur
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                                   .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
     VmaAllocationInfo info;
-    if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &r->buf, &r->mem, &info) != VK_SUCCESS) { pthread_mutex_unlock(&readback_lock); return; }
-    r->ptr = info.pMappedData;
+    int kept = -1;  // (opt readback_keep) the smallest kept buffer it fits in, at most 4x its size
+    if (OPT_ON(READBACK_KEEP))
+        for (int i = 0; i < nrb_kept; i++)
+            if (rb_kept[i].cap >= bi.size && rb_kept[i].cap <= 4 * bi.size + 4096 && (kept < 0 || rb_kept[i].cap < rb_kept[kept].cap)) kept = i;
+    if (kept >= 0) {
+        r->buf = rb_kept[kept].buf, r->mem = rb_kept[kept].mem, r->ptr = rb_kept[kept].ptr, r->cap = rb_kept[kept].cap;
+        rb_kept[kept] = rb_kept[--nrb_kept];
+        stat_rb_reused++;
+    } else {
+        if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &r->buf, &r->mem, &info) != VK_SUCCESS) { pthread_mutex_unlock(&readback_lock); return; }
+        r->ptr = info.pMappedData;
+        r->cap = bi.size;
+        stat_rb_made++;
+    }
+    {
+        static uint64_t t0;
+        uint64_t now = SDL_GetTicksNS();
+        if (!t0) t0 = now;
+        if (now - t0 > 4000000000ull && OPT_ON(READBACK_KEEP)) {
+            LOG("[vk] readback_keep: %llu readbacks into kept buffers, %llu buffers made, %d kept (4 s)\n",
+                (unsigned long long)stat_rb_reused, (unsigned long long)stat_rb_made, nrb_kept);
+            stat_rb_reused = stat_rb_made = 0;
+            t0 = now;
+        }
+    }
     r->seq = vk_pending_seq();
     r->addr = t->addr;
     r->stride = stride;
@@ -1901,34 +2265,22 @@ static void readback_schedule(VkCommandBuffer cb, NvnTexture *t, const NvnTextur
     nreadbacks++;
     {   // (GPU_OVERLAP) a target not read back within the last 16 frames (a photo; not the sky / exposure ones, read
         // every frame or in turns: 8 128x128 targets one after another): the wait on this submission is a real one,
-        // so the game reads this frame's pixels. The 1x1 ones (light and exposure values) are waited for too: read a
-        // frame late in their first reads after a start or a load, the water could stay milky white until the next
-        // load (#362, #332). It took a GPU slower than the game (Vega 7 every time; an RTX 3060 at 4K, 21 fps, 11 runs
-        // in 14), and none in 11 with the first 30 reads waited for. Only those, after a loading screen: waiting for them
-        // in every frame cost the overlap's gain at 4K (21 -> 16 fps), and the 300 first reads it used to wait for cost a
-        // GPU at its limit several seconds of low frame rate after every load (#639).
-        // SAVAGEWIND_VK_WAIT_TINY_READBACKS=<n>: n reads (0: as before, -1: always).
-        // A cutscene starting or ending counts as a load here: the water went white right after the old man's scene on
-        // the Great Plateau, with no loading screen (#1476).
+        // so the game reads this frame's pixels. The table of water materials (readback_wait.h) is waited for too,
+        // whenever the game reads it: one read a frame late gave each material another one's colours, and the water
+        // stayed milky white until the next load (#362, #332, #1476). And any tiny target while the loading screen is
+        // up, where waiting costs no frames, in case another game version draws that table with another shader.
+        // Not the other tiny ones during play (exposure, sky light): they change little from a frame to the next.
+        // Waiting for their first 30 reads whenever an event started or ended, or one came into view, held the CPU
+        // back until the GPU was done, 60 frames in a row: an item get or a chest fell from 125 to 55 fps, twice, and
+        // turning the camera did it too (#1595).
+        // SAVAGEWIND_VK_WAIT_TINY_READBACKS=<n>: the first n reads after a load as well (-1: always).
         extern uint64_t vk_frame_counter(void);
-        extern bool framepace_loading_ui(void), framepace_in_event(void);
-        static struct { uint64_t addr, frame, n; } last[64];
-        static bool was_event;
-        uint64_t fr = vk_frame_counter();
-        bool event = framepace_in_event();
-        if (framepace_loading_ui() || event != was_event)
-            for (int j = 0; j < 64; j++) last[j].n = 0;
-        was_event = event;
-        int k = 0;
-        while (k < 63 && last[k].addr && last[k].addr != r->addr) k++;
-        bool streaming = last[k].addr == r->addr && last[k].frame + 16 >= fr;
-        if (last[k].addr != r->addr) last[k].n = 0;
-        last[k].addr = r->addr;
-        last[k].frame = fr;
-        last[k].n++;
-        static int tiny_wait = -1;
-        if (tiny_wait < 0) tiny_wait = getenv("SAVAGEWIND_VK_WAIT_TINY_READBACKS") ? atoi(getenv("SAVAGEWIND_VK_WAIT_TINY_READBACKS")) : 30;
-        if (!streaming || (w * h <= 16 && (tiny_wait < 0 || last[k].n <= (uint64_t)tiny_wait))) {
+        extern bool framepace_loading_ui(void);
+        static ReadbackSeen seen[READBACK_SEEN];
+        static int tiny_wait = -2;
+        if (tiny_wait == -2) tiny_wait = getenv("SAVAGEWIND_VK_WAIT_TINY_READBACKS") ? atoi(getenv("SAVAGEWIND_VK_WAIT_TINY_READBACKS")) : 0;
+        bool wait = readback_wait(seen, r->addr, vk_frame_counter(), w * h, ps.fs, framepace_loading_ui(), tiny_wait);
+        if (wait) {
             pthread_mutex_lock(&seq_lock);
             if (r->seq > oneshot_seq) oneshot_seq = r->seq;
             pthread_mutex_unlock(&seq_lock);
@@ -1999,6 +2351,8 @@ typedef struct {
     VkImageView view[2];  // 2D, 2D array
     uint32_t w, h, layers;
     VkFormat fmt;
+    bool filled;  // (every layer has been copied at least once: single layers may be brought up to date alone)
+    uint64_t wgen;  // (the source's TexBackend.wgen when all of it was last copied; 0: not known)
 } DepthTwin;
 static DepthTwin depth_twins[8];
 static unsigned depth_twin_next;
@@ -2025,8 +2379,10 @@ static DepthTwin *depth_twin_find(const TexBackend *b) {
     return NULL;
 }
 
-// b's twin (made the first time) with b's current contents copied into it; cb is outside any render pass
-static DepthTwin *depth_twin_update(VkCommandBuffer cb, TexBackend *b) {
+// b's twin (made the first time) with b's current contents copied into it; cb is outside any render pass.
+// mask: the layers that changed since the twin was last brought up to date (bit per layer; ~0: all of them). A twin
+// that was never filled takes all of them whatever the mask says.
+static DepthTwin *depth_twin_update_layers(VkCommandBuffer cb, TexBackend *b, uint32_t mask) {
     VkFormat df = depth_twin_format(b);
     if (depth_twin_off() || !df) return NULL;
     uint32_t bpp = df == VK_FORMAT_D32_SFLOAT ? 4 : 2, layers = b->layers ? b->layers : 1;
@@ -2077,6 +2433,54 @@ static DepthTwin *depth_twin_update(VkCommandBuffer cb, TexBackend *b) {
             LOG("[shadow] a %ux%ux%u %s image sampled with depth comparison: through a %s copy\n", b->width, b->height,
                 layers, bpp == 4 ? "R32_SFLOAT" : "R16_UNORM", bpp == 4 ? "D32" : "D16");
     }
+    uint32_t all = layers >= 32 ? ~0u : (1u << layers) - 1;
+    if (!t->filled || layers > 32) mask = all;
+    mask &= all;
+    if (!mask) return t;
+    if (mask != all) {
+        // Some layers only: each its own copy region and its own piece of the twin (the other layers keep their
+        // contents: their layout is not touched)
+        VkBufferImageCopy rs[32];
+        VkImageMemoryBarrier2 ibs[32];
+        uint32_t n = 0;
+        uint64_t layer_bytes = (uint64_t)b->width * b->height * bpp;
+        for (uint32_t l = 0; l < layers; l++) {
+            if (!(mask >> l & 1)) continue;
+            rs[n] = (VkBufferImageCopy){.bufferOffset = n * layer_bytes, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, l, 1},
+                                        .imageExtent = {b->width, b->height, 1}};
+            ibs[n] = (VkImageMemoryBarrier2){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                             .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, .srcAccessMask = 0,
+                                             .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                                             .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                             .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = t->img,
+                                             .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, l, 1}};
+            n++;
+        }
+        VkMemoryBarrier2 p0 = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                               .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                               .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT};
+        VkDependencyInfo pd0 = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &p0,
+                                .imageMemoryBarrierCount = n, .pImageMemoryBarriers = ibs};
+        rec_CmdPipelineBarrier2(cb, &pd0);
+        rec_CmdCopyImageToBuffer(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, buf, n, rs);
+        VkMemoryBarrier2 p1 = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                               .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                               .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT};
+        VkDependencyInfo pd1 = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &p1};
+        rec_CmdPipelineBarrier2(cb, &pd1);
+        for (uint32_t i = 0; i < n; i++) rs[i].imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        rec_CmdCopyBufferToImage(cb, buf, t->img, VK_IMAGE_LAYOUT_GENERAL, n, rs);
+        VkMemoryBarrier2 p2 = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                               .srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                               .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                               .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
+        VkDependencyInfo pd2 = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &p2};
+        rec_CmdPipelineBarrier2(cb, &pd2);
+        t->wgen = 0;  // (the other layers as they were: whether they are b's now is not known)
+        return t;
+    }
     VkBufferImageCopy r = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, layers},
                            .imageExtent = {b->width, b->height, 1}};
     VkMemoryBarrier2 m0 = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -2105,12 +2509,46 @@ static DepthTwin *depth_twin_update(VkCommandBuffer cb, TexBackend *b) {
                            .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
     VkDependencyInfo d2 = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &m2};
     rec_CmdPipelineBarrier2(cb, &d2);  // (the twin for its readers; the buffer and the source for later writes)
+    t->filled = true;
+    t->wgen = b->wgen;
     return t;
 }
+static DepthTwin *depth_twin_update(VkCommandBuffer cb, TexBackend *b) { return depth_twin_update_layers(cb, b, ~0u); }
 
+// The shadow copy is three layers, each drawn by a pass of its own, one after the other. Copying the whole image to
+// its twin after each of them was nine layer copies and nine barriers a frame for three layers of new contents
+// (0.77 ms of the Steam Deck's GPU). The layers the passes drew are collected instead and copied once, before the
+// first thing that is not another pass into the same copy: the next pass (begin_pass), a dispatch, a submission.
+// (OPT SHADOW_TWIN_LAYER off: the whole image after every pass, as before.)
+static NvnTexture *pass_twin_tex;  // (the texture ps.twin is the image of: the shadow copy the pass in progress draws into)
+static uint32_t pass_twin_mask;  // (the layers its target view covers; ~0: all)
+static NvnTexture *twin_pending;  // (the texture, not its image: the image is looked up again when the copy is made)
+static uint32_t twin_pending_mask;
+static void depth_twin_flush(void) {
+    if (!twin_pending) return;
+    TexBackend *b = twin_pending->backend;
+    uint32_t mask = twin_pending_mask;
+    twin_pending = NULL, twin_pending_mask = 0;
+    if (b) depth_twin_update_layers(vk_cmd(), b, mask);
+}
 static void depth_twin_after_pass(VkCommandBuffer cb) {
-    if (ps.twin) depth_twin_update(cb, ps.twin);
+    if (ps.twin) {
+        if (!OPT_ON(SHADOW_TWIN_LAYER) || !pass_twin_tex) {
+            depth_twin_flush();
+            depth_twin_update(cb, ps.twin);
+        } else {
+            if (twin_pending && twin_pending != pass_twin_tex) depth_twin_flush();
+            twin_pending = pass_twin_tex;
+            twin_pending_mask |= pass_twin_mask;
+        }
+    }
     ps.twin = NULL;
+    pass_twin_tex = NULL;
+    pass_twin_mask = 0;
+}
+// (begin_pass, the last pass ended: the pending layers go now unless the pass that begins draws another of them)
+static void depth_twin_before_pass(const NvnTexture *color0) {
+    if (twin_pending && color0 != twin_pending) depth_twin_flush();
 }
 
 // The view a shadow sampler of the shader's textype reads for colour image b: its depth twin, or VK_NULL_HANDLE (b's
@@ -2118,7 +2556,11 @@ static void depth_twin_after_pass(VkCommandBuffer cb) {
 static VkImageView depth_twin_sample(TexBackend *b, int textype, bool update) {
     if (depth_twin_off() || (textype != TEXTYPE_2D && textype != TEXTYPE_2D_ARRAY) || !depth_twin_format(b))
         return VK_NULL_HANDLE;
-    DepthTwin *t = update ? depth_twin_update(vk_cmd(), b) : depth_twin_find(b);
+    DepthTwin *t = depth_twin_find(b);
+    // (opt twin_gen) nothing wrote b since all of it was last copied: the twin holds its texels already, no copy and
+    // none of its barriers (BOTW's compute shaders all have a 4x4 R32 shadow array that hardly changes)
+    if (update && OPT_ON(TWIN_GEN) && t && t->filled && t->wgen == b->wgen) stat_twin_kept++;
+    else if (update) t = depth_twin_update(vk_cmd(), b), stat_twin_copied++;
     return t ? t->view[textype == TEXTYPE_2D_ARRAY ? 1 : 0] : VK_NULL_HANDLE;
 }
 // ---- Color targets a pass never draws into, left out of it (Mali-G610 / tilers; SAVAGEWIND_VK_DETACH=0: off, 1: on
@@ -2171,6 +2613,9 @@ static void vk_end_pass_at(int line);
 void vk_end_pass(void) { vk_end_pass_at(0); }
 #define vk_end_pass() vk_end_pass_at(__LINE__)
 static void vk_end_pass_at(int line) {
+    // (opt cascade_clear_all) whoever ends the pass, but for the next pass or a submission, records other work next
+    // (or, outside a pass, would: every such path calls this first)
+    if (__builtin_expect(cca.chain, 0) && !cca.benign_end) cca_end("other work after a pass of the chain");
     if (!ps.open) return;
     if (prof && line < 4096) prof_end_line[line]++;
     if (prof_enabled() && line < 4096) {  // (the profiler) passes ended, by the line that ended them
@@ -2264,13 +2709,166 @@ static void pass_clear_fold_apply(PassClearFold *const st,
 }
 
 static VkRect2D scissor_rect(void);
+// ---- (opt cascade_clear_all, see cca above) the image's history: frames in a row whose chain cleared every layer
+static CcaHist *cca_hist(const TexBackend *b, uint64_t serial, bool make) {
+    for (int i = 0; i < cca.nhist; i++)
+        if (cca.hist[i].b == b && cca.hist[i].serial == serial) return &cca.hist[i];
+    if (!make) return NULL;
+    int i = 0;
+    if (cca.nhist < 4) i = cca.nhist++;
+    else  // (full: the one good longest ago goes; it starts again from no history)
+        for (int k = 1; k < 4; k++) if (cca.hist[k].good_frame < cca.hist[i].good_frame) i = k;
+    cca.hist[i] = (CcaHist){.b = b, .serial = serial};
+    return &cca.hist[i];
+}
+// The chain ends (why: what ended it). Its frame counts as one of the image's good ones if every layer had its own clear
+// in it; layers cleared early still waiting for theirs make it a broken one.
+static void cca_end(const char *why) {
+    if (!cca.chain) return;
+    cca.chain = false;
+    cca.layer = -1;
+    CcaHist *h = cca_hist(cca.b, cca.serial, true);
+    if (cca.seen == cca.all && !cca.mixed && !cca.dirty && !cca.spec) {
+        if (h->good_frame != cca.frame || !h->streak) h->streak = h->good_frame + 1 == cca.frame && h->streak ? h->streak + 1 : 1;
+        h->good_frame = cca.frame;
+        static int nlog;
+        if (h->streak == 1 && nlog++ < 8)
+            LOG("[vk] cascade_clear_all: frame %llu, every layer of a %ux%u depth image of %u layers cleared in one chain of passes "
+                "(value %g)%s\n", (unsigned long long)cca.frame, cca.w, cca.h, cca.layers, (double)cca.dval,
+                cca.dval == 0.0f || cca.dval == 1.0f ? "" : ": not 0 or 1, which RADV does not fast-clear here; left alone");
+    } else {
+        h->streak = 0;
+    }
+    if (cca.spec) {
+        stat_cca_broken++;
+        h->misses++;
+        h->hold_until = h->misses >= 3 ? UINT64_MAX : cca.frame + 600;
+        static int nlog;
+        if (nlog++ < 20)
+            LOG("[vk] cascade_clear_all: frame %llu, the chain of passes into a %ux%u depth image of %u layers ended (%s) with "
+                "layers %#x cleared early before their own clears came (layers cleared by the game %#x): this frame may "
+                "differ where they are read before that; the image is held off %s\n",
+                (unsigned long long)cca.frame, cca.w, cca.h, cca.layers, why, cca.spec, cca.seen,
+                h->misses >= 3 ? "for good (3 times)" : "for 600 frames");
+    }
+    cca.spec = cca.pending = 0;
+}
+// At each of its call sites: whether the switch is on; state made under another value, or in another frame, is dropped
+static bool cca_sync(void) {
+    int on = OPT_VAL(CASCADE_CLEAR_ALL);
+    if (on != cca.opt) {
+        cca_end("the switch was flipped");
+        cca.nhist = 0;  // (no history from before the flip is trusted)
+        cca.opt = on;
+    }
+    if (cca.chain && cca.frame != renderer_present_count()) cca_end("the frame ended");
+    return on && !g_vk.is_mali;  // (Mali: its snapshots of targets are not told about the other layers)
+}
+// The bound depth target if a pass into it can be one of a chain: no colour target bound, a depth-only image (no stencil)
+// of 2 to 32 layers, one level, one sample. *layer: the one layer the pass draws into (render views are one layer,
+// textures.c vk_view, clamped as there).
+static TexBackend *cca_target(uint32_t *layer) {
+    NvnTexture *d = st.rt.depth;
+    TexBackend *b = d ? d->backend : NULL;
+    if (!b || !b->image || b->aspect != VK_IMAGE_ASPECT_DEPTH_BIT || b->layers < 2 || b->layers > 32 || b->levels != 1 ||
+        b->samples != 1 || b->base_type != VK_IMAGE_VIEW_TYPE_2D_ARRAY)
+        return NULL;
+    for (int i = 0; i < st.rt.ncolor && i < 8; i++) if (st.rt.color[i]) return NULL;
+    uint32_t ly = st.rt.has_dview && (st.rt.dview.setmask & 2) ? st.rt.dview.min_layer : 0;
+    *layer = ly < b->layers ? ly : b->layers - 1;
+    return b;
+}
+// The whole image cleared to dval, outside any pass. Before it: begin_pass's pass barrier (an execution dependency on
+// everything earlier, the earlier passes' attachment writes made available), or clear()'s own barrier when a pass of
+// the chain was ended for it. After it: its writes made visible to everything after (the passes' depth tests, the
+// shadow copy and lighting that sample the cascades).
+static void cca_whole(VkCommandBuffer cb, TexBackend *b, float dval, uint32_t ly) {
+    if (g_gpuprof_frame || prof_enabled())
+        gp_mark(cb, "clear all layers (cascade_clear_all): depth %ux%u, %u layers, value %g", b->width, b->height, b->layers, (double)dval);
+    VkClearDepthStencilValue v = {dval, 0};
+    VkImageSubresourceRange r = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, b->layers};
+    rec_CmdClearDepthStencilImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &r);
+    VkImageMemoryBarrier2 ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                                .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                                .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                .image = b->image, .subresourceRange = r};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &ib};
+    rec_CmdPipelineBarrier2(cb, &di);
+    vk_tex_wrote(b);
+    if (g_gpuprof_frame || prof_enabled()) gp_mark(cb, "after clear all layers: depth %ux%u layer %u", b->width, b->height, ly);
+}
+// A clear of the whole of layer ly of the chain's image (dval its value): CCA_SKIP, it holds that value already (the
+// whole clear, nothing drawn into it since); CCA_WHOLE, the caller clears the image whole now (cca_whole) and this
+// layer with it; CCA_NORMAL, it is cleared as before.
+static int cca_layer_clear(uint32_t ly, float dval) {
+    uint32_t bit = 1u << ly;
+    bool first = !cca.seen;
+    if (cca.seen & bit) cca.mixed = true;
+    if (first) cca.dval = dval;
+    else if (dval != cca.dval) cca.mixed = true;
+    cca.seen |= bit;
+    if (cca.spec & bit) {
+        bool same = (cca.pending & bit) && dval == cca.wdval;
+        cca.spec &= ~bit;
+        cca.pending &= ~bit;
+        if (same) { stat_cca_skip++; return CCA_SKIP; }
+        stat_cca_fallback++;  // (drawn into since, or another value: cleared again)
+        return CCA_NORMAL;
+    }
+    // (the first clear of the chain, and no other layer drawn into in it yet: the whole clear takes nothing drawn)
+    if (!first || cca.whole || (dval != 0.0f && dval != 1.0f) || (cca.touched & cca.all & ~bit)) return CCA_NORMAL;
+    const CcaHist *h = cca_hist(cca.b, cca.serial, false);
+    if (!h || h->streak < 2 || h->good_frame + 1 != cca.frame || cca.frame < h->hold_until) return CCA_NORMAL;
+    static int nlog;
+    if (nlog++ < 8)
+        LOG("[vk] cascade_clear_all: frame %llu, a %ux%u depth image of %u layers cleared whole at layer %u's clear (value %g; "
+            "every layer cleared in one chain in the last %u frames)\n", (unsigned long long)cca.frame, cca.w, cca.h, cca.layers,
+            ly, (double)dval, h->streak);
+    cca.whole = true;
+    cca.wdval = dval;
+    cca.spec = cca.pending = cca.all & ~bit;
+    stat_cca_all++;
+    return CCA_WHOLE;
+}
+// (begin_pass) a pass into layer ly of b, a candidate (cca_target), with its render area the whole layer: it continues
+// the chain or begins one; begun with a load-op clear (fold_d), that clear is decided here
+static void cca_pass(VkCommandBuffer cb, TexBackend *b, uint32_t ly, VkRenderingAttachmentInfo *da, bool fold_d) {
+    if (cca.chain && (cca.b != b || cca.image != b->image || cca.serial != b->serial)) cca_end("a pass into another image");
+    if (!cca.chain) {
+        cca.chain = true;
+        cca.b = b, cca.image = b->image, cca.serial = b->serial, cca.frame = renderer_present_count();
+        cca.w = b->width, cca.h = b->height, cca.layers = b->layers;
+        cca.all = b->layers >= 32 ? ~0u : (1u << b->layers) - 1;
+        cca.seen = cca.spec = cca.pending = cca.touched = 0;
+        cca.mixed = cca.dirty = cca.whole = false;
+        NvnTexture *d = st.rt.depth;
+        cca.addr = d->addr;
+        cca.end = d->addr ? d->addr + tegra_total_size(&d->layout) : 0;
+    }
+    cca.layer = (int)ly;
+    if (!fold_d) return;  // (begun with LOAD: a clear may come in the pass, clear())
+    int r = cca_layer_clear(ly, da->clearValue.depthStencil.depth);
+    if (r == CCA_WHOLE) cca_whole(cb, b, da->clearValue.depthStencil.depth, ly);
+    if (r != CCA_NORMAL) da->loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;  // (it holds the value now; clear_fold.d stays: no clear in clear())
+}
+
+static void env_cube_drawn(void);
 static void begin_pass(void) {
     barr.after_dispatch = false;  // (dispatch_compute: a pass in between)
     if (ps.open && !st.rt_dirty) return;
     uint64_t new_key = det_on() ? det_key() : 0;  // (the hash of st.rt: only where targets are left out, Mali)
     uint8_t new_detached = det_predict(new_key);
     fbk.det_no_next = false;
+    cca.benign_end = true;  // (opt cascade_clear_all: a pass follows; it decides about the chain itself)
     vk_end_pass();  // (notes what the pass that ends wrote under its own key)
+    cca.benign_end = false;
+    env_cube_drawn();  // (a face of a cube drawn again: env_cube_thin)
+    depth_twin_before_pass(st.rt.ncolor > 0 ? st.rt.color[0] : NULL);
+    if (st.rt.ncolor > 0 && st.rt.color[0] && st.rt.color[0]->backend && ((TexBackend *)st.rt.color[0]->backend)->presented)
+        last_display_drawn = st.rt.color[0];
     ps.key = new_key;
     ps.detached = new_detached;
     ps.serial++;
@@ -2289,7 +2887,8 @@ static void begin_pass(void) {
         }
     }
     ps.ds_written = false;
-    ps.color_written = ps.color_unsynced = ps.feedback = 0;
+    ps.color_written = ps.color_unsynced = pass_color_unsynced_other = ps.feedback = 0;
+    fb_or_state = 0;
     fbk.det_written = 0;
     if (dl_on == 2) renderer_flush();  // (SAVAGEWIND_VK_DEVLOST_TRACE=2: each pass its own submission)
     // BOTW records a whole frame into one command list. Submitted only at its end, the GPU sat idle while the list was
@@ -2297,8 +2896,22 @@ static void begin_pass(void) {
     // (nvnSyncWait) before it goes on: the two times added up, a fifth of the frames ran over 31.7 ms, and the game
     // went to 20 fps. A submission at a pass boundary every ~300 draws lets the GPU work on the frame meanwhile.
     // SAVAGEWIND_VK_SUBMIT_DRAWS=<n> sets the count (0: one submission per command list, as before).
-    static int submit_draws = -1;
-    if (submit_draws < 0) submit_draws = getenv("SAVAGEWIND_VK_SUBMIT_DRAWS") ? atoi(getenv("SAVAGEWIND_VK_SUBMIT_DRAWS")) : 300;
+    // Bigger pieces on a machine of 4 cores or fewer with the GPU overlap (opt submit_big): about 1200 draws, not 300.
+    // Each submission costs the recorder thread ~0.1 ms in the driver (RADV) and the render thread a fresh command
+    // buffer (dynamic state set again, vertex data copied again), and there every cycle is frame rate. Not the whole
+    // list in one piece: the GPU then starts a frame only once it is translated, and walking at the castle and in
+    // Kakariko had 40-100 frames over 22 ms in 23 s where 300 and 1200 had 0-5 (the game's wait on the GPU).
+    // Steam Deck, native, alternating starts: submissions 9.5 -> 5 a frame at the castle (8.5 -> 4 in Kakariko),
+    // the recorder 6.7 -> 6.2 ms a frame (5.2 -> 4.8), the render thread 13.0 -> 12.9 (10.3 -> 10.0).
+    static int submit_draws = -1, submit_big;
+    if (submit_draws < 0) {
+        const char *e = getenv("SAVAGEWIND_VK_SUBMIT_DRAWS");
+        int cores = plat_core_count();
+        submit_big = !e && gpu_overlap() && (cores > 0 ? cores : plat_cpu_count()) <= 4;
+        submit_draws = e ? atoi(e) : 300;
+        if (submit_big) LOG("[vk] command lists go to the GPU in pieces of about 1200 draws (4 cores or fewer, GPU overlap; opt submit_big 0: 300)\n");
+    }
+    uint32_t piece = submit_big && OPT_ON(SUBMIT_BIG) ? 1200 : (uint32_t)submit_draws;
     // Not once the list has recorded a shader that stores to guest memory (global memory, the imported heap): run
     // on the GPU while the rest of the list is translated, it wrote memory this thread was copying for later draws and
     // dispatches (uniforms, vertices), they got half-written data, and the GPU faulted on a write (~1 world load in
@@ -2306,7 +2919,7 @@ static void begin_pass(void) {
     // the piece instead cost more: the GPU is ~13 ms behind the translation at that point of BOTW's frame.)
     static int no_hold = -1;  // (debugging) SAVAGEWIND_VK_NO_HOLD=1: pieces go on after such a shader too
     if (no_hold < 0) no_hold = getenv("SAVAGEWIND_VK_NO_HOLD") != NULL;
-    if (submit_draws > 0 && barr.chunk_draws >= (uint32_t)submit_draws && (!barr.chunk_hold || no_hold))
+    if (piece > 0 && barr.chunk_draws >= piece && (!barr.chunk_hold || no_hold))
         vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);
     st.rt_dirty = false;
     for (int i = 0; i < st.rt.ncolor && i < 8; i++)  // (before the pass's command buffer is taken: a flush ends it)
@@ -2348,12 +2961,20 @@ static void begin_pass(void) {
                 st.rt.depth ? st.rt.depth->width << 16 | (st.rt.depth->height & 0xffff) : 0,
                 st.program ? st.program->stages[1].code_addr : 0);
     }
+    if (fbt_on()) {
+        NvnTexture *t0 = st.rt.ncolor ? st.rt.color[0] : NULL;
+        LOG("[fbtrace] pass %d color %ux%u fmt %#x, feedback targets %#x\n", st.rt.ncolor, t0 ? t0->width : 0, t0 ? t0->height : 0,
+            t0 ? t0->format : 0, ps.feedback);
+    }
     if (g_gpuprof_frame || prof_enabled()) {
         NvnTexture *t0 = st.rt.ncolor ? st.rt.color[0] : NULL;
         NvnTexture *d = st.rt.depth;
-        gp_mark(cb, "pass: %d color %ux%u fmt %#x, depth %ux%u", st.rt.ncolor, t0 ? t0->width : 0, t0 ? t0->height : 0,
-                t0 ? t0->format : 0, d ? d->width : 0, d ? d->height : 0);
+        const TexBackend *db = d ? d->backend : NULL;  // (the depth image as made: its Vulkan format and host size)
+        gp_mark(cb, "pass: %d color %ux%u fmt %#x, depth %ux%u (vk %d %ux%u)", st.rt.ncolor, t0 ? t0->width : 0, t0 ? t0->height : 0,
+                t0 ? t0->format : 0, d ? d->width : 0, d ? d->height : 0, db ? (int)db->format : 0, db ? db->width : 0,
+                db ? db->height : 0);
     }
+    vk_tex_rt_scope = true;  // (opt r8_dcc: images made from here to the depth target's view are made to be drawn into)
     {   // one scale for the pass: attachments the size of a scaled one are scaled too (BOTW's G-buffer mixes
         // targets the scaling heuristic takes and ones it does not; the unscaled ones got only part of the pass)
         NvnTexture *all[9];
@@ -2387,6 +3008,7 @@ static void begin_pass(void) {
                     st.rt.color[i]->depth, st.rt.color[i]->format, st.rt.color[i]->target, st.rt.cview[i].base_level,
                     st.rt.cview[i].min_layer, st.rt.has_cview[i] ? st.rt.cview[i].setmask : 0), n++;
     }
+    ps.fs = g_cur_fs_hash;
     ps.nlinear = 0;
     for (int i = 0; i < ps.dbg_n; i++)
         if (st.rt.color[i] && (st.rt.color[i]->flags & 0x40)) {  // NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET
@@ -2406,6 +3028,7 @@ static void begin_pass(void) {
         VkImageView v = vk_view(t, &st.rt.cview[i], st.rt.has_cview[i], true, TEXTYPE_2D);
         TexBackend *b = t->backend;
         if (v) pass_barrier_note(b);  // (the image the view is of: vk_view may have made or changed it)
+        if (v) vk_tex_wrote(b);  // (the pass's draws may write it)
         if (b && b->drawn_frame != renderer_present_count()) { b->prev_drawn = b->drawn_frame; b->drawn_frame = renderer_present_count(); }
         bool blocks = b && b->block_pending;  // (a view of a compressed image's blocks: drawn into b->block)
         if (blocks) {
@@ -2482,6 +3105,7 @@ static void begin_pass(void) {
         VkImageView v = vk_view(st.rt.depth, &st.rt.dview, st.rt.has_dview, true, TEXTYPE_2D);
         TexBackend *b = st.rt.depth->backend;
         if (v) pass_barrier_note(b);
+        if (v) vk_tex_wrote(b);
         if (b && b->drawn_frame != renderer_present_count()) { b->prev_drawn = b->drawn_frame; b->drawn_frame = renderer_present_count(); }
         if (v && renderer_format_is_depth(st.rt.depth->format)) {
             VkRenderingAttachmentInfo a = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v,
@@ -2497,6 +3121,7 @@ static void begin_pass(void) {
             if (!ps.ncolor) ps.samples = b->samples;
         }
     }
+    vk_tex_rt_scope = false;
     if (st.rt.depth) {
         for (int i = 0; i < st.rt.ncolor; i++) {
             if (st.rt.color[i] && vk_texture_scale_group(st.rt.color[i]) == RS_SCENE) {
@@ -2556,10 +3181,22 @@ static void begin_pass(void) {
     if (empty_pass < 0) empty_pass = getenv("SAVAGEWIND_VK_EMPTY_PASS") != NULL;
     ps.void_ = !w && !empty_pass;
     if (ps.void_) {
+        if (cca.chain) cca_end("a pass with nothing to draw into");
         ps.open = true;
         key_gen++;
         stat_passes++;
         return;
+    }
+    // (opt cascade_clear_all) a pass that can be one of a chain: one layer of a layered depth image, the render area all
+    // of it. The fold below takes the clear's scissor at this pass's scale, as clear() does once the pass has begun (it
+    // has the previous pass's otherwise: most likely why the first cascade, after a pass of another scale, came out in
+    // the c6 gpuprof as LOAD and a vkCmdClearAttachments of the whole layer, while the next two folded).
+    TexBackend *cca_b = NULL;
+    uint32_t cca_ly = 0;
+    if (__builtin_expect(cca.opt | OPT_VAL(CASCADE_CLEAR_ALL), 0) && cca_sync()) {
+        cca_b = has_d && !has_s ? cca_target(&cca_ly) : NULL;
+        if (cca_b && (minw != cca_b->width || minh != cca_b->height)) cca_b = NULL;
+        if (cca_b && clear_fold.want) { drw.vp_sx = ps.sx; drw.vp_sy = ps.sy; drw.vp_ox = 0; drw.vp_oy = 0; }
     }
     pass_clear_fold_apply(&clear_fold,
                           clear_fold.want ? scissor_rect() : (VkRect2D){0},
@@ -2584,9 +3221,12 @@ static void begin_pass(void) {
             ps.mvec = (int)ps.ncolor++;
         }
     }
+    if (cca_b && ps.mvec < 0) cca_pass(cb, cca_b, cca_ly, &da, clear_fold.d);  // (pass_clear_fold_apply: whether the depth clear became the load op)
+    else if (cca.chain) cca_end("another pass");
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {minw, minh}}, .layerCount = 1,
                           .colorAttachmentCount = ps.ncolor, .pColorAttachments = ca,
                           .pDepthAttachment = has_d ? &da : NULL, .pStencilAttachment = has_s ? &sa : NULL};
+    if (g_vk.dummy_depth && dummy_depth_pass(&ri)) vk_dummy_depth(cb, &ri, &da, ps.samples);  // (here: the targets' samples)
     rec_CmdBeginRendering(cb, &ri);
     ps.open = true;
     key_gen++;  // (the pass's formats are in the pipeline key)
@@ -2944,6 +3584,8 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
     begin_pass();
     clear_fold.want = false;
     if (index >= 0 && index < 8) fbk.det_written |= (uint8_t)(1u << index);
+    if (index >= 0 && index < st.rt.ncolor && st.rt.color[index]) vk_tex_wrote(st.rt.color[index]->backend);  // (in an open pass too)
+    if ((depth || stencil) && st.rt.depth) vk_tex_wrote(st.rt.depth->backend);
     if (ps.void_) return;
     VkCommandBuffer cb = vk_cmd();
     drw.vp_sx = ps.sx; drw.vp_sy = ps.sy; drw.vp_ox = 0; drw.vp_oy = 0;
@@ -2951,11 +3593,45 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
     if (!rect.extent.width || !rect.extent.height) return;
     if (index >= 0 && (index >= (int)ps.ncolor || ps.color[index] == VK_FORMAT_UNDEFINED)) return;
     bool simple = (index < 0 || (mask & 0xF) == 0xF) && (!stencil || (smask & 0xFF) == 0xFF);
+    // (opt cascade_clear_all) a depth clear in an open pass of the chain (one not folded into its load op): of the whole
+    // layer, decided as begin_pass decides a folded one; of part of it, the layer is written (its pending clear goes)
+    if (__builtin_expect(cca.layer >= 0, 0) && depth && ps.depth && !clear_fold.d && cca_sync() && cca.layer >= 0) {
+        uint32_t ly = (uint32_t)cca.layer;
+        bool whole_layer = simple && !stencil && rect.offset.x == 0 && rect.offset.y == 0 && rect.extent.width == cca.w &&
+                           rect.extent.height == cca.h;
+        int r = whole_layer ? cca_layer_clear(ly, dval) : CCA_NORMAL;
+        if (!whole_layer) cca.pending &= ~(1u << ly), cca.touched |= 1u << ly;
+        if (r == CCA_WHOLE) {
+            // Ended for the clear (what the pass drew into the layer before it is cleared too, as the game's clear does),
+            // the image cleared whole, and the same pass begun again (LOAD) for the draws that follow
+            TexBackend *b = st.rt.depth->backend;
+            cca.benign_end = true;
+            vk_end_pass();
+            cca.benign_end = false;
+            cb = vk_cmd();
+            VkImageMemoryBarrier2 ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                        .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
+                                        .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                        .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                                        .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                        .image = b->image, .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, b->layers}};
+            VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &ib};
+            rec_CmdPipelineBarrier2(cb, &di);  // (the pass's depth writes before the clear, and every earlier reader)
+            cca_whole(cb, b, dval, ly);
+            st.rt_dirty = true;
+            begin_pass();
+            if (ps.void_) return;
+            cb = vk_cmd();
+        }
+        if (r != CCA_NORMAL) depth = false;  // (no vkCmdClearAttachments for it)
+    }
     if (simple) {
         VkClearAttachment a[2];
         uint32_t n = 0;
         if (index >= 0) {
             ps.color_unsynced |= (uint8_t)(1u << index);
+            pass_color_unsynced_other |= (uint8_t)(1u << index);
             if (clear_fold.c) {
                 stat_clear_folds++;
             } else {
@@ -2974,7 +3650,7 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
     }
     VkPipeline p = clear_pipeline(index, kind, mask, depth, stencil);
     if (!p) return;
-    if (index >= 0) ps.color_unsynced |= (uint8_t)(1u << index);
+    if (index >= 0) ps.color_unsynced |= (uint8_t)(1u << index), pass_color_unsynced_other |= (uint8_t)(1u << index);
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
     vk_dyn_forget();
     dyn_defaults(cb);
@@ -2999,7 +3675,6 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
 }
 
 // ================================================================== programs
-#define MAX_BIND 96
 typedef struct Prog {
     ShaderInfo *vi, *fi;
     struct Prog *hdr;           // (hdr.c) the HDR tonemap variant of this program, made once; draws use it after scene_post
@@ -3016,6 +3691,7 @@ typedef struct Prog {
     bool vs_uses_vid;
     uint8_t fs_gather;  // (drw.up_fix) the fragment stage's first gathered texture: 0 not looked yet, 1 none, 2 + its slot
     _Atomic int state;  // 0 building, 1 ready, 2 failed
+    uint8_t lean;       // the lean forms it is translated with (benchopt xlate_lean when the program was first drawn)
     // Its motion vector variants once they are built (draw_, mvec.c), by the pass's motion target slot: [0] the motion
     // program, [1] the reactive mask's. (Looked up through get_program for every scene draw, their keys made anew
     // each time, they cost the translating thread ~0.2 ms a frame.)
@@ -3201,6 +3877,26 @@ static VkPipelineLayout make_layout(const VkBindingInfo *binds, int nbinds, VkDe
 }
 
 static uint64_t hmix(uint64_t h, const void *p, size_t n);
+// (SAVAGEWIND_VK_SHADER_STATS) each translated shader's guest address and hash, as save_glsl names its file and [draw]
+// / [gpudraw] name a fragment shader: what the statistics of a pipeline built from it are logged under.
+#define SI_TAGS 8192
+static struct { const ShaderInfo *si; uint64_t addr, hash; } si_tags[SI_TAGS];
+static pthread_mutex_t si_tag_lock = PTHREAD_MUTEX_INITIALIZER;
+static void si_tag(const ShaderInfo *si, uint64_t addr) {
+    if (!g_vk.shader_stats || !si || !addr) return;
+    uint64_t h = hmix(1469598103934665603ull, (const void *)(uintptr_t)(addr + 0x30), 0x200);
+    pthread_mutex_lock(&si_tag_lock);
+    for (unsigned i = (unsigned)((uintptr_t)si >> 4) % SI_TAGS, k = 0; k < SI_TAGS; i = (i + 1) % SI_TAGS, k++)
+        if (!si_tags[i].si || si_tags[i].si == si) { si_tags[i].si = si, si_tags[i].addr = addr, si_tags[i].hash = h; break; }
+    pthread_mutex_unlock(&si_tag_lock);
+}
+static void si_name(const ShaderInfo *si, char *out, size_t n) {
+    snprintf(out, n, "?");
+    pthread_mutex_lock(&si_tag_lock);
+    for (unsigned i = (unsigned)((uintptr_t)si >> 4) % SI_TAGS, k = 0; k < SI_TAGS && si_tags[i].si; i = (i + 1) % SI_TAGS, k++)
+        if (si_tags[i].si == si) { snprintf(out, n, "%llx_%016llx", (unsigned long long)si_tags[i].addr, (unsigned long long)si_tags[i].hash); break; }
+    pthread_mutex_unlock(&si_tag_lock);
+}
 static void save_glsl(const char *src, uint64_t addr, const char *suffix) {
     if (!getenv("SAVAGEWIND_SAVE_MSL")) return;
     mkdir("build/glsl", 0755);
@@ -3651,6 +4347,7 @@ static void translate_program(void *arg) {
     maxwell_gmem_base = HEAP_BASE;
     maxwell_gmem_size = HEAP_MAX;
     pthread_mutex_lock(&translate_lock);
+    maxwell_lean_now = p->lean;
     {   // SAVAGEWIND_DBG_FS=<fs code addr hex>:<pc hex>:<reg>: that register after that instruction, as every output
         // (pc ffffffff: 1.0, where the shader runs at all), as in renderer.m. The shader can also be named
         // w<pc hex>=<word hex> (see FsSel) in place of its address, which changes from run to run.
@@ -3677,6 +4374,7 @@ static void translate_program(void *arg) {
         vk_key_normalize(fcode, STAGE_FRAGMENT, &p->fkey);
         p->fi = vk_translate_cached(fcode, p->cmax[1], STAGE_FRAGMENT, &p->fkey);
     }
+    maxwell_lean_now = -1;
     pthread_mutex_unlock(&translate_lock);
     {   // the normalized keys rest on the SPH naming every input the code reads (vk_key_normalize)
         static int told;
@@ -3702,6 +4400,8 @@ static void translate_program(void *arg) {
     p->vs_uses_vid = strstr(p->vi->msl, "gl_VertexIndex") != NULL;
     save_glsl(p->vi->msl, p->code[0], "vs");
     save_glsl(p->fi->msl, p->code[1], "fs");
+    si_tag(p->vi, p->code[0]);
+    si_tag(p->fi, p->code[1]);
     run_job(compile_program, p);
 }
 
@@ -3713,11 +4413,12 @@ static bool program_ready_now(Prog *p) {
     static int dbg = -1;  // (SAVAGEWIND_DBG_FS changes translations: always through the translator thread)
     if (dbg < 0) dbg = getenv("SAVAGEWIND_DBG_FS") != NULL;
     if (dbg) return false;
+    maxwell_lean_now = p->lean;  // (the ids of its kind of translation)
     ShaderInfo *vi = vk_translate_peek((const uint8_t *)(uintptr_t)p->code[0], p->cmax[0], STAGE_VERTEX, &p->vkey);
-    if (!vi || !vi->msl) return false;
     ShaderKey fk = p->fkey;
-    fk.vs_out_mask = vi->out_mask;
-    ShaderInfo *fi = vk_translate_peek((const uint8_t *)(uintptr_t)p->code[1], p->cmax[1], STAGE_FRAGMENT, &fk);
+    if (vi) fk.vs_out_mask = vi->out_mask;
+    ShaderInfo *fi = vi && vi->msl ? vk_translate_peek((const uint8_t *)(uintptr_t)p->code[1], p->cmax[1], STAGE_FRAGMENT, &fk) : NULL;
+    maxwell_lean_now = -1;
     if (!fi || !fi->msl || !prog_build_peek(vi, fi)) return false;
     p->fkey = fk;
     p->vi = vi;
@@ -3753,14 +4454,15 @@ static void prog_tab_grow(void) {
 // The last program and pipeline draw_ looked up (consecutive draws mostly repeat them; cleared by vk_exec_reset). Two
 // programs: the game's, and their motion vector variants (a draw of a motion pass looks up both; one memo for both
 // missed every time).
-static struct { uint64_t code[2]; ShaderKey vk; uint8_t rt[sizeof ((ShaderKey *)0)->rt_kind], mvec_rt; Prog *p; } prog_memo[2];
+static struct { uint64_t code[2]; ShaderKey vk; uint8_t rt[sizeof ((ShaderKey *)0)->rt_kind], mvec_rt, lean; Prog *p; } prog_memo[2];
 
 static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey);
 static Prog *get_program(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     if (!(np->stage_mask & 1) || !(np->stage_mask & 2)) return NULL;
     __typeof__(prog_memo[0]) *m = &prog_memo[fkey->mvec_rt != 0];
     if (m->p && m->code[0] == np->stages[0].code_addr && m->code[1] == np->stages[1].code_addr &&
-        !memcmp(&m->vk, vkey, sizeof *vkey) && !memcmp(m->rt, fkey->rt_kind, sizeof m->rt) && m->mvec_rt == fkey->mvec_rt)
+        !memcmp(&m->vk, vkey, sizeof *vkey) && !memcmp(m->rt, fkey->rt_kind, sizeof m->rt) && m->mvec_rt == fkey->mvec_rt &&
+        m->lean == (uint8_t)(OPT_VAL(XLATE_LEAN) & MAXWELL_LEAN_ALL))
         return m->p;
     Prog *p = get_program_(np, vkey, fkey);
     m->code[0] = np->stages[0].code_addr;
@@ -3768,6 +4470,7 @@ static Prog *get_program(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     m->vk = *vkey;
     memcpy(m->rt, fkey->rt_kind, sizeof m->rt);
     m->mvec_rt = fkey->mvec_rt;
+    m->lean = p ? p->lean : (uint8_t)(OPT_VAL(XLATE_LEAN) & MAXWELL_LEAN_ALL);
     m->p = p;
     return p;
 }
@@ -3781,6 +4484,10 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     for (; i < sizeof *vkey; i++) { h ^= vb[i]; h *= 0x100000001B3ull; }
     for (int i = 0; i < 8; i++) { h ^= fkey->rt_kind[i]; h *= 0x100000001B3ull; }
     h ^= fkey->mvec_rt; h *= 0x100000001B3ull;  // (a motion vector program's output: the pass's motion target slot)
+    // (benchopt xlate_lean: a translation without some of the lean forms is a program of its own, so each kind can
+    // be drawn in one run, on the same frozen frame)
+    uint8_t lean = (uint8_t)(OPT_VAL(XLATE_LEAN) & MAXWELL_LEAN_ALL);
+    if (lean != MAXWELL_LEAN_ALL) { h ^= 0x6c65616e00ull + lean; h *= 0x100000001B3ull; }
     if (!h) h = 1;
     if (!prog_tab) prog_tab_grow();
     uint32_t slot = prog_slot_of(h, prog_cap);
@@ -3801,6 +4508,7 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     }
     p->vkey = *vkey;
     p->fkey = *fkey;
+    p->lean = lean;
     if (!sync_shaders() && program_ready_now(p)) return p;
     run_translate(translate_program, p);
     return p;
@@ -4068,7 +4776,10 @@ typedef struct {
 } PipeState;
 typedef struct { Prog *prog; PipeState s; } PipeKey;
 
-typedef struct { PipeKey k; uint64_t hash; VkPipeline pipe; _Atomic int state; } Pipe;  // state: 0 building, 1 ready, 2 failed
+struct WarmPipe;
+// state: 0 building, 1 ready, 2 failed. w: the stages and state it was built for, whose whole pipeline replaces pipe
+// once there is one (pipe_whole); gen: pipe_gen when pipe was last taken from w.
+typedef struct { PipeKey k; uint64_t hash; VkPipeline pipe; _Atomic int state; struct WarmPipe *w; uint32_t gen; bool whole; } Pipe;
 #define PIPE_TAB 8192  // (the first size; grown at half load like prog_tab)
 typedef struct { uint64_t key; Pipe *pipe; } PipeSlot;
 static PipeSlot *pipe_tab;
@@ -4099,7 +4810,7 @@ static struct {
 
 // 8 bytes a step (PipeKey is ~700 bytes, hashed per draw); in-memory tables only - hmix values are compared with
 // stored constants (fragment-shader hashes) and must not change.
-static uint64_t hash_words(uint64_t h, const void *p, size_t n) {
+uint64_t hash_words(uint64_t h, const void *p, size_t n) {
     const uint8_t *b = p;
     for (; n >= 8; n -= 8, b += 8) { uint64_t w; memcpy(&w, b, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
     for (; n; n--, b++) { h = (h ^ *b) * 0x100000001B3ull; }
@@ -4182,13 +4893,13 @@ static void mvk_modules_unlock(uint64_t mask) {
 }
 
 static VkResult create_pipeline_in(const PipeState *k, VkShaderModule vsm, VkShaderModule fsm, VkPipelineLayout layout,
-                                   VkPipelineCache cache, VkPipeline *out);
+                                   VkPipelineCache cache, VkPipelineCreateFlags flags, VkPipeline *out);
 static VkResult create_pipeline(const PipeState *k, VkShaderModule vsm, VkShaderModule fsm, VkPipelineLayout layout, VkPipeline *out) {
-    return create_pipeline_in(k, vsm, fsm, layout, g_vk.pcache, out);
+    return create_pipeline_in(k, vsm, fsm, layout, g_vk.pcache, 0, out);
 }
 
 static VkResult create_pipeline_in(const PipeState *k, VkShaderModule vsm, VkShaderModule fsm, VkPipelineLayout layout,
-                                   VkPipelineCache cache, VkPipeline *out) {
+                                   VkPipelineCache cache, VkPipelineCreateFlags flags, VkPipeline *out) {
     VkPipelineShaderStageCreateInfo stages[2] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vsm, .pName = "main",
          .pSpecializationInfo = vk_gather_spec()},
@@ -4258,12 +4969,14 @@ static VkResult create_pipeline_in(const PipeState *k, VkShaderModule vsm, VkSha
                                        .pStages = stages, .pVertexInputState = &vi, .pInputAssemblyState = &ia, .pViewportState = &vs,
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = layout,
-                                       .flags = k->feedback ? VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT : 0};
+                                       .flags = flags | (k->feedback ? VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT : 0)};
     *out = VK_NULL_HANDLE;
     uint64_t mlk = mvk_modules_lock(vsm, fsm);
     VkResult r = vk_create_graphics_pipelines(cache, 1, &pi, out);
     mvk_modules_unlock(mlk);
-    if (r != VK_SUCCESS) {
+    if (r == VK_PIPELINE_COMPILE_REQUIRED) {
+        *out = VK_NULL_HANDLE;  // (a lookup: not in the cache)
+    } else if (r != VK_SUCCESS) {
         static int n;
         if (n++ < 10) LOG("[vk] pipeline creation failed: %d\n", r);
     } else if (cache == g_vk.pcache) {
@@ -4379,7 +5092,10 @@ static VkPipeline gpl_shader_lib(VkShaderModule m, int stage, VkPipelineLayout l
 
 static int samples_log2(uint32_t n) { int l = 0; while ((1u << l) < n && l < 6) l++; return l; }
 
-// A stage's library for this state: made once (the first thread to make it keeps it)
+// A stage's library for this state: made once (the first thread to make it keeps it). pre_libs_*: how many the
+// precompiled shaders' cache had and did not have (#1803: a start whose pre-warm compiled ~5800 of them for 40 s, its
+// precompiled shaders loaded, says nothing of which were missing)
+static _Atomic int pre_libs_found, pre_libs_missed;
 static VkPipeline gpl_stage_lib(StageBuild *b, int stage, const PipeState *s) {
     int variant = stage == STAGE_VERTEX ? (s->depth_clamp ? 1 : 0) | (s->poly_fill ? 2 : 0)
                                         : (samples_log2(s->samples) << 1) | (s->a2c ? 1 : 0);
@@ -4387,6 +5103,7 @@ static VkPipeline gpl_stage_lib(StageBuild *b, int stage, const PipeState *s) {
     uint64_t have = atomic_load(&b->lib[variant]);
     if (have) return (VkPipeline)(uintptr_t)have;
     VkPipeline p = g_vk.pcache_pre ? gpl_shader_lib(b->m, stage, b->lib_layout, variant, g_vk.pcache_pre, true) : VK_NULL_HANDLE;
+    if (g_vk.pcache_pre) atomic_fetch_add(p ? &pre_libs_found : &pre_libs_missed, 1);  // (the pre-warm's line)
     // (testing) SAVAGEWIND_LOG_LIBS=1: each shader library the precompiled shaders' cache did not have (precompile.c)
     static int log_libs = -1;
     if (log_libs < 0) log_libs = getenv("SAVAGEWIND_LOG_LIBS") != NULL;
@@ -4398,7 +5115,7 @@ static VkPipeline gpl_stage_lib(StageBuild *b, int stage, const PipeState *s) {
     if (!p) return VK_NULL_HANDLE;
     uint64_t want = 0;
     if (!atomic_compare_exchange_strong(&b->lib[variant], &want, (uint64_t)(uintptr_t)p)) {  // (another thread made it)
-        vkDestroyPipeline(g_vk.dev, p, NULL);
+        vk_destroy_pipeline(p);
         return (VkPipeline)(uintptr_t)want;
     }
     return p;
@@ -4508,9 +5225,10 @@ static VkPipeline gpl_state_lib(const PipeState *s, bool output) {
     return p;
 }
 
-// A graphics pipeline: linked from libraries (g_vk.gpl), else whole
+// A graphics pipeline: linked from libraries (g_vk.gpl), else whole. *linked: it is a fast link of libraries.
 static VkResult make_graphics(const PipeState *s, StageBuild *v, StageBuild *f, VkShaderModule vsm, VkShaderModule fsm,
-                              VkPipelineLayout layout, VkPipeline *out) {
+                              VkPipelineLayout layout, VkPipeline *out, bool *linked) {
+    *linked = false;
     if (g_vk.gpl && v && f && !s->feedback) {
         VkPipeline libs[4] = {gpl_state_lib(s, false), gpl_stage_lib(v, STAGE_VERTEX, s), gpl_stage_lib(f, STAGE_FRAGMENT, s),
                               gpl_state_lib(s, true)};
@@ -4520,7 +5238,7 @@ static VkResult make_graphics(const PipeState *s, StageBuild *v, StageBuild *f, 
             VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &li, .layout = layout};
             *out = VK_NULL_HANDLE;
             VkResult r = vk_create_graphics_pipelines(VK_NULL_HANDLE, 1, &pi, out);
-            if (r == VK_SUCCESS) return r;
+            if (r == VK_SUCCESS) { *linked = true; return r; }
             static int n;
             if (n++ < 10) LOG("[vk] pipeline link failed: %d (made whole)\n", r);
         }
@@ -4537,11 +5255,195 @@ typedef struct WarmPipe {
     VkPipeline pipe;
     _Atomic int state;  // 1 being built, 2 ready, 3 failed
     struct WarmPipe *next;
+    VkPipeline whole;   // (pipe_whole) the whole pipeline of a fast-linked one, once there is one (__atomic)
+    VkShaderModule vsm, fsm;  // what it is built from (stage and program builds are never freed)
+    VkPipelineLayout layout;
+    int can_whole, queued;    // (__atomic) the above are set; queued for the upgrade thread
+    struct WarmPipe *up_next;  // in the upgrade queue
 } WarmPipe;
 #define WARM_TAB 16384
 static WarmPipe *warm_tab[WARM_TAB];
 static pthread_mutex_t warm_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t warm_cond = PTHREAD_COND_INITIALIZER;
+
+// ---- whole pipelines for fast-linked ones (opt pipe_whole). A pipeline linked from libraries (above) costs no
+// compile, but RADV compiles each stage's library without the other stage and without the vertex layout or the
+// targets: the vertex shader fetches its attributes through a prolog chosen at draw time, the fragment shader exports
+// through an epilog, nothing is optimized across the stages, and binding one costs the driver more. Measured on the
+// Steam Deck (whole pipelines for all, SAVAGEWIND_VK_NO_GPL=1, against the libraries, two starts each, native,
+// uncapped): GPU work -5% a frame at Hyrule Castle and -6.5% at Kakariko, the recorder thread -13% cycles a draw,
+// frame rate +1.7% and +5.2%. So a fast-linked pipeline is what a draw uses until its whole pipeline is there: its
+// first draw queues it for one thread of low priority (plat_thread_background), which takes it from the driver's caches
+// if they have it (a file read) and compiles it otherwise, using at most a fifth of a core (SAVAGEWIND_PIPE_WHOLE_PACE),
+// so no frame waits for it. Then every Pipe of those stages and state takes it at its next draw (pipe_gen). Only pipelines that
+// are drawn with are queued (the pre-warm links thousands a session never draws). A fast-linked pipeline is never
+// destroyed (a command buffer in flight or the bind memo may still hold it; RADV's are small).
+static WarmPipe *up_head, *up_tail;
+static pthread_mutex_t up_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t up_cond = PTHREAD_COND_INITIALIZER;
+static _Atomic uint32_t pipe_gen = 1;  // bumped by every whole pipeline that replaces a fast-linked one
+
+// (SAVAGEWIND_VK_SHADER_STATS=2) the driver's own listings of a fragment shader's code as well (RADV: its NIR, the ACO
+// IR and the assembly), once per shader, into build/isa/<address>_<hash>_fs.txt beside the GLSL SAVAGEWIND_SAVE_MSL
+// saves: where a compiled shader's instructions go.
+static bool shader_stats_isa(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SAVAGEWIND_VK_SHADER_STATS"); on = e && atoi(e) >= 2; }
+    return on;
+}
+static VkPipelineCreateFlags shader_stats_flags(void) {
+    if (!g_vk.shader_stats) return 0;
+    return VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR | (shader_stats_isa() ? VK_PIPELINE_CREATE_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR : 0);
+}
+static void shader_isa_save(VkPipeline p, uint32_t exe, const char *fs) {
+    static PFN_vkGetPipelineExecutableInternalRepresentationsKHR ir_fn;
+    if (!ir_fn) ir_fn = (PFN_vkGetPipelineExecutableInternalRepresentationsKHR)vkGetDeviceProcAddr(g_vk.dev, "vkGetPipelineExecutableInternalRepresentationsKHR");
+    if (!ir_fn || fs[0] == '?') return;
+    char path[256];
+    mkdir("build", 0755);
+    mkdir("build/isa", 0755);
+    snprintf(path, sizeof path, "build/isa/%s_fs.txt", fs);
+    if (!access(path, F_OK)) return;
+    VkPipelineExecutableInfoKHR ei = {.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, .pipeline = p, .executableIndex = exe};
+    VkPipelineExecutableInternalRepresentationKHR ir[8];
+    uint32_t n = 8;
+    for (uint32_t i = 0; i < 8; i++) ir[i] = (VkPipelineExecutableInternalRepresentationKHR){.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INTERNAL_REPRESENTATION_KHR};
+    if (ir_fn(g_vk.dev, &ei, &n, ir) < 0 || !n) return;
+    for (uint32_t i = 0; i < n; i++) ir[i].pData = malloc(ir[i].dataSize ? ir[i].dataSize : 1);
+    if (ir_fn(g_vk.dev, &ei, &n, ir) >= 0) {
+        FILE *f = fopen(path, "w");
+        for (uint32_t i = 0; f && i < n; i++)
+            if (ir[i].isText && ir[i].pData) fprintf(f, "==== %s ====\n%.*s\n", ir[i].name, (int)ir[i].dataSize, (const char *)ir[i].pData);
+        if (f) fclose(f);
+    }
+    for (uint32_t i = 0; i < 8; i++) free(ir[i].pData);
+}
+
+// (SAVAGEWIND_VK_SHADER_STATS) one line per stage of the pipeline: what the driver reports about the code it compiled
+// (RADV: instructions, registers, spills, waves a SIMD can hold, ...), "[shstat] <vs or fs> <address>_<hash>: ...".
+static void shader_stats_log(VkPipeline p, const WarmPipe *w) {
+    static PFN_vkGetPipelineExecutablePropertiesKHR props_fn;
+    static PFN_vkGetPipelineExecutableStatisticsKHR stats_fn;
+    if (!props_fn) {
+        props_fn = (PFN_vkGetPipelineExecutablePropertiesKHR)vkGetDeviceProcAddr(g_vk.dev, "vkGetPipelineExecutablePropertiesKHR");
+        stats_fn = (PFN_vkGetPipelineExecutableStatisticsKHR)vkGetDeviceProcAddr(g_vk.dev, "vkGetPipelineExecutableStatisticsKHR");
+        if (!props_fn || !stats_fn) return;
+    }
+    VkPipelineInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, .pipeline = p};
+    VkPipelineExecutablePropertiesKHR ex[4];
+    uint32_t n = 4;
+    for (uint32_t i = 0; i < 4; i++) ex[i] = (VkPipelineExecutablePropertiesKHR){.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR};
+    if (props_fn(g_vk.dev, &pi, &n, ex) < 0) return;
+    char vs[48], fs[48];
+    si_name(w->vi, vs, sizeof vs);
+    si_name(w->fi, fs, sizeof fs);
+    for (uint32_t e = 0; e < n; e++) {
+        VkPipelineExecutableInfoKHR ei = {.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, .pipeline = p, .executableIndex = e};
+        VkPipelineExecutableStatisticKHR st[40];
+        uint32_t ns = 40;
+        for (uint32_t i = 0; i < 40; i++) st[i] = (VkPipelineExecutableStatisticKHR){.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR};
+        if (stats_fn(g_vk.dev, &ei, &ns, st) < 0) continue;
+        bool frag = (ex[e].stages & VK_SHADER_STAGE_FRAGMENT_BIT) != 0;
+        if (frag && shader_stats_isa()) shader_isa_save(p, e, fs);
+        char line[1400];
+        int l = snprintf(line, sizeof line, "[shstat] %s %s (vs %s, fs %s, maxwell %u+%u insts):", frag ? "fs" : "vs",
+                         frag ? fs : vs, vs, fs, w->vi ? w->vi->num_insts : 0, w->fi ? w->fi->num_insts : 0);
+        for (uint32_t i = 0; i < ns && l < (int)sizeof line - 64; i++) {
+            const VkPipelineExecutableStatisticKHR *x = &st[i];
+            switch (x->format) {
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR: l += snprintf(line + l, sizeof line - l, " %s=%u;", x->name, x->value.b32); break;
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR: l += snprintf(line + l, sizeof line - l, " %s=%lld;", x->name, (long long)x->value.i64); break;
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR: l += snprintf(line + l, sizeof line - l, " %s=%llu;", x->name, (unsigned long long)x->value.u64); break;
+            default: l += snprintf(line + l, sizeof line - l, " %s=%.1f;", x->name, x->value.f64); break;
+            }
+        }
+        LOG("%s\n", line);
+    }
+}
+
+// (SAVAGEWIND_VK_SHADER_STATS) a pipeline built whole at once (not fast-linked, so never upgraded): the same again
+// with the statistics captured, logged and thrown away
+static void shader_stats_extra(const PipeState *s, VkShaderModule vsm, VkShaderModule fsm, VkPipelineLayout layout, const WarmPipe *w) {
+    VkPipeline p;
+    if (create_pipeline_in(s, vsm, fsm, layout, VK_NULL_HANDLE, shader_stats_flags(), &p) != VK_SUCCESS) return;
+    shader_stats_log(p, w);
+    vkDestroyPipeline(g_vk.dev, p, NULL);
+}
+
+static void *pipe_upgrader(void *a) {
+    (void)a;
+    prof_thread_name("pipe-upgrade");
+    plat_thread_background();
+    for (;;) {
+        pthread_mutex_lock(&up_lock);
+        while (!up_head) pthread_cond_wait(&up_cond, &up_lock);
+        WarmPipe *w = up_head;
+        up_head = w->up_next;
+        if (!up_head) up_tail = NULL;
+        pthread_mutex_unlock(&up_lock);
+        VkPipeline p;
+        uint64_t t0 = SDL_GetTicksNS();
+        VkResult r = create_pipeline_in(&w->s, w->vsm, w->fsm, w->layout, g_vk.pcache,
+                                        shader_stats_flags(), &p);
+        uint64_t dt = SDL_GetTicksNS() - t0;
+        if (r == VK_SUCCESS && g_vk.shader_stats) shader_stats_log(p, w);
+        if (r == VK_SUCCESS) {
+            __atomic_store_n(&w->whole, p, __ATOMIC_RELEASE);
+            atomic_fetch_add(&pipe_gen, 1);
+            atomic_fetch_add(dt < 2000000 ? &stat_whole_hit : &stat_whole_built, 1);
+        } else {
+            atomic_fetch_add(&stat_whole_failed, 1);
+        }
+        // A compile (not a cache hit) is followed by a pause of PIPE_WHOLE_PACE times its length: the thread takes at
+        // most 1 / (1 + pace) of a core (a fifth by default) however many pipelines a new area brings.
+        static int pace = -1;
+        if (pace < 0) pace = getenv("SAVAGEWIND_PIPE_WHOLE_PACE") ? atoi(getenv("SAVAGEWIND_PIPE_WHOLE_PACE")) : 4;
+        if (dt >= 2000000 && pace > 0) SDL_DelayNS(dt * (uint64_t)pace);
+    }
+    return NULL;
+}
+
+// w was built by a fast link: what its whole pipeline is built from (queued at its first draw, whole_queue)
+static void whole_for(WarmPipe *w, VkShaderModule vsm, VkShaderModule fsm, VkPipelineLayout layout) {
+    if (!vsm || !fsm || !layout) return;
+    w->vsm = vsm, w->fsm = fsm, w->layout = layout;
+    __atomic_store_n(&w->can_whole, 1, __ATOMIC_RELEASE);
+}
+
+static bool upgrader_ready;
+static void start_upgrader(void) { upgrader_ready = start_shader_threads(pipe_upgrader, 1, "pipeline upgrade"); }
+
+static void whole_queue(WarmPipe *w) {
+    if (!__atomic_load_n(&w->can_whole, __ATOMIC_ACQUIRE) || __atomic_load_n(&w->queued, __ATOMIC_RELAXED)) return;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, start_upgrader);
+    // Optional: keep drawing with the fast link if the upgrade thread could not start.
+    if (!upgrader_ready || __atomic_exchange_n(&w->queued, 1, __ATOMIC_ACQ_REL)) return;
+    pthread_mutex_lock(&up_lock);
+    w->up_next = NULL;
+    if (up_tail) up_tail->up_next = w; else up_head = w;
+    up_tail = w;
+    pthread_cond_signal(&up_cond);
+    pthread_mutex_unlock(&up_lock);
+    atomic_fetch_add(&stat_whole_queued, 1);
+}
+
+// The pipeline a Pipe's draws bind: the whole one once there is one (and pipe_whole is on), else the one built first.
+// Looked at again when pipe_gen moves or the switch flips, except by a Pipe that has its whole one already.
+static inline VkPipeline pipe_current(Pipe *pp) {
+    uint32_t g = atomic_load_explicit(&pipe_gen, memory_order_acquire) * 2 + (OPT_ON(PIPE_WHOLE) ? 1 : 0);
+    if (__builtin_expect(pp->gen != g, 0)) {
+        bool same_opt = ((pp->gen ^ g) & 1) == 0;
+        pp->gen = g;
+        if (pp->w && !(pp->whole && same_opt)) {
+            VkPipeline whole = (g & 1) ? __atomic_load_n(&pp->w->whole, __ATOMIC_ACQUIRE) : VK_NULL_HANDLE;
+            pp->whole = whole != VK_NULL_HANDLE;
+            pp->pipe = whole ? whole : pp->w->pipe;
+            if ((g & 1) && !whole) whole_queue(pp->w);
+        }
+    }
+    return pp->pipe;
+}
 
 // true: made here, state 1 (the caller builds it, then warm_done); false: there already, and built.
 static bool warm_get(const ShaderInfo *vi, const ShaderInfo *fi, const PipeState *s, WarmPipe **out) {
@@ -4568,15 +5470,15 @@ static bool warm_get(const ShaderInfo *vi, const ShaderInfo *fi, const PipeState
     return false;
 }
 
-// The pipeline, if one with these stages and state is built already (asynchronous shaders: no job, no skipped draw).
-static VkPipeline warm_ready(const ShaderInfo *vi, const ShaderInfo *fi, const PipeState *s) {
+// The built entry with these stages and state, if there is one (asynchronous shaders: no job, no skipped draw).
+static WarmPipe *warm_ready(const ShaderInfo *vi, const ShaderInfo *fi, const PipeState *s) {
     uint64_t h = hash_words((uint64_t)pair_slot(vi, fi) * 0x9E3779B97F4A7C15ull, s, sizeof *s);
     pthread_mutex_lock(&warm_lock);
     WarmPipe *w = warm_tab[h & (WARM_TAB - 1)];
     while (w && !(w->hash == h && w->vi == vi && w->fi == fi && !memcmp(&w->s, s, sizeof *s))) w = w->next;
-    VkPipeline p = w && atomic_load(&w->state) == 2 ? w->pipe : VK_NULL_HANDLE;
+    if (w && !(atomic_load(&w->state) == 2 && w->pipe)) w = NULL;
     pthread_mutex_unlock(&warm_lock);
-    return p;
+    return w;
 }
 
 static void warm_done(WarmPipe *w, VkPipeline p, VkResult r) {
@@ -4597,7 +5499,10 @@ static void build_pipeline(void *arg) {
     WarmPipe *w;
     if (warm_get(k->prog->vi, k->prog->fi, &k->s, &w)) {
         VkPipeline p;
-        VkResult r = make_graphics(&k->s, k->prog->stages.v, k->prog->stages.f, k->prog->vs, k->prog->fs, k->prog->layout, &p);
+        bool linked;
+        VkResult r = make_graphics(&k->s, k->prog->stages.v, k->prog->stages.f, k->prog->vs, k->prog->fs, k->prog->layout, &p, &linked);
+        if (r == VK_SUCCESS && linked) whole_for(w, k->prog->vs, k->prog->fs, k->prog->layout);
+        if (r == VK_SUCCESS && !linked && g_vk.shader_stats) shader_stats_extra(&k->s, k->prog->vs, k->prog->fs, k->prog->layout, w);
         warm_done(w, p, r);
         if (r == VK_SUCCESS) pso_record(1, vk_translate_id(k->prog->vi), vk_translate_id(k->prog->fi), &k->s, sizeof k->s);
         atomic_fetch_add(&stat_compiles, 1);
@@ -4606,6 +5511,8 @@ static void build_pipeline(void *arg) {
     } else {
         atomic_fetch_add(&stat_warm, 1);
     }
+    pp->w = w;
+    pp->gen = 0;  // (pipe_current takes the whole pipeline at the first draw if there is one)
     pp->pipe = w->pipe;
     atomic_store(&pp->state, atomic_load(&w->state) == 2 ? 1 : 2);
 }
@@ -4647,20 +5554,57 @@ typedef struct { NvnTexture *key; TexBackend copy; } Snap;
 static Snap snaps[16];
 static int nsnaps;
 
-static NvnTexture *shader_texture_object(int stage, ShaderTexture *st_) {
-    int slot = ((int)st_->handle_offset - 0x20) / 8;
-    uint64_t h = (slot >= 0 && slot < 32) ? st.tex[stage][slot] : 0;
-    uint32_t tic = h & 0xFFFFF;
-    if (!h || !st.tpool || tic >= (uint32_t)st.tpool->count) return NULL;
-    return ((NvnTexEntry *)st.tpool->entries)[tic].tex;
+static inline const NvnTexEntry *bound_texture_entry(uint64_t handle) {
+    if (!handle || !st.tpool) return NULL;
+    uint32_t tic = handle & 0xFFFFF;
+    if (tic < (uint32_t)st.tpool->count) return &((NvnTexEntry *)st.tpool->entries)[tic];
+    return nvn_save_preview_entry(tic);
 }
 
 static const NvnTexEntry *shader_texture_entry(int stage, ShaderTexture *st_) {
     int slot = ((int)st_->handle_offset - 0x20) / 8;
-    uint64_t h = (slot >= 0 && slot < 32) ? st.tex[stage][slot] : 0;
-    uint32_t tic = h & 0xFFFFF;
-    if (!h || !st.tpool || tic >= (uint32_t)st.tpool->count) return NULL;
-    return &((NvnTexEntry *)st.tpool->entries)[tic];
+    return bound_texture_entry(slot >= 0 && slot < 32 ? st.tex[stage][slot] : 0);
+}
+
+static NvnTexture *shader_texture_object(int stage, ShaderTexture *st_) {
+    const NvnTexEntry *entry = shader_texture_entry(stage, st_);
+    return entry ? entry->tex : NULL;
+}
+
+// (opt cascade_clear_all) a draw in a pass of the chain. One that samples the image (any texture object of its storage)
+// while a layer has not had its own clear yet ends the chain: that layer's old contents might be what it reads. So does
+// one into a layer cleared early before its own clear: its depth test reads the old contents (what it writes, its
+// samples passed). Into a layer not cleared yet in the chain, the chain is not the plain pattern (dirty).
+static void cca_draw(const ShaderInfo *vi, const ShaderInfo *fi) {
+    if (!cca_sync() || cca.layer < 0) return;
+    if (cca.seen != cca.all) {
+        if (st.program && (st.program->stage_mask & (4 | 8 | 16))) {  // (stages whose textures are not looked at here)
+            cca_end("a draw with geometry or tessellation stages");
+            return;
+        }
+        const ShaderInfo *infos[2] = {vi, fi};
+        for (int sg = 0; sg < 2; sg++)
+            for (int i = 0; infos[sg] && i < infos[sg]->ntex; i++) {
+                NvnTexture *t = shader_texture_object(sg, (ShaderTexture *)&infos[sg]->tex[i]);
+                if (!t) continue;
+                bool in = t->backend == cca.b || (t->addr && cca.addr && t->addr < cca.end &&
+                                                  t->addr + tegra_total_size(&t->layout) > cca.addr);
+                if (in) {
+                    cca_end("a draw samples the image");
+                    return;
+                }
+            }
+    }
+    uint32_t bit = 1u << cca.layer;
+    if (!(cca.seen & bit)) {
+        if (cca.spec & bit) {
+            cca_end("a draw into a layer cleared early, before its own clear");
+            return;
+        }
+        cca.dirty = true;
+    }
+    cca.pending &= ~bit;
+    cca.touched |= bit;
 }
 
 // (vk_shadow_direct, textures.c) the cascades the game last made its half-size shadow copy from in this frame: its pass
@@ -4671,7 +5615,14 @@ static struct { uint64_t copy_addr; NvnTexture *src; uint64_t frame; } shadow_sr
 
 static void shadow_copy_note(ShaderInfo *fi) {
     NvnTexture *copy = st.rt.ncolor > 0 ? st.rt.color[0] : NULL;
-    if (vk_is_shadow_copy(copy) && copy->backend && depth_twin_format(copy->backend)) ps.twin = copy->backend;
+    if (vk_is_shadow_copy(copy) && copy->backend && depth_twin_format(copy->backend)) {
+        ps.twin = copy->backend;
+        pass_twin_tex = copy;
+        if (st.rt.has_cview[0] && (st.rt.cview[0].setmask & 2)) {  // (a view of some layers)
+            uint32_t l0 = st.rt.cview[0].min_layer, n = st.rt.cview[0].num_layers ? st.rt.cview[0].num_layers : 1;
+            pass_twin_mask |= l0 >= 32 || n >= 32 ? ~0u : ((1u << n) - 1) << l0;
+        } else pass_twin_mask = ~0u;
+    }
     if (!vk_shadow_direct() || !vk_is_shadow_copy(copy) || !copy->addr) return;
     for (int i = 0; i < fi->ntex; i++) {
         NvnTexture *t = shader_texture_object(1, &fi->tex[i]);
@@ -4831,9 +5782,20 @@ static bool depth_read_only(void) {
 
 static long logfb = -1, fbskip;  // (SAVAGEWIND_LOG_FEEDBACK)
 static unsigned fb_draws;
+// (opt fb_barrier 3, fb_or_state above)
+static uint64_t fb_or_key(int ci) {  // (1 | K << 8 for the terrain's read of target 0, else 2)
+    if (ci != 0 || g_cur_fs_hash != UINT64_C(0x50fc37edcd79cf02)) return 2;
+    const Range u = st.ubuf[1][3];  // (c6: bindings count from c3)
+    if (!u.addr || u.size < 0x20c) return 2;
+    uint32_t k;
+    memcpy(&k, (const uint8_t *)(uintptr_t)u.addr + 0x208, 4);
+    return 1 | (uint64_t)k << 8;
+}
 static void resolve_feedback(Prog *pr) {
     fbk.n = 0;
     fbk.draw = false;
+    fbt_need = 0;
+    fb_or_draw = 0;
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_NO_FEEDBACK") != NULL;
     if (off) return;
@@ -4984,7 +5946,18 @@ static void resolve_feedback(Prog *pr) {
                     src->feedback_seen = true;
                     fbdump_note(t);
                     if (ps.open && !st.rt_dirty && (ps.feedback & (1u << ci))) {
-                        if (ps.color_unsynced & (1u << ci)) {
+                        // (opt fb_barrier: 1 after any write to it, 2 only after other draws' or clears', 3 as 1 but not
+                        // between terrain draws ORing the same constant, 0 never)
+                        uint64_t key = fb_or_key(ci);
+                        fb_or_draw = !fb_or_draw || fb_or_draw == key ? key : 2;
+                        int mode = OPT_VAL(FB_BARRIER);
+                        uint8_t unsynced = mode == 1 ? ps.color_unsynced
+                                           : mode == 2 ? pass_color_unsynced_other
+                                           : mode == 3 ? (uint8_t)(pass_color_unsynced_other |
+                                                                   ((fb_or_state & 1) && fb_or_state == key ? 0 : ps.color_unsynced))
+                                                       : 0;
+                        fbt_need = (uint8_t)(((ps.color_unsynced >> ci) & 1) | ((pass_color_unsynced_other >> ci) & 1) << 1);
+                        if (unsynced & (1u << ci)) {
                             VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
                                                    .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                                                    .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -4994,12 +5967,15 @@ static void resolve_feedback(Prog *pr) {
                                                    .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT | VK_DEPENDENCY_FEEDBACK_LOOP_BIT_EXT,
                                                    .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
                             rec_CmdPipelineBarrier2(vk_cmd(), &di);
-                            ps.color_unsynced = 0;  // (one barrier covers every target)
+                            ps.color_unsynced = pass_color_unsynced_other = 0;  // (one barrier covers every target)
+                            fb_or_state = 0;
                             stat_feedback_barriers++;
+                            fbt_need |= 4;
                         }
                     } else {
                         vk_end_pass();
                         st.rt_dirty = true;
+                        fbt_need |= 8;
                     }
                     fbk.draw = true;
                     stat_feedback_loops++;
@@ -5084,16 +6060,19 @@ static void resolve_feedback(Prog *pr) {
             // Polaris (#1398): the snow's footprints flickered as dark patches. Their shader reads the frame formats' targets in
             // the pass that draws the snow under them, and got a copy of its own only in the frames where something else had
             // broken that pass. So the first stale read of a frame format by each shader in a frame takes a new copy within
-            // one pass too. SAVAGEWIND_VK_ONCE_PASS_READER=0: only past a later pass, as before.
+            // one pass too. Elsewhere (Intel: black footprints on sand, #1066 #1579) only for the footprints' own shader:
+            // 2 copies of the scene more a frame, not 9. SAVAGEWIND_VK_ONCE_PASS_READER=0: only past a later pass, as before;
+            // =1: every shader.
             static struct { uint64_t fs; TexBackend *be; uint64_t frame, copied; } rd[64];  // (copied: a frame format's)
             static int new_frames = -1, pass_reader = -1;
             static uint64_t n_refresh, n_frame_copy;
             if (new_frames < 0) { const char *e = getenv("SAVAGEWIND_VK_ONCE_NEW_FRAMES"); new_frames = e && atoi(e) > 0 ? atoi(e) : 60; }
             if (pass_reader < 0) {
                 const char *e = getenv("SAVAGEWIND_VK_ONCE_PASS_READER");
-                pass_reader = e ? atoi(e) != 0 : g_vk.props.vendorID == 0x1002;  // (AMD only: 9 copies of the scene more a frame, ~4 ms on an Iris Xe, #1489)
+                // (2: the footprints' shader; every shader is 9 copies of the scene more a frame, ~4 ms on an Iris Xe, #1489)
+                pass_reader = e ? atoi(e) != 0 : g_vk.props.vendorID == 0x1002 ? 1 : 2;
                 if (once) LOG("[vk] once-a-frame snapshots: a new copy for each shader's first stale read in a frame, same pass too: %s\n",
-                              pass_reader ? "on" : "off");
+                              pass_reader == 2 ? "footprints only" : pass_reader ? "on" : "off");
             }
             bool new_reader = false, frame_copy = false;
             if (once && (fmt_strict || fmt_frame) && !fresh && si >= 0 && strict == 2) {
@@ -5106,7 +6085,8 @@ static void resolve_feedback(Prog *pr) {
                 if (k == 64) k = old;  // (full: the least recently seen goes)
                 bool same = rd[k].fs && rd[k].fs == g_cur_fs_hash && rd[k].be == src;
                 if (!same) rd[k].copied = 0;
-                bool first = frame_fmt && (later || pass_reader) && rd[k].copied != fr;  // (its first stale read this frame)
+                bool in_pass = pass_reader == 1 || (pass_reader == 2 && g_cur_fs_hash == 0x60f90627d72c7d08ull);
+                bool first = frame_fmt && (later || in_pass) && rd[k].copied != fr;  // (its first stale read this frame)
                 if (fmt_strict && (!same || rd[k].frame + (uint64_t)new_frames < fr || first)) {
                     new_reader = true;
                     n_refresh++;
@@ -5228,14 +6208,6 @@ static void resolve_feedback(Prog *pr) {
 }
 
 // ================================================================== resource binding
-static VkDescriptorBufferInfo ubo_span(VkSpan s, uint64_t size) {
-    uint64_t max = g_vk.props.limits.maxUniformBufferRange;
-    return (VkDescriptorBufferInfo){s.buf, s.off, size > max ? max : size};
-}
-
-static bool gw_ubo_direct(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out);
-static bool ubo_direct(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out);
-
 // Shadow maps made bigger than the game's (Video > Shadow resolution, textures.c RS_SHADOW): the shaders that filter
 // them offset their taps by a texel size the game passes in a constant buffer (BOTW's deferred sun shadow passes:
 // c[4] words 212-213 = 1/896, four taps at +-0.5 texel). Left as is, the taps stay a console texel apart, several
@@ -5431,13 +6403,13 @@ static bool map_capture_patch(const float *g, uint64_t size, float shape, VkDesc
 
 // With Wide view a speech bubble (HUD_BUBBLES) narrows about the point the game projects its speaker to; the last bubble
 // pane drawn leaves that point here (x on the window, -1..1) for the text drawn in it after. marker_pane_x: the pane of
-// those or of the world's markers, its own offset off that point (runtime/ui_layout.c nvn_ui_pane_x: its global x
-// translation over its x scale), which Wide view doesn't widen.
-static float bubble_anchor_x, marker_pane_x;
+// those or of the world's markers, its own offset off that point (runtime/ui_layout.c nvn_ui_pane_x, over its x scale),
+// which Wide view doesn't widen. The same in y (marker_pane_y: a bubble's alone) on a window taller than 16:9.
+static float bubble_anchor_x, bubble_anchor_y, marker_pane_x, marker_pane_y;
 static bool marker_on_screen;  // (the pane is one of the markers layout's placed on the screen: ui_layout.c, the extra wheels)
 static bool bubble_anchor_set;
 
-static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
+static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_NO_HUD_FIX") != NULL;
     extern float output_view_shape(void);
@@ -5534,7 +6506,8 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     bool world_3d = (hud_scope.kind & HUD_WORLD_3D) != 0;
     int edge_mode = hud_edges_now(shape);
     bool hud_edge_active = edge_mode != 0;
-    bool pause_edges = output_pause_extra_y() > 0;
+    // (a page's last frames as it closes: not the HUD that comes back in them)
+    bool pause_edges = output_pause_extra_y() > 0 && (framepace_menu_ui() || hud_kind() == UI_LAYOUT_NONE);
     float edge_x = 1 / fmaxf(shape, 1), edge_y = fminf(shape, 1);  // (where the 16:9 HUD ends on this window)
     // AppHome's first map-frame fog strip follows the world labels and marker panes.
     if (tall_map && g_cur_fs_hash == UINT64_C(0x3911f651724ed296) &&
@@ -5585,7 +6558,10 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         // (the text of a bubble or a marker on a taller window, made with the taller projection: its point back where the game
         // projects it, as the box's and the arrow's panes are below. Left, the words sat low in the bubble, at its bottom
         // edge once it was high on the window, and a name over its arrow, #1551)
-        if (world_3d && shape < 1 && combined_scale[1] == 1) buf[7] /= shape;
+        // (a bubble's: only its speaker's point, the text's offset off it stays as the box's does)
+        if (world_3d && shape < 1 && (hud_scope.kind & HUD_BUBBLES) && bubble_anchor_set)
+            buf[7] = g[7] * (combined_scale[1] == 1 ? 1 : shape) + bubble_anchor_y * g[15] * (1 - shape);
+        else if (world_3d && shape < 1 && combined_scale[1] == 1) buf[7] /= shape;
         float lx, ly;
         hud_combined_layout_xy(buf, shape, &lx, &ly);
         float tx = buf[3] / buf[15], ty = buf[7] / buf[15];
@@ -5621,7 +6597,8 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     bool full_map = framepace_map_ui();
     bool minimap = !full_map && !hud_native_layout() && !framepace_menu_ui() && !framepace_title_ui() &&
                    !framepace_loading_ui();
-    if ((full_map ? shape != 1 : minimap) && size >= 64 && g[4] > 0 && g[4] < 1 && !g[5] && !g[6] && !g[8] &&
+    // (Mirrored world's are flipped: a negative x scale, hud_mirror_patch)
+    if ((full_map ? shape != 1 : minimap) && size >= 64 && g[4] && fabsf(g[4]) < 1 && (g[4] > 0 || rt_mirror()) && !g[5] && !g[6] && !g[8] &&
         g[9] > 0 && g[9] < 1 && !g[10] && !g[12] && !g[13] && !g[14] && g[15] == -1) {
         static float buf[0x10000 / 4];
         uint64_t n = size > sizeof buf ? sizeof buf : size;
@@ -5659,14 +6636,25 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     if (!is_flat && !is_wide) return false;
     float m00 = is_flat && !tall ? g[0] / shape : g[0];  // the widened matrix's
     float m11 = is_flat && tall ? g[5] * shape : g[5];
-    if (tall_map && g_cur_fs_hash == UINT64_C(0xc94630386244616e)) {
-        m11 /= shape;  // AppMap's terrain capture display quad
+    if (tall_map && size >= 34 * 16 && g[132] == 1500 && g[133] == 720) {
+        // AppMap's terrain capture display quad, by its size: the game draws it with another program while the map slides
+        // in or out (the terrain was squeezed into the 16:9 middle then), and the album's pictures with the settled map's
+        // (they stretched as the album gave way to the map, #1551)
+        m11 /= shape;
         map_chrome_frame = UINT64_MAX;
+    } else if (tall_map && size >= 34 * 16 && g[132] == 1280 && g[133] == 720 &&
+               (g_cur_fs_hash == UINT64_C(0x6da1591e7d7e6726) || g_cur_fs_hash == UINT64_C(0xdfddd20310007579) ||
+                g_cur_fs_hash == UINT64_C(0xd1d87dfe0c81ad63) ||
+                (g_cur_fs_hash == UINT64_C(0xc94630386244616e) && drw.capture_tex && drw.capture_tex->width == 1280))) {
+        // The zoom's blurred picture (draw_'s Map zoom blur off), taken of the whole window: over the whole window, as the
+        // terrain. In the 16:9 middle the map looked squeezed while it was up, as the map opened and after each zoom (#1551).
+        // The last two: the zoom to the closest level, which fades its picture in through a dot mask and then shows it whole.
+        m11 /= shape;
     }
     // The frame's refraction and the map shadow both end at the inner edges of the bezel.
     if (tall_map && (g_cur_fs_hash == UINT64_C(0xe91b1fb6e1eb920b) ||
         (g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) && size >= 114 * 4 &&
-         !g[19] && !g[23] && g[108] == 1500 && g[109] == 608 &&
+         !g[23] && g[108] == 1500 && g[109] == 608 &&
          fabsf(g[112] - 1.0f / 352) < 1e-6f && fabsf(g[113] - 1.0f / 162) < 1e-6f)))
         m11 *= (720 / shape - 112) / 608;
 
@@ -5700,10 +6688,13 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
             bool frame_end = !tall && hud_frame_end(g, mv, rc, m00, shape);
             // Map views keep their 16:9 coordinate space (cropped/centred at presentation in output_scale.c).
             // Stretching a scrollable pane here separates its pan/zoom from the icons and terrain over it.
+            // On a wider window neither are the Slate's other pages: their frame ends at the 16:9 screen's sides, and their
+            // background, stretched, went on past it with a seam, its lines of light spread wide, where the map has black
+            // sides (#1707).
             bool stretched = false;
             if (lo < 1e8f && (tall ? lo <= -edge + 0.01f && hi >= edge - 0.01f && lo >= -over && hi <= over
                                     : (hi - lo >= 2 / shape - 0.02f && hi - lo <= 2 * over) || frame_end) &&
-                !framepace_map_ui()) {
+                !(tall ? framepace_map_ui() : framepace_slate_ui()) && !(hud_scope.kind & HUD_LIST_MASK)) {
                 if (tall) m11 /= shape;
                 else m00 *= shape;
                 stretched = true;
@@ -5725,7 +6716,7 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
             int part = full_window ? hud_pause_frame_part(g + 104, g[108], g[109], rc) : 0;
             // (a screen-wide window's pieces about the middle, the album's and the runes' window behind the pictures: the
             // window grows with the frame, #1551)
-            float win_h = full_window && rc[0] <= g[108] * 1.001f && rc[1] <= g[109] * 1.001f ?
+            float win_h = full_window && hud_window_piece(g[108], g[109], rc) ?
                           fabsf(m11 * mv[5] * g[109] / mv[11]) : 0, win_y = m11 * mv[7] / -mv[11];
             if (part == 2 && fabsf(y1 - y0) > 0.01f) {
                 pause_stretch += 2 * (1 - shape) / fabsf(y1 - y0);
@@ -5772,7 +6763,7 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         }
     }
     if (tall_map && size >= 28 * 4 && ((map_chrome && fabsf(g[23]) > 200) ||
-        (g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) && !g[19] && fabsf(g[23]) == 360)))
+        (g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) && fabsf(g[23]) == 360 && (!g[19] || (size >= 34 * 16 && g[132] >= 1280)))))
         edge_dy = copysignf(1 - shape, g[23]);  // frame chrome and AppMap's black edge strips
     bool world_pos = world_3d && size >= 28 * 4 && shape != 1 && fabsf((tall ? m11 / shape : m11) - 2.74748f) < 0.001f;
     if (m00 == g[0] && m11 == g[5] && !hud_scale && edge_dx == 0 && edge_dy == 0 && pause_dy == 0 && pause_stretch == 1 && !world_pos &&
@@ -5798,7 +6789,11 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         if (shape > 1) buf[16 + 3] = (buf[16 + 3] - own) * shape + own;
         // (not the extra wheels beside the sword icon on a taller window: HUD at edges takes them up with the icon, and
         // raised again here they sat on the hearts at 4:3, #1479)
-        else if (!hud_screen_pane) buf[16 + 7] /= shape;
+        else if (!hud_screen_pane) {
+            float own_y = hud_scope.kind & HUD_BUBBLES ? hypotf(buf[16 + 0], buf[16 + 4]) * marker_pane_y : 0;
+            buf[16 + 7] = (buf[16 + 7] - own_y) / shape + own_y;
+            bubble_anchor_y = buf[5] * (buf[16 + 7] - own_y) / -buf[16 + 11];
+        }
         if ((hud_scope.kind & HUD_BUBBLES) && buf[16 + 11] < 0) {  // (the speaker's point on the window, for the text)
             bubble_anchor_x = buf[0] * (buf[16 + 3] - own) / -buf[16 + 11];
             bubble_anchor_set = true;
@@ -5814,6 +6809,67 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     }
     if (pause_dy != 0) hud_edge_view(buf + 16, m11, pause_dy);
     *out = ubo_span(vk_transient_copy(buf, n, 256), n);
+    return true;
+}
+
+// Gameplay > Mirrored world: the scene is flipped (scene_post), the HUD isn't; what it draws over the world, the map or the
+// minimap goes to its mirrored place here, before hud_patch_at lays the HUD out for the window's shape, HUD size and HUD
+// at edges as it does any other. False: not such a draw.
+//   - a marker (HUD_MIRROR, ui_layout.c ui_mirror_marker), moved whole, its text and pictures unflipped. The world map's
+//     (HUD_MAP) only over its terrain flipped this frame (map_background_before_cursor); the minimap's (HUD_MINIMAP) about
+//     its centre, over its capture flipped (minimap_mirror_capture): that centre is the capture's own quad's pane's x.
+//     Never the terrain's own quad. Link's arrow (HUD_FLIP) is flipped too, to point the way he faces on the flipped map;
+//   - what people say over their heads (Message3D_00) and the stamina wheel over Link: the point the game projects them to
+//     is in their view, not in a pane's place. It is mirrored, each pane keeping its own offset off it (the extra wheels
+//     beside the sword icon are that offset alone, and stay). A bubble's text follows its box's point;
+//   - the stamps on the map and the minimap: a 2D transform straight to clip space (hud_patch_at), its x row negated.
+static bool hud_mirror_patch(const float *g, uint64_t size, float *m) {
+    TexBackend *tb = st.rt.ncolor && st.rt.color[0] ? (TexBackend *)st.rt.color[0]->backend : NULL;
+    if (size < 64 || !tb || tb->rs_group != RS_OUT) return false;
+    uint64_t frame = renderer_present_count();
+    bool view = size >= 28 * 4 && g[0] > 0 && g[5] > 0 && g[14] == -1 && !g[15] && isfinite(g[19]) && g[27] < 0;
+    bool text = g[0] > 0 && g[5] != 0 && g[14] == -1 && g[15] > 0 && !g[1] && !g[2] && !g[12] && !g[13];
+    if (minimap_terrain_draw && view)
+        minimap_centre = g[19], minimap_centre_clip = HUD_M00 * g[19] / -g[27], minimap_centre_frame = frame;
+    bool full_map = framepace_map_ui(), minimap = !full_map && (hud_scope.kind & HUD_MINIMAP);
+    bool map_flipped = full_map && map_mirrored_frame == frame && !map_terrain_draw;
+    bool minimap_flipped = minimap && minimap_centre_frame == frame && !minimap_terrain_draw;
+    float own = hypotf(g[16 + 0], g[16 + 4]) * marker_pane_x;  // (a pane's offset off the point: hud_patch_at)
+    static float bubble_x;  // (the last bubble's mirrored point, in the 16:9 screen's clip space, for its text)
+    static uint64_t bubble_frame = UINT64_MAX;
+    uint64_t n = size > 0x10000 ? 0x10000 : size;
+    if ((map_flipped || minimap_flipped) && g[4] && fabsf(g[4]) < 1 && !g[5] && !g[6] && !g[8] && g[9] > 0 && g[9] < 1 && !g[10] &&
+        !g[12] && !g[13] && !g[14] && g[15] == -1 && g[4] > 0) {
+        memcpy(m, g, n);
+        m[4] = -g[4], m[7] = 2 * (minimap ? minimap_centre_clip : 0) - g[7];
+        return true;
+    }
+    if (!view && !text) return false;
+    bool bubble = (hud_scope.kind & HUD_BUBBLES) != 0;
+    if (bubble || ((hud_scope.kind & HUD_MARKERS) && marker_on_screen)) {
+        if (text && (!bubble || bubble_frame != frame)) return false;
+        memcpy(m, g, n);
+        if (text) { m[3] += 2 * bubble_x * g[15]; return true; }
+        m[16 + 3] = 2 * own - g[16 + 3];
+        if (bubble) bubble_x = HUD_M00 * (m[16 + 3] - own) / -g[27], bubble_frame = frame;
+        return true;
+    }
+    if (!(hud_scope.kind & HUD_MIRROR) || ((hud_scope.kind & HUD_MAP) && !map_flipped) || (minimap && !minimap_flipped)) return false;
+    float centre = minimap ? minimap_centre : 0, dx = hud_mirror_dx(hud_mirror_anchor - centre);
+    memcpy(m, g, n);
+    if (text) hud_mirror_matrix(m, dx);
+    else if (hud_scope.kind & HUD_FLIP) {
+        for (int k = 16; k < 19; k++) m[k] = -g[k];
+        m[16 + 3] = 2 * centre - g[16 + 3];
+    } else hud_mirror_view(m + 16, dx);
+    return true;
+}
+
+static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
+    static float m[0x10000 / 4];
+    if (!rt_mirror() || !hud_mirror_patch((const float *)(uintptr_t)addr, size, m)) return hud_patch_at(addr, size, out);
+    if (size > sizeof m) size = sizeof m;
+    if (!hud_patch_at((uint64_t)(uintptr_t)m, size, out)) *out = ubo_span(vk_transient_copy(m, size, 256), size);
     return true;
 }
 
@@ -5837,19 +6893,6 @@ static bool fxaa_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out
     return true;
 }
 
-// (a dispatch's constant buffers, copied: gsnap_cs_prepare) the address the compute shader is given for each, 0: its
-// own; and the buffer the copies are in
-static struct { uint64_t addr[16]; VkDescriptorBufferInfo bi; } gsnap_cs;
-
-// Constant buffer k of a stage (renderer.m bind_cbufs), copied into transient memory.
-// The bytes cbuf_info copies of constant buffer k (k >= 3) bound to the range r (r.addr set).
-static inline uint64_t cbuf_copy_size(const ShaderInfo *si, int k, Range r) {
-    uint64_t size = si->cbuf_size[k] ? si->cbuf_size[k] : 256;
-    if ((si->cbuf_dynamic & (1u << k)) && r.size) size = r.size > 0x10000 ? 0x10000 : r.size;
-    if (size > r.size && r.size) size = r.size;
-    if (size < 16) size = 16;
-    return size;
-}
 
 // Ahead of a draw's preparation (cpuopts bit 64): the copy-table slot of every constant buffer the stage reads, asked for
 // at once. Each was read cold, one after the other, when its buffer's turn came (guest_copy: 0.36 ms a frame of the
@@ -5863,1935 +6906,22 @@ static inline void cbuf_prefetch(int stage, const ShaderInfo *si) {
         if (!r.addr) continue;
         uint64_t size = cbuf_copy_size(si, i + 3, r);
         if (size > UINT32_MAX) continue;
-        GCopyLine *set = gcopy_line[gcopy_slot(r.addr, size)];
+        uint32_t si_ = gcopy_slot(r.addr, size);
+        if (OPT_ON(GCOPY_TAGS)) { __builtin_prefetch(&gcopy_tag[si_], 0); continue; }  // (opt gcopy_tags: its one line)
+        GCopyLine *set = gcopy_line[si_];
         for (int w = 0; w < GCOPY_WAYS; w++) __builtin_prefetch(&set[w], 1);
     }
 }
 
-static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
-    static const uint8_t zeros[0x10000];
-    if (k == 0) {
-        uint32_t drv[0x800 / 4] = {0};
-        if (stage == 5) {
-            drv[0x200 / 4] = gx; drv[0x204 / 4] = gy; drv[0x208 / 4] = gz;
-            for (int i = 0; i < 16; i++) {
-                uint32_t *u = &drv[(0x210 + 16 * i) / 4];
-                uint64_t ua = gsnap_cs.addr[i] ? gsnap_cs.addr[i] : st.ubuf[5][i].addr;
-                u[0] = (uint32_t)ua; u[1] = (uint32_t)(ua >> 32); u[2] = (uint32_t)st.ubuf[5][i].size;
-                uint32_t *e = &drv[(0x310 + 16 * i) / 4];
-                e[0] = (uint32_t)st.sbuf[5][i].addr; e[1] = (uint32_t)(st.sbuf[5][i].addr >> 32); e[2] = (uint32_t)st.sbuf[5][i].size;
-            }
-        } else {
-            uint32_t base = 0x110 + 0x100 * (stage == 1 ? 4 : 0);
-            for (int i = 0; i < 16; i++) {
-                uint32_t *e = &drv[(base + 16 * i) / 4];
-                e[0] = (uint32_t)st.sbuf[stage][i].addr;
-                e[1] = (uint32_t)(st.sbuf[stage][i].addr >> 32);
-                e[2] = (uint32_t)st.sbuf[stage][i].size;
-            }
-        }
-        uint64_t size = si->cbuf_size[0] > sizeof drv ? sizeof drv : (si->cbuf_size[0] ? si->cbuf_size[0] : 256);
-        if (size < 0x500 && stage == 5) size = 0x500;
-        return ubo_span(copy_dedupe(stage == 5 ? DEDUPE_DRV_C : stage == 1 ? DEDUPE_DRV_F : DEDUPE_DRV_V, drv, size, 256), size);
-    }
-    if (k == 1) {  // compiler constants stored after the shader code
-        NvnShaderStage *ss = &st.program->stages[stage];
-        uint64_t size = ss->const_size ? ss->const_size : 16;
-        if (size < si->cbuf_size[1]) size = si->cbuf_size[1];
-        VkDescriptorBufferInfo direct;
-        if (ubo_direct(ss->code_addr + ss->const_offset, size, &direct)) return direct;  // (constants: never rewritten)
-        return ubo_span(guest_copy(ss->code_addr + ss->const_offset, size), size);  // (constant: shared per submission)
-    }
-    int idx = k - 3;  // cbuf_base
-    Range r = (idx >= 0 && idx < 18) ? st.ubuf[stage][idx] : (Range){0, 0};
-    uint64_t size = si->cbuf_size[k] ? si->cbuf_size[k] : 256;
-    if (!r.addr) return ubo_span(vk_transient_copy(zeros, size, 256), size);
-    size = cbuf_copy_size(si, k, r);
-    // An address outside the game's memory ended the game in the copy below after two hours of play (#640: 0x5000000000
-    // on the render thread). Read as an unbound buffer, and logged: where the address comes from is still unknown.
-    if (r.addr < GUEST_LO || r.addr >= GUEST_HI || size > GUEST_HI - r.addr) {
-        static int nbad;
-        if (nbad++ < 16)
-            LOG("[vk] constant buffer %d of stage %d at %llx (%llu bytes) is outside the game's memory: read as zeros\n", k,
-                stage, (unsigned long long)r.addr, (unsigned long long)size);
-        return ubo_span(vk_transient_copy(zeros, size, 256), size);
-    }
-    VkDescriptorBufferInfo direct;
-    if (stage == 1 && k == 3 && drw.fxaa_off && fxaa_patch(r.addr, size, &direct)) return direct;  // (see fxaa_patch)
-    if (gw_ubo_direct(r.addr, size, &direct)) return direct;  // (written by a storing shader: read in place, see gw_note)
-    if (stage == 1 && drw.sdw_fix.s > 1 && sdw_patch(r.addr, size, &direct)) return direct;  // (texel size: see drw.sdw_fix)
-    if (stage == 0 && drw.up_fix.sx > 0 && up_patch(r.addr, size, &direct)) return direct;  // (drw.up_fix: texel grid)
-    if (stage == 1 && drw.up_fix.sx > 0 && up_patch_frag(r.addr, size, &direct)) return direct;  // (drw.up_fix: texel step)
-    if (stage == 0 && k == 3 && hud_patch(r.addr, size, &direct)) return direct;  // (a 16:9 HUD layer: see hud_patch)
-    if (ubo_direct(r.addr, size, &direct)) return direct;  // (an integrated GPU reads the game's memory itself)
-    // snapshot: later CPU writes must not leak in. Shared by the draws of one submission binding the same range:
-    // within a command list nothing writes guest memory (no inline UpdateUniformBuffer: that writes through below
-    // and drops the shared copies).
-    return ubo_span(guest_copy(r.addr, size), size);
-}
-
-// Global memory (shader LDG/STG, maxwell_gmem_base = HEAP_BASE): on Windows, sparse-bind committed guest pages
-// imported with VK_EXT_external_memory_host; other paths retain the whole-heap import. GPU writes land in guest
-// memory. SAVAGEWIND_VK_NO_GMEM=1: no import, reads return zero.
-static VkBuffer gmem_buf;
-static VkDeviceMemory gmem_mem;
-static uint64_t gmem_size;
-static bool gmem_sparse;
-#define GMEM_SPARSE_PAGE_SIZE 0x10000ull
-#define GMEM_SPARSE_CHUNK_SIZE (1ull << 16)
-#define GMEM_SPARSE_CHUNK_PAGES (GMEM_SPARSE_CHUNK_SIZE / GMEM_SPARSE_PAGE_SIZE)
-#define GMEM_SPARSE_PAGE_COUNT ((HEAP_MAX_LARGEST + GMEM_SPARSE_PAGE_SIZE - 1) / GMEM_SPARSE_PAGE_SIZE)  // (room for the largest heap)
-#define GMEM_SPARSE_MEM_COUNT GMEM_SPARSE_PAGE_COUNT
-static uint8_t gmem_sparse_bound_pages[GMEM_SPARSE_PAGE_COUNT];
-static uint64_t gmem_sparse_generation;
-static VkDeviceMemory gmem_sparse_mem[GMEM_SPARSE_MEM_COUNT];
-static VkSparseMemoryBind gmem_sparse_binds[GMEM_SPARSE_PAGE_COUNT];
-static uint32_t gmem_sparse_nmem;
-
-#ifdef _WIN32
-static bool gmem_sparse_refresh(uint64_t size);
-#endif
-
-// (maxwell_gmem_bda) the heap's memory has to be allocated with a device address
-static const void *gmem_alloc_chain(VkMemoryAllocateFlagsInfo *f, const void *next) {
-    if (!maxwell_gmem_bda) return next;
-    *f = (VkMemoryAllocateFlagsInfo){.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .pNext = next,
-                                     .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
-    return f;
-}
-
-static bool gmem_import(uint64_t size) {
-    PFN_vkGetMemoryHostPointerPropertiesEXT props =
-        (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryHostPointerPropertiesEXT");
-    VkMemoryHostPointerPropertiesEXT mp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    if (!props || props(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, (void *)(uintptr_t)HEAP_BASE, &mp) != VK_SUCCESS ||
-        !mp.memoryTypeBits)
-        return false;
-    VkPhysicalDeviceMemoryProperties memory;
-    vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &memory);
-    uint32_t memory_type = (uint32_t)__builtin_ctz(mp.memoryTypeBits);
-    VkImportMemoryHostPointerInfoEXT imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
-                                            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-                                            .pHostPointer = (void *)(uintptr_t)HEAP_BASE};
-#ifdef VK_EXT_memory_priority
-    VkMemoryPriorityAllocateInfoEXT priority = {.sType = VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT,
-                                                .priority = 0.1f};
-    if (g_vk.memory_priority) imp.pNext = &priority;
-#endif
-    VkMemoryAllocateFlagsInfo af;
-    VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = gmem_alloc_chain(&af, &imp), .allocationSize = size,
-                               .memoryTypeIndex = memory_type};
-    VkDeviceMemory mem;
-    VkResult alloc_result = vkAllocateMemory(g_vk.dev, &ai, NULL, &mem);
-    if (alloc_result != VK_SUCCESS) {
-        LOG("[vk] guest heap import allocation failed (%d)\n", alloc_result);
-        return false;
-    }
-    VkMemoryPropertyFlags chosen_flags = memory.memoryTypes[memory_type].propertyFlags;
-    uint32_t chosen_heap = memory.memoryTypes[memory_type].heapIndex;
-    LOG("[vk] guest heap memory type %u on heap %u (%llu MB, flags %#x)%s\n",
-        memory_type, chosen_heap, (unsigned long long)(memory.memoryHeaps[chosen_heap].size >> 20), chosen_flags,
-        (chosen_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ? "" : " (non-device-local preferred)");
-    VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-                                           .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb, .size = size,
-                             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                                      VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | (maxwell_gmem_bda ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0)};
-    VkBuffer buf;
-    if (vkCreateBuffer(g_vk.dev, &bi, NULL, &buf) != VK_SUCCESS) { vkFreeMemory(g_vk.dev, mem, NULL); return false; }
-    vkBindBufferMemory(g_vk.dev, buf, mem, 0);
-    if (gmem_buf) {  // the heap grew: the old import may still be in use by submitted work
-        vk_wait_seq(submit_seq);
-        vk_dyn_forget();  // (a new buffer may get the old handle: nothing recorded may be taken as still bound)
-        setc_gen++;
-        vkDestroyBuffer(g_vk.dev, gmem_buf, NULL);
-        vkFreeMemory(g_vk.dev, gmem_mem, NULL);
-    }
-    gmem_buf = buf;
-    gmem_mem = mem;
-    gmem_size = size;
-    LOG("[vk] guest heap imported for shader global memory: %llu MB%s\n", (unsigned long long)(size >> 20),
-        g_vk.memory_priority ? " (low memory priority)" : "");
-    return true;
-}
-
-static bool gmem_sparse_create(uint64_t size) {
-#ifdef _WIN32
-    if (!plat_guest_sparse_heap_enabled()) return false;
-    if (!g_vk.sparse_buffer || !g_vk.sparse_queue || !g_vk.sparse_nonresident_strict || !g_vk.sparse_host_import) {
-        LOG("[vk] sparse guest heap incompatible with GPU: \n sparse buffer %s\n sparse queue %s\n strict nonresident access %s\n host import %s\n",
-            g_vk.sparse_buffer ? "available" : "unavailable",
-            g_vk.sparse_queue ? "available" : "unavailable",
-            g_vk.sparse_nonresident_strict ? "available" : "unavailable",
-            g_vk.sparse_host_import ? "available" : "unavailable");
-        return false;
-    }
-    VkPhysicalDeviceExternalBufferInfo ext_info = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
-        .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT,
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
-    VkExternalBufferProperties ext_props = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
-    vkGetPhysicalDeviceExternalBufferProperties(g_vk.phys, &ext_info, &ext_props);
-    if (!(ext_props.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)) {
-        LOG("[vk] sparse guest heap external host import unsupported for full buffer usage\n");
-        return false;
-    }
-    if (!gmem_sparse_timeline) {
-        VkSemaphoreTypeCreateInfo type = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-                                          .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
-                                          .initialValue = 0};
-        VkSemaphoreCreateInfo semaphore = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-                                           .pNext = &type};
-        VkResult sr = vkCreateSemaphore(g_vk.dev, &semaphore, NULL, &gmem_sparse_timeline);
-        if (sr != VK_SUCCESS) {
-            LOG("[vk] sparse guest heap timeline creation failed (%d)\n", sr);
-            return false;
-        }
-    }
-    VkExternalMemoryBufferCreateInfo external = {
-        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
-    VkBufferCreateInfo bi = {
-        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .pNext = &external,
-        .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT,
-        .size = HEAP_MAX,
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT};
-    VkBuffer buf = VK_NULL_HANDLE;
-    VkResult r = vkCreateBuffer(g_vk.dev, &bi, NULL, &buf);
-    if (r != VK_SUCCESS) {
-        LOG("[vk] sparse guest heap buffer creation failed (%d)\n", r);
-        return false;
-    }
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(g_vk.dev, buf, &req);
-    if (req.alignment != 0x10000 || req.size < HEAP_MAX) {
-        LOG("[vk] sparse guest heap alignment/size unsupported (%llu/%llu)\n",
-            (unsigned long long)req.alignment, (unsigned long long)req.size);
-        vkDestroyBuffer(g_vk.dev, buf, NULL);
-        return false;
-    }
-    gmem_buf = buf;
-    gmem_size = size;
-    gmem_sparse = true;
-    memset(gmem_sparse_bound_pages, 0, sizeof gmem_sparse_bound_pages);
-    gmem_sparse_generation = UINT64_MAX;
-    LOG("[vk] sparse guest heap buffer created: %llu MB virtual, %llu KiB binding alignment\n",
-        (unsigned long long)(HEAP_MAX >> 20), (unsigned long long)(req.alignment >> 10));
-    if (!gmem_sparse_refresh(size)) {
-        vkDestroyBuffer(g_vk.dev, gmem_buf, NULL);
-        gmem_buf = VK_NULL_HANDLE;
-        gmem_size = 0;
-        gmem_sparse = false;
-        memset(gmem_sparse_bound_pages, 0, sizeof gmem_sparse_bound_pages);
-        gmem_sparse_generation = UINT64_MAX;
-        return false;
-    }
-    return true;
-#else
-    (void)size;
+// The in-place and patched constant buffers a draw binds (exec_desc.c cbuf_info), in the order the patches apply.
+bool vk_exec_cbuf_patch(int stage, int k, uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
+    if (stage == 1 && k == 3 && drw.fxaa_off && fxaa_patch(addr, size, out)) return true;  // (see fxaa_patch)
+    if (gw_ubo_direct(addr, size, out)) return true;  // (written by a storing shader: read in place, see gw_note)
+    if (stage == 1 && drw.sdw_fix.s > 1 && sdw_patch(addr, size, out)) return true;  // (texel size: see drw.sdw_fix)
+    if (stage == 0 && drw.up_fix.sx > 0 && up_patch(addr, size, out)) return true;  // (drw.up_fix: texel grid)
+    if (stage == 1 && drw.up_fix.sx > 0 && up_patch_frag(addr, size, out)) return true;  // (drw.up_fix: texel step)
+    if (stage == 0 && k == 3 && hud_patch(addr, size, out)) return true;  // (a 16:9 HUD layer: see hud_patch)
     return false;
-#endif
-}
-
-#ifdef _WIN32
-static bool gmem_sparse_import_range(uint64_t offset, uint64_t bytes, VkDeviceMemory *out_mem) {
-    uint64_t address = HEAP_BASE + offset;
-    if (!bytes || (offset % GMEM_SPARSE_PAGE_SIZE) || (bytes % GMEM_SPARSE_PAGE_SIZE) ||
-        offset > gmem_size || bytes > gmem_size - offset) return false;
-    if (!plat_guest_commit_sparse_range(address, bytes)) {
-        LOG("[vk] sparse guest heap could not commit GPU backing window %#llx+%#llx\n",
-            (unsigned long long)address, (unsigned long long)bytes);
-        return false;
-    }
-    static bool cache_ready;
-    static PFN_vkGetMemoryHostPointerPropertiesEXT get_host_props;
-    static VkMemoryRequirements req;
-    static VkPhysicalDeviceExternalMemoryHostPropertiesEXT host_props;
-    static VkPhysicalDeviceMemoryProperties memory;
-    if (!cache_ready) {
-        get_host_props = (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryHostPointerPropertiesEXT");
-        vkGetBufferMemoryRequirements(g_vk.dev, gmem_buf, &req);
-        host_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT;
-        VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &host_props};
-        vkGetPhysicalDeviceProperties2(g_vk.phys, &props);
-        vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &memory);
-        if (!get_host_props || !host_props.minImportedHostPointerAlignment) {
-            LOG("[vk] sparse guest heap host-import properties unavailable\n");
-            return false;
-        }
-        cache_ready = true;
-    }
-    void *host = (void *)(uintptr_t)address;
-    VkMemoryHostPointerPropertiesEXT host_memory = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    if (((uintptr_t)host % host_props.minImportedHostPointerAlignment) != 0 ||
-        get_host_props(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host, &host_memory) != VK_SUCCESS) {
-        LOG("[vk] sparse guest heap host pointer query failed at %#llx\n", (unsigned long long)address);
-        return false;
-    }
-    uint32_t type = UINT32_MAX;
-    uint32_t compatible = req.memoryTypeBits & host_memory.memoryTypeBits;
-    int best_score = -1;
-    for (uint32_t i = 0; i < memory.memoryTypeCount; i++) {
-        if (!(compatible & (1u << i))) continue;
-        VkMemoryPropertyFlags flags = memory.memoryTypes[i].propertyFlags;
-        int score = (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ? 0 : 4;
-        if (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) score += 2;
-        if (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) score++;
-        if (score > best_score) {
-            best_score = score;
-            type = i;
-        }
-    }
-    if (type == UINT32_MAX) {
-        LOG("[vk] sparse guest heap has no compatible memory type at %#llx\n", (unsigned long long)address);
-        return false;
-    }
-    VkImportMemoryHostPointerInfoEXT import = {
-        .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
-        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-        .pHostPointer = host};
-    VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-                               .pNext = &import,
-                               .allocationSize = bytes,
-                               .memoryTypeIndex = type};
-    VkDeviceMemory mem = VK_NULL_HANDLE;
-    VkResult r = vkAllocateMemory(g_vk.dev, &ai, NULL, &mem);
-    if (r != VK_SUCCESS) {
-        LOG("[vk] sparse guest heap import failed for %llu MiB (%d)\n",
-            (unsigned long long)(bytes >> 20), r);
-        return false;
-    }
-    *out_mem = mem;
-    return true;
-}
-
-static bool gmem_sparse_range_bound(uint64_t addr, uint64_t end) {
-    if (!gmem_sparse || addr < HEAP_BASE || end <= addr || end > HEAP_BASE + gmem_size) return false;
-    uint64_t first = (addr - HEAP_BASE) / GMEM_SPARSE_CHUNK_SIZE;
-    uint64_t last = (end - 1 - HEAP_BASE) / GMEM_SPARSE_CHUNK_SIZE;
-    for (uint64_t chunk = first; chunk <= last; chunk++) {
-        uint64_t page = chunk * GMEM_SPARSE_CHUNK_PAGES;
-        if (page >= GMEM_SPARSE_PAGE_COUNT || !gmem_sparse_bound_pages[page]) return false;
-    }
-    return true;
-}
-
-static bool gmem_sparse_refresh(uint64_t size) {
-    uint64_t generation = plat_guest_commit_generation();
-    if (generation == gmem_sparse_generation) return true;
-
-    uint32_t first_new_mem = gmem_sparse_nmem;
-    uint32_t bind_count = 0;
-    uint64_t page_count = size / GMEM_SPARSE_PAGE_SIZE;
-    uint64_t chunk_count = (page_count + GMEM_SPARSE_CHUNK_PAGES - 1) / GMEM_SPARSE_CHUNK_PAGES;
-    uint64_t run_start = UINT64_MAX;
-    for (uint64_t chunk = 0; chunk <= chunk_count; chunk++) {
-        bool active = false;
-        if (chunk < chunk_count) {
-            uint64_t first_page = chunk * GMEM_SPARSE_CHUNK_PAGES;
-            uint64_t end_page = first_page + GMEM_SPARSE_CHUNK_PAGES;
-            if (end_page > page_count) end_page = page_count;
-            if (!gmem_sparse_bound_pages[first_page]) {
-                uint64_t first_word = first_page / 64;
-                uint64_t end_word = (end_page + 63) / 64;
-                for (uint64_t word = first_word; word < end_word && !active; word++) {
-                    uint64_t committed = plat_guest_sparse_heap_committed_word(word);
-                    uint64_t word_first_page = word * 64;
-                    uint64_t lo = first_page > word_first_page ? first_page - word_first_page : 0;
-                    uint64_t hi = end_page < word_first_page + 64 ? end_page - word_first_page : 64;
-                    uint64_t mask = (hi == 64 ? UINT64_MAX : (1ull << hi) - 1) & ~((1ull << lo) - 1);
-                    active = (committed & mask) != 0;
-                }
-            }
-        }
-        if (active && run_start == UINT64_MAX) run_start = chunk;
-        if (!active && run_start != UINT64_MAX) {
-            if (gmem_sparse_nmem >= GMEM_SPARSE_MEM_COUNT) {
-                LOG("[vk] sparse guest heap memory tracking overflow\n");
-                goto fail;
-            }
-            VkDeviceMemory mem = VK_NULL_HANDLE;
-            uint64_t offset = run_start * GMEM_SPARSE_CHUNK_SIZE;
-            uint64_t bytes = (chunk - run_start) * GMEM_SPARSE_CHUNK_SIZE;
-            if (offset + bytes > size) bytes = size - offset;
-            bool imported = gmem_sparse_import_range(offset, bytes, &mem);
-            if (!imported) goto fail;
-            gmem_sparse_mem[gmem_sparse_nmem++] = mem;
-            gmem_sparse_binds[bind_count++] = (VkSparseMemoryBind){
-                .resourceOffset = offset, .size = bytes, .memory = mem, .memoryOffset = 0};
-            run_start = UINT64_MAX;
-        }
-    }
-    if (bind_count) {
-        // Sparse binds and queue submissions share g_vk.queue, which Vulkan requires to be externally synchronized.
-        // Drain prior recorder packets before binding; later submissions wait on this bind's timeline value.
-        rec_drain();
-        VkSparseBufferMemoryBindInfo buffer_bind = {
-            .buffer = gmem_buf, .bindCount = bind_count, .pBinds = gmem_sparse_binds};
-        uint64_t wait_value = submit_seq;
-        uint64_t signal_value = gmem_sparse_bind_seq + 1;
-        VkTimelineSemaphoreSubmitInfo timeline = {
-            .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
-            .waitSemaphoreValueCount = wait_value ? 1u : 0u,
-            .pWaitSemaphoreValues = wait_value ? &wait_value : NULL,
-            .signalSemaphoreValueCount = 1,
-            .pSignalSemaphoreValues = &signal_value};
-        VkBindSparseInfo bind_info = {
-            .sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO,
-            .pNext = &timeline,
-            .waitSemaphoreCount = wait_value ? 1u : 0u,
-            .pWaitSemaphores = wait_value ? &g_vk.timeline : NULL,
-            .bufferBindCount = 1,
-            .pBufferBinds = &buffer_bind,
-            .signalSemaphoreCount = 1,
-            .pSignalSemaphores = &gmem_sparse_timeline};
-        pthread_mutex_lock(&g_vk_queue_lock);
-        VkResult r = vkQueueBindSparse(g_vk.queue, 1, &bind_info, VK_NULL_HANDLE);
-        pthread_mutex_unlock(&g_vk_queue_lock);
-        if (r != VK_SUCCESS) {
-            LOG("[vk] sparse guest heap batch binding failed (%d)\n", r);
-            goto fail;
-        }
-        gmem_sparse_bind_seq = signal_value;
-        static uint64_t bound_bytes, logged_bytes;
-        for (uint32_t i = 0; i < bind_count; i++) {
-            uint64_t first = gmem_sparse_binds[i].resourceOffset / GMEM_SPARSE_PAGE_SIZE;
-            uint64_t pages = gmem_sparse_binds[i].size / GMEM_SPARSE_PAGE_SIZE;
-            memset(&gmem_sparse_bound_pages[first], 1, (size_t)pages);
-            bound_bytes += gmem_sparse_binds[i].size;
-        }
-        if (bound_bytes - logged_bytes >= (128ull << 20) || !logged_bytes) {  // (#1405: it shares the heap with VMA)
-            logged_bytes = bound_bytes;
-            LOG("[vk] sparse guest heap: %llu MB of the game's heap imported (frame %llu)\n",
-                (unsigned long long)(bound_bytes >> 20), (unsigned long long)renderer_present_count());
-        }
-    }
-    gmem_sparse_generation = generation;
-    return true;
-
-fail:
-    while (gmem_sparse_nmem > first_new_mem) vkFreeMemory(g_vk.dev, gmem_sparse_mem[--gmem_sparse_nmem], NULL);
-    return false;
-}
-#endif
-
-static uint64_t gmem_tried;  // heap size the import was last attempted for (gmem_info imports / re-imports)
-static bool gmem_mapped;     // the heap is GPU memory mapped at its addresses (backend_heap_set): no import
-// No guest heap for shaders (no host memory import, or it failed, #1375): their global memory reads return zero and
-// their stores go nowhere, so nothing in guest memory waits for the GPU's stores (gw_note)
-static bool gmem_none;
-
-#ifdef __linux__
-#include <errno.h>
-#include <fcntl.h>
-#if defined(__has_include) && __has_include(<linux/dma-heap.h>)
-#include <linux/dma-heap.h>
-#else  // (kernel headers older than 5.6: the uapi definitions, unchanged since)
-#include <linux/types.h>
-struct dma_heap_allocation_data {
-    __u64 len;
-    __u32 fd;
-    __u32 fd_flags;
-    __u64 heap_flags;
-};
-#define DMA_HEAP_IOC_MAGIC 'H'
-#define DMA_HEAP_IOCTL_ALLOC _IOWR(DMA_HEAP_IOC_MAGIC, 0x0, struct dma_heap_allocation_data)
-#endif
-#include <sys/ioctl.h>
-#include <sys/mman.h>
-// On amdgpu the import is a userptr buffer, and the kernel gets every page of every userptr buffer again at each
-// submission: on the Steam Deck ~4 ms a submit for the 3 GB heap (0.03 ms without it), half of a 40 ms frame. So
-// there the heap is GPU memory from the start: the first SetHeapSize (kernel.c), before the game has touched the
-// heap, backs the heap's addresses with a dma-buf the GPU also has as a buffer; the shaders' global memory and the
-// vertex reads use it in place, as they did the import. ARM's Mali blob (RK3588) faults on the import instead
-// (TRANSLATION_FAULT reading it within seconds), so the backing is chosen with SAVAGEWIND_VK_HEAP:
-//   import   the host-pointer import (gmem_import), no backing here (also SAVAGEWIND_VK_HEAP_IMPORT=1)
-//   export   Vulkan memory exported as a dma-buf and mapped over the heap (the default on RADV)
-//   dmaheap  a dma-buf from the kernel's dma-buf heap (SAVAGEWIND_VK_DMA_HEAP: its name, default "system"), mapped over
-//            the heap and imported into Vulkan, as the Mali wrapper ICDs' WSI shares its images
-// Unset: export on RADV and Turnip (which has no host-pointer import: without a backing the shaders' global memory read
-// zeros), import elsewhere.
-enum { HEAP_IMPORT, HEAP_EXPORT, HEAP_DMAHEAP };
-
-static int heap_mode(void) {
-    const char *e = getenv("SAVAGEWIND_VK_HEAP");
-    if (e && !strcmp(e, "export")) return HEAP_EXPORT;
-    if (e && !strcmp(e, "dmaheap")) return HEAP_DMAHEAP;
-    if (e && !strcmp(e, "import")) return HEAP_IMPORT;
-    if (e && *e) LOG("[vk] SAVAGEWIND_VK_HEAP=%s: not import / export / dmaheap, the default instead\n", e);
-    if (getenv("SAVAGEWIND_VK_HEAP_IMPORT")) return HEAP_IMPORT;
-    return g_vk.radv || g_vk.turnip ? HEAP_EXPORT : HEAP_IMPORT;
-}
-
-static void heap_unmap(uint64_t size) {  // the heap's addresses back to plain memory (nothing has used them yet)
-    mmap((void *)(uintptr_t)HEAP_BASE, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
-}
-
-static VkBuffer heap_buffer(uint64_t size) {
-    VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-                                           .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb, .size = size,
-                             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                                      VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | (maxwell_gmem_bda ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0)};
-    VkBuffer buf = VK_NULL_HANDLE;
-    if (vkCreateBuffer(g_vk.dev, &bi, NULL, &buf) != VK_SUCCESS) return VK_NULL_HANDLE;
-    return buf;
-}
-
-static void heap_done(VkBuffer buf, VkDeviceMemory mem, uint64_t size, const char *how) {
-    gmem_buf = buf;
-    gmem_mem = mem;
-    gmem_size = size;
-    gmem_mapped = true;
-    LOG("[vk] guest heap is GPU memory (%s): %llu MB\n", how, (unsigned long long)(size >> 20));
-}
-
-// export: Vulkan memory of the heap's size, exported as a dma-buf, mapped over the heap. Host-cached first (the game's
-// own memory), not device-local where there is a choice (RADV: VRAM); a unified-memory GPU (Mali) has only
-// device-local types, so there they are allowed.
-static void heap_export(uint64_t size) {
-    uint32_t type = UINT32_MAX;
-    VkPhysicalDeviceMemoryProperties mp;
-    vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
-    VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    for (int pass = 0; pass < 4 && type == UINT32_MAX; pass++)  // (cached / any) x (not device-local / unified memory)
-        for (uint32_t i = 0; i < mp.memoryTypeCount && type == UINT32_MAX; i++) {
-            VkMemoryPropertyFlags f = mp.memoryTypes[i].propertyFlags;
-            bool local_ok = pass >= 2 && !g_vk.radv;
-            if ((f & want) == want && (local_ok || !(f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) &&
-                ((pass & 1) || (f & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) && !(f & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD))
-                type = i;
-        }
-    PFN_vkGetMemoryFdKHR get_fd = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryFdKHR");
-    if (type == UINT32_MAX || !get_fd) { LOG("[vk] guest heap export: no memory type for it, imported instead\n"); return; }
-    VkExportMemoryAllocateInfo ex = {.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
-                                     .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
-    VkMemoryAllocateFlagsInfo af;
-    VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = gmem_alloc_chain(&af, &ex), .allocationSize = size,
-                               .memoryTypeIndex = type};
-    VkDeviceMemory mem;
-    VkResult r = vkAllocateMemory(g_vk.dev, &ai, NULL, &mem);
-    if (r != VK_SUCCESS) { LOG("[vk] guest heap export: allocation failed (%d), imported instead\n", r); return; }
-    VkMemoryGetFdInfoKHR gi = {.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, .memory = mem,
-                               .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
-    int fd = -1;
-    if (get_fd(g_vk.dev, &gi, &fd) != VK_SUCCESS || fd < 0) {
-        LOG("[vk] guest heap export: no dma-buf, imported instead\n");
-        vkFreeMemory(g_vk.dev, mem, NULL);
-        return;
-    }
-    void *p = mmap((void *)(uintptr_t)HEAP_BASE, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
-    close(fd);  // (the mapping keeps the dma-buf)
-    if (p != (void *)(uintptr_t)HEAP_BASE) {
-        LOG("[vk] guest heap export: mapping the dma-buf failed (%s), imported instead\n", strerror(errno));
-        heap_unmap(size);
-        vkFreeMemory(g_vk.dev, mem, NULL);
-        return;
-    }
-    VkBuffer buf = heap_buffer(size);
-    if (!buf || vkBindBufferMemory(g_vk.dev, buf, mem, 0) != VK_SUCCESS) {
-        LOG("[vk] guest heap export: no buffer for it, imported instead\n");
-        if (buf) vkDestroyBuffer(g_vk.dev, buf, NULL);
-        heap_unmap(size);
-        vkFreeMemory(g_vk.dev, mem, NULL);
-        return;
-    }
-    char how[64];
-    snprintf(how, sizeof how, "exported dma-buf mapped at the heap, type %u", type);
-    extern uint64_t g_mem_direct_lo, g_mem_direct_hi;  // (control_mem.h: the control peeks copy in place here)
-    g_mem_direct_lo = HEAP_BASE, g_mem_direct_hi = HEAP_BASE + size;
-    heap_done(buf, mem, size, how);
-}
-
-// dmaheap: a dma-buf from /dev/dma_heap/<name>, mapped over the heap, imported into Vulkan (it then owns the fd).
-static void heap_dmaheap(uint64_t size) {
-    const char *name = getenv("SAVAGEWIND_VK_DMA_HEAP");
-    if (!name || !*name) name = "system";
-    char path[128];
-    snprintf(path, sizeof path, "/dev/dma_heap/%s", name);
-    int hfd = open(path, O_RDONLY | O_CLOEXEC);
-    if (hfd < 0) { LOG("[vk] guest heap dmaheap: can't open %s (%s), imported instead\n", path, strerror(errno)); return; }
-    struct dma_heap_allocation_data d = {.len = size, .fd_flags = O_RDWR | O_CLOEXEC};
-    int r = ioctl(hfd, DMA_HEAP_IOCTL_ALLOC, &d);
-    int err = errno;
-    close(hfd);
-    if (r < 0) { LOG("[vk] guest heap dmaheap: %llu MB from %s failed (%s), imported instead\n", (unsigned long long)(size >> 20), path, strerror(err)); return; }
-    int fd = (int)d.fd;
-    PFN_vkGetMemoryFdPropertiesKHR fdp = (PFN_vkGetMemoryFdPropertiesKHR)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryFdPropertiesKHR");
-    VkMemoryFdPropertiesKHR mfp = {.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
-    VkResult vr = fdp ? fdp(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &mfp) : VK_ERROR_EXTENSION_NOT_PRESENT;
-    VkBuffer buf = heap_buffer(size);
-    VkMemoryRequirements req = {0};
-    if (buf) vkGetBufferMemoryRequirements(g_vk.dev, buf, &req);
-    uint32_t bits = mfp.memoryTypeBits & req.memoryTypeBits;
-    if (vr != VK_SUCCESS || !buf || !bits) {
-        LOG("[vk] guest heap dmaheap: the driver won't take the dma-buf (%d, types %#x & %#x), imported instead\n", vr,
-            mfp.memoryTypeBits, req.memoryTypeBits);
-        if (buf) vkDestroyBuffer(g_vk.dev, buf, NULL);
-        close(fd);
-        return;
-    }
-    void *p = mmap((void *)(uintptr_t)HEAP_BASE, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
-    if (p != (void *)(uintptr_t)HEAP_BASE) {
-        LOG("[vk] guest heap dmaheap: mapping the dma-buf failed (%s), imported instead\n", strerror(errno));
-        heap_unmap(size);
-        vkDestroyBuffer(g_vk.dev, buf, NULL);
-        close(fd);
-        return;
-    }
-    uint32_t type = (uint32_t)__builtin_ctz(bits);
-    VkDeviceMemory mem = VK_NULL_HANDLE;
-    vr = VK_ERROR_UNKNOWN;
-    for (int dedicated = 0; dedicated < 2 && vr != VK_SUCCESS; dedicated++) {  // (some drivers want imports dedicated)
-        int ifd = dup(fd);  // (a successful import owns its fd; a failed one leaves it with us)
-        if (ifd < 0) break;
-        VkMemoryDedicatedAllocateInfo ded = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .buffer = buf};
-        VkImportMemoryFdInfoKHR imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, .pNext = dedicated ? &ded : NULL,
-                                       .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, .fd = ifd};
-        VkMemoryAllocateFlagsInfo af;
-        VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = gmem_alloc_chain(&af, &imp),
-                                   .allocationSize = req.size > size ? req.size : size, .memoryTypeIndex = type};
-        vr = vkAllocateMemory(g_vk.dev, &ai, NULL, &mem);
-        if (vr != VK_SUCCESS) close(ifd);
-    }
-    close(fd);  // (the mapping and the import keep the dma-buf)
-    if (vr != VK_SUCCESS || vkBindBufferMemory(g_vk.dev, buf, mem, 0) != VK_SUCCESS) {
-        LOG("[vk] guest heap dmaheap: importing the dma-buf failed (%d), imported instead\n", vr);
-        if (mem) vkFreeMemory(g_vk.dev, mem, NULL);
-        vkDestroyBuffer(g_vk.dev, buf, NULL);
-        heap_unmap(size);
-        return;
-    }
-    char how[96];
-    snprintf(how, sizeof how, "dma-buf from %s mapped at the heap, imported as type %u", path, type);
-    extern uint64_t g_mem_direct_lo, g_mem_direct_hi;  // (control_mem.h: the control peeks copy in place here)
-    g_mem_direct_lo = HEAP_BASE, g_mem_direct_hi = HEAP_BASE + size;
-    heap_done(buf, mem, size, how);
-}
-
-void backend_heap_set(uint64_t size) {
-    static int off = -1;
-    if (off < 0) off = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL;
-    if (gmem_mapped && size > gmem_size)
-        LOG("[vk] guest heap grew to %llu MB past the %llu MB mapped: the rest is copied, not shared\n",
-            (unsigned long long)(size >> 20), (unsigned long long)(gmem_size >> 20));
-    if (off || gmem_mapped || gmem_buf || !size) return;
-    vk_wait_ready();
-    int mode = heap_mode();
-    if (mode == HEAP_IMPORT) return;
-    if (!g_vk.dmabuf) { LOG("[vk] guest heap: the driver has no dma-buf support, imported instead\n"); return; }
-    size = (size + 0x1FFFFF) & ~0x1FFFFFull;  // (2 MB pages)
-    if (mode == HEAP_EXPORT) heap_export(size);
-    else heap_dmaheap(size);
-}
-#else
-void backend_heap_set(uint64_t size) { (void)size; }
-#endif
-
-// Intel's Xe-architecture GPUs (Arc, and the integrated ones Mesa names by codename: Meteor Lake, Arrow Lake, Lunar
-// Lake, Alchemist, Battlemage). Only on them, for now, does a missing guest heap take the path without it (gmem_none,
-// #1375: an Arc 140T on Mesa's xe driver, whose heap import failed); SAVAGEWIND_VK_NO_GMEM=1 takes it anywhere (tests).
-static bool gpu_intel_arc(void) {
-    if (getenv("SAVAGEWIND_VK_NO_GMEM")) return true;
-    const char *n = g_vk.props.deviceName;
-    return g_vk.props.vendorID == 0x8086 && (strstr(n, "Arc") || strstr(n, "(MTL") || strstr(n, "(ARL") ||
-                                             strstr(n, "(LNL") || strstr(n, "(DG2") || strstr(n, "(BMG"));
-}
-
-static VkDescriptorBufferInfo gmem_info(void) {
-    static int off = -1;
-    if (off < 0) off = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL || !g_vk.host_import;
-    uint64_t want = (kernel_heap_size() + 0xFFFF) & ~0xFFFFull;
-    if (want > HEAP_MAX) want = HEAP_MAX;
-    if (!off && !gmem_mapped) {
-#ifdef _WIN32
-        if (plat_guest_sparse_heap_enabled()) {
-            if (gmem_sparse) {
-                if (want > gmem_size) gmem_size = want;
-                if (!gmem_sparse_refresh(gmem_size)) FATAL("sparse guest heap page binding failed\n");
-            } else if (!gmem_buf && want && !gmem_sparse_create(want)) {
-                bool auto_mode = g_settings.sparse_heap == SPARSE_HEAP_AUTO;
-                if (auto_mode) {
-                    char reason[512];
-                    size_t n = 0;
-                    n += (size_t)snprintf(reason + n, sizeof reason - n, "The selected GPU cannot use the sparse guest heap:");
-                    if (!g_vk.sparse_buffer && n < sizeof reason)
-                        n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- sparse buffer or residency support is unavailable");
-                    if (!g_vk.sparse_queue && n < sizeof reason)
-                        n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- no selected queue supports sparse binding");
-                    if (!g_vk.sparse_nonresident_strict && n < sizeof reason)
-                        n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- strict nonresident access is unavailable");
-                    if (!g_vk.sparse_host_import && n < sizeof reason)
-                        n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- the sparse host-memory import probe failed");
-                    if (n < sizeof reason)
-                        snprintf(reason + n, sizeof reason - n,
-                                 "\n- sparse heap initialization or host-memory binding failed (see the log for details)");
-                    LOG("[vk] sparse guest heap initialization failed in auto mode; disabling it, saving sparse_heap=off and restarting after the error dialog closes\n");
-                    g_settings.sparse_heap = SPARSE_HEAP_OFF;
-                    settings_save();
-                    char message[1024];
-                    snprintf(message, sizeof message, "%s\n\nAdapter: %s\nSparse heap has been turned off in savagewind.ini. The game will restart when you close this message.",
-                             reason, g_vk.props.deviceName);
-                    if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Sparse heap unavailable", message, NULL))
-                        LOG("[vk] could not show sparse heap error dialog: %s\n", SDL_GetError());
-                    if (setenv("SAVAGEWIND_VK_SPARSE_HEAP", "0", 1) != 0)
-                        FATAL("could not disable the sparse heap for the automatic restart\n");
-                    plat_exec(NULL);
-                    FATAL("could not restart with the sparse heap disabled\n");
-                }
-                LOG("[vk] sparse guest heap initialization failed with sparse_heap=on; leaving the setting unchanged\n");
-                FATAL("sparse guest heap initialization failed (the lines above say why): this GPU or driver can't use "
-                      "it. Set sparse_heap = auto in savagewind.ini, or start without SAVAGEWIND_VK_SPARSE_HEAP=1\n");
-            }
-        } else
-#endif
-        if (want > gmem_size && !gmem_import(want)) {
-            LOG("[vk] guest heap import failed (%llu MB): shader global memory reads return zero\n", (unsigned long long)(want >> 20));
-            off = 1;
-            if (!gmem_buf) gmem_none = gpu_intel_arc();
-        }
-    } else if (off && !gmem_mapped && !gmem_buf) {
-        gmem_none = gpu_intel_arc();
-    }
-    if (maxwell_gmem_bda) {  // (GMemInfo: the heap's device address and the size mapped there; zeros without one)
-        static VkBuffer addr_of;
-        static VkDeviceAddress addr;
-        if (gmem_buf && addr_of != gmem_buf) {
-            VkBufferDeviceAddressInfo ai = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = gmem_buf};
-            addr = vkGetBufferDeviceAddress(g_vk.dev, &ai);
-            addr_of = gmem_buf;
-        }
-        const uint64_t info[2] = {gmem_buf ? addr : 0, gmem_buf ? gmem_size : 0};
-        return ubo_span(copy_dedupe(DEDUPE_GMEM, info, sizeof info, 256), sizeof info);
-    }
-    if (gmem_buf) {
-        // The heap's first GMEM_SPLIT bytes (GMEM_BUFFER_INDEX); the rest is the second binding (gmem_info_hi): one binding
-        // of all of it is past some drivers' maxStorageBufferRange (Mali-G610: 2 GB, the heap 3 GB)
-        // (maxwell_gmem_split off: one binding of the whole heap, as before)
-        uint64_t range = maxwell_gmem_split && gmem_size > GMEM_SPLIT ? GMEM_SPLIT : gmem_size, lim = g_vk.props.limits.maxStorageBufferRange;
-        if (maxwell_gmem_split && range > lim) range = lim & ~0xFFFFull;
-        return (VkDescriptorBufferInfo){gmem_buf, 0, range};
-    }
-    static uint32_t zero[1024];
-    VkSpan s = vk_transient_copy(zero, sizeof zero, 256);
-    return (VkDescriptorBufferInfo){s.buf, s.off, sizeof zero};
-}
-
-// The heap past GMEM_SPLIT (GMEM2_BUFFER_INDEX), or a small zeroed buffer when it is no larger than that
-static VkDescriptorBufferInfo gmem_info_hi(void) {
-    VkDescriptorBufferInfo lo = gmem_info();  // (makes the import first where there is one)
-    if (gmem_buf && lo.buffer == gmem_buf && gmem_size > GMEM_SPLIT) {
-        uint64_t range = gmem_size - GMEM_SPLIT, lim = g_vk.props.limits.maxStorageBufferRange;
-        if (range > lim) range = lim & ~0xFFFFull;
-        return (VkDescriptorBufferInfo){gmem_buf, GMEM_SPLIT, range};
-    }
-    static uint32_t zero[1024];
-    VkSpan z = vk_transient_copy(zero, sizeof zero, 256);
-    return (VkDescriptorBufferInfo){z.buf, z.off, sizeof zero};
-}
-
-// Vertex / index data read in place from the imported guest heap (renderer.m bind_guest does the same with
-// g_guest_buffer): no per-draw copy, no index scan for the copy size. The game fences its CPU writes as on the
-// Switch. Falls back to copies outside the heap or without the import; SAVAGEWIND_VK_COPY_VERTICES=1 forces copies.
-static bool gsnap_verts(void);
-static uint64_t gsnap_verts_max(void);
-static bool guest_direct(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
-    static int copy = -1;
-    if (copy < 0) copy = getenv("SAVAGEWIND_VK_COPY_VERTICES") != NULL;
-    if (copy || addr < HEAP_BASE) return false;
-#ifdef _WIN32
-    if (plat_guest_sparse_heap_enabled() && g_vk.sparse_buffer && g_vk.sparse_queue &&
-        g_vk.sparse_nonresident_strict && g_vk.sparse_host_import && addr < HEAP_BASE + HEAP_MAX &&
-        size && addr + size > addr) {
-        uint64_t end = addr + size;
-        uint64_t heap_size = (kernel_heap_size() + 0xFFFF) & ~0xFFFFull;
-        if (heap_size > HEAP_MAX) heap_size = HEAP_MAX;
-        if (end > HEAP_BASE + heap_size) end = HEAP_BASE + heap_size;
-        if (addr >= end) return false;
-        if (gmem_sparse_range_bound(addr, end)) {
-            if (profd) prof_heap_range_cached++;
-        } else {
-            uint64_t range_check_start = profd ? SDL_GetTicksNS() : 0;
-            bool committed = plat_guest_commit_sparse_range(addr, end - addr);
-            if (profd) {
-                prof_heap_range_checks++;
-                prof_heap_range_check_ns += SDL_GetTicksNS() - range_check_start;
-            }
-            if (!committed) return false;
-        }
-    }
-#endif
-    if (gmem_sparse) gmem_info();
-    if (!gmem_mapped && addr + size > HEAP_BASE + gmem_size && kernel_heap_size() != gmem_tried) { gmem_tried = kernel_heap_size(); gmem_info(); }
-    if (!gmem_buf || addr + size > HEAP_BASE + gmem_size) return false;
-    *buf = gmem_buf;
-    *off = addr - HEAP_BASE;
-    return true;
-}
-
-// ---- shaders that store to global memory, and the CPU's copies of guest memory
-// A shader with STG writes guest memory (the imported heap) on the GPU, while this thread goes on copying guest memory
-// for later draws and dispatches (constant buffers; vertices and indices outside the heap). Run on the GPU while the
-// rest of its list was translated, such a shader wrote memory being copied, the copy came out half-written, and the
-// GPU faulted on a write (~1 world load in 7). So the rest of such a list went to the GPU in one piece at its end: in
-// BOTW's open world ~10 compute dispatches a frame store results this way, the first ~100 draws into the frame, and
-// the GPU sat idle until the whole frame was translated (~10 ms) and then rendered it (~8 ms), while the game waits
-// for that frame's fence early in the next one.
-// Now the memory such a shader may write - its storage buffers - goes into a set of ranges (they come back frame after
-// frame). A constant buffer in it is read in place from the imported heap, as the console's GPU reads it (after the
-// shader: each pass starts with a full barrier), not copied. Any other CPU copy of memory in the set (vertices or
-// indices outside the heap, a constant buffer that can't be bound in place) first waits for the GPU to finish what
-// was submitted. The list goes on to the GPU in pieces. A storing shader without storage buffers (it writes through
-// other pointers), or a full set, holds the rest of its list as before.
-// SAVAGEWIND_VK_GMEM_HOLD=1: hold after every storing shader (as before).
-#define GW_MAX 4096
-static struct { uint64_t lo, hi; } gw[GW_MAX];  // sorted, disjoint, not touching
-static int ngw;
-static uint64_t gw_lo = ~0ull, gw_hi;  // (bounds of the set: most reads are nowhere near it)
-
-static int gw_find(uint64_t addr) {  // the first range ending after addr
-    int a = 0, b = ngw;
-    while (a < b) {
-        int m = (a + b) / 2;
-        if (gw[m].hi <= addr) a = m + 1; else b = m;
-    }
-    return a;
-}
-
-// The set changes rarely (it lasts the boot) while the same buffers are looked up every frame: answers are kept by
-// range, until the set changes (gw_gen). The search was 3% of the render thread's time (4 cores, Rito).
-// SAVAGEWIND_VK_NO_GW_MEMO=1: search every time.
-static uint32_t gw_gen = 1;
-static bool gw_overlaps_exact(uint64_t lo, uint64_t hi);
-
-// A bit a 1 MB block of the set (cpuopts bit 128), so that the many lookups nowhere near it end on one load. The
-// bounds above take the reads outside [gw_lo, gw_hi), but the set's ranges lie all over the heap (the storage buffers
-// of the compute passes) and so did the bounds: in a profile capture gw_overlaps, gw_ubo_copied and the memo
-// of gw_check were 0.32 ms a frame of the queue thread, most of it on reads that answered "no". The bitmap is hashed
-// by block number (4096 bits: the 4 GB the heap holds, one bit each), so a block that shares a bit with one in the set
-// is asked of the exact search; no bit ever clears before the set does. A range wider than 8 blocks is always asked.
-#define GW_BLOCK_SHIFT 20
-#define GW_BLOCK_BITS 4096
-static uint64_t gw_blocks[GW_BLOCK_BITS / 64];
-static inline bool gw_maybe(uint64_t lo, uint64_t hi) {  // false: no range of the set overlaps [lo, hi)
-    if (!ngw || hi <= gw_lo || lo >= gw_hi) return false;
-    if (hi <= lo) return true;  // (empty or wrapped: the exact search answers)
-    uint64_t b0 = lo >> GW_BLOCK_SHIFT, b1 = (hi - 1) >> GW_BLOCK_SHIFT;
-    if (b1 - b0 >= 8) return true;
-    for (uint64_t b = b0; b <= b1; b++)
-        if (gw_blocks[(b & (GW_BLOCK_BITS - 1)) >> 6] >> (b & 63) & 1) return true;
-    return false;
-}
-static void gw_blocks_add(uint64_t lo, uint64_t hi) {  // the blocks of a range just put in the set
-    uint64_t b0 = lo >> GW_BLOCK_SHIFT, b1 = hi > lo ? (hi - 1) >> GW_BLOCK_SHIFT : b0;
-    if (b1 - b0 >= GW_BLOCK_BITS) { memset(gw_blocks, 0xff, sizeof gw_blocks); return; }
-    for (uint64_t b = b0; b <= b1; b++) gw_blocks[(b & (GW_BLOCK_BITS - 1)) >> 6] |= 1ull << (b & 63);
-}
-static inline bool gw_overlaps(uint64_t lo, uint64_t hi) {
-    if ((stage_cpu_opts() & 128) && !gw_maybe(lo, hi)) return false;
-    return gw_overlaps_exact(lo, hi);
-}
-static bool gw_overlaps_exact(uint64_t lo, uint64_t hi) {
-    if (!ngw || hi <= gw_lo || lo >= gw_hi) return false;
-    static struct { uint64_t lo, hi; uint32_t gen; bool r; } memo[1024];
-    static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_VK_NO_GW_MEMO") == NULL;
-    uint32_t k = (uint32_t)(((lo >> 6) ^ (hi >> 4)) * 0x9E3779B1u) >> 22;
-    if (on && memo[k].gen == gw_gen && memo[k].lo == lo && memo[k].hi == hi) return memo[k].r;
-    int i = gw_find(lo);
-    bool r = i < ngw && gw[i].lo < hi;
-    memo[k].lo = lo, memo[k].hi = hi, memo[k].gen = gw_gen, memo[k].r = r;
-    return r;
-}
-
-static bool gw_add(uint64_t lo, uint64_t hi) {  // false: no room
-    int i = gw_find(lo);
-    if (i < ngw && gw[i].lo <= lo && hi <= gw[i].hi) return true;  // (already in)
-    gw_gen++;
-    if (i > 0 && gw[i - 1].hi == lo) i--;  // (touching on the left: merge)
-    int j = i;
-    while (j < ngw && gw[j].lo <= hi) j++;  // [i, j): overlapping or touching
-    if (j == i && ngw == GW_MAX) return false;
-    if (j > i) {
-        if (gw[i].lo < lo) lo = gw[i].lo;
-        if (gw[j - 1].hi > hi) hi = gw[j - 1].hi;
-        memmove(&gw[i + 1], &gw[j], (ngw - j) * sizeof gw[0]);
-        ngw -= j - i - 1;
-    } else {
-        memmove(&gw[i + 1], &gw[i], (ngw - i) * sizeof gw[0]);
-        ngw++;
-    }
-    gw[i].lo = lo;
-    gw[i].hi = hi;
-    if (lo < gw_lo) gw_lo = lo;
-    if (hi > gw_hi) gw_hi = hi;
-    gw_blocks_add(lo, hi);
-    return true;
-}
-
-static void gsnap_gpu_note(int stage);
-static void gw_note(int stage) {  // a shader of this stage that stores to global memory was recorded
-    if (gsnap_mode()) gsnap_gpu_note(stage);  // (the GPU data list is read only by the copies: gsnap on)
-    barr.vtx_hazard = true;  // (the next pass's vertex stage may read it)
-    if (gmem_none) return;  // (its stores go nowhere: no draw has anything of theirs to wait for, #1375)
-    static int hold = -1;
-    if (hold < 0) hold = getenv("SAVAGEWIND_VK_GMEM_HOLD") != NULL;
-    if (barr.chunk_hold) return;  // (the rest of the list goes in one piece anyway)
-    bool ok = !hold;
-    int n = 0;
-    for (int i = 0; i < 16 && ok; i++) {
-        Range r = st.sbuf[stage][i];
-        if (!r.addr || !r.size) continue;
-        ok = gw_add(r.addr, r.addr + r.size);
-        n++;
-    }
-    if (!ok || !n) { barr.chunk_hold = true; hc_all_stale = true; stat_gw_holds++; }
-}
-
-// A constant buffer bound in place (in the set, in the heap, aligned for a uniform buffer descriptor), or false.
-static bool gw_ubo_direct(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
-    if (!gw_overlaps(addr, addr + size) || addr % g_vk.props.limits.minUniformBufferOffsetAlignment) return false;
-    VkBuffer b;
-    VkDeviceSize off;
-    if (!guest_direct(addr, size, &b, &off)) return false;
-    *out = (VkDescriptorBufferInfo){b, off, size};
-    return true;
-}
-
-// Constant buffers read by the GPU in place, from the imported heap, instead of a copy per command list (guest_copy:
-// about a tenth of the render thread at Rito). On an integrated GPU that memory is the GPU's own, so the reads cost
-// what the copy's would, and the copy goes. A discrete GPU reads them across PCIe, a little GPU time (RTX 3060 at the
-// castle, 1280x720: 4.5 -> 4.95 ms) for render thread time (7.6 -> 7.2 ms): where the CPU has 4 cores or fewer to run
-// the game on, the render thread is the limit and it pays off (4 cores: Rito 84 -> 95 fps, the castle 129 -> 141).
-// Read through the heap copy in video memory instead (guest_fetch) was slower on both sides. The game writes the next frame's constants while the GPU draws this one,
-// as on the Switch, whose GPU also reads them in place: it keeps them apart and waits on its fences before it
-// reuses them, and those fences come back once our GPU is done. What stays a copy: ranges UpdateUniformBuffer writes
-// inside a list (uubt: draws before the update must not see it).
-// Not with the GPU overlap (gpu_overlap, the default): its fence waits come one frame late, so the game rewrites
-// constants the GPU has yet to read, which it can only do while they are copied. In place under it, the world turned
-// magenta or white and textures flickered (#332: Vega 7 RADV with the recorder off every time, an RTX 3060 1 boot in 3).
-// The overlap is worth more than the in-place reads (4 cores, 720p: in place without it 112 / 90 / 110 fps at the
-// plateau / Rito / the castle, copies with it 125 / 96 / 141).
-// SAVAGEWIND_VK_UBO_DIRECT=0/1: off / on whatever the GPU (on a discrete GPU the reads cross PCIe; with the overlap,
-// wrong constants now and then).
-// SAVAGEWIND_VK_UBO_CHECK=1: each direct range hashed when bound and again once its submission is done, mismatches
-// counted (the CPU wrote it while the GPU could still read it; a write after the GPU finished counts too).
-static int ubo_direct_on = -1, ubo_check;
-#define UBOC_N 65536
-static struct { uint64_t addr, size, hash, seq; } uboc[UBOC_N];
-static uint64_t uboc_w, uboc_r, uboc_bad, uboc_n, uboc_lost, uboc_sub_bad, uboc_sub_n, uboc_s;
-static void ubo_check_submit(uint64_t seq) {  // (before submission seq goes to the GPU) its ranges hashed again: a change here is certain
-    if (!ubo_check) return;
-    if (uboc_s < uboc_r) uboc_s = uboc_r;
-    for (; uboc_s < uboc_w && uboc[uboc_s % UBOC_N].seq <= seq; uboc_s++) {
-        __typeof__(uboc[0]) *e = &uboc[uboc_s % UBOC_N];
-        uboc_sub_n++;
-        if (hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)e->addr, e->size) != e->hash) uboc_sub_bad++;
-    }
-}
-static void ubo_check_add(uint64_t addr, uint64_t size) {
-    if (uboc_w - uboc_r >= UBOC_N) { uboc_lost++; return; }
-    __typeof__(uboc[0]) *e = &uboc[uboc_w++ % UBOC_N];
-    e->addr = addr, e->size = size, e->seq = vk_pending_seq();
-    e->hash = hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)addr, size);
-}
-static void ubo_check_done(bool report) {  // (the stats line) the ranges whose submissions are done, hashed again
-    if (!ubo_check) return;
-    uint64_t done = vk_completed_seq();
-    for (; uboc_r < uboc_w && uboc[uboc_r % UBOC_N].seq <= done; uboc_r++) {
-        __typeof__(uboc[0]) *e = &uboc[uboc_r % UBOC_N];
-        uboc_n++;
-        if (hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)e->addr, e->size) != e->hash) uboc_bad++;
-    }
-    if (report) LOG("[vk] constant buffers in place: %llu checked, %llu changed before their submission was seen done, %llu not checked; at submission %llu checked, %llu changed\n",
-                    (unsigned long long)uboc_n, (unsigned long long)uboc_bad, (unsigned long long)uboc_lost,
-                    (unsigned long long)uboc_sub_n, (unsigned long long)uboc_sub_bad);
-}
-static bool ubo_direct(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
-    if (ubo_direct_on < 0) {
-        const char *e = getenv("SAVAGEWIND_VK_UBO_DIRECT");
-        bool igpu = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-        ubo_direct_on = e ? atoi(e) != 0 : (igpu || plat_cpu_count() <= 4) && !gpu_overlap();
-        ubo_check = getenv("SAVAGEWIND_VK_UBO_CHECK") != NULL;
-        LOG("[vk] constant buffers: %s%s\n", ubo_direct_on ? "read in place" : "copied per list (SAVAGEWIND_VK_UBO_DIRECT=1: in place)",
-            ubo_direct_on && ubo_check ? ", checked" : "");
-    }
-    if (!ubo_direct_on || addr % g_vk.props.limits.minUniformBufferOffsetAlignment) return false;
-    for (int i = 0; i < nuub; i++)
-        if (addr < uubt[i].hi && uubt[i].lo < addr + size) return false;
-    VkBuffer b;
-    VkDeviceSize off;
-    if (!guest_direct(addr, size, &b, &off)) return false;
-    *out = (VkDescriptorBufferInfo){b, off, size};
-    stat_ubo_direct++;
-    if (ubo_check) ubo_check_add(addr, size);
-    return true;
-}
-
-static bool gw_ubo_copied(int stage, uint32_t cbuf_mask) {  // a constant buffer the stage reads would be copied from the set
-    for (uint32_t m = cbuf_mask >> 3; m; m &= m - 1) {  // (cbuf k is bound slot k - 3)
-        int i = __builtin_ctz(m);
-        if (i >= 18) break;
-        Range r = st.ubuf[stage][i];
-        uint64_t size = r.size ? (r.size > 0x10000 ? 0x10000 : r.size) : 0x10000;
-        VkDescriptorBufferInfo d;
-        if (r.addr && gw_overlaps(r.addr, r.addr + size) && !gw_ubo_direct(r.addr, size, &d)) return true;
-    }
-    return false;
-}
-
-// Whether any constant buffer a stage reads is in or near the set (cpuopts bit 128): the cheap form of gw_ubo_copied's
-// loop, bitmap only. False: none overlaps, so none is copied from the set (the answer needs no memo).
-static inline bool gw_ubo_near(int stage, uint32_t cbuf_mask) {
-    for (uint32_t m = cbuf_mask >> 3; m; m &= m - 1) {
-        int i = __builtin_ctz(m);
-        if (i >= 18) break;
-        Range r = st.ubuf[stage][i];
-        uint64_t size = r.size ? (r.size > 0x10000 ? 0x10000 : r.size) : 0x10000;
-        if (r.addr && gw_maybe(r.addr, r.addr + size)) return true;
-    }
-    return false;
-}
-
-// Before a draw's or dispatch's copies (and before its pass begins): copies of memory in the set wait for the GPU.
-// cbufs[stage]: the constant buffers each stage reads (ShaderInfo.cbuf_mask; 0: none).
-static void gw_check(const uint32_t cbufs[6], bool vertices, uint64_t iaddr, uint64_t isize) {
-    if (!ngw) return;
-    static uint64_t chk_vbuf_gen, chk_vbuf_gw, chk_ubuf_gen[6], chk_ubuf_gw[6], chk_ubuf_gc[6];
-    static uint32_t chk_cbuf_mask[6];
-    uint64_t gc = __atomic_load_n(&gcopy_gen, __ATOMIC_RELAXED);
-    int opts = stage_cpu_opts();
-    bool wait = false;
-    for (int s = 0; s < 6 && !wait; s++) {
-        uint32_t m = cbufs[s];
-        if (!m) continue;
-        if ((opts & 128) && !gw_ubo_near(s, m)) continue;
-        if (chk_ubuf_gen[s] == ubuf_gen[s] && chk_ubuf_gw[s] == gw_gen && chk_ubuf_gc[s] == gc && (chk_cbuf_mask[s] & m) == m)
-            continue;
-        wait = gw_ubo_copied(s, m);
-        if (!wait) {
-            if (chk_ubuf_gen[s] != ubuf_gen[s] || chk_ubuf_gw[s] != gw_gen || chk_ubuf_gc[s] != gc) {
-                chk_ubuf_gen[s] = ubuf_gen[s]; chk_ubuf_gw[s] = gw_gen; chk_ubuf_gc[s] = gc; chk_cbuf_mask[s] = m;
-            } else {
-                chk_cbuf_mask[s] |= m;
-            }
-        }
-    }
-    VkBuffer b;
-    VkDeviceSize off;
-    // (the overlap first: it is rarely there, and guest_direct is the dearer of the two)
-    if (vertices && !wait && (chk_vbuf_gen != vbuf_gen || chk_vbuf_gw != gw_gen)) {
-        for (int i = 0; i < 16 && !wait; i++) {
-            Range v = st.vbuf[i];
-            uint64_t n = v.size ? v.size : 256;
-            if (v.addr && gw_overlaps(v.addr, v.addr + n)) wait = !guest_direct(v.addr, n, &b, &off);
-        }
-        if (!wait) { chk_vbuf_gen = vbuf_gen; chk_vbuf_gw = gw_gen; }
-    }
-    if (iaddr && !wait && gw_overlaps(iaddr, iaddr + isize)) wait = !guest_direct(iaddr, isize, &b, &off);
-    if (!wait) return;
-    stat_gw_waits++;
-    vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);
-    vk_wait_seq(submit_seq);
-    guest_copy_flush();  // (the list's shared copies may hold what was there before)
-}
-
-// ---- vertices and indices from a copy of the heap in video memory (discrete GPUs, Windows)
-// The imported heap is system memory on a discrete GPU, so every draw fetched its vertices and indices across PCIe.
-// Now they come from a device-local copy of the heap holding the geometry pages: the 4K pages vertex and index
-// fetches read (hc_geo). Before each list, the ones the CPU wrote since (Windows' write watch, plat_written_pages)
-// and the ones fetched for the first time are copied over from the import, on the GPU, ahead of the list's draws.
-// A fetch from pages the copy doesn't hold as they are now reads the import in place, as before, and its pages join
-// the next list's copy. What shaders store to (the gw set) is always read in place; CPU writes during a list
-// (UpdateUniformBuffer, CopyBufferToBuffer, readbacks) take their pages out of the copy until the next one.
-// Write-watch queries cover only spans around the geometry pages held. One that resets (GetWriteWatch with
-// WRITE_WATCH_FLAG_RESET) costs ~10-15 us a call and ~1 us a MB it covers; one that only looks, ~0.6 us a call. So
-// the spans hug the geometry (up to 128 of them: ~140 MB for BOTW's ~50 MB), each is looked at first, and only the
-// ones written since (~8 a list) are queried and reset: 0.33 ms a list instead of 0.54 (6 spans over ~450 MB).
-// SAVAGEWIND_VK_HEAP_COPY_SPANS=<n>: at most n spans; SAVAGEWIND_VK_HEAP_COPY_PEEK=0: every span queried and reset.
-// Two shapes. One buffer the heap's size, made at once: only with SAVAGEWIND_VK_HEAP_COPY=1 now. It was the shape of
-// cards with room for the whole heap and 4 GB besides it (8 GB and up), but the 3120 MB of video memory are also
-// 3120 MB of the process's commit charge (NVIDIA's Windows driver backs video memory with committed, untouched system
-// memory; AMD's too), which a PC with 8 GB of RAM cannot cover: private bytes 8348 MB against 5868 MB in chunks at the
-// Great Plateau (RTX 3060, 1080p), with the same frame rate in 4 views at 1080p and 1440p (within the 3% between runs).
-// The default on every discrete card: the heap in chunks of HC_CHUNK_MB, each a buffer of its own
-// made where geometry is first fetched - on a thread of their own (hc_maker: a block of video memory can take
-// milliseconds), live from the list after - while the video memory in use (VK_EXT_memory_budget: the process's;
-// else VMA's count) stays within the plan: the smaller of the budget and 90% of the video memory, less HC_RESERVE_MB
-// for the game's own growth. A fetch inside one live chunk binds that chunk's buffer at its offset in it; one across a
-// chunk's edge, or in a chunk not made (over the plan), reads the import in place as before. Every HC_LOOK lists:
-// over the plan (the game's own memory grew), the least fetched live chunk goes (destroyed once the GPU is past it);
-// within it, chunks refused before may be made; and a chunk the GPU read in place much more than the least fetched
-// live one takes its place. BOTW's geometry (25-56 MB of the 3120 MB heap) sat in 17-20 chunks of 32 MB (~0.6 GB) in
-// every place tried, with ~1 fetch a list across a chunk's edge.
-// Without a write watch (Linux: PAGEMAP_SCAN's write protection makes amdgpu wait for the GPU, as the heap is imported
-// as its user memory): the game's own flushes tell what it wrote (hc_soft, below).
-// Off on integrated GPUs (the import is already their memory), and with SAVAGEWIND_VK_HEAP_COPY=0
-// (=1: one buffer whatever the room, =2: chunks whatever the room). SAVAGEWIND_VK_HEAP_COPY_BUDGET_MB=<n>: plan for a
-// card of n MB of video memory (the shape, the chunks' plan and size: a smaller card simulated). _CHUNK_MB=<n>: the
-// chunk size (a power of 2, 4-1024). SAVAGEWIND_VK_HEAP_COPY_LOG=<lists>: what was copied, every that many lists.
-// (Approach from Demetter's fork, savagewind-native-28oct; reimplemented; chunks ours.)
-#define HC_PAGE 4096ull
-#define HC_SPANS_MAX 256
-#define HC_MAXCH 1024
-#define HC_CHUNK_MB 32
-// Where the plan less HC_RESERVE_MB is lower, the plan is the point textures.c starts letting images go
-// (VRAM_TRIM_TARGET of the budget) less one VMA block (vram_block_size): the copy takes what the textures leave and
-// keeps a block's room for the game's own growth under that point. An MX350 (1669 MB budget, blocks of 64 MB): 1157 MB
-// was about what the game's own blocks hold once loaded - after a load peak (a shrine entered from the open world) they
-// stayed over it, every chunk went and none fitted again, the geometry read in place (scene pass 2.7 -> 12 ms, 57 -> 33
-// fps) - and the plan is 1355 MB now. Budgets over ~1.7 GB with 256 MB blocks keep the reserve's plan.
-// Cards of VRAM_SMALL_HEAP or less: chunks of HC_CHUNK_SMALL_MB. BOTW's geometry is scattered over the heap: in 32 MB
-// chunks it took 17-20 of them (~600 MB), in 8 MB chunks 33-44 (~260-350 MB).
-#define HC_CHUNK_SMALL_MB 8
-#define HC_RESERVE_MB 512
-#define HC_LOOK 120
-enum { HC_NONE, HC_WANT, HC_MAKING, HC_MADE, HC_LIVE, HC_DYING, HC_OVER };  // a chunk's state
-typedef struct {
-    VkBuffer buf;
-    VmaAllocation mem;
-    _Atomic int state;       // HC_*: HC_MAKING -> HC_MADE / HC_OVER by hc_maker, every other change by this thread
-    uint64_t fetches, missed;  // fetches from it / in place for want of it, since the last look
-    uint64_t dead_seq;         // (HC_DYING) destroyed once this submission completes
-} HcChunk;
-static int hc_state = -1;  // -1: not decided yet, 0: off, 1: one buffer, 2: chunks
-static HcChunk hc_ch[HC_MAXCH];
-static int hc_nch;              // chunks the heap spans (one buffer: 1); 0: no copy
-static unsigned hc_shift;       // a heap offset's chunk: offset >> hc_shift
-static uint64_t hc_vram;        // video memory planned for (the device's, or SAVAGEWIND_VK_HEAP_COPY_BUDGET_MB)
-static uint64_t hc_size;          // bytes of the heap it mirrors (gmem_size when made)
-static uint64_t *hc_geo, *hc_ok;  // a bit per page: geometry / held by the copy as it is now
-static size_t hc_words;
-static uint64_t *hc_pages;  // (written pages, plat_written_pages)
-static size_t hc_pages_max;
-static struct { uint64_t lo, hi; } hc_span[HC_SPANS_MAX];  // heap offsets the write-watch queries cover
-static int hc_nspans, hc_spans_cap = 128;  // (SAVAGEWIND_VK_HEAP_COPY_SPANS)
-static bool hc_geo_new;  // pages became geometry (or their chunk live) since the spans were made
-static bool hc_want_any, hc_dying_any;
-static uint64_t hc_lists;  // (chunks: lists since made, for HC_LOOK)
-static uint64_t hc_stat_lists, hc_stat_bytes, hc_stat_runs, hc_stat_inplace, hc_stat_mirror, hc_stat_query_ns, hc_stat_written;
-static uint64_t hc_stat_edge, hc_stat_nochunk, hc_made_total, hc_dropped_total, hc_stat_resets;
-static pthread_mutex_t hc_make_lock = PTHREAD_MUTEX_INITIALIZER;  // (hc_maker making a chunk; hc_free waits for it)
-static pthread_cond_t hc_make_cond = PTHREAD_COND_INITIALIZER;
-static bool hc_make_req, hc_maker_up;
-static uint64_t hc_gen;  // (under hc_make_lock) bumped by hc_free: a chunk made for the copy before is destroyed
-
-// ---- (hc_soft) the copy kept by the game's flushes, where the system has no write watch
-// The game flushes what it wrote for the GPU to see it (nvnMemoryPoolFlushMappedRange, nvnBufferFlushMappedRange), or
-// wrote it before it made the memory pool. Those flushes are the write watch here. What it writes every frame without a
-// flush (effects' vertices) lies in GPU_UNCACHED pools, always read in place: a tiny part of the geometry fetched.
-// Checked on Windows against the write watch, and by comparing what was drawn over five places: 1 fetch in 7.5 million
-// drew a page that had changed. A page joins the copy only once it stayed the same for HC_SOFT_WAIT lists, a few held
-// pages a list are compared with what was copied, and one found changed leaves the copy, each time for longer.
-// RTX 3060, 1440p, three places: 96 / 90 / 93 fps with no copy, 180 / 149 / 146 with this, 173 / 152 / 150 with the
-// write watch (#1327).
-// SAVAGEWIND_VK_HEAP_COPY_SOFT=1: this instead of the write watch (Windows, to test it).
-// A pool made CPU_UNCACHED is written with no flush at all, and most of the geometry held lies in such pools (~6000 of
-// ~7400 pages at the Great Plateau): the held pages compared a list went round all of them in ~150 lists. The Hero's
-// Path's vertices lie in two of them: written when the path is turned on, held 16 lists later, and written again as the
-// map pans, they were drawn where the map had been for a second or two at 144 fps, longer at lower rates, then snapped
-// into place when the round came to them (#1512). A page of such a pool is young for HC_SOFT_YOUNG lists after it joins,
-// and the young ones are compared every list first (HC_SOFT_YOUNG_LOOKS at most): what the game writes soon after it
-// wrote it before leaves the copy at the next list, and a page that keeps changing stays out longer each time.
-#define HC_SOFT_WAIT 16
-#define HC_SOFT_HASHES 256  // (pages hashed a list at most to join, ~0.2 ms)
-#define HC_SOFT_LOOKS 48    // (held pages compared a list)
-#define HC_SOFT_YOUNG 2048       // (lists a page of a CPU_UNCACHED pool stays young once it joined)
-#define HC_SOFT_YOUNG_LOOKS 128  // (young pages compared a list at most, ~0.1 ms)
-#define HC_SOFT_YOUNG_MAX 16384
-#define HC_SOFT_PAGES (HEAP_MAX_LARGEST / HC_PAGE)
-static int hc_soft = -1;
-static _Atomic uint8_t hs_pool[HC_SOFT_PAGES];            // (1: in a pool whose CPU writes are flushed, 2: CPU_UNCACHED)
-static _Atomic uint64_t hs_flushed[HC_SOFT_PAGES / 64];  // (a bit per page flushed since the last list)
-static struct HsPage { uint32_t hash, due; uint8_t fails, known, young; } *hs_page;  // (known: joined before: a flush copies it again at once)
-static struct { uint32_t page, until; } *hs_young;  // (the young pages, young until that list)
-static size_t hs_nyoung, hs_young_at;
-static uint32_t hs_now;
-static size_t hs_look;
-static uint64_t hs_stat_bad, hs_stat_joined;
-
-static bool hc_soft_on(void) {
-    if (hc_soft < 0) {
-        const char *e = getenv("SAVAGEWIND_VK_HEAP_COPY_SOFT");
-        hc_soft = e ? atoi(e) != 0 : plat_any_written(HEAP_BASE, HC_PAGE) < 0;
-    }
-    return hc_soft;
-}
-
-void backend_pool_written(uint64_t addr, uint64_t size) {
-    if (!hc_soft_on() || !size || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX_LARGEST) return;
-    uint64_t p0 = (addr - HEAP_BASE) / HC_PAGE, p1 = (addr + size - 1 - HEAP_BASE) / HC_PAGE;
-    for (uint64_t w = p0 >> 6; w <= p1 >> 6; w++) {
-        uint64_t m = ~0ull;
-        if (w == p0 >> 6) m &= ~0ull << (p0 & 63);
-        if (w == p1 >> 6) m &= ~0ull >> (63 - (p1 & 63));
-        atomic_fetch_or_explicit(&hs_flushed[w], m, memory_order_release);
-    }
-}
-
-void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags) {
-    if (!hc_soft_on() || !size || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX_LARGEST) return;
-    uint8_t v = (flags & 0x10) ? 0 : (flags & 0x2) ? 2 : 1;  // (GPU_UNCACHED, CPU_UNCACHED)
-    for (uint64_t p = (addr - HEAP_BASE) / HC_PAGE; p <= (addr + size - 1 - HEAP_BASE) / HC_PAGE; p++)
-        atomic_store_explicit(&hs_pool[p], v, memory_order_relaxed);
-    backend_pool_written(addr, size);
-}
-
-static uint32_t hs_hash(uint64_t p) {
-    uint64_t h = hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)(HEAP_BASE + p * HC_PAGE), HC_PAGE);
-    return (uint32_t)(h ^ h >> 32);
-}
-
-static void hs_fail(struct HsPage *g, uint32_t h) {  // it changed with no flush: out for longer each time
-    if (g->fails < 12) g->fails++;
-    *g = (struct HsPage){h, hs_now + ((uint32_t)HC_SOFT_WAIT << g->fails), g->fails, 0};
-}
-
-// (a list begins) flushed pages leave the copy, and so do the held ones found changed
-static void hc_soft_begin(void) {
-    if (!hs_page) hs_page = calloc(HC_SOFT_PAGES, sizeof *hs_page);
-    hs_now++;
-    for (size_t w = 0; w < hc_words; w++)
-        if (hc_geo[w] && atomic_load_explicit(&hs_flushed[w], memory_order_relaxed)) {
-            uint64_t f = atomic_exchange_explicit(&hs_flushed[w], 0, memory_order_acquire);
-            hc_ok[w] &= ~f;
-            for (f &= hc_geo[w]; f; f &= f - 1) {  // (memory used again: the write before this flush was no miss)
-                struct HsPage *g = &hs_page[w * 64 + (size_t)__builtin_ctzll(f)];
-                if (g->fails) *g = (struct HsPage){0};
-            }
-        }
-    for (int left = HC_SOFT_YOUNG_LOOKS; left > 0 && hs_nyoung; left--) {
-        if (hs_young_at >= hs_nyoung) hs_young_at = 0;
-        uint32_t p = hs_young[hs_young_at].page;
-        size_t w = p / 64;
-        int b = (int)(p % 64);
-        struct HsPage *g = &hs_page[p];
-        bool look = w < hc_words && hc_ok[w] >> b & 1 && (int32_t)(hs_young[hs_young_at].until - hs_now) > 0;
-        uint32_t h = look ? hs_hash(p) : 0;
-        if (look && (h == g->hash || atomic_load_explicit(&hs_flushed[w], memory_order_acquire) >> b & 1)) {
-            hs_young_at++;
-            continue;
-        }
-        if (look) {  // (changed with no flush)
-            hs_fail(g, h);
-            hc_ok[w] &= ~(1ull << b);
-            hs_stat_bad++;
-        }
-        g->young = 0;  // (out of the copy, grown up or just failed: off the list)
-        hs_young[hs_young_at] = hs_young[--hs_nyoung];
-    }
-    int left = HC_SOFT_LOOKS;
-    for (size_t n = 0; n < hc_words && left > 0; n++, hs_look++) {
-        size_t w = hs_look % hc_words;
-        for (uint64_t m = hc_ok[w]; m; m &= m - 1) {
-            int b = __builtin_ctzll(m);
-            uint64_t p = (uint64_t)w * 64 + (uint64_t)b;
-            uint32_t h = hs_hash(p);
-            left--;
-            if (h == hs_page[p].hash || atomic_load_explicit(&hs_flushed[w], memory_order_acquire) >> b & 1) continue;
-            hs_fail(&hs_page[p], h);
-            hc_ok[w] &= ~(1ull << b);
-            hs_stat_bad++;
-        }
-    }
-}
-
-// The pages of need (a word of them) that may join the copy now
-static uint64_t hc_soft_join(size_t w, uint64_t need, int *hashes) {
-    uint64_t in = 0;
-    for (; need && *hashes > 0; need &= need - 1) {
-        int b = __builtin_ctzll(need);
-        uint64_t p = (uint64_t)w * 64 + (uint64_t)b;
-        struct HsPage *g = &hs_page[p];
-        if (!atomic_load_explicit(&hs_pool[p], memory_order_relaxed) || (!g->known && g->due && (int32_t)(g->due - hs_now) > 0)) continue;
-        uint32_t h = hs_hash(p);
-        --*hashes;
-        if (g->known || (g->due && h == g->hash)) {
-            g->hash = h, g->known = 1;
-            in |= 1ull << b;
-            hs_stat_joined++;
-            if (atomic_load_explicit(&hs_pool[p], memory_order_relaxed) == 2 && !g->young) {
-                if (!hs_young) hs_young = malloc(HC_SOFT_YOUNG_MAX * sizeof *hs_young);
-                if (hs_young && hs_nyoung < HC_SOFT_YOUNG_MAX) {
-                    hs_young[hs_nyoung].page = (uint32_t)p, hs_young[hs_nyoung++].until = hs_now + HC_SOFT_YOUNG;
-                    g->young = 1;
-                }
-            }
-        } else if (g->due) hs_fail(g, h);
-        else g->hash = h, g->due = hs_now + HC_SOFT_WAIT;
-    }
-    return in;
-}
-
-static uint64_t hc_base(int c) { return (uint64_t)c << hc_shift; }
-static uint64_t hc_chunk_size(int c) { uint64_t b = hc_base(c); return hc_nch == 1 ? hc_size : (hc_size - b < (1ull << hc_shift) ? hc_size - b : 1ull << hc_shift); }
-static bool hc_live(int c) { return atomic_load_explicit(&hc_ch[c].state, memory_order_relaxed) == HC_LIVE; }
-
-// Whether any page of [lo, hi) holds geometry the copy mirrors: its write-watch flags are the copy's to reset, not a
-// texture's (textures.c)
-bool vk_heap_geometry_any(uint64_t lo, uint64_t hi) {
-    if (hc_state <= 0 || !hc_geo || hi <= HEAP_BASE || lo >= hi) return false;
-    uint64_t p0 = lo > HEAP_BASE ? (lo - HEAP_BASE) / HC_PAGE : 0, p1 = (hi - HEAP_BASE + HC_PAGE - 1) / HC_PAGE;
-    if (p1 > (uint64_t)hc_words * 64) p1 = (uint64_t)hc_words * 64;
-    for (uint64_t p = p0; p < p1;) {
-        uint64_t w = p >> 6, take = 64 - (p & 63);
-        if (take > p1 - p) take = p1 - p;
-        uint64_t m = (take == 64 ? ~0ull : (1ull << take) - 1) << (p & 63);
-        if (hc_geo[w] & m) return true;
-        p += take;
-    }
-    return false;
-}
-
-// What the plan lets video memory in use come to (chunks), and what is in use now
-static uint64_t hc_limit(uint64_t *usage) {
-    uint64_t budget;
-    vram_device_local(usage, &budget, NULL);
-    uint64_t plan = (budget < hc_vram / 10 * 9 ? budget : hc_vram / 10 * 9), reserve = (uint64_t)HC_RESERVE_MB << 20;
-    uint64_t lim = plan > reserve ? plan - reserve : 0, block = vram_block_size();
-    uint64_t trim = (uint64_t)((double)budget * VRAM_TRIM_TARGET), at_trim = trim > block ? trim - block : 0;
-    if (at_trim > plan) at_trim = plan;
-    return lim > at_trim ? lim : at_trim;  // (see HC_CHUNK_SMALL_MB)
-}
-
-static bool hc_on(void) {
-    if (hc_state >= 0) return hc_state;
-    const char *e = getenv("SAVAGEWIND_VK_HEAP_COPY");
-    int force = e ? atoi(e) : -1;
-    uint64_t probe;
-    bool ww = hc_soft_on() || plat_written_pages(HEAP_BASE, HC_PAGE, &probe, 2) >= 0;
-    vk_tex_range_written(HEAP_BASE, HC_PAGE);  // (a texture there lost its flag to the probe)
-    uint64_t vram;
-    vram_device_local(NULL, NULL, &vram);
-    const char *bm = getenv("SAVAGEWIND_VK_HEAP_COPY_BUDGET_MB");
-    hc_vram = bm && atoll(bm) > 0 ? (uint64_t)atoll(bm) << 20 : vram;
-    bool discrete = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-    uint64_t heap = kernel_heap_size();
-    // (gmem_mapped, RADV's heap: no write watch on that mapping, but the game's flushes tell the same there, #1327)
-    hc_state = force == 0 || (gmem_mapped && !hc_soft_on()) || !ww ? 0 : force == 1 ? 1 : force == 2 ? 2 : !discrete ? 0 : 2;
-    const char *cm = getenv("SAVAGEWIND_VK_HEAP_COPY_CHUNK_MB");
-    unsigned def = hc_vram <= VRAM_SMALL_HEAP ? HC_CHUNK_SMALL_MB : HC_CHUNK_MB;
-    unsigned mb = cm ? (unsigned)atoi(cm) : def;
-    if (mb < 4 || mb > 1024 || (mb & (mb - 1))) mb = def;
-    hc_shift = 20 + (unsigned)__builtin_ctz(mb);
-    uint64_t usage, lim = hc_limit(&usage);
-    LOG("[vk] heap copy in video memory: %s (%s GPU, %llu MB of video memory%s, heap %llu MB, write watch %s)\n",
-        hc_state == 1 ? "on, one buffer" : hc_state == 2 ? "on, in chunks" : "off", discrete ? "discrete" : "not a discrete",
-        (unsigned long long)(hc_vram >> 20), bm ? " (SAVAGEWIND_VK_HEAP_COPY_BUDGET_MB)" : "", (unsigned long long)(heap >> 20),
-        hc_soft_on() ? "no, kept by the game's flushes" : ww ? "yes" : "no");
-    if (hc_state == 2)
-        LOG("[vk] heap copy: chunks of %u MB while video memory in use stays within %llu MB (%llu MB in use now, budget %s)\n",
-            mb, (unsigned long long)(lim >> 20), (unsigned long long)(usage >> 20),
-            vram_budget_ext() ? "VK_EXT_memory_budget" : "VMA's estimate");
-    return hc_state;
-}
-
-// (thread) makes the chunks asked for (HC_MAKING): a buffer of video memory each, outside the lock
-static void *hc_maker(void *arg) {
-    (void)arg;
-    pthread_mutex_lock(&hc_make_lock);
-    for (;;) {
-        while (!hc_make_req) pthread_cond_wait(&hc_make_cond, &hc_make_lock);
-        hc_make_req = false;
-        for (int c = 0; c < hc_nch; c++) {
-            if (atomic_load(&hc_ch[c].state) != HC_MAKING) continue;
-            uint64_t gen = hc_gen;
-            VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = hc_chunk_size(c),
-                                     .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
-            VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
-                                          .requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT};
-            VkBuffer b;
-            VmaAllocation m;
-            pthread_mutex_unlock(&hc_make_lock);
-            bool ok = vmaCreateBuffer(g_vk.vma, &bi, &ai, &b, &m, NULL) == VK_SUCCESS;
-            pthread_mutex_lock(&hc_make_lock);
-            if (gen != hc_gen) {  // (hc_free meanwhile: for a copy gone)
-                if (ok) vmaDestroyBuffer(g_vk.vma, b, m);
-                break;
-            }
-            if (ok) hc_ch[c].buf = b, hc_ch[c].mem = m;
-            atomic_store(&hc_ch[c].state, ok ? HC_MADE : HC_OVER);
-        }
-    }
-    return NULL;
-}
-
-static void hc_chunk_destroy(int c) {
-    vmaDestroyBuffer(g_vk.vma, hc_ch[c].buf, hc_ch[c].mem);
-    hc_ch[c].buf = VK_NULL_HANDLE;
-    hc_ch[c].mem = NULL;
-}
-
-static void hc_free(void) {
-    pthread_mutex_lock(&hc_make_lock);  // (hc_maker between chunks)
-    bool any = false;
-    for (int c = 0; c < hc_nch; c++) any |= hc_ch[c].buf != VK_NULL_HANDLE;
-    if (any) {
-        vk_wait_seq(submit_seq);
-        vk_dyn_forget();  // (a new buffer may get the old handle: nothing recorded may be taken as still bound)
-        setc_gen++;
-        for (int c = 0; c < hc_nch; c++)
-            if (hc_ch[c].buf) hc_chunk_destroy(c);
-    }
-    memset(hc_ch, 0, sizeof hc_ch);
-    hc_nch = 0;
-    hc_gen++;
-    pthread_mutex_unlock(&hc_make_lock);
-    hc_size = 0;
-    free(hc_geo), free(hc_ok), free(hc_pages);
-    hc_geo = hc_ok = hc_pages = NULL;
-    hc_nspans = 0;
-    hc_want_any = hc_dying_any = false;
-}
-
-static bool hc_ready(void) {  // the copy, made for the heap as imported now
-    if (!gmem_buf || !hc_on()) return false;
-    if (hc_size == gmem_size) return hc_nch > 0;
-    hc_free();
-    hc_size = gmem_size;
-    while (hc_state == 2 && (hc_size + (1ull << hc_shift) - 1) >> hc_shift > HC_MAXCH) hc_shift++;
-    if (hc_state == 1) {
-        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = gmem_size,
-                                 .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
-        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
-                                      .requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT};
-        if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &hc_ch[0].buf, &hc_ch[0].mem, NULL) != VK_SUCCESS) {
-            LOG("[vk] heap copy: no room for %llu MB in video memory, in chunks\n", (unsigned long long)(gmem_size >> 20));
-            hc_ch[0].buf = VK_NULL_HANDLE;
-            hc_state = 2;
-            hc_size = 0;
-            return hc_ready();
-        }
-        hc_shift = 63;
-        hc_nch = 1;
-        atomic_store(&hc_ch[0].state, HC_LIVE);
-        LOG("[vk] heap copy: %llu MB in video memory\n", (unsigned long long)(gmem_size >> 20));
-    } else {
-        pthread_mutex_lock(&hc_make_lock);
-        hc_nch = (int)((hc_size + (1ull << hc_shift) - 1) >> hc_shift);
-        pthread_mutex_unlock(&hc_make_lock);
-        if (!hc_maker_up) {
-            pthread_t t;
-            hc_maker_up = pthread_create(&t, NULL, hc_maker, NULL) == 0;
-            if (hc_maker_up) pthread_detach(t);
-            else { hc_nch = 0; hc_state = 0; return false; }
-        }
-        hc_lists = 0;
-    }
-    hc_words = (size_t)((gmem_size / HC_PAGE + 63) / 64);
-    hc_geo = calloc(hc_words, 8), hc_ok = calloc(hc_words, 8);
-    hc_pages_max = 65536;
-    hc_pages = malloc(hc_pages_max * sizeof *hc_pages);
-    return true;
-}
-
-// [lo, hi) of the heap (offsets) no longer as the copy holds it
-static void hc_stale(uint64_t lo, uint64_t hi) {
-    if (!hc_ok) return;
-    if (hi > hc_size) hi = hc_size;
-    for (uint64_t p = lo / HC_PAGE; p < (hi + HC_PAGE - 1) / HC_PAGE; p++) hc_ok[p >> 6] &= ~(1ull << (p & 63));
-}
-
-// The CPU wrote guest memory during a list (the write watch tells the next list)
-void hc_cpu_wrote(uint64_t addr, uint64_t size) {
-    if (hc_ok && addr >= HEAP_BASE && addr < HEAP_BASE + hc_size) hc_stale(addr - HEAP_BASE, addr - HEAP_BASE + size);
-}
-
-// (chunks: a word of hc_geo / hc_ok, 64 pages, lies in one chunk)
-static int hc_word_chunk(size_t w) { return (int)(((uint64_t)w * 64 * HC_PAGE) >> hc_shift); }
-
-// The spans the queries cover: runs of geometry words (64 pages, 256 KB) of live chunks joined across gaps, with the
-// smallest gap that leaves at most hc_spans_cap of them
-static void hc_spans_make(void) {
-    static bool env;
-    if (!env) {
-        env = true;
-        const char *e = getenv("SAVAGEWIND_VK_HEAP_COPY_SPANS");
-        if (e && atoi(e) > 0) hc_spans_cap = atoi(e) < HC_SPANS_MAX ? atoi(e) : HC_SPANS_MAX;
-    }
-    for (size_t gap = 1;; gap *= 2) {
-        int n = 0;
-        size_t w = 0;
-        bool over = false;
-        while (w < hc_words) {
-            while (w < hc_words && !(hc_geo[w] && hc_live(hc_word_chunk(w)))) w++;
-            if (w == hc_words) break;
-            size_t lo = w, last = w;
-            for (; w < hc_words && w - last <= gap; w++)
-                if (hc_geo[w] && hc_live(hc_word_chunk(w))) last = w;
-            if (n == hc_spans_cap) { over = true; break; }
-            hc_span[n].lo = (uint64_t)lo * 64 * HC_PAGE;
-            hc_span[n].hi = (uint64_t)(last + 1) * 64 * HC_PAGE;
-            if (hc_span[n].hi > hc_size) hc_span[n].hi = hc_size;
-            n++;
-            w = last + 1;
-        }
-        if (!over) { hc_nspans = n; break; }
-    }
-    hc_geo_new = false;
-}
-
-// A live chunk goes: out of the copy now, its buffer destroyed once the GPU is past what was recorded with it
-static void hc_chunk_drop(int c) {
-    atomic_store(&hc_ch[c].state, HC_DYING);
-    hc_ch[c].dead_seq = vk_pending_seq();
-    hc_stale(hc_base(c), hc_base(c) + hc_chunk_size(c));
-    hc_dying_any = true;
-    hc_geo_new = true;  // (spans without it)
-    hc_dropped_total++;
-}
-
-// (chunks, as a list begins) made chunks go live, dead ones are destroyed, wanted ones are asked for within the plan,
-// and every HC_LOOK lists the plan is looked at again
-static void hc_chunks_step(void) {
-    int live = 0, making = 0;
-    bool req = false;
-    uint64_t done = hc_dying_any ? vk_completed_seq() : 0;
-    bool dying = false;
-    for (int c = 0; c < hc_nch; c++) {
-        int s = atomic_load(&hc_ch[c].state);
-        if (s == HC_MADE) {  // (its pages aren't in hc_ok: this list copies them)
-            atomic_store(&hc_ch[c].state, s = HC_LIVE);
-            hc_geo_new = true;
-            hc_made_total++;
-        } else if (s == HC_DYING) {
-            if (done >= hc_ch[c].dead_seq) {
-                vk_dyn_forget();  // (as hc_free)
-                setc_gen++;
-                hc_chunk_destroy(c);
-                atomic_store(&hc_ch[c].state, s = HC_NONE);
-            } else dying = true;
-        }
-        live += s == HC_LIVE;
-        making += s == HC_MAKING;
-    }
-    hc_dying_any = dying;
-    uint64_t chunk = 1ull << hc_shift;
-    bool look = ++hc_lists % HC_LOOK == 0;
-    if (hc_want_any || look) {
-        uint64_t usage, lim = hc_limit(&usage);
-        usage += (uint64_t)making * chunk;
-        if (look) {
-            int worst = -1, best = -1;  // (the least fetched live chunk, the most missed one not made)
-            for (int c = 0; c < hc_nch; c++) {
-                int s = atomic_load(&hc_ch[c].state);
-                if (s == HC_LIVE && (worst < 0 || hc_ch[c].fetches < hc_ch[worst].fetches)) worst = c;
-                if ((s == HC_OVER || s == HC_WANT) && (best < 0 || hc_ch[c].missed > hc_ch[best].missed)) best = c;
-            }
-            if (worst >= 0 && usage > lim) hc_chunk_drop(worst), live--;  // (over the plan: one a look)
-            else if (worst >= 0 && best >= 0 && hc_ch[best].missed > 64 && hc_ch[best].missed > 4 * hc_ch[worst].fetches + 64 &&
-                     usage + chunk > lim)
-                hc_chunk_drop(worst), live--;  // (the room for a busier one, made from a later look)
-            for (int c = 0; c < hc_nch; c++) {
-                if (atomic_load(&hc_ch[c].state) == HC_OVER) atomic_store(&hc_ch[c].state, hc_ch[c].missed ? HC_WANT : HC_NONE);
-                hc_ch[c].fetches = hc_ch[c].missed = 0;
-            }
-            hc_want_any = true;
-        }
-        if (hc_want_any) {
-            hc_want_any = false;
-            for (;;) {  // (the most missed first)
-                int best = -1;
-                for (int c = 0; c < hc_nch; c++)
-                    if (atomic_load(&hc_ch[c].state) == HC_WANT && (best < 0 || hc_ch[c].missed > hc_ch[best].missed)) best = c;
-                if (best < 0) break;
-                if (usage + chunk > lim || hc_dying_any) { atomic_store(&hc_ch[best].state, HC_OVER); continue; }
-                atomic_store(&hc_ch[best].state, HC_MAKING);
-                usage += chunk;
-                req = true;
-            }
-        }
-    }
-    if (req) {
-        pthread_mutex_lock(&hc_make_lock);
-        hc_make_req = true;
-        pthread_cond_signal(&hc_make_cond);
-        pthread_mutex_unlock(&hc_make_lock);
-    }
-}
-
-static void hc_copy_flush(VkCommandBuffer *cb, VkBuffer dst, VkBufferCopy *rg, int *nrg) {
-    if (!*nrg) return;
-    if (!*cb) {
-        *cb = vk_upload_cmd();
-        VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,  // (earlier lists' fetches of these pages)
-                               .srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT,
-                               .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT};
-        rec_CmdPipelineBarrier2(*cb, &(VkDependencyInfo){.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
-                                                         .pMemoryBarriers = &mb});
-    }
-    rec_CmdCopyBuffer(*cb, gmem_buf, dst, (uint32_t)*nrg, rg);
-    for (int i = 0; i < *nrg; i++) hc_stat_bytes += rg[i].size;
-    hc_stat_runs += (uint64_t)*nrg;
-    *nrg = 0;
-}
-
-// A list begins: the written geometry pages leave the copy, and every geometry page of a live chunk it doesn't hold
-// is copied over (runs of pages, in the list's upload commands: before its draws)
-static void hc_list_begin(void) {
-    if (!hc_ready()) return;
-    uint64_t t0 = SDL_GetTicksNS();
-    uint64_t b0 = hc_stat_bytes, r0 = hc_stat_runs, w0 = hc_stat_written;  // (the slow-list line below)
-    if (hc_state == 2) hc_chunks_step();
-    bool remade = hc_geo_new, all = hc_all_stale;
-    int full = 0;
-    if (hc_geo_new) hc_spans_make();
-    int hashes = HC_SOFT_HASHES;
-    if (hc_soft) hc_soft_begin();
-    if (hc_all_stale) memset(hc_ok, 0, hc_words * 8), hc_all_stale = false;
-    static int peek = -1;
-    if (peek < 0) peek = !getenv("SAVAGEWIND_VK_HEAP_COPY_PEEK") || atoi(getenv("SAVAGEWIND_VK_HEAP_COPY_PEEK"));
-    for (int i = 0; i < hc_nspans && !hc_soft; i++) {
-        // (a write after the look is in the next list's query, as one after the query is)
-        if (peek && plat_any_written(HEAP_BASE + hc_span[i].lo, hc_span[i].hi - hc_span[i].lo) == 0) continue;
-        hc_stat_resets++;
-        long n = plat_written_pages(HEAP_BASE + hc_span[i].lo, hc_span[i].hi - hc_span[i].lo, hc_pages, hc_pages_max);
-        // (the flags it reset are textures' too: they read them from vk_tex_pages_written, textures.c)
-        if (n < 0) { hc_stale(hc_span[i].lo, hc_span[i].hi); full++; vk_tex_range_written(HEAP_BASE + hc_span[i].lo, hc_span[i].hi - hc_span[i].lo); continue; }
-        hc_stat_written += (uint64_t)n;
-        vk_tex_pages_written(hc_pages, n);
-        for (long k = 0; k < n; k++) {
-            uint64_t p = (hc_pages[k] - HEAP_BASE) / HC_PAGE;
-            hc_ok[p >> 6] &= ~(1ull << (p & 63));
-        }
-    }
-    uint64_t tq = SDL_GetTicksNS() - t0;
-    hc_stat_query_ns += tq;
-    VkBufferCopy rg[256];
-    int nrg = 0, rc = -1;  // (rc: the chunk rg's runs go to)
-    VkCommandBuffer cb = VK_NULL_HANDLE;
-    for (size_t w = 0; w < hc_words; w++) {
-        uint64_t need = hc_geo[w] & ~hc_ok[w];
-        if (!need) continue;
-        int c = hc_nch == 1 ? 0 : hc_word_chunk(w);
-        if (!hc_live(c)) continue;  // (not held: fetched in place)
-        if (hc_soft && !(need = hc_soft_join(w, need, &hashes))) continue;
-        if (c != rc) hc_copy_flush(&cb, rc >= 0 ? hc_ch[rc].buf : VK_NULL_HANDLE, rg, &nrg), rc = c;
-        uint64_t base = hc_base(c);
-        hc_ok[w] |= need;
-        for (; need; need &= need - 1) {
-            uint64_t off = ((uint64_t)w * 64 + (uint64_t)__builtin_ctzll(need)) * HC_PAGE;
-            if (nrg && rg[nrg - 1].srcOffset + rg[nrg - 1].size == off) { rg[nrg - 1].size += HC_PAGE; continue; }
-            if (nrg == 256) hc_copy_flush(&cb, hc_ch[c].buf, rg, &nrg);
-            rg[nrg++] = (VkBufferCopy){off, off - base, HC_PAGE};
-        }
-    }
-    if (rc >= 0) hc_copy_flush(&cb, hc_ch[rc].buf, rg, &nrg);
-    if (cb) {
-        VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
-                               .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                               .dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT,
-                               .dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT};
-        rec_CmdPipelineBarrier2(cb, &(VkDependencyInfo){.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
-                                                        .pMemoryBarriers = &mb});
-    }
-    uint64_t tt = SDL_GetTicksNS() - t0;
-    if (tt > 5000000) {  // a list the copy held up: what it did
-        uint64_t spanned = 0;
-        for (int i = 0; i < hc_nspans; i++) spanned += hc_span[i].hi - hc_span[i].lo;
-        LOG("[vk] heap copy, slow list: %.1f ms (query %.1f ms over %d spans, %.0f MB; %llu pages written, %d spans over the "
-            "page list), %.1f MB copied in %llu runs%s%s\n", tt / 1e6, tq / 1e6, hc_nspans, spanned / 1048576.0,
-            (unsigned long long)(hc_stat_written - w0), full, (hc_stat_bytes - b0) / 1048576.0,
-            (unsigned long long)(hc_stat_runs - r0), remade ? ", spans remade" : "", all ? ", all stale" : "");
-    }
-    static int every = -1;
-    if (every < 0) every = getenv("SAVAGEWIND_VK_HEAP_COPY_LOG") ? atoi(getenv("SAVAGEWIND_VK_HEAP_COPY_LOG")) : 0;
-    if (every > 0 && ++hc_stat_lists >= (uint64_t)every) {
-        size_t geo = 0, geo_held = 0;
-        for (size_t w = 0; w < hc_words; w++) {
-            geo += (size_t)__builtin_popcountll(hc_geo[w]);
-            if (hc_live(hc_nch == 1 ? 0 : hc_word_chunk(w))) geo_held += (size_t)__builtin_popcountll(hc_geo[w]);
-        }
-        double f = (double)hc_stat_lists;
-        uint64_t spanned = 0;
-        for (int i = 0; i < hc_nspans; i++) spanned += hc_span[i].hi - hc_span[i].lo;
-        LOG("[vk] heap copy, a list: %.1f KB copied in %.1f runs, %.0f pages written, query %.3f ms over %d spans (%.0f MB, %.1f reset); "
-            "fetches %.0f from the copy, %.0f in place (%.0f across a chunk's edge, %.0f in chunks not held); geometry %.1f MB "
-            "(%.1f MB in held chunks)\n", hc_stat_bytes / f / 1024, hc_stat_runs / f, hc_stat_written / f,
-            hc_stat_query_ns / f / 1e6, hc_nspans, spanned / 1048576.0, hc_stat_resets / f, hc_stat_mirror / f, hc_stat_inplace / f, hc_stat_edge / f,
-            hc_stat_nochunk / f, geo * HC_PAGE / 1048576.0, geo_held * HC_PAGE / 1048576.0);
-        if (hc_state == 2) {
-            int n[HC_OVER + 1] = {0};
-            for (int c = 0; c < hc_nch; c++) n[atomic_load(&hc_ch[c].state)]++;
-            uint64_t usage, lim = hc_limit(&usage);
-            LOG("[vk] heap copy, chunks of %u MB: %d live (%d made, %d dropped so far), %d being made, %d over the plan, "
-                "%d going; video memory in use %llu MB of %llu MB\n", 1u << (hc_shift - 20), n[HC_LIVE],
-                (int)hc_made_total, (int)hc_dropped_total, n[HC_MAKING] + n[HC_MADE], n[HC_OVER] + n[HC_WANT], n[HC_DYING],
-                (unsigned long long)(usage >> 20), (unsigned long long)(lim >> 20));
-        }
-        hc_stat_lists = hc_stat_bytes = hc_stat_runs = hc_stat_inplace = hc_stat_mirror = hc_stat_query_ns = hc_stat_written = 0;
-        hc_stat_edge = hc_stat_nochunk = hc_stat_resets = 0;
-        if (hc_soft) LOG("[vk] heap copy kept by flushes: %llu pages joined, %llu changed with no flush so far\n", (unsigned long long)hs_stat_joined,
-                         (unsigned long long)hs_stat_bad);
-    }
-}
-
-// (GPU overlap) Vertex and index data the CPU rewrites every frame, copied at translation (#620, #629, #683, #717).
-// The overlap tells the game a frame is done one frame early (renderer_wait_seq), and BOTW writes some of its vertex
-// data into a ring it reuses after that wait: rain and torch particles, read in place, came out stretched across the
-// screen for a frame where the GPU was a frame behind (RTX 5060 at 160 fps, the Deck with frame generation). Copying
-// every small fetch cost 151 -> 136 fps in heavy rain (RTX 3060, 1080p); turning the overlap off, 150 -> 95. The data
-// that raced, in the Lanayru rain, was 129 B - 2 KB fetches all within 2 MB of the heap; the rest of the in-place
-// fetches the CPU writes did not change while read. So the regions are learned: some small fetches are hashed when
-// recorded and again right after the real wait on their submission; a change (the CPU wrote it while the GPU could
-// still read it) marks its region, and from then on every fetch in a marked region is copied. Never GPU data (gw).
-// The samples go to the waiting thread through a ring the render thread never waits on (one in 4 under a lock cost
-// 4% of the frame rate). In the rain the ring was learned in its first second, and nothing the CPU wrote changed while
-// read after that; 150.9 -> 149.5 fps (4 runs each, interleaved).
-// A region is marked only once it changed while read in VDYN_HITS different frames, each within a second of the last,
-// and not on a loading screen: a fast travel reuses freed memory for new meshes once, and its load marked ~30 regions in
-// one go; every fetch in them then went through the copy for the rest of the session (upload 200 -> 1200 MB per 2 s,
-// 60 -> 54 fps on a GTX 1070, #815). The ring that races is rewritten every frame, and is still marked in a few frames.
-// In a marked region only fetches up to VDYN_COPY_MAX are copied (the ring's are 129 B - 2 KB), not the meshes around it.
-// Vertex data GPU-written too (gw: storing shaders write it as well) is learned and copied the same way: BOTW's rain
-// particles are such a ring, both the CPU and its shaders write it. It was left out (read in place: a copy made at
-// translation misses what a shader writes before the draw), and on a GPU a frame behind the CPU the rain came out as
-// streaks across the screen (#956: an RTX 2060 at 120 fps; its 6 GB heap copy in chunks). Only a region seen changed
-// while read in VDYN_HITS frames is copied, as for the rest (the rain's ring: one region); every small GPU-written fetch
-// is sampled, not one in 32, so that ring is learned in the rain's first frames.
-// A region seen changed while read once is suspect for VDYN_WINDOW frames: every small fetch in it is sampled, not one in
-// 32, and its VDYN_HITS changes may come anywhere in that window. A hit effect's ring (a sword striking an enemy, #1346)
-// is drawn for 2 - 3 frames only; one fetch in 32, needing three changes each within a second of the last, never marked
-// it, and with DLSS (the GPU a frame behind) each hit's effect came out stretched across the sky for a frame. A mesh
-// region a streaming pass reuses once changes in one frame, so it is still not marked (#815).
-// The samples are checked at every frame fence, not only after a real wait: with a frame rate cap the GPU has finished
-// by then, so nothing was checked (27 times in 7000 frames at 72 fps), the ring of samples filled up and no region was
-// learned. The particles of every effect share a ring of ~320 KB; a new effect moves the others' data in it, and Death
-// Mountain's cloud came out stretched for a frame at each hit (#1346). The regions beside a marked one are suspect for
-// good: the ring can cross into them.
-// SAVAGEWIND_VK_VDYN=0: off; =2: every fetch up to 4 KB copied (no learning, the cost above).
-#define VDYN_N 4096
-#define VDYN_SAMPLE_MAX 4096
-#define VDYN_SHIFT 20  // (a region: 1 MB; 64 KB ones took 10 marks to cover the ring instead of 2)
-#define VDYN_SMASK 31  // (one small fetch in 32 sampled)
-#define VDYN_HITS 3
-#define VDYN_WINDOW 600  // (frames a changed region stays suspect: ~10 s at 60 fps)
-#define VDYN_COPY_MAX (64u << 10)
-static int vdyn_mode = -1;
-static _Atomic uint8_t vdyn[HEAP_MAX_LARGEST >> VDYN_SHIFT];  // (a region: 1 once marked, see above)
-static uint8_t vdyn_hits[HEAP_MAX_LARGEST >> VDYN_SHIFT];       // (vdyn_lock: frames it changed in, in a row)
-static uint64_t vdyn_last[HEAP_MAX_LARGEST >> VDYN_SHIFT];      // (vdyn_lock: the frame of the last change)
-static _Atomic uint64_t vdyn_suspect[HEAP_MAX_LARGEST >> VDYN_SHIFT];  // (sampled in full until this frame, see above)
-static struct { uint64_t addr, size, hash, seq; } vdyn_chk[VDYN_N];
-static _Atomic uint64_t vdyn_w, vdyn_r;  // (written by the render thread / read by a waiting thread)
-static uint64_t vdyn_tick;
-static _Atomic int vdyn_marked;
-static pthread_mutex_t vdyn_lock = PTHREAD_MUTEX_INITIALIZER;  // (the readers)
-
-static int vdyn_on(void) {
-    if (vdyn_mode < 0) {
-        const char *e = getenv("SAVAGEWIND_VK_VDYN");
-        vdyn_mode = !gpu_overlap() ? 0 : e ? atoi(e) : 1;
-        LOG("[vk] vertex data the CPU rewrites while it is read: %s\n",
-            vdyn_mode == 2 ? "every fetch up to 4 KB copied" : vdyn_mode ? "its regions learned and copied" : "read in place");
-    }
-    return vdyn_mode;
-}
-
-static bool vdyn_hit(uint64_t addr, uint64_t size) {
-    if (!atomic_load_explicit(&vdyn_marked, memory_order_relaxed) || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX) return false;
-    for (uint64_t r = (addr - HEAP_BASE) >> VDYN_SHIFT, e = (addr + size - 1 - HEAP_BASE) >> VDYN_SHIFT; r <= e; r++)
-        if (atomic_load_explicit(&vdyn[r], memory_order_relaxed)) return true;
-    return false;
-}
-
-// (render thread) a fetch read in place: copied instead (false) if its region was marked; some small ones sampled
-static bool vdyn_fetch(uint64_t addr, uint64_t size) {
-    if (!size || !vdyn_on()) return true;
-    bool gw = gw_overlaps(addr, addr + size);
-    if (vdyn_mode == 2 && size <= VDYN_SAMPLE_MAX && !gw) return false;
-    if (size <= VDYN_COPY_MAX && vdyn_hit(addr, size)) return false;
-    if (size > VDYN_SAMPLE_MAX || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX) return true;
-    if (!gw && (++vdyn_tick & VDYN_SMASK) &&
-        atomic_load_explicit(&vdyn_suspect[(addr - HEAP_BASE) >> VDYN_SHIFT], memory_order_relaxed) <= renderer_present_count())
-        return true;
-    uint64_t w = atomic_load_explicit(&vdyn_w, memory_order_relaxed);
-    if (w - atomic_load_explicit(&vdyn_r, memory_order_acquire) >= VDYN_N) return true;  // (full: no sample)
-    __typeof__(vdyn_chk[0]) *c = &vdyn_chk[w % VDYN_N];
-    c->addr = addr, c->size = size, c->seq = vk_pending_seq();
-    c->hash = hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)addr, size & ~3ull);
-    atomic_store_explicit(&vdyn_w, w + 1, memory_order_release);
-    return true;
-}
-
-extern bool framepace_loading_ui(void);
-// (renderer_wait_seq, right after a real wait on submission seq) the samples recorded up to it, hashed again
-static void vdyn_check(uint64_t seq) {
-    if (vdyn_mode != 1 || pthread_mutex_trylock(&vdyn_lock)) return;
-    uint64_t r = atomic_load_explicit(&vdyn_r, memory_order_relaxed), w = atomic_load_explicit(&vdyn_w, memory_order_acquire);
-    for (; r < w && vdyn_chk[r % VDYN_N].seq <= seq; r++) {
-        __typeof__(vdyn_chk[0]) *c = &vdyn_chk[r % VDYN_N];
-        if (hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)c->addr, c->size & ~3ull) == c->hash) continue;
-        uint64_t reg = (c->addr - HEAP_BASE) >> VDYN_SHIFT, frame = renderer_present_count();
-        if (framepace_loading_ui() || frame == vdyn_last[reg]) continue;
-        vdyn_hits[reg] = frame - vdyn_last[reg] <= VDYN_WINDOW && vdyn_hits[reg] < 255 ? vdyn_hits[reg] + 1 : 1;
-        vdyn_last[reg] = frame;
-        if (atomic_load_explicit(&vdyn_suspect[reg], memory_order_relaxed) != UINT64_MAX)
-            atomic_store_explicit(&vdyn_suspect[reg], frame + VDYN_WINDOW, memory_order_relaxed);
-        if (vdyn_hits[reg] < VDYN_HITS) continue;
-        if (atomic_exchange_explicit(&vdyn[reg], 1, memory_order_relaxed)) continue;
-        if (reg) atomic_store_explicit(&vdyn_suspect[reg - 1], UINT64_MAX, memory_order_relaxed);
-        if (reg + 1 < sizeof vdyn) atomic_store_explicit(&vdyn_suspect[reg + 1], UINT64_MAX, memory_order_relaxed);
-        int n = atomic_fetch_add_explicit(&vdyn_marked, 1, memory_order_relaxed);
-        if (n < 32) LOG("[vk] vertex data rewritten while read at %llx (%llu bytes): the %u KB around it copied from now on\n",
-                        (unsigned long long)c->addr, (unsigned long long)c->size, 1u << (VDYN_SHIFT - 10));
-    }
-    atomic_store_explicit(&vdyn_r, r, memory_order_release);
-    pthread_mutex_unlock(&vdyn_lock);
-}
-
-// (testing) SAVAGEWIND_VK_RACE_PROBE=1: what the GPU reads of guest memory in place (or through the heap copy, which
-// the GPU fills when it gets to the list) changing between translation and the real wait on its submission, by kind
-// and size, whatever vdyn does: one fetch in 8 of every size up to 256 KB hashed when recorded and again after the
-// wait. A "[race]" line every 600 checks: samples, changes, and the biggest changed fetches.
-enum { RP_VTX_S, RP_VTX_L, RP_IDX_S, RP_IDX_L, RP_GW_VTX, RP_GW_IDX, RP_KINDS };
-static const char *const rp_kind_name[RP_KINDS] = {"vertex<=4K", "vertex>4K", "index<=4K", "index>4K", "gpu-written vertex",
-                                                   "gpu-written index"};
-#define RP_N 16384
-#define RP_MAX (256u << 10)
-static int rp_on = -1;
-static struct { uint64_t addr, size, hash, seq; int kind; } rp_chk[RP_N];
-static _Atomic uint64_t rp_sub_cpu[RP_KINDS];  // (of those: the CPU wrote the pages since translation - write watch)
-static _Atomic uint64_t rp_w, rp_r, rp_s;  // (written by the render thread; read after the wait / in the recorder's turn)
-static uint64_t rp_tick, rp_samples[RP_KINDS], rp_changed[RP_KINDS], rp_checks;
-static _Atomic uint64_t rp_sub_samples[RP_KINDS], rp_sub_changed[RP_KINDS];  // (changed before the GPU had the submission)
-static uint64_t rp_big_addr, rp_big_size;
-static pthread_mutex_t rp_lock = PTHREAD_MUTEX_INITIALIZER;
-static void race_probe_note(uint64_t addr, uint64_t size, bool index) {
-    if (rp_on < 0) {
-        rp_on = getenv("SAVAGEWIND_VK_RACE_PROBE") && atoi(getenv("SAVAGEWIND_VK_RACE_PROBE"));
-        if (rp_on) LOG("[race] probe on: in-place vertex / index fetches hashed at translation and after their wait\n");
-    }
-    if (!rp_on || !size || size > RP_MAX || addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX || (++rp_tick & 7)) return;
-    bool gw = gw_overlaps(addr, addr + size);  // (GPU-written: may change by the GPU's own writes too)
-    uint64_t w = atomic_load_explicit(&rp_w, memory_order_relaxed), r = atomic_load_explicit(&rp_r, memory_order_acquire),
-             rs = atomic_load_explicit(&rp_s, memory_order_acquire);
-    if (w - (r < rs ? r : rs) >= RP_N) return;
-    __typeof__(rp_chk[0]) *c = &rp_chk[w % RP_N];
-    c->addr = addr, c->size = size, c->seq = vk_pending_seq();
-    c->kind = gw ? (index ? RP_GW_IDX : RP_GW_VTX) : (index ? RP_IDX_S : RP_VTX_S) + (size > VDYN_SAMPLE_MAX);
-    if (gw) {  // (the CPU's writes from here on, apart from the GPU's: write watch, reset now; the GPU's don't count there)
-        uint64_t pages[64];
-        plat_written_pages(addr & ~0xFFFull, ((addr + size + 0xFFF) & ~0xFFFull) - (addr & ~0xFFFull), pages, 64);
-    }
-    c->hash = hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)addr, size & ~3ull);
-    atomic_store_explicit(&rp_w, w + 1, memory_order_release);
-}
-static void race_probe_check(uint64_t seq) {
-    if (rp_on <= 0 || pthread_mutex_trylock(&rp_lock)) return;
-    uint64_t r = atomic_load_explicit(&rp_r, memory_order_relaxed), w = atomic_load_explicit(&rp_w, memory_order_acquire);
-    for (; r < w && rp_chk[r % RP_N].seq <= seq; r++) {
-        __typeof__(rp_chk[0]) *c = &rp_chk[r % RP_N];
-        rp_samples[c->kind]++;
-        if (hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)c->addr, c->size & ~3ull) == c->hash) continue;
-        rp_changed[c->kind]++;
-        if (c->size > rp_big_size) rp_big_size = c->size, rp_big_addr = c->addr;
-    }
-    atomic_store_explicit(&rp_r, r, memory_order_release);
-    if (++rp_checks % 600 == 0) {
-        char line[512];
-        int n = 0;
-        for (int k = 0; k < RP_KINDS; k++)
-            n += snprintf(line + n, sizeof line - n, " %s %llu/%llu", rp_kind_name[k], (unsigned long long)rp_changed[k],
-                          (unsigned long long)rp_samples[k]);
-        LOG("[race] changed while read (of sampled):%s; biggest %llu bytes at %llx\n", line, (unsigned long long)rp_big_size,
-            (unsigned long long)rp_big_addr);
-        n = 0;
-        for (int k = 0; k < RP_KINDS; k++)
-            n += snprintf(line + n, sizeof line - n, " %s %llu/%llu (CPU %llu)", rp_kind_name[k],
-                          (unsigned long long)atomic_exchange(&rp_sub_changed[k], 0), (unsigned long long)atomic_exchange(&rp_sub_samples[k], 0),
-                          (unsigned long long)atomic_exchange(&rp_sub_cpu[k], 0));
-        LOG("[race] changed before the GPU had the submission:%s\n", line);
-        memset(rp_samples, 0, sizeof rp_samples);
-        memset(rp_changed, 0, sizeof rp_changed);
-        rp_big_size = rp_big_addr = 0;
-    }
-    pthread_mutex_unlock(&rp_lock);
-}
-
-// (recorder's turn, right before submission seq goes to the driver) the samples recorded into it, hashed again: a change
-// here was made after translation and before the GPU could read it
-static void race_probe_submit_run(void *arg) {
-    uint64_t seq = (uint64_t)(uintptr_t)arg;
-    uint64_t s = atomic_load_explicit(&rp_s, memory_order_relaxed), w = atomic_load_explicit(&rp_w, memory_order_acquire);
-    for (; s < w && rp_chk[s % RP_N].seq <= seq; s++) {
-        __typeof__(rp_chk[0]) *c = &rp_chk[s % RP_N];
-        atomic_fetch_add_explicit(&rp_sub_samples[c->kind], 1, memory_order_relaxed);
-        if (hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)c->addr, c->size & ~3ull) != c->hash) {
-            atomic_fetch_add_explicit(&rp_sub_changed[c->kind], 1, memory_order_relaxed);
-            if (plat_any_written(c->addr, c->size) == 1) atomic_fetch_add_explicit(&rp_sub_cpu[c->kind], 1, memory_order_relaxed);
-        }
-    }
-    atomic_store_explicit(&rp_s, s, memory_order_release);
-}
-static void race_probe_submit(uint64_t seq) {
-    if (rp_on > 0) rec_custom(race_probe_submit_run, (void *)(uintptr_t)seq);
-    else if (rp_on == 0) atomic_store_explicit(&rp_s, atomic_load_explicit(&rp_w, memory_order_relaxed), memory_order_relaxed);
-}
-
-static void vdyn_reset(void) {  // (vk_exec_reset, the GPU idle: another boot, other buffers)
-    pthread_mutex_lock(&vdyn_lock);
-    for (size_t i = 0; i < sizeof vdyn; i++) {
-        atomic_store_explicit(&vdyn[i], 0, memory_order_relaxed);
-        atomic_store_explicit(&vdyn_suspect[i], 0, memory_order_relaxed);
-    }
-    memset(vdyn_hits, 0, sizeof vdyn_hits);
-    memset(vdyn_last, 0, sizeof vdyn_last);
-    atomic_store(&vdyn_marked, 0);
-    atomic_store(&vdyn_r, atomic_load(&vdyn_w));
-    pthread_mutex_unlock(&vdyn_lock);
-}
-
-// A vertex or index fetch: from the copy if it holds [addr, addr + size) as it is now - within one live chunk - else
-// in place from the import (guest_direct), its pages then geometry for the next list's copy (and its chunk wanted).
-// While a storing shader whose stores aren't known holds the list (barr.chunk_hold), in place.
-static bool guest_fetch(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
-    if (gsnap_verts() && size && size <= gsnap_verts_max() && !gw_overlaps(addr, addr + size)) return false;  // (copied)
-    if (!vdyn_fetch(addr, size)) return false;  // (copied)
-    if (!guest_direct(addr, size, buf, off)) return false;
-    if (!hc_nch) return true;
-    if (barr.chunk_hold || !size || addr + size > HEAP_BASE + hc_size || gw_overlaps(addr, addr + size)) {
-        hc_stat_inplace++;
-        return true;
-    }
-    uint64_t o = addr - HEAP_BASE, p0 = o / HC_PAGE, p1 = (o + size - 1) / HC_PAGE;
-    bool all = true;
-    for (uint64_t w = p0 >> 6; w <= p1 >> 6; w++) {
-        uint64_t m = ~0ull;
-        if (w == p0 >> 6) m &= ~0ull << (p0 & 63);
-        if (w == p1 >> 6) m &= ~0ull >> (63 - (p1 & 63));
-        if ((hc_ok[w] & m) != m) all = false;
-        if ((hc_geo[w] & m) != m) hc_geo[w] |= m, hc_geo_new = true;
-    }
-    int c = (int)(o >> hc_shift), c1 = (int)((o + size - 1) >> hc_shift);
-    HcChunk *ch = &hc_ch[c];
-    if (c != c1) {  // (both wanted: their other fetches)
-        for (int k = c; k <= c1; k++)
-            if (atomic_load_explicit(&hc_ch[k].state, memory_order_relaxed) == HC_NONE)
-                atomic_store_explicit(&hc_ch[k].state, HC_WANT, memory_order_relaxed), hc_want_any = true;
-        hc_stat_edge++, hc_stat_inplace++;
-        return true;
-    }
-    int s = atomic_load_explicit(&ch->state, memory_order_relaxed);
-    if (s != HC_LIVE) {
-        if (s == HC_NONE) atomic_store_explicit(&ch->state, HC_WANT, memory_order_relaxed), hc_want_any = true;
-        ch->missed++;
-        hc_stat_nochunk++, hc_stat_inplace++;
-        return true;
-    }
-    if (!all) { hc_stat_inplace++; return true; }
-    hc_stat_mirror++;
-    ch->fetches++;
-    *buf = ch->buf;
-    *off = o - hc_base(c);
-    return true;
 }
 
 static struct CsEnt { uint64_t addr; void *cp; } *g_cs_tab;  // (compute program table: compute_program)
@@ -7801,22 +6931,21 @@ static uint32_t g_cs_cap, g_cs_n;
 // address (the old Prog / Pipe objects are leaked, so pipeline keys holding their pointers can't collide), compute
 // programs, shared copies - and the heap import: its pages are replaced (re-imported on first use).
 void vk_exec_reset(void) {
-    vdyn_reset();
+    vk_mem_reset();
     hud_event_dialogue = false;
     hud_scope = (HudScope){0};
     hud_frame = UINT64_MAX; hud_quick_ns = 0; hud_quick = false;
     map_background_target = NULL;
     map_background_frame = map_background_main_frame = UINT64_MAX;
     map_chrome_frame = UINT64_MAX;
+    map_mirror_target = NULL;
+    map_mirror_frame = map_mirrored_frame = UINT64_MAX;
+    minimap_capture = NULL;
+    memset(map_blur_written, 0, sizeof map_blur_written);
+    minimap_capture_addr = 0, minimap_centre_frame = UINT64_MAX;
+    minimap_capture_flipped = minimap_terrain_draw = map_terrain_draw = false;
     oq_counting = false;
     oq_nrun = oq_nreports = 0;  // (pending reports pointed at the old boot's memory)
-    ngw = 0;
-    gw_gen++;
-    nuub = 0;
-    guest_copy_flush();
-    gw_lo = ~0ull;
-    gw_hi = 0;
-    memset(gw_blocks, 0, sizeof gw_blocks);
     if (prog_tab) memset(prog_tab, 0, prog_cap * sizeof *prog_tab);  // (the grown capacity is kept for the next boot)
     if (pipe_tab) memset(pipe_tab, 0, pipe_cap * sizeof *pipe_tab);
     prog_n = pipe_n = 0;
@@ -7825,24 +6954,10 @@ void vk_exec_reset(void) {
     key_gen++;
     if (g_cs_tab) memset(g_cs_tab, 0, g_cs_cap * sizeof *g_cs_tab);
     g_cs_n = 0;
-    gcopy_gen++;
+    last_display_drawn = NULL;
     scene_depth = NULL;
     memset(scene_depths, 0, sizeof scene_depths);
     scene_up.t = NULL;
-    hc_free();  // (before the import goes: the copy mirrors it)
-    if (gmem_buf) {
-        vkDestroyBuffer(g_vk.dev, gmem_buf, NULL);
-        if (gmem_mem) vkFreeMemory(g_vk.dev, gmem_mem, NULL);
-        gmem_buf = VK_NULL_HANDLE;
-        gmem_mem = VK_NULL_HANDLE;
-    }
-    for (uint32_t i = 0; i < gmem_sparse_nmem; i++) vkFreeMemory(g_vk.dev, gmem_sparse_mem[i], NULL);
-    gmem_sparse_nmem = 0;
-    gmem_size = gmem_tried = 0;
-    gmem_mapped = false;  // (still mapped until main.c resets guest memory: the dma-buf lives on until then)
-    gmem_sparse = false;
-    memset(gmem_sparse_bound_pages, 0, sizeof gmem_sparse_bound_pages);
-    gmem_sparse_generation = UINT64_MAX;
     st_defaults();
 }
 
@@ -7909,7 +7024,7 @@ static struct {
     } info[2048];
     struct { NvnTexture *tex; uint64_t vh, frame; uint32_t gen; uint8_t type, has_view; VkImageView view; } view[1024];
 } texmemo;
-static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out, float sc[2], uint32_t wh[2]) {
+void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out, float sc[2], uint32_t wh[2]) {
     ShaderTexture *st_ = &si->tex[i];
     int slot = ((int)st_->handle_offset - 0x20) / 8;
     uint64_t h = (slot >= 0 && slot < 32) ? st.tex[stage][slot] : 0;
@@ -7917,8 +7032,7 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
     extern uint64_t vk_frame_counter(void);
     static int nomemo = -1;
     if (nomemo < 0) nomemo = getenv("SAVAGEWIND_VK_NO_TEX_MEMO") != NULL;
-    uint32_t tic = h & 0xFFFFF;
-    NvnTexEntry *te = st.tpool && tic < (uint32_t)st.tpool->count ? &((NvnTexEntry *)st.tpool->entries)[tic] : NULL;
+    const NvnTexEntry *te = bound_texture_entry(h);
     TexBackend *tb = te && te->tex ? (TexBackend *)te->tex->backend : NULL;
     if (nomemo || !h || !te || !te->tex || st_->shadow || fbk.n || scene_up.t || (tb && tb->in_feedback_layout)) {
         texture_info_(stage, si, i, out, sc, wh);
@@ -7952,7 +7066,7 @@ static void texture_info_(int stage, ShaderInfo *si, int i, VkDescriptorImageInf
     VkImageView view = VK_NULL_HANDLE;
     VkSampler smp = VK_NULL_HANDLE;
     VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL;
-    uint32_t tic = h & 0xFFFFF, tsc = (uint32_t)(h >> 20) & 0xFFF;
+    uint32_t tsc = (uint32_t)(h >> 20) & 0xFFF;
     // (vk_sampler's Video > Anisotropic filtering: not for textures with one mip level - the render targets BOTW reads
     // back - nor in blended draws - particles, effects, decals - whose quads' square edges it brought out)
     bool all = aniso_all(), aniso_ok = all || !(st.color_state[0] & 1), material = false, text_sheet = false, menu_tex = false;
@@ -7960,8 +7074,8 @@ static void texture_info_(int stage, ShaderInfo *si, int i, VkDescriptorImageInf
     uint32_t tex_format = 0;
     sc[0] = sc[1] = 1;
     wh[0] = wh[1] = 0;
-    if (h && st.tpool && tic < (uint32_t)st.tpool->count) {
-        NvnTexEntry *e = &((NvnTexEntry *)st.tpool->entries)[tic];
+    const NvnTexEntry *e = bound_texture_entry(h);
+    if (e) {
         NvnTexture *et = e->tex;  // (a finalized one too: textures.c gives it the image of its memory and shape)
         if (et) {
             tex_format = et->format;
@@ -8005,7 +7119,10 @@ static void texture_info_(int stage, ShaderInfo *si, int i, VkDescriptorImageInf
                     layout = VK_IMAGE_LAYOUT_GENERAL;
                     if (st_->type == TEXTYPE_2D_ARRAY) view = vk_dummy_view(TEXTYPE_2D_ARRAY);  // (2D snapshot as array: rare)
                 }
-            NvnTexture *cascades = st_->shadow ? shadow_copy_source(et) : NULL;  // (the copy's readers: the cascades)
+            // (the copy's readers: the cascades; with opt shadow_lowres_copy not those of a small pass, whose reads of the
+            // big cascades missed the caches: BOTW's 200x112 pass took 0.1 ms with Console shadows, 0.4-0.6 with High)
+            bool lowres = OPT_ON(SHADOW_LOWRES_COPY) && st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->width <= 400;
+            NvnTexture *cascades = st_->shadow && !lowres ? shadow_copy_source(et) : NULL;
             if (cascades) {
                 VkImageView v = vk_view(cascades, &e->view, e->has_view, false, st_->type);
                 if (v) view = v, layout = VK_IMAGE_LAYOUT_GENERAL;
@@ -8046,541 +7163,13 @@ static void texture_info_(int stage, ShaderInfo *si, int i, VkDescriptorImageInf
     *out = (VkDescriptorImageInfo){smp, view, layout};
 }
 
-// Descriptor sets of identical contents within one submission are one set (the open world draws many objects with
-// the same material textures and constants): saves the allocation and the update. SAVAGEWIND_VK_NO_SET_CACHE=1: off.
-// Entries are told apart by two independent 64-bit hashes of the contents (no stored key: comparing ~700-byte keys
-// from a 3 MB table cost more than the hashing).
-#define SETC_TAB 4096
-typedef struct { uint64_t seq, hash, hash2; VkDescriptorSetLayout layout; VkDescriptorSet set; uint32_t n; } SetEnt;
-static SetEnt *setc;
 
-// A 64x64 multiply folded to 64 bits (both halves of the product mixed in one mulq).
-static inline uint64_t mum64(uint64_t a, uint64_t b) {
-    unsigned __int128 r = (unsigned __int128)a * b;
-    return (uint64_t)r ^ (uint64_t)(r >> 64);
-}
-
-static VkDescriptorSet set_finish(VkDescriptorSetLayout layout, VkWriteDescriptorSet *w, int n) {
-    static int off = -1;
-    if (off < 0) off = getenv("SAVAGEWIND_VK_NO_SET_CACHE") != NULL;
-    stat_sets++;
-    SetEnt *e = NULL;
-    uint64_t seq = vk_pending_seq() + (setc_gen << 40), h = 0, h2 = 0;
-    bool fast = (stage_cpu_opts() & 16) != 0;
-    if (!off) {
-        h = (uint64_t)(uintptr_t)layout;
-        h2 = h ^ 0x6A09E667F3BCC909ull;
-        for (int i = 0; i < n; i++) {
-            uint64_t v[4];
-            v[0] = w[i].dstBinding | (uint64_t)w[i].descriptorType << 32;
-            if (w[i].pImageInfo) {
-                v[1] = (uint64_t)(uintptr_t)w[i].pImageInfo->sampler;
-                v[2] = (uint64_t)(uintptr_t)w[i].pImageInfo->imageView;
-                v[3] = w[i].pImageInfo->imageLayout;
-            } else {
-                v[1] = (uint64_t)(uintptr_t)w[i].pBufferInfo->buffer;
-                v[2] = w[i].pBufferInfo->offset;
-                v[3] = w[i].pBufferInfo->range;
-            }
-            if (fast) {
-                // (mask 16) the four words of a write are folded by two independent 64x64->128 multiplies (they run
-                // side by side), so a write adds one multiply to the chain through the hash instead of four multiply-shift
-                // steps for each of two hashes (llvm-mca, Zen 3: ~21 cycles a write before, ~6 now; a 10-write set was
-                // ~210 cycles, 0.5-0.64 ms a frame in the open world). The second hash is the same fold mixed another way,
-                // so the key is effectively 64 bits: a wrong hit needs a 2^-64 collision (~1e6 lookups a second).
-                uint64_t t = mum64(v[1] ^ 0xA0761D6478BD642Full, v[2] ^ 0xE7037ED1A0B428DBull) ^
-                             mum64(v[3] ^ 0x8EBC6AF09C88C6E3ull, v[0] ^ 0x589965CC75374CC3ull);
-                h = mum64(h ^ t, 0x9E3779B97F4A7C15ull);
-                h2 = (h2 ^ t) * 0xC2B2AE3D27D4EB4Full;
-            } else
-            for (int k = 0; k < 4; k++) {
-                h = (h ^ v[k]) * 0x9E3779B97F4A7C15ull; h ^= h >> 29;
-                h2 = (h2 ^ v[k]) * 0xC2B2AE3D27D4EB4Full; h2 ^= h2 >> 31;
-            }
-        }
-        h ^= h >> 32;
-        if (!setc) setc = calloc(SETC_TAB, sizeof *setc);
-        e = &setc[(h ^ (h >> 31)) & (SETC_TAB - 1)];
-        if (e->seq == seq && e->hash == h && e->hash2 == h2 && e->layout == layout && e->n == (uint32_t)n) {
-            stat_sets_reused++;
-            return e->set;
-        }
-    }
-    VkDescriptorSet ds = vk_alloc_set(layout);
-    for (int i = 0; i < n; i++) w[i].dstSet = ds;
-    if (n) rec_UpdateDescriptorSets((uint32_t)n, w);
-    if (e) {
-        e->seq = vk_pending_seq() + (setc_gen << 40);  // (the set lives in this submission's pools)
-        e->hash = h; e->hash2 = h2; e->layout = layout; e->set = ds; e->n = (uint32_t)n;
-    }
-    return ds;
-}
-
-// ---- (GPU overlap) the global memory the HUD's shaders read, copied at translation
-// With the GPU overlap the game's wait on its frame fence returns a frame early, so it may write frame N+2's data
-// while the GPU still runs frame N. Constant buffers are copied at translation, but what shaders read through global
-// memory (NVN's storage buffers: BOTW's text vertex shader fetches its glyphs that way) was read in place, when the GPU
-// got to it: at each change of a button prompt's text, a GPU still on the frame before (Mali-G610) read glyph data the
-// game had already rewritten - doubled or shifted letters (X Y B -> T X Y) and the prompt layout's hidden Wii U panes
-// ("Tap here", "Wii U GamePad") for a frame or two. In passes into the final image (the HUD and menus), the storage
-// buffers a read-only stage has bound (and the bytes after them, gsnap_info) are copied with its constants, and its
-// shader reads those ranges from the copy (translate.c GLD, GSNAP_BUFFER_INDEX; the rest in place). Never ranges a
-// storing shader has bound (GPU data: gsnap_gpu_note).
-// Not only Mali: a desktop GPU that falls behind (1440p at 90-120 fps, NVIDIA) read the speech and item text the same
-// way, a frame or two of misplaced letters as the text came up (#263). With the overlap, a dialogue line at the
-// Shrine of Resurrection's pedestal on an RTX 5060: 4 of its bound ranges and 98 times the bytes after them rewritten
-// before the GPU was done with them, none with the overlap off; with the copies, under 1 ms of CPU in 2 s in the game.
-// Every pass, not only the final image (#452): the HUD's button prompt shadows are drawn once into a texture of their
-// own from the prompt's text, and at 120 fps that pass read glyph positions the game had already rewritten - a shadow
-// out of place for as long as the prompt kept its text. In Kakariko uncapped (RTX 3060) 175.1 -> 173.4 fps, ~1.7 ms of
-// CPU in 2 s: every global memory read the game makes is the HUD's.
-// Only with the overlap on, on every GPU. SAVAGEWIND_VK_GSNAP=0: off, =1: final image only; =all (default): every pass
-// (the vertex data still only the HUD's); SAVAGEWIND_VK_GSNAP_MAX=<KB>: the largest storage buffer copied (1024);
-// SAVAGEWIND_DEBUG_GSNAP=1: counts every 2 s.
-// GPU data (ranges a storing shader had bound): kept as sorted, merged intervals. When full, the two closest are
-// joined (the gap between them counts as GPU data too: fewer copies, never a stale one).
-#define GSNAP_GPU_MAX 512
-static struct { uint64_t lo, hi; } gsnap_gpu[GSNAP_GPU_MAX];
-static int ngsnap_gpu;
-static uint64_t gsnap_gpu_stores;  // (debug: storing stages seen)
-
-static int gsnap_mode(void) {
-    static int m = -1;
-    if (m < 0) {
-        const char *e = getenv("SAVAGEWIND_VK_GSNAP");
-        m = !gpu_overlap() ? 0 : !e || !strcmp(e, "all") ? 2 : atoi(e) ? 1 : 0;
-        LOG("[vk] global memory the HUD reads: %s\n",
-            m == 2 ? "copied at translation (every pass, vertex data the HUD's)" : m ? "copied at translation (final image)" : "in place");
-    }
-    return m;
-}
-
-static int gsnap_gpu_find(uint64_t lo) {  // first interval whose hi > lo
-    int a = 0, b = ngsnap_gpu;
-    while (a < b) { int c = (a + b) / 2; if (gsnap_gpu[c].hi <= lo) a = c + 1; else b = c; }
-    return a;
-}
-
-static void gsnap_gpu_add(uint64_t lo, uint64_t hi) {
-    int i = gsnap_gpu_find(lo);
-    if (i < ngsnap_gpu && gsnap_gpu[i].lo <= lo && hi <= gsnap_gpu[i].hi) return;  // (already in)
-    if (i > 0 && gsnap_gpu[i - 1].hi == lo) i--;  // (touching on the left)
-    int j = i;
-    while (j < ngsnap_gpu && gsnap_gpu[j].lo <= hi) j++;  // [i, j): overlapping or touching
-    if (j > i) {
-        if (gsnap_gpu[i].lo < lo) lo = gsnap_gpu[i].lo;
-        if (gsnap_gpu[j - 1].hi > hi) hi = gsnap_gpu[j - 1].hi;
-        memmove(&gsnap_gpu[i + 1], &gsnap_gpu[j], (size_t)(ngsnap_gpu - j) * sizeof gsnap_gpu[0]);
-        ngsnap_gpu -= j - i - 1;
-        gsnap_gpu[i].lo = lo, gsnap_gpu[i].hi = hi;
-        return;
-    }
-    if (ngsnap_gpu == GSNAP_GPU_MAX) {  // full: join every neighbour closer than the median gap (about half), once
-        static uint64_t gaps[GSNAP_GPU_MAX];
-        int ng = ngsnap_gpu - 1;
-        for (int k = 0; k < ng; k++) gaps[k] = gsnap_gpu[k + 1].lo - gsnap_gpu[k].hi;
-        int a = 0, b = ng - 1, want = ng / 2;  // (quickselect: the median gap)
-        while (a < b) {
-            uint64_t piv = gaps[(a + b) / 2];
-            int x = a, y = b;
-            while (x <= y) {
-                while (gaps[x] < piv) x++;
-                while (gaps[y] > piv) y--;
-                if (x <= y) { uint64_t tmp = gaps[x]; gaps[x] = gaps[y]; gaps[y] = tmp; x++; y--; }
-            }
-            if (want <= y) b = y; else if (want >= x) a = x; else break;
-        }
-        uint64_t lim = gaps[want];
-        int o = 0;
-        for (int k = 1; k < ngsnap_gpu; k++) {
-            if (gsnap_gpu[k].lo - gsnap_gpu[o].hi <= lim) gsnap_gpu[o].hi = gsnap_gpu[k].hi;
-            else gsnap_gpu[++o] = gsnap_gpu[k];
-        }
-        ngsnap_gpu = o + 1;
-        gsnap_gpu_add(lo, hi);
-        return;
-    }
-    memmove(&gsnap_gpu[i + 1], &gsnap_gpu[i], (size_t)(ngsnap_gpu - i) * sizeof gsnap_gpu[0]);
-    gsnap_gpu[i].lo = lo, gsnap_gpu[i].hi = hi;
-    ngsnap_gpu++;
-}
-
-static void gsnap_gpu_note(int stage) {
-    gsnap_gpu_stores++;
-    for (int i = 0; i < 16; i++) {
-        Range r = st.sbuf[stage][i];
-        if (r.addr && r.size) gsnap_gpu_add(r.addr, r.addr + r.size);
-    }
-}
-
-static bool gsnap_gpu_hit(Range r) {
-    int i = gsnap_gpu_find(r.addr);
-    return i < ngsnap_gpu && gsnap_gpu[i].lo < r.addr + r.size;
-}
-
-// The HUD's vertex and index data copied too (guest_fetch), in passes into the final image: fetches of up to
-// SAVAGEWIND_VK_GSNAP_VERTS_MAX KB (64) that no storing shader wrote. Every fetch there copied, with constant buffers
-// and fetches in the set of GPU writes waiting for the GPU, cost 30 -> 17 FPS on Mali-G610 and 176 -> 94 fps in
-// Kakariko uncapped (RTX 3060); the small ones alone 174.2 -> 176.0 (noise). SAVAGEWIND_VK_GSNAP_VERTS=0: off.
-static bool gsnap_verts(void) {
-    static int on = -1;
-    if (on < 0) on = !getenv("SAVAGEWIND_VK_GSNAP_VERTS") || atoi(getenv("SAVAGEWIND_VK_GSNAP_VERTS"));
-    return on && gsnap_mode() && ps.out;
-}
-static uint64_t gsnap_verts_max(void) {
-    static int64_t kb = -1;
-    if (kb < 0) { const char *e = getenv("SAVAGEWIND_VK_GSNAP_VERTS_MAX"); kb = e ? atoll(e) : 64; }
-    return (uint64_t)kb << 10;
-}
-
-static bool gsnap_linear_hit(Range r) {  // (render targets also written into the heap on the GPU: GPU data)
-    if (!__atomic_load_n(&nlinear_mem, __ATOMIC_RELAXED)) return false;
-    bool hit = false;
-    pthread_mutex_lock(&readback_lock);
-    for (int i = 0; i < nlinear_mem && !hit; i++)
-        hit = r.addr < linear_mem[i].addr + linear_mem[i].size && linear_mem[i].addr < r.addr + r.size;
-    pthread_mutex_unlock(&readback_lock);
-    return hit;
-}
-
-// A compute shader has no constant buffer bindings of its own: the driver's block (cbuf_info, k == 0) gives it their
-// addresses and it reads them through global memory, so they were read in place, when the GPU got to the dispatch,
-// while every other stage's are copied at translation. With the GPU overlap that can be a frame after the game was
-// told the frame is done, and it has reused the memory by then. In the Lost Woods at 240 fps (RTX 5070 Ti, the GPU the
-// limit: ~190 fps at 2560x1440, DLSS ultra quality, render scale 125%) the mist's two particle shaders then ran on
-// whatever the game had since put where two of their constant buffers were, and marked every particle of the emitter
-// dead: the mist flickered, redrawn from nothing in another shape 4 to 6 times a second in play (with the upscaler off
-// at 200%, standing still: 24 to 36
-// emitters wiped in 35 s, each time with the frame before's dispatch not done when this one was translated).
-// So the constant buffers a compute shader reads (the addresses it takes from the driver's block: rows 0x21 + i of
-// its cbuf 0, ShaderInfo.cbuf_rows) are copied with the dispatch, one after the other into the buffer bound at
-// GSNAP_BUFFER_INDEX, and the driver's block gives it addresses past the heap's window instead, HEAP_BASE +
-// maxwell_gmem_size + the copy's place: its global memory reads of those come from that buffer (translate.c GLD),
-// at one comparison a read. Not ranges a storing shader had bound: GPU data, which keeps its own address. When none
-// is copied, the binding is one empty buffer per submission, as gsnap_info's.
-// In play there, the copies on and off every 10 s in one run: 194.7 fps with them and 193.3 without (median frame
-// 5.07 and 5.11 ms), 186 KB in ~195 copies a frame, 0.018 ms of the render thread. No emitter wiped with them.
-// (Tried first: the shader walking a table of the copied ranges at every read, as the HUD's shaders do. With every
-// bound buffer copied, 190 -> 170 fps, 2.2 MB in 250 copies a frame and a fifth more GPU time in the dispatches; with
-// only the buffers read and the table skipped for reads outside the span they lie in, 187.6 -> 183.6.)
-// Only with the overlap on (maxwell_gmem_snap). SAVAGEWIND_VK_GSNAP_CS=0: off (read in place, as before).
-static void gsnap_cs_prepare(const ShaderInfo *si) {  // (dispatch_compute, before the stage's set is made)
-    static int on = -1;
-    if (on < 0) on = !getenv("SAVAGEWIND_VK_GSNAP_CS") || atoi(getenv("SAVAGEWIND_VK_GSNAP_CS"));
-    memset(&gsnap_cs, 0, sizeof gsnap_cs);
-    if (!si->uses_gmem || !maxwell_gmem_snap) return;  // (its translation has no such buffer)
-    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + kernel_heap_size(), total = 0, at[16];
-    Range r[16] = {{0}};
-    uint32_t read = !on ? 0 : si->cbuf_rows_all & 1 ? 0xffff : (uint32_t)(si->cbuf_rows[0][0] >> 0x21) & 0xffff;
-    for (int i = 0; i < 16 && read >> i; i++) {
-        Range q = st.ubuf[5][i];
-        if (!(read >> i & 1) || !q.addr || !q.size || (q.addr & 3) || q.addr < lo || q.addr >= hi) continue;
-        if (q.size > 0x10000) q.size = 0x10000;  // (a constant buffer's most: 16 of them fill GSNAP_CS_SPAN)
-        if (q.addr + q.size > hi) q.size = hi - q.addr;
-        q.size &= ~3ull;
-        if (!q.size || gsnap_gpu_hit(q) || gsnap_linear_hit(q)) continue;
-        r[i] = q, at[i] = total;
-        total += (q.size + 15) & ~15ull;
-    }
-    if (!total) {
-        static uint64_t eseq = ~0ull;
-        static VkDescriptorBufferInfo ebi;
-        uint64_t sq = vk_pending_seq();
-        if (eseq != sq) {
-            VkSpan e = vk_transient(16, 256);
-            memset(e.ptr, 0, 16);
-            ebi = (VkDescriptorBufferInfo){e.buf, e.off, 16};
-            eseq = sq;
-        }
-        gsnap_cs.bi = ebi;
-        return;
-    }
-    VkSpan span = vk_transient(total, 256);
-    for (int i = 0; i < 16; i++) {
-        if (!r[i].size) continue;
-        uint64_t padded = (r[i].size + 15) & ~15ull;
-        memcpy((uint8_t *)span.ptr + at[i], (const void *)(uintptr_t)r[i].addr, r[i].size);
-        memset((uint8_t *)span.ptr + at[i] + r[i].size, 0, padded - r[i].size);
-        gsnap_cs.addr[i] = HEAP_BASE + maxwell_gmem_size + at[i];
-    }
-    gsnap_cs.bi = (VkDescriptorBufferInfo){span.buf, span.off, total};
-}
-
-// The ranges a read-only stage's global memory reads are copied from (translate.c GLD: up to GSNAP_N): its storage
-// buffers, each with SAVAGEWIND_VK_GSNAP_EXT bytes after it. BOTW's HUD text shader reads its glyphs past the size its storage
-// buffer is bound with: copied at the bound size (~500 bytes) the prompt still broke, with the bytes after it it
-// didn't. (Where that reaches GPU data, the bound size only.) In every pass; SAVAGEWIND_VK_GSNAP=1: passes into the
-// final image only. SAVAGEWIND_VK_GSNAP_EXT=<KB>: the bytes after (16).
-#define GSNAP_N 4
-static VkDescriptorBufferInfo gsnap_info(int stage) {
-    if (stage == 5) return gsnap_cs.bi;  // (a compute shader's constant buffers: gsnap_cs_prepare)
-    static struct { uint64_t seq; int n; Range r[GSNAP_N]; VkDescriptorBufferInfo bi; } cache[32];
-    static int cpos;
-    static uint64_t maxsz, ext, t_log;
-    static uint64_t n_draw, n_other, n_copy, n_bytes, n_reuse, n_skip, n_short, n_ns;
-    static int dbg = -1;
-    if (!maxsz) {
-        const char *e = getenv("SAVAGEWIND_VK_GSNAP_MAX"), *x = getenv("SAVAGEWIND_VK_GSNAP_EXT");
-        maxsz = (e && atoi(e) > 0 ? (uint64_t)atoi(e) : 1024) << 10;
-        ext = (x && atoi(x) >= 0 ? (uint64_t)atoi(x) : 16) << 10;
-        dbg = getenv("SAVAGEWIND_DEBUG_GSNAP") != NULL;
-    }
-    int m = gsnap_mode();
-    // (without a guest heap for shaders, #1375, the copies are all they read of it: the texts' glyphs, the HUD's; every
-    // pass, the window being the game's heap)
-    bool here = m && (m == 2 || ps.out || gmem_none) && (stage == 0 || stage == 1) && (gmem_size || gmem_none);
-    if (!here) {  // (no copies here: one empty table per submission, the shader looks at none of it)
-        if (m && (stage == 0 || stage == 1)) n_other++;
-        static uint64_t eseq = ~0ull;
-        static VkDescriptorBufferInfo ebi;
-        uint64_t sq = vk_pending_seq();
-        if (eseq != sq) {
-            VkSpan e = vk_transient(GSNAP_N * 16 + 16, 256);
-            memset(e.ptr, 0, GSNAP_N * 16 + 16);
-            ebi = (VkDescriptorBufferInfo){e.buf, e.off, GSNAP_N * 16 + 16};
-            eseq = sq;
-        }
-        return ebi;
-    }
-    uint64_t t_in = dbg ? SDL_GetTicksNS() : 0;
-    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + (gmem_size ? gmem_size : (kernel_heap_size() + 0xFFFF) & ~0xFFFFull);
-    Range r[GSNAP_N];
-    int n = 0;
-    n_draw++;
-    for (int i = 0; i < 16 && n < GSNAP_N; i++) {
-        Range q = st.sbuf[stage][i];
-        if (!q.addr || !q.size) continue;
-        if (q.size > maxsz || (q.addr & 3) || q.addr < lo || q.addr + q.size > hi || gsnap_gpu_hit(q) || gsnap_linear_hit(q)) {
-            n_skip++;
-            continue;
-        }
-        Range x = {q.addr, q.size + ext};
-        if (x.addr + x.size > hi) x.size = hi - x.addr;
-        if (ext && (gsnap_gpu_hit(x) || gsnap_linear_hit(x))) { x = q; n_short++; }
-        x.size = (x.size + 3) & ~3ull;
-        if (x.addr + x.size > hi) x.size = (hi - x.addr) & ~3ull;
-        r[n++] = x;
-    }
-    uint64_t seq = vk_pending_seq();
-    for (int c = 0; c < 32; c++)  // (the same ranges again in this submission: the same copy)
-        if (cache[c].seq == seq && cache[c].n == n && !memcmp(cache[c].r, r, sizeof r[0] * (size_t)n)) {
-            n_reuse++;
-            if (dbg) n_ns += SDL_GetTicksNS() - t_in;
-            return cache[c].bi;
-        }
-    uint64_t hdr = GSNAP_N * 16, total = hdr;
-    for (int k = 0; k < n; k++) total += (r[k].size + 15) & ~15ull;
-    if (!n) total += 16;
-    VkSpan span = vk_transient(total, 256);
-    uint32_t *h = (uint32_t *)span.ptr;
-    memset(h, 0, hdr);
-    uint64_t at = hdr;
-    for (int k = 0; k < n; k++) {
-        uint64_t padded = (r[k].size + 15) & ~15ull;
-        h[k * 4 + 0] = (uint32_t)((r[k].addr - HEAP_BASE) >> 2);
-        h[k * 4 + 1] = (uint32_t)(r[k].size >> 2);
-        h[k * 4 + 2] = (uint32_t)((at - hdr) >> 2);
-        memcpy((uint8_t *)span.ptr + at, (const void *)(uintptr_t)r[k].addr, r[k].size);
-        memset((uint8_t *)span.ptr + at + r[k].size, 0, padded - r[k].size);
-        at += padded;
-        n_copy++;
-        n_bytes += r[k].size;
-    }
-    h[3] = (uint32_t)n;  // (gs_r[0].w: the shader looks at this many)
-    if (!n) memset((uint8_t *)span.ptr + hdr, 0, 16);
-    VkDescriptorBufferInfo bi = {span.buf, span.off, total};
-    cache[cpos].seq = seq;
-    cache[cpos].n = n;
-    memcpy(cache[cpos].r, r, sizeof r[0] * (size_t)n);
-    cache[cpos].bi = bi;
-    cpos = (cpos + 1) & 31;
-    if (dbg) {
-        uint64_t now = SDL_GetTicksNS();
-        n_ns += now - t_in;
-        if (!t_log) t_log = now;
-        if (now - t_log > 2000000000ull) {
-            LOG("[gsnap] 2 s: %llu HUD draws, %llu elsewhere; %llu ranges copied (%.2f MB), %llu reused, %llu skipped, %llu not "
-                "extended (GPU data after); %llu storing shaders, GPU data in %d ranges; %.2f ms CPU\n",
-                (unsigned long long)n_draw, (unsigned long long)n_other, (unsigned long long)n_copy, n_bytes / 1048576.0,
-                (unsigned long long)n_reuse, (unsigned long long)n_skip, (unsigned long long)n_short,
-                (unsigned long long)gsnap_gpu_stores, ngsnap_gpu, n_ns / 1e6);
-            gsnap_gpu_stores = 0;
-            n_draw = n_other = n_copy = n_bytes = n_reuse = n_skip = n_short = n_ns = 0;
-            t_log = now;
-        }
-    }
-    return bi;
-}
-
-// Writes the descriptor set of one stage. gx..gz: compute group counts (driver constants).
-// pre_ii: texture descriptors already resolved by the caller (draw: fragment textures, needed earlier for the
-// viewport decision), or NULL.
-// dyn / ndyn: the offsets of its dynamic uniform buffers, by binding (ubo_dynamic_mark), appended.
-// The descriptor writes of one set: 11 KB, which made the frame of stage_set 15 KB, and a frame over one page is entered
-// through ___chkstk_ms on Windows, a call that probes every page, for each of the 8,900 sets a frame (0.09 ms of the
-// queue thread in a profile capture, with draw_'s own). With cpuopts bit 128 they live in static memory instead (the draw
-// path runs on one thread, like the other statics here); a call made while one is in use (not known to happen) takes
-// the stack copy.
-typedef struct {
-    VkWriteDescriptorSet w[MAX_BIND];
-    VkDescriptorBufferInfo bi[MAX_BIND];
-    VkDescriptorImageInfo ii[MAX_BIND];
-} PrepScratch;
-
-static inline __attribute__((always_inline)) VkDescriptorSet stage_set_prepare_in(PrepScratch *scratch, Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
-                                 const float tint[8], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
-                                 uint32_t *dyn, int *ndyn) {
-#ifdef _WIN32
-    if (si->uses_gmem) (void)gmem_info();
-    if (gmem_sparse && si->writes_gmem && stage >= 0 && stage < 6) {
-        bool tracked = false;
-        for (int i = 0; i < 16; i++) {
-            Range r = st.sbuf[stage][i];
-            if (!r.addr || !r.size || r.size > UINT64_MAX - r.addr) continue;
-            uint64_t end = r.addr + r.size;
-            if (r.addr >= HEAP_BASE + gmem_size || end <= HEAP_BASE) continue;
-            tracked = true;
-            uint64_t begin = r.addr < HEAP_BASE ? HEAP_BASE : r.addr;
-            if (end > HEAP_BASE + gmem_size) end = HEAP_BASE + gmem_size;
-            if (!plat_guest_commit_sparse_range(begin, end - begin))
-                FATAL("could not commit guest storage range for sparse GPU access (%#llx+%#llx)\n",
-                      (unsigned long long)begin, (unsigned long long)(end - begin));
-        }
-        if (!tracked) {
-            static bool warned;
-            if (!warned) {
-                LOG("[vk] shader writes guest memory without a tracked storage range; leaving nonresident heap pages unbound\n");
-                warned = true;
-            }
-        }
-    }
-    if (gmem_sparse && si->writes_gmem) (void)gmem_info();
-#endif
-    struct { uint32_t binding, off; } dv[32];
-    int nd = 0;
-    VkWriteDescriptorSet *w = scratch->w;
-    VkDescriptorBufferInfo *bi = scratch->bi;
-    VkDescriptorImageInfo *ii = scratch->ii;
-    int n = 0;
-    int sg = stage == 1 ? 1 : 0;
-    const uint8_t *idxs = p->set_idx[set];
-    int nb = p->set_n[set];
-    for (int k = 0; k < nb; k++) {
-        VkBindingInfo *b = &p->binds[idxs[k]];
-        w[n] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = VK_NULL_HANDLE, .dstBinding = b->binding,
-                                      .descriptorCount = 1, .descriptorType = b->type};
-        if (b->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && b->binding >= 32) {
-            int ti = (int)b->binding - 32;
-            float sc[2]; uint32_t wh[2];
-            if (ti < si->ntex && pre_ii && ti < 64) { ii[n] = pre_ii[ti]; sc[0] = drw.tex_sc[sg][ti][0]; sc[1] = drw.tex_sc[sg][ti][1]; wh[0] = drw.tex_wh[sg][ti][0]; wh[1] = drw.tex_wh[sg][ti][1]; }
-            else if (ti < si->ntex) texture_info(stage, si, ti, &ii[n], sc, wh);
-            else if (b->binding == RT_MASK_BINDING) { ii[n] = rtr_mask_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
-            else if (b->binding == RT_REFL_BINDING) { ii[n] = rtr_refl_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
-            else if (b->binding == RT_RADD_BINDING) { ii[n] = rtr_radd_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
-            else if (b->binding == RT_GI_BINDING) { ii[n] = rtr_gi_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
-            else { ii[n] = (VkDescriptorImageInfo){vk_default_sampler(true), vk_dummy_view(TEXTYPE_2D), VK_IMAGE_LAYOUT_GENERAL}; sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
-            if (ti < 64) {
-                drw.tex_sc[sg][ti][0] = sc[0]; drw.tex_sc[sg][ti][1] = sc[1];
-                drw.tex_wh[sg][ti][0] = wh[0]; drw.tex_wh[sg][ti][1] = wh[1];
-            }
-            w[n].pImageInfo = &ii[n];
-        } else if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b->binding == GMEM_BUFFER_INDEX && maxwell_gmem_bda) {
-            bi[n] = gmem_info();
-            w[n].pBufferInfo = &bi[n];
-        } else if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b->binding < 17) {
-            bi[n] = cbuf_info(stage, si, (int)b->binding, gx, gy, gz);
-            w[n].pBufferInfo = &bi[n];
-        } else if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC && nd < 32) {
-            bi[n] = cbuf_info(stage, si, (int)b->binding, gx, gy, gz);
-            int dk = nd++;  // (by binding: the order vkCmdBindDescriptorSets takes them in)
-            while (dk > 0 && dv[dk - 1].binding > b->binding) { dv[dk] = dv[dk - 1]; dk--; }
-            dv[dk].binding = b->binding;
-            dv[dk].off = (uint32_t)bi[n].offset;
-            bi[n].offset = 0;
-            w[n].pBufferInfo = &bi[n];
-        } else if (b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
-            bi[n] = b->binding == MVEC_HISTORY_BINDING ? mvec_history_info()
-                  : b->binding == RTR_CAP_BINDING      ? rtr_cap_info()
-                  : b->binding == GSNAP_BUFFER_INDEX   ? gsnap_info(stage)
-                  : b->binding == GMEM2_BUFFER_INDEX   ? gmem_info_hi()
-                                                       : gmem_info();
-            w[n].pBufferInfo = &bi[n];
-        } else {
-            continue;
-        }
-        n++;
-    }
-    if (p->has_rscale[set]) {
-        w[n] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = VK_NULL_HANDLE, .dstBinding = 18,
-                                      .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
-        if (!rscale_row0 && !si->ntex) {
-            static uint64_t id_seq;
-            static VkDescriptorBufferInfo id_bi;
-            uint64_t seq = vk_pending_seq();
-            if (id_seq != seq) {
-                // (room for the declared 65 rows, as copy_dedupe_in's alloc: the descriptor's range must stay in the
-                // buffer; only row 0 is read with no textures)
-                static const float rs1[4] = {1, 1, 0, 0};
-                VkSpan sp = vk_transient(sizeof(float[65][4]), 256);
-                memcpy(sp.ptr, rs1, sizeof rs1);
-                id_bi = ubo_span(sp, sizeof(float[65][4]));
-                id_seq = vk_pending_seq();
-            }
-            bi[n] = id_bi;
-        } else {
-            int rows = 1 + (si->ntex < 64 ? si->ntex : 64);
-            float rs[65][4];
-            if (rscale_row0) memcpy(rs[0], rscale_row0, 16);
-            else rs[0][0] = rs[0][1] = 1, rs[0][2] = rs[0][3] = 0;
-            for (int t = 0; t < si->ntex && t < 64; t++)
-                rs[1 + t][0] = drw.tex_sc[sg][t][0], rs[1 + t][1] = drw.tex_sc[sg][t][1], rs[1 + t][2] = rs[1 + t][3] = 0;
-            bi[n] = ubo_span(copy_dedupe_in(sg ? DEDUPE_RSCALE_F : DEDUPE_RSCALE_V, rs, (uint64_t)rows * 16, sizeof rs, 256), sizeof rs);
-        }
-        w[n].pBufferInfo = &bi[n];
-        n++;
-    }
-    if (p->has_tint[set]) {
-        w[n] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = VK_NULL_HANDLE, .dstBinding = 19,
-                                      .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
-        if (!tint) {
-            static uint64_t zero_seq;
-            static VkDescriptorBufferInfo zero_bi;
-            uint64_t seq = vk_pending_seq();
-            if (zero_seq != seq) {
-                float zero[8] = {0};
-                zero_bi = ubo_span(vk_transient_copy(zero, 32, 256), 32);
-                zero_seq = vk_pending_seq();
-            }
-            bi[n] = zero_bi;
-        } else {
-            bi[n] = ubo_span(copy_dedupe(DEDUPE_TINT, tint, 32, 256), 32);
-        }
-        w[n].pBufferInfo = &bi[n];
-        n++;
-    }
-    for (int i = 0; i < nd && dyn; i++) dyn[(*ndyn)++] = dv[i].off;
-    return set_finish(layout, w, n);
-}
-
-static __attribute__((noinline)) VkDescriptorSet stage_set_prepare_stack(Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
-                                 const float tint[8], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
-                                 uint32_t *dyn, int *ndyn) {
-    PrepScratch scratch;
-    return stage_set_prepare_in(&scratch, p, layout, set, stage, si, rscale_row0, tint, gx, gy, gz, pre_ii, dyn, ndyn);
-}
-
+// Writes the descriptor set of one stage (exec_desc.c: vk_exec_stage_set).
 static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
                                  const float tint[8], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
                                  uint32_t *dyn, int *ndyn) {
-    static PrepScratch shared __attribute__((aligned(64)));
-    static bool busy;
-    if ((stage_cpu_opts() & 128) && !busy) {
-        busy = true;
-        VkDescriptorSet d = stage_set_prepare_in(&shared, p, layout, set, stage, si, rscale_row0, tint, gx, gy, gz, pre_ii, dyn, ndyn);
-        busy = false;
-        return d;
-    }
-    return stage_set_prepare_stack(p, layout, set, stage, si, rscale_row0, tint, gx, gy, gz, pre_ii, dyn, ndyn);
+    return vk_exec_stage_set(p->binds, p->set_idx[set], p->set_n[set], p->has_rscale[set], p->has_tint[set], layout,
+                             stage, si, rscale_row0, tint, gx, gy, gz, pre_ii, dyn, ndyn);
 }
 
 // STAGE_REUSE_TEST_BEGIN
@@ -9022,10 +7611,78 @@ int vk_pso_records(int (*fn)(void *ctx, int kind, const uint64_t id[2], const vo
     return sent;
 }
 
+// The seed's records carry the fixed state of the device that made it, and this one draws some of the same pipelines
+// with another: the record as it is never matches a draw here, and its pipeline was built where first drawn after all.
+// On an M4 (MoltenVK) 6499 of the seed's 12936 graphics records were such, and a 90 s walk from a fresh install built
+// 115-268 pipelines in play (5-50 ms each without pipeline libraries, their draws skipped until then: materials
+// appearing late), 94% of them a seeded record with only this changed:
+//   - Mali and MoltenVK attach a texture bound to two colour slots once (begin_pass: BOTW's G-buffer passes bind
+//     targets 1 and 3 again as 2 and 4, so slots 2 and 4 have no format in their passes; another of its passes binds
+//     targets 3 and 2 again as 4 and 5);
+//   - without attachment feedback loops a pipeline is never made with one (the draw samples a copy instead).
+// The record has formats, not views: a slot repeating another's format is taken as a duplicate only in these layouts.
+// s becomes what this device draws it as; false: the same.
+static bool pso_host_variant(PipeState *s) {
+    bool changed = false;
+    static int dedup = -1;  // (as begin_pass)
+    if (dedup < 0) dedup = getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS") && atoi(getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS")) != 0;
+    if (g_vk.is_mali || g_vk.moltenvk || dedup) {
+        static const int8_t dups[][4] = {{2, 1, 4, 3}, {4, 3, 5, 2}};  // (slot, the slot it repeats) twice
+        for (size_t d = 0; d < sizeof dups / sizeof *dups; d++) {
+            int a = dups[d][0], ao = dups[d][1], b = dups[d][2], bo = dups[d][3];
+            if (s->color[ao] && s->color[a] == s->color[ao] && s->color[bo] && s->color[b] == s->color[bo]) {
+                s->color[a] = s->color[b] = VK_FORMAT_UNDEFINED;
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (s->feedback && !g_vk.feedback_loop) {
+        s->feedback = 0;
+        changed = true;
+    }
+    return changed;
+}
+
 bool vk_pso_add(int kind, uint64_t id0, uint64_t id1, const void *state, size_t n) {
     pso_load();
     if ((kind != 1 && kind != 2) || n > sizeof(((PsoRec *)0)->u)) return false;
-    return pso_record(kind, id0, id1, state, n);
+    bool added = pso_record(kind, id0, id1, state, n);
+    if (kind == 1 && n == sizeof(PipeState)) {  // (and as this device draws it: both, the record's own may be drawn too)
+        PipeState s;
+        memcpy(&s, state, sizeof s);
+        if (pso_host_variant(&s) && pso_record(kind, id0, id1, &s, sizeof s)) added = true;
+    }
+    return added;
+}
+
+// The output kind (ShaderKey rt_kind, as rt_kind() gives it for a format) of a colour target drawn in Vulkan format f
+static int rt_kind_of_vk(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8_SINT: case VK_FORMAT_R8G8_SINT: case VK_FORMAT_R8G8B8A8_SINT: return g_vk.is_mali ? 8 : 1;
+    case VK_FORMAT_R16_SINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16B16A16_SINT: return g_vk.is_mali ? 7 : 1;
+    case VK_FORMAT_R32_SINT: case VK_FORMAT_R32G32_SINT: case VK_FORMAT_R32G32B32A32_SINT: return 1;
+    case VK_FORMAT_R8_UINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8B8A8_UINT: return g_vk.is_mali ? 6 : 2;
+    case VK_FORMAT_R16_UINT: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16B16A16_UINT: return g_vk.is_mali ? 5 : 2;
+    case VK_FORMAT_R32_UINT: case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32B32A32_UINT: return 2;
+    default: return 0;
+    }
+}
+
+// (precompile.c, the pipeline seed) The fragment shader's key as this device translates a seeded draw's. Mali and
+// MoltenVK write a colour target in its view's format (rt_format): a float texture drawn through an integer view
+// (BOTW's NPC speech bubbles, a BC4 texture through an RGBA16 UINT view) has an integer output here, where the GPU
+// that made the seed kept the float one, so the seed's translation is never the one drawn. The record's target
+// formats are the views' (the attachments), so the kind follows from them. false: the key is the same.
+bool vk_pso_fragment_key(const void *state, size_t n, ShaderKey *fk) {
+    if ((!g_vk.is_mali && !g_vk.moltenvk) || n != sizeof(PipeState)) return false;
+    const PipeState *s = state;
+    bool changed = false;
+    for (uint32_t i = 0; i < s->ncolor && i < 8; i++) {
+        int k = s->color[i] ? rt_kind_of_vk(s->color[i]) : 0;
+        if (k && fk->rt_kind[i] != k) fk->rt_kind[i] = (uint8_t)k, changed = true;
+    }
+    return changed;
 }
 
 // The fixed state of a record is something this device can build (the list is not keyed by driver).
@@ -9051,7 +7708,10 @@ static void pso_warm_one(const PsoRec *r) {
         WarmPipe *w;
         if (!warm_get(vi, fi, &r->u.g, &w)) { atomic_fetch_add(&pso_found, 1); return; }
         VkPipeline p;
-        VkResult res = make_graphics(&r->u.g, b->v, b->f, b->vs, b->fs, b->layout, &p);
+        bool linked;
+        VkResult res = make_graphics(&r->u.g, b->v, b->f, b->vs, b->fs, b->layout, &p, &linked);
+        if (res == VK_SUCCESS && linked) whole_for(w, b->vs, b->fs, b->layout);
+        if (res == VK_SUCCESS && !linked && g_vk.shader_stats) shader_stats_extra(&r->u.g, b->vs, b->fs, b->layout, w);
         warm_done(w, p, res);
     } else {
         ShaderInfo *si = vk_translate_load_id(r->id[0], STAGE_COMPUTE);
@@ -9063,11 +7723,23 @@ static void pso_warm_one(const PsoRec *r) {
     atomic_fetch_add(&pso_built, 1);
 }
 
+static void pso_worker_done(void) {
+    if (atomic_fetch_sub(&pso_workers, 1) == 1) {
+        LOG("[pso] pre-warm done in %.0f ms: %d pipelines built, %d built first by draws, %d skipped (shaders missing or "
+            "state unsupported); pipeline cache %d hits, %d misses; shader libraries %d from the precompiled shaders, %d not "
+            "in them\n", (SDL_GetTicksNS() - pso_t0) / 1e6, atomic_load(&pso_built), atomic_load(&pso_found), atomic_load(&pso_skipped),
+            atomic_load(&pso_cache_hits), atomic_load(&pso_cache_misses), atomic_load(&pre_libs_found), atomic_load(&pre_libs_missed));
+        atomic_store(&pso_running, false);
+    }
+}
+
 static void *pso_worker(void *arg) {
     (void)arg;
     prof_thread_name("pso-worker");
     extern void vk_pipeline_cache_wait(void);
     vk_pipeline_cache_wait();  // (MoltenVK: the pipeline cache loading on a thread of its own, device.c)
+    static pthread_once_t ahead = PTHREAD_ONCE_INIT;
+    pthread_once(&ahead, vk_shader_cache_read_ahead);  // (one worker reads, the others wait: shaders.c)
     // (debugging) SAVAGEWIND_PSO_SLOW_MS=<n>: each pipeline takes n ms longer, to see the wait and its bar (device.c
     // then saves the first bar frame as build/pso_wait.png)
     int slow = getenv("SAVAGEWIND_PSO_SLOW_MS") ? atoi(getenv("SAVAGEWIND_PSO_SLOW_MS")) : 0;
@@ -9076,12 +7748,7 @@ static void *pso_worker(void *arg) {
         if (slow > 0) SDL_Delay((Uint32)slow);
         atomic_fetch_add(&pso_finished, 1);
     }
-    if (atomic_fetch_sub(&pso_workers, 1) == 1) {
-        LOG("[pso] pre-warm done in %.0f ms: %d pipelines built, %d built first by draws, %d skipped (shaders missing or "
-            "state unsupported); pipeline cache %d hits, %d misses\n", (SDL_GetTicksNS() - pso_t0) / 1e6, atomic_load(&pso_built),
-            atomic_load(&pso_found), atomic_load(&pso_skipped), atomic_load(&pso_cache_hits), atomic_load(&pso_cache_misses));
-        atomic_store(&pso_running, false);
-    }
+    pso_worker_done();
     return NULL;
 }
 
@@ -9152,7 +7819,7 @@ bool vk_pso_warm_stage(const ShaderInfo *si, int stage) {
     int nv = stage == STAGE_VERTEX ? (g_vk.depth_clamp ? 2 : 1) : 1;
     for (int i = 0; i < nv; i++) {
         VkPipeline p = gpl_shader_lib(b.m, stage, b.lib_layout, vv[i], cache, false);
-        if (p) vkDestroyPipeline(g_vk.dev, p, NULL);
+        if (p) vk_destroy_pipeline(p);
         else ok = false;
     }
     vkDestroyPipelineLayout(g_vk.dev, b.lib_layout, NULL);
@@ -9182,7 +7849,7 @@ bool vk_pso_warm_compute(const ShaderInfo *si, const uint32_t local[3]) {
     mvk_modules_unlock(mlk);
     extern void vk_pipeline_cache_note(bool hit);
     if (ok) vk_pipeline_cache_note(false);
-    if (ok) vkDestroyPipeline(g_vk.dev, p, NULL);
+    if (ok) vk_destroy_pipeline(p);
     vkDestroyPipelineLayout(g_vk.dev, l, NULL);
     vkDestroyDescriptorSetLayout(g_vk.dev, sl[0], NULL);
     vkDestroyShaderModule(g_vk.dev, m, NULL);
@@ -9232,8 +7899,8 @@ bool vk_pso_warm(const ShaderInfo *vi, const ShaderInfo *fi, const uint8_t attr_
             }
         }
         VkPipeline p;
-        ok = create_pipeline_in(&s, v, f, l, g_vk.pcache, &p) == VK_SUCCESS;
-        if (ok) vkDestroyPipeline(g_vk.dev, p, NULL);
+        ok = create_pipeline_in(&s, v, f, l, g_vk.pcache, 0, &p) == VK_SUCCESS;
+        if (ok) vk_destroy_pipeline(p);
         vkDestroyPipelineLayout(g_vk.dev, l, NULL);
         for (int i = 0; i < 2; i++) vkDestroyDescriptorSetLayout(g_vk.dev, sl[i], NULL);
     }
@@ -9259,8 +7926,18 @@ static void pso_start(void) {  // the list read, and its pre-warm started
     atomic_store(&pso_skipped, 0);
     atomic_store(&pso_workers, n);
     atomic_store(&pso_running, true);
-    LOG("[pso] pre-warm: %d pipelines on %d threads\n", pso_nrecs, n);
-    for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, pso_worker, NULL); }
+    LOG("[pso] pre-warm: %d pipelines on up to %d threads\n", pso_nrecs, n);
+    // A worker can finish before the next one starts. Give back a failed start's slot here, or play
+    // and --precompile-shaders wait forever for a thread that will never call pso_worker_done.
+    for (int i = 0; i < n; i++) {
+        pthread_t t;
+        int err = pthread_create(&t, NULL, pso_worker, NULL);
+        if (!err) pthread_detach(t);
+        else {
+            LOG("[pso] could not start a pre-warm thread (pthread_create: %d)\n", err);
+            pso_worker_done();
+        }
+    }
 }
 
 static void pso_init(void) {
@@ -9310,6 +7987,53 @@ bool vk_pso_wait(int ms, float *done) {
     return !atomic_load(&pso_running);
 }
 
+// (opt disp_free) Between two dispatches with nothing else in between, the barrier below orders the earlier ones
+// before the next. BOTW's chains look like independent batches (per-thread entries of their own storage buffers, no
+// atomics), so a dispatch whose memory is apart from what every dispatch since the last barrier touches goes without
+// one. What a dispatch may touch: the constant buffers in its hardware slots (as bound; unsized, 128 KB: past anything
+// cbuf_info binds), and through global memory the pointers it can read in c0's tables (cbuf_info: 0x210 + 16 * i the
+// constant buffers the compiler reads through global memory, BOTW's 0x270-0x2d0; 0x310 + 16 * i the storage buffers),
+// each up to the size beside it, written where the shader stores. A shader that reads global memory but none of those
+// rows, or a pointer there without a size, is not bounded: a barrier before it and the next one. (Pointers a shader
+// could load from memory or hold as immediates are not seen: NVN's compiler takes storage and constant buffers from
+// c0.) Value n >= 2: global memory reached n - 1 KB past its size (BOTW's HUD text reads past its storage buffer,
+// gsnap_info). Any barrier, pass or copy in between empties the set (barr.after_dispatch). Render thread.
+typedef struct { uint64_t lo, hi; bool w; } DfRange;
+#define DF_MAX 256
+#define DF_ONE 50  // (18 slots, 16 + 16 table rows)
+static DfRange df_set[DF_MAX];  // what the dispatches since the last barrier touch
+static int df_n = -1;  // (-1: not kept - the switch was off or changed, or a dispatch not bounded: a barrier next)
+static int df_val;  // (the switch's value df_set was kept under)
+static bool df_row(const ShaderInfo *si, int row) {  // the shader reads vec4 row of c0
+    return (si->cbuf_rows_all & 1) || ((si->cbuf_rows[0][row >> 6] >> (row & 63)) & 1);
+}
+static int df_ranges(const ShaderInfo *si, uint64_t pad, DfRange *o) {  // ranges in o, or -1: not bounded
+    int n = 0;
+    for (uint32_t m = si->cbuf_mask >> 3; m; m &= m - 1) {  // (cbuf k is bound slot k - 3)
+        int i = __builtin_ctz(m);
+        if (i >= 18) break;
+        Range r = st.ubuf[5][i];
+        if (r.addr) o[n++] = (DfRange){r.addr, r.addr + (r.size ? r.size : 0x20000), false};
+    }
+    if (!si->uses_gmem) return n;
+    bool any = false;
+    for (int i = 0; i < 32; i++) {  // (rows 0x21-0x30 constant buffers, 0x31-0x40 storage buffers)
+        if (!df_row(si, 0x21 + i)) continue;
+        any = true;
+        Range r = i < 16 ? st.ubuf[5][i] : st.sbuf[5][i - 16];
+        if (!r.addr) continue;
+        if (!r.size) return -1;
+        o[n++] = (DfRange){r.addr, r.addr + r.size + pad, i >= 16 && si->writes_gmem};
+    }
+    return any ? n : -1;
+}
+static bool df_apart(const DfRange *o, int n) {  // o reads nothing the set writes, and writes nothing it touches
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < df_n; j++)
+            if ((o[i].w || df_set[j].w) && o[i].lo < df_set[j].hi && df_set[j].lo < o[i].hi) return false;
+    return true;
+}
+
 static void wait_built(_Atomic int *state);
 static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     snap_reason = "compute"; snapshots_invalidate(NULL);
@@ -9320,7 +8044,9 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     if (cp && atomic_load(&cp->p.state) == 0) wait_built(&cp->p.state);
     if (!cp || atomic_load(&cp->p.state) != 1) { stat_skipped++; return; }
     gw_check((const uint32_t[6]){0, 0, 0, 0, 0, cp->si->cbuf_mask}, false, 0, 0);
+    contact_flush();
     vk_end_pass();
+    depth_twin_flush();
     VkCommandBuffer cb = vk_cmd();
     // Right after another dispatch (BOTW runs chains of ~40 single-group ones a frame, reductions each reading the
     // last one's results: 0.6 ms of an RTX 3060, 1.3-1.6 ms of the Steam Deck's GPU), a compute-to-compute barrier
@@ -9329,16 +8055,27 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     // the full barrier.
     static int chain = -1;
     if (chain < 0) chain = !getenv("SAVAGEWIND_VK_DISPATCH_CHAIN") || atoi(getenv("SAVAGEWIND_VK_DISPATCH_CHAIN"));
-    if (chain && barr.after_dispatch) {
+    int dfv = OPT_VAL(DISP_FREE), dn = -1;  // (opt disp_free: see df_ranges)
+    DfRange dr[DF_ONE];
+    if (dfv != df_val) df_val = dfv, df_n = -1;
+    if (dfv) dn = df_ranges(cp->si, dfv > 1 ? (uint64_t)(dfv - 1) << 10 : 0, dr);
+    bool freed = chain && barr.after_dispatch && dn >= 0 && df_n >= 0 && df_n + dn <= DF_MAX && df_apart(dr, dn);
+    if (freed) {
+        stat_disp_free++;
+    } else if (chain && barr.after_dispatch) {
         VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                .srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                .dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_UNIFORM_READ_BIT};
         rec_CmdPipelineBarrier2(cb, &(VkDependencyInfo){.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
                                                         .pMemoryBarriers = &mb});
         stat_chain_barriers++;
+        df_n = 0;
     } else {
         vk_full_barrier(cb);
+        df_n = 0;
     }
+    if (dn < 0) df_n = -1;
+    else memcpy(df_set + df_n, dr, (size_t)dn * sizeof dr[0]), df_n += dn;
     gp_mark(cb, "dispatch %ux%ux%u (local %ux%ux%u)", gx, gy, gz, cp->local[0], cp->local[1], cp->local[2]);
     ck_mark(cb, "dispatch", gx, gy, gz, 0, 0, st.program->stages[5].code_addr);
     dl_note("dispatch %ux%ux%u cs %llx gmem %d", gx, gy, gz, (unsigned long long)st.program->stages[5].code_addr, cp->si->uses_gmem);
@@ -9364,7 +8101,11 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
                 (unsigned long long)stat_draws, (unsigned long long)st.program->stages[5].code_addr);
             for (int i = 0; i < 16; i++)
                 if (st.sbuf[5][i].addr) LOG(" %llx+%llx", (unsigned long long)st.sbuf[5][i].addr, (unsigned long long)st.sbuf[5][i].size);
-            LOG("\n");
+            LOG(" ubuf:");  // (the ones it reads: hardware slots, and c0 table rows through global memory)
+            for (int i = 0; i < 18; i++)
+                if (st.ubuf[5][i].addr && (((cp->si->cbuf_mask >> (i + 3)) & 1) || (cp->si->uses_gmem && i < 16 && df_row(cp->si, 0x21 + i))))
+                    LOG(" %llx+%llx", (unsigned long long)st.ubuf[5][i].addr, (unsigned long long)st.ubuf[5][i].size);
+            LOG("%s\n", freed ? " free" : "");
         }
         gw_note(5);
     }
@@ -9488,12 +8229,16 @@ static void lst_draw(Prog *pr);
 // With "Asynchronous shaders" on, a draw whose program or pipeline is still being built is skipped. That is fine for
 // what the game draws again every frame, not for what it draws once into a texture it keeps: BOTW copies each terrain
 // tile it streams in once into its layer of the height, normal and material arrays, and a skipped copy left material
-// 0 (grass) there for good: green bands on the sand outside Gerudo Town, in ~3 runs of 4. Draws into array, 3D and
-// cube textures that don't follow the output scale (the scene's own targets do) wait for their build instead.
+// 0 (grass) there for good: green bands on the sand outside Gerudo Town, in ~3 runs of 4. The maps of the terrain
+// around the camera (2D, 128-192 texels square, one per detail ring) are kept too: as the camera moves the game draws
+// only the strip it uncovers, so a "drawn last frame" target still loses that strip for good when its draw is
+// skipped, and a square of sand kept the previous place's material and ripples (#1470: dropping a third of their
+// draws drew such squares). Draws into any target that
+// doesn't follow the output scale (the scene's own targets do) wait for their build instead.
 static bool draw_must_happen(void) {
     for (int i = 0; i < st.rt.ncolor && i < 8; i++) {
         const NvnTexture *t = st.rt.color[i];
-        if (!t || (t->target != 2 && t->target != 3 && t->target != 4 && t->target != 8 && t->target != 9)) continue;
+        if (!t) continue;
         const TexBackend *b = t->backend;
         if (!b || !b->scalable) return true;
     }
@@ -9587,8 +8332,8 @@ static bool one_shot_target(void) {
     return false;
 }
 
-// Draws into one-shot targets (alpha3-glitches) or texture arrays, 3D and cube textures the game fills once (terrain
-// tiles: region-tests) wait for their program or pipeline instead of being skipped while it builds.
+// Draws into one-shot targets (alpha3-glitches) or targets that don't follow the output scale (terrain tiles:
+// region-tests; the terrain's maps around the camera: #1470) wait for their program or pipeline instead of being skipped while it builds.
 // Asynchronous shaders, a pipeline whose stages' libraries are built already (the precompiled shaders', or a draw's
 // before): the draw links it here, now, instead of skipping a frame for a job that takes a fraction of a millisecond
 // (graphics pipeline libraries link without compiling; 0.2 ms each measured on the Steam Deck's RADV). Up to
@@ -9789,9 +8534,11 @@ static void rtr_scene_flush(void) {
         if (ab->width == b->width && ab->height == b->height)
             av = vk_image_view(ab, VK_IMAGE_VIEW_TYPE_2D, ab->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
     }
+    ck_mark(vk_cmd(), "ray tracing", b->width, b->height, 0, 0, 0, 0);
     rtr_flush_albedo(av);
     rtr_flush(vk_cmd(), v, nv, b->width, b->height, mb ? mb->width : b->width / 2, mb ? mb->height : b->height / 2, rtr_flip, rtr_dm1,
               g_cur_fs_hash);
+    ck_mark(vk_cmd(), "ray tracing done", b->width, b->height, 0, 0, 0, 0);
     st.rt_dirty = true;
 }
 
@@ -9821,7 +8568,9 @@ static void rtr_scene_reflect(void) {
         if (ab->width == b->width && ab->height == b->height)
             av = vk_image_view(ab, VK_IMAGE_VIEW_TYPE_2D, ab->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
     }
+    ck_mark(vk_cmd(), "ray tracing after the late draws", b->width, b->height, 0, 0, 0, 0);
     rtr_reflect_late(vk_cmd(), v, nv, av);
+    ck_mark(vk_cmd(), "ray tracing done", b->width, b->height, 0, 0, 0, 0);
     st.rt_dirty = true;
 }
 // Map zoom blur off: switching levels, the game stops drawing the old level's tiles a frame or two before the new
@@ -9869,6 +8618,188 @@ static void map_hold_copy(TexBackend *b, bool save) {
 }
 RT_ON_RESET(map_hold_reset) { map_hold.valid = false; }
 
+// Gameplay > Mirrored world, the HUD minimap: AppMap draws the map's tiles around Link into its terrain capture (288x288,
+// the 192x192 pane at 1.5x: textures.c RS_MAP), then puts that through the round mask onto the HUD. Before the first
+// draw reading what was drawn into it, the capture is flipped left to right about its centre, where Link is (post
+// image 42), so the minimap shows the mirrored world. Once per drawing into it: a capture kept over several frames
+// isn't flipped back. True: this draw puts the flipped capture on the HUD, the minimap's icons over it are moved about
+// its centre (hud_patch, HUD_MINIMAP). The pool's entry it is read through is another host object than the render
+// target: matched by its storage (as shadow_copy_note).
+static bool minimap_capture_is(const NvnTexture *t) {
+    return t && t->target == 1 && t->width == 288 && t->height == 288 && t->format == 0x3d;
+}
+static bool minimap_mirror_capture(Prog *pr) {
+    if (!rt_mirror()) { minimap_capture = NULL; minimap_capture_flipped = false; return false; }
+    NvnTexture *rt = st.rt.ncolor > 0 ? st.rt.color[0] : NULL;
+    if (minimap_capture_is(rt)) {  // (drawn into: flipped before it is read)
+        minimap_capture = rt, minimap_capture_addr = rt->addr, minimap_capture_flipped = false;
+        return false;
+    }
+    if (minimap_capture) {
+        for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
+            NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
+            if (!t || t->addr != minimap_capture_addr) continue;
+            TexBackend *b = vk_tex(minimap_capture, true);
+            minimap_capture = NULL;  // (tried once: a failed flip leaves it as it was)
+            minimap_capture_flipped = map_mirror_image(b, 42);
+            break;
+        }
+    }
+    TexBackend *out = rt ? rt->backend : NULL;
+    if (!minimap_capture_flipped || !minimap_capture_addr || !out || out->rs_group != RS_OUT) return false;
+    for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
+        NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
+        if (t && t->addr == minimap_capture_addr) return true;
+    }
+    return false;
+}
+
+// Map zoom blur with Mirrored world: the blurred map (1280x720) a zoom blends back over it (the blend: a draw reading it
+// and a square mask, after the map's terrain this frame, as draw_'s Map zoom blur off has it) is made from the map
+// before its flip (map_background_before_cursor), so it is flipped too: in place (post image 39), once each time it is
+// drawn into, at the first blend reading it after the terrain was flipped this frame. The blur's targets drawn into are
+// noted by their storage: the pool's entry the blend reads one through is another host object for the same image
+// (textures.c keyed_find), which is the one flipped.
+static void map_blur_mirror(Prog *pr, bool map_now) {
+    NvnTexture *rt = st.rt.ncolor > 0 ? st.rt.color[0] : NULL;
+    if (rt && rt->target == 1 && rt->width == 1280 && rt->height == 720 && rt->addr) {
+        for (int i = 0; i < 4; i++)
+            if (map_blur_written[i] == rt->addr) return;
+        memmove(map_blur_written + 1, map_blur_written, 3 * sizeof *map_blur_written);
+        map_blur_written[0] = rt->addr;
+        return;
+    }
+    if (!map_now || map_mirrored_frame != renderer_present_count() || pr->fi->ntex < 2) return;
+    NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]), *m = shader_texture_object(1, &pr->fi->tex[1]);
+    if (!t || !m || t->width != 1280 || t->height != 720 || m->width != m->height || m->width > 256 || !t->addr) return;
+    for (int i = 0; i < 4; i++)
+        if (map_blur_written[i] == t->addr) {
+            map_blur_written[i] = 0;  // (flipped: until it is drawn into again)
+            map_mirror_image(vk_tex(t, true), 39);
+            return;
+        }
+}
+
+// A blend into the surroundings cube (64x64, R11G11B10F) with a constant alpha: 0.2, or 1 after a load or a warp
+static bool env_cube_blend(void) {
+    const NvnTexture *c = st.rt.color[0];
+    return st.rt.ncolor == 1 && c && c->target == 8 && c->format == 0x3f && (st.color_state[0] & 1) && st.blend[0][1] == 0x63 &&
+           st.blend[0][2] == 0x64 && st.blend_color[3] > 0 && st.blend_color[3] <= 1;
+}
+
+// Is this draw a blend of the surroundings cube (64x64, R11G11B10F, constant alpha 0.2) that comes sooner than on the
+// console? See cube_pace.h (#1765). The blends of 1.0 after a load or a warp, the cube filled at once, are never held.
+// SAVAGEWIND_CUBE_PACE=0: every blend, as the game sends them.
+static bool env_cube_held(void) {
+    const NvnTexture *c = st.rt.color[0];
+    if (!env_cube_blend() || !(st.blend_color[3] < 1)) return false;
+    static int on = -1;
+    if (on < 0) on = getenv("SAVAGEWIND_CUBE_PACE") ? atoi(getenv("SAVAGEWIND_CUBE_PACE")) != 0 : 1;
+    if (!on) return false;
+    static CubePace pace;
+    const NvnTextureView *v = st.rt.has_cview[0] ? &st.rt.cview[0] : NULL;
+    return cube_pace_held(&pace, c->addr, v && (v->setmask & 2) ? v->min_layer : 0, v && (v->setmask & 1) ? v->base_level : 0,
+                          renderer_present_count(), framepace_frame_ratio());
+}
+
+// The surroundings cube's thin lights, spread out (#1765). The game draws that cube a face at a time at 64x64, 1.4
+// degrees a texel, and a light much thinner than a texel (the glow along a tower's sides 300 m away, a fifth of one)
+// lights a whole texel where it crosses the texel's centre and none where it doesn't: a line of texels 50 times as
+// bright as the sky beside them, there or not as the camera moves a metre or two, which calm water reflects from the
+// cube's sharpest level as a hard bar wider than the tower. Before a face the game has drawn is mixed into the cube the
+// lighting reads, a light one or two texels across and more than 4 times as bright as its surroundings (+ 0.25) gives
+// way to them (shaders.c cube_thin.frag), and a part of what it had (0.05) goes back blurred over the face (a Gaussian
+// of 3.5 texels), so the water shows a faint tint where the light is instead of a bar. The blur is also mixed over the
+// rounds (a tenth each round, all of it after a load or a warp, which fill the cube at once): a light that is in one
+// drawing of the face and not in the next fades rather than blinks. Wider lights, the sky and everything else keep
+// their texels; the blurred levels are the game's own. In place, once a drawing of the face (env_faces: the next round
+// mixes the same face in again). SAVAGEWIND_CUBE_THIN=<times>: how much brighter than its surroundings (4), 0: the cube
+// as the game draws it. SAVAGEWIND_CUBE_HAZE=<part>[,<blur in texels>[,<mix a round>]]: 0.05,3.5,0.1 (part 0: no tint).
+static struct { uint64_t addr; uint32_t drawn[6], done[6]; } env_faces[16];  // (each face's last drawing, the last done)
+static uint32_t env_face_serial;
+static int env_face_slot(uint64_t addr) {
+    static int next;
+    for (int k = 0; k < 16; k++) if (env_faces[k].addr == addr) return k;
+    int k = next++ & 15;
+    env_faces[k].addr = addr;
+    for (int f = 0; f < 6; f++) env_faces[k].drawn[f] = ++env_face_serial, env_faces[k].done[f] = 0;  // (not known: done again)
+    return k;
+}
+// (begin_pass) a pass that draws into a cube's first level: those faces are drawn again
+static void env_cube_drawn(void) {
+    const NvnTexture *c = st.rt.ncolor ? st.rt.color[0] : NULL;
+    if (!c || c->target != 8 || c->format != 0x3f || !c->addr) return;
+    const NvnTextureView *v = st.rt.has_cview[0] ? &st.rt.cview[0] : NULL;
+    if (v && (v->setmask & 1) && v->base_level) return;
+    int k = env_face_slot(c->addr);
+    for (uint32_t f = 0; f < 6; f++)
+        if (!v || !(v->setmask & 2) || (f >= v->min_layer && f < v->min_layer + (v->num_layers ? v->num_layers : 1)))
+            env_faces[k].drawn[f] = ++env_face_serial;
+}
+static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
+static VkImageView post_view(TexBackend *d);
+static void post_pass_view(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, VkImageView dv, VkFormat f,
+                           uint32_t w, uint32_t h, const float *pc, uint32_t pc_bytes, bool clear);
+static void env_cube_thin(Prog *pr) {
+    static float times = -1, haze[3] = {0.05f, 3.5f, 0.1f};  // (the part, its blur, its mix a round)
+    if (times < 0) {
+        times = getenv("SAVAGEWIND_CUBE_THIN") ? fmaxf(0, (float)atof(getenv("SAVAGEWIND_CUBE_THIN"))) : 4;
+        const char *e = getenv("SAVAGEWIND_CUBE_HAZE");
+        if (e) sscanf(e, "%f,%f,%f", &haze[0], &haze[1], &haze[2]);
+        haze[0] = fmaxf(0, haze[0]), haze[1] = fminf(fmaxf(haze[1], 0.5f), 8), haze[2] = fminf(fmaxf(haze[2], 0.01f), 1);
+        LOG("[vk] surroundings cube: lights over %g times their surroundings spread out, %g of them in a blur of %g texels, "
+            "mixed %g a round\n", times, haze[0], haze[1], haze[2]);
+    }
+    const NvnTextureView *v = st.rt.has_cview[0] ? &st.rt.cview[0] : NULL;
+    if (!(times > 0) || !env_cube_blend() || (v && (v->setmask & 1) && v->base_level) || !pr || !pr->fi || pr->fi->ntex < 1) return;
+    const NvnTexEntry *te = shader_texture_entry(1, &pr->fi->tex[0]);  // (the cube it mixes in)
+    NvnTexture *c = st.rt.color[0], *src = te ? te->tex : NULL;
+    if (!src || src == c || src->target != 8 || src->format != 0x3f || src->width != c->width || src->height != c->height) return;
+    TexBackend *b = vk_tex(src, true);
+    uint32_t face = v && (v->setmask & 2) ? v->min_layer : 0;
+    if (!b || !b->image || b->samples != 1 || b->not_attachable || b->in_feedback_layout || face >= b->layers || face >= 6) return;
+    int k = env_face_slot(src->addr);
+    if (env_faces[k].done[face] == env_faces[k].drawn[face]) return;  // (done since the game drew it)
+    env_faces[k].done[face] = env_faces[k].drawn[face];
+    vk_end_pass();
+    uint32_t w = b->width, h = b->height;
+    VkFormat f = b->format;
+    TexBackend *t = post_image_ex(45, w, h, f, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    VkImageCopy cp = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, face, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                      .extent = {w, h, 1}};
+    rec_CmdCopyImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, t->image, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    VkImageView sv[2] = {post_view(t), post_view(t)};
+    if (haze[0] > 0) {  // 46: blurred left and right, 47: then up and down, mixed into 48 + the face's, the blur so far
+        TexBackend *hx = post_image_ex(46, w, h, f, 0), *hn = post_image_ex(47, w, h, f, 0);
+        TexBackend *ho = post_image_ex(48 + (int)face, w, h, f, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        static VkImage held[6];  // (the image each face's blur is in, while it is the same cube's)
+        static uint64_t held_cube;
+        if (held_cube != c->addr) { held_cube = c->addr; memset(held, 0, sizeof held); }
+        float mix = st.blend_color[3] >= 1 || held[face] != ho->image ? 1 : haze[2];
+        held[face] = ho->image;
+        const float px[8] = {times, 0.25f, haze[1]};
+        post_pass_view(cb, "cube_haze_x.frag", sv, 2, post_view(hx), f, w, h, px, sizeof px, false);
+        VkImageView sy[2] = {post_view(hx), post_view(ho)};
+        const float py[8] = {haze[1], mix};
+        post_pass_view(cb, "cube_haze_y.frag", sy, 2, post_view(hn), f, w, h, py, sizeof py, false);
+        vk_full_barrier(cb);
+        VkImageCopy hc = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                          .extent = {w, h, 1}};
+        rec_CmdCopyImage(cb, hn->image, VK_IMAGE_LAYOUT_GENERAL, ho->image, VK_IMAGE_LAYOUT_GENERAL, 1, &hc);
+        sv[1] = post_view(hn);
+    }
+    static const VkComponentMapping id = {0};
+    VkImageView dv = vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, f, 0, 1, face, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
+    const float pc[8] = {times, 0.25f, haze[0]};  // (how much brighter than its surroundings, + how much; the part blurred)
+    post_pass_view(cb, "cube_thin.frag", sv, 2, dv, f, w, h, pc, sizeof pc, false);
+    vk_full_barrier(cb);
+    vk_dyn_forget();
+    st.rt_dirty = true;
+}
+
+static void pause_link_mirror(Prog *pr, CmdRec *r);
 static void draw_(CmdRec *r, bool indexed) {
     if (profd) prof_tp_ = SDL_GetTicksNS();
     ProfZone pz0 = PZ_NOW();
@@ -9973,10 +8904,10 @@ static void draw_(CmdRec *r, bool indexed) {
         }
         g_cur_fs_hash = last_hash;
     }
-    // Video > Advanced: Bloom off: the bloom's draws (bloom_scale.h) clear their images instead, so the glow added over
+    // Video > Advanced: Bloom off (0%): the bloom's draws (bloom_scale.h) clear their images instead, so the glow added over
     // the scene is black; Depth of field off: the distance blur's draw (fs f7731492223eb16a, blended over the distant
     // pixels) is skipped.
-    if (!g_settings.bloom) {
+    if (g_settings.bloom == 0) {
         bool bloom = false;
         for (int i = 0; i < st.rt.ncolor; i++) {
             NvnTexture *t = st.rt.color[i];
@@ -9989,6 +8920,8 @@ static void draw_(CmdRec *r, bool indexed) {
         if (bloom) { stat_skipped++; return; }
     }
     if (!g_settings.depth_of_field && g_cur_fs_hash == UINT64_C(0xf7731492223eb16a)) { stat_skipped++; return; }
+    if (env_cube_held()) { stat_skipped++; return; }
+    env_cube_thin(pr);
     // Map zoom blur off: as it opens and after each zoom, the world map blurs the screen (1280x720, four passes each
     // way) and blends that back over the map for about half a second, through a mask and a ramp. Its two blend draws
     // are skipped while the map is open (the blur passes themselves are shared with other effects): known open from the
@@ -10004,7 +8937,8 @@ static void draw_(CmdRec *r, bool indexed) {
     static unsigned map_last_fine, map_last_coarse, map_same;  // (the previous map frame's, and frames unchanged since)
     static unsigned map_whole_fine;  // (the held picture's)
     NvnTexture *rt0 = st.rt.ncolor > 0 ? st.rt.color[0] : NULL;
-    if (!g_settings.map_zoom_blur && rt0 && rt0->target == 1 && rt0->width == 2250 && rt0->height == 1080 &&
+    bool zoom_blur = g_settings.map_zoom_blur;  // (with Mirrored world: map_blur_mirror)
+    if (!zoom_blur && rt0 && rt0->target == 1 && rt0->width == 2250 && rt0->height == 1080 &&
         pr->fi->ntex > 0) {  // (a tile of the map's picture: finer than the coarsest level's 135x135)
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
         if (map_target_frame != renderer_present_count()) map_fine = map_coarse = 0;
@@ -10012,13 +8946,15 @@ static void draw_(CmdRec *r, bool indexed) {
         if (t && t->width == t->height && t->width >= 300) map_fine += t->width >= 3000 ? 4 : 1;
         else if (t && t->width == t->height && t->width >= 64) map_coarse++;
     }
+    bool map_terrain = false;  // (this draw puts the terrain picture on screen: map_background_before_cursor)
     if (g_cur_fs_hash == UINT64_C(0xc94630386244616e) && pr->fi->ntex > 0) {
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
         if (t && t->width == 2250 && t->height == 1080) {
+            map_terrain = true;
             if (map_frame + 1 != renderer_present_count() && map_frame != renderer_present_count())
                 map_hold.valid = false, map_whole_fine = 0;  // (the map just opened: not last visit's picture)
             map_frame = renderer_present_count();
-            if (!g_settings.map_zoom_blur && map_target_frame == map_frame) {
+            if (!zoom_blur && map_target_frame == map_frame) {
                 TexBackend *b = vk_tex(map_target, true);
                 if (b && b->image && b->samples == 1 && b->levels >= 1 && b->layers >= 1) {
                     map_same = map_fine == map_last_fine && map_coarse == map_last_coarse ? map_same + 1 : 0;
@@ -10033,14 +8969,14 @@ static void draw_(CmdRec *r, bool indexed) {
             }
         }
     }
-    if (!g_settings.map_zoom_blur && map_frame == renderer_present_count() && pr->fi->ntex == 2) {
+    if (!zoom_blur && map_frame == renderer_present_count() && pr->fi->ntex == 2) {
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]), *m = shader_texture_object(1, &pr->fi->tex[1]);
         if (t && m && t->width == 1280 && t->height == 720 && m->width == m->height && m->width <= 256) {
             stat_skipped++;
             return;
         }
     }
-    if (!g_settings.map_zoom_blur && (g_cur_fs_hash == UINT64_C(0x6da1591e7d7e6726) ||
+    if (!zoom_blur && (g_cur_fs_hash == UINT64_C(0x6da1591e7d7e6726) ||
         g_cur_fs_hash == UINT64_C(0xdfddd20310007579)) &&
         (map_frame == renderer_present_count() || framepace_map_ui())) { stat_skipped++; return; }
     // Ambient occlusion off: clear the 400x225 HBAO target to 1.0 (unoccluded) on the final blur pass and skip
@@ -10082,7 +9018,11 @@ static void draw_(CmdRec *r, bool indexed) {
             st.rt_dirty = true;
         }
     }
-    map_background_before_cursor();
+    map_background_before_cursor(map_terrain);
+    map_terrain_draw = map_terrain;
+    if (zoom_blur && rt_mirror()) map_blur_mirror(pr, map_frame == renderer_present_count());
+    minimap_terrain_draw = minimap_mirror_capture(pr);
+    pause_link_mirror(pr, r);
     if (g_debug_frame) { debug_draw(pr, r, indexed); ps.dbg_draws++; }
     {   // (debugging) SAVAGEWIND_LOG_FS_CB=<fs hash>:<k>:<first float>:<count>: each frame, those floats of fragment cbuf k
         // (c[k], as the debug frame's fcb<k>) at the first draw of that shader: a parameter's course over a scripted walk
@@ -10191,7 +9131,12 @@ static void draw_(CmdRec *r, bool indexed) {
         prof_feedback_resolve += now - prof_stage_start;
         prof_stage_start = now;
     }
-    if ((vk_hdr_game_enabled() || !g_settings.tone_mapper) && pr->fi && pr->fi->ntex == 2 && !pr->hdr && !pr->hdr_tried)
+    // HDR replacement shader is needed in SDR mode when: tone mapper is off (the replacement shader
+    // does the bypass), or when bloom strength is scaled (not 0%, not 100%). At bloom=0% with tone
+    // mapper on, the bloom targets are cleared instead and the replacement shader is not loaded.
+    bool bloom_needs_shader = g_settings.bloom != 0 && g_settings.bloom != 100;
+    bool hdr_replacement_needed = vk_hdr_game_enabled() || !g_settings.tone_mapper || bloom_needs_shader;
+    if (hdr_replacement_needed && pr->fi && pr->fi->ntex == 2 && !pr->hdr && !pr->hdr_tried)
         hdr_make_tonemap_prog(pr);
     // (ray traced reflections: the lit scene of this frame, kept for the next frame's rays to take colours from, once
     //  the draw that composites it into the final image comes)
@@ -10211,7 +9156,7 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
     scene_post(pr, r);
-    if (pr->hdr && (vk_hdr_game_enabled() || !g_settings.tone_mapper)) pr = pr->hdr;  // (the game's tonemap draw: HDR or tone mapper off)
+    if (pr->hdr && (vk_hdr_game_enabled() || !g_settings.tone_mapper || bloom_needs_shader)) pr = pr->hdr;  // (the game's tonemap draw: HDR, tone mapper off, or adjustable bloom)
     fg_draw(pr, r);
     snap_reason = "draw-depthwrite";
     if (st.rt.depth && st.ds[0] && st.ds[1]) snapshots_invalidate(st.rt.depth);
@@ -10260,8 +9205,11 @@ static void draw_(CmdRec *r, bool indexed) {
         rtr_reflect_done(vk_cmd());
         st.rt_dirty = true;
     }
+    // (sun contact shadows, contact.c: the scene's light buffer darkened after its lighting composite)
+    contact_draw(pr->vkey.flip_y, pr->vkey.depth_minus_one);
     begin_pass();
     if (ps.void_) { stat_skipped++; return; }
+    if (__builtin_expect(cca.layer >= 0, 0)) cca_draw(pr->vi, pr->fi);  // (opt cascade_clear_all: a pass of the chain)
     if (rt_spike_period()) rt_spike_hook(pr, r, indexed);
     // ---- motion vectors (mvec.c): an opaque draw of a pass with the motion target is recorded (its identity and the
     // vertex shader's inputs, for the next frame); matched with one of the previous frame, it is drawn with its motion
@@ -10464,7 +9412,16 @@ static void draw_(CmdRec *r, bool indexed) {
             ps.color_written |= (uint8_t)(1u << i);
             fbk.det_written |= (uint8_t)(1u << i);
             ps.color_unsynced |= (uint8_t)(1u << i);
+            if (!fbk.draw) pass_color_unsynced_other |= (uint8_t)(1u << i);
         }
+    if (fbk.draw && ps.color_unsynced)  // (opt fb_barrier 3: what the feedback writes since the barrier were)
+        fb_or_state = !fb_or_state || fb_or_state == fb_or_draw ? fb_or_draw : 2;
+    if (fbt_on() && (ps.feedback || fbk.draw))
+        LOG("[fbtrace] draw fs %016llx vs %010llx fb %d need %d bar %d restart %d z %d%d f%d stencil %d cmask %08x blend0 %d sc %d,%d %dx%d key %llx\n",
+            (unsigned long long)g_cur_fs_hash, (unsigned long long)(st.program ? st.program->stages[0].code_addr : 0),
+            fbk.draw, fbt_need & 3, !!(fbt_need & 4), !!(fbt_need & 8), st.ds[0], st.ds[1], st.ds[2], st.ds[3],
+            st.channel_mask, st.blend[0][0], (int)st.scissor[0][0], (int)st.scissor[0][1], (int)st.scissor[0][2], (int)st.scissor[0][3],
+            (unsigned long long)fb_or_draw);
     VkCommandBuffer cb = vk_cmd();
 
     uint32_t mode = (uint32_t)r->x[0];
@@ -10531,7 +9488,7 @@ static void draw_(CmdRec *r, bool indexed) {
     // Map zoom blur off: on a zoom the map's terrain capture (2250x1080) fades the old level's tiles out and the new
     // level's in (fs 10e88719ecc264ca, alpha-blended), over the coarsest level magnified many times: the blur seen in
     // the zoom. Those tiles are drawn opaque instead (colour only; the capture's alpha is left as it is).
-    if (!g_settings.map_zoom_blur && g_cur_fs_hash == UINT64_C(0x10e88719ecc264ca) && st.rt.color[0] &&
+    if (!zoom_blur && g_cur_fs_hash == UINT64_C(0x10e88719ecc264ca) && st.rt.color[0] &&
         st.rt.color[0]->target == 1 && st.rt.color[0]->width == 2250 && st.rt.color[0]->height == 1080) {
         k.s.blend_on &= (uint8_t)~1u;
         k.s.write_mask[0] &= 0x7;
@@ -10566,8 +9523,8 @@ static void draw_(CmdRec *r, bool indexed) {
             pipe_tab[pslot].pipe = pp;
             pipe_n++;
             bool must = one_shot_target() || draw_must_happen();
-            VkPipeline ready = sync_shaders() ? VK_NULL_HANDLE : warm_ready(pr->vi, pr->fi, &k.s);
-            if (ready) { pp->pipe = ready; atomic_store(&pp->state, 1); atomic_fetch_add(&stat_warm, 1); }
+            WarmPipe *ready = sync_shaders() ? NULL : warm_ready(pr->vi, pr->fi, &k.s);
+            if (ready) { pp->w = ready; pp->pipe = ready->pipe; atomic_store(&pp->state, 1); atomic_fetch_add(&stat_warm, 1); }
             else if (sync_shaders() || !link_now(pp, must)) run_job(build_pipeline, pp);  // (asynchronous: a link alone is done here)
         }
         dmemo.pipe.k = k;
@@ -10583,7 +9540,8 @@ have_pipe:
     }
     if (no_dyn_cache) vk_dyn_forget();
     dyn_check();
-    if (!DYN_SAME(pipe, pp->pipe)) rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pp->pipe);
+    VkPipeline gp = pipe_current(pp);
+    if (!DYN_SAME(pipe, gp)) rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, gp);
     uint64_t prof_td_ = profd ? SDL_GetTicksNS() : 0;
     if (profd) prof_key += prof_td_ - prof_tk_;
     ProfZone pz2 = PZ_NOW();
@@ -10828,17 +9786,30 @@ have_pipe:
         int i = g_cur_fs_hash == logged[0] ? -1 : !logged[0] ? 0 : g_cur_fs_hash == logged[1] ? -1 : !logged[1] ? 1 : -1;
         if (i >= 0) LOG("[fxaa] the game's FXAA off (fs hash %016llx)\n", (unsigned long long)(logged[i] = g_cur_fs_hash));
     }
+    int ndyn0 = ndyn;  // (the vertex set's dynamic offsets come first)
     VkDescriptorSet fset = stage_set_reuse(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, fii, dyn, &ndyn);
     drw.sdw_fix.s = 0, drw.up_fix.sx = 0, drw.fxaa_off = false;
     if (profd) prof_sets += SDL_GetTicksNS() - prof_t1_;
     PZ_SPAN("exec/draw/sets", pz6, PZ_NOW());
     VkDescriptorSet sets[2] = {vset, fset};
     if (ndyn > 32) ndyn = 32;
-    if (dc.layout != pr->layout || dc.sets[0] != vset || dc.sets[1] != fset || dc.ndyn != (uint32_t)ndyn ||
+    if (ndyn0 > ndyn) ndyn0 = ndyn;
+    if (OPT_ON(SET_BIND_ONE) && dc.layout == pr->layout && dc.ndyn == (uint32_t)ndyn && dc.ndyn0 == (uint32_t)ndyn0) {
+        // (the same layout, so the set not bound again stays bound: only the stage whose set or offsets changed)
+        bool s0 = dc.sets[0] != vset || memcmp(dc.dyn, dyn, (size_t)ndyn0 * 4);
+        bool s1 = dc.sets[1] != fset || memcmp(dc.dyn + ndyn0, dyn + ndyn0, (size_t)(ndyn - ndyn0) * 4);
+        if (s0 || s1) {
+            if (s0 && s1) rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 0, 2, sets, (uint32_t)ndyn, dyn);
+            else if (s0) rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 0, 1, &sets[0], (uint32_t)ndyn0, dyn);
+            else rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 1, 1, &sets[1], (uint32_t)(ndyn - ndyn0), dyn + ndyn0);
+            dc.sets[0] = vset; dc.sets[1] = fset;
+            memcpy(dc.dyn, dyn, (size_t)ndyn * 4);
+        }
+    } else if (dc.layout != pr->layout || dc.sets[0] != vset || dc.sets[1] != fset || dc.ndyn != (uint32_t)ndyn ||
         memcmp(dc.dyn, dyn, (size_t)ndyn * 4)) {
         rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 0, 2, sets, (uint32_t)ndyn, dyn);
         dc.layout = pr->layout; dc.sets[0] = vset; dc.sets[1] = fset;
-        dc.ndyn = (uint32_t)ndyn;
+        dc.ndyn = (uint32_t)ndyn; dc.ndyn0 = (uint32_t)ndyn0;
         memcpy(dc.dyn, dyn, (size_t)ndyn * 4);
     }
     if (mvec_draw) rec_CmdPushConstantsMvec(cb, pr->layout, mvec_seq);
@@ -10925,9 +9896,17 @@ have_pipe:
             if (base_vertex > 0) max_index += (uint32_t)base_vertex;
         }
     }
-    if (use_index && (dc.ibuf != ib.buf || dc.ioff != ib.off || dc.itype != (uint32_t)itype_vk)) {
-        rec_CmdBindIndexBuffer(cb, ib.buf, ib.off, itype_vk);
-        dc.ibuf = ib.buf; dc.ioff = ib.off; dc.itype = itype_vk;
+    uint32_t first_index = 0;
+    if (use_index) {
+        // (opt ib_first_index) the buffer bound at offset 0 and the draw's place in it as its first index: one bind
+        // for every mesh in the heap's buffer, where its offset differed from mesh to mesh
+        uint32_t isz = itype_vk == VK_INDEX_TYPE_UINT16 ? 2 : 4;
+        VkDeviceSize boff = ib.off;
+        if (OPT_ON(IB_FIRST_INDEX) && ib.off % isz == 0 && ib.off / isz + icount <= 0x7FFFFFFFu) first_index = (uint32_t)(ib.off / isz), boff = 0;
+        if (dc.ibuf != ib.buf || dc.ioff != boff || dc.itype != (uint32_t)itype_vk) {
+            rec_CmdBindIndexBuffer(cb, ib.buf, boff, itype_vk);
+            dc.ibuf = ib.buf; dc.ioff = boff; dc.itype = itype_vk;
+        }
     }
     if (profd) {
         uint64_t now = SDL_GetTicksNS();
@@ -10936,6 +9915,9 @@ have_pipe:
     }
 
     // ---- vertex streams: the range this draw can read, copied once per submission
+    // (opt vb_one_call: the streams that change are bound after the loop, a run of consecutive ones in one call. Beta 1's
+    // batched vertex binds are the same: their arrays and loop, behind this switch, so 0 still binds one at a time)
+    bool vb_one = OPT_ON(VB_ONE_CALL);
     VkBuffer vbufs[17];
     VkDeviceSize voffs[17];
     uint32_t vdirty = 0;
@@ -10953,7 +9935,8 @@ have_pipe:
                 if (profd) prof_vertex_direct++;
                 race_probe_note(v.addr, v.size, false);
                 if (dc.vbuf[s] != dbuf || dc.voff[s] != doff) {
-                    vbufs[s] = dbuf; voffs[s] = doff;
+                    if (vb_one) vbufs[s] = dbuf, voffs[s] = doff;
+                    else rec_CmdBindVertexBuffers(cb, (uint32_t)s, 1, &dbuf, &doff);
                     dc.vbuf[s] = dbuf; dc.voff[s] = doff;
                     vdirty |= 1u << s;
                 }
@@ -10979,12 +9962,13 @@ have_pipe:
         }
         VkDeviceSize off = sp.off;
         if (dc.vbuf[s] != sp.buf || dc.voff[s] != off) {
-            vbufs[s] = sp.buf; voffs[s] = off;
+            if (vb_one) vbufs[s] = sp.buf, voffs[s] = off;
+            else rec_CmdBindVertexBuffers(cb, (uint32_t)s, 1, &sp.buf, &off);
             dc.vbuf[s] = sp.buf; dc.voff[s] = off;
             vdirty |= 1u << s;
         }
     }
-    while (vdirty) {
+    while (vb_one && vdirty) {
         int first = __builtin_ctz(vdirty), end = first;
         while ((vdirty >> end) & 1u) end++;
         uint32_t run = (uint32_t)(end - first);
@@ -11011,7 +9995,7 @@ have_pipe:
     }
     if (use_index ? icount : count) hdr_record_draw(pr);
     if (!use_index) rec_CmdDraw(cb, count, inst, first, base_inst);
-    else rec_CmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst);
+    else rec_CmdDrawIndexed(cb, icount, inst, first_index, base_vertex, base_inst);
     if (oq >= 0) rec_CmdEndQuery(cb, oq_pool, (uint32_t)oq);
     stat_draws++;
     draws_total++;
@@ -11034,6 +10018,7 @@ have_pipe:
             snprintf(gp_label[gp_n - 1] + l, sizeof gp_label[0] - l, ", first fs %016llx", (unsigned long long)g_cur_fs_hash);
         }
         gp_draws[gp_n - 1]++;
+        gpd_stamp(cb, g_cur_fs_hash, st.program ? st.program->stages[0].code_addr : 0);
     }
     {   // (the profiler) a draw in the GPU row now open
         GpSub *g = &gp_sub[cur_sub];
@@ -11348,8 +10333,8 @@ static VkPipelineLayout post_layout;
 static VkDescriptorSetLayout post_set_layout;
 
 static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
-    static struct { const char *fs; VkFormat f; VkPipeline p; } cache[16];
-    for (int i = 0; i < 16; i++) if (cache[i].p && cache[i].fs == fs && cache[i].f == fmt) return cache[i].p;
+    static struct { const char *fs; VkFormat f; VkPipeline p; } cache[32];
+    for (int i = 0; i < 32; i++) if (cache[i].p && cache[i].fs == fs && cache[i].f == fmt) return cache[i].p;
     if (!post_layout) {
         VkDescriptorSetLayoutBinding b[3];
         for (uint32_t i = 0; i < 3; i++)
@@ -11388,30 +10373,140 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = post_layout};
     VkPipeline p;
     VK_CHECK(vk_create_graphics_pipelines(g_vk.pcache, 1, &pi, &p));
-    for (int i = 0; i < 16; i++) if (!cache[i].p) { cache[i].fs = fs; cache[i].f = fmt; cache[i].p = p; break; }
+    for (int i = 0; i < 32; i++) if (!cache[i].p) { cache[i].fs = fs; cache[i].f = fmt; cache[i].p = p; break; }
     return p;
 }
 
 // Post image `i` at w x h in format f (kept until the size or format changes). 0, 1: SMAA edges / weights, 2: SMAA
-// output, 3, 4: FSR EASU / RCAS of the presented image; 5, 6: FSR EASU / RCAS of the 3D scene, 7: its CAS
+// output, 3, 4: FSR EASU / RCAS of the presented image; 5, 6: FSR EASU / RCAS of the 3D scene (5 also the scene
+// brought down to the window's size, Render scale over 100%), 7: its CAS
 // sharpening (scene_post), 32: its colour grading, 33: the map background before cursor UI, 34: its DLSS output,
-// 35: DLSS's motion vectors (dlss_scene).
-enum { POST_IMAGES = 36 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
-                            //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa)
+// 35: DLSS's motion vectors (dlss_scene); Mirrored world's flipped copies: 38 the scene's (scene_post), 41 the world
+// map's, 42 the minimap's (map_mirror_image), 39 / 40 the map zoom blur's and frame generation's (map_blur_mirror,
+// vk_fg_generate), 43 / 44 the pause menu without and with Link (pause_link_mirror), 45 a face of the surroundings cube
+// (env_cube_thin; 46 / 47 its blur, 48-53 each face's blur so far).
+enum { POST_IMAGES = 54 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
+                            //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa; 36-37 GTAO)
 static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
 static TexBackend *post_image(int i, uint32_t w, uint32_t h, VkFormat f) { return post_image_ex(i, w, h, f, 0); }
+// Gameplay > Mirrored world: whether a mirrored blit can read and write image `b` (one sample, colour, a format the
+// GPU blits from and to)
+static bool mirror_blit_ok(const TexBackend *b) {
+    if (!b || !b->image || b->samples != 1 || b->aspect != VK_IMAGE_ASPECT_COLOR_BIT) return false;
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
+    VkFormatFeatureFlags blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    return (fp.optimalTilingFeatures & blit) == blit;
+}
+// ... and that blit: all of `src` onto all of `dst`, left and right swapped (both in the general layout, outside a pass)
+static void mirror_blit(VkCommandBuffer cb, const TexBackend *src, const TexBackend *dst) {
+    vk_full_barrier(cb);
+    int32_t sw = (int32_t)src->width, sh = (int32_t)src->height, dw = (int32_t)dst->width, dh = (int32_t)dst->height;
+    VkImageBlit flip = {
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .srcOffsets = {{sw, 0, 0}, {0, sh, 1}},  // (x reversed: the blit mirrors)
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .dstOffsets = {{0, 0, 0}, {dw, dh, 1}}
+    };
+    rec_CmdBlitImage(cb, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &flip, VK_FILTER_NEAREST);
+    vk_full_barrier(cb);
+}
+// Image `b` flipped left to right in place, through post image `slot` (the mirrored blit there, copied back): about
+// its centre, where the map's 16:9 layout is centred at every window shape (the minimap's capture: where Link is).
+// False: left as it was.
+static bool map_mirror_image(TexBackend *b, int slot) {
+    if (!mirror_blit_ok(b)) return false;
+    vk_end_pass();
+    TexBackend *m = post_image_ex(slot, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    if (!m) return false;
+    VkCommandBuffer cb = vk_cmd();
+    mirror_blit(cb, b, m);
+    VkImageCopy back = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                        .extent = {b->width, b->height, 1}};
+    rec_CmdCopyImage(cb, m->image, VK_IMAGE_LAYOUT_GENERAL, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &back);
+    vk_full_barrier(cb);
+    vk_dyn_forget();
+    return true;
+}
+
+// Gameplay > Mirrored world, the pause menu: Link's model there is a scene of its own (G-buffer, light, bloom) over a copy
+// of the menu's background, put back into the final image by one full-screen draw (with the scene's depth bound) before
+// any of the menu's panes. The background is the world's last picture, flipped already, and the panes aren't flipped, so
+// only he is: the image is kept before that draw, and at the next one he is drawn again over it, flipped about the
+// image's middle (pause_link.frag): the game was made to draw him as far to the other side (rt_persp_offset), so he lands
+// in his own place on every window, with nothing of what he holds missing. That draw is told by both images' format (the
+// scene's own full-screen passes use others). Not a scene_composite: its source is not at the scene's resolution.
+static void pause_link_copy(VkCommandBuffer cb, const TexBackend *from, const TexBackend *to) {
+    VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                     .extent = {from->width, from->height, 1}};
+    vk_full_barrier(cb);
+    rec_CmdCopyImage(cb, from->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    vk_full_barrier(cb);
+}
+static void post_pass(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, TexBackend *dst, const float pc[8],
+                      bool clear);
+static void pause_link_mirror(Prog *pr, CmdRec *r) {
+    static uint64_t frame = UINT64_MAX;  // (the frame the background was kept in, the model's draw just made)
+    static TexBackend *image, *depth;
+    if (frame != UINT64_MAX) {
+        bool now = frame == renderer_present_count();
+        frame = UINT64_MAX;
+        TexBackend *bg = now ? post_image_ex(43, image->width, image->height, image->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT) : NULL;
+        TexBackend *all = bg ? post_image_ex(44, image->width, image->height, image->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT) : NULL;
+        if (all) {
+            vk_end_pass();
+            VkCommandBuffer cb = vk_cmd();
+            pause_link_copy(cb, image, all);
+            static const VkComponentMapping id = {0};
+            VkImageView src[3] = {post_view(all), post_view(bg),
+                                  vk_image_view(depth, VK_IMAGE_VIEW_TYPE_2D, depth->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT)};
+            const float pc[8] = {0, 0, 0, 0, (float)image->width, (float)image->height, 0, 0};
+            post_pass(cb, "pause_link.frag", src, 3, image, pc, false);
+            vk_full_barrier(cb);
+            vk_dyn_forget();
+            st.rt_dirty = true;
+        }
+    }
+    if (!rt_mirror() || !rt_pause_link_flipped() || r->x[2] > 6 || st.rt.ncolor != 1 || !st.rt.depth) return;
+    NvnTexture *rt = st.rt.color[0];
+    if (!rt || rt->target != 1 || rt->width != 1920 || rt->height != 1080 || rt->format != 0x3d || vk_texture_scale_group(rt) != RS_OUT ||
+        st.viewport[0][2] < 1920 || pr->fi->ntex != 1) return;
+    NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
+    if (!t || t == rt || t->addr == rt->addr || t->width != 1920 || t->height != 1080 || t->format != 0x3d) return;
+    TexBackend *b = vk_tex(rt, true), *d = vk_tex(st.rt.depth, true);
+    if (!b || !b->image || b->samples != 1 || !d || !d->image || d->samples != 1 || !(d->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) return;
+    vk_end_pass();
+    TexBackend *bg = post_image_ex(43, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    if (!bg) return;
+    pause_link_copy(vk_cmd(), b, bg);
+    st.rt_dirty = true;
+    image = b, depth = d, frame = renderer_present_count();
+}
+
 // Keep the map's decorative refraction separate from its interactive UI.
 // The 830x160 caption capture precedes the cursor's arrows and text. At that
 // point the main target still contains only the map and its world markers.
-static void map_background_before_cursor(void) {
+// Gameplay > Mirrored world: AppMap's terrain quad (terrain: fs c94630386244616e
+// drawing the 2250x1080 picture) is the first thing on the main target. At the
+// next draw, before any icon, label or the cursor, the target is flipped so the
+// terrain matches the mirrored world; what is drawn over it stays unflipped (its
+// markers moved to their mirrored places instead: hud_patch, HUD_MAP), and the
+// caption capture below already sees the flipped map.
+static void map_background_before_cursor(bool terrain) {
     uint64_t frame = renderer_present_count();
     if (!g_site.pause_state || LD32(g_site.pause_state) != 2) {
         map_background_target = NULL; map_background_main_frame = map_background_frame = UINT64_MAX;
+        map_mirror_target = NULL; map_mirror_frame = map_mirrored_frame = UINT64_MAX;
         return;
+    }
+    if (!terrain && map_mirror_frame == frame) {
+        map_mirror_frame = UINT64_MAX;  // (tried once: later draws are over the terrain)
+        if (map_mirror_image(map_mirror_target->backend, 41)) map_mirrored_frame = frame;
     }
     NvnTexture *rt = st.rt.ncolor == 1 ? st.rt.color[0] : NULL;
     if (!rt) return;
     if (rt->width == 1920 && rt->height == 1080 && rt->backend) {
+        if (terrain && rt_mirror()) { map_mirror_target = rt; map_mirror_frame = frame; }
         map_background_target = rt; map_background_main_frame = frame; return;
     }
     if (rt->width != 830 || rt->height != 160 || !map_background_target ||
@@ -11506,39 +10601,44 @@ static VkImageView smaa_lut(int i) {
 
 // One post pass (outside the window image's rendering): srcs (bindings 0..n-1) -> dst, fragment shader `fs`.
 // clear: start from zero (SMAA's edge pass only writes edge pixels; its weights / output read them).
-static void post_pass_pc(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, TexBackend *dst, const float *pc,
-                         uint32_t pc_bytes, bool clear) {
-    VkPipeline pipe = post_pipeline(fs, dst->format);  // (before the rendering begins: created inside it, the NVIDIA driver crashed)
+// (into view `dv`, w x h in format f: post_pass_pc's, for a view other than the image's first layer and level)
+static void post_pass_view(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, VkImageView dv, VkFormat f,
+                           uint32_t w, uint32_t h, const float *pc, uint32_t pc_bytes, bool clear) {
+    VkPipeline pipe = post_pipeline(fs, f);  // (before the rendering begins: created inside it, the NVIDIA driver crashed)
     vk_full_barrier(cb);
-    gp_mark(cb, "post %s %ux%u", fs, dst->width, dst->height);
-    ck_mark(cb, fs, dst->width, dst->height, 0, 0, 0, 0);
-    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(dst),
+    gp_mark(cb, "post %s %ux%u", fs, w, h);
+    ck_mark(cb, fs, w, h, 0, 0, 0, 0);
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dv,
                                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
                                     .loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                                     .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
-    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {dst->width, dst->height}},
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}},
                           .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
     rec_CmdBeginRendering(cb, &ri);
     VkDescriptorSet ds = vk_alloc_set(post_set_layout);
     VkDescriptorImageInfo ii[3];
-    VkWriteDescriptorSet w[3];
+    VkWriteDescriptorSet wr[3];
     for (int i = 0; i < n; i++) {
         ii[i] = (VkDescriptorImageInfo){vk_default_sampler(true), srcs[i], VK_IMAGE_LAYOUT_GENERAL};
-        w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = (uint32_t)i,
-                                      .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                      .pImageInfo = &ii[i]};
+        wr[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = (uint32_t)i,
+                                       .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                       .pImageInfo = &ii[i]};
     }
-    rec_UpdateDescriptorSets((uint32_t)n, w);
+    rec_UpdateDescriptorSets((uint32_t)n, wr);
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     vk_dyn_forget();
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, post_layout, 0, 1, &ds, 0, NULL);
-    VkViewport vp = {0, 0, (float)dst->width, (float)dst->height, 0, 1};
-    VkRect2D sc = {{0, 0}, {dst->width, dst->height}};
+    VkViewport vp = {0, 0, (float)w, (float)h, 0, 1};
+    VkRect2D sc = {{0, 0}, {w, h}};
     rec_CmdSetViewport(cb, 0, 1, &vp);
     rec_CmdSetScissor(cb, 0, 1, &sc);
     rec_CmdPushConstants(cb, post_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, pc_bytes, pc);
     rec_CmdDraw(cb, 3, 1, 0, 0);
     rec_CmdEndRendering(cb);
+}
+static void post_pass_pc(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, TexBackend *dst, const float *pc,
+                         uint32_t pc_bytes, bool clear) {
+    post_pass_view(cb, fs, srcs, n, post_view(dst), dst->format, dst->width, dst->height, pc, pc_bytes, clear);
 }
 
 static void post_pass(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, TexBackend *dst, const float pc[8],
@@ -11891,8 +10991,20 @@ static void hdr_make_tonemap_prog(Prog *pr) {
 static bool mvec_scene_view(Prog *pr, CmdRec *r, NvnTexture **taa_t, TexBackend **taa);
 static TexBackend *fsr3_scene(VkCommandBuffer cb, TexBackend *b, uint32_t ow, uint32_t oh);
 
+static float fg_ysign(void);
+static bool invert4(const double *m, double *o);
+static int cam_best(uint32_t w, uint32_t h);
+static bool scene_camera_and_depth(uint32_t w, uint32_t h, TexBackend **out_db, float inv_proj[16], float *out_near,
+                                   float *out_far);
+
+static _Atomic int xess_failed;  // (xess_run: XeSS is not used again this run)
+
 static void scene_post(Prog *pr, CmdRec *r) {
     scene_up.t = NULL;
+    if (g_settings.upscaler == UPSCALE_XESS && atomic_load(&xess_failed)) {
+        g_settings.upscaler = upscaler_available(UPSCALE_FSR3) ? UPSCALE_FSR3 : UPSCALE_FSR1;
+        LOG("[xess] failed: FSR %s instead\n", g_settings.upscaler == UPSCALE_FSR3 ? "3" : "1");
+    }
     NvnTexture *taa_t = NULL;
     TexBackend *taa = NULL;  // (TAA's output for the scene taa_t: what FSR 1 and CAS start from)
     if (mvec_enabled() && mvec_scene_view(pr, r, &taa_t, &taa)) return;
@@ -11900,6 +11012,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
     if (fsr_on < 0) fsr_on = getenv("SAVAGEWIND_SCENE_FSR") ? atoi(getenv("SAVAGEWIND_SCENE_FSR")) : 1;
     if (cas_on < 0) cas_on = getenv("SAVAGEWIND_SCENE_CAS") ? atoi(getenv("SAVAGEWIND_SCENE_CAS")) : 1;
     bool dlss = dlss_wanted();
+    bool ao = g_settings.finer_ao;
     bool fsr = fsr_on && g_settings.upscaler == UPSCALE_FSR1, cas = cas_on && g_settings.sharpening > 0;
     // (once a frame: this runs for every draw, and only the scene's composite uses it)
     static uint64_t grade_frame = ~0ull;
@@ -11910,10 +11023,13 @@ static void scene_post(Prog *pr, CmdRec *r) {
         grade_frame = renderer_present_count();
         grade = grade_wanted(&lut, gpc);
     }
+    bool mirror = rt_mirror();
     bool fsr3 = fsr_on && rt_fsr3() && mvec_enabled();  // (FSR 3 / 4: their own sharpening, RCAS, in place of CAS)
     bool xess = fsr_on && rt_xess() && mvec_enabled();  // (XeSS: the same inputs, its own anti-aliasing)
     if (!fsr3 && !xess && !dlss) rt_jitter_set_phases(8);  // (theirs: set by fsr3_scene, dlss_scene)
-    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade) return;
+    // (Render scale over 100%: the scene larger than its place in the final image, brought down to it below)
+    bool big = OPT_ON(SCENE_AREA_DOWN) && render_scale_now() > RSCALE_100;
+    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao && !mirror && !big) return;
     NvnTexture *t = scene_composite(pr, r), *rt = st.rt.ncolor ? st.rt.color[0] : NULL;
     if (!t) return;
     const float *vp = st.viewport[0];
@@ -11927,6 +11043,17 @@ static void scene_post(Prog *pr, CmdRec *r) {
         // (else at its size in the window already; FSR 3: FSR 1 for a frame it can't do, its first)
         bool smaller = ow > b->width + 1 || oh > b->height + 1;
         bool up = (fsr || fsr3 || xess) && smaller;
+        // Render scale over 100% (supersampling): the game's composite took the larger scene down to the window with
+        // one bilinear tap per pixel, and at 125% and 150% that weighs the scene's pixels unevenly (at 125% two rows
+        // and columns in five count a sixth more than the other three, at 150% one in three a third less), and a lone
+        // bright pixel lands whole in one window pixel or spread over four: far detail smaller than a pixel - a tower's
+        // glowing markings and lattice - pulsed and flickered as it moved across them (#1720), the very thing
+        // supersampling should take away. The scene is averaged over each window pixel's area instead (area_down.frag),
+        // each of its pixels counting by how much of it lies there, and the composite samples that at 1:1. Exactly 2x
+        // (200%) the tap is a 2x2 average already: left to it. OPT SCENE_AREA_DOWN off: the composite's bilinear tap
+        // again.
+        bool down = big && !up && b->width >= ow && b->height >= oh && (b->width > ow + 1 || b->height > oh + 1) &&
+                    !(b->width == 2 * ow && b->height == 2 * oh);
         // (DLSS also at the window's size: DLAA, its anti-aliasing at 1x (Native, or Dynamic at full size); not on a
         //  scene larger than the window - Render scale over 100% - which NGX can't take: the game's composite then)
         dlss = dlss && b->width <= ow && b->height <= oh;
@@ -11935,7 +11062,10 @@ static void scene_post(Prog *pr, CmdRec *r) {
         static const char *bias_env = (const char *)1;  // (testing) SAVAGEWIND_MIP_BIAS=<levels>: in place of that
         if (bias_env == (const char *)1) bias_env = getenv("SAVAGEWIND_MIP_BIAS");
         if (bias_env && (taa || fsr3 || xess || dlss)) scene_mip_bias = (float)atof(bias_env);
-        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade) return;
+        TexBackend *ao_db = NULL;
+        float ao_inv_proj[16], ao_near = 0, ao_far = 0;
+        bool ao_ok = ao && scene_camera_and_depth(b->width, b->height, &ao_db, ao_inv_proj, &ao_near, &ao_far);
+        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok && !mirror && !down) return;
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return;
@@ -11945,6 +11075,23 @@ static void scene_post(Prog *pr, CmdRec *r) {
         VkImageView src = taa ? post_view(taa) : vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, b->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
         uint32_t w = b->width, h = b->height;
         TexBackend *out = taa, *in = b;
+        if (ao_ok) {
+            TexBackend *ao_raw = post_image(36, w, h, VK_FORMAT_R8_UNORM);
+            TexBackend *ao_out = post_image(37, w, h, b->format);
+            VkImageView dv = vk_image_view(ao_db, VK_IMAGE_VIEW_TYPE_2D, ao_db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
+            float gpc_ao[24];
+            memcpy(gpc_ao, ao_inv_proj, 64);
+            gpc_ao[16] = (float)w; gpc_ao[17] = (float)h;
+            gpc_ao[18] = fg_ysign(); gpc_ao[19] = nvn_depth_mode() == 0 ? 1.0f : 0.0f;
+            gpc_ao[20] = ao_near; gpc_ao[21] = ao_far; gpc_ao[22] = 0.85f; gpc_ao[23] = 0.85f;
+            gp_mark(cb, "GTAO");
+            post_pass_pc(cb, "gtao.frag", &dv, 1, ao_raw, gpc_ao, sizeof gpc_ao, false);
+            VkImageView ai[3] = {src, post_view(ao_raw), dv};
+            float apc[8] = {(float)w, (float)h, 0, 0, 0.85f, 120.0f, 0, 0};
+            post_pass_pc(cb, "gtao_apply.frag", ai, 3, ao_out, apc, sizeof apc, false);
+            src = post_view(ao_out);
+            out = in = ao_out;
+        }
         if (grade) {
             TexBackend *g = post_image(32, w, h, b->format);
             VkImageView gi[3] = {src, lut};
@@ -11958,8 +11105,8 @@ static void scene_post(Prog *pr, CmdRec *r) {
             src = post_view(f3);
             out = f3;
             w = ow; h = oh;
-            up = cas = false;
-        } else if (!up && !dlss && !cas && !taa && !grade) {
+            up = cas = down = false;
+        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok && !mirror && !down) {
             // (xess is not in this test: when it is the mode in use, frs3_scene returning nothing means the frame had
             // no motion vectors yet - the first one after switching to it - and the game's own composite is drawn
             // instead. Leaving the function here with no output image set crashed on the next draw that sampled the
@@ -11989,21 +11136,52 @@ static void scene_post(Prog *pr, CmdRec *r) {
             float pe[8] = {iw / ow, ih / oh, 0.5f * iw / ow - 0.5f, 0.5f * ih / oh - 0.5f, iw, ih, g2};
             VkImageView in[3] = {src};
             post_pass(cb, "easu.frag", in, 1, e, pe, false);
-            float pr_[8] = {exp2f(-0.2f), 0, 0, 0, (float)ow, (float)oh, g2};  // (sharpness 0.2 stops: AMD's default)
+            // (sharpness in stops: AMD's default 0.2. With Sharpening on, a CAS pass followed at the full size, a
+            // second sharpener over this one (0.18 ms of the Steam Deck's GPU a frame): the setting goes into RCAS
+            // instead, from 0.2 stops at 0 down to 0 stops, its sharpest, at 10, and no CAS pass follows.
+            // OPT FSR1_ONE_SHARPEN off: both passes, as before)
+            bool one = cas && OPT_ON(FSR1_ONE_SHARPEN);
+            float stops = one ? 0.2f * (1.0f - g_settings.sharpening / 10.0f) : 0.2f;
+            float pr_[8] = {exp2f(-stops), 0, 0, 0, (float)ow, (float)oh, g2};
             VkImageView ri[3] = {post_view(e)};
             post_pass(cb, "rcas.frag", ri, 1, o, pr_, false);
             src = post_view(o);
             out = o;
             w = ow; h = oh;
+            if (one) cas = false;
         }
         if (cas) {  // (after TAA: RCAS, as FSR 3 sharpens, its noise term keeping the residual flicker from being
-                    //  pushed up the way CAS did; its strength FSR 3's: 2 - 2 x sharpness stops)
+                    //  pushed up the way CAS did; its strength FSR 3's: 2 - 2 x sharpness stops. Without TAA: CAS
+                    //  with that noise measure, so far detail the camera can't resolve doesn't turn into flickering
+                    //  dots, #1720. OPT CAS_NOISE off: CAS as before)
             TexBackend *c = post_image(7, w, h, b->format);
             float sh = g_settings.sharpening / 10.0f;
-            float pc[8] = {taa ? exp2f(-(2.0f - 2.0f * sh)) : sh, 0, 0, 0, (float)w, (float)h};
+            float pc[8] = {taa ? exp2f(-(2.0f - 2.0f * sh)) : sh, OPT_ON(CAS_NOISE) ? 1.0f : 0.0f, 0, 0, (float)w, (float)h};
             VkImageView ci[3] = {src};
             post_pass(cb, taa ? "rcas.frag" : "cas.frag", ci, 1, c, pc, false);
             out = c;
+        }
+        if (down) {  // (last before the mirror: TAA, colour grading and sharpening keep working at the scene's size)
+            gp_mark(cb, "scene area down");
+            TexBackend *d = post_image(5, ow, oh, b->format);
+            float pd[8] = {(float)w / (float)ow, (float)h / (float)oh, 0, 0, (float)w, (float)h};
+            VkImageView di[3] = {cas ? post_view(out) : src};
+            post_pass(cb, "area_down.frag", di, 1, d, pd, false);
+            out = d;
+            w = ow; h = oh;
+        }
+        // Mirrored world: the finished scene flipped left to right, a mirrored blit into post image 38. Last, so that
+        // TAA, DLSS, FSR 3 / 4 and XeSS take the game's unflipped scene with its unflipped depth and motion vectors and
+        // keep their history as it is (the game's target and the upscalers' outputs left as they are). A format the GPU
+        // can't blit: the scene unflipped, this frame.
+        if (mirror) {
+            TexBackend *from = out ? out : in;
+            TexBackend *m = post_image_ex(38, w, h, from->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            if (m && mirror_blit_ok(from) && mirror_blit_ok(m)) {
+                gp_mark(cb, "mirrored world");
+                mirror_blit(cb, from, m);
+                out = m;
+            }
         }
         vk_full_barrier(cb);
         {   // (debug) SAVAGEWIND_SCENE_POST_DUMP=<frame> (counted as SAVAGEWIND_SHOT_AT): that frame's scene, its EASU
@@ -12030,11 +11208,14 @@ static void scene_post(Prog *pr, CmdRec *r) {
         static uint32_t lw, lh, low, loh;
         static int lcas = -1, lgrade = -1;
         static bool ltaa, lf3;
+        static int lups = -1;  // (FSR 3, FSR 4 and XeSS all go through f3: a switch between them at one size is logged too, #1610)
+        int ups = f3 ? (int)g_settings.upscaler : -1;
         if (b->width != lw || b->height != lh || w != low || h != loh || g_settings.sharpening != lcas || !!taa != ltaa ||
-            !!f3 != lf3 || grade != lgrade)
+            !!f3 != lf3 || grade != lgrade || ups != lups)
             LOG("[post] scene %ux%u%s%s%s%s -> %ux%u%s (format %d)\n", b->width, b->height, grade ? " graded" : "",
-                taa ? " taa" : "", dlss ? " dlss" : up ? " fsr1" : "", f3 ? " fsr3" : "", w, h, cas ? taa ? " rcas" : " cas" : "", b->format);
-        lw = b->width; lh = b->height; low = w; loh = h; lcas = g_settings.sharpening; ltaa = !!taa; lf3 = !!f3; lgrade = grade;
+                taa ? " taa" : "", dlss ? " dlss" : up ? " fsr1" : down ? " area" : "",
+                !f3 ? "" : ups == UPSCALE_FSR4 ? " fsr4" : ups == UPSCALE_XESS ? " xess" : " fsr3", w, h, cas ? taa ? " rcas" : " cas" : "", b->format);
+        lw = b->width; lh = b->height; low = w; loh = h; lcas = g_settings.sharpening; ltaa = !!taa; lf3 = !!f3; lgrade = grade; lups = ups;
         return;
     }
 }
@@ -12076,7 +11257,8 @@ static struct {
 // Its own images (with storage use, which post_image's lack): 0 the HUD-less copy, 1 motion vectors, 2..4 the
 // interpolated frames (DLSS's multi frame generation: up to 3)
 static TexBackend *fg_image(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage) {
-    static TexBackend img[5];
+    static TexBackend img[7];  // (0 the HUD-less copy, 1 the camera's motion vectors, 2-4 the generated frames, 5 / 6 the
+                               //  final and HUD-less images unflipped with Mirrored world: vk_fg_generate)
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h || d->format != f)) {
         vk_views_forget(d);
@@ -12130,8 +11312,15 @@ static void fg_before_draw(void) {
 }
 
 static void fg_draw(Prog *pr, CmdRec *r) {
-    if (!g_fg_want && !dlss_wanted() && !rt_xess()) return;  // (DLSS's and XeSS's camera vectors: dlss_scene and
+    if (!g_fg_want && !dlss_wanted() && !rt_xess() && !g_settings.finer_ao) return;  // (DLSS's and XeSS's camera vectors: dlss_scene and
                                                              //  fsr3_scene's XeSS branch make them the same way)
+    uint64_t fnow = renderer_present_count();
+    if (fg.frame_id != fnow) {
+        fg.frame_id = fnow;
+        fg.ncand = 0;
+        fg.hudless_ok = fg.copy_pending = false;
+        fg.out_rt = fg.scene = NULL;
+    }
     if (st.rt.depth && vk_texture_scale_group(st.rt.depth) == RS_SCENE) {
         Range u = st.ubuf[0][0];
         const float *f = (const float *)(uintptr_t)u.addr;
@@ -12143,10 +11332,9 @@ static void fg_draw(Prog *pr, CmdRec *r) {
                 fg.ncand++;
                 fg.cand[i].depth = st.rt.depth, fg.cand[i].cb = u.addr, fg.cand[i].draws = 0;
                 memcpy(fg.cand[i].m, f, sizeof fg.cand[i].m);
-                // Link's position as this frame's camera saw it (uking::act::PlayerInfo +0x88, framepace.c)
-                uint64_t pinfo = g_site.player_info ? *(uint64_t *)(uintptr_t)g_site.player_info : 0;
-                fg.cand[i].has_link = pinfo != 0;
-                if (pinfo) memcpy(fg.cand[i].link, (const void *)(uintptr_t)(pinfo + 0x88), sizeof fg.cand[i].link);
+                // Link's position as this frame's camera saw it: when the game submitted the list (uking::act::PlayerInfo
+                // +0x88, objects.c nvn_exec_link). Read here it was often the next frame's, the game having moved on.
+                fg.cand[i].has_link = nvn_exec_link(fg.cand[i].link);
             }
             if (i < 4) fg.cand[i].draws++;
         }
@@ -12207,6 +11395,24 @@ static int cam_best(uint32_t w, uint32_t h) {
             best = i;
     }
     return best;
+}
+
+static bool scene_camera_and_depth(uint32_t w, uint32_t h, TexBackend **out_db, float inv_proj[16], float *out_near,
+                                   float *out_far) {
+    int best = cam_best(w, h);
+    if (best < 0) return false;
+    TexBackend *db = vk_tex(fg.cand[best].depth, true);
+    if (!db || !db->image || !(db->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || db->width != w || db->height != h) return false;
+    const float *m = fg.cand[best].m;
+    double proj[16], inv[16];
+    for (int i = 0; i < 16; i++) proj[i] = m[28 + i];
+    if (!invert4(proj, inv)) return false;
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++) inv_proj[c * 4 + r] = (float)inv[r * 4 + c];
+    *out_db = db;
+    *out_near = m[56];
+    *out_far = m[57];
+    return true;
 }
 
 // The depth image's rows: uv.y = (ndc.y * ysign + 1) / 2
@@ -12396,13 +11602,30 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
             int n = dlss ? frame_gen_mult(FG_DLSS) - 1 : 1;
             TexBackend *outs[3];
             for (int k = 0; k < n; k++)
-                outs[k] = fg_image(2 + k, b->width, b->height, unorm_of(b->format), VK_IMAGE_USAGE_STORAGE_BIT);
+                outs[k] = fg_image(2 + k, b->width, b->height, unorm_of(b->format),
+                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
             TexBackend *o = outs[0];
+            // Mirrored world: the final and HUD-less images are flipped (scene_post, after the upscalers), the scene's
+            // depth, the motion vectors and the camera aren't. Generation runs on copies of the two flipped back (fg
+            // images 5 and 6, a mirrored blit each), all of it as the game made it, and what it makes is flipped after
+            // (mirrored): no motion vector or matrix changes. A format the GPU can't blit: generated as it was.
+            TexBackend *color = b, *hudless = hl;
+            bool mirrored = false;
+            if (rt_mirror()) {
+                TexBackend *uc = fg_image(5, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                TexBackend *uh = fg_image(6, hl->width, hl->height, hl->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                if (mirror_blit_ok(b) && mirror_blit_ok(uc) && mirror_blit_ok(hl) && mirror_blit_ok(uh)) {
+                    gp_mark(cb, "frame generation: mirrored world, inputs unflipped");
+                    mirror_blit(cb, b, uc);
+                    mirror_blit(cb, hl, uh);
+                    color = uc, hudless = uh, mirrored = true;
+                }
+            }
             FgConfig cfg = {b->width, b->height, db->width, db->height, unorm_of(b->format), unorm_of(hl->format), false};
             static int dbg = -1;
             if (dbg < 0) dbg = getenv("SAVAGEWIND_FG_DEBUG_VIEW") != NULL;
-            FgFrame f = {.color = {b->image, unorm_of(b->format), b->width, b->height},
-                         .hudless = {hl->image, unorm_of(hl->format), hl->width, hl->height},
+            FgFrame f = {.color = {color->image, unorm_of(color->format), color->width, color->height},
+                         .hudless = {hudless->image, unorm_of(hudless->format), hudless->width, hudless->height},
                          .depth = {db->image, db->format, db->width, db->height},
                          .motion = {mv->image, mv->format, mv->width, mv->height},
                          .out = {o->image, o->format, o->width, o->height},
@@ -12424,10 +11647,11 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
             if (test == 2) {
                 outs[0] = hl, n = 1;
                 ok = true;
+                mirrored = false;  // (hl itself, flipped already)
             } else if (dlss) {
                 // NVIDIA DLSS Frame Generation (dlss.c): the same inputs, and the camera's matrices. NGX records into cb
                 // on the recorder thread, in its turn, as FidelityFX does below (dlss.c dlssg_run)
-                DlssgFrame d = {.color = b, .hudless = hl, .view_format = unorm_of(b->format), .depth = db, .motion = mv,
+                DlssgFrame d = {.color = color, .hudless = hudless, .view_format = unorm_of(b->format), .depth = db, .motion = mv,
                                 .out = {outs[0], outs[n > 1 ? 1 : 0], outs[n > 2 ? 2 : 0]}, .count = n,
                                 .ysign = fg_ysign(), .gl_depth = nvn_depth_mode() == 0, .near_ = f.near_, .far_ = f.far_, .fovy = f.fovy,
                                 .reset = reset};
@@ -12449,6 +11673,11 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                 ok = true;
             }
             vk_full_barrier(cb);
+            if (ok && mirrored) {  // (in place, through post image 40: the frames generated unflipped, as presented)
+                gp_mark(cb, "frame generation: mirrored world, outputs flipped");
+                for (int k = 0; k < n; k++) map_mirror_image(outs[k], 40);
+                cb = vk_cmd();
+            }
             gp_mark(cb, "frame generation: done");
             vk_dyn_forget();
             if (ok) {
@@ -12877,7 +12106,6 @@ static void fsr3_run(void *arg) {
 // xess_dispatch opens and closes the layouts of its inputs around the library's own commands; nothing it does may be
 // queued from the recorder thread itself, so it takes that path when recorder.c says so.
 typedef struct { Fsr3Dispatch d; } XessJob;
-static _Atomic int xess_failed;
 static void xess_run(void *arg) {
     XessJob *j = arg;
     if (!xess_dispatch(&j->d)) atomic_store(&xess_failed, 1);
@@ -12935,33 +12163,19 @@ static TexBackend *fsr3_scene(VkCommandBuffer cb, TexBackend *b, uint32_t ow, ui
     static int last_api = -1;  // (another upscaler: its own history, from none)
     if (api != last_api) d.reset = true;
     last_api = api;
-    bool ok = false;
     if (xess) {
-        // XeSS through the recorder thread, as FSR 3 below (the library records into cb itself). A size change runs
-        // xessVKInit, which wants the device idle: that frame waits here (a resize, not every frame), and the library's
-        // own resources are made before the scene's commands go on.
+        // XeSS through the recorder thread, as FSR 3 below (the library records into cb itself). A new size or mode runs
+        // xessVKInit there, with the frames before it waited for (xess.cpp init_for).
         gp_mark(cb, "XeSS upscaler");
-        if (atomic_load(&xess_failed)) {
-            if (fsr3_available()) {  // (XeSS's first failure: the built-in FSR 3.1 from here on, its history starting over)
-                g_settings.upscaler = UPSCALE_FSR3;
-                d.reset = true;
-                gp_mark(cb, "FSR 3 upscaler (XeSS failed)");
-                ok = fsr3_dispatch(&d);
-            }
-            return ok ? out : NULL;
-        }
         static XessJob jobs[8];  // (the recorder is never 8 frames behind: a submission a frame waits for it)
         static unsigned nj;
-        // A new output size runs xessVKInit, which the API asks for with the device idle: that frame alone waits here
-        // (the recorder drained first, so what it has of this frame is recorded). Not every frame: the cost would be
-        // the whole point of the recorder-thread dispatch, lost.
-        if (xess_output_changed(&d)) {
-            rec_drain();
-            vkDeviceWaitIdle(g_vk.dev);
-        }
         XessJob *j = &jobs[nj++ & 7];
         j->d = d;
+        j->d.color.view = post_view(b), j->d.motion.view = post_view(v), j->d.depth.view = post_view(dep);
+        j->d.reactive.view = post_view(rea), j->d.output.view = post_view(out);
+        ck_mark(cb, "XeSS", w, h, 0, 0, 0, 0);  // (a loss in its work: this mark begun, the next not, as DLSS's)
         rec_custom(xess_run, j);
+        ck_mark(cb, "after XeSS", w, h, 0, 0, 0, 0);
         last = frame;
         vk_dyn_forget();  // (XeSS's own pipelines and sets were bound)
         vk_full_barrier(cb);
@@ -12978,7 +12192,9 @@ static TexBackend *fsr3_scene(VkCommandBuffer cb, TexBackend *b, uint32_t ow, ui
     static unsigned nj;
     FsrJob *j = &jobs[nj++ & 7];
     j->d = d, j->api = api;
+    ck_mark(cb, "FSR", w, h, 0, 0, 0, 0);
     rec_custom(fsr3_run, j);
+    ck_mark(cb, "after FSR", w, h, 0, 0, 0, 0);
     gp_mark(cb, api == 4 ? "after FSR 4" : "after FSR 3");
     last = frame;
     vk_dyn_forget();  // (FSR's own pipelines and sets were bound)
@@ -13243,19 +12459,78 @@ void vk_list_stats_frame(void) {
     memset(&lsum, 0, sizeof lsum);
 }
 
+// Whether a state bind changes the state the program and pipeline keys are built from (the records hold what the
+// bind stores, so the comparison is against exactly what the keys would read). BOTW binds its blend, polygon, colour
+// and vertex layout state again for every draw, mostly to the values already bound: each such bind used to throw the
+// last draw's keys away (key_gen), and the next draw built both shader keys and the 688-byte pipeline key again and
+// hashed it.
+extern _Atomic uint32_t g_nvn_program_sets;  // (objects.c: programs whose shaders were set, ever)
+static uint32_t program_sets_seen;
+static bool bind_changes(const CmdRec *r, const void *x) {
+    switch (r->op) {
+    case CMD_BIND_PROGRAM: {
+        // (a program object given other shaders is the same pointer: any SetShaders since the last look counts as a
+        // change. They come at loads, not between draws; the object itself is not read here - a cache miss a bind)
+        uint32_t sets = atomic_load_explicit(&g_nvn_program_sets, memory_order_relaxed);
+        if (sets != program_sets_seen) { program_sets_seen = sets; return true; }
+        return (const NvnProgram *)(uintptr_t)r->x[0] != st.program;
+    }
+    case CMD_BIND_BLEND: { const uint8_t *b = x; return memcmp(st.blend[b[0] & 7], b, 8) != 0; }
+    case CMD_BIND_CHANNEL_MASK: return memcmp(&st.channel_mask, x, 4) != 0;
+    case CMD_BIND_COLOR: return memcmp(st.color_state, x, 4) != 0;
+    case CMD_BIND_MULTISAMPLE: return memcmp(st.ms, x, 0x18) != 0;
+    case CMD_BIND_POLYGON: return memcmp(st.poly, x, 4) != 0;
+    case CMD_BIND_VERTEX_ATTRIB: {
+        int n = (int)r->x[0] > 16 ? 16 : (int)r->x[0];
+        return n != st.nattrib || memcmp(st.attrib, x, (size_t)n * 4) != 0;
+    }
+    case CMD_BIND_VERTEX_STREAM: {
+        int n = (int)r->x[0] > 16 ? 16 : (int)r->x[0];
+        return n != st.nstream || memcmp(st.stream, x, (size_t)n * 8) != 0;
+    }
+    default: return true;  // (render targets, depth clamp: few, and not worth a comparison)
+    }
+}
+
+// (this backend reads every record's data through REC_DATA: nvn.h short records)
+__attribute__((constructor)) static void cmd_short_ok(void) { g_cmd_short_ok = true; }
+
 static void exec_list(uint64_t handle, int depth) {
     uint64_t p = handle;
     if (depth == 0) { tex_gen[0]++; tex_gen[1]++; }
     if (lst_on < 0) lst_on = getenv("SAVAGEWIND_VK_LIST_STATS") != NULL;
     if (lst_on) lst_begin(depth);
+    // The records were written by another core, so the first touch of each line misses the cache (a tenth of this
+    // thread's time on the Steam Deck, at the read of r->op). The four fixed prefetches below fetched lines 4 to 11
+    // records ahead, several times each, and too late across a run of binds, which are read in a few cycles each.
+    // Instead each line is asked for once, a set distance ahead: the lines this record's bytes move the window over.
+    // (OPT PREFETCH_CMDS: the distance in 64-byte lines, 0: the fixed prefetches.) A sublist is a few hundred bytes:
+    // its window is shorter, so less is fetched past its end.
+    const int pf_lines = OPT_VAL(PREFETCH_CMDS);
+    const uint64_t pf_dist = (uint64_t)(depth ? (pf_lines > 8 ? 8 : pf_lines) : pf_lines) * 64;
+    bool pf_fresh = true;
+    // The lists a list calls are the models' own, recorded once and lying all over memory: nothing has fetched the
+    // first line of one when its CMD_CALL runs, and that read waited for memory (on the Steam Deck about 700 cycles a
+    // draw: two thirds of this function, a tenth of the thread). So the calls ahead in this list are looked up while
+    // the ones before them run, and the first lines of the lists they name are asked for (OPT PREFETCH_CALLS: how
+    // many calls ahead, 0: none; 1, 2 and 4 measured the same). pf_scan: how far this list has been looked through;
+    // pf_ahead: the calls between here and there.
+    const int pf_calls = OPT_VAL(PREFETCH_CALLS);
+    uint64_t pf_scan = 0;
+    int pf_ahead = 0;
     for (int guard = 0; guard < 10000000; guard++) {
         CmdRec *r = (CmdRec *)(uintptr_t)p;
-        void *x = r->extra;
-        // (the records were written by another core: the first touch of each one missed the cache)
-        __builtin_prefetch((const char *)r + 256);
-        __builtin_prefetch((const char *)r + 320);
-        __builtin_prefetch((const char *)r + 640);  // (a draw's records run to several hundred bytes: one more stride ahead)
-        __builtin_prefetch((const char *)r + 704);
+        void *x = REC_DATA(r);
+        if (pf_dist) {
+            const char *a = (const char *)r + (pf_fresh ? 64 : pf_dist), *b = (const char *)r + pf_dist + r->size;
+            pf_fresh = false;
+            for (; a < b; a += 64) __builtin_prefetch(a);
+        } else {
+            __builtin_prefetch((const char *)r + 256);
+            __builtin_prefetch((const char *)r + 320);
+            __builtin_prefetch((const char *)r + 640);  // (a draw's records run to several hundred bytes: one more stride ahead)
+            __builtin_prefetch((const char *)r + 704);
+        }
         if (r->op < CMD_COUNT) op_counts[r->op]++;
         if (g_debug_frame && getenv("SAVAGEWIND_LOG_OPS"))
             LOG("[op] %u depth %d: %llx %llx %llx %llx %llx\n", r->op, depth, (unsigned long long)r->x[0], (unsigned long long)r->x[1],
@@ -13263,15 +12538,16 @@ static void exec_list(uint64_t handle, int depth) {
         if (lst_on) { lst_op(depth, r); lst_depth = depth; }
         switch (r->op) {  // (key_gen: what the program and pipeline keys read)
         case CMD_UI_SCOPE:
-            if ((r->x[0] & ~1ull) == NVN_UI_PANE_X) { marker_pane_x = r->f[0]; marker_on_screen = r->x[0] & 1; break; }
-            marker_pane_x = 0, marker_on_screen = false;  // (a layout's own scope: no pane's offset of another layout)
+            if ((r->x[0] & ~1ull) == NVN_UI_PANE_X) { marker_pane_x = r->f[0], marker_pane_y = r->f[1]; marker_on_screen = r->x[0] & 1; break; }
+            marker_pane_x = marker_pane_y = 0, marker_on_screen = false;  // (a layout's own scope: no pane's offset of another layout)
             if (r->x[0]) hud_scope_enter(&hud_scope, (unsigned)r->x[0]);
             else hud_scope_leave(&hud_scope);
+            if (r->x[0] & HUD_MIRROR) hud_mirror_anchor = hud_anchor_float(r->x[1]);
             break;
         case CMD_BIND_PROGRAM: case CMD_BIND_BLEND: case CMD_BIND_CHANNEL_MASK: case CMD_BIND_COLOR: case CMD_BIND_MULTISAMPLE:
         case CMD_BIND_POLYGON: case CMD_BIND_VERTEX_ATTRIB: case CMD_BIND_VERTEX_STREAM: case CMD_SET_RENDER_TARGETS:
         case CMD_SET_DEPTH_CLAMP:
-            key_gen++;
+            if (!OPT_ON(KEY_GEN_DIFF) || bind_changes(r, x)) key_gen++;
             break;
         default: break;
         }
@@ -13279,9 +12555,26 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_END:
             if (lst_on) lst_end(depth);
             return;
-        case CMD_JUMP: p = r->x[0]; continue;
+        case CMD_JUMP: p = r->x[0]; pf_fresh = true; pf_scan = 0; pf_ahead = 0; continue;
         case CMD_CALL: {
             const uint64_t *h = x;
+            if (pf_calls) {
+                if (pf_ahead > 0) pf_ahead--;
+                if (pf_scan <= p) { pf_scan = p + r->size; pf_ahead = 0; }
+                for (int budget = 32; pf_scan && pf_ahead < pf_calls && budget > 0; budget--) {
+                    const CmdRec *q = (const CmdRec *)(uintptr_t)pf_scan;
+                    if (q->op == CMD_END || q->op == CMD_JUMP || !q->size) { pf_scan = 0; break; }  // (looked through)
+                    if (q->op == CMD_CALL) {
+                        const uint64_t *qh = REC_DATA(q);
+                        for (uint64_t i = 0; i < q->x[0] && i < 2; i++) {
+                            const char *t = (const char *)(uintptr_t)qh[i];
+                            __builtin_prefetch(t); __builtin_prefetch(t + 64); __builtin_prefetch(t + 128); __builtin_prefetch(t + 192);
+                        }
+                        pf_ahead++;
+                    }
+                    pf_scan += q->size;
+                }
+            }
             if (g_debug_frame && getenv("SAVAGEWIND_LOG_OPS"))
                 for (uint64_t i = 0; i < r->x[0] && i < 8; i++) LOG("[call] depth %d -> %llx\n", depth, (unsigned long long)h[i]);
             for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) {
@@ -13306,12 +12599,12 @@ static void exec_list(uint64_t handle, int depth) {
             memcpy(st.stream, x, st.nstream * 8);
             break;
         case CMD_BIND_VERTEX_BUFFERS:
-            for (uint64_t i = 0; i < r->x[1] && r->x[0] + i < 16; i++) memcpy(&st.vbuf[r->x[0] + i], (uint8_t *)x + i * 16, 16);
+            if (r->x[0] < 16) nvn_bind_ranges(&st.vbuf[r->x[0]], x, r->x[1] < 16 - r->x[0] ? r->x[1] : 16 - r->x[0], "vertex", 0, r->x[0]);
             vbuf_gen++;
             break;
         case CMD_BIND_UNIFORM_BUFFERS:
-            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 18 && r->x[0] < 6; i++)
-                memcpy(&st.ubuf[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 16, 16);
+            if (r->x[0] < 6 && r->x[1] < 18)
+                nvn_bind_ranges(&st.ubuf[r->x[0]][r->x[1]], x, r->x[2] < 18 - r->x[1] ? r->x[2] : 18 - r->x[1], "constant", r->x[0], r->x[1]);
             if (r->x[0] < 6) ubuf_gen[r->x[0]]++;
             if (g_debug_frame && getenv("SAVAGEWIND_LOG_BINDS")) {
                 LOG("[bind] ubuf stage %llu slots %llu+%llu:", (unsigned long long)r->x[0], (unsigned long long)r->x[1],
@@ -13323,10 +12616,16 @@ static void exec_list(uint64_t handle, int depth) {
                 LOG("\n");
             }
             break;
-        case CMD_BIND_STORAGE_BUFFERS:
-            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 16 && r->x[0] < 6; i++)
-                memcpy(&st.sbuf[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 16, 16);
+        case CMD_BIND_STORAGE_BUFFERS: {
+            if (r->x[0] < 6 && r->x[1] < 16) {
+                uint64_t n = r->x[2] < 16 - r->x[1] ? r->x[2] : 16 - r->x[1];
+                uint8_t before[16 * 16];  // (sbuf_gen: by value, whatever the switches say)
+                memcpy(before, &st.sbuf[r->x[0]][r->x[1]], n * 16);
+                nvn_bind_ranges(&st.sbuf[r->x[0]][r->x[1]], x, n, "storage", r->x[0], r->x[1]);
+                if (memcmp(before, &st.sbuf[r->x[0]][r->x[1]], n * 16)) sbuf_gen[r->x[0]]++;
+            }
             break;
+        }
         case CMD_BIND_TEXTURES:
             for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 32 && r->x[0] < 6; i++)
                 memcpy(&st.tex[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 8, 8);
@@ -13581,6 +12880,7 @@ void backend_execute(uint64_t handle) {
     { SW_ACC("exec_lock"); gpu_lock(); }
     if (g_debug_frame && getenv("SAVAGEWIND_LOG_OPS")) LOG("[submit] %llx\n", (unsigned long long)handle);
     PROF_T0();
+    uint64_t exec_t0 = SDL_GetTicksNS();  // (always: the [perf] line's frame split, device.c)
     in_execute = true;
     {
         SW_ACC("exec");
@@ -13592,6 +12892,7 @@ void backend_execute(uint64_t handle) {
     in_execute = false;
     PROF_ADD(prof_exec);
     if (prof) cum_exec += SDL_GetTicksNS() - prof_t0_;
+    perfcount_add(PC_EXEC_NS, SDL_GetTicksNS() - exec_t0);
     static int sync_submit = -1;
     if (sync_submit < 0) sync_submit = getenv("SAVAGEWIND_SYNC_SUBMIT") ? 1 : 0;
     if (sync_submit) renderer_flush();

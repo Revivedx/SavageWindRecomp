@@ -22,6 +22,7 @@ CASES = [
     ('receive', [0xd106c3ff, MOV7, 0x9106c3ff, RET], {}),
     ('card_close_gate', [0xd100c3ff, MOV7, 0x9100c3ff, RET], {}),
     ('card_action', [0xd10243ff, MOV7, 0x910243ff, RET], {}),
+    ('target_gate', [0xd10143ff, MOV7, 0x910143ff, RET], {}),
     ('pane_draw', [0x39416008, MOV7, RET], {}),
     ('anim_advance', [0xbd405001, MOV7, RET], {}),
     ('query', [0xa9bf7bfd, ZERO0, 0xa8c17bfd, RET], {'replace_query_return': BASE + 12}),
@@ -82,7 +83,7 @@ for locals_ in (None, gen.Locals()):
             if name == 'item_popup':
                 expected += ['expected.x[8] = LD64(before.x[0] + 8);']
         else:
-            hook = {'card_close_gate': 'card_close', 'pane_draw': 'pane', 'anim_advance': 'anim'}.get(name, name)
+            hook = {'card_close_gate': 'card_close', 'target_gate': 'target', 'pane_draw': 'pane', 'anim_advance': 'anim'}.get(name, name)
             helpers += [f'bool rt_quick_replace_{hook}(Cpu *c) {{ assert(!memcmp(c, &before, sizeof *c)); hooks++; return mode; }}']
             expected += ['if (!mode) expected.x[7] = 0x7b;']
             if name == 'pane_draw':
@@ -98,7 +99,8 @@ for locals_ in (None, gen.Locals()):
 #include <stdbool.h>
 #include "cpu.h"
 volatile int g_fnprof;
-void fnprof_hit(uint64_t a, uint64_t b, uint64_t d) {{ (void)a; (void)b; (void)d; }}
+uint8_t g_fnhook[FNHOOK_SIZE];
+int fnprof_hit(Cpu *c, uint64_t a) {{ (void)c; (void)a; return 0; }}
 static Cpu before, expected;
 static unsigned mode, hooks, posts, native_calls;
 {''.join(helpers)}

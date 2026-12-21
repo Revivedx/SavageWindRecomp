@@ -278,10 +278,33 @@ static void log_gen_tail(const char *path, int exit_code) {
     for (int i = 0; i < n; i++) LOG("[gamebuild]   | %s\n", line[i]);
 }
 
+// The compiler itself died, the code being fine: no message at all, or clang's own words for a crash and then its stack
+// (#1718: "clang frontend command failed due to signal", after 12 minutes with 12 of them at once). Its first lines say
+// why ("LLVM ERROR: out of memory"); the stack after them fills the log's tail.
+static bool compiler_crashed(const char *path, char *first, size_t n) {
+    first[0] = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return true;
+    char line[1024];
+    bool any = false, crash = false;
+    while (!crash && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!line[0]) continue;
+        any = true;
+        if (strstr(line, "error: ") && !strstr(line, "command failed") && !strstr(line, "unable to execute")) break;
+        if (!first[0]) snprintf(first, n, "%s", line);
+        crash = strstr(line, "PLEASE submit a bug report") || strstr(line, "PLEASE ATTACH") || strstr(line, "LLVM ERROR") ||
+                strstr(line, "out of memory") || strstr(line, "command failed due to signal") || strstr(line, "Stack dump:");
+    }
+    fclose(f);
+    return crash || !any;
+}
+
 // ------------------------------------------------------------------ compiling
 typedef struct {
     char src[1100], obj[1100], log[1100];
     unsigned long long bytes;
+    bool no_promotion;  // (compiled with GAMELIB_NOPROMO too)
 } Unit;
 
 typedef struct {
@@ -300,6 +323,16 @@ static void add_unit(Units *us, const char *src, const char *work, const char *s
     snprintf(u->log, sizeof u->log, "%s" SEP "%s.log", work, stem);
     struct stat st;
     u->bytes = stat(src, &st) == 0 ? (unsigned long long)st.st_size : 0;
+    // A file that starts with tools/gen.py's NO_PROMOTION line: a function LLVM's LICM promotion would take many
+    // minutes on (#1771), compiled without it
+    char head[64] = "";
+    FILE *f = fopen(src, "rb");
+    if (f) {
+        if (!fgets(head, sizeof head, f)) head[0] = 0;
+        fclose(f);
+    }
+    u->no_promotion = !strncmp(head, "// swgen: no-licm-promotion", 27);
+    if (u->no_promotion) LOG("[gamebuild] %s.c: without LICM promotion (a huge all-instruction fallback)\n", stem);
 }
 
 // The flags the game code is built with: this CPU's target's (gamelib.h; part of its id). zig cc reads -march=<cpu>
@@ -405,9 +438,15 @@ static void gc_note(uint64_t key) {
     gc_used[gc_nused++] = key;
 }
 
+static uint64_t gc_key(const Unit *u) {  // (its C, and the flags only it is compiled with)
+    uint64_t key = gc_seed ? gc_hash_file(gc_seed, u->src) : 0;
+    if (key && u->no_promotion) key = gc_hash_bytes(key, GAMELIB_NOPROMO, strlen(GAMELIB_NOPROMO)) | 1;
+    return key;
+}
+
 // A piece compiled before: its object put in place, true
 static bool gc_take(const Unit *u) {
-    uint64_t key = gc_seed ? gc_hash_file(gc_seed, u->src) : 0;
+    uint64_t key = gc_key(u);
     char p[1200];
     gc_path(key, p, sizeof p);
     if (!key || !gc_copy(p, u->obj)) return false;
@@ -417,7 +456,7 @@ static bool gc_take(const Unit *u) {
 }
 
 static void gc_store(const Unit *u) {
-    uint64_t key = gc_seed ? gc_hash_file(gc_seed, u->src) : 0;
+    uint64_t key = gc_key(u);
     char p[1200], tmp[1300];
     gc_path(key, p, sizeof p);
     snprintf(tmp, sizeof tmp, "%s.tmp", p);  // (then renamed: a build stopped midway leaves no half piece behind)
@@ -459,6 +498,7 @@ static PlatProc start_compile(const Tools *t, const Unit *u) {
     Args a = {0};
     compiler(&a, t);
     add_cflags(&a, t);
+    if (u->no_promotion) add_split(&a, GAMELIB_NOPROMO);
     char inc[1200];
     snprintf(inc, sizeof inc, "-I%s", t->inc);
     add(&a, inc);
@@ -475,6 +515,189 @@ static PlatProc start_compile(const Tools *t, const Unit *u) {
 }
 
 // ------------------------------------------------------------------ the build
+static void zig_cache(const char *zc) {
+#ifdef _WIN32
+    _putenv_s("ZIG_GLOBAL_CACHE_DIR", zc);
+    _putenv_s("ZIG_LOCAL_CACHE_DIR", zc);
+#else
+    setenv("ZIG_GLOBAL_CACHE_DIR", zc, 1);
+    setenv("ZIG_LOCAL_CACHE_DIR", zc, 1);
+#endif
+}
+
+// The compiled units linked into the library `out` (work: for the response file and the log)
+static bool link_library(const Tools *t, const Units *units, const char *work, const char *out, char *why, size_t why_size) {
+    char rsp[1100], log[1100];
+    snprintf(rsp, sizeof rsp, "%s" SEP "link.rsp", work);
+    snprintf(log, sizeof log, "%s" SEP "link.log", work);
+    FILE *f = fopen(rsp, "wb");
+    if (f) {
+        for (int k = 0; k < units->n; k++) {  // (forward slashes: the response file's backslashes are escapes)
+            fputc('"', f);
+            for (const char *c = units->u[k].obj; *c; c++) fputc(*c == '\\' ? '/' : *c, f);
+            fputs("\"\n", f);
+        }
+        fclose(f);
+    }
+    Args a = {0};
+    char at[1200];
+    snprintf(at, sizeof at, "@%s", rsp);
+#ifdef _WIN32
+    if (t->zig_rt[0]) {  // the linker itself, with the runtime built ahead of time (its flags and libraries: link.rsp)
+        char opt[1200];
+        add(&a, t->cc);
+        add(&a, "lld-link");
+        snprintf(opt, sizeof opt, "@%s" SEP "link.rsp", t->zig_rt);
+        add(&a, opt);
+        snprintf(opt, sizeof opt, "-LIBPATH:%s", t->zig_rt);
+        add(&a, opt);
+        snprintf(opt, sizeof opt, "-OUT:%s", out);
+        add(&a, opt);
+        add(&a, at);
+        add(&a, t->implib);
+    } else
+#endif
+    {
+        compiler(&a, t);
+        add_split(&a, GAMELIB_SHARED);
+        add(&a, "-o");
+        add(&a, out);
+        add(&a, at);
+#ifdef _WIN32
+        add(&a, t->implib);
+#endif
+    }
+    PlatProc p = f ? spawn(a.v, log) : 0;
+    args_free(&a);
+    int r = p ? wait_for(p) : 255;
+    if (r != 0) {
+        char last[300];
+        log_tail(log, last, sizeof last);
+        LOG("[gamebuild] linking failed: %s\n", last);
+        snprintf(why, why_size, "the game code didn't link: %s", last);
+        return false;
+    }
+    return true;
+}
+
+// A tool run to its end, idle called while it runs. false: why has the last line of its log.
+static bool run_tool(Args *a, const char *log, const char *what, void (*idle)(void), char *why, size_t why_size) {
+    PlatProc p = spawn(a->v, log);
+    args_free(a);
+    int r = p ? -1 : 255;
+    while (p && (r = finished(p)) < 0) {
+        if (idle) idle();
+        sleep_ms(10);
+    }
+    if (r == 0) return true;
+    char last[300];
+    log_tail(log, last, sizeof last);
+    LOG("[gamebuild] %s failed: %s\n", what, last);
+    log_gen_tail(log, r);
+    snprintf(why, why_size, "%s failed: %s", what, last);
+    return false;
+}
+
+// patch: NULL for a mod's own module, or what changes in one of the game's
+static bool build_small(const char *nso, uint64_t base, const GamePatch *patch, const char *dir, const char *lib,
+                        void (*idle)(void), char *why, size_t why_size) {
+    static bool registered;
+    if (!registered) registered = true, atexit(end_all);
+    Tools t;
+    if (!find_tools(&t)) {
+        snprintf(why, why_size, "the game code builder is missing from this copy of Savage Wind");
+        return false;
+    }
+    char work[1100], tmp[1200], log[1200], at[32], zc[1200];
+    snprintf(work, sizeof work, "%s" SEP ".build", dir);
+    snprintf(tmp, sizeof tmp, "%s" SEP "mod.tmp", work);
+    snprintf(log, sizeof log, "%s" SEP "gen.log", work);
+    snprintf(at, sizeof at, "%llx", (unsigned long long)base);
+    plat_remove_tree(work);
+    mkdir(work, 0755);
+    snprintf(zc, sizeof zc, "%s" SEP "zig-cache", work);
+    if (t.zig) zig_cache(zc);
+    Args a = {0};
+    add(&a, t.gen);
+    if (t.gen_script[0]) add(&a, t.gen_script);
+    add(&a, patch ? "patch" : "mod");
+    add(&a, nso);
+    add(&a, at);
+    add(&a, work);
+    if (patch) {
+        add(&a, "--module"), add(&a, patch->module);
+        add(&a, "--changes"), add(&a, patch->changes);
+        add(&a, "--entries"), add(&a, patch->entries);
+        if (patch->splits) add(&a, "--splits"), add(&a, patch->splits);
+    } else {
+        add(&a, "--hle");
+        add(&a, t.hle);
+    }
+    add_split(&a, GAMELIB_GENARGS);
+    bool ok = run_tool(&a, log, "translating the mod's code", idle, why, why_size);
+
+    Units units = {0};
+    if (ok) {
+        char src[1400], stem[300];
+        add_unit(&units, t.entry, work, "gamelib_entry");
+        DIR *d = opendir(work);
+        for (struct dirent *e; d && (e = readdir(d));) {
+            size_t n = strlen(e->d_name);
+            if (n < 3 || n > 250 || strcmp(e->d_name + n - 2, ".c")) continue;
+            snprintf(stem, sizeof stem, "%.*s", (int)n - 2, e->d_name);
+            snprintf(src, sizeof src, "%s" SEP "%s", work, e->d_name);
+            add_unit(&units, src, work, stem);
+        }
+        if (d) closedir(d);
+    }
+    int jobs = plat_cpu_count(), next = 0, nrun = 0;
+    if (jobs < 1) jobs = 1;
+    if (jobs > 16) jobs = 16;
+    struct { PlatProc p; int unit; } run[16];
+    while (ok && (next < units.n || nrun)) {
+        while (nrun < jobs && next < units.n) {
+            PlatProc p = start_compile(&t, &units.u[next]);
+            if (!p) { snprintf(why, why_size, "the compiler didn't start"); ok = false; break; }
+            run[nrun].p = p, run[nrun++].unit = next++;
+        }
+        for (int k = 0; k < nrun; k++) {
+            int r = finished(run[k].p);
+            if (r < 0) continue;
+            if (r) {
+                char last[300];
+                const Unit *u = &units.u[run[k].unit];
+                log_tail(u->log, last, sizeof last);
+                LOG("[gamebuild] compiling %s failed: %s\n", u->src, last);
+                log_gen_tail(u->log, r);
+                snprintf(why, why_size, "its code didn't compile: %s", last);
+                ok = false;
+            }
+            run[k--] = run[--nrun];
+        }
+        if (idle) idle();
+        sleep_ms(10);
+    }
+    for (int k = 0; k < nrun; k++) stop(run[k].p);
+    ok = ok && link_library(&t, &units, work, tmp, why, why_size);
+    if (ok && rename(tmp, lib) != 0) {
+        snprintf(why, why_size, "its library couldn't be saved");
+        ok = false;
+    }
+    free(units.u);
+    plat_remove_tree(work);
+    return ok;
+}
+
+bool gamebuild_mod(const char *nso, uint64_t base, const char *dir, const char *lib, void (*idle)(void), char *why,
+                   size_t why_size) {
+    return build_small(nso, base, NULL, dir, lib, idle, why, why_size);
+}
+
+bool gamebuild_patch(const char *nso, uint64_t base, const GamePatch *patch, const char *dir, const char *lib,
+                     void (*idle)(void), char *why, size_t why_size) {
+    return build_small(nso, base, patch, dir, lib, idle, why, why_size);
+}
+
 bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size_t why_size) {
     uint64_t t0 = plat_now_ns();
     static bool registered;
@@ -484,24 +707,20 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         snprintf(why, why_size, "the game code builder is missing from this copy of Savage Wind");
         return false;
     }
+    const char *code_dir = rt_game_code_dir(game_dir);  // (the library's folder, and the build's work in it)
+    mkdir(code_dir, 0755);
     char work[1100], lib[1100], tmp[1100];
-    snprintf(work, sizeof work, "%s" SEP ".gamebuild", game_dir);
-    snprintf(lib, sizeof lib, "%s" SEP "%s", game_dir, GAMELIB_NAME);
+    snprintf(work, sizeof work, "%s" SEP ".gamebuild", code_dir);
+    snprintf(lib, sizeof lib, "%s" SEP "%s", code_dir, GAMELIB_NAME);
     snprintf(tmp, sizeof tmp, "%s" SEP "%s.tmp", work, GAMELIB_NAME);
-    rt_remove_game_file(game_dir, ".gamebuild");
-    rt_remove_game_file(game_dir, GAMELIB_NAME);
-    rt_remove_game_file(game_dir, GAMELIB_NAME ".id");
+    rt_remove_game_file(code_dir, ".gamebuild");
+    rt_remove_game_file(code_dir, GAMELIB_NAME);
+    rt_remove_game_file(code_dir, GAMELIB_NAME ".id");
     mkdir(work, 0755);
     if (t.zig) {  // its caches in the work folder too (deleted below), not ~/.cache: hundreds of MB, used once
         char zc[1200];
         snprintf(zc, sizeof zc, "%s" SEP "zig-cache", work);
-#ifdef _WIN32
-        _putenv_s("ZIG_GLOBAL_CACHE_DIR", zc);
-        _putenv_s("ZIG_LOCAL_CACHE_DIR", zc);
-#else
-        setenv("ZIG_GLOBAL_CACHE_DIR", zc, 1);
-        setenv("ZIG_LOCAL_CACHE_DIR", zc, 1);
-#endif
+        zig_cache(zc);
     }
     LOG("[gamebuild] generator %s%s%s, compiler %s%s, %d jobs\n", t.gen, t.gen_script[0] ? " " : "", t.gen_script,
         t.cc, t.zig ? " cc" : "", o->jobs);
@@ -571,9 +790,9 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     int next = 0, jobs = o->jobs < 1 ? 1 : o->jobs > 64 ? 64 : o->jobs;
     struct { PlatProc p; int unit; } run[64];
     int nrun = 0;
-    // A compile that ended with no message (the compiler itself crashed: out of memory with many at once, a scanner
-    // holding a file) is done again once, with half as many compiles at once from then on (#1023)
-    enum { MAX_RETRIES = 4 };
+    // A compile whose compiler crashed (compiler_crashed: out of memory with many at once, a scanner holding a file) is
+    // done again once, with half as many compiles at once from then on (#1023, #1718)
+    enum { MAX_RETRIES = 8 };
     int retry[MAX_RETRIES], tried[MAX_RETRIES], nretry = 0, ntried = 0;
     unsigned long long done_bytes = 0;
     double shown = 0;
@@ -650,19 +869,25 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
             if (r != 0) {
                 char last[300];
                 log_tail(u->log, last, sizeof last);
-                bool again = !last[0] && ntried < MAX_RETRIES;
+                char first[300];
+                const bool crashed = compiler_crashed(u->log, first, sizeof first);
+                bool again = crashed && ntried < MAX_RETRIES;
                 for (int i = 0; again && i < ntried; i++) again = tried[i] != run[k].unit;
                 if (again) {
                     jobs = jobs > 1 ? jobs / 2 : 1;
-                    LOG("[gamebuild] compiling %s ended with no message (exit status %d): once more, %d at once from now\n",
-                        u->src, r, jobs);
+                    LOG("[gamebuild] compiling %s: the compiler crashed (exit status %d, %s): once more, %d at once from now\n",
+                        u->src, r, first[0] ? first : "no message", jobs);
                     tried[ntried++] = retry[nretry++] = run[k].unit;
                     run[k--] = run[--nrun];
                     continue;
                 }
                 LOG("[gamebuild] compiling %s failed: %s\n", u->src, last);
                 log_gen_tail(u->log, r);  // (the compiler's errors: its last line is only "1 error generated", #123)
-                snprintf(why, why_size, "the game code didn't compile: %s", last);
+                if (crashed) {
+                    LOG("[gamebuild]   its first line: %s\n", first[0] ? first : "none");
+                    snprintf(why, why_size, "the compiler crashed twice on the same file: usually too little free memory, "
+                             "an antivirus in its way, or an unstable overclock");
+                } else snprintf(why, why_size, "the game code didn't compile: %s", last);
                 ok = false;
             }
             if (r == 0 && run[k].unit > 0 && gc_seed) gc_store(u);
@@ -692,56 +917,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     // 3. link
     if (ok) {
         if (o->progress) o->progress(shown > 0.95 ? shown : 0.95, "Finishing...");
-        char rsp[1100], log[1100];
-        snprintf(rsp, sizeof rsp, "%s" SEP "link.rsp", work);
-        snprintf(log, sizeof log, "%s" SEP "link.log", work);
-        FILE *f = fopen(rsp, "wb");
-        if (f) {
-            for (int k = 0; k < units.n; k++) {  // (forward slashes: the response file's backslashes are escapes)
-                fputc('"', f);
-                for (const char *c = units.u[k].obj; *c; c++) fputc(*c == '\\' ? '/' : *c, f);
-                fputs("\"\n", f);
-            }
-            fclose(f);
-        }
-        Args a = {0};
-        char at[1200];
-        snprintf(at, sizeof at, "@%s", rsp);
-#ifdef _WIN32
-        if (t.zig_rt[0]) {  // the linker itself, with the runtime built ahead of time (its flags and libraries: link.rsp)
-            char opt[1200];
-            add(&a, t.cc);
-            add(&a, "lld-link");
-            snprintf(opt, sizeof opt, "@%s" SEP "link.rsp", t.zig_rt);
-            add(&a, opt);
-            snprintf(opt, sizeof opt, "-LIBPATH:%s", t.zig_rt);
-            add(&a, opt);
-            snprintf(opt, sizeof opt, "-OUT:%s", tmp);
-            add(&a, opt);
-            add(&a, at);
-            add(&a, t.implib);
-        } else
-#endif
-        {
-            compiler(&a, &t);
-            add_split(&a, GAMELIB_SHARED);
-            add(&a, "-o");
-            add(&a, tmp);
-            add(&a, at);
-#ifdef _WIN32
-            add(&a, t.implib);
-#endif
-        }
-        PlatProc p = f ? spawn(a.v, log) : 0;
-        args_free(&a);
-        int r = p ? wait_for(p) : 255;
-        if (r != 0) {
-            char last[300];
-            log_tail(log, last, sizeof last);
-            LOG("[gamebuild] linking failed: %s\n", last);
-            snprintf(why, why_size, "the game code didn't link: %s", last);
-            ok = false;
-        }
+        ok = link_library(&t, &units, work, tmp, why, why_size);
     }
     if (ok) {
         remove(lib);
@@ -756,7 +932,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     }
     gc_finish(ok, units.n);
     free(units.u);
-    rt_remove_game_file(game_dir, ".gamebuild");  // the C, the objects, the logs
+    rt_remove_game_file(code_dir, ".gamebuild");  // the C, the objects, the logs
     LOG("[gamebuild] %s in %.0fs\n", ok ? "done" : "failed", (double)(plat_now_ns() - t0) / 1e9);
     if (ok && o->progress) o->progress(1, "Finishing...");
     return ok;

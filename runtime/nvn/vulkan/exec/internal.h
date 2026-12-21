@@ -5,11 +5,13 @@
 // state every later module needs.
 #pragma once
 
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "../shaders.h"
 #include "../vk.h"
 
 // (an environment switch read once: the debug logs that would otherwise call getenv per command)
@@ -84,6 +86,7 @@ typedef struct {
     NvnTextureView linear_view[8];
     bool linear_has_view[8];
     int nlinear;
+    uint64_t fs;             // the fragment shader of the draw it began with
     TexBackend *twin;        // (it draws into the shadow copy: its twin made again after it)
     NvnTexture *dbg[8];      // (debug frame) its color targets
     int dbg_n, dbg_draws;
@@ -142,6 +145,7 @@ typedef struct {
     VkPipelineLayout layout;
     VkDescriptorSet sets[2];
     uint32_t ndyn, dyn[32];  // dynamic uniform-buffer offsets bound with them
+    uint32_t ndyn0;          // ... of which the vertex stage's set's (opt set_bind_one)
     uint32_t dt, dw, dop, sten, cull, front, topo, restart, bias_on;
     uint32_t sten_face[2][8];  // fail, pass, depth fail, compare, compare mask, write mask, reference
     float blend[4], bias[3], line_w;
@@ -185,3 +189,119 @@ void dl_note(const char *fmt, ...);
 int rt_kind(uint32_t f);
 uint32_t level_extent(uint32_t v, uint32_t lv);
 void hc_cpu_wrote(uint64_t addr, uint64_t size);
+
+// The descriptor bindings of one program stage (exec_desc.c, vk_exec_stage_set).
+#define MAX_BIND 96
+
+// Transient copies shared by identical consecutive draws (exec.c, copy_dedupe).
+enum { DEDUPE_RSCALE_V, DEDUPE_RSCALE_F, DEDUPE_TINT, DEDUPE_DRV_V, DEDUPE_DRV_F, DEDUPE_DRV_C, DEDUPE_GMEM, DEDUPE_SLOTS };
+
+// The descriptor-set stats line (exec.c).
+extern uint64_t stat_sets, stat_sets_reused;
+
+// ---- entry points of the descriptor path split out of exec.c
+VkDescriptorSet vk_exec_stage_set(const VkBindingInfo *binds, const uint8_t *idxs, int nb, bool has_rscale, bool has_tint,
+                                  VkDescriptorSetLayout layout, int stage, ShaderInfo *si,
+                                  const float *rscale_row0, const float tint[8], uint32_t gx, uint32_t gy, uint32_t gz,
+                                  const VkDescriptorImageInfo *pre_ii, uint32_t *dyn, int *ndyn);
+
+// ---- state exec.c shares with exec_memory.c
+// Ranges UpdateUniformBuffer wrote (exec.c uub_note), with the last update's count.
+#define UUB_MAX 64
+typedef struct { uint64_t lo, hi, serial; } UubEntry;
+extern UubEntry uubt[UUB_MAX];
+extern int nuub;
+extern uint64_t uub_serial;
+
+// A linear render target's readback (exec.c): what the guest-memory snapshot asks about.
+typedef struct { uint64_t addr, size, hash, serial; int pending; } LinearMem;
+extern LinearMem linear_mem[64];
+extern int nlinear_mem;
+extern pthread_mutex_t readback_lock;
+
+// A constant-buffer descriptor, clipped to the device's uniform-buffer range.
+static inline VkDescriptorBufferInfo ubo_span(VkSpan s, uint64_t size) {
+    uint64_t max = g_vk.props.limits.maxUniformBufferRange;
+    return (VkDescriptorBufferInfo){s.buf, s.off, size > max ? max : size};
+}
+
+// The bytes cbuf_info copies of constant buffer k (k >= 3) bound to the range r (r.addr set).
+static inline uint64_t cbuf_copy_size(const ShaderInfo *si, int k, Range r) {
+    uint64_t size = si->cbuf_size[k] ? si->cbuf_size[k] : 256;
+    if ((si->cbuf_dynamic & (1u << k)) && r.size) size = r.size > 0x10000 ? 0x10000 : r.size;
+    if (size > r.size && r.size) size = r.size;
+    if (size < 16) size = 16;
+    return size;
+}
+
+// A compute dispatch's constant buffers, copied (exec.c gsnap_cs_prepare); the address the shader is given for each.
+typedef struct {
+    uint64_t addr[16];
+    VkDescriptorBufferInfo bi;
+} ExecGsnapCs;
+extern ExecGsnapCs gsnap_cs;
+
+// ---- helpers the descriptor path calls (exec.c, exec_memory.c)
+bool vk_exec_cbuf_patch(int stage, int k, uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out);
+bool ubo_direct(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out);
+#ifdef _WIN32
+void vk_exec_gmem_stage_prepare(int stage, ShaderInfo *si);
+void vk_gmem_sparse_submit(void);  // (sparse heap) before a submission: the pieces its list uses bound
+#else
+static inline void vk_exec_gmem_stage_prepare(int stage, ShaderInfo *si) { (void)stage; (void)si; }
+static inline void vk_gmem_sparse_submit(void) {}
+#endif
+int vk_cpu_opts(void);
+VkSpan guest_copy(uint64_t addr, uint64_t size);
+VkSpan copy_dedupe_in(int slot, const void *data, uint64_t size, uint64_t alloc, uint64_t align);
+VkSpan copy_dedupe(int slot, const void *data, uint64_t size, uint64_t align);
+VkDescriptorBufferInfo gmem_info(void);
+VkDescriptorBufferInfo gmem_info_hi(void);
+VkDescriptorBufferInfo gsnap_info(int stage);
+void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out, float sc[2], uint32_t wh[2]);
+
+// ---- (opt set_reuse) what exec_desc.c's set memo uses of exec.c
+extern uint64_t gcopy_last_mask;
+extern uint64_t sbuf_gen[6];
+extern uint64_t stat_sr_calls, stat_sr_sets, stat_sr_kept, stat_sr_made;
+bool vk_exec_hud_quiet(void);
+
+// ---- what exec_memory.c uses of exec.c
+extern uint64_t submit_seq;
+extern uint64_t vbuf_gen, ubuf_gen[6];
+extern uint64_t gcopy_gen;
+extern uint64_t stat_gw_waits, stat_gw_holds, stat_ubo_direct;
+extern bool hc_all_stale;
+extern uint64_t gmem_size;
+extern bool gmem_sparse;
+extern VkBuffer gmem_buf;   // (opt set_reuse, exec_desc.c: the heap import a memo was made with)
+extern bool gmem_two_imports;  // (vk_translator_setup) the heap is imported in two pieces, split at maxwell_gmem_split_at
+extern bool gmem_mapped;
+extern int ubo_direct_on;
+extern VkSemaphore gmem_sparse_timeline;
+extern uint64_t gmem_sparse_bind_seq;
+extern int profd;
+extern uint64_t prof_heap_range_checks, prof_heap_range_cached, prof_heap_range_check_ns;
+uint64_t hash_words(uint64_t h, const void *p, size_t n);
+void guest_copy_flush(void);
+bool gpu_overlap(void);
+uint64_t renderer_present_count(void);
+
+// ---- entry points of the memory module split out of exec.c
+int gsnap_mode(void);
+void gsnap_cs_prepare(const ShaderInfo *si);
+bool guest_fetch(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off);
+void gw_check(const uint32_t cbufs[6], bool vertices, uint64_t iaddr, uint64_t isize);
+void gw_note(int stage);
+bool gw_ubo_direct(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out);
+extern uint32_t gw_gen;
+void hc_free(void);
+void hc_list_begin(void);
+void race_probe_note(uint64_t addr, uint64_t size, bool index);
+void race_probe_check(uint64_t seq);
+void race_probe_submit(uint64_t seq);
+void ubo_check_submit(uint64_t seq);
+void ubo_check_done(bool report);
+void vdyn_check(uint64_t seq);
+void vdyn_reset(void);
+void vk_mem_reset(void);

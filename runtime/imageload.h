@@ -13,6 +13,7 @@ extern "C" {
 
 bool rt_image_info(const char *path, int *w, int *h);             // header only, no decode (a size check)
 unsigned char *rt_image_rgba(const char *path, int *w, int *h);   // malloc'd w*h*4 RGBA; free with rt_image_free
+unsigned char *rt_image_rgba_mem(const unsigned char *data, int size, int *w, int *h);   // the same, from memory
 const char *rt_image_error(void);                                 // why the last rt_image_* call failed
 
 void rt_image_free(void *px);

@@ -39,7 +39,9 @@ static bool centre(uint64_t button, float *x, float *y) {
 // found: the search's result; control: the control it searched for (its focused button at +0x48, its screen's
 // layout at +0x20 -> +0x80); dir: 0 up, 1 down, 2 left, 3 right
 uint64_t rt_menu_wrap(Cpu *c, uint64_t found, uint64_t control, uint32_t dir) {
-    if (found || !g_settings.menu_wrap || dir > 3 || !g_site.ui_control_layer) return found;
+    if (found || dir > 3 || !g_site.ui_control_layer) return found;
+    extern bool rt_native_history_edge(Cpu *, uint64_t, uint32_t);
+    if (rt_native_history_edge(c, control, dir) || !g_settings.menu_wrap) return found;
     uint64_t cur = LD64(control + 0x48), owner = LD64(control + 0x20), screen = ptr(owner) ? LD64(owner + 0x80) : 0;
     uint64_t mgr = ptr(screen) ? LD64(screen + 0x28) : 0;
     float cx, cy;

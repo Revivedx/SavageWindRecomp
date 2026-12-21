@@ -8,6 +8,7 @@
 extern "C" {
 #include "vk.h"
 #include "record.h"
+#include "dummy_depth.h"
 }
 
 // Per ImGui context (the start screen and the in-game menu each have one, and the start screen comes back after an
@@ -31,7 +32,10 @@ extern "C" bool vk_imgui_backend_init(void) {
     ii.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;
     ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
     ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &g_vk.sc_format;
+    if (g_vk.dummy_depth) ii.PipelineRenderingCreateInfo.depthAttachmentFormat = DUMMY_DEPTH_FORMAT;  // (the window's pass has it)
+    vk_pipelines_enter();  // (it makes its pipeline in our cache)
     bool ok = ImGui_ImplVulkan_Init(&ii);
+    vk_pipelines_leave();
     if (!ok) LOG("[vk] ImGui Vulkan backend init failed\n");
     return ok;
 }
@@ -98,6 +102,7 @@ extern "C" uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h) {
 extern "C" void vk_imgui_texture_free(uint64_t id) {
     for (size_t i = 0; i < g_textures.size(); i++) {
         if (g_textures[i].id != id) continue;
+        vk_present_idle();  // (the wait below has the queue to itself: frame generation presents on a thread of its own)
         rec_drain();
         vkDeviceWaitIdle(g_vk.dev);  // (a frame in flight may still draw it)
         ImGui_ImplVulkan_RemoveTexture((VkDescriptorSet)id);

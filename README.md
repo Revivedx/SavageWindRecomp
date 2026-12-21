@@ -46,26 +46,31 @@ your own copy of the game.
 
 ## Features
 
-- The whole game and both DLC, from your own copy
+- The whole game and both DLC, from your own copy, every file checked at setup
 - Frame rates from 30 to 360 fps, or your display's own rate
 - Resolutions up to 4K and beyond, and ultrawide
 - Upscaling with NVIDIA DLSS (and DLAA), Intel XeSS, AMD FSR 3, FSR 4 and FSR 1
-- Frame generation with AMD FSR 3 or NVIDIA DLSS (RTX 40 and newer; 3x and 4x on RTX 50)
+- Frame generation with AMD FSR 3 or NVIDIA DLSS (RTX 40 and newer; 3x and 4x on RTX 50), and NVIDIA Reflex
 - Ray tracing (work in progress, off by default): traced sun shadows, reflections and indirect light, with RT
   presets, on graphics cards that have it
 - Graphics presets from Potato, below console quality, to Savage, far beyond it
 - Longer draw distance, sharper shadows, adjustable field of view, colour grading and HDR
 - Keyboard and mouse with real mouse camera, and any controller, gyro included (Steam Input, DSU servers, handhelds)
 - Button prompts that match your device, and Xbox and PlayStation button packs in one click through SWMM+
-- Save profiles, backups, a custom save folder, and Wii U / Cemu save import
+- Save profiles, backups, a history of your manual saves, a custom save folder, and Wii U / Cemu save import
 - Steam Deck and PC handhelds, and Add to Steam
 - One-click updates from Savage Wind Configuration, with Stable or Nightly builds
-- Mods: a mod loader with load order and conflicts, and [SWMM+](https://github.com/Revivedx/SWMMPlus), which ports
-  Wii U and Switch 1.6.0 mods to 1.9.0 ([Mods](#mods))
+- Mods: a mod loader with load order and conflicts, mods with their own code and code patches (.pchtxt, .ips), and
+  [SWMM+](https://github.com/Revivedx/SWMMPlus), which ports Wii U and Switch 1.6.0 mods to 1.9.0 ([Mods](#mods))
 - 85 achievements (off by default), many with a reward: the items only amiibo figures drop
+- Gameplay options such as Mirrored world, rain and thunderstorm frequency, Skip fast travel animation, Equip Set and
+  equipment durability numbers, all off by default
 - Photo mode, colour vision filters, accessibility options, cheats and a teleport
   ([Cheats and assists](docs/cheats-and-assists.md))
+- Settings search in the F1 menu and in Savage Wind Configuration
 - Discord Rich Presence (off by default)
+- Tilink Beats (experimental, off by default): a radio for the Master Cycle Zero, with the game's own music or your
+  YouTube Music ([Tilink Beats](docs/tilink-beats.md))
 
 ## Get started
 

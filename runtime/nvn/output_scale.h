@@ -30,6 +30,7 @@ bool frame_gen_hdr_sdr(void);    // HDR output: frame generation shows the SDR p
 // and the multiplier in use with it (the setting, or the most it makes below that)
 bool frame_gen_mult_available(int fg, int mult);
 int frame_gen_mult(int fg);
+bool reflex_available(void);  // Video > NVIDIA Reflex can run: the driver has VK_NV_low_latency2 (vulkan/reflex.c)
 bool fsr3_upscaler_enabled(void);  // FSR 3 / 4 upscaling offered (SAVAGEWIND_FSR3=0: hidden)
 // The world camera's projection as last made (rt_persp, game thread): tan(fovy / 2), aspect, near, far; zeros before
 void rt_world_projection(float out[4]);
@@ -37,6 +38,8 @@ void rt_world_projection(float out[4]);
 void rt_jitter_set_size(uint32_t w, uint32_t h);
 // SAVAGEWIND_JITTER=1: the world camera's projection moved by a sub-pixel jitter each game frame (rt_persp_offset)
 bool rt_jitter_on(void);
+bool rt_pause_link_flipped(void);  // ... and the pause menu's Link is drawn to the other side, to be flipped (rt_persp_offset)
+bool rt_mirror(void);    // Gameplay > Mirrored world: flips the scene render target horizontally
 int rt_antialias(void);  // Video > Anti-aliasing (settings.h AA_*), or SAVAGEWIND_AA_AT's
 bool rt_fsr3(void);      // Video > Upscaler FSR 3, built in, or FSR 4 (both temporal, with the same inputs)
 bool rt_fsr4(void);      // Video > Upscaler FSR 4 (vulkan/fsr_api.h)

@@ -27,7 +27,8 @@
 // places). What drops them is the number of long-range actors, not one distance: at 1.75x in front of the castle,
 // with the nearer actors held to 1000 or 1250 m the wall and banners were there, at 1312 m the banners went, from
 // 1375 m both. The game's lists there were all under capacity (the placement manager's near lists 3900 and 4060,
-// its placed actors 3874 of 6000, resource heaps far from full), so the budget it runs out of was not found. NEAR_MAX
+// its placed actors 3874 of 6000, resource heaps far from full); what ran out was the renderer of the placed models
+// without an actor, 3400 of them (#1556, rt_placement_cap: it has room for twice as many now). NEAR_MAX
 // was 1250 m until bushes popped in near and far at High around Rito Village, and only at High (user play test
 // 2026-11-05): 1000 m made it rarer, and so did leaving actors under 300 m at the game's distance, about as
 // much. 1000 m keeps the whole factor for anything whose own distance is under 1000 / factor (about 830 m at
@@ -69,6 +70,7 @@
 #define FAR_DIST 2000.0f  // (metres)
 #define NEAR_MAX 1000.0f  // (metres: the nearer actors' scaled distance at most)
 #define FAR_MAX 1.5f
+#define PLACEMENT_ROOM 2  // (rt_placement_cap)
 // (Video > Fixed high LOD, removed: it took the far models to 1.5x and the actors to at least High's, and the game
 // then left actors out: rocks and houses by Rito Village (#1311), the Final Trial's placements (#1362), the rocks next
 // to Link by Vah Rudania (#1395).)
@@ -98,11 +100,15 @@ static int level(void) {
 // out the wooden bridge with lanterns east of the village and its Rito NPC (user play test 2026-11-05, at
 // -3421.5, 251, -1871.9): there 1.1, 1.2 and 1.25 kept them and 1.3 did not. High was 1.2 then, until the bushes
 // on the islands outside Rito Village still vanished at close range at 1.2 and not at Medium's 1.15 (#1311, 2026-11-29):
-// High's actors (and with them the far models) are Medium's 1.15 since; High still goes further in the grass.
+// High's actors (and with them the far models) were Medium's 1.15 from then on. What dropped them was the map's lists
+// being full, near Link or not: a save by Rito's bridge has 4558 objects in range at 1.5 when it loads (2628 a moment
+// later), and at the game's sizes the bridge 9 m away was not drawn; by Vah Rudania (#1395) 28 of the 131 objects
+// within 500 m were. With the room rt_placement_cap gives them (#1556) both are whole, and High is 1.5 again: the
+// menu's "Savage".
 // Potato (Alpha 5): nearer than on the console, for weak PCs, where the render thread's draws are the limit. 0.6 of the
 // game's distances for the actors and the grass, 0.75 for the far models and the distant trees (RTX 3060 limited to
 // 4 cores at 1280x720: Rito 101 -> 120 fps, the castle 148 -> 190-200, Kakariko 148 -> 159, Korok Forest 181 -> 197).
-static const float k_factor[DRAWDIST_COUNT] = {1.0f, 1.15f, 1.15f, 0.6f};  // (DRAWDIST_*)
+static const float k_factor[DRAWDIST_COUNT] = {1.0f, 1.15f, 1.5f, 0.6f};  // (DRAWDIST_*)
 #define POTATO_FAR 0.75f
 
 float draw_distance_factor(void) {
@@ -419,18 +425,26 @@ static bool traverse_is_scenery(const char *n) {
     return false;
 }
 
-// true: the actor keeps the game's own distance (not scenery, or its name could not be read)
-static bool traverse_keeps_game(void) {
-    if (!t_cpu || !t_obj || !g_site.byml_get_string || !g_site.byml_sstr_vt) return true;
+static bool traverse_is_creature(const char *n) {
+    static const char *const k[] = {"Enemy_", "Npc_", "Animal_", "GameRomHorse"};
+    for (size_t i = 0; i < sizeof k / sizeof *k; i++)
+        if (!strncmp(n, k[i], strlen(k[i]))) return true;
+    return false;
+}
+
+// The placed actor's class by its name: 1 scenery, 2 a creature (enemies, people, animals), 0 anything else or a
+// name that could not be read
+static int traverse_class(void) {
+    if (!t_cpu || !t_obj || !g_site.byml_get_string || !g_site.byml_sstr_vt) return 0;
     enum { SLOTS = GAME_SLOTS };
     uint64_t *key = game_key;
     int8_t *val = game_val;
     unsigned slot = (unsigned)((t_obj >> 4) * 0x9E3779B1u) % SLOTS;
-    if (key[slot] == t_obj) return val[slot] > 0;
+    if (key[slot] == t_obj) return val[slot];
     static uint64_t text;  // "UnitConfigName" in guest memory
     if (!text) {
         void *p = hle_alloc(32);
-        if (!p) return true;
+        if (!p) return 0;
         memcpy(p, "UnitConfigName", 15);
         text = (uint64_t)(uintptr_t)p;
     }
@@ -448,15 +462,28 @@ static bool traverse_keeps_game(void) {
     uint64_t name = *(uint64_t *)(uintptr_t)(buf + 16);
     memcpy(c, &keep, sizeof keep);
     bool named = found && name >= GUEST_LO && name < GUEST_HI;
-    bool game = !named || !traverse_is_scenery((const char *)(uintptr_t)name);
+    const char *n = named ? (const char *)(uintptr_t)name : "";
+    int cls = !named ? 0 : traverse_is_scenery(n) ? 1 : traverse_is_creature(n) ? 2 : 0;
+    key[slot] = t_obj, val[slot] = (int8_t)cls;
     static int nlog;
-    if (game && named && nlog < 5)
-        nlog++, LOG("[draw distance] Potato: %s at the game's own distance\n", (const char *)(uintptr_t)name);
-    key[slot] = t_obj, val[slot] = game ? 1 : -1;
-    return game;
+    if (cls == 2 && nlog < 3) nlog++, LOG("[draw distance] creature: %s\n", n);
+    return cls;
+}
+
+// true: the actor keeps the game's own distance (not scenery, or its name could not be read)
+static bool traverse_keeps_game(void) {
+    return traverse_class() != 1;
 }
 
 RT_ON_RESET(traverse_reset) { t_cpu = NULL, t_obj = 0; memset(game_key, 0, sizeof game_key); }
+
+// Enemies, people and animals at Medium: CREATURE_FACTOR of the game's distance, the scenery at the level's (at High
+// that is further, so they go with it).
+// Since Fixed high LOD went (#1395) every actor is at 1.15x, and players saw enemies and people pop in close (#1556).
+// The game leaves nearby scenery out once its sorted list of placed actors is long (rocks, houses, walls: #1311,
+// #1395), and creatures are few of those; 1.3 is the actors' factor High had before #1311. Further than that and
+// enemies are made where the game doesn't update them (#1361). SAVAGEWIND_CREATURE_SCALE=<x>: another factor.
+#define CREATURE_FACTOR 1.3f
 
 // the traverse distance scale (float bits) as the game has it, and the actor's own distance (float bits; 0 or less:
 // the game takes 100) -> the scale to use
@@ -464,6 +491,14 @@ uint32_t rt_traverse_scale(uint32_t scale, uint32_t dist) {
     float f = draw_distance_factor();
     if (f == 1.0f) return scale;  // (Original: the game's own, bit for bit)
     if (f < 1.0f && traverse_keeps_game()) return scale;  // (Potato: only the scenery comes nearer)
+    if (f > 1.0f) {
+        static float cf = -1;
+        if (cf < 0) {
+            const char *e = getenv("SAVAGEWIND_CREATURE_SCALE");
+            cf = e && atof(e) >= 1.0 && atof(e) <= 3.0 ? (float)atof(e) : CREATURE_FACTOR;
+        }
+        if (cf > f && traverse_class() == 2) f = cf;
+    }
     static float near_max = -1, near_min = -1;
     if (near_max < 0) {
         const char *a = getenv("SAVAGEWIND_NEAR_MAX"), *b = getenv("SAVAGEWIND_NEAR_MIN");
@@ -488,4 +523,36 @@ void rt_placement_pool_full(void) {
     if (k < 3 || (k & (k + 1)) == 0)
         LOG("[draw distance] the map's placed object pool is full: a placement skipped (%d so far; draw distance factor "
             "%.2f)\n", k + 1, draw_distance_factor());
+}
+
+// The map's placement lists and the renderer of the placed models without an actor (tools/patches.py _placement_cap):
+// a size the game makes them with -> PLACEMENT_ROOM times it. They are fixed arrays that the game fills each frame in
+// map cell order and cuts without a word once full, so with more objects in range the ones left out were anywhere,
+// near Link too. At 1.75x Lanayru Tower needs 4213 models (of the game's 3400: the rocks and the giant's ribs below it
+// were missing), Akkala Tower 4273; at 1.15x the fullest of 42 places needed 3401.
+// (tests) SAVAGEWIND_PLACEMENT_ROOM=<1-4>: 1 is the game's own size.
+uint32_t rt_placement_cap(uint32_t game) {
+    const char *e = getenv("SAVAGEWIND_PLACEMENT_ROOM");
+    uint32_t k = e && atoi(e) >= 1 && atoi(e) <= 4 ? (uint32_t)atoi(e) : PLACEMENT_ROOM;
+    return game * k;
+}
+
+// What the game's heap grows by for them (runtime/kernel.c kernel_memory_setup). The game makes the renderer's heap with
+// the smaller of its cap (20 MiB) and what its parent heap has free (39.4 MiB): at twice the cap alone it took all of it,
+// and nothing was left for what the game makes there later. The 2 MiB are for the lists.
+#define MASS_HEAP 0x1400000u
+uint64_t rt_placement_heap_extra(void) {
+    uint32_t more = rt_placement_cap(MASS_HEAP) - MASS_HEAP;
+    return more ? more + 0x200000u : 0;
+}
+
+// The map's pool of placed objects (tools/patches.py _placement_pool_size): the entries the game makes it with -> the
+// ones to make. A dungeon's pool has 4096: the Final Trial, which also places Hyrule's far models, uses 3553 at 1.15x
+// and needs more at 1.5x, and what came after was skipped, the trial's own objects or not. Past POOL_FIELD the game
+// takes the map for the overworld and makes 80600, plenty: left as they are.
+#define POOL_FIELD 10000u
+uint32_t rt_placement_pool_size(uint32_t game) {
+    if (game > POOL_FIELD) return game;
+    uint32_t n = rt_placement_cap(game);
+    return n > POOL_FIELD ? POOL_FIELD : n;
 }

@@ -26,6 +26,8 @@ __attribute__((constructor)) static void no_second_bindings(void) {
     for (int i = 0; i < BIND_KEY_COUNT; i++) g_bind_pad2[i] = -1;
 }
 uint64_t g_watch_lo, g_watch_hi;
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 static bool captured;
 static int sensor_events;
 static bool vibrating;
@@ -71,6 +73,7 @@ uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) 
 bool act_cycle_live(void) { return false; }
 bool act_sprint_custom(void) { return false; }
 void act_jump_swap(bool on) { (void)on; }
+void act_moving(bool on) { (void)on; }
 bool bench_active(void) { return false; }
 void motion_script(float p, float r, float ps, float ys) { (void)p; (void)r; (void)ps; (void)ys; unexpected_helper(); }
 // (the control endpoint, the virtual gyro and the DSU poll: off here)
@@ -92,6 +95,7 @@ void control_input_apply(uint64_t *b, int32_t *lx, int32_t *ly, int32_t *rx, int
 bool pc_gyro_keyboard_active(void) { return false; }
 void pc_gyro_scene_tick(void) {}
 bool motion_has_sensors(void) { return false; }
+bool motion_turning(void) { return false; }
 void motion_keyboard(int p, int r, int y, bool c) { (void)p; (void)r; (void)y; (void)c; }
 void motion_mouse_yaw(float s) { (void)s; unexpected_helper(); }
 void motion_dualstick(float lx, float ly, float rx, float ry, double dt, bool reset) { (void)lx; (void)ly; (void)rx; (void)ry; (void)dt; (void)reset; unexpected_helper(); }
@@ -386,3 +390,8 @@ int main(void) {
 }
 
 uint64_t quick_replace_buttons(uint64_t b) { return b; }
+void tilinkbeats_input(uint64_t *b, int32_t *rx, int32_t *ry, bool p, uint64_t r, uint64_t l, uint64_t rt) { (void)b, (void)rx, (void)ry, (void)p, (void)r, (void)l, (void)rt; }
+bool tilinkbeats_wheel(float notches) { (void)notches; return false; }
+bool tilinkbeats_key(int key) { (void)key; return false; }
+
+bool ui_layout_mirror_rotate(void) { return false; }

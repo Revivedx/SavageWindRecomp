@@ -22,6 +22,9 @@ bool rt_image_info(const char *path, int *w, int *h) {
 }
 
 unsigned char *rt_image_rgba(const char *path, int *w, int *h) { return stbi_load(path, w, h, NULL, 4); }
+unsigned char *rt_image_rgba_mem(const unsigned char *data, int size, int *w, int *h) {
+    return stbi_load_from_memory(data, size, w, h, NULL, 4);
+}
 
 const char *rt_image_error(void) { return stbi_failure_reason(); }
 

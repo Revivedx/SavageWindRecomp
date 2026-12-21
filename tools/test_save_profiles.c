@@ -437,6 +437,112 @@ static void test_cleanup(void) {
     CHECK(there("save-profiles/Full 100/save/save_0/0/game_data.sav"));
 }
 
+// Minimal little-endian flag files, with no game data required.
+static void history_fixture(int slot, unsigned kind, unsigned saved, unsigned payload) {
+    char dir[64], path[1100];
+    snprintf(dir, sizeof dir, "history/save_0/%d", slot);
+    mk(dir);
+    snprintf(path, sizeof path, "%s/%s/caption.sav", root, dir);
+    const uint32_t caption[] = {1, UINT32_MAX, 1, 0x0ba7cf40, saved, 0x4acb5004, kind};
+    // SaveLocationName ("Camp") and the map area ("MapArea_Test"), written four bytes per flag.
+    const uint32_t markers[] = {0x46d266b6, 0x706d6143, 0xf26f1a02, 0x4170614d,
+                                0xf26f1a02, 0x5f616572, 0xf26f1a02, 0x74736554};
+    const uint32_t footer = UINT32_MAX;
+    FILE *f = fopen(path, "wb");
+    CHECK(f && fwrite(caption, sizeof caption, 1, f) == 1);
+    if (payload == 1) CHECK(fwrite(markers, sizeof markers, 1, f) == 1);
+    CHECK(fwrite(&footer, sizeof footer, 1, f) == 1 && fclose(f) == 0);
+    snprintf(path, sizeof path, "%s/%s/game_data.sav", root, dir);
+    const uint32_t data[] = {1, UINT32_MAX, 1, 4, payload};
+    const uint32_t time_flag[] = {0x73c29681, 14276};  // PlayReport_PlayTime
+    f = fopen(path, "wb");
+    CHECK(f && fwrite(data, sizeof data, 1, f) == 1);
+    if (payload == 1) CHECK(fwrite(time_flag, sizeof time_flag, 1, f) == 1);
+    CHECK(fwrite(&footer, sizeof footer, 1, f) == 1 && fclose(f) == 0);
+}
+
+static void test_history(void) {
+    char save[1100];
+    snprintf(save, sizeof save, "%s/history", root);
+    ScReport r = {0};
+    ScHistoryEntry *entries;
+    history_fixture(0, 0, 100, 1);
+    history_fixture(1, 1, 101, 2);
+    put("history/save_0/option.sav", "options");
+    CHECK(sc_history_list(save, &entries) == 0 && !entries);
+    ScLock *lock;
+    CHECK(sc_lock_take(save, &lock) == SC_LOCK_OK);
+    CHECK(sc_history_capture(save, &r) == SC_OK);
+    sc_lock_drop(lock);
+    CHECK(sc_history_list(save, &entries) == 1 && entries[0].saved == 100);
+    CHECK(entries[0].play_seconds == 14276);
+    CHECK(!strcmp(entries[0].location_key, "Camp") && !strcmp(entries[0].region_key, "MapArea_Test"));
+    char oldest[65];
+    strcpy(oldest, entries[0].id);
+    free(entries);
+
+    CHECK(sc_lock_take(save, &lock) == SC_LOCK_OK);
+    history_fixture(0, 0, 200, 3);
+    CHECK(sc_history_capture(save, &r) == SC_OK && sc_history_capture(save, &r) == SC_OK);
+    CHECK(sc_history_restore(save, oldest, &r) == SC_IN_USE);
+    sc_lock_drop(lock);
+    CHECK(sc_history_list(save, &entries) == 2 && entries[0].saved == 200 && entries[1].saved == 100);
+    CHECK(entries[0].play_seconds == -1 && !entries[0].location_key[0] && !entries[0].region_key[0]);
+    char newest[65];
+    strcpy(newest, entries[0].id);
+    free(entries);
+
+    ScLoadEntry *load;
+    CHECK(sc_load_list(save, false, &load) == 3);
+    CHECK(load[0].slot == 0 && !load[0].automatic && !strcmp(load[0].save.id, newest));
+    CHECK(load[1].slot == 1 && load[1].automatic && load[1].save.saved == 101);
+    CHECK(load[2].slot == -1 && !load[2].automatic && !strcmp(load[2].save.id, oldest));
+    size_t read_size;
+    bool read_master;
+    uint8_t *selected = sc_load_entry_read(save, load[1].slot, load[1].save.id, &read_size, &read_master);
+    CHECK(selected && read_size && !read_master);
+    free(selected);
+    history_fixture(1, 1, 101, 9);
+    CHECK(!sc_load_entry_read(save, load[1].slot, load[1].save.id, &read_size, &read_master));
+    history_fixture(1, 1, 101, 2);
+    free(load);
+    CHECK(sc_load_list(save, true, &load) == 0);
+    free(load);
+
+    CHECK(sc_history_restore(save, "../ignored", &r) == SC_BAD_SAVE);
+    CHECK(sc_history_restore(save, oldest, &r) == SC_OK);
+    CHECK(!strcmp(get("history/save_0/option.sav"), "options"));
+    CHECK(there("history/save_0/1/game_data.sav"));
+    CHECK(sc_history_restore(save, newest, &r) == SC_OK);
+    CHECK(sc_history_list(save, &entries) == 2);
+    free(entries);
+
+    size_t size = 0;
+    bool master = true;
+    uint8_t *data = sc_history_read(save, oldest, &size, &master);
+    const uint32_t expected[] = {1, UINT32_MAX, 1, 4, 1, 0x73c29681, 14276, UINT32_MAX};
+    CHECK(data && size == sizeof expected && !memcmp(data, expected, size) && !master);
+    free(data);
+    CHECK(!sc_history_read(save, "../ignored", &size, &master));
+    char payload[256];
+    snprintf(payload, sizeof payload, "history-manual-history/%s/game_data.sav", oldest);
+    char current[1100];
+    snprintf(current, sizeof current, "%s/history/save_0/0/game_data.sav", root);
+    FILE *f = fopen(current, "rb");
+    uint8_t different[64];
+    CHECK(f);
+    size_t n = fread(different, 1, sizeof different, f);
+    fclose(f);
+    char archive[1100];
+    snprintf(archive, sizeof archive, "%s/%s", root, payload);
+    f = fopen(archive, "wb");
+    CHECK(f && fwrite(different, 1, n, f) == n && fclose(f) == 0);
+    data = sc_history_read(save, oldest, &size, &master);
+    CHECK(!data);  // the caption and save format still match, but the payload hash doesn't
+    free(data);
+    sc_report_free(&r);
+}
+
 int main(void) {
     char tmpl[1100];
     if (mk_tmp_root(tmpl, sizeof tmpl)) { perror("temp folder"); return 1; }
@@ -449,6 +555,7 @@ int main(void) {
     test_copy();
     test_rename_delete();
     test_cleanup();
+    test_history();
     rmrf(root);
     printf("save profiles: %d checks passed\n", checks);
     return 0;

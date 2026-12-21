@@ -27,6 +27,35 @@ extracted/
 The `main` module's build id tells the exact version; `python tools/sw_probe.py` (it reads `extracted/exefs`)
 prints it and what the recompiler will find there.
 
+The copy Savage Wind makes goes in its data folder, or in another place you choose on the same page (another disk, for
+example): see [Moving the data folder](data-folder.md).
+
+## A NUP file
+
+> **Nightly builds only, until version 0.7.3.** In the stable version (0.7.2) the choice is greyed out: Savage Wind can
+> already read NUP files, but playing the game straight from one, without a second copy on the disk, needs more work, and
+> it comes in 0.7.3. Until then the stable version takes the folder with the extracted game files.
+
+Instead of a folder, the setup takes a **NUP file** (`.nup`): an open container, without encryption, that holds the
+extracted files of a game in one piece. Choose it under **Or a NUP file** on the game files page (or type its path, or
+`setup <file.nup>` on the command line). It must hold your own copy of version **1.9.0**:
+
+- **The game:** with the update merged, or the base game and its update as packages of the same file. The setup takes
+  each file from the update first and then from the base game, so a complete romfs comes out either way.
+- **The DLC:** none, or **both**, each as a package of its own (or as the folders `aoc1/` and `aoc2/` next to `exefs/` and
+  `romfs/`). A file with only one of them is refused, and so is one with the DLC merged into the game's romfs (see
+  [The DLC](#the-dlc)). A NUP file with just the two DLC adds them to the game files already set up.
+- **In several files:** when the game was packed apart (`name.nup`, `name.update.<version>.nup`, `name.dlc.nup`), keep
+  them in the same folder and choose the first one.
+
+The setup reads the list of files before it touches the copy you have, writes them straight to the place for the game
+files (15 to 17 GB free, no temporary folder), and then checks every one of them as with a folder. It doesn't change the
+NUP file, and doesn't need it afterwards. A NUP file doesn't have to be identical to anybody else's: only the game's files
+in it count. Version 1 of the format is supported, with its files stored as they are or compressed with Zstandard.
+
+Savage Wind decrypts nothing: cartridge and eShop packages (`.xci`, `.nsp` and the like) don't work, renamed to `.nup`
+or not.
+
 ## The DLC
 
 Each DLC's RomFS goes in a folder of its own, named `aoc1/` and `aoc2/` as above, with its folders right inside it
@@ -68,7 +97,7 @@ A launcher that already has your game folder (RecompLauncher passes the one you 
 window:
 
 ```
-savagewind --prepare --game <folder with exefs and romfs>
+savagewind --prepare --game <folder with exefs and romfs, or a .nup file> [--to <place for the game files>]
 ```
 
 It copies the game files and builds the game code, printing `progress <0 to 1> <step>` lines, and exits with 0 when

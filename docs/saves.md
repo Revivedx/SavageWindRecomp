@@ -6,7 +6,7 @@ Saves are in the `save` folder inside Savage Wind's data folder:
 
 | Platform | Default save location |
 | --- | --- |
-| Windows | `save\` next to `savagewind.exe` |
+| Windows | `save` next to `savagewind.exe` |
 | Linux / Steam Deck | `~/.local/share/savagewind/save/`, or `$XDG_DATA_HOME/savagewind/save/` if `XDG_DATA_HOME` is set to an absolute path |
 
 If you set `SAVAGEWIND_DATA_ROOT`, look for `save` inside that folder instead. Source builds started from a folder
@@ -22,3 +22,28 @@ keeps several profiles and switches between them. See [Save profiles](save-profi
 Played on the Wii U or in Cemu? Savage Wind Configuration can import that save: open **Settings > Saves** and choose
 **Import from Wii U / Cemu...**. It backs up your current saves first and asks before it replaces them. See
 [Importing Wii U / Cemu saves](save-converter.md).
+
+## Save History
+
+**Retain manual saves** is off by default; turn it on to start keeping them. Savage Wind keeps a copy of each unique manual save.
+Autosaves keep using the game's normal rotation. Turn retention off in **F1 → Save History**
+or **Savage Wind Configuration → Settings → Saves** to pause archiving. Your existing checkpoints
+remain available.
+
+To load a checkpoint from the overlay, open **Continue** on the title screen or **System → Load**
+while playing. Open **Save History** with **F1** or the controller's overlay shortcut, then choose
+a checkpoint and confirm **Load**. The game loads that checkpoint through its normal loading
+transition and leaves the existing slots in place. Use the same difficulty as the checkpoint.
+
+To browse archived checkpoints in the game's own Load list, turn on **Include manual saves in native
+load screen**. The option starts off and applies the next time Continue or Load opens. On game version
+1.9.0, the expanded list appears once the current difficulty has six valid native slots. It shows
+newest saves first, with region, play time and screenshots where available.
+
+Use **Settings → Saves → Save History** in Savage Wind Configuration to restore an archived checkpoint
+while the game is closed. Savage Wind backs up the save folder before putting the checkpoint into a
+native slot. Start the game and choose the restored checkpoint from **Load**.
+
+The archive is stored beside your save folder, with `-manual-history` appended to the save folder's
+name. Copy both folders when moving to another machine. This also applies to a custom save folder or
+`SAVAGEWIND_SAVE_DIR`. The active album, compendium and Hero's Path keep their current data.

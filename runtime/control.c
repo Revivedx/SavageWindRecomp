@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "rt.h"
+#include "achievements.h"
 #include "control.h"
 
 enum { MAX_COMMANDS = 128, MAX_CLIENTS = 4, MAX_LINE = 4096, MAX_PENDING = 64, MAX_JSON = 1024 * 1024 };
@@ -300,6 +301,11 @@ static void execute(int argc, char **argv, bool console, ControlReply *r) {
     running_for_console = console;
     fn(argc, argv, r);
     running_for_console = false;
+    // Options > Gameplay > Pause achievements when cheats are used (the settings are watched by achievements_watch.c)
+    static const char *const cheats[] = {"give", "take", "chest", "goto", "tp", "teleport", "fly", "time", "rupees", "bloodmoon"};
+    for (size_t i = 0; i < sizeof cheats / sizeof *cheats; i++)
+        if (!r->failed && !strcmp(argv[0], cheats[i]) && (argc > 1 ? strcmp(argv[1], "status") != 0 : !strcmp(argv[0], "bloodmoon")))
+            ach_cheat_used();
 }
 static void reply_free(ControlReply *r) { free(r->data.s); free(r->lines.s); free(r->copy); free(r->error); }
 

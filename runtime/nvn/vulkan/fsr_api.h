@@ -28,6 +28,9 @@ bool fsr_api_usable(int major);
 // failed (the scene goes on without it, and that version is not tried again this run)
 bool fsr_api_dispatch(const Fsr3Dispatch *d, int major);
 void fsr_api_destroy(void);
+// An image is being destroyed (textures.c, once the GPU is done with it): a context given its handle is made again
+// before that handle, now another image's, is given to it (#1798). Any thread.
+void fsr_api_image_gone(VkImage image);
 
 bool fsr4_available(void);  // fsr_api_has(4)
 bool fsr3_api_wanted(void);  // SAVAGEWIND_FSR3_API=1 and fsr_api_has(3)

@@ -1,6 +1,7 @@
 // Loads the recompiled game code library (runtime/gamelib.h).
 #include "gamelib.h"
 
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,10 +16,13 @@
 #include "game_cpu.h"
 #include "game_sites.h"
 #include "paths.h"
+#include "platform.h"
 #include "rt.h"
 #include "settings.h"
 
+extern int simd_fma_unfused;
 static const GameLibTables *g_tables;
+static const GameLibTables *g_tables_b;  // (bench builds, SW_GAMELIB_AB: SAVAGEWIND_GAME_LIB_B, runtime/dispatch.c)
 static char g_error[256];
 
 // ------------------------------------------------------------------ the target (gamelib.h)
@@ -117,7 +121,7 @@ static bool id_matches(const char *lib) {
 bool gamelib_other_cpu(const char *game_dir) {
 #ifdef GAMELIB_ID_COMPAT
     char lib[1100], id[128];
-    snprintf(lib, sizeof lib, "%s/%s", game_dir, GAMELIB_NAME);
+    snprintf(lib, sizeof lib, "%s/%s", rt_game_code_dir(game_dir), GAMELIB_NAME);
     return read_id(lib, id) && !strcmp(id, gamelib_compat() ? GAMELIB_ID : GAMELIB_ID_COMPAT);
 #else
     (void)game_dir;
@@ -172,7 +176,7 @@ static bool lib_intact(const char *p) {
 
 bool gamelib_damaged(const char *game_dir) {
     char lib[1100];
-    snprintf(lib, sizeof lib, "%s/%s", game_dir, GAMELIB_NAME);
+    snprintf(lib, sizeof lib, "%s/%s", rt_game_code_dir(game_dir), GAMELIB_NAME);
     return exists(lib) && id_matches(lib) && !lib_intact(lib);
 }
 
@@ -184,7 +188,7 @@ static int candidates(const char *game_dir, char out[3][1100]) {
     char exe_side[1024];
     if (rt_resource(GAMELIB_NAME, NULL, exe_side, sizeof exe_side) && exists(exe_side))
         snprintf(out[n++], 1100, "%s", exe_side);
-    if (game_dir) snprintf(out[n++], 1100, "%s/%s", game_dir, GAMELIB_NAME);
+    if (game_dir) snprintf(out[n++], 1100, "%s/%s", rt_game_code_dir(game_dir), GAMELIB_NAME);
     return n;
 }
 
@@ -196,6 +200,116 @@ bool gamelib_present(const char *game_dir) {
         if (exists(c[i]) && id_matches(c[i]) && lib_intact(c[i])) return true;
     return false;
 }
+
+// The game code (over 200 MB) and this program are read from the disk page by page, as each function first runs: on a
+// hard drive ~10 ms each time, on whatever thread runs it, so the first minutes after the PC starts stopped for every
+// new place and enemy (#1580). A thread reads them ahead, in file order (a couple of seconds), while the game starts.
+// They go to the system's file cache, which gives the memory back when something else needs it.
+static void *warm_thread(void *lib) {
+    uint64_t t0 = plat_now_ns(), total = 0;
+#ifdef _WIN32
+    HMODULE mod[2] = {(HMODULE)lib, GetModuleHandleW(NULL)};
+    for (int i = 0; i < 2; i++) {
+        const IMAGE_DOS_HEADER *dos = (const void *)mod[i];
+        size_t size = ((const IMAGE_NT_HEADERS *)((const char *)mod[i] + dos->e_lfanew))->OptionalHeader.SizeOfImage;
+        for (size_t at = 0; at < size; at += 4u << 20) {  // (in pieces, so the game's own reads get their turn)
+            WIN32_MEMORY_RANGE_ENTRY r = {(char *)mod[i] + at, size - at < 4u << 20 ? size - at : 4u << 20};
+            if (!PrefetchVirtualMemory(GetCurrentProcess(), 1, &r, 0)) break;
+            total += r.NumberOfBytes;
+        }
+    }
+#else
+    char *path = lib, *buf = malloc(1u << 20);
+    FILE *f = fopen(path, "rb");
+    for (size_t n; f && buf && (n = fread(buf, 1, 1u << 20, f)) > 0;) total += n;
+    if (f) fclose(f);
+    free(buf);
+    free(path);
+#endif
+    LOG("[gamelib] %llu MB of code read ahead in %.0f ms\n", (unsigned long long)(total >> 20), (plat_now_ns() - t0) / 1e6);
+    return NULL;
+}
+
+static void warm(const char *path) {
+#ifdef _WIN32
+    void *arg = LoadLibraryA(path);  // (the one open_lib loaded: never unloaded)
+#else
+    void *arg = strdup(path);
+#endif
+    pthread_t t;
+    if (arg && pthread_create(&t, NULL, warm_thread, arg) == 0) pthread_detach(t);
+}
+// The game code on 2 MB pages (Linux). The library is about 180 MB of code, mapped from its file in 4 KB pages, and a
+// frame runs a few MB of it spread all over: on a Steam Deck (64 + 512 instruction TLB entries, 4 MB of L3) the
+// game's main thread ran 0.6 instructions a cycle, with 1.4 instruction TLB misses and 31 instruction-cache misses per
+// thousand instructions. SAVAGEWIND_GAME_TEXT_HUGE=<MB> (or "all") copies the first <MB> of the library's code into
+// anonymous memory at the same addresses, asked for as huge pages; "file" only asks the kernel for huge pages on the
+// file's own mapping. It is done right after loading, before any of that code runs. Made for a library whose hot
+// functions are linked first, on a 2 MB boundary (a link with a symbol ordering file: then <MB> covers them and no
+// more memory is spent). perf and a debugger no longer find the file behind the copied part. Off by default.
+#ifdef __linux__
+#include <sys/mman.h>
+static long smaps_kb(uintptr_t start, const char *field) {
+    FILE *f = fopen("/proc/self/smaps", "r");
+    if (!f) return -1;
+    char line[1400];
+    bool in = false;
+    long kb = -1;
+    while (fgets(line, sizeof line, f)) {
+        unsigned long a, b;
+        if (sscanf(line, "%lx-%lx ", &a, &b) == 2 && strchr(line, '-') < strchr(line, ' ')) in = a == start;
+        else if (in && !strncmp(line, field, strlen(field))) { kb = atol(line + strlen(field)); break; }
+    }
+    fclose(f);
+    return kb;
+}
+
+static void text_huge(const GameLibTables *t, const char *spec, const char *path) {
+    if (!t || !spec || !*spec || !strcmp(spec, "0") || !*t->nmodules || !*t->modules[0].count) return;
+    const uintptr_t HP = (uintptr_t)2 << 20;
+    uintptr_t inside = (uintptr_t)t->modules[0].fns[0], lo = 0, hi = 0;
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f) return;
+    char line[1400];
+    while (fgets(line, sizeof line, f)) {
+        unsigned long a, b;
+        char perm[8];
+        if (sscanf(line, "%lx-%lx %7s", &a, &b, perm) == 3 && perm[2] == 'x' && inside >= a && inside < b) {
+            lo = a, hi = b;
+            break;
+        }
+    }
+    fclose(f);
+    if (!lo) return;
+    if (!strcmp(spec, "file")) {
+        int rc = madvise((void *)lo, hi - lo, MADV_HUGEPAGE);
+        LOG("[gamelib] huge pages: asked for on the file's mapping, %zu MB at %#lx%s (%s)\n", (size_t)(hi - lo) >> 20,
+            (unsigned long)lo, rc ? ": refused" : (lo & (HP - 1)) ? " (not on a 2 MB boundary)" : "", path);
+        return;
+    }
+    uintptr_t a = (lo + HP - 1) & ~(HP - 1), b = hi & ~(HP - 1);
+    long mb = strcmp(spec, "all") ? atol(spec) : 0;
+    if (mb > 0 && a + ((uintptr_t)mb << 20) < b) b = a + ((uintptr_t)mb << 20);
+    if (b <= a) return;
+    size_t n = b - a;
+    void *tmp = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (tmp == MAP_FAILED) {
+        LOG("[gamelib] huge pages: no memory for %zu MB, left as it is\n", n >> 20);
+        return;
+    }
+    memcpy(tmp, (void *)a, n);
+    void *p = mmap((void *)a, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (p == MAP_FAILED) FATAL("[gamelib] huge pages: the code's addresses could not be mapped again\n");
+    madvise(p, n, MADV_HUGEPAGE);
+    memcpy(p, tmp, n);
+    munmap(tmp, n);
+    if (mprotect(p, n, PROT_READ | PROT_EXEC)) FATAL("[gamelib] huge pages: the copied code could not be made executable\n");
+    LOG("[gamelib] huge pages: %zu MB of code at %#lx, %ld MB of them on 2 MB pages%s (%s)\n", n >> 20, (unsigned long)a,
+        smaps_kb(a, "AnonHugePages:") >> 10, a != lo ? " (the code does not start on a 2 MB boundary)" : "", path);
+}
+#else
+static void text_huge(const GameLibTables *t, const char *spec, const char *path) { (void)t, (void)spec, (void)path; }
+#endif
 
 static const GameLibTables *open_lib(const char *path) {
 #ifdef _WIN32
@@ -213,6 +327,13 @@ static const GameLibTables *open_lib(const char *path) {
         snprintf(g_error, sizeof g_error, "%s was built for another version", path);
         return NULL;  // (left loaded: nothing of it runs)
     }
+    return t;
+}
+
+const GameLibTables *gamelib_open_mod(const char *path, char *why, size_t why_size) {
+    const GameLibTables *t = open_lib(path);
+    if (!t) snprintf(why, why_size, "%s", g_error);
+    else if (t->fma_unfused) *t->fma_unfused = simd_fma_unfused;
     return t;
 }
 
@@ -239,7 +360,9 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
             g_tables = open_lib(c[i]);
             if (g_tables && !take_sites(g_tables)) g_tables = NULL;
             if (g_tables) {
+                warm(c[i]);
                 LOG("[gamelib] %s (game version %s, %u sites)\n", c[i], g_game_version, *g_tables->nsites);
+                text_huge(g_tables, getenv("SAVAGEWIND_GAME_TEXT_HUGE"), c[i]);
 #ifdef GAMELIB_ID_COMPAT
                 LOG("[gamelib] target: %s\n", gamelib_compat() ? "compatible (" GAMELIB_ARCH_COMPAT
                                                                   ", no FMA instructions: slower)"
@@ -253,11 +376,27 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
             }
         }
     }
+#ifdef SW_GAMELIB_AB
+    static bool tried_b;
+    const char *lib_b = getenv("SAVAGEWIND_GAME_LIB_B");
+    if (g_tables && !tried_b && lib_b && *lib_b) {  // (it must carry this runtime's id, as the first one does)
+        tried_b = true;
+        g_tables_b = open_lib(lib_b);
+        if (g_tables_b == g_tables) g_tables_b = NULL;  // (the same file twice)
+        if (g_tables_b) {
+            LOG("[gamelib] second library %s\n", lib_b);
+            text_huge(g_tables_b, getenv("SAVAGEWIND_GAME_TEXT_HUGE_B"), lib_b);
+        } else {
+            LOG("[gamelib] second library %s not loaded: %s\n", lib_b, g_error);
+        }
+    }
+#endif
     if (!g_tables && why) snprintf(why, why_size, "%s", g_error);
     return g_tables != NULL;
 }
 
 const GameLibTables *gamelib_tables(void) { return g_tables; }
+const GameLibTables *gamelib_tables_b(void) { return g_tables_b; }
 
 #ifndef _WIN32
 __attribute__((visibility("hidden")))

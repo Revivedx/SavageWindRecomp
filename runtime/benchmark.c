@@ -521,12 +521,18 @@ static void restore_safety(void) {
 // (given back 3 s after the run ends, not at once: the frame Link lands from the way back's teleport still counted
 // as a fall from the route's height now and then, and he lay on the ground, then Game Over, #1330)
 static uint64_t g_safety_until_ns;
+// (bench_talk)
+static uint64_t g_talk_t0_ns, g_talk_end_ns;
+static bool g_talk_gave_up, g_talk_reaim;
+static _Atomic bool g_talk_tap;
 static _Atomic uint64_t g_run_end_ns;  // (bench_drops_save)
 // The player's camera, given back with Link: the game sets how far it stands by its pitch, and the route's stayed (#1330)
 static double g_orig_yaw, g_orig_pitch;
 static bool g_orig_look, g_look_back;
 
 static void finish_run(void) {
+    atomic_store(&g_talk_tap, false);
+    g_talk_t0_ns = g_talk_end_ns = 0;
     control_fly_set(false);
     g_safety_until_ns = plat_now_ns() + 3000000000ull;
     atomic_store(&g_run_end_ns, plat_now_ns());
@@ -535,6 +541,7 @@ static void finish_run(void) {
 }
 
 static void enter_restoring(uint64_t now_ns) {
+    g_talk_reaim = false;
     compute_overall_stats();
     g_snap.has_results = g_snap.nresults > 0;
     restore_overrides();
@@ -602,7 +609,8 @@ static void finish_measuring_route(uint64_t now_ns, double elapsed_s) {
 
 bool bench_start(const BenchConfig *cfg) {
     if (!cfg) return false;
-    if (framepace_title_ui() || framepace_loading_ui() || framepace_menu_ui()) return false;
+    // (from the pause menu too: the run waits for it to close, bench_frame, #1330)
+    if (framepace_title_ui() || framepace_loading_ui()) return false;
     float pos[3];
     if (!control_tp_link_pos(pos)) return false;
     pthread_mutex_lock(&g_lock);
@@ -629,6 +637,13 @@ void bench_cancel(void) {
         g_pending_cancel = true;
     }
     pthread_mutex_unlock(&g_lock);
+}
+
+bool bench_waiting_for_play(void) {
+    pthread_mutex_lock(&g_lock);
+    bool w = g_pending_start;
+    pthread_mutex_unlock(&g_lock);
+    return w;
 }
 
 bool bench_active(void) {
@@ -671,14 +686,54 @@ void bench_snapshot(BenchSnapshot *out) {
     pthread_mutex_unlock(&g_lock);
 }
 
+// A talk the route's place starts on its own (Kakariko's guards, the first time Link is there: the game's event
+// Find_Impa, #1711). The player's buttons are dropped for the run, so it never ended: every later route and the way back
+// failed, as the game moves nobody in the middle of an event. A is tapped until it ends, and the route goes on after it.
+#define TALK_MAX_S 60.0
+bool bench_taps_a(void) { return atomic_load_explicit(&g_talk_tap, memory_order_relaxed); }
+
+// Once a frame of a run: an event is under way and waited for (not for longer than TALK_MAX_S)
+static bool bench_talk(uint64_t now, uint64_t frame) {
+    const bool event = !framepace_loading_ui() && framepace_in_event();
+    if (!event) {
+        atomic_store(&g_talk_tap, false);
+        g_talk_gave_up = false;
+        if (g_talk_t0_ns) {
+            LOG("[benchmark] the talk ended after %.1f s\n", (double)(now - g_talk_t0_ns) / 1e9);
+            g_talk_t0_ns = 0;
+            g_talk_end_ns = now;
+        }
+        return g_talk_end_ns && now - g_talk_end_ns < 500000000ull;  // (Link is the game's for some frames yet)
+    }
+    if (g_talk_gave_up) return false;
+    if (!g_talk_t0_ns) {
+        g_talk_t0_ns = now;
+        LOG("[benchmark] the game started an event here: A is pressed until it ends\n");
+    }
+    if ((double)(now - g_talk_t0_ns) / 1e9 > TALK_MAX_S) {
+        LOG("[benchmark] the event goes on after %.0f s: no longer waited for\n", TALK_MAX_S);
+        atomic_store(&g_talk_tap, false);
+        g_talk_gave_up = true;
+        g_talk_t0_ns = 0;
+        return false;
+    }
+    atomic_store(&g_talk_tap, frame % 16 < 4);
+    return true;
+}
+
 void bench_frame(uint64_t frame) {
-    (void)frame;
     uint64_t now = plat_now_ns();
     uint64_t dt_ns = (g_prev_frame_ns && now > g_prev_frame_ns) ? (now - g_prev_frame_ns) : 0;
     g_prev_frame_ns = now;
 
     pthread_mutex_lock(&g_lock);
-    if (g_pending_start) {
+    // A run started from the pause menu waits until the player closes it (the teleport needs play); back to the
+    // title screen instead drops it (#1330)
+    if (g_pending_start && framepace_title_ui()) {
+        g_pending_start = false;
+        LOG("[benchmark] start dropped: back at the title screen\n");
+    }
+    if (g_pending_start && !framepace_menu_ui() && !framepace_loading_ui()) {
         g_pending_start = false;
         g_cancelled_run = false;
         if (control_tp_link_pos(g_orig_pos)) {
@@ -726,6 +781,21 @@ void bench_frame(uint64_t frame) {
     }
 
     if (dt_ns > 0) push_live_sample((float)((double)dt_ns / 1e6));
+    if (bench_talk(now, frame)) {
+        // (a teleport under way goes on; anything else waits until Link is free)
+        const bool moving = g_snap.phase == BENCH_TELEPORTING || g_snap.phase == BENCH_RESTORING;
+        if (!moving || !g_tp_sent) {
+            g_phase_t0_ns = now;
+            g_talk_reaim = !moving;
+            pthread_mutex_unlock(&g_lock);
+            return;
+        }
+    } else if (g_talk_reaim) {  // (the talk turned the camera: the route's view again, and its measurement from the start)
+        g_talk_reaim = false;
+        const int r = g_queue[g_queue_pos];
+        if (r >= 0) control_look_start(true, k_routes[r].yaw, true, k_routes[r].pitch, 15);
+        begin_phase(r >= 0 ? BENCH_AIMING : BENCH_SETTLING, now, r >= 0 ? 4.0 : (double)g_snap.cfg.settle_s);
+    }
     double elapsed = (double)(now - g_phase_t0_ns) / 1e9;
     g_snap.phase_elapsed_s = elapsed;
 
@@ -858,6 +928,9 @@ RT_ON_RESET(bench_reset) {
     g_tp_sent = false;
     g_cancelled_run = false;
     g_prev_frame_ns = 0;
+    g_talk_t0_ns = g_talk_end_ns = 0;
+    g_talk_gave_up = g_talk_reaim = false;
+    atomic_store(&g_talk_tap, false);
     free(g_all_us);
     g_all_us = NULL;
     g_all_cap = 0;

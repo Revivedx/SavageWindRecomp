@@ -83,6 +83,10 @@ void ach_state_load(const char *path);         // reads path (missing = nothing 
 bool ach_enabled(void);                        // false when the Achievements setting is turned off
 void ach_set_enabled(bool on);                 // enables or disables tracking, unlock toasts, and rewards
 void ach_set_blocked(bool blocked);            // true: progress is tracked but nothing unlocks (test warps, future assists)
+bool ach_cheats_active(void);                  // true when a gameplay cheat / assist setting is currently enabled
+bool ach_paused_by_cheats(void);               // true when cheat-pause is enabled and a cheat was used in this boot
+void ach_cheat_used(void);                     // a cheat that is no setting was used (items, rupees, hearts, teleport, console)
+void ach_sync_blocked(void);                   // updates ach_set_blocked() from test_warp_active() + cheat latch
 // Achievements belong to a save: each game_data.sav has those its contents meet (a playthrough's progress only adds up).
 // What the menu and ach_info show is the save being played: the one the game loaded (opened to read) or saved last, or
 // before it opens one, the one written last. A save the game writes is announced against the one that was being played:
@@ -126,6 +130,10 @@ typedef struct {
 } AchInfo;
 void ach_info(int index, AchInfo *out);
 int ach_unlocked_total(void);
+// Gameplay > Autosave after an achievement (achievements_autosave.c, #1275): an unlock asks for a save; each save write
+// is noted (services/fs.c)
+void ach_autosave_wanted(void);
+void ach_autosave_note_write(void);
 // ---- the sound of an unlock ----
 // A short "ya-ha-ha!" made from sine waves into out (at most max samples, mono 16-bit at `rate`); returns the sample count.
 size_t ach_synth_jingle(int16_t *out, size_t max, int rate);

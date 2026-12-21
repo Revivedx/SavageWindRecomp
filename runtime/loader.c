@@ -2,12 +2,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "codemods.h"
 #include "game_versions.h"
 #include "gamelib.h"
 #include "lz4.h"
 #include "rt.h"
 
-Module g_modules[MAX_MODULES];
+Module g_modules[MAX_MODULES + MAX_CODE_MODS];
 int g_nmodules;
 
 enum { DT_NULL = 0, DT_PLTRELSZ = 2, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8,
@@ -190,6 +191,27 @@ static uint64_t relocate_relr(Module *m, uint64_t relr, uint64_t size) {
     return n;
 }
 
+int loader_rebind_plt(uint64_t from, uint64_t to) {
+    int n = 0;
+    for (int mi = 0; mi < g_nmodules; mi++) {
+        Module *m = &g_modules[mi];
+        uint64_t jmprel = 0, pltsz = 0;
+        for (uint64_t *d = (uint64_t *)m->dynamic; d && d[0] != DT_NULL; d += 2) {
+            if (d[0] == DT_JMPREL) jmprel = m->base + d[1];
+            if (d[0] == DT_PLTRELSZ) pltsz = d[1];
+        }
+        Elf64Rela *r = (Elf64Rela *)jmprel;
+        for (uint64_t i = 0; jmprel && i < pltsz / sizeof *r; i++) {
+            uint64_t *where = (uint64_t *)(m->base + r[i].off);
+            if ((uint32_t)r[i].info == R_JUMP_SLOT && *where == from) {
+                __atomic_store_n(where, to, __ATOMIC_RELEASE);  // (the game may be running: one aligned store)
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
 static void relocate(Module *m) {
     uint64_t rela = 0, relasz = 0, jmprel = 0, pltsz = 0, relr = 0, relrsz = 0;
     for (uint64_t *d = (uint64_t *)m->dynamic; d[0] != DT_NULL; d += 2) {
@@ -216,6 +238,10 @@ static void relocate(Module *m) {
                 uint64_t s = resolve(m, si);
                 *where = s ? s + r[i].addend : 0;
                 if (s >= HLE_BASE && s < HLE_BASE + HLE_SIZE) unresolved++;
+                // (a function the runtime overrides: its PLT slots call the override, dispatch.c hle_override; a
+                // reboot reloads the modules after the override was made)
+                uint64_t o = type == R_JUMP_SLOT && *where ? hle_override_stub(*where) : 0;
+                if (o) *where = o;
                 break;
             }
             default: FATAL("%s: reloc type %u\n", m->name, type);
@@ -237,6 +263,7 @@ void loader_load(const char *exefs) {
         m->name = g->modules[i].name;
         snprintf(path, sizeof path, "%s/%s", exefs, m->name);
         load_nso(m, path, &g->modules[i]);
+        codemods_patch_image(m->name, m->base);
     }
     // A subsdk the code doesn't have: other game files than it was built from, unless main is a known game version,
     // whose code leaves out the subsdks that aren't the game's (a mod copied into the ExeFS, #165; tools/layout.py
@@ -257,6 +284,14 @@ void loader_load(const char *exefs) {
         fclose(f);
         if (!known) FATAL("%s is not in the game code: build it again\n", path);
         LOG("[loader] %s is not one of the game's modules (a mod?): left out\n", path);
+    }
+    const char *name, *nso;
+    const GameLibModule *lm;
+    for (int i = 0; codemods_get(i, &name, &nso, &lm); i++) {
+        Module *m = &g_modules[g_nmodules++];
+        memset(m, 0, sizeof *m);
+        m->name = name;
+        load_nso(m, nso, lm);
     }
     for (int i = 0; i < g_nmodules; i++) relocate(&g_modules[i]);
 }

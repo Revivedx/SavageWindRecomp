@@ -168,11 +168,12 @@ static uint32_t ctx_ow, ctx_oh;
 static uint32_t ctx_iw, ctx_ih;
 static int ctx_quality = -1;
 static bool failed;
-static VkDevice ctx_dev;
+
+extern "C" void vk_wait_idle_for_contexts(void);  // (device.c)
 
 void xess_destroy(void) {
     if (!ctx) return;
-    vkDeviceWaitIdle(ctx_dev);
+    vk_wait_idle_for_contexts();
     f_destroy(ctx);
     ctx = NULL;
     ctx_ow = ctx_oh = 0;
@@ -190,7 +191,6 @@ bool xess_probe(VkInstance inst, VkDevice dev, VkPhysicalDevice phys) {
         return false;
     }
     f_log(ctx, XESS_LOGGING_LEVEL_WARNING, message);
-    ctx_dev = dev;
     float jx = 0, jy = 0;
     if (f_jitter_scale(ctx, &jx, &jy) == XESS_RESULT_SUCCESS)
         LOG("[xess] context made (jitter scale %.3g %.3g)\n", jx, jy);
@@ -201,11 +201,6 @@ bool xess_probe(VkInstance inst, VkDevice dev, VkPhysicalDevice phys) {
 
 bool xess_available(void) { return ctx != NULL; }
 bool xess_usable(void) { return !failed && ctx != NULL; }
-
-bool xess_output_changed(const Fsr3Dispatch *d) {
-    return ctx != NULL &&
-           (ctx_ow != d->output.width || ctx_oh != d->output.height || ctx_quality != d->quality);
-}
 
 // The game's quality mode as XeSS's own setting. XeSS picks its internal counts from the render size it is given,
 // but the setting still names a scale ratio its docs expect and its own tuning reads; the mode the player picked is
@@ -222,9 +217,12 @@ static xess_quality_settings_t xess_quality(int game_mode) {
     }
 }
 
-// XeSS has no context-level size: xessVKInit is run for a new output size (and once per run per size after that).
-// The API asks for the device to be idle when it runs again between frames, which xess_dispatch takes care of (it
-// drains the recorder first: see there).
+// XeSS has no context-level size: xessVKInit is run for a new output size or quality mode. It lets go of what the
+// frames before were drawn with, so they have to be done on the GPU: waited for here, on the thread that runs it. The
+// translating thread did it until #1763, when the size it saw had changed: with the mode changed and back while an init
+// was still running it saw no change, and the second init ran with the first one's frame on the GPU.
+// It also submits on the game's queue itself (vk::Queue::submit), which the present thread and the menu's font upload
+// use: the queue is held meanwhile, as around our own submits.
 static bool init_for(const Fsr3Dispatch *d) {
     xess_vk_init_params_t ip = {};
     ip.outputResolution = {d->output.width, d->output.height};
@@ -233,7 +231,12 @@ static bool init_for(const Fsr3Dispatch *d) {
     // over too (mvec's .z, shaders.c fsr3_reactive.frag).)
     ip.qualitySetting = xess_quality(d->quality);
     ip.initFlags = XESS_INIT_FLAG_LDR_INPUT_COLOR | XESS_INIT_FLAG_RESPONSIVE_PIXEL_MASK;
+    vk_wait_idle_for_contexts();
+    vk_pipelines_enter();  // (it makes its pipelines: device.c cache_gate)
+    rec_queue_lock();
     xess_result_t r = f_init(ctx, &ip);
+    rec_queue_unlock();
+    vk_pipelines_leave();
     if (r != XESS_RESULT_SUCCESS) {
         static int logged;
         if (logged++ < 8)
@@ -249,46 +252,10 @@ static bool init_for(const Fsr3Dispatch *d) {
 
 extern "C" void vk_gpuprof_mark(VkCommandBuffer cb, const char *what);  // (exec.c)
 
-// One XeSS view per image this frame's dispatch touches (the library wants image + view pairs): made here, dropped
-// after. The translating thread defers its drops to textures.c (vk_defer_view), which that thread owns; the recorder
-// thread (xess_run) cannot queue anything and must not touch that unlocked list, so it destroys the views of the
-// frame before instead - the submission that used them was waited on by the translating thread between the two frames
-// (a submission a frame waits for the recorder), so the GPU is done with them by then.
-struct XessView {
-    VkImageView view;
-    VkImage image;
-};
-static XessView frame_views[5];
-static int n_frame_views;
-static VkImageView rec_stale[5];  // (the recorder thread's views of the frame before, destroyed by the next dispatch)
-static int n_rec_stale;
-static VkImageView xess_view(VkImage image, VkFormat fmt, uint32_t w, uint32_t h) {
-    for (int i = 0; i < n_frame_views; i++)
-        if (frame_views[i].image == image) return frame_views[i].view;
-    if (n_frame_views >= 5) return VK_NULL_HANDLE;
-    VkImageViewCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                                .image = image, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = fmt,
-                                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    VkImageView v;
-    VK_CHECK(vkCreateImageView(ctx_dev, &ci, NULL, &v));
-    frame_views[n_frame_views++] = {v, image};
-    return v;
-}
-static void drop_frame_views(void) {
-    if (rec_on_recorder()) {
-        for (int i = 0; i < n_rec_stale; i++) vkDestroyImageView(ctx_dev, rec_stale[i], NULL);
-        n_rec_stale = 0;
-        for (int i = 0; i < n_frame_views; i++) rec_stale[n_rec_stale++] = frame_views[i].view;
-    } else {
-        for (int i = 0; i < n_frame_views; i++) vk_defer_view(frame_views[i].view);
-    }
-    n_frame_views = 0;
-}
-
 bool xess_dispatch(const Fsr3Dispatch *d) {
     if (!ctx || failed) return false;
     bool resize = ctx_ow != d->output.width || ctx_oh != d->output.height || ctx_quality != d->quality;
-    if (resize && !init_for(d)) {  // (xessVKInit wants the device idle; the caller drains and idles for that frame)
+    if (resize && !init_for(d)) {
         failed = true;
         return false;
     }
@@ -303,7 +270,6 @@ bool xess_dispatch(const Fsr3Dispatch *d) {
     }
     VkCommandBuffer cb = d->cb;
     vk_full_barrier(cb);  // (the passes before wrote the inputs; the library is given clean layouts after it)
-    n_frame_views = 0;
     // The game's images are left in GENERAL (textures.c); XeSS wants its inputs in SHADER_READ_ONLY_OPTIMAL and the
     // output in GENERAL. The inputs' transitions are recorded here, around the library's own commands (it changes no
     // layouts); they go back after, and the output stays GENERAL, as XeSS leaves it.
@@ -332,23 +298,21 @@ bool xess_dispatch(const Fsr3Dispatch *d) {
     // (the reactive mask only when the context was made for it: it is part of init_flags; we don't use it, XeSS's
     // reactive handling is its own. depth drives the dilation instead.)
     xess_vk_execute_params_t ep = {};
-    ep.colorTexture = {xess_view(d->color.image, d->color.format, d->color.width, d->color.height), d->color.image,
-                       {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}, d->color.format, d->color.width, d->color.height};
-    ep.velocityTexture = {xess_view(d->motion.image, d->motion.format, d->motion.width, d->motion.height),
-                          d->motion.image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}, d->motion.format, d->motion.width,
-                          d->motion.height};
-    ep.depthTexture = {xess_view(d->depth.image, d->depth.format, d->depth.width, d->depth.height), d->depth.image,
-                       {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}, d->depth.format, d->depth.width, d->depth.height};
-    if (d->reactive.image)
-        ep.responsivePixelMaskTexture = {xess_view(d->reactive.image, d->reactive.format, d->reactive.width,
-                                                   d->reactive.height),
-                                         d->reactive.image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}, d->reactive.format,
-                                         d->reactive.width, d->reactive.height};
-    ep.outputTexture = {xess_view(d->output.image, d->output.format, d->output.width, d->output.height),
-                        d->output.image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}, d->output.format, d->output.width,
-                        d->output.height};
-    ep.jitterOffsetX = d->jitter[0];  // (both in [-0.5, 0.5] pixels of the render size, y down: FSR's convention too)
-    ep.jitterOffsetY = d->jitter[1];
+    // (the textures' own views, let go by the translating thread once the frames that read them are done. Until #1763
+    // each frame made its own here and the next one destroyed them, with the GPU often still at the frame before)
+    auto texture = [](const Fsr3Image &i) {
+        return xess_vk_image_view_info{i.view, i.image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}, i.format, i.width, i.height};
+    };
+    ep.colorTexture = texture(d->color);
+    ep.velocityTexture = texture(d->motion);
+    ep.depthTexture = texture(d->depth);
+    if (d->reactive.image) ep.responsivePixelMaskTexture = texture(d->reactive);
+    ep.outputTexture = texture(d->output);
+    // (both in [-0.5, 0.5] pixels of the render size, y down: FSR's convention too. The camera of a frame whose render size
+    // just grew was still jittered for the smaller one, up to a pixel and more of the new: XeSS refuses that, and with it
+    // was off for the rest of the run)
+    ep.jitterOffsetX = fminf(fmaxf(d->jitter[0], -0.5f), 0.5f);
+    ep.jitterOffsetY = fminf(fmaxf(d->jitter[1], -0.5f), 0.5f);
     ep.exposureScale = 1.0f;
     ep.resetHistory = d->reset;
     ep.inputWidth = d->color.width;
@@ -364,7 +328,6 @@ bool xess_dispatch(const Fsr3Dispatch *d) {
                                           //  the recorder thread everything before it is already recorded)
     xess_result_t r = f_execute(ctx, cb, &ep);
     vk_gpuprof_mark(cb, "after XeSS");
-    drop_frame_views();
     if (r != XESS_RESULT_SUCCESS) {
         static int logged;
         if (logged++ < 8) LOG("[xess] execute: %s (%d)\n", result_name(r), (int)r);

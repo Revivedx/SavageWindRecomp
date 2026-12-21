@@ -79,6 +79,8 @@ static void full_info_original(Cpu *c) { (void)c; full_info_calls++; }
 static uint64_t presents = 100, ground_actor;
 static int ground_result = 7;
 uint64_t renderer_present_count(void) { return presents; }
+static float frame_ratio = 0.5f;  // (60 fps)
+float framepace_frame_ratio(void) { return frame_ratio; }
 void *hle_alloc(uint64_t size) {
     assert(size == 0x18 || size == 0x10);
     void *p = (void *)(uintptr_t)(manager + 0x88000 + allocations++ * 0x20);
@@ -90,6 +92,8 @@ static inline bool get_feature_enabled(void) { return g_settings.quick_replace_c
 static inline void set_feature_enabled(bool on) { g_settings.quick_replace_chests = g_settings.quick_replace_ground = on; }
 bool quick_drop_action_enabled(void) { return g_settings.quick_drop; }
 bool quick_drop_action_init(void) { return true; }
+static int hand_waits, hand_category = -1;
+bool quick_drop_action_hand_ready(Cpu *c, int category) { (void)c; hand_category = category; return !hand_waits || !--hand_waits; }
 void quick_drop_action_request(Cpu *c, uint64_t scr, uint64_t mgr, uint64_t item,
                                int tab, int slot, const char *name) {
     (void)c; assert(scr == screen && mgr == manager && item == input + 0x2000);
@@ -435,6 +439,31 @@ static void test_sequential_chests(uint64_t actor, uint64_t ai) {
         assert(!replace_resume_chest && !replace_chest && !replace_chest_wait);
         assert(receive_calls == received && drops == requested);
     }
+}
+
+// The card takes 1.3 s to open whatever the frame rate: the wait for it, and for the selector after it, must not be over
+// before that at 165 and 240 fps (#425), and still ends for one that never opens.
+static void test_wait_rates(uint64_t ai) {
+    static const int rates[] = {30, 60, 120, 165, 240};
+    for (unsigned i = 0; i < sizeof rates / sizeof *rates; i++) for (int opens = 0; opens < 2; opens++) {
+        const int fps = rates[i], end = fps > 60 ? 4 * fps : 240;
+        quick_replace_reset(); buttons = 0; chest_capacity = false; ST8(ai + 0xb0, 1);
+        frame_ratio = 30.0f / fps;
+        Cpu chest = {.sp = input + 0x1000}; chest.x[0] = ai;
+        replace_chest_update(&chest);
+        ST8(manager + 0x650fe, 1);
+        for (int n = 0; n < (opens ? fps * 13 / 10 : end - 2); n++) {
+            tick_with(0, 0);
+            assert(replace_chest_wait && replace_category == -1);
+        }
+        if (opens) ST8(manager + 0x650fe, 2);
+        for (int n = 0; n < (opens ? 1 : 10); n++) tick_with(0, 0);
+        assert(!replace_chest_wait && replace_category == (opens ? 2 : -1) && replace_resume_chest == (opens ? 0 : ai));
+        for (int n = 0; opens && n < fps * 13 / 10; n++) tick_with(0, 0);
+        assert(!opens || (replace_category == 2 && !replace_screen));
+    }
+    frame_ratio = 0.5f; ST8(manager + 0x650fe, 2);
+    quick_replace_reset();
 }
 
 static void test_ground_retry_handoff(void) {
@@ -912,6 +941,17 @@ int main(int argc, char **argv) {
     quick_replace_reset();
     assert(replace_category == -1 && !replace_screen && !replace_buttons);
     assert(!replace_frames && !replace_closing);
+    // #1638: from the ground, no direction is held (the world runs) until Link holds what he was just given
+    buttons = 0; inspect_input = true; replace_start(1); hand_waits = 3;
+    for (int i = 0; i < 2; i++) { expected_held = 0x1234; expected_edge = 0x55; tick_with(0x1234, 0x55); }
+    assert(hand_category == 1 && replace_frames < 0);
+    expected_held = 0x1234 | 1u << 18; expected_edge = 0x55 | 1u << 18; tick_with(0x1234, 0x55);
+    assert(replace_frames == 1);
+    quick_replace_reset(); replace_start(1); hand_waits = 1000;  // (never: it opens anyway, after a while)
+    expected_held = 0x1234; expected_edge = 0x55;
+    for (int i = 0; i < 119; i++) tick_with(0x1234, 0x55);
+    expected_held |= 1u << 18; expected_edge |= 1u << 18; tick_with(0x1234, 0x55);
+    hand_waits = 0; quick_replace_reset(); inspect_input = false;
     uint64_t string = input + 0x200, name = input + 0x300;
     ST64(string + 8, name);
     strcpy((char *)(uintptr_t)name, "Weapon_Sword_001");
@@ -1073,12 +1113,38 @@ int main(int argc, char **argv) {
         strcpy((char *)(uintptr_t)(input + 0x2100), "Weapon_Bow_002");
         assert(quick_replace_menu(&menu_cpu) && replace_closing && replace_confirmed && drops == 1);
         assert(!mouse_open); clicks = 0;
+        assert(quick_replace_buttons(0x41) == 0x40);  // (A does nothing while the selector closes)
         tick_with(0, 0);
-        assert(replace_retry_until == presents + 3 && LD64(replace_handle + 8) == actor);
+        // A is held for 3 frames; the weapon stays the target for 5 more, until the game picks it up (#1638).
+        assert(replace_press_until == presents + 3 && replace_retry_until == presents + 8 && LD64(replace_handle + 8) == actor);
         assert(quick_replace_buttons(0x40) == 0x41);
+        // The old weapon is the first in the game's list: its search answers the chosen one, asked for any action or for
+        // its own, and nothing without it there. Once the time is over the game answers.
+        {
+            uint64_t list = input + 0x1080, entries = input + 0x10a0, infos = input + 0x1100, data = manager + 0x6000;
+            ST64(manager + 0x7b0, list); ST32(manager + 0x7a8, 2);
+            for (int i = 0; i < 2; i++) {
+                ST64(list + i * 8, entries + i * 16);
+                ST64(entries + i * 16, i ? actor : actor + 0x10); ST64(entries + i * 16 + 8, infos + i * 0x100);
+                ST64(infos + i * 0x100 + 0xa0, data + i * 0x1000); ST32(data + i * 0x1000 + 0x2b4, 0x1800010 + i);
+            }
+            struct { uint64_t only, kind, want; } asked[] = {{0, 0x1800000, entries + 16}, {1, 0x1800011, entries + 16}, {1, 0x1800010, 0}};
+            for (int i = 0; i < 3; i++) {
+                Cpu find = {.sp = input + 0x1000}; find.x[0] = manager; find.x[1] = asked[i].only; find.x[2] = asked[i].kind;
+                assert(rt_quick_replace_target(&find) && find.x[0] == asked[i].want);
+            }
+            Cpu find = {.sp = input + 0x1000}; find.x[0] = manager;
+            ST32(manager + 0x7a8, 1);
+            assert(rt_quick_replace_target(&find) && !find.x[0]);
+            find.x[0] = manager; presents += 8;
+            assert(!rt_quick_replace_target(&find) && find.x[0] == manager);
+            presents -= 8; ST32(manager + 0x7a8, 0);
+        }
         presents += 3;
         assert(quick_replace_buttons(0x40) == 0x40);
-        unsigned old_releases = releases; tick_with(0, 0);
+        tick_with(0, 0);
+        assert(replace_retry_until == presents + 5 && LD64(replace_handle + 8) == actor);
+        unsigned old_releases = releases; presents += 5; tick_with(0, 0);
         assert(!replace_retry_until && !LD64(replace_handle + 8) && releases == old_releases + 1);
         // Capture another handle to verify cancel release below.
         buttons = 0; replace_popup(&popup); replace_fill(&menu_cpu);
@@ -1375,7 +1441,7 @@ int main(int argc, char **argv) {
             chest_emits_receive = false;
             assert(receive_calls == old_receives + 1 && !replace_resume_chest && !LD64(retained + 8));
         } else {
-            assert(replace_retry_until == presents + 3 && quick_replace_buttons(0) == 1);
+            assert(replace_press_until == presents + 3 && replace_retry_until == presents + 8 && quick_replace_buttons(0) == 1);
             uint64_t retry_block = LD64(replace_ground_index);
             ST32(retry_block + 0x40, LD32(retry_block + 0x40) + 1);
             uint64_t retry_actor_page = actor & ~0xfffull;
@@ -1383,7 +1449,7 @@ int main(int argc, char **argv) {
             assert(quick_replace_buttons(0) == 0); // No stale A before the next guest poll.
             assert(!mprotect((void *)(uintptr_t)retry_actor_page, 0x1000, PROT_READ | PROT_WRITE));
             ST32(retry_block + 0x40, LD32(retry_block + 0x40) - 1);
-            presents += 3; tick_with(0, 0);
+            presents += 8; tick_with(0, 0);
             assert(!replace_retry_until && !LD64(retained + 8));
         }
     }
@@ -1479,6 +1545,7 @@ int main(int argc, char **argv) {
     chest_emits_receive = true; replace_chest_update(&chest_cpu); chest_emits_receive = false;
     assert(receive_calls == old_receives && !LD64(retained + 8));
     test_sequential_chests(actor, ai);
+    test_wait_rates(ai);
     // Native acquisition may return a non-retaining thread-local reference;
     // the separate retained generation link establishes cross-frame ownership.
     quick_replace_reset(); ST8(ai + 0xb0, 1); chest_capacity = false;

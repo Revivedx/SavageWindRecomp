@@ -22,6 +22,7 @@
 #include "ui_theme.h"
 #include "mods_tab.h"
 #include "saves_tab.h"
+#include "../services/save_history_play.h"
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
 #include "console.h"
@@ -33,6 +34,7 @@
 extern "C" bool vk_imgui_backend_init(void);  // runtime/nvn/vulkan/imgui_glue.cpp
 extern "C" bool vram_query_mb(int *total_mb, int *budget_mb);  // runtime/nvn/vulkan/vram.c
 extern "C" void rec_queue_lock(void), rec_queue_unlock(void);  // (runtime/nvn/vulkan/record.c)
+extern "C" const char *vk_cache_dir(void);  // runtime/nvn/vulkan/shaders.c
 #endif
 extern "C" bool vk_feedback_once(void);  // runtime/nvn/vulkan/exec.c (Video > Scene copies; Vulkan only)
 
@@ -53,6 +55,8 @@ bool rtr_started_with(void);
 #include "../gamelib.h"
 #include "../quick_inventory_sort.h"
 #include "../quick_drop.h"
+#include "../tilinkbeats.h"
+#include "tilinkbeats_ui.h"
 #include "../ui/quick_inventory_layout.h"
 #include "../nvn/glyphs.h"
 #include "../color_grade.h"
@@ -115,6 +119,7 @@ static void push(const QEvent &e) {
 
 bool menu_is_open(void) { return g_open.load(); }
 static void set_open(bool open);
+static constexpr int SAVE_HISTORY_PAGE = 16;
 extern "C" void menu_test_close(void) { set_open(false); }  // (SAVAGEWIND_MENU_CLOSE_AT)
 // From the game's thread (the pause menu's Options and Achievements buttons: runtime/ui/game_options.mm
 // rt_pause_button): open the menu on that page; the presenting thread does it (menu_draws)
@@ -136,6 +141,7 @@ void menu_tabs_focus(bool first_tab);
 static void set_open(bool open) {
     if (open == g_open.load()) return;
     if (open) {
+        if (fs_history_play_ready()) menu_open_page(SAVE_HISTORY_PAGE);
         g_ab_swapped_open.store(bind_ab_swapped() || g_settings.menu_xbox_ab);
         g_open_serial.fetch_add(1);
         g_open.store(true);
@@ -283,6 +289,9 @@ static std::atomic<uint64_t> g_notice_until{0};
 static void menu_notice(const char *text, uint64_t ms = 2000) {
     snprintf(g_notice, sizeof g_notice, "%s", text);
     g_notice_until.store(SDL_GetTicks() + ms);
+}
+extern "C" void rt_native_history_bad_checkpoint(void) {
+    menu_notice(tr("The checkpoint could not be loaded."));
 }
 
 #ifndef SW_METAL
@@ -575,7 +584,33 @@ static void style_init(void) { ui_theme_style(ImGui::GetStyle(), 2.0f); }
 // The fonts, with the menu language's glyphs that Latin fonts lack merged in (runtime/ui/i18n.mm); made again when the
 // menu language changes (fonts_follow_language).
 static int g_fonts_lang = -1;
+// The size the fonts are made at, times 1080 p's (#1316): the output's (and Menu text size's) up to 1.5, so a 1440 p or
+// 4K window draws them sharp instead of stretching 1080 p's glyphs; past 1.5 they still scale up (ui_theme_fonts caps
+// its unit at 3 = 1.5x: a CJK fallback any bigger would not fit the atlas). In quarter steps: a window being resized
+// doesn't make them again on every frame.
+static float g_font_bake = 1, g_font_bake_want = 1;
+static float font_bake_for(float scale) {
+    float k = ceilf(scale * 4 - 0.01f) / 4;
+    return k < 1 ? 1 : k > 1.5f ? 1.5f : k;
+}
+// Gameplay > Sharper text: how much larger than the game's texels the game's letters drawn over the map are made (the
+// largest, a region's name, shows at 1.35 times them at 1080 p: collect_panel); 1 with it off, as the game's text.
+static int g_hint_scale = 1, g_hint_scale_want = 1;
+static int hint_scale_for(float output_h) {
+    if (!g_settings.sharper_text) return 1;
+    int k = (int)ceilf(output_h / 1080 * 1.35f - 0.05f);
+    return k < 2 ? 2 : k > 4 ? 4 : k;
+}
+static const char *text_cache_dir(void) {
+#ifdef SW_METAL
+    return NULL;
+#else
+    return vk_cache_dir();
+#endif
+}
 static void load_fonts(void) {
+    g_font_bake = g_font_bake_want, g_hint_scale = g_hint_scale_want;
+    const float k = g_font_bake;
     uint32_t icons_generation = glyphs_font_generation();
     ImGuiIO &io = ImGui::GetIO();
     io.Fonts->Clear();
@@ -595,8 +630,8 @@ static void load_fonts(void) {
     for (const char *p : paths) {
         if (FILE *f = fopen(p, "rb")) fclose(f);  // a missing file is an assertion in ImGui, not a NULL return
         else continue;
-        if (!g_font) g_font = add(p, 34, cfg);
-        if (g_font && !g_font_big) { ImFontConfig b = cfg; b.FontNo = 0; g_font_big = add(p, 56, b); }
+        if (!g_font) g_font = add(p, 34 * k, cfg);
+        if (g_font && !g_font_big) { ImFontConfig b = cfg; b.FontNo = 0; g_font_big = add(p, 56 * k, b); }
     }
     const char *mono_paths[] = {"/System/Library/Fonts/Menlo.ttc", "C:/Windows/Fonts/consola.ttf",
                                 "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
@@ -604,20 +639,20 @@ static void load_fonts(void) {
     for (const char *p : mono_paths) {
         if (FILE *f = fopen(p, "rb")) fclose(f);
         else continue;
-        g_font_mono = add(p, 28, cfg);
+        g_font_mono = add(p, 28 * k, cfg);
         if (g_font_mono) break;
     }
     // the menu window itself: SWMM+'s fonts and icons (ui_theme.h), as Savage Wind Configuration, at 1080 p's sizes;
     // the FPS counter, overlays and on-screen keyboard keep the fonts above
     UiFonts ui;
-    if (ui_theme_fonts(io.Fonts, &ui, latin_ext, 2.0f))
+    if (ui_theme_fonts(io.Fonts, &ui, latin_ext, 2.0f * k))
         g_menu_font = ui.body, g_menu_font_semi = ui.semibold, g_menu_font_big = ui.bold;
     else {  // (none of its faces: Fira Sans, shipped)
         char med[1024], semi[1024];
         if (rt_resource("FiraSans-Medium.ttf", "third_party/fonts/FiraSans/FiraSans-Medium.ttf", med, sizeof med) &&
             rt_resource("FiraSans-SemiBold.ttf", "third_party/fonts/FiraSans/FiraSans-SemiBold.ttf", semi, sizeof semi)) {
-            g_menu_font = add(med, 29, cfg);
-            g_menu_font_big = add(semi, 40, cfg);
+            g_menu_font = add(med, 29 * k, cfg);
+            g_menu_font_big = add(semi, 40 * k, cfg);
         }
     }
     // the achievement toasts' title: a book serif in bold (Palatino, Georgia, DejaVu Serif), else Fira's SemiBold
@@ -629,7 +664,7 @@ static void load_fonts(void) {
     for (const char *p : serif) {
         if (FILE *f = fopen(p, "rb")) fclose(f);
         else continue;
-        if ((toast_title = add(p, 56, cfg))) break;
+        if ((toast_title = add(p, 56 * k, cfg))) break;
     }
     if (!g_font) g_font = io.Fonts->AddFontDefault();
     if (!g_font_big) g_font_big = g_font;
@@ -641,7 +676,7 @@ static void load_fonts(void) {
     g_hint_font_attempted = g_romfs_dir && (g_settings.quick_sort || g_settings.quick_drop || settings_quick_replace() ||
                                             settings_collectibles_map());
     g_hint_names = collectibles_names_generation();  // (before the load: names that arrive during it make it again)
-    if (g_hint_font_attempted) quick_hint_fonts_load(io.Fonts, &g_hint_font, &g_hint_buttons);
+    if (g_hint_font_attempted) quick_hint_fonts_load(io.Fonts, &g_hint_font, &g_hint_buttons, g_hint_scale, text_cache_dir());
     game_fonts_fill(io.Fonts);
     g_hint_generation = icons_generation;
 }
@@ -659,8 +694,12 @@ static void fonts_follow_language(void) {
                          g_hint_names != collectibles_names_generation();
     bool need_ach_fonts = g_romfs_dir && !g_ach_game_fonts;  // (the achievement toasts' game fonts: the romfs is there now)
     int current_fonts_gen = ui_lang_generation() * 10007 + ui_dynamic_generation();
-    if (g_fonts_lang == current_fonts_gen && !need_hint_fonts && !icons_changed && !names_changed && !need_ach_fonts) return;
-    load_fonts();
+    bool others_same = g_fonts_lang == current_fonts_gen && !need_hint_fonts && !names_changed && !need_ach_fonts &&
+        g_font_bake == g_font_bake_want && !(hint_fonts && (g_hint_scale != g_hint_scale_want || quick_hint_fonts_ready()));
+    if (others_same && !icons_changed) return;
+    uint32_t icons_generation = glyphs_font_generation();
+    if (others_same && quick_hint_icons_redraw(ImGui::GetIO().Fonts)) g_hint_generation = icons_generation;
+    else load_fonts();
 #ifdef SW_METAL
     ImGui_ImplMetal_DestroyFontsTexture();  // (NewFrame makes it again)
 #else
@@ -710,6 +749,7 @@ static void drain_events(ImGuiIO &io) {
 
 // Section header: SWMM+'s (ui_theme.h) - the name in the semibold, a line under it
 static void header(const char *t) {
+    if (opt_collect_section(t)) return;
     ImGui::Dummy(ImVec2(0, ImGui::GetFontSize() * 0.3f));
     ImGui::PushFont(g_menu_font_semi ? g_menu_font_semi : g_font_big);
     if (g_menu_font_semi) ImGui::SetWindowFontScale(15.0f / 14);
@@ -721,6 +761,7 @@ static void header(const char *t) {
 }
 
 static void hint(const char *t) {
+    opt_collect_hint(t);
     if (opt_section_collapsed()) return;  // (its section is folded)
     ImGui::PushTextWrapPos(0);
     ImGui::TextDisabled("%s", tr(t));
@@ -730,6 +771,8 @@ static void hint(const char *t) {
 // A row with a label on the left and a choice of options on the right (dpad left/right cycles).
 // reserve: room kept free right of the combo (a button on the same line)
 static bool choice(const char *label, int *value, const char *const *names, int n, float reserve = 0) {
+    if (opt_collect_row(label, NULL)) return false;
+    bool go = opt_goto_hit(label);  // (a result of the Search page)
     ImGui::PushID(label);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(tr(label));
@@ -737,6 +780,7 @@ static bool choice(const char *label, int *value, const char *const *names, int 
     ImGui::SameLine(ImGui::GetCurrentWindow()->WindowPadding.x + ImGui::GetContentRegionAvail().x * 0.45f);
     bool changed = false;
     ImGui::SetNextItemWidth(reserve > 0 ? -reserve : -1);
+    if (go) ImGui::SetKeyboardFocusHere(), ImGui::SetNavCursorVisible(true), ImGui::SetScrollHereY(0.35f);
     if (ImGui::BeginCombo("##c", tr(names[*value]))) {
         for (int i = 0; i < n; i++) {
             ImGui::PushID(i);
@@ -864,7 +908,7 @@ static int vram_estimate_mb(void) {
     int fg_mb = g_settings.frame_gen ? 150 : 0;
     int text_mb = g_settings.sharper_text == 4 ? 160 : g_settings.sharper_text == 2 ? 40 : 0;
     int menu_mb = g_settings.sharper_menus == 4 ? 120 : g_settings.sharper_menus == 2 ? 30 : 0;
-    static const int dd_mb[DRAWDIST_COUNT] = {0, 80, 180, -80};
+    static const int dd_mb[DRAWDIST_COUNT] = {0, 80, 125, -80};
     int dd = g_settings.draw_distance >= 0 && g_settings.draw_distance < DRAWDIST_COUNT ? dd_mb[g_settings.draw_distance] : 0;
     int grass_mb = !g_settings.grass ? -30 : (g_settings.grass_distance == GRASS_DIST_HIGH ? 30 : 0);
     int hdr_mb = g_settings.hdr == HDR_ON ? 60 : 0;
@@ -1035,6 +1079,8 @@ static void tab_display(void) {
                        "16:9."))
             g_settings.wide_view = wv;
     }
+    opt_toggle("Cutscenes at 16:9", &g_settings.cutscenes_16_9, false,
+               "Keeps in-engine cutscenes at 16:9 with bars instead of filling wider or taller screens.");
     {   // Field of view (runtime/nvn/output_scale.c rt_persp)
         static const int fov[] = FOV_CHOICES;
         enum { NV = sizeof fov / sizeof fov[0] };
@@ -1087,7 +1133,8 @@ static void tab_display(void) {
             if (order[i] == g_settings.draw_distance) cur = i;
         if (opt_choice("Draw distance", &cur, names, DRAWDIST_COUNT, 1,
                        "How far out grass, trees, rocks, buildings and enemies appear. Higher costs more CPU and GPU time. "
-                       "Potato: nearer than on the console, for weak PCs.",
+                       "Potato: nearer than on the console, for weak PCs. "
+                       "Savage: rocks, buildings and creatures from further away than High, for a stronger PC.",
                        true))
             g_settings.draw_distance = order[cur];
     }
@@ -1367,6 +1414,33 @@ static void tab_display(void) {
                              "quarter of the frame rate above (40 or 30 with 120), and the controls answer at that "
                              "rate. Best with a high refresh rate display."))
             g_settings.frame_gen_mult = FG_MULT_MIN + mi;
+        static const int fg_base_vals[] = FG_BASE_FPS_CHOICES;
+        static const int fg_base_n = (int)(sizeof fg_base_vals / sizeof *fg_base_vals);
+        static char fg_base_buf[fg_base_n][32];
+        const char *fg_base_names[fg_base_n];
+        int fg_bi = 0;
+        for (int i = 0; i < fg_base_n; i++) {
+            if (fg_base_vals[i]) snprintf(fg_base_buf[i], sizeof fg_base_buf[i], tr("%d FPS"), fg_base_vals[i]);
+            fg_base_names[i] = fg_base_vals[i] ? fg_base_buf[i] : "Automatic";
+            if (fg_base_vals[i] == g_settings.fg_base_fps) fg_bi = i;
+        }
+        if (g_settings.frame_gen == FG_OFF) opt_disable_next();
+        if (opt_choice("Frame generation base FPS", &fg_bi, fg_base_names, fg_base_n, 0,
+                       "Caps the game's internal frame rate while Frame generation is on (e.g. 60 internal FPS "
+                       "generated up to 120), saving power and avoiding high-FPS physics quirks. Automatic scales down "
+                       "from the target frame rate."))
+            g_settings.fg_base_fps = fg_base_vals[fg_bi];
+        // NVIDIA Reflex (vulkan/reflex.c): greyed where the driver has no VK_NV_low_latency2
+        static const char *const reflexn[] = {"Off", "On", "On + Boost"};
+        std::string reflex_desc = tr("NVIDIA's low latency mode: the game waits at the start of each frame instead of "
+                                     "after it, so what you press reaches the screen sooner, most when the graphics card "
+                                     "is the limit or with frame generation. It can cost a few frames per second and "
+                                     "make frame times less even, most with frame generation, so it is off by default. "
+                                     "On + Boost also keeps the graphics card's clocks up.");
+        if (!reflex_available())
+            reflex_desc += std::string("\n\n") + tr("Your graphics card or driver doesn't offer NVIDIA Reflex.");
+        if (!reflex_available()) opt_disable_next();
+        opt_choice("NVIDIA Reflex", &g_settings.reflex, reflexn, REFLEX_COUNT, REFLEX_OFF, reflex_desc.c_str());
     }
 #endif
     opt_toggle("Asynchronous shaders", &g_settings.async_shaders, true,
@@ -1619,12 +1693,23 @@ static void tab_display(void) {
         }
         opt_indent(-1);
     }
-    opt_toggle("Bloom", &g_settings.bloom, true, "The glow around bright light: the sun, fire, glowing eyes. Off: a "
-               "little faster, a flatter image.");
+    opt_int("Bloom", &g_settings.bloom, 0, 200, 10, 100, "%d%%", "How much glow around bright objects is kept. 100% is the game's own bloom; above it, stronger; 0% removes it.");
     opt_toggle("Depth of field", &g_settings.depth_of_field, true, "The game blurs the far distance a little. Off: sharp "
                "out to the horizon, a little faster.");
+    opt_toggle("Map zoom blur", &g_settings.map_zoom_blur, true,
+               "Blurs the map for a moment when it opens and after each zoom. Off: sharp straight away.");
     opt_toggle("Ambient occlusion", &g_settings.ambient_occlusion, true, "Soft contact shadows in corners and foliage. "
                "Off: cleaner image, a little faster.");
+    opt_toggle("Finer ambient occlusion", &g_settings.finer_ao, false,
+               "Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows "
+               "in corners, under grass and around objects.");
+    {   // Sun contact shadows (vulkan/contact.c): percent strength; the ini takes any value, the row the nearest of three
+        static const char *const names[3] = {"Off", "50%", "100%"};
+        int cur = g_settings.contact_shadows <= 0 ? 0 : g_settings.contact_shadows < 75 ? 1 : 2;
+        if (opt_choice("Sun contact shadows", &cur, names, 3, 0,
+                       "Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", false))
+            g_settings.contact_shadows = cur == 2 ? 100 : cur == 1 ? 50 : 0;
+    }
     opt_toggle("Grass", &g_settings.grass, true, "Grass blades and ground cover. Off: bare terrain, faster.");
     {
         static const char *const gd_names[GRASS_DIST_COUNT] = {"Follow draw distance", "Potato", "Original", "Medium", "High"};
@@ -1733,7 +1818,10 @@ static void hud_rows(void) {
     opt_toggle("Hide sensors & weather", &g_settings.hud_hide_sensors, false,
                "Hides the Sheikah Sensor, sound meter, temperature gauge, weather and clock.");
     opt_toggle("Hide enemy health bars", &g_settings.hud_hide_enemy_bars, false, "Hides enemy health bars.");
+    opt_toggle("Hide enemy awareness", &g_settings.hud_hide_awareness, false,
+               "Hides the enemy alert indicators (? and !) above enemies.");
     opt_toggle("Hide action prompts", &g_settings.hud_hide_prompts, false, "Hides the on-screen button prompts during play.");
+    opt_toggle("Hide Master Mode emblem", &g_settings.hud_hide_master_mode, false, "Hides the triforce emblem Master Mode shows on the HUD.");
 }
 
 static int64_t current_play_seconds(void) {
@@ -1839,6 +1927,35 @@ static void tab_audio(void) {
                "Sound in the game's movies (the opening and the ending). Applies the next time a movie starts.");
     opt_toggle("Mute in background", &g_settings.mute_unfocused, false,
                "Mute audio while the game window is in the background or minimized.");
+    // Tilink Beats, the Master Cycle Zero's radio (runtime/tilinkbeats.c): every station is off until turned on here
+    opt_section("Tilink Beats (experimental)");
+    opt_toggle("Hyrule FM", &g_settings.tilinkbeats_fm, false,
+               "A radio station for the Master Cycle Zero: the game's own music in random order, from your game files. "
+               "While riding, hold R to choose a station; press R to skip a track.");
+    float radio_pct = (float)g_settings.tilinkbeats_volume;
+    if (opt_slider("Radio volume", &radio_pct, 0, 100, 10, 40, "%g%%",
+                   "Volume of the stations. While one plays, numpad + and - change it, and 5 and 6 change the track."))
+        g_settings.tilinkbeats_volume = (int)lroundf(radio_pct);
+    if (!st_media_supported()) opt_disable_next();
+    opt_toggle("YouTube Music", &g_settings.tilinkbeats_ytm, false,
+               "A station that plays your YouTube Music. You need Google Chrome or Microsoft Edge, signed in to "
+               "music.youtube.com: Savage Wind opens it minimized in its own window and sends play, pause and next. "
+               "The music is played by your browser, not by the game. Windows only for now.");
+    if (!st_media_supported() || !g_settings.tilinkbeats_ytm) opt_disable_next();
+    opt_toggle("SheikaTunes", &g_settings.tilinkbeats_list, false,
+               "A station that plays the playlist below in YouTube Music. Needs the YouTube Music station on.");
+    if (!st_media_supported() || !g_settings.tilinkbeats_ytm) opt_disable_next();
+    // (the whole link only while it is typed: a row shows the playlist's id, which fits)
+    static char playlist_short[48];
+    const char *list_at = strstr(g_settings.tilinkbeats_playlist, "list=");
+    snprintf(playlist_short, sizeof playlist_short, "%.40s", list_at ? list_at + 5 : g_settings.tilinkbeats_playlist);
+    bool playlist_edit = opt_text_editing("SheikaTunes playlist");
+    opt_text("SheikaTunes playlist", playlist_edit ? g_settings.tilinkbeats_playlist : playlist_short,
+             playlist_edit ? sizeof g_settings.tilinkbeats_playlist : sizeof playlist_short,
+             "https://music.youtube.com/playlist?list=...",
+             "The link of a public YouTube Music playlist (Share > Copy link).");
+    opt_toggle("Keep playing on foot", &g_settings.tilinkbeats_on_foot, false,
+               "The station goes on after Link gets off the Master Cycle Zero. Off: it pauses until the next ride.");
     opt_end();
 }
 
@@ -1866,6 +1983,7 @@ static void cheats_options(void) {
             char *end;
             long n = strtol(heart_buf, &end, 10);
             if (heart_buf[0] && end != heart_buf && !*end && n >= 3 && n <= 30 && hearts_set((int32_t)n)) {
+                ach_cheat_used();
                 std::string s = std::to_string(n);
                 memcpy(heart_buf, s.c_str(), s.size() + 1);
             } else
@@ -1910,6 +2028,7 @@ static void cheats_options(void) {
             char *end;
             long n = strtol(rupee_buf, &end, 10);
             if (rupee_buf[0] && end != rupee_buf && !*end && n >= 0 && n <= 999999 && rupees_set((int32_t)n)) {
+                ach_cheat_used();
                 std::string s = std::to_string(n);
                 memcpy(rupee_buf, s.c_str(), s.size() + 1);
             } else
@@ -1948,7 +2067,7 @@ static void cheats_options(void) {
         static int told;  // 1: asked for, 2: not in the open world
         if (opt_button("Blood moon now", "The game's own blood moon: its cutscene, and the monsters and materials come "
                                          "back. It starts once you close this menu, in the open world only."))
-            told = blood_moon_request() ? 1 : 2;
+            if ((told = blood_moon_request() ? 1 : 2) == 1) ach_cheat_used();
         if (told == 1 && !blood_moon_pending()) told = 0;
         if (told) hint(tr(told == 1 ? "The blood moon starts once you close this menu."
                                     : "A blood moon can only start in the open world."));
@@ -1984,8 +2103,12 @@ static void tab_amiibo(void) {
     char desc[1400];
     snprintf(desc, sizeof desc, tr("The figure the game's reader finds when it looks for an amiibo (the amiibo rune). None: it finds no figure. The figures are the dumps (.bin) in the folder %s."), amiibo_folder());
     opt_action("On the reader", cur ? cur->name : tr("None"), desc);
-    opt_toggle("Randomize amiibo UID", &g_settings.amiibo_random_uid, false,
-               "Gives the figure on the reader a fresh serial number on every scan so it can be used more than once a day.");
+    if (cur && amiibo_area_exists(cur) &&
+        opt_action("Reset saved figure data", tr("Reset"),
+                   "Clears Savage Wind's saved copy of this figure's game data so the next scan reads it from the dump again (for example, Wolf Link's 20 hearts after adding key_retail.bin). Your dump file is not touched."))
+        amiibo_area_reset(cur);
+    opt_toggle("Unlimited amiibo usage", &g_settings.unlimited_amiibo, false,
+               "Scan the same amiibo as many times as you like in one day.");
     auto choose = [](int i) {
         char key[256] = "";
         if (i >= 0) amiibo_key(i, key, sizeof key);
@@ -2194,6 +2317,10 @@ static void tab_cheats(void) {
                "Shows every shrine, tower, stable and ancient lab on the map, and makes the shrines, towers and "
                "labs travel destinations (a stable is shown but never travelled to). Nothing is saved and no "
                "tower is activated, so the map fog stays as it is.");
+    opt_toggle("More map stamps", &g_settings.more_stamps, false,
+               "Up to 99,999 stamps on the map instead of 100. Those you placed stay when you turn it off. The game "
+               "without Savage Wind only keeps 100 of them.");
+    if (opt_collecting()) return;  // (the Search page finds options, not the game's items)
     opt_section("Add items");
     hint(tr("These are cheats: they put items in your pouch. The list comes from your game files; nothing of the game is shipped."));
     if (!items_available()) {
@@ -2234,6 +2361,7 @@ static void tab_cheats(void) {
         bool seen = ImGui::IsRectVisible(ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 1.9f));
         if (opt_action(it->name, tr("Add"), seen ? item_desc(it).c_str() : NULL, false)) {
             if (items_request(i, (int)amount)) {
+                ach_cheat_used();
                 waiting = items_requested();
                 snprintf(notice, sizeof notice, tr("Waiting until you are in play: %d x %s."), (int)amount, it->name);
             } else
@@ -2248,6 +2376,7 @@ static void tab_cheats(void) {
 
 static void tp_send(float x, float y, float z, const char *name, char *notice, size_t n, bool *active) {
     if (control_tp_request(x, y, z)) {
+        ach_cheat_used();
         *active = true;
         snprintf(notice, n, tr("Teleporting to %s..."), name);
     } else {
@@ -2432,6 +2561,8 @@ static void tab_about(void) {
     game_items_f1_rows(1);
     opt_end_inline();
     ImGui::Spacing();
+    if (opt_collect_row("Key bindings", "Which key, mouse button or controller button does what.")) return;
+    if (opt_goto_hit("Key bindings")) ImGui::SetScrollHereY(0);
     controls_bindings_draw(scale);
     ImGui::Spacing();
     header("Menu");
@@ -2445,6 +2576,7 @@ static void tab_about(void) {
 RT_ON_RESET(menu_reset) {
     set_open(false);
     g_open_serial.fetch_add(1);
+    saves_tab_unload();
     g_kbd = 0;
     osk_cancel();
     pthread_mutex_lock(&q_lock);
@@ -2730,9 +2862,9 @@ static void collect_prompt(ImDrawList *dl, const CollectMapView &v, float cx, fl
     char name[64] = "";
     float iw = 36 * u;
     if (!g_hint_buttons) {
-        bool keyboard = input_last_device() == DEVICE_KEYBOARD;
+        bool keyboard = glyphs_icons() == ICONS_KEYBOARD;
         snprintf(name, sizeof name, "%s", keyboard ? tr(bind_key_label(g_bind_key[BIND_DOWN]))
-                                                   : tr(bind_pad_label(g_bind_pad[BIND_DOWN], bind_label_family())));
+                                                   : tr(bind_pad_label(g_bind_pad[BIND_DOWN], glyphs_pad_family())));
         iw = fmaxf(iw, g_menu_font->CalcTextSizeA(fs * .7f, FLT_MAX, 0, name).x + 16 * u);
     }
     // where the leftmost prompt's label starts: its picture's right edge less the padding, its button and the gap before
@@ -3167,6 +3299,7 @@ static const char *page_name(int id) {
     case 1: return "Audio";
     case 2: return "Language";
     case 3: return "Saves";
+    case SAVE_HISTORY_PAGE: return "Save History";
     case 4: return "amiibo";
     case 14: return "Gameplay";
     case 8: return "Controls";
@@ -3176,13 +3309,14 @@ static const char *page_name(int id) {
     case 12: return "Mods";
     case 13: return "Achievements";
     case 15: return "Benchmark";
+    case 17: return "Search";
     }
     return "";
 }
 
 // The settings group (Controls, Video, Audio, Language, amiibo): both sidebars show it under SETTINGS
 int menu_settings_pages(UiNavPage *out, int max) {
-    const UiNavPage pages[] = {{14, "Gameplay", ICON_GEAR, 1, true}, {8, "Controls", ICON_GAMEPAD, 1, true},
+    const UiNavPage pages[] = {{17, "Search", ICON_SEARCH, 1, true}, {14, "Gameplay", ICON_GEAR, 1, true}, {8, "Controls", ICON_GAMEPAD, 1, true},
                                {0, "Video", ICON_DESKTOP, 1, true},
                                {1, "Audio", ICON_VOLUME, 1, true}, {2, "Language", ICON_GLOBE, 1, true},
                                {4, "amiibo", ICON_STAR, 1, true}};
@@ -3196,6 +3330,7 @@ int menu_settings_pages(UiNavPage *out, int max) {
 static int game_pages(UiNavPage *out) {
     int n = 0;
     out[n++] = {12, "Mods", ICON_PUZZLE, 0, true};
+    if (fs_history_play_available()) out[n++] = {SAVE_HISTORY_PAGE, "Save History", ICON_FOLDER, 0, true};
     out[n++] = {13, "Achievements", ICON_TROPHY, 0, true};  // (runtime/ui/achievements_ui.mm)
     out[n++] = {15, "Benchmark", ICON_SLIDERS, 0, true};    // (runtime/ui/benchmark_ui.mm)
     // (Cheats, Teleport: only when started with -dev or SAVAGEWIND_DEV=1: cheats are developer mode, as the
@@ -3212,6 +3347,114 @@ static UiFonts menu_ui_fonts(void) {
     return f;
 }
 
+// Search: every settings page's rows by name or description (discussion #1719). The pages themselves give the list: they
+// run once with their rows collected instead of drawn, so it never lags behind them. A result opens its page on that row.
+static constexpr int SEARCH_PAGE = 17;
+static const int k_search_pages[] = {14, 8, 0, 1, 2, 4, 10};
+static int g_page_goto = -999;  // the page a result asked for (shell_body and launcher.mm take it)
+int menu_page_goto_take(void) {
+    int p = g_page_goto;
+    g_page_goto = -999;
+    return p;
+}
+static void page_body(int id, float scale, bool in_game);
+
+// For comparing: capitals, and the accents of Latin letters off ("camara" finds "Cámara")
+static std::string search_fold(const char *s) {
+    static const char *const plain[] = {"A", "A", "A", "A", "A", "A", "AE", "C", "E", "E", "E", "E", "I", "I", "I", "I",  // (i18n-skip)
+                                        "D", "N", "O", "O", "O", "O", "O", NULL, "O", "U", "U", "U", "U", "Y"};
+    std::string up = tr_upper(s), out;
+    for (size_t i = 0; i < up.size(); i++) {
+        unsigned char c = (unsigned char)up[i], d = i + 1 < up.size() ? (unsigned char)up[i + 1] : 0;
+        if (c == 0xC3 && d >= 0x80 && d <= 0x9D && plain[d - 0x80]) out += plain[d - 0x80], i++;
+        else if (c == 0xC4 && d == 0xB0) out += 'I', i++;  // (Turkish İ)
+        else out += (char)c;
+    }
+    return out;
+}
+
+// The first letters of a folded name of three words or more ("FOV": Field of view), else ""
+static std::string search_initials(const std::string &s) {
+    std::string out;
+    int words = 0;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == ' ' || (i && s[i - 1] != ' ')) continue;
+        words++, out += s[i];
+        while (i + 1 < s.size() && ((unsigned char)s[i + 1] & 0xC0) == 0x80) out += s[++i];  // (the rest of the letter)
+    }
+    return words >= 3 ? out : "";
+}
+
+static void tab_search(bool in_game) {
+    struct Entry { OptFound f; std::string name, all, initials[2]; };
+    static std::vector<Entry> list;
+    static char text[64];
+    static int last_frame = -10, last_lang = -1;
+    const float scale = ImGui::GetFontSize() / 34;
+    int frame = ImGui::GetFrameCount(), lang = g_settings.text_language;
+    if (frame != last_frame + 1 || lang != last_lang) {  // (just opened: the rows there are can have changed)
+        last_lang = lang;
+        std::vector<OptFound> found;
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0);
+        ImGui::BeginChild("##collect", ImVec2(1, 1), ImGuiChildFlags_None,
+                          ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar);
+        for (int id : k_search_pages) {
+            if (id == 10 && !(in_game && control_enabled())) continue;  // (Cheats: as the sidebar, game_pages)
+            size_t first = found.size();
+            opt_collect(&found);
+            page_body(id, scale, in_game);
+            opt_collect(NULL);
+            for (size_t i = first; i < found.size(); i++) found[i].page = id;
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        list.clear();
+        for (OptFound &f : found) {
+            Entry e;
+            std::string shown = search_fold(tr(f.label.c_str())), english = search_fold(f.label.c_str());
+            e.initials[0] = search_initials(shown), e.initials[1] = search_initials(english);
+            e.name = shown + "\n" + english;
+            e.all = e.name + "\n" + search_fold(tr(f.section.c_str())) + "\n" + search_fold(tr(page_name(f.page))) + "\n" +
+                    search_fold(tr(f.desc.c_str()));
+            e.f = std::move(f);
+            list.push_back(std::move(e));
+        }
+    }
+    last_frame = frame;
+    opt_begin("##search", scale);
+    opt_text("Search", text, sizeof text, "Type here", "Finds an option of any page by its name or description.");
+    std::vector<std::string> words;
+    std::string q = search_fold(text);
+    for (size_t i = 0; i < q.size();) {
+        size_t e = q.find(' ', i);
+        if (e == std::string::npos) e = q.size();
+        if (e > i) words.push_back(q.substr(i, e - i));
+        i = e + 1;
+    }
+    auto has = [&](const Entry &e, const std::string &s) {
+        for (const std::string &w : words)
+            if (s.find(w) == std::string::npos && w != e.initials[0] && w != e.initials[1]) return false;
+        return true;
+    };
+    int shown = 0;
+    for (int pass = 0; pass < 2 && !words.empty(); pass++)  // (by name first, then by the rest)
+        for (size_t i = 0; i < list.size(); i++) {
+            const Entry &e = list[i];
+            bool name = has(e, e.name);
+            if (pass == 0 ? !name : name || !has(e, e.all)) continue;
+            ImGui::PushID((int)i);
+            if (opt_action(e.f.label.c_str(), tr(page_name(e.f.page)), e.f.desc.c_str(), false)) {
+                g_page_goto = e.f.page;
+                opt_goto(e.f.label.c_str(), e.f.section.c_str());
+            }
+            ImGui::PopID();
+            shown++;
+        }
+    if (words.empty()) hint("Type part of an option's name, for example \"camera\". Choosing a result opens its page.");
+    else if (!shown) hint("No option matches.");
+    opt_end();
+}
+
 // One page's content, into the current window (in_game: the game is running)
 static void page_body(int id, float scale, bool in_game) {
     g_page_in_game = in_game;
@@ -3220,12 +3463,16 @@ static void page_body(int id, float scale, bool in_game) {
     case 1: tab_audio(); break;
     case 2: tab_language(in_game); break;
     case 3: saves_tab_draw(); break;
+    case SAVE_HISTORY_PAGE:
+        if (saves_history_play_draw()) set_open(false);
+        break;
     case 4: tab_amiibo(); break;
     case 14: tab_gameplay(); break;
     case 8: tab_about(); break;
     case 9: tab_quit(scale, in_game); break;
     case 10: tab_cheats(); break;
     case 11: tab_teleport(); break;
+    case SEARCH_PAGE: tab_search(in_game); break;
     case 13: ach_ui_tab(); break;
     case 15: {
         bool close = false;
@@ -3263,6 +3510,7 @@ static void page_frame(int id, float scale, bool in_game, bool enter, void (*bef
         else opt_focus_first(true);
     }
     page_body(id, scale, in_game);
+    if (id != SEARCH_PAGE) opt_goto_tick();
     static const char *scroll_test = getenv("SAVAGEWIND_MENU_SCROLL");  // test hook: page scroll, 0..1
     if (scroll_test) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(scroll_test));
     ImGui::EndChild();
@@ -3326,6 +3574,7 @@ static bool shell_body(float scale, bool in_game) {
     ImGui::BeginChild("##content", ImVec2(0, avail.y), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NavFlattened);
     ImGui::PopStyleVar();
     page_frame(g_tab, scale, in_game, enter);
+    if (int p = menu_page_goto_take(); p != -999) g_tab = p;
     bool page_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
     ImGui::EndChild();
     // B / Esc in a page with the controller's cursor: back to its sidebar item
@@ -3385,28 +3634,37 @@ extern "C" void rec_drain(void);  // (runtime/nvn/vulkan/record.c)
 
 // Native-style selector prompt. Draw-only: input still belongs to the game.
 static void quick_inventory_hint_draw(const ImGuiIO &io) {
-    int kind = g_settings.button_icons;  // (as runtime/nvn/glyphs.c resolve_kind: keys while the keyboard is in use)
-    if (input_last_device() == DEVICE_KEYBOARD) kind = ICONS_KEYBOARD;
-    if (kind <= ICONS_AUTO || kind >= ICONS_COUNT) {
-        int family = input_pad_family();
-        kind = family == 1 ? ICONS_XBOX : family == 2 ? ICONS_PLAYSTATION : family == 3 ? ICONS_STEAMDECK : ICONS_NINTENDO;
-    }
+    int kind = glyphs_icons();  // (the game's prompts' icons: a chosen controller's stay with the keyboard in use, #1770)
     bool keyboard = kind == ICONS_KEYBOARD;
     int family = kind == ICONS_XBOX ? 1 : kind == ICONS_PLAYSTATION ? 2 : kind == ICONS_STEAMDECK ? 3 : 0;
     float canvas = fminf(io.DisplaySize.x / 1280.f, io.DisplaySize.y / 720.f);
     float scale = canvas / 1.5f, fs = 32 * scale, radius = 15 * scale, gap = 10 * scale;
     int drop = quick_drop_hint_state();
     float y = quick_inventory_layout(io.DisplaySize.x, io.DisplaySize.y, drop >= 6).controls_y;
-    struct Prompt { const char *label, *icon; int binding; bool enabled; } prompts[3];
+    bool footer = !drop && !quick_inventory_sort_hint() && inventory_durability_active();
+    if (footer) {
+        canvas = fminf(io.DisplaySize.x / 1280.f, io.DisplaySize.y / (720.f + 2 * output_ui_extra_y()));
+        scale = canvas * .64f;
+        fs = 32 * scale;
+        radius = 19 * scale;
+        gap = 12 * scale;
+        y = io.DisplaySize.y * .5f + (317 + output_pause_extra_y()) * canvas;
+    }
+    struct Prompt { const char *label, *icon; int binding; bool enabled; } prompts[4];
     int count = 0;
     if (drop >= 4) prompts[count++] = {tr("Replace"), "\xee\x81\x80", BIND_A, drop == 5 || drop == 7};
-    if (drop == 1 || drop == 2) prompts[count++] = {tr("Drop"), "\xee\x81\x83", BIND_Y, drop == 2};
-    if (quick_inventory_sort_hint()) prompts[count++] = {tr("Sort"), "\xee\x81\x82", BIND_X, true};
+    if (drop == 1 || drop == 2) prompts[count++] = {tr("Drop"), "\xee\x81\x82", BIND_X, drop == 2};  // (#1458)
+    if (quick_inventory_sort_hint()) prompts[count++] = {tr("Sort"), "\xee\x81\x83", BIND_Y, true};
+    int host = keyboard ? g_bind_key[BIND_DURABILITY] : g_bind_pad[BIND_DURABILITY];
+    if (keyboard ? !host : host < 0) host = keyboard ? g_bind_key2[BIND_DURABILITY] : g_bind_pad2[BIND_DURABILITY];
+    if ((footer || drop >= 4) && (keyboard ? host != 0 : host >= 0))
+        prompts[count++] = {tr("Durability"), nullptr, BIND_DURABILITY, true};
     if (drop) prompts[count++] = {tr("Back"), "\xee\x81\x81", BIND_B, true};
-    ImFont *fonts[3];
-    ImVec2 text[3], key[3];
-    const char *buttons[3];
-    float badges[3], width = 0;
+    if (!count) return;
+    ImFont *fonts[4];
+    ImVec2 text[4], key[4];
+    const char *buttons[4];
+    float badges[4], width = 0;
     for (int i = 0; i < count; i++) {
         fonts[i] = g_hint_font ? g_hint_font : g_menu_font;
         for (const char *p = prompts[i].label; *p;) {
@@ -3417,13 +3675,24 @@ static void quick_inventory_hint_draw(const ImGuiIO &io) {
         }
         int binding = prompts[i].binding;
         buttons[i] = keyboard ? tr(bind_key_label(g_bind_key[binding])) : tr(bind_pad_label(g_bind_pad[binding], family));
+        if (binding == BIND_DURABILITY) {
+            if (keyboard) buttons[i] = tr(bind_key_label(host));
+            else if (host == SDL_GAMEPAD_BUTTON_LEFT_STICK) buttons[i] = family == 2 ? "L3" : "LS";  // i18n-skip: controller legend
+            else if (host == SDL_GAMEPAD_BUTTON_RIGHT_STICK) buttons[i] = family == 2 ? "R3" : "RS";  // i18n-skip: controller legend
+            else buttons[i] = tr(bind_pad_label(host, family));
+        }
         text[i] = fonts[i]->CalcTextSizeA(fs, FLT_MAX, 0, prompts[i].label);
-        key[i] = g_font->CalcTextSizeA(fs * .65f, FLT_MAX, 0, buttons[i]);
-        badges[i] = g_hint_buttons ? 44 * scale : fmaxf(radius * 2, key[i].x + 14 * scale);
+        key[i] = g_font->CalcTextSizeA(fs * (footer ? .8f : .65f), FLT_MAX, 0, buttons[i]);
+        badges[i] = g_hint_buttons && prompts[i].icon ? 44 * scale : fmaxf(radius * 2, key[i].x + 14 * scale);
         width += text[i].x + gap + badges[i];
     }
     width += (count - 1) * 60 * scale;
-    float x = (io.DisplaySize.x - width) * .5f;
+    if (footer && width > 135 * canvas) {
+        float fit = 135 * canvas / width;
+        scale *= fit; fs *= fit; radius *= fit; gap *= fit;
+        text[0].x *= fit; key[0].x *= fit; key[0].y *= fit; badges[0] *= fit; width *= fit;
+    }
+    float x = footer ? io.DisplaySize.x * .5f + 445 * canvas - width : (io.DisplaySize.x - width) * .5f;
     ImDrawList *draw = ImGui::GetForegroundDrawList();
     for (int i = 0; i < count; i++) {
         ImFont *font = fonts[i];
@@ -3437,13 +3706,13 @@ static void quick_inventory_hint_draw(const ImGuiIO &io) {
         label(ImVec2(x + scale, y - fs * .5f + scale), IM_COL32(0, 0, 0, alpha / 3));
         label(ImVec2(x, y - fs * .5f), IM_COL32(245, 246, 232, alpha));
         float bx = x + text[i].x + gap;
-        if (g_hint_buttons) {
+        if (g_hint_buttons && prompts[i].icon) {
             draw->AddText(g_hint_buttons, 54 * scale, ImVec2(bx - 5 * scale, y - 27 * scale),
                           IM_COL32(245, 246, 232, alpha), prompts[i].icon);
         } else {
             ImVec2 a(bx, y - radius), b(bx + badges[i], y + radius);
             draw->AddRectFilled(a, b, IM_COL32(245, 246, 232, alpha), keyboard ? 4 * scale : radius);
-            draw->AddText(g_font, fs * .65f, ImVec2(a.x + (badges[i] - key[i].x) * .5f, y - key[i].y * .5f),
+            draw->AddText(g_font, fs * (footer ? .8f : .65f), ImVec2(a.x + (badges[i] - key[i].x) * .5f, y - key[i].y * .5f),
                           IM_COL32(25, 28, 24, alpha), buttons[i]);
         }
         x += text[i].x + gap + badges[i] + 60 * scale;
@@ -3475,7 +3744,39 @@ static void link_health_draw(ImGuiIO &io, float scale) {
     dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y), col, buf);
 }
 
+static void inventory_durability_draw(const ImGuiIO &io) {
+    DurabilityLabel labels[20];
+    int count = inventory_durability(labels);
+    if (!count) return;
+    int drop = quick_drop_hint_state();
+    float scale = drop >= 4 ? quick_inventory_layout(io.DisplaySize.x, io.DisplaySize.y, drop >= 6).scale
+                            : fminf(io.DisplaySize.x / 1280.f, io.DisplaySize.y / (720.f + 2 * output_ui_extra_y()));
+    ImDrawList *draw = ImGui::GetBackgroundDrawList();
+    for (int i = 0; i < count; i++) {
+        const DurabilityLabel &d = labels[i];
+        char text[32];
+        snprintf(text, sizeof text, "%d/%d", (d.current + 99) / 100, d.maximum);
+        float size = 15 * scale;
+        ImVec2 extent = g_menu_font->CalcTextSizeA(size, FLT_MAX, 0, text);
+        ImVec2 pos(roundf(io.DisplaySize.x * .5f + d.x * scale - extent.x * .5f),
+                   roundf(io.DisplaySize.y * .5f - d.y * scale));
+        ImU32 color = d.current < 20 * d.maximum ? IM_COL32(255, 115, 100, 255) :
+                      d.current <= 50 * d.maximum ? IM_COL32(255, 218, 100, 255) : IM_COL32_WHITE;
+        draw->AddRectFilled(ImVec2(pos.x - 3 * scale, pos.y), ImVec2(pos.x + extent.x + 3 * scale, pos.y + size),
+                            IM_COL32(0, 0, 0, 180), 3 * scale);
+        draw->AddText(g_menu_font, size, pos, color, text);
+    }
+}
+
 static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bool *gyro_show = NULL, GyroScene *gyro = NULL) {
+    // Sample even when no overlay is visible, so a held crouch on entry
+    // cannot hide the numbers. menu_draws can run twice per present.
+    static bool durability_held;
+    bool down = input_durability_down();
+    if (down && !durability_held && inventory_durability_active() && !menu_input_captured()) {
+        inventory_durability_toggle();
+    }
+    durability_held = down;
     if (int page = g_page_open_request.exchange(-1); page >= 0) {
         extern int g_tab_request_ext;
         set_open(true);
@@ -3488,8 +3789,8 @@ static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bo
     if (pointer_hover) *pointer_hover = hover;
     if (gyro_show) *gyro_show = gyro_on;
     return g_open.load() || g_kbd.load() == 1 || g_sizes.load() || console_is_open() || gyro_on || hover ||
-           g_settings.perf_overlay != PERF_OFF || g_settings.show_health || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
-           collect_map_shown() || ach_ui_active() || bench_hud_visible() || SDL_GetTicks() < g_notice_until.load();
+           g_settings.perf_overlay != PERF_OFF || g_settings.show_health || inventory_durability_active() || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
+           collect_map_shown() || ach_ui_active() || bench_hud_visible() || tilinkbeats_draws() || SDL_GetTicks() < g_notice_until.load();
 }
 
 bool menu_render_needed(void) { return menu_draws(); }
@@ -3538,7 +3839,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     int text_pct = g_settings.menu_text_size >= 80 && g_settings.menu_text_size <= 150 ? g_settings.menu_text_size : 100;
     float scale = (float)(th / 1080.0) * (text_pct / 100.0f);
     if (scale < 0.45f) scale = 0.45f;
-    io.FontGlobalScale = scale;
+    g_hint_scale_want = hint_scale_for((float)th);
+    g_font_bake_want = font_bake_for(scale);  // (fonts_follow_language makes them again at that size, #1316)
 
 #ifdef SW_METAL
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -3556,6 +3858,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         style_scale = scale;
     }
     fonts_follow_language();
+    io.FontGlobalScale = scale / g_font_bake;  // (the fonts are made at g_font_bake times 1080 p's sizes)
 #ifdef SW_METAL
     ImGui_ImplMetal_NewFrame(rp);
 #else
@@ -3565,6 +3868,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 #endif
     ImGui::NewFrame();
 
+    if (!open && !kbd && !sizes && !con) inventory_durability_draw(io);
     if(pointer_hover&&!open&&!kbd&&!sizes) {
         float s=fminf(io.DisplaySize.x/1280.f,io.DisplaySize.y/(720.f+2*output_ui_extra_y()));
         ImVec2 a(io.DisplaySize.x*.5f+pointer_box[0]*s,io.DisplaySize.y*.5f-pointer_box[3]*s);
@@ -3578,12 +3882,13 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (!open && !kbd && !sizes && !con) link_health_draw(io, scale);
     if (!open && !kbd && !sizes && !con && bench_hud_visible()) bench_ui_overlay(io.DisplaySize.x, io.DisplaySize.y, scale);
     ach_ui_toasts(io.DisplaySize.x, io.DisplaySize.y, scale);
+    if (!open && !kbd && !sizes && !con) tilinkbeats_ui_draw(io.DisplaySize.x, io.DisplaySize.y);
 #ifndef SW_METAL
     rt_start_notice();
 #endif
     notice_draw(io, scale);
     if (act_log_enabled()) act_overlay_draw(io, scale);
-    if (!open && !kbd && !sizes && !con && (quick_inventory_sort_hint() || quick_drop_hint_state())) quick_inventory_hint_draw(io);
+    if (!open && !kbd && !sizes && !con && (inventory_durability_active() || quick_inventory_sort_hint() || quick_drop_hint_state())) quick_inventory_hint_draw(io);
     if (!open && !kbd && !sizes && !con) collect_map_draw(io);
     if (!open && !kbd && !sizes && !con) photo_overlay_draw(io, scale);
     gyro_scene_draw(io, gyro_scene, gyro_scene_show && !open && !kbd && !sizes && !con && !input_tilt_active());

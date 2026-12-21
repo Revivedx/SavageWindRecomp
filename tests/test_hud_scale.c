@@ -30,6 +30,14 @@ int main(void) {
     top[2] -= 10; margin[0] = margin[1] = margin[2] = margin[3] = 8;
     assert(hud_pause_frame_part(margin, 4000, 800, top) == 0);
 
+    // The album's and the runes' window, and a picture drawn with that window's size left in its constants (#1551).
+    float wt[4] = {1038, 162, -640, 304}, wb[4] = {1038, 162, -398, -142}, wr[4] = {242, 446, 398, 304};
+    float wl[4] = {242, 446, -640, 142}, picture[4] = {214, 120, -107, 60}, icon[4] = {240, 1, 0, 0};
+    assert(hud_window_piece(1280, 608, wt) && hud_window_piece(1280, 608, wb));
+    assert(hud_window_piece(1280, 608, wr) && hud_window_piece(1280, 608, wl));
+    assert(!hud_window_piece(1280, 608, picture) && !hud_window_piece(1500, 608, picture));
+    assert(!hud_window_piece(1280, 608, icon) && !hud_window_piece(0, 0, picture));
+
     // Native action-button cluster, its label and shadow all retain the conversation coordinate band.
     for (int i = 0; i < 3; i++) {
         float edge = (float[]){1, .9f, .75f}[i];

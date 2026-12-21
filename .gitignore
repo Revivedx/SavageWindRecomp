@@ -36,6 +36,7 @@ __pycache__/
 # Savage Wind: never track console dumps, keys or decrypted/extracted game data
 *.keys
 *.xci
+*.nup
 *.xcz
 *.nsp
 *.nsz

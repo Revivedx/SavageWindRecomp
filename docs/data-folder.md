@@ -1,5 +1,22 @@
 # Moving the data folder
 
+**Only short of space?** The game files are most of it (15 to 17 GB), and they can be on another disk by themselves:
+in Savage Wind Configuration, on the **Game files** page, choose a **Place for the game files** and then **Set up game
+files**. Savage Wind makes a folder of its own there, "Savage Wind game files", copies the files into it (from the
+folder you chose to set up from, or from the copy it already has), checks every one of them, and only then deletes its
+old copy. Saves, settings, the shader cache and the compiled game code stay in the data folder. From a terminal:
+`savagewind setup --to <folder>`.
+
+- If that disk isn't connected when you start, Savage Wind says that it can't find the folder. Nothing is lost:
+  connect it and start again.
+- To bring the files back, choose Savage Wind's own folder as the place and set up again.
+- `extracted/` in the data folder then has links (`exefs`, `romfs`, `aoc1`, `aoc2`) that lead to that folder, because SWMM+
+  and earlier versions of Savage Wind look for the game files there. Leave them: they take no space. Windows can't link
+  to a network drive, so with the files on one of those SWMM+ doesn't find them.
+- Savage Wind only ever deletes the folder it made, recognised by the `savage-wind-game-files.txt` inside.
+
+The rest of this page moves the whole data folder instead, saves and settings included.
+
 Set `SAVAGEWIND_DATA_ROOT` to choose where Savage Wind keeps its game files, saves, settings and caches. This
 already works on Windows and Linux; it is an environment variable, not an option in the configuration screen.
 Use an absolute path to a writable folder. The destination drive must be available whenever you start the app.

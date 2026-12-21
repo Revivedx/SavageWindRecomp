@@ -100,6 +100,7 @@ static int g_nstack;
 // asks again later, rather than leaving the list (Cheats > Add items, give) empty for the whole run
 static pthread_mutex_t g_list_mu = PTHREAD_MUTEX_INITIALIZER;
 static atomic_bool g_list_done;
+static int master_sword_life;
 
 static int str_cmp(const void *a, const void *b) {
     return strcmp(*(const char *const *)a, *(const char *const *)b);
@@ -183,13 +184,36 @@ static bool list_read(void) {
     // get is told the world one. Stackable when that one is, for Cheats > Item pickup multiplier (#1278).
     const char **world = calloc(na ? na : 1, sizeof *world), **group = calloc(na ? na : 1, sizeof *group);
     int nworld = 0;
+    GameItem *extra = NULL;
+    int nextra = 0, capextra = 0;
     for (uint32_t i = 0; i < na; i++) {
         uint32_t a;
         if (!byml_at(&b, actors, i, &t, &a, NULL)) break;
         if (t != BYML_DICT) continue;
         const char *actor = byml_get_str(&b, a, "name"), *profile = byml_get_str(&b, a, "profile");
-        if (!actor || !profile || !has_tag(&b, a, can_get) || has_tag(&b, a, important) || has_tag(&b, a, cooked) ||
-            has_tag(&b, a, rupee))
+        // The Master Sword is absent from the give list. Read its life without making it grantable.
+        if (actor && !strcmp(actor, "Weapon_Sword_070"))
+            master_sword_life = byml_get_int(&b, a, "generalLife", 0);
+        if (!actor || !profile || !has_tag(&b, a, can_get)) continue;
+        // Horse gear is tagged Important (left out of Cheats > Add items), so keep it in g_all only for items_by_actor.
+        if (!strcmp(profile, "HorseReins") || !strcmp(profile, "HorseSaddle")) {
+            const char *name = msg_name(actor);
+            if (name) {
+                if (nextra == capextra) {
+                    int cap = capextra ? capextra * 2 : 16;
+                    GameItem *p = realloc(extra, sizeof *p * (size_t)cap);
+                    if (p) extra = p, capextra = cap;
+                }
+                if (nextra < capextra) {
+                    extra[nextra++] = (GameItem){
+                        .actor = copy(actor, strlen(actor)), .name = name, .cat = ITEMCAT_ARMOR, .value = 1,
+                    };
+                    ui_register_glyphs(name);
+                }
+            }
+            continue;
+        }
+        if (has_tag(&b, a, important) || has_tag(&b, a, cooked) || has_tag(&b, a, rupee))
             continue;
         // The One-Hit Obliterator belongs to one quest: outside it, Link can't put it away and it drains his hearts (#652)
         if (!strcmp(actor, "Weapon_Sword_502")) continue;
@@ -231,11 +255,13 @@ static bool list_read(void) {
         LOG("[items] %d world plants, fish and the like stack as their pouch item\n", added);
     }
     free(world), free(group);
-    if ((g_all = malloc(sizeof *g_all * (size_t)(g_nitems ? g_nitems : 1)))) {
+    if ((g_all = malloc(sizeof *g_all * (size_t)(g_nitems + nextra ? g_nitems + nextra : 1)))) {
         memcpy(g_all, g_items, sizeof *g_all * (size_t)g_nitems);
-        g_nall = g_nitems;
+        if (nextra) memcpy(g_all + g_nitems, extra, sizeof *g_all * (size_t)nextra);
+        g_nall = g_nitems + nextra;
         qsort(g_all, (size_t)g_nall, sizeof *g_all, actor_cmp);
     }
+    free(extra);
     qsort(g_items, g_nitems, sizeof *g_items, item_cmp);
     int w = 0;  // (one per name and category)
     for (int i = 0; i < g_nitems; i++)
@@ -262,6 +288,12 @@ int items_count(void) {
     return g_nitems;
 }
 const GameItem *items_at(int i) { return i >= 0 && i < items_count() ? &g_items[i] : NULL; }
+
+int items_base_durability(const char *actor) {
+    if (!strcmp(actor, "Weapon_Sword_070")) return items_count() ? master_sword_life : 0;
+    const GameItem *item = items_by_actor(actor);
+    return item ? item->durability : 0;
+}
 
 const GameItem *items_by_actor(const char *actor) {
     if (items_count() <= 0 || !g_all || !actor) return NULL;
@@ -556,6 +588,7 @@ static bool spawn_chest(Cpu *c, const Request *req, uint64_t sstr_vt) {
 // is; sstr_vt: sead::SafeString's vtable. The name and its SafeString go on the guest stack below sp.
 void rt_item_tick(Cpu *c, uint64_t get, uint64_t mgr, uint64_t sstr_vt) {
     { extern void rt_hearts_tick(Cpu *c); rt_hearts_tick(c); }
+    { extern void rt_ach_autosave_tick(Cpu *c); rt_ach_autosave_tick(c); }  // (#1275)
     if (!atomic_load_explicit(&g_pending, memory_order_relaxed)) return;
     Request req[32];
     pthread_mutex_lock(&g_req_lock);

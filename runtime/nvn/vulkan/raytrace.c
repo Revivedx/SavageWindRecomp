@@ -29,7 +29,8 @@
 #include "record.h"
 #include "vk13.h"
 
-#define VCAP (4u << 20)   // vertices a frame
+#define VCAP (4u << 20)   // vertices a frame at first (grown by cap_grow, up to VCAP_MAX)
+#define VCAP_MAX (16u << 20)
 #define ICAP (12u << 20)  // indices a frame
 #define MAX_GEO 16384
 #define NIDX 3            // index buffers: the CPU fills one while the GPU may still read the last frame's
@@ -83,6 +84,9 @@ static int ring;
 static VkAccelerationStructureKHR blas, tlas;
 static Geo *geos;
 static uint32_t ngeo, vcur, icur, ncam, tris_shadow;
+static uint32_t vcap = VCAP;  // the vertices the capture buffer holds
+static uint64_t vwant;        // the vertices of all of the frame's draws, with those that found no room
+static uint32_t sh_lost;      // the shadow maps' triangles that found no room this frame
 static uint64_t cur_frame = ~0ull, flushed_frame = ~0ull, n_flush, n_full, n_dropped, n_badcam;
 static bool have_origin, have_scene;
 static double origin[3];
@@ -363,6 +367,29 @@ static bool buf_try_make(Buf *b, uint64_t size, VkBufferUsageFlags usage, bool h
 static void wait_idle(void) {
     uint64_t s = vk_pending_seq();
     if (s > 1) vk_wait_seq(s - 1);
+}
+
+// An image let go: destroyed once the pending submission is done, not at once. Passes already recorded for it (the
+// lighting reading the reflections and the indirect light) may use it, and wait_idle does not cover them: a flush that
+// came late in the frame, for a target of half the size, destroyed the images they read and the device was lost (#1686).
+// (vk_defer_image is for VMA's allocations: these have memory of their own)
+static struct { VkImage im; VkImageView view; VkDeviceMemory mem; uint64_t seq; } *old_img;
+static uint32_t n_old_img, old_img_cap;
+static void image_retire(VkImage *im, VkImageView *view, VkDeviceMemory *mem) {
+    if (n_old_img == old_img_cap) old_img = realloc(old_img, sizeof *old_img * (old_img_cap = old_img_cap ? old_img_cap * 2 : 16));
+    old_img[n_old_img].im = *im, old_img[n_old_img].view = *view, old_img[n_old_img].mem = *mem;
+    old_img[n_old_img++].seq = vk_pending_seq();
+    *im = VK_NULL_HANDLE, *view = VK_NULL_HANDLE, *mem = VK_NULL_HANDLE;
+}
+static void images_free_old(void) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < n_old_img; i++) {
+        if (vk_completed_seq() < old_img[i].seq) { old_img[n++] = old_img[i]; continue; }
+        vkDestroyImageView(g_vk.dev, old_img[i].view, NULL);
+        vkDestroyImage(g_vk.dev, old_img[i].im, NULL);
+        vkFreeMemory(g_vk.dev, old_img[i].mem, NULL);
+    }
+    n_old_img = n;
 }
 
 static const char *k_check_src =
@@ -932,11 +959,12 @@ static const char *k_gi_src =
     "  if ((mode & 255) == 10 || (mode & 255) == 11) imageStore(dbg_img, p, vec4(dbg, 1.0));\n"
     "}\n";
 
+#define CAP_USAGE (VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
 static void init(void) {
     if (inited) return;
     inited = true;
     geos = malloc(sizeof *geos * MAX_GEO);
-    buf_make(&cap, (uint64_t)VCAP * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, false);
+    buf_make(&cap, (uint64_t)vcap * 16, CAP_USAGE, false);
     for (int i = 0; i < NIDX; i++)
         buf_make(&idx[i], (uint64_t)ICAP * 4, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true);
     buf_make(&inst_buf, sizeof(VkAccelerationStructureInstanceKHR), VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true);
@@ -995,16 +1023,16 @@ static void init(void) {
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = playout,
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"}};
-    VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &ci, NULL, &pipe));
+    VK_CHECK(vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &ci, &pipe));
     if (rtr_shadows()) {
         VkShaderModule sm = vk_compile_glsl(k_shadow_src, STAGE_COMPUTE, "rt_shadow");
         if (!sm) FATAL("[rt] the shadow shader did not compile\n");
         ci.stage.module = sm;
-        VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &ci, NULL, &shadow_pipe));
+        VK_CHECK(vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &ci, &shadow_pipe));
         VkShaderModule bm = vk_compile_glsl(k_blur_src, STAGE_COMPUTE, "rt_blur");
         if (!bm) FATAL("[rt] the shadow filter did not compile\n");
         ci.stage.module = bm;
-        VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &ci, NULL, &blur_pipe));
+        VK_CHECK(vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &ci, &blur_pipe));
         for (int i = 0; i < NRES; i++) {
             VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
                                               .descriptorSetCount = 1, .pSetLayouts = &dlayout};
@@ -1035,12 +1063,12 @@ static void init(void) {
         VkComputePipelineCreateInfo rci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = rplayout,
                                            .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                      .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = rm, .pName = "main"}};
-        VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &rci, NULL, &refl_pipe));
+        VK_CHECK(vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &rci, &refl_pipe));
         cc_on = mode && (getenv("SAVAGEWIND_RT_REFL_CACHE") ? atoi(getenv("SAVAGEWIND_RT_REFL_CACHE")) != 0 : from_env() || g_settings.rt_offscreen);
         VkShaderModule fm = vk_compile_glsl(k_fill_src, STAGE_COMPUTE, "rt_fill");
         if (!fm) FATAL("[rt] the colour cache's shader did not compile\n");
         rci.stage.module = fm;
-        VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &rci, NULL, &fill_pipe));
+        VK_CHECK(vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &rci, &fill_pipe));
         // (without the cache: a few cells, so the binding has something)
         buf_make(&ccache, cc_on ? (uint64_t)(PIDX_CAP / 3 + 1) * CC_K * 4 : 4096, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
         LOG("[rt] reflections: the colour cache %s, %u MB\n", cc_on ? "on" : "off", (unsigned)(ccache.size >> 20));
@@ -1063,7 +1091,7 @@ static void init(void) {
             if (!gm) FATAL("[rt] the indirect light's shader did not compile\n");
             rci.stage.module = gm;
             rci.stage.pSpecializationInfo = &spi;
-            VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &rci, NULL, &gi_pipe));
+            VK_CHECK(vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &rci, &gi_pipe));
             for (int i = 0; i < NRES; i++) {
                 VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
                                                   .descriptorSetCount = 1, .pSetLayouts = &rlayout};
@@ -1078,7 +1106,7 @@ static void init(void) {
     VkQueryPoolCreateInfo ci2 = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
                                  .queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, .queryCount = NRES};
     VK_CHECK(vkCreateQueryPool(g_vk.dev, &ci2, NULL, &cpool));
-    LOG("[rt] buffers: %u MB of vertices, %u x %u MB of indices\n", (unsigned)((uint64_t)VCAP * 16 >> 20), NIDX, (unsigned)((uint64_t)ICAP * 4 >> 20));
+    LOG("[rt] buffers: %u MB of vertices, %u x %u MB of indices\n", (unsigned)(cap.size >> 20), NIDX, (unsigned)((uint64_t)ICAP * 4 >> 20));
 }
 
 // A device fault's address, named against ray tracing's buffers (#1291: a "read invalid" on AMD in the first frames
@@ -1116,9 +1144,9 @@ void rtr_name_address(uint64_t a) {
         if (a < b->addr && b->addr - a < da) da = b->addr - a, above = k[i].name;
     }
     LOG("[rt] the fault's address is in none of ray tracing's buffers: %#llx past the end of %s, %#llx before %s "
-        "(meshes %u, mesh indices used %u of %u, structures %llu of %llu bytes, vertices this frame %u)\n",
+        "(meshes %u, mesh indices used %u of %u, structures %llu of %llu bytes, vertices this frame %u of %u)\n",
         (unsigned long long)db, below ? below : "-", (unsigned long long)da, above ? above : "-", n_meshes, pidx_cur, PIDX_CAP,
-        (unsigned long long)as_cur, (unsigned long long)as_arena.size, vcur);
+        (unsigned long long)as_cur, (unsigned long long)as_arena.size, vcur, vcap);
 }
 
 VkDescriptorBufferInfo rtr_cap_info(void) {
@@ -1275,11 +1303,46 @@ static void meshes_sweep(void) {
     n_tomb = 0;
 }
 
-static void new_frame(uint64_t frame) {
+// (the mesh table full in the middle of a frame: made again at the next frame's start, #1586)
+static bool reset_wanted;
+static void meshes_reset(void);
+
+// The last frame's draws did not fit in the capture buffer: a bigger one from this frame on. A mesh takes the range of
+// its lowest to its highest index, and a shrine is a few vertex buffers of tens of thousands of vertices drawn by short
+// index lists of what is in view, all over them: 120 draws of 100000 indices took 2.5 million of the 4 million vertices,
+// and the draws after them (shadow casters, characters) were missing from the structure (#1686). The old buffer is let go
+// once no submission uses it: draws already recorded write to it, and the draw that began this frame has it in its set.
+static struct { Buf b; uint64_t seq; } cap_old;
+static bool cap_grow(void) {
+    if (cap_old.b.buf && cap_old.seq <= vk_completed_seq()) buf_free(&cap_old.b);
+    static uint32_t most = VCAP_MAX;
+    uint64_t lim = g_vk.props.limits.maxStorageBufferRange / 16;
+    if (most > lim) most = (uint32_t)lim;
+    if (vwant < vcap || vcap >= most || cap_old.b.buf) return false;
+    uint64_t n = (vwant + vwant / 4 + (1u << 20) - 1) & ~(uint64_t)((1u << 20) - 1);
+    if (n > most) n = most;
+    Buf b = {0};
+    if (!buf_try_make(&b, n * 16, CAP_USAGE, false)) {
+        LOG("[rt] captured vertices: no video memory for %u MB, staying at %u MB\n", (unsigned)(n * 16 >> 20), (unsigned)(cap.size >> 20));
+        most = vcap;
+        return false;
+    }
+    LOG("[rt] captured vertices: %u MB did not hold a frame's %llu, now %u MB\n", (unsigned)(cap.size >> 20), (unsigned long long)vwant,
+        (unsigned)(n * 16 >> 20));
+    cap_old.b = cap, cap_old.seq = vk_pending_seq();
+    cap = b, vcap = (uint32_t)n;
+    return true;
+}
+
+static bool new_frame(uint64_t frame) {  // false: the draw that begins it can't be captured (cap_grow)
     if (ngeo) n_dropped++;  // (captured and never built: no draw asked for the flush)
     cur_frame = frame;
     frame_ns = SDL_GetTicksNS();
-    ngeo = vcur = icur = ncam = tris_shadow = 0;
+    ngeo = vcur = icur = ncam = tris_shadow = sh_lost = 0;
+    bool grown = cap_grow();
+    images_free_old();
+    vwant = 0;
+    if (reset_wanted) reset_wanted = false, meshes_reset();
     as_grow = false;  // (a mesh that found no room last frame and then found some: no reason to grow)
     have_origin = have_scene = have_eye = have_sun = memo_ok = false;
     ring = (ring + 1) % NIDX;
@@ -1295,6 +1358,7 @@ static void new_frame(uint64_t frame) {
     }
     n_dead = k;
     if (mode) meshes_sweep();
+    return !grown;
 }
 
 static void dead_add(const Mesh *m) {
@@ -1313,6 +1377,10 @@ static void meshes_reset(void) {
     LOG("[rt] meshes: all made again (%u kept and %u marks of %u, %u of %u indices, %llu of %llu MB of structures)\n", n_meshes, n_tomb,
         MESH_MAX, pidx_cur, PIDX_CAP, (unsigned long long)(as_cur >> 20), (unsigned long long)(as_arena.size >> 20));
     wait_idle();
+    // (the last frame's reflections, traced again after the water or blended into their history, are recorded later
+    //  in this frame: they would trace its top level, whose meshes are let go here and whose indices and colours the
+    //  new meshes write over at once)
+    late_pending = hist_pending = false;
     for (uint32_t i = 0; i < MESH_CAP; i++) if (meshes[i].key && meshes[i].as) fn.destroy(g_vk.dev, meshes[i].as, NULL);
     for (uint32_t i = 0; i < n_dead; i++) if (dead[i].as) fn.destroy(g_vk.dev, dead[i].as, NULL);  // (their room: the arenas start over)
     n_dead = 0;
@@ -1548,7 +1616,7 @@ static bool capture_(uint64_t frame, uint64_t geo, const float *cam, uint64_t ia
     int32_t off = TRASH;
     memcpy(&pc[16], &off, 4);
     init();
-    if (frame != cur_frame) new_frame(frame);
+    if (frame != cur_frame && !new_frame(frame)) return false;
     // (the frame's structure is built. The scene's draws that come after it, the characters and the water, are captured
     //  all the same while the reflections wait to be traced again: rtr_reflect_late adds them to the top level)
     bool after = frame == flushed_frame;
@@ -1570,13 +1638,16 @@ static bool capture_(uint64_t frame, uint64_t geo, const float *cam, uint64_t ia
         mesh = mesh_get(geo, iaddr, itype, count, first, inst, opaque);
         if (!mesh && mesh_bad) return false;  // (letting meshes go would not help it)
         if (!mesh) {
-            static uint64_t last, last_room;
+            static uint64_t last_room;
             if (last_room != frame) {  // (meshes not used lately make room first: once a frame, a whole-table pass)
                 last_room = frame;
                 if (meshes_make_room()) mesh = mesh_get(geo, iaddr, itype, count, first, inst, opaque);
             }
-            if (!mesh && last != frame && !after) { last = frame; meshes_reset(); mesh = mesh_get(geo, iaddr, itype, count, first, inst, opaque); }
-            if (!mesh) { n_full++; return false; }
+            // (still no room: the table is made again at the next frame's start, and this frame's later draws wait.
+            //  Made again here, in the middle of the frame, it lost the device in a shrine with the indirect light on,
+            //  #1586)
+            if (!mesh && !after) reset_wanted = true;
+            if (!mesh) { n_full++; if (kind == 2) sh_lost += count / 3 * inst; return false; }
         }
         lo = mesh->lo, hi = mesh->lo + mesh->nverts - 1;
         off = iaddr ? (int32_t)vcur - (int32_t)lo - base_vertex : (int32_t)vcur - (int32_t)first;
@@ -1600,7 +1671,12 @@ static bool capture_(uint64_t frame, uint64_t geo, const float *cam, uint64_t ia
         off = (int32_t)vcur - (int32_t)first;
     }
     uint32_t nverts = hi - lo + 1;
-    if ((uint64_t)vcur + nverts > VCAP - 1) { n_full++; return false; }  // (the last slot: what TRASH clamps to)
+    vwant += nverts;
+    if ((uint64_t)vcur + nverts > vcap - 1) {  // (the last slot: what TRASH clamps to)
+        n_full++;
+        if (kind == 2) sh_lost += (mesh ? mesh->count : count) / 3;
+        return false;
+    }
     if (after && !have_scene) return false;
     if (kind == 1 && cam) {
         if (!have_scene) {
@@ -2013,6 +2089,7 @@ bool rtr_reflect_open(void) { return hist_pending; }
 void rtr_reflect_late(VkCommandBuffer cb, VkImageView depth, VkImageView normal, VkImageView albedo) {
     if (!late_pending) return;
     late_pending = false;
+    if (flushed_frame != cur_frame) return;  // (left by a frame before: this frame's captured meshes wait for their flush)
     Job *j = malloc(sizeof *j);
     *j = late_job;
     j->cb = cb, j->geo = NULL, j->range = NULL, j->infos = NULL, j->pranges = NULL, j->fresh = NULL, j->n_fresh = 0, j->cc_all = false;
@@ -2134,7 +2211,7 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
     VkAccelerationStructureBuildGeometryInfoKHR *infos = NULL;
     const VkAccelerationStructureBuildRangeInfoKHR **pranges = NULL;
     uint32_t nb = 0, n_built = 0, tris_built = 0, n_wait = 0, ninst = 0;
-    uint64_t scur = 0, sh_tris = 0, sh_wait = 0;  // (the shadow maps' triangles this frame, and those left waiting)
+    uint64_t scur = 0, sh_tris = sh_lost, sh_wait = sh_lost;  // (the shadow maps' triangles this frame, and those left waiting or without room)
     if (mode) {
         // a build (a new mesh, within the frame's budget of triangles and scratch) or a refit for every mesh drawn,
         // each with scratch of its own, and an instance for each that has a structure
@@ -2256,11 +2333,7 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
     bool img_made = false;
     if (w != img_w || h != img_h) {
         wait_idle();
-        if (img) {
-            vkDestroyImageView(g_vk.dev, img_view, NULL);
-            vkDestroyImage(g_vk.dev, img, NULL);
-            vkFreeMemory(g_vk.dev, img_mem, NULL);
-        }
+        if (img) image_retire(&img, &img_view, &img_mem);
         VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
                                 .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                                 .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
@@ -2297,10 +2370,7 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
                 VkImageView *vs[3] = {&mask_view, &maskf_view, &maskh_view};
                 VkDeviceMemory *ms[3] = {&mask_mem, &maskf_mem, &maskh_mem};
                 for (int i = 0; i < 3; i++) {
-                    vkDestroyImageView(g_vk.dev, *vs[i], NULL);
-                    vkDestroyImage(g_vk.dev, *ims[i], NULL);
-                    vkFreeMemory(g_vk.dev, *ms[i], NULL);
-                    *ims[i] = VK_NULL_HANDLE, *vs[i] = VK_NULL_HANDLE, *ms[i] = VK_NULL_HANDLE;
+                    image_retire(ims[i], vs[i], ms[i]);
                 }
                 held = 0;
             }
@@ -2385,10 +2455,7 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
             VkDeviceMemory *ms[5] = {&refl_mem, &rhist_mem, &radd_mem, &gi_mem, &gihist_mem};
             for (int i = 0; i < 5; i++) {
                 if (!*ims[i]) continue;
-                vkDestroyImageView(g_vk.dev, *vs[i], NULL);
-                vkDestroyImage(g_vk.dev, *ims[i], NULL);
-                vkFreeMemory(g_vk.dev, *ms[i], NULL);
-                *ims[i] = VK_NULL_HANDLE, *vs[i] = VK_NULL_HANDLE, *ms[i] = VK_NULL_HANDLE;
+                image_retire(ims[i], vs[i], ms[i]);
             }
         }
         if (!refl) {

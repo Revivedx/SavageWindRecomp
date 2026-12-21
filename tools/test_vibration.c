@@ -44,8 +44,10 @@ void ipc_return_object(IpcResp *resp, Service *s) { resp->objects[resp->nobjects
 KSharedMem *kernel_create_shared_memory(uint64_t size, void (*on_map)(KSharedMem *), uint32_t *handle) {
     (void)size; (void)on_map; (void)handle; abort();
 }
-KEvent *kernel_create_event_pair(uint32_t *w, uint32_t *r) { (void)w; (void)r; abort(); }
+uint32_t kernel_create_event(KEvent **event) { (void)event; abort(); }
 const char *language_text_code(void) { return "en-US"; }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 static IpcResp command(uint32_t cmd, const void *data, uint32_t size) {
     IpcReq req = {.cmd = cmd, .data = data, .data_size = size};

@@ -17,6 +17,7 @@
 #ifdef _WIN32
 #include <direct.h>  // _mkdir
 #include <stdlib.h>  // _putenv_s
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #endif
 #include <chrono>
@@ -62,6 +63,13 @@ SDL_Window *ui_window(void) { return NULL; }
 uint64_t vk_imgui_texture_rgba(const void *, int, int) { return 1000 + (uint64_t)++g_created; }
 void vk_imgui_texture_free(uint64_t) { g_freed++; }
 const char *rt_data_root(void) { return "."; }
+const char *g_romfs_dir = NULL;
+static bool g_test_history_ready;
+void fs_manual_history_set_retention(bool) {}
+bool fs_history_play_ready(void) { return g_test_history_ready; }
+HistoryPlayStatus fs_history_play_status(void) { return HISTORY_PLAY_IDLE; }
+bool fs_history_play_request(const char *) { return false; }
+const char *language_text_folder(void) { return "USen"; }
 bool rt_is_link(const char *p) {
 #ifdef _WIN32
     DWORD a = GetFileAttributesA(p);  // (a junction or symlink is a reparse point)
@@ -93,6 +101,7 @@ bool osk_is_open(void) { return false; }
 
 // ---------------------------------------------------------------- the frames
 static ImGuiIO *g_io;
+static bool g_test_history;
 static bool g_picture_drawn;  // some frame drew one of the save pictures
 
 static void frame() {
@@ -101,7 +110,8 @@ static void frame() {
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImVec2(1500, 1000));
     ImGui::Begin("settings", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
-    saves_tab_draw();
+    if (g_test_history) saves_history_play_draw();
+    else saves_tab_draw();
     ImGui::End();
     ImGui::Render();
     for (ImDrawList *l : ImGui::GetDrawData()->CmdLists)
@@ -143,6 +153,39 @@ static int run(const std::string &scenario, const std::string &src) {
         printf("%s %s\n", ok ? "ok" : "BAD", what);
         bad += !ok;
     };
+    if (scenario == "history-scroll") {
+        g_test_history = true;
+        frame();
+        check(until([] { return g_history.size() == 25; }), "all checkpoints are read");
+        if (bad) return bad;
+        check(g_history.front().save.saved == 125 && g_history.back().save.saved == 101, "newest checkpoint first");
+        auto focused_checkpoint = [](const ScHistoryEntry &entry) {
+            ImGuiContext *ctx = ImGui::GetCurrentContext();
+            if (!ctx->NavWindow) return false;
+            ImGuiID id = ctx->NavWindow->GetID(entry.id);
+            id = ImHashStr(fmt_time(entry.saved, false, true).c_str(), 0, id);
+            return ctx->NavId == ImHashStr("##row", 0, id);
+        };
+        opt_focus_first(true);
+        frame();
+        key(ImGuiKey_End);
+        check(focused_checkpoint(g_history.back().save), "the oldest checkpoint is reachable in the scrolling list");
+        key(ImGuiKey_Enter);
+        check(g_history_selected.empty(), "a checkpoint can't load outside the native Load screen");
+        g_test_history_ready = true;
+        key(ImGuiKey_Enter);
+        check(g_history_selected == g_history.back().save.id, "the oldest checkpoint can be selected in Load");
+        key(ImGuiKey_Escape);
+        key(ImGuiKey_Home);
+        key(ImGuiKey_DownArrow);  // the two history switches precede the checkpoint rows
+        key(ImGuiKey_DownArrow);
+        check(focused_checkpoint(g_history.front().save), "the newest checkpoint is reachable after the settings");
+        key(ImGuiKey_Enter);
+        check(g_history_selected == g_history.front().save.id, "the newest checkpoint can be selected in Load");
+        key(ImGuiKey_Escape);
+        check(g_history_selected.empty(), "cancel closes the load prompt");
+        return bad;
+    }
     frame();
     check(until([] { return g_phase.load() != LOADING; }), "the slot list loads on the worker");
     frames(40);  // (the list and its pictures, one a frame)

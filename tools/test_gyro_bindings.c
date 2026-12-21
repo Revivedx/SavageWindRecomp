@@ -59,6 +59,7 @@ void freecam_pad(float lx, float ly, float rx, float ry, float up, float down, b
 void control_input_frame(uint64_t f){(void)f;}
 void control_input_apply(uint64_t *b,int32_t *lx,int32_t *ly,int32_t *rx,int32_t *ry){(void)b;(void)lx;(void)ly;(void)rx;(void)ry;}
 bool motion_has_sensors(void){return false;}
+bool motion_turning(void){return false;}
 void motion_dualstick(float lx,float ly,float rx,float ry,double dt,bool r){(void)lx;(void)ly;(void)rx;(void)ry;(void)dt;(void)r;abort();}
 void motion_poll(void){}
 uint64_t renderer_present_count(void){return 0;}
@@ -90,3 +91,8 @@ int main(void){
 
 void photo_pad(uint32_t buttons) { (void)buttons; }
 uint64_t quick_replace_buttons(uint64_t b) { return b; }
+void tilinkbeats_input(uint64_t *b, int32_t *rx, int32_t *ry, bool p, uint64_t r, uint64_t l, uint64_t rt) { (void)b, (void)rx, (void)ry, (void)p, (void)r, (void)l, (void)rt; }
+bool tilinkbeats_wheel(float notches) { (void)notches; return false; }
+bool tilinkbeats_key(int key) { (void)key; return false; }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}

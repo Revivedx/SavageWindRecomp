@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "msbt.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,10 +36,6 @@ int byml_get_int(const Byml *b, uint32_t node, const char *key, int def);  // (a
 bool byml_get_float(const Byml *b, uint32_t node, const char *key, float *out);
 bool byml_at_float(const Byml *b, uint32_t node, uint32_t i, float *out);
 
-// ---- MSBT (little-endian): each message, its label and its text as UTF-8 (control tags left out, a line break kept
-// as '\n', cut off at 255 bytes), in the file's order of labels
-void msbt_each(const uint8_t *d, size_t n, void (*fn)(void *ctx, const char *label, size_t label_len, const char *text),
-               void *ctx);
 
 #ifdef __cplusplus
 }

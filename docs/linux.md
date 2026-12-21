@@ -184,15 +184,31 @@ that download.
 The log line is `[dlss] Super Resolution available` once the library is in place and the card is an RTX. It is read at
 startup, so a download applies on the next start.
 
-### HDR on Wayland
+### HDR on Wayland and Gamescope
 
 The window is SDL3 on the session's video driver (`[window] video driver wayland` or `x11`). HDR10 is the same Vulkan
-swapchain as on Windows (`VK_COLOR_SPACE_HDR10_ST2084_EXT`, PQ, 203 nits as the reference white). X11 cannot do HDR10.
-On Wayland, a first run with no saved peak takes the display peak from SDL's HDR headroom times 203 nits when the
-compositor reports HDR and the headroom is above 1. A peak already saved is kept. If the color description arrives
-late, or HDR is turned on in the compositor while the game is open, the swapchain is made again. When Wayland HDR is
-wanted and the surface has no HDR10 format, the log names the Vulkan driver: Mesa 25.1+ and NVIDIA 595.58.03+ advertise
-it; an older NVIDIA driver needs `ENABLE_HDR_WSI=1` and NVIDIA's WSI layer, which Savage Wind does not download.
+swapchain as on Windows (`VK_COLOR_SPACE_HDR10_ST2084_EXT`, PQ, 203 nits as the reference white). Plain X11 outside
+Gamescope cannot do HDR10.
+
+On **Wayland** (KDE Plasma, GNOME, Hyprland, etc.), a first run with no saved peak takes the display peak from SDL's HDR
+headroom times 203 nits when the compositor reports HDR and the headroom is above 1. A peak already saved is kept. If
+the color description arrives late, or HDR is turned on in the compositor while the game is open, the swapchain is made
+again. When Wayland HDR is wanted and the surface has no HDR10 format, the log names the Vulkan driver: Mesa 25.1+ and
+NVIDIA 595.58.03+ advertise it; an older NVIDIA driver needs `ENABLE_HDR_WSI=1` and NVIDIA's WSI layer, which Savage
+Wind does not download.
+
+In a **Gamescope session** (SteamOS / Bazzite / ChimeraOS / CachyOS Game Mode, or nested `gamescope --hdr-enabled`),
+SDL runs on XWayland (`[window] video driver x11`) and HDR10 goes through Gamescope's implicit Vulkan WSI layer
+(`VK_LAYER_FROG_gamescope_wsi`), which requires **`ENABLE_GAMESCOPE_WSI=1`** in the environment (and
+`DISABLE_GAMESCOPE_WSI` unset or `0`). Savage Wind does not set `ENABLE_GAMESCOPE_WSI` automatically: embedded
+`gamescope-session` and nested `gamescope` normally export it, but if a native non-Steam game launch or custom session
+leaves it unset, add `ENABLE_GAMESCOPE_WSI=1 %command%` to Steam's Launch Options (and install
+`org.freedesktop.Platform.VulkanLayer.gamescope` if using Flatpak Steam). With `Video > HDR` set to `Automatic`,
+Savage Wind enables HDR10 whenever Gamescope's WSI layer advertises HDR10 ST2084 formats (which Gamescope only exposes
+while output HDR is active) and stays SDR otherwise. Gamescope's WSI layer currently exposes HDR10 over XWayland
+(`x11`), not `--expose-wayland` (`wayland`). On panels where SDL reports HDR headroom (such as the Steam Deck OLED), a
+first run fills the peak from headroom times 203 nits; otherwise any saved peak is kept, or 1000 nits is used until you
+set **Video > HDR peak brightness** manually.
 
 ### NixOS
 

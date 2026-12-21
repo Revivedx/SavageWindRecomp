@@ -6,6 +6,7 @@
 #include "../../kernel.h"
 #include "vk.h"
 #include "exec/internal.h"
+#include "contact.h"
 #include "exec_copy.h"
 #include "record.h"
 #include "../renderer.h"
@@ -96,6 +97,7 @@ void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
                            .imageOffset = {rg[0], rg[1], array ? 0 : rg[2]},
                            .imageExtent = {(uint32_t)rg[3], (uint32_t)rg[4], array ? 1 : nz}};
     rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    vk_tex_wrote(b);
 }
 
 // (debugging) the last texture-to-buffer copies: backend_debug_copies_at logs those that wrote a guest address
@@ -113,6 +115,7 @@ void backend_debug_copies_at(uint64_t a) {
 void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
     NvnTexture *t = (NvnTexture *)(uintptr_t)src->tex;
     if (!t || !dst || dst < HEAP_BASE) return;
+    contact_flush();  // (the light buffer darkened first, contact.c)
     vk_end_pass();
     const FormatInfo *fi;
     int32_t rg[6];
@@ -189,6 +192,7 @@ void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t flags) {
     snap_reason = "tex2tex"; snapshots_invalidate(NULL);
     NvnTexture *st_ = (NvnTexture *)(uintptr_t)src->tex, *dt = (NvnTexture *)(uintptr_t)dst->tex;
     if (!st_ || !dt) return;
+    contact_flush();
     vk_end_pass();
     if (dl_on == 2) renderer_flush();  // (SAVAGEWIND_VK_DEVLOST_TRACE=2: each copy its own submission, waited on)
     gp_mark(vk_cmd(), "copy texture %ux%u -> %ux%u", st_->width, st_->height, dt->width, dt->height);
@@ -254,6 +258,7 @@ void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t flags) {
             (unsigned long long)flags);
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
+    vk_tex_wrote(d);  // (resolve, copy or blit below)
     VkImageAspectFlags sa = s->aspect, da = d->aspect;
     if (s->samples > 1 && d->samples == 1 && sw == dw && sh == dh && s->format == d->format && !(sa & VK_IMAGE_ASPECT_DEPTH_BIT)) {
         VkImageResolve rv = {.srcSubresource = {sa, slv, sly, 1}, .srcOffset = {sx0, sy0, 0}, .dstSubresource = {da, dlv, dly, 1},

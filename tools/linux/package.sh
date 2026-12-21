@@ -28,7 +28,12 @@ else
     MAKEARGS=(ARCH="$ARCH")
 fi
 
-# the app alone (the game code is built on the player's machine)
+# the app alone (the game code is built on the player's machine). Profile-guided with ThinLTO, as the Windows
+# release is (Makefile dist), from the profile of a Linux training run (tools/pgo/README.md): on a Steam Deck the
+# render thread's time a frame went from 12.5 to 9.8 ms with it. x86_64 only: the profile is of that build.
+if [ "$ARCH" = x86_64 ] && [ -f tools/pgo/runtime-linux.profdata ] && [ -z "${SW_NO_PGO:-}" ]; then
+    MAKEARGS+=(PGO=use LTO=thin PGO_PROFILE=tools/pgo/runtime-linux.profdata)
+fi
 make -j"$JOBS" B="$B" DEPS="$P" "${MAKEARGS[@]}" "$B/savagewind"  # (the DEPS link line asks for libshaderc_shared itself)
 if nm "$B/savagewind" | grep ' f_70' >/dev/null; then echo "$B/savagewind has game code linked in"; exit 1; fi
 ZIG_TARGET=$ARCH-linux tools/fetch_zig.sh
@@ -47,6 +52,7 @@ cp third_party/fonts/NotoSansHebrew/NotoSansHebrew-Medium.ttf "$APPDIR/usr/bin/"
 cp third_party/fonts/NotoSansHebrew/OFL.txt "$APPDIR/usr/bin/NotoSansHebrew-OFL.txt"
 cp third_party/fonts/FontAwesome/fa-solid-900.ttf "$APPDIR/usr/bin/"  # (the menus' icons, as SWMM+'s: OFL)
 cp third_party/fonts/FontAwesome/LICENSE.txt "$APPDIR/usr/bin/FontAwesome-LICENSE.txt"
+cp third_party/zstd/LICENSE.txt "$APPDIR/usr/bin/Zstandard-LICENSE.txt"  # (NUP files: the decoder, BSD)
 cp docs/media/wordmark.png docs/media/wordmark_config.png docs/media/wordmark_boot.png docs/media/default_splash.jpg "$APPDIR/usr/bin/"  # (the name in the menus' header)
 cp third_party/FidelityFX/LICENSE.txt "$APPDIR/usr/bin/FidelityFX-LICENSE.txt"  # (AMD FidelityFX SDK, MIT: frame generation)
 mkdir "$APPDIR/usr/bin/colour-luts" && cp third_party/luts/*.cube third_party/luts/README.md "$APPDIR/usr/bin/colour-luts/"  # (CC0: Video > Colour)

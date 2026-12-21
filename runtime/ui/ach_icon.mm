@@ -155,13 +155,14 @@ ImTextureID load(const char *id) {
     // else the game's
     for (int k = 0; k < g_ach_game_icon_count; k++) {
         const AchGameIcon &g = g_ach_game_icons[k];
+        char rel[200];
         if (strcmp(g.id, id)) continue;
         if (g.icon[0] == '@') {
-            snprintf(path, sizeof path, "%s/extracted/romfs/UI/PictureBook/%s.jpg", rt_data_root(), g.icon + 1);  // (a path) i18n-skip
-            return rt_image_info(path, &w, &h) ? load_file(path, w, h) : 0;
+            snprintf(rel, sizeof rel, "romfs/UI/PictureBook/%s.jpg", g.icon + 1);  // (a path) i18n-skip
+            return rt_game_path(rel, path, sizeof path) && rt_image_info(path, &w, &h) ? load_file(path, w, h) : 0;
         }
-        snprintf(path, sizeof path, "%s/extracted/romfs/UI/StockItem/%s.sbitemico", rt_data_root(), g.icon);  // (a path) i18n-skip
-        return load_stock_icon(path);
+        snprintf(rel, sizeof rel, "romfs/UI/StockItem/%s.sbitemico", g.icon);  // (a path) i18n-skip
+        return rt_game_path(rel, path, sizeof path) ? load_stock_icon(path) : 0;
     }
     return 0;
 }

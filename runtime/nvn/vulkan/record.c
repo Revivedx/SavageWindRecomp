@@ -9,7 +9,8 @@
 //
 // Shared state and how it is protected (T = the translating thread(s), one at a time under gpu_lock; R = the recorder):
 //   ring bytes          written by T before `head` is published (release), read by R after it loads `head`
-//                       (acquire); reused by T only past `tail` (R's release store after each packet, T's acquire)
+//                       (acquire); reused by T only past `tail` (R's release store after each packet, T's acquire;
+//                       opt rec_tail: R's store after each run of packets and every 64 KB of one)
 //   head / tail         _Atomic; the only hand-off. `wpos` (T's unpublished end) is T's alone
 //   wake-up             R sets `asleep` under `mu` and re-checks `head` before waiting on cv_work (seq_cst stores and
 //                       loads on both sides: no lost wake-up); T signals only when it sees `asleep`
@@ -31,6 +32,7 @@
 //   stats               RecStats: T's fields plain, R's and the waits' _Atomic relaxed adds; read by T
 //   profiling           the profiler's markers (runtime/prof.h): the recorder thread's batches and submits, T's waits on it
 #include "record.h"
+#include "dummy_depth.h"
 #include "vk13.h"
 #include "mvec.h"
 #include "../../prof.h"
@@ -42,6 +44,8 @@
 #include <time.h>
 
 #include "../../platform.h"
+#include "../../perfcount.h"
+#include "../../benchopt.h"
 
 // ================================================================== the ring
 typedef void (*PktFn)(const void *args);
@@ -202,13 +206,32 @@ static uint64_t spin_for_work(uint64_t t) {  // the published end once it moves 
 }
 
 // run every packet published up to h, in order; the new recorded end (a packet's args are its own bytes)
+#define TAIL_EVERY (64u << 10)  // (opt rec_tail) bytes recorded before R stores `tail` within a run of packets
 static uint64_t run_packets(uint64_t t, uint64_t h) {
+    if (!OPT_ON(REC_TAIL)) {
+        while (t != h) {
+            const PktHdr *p = (const PktHdr *)(ring + (t & (ring_cap - 1)));
+            if (p->fn) p->fn(p + 1);
+            t += p->size;
+            atomic_store_explicit(&tail_end.v, t, memory_order_release);
+        }
+        return t;
+    }
+    // (opt rec_tail) `tail` stored once the run is done, not after every packet: T reads it only when the ring looks
+    // full (wait_room) and its waiters (rec_drain, a full ring) are woken by notify_done after the run. Every 64 KB too,
+    // with a wake-up, so a T waiting for room in a small ring doesn't wait for the whole run
+    uint64_t stored = t;
     while (t != h) {
         const PktHdr *p = (const PktHdr *)(ring + (t & (ring_cap - 1)));
         if (p->fn) p->fn(p + 1);
         t += p->size;
-        atomic_store_explicit(&tail_end.v, t, memory_order_release);
+        if (t - stored >= TAIL_EVERY) {
+            atomic_store_explicit(&tail_end.v, t, memory_order_release);
+            stored = t;
+            notify_done();
+        }
     }
+    atomic_store_explicit(&tail_end.v, t, memory_order_release);
     return t;
 }
 
@@ -257,7 +280,7 @@ void rec_init(void) {
     {
         const char *sp = getenv("SAVAGEWIND_VK_RECORDER_SPIN");
         long us = sp ? atol(sp) : 60;
-        if (!sp && plat_cpu_count() < 6) us = 0;
+        if (!sp && !plat_spin_default()) us = 0;
         spin_ns = us > 0 ? (uint64_t)us * 1000 : 0;
     }
     // Where R sleeps at once (no spin: fewer than 6 logical processors), each publish of 4 KB woke it, a syscall on T
@@ -327,6 +350,7 @@ void rec_wait_submitted(uint64_t seq) {
     uint64_t dt = NOW() - t0;
     ADD(a_seq_waits, 1);
     ADD(a_seq_wait_ns, dt);
+    perfcount_add(PC_REC_WAIT_NS, dt);
     slow_wait("a submission", dt);
 }
 
@@ -454,13 +478,19 @@ typedef struct {
     VkSemaphoreSubmitInfo wait[2], sig[2];
     uint32_t ncb, nwait, nsig;
     uint64_t seq;
+    uint64_t frame;  // NVIDIA Reflex's id of the game's frame it belongs to (reflex.c; 0: none, nothing chained)
 } SubmitArgs;
 static void submit_run(const void *p) {
     const SubmitArgs *a = p;
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = a->ncb, .pCommandBufferInfos = a->cbs,
                         .signalSemaphoreInfoCount = a->nsig, .pSignalSemaphoreInfos = a->sig,
                         .waitSemaphoreInfoCount = a->nwait, .pWaitSemaphoreInfos = a->wait};
+#ifdef VK_NV_low_latency2
+    VkLatencySubmissionPresentIdNV lp = {.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV, .presentID = a->frame};
+    if (a->frame) si.pNext = &lp;
+#endif
     SW_ZONE("vkQueueSubmit2");
+    { extern void vk_present_submit_gate(uint64_t seq); vk_present_submit_gate(a->seq); }  // (device.c: frame generation's presents)
     uint64_t t0 = NOW();
     pthread_mutex_lock(&g_vk_queue_lock);
     VkResult r = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
@@ -477,7 +507,8 @@ static void submit_run(const void *p) {
     if (on > 0) notify_done();
 }
 void rec_QueueSubmit2(const VkSubmitInfo2 *si, uint64_t seq) {
-    SubmitArgs a = {.ncb = si->commandBufferInfoCount, .nwait = si->waitSemaphoreInfoCount, .nsig = si->signalSemaphoreInfoCount, .seq = seq};
+    SubmitArgs a = {.ncb = si->commandBufferInfoCount, .nwait = si->waitSemaphoreInfoCount, .nsig = si->signalSemaphoreInfoCount, .seq = seq,
+                    .frame = vk_reflex_submit_id()};
     if (a.ncb > 2 || a.nwait > 2 || a.nsig > 2 || si->pNext) FATAL("[vk] recorder: a submission it can't carry\n");
     for (uint32_t i = 0; i < a.ncb; i++) a.cbs[i] = si->pCommandBufferInfos[i];
     for (uint32_t i = 0; i < a.nwait; i++) a.wait[i] = si->pWaitSemaphoreInfos[i];
@@ -893,6 +924,10 @@ CMD_ARGS(CmdBeginRendering, VkRenderingInfo ri; VkRenderingAttachmentInfo depth,
 // The rendering info being handed to vkCmdBeginRendering, for a crash inside the driver: Intel's Windows driver for
 // UHD 620 / HD 630 read 0x298 there in 0.4.1, in the first minute of play (#332), and the log didn't say which pass.
 static const VkRenderingInfo *volatile begin_cur;
+// and the passes begun before it, whose targets the driver still had in mind (dummy_depth.h)
+#define BEGIN_PAST 12
+static struct { VkCommandBuffer cb; uint32_t w, h; uint8_t ncolor, depth; } begin_past[BEGIN_PAST];
+static uint32_t begin_n;
 void vk_view_describe(VkImageView v, char *s, size_t n);  // textures.c
 static void begin_note_attachment(const char *what, const VkRenderingAttachmentInfo *at) {
     char d[160];
@@ -913,13 +948,27 @@ static void begin_note(void) {
     }
     if (ri->pDepthAttachment) begin_note_attachment("depth", ri->pDepthAttachment);
     if (ri->pStencilAttachment) begin_note_attachment("stencil", ri->pStencilAttachment);
+    VkCommandBuffer cb = begin_past[begin_n % BEGIN_PAST].cb;  // (its own: begin_rendering wrote it before the call)
+    for (uint32_t i = begin_n < BEGIN_PAST ? 0 : begin_n - BEGIN_PAST + 1; i < begin_n; i++)
+        fprintf(stderr, "  %u before: %ux%u, %u color attachments%s%s\n", begin_n - i, begin_past[i % BEGIN_PAST].w,
+                begin_past[i % BEGIN_PAST].h, begin_past[i % BEGIN_PAST].ncolor, begin_past[i % BEGIN_PAST].depth ? ", depth" : "",
+                begin_past[i % BEGIN_PAST].cb == cb ? "" : " (another command buffer)");
 }
 static void begin_rendering(VkCommandBuffer cb, const VkRenderingInfo *ri) {
     rt_crash_note = begin_note;
     begin_cur = ri;
+    begin_past[begin_n % BEGIN_PAST].cb = cb;
+    begin_past[begin_n % BEGIN_PAST].w = ri->renderArea.extent.width;
+    begin_past[begin_n % BEGIN_PAST].h = ri->renderArea.extent.height;
+    begin_past[begin_n % BEGIN_PAST].ncolor = (uint8_t)ri->colorAttachmentCount;
+    begin_past[begin_n % BEGIN_PAST].depth = ri->pDepthAttachment || ri->pStencilAttachment;
     push_mvec_forget();
+    extern void vk_render_lock(bool on);  // device.c (SAVAGEWIND_VK_RENDER_LOCK, testing #1554)
+    if (g_vk.render_lock) vk_render_lock(true);
     vkCmdBeginRendering(cb, ri);
+    if (g_vk.render_lock) vk_render_lock(false);
     begin_cur = NULL;
+    begin_n++;
 }
 
 static void CmdBeginRendering_run(const void *p) {
@@ -947,6 +996,13 @@ static void CmdBeginRendering_run(const void *p) {
     begin_rendering(a->cb, &ri);
 }
 void rec_CmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo *ri) {
+    VkRenderingInfo with_depth;
+    VkRenderingAttachmentInfo dummy;
+    if (g_vk.dummy_depth && dummy_depth_pass(ri)) {
+        with_depth = *ri;
+        vk_dummy_depth(cb, &with_depth, &dummy, 1);
+        ri = &with_depth;
+    }
     if (on <= 0) { begin_rendering(cb, ri); return; }
     if (ri->pNext) FATAL("[vk] recorder: a chained rendering info\n");
     if (ri->colorAttachmentCount > 16) FATAL("[vk] recorder: %u colour attachments\n", ri->colorAttachmentCount);

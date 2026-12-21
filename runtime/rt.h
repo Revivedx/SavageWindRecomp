@@ -39,7 +39,7 @@ static inline void rt_log(const char *fmt, ...) {
     fwrite(buf, 1, (size_t)n, stderr);
 }
 #define LOG(...) rt_log(__VA_ARGS__)
-#define FATAL(...) (fprintf(stderr, "FATAL: " __VA_ARGS__), rt_fatal_trace())
+#define FATAL(...) rt_fatal("FATAL: " __VA_ARGS__)
 
 // ---- address space layout (guest addresses == host addresses)
 // macOS reserves 0x2_0000_0000-0x70_0000_0000, and guest addresses must fit in 39 bits, so the
@@ -51,6 +51,7 @@ static inline void rt_log(const char *fmt, ...) {
 // places them; the game code library says where each one is (runtime/gamelib.h). Both bounds: tools/layout.py too.
 #define MAIN_BASE    0x7000000000ull
 #define MODULES_END  0x7080000000ull
+#define CODE_MODS_SIZE 0x4000000ull    // free room right before the sdk for code mods (tools/layout.py CODE_MODS_SIZE)
 #define HLE_BASE     0x7080000000ull   // fake addresses for host-implemented functions
 #define HLE_SIZE     0x0000100000ull
 #define TLS_BASE     0x7090000000ull
@@ -78,13 +79,16 @@ typedef struct Module {
 
 #define MAX_MODULES 12  // main, subsdk0..9, sdk
 
-extern Module g_modules[MAX_MODULES];  // in load order
+#define MAX_CODE_MODS 10
+
+extern Module g_modules[MAX_MODULES + MAX_CODE_MODS];  // in load order, then the code mods' (runtime/codemods.c)
 extern int g_nmodules;
 void loader_load(const char *exefs_dir);  // (again after a reboot: modules are reloaded into wiped memory)
 Module *loader_module(const char *name);  // NULL if the game has no such module
 uint64_t loader_find_symbol(const char *name);
 uint64_t loader_find_symbol_in(const char *module, const char *name);  // an export of that module only
 const char *loader_symbol_at(uint64_t addr, uint64_t *offset);
+int loader_rebind_plt(uint64_t from, uint64_t to);  // the PLT slots holding from now hold to; returns how many
 
 // ---- dispatch.c
 typedef void (*HostFn)(Cpu *c);
@@ -92,9 +96,13 @@ void dispatch_init(void);
 GuestFn dispatch_lookup(uint64_t addr);
 uint64_t hle_register(const char *name, HostFn fn);  // returns fake guest address
 HostFn hle_lookup_impl(const char *name);
+// The guest function at guest_addr runs fn instead: through rt_dispatch, and through every PLT slot that binds it.
 void hle_override(uint64_t guest_addr, HostFn fn, const char *name);
+uint64_t hle_override_stub(uint64_t guest_addr);  // the host stub address the override's PLT slots hold, else 0
 void rt_fatal_trace(void) __attribute__((noreturn));
+void rt_fatal(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 extern void (*rt_crash_note)(void);  // (set by the Vulkan recorder) what it was handing the driver, printed by rt_fatal_trace
+extern void (*rt_setup_crash_note)(void);  // (set by the shader precompilation) what the driver was compiling
 void crash_handler_install(void);  // per thread (alternate signal stack)
 
 // ---- kernel.c
@@ -134,6 +142,7 @@ void *hle_alloc(uint64_t size);           // zeroed guest-visible memory (never 
 extern const char *g_romfs_dir;
 extern uint64_t g_program_id;     // from main.npdm's ACI0 (runtime/main.c); 0 before boot
 uint64_t fs_aoc_base_id(void);    // add-on content: the base id, and whether index's image is set up (services/fs.c)
+uint64_t fs_shrine_pack_max(void);  // the biggest shrine / Divine Beast pack of the mods in use (0: none)
 bool fs_aoc_present(int index);
 
 #ifdef __cplusplus

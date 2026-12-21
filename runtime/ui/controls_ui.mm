@@ -6,6 +6,7 @@
 // press cancels; a Switch input's button already in use swaps over). Drawn in whichever ImGui context is current.
 #include <SDL3/SDL.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "i18n.h"
 #include "imgui.h"
@@ -32,7 +33,8 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
     int pushed = 0;
     bool dup = false;
     for (int i = 0; i < BIND_KEY_COUNT; i++)
-        dup |= i != slot && (dev == BIND_DEV_KEY ? bind_key_same_context(i, slot) : bind_pad_slot(i)) && t[i] == t[slot] &&
+        dup |= i != slot && i != BIND_DURABILITY && slot != BIND_DURABILITY &&
+               (dev == BIND_DEV_KEY ? bind_key_same_context(i, slot) : bind_pad_slot(i)) && t[i] == t[slot] &&
                t[slot] > (dev == BIND_DEV_PAD ? -1 : 0);
     if (waiting) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.42f, 0.12f, 1)); pushed++; }
     else if (dup) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.16f, 0.12f, 1)); pushed++; }
@@ -211,6 +213,68 @@ static void switch_table(const char *id, const int *order, int rows, int fam, in
     ImGui::EndTable();
 }
 
+// ---- the Simple mode: whole buttons, each with everything it does (bind_move_whole)
+// The actions on a Switch input ("Jump, Dodge, Paraglider"), or what it does in the menus; first: the first one only
+static void whole_name(int slot, bool first, char *out, size_t n) {
+    size_t at = 0;
+    out[0] = 0;
+    for (int id = 0; id < ACT_COUNT && at < n; id++) {
+        if (act_hidden(id) || act_switch_button(id) != slot) continue;
+        char name[64];
+        action_name(id, name, sizeof name);
+        at += (size_t)snprintf(out + at, n - at, "%s%s", at ? ", " : "", name);
+        if (first) return;
+    }
+    if (!out[0]) slot_name(slot, out, n);
+}
+static void whole_cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_left) {
+    char lbl[96];
+    const bool waiting = cap_dev == dev && cap_slot == slot;
+    const int host = dev == BIND_DEV_PAD ? g_bind_pad[slot] : g_bind_key[slot];
+    if (waiting) snprintf(lbl, sizeof lbl, "%s  %d##w%d_%d", tr(dev == BIND_DEV_PAD ? "Press a button..." : "Press a key..."),
+                          (ms_left + 999) / 1000, dev, slot);
+    else snprintf(lbl, sizeof lbl, "%s##w%d_%d", host_name(dev, host, fam), dev, slot);
+    int pushed = 0;
+    if (waiting) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.42f, 0.12f, 1)); pushed++; }
+    if (!bind_is_default_slot(dev, slot)) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.82f, 0.38f, 1)); pushed++; }
+    if (ImGui::Button(lbl, ImVec2(-FLT_MIN, 0))) {
+        if (waiting) bind_capture_cancel();
+        else bind_capture_begin_whole(dev, slot);
+    }
+    ImGui::PopStyleColor(pushed);
+    if (ImGui::BeginPopupContextItem()) {
+        if (ImGui::MenuItem(tr("Use default"), NULL, false, !bind_is_default_slot(dev, slot))) {
+            bind_capture_cancel();
+            bind_move_whole(dev, slot, BIND_HOST_DEFAULT);
+            settings_save();
+        }
+        ImGui::EndPopup();
+    }
+}
+static void whole_table(const char *id, const int *order, int rows, int fam, int cd, int cs, int ms) {
+    if (!ImGui::BeginTable(id, 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX)) return;
+    ImGui::TableSetupColumn(tr("Action"), ImGuiTableColumnFlags_WidthStretch, 2.0f);
+    ImGui::TableSetupColumn(tr("Controller"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    ImGui::TableSetupColumn(tr("Keyboard"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    ImGui::TableHeadersRow();
+    for (int row = 0; row < rows; row++) {
+        const int slot = order[row];
+        char name[400];
+        whole_name(slot, false, name, sizeof name);
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextWrapped("%s", name);
+        if (strcmp(name, tr(bind_input_name(slot))) && slot != BIND_LSTICK)  // (and in the menus)
+            ImGui::TextDisabled("%s", tr(bind_input_name(slot)));
+        ImGui::TableNextColumn();
+        whole_cell(BIND_DEV_PAD, slot, fam, cd, cs, ms);
+        ImGui::TableNextColumn();
+        whole_cell(BIND_DEV_KEY, slot, fam, cd, cs, ms);
+    }
+    ImGui::EndTable();
+}
+
 extern "C" void controls_bindings_draw(float scale) {
     (void)scale;
     int fam = glyphs_pad_family();
@@ -230,6 +294,9 @@ extern "C" void controls_bindings_draw(float scale) {
 
     int cd, cs, ms;
     bind_capture_active(&cd, &cs, &ms);
+    const bool follow = bind_actions_follow();
+    static int mode = -1;  // 0 whole buttons, 1 every action on its own
+    if (mode < 0) mode = follow ? 0 : 1;
     // a finished capture: say what happened, keep savagewind.ini current
     static int seen_serial = -1;
     static char msg[400];
@@ -240,8 +307,8 @@ extern "C" void controls_bindings_draw(float scale) {
         seen_serial = serial;
         const char *now = rslot < 0 ? "" : slot_binding(rdev, rslot, fam);
         char name[64] = "", other[64] = "";
-        if (rslot >= 0) slot_name(rslot, name, sizeof name);
-        if (rother >= 0) slot_name(rother, other, sizeof other);
+        if (rslot >= 0) mode == 0 && !bind_slot_is_action(rslot) ? whole_name(rslot, true, name, sizeof name) : slot_name(rslot, name, sizeof name);
+        if (rother >= 0) mode == 0 && !bind_slot_is_action(rother) ? whole_name(rother, true, other, sizeof other) : slot_name(rother, other, sizeof other);
         if (kind == 5)
             snprintf(msg, sizeof msg, "%s", tr(rdev == BIND_DEV_PAD ? "Controller bindings reset to the defaults."
                                                                      : "Keyboard bindings reset to the defaults."));
@@ -252,14 +319,13 @@ extern "C" void controls_bindings_draw(float scale) {
         else if (kind == 3) snprintf(msg, sizeof msg, tr("Cancelled: %s unchanged."), name);
         else if (kind == 4) snprintf(msg, sizeof msg, tr("Nothing pressed: %s unchanged."), name);
         else if (kind == 6) snprintf(msg, sizeof msg, "%s", tr("A and B swapped, with the actions on them."));
-        if (kind == 1 || kind == 2 || kind == 5 || kind == 6) settings_save();
+        else if (kind == 7) snprintf(msg, sizeof msg, "%s", tr("Keyboard bindings cleared."));
+        if (kind == 1 || kind == 2 || kind == 5 || kind == 6 || kind == 7) settings_save();
     }
     if (msg[0]) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s", msg);
 
     bool all_default = true;
     for (int a = 0; a < ACT_COUNT; a++) all_default &= act_is_default(a);
-    static int mode = -1;
-    if (mode < 0) mode = all_default ? 0 : 1;
 
     ImGui::Spacing();
     for (int m = 0; m < 2; m++) {
@@ -280,22 +346,22 @@ extern "C" void controls_bindings_draw(float scale) {
         ImGui::PushTextWrapPos(0);
         ImGui::TextDisabled("%s", tr("Remap whole controller buttons at once. Every game action on a button moves with it."));
         ImGui::PopTextWrapPos();
-        if (!all_default) {
+        if (!follow) {
             ImGui::PushTextWrapPos(0);
             ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s",
                                tr("Some individual actions have custom overrides and will not follow button swaps until cleared."));
             ImGui::PopTextWrapPos();
-            if (ImGui::Button(tr("Clear per-action overrides"))) { bind_capture_cancel(); act_reset(); settings_save(); }
+            if (ImGui::Button(tr("Clear per-action overrides"))) { bind_capture_cancel(); bind_actions_follow_now(); settings_save(); }
         }
         ImGui::SeparatorText(tr("Face buttons"));
         static const int face[] = {BIND_A, BIND_B, BIND_X, BIND_Y};
-        switch_table("##binds_simple_face", face, (int)(sizeof face / sizeof *face), fam, cd, cs, ms);
+        whole_table("##binds_simple_face", face, (int)(sizeof face / sizeof *face), fam, cd, cs, ms);
         ImGui::SeparatorText(tr("Shoulders and triggers"));
         static const int shoulders[] = {BIND_L, BIND_R, BIND_ZL, BIND_ZR};
-        switch_table("##binds_simple_shoulders", shoulders, (int)(sizeof shoulders / sizeof *shoulders), fam, cd, cs, ms);
+        whole_table("##binds_simple_shoulders", shoulders, (int)(sizeof shoulders / sizeof *shoulders), fam, cd, cs, ms);
         ImGui::SeparatorText(tr("D-pad, sticks and menu"));
         static const int nav[] = {BIND_UP, BIND_DOWN, BIND_LEFT, BIND_RIGHT, BIND_LSTICK, BIND_RSTICK, BIND_PLUS, BIND_MINUS};
-        switch_table("##binds_simple_nav", nav, (int)(sizeof nav / sizeof *nav), fam, cd, cs, ms);
+        whole_table("##binds_simple_nav", nav, (int)(sizeof nav / sizeof *nav), fam, cd, cs, ms);
     } else {
         // the page: the game's actions first (they follow the Switch inputs below until given a binding of their own)
         action_table("##actions", fam, cd, cs, ms);
@@ -307,7 +373,8 @@ extern "C" void controls_bindings_draw(float scale) {
         // never listed by their name, only by what they do.
         ImGui::SeparatorText(tr("Menus"));
         static const int menus[] = {BIND_PLUS, BIND_MINUS, BIND_UP, BIND_LEFT, BIND_RIGHT, BIND_DOWN, BIND_A, BIND_B, BIND_X,
-                                    BIND_Y, BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_CONSOLE, FIXED_ESC, FIXED_F2, FIXED_F1};
+                                    BIND_Y, BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_MENU_SUBTAB_PREV,
+                                    BIND_MENU_SUBTAB_NEXT, BIND_DURABILITY, BIND_CONSOLE, FIXED_ESC, FIXED_F2, FIXED_F1};
         switch_table("##binds_menus", menus, (int)(sizeof menus / sizeof *menus), fam, cd, cs, ms);
         ImGui::SeparatorText(tr("Movement, camera and motion"));
         static const int other[] = {BIND_LS_UP, BIND_LS_DOWN, BIND_LS_LEFT, BIND_LS_RIGHT, BIND_RS_UP, BIND_RS_DOWN,
@@ -325,6 +392,10 @@ extern "C" void controls_bindings_draw(float scale) {
     ImGui::SameLine();
     ImGui::BeginDisabled(bind_is_default(BIND_DEV_KEY));
     if (ImGui::Button(tr("Reset keyboard to defaults"))) { bind_capture_cancel(); bind_reset(BIND_DEV_KEY); }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(bind_keyboard_cleared());
+    if (ImGui::Button(tr("Clear keyboard bindings"))) { bind_capture_cancel(); bind_clear_keyboard(); }
     ImGui::EndDisabled();
     // the Xbox convention (confirm on the bottom button) in one click; Reset goes back to Nintendo's
     const bool swapped = ImGui::Button(tr("Swap A and B (Xbox: A confirms)"));

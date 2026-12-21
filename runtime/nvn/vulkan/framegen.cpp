@@ -50,8 +50,15 @@ extern "C" FfxErrorCode ffxGetPermutationBlobByIndex(FfxEffect effect, FfxPass p
     // FFX_FSR3UPSCALER_PASS_ACCUMULATE_SHARPEN; its 16-bit version where the SDK allows it - the device reports
     // shaderFloat16 - and the device was made with it: vk_shader_fp16)
     if (effect == FFX_EFFECT_FSR3UPSCALER && pass < FFX_FSR3UPSCALER_PASS_COUNT && ffx_fu_blobs[0][pass].data) {
-        int half = (options & FU_PERM_FP16) && vk_shader_fp16();
+        // (never for the luma and shading-change pyramids: the SDK's 16-bit SPD callbacks for them are stubs that load
+        // zeros and store nothing, so those blobs wrote neither pyramid on any GPU with 16-bit floats, and their f16
+        // quad swaps were the last pipelines compiled before an RX 580 died making the context, #1611)
+        int half = (options & FU_PERM_FP16) && vk_shader_fp16() && pass != FFX_FSR3UPSCALER_PASS_LUMA_PYRAMID &&
+                   pass != FFX_FSR3UPSCALER_PASS_SHADING_CHANGE_PYRAMID;
         memcpy(out, &ffx_fu_blobs[half][pass], sizeof *out);
+        static bool logged[FFX_FSR3UPSCALER_PASS_COUNT];  // (the pass being made, in case the driver dies compiling it)
+        if (!logged[pass]) logged[pass] = true, LOG("[fsr3] pass %d: %d-bit shader, %u bytes\n", (int)pass, half ? 16 : 32,
+                                                    (unsigned)out->size);
         return FFX_OK;
     }
     LOG("[fg] no shader for effect %d pass %d\n", (int)effect, (int)pass);
@@ -147,6 +154,9 @@ static bool fits(const FgConfig *made, const FgConfig *c) {
            c->render_w <= made->render_w && c->render_h <= made->render_h;
 }
 
+extern "C" void vk_pipelines_enter(void);  // (device.c)
+extern "C" void vk_pipelines_leave(void);
+
 static bool create(const FgConfig *c) {
     g.cfg = *c;
     if (g.cfg.render_w < c->display_w) g.cfg.render_w = c->display_w;
@@ -207,9 +217,14 @@ extern "C" bool fg_dispatch(VkCommandBuffer cb, const FgConfig *c, const FgFrame
         g_fg_vk.wait_idle();
         fg_destroy();
     }
-    if (!g.live && !create(c)) {
-        fg_destroy();
-        return false;
+    if (!g.live) {
+        vk_pipelines_enter();  // (it makes its pipelines: device.c cache_gate)
+        bool made = create(c);
+        vk_pipelines_leave();
+        if (!made) {
+            fg_destroy();
+            return false;
+        }
     }
     FfxCommandList cl = ffxGetCommandListVK(cb);
     g.toggle ^= 1;

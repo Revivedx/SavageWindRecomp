@@ -4,7 +4,7 @@ Enable **Gameplay → Quick inventory dropping**, off by default. This feature
 supports the verified BOTW 1.9.0 build only. It is independent of the sorting
 setting.
 
-Press the button mapped to Switch Y in the weapon, bow or shield quick selector
+Press the button mapped to Switch X in the weapon, bow or shield quick selector
 to discard the highlighted item through the game's native operation. The hint
 uses the same fonts, custom bindings, icon families and overlay policy as
 [sorting](quick-inventory-sort.md). B closes the selector without equipping a

@@ -16,7 +16,7 @@
 //     while playing) updates VFR twice a frame.
 // So the game already runs at any frame rate as long as VFR is told how long a frame really took. Savage Wind:
 //   - paces the presents at the chosen rate on a steady grid (present_pace, framepace_period_ns; Off: 360 fps at
-//     most, FPS_CEILING; with VSync On or Adaptive a little under the display's refresh rate), and skips the frame
+//     most, FPS_CEILING; with VSync On or Adaptive the display's refresh rate), and skips the frame
 //     loop's vsync wait (rt_frame_wait, tools/patches.py);
 //   - tells VFR how long the frame really took (rt_vfr_update, inside updateInterval after the game set its ratio):
 //     ratio = seconds x 30 (0.5 at 60 fps, 0.25 at 120): one period when the frames keep the pace, the measured time
@@ -189,6 +189,7 @@ bool framepace_loading_black(void) {
 
 // (pause state 2: the pause menu's pages and the map; 4 is the quick menus over the game)
 bool framepace_menu_ui(void) { return *(uint32_t *)(uintptr_t)PAUSE_STATE == 2; }
+bool framepace_save_load_ui(void) { return (framepace_title_ui() || framepace_menu_ui()) && screen_draws(screen_at(0x38)); }
 bool framepace_map_ui(void) {
     uint64_t screen = screen_at(0x2a);
     int mode = ui_layout_map_mode(screen);
@@ -201,6 +202,9 @@ bool framepace_map_ui(void) {
     uint64_t map = VF(uint64_t, arr, 8 * 0x2a);
     return map && VF(uint8_t, map, 0xfe) == 2;  // same active map screen as pc_cursor.c
 }
+// The Sheikah Slate is up: the map, the runes, the album or the compendium (screen 0x2c is drawn for as long, between its
+// pages too)
+bool framepace_slate_ui(void) { return framepace_map_ui() || screen_draws(screen_at(0x2c)); }
 bool framepace_quick_ui(void) { return *(uint32_t *)(uintptr_t)PAUSE_STATE == 4; }
 // A shop's panes, where they are (#599): ShopInfo_00 over a counter, ShopBtnList5_00 / ShopBtnList20_00 and ShopBG_00
 // at a merchant, ShopHorse_00 at a stable, and the list's selection box (BoxCursorTV) while one is up. The game makes
@@ -281,22 +285,17 @@ int framepace_target(void) {
 #define FPS_CEILING 360
 
 // With VSync On or Adaptive (FIFO), a frame rate at or over the display's refresh rate waits for the display: up to a
-// refresh of delay, and with G-SYNC / FreeSync the display leaves its variable rate at the top of its range. So the
-// frame rate stays under it there, at refresh - refresh^2 / 3600 (NVIDIA Reflex's cap: 59 fps at 60 Hz, 138 at 144,
-// 224 at 240). Fast (MAILBOX) and Off (IMMEDIATE) never wait for the display: no cap.
+// refresh of delay, and with G-SYNC / FreeSync the display leaves its variable rate at the top of its range. A cap a
+// little under it (refresh - refresh^2 / 3600, NVIDIA Reflex's: 59 fps at 60 Hz, 138 at 144, 224 at 240) keeps a
+// G-SYNC / FreeSync display in its range, but on a display at a fixed rate, most of them, it repeats a frame every
+// second or so: a hitch once a second at 59 fps on a 60 Hz monitor (#1582, #1450; a MacBook Air too). There's no telling
+// a variable-rate display from here, so the cap is the refresh rate itself; SAVAGEWIND_VSYNC_MARGIN=1 puts it a little
+// under (G-SYNC / FreeSync with VSync On). Fast (MAILBOX) and Off (IMMEDIATE) never wait for the display: no cap.
 static double vsync_cap(void) {
     if (g_settings.vsync != VSYNC_ON && g_settings.vsync != VSYNC_ADAPTIVE) return 0;
     double hz = winsize_refresh_rate();
-    // SAVAGEWIND_VSYNC_MARGIN=0: the cap at the refresh rate itself. The margin is for VRR; on a fixed-rate display (the
-    // Steam Deck in Game Mode) it only costs frames: 87.6 shown at 89.9 Hz
     static int margin = -1;
-#ifdef __APPLE__
-    // macOS: no VRR for the game's window (MoltenVK's FIFO / Metal's display sync show at the panel's fixed rate), so
-    // no margin: 59 under FIFO at 60 Hz repeated a frame every second, a wiggle in the frame times (MacBook Air)
     if (margin < 0) margin = getenv("SAVAGEWIND_VSYNC_MARGIN") && atoi(getenv("SAVAGEWIND_VSYNC_MARGIN")) != 0;
-#else
-    if (margin < 0) margin = !getenv("SAVAGEWIND_VSYNC_MARGIN") || atoi(getenv("SAVAGEWIND_VSYNC_MARGIN")) != 0;
-#endif
     if (!margin) return hz >= 30 ? hz : 0;
     return hz >= 30 ? hz - hz * hz / 3600 : 0;
 }
@@ -304,9 +303,12 @@ static double vsync_cap(void) {
 // A frame rate within 1% of the refresh rate divided by a whole number takes exactly that (60 on a 239.77 Hz display:
 // 59.94, a picture every 4 refreshes; 30: 29.97). Otherwise the frames drift against the refreshes, and on a display
 // without G-SYNC / FreeSync one in a few hundred waits a refresh less or more (a judder every few seconds). With
-// G-SYNC / FreeSync it changes nothing that shows. Not with VSync Off, which doesn't wait for refreshes.
+// G-SYNC / FreeSync it changes nothing that shows. Not with VSync Off, which doesn't wait for refreshes - unless the
+// surface can't tear: on a Steam Deck (Gamescope: mailbox, fifo) Off is mailbox, and 60 fps on its 59.81 Hz screen
+// dropped a picture every ~5 s, a hitch every few seconds in Alpha 6's smooth places (#1588).
+extern bool vk_present_tears(void);
 static double on_refresh(double fps) {
-    double hz = g_settings.vsync == VSYNC_OFF ? 0 : winsize_refresh_rate();
+    double hz = g_settings.vsync == VSYNC_OFF && vk_present_tears() ? 0 : winsize_refresh_rate();
     if (hz < 30 || fps > hz) return fps;
     double n = round(hz / fps);
     return n >= 1 && fabs(hz / n - fps) < fps * 0.01 ? hz / n : fps;
@@ -340,7 +342,10 @@ uint64_t framepace_period_ns(void) {
     int target = framepace_target();
     double fps = target > 0 ? target : FPS_CEILING, cap = vsync_cap();
     if (cap > 0 && fps > cap) fps = cap;
-    return (uint64_t)((1 + fg_count()) * 1e9 / on_refresh(fps) + 0.5);
+    int fg = fg_count();
+    double base = on_refresh(fps) / (1 + fg);
+    if (fg > 0 && g_settings.fg_base_fps > 0 && base > g_settings.fg_base_fps) base = g_settings.fg_base_fps;
+    return (uint64_t)(1e9 / base + 0.5);
 }
 
 // The frame loop's vsync wait: the present keeps the pace instead (1: skipped; 0: the game's own wait).
@@ -625,6 +630,10 @@ float rt_snd_frame_floor(void) {
 
 static uint64_t game_frames;  // rt_vfr_update calls: the game's frames (framepace_game_frame)
 uint64_t framepace_game_frame(void) { return __atomic_load_n(&game_frames, __ATOMIC_RELAXED); }
+float framepace_frame_ratio(void) {
+    float r = g_frame_ratio;
+    return r > 0.01f && r <= 4 ? r : 1;
+}
 // Experimental #305: the surf controller can still report contact on the update after takeoff at 120 fps.
 // Removing its previous 11-unit boost then can cancel the jump. Protect takeoff for one console frame, with
 // one impulse only. Lower rates keep the original path. This hypothesis still needs in-game validation.
@@ -725,6 +734,8 @@ void rt_vfr_update(uint64_t vfr) {
     g_fs_vfr = plat_now_ns();
     extern void freecam_frame(void);  // (hle/freecam.c)
     freecam_frame();
+    extern void game_opt_tick(void);  // (runtime/game_flags.c)
+    game_opt_tick();
     clock_probe(vfr);
     log_screens();
     extern void input_cam_frame(float ratio);  // runtime/hle/input.c: the mouse's motion in the frame, for the cameras
@@ -739,7 +750,7 @@ void rt_vfr_update(uint64_t vfr) {
     static double last_step;    // the step handed out last, seconds (0: none yet)
     static int last_target = -1;
     static double slow = 1;     // the step in console frames, averaged over about 20 (the interval follows it)
-    static uint32_t last_iv;
+    static uint32_t last_iv, iv = 2;
     static int log_every = -1;
     static uint64_t nframe;
     if (log_every < 0) log_every = env_int("SAVAGEWIND_LOG_FRAMEPACE", 0);
@@ -760,13 +771,18 @@ void rt_vfr_update(uint64_t vfr) {
         int target = framepace_target();
         if (target != last_target) smooth = period, last_step = 0;  // (a new pace: start from it)
         last_target = target;
-        smooth += (s - smooth) * 0.05;
+        // Under a lasting ~43 fps (iv, below) a frame counts twice: the average and what is owed then follow in the time
+        // they take at 60 fps. Frame by frame they needed over a second at 30, and a 30 fps lock that missed frames for
+        // a moment ran the game slow and then fast for seconds (#1764). There one long frame is also owed only once:
+        // what is over half a frame more stays out of the average.
+        int weight = iv > 1 ? 2 : 1;
+        smooth += ((weight > 1 && s > smooth * 1.5 ? smooth * 1.5 : s) - smooth) * 0.05 * weight;
         real += s;
         // The step changes slowly: the game reads some deltas a frame late, and a step that jumps between frames
         // moves the camera and Link apart (Link seemed to step back in place, seen from the side). One period once
         // the presents have kept the pace for half a second, else the average of ~20 frames; plus a fiftieth of what
-        // is owed; and at most 3% away from the last step.
-        double step = (g_grid_streak >= 30 ? period : smooth) + (real - given) * 0.02;
+        // is owed (both twice as fast under ~43 fps, above); and at most 3% away from the last step.
+        double step = (g_grid_streak >= 30 ? period : smooth) + (real - given) * 0.02 * weight;
         if (last_step > 0 && step > last_step * 1.03) step = last_step * 1.03;
         if (last_step > 0 && step < last_step * 0.97) step = last_step * 0.97;
         if (step < 1.0 / FPS_CEILING) step = 1.0 / FPS_CEILING;
@@ -798,7 +814,6 @@ void rt_vfr_update(uint64_t vfr) {
     // The interval switches some of the game's code between its 60 fps and 30 fps ways: only on a lasting change of
     // the frame rate (above ~43 fps: 1; below ~35: 2; below ~23: 3), never back and forth from one frame to the next.
     slow += (ratio - slow) * 0.05;
-    static uint32_t iv = 2;
     if (iv == 1 && slow > 0.85) iv = 2;
     else if (iv == 2 && slow < 0.7) iv = 1;
     else if (iv == 2 && slow > 1.3) iv = 3;

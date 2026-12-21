@@ -22,6 +22,8 @@ void rt_battle_info(int which, int32_t n) {
 }
 
 // cost: the float's bits; 0 (0.0f) takes nothing
+bool rt_in_combat(void) { return in_combat(); }
+
 uint32_t rt_sprint_cost(uint32_t cost) { return g_settings.free_sprint && !in_combat() ? 0 : cost; }
 
 RT_ON_RESET(free_sprint_reset) {

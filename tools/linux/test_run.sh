@@ -22,8 +22,9 @@ d=build/test_run
 rm -rf "$d" && mkdir -p "$d/save/save_0/0" "$d/shots"
 cp "$save"/*.sav "$d/save/save_0/0/"
 printf 'settings_version = 3\nmenu_tip_seen = 1\nprecompile_shaders = 0\n' > "$d/savagewind.ini"
-# "Continue" is the first entry of the title menu: A until the save is loading (the title shows from about frame 250)
-input=300:A:4,340:A:4,380:A:4,420:A:4,460:A:4,500:A:4,540:A:4${TEST_INPUT:+,$TEST_INPUT}
+# "Continue" is the first entry of the title menu (the title shows from about frame 250). With add-on content the game
+# opens its downloaded content notice by itself (frames 270-300): B closes it, and B does nothing on the title menu.
+input=330:B:4,380:B:4,430:B:4,500:A:4,540:A:4,580:A:4,620:A:4,660:A:4,700:A:4,740:A:4${TEST_INPUT:+,$TEST_INPUT}
 
 vars=(SAVAGEWIND_SETTINGS="$d/savagewind.ini" SAVAGEWIND_SAVE_DIR="$PWD/$d/save" SAVAGEWIND_LAUNCHER_AUTOPLAY=1
       SAVAGEWIND_INPUT="$input")

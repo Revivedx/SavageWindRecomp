@@ -312,6 +312,11 @@ static void launchers(void) {
     IS(INSTALLED("C:\\RECOMP LIBRARY", "C:", NULL), "RecompLauncher");
     CHECK(!INSTALLED("C:\\My Recomp Library Backup\\Savage Wind", "C:\\My Recomp Library Backup", NULL));
     CHECK(!INSTALLED("/home/p/Games/Savage Wind", "/home/p/Games", NULL));
+    // RecompLauncher compares tags, and every nightly has the same one: a nightly build checks for itself (#1598)
+    CHECK(!uc_launcher_updates("RecompLauncher", "0.7.1-beta.1-nightly.202612100628"));
+    CHECK(uc_launcher_updates("RecompLauncher", "0.7.1-beta.1"));
+    CHECK(uc_launcher_updates("Quiver Launcher", "0.7.1-beta.1-nightly.202612100628"));
+    CHECK(!uc_launcher_updates(NULL, "0.7.1-beta.1"));
 }
 
 static void inside(void) {

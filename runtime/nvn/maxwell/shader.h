@@ -106,23 +106,57 @@ typedef struct {
 #define GMEM_BUFFER_INDEX 17
 #define GMEM2_BUFFER_INDEX 20       // (Vulkan) the heap past GMEM_SPLIT: a second binding
 #define GMEM_SPLIT 0x68000000ull    // bytes in the first binding; both stay under 2 GB for the whole heap (HEAP_MAX)
+#define GMEM_SPLIT_IMPORT 0xC0000000ull  // ... where the heap is two imports (exec.c, #1748): neither is bigger than the
+                                    // game's own heap, and the split is on a boundary of the heap copy's chunks
 #define GSNAP_BUFFER_INDEX 21       // (Vulkan, read-only global memory) ranges of it copied at translation: exec.c gsnap;
                                     // in a compute shader, its constant buffers' copies (GSNAP_CS_SPAN)
 #define GSNAP_CS_SPAN 0x100000u     // ... read at addresses up to this far past the heap's window (maxwell_gmem_base +
                                     // maxwell_gmem_size): exec.c gsnap_cs_prepare
 #define GATHER_BIAS_ID 100          // (Vulkan) the specialization constant glsl_gather moves its coordinates by (exec.c vk_gather_spec)
-extern uint64_t maxwell_gmem_base, maxwell_gmem_size;
+extern uint64_t maxwell_gmem_base, maxwell_gmem_size, maxwell_gmem_split_at;  // (the last: GMEM_SPLIT or GMEM_SPLIT_IMPORT)
 // Set by the Vulkan backend before translating: global memory in two bindings (maxStorageBufferRange below the heap),
 // read-only global memory through the copied ranges at GSNAP_BUFFER_INDEX (exec.c gsnap; a compute shader, storing or
 // not, reads its constant buffers' copies there), or (maxwell_gmem_bda: even
 // two bindings can't cover the heap, Turnip's 128 MB) through its buffer device address: binding GMEM_BUFFER_INDEX is
 // then a uniform buffer { uint64_t address, size } and every access is checked against that size. All change
 // translations.
-extern bool maxwell_gmem_split, maxwell_gmem_snap, maxwell_gmem_bda;
+extern bool maxwell_gmem_split, maxwell_gmem_snap, maxwell_gmem_bda, maxwell_gmem_bda64;
 // Video > Wet grass fix (settings.h wet_fix), set by the Vulkan backend before translating. It changes the
 // translations of the game's wet lighting passes only (maxwell_wet_lighting), and is part of their ids
 // (shaders.c xlate_id), so each choice keeps its own cached translations of them.
 extern bool maxwell_wet_fix;
+// Set by the Vulkan backend before translating (AMD's driver): the depth-compare samples of the fragment shaders that
+// make them in loops (loop_shadow.h) give their derivatives (translate.c maxwell_dref_grad). Only those shaders'
+// translations change, and maxwell_dref_grad_shader is part of their ids (shaders.c xlate_id).
+extern bool maxwell_dref_grad;
+bool maxwell_dref_grad_shader(const uint8_t *blob, size_t max_size, int stage);
+// Set by the Vulkan backend before translating: saturate / fmin / fmax as the driver's plain clamp / min / max,
+// without the NaN tests that give them Metal's results on any driver (translate.c plain_helper; RADV only). Part of
+// the translations' ids (shaders.c xlate_id), so each choice keeps its own cached translations.
+extern bool maxwell_plain_minmax;
+// (GLSL) the per-draw tint's code and constants (uses_tint) in fragment shaders: off, as no backend sets a tint yet
+// (translate.c).
+extern bool maxwell_glsl_tint;
+// The lean forms of the GLSL (translate.c), each against the translation as it was before it (benchopt.h xlate_lean,
+// to measure and compare them in one run): the interpolation round trip folded, saturate / fmin / fmax plain (where
+// maxwell_plain_minmax allows), no tint code.
+// maxwell_lean: the forms the process translates with, set at start. maxwell_lean_now: this thread's choice for the
+// translation it is making (-1: the process's), set around it by a caller that keeps several kinds.
+// Part of the translations' ids (shaders.c xlate_id).
+// LAYER: an array texture's layer is not clamped before sampling (Vulkan clamps it). F2I: float -> integer as the
+// driver's conversion where maxwell_plain_minmax (RADV: it truncates, saturates and makes a NaN 0, as Maxwell's F2I).
+// CBUF: a constant buffer read at a computed offset is declared as words (maxwell_cbuf_flat). IPA_W: an input over
+// another input's own w (the multiply by w and by 1 / (input w * w)) written as the one divided by the other.
+enum {
+    MAXWELL_LEAN_IPA = 1, MAXWELL_LEAN_MINMAX = 2, MAXWELL_LEAN_NO_TINT = 4, MAXWELL_LEAN_LAYER = 8, MAXWELL_LEAN_F2I = 16,
+    MAXWELL_LEAN_CBUF = 32, MAXWELL_LEAN_IPA_W = 64, MAXWELL_LEAN_ALL = 127
+};
+// Set by the Vulkan backend: the device has scalar block layout (Vulkan 1.2 scalarBlockLayout), so a constant buffer
+// can be declared as an array of words (MAXWELL_LEAN_CBUF). Part of the translations' ids.
+extern bool maxwell_cbuf_flat;
+extern int maxwell_lean;
+extern __thread int maxwell_lean_now;
+int maxwell_lean_forms(void);
 bool maxwell_wet_lighting(const uint8_t *blob, size_t max_size, int stage);
 // Ray traced sun shadows (vulkan/raytrace.c), set like maxwell_wet_fix: 0 off; 1: the game's deferred sun shadow
 // passes (maxwell_rt_shadow_pass) take the traced mask in place of what their cascade lookups give; 2: the darker of

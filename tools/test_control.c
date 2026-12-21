@@ -12,9 +12,12 @@
 
 // ---- stubs for what control.c takes from the rest of the runtime
 uint64_t plat_now_ns(void) { return 1; }
-void rt_fatal_trace(void) { abort(); }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
+void rt_fatal(const char *fmt, ...) { (void)fmt; abort(); }
 void control_game_frame(uint64_t frame) { (void)frame; }
 void control_place_frame(void) {}
+void ach_cheat_used(void) {}
 void bench_frame(void) {}
 bool bench_active(void) { return false; }
 void control_tp_frame(void) {}

@@ -83,6 +83,22 @@ void opt_desc_image(unsigned long long tex, int w, int h);
 // An RGBA8 picture as the backend's ImTextureID (runtime/ui/saves_tab.mm), and giving it back
 unsigned long long ui_texture_rgba(const unsigned char *px, int w, int h);
 void ui_texture_free(unsigned long long tex);
+// The Search page (runtime/ui/menu.mm tab_search). Between opt_collect(list) and opt_collect(NULL) the rows are not
+// drawn: each one is added to the list. opt_collecting: a page's own widgets between rows skip themselves
+#include <string>
+#include <vector>
+struct OptFound { std::string label, desc, section; int page = 0; };  // (English, as the rows give them)
+void opt_collect(std::vector<OptFound> *into);
+bool opt_collecting(void);
+// the same for rows and headers drawn without these functions; opt_collect_hint: the text under the last row
+bool opt_collect_row(const char *label, const char *desc);  // true: collecting (don't draw it)
+bool opt_collect_section(const char *title);
+void opt_collect_hint(const char *text);
+// The row of that name, in that section, takes the cursor and scrolls into view when its page draws it, its section
+// unfolded. opt_goto_hit: for a row drawn without these functions (true: it is the one); opt_goto_tick: once a frame
+void opt_goto(const char *label, const char *section);
+bool opt_goto_hit(const char *label);
+void opt_goto_tick(void);
 // the next page's first row takes the controller's cursor (Down on the tab bar: ImGui's own pick across the nested
 // panes was unreliable - some tabs went to a row further down, some nowhere). Cleared by the next opt_begin / call.
 void opt_focus_first(bool on);

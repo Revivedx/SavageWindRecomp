@@ -10,6 +10,8 @@
 Settings g_settings = {.weapon_wear = 100, .damage_taken = 100, .damage_dealt = 100, .stamina_drain = 100};
 
 uint64_t plat_now_ns(void) { return 0; }  // (assists.c times Link's last damage for the Dynamic HUD)
+uint64_t framepace_game_frame(void) { return 0; }  // (assists.c counts the guard window in the game's frames)
+float framepace_frame_ratio(void) { return 1; }
 
 uint32_t rt_stamina(uint32_t oldv, uint32_t newv);
 int32_t rt_link_life(int32_t oldv, int32_t newv);

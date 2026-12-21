@@ -18,6 +18,8 @@ bool framepace_dialogue_ui(void) { return false; }
 bool input_cam_live(void) { return false; }
 static bool g_rt_card = true;
 bool rtr_supported(void) { return g_rt_card; }  // (settings.c: the ray-traced presets are offered with it)
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 
 int main(int argc, char **argv) {
     assert(argc == 6);
@@ -26,6 +28,7 @@ int main(int argc, char **argv) {
     assert(g_settings.pc_cursor == (atoi(argv[2]) != 0));
     assert(g_settings.rumble == (atoi(argv[3]) != 0));
     assert(g_settings.guide_menu_button == (atoi(argv[3]) != 0));
+    assert(g_settings.disable_keyboard == (atoi(argv[3]) == 0));
     assert(g_settings.sparse_heap == atoi(argv[4]));
     assert(g_settings.tex_lod_bias == atoi(argv[5]));
     assert(g_settings.audio_output == atoi(argv[4]));
@@ -49,6 +52,7 @@ int main(int argc, char **argv) {
     assert(g_settings.ach_popup_style == (atoi(argv[3]) == 0 ? ACH_POPUP_STEAM : ACH_POPUP_CLASSIC));
     assert(g_settings.ach_progress_popups == (atoi(argv[3]) == 0));
     assert(g_settings.manual_reward_claim == (atoi(argv[3]) == 0));
+    assert(g_settings.contact_shadows == (atoi(argv[3]) == 0 ? 50 : 0));  // (off by default, flipped below)
     // Video > Frame rate: 72 (#1080) and 80 (#1312) are offered, between 60 and 90, and the list stays ascending
     {
         const int *fps;
@@ -64,6 +68,7 @@ int main(int argc, char **argv) {
     }
     g_settings.rumble = !g_settings.rumble;
     g_settings.guide_menu_button = !g_settings.guide_menu_button;
+    g_settings.disable_keyboard = !g_settings.disable_keyboard;
     // UI changes must remain possible even when startup debug overrides were supplied.
     g_settings.pc_cursor = !g_settings.pc_cursor;
     g_settings.sparse_heap = (g_settings.sparse_heap + 1) % SPARSE_HEAP_COUNT;
@@ -87,21 +92,32 @@ int main(int argc, char **argv) {
     g_settings.ach_popup_style = g_settings.ach_popup_style == ACH_POPUP_CLASSIC ? ACH_POPUP_STEAM : ACH_POPUP_CLASSIC;
     g_settings.ach_progress_popups = !g_settings.ach_progress_popups;
     g_settings.manual_reward_claim = !g_settings.manual_reward_claim;
+    g_settings.contact_shadows = g_settings.contact_shadows ? 0 : 50;
     settings_save();
     const bool keep_tone_mapper = g_settings.tone_mapper;  // (the presets set it; the next boot checks the toggle)
     // Potato: no grass, no lens flare, AMD CAS at 80%; another preset brings grass and the flare back
     graphics_preset_apply(GPRESET_POTATO);
     assert(!g_settings.grass && !g_settings.lens_flare && g_settings.sharpening == 8);
     assert(graphics_preset_current() == GPRESET_POTATO);
-    assert(!g_settings.bloom && !g_settings.depth_of_field && !g_settings.ambient_occlusion && !g_settings.light_shafts &&
+    assert(g_settings.bloom == 0 && !g_settings.depth_of_field && !g_settings.ambient_occlusion && !g_settings.light_shafts &&
            !g_settings.local_lights && !g_settings.tone_mapper && !g_settings.rt);
+    // Potato: no field misalignment after bloom->int conversion (anisotropy/antialias/render_scale)
+    assert(g_settings.anisotropy == 0 && g_settings.antialias == AA_OFF && g_settings.render_scale == RSCALE_50);
     graphics_preset_apply(GPRESET_HIGH);
     assert(g_settings.grass && g_settings.lens_flare && graphics_preset_current() == GPRESET_HIGH);
     assert(g_settings.ambient_occlusion && g_settings.light_shafts && g_settings.local_lights && g_settings.tone_mapper);
+    // (Sun contact shadows is in no preset: the presets leave it, and it does not make them read as Custom)
+    assert(g_settings.contact_shadows == (atoi(argv[3]) != 0 ? 50 : 0));
     // Savage: no fixed high LOD (#1311), the window's size; Savage RT: the same with every ray-traced row at its most
     graphics_preset_apply(GPRESET_SAVAGE);
     assert(!g_settings.fixed_lod && g_settings.render_scale == RSCALE_100 && !g_settings.rt);
     assert(graphics_preset_current() == GPRESET_SAVAGE);
+    // Handheld: no field misalignment after bloom->int conversion
+    const int keep_lod_bias = g_settings.tex_lod_bias;  // (this preset's own; the next boot checks the file's)
+    graphics_preset_apply(GPRESET_HANDHELD);
+    assert(g_settings.bloom == 100 && g_settings.anisotropy == 1 && g_settings.antialias == AA_OFF &&
+           g_settings.render_scale == RSCALE_100 && !g_settings.rt);
+    g_settings.tex_lod_bias = keep_lod_bias;
     graphics_preset_apply(GPRESET_SAVAGE_RT);
     assert(g_settings.rt && g_settings.rt_opaque && g_settings.rt_indirect && g_settings.rt_offscreen &&
            g_settings.rt_samples == 3 && g_settings.rt_resolution == 1 && g_settings.rt_distance == 2 && !g_settings.fixed_lod);
@@ -121,6 +137,20 @@ int main(int argc, char **argv) {
     graphics_preset_apply(GPRESET_HIGH);
     assert(!g_settings.rt && graphics_preset_current() == GPRESET_HIGH);
     g_rt_card = true;
+    // every Draw distance level comes back from the file; of the presets only Savage and Savage RT pick High
+    const Settings keep_all = g_settings;
+    for (int d = 0; d < DRAWDIST_COUNT; d++) {
+        g_settings.draw_distance = d;
+        settings_save();
+        g_settings.draw_distance = DRAWDIST_ORIGINAL, g_loaded = false;  // (read again, as at the next boot)
+        settings_load();
+        assert(g_settings.draw_distance == d);
+    }
+    for (int p = 0; p < GPRESET_COUNT; p++) {
+        graphics_preset_apply(p);
+        assert((g_settings.draw_distance == DRAWDIST_HIGH) == (p == GPRESET_SAVAGE || p == GPRESET_SAVAGE_RT));
+    }
+    g_settings = keep_all;
     g_settings.tone_mapper = keep_tone_mapper;
     g_settings.grass_quads = false;
     settings_save();

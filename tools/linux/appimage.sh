@@ -14,9 +14,9 @@ image() {  # arch -> tag (built once, then cached by podman)
     podman build -q --arch "$1" -t "localhost/savagewind-build:$1" -f tools/linux/Containerfile tools/linux >/dev/null
     echo "localhost/savagewind-build:$1"
 }
-run() {  # image, command...: the checkout mounted at /src
+run() {  # image, command...: the checkout mounted at /src (label=disable: SELinux hosts such as Fedora/Bazzite without relabelling the tree)
     local img=$1; shift
-    podman run --rm --arch "${img##*:}" -v "$PWD:/src" -w /src -e SYSROOT=/src/build/linux/aarch64/sysroot -e NIGHTLY="${NIGHTLY:-}" "$img" "$@"
+    podman run --rm --security-opt label=disable --arch "${img##*:}" -v "$PWD:/src" -w /src -e SYSROOT=/src/build/linux/aarch64/sysroot -e NIGHTLY="${NIGHTLY:-}" "$img" "$@"
 }
 
 AMD=$(image amd64)

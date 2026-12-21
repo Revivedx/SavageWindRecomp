@@ -13,11 +13,12 @@
 #include <string.h>
 
 #include "achievements.h"
+#include "paths.h"
 #include "settings.h"
 
-#define GAME_BANK "extracted/romfs/Voice/Common/NV_Korogu_Man_Young_Normal00.bars"
+#define GAME_BANK "romfs/Voice/Common/NV_Korogu_Man_Young_Normal00.bars"
 #define GAME_SOUND "NV_Korogu_Man_Young_Normal00_HiddenKorok_Appear00"
-#define FINAL_BANK "extracted/romfs/Sound/Resource/M_UI.bars"
+#define FINAL_BANK "romfs/Sound/Resource/M_UI.bars"
 #define FINAL_SOUND "Sys_Challenge_Complete"
 
 typedef struct {
@@ -31,9 +32,10 @@ static bool tried;
 
 static bool off(const char *var) { return getenv(var) && !strcmp(getenv(var), "0"); }
 
-// One sound out of a game sound bank (the data root is the working directory); false when it isn't there.
+// One sound out of a game sound bank (bank_path: in the game files' folder); false when it isn't there.
 static bool game_sound(const char *bank_path, const char *name, SDL_AudioSpec *spec, Sound *out) {
-    FILE *f = fopen(bank_path, "rb");
+    char path[1200];
+    FILE *f = rt_game_path(bank_path, path, sizeof path) ? fopen(path, "rb") : NULL;
     if (!f) return false;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);

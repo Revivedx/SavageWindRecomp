@@ -20,6 +20,7 @@
 #define PSAPI_VERSION 2
 #include <psapi.h>
 #include <pdh.h>
+#include <pdhmsg.h>
 #else
 #include <dirent.h>
 #include <dlfcn.h>
@@ -37,8 +38,10 @@
 #endif
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static float g_cost_clock_ms;  // (the sampler thread) the slowest read of the processor's clock since the last sample
 static PerfStats g_stats;
 static char g_gpu_hint[96];
+static uint64_t g_vram_total_mb;  // Vulkan heap fallback, protected by g_lock
 #ifdef __linux__
 static int g_gpu_drm_major = -1, g_gpu_drm_minor = -1;  // protected by g_lock, like the name
 #endif
@@ -242,13 +245,74 @@ static void nvml_sample(PerfStats *s) {
 #ifndef PDH_MORE_DATA  // mingw's pdh.h lacks it; PDH returns its own HRESULT, not ERROR_MORE_DATA
 #define PDH_MORE_DATA ((PDH_STATUS)0x800007D2)
 #endif
-static struct { PDH_HQUERY q; PDH_HCOUNTER eng, mem; bool tried, ok, mem_ok; } wp;
+static struct { PDH_HQUERY q; PDH_HCOUNTER eng, mem, shared; bool tried, ok, mem_ok, shared_ok; } wp;
+typedef struct { LUID luid; bool valid, shared; } PdhGpu;
+static PdhGpu g_pdh_gpu;  // protected by g_lock; the launcher can start sampling before device selection
+
+void perfmon_set_gpu_luid(const uint8_t *luid, bool shared) {
+    pthread_mutex_lock(&g_lock);
+    g_pdh_gpu = (PdhGpu){.valid = luid != NULL, .shared = shared};
+    if (luid) memcpy(&g_pdh_gpu.luid, luid, sizeof g_pdh_gpu.luid);
+    pthread_mutex_unlock(&g_lock);
+}
+
+static bool pdh_instance_luid(const char *name, LUID *luid) {
+    const char *p = name ? strstr(name, "luid_0x") : NULL;
+    if (!p || (p != name && p[-1] != '_') || strlen(p) < 33 ||
+        strncmp(p + 15, "_0x", 3) || strncmp(p + 26, "_phys_", 6) || p[32] < '0' || p[32] > '9') return false;
+    uint32_t parts[2] = {0};
+    for (int i = 0; i < 2; i++)
+        for (int j = 0; j < 8; j++) {
+            char c = p[7 + 11 * i + j];
+            unsigned digit;
+            if (c >= '0' && c <= '9') digit = c - '0';
+            else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+            else return false;
+            parts[i] = (parts[i] << 4) | digit;
+        }
+    // PDH prints high then low; the Windows LUID (and Vulkan's bytes) stores low then high.
+    luid->HighPart = (LONG)parts[0];
+    luid->LowPart = parts[1];
+    return true;
+}
+
+static double pdh_sum(const PDH_FMT_COUNTERVALUE_ITEM_A *items, DWORD n, bool engines, const PdhGpu *gpu) {
+    double all = 0, selected = 0;
+    bool valid = false, matched = false;
+    for (DWORD i = 0; i < n; i++) {
+        const PDH_FMT_COUNTERVALUE *v = &items[i].FmtValue;
+        if (v->CStatus != PDH_CSTATUS_VALID_DATA && v->CStatus != PDH_CSTATUS_NEW_DATA) continue;
+        LUID luid;
+        bool match = gpu->valid && pdh_instance_luid(items[i].szName, &luid) &&
+                     luid.HighPart == gpu->luid.HighPart && luid.LowPart == gpu->luid.LowPart;
+        valid = true;
+        matched |= match;
+        if (engines && (!items[i].szName || !strstr(items[i].szName, "engtype_3D"))) continue;
+        double value = engines ? v->doubleValue : (double)v->largeValue;
+        all += value;
+        if (match) selected += value;
+    }
+    return valid ? (matched ? selected : all) : -1;
+}
+
+static double pdh_memory(PDH_HCOUNTER counter, const PdhGpu *gpu) {
+    DWORD need = 0, n = 0;
+    if (PdhGetFormattedCounterArrayA(counter, PDH_FMT_LARGE, &need, &n, NULL) != (PDH_STATUS)PDH_MORE_DATA) return -1;
+    PDH_FMT_COUNTERVALUE_ITEM_A *items = malloc(need);
+    double bytes = -1;
+    if (items && PdhGetFormattedCounterArrayA(counter, PDH_FMT_LARGE, &need, &n, items) == ERROR_SUCCESS)
+        bytes = pdh_sum(items, n, false, gpu);
+    free(items);
+    return bytes;
+}
 
 static void pdh_open(void) {
     wp.tried = true;
     if (PdhOpenQueryA(NULL, 0, &wp.q) != ERROR_SUCCESS) return;
     if (PdhAddEnglishCounterA(wp.q, "\\GPU Engine(*)\\Utilization Percentage", 0, &wp.eng) != ERROR_SUCCESS) return;
     wp.mem_ok = PdhAddEnglishCounterA(wp.q, "\\GPU Adapter Memory(*)\\Dedicated Usage", 0, &wp.mem) == ERROR_SUCCESS;
+    wp.shared_ok = PdhAddEnglishCounterA(wp.q, "\\GPU Adapter Memory(*)\\Shared Usage", 0, &wp.shared) == ERROR_SUCCESS;
     PdhCollectQueryData(wp.q);  // prime: the utilization fractions read from the next sample on
     wp.ok = true;
     LOG("[perf] PDH GPU engine counters (any vendor)\n");
@@ -333,6 +397,9 @@ static void adl_sample(PerfStats *s) {
 static void pdh_sample(PerfStats *s) {
     if (!wp.tried) pdh_open();
     if (!wp.ok || nv.ok) return;  // NVML above is the richer source when it is there
+    pthread_mutex_lock(&g_lock);
+    PdhGpu gpu = g_pdh_gpu;
+    pthread_mutex_unlock(&g_lock);
     if (g_gpu_hint[0] && s->gpu_name[0] == 0) snprintf(s->gpu_name, sizeof s->gpu_name, "%s", g_gpu_hint);
     PDH_STATUS cst = PdhCollectQueryData(wp.q);
     static bool diag;
@@ -340,7 +407,7 @@ static void pdh_sample(PerfStats *s) {
     if (cst != ERROR_SUCCESS) return;
     DWORD need = 0, n = 0;
     PDH_STATUS ast = PdhGetFormattedCounterArrayA(wp.eng, PDH_FMT_DOUBLE, &need, &n, NULL);
-    if (ast != PDH_MORE_DATA) {
+    if (ast != (PDH_STATUS)PDH_MORE_DATA) {
         if (!diag) { diag = true; LOG("[perf] PDH engine array probe: %lx\n", (unsigned long)ast); }
         return;
     }
@@ -351,9 +418,7 @@ static void pdh_sample(PerfStats *s) {
         free(items);
         return;
     }
-    double sum = 0;
-    for (DWORD i = 0; i < n; i++)
-        if (strstr(items[i].szName, "engtype_3D")) sum += items[i].FmtValue.doubleValue;
+    double sum = pdh_sum(items, n, true, &gpu);
     if (!diag) {  // one diagnostic line: how many engine instances, and what they look like
         diag = true;
         LOG("[perf] PDH %lu engine instances; e.g. \"%s\"; 3D sum %.1f\n", (unsigned long)n,
@@ -361,18 +426,12 @@ static void pdh_sample(PerfStats *s) {
     }
     s->gpu_pct = (float)(sum > 100 ? 100 : sum);
     free(items);
-    if (wp.mem_ok) {
-        need = n = 0;
-        if (PdhGetFormattedCounterArrayA(wp.mem, PDH_FMT_LARGE, &need, &n, NULL) == PDH_MORE_DATA) {
-            PDH_FMT_COUNTERVALUE_ITEM_A *items = malloc(need);
-            if (items && PdhGetFormattedCounterArrayA(wp.mem, PDH_FMT_LARGE, &need, &n, items) == ERROR_SUCCESS) {
-                long long bytes = 0;
-                for (DWORD i = 0; i < n; i++) bytes += items[i].FmtValue.largeValue;
-                s->vram_used_mb = (float)(bytes >> 20);
-            }
-            free(items);
-        }
+    double bytes = wp.mem_ok ? pdh_memory(wp.mem, &gpu) : -1;
+    if (gpu.shared && wp.shared_ok) {
+        double shared = pdh_memory(wp.shared, &gpu);
+        if (shared >= 0) bytes = (bytes >= 0 ? bytes : 0) + shared;
     }
+    if (bytes >= 0) s->vram_used_mb = (float)((uint64_t)bytes >> 20);
 }
 
 static uint64_t ft64(FILETIME f) { return (uint64_t)f.dwHighDateTime << 32 | f.dwLowDateTime; }
@@ -417,6 +476,26 @@ static float thermal_zone_c(void) {
     return best;
 }
 
+// The cores' clock now, as Task Manager's "Speed": their rated frequency times "% Processor Performance" (over 100
+// while they boost, under it while a power or heat limit holds them back). -1 when the counters aren't there.
+static struct { bool tried, ok; PDH_HQUERY q; PDH_HCOUNTER freq, perf; } cc;
+static float cpu_clock_mhz(void) {
+    if (!cc.tried) {
+        cc.tried = true;
+        cc.ok = PdhOpenQueryA(NULL, 0, &cc.q) == ERROR_SUCCESS &&
+                PdhAddEnglishCounterA(cc.q, "\\Processor Information(_Total)\\Processor Frequency", 0, &cc.freq) == ERROR_SUCCESS &&
+                PdhAddEnglishCounterA(cc.q, "\\Processor Information(_Total)\\% Processor Performance", 0, &cc.perf) == ERROR_SUCCESS;
+        if (cc.ok) PdhCollectQueryData(cc.q);  // (prime: the performance is a rate, read from the next sample on)
+    }
+    PDH_FMT_COUNTERVALUE f, p;
+    if (!cc.ok || PdhCollectQueryData(cc.q) != ERROR_SUCCESS ||
+        PdhGetFormattedCounterValue(cc.freq, PDH_FMT_DOUBLE, NULL, &f) != ERROR_SUCCESS ||
+        PdhGetFormattedCounterValue(cc.perf, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, NULL, &p) != ERROR_SUCCESS)
+        return -1;
+    double mhz = f.doubleValue * p.doubleValue / 100.0;
+    return mhz > 0 ? (float)mhz : -1;
+}
+
 static void platform_sample(PerfStats *s, double dt) {
     static uint64_t p_idle, p_kern, p_user, p_proc;
     FILETIME idle, kern, user, cr, ex, pk, pu;
@@ -439,6 +518,17 @@ static void platform_sample(PerfStats *s, double dt) {
     if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc)) s->ram_game_mb = (float)(pmc.WorkingSetSize >> 20);
     s->cpu_temp_c = thermal_zone_c();
     s->cpu_temp_source = "ACPI thermal zone";
+    // The clock is read once in 10 s, for the log's [perf] line alone (the average since the last read): not with every
+    // sample. It is the one reading the build that #1803 found slower had added to this thread, the same night its
+    // reporter's title screen went from a worst frame of 12-28 ms each second to 57-176 ms; reading the processors'
+    // clock can stop every core for a moment. g_cost_clock_ms tells the log what it took.
+    static int turn;
+    if (turn++ % 20 == 0) {
+        uint64_t t0 = plat_now_ns();
+        s->cpu_clock_mhz = cpu_clock_mhz();
+        float ms = (float)((double)(plat_now_ns() - t0) / 1e6);
+        if (ms > g_cost_clock_ms) g_cost_clock_ms = ms;  // (the sampler thread's own; handed over under g_lock)
+    }
 }
 #else
 static float read_float_file(const char *path) {
@@ -717,11 +807,22 @@ static void platform_sample(PerfStats *s, double dt) {
 #endif
 
 // ------------------------------------------------------------------ sampler thread
+static float g_cost_all_ms, g_cost_clock_out_ms;  // (g_lock) the slowest sample since perfmon_sample_cost, and its clock read
+
+// How long the slowest reading of the machine's numbers took since the last call, ms, and the slowest read of the
+// processor's clock in it: a machine where they are slow shows it in its log.
+void perfmon_sample_cost(float *all_ms, float *clock_ms) {
+    pthread_mutex_lock(&g_lock);
+    *all_ms = g_cost_all_ms, *clock_ms = g_cost_clock_out_ms;
+    g_cost_all_ms = g_cost_clock_out_ms = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
 static void *sampler(void *arg) {
     (void)arg;
     PerfStats s;
     memset(&s, 0, sizeof s);
-    s.cpu_temp_c = s.gpu_pct = s.gpu_temp_c = s.gpu_power_w = s.gpu_clock_mhz = s.vram_used_mb = s.vram_total_mb = -1;
+    s.cpu_temp_c = s.cpu_clock_mhz = s.gpu_pct = s.gpu_temp_c = s.gpu_power_w = s.gpu_clock_mhz = s.vram_used_mb = s.vram_total_mb = -1;
     cpu_name(s.cpu_name, sizeof s.cpu_name);
     uint64_t last = plat_now_ns();
     for (;;) {
@@ -736,7 +837,12 @@ static void *sampler(void *arg) {
         adl_sample(&s);  // (after PDH: an AMD GPU's numbers replace its)
 #endif
         last = now;
+        float cost = (float)((double)(plat_now_ns() - now) / 1e6);
         pthread_mutex_lock(&g_lock);
+        if (cost > g_cost_all_ms) g_cost_all_ms = cost;
+        if (g_cost_clock_ms > g_cost_clock_out_ms) g_cost_clock_out_ms = g_cost_clock_ms;
+        g_cost_clock_ms = 0;
+        if (s.vram_total_mb < 0 && g_vram_total_mb) s.vram_total_mb = (float)g_vram_total_mb;
         PerfStats keep = g_stats;
         g_stats = s;
         memcpy(g_stats.frame_ms, keep.frame_ms, sizeof keep.frame_ms);
@@ -746,11 +852,19 @@ static void *sampler(void *arg) {
     return NULL;
 }
 
+void perfmon_set_vram_total(uint64_t mb) {
+    pthread_mutex_lock(&g_lock);
+    g_vram_total_mb = mb;
+    pthread_mutex_unlock(&g_lock);
+}
+
 void perfmon_set_gpu_hint(const char *n) {
     pthread_mutex_lock(&g_lock);
     snprintf(g_gpu_hint, sizeof g_gpu_hint, "%s", n ? n : "");
 #ifdef __linux__
     g_gpu_drm_major = g_gpu_drm_minor = -1;
+#elif defined(_WIN32)
+    g_pdh_gpu = (PdhGpu){0};
 #endif
     pthread_mutex_unlock(&g_lock);
 }
@@ -768,7 +882,7 @@ void perfmon_snapshot(PerfStats *out) {
     static bool started;
     if (!started) {
         started = true;
-        g_stats.cpu_temp_c = g_stats.gpu_pct = g_stats.gpu_temp_c = g_stats.gpu_power_w = -1;
+        g_stats.cpu_temp_c = g_stats.cpu_clock_mhz = g_stats.gpu_pct = g_stats.gpu_temp_c = g_stats.gpu_power_w = -1;
         g_stats.gpu_clock_mhz = g_stats.vram_used_mb = g_stats.vram_total_mb = -1;
         pthread_t th;
         pthread_create(&th, NULL, sampler, NULL);
