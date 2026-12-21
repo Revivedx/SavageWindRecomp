@@ -66,6 +66,11 @@ static VkDeviceMemory gmem_mem;
 bool gmem_two_imports;
 static VkBuffer gmem_buf_hi;
 static VkDeviceMemory gmem_mem_hi;
+// MoltenVK keeps an index position in 32 bits. Past 4 GB an indexed draw reads the start of the buffer and the
+// mesh never appears (#1832). This is the same bytes imported again, based at 4 GB, so the position fits.
+static VkBuffer gmem_buf_idx;
+static VkDeviceMemory gmem_mem_idx;
+#define GMEM_INDEX_HI (4ull << 30)
 uint64_t gmem_size;
 bool gmem_sparse;
 #define GMEM_SPARSE_PAGE_SIZE 0x10000ull
@@ -106,14 +111,14 @@ static const void *gmem_alloc_chain(VkMemoryAllocateFlagsInfo *f, const void *ne
 }
 
 static void gmem_import_free(void) {
-    VkBuffer b[2] = {gmem_buf, gmem_buf_hi};
-    VkDeviceMemory m[2] = {gmem_mem, gmem_mem_hi};
-    for (int i = 0; i < 2; i++) {
+    VkBuffer b[3] = {gmem_buf, gmem_buf_hi, gmem_buf_idx};
+    VkDeviceMemory m[3] = {gmem_mem, gmem_mem_hi, gmem_mem_idx};
+    for (int i = 0; i < 3; i++) {
         if (b[i]) vkDestroyBuffer(g_vk.dev, b[i], NULL);
         if (m[i]) vkFreeMemory(g_vk.dev, m[i], NULL);
     }
-    gmem_buf = gmem_buf_hi = VK_NULL_HANDLE;
-    gmem_mem = gmem_mem_hi = VK_NULL_HANDLE;
+    gmem_buf = gmem_buf_hi = gmem_buf_idx = VK_NULL_HANDLE;
+    gmem_mem = gmem_mem_hi = gmem_mem_idx = VK_NULL_HANDLE;
 }
 
 // [at, at + size) of the heap as a buffer of its own
@@ -184,6 +189,29 @@ static bool gmem_import(uint64_t size) {
     gmem_size = size;
     LOG("[vk] guest heap imported for shader global memory: %llu MB%s%s\n", (unsigned long long)(size >> 20),
         buf_hi ? " in two pieces" : "", g_vk.memory_priority ? " (low memory priority)" : "");
+    // The two-import heap already rebases fetches past its split, and that split stays under 4 GB. One import of a
+    // grown heap does not: index binds past 4 GB draw nothing (MoltenVK 1.4.2, #1832). A failed view copies instead.
+    if (g_vk.moltenvk && !buf_hi && size > GMEM_INDEX_HI) {
+        if (!gmem_import_piece(GMEM_INDEX_HI, size - GMEM_INDEX_HI, memory_type, &gmem_buf_idx, &gmem_mem_idx))
+            LOG("[vk] index buffer view past 4 GB: import failed, those meshes will be copied\n");
+        else
+            LOG("[vk] index buffer view past 4 GB: %llu MB based at 4096 MB\n",
+                (unsigned long long)((size - GMEM_INDEX_HI) >> 20));
+    }
+    return true;
+}
+
+// An in-place index fetch whose byte offset does not fit in 32 bits. False: copy the indices instead.
+bool gmem_index_hi(VkBuffer *buf, VkDeviceSize *off) {
+    if (*off <= 0xFFFFFFFFull || *buf != gmem_buf) return true;
+    if (!gmem_buf_idx || *off < GMEM_INDEX_HI || *off - GMEM_INDEX_HI >= gmem_size - GMEM_INDEX_HI) return false;
+    *buf = gmem_buf_idx;
+    *off -= GMEM_INDEX_HI;
+    static bool logged;
+    if (!logged) {
+        logged = true;
+        LOG("[vk] an index buffer past 4 GB was bound through the high view\n");
+    }
     return true;
 }
 

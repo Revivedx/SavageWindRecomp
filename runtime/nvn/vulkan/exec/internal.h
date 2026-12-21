@@ -291,6 +291,7 @@ uint64_t renderer_present_count(void);
 int gsnap_mode(void);
 void gsnap_cs_prepare(const ShaderInfo *si);
 bool guest_fetch(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off);
+bool gmem_index_hi(VkBuffer *buf, VkDeviceSize *off);  // (MoltenVK: an index offset past 4 GB, #1832)
 void gw_check(const uint32_t cbufs[6], bool vertices, uint64_t iaddr, uint64_t isize);
 void gw_note(int stage);
 bool gw_ubo_direct(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out);
