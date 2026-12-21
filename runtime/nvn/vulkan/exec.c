@@ -11332,10 +11332,9 @@ static void fg_draw(Prog *pr, CmdRec *r) {
                 fg.ncand++;
                 fg.cand[i].depth = st.rt.depth, fg.cand[i].cb = u.addr, fg.cand[i].draws = 0;
                 memcpy(fg.cand[i].m, f, sizeof fg.cand[i].m);
-                // Link's position as this frame's camera saw it (uking::act::PlayerInfo +0x88, framepace.c)
-                uint64_t pinfo = g_site.player_info ? *(uint64_t *)(uintptr_t)g_site.player_info : 0;
-                fg.cand[i].has_link = pinfo != 0;
-                if (pinfo) memcpy(fg.cand[i].link, (const void *)(uintptr_t)(pinfo + 0x88), sizeof fg.cand[i].link);
+                // Link's position as this frame's camera saw it: when the game submitted the list (uking::act::PlayerInfo
+                // +0x88, objects.c nvn_exec_link). Read here it was often the next frame's, the game having moved on.
+                fg.cand[i].has_link = nvn_exec_link(fg.cand[i].link);
             }
             if (i < 4) fg.cand[i].draws++;
         }

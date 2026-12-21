@@ -2539,7 +2539,7 @@ static void hdr_write(VkCommandBuffer cb, uint32_t i);
 // the 99th percentile of how far one is from the median, and the share 2 ms or more off; and present to shown.
 // SAVAGEWIND_PRESENT_CSV=<file> also writes every present there (pt_report).
 #define PT_RING 2048
-static struct { uint64_t call, shown, id; } pt[PT_RING];  // (by the presents' count; id: the present id it was given)
+static struct { uint64_t call, shown, id, ret; int kind; } pt[PT_RING];  // (by the presents' count; id: the present id it was given)
 static pthread_mutex_t pt_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pt_cv = PTHREAD_COND_INITIALIZER;
 static uint64_t pt_n;            // the presents timed (1, 2, ...; one count across swapchains)
@@ -2548,6 +2548,7 @@ static uint64_t pt_from;         // the first one of the current report
 static VkSwapchainKHR pt_sc;     // the swapchain those presents went to (NULL while it is being made again)
 static bool pt_waiting;          // the waiter is inside vkWaitForPresentKHR
 static int pt_every = -1;
+static int pt_kind;             // (the CSV) frame generation's kind of the present being made: 0 plain, 1 generated, 2 after one
 
 static int pt_cmp(const void *a, const void *b) {
     double x = *(const double *)a, y = *(const double *)b;
@@ -2591,8 +2592,9 @@ static void pt_report(uint64_t last) {
     static int csv_open;
     if (!csv_open++ && getenv("SAVAGEWIND_PRESENT_CSV")) csv = fopen(getenv("SAVAGEWIND_PRESENT_CSV"), "w");
     for (int i = 0; csv && i < n; i++)
-        fprintf(csv, "%llu,%llu,%llu,%d\n", (unsigned long long)(pt_from + i), (unsigned long long)call[i],
-                (unsigned long long)shown[i], framepace_target());
+        fprintf(csv, "%llu,%llu,%llu,%d,%llu,%llu,%d\n", (unsigned long long)(pt_from + i), (unsigned long long)call[i],
+                (unsigned long long)shown[i], framepace_target(), (unsigned long long)pt[(pt_from + i) % PT_RING].id,
+                (unsigned long long)pt[(pt_from + i) % PT_RING].ret, pt[(pt_from + i) % PT_RING].kind);
     if (csv) fflush(csv);
     pt_from = last + 1;
     char a[160], b[160] = "-";
@@ -2687,16 +2689,21 @@ static VkResult queue_present(VkQueue q, const VkPresentInfoKHR *info, uint64_t 
         if (mark) vk_reflex_present_marker(info->pSwapchains[0], id, true);
         return r;
     }
+    // The waiter is told of the present before the call: a present the driver holds on to (frame generation's first of
+    // a pair, 10-14 ms) was otherwise timed as shown when the call came back.
+    uint64_t t = SDL_GetTicksNS();
     pthread_mutex_lock(&pt_m);
     uint64_t k = ++pt_n;
     if (!pt_from) pt_from = k;
+    pt[k % PT_RING].call = t, pt[k % PT_RING].shown = 0, pt[k % PT_RING].id = id, pt[k % PT_RING].ret = 0;
+    pt[k % PT_RING].kind = pt_kind;
+    pt_sc = info->pSwapchains[0];
+    if (g_vk.present_wait) pthread_cond_broadcast(&pt_cv);
     pthread_mutex_unlock(&pt_m);
-    uint64_t t = SDL_GetTicksNS();
     VkResult r = vkQueuePresentKHR(q, &pi);
     if (mark) vk_reflex_present_marker(info->pSwapchains[0], id, true);
     pthread_mutex_lock(&pt_m);
-    pt[k % PT_RING].call = t, pt[k % PT_RING].shown = 0, pt[k % PT_RING].id = id;
-    pt_sc = info->pSwapchains[0];
+    pt[k % PT_RING].ret = SDL_GetTicksNS();
     if (g_vk.present_wait) pthread_cond_broadcast(&pt_cv);
     else if (k - pt_from + 1 >= (uint64_t)pt_every) pt_report(k);
     pthread_mutex_unlock(&pt_m);
@@ -2745,7 +2752,7 @@ static pthread_mutex_t sc_lock = PTHREAD_MUTEX_INITIALIZER;
 void vk_swapchain_lock(void) { pthread_mutex_lock(&sc_lock); }
 void vk_swapchain_unlock(void) { pthread_mutex_unlock(&sc_lock); }
 enum { PRES_Q = 8 };
-static struct { VkSwapchainKHR sc; VkSemaphore sem; uint32_t img; int kind, pos, n; uint64_t seq, rid; } presq[PRES_Q];
+static struct { VkSwapchainKHR sc; VkSemaphore sem; uint32_t img; int kind, pos, n; uint64_t seq, rid, at; bool go; } presq[PRES_Q];
 static int presq_head, presq_n;  // (pres_m) queued or being presented
 static _Atomic int pres_stale;   // that present said the swapchain is out of date or suboptimal
 // Frame generation (exec.c vk_fg_generate) presents two frames for each the game draws, the generated one, then the
@@ -2758,26 +2765,225 @@ static _Atomic int pres_stale;   // that present said the swapchain is out of da
 // at once, the others and the game's evenly after it, pos / (n + 1) of the game's frame time (PRES_AFTER_GEN, pos 1..n).
 enum { PRES_PLAIN, PRES_GEN, PRES_AFTER_GEN };
 
-static void present_wait_turn(int kind, uint64_t seq, int pos, int n) {
+static _Atomic int pres_threads;    // present threads running: present_threaded and fg_pacer each make one
+static _Atomic bool pres_stopping;  // (exit) present_thread_stop(): leave the loop
+
+// ---- frame generation's presents in their place among the submissions
+// The driver makes a present in its turn: vkQueuePresentKHR comes back, and the frame is shown, once the GPU has done
+// every submission it was given before the call (NVIDIA, Windows; on a second queue of the device too). The GPU is a
+// frame behind the translation when it is the limit, so a game's frame presented half an interval after the generated
+// one waited behind the whole next frame and was shown as that one's generated frame came: generated frames were on
+// screen 22 ms of every 25 and the game's 3 (RTX 3060, 2560x1440, 40 drawn fps, FSR 3 frame generation; Link's legs and
+// the Master Cycle Zero seemed to step back and forth), and nothing an earlier call could change, the next frame's
+// submissions being there already.
+// So while one of these presents waits its turn the submissions wait for it (vk_present_submit_gate, the recorder
+// before each one): none after the generated frame's own until the GPU has drawn it, then one at a time, each once the
+// GPU has done the one before. A frame can be shown only between two submissions, and a few of BOTW's take 5-8 ms of
+// the GPU, so each present has a time (fg_plan, from when the GPU had done each submission of the frame before,
+// fg_watch): the two ends of submissions nearest half an interval apart, the generated frame held for up to 0.3 of
+// one if that makes the two halves even. When the GPU has done all it was given and the recorder has the next, the
+// present is made there if that is nearer its time than the end of that submission would be (as long as the one a
+// frame ago that began then); at its time otherwise. The GPU is not left without work for longer than a present takes.
+// SAVAGEWIND_VK_FG_GATE=0: as before, by the clock alone.
+#define FGW_RING 1024
+#define FG_PROF 96
+static _Atomic uint64_t fgw_seq[FGW_RING], fgw_done[FGW_RING];  // when the GPU had done each submission (fg_watch)
+static _Atomic uint64_t fg_last_ns;  // the last time one of frame generation's presents was queued
+static _Atomic int pres_fg_waiting;  // those queued for the present thread and not made yet
+static uint64_t fg_drawn;            // (pres_m) when the GPU had drawn the last generated frame
+static double fg_begin[FG_PROF], fg_took[FG_PROF];  // (pres_m) the frame before: each submission's start after its
+static int fg_nprof;                                // generated frame was drawn, and how long the GPU took (ns)
+static int fg_gate_on = -1;
+
+static bool fg_gate(void) {
+    if (fg_gate_on < 0) fg_gate_on = !getenv("SAVAGEWIND_VK_FG_GATE") || atoi(getenv("SAVAGEWIND_VK_FG_GATE"));
+    return fg_gate_on;
+}
+
+static uint64_t fgw_when(uint64_t seq) {
+    return atomic_load_explicit(&fgw_seq[seq % FGW_RING], memory_order_acquire) == seq
+               ? atomic_load_explicit(&fgw_done[seq % FGW_RING], memory_order_acquire) : 0;
+}
+
+static void *fg_watch(void *arg) {
+    (void)arg;
+    prof_thread_name("fg watch");
+    uint64_t v = 0;
+    bool idle = true;
+    while (!atomic_load_explicit(&pres_stopping, memory_order_acquire)) {
+        if (SDL_GetTicksNS() - atomic_load_explicit(&fg_last_ns, memory_order_acquire) > 1000000000ull) {
+            idle = true;  // (no frames generated now: nothing to time)
+            SDL_Delay(20);
+            continue;
+        }
+        if (idle) { vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &v); idle = false; }
+        uint64_t want = v + 1, nv = v;
+        VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &g_vk.timeline,
+                                  .pValues = &want};
+        if (vkWaitSemaphores(g_vk.dev, &wi, 50000000ull) != VK_SUCCESS) continue;
+        uint64_t now = SDL_GetTicksNS();
+        vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &nv);
+        for (uint64_t q = nv - v > FGW_RING ? nv - FGW_RING + 1 : v + 1; q <= nv; q++) {
+            atomic_store_explicit(&fgw_seq[q % FGW_RING], 0, memory_order_release);
+            atomic_store_explicit(&fgw_done[q % FGW_RING], now, memory_order_release);
+            atomic_store_explicit(&fgw_seq[q % FGW_RING], q, memory_order_release);
+        }
+        v = nv;
+    }
+    atomic_fetch_sub_explicit(&pres_threads, 1, memory_order_release);
+    return NULL;
+}
+
+static void pres_timedwait(uint64_t ns);
+
+// (pres_m held) how long the GPU took over the submission that began nearest `after` (ns after the generated frame was
+// drawn) a frame ago; 0: not known
+static double fg_guess(double after) {
+    double best = 1e18, took = 0;
+    for (int i = 0; i < fg_nprof; i++)
+        if (fabs(fg_begin[i] - after) < best) best = fabs(fg_begin[i] - after), took = fg_took[i];
+    return took;
+}
+
+// (the recorder, before each submission; record.c) See above. A quarter of a second at most: never why a frame
+// stands still.
+void vk_present_submit_gate(uint64_t seq) {
+    if (!atomic_load_explicit(&pres_fg_waiting, memory_order_acquire)) return;
+    pthread_mutex_lock(&pres_m);
+    uint64_t t0 = SDL_GetTicksNS();
+    while (presq_n && !atomic_load_explicit(&pres_stopping, memory_order_acquire)) {
+        __typeof__(presq[0]) *h = &presq[presq_head];
+        if (h->kind == PRES_PLAIN || !h->at || seq <= h->seq) break;  // (at 0: not gated; 1: its time is not known yet)
+        uint64_t now = SDL_GetTicksNS();
+        if (now - t0 > 250000000ull) break;
+        if (h->at > 1 && !h->go) {
+            uint64_t given = rec_submitted(), v = 0;
+            vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &v);
+            if (v < given) {  // (one at a time: until the GPU has done what it has, or the present is made)
+                pthread_mutex_unlock(&pres_m);
+                VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1,
+                                          .pSemaphores = &g_vk.timeline, .pValues = &given};
+                vkWaitSemaphores(g_vk.dev, &wi, 2000000);
+                pthread_mutex_lock(&pres_m);
+                continue;
+            }
+            if ((double)now + fg_guess((double)now - (double)fg_drawn) / 2 < (double)h->at) break;  // (this one first)
+            h->go = true;  // (the present here: nearer its time than after this submission)
+            pthread_cond_broadcast(&pres_cv);
+        }
+        pres_timedwait(20000000);
+    }
+    pthread_mutex_unlock(&pres_m);
+}
+
+// (present thread; the generated frame of a group of n + 1 presents, submission gen, is drawn, at `done`) The frame
+// that ends with it, as the GPU did it (fg_begin, fg_took), and from it when each present of the group is due, ns
+// after `done` (due[0] the generated frame's, due[pos] the others'; see above).
+static void fg_plan(uint64_t gen, uint64_t done, int n, double gen_iv, double *due) {
+    static uint64_t prev_done, prev_real;  // (the group before: its generated frame drawn, its game's frame's submission)
+    static double kept[4];
+    static int logs = -1;
+    if (logs < 0) logs = getenv("SAVAGEWIND_FG_LOG") != NULL;
+    double iv = (double)(done - prev_done), end[FG_PROF];
+    int m = 0;
+    uint64_t real = 0;
+    pthread_mutex_lock(&pres_m);
+    for (int i = 1; i < presq_n && !real; i++) {
+        const __typeof__(presq[0]) *e = &presq[(presq_head + i) % PRES_Q];
+        if (e->kind != PRES_AFTER_GEN) break;
+        if (e->pos == e->n) real = e->seq;
+    }
+    bool known = prev_done && prev_real && gen > prev_real && gen - prev_real < FG_PROF && done > prev_done && iv < 2e8;
+    if (known) {
+        double last = 0;
+        for (uint64_t q = prev_real; q < gen; q++) {
+            uint64_t t = fgw_when(q);
+            if (!t || t < prev_done || (double)(t - prev_done) < last) continue;  // (not timed: joined to the next)
+            fg_begin[m] = last, fg_took[m] = (double)(t - prev_done) - last;
+            end[m++] = last = (double)(t - prev_done);
+        }
+        fg_nprof = m;
+    }
+    fg_drawn = done;
+    pthread_mutex_unlock(&pres_m);
+    for (int p = 0; p <= n && p < 4; p++) due[p] = (known ? iv : gen_iv) * p / (n + 1);  // (not known: by the clock)
+    if (known && m) {
+        // the generated frame at once or at the end of a submission within 0.3 of the interval, the others at the
+        // ends nearest their share after it: the choice with the least unevenness, 0.3 ms of it for each ms held
+        double best = 1e18, pick[4] = {0};
+        for (int i = -1; i < m; i++) {
+            double first = i < 0 ? 0 : end[i], cost = first * 0.3, c[4] = {first};
+            if (first > iv * 0.3) break;
+            for (int p = 1; p <= n && p < 4; p++) {
+                double want = first + iv * p / (n + 1), off = 1e18;
+                for (int k = i + 1; k < m; k++)
+                    if (fabs(end[k] - want) < off) off = fabs(end[k] - want), c[p] = end[k];
+                cost += off;
+            }
+            // (what the frame before had stays unless another choice is half a millisecond better)
+            bool same = true;
+            for (int p = 0; p <= n && p < 4; p++) same = same && fabs(c[p] - kept[p]) < 1.5e6;
+            if (same) cost -= 0.5e6;
+            if (cost < best) { best = cost; memcpy(pick, c, sizeof pick); }
+        }
+        if (best < 1e17) {
+            static uint64_t told;
+            bool moved = false;
+            for (int p = 0; p <= n && p < 4; p++) moved = moved || fabs(pick[p] - kept[p]) >= 1.5e6;
+            if (logs && (moved || told % 240 == 0) && told++ < 100000)
+                LOG("[fg] presents due %.1f %.1f %.1f %.1f ms after the generated frame is drawn (frame %.1f ms, %d submissions%s)\n",
+                    pick[0] / 1e6, pick[1] / 1e6, pick[2] / 1e6, pick[3] / 1e6, iv / 1e6, m, moved ? ", moved" : "");
+            memcpy(due, pick, sizeof pick);
+            memcpy(kept, pick, sizeof pick);
+        }
+    }
+    prev_done = done;
+    if (real) prev_real = real;
+}
+
+// (pres_m not held) the time of the present at the head of the queue, for the gate
+static void fg_set_at(uint64_t at) {
+    pthread_mutex_lock(&pres_m);
+    if (presq_n) presq[presq_head].at = at > 1 ? at : 2;
+    pthread_cond_broadcast(&pres_cv);
+    pthread_mutex_unlock(&pres_m);
+}
+
+// Before a present of frame generation's group is made: the generated frame once the GPU has drawn it, the others at
+// their time after it. gated (the present thread): each at its time among the submissions, see above.
+static void present_wait_turn(int kind, uint64_t seq, int pos, int n, bool gated) {
     static uint64_t last_gen;
     static double gen_iv;  // (between generated frames, averaged: the game's frame time)
+    static double due[4];  // (gated) ns after last_gen, by pos
     if (kind == PRES_PLAIN) return;
     VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &g_vk.timeline,
                               .pValues = &seq};
     vkWaitSemaphores(g_vk.dev, &wi, 1000000000ull);  // (drawn; a second at most)
-    uint64_t now = SDL_GetTicksNS();
+    uint64_t now = SDL_GetTicksNS(), at;
     if (kind == PRES_GEN) {
         double dt = last_gen ? (double)(now - last_gen) : 0;
         if (dt > 0 && dt < 1e8) gen_iv = gen_iv > 0 ? gen_iv + (dt - gen_iv) * 0.1 : dt;
         last_gen = now;
-        return;
+        if (!gated) return;
+        fg_plan(seq, now, n, gen_iv, due);
+        at = now + (uint64_t)due[0];
+    } else {
+        if (gen_iv <= 0) { if (gated) fg_set_at(2); return; }
+        at = last_gen + (uint64_t)(gated ? due[pos < 4 ? pos : 3] : gen_iv * pos / (n + 1));
     }
-    uint64_t at = last_gen + (uint64_t)(gen_iv * pos / (n + 1));
-    if (gen_iv > 0 && now < at) SDL_DelayPrecise(at - now);
+    if (gated) {  // (until its time, or the recorder says here: vk_present_submit_gate)
+        pthread_mutex_lock(&pres_m);
+        __typeof__(presq[0]) *h = &presq[presq_head];
+        h->at = at > 1 ? at : 2;
+        pthread_cond_broadcast(&pres_cv);
+        while (!h->go && (now = SDL_GetTicksNS()) + 1500000 < at) pres_timedwait(at - now - 1500000);
+        bool go = h->go;
+        pthread_mutex_unlock(&pres_m);
+        if (go) return;
+        now = SDL_GetTicksNS();
+    }
+    if (now < at) SDL_DelayPrecise(at - now);
 }
-
-static _Atomic int pres_threads;    // present threads running: present_threaded and fg_pacer each make one
-static _Atomic bool pres_stopping;  // (exit) present_thread_stop(): leave the loop
 
 static void *present_thread(void *arg) {
     (void)arg;
@@ -2787,13 +2993,14 @@ static void *present_thread(void *arg) {
         while (!presq_n && !atomic_load_explicit(&pres_stopping, memory_order_acquire)) pthread_cond_wait(&pres_cv, &pres_m);
         if (atomic_load_explicit(&pres_stopping, memory_order_acquire)) {  // (exit) window gone; nothing to present
             presq_head = 0, presq_n = 0;  // (vk_present_idle and present_wait_room wait on these)
+            atomic_store_explicit(&pres_fg_waiting, 0, memory_order_release);
             pthread_cond_broadcast(&pres_cv);
             break;
         }
         __typeof__(presq[0]) q = presq[presq_head];
         pthread_mutex_unlock(&pres_m);
         rec_wait_submitted(q.seq);  // (its semaphore's signal must be submitted first: record.c may not have yet)
-        present_wait_turn(q.kind, q.seq, q.pos, q.n);
+        present_wait_turn(q.kind, q.seq, q.pos, q.n, fg_gate());
         // Handed over once drawn: capture and overlay layers copy the image inside their vkQueuePresentKHR, on this
         // second queue, without waiting for the first one (#293: OBS's Game Capture showed black or broken frames).
         // NVIDIA's windowed present waited for the GPU anyway. SAVAGEWIND_VK_PRESENT_DRAWN=0: not waited for here.
@@ -2809,10 +3016,13 @@ static void *present_thread(void *arg) {
         pthread_mutex_lock(&sc_lock);
         uint64_t tq = SDL_GetTicksNS();
         pthread_mutex_lock(&g_vk_queue_lock);  // (one queue: the recorder submits on it meanwhile)
+        pt_kind = q.kind;
         VkResult r = queue_present(g_vk.present_queue, &pi, q.rid);
+        pt_kind = 0;
         pthread_mutex_unlock(&g_vk_queue_lock);
         tq = SDL_GetTicksNS() - tq;
         pthread_mutex_unlock(&sc_lock);
+        if (q.kind != PRES_PLAIN) atomic_fetch_sub_explicit(&pres_fg_waiting, 1, memory_order_release);
         if (tq > 200000000ull) {  // (#224: a present the driver held on to)
             static int slow;
             if (slow++ < 20) LOG("[vk] present took %llu ms (result %d)\n", (unsigned long long)(tq / 1000000), r);
@@ -3029,7 +3239,7 @@ static bool present_image(uint32_t img, VkSemaphore sem, int kind, uint64_t seq,
         VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &sem,
                                .swapchainCount = 1, .pSwapchains = &g_vk.swapchain, .pImageIndices = &img};
         rec_wait_submitted(seq);  // (as present_thread)
-        present_wait_turn(kind, seq, pos, n);
+        present_wait_turn(kind, seq, pos, n, false);
         pthread_mutex_lock(&sc_lock);  // (Reflex's calls, reflex.c)
         pthread_mutex_lock(&g_vk_queue_lock);
         VkResult r = queue_present(g_vk.queue, &pi, rid);
@@ -3043,7 +3253,18 @@ static bool present_image(uint32_t img, VkSemaphore sem, int kind, uint64_t seq,
     // (exit) the thread has left, or the gate landed since the check above: nothing would consume it
     if (presq_n == PRES_Q || atomic_load_explicit(&pres_stopping, memory_order_acquire) ||
         atomic_load_explicit(&g_closing, memory_order_acquire)) { pthread_mutex_unlock(&pres_m); return true; }
-    presq[(presq_head + presq_n) % PRES_Q] = (__typeof__(presq[0])){g_vk.swapchain, sem, img, kind, pos, n, seq, rid};
+    presq[(presq_head + presq_n) % PRES_Q] = (__typeof__(presq[0])){g_vk.swapchain, sem, img, kind, pos, n, seq, rid, 0, false};
+    if (kind != PRES_PLAIN && fg_gate()) {  // (gated: its time comes from the present thread, present_wait_turn)
+        static int watch;
+        presq[(presq_head + presq_n) % PRES_Q].at = 1;
+        atomic_store_explicit(&fg_last_ns, SDL_GetTicksNS(), memory_order_release);
+        if (!watch++) {
+            atomic_fetch_add_explicit(&pres_threads, 1, memory_order_relaxed);
+            pthread_t t;
+            if (pthread_create(&t, NULL, fg_watch, NULL)) atomic_fetch_sub_explicit(&pres_threads, 1, memory_order_relaxed);
+        }
+    }
+    if (kind != PRES_PLAIN) atomic_fetch_add_explicit(&pres_fg_waiting, 1, memory_order_release);
     presq_n++;
     pthread_cond_broadcast(&pres_cv);
     pthread_mutex_unlock(&pres_m);

@@ -189,9 +189,13 @@ static struct {
 // unsteady while the same pad wired, or TotK Recomp timing it by the PC's clock, was fine. Over each second of
 // readings the sensor's time is compared with the PC's: off by more than a quarter, the readings are timed by the
 // PC's clock instead (its time over the count: one even period each), until a second agrees again.
+// Both clocks are summed over the same readings: those with a usable sensor time. A hole in the stream (a DualSense
+// over a weak Bluetooth link lost its reports for 0.1 to 0.25 s at a time) has no usable sensor time, and its PC time
+// counted all the same: the clock looked 0.69 times the PC's, the readings were timed by the PC's clock, and every
+// one of them made up a share of the holes, so the aim turned too far.
 static struct {
     uint64_t host0, last;  // the window's first reading and the last one (PC's clock, ns)
-    double dev;            // the sensor's time between the window's readings (s)
+    double dev, host_ok;   // the sensor's time and the PC's between the window's readings, those with a usable one (s)
     int n, bad;            // readings since host0; those without a usable sensor time
     bool host;             // timed by the PC's clock now
     double period;         // ... one reading's time (s)
@@ -481,6 +485,9 @@ void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
     snprintf(backend.pad_name, sizeof backend.pad_name, "%s", on && SDL_GetGamepadName(want) ? SDL_GetGamepadName(want) : "");
     backend.acc_time = backend.gyro_time = backend.acc_ts = backend.gyro_ts = 0;
     backend.sample_time = backend.rearm_time = backend.settle_ns = backend.event_gyro_time = backend.event_accel_time = 0, backend.rearm_count = 0;
+    // (its sensors have just been turned on: no re-arm before they could have sent anything. It was re-armed on the
+    // next window loop turn, a second calibration read from the controller as it connected)
+    if (on) backend.rearm_time = plat_now_ns() + PAD_POLL_REARM_NS;
     memset(backend.polled_gyro, 0, sizeof backend.polled_gyro); memset(backend.polled_accel, 0, sizeof backend.polled_accel);
     memset(backend.acc, 0, sizeof backend.acc);  // (no stale gravity from the previous controller)
     if (backend.source == SRC_PAD) select_motion(SRC_NONE);
@@ -686,17 +693,20 @@ static void sensor_accel(const double acc_in[3]) {
 // disagrees with the PC's (ck), one even period of the PC's. host: when it came, by the PC's clock (ns).
 static double clock_dt(double dt, bool dev_ok, uint64_t host) {
     if (!ck.host0 || host < ck.last || host - ck.last > 250000000ull) {  // (the first reading, or after a gap: a new window)
-        ck.host0 = ck.last = host, ck.dev = 0, ck.n = ck.bad = 0;
+        ck.host0 = ck.last = host, ck.dev = ck.host_ok = 0, ck.n = ck.bad = 0;
         return ck.host && dev_ok ? ck.period : dt;
     }
+    double since = (double)(host - ck.last) / 1e9;
     ck.last = host;
     ck.n++;
-    if (dev_ok) ck.dev += dt;
+    if (dev_ok) ck.dev += dt, ck.host_ok += since;
     else ck.bad++;
     double span = (double)(host - ck.host0) / 1e9;
     if (span >= 1 && ck.n >= 30) {
-        if (ck.bad * 10 < ck.n) {  // (a clock that stands still or jumps: those readings are timed already)
-            double ratio = ck.dev / span;
+        // (a clock that stands still or jumps: those readings are timed already. Most of the second in holes: too
+        // little to tell)
+        if (ck.bad * 10 < ck.n && ck.host_ok >= span / 2) {
+            double ratio = ck.dev / ck.host_ok, period = ck.host_ok / (ck.n - ck.bad);
             bool off = ratio < 0.8 || ratio > 1.25;
             if (off != ck.host && hs.notes < 64) {
                 hs.notes++;
@@ -704,12 +714,12 @@ static double clock_dt(double dt, bool dev_ok, uint64_t host) {
                           "(%.1f ms each)\n"
                         : "[motion] the controller's sensor clock agrees with the PC's again (%.2f times): readings timed by "
                           "it (%.1f ms each)\n",
-                    ratio, span / ck.n * 1e3);
+                    ratio, period * 1e3);
             }
             ck.host = off;
-            ck.period = span / ck.n;
+            ck.period = period;
         }
-        ck.host0 = host, ck.dev = 0, ck.n = ck.bad = 0;
+        ck.host0 = host, ck.dev = ck.host_ok = 0, ck.n = ck.bad = 0;
     }
     return ck.host && dev_ok ? ck.period : dt;
 }
@@ -745,10 +755,13 @@ void motion_sensor_event(const SDL_Event *e) {
         }
         backend.acc_time = now, backend.acc_ts = now, backend.event_accel_time = now;
         memcpy(backend.acc, d, sizeof backend.acc);
+        memcpy(backend.polled_accel, d, sizeof backend.polled_accel);  // (what SDL holds now: poll_pad_sensors)
     } else {
         if (backend.gyro_time && fresh_ts == backend.gyro_ts) { pthread_mutex_unlock(&g_lock); return; }
         backend.gyro_time = now, backend.gyro_ts = fresh_ts, backend.event_gyro_time = now;
+        memcpy(backend.polled_gyro, d, sizeof backend.polled_gyro);
     }
+    backend.rearm_count = 0;  // (a reading: the re-arms count again from here)
     if (native_first(now) && g_settings.motion_source != MOTION_SOURCE_DSU && g_settings.motion_source != MOTION_SOURCE_OFF) {
         bool changed = backend.source != SRC_PAD;
         select_motion(SRC_PAD);
@@ -951,24 +964,31 @@ static void poll_pad_sensors(uint64_t now) {
     bool want_accel = !backend.event_accel_time || now - backend.event_accel_time > DSU_TIMEOUT_NS;
     if (!want_gyro && !want_accel) return;
 
+    // SDL keeps a sensor's last reading: new only when it differs from the last one taken, by an event
+    // (motion_sensor_event) or here. (Against the last one polled, a controller whose reports stopped for half a
+    // second - a DualSense on a weak Bluetooth link - gave its last event's reading as a new one: the source came
+    // back at once on a stale reading, went again half a second later, and the motion started over twice each time.)
     float gyro[3], accel[3];
     bool new_gyro = want_gyro && SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, gyro, 3) &&
                     memcmp(gyro, backend.polled_gyro, sizeof gyro) &&
                     isfinite(gyro[0]) && isfinite(gyro[1]) && isfinite(gyro[2]);
-    bool new_accel = want_accel && SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, accel, 3) &&
-                     memcmp(accel, backend.polled_accel, sizeof accel);
+    bool got_accel = want_accel && SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, accel, 3);
+    bool new_accel = got_accel && memcmp(accel, backend.polled_accel, sizeof accel);
     if (new_accel) {
         double an = (double)accel[0]*accel[0] + (double)accel[1]*accel[1] + (double)accel[2]*accel[2];
         new_accel = isfinite(accel[0]) && isfinite(accel[1]) && isfinite(accel[2]) && an >= ACCEL_MIN_SQ && an <= ACCEL_MAX_SQ;
     }
     if (new_gyro) memcpy(backend.polled_gyro, gyro, sizeof gyro);
-    if (want_accel) memcpy(backend.polled_accel, accel, sizeof accel);  // (cache the read, so a rejected sample is not retried)
+    if (got_accel) memcpy(backend.polled_accel, accel, sizeof accel);  // (cache the read, so a rejected sample is not retried)
 
     if (!new_gyro && !new_accel) {
-        // (nothing new: re-arm a pad we own, bounded, only once it has been silent past the stall window)
+        // (nothing new: re-arm a pad we own, bounded, only once it has been silent past the stall window - since its
+        // last reading by either way, or since its sensors were turned on: motion_pads)
         bool ours = backend.pad_why == PAD_IN_USE && !input_pad_sensor_only(pad);
-        if (ours && backend.rearm_count < 3 && now >= backend.rearm_time &&
-            (!backend.sample_time || now - backend.sample_time > PAD_POLL_REARM_NS)) {
+        uint64_t last = backend.sample_time;
+        if (backend.event_gyro_time > last) last = backend.event_gyro_time;
+        if (backend.event_accel_time > last) last = backend.event_accel_time;
+        if (ours && backend.rearm_count < 3 && now >= backend.rearm_time && now > last + PAD_POLL_REARM_NS) {
             uint32_t pad_id = backend.pad_id;
             pthread_mutex_unlock(&g_lock);  // (the toggles are device I/O over USB/Bluetooth: don't hold the lock across them)
             SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, false);
