@@ -2287,6 +2287,12 @@ bool vk_hdr_targets_wanted(void) {  // (hdr.c: the final linear 10-bit image as 
     return hdr_wanted(&white);  // (On, or Automatic while the display is in HDR; otherwise the SDR path is unchanged)
 }
 
+bool vk_fg_alpha_wanted(void) {  // (exec.c fg_before_draw: that image's alpha keeps the HUD's opacity, 10-bit has 2 bits of it)
+    static int est = -1;
+    if (est < 0) est = getenv("SAVAGEWIND_DLSSG_UI_EST") != NULL;  // (A/B: the opacity estimated from the two images)
+    return !est && window && fg_mode() == FG_DLSS;
+}
+
 static void hdr_metadata_send(VkSwapchainKHR sc) {
     if (!g_vk.hdr_metadata || !sc) return;
     PFN_vkSetHdrMetadataEXT set = (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(g_vk.dev, "vkSetHdrMetadataEXT");

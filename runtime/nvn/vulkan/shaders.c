@@ -1874,55 +1874,68 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(location = 0) out vec4 o;\n"
                "void main() { o = texelFetch(t, ivec2(gl_FragCoord.xy), 0); }\n";
     }
-    // Frame generation's HUD (exec.c vk_fg_generate, DLSS's): per pixel, the least opacity k that explains the final
-    // image (f) over the HUD-less one (h) with NVIDIA's blend, final = ui + (1 - k) * hudless, ui premultiplied
-    // (0 <= ui <= k), in each channel as stored; 0 where the two are equal (no HUD), at least one step where they differ
-    if (!strcmp(name, "fg_ui_alpha.frag")) {
-        *stage = STAGE_FRAGMENT;
-        return "#version 450\n"
-               "layout(set = 0, binding = 0) uniform sampler2D f;\n"
-               "layout(set = 0, binding = 1) uniform sampler2D h;\n"
-               "layout(location = 0) out float o;\n"
-               "void main() {\n"
-               "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
-               "  vec3 c = texelFetch(f, p, 0).rgb, u = texelFetch(h, p, 0).rgb;\n"
-               "  vec3 a = max(max((c - u) / max(1.0 - u, 1e-4), (u - c) / max(u, 1e-4)), 0.0);\n"
-               "  float m = clamp(max(a.r, max(a.g, a.b)), 0.0, 1.0);\n"
-               "  o = m > 0.0 ? max(m, 1.0 / 255.0) : 0.0;\n"
-               "}\n";
-    }
-    // The HUD as a layer of its own, once a real frame, from the final image (f) and the HUD-less one (h) as the game
-    // made them (linear with HDR, 1 the HUD's white): a the HUD's least opacity (as fg_ui_alpha.frag; no brightening
-    // bound where the scene is at or over the HUD's white), rgb its light, f - (1 - a) * h (premultiplied, in float as it
-    // can dip under 0)
+    // Frame generation's HUD (exec.c vk_fg_generate, DLSS's), as a layer of its own, once a real frame, from the final
+    // image (f), the HUD-less one (h) and the image the game drew the HUD into (t), all in linear (pc.a.x: f and h hold
+    // sRGB). a: the HUD's opacity, 1 - what t's alpha says is left of the scene (pc.a.y: it has it, exec.c
+    // fg_before_draw); where t says nothing, the least that explains f over h (no brightening bound where the scene is
+    // at or over the HUD's white). rgb: the HUD's light, f - (1 - a) * h (premultiplied, in float as it can dip under 0)
     if (!strcmp(name, "fg_ui_layer.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
                "layout(set = 0, binding = 0) uniform sampler2D f;\n"
                "layout(set = 0, binding = 1) uniform sampler2D h;\n"
+               "layout(set = 0, binding = 2) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
                "layout(location = 0) out vec4 o;\n"
+               "vec3 dec(vec3 v) { return mix(v / 12.92, pow((v + 0.055) / 1.055, vec3(2.4)), step(0.04045, v)); }\n"
                "void main() {\n"
                "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
                "  vec3 c = texelFetch(f, p, 0).rgb, u = texelFetch(h, p, 0).rgb;\n"
+               "  if (c == u) { o = vec4(0.0); return; }\n"
+               "  if (pc.a.x > 0.5) c = dec(c), u = dec(u);\n"
                "  vec3 up = mix((c - u) / max(1.0 - u, 1e-4), vec3(0.0), step(1.0, u));\n"
                "  vec3 a = max(max(up, (u - c) / max(u, 1e-4)), 0.0);\n"
                "  float k = clamp(max(a.r, max(a.g, a.b)), 0.0, 1.0);\n"
+               "  float left = pc.a.y > 0.5 ? texelFetch(t, p, 0).a : 1.0;\n"
+               "  if (left < 1.0) k = clamp(1.0 - left, 0.0, 1.0);\n"
                "  o = vec4(c - (1.0 - k) * u, k);\n"
                "}\n";
     }
-    // The HUD put back over a frame made without it (g), from its layer (l): g * (1 - k) + the HUD's light;
-    // g where there is no HUD, the final image under opaque HUD (no upper clamp: HDR's float frames go over 1)
+    // Its opacity alone, for NGX (DLSSG.UIAlpha), from the layer (l): at least one step where there is HUD; pc.a.x:
+    // left to right (Mirrored world: NGX gets the images flipped back)
+    if (!strcmp(name, "fg_ui_alpha.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D l;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
+               "layout(location = 0) out float o;\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+               "  if (pc.a.x > 0.5) p.x = textureSize(l, 0).x - 1 - p.x;\n"
+               "  float k = texelFetch(l, p, 0).a;\n"
+               "  o = k > 0.0 ? max(k, 1.0 / 255.0) : 0.0;\n"
+               "}\n";
+    }
+    // The HUD put back over a frame made without it (g), from its layer (l): g * (1 - k) + the HUD's light, in linear
+    // (pc.a.x: g holds sRGB, and so does the result); g as it is where there is no HUD, the final image under opaque HUD
+    // (no upper clamp: HDR's float frames go over 1)
     if (!strcmp(name, "fg_ui_over.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
                "layout(set = 0, binding = 0) uniform sampler2D g;\n"
                "layout(set = 0, binding = 1) uniform sampler2D l;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
                "layout(location = 0) out vec4 o;\n"
+               "vec3 dec(vec3 v) { return mix(v / 12.92, pow((v + 0.055) / 1.055, vec3(2.4)), step(0.04045, v)); }\n"
+               "vec3 enc(vec3 v) { return mix(v * 12.92, 1.055 * pow(v, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, v)); }\n"
                "void main() {\n"
                "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
-               "  vec4 gen = texelFetch(g, p, 0);\n"
+               "  o = texelFetch(g, p, 0);\n"
                "  vec4 ui = texelFetch(l, p, 0);\n"
-               "  o = vec4(max(gen.rgb * (1.0 - ui.a) + ui.rgb, 0.0), gen.a);\n"
+               "  if (ui == vec4(0.0)) return;\n"
+               "  bool s = pc.a.x > 0.5;\n"
+               "  vec3 v = max((s ? dec(o.rgb) : o.rgb) * (1.0 - ui.a) + ui.rgb, 0.0);\n"
+               "  o.rgb = s ? enc(v) : v;\n"
                "}\n";
     }
     if (!strcmp(name, "gtao.frag")) {

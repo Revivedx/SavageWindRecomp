@@ -683,7 +683,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     // are effects/copies and stay as they are.)
     bool hdr_scene = b->rs_group == RS_SCENE && t->width >= 1600 && t->height >= 900;
     if (!depthfmt && (b->rs_group == RS_OUT || hdr_scene) && vf == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
-        vk_hdr_targets_wanted()) {
+        (vk_hdr_targets_wanted() || (b->rs_group == RS_OUT && vk_fg_alpha_wanted()))) {
         VkFormat hf = VK_FORMAT_R16G16B16A16_SFLOAT;
         if (format_supports(hf, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
                                     VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {

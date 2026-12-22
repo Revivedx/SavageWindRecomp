@@ -2152,19 +2152,22 @@ near / far and vertical field of view. Savage Wind's are OpenGL's (column vector
 
 **The HUD.** Frame generation doesn't get it: NGX gets the HUD-less copy as its frame as well as the HUD-less one, and
 the HUD is put back over each frame it makes (`shaders.c` `fg_ui_layer.frag`, `fg_ui_over.frag`): made x (1 - alpha) + (final - (1 -
-alpha) x HUD-less), alpha the HUD's least opacity (`fg_ui_layer.frag`: the least that explains the final image over
-the HUD-less one with NVIDIA's blend, final = UI + (1 - alpha) x HUD-less), both as the game made them (linear with
-HDR, 1 the HUD's white), over the frames made back in that form. Where there is no HUD that is NGX's frame,
+alpha) x HUD-less), both in linear, as the game blends its HUD. alpha is the HUD's own: after the HUD-less copy the alpha of the image the
+game draws its HUD into is set to 1 (`exec.c` `fg_before_draw`), and each HUD draw multiplies it by 1 - its own alpha, so
+it ends as how much of the scene still shows. That needs an RGBA16F image: HDR's already is; without HDR it is made one
+when DLSS Frame Generation is chosen as the image is made. Without it (chosen later, `SAVAGEWIND_DLSSG_UI_EST=1`) or where
+the HUD's draws leave no alpha, the least opacity that explains the final image over the HUD-less one. Where there is no HUD that is NGX's frame,
 under opaque HUD the final image. The HUD on the frames made is the newer real frame's, at the game's frame rate.
 Handed to NGX instead (`DLSSG.UIAlpha`, as NVIDIA's guide asks), the opacity left blocks with straight edges around
 the soft dark shadows of the button prompts, and a mask (1 wherever the two images differ, as FSR 3 does) smeared the
 scene under them. With NGX's HUD recomposition as well (asked for when the feature is made) there were no blocks, but
-the letters took on colour from behind them, strongly with HDR; the opacity handed over is an estimate, the least that
-fits.
+the letters took on colour from behind them, strongly with HDR (measured with an estimated opacity).
 
 **Tests.** `SAVAGEWIND_DLSSG_MTX=col` hands the matrices over untransposed, `SAVAGEWIND_DLSSG_MVSIGN=<x>,<y>` multiplies the vectors' signs, `SAVAGEWIND_DLSSG_MV_TEST=1` clears the
 vectors and says the camera's motion isn't in them (NGX then takes it from depth and the matrices alone). `SAVAGEWIND_DLSSG_UI_IN=1` hands NGX the final image and the HUD's opacity instead (`SAVAGEWIND_DLSSG_NO_UI_ALPHA=1`
 with it: no opacity; `SAVAGEWIND_DLSSG_UI_RECOMP=1`: NGX's HUD recomposition on).
+`SAVAGEWIND_DLSSG_UI_EST=1` estimates the HUD's opacity from the two images instead of taking it from the HUD's draws. With
+`SAVAGEWIND_DLSSG_UI_IN=1`, `SAVAGEWIND_FG_INPUTS_AT` also writes the opacity handed over, `build/frames/fg_ui_alpha.png`.
 `SAVAGEWIND_DLSSG_OBJSEP=<n>` hands NGX another least linear depth between two surfaces than its default, 40.
 `SAVAGEWIND_DLSS_NGX_LOG=<1|2>` puts
 NGX's own log in this one (`[ngx]` lines, 2 verbose), and `SAVAGEWIND_FG_HUD_DRAWS=<n>` (counted as
