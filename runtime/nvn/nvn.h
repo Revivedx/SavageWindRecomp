@@ -187,6 +187,9 @@ void backend_debug_copies_at(uint64_t addr);  // (debugging) log the recent text
 // The n ranges (address, size) of a bind command, copied to the bindings; one outside the game's memory is left unbound (cmdbuf.c)
 void nvn_bind_ranges(void *to, const void *from, uint64_t n, const char *what, uint64_t stage, uint64_t first);
 void nvn_debug_textures_at(uint64_t addr);    // (objects.c, debugging) log the textures whose storage holds addr
+// (objects.c) Link's position when the game submitted the command list being run (false: none), for the renderer's
+// Link box (vulkan/exec.c fg_draw): the frame's own, where PlayerInfo may already hold the next frame's
+bool nvn_exec_link(float pos[3]);
 
 // A host-only balanced UI scope. kind0 pops the executing scope; no guest command-memory cost.
 bool nvn_ui_scope(uint64_t commands, unsigned kind);

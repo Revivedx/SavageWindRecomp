@@ -1970,14 +1970,17 @@ memory are 64-byte aligned (they were 4: clang's aligned SSE stores faulted).
   in the wind, water, particles) gets the vector of a still object at its place, and the interpolation's optical flow
   has to find the rest. Link gets his own: the camera orbits him, so on screen he stays where he is while the camera's
   vectors took him along with the world behind him, and players saw a smear around him whenever the camera turned
-  sideways onto him (not from behind). His position (uking::act::PlayerInfo +0x88, read with the camera's buffer)
-  gives a box around him, his feet + 0.1 to 1.9 m and 0.7 m to each side, projected to the screen and to a depth
-  range; the pixels inside both (him, and a strip of ground at his feet) take the motion of his centre on screen
-  between the two frames. His limbs and what he holds are still the optical flow's. `SAVAGEWIND_FG_MV_DEBUG=1` paints
-  the box (red) and the pixels taken as him (yellow) into the motion vectors (dump them with
-  `SAVAGEWIND_FG_INPUTS_AT=<n>`); `SAVAGEWIND_FG_NO_LINK=1` leaves him out. That is the default again.
-  `SAVAGEWIND_FG_OBJECT_VECTORS=1` makes the per-object motion vectors too (`mvec.c`, from PR #194: every scene draw
-  matched with the previous frame's and run again on its inputs, jitter taken out), and frame generation takes them
+  sideways onto him (not from behind). His position (uking::act::PlayerInfo +0x88, taken when the game submits the
+  frame's command list, `objects.c` `nvn_exec_link`: read while the list was translated, it was mostly the next
+  frame's, as the game moves him once the render thread has presented, and the box moved by 0 or two steps, Link
+  stepping forward and back in the generated frames) gives a box around him, his feet + 0.1 to 1.9 m and 0.7 m to
+  each side, projected to the screen and to a depth range; the pixels inside both (him, and a strip of ground at his
+  feet) take the motion of his centre on screen between the two frames. His limbs and what he holds are still the
+  optical flow's. `SAVAGEWIND_FG_MV_DEBUG=1` paints the box (red) and the pixels taken as him (yellow) into the motion
+  vectors (dump them with `SAVAGEWIND_FG_INPUTS_AT=<n>`); `SAVAGEWIND_FG_NO_LINK=1` leaves him out. That is the
+  default again. `SAVAGEWIND_FG_OBJECT_VECTORS=1` makes the per-object motion vectors too (`mvec.c`, from PR #194:
+  every scene draw matched with the previous frame's and run again on its inputs, jitter taken out), and frame
+  generation takes them
   when they are this frame's and at the depth's size (their .xy are clip-space NDC differences: FSR's motion vector
   scale (-w / 2, h / 2), as for the FSR 3 upscaler). Link running, enemies and animals then interpolate without the
   double image, but on grass and trees some draws match the wrong draw of the previous frame and get motion they

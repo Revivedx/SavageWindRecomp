@@ -1,5 +1,6 @@
 // A small Horizon kernel: handles, threads, synchronization, memory, and the SVC dispatcher.
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -190,8 +191,22 @@ static void core_wake(Core *k, bool all) {
     if (!all && next && next->core_cv_own) kcond_signal(&next->core_cv);
 }
 
+// Where the game's threads spend a frame, for the log's [perf] and [hitch] lines (kernel_frame_split): each thread's
+// waits for its core, and for the thread that presents (kernel_frame_thread) how long it waited for its core and how
+// late its frame rate's waits ended. With each thread's exact processor time they tell a frame the game's code made
+// slow from one where its threads were kept waiting, by this scheduler or by the system (#1803: 7 ms a frame and
+// 40-90 ms hitches that nothing in the log accounted for). The clock is read only by a thread that has to wait.
+static _Atomic uint64_t g_pt_core_wait_ns, g_pt_sleep_late_ns, g_pt_sleep_late_max_ns;
+static KThread *_Atomic g_frame_thread;
+#define IS_PT(t) ((t) == atomic_load_explicit(&g_frame_thread, memory_order_relaxed))
+#define NS_ADD(v, x) atomic_fetch_add_explicit(&(v), (x), memory_order_relaxed)
+
+static void core_acquire_(KThread *t);
 static void core_acquire(KThread *t) {
     if (!t || !cores_on() || t->core_held >= 0 || t->off_cores) return;
+    core_acquire_(t);
+}
+static void core_acquire_(KThread *t) {
     static int one_core = -1;  // (debug) SAVAGEWIND_ONE_CORE=1: every thread on core 0, one guest thread at a time
     if (one_core < 0) one_core = getenv("SAVAGEWIND_ONE_CORE") != NULL;
     int idx = one_core ? 0 : t->core & 3;
@@ -210,6 +225,7 @@ static void core_acquire(KThread *t) {
     if (listed) k->waiting[k->nwaiting++] = t;
     core_best_update(k);
     t->core_waiting = idx;
+    uint64_t w0 = k->owner || !core_next(k, t) ? plat_now_ns() : 0;  // (only a thread that has to wait reads the clock)
     while ((k->owner || !core_next(k, t)) && !g_rt_unwind) {
         if (one && listed) {
             t->core_cv_own = true;
@@ -223,6 +239,11 @@ static void core_acquire(KThread *t) {
         one = OPT_ON(CORE_WAKE_ONE);
     }
     t->core_waiting = -1;
+    if (w0) {
+        uint64_t dt = plat_now_ns() - w0;
+        __atomic_fetch_add(&t->core_wait_ns, dt, __ATOMIC_RELAXED);
+        if (IS_PT(t)) NS_ADD(g_pt_core_wait_ns, dt);
+    }
     for (int i = 0; i < k->nwaiting; i++)
         if (k->waiting[i] == t) { k->waiting[i] = k->waiting[--k->nwaiting]; break; }
     if (!k->owner) k->owner = t;  // (during a reboot the core may stay with another thread: run anyway)
@@ -259,6 +280,11 @@ void kernel_sleep_until_ns(uint64_t t) {
     core_release(me);
     for (uint64_t now; !g_rt_unwind && (now = plat_now_ns()) < t;)
         plat_sleep_until_ns(t - now < 50000000 ? t : now + 50000000);
+    if (me && IS_PT(me)) {
+        uint64_t now = plat_now_ns(), late = now > t ? now - t : 0;
+        NS_ADD(g_pt_sleep_late_ns, late);
+        if (late > atomic_load_explicit(&g_pt_sleep_late_max_ns, memory_order_relaxed)) atomic_store(&g_pt_sleep_late_max_ns, late);
+    }
     core_acquire(me);
 }
 
@@ -272,6 +298,53 @@ void kernel_host_work_begin(void) {
 }
 void kernel_host_work_end(void) {
     if (--host_work_depth == 0) core_acquire(t_cur);
+}
+
+// The calling thread presents the game's frames (nvn/objects.c present_pace, at each present)
+void kernel_frame_thread(void) {
+    if (t_cur && !IS_PT(t_cur)) atomic_store(&g_frame_thread, t_cur);
+}
+
+// "processor time 9.10 ms (the busiest: thread 1c 5.20 and 0.31 waiting for its core, ...), 1.42 waiting for cores;
+// the presenting thread 0.00 waiting for its core, its frame rate's waits 0.17 late (2.1 at most)": per frame, since the
+// caller's last call (st). A thread made since then counts whole; one under a handle an older thread had is left out once.
+void kernel_frame_split(KFrameSplit *st, double frames, char *out, size_t size) {
+    static KFrameSplit now;  // (callers: the present, one thread)
+    uint64_t dc[160], dw[160], cpu_all = 0, wait_all = 0;
+    now.n = 0;
+    klock();
+    for (KThread *t = g_threads; t && now.n < 160; t = t->anext)
+        if (t->started && !t->finished) {
+            now.handle[now.n] = t->handle, now.cpu[now.n] = plat_thread_cpu_ns(t->host);
+            now.wait[now.n++] = __atomic_load_n(&t->core_wait_ns, __ATOMIC_RELAXED);
+        }
+    kunlock();
+    now.pres[0] = atomic_load_explicit(&g_pt_core_wait_ns, memory_order_relaxed);
+    now.pres[1] = atomic_load_explicit(&g_pt_sleep_late_ns, memory_order_relaxed);
+    now.pres[2] = atomic_exchange(&g_pt_sleep_late_max_ns, 0);
+    int top[3] = {-1, -1, -1};
+    for (int i = 0; i < now.n; i++) {
+        uint64_t c0 = 0, w0 = 0;
+        for (int j = 0; j < st->n; j++)
+            if (st->handle[j] == now.handle[i]) { c0 = st->cpu[j], w0 = st->wait[j]; break; }
+        bool same = now.cpu[i] >= c0 && now.wait[i] >= w0;  // (false: a new thread under an old thread's handle)
+        dc[i] = same ? now.cpu[i] - c0 : 0;
+        dw[i] = same ? now.wait[i] - w0 : 0;
+        cpu_all += dc[i], wait_all += dw[i];
+        for (int k = 0, at = i; k < 3; k++)
+            if (top[k] < 0 || dc[at] > dc[top[k]]) { int o = top[k]; top[k] = at; if ((at = o) < 0) break; }
+    }
+    if (frames < 1) frames = 1;
+    double per = 1e6 * frames;
+    int n = snprintf(out, size, "processor time %.2f ms (the busiest:", (double)cpu_all / per);
+    for (int k = 0; k < 3 && top[k] >= 0 && n > 0 && (size_t)n < size; k++)
+        n += snprintf(out + n, size - (size_t)n, "%s thread %x %.2f and %.2f waiting for its core", k ? "," : "",
+                      now.handle[top[k]], (double)dc[top[k]] / per, (double)dw[top[k]] / per);
+    if (n > 0 && (size_t)n < size)
+        snprintf(out + n, size - (size_t)n, "), %.2f waiting for cores; the presenting thread %.2f waiting for its core, its "
+                 "frame rate's waits %.2f late (%.1f at most)", (double)wait_all / per,
+                 (double)(now.pres[0] - st->pres[0]) / per, (double)(now.pres[1] - st->pres[1]) / per, (double)now.pres[2] / 1e6);
+    *st = now;
 }
 
 // At a syscall: give the core to a better thread waiting for it, if there is one.
