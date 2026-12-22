@@ -2162,7 +2162,9 @@ images differ, as FSR 3 does) smeared the scene under them.
 
 **Tests.** `SAVAGEWIND_DLSSG_MTX=col` hands the matrices over untransposed, `SAVAGEWIND_DLSSG_MVSIGN=<x>,<y>` multiplies the vectors' signs, `SAVAGEWIND_DLSSG_MV_TEST=1` clears the
 vectors and says the camera's motion isn't in them (NGX then takes it from depth and the matrices alone). `SAVAGEWIND_DLSSG_UI_IN=1` hands NGX the final image and the HUD's opacity instead (`SAVAGEWIND_DLSSG_NO_UI_ALPHA=1`
-with it: no opacity; `SAVAGEWIND_DLSSG_UI_RECOMP=1`: NGX's HUD recomposition on). `SAVAGEWIND_DLSS_NGX_LOG=<1|2>` puts
+with it: no opacity; `SAVAGEWIND_DLSSG_UI_RECOMP=1`: NGX's HUD recomposition on).
+`SAVAGEWIND_DLSSG_OBJSEP=<n>` hands NGX another least linear depth between two surfaces than its default, 40.
+`SAVAGEWIND_DLSS_NGX_LOG=<1|2>` puts
 NGX's own log in this one (`[ngx]` lines, 2 verbose), and `SAVAGEWIND_FG_HUD_DRAWS=<n>` (counted as
 `SAVAGEWIND_FG_SHOT_AT`) lists one frame's HUD draws with their blend.
 `SAVAGEWIND_FG_SHOT_AT` and `SAVAGEWIND_GPUPROF_AT` ("frame generation: DLSS") as for FSR 3.

@@ -944,8 +944,7 @@ static const char *const k_fg_zero_u[] = {
     "DLSSG.OutputRealSubrectHeight"};
 static const char *const k_fg_zero_f[] = {
     "DLSSG.JitterOffsetX", "DLSSG.JitterOffsetY", "DLSSG.CameraPinholeOffsetX", "DLSSG.CameraPinholeOffsetY",
-    "DLSSG.BidirectionalDistortionFieldLowPrecision.Bias", "DLSSG.BidirectionalDistortionFieldLowPrecision.Scale",
-    "DLSSG.MinRelativeLinearDepthObjectSeparation"};
+    "DLSSG.BidirectionalDistortionFieldLowPrecision.Bias", "DLSSG.BidirectionalDistortionFieldLowPrecision.Scale"};
 static const char *const k_fg_null[] = {"DLSSG.UI", "DLSSG.UIAlpha", "DLSSG.BidirectionalDistortionField",
                                         "DLSSG.OutputReal", "DLSSG.OutputDisableInterpolation"};
 
@@ -1022,6 +1021,17 @@ static void dlssg_run(void *arg) {
     p_setu(p, "DLSSG.UserInterfaceRecompositionEnabled", j->has_ui_alpha && recomp);
     p_setu(p, "DLSSG.ColorBuffersHDR", j->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);  // (HDR: PQ, exec.c vk_fg_generate)
     for (size_t i = 0; i < sizeof k_fg_zero_f / sizeof *k_fg_zero_f; i++) p_setf(p, k_fg_zero_f[i], 0);
+    // The least linear depth (1 / (1 - depth)) between two surfaces: 40 is NGX's default, right for most games by
+    // NVIDIA's guide. (testing) SAVAGEWIND_DLSSG_OBJSEP=<n>: another, 0 or more
+    static float objsep = -1;
+    if (objsep < 0) {
+        objsep = 40;
+        if (getenv("SAVAGEWIND_DLSSG_OBJSEP")) {
+            objsep = fmaxf((float)atof(getenv("SAVAGEWIND_DLSSG_OBJSEP")), 0);
+            LOG("[dlss] frame generation: object separation %g\n", objsep);
+        }
+    }
+    p_setf(p, "DLSSG.MinRelativeLinearDepthObjectSeparation", objsep);
     p_setp(p, "DLSSG.CameraViewToClip", j->view_to_clip);
     p_setp(p, "DLSSG.ClipToCameraView", j->clip_to_view);
     p_setp(p, "DLSSG.ClipToLensClip", j->to_lens);
