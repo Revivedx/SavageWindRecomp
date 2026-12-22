@@ -2157,8 +2157,10 @@ the HUD-less one with NVIDIA's blend, final = UI + (1 - alpha) x HUD-less), both
 HDR, 1 the HUD's white), over the frames made back in that form. Where there is no HUD that is NGX's frame,
 under opaque HUD the final image. The HUD on the frames made is the newer real frame's, at the game's frame rate.
 Handed to NGX instead (`DLSSG.UIAlpha`, as NVIDIA's guide asks), the opacity left blocks with straight edges around
-the soft dark shadows of the button prompts, with or without NGX's HUD recomposition, and a mask (1 wherever the two
-images differ, as FSR 3 does) smeared the scene under them.
+the soft dark shadows of the button prompts, and a mask (1 wherever the two images differ, as FSR 3 does) smeared the
+scene under them. With NGX's HUD recomposition as well (asked for when the feature is made) there were no blocks, but
+the letters took on colour from behind them, strongly with HDR; the opacity handed over is an estimate, the least that
+fits.
 
 **Tests.** `SAVAGEWIND_DLSSG_MTX=col` hands the matrices over untransposed, `SAVAGEWIND_DLSSG_MVSIGN=<x>,<y>` multiplies the vectors' signs, `SAVAGEWIND_DLSSG_MV_TEST=1` clears the
 vectors and says the camera's motion isn't in them (NGX then takes it from depth and the matrices alone). `SAVAGEWIND_DLSSG_UI_IN=1` hands NGX the final image and the HUD's opacity instead (`SAVAGEWIND_DLSSG_NO_UI_ALPHA=1`

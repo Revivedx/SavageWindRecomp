@@ -867,6 +867,7 @@ static NgxHandle *g_fg;        // (the recorder's; let go on the queue thread wi
 static NgxParam *g_fg_params;  // (its own map: NGX's maps keep what was set)
 static uint32_t g_fg_w, g_fg_h, g_fg_rw, g_fg_rh;  // (queue thread) what the feature is made for
 static VkFormat g_fg_format;
+static bool g_fg_recomp;       // (queue thread) made with NGX's HUD recomposition
 static _Atomic int g_fg_failed;  // (from a job, known to the queue thread a frame late) 1: an evaluation, 2: making it
 
 bool vk_dlssg_available(void) { return g_fg_available; }
@@ -956,7 +957,7 @@ typedef struct {
     NgxResourceVK ui_alpha;  // (has_ui_alpha: DLSSG.UIAlpha)
     VkImage motion_image;  // (SAVAGEWIND_DLSSG_MV_TEST: cleared first)
     int count;
-    bool make, reset, camera_motion, has_ui_alpha;
+    bool make, reset, camera_motion, has_ui_alpha, recomp;
     uint32_t w, h, rw, rh;
     VkFormat format;
     float clip_to_prev[4][4], prev_to_clip[4][4], view_to_clip[4][4], clip_to_view[4][4], to_lens[4][4];
@@ -989,9 +990,11 @@ static void dlssg_run(void *arg) {
         p_setu(p, "DLSSG.BackbufferFormat", (unsigned)j->format);
         p_setu(p, "DLSSG.Width", j->w);  // (the generic width / height alone are deprecated for it)
         p_setu(p, "DLSSG.Height", j->h);
+        // (read when the feature is made, not at the evaluations: NVIDIA's nvsdk_ngx_defs_dlssg.h)
+        p_setu(p, "DLSSG.UserInterfaceRecompositionEnabled", j->recomp);
         NgxResult r = N.create(j->cb, NGX_FEATURE_FRAMEGENERATION, p, &g_fg);
-        LOG("[dlss] frame generation %ux%u (depth and motion %ux%u), format %d: %s\n", j->w, j->h, j->rw, j->rh,
-            j->format, result_name(r));
+        LOG("[dlss] frame generation %ux%u (depth and motion %ux%u), format %d%s: %s\n", j->w, j->h, j->rw, j->rh,
+            j->format, j->recomp ? ", HUD recomposition" : "", result_name(r));
         if (!NGX_OK(r)) {
             g_fg = NULL;
             atomic_store(&g_fg_failed, 2);  // (FSR 3 from then on: vk_dlssg_dispatch, device.c fg_wanted)
@@ -1015,10 +1018,6 @@ static void dlssg_run(void *arg) {
     for (size_t i = 0; i < sizeof k_fg_null / sizeof *k_fg_null; i++) p_setp(p, k_fg_null[i], NULL);
     if (j->has_ui_alpha) p_setp(p, "DLSSG.UIAlpha", &j->ui_alpha);  // (set to NULL just above when there is none)
     for (size_t i = 0; i < sizeof k_fg_zero_u / sizeof *k_fg_zero_u; i++) p_setu(p, k_fg_zero_u[i], 0);
-    // The HUD interpolated apart from the scene and put back over it (SAVAGEWIND_DLSSG_UI_RECOMP=1; with DLSSG.UIAlpha)
-    static int recomp = -1;
-    if (recomp < 0) recomp = getenv("SAVAGEWIND_DLSSG_UI_RECOMP") != NULL;
-    p_setu(p, "DLSSG.UserInterfaceRecompositionEnabled", j->has_ui_alpha && recomp);
     p_setu(p, "DLSSG.ColorBuffersHDR", j->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);  // (HDR: PQ, exec.c vk_fg_generate)
     for (size_t i = 0; i < sizeof k_fg_zero_f / sizeof *k_fg_zero_f; i++) p_setf(p, k_fg_zero_f[i], 0);
     // The least linear depth (1 / (1 - depth)) between two surfaces: 40 is NGX's default, right for most games by
@@ -1081,11 +1080,15 @@ bool vk_dlssg_dispatch(VkCommandBuffer cb, const DlssgFrame *f) {
         return false;
     }
     uint32_t w = f->color->width, h = f->color->height, rw = f->depth->width, rh = f->depth->height;
+    // The HUD interpolated apart from the scene and put back over it (SAVAGEWIND_DLSSG_UI_RECOMP=1; with DLSSG.UIAlpha)
+    static int recomp_on = -1;
+    if (recomp_on < 0) recomp_on = getenv("SAVAGEWIND_DLSSG_UI_RECOMP") != NULL;
+    bool recomp = recomp_on && f->ui_alpha;
     bool make = false;
-    if (g_fg_w != w || g_fg_h != h || g_fg_rw != rw || g_fg_rh != rh || g_fg_format != f->view_format) {
+    if (g_fg_w != w || g_fg_h != h || g_fg_rw != rw || g_fg_rh != rh || g_fg_format != f->view_format || g_fg_recomp != recomp) {
         if (g_fg_w) vk_wait_idle_for_contexts();  // (frames in flight still use it; the recorder drained)
         vk_dlssg_release();
-        g_fg_w = w, g_fg_h = h, g_fg_rw = rw, g_fg_rh = rh, g_fg_format = f->view_format;
+        g_fg_w = w, g_fg_h = h, g_fg_rw = rw, g_fg_rh = rh, g_fg_format = f->view_format, g_fg_recomp = recomp;
         make = true;
     }
 
@@ -1101,6 +1104,7 @@ bool vk_dlssg_dispatch(VkCommandBuffer cb, const DlssgFrame *f) {
     DlssgJob *j = &jobs[nj++ & 7];
     memset(j, 0, sizeof *j);
     j->cb = cb, j->make = make, j->w = w, j->h = h, j->rw = rw, j->rh = rh, j->format = f->view_format;
+    j->recomp = recomp;
     mul4(s, f->prev_vp, t), mul4(t, vpi, t2), mul4(t2, si, t), to_ngx(t, j->clip_to_prev);
     mul4(s, f->vp, t), mul4(t, pvpi, t2), mul4(t2, si, t), to_ngx(t, j->prev_to_clip);
     mul4(s, f->proj, t), to_ngx(t, j->view_to_clip);
