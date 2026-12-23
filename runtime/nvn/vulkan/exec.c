@@ -7563,6 +7563,26 @@ static void cs_make(CsBuild *c) {
     pthread_mutex_unlock(&warm_lock);
 }
 
+static CsBuild *cs_ready(const ShaderInfo *si, const uint32_t local[3]) {
+    pthread_mutex_lock(&warm_lock);
+    CsBuild *c = cs_builds;
+    while (c && !(c->si == si && !memcmp(c->local, local, sizeof c->local))) c = c->next;
+    CsBuild *ready = c && atomic_load(&c->state) >= 2 ? c : NULL;
+    pthread_mutex_unlock(&warm_lock);
+    return ready;
+}
+
+static void cs_fill(CsProg *cp, CsBuild *c) {
+    cp->p.nbinds = c->nbinds;
+    memcpy(cp->p.binds, c->binds, sizeof c->binds[0] * (size_t)c->nbinds);
+    prog_index_sets(&cp->p);
+    stage_reuse_plan(&cp->p);
+    cp->p.set_layout[0] = c->set_layout;
+    cp->p.layout = c->layout;
+    cp->pipe = c->pipe;
+    atomic_store(&cp->p.state, atomic_load(&c->state) == 2 ? 1 : 2);
+}
+
 static void build_compute(void *arg) {
     CsProg *cp = arg;
     uint64_t pt0 = SDL_GetTicksNS();
@@ -7577,14 +7597,7 @@ static void build_compute(void *arg) {
     } else {
         atomic_fetch_add(&stat_warm, 1);
     }
-    cp->p.nbinds = c->nbinds;
-    memcpy(cp->p.binds, c->binds, sizeof c->binds[0] * (size_t)c->nbinds);
-    prog_index_sets(&cp->p);
-    stage_reuse_plan(&cp->p);
-    cp->p.set_layout[0] = c->set_layout;
-    cp->p.layout = c->layout;
-    cp->pipe = c->pipe;
-    atomic_store(&cp->p.state, atomic_load(&c->state) == 2 ? 1 : 2);
+    cs_fill(cp, c);
 }
 
 // Compute programs by code address, in a table that grows. It had 256 places: the game's shaders come back at other
@@ -7639,7 +7652,13 @@ static CsProg *compute_program(NvnProgram *np) {
     }
     save_glsl(cp->si->msl, ss->code_addr, "cs");
     cp->si = load_glsl(cp->si, ss->code_addr, "cs"); cp->p.vi = cp->si;
-    run_job(build_compute, cp);
+    CsBuild *ready = sync_shaders() ? NULL : cs_ready(cp->si, cp->local);
+    if (ready) {
+        cs_fill(cp, ready);
+        atomic_fetch_add(&stat_warm, 1);
+    } else {
+        run_job(build_compute, cp);
+    }
     return cp;
 }
 
