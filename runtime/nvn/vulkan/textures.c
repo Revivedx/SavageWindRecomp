@@ -233,7 +233,17 @@ static bool wants_stencil(const NvnTexture *t) {
     if (at != renderer_present_count()) at = renderer_present_count(), on = g_settings.outline_enemies || g_settings.outline_items;
     return on && (t->format == 0x33 || t->format == 0x34) && t->samples <= 1 && t->target == 1;
 }
+// DLSS Frame Generation wants the HUD's opacity in the final image's alpha (vk_fg_alpha_wanted): asked once a frame, so
+// the image isn't made again halfway through one.
+static bool fg_alpha_now(void) {
+    static uint64_t at = ~0ull;
+    static bool want;
+    if (at != renderer_present_count()) at = renderer_present_count(), want = vk_fg_alpha_wanted();
+    return want;
+}
 static bool rs_stale(const NvnTexture *t, const TexBackend *b) {
+    // (chosen in play: the final image was made 10-bit, with no room for it)
+    if (b->rs_group == RS_OUT && b->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && !b->fg_alpha && fg_alpha_now()) return true;
     return (b->rs_group && (b->sx != rs_want(b, 0) || b->sy != rs_want(b, 1))) || b->add_stencil != wants_stencil(t);
 }
 
@@ -683,7 +693,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     // are effects/copies and stay as they are.)
     bool hdr_scene = b->rs_group == RS_SCENE && t->width >= 1600 && t->height >= 900;
     if (!depthfmt && (b->rs_group == RS_OUT || hdr_scene) && vf == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
-        (vk_hdr_targets_wanted() || (b->rs_group == RS_OUT && vk_fg_alpha_wanted()))) {
+        (vk_hdr_targets_wanted() || (b->rs_group == RS_OUT && fg_alpha_now()))) {
         VkFormat hf = VK_FORMAT_R16G16B16A16_SFLOAT;
         if (format_supports(hf, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
                                     VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
@@ -836,6 +846,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     b->format = vf;
     texmem_note(t, b, depthfmt);
     b->hdr_upgraded = hdr_up;
+    b->fg_alpha = fg_alpha_now();
     b->width = tw; b->height = th; b->depth = depth; b->layers = layers; b->levels = levels; b->samples = samples;
     b->aspect = depthfmt ? aspect_of(b->add_stencil ? 0x35 : t->format) : VK_IMAGE_ASPECT_COLOR_BIT;
     b->base_type = type == VK_IMAGE_TYPE_1D ? (layers > 1 ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D)
@@ -1291,7 +1302,7 @@ static TexBackend *tex_backend(NvnTexture *t) {
             vt_back++;
         }
         if (t->finalized) b->used_frame = renderer_present_count();
-        if (rs_stale(t, b)) {  // output resolution changed: reallocate
+        if (rs_stale(t, b)) {  // output resolution changed, or the HUD's opacity wanted in it: reallocate
             rs_remake(t, b);
         }
         return b;

@@ -164,6 +164,7 @@ typedef struct TexBackend {
     bool cleared_new;            // made zeroed (create_image): float, scaled and depth targets
     bool native_post;           // shader-identified bloom target: never inherit a scene scale
     bool hdr_upgraded;           // the game's linear 10-bit final image, made RGBA16F for HDR (hdr.c)
+    bool fg_alpha;               // made while the HUD's opacity was wanted in it (textures.c fg_alpha_now), upgraded or not
     uint8_t rs_group;            // RS_*: which output scale its allocation follows (textures.c)
     uint32_t guest_w;            // (RS_SHADOW: the guest width its scale is worked out from)
     uint64_t touched_frame, frame_cleared;
