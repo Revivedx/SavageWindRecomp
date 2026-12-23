@@ -4973,7 +4973,12 @@ static void pipe_tab_grow(void) {
 static struct {
     struct { uint64_t gen; uint32_t origin, dmode; NvnProgram *np; Prog *pr; bool points; } prog;
     struct { uint64_t gen; Prog *pr; uint8_t cls, fb; } key;
-    struct { PipeKey k; Pipe *pp; } pipe;
+#define PIPE_MEMO_SIZE 4
+    struct {
+        PipeKey k[PIPE_MEMO_SIZE];
+        Pipe *pp[PIPE_MEMO_SIZE];
+        int head;  // most recently used slot; (head + 1) % PIPE_MEMO_SIZE is least recently used
+    } pipe;
 } dmemo;
 
 // 8 bytes a step (PipeKey is ~700 bytes, hashed per draw); in-memory tables only - hmix values are compared with
@@ -9682,8 +9687,8 @@ static void draw_(CmdRec *r, bool indexed) {
     PZ_SPAN("exec/draw/pre", pz0, pz1);
     // ---- pipeline
     Pipe *pp;
-    if (!no_key_gen && dmemo.pipe.pp && dmemo.key.gen == key_gen && dmemo.key.pr == pr && dmemo.key.cls == cls && dmemo.key.fb == fbk.draw) {
-        pp = dmemo.pipe.pp;
+    if (!no_key_gen && dmemo.pipe.pp[dmemo.pipe.head] && dmemo.key.gen == key_gen && dmemo.key.pr == pr && dmemo.key.cls == cls && dmemo.key.fb == fbk.draw) {
+        pp = dmemo.pipe.pp[dmemo.pipe.head];
         goto have_pipe;
     }
     dmemo.key.gen = key_gen; dmemo.key.pr = pr; dmemo.key.cls = cls; dmemo.key.fb = fbk.draw;
@@ -9749,8 +9754,22 @@ static void draw_(CmdRec *r, bool indexed) {
     k.s.a2c = st.ms[0xC] != 0;
     k.s.topo_class = cls;
     k.s.poly_fill = st.poly[2] != 1;
-    pp = dmemo.pipe.pp;
-    if (!pp || memcmp(&dmemo.pipe.k, &k, sizeof k)) {
+    pp = NULL;
+    for (int i = 0; i < PIPE_MEMO_SIZE; i++) {
+        if (!dmemo.pipe.pp[i] || memcmp(&dmemo.pipe.k[i], &k, sizeof k)) continue;
+        pp = dmemo.pipe.pp[i];
+        // Swap the hit into the head slot: the head is the most recently used entry, the next slot the least.
+        if (i != dmemo.pipe.head) {
+            PipeKey tk = dmemo.pipe.k[dmemo.pipe.head];
+            Pipe *tp = dmemo.pipe.pp[dmemo.pipe.head];
+            dmemo.pipe.k[dmemo.pipe.head] = dmemo.pipe.k[i];
+            dmemo.pipe.pp[dmemo.pipe.head] = dmemo.pipe.pp[i];
+            dmemo.pipe.k[i] = tk;
+            dmemo.pipe.pp[i] = tp;
+        }
+        break;
+    }
+    if (!pp) {
         uint64_t ph = hash_words(0xcbf29ce484222325ull, &k, sizeof k);
         if (!ph) ph = 1;
         if (!pipe_tab) pipe_tab_grow();
@@ -9773,8 +9792,10 @@ static void draw_(CmdRec *r, bool indexed) {
             if (ready) { pp->w = ready; pp->pipe = ready->pipe; atomic_store(&pp->state, 1); atomic_fetch_add(&stat_warm, 1); }
             else if (sync_shaders() || !link_now(pp, must)) run_job(build_pipeline, pp);  // (asynchronous: a link alone is done here)
         }
-        dmemo.pipe.k = k;
-        dmemo.pipe.pp = pp;
+        int tail = (dmemo.pipe.head + 1) % PIPE_MEMO_SIZE;
+        dmemo.pipe.k[tail] = k;
+        dmemo.pipe.pp[tail] = pp;
+        dmemo.pipe.head = tail;
     }
 have_pipe:
     if (atomic_load(&pp->state) == 0 && (one_shot_target() || draw_must_happen())) wait_built(&pp->state);
@@ -10075,7 +10096,7 @@ have_pipe:
         uint64_t geo = mvec_mix(mvec_mix(indexed ? r->x[3] : 0, indexed ? (uint64_t)(uint32_t)r->x[4] : r->x[1]), r->x[2] << 8 | (uint64_t)rt_cap_kind);
         geo = mvec_mix(geo, indexed ? r->x[6] : r->x[4]);
         geo = mvec_mix(geo, st.program->stages[0].code_addr);
-        for (uint32_t m = dmemo.pipe.k.s.used_streams & 0xFFFF; m; m &= m - 1) geo = mvec_mix(geo, st.vbuf[__builtin_ctz(m)].addr);
+        for (uint32_t m = dmemo.pipe.k[dmemo.pipe.head].s.used_streams & 0xFFFF; m; m &= m - 1) geo = mvec_mix(geo, st.vbuf[__builtin_ctz(m)].addr);
         rtr_capture(renderer_present_count(), geo, rt_has_cam ? (const float *)(uintptr_t)st.ubuf[0][0].addr : NULL, indexed ? r->x[3] : 0, (uint32_t)r->x[1],
                     (uint32_t)r->x[2], indexed ? 0 : (uint32_t)r->x[1], indexed ? (int32_t)r->x[4] : 0,
                     (uint32_t)(indexed ? r->x[6] : r->x[4]), (uint32_t)(indexed ? r->x[5] : r->x[3]), !pr->fi->uses_discard || rt_skin_cut, !st.poly[0] ? 0 : ((st.poly[0] == 1) == (st.poly[1] == 1)) ? 1 : 2, rt_cap_kind, rpc);
@@ -10175,7 +10196,7 @@ have_pipe:
     VkBuffer vbufs[17];
     VkDeviceSize voffs[17];
     uint32_t vdirty = 0;
-    for (uint32_t sm = dmemo.pipe.k.s.used_streams & ((1u << 17) - 1); sm; sm &= sm - 1) {
+    for (uint32_t sm = dmemo.pipe.k[dmemo.pipe.head].s.used_streams & ((1u << 17) - 1); sm; sm &= sm - 1) {
         int s = __builtin_ctz(sm);
         VkSpan sp;
         if (s == ZERO_BINDING) {
@@ -10203,9 +10224,9 @@ have_pipe:
                 if (base_vertex > 0) max_index += (uint32_t)base_vertex;
                 scan_src = NULL;
             }
-            uint64_t stride = dmemo.pipe.k.s.stride[s], need;
+            uint64_t stride = dmemo.pipe.k[dmemo.pipe.head].s.stride[s], need;
             if (!stride) need = 256;
-            else if (dmemo.pipe.k.s.divisor[s]) need = ((uint64_t)base_inst + inst + dmemo.pipe.k.s.divisor[s] - 1) / dmemo.pipe.k.s.divisor[s] * stride + 256;
+            else if (dmemo.pipe.k[dmemo.pipe.head].s.divisor[s]) need = ((uint64_t)base_inst + inst + dmemo.pipe.k[dmemo.pipe.head].s.divisor[s] - 1) / dmemo.pipe.k[dmemo.pipe.head].s.divisor[s] * stride + 256;
             else need = (uint64_t)max_index * stride + 256;
             if (v.size && need > v.size) need = v.size;
             if (!v.addr) { static const uint8_t zero[256]; sp = vk_transient_copy(zero, 256, 16); }
