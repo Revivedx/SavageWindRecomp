@@ -18,6 +18,7 @@
 // DLSS stays off. The layout is not guessed again while the game runs.
 #include "dlss.h"
 #include "record.h"
+#include "../output_scale.h"
 #include "../../dlss_fetch.h"
 
 #include <math.h>
@@ -868,6 +869,7 @@ static NgxParam *g_fg_params;  // (its own map: NGX's maps keep what was set)
 static uint32_t g_fg_w, g_fg_h, g_fg_rw, g_fg_rh;  // (queue thread) what the feature is made for
 static VkFormat g_fg_format;
 static bool g_fg_recomp;       // (queue thread) made with NGX's HUD recomposition
+static bool g_fg_dynamic;      // (queue thread) made for a scene whose size changes (Video > Upscaler mode > Dynamic)
 static _Atomic int g_fg_failed;  // (from a job, known to the queue thread a frame late) 1: an evaluation, 2: making it
 
 bool vk_dlssg_available(void) { return g_fg_available; }
@@ -957,7 +959,7 @@ typedef struct {
     NgxResourceVK ui_alpha;  // (has_ui_alpha: DLSSG.UIAlpha)
     VkImage motion_image;  // (SAVAGEWIND_DLSSG_MV_TEST: cleared first)
     int count;
-    bool make, reset, camera_motion, has_ui_alpha, recomp;
+    bool make, reset, camera_motion, has_ui_alpha, recomp, dynamic;
     uint32_t w, h, rw, rh;
     VkFormat format;
     float clip_to_prev[4][4], prev_to_clip[4][4], view_to_clip[4][4], clip_to_view[4][4], to_lens[4][4];
@@ -992,9 +994,11 @@ static void dlssg_run(void *arg) {
         p_setu(p, "DLSSG.Height", j->h);
         // (read when the feature is made, not at the evaluations: NVIDIA's nvsdk_ngx_defs_dlssg.h)
         p_setu(p, "DLSSG.UserInterfaceRecompositionEnabled", j->recomp);
+        // (the depth and motion images may change size from one evaluation to the next)
+        p_setu(p, "DLSSG.DynamicResolution", j->dynamic);
         NgxResult r = N.create(j->cb, NGX_FEATURE_FRAMEGENERATION, p, &g_fg);
-        LOG("[dlss] frame generation %ux%u (depth and motion %ux%u), format %d%s: %s\n", j->w, j->h, j->rw, j->rh,
-            j->format, j->recomp ? ", HUD recomposition" : "", result_name(r));
+        LOG("[dlss] frame generation %ux%u (depth and motion %ux%u%s), format %d%s: %s\n", j->w, j->h, j->rw, j->rh,
+            j->dynamic ? ", changing" : "", j->format, j->recomp ? ", HUD recomposition" : "", result_name(r));
         if (!NGX_OK(r)) {
             g_fg = NULL;
             atomic_store(&g_fg_failed, 2);  // (FSR 3 from then on: vk_dlssg_dispatch, device.c fg_wanted)
@@ -1085,10 +1089,16 @@ bool vk_dlssg_dispatch(VkCommandBuffer cb, const DlssgFrame *f) {
     if (recomp_on < 0) recomp_on = getenv("SAVAGEWIND_DLSSG_UI_RECOMP") != NULL;
     bool recomp = recomp_on && f->ui_alpha;
     bool make = false;
-    if (g_fg_w != w || g_fg_h != h || g_fg_rw != rw || g_fg_rh != rh || g_fg_format != f->view_format || g_fg_recomp != recomp) {
+    // (Dynamic resolution: the scene's size is each evaluation's; making it again at every step waited for the GPU.
+    // Out of Dynamic the size follows a frame later: made again then, once)
+    bool dynamic = dynamic_res_active();
+    if (dynamic && g_fg_dynamic) g_fg_rw = rw, g_fg_rh = rh;
+    if (g_fg_w != w || g_fg_h != h || g_fg_rw != rw || g_fg_rh != rh || g_fg_format != f->view_format ||
+        g_fg_recomp != recomp || (dynamic && !g_fg_dynamic)) {
         if (g_fg_w) vk_wait_idle_for_contexts();  // (frames in flight still use it; the recorder drained)
         vk_dlssg_release();
         g_fg_w = w, g_fg_h = h, g_fg_rw = rw, g_fg_rh = rh, g_fg_format = f->view_format, g_fg_recomp = recomp;
+        g_fg_dynamic = dynamic;
         make = true;
     }
 
@@ -1104,7 +1114,7 @@ bool vk_dlssg_dispatch(VkCommandBuffer cb, const DlssgFrame *f) {
     DlssgJob *j = &jobs[nj++ & 7];
     memset(j, 0, sizeof *j);
     j->cb = cb, j->make = make, j->w = w, j->h = h, j->rw = rw, j->rh = rh, j->format = f->view_format;
-    j->recomp = recomp;
+    j->recomp = recomp, j->dynamic = dynamic;
     mul4(s, f->prev_vp, t), mul4(t, vpi, t2), mul4(t2, si, t), to_ngx(t, j->clip_to_prev);
     mul4(s, f->vp, t), mul4(t, pvpi, t2), mul4(t2, si, t), to_ngx(t, j->prev_to_clip);
     mul4(s, f->proj, t), to_ngx(t, j->view_to_clip);
