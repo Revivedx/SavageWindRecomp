@@ -34,10 +34,14 @@ int main(int argc, char **argv) {
     if (!collect_table_build(&t) || !collect_table_names(&t, "USen", names)) return 1;
     for (int r = 0; r < COLLECT_REGIONS; r++) printf("region %d %s %08x %s\n", r, t.tower_msg[r], t.tower[r], names[r]);
     for (int i = 0; i < COLLECT_KOROKS; i++)
-        printf("korok %d %08x %.1f %.1f\n", t.korok[i].region, t.korok[i].found, t.korok[i].x, t.korok[i].z);
+        printf("korok %d %08x %.1f %.1f\n", t.korok[i].region, t.korok[i].flag, t.korok[i].x, t.korok[i].z);
     for (int i = 0; i < COLLECT_SHRINES; i++)
         printf("shrine %d %08x %08x %.1f %.1f\n", t.shrine[i].region, t.shrine[i].found, t.shrine[i].cleared, t.shrine[i].x,
                t.shrine[i].z);
+    for (int i = 0; i < COLLECT_BOSSES; i++)
+        printf("boss %d %08x %.1f %.1f\n", t.boss[i].region, t.boss[i].flag, t.boss[i].x, t.boss[i].z);
+    for (int i = 0; i < COLLECT_CHESTS; i++)
+        printf("chest %d %08x %.1f %.1f\n", t.chest[i].region, t.chest[i].flag, t.chest[i].x, t.chest[i].z);
     printf("total %08x\n", t.koroks_found);
     static const char *const languages[] = {"USen", "EUen", "USes", "EUes", "USfr", "EUfr", "EUde", "EUit",
                                             "EUnl", "EUru", "USpt", "JPja", "KRko", "CNzh", "TWzh", "THth"};

@@ -8,8 +8,10 @@ against Unicorn: X0-X30, SP, NZCV, V0-V31 and (for stores) memory must match. FP
 lowering doesn't model the cumulative exception bits or QC).
 
 Usage: test_simd.py [--encodings N] [--cases K] [--seed S] [--jobs J] [--no-validity] [--filter HEX/MASK] [--locals]
+                    [--fpnative]
 
 --locals: each instruction runs as gen.py --locals makes it (registers and flags in C locals, gen.single_with_locals).
+--fpnative: with the host's own FP arithmetic (RT_FPNATIVE); a NaN result only has to be a NaN.
 """
 import argparse
 import functools
@@ -311,6 +313,18 @@ def compile_tests(work, bodies, jobs, cflags, simd='c'):
     return exe
 
 
+def same_but_nans(a, b):
+    """V registers equal except for lanes, all S or all D, that hold a NaN in both (--fpnative)."""
+    def nan(v, bits, exp):
+        return (v & ((1 << (bits - 1)) - 1)) > exp
+    for bits, exp in ((32, 0x7f800000), (64, 0x7ff << 52)):
+        m = (1 << bits) - 1
+        lanes = [((a >> s) & m, (b >> s) & m) for s in range(0, 128, bits)]
+        if all(x == y or (nan(x, bits, exp) and nan(y, bits, exp)) for x, y in lanes):
+            return True
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--encodings', type=int, default=20000)
@@ -321,12 +335,16 @@ def main():
     ap.add_argument('--filter', help='only encodings with (w & MASK) == VAL, as VAL/MASK in hex')
     ap.add_argument('--show', type=int, default=40)
     ap.add_argument('--locals', action='store_true', help='registers and flags in C locals (gen.py --locals)')
+    ap.add_argument('--fpnative', action='store_true',
+                    help='the game code\'s default on x86-64 (simd.h RT_FPNATIVE): one NaN is as good as another')
     ap.add_argument('--simd', choices=('c', 'asm'), default='c',
                     help='the lowering under test: portable C (default), or AArch64 inline asm (gen.py\'s default on '
                          'AArch64 hosts; runs only there)')
     ap.add_argument('--cflags', default='-march=x86-64-v3' if platform.machine().lower() in ('amd64', 'x86_64') else '',
                     help='extra compiler flags for the lifted tests')
     args = ap.parse_args()
+    if args.fpnative:
+        args.cflags += ' -DRT_FPNATIVE=1'
     r = random.Random(args.seed)
     t0 = time.time()
     if args.simd == 'asm' and platform.machine().lower() not in ('arm64', 'aarch64'):
@@ -459,11 +477,13 @@ def main():
         if st and hmh != emh:
             diffs.append('memory differs')
         for j in range(32):
-            if hv[j] != ev[j]:
+            if hv[j] != ev[j] and not (args.fpnative and same_but_nans(hv[j], ev[j])):
                 diffs.append(f'v{j}: got {hv[j]:032x} want {ev[j]:032x} (in {v[j]:032x})')
+        w = pick[k]
+        if diffs and args.fpnative and (fpcr >> 22) & 3 and (w & 0xff20fc00) == 0x1e208800:
+            diffs = []  # (FNMUL in a directed rounding mode: the compiler negates an operand, not the result)
         if diffs:
             nfail += 1
-            w = pick[k]
             if w not in fails:
                 ins = [f'v{j}={v[j]:032x}' for j in sorted({(w >> 5) & 31, (w >> 16) & 31, w & 31})]
                 fails[w] = (fpcr, diffs[:3], ins)

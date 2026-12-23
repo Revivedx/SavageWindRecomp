@@ -341,6 +341,8 @@ void game_place_on_read(const char *path) {
     if (len == 10 && !strncmp(name, "FinalTrial", 10)) atomic_store(&stage, TRIAL);
 }
 
+bool game_place_interior(void) { return atomic_load(&stage) >= 0; }
+
 const char *game_place_name(float x, float z) {
     if (!ready()) return NULL;
     const char *best = NULL;

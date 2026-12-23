@@ -707,6 +707,11 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         snprintf(why, why_size, "the game code builder is missing from this copy of Savage Wind");
         return false;
     }
+    if (!gamelib_tools_match(t.inc)) {
+        snprintf(why, why_size, "the files of this copy of Savage Wind are of different versions. Close it, then update it "
+                 "or extract the whole download again");
+        return false;
+    }
     const char *code_dir = rt_game_code_dir(game_dir);  // (the library's folder, and the build's work in it)
     mkdir(code_dir, 0755);
     char work[1100], lib[1100], tmp[1100];

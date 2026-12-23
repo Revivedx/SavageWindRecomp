@@ -42,6 +42,21 @@ typedef u128 __attribute__((aligned(1), may_alias)) u128u;
 #define VSF32(n) (*(saf32 *)&c->v[n])
 #define VSF64(n) (*(saf64 *)&c->v[n])
 #define VHI64(n) (((sa64 *)&c->v[n])[1])
+// The same for a V register that a function keeps in a local (tools/regs.py, gen.py --v-locals): v is its name.
+typedef vu64 vloc;
+#define VLSET(v, x) (v = (vloc)(u128)(x))
+#define VLREG(T, v) (*(T *)&v)
+#define VLQ(T, Q, v) ((T)((Q) ? (vu64)v : SHUF((vu64)v, (vu64){}, 0, 2)))
+#define VLW(T, Q, v, e) do { T _w = (e); v = (Q) ? (vloc)_w : (vloc)SHUF((vu64)_w, (vu64){}, 0, 2); } while (0)
+#define VLS8(v) (*(uint8_t *)&v)
+#define VLS16(v) (*(sa16 *)&v)
+#define VLS32(v) (*(sa32 *)&v)
+#define VLS64(v) (*(sa64 *)&v)
+#define VLSF32(v) (*(saf32 *)&v)
+#define VLSF64(v) (*(saf64 *)&v)
+#define VLHI64(v) (((sa64 *)&v)[1])
+#define FPL_SETS(v, x) (v = (vloc)(vf32){(x)})
+#define FPL_SETD(v, x) (v = (vloc)(vf64){(x)})
 #define LD128(a) (*(const u128u *)(uintptr_t)(a))
 #define ST128(a, v) (*(u128u *)(uintptr_t)(a) = (u128)(v))
 #define SHUF __builtin_shufflevector
@@ -61,6 +76,18 @@ typedef u128 __attribute__((aligned(1), may_alias)) u128u;
 
 enum { FOP_ADD, FOP_SUB, FOP_MUL, FOP_MULX, FOP_NMUL, FOP_DIV, FOP_ABD, FOP_SQRT, FOP_MADD, FOP_RECPS, FOP_RSQRTS,
        FOP_MAX, FOP_MIN, FOP_MAXNM, FOP_MINNM };
+
+// RT_FPNATIVE (x86-64 game code, Makefile GENFPNATIVE): the plain arithmetic is the host's own result, with no check
+// of it nor of FPCR. FZ and the rounding mode are the host's too (rt_fpcr_write), so a result differs from ARM's only
+// when it is a NaN: which operand's NaN comes out, and the sign of the one an invalid operation makes. (And FNMUL's
+// last bit in a directed rounding mode, which BOTW never sets.) The idea is TotK Recomp's (MIT,
+// valentderah/totk-pc-recomp).
+#if !defined(RT_FPNATIVE) || !defined(__x86_64__)  // (elsewhere FPCR isn't in the host's own control register)
+#undef RT_FPNATIVE
+#define RT_FPNATIVE 0
+#endif
+#define FNATIVE(op) (RT_FPNATIVE && ((op) == FOP_ADD || (op) == FOP_SUB || (op) == FOP_MUL || (op) == FOP_NMUL || \
+                                     (op) == FOP_DIV || (op) == FOP_ABD || (op) == FOP_SQRT || (op) == FOP_MADD))
 
 static const uint8_t simd_recip_tab[256] = {
     255, 253, 251, 249, 247, 245, 243, 241, 240, 238, 236, 234, 232, 230, 229, 227,
@@ -240,6 +267,9 @@ SI void simd_setround(int fe) { _mm_setcsr((_mm_getcsr() & ~0x6000u) | simd_rc(f
 SI void rt_fpcr_write(Cpu *c, uint64_t v) {
     c->fpcr = v & 0x7c00000ull;
     unsigned m = _mm_getcsr() & ~0x8040u;  // (FTZ bit 15, DAZ bit 6)
+#if RT_FPNATIVE  // (the rounding mode as well; without it FN(slow) sets it around each operation)
+    m = (m & ~0x6000u) | simd_rc(simd_fe_mode(c->fpcr)) << 13;
+#endif
     _mm_setcsr(c->fpcr & FPCR_FZ ? m | 0x8040u : m);
 }
 #else
@@ -716,6 +746,8 @@ SI vf32 vsplat_s(vf32 v, int i, int Q) { float x = v[i]; return Q ? (vf32){x, x,
 SI vf64 vsplat_d(vf64 v, int i, int Q) { double x = v[i]; (void)Q; return (vf64){x, x}; }
 #define SV_FOP_S(op, Q, d, n, m, a) VW(vf32, Q, d, vop_s(c, op, n, m, a))
 #define SV_FOP_D(op, Q, d, n, m, a) VW(vf64, Q, d, vop_d(c, op, n, m, a))
+#define SVL_FOP_S(op, Q, d, n, m, a) VLW(vf32, Q, d, vop_s(c, op, n, m, a))
+#define SVL_FOP_D(op, Q, d, n, m, a) VLW(vf64, Q, d, vop_d(c, op, n, m, a))
 SI vf32 vneg_s(vf32 v) { return (vf32)((vu32)v ^ 0x80000000u); }
 SI vf64 vneg_d(vf64 v) { return (vf64)((vu64)v ^ 0x8000000000000000ull); }
 SI float pair_s(Cpu *c, int op, float a, float b) { return op_s(c, op, a, b, 0); }
@@ -785,6 +817,22 @@ SI void sv_fcvtn(Cpu *c, int sz, int part, int odd, int d, int n) {
 
 // TBL / TBX with len+1 table registers
 SI void sv_tbl(Cpu *c, int Q, int len, int tbx, int d, int n, int m) {
+#ifdef __SSSE3__
+    // One PSHUFB a table register: an index into it goes to 0x70..0x7f, whose low 4 bits pick the byte, any other to
+    // 0x80 or more, which gives 0. (As TotK Recomp does it: MIT, valentderah/totk-pc-recomp.)
+    __m128i x = (__m128i)c->v[m], out = _mm_setzero_si128();
+    for (int i = 0; i <= len; i++) {
+        __m128i k = _mm_sub_epi8(x, _mm_set1_epi8((char)(16 * i)));  // (0..15: in this register)
+        k = _mm_adds_epu8(k, _mm_set1_epi8(0x70));
+        // (the builtin, not tmmintrin.h: the compiler shipped with a release has only the headers it needed)
+        out = _mm_or_si128(out, (__m128i)__builtin_ia32_pshufb128((vs8)c->v[(n + i) & 31], (vs8)k));
+    }
+    if (tbx) {  // (an index past the table keeps the destination's byte)
+        __m128i in = _mm_cmpeq_epi8(_mm_min_epu8(x, _mm_set1_epi8((char)(16 * len + 15))), x);
+        out = _mm_or_si128(out, _mm_andnot_si128(in, (__m128i)c->v[d]));
+    }
+    c->v[d] = Q ? (u128)out : (u128)(uint64_t)(u128)out;
+#else
     uint8_t tab[64];
     for (int i = 0; i <= len; i++) memcpy(tab + 16 * i, &c->v[(n + i) & 31], 16);
     u128 idx = c->v[m], o = c->v[d], r = 0;
@@ -793,6 +841,7 @@ SI void sv_tbl(Cpu *c, int Q, int len, int tbx, int d, int n, int m) {
         lset(&r, 0, i, k < 16u * (len + 1) ? tab[k] : tbx ? lget(&o, 0, i) : 0);
     }
     c->v[d] = r;
+#endif
 }
 
 // ---- CRC32 / CRC32C (bytes = 1, 2, 4, 8)

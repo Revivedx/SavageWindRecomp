@@ -48,6 +48,7 @@ typedef struct {
     bool provoking_last;  // VK_EXT_provoking_vertex: flat outputs from a primitive's last vertex, as NVN
     bool custom_border, divisor, host_import, memory_budget, memory_priority, pageable_device_local_memory, sparse_queue, sparse_buffer,
         sparse_nonresident_strict, sparse_host_import, wide_lines;
+    bool heap_mirror;  // (Windows) what the GPU uses of the game's heap kept in video memory, no import (exec_memory.c)
     bool calibrated;  // VK_EXT_calibrated_timestamps (the profiler aligns GPU timestamps to the CPU clock)
     bool nv_checkpoints;  // VK_NV_device_diagnostic_checkpoints: where the GPU was when it was lost (exec.c ck_mark)
     bool feat_aniso;  // samplerAnisotropy (Video > Anisotropic filtering)

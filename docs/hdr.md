@@ -153,6 +153,7 @@ follows the display's HDR state at the next start.
 - `SAVAGEWIND_HDR_TONEMAP=0`: keep the game's tonemap (the float path still presents its output, without the extended
   curve; the game's own 8-bit copy would clip it).
 - `SAVAGEWIND_SAVE_MSL=1`: save translated GLSL under `build/glsl/`.
+- `SAVAGEWIND_LOAD_MSL=<dir>`: build a shader from `<dir>/<hash>_<cs|vs|fs>.glsl` (a saved file, edited, named by the hash in its saved name) instead of its translation; the log says `[shader] cs <hash>: GLSL from <path>`.
 - The log says whether the tonemap was replaced and whether the present found the float picture:
   `[hdr] the game's tonemap runs as the HDR tonemap (fs 72cb7ff600)`, `[hdr] presenting the game's float picture`,
   `[hdr] HDR10 output, but the game's float picture was not found`. On Windows the first start logs the ICC profile and

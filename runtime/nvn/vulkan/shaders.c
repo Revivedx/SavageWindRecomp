@@ -6,6 +6,7 @@
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -279,8 +280,30 @@ const char *vk_cache_dir_id(const char *id) {
 
 // The translations and SPIR-V of other builds (other ids) and of the versions before the folders by id: removed, so
 // that updates do not pile them up (the whole game's precompiled shaders are ~0.4 GB). Runs on a thread of its own.
+// And the temporary files (<file>.<pid>.tmp) a run left when it ended in the middle of a save, 13 MB and more each: not
+// this one's, nor one written in the last 10 minutes (another copy of the game may be at it).
+static int tmp_files_remove(void) {
+    int removed = 0;
+    DIR *d = opendir(vk_cache_dir());
+    if (!d) return 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        size_t n = strlen(e->d_name), i = n > 4 && !strcmp(e->d_name + n - 4, ".tmp") ? n - 4 : 0, end = i;
+        while (i && e->d_name[i - 1] >= '0' && e->d_name[i - 1] <= '9') i--;
+        if (!i || i == end || e->d_name[i - 1] != '.' || atoi(e->d_name + i) == (int)getpid()) continue;
+        char path[800];
+        vk_cache_path(path, sizeof path, e->d_name);
+        struct stat st;
+        if (!stat(path, &st) && S_ISREG(st.st_mode) && difftime(time(NULL), st.st_mtime) > 600 && !remove(path)) removed++;
+    }
+    closedir(d);
+    return removed;
+}
+
 static void *cleanup_thread(void *arg) {
     (void)arg;
+    int tmp = tmp_files_remove();
+    if (tmp) LOG("[shader] removed %d unfinished cache files of earlier runs\n", tmp);
     const char *keep[2] = {xlate_dir_id(), vk_cache_dir_id(vk_spirv_id())};
     static const char *const sub[2] = {"xlate", "spirv"};
     int removed = 0;
@@ -681,12 +704,12 @@ int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
     if (n < 5 || spv[0] != 0x07230203) return 0;
     uint32_t bound = spv[3];
     int32_t *binding = malloc(bound * sizeof *binding), *set = malloc(bound * sizeof *set);
-    uint8_t *flags = calloc(bound, 1);    // 1 Block, 2 BufferBlock
+    uint8_t *flags = calloc(bound, 1);    // 1 Block, 2 BufferBlock, 4 storage image
     uint32_t *op = calloc(bound, sizeof *op), *ref = calloc(bound, sizeof *ref), *sc = calloc(bound, sizeof *sc);
     for (uint32_t i = 0; i < bound; i++) binding[i] = set[i] = -1;
     for (size_t i = 5; i < n;) {
         uint32_t wc = spv[i] >> 16, o = spv[i] & 0xFFFF;
-        if (!wc) break;
+        if (!wc || wc > n - i) break;
         const uint32_t *w = spv + i;
         if (o == OP_DECORATE && wc >= 3 && w[1] < bound) {
             if (w[2] == DEC_BINDING && wc >= 4) binding[w[1]] = (int32_t)w[3];
@@ -695,6 +718,8 @@ int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
             else if (w[2] == DEC_BUFFER_BLOCK) flags[w[1]] |= 2;
         } else if ((o == OP_TYPE_IMAGE || o == OP_TYPE_SAMPLER || o == OP_TYPE_SAMPLED_IMAGE || o == OP_TYPE_STRUCT) && wc >= 2 && w[1] < bound) {
             op[w[1]] = o;
+            // OpTypeImage Sampled = 2 is a storage image, including through descriptor arrays.
+            if (o == OP_TYPE_IMAGE && wc >= 9 && w[7] == 2) flags[w[1]] |= 4;
         } else if ((o == OP_TYPE_ARRAY || o == OP_TYPE_RUNTIME_ARRAY) && wc >= 3 && w[1] < bound) {
             op[w[1]] = o;
             ref[w[1]] = w[2];
@@ -717,7 +742,7 @@ int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
         VkDescriptorType dt;
         if (t >= bound) continue;
         if (op[t] == OP_TYPE_SAMPLED_IMAGE) dt = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        else if (op[t] == OP_TYPE_IMAGE) dt = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        else if (op[t] == OP_TYPE_IMAGE) dt = (flags[t] & 4) ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         else if (op[t] == OP_TYPE_SAMPLER) dt = VK_DESCRIPTOR_TYPE_SAMPLER;
         else if (op[t] == OP_TYPE_STRUCT && (sc[id] == SC_STORAGE_BUFFER || (flags[t] & 2))) dt = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         else if (op[t] == OP_TYPE_STRUCT && sc[id] == SC_UNIFORM) dt = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -1260,6 +1285,62 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4(lin ? m : enc(min(m, vec3(1.0))), 1.0);\n"
                "}\n";
     }
+    // Video > CRT screen (exec.c vk_present_draw): the picture as a television with an aperture grille would show it.
+    // Written for this project. r0..r2 as in present_cvd.frag (the identity when Colour vision is off); crop: the
+    // present's, to work in 0..1 of the picture; scr: the picture's size in window pixels, z = 1: curved glass.
+    //   - the glass: the picture bulges, so its corners fall outside; they are rounded and get a little darker;
+    //   - scanlines, three window pixels each at least, whose beam is wider and evener the brighter it is, so white stays
+    //     white and dark parts show the gaps. The picture is read 40 % towards the middle of its line: small text would
+    //     be lost at the full 100 %;
+    //   - the grille: red, green and blue stripes a window pixel wide each (more on a 4K screen), straight ones, which a
+    //     curved picture can't make patterns with;
+    //   - some light spread around every point.
+    if (!strcmp(name, "present_crt.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { layout(offset = 32) vec4 r0; vec4 r1; vec4 r2; vec4 crop; vec4 scr; } pc;\n"
+               "layout(location = 0) in vec2 uv;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "vec3 enc(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }\n"
+               "vec3 dec(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }\n"
+               "bool lin = pc.r0.w > 0.5;\n"
+               "vec3 pic(vec2 p) {\n"
+               "  p = clamp(p, vec2(0.0), vec2(1.0));\n"
+               "  vec3 c = textureLod(t, pc.crop.xy + p * pc.crop.zw, 0.0).rgb;\n"
+               "  return lin ? max(c, vec3(0.0)) : dec(clamp(c, 0.0, 1.0));\n"
+               "}\n"
+               "void main() {\n"
+               "  vec2 p = (uv - pc.crop.xy) / pc.crop.zw, px = 1.0 / pc.scr.xy;\n"
+               "  float glass = 1.0;\n"
+               "  if (pc.scr.z > 0.5) {\n"
+               "    vec2 c = p * 2.0 - 1.0;\n"
+               "    c *= 1.0 + vec2(0.028, 0.045) * c.yx * c.yx;\n"
+               "    p = c * 0.5 + 0.5;\n"
+               "    vec2 q = (abs(c) - 1.0) * 0.5 * pc.scr.xy + 0.03 * pc.scr.y;\n"
+               "    float edge = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - 0.03 * pc.scr.y;\n"
+               "    glass = clamp(0.5 - edge, 0.0, 1.0) * (1.0 - 0.10 * dot(c * c, c * c));\n"
+               "  }\n"
+               "  float lines = floor(min(pc.scr.y / 3.0, 540.0));\n"
+               "  float y = p.y * lines, d = abs(fract(y) - 0.5);\n"
+               "  vec2 s = vec2(p.x, mix(p.y, (floor(y) + 0.5) / lines, 0.4));\n"
+               "  vec3 c = pic(s) * 0.6 + (pic(s - vec2(px.x, 0.0)) + pic(s + vec2(px.x, 0.0))) * 0.2;\n"
+               "  vec3 glow = vec3(0.0);\n"
+               "  for (int i = 0; i < 8; i++) {\n"
+               "    float a = float(i) * 0.785398 + 0.39;\n"
+               "    glow += pic(p + vec2(cos(a), sin(a)) * (i % 2 == 0 ? 0.004 : 0.009) * vec2(pc.scr.y / pc.scr.x, 1.0));\n"
+               "  }\n"
+               "  c = mix(c, glow / 8.0, 0.10);\n"
+               "  vec3 w = mix(vec3(0.30), vec3(0.62), sqrt(min(c, vec3(1.0))));\n"
+               "  vec3 beam = exp(-(d * d) / (w * w)) * mix(vec3(1.62), vec3(1.16), sqrt(min(c, vec3(1.0))));\n"
+               "  int cell = max(1, int(pc.scr.y / 1440.0 + 0.4)), k = (int(gl_FragCoord.x) / cell) % 3;\n"
+               "  vec3 grille = vec3(0.80);\n"
+               "  grille[k] = 1.40;\n"
+               "  c *= beam * grille;\n"
+               "  c = max(vec3(dot(pc.r0.xyz, c), dot(pc.r1.xyz, c), dot(pc.r2.xyz, c)), vec3(0.0)) * glass;\n"
+               "  o = vec4(lin ? c : enc(min(c, vec3(1.0))), 1.0);\n"
+               "}\n";
+    }
     // ---- post passes before the present (Video tab "Anti-aliasing" / "Upscaler"): exec.c vk_present_draw.
     // Each draws a fullscreen triangle into an image the size of its output; push constants: two vec4.
     if (!strcmp(name, "post.vert")) {
@@ -1721,26 +1802,79 @@ static const char *builtin_src(const char *name, int *stage) {
         return "#version 450\n" GRADE_BODY;
 #undef GRADE_BODY
     }
+    // 3D-scene spatial debanding (Video > Advanced > Debanding; exec.c scene_post): smooths quantized sky/fog bands in
+    // sRGB space where neighbor differences stay under pc.p.w, plus a subtle triangular-PDF dither, preserving HDR and alpha.
+    if (!strcmp(name, "deband.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 p; vec4 q; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "float hash12(vec2 p) {\n"
+               "  vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n"
+               "  p3 += dot(p3, p3.yzx + 33.33);\n"
+               "  return fract((p3.x + p3.y) * p3.z);\n"
+               "}\n"
+               "vec3 enc(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }\n"
+               "vec3 dec(vec3 c) { return mix(c / 12.92, pow(max((c + 0.055) / 1.055, 0.0), vec3(2.4)), step(0.04045, c)); }\n"
+               "void main() {\n"
+               "  vec4 s = texelFetch(t, ivec2(gl_FragCoord.xy), 0);\n"
+               "  vec2 px = pc.p.xy, uv = gl_FragCoord.xy * px, lo = 0.5 * px, hi = 1.0 - 0.5 * px;\n"
+               "  float h = hash12(gl_FragCoord.xy + vec2(pc.p.z * 17.0, pc.p.z * 31.0));\n"
+               "  float ang = h * 6.2831853, rad = 4.0 + 12.0 * fract(h * 13.7);\n"
+               "  mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));\n"
+               "  vec2 d1 = rot * vec2(rad, 0.0) * px, d2 = rot * vec2(0.0, rad) * px;\n"
+               "  vec3 a = enc(clamp(texture(t, clamp(uv + d1, lo, hi)).rgb, 0.0, 1.0));\n"
+               "  vec3 b = enc(clamp(texture(t, clamp(uv - d1, lo, hi)).rgb, 0.0, 1.0));\n"
+               "  vec3 c = enc(clamp(texture(t, clamp(uv + d2, lo, hi)).rgb, 0.0, 1.0));\n"
+               "  vec3 d = enc(clamp(texture(t, clamp(uv - d2, lo, hi)).rgb, 0.0, 1.0));\n"
+               "  vec3 avg = 0.25 * (a + b + c + d);\n"
+               "  vec3 hdr = max(s.rgb - vec3(1.0), vec3(0.0));\n"
+               "  vec3 cur = enc(clamp(s.rgb, 0.0, 1.0));\n"
+               "  vec3 maxdiff = max(max(abs(cur - a), abs(cur - b)), max(abs(cur - c), abs(cur - d)));\n"
+               "  float thr = pc.p.w;\n"
+               "  vec3 w = step(maxdiff, vec3(thr)) * (1.0 - smoothstep(0.0, thr, abs(cur - avg)));\n"
+               "  vec3 out_srgb = mix(cur, avg, w);\n"
+               "  float n1 = hash12(gl_FragCoord.xy + vec2(pc.p.z * 7.0, 13.0));\n"
+               "  float n2 = hash12(gl_FragCoord.xy + vec2(23.0, pc.p.z * 11.0));\n"
+               "  out_srgb = clamp(out_srgb + vec3((n1 - n2) * (1.0 / 255.0)), 0.0, 1.0);\n"
+               "  o = vec4(dec(out_srgb) + hdr, s.a);\n"
+               "}\n";
+    }
     // Frame generation's camera motion vectors (exec.c vk_fg_generate): the 3D scene's depth at each pixel back to
     // NDC, through m (the previous frame's view-projection x this one's inverse) to where that point was, as a uv
     // offset (previous - this). b = depth size, the rows' direction in NDC (+1: row 0 at the bottom), 1 when the depth
     // is OpenGL's -1..1 (NVN's default depth mode). Link's box (uv min, max) and depth range: his own motion there (lk.zw).
+    // Each pixel's motion on screen (exec.c cam_motion). cx, cy, cw: this frame's NDC to the previous frame's clip space;
+    // iw: to 1 / the point's w; box: to Link's box, -1..1 on each of its axes, times that w; link.xyz: what his step adds
+    // to the previous clip x, y, w; link.w: the image rows' direction, times 1 (depth 0..1), 2 (OpenGL's) or 3 (debug).
     if (!strcmp(name, "fg_mv.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
                "layout(set = 0, binding = 0) uniform sampler2D d;\n"
-               "layout(push_constant) uniform P { mat4 m; vec4 b; vec4 box; vec4 lk; } pc;\n"
+               "layout(push_constant) uniform P { vec4 cx, cy, cw, iw, box[3], link; } pc;\n"
                "layout(location = 0) out vec2 o;\n"
                "void main() {\n"
-               "  vec2 uv = gl_FragCoord.xy / pc.b.xy;\n"
+               "  float ys = sign(pc.link.w), mode = abs(pc.link.w);\n"
+               "  vec2 uv = gl_FragCoord.xy / vec2(textureSize(d, 0));\n"
                "  float z = texelFetch(d, ivec2(gl_FragCoord.xy), 0).r;\n"
-               "  vec4 c = pc.m * vec4(uv.x * 2.0 - 1.0, (uv.y * 2.0 - 1.0) * pc.b.z, pc.b.w > 0.5 ? z * 2.0 - 1.0 : z, 1.0);\n"
-               "  vec2 p = c.xy / max(abs(c.w), 1e-6) * sign(c.w);\n"
-               "  o = vec2(p.x, p.y * pc.b.z) * 0.5 + 0.5 - uv;\n"
-               "  bool inbox = all(greaterThanEqual(uv, pc.box.xy)) && all(lessThanEqual(uv, pc.box.zw));\n"
-               "  if (inbox && z >= pc.lk.x && z <= pc.lk.y) o = pc.lk.zw;\n"
-               "  if (pc.b.w > 1.5) o = vec2(inbox ? 1.0 : 0.0, inbox && z >= pc.lk.x && z <= pc.lk.y ? 1.0 : 0.0);  // (debug)\n"
+               "  vec4 n = vec4(uv.x * 2.0 - 1.0, (uv.y * 2.0 - 1.0) * ys, mode > 1.5 ? z * 2.0 - 1.0 : z, 1.0);\n"
+               "  float w = dot(pc.iw, n);\n"
+               "  vec3 c = vec3(dot(pc.cx, n), dot(pc.cy, n), dot(pc.cw, n));\n"
+               "  vec3 at = vec3(dot(pc.box[0], n), dot(pc.box[1], n), dot(pc.box[2], n));\n"
+               "  bool him = all(lessThanEqual(abs(at), vec3(w)));\n"
+               "  if (him) c += pc.link.xyz * w;\n"
+               "  vec2 p = c.xy / max(abs(c.z), 1e-6) * sign(c.z);\n"
+               "  o = vec2(p.x, p.y * ys) * 0.5 + 0.5 - uv;\n"
+               "  if (mode > 2.5) o = vec2(him ? 1.0 : 0.0);  // (debug)\n"
                "}\n";
+    }
+    if (!strcmp(name, "fg_hudless.frag")) {  // (exec.c fg_copy_hudless: into an sRGB image, encoded as a draw's output)
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() { o = texelFetch(t, ivec2(gl_FragCoord.xy), 0); }\n";
     }
     if (!strcmp(name, "gtao.frag")) {
         *stage = STAGE_FRAGMENT;
@@ -1827,6 +1961,51 @@ static const char *builtin_src(const char *name, int *stage) {
                "  float luma = dot(max(col.rgb, 0.0), vec3(0.2126, 0.7152, 0.0722));\n"
                "  float k = clamp(pc.params.x / (1.0 + luma * 0.8), 0.0, 1.0);\n"
                "  o = vec4(col.rgb * mix(1.0, ao, k), col.a);\n"
+               "}\n";
+    }
+    if (!strcmp(name, "volfog.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D scene_tex;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D depth_tex;\n"
+               "layout(push_constant) uniform P { mat4 inv_vp; vec4 cam; vec4 dims; vec4 sun; vec4 air; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "float hden(float y, float base_y) { return exp(-max(y - base_y, 0.0) * 0.015); }\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+               "  vec4 col = texelFetch(scene_tex, p, 0);\n"
+               "  float z = texelFetch(depth_tex, p, 0).r;\n"
+               "  vec2 uv = (vec2(p) + 0.5) / vec2(textureSize(scene_tex, 0));\n"
+               "  float z_pos = min(z, 0.9999);\n"
+               "  float nz = pc.dims.w > 0.5 ? z_pos * 2.0 - 1.0 : z_pos;\n"
+               "  vec4 w4 = pc.inv_vp * vec4(uv.x * 2.0 - 1.0, (uv.y * 2.0 - 1.0) * pc.dims.z, nz, 1.0);\n"
+               "  vec3 W = w4.xyz / (sign(w4.w == 0.0 ? 1.0 : w4.w) * max(abs(w4.w), 1e-6));\n"
+               "  vec3 ray = W - pc.cam.xyz;\n"
+               "  float dist = length(ray);\n"
+               "  if (dist < 1.0) { o = col; return; }\n"
+               "  float sky_w = smoothstep(0.99985, 0.99999, z);\n"
+               "  vec3 dir = ray / dist;\n"
+               "  float start_d = 12.0;\n"
+               "  float end_d = mix(min(dist, 900.0), 900.0, sky_w);\n"
+               "  float eff = max(end_d - start_d, 0.0);\n"
+               "  if (eff <= 0.0) { o = col; return; }\n"
+               "  float base_y = pc.cam.y - 40.0;\n"
+               "  float y0 = pc.cam.y + dir.y * start_d;\n"
+               "  float ym = pc.cam.y + dir.y * (0.5 * (start_d + end_d));\n"
+               "  float y1 = pc.cam.y + dir.y * end_d;\n"
+               "  float avg_den = (hden(y0, base_y) + 4.0 * hden(ym, base_y) + hden(y1, base_y)) / 6.0;\n"
+               "  float optical = eff * avg_den * 0.0011;\n"
+               "  float fog_amt = clamp(1.0 - exp(-optical), 0.0, 0.42);\n"
+               "  fog_amt *= 1.0 - sky_w * smoothstep(0.02, 0.22, dir.y);\n"
+               // the light the air sends on: the sky's (air), and more of the sun's or the moon's near its place (a
+               // Henyey-Greenstein lobe), both the game's own (exec.c fog_light); then the game's tone curve, 1 - e^-x
+               "  float cos_t = clamp(dot(dir, pc.sun.xyz), -1.0, 1.0);\n"
+               "  float g = 0.72;\n"
+               "  float hg = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cos_t, 0.05), 1.5);\n"
+               "  vec3 light = pc.air.rgb + vec3(pc.cam.w, pc.sun.w, pc.air.w) * hg;\n"
+               "  vec3 fog_col = pc.dims.y > 0.5 ? 1.0 - exp(-light) : light;\n"  // (Tone mapper off: as it is)
+               "  fog_col *= pc.dims.x;\n"  // (HDR: the scene's white against the HUD's)
+               "  o = vec4(mix(col.rgb, fog_col, fog_amt), col.a);\n"
                "}\n";
     }
     if (!strcmp(name, "clear.vert")) {

@@ -32,10 +32,6 @@ example): see [Moving the data folder](data-folder.md).
 
 ## A NUP file
 
-> **Nightly builds only, until version 0.7.3.** In the stable version (0.7.2) the choice is greyed out: Savage Wind can
-> already read NUP files, but playing the game straight from one, without a second copy on the disk, needs more work, and
-> it comes in 0.7.3. Until then the stable version takes the folder with the extracted game files.
-
 Instead of a folder, the setup takes a **NUP file** (`.nup`): an open container, without encryption, that holds the
 extracted files of a game in one piece. Choose it under **Or a NUP file** on the game files page (or type its path, or
 `setup <file.nup>` on the command line). It must hold your own copy of version **1.9.0**:
@@ -48,10 +44,21 @@ extracted files of a game in one piece. Choose it under **Or a NUP file** on the
 - **In several files:** when the game was packed apart (`name.nup`, `name.update.<version>.nup`, `name.dlc.nup`), keep
   them in the same folder and choose the first one.
 
-The setup reads the list of files before it touches the copy you have, writes them straight to the place for the game
-files (15 to 17 GB free, no temporary folder), and then checks every one of them as with a folder. It doesn't change the
-NUP file, and doesn't need it afterwards. A NUP file doesn't have to be identical to anybody else's: only the game's files
-in it count. Version 1 of the format is supported, with its files stored as they are or compressed with Zstandard.
+The game is then **played straight from the NUP file**, with no second copy of it on the disk. The setup reads its list of
+files and checks every one of them before it touches the game files set up before, writes only the ExeFS (about 30 MB)
+to the place for the game files, and builds the game code from it. It never changes the NUP file. A NUP file doesn't have
+to be identical to anybody else's: only the game's files in it count. Version 1 of the format is supported, with its files
+stored as they are or compressed with Zstandard.
+
+- **Keep the file where it is.** Each start checks that it is still the same one. If you move or rename it, choose it again
+  and set up: that takes a moment, and nothing is built again. If it is on a disk that isn't connected, connect it and start
+  Savage Wind again.
+- **Delete game files** only forgets the NUP file and frees the game code: the file is yours and stays.
+- **From extracted files to a NUP file, or back:** set up again from the other one. Setting up from a NUP file deletes the copy
+  Savage Wind made before, once everything in the file has been checked.
+- **Going back to a version before 0.7.3:** those versions can't play from a NUP file and say that the game data is missing. Set
+  up there from the folder with your extracted game files. Back in 0.7.3, the extracted copy is used until you set up from the
+  NUP file again.
 
 Savage Wind decrypts nothing: cartridge and eShop packages (`.xci`, `.nsp` and the like) don't work, renamed to `.nup`
 or not.

@@ -14,13 +14,6 @@ extern "C" {
 #endif
 
 #define DLSS_FETCH_VERSION "310.9.16"  // (NVIDIA/DLSS's release tag v310.9.16)
-#ifdef _WIN32
-#define DLSS_FETCH_MB 66               // (both Windows libraries, for the setup's text)
-#elif defined(__linux__) && defined(__x86_64__)
-#define DLSS_FETCH_MB 59               // (the Linux Super Resolution library)
-#else
-#define DLSS_FETCH_MB 0
-#endif
 
 // An NVIDIA driver with NGX is installed (the libraries are of use here)
 bool dlss_fetch_offered(void);

@@ -338,8 +338,8 @@ static bool utf8_to_wchar(const char *s, wchar_t *out, size_t cap) {
     return true;
 }
 
-// Bit 0: libnvidia-ngx-dlss.so, Super Resolution. Bit 1: libnvidia-ngx-dlssg.so, frame generation, when it is in the
-// same folder (the setup downloads Super Resolution; frame generation stays off without its own library).
+// Bit 0: libnvidia-ngx-dlss.so, Super Resolution. Bit 1: libnvidia-ngx-dlssg.so, frame generation. The setup
+// downloads both; each stays off without its own library.
 static int dlls_here(void) {
     static int have = -1;
     if (have > 0) return have;  // (a miss is not remembered: Configuration can download the library while running)

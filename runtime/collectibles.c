@@ -53,30 +53,44 @@ static int table_state;
 enum { K_BOOL, K_S32 };
 static const struct { uint8_t size, value, hash; } layout[2] = {{0x18, 0x0b, 0x0c}, {0x28, 0x18, 0x1c}};
 
-// Entries: the Koroks, then the shrines' cleared flags and the towers' (bool), the shrines' found flags (s32), and the
-// Korok count (s32)
+// Entries: the Koroks, the shrines' cleared flags, the towers', the mini-bosses' and the chests' (bool), the shrines'
+// found flags (s32), and the Korok count (s32)
 #define N_KOROK COLLECT_KOROKS
 #define N_SHRINE COLLECT_SHRINES
 #define N_TOWER COLLECT_REGIONS
+#define N_BOSS COLLECT_BOSSES
+#define N_CHEST COLLECT_CHESTS
 #define E_CLEARED N_KOROK
 #define E_TOWER (E_CLEARED + N_SHRINE)
-#define E_FOUND (E_TOWER + N_TOWER)
+#define E_BOSS (E_TOWER + N_TOWER)
+#define E_CHEST (E_BOSS + N_BOSS)
+#define E_FOUND (E_CHEST + N_CHEST)
 #define E_TOTAL (E_FOUND + N_SHRINE)
 #define N_ENTRY (E_TOTAL + 1)
 static int entry_kind(int e) { return e < E_FOUND ? K_BOOL : K_S32; }
+// What an entry is of: its CollectKind, or COLLECT_KINDS for a tower's. The entries of a kind the table hasn't are unused.
+static int entry_of(int e) {
+    return e < E_CLEARED || e == E_TOTAL ? COLLECT_KOROK : e < E_TOWER || e >= E_FOUND ? COLLECT_SHRINE
+         : e < E_BOSS ? COLLECT_KINDS : e < E_CHEST ? COLLECT_BOSS : COLLECT_CHEST;
+}
+static bool entry_used(int e) { int k = entry_of(e); return k == COLLECT_KINDS || tab.have[k]; }
 static uint32_t entry_hash(int e) {
-    return e < E_CLEARED ? tab.korok[e].found : e < E_TOWER ? tab.shrine[e - E_CLEARED].cleared
-         : e < E_FOUND ? tab.tower[e - E_TOWER] : e < E_TOTAL ? tab.shrine[e - E_FOUND].found : tab.koroks_found;
+    return e < E_CLEARED ? tab.korok[e].flag : e < E_TOWER ? tab.shrine[e - E_CLEARED].cleared
+         : e < E_BOSS ? tab.tower[e - E_TOWER] : e < E_CHEST ? tab.boss[e - E_BOSS].flag
+         : e < E_FOUND ? tab.chest[e - E_CHEST].flag
+         : e < E_TOTAL ? tab.shrine[e - E_FOUND].found : tab.koroks_found;
 }
 
 typedef struct { uint32_t hash; uint16_t entry; } Key;
-static Key keys[N_ENTRY];  // by hash
+static Key keys[N_ENTRY];  // by hash (the used entries)
+static int nkeys;
 typedef struct { uint64_t obj, vt; } Hit;
 static Hit hits[N_ENTRY][CANDIDATES];
 static uint8_t nhits[N_ENTRY];
 static uint64_t objs[N_ENTRY][COPIES];  // the objects read (0: none)
 static uint64_t vt_kind[2];
 static bool indexed;
+static bool in_index[COLLECT_KINDS];  // indexed: the kinds whose flags were all found and read as expected
 
 static pthread_t thread;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -86,7 +100,7 @@ static uint64_t asked_until;                  // plat_now_ns; under lock
 static CollectState state = COLLECT_READING;  // under lock
 typedef struct {
     CollectCounts counts[COLLECT_REGIONS + 1];  // [COLLECT_REGIONS]: all of them
-    bool korok_got[N_KOROK], shrine_found[N_SHRINE];  // (found or cleared)
+    bool korok_got[N_KOROK], shrine_found[N_SHRINE], boss_got[N_BOSS], chest_got[N_CHEST];  // (found, cleared, defeated, opened)
 } CollectRead;
 static CollectRead last;  // the last read; under lock
 
@@ -102,7 +116,7 @@ static int key_cmp(const void *a, const void *b) {
 }
 
 static int key_find(uint32_t hash) {
-    int lo = 0, hi = N_ENTRY - 1;
+    int lo = 0, hi = nkeys - 1;
     while (lo <= hi) {
         int mid = (lo + hi) / 2;
         if (keys[mid].hash == hash) return keys[mid].entry;
@@ -141,13 +155,14 @@ static uint32_t flag_value(int e) {
     return v;
 }
 
-// The class most of a kind's hits share; keeps those hits as the objects. False: a flag of the kind not found.
-static bool vote(int kind) {
+// The class most of a kind's hits share; keeps those hits as the objects. A flag not found takes what it is of out of
+// ok (COLLECT_KINDS: the towers).
+static void vote(int kind, bool ok[COLLECT_KINDS + 1]) {
     typedef struct { uint64_t vt; int n; } Tally;
     Tally t[16];
     int nt = 0, best = -1, flags = 0;
     for (int i = 0; i < N_ENTRY; i++) {
-        if (entry_kind(i) != kind) continue;
+        if (entry_kind(i) != kind || !entry_used(i)) continue;
         flags++;
         for (int h = 0; h < nhits[i]; h++) {
             int j = 0;
@@ -158,29 +173,25 @@ static bool vote(int kind) {
     }
     for (int j = 0; j < nt; j++)
         if (best < 0 || t[j].n > t[best].n) best = j;
-    if (best < 0) {
-        LOG("[collect] %s flags: none found\n", kind == K_BOOL ? "bool" : "s32");
-        return false;
-    }
-    vt_kind[kind] = t[best].vt;
+    vt_kind[kind] = best < 0 ? 0 : t[best].vt;
     int missing = 0, extra = 0;
     for (int i = 0; i < N_ENTRY; i++) {
-        if (entry_kind(i) != kind) continue;
+        if (entry_kind(i) != kind || !entry_used(i)) continue;
         int c = 0;
         for (int h = 0; h < nhits[i]; h++)
-            if (hits[i][h].vt == t[best].vt) {
+            if (hits[i][h].vt == vt_kind[kind]) {
                 if (c < COPIES) objs[i][c++] = hits[i][h].obj;
                 else extra++;
             }
-        missing += !c;
+        if (!c) missing++, ok[entry_of(i)] = false;
     }
     if (missing)
         LOG("[collect] %s flags: class %llx, %d hits for %d flags, %d not found, %d more copies\n",
-            kind == K_BOOL ? "bool" : "s32", (unsigned long long)t[best].vt, t[best].n, flags, missing, extra);
-    return !missing;
+            kind == K_BOOL ? "bool" : "s32", (unsigned long long)vt_kind[kind], best < 0 ? 0 : t[best].n, flags, missing, extra);
 }
 
-// One pass over the heap: every flag object of the table, by its class and hash
+// One pass over the heap: every flag object of the table, by its class and hash. False: nothing to show yet (no tower's
+// flags, or no kind's). A kind whose flags aren't all there, or don't read as expected, is left out of in_index.
 static bool build_index(void) {
     uint64_t lo = HEAP_BASE, hi = HEAP_BASE + kernel_heap_size(), a, e;
     indexed = false;
@@ -197,38 +208,71 @@ static bool build_index(void) {
                 if (i >= 0 && entry_kind(i) == k && nhits[i] < CANDIDATES) hits[i][nhits[i]++] = (Hit){p, vt};
             }
         }
-    if (stopping() || !vote(K_BOOL) || !vote(K_S32)) return false;
-    uint32_t total = flag_value(E_TOTAL), found = 0;
-    for (int i = 0; i < N_KOROK; i++) found += flag_value(i) != 0;
-    // The game's count can run a little ahead of its flags: a save of #1478 holds 50 Korok flags set and
-    // HiddenKorok_Number 52, in the save file itself as in memory. So a few more counted than read is that save's own
-    // state; fewer counted than read, or far more, is a reading gone wrong.
-    if (found > total || total - found > KOROK_COUNT_SLACK) {
-        LOG("[collect] %u Koroks read as found, the game counts %u: not shown\n", (unsigned)found, (unsigned)total);
-        return false;
+    if (stopping()) return false;
+    bool ok[COLLECT_KINDS + 1];
+    for (int k = 0; k < COLLECT_KINDS; k++) ok[k] = tab.have[k];
+    ok[COLLECT_KINDS] = true;
+    vote(K_BOOL, ok);
+    vote(K_S32, ok);
+    if (!ok[COLLECT_KINDS]) return false;
+    if (ok[COLLECT_KOROK]) {
+        uint32_t total = flag_value(E_TOTAL), found = 0;
+        for (int i = 0; i < N_KOROK; i++) found += flag_value(i) != 0;
+        // The game's count can run a little ahead of its flags: a save of #1478 holds 50 Korok flags set and
+        // HiddenKorok_Number 52, in the save file itself as in memory. So a few more counted than read is that save's
+        // own state; fewer counted than read, or far more, is a reading gone wrong.
+        if (found > total || total - found > KOROK_COUNT_SLACK) {
+            LOG("[collect] %u Koroks read as found, the game counts %u: not shown\n", (unsigned)found, (unsigned)total);
+            ok[COLLECT_KOROK] = false;
+        } else if (found != total)
+            LOG("[collect] %u Koroks read as found, the game counts %u (the save's own count runs ahead)\n",
+                (unsigned)found, (unsigned)total);
     }
-    if (found != total)
-        LOG("[collect] %u Koroks read as found, the game counts %u (the save's own count runs ahead)\n",
-            (unsigned)found, (unsigned)total);
+    int n = 0;
+    for (int k = 0; k < COLLECT_KINDS; k++) n += in_index[k] = ok[k];
+    // (a kind left out: its objects aren't read, and the index holds without them)
+    for (int i = 0; i < N_ENTRY; i++)
+        if (!ok[entry_of(i)]) memset(objs[i], 0, sizeof objs[i]);
+    if (!n) return false;
     LOG("[collect] flags read (%.1f s)\n", (double)(plat_now_ns() - t0) / 1e9);
     return indexed = true;
+}
+
+// Every kind the table has is in the index (else it's tried again, as after a failed pass)
+static bool index_whole(void) {
+    for (int k = 0; k < COLLECT_KINDS; k++)
+        if (tab.have[k] && !in_index[k]) return false;
+    return true;
 }
 
 static void read_counts(CollectRead *out) {
     memset(out, 0, sizeof *out);
     CollectCounts *all = &out->counts[COLLECT_REGIONS];
-    for (int i = 0; i < N_KOROK; i++) {
+    for (int i = 0; i <= COLLECT_REGIONS; i++) memcpy(out->counts[i].have, in_index, sizeof in_index);
+    for (int i = 0; in_index[COLLECT_KOROK] && i < N_KOROK; i++) {
         CollectCounts *r = &out->counts[tab.korok[i].region];
         bool got = out->korok_got[i] = flag_value(i) != 0;
         r->koroks_total++, all->koroks_total++;
         r->koroks += got, all->koroks += got;
     }
-    for (int i = 0; i < N_SHRINE; i++) {
+    for (int i = 0; in_index[COLLECT_SHRINE] && i < N_SHRINE; i++) {
         CollectCounts *r = &out->counts[tab.shrine[i].region];
         bool cleared = flag_value(E_CLEARED + i) != 0, found = out->shrine_found[i] = cleared || flag_value(E_FOUND + i);
         r->shrines_total++, all->shrines_total++;
         r->shrines_found += found, all->shrines_found += found;
         r->shrines_cleared += cleared, all->shrines_cleared += cleared;
+    }
+    for (int i = 0; in_index[COLLECT_BOSS] && i < N_BOSS; i++) {
+        CollectCounts *r = &out->counts[tab.boss[i].region];
+        bool got = out->boss_got[i] = flag_value(E_BOSS + i) != 0;
+        r->bosses_total++, all->bosses_total++;
+        r->bosses += got, all->bosses += got;
+    }
+    for (int i = 0; in_index[COLLECT_CHEST] && i < N_CHEST; i++) {
+        CollectCounts *r = &out->counts[tab.chest[i].region];
+        bool got = out->chest_got[i] = flag_value(E_CHEST + i) != 0;
+        r->chests_total++, all->chests_total++;
+        r->chests += got, all->chests += got;
     }
     for (int i = 0; i < N_TOWER; i++) out->counts[i].tower = flag_value(E_TOWER + i) != 0;
 }
@@ -260,12 +304,17 @@ static void table_ready(void) {
         bool ok = collect_table_build(&tab);
         if (!ok && !fs_game_files_open()) return;  // (a reboot closed the files under it: again once they are open)
         if (ok) {
-            for (int i = 0; i < N_ENTRY; i++) keys[i] = (Key){entry_hash(i), (uint16_t)i};
-            qsort(keys, N_ENTRY, sizeof *keys, key_cmp);
-            LOG("[collect] %d Korok seeds, %d shrines and %d towers from the game files (%.2f s)\n", N_KOROK, N_SHRINE,
-                N_TOWER, (double)(plat_now_ns() - t0) / 1e9);
+            for (int i = 0; i < N_ENTRY; i++)
+                if (entry_used(i)) keys[nkeys++] = (Key){entry_hash(i), (uint16_t)i};
+            qsort(keys, nkeys, sizeof *keys, key_cmp);
+            static const char *const what[COLLECT_KINDS] = {"Korok seeds", "shrines", "mini-bosses", "treasure chests"};
+            static const int total[COLLECT_KINDS] = {N_KOROK, N_SHRINE, N_BOSS, N_CHEST};
+            for (int k = 0; k < COLLECT_KINDS; k++)
+                if (tab.have[k]) LOG("[collect] %d %s from the game files\n", total[k], what[k]);
+                else LOG("[collect] the game files don't have the %d %s as expected (a mod?): no hints for them\n", total[k], what[k]);
+            LOG("[collect] the game files read (%.2f s)\n", (double)(plat_now_ns() - t0) / 1e9);
         } else
-            LOG("[collect] the game files don't have the Korok seeds and shrines as expected: no hints\n");
+            LOG("[collect] the game files don't have the towers, or anything to find, as expected: no hints\n");
         __atomic_store_n(&table_state, ok ? 1 : -1, __ATOMIC_RELEASE);
     }
     const char *folder = language_text_folder();
@@ -294,11 +343,12 @@ static void *collect_thread(void *arg) {
         if ((asked || early) && fs_game_files_open()) table_ready();
         if (asked && table_state > 0 && kernel_heap_size()) {
             if (indexed && !index_holds()) indexed = false;  // (the flags moved: read the heap again)
-            if (!indexed && (!failed_at || plat_now_ns() - failed_at >= retry_ms * 1000000ull)) {
+            if ((!indexed || !index_whole()) && (!failed_at || plat_now_ns() - failed_at >= retry_ms * 1000000ull)) {
                 if (!failed_at) set_state(COLLECT_READING, NULL);  // (a retry keeps saying it failed until it works)
                 else if (retry_ms < COLLECT_RESCAN_MAX_MS) retry_ms *= 2;
-                failed_at = build_index() ? 0 : plat_now_ns();
-                if (failed_at && !stopping()) set_state(COLLECT_NOT_FOUND, NULL);
+                bool some = build_index();
+                failed_at = some && index_whole() ? 0 : plat_now_ns();
+                if (!some && !stopping()) set_state(COLLECT_NOT_FOUND, NULL);
                 if (!failed_at) retry_ms = COLLECT_RESCAN_MS;
             }
             if (indexed) {
@@ -367,15 +417,26 @@ int collectibles_missing(CollectPoint *out, int max) {
     int n = 0;
     pthread_mutex_lock(&lock);
     if (state == COLLECT_READY) {
-        for (int i = 0; i < N_KOROK && n < max; i++) {
-            const CollectKorok *k = &tab.korok[i];
+        const bool *have = last.counts[COLLECT_REGIONS].have;
+        for (int i = 0; have[COLLECT_KOROK] && i < N_KOROK && n < max; i++) {
+            const CollectActor *k = &tab.korok[i];
             if (!last.korok_got[i] && last.counts[k->region].tower)
-                out[n++] = (CollectPoint){k->x, k->z, COLLECT_KOROK, k->found};
+                out[n++] = (CollectPoint){k->x, k->z, COLLECT_KOROK, k->flag};
         }
-        for (int i = 0; i < N_SHRINE && n < max; i++) {
+        for (int i = 0; have[COLLECT_SHRINE] && i < N_SHRINE && n < max; i++) {
             const CollectShrine *sh = &tab.shrine[i];
             if (!last.shrine_found[i] && last.counts[sh->region].tower)
                 out[n++] = (CollectPoint){sh->x, sh->z, COLLECT_SHRINE, sh->found};
+        }
+        for (int i = 0; have[COLLECT_BOSS] && i < N_BOSS && n < max; i++) {
+            const CollectActor *b = &tab.boss[i];
+            if (!last.boss_got[i] && last.counts[b->region].tower)
+                out[n++] = (CollectPoint){b->x, b->z, COLLECT_BOSS, b->flag};
+        }
+        for (int i = 0; have[COLLECT_CHEST] && i < N_CHEST && n < max; i++) {
+            const CollectActor *c = &tab.chest[i];
+            if (!last.chest_got[i] && last.counts[c->region].tower)
+                out[n++] = (CollectPoint){c->x, c->z, COLLECT_CHEST, c->flag};
         }
     }
     pthread_mutex_unlock(&lock);
@@ -406,12 +467,16 @@ static void cmd_collectibles(int argc, char **argv, ControlReply *r) {
             snprintf(towers + at, sizeof towers - at, "%s%s", at ? ", " : "", name);
         }
         if (i < 0) {
-            control_field_int(r, "koroks", c.koroks);
-            control_field_int(r, "shrines_found", c.shrines_found);
-            control_field_int(r, "shrines_cleared", c.shrines_cleared);
+            if (c.have[COLLECT_KOROK]) control_field_int(r, "koroks", c.koroks);
+            if (c.have[COLLECT_SHRINE]) control_field_int(r, "shrines_found", c.shrines_found);
+            if (c.have[COLLECT_SHRINE]) control_field_int(r, "shrines_cleared", c.shrines_cleared);
+            if (c.have[COLLECT_BOSS]) control_field_int(r, "bosses", c.bosses);
+            if (c.have[COLLECT_CHEST]) control_field_int(r, "chests", c.chests);
         }
-        control_text(r, "%s: %d/%d Koroks, %d/%d shrines found, %d cleared%s", i < 0 ? "All of Hyrule" : name, c.koroks,
-                     c.koroks_total, c.shrines_found, c.shrines_total, c.shrines_cleared, i >= 0 && c.tower ? ", tower activated" : "");
+        control_text(r, "%s: %d/%d Koroks, %d/%d shrines found, %d cleared, %d/%d mini-bosses, %d/%d chests%s",
+                     i < 0 ? "All of Hyrule" : name, c.koroks, c.koroks_total, c.shrines_found, c.shrines_total,
+                     c.shrines_cleared, c.bosses, c.bosses_total, c.chests, c.chests_total,
+                     i >= 0 && c.tower ? ", tower activated" : "");
     }
     control_field_str(r, "towers", towers);
 }
@@ -419,7 +484,7 @@ static void cmd_collectibles(int argc, char **argv, ControlReply *r) {
 // (runtime/control_game.c: developer mode only, as the other cheats' commands)
 void collectibles_control_init(void) {
     static const ControlCmd cmds[] = {
-        {"collectibles", "", "Cheat: the Korok seeds and shrines found, all of Hyrule and by region, and the towers activated",
+        {"collectibles", "", "Cheat: the Korok seeds, shrines, mini-bosses and chests done, all of Hyrule and by region, and the towers activated",
          cmd_collectibles, 0},
     };
     control_register(cmds, 1);

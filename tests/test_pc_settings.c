@@ -53,7 +53,9 @@ int main(int argc, char **argv) {
     assert(g_settings.ach_progress_popups == (atoi(argv[3]) == 0));
     assert(g_settings.manual_reward_claim == (atoi(argv[3]) == 0));
     assert(g_settings.contact_shadows == (atoi(argv[3]) == 0 ? 50 : 0));  // (off by default, flipped below)
-    // Video > Frame rate: 72 (#1080) and 80 (#1312) are offered, between 60 and 90, and the list stays ascending
+    // The 40 FPS desktop limit in the fixture must survive each save and reload.
+    assert(!g_settings.fps_display && g_settings.fps_limit == 40);
+    // Video > Frame rate: 40 between 30 and 60, then 72 (#1080) and 80 (#1312).
     {
         const int *fps;
         int n = fps_choices(&fps), at60 = -1, at72 = -1, at80 = -1, at90 = -1;
@@ -64,6 +66,7 @@ int main(int argc, char **argv) {
             if (fps[i] == 80) at80 = i;
             if (fps[i] == 90) at90 = i;
         }
+        assert(at60 >= 2 && fps[at60 - 2] == 30 && fps[at60 - 1] == 40);
         assert(at72 == at60 + 1 && at80 == at72 + 1 && at90 == at80 + 1);
     }
     g_settings.rumble = !g_settings.rumble;
@@ -158,5 +161,5 @@ int main(int argc, char **argv) {
     assert(!g_settings.grass_quads);
     g_settings.grass_quads = true;
     settings_save();
-    printf("PASS: load cursor=%s, toggle and save for next boot; Potato and High presets; 72 fps offered\n", argv[2]);
+    printf("PASS: load cursor=%s, toggle and save for next boot; Potato and High presets; 40, 72 and 80 fps offered\n", argv[2]);
 }

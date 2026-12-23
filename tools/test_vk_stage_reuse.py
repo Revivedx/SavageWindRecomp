@@ -29,6 +29,8 @@ FIXTURE = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
+#include "benchopt.h"
+int g_opt[OPT_COUNT];
 #define MAX_BIND 96
 #define GMEM_BUFFER_INDEX 20
 #define GMEM2_BUFFER_INDEX 21
@@ -45,7 +47,6 @@ FIXTURE = r'''
 #define DEDUPE_DRV_C 3
 #define DEDUPE_DRV_F 4
 #define DEDUPE_DRV_V 5
-#define SETC_TAB 4096
 typedef struct {uint64_t addr, size;} Range;
 typedef struct {uint32_t set, binding; VkDescriptorType type;} VkBindingInfo;
 typedef struct {
@@ -60,7 +61,9 @@ typedef struct {VkBuffer buf; uint64_t off; void *ptr;} VkSpan;
 typedef struct {uint64_t code_addr; uint32_t const_offset, const_size;} NvnShaderStage;
 typedef struct {NvnShaderStage stages[6];} NvnProgram;
 static struct {Range ubuf[6][18], sbuf[6][16]; NvnProgram *program;} st;
-static uint64_t gcopy_gen=1, uub_serial, gw_gen;
+static uint64_t gcopy_gen=1, uub_serial, gcopy_last_mask, sbuf_gen[6];
+static uint32_t gw_gen;
+static struct {uint64_t serial;} uubt[64];
 static struct {
     struct {float s;} sdw_fix;
     struct {float sx;} up_fix;
@@ -69,27 +72,19 @@ static struct {
     uint32_t tex_wh[2][64][2];
 } drw;
 #define LOG(...) ((void)0)
-static _Atomic int stage_cpu_options=-1;
-#define CPU_OPTS_REUSE 3
-#define CPU_OPTS_VALID (CPU_OPTS_REUSE | 3824)
-#define CPU_OPTS_DEFAULT 3312
-static bool g_opt_dispatch_fast, g_opt_cb_unlink;
-static void stage_cpu_publish(int mask) {g_opt_dispatch_fast=(mask&1024)!=0;g_opt_cb_unlink=(mask&2048)!=0;}
-static _Atomic uint64_t stage_reuse_calls, stage_reuse_eligible, stage_reuse_hits;
-typedef struct {bool failed; int mask;} ControlReply;
-static void control_fail(ControlReply *r,const char *text) {(void)text;r->failed=true;}
-static void control_field_int(ControlReply *r,const char *key,int mask) {if(!strcmp(key,"mask"))r->mask=mask;}
+bool g_opt_dispatch_fast, g_opt_cb_unlink;
 static bool maxwell_gmem_bda;
-#define HEAP_BASE 0x7240000000ull
-static uint64_t gmem_size;  // (0: guest memory not mapped as one sparse buffer)
-static bool gmem_sparse;
-static bool plat_guest_commit_sparse_range(uint64_t addr, uint64_t size) {(void)addr;(void)size;return true;}
-#define FATAL(...) abort()
+static uint64_t gmem_size;
+static VkBuffer gmem_buf;
+static bool gmem_sparse, gmem_mapped;
+static int ubo_direct_on;
+static uint64_t kernel_heap_size(void) {return 0;}
+static bool vk_exec_hud_quiet(void) {return true;}
+static void vk_exec_gmem_stage_prepare(int stage, ShaderInfo *si) {(void)stage;(void)si;}
+static uint64_t stat_sr_calls, stat_sr_sets, stat_sr_kept, stat_sr_made;
 static uint64_t stat_sets, stat_sets_reused, setc_gen, pending_seq=1;
-typedef struct {uint64_t seq,hash,hash2; VkDescriptorSetLayout layout; VkDescriptorSet set; uint32_t n;} SetEnt;
-static SetEnt *setc;
 static uint64_t captured[MAX_BIND][4];
-static int ncaptured, allocations, calls, last_copy_size;
+static int ncaptured, allocations, calls;
 static unsigned char last_copy[4096];
 static uint64_t vk_pending_seq(void) {return pending_seq;}
 static VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout) {(void)layout; return (VkDescriptorSet)(uintptr_t)++allocations;}
@@ -133,7 +128,7 @@ static void texture_info(int stage, ShaderInfo *si,int t,VkDescriptorImageInfo *
 }
 static VkSpan copy_dedupe_in(int id,const void *p,uint64_t n,uint64_t total,uint64_t align) {
     (void)align; (void)total; calls++; assert(n<=sizeof last_copy);
-    memcpy(last_copy,p,n); last_copy_size=n;
+    memcpy(last_copy,p,n);
     uint64_t h=id+1; for(uint64_t i=0;i<n;i++)h=h*33+((const unsigned char*)p)[i];
     return (VkSpan){(VkBuffer)(uintptr_t)(1000+id),h&~255ull,NULL};
 }
@@ -154,8 +149,8 @@ static VkSpan vk_transient_copy(const void *p,uint64_t size,uint64_t align) {
 '''
 
 MAIN = r'''
-static void call(Prog *p, ShaderInfo *si, VkDescriptorImageInfo *images, float *row, float *tint, uint32_t *d, int *n) {
-    *n=0;stage_set(p,(VkDescriptorSetLayout)5,1,1,si,row,tint,0,0,0,images,d,n);
+static VkDescriptorSet call(Prog *p, ShaderInfo *si, VkDescriptorImageInfo *images, float *row, float *tint, uint32_t *d, int *n) {
+    *n=0;return stage_set_reuse(p,(VkDescriptorSetLayout)5,1,1,si,row,tint,0,0,0,images,d,n);
 }
 int main(void) {
     NvnProgram program={0};st.program=&program;
@@ -167,7 +162,7 @@ int main(void) {
     ShaderInfo si={.ntex=1};
     VkDescriptorImageInfo images[1]={{(VkSampler)5,(VkImageView)6,VK_IMAGE_LAYOUT_GENERAL}};
     float row[4]={1,1},tint[8]={0};uint32_t da[32],db[32];int na,nb;
-    atomic_store(&stage_cpu_options,2);
+    assert(vk_cpu_opts()==(16|2));  // stage mode overrides the low bits, leaving the hash bit intact
     bool cached=getenv("SAVAGEWIND_VK_NO_SET_CACHE")==NULL;
     // Same material and dynamic offsets, even when paired with another vertex program.
     call(&p,&si,images,row,tint,da,&na);int before=calls;
@@ -202,13 +197,27 @@ int main(void) {
     st.program=&program;before=calls;call(&p2,&si,images,row,tint,db,&nb);assert(calls>before);
     st.program=&program2;atomic_store(&stage_cpu_options,2);
     // Match the unmodified path's descriptors and dynamic offsets for changing resources.
-    for(int trial=0;trial<2000;trial++) {
+    si.ntex=1;
+    for(unsigned trial=0;trial<2000;trial++) {
+        if(trial==1000) atomic_store(&stage_cpu_options,16|2);  // Beta 1's fast hash
         st.ubuf[1][0].addr=(uint64_t)trial*256;uub_serial++;
+        images[0].imageView=(VkImageView)(uintptr_t)(100+trial);
         uint64_t expected[MAX_BIND][4];
-        stage_set_prepare(&p2,(VkDescriptorSetLayout)5,1,1,&si,row,tint,0,0,0,images,da,&(int){0});
+        na=0;
+        VkDescriptorSet ref=stage_set(&p2,(VkDescriptorSetLayout)5,1,1,&si,row,tint,0,0,0,images,da,&na);
         int n=ncaptured;memcpy(expected,captured,sizeof expected);
-        call(&p2,&si,images,row,tint,db,&nb);
-        assert(n==ncaptured && !memcmp(expected,captured,sizeof expected));
+        ncaptured=-1;
+        VkDescriptorSet got=call(&p2,&si,images,row,tint,db,&nb);
+        // A cache hit does not write anything. Compare the returned set, not a stale capture.
+        assert(n==4 && expected[1][2]==(uintptr_t)images[0].imageView);
+        if(cached) {
+            assert(ref && got==ref && ncaptured==-1);
+            assert(na==nb && !memcmp(da,db,na*4));
+            before=calls;
+            got=call(&p2,&si,images,row,tint,db,&nb);
+            assert(got==ref && calls==before && ncaptured==-1);
+        } else assert(got!=ref && n==ncaptured && !memcmp(expected,captured,sizeof expected));
+        assert(na==nb && !memcmp(da,db,na*4));
         assert(nb==1 && db[0]==768+trial*256);
     }
     for(int special=0;special<6;special++) {
@@ -217,22 +226,51 @@ int main(void) {
         before=calls;call(&p2,&si,images,row,tint,db,&nb);assert(calls>before);
         drw.sdw_fix.s=drw.up_fix.sx=0;drw.fxaa_off=si.uses_gmem=si.writes_gmem=false;p2.reuse_stage[1]=true;
     }
-    free(setc);puts("PASS: material reuse, cross-program sharing, used-binding invalidation and 2000 differential cases");
+    // Exercise the draw-stage memo independently of the optional fragment material cache.
+    // The fast write hash and the identity hash must find each other's sets.
+    atomic_store(&stage_cpu_options,CPU_OPTS_DEFAULT);
+    g_opt[OPT_SET_HASH_FAST]=1;
+    VkDescriptorSet ref=call(&p2,&si,images,row,tint,da,&na);
+    g_opt[OPT_SET_IDENT]=g_opt[OPT_SET_REUSE]=1;
+    VkDescriptorSet got=call(&p2,&si,images,row,tint,db,&nb);
+    assert(na==nb && !memcmp(da,db,na*4));
+    if(cached) {
+        assert(got==ref && stat_sr_calls==1);
+        before=calls;
+        got=call(&p2,&si,images,row,tint,db,&nb);
+        assert(got==ref && stat_sr_sets==1 && calls==before);
+        assert(stat_sr_made && stat_sr_kept);
+        st.ubuf[1][0].addr+=256;
+        got=call(&p2,&si,images,row,tint,db,&nb);
+        assert(got==ref && nb==1 && db[0]==da[0]+256);
+        images[0].imageView=(VkImageView)9;
+        got=call(&p2,&si,images,row,tint,db,&nb);
+        assert(got!=ref && ncaptured==4 && captured[1][2]==9);
+        g_opt[OPT_SET_IDENT]=g_opt[OPT_SET_REUSE]=0;
+        ref=call(&p2,&si,images,row,tint,da,&na);
+        assert(got==ref && na==nb && !memcmp(da,db,na*4));
+    } else assert(got!=ref && !stat_sr_calls);
+    assert(stat_sets && (stat_sets_reused>0)==cached);
+    free(setc);puts("PASS: material reuse, cross-program sharing, used-binding invalidation, 2000 differential cases and draw-stage memo");
 }
 '''
 
 def main():
     root=Path(__file__).resolve().parent.parent
-    source=(root/'runtime/nvn/vulkan/exec.c').read_text()
-    c='\n'.join([FIXTURE,function(source,'prog_index_sets'),function(source,'stage_reuse_plan'),function(source,'stage_cpu_opts_init'),function(source,'stage_cpu_opts'),
-                  function(source,'stage_reuse_mode'),function(source,'mum64'),function(source,'set_finish'),
-                  source[source.index('typedef struct {\n    VkWriteDescriptorSet w[MAX_BIND];'):source.index('// STAGE_REUSE_TEST_BEGIN')].replace('stage_set(', 'stage_set_prepare('),
-                  source[source.index('// STAGE_REUSE_TEST_BEGIN'):source.index('// STAGE_REUSE_TEST_END')].replace('stage_set(', 'stage_set_prepare(').replace('stage_set_reuse(', 'stage_set('),MAIN])
+    source=(root/'runtime/nvn/vulkan/exec.c').read_text(encoding='utf-8')
+    desc=(root/'runtime/nvn/vulkan/exec_desc.c').read_text(encoding='utf-8')
+    c='\n'.join([FIXTURE,function(source,'prog_index_sets'),function(source,'stage_reuse_plan'),
+                  source[source.index('#define CPU_OPTS_REUSE'):source.index('static void stage_cpu_command(')],
+                  desc[desc.index('#define SETC_TAB '):],function(source,'stage_set'),
+                  source[source.index('// STAGE_REUSE_TEST_BEGIN'):source.index('// STAGE_REUSE_TEST_END')],MAIN])
     with tempfile.TemporaryDirectory(prefix='swr-reuse-') as d:
-        path=Path(d)/'test.c';path.write_text(c);exe=Path(d)/'test'
-        subprocess.run([os.environ.get('CC','clang'),'-O1','-g','-fsanitize=address,undefined',str(path),'-o',str(exe)],check=True)
+        path=Path(d)/'test.c';path.write_text(c,encoding='utf-8');exe=Path(d)/('test.exe' if os.name=='nt' else 'test')
+        subprocess.run([os.environ.get('CC','clang'),'-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                        '-I',str(root/'runtime'),str(path),'-o',str(exe)],check=True)
         for off in (False,True):
             env=dict(os.environ);env.pop('SAVAGEWIND_VK_NO_SET_CACHE',None)
+            env['SAVAGEWIND_VK_CPU_OPTS']='0x11'
+            env['SAVAGEWIND_VK_STAGE_REUSE']='2'
             if off:env['SAVAGEWIND_VK_NO_SET_CACHE']='1'
             subprocess.run([str(exe)],env=env,check=True)
 

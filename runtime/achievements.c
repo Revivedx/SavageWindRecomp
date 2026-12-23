@@ -131,6 +131,13 @@ static bool at_least(const AchSave *s, const char *name, uint32_t min) {
     return ach_save_get_named(s, name, &v) && (int32_t)v >= (int32_t)min;  // (the flags are s32)
 }
 
+// ACH_FLAG_NONE's first flag alone, whatever the others say
+static bool none_first(const AchDef *d, const AchSave *s) {
+    char name[128];
+    snprintf(name, sizeof name, "%.*s", (int)strcspn(d->flag, ","), d->flag);
+    return at_least(s, name, d->min ? d->min : 1);
+}
+
 bool ach_eval(const AchDef *d, const AchSave *s, uint32_t *cur, uint32_t *target) {
     uint32_t c = 0, t = d->min ? d->min : 1;
     switch (d->kind) {
@@ -168,6 +175,16 @@ bool ach_eval(const AchDef *d, const AchSave *s, uint32_t *cur, uint32_t *target
         }
         break;
     }
+    case ACH_FLAG_NONE: {
+        char list[512];
+        snprintf(list, sizeof list, "%s", d->flag);
+        char *save = NULL;
+        bool ok = none_first(d, s);
+        strtok_r(list, ",", &save);
+        for (char *n; ok && (n = strtok_r(NULL, ",", &save));) ok = !at_least(s, n, 1);
+        c = ok ? t : 0;
+        break;
+    }
     case ACH_STR: {
         char slots[16][ACH_STR_MAX];
         int n = ach_save_strings(s, flag_hash(d->flag), d->first > 0 ? d->first : 16, slots, 16);
@@ -196,7 +213,7 @@ bool ach_eval(const AchDef *d, const AchSave *s, uint32_t *cur, uint32_t *target
         if (!t) t = 1;
         break;
     case ACH_META:  // (ach_update fills it in from what the playthrough has)
-        t = (uint32_t)(g_ach_count > 1 ? g_ach_count - 1 : 1);
+        t = (uint32_t)(ach_total() > 1 ? ach_total() - 1 : 1);
         break;
     case ACH_SET:
     case ACH_SUM:
@@ -230,7 +247,8 @@ void ach_def_flags(const AchDef *d, void (*cb)(const char *name, void *user), vo
             cb(name, user);
         }
         break;
-    case ACH_ALL: {
+    case ACH_ALL:
+    case ACH_FLAG_NONE: {
         char list[512];
         snprintf(list, sizeof list, "%s", d->flag);
         for (char *save = NULL, *n = strtok_r(list, ",", &save); n; n = strtok_r(NULL, ",", &save)) cb(n, user);
@@ -286,10 +304,16 @@ static int toasts[MAX_TOAST], toast_head, toast_n;
 static _Atomic int toast_count;  // toast_n for ach_toast_pending without the lock (the presenting thread asks each frame)
 static bool g_announced[MAX_ACH];  // its notice was queued since the game last loaded a save (ach_announced)
 
+void (*ach_announce_hook)(int index);
+void (*ach_load_hook)(void);
+
 static void toast_add(int code) {  // (lock held) a notice: an achievement's index, or an ACH_TOAST_* one
     if (toast_n < MAX_TOAST) toasts[(toast_head + toast_n++) % MAX_TOAST] = code;
     atomic_store_explicit(&toast_count, toast_n, memory_order_relaxed);
-    if (code >= 0 && code < MAX_ACH) g_announced[code] = true;
+    if (code >= 0 && code < MAX_ACH) {
+        g_announced[code] = true;
+        if (ach_announce_hook) ach_announce_hook(code);
+    }
 }
 static bool g_live[MAX_ACH];    // what the game's flags in memory met at the latest ach_live_update
 static bool g_live_told[MAX_ACH];  // ... and was announced from them (not taken quietly) since it last became met
@@ -317,7 +341,7 @@ static void master_unlock(int i, int except, time_t now, uint32_t target) {
         Slot *o = &slots[k];
         if (!o->used || k == except) continue;
         o->unlocked[i] = true, o->at[i] = now, o->cur[i] = o->target[i] = target;
-        for (int m = 0; m < g_ach_count && m < MAX_ACH; m++)
+        for (int m = 0; m < g_ach_count && m < MAX_ACH && !g_ach_defs[i].bonus; m++)
             if (g_ach_defs[m].kind == ACH_META) o->cur[m]++;
     }
 }
@@ -509,6 +533,7 @@ void ach_game_loaded(const char *save_path) {
     if (back_flush(time(NULL), &f)) state_save_locked();  // (what the play before the load got: Ganon's end reloads)
     g_live_quiet = g_load_until = time(NULL) + LIVE_SETTLE_S;  // (the game's flags become the save's: not news)
     memset(g_announced, 0, sizeof g_announced);
+    if (ach_load_hook) ach_load_hook();
     int i = find_slot(save_path, true);
     if (i >= 0) {
         active_slot = i;
@@ -635,14 +660,24 @@ static int update(const char *save_path, const AchSave *s, time_t now, time_t wr
             continue;
         }
         sl->cur[i] = cur, sl->target[i] = target;
+        if (g_ach_defs[i].kind == ACH_FLAG_NONE && !met) {
+            // done without the others, and it stays: what the playthrough does later (a Divine Beast freed after Ganon)
+            // takes nothing away. From the save being played, or this one's own record when it is only read again
+            const Slot *from = play ? prev : sl;
+            if (from && from->unlocked[i] && none_first(&g_ach_defs[i], s)) {
+                dirty |= !sl->unlocked[i] || sl->at[i] != from->at[i];
+                sl->unlocked[i] = true, sl->at[i] = from->at[i];
+                continue;
+            }
+        }
         dirty |= settle(sl, prev, i, met, now, play, &fresh);
     }
-    // ACH_META: every other achievement of the save unlocked (after them: its notice comes last)
+    // ACH_META: every other achievement of the save unlocked, bonus ones aside (after them: its notice comes last)
     for (int i = 0; i < g_ach_count && i < MAX_ACH; i++) {
         if (g_ach_defs[i].kind != ACH_META) continue;
         uint32_t have = 0, all = 0;
         for (int j = 0; j < g_ach_count && j < MAX_ACH; j++)
-            if (g_ach_defs[j].kind != ACH_META) all++, have += sl->unlocked[j];
+            if (g_ach_defs[j].kind != ACH_META && !g_ach_defs[j].bonus) all++, have += sl->unlocked[j];
         sl->cur[i] = have, sl->target[i] = all;
         dirty |= settle(sl, prev, i, have == all && all, now, play, &fresh);
     }
@@ -652,7 +687,9 @@ static int update(const char *save_path, const AchSave *s, time_t now, time_t wr
     return fresh;
 }
 
-static bool live_kind(AchKind k) { return k != ACH_STR && k != ACH_META && k != ACH_MASTER; }
+// (ACH_FLAG_NONE too: Ganon's end resets flags in memory while his count goes up, so there "none freed" may not be true;
+// the save the game writes then says it)
+static bool live_kind(AchKind k) { return k != ACH_STR && k != ACH_META && k != ACH_MASTER && k != ACH_FLAG_NONE; }
 
 // The quiet after flags went back with no load is over (or a load comes): what is met now and wasn't before it is
 // news (lock held). Returns whether something was unlocked.
@@ -748,7 +785,7 @@ int ach_live_update(const AchSave *s, time_t now) {
         if (g_ach_defs[i].kind != ACH_META || sl->unlocked[i]) continue;
         uint32_t have = 0, all = 0;
         for (int j = 0; j < g_ach_count && j < MAX_ACH; j++)
-            if (g_ach_defs[j].kind != ACH_META) all++, have += sl->unlocked[j];
+            if (g_ach_defs[j].kind != ACH_META && !g_ach_defs[j].bonus) all++, have += sl->unlocked[j];
         sl->cur[i] = have, sl->target[i] = all;
         if (have != all || !all) continue;
         sl->unlocked[i] = true, sl->at[i] = now, dirty = true;
@@ -780,12 +817,18 @@ void ach_info(int i, AchInfo *out) {
     pthread_mutex_unlock(&lock);
 }
 
+int ach_total(void) {
+    int n = 0;
+    for (int i = 0; i < g_ach_count && i < MAX_ACH; i++) n += !g_ach_defs[i].bonus;
+    return n;
+}
+
 int ach_unlocked_total(void) {
     int n = 0;
     pthread_mutex_lock(&lock);
     int k = view_slot();
     for (int i = 0; i < g_ach_count && i < MAX_ACH; i++)
-        n += g_ach_defs[i].kind == ACH_MASTER && g_global[i] ? 1 : k >= 0 && slots[k].unlocked[i];
+        if (!g_ach_defs[i].bonus) n += g_ach_defs[i].kind == ACH_MASTER && g_global[i] ? 1 : k >= 0 && slots[k].unlocked[i];
     pthread_mutex_unlock(&lock);
     return n;
 }
@@ -830,11 +873,13 @@ bool ach_announced(int i) {
     return a;
 }
 
-void ach_toast_push(int code) {
-    if (!ach_enabled()) return;
+bool ach_toast_push(int code) {
+    if (!ach_enabled()) return false;
     pthread_mutex_lock(&lock);
+    bool room = toast_n < MAX_TOAST;
     toast_add(code);
     pthread_mutex_unlock(&lock);
+    return room;
 }
 
 int ach_toast_pending(void) { return atomic_load_explicit(&toast_count, memory_order_relaxed); }

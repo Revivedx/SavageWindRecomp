@@ -42,8 +42,8 @@ Because Savage Wind doesn't decrypt anything, and NSP and XCI files can only be 
 - **The repository stays clean.** It holds no game files, no keys and no decryption tools, and that includes issues.
 
 What works is your own copy, version 1.9.0, extracted from your own console into `exefs/` and `romfs/`. See
-[Game files](game-files.md). The same files packed as a [NUP file](game-files.md#a-nup-file) work too (in the nightly builds
-until version 0.7.3): that format has no encryption. How you get there is up to you, and we can't help with that step. Requests for NSP or XCI support are deleted, and asking again or repeatedly gets the
+[Game files](game-files.md). The same files packed as a [NUP file](game-files.md#a-nup-file) work too:
+that format has no encryption. How you get there is up to you, and we can't help with that step. Requests for NSP or XCI support are deleted, and asking again or repeatedly gets the
 account banned from the repository.
 
 ### Which version of the game do I need?
@@ -56,6 +56,22 @@ console and extract it again. [Why only one version?](#why-only-one-version-of-t
 Folders named `exefs/` and `romfs/`, already extracted and decrypted. Savage Wind doesn't decrypt anything and doesn't
 accept a cartridge image or an installation package. The exact layout, and how to add the DLC, are in
 [Game files](game-files.md).
+
+### Extracted folders or a NUP file: which one should I use?
+
+Whichever you already have. Both hold the same files, from your own copy of version 1.9.0, and the game, the saves and
+the mods are the same with either.
+
+| | Extracted folders | A NUP file (`.nup`) |
+|---|---|---|
+| What you choose at setup | the folder with `exefs/` and `romfs/`, and `aoc1/` and `aoc2/` for the DLC | the `.nup` file: the game with its update, and both DLC or none |
+| What setup does | copies the files (about 15 GB) and builds the game code | checks the file and builds the game code; the game plays straight from it, without a second copy |
+| Afterwards | your original can go anywhere | keep the file where it is: if you move or rename it, choose it again |
+| Savage Wind | any version | 0.7.3 or newer |
+| With mods | any SWMM+ | a SWMM+ newer than 1.3.3: that one and older ones find no game files |
+
+You can change from one to the other later: set up again from the other one. Your saves, settings and mods stay. Details:
+[A NUP file](game-files.md#a-nup-file).
 
 ### Setup says "No game files found in that folder"
 
@@ -160,13 +176,8 @@ fixed.
 
 ### Crashes with `exception c0000005` on an Intel GPU or a GPU that shares system memory
 
-Close the game, open `savagewind.ini` (next to `savagewind.exe`) and set:
-
-```
-sparse_heap = off
-```
-
-Then play again. If it still crashes, post the `savagewind.log` of that run on your issue
+Update to the latest version first. If you had set `sparse_heap = off` in `savagewind.ini` for this, it goes back to
+`auto` by itself: the part that crashed is gone. If it still crashes, post the `savagewind.log` of that run on your issue
 ([#619](https://github.com/Revivedx/SavageWindRecomp/issues/619),
 [#596](https://github.com/Revivedx/SavageWindRecomp/issues/596)).
 
@@ -374,7 +385,7 @@ Yes, the mouse turns the camera directly with no acceleration, and sensitivity i
 
 ### The mouse cursor escaped, or I can't click
 
-Esc frees the cursor, and clicking inside the window takes it back.
+F2 frees the cursor (Esc, with Controls > PC mouse pointer off), and clicking inside the window takes it back.
 
 ---
 
@@ -405,7 +416,7 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 
 | Problem | Workaround | Issue |
 |---|---|---|
-| Crashes on Intel integrated graphics and Arc | `sparse_heap = off` in `savagewind.ini` | [#619](https://github.com/Revivedx/SavageWindRecomp/issues/619), [#596](https://github.com/Revivedx/SavageWindRecomp/issues/596), [#594](https://github.com/Revivedx/SavageWindRecomp/issues/594) |
+| Crashes on Intel integrated graphics and Arc | Update to the latest version and attach your log if it still crashes | [#619](https://github.com/Revivedx/SavageWindRecomp/issues/619), [#596](https://github.com/Revivedx/SavageWindRecomp/issues/596), [#594](https://github.com/Revivedx/SavageWindRecomp/issues/594) |
 | Crash at startup on older Intel UHD graphics | Testers needed, attach your log | [#622](https://github.com/Revivedx/SavageWindRecomp/issues/622), [#589](https://github.com/Revivedx/SavageWindRecomp/issues/589) |
 | Crash in the old man's cutscene before the paraglider, every time | A damaged game file from a bad dump: [check it](#it-crashes-in-the-old-mans-cutscene-on-top-of-the-temple-of-time) and dump again | [#1025](https://github.com/Revivedx/SavageWindRecomp/issues/1025) |
 | High RAM use | None yet | [#525](https://github.com/Revivedx/SavageWindRecomp/issues/525) |
@@ -602,6 +613,9 @@ Wind (`mods/<name>/romfs/Actor/...`, or `mods/<name>/Actor/...` directly), then 
 on the start screen, or F1 in game) and restart. The tab also sets the load order and shows conflicts. Mods made for
 the Switch version 1.9.0 fit best; Wii U and Cemu packs need adapting, because the file formats differ. On Alpha 6
 (0.6.0), a mod's `romfs` folder can be loaded with the launch option `SAVAGEWIND_ROMFS_OVERLAY=<folder>`.
+
+A mod's files for the DLC go in `aoc/0010` inside the same folder, not in `aoc1`: `mods/<name>/romfs/aoc/0010/Voice/...`
+replaces `extracted/aoc1/Voice/...`.
 
 HD texture packs use the same mod folders (`mods/<name>/romfs/...`) and enabling steps above. For big packs, also turn
 on **Mods > HD texture packs > More memory for HD textures** (needs 16 GB of RAM), then restart Savage Wind. This gives the game 6 GB

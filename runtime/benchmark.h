@@ -40,6 +40,8 @@ typedef struct {
     int settle_s;      // warm-up settle window before sampling (seconds)
     bool uncap_fps;    // uncap fps_limit, vsync, frame_gen and perf_overlay during the run
     bool camera_pan;   // gently sweep camera yaw during measurement on canonical routes
+    bool cover;        // an opaque screen over the game for the run, with the progress on it (#1733)
+    bool mute;         // no sound for the run (#1733)
 } BenchConfig;
 
 typedef struct {
@@ -111,6 +113,7 @@ bool bench_active(void);
 // A write to the save folder happens now: true when it belongs to a save the benchmark caused (drop it)
 bool bench_drops_save(void);
 bool bench_hud_visible(void);
+bool bench_muted(void);   // the run under way asked for no sound (the audio threads)
 void bench_snapshot(BenchSnapshot *out);
 void bench_frame(uint64_t frame);
 void bench_control_init(void);

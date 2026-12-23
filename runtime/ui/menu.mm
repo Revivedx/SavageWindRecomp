@@ -18,6 +18,7 @@
 #include "quick_hint_font.h"
 #include "imgui.h"
 #include "gyro_drag.h"
+#include "menu_chord.h"
 #include "option_rows.h"
 #include "ui_theme.h"
 #include "mods_tab.h"
@@ -45,6 +46,7 @@ extern "C" {
 #include "../collectibles.h"
 #include "../control.h"
 #include "../control_places.h"
+#include "../discord_rpc.h"
 #include "../game_sites.h"
 #include "../hle.h"
 #include "../items.h"
@@ -75,6 +77,7 @@ void input_pc_escape(bool down);
 void controls_bindings_draw(float scale);  // controls_ui.mm
 #include "../input_bind.h"
 #include "../perfmon.h"
+#include "../sheikah_cursor.h"
 #include "achievements_ui.h"  // (the Achievements page and the unlock toasts)
 #include "../paths.h"
 #include "../achievements.h"
@@ -322,15 +325,16 @@ static void notice_draw(const ImGuiIO &io, float scale) {
 }
 
 bool menu_handle_event(const SDL_Event *e) {
-    static bool back_down, start_down;
+    static MenuChord chord;
     if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST || e->type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
-        back_down = start_down = false;
+        chord = {};
         QEvent q = {};
         q.kind = QEvent::FOCUS;
         q.down = e->type == SDL_EVENT_WINDOW_FOCUS_GAINED;
         push(q);
         return false;  // the input runtime also releases its cached controls
     }
+    if (e->type == SDL_EVENT_GAMEPAD_REMOVED) menu_chord_removed(&chord, e->gdevice.which);
     // Fullscreen that the system made or ended (macOS's green button or its View menu):
     // taken as Video > Fullscreen, so the size set there applies. Before, the game took the whole screen's pixels as
     // its size (3420x2146 on a 15" MacBook Air: about 46 fps where 1080p is a locked 60) while Video said 1080p.
@@ -462,12 +466,15 @@ bool menu_handle_event(const SDL_Event *e) {
         return true;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
         // (a controller behind Steam Input gives its sensors only: Steam's virtual pad has its buttons, #1406)
-        if (input_pad_id_sensor_only(e->gbutton.which)) return true;
+        bool sensors_only = input_pad_id_sensor_only(e->gbutton.which);
         bool down = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
-        if (e->gbutton.button == SDL_GAMEPAD_BUTTON_BACK) back_down = down;
-        if (e->gbutton.button == SDL_GAMEPAD_BUTTON_START) start_down = down;
+        unsigned half = e->gbutton.button == SDL_GAMEPAD_BUTTON_BACK    ? MENU_CHORD_BACK
+                        : e->gbutton.button == SDL_GAMEPAD_BUTTON_START ? MENU_CHORD_START : 0;
+        // (a release always counts: a controller can go behind Steam Input with a button held)
+        bool both = half && (!down || !sensors_only) && menu_chord_button(&chord, e->gbutton.which, half, down);
+        if (sensors_only) return true;
         if (down && !typing && overlay_enabled() &&
-            ((back_down && start_down) ||
+            (both ||
              (g_settings.guide_menu_button && e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE))) {
             set_open(!g_open.load());
             return true;
@@ -886,6 +893,9 @@ static void tab_colour(void) {
     opt_int("LUT intensity", &g_settings.color_lut_strength, 0, 100, 5, 100, "%d%%",
             "How much of the LUT's look is used: 100% is all of it, 0% none.");
     opt_indent(-1);
+    static const char *const crt[] = {"Off", "Flat", "Curved"};
+    opt_choice("CRT screen", &g_settings.crt_screen, crt, 3, 0,
+               "The whole picture as on an old television, with scanlines and coloured stripes. Curved adds the bulging glass.");
 }
 #endif
 
@@ -1068,6 +1078,28 @@ static void tab_display(void) {
             g_settings.window_w = list[cur].w, g_settings.window_h = list[cur].h;
             if (picked) g_want_window_apply.store(true);
             else menu_request_window_size_apply();  // (stepping: the size where it stops)
+        }
+        static char size_buf[32];
+        static int synced_w, synced_h;
+        if (!opt_text_editing("Custom window size") && (synced_w != e.w || synced_h != e.h)) {
+            snprintf(size_buf, sizeof size_buf, "%dx%d", e.w, e.h);  // (i18n-skip: format)
+            synced_w = e.w, synced_h = e.h;
+        }
+        if (opt_text("Custom window size", size_buf, sizeof size_buf, tr("e.g. 1920x1080"),
+                     "Enter a custom width and height (e.g. 2560x1080) for any resolution or aspect ratio.")) {
+            int w = 0, h = 0;
+            char trailing = 0;
+            if (sscanf(size_buf, " %d %*[xX*] %d %c", &w, &h, &trailing) == 2 &&  // (i18n-skip: format)
+                w >= 320 && h >= 240 && w <= 16384 && h <= 16384) {
+                g_settings.window_w = w;
+                g_settings.window_h = h;
+                synced_w = w, synced_h = h;
+                snprintf(size_buf, sizeof size_buf, "%dx%d", w, h);  // (i18n-skip: format)
+                g_want_window_apply.store(true);
+                settings_save();
+            } else {
+                snprintf(size_buf, sizeof size_buf, "%dx%d", e.w, e.h);  // (i18n-skip: format)
+            }
         }
     }
     {   // Fill wide screens (runtime/nvn/output_scale.c rt_persp)
@@ -1710,6 +1742,8 @@ static void tab_display(void) {
                        "Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", false))
             g_settings.contact_shadows = cur == 2 ? 100 : cur == 1 ? 50 : 0;
     }
+    opt_toggle("Debanding", &g_settings.debanding, false,
+               "Smooths colour banding in the sky and distant fog without blurring textures or affecting the HUD.");
     opt_toggle("Grass", &g_settings.grass, true, "Grass blades and ground cover. Off: bare terrain, faster.");
     {
         static const char *const gd_names[GRASS_DIST_COUNT] = {"Follow draw distance", "Potato", "Original", "Medium", "High"};
@@ -1758,6 +1792,9 @@ static void tab_display(void) {
                        "atmosphere. It takes effect the next time you start the game.", false))
             g_settings.haze = haze[cur];
     }
+    opt_toggle("Volumetric fog", &g_settings.volumetric_fog, false,
+               "A haze that grows with distance and is thicker low down, in the colours of the game's own sky and sun. "
+               "It has no light beams or shadows.");
 #ifndef SW_METAL
     tab_colour();
 #endif
@@ -1767,6 +1804,36 @@ static void tab_display(void) {
         game_items_f1_rows(2);
     }
     opt_end();
+}
+
+// Gameplay > Armor look (runtime/services/armor_look.c). The pieces come from the game's files, so there are no rows
+// before the game has opened them.
+static void armor_look_rows(void) {
+    enum { MAX_LOOKS = 128 };
+    static const struct { const char *label; char (*value)[64]; } rows[] = {
+        {"Armor look: head", &g_settings.look_head},
+        {"Armor look: body", &g_settings.look_upper},
+        {"Armor look: legs", &g_settings.look_lower}};
+    static const GameItem *looks[3][MAX_LOOKS];
+    static int nlooks[3], from;
+    if (from != items_count()) {
+        from = items_count();
+        for (int r = 0; r < 3; r++) nlooks[r] = items_armor_looks(r, looks[r], MAX_LOOKS);
+    }
+    for (int r = 0; r < 3; r++) {
+        if (!nlooks[r]) continue;
+        const char *names[MAX_LOOKS + 1] = {tr("As worn")};
+        int cur = 0;
+        for (int i = 0; i < nlooks[r]; i++) {
+            names[i + 1] = looks[r][i]->name;
+            if (!strcmp(looks[r][i]->actor, *rows[r].value)) cur = i + 1;
+        }
+        bool picked;
+        if (opt_list(rows[r].label, &cur, names, nlooks[r] + 1, 0,
+                     tr("What Link wears there looks like this piece, and keeps its own defense, effects and price. As worn: "
+                        "the game's own look. It takes effect the next time you start the game."), &picked))
+            snprintf(*rows[r].value, sizeof *rows[r].value, "%s", cur ? looks[r][cur - 1]->actor : "");
+    }
 }
 
 // Gameplay: the game's own options (the console game's pause menu > System > Options: runtime/game_flags.c, in the
@@ -1883,6 +1950,7 @@ static void tab_gameplay(void) {
     if (opt_button("Restore the game's defaults", "Sets these options back to the game's own defaults."))
         game_opt_defaults();
     opt_section("Savage Wind");
+    armor_look_rows();
     if (g_page_in_game) {
         int64_t ps = current_play_seconds();
         if (ps >= 0) {
@@ -1893,10 +1961,36 @@ static void tab_gameplay(void) {
         }
     }
     game_items_f1_rows(0);
+    {
+        static char discord_id_buf[32];
+        if (!opt_text_editing("Discord application ID"))
+            snprintf(discord_id_buf, sizeof discord_id_buf, "%s", g_settings.discord_app_id);
+        if (opt_text("Discord application ID", discord_id_buf, sizeof discord_id_buf, tr("Default"),
+                     "Optional custom Discord application ID for Rich Presence (from the Discord Developer Portal, to "
+                     "set your own app name and icon). Leave blank for the default; takes effect on next start.")) {
+            char *p = discord_id_buf;
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            size_t len = strlen(p);
+            while (len && (p[len - 1] == ' ' || p[len - 1] == '\t' || p[len - 1] == '\r' || p[len - 1] == '\n'))
+                p[--len] = 0;
+            if (!len) {
+                g_settings.discord_app_id[0] = 0;
+                settings_save();
+            } else if (discord_app_id_valid(p)) {
+                snprintf(g_settings.discord_app_id, sizeof g_settings.discord_app_id, "%s", p);
+                settings_save();
+            }
+            snprintf(discord_id_buf, sizeof discord_id_buf, "%s", g_settings.discord_app_id);
+        }
+    }
     opt_section("HUD");
     hud_rows();
     opt_section("Accessibility");  // (the Options screen's Accessibility assists: runtime/assists.c)
     game_items_f1_rows(3);
+    opt_section("Glitches");  // (runtime/assists.c rt_blss)
+    opt_toggle("Bow Lift Smuggle Slide (BLSS)", &g_settings.blss, false,
+               "Brings back the speedrun glitch that version 1.8.0 of the game removed: Link slides along with the "
+               "object he holds.");
     opt_end();
 }
 
@@ -1916,6 +2010,16 @@ static void tab_audio(void) {
     if (opt_slider("Music volume", &music_pct, 0, 100, 10, 100, "%g%%",
                    "Volume of the game's music. Sound effects and voices keep their volume. 0% turns the music off.")) {
         g_settings.music_volume = (int)lroundf(music_pct);
+    }
+    float voice_pct = (float)g_settings.voice_volume;
+    if (opt_slider("Voice volume", &voice_pct, 0, 100, 10, 100, "%g%%",
+                   "Volume of the game's voices. Music and sound effects keep their volume. 0% mutes voices.")) {
+        g_settings.voice_volume = (int)lroundf(voice_pct);
+    }
+    float sfx_pct = (float)g_settings.sfx_volume;
+    if (opt_slider("Sound effects volume", &sfx_pct, 0, 100, 10, 100, "%g%%",
+                   "Volume of the game's sound effects. Music and voices keep their volume. 0% mutes sound effects.")) {
+        g_settings.sfx_volume = (int)lroundf(sfx_pct);
     }
     static const char *const audio_out[AUDIO_OUT_COUNT] = {"Stereo", "Surround 5.1", "3D Headphones"};
     opt_choice("Audio output", &g_settings.audio_output, audio_out, AUDIO_OUT_COUNT, AUDIO_OUT_STEREO,
@@ -1995,8 +2099,38 @@ static void cheats_options(void) {
     opt_toggle("Free sprint out of combat", &g_settings.free_sprint, false,
                "Sprinting takes no stamina while no enemy is fighting you. Once the battle music starts, sprinting "
                "costs stamina again.");
+    {
+        static const int vals[] = MOVE_SPEED_CHOICES;
+        static const char *const names[] = {"100%", "125%", "150%", "200%", "300%"};
+        static_assert(IM_ARRAYSIZE(vals) == IM_ARRAYSIZE(names));
+        static const struct { const char *title; int *pct; } speeds[] = {{"Running speed", &g_settings.run_speed},
+                                                                         {"Climbing speed", &g_settings.climb_speed},
+                                                                         {"Swimming speed", &g_settings.swim_speed}};
+        for (const auto &s : speeds) {
+            int i = 0;
+            while (i + 1 < IM_ARRAYSIZE(vals) && vals[i] < *s.pct) i++;
+            if (opt_dropdown(s.title, &i, names, IM_ARRAYSIZE(vals), 0,
+                             "100% is the game's own. Armor and meals that make Link faster still count on top."))
+                *s.pct = vals[i];
+        }
+    }
+    opt_toggle("No slipping in the rain", &g_settings.no_rain_slip, false, "Link climbs wet walls as if they were dry.");
     opt_toggle("Runes no cooldown", &g_settings.rune_no_cd, false,
                "The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge.");
+    {
+        static const int vals[] = CRYONIS_CHOICES;
+        static const char *const names[] = {"3", "5", "10", "20"};
+        static_assert(IM_ARRAYSIZE(vals) == IM_ARRAYSIZE(names));
+        int i = 0;
+        while (i + 1 < IM_ARRAYSIZE(vals) && vals[i] < g_settings.cryonis_blocks) i++;
+        if (opt_dropdown("Cryonis blocks", &i, names, IM_ARRAYSIZE(vals), 0,
+                         "How many blocks of ice can stand at once. The game's own is 3. One more breaks the oldest."))
+            g_settings.cryonis_blocks = vals[i];
+    }
+    if (strcmp(g_game_version, "1.9.0")) opt_disable_next();  // (the timers' offsets are 1.9.0's)
+    opt_toggle("Champion abilities no cooldown", &g_settings.champion_no_cd, false,
+               "The champion abilities you have can be used again at once, with no recharge. Needs version 1.9.0 of the "
+               "game.");
     {   // the four champion abilities: a row that opens to their four switches
         static bool open = false;
         if (opt_action("Unlock champion abilities", open ? "-" : "+",
@@ -2016,6 +2150,14 @@ static void cheats_options(void) {
             opt_indent(-1);
         }
     }
+
+    opt_section("Protection");
+    static const char *const as_worn = "Link has this protection at its highest level, whatever he wears.";
+    opt_toggle("Heatproof", &g_settings.resist_heat, false, as_worn);
+    opt_toggle("Coldproof", &g_settings.resist_cold, false, as_worn);
+    opt_toggle("Fireproof", &g_settings.resist_fire, false, as_worn);
+    opt_toggle("Freezeproof", &g_settings.resist_ice, false, as_worn);
+    opt_toggle("Shockproof", &g_settings.resist_shock, false, as_worn);
 
     opt_section("Rupees and pickups");
     opt_toggle("Infinite rupees", &g_settings.infinite_rupees, false,
@@ -2074,6 +2216,8 @@ static void cheats_options(void) {
     }
 
     opt_section("Travel");
+    opt_toggle("Call your horse from anywhere", &g_settings.horse_call_anywhere, false,
+               "Whistle and your horse comes from any distance with any saddle, as it does with the Ancient Saddle.");
     opt_toggle("Improved horse controls", &g_settings.improved_horse, false,
                "The horse answers the stick at once, small nudges included, and turns sharper at a canter and gallop"
                " without losing speed. It no longer stops dead and rears when it runs into something, or at cliff edges.");
@@ -2267,7 +2411,7 @@ static std::string item_desc(const GameItem *it) {
 static void cheats_collectibles(void) {
     bool map_ok = !strcmp(g_game_version, "1.9.0");  // (the map's offsets are 1.9.0's)
     int key = g_bind_key[BIND_DOWN];  // (the keyboard's key for D-pad Down, as bound in Controls)
-    char desc_k[768], desc_s[768];
+    char desc_k[768], desc_s[768], desc_b[768], desc_c[768];
     if (key) {
         const char *kname = tr(bind_key_label(key));
         snprintf(desc_k, sizeof desc_k,
@@ -2278,6 +2422,16 @@ static void cheats_collectibles(void) {
         snprintf(desc_s, sizeof desc_s,
                  tr("Hold D-pad Down or %s on the game's map to see faint circles around the shrines you haven't "
                     "found yet, and how many the region under the cursor has. Only in regions whose tower you have "
+                    "activated."),
+                 kname);
+        snprintf(desc_c, sizeof desc_c,
+                 tr("Hold D-pad Down or %s on the game's map to see faint circles around the treasure chests you haven't "
+                    "opened yet, and how many the region under the cursor has. Only in regions whose tower you have "
+                    "activated."),
+                 kname);
+        snprintf(desc_b, sizeof desc_b,
+                 tr("Hold D-pad Down or %s on the game's map to see faint circles around the mini-bosses you haven't "
+                    "defeated yet, and how many the region under the cursor has. Only in regions whose tower you have "
                     "activated."),
                  kname);
     }
@@ -2297,6 +2451,22 @@ static void cheats_collectibles(void) {
                      : "Hold D-pad Down on the game's map to see faint circles around the shrines you haven't "
                        "found yet, and how many the region under the cursor has. Only in regions whose tower you "
                        "have activated.");
+    if (!map_ok) opt_disable_next();
+    opt_toggle("Mini-boss hints on the map", &g_settings.collectibles_map_bosses, false,
+               !map_ok ? "Faint circles around the mini-bosses you haven't defeated yet, on the game's map. "
+                         "Needs version 1.9.0 of the game."
+               : key ? desc_b
+                     : "Hold D-pad Down on the game's map to see faint circles around the mini-bosses you haven't "
+                       "defeated yet, and how many the region under the cursor has. Only in regions whose tower you "
+                       "have activated.");
+    if (!map_ok) opt_disable_next();
+    opt_toggle("Treasure chest hints on the map", &g_settings.collectibles_map_chests, false,
+               !map_ok ? "Faint circles around the treasure chests you haven't opened yet, on the game's map. "
+                         "Needs version 1.9.0 of the game."
+               : key ? desc_c
+                     : "Hold D-pad Down on the game's map to see faint circles around the treasure chests you haven't "
+                       "opened yet, and how many the region under the cursor has. Only in regions whose tower you "
+                       "have activated.");
 }
 
 // The Cheats tab (in game only): any of the game's items, in any amount, into the pouch through the game's own item
@@ -2308,6 +2478,8 @@ static void tab_cheats(void) {
     static float amount = 1;
     static char notice[160];
     static unsigned waiting;  // the request the notice waits to tell the result of
+    static bool waiting_remove;
+    static int mode;          // 0 add, 1 remove unequipped armor
     opt_begin("##cheats", ImGui::GetFontSize() / 34);
     cheats_options();
     opt_section("Map");
@@ -2333,37 +2505,57 @@ static void tab_cheats(void) {
     enum { C_NONE, C_WEAPON, C_BOW, C_SHIELD, C_ARROW, C_ARMOR, C_MATERIAL, C_CRITTER, C_ALL, C_COUNT };
     static const char *cats[C_COUNT] = {"Choose a category", "Weapons", "Bows", "Shields", "Arrows", "Armour", "Materials",
                                         "Critters and fairies", "All"};
+    bool can_remove = items_remove_available();
+    if (can_remove) {
+        static const char *const modes[] = {"Add", "Remove armor"};
+        opt_choice(tr("Action"), &mode, modes, 2, 0,
+                   tr("Add items to the pouch, or remove one unequipped piece of armor (useful for duplicate or quest armor)."));
+    } else
+        mode = 0;
     opt_text(tr("Search"), search, sizeof search, "", tr("Only the items whose name, actor or pinyin contains this text ('luyu' finds 鲈鱼)."));
-    opt_dropdown(tr("Category"), &cat, cats, C_COUNT, C_NONE, tr("The items of one kind."));
-    opt_slider(tr("Amount"), &amount, 1, 99, 1, 1, "%g",
-               tr("How many the Add button puts in the pouch. Stacks (arrows, materials) take them at once."));
+    if (mode == 0) {
+        opt_dropdown(tr("Category"), &cat, cats, C_COUNT, C_NONE, tr("The items of one kind."));
+        opt_slider(tr("Amount"), &amount, 1, 99, 1, 1, "%g",
+                   tr("How many the Add button puts in the pouch. Stacks (arrows, materials) take them at once."));
+    }
     if (waiting) {
         ItemResult done = items_last_result();
         if (done.seq >= waiting) {
             waiting = 0;
+            bool was_remove = waiting_remove;
+            waiting_remove = false;
             const GameItem *got = items_at(done.item);
             if (!got) notice[0] = 0;
+            else if (was_remove && done.added > 0) snprintf(notice, sizeof notice, tr("Removed one unequipped %s from the pouch."), got->name);
+            else if (was_remove) snprintf(notice, sizeof notice, tr("No unequipped copy of %s found in the pouch."), got->name);
             else if (done.added == done.asked) snprintf(notice, sizeof notice, tr("Added %d x %s to the pouch."), done.added, got->name);
             else snprintf(notice, sizeof notice, tr("No room in the pouch: added %d of %d x %s."), done.added, done.asked, got->name);
         }
     }
     if (notice[0]) ImGui::TextDisabled("%s", notice);
-    if (cat == C_NONE && !search[0]) hint(tr("Choose a category, or type in Search, to see the items."));
-    for (int i = 0, n = items_count(); i < n && (cat != C_NONE || search[0]); i++) {
+    if (mode == 0 && cat == C_NONE && !search[0]) hint(tr("Choose a category, or type in Search, to see the items."));
+    for (int i = 0, n = items_count(); i < n && (mode == 1 || cat != C_NONE || search[0]); i++) {
         const GameItem *it = items_at(i);
-        bool critter = !strncmp(it->actor, "Animal_Insect", 13);
-        int c = critter ? C_CRITTER : it->cat == ITEMCAT_WEAPON ? C_WEAPON : it->cat == ITEMCAT_BOW ? C_BOW
-              : it->cat == ITEMCAT_SHIELD ? C_SHIELD : it->cat == ITEMCAT_ARROW ? C_ARROW
-              : it->cat == ITEMCAT_ARMOR ? C_ARMOR : C_MATERIAL;
-        if (cat != C_NONE && cat != C_ALL && c != cat) continue;
+        if (mode == 1) {
+            if (it->cat != ITEMCAT_ARMOR || it->stack) continue;
+        } else {
+            bool critter = !strncmp(it->actor, "Animal_Insect", 13);
+            int c = critter ? C_CRITTER : it->cat == ITEMCAT_WEAPON ? C_WEAPON : it->cat == ITEMCAT_BOW ? C_BOW
+                  : it->cat == ITEMCAT_SHIELD ? C_SHIELD : it->cat == ITEMCAT_ARROW ? C_ARROW
+                  : it->cat == ITEMCAT_ARMOR ? C_ARMOR : C_MATERIAL;
+            if (cat != C_NONE && cat != C_ALL && c != cat) continue;
+        }
         if (search[0] && !items_matches(i, search)) continue;
         // (only a row on screen can be hovered or selected: the list is long, its other rows need no description)
         bool seen = ImGui::IsRectVisible(ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 1.9f));
-        if (opt_action(it->name, tr("Add"), seen ? item_desc(it).c_str() : NULL, false)) {
-            if (items_request(i, (int)amount)) {
+        if (opt_action(it->name, tr(mode == 1 ? "Remove" : "Add"), seen ? item_desc(it).c_str() : NULL, false)) {
+            bool queued = mode == 1 ? items_request_remove(i) : items_request(i, (int)amount);
+            if (queued) {
                 ach_cheat_used();
                 waiting = items_requested();
-                snprintf(notice, sizeof notice, tr("Waiting until you are in play: %d x %s."), (int)amount, it->name);
+                waiting_remove = mode == 1;
+                if (mode == 1) snprintf(notice, sizeof notice, tr("Waiting until you are in play: remove %s."), it->name);
+                else snprintf(notice, sizeof notice, tr("Waiting until you are in play: %d x %s."), (int)amount, it->name);
             } else
                 snprintf(notice, sizeof notice, "%s", tr("Too many requests waiting; try again in a moment."));
         }
@@ -2495,6 +2687,15 @@ static void tab_about(void) {
                "Point and click in menus and map. Esc pauses/goes back; F2 frees the cursor.");
     opt_toggle("Custom cursor", &g_settings.custom_cursor, true,
                "Use Savage Wind's Sheikah arrow cursor instead of the system cursor.");
+    static char cur_msg[640];
+    if (opt_button("Save Windows cursor (.cur)",
+                   "Write Savage Wind's Sheikah arrow cursor as a multi-DPI sheikah.cur file in the data folder "
+                   "for use in Windows Mouse Pointer settings.")) {
+        std::string cur_path = std::string(rt_data_root()) + "/sheikah.cur";
+        if (sheikah_cursor_save_cur(cur_path.c_str())) snprintf(cur_msg, sizeof cur_msg, tr("Saved to %s"), cur_path.c_str());
+        else snprintf(cur_msg, sizeof cur_msg, "%s", tr("Could not save cursor file."));
+    }
+    if (cur_msg[0]) hint(cur_msg);
     toggle("Mouse camera", &g_settings.mouse_camera);
     hint("The mouse turns the camera. Pointer off: Esc frees it; pointer on: F2 frees it.");
     float sens = roundf(g_settings.mouse_sens * 100);
@@ -2518,6 +2719,8 @@ static void tab_about(void) {
                        "100% is the game's own."))
             g_settings.rumble_strength = (int)r;
     }
+    opt_toggle("Adaptive triggers", &g_settings.adaptive_triggers, false,
+               "On a DualSense, the trigger that draws the bow gets heavier like a string. With Steam Input off for the game.");
     opt_toggle("Free camera with both sticks", &g_settings.freecam_sticks, true,
                "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
                "While it's on: F8 or d-pad up changes the filter, [ and ] or d-pad left and right the hour, F7 or "
@@ -2793,6 +2996,23 @@ static void collect_temple(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
     dl->AddRectFilled(ImVec2(c.x - s, c.y + .75f * s), ImVec2(c.x + s, c.y + .75f * s + w), col);
 }
 
+static void collect_boss(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
+    ImU32 eye = IM_COL32(4, 22, 34, (col >> IM_COL32_A_SHIFT) & 0xff);
+    dl->AddCircleFilled(ImVec2(c.x, c.y - .12f * s), .82f * s, col, 20);
+    dl->AddRectFilled(ImVec2(c.x - .48f * s, c.y + .25f * s), ImVec2(c.x + .48f * s, c.y + .90f * s), col, .2f * s);
+    dl->AddCircleFilled(ImVec2(c.x - .30f * s, c.y - .05f * s), .20f * s, eye, 12);
+    dl->AddCircleFilled(ImVec2(c.x + .30f * s, c.y - .05f * s), .20f * s, eye, 12);
+    dl->AddRectFilled(ImVec2(c.x - .18f * s, c.y + .55f * s), ImVec2(c.x - .12f * s, c.y + .92f * s), eye);
+    dl->AddRectFilled(ImVec2(c.x + .12f * s, c.y + .55f * s), ImVec2(c.x + .18f * s, c.y + .92f * s), eye);
+}
+
+static void collect_chest(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
+    ImU32 gap = IM_COL32(4, 22, 34, (col >> IM_COL32_A_SHIFT) & 0xff);
+    dl->AddRectFilled(ImVec2(c.x - .88f * s, c.y - .58f * s), ImVec2(c.x + .88f * s, c.y + .62f * s), col, .22f * s);
+    dl->AddRectFilled(ImVec2(c.x - .88f * s, c.y - .12f * s), ImVec2(c.x + .88f * s, c.y + .02f * s), gap);
+    dl->AddRectFilled(ImVec2(c.x - .18f * s, c.y - .20f * s), ImVec2(c.x + .18f * s, c.y + .22f * s), col, .05f * s);
+}
+
 static void collect_check(ImDrawList *dl, ImVec2 c, float s, ImU32 col, float w) {
     ImVec2 pts[3] = {ImVec2(c.x - s, c.y), ImVec2(c.x - .35f * s, c.y + .65f * s), ImVec2(c.x + s, c.y - .8f * s)};
     dl->AddPolyline(pts, 3, col, 0, w);
@@ -2806,18 +3026,38 @@ static void collect_panel(ImDrawList *dl, int region, const CollectCounts &c, fl
     const char *name = collectibles_region_name(region);
     if (!name) return;
     if (name != named) ui_register_glyphs(name), named = name;
-    bool show_k = g_settings.collectibles_map_koroks, show_s = g_settings.collectibles_map_shrines;
-    if (!show_k && !show_s) return;
-    int rows = (show_k ? 1 : 0) + (show_s ? 1 : 0);
-    bool done = (!show_k || c.koroks == c.koroks_total) && (!show_s || c.shrines_found == c.shrines_total);
+    bool show_k = g_settings.collectibles_map_koroks, show_s = g_settings.collectibles_map_shrines,
+         show_b = g_settings.collectibles_map_bosses, show_c = g_settings.collectibles_map_chests;
+    if (!show_k && !show_s && !show_b && !show_c) return;
+    int rows = show_k + show_s + show_b + show_c;
+    // (a kind the game files or the records don't have as expected, with a mod: no count, and never done)
+    bool done = (!show_k || (c.have[COLLECT_KOROK] && c.koroks == c.koroks_total)) &&
+                (!show_s || (c.have[COLLECT_SHRINE] && c.shrines_found == c.shrines_total)) &&
+                (!show_b || (c.have[COLLECT_BOSS] && c.bosses == c.bosses_total)) &&
+                (!show_c || (c.have[COLLECT_CHEST] && c.chests == c.chests_total));
+    const char *labels[COLLECT_KINDS] = {tr("Korok seeds"), tr("Shrines"), tr("Mini-bosses"), tr("Treasure chests")};
+    int found[COLLECT_KINDS] = {c.koroks, c.shrines_found, c.bosses, c.chests},
+        total[COLLECT_KINDS] = {c.koroks_total, c.shrines_total, c.bosses_total, c.chests_total};
+    bool enabled[COLLECT_KINDS] = {show_k, show_s, show_b, show_c};
+    char value[COLLECT_KINDS][32];
+    float value_w[COLLECT_KINDS] = {0}, w = 520 * u;  // (wider, to the left, when a row's name and count need more)
+    for (int i = 0; i < COLLECT_KINDS; i++) {
+        if (!enabled[i]) continue;
+        if (c.have[i]) snprintf(value[i], sizeof value[i], "%d / %d", found[i], total[i]);
+        else snprintf(value[i], sizeof value[i], "-");
+        value_w[i] = collect_font(value[i], g_menu_font)->CalcTextSizeA(44 * u, FLT_MAX, 0, value[i]).x;
+        float label_w = collect_font(labels[i], g_menu_font)->CalcTextSizeA(44 * u, FLT_MAX, 0, labels[i]).x;
+        w = fmaxf(w, 62 * u + label_w + 34 * u + value_w[i]);
+    }
+    x -= w - 520 * u;
     ImU32 text = done ? collect_col(150, 185, 200, alpha) : collect_col(238, 250, 255, alpha);
     ImU32 glow = done ? collect_col(30, 90, 130, .16f * alpha) : collect_col(40, 170, 255, .2f * alpha);
     ImU32 line = done ? collect_col(150, 185, 200, .82f * alpha) : collect_col(120, 225, 255, .82f * alpha);
     ImU32 icon = done ? collect_col(150, 185, 200, alpha) : collect_col(120, 225, 255, alpha);
     ImU32 row_glow = done ? 0 : collect_col(40, 170, 255, .1f * alpha);
-    float box_h = rows == 1 ? 132.f : 190.f;
+    float box_h = 132.f + 58.f * (rows - 1);
     for (int k = 0; k < 3; k++)  // (layers: a soft edge with round corners, as a blurred box)
-        collect_haze(dl, ImVec2(x + (20 - 10 * k) * u, y + (30 - 10 * k) * u), ImVec2(x + (510 + 10 * k) * u, y + (box_h + 10 * k) * u),
+        collect_haze(dl, ImVec2(x + (20 - 10 * k) * u, y + (30 - 10 * k) * u), ImVec2(x + w - (10 - 10 * k) * u, y + (box_h + 10 * k) * u),
                      (30 + 30 * k) * u, collect_col(0, 10, 20, .26f * alpha));
     ImFont *big = collect_font(name, g_menu_font_big);
     float tw = collect_text(dl, big, 70 * u, ImVec2(x, y - 4 * u), text, glow, 9 * u, name);
@@ -2825,28 +3065,24 @@ static void collect_panel(ImDrawList *dl, int region, const CollectCounts &c, fl
         collect_check(dl, ImVec2(x + tw + 40 * u, y + 40 * u), 18 * u, collect_col(30, 90, 130, .5f * alpha), 11 * u);
         collect_check(dl, ImVec2(x + tw + 40 * u, y + 40 * u), 18 * u, text, 7 * u);
     }
-    float x0 = x - 10 * u, x1 = x + 520 * u, q = (x1 - x0) * .25f, ly = y + 92 * u;
+    float x0 = x - 10 * u, x1 = x + w, q = (x1 - x0) * .25f, ly = y + 92 * u;
     ImU32 none = line & ~IM_COL32_A_MASK;
     dl->AddRectFilledMultiColor(ImVec2(x0, ly), ImVec2(x0 + q, ly + 2 * u), none, line, line, none);
     dl->AddRectFilled(ImVec2(x0 + q, ly), ImVec2(x1 - q, ly + 2 * u), line);
     dl->AddRectFilledMultiColor(ImVec2(x1 - q, ly), ImVec2(x1, ly + 2 * u), line, none, none, line);
-    const char *labels[2] = {tr("Korok seeds"), tr("Shrines")};
-    int found[2] = {c.koroks, c.shrines_found}, total[2] = {c.koroks_total, c.shrines_total};
-    bool enabled[2] = {show_k, show_s};
     int row = 0;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < COLLECT_KINDS; i++) {  // (by CollectKind)
         if (!enabled[i]) continue;
         float ry = y + (120 + row * 58) * u;
         row++;
         if (i == 0) collect_leaf(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
-        else collect_temple(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
+        else if (i == 1) collect_temple(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
+        else if (i == 2) collect_boss(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
+        else collect_chest(dl, ImVec2(x + 22 * u, ry + 24 * u), 17 * u, icon);
         collect_text(dl, collect_font(labels[i], g_menu_font), 44 * u, ImVec2(x + 62 * u, ry - 2 * u), text, row_glow, 5 * u,
                      labels[i]);
-        char v[32];
-        snprintf(v, sizeof v, "%d / %d", found[i], total[i]);
-        ImFont *f = collect_font(v, g_menu_font);
-        float vw = f->CalcTextSizeA(44 * u, FLT_MAX, 0, v).x;
-        collect_text(dl, f, 44 * u, ImVec2(x + 520 * u - vw, ry - 2 * u), text, row_glow, 5 * u, v);
+        collect_text(dl, collect_font(value[i], g_menu_font), 44 * u, ImVec2(x + w - value_w[i], ry - 2 * u), text, row_glow,
+                     5 * u, value[i]);
     }
 }
 
@@ -2894,15 +3130,16 @@ static void collect_map_draw(ImGuiIO &io) {
     collect_prompt(dl, v, cx, cy, s, u);
     if (g_collect_alpha <= 0) return;
     float a = g_collect_alpha * g_collect_alpha * (3 - 2 * g_collect_alpha);  // (eased)
-    static CollectPoint pts[1024];
+    enum { MAX_HINTS = 2400 };  // (900 Koroks, 120 shrines, 84 mini-bosses, 1168 chests)
+    static CollectPoint pts[MAX_HINTS];
     static int n;
     static double taken;
     // On light ground (Eldin's rock, snow) a hint is drawn stronger: the ground under it dimmed, the fill raised. k (0..1)
     // from the ground's lightness in the presenter's copy of the game image: none up to L* 36, full from 42 (green
     // ground, fields and water measured 17-36 under the hints, Goron City 42-50, Hateno's snowfield 41-49). It eases
     // toward the latest copy's value; a hint the copy doesn't show keeps its last.
-    static float k_to[1024], k_now[1024];
-    static uint32_t k_seed[1024];
+    static float k_to[MAX_HINTS], k_now[MAX_HINTS];
+    static uint32_t k_seed[MAX_HINTS];
     static unsigned k_gen;
     double now = SDL_GetTicks() / 1000.0;
     if (now - taken > 0.25) {
@@ -2935,7 +3172,9 @@ static void collect_map_draw(ImGuiIO &io) {
     const char *label = NULL;  // (the kind of the circle under the cursor nearest its centre)
     for (int i = 0; i < n; i++) {
         if ((pts[i].kind == COLLECT_KOROK && !g_settings.collectibles_map_koroks) ||
-            (pts[i].kind == COLLECT_SHRINE && !g_settings.collectibles_map_shrines)) continue;
+            (pts[i].kind == COLLECT_SHRINE && !g_settings.collectibles_map_shrines) ||
+            (pts[i].kind == COLLECT_BOSS && !g_settings.collectibles_map_bosses) ||
+            (pts[i].kind == COLLECT_CHEST && !g_settings.collectibles_map_chests)) continue;
         float dx, dz;
         collect_offset(pts[i].seed, &dx, &dz);
         float x = pts[i].x + dx, z = pts[i].z + dz;
@@ -2944,9 +3183,13 @@ static void collect_map_draw(ImGuiIO &io) {
         float k = k_now[i] > 0 ? k_now[i] : 0;
         if (k > 0) collect_flat(dl, p, r, 20, 16, 12, .45f * k * a);
         if (pts[i].kind == COLLECT_KOROK) collect_disc(dl, p, r, 235, 240, 215, (.30f + .10f * k) * a);
-        else collect_disc(dl, p, r, 255, 175, 80, (.42f + .10f * k) * a);
+        else if (pts[i].kind == COLLECT_SHRINE) collect_disc(dl, p, r, 255, 175, 80, (.42f + .10f * k) * a);
+        else if (pts[i].kind == COLLECT_BOSS) collect_disc(dl, p, r, 235, 95, 105, (.42f + .10f * k) * a);
+        else collect_disc(dl, p, r, 190, 198, 206, (.34f + .10f * k) * a);
         float cdx = v.cursor[0] - x, cdz = v.cursor[1] - z, d = cdx * cdx + cdz * cdz;
-        if (d < near) near = d, label = pts[i].kind == COLLECT_KOROK ? "Korok seed" : "Shrine";
+        if (d < near)
+            near = d, label = pts[i].kind == COLLECT_KOROK ? "Korok seed" : pts[i].kind == COLLECT_SHRINE ? "Shrine"
+                            : pts[i].kind == COLLECT_BOSS ? "Mini-boss" : "Treasure chest";
     }
     if (label) {  // (beside the cursor's frame, right: the game's own label for a place goes left)
         ImVec2 c = screen(v.cursor[0], v.cursor[1]);
@@ -3511,6 +3754,11 @@ static void page_frame(int id, float scale, bool in_game, bool enter, void (*bef
     }
     page_body(id, scale, in_game);
     if (id != SEARCH_PAGE) opt_goto_tick();
+    static const char *row_test = getenv("SAVAGEWIND_MENU_ROW");  // test hook: "<section>|<row>", in English: goes to it
+    if (const char *bar = row_test ? strchr(row_test, '|') : nullptr) {
+        opt_goto(bar + 1, std::string(row_test, bar).c_str());
+        row_test = nullptr;
+    }
     static const char *scroll_test = getenv("SAVAGEWIND_MENU_SCROLL");  // test hook: page scroll, 0..1
     if (scroll_test) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(scroll_test));
     ImGui::EndChild();
@@ -3641,7 +3889,7 @@ static void quick_inventory_hint_draw(const ImGuiIO &io) {
     float scale = canvas / 1.5f, fs = 32 * scale, radius = 15 * scale, gap = 10 * scale;
     int drop = quick_drop_hint_state();
     float y = quick_inventory_layout(io.DisplaySize.x, io.DisplaySize.y, drop >= 6).controls_y;
-    bool footer = !drop && !quick_inventory_sort_hint() && inventory_durability_active();
+    bool footer = !drop && !quick_inventory_sort_hint() && inventory_durability_prompt();
     if (footer) {
         canvas = fminf(io.DisplaySize.x / 1280.f, io.DisplaySize.y / (720.f + 2 * output_ui_extra_y()));
         scale = canvas * .64f;
@@ -3789,7 +4037,7 @@ static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bo
     if (pointer_hover) *pointer_hover = hover;
     if (gyro_show) *gyro_show = gyro_on;
     return g_open.load() || g_kbd.load() == 1 || g_sizes.load() || console_is_open() || gyro_on || hover ||
-           g_settings.perf_overlay != PERF_OFF || g_settings.show_health || inventory_durability_active() || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
+           g_settings.perf_overlay != PERF_OFF || g_settings.show_health || inventory_durability_prompt() || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
            collect_map_shown() || ach_ui_active() || bench_hud_visible() || tilinkbeats_draws() || SDL_GetTicks() < g_notice_until.load();
 }
 
@@ -3888,7 +4136,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 #endif
     notice_draw(io, scale);
     if (act_log_enabled()) act_overlay_draw(io, scale);
-    if (!open && !kbd && !sizes && !con && (inventory_durability_active() || quick_inventory_sort_hint() || quick_drop_hint_state())) quick_inventory_hint_draw(io);
+    if (!open && !kbd && !sizes && !con && (inventory_durability_prompt() || quick_inventory_sort_hint() || quick_drop_hint_state())) quick_inventory_hint_draw(io);
     if (!open && !kbd && !sizes && !con) collect_map_draw(io);
     if (!open && !kbd && !sizes && !con) photo_overlay_draw(io, scale);
     gyro_scene_draw(io, gyro_scene, gyro_scene_show && !open && !kbd && !sizes && !con && !input_tilt_active());

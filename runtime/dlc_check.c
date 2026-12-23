@@ -1,6 +1,7 @@
 // Downloadable content check (dlc_check.h): tells whether the game will see and mount both DLC packs, and when not,
 // which setup mistake kept it from working (#497, #470, #383, #188).
 #include "dlc_check.h"
+#include "gamefs.h"
 #include "romfs_build.h"
 
 #include <ctype.h>
@@ -26,30 +27,23 @@ static bool join2(char *out, size_t cap, const char *a, const char *b) {
 }
 
 static bool is_dir_path(const char *p) {
-    struct stat st;
-    return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+    return gf_is_dir(p);
 }
 
 static bool file_exists_path(const char *p) {
-    struct stat st;
-    return stat(p, &st) == 0;
+    return gf_is_file(p, NULL) || gf_is_dir(p);
 }
 
 static bool reg_nonempty(const char *p) {
-    struct stat st;
-    return stat(p, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+    uint64_t size;
+    return gf_is_file(p, &size) && size > 0;
 }
 
 static bool can_read_bytes(const char *p) {
-    int fd = open(p, O_RDONLY | O_BINARY);
-    if (fd < 0) return false;
-    struct stat st;
-    bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
-    if (ok && st.st_size > 0) {
-        unsigned char b;
-        ok = read(fd, &b, 1) == 1;
-    }
-    close(fd);
+    unsigned char b;
+    GfFile *f = gf_open(p);
+    bool ok = f && (!gf_size(f) || gf_pread(f, &b, 1, 0) == 1);
+    gf_close(f);
     return ok;
 }
 
@@ -75,11 +69,12 @@ static bool read_aoc_version(const char *dir, char *out, size_t cap) {
     out[0] = 0;
     char p[2048];
     if (!join2(p, sizeof p, dir, "System/AocVersion.txt")) return false;
-    FILE *f = fopen(p, "rb");
+    GfFile *f = gf_open(p);
     if (!f) return false;
     char raw[64] = "";
-    size_t n = fread(raw, 1, sizeof raw - 1, f);
-    fclose(f);
+    int64_t got = gf_pread(f, raw, sizeof raw - 1, 0);
+    size_t n = got > 0 ? (size_t)got : 0;
+    gf_close(f);
     raw[n] = 0;
     char *a = raw, *b = raw + n;
     if (!strncmp(a, "\xEF\xBB\xBF", 3)) a += 3;
@@ -90,37 +85,33 @@ static bool read_aoc_version(const char *dir, char *out, size_t cap) {
 }
 
 // True when a direct subfolder of dir holds System/AocVersion.txt (e.g. extracted/aoc1/romfs/).
+typedef struct { const char *dir; bool found; } Look;
+static bool nested_dlc_entry(void *ctx, const char *name, bool is_dir, uint64_t size) {
+    (void)size;
+    Look *l = ctx;
+    char sub[2048];
+    if (name[0] != '.' && is_dir && join2(sub, sizeof sub, l->dir, name) && is_dlc_romfs_dir(sub)) l->found = true;
+    return !l->found;
+}
 static bool has_nested_dlc(const char *dir) {
-    DIR *d = opendir(dir);
-    if (!d) return false;
-    bool found = false;
-    struct dirent *e;
-    while (!found && (e = readdir(d))) {
-        if (e->d_name[0] == '.') continue;
-        char sub[2048];
-        if (join2(sub, sizeof sub, dir, e->d_name) && is_dir_path(sub) && is_dlc_romfs_dir(sub)) found = true;
-    }
-    closedir(d);
-    return found;
+    Look l = {dir, false};
+    gf_list(dir, nested_dlc_entry, &l);
+    return l.found;
 }
 
 // First non-empty regular file in dir (writes its path to first_out when non-NULL).
+typedef struct { const char *dir; char *out; size_t cap; bool found; } First;
+static bool first_file_entry(void *ctx, const char *name, bool is_dir, uint64_t size) {
+    First *f = ctx;
+    if (name[0] == '.' || is_dir || !size) return true;
+    if (f->out) snprintf(f->out, f->cap, "%s/%s", f->dir, name);
+    f->found = true;
+    return false;
+}
 static bool dir_first_file(const char *dir, char *first_out, size_t cap) {
-    DIR *d = opendir(dir);
-    if (!d) return false;
-    bool found = false;
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        if (e->d_name[0] == '.') continue;
-        char p[2048];
-        if (join2(p, sizeof p, dir, e->d_name) && reg_nonempty(p)) {
-            if (first_out) snprintf(first_out, cap, "%s", p);
-            found = true;
-            break;
-        }
-    }
-    closedir(d);
-    return found;
+    First f = {dir, first_out, cap, false};
+    gf_list(dir, first_file_entry, &f);
+    return f.found;
 }
 
 static bool eq_ascii_icase(const char *a, const char *b) {

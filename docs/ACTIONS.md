@@ -18,7 +18,7 @@ host slots still swap among themselves on the same device, including the raw Swi
 the page whose Switch input is not a face button (L, R, ZL, ZR, a stick press, the D-pad) answers from its own bindings
 once that raw input differs from its defaults: in play the game reads those raw inputs for factory-default actions, so
 without this Call horse moved with Magnesis: pull closer and Aim rune with Menu: previous tab. The face buttons need
-none of it (in play `act_gameplay_buttons` builds them from the actions); hidden actions, with no row of their own,
+none of it (in play `act_game_buttons` builds them from the actions); hidden actions, with no row of their own,
 go on following the raw input.
 
 The game's title, pause and map menus still use the raw Switch layer, including legacy raw-button rebinds. The runtime
@@ -143,6 +143,20 @@ others). `rt_act_query` (runtime/hle/bindings.c) answers customized actions duri
 at factory defaults, in menus, when the window is unfocused or the runtime overlay is open, and for invalid action ids.
 An atomic custom-action mask is refreshed after edits, resets and migration; only those actions are scanned and polled.
 
+In play the game's A, B, X and Y are built by `act_game_buttons` from the actions themselves, never from the menu
+rows: a bit is pressed only through the own binding of an action still at its factory binding, because only those does
+the game answer from the bit. An action with a binding of its own presses nothing there, so moving one action never moves
+another: Interact on another button leaves Shield bash, Speed up horse, Activate rune and Cycle accelerate where the
+page shows them, and Cancel's button does not lower the shield or dismount. The bit pressed is the one the game tests,
+which its Swap jump and cancel exchanges between B and X; the keyboard is never swapped. ZL and ZR are rebuilt from
+Guard and Bow once those have bindings of their own, because the game also reads them as buttons (#1103). The
+runtime's own features in play (the quick replace selector, sorting) read `act_gameplay_buttons` instead, where A is
+Interact's button and B Cancel's or Sprint's.
+
+One action follows another: Lower shield, which puts the weapon away before Link runs, takes Sprint's press when Sprint
+has a binding of its own and Lower shield is still at its factory binding on that device (#1468). Bound elsewhere, it
+answers from its own binding only. The rule reads the stored binding, so it needs no extra line in savagewind.ini.
+
 An answered action reads host keys/mouse buttons and controller buttons directly. A device left at its factory default
 uses that default host input when the other device is customized. The main thread publishes which actions each side
 holds on every key or button event; the game thread freezes that once per controller poll (`act_poll`, in `fill_state`), and "pressed" is the edge between two polls. A press nobody asked about
@@ -155,9 +169,16 @@ before the next poll is kept for the next query, so a short tap is not lost.
 - Raw Switch injection (`SAVAGEWIND_INPUT` or a control-endpoint button) reaches factory-default actions through the
   game, but customized actions require host key/controller injection.
 - The button icons the game draws follow the Switch layer and the controller family. With Controls > Prompts follow
-  action bindings, the face buttons' characters follow the actions in play: the button every action of that Switch
-  button is on, Activate rune's while a rune is out, Cycle accelerate's and Cycle brake's on the Master Cycle Zero
-  (#967). The other buttons' icons (D-pad, L, R...) show their raw inputs.
+  action bindings, the face buttons' characters follow the actions in play (`act_prompt_host`): the button every action
+  of that character's family answers to (with the game's Swap jump and cancel it draws B for Jump and X for Sprint and
+  Cancel), or, when the family is split, the button of the action its prompts mostly name (Interact, Cancel, Jump,
+  Attack); Activate rune's while a rune is out, Cycle accelerate's and Cycle brake's on the Master Cycle Zero (#967).
+  The other buttons' icons (D-pad, L, R...) show their raw inputs.
+- The Controls page and the game's Key bindings page show the button an action answers to now (`act_effective`): its
+  own binding in gold, grey for its factory binding (where the game's swap puts it) or, for Lower shield, Sprint's.
+- While the HUD's A prompt or a conversation is up, any action answering on Interact's button (a main or second
+  binding, either device, or a factory binding the game's swap puts there) is not pressed: the button does what the
+  prompt says, as on the Switch where they are different buttons.
 - The 13 ids the game never asks about (1, 4, 6, 7, 8, 16, 20 to 24, 29, 30) are not on the page. No id above 40 is used:
   all 175 query sites (157 calls and 18 tail branches, in 91 functions) pass a constant from 0 to 40.
 

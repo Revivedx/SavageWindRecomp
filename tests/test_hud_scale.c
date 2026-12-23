@@ -45,6 +45,8 @@ int main(void) {
         assert(hud_context_keeps(true, 190.0f / 640, -216.0f / 360 * edge, 1, edge));
         assert(hud_context_keeps(true, -85.0f / 640, -220.0f / 360 * edge, 1, edge));
         assert(hud_context_keeps(true, 140.0f / 640, -246.0f / 360 * edge, 1, edge));
+        // (the strip behind the sensor's "Shrine Nearby" is in the band too: exec.c hud_context_native asks whose pane it is, #1839)
+        assert(hud_context_keeps(true, 241.0f / 640, -182.0f / 360 * edge, 1, edge));
         assert(!hud_context_keeps(true, 335.5f / 640, -290.0f / 360 * edge, 1, edge));
         assert(!hud_context_keeps(true, 392.0f / 640, -222.0f / 360 * edge, 1, edge));
         assert(!hud_context_keeps(true, 392.0f / 640, -262.0f / 360 * edge, 1, edge));

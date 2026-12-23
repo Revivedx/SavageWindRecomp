@@ -21,6 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../gamefs.h"
 #include "../hle.h"
 #include "../kernel.h"
 #include "../mods.h"
@@ -169,8 +170,11 @@ static void signal_guest_event(Cpu *c, uint64_t event) {
 static void ok(Cpu *c) { c->x[0] = 0; }
 
 // ------------------------------------------------------------------ Extractor
+typedef struct { GfFile *f; uint64_t at; } MovieFile;
 typedef struct {
     AVFormatContext *fmt;
+    AVIOContext *io;  // (a movie inside a .nup: it reads file)
+    MovieFile file;
     int map[16], ntracks;  // exposed track -> stream
     uint64_t selected;  // bitmask of streams
     AVPacket *pkt;
@@ -217,6 +221,44 @@ static void ex_fill(Extractor *e) {
     }
 }
 
+// ---- a movie inside the player's .nup (runtime/gamefs.h): the demuxer reads it through these
+static int nup_movie_read(void *p, uint8_t *buf, int n) {
+    MovieFile *m = p;
+    int64_t got = gf_pread(m->f, buf, (uint64_t)(n > 0 ? n : 0), m->at);
+    if (got <= 0) return got ? AVERROR(EIO) : AVERROR_EOF;
+    m->at += (uint64_t)got;
+    return (int)got;
+}
+static int64_t nup_movie_seek(void *p, int64_t off, int whence) {
+    MovieFile *m = p;
+    int64_t size = (int64_t)gf_size(m->f);
+    whence &= ~AVSEEK_FORCE;
+    if (whence == AVSEEK_SIZE) return size;
+    int64_t to = whence == SEEK_SET ? off : whence == SEEK_CUR ? (int64_t)m->at + off : whence == SEEK_END ? size + off : -1;
+    if (to < 0 || to > size) return AVERROR(EINVAL);
+    m->at = (uint64_t)to;
+    return to;
+}
+static void ex_close(Extractor *e) {
+    if (e->fmt) avformat_close_input(&e->fmt);
+    if (e->io) av_freep(&e->io->buffer), avio_context_free(&e->io);
+    gf_close(e->file.f), e->file.f = NULL;
+}
+static bool ex_open(Extractor *e, const char *host) {
+    if (!gf_mounted(host)) return avformat_open_input(&e->fmt, host, NULL, NULL) >= 0;
+    e->file = (MovieFile){gf_open(host), 0};
+    if (!e->file.f) return false;
+    enum { MOVIE_BUF = 256 << 10 };
+    uint8_t *buf = av_malloc(MOVIE_BUF);
+    e->io = buf ? avio_alloc_context(buf, MOVIE_BUF, 0, &e->file, nup_movie_read, NULL, nup_movie_seek) : NULL;
+    if (!e->io) av_free(buf);
+    e->fmt = e->io ? avformat_alloc_context() : NULL;
+    if (e->fmt) e->fmt->pb = e->io;
+    if (e->fmt && avformat_open_input(&e->fmt, host, NULL, NULL) >= 0) return true;  // (host: only its extension is looked at)
+    ex_close(e);  // (avformat_open_input freed fmt)
+    return false;
+}
+
 static void ex_set_data_source(Cpu *c) {
     Extractor *e = self_state(c);
     const char *path = (const char *)(uintptr_t)c->x[2];
@@ -225,19 +267,19 @@ static void ex_set_data_source(Cpu *c) {
     char host[1024];
     snprintf(host, sizeof host, "%s/%s", g_romfs_dir, rel ? rel : "");
     // an add-on content's movie (the Champions' Ballad's, in another mount): extracted/aoc<index>/, the DLC's RomFS
-    for (int i = 1; i <= 8 && rel && access(host, R_OK); i++) {
+    for (int i = 1; i <= 8 && rel && !gf_is_file(host, NULL); i++) {
         const char *slash = strrchr(g_romfs_dir, '/');
         int dir = slash ? (int)(slash - g_romfs_dir) + 1 : 0;
         snprintf(host, sizeof host, "%.*saoc%d/%s", dir, g_romfs_dir, i, rel);
     }
-    if (rel && access(host, R_OK)) snprintf(host, sizeof host, "%s/%s", g_romfs_dir, rel);
+    if (rel && !gf_is_file(host, NULL)) snprintf(host, sizeof host, "%s/%s", g_romfs_dir, rel);
     // Active RomFS mod/overlay layers take precedence over base/DLC RomFS
     if (rel) {
         char alt[1024];
         if (mods_find_file("", rel, alt, sizeof alt, NULL, 0)) snprintf(host, sizeof host, "%s", alt);
     }
     LOG("[movie] open %s -> %s\n", path ? path : "(null)", host);
-    if (avformat_open_input(&e->fmt, host, NULL, NULL) < 0 || avformat_find_stream_info(e->fmt, NULL) < 0) {
+    if (!ex_open(e, host) || avformat_find_stream_info(e->fmt, NULL) < 0) {
         LOG("[movie] cannot open %s\n", host);
         c->x[0] = 1;
         return;
@@ -371,8 +413,7 @@ static void movie_track(int kind, void *p, bool add) {
 
 static void ex_dtor(Cpu *c) {
     Extractor *e = self_state(c);
-    if (e && e->fmt) avformat_close_input(&e->fmt);
-    if (e) movie_track(0, e, false);
+    if (e) ex_close(e), movie_track(0, e, false);
     c->x[0] = 0;
 }
 
@@ -925,7 +966,7 @@ static void dec_dtor(Cpu *c) {
 RT_ON_RESET(movie_reset) {
     for (int i = 0; i < MAX_MOVIE_OBJS; i++) {
         Extractor *e = g_movie_objs[0][i];
-        if (e && e->fmt) avformat_close_input(&e->fmt);
+        if (e) ex_close(e);
         Decoder *d = g_movie_objs[1][i];
         if (d && d->ctx) avcodec_free_context(&d->ctx);
         g_movie_objs[0][i] = g_movie_objs[1][i] = NULL;
