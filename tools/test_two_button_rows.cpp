@@ -243,3 +243,11 @@ int main() {
     bind_capture_cancel();
     puts("PASS: real Options hooks and capture engine, separate devices, navigation, mouse, CPU preservation, fallback");
 }
+
+// The synthetic guest rows must sit at 0x7000000000 (two_ptr's range), inside the shadow gap AddressSanitizer
+// keeps inaccessible: let the fixed mapping there succeed.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+extern "C" const char *__asan_default_options() { return "protect_shadow_gap=0"; }
+#endif
+#endif

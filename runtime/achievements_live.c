@@ -15,6 +15,7 @@
 #include <time.h>
 
 #include "achievements.h"
+#include "achievements_report.h"
 #include "game_sites.h"
 #include "kernel.h"
 #include "platform.h"
@@ -144,6 +145,7 @@ static void *live_thread(void *arg) {
             }
         }
         ach_rewards_tick();  // (achievements_rewards.c: what the save being played has earned, or clears pending state when off)
+        ach_report_tick();  // (achievements_report.c)
         pthread_mutex_lock(&llock);
         struct timespec until;
         clock_gettime(CLOCK_REALTIME, &until);

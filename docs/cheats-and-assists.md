@@ -5,16 +5,17 @@ a virtual amiibo reader. None of them is on until you turn it on, and none of th
 
 | What | Where | Needs |
 |---|---|---|
-| [Colour vision](#colour-vision) | The game's Options > Accessibility | Nothing |
-| [Assists](#assists) | The game's Options > Accessibility | Nothing |
+| [Colour vision](#colour-vision) | Savage Wind menu (F1) > Video > Colour vision | Nothing |
+| [Assists](#assists) | Savage Wind menu (F1) > Gameplay > Accessibility | Nothing |
+| [Glitches](#glitches) | Savage Wind menu (F1) > Gameplay | Nothing |
 | [Cheats tab](#cheats-tab) | Savage Wind menu (F1) > Cheats and Teleport | Being in game, started with `-dev` |
 | [Teleport and console cheats](#teleport-and-console-cheats) | The console (`) | Started with `-dev` |
 | [amiibo](#amiibo) | Savage Wind menu (F1) > amiibo | Your own figure dumps |
-| [Save profiles](#keep-a-separate-save-for-cheats) | Savage Wind Configuration > Settings > Saves | The game closed |
+| [Save profiles](#keep-a-separate-save-for-cheats) | Savage Wind Configuration > Saves | The game closed |
 
 ## Colour vision
 
-For colour-blind players. Open the game's own menu, then **Options > Accessibility**; Colour vision is at the top.
+For colour-blind players. Open the Savage Wind menu (F1, or the game's own Options button), then **Video > Colour vision**.
 It shifts the colours of the whole picture, the game's HUD and menus included, so colours that look alike to you come
 apart: a red Chuchu from a green one, the stamina wheel turning red when it runs out. The change shows at once, so you can try each type and strength while the menu is open.
 
@@ -32,23 +33,29 @@ Notes:
 
 ## Assists
 
-Open the game's own menu, then **Options > Accessibility**. Changes apply at once, while you play, and are saved with
+Open the Savage Wind menu (F1, or the game's own Options button), then **Gameplay > Accessibility**. Changes apply at once, while you play, and are saved with
 your settings.
 
 | Option | What it does |
 |---|---|
 | God mode | Link takes no damage. |
+| Health regeneration | Link's hearts slowly refill over time after he takes damage. |
+| No fall damage | Link takes no damage from falling. |
 | One-hit kill | Enemies go down in one hit. |
 | Enemy HP on screen | The exact HP of the enemies you fight, even without the Champion's Tunic. |
-| Silent Link | Link stays quiet, so enemies do not hear him. |
-| Unlock champion abilities | The four champion abilities are usable anywhere from the start of the game, in shrines and in the Trial of the Sword too; the pause menu cannot switch them off. |
+| Link health on screen | Link's exact health, in quarter-hearts, on screen while you play. |
 | Damage taken | How much damage Link takes: 25% to 400%. 100% is the game's own. |
 | Damage dealt | How much damage enemies take: 25% to 400%. 100% is the game's own. |
 | No enemy health regeneration | In Master Mode, enemies no longer get their health back over time. Off by default. |
-| Weapon wear | How fast weapons, bows and shields wear out: Fairy (never), Peter Pan (0.5x), Hylian (1x, the game's own), Hero (1.5x), Master (2x), Legend (2.5x), Dude, are you ok? (3x). |
+| Weapon wear | How fast weapons, bows and shields wear out: Fairy (never), 0.12x, 0.17x, 0.2x, 0.25x, 0.33x, Peter Pan (0.5x), Hylian (1x, the game's own), Hero (1.5x), Master (2x), Legend (2.5x), Dude, are you ok? (3x). |
 | Infinite arrows | Shooting a bow uses up no arrows. You still need one arrow to shoot. |
 | Infinite stamina | The stamina wheel never runs out. |
+| Stamina drain | How fast stamina drains: 25% to 400%. 100% is the game's own. |
 | Cooking great success | Every dish cooked at a cooking pot is a great success, with its bonus effect. |
+| Game speed | How fast the game runs in play: 50% to 200%. 100% is the game's own. |
+| Perfect dodge window | How long after a side hop or backflip a hit still counts as a perfect dodge: 100% (the game's own) to 500%. |
+| Perfect guard window | How long a parry or shield block counts as a perfect guard: 100% (the game's own) to 3000%. |
+| Korok Sensor | Adds undiscovered Koroks as a Sheikah Sensor target. A save made with Koroks selected shows a target without a name in Savage Wind 0.7.2 and older, until you choose another one. |
 
 ## Weather in Gameplay
 
@@ -61,9 +68,18 @@ These choices apply where that weather normally occurs. Thunderstorms have their
 still bring rain when Rain frequency is set to Never. Rain intensity shifts the mix between ordinary
 rain and heavy rain without changing the chance of a thunderstorm.
 
+## Glitches
+
+Open the Savage Wind menu (**F1**, or the controller's Home button) and go to **Gameplay > Glitches**. The change
+applies at once and is saved with your settings. Off by default.
+
+| Option | What it does |
+|---|---|
+| Bow Lift Smuggle Slide (BLSS) | Brings back the speedrun glitch that version 1.8.0 of the game removed: Link slides along with the object he holds. Off, he only floats on the spot, as on a 1.9.0 console. |
+
 ## Cheats tab
 
-Open the Savage Wind menu (**F1**, **Esc**, the controller's Home / Xbox / PlayStation button, or Back + Start) and
+Open the Savage Wind menu (**F1**, **Esc** with Controls > PC mouse pointer off, the controller's Home / Xbox / PlayStation button, or Back + Start) and
 go to the **Cheats** tab. The tab, and the Teleport tab next to it, only show up while you are in game and when
 Savage Wind was started with `-dev` (see [Teleport and console cheats](#teleport-and-console-cheats) for how).
 
@@ -84,13 +100,15 @@ If the pouch is full, you get as many as fit, and the tab says how many were add
 cutscene, the request waits until you are back in play. The item list comes from your own game files; nothing of the
 game is shipped with Savage Wind.
 
-### Rupees, assists, time, weather and more
+### Rupees, time, weather and more
 
 | Option | What it does |
 |---|---|
+| Silent Link | Link stays quiet, so enemies do not hear him. |
+| Unlock champion abilities | Opens a switch for each champion ability (Revali's Gale, Urbosa's Fury, Daruk's Protection, Mipha's Grace). One turned on is usable anywhere from the start of the game, in shrines and in the Trial of the Sword too; the pause menu cannot switch it off. |
+| Runes no cooldown | The Sheikah Slate's runes (the bombs and stasis) can be used again at once, with no recharge. |
 | Infinite rupees | Keeps your wallet at 9999 rupees, topped up every few seconds. |
 | Set rupees | Sets your wallet to an exact number (0 to 999999). Turn off Infinite rupees first. |
-| God mode, Infinite stamina, One-hit kill, Infinite arrows, Weapon wear, Damage taken, Damage dealt | The same settings as the [Assists](#assists): changing one here changes it there too. |
 | Set hearts | Sets your heart containers to an exact number (3 to 30). It is written into your save. |
 | Time of day | Sets the game's clock to an hour. The day goes on from there. |
 | Freeze time | Stops the clock at the hour it is. Off: the day goes on. |
@@ -98,21 +116,28 @@ game is shipped with Savage Wind.
 | Weather | Holds the weather you pick (clear, cloudy, rain, heavy rain, snow, heavy snow, thunderstorm, thunder rain, rain in sunshine), or keeps out rain or thunderstorms. Automatic is the game's own. Cutscenes keep their weather. |
 | Free sprint out of combat | Sprinting on the ground takes no stamina while no enemy is fighting you. Once enemies start the battle music, sprinting costs stamina again until the music fades. Climbing, swimming, gliding and attacks cost stamina as usual. |
 | Item pickup multiplier | Multiplies the stackable items you pick up (materials, monster parts, arrows) by 2, 4 or 8, up to 999. |
+| Champion abilities no cooldown | The champion abilities you have can be used again at once, with no recharge. It doesn't unlock any. |
+| No slipping in the rain | Link climbs wet walls as if they were dry. |
+| Call your horse from anywhere | Whistle and your horse comes from any distance with any saddle, as it does with the Ancient Saddle. Where the game keeps horses out (Hyrule Castle, for one) it still does. |
+| Cryonis blocks | How many blocks of ice can stand at once: 3 (the game's own), 5, 10 or 20. One more breaks the oldest. |
+| Running speed, Climbing speed, Swimming speed | How fast Link moves, from 100% (the game's own) to 300%. Armor and meals that make Link faster still count on top. |
+| Heatproof, Coldproof, Fireproof, Freezeproof, Shockproof | Link has that protection at its highest level, whatever he wears. Shockproof covers lightning too. |
 | Improved horse controls | The horse answers the stick at once, small nudges included, and turns sharper at a canter and gallop without losing speed in the turn. The horse no longer stops dead and rears when it runs into something, even a small rock, at any pace. It doesn't stop at cliff edges either, even at a walk: mind where you ride. |
 | Show shrines and towers | Shows every shrine, tower, stable and ancient lab on the map, and makes the shrines, towers and labs travel destinations (a stable is shown but never travelled to). Nothing is saved and no tower is activated, so the map fog stays as it is. |
 | More map stamps | Lets you place up to 99,999 stamps on the map instead of 100. The save has 200 places for them, the 5 pins and the travel medallion; Savage Wind keeps the rest in `savagewind_stamps.bin`, next to each slot's `game_data.sav`: copy both if you move a save by hand. With it off you can't place more than 100, but the ones already there stay. The game without Savage Wind, or an older version of it, only keeps 100 of them: it drops the rest the next time you change a stamp or pin there. |
 
 ### Collectible hints on the map
 
-**Collectible hints on the map** helps you find the Korok seeds and shrines you have left, without giving their exact
-spots away. Turn it on in the Cheats tab, open the game's map and hold **D-pad Down**, or its key on the keyboard (**4**
+**Collectible hints on the map** helps you find the Korok seeds, shrines, mini-bosses and treasure chests you have left,
+without giving their exact spots away. Turn on the ones you want in the Cheats tab, open the game's map and hold **D-pad Down**, or its key on the keyboard (**4**
 unless you changed it in Controls). The map's prompt bar shows it as **Hints**, with your button. The hints fade in
 while you hold it and fade out when you let go:
 
 - a soft pale circle around each Korok seed you don't have yet, and a stronger amber one around each shrine you haven't
-  found yet. The spot is somewhere inside its circle, not at its centre. Hovering a circle with the map's cursor
-  says which it is;
-- top right, the region under the cursor: its name and how many of its Korok seeds and shrines you have found. A region
+  found yet; red for the mini-bosses you haven't defeated (Hinoxes, Taluses, Moldugas) and grey for the treasure chests
+  you haven't opened. The spot is somewhere inside its circle, not at its centre. Hovering a circle with the map's
+  cursor says which it is;
+- top right, the region under the cursor: its name and how many of each of them you have found. A region
   where you have found everything is shown in a muted blue, with a check after its name.
 
 Only regions whose tower you have activated show anything: the rest of the map stays as the game shows it. Nothing is
@@ -120,10 +145,10 @@ shown in Hero's Path mode, or while the Sheikah Sensor's settings or a stamp's w
 it on, and needs version 1.9.0 of the game.
 
 The counts come from your game while the map is open and follow it as you play: the first time, reading them takes a
-moment. They count the 900 Korok seeds and the 120 shrines of the main game; the shrines of The Champions' Ballad are
-not counted. The list of what to count, and the regions' names, come from your own game files: Savage Wind reads them
-once, when the game starts with the option on (or the first time the map asks, a fraction of a second). If your files
-don't have what it expects, no hints show and the log says why.
+moment. They count the 900 Korok seeds, 120 shrines, 84 mini-bosses and 1168 overworld chests of the main game; the
+shrines of The Champions' Ballad are not counted. The list of what to count, and the regions' names, come from your own game files: Savage Wind reads them
+once, when the game starts with the option on (or the first time the map asks, a fraction of a second). If a mod
+adds or moves one of these kinds, that one shows "-" and no circles, the others still work, and the log says why.
 
 ## Teleport and console cheats
 
@@ -183,7 +208,7 @@ keep your own playthrough clean, use a second save profile for cheating. A save 
 its own slots, options, Hero's Path, album and compendium, and profiles never touch each other.
 
 1. Close the game. Profiles are only on the start screen, because the game must not be running while saves change.
-2. Open **Savage Wind Configuration** and go to **Settings > Saves**. The **Profiles** section is at the top. Your
+2. Open **Savage Wind Configuration** and go to **Saves**. The **Profiles** section is at the top. Your
    existing saves are the profile called **Default**; they are not moved or changed.
 3. To cheat on a copy of your playthrough: select **Default**, type a name in **Name for a new profile** (for example
    `Cheats`) and choose **Copy this profile**. To start from scratch instead, type the name and choose **Create empty

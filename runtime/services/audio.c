@@ -11,6 +11,7 @@
 #include "../hle.h"
 #include "../settings.h"
 #include "../audio_mix.h"
+#include "../benchmark.h"
 #include "../input_bind.h"
 #include "../ipc.h"
 #include "../prof.h"
@@ -627,7 +628,7 @@ static void render_frame(Renderer *r, float *out, int mode) {
 static void apply_gain(SDL_AudioStream *st) {
     static double env = -1;
     if (env < 0) env = getenv("SAVAGEWIND_AUDIO_GAIN") ? atof(getenv("SAVAGEWIND_AUDIO_GAIN")) : 1.0;
-    float vol = (g_settings.mute_unfocused && !input_window_focused()) ? 0.0f : g_settings.volume;
+    float vol = (g_settings.mute_unfocused && !input_window_focused()) || bench_muted() ? 0.0f : g_settings.volume;
     float g = (float)(env * vol);
     if (st && SDL_GetAudioStreamGain(st) != g) SDL_SetAudioStreamGain(st, g);
 }

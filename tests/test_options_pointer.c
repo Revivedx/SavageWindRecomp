@@ -37,6 +37,7 @@ float output_ui_extra_y(void){return 0;}
 static bool test_cam_live;
 bool input_cam_live(void){return test_cam_live;}
 uint64_t framepace_script_frame(uint64_t value){return value;}
+uint64_t framepace_game_frame(void){static uint64_t frame;return ++frame;}
 void input_pc_escape(bool down){(void)down;abort();}
 void input_pc_map_axes(float out[2]){(void)out;abort();}
 void input_pc_rotate_motion(float dx,float dy){(void)dx;(void)dy;abort();}

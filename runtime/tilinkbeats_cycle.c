@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "gamefs.h"
 #include "rt.h"
 #include "tilinkbeats.h"
 
@@ -70,18 +71,14 @@ void st_cycle_load(void) {
     for (size_t i = 0; i < sizeof where / sizeof *where && !n; i++) {
         char path[1024];
         snprintf(path, sizeof path, where[i], g_romfs_dir);
-        FILE *f = fopen(path, "rb");
-        if (!f) continue;
-        fseek(f, 0, SEEK_END);
-        long size = ftell(f);
-        uint8_t *d = size > 0 && size < (64 << 20) ? malloc((size_t)size) : NULL;
+        size_t size;
+        uint8_t *d = gf_load(path, 64u << 20, &size);
+        if (!d) continue;
         static const struct { const char *sound; int kind; } k_sounds[] = {
             {"Motorcycle_Disappear", ST_CYCLE_GONE}, {"MotorcycleNoGas", ST_CYCLE_NO_ENERGY}, {"MotorcycleNoGasSmokeShort", ST_CYCLE_NO_ENERGY},
             {"Motorcycle_ChargeEnergy", ST_CYCLE_CHARGED}, {"Motorcycle_ChargeEnergyFairy", ST_CYCLE_CHARGED}, {"Motorcycle_ChargeFinish", ST_CYCLE_CHARGED}};
-        if (d && !fseek(f, 0, SEEK_SET) && fread(d, 1, (size_t)size, f) == (size_t)size)
-            for (size_t k = 0; k < sizeof k_sounds / sizeof *k_sounds; k++) n = note_sound(d, (size_t)size, k_sounds[k].sound, k_sounds[k].kind, n);
+        for (size_t k = 0; k < sizeof k_sounds / sizeof *k_sounds; k++) n = note_sound(d, size, k_sounds[k].sound, k_sounds[k].kind, n);
         free(d);
-        fclose(f);
     }
     atomic_store(&g_nch, n);
     LOG("[tilinkbeats] the cycle's sounds: %d voice(s) known%s\n", n, n ? "" : " (the radio stops by distance only)");

@@ -55,19 +55,18 @@ static bool in_image(uintptr_t a) {
     return false;
 }
 
-// A thread's TEB, looked up once per thread: its NT_TIB says where its stack is (StackBase, the top, and StackLimit,
-// how far down it is committed; the guard page lies below that).
+// A suspended thread's TEB: its NT_TIB says where its stack is (StackBase, the top, and StackLimit, how far down it is
+// committed; the guard page lies below that). Asked for each time, not kept by handle: once a thread ends, its handle's
+// value can name a later thread, and the ended one's TEB is unmapped. The second thread dump of a session read such a
+// TEB and took the game down (#1841). thread_tib_init first, with no thread suspended (it may take the loader lock).
 typedef LONG (NTAPI *QueryThread)(HANDLE, int, void *, ULONG, ULONG *);
-static struct { HANDLE h; NT_TIB *tib; } tibs[MAX_THREADS * 2];
-static int ntibs;
+static QueryThread query_thread;
+static void thread_tib_init(void) {
+    if (!query_thread) query_thread = (QueryThread)(void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
+}
 static NT_TIB *thread_tib(HANDLE h) {
-    for (int i = 0; i < ntibs; i++) if (tibs[i].h == h) return tibs[i].tib;
-    static QueryThread q;
-    if (!q) q = (QueryThread)(void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
     struct { LONG status; void *teb; uintptr_t pid, tid, affinity; LONG prio, base; } tbi;  // THREAD_BASIC_INFORMATION
-    NT_TIB *tib = q && q(h, 0, &tbi, sizeof tbi, NULL) >= 0 ? tbi.teb : NULL;
-    if (ntibs < MAX_THREADS * 2) tibs[ntibs].h = h, tibs[ntibs++].tib = tib;
-    return tib;
+    return query_thread && query_thread(h, 0, &tbi, sizeof tbi, NULL) >= 0 ? tbi.teb : NULL;
 }
 
 static void *sampler_main(void *arg) {
@@ -78,7 +77,7 @@ static void *sampler_main(void *arg) {
     uint64_t *buf = malloc(cap * sizeof *buf);
     if (!buf) { atomic_store(&sample_state, SAMPLE_MEMORY_ERROR); return NULL; }
     images_list();
-    ntibs = 0;  // (a handle can name another thread since the last capture)
+    thread_tib_init();
     atomic_store(&sample_state, SAMPLE_SAMPLING);
     pthread_t host[MAX_THREADS];
     uint32_t handle[MAX_THREADS];
@@ -225,6 +224,7 @@ int sampler_thread_where(pthread_t host, char *out, size_t n) {
     if (!h || GetThreadId(h) == GetCurrentThreadId() || n < 2) return 0;
     (void)dispatch_host_fn(0, &guest, &off);  // (builds the index now, not while a thread is suspended)
     images_list();
+    thread_tib_init();
     if (SuspendThread(h) == (DWORD)-1) return 0;
     DWORD64 pcs[8];
     int d = 0;

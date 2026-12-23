@@ -4,6 +4,7 @@ Savage Wind has a small achievement system that never touches the game: it reads
 It is off by default (since 0.7.1, settings version 6, which also turns it off once in older settings): Options >
 Gameplay > Achievements turns it on. While it is off nothing is tracked, no rewards are given, and the title screen and
 the pause System page have no Achievements button.
+They can also be reported to RecompLauncher, off by default: [Reporting achievements](LAUNCHER-ACHIEVEMENTS.md).
 
 - **Detection** (`runtime/achievements_watch.c`): a thread looks every 2 s at every `game_data.sav` under the save folder.
   A file is read once its size and time stay the same for two looks (the game writes a save in pieces). Every slot
@@ -12,6 +13,11 @@ the pause System page have no Achievements button.
   flags out of a numbered family such as `Clear_Dungeon%03d` (`ACH_COUNT`), every flag in a list (`ACH_ALL`), a number of
   flags out of a long name list (`ACH_SET`: dishes, Compendium entries), the values of a name list added up (`ACH_SUM`:
   enemy kill counters) or the slots of a string array that are filled / hold a given text (`ACH_STR`: the horse names).
+  One flag reached while every other in the list is still 0 is `ACH_FLAG_NONE` (Straight to the Castle: Ganon beaten with
+  no Divine Beast freed). It is decided by the saves alone, not at once from memory, where Ganon's end resets flags, and
+  once a playthrough has it, it keeps it: a Divine Beast freed afterwards takes nothing away.
+  `.bonus = true` marks an extra challenge: King of Hyrule (`ACH_META`) doesn't need it, and it isn't in the `n / 64` count
+  (so one added later takes King of Hyrule from nobody).
   The long lists are in `runtime/achievements_sets.h`. The table is in order of difficulty, easiest first (a rough guess of the
   effort in a normal playthrough), and that is the order of the lists in the menus; ids are what is saved, so moving a line
   loses nothing.
@@ -39,7 +45,8 @@ the pause System page have no Achievements button.
   came from flags going back with no load (Ganon's end raises his count in the same moment the game resets other flags;
   a death; a new game) still announces, once they settle or the game loads a save, what is met then and wasn't before. Horse names
   stay with the saves. `SAVAGEWIND_NO_LIVE_ACH=1`: only the saves.
-- **Kept for every save** (`ACH_MASTER`): Master Hylian, Calamity Ganon beaten while playing in Master Mode. A save is
+- **Kept for every save** (`ACH_MASTER`): Master Hylian, Calamity Ganon beaten while playing in Master Mode, and Caught Ya,
+  its only red Bokoblin (on the Great Plateau). What follows says it of Ganon and is the same for both. A save is
   a Master Mode one when its caption (`caption.sav` next to it, what the load list shows: the save's format) has
   `AoC_HardMode_Enabled` set (seen on real Master Mode saves in slots 1, 6 and 7: either mode can be in any slot).
   A save the game writes is read at once, as played (`runtime/services/fs.c` tells as it closes or renames it, and again
@@ -149,6 +156,7 @@ figure or figure data is involved.
    only the entries that went up by exactly 1 at every step. `build/ach_tool guess <save>` checks a list of likely names, and
    `build/ach_tool get <save> <name|#hash>` reads one.
 4. Texts go through `tr()` like the rest of the menu; Spanish is in `runtime/ui/i18n/es.inc`, the other languages show English.
+5. Add its row to `tools/ach_launcher_list.h` ([Reporting achievements](LAUNCHER-ACHIEVEMENTS.md)); the tests fail without it.
 
 The three Korok achievements read the seed counter, `HiddenKorok_Number` (crc32 `8a94e07a`; found with `ach_tool counter` on
 real saves holding 2, 3 and 4 seeds). The shrine achievements count `Clear_Dungeon000`..`119`, the main game's 120: `120`..`135`
@@ -189,6 +197,7 @@ name, fix it in `achievements_defs.c`.
 | id | what it reads |
 | --- | --- |
 | `ancient_parts` | `IsGet_Item_Enemy_26` .. `31`: Ancient Gear, Screw, Spring, Shaft, Core and Giant Ancient Core |
+| `plus_ultra` | `IsGet_Obj_SheikSensorLv2`, `IsGet_Obj_RemoteBombLv2`, `IsGet_Obj_StopTimerLv2`: the three runes Purah upgrades in "Slated for Upgrades" (names from the game's own flag list in `Bootup.pack`, all three kept in `game_data.sav`) |
 | `dark_armor` | `IsGet_Armor_160_Head`, `_Upper`, `_Lower`: the Dark Set (Dark Hood, Tunic, Trousers) |
 | `hylian_shield` | `IsGet_Weapon_Shield_030` |
 | `old_memories` | `IsGet_Weapon_Sword_070` (Master Sword) + `IsGet_Weapon_Shield_030` |
@@ -211,27 +220,3 @@ empty on a save that has a registered horse, the hash or the layout is not what 
 save before and after registering a horse to see what changes.
 
 An `IsGet_` flag stays at 1 once you have had the item, even if it breaks or you sell it.
-
-## Waiting for its flags: "Plus Ultra"
-
-"Plus Ultra" (*Mejora la tableta Sheika al máximo*) is the side quest "Slated for Upgrades" (*Mejora la tableta sheikah*):
-Purah upgrades the Sheikah Sensor (3 Ancient Screws), the Remote Bombs (3 Ancient Shafts) and Stasis (3 Ancient Cores).
-It isn't in `g_ach_defs` because the flags those upgrades set are not known, and an achievement whose flags aren't in the
-save can't unlock. To find them (no need to do all three at once):
-
-1. Copy `game_data.sav` as `before.sav` right before talking to Purah (have the materials with you), then upgrade one
-   rune, save, and copy it as `after.sav`.
-2. `build/ach_tool diff before.sav after.sav`: the flag of that upgrade is the entry that went `0 -> 1`; play time,
-   position and the spent materials change too. Do the same for the other two runes.
-3. Add it to `achievements_defs.c`, with the hashes of the three upgrades (`"#<hex crc32>"`):
-
-```c
-    {"plus_ultra", "Plus Ultra", "Upgrade the Sheikah Slate to the max.", ACH_ALL, "#aaaaaaaa,#bbbbbbbb,#cccccccc", 0, 0, 3},
-```
-
-and the Spanish text in `es.inc`:
-
-```c
-T("Plus Ultra", "Plus ultra")
-T("Upgrade the Sheikah Slate to the max.", "Mejora la tableta Sheika al máximo.")
-```

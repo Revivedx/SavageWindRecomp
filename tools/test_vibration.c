@@ -28,8 +28,19 @@ bool SDL_RumbleGamepad(SDL_Gamepad *pad, Uint16 low, Uint16 high, Uint32 ms) {
     motor_low = low; motor_high = high; duration = ms; calls++;
     return true;
 }
+static int tension;
+static unsigned effects;
+static uint8_t effect[47];
+static SDL_GamepadType pad_type = SDL_GAMEPAD_TYPE_XBOXONE;
+SDL_GamepadType SDL_GetGamepadType(SDL_Gamepad *pad) { (void)pad; return pad_type; }
+bool SDL_SendGamepadEffect(SDL_Gamepad *pad, const void *data, int size) {
+    assert(pad && size == sizeof effect);
+    memcpy(effect, data, sizeof effect);
+    effects++;
+    return true;
+}
 static void update_sync(SDL_Gamepad *pad, bool focused) {
-    vibration_update(pad, focused);
+    vibration_update(pad, focused, tension);
     vibration_flush();
 }
 const char *SDL_GetError(void) { return "test"; }
@@ -156,7 +167,7 @@ int main(void) {
     for (int step = 1; step <= 10; step++) {
         value = (VibrationValue){step * 0.1f, 160, 0, 320};
         vibration_send(left, &value);
-        vibration_update(pad, true);
+        vibration_update(pad, true, 0);
     }
     double elapsed = mono_ms() - t0;
     assert(elapsed < 20.0);
@@ -164,6 +175,23 @@ int main(void) {
     assert(motor_low == 65535 && calls - before_slow < 10);
     vibration_pad_closed(pad);
     rumble_delay_ms = 0;
+
+    // Adaptive triggers: only on a DualSense, only with the option on, and gone with the bow or the window's focus.
+    tension = TENSION_RIGHT;
+    g_settings.adaptive_triggers = true;
+    update_sync(pad, true); assert(effects == 0);
+    pad_type = SDL_GAMEPAD_TYPE_PS5;
+    g_settings.adaptive_triggers = false;
+    update_sync(pad, true); assert(effects == 0);
+    g_settings.adaptive_triggers = true;
+    update_sync(pad, true);
+    assert(effects == 1 && effect[0] == 0x0c && effect[10] == 0x21 && effect[21] == 0x05);
+    assert(effect[11] == 0xc0 && effect[12] == 0x03);  // zones 6-9
+    assert((effect[13] | effect[14] << 8 | effect[15] << 16 | effect[16] << 24) == (2 << 18 | 3 << 21 | 5 << 24 | 7 << 27));
+    now += 100; update_sync(pad, true); assert(effects == 1);
+    tension = TENSION_LEFT; update_sync(pad, true); assert(effects == 2 && effect[10] == 0x05 && effect[21] == 0x21);
+    update_sync(pad, false); assert(effects == 3 && effect[10] == 0x05 && effect[21] == 0x05);
+    vibration_pad_closed(pad);
 
     puts("vibration: HID packets, batching, motors, focus, disconnect, async rumble and reboot checks passed");
     return 0;

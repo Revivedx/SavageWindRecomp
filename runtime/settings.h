@@ -50,13 +50,13 @@ enum { PERF_OFF = 0, PERF_FPS = 1, PERF_FULL = 2 };
 // Frame rate (Video > Frame rate; runtime/hle/framepace.c): frames per second, 0 = no limit. The game's clock is the
 // same at every rate. The console runs the game at 30.
 #define FPS_DEFAULT 60
-#define FPS_CHOICES {0, 30, 60, 72, 80, 90, 120, 144, 165, 240, 360}
+#define FPS_CHOICES {0, 30, 40, 60, 72, 80, 90, 120, 144, 165, 240, 360}
 // PC handhelds (settings_handheld): 40 for a screen at 40 or 80 Hz, 45 at 90 Hz; no Off, no Match display. Their
 // faster screens add their own rates (#712: 90 on a Steam Deck OLED, 120 on a ROG Ally, 144 on a Legion Go): those of
 // FPS_CHOICES_HANDHELD_FAST up to the screen's refresh rate, all of them while it isn't known yet.
 #define FPS_CHOICES_HANDHELD {30, 40, 45, 60}
 #define FPS_CHOICES_HANDHELD_FAST {72, 90, 120, 144}
-#define FPS_CHOICES_MAX 11
+#define FPS_CHOICES_MAX 12
 int fps_choices(const int **list);  // this machine's frame rates (FPS_CHOICES, or FPS_CHOICES_HANDHELD): their count
 // VSync (Video > VSync; runtime/nvn/vulkan/device.c picks the present mode): On waits for the display (FIFO; with
 // G-SYNC / FreeSync the display waits for the game instead), Fast shows the newest frame at each refresh (MAILBOX),
@@ -148,6 +148,8 @@ typedef struct {
     bool mute_unfocused; // mute audio while the window is in the background or minimized
     int shrine_sensor_volume; // Sheikah sensor volume: 0% (mute) .. 100% (normal)
     int music_volume;         // the game's music: 0% (off) .. 100% (normal); effects and voices keep theirs (music_volume.c)
+    int voice_volume;         // the game's voice clips: 0% (off) .. 100% (normal) (music_volume.c)
+    int sfx_volume;           // the game's sound effects: 0% (off) .. 100% (normal) (music_volume.c)
     // Tilink Beats, the Master Cycle Zero's radio (runtime/tilinkbeats.c): every station is off until the player turns it on
     bool tilinkbeats_fm;           // Hyrule FM: the game's own music, shuffled, from the player's game files
     bool tilinkbeats_ytm;          // YouTube Music: the player's own app window, started and controlled from the game
@@ -163,6 +165,7 @@ typedef struct {
     int vsync;           // VSYNC_*
     bool rumble;         // controller vibration
     int rumble_strength; // vibration intensity percent: 10..100 (default 100)
+    bool adaptive_triggers;  // a DualSense's trigger gets heavier while it draws the bow (hle/vibration.c)
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
     bool guide_menu_button; // controller's Guide / Home button opens the Savage Wind menu (ui/menu.mm)
     bool controller_unfocused; // Controls: the controller keeps working with the window in the background (hle/input.c)
@@ -174,21 +177,26 @@ typedef struct {
     int day_cycle_length; // multiple of the original 24-minute day/night cycle
     int rain_frequency, storm_frequency;  // FORECAST_*
     int rain_intensity;                   // RAIN_*
-    bool show_durability;  // equipment durability numbers in the inventory and Quick Replace (pc_cursor.c); a key hides them
+    bool show_durability;  // the inventory and Quick Replace open with equipment durability numbers (pc_cursor.c); a button flips them
     bool quick_drop;      // native dropping from the quick equipment selector
+    bool champion_staged_recharge; // recharge champion abilities one charge at a time right after use
     bool quick_sort;      // native sorting in the quick equipment selector
     bool menu_wrap;      // the game's menus wrap around: past the last button to the first (runtime/menu_wrap.c)
     bool menu_xbox_ab;   // use bottom button (Xbox A) to confirm and right button (Xbox B) to go back in Savage Wind menus
+    bool game_menu_swap_ab; // swap A and B controller buttons inside the game's own menus and title screen
     bool prompts_follow; // in play the button prompts follow the per-action bindings, the rune's in its button's corner
                          // (runtime/nvn/glyphs.c resolve_face)
     bool discord_rpc;     // Options > Gameplay: the player's Discord status shows where they are in the game
                           // (Windows; talks to the Discord app's local pipe only, never the network; off by default)
+    char discord_app_id[32];  // optional custom Discord application id ("" uses SAVAGEWIND_DISCORD_DEFAULT_APP_ID)
+    bool album_hq_export; // Options > Gameplay: save a full-resolution PNG copy in screenshots/album/ on Camera Rune capture
     bool achievements;    // Options > Gameplay: track achievements as you play, show unlock pop-ups, and grant their item rewards (off by default)
     int ach_popup_style;  // ACH_POPUP_*: notification popup visual style (achievements_ui.mm)
     bool ach_progress_popups;  // show incremental progress pop-ups for multi-step achievements (achievements_ui.mm)
     bool manual_reward_claim;  // claim unlocked achievement rewards manually from the Achievements tab (achievements_rewards.c)
     bool achievement_rewards; // Options > Gameplay > Achievement rewards: some achievements reward the player.
     bool autosave_achievements; // Options > Gameplay > Autosave after an achievement (achievements_autosave.c, #1275)
+    bool ach_report;            // Options > Gameplay > Report to RecompLauncher (achievements_report.c, #1662)
     bool ach_pause_on_cheats;   // Options > Gameplay > Pause achievements when cheats are used (#1561)
     bool dpad_move;      // the d-pad (and arrow keys) also act as the left stick while it is at rest
     bool stick_cam_on;   // Controls > Controller camera speed: stick_cam_x and _y apply (off: the game's own speed)
@@ -282,10 +290,12 @@ typedef struct {
     int draw_distance;   // DRAWDIST_*: how far placed actors are kept (runtime/draw_distance.c)
     int haze;            // the air's haze, percent of the game's (services/fs.c haze_patch; from the next start)
     int haze_low;           // savagewind.ini only (#915): a haze below the menu's 75 %, 0-74 (the sky turns teal); -1 unset
+    bool volumetric_fog;    // a haze by distance and height in the colours of the game's sky and sun (vulkan/exec.c, off by default)
     int bloom;              // the glow around bright light, percent (off: 0; 100: the game's bloom; 0-200)
     bool depth_of_field;    // the distance blur over far pixels (off: its draw is skipped: vulkan/exec.c)
     bool ambient_occlusion; // quarter-res HBAO contact shadows (off: AO + blur cleared to 1.0: vulkan/exec.c)
     bool finer_ao;          // screen-space horizon-based AO (GTAO) over scene depth (vulkan/exec.c, off by default)
+    bool debanding;         // 3D-scene spatial debanding + subtle dither (vulkan/exec.c, off by default)
     int contact_shadows;    // sun contact shadows after the lighting, percent strength 0-100 (0: off; vulkan/contact.c)
     bool local_lights;      // the light of lamps, torches and fires on their surroundings (off: skipped: vulkan/exec.c)
     bool light_shafts;      // beams of light through trees and openings (off: skipped: vulkan/exec.c)
@@ -308,6 +318,9 @@ typedef struct {
     char color_lut[128];     // color_lut_id(): "" none, "sw:<file>" shipped, "<file>" the player's luts/ folder
     int color_lut_strength;  // percent, 0..100
     bool color_lut_set;      // the ini names a LUT (or none): the player chose; the first setup offers COLOR_LUT_RECOMMENDED
+    unsigned game_options_first;  // the game's own options set before there is an option.sav (game_flags.c), 0: none
+    char look_head[64], look_upper[64], look_lower[64];  // Gameplay > Armor look: the armor's actor, "" as worn
+    int crt_screen;              // Video > Colour > CRT screen: CRT_*
     // Options > Accessibility > Colour vision (runtime/colour_vision.h): a correction of the presented picture
     int colour_vision;           // COLOUR_VISION_*: 0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia
     int colour_vision_strength;  // percent, 10..100 (COLOUR_VISION_STRENGTH_DEFAULT)
@@ -324,6 +337,8 @@ typedef struct {
                              // when it hits something (runtime/improved_horse.c, runtime/sure_footed.c)
     bool collectibles_map_koroks;   // Korok seeds not found yet on the game's map (runtime/collectibles_map.c)
     bool collectibles_map_shrines;  // shrines not found yet on the game's map (runtime/collectibles_map.c)
+    bool collectibles_map_bosses;   // overworld mini-bosses not defeated yet on the game's map (runtime/collectibles_map.c)
+    bool collectibles_map_chests;   // treasure chests not opened yet on the game's map (runtime/collectibles_map.c)
     bool more_stamps;        // up to 99,999 stamps on the map instead of 100 (runtime/map_stamps.c)
     bool show_all_places;    // every shrine, tower, lab and stable on the map (runtime/place_display.c)
     bool map_clear_rate;     // the map's completion percentage before the game is cleared (runtime/assists.c)
@@ -335,6 +350,7 @@ typedef struct {
     bool health_regen;       // Link's hearts slowly refill over time after taking damage (rupees.c rt_hearts_tick)
     bool show_health;        // show Link's numeric health on screen in play (menu.mm, rupees.c)
     bool enemy_hp_numbers;   // show the HP numbers the Champion's Tunic adds without wearing it (assists.c)
+    bool sensor_plus_early;  // enable Sensor+ features once the basic sensor is acquired
     bool korok_sensor;       // offer undiscovered Koroks as a Sheikah Sensor target
     bool no_fall_damage;     // Link takes no fall damage (assists.c)
     int game_speed;          // gameplay speed percent (50..200, 100 = normal)
@@ -345,6 +361,21 @@ typedef struct {
     bool hero_soul_fire;     // Daruk's Protection, likewise
     bool hero_soul_water;    // Mipha's Grace, likewise
     bool rune_no_cd;         // Sheikah Slate runes can be used again at once (assists.c rt_rune_no_cd)
+    bool blss;               // Bow Lift Smuggle Slide works as before the game's version 1.8.0 (assists.c rt_blss)
+    bool champion_no_cd;     // the four champion abilities recharge at once (champion_staged_recharge.c)
+    bool no_bullet_time;     // drawing the bow in the air does not slow time down (link_perks.c)
+    bool skip_cutscenes;     // skippable cutscenes are skipped without pressing anything (link_perks.c)
+    bool no_rain_slip;       // Link does not slip on wet walls (link_perks.c)
+    bool horse_call_anywhere; // the called horse comes from any distance, with any saddle (link_perks.c)
+    int cryonis_blocks;      // Cryonis blocks that can stand at once (CRYONIS_CHOICES, link_perks.c)
+    int climb_speed;         // percent of the speed Link climbs at (MOVE_SPEED_CHOICES, link_perks.c)
+    int swim_speed;          // percent of the speed Link swims at (MOVE_SPEED_CHOICES, link_perks.c)
+    int run_speed;           // percent of the speed Link walks and runs at (MOVE_SPEED_CHOICES, link_perks.c)
+    bool resist_heat;        // hot places do Link no harm (link_perks.c rt_armor_resist)
+    bool resist_cold;        // cold places do Link no harm (link_perks.c rt_armor_resist)
+    bool resist_fire;        // Link does not catch fire (link_perks.c rt_armor_resist)
+    bool resist_ice;         // Link does not freeze (link_perks.c rt_armor_resist)
+    bool resist_shock;       // electricity and lightning do Link no harm (link_perks.c rt_armor_resist)
     int damage_taken;        // percent of the damage Link takes (DAMAGE_CHOICES)
     int damage_dealt;        // percent of the damage everything else takes (DAMAGE_CHOICES)
     int perfect_dodge_window;  // percent of the game's JustAvoidTime (Accessibility > Perfect dodge window)
@@ -364,6 +395,7 @@ typedef struct {
     bool native_save_history;  // Save History: include archived checkpoints in the game's Load screen
     char save_dir[512];  // custom save folder path ("": default "save" in data root)
     char game_files_dir[512];  // Savage Wind's folder for the game files in a place the player chose ("": extracted/ in the data root; runtime/paths.h)
+    char wrapper_cmd[256];  // optional command to wrap the launched game process ("" = none; %command% or appended)
     bool auto_continue;  // Gameplay > Start at Continue: past the start screen into the latest save (hle/input.c)
     int text_speed;      // TEXT_SPEED_*: dialogue text appearance speed (Normal, Fast, Instant)
     int text_size;       // Accessibility > Dialogue text size, percent (TEXT_SIZE_CHOICES, vulkan/exec.c)
@@ -413,14 +445,19 @@ const char *settings_file(void);  // savagewind.ini, or SAVAGEWIND_SETTINGS
 #define WEAPON_WEAR_MAX 300
 #define WEATHER_COUNT 12  // (weather: 0 the game's, 1 no rain, 2 no thunderstorms, 3 + the game's weather type, held)
 extern const char *const g_weather_keys[WEATHER_COUNT];  // (the ini and `weather` names: game, no_rain, ..., sun_shower)
+#define CRYONIS_CHOICES {3, 5, 10, 20}  // (blocks at once; 3: the game's own)
+#define CRYONIS_MAX 20
+#define MOVE_SPEED_CHOICES {100, 125, 150, 200, 300}  // (percent of the game's: run_speed, climb_speed, swim_speed)
 #define DAMAGE_CHOICES {25, 50, 75, 100, 150, 200, 300, 400}  // (Accessibility's damage multipliers, percent)
-#define PERFECT_DODGE_WINDOW_CHOICES {100, 125, 150, 200, 300, 500}  // (percent; 100: the game's own, 500: 5 times it)
+// (percent; 0: no perfect dodges, so no Flurry Rush; 100: the game's own, 500: 5 times it)
+#define PERFECT_DODGE_WINDOW_CHOICES {0, 100, 125, 150, 200, 300, 500}
 #define PERFECT_GUARD_WINDOW_CHOICES {100, 150, 200, 300, 500, 1000, 2000, 3000}  // (percent; 3000: about 2 s at 60 fps)
 #define PERFECT_DODGE_WINDOW_MAX 500
 #define PERFECT_GUARD_WINDOW_MAX 3000  // (the highest the setting goes; the window itself is capped at 2 seconds)
 #define TEXT_SIZE_CHOICES {85, 100, 115, 130, 150}            // (Accessibility > Dialogue text size, percent)
 #define TEXT_SIZE_DEFAULT_INDEX 1
 #define COLOUR_VISION_COUNT 4  // (Accessibility > Colour vision: off, protanopia, deuteranopia, tritanopia)
+enum { CRT_OFF, CRT_FLAT, CRT_CURVED, CRT_COUNT };
 extern const char *const g_colour_vision_keys[COLOUR_VISION_COUNT];  // (the ini's names: off, protanopia, ...)
 #define COLOUR_VISION_STRENGTH_DEFAULT 100  // (percent)
 #define FOV_CHOICES {70, 80, 90, 100, 110, 120, 130, 140, 150}  // (percent; 100: the game's own)
@@ -457,7 +494,8 @@ static inline bool settings_quick_replace(void) {
     return g_settings.quick_replace_chests || g_settings.quick_replace_ground;
 }
 static inline bool settings_collectibles_map(void) {
-    return g_settings.collectibles_map_koroks || g_settings.collectibles_map_shrines;
+    return g_settings.collectibles_map_koroks || g_settings.collectibles_map_shrines ||
+           g_settings.collectibles_map_bosses || g_settings.collectibles_map_chests;
 }
 
 void settings_load(void);

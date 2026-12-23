@@ -5,6 +5,7 @@
 typedef struct { float x, y; int current, maximum; } DurabilityLabel;
 int inventory_durability(DurabilityLabel *labels);
 bool inventory_durability_active(void);
+bool inventory_durability_prompt(void);
 void inventory_durability_toggle(void);
 bool input_durability_down(void);
 bool pc_cursor_enabled(void);

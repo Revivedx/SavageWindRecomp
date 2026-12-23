@@ -33,7 +33,7 @@ after a call as before (the callee still returns it). --wants-out DIR: only that
 DIR/<module>.wants; --wants-in DIR: the first pass's results of every module, read back (gen_only.py runs the modules
 that way, so a call into another module knows what its callee takes).
 
---plt-direct (with --wants-in): a PLT stub (adrp x16; ldr x17, [x16, #o]; add x16, x16, #o; br x17) whose import the
+--plt-direct (with --regabi: and --wants-in): a PLT stub (adrp x16; ldr x17, [x16, #o]; add x16, x16, #o; br x17) whose import the
 loader binds to a function of the game code (runtime/loader.c resolve: the module's own symbol, else the first
 module in load order that defines it) calls that function directly instead of through rt_dispatch, and takes what it
 takes. It checks that the slot holds that address (a runtime that replaces the function with a host one binds it
@@ -127,8 +127,9 @@ def sanitize(sym):
 class Locals:
     """gen.py --locals: registers per function in locals (tools/regs.py), and the registers a call leaves alone."""
 
-    def __init__(self, n=regs.LOCALS, callee_saved=True):
+    def __init__(self, n=regs.LOCALS, callee_saved=True, v=0):
         self.n = n
+        self.v = v
         self.kept = regs.CALLEE_SAVED if callee_saved else frozenset()
 
 
@@ -890,7 +891,7 @@ class Module:
                      if a in self.patches or self.lift(a).kind in ('bl', 'blr') or regs.RELOAD in texts[i]}
             wants_of = (lambda h: self.wants.get(int(h, 16), set())) if rab else None
             rp = regs.plan(texts, succ, clean, self.locals.n, self.locals.kept,
-                           self.wants.get(entry, ()) if rab else None, passed, wants_of, rab and self.reg_ret)
+                           self.wants.get(entry, ()) if rab else None, passed, wants_of, rab and self.reg_ret, self.locals.v)
             if self.pass1:
                 # (--regabi, first pass: what this function will take from its slots, for its callers' calls)
                 w = set(rp.regs) & set(regs.SLOTS)
@@ -945,7 +946,7 @@ def single_with_locals(code, loc=None):
     """C body of a function made of one lifted instruction's C (code) and a tail exit, with the registers and flags
     in locals as gen.py --locals makes them (tools/test_lift.py, tools/test_simd.py --locals). The exit publishes the
     flags and spills the registers, so the Cpu after it is what the instruction alone leaves."""
-    loc = loc or Locals()
+    loc = loc or Locals(v=regs.VLOCALS)
     fp = flags.plan([flags.effect(code), (False, None)], [[1], []], set(), {1})
     body = fp.rewrite(0, code) if fp.used else code
     clean = set()
@@ -953,7 +954,7 @@ def single_with_locals(code, loc=None):
         body = f'{regs.SPILL}{body}{regs.RELOAD}'
         clean.add(0)
     tail = (fp.publish(1) if fp.used else '') + regs.SPILL
-    rp = regs.plan([body, tail], [[1], []], clean, loc.n, loc.kept)
+    rp = regs.plan([body, tail], [[1], []], clean, loc.n, loc.kept, v_locals=loc.v)
     decl = (fp.decl() + ' ' if fp.used else '') + (rp.decl() + ' ' if rp.regs else '')
     return f'{decl}{rp.resolve(0, body)} {rp.resolve(1, tail)}'
 
@@ -969,16 +970,21 @@ def read_wants(path):
 
 def plt_targets(m, name, nso_path, opts, wants_all):
     """--plt-direct: m's PLT stubs whose import the loader binds to a game function (runtime/loader.c resolve) ->
-    (GOT slot, that function). wants_all: every module's functions (--wants-in), which the target must be one of."""
+    (GOT slot, that function). wants_all: every module's functions (--wants-in), which the target must be one of; without
+    them (no --regabi) it must be a function symbol, which every module starts a function at (boundaries)."""
     hle_names = set()
     if getattr(opts, 'plt_hle', None):
         hle_names = {l.strip() for l in open(opts.plt_hle) if l.strip() and not l.startswith('#')}
     exefs = os.path.dirname(nso_path)
-    defs = []   # (module, {symbol: address}) in load order
+    defs, syms = [], set()   # (module, {symbol: address}) in load order; the function symbols' addresses
     for n, b in opts.layout_mods:
         nn = m.nso if n == name else Nso(os.path.join(exefs, n))
         defs.append((n, {sym: b + v for sym, info, shndx, v, size in nn.syms if shndx and sym}))
-    funcs = set().union(*wants_all.values()) if wants_all else set()
+        if not wants_all:
+            lo, size = b + nn.text[0], nn.text[1]
+            syms |= {b + v for sym, info, shndx, v, _ in nn.syms
+                     if shndx and (info & 0xF) == 2 and lo <= b + v < lo + size and not v & 3}
+    funcs = set().union(*wants_all.values()) if wants_all else syms
     out = {}
     for stub, (slot, si) in m.plt_stubs().items():
         sym, info, shndx, value, size = m.nso.syms[si]
@@ -1081,7 +1087,7 @@ def main_sites(nso, base, opts):
 
 def generate(name, nso, base, outdir, opts, sites=None):
     t0 = time.time()
-    loc = Locals(opts.reg_locals, not opts.no_callee_saved_trust) if opts.locals and opts.reg_locals >= 0 else None
+    loc = Locals(opts.reg_locals, not opts.no_callee_saved_trust, opts.v_locals) if opts.locals and opts.reg_locals >= 0 else None
     m = Module(name, nso, base, opts.simd, loc)
     neutral = getattr(opts, 'regabi_neutral', False)
     m.regabi = bool((getattr(opts, 'regabi', False) or neutral) and loc)
@@ -1144,7 +1150,7 @@ def generate(name, nso, base, outdir, opts, sites=None):
                     f.write(f'{a:x} {sum(1 << k for k, r in enumerate(regs.SLOTS) if r in w)}\n')
             print(f'{name}: wrote {opts.wants_out}/{name}.wants', file=sys.stderr)
             return
-    if getattr(opts, 'plt_direct', False) and wants_all:
+    if getattr(opts, 'plt_direct', False) and (wants_all or not m.regabi):
         m.plt = plt_targets(m, name, nso, opts, wants_all)
         for stub, (slot, t) in m.plt.items():   # (a bound stub takes what its callee takes)
             if m.wants.get(t):
@@ -1235,7 +1241,7 @@ def generate_patched(name, nso, base, outdir, opts):
     pieces are the same as there, so what these jump to is there too; a place only a change jumps to is added. All
     calls go through rt_dispatch: the library has nothing else of the game's code, and a hook or another patched
     function is found that way."""
-    loc = Locals(opts.reg_locals, not opts.no_callee_saved_trust) if opts.locals and opts.reg_locals >= 0 else None
+    loc = Locals(opts.reg_locals, not opts.no_callee_saved_trust, opts.v_locals) if opts.locals and opts.reg_locals >= 0 else None
     m = Module(name, nso, base, opts.simd, loc)
     m.regabi = bool((opts.regabi or opts.regabi_neutral) and loc)
     m.reg_ret = not opts.no_reg_ret and not opts.regabi_neutral
@@ -1327,6 +1333,7 @@ def main():
                     default='asm' if platform.machine().lower() in ('arm64', 'aarch64') else 'c')
     ap.add_argument('--locals', action='store_true')  # registers and flags in C locals (tools/regs.py, tools/flags.py)
     ap.add_argument('--reg-locals', type=int, default=regs.LOCALS)  # (with --locals) registers per function
+    ap.add_argument('--v-locals', type=int, default=0)  # (with --locals) V registers per function (tools/regs.py)
     ap.add_argument('--no-callee-saved-trust', action='store_true')  # (with --locals) reload X19-X29, SP after calls
     ap.add_argument('--regabi', action='store_true')  # (with --locals) X0-X2, SP, X19 in host registers (cpu.h GFN_PARAMS)
     ap.add_argument('--no-reg-ret', action='store_true')  # (with --regabi) callers load X0 from the Cpu after a call
@@ -1336,7 +1343,7 @@ def main():
     ap.add_argument('--measure-liveness', action='store_true')   # (with --regabi) registers read after calls
     ap.add_argument('--no-disp-fwd', action='store_true')   # (with --regabi) indirect calls through rt_dispatch
     ap.add_argument('--wants-in')    # (with --regabi) every module's first pass from DIR
-    ap.add_argument('--plt-direct', action='store_true')   # (with --wants-in) PLT stubs call their game function
+    ap.add_argument('--plt-direct', action='store_true')   # PLT stubs call their game function
     ap.add_argument('--plt-hle')     # (with --plt-direct) names the runtime replaces: left to rt_dispatch
     ap.add_argument('--module', default='main')  # (patch) which of the game's modules the NSO is
     ap.add_argument('--changes')     # (patch) the bytes the mods change: lines of <offset in the image> <bytes>

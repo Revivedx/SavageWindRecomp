@@ -92,15 +92,18 @@ static const char *host_name(int dev, int host, int fam) {
 // what the slot is bound to now
 static const char *slot_binding(int dev, int slot, int fam) {
     if (!bind_slot_is_action(slot)) return host_name(dev, dev == BIND_DEV_PAD ? g_bind_pad[slot] : g_bind_key[slot], fam);
-    const int h = dev == BIND_DEV_PAD ? g_act_pad[slot - BIND_ACTION] : g_act_key[slot - BIND_ACTION];
-    return h == ACT_NONE ? tr("Unbound") : h == ACT_FOLLOW ? tr("Default") : host_name(dev, h, fam);
+    const int h = act_effective(dev, slot - BIND_ACTION, NULL);  // (where it acts: the game's jump swap, a follow)
+    return h == ACT_NONE ? tr("Unbound") : host_name(dev, h, fam);
 }
 
-// An action's cell: its own binding in gold, or (grey) the button of the Switch input the game reads for it, which
-// is what it follows until it is given one. Right-click: back to that, or nothing.
+// An action's cell: the button it answers to now (act_effective), in gold when that is a binding of its own, grey when
+// it is its factory binding (where the game's Swap jump and cancel puts it) or Sprint's, which Lower shield follows.
+// Right-click: back to the factory binding, or nothing.
 static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int ms_left) {
     const int slot = BIND_ACTION + id;
-    const int host = dev == BIND_DEV_PAD ? g_act_pad[id] : g_act_key[id];
+    int how;
+    act_effective(dev, id, &how);
+    const bool own = how == 0;
     const int host2 = dev == BIND_DEV_PAD ? g_act_pad2[id] : g_act_key2[id];
     const bool cap_alt = bind_capture_is_alt();
     const bool waiting = cap_dev == dev && cap_slot == slot && !cap_alt;
@@ -108,14 +111,10 @@ static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int
     char lbl[96], lbl2[96];
     if (waiting) snprintf(lbl, sizeof lbl, "%s  %d##a%d_%d", tr(dev == BIND_DEV_PAD ? "Press a button..." : "Press a key..."),
                           (ms_left + 999) / 1000, dev, id);
-    else if (host == ACT_FOLLOW) {
-        const int b = act_switch_button(id);  // (-1 until the game has run: the start screen)
-        snprintf(lbl, sizeof lbl, "%s##a%d_%d", b < 0 ? tr("Default") :
-                 host_name(dev, dev == BIND_DEV_PAD ? g_bind_pad[b] : g_bind_key[b], fam), dev, id);
-    } else snprintf(lbl, sizeof lbl, "%s##a%d_%d", slot_binding(dev, slot, fam), dev, id);
+    else snprintf(lbl, sizeof lbl, "%s##a%d_%d", slot_binding(dev, slot, fam), dev, id);
     int pushed = 0;
     if (waiting) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.42f, 0.12f, 1)); pushed++; }
-    if (host != ACT_FOLLOW) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.82f, 0.38f, 1)); pushed++; }
+    if (own) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.82f, 0.38f, 1)); pushed++; }
     else if (!waiting) { ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)); pushed++; }
     float avail = ImGui::GetContentRegionAvail().x;
     float gap = ImGui::GetStyle().ItemSpacing.x;
@@ -128,8 +127,11 @@ static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int
     }
     ImGui::PopStyleColor(pushed);
     if (ImGui::BeginPopupContextItem()) {
-        if (ImGui::MenuItem(tr("Use default"), NULL, false, host != ACT_FOLLOW)) { act_set(dev, id, ACT_FOLLOW); settings_save(); }
-        if (ImGui::MenuItem(tr("Unbind"), NULL, false, host != ACT_NONE)) { act_set(dev, id, ACT_NONE); settings_save(); }
+        if (ImGui::MenuItem(tr("Use default"), NULL, false, own)) { act_set(dev, id, ACT_FOLLOW); settings_save(); }
+        if (ImGui::MenuItem(tr("Unbind"), NULL, false, (dev == BIND_DEV_PAD ? g_act_pad[id] : g_act_key[id]) != ACT_NONE)) {
+            act_set(dev, id, ACT_NONE);
+            settings_save();
+        }
         ImGui::EndPopup();
     }
     if (waiting && !ImGui::IsItemVisible()) ImGui::SetScrollHereY(0.5f);

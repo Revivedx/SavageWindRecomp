@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "pc_cursor.h"
+#include "durability_view.h"
 #include "items.h"
 #include "ui/quick_inventory_layout.h"
 #include "pc_cursor_math.h"
@@ -120,6 +121,8 @@ bool pc_cursor_active(void) {
 bool pc_cursor_preview_active(void) { return pc_cursor_active()&&preview_available; }
 bool pc_cursor_map_navigation(void) { return pc_cursor_active() && map_canvas_active && !pointer_gamepad_input; }
 bool pc_cursor_sensor_active(void) { return pc_cursor_map_navigation(); }
+// (the quick menu is open and drops the clicks: runtime/hle/input.c quick_click_prompt)
+bool pc_cursor_quick_menu(void) { return pc_cursor_active() && quick_wheel_only; }
 bool pc_cursor_hide_system(void) {
     return (pc_cursor_active()&&quick_wheel_only)||
         (position_inside&&(pc_cursor_map_navigation()||(pc_cursor_active()&&pointer_keyboard_input)));
@@ -1759,13 +1762,14 @@ static SDL_SpinLock durability_lock;
 static DurabilityLabel durability_labels[20];
 static int durability_count;
 static uint64_t durability_until;
-static _Atomic bool durability_hidden;  // (the key: the numbers hidden until it is pressed again, with the option on)
+static DurabilityView durability_view;  // (shown or not: the option at the opening, then the button)
 
-static bool durability_on(void) { return g_settings.show_durability && !strcmp(g_game_version, "1.9.0"); }
-void inventory_durability_toggle(void) { durability_hidden = !durability_hidden; }
+static bool durability_known(void) { return !strcmp(g_game_version, "1.9.0"); }
+static bool durability_hidden(void) { return !durability_view_shown(&durability_view); }
+void inventory_durability_toggle(void) { durability_view_toggle(&durability_view); }
 
 int inventory_durability(DurabilityLabel *labels) {
-    if (!durability_on() || durability_hidden) return 0;
+    if (durability_hidden()) return 0;
     SDL_LockSpinlock(&durability_lock);
     int n = plat_now_ns() < durability_until ? durability_count : 0;
     if (labels && n) memcpy(labels, durability_labels, n * sizeof *labels);
@@ -1799,6 +1803,10 @@ static uint64_t durability_settle_until;
 bool inventory_durability_active(void) {
     return plat_now_ns() < durability_active_until;
 }
+// The button's prompt in the inventory: with the option off, only while the numbers are shown (the footer stays the game's)
+bool inventory_durability_prompt(void) {
+    return inventory_durability_active() && (g_settings.show_durability || !durability_hidden());
+}
 
 static void durability_publish(const DurabilityLabel *visible, int count) {
     SDL_LockSpinlock(&durability_lock);
@@ -1811,9 +1819,10 @@ static void durability_publish(const DurabilityLabel *visible, int count) {
 // Quick Replace uses the native selector's display order. Its optional
 // unequip cell is -1 and the highlighted item is always in the middle.
 void quick_replace_durability(uint64_t screen, int count, int selected, bool bottom) {
-    if (!durability_on()) return;
+    if (!durability_known()) return;
+    durability_view_frame(&durability_view, framepace_game_frame(), g_settings.show_durability);
     durability_active_until = plat_now_ns() + 80000000;
-    if (durability_hidden) return;
+    if (durability_hidden()) return;
     DurabilityLabel visible[7] = {0};
     int n = 0;
     uint64_t list = LD64(screen + 0x37a8);
@@ -1873,10 +1882,7 @@ static void durability_guides(Cpu *c, uint64_t screens, bool show) {
 }
 
 static void durability_tick(Cpu *c, uint64_t bounds) {
-    // With the option off nothing of this runs, but for the footer's guides going back to their places
-    static bool was_on;
-    bool on = durability_on();
-    if (!on && !was_on) return;
+    if (!durability_known()) return;
     if (!g_site.pause_state || LD32(g_site.pause_state) != 2 ||
         !g_site.screen_mgr || !g_site.pouch_page_item || !g_site.pouch_page_count ||
         !g_site.pouch_lock || !g_site.pouch_unlock || !bounds) return;
@@ -1888,9 +1894,10 @@ static void durability_tick(Cpu *c, uint64_t bounds) {
     Cpu scratch = *c;
     scratch.sp -= 0x100;
     bool open = ptr(s) && s <= GUEST_HI - 0x3a50 && LD8(s + 0xfe) == 2;
-    durability_guides(&scratch, screens, on && open && !LD32(s + 0x3a48) && !LD32(s + 0x368c));
-    was_on = on;
-    if (!open || !on) return;
+    if (open) durability_view_frame(&durability_view, framepace_game_frame(), g_settings.show_durability);
+    bool prompt = g_settings.show_durability || !durability_hidden();
+    durability_guides(&scratch, screens, prompt && open && !LD32(s + 0x3a48) && !LD32(s + 0x368c));
+    if (!open) return;
     uint64_t pouch = LD64(s + 0x3628);
     unsigned page = LD32(s + 0x365c), ring = LD8(s + 0x3a30);
     DurabilityLabel labels[20] = {0}, visible[20];
@@ -1899,7 +1906,7 @@ static void durability_tick(Cpu *c, uint64_t bounds) {
         LD32(s + 0x3a48) || LD32(s + 0x368c)) goto publish;
 
     durability_active_until = plat_now_ns() + 80000000;
-    if (durability_hidden) return;
+    if (durability_hidden()) return;
     // A window over the items (Equip / Drop / Cancel: SystemWindow_00) covers them, and the numbers are drawn over it (#1732)
     uint64_t window = LD32(m + 0x28) > 0x39 && screens <= GUEST_HI - 8 * 0x3a ? LD64(screens + 8 * 0x39) : 0;
     if (ptr(window) && window <= GUEST_HI - 0x100 && LD8(window + 0xfe)) goto publish;
@@ -2069,6 +2076,7 @@ void rt_pc_cursor_manager(Cpu *c, uint64_t activate, uint64_t bounds) {
 
 RT_ON_RESET(pc_cursor_reset) {
     durability_active_until = 0;
+    durability_view.opened = false;
     durability_center = -1;
     durability_settle_until = 0;
     SDL_LockSpinlock(&durability_lock);

@@ -19,6 +19,10 @@ Settings g_settings;
 GameSites g_site;
 
 uint64_t plat_now_ns(void) { return 1; }
+bool gf_is_file(const char *path, uint64_t *size) {
+    (void)size;
+    return !missing || !strstr(path, missing);
+}
 bool rt_game_path(const char *rel, char *out, size_t n) {
     return snprintf(out, n, "%s", rel) < (int)n;
 }

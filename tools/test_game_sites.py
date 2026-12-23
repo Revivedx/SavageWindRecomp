@@ -238,6 +238,16 @@ def main():
         check(False, 'cooking: a changed branch accepted')
     except AssertionError:
         check(True, 'cooking: a changed branch refused')
+    # Bow Lift Smuggle Slide: Link's own group when off, as the game has it, and nothing but that mov x3, x0 is replaced
+    g.nso.image = struct.pack('<I', 0xaa0003e3)
+    check('c->x[3] = rt_blss() ? 0ull : c->x[0];' in patches.PATCHES['blss_step_ray'](g, BASE),
+          'blss: no group, or the game\'s own')
+    g.nso.image = struct.pack('<I', 0xaa1f03e3)  # mov x3, xzr
+    try:
+        patches.PATCHES['blss_step_ray'](g, BASE)
+        check(False, 'blss: a changed instruction accepted')
+    except AssertionError:
+        check(True, 'blss: a changed instruction refused')
     # The UTF-16 wrappers and their byte-string counterparts look alike. Require a unique
     # signature for every member, even on the known build, and reject a changed instruction.
     known = gs.KNOWN['1.9.0']

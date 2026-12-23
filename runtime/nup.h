@@ -47,9 +47,25 @@ typedef struct {
 // the few bytes that tell a version: nothing is extracted yet.
 NupResult nup_plan(Nup *n, NupContents *out, char *found, size_t found_size);
 
-// Writes the files picked to root/exefs, root/romfs, root/aoc1 and root/aoc2 (root exists; they don't). progress(done,
-// total) in bytes, from the extracting threads. Their contents are checked by the setup afterwards (gfc_check).
-NupResult nup_extract(Nup *n, const char *root, void (*progress)(uint64_t, uint64_t), char *found, size_t found_size);
+// Writes the files picked to root/exefs, root/romfs, root/aoc1 and root/aoc2 (root exists; they don't); only: one of those
+// folders ("exefs"), NULL for all. progress(done, total) in bytes, from the extracting threads.
+NupResult nup_extract(Nup *n, const char *root, const char *only, void (*progress)(uint64_t, uint64_t), char *found, size_t found_size);
+
+// ---- reading the files picked where they are, without extracting them (after nup_plan)
+int nup_files(const Nup *n);
+const char *nup_file_path(const Nup *n, int i);  // "romfs/Pack/Bootup.pack"
+uint64_t nup_file_size(const Nup *n, int i);
+// len bytes at off of file i, inside it; any thread. false: the .nup can't be read there, or is damaged.
+bool nup_read(Nup *n, int i, void *dst, uint64_t len, uint64_t off);
+
+// Which files these are: how many .nup, and each one's path, size and the SHA-256 of its index (every file's place and
+// size: another .nup, or the same one packed again, has another)
+int nup_parts(const Nup *n);
+void nup_part(const Nup *n, int k, const char **path, uint64_t *size, uint8_t sha[32]);
+
+// What the reading has cost since the start: decoded bytes, the time in it (all threads'), memory held now and at most
+typedef struct { uint64_t reads, decoded, ns, held, held_max; } NupStats;
+void nup_stats(NupStats *out);
 
 #ifdef __cplusplus
 }

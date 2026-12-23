@@ -1,5 +1,5 @@
-// Host OS layer: everything the runtime needs that differs between macOS and Windows.
-// Implementations: runtime/platform/macos.c, runtime/platform/windows.c (the Makefile picks one).
+// Host OS layer: everything the runtime needs that differs between Linux, macOS and Windows.
+// Implementations: runtime/platform/linux.c, macos.c and windows.c (the Makefile picks one).
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -75,20 +75,13 @@ static inline bool plat_spin_default(void) {
     int cores = plat_core_count();
     return plat_cpu_count() >= 6 && !(cores > 0 && cores <= 4);
 }
-void plat_cpu_placement(void);  // (game start) one logical processor per core where plat_one_per_core_default says
-// Whether the game runs on one logical processor per core when SAVAGEWIND_ONE_PER_CORE doesn't say (cores: physical
-// cores the process may use, logical: its logical processors). Measured on Windows with a Ryzen 5 5600X: against all
-// logical processors it was 6% faster on 6 cores and 18% on 4, and 24% slower on 2 (half the 1% lows: too few
-// processors for the game's busy threads). On Linux the Steam Deck (4 cores, 8 threads) lost 3% and a quarter of its
-// 1% lows with it, so Linux keeps every logical processor.
-static inline bool plat_one_per_core_default(int cores, int logical) {
-#ifdef _WIN32
-    return logical > cores && cores >= 4;
-#else
-    (void)cores, (void)logical;
-    return false;
-#endif
-}
+// (game start) SAVAGEWIND_ONE_PER_CORE=1: the game runs on one logical processor per core. It runs on all of them
+// without it. One per core was the default on Windows from Alpha 5 to 0.7.2, for processors with SMT and 4 cores or
+// more: it was 6% faster on a Ryzen 5 5600X then. Measured again for 0.7.3 that gain was gone (84.0 fps against 83.5,
+// 1% of the frames over 19.2 ms against 17.8; held to 4 of its cores 73.1 fps against 72.6, 5% of the frames over 21.5
+// ms against 16.9), and a Core i5-12400F lost with it: frames of 9-14 ms with hundreds of hitches, against 8.35 ms (its
+// 120 fps limit) and 1-3 (#1803).
+void plat_cpu_placement(void);
 
 // ---- process
 void plat_init(void);                                // first thing in main()

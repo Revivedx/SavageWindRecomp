@@ -31,7 +31,7 @@ void pc_cursor_window(SDL_Window *w) { (void)w; }
 bool menu_input_captured(void) { return captured; }
 bool prof_toggle(void) { return false; }
 bool menu_cursor_free(void) { return freed; }
-void vibration_update(SDL_Gamepad *p, bool focused) { (void)p; (void)focused; }
+void vibration_update(SDL_Gamepad *p, bool focused, int tension) { (void)p; (void)focused; (void)tension; }
 void vibration_pad_closed(SDL_Gamepad *p) { (void)p; }
 void motion_tilt_held(bool held) { motion_tilt = held; }
 bool pc_gyro_keyboard_active(void) { return gyro_active; }
@@ -82,7 +82,16 @@ bool framepace_quick_ui(void) { return false; }
 bool framepace_map_ui(void) { return false; }
 bool framepace_title_ui(void) { return title_menu; }
 Cpu *kernel_current_cpu(void) { abort(); }
-bool pc_cursor_event(const SDL_Event *e) { (void)e; return false; }
+static bool quick_open, sort_shown;  // (the quick menu, as pc_cursor.c drops the clicks over it, and its prompts)
+static int drop_shown, quick_dropped;
+bool pc_cursor_quick_menu(void) { return quick_open; }
+bool quick_inventory_sort_hint(void) { return sort_shown; }
+int quick_drop_hint_state(void) { return drop_shown; }
+bool pc_cursor_event(const SDL_Event *e) {
+    if (!quick_open || (e->type != SDL_EVENT_MOUSE_BUTTON_DOWN && e->type != SDL_EVENT_MOUSE_BUTTON_UP)) return false;
+    quick_dropped++;
+    return true;
+}
 void motion_pad_opened(SDL_Gamepad *p) { (void)p; abort(); }
 void motion_pad_closed(void) { abort(); }
 void motion_sensor_event(const SDL_Event *e) { (void)e; abort(); }
@@ -390,6 +399,45 @@ int main(void) {
         assert(!stick_rest(0.11f) && !stick_rest(0.15f));
         g_settings.stick_deadzone[1] = prev;
         puts("PASS: a resting stick's noise, not a small tilt, leaves the aiming cameras to the gyroscope");
+    }
+
+    // The quick menu with the PC pointer on: a click bound to a prompt on screen is that button, any other is dropped (#1839)
+    {
+        bool prev_host_test = host_test, prev_focus = win_focused, prev_ui = pointer_ui;
+        int16_t prev_x = g_bind_key[BIND_X];
+        host_test = false; win_focused = true; pointer_ui = quick_open = true;
+        const uint64_t y = 1ull << BTN_Y, x = 1ull << BTN_X, all = (1ull << BIND_PAD_COUNT) - 1;
+        SDL_Event m = {0};
+#define CLICK(b, down) (m.type = (down) ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP, m.button.button = (b), \
+                        input_handle_event(&m), input_buttons_now() & all)
+        assert(g_bind_key[BIND_Y] == BIND_MOUSE + SDL_BUTTON_LEFT);
+        sort_shown = false; quick_dropped = 0;  // (no Sort on screen: dropped, as ever)
+        assert(!CLICK(SDL_BUTTON_LEFT, true) && !CLICK(SDL_BUTTON_LEFT, false) && quick_dropped == 2);
+        sort_shown = true; quick_dropped = 0;
+        assert(CLICK(SDL_BUTTON_LEFT, true) == y && !CLICK(SDL_BUTTON_LEFT, false) && !quick_dropped);
+        assert(!CLICK(SDL_BUTTON_RIGHT, true) && !CLICK(SDL_BUTTON_RIGHT, false) && quick_dropped == 2);  // (ZL: no prompt)
+        assert(CLICK(SDL_BUTTON_LEFT, true) == y);  // (held as the menu closes: its release still counts)
+        quick_open = sort_shown = false;
+        assert(!CLICK(SDL_BUTTON_LEFT, false));
+        quick_open = sort_shown = true;             // (the window loses the focus: let go)
+        assert(CLICK(SDL_BUTTON_LEFT, true) == y);
+        window_focus(false); window_focus(true);
+        assert(!(input_buttons_now() & all) && !CLICK(SDL_BUTTON_LEFT, false));
+        g_bind_key[BIND_Y] = SDL_SCANCODE_T; quick_dropped = 0;  // (Sort on another key: the click isn't its)
+        assert(!CLICK(SDL_BUTTON_LEFT, true) && !CLICK(SDL_BUTTON_LEFT, false) && quick_dropped == 2);
+        g_bind_key[BIND_X] = BIND_MOUSE + SDL_BUTTON_LEFT;       // (Drop on it: only while Drop can be used)
+        drop_shown = 1;
+        assert(!CLICK(SDL_BUTTON_LEFT, true) && !CLICK(SDL_BUTTON_LEFT, false));
+        drop_shown = 2;
+        assert(CLICK(SDL_BUTTON_LEFT, true) == x && !CLICK(SDL_BUTTON_LEFT, false));
+        g_settings.disable_keyboard = true;
+        assert(!CLICK(SDL_BUTTON_LEFT, true) && !CLICK(SDL_BUTTON_LEFT, false));
+        g_settings.disable_keyboard = false;
+#undef CLICK
+        g_bind_key[BIND_Y] = BIND_MOUSE + SDL_BUTTON_LEFT; g_bind_key[BIND_X] = prev_x;
+        drop_shown = 0; quick_open = sort_shown = false; pointer_ui = prev_ui;
+        host_test = prev_host_test; win_focused = prev_focus;
+        puts("PASS: a click bound to a quick menu prompt on screen is its button, and any other is dropped");
     }
 }
 

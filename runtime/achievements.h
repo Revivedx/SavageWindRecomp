@@ -27,9 +27,11 @@ typedef enum {
                 // names in `list` (ignoring case); `flag` names the array (or "#<hex crc32>"), `first` = entries per slot
     ACH_ANY,    // one of the groups in `list` complete: each is a comma-separated list of names, all >= 1 (an armor set's
                 // three pieces); progress is the most of one group
-    ACH_META,   // every other achievement unlocked: not from the save, from what the playthrough has (ach_update)
+    ACH_META,   // every other achievement unlocked, bonus ones aside: not from the save, from what the playthrough has (ach_update)
     ACH_MASTER, // as ACH_FLAG, in a Master Mode save (AoC_HardMode_Enabled in its caption.sav, any slot): once met,
                 // it is unlocked for every save, a new game's too (kept apart: "@<tab>*" in achievements.txt)
+    ACH_FLAG_NONE,  // first comma-separated flag in `flag` >= min, and every remaining flag in `flag` == 0 (or missing);
+                    // once met it stays, whatever the playthrough does later
 } AchKind;
 
 typedef struct {
@@ -43,6 +45,7 @@ typedef struct {
     uint32_t min;     // ACH_FLAG: the value to reach; ACH_COUNT / ACH_SET: how many flags; ACH_SUM: the total; ACH_STR: slots
     const char *const *list;  // ACH_SET / ACH_SUM: the flag names; ACH_STR: the texts that count (none: any non-empty slot)
     int n_list;
+    bool bonus;  // an extra challenge: not needed for ACH_META, and not in the counts (ach_total, ach_unlocked_total)
 } AchDef;
 
 extern const AchDef g_ach_defs[];
@@ -86,6 +89,7 @@ void ach_set_blocked(bool blocked);            // true: progress is tracked but 
 bool ach_cheats_active(void);                  // true when a gameplay cheat / assist setting is currently enabled
 bool ach_paused_by_cheats(void);               // true when cheat-pause is enabled and a cheat was used in this boot
 void ach_cheat_used(void);                     // a cheat that is no setting was used (items, rupees, hearts, teleport, console)
+bool ach_cheats_were_used(void);               // a cheat, an assist or a test warp was used in this boot
 void ach_sync_blocked(void);                   // updates ach_set_blocked() from test_warp_active() + cheat latch
 // Achievements belong to a save: each game_data.sav has those its contents meet (a playthrough's progress only adds up).
 // What the menu and ach_info show is the save being played: the one the game loaded (opened to read) or saved last, or
@@ -129,6 +133,7 @@ typedef struct {
     uint32_t cur, target;  // progress from the latest save looked at (0 / 0 before the first)
 } AchInfo;
 void ach_info(int index, AchInfo *out);
+int ach_total(void);           // how many there are, and how many the save has: bonus ones aside
 int ach_unlocked_total(void);
 // Gameplay > Autosave after an achievement (achievements_autosave.c, #1275): an unlock asks for a save; each save write
 // is noted (services/fs.c)
@@ -152,7 +157,12 @@ bool ach_toast_take(int *index);      // the oldest one not yet shown: an achiev
 #define ACH_TOAST_REWARD 1000
 #define ACH_TOAST_WAITING 2000
 #define ACH_TOAST_CHEST 3000  // (+ index: no room in the pouch, the reward is in a chest in front of Link)
-void ach_toast_push(int code);
+#define ACH_TOAST_REPORT 4000  // this session reports to RecompLauncher (achievements_report.c); no achievement's
+bool ach_toast_push(int code);  // false: not queued (achievements off, or the queue is full)
+// Told of each achievement announced (its index) and of each save the game loads; set before the threads start
+// (achievements_report.c). Called with the achievements' lock held: they only take a note.
+extern void (*ach_announce_hook)(int index);
+extern void (*ach_load_hook)(void);
 bool ach_announced(int index);  // its notice was queued since the game last loaded a save
 // The save being played has it: its record, or the game's flags in memory (settled after a load)
 bool ach_met_in_play(int index);

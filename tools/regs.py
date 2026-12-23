@@ -52,13 +52,87 @@ CALLM = re.compile('\x00([FTDd])([0-9a-f]*)\x00')
 # and the syncs stay (TotK Recomp measured 300 hot functions: fewest instructions and memory operands at 4-6).
 LOCALS = 6
 
+# The V registers too (gen.py --v-locals; the idea is TotK Recomp's), in the same sets as number V + n. Their C is not
+# only plain assignments: simd.h's macros name them (VREG, VW, ...), so each form has one for a local (VL...), and a
+# register that shows in any other form stays in the Cpu. A local is a vector for clang (simd.h vloc), never a 128-bit
+# integer, which it would keep in two general registers. The helpers that take register numbers (VOPS) work on the
+# Cpu: what changed is stored before them and everything loaded after.
+# After a call V8-V15 are not loaded again: AAPCS64 has the callee keep their low halves, all a caller may count on.
+V = 100
+VLOCALS = 8
+V_SAVED = frozenset(range(V + 8, V + 16))
+VFORM = re.compile(r'\((\w+ \*)\)&c->v\[(?P<a>\d+)\]'                      # ((sa32 *)&c->v[3])[1]
+                   r'|\bVREG\((\w+), (?P<b>\d+)\)'
+                   r'|\bVQ\((\w+, \d), (?P<c>\d+)\)'
+                   r'|\bV(S8|S16|S32|S64|SF32|SF64|HI64)\((?P<d>\d+)\)'
+                   r'|\bVW\((\w+, \d), (?P<e>\d+),'
+                   r'|\bFP_SET([SD])\((?P<f>\d+),'
+                   r'|\bSV_FOP_([SD])\((\w+, \d), (?P<g>\d+),'
+                   r'|(?<!&)\bc->v\[(?P<h>\d+)\](?!\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)')
+VSET = re.compile(r'(?<!&)\bc->v\[(\d+)\] = ([^;{}]*);')
+VSET_MARK = '\x01'   # between the passes: \x01<n>( for the register a plain assignment writes
+VSETM = re.compile(VSET_MARK + r'(\d+)\(')
+VOPS = re.compile(r'\b(?:sl_\w+|sv_\w+|fp_\w+)\(c\b')
+V_ANY = re.compile(r'c->v\[(\d+)\]')
+LANE_SET = re.compile(r'\)?(?:\[\d+\])?\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)')
+
+
+def vmark(text):
+    """text with its plain V assignments marked, so that what is left of them only reads."""
+    return VSET.sub(lambda m: f'{VSET_MARK}{m.group(1)}({m.group(2)});', text)
+
+
+def vregs(text):
+    """V registers text names (outside opaque parts), those it writes, and those in a form no local can take."""
+    if 'c->v' not in text and 'V' not in text and 'FP_SET' not in text:
+        return [], set(), set()
+    text = vmark(visible(text))
+    used, wr = [], set()
+    for m in VSETM.finditer(text):
+        used.append(V + int(m.group(1)))
+        wr.add(used[-1])
+    for m in VFORM.finditer(text):
+        r = V + int(m.group(m.lastgroup))
+        used.append(r)
+        if m.lastgroup in 'efg' or m.lastgroup in 'abd' and LANE_SET.match(text, m.end()):
+            wr.add(r)
+    return used, wr, {V + int(n) for n in V_ANY.findall(VFORM.sub('', text))}
+
+
+def vlocal(text, local):
+    """text with the V registers in local on their locals."""
+    def form(m):
+        k = m.lastgroup
+        n = int(m.group(k))
+        if V + n not in local:
+            return m.group(0)
+        v, g = f'vr{n}', [x for i, x in enumerate(m.groups()) if x is not None and i + 1 != VFORM.groupindex[k]]
+        return {'a': lambda: f'({g[0]})&{v}', 'b': lambda: f'VLREG({g[0]}, {v})', 'c': lambda: f'VLQ({g[0]}, {v})',
+                'd': lambda: f'VL{g[0]}({v})', 'e': lambda: f'VLW({g[0]}, {v},', 'f': lambda: f'FPL_SET{g[0]}({v},',
+                'g': lambda: f'SVL_FOP_{g[0]}({g[1]}, {v},', 'h': lambda: f'((u128){v})'}[k]()
+
+    text = VFORM.sub(form, vmark(text))
+    return VSETM.sub(lambda m: f'VLSET(vr{m.group(1)}, ' if V + int(m.group(1)) in local else f'c->v[{m.group(1)}] = (', text)
+
 
 def name(r):
+    if r >= V:
+        return f'vr{r - V}'
     return 'sp_' if r == SP else f'x{r}'
 
 
 def cpu(r):
+    if r >= V:
+        return f'c->v[{r - V}]'
     return 'c->sp' if r == SP else f'c->x[{r}]'
+
+
+def store(r):
+    return f'{cpu(r)} = {"(u128)" if r >= V else ""}{name(r)}; '
+
+
+def load(r):
+    return f' {name(r)} = {"(vloc)" if r >= V else ""}{cpu(r)};'
 
 
 def visible(text):
@@ -130,7 +204,9 @@ class Plan:
         the function takes from a slot but does not keep in a local (none, as gen.py makes them) goes to the Cpu."""
         slot = {r: k for k, r in enumerate(SLOTS)}
         d = 'uint64_t ' + ', '.join(f'{name(r)} = ' + (f'a{slot[r]}_' if r in self.args else cpu(r))
-                                    for r in self.regs) + ';' if self.regs else ''
+                                    for r in self.regs if r < V) + ';' if self.regs and self.regs[0] < V else ''
+        v = [r for r in self.regs if r >= V]
+        d += ' vloc ' * bool(v) + ', '.join(f'{name(r)} = (vloc){cpu(r)}' for r in v) + ';' * bool(v)
         return d + ''.join(f' {cpu(r)} = a{slot[r]}_;' for r in sorted(self.args - self.local))
 
     def call(self, kind, target):
@@ -153,13 +229,17 @@ class Plan:
             return name(r) if r in self.local else m.group(0)
 
         parts = re.split('(\x00O.*?\x00E)', text, flags=re.S)
-        text = ''.join(p[2:-2] if p.startswith(OPAQUE) else REG.sub(local, p) for p in parts)
-        spill = ''.join(f'{cpu(r)} = {name(r)}; ' for r in sorted(self.spill[i]))
-        reload = ''.join(f' {name(r)} = {cpu(r)};' for r in self.regs)
+        vecs = [r for r in self.regs if r >= V]
+        text = ''.join(p[2:-2] if p.startswith(OPAQUE) else vlocal(REG.sub(local, p), self.local) if vecs
+                       else REG.sub(local, p) for p in parts)
+        spill = ''.join(store(r) for r in sorted(self.spill[i]))
+        reload = ''.join(load(r) for r in self.regs)
+        if vecs and VOPS.search(text):
+            text = f'{"".join(store(r) for r in sorted(self.spill[i]) if r >= V)}{text}{"".join(load(r) for r in vecs)}'
         # (--regabi: after a direct call that returns X0 into its local, X0 is not loaded again)
         took0 = self.ret and (CALL in text or DISP in text)
-        reload_call = ''.join(f' {name(r)} = {cpu(r)};' for r in self.regs
-                              if r not in self.kept and not (took0 and r == 0))
+        reload_call = ''.join(load(r) for r in self.regs
+                              if r not in self.kept and not (self.kept and r in V_SAVED) and not (took0 and r == 0))
         text = CALLM.sub(lambda m: self.call(m.group(1), m.group(2)), text)
         return text.replace(SPILL, spill).replace(RELOAD, reload).replace(RELOAD_CALL, reload_call)
 
@@ -171,17 +251,29 @@ def strip(text):
     return text
 
 
-def plan(texts, succ, clean, n_locals=LOCALS, kept=CALLEE_SAVED, args=None, passed=None, wants_of=None, ret=False):
+def plan(texts, succ, clean, n_locals=LOCALS, kept=CALLEE_SAVED, args=None, passed=None, wants_of=None, ret=False,
+         v_locals=0):
     """texts[i]: instruction i's C with markers; succ[i]: successor indices inside the function; clean: instructions
     after which every local equals the Cpu (a call, an SVC or a patch site, which spill and reload on every path
     through them); n_locals: how many registers to keep in locals; kept: registers a call does not reload.
     --regabi: args: the registers the function takes from its slots (their locals start out newer than the Cpu);
     passed[i]: registers instruction i hands a callee in its slots (a call or tail call), which it does not store
-    first, and which stay newer than the Cpu after a call where the callee keeps them (kept); wants_of, ret: Plan."""
+    first, and which stay newer than the Cpu after a call where the callee keeps them (kept); wants_of, ret: Plan.
+    v_locals: how many V registers to keep in locals."""
     n = len(texts)
     uses = Counter(r for t in texts for r in refs(t))
     regs = {r for r, _ in sorted(uses.items(), key=lambda kv: (-kv[1], kv[0]))[:n_locals]}
     writes = [written(t) & regs for t in texts]
+    vops = set()
+    if v_locals:
+        seen_v = [vregs(t) for t in texts]
+        never = set().union(*(b for _, _, b in seen_v)) if n else set()
+        uses = Counter(r for u, _, _ in seen_v for r in u if r not in never)
+        vecs = {r for r, _ in sorted(uses.items(), key=lambda kv: (-kv[1], kv[0]))[:v_locals]}
+        regs |= vecs
+        if vecs:
+            writes = [w | v & vecs for w, (_, v, _) in zip(writes, seen_v)]
+            vops = {i for i, t in enumerate(texts) if VOPS.search(visible(t))}
     passed = passed or {}
     entry = set(args or ()) & regs
     dirty = [set() for _ in range(n)]
@@ -204,5 +296,5 @@ def plan(texts, succ, clean, n_locals=LOCALS, kept=CALLEE_SAVED, args=None, pass
             dirty[i] = every
     # A sync point stores what was dirty on entry to its instruction and what the instruction wrote before it
     # (c->x[30] of a call): all the instruction's writes, which is at most a little more.
-    return Plan(sorted(regs), [(dirty[i] | writes[i]) - passed.get(i, set()) if SPILL in texts[i] else set()
+    return Plan(sorted(regs), [(dirty[i] | writes[i]) - passed.get(i, set()) if SPILL in texts[i] or i in vops else set()
                                for i in range(n)], kept, entry, wants_of, ret)

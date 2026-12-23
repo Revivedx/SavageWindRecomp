@@ -1,5 +1,6 @@
-// Cheats > Collectible hints on the map (runtime/collectibles.c): the Korok seeds and shrines found in each tower region
-// and the towers activated, read from the game's own records while the map shows them.
+// Cheats > Collectible hints on the map (runtime/collectibles.c): the Korok seeds, shrines, overworld mini-bosses and
+// treasure chests found, defeated or opened in each tower region and the towers activated, read from the game's own
+// records while the map shows them.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -16,8 +17,11 @@ typedef enum {
     COLLECT_NOT_FOUND,  // the records weren't found, or didn't read as expected: nothing to show (the log says why)
 } CollectState;
 
+typedef enum { COLLECT_KOROK, COLLECT_SHRINE, COLLECT_BOSS, COLLECT_CHEST, COLLECT_KINDS } CollectKind;
+
 typedef struct {
-    int koroks, koroks_total, shrines_found, shrines_cleared, shrines_total;
+    bool have[COLLECT_KINDS];  // read; false: the game files (a mod's) or the records don't have this kind as expected
+    int koroks, koroks_total, shrines_found, shrines_cleared, shrines_total, bosses, bosses_total, chests, chests_total;
     bool tower;  // the region's tower is activated (a region only; all of Hyrule: false)
 } CollectCounts;
 
@@ -33,10 +37,9 @@ int collectibles_region_at(float x, float z);
 const char *collectibles_region_name(int region);
 unsigned collectibles_names_generation(void);
 
-// The Korok seeds not found yet and the shrines not found yet in the regions whose tower is activated, where they are
-// (world x, z), as last read: up to max; how many (none until collectibles_poll says COLLECT_READY). seed: the same
-// number for the same one each time (its flag's hash)
-typedef enum { COLLECT_KOROK, COLLECT_SHRINE } CollectKind;
+// The Korok seeds and shrines not found, mini-bosses not defeated and chests not opened yet in the regions whose tower is
+// activated, where they are (world x, z), as last read: up to max; how many (none until collectibles_poll says
+// COLLECT_READY). seed: the same number for the same one each time (its flag's hash)
 typedef struct { float x, z; CollectKind kind; uint32_t seed; } CollectPoint;
 int collectibles_missing(CollectPoint *out, int max);
 

@@ -1,5 +1,6 @@
 // Game files against a clean dump's sizes and CRC-32s (game_file_check.h)
 #include "game_file_check.h"
+#include "gamefs.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -85,6 +86,22 @@ bool gfc_entry(const char *version, int section, const char *path, unsigned *ind
     return true;
 }
 
+bool gfc_npdm_read(const void *data, size_t n, GfcNpdm *out) {
+    const unsigned char *d = data;
+    if (n < 0x80 || memcmp(d, "META", 4)) return false;
+    size_t aci = le32(d + 0x70);  // ACI0: the program id at +0x10
+    if (aci > n || n - aci < 0x18 || memcmp(d + aci, "ACI0", 4)) return false;
+    *out = (GfcNpdm){d[0xE], le32(d + 0x1C), le32(d + aci + 0x10) | (uint64_t)le32(d + aci + 0x14) << 32};
+    return true;
+}
+const GfcNpdm *gfc_npdm_known(const char *version) {
+    static const GfcNpdm v190 = {44, 0x100000, 0x01007EF00011E000ull};
+    return version && !strcmp(version, "1.9.0") ? &v190 : NULL;
+}
+bool gfc_npdm_same(const GfcNpdm *a, const GfcNpdm *b) {
+    return a->priority == b->priority && a->stack == b->stack && a->program == b->program;
+}
+
 typedef struct {
     char *rel;        // relative to root ("romfs/Pack/Bootup.pack")
     uint64_t size;
@@ -99,10 +116,12 @@ typedef struct {
 } Files;
 
 // Files a folder of the system's own puts in any folder, not the player's: never a reason to stop
-static bool system_file(const char *name) {
-    return !strcmp(name, "desktop.ini") || !strcmp(name, "Thumbs.db") || !strcmp(name, ".DS_Store") ||
-           !strncmp(name, "._", 2);
+bool gfc_left_over(const char *name) {
+    static const char *const names[] = {"desktop.ini", "Thumbs.db", ".DS_Store", ".directory", ".listing"};
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (!strcmp(name, names[i])) return true;
+    return !strncmp(name, "._", 2);  // (macOS: a file's extra data, "._" and its name)
 }
+static bool system_file(const char *name) { return gfc_left_over(name); }
 
 // The ExeFS's own files, in romfs/ as well: some dumps put both in one folder. The game never opens them there, and the
 // game code is built from exefs/, so they are no reason to stop either (#1767). path: relative to romfs/
@@ -111,23 +130,21 @@ static bool exefs_file(const char *path) {
            (!strncmp(path, "subsdk", 6) && path[6] >= '0' && path[6] <= '9' && !path[7]);
 }
 
-static void walk(const char *root, const char *rel, int sec, Files *out) {
+typedef struct { const char *root, *rel; int sec; Files *out; } Walk;
+static void walk(const char *root, const char *rel, int sec, Files *out);
+static bool walk_entry(void *ctx, const char *name, bool is_dir, uint64_t size) {
+    Walk *w = ctx;
+    char r[4096];
+    if (system_file(name) || (size_t)snprintf(r, sizeof r, "%s/%s", w->rel, name) >= sizeof r) return true;
+    if (is_dir) { walk(w->root, r, w->sec, w->out); return true; }
+    Files *out = w->out;
+    if (out->n == out->cap) out->cap = out->cap ? out->cap * 2 : 4096, out->f = realloc(out->f, out->cap * sizeof *out->f);
+    out->f[out->n++] = (File){strdup(r), size, w->sec, -1, GFC_OK};
+    return true;
+}
+static void walk(const char *root, const char *rel, int sec, Files *out) {  // (runtime/gamefs.h: a folder's, or a .nup's)
     char dir[4096];
-    snprintf(dir, sizeof dir, "%s/%s", root, rel);
-    DIR *d = opendir(dir);
-    if (!d) return;
-    for (struct dirent *e; (e = readdir(d));) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || system_file(e->d_name)) continue;
-        char r[4096], full[8192];
-        snprintf(r, sizeof r, "%s/%s", rel, e->d_name);
-        snprintf(full, sizeof full, "%s/%s", root, r);
-        struct stat st;
-        if (stat(full, &st)) continue;
-        if (S_ISDIR(st.st_mode)) { walk(root, r, sec, out); continue; }
-        if (out->n == out->cap) out->cap = out->cap ? out->cap * 2 : 4096, out->f = realloc(out->f, out->cap * sizeof *out->f);
-        out->f[out->n++] = (File){strdup(r), (uint64_t)st.st_size, sec, -1, GFC_OK};
-    }
-    closedir(d);
+    if ((size_t)snprintf(dir, sizeof dir, "%s/%s", root, rel) < sizeof dir) gf_list(dir, walk_entry, &(Walk){root, rel, sec, out});
 }
 
 typedef struct {
@@ -138,7 +155,11 @@ typedef struct {
     _Atomic uint64_t done;
     uint64_t total;
     void (*progress)(uint64_t, uint64_t);
+    GfcNpdm npdm;    // exefs/main.npdm's, when it could be read (one file: one thread)
+    bool npdm_read;
 } Job;
+static bool is_npdm(const File *f) { return f->sec == SEC_EXEFS && !strcmp(f->rel, "exefs/" GFC_NPDM); }
+static bool is_rtld(const File *f) { return f->sec == SEC_EXEFS && !strcmp(f->rel, "exefs/" GFC_RTLD); }
 
 static void *worker(void *arg) {
     Job *j = arg;
@@ -147,22 +168,23 @@ static void *worker(void *arg) {
         File *f = &j->files->f[i];
         if (f->entry < 0) continue;
         Entry e = entry(&j->sec[f->sec], (unsigned)f->entry);
-        if (f->size != e.size) { f->result = GFC_DAMAGED; continue; }
+        if (f->size != e.size && !is_npdm(f)) { f->result = GFC_DAMAGED; continue; }
         char full[8192];
         snprintf(full, sizeof full, "%s/%s", j->root, f->rel);
-        FILE *fp = fopen(full, "rb");
+        GfFile *fp = gf_open(full);
         if (!fp) { f->result = GFC_UNREADABLE; continue; }
         uLong crc = crc32(0, NULL, 0);
-        size_t got;
+        int64_t got;
         uint64_t read = 0;
-        while ((got = fread(buf, 1, 1 << 20, fp)) > 0) {
-            crc = crc32_z(crc, buf, got), read += got;
-            uint64_t d = atomic_fetch_add(&j->done, got) + got;
+        while ((got = gf_pread(fp, buf, 1 << 20, read)) > 0) {
+            crc = crc32_z(crc, buf, (size_t)got), read += (uint64_t)got;
+            uint64_t d = atomic_fetch_add(&j->done, (uint64_t)got) + (uint64_t)got;
             if (j->progress) j->progress(d, j->total);
+            if (is_npdm(f) && read == (uint64_t)got) j->npdm_read = gfc_npdm_read(buf, (size_t)got, &j->npdm);
         }
-        if (ferror(fp) || read != f->size) f->result = GFC_UNREADABLE;
+        if (got < 0 || read != f->size) f->result = GFC_UNREADABLE;
         else if ((uint32_t)crc != e.crc) f->result = GFC_DAMAGED;
-        fclose(fp);
+        gf_close(fp);
     }
     free(buf);
     return NULL;
@@ -228,7 +250,7 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
     // Each file to its table entry; the entries seen, for the missing ones
     unsigned char *seen[SECTIONS];
     for (int s = 0; s < SECTIONS; s++) seen[s] = calloc(sec[s].n + 1, 1);
-    Job job = {root, &files, sec, 0, 0, 0, progress};
+    Job job = {root, &files, sec, 0, 0, 0, progress, {0}, false};
     for (size_t i = 0; i < files.n; i++) {
         File *f = &files.f[i];
         f->entry = find(&sec[f->sec], gfc_path_hash(f->rel + strlen(SEC_DIR[f->sec]) + 1));
@@ -241,6 +263,27 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
         if (pthread_create(&th[started], NULL, worker, &job)) break;
     if (!started) worker(&job);
     for (int t = 0; t < started; t++) pthread_join(th[t], NULL);
+    bool others = false;  // (a file that isn't the game's own, and needn't be)
+    const GfcNpdm *known = gfc_npdm_known(version);
+    long rtld = find(&sec[SEC_EXEFS], gfc_path_hash(GFC_RTLD));
+    if (rtld >= 0 && !seen[SEC_EXEFS][rtld]) {
+        seen[SEC_EXEFS][rtld] = 1, others = true;
+        fprintf(stderr, "[launcher] game files: exefs/" GFC_RTLD " isn't there, and isn't used: going on\n");
+    }
+    for (size_t i = 0; i < files.n; i++) {
+        if (files.f[i].result != GFC_DAMAGED) continue;
+        if (is_rtld(&files.f[i])) {
+            files.f[i].result = GFC_OK, others = true;
+            fprintf(stderr, "[launcher] game files: exefs/" GFC_RTLD " isn't a clean dump's (%llu bytes), and isn't used: going on\n",
+                    (unsigned long long)files.f[i].size);
+        }
+        if (!known || !is_npdm(&files.f[i])) continue;
+        files.f[i].result = GFC_OK, others = true;
+        fprintf(stderr, "[launcher] game files: exefs/" GFC_NPDM " isn't a clean dump's (%llu bytes), %s: going on\n",
+                (unsigned long long)files.f[i].size, !job.npdm_read ? "and can't be understood, so the version's own values are used" :
+                gfc_npdm_same(&job.npdm, known) ? "but what is used from it is right" :
+                "and what is used from it is wrong, so the version's own values are used");
+    }
     GfcResult r = report(&files, 0, path, cap, each, ctx);
     // A missing file: its path isn't in the table, only its hash - the player is told which folder and how many
     for (int s = 0; s < SECTIONS && r == GFC_OK; s++) {
@@ -253,7 +296,8 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
         }
     }
     fprintf(stderr, "[launcher] game files checked: %zu files, %llu MB, %s%s\n", files.n,
-            (unsigned long long)(job.total >> 20), r == GFC_OK ? "all the game's own" : "problem: ",
+            (unsigned long long)(job.total >> 20), r != GFC_OK ? "problem: " :
+            others ? "all that is used is the game's own" : "all the game's own",
             r == GFC_OK || !path ? "" : path);
     for (int s = 0; s < SECTIONS; s++) free(seen[s]);
     for (size_t i = 0; i < files.n; i++) free(files.f[i].rel);

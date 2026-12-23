@@ -14,6 +14,8 @@
   PsychoV test17 and Neutwo shader code: game mod by souperman9, tonemapper by Musa, RenoDX by ShortFuse (Carlos
   Lopez Jr.), RenoVK fork by Ritsu, and the TotK port by ProSep ([totk-pc-recomp#281](https://github.com/valentderah/totk-pc-recomp/pull/281));
   see `docs/hdr.md`.
+- The Recomp Achievements channel's public specification, version 1: `runtime/launcher_channel.c` is our own, written
+  from it, without that project's library ([Reporting achievements](LAUNCHER-ACHIEVEMENTS.md)).
 - The NUP container format's specification, version 1 (MIT): the reader in `runtime/nup.c` is our own, written from it.
 - [envytools](https://github.com/envytools/envytools) - NVIDIA GPU documentation used for the shader translator.
 - The Switch homebrew community's documentation ([Switchbrew](https://switchbrew.org)).

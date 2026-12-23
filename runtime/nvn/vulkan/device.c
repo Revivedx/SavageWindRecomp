@@ -327,6 +327,53 @@ static void log_windows_adapters(VkPhysicalDevice *pd, uint32_t n) {
     char pref[160];
     if (plat_gpu_preference(pref, sizeof pref)) LOG("[vk] Windows' graphics preference for savagewind.exe: %s\n", pref);
 }
+
+// A graphics card with memory of its own in a PC that can't share the game's whole heap with it: what the GPU uses of
+// the heap is kept in video memory, and the heap isn't imported (exec_memory.c gmem_mirror_alloc, #1697). By what
+// Windows grants this process now (VK_EXT_memory_budget): the heap (3120 MB) and HEAP_MIRROR_SPARE_MB must fit in the
+// shared memory, half of the PC's, or it is kept apart; under HEAP_MIRROR_VRAM_MB of video memory there is no room for
+// that, and the heap is imported as before. SAVAGEWIND_VK_HEAP_MIRROR=0 / 1: never / whatever the memory.
+// The sparse heap (Intel's integrated GPUs with little shared memory) is always kept so: it imported piece by piece all
+// through play, and on Windows an import loses what the game writes to the first byte of a page at that moment (shown
+// on an RTX 3060: 2000 imports of 2 MB with a thread filling them, 1094 left such a byte as it was). A -1 of a table the
+// game was filling read -256 then, and the game crashed as it loaded the paths of the next area (#1405, #1644).
+#define HEAP_MIRROR_SPARE_MB 512
+#define HEAP_MIRROR_VRAM_MB 3072
+static void heap_mirror_pick(const VkPhysicalDeviceMemoryProperties *mp) {
+    const char *e = getenv("SAVAGEWIND_VK_HEAP_MIRROR");
+    uint32_t ne = 0;
+    vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
+    VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof *ep);
+    if (!ep) return;
+    vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
+    bool ext = has_ext(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    free(ep);
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT bud = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 mp2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &bud};
+    if (ext) vkGetPhysicalDeviceMemoryProperties2(g_vk.phys, &mp2);
+    uint64_t size[2] = {0}, budget[2] = {0};  // (shared, the card's own: the largest heap of each)
+    for (uint32_t i = 0; i < mp->memoryHeapCount; i++) {
+        int own = (mp->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0;
+        if (mp->memoryHeaps[i].size <= size[own]) continue;
+        size[own] = mp->memoryHeaps[i].size;
+        budget[own] = ext && bud.heapBudget[i] ? bud.heapBudget[i] : size[own] / 100 * 85;
+    }
+    const char *es = getenv("SAVAGEWIND_SHARED_BUDGET_MB");  // (tests: a PC with less)
+    if (es && atoll(es) > 0) budget[0] = (uint64_t)atoll(es) << 20;
+    budget[1] = vram_budget_cap(budget[1]);
+    uint64_t heap = rt_game_heap_size();
+    bool tight = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && budget[0] &&
+                 budget[0] < heap + ((uint64_t)HEAP_MIRROR_SPARE_MB << 20);
+    bool room = budget[1] >= (uint64_t)HEAP_MIRROR_VRAM_MB << 20;
+    bool sparse = plat_guest_sparse_heap_enabled();
+    g_vk.heap_mirror = e ? atoi(e) != 0 : sparse || (tight && room);
+    LOG("[vk] the game's heap (%llu MB): %s; Windows grants %llu of %llu MB of shared memory, %llu of %llu MB of video memory\n",
+        (unsigned long long)(heap >> 20),
+        g_vk.heap_mirror ? "what the GPU uses of it copied" : sparse ? "what the GPU uses of it imported"
+                         : tight ? "imported whole, short of video memory" : "imported",
+        (unsigned long long)(budget[0] >> 20), (unsigned long long)(size[0] >> 20), (unsigned long long)(budget[1] >> 20),
+        (unsigned long long)(size[1] >> 20));
+}
 #endif
 
 // Discrete GPU first (SAVAGEWIND_GPU=<index> picks one), needs Vulkan 1.3 (or 1.2 with the extensions above) and a
@@ -415,6 +462,7 @@ static void pick_device(void) {
             LOG("[vk] sparse heap auto: shared memory %llu MB, %s\n", (unsigned long long)(local >> 20),
                 small ? "under 6144 MB: the sparse heap" : "6144 MB or more: the whole heap imported");
         plat_guest_sparse_heap_configure(intel_igpu && small);
+        heap_mirror_pick(&mp);
     }
 #endif
     { extern void vk_translator_setup(void); vk_translator_setup(); }
@@ -1047,7 +1095,7 @@ static void create_device(void) {
     g_vk.sparse_buffer = false;
     g_vk.sparse_nonresident_strict = false;
 
-    if (plat_guest_sparse_heap_enabled()) {
+    if (plat_guest_sparse_heap_enabled() || g_vk.heap_mirror) {
         g_vk.sparse_buffer =
             have.features.sparseBinding &&
             have.features.sparseResidencyBuffer;
@@ -1910,6 +1958,12 @@ bool vk_precompiled_cache_save(void) {
 }
 int vk_cache_save_every_ms(void) { return save_every_ms(); }
 
+// The whole cache is written each time (13 MB on NVIDIA, 160 on an Intel Iris Xe), so along the way in play it is only for
+// a lot of new pipelines (PC_SAVE_MANY: half a minute apart, two minutes while they keep coming) or for a few after
+// PC_SAVE_MS. On the way out it is always written: a crash loses the last few, which are made again. It went out every
+// 30 s for one new pipeline: 12 times in 55 minutes there, a second each and once 200 (#1644), 61 times in another log.
+#define PC_SAVE_MANY 200
+#define PC_SAVE_MS (10 * 60000)
 static void *pc_saver(void *arg) {
     (void)arg;
     for (;;) {
@@ -1918,9 +1972,11 @@ static void *pc_saver(void *arg) {
         vk_pso_flush();  // (exec.c: the pipeline list's new records)
         extern void vk_keylog_flush(void);
         vk_keylog_flush();  // (shaders.c: the shader key log's)
-        if (!atomic_load(&pc_new)) continue;
+        int news = atomic_load(&pc_new);
+        if (!news) continue;
         uint64_t now = SDL_GetTicks(), quiet = now - atomic_load(&pc_new_at), since = now - pc_saved_at;
-        if ((quiet >= 3000 && since >= 30000) || since >= 120000 || save_every_ms() > 0) vk_pipeline_cache_save_try();
+        bool due = quiet >= 3000 ? since >= (news >= PC_SAVE_MANY ? 30000 : PC_SAVE_MS) : news >= PC_SAVE_MANY && since >= 120000;
+        if (due || save_every_ms() > 0) vk_pipeline_cache_save_try();
     }
     return NULL;
 }
@@ -2779,15 +2835,17 @@ static _Atomic bool pres_stopping;  // (exit) present_thread_stop(): leave the l
 // So while one of these presents waits its turn the submissions wait for it (vk_present_submit_gate, the recorder
 // before each one): none after the generated frame's own until the GPU has drawn it, then one at a time, each once the
 // GPU has done the one before. A frame can be shown only between two submissions, and a few of BOTW's take 5-8 ms of
-// the GPU, so each present has a time (fg_plan, from when the GPU had done each submission of the frame before,
-// fg_watch): the two ends of submissions nearest half an interval apart, the generated frame held for up to 0.3 of
-// one if that makes the two halves even. When the GPU has done all it was given and the recorder has the next, the
-// present is made there if that is nearer its time than the end of that submission would be (as long as the one a
-// frame ago that began then); at its time otherwise. The GPU is not left without work for longer than a present takes.
+// the GPU, so each present has a time (fg_plan, from when the GPU was given each submission of the frame before and had
+// done it, fg_watch): the ends of submissions, or any moment with nothing for the GPU to do, nearest half an interval
+// apart, the generated frame held for up to 0.3 of one if that makes the two halves even. When the GPU has done all it
+// was given and the recorder has the next, the present is made there if that is nearer its time than the end of that
+// submission would be (as long as the one a frame ago that began then); at its time otherwise. The GPU is not left
+// without work for longer than a present takes.
 // SAVAGEWIND_VK_FG_GATE=0: as before, by the clock alone.
 #define FGW_RING 1024
 #define FG_PROF 96
 static _Atomic uint64_t fgw_seq[FGW_RING], fgw_done[FGW_RING];  // when the GPU had done each submission (fg_watch)
+static _Atomic uint64_t fgw_given[FGW_RING];                    // ... and when it was ready for it (vk_present_submit_gate)
 static _Atomic uint64_t fg_last_ns;  // the last time one of frame generation's presents was queued
 static _Atomic int pres_fg_waiting;  // those queued for the present thread and not made yet
 static uint64_t fg_drawn;            // (pres_m) when the GPU had drawn the last generated frame
@@ -2847,7 +2905,34 @@ static double fg_guess(double after) {
 
 // (the recorder, before each submission; record.c) See above. A quarter of a second at most: never why a frame
 // stands still.
-void vk_present_submit_gate(uint64_t seq) {
+#ifdef _WIN32
+// (the present thread) until the recorder says h->go, or for ns. A timed wait on a condition goes by the system's timer,
+// 15.6 ms when the window is not in view: presents due at 16.7 ms were made at 17 to 29. This timer has its own
+static void *_Atomic fg_go;
+__declspec(dllimport) void *__stdcall CreateWaitableTimerExW(void *sa, const wchar_t *name, unsigned long flags,
+                                                             unsigned long access);
+__declspec(dllimport) int __stdcall SetWaitableTimer(void *timer, const int64_t *due, long period, void *done, void *arg,
+                                                     int resume);
+__declspec(dllimport) void *__stdcall CreateEventW(void *sa, int manual, int set, const wchar_t *name);
+__declspec(dllimport) int __stdcall SetEvent(void *event);
+__declspec(dllimport) unsigned long __stdcall WaitForMultipleObjects(unsigned long n, void *const *h, int all,
+                                                                     unsigned long ms);
+static void fg_wait_go(uint64_t ns) {
+    static void *timer;
+    void *ev = atomic_load_explicit(&fg_go, memory_order_acquire);
+    if (!ev) {
+        timer = CreateWaitableTimerExW(NULL, NULL, 2, 0x1F0003);  // (high resolution; all access)
+        if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, 0, 0x1F0003);  // (Windows 10 before 1803)
+        atomic_store_explicit(&fg_go, ev = CreateEventW(NULL, 0, 0, NULL), memory_order_release);
+        return;  // (h->go is looked at again: said before there was an event for it)
+    }
+    int64_t due = -(int64_t)(ns / 100);
+    if (!timer || !SetWaitableTimer(timer, &due, 0, NULL, NULL, 0)) { SDL_DelayNS(ns < 500000 ? ns : 500000); return; }
+    void *h[2] = {ev, timer};
+    WaitForMultipleObjects(2, h, 0, 100);  // (an event left over from another present: looked at again too)
+}
+#endif
+static void submit_gate(uint64_t seq) {
     if (!atomic_load_explicit(&pres_fg_waiting, memory_order_acquire)) return;
     pthread_mutex_lock(&pres_m);
     uint64_t t0 = SDL_GetTicksNS();
@@ -2870,10 +2955,20 @@ void vk_present_submit_gate(uint64_t seq) {
             if ((double)now + fg_guess((double)now - (double)fg_drawn) / 2 < (double)h->at) break;  // (this one first)
             h->go = true;  // (the present here: nearer its time than after this submission)
             pthread_cond_broadcast(&pres_cv);
+#ifdef _WIN32
+            void *ev = atomic_load_explicit(&fg_go, memory_order_acquire);
+            if (ev) SetEvent(ev);
+#endif
         }
         pres_timedwait(20000000);
     }
     pthread_mutex_unlock(&pres_m);
+}
+void vk_present_submit_gate(uint64_t seq) {
+    // (as it gets here, not as it leaves: the wait in the gate is not time without work for the GPU. Counted as such,
+    // each present was put in the wait the one before had made, and a scene drawn at 66 fps went down to 25)
+    atomic_store_explicit(&fgw_given[seq % FGW_RING], SDL_GetTicksNS(), memory_order_release);
+    submit_gate(seq);
 }
 
 // (present thread; the generated frame of a group of n + 1 presents, submission gen, is drawn, at `done`) The frame
@@ -2884,7 +2979,7 @@ static void fg_plan(uint64_t gen, uint64_t done, int n, double gen_iv, double *d
     static double kept[4];
     static int logs = -1;
     if (logs < 0) logs = getenv("SAVAGEWIND_FG_LOG") != NULL;
-    double iv = (double)(done - prev_done), end[FG_PROF];
+    double iv = (double)(done - prev_done), end[FG_PROF], idle[FG_PROF];  // (idle: until the next one was ready)
     int m = 0;
     uint64_t real = 0;
     pthread_mutex_lock(&pres_m);
@@ -2899,9 +2994,15 @@ static void fg_plan(uint64_t gen, uint64_t done, int n, double gen_iv, double *d
         for (uint64_t q = prev_real; q < gen; q++) {
             uint64_t t = fgw_when(q);
             if (!t || t < prev_done || (double)(t - prev_done) < last) continue;  // (not timed: joined to the next)
-            fg_begin[m] = last, fg_took[m] = (double)(t - prev_done) - last;
-            end[m++] = last = (double)(t - prev_done);
+            uint64_t given = atomic_load_explicit(&fgw_given[q % FGW_RING], memory_order_acquire);
+            double begin = given > prev_done && given < t ? fmax(last, (double)(given - prev_done)) : last;
+            if (m) idle[m - 1] = begin;
+            fg_begin[m] = begin, fg_took[m] = (double)(t - prev_done) - begin;
+            idle[m] = end[m] = last = (double)(t - prev_done);
+            m++;
         }
+        uint64_t given = atomic_load_explicit(&fgw_given[gen % FGW_RING], memory_order_acquire);
+        if (m && given > prev_done && given < done) idle[m - 1] = fmax(end[m - 1], (double)(given - prev_done));
         fg_nprof = m;
     }
     fg_drawn = done;
@@ -2909,21 +3010,26 @@ static void fg_plan(uint64_t gen, uint64_t done, int n, double gen_iv, double *d
     for (int p = 0; p <= n && p < 4; p++) due[p] = (known ? iv : gen_iv) * p / (n + 1);  // (not known: by the clock)
     if (known && m) {
         // the generated frame at once or at the end of a submission within 0.3 of the interval, the others at the
-        // ends nearest their share after it: the choice with the least unevenness, 0.3 ms of it for each ms held
+        // ends nearest their share after it: the choice with the least unevenness, 0.3 ms of it for each ms held.
+        // While the GPU has nothing to do a present can be made at any time, and that is where most of a frame goes
+        // when the frame rate is limited: its share, exactly. Taking the ends alone, the game's frame at 30 drawn a
+        // second was due 29 ms after the generated one in place of 17, and the choice changed nearly every frame
         double best = 1e18, pick[4] = {0};
         for (int i = -1; i < m; i++) {
             double first = i < 0 ? 0 : end[i], cost = first * 0.3, c[4] = {first};
             if (first > iv * 0.3) break;
             for (int p = 1; p <= n && p < 4; p++) {
                 double want = first + iv * p / (n + 1), off = 1e18;
-                for (int k = i + 1; k < m; k++)
-                    if (fabs(end[k] - want) < off) off = fabs(end[k] - want), c[p] = end[k];
+                for (int k = i; k < m; k++) {
+                    double at = k < 0 ? fmin(want, fg_begin[0]) : fmin(fmax(want, end[k]), idle[k]);
+                    if (at > first && fabs(at - want) < off) off = fabs(at - want), c[p] = at;
+                }
                 cost += off;
             }
-            // (what the frame before had stays unless another choice is half a millisecond better)
+            // (what the frame before had stays unless another choice is clearly better: 0.06 of the interval)
             bool same = true;
-            for (int p = 0; p <= n && p < 4; p++) same = same && fabs(c[p] - kept[p]) < 1.5e6;
-            if (same) cost -= 0.5e6;
+            for (int p = 0; p <= n && p < 4; p++) same = same && fabs(c[p] - kept[p]) < 2e6;
+            if (same) cost -= fmax(0.5e6, iv * 0.06);
             if (cost < best) { best = cost; memcpy(pick, c, sizeof pick); }
         }
         if (best < 1e17) {
@@ -2976,7 +3082,16 @@ static void present_wait_turn(int kind, uint64_t seq, int pos, int n, bool gated
         __typeof__(presq[0]) *h = &presq[presq_head];
         h->at = at > 1 ? at : 2;
         pthread_cond_broadcast(&pres_cv);
-        while (!h->go && (now = SDL_GetTicksNS()) + 1500000 < at) pres_timedwait(at - now - 1500000);
+        while (!h->go && (now = SDL_GetTicksNS()) + 1500000 < at) {
+#ifdef _WIN32
+            pthread_mutex_unlock(&pres_m);
+            fg_wait_go(at - now - 1500000);
+            pthread_mutex_lock(&pres_m);
+            if (atomic_load_explicit(&pres_stopping, memory_order_acquire)) break;
+#else
+            pres_timedwait(at - now - 1500000);
+#endif
+        }
         bool go = h->go;
         pthread_mutex_unlock(&pres_m);
         if (go) return;
@@ -4287,7 +4402,7 @@ static void present_locked(NvnTexture *t, uint64_t rid) {
             static const char *gnext;
             static int ginit, gleft;
             static long gat;
-            if (!ginit) { ginit = 1; gnext = getenv("SAVAGEWIND_FG_SHOT_AT"); if (gnext) mkdir("build/frames", 0755); }
+            if (!ginit) { ginit = 1; gnext = getenv("SAVAGEWIND_FG_SHOT_AT"); if (gnext) SDL_CreateDirectory("build/frames"); }
             if (!k && !gleft && gnext && *gnext) {  // (a group from its first generated frame)
                 extern uint64_t framepace_script_frame(uint64_t presented);
                 long at = strtol(gnext, NULL, 10);
@@ -4338,7 +4453,7 @@ static void present_locked(NvnTexture *t, uint64_t rid) {
         static const char *wnext;
         static int winit;
         char wpath[256] = "";
-        if (!winit) { winit = 1; wnext = getenv("SAVAGEWIND_WINDOW_SHOT_AT"); if (wnext) mkdir("build/frames", 0755); }
+        if (!winit) { winit = 1; wnext = getenv("SAVAGEWIND_WINDOW_SHOT_AT"); if (wnext) SDL_CreateDirectory("build/frames"); }
         if (wnext && *wnext && !shot) {
             extern uint64_t framepace_script_frame(uint64_t presented);
             long at = strtol(wnext, NULL, 10);
@@ -4413,7 +4528,7 @@ presented:
     static long debug_n = -1;
     if (debug_n < 0) { const char *e = getenv("SAVAGEWIND_DEBUG_FRAMES"); debug_n = e && atol(e) > 1 ? atol(e) : 1; }
     g_debug_frame = debug_at && total_frames >= (uint64_t)debug_at && total_frames < (uint64_t)debug_at + (uint64_t)debug_n;
-    if (!g_debug_frame) { extern void vk_pick_report(void); vk_pick_report(); }  // (SAVAGEWIND_DEBUG_PICK)
+    if (!g_debug_frame) { extern void vk_pick_report(void); extern void gsnap_cs_check_report(void); vk_pick_report(); gsnap_cs_check_report(); }  // (SAVAGEWIND_DEBUG_PICK)
     {   // SAVAGEWIND_GPUPROF_AT=<frame>[,<frame>...]: GPU time per pass of those frames ("[gpuprof]" in the log)
         extern bool g_gpuprof_frame;
         extern void vk_gpuprof_report(void);
@@ -4508,7 +4623,7 @@ presented:
     {   // SAVAGEWIND_SHOT_AT=<frame>,<frame>,... (ascending): the game image at those frames -> build/frames/frame_N.png
         static const char *next;
         static int init;
-        if (!init) { init = 1; next = getenv("SAVAGEWIND_SHOT_AT"); if (next) mkdir("build/frames", 0755); }
+        if (!init) { init = 1; next = getenv("SAVAGEWIND_SHOT_AT"); if (next) SDL_CreateDirectory("build/frames"); }
         while (next && *next) {
             long at = strtol(next, (char **)&next, 10);
             if ((long)script_frame < at) { while (next > getenv("SAVAGEWIND_SHOT_AT") && next[-1] != ',') next--; break; }
@@ -4529,13 +4644,20 @@ presented:
             g_window_shot_request[0] = 0;
         }
     }
+    {   // A Camera Rune picture just saved to the album: the one kept at its shutter, in full resolution
+        extern const char *photo_album_pending(void);
+        extern void photo_album_written(bool ok);
+        extern bool renderer_save_album(const char *path);
+        const char *path = photo_album_pending();
+        if (path) photo_album_written(renderer_save_album(path));
+    }
     {   // Ctrl+F12 (runtime/hle/input.c): every other game image -> build/frames/rec_N.png until Ctrl+F12 again
         // (catches flicker too short to see; the saves slow the game down meanwhile)
         extern volatile int g_record_frames;
         static int recording;
         if (g_record_frames != recording) {
             recording = g_record_frames;
-            if (recording) mkdir("build/frames", 0755);
+            if (recording) SDL_CreateDirectory("build/frames");
             LOG("[shot] recording %s at frame %llu\n", recording ? "on" : "off", (unsigned long long)total_frames);
         }
         if (recording && !(total_frames & 1)) {
@@ -4548,7 +4670,7 @@ presented:
     if (shot_from < 0) { const char *e = getenv("SAVAGEWIND_SCREENSHOT_FROM"); shot_from = e ? atol(e) : 0; }
     if (shot_every && total_frames % shot_every == 0 && (long)total_frames >= shot_from) {
         char path[256];
-        if (shot_from) mkdir("build/frames", 0755);
+        if (shot_from) SDL_CreateDirectory("build/frames");
         snprintf(path, sizeof path, shot_from ? "build/frames/frame_%05llu.png" : "build/frame_%05llu.png",
                  (unsigned long long)total_frames);
         renderer_save_texture_tex(b, path);

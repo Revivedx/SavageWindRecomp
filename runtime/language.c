@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 
 #include "game_sites.h"
+#include "gamefs.h"
 #include "mods.h"
 #include "paths.h"
 #include "platform.h"
@@ -58,9 +59,8 @@ static int text_count(bool refresh) {
     if (!refresh && checked_ns && now - checked_ns < 1000000000ull) return count;
     checked_ns = now;
     char p[1200];
-    struct stat st;
     int available = TEXT_ARABIC - 1;
-    if (rt_game_path("romfs/Pack/Bootup_THth.pack", p, sizeof p) && stat(p, &st) == 0) {
+    if (rt_game_path("romfs/Pack/Bootup_THth.pack", p, sizeof p) && gf_is_file(p, NULL)) {
         available++;  // Thai
         if (pack_file(ARABIC_ROMFS "/Pack/Bootup_USen.pack") &&
             pack_file(ARABIC_ROMFS "/Font/Font_US.sbfarc") &&

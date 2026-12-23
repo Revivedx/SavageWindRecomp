@@ -76,11 +76,37 @@ static pthread_cond_t rumble_cond = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t rumble_done_cond = PTHREAD_COND_INITIALIZER;
 static SDL_Gamepad *req_pad, *inflight_pad, *failed_pad;
 static uint16_t req_low, req_high;
+static int req_tension;
 static uint64_t req_seq, done_seq;
 static bool worker_started;
 
+// Controls > Adaptive triggers: the trigger that draws the bow gets heavier like a string, on a DualSense. SDL sends a
+// DualSense whatever is in its output report (47 bytes); the two bits set in the first one say only the triggers' 11
+// bytes each count, so the motors and the light stay as they are. A trigger's bytes: 0x05, no effect; 0x21, resistance
+// by zones: a bit for each of the ten zones of its travel, then 3 bits each for their strength less one.
+// The resistance starts at the seventh zone. The game sees the trigger down from half way, so pushed back to where the
+// resistance ends it is still down: a tired finger doesn't shoot.
+static bool send_tension(SDL_Gamepad *p, int which) {
+    static const uint8_t strength[10] = {0, 0, 0, 0, 0, 0, 3, 4, 6, 8};
+    uint8_t r[47] = {0x04 | 0x08};
+    uint8_t *right = r + 10, *left = r + 21;
+    right[0] = left[0] = 0x05;
+    if (which != TENSION_NONE) {
+        uint8_t *t = which == TENSION_LEFT ? left : right;
+        uint32_t zones = 0, bits = 0;
+        for (int i = 0; i < 10; i++)
+            if (strength[i]) zones |= 1u << i, bits |= (uint32_t)(strength[i] - 1) << (3 * i);
+        t[0] = 0x21;
+        t[1] = (uint8_t)zones, t[2] = (uint8_t)(zones >> 8);
+        for (int i = 0; i < 4; i++) t[3 + i] = (uint8_t)(bits >> (8 * i));
+    }
+    return SDL_SendGamepadEffect(p, r, sizeof r);
+}
+
 static void *rumble_worker(void *arg) {
     (void)arg;
+    SDL_Gamepad *tension_pad = NULL;  // what the last tension went to
+    int tension_sent = TENSION_NONE;
     pthread_mutex_lock(&rumble_lock);
     for (;;) {
         while (done_seq == req_seq || !req_pad) {
@@ -92,10 +118,20 @@ static void *rumble_worker(void *arg) {
         }
         SDL_Gamepad *p = req_pad;
         uint16_t lo = req_low, hi = req_high;
+        int tension = req_tension;
         uint64_t seq = req_seq;
         inflight_pad = p;
         pthread_mutex_unlock(&rumble_lock);
 
+        if (p != tension_pad) tension_pad = p, tension_sent = TENSION_NONE;
+        if (tension != tension_sent) {
+            static bool told;
+            tension_sent = tension;
+            if (!send_tension(p, tension) && !told) {
+                told = true;
+                LOG("[input] adaptive triggers unavailable: %s\n", SDL_GetError());
+            }
+        }
         if (!SDL_RumbleGamepad(p, lo, hi, 100)) {
             pthread_mutex_lock(&rumble_lock);
             if (failed_pad != p) {
@@ -131,18 +167,21 @@ void vibration_flush(void) {
     pthread_mutex_unlock(&rumble_lock);
 }
 
-void vibration_update(SDL_Gamepad *pad, bool focused) {
+void vibration_update(SDL_Gamepad *pad, bool focused, int tension) {
     static SDL_Gamepad *last_pad;
     static uint16_t last_low, last_high;
     static uint64_t last_ms;
+    static int last_tension;
     if (!pad || !focused || !g_settings.rumble) vibration_clear();
     bool changed = pad != last_pad;
     if (changed) {
         last_pad = pad;
         last_low = last_high = 0;
         last_ms = 0;
+        last_tension = TENSION_NONE;
     }
     if (!pad) return;
+    if (!focused || !g_settings.adaptive_triggers || SDL_GetGamepadType(pad) != SDL_GAMEPAD_TYPE_PS5) tension = TENSION_NONE;
     pthread_mutex_lock(&lock);
     float scale = (float)g_settings.rumble_strength / 100.0f;
     uint16_t low = focused && permitted && g_settings.rumble ? (uint16_t)lroundf(fmaxf(values[0].low_amplitude, values[1].low_amplitude) * scale * 65535) : 0;
@@ -150,7 +189,7 @@ void vibration_update(SDL_Gamepad *pad, bool focused) {
     pthread_mutex_unlock(&lock);
     uint64_t now = SDL_GetTicks();
     // A short lease stops the motors if the event loop stalls; refresh unchanged effects while it is alive.
-    if (!changed && low == last_low && high == last_high && (!(low || high) || now - last_ms < 50)) return;
+    if (!changed && tension == last_tension && low == last_low && high == last_high && (!(low || high) || now - last_ms < 50)) return;
     static int nlog;  // (SAVAGEWIND_MOTION_LOG: rumble going on and off, next to the sensor stream's health - a
                       // controller might change its sensor reports once it rumbles, #220)
     if (!(low || high) != !(last_low || last_high) && ENV("SAVAGEWIND_MOTION_LOG") && nlog < 200) {
@@ -158,6 +197,7 @@ void vibration_update(SDL_Gamepad *pad, bool focused) {
         LOG("[motion] rumble %s\n", low || high ? "on" : "off");
     }
     last_low = low;
+    last_tension = tension;
     last_high = high;
     last_ms = now;
     // SDL_RumbleGamepad can block on Bluetooth HID writes (e.g. DualSense on Windows); run it off the event thread
@@ -174,6 +214,7 @@ void vibration_update(SDL_Gamepad *pad, bool focused) {
         req_pad = pad;
         req_low = low;
         req_high = high;
+        req_tension = tension;
         req_seq++;
         pthread_cond_signal(&rumble_cond);
     }

@@ -483,20 +483,13 @@ void plat_init(void) {
     timeBeginPeriod(1);  // 1 ms Sleep / condition-variable timeouts (default 15.6 ms)
 }
 
-// One logical processor per physical core for the whole process: the game's main thread and the render thread then
-// never share a core with another busy thread of the game. With fewer cores than the game's busy threads (main, two job
-// workers, render, recorder, audio, file loading) they queue for one instead: by default with SMT and 4 or more
-// physical cores (plat_one_per_core_default). SAVAGEWIND_ONE_PER_CORE=1: always, 0: never. Called when the game
-// starts, so what the start screen runs (the game code build) keeps every logical processor. On hybrid architectures
-// (Intel 12th+ Gen, Core Ultra, heterogeneous P/E cores) keeping all logical processors avoids starving P-core SMT
-// execution slots and forcing critical threads onto low-clock E-cores. Under Wine / Proton the Linux kernel schedules
-// the threads, and there the Steam Deck measured one processor per core as a loss (platform.h): the default keeps
-// every logical processor, as the Linux build does.
+// With SAVAGEWIND_ONE_PER_CORE=1, one logical processor per physical core for the whole process: the game's main thread
+// and the render thread then never share a core with another busy thread of the game, but the busy threads (main, two
+// job workers, render, recorder, audio, file loading) can queue for one, so it is off by default (platform.h). Called
+// when the game starts, so what the start screen runs (the game code build) keeps every logical processor.
 void plat_cpu_placement(void) {
     DWORD_PTR all, sys, one = 0;
     if (!GetProcessAffinityMask(GetCurrentProcess(), &all, &sys)) return;
-    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
-    bool wine = ntdll && GetProcAddress(ntdll, "wine_get_version") != NULL;
     int logical = __builtin_popcountll((unsigned long long)all), cores = 0;
     DWORD len = 0;
     GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &len);
@@ -522,11 +515,9 @@ void plat_cpu_placement(void) {
     free(buf);
     bool hybrid = cores > 0 && cores_mixed(min_eff, max_eff, min_lp, max_lp);
     const char *x = getenv("SAVAGEWIND_ONE_PER_CORE");
-    bool on = one && (x ? atoi(x) != 0 : !wine && !hybrid && plat_one_per_core_default(cores, logical));
-    fprintf(stderr, "[cpu] %d cores%s, %d logical processors: %s%s\n", cores,
-            hybrid ? " (hybrid P/E)" : "", logical,
-            on ? "one logical processor per core" : "all logical processors",
-            wine && !x ? " (Wine)" : hybrid && !x ? " (hybrid architecture)" : "");
+    bool on = one && x && atoi(x) != 0;
+    fprintf(stderr, "[cpu] %d cores%s, %d logical processors: %s\n", cores, hybrid ? " (hybrid P/E)" : "", logical,
+            on ? "one logical processor per core" : "all logical processors");
     if (on) SetProcessAffinityMask(GetCurrentProcess(), one);
 }
 
@@ -697,43 +688,6 @@ void plat_crash_handler_install(void) {
     SetUnhandledExceptionFilter(unhandled_filter);
     signal(SIGABRT, on_abort);
 }
-
-// ---- POSIX shims (win_compat.h)
-static ssize_t prw(int fd, void *buf, size_t n, off_t off, bool write) {
-    HANDLE h = (HANDLE)_get_osfhandle(fd);
-    if (h == INVALID_HANDLE_VALUE) return -1;
-    size_t done = 0;
-    DWORD max = 0x4000000;  // (64 MB a request)
-    while (done < n) {
-        OVERLAPPED ov = {0};
-        uint64_t o = (uint64_t)off + done;
-        ov.Offset = (DWORD)o;
-        ov.OffsetHigh = (DWORD)(o >> 32);
-        DWORD chunk = n - done > max ? max : (DWORD)(n - done), got = 0;
-        BOOL ok = write ? WriteFile(h, (const char *)buf + done, chunk, &got, &ov)
-                        : ReadFile(h, (char *)buf + done, chunk, &got, &ov);
-        if (!ok) {
-            DWORD e = GetLastError();
-            if (e == ERROR_HANDLE_EOF) break;
-            // A big request some drives and drivers turn down for its size alone (an external or network drive: not
-            // enough system resources for one read of a whole pack, #1301): the same bytes in smaller pieces
-            if ((e == ERROR_NO_SYSTEM_RESOURCES || e == ERROR_WORKING_SET_QUOTA || e == ERROR_NOT_ENOUGH_MEMORY ||
-                 e == ERROR_NOT_ENOUGH_QUOTA) && chunk > 0x100000) {
-                max = chunk / 4 > 0x100000 ? chunk / 4 : 0x100000;
-                continue;
-            }
-            fprintf(stderr, "[plat] %s of %lu bytes at %llu failed: Windows error %lu\n", write ? "write" : "read",
-                (unsigned long)chunk, (unsigned long long)o, (unsigned long)e);
-            errno = EIO;
-            return done ? (ssize_t)done : -1;
-        }
-        if (!got) break;
-        done += got;
-    }
-    return (ssize_t)done;
-}
-ssize_t pread(int fd, void *buf, size_t n, off_t off) { return prw(fd, buf, n, off, false); }
-ssize_t pwrite(int fd, const void *buf, size_t n, off_t off) { return prw(fd, (void *)buf, n, off, true); }
 
 // ---- child processes
 PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_log) {

@@ -10,8 +10,8 @@ flag of the game's own count of the Koroks found, the regions' names in each lan
 cell of the main field.
 
 - Korok seeds: the hidden Koroks (Npc_HiddenKorokGround, Npc_HiddenKorokFly) of the main field's map units
-  (Map/MainField/<unit>/<unit>_Static.smubin, _Dynamic.smubin); each sets its own bool flag
-  MainField_<actor>_<HashId> when found.
+  (Map/MainField/<unit>/<unit>_Static.smubin, _Dynamic.smubin; the Static ones are not loose files but entries of
+  Pack/TitleBG.pack, where the game reads them); each sets its own bool flag MainField_<actor>_<HashId> when found.
 - Shrines: the shrine markers of Map/MainField/Static.smubin (Pack/Bootup.pack); Location_DungeonNNN (s32, not 0 once
   found) and Clear_DungeonNNN (bool).
 - Towers: MapTower_NN (bool), set when the tower of the region is activated (its marker in Static.smubin is TowerNN; the
@@ -20,7 +20,6 @@ cell of the main field.
 
 A flag's hash is the one the game keeps with it (gamedata's HashValue, the crc32 of its name).
 """
-import glob
 import os
 import sys
 import zlib
@@ -30,7 +29,13 @@ from botw_save_convert import Byml, sarc_files, yaz0_decompress
 from gen_place_table import CELL, LANGUAGES, WORLD_X, WORLD_Z, msbt_texts, region_name, tower_grid
 
 KOROKS = ('Npc_HiddenKorokGround', 'Npc_HiddenKorokFly')
-KOROK_TOTAL, SHRINE_TOTAL, TOWER_TOTAL = 900, 120, 15
+BOSSES = (
+    'Enemy_Giant_Junior', 'Enemy_Giant_Middle', 'Enemy_Giant_Senior',
+    'Enemy_Giant_Bone', 'Enemy_Giant_Bone_AllDay',
+    'Enemy_Golem_Junior', 'Enemy_Golem_Middle', 'Enemy_Golem_Senior',
+    'Enemy_Golem_Fire', 'Enemy_Golem_Ice', 'Enemy_Sandworm',
+)
+KOROK_TOTAL, SHRINE_TOTAL, BOSS_TOTAL, CHEST_TOTAL, TOWER_TOTAL = 900, 120, 84, 1168, 15
 
 
 def main():
@@ -82,16 +87,34 @@ def main():
             sys.exit(f'{what} at {x:.0f} {z:.0f}: in no tower region')
         return r, x, z
 
-    koroks = {}
-    for path in sorted(glob.glob(os.path.join(romfs, 'Map', 'MainField', '*', '*_*.smubin'))):
-        if not path.endswith(('_Static.smubin', '_Dynamic.smubin')):
-            continue
-        for o in byml(open(path, 'rb').read()).get('Objs', []):
-            if o.get('UnitConfigName') in KOROKS:
-                name = f'MainField_{o["UnitConfigName"]}_{o["HashId"]}'
-                koroks[name] = (*region(o['Translate'], name), flag(name, 'bool_data'))
+    koroks, bosses, chests = {}, {}, {}
+    title_bg_path = os.path.join(romfs, 'Pack', 'TitleBG.pack')
+    title_bg = sarc_files(open(title_bg_path, 'rb').read()) if os.path.exists(title_bg_path) else {}
+    for col in 'ABCDEFGHIJ':
+        for row in range(1, 9):
+            for kind in ('Static', 'Dynamic'):
+                rel = f'Map/MainField/{col}-{row}/{col}-{row}_{kind}.smubin'
+                p = os.path.join(romfs, rel)
+                raw = open(p, 'rb').read() if os.path.exists(p) else title_bg.get(rel)
+                if not raw:
+                    continue
+                for o in byml(raw).get('Objs', []):
+                    a = o.get('UnitConfigName')
+                    if a in KOROKS:
+                        name = f'MainField_{a}_{o["HashId"]}'
+                        koroks[name] = (*region(o['Translate'], name), flag(name, 'bool_data'))
+                    elif a in BOSSES:
+                        name = f'MainField_IsDefeat_{a}_{o["HashId"]}'
+                        bosses[name] = (*region(o['Translate'], name), flag(name, 'bool_data'))
+                    elif a and a.startswith('TBox_') and a != 'TBox_Field_Gamble':
+                        name = f'MainField_{a}_{o["HashId"]}'
+                        chests[name] = (*region(o['Translate'], name), flag(name, 'bool_data'))
     if len(koroks) != KOROK_TOTAL:
         sys.exit(f'{len(koroks)} Korok seeds found, {KOROK_TOTAL} expected')
+    if len(bosses) != BOSS_TOTAL:
+        sys.exit(f'{len(bosses)} mini-bosses found, {BOSS_TOTAL} expected')
+    if len(chests) != CHEST_TOTAL:
+        sys.exit(f'{len(chests)} treasure chests found, {CHEST_TOTAL} expected')
 
     shrines = {}
     for m in static['LocationMarker']:
@@ -116,6 +139,10 @@ def main():
         lines.append(f'korok {r} {h:08x} {x:.1f} {z:.1f}')
     for r, x, z, found, cleared in sorted(shrines.values()):
         lines.append(f'shrine {r} {found:08x} {cleared:08x} {x:.1f} {z:.1f}')
+    for r, x, z, h in sorted(bosses.values()):
+        lines.append(f'boss {r} {h:08x} {x:.1f} {z:.1f}')
+    for r, x, z, h in sorted(chests.values()):
+        lines.append(f'chest {r} {h:08x} {x:.1f} {z:.1f}')
     lines.append(f'total {flag("HiddenKorok_Number", "s32_data"):08x}')
     for language in LANGUAGES:  # (the regions' names in each language)
         texts = location_names(language)

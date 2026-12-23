@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdio.h>
 extern "C" {
+#include "../gamefs.h"
 #include "../rt.h"
 #include "../mods.h"
 #include "../services/archive.h"
@@ -225,21 +226,19 @@ static unsigned char *font_archive(size_t *size) {
     if (!g_romfs_dir) return nullptr;
     char path[1200];
     const char *overlay = getenv("SAVAGEWIND_ROMFS_OVERLAY");
-    FILE *file = nullptr;
+    size_t length = 0;
+    uint8_t *packed = nullptr;
     if (overlay && *overlay) {
         snprintf(path, sizeof path, "%s/Font/Font_EU.sbfarc", overlay);
-        file = fopen(path, "rb");
+        packed = gf_load(path, 16 * 1024 * 1024, &length);
     }
-    if (!file) {
+    if (!packed) {
         snprintf(path, sizeof path, "%s/Font/Font_EU.sbfarc", g_romfs_dir);
-        file = fopen(path, "rb");
+        packed = gf_load(path, 16 * 1024 * 1024, &length);
     }
-    if (!file) return nullptr;
-    fseek(file, 0, SEEK_END); long length = ftell(file); rewind(file);
-    if (length <= 0 || length > 16 * 1024 * 1024) { fclose(file); return nullptr; }
-    std::vector<unsigned char> packed(length);
-    bool read = fread(packed.data(), 1, length, file) == (size_t)length; fclose(file);
-    return read ? yaz0_unpack(packed.data(), packed.size(), size) : nullptr;
+    unsigned char *arc = packed ? yaz0_unpack(packed, length, size) : nullptr;
+    free(packed);
+    return arc;
 }
 
 static std::vector<Cell> g_game_cells;  // (game_fonts_add's glyphs, until game_fonts_fill)
@@ -309,20 +308,16 @@ void quick_hint_fonts_load(ImFontAtlas *atlas, ImFont **text, ImFont **buttons, 
     g_icons.rects.clear();
     if (!g_romfs_dir) return;
     char path[1200];
-    FILE *file = nullptr;
-    if (mods_find_file("", "Font/Font_EU.sbfarc", path, sizeof path, nullptr, 0)) {
-        file = fopen(path, "rb");
-    }
-    if (!file) {
+    size_t length = 0;
+    uint8_t *data = nullptr;
+    if (mods_find_file("", "Font/Font_EU.sbfarc", path, sizeof path, nullptr, 0)) data = gf_load(path, 16 * 1024 * 1024, &length);
+    if (!data) {
         snprintf(path, sizeof path, "%s/Font/Font_EU.sbfarc", g_romfs_dir);
-        file = fopen(path, "rb");
+        data = gf_load(path, 16 * 1024 * 1024, &length);
     }
-    if (!file) return;
-    fseek(file, 0, SEEK_END); long length = ftell(file); rewind(file);
-    if (length <= 0 || length > 16 * 1024 * 1024) { fclose(file); return; }
-    std::vector<unsigned char> packed(length);
-    bool read = fread(packed.data(), 1, length, file) == (size_t)length; fclose(file);
-    if (!read) return;
+    if (!data) return;
+    std::vector<unsigned char> packed(data, data + length);
+    free(data);
     size_t size;
     unsigned char *archive = yaz0_unpack(packed.data(), packed.size(), &size);
     if (!archive) return;

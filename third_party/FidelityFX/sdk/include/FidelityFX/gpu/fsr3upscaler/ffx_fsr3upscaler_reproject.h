@@ -63,7 +63,8 @@ void ComputeReprojectedUVs(FFX_PARAMETER_INOUT AccumulationPassCommonParams para
 #if FFX_FSR3UPSCALER_OPTION_REPROJECT_CATMULL_ROM_5
 // Savage Wind: the history reprojected with a Catmull-Rom filter from 5 bilinear samples (its 4x4 footprint's corners
 // left out) instead of Lanczos on 16 loads: the accumulation's largest cost, ~0.3 ms less at 3840x2160 on an RTX 3060.
-// The history texture is the upscale size (the upscaler's output, fixed).
+// fSize is the part of the history texture in use: the texture is the context's largest upscale size, and a smaller
+// output keeps the context (runtime/nvn/vulkan/fsr3.cpp), so the samples stay inside that part, in the texture's own uv.
 FfxFloat32x4 HistorySampleCatmullRom5(FfxFloat32x2 fUv, FfxFloat32x2 fSize)
 {
     const FfxFloat32x2 fPx = fUv * fSize;
@@ -74,9 +75,9 @@ FfxFloat32x4 HistorySampleCatmullRom5(FfxFloat32x2 fUv, FfxFloat32x2 fSize)
     const FfxFloat32x2 w2 = f * (0.5f + f * (2.0f - 1.5f * f));
     const FfxFloat32x2 w3 = f * f * (-0.5f + 0.5f * f);
     const FfxFloat32x2 w12 = w1 + w2;
-    const FfxFloat32x2 fUv0 = (fPx1 - 1.0f) / fSize;
-    const FfxFloat32x2 fUv3 = (fPx1 + 2.0f) / fSize;
-    const FfxFloat32x2 fUv12 = (fPx1 + w2 / w12) / fSize;
+    const FfxFloat32x2 fUv0 = ClampUv((fPx1 - 1.0f) / fSize, FfxInt32x2(fSize), MaxUpscaleSize());
+    const FfxFloat32x2 fUv3 = ClampUv((fPx1 + 2.0f) / fSize, FfxInt32x2(fSize), MaxUpscaleSize());
+    const FfxFloat32x2 fUv12 = ClampUv((fPx1 + w2 / w12) / fSize, FfxInt32x2(fSize), MaxUpscaleSize());
     const FfxFloat32 k0 = w12.x * w0.y, k1 = w0.x * w12.y, k2 = w12.x * w12.y, k3 = w3.x * w12.y, k4 = w12.x * w3.y;
     FfxFloat32x4 c = SampleHistory(FfxFloat32x2(fUv12.x, fUv0.y)) * k0
                    + SampleHistory(FfxFloat32x2(fUv0.x, fUv12.y)) * k1

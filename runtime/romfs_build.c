@@ -5,6 +5,7 @@
 // has to be consistent: directories and files are sorted by name, children before siblings' children.
 #include "romfs_build.h"
 
+#include "gamefs.h"
 #include "platform.h"  // (Windows: POSIX mkdir)
 
 #include <dirent.h>
@@ -60,8 +61,28 @@ static void scan_entry(Dir *dir, char *p, const char *name, bool is_dir, uint64_
     dir->files[dir->nfiles++] = f;
 }
 
+typedef struct { Dir *dir; int depth, cd, cf; } ScanMounted;
+static bool scan_mounted(void *ctx, const char *name, bool is_dir, uint64_t size) {
+    ScanMounted *s = ctx;
+    size_t n = strlen(s->dir->path) + strlen(name) + 2;
+    char *p = malloc(n);
+    snprintf(p, n, "%s/%s", s->dir->path, name);
+    scan_entry(s->dir, p, name, is_dir, size, s->depth, &s->cd, &s->cf);
+    return true;
+}
+
 static Dir *scan(const char *path, const char *name, Dir *parent, int depth) {
     if (depth > 32) return NULL;
+    if (gf_mounted(path)) {  // (in the player's .nup: runtime/gamefs.h)
+        if (!gf_is_dir(path)) return NULL;
+        Dir *dir = calloc(1, sizeof *dir);
+        dir->name = strdup(name), dir->path = strdup(path), dir->parent = parent;
+        ScanMounted s = {dir, depth, 0, 0};
+        gf_list(path, scan_mounted, &s);
+        if (dir->ndirs) qsort(dir->dirs, dir->ndirs, sizeof *dir->dirs, by_name_dir);
+        if (dir->nfiles) qsort(dir->files, dir->nfiles, sizeof *dir->files, by_name_file);
+        return dir;
+    }
 #ifdef _WIN32
     // The folder's listing carries each entry's size and kind, so no file is looked at by itself: a stat() each read
     // every file's own record, 41062 of them, which took 108 s from a hard disk (#1224). (The process's code page is

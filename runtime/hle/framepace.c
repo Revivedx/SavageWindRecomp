@@ -1,4 +1,4 @@
-// Frame rate (Video > Frame rate): Off (no limit), 30, 60 (the default), 72, 80, 90, 120, 144, 165, 240 or 360 frames per second, and the game's
+// Frame rate (Video > Frame rate): Off (no limit), 30, 40, 60 (the default), 72, 80, 90, 120, 144, 165, 240 or 360 frames per second, and the game's
 // clock the same at every one of them. Shared by the macOS, Linux and Windows builds.
 //
 // How BOTW 1.8.2 keeps time (main module, runtime addresses):
@@ -47,6 +47,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../game_place.h"
 #include "../game_sites.h"
 #include "../hle.h"
 #include "../kernel.h"
@@ -137,13 +138,17 @@ static bool event_at_30(void) {
     uint64_t evt = *(uint64_t *)(uintptr_t)g_site.event_mgr;
     uint64_t ev = evt ? *(uint64_t *)(uintptr_t)(evt + 0x1d2b8) : 0;
     const char *name = event_name();
-    bool hold = false;
+    // With Skip fast travel animation, starting Demo005_0 at high frame rates prolongs the load (#1812).
+    // Use the console pace only until the loading screen appears. The load itself and arrival run at the chosen rate.
+    bool departing = g_settings.skip_travel_anim && !strcmp(name, "Demo005_0") && !framepace_loading_ui();
+    bool hold = departing;
     for (size_t i = 0; i < sizeof events_at_30 / sizeof *events_at_30; i++)
         if (!strcmp(name, events_at_30[i].name) && link_near(events_at_30[i].x, events_at_30[i].z, events_at_30[i].r))
             hold = true;
     if (ev != last && *name) {
         last = ev;
-        LOG("[event] %s%s\n", name, hold ? ": at 30 fps (its waits count frames)" : "");
+        LOG("[event] %s%s\n", name, departing ? ": at 30 fps until the loading screen" :
+                                    hold ? ": at 30 fps (its waits count frames)" : "");
     }
     return hold;
 }
@@ -487,13 +492,18 @@ float rt_glide_overspeed_add(float v, float dec) {
 // hinges: Oman Au's doors opened in 1 of 5 tries with 12 a step at 120 fps (1440 a second), and every time with 1, 6
 // (720) or the game's count, also at ~190 fps. So up to ~75 fps the runtime gives 6 / sqrt(delta frame) (6 at 30, 8.5
 // at 60: the door opens, the cucco 0.64), above that 1 (90 fps: cucco 0.61, 120-140: 0.59, the doors open). (The
-// border is past 60 so that 60 fps, whose delta frame wobbles around 0.5, keeps one count.) SAVAGEWIND_SOLVER_STEPS=0:
-// the game's count.
+// border is past 60 so that 60 fps, whose delta frame wobbles around 0.5, keeps one count.) 1 is too few for chains up to
+// ~100 fps: at 80 and 90 the ones on Dako Tah's posts came off as the shrine loaded, and its current had no way through
+// (#1864, #1063, #705); they hold with the game's 2, and with 1 from 105. So in shrines and the other interiors the game
+// keeps its own count from ~75 to ~110 fps; more isn't better there (6 or 8 at 90 leave Oman Au's doors stuck in some
+// tries, 1 to 4 open them), and the cucco, which 2 would hold down, is outside. SAVAGEWIND_SOLVER_STEPS=0: the game's
+// count.
 float rt_solver_steps(float delta_frame, float per_frame) {
     static int keep = -1;
     if (keep < 0) keep = env_int("SAVAGEWIND_SOLVER_STEPS", 1) != 0;
     if (!keep || delta_frame <= 0 || delta_frame >= 1) return delta_frame * per_frame;
-    return delta_frame >= 0.4f ? per_frame / sqrtf(delta_frame) : 1.0f;
+    if (delta_frame >= 0.4f) return per_frame / sqrtf(delta_frame);
+    return delta_frame >= 0.27f && game_place_interior() ? delta_frame * per_frame : 1.0f;
 }
 
 // Keyframed bodies' turn (tools/patches.py _kf_angle, #209): the angle of a keyframed body's turn toward its target,
@@ -626,6 +636,16 @@ float rt_snd_frame_floor(void) {
     static int keep = -1;
     if (keep < 0) keep = env_int("SAVAGEWIND_SND_FRAME_FLOOR", 1) != 0;
     return keep && framepace_on() ? 0.5f * g_frame_ratio : 0.5f;
+}
+
+// A sound's fade out (tools/patches.py _snd_fade_frames, #1812): the length of a frame, in seconds, that the game divides
+// the fade's seconds by to count it in frames. The count is read as 30ths of a second whatever the frame rate, so a
+// frame shorter than that made the fade longer: 1 s took 4 s at 120 fps, and a fast travel's loading screen, which waits
+// for one, 13 s in place of 4 at a 240 fps limit. SAVAGEWIND_SND_FADE=0: the game's own.
+float rt_snd_fade_frame(float seconds) {
+    static int on = -1;
+    if (on < 0) on = env_int("SAVAGEWIND_SND_FADE", 1) != 0;
+    return on && seconds > 0 && seconds < 1.0f / 30 ? 1.0f / 30 : seconds;
 }
 
 static uint64_t game_frames;  // rt_vfr_update calls: the game's frames (framepace_game_frame)

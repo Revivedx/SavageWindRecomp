@@ -8,6 +8,10 @@
 // - Towers: the tower markers (Icon Tower, MessageID TowerNN); MapTower_NN (bool) is set when the tower is activated
 //   (the marker's own Location_TowerNN only says it was seen). Each stands in its own area of MapTower.sbeco: a
 //   region, and the regions are numbered in the order of their areas.
+// - Overworld mini-bosses: Hinox/Stalnox (Enemy_Giant_*), Stone/Igneo/Frost Talus (Enemy_Golem_*) and Molduga
+//   (Enemy_Sandworm) of the main field's map units; each sets its own bool flag MainField_IsDefeat_<actor>_<HashId>.
+// - Treasure chests: the overworld TBox_* actors (without Lurelin's repeatable TBox_Field_Gamble) of the main field's
+//   map units; each sets its own bool flag MainField_<actor>_<HashId> when opened.
 // - Every flag is checked in GameData/gamedata.ssarc: there, of its kind (bool_data, s32_data), with the crc32 of its
 //   name as its hash (HashValue), which is how runtime/collectibles.c finds it in the game's memory.
 #include <stdio.h>
@@ -76,10 +80,11 @@ int collect_table_region(const CollectTable *t, float x, float z) {
 
 // ---- the flags wanted, checked against gamedata
 enum { KIND_BOOL, KIND_S32 };
-typedef struct { uint32_t hash; uint8_t kind; bool ok; char name[64]; } Want;
+typedef struct { uint32_t hash; uint8_t kind, of; bool ok; char name[64]; } Want;  // (of: its CollectKind, or TOWERS)
+#define TOWERS COLLECT_KINDS
 typedef struct { Want *w; int n, cap; bool short_of_memory; } Wants;
 
-static uint32_t want(Wants *ws, const char *name, int kind) {
+static uint32_t want(Wants *ws, const char *name, int kind, int of) {
     if (ws->n == ws->cap) {
         Want *w = realloc(ws->w, sizeof *ws->w * (ws->cap ? ws->cap * 2 : 1024));
         if (!w) { ws->short_of_memory = true; return 0; }
@@ -87,7 +92,7 @@ static uint32_t want(Wants *ws, const char *name, int kind) {
     }
     Want *w = &ws->w[ws->n++];
     snprintf(w->name, sizeof w->name, "%s", name);
-    w->hash = crc32_str(name), w->kind = (uint8_t)kind, w->ok = false;
+    w->hash = crc32_str(name), w->kind = (uint8_t)kind, w->of = (uint8_t)of, w->ok = false;
     return w->hash;
 }
 
@@ -96,8 +101,9 @@ static int want_cmp(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
-// Each wanted flag found in gamedata, of its kind and with its name's crc32 as its hash; false (logged) if one isn't
-static bool wants_check(Wants *ws, const uint8_t *boot, size_t bn) {
+// Each wanted flag found in gamedata, of its kind and with its name's crc32 as its hash. One that isn't (logged) takes
+// its CollectKind out of have; false: a tower's, or gamedata can't be read
+static bool wants_check(Wants *ws, const uint8_t *boot, size_t bn, bool have[COLLECT_KINDS]) {
     if (ws->short_of_memory) { LOG("[collect] out of memory\n"); return false; }
     size_t gn = 0;
     uint8_t *g = pack_file(boot, bn, "GameData/gamedata.ssarc", &gn);
@@ -128,22 +134,27 @@ static bool wants_check(Wants *ws, const uint8_t *boot, size_t bn) {
         }
     }
     free(g);
-    int bad = 0;
-    for (int i = 0; i < ws->n; i++)
-        if (!ws->w[i].ok && !bad++)
-            LOG("[collect] %s: no %s flag with the crc32 of its name in gamedata\n", ws->w[i].name,
-                ws->w[i].kind == KIND_BOOL ? "bool" : "s32");
-    if (bad > 1) LOG("[collect] (%d flags like it)\n", bad);
-    return !bad;
+    int bad[COLLECT_KINDS + 1] = {0};
+    for (int i = 0; i < ws->n; i++) {
+        const Want *w = &ws->w[i];
+        if (w->ok || (w->of < COLLECT_KINDS && !have[w->of])) continue;
+        if (!bad[w->of]++)
+            LOG("[collect] %s: no %s flag with the crc32 of its name in gamedata\n", w->name, w->kind == KIND_BOOL ? "bool" : "s32");
+    }
+    for (int k = 0; k <= COLLECT_KINDS; k++) {
+        if (bad[k] > 1) LOG("[collect] (%d flags like it)\n", bad[k]);
+        if (k < COLLECT_KINDS && bad[k]) have[k] = false;
+    }
+    return !bad[TOWERS];
 }
 
 // ---- the table
-static int korok_cmp(const void *a, const void *b) {
-    const CollectKorok *x = a, *y = b;
+static int actor_cmp(const void *a, const void *b) {
+    const CollectActor *x = a, *y = b;
     if (x->region != y->region) return x->region - y->region;
     if (x->x != y->x) return x->x < y->x ? -1 : 1;
     if (x->z != y->z) return x->z < y->z ? -1 : 1;
-    return x->found < y->found ? -1 : x->found > y->found;
+    return x->flag < y->flag ? -1 : x->flag > y->flag;
 }
 static int shrine_cmp(const void *a, const void *b) {
     const CollectShrine *x = a, *y = b;
@@ -153,48 +164,82 @@ static int shrine_cmp(const void *a, const void *b) {
     return x->found < y->found ? -1 : x->found > y->found;
 }
 
-// The region of a Korok, shrine or tower at x, z; -1 (logged): none
+static bool is_korok(const char *actor) {
+    return !strcmp(actor, "Npc_HiddenKorokGround") || !strcmp(actor, "Npc_HiddenKorokFly");
+}
+static bool is_miniboss(const char *actor) {
+    static const char *const actors[] = {
+        "Enemy_Giant_Junior", "Enemy_Giant_Middle", "Enemy_Giant_Senior",
+        "Enemy_Giant_Bone", "Enemy_Giant_Bone_AllDay",
+        "Enemy_Golem_Junior", "Enemy_Golem_Middle", "Enemy_Golem_Senior",
+        "Enemy_Golem_Fire", "Enemy_Golem_Ice", "Enemy_Sandworm",
+    };
+    for (int i = 0; i < (int)(sizeof actors / sizeof *actors); i++)
+        if (!strcmp(actor, actors[i])) return true;
+    return false;
+}
+
+static bool is_chest(const char *actor) {
+    return !strncmp(actor, "TBox_", 5) && strcmp(actor, "TBox_Field_Gamble") != 0;
+}
+
+// The region of a Korok, shrine, mini-boss, chest or tower at x, z; -1 (logged): none
 static int region_of(const CollectTable *t, const char *what, float x, float z) {
     int r = collect_table_region(t, x, z);
     if (r < 0) LOG("[collect] %s at %.0f %.0f: in no tower region\n", what, x, z);
     return r;
 }
 
-// The hidden Koroks of a map unit file (none when it isn't there) added to out: their flags wanted; how many out has
-// then. -1 (logged): one doesn't read as expected, or more than max. The main field's Static units, which hold nearly
-// all of them, aren't loose files of the RomFS: they are in Pack/TitleBG.pack (title_bg), where the game reads them.
-// Read loose only, 7 of the 900 were found and the hints were off for everyone (#1248, #1292).
-static int unit_koroks(CollectTable *t, Wants *ws, const uint8_t *title_bg, size_t tn, const char *path, CollectKorok *out,
-                       int n, int max) {
+// The kinds placed in the main field's map units: which actors, their flags' names, and how many there are
+typedef struct {
+    CollectKind kind;
+    bool (*is)(const char *actor);
+    const char *flag, *what;  // flag: of the actor's name and HashId
+    int total, n;
+    CollectActor *found;      // room for total + SPARE
+} UnitKind;
+#define SPARE 64
+
+static bool unit_actor(const CollectTable *t, Wants *ws, UnitKind *u, const Byml *b, uint32_t o, const char *actor) {
+    uint32_t id, pos;
+    uint8_t it, pt;
+    float x, z;
+    if (!byml_get(b, o, "HashId", &it, &id) || (it != BYML_UINT && it != BYML_INT) ||
+        !byml_get(b, o, "Translate", &pt, &pos) || pt != BYML_ARRAY || !byml_at_float(b, pos, 0, &x) ||
+        !byml_at_float(b, pos, 2, &z)) {
+        LOG("[collect] %s without its HashId or place\n", actor);
+        return false;
+    }
+    char name[64];
+    snprintf(name, sizeof name, u->flag, actor, id);
+    int r = region_of(t, name, x, z);
+    if (r < 0) return false;
+    if (u->n == u->total + SPARE) { LOG("[collect] more than %d %s in the map units\n", u->n, u->what); return false; }
+    u->found[u->n++] = (CollectActor){(uint8_t)r, want(ws, name, KIND_BOOL, u->kind), x, z};
+    return true;
+}
+
+// The actors of the kinds in a map unit file (none when it isn't there), their flags wanted. One that doesn't read as
+// expected (logged) takes its kind out of t->have. The main field's Static units, which hold nearly all of them, aren't
+// loose files of the RomFS: they are in Pack/TitleBG.pack (title_bg), where the game reads them. Read loose only, 7 of
+// the 900 Koroks were found and the hints were off for everyone (#1248, #1292).
+static void unit_actors(CollectTable *t, Wants *ws, const uint8_t *title_bg, size_t tn, const char *path, UnitKind *kinds,
+                        int nkinds) {
     size_t dn = 0;
     uint8_t *d = game_file_unpacked(path, &dn);
     if (!d && title_bg) d = pack_file(title_bg, tn, path, &dn);
     Byml b;
     uint8_t ty; uint32_t objs;
-    if (!byml_open(&b, d, dn) || !byml_get(&b, b.root, "Objs", &ty, &objs) || ty != BYML_ARRAY) { free(d); return n; }
-    for (uint32_t i = 0; i < byml_count(&b, objs); i++) {
-        uint32_t o, id, pos;
-        uint8_t it, pt;
-        float x, z;
-        if (!byml_at(&b, objs, i, &ty, &o, NULL) || ty != BYML_DICT) continue;
-        const char *actor = byml_get_str(&b, o, "UnitConfigName");
-        if (!actor || (strcmp(actor, "Npc_HiddenKorokGround") && strcmp(actor, "Npc_HiddenKorokFly"))) continue;
-        if (!byml_get(&b, o, "HashId", &it, &id) || (it != BYML_UINT && it != BYML_INT) ||
-            !byml_get(&b, o, "Translate", &pt, &pos) || pt != BYML_ARRAY || !byml_at_float(&b, pos, 0, &x) ||
-            !byml_at_float(&b, pos, 2, &z)) {
-            LOG("[collect] %s: a hidden Korok without its HashId or place\n", path);
-            free(d);
-            return -1;
+    if (byml_open(&b, d, dn) && byml_get(&b, b.root, "Objs", &ty, &objs) && ty == BYML_ARRAY)
+        for (uint32_t i = 0; i < byml_count(&b, objs); i++) {
+            uint32_t o;
+            if (!byml_at(&b, objs, i, &ty, &o, NULL) || ty != BYML_DICT) continue;
+            const char *actor = byml_get_str(&b, o, "UnitConfigName");
+            for (int k = 0; actor && k < nkinds; k++)
+                if (t->have[kinds[k].kind] && kinds[k].is(actor) && !unit_actor(t, ws, &kinds[k], &b, o, actor))
+                    t->have[kinds[k].kind] = false;
         }
-        char name[64];
-        snprintf(name, sizeof name, "MainField_%s_%u", actor, id);
-        int r = region_of(t, name, x, z);
-        if (n == max) LOG("[collect] more than %d hidden Koroks in the map units\n", max);
-        if (r < 0 || n == max) { free(d); return -1; }
-        out[n++] = (CollectKorok){(uint8_t)r, want(ws, name, KIND_BOOL), x, z};
-    }
     free(d);
-    return n;
 }
 
 // The towers' markers (pass 0: their areas and labels) or the shrines' (pass 1: their flags wanted)
@@ -229,9 +274,9 @@ static bool markers(CollectTable *t, Wants *ws, const Byml *b, uint32_t list, in
         CollectShrine *sh = &t->shrine[(*count)++];
         sh->region = (uint8_t)r, sh->x = x, sh->z = z;
         snprintf(name, sizeof name, "Location_%s", msg);
-        sh->found = want(ws, name, KIND_S32);
+        sh->found = want(ws, name, KIND_S32, COLLECT_SHRINE);
         snprintf(name, sizeof name, "Clear_%s", msg);
-        sh->cleared = want(ws, name, KIND_BOOL);
+        sh->cleared = want(ws, name, KIND_BOOL, COLLECT_SHRINE);
     }
     return true;
 }
@@ -266,53 +311,61 @@ static bool build(CollectTable *t, Wants *ws, const uint8_t *boot, size_t bn) {
                 t->area[k] = t->area[k - 1], t->area[k - 1] = a;
                 memcpy(m, tower_msg[k], 16), memcpy(tower_msg[k], tower_msg[k - 1], 16), memcpy(tower_msg[k - 1], m, 16);
             }
-    ok = ok && markers(t, ws, &b, list, 1, NULL, &shrines);
+    t->have[COLLECT_SHRINE] = ok && markers(t, ws, &b, list, 1, NULL, &shrines);
     free(s);
-    if (ok && shrines != COLLECT_SHRINES)
-        LOG("[collect] %d shrine markers, %d expected\n", shrines, COLLECT_SHRINES), ok = false;
     if (!ok) return false;
+    if (t->have[COLLECT_SHRINE] && shrines != COLLECT_SHRINES)
+        LOG("[collect] %d shrine markers, %d expected\n", shrines, COLLECT_SHRINES), t->have[COLLECT_SHRINE] = false;
     for (int r = 0; r < COLLECT_REGIONS; r++) {
         char name[64];
         memcpy(t->tower_msg[r], tower_msg[r], 16);
         snprintf(name, sizeof name, "MapTower_%s", tower_msg[r] + 5);
-        t->tower[r] = want(ws, name, KIND_BOOL);
+        t->tower[r] = want(ws, name, KIND_BOOL, TOWERS);
     }
-    t->koroks_found = want(ws, "HiddenKorok_Number", KIND_S32);
+    t->koroks_found = want(ws, "HiddenKorok_Number", KIND_S32, COLLECT_KOROK);
 
-    // The hidden Koroks of each map unit (A-1 .. J-8), each once
-    enum { MAX = COLLECT_KOROKS + 64 };
-    CollectKorok *k = malloc(sizeof *k * MAX);
-    int n = 0;
+    // The actors of each map unit (A-1 .. J-8), each once
+    UnitKind kinds[] = {
+        {COLLECT_KOROK, is_korok, "MainField_%s_%u", "hidden Koroks", COLLECT_KOROKS, 0, NULL},
+        {COLLECT_BOSS, is_miniboss, "MainField_IsDefeat_%s_%u", "mini-bosses", COLLECT_BOSSES, 0, NULL},
+        {COLLECT_CHEST, is_chest, "MainField_%s_%u", "treasure chests", COLLECT_CHESTS, 0, NULL},
+    };
+    enum { NKINDS = sizeof kinds / sizeof *kinds };
+    CollectActor *const out[NKINDS] = {t->korok, t->boss, t->chest};
+    for (int k = 0; k < NKINDS; k++)
+        t->have[kinds[k].kind] = (kinds[k].found = malloc(sizeof(CollectActor) * (kinds[k].total + SPARE))) != NULL;
     size_t tn = 0;
     uint8_t *title_bg = fs_game_file("Pack/TitleBG.pack", &tn);
-    for (char col = 'A'; k && col <= 'J' && n >= 0; col++)
-        for (int row = 1; row <= 8 && n >= 0; row++)
-            for (int kind = 0; kind < 2 && n >= 0; kind++) {
+    for (char col = 'A'; col <= 'J'; col++)
+        for (int row = 1; row <= 8; row++)
+            for (int dynamic = 0; dynamic < 2; dynamic++) {
                 char path[64];
                 snprintf(path, sizeof path, "Map/MainField/%c-%d/%c-%d_%s.smubin", col, row, col, row,
-                         kind ? "Dynamic" : "Static");
-                n = unit_koroks(t, ws, title_bg, tn, path, k, n, MAX);
+                         dynamic ? "Dynamic" : "Static");
+                unit_actors(t, ws, title_bg, tn, path, kinds, NKINDS);
             }
     free(title_bg);
-    if (n > 0) {
-        qsort(k, n, sizeof *k, korok_cmp);
-        int w = 0;
-        for (int i = 0; i < n; i++) {
-            bool seen = false;
-            for (int j = 0; j < w && !seen; j++) seen = k[j].found == k[i].found;
-            if (!seen) k[w++] = k[i];
+    for (int k = 0; k < NKINDS; k++) {
+        UnitKind *u = &kinds[k];
+        bool *have = &t->have[u->kind];
+        if (*have) {
+            qsort(u->found, u->n, sizeof *u->found, actor_cmp);
+            int w = 0;
+            for (int i = 0; i < u->n; i++) {
+                bool seen = false;
+                for (int j = 0; j < w && !seen; j++) seen = u->found[j].flag == u->found[i].flag;
+                if (!seen) u->found[w++] = u->found[i];
+            }
+            if (w == u->total) memcpy(out[k], u->found, sizeof *u->found * w);
+            else LOG("[collect] %d %s in the map units, %d expected\n", w, u->what, u->total), *have = false;
         }
-        n = w;
+        free(u->found);
     }
-    if (n != COLLECT_KOROKS) {
-        if (n >= 0) LOG("[collect] %d hidden Koroks in the map units, %d expected\n", n, COLLECT_KOROKS);
-        free(k);
-        return false;
-    }
-    memcpy(t->korok, k, sizeof t->korok);
-    free(k);
     qsort(t->shrine, COLLECT_SHRINES, sizeof *t->shrine, shrine_cmp);
-    return wants_check(ws, boot, bn);
+    if (!wants_check(ws, boot, bn, t->have)) return false;
+    for (int k = 0; k < COLLECT_KINDS; k++)
+        if (t->have[k]) return true;
+    return false;
 }
 
 bool collect_table_build(CollectTable *t) {

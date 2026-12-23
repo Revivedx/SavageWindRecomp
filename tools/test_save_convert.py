@@ -460,6 +460,10 @@ class Runner:
 # the codes of ScCode (save_convert.h)
 NO_SAVE, SWITCH_SAVE, BAD_SAVE, NO_BOOTUP, BAD_BOOTUP, IO, WIIU_SAVE = 1, 2, 3, 4, 5, 6, 12
 
+# what reads the game's files (and, on Windows, its pread)
+GAME_FILES_SRC = [os.path.join(ROOT, 'runtime', 'gamefs.c')] + (
+    [os.path.join(ROOT, 'runtime', 'platform', 'windows_pread.c')] if os.name == 'nt' else [])
+
 
 def build_exe(tmp, cc=None):
     exe = os.path.join(tmp, 'test_save_convert' + ('.exe' if os.name == 'nt' else ''))
@@ -468,7 +472,8 @@ def build_exe(tmp, cc=None):
             continue
         cmd = [c, '-std=gnu11', '-O1', '-D_FILE_OFFSET_BITS=64', '-I' + os.path.join(ROOT, 'runtime'), '-o', exe,
                os.path.join(HERE, 'test_save_convert.c'), os.path.join(ROOT, 'runtime', 'services', 'archive.c'),
-               os.path.join(ROOT, 'runtime', 'update_crypto.c'), os.path.join(ROOT, 'runtime', 'services', 'formats.c')]
+               os.path.join(ROOT, 'runtime', 'update_crypto.c'), os.path.join(ROOT, 'runtime', 'services', 'formats.c'),
+               *GAME_FILES_SRC]
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode == 0:
             return exe
@@ -640,6 +645,7 @@ def build_ui(tmp):
              (cc, cflags, os.path.join(rt, 'services', 'archive.c')),
              (cc, cflags, os.path.join(rt, 'services', 'formats.c')),
              (cc, cflags, os.path.join(rt, 'services', 'save_profiles.c'))]
+    jobs += [(cc, cflags, src) for src in GAME_FILES_SRC]
     procs, objs = [], []
     for i, (c, flags, src) in enumerate(jobs):
         o = os.path.join(d, '%d.o' % i)

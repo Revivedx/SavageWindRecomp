@@ -235,10 +235,7 @@ static inline uint64_t cbuf_copy_size(const ShaderInfo *si, int k, Range r) {
 }
 
 // A compute dispatch's constant buffers, copied (exec.c gsnap_cs_prepare); the address the shader is given for each.
-typedef struct {
-    uint64_t addr[16];
-    VkDescriptorBufferInfo bi;
-} ExecGsnapCs;
+typedef struct { uint64_t addr[16]; uint64_t saddr[16]; VkDescriptorBufferInfo bi; } ExecGsnapCs;
 extern ExecGsnapCs gsnap_cs;
 
 // ---- helpers the descriptor path calls (exec.c, exec_memory.c)
@@ -247,9 +244,11 @@ bool ubo_direct(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out);
 #ifdef _WIN32
 void vk_exec_gmem_stage_prepare(int stage, ShaderInfo *si);
 void vk_gmem_sparse_submit(void);  // (sparse heap) before a submission: the pieces its list uses bound
+void vk_gmem_mirror_copy(void);    // (g_vk.heap_mirror) ... and what it reads of them copied over, in its upload commands
 #else
 static inline void vk_exec_gmem_stage_prepare(int stage, ShaderInfo *si) { (void)stage; (void)si; }
 static inline void vk_gmem_sparse_submit(void) {}
+static inline void vk_gmem_mirror_copy(void) {}
 #endif
 int vk_cpu_opts(void);
 VkSpan guest_copy(uint64_t addr, uint64_t size);
@@ -290,7 +289,14 @@ uint64_t renderer_present_count(void);
 // ---- entry points of the memory module split out of exec.c
 int gsnap_mode(void);
 void gsnap_cs_prepare(const ShaderInfo *si);
+bool gsnap_cs_w_plan(const ShaderInfo *si);
+void gsnap_cs_finish(VkCommandBuffer cb);
+bool gsnap_cs_check_on(void);
+void gsnap_cs_check_copy(VkCommandBuffer cb);
+void gsnap_cs_check_inplace(VkCommandBuffer cb);
+void gsnap_cs_check_report(void);
 bool guest_fetch(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off);
+bool gmem_index_hi(VkBuffer *buf, VkDeviceSize *off, uint64_t size);  // (MoltenVK: an index offset past 4 GB, #1832)
 void gw_check(const uint32_t cbufs[6], bool vertices, uint64_t iaddr, uint64_t isize);
 void gw_note(int stage);
 bool gw_ubo_direct(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out);
