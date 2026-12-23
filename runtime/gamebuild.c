@@ -51,9 +51,12 @@ static void end_all(void) {
     pthread_mutex_unlock(&g_plock);
 }
 
+// Every program of the build runs below the normal priority: it uses the whole PC for minutes, and the PC's other programs
+// come first. All of them alike, so that among themselves nothing changes: with only the compilers there, the generators
+// kept a PC of 4 processors to themselves.
 static PlatProc spawn(char **argv, const char *log) {
     pthread_mutex_lock(&g_plock);
-    PlatProc p = g_quitting ? 0 : plat_spawn((const char *const *)argv, log, false);
+    PlatProc p = g_quitting ? 0 : plat_spawn((const char *const *)argv, log, false, true);
     if (p && g_nprocs < MAX_PROCS) g_procs[g_nprocs++] = p;
     pthread_mutex_unlock(&g_plock);
     return p;

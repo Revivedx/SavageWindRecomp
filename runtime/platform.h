@@ -101,7 +101,8 @@ void plat_accessibility_shortcuts(bool allow);
 
 // Child processes (game code generator and compiler, game-file setup). stdout + stderr go to log_path (NULL = /dev/null).
 typedef intptr_t PlatProc;  // 0 = failed to start
-PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_log);
+// background: below the normal priority, and so is what it starts: work that gives way to the PC's other programs.
+PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_log, bool background);
 // Another program on its own (Configuration opening SWMM+): not tied to this process - it keeps running after this one
 // ends (no kill-on-close job, its own session), its working folder its own. False: it couldn't be started.
 bool plat_start_program(const char *const argv[]);

@@ -766,9 +766,14 @@ static void thread_start(KThread *t) {
     // Windows as memory to commit up front, and 43 threads committed 11 GB that no thread ever touched - half of the
     // process's commit charge, which a PC must cover with RAM + page file. Reserved, a stack commits as it grows.)
 #endif
-    t->started = true;
-    pthread_create(&t->host, &attr, thread_main, t);
+    pthread_t host;
+    pthread_create(&host, &attr, thread_main, t);
     pthread_attr_destroy(&attr);
+    // (both at once for what walks g_threads under g_klock: a thread marked started before pthread_create had written
+    // its host handle had kernel_frame_split read the CPU clock of thread 0)
+    klock();
+    t->host = host, t->started = true;
+    kunlock();
 }
 
 KThread *kernel_create_main_thread(uint64_t entry, uint64_t stack_size, int prio) {

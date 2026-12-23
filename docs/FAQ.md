@@ -68,10 +68,18 @@ the mods are the same with either.
 | What setup does | copies the files (about 15 GB) and builds the game code | checks the file and builds the game code; the game plays straight from it, without a second copy |
 | Afterwards | your original can go anywhere | keep the file where it is: if you move or rename it, choose it again |
 | Savage Wind | any version | 0.7.3 or newer |
-| With mods | any SWMM+ | a SWMM+ newer than 1.3.3: that one and older ones find no game files |
+| With mods | any SWMM+ | SWMM+ 1.4.0 or newer: older ones find no game files |
 
-You can change from one to the other later: set up again from the other one. Your saves, settings and mods stay. Details:
-[A NUP file](game-files.md#a-nup-file).
+You can change from one to the other later, on the game files page of Savage Wind Configuration: **Convert to a NUP file**, and
+**Back to a folder**. Nothing is built again, and your saves, settings and mods stay. Details:
+[Converting](game-files.md#converting-to-a-nup-file-and-back).
+
+### Should I convert my extracted game files to a NUP file?
+
+Only if you want the game in one file, or play from a hard drive, where it loads quicker. It saves little space (about 2 GB of
+16.5 with both DLC) and doesn't change the fps. If you use an older version of Savage Wind, one based on it, or a program that
+reads the extracted folder, keep the extracted copy when Savage Wind asks at the end, or don't convert. The file is your
+personal copy of the game: don't share it.
 
 ### Setup says "No game files found in that folder"
 

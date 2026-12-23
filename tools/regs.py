@@ -25,6 +25,7 @@ plan() runs that forward over the function's control flow, so a call spills only
 or the entry. Spilling a register that is not dirty is harmless (the local equals the Cpu), so where a case is
 unclear the plan errs on spilling more.
 """
+import functools
 import re
 from collections import Counter
 
@@ -115,22 +116,33 @@ def vlocal(text, local):
     return VSETM.sub(lambda m: f'VLSET(vr{m.group(1)}, ' if V + int(m.group(1)) in local else f'c->v[{m.group(1)}] = (', text)
 
 
+# These depend on their argument alone and are asked the same thing over and over (a module's C is a few hundred
+# thousand different lines, written many times), so the answers are kept. A caller may keep an answer but not change it:
+# strings, tuples and frozensets only.
+REGISTERS = functools.lru_cache(maxsize=256)   # (of a register: there are 64)
+TEXTS = functools.lru_cache(maxsize=1 << 16)   # (of an instruction's C)
+
+
+@REGISTERS
 def name(r):
     if r >= V:
         return f'vr{r - V}'
     return 'sp_' if r == SP else f'x{r}'
 
 
+@REGISTERS
 def cpu(r):
     if r >= V:
         return f'c->v[{r - V}]'
     return 'c->sp' if r == SP else f'c->x[{r}]'
 
 
+@REGISTERS
 def store(r):
     return f'{cpu(r)} = {"(u128)" if r >= V else ""}{name(r)}; '
 
 
+@REGISTERS
 def load(r):
     return f' {name(r)} = {"(vloc)" if r >= V else ""}{cpu(r)};'
 
@@ -140,11 +152,13 @@ def visible(text):
     return re.sub('\x00O.*?\x00E', '', text, flags=re.S)
 
 
+@TEXTS
 def refs(text):
     """Registers text reads or writes (outside opaque parts), once per occurrence."""
-    return [SP if m.group(0) == 'c->sp' else int(m.group(1)) for m in REG.finditer(visible(text))]
+    return tuple(SP if m.group(0) == 'c->sp' else int(m.group(1)) for m in REG.finditer(visible(text)))
 
 
+@TEXTS
 def written(text):
     out = set()
     for m in WRITE.finditer(visible(text)):
@@ -154,7 +168,7 @@ def written(text):
                 out.add(int(g[k]))
             if g[k + 1] is not None:
                 out.add(SP)
-    return out
+    return frozenset(out)
 
 
 def reads(text):

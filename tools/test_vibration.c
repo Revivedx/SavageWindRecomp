@@ -39,6 +39,8 @@ bool SDL_SendGamepadEffect(SDL_Gamepad *pad, const void *data, int size) {
     effects++;
     return true;
 }
+static bool haptics;
+bool dualsense_haptics(SDL_Gamepad *pad) { return pad && haptics; }
 static void update_sync(SDL_Gamepad *pad, bool focused) {
     vibration_update(pad, focused, tension);
     vibration_flush();
@@ -175,6 +177,16 @@ int main(void) {
     assert(motor_low == 65535 && calls - before_slow < 10);
     vibration_pad_closed(pad);
     rumble_delay_ms = 0;
+
+    // DualSense haptics: the emulated motors stay at zero while the controller's own actuators play the rumble.
+    haptics = true;
+    vibration_send(3, &(VibrationValue){1, 160, 1, 320});
+    update_sync(pad, true);
+    assert(motor_low == 0 && motor_high == 0);
+    haptics = false;
+    now += 100;
+    update_sync(pad, true);
+    assert(motor_low == 65535 && motor_high == 65535);
 
     // Adaptive triggers: only on a DualSense, only with the option on, and gone with the bow or the window's focus.
     tension = TENSION_RIGHT;

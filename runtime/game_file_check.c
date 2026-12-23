@@ -86,6 +86,11 @@ bool gfc_entry(const char *version, int section, const char *path, unsigned *ind
     return true;
 }
 
+uint32_t gfc_crc(const char *version, int section, unsigned index) {
+    Section sec[SECTIONS];
+    return table(version, sec) && index < sec[section].n ? entry(&sec[section], index).crc : 0;
+}
+
 bool gfc_npdm_read(const void *data, size_t n, GfcNpdm *out) {
     const unsigned char *d = data;
     if (n < 0x80 || memcmp(d, "META", 4)) return false;

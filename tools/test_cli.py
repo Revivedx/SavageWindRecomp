@@ -78,6 +78,11 @@ def tests():
     run('delete', code=2)
     run('delete', '--yes', code=0)
     run('setup', os.path.join(DATA, 'no such folder'), code=2)
+    c = as_json('convert-nup', code=1)[-1]
+    check('convert-nup --json with no game files', c and c['ok'] is False and c['stopped'] is False and c['message'], c)
+    run('convert-nup', os.path.join(DATA, 'no such folder', 'x.nup'), code=2)
+    run('convert-nup', os.path.join(DATA, 'x.txt'), code=2)
+    as_json('unpack-nup', code=1)
 
     # paths
     p = as_json('paths')[0]

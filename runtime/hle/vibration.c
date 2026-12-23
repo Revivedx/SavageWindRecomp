@@ -180,6 +180,7 @@ void vibration_update(SDL_Gamepad *pad, bool focused, int tension) {
         last_ms = 0;
         last_tension = TENSION_NONE;
     }
+    bool haptics = dualsense_haptics(pad);
     if (!pad) return;
     if (!focused || !g_settings.adaptive_triggers || SDL_GetGamepadType(pad) != SDL_GAMEPAD_TYPE_PS5) tension = TENSION_NONE;
     pthread_mutex_lock(&lock);
@@ -187,6 +188,7 @@ void vibration_update(SDL_Gamepad *pad, bool focused, int tension) {
     uint16_t low = focused && permitted && g_settings.rumble ? (uint16_t)lroundf(fmaxf(values[0].low_amplitude, values[1].low_amplitude) * scale * 65535) : 0;
     uint16_t high = focused && permitted && g_settings.rumble ? (uint16_t)lroundf(fmaxf(values[0].high_amplitude, values[1].high_amplitude) * scale * 65535) : 0;
     pthread_mutex_unlock(&lock);
+    if (haptics) low = high = 0;
     uint64_t now = SDL_GetTicks();
     // A short lease stops the motors if the event loop stalls; refresh unchanged effects while it is alive.
     if (!changed && tension == last_tension && low == last_low && high == last_high && (!(low || high) || now - last_ms < 50)) return;

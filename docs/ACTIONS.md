@@ -18,8 +18,13 @@ host slots still swap among themselves on the same device, including the raw Swi
 the page whose Switch input is not a face button (L, R, ZL, ZR, a stick press, the D-pad) answers from its own bindings
 once that raw input differs from its defaults: in play the game reads those raw inputs for factory-default actions, so
 without this Call horse moved with Magnesis: pull closer and Aim rune with Menu: previous tab. The face buttons need
-none of it (in play `act_game_buttons` builds them from the actions); hidden actions, with no row of their own,
-go on following the raw input.
+none of it (in play `act_game_buttons` builds them from the actions on the page); hidden actions, with no row of
+their own, go on following the raw input, and press no face button. A face button whose actions
+have all moved comes from the ones its prompt stands for, as the game also reads the button itself in places. A cutscene
+reads the buttons themselves (Skip is X): there each goes to the button its prompt shows (`act_gameplay_buttons`; the
+raw Switch layer with Prompts follow action bindings off). So does the scope (Place pin is A) with that setting on
+(`act_scope_buttons`), where an action sharing Interact's button leaves the press to the prompt, as in play; with it off
+the scope is as the rest of play. The scope is recognized in 1.9.0 only (`ui_scope_up`).
 
 The game's title, pause and map menus still use the raw Switch layer, including legacy raw-button rebinds. The runtime
 overlay and launcher keep their fixed navigation shortcuts. The separate UI update can use `bind_input_name`,

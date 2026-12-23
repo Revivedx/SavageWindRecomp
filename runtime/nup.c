@@ -33,7 +33,7 @@
 
 enum {
     SUPERBLOCK = 0x80, TOC_HEAD = 0x30, PACKAGE = 0x40, DIRECTORY = 0x18, FILE_RECORD = 0x50,
-    MAX_PACKAGES = 256, MAX_FILES = 8, MAX_DEPTH = 32, THREADS = 4
+    MAX_PACKAGES = 256, MAX_FILES = 8, MAX_DEPTH = 32, THREADS = 4, MAX_THREADS = 16
 };
 #define NONE 0xFFFFFFFFu
 #define MAX_TOC (64ull << 20)  // (the game's own, 48,000 files: 5 MB)
@@ -217,7 +217,7 @@ static bool work_make(Work *w) {
 static void work_free(Work *w) { free(w->in), free(w->out), ZSTD_freeDStream(w->z); }
 
 static NupResult unpack(FILE *in, const Extent *e, Work *w, FILE *to, uint8_t *buf, size_t cap,
-                        void (*wrote)(void *, uint64_t), void *ctx) {
+                        bool (*wrote)(void *, const uint8_t *, uint64_t), void *ctx) {
     uint64_t left = e->stored, done = 0;
     bool ended = !e->stored;
     if (seek64(in, (int64_t)e->at, SEEK_SET)) return NUP_UNREADABLE;
@@ -244,7 +244,7 @@ static NupResult unpack(FILE *in, const Extent *e, Work *w, FILE *to, uint8_t *b
             if (buf && done < cap) memcpy(buf + done, data, k < cap - done ? k : (size_t)(cap - done));
             if (to && k && fwrite(data, 1, k, to) != k) return NUP_WRITE;
             done += k;
-            if (wrote) wrote(ctx, k);
+            if (wrote && !wrote(ctx, data, k)) return NUP_CANCELLED;
         }
     }
     return done == e->size && (ended || !e->codec) ? NUP_OK : NUP_DAMAGED;
@@ -486,24 +486,31 @@ NupResult nup_plan(Nup *n, NupContents *out, char *found, size_t cap) {
 typedef struct {
     Nup *n;
     const char *root, *only;
+    const NupRun *run;
+    uint8_t (*sha)[32];
     atomic_size_t next;
     _Atomic uint64_t done;
-    void (*progress)(uint64_t, uint64_t);
+    uint64_t total;
     atomic_int result;
     pthread_mutex_t lock;
     char *found;
     size_t cap;
 } Job;
 
-static bool in_folder(const char *path, const char *only) {
-    size_t k = only ? strlen(only) : 0;
-    return !k || (!strncmp(path, only, k) && path[k] == '/');
+bool nup_in_folder(const char *path, const char *only) {
+    bool but = only && *only == '!';
+    size_t k = only ? strlen(only += but) : 0;
+    return !k || (!strncmp(path, only, k) && path[k] == '/') != but;
 }
 
-static void job_wrote(void *ctx, uint64_t k) {
-    Job *j = ctx;
+typedef struct { Job *j; UcSha256 sha; } JobFile;
+static bool job_wrote(void *ctx, const uint8_t *data, uint64_t k) {
+    JobFile *f = ctx;
+    Job *j = f->j;
+    if (j->sha) uc_sha256_update(&f->sha, data, k);
     uint64_t d = atomic_fetch_add(&j->done, k) + k;
-    if (j->progress) j->progress(d, j->n->bytes);
+    if (j->run->progress) j->run->progress(d, j->total);
+    return !j->run->cancelled || !j->run->cancelled();
 }
 
 static void job_fail(Job *j, NupResult r, const char *what) {
@@ -519,22 +526,26 @@ static void *extract_worker(void *ctx) {
     Job *j = ctx;
     Work w;
     FILE *in[MAX_FILES] = {0};
+    if (j->run->thread_start) j->run->thread_start();
     if (!work_make(&w)) job_fail(j, NUP_UNREADABLE, "memory");
     for (size_t i; atomic_load(&j->result) == NUP_OK && (i = atomic_fetch_add(&j->next, 1)) < j->n->nitem;) {
         const Item *it = &j->n->item[i];
-        if (!in_folder(it->to, j->only)) continue;
+        if (!nup_in_folder(it->to, j->only)) continue;
         int k = (int)(it->c - j->n->c);
         char to[2300];
         Extent e;
         NupResult r = extent(it->c, it->file, &e);
         if (r == NUP_OK && !in[k] && !(in[k] = fopen(it->c->path, "rb"))) r = NUP_UNREADABLE;
-        if (r == NUP_OK && (size_t)snprintf(to, sizeof to, "%s/%s", j->root, it->to) >= sizeof to) r = NUP_WRITE;
-        FILE *f = r == NUP_OK ? fopen(to, "wb") : NULL;
-        if (r == NUP_OK && !f) r = NUP_WRITE;
-        if (f) {
-            r = unpack(in[k], &e, &w, f, NULL, 0, job_wrote, j);
-            if (fclose(f) && r == NUP_OK) r = NUP_WRITE;
-            if (r != NUP_OK) remove(to);
+        if (r == NUP_OK && j->root && (size_t)snprintf(to, sizeof to, "%s/%s", j->root, it->to) >= sizeof to) r = NUP_WRITE;
+        FILE *f = r == NUP_OK && j->root ? fopen(to, "wb") : NULL;
+        if (r == NUP_OK && j->root && !f) r = NUP_WRITE;
+        if (r == NUP_OK) {
+            JobFile jf = {.j = j};
+            uc_sha256_init(&jf.sha);
+            r = unpack(in[k], &e, &w, f, NULL, 0, job_wrote, &jf);
+            if (f && fclose(f) && r == NUP_OK) r = NUP_WRITE;
+            if (f && r != NUP_OK) remove(to);
+            if (r == NUP_OK && j->sha) uc_sha256_final(&jf.sha, j->sha[i]);
         }
         if (r != NUP_OK) job_fail(j, r, it->to);
     }
@@ -564,20 +575,22 @@ static bool make_dirs(const char *root, const char *rel, char *last, size_t cap)
     return true;
 }
 
-NupResult nup_extract(Nup *n, const char *root, const char *only, void (*progress)(uint64_t, uint64_t), char *found, size_t cap) {
+NupResult nup_extract(Nup *n, const char *root, const char *only, const NupRun *run, uint8_t (*sha)[32], char *found, size_t cap) {
+    static const NupRun plain;
     char last[1100] = "";
     if (cap) *found = 0;
-    for (size_t i = 0; i < n->nitem; i++)
-        if (in_folder(n->item[i].to, only) && !make_dirs(root, n->item[i].to, last, sizeof last)) {
+    for (size_t i = 0; root && i < n->nitem; i++)
+        if (nup_in_folder(n->item[i].to, only) && !make_dirs(root, n->item[i].to, last, sizeof last)) {
             snprintf(found, cap, "%s", n->item[i].to);
             return NUP_WRITE;
         }
     if (n->nitem) qsort(n->item, n->nitem, sizeof *n->item, by_place);
-    Job j = {.n = n, .root = root, .only = only, .progress = progress, .found = found, .cap = cap};
+    Job j = {.n = n, .root = root, .only = only, .run = run ? run : &plain, .sha = sha, .found = found, .cap = cap};
+    for (size_t i = 0; i < n->nitem; i++) if (nup_in_folder(n->item[i].to, only)) j.total += n->item[i].size;
     pthread_mutex_init(&j.lock, NULL);
-    pthread_t th[THREADS];
-    int started = 0;
-    for (; started < THREADS; started++)
+    pthread_t th[MAX_THREADS];
+    int started = 0, threads = j.run->threads <= 0 ? THREADS : j.run->threads < MAX_THREADS ? j.run->threads : MAX_THREADS;
+    for (; started < threads; started++)
         if (pthread_create(&th[started], NULL, extract_worker, &j)) break;
     if (!started) extract_worker(&j);
     for (int t = 0; t < started; t++) pthread_join(th[t], NULL);

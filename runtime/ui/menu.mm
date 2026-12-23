@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "i18n.h"
+#include "map_atlas.h"
 #include "../place_display.h"
 #include "quick_hint_font.h"
 #include "imgui.h"
@@ -57,6 +58,7 @@ bool rtr_started_with(void);
 #include "../gamelib.h"
 #include "../quick_inventory_sort.h"
 #include "../quick_drop.h"
+#include "../map_pins.h"
 #include "../tilinkbeats.h"
 #include "tilinkbeats_ui.h"
 #include "../ui/quick_inventory_layout.h"
@@ -681,7 +683,7 @@ static void load_fonts(void) {
     g_ach_game_fonts = ach_ui_game_fonts(io.Fonts);  // (their pixels: game_fonts_fill below, once the atlas is built)
     g_hint_font = g_hint_buttons = nullptr;
     g_hint_font_attempted = g_romfs_dir && (g_settings.quick_sort || g_settings.quick_drop || settings_quick_replace() ||
-                                            settings_collectibles_map());
+                                            settings_collectibles_map() || g_settings.map_pins);
     g_hint_names = collectibles_names_generation();  // (before the load: names that arrive during it make it again)
     if (g_hint_font_attempted) quick_hint_fonts_load(io.Fonts, &g_hint_font, &g_hint_buttons, g_hint_scale, text_cache_dir());
     game_fonts_fill(io.Fonts);
@@ -693,7 +695,8 @@ extern "C" void vk_imgui_fonts_changed(void);  // (runtime/nvn/vulkan/imgui_glue
 extern "C" const char *vk_hdr_icc_description(void);  // (runtime/nvn/vulkan/device.c)
 extern "C" const char *vk_hdr_output_name(void);
 static void fonts_follow_language(void) {
-    bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || settings_quick_replace() || settings_collectibles_map();
+    bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || settings_quick_replace() || settings_collectibles_map() ||
+                      g_settings.map_pins;
     bool need_hint_fonts = hint_fonts && g_romfs_dir && !g_hint_font_attempted;
     bool icons_changed = hint_fonts && g_hint_generation != glyphs_font_generation();
     // (Collectible hints on the map: the regions' names arrive from the game files after the fonts were made)
@@ -893,9 +896,28 @@ static void tab_colour(void) {
     opt_int("LUT intensity", &g_settings.color_lut_strength, 0, 100, 5, 100, "%d%%",
             "How much of the LUT's look is used: 100% is all of it, 0% none.");
     opt_indent(-1);
-    static const char *const crt[] = {"Off", "Flat", "Curved"};
-    opt_choice("CRT screen", &g_settings.crt_screen, crt, 3, 0,
-               "The whole picture as on an old television, with scanlines and coloured stripes. Curved adds the bulging glass.");
+    static const char *const filter[FILTER_COUNT] = {
+        "Off", "CRT television", "Scanlines", "Composite video", "Old tape", "Black and white TV",
+        "LCD grid", "Dot matrix", "Four greens", "Four greys", "Early colour screen", "Mosaic", "216 colours", "Smooth pixels",
+        "3D glasses, red and cyan"};
+    opt_choice("Screen filter", &g_settings.screen_filter, filter, FILTER_COUNT, 0,
+               "Shows the picture as other kinds of screens do: old televisions, handhelds, pixels or 3D glasses.");
+    int f = g_settings.screen_filter;
+    opt_indent(1);
+    if (!f) opt_disable_next();
+    opt_int("Filter strength", &g_settings.screen_filter_strength, 0, 100, 5, 100, "%d%%",
+            "How much of the screen filter is used. With 3D glasses, how deep the picture is.");
+    if (!filter_is_blocks(f)) opt_disable_next();
+    opt_int("Pixel size", &g_settings.screen_filter_size, 2, 24, 1, 5, "%d",
+            "How big the pixels of the handheld and pixel filters are.");
+    if (!filter_is_tv(f)) opt_disable_next();
+    opt_int("Screen curve", &g_settings.screen_filter_curve, 0, 100, 5, 0, "%d%%",
+            "How much the glass of the television filters bulges. 0%: flat.");
+    if (!f || f == FILTER_GLASSES) opt_disable_next();
+    static const char *const hud[] = {"Automatic", "On", "Off"};
+    opt_choice("Filter the HUD too", &g_settings.screen_filter_hud, hud, 3, 0,
+               "The screen filter also changes the HUD and the menus. Automatic: only the television filters do, because the others make small text hard to read. 3D glasses always leave them flat.");
+    opt_indent(-1);
 }
 #endif
 
@@ -2040,6 +2062,19 @@ static void tab_audio(void) {
     if (opt_slider("Radio volume", &radio_pct, 0, 100, 10, 40, "%g%%",
                    "Volume of the stations. While one plays, numpad + and - change it, and 5 and 6 change the track."))
         g_settings.tilinkbeats_volume = (int)lroundf(radio_pct);
+    {
+        static bool on;   // (the folder is only made and read once the station is on, or its row was seen on)
+        on |= g_settings.tilinkbeats_files;
+        int n = on ? st_own_count() : 0;
+        char desc[1500];
+        int at = snprintf(desc, sizeof desc, "%s\n\n%s", tr("A station that plays your own music in random order: put your files (mp3, ogg, opus, flac, wav, m4a) in this folder, or in folders inside it."),
+                          st_own_folder());
+        if (on && at > 0 && at < (int)sizeof desc) {
+            snprintf(desc + at, sizeof desc - (size_t)at, "\n");
+            snprintf(desc + at + 1, sizeof desc - (size_t)at - 1, tr("Files found: %d"), n);
+        }
+        opt_toggle("My Music", &g_settings.tilinkbeats_files, false, desc);
+    }
     if (!st_media_supported()) opt_disable_next();
     opt_toggle("YouTube Music", &g_settings.tilinkbeats_ytm, false,
                "A station that plays your YouTube Music. You need Google Chrome or Microsoft Edge, signed in to "
@@ -2205,6 +2240,8 @@ static void cheats_options(void) {
             now >= 0)
             test_warp_hold_hour(freeze ? now : -1.0f);
     }
+    opt_toggle("Enemies chase farther", &g_settings.enemies_chase_far, false,
+               "Enemies follow you far beyond their territory and don't lose sight of you as soon.");
     {   // the game's own blood moon (runtime/blood_moon.c): it waits for this menu to close
         static int told;  // 1: asked for, 2: not in the open world
         if (opt_button("Blood moon now", "The game's own blood moon: its cutscene, and the monsters and materials come "
@@ -2484,11 +2521,26 @@ static void tab_cheats(void) {
     cheats_options();
     opt_section("Map");
     cheats_collectibles();
+    if (strcmp(g_game_version, "1.9.0")) opt_disable_next();
+    opt_toggle("Interactive map", &g_settings.map_atlas, false,
+               "Press D-pad Down on the game's map to show or hide the exact places of what there is to find, done and left. "
+               "On the keyboard: 4 (Controls can change it), then the arrow keys and Enter, or the mouse, to choose what is shown. "
+               "Zoomed far out, a number says how many are left around there. The hints above aren't drawn while this is on. "
+               "Needs version 1.9.0 of the game.");
+    if (!g_settings.map_atlas || strcmp(g_game_version, "1.9.0")) opt_disable_next();
+    opt_toggle("Interactive map: every region", &g_settings.map_atlas_all, false,
+               "The interactive map also shows the places in the regions whose tower you haven't activated.");
     // every place the map has a marker for (runtime/place_display.c: its count, travel bit and colour)
     opt_toggle("Show shrines and towers", &g_settings.show_all_places, false,
                "Shows every shrine, tower, stable and ancient lab on the map, and makes the shrines, towers and "
                "labs travel destinations (a stable is shown but never travelled to). Nothing is saved and no "
                "tower is activated, so the map fog stays as it is.");
+    static const char *const pins[] = {"Off", "On the map", "On the map and in the world"};
+    if (strcmp(g_game_version, "1.9.0")) opt_disable_next();
+    opt_choice("More light beacons", &g_settings.map_pins, pins, 3, 0,
+               "Up to 200 light beacons besides the game's five. Press D-pad Up on the game's map to place one at the cursor, "
+               "or to take away the one under it. They are kept next to your save, which isn't changed. Needs version 1.9.0 of "
+               "the game.");
     opt_toggle("More map stamps", &g_settings.more_stamps, false,
                "Up to 99,999 stamps on the map instead of 100. Those you placed stay when you turn it off. The game "
                "without Savage Wind only keeps 100 of them.");
@@ -2721,6 +2773,8 @@ static void tab_about(void) {
     }
     opt_toggle("Adaptive triggers", &g_settings.adaptive_triggers, false,
                "On a DualSense, the trigger that draws the bow gets heavier like a string. With Steam Input off for the game.");
+    opt_toggle("DualSense haptics", &g_settings.dualsense_haptics, false,
+               "On a DualSense with a USB cable, vibration uses the controller's fine haptics with the game's own frequencies. Without a cable it stays the normal rumble. With Steam Input off for the game.");
     opt_toggle("Free camera with both sticks", &g_settings.freecam_sticks, true,
                "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
                "While it's on: F8 or d-pad up changes the filter, [ and ] or d-pad left and right the hour, F7 or "
@@ -2814,7 +2868,7 @@ static bool collect_map_held(void) { return (input_buttons_now() >> BIND_DOWN) &
 // without the Korok seeds and shrines as expected, nor records that couldn't be read). Polled even then, so they are
 // read while the map is up, there when the button is held, and a failed read is tried again.
 static bool collect_map_on(CollectMapView *v, bool *ready) {
-    if (!collectibles_map_view(v)) return false;
+    if (!settings_collectibles_map() || !collectibles_map_view(v)) return false;
     CollectState s = collectibles_poll();
     *ready = s == COLLECT_READY;
     return s == COLLECT_READING || s == COLLECT_READY;
@@ -2830,7 +2884,7 @@ static bool collect_map_shown(void) {
     return true;  // (the prompt shows while the map is up)
 }
 
-static ImU32 collect_col(int r, int g, int b, float a) { return IM_COL32(r, g, b, (int)(fminf(fmaxf(a, 0), 1) * 255 + .5f)); }
+ImU32 collect_col(int r, int g, int b, float a) { return IM_COL32(r, g, b, (int)(fminf(fmaxf(a, 0), 1) * 255 + .5f)); }
 
 // A hint's centre, from the real spot: fixed per item (seeded by its flag's hash), up to 0.75 of the radius away
 static void collect_offset(uint32_t seed, float *dx, float *dz) {
@@ -2923,7 +2977,7 @@ static float collect_ground_light(const CollectGround &g, float x, float z, floa
 }
 
 // A haze: col inside a..b, fading to nothing over `feather` around it (the panel's soft dark backing)
-static void collect_haze(ImDrawList *dl, ImVec2 a, ImVec2 b, float feather, ImU32 col) {
+void collect_haze(ImDrawList *dl, ImVec2 a, ImVec2 b, float feather, ImU32 col) {
     ImVec2 uv = dl->_Data->TexUvWhitePixel;
     ImVec2 in[4] = {a, ImVec2(b.x, a.y), b, ImVec2(a.x, b.y)};
     ImVec2 out[4] = {ImVec2(a.x - feather, a.y - feather), ImVec2(b.x + feather, a.y - feather),
@@ -2941,7 +2995,8 @@ static void collect_haze(ImDrawList *dl, ImVec2 a, ImVec2 b, float feather, ImU3
 
 // The game's own font for a text when it has every letter of it (quick_hint_font.mm loads it from the player's files),
 // else the menu's
-static ImFont *collect_font(const char *text, ImFont *fallback) {
+ImFont *collect_font(const char *text, ImFont *fallback) {
+    if (!fallback) fallback = g_menu_font;
     if (!g_hint_font) return fallback;
     for (const char *p = text; *p;) {
         unsigned code;
@@ -2955,8 +3010,8 @@ static ImFont *collect_font(const char *text, ImFont *fallback) {
 
 // Text slanted as the game's italic (quick_inventory_hint_draw; slant 0: upright), with a glow: faint copies of it
 // around. Its width.
-static float collect_text(ImDrawList *dl, ImFont *font, float size, ImVec2 pos, ImU32 col, ImU32 glow, float glow_r,
-                          const char *text, float slant = .18f) {
+float collect_text(ImDrawList *dl, ImFont *font, float size, ImVec2 pos, ImU32 col, ImU32 glow, float glow_r,
+                          const char *text, float slant) {
     auto draw = [&](ImVec2 p, ImU32 c) {
         int start = dl->VtxBuffer.Size;
         dl->AddText(font, size, p, c, text);
@@ -2974,7 +3029,7 @@ static float collect_text(ImDrawList *dl, ImFont *font, float size, ImVec2 pos, 
 }
 
 // Our own icons (not the game's): a leaf for the Korok seeds, a temple front for the shrines; centre c, size s
-static void collect_leaf(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
+void collect_leaf(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
     const float ca = cosf(-.6109f), sa = sinf(-.6109f);  // (tilted 35 degrees)
     auto at = [&](float w, float t) { return ImVec2(c.x + (w * ca - t * sa) * s, c.y + (w * sa + t * ca) * s); };
     ImVec2 pts[42];
@@ -2987,7 +3042,7 @@ static void collect_leaf(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
     dl->AddLine(at(0, 1.f), at(0, 1.5f), col, fmaxf(1.5f, s / 5));
 }
 
-static void collect_temple(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
+void collect_temple(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
     float w = fmaxf(1.5f, s / 4.5f);
     dl->AddTriangleFilled(ImVec2(c.x - s, c.y - .45f * s), ImVec2(c.x, c.y - s), ImVec2(c.x + s, c.y - .45f * s), col);
     dl->AddRectFilled(ImVec2(c.x - .7f * s, c.y - .35f * s), ImVec2(c.x - .7f * s + w, c.y + .7f * s), col);
@@ -2996,7 +3051,7 @@ static void collect_temple(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
     dl->AddRectFilled(ImVec2(c.x - s, c.y + .75f * s), ImVec2(c.x + s, c.y + .75f * s + w), col);
 }
 
-static void collect_boss(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
+void collect_boss(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
     ImU32 eye = IM_COL32(4, 22, 34, (col >> IM_COL32_A_SHIFT) & 0xff);
     dl->AddCircleFilled(ImVec2(c.x, c.y - .12f * s), .82f * s, col, 20);
     dl->AddRectFilled(ImVec2(c.x - .48f * s, c.y + .25f * s), ImVec2(c.x + .48f * s, c.y + .90f * s), col, .2f * s);
@@ -3006,14 +3061,14 @@ static void collect_boss(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
     dl->AddRectFilled(ImVec2(c.x + .12f * s, c.y + .55f * s), ImVec2(c.x + .18f * s, c.y + .92f * s), eye);
 }
 
-static void collect_chest(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
+void collect_chest(ImDrawList *dl, ImVec2 c, float s, ImU32 col) {
     ImU32 gap = IM_COL32(4, 22, 34, (col >> IM_COL32_A_SHIFT) & 0xff);
     dl->AddRectFilled(ImVec2(c.x - .88f * s, c.y - .58f * s), ImVec2(c.x + .88f * s, c.y + .62f * s), col, .22f * s);
     dl->AddRectFilled(ImVec2(c.x - .88f * s, c.y - .12f * s), ImVec2(c.x + .88f * s, c.y + .02f * s), gap);
     dl->AddRectFilled(ImVec2(c.x - .18f * s, c.y - .20f * s), ImVec2(c.x + .18f * s, c.y + .22f * s), col, .05f * s);
 }
 
-static void collect_check(ImDrawList *dl, ImVec2 c, float s, ImU32 col, float w) {
+void collect_check(ImDrawList *dl, ImVec2 c, float s, ImU32 col, float w) {
     ImVec2 pts[3] = {ImVec2(c.x - s, c.y), ImVec2(c.x - .35f * s, c.y + .65f * s), ImVec2(c.x + s, c.y - .8f * s)};
     dl->AddPolyline(pts, 3, col, 0, w);
 }
@@ -3021,13 +3076,13 @@ static void collect_check(ImDrawList *dl, ImVec2 c, float s, ImU32 col, float w)
 // The tower region under the map's cursor: its name, a fading underline, and its Korok seeds and shrines found, top
 // right inside the map's canvas (over its top edge: clear of the slate's frame). A region with everything found turns
 // to a dusty blue with a check after its name.
-static void collect_panel(ImDrawList *dl, int region, const CollectCounts &c, float x, float y, float u, float alpha) {
+// shown: the kinds with a row.
+void collect_panel(ImDrawList *dl, int region, const CollectCounts &c, float x, float y, float u, float alpha, const bool shown[COLLECT_KINDS]) {
     static const char *named;  // (the menu's font is given the letters of each new name, for a name the game's lacks)
     const char *name = collectibles_region_name(region);
     if (!name) return;
     if (name != named) ui_register_glyphs(name), named = name;
-    bool show_k = g_settings.collectibles_map_koroks, show_s = g_settings.collectibles_map_shrines,
-         show_b = g_settings.collectibles_map_bosses, show_c = g_settings.collectibles_map_chests;
+    bool show_k = shown[COLLECT_KOROK], show_s = shown[COLLECT_SHRINE], show_b = shown[COLLECT_BOSS], show_c = shown[COLLECT_CHEST];
     if (!show_k && !show_s && !show_b && !show_c) return;
     int rows = show_k + show_s + show_b + show_c;
     // (a kind the game files or the records don't have as expected, with a mod: no count, and never done)
@@ -3089,45 +3144,55 @@ static void collect_panel(ImDrawList *dl, int region, const CollectCounts &c, fl
 // The hints' prompt on the map's prompt bar, left of its first prompt and in its look (upright cyan text with a glow,
 // then the button): "Hints" and the game's own D-pad Down icon, which nvn/glyphs.c redraws for the player's binding and
 // device as it does the bar's own icons. Without the game's icons: the bound key or button by name, in a badge.
-static void collect_prompt(ImDrawList *dl, const CollectMapView &v, float cx, float cy, float s, float u) {
-    if (v.bar[2] < v.bar[0]) return;
-    const char *label = tr("Hints");
+// `right`: how much further left to put it (a second prompt). The room it took.
+float collect_prompt(ImDrawList *dl, const CollectMapView &v, float cx, float cy, float s, float u, const char *label,
+                            int bind, const char *icon, float right, const char *key, bool lit, ImVec4 *box) {
+    if (v.bar[2] < v.bar[0]) return 0;
     ImFont *font = collect_font(label, g_menu_font);
     float fs = 38 * u, y = cy - (v.bar[1] + v.bar[3]) * .5f * s, tw = font->CalcTextSizeA(fs, FLT_MAX, 0, label).x;
-    ImU32 cyan = IM_COL32(45, 192, 255, 255);
+    ImU32 cyan = lit ? IM_COL32(190, 238, 255, 255) : IM_COL32(45, 192, 255, 255);
+    const bool icons = g_hint_buttons && !key;
     char name[64] = "";
     float iw = 36 * u;
-    if (!g_hint_buttons) {
+    if (!icons) {
         bool keyboard = glyphs_icons() == ICONS_KEYBOARD;
-        snprintf(name, sizeof name, "%s", keyboard ? tr(bind_key_label(g_bind_key[BIND_DOWN]))
-                                                   : tr(bind_pad_label(g_bind_pad[BIND_DOWN], glyphs_pad_family())));
+        snprintf(name, sizeof name, "%s", key ? key : keyboard ? tr(bind_key_label(g_bind_key[bind]))
+                                                   : tr(bind_pad_label(g_bind_pad[bind], glyphs_pad_family())));
         iw = fmaxf(iw, g_menu_font->CalcTextSizeA(fs * .7f, FLT_MAX, 0, name).x + 16 * u);
     }
     // where the leftmost prompt's label starts: its picture's right edge less the padding, its button and the gap before
     // it (10, 21.5 and 7 units), and the label's width (the game's font at our size measures as the bar draws it)
     float lw = v.bar_text[0] ? collect_font(v.bar_text, g_menu_font)->CalcTextSizeA(fs, FLT_MAX, 0, v.bar_text).x : 40 * s;
-    float x = cx + (v.bar[2] - 10 - 21.5f - 7) * s - lw - 94 * u - (tw + 19 * u + iw);
+    float x = cx + (v.bar[2] - 10 - 21.5f - 7) * s - lw - 94 * u - (tw + 19 * u + iw) - right;
+    // no room left on the bar (long words, many prompts): a line above it, right of the map's clock and temperature
+    if (x < cx - 632 * s) x = cx - 460 * s, y -= 31 * s;
     collect_text(dl, font, fs, ImVec2(x, y - fs * .5f - 2 * u), cyan, IM_COL32(45, 192, 255, 14), 5 * u, label, 0);
     float ix = x + tw + 19 * u;
-    if (g_hint_buttons) {
-        dl->AddText(g_hint_buttons, 64 * u, ImVec2(ix - 7 * u, y - 32 * u), cyan, "\xee\x81\xa1");  // (U+E061: D-pad Down)
+    if (box) *box = ImVec4(x - 10 * u, y - 26 * u, ix + iw + 10 * u, y + 26 * u);
+    if (icons) {
+        dl->AddText(g_hint_buttons, 64 * u, ImVec2(ix - 7 * u, y - 32 * u), cyan, icon);
     } else {
         dl->AddRectFilled(ImVec2(ix, y - 18 * u), ImVec2(ix + iw, y + 18 * u), cyan, 6 * u);
         ImVec2 ts = g_menu_font->CalcTextSizeA(fs * .7f, FLT_MAX, 0, name);
         dl->AddText(g_menu_font, fs * .7f, ImVec2(ix + (iw - ts.x) * .5f, y - ts.y * .5f), IM_COL32(4, 22, 34, 255), name);
     }
+    return tw + 19 * u + iw + 34 * u;
 }
 
 static void collect_map_draw(ImGuiIO &io) {
     CollectMapView v;
     bool ready;
     if (!collect_map_on(&v, &ready)) return;
+    if (g_settings.map_atlas) {  // (it takes the hints' button)
+        map_atlas_draw(io, v, ready);
+        return;
+    }
     float dt = fminf(fmaxf(io.DeltaTime, 0), 1 / 30.f);
     g_collect_alpha = fminf(fmaxf(g_collect_alpha + (ready && collect_map_held() ? dt : -dt) / COLLECT_FADE_S, 0), 1);
     float s = fminf(io.DisplaySize.x / 1280.f, io.DisplaySize.y / (720.f + 2 * output_ui_extra_y())), u = s * .5f;
     float cx = io.DisplaySize.x * .5f, cy = io.DisplaySize.y * .5f, k0 = v.scale[0] * v.zoom, k1 = v.scale[1] * v.zoom;
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
-    collect_prompt(dl, v, cx, cy, s, u);
+    collect_prompt(dl, v, cx, cy, s, u, tr("Hints"), BIND_DOWN, "\xee\x81\xa1", 0);  // (U+E061: D-pad Down)
     if (g_collect_alpha <= 0) return;
     float a = g_collect_alpha * g_collect_alpha * (3 - 2 * g_collect_alpha);  // (eased)
     enum { MAX_HINTS = 2400 };  // (900 Koroks, 120 shrines, 84 mini-bosses, 1168 chests)
@@ -3200,8 +3265,109 @@ static void collect_map_draw(ImGuiIO &io) {
     dl->PopClipRect();
     int region = collectibles_region_at(v.cursor[0], v.cursor[1]);
     CollectCounts c;
-    if (region >= 0 && collectibles_counts(region, &c) && c.tower)
-        collect_panel(dl, region, c, cx + 420 * u, lo.y + 10 * u, u, a);
+    if (region >= 0 && collectibles_counts(region, &c) && c.tower) {
+        const bool shown[COLLECT_KINDS] = {g_settings.collectibles_map_koroks, g_settings.collectibles_map_shrines,
+                                           g_settings.collectibles_map_bosses, g_settings.collectibles_map_chests};
+        collect_panel(dl, region, c, cx + 420 * u, lo.y + 10 * u, u, a, shown);
+    }
+}
+
+// ------------------------------------------------------------------ More light beacons (runtime/map_pins.c, #1729)
+static const int k_pin_colour[MAP_PIN_COLOURS][3] = {{255, 92, 92}, {90, 170, 255}, {255, 214, 70}, {110, 230, 120}, {225, 120, 255}, {255, 160, 60}};
+#ifdef SW_METAL
+static bool vk_world_view_proj(double *) { return false; }
+#else
+extern "C" bool vk_world_view_proj(double vp[16]);  // (runtime/nvn/vulkan/exec.c)
+#endif
+
+static bool pins_in_world(void) {
+    return g_settings.map_pins == 2 && !framepace_map_ui() && !framepace_menu_ui() && !framepace_quick_ui() &&
+           !framepace_title_ui() && !framepace_loading_ui() && !framepace_in_event() && map_pins(NULL) > 0;
+}
+static bool pins_draw_wanted(void) {
+    CollectMapView v;
+    return g_settings.map_pins && (pins_in_world() || collectibles_map_view(&v));
+}
+
+// A pin on the map: a drop with its point on the place, its colour, a white ring and a dark edge
+static void pin_draw(ImDrawList *dl, ImVec2 p, float r, const int c[3]) {
+    ImVec2 o(p.x, p.y - r * 2.1f);
+    ImU32 dark = IM_COL32(8, 20, 30, 230), col = IM_COL32(c[0], c[1], c[2], 255);
+    dl->AddTriangleFilled(ImVec2(o.x - r * 1.05f, o.y + r * .75f), ImVec2(o.x + r * 1.05f, o.y + r * .75f), ImVec2(p.x, p.y + r * .25f), dark);
+    dl->AddCircleFilled(o, r * 1.3f, dark, 24);
+    dl->AddTriangleFilled(ImVec2(o.x - r * .8f, o.y + r * .62f), ImVec2(o.x + r * .8f, o.y + r * .62f), p, col);
+    dl->AddCircleFilled(o, r, col, 24);
+    dl->AddCircleFilled(o, r * .42f, IM_COL32(255, 255, 255, 235), 16);
+}
+
+static void pins_map(ImDrawList *dl, ImGuiIO &io, const CollectMapView &v) {
+    static bool held = true;  // (a button already down as the map opens doesn't place one)
+    static uint64_t seen;
+    bool down = (input_buttons_now() >> BIND_UP) & 1;
+    if (SDL_GetTicks() - seen > 250) held = true;
+    seen = SDL_GetTicks();
+    float s = fminf(io.DisplaySize.x / 1280.f, io.DisplaySize.y / (720.f + 2 * output_ui_extra_y())), u = s * .5f;
+    float cx = io.DisplaySize.x * .5f, cy = io.DisplaySize.y * .5f, k0 = v.scale[0] * v.zoom, k1 = v.scale[1] * v.zoom;
+    int under = map_pins_near(v.cursor[0], v.cursor[1], 14 / k0);
+    const bool atlas = map_atlas_open();  // (the interactive map's strip has the button)
+    if (down && !held && !atlas) {
+        if (under >= 0) map_pins_remove(under);
+        else if (fabsf(v.cursor[0]) < 6000 && fabsf(v.cursor[1]) < 5000) map_pins_add(v.cursor[0], v.cursor[1]);
+        under = map_pins_near(v.cursor[0], v.cursor[1], 14 / k0);
+    }
+    held = down;
+    const char *hints = tr("Hints");
+    float right = g_settings.map_atlas ? map_atlas_prompt_room() : settings_collectibles_map() ? collect_font(hints, g_menu_font)->CalcTextSizeA(38 * u, FLT_MAX, 0, hints).x + 110 * u : 0;
+    if (!atlas) collect_prompt(dl, v, cx, cy, s, u, tr(under >= 0 ? "Remove beacon" : "Beacon"), BIND_UP, "\xee\x81\xa0", right);  // (U+E060: D-pad Up)
+    dl->PushClipRect(ImVec2(cx - v.half[0] * s, cy - v.half[1] * s), ImVec2(cx + v.half[0] * s, cy + v.half[1] * s), true);
+    const MapPin *p;
+    for (int i = 0, n = map_pins(&p); i < n; i++)
+        pin_draw(dl, ImVec2(cx + (p[i].x * k0 + v.translate[0]) * s, cy - (-p[i].z * k1 + v.translate[1]) * s), (i == under ? 13 : 10) * u,
+                 k_pin_colour[p[i].colour]);
+    dl->PopClipRect();
+}
+
+// The world: a column of light over each place. Its height on the ground isn't known (the map has none), so the column
+// goes from below Link's height to far above it and fades out at both ends; it is drawn over what is in front of it.
+static void pins_world(ImDrawList *dl, ImGuiIO &io) {
+    double vp[16];
+    float link[3];
+    if (!vk_world_view_proj(vp) || !control_tp_link_pos(link)) return;
+    float w = io.DisplaySize.x, h = io.DisplaySize.y;
+    auto at = [&](double x, double y, double z, ImVec2 *o) {
+        double c[4];
+        for (int r = 0; r < 4; r++) c[r] = vp[r * 4] * x + vp[r * 4 + 1] * y + vp[r * 4 + 2] * z + vp[r * 4 + 3];
+        if (c[3] < 1) return false;
+        *o = ImVec2((float)(c[0] / c[3] * (g_settings.mirrored_world ? -.5 : .5) + .5) * w, (float)(.5 - c[1] / c[3] * .5) * h);
+        return true;
+    };
+    const MapPin *p;
+    for (int i = 0, n = map_pins(&p); i < n; i++) {
+        float dx = p[i].x - link[0], dz = p[i].z - link[2], d = sqrtf(dx * dx + dz * dz), near = fminf(fmaxf((d - 12) / 20, 0), 1);
+        if (near <= 0) continue;
+        const float up[4] = {-25, 15, 120 + d * .15f, 260 + d * .45f}, a[4] = {0, .8f, .55f, 0};
+        ImVec2 q[4];
+        bool ok = true;
+        for (int k = 0; k < 4 && ok; k++) ok = at(p[i].x, link[1] + up[k], p[i].z, &q[k]);
+        if (!ok || q[1].x < -40 || q[1].x > w + 40) continue;
+        const int *c = k_pin_colour[p[i].colour];
+        float half = fmaxf(h / 1080 * 2.5f, h / d * .9f);
+        for (int pass = 0; pass < 2; pass++) {  // (a wide faint one, then the bright middle)
+            float hw = pass ? half * .45f : half * 1.6f, m = near * (pass ? 1 : .35f);
+            for (int k = 0; k < 3; k++) {
+                ImU32 lo = pass ? collect_col((c[0] + 255) / 2, (c[1] + 255) / 2, (c[2] + 255) / 2, a[k] * m) : collect_col(c[0], c[1], c[2], a[k] * m);
+                ImU32 hi = pass ? collect_col((c[0] + 255) / 2, (c[1] + 255) / 2, (c[2] + 255) / 2, a[k + 1] * m) : collect_col(c[0], c[1], c[2], a[k + 1] * m);
+                dl->AddRectFilledMultiColor(ImVec2(q[k + 1].x - hw, q[k + 1].y), ImVec2(q[k + 1].x + hw, q[k].y), hi, hi, lo, lo);
+            }
+        }
+    }
+}
+
+static void pins_draw(ImGuiIO &io) {
+    CollectMapView v;
+    if (!g_settings.map_pins) return;
+    if (collectibles_map_view(&v)) pins_map(ImGui::GetBackgroundDrawList(), io, v);
+    else if (pins_in_world()) pins_world(ImGui::GetBackgroundDrawList(), io);
 }
 
 // ------------------------------------------------------------------ photo mode (hle/freecam.c, hle/photo.c)
@@ -4038,7 +4204,7 @@ static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bo
     if (gyro_show) *gyro_show = gyro_on;
     return g_open.load() || g_kbd.load() == 1 || g_sizes.load() || console_is_open() || gyro_on || hover ||
            g_settings.perf_overlay != PERF_OFF || g_settings.show_health || inventory_durability_prompt() || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
-           collect_map_shown() || ach_ui_active() || bench_hud_visible() || tilinkbeats_draws() || SDL_GetTicks() < g_notice_until.load();
+           collect_map_shown() || pins_draw_wanted() || ach_ui_active() || bench_hud_visible() || tilinkbeats_draws() || SDL_GetTicks() < g_notice_until.load();
 }
 
 bool menu_render_needed(void) { return menu_draws(); }
@@ -4137,7 +4303,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     notice_draw(io, scale);
     if (act_log_enabled()) act_overlay_draw(io, scale);
     if (!open && !kbd && !sizes && !con && (inventory_durability_prompt() || quick_inventory_sort_hint() || quick_drop_hint_state())) quick_inventory_hint_draw(io);
-    if (!open && !kbd && !sizes && !con) collect_map_draw(io);
+    if (!open && !kbd && !sizes && !con) collect_map_draw(io), pins_draw(io);
     if (!open && !kbd && !sizes && !con) photo_overlay_draw(io, scale);
     gyro_scene_draw(io, gyro_scene, gyro_scene_show && !open && !kbd && !sizes && !con && !input_tilt_active());
 

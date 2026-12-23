@@ -221,8 +221,13 @@ const int k_drawdist_order[] = {DRAWDIST_POTATO, DRAWDIST_ORIGINAL, DRAWDIST_MED
 constexpr int k_haze[] = HAZE_CHOICES;
 // Accessibility > Weapon wear: percent of the game's wear, a name and the factor shown beside it
 constexpr int k_wear[] = {0, 12, 17, 20, 25, 33, 50, 100, 150, 200, 250, 300};
-// Video > Colour > CRT screen (settings.h CRT_*)
-const char *const k_crt[] = {"Off", "Flat", "Curved"};
+// Video > Colour > Screen filter (settings.h FILTER_*)
+const char *const k_outline[OUTLINE_COLOURS] = {"Off", "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Pink", "White"};
+const char *const k_filter_hud[] = {"Automatic", "On", "Off"};
+const char *const k_filter[FILTER_COUNT] = {
+    "Off", "CRT television", "Scanlines", "Composite video", "Old tape", "Black and white TV",
+    "LCD grid", "Dot matrix", "Four greens", "Four greys", "Early colour screen", "Mosaic", "216 colours", "Smooth pixels",
+    "3D glasses, red and cyan"};
 // Accessibility > Colour vision (runtime/colour_vision.h): the type (settings.h COLOUR_VISION_*) and its strength, %
 const char *const k_cvd_name[COLOUR_VISION_COUNT] = {"Off", "Protanopia", "Deuteranopia", "Tritanopia"};
 const char *const k_cvd_desc[COLOUR_VISION_COUNT] = {
@@ -386,14 +391,14 @@ const char *slot_key_text(int slot) {
         int h = act_effective(BIND_DEV_KEY, slot - BIND_ACTION, NULL);
         return h == ACT_NONE ? tr("Unbound") : tr(bind_key_label(h));
     }
-    return tr(bind_key_label(g_bind_key[slot]));
+    return tr(bind_key_label(bind_host(BIND_DEV_KEY, slot, false)));
 }
 const char *slot_pad_text(int slot) {
     if (bind_slot_is_action(slot)) {
         int h = act_effective(BIND_DEV_PAD, slot - BIND_ACTION, NULL);
         return h == ACT_NONE ? tr("Unbound") : tr(bind_pad_label(h, bind_label_family()));
     }
-    return tr(bind_pad_label(g_bind_pad[slot], bind_label_family()));
+    return tr(bind_pad_label(bind_host(BIND_DEV_PAD, slot, false), bind_label_family()));
 }
 bool slot_has_pad(int slot) { return bind_slot_is_action(slot) || bind_pad_slot(slot); }
 
@@ -1368,11 +1373,38 @@ void build_items(void) {
                        },
                        [](const Item &) { return (g_settings.color_lut_strength + 5) / 10; },
                        [](const Item &, int x) { g_settings.color_lut_strength = x * 10; }, 10));
-    v.push_back(choice(P_COLOUR, "CRT screen",
-                       "The whole picture as on an old television, with scanlines and coloured stripes. Curved adds the bulging glass.",
-                       [](const Item &) { return N(k_crt); }, [](const Item &, int x) { return tr(k_crt[x]); },
-                       [](const Item &) { return g_settings.crt_screen; },
-                       [](const Item &, int x) { g_settings.crt_screen = x; }, 0));
+    v.push_back(choice(P_COLOUR, "Screen filter",
+                       "Shows the picture as other kinds of screens do: old televisions, handhelds, pixels or 3D glasses.",
+                       [](const Item &) { return N(k_filter); }, [](const Item &, int x) { return tr(k_filter[x]); },
+                       [](const Item &) { return g_settings.screen_filter; },
+                       [](const Item &, int x) { g_settings.screen_filter = x; }, 0));
+    auto tens = [](const Item &, int x) {
+        static std::string str;
+        str = pct(x * 10);
+        return str.c_str();
+    };
+    v.push_back(choice(P_COLOUR, "Filter strength", "How much of the screen filter is used. With 3D glasses, how deep the picture is.",
+                       [](const Item &) { return 11; }, tens,
+                       [](const Item &) { return (g_settings.screen_filter_strength + 5) / 10; },
+                       [](const Item &, int x) { g_settings.screen_filter_strength = x * 10; }, 10));
+    v.push_back(choice(P_COLOUR, "Pixel size", "How big the pixels of the handheld and pixel filters are.",
+                       [](const Item &) { return 23; },
+                       [](const Item &, int x) {
+                           static std::string str;
+                           str = std::to_string(x + 2);
+                           return str.c_str();
+                       },
+                       [](const Item &) { return g_settings.screen_filter_size - 2; },
+                       [](const Item &, int x) { g_settings.screen_filter_size = x + 2; }, 3));
+    v.push_back(choice(P_COLOUR, "Screen curve", "How much the glass of the television filters bulges. 0%: flat.",
+                       [](const Item &) { return 11; }, tens,
+                       [](const Item &) { return (g_settings.screen_filter_curve + 5) / 10; },
+                       [](const Item &, int x) { g_settings.screen_filter_curve = x * 10; }, 0));
+    v.push_back(choice(P_COLOUR, "Filter the HUD too",
+                       "The screen filter also changes the HUD and the menus. Automatic: only the television filters do, because the others make small text hard to read. 3D glasses always leave them flat.",
+                       [](const Item &) { return N(k_filter_hud); }, [](const Item &, int x) { return tr(k_filter_hud[x]); },
+                       [](const Item &) { return g_settings.screen_filter_hud; },
+                       [](const Item &, int x) { g_settings.screen_filter_hud = x; }, 0));
 #endif
 
     // Gameplay
@@ -1450,6 +1482,9 @@ void build_items(void) {
                        "Camera Rune. The save file's own album image stays unchanged.",
                        [](const Item &) { return (int)g_settings.album_hq_export; },
                        [](const Item &, int x) { g_settings.album_hq_export = x != 0; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Default compendium pictures", "The Hyrule Compendium shows the game's own pictures instead of the ones you took. Yours stay in your save and come back when you turn this off.",
+                       [](const Item &) { return (int)g_settings.compendium_default_pictures; },
+                       [](const Item &, int x) { g_settings.compendium_default_pictures = x; }, 0));
     v.push_back(toggle(P_GAMEPLAY, "Achievements",
                        "Track achievements as you play, show unlock pop-ups, and grant their item rewards.",
                        [](const Item &) { return (int)g_settings.achievements; },
@@ -1629,6 +1664,10 @@ void build_items(void) {
                        "On a DualSense, the trigger that draws the bow gets heavier like a string. With Steam Input off for the game.",
                        [](const Item &) { return (int)g_settings.adaptive_triggers; },
                        [](const Item &, int x) { g_settings.adaptive_triggers = x; }, 0));
+    v.push_back(toggle(P_CONTROLS, "DualSense haptics",
+                       "On a DualSense with a USB cable, vibration uses the controller's fine haptics with the game's own frequencies. Without a cable it stays the normal rumble. With Steam Input off for the game.",
+                       [](const Item &) { return (int)g_settings.dualsense_haptics; },
+                       [](const Item &, int x) { g_settings.dualsense_haptics = x; }, 0));
     v.push_back(toggle(P_CONTROLS, "Free camera with both sticks",
                        "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
                        "While it's on: F8 or d-pad up changes the filter, [ and ] or d-pad left and right the hour, F7 or "
@@ -1869,7 +1908,8 @@ void build_items(void) {
         if (!act_hidden(id) && act_name(id)) bind(BIND_ACTION + id, act_name(id));
     // the game's menus: what the Switch buttons do outside the actions, listed by function (never by button name)
     for (int sl : {BIND_PLUS, BIND_MINUS, BIND_UP, BIND_LEFT, BIND_RIGHT, BIND_DOWN, BIND_A, BIND_B, BIND_X, BIND_Y,
-                   BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_MENU_SUBTAB_PREV, BIND_MENU_SUBTAB_NEXT, BIND_DURABILITY})
+                   BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_MENU_SUBTAB_PREV, BIND_MENU_SUBTAB_NEXT, BIND_DURABILITY,
+                   BIND_MAP_PLACES})
         bind(sl, bind_input_name(sl));
     // Esc and F2 are hard-wired (the game can always be paused, the cursor freed): shown greyed, never rebound
     v.push_back(button(P_BINDS, "Pause menu / back", "Fixed: this key always works.", "", A_FIXED, 0));
@@ -1983,12 +2023,34 @@ void build_items(void) {
     v.push_back(toggle(P_ACCESS, "Link health on screen", "Shows Link's exact numeric health (quarter-hearts) on screen during play.",
                        [](const Item &) { return (int)g_settings.show_health; },
                        [](const Item &, int x) { g_settings.show_health = x; }, 0));
+#ifndef SW_METAL
+    v.push_back(choice(P_ACCESS, "Enemy outlines", "Draws a line of this colour around every enemy you can see.",
+                       [](const Item &) { return N(k_outline); }, [](const Item &, int x) { return tr(k_outline[x]); },
+                       [](const Item &) { return g_settings.outline_enemies; },
+                       [](const Item &, int x) { g_settings.outline_enemies = x; }, 0));
+    v.push_back(choice(P_ACCESS, "Item outlines", "Draws a line of this colour around the things you can pick up: materials, food, insects and what enemies drop. Weapons on the ground have none.",
+                       [](const Item &) { return N(k_outline); }, [](const Item &, int x) { return tr(k_outline[x]); },
+                       [](const Item &) { return g_settings.outline_items; },
+                       [](const Item &, int x) { g_settings.outline_items = x; }, 0));
+    v.push_back(choice(P_ACCESS, "Outline thickness", "How thick the outlines of enemies and items are.",
+                       [](const Item &) { return 8; },
+                       [](const Item &, int x) {
+                           static std::string str;
+                           str = std::to_string(x + 1);
+                           return str.c_str();
+                       },
+                       [](const Item &) { return g_settings.outline_width - 1; },
+                       [](const Item &, int x) { g_settings.outline_width = x + 1; }, 2));
+#endif
     v.push_back(toggle(P_ACCESS, "Early Sensor+", "Unlocks Sensor+ as soon as Link has the Sheikah Sensor, so Korok Sensor can find Koroks from the start.",
                        [](const Item &) { return (int)g_settings.sensor_plus_early; },
                        [](const Item &, int x) { g_settings.sensor_plus_early = x; }, 0));
     v.push_back(toggle(P_ACCESS, "Korok Sensor", "Adds undiscovered Koroks as a Sensor+ target.",
                        [](const Item &) { return (int)g_settings.korok_sensor; },
                        [](const Item &, int x) { g_settings.korok_sensor = x; }, 0));
+    v.push_back(toggle(P_ACCESS, "Shrines with any sensor target", "While the Sheikah Sensor looks for something from the Compendium or for Koroks, it also reacts to shrines you haven't found. It points to the nearest one.",
+                       [](const Item &) { return (int)g_settings.sensor_shrines_too; },
+                       [](const Item &, int x) { g_settings.sensor_shrines_too = x; }, 0));
     v.push_back(toggle(P_ACCESS, "No fall damage", "Link takes no damage from falling.",
                        [](const Item &) { return (int)g_settings.no_fall_damage; },
                        [](const Item &, int x) { g_settings.no_fall_damage = x; }, 0));
@@ -2693,7 +2755,8 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Skip fast trav
                                             "Rain intensity", "Champion staged recharge", "Quick inventory sorting",
                                             "Quick inventory dropping", "Quick replacement from chests",
                                             "Quick replacement from ground", "Equip Set", "Show Equipment Durability",
-                                            "Show the map completion rate", "Discord Rich Presence", "Save high-res Camera photos", "Achievements", "Achievement rewards", "Autosave after an achievement",
+                                            "Show the map completion rate", "Discord Rich Presence", "Save high-res Camera photos",
+                                            "Default compendium pictures", "Achievements", "Achievement rewards", "Autosave after an achievement",
                                             "Report to RecompLauncher", "Pause achievements when cheats are used",
                                             "Achievement popup style", "Achievement progress popups",
                                             "Manual achievement reward claim"};
@@ -2713,7 +2776,8 @@ static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "N
                                            "One-hit kill", "Damage dealt", "No enemy health regeneration", "Weapon wear",
                                            "Infinite arrows", "Cooking great success", "Game speed",
                                            "Perfect dodge window", "No bullet time", "Perfect guard window", "Early Sensor+",
-                                           "Korok Sensor"};
+                                           "Korok Sensor", "Shrines with any sensor target", "Enemy outlines",
+                                           "Item outlines", "Outline thickness"};
 
 static void f1_item_row(const Item &it) {
     const char *desc = it.desc_fn ? it.desc_fn(it) : it.desc;

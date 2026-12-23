@@ -23,6 +23,7 @@ bool game_opt_live(int id) { (void)id; return false; }
 Settings g_settings;
 int16_t g_bind_key[BIND_KEY_COUNT], g_bind_pad[BIND_KEY_COUNT];
 int16_t g_bind_key2[BIND_KEY_COUNT], g_bind_pad2[BIND_KEY_COUNT];  // (second bindings: none, as bindings.c act_init)
+int bind_host(int dev, int slot, bool alt) { (void)dev; (void)slot; (void)alt; abort(); }
 __attribute__((constructor)) static void no_second_bindings(void) {
     for (int i = 0; i < BIND_KEY_COUNT; i++) g_bind_pad2[i] = -1;
 }
@@ -108,6 +109,7 @@ bool framepace_menu_ui(void) { return game_menu; }
 bool framepace_quick_ui(void) { return quick_menu; }
 bool framepace_map_ui(void) { return game_map; }
 bool framepace_in_event(void) { return false; }
+bool ui_scope_up(void) { return false; }
 bool framepace_dialogue_ui(void) { return false; }
 bool game_options_hold_a(void) { return false; }  // (runtime/ui/game_options.mm: the Achievements page)
 

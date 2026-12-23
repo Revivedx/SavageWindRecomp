@@ -408,7 +408,7 @@ int main(int argc, char **argv) {
            c.files, (unsigned long long)c.bytes);
     if (r == NUP_OK && to) {
         mkdir(to, 0755);
-        r = nup_extract(n, to, NULL, show, found, sizeof found);
+        r = nup_extract(n, to, NULL, &(NupRun){.progress = show}, NULL, found, sizeof found);
         printf("extracted: %d %s\n", r, found);
     }
     if (r == NUP_OK && read_dir && !real(n, read_dir, every)) r = NUP_DAMAGED;

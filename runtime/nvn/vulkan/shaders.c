@@ -1242,6 +1242,8 @@ static const char taa_resolve[] =
         "  imageStore(out_i, p, vec4(col, c4.a));\n"
         "}\n";
 
+#include "nvn/vulkan/screen_filter.h"
+
 static const char *builtin_src(const char *name, int *stage) {
     if (!strcmp(name, "present.vert")) {
         *stage = STAGE_VERTEX;
@@ -1285,61 +1287,10 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4(lin ? m : enc(min(m, vec3(1.0))), 1.0);\n"
                "}\n";
     }
-    // Video > CRT screen (exec.c vk_present_draw): the picture as a television with an aperture grille would show it.
-    // Written for this project. r0..r2 as in present_cvd.frag (the identity when Colour vision is off); crop: the
-    // present's, to work in 0..1 of the picture; scr: the picture's size in window pixels, z = 1: curved glass.
-    //   - the glass: the picture bulges, so its corners fall outside; they are rounded and get a little darker;
-    //   - scanlines, three window pixels each at least, whose beam is wider and evener the brighter it is, so white stays
-    //     white and dark parts show the gaps. The picture is read 40 % towards the middle of its line: small text would
-    //     be lost at the full 100 %;
-    //   - the grille: red, green and blue stripes a window pixel wide each (more on a 4K screen), straight ones, which a
-    //     curved picture can't make patterns with;
-    //   - some light spread around every point.
-    if (!strcmp(name, "present_crt.frag")) {
+    // Video > Colour > Screen filter (exec.c screen_filter)
+    if (!strcmp(name, "screen_filter.frag") || !strcmp(name, "screen_cells.frag")) {
         *stage = STAGE_FRAGMENT;
-        return "#version 450\n"
-               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
-               "layout(push_constant) uniform P { layout(offset = 32) vec4 r0; vec4 r1; vec4 r2; vec4 crop; vec4 scr; } pc;\n"
-               "layout(location = 0) in vec2 uv;\n"
-               "layout(location = 0) out vec4 o;\n"
-               "vec3 enc(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }\n"
-               "vec3 dec(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }\n"
-               "bool lin = pc.r0.w > 0.5;\n"
-               "vec3 pic(vec2 p) {\n"
-               "  p = clamp(p, vec2(0.0), vec2(1.0));\n"
-               "  vec3 c = textureLod(t, pc.crop.xy + p * pc.crop.zw, 0.0).rgb;\n"
-               "  return lin ? max(c, vec3(0.0)) : dec(clamp(c, 0.0, 1.0));\n"
-               "}\n"
-               "void main() {\n"
-               "  vec2 p = (uv - pc.crop.xy) / pc.crop.zw, px = 1.0 / pc.scr.xy;\n"
-               "  float glass = 1.0;\n"
-               "  if (pc.scr.z > 0.5) {\n"
-               "    vec2 c = p * 2.0 - 1.0;\n"
-               "    c *= 1.0 + vec2(0.028, 0.045) * c.yx * c.yx;\n"
-               "    p = c * 0.5 + 0.5;\n"
-               "    vec2 q = (abs(c) - 1.0) * 0.5 * pc.scr.xy + 0.03 * pc.scr.y;\n"
-               "    float edge = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - 0.03 * pc.scr.y;\n"
-               "    glass = clamp(0.5 - edge, 0.0, 1.0) * (1.0 - 0.10 * dot(c * c, c * c));\n"
-               "  }\n"
-               "  float lines = floor(min(pc.scr.y / 3.0, 540.0));\n"
-               "  float y = p.y * lines, d = abs(fract(y) - 0.5);\n"
-               "  vec2 s = vec2(p.x, mix(p.y, (floor(y) + 0.5) / lines, 0.4));\n"
-               "  vec3 c = pic(s) * 0.6 + (pic(s - vec2(px.x, 0.0)) + pic(s + vec2(px.x, 0.0))) * 0.2;\n"
-               "  vec3 glow = vec3(0.0);\n"
-               "  for (int i = 0; i < 8; i++) {\n"
-               "    float a = float(i) * 0.785398 + 0.39;\n"
-               "    glow += pic(p + vec2(cos(a), sin(a)) * (i % 2 == 0 ? 0.004 : 0.009) * vec2(pc.scr.y / pc.scr.x, 1.0));\n"
-               "  }\n"
-               "  c = mix(c, glow / 8.0, 0.10);\n"
-               "  vec3 w = mix(vec3(0.30), vec3(0.62), sqrt(min(c, vec3(1.0))));\n"
-               "  vec3 beam = exp(-(d * d) / (w * w)) * mix(vec3(1.62), vec3(1.16), sqrt(min(c, vec3(1.0))));\n"
-               "  int cell = max(1, int(pc.scr.y / 1440.0 + 0.4)), k = (int(gl_FragCoord.x) / cell) % 3;\n"
-               "  vec3 grille = vec3(0.80);\n"
-               "  grille[k] = 1.40;\n"
-               "  c *= beam * grille;\n"
-               "  c = max(vec3(dot(pc.r0.xyz, c), dot(pc.r1.xyz, c), dot(pc.r2.xyz, c)), vec3(0.0)) * glass;\n"
-               "  o = vec4(lin ? c : enc(min(c, vec3(1.0))), 1.0);\n"
-               "}\n";
+        return name[7] == 'c' ? k_screen_cells : k_screen_filter;
     }
     // ---- post passes before the present (Video tab "Anti-aliasing" / "Upscaler"): exec.c vk_present_draw.
     // Each draws a fullscreen triangle into an image the size of its output; push constants: two vec4.
@@ -1804,6 +1755,38 @@ static const char *builtin_src(const char *name, int *stage) {
     }
     // 3D-scene spatial debanding (Video > Advanced > Debanding; exec.c scene_post): smooths quantized sky/fog bands in
     // sRGB space where neighbor differences stay under pc.p.w, plus a subtle triangular-PDF dither, preserving HDR and alpha.
+    // Accessibility > Outlines (exec.c outline_pass): s the scene depth's stencil, where two bits say what is there (1 an
+    // enemy, 2 an item). A pixel with neither and one of them within the line's width takes its colour.
+    if (!strcmp(name, "outline.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(set = 0, binding = 1) uniform usampler2D s;\n"
+               "layout(push_constant) uniform P { vec4 size; vec4 q; vec4 col[2]; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "uint kind(vec2 px) {\n"
+               "  vec2 uv = px / pc.size.xy;\n"
+               "  if (pc.q.z > 0.5) uv.x = 1.0 - uv.x;\n"
+               "  ivec2 n = ivec2(pc.size.zw), p = clamp(ivec2(floor(uv * pc.size.zw)), ivec2(0), n - 1);\n"
+               "  return (texelFetch(s, p, 0).r >> uint(pc.q.y)) & 3u;\n"
+               "}\n"
+               "void main() {\n"
+               "  o = texture(t, gl_FragCoord.xy / pc.size.xy);\n"
+               "  if (kind(gl_FragCoord.xy) != 0u) return;\n"
+               "  vec2 cov = vec2(0.0);\n"
+               "  for (int i = 0; i < 16; i++) {\n"
+               "    float a = 6.2831853 * float(i) / 16.0;\n"
+               "    vec2 d = vec2(cos(a), sin(a));\n"
+               "    for (int r = 0; r < 3; r++) {  // (the outermost ring, half a pixel further, softens the edge)\n"
+               "      uint k = kind(gl_FragCoord.xy + d * (r == 0 ? 0.5 * pc.q.x : pc.q.x + (r == 1 ? -0.5 : 0.5)));\n"
+               "      if (k == 1u || k == 2u) cov[k - 1u] = max(cov[k - 1u], r == 2 ? 0.5 : 1.0);\n"
+               "    }\n"
+               "  }\n"
+               "  cov *= vec2(pc.col[0].a, pc.col[1].a);\n"
+               "  int w = cov.x >= cov.y ? 0 : 1;\n"
+               "  o.rgb = mix(o.rgb, pc.col[w].rgb, 0.95 * cov[w]);\n"
+               "}\n";
+    }
     if (!strcmp(name, "deband.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"

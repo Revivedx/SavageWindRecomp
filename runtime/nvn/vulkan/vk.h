@@ -154,6 +154,7 @@ typedef struct TexBackend {
     VkFormat view_fmt[2];    // (g_vk.lean_usage) the only formats its views may have; nview_fmt 0: any compatible one
     uint8_t nview_fmt;
     bool rt_noted, unlisted_noted;  // (logged once: drawn into as a large colour target, a view outside its list)
+    bool add_stencil;            // a depth image given a stencil the game's format has not (Accessibility > Outlines)
     bool r8dcc;                  // (opt r8_dcc) its view format list is r8_dcc's (textures.c create_image)
     bool no_r8dcc;               // (opt r8_dcc) never one: uploaded from guest memory, viewed in another format, drawn
                                  // into through a view of its blocks (kept when the image is made again)

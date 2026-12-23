@@ -12,6 +12,11 @@ controller keeps working when you switch away; keyboard and mouse still need the
 Controls > Adaptive triggers (off by default): on a DualSense, the trigger that draws the bow gets heavier like a
 string while the bow is drawn. It needs Steam Input off for the game: with it on, the game sees an Xbox controller.
 
+Controls > DualSense haptics (off by default): with a DualSense on a USB cable, the game's HD rumble plays on the
+controller's own actuators, left and right, with its own frequencies. The controller must show up as a sound device with
+four channels, as Windows and Linux do over USB; over Bluetooth the normal rumble stays. The controller's speaker is not
+used.
+
 Keyboard and mouse defaults:
 
 | Action | Key | Action | Key |

@@ -12,6 +12,8 @@ explains one. A first argument that isn't a command keeps its old meaning (the g
 | `status` | Whether the game files are ready, their version, the main build ID and the DLC. | 0 ready |
 | `verify` | Every check in full: the files and their version, every RomFS file and byte, the movies, the game code, and the DLC read through. | 0 all fine |
 | `delete --yes` | Deletes the game files and the game code built from them. Never the saves, settings or shaders. | 0 deleted, or nothing to delete |
+| `convert-nup [<file.nup> \| <folder>] [--delete-folder [--yes]]` | Packs the extracted game files into a new [NUP file](game-files.md#converting-to-a-nup-file-and-back), compares every file in it, and plays from it from then on. With no path, the file goes beside the game files. A file that is there is never replaced, and it can't go inside the game files' own folder. The extracted copy stays, unless `--delete-folder` is given; when it may be the only one you have, `--yes` is needed too. | 0 done, 1 failed, 130 stopped |
+| `unpack-nup` | The way back: extracts the game files from the NUP file, compares every one, and plays from them. The NUP file stays. | 0 done, 1 failed, 130 stopped |
 | `settings [list \| get <key> \| set <key> <value>]` | The settings in `savagewind.ini`. A value Savage Wind doesn't take is refused, and the file stays as it was. Changes apply at the next start. | 0 done |
 | `launch-options [list \| available [--all] \| set <NAME> [<value>] \| remove <NAME> \| clear]` (`flags`) | The launch options (Settings > Launch options). The ones Savage Wind reserves for itself are refused with the reason. | 0 done |
 | `saves [list \| backups \| backup \| use <p> \| create <p> \| restore <backup> --yes]` | Save profiles and backups. `restore` never deletes: the current saves move into the backups first, as a new dated backup. It's refused while the game runs. | 0 done |
@@ -39,7 +41,7 @@ or change files.
 
 ## For launchers: `--json`
 
-`setup`, `status`, `verify`, `settings`, `launch-options`, `saves`, `paths`, `shaders` and `update` take `--json`.
+`setup`, `status`, `verify`, `convert-nup`, `unpack-nup`, `settings`, `launch-options`, `saves`, `paths`, `shaders` and `update` take `--json`.
 
 `setup --json` prints one JSON object per line:
 
@@ -55,6 +57,10 @@ or change files.
 - On failure `ok` is `false` and `hint` says what to do.
 - Ctrl+C or SIGTERM stops it: `{"event":"done","ok":false,"stopped":true,...}` and exit status 130. The compilers
   are ended with it. The unfinished copy shows in `status`, and the next `setup` replaces it.
+
+`convert-nup --json` and `unpack-nup --json` print the same kind of lines. `stage` is `check`, `pack`, `unpack`, `read` or
+`compare`, always with `done` and `total`; the last line also has `stopped` and `file` (the NUP file made). When `ok` is `false`,
+the game is played from the same files as before.
 
 `status --json`:
 

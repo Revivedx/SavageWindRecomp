@@ -40,6 +40,7 @@ uint64_t gfc_path_hash(const char *path);
 // One file of the table: section 0 exefs, 1 romfs, 2 aoc1; path relative to it. false: the game has no such file.
 // index: its place in the section, 0 to its count - 1 (gfc_table_info), for marking the files seen (runtime/nup.c).
 bool gfc_entry(const char *version, int section, const char *path, unsigned *index, uint32_t *size);
+uint32_t gfc_crc(const char *version, int section, unsigned index);  // (of a file gfc_entry found)
 
 // What Savage Wind takes from exefs/main.npdm: nothing else in it is used, and these are the same in every copy of a
 // version. So a main.npdm that isn't a clean dump's is no reason to stop (#1847): gfc_check says so in the log and goes

@@ -15,6 +15,7 @@ Settings g_settings = {.hud_edges = true, .hud_size = 100};
 int g_opt[OPT_COUNT];
 void kmutex_lock(KMutex *m) { assert(!pthread_mutex_lock(&m->pm)); }
 void kmutex_unlock(KMutex *m) { assert(!pthread_mutex_unlock(&m->pm)); }
+uint64_t framepace_game_frame(void) { return 0; }
 uint64_t renderer_present_count(void) { return 1; }
 uint32_t kernel_current_thread_handle(void) { return 1; }
 uint64_t plat_now_ns(void) { return 1; }

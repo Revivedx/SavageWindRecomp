@@ -168,13 +168,16 @@ static unsigned ui_shop_part(uint64_t pane) {
 // window's shape, the feature was made again, and the scope flickered between 21:9 and 16:9 at 4.5 fps (#1572).
 static _Atomic uint64_t scope_wall_ns, scope_wall_frame;
 static _Atomic uint64_t scope_wall_menu;  // (the last of the game's frames they were drawn in under the pause menu, + 1)
-bool ui_scope_frame_up(void) {
+// ui_scope_up: the scope is up, whatever the window's shape (its buttons, runtime/hle/input.c fill_state, #1829).
+bool ui_scope_up(void) {
     uint64_t t = atomic_load_explicit(&scope_wall_ns, memory_order_relaxed);
     if (!t) return false;
     extern uint64_t framepace_game_frame(void);
     return plat_now_ns() - t < 150000000ull ||
            framepace_game_frame() - atomic_load_explicit(&scope_wall_frame, memory_order_relaxed) <= 2;
 }
+// (a 16:9 window has nothing to cover)
+bool ui_scope_frame_up(void) { return fabsf(output_window_shape() - 1) > 0.005f && ui_scope_up(); }
 
 // A pane (nn::ui2d::Pane, runtime/hle/framepace.c shop_walk): +0x20 its children's list head, linked 8 bytes into each
 // child (+0x28 the first link, +8 in a link the next), +0x58 bit 0 visible, +0x70 its global matrix (3 x 4 rows: x in
@@ -382,7 +385,7 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
     // (the game draws the walls under the pause menu and the map too: stamped there, the stamp outlived the map's closing
     // and its last frame went 16:9 with bars, #1551. They are still drawn in the first frame after the menu is gone too:
     // stamped there, the game came back from the inventory, the runes and the album at 16:9 for those 150 ms)
-    if (fabsf(output_window_shape() - 1) > 0.005f && ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
+    if (ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
         !memcmp((const void *)(uintptr_t)(pane + 0xb8), "P_WallU_00", sizeof "P_WallU_00")) {
         extern uint64_t framepace_game_frame(void);
         uint64_t frame = framepace_game_frame(), menu = atomic_load_explicit(&scope_wall_menu, memory_order_relaxed);

@@ -96,6 +96,16 @@ void tile(ImDrawList *dl, int station, ImVec2 c, float half, float a, bool tuned
         dl->AddTriangleFilled(ImVec2(c.x - half * 0.16f, c.y - half * 0.26f), ImVec2(c.x - half * 0.16f, c.y + half * 0.26f),
                               ImVec2(c.x + half * 0.3f, c.y), rgba(255, 120, 110, a));
         break;
+    case ST_OWN: {   // a folder, a note on it
+        dl->AddRectFilled(p0, p1, rgba(20, 58, 40, a), round);
+        const ImU32 leaf = rgba(130, 230, 160, a), dark = rgba(20, 58, 40, a);
+        dl->AddRectFilled(ImVec2(c.x - half * 0.62f, c.y - half * 0.50f), ImVec2(c.x - half * 0.08f, c.y), leaf, half * 0.1f);
+        dl->AddRectFilled(ImVec2(c.x - half * 0.62f, c.y - half * 0.36f), ImVec2(c.x + half * 0.62f, c.y + half * 0.50f), leaf, half * 0.1f);
+        dl->AddCircleFilled(ImVec2(c.x - half * 0.08f, c.y + half * 0.24f), half * 0.13f, dark);
+        dl->AddLine(ImVec2(c.x + half * 0.04f, c.y + half * 0.24f), ImVec2(c.x + half * 0.04f, c.y - half * 0.20f), dark, t);
+        dl->AddLine(ImVec2(c.x + half * 0.04f, c.y - half * 0.20f), ImVec2(c.x + half * 0.26f, c.y - half * 0.10f), dark, t * 1.3f);
+        break;
+    }
     case ST_LIST:   // a note
         dl->AddRectFilled(p0, p1, rgba(52, 30, 78, a), round);
         dl->AddCircleFilled(ImVec2(c.x - half * 0.15f, c.y + half * 0.3f), half * 0.2f, rgba(200, 160, 255, a));

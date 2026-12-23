@@ -27,6 +27,15 @@ typedef enum {
     NUP_ONE_DLC,        // only one of the two DLC
     NUP_DLC_VERSION,    // the DLC isn't version 3.0 (found: its version)
     NUP_WRITE,          // extracting: a file couldn't be written
+    NUP_CANCELLED,      // the player stopped it
+    // writing one (runtime/nup_write.h, nup_convert.h)
+    NUP_FULL,           // no space left on the disk
+    NUP_FILE_LIMIT,     // the disk can't hold a file this large (FAT32)
+    NUP_EXISTS,         // there is a file with that name
+    NUP_DIFFERENT,      // read back from the disk, a file isn't what was written (found: which)
+    NUP_NO_MEMORY,
+    NUP_BUSY,           // another Savage Wind is converting
+    NUP_INSIDE,         // the .nup is, or would be, inside the game files' own folder, whose files are deleted
 } NupResult;
 
 typedef struct Nup Nup;
@@ -47,14 +56,24 @@ typedef struct {
 // the few bytes that tell a version: nothing is extracted yet.
 NupResult nup_plan(Nup *n, NupContents *out, char *found, size_t found_size);
 
+// How long work goes, for whoever waits for it. Everything may be NULL or 0; called from the working threads.
+typedef struct {
+    void (*progress)(uint64_t done, uint64_t total);  // bytes
+    bool (*cancelled)(void);
+    void (*thread_start)(void);  // each thread's first call (its priority)
+    int threads;                 // 0: as many as suits the work
+} NupRun;
+
 // Writes the files picked to root/exefs, root/romfs, root/aoc1 and root/aoc2 (root exists; they don't); only: one of those
-// folders ("exefs"), NULL for all. progress(done, total) in bytes, from the extracting threads.
-NupResult nup_extract(Nup *n, const char *root, const char *only, void (*progress)(uint64_t, uint64_t), char *found, size_t found_size);
+// folders ("exefs"), "!exefs" for all the others, NULL for all. root NULL: reads them through and writes nothing. sha: room for
+// nup_files() of them, each file's SHA-256 as it was read (NULL: not wanted). The files' order changes: not while they are served.
+NupResult nup_extract(Nup *n, const char *root, const char *only, const NupRun *run, uint8_t (*sha)[32], char *found, size_t found_size);
 
 // ---- reading the files picked where they are, without extracting them (after nup_plan)
 int nup_files(const Nup *n);
 const char *nup_file_path(const Nup *n, int i);  // "romfs/Pack/Bootup.pack"
 uint64_t nup_file_size(const Nup *n, int i);
+bool nup_in_folder(const char *path, const char *only);  // (nup_extract's `only`)
 // len bytes at off of file i, inside it; any thread. false: the .nup can't be read there, or is damaged.
 bool nup_read(Nup *n, int i, void *dst, uint64_t len, uint64_t off);
 

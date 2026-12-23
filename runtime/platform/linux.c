@@ -426,7 +426,7 @@ void plat_crash_handler_install(void) {
 #include <sys/wait.h>
 extern char **environ;
 
-PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_log) {
+PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_log, bool background) {
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_addopen(&fa, 1, log_path ? log_path : "/dev/null",
@@ -451,6 +451,7 @@ PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_
     free(env);
     posix_spawnattr_destroy(&at);
     posix_spawn_file_actions_destroy(&fa);
+    if (!rc && background) setpriority(PRIO_PGRP, (id_t)pid, 5);
     return rc ? 0 : (PlatProc)pid;
 }
 
