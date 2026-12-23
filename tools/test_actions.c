@@ -1261,6 +1261,22 @@ static void the_hybrid_survives_a_reload(void) {
     play_reset();
 }
 
+// Hidden actions on A / B / X (1, 4, 6, 7, 8, 16, 20, 30) are never moved by the Controls page or bind_move_whole:
+// with all visible face actions rebound (e.g. Xbox A/B and X/Y swapped), pressing the old Nintendo physical positions
+// must not leak raw Switch A / B / X bits through act_game_buttons.
+static void hidden_actions_do_not_leak_factory_face_buttons(void) {
+    play_reset();
+    const int west = SDL_GAMEPAD_BUTTON_WEST;
+    assert(bind_move_whole(BIND_DEV_PAD, BIND_A, SOUTH) == BIND_B);
+    assert(bind_move_whole(BIND_DEV_PAD, BIND_X, west) == BIND_Y);
+    assert(g_bind_pad[BIND_A] == SOUTH && g_bind_pad[BIND_B] == EAST && g_bind_pad[BIND_X] == west &&
+           g_bind_pad[BIND_Y] == NORTH);
+    assert((act_game_buttons(0, NULL, PAD(NORTH)) & (1ull << BIND_X)) == 0);
+    assert((act_game_buttons(0, NULL, PAD(SOUTH)) & (1ull << BIND_B)) == 0);
+    assert((act_game_buttons(0, NULL, PAD(EAST)) & (1ull << BIND_A)) == 0);
+    play_reset();
+}
+
 int main(void) {
     static const uint32_t k_masks_190[ACT_COUNT] = {
         0x1, 0x2, 0x8, 0x10, 0x8, 0x1, 0x8, 0x2, 0x8, 0x2, 0x8, 0x8, 0x2, 0x4, 0x2, 0x40, 0x1, 0x80, 0x20, 0x8, 0x2,
@@ -1309,6 +1325,7 @@ int main(void) {
     the_hybrid_survives_a_reload();
     a_reset_forgets_explicit_bindings();
     prompt_characters_follow_the_actions();
+    hidden_actions_do_not_leak_factory_face_buttons();
     puts("action bindings: default fallthrough, custom host bindings, schema migration, held / pressed, menus, shared keys, pad capture, contexts, A / B swap, reset and ini passed");
     return 0;
 }

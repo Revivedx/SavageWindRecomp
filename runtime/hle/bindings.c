@@ -931,6 +931,9 @@ uint64_t act_game_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host
     const bool swap = a_jump_swap;
     const uint64_t custom = a_custom;
     for (int id = 0; id < ACT_COUNT; id++) {
+        // Hidden actions have no row on the Controls page and stay at their factory bindings when visible actions move:
+        // letting them set raw face bits would leak the Nintendo physical button (e.g. north/Xbox Y setting Switch X).
+        if (act_hidden(id)) continue;
         const int slot = act_switch_button(id);
         if (slot < BIND_A || slot > BIND_Y || (custom >> id & 1)) continue;
         if (prompt_takes_button(id)) continue;  // (Jump left to the game's swap on Interact's button: the prompt's)

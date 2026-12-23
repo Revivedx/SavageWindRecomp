@@ -1593,11 +1593,12 @@ static void fill_state(Cpu *c) {
     // the controller may be live on its own (Controls); the overlay still owns everything; pad_menu implies menu
     bool pad_menu = (!pad_focused() && !host_test) || menu_input_captured();
 
-    // Customized actions use host bindings during play. Factory-default actions and all queries in menus, with
-    // the window unfocused or the overlay up, use the Switch layer, so no binding can lock the player out.
+    // Customized actions use host bindings during play. Factory-default actions and all queries in menus, events
+    // (cutscenes, talks, fanfares), with the window unfocused or the overlay up, use the Switch layer, so no binding
+    // can lock the player out and prompts like skipping a cutscene match the controller bindings.
     bool ui_menu = ui_menu_active();
     uint64_t bow = pc_bow_sample();
-    bool in_menu = pad_menu || ui_menu;
+    bool in_menu = pad_menu || ui_menu || framepace_in_event();
     uint64_t kbtn = menu ? 0 : key_buttons;
     uint64_t pbtn = pad_menu ? 0 : pad_buttons;
     menu_ab_update(pbtn);
