@@ -1000,11 +1000,13 @@ def _snd_frame_floor(gen, a):
 # a whole number of frames, seconds / the sound frame's length in seconds (1.9.0 0x7001334c64), and what fades the sound
 # reads that number as 30ths of a second. The same at 30 fps, but at 120 every such fade took four times its length, and
 # a fast travel's loading screen waits for one. The frame's length is at least the console's 1/30 s for this count only.
+# The divide goes through rt_fdiv_s: fp_op_s is not declared in the AArch64 asm lift, so the game code failed to build
+# on a Mac.
 
 def _snd_fade_frames(gen, a):
     assert _word(gen, a) == 0x1e201900, hex(_word(gen, a))  # fdiv s0, s8, s0
     return ('{ extern float rt_snd_fade_frame(float); union { uint32_t u; float f; } s = { .u = (uint32_t)c->v[0] }; '
-            's.f = rt_snd_fade_frame(s.f); c->v[0] = s.u; } fp_op_s(c, FOP_DIV, 0, 8, 0);'
+            's.f = rt_snd_fade_frame(s.f); c->v[0] = s.u; } rt_fdiv_s(c, 0, 8, 0);'
             f'  /* {a:#x}: fdiv s0, s8, s0 (a sound fade: seconds to 30ths) */')
 
 
