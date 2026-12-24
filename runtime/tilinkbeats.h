@@ -10,7 +10,8 @@
 //   Hyrule FM      the game's own music streams, shuffled, decoded from the player's game files (tilinkbeats_fm.c);
 //   YouTube Music  the player's YouTube Music, in a window of their own browser, started minimized and controlled
 //                  through the system's media sessions (tilinkbeats_media.c). Savage Wind never touches the audio;
-//   SheikaTunes    a playlist link from the options, played the same way; its picture is the playlist's.
+//   SheikaTunes    a playlist link from the options, played the same way; its picture is the playlist's;
+//   My Music       the player's own files, in the "music" folder next to savagewind.ini (tilinkbeats_files.c).
 // Every station is off by default.
 #pragma once
 #include <stdbool.h>
@@ -21,7 +22,7 @@
 extern "C" {
 #endif
 
-enum { ST_OFF = 0, ST_FM, ST_YTM, ST_LIST, ST_COUNT };
+enum { ST_OFF = 0, ST_FM, ST_YTM, ST_LIST, ST_OWN, ST_COUNT };
 enum { ST_NOTE_NONE = 0, ST_NOTE_TUNING, ST_NOTE_STARTING, ST_NOTE_WAITING };
 
 // runtime/hle/input.c, at every controller poll: takes R (and, while the selector is up, the right stick and the
@@ -70,6 +71,14 @@ void st_fm_next(void);
 void st_fm_prev(void);                     // the track before this one
 float tilinkbeats_level(void);              // the radio's volume now, 0..1: the setting and the distance to the cycle
 bool st_fm_now(char *title, size_t cap);    // the track's name; false while nothing plays
+
+// ---- My Music (runtime/tilinkbeats_files.c)
+const char *st_own_folder(void);            // where the player puts them
+int st_own_count(void);                     // the files there (the folder is read again now and then, in the background)
+void st_own_play(bool on);
+void st_own_next(void);
+void st_own_prev(void);
+bool st_own_now(char *title, size_t tcap, char *artist, size_t acap);
 
 // ---- the player's media app (runtime/tilinkbeats_media.c)
 bool st_media_supported(void);

@@ -1,6 +1,6 @@
 // Tilink Beats: the Master Cycle Zero's radio (tilinkbeats.h; SheikaTunes is its playlist station, ST_LIST). This file
 // is the radio itself: which stations there are, the selector on R, and when the tuned station sounds; the stations' sound is in tilinkbeats_fm.c (the game's
-// music) and tilinkbeats_media.c (the player's YouTube Music).
+// music), tilinkbeats_media.c (the player's YouTube Music) and tilinkbeats_files.c (their own files).
 #include "tilinkbeats.h"
 
 #include <math.h>
@@ -41,7 +41,7 @@ static _Atomic uint64_t g_gone_ns;   // when the game last played the cycle's va
 static atomic_bool g_no_energy;      // the cycle ran out of energy: its radio is off until it is fed (or a station picked)
 
 const char *tilinkbeats_name(int station) {
-    static const char *const names[ST_COUNT] = {"Off", "Hyrule FM", "YouTube Music", "SheikaTunes"};
+    static const char *const names[ST_COUNT] = {"Off", "Hyrule FM", "YouTube Music", "SheikaTunes", "My Music"};
     return station >= 0 && station < ST_COUNT ? names[station] : "";
 }
 
@@ -49,6 +49,7 @@ static bool station_on(int station) {
     switch (station) {
     case ST_FM: return g_settings.tilinkbeats_fm && st_fm_available();
     case ST_YTM: return g_settings.tilinkbeats_ytm && st_media_supported();
+    case ST_OWN: return g_settings.tilinkbeats_files && st_own_count() > 0;
     case ST_LIST:   // (a playlist of YouTube Music: it needs that station's switch too)
         return g_settings.tilinkbeats_list && g_settings.tilinkbeats_ytm && st_media_supported() &&
                strstr(g_settings.tilinkbeats_playlist, "list=") != NULL;
@@ -123,6 +124,7 @@ static void update(void) {
     bool calm = !framepace_in_event() && !framepace_dialogue_ui() && !atomic_load(&g_no_energy);
     bool should = g_station != ST_OFF && calm && (riding || g_carry || g_parked);
     st_fm_play(should && g_station == ST_FM);
+    st_own_play(should && g_station == ST_OWN);
     // (a cutscene or a dialogue pauses the player's music; with the cycle gone or far behind, its window closes too)
     bool present = riding || g_carry || g_parked;
     if (g_station == ST_YTM && present) st_media_want("", should);
@@ -154,7 +156,8 @@ bool tilinkbeats_wheel(float notches) {
 void tilinkbeats_input(uint64_t *buttons, int32_t *rx, int32_t *ry, bool in_play, uint64_t r_bit, uint64_t left_bit,
                        uint64_t right_bit) {
     // (no station can be on, and none is still tuned from before its switch was turned off)
-    if (!g_settings.tilinkbeats_fm && !g_settings.tilinkbeats_ytm && !__atomic_load_n(&g_station, __ATOMIC_RELAXED)) return;
+    if (!g_settings.tilinkbeats_fm && !g_settings.tilinkbeats_ytm && !g_settings.tilinkbeats_files &&
+        !__atomic_load_n(&g_station, __ATOMIC_RELAXED)) return;
     pthread_mutex_lock(&g_lock);
     int list[ST_COUNT], n = entries(list);
     bool can = n > 0 && in_play && riding_now();
@@ -192,6 +195,7 @@ void tilinkbeats_input(uint64_t *buttons, int32_t *rx, int32_t *ry, bool in_play
         int pick = list[g_cursor < n ? g_cursor : n - 1];
         if (pick == g_station && !g_moved && pick != ST_OFF) {
             if (pick == ST_FM) st_fm_next();
+            else if (pick == ST_OWN) st_own_next();
             else st_media_next();
             g_toast_ns = now + TOAST_NS;
         } else tune(pick);
@@ -219,6 +223,7 @@ bool tilinkbeats_key(int key) {
     } else {
         bool next = key == ST_KEY_NEXT;
         if (g_station == ST_FM) next ? st_fm_next() : st_fm_prev();
+        else if (g_station == ST_OWN) next ? st_own_next() : st_own_prev();
         else next ? st_media_next() : st_media_prev();
         g_toast_ns = now + TOAST_NS;
     }
@@ -229,7 +234,7 @@ bool tilinkbeats_key(int key) {
 float tilinkbeats_music_gain(void) { return __atomic_load_n(&g_sounding, __ATOMIC_RELAXED) ? 0.0f : 1.0f; }
 
 bool tilinkbeats_draws(void) {
-    if (!g_settings.tilinkbeats_fm && !g_settings.tilinkbeats_ytm) return false;
+    if (!g_settings.tilinkbeats_fm && !g_settings.tilinkbeats_ytm && !g_settings.tilinkbeats_files) return false;
     return __atomic_load_n(&g_selector, __ATOMIC_RELAXED) ||
            (__atomic_load_n(&g_station, __ATOMIC_RELAXED) != ST_OFF && plat_now_ns() < __atomic_load_n(&g_toast_ns, __ATOMIC_RELAXED) + 400000000ull);
 }
@@ -246,6 +251,8 @@ void tilinkbeats_view(TilinkBeatsView *v) {
     unsigned gen = 0;
     if (g_station == ST_FM) {
         if (!st_fm_now(v->title, sizeof v->title)) v->note = ST_NOTE_TUNING;
+    } else if (g_station == ST_OWN) {
+        if (!st_own_now(v->title, sizeof v->title, v->artist, sizeof v->artist)) v->note = ST_NOTE_TUNING;
     } else if (g_station == ST_YTM || g_station == ST_LIST) {
         int state = st_media_now(v->title, sizeof v->title, v->artist, sizeof v->artist, &gen);
         if (state < 2 || !v->title[0]) {

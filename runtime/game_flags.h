@@ -2,6 +2,7 @@
 // option.sav, for the F1 menu's Gameplay page
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -22,6 +23,7 @@ enum {
 int game_opt_get(int id);       // the value: the game's memory, else option.sav, else the game's default
 void game_opt_set(int id, int v);
 void game_opt_tick(void);       // the game's thread, once a frame: sets what game_opt_set asked for
+void game_opt_row(uint64_t row, bool to_default);  // a row of the game's own Options screen was stored, or reset
 int game_opt_default(int id);
 void game_opt_defaults(void);   // every one back to the game's default
 bool game_opt_live(int id);     // the game runs with it in memory (a change applies at once)

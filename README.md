@@ -62,7 +62,7 @@ your own copy of the game.
 - One-click updates from Savage Wind Configuration, with Stable or Nightly builds
 - Mods: a mod loader with load order and conflicts, mods with their own code and code patches (.pchtxt, .ips), and
   [SWMM+](https://github.com/Revivedx/SWMMPlus), which ports Wii U and Switch 1.6.0 mods to 1.9.0 ([Mods](#mods))
-- 85 achievements (off by default), many with a reward: the items only amiibo figures drop
+- 64 achievements and three bonus ones (off by default), many with a reward: the items only amiibo figures drop
 - Gameplay options such as Mirrored world, rain and thunderstorm frequency, Skip fast travel animation, Equip Set and
   equipment durability numbers, all off by default
 - Photo mode, colour vision filters, accessibility options, cheats and a teleport

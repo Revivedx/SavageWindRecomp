@@ -5,6 +5,7 @@ import datetime
 import json
 import math
 import os
+import statistics
 import sys
 import time
 
@@ -43,7 +44,8 @@ def state(conn):
 
 def stats(values, avg=None):
     if avg is None:
-        avg = sum(values) / len(values)
+        # Avoid rounding a constant fractional rate outside its own min/max range.
+        avg = statistics.mean(values)
     return {'min': min(values), 'avg': avg, 'max': max(values)}
 
 

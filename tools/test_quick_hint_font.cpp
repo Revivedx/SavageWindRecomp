@@ -14,6 +14,7 @@ const char *g_romfs_dir;
 Settings g_settings;
 static int device = DEVICE_PAD, family;
 int input_last_device(void) { return device; }
+extern "C" bool input_menu_ab_swapped(void) { return false; }
 int input_pad_family(void) { return family; }
 bool settings_steam_deck(void) { return false; }
 bool pc_cursor_preview_active(void) { return false; }

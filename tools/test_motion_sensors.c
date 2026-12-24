@@ -507,6 +507,36 @@ static void sticks_and_sensors(void) {
            "sticks with the controller lying still PASS\n");
 }
 
+// A steady level turn (1 rad/s for 3 seconds) read once a frame: what the game adds up from the newest sample's speed is
+// the turn made at any frame rate, no frame finds the controller standing still, and the sample numbers never go back.
+// Above 200 fps some frames found no new sample and the game's aim all but stopped (#1856)
+static void every_frame(void) {
+    static const int rates[] = {30, 60, 120, 144, 240, 300, 360};
+    for (int k = 0; k < (int)(sizeof rates / sizeof rates[0]); k++) {
+        motion_reboot_reset();
+        memset(&g, 0, sizeof g), g.q.w = g.aim_q.w = 1, g.acc[2] = -1;
+        g.sensors = g.started = true;
+        double turned = 0, dt = 1.0 / rates[k];
+        int64_t number = 0;
+        int still = 0;
+        for (int i = 0; i < rates[k] * 3; i++) {
+            clock_ns += (uint64_t)(1e9 * dt);
+            g.aim_q = euler_quat(i * dt, 0, 0);
+            update(clock_ns), deliver(clock_ns);
+            const SixAxisState *st = &s.out[s.out_head];
+            assert(st->sampling_number >= number);
+            if (i > rates[k] / 2 && (st->sampling_number == number || st->gyro[2] < 0.05f)) still++;
+            number = st->sampling_number;
+            turned += st->gyro[2] * 2 * PI * dt;
+        }
+        if (still || fabs(turned - 3) > 0.15) {
+            fprintf(stderr, "%d fps: turned %.3f of 3 rad, %d frames standing still\n", rates[k], turned, still);
+            abort();
+        }
+    }
+    printf("a steady turn read at 30 to 360 fps: the same turn, new in every frame PASS\n");
+}
+
 int main(void) {
     world_axes();
     repeated_reports();
@@ -519,6 +549,7 @@ int main(void) {
     dsu_axes();
     scaled_accel();
     fast_turn();
+    every_frame();
     sticks_and_sensors();
     return 0;
 }

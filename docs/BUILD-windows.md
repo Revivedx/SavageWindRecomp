@@ -69,9 +69,9 @@ Every push to `test` makes a nightly build (`.github/workflows/nightly.yml`): th
 packaged as above with `NIGHTLY=<UTC time as YYYYMMDDHHMM>`, so the version is `<version>-nightly.<time>`
 (`0.7.0-beta.1-nightly.202611281930`) in the title screen, the log's first line and the files' names. They replace
 the one rolling pre-release `nightly` (never "Latest"), with the commits since the previous nightly as its notes.
-A nightly build's SW Update follows only that release and checks it with the nightly key; a release build's follows
-only `v*` releases and never takes a nightly, and doesn't know the nightly key. Players go back to the releases by
-downloading one. The nightly key's private half is the repository secret `NIGHTLY_SIGNING_KEY` (without it nothing
+A build's SW Update follows its own kind unless the player chooses: Savage Wind Configuration > Game files > Updates,
+Stable (`v*` releases) or Nightly (that one release, checked with the nightly key). Going from a nightly to Stable
+offers the latest release, if it isn't older than the version the nightly was built from. The nightly key's private half is the repository secret `NIGHTLY_SIGNING_KEY` (without it nothing
 is published); `FEED_WEBHOOK_NIGHTLY`, if set, gets a chat message for each one. Locally, `make dist NIGHTLY=...`
 builds the same thing.
 

@@ -807,9 +807,7 @@ static void hud_positions_from_bindings(int pos[4]) {
     static const int k_acts[4] = {0, 14, 2, 3};  // Interact (A), Cancel (B), Jump (X), Attack (Y)
     mask = 0;
     for (int i = 0; i < 4; i++) {
-        int h = g_act_pad[k_acts[i]];
-        if (h == ACT_FOLLOW) h = g_bind_pad[BIND_A + i];
-        p[i] = face_vertex(h);
+        p[i] = face_vertex(g_act_pad[k_acts[i]]);  // (the stored binding: ACT_FOLLOW is never stored any more)
         if (p[i] >= 0) mask |= 1 << p[i];
     }
     if (mask == 0xF) {
@@ -1006,7 +1004,7 @@ static void hud_diamond_sync(const int pos[4], bool a_rune_active) {
 static void resolve_face(void) {
     bool on = g_settings.prompts_follow, play = on && in_play(), rune = play && rune_out();
     bool cycle = play && !rune && act_cycle_live();
-    int rune_host = rune ? g_act_pad[ACT_ACTIVATE_RUNE] : -1, moved = -1;
+    int rune_host = rune ? act_effective(BIND_DEV_PAD, ACT_ACTIVATE_RUNE, NULL) : -1, moved = -1;
     if ((play || !on) && !rune_slot(rune_host, &moved)) rune = false;  // (the characters follow once the slot is there)
     g_letter_swap = rune ? moved : -1;
     int pos[4];
@@ -1017,16 +1015,20 @@ static void resolve_face(void) {
             int layer = dev ? g_bind_key[BIND_A + i] : g_bind_pad[BIND_A + i];
             int h = play ? act_prompt_host(dev ? BIND_DEV_KEY : BIND_DEV_PAD, BIND_A + i) : -1;
             if (rune && i == 0) {
-                int r = dev ? g_act_key[ACT_ACTIVATE_RUNE] : g_act_pad[ACT_ACTIVATE_RUNE];
+                int r = act_effective(dev ? BIND_DEV_KEY : BIND_DEV_PAD, ACT_ACTIVATE_RUNE, NULL);
                 if (dev ? r > 0 : r >= 0) h = r;
             }
             if (cycle && i < 2) {  // (on the Master Cycle Zero its prompts are Accelerate and Brake: #967)
                 int id = i == 0 ? ACT_CYCLE_ACCELERATE : ACT_CYCLE_BRAKE;
-                int r = dev ? g_act_key[id] : g_act_pad[id];
+                int r = act_effective(dev ? BIND_DEV_KEY : BIND_DEV_PAD, id, NULL);  // (Cycle brake moves with the swap)
                 if (dev ? r > 0 : r >= 0) h = r;
             }
             g_face[dev][i] = h >= 0 && (dev ? h > 0 : 1) ? h : layer;
         }
+    if (input_menu_ab_swapped()) {  // (the game's menus with A and B swapped: Select shows the button that selects)
+        int a = g_face[0][0];
+        g_face[0][0] = g_face[0][1], g_face[0][1] = a;
+    }
 }
 // The Switch button whose controller button a dim letter shows: its own, or A's for the letter that took the slot's
 // own corner while the slot is at the rune's (that corner is A's place on the controller)

@@ -1,6 +1,7 @@
 // The NUP reader (runtime/nup.c). Without arguments: containers made here, good and broken, with no game files in them
 // (the reader's own checks, not the game's table). With some: what a real one has, and its files written to a folder:
-// test_nup <file.nup>... [--to <folder>]
+// test_nup <file.nup>... [--to <folder>] [--read <folder> [every]]: --read compares each file (one in every, by default all),
+// read in place, whole and in pieces, with the same one extracted there
 #include "../runtime/nup.c"
 
 static int fails;
@@ -208,6 +209,22 @@ static void synthetic(void) {
     memcpy(mod + 0x40, id, 8), GOOD();
     NupResult r = planned(found, sizeof found, &c);
     CHECK(r == NUP_DAMAGED && !strcmp(found, "exefs/main"), "a main of another size: %d %s", r, found);
+    // main.npdm (#1847): one of another size is taken, within reason; the ExeFS's other files and romfs/main.npdm aren't
+    static const struct { const char *name; int section; uint64_t size; NupResult want; } layers[] = {
+        {"main.npdm", 0, 5000, NUP_OK}, {"main.npdm", 0, GFC_NPDM_MAX, NUP_OK}, {"main.npdm", 0, GFC_NPDM_MAX + 1, NUP_DAMAGED},
+        {"rtld", 0, 5000, NUP_OK}, {"rtld", 0, GFC_RTLD_MAX + 1, NUP_DAMAGED}, {"sdk", 0, 5000, NUP_DAMAGED},
+        {"main.npdm", 1, 5000, NUP_EXTRA}, {"rtld", 1, 5000, NUP_EXTRA},
+    };
+    for (size_t i = 0; i < sizeof layers / sizeof *layers; i++) {
+        f[1].size = layers[i].size, GOOD(), open_it(&n);
+        uint8_t have[41062] = {0};
+        Layer l = {n, &n->c[0], "1.9.0", layers[i].section ? "romfs" : "exefs", layers[i].section, have, layers[i].section == 1, NUP_OK, found, sizeof found};
+        bool on = layer_file(&l, layers[i].name, 1);
+        CHECK(l.r == layers[i].want && on == (l.r == NUP_OK), "%s of %llu bytes: %d", layers[i].name, (unsigned long long)layers[i].size, l.r);
+        CHECK(!on || (n->nitem == 1 && n->item[0].size == layers[i].size), "its own size kept");
+        nup_close(n);
+    }
+    f[1].size = 5000;
     f[2].data = "1.8.2\r\n", GOOD(), r = planned(found, sizeof found, &c);
     CHECK(r == NUP_OTHER_VERSION && !strcmp(found, "romfs 1.8.2"), "another version's romfs: %d %s", r, found);
     f[2].data = "1.9.0\r\n", f[2].name = "AocVersion.txt", GOOD(), r = planned(found, sizeof found, &c);
@@ -236,6 +253,130 @@ static void synthetic(void) {
     CHECK(!n && r == NUP_UNREADABLE, "a file that isn't there");
 }
 
+// ---- reading in place: a file of many blocks, each of its own byte, in every order and from several threads
+enum { BLOCK = 128 << 10, BLOCKS = 90, LAST = 777 };
+static uint8_t block_byte(uint64_t at) { return (uint8_t)(at / BLOCK * 7 + 3); }
+static size_t frame_blocks(uint8_t *out, int blocks, bool end) {
+    memcpy(out, "\x28\xB5\x2F\xFD\x00\x58", 6);
+    size_t n = 6;
+    for (int i = 0; i <= blocks; i++) {
+        unsigned h = (end && i == blocks) | 1 << 1 | (i == blocks ? LAST : BLOCK) << 3;
+        out[n++] = (uint8_t)h, out[n++] = (uint8_t)(h >> 8), out[n++] = (uint8_t)(h >> 16), out[n++] = block_byte((uint64_t)i * BLOCK);
+    }
+    return n;
+}
+static bool piece_ok(Nup *n, int i, uint8_t *buf, uint64_t len, uint64_t off) {
+    memset(buf, 0, (size_t)len + 1);
+    buf[len] = 0xA5;
+    if (!nup_read(n, i, buf, len, off) || buf[len] != 0xA5) return false;
+    for (uint64_t k = 0; k < len; k++) if (buf[k] != (i ? "raw file"[off + k] : block_byte(off + k))) return false;
+    return true;
+}
+static atomic_int bad_pieces;
+static void *pieces(void *arg) {
+    Nup *n = arg;
+    static atomic_uint seeds;
+    uint32_t seed = atomic_fetch_add(&seeds, 77) + 1;
+    uint64_t size = nup_file_size(n, 0);
+    uint8_t *buf = malloc((size_t)size + 1);
+    for (int i = 0; i < 60; i++) {
+        seed = seed * 1664525 + 1013904223;
+        uint64_t off = (uint64_t)(seed >> 4) * 31 % size, len = (seed >> 9) % (i % 3 ? 400000 : 5000000);
+        if (len > size - off) len = size - off;
+        if (!piece_ok(n, 0, buf, len, off)) atomic_fetch_add(&bad_pieces, 1);
+    }
+    free(buf);
+    return NULL;
+}
+static Nup *in_place(int blocks, uint64_t size, bool end) {  // (picked by hand: nup_plan takes only the game's files)
+    static uint8_t z[BLOCKS * 4 + 16];
+    size_t zn = frame_blocks(z, blocks, end);
+    D d[] = {{"root", 0, 2}};
+    F f[] = {{"big", z, zn, size, 1}, {"raw", "raw file", 8, 8, 0}};
+    uint32_t k[] = {1, 2};
+    P p[] = {{0, -1, -1, 0}};
+    make(p, 1, d, 1, f, 2, k, 2);
+    Nup *n;
+    CHECK(open_it(&n) == NUP_OK, "open");
+    add_item(n, &n->c[0], 0, "romfs", "big", size), add_item(n, &n->c[0], 1, "romfs", "raw", 8);
+    return n;
+}
+static void reading(void) {
+    const uint64_t size = (uint64_t)BLOCKS * BLOCK + LAST;
+    uint8_t *buf = malloc((size_t)size + 1);
+    Nup *n = in_place(BLOCKS, size, true);
+    CHECK(piece_ok(n, 1, buf, 8, 0) && piece_ok(n, 1, buf, 3, 5) && !nup_read(n, 1, buf, 4, 5), "a file that isn't compressed");
+    CHECK(piece_ok(n, 0, buf, size, 0), "whole");
+    uint64_t at = 0;
+    while (at < size && piece_ok(n, 0, buf, size - at < 524288 ? size - at : 524288, at)) at += 524288;
+    CHECK(at >= size, "in pieces: stopped at %llu", (unsigned long long)at);
+    for (int i = 0; i < 6; i++) CHECK(piece_ok(n, 0, buf, 393216, i & 1 ? 6542344 + i * 393216 : 0), "two places in turns, %d", i);
+    CHECK(piece_ok(n, 0, buf, 1, size - 1) && piece_ok(n, 0, buf, 0, size) && !nup_read(n, 0, buf, 2, size - 1), "its end");
+    CHECK(!nup_read(n, 0, buf, 1, ~0ull) && !nup_read(n, 2, buf, 1, 0) && !nup_read(n, -1, buf, 1, 0), "outside of it");
+    pthread_t th[6];
+    for (int t = 0; t < 6; t++) pthread_create(&th[t], NULL, pieces, n);
+    for (int t = 0; t < 6; t++) pthread_join(th[t], NULL);
+    CHECK(!bad_pieces, "from several threads: %d wrong", (int)bad_pieces);
+    NupStats st;
+    nup_stats(&st);
+    CHECK(st.held <= HELD_MAX && st.held > 0, "memory held: %llu", (unsigned long long)st.held);
+    nup_close(n);
+    nup_stats(&st);
+    CHECK(!st.held, "memory left behind: %llu", (unsigned long long)st.held);
+    static const struct { int blocks; int64_t more; bool end; const char *what; } wrong[] = {
+        {BLOCKS, 1, true, "shorter than the index says"}, {BLOCKS, -1, true, "longer than the index says"}, {BLOCKS, 0, false, "without its end"},
+        {8, 1, true, "a small one shorter"}, {8, -1, true, "a small one longer"}, {8, 0, false, "a small one without its end"}};
+    for (size_t i = 0; i < sizeof wrong / sizeof *wrong; i++) {
+        uint64_t s = (uint64_t)((int64_t)wrong[i].blocks * BLOCK + LAST + wrong[i].more);
+        n = in_place(wrong[i].blocks, s, wrong[i].end);
+        CHECK(!nup_read(n, 0, buf, s, 0), "whole, %s", wrong[i].what);
+        CHECK(!nup_read(n, 0, buf, 100, s - 100), "its end, %s", wrong[i].what);
+        if (wrong[i].blocks == BLOCKS) CHECK(piece_ok(n, 0, buf, 100, 5), "its start, %s", wrong[i].what);  // (a small one is decoded whole)
+        nup_close(n);
+    }
+    free(buf);
+    remove(NUP_FILE);
+}
+
+// ---- a real one against the files extracted from it
+typedef struct { Nup *n; const char *dir; int every; atomic_int next, files, bad; _Atomic uint64_t bytes; } Real;
+static void *real_thread(void *arg) {
+    Real *j = arg;
+    for (int i; (i = atomic_fetch_add(&j->next, j->every)) < nup_files(j->n);) {
+        char p[1200];
+        snprintf(p, sizeof p, "%s/%s", j->dir, nup_file_path(j->n, i));
+        uint64_t size = nup_file_size(j->n, i);
+        uint8_t *a = malloc((size_t)size + 1), *b = malloc((size_t)size + 1);
+        FILE *f = fopen(p, "rb");
+        bool ok = f && fread(a, 1, (size_t)size + 1, f) == size && nup_read(j->n, i, b, size, 0) && !memcmp(a, b, (size_t)size);
+        const uint64_t piece = 1 + (i % 3 ? 524287 : 99999);
+        for (uint64_t at = 0; ok && at < size; at += piece) {
+            uint64_t k = size - at < piece ? size - at : piece;
+            ok = nup_read(j->n, i, b, k, at) && !memcmp(a + at, b, (size_t)k);
+        }
+        for (uint32_t q = 1; ok && q < 5 && size; q++) {
+            uint64_t at = (uint64_t)q * 2654435761u % size, k = size - at < 70000 ? size - at : 70000;
+            ok = nup_read(j->n, i, b, k, at) && !memcmp(a + at, b, (size_t)k);
+        }
+        if (!ok) atomic_fetch_add(&j->bad, 1), printf("different: %s\n", p);
+        atomic_fetch_add(&j->files, 1), atomic_fetch_add(&j->bytes, size);
+        if (f) fclose(f);
+        free(a), free(b);
+    }
+    return NULL;
+}
+static bool real(Nup *n, const char *dir, int every) {
+    Real j = {.n = n, .dir = dir, .every = every > 0 ? every : 1};
+    pthread_t th[6];
+    for (int t = 0; t < 6; t++) pthread_create(&th[t], NULL, real_thread, &j);
+    for (int t = 0; t < 6; t++) pthread_join(th[t], NULL);
+    NupStats s;
+    nup_stats(&s);
+    printf("read in place: %d files, %llu MB, %d different; decoded %llu MB at %.0f MB/s a thread, at most %.1f MB held\n", (int)j.files,
+           (unsigned long long)(j.bytes >> 20), (int)j.bad, (unsigned long long)(s.decoded >> 20), s.decoded / 1048576.0 / (s.ns / 1e9), s.held_max / 1048576.0);
+    return !j.bad;
+}
+
 static void show(uint64_t done, uint64_t total) {
     static _Atomic int last = -1;
     int pc = (int)(done * 100 / (total ? total : 1));
@@ -245,13 +386,18 @@ static void show(uint64_t done, uint64_t total) {
 int main(int argc, char **argv) {
     if (argc < 2) {
         synthetic();
+        reading();
         printf(fails ? "NUP reader: %d failed\n" : "NUP reader: ok\n", fails);
         return fails != 0;
     }
-    const char *paths[MAX_FILES], *to = NULL;
-    int np = 0;
+    const char *paths[MAX_FILES], *to = NULL, *read_dir = NULL;
+    int np = 0, every = 1;
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--to") && i + 1 < argc) to = argv[++i];
+        else if (!strcmp(argv[i], "--read") && i + 1 < argc) {
+            read_dir = argv[++i];
+            if (i + 1 < argc && isdigit((unsigned char)*argv[i + 1])) every = atoi(argv[++i]);
+        }
         else if (np < MAX_FILES) paths[np++] = argv[i];
     char found[1200];
     NupResult r;
@@ -262,9 +408,10 @@ int main(int argc, char **argv) {
            c.files, (unsigned long long)c.bytes);
     if (r == NUP_OK && to) {
         mkdir(to, 0755);
-        r = nup_extract(n, to, show, found, sizeof found);
+        r = nup_extract(n, to, NULL, &(NupRun){.progress = show}, NULL, found, sizeof found);
         printf("extracted: %d %s\n", r, found);
     }
+    if (r == NUP_OK && read_dir && !real(n, read_dir, every)) r = NUP_DAMAGED;
     nup_close(n);
     return r != NUP_OK;
 }

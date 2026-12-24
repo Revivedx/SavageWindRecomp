@@ -23,12 +23,12 @@ Uint64 SDL_GetTicksNS(void) { return now * 1000000ull; }
 int input_pad_family(void) { return 0; }
 bool settings_steam_deck(void) { return false; }
 
-// Actions 2 / 3 / 5 / 9 read X / Y / A / B (the pad mask bits are sead's), the rest A
+// The game's 1.9.0 table (main): Jump reads X, Attack Y, Shield bash A, Lower shield B (the pad mask bits are sead's)
 static uint32_t masks[ACT_COUNT];
 static int key_down[BIND_MOUSE_LAST + 1];
 static int held(int sc) { return sc > 0 && sc <= BIND_MOUSE_LAST && key_down[sc]; }
 
-static const int JUMP = 2, ATTACK = 3, INTERACT = 5, CANCEL = 9;
+static const int JUMP = 2, ATTACK = 3, SHIELD_BASH = 5, LOWER_SHIELD = 9;
 
 static void host(uint64_t key_buttons, uint64_t pad_buttons, uint32_t pad_host) {
     act_publish(act_scan_keys(key_buttons, held), act_scan_pad(pad_buttons, pad_host));
@@ -223,7 +223,7 @@ static void a_pad_only_override_uses_both_host_sides(void) {
 
 static void the_switch_button_comes_from_the_game_table(void) {
     assert(act_switch_button(JUMP) == BIND_X && act_switch_button(ATTACK) == BIND_Y);
-    assert(act_switch_button(INTERACT) == BIND_A && act_switch_button(CANCEL) == BIND_B);
+    assert(act_switch_button(SHIELD_BASH) == BIND_A && act_switch_button(LOWER_SHIELD) == BIND_B);
     assert(act_switch_button(ACT_COUNT) == -1 && act_switch_button(-1) == -1);
 }
 
@@ -246,16 +246,16 @@ static void capture_and_settings(void) {
     bind_capture_begin(BIND_DEV_KEY, BIND_ACTION + ATTACK);
     assert(bind_capture_event(&e) && g_act_key[ATTACK] == SDL_SCANCODE_E && g_act_key[JUMP] == SDL_SCANCODE_E);
     // a controller button, and a mouse button
-    bind_capture_begin(BIND_DEV_PAD, BIND_ACTION + INTERACT);
+    bind_capture_begin(BIND_DEV_PAD, BIND_ACTION + SHIELD_BASH);
     e = (SDL_Event){0}; e.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN; e.gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH;
-    assert(bind_capture_event(&e) && g_act_pad[INTERACT] == SDL_GAMEPAD_BUTTON_SOUTH);
-    bind_capture_begin(BIND_DEV_KEY, BIND_ACTION + CANCEL);
+    assert(bind_capture_event(&e) && g_act_pad[SHIELD_BASH] == SDL_GAMEPAD_BUTTON_SOUTH);
+    bind_capture_begin(BIND_DEV_KEY, BIND_ACTION + LOWER_SHIELD);
     e = (SDL_Event){0}; e.type = SDL_EVENT_MOUSE_BUTTON_DOWN; e.button.button = SDL_BUTTON_X1;
-    assert(bind_capture_event(&e) && g_act_key[CANCEL] == BIND_MOUSE + SDL_BUTTON_X1);
+    assert(bind_capture_event(&e) && g_act_key[LOWER_SHIELD] == BIND_MOUSE + SDL_BUTTON_X1);
     // Escape cancels and keeps the old one
-    bind_capture_begin(BIND_DEV_KEY, BIND_ACTION + CANCEL);
+    bind_capture_begin(BIND_DEV_KEY, BIND_ACTION + LOWER_SHIELD);
     e = (SDL_Event){0}; e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = SDL_SCANCODE_ESCAPE;
-    assert(bind_capture_event(&e) && g_act_key[CANCEL] == BIND_MOUSE + SDL_BUTTON_X1);
+    assert(bind_capture_event(&e) && g_act_key[LOWER_SHIELD] == BIND_MOUSE + SDL_BUTTON_X1);
     // BIND_DEV_ANY (the in-game Options page): a key binds the keyboard side, a controller button the other side
     bind_capture_begin(BIND_DEV_ANY, BIND_ACTION + 12);
     e = (SDL_Event){0}; e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = SDL_SCANCODE_G;
@@ -1031,6 +1031,331 @@ static void a_whole_button_takes_its_actions(void) {
     reset_bindings();
 }
 
+// ---- What the player gets. For an action the runtime leaves to the game (rt_act_query -1), the game tests the action's
+// mask on the Switch word fill_state built (act_game_buttons), and its Swap jump and cancel tests a B mask as X and an
+// X mask as B (bindings.c a_jump_swap). play_pad models that answer, so a test can say which actions one press does.
+static bool game_swap;  // the game's own Swap jump and cancel (the runtime's copy: act_jump_swap)
+static int mask_slot(uint32_t m) {
+    switch (m) {
+    case 0x1: return BIND_A; case 0x2: return BIND_B; case 0x4: return BIND_ZL; case 0x8: return BIND_X;
+    case 0x10: return BIND_Y; case 0x20: return BIND_ZR; case 0x40: return BIND_RSTICK; case 0x80: return BIND_LSTICK;
+    case 0x2000: return BIND_L; case 0x4000: return BIND_R; case 0x10000: return BIND_UP; case 0x20000: return BIND_DOWN;
+    default: return -1;
+    }
+}
+// One controller poll with `pad_host` held, in fill_state's order: the visible actions the game takes as held
+static uint64_t play_pad(uint32_t pad_host) {
+    uint64_t raw = 0;
+    for (int i = 0; i < BIND_PAD_COUNT; i++)
+        if (g_bind_pad[i] >= 0 && (pad_host >> g_bind_pad[i] & 1)) raw |= 1ull << i;
+    act_publish(act_scan_keys(0, held), act_scan_pad(raw, pad_host));
+    raw = act_poll(true, act_game_buttons(raw, held, pad_host), GUARD_ACTION_ON, GUARD_ACTION_ON);
+    uint64_t seen = 0;
+    for (int id = 0; id < ACT_COUNT; id++) {
+        if (act_hidden(id)) continue;
+        int r = hold(id);
+        if (r < 0) {
+            uint32_t m = masks[id];
+            if (game_swap && (m == 0x2 || m == 0x8)) m ^= 0xa;
+            int slot = mask_slot(m);
+            r = slot >= 0 && (raw >> slot & 1);
+        }
+        if (r) seen |= 1ull << id;
+    }
+    return seen;
+}
+static uint64_t tap(uint32_t pad_host) {
+    play_pad(0), now += 16;
+    uint64_t seen = play_pad(pad_host);
+    now += 16, play_pad(0), now += 16;
+    return seen;
+}
+#define BIT(id) (1ull << (id))
+#define PAD(b) (1u << (b))
+enum { SPRINT = 12, CANCEL = 14, CROUCH = 17, DISMOUNT = 25, HORSE_SPEED = 26, RUNE = 34, CYCLE_GO = 38, CYCLE_BRAKE = 39 };
+static const int SOUTH = SDL_GAMEPAD_BUTTON_SOUTH, EAST = SDL_GAMEPAD_BUTTON_EAST, NORTH = SDL_GAMEPAD_BUTTON_NORTH;
+static void play_reset(void) {
+    reset_bindings();
+    game_swap = false, act_jump_swap(false);
+    poll_actions(true);
+}
+static void play_swap(bool on) { game_swap = on, act_jump_swap(on); }
+
+// Interact alone moved to the bottom button: the other actions the game reads on its Switch A stay where the page
+// shows them (Shield bash, Speed up horse, Activate rune and Cycle accelerate on the right button)
+static void moving_interact_leaves_the_other_a_actions(void) {
+    play_reset();
+    act_set(BIND_DEV_PAD, 0, SOUTH);
+    uint64_t right = tap(PAD(EAST)), bottom = tap(PAD(SOUTH));
+    assert(right & BIT(SHIELD_BASH) && right & BIT(HORSE_SPEED) && right & BIT(RUNE) && right & BIT(CYCLE_GO));
+    assert(!(right & BIT(0)));
+    assert(bottom & BIT(0) && !(bottom & (BIT(SHIELD_BASH) | BIT(HORSE_SPEED) | BIT(RUNE) | BIT(CYCLE_GO))));
+    play_reset();
+}
+
+// The hybrid Xbox layout (game's Swap jump and cancel on; Interact on A, Cancel on B, Shield bash on B, its factory
+// button): guarding and pressing B is Cancel and Shield bash, never Lower shield
+static void hybrid_guard_and_b(void) {
+    play_reset();
+    play_swap(true);
+    act_set(BIND_DEV_PAD, 0, SOUTH), act_set(BIND_DEV_PAD, CANCEL, EAST), act_set(BIND_DEV_PAD, SHIELD_BASH, EAST);
+    uint64_t b = tap(PAD(PADB_LTRIGGER) | PAD(EAST));
+    assert(b & BIT(SHIELD_BASH) && b & BIT(CANCEL));
+    assert(!(b & (BIT(LOWER_SHIELD) | BIT(SPRINT) | BIT(DISMOUNT) | BIT(CYCLE_BRAKE))));
+    uint64_t a = tap(PAD(SOUTH));  // Interact, and Jump where the game's swap puts it
+    assert(a & BIT(0) && a & BIT(JUMP) && !(a & BIT(SHIELD_BASH)));
+    play_reset();
+}
+
+// Sprint on its own button, Cancel on another: Sprint's press must not cancel (let go of a wall, close the paraglider)
+static void sprint_does_not_cancel_elsewhere(void) {
+    play_reset();
+    play_swap(true);
+    act_set(BIND_DEV_PAD, SPRINT, NORTH), act_set(BIND_DEV_PAD, LOWER_SHIELD, NORTH), act_set(BIND_DEV_PAD, CANCEL, EAST);
+    uint64_t y = tap(PAD(NORTH));
+    assert(y & BIT(SPRINT) && y & BIT(LOWER_SHIELD));
+    assert(!(y & BIT(CANCEL)));
+    assert(tap(PAD(EAST)) & BIT(CANCEL));
+    play_reset();
+}
+
+// #1468: Sprint alone moved to L3. Its press still puts the weapon away (Lower shield), as B does on the Switch.
+static void a_moved_sprint_puts_the_weapon_away(void) {
+    play_reset();
+    act_set(BIND_DEV_PAD, SPRINT, SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    uint64_t l3 = tap(PAD(SDL_GAMEPAD_BUTTON_LEFT_STICK));
+    assert(l3 & BIT(SPRINT) && l3 & BIT(LOWER_SHIELD));
+    assert(!(l3 & (BIT(CANCEL) | BIT(DISMOUNT) | BIT(CYCLE_BRAKE))));  // the rest of the B family stays on B
+    uint64_t b = tap(PAD(SOUTH));
+    assert(b & BIT(CANCEL) && b & BIT(DISMOUNT) && !(b & BIT(LOWER_SHIELD)) && !(b & BIT(SPRINT)));
+    // Sprint unbound on the keyboard: Lower shield keeps its own key there (Left Shift) rather than following into none
+    act_set(BIND_DEV_KEY, SPRINT, ACT_NONE);
+    key_down[SDL_SCANCODE_LSHIFT] = 1;
+    uint64_t shift = tap(0);
+    key_down[SDL_SCANCODE_LSHIFT] = 0;
+    assert(shift & BIT(LOWER_SHIELD) && act_effective(BIND_DEV_KEY, LOWER_SHIELD, NULL) == SDL_SCANCODE_LSHIFT);
+    // Lower shield on a button of its own no longer follows Sprint (on that device), and the follow survives a reload
+    act_set(BIND_DEV_PAD, LOWER_SHIELD, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    assert(tap(PAD(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) & BIT(LOWER_SHIELD));
+    play_reset();
+}
+
+// Swap A and B (Xbox: A confirms), then the game's Swap jump and cancel: Jump stays reachable (#1492 swaps between the
+// buttons the two families are on now)
+static void swap_ab_then_the_games_swap_keeps_jump(void) {
+    play_reset();
+    bind_swap_ab();
+    play_swap(true);
+    assert(tap(PAD(EAST)) & BIT(JUMP));
+    assert(tap(PAD(NORTH)) & BIT(SPRINT));
+    play_reset();
+}
+
+// While the host's copy of the game's swap lags (read twice a second), Cancel's own button must not jump
+static void a_stale_swap_copy(void) {
+    play_reset();
+    act_set(BIND_DEV_PAD, CANCEL, EAST);
+    game_swap = true, act_jump_swap(false);
+    assert(!(tap(PAD(EAST)) & BIT(JUMP)));  // (Cancel answers from its own binding and presses no Switch bit)
+    play_reset();
+}
+
+// Jump on Interact's button by its second binding: a conversation's answer must not jump (P4)
+static void a_secondary_on_interacts_button(void) {
+    play_reset();
+    act_set(BIND_DEV_PAD, JUMP, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), act_set2(BIND_DEV_PAD, JUMP, EAST);
+    dialogue_up = true, cam_live = false;
+    assert(!(tap(PAD(EAST)) & BIT(JUMP)));
+    dialogue_up = false, cam_live = true, now += 300;
+    // ... and Jump left at its factory binding, on Interact's button through the game's swap: the game answers it, and
+    // the prompt still has the button
+    play_reset();
+    play_swap(true);
+    act_set(BIND_DEV_PAD, 0, SOUTH);
+    dialogue_up = true, cam_live = false;
+    uint64_t talk = tap(PAD(SOUTH));
+    assert(talk & BIT(0) && !(talk & BIT(JUMP)));
+    dialogue_up = false, cam_live = true, now += 300;
+    assert(tap(PAD(SOUTH)) & BIT(JUMP));  // the conversation over: the button jumps again
+    play_reset();
+}
+
+// The prompts' characters stand for what the actions answer to now. With the game's swap it draws B for Jump; with
+// Interact on A and Cancel on B (the hybrid), the B character shows Jump's button, the A character Interact's, and the
+// X character, Sprint's family split between Y (Sprint) and B (Cancel), shows Cancel's.
+static void prompt_characters_follow_the_actions(void) {
+    play_reset();
+    play_swap(true);
+    act_set(BIND_DEV_PAD, 0, SOUTH), act_set(BIND_DEV_PAD, CANCEL, EAST);
+    assert(act_prompt_host(BIND_DEV_PAD, BIND_B) == SOUTH);  // Jump, where the game's swap puts it
+    assert(act_prompt_host(BIND_DEV_PAD, BIND_A) == SOUTH);  // Interact (Shield bash and the rest stay on the right)
+    assert(act_prompt_host(BIND_DEV_PAD, BIND_X) == EAST);   // Cancel
+    int how;
+    assert(act_effective(BIND_DEV_PAD, JUMP, &how) == SOUTH && how == 1);
+    assert(act_effective(BIND_DEV_PAD, SHIELD_BASH, &how) == EAST && how == 1);
+    assert(act_effective(BIND_DEV_PAD, CANCEL, &how) == EAST && how == 0);
+    act_set(BIND_DEV_PAD, SPRINT, SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    assert(act_effective(BIND_DEV_PAD, LOWER_SHIELD, &how) == SDL_GAMEPAD_BUTTON_LEFT_STICK && how == 2);
+    play_reset();
+}
+
+// The keyboard is never swapped: with the game's Swap jump and cancel on, Space still jumps and Left Shift sprints
+static void the_keyboard_keeps_its_keys_under_the_swap(void) {
+    play_reset();
+    play_swap(true);
+    key_down[SDL_SCANCODE_SPACE] = 1;
+    uint64_t space = tap(0);
+    key_down[SDL_SCANCODE_SPACE] = 0, key_down[SDL_SCANCODE_LSHIFT] = 1;
+    uint64_t shift = tap(0);
+    key_down[SDL_SCANCODE_LSHIFT] = 0;
+    assert(space & BIT(JUMP) && !(space & BIT(SPRINT)));
+    assert(shift & BIT(SPRINT) && !(shift & BIT(JUMP)));
+    play_reset();
+}
+
+// A reset forgets which actions were set: the hidden lock-on check (29) follows a Guard rebound after a reset on
+// either device (#1057), now that act_set(ACT_FOLLOW) clears the explicit mark instead of setting it
+static void a_reset_forgets_explicit_bindings(void) {
+    play_reset();
+    for (int dev = 0; dev < 2; dev++) {
+        bind_reset(dev);
+        act_set(dev, 13, dev == BIND_DEV_PAD ? SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER : SDL_SCANCODE_G);
+    }
+    host(0, 0, 1u << SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    poll_actions(true);
+    assert(hold(29) == 1);
+    host(0, 0, 0);
+    key_down[SDL_SCANCODE_G] = 1;
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(29) == 1);
+    key_down[SDL_SCANCODE_G] = 0;
+    host(0, 0, 0);
+    play_reset();
+}
+
+// A layout saved and loaded again does the same
+static void the_hybrid_survives_a_reload(void) {
+    play_reset();
+    play_swap(true);
+    act_set(BIND_DEV_PAD, 0, SOUTH), act_set(BIND_DEV_PAD, CANCEL, EAST), act_set(BIND_DEV_PAD, SHIELD_BASH, EAST);
+    uint32_t presses[] = {PAD(SOUTH), PAD(EAST), PAD(NORTH), PAD(PADB_LTRIGGER) | PAD(EAST)};
+    uint64_t before[4];
+    for (int i = 0; i < 4; i++) before[i] = tap(presses[i]);
+    FILE *f = tmpfile();
+    assert(f);
+    bind_settings_save(f);
+    rewind(f);
+    reset_bindings();
+    char line[256];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *eq = strstr(line, " = ");
+        if (!eq) continue;
+        *eq = 0;
+        bind_settings_load(line, eq + 3);
+    }
+    fclose(f);
+    poll_actions(true);
+    for (int i = 0; i < 4; i++) assert(tap(presses[i]) == before[i]);
+    play_reset();
+}
+
+// Hidden actions on A / B / X (1, 4, 6, 7, 8, 16, 20, 30) are never moved by the Controls page or bind_move_whole:
+// with all visible face actions rebound (e.g. Xbox A/B and X/Y swapped), pressing the old Nintendo physical positions
+// must not leak raw Switch A / B / X bits through act_game_buttons.
+static void hidden_actions_do_not_leak_factory_face_buttons(void) {
+    play_reset();
+    const int west = SDL_GAMEPAD_BUTTON_WEST;
+    assert(bind_move_whole(BIND_DEV_PAD, BIND_A, SOUTH) == BIND_B);
+    assert(bind_move_whole(BIND_DEV_PAD, BIND_X, west) == BIND_Y);
+    assert(g_bind_pad[BIND_A] == SOUTH && g_bind_pad[BIND_B] == EAST && g_bind_pad[BIND_X] == west &&
+           g_bind_pad[BIND_Y] == NORTH);
+    assert((act_game_buttons(0, NULL, PAD(NORTH)) & (1ull << BIND_X)) == 0);
+    assert((act_game_buttons(0, NULL, PAD(SOUTH)) & (1ull << BIND_B)) == 0);
+    assert((act_game_buttons(0, NULL, PAD(EAST)) & (1ull << BIND_A)) == 0);
+    play_reset();
+}
+
+// A cutscene's Skip is X, read from the button itself: the button its prompt shows presses it (fill_state gives the game
+// act_gameplay_buttons there), with the whole button moved and with Jump moved on its own. No other face button does.
+static void a_cutscene_skips_with_the_button_its_prompt_shows(void) {
+    static const int face[] = {SOUTH, EAST, SDL_GAMEPAD_BUTTON_WEST, NORTH};
+    for (int layout = 0; layout < 3; layout++) {
+        play_reset();
+        int want = NORTH;
+        if (layout == 1) bind_move_whole(BIND_DEV_PAD, BIND_X, want = SDL_GAMEPAD_BUTTON_WEST);
+        if (layout == 2) act_set(BIND_DEV_PAD, JUMP, want = SDL_GAMEPAD_BUTTON_WEST);
+        assert(act_prompt_host(BIND_DEV_PAD, BIND_X) == want);
+        for (int i = 0; i < 4; i++)
+            assert((act_gameplay_buttons(0, NULL, PAD(face[i])) >> BIND_X & 1) == (face[i] == want));
+    }
+    play_reset();
+}
+
+// With every action of A / B / X / Y moved (Xbox's places), none is left at its factory binding to press the button, which
+// the game also reads by itself (the scope's Place pin, #1829): the moved button presses it, and only it.
+static void a_button_with_all_its_actions_moved_is_still_pressed(void) {
+    const int west = SDL_GAMEPAD_BUTTON_WEST;
+    const uint64_t faces = 1ull << BIND_A | 1ull << BIND_B | 1ull << BIND_X | 1ull << BIND_Y;
+    play_reset();
+    assert(bind_move_whole(BIND_DEV_PAD, BIND_A, SOUTH) == BIND_B);
+    assert(bind_move_whole(BIND_DEV_PAD, BIND_X, west) == BIND_Y);
+    assert((act_game_buttons(0, NULL, PAD(SOUTH)) & faces) == 1ull << BIND_A);
+    assert((act_game_buttons(0, NULL, PAD(EAST)) & faces) == 1ull << BIND_B);
+    assert((act_game_buttons(0, NULL, PAD(west)) & faces) == 1ull << BIND_X);
+    assert((act_game_buttons(0, NULL, PAD(NORTH)) & faces) == 1ull << BIND_Y);
+    // (Interact moved on its own: the other actions on A keep it where they are)
+    play_reset();
+    act_set(BIND_DEV_PAD, 0, west);
+    assert(!(act_game_buttons(0, NULL, PAD(west)) & 1ull << BIND_A));
+    assert(act_game_buttons(0, NULL, PAD(EAST)) & 1ull << BIND_A);
+    // (in the scope A is where its prompt shows it, and Attack, on that button too, leaves the press to the prompt)
+    dialogue_up = true, cam_live = false;
+    tap(0);
+    assert((act_scope_buttons(0, NULL, PAD(west)) & faces) == 1ull << BIND_A);
+    assert(!(act_scope_buttons(0, NULL, PAD(EAST)) & faces));
+    dialogue_up = false, cam_live = true, now += 300;
+    play_reset();
+}
+
+// Any layout of the page's face button actions over the four face buttons, with the game's Swap jump and cancel and
+// without: A, B, X and Y can each be pressed (what reads the button itself, #1829), and a press still does the actions
+// the page shows on it and no other, so the button given for the first never does an action a second time (#1835).
+static void any_layout_presses_every_button_and_no_other_action(void) {
+    static const int face[] = {SOUTH, EAST, SDL_GAMEPAD_BUTTON_WEST, NORTH};
+    const uint64_t faces = 1ull << BIND_A | 1ull << BIND_B | 1ull << BIND_X | 1ull << BIND_Y;
+    unsigned seed = 1829;
+    for (int n = 0; n < 4000; n++) {
+        play_reset();
+        game_swap = n & 1;
+        act_jump_swap(game_swap);
+        const int few = n % 3;  // (a few actions moved, about half, or all of them)
+        for (int id = 0; id < ACT_COUNT; id++) {
+            const int slot = act_switch_button(id);
+            if (act_hidden(id) || slot < BIND_A || slot > BIND_Y) continue;
+            seed = seed * 1103515245u + 12345u;
+            const unsigned r = seed >> 16;
+            if (few == 2 || r % (few ? 2 : 8) == 0) act_set(BIND_DEV_PAD, id, face[r >> 4 & 3]);
+        }
+        uint64_t pressed = 0;
+        for (int i = 0; i < 4; i++) {
+            pressed |= act_game_buttons(0, NULL, PAD(face[i])) & faces;
+            play_pad(0);
+            const uint64_t seen = play_pad(PAD(face[i]));
+            for (int id = 0; id < ACT_COUNT; id++) {
+                const int slot = act_switch_button(id);
+                if (act_hidden(id) || slot < BIND_A || slot > BIND_Y) continue;
+                assert((seen >> id & 1) == (act_effective(BIND_DEV_PAD, id, NULL) == face[i]));
+            }
+        }
+        assert(pressed == faces);
+    }
+    game_swap = false;
+    act_jump_swap(false);
+    play_reset();
+}
+
 int main(void) {
     static const uint32_t k_masks_190[ACT_COUNT] = {
         0x1, 0x2, 0x8, 0x10, 0x8, 0x1, 0x8, 0x2, 0x8, 0x2, 0x8, 0x8, 0x2, 0x4, 0x2, 0x40, 0x1, 0x80, 0x20, 0x8, 0x2,
@@ -1068,6 +1393,21 @@ int main(void) {
     crouch_and_scope_require_a_hold_while_guarding();
     clear_keyboard_leaves_controller_intact();
     a_whole_button_takes_its_actions();
+    moving_interact_leaves_the_other_a_actions();
+    hybrid_guard_and_b();
+    sprint_does_not_cancel_elsewhere();
+    a_moved_sprint_puts_the_weapon_away();
+    swap_ab_then_the_games_swap_keeps_jump();
+    a_stale_swap_copy();
+    a_secondary_on_interacts_button();
+    the_keyboard_keeps_its_keys_under_the_swap();
+    the_hybrid_survives_a_reload();
+    a_reset_forgets_explicit_bindings();
+    prompt_characters_follow_the_actions();
+    hidden_actions_do_not_leak_factory_face_buttons();
+    a_cutscene_skips_with_the_button_its_prompt_shows();
+    a_button_with_all_its_actions_moved_is_still_pressed();
+    any_layout_presses_every_button_and_no_other_action();
     puts("action bindings: default fallthrough, custom host bindings, schema migration, held / pressed, menus, shared keys, pad capture, contexts, A / B swap, reset and ini passed");
     return 0;
 }

@@ -1,7 +1,8 @@
 // Performance overlay numbers (runtime/perfmon.h). Frame times come from the game's presents; the machine's numbers
 // are sampled twice a second on a thread of their own (some of the calls take milliseconds), only once the overlay
 // asks for them. Libraries that only some machines have are loaded at run time: NVML (NVIDIA's driver library, for
-// the GPU), on Windows PDH (the thermal zone counter) and AMD's display library (ADL, for an AMD GPU). A missing one leaves its numbers at -1.
+// the GPU), on Windows PDH (the system's performance counters: pdh_lib) and AMD's display library (ADL, for an AMD
+// GPU). A missing one leaves its numbers at -1.
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -75,9 +76,11 @@ bool perfmon_position(float out[3]) {
 }
 
 // ------------------------------------------------------------------ frames
+// A second of presents at the 360 fps ceiling needs more samples than the 120 points in the graph.
+enum { FRAME_WINDOW = 512 };
 static uint64_t g_last_frame_ns;
-static float g_ring[PERF_HISTORY];
-static uint64_t g_ring_at[PERF_HISTORY];  // when each frame ended
+static float g_ring[FRAME_WINDOW];
+static uint64_t g_ring_at[FRAME_WINDOW];  // when each frame ended
 static int g_ring_n, g_ring_pos;
 
 void perfmon_frame(void) {
@@ -86,8 +89,8 @@ void perfmon_frame(void) {
     if (g_last_frame_ns) {
         g_ring[g_ring_pos] = (float)((now - g_last_frame_ns) / 1e6);
         g_ring_at[g_ring_pos] = now;
-        g_ring_pos = (g_ring_pos + 1) % PERF_HISTORY;
-        if (g_ring_n < PERF_HISTORY) g_ring_n++;
+        g_ring_pos = (g_ring_pos + 1) % FRAME_WINDOW;
+        if (g_ring_n < FRAME_WINDOW) g_ring_n++;
     }
     g_last_frame_ns = now;
     pthread_mutex_unlock(&g_lock);
@@ -111,7 +114,7 @@ static void frames_summary(PerfStats *s) {  // (lock held)
     double sum = 0, mx = 0;
     int n = 0;
     for (int i = 0; i < g_ring_n; i++) {
-        int k = (g_ring_pos - 1 - i + PERF_HISTORY) % PERF_HISTORY;
+        int k = (g_ring_pos - 1 - i + FRAME_WINDOW) % FRAME_WINDOW;
         if (now - g_ring_at[k] > 1000000000ull) break;  // the last second
         sum += g_ring[k];
         if (g_ring[k] > mx) mx = g_ring[k];
@@ -122,7 +125,7 @@ static void frames_summary(PerfStats *s) {  // (lock held)
     s->frame_ms_max = (float)mx;
     for (int i = 0; i < PERF_HISTORY; i++) {  // oldest first; frames not seen yet read 0
         int age = PERF_HISTORY - 1 - i;
-        s->frame_ms[i] = age < g_ring_n ? g_ring[(g_ring_pos - 1 - age + 2 * PERF_HISTORY) % PERF_HISTORY] : 0;
+        s->frame_ms[i] = age < g_ring_n ? g_ring[(g_ring_pos - 1 - age + FRAME_WINDOW) % FRAME_WINDOW] : 0;
     }
 }
 
@@ -245,6 +248,47 @@ static void nvml_sample(PerfStats *s) {
 #ifndef PDH_MORE_DATA  // mingw's pdh.h lacks it; PDH returns its own HRESULT, not ERROR_MORE_DATA
 #define PDH_MORE_DATA ((PDH_STATUS)0x800007D2)
 #endif
+// Every PDH function, taken at run time from Windows' own pdh.dll in System32 (by its whole path: by name, another one
+// loaded already would do). Linked to, a pdh.dll beside savagewind.exe came first, and one that lacked a function kept
+// the program from starting at all (#1846). Only the sampling thread is here.
+static struct {
+    bool tried, ok;  // (ok: a query can be made and read; array and value may still be missing)
+    PDH_STATUS (WINAPI *open)(LPCSTR, DWORD_PTR, PDH_HQUERY *);
+    PDH_STATUS (WINAPI *add)(PDH_HQUERY, LPCSTR, DWORD_PTR, PDH_HCOUNTER *);
+    PDH_STATUS (WINAPI *collect)(PDH_HQUERY);
+    PDH_STATUS (WINAPI *array)(PDH_HCOUNTER, DWORD, LPDWORD, LPDWORD, PDH_FMT_COUNTERVALUE_ITEM_A *);
+    PDH_STATUS (WINAPI *value)(PDH_HCOUNTER, DWORD, LPDWORD, PDH_FMT_COUNTERVALUE *);
+} pdh;
+
+static void pdh_bind(void *lib) {
+    pdh.tried = true;
+    pdh.open = lib_sym(lib, "PdhOpenQueryA");
+    pdh.add = lib_sym(lib, "PdhAddEnglishCounterA");
+    pdh.collect = lib_sym(lib, "PdhCollectQueryData");
+    pdh.array = lib_sym(lib, "PdhGetFormattedCounterArrayA");
+    pdh.value = lib_sym(lib, "PdhGetFormattedCounterValue");
+    pdh.ok = pdh.open && pdh.add && pdh.collect;
+    if (!pdh.ok || !pdh.array || !pdh.value)
+        LOG("[perf] pdh.dll lacks%s%s%s%s%s: some performance numbers are not shown\n", pdh.open ? "" : " PdhOpenQueryA",
+            pdh.add ? "" : " PdhAddEnglishCounterA", pdh.collect ? "" : " PdhCollectQueryData",
+            pdh.array ? "" : " PdhGetFormattedCounterArrayA", pdh.value ? "" : " PdhGetFormattedCounterValue");
+}
+
+static bool pdh_lib(void) {
+    if (pdh.tried) return pdh.ok;
+    pdh.tried = true;
+    wchar_t path[MAX_PATH + 16];
+    UINT n = GetSystemDirectoryW(path, MAX_PATH);
+    HMODULE lib = NULL;
+    if (n && n < MAX_PATH) {
+        wcscpy(path + n, L"\\pdh.dll");
+        lib = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    if (lib) pdh_bind((void *)lib);
+    else LOG("[perf] Windows' pdh.dll can't be loaded (error %lu): some performance numbers are not shown\n", GetLastError());
+    return pdh.ok;
+}
+
 static struct { PDH_HQUERY q; PDH_HCOUNTER eng, mem, shared; bool tried, ok, mem_ok, shared_ok; } wp;
 typedef struct { LUID luid; bool valid, shared; } PdhGpu;
 static PdhGpu g_pdh_gpu;  // protected by g_lock; the launcher can start sampling before device selection
@@ -298,10 +342,10 @@ static double pdh_sum(const PDH_FMT_COUNTERVALUE_ITEM_A *items, DWORD n, bool en
 
 static double pdh_memory(PDH_HCOUNTER counter, const PdhGpu *gpu) {
     DWORD need = 0, n = 0;
-    if (PdhGetFormattedCounterArrayA(counter, PDH_FMT_LARGE, &need, &n, NULL) != (PDH_STATUS)PDH_MORE_DATA) return -1;
+    if (pdh.array(counter, PDH_FMT_LARGE, &need, &n, NULL) != (PDH_STATUS)PDH_MORE_DATA) return -1;
     PDH_FMT_COUNTERVALUE_ITEM_A *items = malloc(need);
     double bytes = -1;
-    if (items && PdhGetFormattedCounterArrayA(counter, PDH_FMT_LARGE, &need, &n, items) == ERROR_SUCCESS)
+    if (items && pdh.array(counter, PDH_FMT_LARGE, &need, &n, items) == ERROR_SUCCESS)
         bytes = pdh_sum(items, n, false, gpu);
     free(items);
     return bytes;
@@ -309,11 +353,11 @@ static double pdh_memory(PDH_HCOUNTER counter, const PdhGpu *gpu) {
 
 static void pdh_open(void) {
     wp.tried = true;
-    if (PdhOpenQueryA(NULL, 0, &wp.q) != ERROR_SUCCESS) return;
-    if (PdhAddEnglishCounterA(wp.q, "\\GPU Engine(*)\\Utilization Percentage", 0, &wp.eng) != ERROR_SUCCESS) return;
-    wp.mem_ok = PdhAddEnglishCounterA(wp.q, "\\GPU Adapter Memory(*)\\Dedicated Usage", 0, &wp.mem) == ERROR_SUCCESS;
-    wp.shared_ok = PdhAddEnglishCounterA(wp.q, "\\GPU Adapter Memory(*)\\Shared Usage", 0, &wp.shared) == ERROR_SUCCESS;
-    PdhCollectQueryData(wp.q);  // prime: the utilization fractions read from the next sample on
+    if (!pdh_lib() || !pdh.array || pdh.open(NULL, 0, &wp.q) != ERROR_SUCCESS) return;
+    if (pdh.add(wp.q, "\\GPU Engine(*)\\Utilization Percentage", 0, &wp.eng) != ERROR_SUCCESS) return;
+    wp.mem_ok = pdh.add(wp.q, "\\GPU Adapter Memory(*)\\Dedicated Usage", 0, &wp.mem) == ERROR_SUCCESS;
+    wp.shared_ok = pdh.add(wp.q, "\\GPU Adapter Memory(*)\\Shared Usage", 0, &wp.shared) == ERROR_SUCCESS;
+    pdh.collect(wp.q);  // prime: the utilization fractions read from the next sample on
     wp.ok = true;
     LOG("[perf] PDH GPU engine counters (any vendor)\n");
 }
@@ -401,18 +445,18 @@ static void pdh_sample(PerfStats *s) {
     PdhGpu gpu = g_pdh_gpu;
     pthread_mutex_unlock(&g_lock);
     if (g_gpu_hint[0] && s->gpu_name[0] == 0) snprintf(s->gpu_name, sizeof s->gpu_name, "%s", g_gpu_hint);
-    PDH_STATUS cst = PdhCollectQueryData(wp.q);
+    PDH_STATUS cst = pdh.collect(wp.q);
     static bool diag;
     if (!diag && cst != ERROR_SUCCESS) { diag = true; LOG("[perf] PDH collect failed: %lx\n", (unsigned long)cst); }
     if (cst != ERROR_SUCCESS) return;
     DWORD need = 0, n = 0;
-    PDH_STATUS ast = PdhGetFormattedCounterArrayA(wp.eng, PDH_FMT_DOUBLE, &need, &n, NULL);
+    PDH_STATUS ast = pdh.array(wp.eng, PDH_FMT_DOUBLE, &need, &n, NULL);
     if (ast != (PDH_STATUS)PDH_MORE_DATA) {
         if (!diag) { diag = true; LOG("[perf] PDH engine array probe: %lx\n", (unsigned long)ast); }
         return;
     }
     PDH_FMT_COUNTERVALUE_ITEM_A *items = malloc(need);
-    bool got = items && PdhGetFormattedCounterArrayA(wp.eng, PDH_FMT_DOUBLE, &need, &n, items) == ERROR_SUCCESS;
+    bool got = items && pdh.array(wp.eng, PDH_FMT_DOUBLE, &need, &n, items) == ERROR_SUCCESS;
     if (!got) {
         if (!diag) { diag = true; LOG("[perf] PDH engine array failed: %lx\n", (unsigned long)ast); }
         free(items);
@@ -436,38 +480,23 @@ static void pdh_sample(PerfStats *s) {
 
 static uint64_t ft64(FILETIME f) { return (uint64_t)f.dwHighDateTime << 32 | f.dwLowDateTime; }
 
-typedef LONG (WINAPI *PdhOpenQueryW_t)(LPCWSTR, DWORD_PTR, PDH_HQUERY *);
-typedef LONG (WINAPI *PdhAddEnglishCounterW_t)(PDH_HQUERY, LPCWSTR, DWORD_PTR, PDH_HCOUNTER *);
-typedef LONG (WINAPI *PdhCollectQueryData_t)(PDH_HQUERY);
-typedef LONG (WINAPI *PdhGetFormattedCounterArrayW_t)(PDH_HCOUNTER, DWORD, LPDWORD, LPDWORD, PPDH_FMT_COUNTERVALUE_ITEM_W);
-static struct {
-    bool tried, ok;
-    PDH_HQUERY q;
-    PDH_HCOUNTER c;
-    PdhCollectQueryData_t collect;
-    PdhGetFormattedCounterArrayW_t get;
-} pdh;
+static struct { bool tried, ok; PDH_HQUERY q; PDH_HCOUNTER c; } tz;
 
 // The ACPI thermal zones (no driver needed). They are the firmware's, near the CPU on most boards; an exact CPU
 // package temperature on Windows needs a kernel driver (what monitoring tools install), which Savage Wind doesn't.
 static float thermal_zone_c(void) {
-    if (!pdh.tried) {
-        pdh.tried = true;
-        HMODULE l = LoadLibraryA("pdh.dll");
-        PdhOpenQueryW_t open = l ? (PdhOpenQueryW_t)(void *)GetProcAddress(l, "PdhOpenQueryW") : NULL;
-        PdhAddEnglishCounterW_t add = l ? (PdhAddEnglishCounterW_t)(void *)GetProcAddress(l, "PdhAddEnglishCounterW") : NULL;
-        pdh.collect = l ? (PdhCollectQueryData_t)(void *)GetProcAddress(l, "PdhCollectQueryData") : NULL;
-        pdh.get = l ? (PdhGetFormattedCounterArrayW_t)(void *)GetProcAddress(l, "PdhGetFormattedCounterArrayW") : NULL;
-        pdh.ok = open && add && pdh.collect && pdh.get && open(NULL, 0, &pdh.q) == 0 &&
-                 add(pdh.q, L"\\Thermal Zone Information(*)\\Temperature", 0, &pdh.c) == 0;
+    if (!tz.tried) {
+        tz.tried = true;
+        tz.ok = pdh_lib() && pdh.array && pdh.open(NULL, 0, &tz.q) == ERROR_SUCCESS &&
+                pdh.add(tz.q, "\\Thermal Zone Information(*)\\Temperature", 0, &tz.c) == ERROR_SUCCESS;
     }
-    if (!pdh.ok || pdh.collect(pdh.q) != 0) return -1;
+    if (!tz.ok || pdh.collect(tz.q) != ERROR_SUCCESS) return -1;
     DWORD size = 0, count = 0;
-    pdh.get(pdh.c, PDH_FMT_DOUBLE, &size, &count, NULL);
+    pdh.array(tz.c, PDH_FMT_DOUBLE, &size, &count, NULL);
     if (!size) return -1;
-    PDH_FMT_COUNTERVALUE_ITEM_W *items = malloc(size);
+    PDH_FMT_COUNTERVALUE_ITEM_A *items = malloc(size);
     float best = -1;
-    if (items && pdh.get(pdh.c, PDH_FMT_DOUBLE, &size, &count, items) == 0)
+    if (items && pdh.array(tz.c, PDH_FMT_DOUBLE, &size, &count, items) == ERROR_SUCCESS)
         for (DWORD i = 0; i < count; i++) {  // the hottest zone, in kelvin
             double c = items[i].FmtValue.doubleValue - 273.15;
             if (c > best && c < 150) best = (float)c;
@@ -482,15 +511,15 @@ static struct { bool tried, ok; PDH_HQUERY q; PDH_HCOUNTER freq, perf; } cc;
 static float cpu_clock_mhz(void) {
     if (!cc.tried) {
         cc.tried = true;
-        cc.ok = PdhOpenQueryA(NULL, 0, &cc.q) == ERROR_SUCCESS &&
-                PdhAddEnglishCounterA(cc.q, "\\Processor Information(_Total)\\Processor Frequency", 0, &cc.freq) == ERROR_SUCCESS &&
-                PdhAddEnglishCounterA(cc.q, "\\Processor Information(_Total)\\% Processor Performance", 0, &cc.perf) == ERROR_SUCCESS;
-        if (cc.ok) PdhCollectQueryData(cc.q);  // (prime: the performance is a rate, read from the next sample on)
+        cc.ok = pdh_lib() && pdh.value && pdh.open(NULL, 0, &cc.q) == ERROR_SUCCESS &&
+                pdh.add(cc.q, "\\Processor Information(_Total)\\Processor Frequency", 0, &cc.freq) == ERROR_SUCCESS &&
+                pdh.add(cc.q, "\\Processor Information(_Total)\\% Processor Performance", 0, &cc.perf) == ERROR_SUCCESS;
+        if (cc.ok) pdh.collect(cc.q);  // (prime: the performance is a rate, read from the next sample on)
     }
     PDH_FMT_COUNTERVALUE f, p;
-    if (!cc.ok || PdhCollectQueryData(cc.q) != ERROR_SUCCESS ||
-        PdhGetFormattedCounterValue(cc.freq, PDH_FMT_DOUBLE, NULL, &f) != ERROR_SUCCESS ||
-        PdhGetFormattedCounterValue(cc.perf, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, NULL, &p) != ERROR_SUCCESS)
+    if (!cc.ok || pdh.collect(cc.q) != ERROR_SUCCESS ||
+        pdh.value(cc.freq, PDH_FMT_DOUBLE, NULL, &f) != ERROR_SUCCESS ||
+        pdh.value(cc.perf, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, NULL, &p) != ERROR_SUCCESS)
         return -1;
     double mhz = f.doubleValue * p.doubleValue / 100.0;
     return mhz > 0 ? (float)mhz : -1;

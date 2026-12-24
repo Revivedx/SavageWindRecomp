@@ -14,6 +14,7 @@
 #include "../../benchopt.h"
 #include "vk.h"
 #include "fsr_api.h"
+#include "tex_async.h"
 #include "vram.h"
 #include "../../prof.h"
 #include "record.h"
@@ -224,8 +225,17 @@ static float rs_want(const TexBackend *b, int axis) {  // the scale a texture of
     // (square) bigger than the game's (High and up), or smaller (Potato); 0: the game's own
     return b->guest_w && g_shadow_size && g_shadow_size != b->guest_w ? (float)g_shadow_size / (float)b->guest_w : 1.0f;
 }
-static bool rs_stale(const TexBackend *b) {
-    return b->rs_group && (b->sx != rs_want(b, 0) || b->sy != rs_want(b, 1));
+// Accessibility > Outlines marks the things' pixels in the scene depth's stencil, and BOTW's scene depth has none (nvn
+// 0x33 / 0x34): while the option is on, single-layer 2D depth images are made with one (all of them, since the game
+// copies depth between them and a copy needs one format). Off: none, as the game has it. Read once a frame.
+static bool wants_stencil(const NvnTexture *t) {
+    static uint64_t at = ~0ull;
+    static bool on;
+    if (at != renderer_present_count()) at = renderer_present_count(), on = g_settings.outline_enemies || g_settings.outline_items;
+    return on && (t->format == 0x33 || t->format == 0x34) && t->samples <= 1 && t->target == 1;
+}
+static bool rs_stale(const NvnTexture *t, const TexBackend *b) {
+    return (b->rs_group && (b->sx != rs_want(b, 0) || b->sy != rs_want(b, 1))) || b->add_stencil != wants_stencil(t);
 }
 
 // Which scale a texture takes (RS_*): the game's screen-sized targets are 16:9 2D images or 2D arrays (BOTW renders
@@ -664,6 +674,8 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         }
     }
     bool depthfmt = renderer_format_is_depth(t->format);
+    b->add_stencil = wants_stencil(t);
+    if (b->add_stencil) vf = VK_FORMAT_D32_SFLOAT_S8_UINT;
     // HDR (hdr.c): the game's final image is linear 10-bit (A2B10G10R10) with the HUD already drawn into it. Made
     // RGBA16F, the extended tonemap's highlights survive the HUD and the game's sRGB copy into the 8-bit present image.
     bool hdr_up = false;
@@ -755,7 +767,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
                             .extent = {tw, th, depth}, .mipLevels = levels, .arrayLayers = layers,
                             .samples = (VkSampleCountFlagBits)samples, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
                             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
-    const bool sparse = plat_guest_sparse_heap_enabled();
+    const bool sparse = plat_guest_sparse_heap_enabled() || g_vk.heap_mirror;
     VmaAllocationCreateInfo ai = image_allocation_info(&ci);
     // 2D color targets may be sampled by the draws that render into them (exec.c resolve_feedback: a feedback loop)
     b->feedback_ok = g_vk.feedback_loop && type == VK_IMAGE_TYPE_2D && samples == 1 && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
@@ -826,7 +838,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     texmem_note(t, b, depthfmt);
     b->hdr_upgraded = hdr_up;
     b->width = tw; b->height = th; b->depth = depth; b->layers = layers; b->levels = levels; b->samples = samples;
-    b->aspect = depthfmt ? aspect_of(t->format) : VK_IMAGE_ASPECT_COLOR_BIT;
+    b->aspect = depthfmt ? aspect_of(b->add_stencil ? 0x35 : t->format) : VK_IMAGE_ASPECT_COLOR_BIT;
     b->base_type = type == VK_IMAGE_TYPE_1D ? (layers > 1 ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D)
                  : type == VK_IMAGE_TYPE_3D ? VK_IMAGE_VIEW_TYPE_3D
                  : t->target == 8 ? VK_IMAGE_VIEW_TYPE_CUBE : t->target == 9 ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
@@ -1244,6 +1256,32 @@ static void vram_trim(void) {  // (gpu lock held; once a frame from tex_backend)
     }
 }
 
+// The output's size or shape changed: a target made again at its new scale. Its picture is kept (level 0, filtered; at
+// another shape its middle, so it isn't stretched): the game draws some of them once and shows them for long, as the
+// blurred world behind the inventory, which was black until the inventory was opened again (#1849).
+static void rs_remake(NvnTexture *t, TexBackend *b) {
+    TexBackend old = *b;
+    bool keep = b->image && b->gpu_owned && b->aspect == VK_IMAGE_ASPECT_COLOR_BIT && b->samples == 1 && b->depth == 1 &&
+                b->base_type != VK_IMAGE_VIEW_TYPE_3D && !b->hdr_upgraded &&
+                format_supports(b->format, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+                                               VK_FORMAT_FEATURE_BLIT_DST_BIT);
+    destroy_image(b);  // (the old image goes once the submitted work is done: still there for the copy)
+    create_image(t, b);
+    if (!keep || !b->image || b->format != old.format || b->layers != old.layers) return;
+    float w = (float)old.width, h = (float)old.height, a = (float)b->width / (float)b->height;
+    if (w > h * a) w = h * a;
+    else h = w / a;
+    int32_t x = (int32_t)(((float)old.width - w) / 2), y = (int32_t)(((float)old.height - h) / 2);
+    VkImageBlit bl = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, b->layers},
+                      .srcOffsets = {{x, y, 0}, {(int32_t)old.width - x, (int32_t)old.height - y, 1}},
+                      .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, b->layers},
+                      .dstOffsets = {{0, 0, 0}, {(int32_t)b->width, (int32_t)b->height, 1}}};
+    VkCommandBuffer cb = vk_upload_cmd();
+    vk_full_barrier(cb);
+    rec_CmdBlitImage(cb, old.image, VK_IMAGE_LAYOUT_GENERAL, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
+    vk_full_barrier(cb);
+}
+
 static TexBackend *tex_backend(NvnTexture *t) {
     TexBackend *b = t->backend;
     if (b) {
@@ -1254,9 +1292,8 @@ static TexBackend *tex_backend(NvnTexture *t) {
             vt_back++;
         }
         if (t->finalized) b->used_frame = renderer_present_count();
-        if (rs_stale(b)) {  // output resolution changed: reallocate
-            destroy_image(b);
-            create_image(t, b);
+        if (rs_stale(t, b)) {  // output resolution changed: reallocate
+            rs_remake(t, b);
         }
         return b;
     }
@@ -1283,7 +1320,7 @@ static TexBackend *tex_backend(NvnTexture *t) {
         b->kept = false;
         if (!same) { free_backend(b); b = NULL; }
     }
-    if (b && rs_stale(b)) { destroy_image(b); create_image(t, b); }
+    if (b && rs_stale(t, b)) rs_remake(t, b);
     if (!b) {
         b = calloc(1, sizeof *b);
         b->rs_group = tex_scale_group(t);
@@ -2114,7 +2151,15 @@ static void upload_levels(NvnTexture *t, TexBackend *b, uint32_t level_mask) {
             if (linear) {
                 for (uint32_t y = 0; y < l.hb; y++) memcpy(lin + (uint64_t)y * row, src + (uint64_t)y * (t->stride ? t->stride : row), row);
             } else {
-                tegra_deswizzle(src, lin, l.wb, l.hb, l.d, fi->bpb, l.block_height_log2, l.block_depth_log2);
+                // (staging memory nothing below looks at or changes: glyphs_apply only takes the sheets that went through
+                // `mapped`, the two debugging aids read or paint every level)
+                static int plain = -1;
+                if (plain < 0) plain = getenv("SAVAGEWIND_DUMP_TEX3D") || getenv("SAVAGEWIND_DEBUG_MIP_COLOURS");
+                uint64_t t0 = SDL_GetTicksNS();
+                if (plain || lin != s.ptr || (t->pool && lv == 0 && layer == 0 && glyphs_sheet_dims(t->width, t->height)) ||
+                    !tex_async_deswizzle(src, lin, l.wb, l.hb, l.d, fi->bpb, l.block_height_log2, l.block_depth_log2))
+                    tegra_deswizzle(src, lin, l.wb, l.hb, l.d, fi->bpb, l.block_height_log2, l.block_depth_log2);
+                perfcount_add(PC_TEX_ROWS_NS, SDL_GetTicksNS() - t0);
             }
             if (lv == 0 && layer == 0 && (t->format == 0x49 || t->format == 0x48 || t->format == 0x44) && t->pool &&  // (button glyphs: device icons; BC3: a pack)
                 glyphs_apply(t->addr, t->pool->storage, t->pool->storage + t->pool->size, t->format, t->width,
@@ -2168,7 +2213,7 @@ static void upload_levels(NvnTexture *t, TexBackend *b, uint32_t level_mask) {
                                                          b->depth > 1 ? 0 : layer, 1},
                                     .imageExtent = {w, b->base_type == VK_IMAGE_VIEW_TYPE_1D || b->base_type == VK_IMAGE_VIEW_TYPE_1D_ARRAY ? 1 : hh,
                                                     b->depth > 1 ? d : 1}};
-            if (b->aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) continue;  // packed D/S: no CPU layout
+            if (b->aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) && !b->add_stencil) continue;  // packed D/S: no CPU layout
             if (b->scalable && b->aspect == VK_IMAGE_ASPECT_COLOR_BIT && b->depth == 1 &&
                 (l.w != level_w(b, lv) || l.h != level_h(b, lv))) {
                 upload_scaled(cb, b, s, rg, l.w, l.h);
@@ -2809,10 +2854,16 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
     }
     VkImageAspectFlags aspect = b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : b->aspect;
     VkComponentMapping sw = IDENTITY;
-    if (!(b->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) && b->samples == 1) sw = vk_sample_swizzle(t, v);
+    if (!(b->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) &&
+        (b->samples == 1 || want_textype == TEXTYPE_2D_MS)) sw = vk_sample_swizzle(t, v);
     VkImageViewType want = view_type_for(want_textype);
     VkImageViewType have = b->base_type;
-    if (b->samples > 1) return vk_dummy_view(want_textype);  // multisampled images can't be sampled as 2D
+    if (want_textype == TEXTYPE_2D_MS) {
+        if (b->samples <= 1 || (have != VK_IMAGE_VIEW_TYPE_2D && have != VK_IMAGE_VIEW_TYPE_2D_ARRAY))
+            return vk_dummy_view(want_textype);
+        return vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, fmt, 0, 1, ly0, 1, sw, aspect);
+    }
+    if (b->samples > 1) return vk_dummy_view(want_textype);  // ordinary sampler2D can't read a multisampled image
     if (want == have) {
         if (have == VK_IMAGE_VIEW_TYPE_CUBE) nly = 6;
         return vk_image_view(b, want, fmt, lv0, nlv, ly0, nly, sw, aspect);
@@ -2845,11 +2896,21 @@ VkImageView vk_dummy_view(int textype) {
     TexBackend *b = &dummies[textype];
     VkImageViewType vt = view_type_for(textype);
     bool cube = vt == VK_IMAGE_VIEW_TYPE_CUBE || vt == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+    if (textype == TEXTYPE_2D_MS) {
+        VkImageFormatProperties props;
+        VK_CHECK(vkGetPhysicalDeviceImageFormatProperties(g_vk.phys, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_TYPE_2D,
+                  VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0, &props));
+        // A sampler2DMS descriptor must have a genuinely multisampled view, even for an unbound slot.
+        for (unsigned n = 2; n <= 64; n *= 2)
+            if (props.sampleCounts & n) { samples = (VkSampleCountFlagBits)n; break; }
+        if (samples == VK_SAMPLE_COUNT_1_BIT) FATAL("GPU has no multisampled RGBA8 sampled-image support\n");
+    }
     VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0,
                             .imageType = vt == VK_IMAGE_VIEW_TYPE_3D ? VK_IMAGE_TYPE_3D
                                        : vt == VK_IMAGE_VIEW_TYPE_1D || vt == VK_IMAGE_VIEW_TYPE_1D_ARRAY ? VK_IMAGE_TYPE_1D : VK_IMAGE_TYPE_2D,
                             .format = VK_FORMAT_R8G8B8A8_UNORM, .extent = {1, 1, 1}, .mipLevels = 1, .arrayLayers = cube ? 6 : 1,
-                            .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .samples = samples, .tiling = VK_IMAGE_TILING_OPTIMAL,
                             .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &b->image, &b->mem, NULL));
@@ -2859,6 +2920,7 @@ VkImageView vk_dummy_view(int textype) {
     VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, cube ? 6 : 1};
     rec_CmdClearColorImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
     b->format = VK_FORMAT_R8G8B8A8_UNORM;
+    b->samples = samples;
     b->levels = 1;
     b->layers = cube ? 6 : 1;
     views[textype] = vk_image_view(b, vt, b->format, 0, 1, 0, cube ? 6 : 1, IDENTITY, VK_IMAGE_ASPECT_COLOR_BIT);

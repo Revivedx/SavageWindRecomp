@@ -15,6 +15,7 @@
 #include "imageload.h"
 
 extern "C" {
+#include "gamefs.h"
 #include "paths.h"
 #include "nvn/tegra.h"
 #include "achievements.h"
@@ -68,17 +69,10 @@ ImTextureID load_file(const char *path, int w, int h) {
 }
 
 std::vector<uint8_t> read_all(const char *path) {
-    std::vector<uint8_t> d;
-    FILE *f = fopen(path, "rb");
-    if (!f) return d;
-    fseek(f, 0, SEEK_END);
-    long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (n > 0 && n < (64 << 20)) {
-        d.resize((size_t)n);
-        if (fread(d.data(), 1, d.size(), f) != d.size()) d.clear();
-    }
-    fclose(f);
+    size_t n = 0;
+    uint8_t *p = gf_load(path, 64 << 20, &n);
+    std::vector<uint8_t> d(p, p + n);
+    free(p);
     return d;
 }
 
@@ -115,6 +109,16 @@ template <class T> T rd(const std::vector<uint8_t> &d, uint64_t at) {
     T v = 0;
     if (at + sizeof v <= d.size()) memcpy(&v, d.data() + at, sizeof v);
     return v;
+}
+
+// One of the game's own pictures (a .jpg)
+ImTextureID load_picture(const std::vector<uint8_t> &d) {
+    int w = 0, h = 0;
+    unsigned char *px = d.empty() ? nullptr : rt_image_rgba_mem(d.data(), (int)d.size(), &w, &h);
+    if (!px) return 0;
+    ImTextureID tex = texture(px, w, h);
+    rt_image_free(px);
+    return tex;
 }
 
 // An inventory icon: Yaz0 over a BFRES holding one BNTX texture, RGBA8 (sRGB) in the console's block-linear layout
@@ -159,7 +163,7 @@ ImTextureID load(const char *id) {
         if (strcmp(g.id, id)) continue;
         if (g.icon[0] == '@') {
             snprintf(rel, sizeof rel, "romfs/UI/PictureBook/%s.jpg", g.icon + 1);  // (a path) i18n-skip
-            return rt_game_path(rel, path, sizeof path) && rt_image_info(path, &w, &h) ? load_file(path, w, h) : 0;
+            return rt_game_path(rel, path, sizeof path) ? load_picture(read_all(path)) : 0;
         }
         snprintf(rel, sizeof rel, "romfs/UI/StockItem/%s.sbitemico", g.icon);  // (a path) i18n-skip
         return rt_game_path(rel, path, sizeof path) ? load_stock_icon(path) : 0;

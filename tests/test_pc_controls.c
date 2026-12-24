@@ -11,6 +11,7 @@
 #include "../runtime/hle/input.c"
 uint64_t quick_drop_action_filter_buttons(uint64_t b) { return b; }
 #include "../runtime/hle/bindings.c"
+#include "../runtime/map_strip.c"
 
 Settings g_settings = {.mouse_camera = true, .pc_cursor = true};
 static bool pointer_ui, map_pointer, captured, freed, visible = true, relative, rotate_drag;
@@ -31,7 +32,7 @@ void pc_cursor_window(SDL_Window *w) { (void)w; }
 bool menu_input_captured(void) { return captured; }
 bool prof_toggle(void) { return false; }
 bool menu_cursor_free(void) { return freed; }
-void vibration_update(SDL_Gamepad *p, bool focused) { (void)p; (void)focused; }
+void vibration_update(SDL_Gamepad *p, bool focused, int tension) { (void)p; (void)focused; (void)tension; }
 void vibration_pad_closed(SDL_Gamepad *p) { (void)p; }
 void motion_tilt_held(bool held) { motion_tilt = held; }
 bool pc_gyro_keyboard_active(void) { return gyro_active; }
@@ -82,7 +83,16 @@ bool framepace_quick_ui(void) { return false; }
 bool framepace_map_ui(void) { return false; }
 bool framepace_title_ui(void) { return title_menu; }
 Cpu *kernel_current_cpu(void) { abort(); }
-bool pc_cursor_event(const SDL_Event *e) { (void)e; return false; }
+static bool quick_open, sort_shown;  // (the quick menu, as pc_cursor.c drops the clicks over it, and its prompts)
+static int drop_shown, quick_dropped;
+bool pc_cursor_quick_menu(void) { return quick_open; }
+bool quick_inventory_sort_hint(void) { return sort_shown; }
+int quick_drop_hint_state(void) { return drop_shown; }
+bool pc_cursor_event(const SDL_Event *e) {
+    if (!quick_open || (e->type != SDL_EVENT_MOUSE_BUTTON_DOWN && e->type != SDL_EVENT_MOUSE_BUTTON_UP)) return false;
+    quick_dropped++;
+    return true;
+}
 void motion_pad_opened(SDL_Gamepad *p) { (void)p; abort(); }
 void motion_pad_closed(void) { abort(); }
 void motion_sensor_event(const SDL_Event *e) { (void)e; abort(); }
@@ -100,6 +110,7 @@ SDL_JoystickID motion_sensor_pad(void) { return 0; }
 void motion_device_sensor_event(const SDL_Event *e) { (void)e; }
 bool framepace_dialogue_ui(void) { return false; }
 bool framepace_in_event(void) { return false; }
+bool ui_scope_up(void) { return false; }
 void watch_arm(void) { abort(); }
 
 static void update(void) { input_mouse_update((SDL_Window *)(uintptr_t)1); }
@@ -113,6 +124,159 @@ static bool stick_rest(float tilt) {
     float v[2] = {m * m, 0};
     return gyro_rest(v);
 }
+// ---- the interactive map's strip: its keys and clicks, and what the game's map still gets of them
+static void strip_draw(bool ready, bool busy) {  // a frame with the map up
+    StripView v = {-168, -251, 42, {-590, -335, -490, -305}, ready, busy};
+    map_strip_frame(&v);
+}
+static void key(SDL_Scancode sc, bool down) {
+    SDL_Event e = {0};
+    e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    e.key.scancode = sc;
+    input_handle_event(&e);
+}
+// A key pressed on the map that is the strip's: nothing of it for the game (its buttons, the menus' arrows and Enter)
+static void strip_key(SDL_Scancode sc) {
+    strip_draw(true, false);
+    key(sc, true);
+    assert(!key_buttons && !menu_lx && !menu_ly && !menu_confirm && !key_lx && !key_ly);
+    key(sc, false);
+    assert(!key_buttons);
+}
+static void strip_keys_test(void) {
+    const uint64_t left = 1ull << BTN_LEFT, a = 1ull << BTN_A;
+    game_menu = true;
+    // the map not up: every key is the game's
+    key(SDL_SCANCODE_4, true), assert(key_buttons == 1ull << BTN_DOWN && !map_strip_open());
+    key(SDL_SCANCODE_4, false);
+    // closed: only the opening key is the strip's; key 2 stays the sensor's, the arrows and Enter the menus'
+    strip_draw(true, false);
+    key(SDL_SCANCODE_2, true), assert(key_buttons == left), key(SDL_SCANCODE_2, false);
+    key(SDL_SCANCODE_LEFT, true), assert(menu_lx == -32767), key(SDL_SCANCODE_LEFT, false);
+    key(SDL_SCANCODE_RETURN, true), assert(menu_confirm);
+    // opened with Enter still down since before: that press stays the game's until it is let go
+    key(SDL_SCANCODE_4, true), assert(map_strip_live() && !key_buttons && menu_confirm && !map_strip_switched());
+    key(SDL_SCANCODE_4, false), key(SDL_SCANCODE_RETURN, false);
+    // open: arrows, Enter and the d-pad's keys choose and switch, and none of them reaches the map
+    assert(map_strip_chosen() == 0);
+    strip_key(SDL_SCANCODE_RIGHT), assert(map_strip_chosen() == 1);
+    strip_key(SDL_SCANCODE_1), assert(map_strip_chosen() == 2);
+    strip_key(SDL_SCANCODE_2), strip_key(SDL_SCANCODE_LEFT), strip_key(SDL_SCANCODE_LEFT);
+    assert(map_strip_chosen() == STRIP_ITEMS - 1);
+    strip_key(SDL_SCANCODE_RETURN), assert(map_strip_switched() == 1u << (STRIP_ITEMS - 1) && !map_strip_switched());
+    strip_key(SDL_SCANCODE_KP_ENTER), assert(map_strip_switched());
+    strip_key(SDL_SCANCODE_3), assert(map_strip_switched());
+    strip_key(SDL_SCANCODE_UP), strip_key(SDL_SCANCODE_DOWN);
+    assert(!map_strip_switched() && map_strip_chosen() == STRIP_ITEMS - 1);
+    // any other key stays the game's, and Alt+Enter the window's
+    strip_draw(true, false);
+    key(SDL_SCANCODE_E, true), assert(key_buttons == a), key(SDL_SCANCODE_E, false);
+    SDL_Event e = {0};
+    e.type = SDL_EVENT_KEY_DOWN, e.key.scancode = SDL_SCANCODE_RETURN, e.key.mod = SDL_KMOD_LALT;
+    input_handle_event(&e), key(SDL_SCANCODE_RETURN, false);
+    assert(!map_strip_switched());
+    // arrows and Enter bound to something in the game: not on the map while the strip is open, there again when closed
+    g_bind_key2[BIND_A] = SDL_SCANCODE_LEFT, g_bind_key2[BIND_B] = SDL_SCANCODE_RETURN;
+    strip_key(SDL_SCANCODE_LEFT), strip_key(SDL_SCANCODE_RETURN), assert(map_strip_switched());
+    strip_draw(true, false);
+    key(SDL_SCANCODE_LEFT, true);  // (held while the strip closes: still not the map's)
+    key(SDL_SCANCODE_4, true), key(SDL_SCANCODE_4, false);
+    assert(!map_strip_open() && !key_buttons);
+    key(SDL_SCANCODE_LEFT, false);
+    key(SDL_SCANCODE_LEFT, true), assert(key_buttons == a), key(SDL_SCANCODE_LEFT, false);
+    g_bind_key2[BIND_A] = g_bind_key2[BIND_B] = 0;
+    // the stamps up over the map; the records not read yet; the map gone; the keyboard off
+    map_strip_act(STRIP_OPEN);
+    strip_draw(true, true);
+    key(SDL_SCANCODE_RETURN, true), assert(menu_confirm && !map_strip_switched()), key(SDL_SCANCODE_RETURN, false);
+    strip_draw(false, false);
+    key(SDL_SCANCODE_RETURN, true), assert(!menu_confirm && !map_strip_switched()), key(SDL_SCANCODE_RETURN, false);
+    now += 200000000;
+    key(SDL_SCANCODE_2, true), assert(key_buttons == left && !map_strip_live()), key(SDL_SCANCODE_2, false);
+    strip_draw(true, false);
+    g_settings.disable_keyboard = true;
+    key(SDL_SCANCODE_4, true), key(SDL_SCANCODE_4, false), assert(map_strip_open());
+    g_settings.disable_keyboard = false;
+    puts("PASS: the interactive map's keys, and none of them on the map under it");
+}
+static void strip_binding_test(void) {
+    // the opening key is D-pad Down's until it has one of its own
+    assert(map_strip_open() && bind_host(BIND_DEV_KEY, BIND_MAP_PLACES, false) == SDL_SCANCODE_4 &&
+           bind_host(BIND_DEV_PAD, BIND_MAP_PLACES, false) == SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    g_bind_key[BIND_DOWN] = SDL_SCANCODE_G;
+    strip_key(SDL_SCANCODE_G), assert(!map_strip_open());
+    g_bind_key[BIND_DOWN] = SDL_SCANCODE_4;
+    bind_set1(BIND_DEV_KEY, BIND_MAP_PLACES, SDL_SCANCODE_RIGHT);
+    strip_key(SDL_SCANCODE_RIGHT), assert(map_strip_open());
+    strip_key(SDL_SCANCODE_4), assert(map_strip_open());  // (D-pad Down does nothing then)
+    strip_key(SDL_SCANCODE_RIGHT), assert(!map_strip_open());
+    now += 200000000;
+    key(SDL_SCANCODE_RIGHT, true), assert(menu_lx == 32767), key(SDL_SCANCODE_RIGHT, false);  // (the menus' arrow all the same)
+    bind_set1(BIND_DEV_KEY, BIND_MAP_PLACES, 0);
+    strip_draw(true, false);
+    key(SDL_SCANCODE_4, true), assert(!map_strip_open());
+    // (the game's D-pad Down then, and known as a key's: map_atlas.mm opens it with a controller's only)
+    assert(input_buttons_keyboard() == 1ull << BTN_DOWN && !(input_buttons_now() & ~input_buttons_keyboard()));
+    key(SDL_SCANCODE_4, false);
+    // a side button of the mouse, bound to something else too
+    bind_set1(BIND_DEV_KEY, BIND_MAP_PLACES, BIND_MOUSE + SDL_BUTTON_X1);
+    g_bind_key2[BIND_X] = BIND_MOUSE + SDL_BUTTON_X1;
+    pointer_ui = true;
+    SDL_Event e = {0};
+    e.type = SDL_EVENT_MOUSE_BUTTON_DOWN, e.button.button = SDL_BUTTON_X1;
+    input_handle_event(&e), assert(map_strip_open() && !key_buttons);
+    e.type = SDL_EVENT_MOUSE_BUTTON_UP, input_handle_event(&e);
+    pointer_ui = false;
+    g_bind_key2[BIND_X] = 0;
+    bind_set1(BIND_DEV_KEY, BIND_MAP_PLACES, BIND_HOST_DEFAULT);
+    assert(bind_is_default(BIND_DEV_KEY));
+    // a controller button of its own: on the map the press is the strip's alone, elsewhere the button's as ever
+    host_test = true;
+    bind_set1(BIND_DEV_PAD, BIND_MAP_PLACES, SDL_GAMEPAD_BUTTON_NORTH);
+    test_pad = 1u << SDL_GAMEPAD_BUTTON_NORTH;
+    recompute_pad(), assert(!map_strip_open() && !pad_buttons);
+    now += 200000000;  // (the map closes with it held)
+    recompute_pad(), assert(!pad_buttons);
+    test_pad = 0, recompute_pad();
+    test_pad = 1u << SDL_GAMEPAD_BUTTON_NORTH;
+    recompute_pad(), assert(!map_strip_open() && pad_buttons == 1ull << BTN_X);
+    test_pad = 0, recompute_pad();
+    bind_set1(BIND_DEV_PAD, BIND_MAP_PLACES, BIND_HOST_DEFAULT);
+    strip_draw(true, false);
+    test_pad = 1u << SDL_GAMEPAD_BUTTON_DPAD_DOWN;  // (D-pad Down again: it goes the way it always did, map_atlas.mm presses)
+    recompute_pad(), assert(!map_strip_open() && pad_buttons == 1ull << BTN_DOWN);
+    test_pad = 0, recompute_pad();
+    host_test = false;
+    puts("PASS: the interactive map's own key, mouse button and controller button");
+}
+static void strip_clicks_test(void) {
+    strip_draw(true, false);
+    assert(map_strip_at(0, -251) < 0 && !map_strip_click(true, 0, -251));  // (closed: the icons' place is the map's)
+    assert(map_strip_click(true, -540, -320) && map_strip_click(false, -540, -320) && map_strip_open());
+    // an icon switches on the release over it, and the map gets neither edge
+    for (int i = 0; i < STRIP_ITEMS; i++) {
+        float x = -168 + 42 * i;
+        assert(map_strip_at(x, -251) == i && map_strip_at(x + 17, -268) == i);
+        assert(map_strip_click(true, x, -251) && !map_strip_switched());
+        assert(map_strip_click(false, x + 5, -250) && map_strip_switched() == 1u << i && map_strip_chosen() == i);
+    }
+    assert(map_strip_at(0, -200) < 0 && map_strip_at(-200, -251) < 0 && map_strip_at(200, -251) < 0);
+    assert(map_strip_click(true, 0, -251) && map_strip_click(false, 0, 100) && !map_strip_switched());   // (let go elsewhere)
+    assert(!map_strip_click(true, 0, 100) && !map_strip_click(false, 0, -251) && !map_strip_switched());  // (a drag of the map)
+    assert(map_strip_click(true, 0, -251));
+    map_strip_drop();
+    assert(!map_strip_click(false, 0, -251) && !map_strip_switched());
+    // the pointer chooses what it enters, and the keys go on from there with it resting
+    map_strip_pointer(-168, -251), assert(map_strip_chosen() == 0 && map_strip_over() == 0);
+    strip_key(SDL_SCANCODE_RIGHT), map_strip_pointer(-167, -251), assert(map_strip_chosen() == 1);
+    map_strip_pointer(0, 0), assert(map_strip_over() == -1 && map_strip_chosen() == 1);
+    strip_draw(true, true);
+    assert(!map_strip_click(true, 0, -251) && !map_strip_click(true, -540, -320));
+    now += 200000000;
+    game_menu = false;
+    puts("PASS: the interactive map's clicks and pointer");
+}
+
 int main(void) {
     unsetenv("SAVAGEWIND_INPUT"); unsetenv("SAVAGEWIND_HOST_INPUT");
     assert(g_bind_key[BIND_RIGHT] == SDL_SCANCODE_1);
@@ -187,6 +351,10 @@ int main(void) {
     script_buttons = 0;
 
     puts("PASS: F bow, right-mouse shield/lock-on and left-mouse attack use ordinary bindings");
+
+    mouse_held = false;
+    strip_keys_test(), strip_binding_test(), strip_clicks_test();
+    mouse_held = true;
 
     // Controller Walk scales both left-stick axes and returns to full speed on release (never cumulative).
     host_test = true;
@@ -390,6 +558,45 @@ int main(void) {
         assert(!stick_rest(0.11f) && !stick_rest(0.15f));
         g_settings.stick_deadzone[1] = prev;
         puts("PASS: a resting stick's noise, not a small tilt, leaves the aiming cameras to the gyroscope");
+    }
+
+    // The quick menu with the PC pointer on: a click bound to a prompt on screen is that button, any other is dropped (#1839)
+    {
+        bool prev_host_test = host_test, prev_focus = win_focused, prev_ui = pointer_ui;
+        int16_t prev_x = g_bind_key[BIND_X];
+        host_test = false; win_focused = true; pointer_ui = quick_open = true;
+        const uint64_t y = 1ull << BTN_Y, x = 1ull << BTN_X, all = (1ull << BIND_PAD_COUNT) - 1;
+        SDL_Event m = {0};
+#define CLICK(b, down) (m.type = (down) ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP, m.button.button = (b), \
+                        input_handle_event(&m), input_buttons_now() & all)
+        assert(g_bind_key[BIND_Y] == BIND_MOUSE + SDL_BUTTON_LEFT);
+        sort_shown = false; quick_dropped = 0;  // (no Sort on screen: dropped, as ever)
+        assert(!CLICK(SDL_BUTTON_LEFT, true) && !CLICK(SDL_BUTTON_LEFT, false) && quick_dropped == 2);
+        sort_shown = true; quick_dropped = 0;
+        assert(CLICK(SDL_BUTTON_LEFT, true) == y && !CLICK(SDL_BUTTON_LEFT, false) && !quick_dropped);
+        assert(!CLICK(SDL_BUTTON_RIGHT, true) && !CLICK(SDL_BUTTON_RIGHT, false) && quick_dropped == 2);  // (ZL: no prompt)
+        assert(CLICK(SDL_BUTTON_LEFT, true) == y);  // (held as the menu closes: its release still counts)
+        quick_open = sort_shown = false;
+        assert(!CLICK(SDL_BUTTON_LEFT, false));
+        quick_open = sort_shown = true;             // (the window loses the focus: let go)
+        assert(CLICK(SDL_BUTTON_LEFT, true) == y);
+        window_focus(false); window_focus(true);
+        assert(!(input_buttons_now() & all) && !CLICK(SDL_BUTTON_LEFT, false));
+        g_bind_key[BIND_Y] = SDL_SCANCODE_T; quick_dropped = 0;  // (Sort on another key: the click isn't its)
+        assert(!CLICK(SDL_BUTTON_LEFT, true) && !CLICK(SDL_BUTTON_LEFT, false) && quick_dropped == 2);
+        g_bind_key[BIND_X] = BIND_MOUSE + SDL_BUTTON_LEFT;       // (Drop on it: only while Drop can be used)
+        drop_shown = 1;
+        assert(!CLICK(SDL_BUTTON_LEFT, true) && !CLICK(SDL_BUTTON_LEFT, false));
+        drop_shown = 2;
+        assert(CLICK(SDL_BUTTON_LEFT, true) == x && !CLICK(SDL_BUTTON_LEFT, false));
+        g_settings.disable_keyboard = true;
+        assert(!CLICK(SDL_BUTTON_LEFT, true) && !CLICK(SDL_BUTTON_LEFT, false));
+        g_settings.disable_keyboard = false;
+#undef CLICK
+        g_bind_key[BIND_Y] = BIND_MOUSE + SDL_BUTTON_LEFT; g_bind_key[BIND_X] = prev_x;
+        drop_shown = 0; quick_open = sort_shown = false; pointer_ui = prev_ui;
+        host_test = prev_host_test; win_focused = prev_focus;
+        puts("PASS: a click bound to a quick menu prompt on screen is its button, and any other is dropped");
     }
 }
 

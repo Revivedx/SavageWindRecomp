@@ -10,6 +10,8 @@
 #undef RT_ON_RESET
 #define RT_ON_RESET(fn) static void fn(void)
 #include "../runtime/pc_cursor.c"
+#include "../runtime/map_strip.c"
+void input_mouse_position(float *x,float *y){(void)x;(void)y;abort();}
 
 Settings g_settings = {.pc_cursor = true};
 GameSites g_site;
@@ -37,6 +39,7 @@ float output_ui_extra_y(void){return 0;}
 static bool test_cam_live;
 bool input_cam_live(void){return test_cam_live;}
 uint64_t framepace_script_frame(uint64_t value){return value;}
+uint64_t framepace_game_frame(void){static uint64_t frame;return ++frame;}
 void input_pc_escape(bool down){(void)down;abort();}
 void input_pc_map_axes(float out[2]){(void)out;abort();}
 void input_pc_rotate_motion(float dx,float dy){(void)dx;(void)dy;abort();}
@@ -770,6 +773,23 @@ int main(void) {
     assert(pc_cursor_sensor_active());
     assert(pc_cursor_buttons((1ull<<12)|(1ull<<5))==(8|(1ull<<5)));
     assert(pc_cursor_buttons(1ull<<5)==(1ull<<5));
+    // The interactive map's strip up over it: closed, D-pad Left is still the sensor's; open, it isn't; the map gone, it is
+    StripView strip={-168,-251,42,{-590,-335,-490,-305},true,false};
+    map_strip_frame(&strip);assert(pc_cursor_buttons(1ull<<12)==8);
+    map_strip_act(STRIP_OPEN);assert(!pc_cursor_sensor_active()&&pc_cursor_map_navigation()&&pc_cursor_buttons(1ull<<12)==1ull<<12);
+    now+=200000000;assert(pc_cursor_buttons(1ull<<12)==8);
+    // A click on an icon is the strip's alone; one on the map beside it, and its release over the strip, the map's
+    map_strip_frame(&strip);
+    {
+        window_width=1280;window_height=720;
+        SDL_Event click={0};click.button.button=SDL_BUTTON_LEFT;click.button.x=640;click.button.y=360+251;
+        unsigned p=presses,r=releases;
+        click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;assert(pc_cursor_event(&click)&&presses==p&&!held);
+        click.type=SDL_EVENT_MOUSE_BUTTON_UP;assert(pc_cursor_event(&click)&&releases==r&&map_strip_switched()==1u<<4);
+        click.button.y=360;click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;assert(pc_cursor_event(&click)&&presses==p+1&&held);
+        click.button.y=360+251;click.type=SDL_EVENT_MOUSE_BUTTON_UP;assert(pc_cursor_event(&click)&&releases==r+1&&!held&&!map_strip_switched());
+    }
+    now+=200000000;
     pointer_gamepad_input=true;assert(!pc_cursor_sensor_active());
     assert(pc_cursor_buttons(1ull<<12)==(1ull<<12));
     pointer_gamepad_input=false;map_canvas_active=false;

@@ -27,6 +27,7 @@ enum {
     PC_EXEC_NS,        // the render thread inside the game's command lists, its GPU waits included (exec.c backend_execute)
     PC_PACE_NS,        // waiting for the frame rate's turn (nvn/objects.c present_pace)
     PC_HEAP_LOOK_NS,   // the heap copy's write-watch queries (exec_memory.c hc_list_begin)
+    PC_TEX_ROWS_NS,    // the render thread putting block-linear texels in rows, or waiting for tex_async.c to
     PC_COUNT
 };
 extern _Atomic bool g_frametrace_on;

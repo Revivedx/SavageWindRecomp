@@ -500,7 +500,15 @@ void dynamic_res_reset(void) {
 // use (rt_persp)
 static volatile float g_view_shape = 1, g_fov = 1, g_map_extra_y;
 static volatile float g_window_shape = 1;  // the window's shape over 16:9, widened or not (output_window_shape)
+#define PAST_SHAPES 8
+static volatile float past_shape[PAST_SHAPES];  // shapes the view had earlier in this run (0: none)
 static uint32_t g_world_proj[4];  // tan(fovy / 2), aspect, near, far of the world camera's last matrix (rt_persp), float bits
+
+float output_view_shape_was(float shape) {
+    for (int i = 0; i < PAST_SHAPES; i++)
+        if (past_shape[i] > 0 && fabsf(shape - past_shape[i]) < 0.001f * fmaxf(shape, 1)) return past_shape[i];
+    return 0;
+}
 
 void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o) {
     {   // (the window's size changed: the dynamic resolution's steps were chosen for the old one, start over)
@@ -596,6 +604,10 @@ void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o) {
         o->crop[3] = shape;
     }
     // Pause pages keep their 16:9 layout centered while the wider or taller image remains visible around them.
+    if (g_view_shape != 1 && g_view_shape != (float)o->shape) {  // (output_view_shape_was)
+        static unsigned next;
+        if (!output_view_shape_was(g_view_shape)) past_shape[next++ % PAST_SHAPES] = g_view_shape;
+    }
     g_view_shape = (float)o->shape;
     // Video > Field of view: in play only (cutscenes and talks keep the game's framing), eased over about 1/4 s so
     // that a talk's start and end don't jump

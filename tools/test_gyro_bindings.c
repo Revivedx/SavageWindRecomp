@@ -23,7 +23,7 @@ GameSites g_site;  // (no game: runtime/hle/bindings.c finds no HUD prompt)
 const char *g_game_version;  // (no game: bow_drawn is false)
 uint64_t g_heap_max;
 Cpu *kernel_current_cpu(void){abort();}
-void vibration_update(SDL_Gamepad *p,bool f){(void)p;(void)f;abort();}
+void vibration_update(SDL_Gamepad *p,bool f,int t){(void)p;(void)f;(void)t;abort();}
 void vibration_pad_closed(SDL_Gamepad *p){(void)p;}
 bool menu_cursor_free(void){return false;}
 void motion_pads(SDL_Gamepad*u,SDL_Gamepad*const*p,int n){(void)u;(void)p;(void)n;}
@@ -43,6 +43,7 @@ bool framepace_menu_ui(void){return paused;}
 bool framepace_title_ui(void){return false;}
 bool framepace_dialogue_ui(void){return false;}
 bool framepace_in_event(void){return false;}
+bool ui_scope_up(void) { return false; }
 // (the control endpoint and the DSU poll: off here; no controller, so no dual-stick)
 bool control_enabled(void){return false;}
 bool control_fly_toggle(void){abort();}

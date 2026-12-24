@@ -15,6 +15,7 @@ Settings g_settings = {.hud_edges = true, .hud_size = 100};
 int g_opt[OPT_COUNT];
 void kmutex_lock(KMutex *m) { assert(!pthread_mutex_lock(&m->pm)); }
 void kmutex_unlock(KMutex *m) { assert(!pthread_mutex_unlock(&m->pm)); }
+uint64_t framepace_game_frame(void) { return 0; }
 uint64_t renderer_present_count(void) { return 1; }
 uint32_t kernel_current_thread_handle(void) { return 1; }
 uint64_t plat_now_ns(void) { return 1; }
@@ -27,6 +28,8 @@ void guest_call(Cpu *c, uint64_t address) { (void)c; (void)address; assert(!"une
 void nvn_sync_in_list(uint64_t guest) { (void)guest; }
 NvnTexture *nvn_texture_host(uint64_t guest) { (void)guest; return NULL; }
 void rt_quick_replace_ui_draw(Cpu *c, void (*native)(Cpu *)) { native(c); }
+bool rt_korok_selected(Cpu *c) { (void)c; return false; }
+bool rt_korok_map_label(Cpu *c, uint64_t root, bool koroks) { (void)c; (void)root; (void)koroks; return false; }
 
 static bool pause_menu;
 bool framepace_menu_ui(void) { return pause_menu; }
@@ -277,6 +280,23 @@ int main(void) {
     assert(!rt_ui_layout_pane_draw(&status_cpu, native_pane));
     ui_layout_end(&c, commands); layout_kind = UI_LAYOUT_NONE; layout_screen = 0;
     ST64(slots+8*0x27, 0); ST64(slots+8*0x25, screen);
+    // The minimap's static in a sandstorm goes whole with the minimap, whatever its panes' size (#1839); the full map's
+    // stays in its layout, and with the HUD where the game puts it nothing is marked.
+    memcpy((void *)(uintptr_t)(status+0xb8), "N_Sunaarashi_00", sizeof "N_Sunaarashi_00");
+    layout_kind = UI_LAYOUT_HUD; layout_is_minimap = true;
+    at = cb->mem + cb->used; previous_calls = calls;
+    assert(rt_ui_layout_pane_draw(&status_cpu, native_pane) && calls == previous_calls+1);
+    r = rec_at(at); assert(r->op == CMD_UI_SCOPE && r->x[0] == hud_group_kind(UI_LAYOUT_HUD, 1, -1));
+    r = rec_at((uint64_t)(uintptr_t)r + r->size); assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+    layout_is_minimap = false; assert(!rt_ui_layout_pane_draw(&status_cpu, native_pane));
+    layout_is_minimap = true;
+    {
+        bool edges = g_settings.hud_edges, dynamic = g_settings.dynamic_hud; int hud = g_settings.hud_size;
+        g_settings.hud_edges = g_settings.dynamic_hud = false; g_settings.hud_size = 100;
+        assert(!rt_ui_layout_pane_draw(&status_cpu, native_pane));
+        g_settings.hud_edges = edges; g_settings.dynamic_hud = dynamic; g_settings.hud_size = hud;
+    }
+    layout_is_minimap = false; layout_kind = UI_LAYOUT_NONE;
     // Nested cached lists restore the executing owner, including bounded overflow.
     HudScope scope = {0};
     hud_scope_enter(&scope, UI_LAYOUT_HUD); hud_scope_enter(&scope, UI_LAYOUT_DIALOGUE);

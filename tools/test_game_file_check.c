@@ -44,12 +44,14 @@ int main(int argc, char **argv) {
     snprintf(root, sizeof root, "gfc_test_%d", (int)getpid());
     mkdir(root, 0755);
     GfcResult r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, NULL, NULL);
-    CHECK(r == GFC_MISSING && !strcmp(path, "exefs (5)"), "empty folder: %d %s", r, path);
+    CHECK(r == GFC_MISSING && !strcmp(path, "exefs (4)"), "empty folder: %d %s", r, path);
 
     char d[200], f[300];
     snprintf(d, sizeof d, "%s/romfs", root), mkdir(d, 0755);
     snprintf(f, sizeof f, "%s/romfs/my_mod.txt", root), put(f, "not the game's");
-    snprintf(f, sizeof f, "%s/romfs/desktop.ini", root), put(f, "[.ShellClassInfo]");
+    static const char *const left[] = {"desktop.ini", "Thumbs.db", ".DS_Store", ".directory", ".listing", "._Pack"};
+    for (int i = 0; i < 6; i++) snprintf(f, sizeof f, "%s/romfs/%s", root, left[i]), put(f, "left over");
+    CHECK(!gfc_left_over("desktop.ini.txt") && !gfc_left_over("listing") && !gfc_left_over(".hidden") && !gfc_left_over(""), "exact names");
     r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, NULL, NULL);
     CHECK(r == GFC_EXTRA && !strcmp(path, "romfs/my_mod.txt"), "extra file: %d %s", r, path);
     // Every extra file, not only the first
@@ -76,7 +78,46 @@ int main(int argc, char **argv) {
     remove(f);
     for (int i = 0; i < 5; i++) snprintf(f, sizeof f, "%s/romfs/%s", root, exe[i]), remove(f);
     snprintf(f, sizeof f, "%s/romfs/my_mod.txt", root), remove(f);
-    snprintf(f, sizeof f, "%s/romfs/desktop.ini", root), remove(f);
+    for (int i = 0; i < 6; i++) snprintf(f, sizeof f, "%s/romfs/%s", root, left[i]), remove(f);
+
+    // main.npdm (#1847): one that isn't the game's is no reason to stop, whatever is in it; the ExeFS's others are
+    snprintf(d, sizeof d, "%s/exefs", root), mkdir(d, 0755);
+    unsigned char meta[0x100] = "META";
+    const GfcNpdm *known = gfc_npdm_known("1.9.0");
+    GfcNpdm got;
+    CHECK(known && !gfc_npdm_known("0.0.0") && !gfc_npdm_known(NULL), "known values");
+    meta[0xE] = 44, meta[0x1E] = 0x10, meta[0x70] = 0x80, memcpy(meta + 0x80, "ACI0", 4);
+    for (int i = 0; i < 8; i++) meta[0x90 + i] = (unsigned char)(known->program >> 8 * i);
+    CHECK(gfc_npdm_read(meta, sizeof meta, &got) && gfc_npdm_same(&got, known), "made-up main.npdm read");
+    CHECK(!gfc_npdm_read(meta, 0x97, &got) && !gfc_npdm_read(meta, 0x7F, &got) && !gfc_npdm_read("", 0, &got), "cut short");
+    static const struct { const char *what; int at, to; size_t n; } npdm[] = {
+        {"right values", 0xFF, 1, 0x100}, {"another priority", 0xE, 1, 0x100}, {"another stack", 0x1D, 1, 0x100},
+        {"another program", 0x90, 1, 0x100}, {"not an NPDM", 0, 0, 0x100}, {"values past the end", 0x73, 0xFF, 0x100},
+        {"cut short", 0xFF, 0, 0x90}, {"empty", 0xFF, 0, 0}, {"the game's size, other bytes", 0xFF, 1, 1604},
+    };
+    snprintf(f, sizeof f, "%s/exefs/main.npdm", root);
+    for (size_t i = 0; i < sizeof npdm / sizeof *npdm; i++) {
+        unsigned char b[1604] = {0};
+        memcpy(b, meta, sizeof meta), b[npdm[i].at] = (unsigned char)npdm[i].to;
+        FILE *o = fopen(f, "wb");
+        if (o) fwrite(b, 1, npdm[i].n, o), fclose(o);
+        *all = 0, found = 0;
+        r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, each, &found);
+        CHECK(r == GFC_MISSING && !found && !strcmp(path, "exefs (3)"), "main.npdm, %s: %d %s %s", npdm[i].what, r, path, all);
+    }
+    char other[300];
+    snprintf(other, sizeof other, "%s/exefs/rtld", root), put(other, "not the game's");  // (not used: any will do, or none)
+    r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, NULL, NULL);
+    CHECK(r == GFC_MISSING && !strcmp(path, "exefs (3)"), "another rtld: %d %s", r, path);
+    remove(other);
+    static const char *const strict[] = {"main", "sdk", "subsdk0"};
+    for (int i = 0; i < 3; i++) {
+        snprintf(other, sizeof other, "%s/exefs/%s", root, strict[i]), put(other, "not the game's");
+        r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, NULL, NULL);
+        CHECK(r == GFC_DAMAGED && !strncmp(path, "exefs/", 6) && !strcmp(path + 6, strict[i]), "another %s: %d %s", strict[i], r, path);
+        remove(other);
+    }
+    remove(f), rmdir(d);
 
     // A file of the game's own path with other contents (System/Version.txt is "1.9.0" plus a line end in the game)
     snprintf(d, sizeof d, "%s/romfs/System", root), mkdir(d, 0755);

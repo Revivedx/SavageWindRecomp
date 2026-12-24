@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "gamefs.h"
 #include "paths.h"
 #include "platform.h"
 #include "settings.h"
@@ -52,8 +53,7 @@ static bool has_thai(void) {
     if (checked_ns && now - checked_ns < 1000000000ull) return have;
     checked_ns = now;
     char p[1200];
-    struct stat st;
-    have = rt_game_path("romfs/Pack/Bootup_THth.pack", p, sizeof p) && stat(p, &st) == 0;
+    have = rt_game_path("romfs/Pack/Bootup_THth.pack", p, sizeof p) && gf_is_file(p, NULL);
     return have;
 }
 

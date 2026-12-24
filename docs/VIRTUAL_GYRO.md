@@ -11,8 +11,9 @@ the Switch. Without one, Savage Wind turns a virtual controller instead, while t
   and take a new grip. The tilt key (T) and mouse wheel also work.
 - **A controller without a gyroscope** (Xbox and most XInput pads): the right stick turns the platform (X) and tilts
   it front / back (Y), the left stick banks it (X) and tilts it front / back (Y). R3 or L3 levels it again. The sticks
-  move neither Link nor the camera meanwhile. Raise Motion sensitivity in Options > Controls for a faster turn.
-  A fully deflected stick turns a single axis at 100 degrees per second at 100% sensitivity. The inversion options apply.
+  move neither Link nor the camera meanwhile.
+  Raise Shrine stick tilt speed in Options > Controls for a faster turn: a fully deflected stick turns a single axis at
+  100 degrees per second at 100%. Invert shrine stick tilt applies; Motion sensitivity and Invert motion do not.
 - **A controller with a gyroscope**: the gyroscope tilts it as it is held (no sensitivity, inversion or lean). The
   sticks leave it alone while the controller is in your hands. While it lies still (a handheld on its dock) they take
   over once pushed past half way; tilting the controller, R3 or L3 gives it back to the gyroscope. The mouse and the
@@ -27,6 +28,8 @@ Options > Controls:
 - **Shrine keyboard gyro** (on): the gyro keys, only while controlling a mechanism. Anywhere else the keys they share
   (I / J / K / L turn the camera by default) work as they always do.
 - **Shrine mouse drag** (on): enables left and right drag. The tilt key and gyro keys also work with it off.
+- **Shrine stick tilt speed** (100%): how fast the sticks of a controller without a gyroscope turn the mechanism.
+- **Invert shrine stick tilt** (off): those sticks turn it the other way: up and down, left and right, or both.
 
 `SAVAGEWIND_PC_GYRO=0|1` and `SAVAGEWIND_GYRO_SCENE=0|1` set the two switches at start.
 

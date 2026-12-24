@@ -288,9 +288,20 @@ NVN(nvnCommandBufferFinalize) {
 }
 NVN(nvnCommandBufferSetDebugLabel) { (void)c; }
 
-static CmdRec *raw_rec(uint64_t at, uint32_t op, uint32_t hdr, uint32_t size) {
+typedef struct { uint64_t x[8]; float f[4]; } Snap;
+
+// A recorded call supplies all the arguments its header holds. Write them once, keeping zeroed arguments
+// for jumps, list boundaries and host UI markers that have no call snapshot.
+static CmdRec *raw_rec(uint64_t at, uint32_t op, uint32_t hdr, uint32_t size, const Snap *s) {
     CmdRec *r = (CmdRec *)(uintptr_t)at;
-    memset(r, 0, hdr);
+    if (!s) {
+        memset(r, 0, hdr);
+    } else if (hdr == sizeof(CmdRec)) {
+        memcpy(r->x, s->x + 1, sizeof r->x);
+        memcpy(r->f, s->f, sizeof r->f);
+    } else {
+        memcpy(r->x, s->x + 1, hdr - 8u);  // (a short record: the arguments its reader uses)
+    }
     r->op = (uint16_t)op;
     r->hdr = (uint16_t)hdr;
     r->size = size;
@@ -302,7 +313,7 @@ static void use_block(NvnCmdBuf *cb, int i, uint64_t want) {
     HBlock b = shadow_block(cb->shadow, i, want);
     uint64_t h = (uint64_t)(uintptr_t)b.mem;
     if (cb->recording && cb->mem) {  // (rec_cost always leaves JUMP_RESERVE free for this)
-        CmdRec *j = raw_rec(cb->mem + cb->used, CMD_JUMP, sizeof(CmdRec), sizeof(CmdRec));
+        CmdRec *j = raw_rec(cb->mem + cb->used, CMD_JUMP, sizeof(CmdRec), sizeof(CmdRec), NULL);
         j->x[0] = h;
     }
     cb->block = i;
@@ -351,20 +362,20 @@ NVN(nvnCommandBufferGetMemoryCallbackData) { RET(cb_of(A(0))->callback_data); }
 NVN(nvnCommandBufferSetCommandMemoryCallbackEnabled) { (void)c; }
 
 // Append a host record without touching guest command-memory accounting.
-static CmdRec *host_rec(NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
+static CmdRec *host_rec(NvnCmdBuf *cb, uint32_t op, uint32_t extra, const Snap *s) {
     uint32_t hdr = hdr_size(op), size = (hdr + extra + 7) & ~7u;
     if (cb->used + size + JUMP_RESERVE > cb->size) {
         uint64_t want = size + JUMP_RESERVE;
         use_block(cb, cb->block + 1, want > cb->size * 2 ? want : cb->size * 2);
     }
-    CmdRec *r = raw_rec(cb->mem + cb->used, op, hdr, size);
+    CmdRec *r = raw_rec(cb->mem + cb->used, op, hdr, size, s);
     cb->used += size;
     return r;
 }
 // Reserve a record costing `cost` guest bytes. May call back into the guest for more memory, so callers snapshot
 // their arguments first. When the game adds no more (BOTW gives some command buffers a callback that is a bare
 // ret), recording goes on past the guest chunk: only the accounting is over, the records have room.
-static CmdRec *rec_cost(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra, uint32_t cost) {
+static CmdRec *rec_cost(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra, uint32_t cost, const Snap *s) {
     for (int tries = 0; !cb->shadow || cb->gused + cost > cb->gsize; tries++) {
         if (!cb->callback || tries == 2) {
             if (!cb->shadow) use_guest_chunk(cb, 0, 0);  // never given memory: the records still need a home
@@ -381,7 +392,7 @@ static CmdRec *rec_cost(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra, uint
     }
     cb->gused += cost;
     shadow_claim(cb->shadow, cb->gmem + cb->gused);
-    return host_rec(cb, op, extra);
+    return host_rec(cb, op, extra, s);
 }
 bool nvn_ui_scope(uint64_t commands, unsigned kind) { return nvn_ui_scope_at(commands, kind, 0); }
 bool nvn_ui_scope_at(uint64_t commands, unsigned kind, uint64_t arg) {
@@ -392,7 +403,7 @@ bool nvn_ui_scope_at(uint64_t commands, unsigned kind, uint64_t arg) {
     kmutex_unlock(&g_shadow_lock);
     if (!cb || !cb->recording || !cb->shadow || !cb->mem) return false;
     // A host marker never allocates guest memory or invokes a guest out-of-memory callback.
-    CmdRec *r = host_rec(cb, CMD_UI_SCOPE, 0);
+    CmdRec *r = host_rec(cb, CMD_UI_SCOPE, 0, NULL);
     r->x[0] = kind;
     r->x[1] = arg;
     return true;
@@ -403,14 +414,10 @@ bool nvn_ui_pane_x(uint64_t commands, float x, float y, bool screen) {
     while (cb && cb->guest != commands) cb = cb->registry_next;
     kmutex_unlock(&g_shadow_lock);
     if (!cb || !cb->recording || !cb->shadow || !cb->mem) return false;
-    CmdRec *r = host_rec(cb, CMD_UI_SCOPE, 0);
+    CmdRec *r = host_rec(cb, CMD_UI_SCOPE, 0, NULL);
     r->x[0] = NVN_UI_PANE_X | (screen ? 1u : 0u);
     r->f[0] = x, r->f[1] = y;
     return true;
-}
-
-static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
-    return rec_cost(c, cb, op, extra, cmd_cost(op, extra));
 }
 
 bool nvn_timeline(void);
@@ -419,12 +426,12 @@ NVN(nvnCommandBufferBeginRecording) {
     NvnCmdBuf *cb = cb_of(A(0));
     TL("record %llx (lr %llx)", (unsigned long long)A(0), (unsigned long long)c->x[30]);
     cb->recording = true;
-    CmdRec *first = rec_cost(c, cb, CMD_BARRIER, 0, 0);  // makes sure memory exists; the list starts here
+    CmdRec *first = rec_cost(c, cb, CMD_BARRIER, 0, 0, NULL);  // makes sure memory exists; the list starts here
     cb->start = (uint64_t)(uintptr_t)first;
 }
 NVN(nvnCommandBufferEndRecording) {
     NvnCmdBuf *cb = cb_of(A(0));
-    rec_cost(c, cb, CMD_END, 0, 0);
+    rec_cost(c, cb, CMD_END, 0, 0, NULL);
     cb->recording = false;
     TL("recorded %llx", (unsigned long long)A(0));
     RET(cb->start);
@@ -432,22 +439,14 @@ NVN(nvnCommandBufferEndRecording) {
 NVN(nvnCommandBufferIsRecording) { RET(cb_of(A(0))->recording); }
 
 // ---- generic recorders
-typedef struct { uint64_t x[8]; float f[4]; } Snap;
 static Snap snap(Cpu *c) {
     Snap s;
     memcpy(s.x, c->x, sizeof s.x);
     for (int i = 0; i < 4; i++) s.f[i] = *(float *)&c->v[i];
     return s;
 }
-static CmdRec *record(Cpu *c, uint32_t op, uint32_t extra, Snap *s) {
-    CmdRec *r = rec(c, cb_of(s->x[0]), op, extra);
-    if (r->hdr == sizeof(CmdRec)) {
-        memcpy(r->x, s->x + 1, sizeof r->x);
-        memcpy(r->f, s->f, sizeof r->f);
-    } else {
-        memcpy(r->x, s->x + 1, r->hdr - 8u);  // (a short record: the arguments its reader uses)
-    }
-    return r;
+static CmdRec *record(Cpu *c, uint32_t op, uint32_t extra, const Snap *s) {
+    return rec_cost(c, cb_of(s->x[0]), op, extra, cmd_cost(op, extra), s);
 }
 // record with a copy of `len` bytes from the guest pointer in argument `arg`
 static CmdRec *record_copy(Cpu *c, uint32_t op, int arg, uint32_t len) {

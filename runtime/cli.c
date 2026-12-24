@@ -53,25 +53,19 @@ bool cli_applies_launch_options(const char *cmd) {
 }
 
 // ------------------------------------------------------------------ the commands and their help
-// NUP files: nightly builds only until version 0.7.3 (runtime/ui/launcher.mm, k_nup_setup)
-#ifdef SW_NIGHTLY
-#define NUP_USAGE " | <file.nup>"
-#define NUP_HELP "<file.nup>: a NUP file with the same in it, with no DLC or with\nboth. "
-#else
-#define NUP_USAGE ""
-#define NUP_HELP "\nNUP files come in version 0.7.3 (the nightly builds take them already).\n"
-#endif
 typedef struct {
     const char *name, *aliases, *usage, *summary, *details;
     bool own_args;  // reads its own arguments (main.c doesn't)
 } Command;
 
 static const Command k_commands[] = {
-    {"setup", "install build", "setup [<folder>" NUP_USAGE "] [--to <folder>] [--json]", "set the game files up and build the game code",
+    {"setup", "install build", "setup [<folder> | <file.nup>] [--to <folder>] [--json]", "set the game files up and build the game code",
      "Sets the game files up from <folder>: the extracted exefs/ and romfs/ (the 1.9.0 update applied), and the DLC's\n"
      "RomFS folders if you have them. It checks them, copies them, builds the game code and, when that option is on,\n"
-     "precompiles the shaders, as Set up game files does. " NUP_HELP "With no folder, builds the game code again from\n"
-     "the copy already set up. Ctrl+C stops it; the next setup starts over.\n"
+     "precompiles the shaders, as Set up game files does. Ctrl+C stops it; the next setup starts over.\n"
+     "<file.nup>: a NUP file with the same in it, with no DLC or with both. The game is played straight from it, without a\n"
+     "second copy: keep it where it is.\n"
+     "With no folder, builds the game code again from the game files already set up.\n"
      "--to <folder>: keeps the game files in a folder of Savage Wind's own inside that one, on another disk for example\n"
      "(the data root: back to extracted/ in it). With no <folder>, moves the copy already set up there.\n"
      "--json: progress and the result as JSON lines (stage: copy / build / shaders; done / total bytes when copying).\n"
@@ -87,6 +81,17 @@ static const Command k_commands[] = {
      "status. Exit status 0: all fine; 1: something is wrong (set up again).", false},
     {"delete", "", "delete --yes", "delete the game files and the game code built from them",
      "Deletes the copy of the game files and the game code built from it. Never the saves, settings or shaders.", false},
+    {"convert-nup", "", "convert-nup [<file.nup> | <folder>] [--delete-folder [--yes]] [--json]", "pack the extracted game files into a NUP file and play from it",
+     "Packs the game files already set up (version 1.9.0, alone or with both DLC) into one NUP file, compares every file in\n"
+     "it, and plays from it from then on. Nothing is built again. <file.nup>: the file to make, never one that is there;\n"
+     "<folder>: where to make it (none: beside the game files). The extracted copy stays, unless --delete-folder is given:\n"
+     "only Savage Wind's own copy is ever deleted, and when it may be the only one you have, only with --yes too. The file is your personal copy of the game: don't share it.\n"
+     "--json: progress and the result as JSON lines (stage: check / pack / compare).\n"
+     "Exit status 0: done. 130: stopped with Ctrl+C. When it isn't 0, the game is played from the same files as before.", false},
+    {"unpack-nup", "", "unpack-nup [--json]", "go back from the NUP file to extracted game files",
+     "Extracts the game files from the NUP file the game is played from, compares every one, and plays from them from then\n"
+     "on. With the extracted copy still there, only compares it. Nothing is built again and the NUP file stays.\n"
+     "--json: as convert-nup (stage: check / unpack / read / compare). Exit status: as convert-nup.", false},
     {"settings", "", "settings [list | get <key> | set <key> <value>] [--json]", "read and change the settings",
      "list: every setting and its value, as savagewind.ini has them (the defaults when there's no file yet).\n"
      "get <key>: one value. set <key> <value>: changes it in savagewind.ini; a value Savage Wind doesn't take is\n"
@@ -188,6 +193,7 @@ static const char *subwords(const char *cmd) {
     if (!strcmp(cmd, "saves")) return "list backups backup use create restore";
     if (!strcmp(cmd, "completion")) return "bash zsh fish";
     if (!strcmp(cmd, "log")) return "--follow --previous";
+    if (!strcmp(cmd, "convert-nup")) return "--delete-folder --yes --json";
     if (!strcmp(cmd, "help")) return "";
     return "--json";
 }

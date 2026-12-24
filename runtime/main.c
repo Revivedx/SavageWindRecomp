@@ -24,6 +24,8 @@
 #include "nvn/precompile.h"
 #include "nvn/vulkan/shaders.h"  // (the shader key log: --scan-shaders)
 #endif
+#include "nup_mount.h"
+#include "nup_convert.h"
 #include "romfs_image.h"
 #include "services/save_convert.h"
 #include "services/save_profiles.h"
@@ -203,20 +205,22 @@ static void boot(const char *root) {
     { extern void collectibles_start(void); collectibles_start(); }  // (Cheats > Collectible hints on the map: collectibles.c)
     { extern void jpeg_debug_init(void); jpeg_debug_init(); }
 
-    uint32_t stack_size = 0x100000;
-    int prio = 44;
+    GfcNpdm npdm = {44, 0x100000, g_program_id};  // (a version without known values and no file: as it was)
+    const GfcNpdm *known = gfc_npdm_known(g_game_version);
+    bool npdm_ok = false;
     FILE *f = fopen(npdm_path, "rb");
     if (f) {
-        static uint8_t npdm[0x10000];
-        size_t n = fread(npdm, 1, sizeof npdm, f);
-        if (n >= 0x80 && !memcmp(npdm, "META", 4)) {
-            prio = npdm[0xE];
-            stack_size = *(uint32_t *)(npdm + 0x1C);
-            uint32_t aci = *(uint32_t *)(npdm + 0x70);  // ACI0: the program id at +0x10
-            if (aci + 0x18 <= n && !memcmp(npdm + aci, "ACI0", 4)) g_program_id = *(uint64_t *)(npdm + aci + 0x10);
-        }
+        static uint8_t data[GFC_NPDM_MAX];
+        npdm_ok = gfc_npdm_read(data, fread(data, 1, sizeof data, f), &npdm);
         fclose(f);
     }
+    if (known && !(npdm_ok && gfc_npdm_same(&npdm, known))) {  // (#1847: never a reason to stop)
+        LOG("main.npdm: not what version %s has, its own values used\n", g_game_version);
+        npdm = *known;
+    }
+    const int prio = npdm.priority;
+    const uint32_t stack_size = npdm.stack;
+    g_program_id = npdm.program;
     LOG("main thread: prio %d, stack 0x%x, program %016llx\n", prio, stack_size, (unsigned long long)g_program_id);
 
     // nn::init::Start(thread_handle, args_region, init_sdk, init_main[, fini_main]): with x4 in newer SDKs
@@ -319,9 +323,9 @@ static int precompile_shaders(const char *root, bool if_needed) {
     snprintf(image, sizeof image, "%s/romfs", root);
     static ShaderPrecompile p;
     pthread_t t;
-    pthread_create(&t, NULL, precompile_progress, &p);
+    bool started = pthread_create(&t, NULL, precompile_progress, &p) == 0;
     bool ok = shader_precompile_run(&p, image);
-    pthread_join(t, NULL);
+    if (started) pthread_join(t, NULL);
     fprintf(stderr, "\n[precompile] %s: %d shaders, %d translations (%d made, %d cached, %d failed) in %.1f s%s%s\n",
             ok ? "done" : "stopped", p.shaders, p.keys, p.made, p.cached, p.failed, p.seconds, ok ? "" : ": ", ok ? "" : p.why);
     if (!getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES")) {  // the seeded pipelines' pre-warm it started: built and kept
@@ -450,13 +454,32 @@ int main(int argc, char **argv) {
     static char cmd_src[1024];  // (setup's folder: made absolute now, rt_paths_init changes the working directory)
     static char place[1024];  // (--to: the place for the game files; absolute too)
     const char *profile = NULL;
-    bool json = false, yes = false;
+    bool json = false, yes = false, delete_folder = false;
     // (--game takes a folder only with --prepare: a plain --game stays the Steam entry below)
     for (int i = 1; i < argc; i++) prepare |= !strcmp(argv[i], "--prepare");
     for (int i = cmd ? 2 : 1; i < argc && !(cmd && cli_owns_args(cmd)); i++) {
         if (!strcmp(argv[i], "--json")) json = true;
         else if (!strcmp(argv[i], "--yes")) yes = true;
         else if (!strcmp(argv[i], "--verbose")) {}
+        else if (cmd && !strcmp(cmd, "convert-nup") && !strcmp(argv[i], "--delete-folder")) delete_folder = true;
+        else if (cmd && !strcmp(cmd, "convert-nup") && argv[i][0] != '-' && !cmd_src[0]) {  // (a file to make: its folder is there)
+            char dir[1024];
+            snprintf(dir, sizeof dir, "%s", argv[i]);
+            char *name = dir + strlen(dir);
+            while (name > dir && name[-1] != '/' && !(PLAT_EXE_SUFFIX[0] && name[-1] == '\\')) name--;
+            const char *file = argv[i] + (name - dir);
+            *name = 0;
+            if (realpath(argv[i], cmd_src)) {}
+            else if (strlen(file) < 5 || strcmp(file + strlen(file) - 4, ".nup") || !realpath(*dir ? dir : ".", cmd_src) ||
+                     strlen(cmd_src) + strlen(file) + 2 > sizeof cmd_src) {
+                fprintf(cli_out, "savagewind convert-nup: %s isn't a folder, nor a new .nup file in one\n", argv[i]);
+                return 2;
+            } else {
+                char *end = cmd_src + strlen(cmd_src);
+                if (end[-1] != '/' && end[-1] != '\\') strcat(cmd_src, "/");
+                strcat(cmd_src, file);
+            }
+        }
         else if (!strcmp(argv[i], "--profile") && i + 1 < argc) profile = argv[++i];
         else if (!strcmp(argv[i], "--to") && i + 1 < argc && (prepare || (cmd && !strcmp(cmd, "setup")))) {
             if (!realpath(argv[++i], place)) { fprintf(cli_out, "savagewind: --to %s: no such folder\n", argv[i]); return 2; }
@@ -514,9 +537,12 @@ int main(int argc, char **argv) {
     int sparse_heap = g_settings.sparse_heap;
     if (sparse_heap < 0 || sparse_heap >= SPARSE_HEAP_COUNT) sparse_heap = SPARSE_HEAP_AUTO;
     LOG("[settings] sparse_heap=%s\n", sparse_heap_modes[sparse_heap]);
+    nup_convert_clean(root);  // (what a conversion that was cut off left: runtime/nup_convert.h)
     if (cmd) {
         if (cli_owns_args(cmd)) return cli_run(cmd, argc - 2, argv + 2);
         if (!strcmp(cmd, "setup")) return launcher_setup_cli(root, cmd_src[0] ? cmd_src : NULL, place[0] ? place : NULL, json);
+        if (!strcmp(cmd, "convert-nup") || !strcmp(cmd, "unpack-nup"))
+            return launcher_convert_cli(root, cmd_src[0] ? cmd_src : NULL, !strcmp(cmd, "unpack-nup"), delete_folder, yes, json);
         if (!strcmp(cmd, "status")) return launcher_status_cli(root, json);
         if (!strcmp(cmd, "verify")) return launcher_verify_cli(root, json);
         if (!strcmp(cmd, "delete")) {
@@ -540,6 +566,7 @@ int main(int argc, char **argv) {
         if (!strcmp(cmd, "precompile-shaders")) precompile = true;
         if (!strcmp(cmd, "add-to-steam")) add_steam = true;
     }
+    nup_mount(root);  // (game files played from the player's .nup; else nothing: runtime/nup_mount.h)
     if (dump) return dump_romfs(root, dump);
     if (scan) return scan_shaders(root);
     if (add_steam) {  // what Configuration's Add to Steam does, from a terminal (runtime/steam_shortcuts.h)
@@ -576,8 +603,6 @@ int main(int argc, char **argv) {
     (void)precompile_if_needed;
     (void)seed_out;
 #endif
-    start_step("achievements");
-    ach_start();  // achievements: watches the save folder (runtime/achievements.h)
     // A plain start goes straight into the game once the game files are set up and the game code built from them
     // matches this build; the start screen only when there is something to set up, or when asked for.
     start_step("checking the game files");
@@ -616,6 +641,10 @@ int main(int argc, char **argv) {
     if (test_mode || getenv("SAVAGEWIND_LAUNCHER_SHOT") || getenv("SAVAGEWIND_LAUNCHER_EXTRACT") ||
         getenv("SAVAGEWIND_LAUNCHER_SETUP") || getenv("SAVAGEWIND_LAUNCHER_DELETE"))
         mode = test_mode && !strcmp(test_mode, "setup") ? LAUNCHER_SETUP : LAUNCHER_CONFIG;
+    if (mode == LAUNCHER_NONE) launch_wrapper_boot(argc, argv);
+    // (after the wrapper: this process waits while the wrapped one plays, and must not watch the same saves meanwhile)
+    start_step("achievements");
+    ach_start();  // achievements: watches the save folder (runtime/achievements.h)
 #ifdef _WIN32
     if (mode == LAUNCHER_NONE) {
         // Select the GPU before the game's SetHeapSize chooses eager or lazy backing. (Hidden: shown with the boot

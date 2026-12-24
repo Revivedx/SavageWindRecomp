@@ -1,5 +1,6 @@
-// Cheats > Collectible hints on the map (runtime/collectibles.c): the Korok seeds and shrines found in each tower region
-// and the towers activated, read from the game's own records while the map shows them.
+// Cheats > Collectible hints on the map (runtime/collectibles.c): the Korok seeds, shrines, overworld mini-bosses and
+// treasure chests found, defeated or opened in each tower region and the towers activated, read from the game's own
+// records while the map shows them.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -16,8 +17,14 @@ typedef enum {
     COLLECT_NOT_FOUND,  // the records weren't found, or didn't read as expected: nothing to show (the log says why)
 } CollectState;
 
+// (the last three only on the interactive map: neither hinted at nor counted by region)
+typedef enum {
+    COLLECT_KOROK, COLLECT_SHRINE, COLLECT_BOSS, COLLECT_CHEST, COLLECT_STABLE, COLLECT_FAIRY, COLLECT_MEMORY, COLLECT_KINDS
+} CollectKind;
+
 typedef struct {
-    int koroks, koroks_total, shrines_found, shrines_cleared, shrines_total;
+    bool have[COLLECT_KINDS];  // read; false: the game files (a mod's) or the records don't have this kind as expected
+    int koroks, koroks_total, shrines_found, shrines_cleared, shrines_total, bosses, bosses_total, chests, chests_total;
     bool tower;  // the region's tower is activated (a region only; all of Hyrule: false)
 } CollectCounts;
 
@@ -33,21 +40,32 @@ int collectibles_region_at(float x, float z);
 const char *collectibles_region_name(int region);
 unsigned collectibles_names_generation(void);
 
-// The Korok seeds not found yet and the shrines not found yet in the regions whose tower is activated, where they are
-// (world x, z), as last read: up to max; how many (none until collectibles_poll says COLLECT_READY). seed: the same
-// number for the same one each time (its flag's hash)
-typedef enum { COLLECT_KOROK, COLLECT_SHRINE } CollectKind;
+// The Korok seeds and shrines not found, mini-bosses not defeated and chests not opened yet in the regions whose tower is
+// activated, where they are (world x, z), as last read: up to max; how many (none until collectibles_poll says
+// COLLECT_READY). seed: the same number for the same one each time (its flag's hash)
 typedef struct { float x, z; CollectKind kind; uint32_t seed; } CollectPoint;
 int collectibles_missing(CollectPoint *out, int max);
+// Every one of them, done or left, in every region: Cheats > Interactive map (runtime/ui/map_atlas.mm). As
+// collectibles_missing: up to max; how many. tower: its region's tower is activated.
+typedef enum { PLACE_LEFT, PLACE_DONE, PLACE_FOUND } PlaceState;  // (PLACE_FOUND: a shrine found and not cleared)
+#define ATLAS_TOWER COLLECT_KINDS  // (a kind of its own there: the towers)
+#define ATLAS_KINDS (COLLECT_KINDS + 1)
+typedef struct { float x, z; uint8_t kind, state, of; bool tower; } CollectPlace;  // (of: which one of its kind)
+int collectibles_places(CollectPlace *out, int max);
+// A shrine's, tower's or stable's name in the game's text language (NULL: another kind, or as collectibles_region_name)
+const char *collectibles_place_name(const CollectPlace *p);
+// The shrine not found yet that is nearest to `from` (any region; world x, y, z), as last read. False: none, or not read.
+bool collectibles_nearest_shrine(const float from[3], float to[3]);
 
-// The game's map as drawn now, for Cheats > Collectible hints on the map (settings.h collectibles_map;
+// The game's map as drawn now, for Cheats > Collectible hints on the map and Interactive map (settings.h;
 // runtime/collectibles_map.c): a world point (x, z) is at layout (x * scale[0] * zoom + translate[0],
 // -z * scale[1] * zoom + translate[1]), in the 1280x720 units of the pointer (centred, y up); the map's canvas is
 // |x| <= half[0], |y| <= half[1]; the map's cursor is on the world point cursor (x, z); bar: the picture of the leftmost
 // prompt on the map's prompt bar (left, bottom, right, top; bar[2] < bar[0]: none shown), its label and button
-// right-aligned in it, and bar_text its label (UTF-8). False: the option is off, the full map isn't up, a panel covers
-// it or it is in Hero's Path mode (game 1.9.0 only).
-typedef struct { float translate[2], zoom, scale[2], half[2], cursor[2], bar[4]; char bar_text[96]; } CollectMapView;
+// right-aligned in it, and bar_text its label (UTF-8). False: this option and More light beacons are off, the
+// full map isn't up, a panel covers it or it is in Hero's Path mode (game 1.9.0 only). stamps: the choice of a stamp is
+// up over it.
+typedef struct { float translate[2], zoom, scale[2], half[2], cursor[2], bar[4]; char bar_text[96]; bool stamps; } CollectMapView;
 bool collectibles_map_view(CollectMapView *v);
 
 // The ground under the hints (runtime/collectibles_map.c): a small copy of the game image (without the overlay), which

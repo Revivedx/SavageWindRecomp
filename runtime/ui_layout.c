@@ -8,6 +8,7 @@
 #include "game_sites.h"
 #include "hle.h"
 #include "kernel.h"
+#include "korok_sensor.h"
 #include "settings.h"
 #include "framepace.h"
 #include "nvn/nvn.h"
@@ -43,9 +44,9 @@ static _Thread_local uint64_t layout_mirror;    // (MainScreen3D_00's root pane 
 static _Thread_local uint64_t mirror_level;     // (the pane whose children are the markers: the root, or a group in it)
 static _Thread_local uint64_t mirror_entry;     // (the marker ui_mirror_marker is drawing: the gate's re-entry for it)
 static _Thread_local bool mirror_inside;
-static _Thread_local uint64_t korok_legend_root;
+static _Thread_local uint64_t korok_legend_root[2];
 RT_ON_RESET(ui_layout_reset) {
-    korok_legend_root = 0;
+    memset(korok_legend_root, 0, sizeof korok_legend_root);
     pane_draw_depth = 0; layout_kind = UI_LAYOUT_NONE; layout_screen = 0; layout_is_minimap = false; layout_bubbles = false;
     in_screen_pane = false; wheel_x = 0; in_wheel = false;
     layout_scope = 0; layout_mirror = 0; mirror_level = 0; mirror_entry = 0; mirror_inside = false;
@@ -91,6 +92,16 @@ static bool hud_screen_hidden(void) {
     if (layout_kind == UI_LAYOUT_HUD && layout_is_minimap && g_settings.hud_hide_minimap) return true;
     if (layout_kind == UI_LAYOUT_CONTEXT && g_settings.hud_hide_prompts) return true;
     return false;
+}
+
+// The static on the minimap in a sandstorm: three panes of 2280 x 2280, cut to the minimap's circle by their texture. By
+// their size they looked like a fade over the whole screen, which HUD at edges and HUD size leave alone, and the static
+// stayed where the minimap is at 16:9 (#1839). A HUD part kept whole, at the minimap's corner. (Its own middle is the
+// minimap's, so Mirrored world has nothing to move in it.)
+static bool ui_minimap_static(uint64_t pane) {
+    return layout_kind == UI_LAYOUT_HUD && layout_is_minimap &&
+           (g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud) &&
+           !memcmp((const void *)(uintptr_t)(pane + 0xb8), "N_Sunaarashi_00", sizeof "N_Sunaarashi_00");
 }
 
 // The champions' abilities in MainScreen: a row each (Pa_SinJu_00 to _03: the icon, its count and their glows), in a
@@ -157,13 +168,16 @@ static unsigned ui_shop_part(uint64_t pane) {
 // window's shape, the feature was made again, and the scope flickered between 21:9 and 16:9 at 4.5 fps (#1572).
 static _Atomic uint64_t scope_wall_ns, scope_wall_frame;
 static _Atomic uint64_t scope_wall_menu;  // (the last of the game's frames they were drawn in under the pause menu, + 1)
-bool ui_scope_frame_up(void) {
+// ui_scope_up: the scope is up, whatever the window's shape (its buttons, runtime/hle/input.c fill_state, #1829).
+bool ui_scope_up(void) {
     uint64_t t = atomic_load_explicit(&scope_wall_ns, memory_order_relaxed);
     if (!t) return false;
     extern uint64_t framepace_game_frame(void);
     return plat_now_ns() - t < 150000000ull ||
            framepace_game_frame() - atomic_load_explicit(&scope_wall_frame, memory_order_relaxed) <= 2;
 }
+// (a 16:9 window has nothing to cover)
+bool ui_scope_frame_up(void) { return fabsf(output_window_shape() - 1) > 0.005f && ui_scope_up(); }
 
 // A pane (nn::ui2d::Pane, runtime/hle/framepace.c shop_walk): +0x20 its children's list head, linked 8 bytes into each
 // child (+0x28 the first link, +8 in a link the next), +0x58 bit 0 visible, +0x70 its global matrix (3 x 4 rows: x in
@@ -371,7 +385,7 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
     // (the game draws the walls under the pause menu and the map too: stamped there, the stamp outlived the map's closing
     // and its last frame went 16:9 with bars, #1551. They are still drawn in the first frame after the menu is gone too:
     // stamped there, the game came back from the inventory, the runes and the album at 16:9 for those 150 ms)
-    if (fabsf(output_window_shape() - 1) > 0.005f && ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
+    if (ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
         !memcmp((const void *)(uintptr_t)(pane + 0xb8), "P_WallU_00", sizeof "P_WallU_00")) {
         extern uint64_t framepace_game_frame(void);
         uint64_t frame = framepace_game_frame(), menu = atomic_load_explicit(&scope_wall_menu, memory_order_relaxed);
@@ -386,6 +400,8 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
         mirror_entry = 0;
         return false;
     }
+    if (!pane_draw_depth && native && ui_range(pane, 0xf8) && ui_minimap_static(pane) &&
+        ui_pane_scope(c, native, hud_group_kind(UI_LAYOUT_HUD, 1, -1))) return true;
     if (layout_mirror && !mirror_inside && !pane_draw_depth && native && ui_range(pane, 0xf8)) {
         int drawn = ui_mirror_marker(c, native);
         if (drawn >= 0) return drawn;
@@ -560,16 +576,19 @@ void ui_layout_end(Cpu *c, uint64_t commands) {
 }
 
 static void ui_korok_map_legend(Cpu *c) {
-    extern bool rt_korok_selected(void);
     extern bool rt_korok_map_label(Cpu *, uint64_t, bool);
     uint64_t screen = c->x[0];
-    if (!framepace_map_ui() || !ui_range(screen, 0xc4) || LD32(screen + 0xc0) != 0x2a) return;
-    bool koroks = rt_korok_selected();
-    if (!koroks && !korok_legend_root) return;
+    if (!ui_range(screen, 0xc4)) return;
+    uint32_t screen_id = LD32(screen + 0xc0);
+    bool dungeon_map = screen_id == 0x22;
+    if (dungeon_map ? !framepace_menu_ui() : (screen_id != 0x2a || !framepace_map_ui())) return;
+    uint64_t *legend_root = &korok_legend_root[dungeon_map];
+    bool koroks = rt_korok_selected(c);
+    if (!koroks && !*legend_root) return;
     uint64_t layout = LD64(screen + 0x30);
     uint64_t root = ui_range(layout, 0x20) ? LD64(layout + 0x18) : 0;
-    if (!ui_range(root, 0xf8) || koroks == (root == korok_legend_root)) return;
-    if (rt_korok_map_label(c, root, koroks)) korok_legend_root = koroks ? root : 0;
+    if (!ui_range(root, 0xf8) || koroks == (root == *legend_root)) return;
+    if (rt_korok_map_label(c, root, koroks)) *legend_root = koroks ? root : 0;
 }
 
 void rt_ui_layout_draw(Cpu *c, void (*native)(Cpu *)) {

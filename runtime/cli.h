@@ -1,6 +1,6 @@
 // savagewind <command>: the start screen's actions from a terminal, a script or another launcher (docs/cli.md).
 // runtime/cli.c has the commands and their help; the ones that need the start screen's own checks (setup, status,
-// verify, delete) are in runtime/ui/launcher.mm, and main.c starts them all.
+// verify, delete, convert-nup, unpack-nup) are in runtime/ui/launcher.mm, and main.c starts them all.
 #pragma once
 #include <stdbool.h>
 #include <stdio.h>
@@ -40,6 +40,7 @@ int launcher_setup_cli(const char *root, const char *src, const char *to, bool j
 int launcher_status_cli(const char *root, bool json);
 int launcher_verify_cli(const char *root, bool json);
 int launcher_delete_cli(const char *root);
+int launcher_convert_cli(const char *root, const char *to, bool back, bool delete_folder, bool yes, bool json);
 
 #ifdef __cplusplus
 }

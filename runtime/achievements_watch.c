@@ -19,11 +19,13 @@ static bool watch_enabled(void) { return ach_enabled(); }
 bool ach_cheats_active(void) { return false; }
 bool ach_paused_by_cheats(void) { return false; }
 void ach_cheat_used(void) {}
+bool ach_cheats_were_used(void) { return false; }
 void ach_sync_blocked(void) {}
 #else
 #include <stdatomic.h>
 #include "hle.h"
 #include "rt.h"
+#include "achievements_report.h"
 #include "settings.h"
 static atomic_bool g_cheats_latched;
 RT_ON_RESET(ach_cheats_reset) { atomic_store(&g_cheats_latched, false); }
@@ -33,6 +35,13 @@ bool ach_cheats_active(void) {
            g_settings.infinite_arrows || g_settings.infinite_rupees || g_settings.no_weapon_wear ||
            g_settings.weapon_wear < 100 || g_settings.no_fall_damage || g_settings.health_regen ||
            g_settings.free_sprint || g_settings.cook_great_success || g_settings.rune_no_cd ||
+           g_settings.champion_no_cd ||
+           g_settings.resist_heat || g_settings.resist_cold || g_settings.resist_fire || g_settings.resist_ice ||
+           g_settings.resist_shock ||
+           g_settings.run_speed > 100 || g_settings.swim_speed > 100 || g_settings.climb_speed > 100 ||
+           g_settings.cryonis_blocks > 3 ||
+           g_settings.horse_call_anywhere || g_settings.enemies_chase_far ||
+           g_settings.no_rain_slip ||
            g_settings.item_multiplier > 1 || g_settings.hero_soul_wind || g_settings.hero_soul_electric ||
            g_settings.hero_soul_fire || g_settings.hero_soul_water || g_settings.damage_taken < 100 ||
            g_settings.damage_dealt > 100 || g_settings.stamina_drain < 100 || g_settings.silent_link;
@@ -40,6 +49,7 @@ bool ach_cheats_active(void) {
 void ach_cheat_used(void) { atomic_store(&g_cheats_latched, true); }
 bool ach_paused_by_cheats(void) { return g_settings.ach_pause_on_cheats && atomic_load(&g_cheats_latched); }
 extern bool test_warp_active(void);
+bool ach_cheats_were_used(void) { return atomic_load(&g_cheats_latched) || test_warp_active(); }
 void ach_sync_blocked(void) {
     if (ach_cheats_active()) atomic_store(&g_cheats_latched, true);
     ach_set_blocked(test_warp_active() || ach_paused_by_cheats());
@@ -233,6 +243,9 @@ void ach_start(void) {
     watch_enabled();
     ach_state_load("achievements.txt");  // (the data root is the working directory)
     ach_sync_blocked();  // test warps / flag edits or active cheats pause unlocks
+#ifndef ACH_STANDALONE
+    ach_report_init();
+#endif
     stop_req = false;
     if (pthread_create(&thread, NULL, watch_thread, NULL) == 0) running = true;
     ach_live_start();

@@ -40,6 +40,7 @@ bool rt_resource(const char *name, const char *dev_rel, char *out, size_t n) {
 }
 int input_pad_family(void) { return 0; }
 int input_last_device(void) { return 0; }
+bool input_menu_ab_swapped(void) { return false; }
 bool pc_cursor_preview_active(void) { return false; }
 bool pc_cursor_sensor_active(void) { return false; }
 bool fsr3_upscaler_enabled(void) { return false; }

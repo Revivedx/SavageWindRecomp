@@ -48,6 +48,7 @@ typedef struct {
     bool provoking_last;  // VK_EXT_provoking_vertex: flat outputs from a primitive's last vertex, as NVN
     bool custom_border, divisor, host_import, memory_budget, memory_priority, pageable_device_local_memory, sparse_queue, sparse_buffer,
         sparse_nonresident_strict, sparse_host_import, wide_lines;
+    bool heap_mirror;  // (Windows) what the GPU uses of the game's heap kept in video memory, no import (exec_memory.c)
     bool calibrated;  // VK_EXT_calibrated_timestamps (the profiler aligns GPU timestamps to the CPU clock)
     bool nv_checkpoints;  // VK_NV_device_diagnostic_checkpoints: where the GPU was when it was lost (exec.c ck_mark)
     bool feat_aniso;  // samplerAnisotropy (Video > Anisotropic filtering)
@@ -153,6 +154,7 @@ typedef struct TexBackend {
     VkFormat view_fmt[2];    // (g_vk.lean_usage) the only formats its views may have; nview_fmt 0: any compatible one
     uint8_t nview_fmt;
     bool rt_noted, unlisted_noted;  // (logged once: drawn into as a large colour target, a view outside its list)
+    bool add_stencil;            // a depth image given a stencil the game's format has not (Accessibility > Outlines)
     bool r8dcc;                  // (opt r8_dcc) its view format list is r8_dcc's (textures.c create_image)
     bool no_r8dcc;               // (opt r8_dcc) never one: uploaded from guest memory, viewed in another format, drawn
                                  // into through a view of its blocks (kept when the image is made again)

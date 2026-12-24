@@ -77,6 +77,9 @@ void output_world_proj_set(float t, float a, float n, float f);
 bool output_world_proj(WorldProj *p);
 
 float output_view_shape(void);
+// The shape the view had earlier in this run (not 16:9) that is this one, or 0: some of the game's layouts keep the
+// projection they were made with, widened to that one (vulkan/exec.c hud_unwiden)
+float output_view_shape_was(float shape);
 // The window's shape over 16:9 whether or not the view is widened to it (the loading screen keeps 16:9)
 float output_window_shape(void);
 bool output_tall_map(float shape);

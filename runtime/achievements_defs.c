@@ -85,11 +85,20 @@ const AchDef g_ach_defs[] = {
     {"old_memories", "Old Memories", "Get the Master Sword and the Hylian Shield.", ACH_ALL, "IsGet_Weapon_Sword_070,IsGet_Weapon_Shield_030", 0, 0, 2},
     {"ancient_parts", "Ancient Collection", "Get every type of ancient part.", ACH_ALL,
      "IsGet_Item_Enemy_26,IsGet_Item_Enemy_27,IsGet_Item_Enemy_28,IsGet_Item_Enemy_29,IsGet_Item_Enemy_30,IsGet_Item_Enemy_31", 0, 0, 6},
+    // Slated for Upgrades: Purah upgrades the Sheikah Sensor, the Remote Bombs and Stasis (each rune's Lv2 item)
+    {"plus_ultra", "Plus Ultra", "Upgrade the Sheikah Slate to the max.", ACH_ALL,
+     "IsGet_Obj_SheikSensorLv2,IsGet_Obj_RemoteBombLv2,IsGet_Obj_StopTimerLv2", 0, 0, 3},
     {"cook_50", "Camp Cook", "Cook 50 different recipes.", ACH_SET, "", 0, 0, 50, L_cook, ACH_N(L_cook)},
 
     // ---- late game ----
     // Dark Beast Ganon is Calamity Ganon's last form: beating it ends the game.
     {"ganon", "End of the Calamity", "Defeat Calamity Ganon.", ACH_FLAG, "Defeated_Enemy_GanonBeast_Num", 0, 0, 1},
+    {"ganon_no_beasts", "Straight to the Castle", "Bonus: defeat Calamity Ganon without freeing any Divine Beast.", ACH_FLAG_NONE,
+     "Defeated_Enemy_GanonBeast_Num,Clear_RemainsWater,Clear_RemainsFire,Clear_RemainsElectric,Clear_RemainsWind",
+     0, 0, 1, .bonus = true},
+    // Master Kohga beaten: the cutscene of his end sets the flag his chests appear by
+    {"yiga_leader", "Yiga Threat", "Bonus: defeat the leader of the Yiga Clan in its hideout.", ACH_FLAG, "AssassinBoss_TreasureBoxCreate",
+     0, 0, 1, .bonus = true},
     {"hearts_20", "Stronger Heart", "Reach 20 hearts.", ACH_FLAG, "MaxHartValue", 0, 4, 20},
     {"shrine_60", "Shrine Veteran", "Complete 60 shrines.", ACH_COUNT, "Clear_Dungeon%03d", 0, 119, 60},
     // "Stranded on Eventide" (QL_NakedIsland): the island's trial finished
@@ -139,12 +148,12 @@ const AchDef g_ach_defs[] = {
     {"korok_900", "Seed Legend", "Find all 900 Korok seeds.", ACH_FLAG, "HiddenKorok_Number", 0, 0, 900},
     // Calamity Ganon beaten in a Master Mode save: kept for every save, a new normal game's too
     {"master_mode", "Master Hylian", "Beat the game in Master Mode.", ACH_MASTER, "Defeated_Enemy_GanonBeast_Num", 0, 0, 1},
+    // Master Mode makes every red Bokoblin a blue one, except one on the Great Plateau
+    {"master_red_bokoblin", "Caught Ya", "Bonus: defeat the only red Bokoblin in Master Mode.", ACH_MASTER,
+     "Defeated_Enemy_Bokoblin_Junior_Num", 0, 0, 1, .bonus = true},
 
     // every other one: the last, with a sound of its own (achievements_sound.c)
-    {"all", "King of Hyrule", "Unlock every achievement.", ACH_META, "", 0, 0, 0},
-
-    // "plus_ultra" (Slated for Upgrades: upgrade the Sheikah Sensor, Remote Bombs and Stasis at Purah's) is NOT here yet: the
-    // names of its flags aren't known. docs/ACHIEVEMENTS.md ("Waiting for its flags") says how to find them with ach_tool diff.
+    {"all", "King of Hyrule", "Unlock every achievement except the bonus ones.", ACH_META, "", 0, 0, 0},
 };
 const int g_ach_count = (int)(sizeof g_ach_defs / sizeof g_ach_defs[0]);
 
@@ -161,7 +170,9 @@ const AchGameIcon g_ach_game_icons[] = {
     {"beast_medoh", "Weapon_Bow_071"}, {"beast_all", "Item_Ore_J"}, {"hylian_shield", "Weapon_Shield_030"},
     {"master_sword", "Weapon_Sword_070"}, {"lost_woods", "@Npc_HiddenKorokGround"}, {"maracas", "Obj_Maracas"},
     {"gerudo_outfit", "Armor_053_Upper"}, {"arrows", "Obj_ArrowBundle_A_01"}, {"old_memories", "Weapon_Shield_030"},
-    {"ancient_parts", "Item_Enemy_31"}, {"cook_50", "Item_Cook_A_01"}, {"ganon", "@Enemy_GanonBeast"},
+    {"ancient_parts", "Item_Enemy_31"}, {"plus_ultra", "Obj_StopTimerLv2"}, {"cook_50", "Item_Cook_A_01"}, {"ganon", "@Enemy_GanonBeast"},
+    {"ganon_no_beasts", "@Enemy_GanonBeast"}, {"yiga_leader", "@Enemy_Assassin_Senior"},
+    {"master_red_bokoblin", "@Enemy_Bokoblin_Junior"},
     {"hearts_20", "Obj_HeartUtuwa_A_01"}, {"shrine_60", "Item_Ore_E"}, {"eventide", "Obj_FireWoodBundle"},
     {"stables", "GameRomHorseReins_00"}, {"lynel_all", "@Enemy_Lynel_Senior"}, {"memories", "Obj_Camera"},
     {"korok_mask", "Armor_176_Head"}, {"majora_mask", "Armor_172_Head"}, {"phantom_ganon", "Armor_180_Head"},

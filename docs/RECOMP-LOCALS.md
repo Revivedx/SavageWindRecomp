@@ -103,12 +103,28 @@ the old convention), main thread / fps:
 
 A scripted walk with a fixed step ends every leg where the old code does.
 
+## FP/SIMD registers (`--v-locals N`)
+
+The N FP/SIMD registers a function uses most can be locals too (`GENVLOCALS`, 0, none, by default; the
+idea is [TotK Recomp](https://github.com/valentderah/totk-pc-recomp)'s, MIT, written anew for this generator). They go
+through the same plan as the X registers, as numbers from 100 on: `tools/regs.py` finds them in the C through the macros
+that name them (`VREG`, `VW`, `FP_SET`, ...), and each has a form for a local (`VLREG`, `VLW`, `FPL_SET`, ...). A register
+that a function also uses in any other form stays in the Cpu. The helpers that take register numbers (structure loads and
+stores, `sv_*`) work on the Cpu: what changed is stored before them, and all are loaded after. A call does not load
+V8-V15 again: AAPCS64 has the callee keep their low halves, and nobody may count on the high ones.
+
+On AArch64 the FP/SIMD code is inline assembly on the Cpu (`--simd asm`), so nothing changes there.
+
+Off by default: it gains nothing that can be measured. With 8, on a Ryzen 5 5600X and an RTX 3060 at 1280x720, one build of the
+runtime gave 136.2 fps and 25.3 ms of processor time a frame in Kakariko, against 135.8 and 25.8 without; at Hyrule Castle 139.3
+and 29.6 against 139.9 and 29.8 (four runs each).
+
 ## Tests
 
 - `tools/test_locals.py`: random hand-assembled functions (compares and their readers, stack loads and stores, a
   loop, calls, blr, SVCs, patch sites with a `goto`, setjmp/longjmp, tail exits through b, b.cond and br) generated
   through `gen.py` with and without `--locals`, compiled and run against Unicorn (`--regabi`: also with the
-  register-passing convention, with and without the return value used). `--no-callee-saved-trust` and
+  register-passing convention, with and without the return value used; `--v-locals N`: with FP/SIMD instructions too). `--no-callee-saved-trust` and
   `--reg-locals N` test the variants.
 - `tools/test_lift.py <nso> <base> [count] [seed] --locals` and `tools/test_simd.py --locals`: every instruction as a
   one-instruction function with locals (`gen.single_with_locals`), against Unicorn.

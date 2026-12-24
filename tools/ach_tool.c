@@ -13,11 +13,16 @@
 //        the entries that went up by exactly 1 at every step. A counter is there; the one-off flags of each seed aren't.
 //   ach_tool sound <file.bars> <name> <out.wav>
 //        one sound of a game sound bank as a WAV file (what the notice plays: runtime/achievements_sound.c)
+//   ach_tool list [out.json]
+//        the list of the achievements for RecompLauncher (docs/LAUNCHER-ACHIEVEMENTS.md), to a file or the screen. It
+//        only writes it: publishing it is up to the project. Fails if an achievement has no row in ach_launcher_list.h
+//        or a row breaks the list format.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "../runtime/achievements.h"
+#include "ach_launcher_list.h"
 
 static uint8_t *slurp(const char *p, size_t *n) {
     FILE *f = fopen(p, "rb");
@@ -86,7 +91,90 @@ static void tally(const char *name, void *u) {
     t->found += ach_save_get_named(t->s, name, NULL);
 }
 
+static void json_str(FILE *f, const char *s) {
+    fputc('"', f);
+    for (; *s; s++) {
+        if (*s == '"' || *s == '\\') fprintf(f, "\\%c", *s);
+        else if ((unsigned char)*s < 32) fprintf(f, "\\u%04x", (unsigned char)*s);
+        else fputc(*s, f);
+    }
+    fputc('"', f);
+}
+
+// The list format's built-in icons and their tile colours
+static bool list_icon_ok(const char *icon) {
+    static const char names[] = " trophy star crown medal award flag done skull ghost swords sword shield heart target crosshair "
+                                "bomb flame bolt timer hourglass fast slow gem coins key unlock secret map compass mountain steps "
+                                "castle anchor rocket car controller puzzle book music fish leaf bug sparkles magic gift dice "
+                                "together build sun moon endless ";
+    static const char colours[] = " gold orange red pink purple blue cyan green gray ";
+    char name[40], colour[40] = "", word[48];
+    if (sscanf(icon, "%39[a-z]:%39[a-z]", name, colour) < 1) return false;
+    snprintf(word, sizeof word, " %s ", name);
+    if (!strstr(names, word)) return false;
+    if (!strchr(icon, ':')) return true;
+    snprintf(word, sizeof word, " %s ", colour);
+    return colour[0] && strstr(colours, word);
+}
+
+static int write_list(const char *path) {
+    const int rows = (int)(sizeof g_ach_list / sizeof g_ach_list[0]);
+    int bad = 0;
+#define BAD(...) (fprintf(stderr, __VA_ARGS__), bad++)
+    for (int r = 0; r < rows; r++) {
+        const AchListRow *a = &g_ach_list[r];
+        int known = 0;
+        for (int i = 0; i < g_ach_count; i++) known += !strcmp(g_ach_defs[i].id, a->id);
+        if (known != 1) BAD("%s: not an achievement\n", a->id);
+        if (a->points != 5 && a->points != 10 && a->points != 25 && a->points != 50) BAD("%s: %d points\n", a->id, a->points);
+        if (a->number < 1) BAD("%s: number %d\n", a->id, a->number);
+        if (a->type && strcmp(a->type, "progression") && strcmp(a->type, "win") && strcmp(a->type, "missable"))
+            BAD("%s: type %s\n", a->id, a->type);
+        if (!list_icon_ok(a->icon)) BAD("%s: icon %s\n", a->id, a->icon);
+        for (int k = 0; k < r; k++)
+            if (g_ach_list[k].number == a->number || !strcmp(g_ach_list[k].id, a->id)) BAD("%s: the same number or id twice\n", a->id);
+    }
+    for (int i = 0; i < g_ach_count; i++) {
+        int r = 0;
+        while (r < rows && strcmp(g_ach_list[r].id, g_ach_defs[i].id)) r++;
+        if (r == rows) BAD("%s: no row in tools/ach_launcher_list.h\n", g_ach_defs[i].id);
+    }
+#undef BAD
+    if (bad) return 1;
+    FILE *f = path ? fopen(path, "wb") : stdout;
+    if (!f) { perror(path); return 2; }
+    // ("console" and "versions" are left out: no console of the format's fits, and the events hold for every version)
+    fprintf(f, "{\n  \"format\": 1,\n  \"game\": \"savagewindrecomp\",\n  \"source\": \"events\",\n  \"achievements\": [\n");
+    for (int i = 0; i < g_ach_count; i++) {  // (in the table's order)
+        const AchDef *d = &g_ach_defs[i];
+        const AchListRow *a = g_ach_list;
+        while (strcmp(a->id, d->id)) a++;
+        const char *desc = a->desc ? a->desc : d->desc;
+        char text[256];
+        if (!strncmp(desc, "Bonus: ", 7)) {  // (the list has a field for it)
+            snprintf(text, sizeof text, "%s", desc + 7);
+            if (text[0] >= 'a' && text[0] <= 'z') text[0] = (char)(text[0] - 'a' + 'A');
+            desc = text;
+        }
+        fprintf(f, "    {\"id\": %d, \"title\": ", a->number);
+        json_str(f, a->title ? a->title : d->name);
+        fprintf(f, ", \"description\": ");
+        json_str(f, desc);
+        fprintf(f, ", \"points\": %d", a->points);
+        if (a->type) fprintf(f, ", \"type\": \"%s\"", a->type);
+        if (d->bonus) fprintf(f, ", \"bonus\": true");
+        fprintf(f, ", \"icon\": \"%s\", \"event\": ", a->icon);
+        json_str(f, d->id);
+        fprintf(f, "}%s\n", i + 1 < g_ach_count ? "," : "");
+    }
+    fprintf(f, "  ]\n}\n");
+    bool ok = fflush(f) == 0 && !ferror(f);
+    if (path) ok &= fclose(f) == 0, fprintf(stderr, "%s: %d achievements\n", path, g_ach_count);
+    return ok ? 0 : 2;
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 2 && !strcmp(argv[1], "list")) return write_list(argc >= 3 ? argv[2] : NULL);
     if (argc >= 3 && !strcmp(argv[1], "verify")) {
         size_t n;
         uint8_t *d = slurp(argv[2], &n);
@@ -230,6 +318,6 @@ int main(int argc, char **argv) {
     }
     fprintf(stderr, "usage: ach_tool verify <game_data.sav> | horses <game_data.sav> | get <game_data.sav> <name|#hash>... | guess <game_data.sav> |\n"
                     "       diff <before.sav> <after.sav> [names.txt] | counter <s0.sav> <s1.sav> <s2.sav> [...] |\n"
-                    "       sound <file.bars> <name> <out.wav>\n");
+                    "       sound <file.bars> <name> <out.wav> | list [out.json]\n");
     return 2;
 }

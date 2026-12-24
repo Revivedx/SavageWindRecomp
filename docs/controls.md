@@ -9,6 +9,14 @@ Controller buttons, sticks and motion only control the game while its window has
 inputs; returning reads the controller's current state. Controls > Allow Controller in background changes this so the
 controller keeps working when you switch away; keyboard and mouse still need the window's focus.
 
+Controls > Adaptive triggers (off by default): on a DualSense, the trigger that draws the bow gets heavier like a
+string while the bow is drawn. It needs Steam Input off for the game: with it on, the game sees an Xbox controller.
+
+Controls > DualSense haptics (off by default): with a DualSense on a USB cable, the game's HD rumble plays on the
+controller's own actuators, left and right, with its own frequencies. The controller must show up as a sound device with
+four channels, as Windows and Linux do over USB; over Bluetooth the normal rumble stays. The controller's speaker is not
+used.
+
 Keyboard and mouse defaults:
 
 | Action | Key | Action | Key |
@@ -30,7 +38,7 @@ button prompts show the keys you bound, or your controller's own buttons (Contro
 the device you use). The mouse turns the camera directly, as in a PC game: 0.022° per count at 100% sensitivity (as
 Quake and Source count it), on both axes (the vertical one scaled by Controls > Mouse vertical sensitivity), with no
 acceleration or top speed, the same at any frame rate. The bow's and the scope's own slower speeds stay, and so do the
-game's camera speed setting and its camera axis inversion options. Esc frees the cursor, a click in the window takes
-it back. F10 cycles the performance overlay (off, FPS, full). Full also shows Link's XYZ coordinates from the game's
+game's camera speed setting and its camera axis inversion options. F2 frees the cursor (Esc, with Controls > PC mouse
+pointer off), a click in the window takes it back. F10 cycles the performance overlay (off, FPS, full). Full also shows Link's XYZ coordinates from the game's
 position copy, in game units, with one decimal place. The line is hidden on the title screen, while loading,
 during movies and scripted events (cutscenes, talks, item pickups), or when the position is unavailable.

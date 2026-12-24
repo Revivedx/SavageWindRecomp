@@ -40,6 +40,26 @@ uint64_t gfc_path_hash(const char *path);
 // One file of the table: section 0 exefs, 1 romfs, 2 aoc1; path relative to it. false: the game has no such file.
 // index: its place in the section, 0 to its count - 1 (gfc_table_info), for marking the files seen (runtime/nup.c).
 bool gfc_entry(const char *version, int section, const char *path, unsigned *index, uint32_t *size);
+uint32_t gfc_crc(const char *version, int section, unsigned index);  // (of a file gfc_entry found)
+
+// What Savage Wind takes from exefs/main.npdm: nothing else in it is used, and these are the same in every copy of a
+// version. So a main.npdm that isn't a clean dump's is no reason to stop (#1847): gfc_check says so in the log and goes
+// on, and the game starts with the version's own values whatever the file says (runtime/main.c).
+typedef struct { int priority; uint32_t stack; uint64_t program; } GfcNpdm;  // (the main thread's; the program id)
+#define GFC_NPDM "main.npdm"
+#define GFC_NPDM_MAX 0x10000  // larger than any (the game's is under 2 KB)
+bool gfc_npdm_read(const void *data, size_t n, GfcNpdm *out);  // false: not an NPDM, or cut short
+const GfcNpdm *gfc_npdm_known(const char *version);            // NULL: a version without a table
+bool gfc_npdm_same(const GfcNpdm *a, const GfcNpdm *b);
+
+// exefs/rtld, the Switch's own loader of the game's modules: nothing uses it. The game code is built and loaded without
+// it (tools/layout.py LOAD_ORDER, runtime/loader.c) and code mods get blank pages in its place (codemods_rtld). Another
+// one, or none, is no reason to stop.
+#define GFC_RTLD "rtld"
+#define GFC_RTLD_MAX 0x100000  // (what a .nup's is copied up to; the game's is 10 KB)
+
+// A file that systems and dump tools leave in folders, by its name alone: never the player's, nor the game's
+bool gfc_left_over(const char *name);
 
 // Optional crash check. Initialise before game threads start; NULL disables it and clears the last eight opens.
 void gfc_recent_init(const char *version);

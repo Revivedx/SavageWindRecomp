@@ -236,8 +236,7 @@ void mods_tab_draw(bool in_game, bool *want_restart) {
                "Mods are made by other people, not by Savage Wind. We don't check, test or support them, and we aren't "
                "responsible for what they do, including if they break the game or your saves. Back up your saves "
                "before trying one, and turn mods off before reporting a bug: a report of a bug a mod causes is closed right "
-               "away. Savage Wind releases never include mods; "
-               "in the future we may suggest some we've found to play well with Savage Wind.",
+               "away. Savage Wind releases never include mods.",
                true);
     if (g_list.count == 0 && swmm.empty()) {
         opt_disable_next();
@@ -332,6 +331,27 @@ void mods_tab_draw(bool in_game, bool *want_restart) {
             opt_action(fmt("#%d  %s", number, name.c_str()).c_str(), tr(g_settings.swmm_mods ? "On" : "Off"),
                        desc.c_str(), false);
             ImGui::PopID();
+        }
+    }
+
+    // Versions of Savage Wind other people make, each a program of its own (Configuration only). Only links: nothing of
+    // them is downloaded or started from here.
+    if (!in_game) {
+        static const struct { const char *name, *what, *page; } k_community[] = {
+            {"BOTW VR Recomp",  // (i18n-skip: its name)
+             "Play in PC VR, with motion controls, in first or third person. By guideahon.",
+             "https://github.com/guideahon/BOTW-VR-RECOMP"},  // (i18n-skip: a URL)
+            {"Savage Wind Co-op",  // (i18n-skip: its name)
+             "Play online with up to 8 players, or in split screen. By Jaumjvrs.",
+             "https://github.com/Jaumjvrs/SavageWind-Coop"},  // (i18n-skip: a URL)
+        };
+        opt_section("Made by the community");
+        for (const auto &c : k_community) {
+            std::string desc = std::string(tr(c.what)) + "\n\n" +
+                               tr("A version of Savage Wind made by someone else, with its own download. It can be behind "
+                                  "the latest Savage Wind. Report its problems on its own page. Selecting it opens that "
+                                  "page.");
+            if (opt_action(c.name, tr("Experimental"), desc.c_str(), false)) SDL_OpenURL(c.page);
         }
     }
 

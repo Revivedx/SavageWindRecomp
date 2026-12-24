@@ -15,8 +15,11 @@ Unicorn runs the guest code itself (the SVC words, the patch site's word and the
 the module is generated through gen.py's Module.emit_function with --locals and without, compiled and run on the
 same states, and X0-X30, SP and the stack memory must match Unicorn's in both (NZCV is seen through the exit
 targets, which copy it into x16 / x17).
+With --v-locals N the functions also hold FP/SIMD instructions (whole registers, lanes, scalars, structure loads, moves
+to and from X registers), up to N V registers a function are locals in a mode of their own, and V0-V31 must match too
+(V8-V15: their low halves, all that a call leaves alone).
 
-Usage: test_locals.py [--functions N] [--cases K] [--seed S] [--no-callee-saved-trust] [--reg-locals N]
+Usage: test_locals.py [--functions N] [--cases K] [--seed S] [--no-callee-saved-trust] [--reg-locals N] [--v-locals N]
 """
 import argparse
 import os
@@ -76,6 +79,44 @@ def br(rn): return 0xD61F0000 | rn << 5
 RET = 0xD65F03C0
 
 
+VPOOL = [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19]   # V registers random vector instructions use
+
+
+def vector_word(r, reg):
+    """One random FP/SIMD instruction (not a compare). V8-V15 are only written, or read as D registers: after a call
+    their high halves are nobody's (AAPCS64)."""
+    v, dv = (lambda: r.choice(VPOOL)), (lambda: r.choice(VPOOL + [8, 9, 10, 11]))
+    k, d, n, m, i = r.randrange(24), dv(), v(), v(), r.randrange(4)
+    if k < 6:    # add, sub (4s, 2s), eor, and, orr, tbl
+        op = [0x4EA08400, 0x6EA08400, 0x0EA08400, 0x6E201C00, 0x4E201C00, 0x4EA01C00, 0x4E000000][r.randrange(7)]
+        return op | m << 16 | n << 5 | d
+    if k < 8:    # zip1 4s, ext
+        return (0x4E803800 if k == 6 else 0x6E000000 | r.randrange(16) << 11) | m << 16 | n << 5 | d
+    if k < 12:   # fadd s, fmul d, fadd 4s, fmul 2d
+        return [0x1E202800, 0x1E600800, 0x4E20D400, 0x6E60DC00][k - 8] | m << 16 | n << 5 | d
+    if k < 16:   # fmov d, x; dup 2d, x; fmov s, w; scvtf d, x
+        return [0x9E670000, 0x4E080C00, 0x1E270000, 0x9E620000][k - 12] | reg() << 5 | d
+    if k == 16:  # ins v.s[i], w (the other lanes stay)
+        return 0x4E001C00 | (i << 3 | 4) << 16 | reg() << 5 | v()
+    if k == 17:  # fmov x, d
+        return 0x9E660000 | dv() << 5 | reg()
+    if k == 18:  # umov w, v.s[i]
+        return 0x0E003C00 | (i << 3 | 4) << 16 | n << 5 | reg()
+    if k == 19:  # dup v.4s, v.s[i]
+        return 0x4E000400 | (i << 3 | 4) << 16 | n << 5 | d
+    if k == 20:  # ldr q, ldr d, ldr s from the frame
+        return [0x3DC00000, 0xFD400000, 0xBD400000][r.randrange(3)] | r.randrange(8) << 10 | 31 << 5 | d
+    if k == 21:  # str q, str d
+        return 0x3D800000 | r.randrange(8) << 10 | 31 << 5 | n if r.getrandbits(1) else \
+            0xFD000000 | r.randrange(16) << 10 | 31 << 5 | dv()
+    if k == 22:  # ldp q, stp q
+        return (0xAD400000 if r.getrandbits(1) else 0xAD000000) | r.randrange(4) << 15 | 1 + n % 7 << 10 | 31 << 5 | \
+            (0 if n % 7 else 7)
+    # ld1 16b, st1 16b, ld1 of two, ld1r 4s, ld2 4s, from sp
+    op = [0x4C407000, 0x4C007000, 0x4C40A000, 0x4D40C800, 0x4C408800][r.randrange(5)]
+    return op | 31 << 5 | r.choice([0, 1, 2, 3, 4, 5, 16, 17])
+
+
 class Asm:
     """Words at consecutive addresses from `at`, with labels resolved at the end."""
 
@@ -103,7 +144,7 @@ class Asm:
 
 
 # ---------------------------------------------------------------- the module
-def fixed_functions(at):
+def fixed_functions(at, vectors=False):
     """{name: (address, words)} of the helpers: CALLEE (AAPCS: saves x19/x20), CALLEE2 (reached by blr), END, END2
     (tail exit targets), BRX (a tail exit through br), SETJMP (musl-like), LONGJMP (HLE in C, real code for Unicorn)."""
     out = {}
@@ -117,7 +158,9 @@ def fixed_functions(at):
     fn('CALLEE', [stp_pre(19, 20, 31, -16), movz(1, 19, 0x1234), addsub_reg(1, 0, 0, 0, 0, 19),
                   addsub_reg(1, 0, 0, 20, 1, 2), logic_reg(1, 2, 1, 20, 3), logic_reg(1, 1, 2, 0, 1, 0, 3),
                   movz(1, 9, 77), addsub_reg(1, 1, 0, 15, 2, 9), addsub_reg(1, 1, 1, 31, 0, 1),   # cmp x0, x1
-                  csel(1, 0, 1, 3, 0, 1, 11), ldp_post(19, 20, 31, 16), RET])
+                  csel(1, 0, 1, 3, 0, 1, 11), ldp_post(19, 20, 31, 16)] +
+       # stp d8, d9, [sp, #-16]!; mul-free work on them and on V0, V1, V16; ldp d8, d9, [sp], #16
+       ([0x6DBF27E8, 0x4E080C08, 0x4EA88400, 0x6E201C21, 0x4EA18410, 0x6CC127E8] if vectors else []) + [RET])
     fn('CALLEE2', [addsub_imm(1, 0, 0, 0, 0, 5), logic_reg(1, 2, 8, 8, 0), addsub_reg(0, 0, 1, 31, 0, 8), RET])
     # Tail exit targets. END and END2 read the flags they are entered with (into x16, x17), so the exit must publish
     # them; END3 sets its own first, so the exit need not (gen.py _entry_flags).
@@ -150,6 +193,10 @@ def random_function(r, at, ext, feats):
         return r.choice(POOL)
 
     def flag_def():
+        if 'vector' in feats and r.random() < 0.2:   # fcmp s, fcmp d
+            a.put([0x1E202000, 0x1E602000][r.randrange(2)] | r.choice(VPOOL) << 16 | r.choice(VPOOL) << 5)
+            st['flags'] = True
+            return
         sf, k = r.getrandbits(1), r.randrange(4)
         if k == 0:
             a.put(addsub_imm(sf, r.getrandbits(1), 1, r.choice(POOL + [31]), reg(), r.randrange(4096)))
@@ -164,6 +211,9 @@ def random_function(r, at, ext, feats):
         st['flags'] = True
 
     def plain():
+        if 'vector' in feats and r.random() < 0.7:
+            a.put(vector_word(r, reg))
+            return
         sf, k = r.getrandbits(1), r.randrange(8)
         if k == 0:
             a.put(addsub_imm(sf, r.getrandbits(1), 0, reg(), reg(), r.randrange(4096)))
@@ -337,6 +387,12 @@ def generate(words, starts, patches, setjmp, longjmp, locals_, regabi=False, reg
 
 
 # ---------------------------------------------------------------- Unicorn
+def v_start(x, i):
+    """V register i on entry, made from the X registers (as the harness does)."""
+    lo = (x[i % 30] * 0x9E3779B97F4A7C15 + i) & M64
+    return lo | (lo ^ x[(i + 7) % 30]) << 64
+
+
 def emulate(mu, entry, x, sp, nzcv, patches):
     mu.mem_write(DATA, bytes(DATA_SIZE))
     for i in range(29):
@@ -345,6 +401,8 @@ def emulate(mu, entry, x, sp, nzcv, patches):
     mu.reg_write(A.UC_ARM64_REG_X30, STOP)
     mu.reg_write(A.UC_ARM64_REG_SP, sp)
     mu.reg_write(A.UC_ARM64_REG_NZCV, nzcv)
+    for i in range(32):
+        mu.reg_write(A.UC_ARM64_REG_V0 + i, v_start(x, i))
     pc, steps = entry, 0
     while pc != STOP:
         mu.emu_start(pc, STOP, count=20000)
@@ -361,8 +419,9 @@ def emulate(mu, entry, x, sp, nzcv, patches):
         raise RuntimeError(f'stopped at {pc:x}')
     ox = [mu.reg_read(A.UC_ARM64_REG_X0 + i) for i in range(29)]
     ox += [mu.reg_read(A.UC_ARM64_REG_X29), mu.reg_read(A.UC_ARM64_REG_X30)]
+    v = [mu.reg_read(A.UC_ARM64_REG_V0 + i) & (M64 if 8 <= i < 16 else M64 << 64 | M64) for i in range(32)]
     return ox, mu.reg_read(A.UC_ARM64_REG_SP), mu.reg_read(A.UC_ARM64_REG_NZCV) & 0xF0000000, \
-        zlib.crc32(bytes(mu.mem_read(DATA, DATA_SIZE)))
+        zlib.crc32(bytes(mu.mem_read(DATA, DATA_SIZE))), v
 
 
 def make_unicorn(code, patches):
@@ -370,6 +429,7 @@ def make_unicorn(code, patches):
     mu.mem_map(CODE, CODE_SIZE)
     mu.mem_write(CODE, code)
     mu.mem_map(DATA, DATA_SIZE)
+    mu.reg_write(A.UC_ARM64_REG_CPACR_EL1, 3 << 20)   # (FP/SIMD on)
     mu.svc_hit = None
 
     def R(n):
@@ -409,6 +469,7 @@ def make_unicorn(code, patches):
 HARNESS = r'''
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <setjmp.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -496,6 +557,11 @@ int main(int argc, char **argv) {
         c.x[30] = 0x72fffff000ull;  // (STOP)
         c.sp = in.sp;
         c.nzcv = in.nzcv;
+        for (int i = 0; i < 32; i++) {
+            uint64_t v[2] = {in.x[i % 30] * 0x9E3779B97F4A7C15ull + (uint64_t)i};
+            v[1] = v[0] ^ in.x[(i + 7) % 30];
+            memcpy(&c.v[i], v, 16);
+        }
 #if SW_REGABI
         GUEST_CALL(fn_ptrs[in.k], &c);
 #else
@@ -504,7 +570,13 @@ int main(int argc, char **argv) {
         uint32_t crc = 0xffffffffu;
         for (uint64_t i = 0; i < size; i++) crc = crc_tab[(crc ^ ((uint8_t *)data)[i]) & 0xff] ^ (crc >> 8);
         for (int i = 0; i < 31; i++) printf("%llx ", (unsigned long long)c.x[i]);
-        printf("%llx %llx %08x\n", (unsigned long long)c.sp, (unsigned long long)(c.nzcv & 0xf0000000ull), crc ^ 0xffffffffu);
+        printf("%llx %llx %08x", (unsigned long long)c.sp, (unsigned long long)(c.nzcv & 0xf0000000ull), crc ^ 0xffffffffu);
+        for (int i = 0; i < 32; i++) {
+            uint64_t v[2];
+            memcpy(v, &c.v[i], 16);
+            printf(" %llx%016llx", i >= 8 && i < 16 ? 0ull : (unsigned long long)v[1], (unsigned long long)v[0]);
+        }
+        printf("\n");
     }
     return 0;
 }
@@ -517,12 +589,13 @@ def main():
     ap.add_argument('--cases', type=int, default=6)
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--reg-locals', type=int, default=gen.regs.LOCALS)
+    ap.add_argument('--v-locals', type=int, default=0)   # also FP/SIMD instructions, and gen.py --v-locals N
     ap.add_argument('--no-callee-saved-trust', action='store_true')
     ap.add_argument('--regabi', action='store_true')   # also gen.py --regabi (and --no-reg-ret)
     ap.add_argument('--show', type=int, default=10)
     args = ap.parse_args()
     r = random.Random(args.seed)
-    fixed, at = fixed_functions(CODE)
+    fixed, at = fixed_functions(CODE, args.v_locals > 0)
     ext = {k: v[0] for k, v in fixed.items()}
     words = [w for _, ws in sorted(fixed.values()) for w in ws]
     starts = sorted(ext.values())
@@ -530,6 +603,7 @@ def main():
     feats_all = ['call', 'svc', 'patch', 'setjmp', 'exit', 'loop']
     for k in range(args.functions):
         feats = set(feats_all) if k % 4 else set(r.sample(feats_all, r.randrange(len(feats_all) + 1)))
+        feats |= {'vector'} if args.v_locals else set()
         ws, ps = random_function(r, CODE + 4 * len(words), ext, feats)
         tests.append(CODE + 4 * len(words))
         starts.append(CODE + 4 * len(words))
@@ -547,6 +621,8 @@ def main():
     loc = gen.Locals(args.reg_locals, not args.no_callee_saved_trust)
     exes = {}
     modes = [('off', None, False, True), ('locals', loc, False, True)]
+    if args.v_locals:
+        modes += [('v-locals', gen.Locals(args.reg_locals, not args.no_callee_saved_trust, args.v_locals), False, True)]
     if args.regabi:
         modes += [('regabi', loc, True, True), ('regabi-noret', loc, True, False)]
     for mode, lc, rab, rret in modes:
@@ -583,14 +659,14 @@ def main():
             print(f'{mode}: harness failed {p.returncode}: {p.stderr.decode()[-500:]}')
             bad += 1
         fails = []
-        for (k, x, sp, nzcv), (ex, esp, enz, ecrc), line in zip(cases, expect, lines):
+        for (k, x, sp, nzcv), (ex, esp, enz, ecrc, ev), line in zip(cases, expect, lines):
             parts = line.split()
-            got = [int(v, 16) for v in parts[:33]] + [int(parts[33], 16)]
-            want = ex + [esp, enz, ecrc]
+            got = [int(v, 16) for v in parts[:33]] + [int(v, 16) for v in parts[33:]]
+            want = ex + [esp, enz, ecrc] + ev
             # (NZCV after the return is not compared: AAPCS64 keeps no flags across a return, and a function with
             # locals does not publish them there. The exit targets copy the flags they see into x16 / x17.)
             d = [f'{n}: got {g:x} want {w:x}' for n, g, w in
-                 zip([f'x{i}' for i in range(31)] + ['sp', 'nzcv', 'mem'], got, want) if g != w and n != 'nzcv']
+                 zip([f'x{i}' for i in range(31)] + ['sp', 'nzcv', 'mem'] + [f'v{i}' for i in range(32)], got, want) if g != w and n != 'nzcv']
             if d:
                 fails.append((starts[k], d))
         ran = sum(1 for l in lines if l.strip())
