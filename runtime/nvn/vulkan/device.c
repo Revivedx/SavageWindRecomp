@@ -5072,6 +5072,7 @@ void vk_shaders_init(void);
 // GPU lock stop here, so the recorder cannot present a surface the window manager has already destroyed.
 static void vk_close_gate(void) {
     if (atomic_exchange_explicit(&g_closing, true, memory_order_acq_rel)) return;  // idempotent
+    vk_pso_prewarm_stop();  // (before the GPU lock: a frame waiting for the pre-warm holds it, pso_wait)
     gpu_lock();  // boot_hold is the GPU lock's (boot_held); let go before the waits below
     atomic_store(&boot_drawing, false);
     boot_hold = false;
