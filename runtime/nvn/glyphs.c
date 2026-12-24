@@ -968,6 +968,16 @@ static bool rune_slot(int host, int *moved) {  // host < 0: back to the slot's o
 
 static void hud_diamond_sync(const int pos[4], bool a_rune_active) {
     if (!g_hud_built_valid || !in_play()) return;
+    static int last_pos[4] = {-1, -1, -1, -1};
+    static bool last_rune;
+    static uint64_t last_ns;
+    uint64_t now = SDL_GetTicksNS();
+    if (last_ns && now >= last_ns && now - last_ns < 50000000ull &&
+        last_rune == a_rune_active && !memcmp(last_pos, pos, sizeof last_pos))
+        return;
+    memcpy(last_pos, pos, sizeof last_pos);
+    last_rune = a_rune_active;
+    last_ns = now;
     static const char *const k_btn[4] = {"N_BtnA_00", "N_BtnB_00", "N_BtnX_00", "N_BtnX_00"};
     static const char *const k_base[4] = {"P_Base_00", "P_BaseB_00", "P_BaseX_00", "P_BaseY_00"};
     static const char *const k_cap[4] = {"N_CaptureA_00", "N_CaptureB_00", "N_CaptureX_00", "N_CaptureY_00"};
@@ -1030,23 +1040,35 @@ static void resolve_face(void) {
         g_face[0][0] = g_face[0][1], g_face[0][1] = a;
     }
 }
+// Pure Switch-layer face buttons for ImGui menu/quick-menu/map hint fonts (glyphs_font_generation):
+// independent of in_play()/pause_state so opening or closing quick menus does not rebuild the ImGui font atlas.
+static void fill_menu_face(int face[2][4]) {
+    for (int i = 0; i < 4; i++) {
+        face[0][i] = g_bind_pad[BIND_A + i];
+        face[1][i] = g_bind_key[BIND_A + i];
+    }
+}
+
 // The Switch button whose controller button a dim letter shows: its own, or A's for the letter that took the slot's
 // own corner while the slot is at the rune's (that corner is A's place on the controller)
-static int letter_slot(int b) { return g_letter_swap >= 0 && b == BIND_A + g_letter_swap ? BIND_A : b; }
-static int face_pad(int b) { return b >= BIND_A && b <= BIND_Y ? g_face[0][b - BIND_A] : g_bind_pad[b]; }
-static int face_key(int b) { return b >= BIND_A && b <= BIND_Y ? g_face[1][b - BIND_A] : g_bind_key[b]; }
+static int letter_slot_of(int lswap, int b) { return lswap >= 0 && b == BIND_A + lswap ? BIND_A : b; }
+static int face_pad_of(const int face[2][4], int b) { return b >= BIND_A && b <= BIND_Y ? face[0][b - BIND_A] : g_bind_pad[b]; }
+static int face_key_of(const int face[2][4], int b) { return b >= BIND_A && b <= BIND_Y ? face[1][b - BIND_A] : g_bind_key[b]; }
 
-// cursor: with the state of the menus' mouse pointer, which changes some keyboard icons while a menu is open.
-static uint32_t generation(bool cursor) {
+// in_game: true for the game's own NVN textures (follows action bindings in play + menu pointer state);
+//          false for ImGui's menu/quick-menu/map hint fonts (stable Switch layer across pause transitions).
+static uint32_t generation(bool in_game) {
     int k = resolve_kind();
     uint32_t h = 2166136261u ^ (uint32_t)k;
     h = (h ^ (uint32_t)g_settings.button_layout) * 16777619u;
-    resolve_face();
-    for (int d = 0; d < 2; d++)
-        for (int i = 0; i < 4; i++) h = (h ^ (uint16_t)g_face[d][i]) * 16777619u;
-    h = (h ^ (uint32_t)(g_letter_swap + 1)) * 16777619u;
+    if (in_game) {
+        resolve_face();
+        for (int d = 0; d < 2; d++)
+            for (int i = 0; i < 4; i++) h = (h ^ (uint16_t)g_face[d][i]) * 16777619u;
+        h = (h ^ (uint32_t)(g_letter_swap + 1)) * 16777619u;
+    }
     if (k == ICONS_KEYBOARD) {
-        if (cursor) {
+        if (in_game) {
             h = (h ^ pc_cursor_preview_active()) * 16777619u;
             h = (h ^ pc_cursor_sensor_active()) * 16777619u;
         }
@@ -1090,14 +1112,15 @@ int glyphs_console(void) {
 static const char *const k_kind_names[ICONS_COUNT] = {"auto", "keyboard", "Xbox", "PlayStation", "Nintendo", "Steam Deck"};
 
 // The icon for one glyph: false = keep the game's (or *copy: the game's glyph for that code instead)
-static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *copy) {
+static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *copy,
+                       const int face[2][4], int lswap, bool in_game) {
     Meaning m = meaning(code);
     *copy = 0;
     if (m.kind == G_KEEP) return false;
     int fam = kind == ICONS_PLAYSTATION ? 2 : kind == ICONS_STEAMDECK ? 3 : 1;
     if (pack && kind != ICONS_KEYBOARD) {  // a pack's own icons, following the controller bindings
         int host = -1;
-        if (m.kind == G_BUTTON) host = face_pad(m.arg);
+        if (m.kind == G_BUTTON) host = face_pad_of(face, m.arg);
         else if (m.kind == G_DPAD && !(m.arg & (m.arg - 1))) host = g_bind_pad[k_dpad_slot[dir_index(m.arg)]];
         int want = host >= 0 ? pack_code(host) : 0;
         if (want && want != code) *copy = want;
@@ -1105,8 +1128,8 @@ static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *cop
     }
     if (kind == ICONS_NINTENDO) {  // the game's glyphs, following the controller bindings
         int host = -1;
-        if (m.kind == G_BUTTON) host = face_pad(m.arg);
-        else if (m.kind == G_LETTER) host = g_bind_pad[letter_slot(m.arg)];
+        if (m.kind == G_BUTTON) host = face_pad_of(face, m.arg);
+        else if (m.kind == G_LETTER) host = g_bind_pad[letter_slot_of(lswap, m.arg)];
         else if (m.kind == G_DPAD && !(m.arg & (m.arg - 1))) host = g_bind_pad[k_dpad_slot[dir_index(m.arg)]];
         int want = host >= 0 ? nintendo_code(host) : 0;
         if (want && want != code) *copy = want;
@@ -1115,9 +1138,9 @@ static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *cop
     if (kind == ICONS_KEYBOARD) {
         switch (m.kind) {
         case G_BUTTON:
-            if(m.arg==BIND_RSTICK&&pc_cursor_preview_active()) {mouse(c,b,SDL_BUTTON_LEFT,0);return true;}
-            key_icon(c, b, m.arg==BIND_Y&&pc_cursor_sensor_active()?g_bind_key[BIND_LEFT]:face_key(m.arg)); return true;
-        case G_LETTER: key_icon(c, b, g_bind_key[letter_slot(m.arg)]); return true;
+            if (in_game && m.arg == BIND_RSTICK && pc_cursor_preview_active()) { mouse(c, b, SDL_BUTTON_LEFT, 0); return true; }
+            key_icon(c, b, (in_game && m.arg == BIND_Y && pc_cursor_sensor_active()) ? g_bind_key[BIND_LEFT] : face_key_of(face, m.arg)); return true;
+        case G_LETTER: key_icon(c, b, g_bind_key[letter_slot_of(lswap, m.arg)]); return true;
         case G_DPAD:
             if (!(m.arg & (m.arg - 1))) key_icon(c, b, g_bind_key[k_dpad_slot[dir_index(m.arg)]]);
             else keys_icon(c, b, k_dpad_slot, m.arg);
@@ -1129,7 +1152,7 @@ static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *cop
             return true;
         }
         default: {  // the right stick: the mouse when it turns the camera, else its keys
-            if(pc_cursor_preview_active()){mouse(c,b,SDL_BUTTON_LEFT,0);return true;}
+            if (in_game && pc_cursor_preview_active()) { mouse(c, b, SDL_BUTTON_LEFT, 0); return true; }
             static const int rs[4] = {BIND_RS_UP, BIND_RS_DOWN, BIND_RS_LEFT, BIND_RS_RIGHT};
             if (g_settings.mouse_camera) mouse(c, b, 0, m.arg);
             else if (!(m.arg & (m.arg - 1))) key_icon(c, b, g_bind_key[rs[dir_index(m.arg)]]);
@@ -1140,8 +1163,8 @@ static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *cop
     }
     // Xbox / PlayStation / Steam Deck: buttons through the bindings; the sticks keep the game's (L / R)
     switch (m.kind) {
-    case G_BUTTON: pad_button(c, b, face_pad(m.arg), fam); return true;
-    case G_LETTER: pad_button(c, b, g_bind_pad[letter_slot(m.arg)], fam); return true;
+    case G_BUTTON: pad_button(c, b, face_pad_of(face, m.arg), fam); return true;
+    case G_LETTER: pad_button(c, b, g_bind_pad[letter_slot_of(lswap, m.arg)], fam); return true;
     case G_DPAD:
         if (!(m.arg & (m.arg - 1))) {
             int host = g_bind_pad[k_dpad_slot[dir_index(m.arg)]];
@@ -1224,7 +1247,7 @@ static const SheetFont *sheet_of(uint64_t addr, uint64_t pool_lo, uint64_t pool_
 // A cell goes with its gutter (on its left and above it): the enlarged sheet's edges reach into it (glyphs_draw_sheet
 // keeps them out of the others'), and the grey blocks' showed as a faint box around the dim A and B (#1598).
 static int redraw_sheet(const SheetFont *f, const uint8_t *orig, const uint8_t *base, uint32_t k, int kind, uint8_t *img,
-                        const uint8_t *rgb_base, uint8_t *rgb) {
+                        const uint8_t *rgb_base, uint8_t *rgb, const int face[2][4], int lswap, bool in_game) {
     uint32_t w = f->sheet_w, h = f->sheet_h, W = w * k, n = CELL * k, cw = f->cw, ch = f->ch, nw = cw * k, nh = ch * k;
     memcpy(img, base, (uint64_t)W * h * k);
     if (rgb) memcpy(rgb, rgb_base, (uint64_t)w * h * 3);
@@ -1254,7 +1277,7 @@ static int redraw_sheet(const SheetFont *f, const uint8_t *orig, const uint8_t *
         Box b = {(bx0 + bx1 + 1) / 2.0f, (by0 + by1 + 1) / 2.0f, (float)(by1 - by0 + 1), (float)(bx1 - bx0 + 1)};
         memset(cv.a, 0, (size_t)n * n * sizeof *cv.a);
         int copy = 0;
-        bool drawn = draw_glyph(&cv, b, code, kind, f->pack, &copy);
+        bool drawn = draw_glyph(&cv, b, code, kind, f->pack, &copy, face, lswap, in_game);
         uint32_t ci = copy ? font_index(f, copy) : 0xffff;
         if (ci != 0xffff && ci < f->cols * f->rows) {  // the game's (or the pack's) glyph from another cell
             int sx0, sy0;
@@ -1297,9 +1320,13 @@ bool glyphs_apply(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32_t fo
                   uint8_t *lin, uint32_t wb, uint32_t hb) {
     const SheetFont *f = w == wb * 4 && h == hb * 4 ? sheet_of(addr, pool_lo, pool_hi, format, w, h) : NULL;
     if (!f) return false;
-    uint32_t gen = glyphs_generation() ^ (f->pack ? 0x5a5a0000u : 0);
+    bool menu_sheet = addr < GUEST_LO || addr >= GUEST_HI;
+    uint32_t gen = (menu_sheet ? (glyphs_font_generation() ^ 0x3c3c0000u) : glyphs_generation()) ^ (f->pack ? 0x5a5a0000u : 0);
     bool dump = getenv("SAVAGEWIND_GLYPH_DUMP") != NULL;
     if (!dump && sheet_cached(gen, 1, lin, f->bytes)) return true;
+    int face[2][4], lswap = -1;
+    if (menu_sheet) fill_menu_face(face);
+    else memcpy(face, g_face, sizeof face), lswap = g_letter_swap;
     int kind = resolve_kind();
     bool bc3 = f->fmt != FMT_BC4;
     uint32_t bpb = bc3 ? 16 : 8;
@@ -1308,7 +1335,7 @@ bool glyphs_apply(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32_t fo
     if (!orig || !img || (bc3 && (!rgb0 || !rgb))) { free(orig), free(img), free(rgb0), free(rgb); return true; }
     bc4_decode(lin, wb, hb, orig, bpb);
     if (bc3) bc1_decode(lin, wb, hb, rgb0);
-    int changed = redraw_sheet(f, orig, orig, 1, kind, img, rgb0, rgb);
+    int changed = redraw_sheet(f, orig, orig, 1, kind, img, rgb0, rgb, face, lswap, !menu_sheet);
     if (changed) bc4_encode(img, wb, hb, lin, bpb);
     if (changed && bc3) bc1_encode(rgb, wb, hb, lin);
     free(rgb0), free(rgb);
@@ -1338,22 +1365,26 @@ bool glyphs_draw_sheet(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32
                        const uint8_t *lin, uint32_t wb, uint32_t hb, uint32_t k, uint8_t *out) {
     uint64_t bytes = (uint64_t)w * k * h * k;
     if (k < 2 || k > 4 || w != wb * 4 || h != hb * 4) return false;
+    const SheetFont *f = sheet_of(addr, pool_lo, pool_hi, format, w, h);
+    if (f && f->fmt != FMT_BC4) f = NULL;  // (BC4 only: a BC3 sheet keeps the game's size, textures.c)
+    bool dump = getenv("SAVAGEWIND_GLYPH_DUMP") != NULL;
+    bool menu_sheet = addr < GUEST_LO || addr >= GUEST_HI;
+    uint32_t gen = 0;
+    if (f) {
+        gen = (menu_sheet ? (glyphs_font_generation() ^ 0x3c3c0000u) : glyphs_generation()) ^ (f->pack ? 0x5a5a0000u : 0);
+        if (!dump && sheet_cached(gen, k, out, bytes)) return true;
+    }
     uint8_t *orig = malloc((uint64_t)w * h);
     if (!orig) return false;
     bc4_decode(lin, wb, hb, orig, 8);
-    const SheetFont *f = sheet_of(addr, pool_lo, pool_hi, format, w, h);
-    if (f && f->fmt != FMT_BC4) f = NULL;  // (BC4 only: a BC3 sheet keeps the game's size, textures.c)
     if (!f) {  // (something else in its memory now: only enlarged)
         if (!text_upscale(orig, w, h, k, false, 0, 0, out)) memset(out, 0, bytes);
         free(orig);
         return false;
     }
-    uint32_t gen = glyphs_generation() ^ (f->pack ? 0x5a5a0000u : 0);
-    bool dump = getenv("SAVAGEWIND_GLYPH_DUMP") != NULL;
-    if (!dump && sheet_cached(gen, k, out, bytes)) {
-        free(orig);
-        return true;
-    }
+    int face[2][4], lswap = -1;
+    if (menu_sheet) fill_menu_face(face);
+    else memcpy(face, g_face, sizeof face), lswap = g_letter_swap;
     uint64_t t0 = SDL_GetTicksNS();
     pthread_mutex_lock(&g_sheet_lock);
     if (g_big_k != k || g_big_f != f) {
@@ -1364,7 +1395,7 @@ bool glyphs_draw_sheet(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32
     }
     pthread_mutex_unlock(&g_sheet_lock);
     int kind = resolve_kind(), changed = 0;
-    if (g_big_k == k) changed = redraw_sheet(f, orig, g_big, k, kind, out, NULL, NULL);
+    if (g_big_k == k) changed = redraw_sheet(f, orig, g_big, k, kind, out, NULL, NULL, face, lswap, !menu_sheet);
     else memset(out, 0, bytes);
     sheet_cache_add(gen, k, out, bytes);
     static int nlog;
@@ -1413,10 +1444,49 @@ bool glyphs_is_layout_icon(uint32_t w, uint32_t h, const uint8_t *lin, uint32_t 
     return find_layout_icon(w, h, lin, row) != NULL;
 }
 
+#define LAYOUT_CACHE 32
+static struct { uint32_t gen, w, h, s; int code; uint64_t bytes; uint8_t *data; } g_layout_cache[LAYOUT_CACHE];
+static int g_layout_next;
+static pthread_mutex_t g_layout_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static bool layout_code_uses_face(int code) { return code >= 0xE040 && code <= 0xE043; }
+
+static bool layout_cached(uint32_t gen, int code, uint32_t w, uint32_t h, uint32_t s, uint8_t *out, uint32_t out_row) {
+    uint64_t row_bytes = (uint64_t)w * s, rows = (uint64_t)h * s, bytes = row_bytes * rows;
+    bool found = false;
+    pthread_mutex_lock(&g_layout_lock);
+    for (int i = 0; i < LAYOUT_CACHE && !found; i++)
+        if (g_layout_cache[i].data && g_layout_cache[i].gen == gen && g_layout_cache[i].code == code &&
+            g_layout_cache[i].w == w && g_layout_cache[i].h == h && g_layout_cache[i].s == s &&
+            g_layout_cache[i].bytes == bytes) {
+            if (out_row == row_bytes) memcpy(out, g_layout_cache[i].data, bytes);
+            else for (uint64_t y = 0; y < rows; y++) memcpy(out + y * out_row, g_layout_cache[i].data + y * row_bytes, row_bytes);
+            found = true;
+        }
+    pthread_mutex_unlock(&g_layout_lock);
+    return found;
+}
+
+static void layout_cache_add(uint32_t gen, int code, uint32_t w, uint32_t h, uint32_t s, const uint8_t *src, uint32_t src_row) {
+    uint64_t row_bytes = (uint64_t)w * s, rows = (uint64_t)h * s, bytes = row_bytes * rows;
+    pthread_mutex_lock(&g_layout_lock);
+    typeof(g_layout_cache[0]) *e = &g_layout_cache[g_layout_next];
+    if (e->bytes != bytes) free(e->data), e->data = malloc(bytes), e->bytes = bytes;
+    if (e->data) {
+        if (src_row == row_bytes) memcpy(e->data, src, bytes);
+        else for (uint64_t y = 0; y < rows; y++) memcpy(e->data + y * row_bytes, src + y * src_row, row_bytes);
+        e->gen = gen, e->code = code, e->w = w, e->h = h, e->s = s;
+        g_layout_next = (g_layout_next + 1) % LAYOUT_CACHE;
+    } else {
+        e->bytes = 0;
+    }
+    pthread_mutex_unlock(&g_layout_lock);
+}
+
 // The icon li for the device in use into out, s texels for each of the texture's (rows out_row apart; out may be lin
 // at s = 1). False when the game's own stays (lin unchanged at s = 1).
 static bool layout_draw(const LayoutIcon *li, uint32_t w, uint32_t h, const uint8_t *lin, uint32_t row, uint32_t s,
-                        uint8_t *out, uint32_t out_row) {
+                        uint8_t *out, uint32_t out_row, const int face[2][4], int lswap, bool in_game) {
     // the icon's box (its lit pixels), in a cell canvas with the texture centred in it (scaled down to fit)
     float k = w > CELL || h > CELL ? (float)CELL / (float)(w > h ? w : h) : 1;
     float ox = (CELL - w * k) / 2, oy = (CELL - h * k) / 2;
@@ -1434,7 +1504,7 @@ static bool layout_draw(const LayoutIcon *li, uint32_t w, uint32_t h, const uint
     Canvas cv;
     if (!canvas_init(&cv, (int)s)) return false;
     int copy = 0, kind = resolve_kind();
-    bool drawn = draw_glyph(&cv, b, li->code, kind, false, &copy);  // (Nintendo: the game's own, even with other bindings)
+    bool drawn = draw_glyph(&cv, b, li->code, kind, false, &copy, face, lswap, in_game);  // (Nintendo: the game's own, even with other bindings)
     if (!drawn && kind == ICONS_NINTENDO && copy) {
         if (copy >= 0xE040 && copy <= 0xE043) {
             static const char *const k_nin_face[4] = {"A", "B", "X", "Y"};
@@ -1462,10 +1532,19 @@ static bool layout_draw(const LayoutIcon *li, uint32_t w, uint32_t h, const uint
 
 bool glyphs_draw_layout(uint32_t w, uint32_t h, const uint8_t *lin, uint32_t row, uint32_t s, uint8_t *out) {
     const LayoutIcon *li = s >= 2 && s <= 4 ? find_layout_icon(w, h, lin, row) : NULL;
-    if (li && layout_draw(li, w, h, lin, row, s, out, w * s)) {
-        static int nlog;
-        if (nlog++ < 16) LOG("[glyphs] layout icon %04X (%ux%u) drawn %ux: %s icons\n", li->code, w, h, s, k_kind_names[resolve_kind()]);
-        return true;
+    if (li) {
+        bool uses_face = layout_code_uses_face(li->code);
+        uint32_t gen = uses_face ? glyphs_generation() : glyphs_font_generation();
+        if (layout_cached(gen, li->code, w, h, s, out, w * s)) return true;
+        int face[2][4], lswap = -1;
+        if (uses_face) memcpy(face, g_face, sizeof face), lswap = g_letter_swap;
+        else fill_menu_face(face);
+        if (layout_draw(li, w, h, lin, row, s, out, w * s, face, lswap, uses_face)) {
+            layout_cache_add(gen, li->code, w, h, s, out, w * s);
+            static int nlog;
+            if (nlog++ < 16) LOG("[glyphs] layout icon %04X (%ux%u) drawn %ux: %s icons\n", li->code, w, h, s, k_kind_names[resolve_kind()]);
+            return true;
+        }
     }
     uint8_t *plain = malloc((uint64_t)w * h);  // (the game's own, or something else there now: enlarged)
     if (plain) for (uint32_t y = 0; y < h; y++) memcpy(plain + (uint64_t)y * w, lin + (uint64_t)y * row, w);
@@ -1478,7 +1557,14 @@ bool glyphs_apply_layout(uint32_t format, uint32_t w, uint32_t h, uint8_t *lin, 
     if (format != FMT_R8) return false;
     const LayoutIcon *li = find_layout_icon(w, h, lin, row);
     if (!li) return false;
-    bool drawn = layout_draw(li, w, h, lin, row, 1, lin, row);
+    bool uses_face = layout_code_uses_face(li->code);
+    uint32_t gen = uses_face ? glyphs_generation() : glyphs_font_generation();
+    if (layout_cached(gen, li->code, w, h, 1, lin, row)) return true;
+    int face[2][4], lswap = -1;
+    if (uses_face) memcpy(face, g_face, sizeof face), lswap = g_letter_swap;
+    else fill_menu_face(face);
+    bool drawn = layout_draw(li, w, h, lin, row, 1, lin, row, face, lswap, uses_face);
+    if (drawn) layout_cache_add(gen, li->code, w, h, 1, lin, row);
     static int nlog;
     if (nlog++ < 16) LOG("[glyphs] layout icon %04X (%ux%u): %s icons%s\n", li->code, w, h, k_kind_names[resolve_kind()], drawn ? "" : ", kept");
     return true;
