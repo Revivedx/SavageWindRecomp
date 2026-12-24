@@ -11346,7 +11346,7 @@ static int cam_best(uint32_t w, uint32_t h);
 static TexBackend *cam_depth(uint32_t w, uint32_t h);
 static bool scene_camera_and_depth(uint32_t w, uint32_t h, TexBackend **out_db, float inv_proj[16], float *out_near,
                                    float *out_far);
-static bool scene_camera_world(uint32_t w, uint32_t h, TexBackend **out_db, float inv_vp[16], float cam_pos[3]);
+static bool scene_camera_world(uint32_t w, uint32_t h, TexBackend **out_db, float inv_vp[16], float cam_pos[3], float out_vp[16]);
 
 static _Atomic int xess_failed;  // (xess_run: XeSS is not used again this run)
 
@@ -11437,8 +11437,8 @@ static void scene_post(Prog *pr, CmdRec *r) {
         float ao_inv_proj[16], ao_near = 0, ao_far = 0;
         bool ao_ok = ao && scene_camera_and_depth(b->width, b->height, &ao_db, ao_inv_proj, &ao_near, &ao_far);
         TexBackend *fog_db = NULL;
-        float fog_inv_vp[16], fog_cam[3];
-        bool fog_ok = fog && fog_light_now() && scene_camera_world(b->width, b->height, &fog_db, fog_inv_vp, fog_cam);
+        float fog_inv_vp[16], fog_vp[16], fog_cam[3];
+        bool fog_ok = fog && fog_light_now() && scene_camera_world(b->width, b->height, &fog_db, fog_inv_vp, fog_cam, fog_vp);
         TexBackend *lines = outlines_on() ? cam_depth(b->width, b->height) : NULL;  // (the depth image with the things' bits)
         FilterDepth fd = {.mirrored = mirror};
         if (filter == FILTER_GLASSES) {  // (no world camera - the title, a menu -: flat)
@@ -11485,8 +11485,25 @@ static void scene_post(Prog *pr, CmdRec *r) {
             fpc[19] = fog_light.sun[0], fpc[27] = fog_light.sun[1], fpc[31] = fog_light.sun[2];
             VkHdrParams white;
             vk_hdr_params(&white);
-            fpc[20] = white.v[0]; fpc[21] = g_settings.tone_mapper ? 1.0f : 0.0f;
-            fpc[22] = fg_ysign(); fpc[23] = nvn_depth_mode() == 0 ? 1.0f : 0.0f;
+            float ysign = fg_ysign();
+            float sx = fog_cam[0] + fog_light.dir[0] * 1000.0f;
+            float sy = fog_cam[1] + fog_light.dir[1] * 1000.0f;
+            float sz = fog_cam[2] + fog_light.dir[2] * 1000.0f;
+            float cw = fog_vp[12] * sx + fog_vp[13] * sy + fog_vp[14] * sz + fog_vp[15];
+            bool sun_ok = cw > 0.01f;
+            float sun_uv_x = 0.5f, sun_uv_y = 0.5f;
+            if (sun_ok) {
+                float cx = (fog_vp[0] * sx + fog_vp[1] * sy + fog_vp[2] * sz + fog_vp[3]) / cw;
+                float cy = (fog_vp[4] * sx + fog_vp[5] * sy + fog_vp[6] * sz + fog_vp[7]) / cw;
+                sun_uv_x = cx * 0.5f + 0.5f;
+                sun_uv_y = (cy * ysign) * 0.5f + 0.5f;
+                if (sun_uv_x < -0.75f || sun_uv_x > 1.75f || sun_uv_y < -0.75f || sun_uv_y > 1.75f) sun_ok = false;
+            }
+            int flags = (nvn_depth_mode() == 0 ? 1 : 0) | (g_settings.tone_mapper ? 2 : 0) | (ysign < 0.0f ? 4 : 0) | (sun_ok ? 8 : 0);
+            fpc[20] = white.v[0];
+            fpc[21] = sun_uv_x;
+            fpc[22] = sun_uv_y;
+            fpc[23] = (float)flags;
             memcpy(fpc + 24, fog_light.dir, 12);
             memcpy(fpc + 28, fog_light.air, 12);
             gp_mark(cb, "volumetric fog");
@@ -11929,7 +11946,7 @@ static bool scene_camera_and_depth(uint32_t w, uint32_t h, TexBackend **out_db, 
     return true;
 }
 
-static bool scene_camera_world(uint32_t w, uint32_t h, TexBackend **out_db, float inv_vp[16], float cam_pos[3]) {
+static bool scene_camera_world(uint32_t w, uint32_t h, TexBackend **out_db, float inv_vp[16], float cam_pos[3], float out_vp[16]) {
     int best = cam_best(w, h);
     if (best < 0) return false;
     TexBackend *db = vk_tex(fg.cand[best].depth, true);
@@ -11940,6 +11957,7 @@ static bool scene_camera_world(uint32_t w, uint32_t h, TexBackend **out_db, floa
     if (!invert4(vp, inv)) return false;
     for (int r = 0; r < 4; r++)
         for (int c = 0; c < 4; c++) inv_vp[c * 4 + r] = (float)inv[r * 4 + c];
+    if (out_vp) for (int i = 0; i < 16; i++) out_vp[i] = (float)vp[i];
     cam_pos[0] = m[47]; cam_pos[1] = m[51]; cam_pos[2] = m[55];
     *out_db = db;
     return true;
