@@ -1039,6 +1039,7 @@ static void draw_vram_bar(void) {
 }
 
 static bool g_page_in_game;  // (page_body) the page is drawn in game (the F1 menu), not on the start screen
+static bool g_page_game_running;  // (menu_page_draw) Configuration is open beside a running game
 
 // Ray tracing's cost, in orange under the rows that turn it on (the start screen): it only showed at a later start,
 // when nobody linked it to the slower frame rate any more (#1363)
@@ -1414,6 +1415,15 @@ static void tab_display(void) {
                              "Only with an upscaler: choose one above first.");
         } else if (opt_choice_avail("Upscaler mode", &mi, &mshown, mn, mavail, nm, mdef, md.c_str()))
             g_settings.upscale_quality = k_upscale_mode_order[mi], render_scale_fit();  // (Native, DLAA: 100%)
+        if (!g_page_in_game) {
+            static const char *const presets[DLSS_PRESET_OPT_COUNT] = {"Auto", "CNN (E)", "Transformer (K)"};
+            bool disabled = g_page_game_running || g_settings.upscaler != UPSCALE_DLSS;
+            const char *desc = g_page_game_running
+                ? "Close the game to change the DLSS model. It is read once when the game starts."
+                : "Auto picks CNN (E) on RTX 20/30 and Transformer (K) on RTX 40+. Transformer costs more on RTX 20/30 cards (e.g. 5.1 ms vs 2.0 ms in 4K Quality on RTX 3060).";
+            if (disabled) opt_disable_next();
+            opt_choice("DLSS preset", &g_settings.dlss_preset, presets, DLSS_PRESET_OPT_COUNT, DLSS_PRESET_OPT_AUTO, desc);
+        }
         opt_indent(-1);
     }
 #ifdef SW_METAL
@@ -4009,11 +4019,13 @@ static void page_frame(int id, float scale, bool in_game, bool enter, void (*bef
 
 // The start screen draws a settings page (launcher.mm: its sidebar is its own): in its fonts
 void menu_page_draw(int id, float scale, ImFont *font, ImFont *font_big, ImFont *font_semi, bool enter,
-                    void (*before)(int id, float scale)) {
+                    bool game_running, void (*before)(int id, float scale)) {
     ImFont *f0 = g_font, *f1 = g_font_big, *m0 = g_menu_font, *m1 = g_menu_font_big, *m2 = g_menu_font_semi;
     g_font = g_menu_font = font, g_font_big = g_menu_font_big = font_big, g_menu_font_semi = font_semi;
     g_tab = id;
+    g_page_game_running = game_running;
     page_frame(id, scale, false, enter, before);
+    g_page_game_running = false;
     g_font = f0, g_font_big = f1, g_menu_font = m0, g_menu_font_big = m1, g_menu_font_semi = m2;
 }
 

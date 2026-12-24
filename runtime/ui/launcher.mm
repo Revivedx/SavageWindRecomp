@@ -2184,7 +2184,7 @@ static int g_refocus = MAIN;  // (unused since the sidebar: kept for the older p
 static bool g_menu_small;  // sub pages: buttons in the small font
 int menu_settings_pages(UiNavPage *out, int max);                                                    // menu.mm
 int menu_page_goto_take(void);  // menu.mm: the page a result of the Search page opens, or -999
-void menu_page_draw(int id, float scale, ImFont *font, ImFont *font_big, ImFont *font_semi, bool enter,  // menu.mm
+void menu_page_draw(int id, float scale, ImFont *font, ImFont *font_big, ImFont *font_semi, bool enter, bool game_running,  // menu.mm
                     void (*before)(int id, float scale));
 void menu_tabs_focus(bool first_tab);
 
@@ -4020,7 +4020,13 @@ extern "C" void launcher_run(const char *root, int mode) {
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else if (nav >= 0) {
                 g_bc_ready = status.empty(), g_bc_busy = busy;
-                menu_page_draw(nav, sc, g_ui.body, g_ui.bold, g_ui.semibold, enter, page_before);
+                static bool running_cached = false;
+                static Uint64 running_at = 0;
+                if (nav == 0) {
+                    Uint64 now = SDL_GetTicks();
+                    if (!running_at || now - running_at >= 1000) running_cached = game_running(), running_at = now;
+                }
+                menu_page_draw(nav, sc, g_ui.body, g_ui.bold, g_ui.semibold, enter, nav == 0 && running_cached, page_before);
                 if (int p = menu_page_goto_take(); p != -999) nav = p;
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else {

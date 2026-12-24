@@ -27,6 +27,7 @@
 #include <string.h>
 
 #include "../../paths.h"
+#include "../../settings.h"
 
 #if defined(_WIN32) || (defined(__linux__) && defined(__x86_64__))
 
@@ -695,9 +696,15 @@ static void p_dlss_preset(NgxParam *p) {
     static int preset = -2;
     if (preset == -2) {
         const char *e = getenv("SAVAGEWIND_DLSS_PRESET");
-        preset = e ? atoi(e) : dlss_older_rtx(g_vk.props.deviceName) ? DLSS_PRESET_E : DLSS_PRESET_K;
+        if (e) preset = atoi(e);
+        else if (g_settings.dlss_preset == DLSS_PRESET_OPT_E) preset = DLSS_PRESET_E;
+        else if (g_settings.dlss_preset == DLSS_PRESET_OPT_K) preset = DLSS_PRESET_K;
+        else preset = dlss_older_rtx(g_vk.props.deviceName) ? DLSS_PRESET_E : DLSS_PRESET_K;
         LOG("[dlss] model: preset %d (%s)\n", preset,
-            e ? "SAVAGEWIND_DLSS_PRESET" : preset == DLSS_PRESET_E ? "CNN: an RTX 20 / 30 card" : "transformer");
+            e ? "SAVAGEWIND_DLSS_PRESET"
+              : g_settings.dlss_preset == DLSS_PRESET_OPT_E ? "CNN (E)"
+              : g_settings.dlss_preset == DLSS_PRESET_OPT_K ? "Transformer (K)"
+              : preset == DLSS_PRESET_E ? "CNN: an RTX 20 / 30 card" : "transformer");
     }
     if (preset <= DLSS_PRESET_DEFAULT) return;
     static const char *const hints[] = {"DLSS.Hint.Render.Preset.DLAA", "DLSS.Hint.Render.Preset.Quality",

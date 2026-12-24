@@ -60,6 +60,7 @@ Settings g_settings = {
     .item_multiplier = 1,
     .upscaler = UPSCALE_DEFAULT,  // (Off: the window's resolution; MetalFX on macOS)
     .upscale_quality = UPQ_QUALITY,
+    .dlss_preset = DLSS_PRESET_OPT_AUTO,
     .game_fxaa = true,
     .anisotropy = 1,  // (2x: the Original graphics preset)
     .render_scale = RSCALE_100,
@@ -537,6 +538,11 @@ void settings_load(void) {
         else if (!strcmp(key, "upscaler_quality")) {
             for (int i = 0; i < UPQ_COUNT; i++)
                 if (!strcmp(val, k_quality[i])) g_settings.upscale_quality = i;
+        }
+        else if (!strcmp(key, "dlss_preset")) {
+            g_settings.dlss_preset = !strcmp(val, "e") ? DLSS_PRESET_OPT_E
+                                   : !strcmp(val, "k") ? DLSS_PRESET_OPT_K
+                                                       : DLSS_PRESET_OPT_AUTO;
         }
         else if (!strcmp(key, "window_size")) {  // (WxH in pixels, or default)
             int w = 0, h = 0;
@@ -1226,6 +1232,9 @@ bool settings_save_to(const char *path) {
     int u = g_settings.upscaler, uq = g_settings.upscale_quality;
     fprintf(f, "upscaler = %s\n", u >= 0 && u < UPSCALE_COUNT ? ups[u] : "off");
     fprintf(f, "upscaler_quality = %s\n", k_quality[uq >= 0 && uq < UPQ_COUNT ? uq : UPQ_QUALITY]);
+    static const char *const k_dlss_preset[DLSS_PRESET_OPT_COUNT] = {"auto", "e", "k"};
+    int dp = g_settings.dlss_preset;
+    fprintf(f, "dlss_preset = %s\n", k_dlss_preset[dp >= 0 && dp < DLSS_PRESET_OPT_COUNT ? dp : DLSS_PRESET_OPT_AUTO]);
     {
         static const int rs[RSCALE_COUNT] = {50, 75, 100, 125, 150, 200};
         int r = g_settings.render_scale;

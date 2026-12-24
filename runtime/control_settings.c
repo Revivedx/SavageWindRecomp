@@ -28,6 +28,7 @@ static const Setting settings[] = {
     B(fullscreen), I(window_w, 0, 16384, NULL), I(window_h, 0, 16384, NULL),
     I(upscaler, 0, UPSCALE_COUNT - 1, "off|metalfx|fsr1|fsr3|dlss|fsr4|xess"),
     I(upscale_quality, 0, UPQ_COUNT - 1, "ultra_quality|quality|balanced|performance|ultra_performance|native|dynamic"),
+    I(dlss_preset, 0, DLSS_PRESET_OPT_COUNT - 1, "auto|e|k"),
     I(antialias, 0, AA_TAA, "off|smaa|taa"), B(game_fxaa), B(wet_fix), B(rt), B(rt_shadows), B(rt_reflections), B(rt_offscreen), I(rt_samples, 0, 3, NULL), I(rt_distance, 0, 2, "near|medium|far"), B(rt_opaque), B(rt_indirect), B(rt_local), B(rt_ao), I(rt_resolution, 0, 1, "half|full"),
     I(stars, 0, STARS_COUNT - 1, "original|bright|brighter|brightest"),
     I(render_scale, 0, RSCALE_COUNT - 1, "50|75|100|125|150|200"),
@@ -281,6 +282,9 @@ static void cmd_set(int argc, char **argv, ControlReply *r) {
     }
     if (is(s, "upscale_quality") && !upscale_modes_available()) {
         control_fail(r, "Quality modes unavailable"); return;
+    }
+    if (is(s, "dlss_preset")) {
+        control_fail(r, "dlss_preset can only be changed in Savage Wind Configuration with the game closed"); return;
     }
 #ifdef SW_METAL
     if (is(s, "antialias") && v == AA_TAA) {

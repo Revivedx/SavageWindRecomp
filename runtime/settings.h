@@ -28,6 +28,7 @@ enum { UPSCALE_OFF = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /* AMD
 // while Video > Advanced > Dynamic resolution is on (one setting, two shapes - see nvn/output_scale.c).
 enum { UPQ_ULTRA = 0, UPQ_QUALITY = 1, UPQ_BALANCED = 2, UPQ_PERFORMANCE = 3, UPQ_ULTRA_PERFORMANCE = 4,
        UPQ_NATIVE = 5, UPQ_DYNAMIC = 6, UPQ_COUNT };
+enum { DLSS_PRESET_OPT_AUTO = 0, DLSS_PRESET_OPT_E = 1, DLSS_PRESET_OPT_K = 2, DLSS_PRESET_OPT_COUNT };
 // TAA (Vulkan): the game's own motion vectors (vulkan/mvec.c) and a jittered camera (output_scale.c rt_jitter_on)
 // blend each frame with the ones before it (vulkan/exec.c mvec_taa)
 enum { AA_OFF = 0, AA_SMAA = 1, AA_TAA = 2 };
@@ -127,6 +128,7 @@ typedef struct {
     bool config_max;
     int upscaler;        // UPSCALE_*: Off (render at the window's size), or render smaller and scale up
     int upscale_quality; // UPQ_*: the upscaler's mode (how much smaller it renders)
+    int dlss_preset;     // DLSS_PRESET_OPT_*: Auto (E on RTX 20/30, K on RTX 40+), CNN (E), Transformer (K)
     int antialias;       // AA_*: anti-aliasing of the game image before it is scaled to the window
     bool game_fxaa;      // the game's own FXAA, in its scene -> final image composite (vulkan/exec.c fxaa_patch)
     bool wet_fix;        // Video > Wet grass fix: tames the white glare of rain in sunshine (maxwell/translate.c maxwell_wet_lighting)
