@@ -527,8 +527,13 @@ uint64_t ui_layout_begin(Cpu *c) {
     // (BoxCursorTV over the map: the corners of the box around a choice, such as a pin's Delete. Drawn after the map's
     // frame, the ones low on the screen went to a taller window's bottom edge as parts of it, away from their box.)
     if (!kind && framepace_map_ui() && screen_is_named(screen, "BoxCursorTV")) kind = UI_LAYOUT_DIALOGUE;
+    // (MainDungeon_00: a shrine's trial and name, after the monk's first words. The name sits on the border of the top and
+    // middle zones and grows as it shows: at 1280x800 its glow went to the window's top edge and its text dropped back 40
+    // pixels under it. Its panes share one anchor, the top's middle, with no layout kind: as HUD, Dynamic HUD and HUD size
+    // Off would hide the monk's words, an event's.)
+    bool dungeon_name = !kind && screen_is_named(screen, "MainDungeon_00");
     if (!kind && screen && ui_whole_screen(slots, count, screen)) kind = UI_LAYOUT_DIALOGUE;
-    if (!kind || !ui_range(screen, 0x103)) return 0;
+    if ((!kind && !dungeon_name) || !ui_range(screen, 0x103)) return 0;
     const uint8_t *state = (const uint8_t *)(uintptr_t)screen;
     // The native draw returns here before the render context is required to be initialized.
     if (!state[0x100] || state[0x102] || !state[0xfe] || state[0xff] == 2) return 0;
@@ -538,7 +543,7 @@ uint64_t ui_layout_begin(Cpu *c) {
         return 0;
     }
     uint64_t context = c->x[1];
-    if (!kind || !ui_range(context, 0x28)) return 0;
+    if (!ui_range(context, 0x28)) return 0;
     uint64_t commands = *(uint64_t *)(uintptr_t)(context + 0x20);
     if (!ui_range(commands, 0xc0)) return 0;
     // Layout/pane draw receives nn::gfx's wrapper at +8; its NVN object is the pointer at wrapper+0xb0.
@@ -552,6 +557,7 @@ uint64_t ui_layout_begin(Cpu *c) {
         scope |= HUD_MARKERS | (g_settings.wide_view ? HUD_WORLD_3D : 0);
     if (scope & HUD_MARKERS && screen == slots[0x3]) scope |= HUD_BUBBLES;
     if (horse_row) scope = hud_group_kind(UI_LAYOUT_HUD, 0, -1);
+    if (dungeon_name) scope = hud_group_kind(UI_LAYOUT_NONE, 0, 1);
     // (Mirrored world: MainScreen3D_00's markers, the full world map's, HUD_MAP, and the minimap's, HUD_MINIMAP; the
     // screen's layout at +0x30, its root pane at +0x18; ui_mirror_marker)
     bool world_3d = kind == UI_LAYOUT_HUD && screen_is_named(screen, "MainScreen3D_00");
