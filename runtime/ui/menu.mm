@@ -1757,6 +1757,8 @@ static void tab_display(void) {
     opt_toggle("Finer ambient occlusion", &g_settings.finer_ao, false,
                "Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows "
                "in corners, under grass and around objects.");
+    opt_toggle("Half-res finer ambient occlusion", &g_settings.finer_ao_halfres, false,
+               "Runs finer ambient occlusion (GTAO) at half resolution with a depth-aware upsample for better performance.");
     {   // Sun contact shadows (vulkan/contact.c): percent strength; the ini takes any value, the row the nearest of three
         static const char *const names[3] = {"Off", "50%", "100%"};
         int cur = g_settings.contact_shadows <= 0 ? 0 : g_settings.contact_shadows < 75 ? 1 : 2;

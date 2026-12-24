@@ -11459,7 +11459,10 @@ static void scene_post(Prog *pr, CmdRec *r) {
         uint32_t w = b->width, h = b->height;
         TexBackend *out = taa, *in = b;
         if (ao_ok) {
-            TexBackend *ao_raw = post_image(36, w, h, VK_FORMAT_R8_UNORM);
+            bool gtao_half = g_settings.finer_ao_halfres;
+            uint32_t aw = gtao_half ? (w + 1) / 2 : w;
+            uint32_t ah = gtao_half ? (h + 1) / 2 : h;
+            TexBackend *ao_raw = post_image(36, aw, ah, VK_FORMAT_R8_UNORM);
             TexBackend *ao_out = post_image(37, w, h, b->format);
             VkImageView dv = vk_image_view(ao_db, VK_IMAGE_VIEW_TYPE_2D, ao_db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
             float gpc_ao[24];
@@ -11468,10 +11471,10 @@ static void scene_post(Prog *pr, CmdRec *r) {
             gpc_ao[18] = fg_ysign(); gpc_ao[19] = nvn_depth_mode() == 0 ? 1.0f : 0.0f;
             gpc_ao[20] = ao_near; gpc_ao[21] = ao_far; gpc_ao[22] = 0.85f; gpc_ao[23] = 0.85f;
             gp_mark(cb, "GTAO");
-            post_pass_pc(cb, "gtao.frag", &dv, 1, ao_raw, gpc_ao, sizeof gpc_ao, false);
+            post_pass_pc(cb, gtao_half ? "gtao_half.frag" : "gtao.frag", &dv, 1, ao_raw, gpc_ao, sizeof gpc_ao, false);
             VkImageView ai[3] = {src, post_view(ao_raw), dv};
-            float apc[8] = {(float)w, (float)h, 0, 0, 0.85f, 120.0f, 0, 0};
-            post_pass_pc(cb, "gtao_apply.frag", ai, 3, ao_out, apc, sizeof apc, false);
+            float apc[8] = {(float)w, (float)h, (float)aw, (float)ah, 0.85f, 120.0f, 0, 0};
+            post_pass_pc(cb, gtao_half ? "gtao_apply_half.frag" : "gtao_apply.frag", ai, 3, ao_out, apc, sizeof apc, false);
             src = post_view(ao_out);
             out = in = ao_out;
         }

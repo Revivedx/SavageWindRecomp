@@ -299,6 +299,7 @@ typedef struct {
     bool depth_of_field;    // the distance blur over far pixels (off: its draw is skipped: vulkan/exec.c)
     bool ambient_occlusion; // quarter-res HBAO contact shadows (off: AO + blur cleared to 1.0: vulkan/exec.c)
     bool finer_ao;          // screen-space horizon-based AO (GTAO) over scene depth (vulkan/exec.c, off by default)
+    bool finer_ao_halfres;  // run GTAO at half resolution with depth-aware upsample (vulkan/exec.c, off by default)
     bool debanding;         // 3D-scene spatial debanding + subtle dither (vulkan/exec.c, off by default)
     int contact_shadows;    // sun contact shadows after the lighting, percent strength 0-100 (0: off; vulkan/contact.c)
     bool local_lights;      // the light of lamps, torches and fires on their surroundings (off: skipped: vulkan/exec.c)

@@ -1890,6 +1890,8 @@ T("NVIDIA's low latency mode: the game waits at the start of each frame instead 
 T("Your graphics card or driver doesn't offer NVIDIA Reflex.", "Ekran kartınız veya sürücünüz NVIDIA Reflex sunmuyor.")
 T("Finer ambient occlusion", "Daha ince ortam perdelemesi")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "Köşelerde, çimlerin altında ve nesnelerin çevresinde keskin temas gölgeleri için sahne derinliğinden ekran uzayı ufuk tabanlı ortam perdelemesi (GTAO) ekler.")
+T("Half-res finer ambient occlusion", "Daha ince ortam perdelemesi (yarım çözünürlük)")
+T("Runs finer ambient occlusion (GTAO) at half resolution with a depth-aware upsample for better performance.", "Daha iyi performans için daha ince ortam perdelemesini (GTAO) derinlik duyarlı yükseltme ile yarım çözünürlükte çalıştırır.")
 T("Sun contact shadows", "Güneş temas gölgeleri")
 T("Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.", "Nesnelerin temas ettiği yerlerde küçük güneş gölgeleri: Link'in, eşyaların ve taşların altında. Kapalı: yalnızca oyunun kendi gölgeleri.")
 T("SheikaTunes", "")

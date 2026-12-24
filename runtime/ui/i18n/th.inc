@@ -1897,6 +1897,8 @@ T("Clear keyboard bindings", "ล้างปุ่มคีย์บอร์�
 T("Keyboard bindings cleared.", "ล้างปุ่มคีย์บอร์ดทั้งหมดแล้ว")
 T("Finer ambient occlusion", "การบดบังแสงโดยรอบแบบละเอียด")
 T("Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.", "เพิ่ม Ambient Occlusion ตามเส้นขอบฟ้าในพื้นที่หน้าจอ (GTAO) จากความลึกของฉาก เพื่อให้เกิดเงาสัมผัสที่คมชัดตามมุม ใต้หญ้า และรอบวัตถุ")
+T("Half-res finer ambient occlusion", "การบดบังแสงโดยรอบแบบละเอียด (ความละเอียดครึ่งหนึ่ง)")
+T("Runs finer ambient occlusion (GTAO) at half resolution with a depth-aware upsample for better performance.", "ทำงาน GTAO ที่ความละเอียดครึ่งหนึ่งพร้อมการขยายภาพตามความลึกเพื่อประสิทธิภาพที่ดีขึ้น")
 T("SheikaTunes", "")
 T("Hyrule FM", "")
 T("YouTube Music", "")
