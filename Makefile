@@ -272,7 +272,9 @@ endif
 NIGHTLY_FLAGS := $(if $(NIGHTLY),-DSW_NIGHTLY='"$(NIGHTLY)"')
 $(shell mkdir -p $(B) && [ -f $(B)/nightly_id ] && [ "$$(cat $(B)/nightly_id)" = '$(NIGHTLY)' ] || echo '$(NIGHTLY)' > $(B)/nightly_id)
 
-RT_OBJ   := $(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC))
+RT_OBJ   := $(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC)) $(B)/rt/arabic.o
+$(B)/rt/arabic.o: runtime/arabic_tables.inc
+$(B)/rt/arabic.o: CXXFLAGS += -DSW_RUNTIME -fno-strict-aliasing
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -DSW_RUNTIME -Iruntime -Iruntime/nvn -isystem third_party -isystem third_party/stb $(DEPINC) $(OSFLAGS)
 CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn -isystem third_party -Ithird_party/stb $(DEPINC)
 
@@ -916,6 +918,20 @@ test-mods: $(B)/test_mods
 	$(B)/test_mods
 
 .PHONY: test-mods
+
+$(B)/test_arabic: tests/test_arabic.cpp runtime/arabic.cpp runtime/arabic.h runtime/arabic_tables.inc $(RT_HDRS)
+	@mkdir -p $(B)
+	$(CXX) -O2 -std=c++17 -DSW_RUNTIME -fno-strict-aliasing -Iruntime -o $@ $<
+
+$(B)/test_arabic_language: tests/test_arabic_language.c runtime/language.c $(RT_HDRS)
+	@mkdir -p $(B)
+	$(CC) -O1 $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $<
+
+test-arabic: $(B)/test_arabic $(B)/test_arabic_language
+	$(B)/test_arabic
+	$(B)/test_arabic_language
+
+.PHONY: test-arabic
 
 # Pinyin for the search fields (runtime/pinyin.c): the readings of a few ordinary Chinese names, and what a search
 # typed on a controller's ASCII on-screen keyboard finds with them

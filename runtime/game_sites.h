@@ -169,7 +169,8 @@
     X(replace_target_gate) \
     X(replace_toast_start) \
     X(replace_toast_vtable) \
-    X(replace_weapon_modifier)
+    X(replace_weapon_modifier) \
+    X(arabic_reader)
 
 typedef struct {
 #define GAME_SITE_FIELD(n) uint64_t n;

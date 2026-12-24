@@ -61,7 +61,18 @@ PAD_QUERY = ('a9be7bfd a9014ff4 910003fd 7100a43f 90000008/9f00001f 91000108/ffc
              '7200001f 1a941114')
 OPT_TWO_SITES = ('opt_two_redraw', 'opt_two_select', 'opt_two_state', 'opt_two_decide', 'opt_two_after', 'opt_two_row_state', 'opt_two_update_control', 'opt_two_initial_control', 'opt_two_left', 'opt_two_right', 'opt_two_text', 'opt_two_help', 'opt_two_pane_calc')
 
+# Both Print wrappers are identical to their byte-string counterparts. Anchor at the UTF-16 PrintImpl
+# signature (+0x58) and require both calls to reach its entry (patches.py).
+ARABIC_PRINT = 'f9001be5 aa0003f3 2d2903a9 94000000/fc000000 1e204008 2d6903a1 2d418e62 8b36c708'
+
 SITES = [
+    Site('arabic_reader', 'code', 'f9400009 78402528 f9000009 2a0803e0 d65f03c0', 0),
+    Site('arabic_print', 'code', ARABIC_PRINT, -70),
+    Site('arabic_lines', 'code', ARABIC_PRINT, -36),
+    Site('arabic_glyph', 'code', 'bd401a61 1e202820 bd001a60 94000451 52800028 bd001a6c b900c7f9', 3),
+    Site('arabic_begin', 'code', 'f940aa68 910023e0 f9001fe8 94000000/fc000000 f940b268 b4000008/ff00001f f940ba61', 3),
+    Site('arabic_end', 'code', '910023e0 94000000/fc000000 910023e0 97ffb9ab 910023e0 94000000/fc000000 39c47268', 3),
+    Site('arabic_layouter', 'code', 'f90007f7 f90002c8 f9403a68 f900b2c8 f9403e68 f900b6c8 b4000018/ff00001f', 3),
 
     # Inventory's armor popup: the two equip/remove builders share the three-row button layout.
     Site('equip_set_open', 'code', 'f95b2663 f9427108 d63f0100 aa1303e0 a9414ff4 a8c27bfd 17fffc86', 2),
@@ -906,8 +917,11 @@ SITES = [
 # Without them the mouse turns the camera through the right stick, as before (runtime/hle/input.c); without the
 # second group it turns it without the game's camera inversion options. Without the pause System page's sites it
 # has no Achievements button (Achievements are still in Options).
+ARABIC_SITES = ('arabic_reader', 'arabic_print', 'arabic_lines', 'arabic_glyph',
+                'arabic_begin', 'arabic_end', 'arabic_layouter')
 OPTIONAL_GROUPS = [
     ('sensor_plus_get', 'sensor_compendium_get'),
+    ARABIC_SITES,
     ('equip_set_open', 'equip_set_layout_equip', 'equip_set_layout_remove', 'equip_set_text_equip',
      'equip_set_text_remove', 'equip_set_choose', 'equip_set_answer', 'pouch_equip_armor', 'armor_series',
      'inventory_equip_preview', 'inventory_preview_owner'),
@@ -1035,6 +1049,13 @@ OPTIONAL = {n for g in OPTIONAL_GROUPS for n in g}
 
 KNOWN = {
     '1.9.0': {
+        'arabic_reader': 0x700001a064,
+        'arabic_print': 0x700001ddf0,
+        'arabic_lines': 0x700001de78,
+        'arabic_glyph': 0x700001e3f0,
+        'arabic_begin': 0x7000031110,
+        'arabic_end': 0x70000311b0,
+        'arabic_layouter': 0x700002f29c,
         'cjk_font_size': 0x7000017d40,
         'cjk_font_bin': 0x7000017d78,
         'cjk_font_quad': 0x7000017f78,
@@ -1686,6 +1707,9 @@ def resolve(main, known=None, log=None):
             found, hits = main.locate(s)
         except SiteError as e:
             problems.append(f'{s.name}: {e}')
+            continue
+        # Only the 1.9.0 writer layout is verified. Never fall back to an address without a signature.
+        if s.name in ARABIC_SITES and (not known or s.name not in known or found is None):
             continue
         # This experiment changes native object routing. A stale KNOWN address
         # must never turn it on after a failed signature check.

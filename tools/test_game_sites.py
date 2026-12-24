@@ -248,6 +248,33 @@ def main():
         check(False, 'blss: a changed instruction accepted')
     except AssertionError:
         check(True, 'blss: a changed instruction refused')
+    # The UTF-16 wrappers and their byte-string counterparts look alike. Require a unique
+    # signature for every member, even on the known build, and reject a changed instruction.
+    known = gs.KNOWN['1.9.0']
+    words = dict(arabic_reader=0xf9400009, arabic_layouter=0xf900b2c8, arabic_print=0x94000030,
+                 arabic_lines=0x9400000e, arabic_glyph=0x94000451, arabic_begin=0x97ffb9d0, arabic_end=0x97ffb9ab)
+    check(set(words) == set(gs.ARABIC_SITES), 'all Arabic sites guarded')
+    for name, word in words.items():
+        g = SimpleNamespace(base=BASE, nso=SimpleNamespace(image=struct.pack('<I', word)),
+                            lift=lambda _: SimpleNamespace(target=BASE + 0x100))
+        code = patches.PATCHES[name](g, BASE)
+        check('arabic' in code, f'{name} routes through the Arabic option')
+        g.nso.image = struct.pack('<I', word ^ 1)
+        try:
+            patches.PATCHES[name](g, BASE)
+            check(False, f'{name} accepted a changed word')
+        except AssertionError:
+            check(True, f'{name} refused a changed word')
+    saved = gs.SITES
+    try:
+        gs.SITES = [site for site in saved if site.name in words]
+        mock = SimpleNamespace(locate=lambda site: (known[site.name], 1))
+        check(set(gs.resolve(mock, known)) == set(words), 'verified Arabic group')
+        check(not gs.resolve(mock), 'no inferred writer layout on unknown builds')
+        mock.locate = lambda site: (None, 2) if site.name == 'arabic_glyph' else (known[site.name], 1)
+        check(not gs.resolve(mock, known), 'ambiguous glyph site disables the entire Arabic group')
+    finally:
+        gs.SITES = saved
     # Two sites at one address: their SHARED patch, never one silently in place of the other (the UI layouts and the
     # quick replacement, 2026-11-27); any other pair stops the generator
     for v, known in gs.KNOWN.items():
