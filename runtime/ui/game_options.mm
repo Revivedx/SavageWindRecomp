@@ -1235,6 +1235,9 @@ void build_items(void) {
     v.push_back(toggle(P_VIDEO_ADV, "Finer ambient occlusion", "Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.",
                        [](const Item &) { return (int)g_settings.finer_ao; },
                        [](const Item &, int x) { g_settings.finer_ao = x; }, 0));
+    v.push_back(toggle(P_VIDEO_ADV, "Half-res finer ambient occlusion", "Runs finer ambient occlusion (GTAO) at half resolution with a depth-aware upsample for better performance.",
+                       [](const Item &) { return (int)g_settings.finer_ao_halfres; },
+                       [](const Item &, int x) { g_settings.finer_ao_halfres = x; }, 0));
     // sun contact shadows (vulkan/contact.c): percent strength; the ini takes any value, the row the nearest of three
     v.push_back(choice(P_VIDEO_ADV, "Sun contact shadows", "Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.",
                        [](const Item &) { return 3; },

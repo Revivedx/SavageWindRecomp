@@ -138,6 +138,7 @@ Settings g_settings = {
     .map_zoom_blur = true,
     .ambient_occlusion = true,
     .finer_ao = false,
+    .finer_ao_halfres = false,
     .debanding = false,
     .local_lights = true,
     .light_shafts = true,
@@ -977,6 +978,7 @@ void settings_load(void) {
         else if (!strcmp(key, "map_zoom_blur")) g_settings.map_zoom_blur = atoi(val) != 0;
         else if (!strcmp(key, "ambient_occlusion")) g_settings.ambient_occlusion = atoi(val) != 0;
         else if (!strcmp(key, "finer_ao")) g_settings.finer_ao = atoi(val) != 0;
+        else if (!strcmp(key, "finer_ao_halfres")) g_settings.finer_ao_halfres = atoi(val) != 0;
         else if (!strcmp(key, "debanding")) g_settings.debanding = atoi(val) != 0;
         else if (!strcmp(key, "contact_shadows")) {  // (percent; the menu offers 0, 50 and 100)
             int v = atoi(val);
@@ -1445,6 +1447,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "map_zoom_blur = %d\n", g_settings.map_zoom_blur ? 1 : 0);
     fprintf(f, "ambient_occlusion = %d\n", g_settings.ambient_occlusion ? 1 : 0);
     fprintf(f, "finer_ao = %d\n", g_settings.finer_ao ? 1 : 0);
+    fprintf(f, "finer_ao_halfres = %d\n", g_settings.finer_ao_halfres ? 1 : 0);
     fprintf(f, "debanding = %d\n", g_settings.debanding ? 1 : 0);
     fprintf(f, "contact_shadows = %d\n", g_settings.contact_shadows);
     fprintf(f, "local_lights = %d\nlight_shafts = %d\n", g_settings.local_lights ? 1 : 0, g_settings.light_shafts ? 1 : 0);
