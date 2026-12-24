@@ -17,7 +17,8 @@ typedef struct { Nup *n; bool borrowed; int files; int *item; } Served;  // (the
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static NupMountState state;
-static char mounted_root[1100], first_path[1100];
+static char mounted_root[1100], first_path[1100], missed_path[1100];
+static NupMountState missed;  // (nup_mount_fallback)
 
 static const char *served_path(void *self, int i) { Served *s = self; return nup_file_path(s->n, s->item[i]); }
 static uint64_t served_size(void *self, int i) { Served *s = self; return nup_file_size(s->n, s->item[i]); }
@@ -38,6 +39,39 @@ static void served_free(void *self) {
 
 static bool absolute(const char *p) {
     return p[0] == '/' || p[0] == '\\' || (p[0] && p[1] == ':');
+}
+
+// Which setup of the folders beside nup.txt this is: which there are, and when System/ in each was made (its last file put in).
+// A line of its own in nup.txt says it, as a comment: SWMM+ reads the file too.
+#define KEPT "# extracted copy "
+static void folder_stamp(const char *root, char out[17]) {
+    static const char *const top[] = {"romfs", "aoc1", "aoc2"};
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (int i = 0; i < 3; i++) {
+        char p[1200];
+        struct stat st;
+        snprintf(p, sizeof p, "%s/%s/System", root, top[i]);
+        uint64_t t = stat(p, &st) ? 0 : (uint64_t)st.st_mtime;
+        for (int k = 0; k < 8; k++) h = (h ^ (t >> 8 * k & 0xFF)) * 0x100000001B3ull;
+    }
+    snprintf(out, 17, "%016llx", (unsigned long long)h);
+}
+static bool folder_there(const char *root) {
+    char p[1200];
+    struct stat st;
+    snprintf(p, sizeof p, "%s/romfs", root);
+    return !stat(p, &st) && S_ISDIR(st.st_mode);
+}
+static bool folder_same(const char *root) {  // the one nup.txt was written beside
+    char p[1200], line[1400], stamp[17];
+    bool same = false;
+    folder_stamp(root, stamp);
+    snprintf(p, sizeof p, "%s/" NUP_RECORD, root);
+    FILE *f = fopen(p, "rb");
+    while (f && !same && fgets(line, sizeof line, f))
+        same = !strncmp(line, KEPT, sizeof KEPT - 1) && !strncmp(line + sizeof KEPT - 1, stamp, 16);
+    if (f) fclose(f);
+    return same;
 }
 
 // nup.txt's lines: "nup <size> <sha256> <path>"; the number of them, 0: there is no such file, -1: not readable as one
@@ -67,13 +101,18 @@ static int record_read(const char *root, Part *part) {
     return n ? n : -1;
 }
 
-bool nup_record_write(const char *root, const Nup *n) {
+bool nup_record_write(const char *root, const Nup *n, bool kept) {
     char p[1200], tmp[1200], real_root[1100];
     snprintf(p, sizeof p, "%s/" NUP_RECORD, root), snprintf(tmp, sizeof tmp, "%s/" NUP_RECORD ".new", root);
     FILE *f = fopen(tmp, "wb");
     if (!f) return false;
     fprintf(f, "# Savage Wind plays the game from this .nup file. To use another one, or to move it, choose it again in\n"
                "# Savage Wind Configuration.\n");
+    if (kept) {
+        char stamp[17];
+        folder_stamp(root, stamp);
+        fprintf(f, KEPT "%s\n", stamp);
+    }
     bool ok = true, have_root = rt_real_path(rt_data_root(), real_root, sizeof real_root);
     for (int k = 0; k < nup_parts(n); k++) {
         const char *path;
@@ -88,7 +127,7 @@ bool nup_record_write(const char *root, const Nup *n) {
         ok &= !strpbrk(name, "\r\n") && fprintf(f, "nup %llu %s %s\n", (unsigned long long)size, hex, name) > 0;
     }
     ok &= !fclose(f);
-    if (ok) remove(p), ok = !rename(tmp, p);
+    if (ok) ok = plat_file_flush(tmp), remove(p), ok = ok && !rename(tmp, p);
     if (!ok) remove(tmp);
     return ok;
 }
@@ -134,12 +173,10 @@ static bool serve(const char *root, Nup *n, bool all) {
     return gf_mount(root, abs_root, &pack);
 }
 
-static NupMountState mount_now(const char *root) {
+static NupMountState mount_record(const char *root) {
     Part part[PARTS];
-    char romfs[1200], found[700] = "";
+    char found[700] = "";
     struct stat st;
-    snprintf(romfs, sizeof romfs, "%s/romfs", root);
-    if (!stat(romfs, &st) && S_ISDIR(st.st_mode)) return NUP_MOUNT_NONE;
     int parts = record_read(root, part);
     if (!parts) return NUP_MOUNT_NONE;
     if (parts < 0) { fprintf(stderr, "[nup] %s/" NUP_RECORD " can't be read\n", root); return NUP_MOUNT_BAD; }
@@ -178,11 +215,30 @@ static NupMountState mount_now(const char *root) {
     return NUP_MOUNT_OK;
 }
 
+static NupMountState mount_now(const char *root) {
+    Part part[PARTS];
+    static bool said;
+    const bool there = folder_there(root);
+    if (there && !folder_same(root)) {  // (set up after the .nup, or with none)
+        if (!said && record_read(root, part)) fprintf(stderr, "[nup] %s has another extracted copy than the .nup of " NUP_RECORD ": playing from it\n", root), said = true;
+        return NUP_MOUNT_NONE;
+    }
+    NupMountState s = mount_record(root);
+    if (!there || s == NUP_MOUNT_OK || s == NUP_MOUNT_NONE) return s;
+    // The extracted copy the .nup was made from: the same game
+    if (!said) fprintf(stderr, "[nup] playing from the extracted copy in %s instead\n", root);
+    said = true;
+    missed = s;
+    snprintf(missed_path, sizeof missed_path, "%s", first_path);
+    first_path[0] = 0;
+    return NUP_MOUNT_NONE;
+}
+
 NupMountState nup_mount(const char *root) {
     pthread_mutex_lock(&lock);
     if (state != NUP_MOUNT_OK || strcmp(mounted_root, root)) {
         gf_mount(NULL, NULL, NULL);
-        first_path[0] = 0;
+        first_path[0] = 0, missed = NUP_MOUNT_NONE;
         snprintf(mounted_root, sizeof mounted_root, "%s", root);
         state = mount_now(root);
     }
@@ -202,6 +258,7 @@ bool nup_mount_check(const char *root, Nup *n) {
 void nup_unmount(void) {
     pthread_mutex_lock(&lock);
     gf_mount(NULL, NULL, NULL);
+    missed = NUP_MOUNT_NONE;
     state = NUP_MOUNT_NONE, mounted_root[0] = first_path[0] = 0;
     pthread_mutex_unlock(&lock);
 }
@@ -209,6 +266,14 @@ void nup_unmount(void) {
 NupMountState nup_mount_state(void) {
     pthread_mutex_lock(&lock);
     NupMountState s = state;
+    pthread_mutex_unlock(&lock);
+    return s;
+}
+
+NupMountState nup_mount_fallback(char *path, size_t cap) {
+    pthread_mutex_lock(&lock);
+    NupMountState s = missed;
+    if (cap) snprintf(path, cap, "%s", s == NUP_MOUNT_NONE ? "" : missed_path);
     pthread_mutex_unlock(&lock);
     return s;
 }

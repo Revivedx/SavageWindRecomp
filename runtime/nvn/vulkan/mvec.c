@@ -456,8 +456,9 @@ void mvec_sync(void) {
     if (threaded <= 0 || tq.done == tq.w) return;
     if ((tq.done = atomic_load_explicit(&q_done.cells, memory_order_acquire)) == tq.w) return;
     SW_ZONE("mvec sync");
-    while (atomic_load_explicit(&q_done.cells, memory_order_acquire) != tq.w) RELAX();
-    tq.done = tq.w;
+    uint32_t d;  // (what W has done, not tq.w again: T may have handed more on since, when the game's thread waits here)
+    while ((d = atomic_load_explicit(&q_done.cells, memory_order_acquire)) != tq.w) RELAX();
+    tq.done = d;
 }
 
 void mvec_guest_write(uint64_t lo, uint64_t hi) {
@@ -762,6 +763,9 @@ static void w_draw(const MvecDrawIn *d, uint32_t *pc) {
         uint32_t off = copy_in(d->cb[k].addr, d->cb[k].size, d->h.gen, true, rows, sl == 3, &ch);
         if (off == UINT32_MAX) goto full;
         r->hash = mix(r->hash, mix(d->cb[k].slot, ch));
+        // (too small for the fingerprint: a distant tree group's map cell. As the camera turned, one cell's trees matched
+        // another's by key2 and got a vector of thousands of units)
+        if (d->cb[k].size < 48 && d->cb[k].slot != 3) key2 = mix(key2, mix(d->cb[k].slot, ch));
         if (d->cb[k].slot == 3) {  // (camera block candidates: camera_finish)
             int i = 0;
             while (i < ncamc && camc[i].addr != d->cb[k].addr) i++;

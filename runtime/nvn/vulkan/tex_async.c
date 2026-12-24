@@ -37,7 +37,7 @@ typedef struct {
 } TexJob;
 static TexJob jobs[JOBS];
 static _Atomic uint32_t head, next, done;  // queued (render thread), taken, finished; they only grow
-static uint32_t drained;                   // (render thread) everything before it is finished
+static _Atomic uint32_t drained;           // everything before it is finished
 static int nthreads = -1;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
@@ -84,7 +84,7 @@ bool tex_async_deswizzle(const uint8_t *src, uint8_t *dst, uint32_t wb, uint32_t
     if (nthreads < 0) start();
     if (!nthreads || (uint64_t)wb * hb * d * bpb < MIN_BYTES) return false;
     uint32_t h = atomic_load_explicit(&head, memory_order_relaxed);
-    if (h - drained == JOBS) tex_async_drain();
+    if (h - drained >= JOBS) tex_async_drain();
     jobs[h & (JOBS - 1)] = (TexJob){src, dst, wb, hb, d, bpb, bh_log2, bd_log2};
     pthread_mutex_lock(&mu);  // (held: a worker can't miss it between its check and its wait)
     atomic_store(&head, h + 1);
@@ -93,13 +93,16 @@ bool tex_async_deswizzle(const uint8_t *src, uint8_t *dst, uint32_t wb, uint32_t
     return true;
 }
 
+// (Also called by the game's thread, for the copies back of a fence it waited for (exec.c readbacks_apply), while the
+// render thread may be queueing: head is read again each time. Against the head it had at first, a level queued and
+// finished meanwhile took done past it, and the wait never ended.)
 void tex_async_drain(void) {
     uint32_t h = atomic_load_explicit(&head, memory_order_relaxed);
     if (drained == h) return;
     SW_ZONE("texture rows wait");
     uint64_t t0 = plat_now_ns();
     while (run_one()) {}
-    while (atomic_load_explicit(&done, memory_order_acquire) != h) RELAX();
+    while (atomic_load_explicit(&done, memory_order_acquire) != (h = atomic_load(&head))) RELAX();
     drained = h;
     perfcount_add(PC_TEX_ROWS_NS, plat_now_ns() - t0);
 }

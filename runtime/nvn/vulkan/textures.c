@@ -225,8 +225,17 @@ static float rs_want(const TexBackend *b, int axis) {  // the scale a texture of
     // (square) bigger than the game's (High and up), or smaller (Potato); 0: the game's own
     return b->guest_w && g_shadow_size && g_shadow_size != b->guest_w ? (float)g_shadow_size / (float)b->guest_w : 1.0f;
 }
-static bool rs_stale(const TexBackend *b) {
-    return b->rs_group && (b->sx != rs_want(b, 0) || b->sy != rs_want(b, 1));
+// Accessibility > Outlines marks the things' pixels in the scene depth's stencil, and BOTW's scene depth has none (nvn
+// 0x33 / 0x34): while the option is on, single-layer 2D depth images are made with one (all of them, since the game
+// copies depth between them and a copy needs one format). Off: none, as the game has it. Read once a frame.
+static bool wants_stencil(const NvnTexture *t) {
+    static uint64_t at = ~0ull;
+    static bool on;
+    if (at != renderer_present_count()) at = renderer_present_count(), on = g_settings.outline_enemies || g_settings.outline_items;
+    return on && (t->format == 0x33 || t->format == 0x34) && t->samples <= 1 && t->target == 1;
+}
+static bool rs_stale(const NvnTexture *t, const TexBackend *b) {
+    return (b->rs_group && (b->sx != rs_want(b, 0) || b->sy != rs_want(b, 1))) || b->add_stencil != wants_stencil(t);
 }
 
 // Which scale a texture takes (RS_*): the game's screen-sized targets are 16:9 2D images or 2D arrays (BOTW renders
@@ -665,6 +674,8 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         }
     }
     bool depthfmt = renderer_format_is_depth(t->format);
+    b->add_stencil = wants_stencil(t);
+    if (b->add_stencil) vf = VK_FORMAT_D32_SFLOAT_S8_UINT;
     // HDR (hdr.c): the game's final image is linear 10-bit (A2B10G10R10) with the HUD already drawn into it. Made
     // RGBA16F, the extended tonemap's highlights survive the HUD and the game's sRGB copy into the 8-bit present image.
     bool hdr_up = false;
@@ -827,7 +838,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     texmem_note(t, b, depthfmt);
     b->hdr_upgraded = hdr_up;
     b->width = tw; b->height = th; b->depth = depth; b->layers = layers; b->levels = levels; b->samples = samples;
-    b->aspect = depthfmt ? aspect_of(t->format) : VK_IMAGE_ASPECT_COLOR_BIT;
+    b->aspect = depthfmt ? aspect_of(b->add_stencil ? 0x35 : t->format) : VK_IMAGE_ASPECT_COLOR_BIT;
     b->base_type = type == VK_IMAGE_TYPE_1D ? (layers > 1 ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D)
                  : type == VK_IMAGE_TYPE_3D ? VK_IMAGE_VIEW_TYPE_3D
                  : t->target == 8 ? VK_IMAGE_VIEW_TYPE_CUBE : t->target == 9 ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
@@ -1281,7 +1292,7 @@ static TexBackend *tex_backend(NvnTexture *t) {
             vt_back++;
         }
         if (t->finalized) b->used_frame = renderer_present_count();
-        if (rs_stale(b)) {  // output resolution changed: reallocate
+        if (rs_stale(t, b)) {  // output resolution changed: reallocate
             rs_remake(t, b);
         }
         return b;
@@ -1309,7 +1320,7 @@ static TexBackend *tex_backend(NvnTexture *t) {
         b->kept = false;
         if (!same) { free_backend(b); b = NULL; }
     }
-    if (b && rs_stale(b)) rs_remake(t, b);
+    if (b && rs_stale(t, b)) rs_remake(t, b);
     if (!b) {
         b = calloc(1, sizeof *b);
         b->rs_group = tex_scale_group(t);
@@ -2202,7 +2213,7 @@ static void upload_levels(NvnTexture *t, TexBackend *b, uint32_t level_mask) {
                                                          b->depth > 1 ? 0 : layer, 1},
                                     .imageExtent = {w, b->base_type == VK_IMAGE_VIEW_TYPE_1D || b->base_type == VK_IMAGE_VIEW_TYPE_1D_ARRAY ? 1 : hh,
                                                     b->depth > 1 ? d : 1}};
-            if (b->aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) continue;  // packed D/S: no CPU layout
+            if (b->aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) && !b->add_stencil) continue;  // packed D/S: no CPU layout
             if (b->scalable && b->aspect == VK_IMAGE_ASPECT_COLOR_BIT && b->depth == 1 &&
                 (l.w != level_w(b, lv) || l.h != level_h(b, lv))) {
                 upload_scaled(cb, b, s, rg, l.w, l.h);

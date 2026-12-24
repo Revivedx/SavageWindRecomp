@@ -15,7 +15,7 @@ uint64_t quick_drop_action_filter_buttons(uint64_t b) { return b; }
 int bind_pad_family(int type, int vendor, int product, const char *name, bool first) { (void)type, (void)vendor, (void)product, (void)name, (void)first; return 0; }
 
 GameSites g_site;
-const char *g_game_version;  // (no game: bow_drawn is false)
+const char *g_game_version;  // (no game: the bow is idle)
 uint64_t g_heap_max;
 void sheikah_cursor_use(SDL_Window *w) { (void)w; }
 int game_opt_get(int id) { (void)id; return 0; }  // (the game's defaults: no jump swap)
@@ -23,6 +23,7 @@ bool game_opt_live(int id) { (void)id; return false; }
 Settings g_settings;
 int16_t g_bind_key[BIND_KEY_COUNT], g_bind_pad[BIND_KEY_COUNT];
 int16_t g_bind_key2[BIND_KEY_COUNT], g_bind_pad2[BIND_KEY_COUNT];  // (second bindings: none, as bindings.c act_init)
+int bind_host(int dev, int slot, bool alt) { (void)dev; (void)slot; (void)alt; abort(); }
 __attribute__((constructor)) static void no_second_bindings(void) {
     for (int i = 0; i < BIND_KEY_COUNT; i++) g_bind_pad2[i] = -1;
 }
@@ -108,6 +109,7 @@ bool framepace_menu_ui(void) { return game_menu; }
 bool framepace_quick_ui(void) { return quick_menu; }
 bool framepace_map_ui(void) { return game_map; }
 bool framepace_in_event(void) { return false; }
+bool ui_scope_up(void) { return false; }
 bool framepace_dialogue_ui(void) { return false; }
 bool game_options_hold_a(void) { return false; }  // (runtime/ui/game_options.mm: the Achievements page)
 
@@ -408,6 +410,15 @@ int main(void) {
     steering_axes(-32767, 0, 0, true, -32767, 0);
     steering_axes(32767, 32767, 5000, true, 32767, 5000);
     steering_axes(32767, 32767, 0, false, 32767, 32767);
+
+    // the bow's state: a bow that broke stays at "shot", and doesn't count as drawn for ever (#1676)
+    const uint64_t s = 1000000000;
+    assert(bow_settled(BOW_IDLE, 10 * s) == BOW_IDLE && bow_settled(BOW_DRAW, 10 * s) == BOW_DRAW);
+    assert(bow_settled(BOW_DRAW, 60 * s) == BOW_DRAW);  // (held drawn for as long as the player likes)
+    assert(bow_settled(BOW_SHOT, 61 * s) == BOW_SHOT && bow_settled(BOW_SHOT, 62 * s) == BOW_SHOT);
+    assert(bow_settled(BOW_SHOT, 63 * s) == BOW_IDLE && bow_settled(BOW_SHOT, 90 * s) == BOW_IDLE);
+    assert(bow_settled(BOW_NOCK, 91 * s) == BOW_NOCK && bow_settled(BOW_SHOT, 92 * s) == BOW_SHOT);  // (the next bow)
+    assert(bow_settled(5, 93 * s) == BOW_IDLE);
 
     menu_stick_rebound();
     SDL_Quit();

@@ -1261,6 +1261,101 @@ static void the_hybrid_survives_a_reload(void) {
     play_reset();
 }
 
+// Hidden actions on A / B / X (1, 4, 6, 7, 8, 16, 20, 30) are never moved by the Controls page or bind_move_whole:
+// with all visible face actions rebound (e.g. Xbox A/B and X/Y swapped), pressing the old Nintendo physical positions
+// must not leak raw Switch A / B / X bits through act_game_buttons.
+static void hidden_actions_do_not_leak_factory_face_buttons(void) {
+    play_reset();
+    const int west = SDL_GAMEPAD_BUTTON_WEST;
+    assert(bind_move_whole(BIND_DEV_PAD, BIND_A, SOUTH) == BIND_B);
+    assert(bind_move_whole(BIND_DEV_PAD, BIND_X, west) == BIND_Y);
+    assert(g_bind_pad[BIND_A] == SOUTH && g_bind_pad[BIND_B] == EAST && g_bind_pad[BIND_X] == west &&
+           g_bind_pad[BIND_Y] == NORTH);
+    assert((act_game_buttons(0, NULL, PAD(NORTH)) & (1ull << BIND_X)) == 0);
+    assert((act_game_buttons(0, NULL, PAD(SOUTH)) & (1ull << BIND_B)) == 0);
+    assert((act_game_buttons(0, NULL, PAD(EAST)) & (1ull << BIND_A)) == 0);
+    play_reset();
+}
+
+// A cutscene's Skip is X, read from the button itself: the button its prompt shows presses it (fill_state gives the game
+// act_gameplay_buttons there), with the whole button moved and with Jump moved on its own. No other face button does.
+static void a_cutscene_skips_with_the_button_its_prompt_shows(void) {
+    static const int face[] = {SOUTH, EAST, SDL_GAMEPAD_BUTTON_WEST, NORTH};
+    for (int layout = 0; layout < 3; layout++) {
+        play_reset();
+        int want = NORTH;
+        if (layout == 1) bind_move_whole(BIND_DEV_PAD, BIND_X, want = SDL_GAMEPAD_BUTTON_WEST);
+        if (layout == 2) act_set(BIND_DEV_PAD, JUMP, want = SDL_GAMEPAD_BUTTON_WEST);
+        assert(act_prompt_host(BIND_DEV_PAD, BIND_X) == want);
+        for (int i = 0; i < 4; i++)
+            assert((act_gameplay_buttons(0, NULL, PAD(face[i])) >> BIND_X & 1) == (face[i] == want));
+    }
+    play_reset();
+}
+
+// With every action of A / B / X / Y moved (Xbox's places), none is left at its factory binding to press the button, which
+// the game also reads by itself (the scope's Place pin, #1829): the moved button presses it, and only it.
+static void a_button_with_all_its_actions_moved_is_still_pressed(void) {
+    const int west = SDL_GAMEPAD_BUTTON_WEST;
+    const uint64_t faces = 1ull << BIND_A | 1ull << BIND_B | 1ull << BIND_X | 1ull << BIND_Y;
+    play_reset();
+    assert(bind_move_whole(BIND_DEV_PAD, BIND_A, SOUTH) == BIND_B);
+    assert(bind_move_whole(BIND_DEV_PAD, BIND_X, west) == BIND_Y);
+    assert((act_game_buttons(0, NULL, PAD(SOUTH)) & faces) == 1ull << BIND_A);
+    assert((act_game_buttons(0, NULL, PAD(EAST)) & faces) == 1ull << BIND_B);
+    assert((act_game_buttons(0, NULL, PAD(west)) & faces) == 1ull << BIND_X);
+    assert((act_game_buttons(0, NULL, PAD(NORTH)) & faces) == 1ull << BIND_Y);
+    // (Interact moved on its own: the other actions on A keep it where they are)
+    play_reset();
+    act_set(BIND_DEV_PAD, 0, west);
+    assert(!(act_game_buttons(0, NULL, PAD(west)) & 1ull << BIND_A));
+    assert(act_game_buttons(0, NULL, PAD(EAST)) & 1ull << BIND_A);
+    // (in the scope A is where its prompt shows it, and Attack, on that button too, leaves the press to the prompt)
+    dialogue_up = true, cam_live = false;
+    tap(0);
+    assert((act_scope_buttons(0, NULL, PAD(west)) & faces) == 1ull << BIND_A);
+    assert(!(act_scope_buttons(0, NULL, PAD(EAST)) & faces));
+    dialogue_up = false, cam_live = true, now += 300;
+    play_reset();
+}
+
+// Any layout of the page's face button actions over the four face buttons, with the game's Swap jump and cancel and
+// without: A, B, X and Y can each be pressed (what reads the button itself, #1829), and a press still does the actions
+// the page shows on it and no other, so the button given for the first never does an action a second time (#1835).
+static void any_layout_presses_every_button_and_no_other_action(void) {
+    static const int face[] = {SOUTH, EAST, SDL_GAMEPAD_BUTTON_WEST, NORTH};
+    const uint64_t faces = 1ull << BIND_A | 1ull << BIND_B | 1ull << BIND_X | 1ull << BIND_Y;
+    unsigned seed = 1829;
+    for (int n = 0; n < 4000; n++) {
+        play_reset();
+        game_swap = n & 1;
+        act_jump_swap(game_swap);
+        const int few = n % 3;  // (a few actions moved, about half, or all of them)
+        for (int id = 0; id < ACT_COUNT; id++) {
+            const int slot = act_switch_button(id);
+            if (act_hidden(id) || slot < BIND_A || slot > BIND_Y) continue;
+            seed = seed * 1103515245u + 12345u;
+            const unsigned r = seed >> 16;
+            if (few == 2 || r % (few ? 2 : 8) == 0) act_set(BIND_DEV_PAD, id, face[r >> 4 & 3]);
+        }
+        uint64_t pressed = 0;
+        for (int i = 0; i < 4; i++) {
+            pressed |= act_game_buttons(0, NULL, PAD(face[i])) & faces;
+            play_pad(0);
+            const uint64_t seen = play_pad(PAD(face[i]));
+            for (int id = 0; id < ACT_COUNT; id++) {
+                const int slot = act_switch_button(id);
+                if (act_hidden(id) || slot < BIND_A || slot > BIND_Y) continue;
+                assert((seen >> id & 1) == (act_effective(BIND_DEV_PAD, id, NULL) == face[i]));
+            }
+        }
+        assert(pressed == faces);
+    }
+    game_swap = false;
+    act_jump_swap(false);
+    play_reset();
+}
+
 int main(void) {
     static const uint32_t k_masks_190[ACT_COUNT] = {
         0x1, 0x2, 0x8, 0x10, 0x8, 0x1, 0x8, 0x2, 0x8, 0x2, 0x8, 0x8, 0x2, 0x4, 0x2, 0x40, 0x1, 0x80, 0x20, 0x8, 0x2,
@@ -1309,6 +1404,10 @@ int main(void) {
     the_hybrid_survives_a_reload();
     a_reset_forgets_explicit_bindings();
     prompt_characters_follow_the_actions();
+    hidden_actions_do_not_leak_factory_face_buttons();
+    a_cutscene_skips_with_the_button_its_prompt_shows();
+    a_button_with_all_its_actions_moved_is_still_pressed();
+    any_layout_presses_every_button_and_no_other_action();
     puts("action bindings: default fallthrough, custom host bindings, schema migration, held / pressed, menus, shared keys, pad capture, contexts, A / B swap, reset and ini passed");
     return 0;
 }

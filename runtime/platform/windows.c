@@ -690,7 +690,8 @@ void plat_crash_handler_install(void) {
 }
 
 // ---- child processes
-PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_log) {
+PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_log, bool background) {
+    const DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | (background ? BELOW_NORMAL_PRIORITY_CLASS : 0);
     static __thread char cmd[32768];
     cmd[0] = 0;
     for (int i = 0; argv[i]; i++) append_arg(cmd, sizeof cmd, argv[i]);
@@ -726,12 +727,12 @@ PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_
             STARTUPINFOEXW six = {.StartupInfo = si, .lpAttributeList = list};
             six.StartupInfo.cb = sizeof six;
             if (UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &policy, sizeof policy, NULL, NULL))
-                ok = CreateProcessW(app, wcmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                ok = CreateProcessW(app, wcmd, NULL, NULL, TRUE, flags | EXTENDED_STARTUPINFO_PRESENT,
                                     NULL, NULL, &six.StartupInfo, &pi);
             DeleteProcThreadAttributeList(list);
         }
     }
-    if (!ok) ok = CreateProcessW(app, wcmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, NULL, &si, &pi);
+    if (!ok) ok = CreateProcessW(app, wcmd, NULL, NULL, TRUE, flags, NULL, NULL, &si, &pi);
     if (!ok) fprintf(stderr, "[plat] could not start %s (error %lu)\n", argv[0], GetLastError());
     CloseHandle(log);
     if (!ok) return 0;

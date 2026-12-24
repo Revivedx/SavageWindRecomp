@@ -16,3 +16,6 @@ enum { TENSION_NONE, TENSION_RIGHT, TENSION_LEFT };
 void vibration_update(SDL_Gamepad *pad, bool focused, int tension);
 void vibration_pad_closed(SDL_Gamepad *pad);
 void vibration_flush(void);
+// Controls > DualSense haptics (runtime/hle/dualsense_haptics.c): true while the rumble is played on that controller's
+// actuators, so SDL's motors stay at zero. NULL: no controller. The window's event thread.
+bool dualsense_haptics(SDL_Gamepad *pad);

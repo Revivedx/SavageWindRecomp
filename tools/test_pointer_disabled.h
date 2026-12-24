@@ -2,6 +2,7 @@
 // boundary explicit rather than linking the guest UI adapters into host tests.
 #pragma once
 #include "pc_cursor.h"
+#include "../runtime/map_strip.c"  // (the interactive map's strip: never up here)
 bool pc_cursor_active(void) { return false; }
 bool pc_cursor_rotate_drag(void) { return false; }
 bool pc_cursor_event(const SDL_Event *e) { (void)e;return false; }

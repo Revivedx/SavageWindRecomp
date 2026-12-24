@@ -296,6 +296,7 @@ void gsnap_cs_check_copy(VkCommandBuffer cb);
 void gsnap_cs_check_inplace(VkCommandBuffer cb);
 void gsnap_cs_check_report(void);
 bool guest_fetch(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off);
+bool gmem_vertex_cut(VkBuffer buf, VkDeviceSize off, uint64_t size);  // (RADV: a stream it would cut short, #1884)
 bool gmem_index_hi(VkBuffer *buf, VkDeviceSize *off, uint64_t size);  // (MoltenVK: an index offset past 4 GB, #1832)
 void gw_check(const uint32_t cbufs[6], bool vertices, uint64_t iaddr, uint64_t isize);
 void gw_note(int stage);

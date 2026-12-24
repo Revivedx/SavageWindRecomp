@@ -30,9 +30,9 @@ int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: test_collectibles_table <extracted RomFS>\n"); return 2; }
     romfs = argv[1];
     static CollectTable t;
-    char names[COLLECT_REGIONS][64];
-    if (!collect_table_build(&t) || !collect_table_names(&t, "USen", names)) return 1;
-    for (int r = 0; r < COLLECT_REGIONS; r++) printf("region %d %s %08x %s\n", r, t.tower_msg[r], t.tower[r], names[r]);
+    static CollectNames names;
+    if (!collect_table_build(&t) || !collect_table_names(&t, "USen", &names)) return 1;
+    for (int r = 0; r < COLLECT_REGIONS; r++) printf("region %d %s %08x %.1f %.1f %s\n", r, t.tower_msg[r], t.tower[r], t.tower_x[r], t.tower_z[r], names.region[r]);
     for (int i = 0; i < COLLECT_KOROKS; i++)
         printf("korok %d %08x %.1f %.1f\n", t.korok[i].region, t.korok[i].flag, t.korok[i].x, t.korok[i].z);
     for (int i = 0; i < COLLECT_SHRINES; i++)
@@ -42,14 +42,23 @@ int main(int argc, char **argv) {
         printf("boss %d %08x %.1f %.1f\n", t.boss[i].region, t.boss[i].flag, t.boss[i].x, t.boss[i].z);
     for (int i = 0; i < COLLECT_CHESTS; i++)
         printf("chest %d %08x %.1f %.1f\n", t.chest[i].region, t.chest[i].flag, t.chest[i].x, t.chest[i].z);
+    for (int i = 0; i < COLLECT_STABLES; i++)
+        printf("stable %d %08x %.1f %.1f %s\n", t.stable[i].region, t.stable[i].found, t.stable[i].x, t.stable[i].z, t.stable[i].msg);
+    for (int i = 0; i < COLLECT_FAIRIES; i++)
+        printf("fairy %d %08x %.1f %.1f\n", t.fairy[i].region, t.fairy[i].flag, t.fairy[i].x, t.fairy[i].z);
+    for (int i = 0; i < COLLECT_MEMORIES; i++)
+        printf("memory %d %08x %.1f %.1f\n", t.memory[i].region, t.memory[i].flag, t.memory[i].x, t.memory[i].z);
     printf("total %08x\n", t.koroks_found);
     static const char *const languages[] = {"USen", "EUen", "USes", "EUes", "USfr", "EUfr", "EUde", "EUit",
                                             "EUnl", "EUru", "USpt", "JPja", "KRko", "CNzh", "TWzh", "THth"};
     for (size_t l = 0; l < sizeof languages / sizeof *languages; l++) {  // (tools/gen_place_table.py LANGUAGES)
-        char other[COLLECT_REGIONS][64];
-        if (!collect_table_names(&t, languages[l], other)) return 1;
+        static CollectNames other;
+        if (!collect_table_names(&t, languages[l], &other)) return 1;
         printf("names %s", languages[l]);
-        for (int r = 0; r < COLLECT_REGIONS; r++) printf("%s%s", r ? " | " : " ", other[r]);
+        for (int r = 0; r < COLLECT_REGIONS; r++) printf("%s%s", r ? " | " : " ", other.region[r]);
+        printf("\nplaces %s", languages[l]);
+        for (int i = 0; i < COLLECT_SHRINES; i++) printf("%s%s", i ? " | " : " ", other.shrine[i]);
+        for (int i = 0; i < COLLECT_STABLES; i++) printf(" | %s", other.stable[i]);
         printf("\n");
     }
     for (int row = 0; row < 80; row++) {  // (each 100-unit cell's region, at its centre)

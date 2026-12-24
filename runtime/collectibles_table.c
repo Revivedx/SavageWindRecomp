@@ -12,6 +12,11 @@
 //   (Enemy_Sandworm) of the main field's map units; each sets its own bool flag MainField_IsDefeat_<actor>_<HashId>.
 // - Treasure chests: the overworld TBox_* actors (without Lurelin's repeatable TBox_Field_Gamble) of the main field's
 //   map units; each sets its own bool flag MainField_<actor>_<HashId> when opened.
+// - Stables: the stable markers (Icon Hatago); the marker's SaveFlag (s32, not 0 once found).
+// - Great fairies: GreatFairyBeforeRevival of the main field's map units; the LinkTagAnd that is linked to it has the
+//   flag of its opening, RevivalGreatFairyN (bool).
+// - Memories of the pictures: the RememberTag of the map units; the LinkTagAnd linked to it has the flag of its scene
+//   played, IsPlayed_DemoNNN_0 (bool).
 // - Every flag is checked in GameData/gamedata.ssarc: there, of its kind (bool_data, s32_data), with the crc32 of its
 //   name as its hash (HashValue), which is how runtime/collectibles.c finds it in the game's memory.
 #include <stdio.h>
@@ -179,6 +184,13 @@ static bool is_miniboss(const char *actor) {
     return false;
 }
 
+static int stable_cmp(const void *a, const void *b) {
+    const CollectStable *x = a, *y = b;
+    if (x->region != y->region) return x->region - y->region;
+    if (x->x != y->x) return x->x < y->x ? -1 : 1;
+    return x->z < y->z ? -1 : x->z > y->z;
+}
+
 static bool is_chest(const char *actor) {
     return !strncmp(actor, "TBox_", 5) && strcmp(actor, "TBox_Field_Gamble") != 0;
 }
@@ -194,11 +206,42 @@ static int region_of(const CollectTable *t, const char *what, float x, float z) 
 typedef struct {
     CollectKind kind;
     bool (*is)(const char *actor);
-    const char *flag, *what;  // flag: of the actor's name and HashId
+    const char *flag, *what;  // flag: of the actor's name and HashId; or, with target, the start of the link tag's
+    const char *target;       // (not NULL: is() is the link tag, and the place is this actor's, linked to it)
     int total, n;
     CollectActor *found;      // room for total + SPARE
 } UnitKind;
 #define SPARE 64
+
+// A link tag of a flag of u's (another: true, nothing done): the place of the target linked to it, in the same file
+static bool unit_link(const CollectTable *t, Wants *ws, UnitKind *u, const Byml *b, uint32_t objs, uint32_t o) {
+    uint8_t ty;
+    uint32_t params, links;
+    if (!byml_get(b, o, "!Parameters", &ty, &params) || ty != BYML_DICT) return true;
+    const char *flag = byml_get_str(b, params, "SaveFlag");
+    if (!flag || strncmp(flag, u->flag, strlen(u->flag))) return true;
+    if (!byml_get(b, o, "LinksToObj", &ty, &links) || ty != BYML_ARRAY) return true;
+    for (uint32_t i = 0; i < byml_count(b, links); i++) {
+        uint32_t l, dest, id, pos, q;
+        float x, z;
+        if (!byml_at(b, links, i, &ty, &l, NULL) || ty != BYML_DICT || !byml_get(b, l, "DestUnitHashId", &ty, &dest)) continue;
+        for (uint32_t k = 0; k < byml_count(b, objs); k++) {
+            if (!byml_at(b, objs, k, &ty, &q, NULL) || ty != BYML_DICT || !byml_get(b, q, "HashId", &ty, &id) || id != dest) continue;
+            const char *actor = byml_get_str(b, q, "UnitConfigName");
+            if (!actor || strcmp(actor, u->target)) break;
+            if (!byml_get(b, q, "Translate", &ty, &pos) || ty != BYML_ARRAY || !byml_at_float(b, pos, 0, &x) || !byml_at_float(b, pos, 2, &z))
+                return false;
+            int r = region_of(t, flag, x, z);
+            if (r < 0) return false;
+            if (u->n == u->total + SPARE) return false;
+            u->found[u->n++] = (CollectActor){(uint8_t)r, want(ws, flag, KIND_BOOL, u->kind), x, z};
+            break;
+        }
+    }
+    return true;
+}
+
+static bool is_link_tag(const char *actor) { return !strcmp(actor, "LinkTagAnd"); }
 
 static bool unit_actor(const CollectTable *t, Wants *ws, UnitKind *u, const Byml *b, uint32_t o, const char *actor) {
     uint32_t id, pos;
@@ -236,20 +279,21 @@ static void unit_actors(CollectTable *t, Wants *ws, const uint8_t *title_bg, siz
             if (!byml_at(&b, objs, i, &ty, &o, NULL) || ty != BYML_DICT) continue;
             const char *actor = byml_get_str(&b, o, "UnitConfigName");
             for (int k = 0; actor && k < nkinds; k++)
-                if (t->have[kinds[k].kind] && kinds[k].is(actor) && !unit_actor(t, ws, &kinds[k], &b, o, actor))
+                if (t->have[kinds[k].kind] && kinds[k].is(actor) &&
+                    !(kinds[k].target ? unit_link(t, ws, &kinds[k], &b, objs, o) : unit_actor(t, ws, &kinds[k], &b, o, actor)))
                     t->have[kinds[k].kind] = false;
         }
     free(d);
 }
 
-// The towers' markers (pass 0: their areas and labels) or the shrines' (pass 1: their flags wanted)
+// The towers' markers (pass 0: their areas and labels), the shrines' or the stables' (passes 1, 2: their flags wanted)
 static bool markers(CollectTable *t, Wants *ws, const Byml *b, uint32_t list, int pass, char tower_msg[][16], int *count) {
     for (uint32_t i = 0; i < byml_count(b, list); i++) {
         uint8_t ty; uint32_t m, pos;
         float x, z;
         if (!byml_at(b, list, i, &ty, &m, NULL) || ty != BYML_DICT) continue;
         const char *icon = byml_get_str(b, m, "Icon"), *msg = byml_get_str(b, m, "MessageID");
-        if (!icon || !msg || strcmp(icon, pass ? "Dungeon" : "Tower")) continue;
+        if (!icon || !msg || strcmp(icon, pass == 2 ? "Hatago" : pass ? "Dungeon" : "Tower")) continue;
         if (!byml_get(b, m, "Translate", &ty, &pos) || ty != BYML_DICT || !byml_get_float(b, pos, "X", &x) ||
             !byml_get_float(b, pos, "Z", &z)) {
             LOG("[collect] %s: a marker without its place\n", msg);
@@ -264,15 +308,26 @@ static bool markers(CollectTable *t, Wants *ws, const Byml *b, uint32_t list, in
                 LOG("[collect] tower marker %s: towers named TowerNN, each in an area of its own, expected\n", msg);
                 return false;
             }
-            t->area[*count] = (uint16_t)a;
+            t->area[*count] = (uint16_t)a, t->tower_x[*count] = x, t->tower_z[*count] = z;
             snprintf(tower_msg[(*count)++], 16, "%s", msg);
             continue;
         }
         int r = region_of(t, msg, x, z);
         if (r < 0) return false;
+        if (pass == 2) {
+            if (*count == COLLECT_STABLES) { LOG("[collect] more than %d stable markers\n", COLLECT_STABLES); return false; }
+            const char *flag = byml_get_str(b, m, "SaveFlag");  // (one's isn't Location_<MessageID>)
+            if (!flag) { LOG("[collect] %s: a marker without its flag\n", msg); return false; }
+            CollectStable *st = &t->stable[(*count)++];
+            st->region = (uint8_t)r, st->x = x, st->z = z, st->found = want(ws, flag, KIND_S32, COLLECT_STABLE);
+            snprintf(st->msg, sizeof st->msg, "%s", msg);
+            continue;
+        }
         if (*count == COLLECT_SHRINES) { LOG("[collect] more than %d shrine markers\n", COLLECT_SHRINES); return false; }
         CollectShrine *sh = &t->shrine[(*count)++];
         sh->region = (uint8_t)r, sh->x = x, sh->z = z;
+        snprintf(sh->msg, sizeof sh->msg, "%s", msg);
+        if (!byml_get_float(b, pos, "Y", &sh->y)) sh->y = 0;
         snprintf(name, sizeof name, "Location_%s", msg);
         sh->found = want(ws, name, KIND_S32, COLLECT_SHRINE);
         snprintf(name, sizeof name, "Clear_%s", msg);
@@ -299,7 +354,7 @@ static bool build(CollectTable *t, Wants *ws, const uint8_t *boot, size_t bn) {
         return false;
     }
     char tower_msg[COLLECT_REGIONS][16];
-    int towers = 0, shrines = 0;
+    int towers = 0, shrines = 0, stables = 0;
     bool ok = markers(t, ws, &b, list, 0, tower_msg, &towers);
     if (ok && towers != COLLECT_REGIONS)
         LOG("[collect] %d tower markers, %d expected\n", towers, COLLECT_REGIONS), ok = false;
@@ -308,14 +363,19 @@ static bool build(CollectTable *t, Wants *ws, const uint8_t *boot, size_t bn) {
             for (int k = i; k > 0 && t->area[k - 1] > t->area[k]; k--) {
                 uint16_t a = t->area[k];
                 char m[16];
+                float x = t->tower_x[k], z = t->tower_z[k];
                 t->area[k] = t->area[k - 1], t->area[k - 1] = a;
+                t->tower_x[k] = t->tower_x[k - 1], t->tower_x[k - 1] = x, t->tower_z[k] = t->tower_z[k - 1], t->tower_z[k - 1] = z;
                 memcpy(m, tower_msg[k], 16), memcpy(tower_msg[k], tower_msg[k - 1], 16), memcpy(tower_msg[k - 1], m, 16);
             }
     t->have[COLLECT_SHRINE] = ok && markers(t, ws, &b, list, 1, NULL, &shrines);
+    t->have[COLLECT_STABLE] = ok && markers(t, ws, &b, list, 2, NULL, &stables);
     free(s);
     if (!ok) return false;
     if (t->have[COLLECT_SHRINE] && shrines != COLLECT_SHRINES)
         LOG("[collect] %d shrine markers, %d expected\n", shrines, COLLECT_SHRINES), t->have[COLLECT_SHRINE] = false;
+    if (t->have[COLLECT_STABLE] && stables != COLLECT_STABLES)
+        LOG("[collect] %d stable markers, %d expected\n", stables, COLLECT_STABLES), t->have[COLLECT_STABLE] = false;
     for (int r = 0; r < COLLECT_REGIONS; r++) {
         char name[64];
         memcpy(t->tower_msg[r], tower_msg[r], 16);
@@ -326,12 +386,14 @@ static bool build(CollectTable *t, Wants *ws, const uint8_t *boot, size_t bn) {
 
     // The actors of each map unit (A-1 .. J-8), each once
     UnitKind kinds[] = {
-        {COLLECT_KOROK, is_korok, "MainField_%s_%u", "hidden Koroks", COLLECT_KOROKS, 0, NULL},
-        {COLLECT_BOSS, is_miniboss, "MainField_IsDefeat_%s_%u", "mini-bosses", COLLECT_BOSSES, 0, NULL},
-        {COLLECT_CHEST, is_chest, "MainField_%s_%u", "treasure chests", COLLECT_CHESTS, 0, NULL},
+        {COLLECT_KOROK, is_korok, "MainField_%s_%u", "hidden Koroks", NULL, COLLECT_KOROKS, 0, NULL},
+        {COLLECT_BOSS, is_miniboss, "MainField_IsDefeat_%s_%u", "mini-bosses", NULL, COLLECT_BOSSES, 0, NULL},
+        {COLLECT_CHEST, is_chest, "MainField_%s_%u", "treasure chests", NULL, COLLECT_CHESTS, 0, NULL},
+        {COLLECT_FAIRY, is_link_tag, "RevivalGreatFairy", "great fairies", "GreatFairyBeforeRevival", COLLECT_FAIRIES, 0, NULL},
+        {COLLECT_MEMORY, is_link_tag, "IsPlayed_Demo", "memories", "RememberTag", COLLECT_MEMORIES, 0, NULL},
     };
     enum { NKINDS = sizeof kinds / sizeof *kinds };
-    CollectActor *const out[NKINDS] = {t->korok, t->boss, t->chest};
+    CollectActor *const out[NKINDS] = {t->korok, t->boss, t->chest, t->fairy, t->memory};
     for (int k = 0; k < NKINDS; k++)
         t->have[kinds[k].kind] = (kinds[k].found = malloc(sizeof(CollectActor) * (kinds[k].total + SPARE))) != NULL;
     size_t tn = 0;
@@ -362,6 +424,7 @@ static bool build(CollectTable *t, Wants *ws, const uint8_t *boot, size_t bn) {
         free(u->found);
     }
     qsort(t->shrine, COLLECT_SHRINES, sizeof *t->shrine, shrine_cmp);
+    qsort(t->stable, COLLECT_STABLES, sizeof *t->stable, stable_cmp);
     if (!wants_check(ws, boot, bn, t->have)) return false;
     for (int k = 0; k < COLLECT_KINDS; k++)
         if (t->have[k]) return true;
@@ -382,42 +445,53 @@ bool collect_table_build(CollectTable *t) {
 }
 
 // ---- the regions' names
-typedef struct { const CollectTable *t; char (*names)[64]; int found; } Names;
+typedef struct { const CollectTable *t; CollectNames *names; int found; } Names;
+
+// A name as the map breaks it to fit, on one line: a space for the break, except after a CJK letter (from U+2E80: 3
+// bytes, the first from 0xe2 on)
+static void one_line(char out[64], const char *text) {
+    char *o = out, *end = out + 63;
+    const char *last = NULL;
+    for (const char *p = text; *p && o < end; p++) {
+        if (*p == '\n') {
+            if (o > out && !(last && (uint8_t)*last >= 0xe2 && !((uint8_t)*last == 0xe2 && (uint8_t)last[1] < 0xba))) *o++ = ' ';
+            continue;
+        }
+        if (((uint8_t)*p & 0xc0) != 0x80) last = p;
+        *o++ = *p;
+    }
+    *o = 0;
+}
+
+static bool label_is(const char *msg, const char *label, size_t len) { return strlen(msg) == len && !memcmp(msg, label, len); }
 
 static void name_of(void *ctx, const char *label, size_t len, const char *text) {
     Names *n = ctx;
     for (int r = 0; r < COLLECT_REGIONS; r++) {
-        if (strlen(n->t->tower_msg[r]) != len || memcmp(n->t->tower_msg[r], label, len)) continue;
-        // A long name is broken to fit the map: a space, except after a CJK letter (from U+2E80: 3 bytes, the first
-        // from 0xe2 on)
-        char *o = n->names[r], *end = o + 63;
-        const char *last = NULL;
-        for (const char *p = text; *p && o < end; p++) {
-            if (*p == '\n') {
-                if (o > n->names[r] && !(last && (uint8_t)*last >= 0xe2 && !((uint8_t)*last == 0xe2 && (uint8_t)last[1] < 0xba))) *o++ = ' ';
-                continue;
-            }
-            if (((uint8_t)*p & 0xc0) != 0x80) last = p;
-            *o++ = *p;
-        }
-        *o = 0;
+        if (!label_is(n->t->tower_msg[r], label, len)) continue;
+        char *name = n->names->region[r];
+        one_line(name, text);
         // "Lake Tower" -> "Lake"; "Torre del lago" -> "Lago" (other languages build the name in too many ways:
         // Hebra-Turm, Turm der Ebene; there it stays the tower's)
-        size_t l = strlen(n->names[r]);
+        size_t l = strlen(name);
         static const char *const pre[] = {"Torre de las ", "Torre de la ", "Torre del ", "Torre de "};
-        if (l > 6 && !strcmp(n->names[r] + l - 6, " Tower")) n->names[r][l - 6] = 0;
+        if (l > 6 && !strcmp(name + l - 6, " Tower")) name[l - 6] = 0;
         else
             for (int k = 0; k < 4; k++)
-                if (!strncmp(n->names[r], pre[k], strlen(pre[k]))) {
-                    memmove(n->names[r], n->names[r] + strlen(pre[k]), l - strlen(pre[k]) + 1);
-                    if (n->names[r][0] >= 'a' && n->names[r][0] <= 'z') n->names[r][0] -= 'a' - 'A';
+                if (!strncmp(name, pre[k], strlen(pre[k]))) {
+                    memmove(name, name + strlen(pre[k]), l - strlen(pre[k]) + 1);
+                    if (name[0] >= 'a' && name[0] <= 'z') name[0] -= 'a' - 'A';
                     break;
                 }
         n->found++;
     }
+    for (int i = 0; i < COLLECT_SHRINES; i++)
+        if (label_is(n->t->shrine[i].msg, label, len)) one_line(n->names->shrine[i], text);
+    for (int i = 0; i < COLLECT_STABLES; i++)
+        if (label_is(n->t->stable[i].msg, label, len)) one_line(n->names->stable[i], text);
 }
 
-bool collect_table_names(const CollectTable *t, const char *folder, char names[COLLECT_REGIONS][64]) {
+bool collect_table_names(const CollectTable *t, const char *folder, CollectNames *names) {
     char path[64], inner[64];
     snprintf(path, sizeof path, "Pack/Bootup_%s.pack", folder);
     snprintf(inner, sizeof inner, "Message/Msg_%s.product.ssarc", folder);
@@ -427,7 +501,7 @@ bool collect_table_names(const CollectTable *t, const char *folder, char names[C
     uint32_t doff, s, e;
     if (msg && sarc_find(msg, mn, "StaticMsg/LocationMarker.msbt", &doff, &s, &e) >= 0 && e >= s && doff + (size_t)e <= mn)
         lm = msg + doff + s, ln = e - s;
-    memset(names, 0, COLLECT_REGIONS * 64);
+    memset(names, 0, sizeof *names);
     Names n = {t, names, 0};
     if (lm) msbt_each(lm, ln, name_of, &n);
     free(msg);

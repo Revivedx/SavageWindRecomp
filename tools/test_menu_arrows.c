@@ -5,10 +5,12 @@
 #include <pthread.h>
 #include <stdio.h>
 #include "../runtime/hle/input.c"
+#include "../runtime/map_strip.c"
 uint64_t quick_drop_action_filter_buttons(uint64_t b) { return b; }
 
 Settings g_settings;
 int16_t g_bind_key[BIND_KEY_COUNT];
+int bind_host(int dev, int slot, bool alt) { (void)dev; (void)slot; (void)alt; abort(); }
 uint64_t g_watch_lo, g_watch_hi;
 static bool captured, title, paused;
 

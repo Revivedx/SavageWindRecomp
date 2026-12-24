@@ -81,6 +81,17 @@ static const Command k_commands[] = {
      "status. Exit status 0: all fine; 1: something is wrong (set up again).", false},
     {"delete", "", "delete --yes", "delete the game files and the game code built from them",
      "Deletes the copy of the game files and the game code built from it. Never the saves, settings or shaders.", false},
+    {"convert-nup", "", "convert-nup [<file.nup> | <folder>] [--delete-folder [--yes]] [--json]", "pack the extracted game files into a NUP file and play from it",
+     "Packs the game files already set up (version 1.9.0, alone or with both DLC) into one NUP file, compares every file in\n"
+     "it, and plays from it from then on. Nothing is built again. <file.nup>: the file to make, never one that is there;\n"
+     "<folder>: where to make it (none: beside the game files). The extracted copy stays, unless --delete-folder is given:\n"
+     "only Savage Wind's own copy is ever deleted, and when it may be the only one you have, only with --yes too. The file is your personal copy of the game: don't share it.\n"
+     "--json: progress and the result as JSON lines (stage: check / pack / compare).\n"
+     "Exit status 0: done. 130: stopped with Ctrl+C. When it isn't 0, the game is played from the same files as before.", false},
+    {"unpack-nup", "", "unpack-nup [--json]", "go back from the NUP file to extracted game files",
+     "Extracts the game files from the NUP file the game is played from, compares every one, and plays from them from then\n"
+     "on. With the extracted copy still there, only compares it. Nothing is built again and the NUP file stays.\n"
+     "--json: as convert-nup (stage: check / unpack / read / compare). Exit status: as convert-nup.", false},
     {"settings", "", "settings [list | get <key> | set <key> <value>] [--json]", "read and change the settings",
      "list: every setting and its value, as savagewind.ini has them (the defaults when there's no file yet).\n"
      "get <key>: one value. set <key> <value>: changes it in savagewind.ini; a value Savage Wind doesn't take is\n"
@@ -182,6 +193,7 @@ static const char *subwords(const char *cmd) {
     if (!strcmp(cmd, "saves")) return "list backups backup use create restore";
     if (!strcmp(cmd, "completion")) return "bash zsh fish";
     if (!strcmp(cmd, "log")) return "--follow --previous";
+    if (!strcmp(cmd, "convert-nup")) return "--delete-folder --yes --json";
     if (!strcmp(cmd, "help")) return "";
     return "--json";
 }

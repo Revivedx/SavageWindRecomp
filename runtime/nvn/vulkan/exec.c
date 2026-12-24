@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "actor_draws.h"
 #include "cascade_blend.h"
 #include "contact.h"
 #include "../../ui_layout.h"
@@ -926,6 +927,10 @@ uint64_t renderer_fence_seq(void) {
 // from the rest (#1748: a GTX 1080 and a GTX 1080 Ti on 582.78; the 595 branch and later have no limit, and the same
 // heap works there). With one, the heap is two imports, each no bigger than the game's own heap, and two bindings split
 // where they meet. SAVAGEWIND_VK_GMEM_SPLIT=2: so on any device with such a heap (tests).
+// Intel's Windows driver refuses such an import outright (an Arc B580 on 101.9261, 6166 MB: VK_ERROR_OUT_OF_DEVICE_MEMORY).
+// The heap went by address there, so with none to give the shaders didn't read the copies either: no text anywhere
+// (#1871). Two imports as well, where its bindings reach that far (Arc: 4095 MB; the Iris Xe's 1023 MB don't); if they
+// are refused too, a binding still reads the texts' copies.
 void vk_translator_setup(void) {
     VkPhysicalDeviceMaintenance3Properties m3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
     VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, .pNext = &m3};
@@ -944,9 +949,12 @@ void vk_translator_setup(void) {
     // pinwheels spinning wild, holes where water meets a waterfall (#1307)
     bool over = HEAP_MAX > lim;
 #ifdef _WIN32
-    gmem_two_imports = drv.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY && HEAP_MAX > m3.maxMemoryAllocationSize;
+    uint64_t alloc_max = m3.maxMemoryAllocationSize;
+    bool intel = drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS && lim >= GMEM_SPLIT_IMPORT;
+    if (intel && alloc_max > 4ull << 30) alloc_max = 4ull << 30;  // (whatever it says: only the refusal is known)
+    gmem_two_imports = (drv.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY || intel) && HEAP_MAX > alloc_max;
     if (gmem_two_imports) LOG("[vk] the game's memory (%llu MB) is past what this driver allocates at once (%llu MB): two imports\n",
-                              (unsigned long long)(HEAP_MAX >> 20), (unsigned long long)(m3.maxMemoryAllocationSize >> 20));
+                              (unsigned long long)(HEAP_MAX >> 20), (unsigned long long)(alloc_max >> 20));
 #endif
     if (split && atoi(split) == 2) gmem_two_imports = HEAP_MAX > GMEM_SPLIT_IMPORT;
     maxwell_gmem_split_at = gmem_two_imports ? GMEM_SPLIT_IMPORT : GMEM_SPLIT;
@@ -3563,6 +3571,9 @@ static bool shadow_budget_skip(bool is_draw) {
 static void snapshots_invalidate_clear(NvnTexture *t);
 static void clear(int index, int kind, const void *color, uint32_t mask, bool depth, float dval, bool stencil, uint32_t sval,
                   uint32_t smask) {
+    // (Accessibility > Outlines: the stencil it added to the scene's depth is cleared with the depth)
+    if (index < 0 && depth && st.rt.depth && st.rt.depth->backend && ((TexBackend *)st.rt.depth->backend)->add_stencil)
+        stencil = true, sval = 0, smask = 0xFF;
     if (index < 0 && (stage_cpu_opts() & 512) && shadow_budget_skip(false)) return;  // (a cascade layer left out of this frame)
     // (a snapshot of a target taken before this clear is stale after it: Mali's G-buffer snapshots, reused within the
     // pass that follows, were - when the clear began that very pass - the water's sky reflection lost for a frame)
@@ -4869,6 +4880,30 @@ static VkCompareOp compare_fn(uint8_t f) {
     case 7: return VK_COMPARE_OP_GREATER_OR_EQUAL;
     default: return VK_COMPARE_OP_ALWAYS;
     }
+}
+
+// ---- Accessibility > Outlines (actor_draws.c): every draw that writes the scene's depth also writes, in two bits of the
+// stencil the game leaves alone, whether it is of an enemy, an item or neither. So a thing behind a wall loses its bits
+// to the wall, whatever the order. Only dynamic state changes: no shader and no pipeline.
+#define OUTLINE_SHIFT 6
+#define OUTLINE_BITS (3u << OUTLINE_SHIFT)
+static bool outlines_on(void) { return g_settings.outline_enemies || g_settings.outline_items; }
+
+// Adds them to a draw's stencil state (op nibbles fail, zfail, pass, front then back). False: left as the game has it.
+static bool outline_draw(uint32_t *ops, uint32_t *cmp, uint32_t wm[2], uint32_t ref[2], bool sten) {
+    int k = st.nstream ? actor_draw_kind(st.vbuf[0].addr, (uint32_t)renderer_present_count()) : ACTOR_NONE;
+    if ((k == ACTOR_ENEMY && !g_settings.outline_enemies) || (k == ACTOR_ITEM && !g_settings.outline_items)) k = ACTOR_NONE;
+    if (!sten) *ops = 0x311311, *cmp = 0x88, wm[0] = wm[1] = 0, ref[0] = ref[1] = 0;  // (keep, keep, replace; always)
+    for (int f = 0; f < 2; f++) {
+        uint32_t o = *ops >> (12 * f), pass = o >> 8 & 0xF, zfail = o >> 4 & 0xF, fail = o & 0xF;
+        if (pass != 3 && !(pass <= 1 && zfail <= 1 && fail <= 1)) return false;  // (it counts or clears: not touched)
+    }
+    for (int f = 0; f < 2; f++) {
+        if ((*ops >> (12 * f + 8) & 0xF) != 3) *ops = (*ops & ~(0xF00u << 12 * f)) | 0x300u << 12 * f, wm[f] = 0;
+        wm[f] |= OUTLINE_BITS;
+        ref[f] = (ref[f] & ~OUTLINE_BITS) | (uint32_t)k << OUTLINE_SHIFT;
+    }
+    return true;
 }
 
 static VkStencilOp stencil_op(uint8_t o) {
@@ -9832,22 +9867,28 @@ have_pipe:
     if (equal_tol) dop = VK_COMPARE_OP_LESS_OR_EQUAL;
     if (!DYN_SAME(dop, (uint32_t)dop)) rec_CmdSetDepthCompareOp(cb, dop);
     bool sten = st.ds[3] && ps.stencil;
+    uint32_t sops = st.ds[5] | st.ds[6] << 8 | st.ds[7] << 16, scmp = st.ds[4], swm[2] = {st.stencil_mask[0], st.stencil_mask[1]};
+    uint32_t sref[2] = {(uint32_t)st.stencil_ref[0], (uint32_t)st.stencil_ref[1]};
+    uint32_t svm[2] = {st.stencil_vmask[0], st.stencil_vmask[1]};
+    if (outlines_on() && ps.stencil && st.rt.depth && vk_texture_scale_group(st.rt.depth) == RS_SCENE) {
+        for (int f = 0; f < 2; f++) swm[f] &= ~OUTLINE_BITS, svm[f] &= ~OUTLINE_BITS;  // (the game's own use of it: the other bits)
+        if (dt && st.ds[1] && outline_draw(&sops, &scmp, swm, sref, sten)) sten = true;
+    }
     if (!DYN_SAME(sten, (uint32_t)sten)) rec_CmdSetStencilTestEnable(cb, sten);
     if (sten) {
-        uint32_t ops = st.ds[5] | st.ds[6] << 8 | st.ds[7] << 16;
         for (int f = 0; f < 2; f++) {
-            uint32_t o = f ? ops >> 12 : ops;
+            uint32_t o = f ? sops >> 12 : sops;
             VkStencilFaceFlags face = f ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT;
             uint32_t *c = dc.sten_face[f];
             uint32_t fail = stencil_op(o & 0xF), pass = stencil_op((o >> 8) & 0xF), zfail = stencil_op((o >> 4) & 0xF);
-            uint32_t cmp = compare_fn(f ? st.ds[4] >> 4 : st.ds[4] & 0xF);
+            uint32_t cmp = compare_fn(f ? scmp >> 4 : scmp & 0xF);
             if (c[0] != fail || c[1] != pass || c[2] != zfail || c[3] != cmp) {
                 rec_CmdSetStencilOp(cb, face, fail, pass, zfail, cmp);
                 c[0] = fail; c[1] = pass; c[2] = zfail; c[3] = cmp;
             }
-            if (c[4] != (st.stencil_vmask[f] & 0xFF)) rec_CmdSetStencilCompareMask(cb, face, c[4] = st.stencil_vmask[f] & 0xFF);
-            if (c[5] != (st.stencil_mask[f] & 0xFF)) rec_CmdSetStencilWriteMask(cb, face, c[5] = st.stencil_mask[f] & 0xFF);
-            if (c[6] != (uint32_t)st.stencil_ref[f]) rec_CmdSetStencilReference(cb, face, c[6] = st.stencil_ref[f]);
+            if (c[4] != (svm[f] & 0xFF)) rec_CmdSetStencilCompareMask(cb, face, c[4] = svm[f] & 0xFF);
+            if (c[5] != (swm[f] & 0xFF)) rec_CmdSetStencilWriteMask(cb, face, c[5] = swm[f] & 0xFF);
+            if (c[6] != sref[f]) rec_CmdSetStencilReference(cb, face, c[6] = sref[f]);
         }
     }
     if (memcmp(dc.blend, st.blend_color, sizeof dc.blend)) {
@@ -10174,10 +10215,13 @@ have_pipe:
     uint32_t first_index = 0;
     if (use_index) {
         // (opt ib_first_index) the buffer bound at offset 0 and the draw's place in it as its first index: one bind
-        // for every mesh in the heap's buffer, where its offset differed from mesh to mesh
+        // for every mesh in the heap's buffer, where its offset differed from mesh to mesh. Past 4 GB (a bigger game
+        // memory) it is bound at 4 GB: RADV multiplies the first index by its size in 32 bits, so meshes with 32-bit
+        // indices there read those 4 GB below theirs, and their triangles stretched across the sky (#1884)
         uint32_t isz = itype_vk == VK_INDEX_TYPE_UINT16 ? 2 : 4;
-        VkDeviceSize boff = ib.off;
-        if (OPT_ON(IB_FIRST_INDEX) && ib.off % isz == 0 && ib.off / isz + icount <= 0x7FFFFFFFu) first_index = (uint32_t)(ib.off / isz), boff = 0;
+        VkDeviceSize boff = ib.off, base = ib.off & ~(VkDeviceSize)0xFFFFFFFFu;
+        if (OPT_ON(IB_FIRST_INDEX) && ib.off % isz == 0 && (ib.off - base) / isz + icount <= 0x7FFFFFFFu)
+            first_index = (uint32_t)((ib.off - base) / isz), boff = base;
         if (dc.ibuf != ib.buf || dc.ioff != boff || dc.itype != (uint32_t)itype_vk) {
             rec_CmdBindIndexBuffer(cb, ib.buf, boff, itype_vk);
             dc.ibuf = ib.buf; dc.ioff = boff; dc.itype = itype_vk;
@@ -10206,7 +10250,7 @@ have_pipe:
             Range v = st.vbuf[s];
             VkBuffer dbuf;
             VkDeviceSize doff;
-            if (v.addr && v.size && guest_fetch(v.addr, v.size, &dbuf, &doff)) {
+            if (v.addr && v.size && guest_fetch(v.addr, v.size, &dbuf, &doff) && !gmem_vertex_cut(dbuf, doff, v.size)) {
                 if (profd) prof_vertex_direct++;
                 race_probe_note(v.addr, v.size, false);
                 if (dc.vbuf[s] != dbuf || dc.voff[s] != doff) {
@@ -10547,9 +10591,8 @@ static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
 static VkPipelineLayout present_layout;
 static VkDescriptorSetLayout present_set_layout;
 
-// kind: PRESENT_CVD the Colour vision variant (present_cvd.frag: the matrix as fragment push constants at 32..80),
-// PRESENT_CRT Video > CRT screen (present_crt.frag: 32 more bytes after the matrix)
-enum { PRESENT_PLAIN, PRESENT_CVD, PRESENT_CRT };
+// kind: PRESENT_CVD the Colour vision variant (present_cvd.frag: the matrix as fragment push constants at 32..80)
+enum { PRESENT_PLAIN, PRESENT_CVD };
 static VkPipeline present_pipeline_kind(VkFormat fmt, int kind) {
     static struct { VkFormat f; int kind; VkPipeline p; } cache[12];
     for (int i = 0; i < 12; i++) if (cache[i].p && cache[i].f == fmt && cache[i].kind == kind) return cache[i].p;
@@ -10557,7 +10600,7 @@ static VkPipeline present_pipeline_kind(VkFormat fmt, int kind) {
         VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
         VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &b};
         VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &present_set_layout));
-        VkPushConstantRange r[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 32}, {VK_SHADER_STAGE_FRAGMENT_BIT, 32, 80}};
+        VkPushConstantRange r[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 32}, {VK_SHADER_STAGE_FRAGMENT_BIT, 32, 48}};
         VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                          .pSetLayouts = &present_set_layout, .pushConstantRangeCount = 2, .pPushConstantRanges = r};
         VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &present_layout));
@@ -10566,7 +10609,7 @@ static VkPipeline present_pipeline_kind(VkFormat fmt, int kind) {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
          .module = vk_builtin_shader("present.vert"), .pName = "main"},
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-         .module = vk_builtin_shader(kind == PRESENT_CRT ? "present_crt.frag" : kind == PRESENT_CVD ? "present_cvd.frag" : "present.frag"), .pName = "main"}};
+         .module = vk_builtin_shader(kind == PRESENT_CVD ? "present_cvd.frag" : "present.frag"), .pName = "main"}};
     VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
                                                  .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
@@ -10661,8 +10704,9 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
 // 35: DLSS's motion vectors (dlss_scene); Mirrored world's flipped copies: 38 the scene's (scene_post), 41 the world
 // map's, 42 the minimap's (map_mirror_image), 39 / 40 the map zoom blur's and frame generation's (map_blur_mirror,
 // vk_fg_generate), 43 / 44 the pause menu without and with Link (pause_link_mirror), 45 a face of the surroundings cube
-// (env_cube_thin; 46 / 47 its blur, 48-53 each face's blur so far), 54: debanding, 55: volumetric fog (both scene_post).
-enum { POST_IMAGES = 56 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
+// (env_cube_thin; 46 / 47 its blur, 48-53 each face's blur so far), 54: debanding, 55: volumetric fog (both scene_post),
+// 56-59 the screen filter: its blocks and its picture, for the window (56, 57) and for the 3D image alone (58, 59), 60: outlines.
+enum { POST_IMAGES = 61 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
                             //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa; 36-37 GTAO)
 static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
 static TexBackend *post_image(int i, uint32_t w, uint32_t h, VkFormat f) { return post_image_ex(i, w, h, f, 0); }
@@ -10979,6 +11023,55 @@ static void cpost_pass(VkCommandBuffer cb, const char *cs, const VkImageView *sr
     rec_CmdDispatch(cb, (w + 7) / 8, (h + 7) / 8, 1);
 }
 
+// ---- Video > Colour > Screen filter (screen_filter.h): the picture as another kind of screen would show it. Over the
+// whole picture at its size in the window (vk_present_draw), or over the 3D image alone, last in scene_post, so the HUD
+// drawn afterwards stays as it is. The 3D glasses always there: they need the scene's depth, and the HUD stays flat.
+static int filter_in_scene(void) {
+    int f = g_settings.screen_filter;
+    return f <= FILTER_OFF || f >= FILTER_COUNT || !g_settings.screen_filter_strength ? FILTER_OFF
+         : f == FILTER_GLASSES || !filter_takes_hud(f, g_settings.screen_filter_hud) ? f : FILTER_OFF;
+}
+static int filter_in_window(void) {
+    int f = g_settings.screen_filter;
+    return f <= FILTER_OFF || f >= FILTER_COUNT || !g_settings.screen_filter_strength || filter_in_scene() ? FILTER_OFF : f;
+}
+// The scene's depth for the 3D glasses: its image, how to tell metres from it and if the picture was flipped since.
+typedef struct { VkImageView view; float inv_proj[16]; bool mirrored; } FilterDepth;
+
+// src (its part `crop`; NULL: all) through filter f into a w x h image of format `fmt`. bottom_up: src's rows; out_up:
+// the result's. lin: linear light, else sRGB-encoded values.
+static TexBackend *screen_filter(VkCommandBuffer cb, int f, VkImageView src, const float *crop, bool bottom_up, bool out_up,
+                                 bool lin, uint32_t w, uint32_t h, VkFormat fmt, const FilterDepth *depth, int slot) {
+    int cell = (int)lroundf((float)g_settings.screen_filter_size * (float)h / 1080.0f);
+    if (cell < 2) cell = 2;
+    float pc[24] = {(float)w, (float)h, (float)f, g_settings.screen_filter_strength / 100.0f, 0, 0, 1, 1};
+    if (crop) memcpy(pc + 4, crop, 16);
+    pc[8] = filter_is_tv(f) ? g_settings.screen_filter_curve / 50.0f : 0;
+    pc[9] = (float)cell;
+    pc[10] = (float)(SDL_GetTicks() % 600000) / 1000.0f;
+    pc[11] = lin;
+    pc[12] = out_up;
+    pc[13] = bottom_up;
+    if (depth) {
+        const float *m = depth->inv_proj;  // (a point's distance only needs its depth: z = (x d + z) / (y d + w))
+        pc[14] = depth->mirrored;
+        pc[15] = nvn_depth_mode() == 0;
+        pc[16] = m[10], pc[17] = m[11], pc[18] = m[14], pc[19] = m[15];
+        pc[20] = 0.006f * pc[3];  // (each eye's largest shift, of the picture's width)
+        pc[21] = 5.0f;            // (metres: about where the camera has Link)
+    }
+    VkImageView in[3] = {src, src, depth ? depth->view : src};
+    if (filter_is_blocks(f)) {
+        TexBackend *c = post_image(slot, (w + cell - 1) / cell, (h + cell - 1) / cell, VK_FORMAT_R16G16B16A16_SFLOAT);
+        post_pass_pc(cb, "screen_cells.frag", in, 1, c, pc, 64, false);
+        in[1] = post_view(c);
+    }
+    TexBackend *o = post_image(slot + 1, w, h, fmt);
+    post_pass_pc(cb, "screen_filter.frag", in, 3, o, pc, sizeof pc, false);
+    vk_full_barrier(cb);
+    return o;
+}
+
 // The view the present samples: the game image, or its anti-aliased / upscaled version. ow x oh: the whole image's
 // size in the window (its crop is drawn into the viewport).
 static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, double ow_d, double oh_d) {
@@ -11271,11 +11364,29 @@ static TexBackend *fsr3_scene(VkCommandBuffer cb, TexBackend *b, uint32_t ow, ui
 static float fg_ysign(void);
 static bool invert4(const double *m, double *o);
 static int cam_best(uint32_t w, uint32_t h);
+static TexBackend *cam_depth(uint32_t w, uint32_t h);
 static bool scene_camera_and_depth(uint32_t w, uint32_t h, TexBackend **out_db, float inv_proj[16], float *out_near,
                                    float *out_far);
 static bool scene_camera_world(uint32_t w, uint32_t h, TexBackend **out_db, float inv_vp[16], float cam_pos[3]);
 
 static _Atomic int xess_failed;  // (xess_run: XeSS is not used again this run)
+
+// The thin line around them, over the finished scene (at its size in the window, after the upscaler).
+static TexBackend *outline_pass(VkCommandBuffer cb, TexBackend *db, VkImageView src, uint32_t w, uint32_t h, VkFormat fmt, bool mirrored) {
+    static const float colour[OUTLINE_COLOURS][3] = {  // (settings.h OUTLINE_*: linear light)
+        {0, 0, 0}, {1, .05f, .04f}, {1, .30f, .02f}, {1, .80f, .05f}, {.10f, .90f, .12f}, {.03f, .85f, 1}, {.07f, .22f, 1}, {1, .12f, .60f}, {1, 1, 1}};
+    if (!(db->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) return NULL;
+    const float *e = colour[g_settings.outline_enemies], *i = colour[g_settings.outline_items];
+    float pc[16] = {(float)w, (float)h, (float)db->width, (float)db->height, (float)g_settings.outline_width * (float)h / 1080.0f,
+                    OUTLINE_SHIFT, mirrored, 0, e[0], e[1], e[2], g_settings.outline_enemies != 0, i[0], i[1], i[2], g_settings.outline_items != 0};
+    VkImageView in[2] = {src, vk_image_view(db, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, (VkComponentMapping){0}, VK_IMAGE_ASPECT_STENCIL_BIT)};
+    TexBackend *o = post_image(60, w, h, fmt);
+    vk_full_barrier(cb);
+    gp_mark(cb, "outlines");
+    post_pass_pc(cb, "outline.frag", in, 2, o, pc, sizeof pc, false);
+    vk_full_barrier(cb);
+    return o;
+}
 
 static void scene_post(Prog *pr, CmdRec *r) {
     scene_up.t = NULL;
@@ -11304,12 +11415,13 @@ static void scene_post(Prog *pr, CmdRec *r) {
         grade = grade_wanted(&lut, gpc);
     }
     bool mirror = rt_mirror();
+    int filter = filter_in_scene();
     bool fsr3 = fsr_on && rt_fsr3() && mvec_enabled();  // (FSR 3 / 4: their own sharpening, RCAS, in place of CAS)
     bool xess = fsr_on && rt_xess() && mvec_enabled();  // (XeSS: the same inputs, its own anti-aliasing)
     if (!fsr3 && !xess && !dlss) rt_jitter_set_phases(8);  // (theirs: set by fsr3_scene, dlss_scene)
     // (Render scale over 100%: the scene larger than its place in the final image, brought down to it below)
     bool big = OPT_ON(SCENE_AREA_DOWN) && render_scale_now() > RSCALE_100;
-    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao && !fog && !deband && !mirror && !big) return;
+    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao && !fog && !deband && !mirror && !big && !filter && !outlines_on()) return;
     NvnTexture *t = scene_composite(pr, r), *rt = st.rt.ncolor ? st.rt.color[0] : NULL;
     if (!t) return;
     const float *vp = st.viewport[0];
@@ -11348,7 +11460,16 @@ static void scene_post(Prog *pr, CmdRec *r) {
         TexBackend *fog_db = NULL;
         float fog_inv_vp[16], fog_cam[3];
         bool fog_ok = fog && fog_light_now() && scene_camera_world(b->width, b->height, &fog_db, fog_inv_vp, fog_cam);
-        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok && !fog_ok && !deband && !mirror && !down) return;
+        TexBackend *lines = outlines_on() ? cam_depth(b->width, b->height) : NULL;  // (the depth image with the things' bits)
+        FilterDepth fd = {.mirrored = mirror};
+        if (filter == FILTER_GLASSES) {  // (no world camera - the title, a menu -: flat)
+            TexBackend *zb = NULL;
+            float zn, zf;
+            if (scene_camera_and_depth(b->width, b->height, &zb, fd.inv_proj, &zn, &zf))
+                fd.view = vk_image_view(zb, VK_IMAGE_VIEW_TYPE_2D, zb->format, 0, 1, 0, 1, (VkComponentMapping){0}, VK_IMAGE_ASPECT_DEPTH_BIT);
+            else filter = FILTER_OFF;
+        }
+        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok && !fog_ok && !deband && !mirror && !down && !filter && !lines) return;
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return;
@@ -11416,7 +11537,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
             out = f3;
             w = ow; h = oh;
             up = cas = down = false;
-        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok && !fog_ok && !deband && !mirror && !down) {
+        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok && !fog_ok && !deband && !mirror && !down && !filter && !lines) {
             // (xess is not in this test: when it is the mode in use, frs3_scene returning nothing means the frame had
             // no motion vectors yet - the first one after switching to it - and the game's own composite is drawn
             // instead. Leaving the function here with no output image set crashed on the next draw that sampled the
@@ -11492,6 +11613,16 @@ static void scene_post(Prog *pr, CmdRec *r) {
                 mirror_blit(cb, from, m);
                 out = m;
             }
+        }
+        if (lines) {
+            TexBackend *l = outline_pass(cb, lines, out ? post_view(out) : src, ow, oh, b->format, mirror);
+            if (l) out = l, w = ow, h = oh;
+        }
+        if (filter) {  // (at the scene's size in the window, whatever it was rendered at, and after the upscaler)
+            bool up_rows = fg_ysign() > 0;
+            out = screen_filter(cb, filter, out ? post_view(out) : src, NULL, up_rows, up_rows, true, ow, oh, b->format,
+                                filter == FILTER_GLASSES ? &fd : NULL, 58);
+            w = ow; h = oh;
         }
         vk_full_barrier(cb);
         {   // (debug) SAVAGEWIND_SCENE_POST_DUMP=<frame> (counted as SAVAGEWIND_SHOT_AT): that frame's scene, its EASU
@@ -11684,8 +11815,23 @@ bool renderer_save_album(const char *path) {
     return true;
 }
 
+// The world camera for the menu's thread, which draws the beacons' columns after the frame was presented, when fg already
+// belongs to the next one: kept when a candidate becomes the frame's most used.
+static struct { pthread_mutex_t lock; float m[FG_CAMERA_FLOATS]; uint64_t frame; bool have; } world_vp = {.lock = PTHREAD_MUTEX_INITIALIZER};
+static void world_vp_note(int i) {
+    static int noted = -1;
+    static uint64_t frame = ~0ull;
+    if (frame == fg.frame_id && (noted == i || fg.cand[i].draws <= fg.cand[noted].draws)) return;
+    frame = fg.frame_id, noted = i;
+    pthread_mutex_lock(&world_vp.lock);
+    memcpy(world_vp.m, fg.cand[i].m, sizeof world_vp.m);
+    world_vp.frame = frame, world_vp.have = true;
+    pthread_mutex_unlock(&world_vp.lock);
+}
+
 static void fg_draw(Prog *pr, CmdRec *r) {
-    if (!g_fg_want && !dlss_wanted() && !rt_xess() && !g_settings.finer_ao && !g_settings.volumetric_fog) return;  // (DLSS's and XeSS's camera vectors: dlss_scene and
+    if (!g_fg_want && !dlss_wanted() && !rt_xess() && !g_settings.finer_ao && !g_settings.volumetric_fog &&
+        g_settings.map_pins != 2 && !outlines_on() && g_settings.screen_filter != FILTER_GLASSES) return;  // (DLSS's and XeSS's camera vectors: dlss_scene and
                                                              //  fsr3_scene's XeSS branch make them the same way)
     uint64_t fnow = renderer_present_count();
     if (fg.frame_id != fnow) {
@@ -11709,7 +11855,7 @@ static void fg_draw(Prog *pr, CmdRec *r) {
                 // +0x88, objects.c nvn_exec_link). Read here it was often the next frame's, the game having moved on.
                 fg.cand[i].has_link = nvn_exec_link(fg.cand[i].link);
             }
-            if (i < 4) fg.cand[i].draws++;
+            if (i < 4 && ++fg.cand[i].draws >= 4) world_vp_note(i);
         }
     }
     if (!g_fg_want) return;
@@ -11781,6 +11927,10 @@ static int cam_best(uint32_t w, uint32_t h) {
     }
     return best;
 }
+static TexBackend *cam_depth(uint32_t w, uint32_t h) {  // that camera's depth image, or NULL
+    int k = cam_best(w, h);
+    return k >= 0 ? vk_tex(fg.cand[k].depth, true) : NULL;
+}
 
 static bool scene_camera_and_depth(uint32_t w, uint32_t h, TexBackend **out_db, float inv_proj[16], float *out_near,
                                    float *out_far) {
@@ -11814,6 +11964,18 @@ static bool scene_camera_world(uint32_t w, uint32_t h, TexBackend **out_db, floa
     cam_pos[0] = m[47]; cam_pos[1] = m[51]; cam_pos[2] = m[55];
     *out_db = db;
     return true;
+}
+
+// The frame's world camera for the overlay (Cheats > More light beacons): row-major, clip = vp * (x, y, z, 1), y up.
+// Between a frame's last draw and its present. False: no world drawn (the title, a load, a full-screen menu).
+bool vk_world_view_proj(double vp[16]) {
+    float m[FG_CAMERA_FLOATS];
+    pthread_mutex_lock(&world_vp.lock);
+    bool ok = world_vp.have && world_vp.frame + 3 >= renderer_present_count();
+    memcpy(m, world_vp.m, sizeof m);
+    pthread_mutex_unlock(&world_vp.lock);
+    if (ok) cam_view_proj(m, vp);
+    return ok;
 }
 
 // The depth image's rows: uv.y = (ndc.y * ysign + 1) / 2
@@ -12611,12 +12773,25 @@ static TexBackend *fsr3_scene(VkCommandBuffer cb, TexBackend *b, uint32_t ow, ui
 void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]) {
     if (!b || !b->image || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return;
     VkImageView src = post_process(cb, b, pv[6] > 0 ? vw / pv[6] : vw, pv[7] > 0 ? vh / pv[7] : vh);
+    int filter = filter_in_window();
+    float fpv[8] = {0, 0, 0, 0, 0, 0, 1, 1};
+    if (filter && vw >= 16 && vh >= 16) {  // (whole window pixels: its stripes and grids are made of them)
+        extern void vk_frame_suspend(void);
+        extern void vk_frame_resume(void);
+        bool f16 = b->format == VK_FORMAT_R16G16B16A16_SFLOAT || b->format == VK_FORMAT_R32G32B32A32_SFLOAT ||
+                   b->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+        vx = roundf(vx), vy = roundf(vy), vw = roundf(vw), vh = roundf(vh);
+        vk_frame_suspend();
+        src = post_view(screen_filter(cb, filter, src, pv + 4, pv[0] > 0.5f, false, f16, (uint32_t)vw, (uint32_t)vh,
+                                      f16 ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM, NULL, 56));
+        vk_frame_resume();
+        pv = fpv;
+    }
     // Accessibility > Colour vision: the whole picture (HUD included), after the anti-aliasing; off: present.frag.
     // The game's 8-bit image holds sRGB-encoded values (read raw); HDR's float picture (RGBA16F) is linear.
-    float cm[9], cpc[20];
-    bool cvd = colour_vision_matrix(cm), crt = g_settings.crt_screen != CRT_OFF;
-    if (crt && !cvd) memcpy(cm, (float[9]){1, 0, 0, 0, 1, 0, 0, 0, 1}, sizeof cm);
-    if (cvd || crt) {
+    float cm[9], cpc[12];
+    bool cvd = colour_vision_matrix(cm);
+    if (cvd) {
         bool lin = b->format == VK_FORMAT_R16G16B16A16_SFLOAT || b->format == VK_FORMAT_R32G32B32A32_SFLOAT ||
                    b->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
         for (int i = 0; i < 3; i++) {
@@ -12626,10 +12801,8 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
             cpc[i * 4 + 3] = 0;
         }
         cpc[3] = lin ? 1.0f : 0.0f;
-        memcpy(cpc + 12, pv + 4, 4 * sizeof cpc[0]);
-        cpc[16] = vw, cpc[17] = vh, cpc[18] = g_settings.crt_screen == CRT_CURVED ? 1.0f : 0.0f, cpc[19] = 0;
     }
-    VkPipeline p = present_pipeline_kind(vk_frame_format(), crt ? PRESENT_CRT : cvd ? PRESENT_CVD : PRESENT_PLAIN);
+    VkPipeline p = present_pipeline_kind(vk_frame_format(), cvd ? PRESENT_CVD : PRESENT_PLAIN);
     VkDescriptorSet ds = vk_alloc_set(present_set_layout);
     VkDescriptorImageInfo ii = {vk_default_sampler(true), src, VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0, .descriptorCount = 1,
@@ -12641,7 +12814,7 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     VkViewport vp = {vx, vy, vw, vh, 0, 1};
     rec_CmdSetViewport(cb, 0, 1, &vp);
     rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 32, pv);
-    if (cvd || crt) rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, crt ? 80 : 48, cpc);
+    if (cvd) rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, 48, cpc);
     rec_CmdDraw(cb, 3, 1, 0, 0);
     VkViewport full = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
     rec_CmdSetViewport(cb, 0, 1, &full);

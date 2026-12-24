@@ -551,7 +551,7 @@ dist:
 	cp third_party/fonts/NotoSansHebrew/OFL.txt "$(DIST)/NotoSansHebrew-OFL.txt"
 	cp third_party/fonts/FontAwesome/fa-solid-900.ttf "$(DIST)/"  # (the menus' icons, as SWMM+'s: OFL)
 	cp third_party/fonts/FontAwesome/LICENSE.txt "$(DIST)/FontAwesome-LICENSE.txt"
-	cp third_party/zstd/LICENSE.txt "$(DIST)/Zstandard-LICENSE.txt"  # (NUP files: the decoder, BSD)
+	cp third_party/zstd/LICENSE.txt "$(DIST)/Zstandard-LICENSE.txt"  # (NUP files, BSD)
 	cp docs/media/wordmark.png docs/media/wordmark_config.png docs/media/wordmark_boot.png docs/media/default_splash.jpg "$(DIST)/"  # (the name in the menus' header: runtime/ui/ui_theme.h)
 	cp third_party/FidelityFX/LICENSE.txt "$(DIST)/FidelityFX-LICENSE.txt"  # (AMD FidelityFX SDK, MIT: README "License")
 	if [ -f build/fsr-dlls/amd_fidelityfx_loader_vk.dll ]; then cp build/fsr-dlls/amd_fidelityfx_*_vk.dll \
@@ -673,7 +673,7 @@ test-game-opts: $(B)/test_game_opts
 
 .PHONY: test-game-opts
 
-$(B)/test_pc_controls: tests/test_pc_controls.c runtime/hle/input.c runtime/hle/bindings.c runtime/settings.h
+$(B)/test_pc_controls: tests/test_pc_controls.c runtime/hle/input.c runtime/hle/bindings.c runtime/map_strip.c runtime/map_strip.h runtime/settings.h
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -ffunction-sections -fdata-sections -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -isystem third_party -o $@ $< -fuse-ld=lld -Wl,--gc-sections $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) -lSDL3 -lm
 
@@ -714,7 +714,7 @@ $(B)/test_wrapper_cmd: tests/test_wrapper_cmd.c runtime/wrapper_cmd.c runtime/wr
 	@mkdir -p $(dir $@)
 	$(CC) -O1 -Iruntime -o $@ tests/test_wrapper_cmd.c runtime/wrapper_cmd.c
 
-$(B)/test_options_pointer: tests/test_options_pointer.c runtime/pc_cursor.c runtime/pc_cursor.h runtime/pc_cursor_math.h runtime/nvn/hud_scale.h
+$(B)/test_options_pointer: tests/test_options_pointer.c runtime/pc_cursor.c runtime/map_strip.c runtime/map_strip.h runtime/pc_cursor.h runtime/pc_cursor_math.h runtime/nvn/hud_scale.h
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -ffunction-sections -fdata-sections -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -isystem third_party -o $@ $< -fuse-ld=lld -Wl,--gc-sections $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) -lSDL3 -lm
 
@@ -846,10 +846,10 @@ $(B)/test_motion_keyboard: tools/test_motion_keyboard.c runtime/hle/motion.c run
 	$(CC) -O1 -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_motion_keyboard.c \
 	    runtime/dsu.c $(TEST_LD) -lSDL3 -lm $(if $(filter windows,$(PLATFORM)),-lws2_32)
 
-$(B)/test_motion_sensors: tools/test_motion_sensors.c runtime/hle/motion.c runtime/dsu.c $(RT_HDRS)
+$(B)/test_motion_sensors: tools/test_motion_sensors.c runtime/hle/motion.c runtime/dsu.c runtime/deck_imu.c $(RT_HDRS)
 	@mkdir -p $(B)
 	$(CC) -O1 -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_motion_sensors.c \
-	    runtime/dsu.c $(TEST_LD) -lSDL3 -lm $(if $(filter windows,$(PLATFORM)),-lws2_32)
+	    runtime/dsu.c runtime/deck_imu.c $(TEST_LD) -lSDL3 -lm $(if $(filter windows,$(PLATFORM)),-lws2_32)
 
 $(B)/test_gyro_activation: tools/test_gyro_activation.c runtime/pc_gyro_scene.c $(RT_HDRS)
 	@mkdir -p $(B)
@@ -977,11 +977,20 @@ test-gamefs: $(B)/test_gamefs
 
 # runtime/nup.c: the NUP reader on containers made by the test, broken ones too (no game files)
 .PHONY: test-nup
-$(B)/test_nup: tools/test_nup.c runtime/nup.c runtime/nup.h runtime/zstd_decode.c runtime/game_file_check.c runtime/gamefs.c runtime/update_crypto.c $(B)/inc/game_files_1.9.0.inc
+$(B)/test_nup: tools/test_nup.c runtime/nup.c runtime/nup.h runtime/zstd_lib.c runtime/game_file_check.c runtime/gamefs.c runtime/update_crypto.c $(B)/inc/game_files_1.9.0.inc
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -std=gnu11 -Wall $(OSFLAGS) $(NUP_TEST_FLAGS) -Iruntime -I$(B)/inc -isystem third_party -o $@ tools/test_nup.c runtime/zstd_decode.c runtime/game_file_check.c runtime/gamefs.c $(TEST_OS) runtime/update_crypto.c -lz -lpthread
+	$(CC) -O2 -std=gnu11 -Wall $(OSFLAGS) $(NUP_TEST_FLAGS) -Iruntime -I$(B)/inc -isystem third_party -o $@ tools/test_nup.c runtime/zstd_lib.c runtime/game_file_check.c runtime/gamefs.c $(TEST_OS) runtime/update_crypto.c -lz -lpthread
 test-nup: $(B)/test_nup
 	cd $(B) && ./test_nup
+
+# runtime/nup_write.c, nup_convert.c: a folder to a NUP file and back, stopped, cut off and broken on the way, on a small game
+# made by the test (no game files)
+.PHONY: test-nup-convert
+$(B)/test_nup_convert: tools/test_nup_convert.c runtime/nup_convert.c runtime/nup_convert.h runtime/nup_write.c runtime/nup_write.h runtime/nup_mount.c runtime/nup.c runtime/nup.h runtime/game_files.h runtime/zstd_lib.c runtime/gamefs.c runtime/update_crypto.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -std=gnu11 -Wall $(OSFLAGS) $(NUP_TEST_FLAGS) -Iruntime -isystem third_party -o $@ tools/test_nup_convert.c runtime/nup.c runtime/nup_mount.c runtime/zstd_lib.c runtime/gamefs.c $(TEST_OS) runtime/update_crypto.c -lz -lpthread
+test-nup-convert: $(B)/test_nup_convert
+	cd $(B) && ./test_nup_convert
 
 # runtime/paths.c: the game files' folder in a place the player chose (made, marked, deleted from)
 .PHONY: test-game-dir
@@ -1184,6 +1193,16 @@ test-readback-wait: $(B)/test_readback_wait
 	$(B)/test_readback_wait
 
 .PHONY: test-readback-wait
+
+# Texture rows by helper threads: the wait for them from two threads at once.
+$(B)/test_tex_async: tests/test_tex_async.c runtime/nvn/vulkan/tex_async.c runtime/nvn/vulkan/tex_async.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< -lpthread
+
+test-tex-async: $(B)/test_tex_async
+	$(B)/test_tex_async
+
+.PHONY: test-tex-async
 
 # Per-object motion vectors: a previous frame's draw whose fingerprint jumped is another object's (#1785).
 $(B)/test_mvec_match: tests/test_mvec_match.c runtime/nvn/vulkan/mvec_match.h

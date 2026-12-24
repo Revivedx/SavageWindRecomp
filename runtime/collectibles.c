@@ -53,32 +53,40 @@ static int table_state;
 enum { K_BOOL, K_S32 };
 static const struct { uint8_t size, value, hash; } layout[2] = {{0x18, 0x0b, 0x0c}, {0x28, 0x18, 0x1c}};
 
-// Entries: the Koroks, the shrines' cleared flags, the towers', the mini-bosses' and the chests' (bool), the shrines'
-// found flags (s32), and the Korok count (s32)
+// Entries: the Koroks, the shrines' cleared flags, the towers', the mini-bosses', the chests', the great fairies' and
+// the memories' (bool), the shrines' and the stables' found flags (s32), and the Korok count (s32)
 #define N_KOROK COLLECT_KOROKS
 #define N_SHRINE COLLECT_SHRINES
 #define N_TOWER COLLECT_REGIONS
 #define N_BOSS COLLECT_BOSSES
 #define N_CHEST COLLECT_CHESTS
+#define N_FAIRY COLLECT_FAIRIES
+#define N_MEMORY COLLECT_MEMORIES
+#define N_STABLE COLLECT_STABLES
 #define E_CLEARED N_KOROK
 #define E_TOWER (E_CLEARED + N_SHRINE)
 #define E_BOSS (E_TOWER + N_TOWER)
 #define E_CHEST (E_BOSS + N_BOSS)
-#define E_FOUND (E_CHEST + N_CHEST)
-#define E_TOTAL (E_FOUND + N_SHRINE)
+#define E_FAIRY (E_CHEST + N_CHEST)
+#define E_MEMORY (E_FAIRY + N_FAIRY)
+#define E_FOUND (E_MEMORY + N_MEMORY)
+#define E_STABLE (E_FOUND + N_SHRINE)
+#define E_TOTAL (E_STABLE + N_STABLE)
 #define N_ENTRY (E_TOTAL + 1)
 static int entry_kind(int e) { return e < E_FOUND ? K_BOOL : K_S32; }
 // What an entry is of: its CollectKind, or COLLECT_KINDS for a tower's. The entries of a kind the table hasn't are unused.
 static int entry_of(int e) {
-    return e < E_CLEARED || e == E_TOTAL ? COLLECT_KOROK : e < E_TOWER || e >= E_FOUND ? COLLECT_SHRINE
-         : e < E_BOSS ? COLLECT_KINDS : e < E_CHEST ? COLLECT_BOSS : COLLECT_CHEST;
+    return e < E_CLEARED || e == E_TOTAL ? COLLECT_KOROK : e < E_TOWER ? COLLECT_SHRINE
+         : e < E_BOSS ? COLLECT_KINDS : e < E_CHEST ? COLLECT_BOSS : e < E_FAIRY ? COLLECT_CHEST
+         : e < E_MEMORY ? COLLECT_FAIRY : e < E_FOUND ? COLLECT_MEMORY : e < E_STABLE ? COLLECT_SHRINE : COLLECT_STABLE;
 }
 static bool entry_used(int e) { int k = entry_of(e); return k == COLLECT_KINDS || tab.have[k]; }
 static uint32_t entry_hash(int e) {
     return e < E_CLEARED ? tab.korok[e].flag : e < E_TOWER ? tab.shrine[e - E_CLEARED].cleared
          : e < E_BOSS ? tab.tower[e - E_TOWER] : e < E_CHEST ? tab.boss[e - E_BOSS].flag
-         : e < E_FOUND ? tab.chest[e - E_CHEST].flag
-         : e < E_TOTAL ? tab.shrine[e - E_FOUND].found : tab.koroks_found;
+         : e < E_FAIRY ? tab.chest[e - E_CHEST].flag
+         : e < E_MEMORY ? tab.fairy[e - E_FAIRY].flag : e < E_FOUND ? tab.memory[e - E_MEMORY].flag
+         : e < E_STABLE ? tab.shrine[e - E_FOUND].found : e < E_TOTAL ? tab.stable[e - E_STABLE].found : tab.koroks_found;
 }
 
 typedef struct { uint32_t hash; uint16_t entry; } Key;
@@ -100,7 +108,8 @@ static uint64_t asked_until;                  // plat_now_ns; under lock
 static CollectState state = COLLECT_READING;  // under lock
 typedef struct {
     CollectCounts counts[COLLECT_REGIONS + 1];  // [COLLECT_REGIONS]: all of them
-    bool korok_got[N_KOROK], shrine_found[N_SHRINE], boss_got[N_BOSS], chest_got[N_CHEST];  // (found, cleared, defeated, opened)
+    bool korok_got[N_KOROK], shrine_found[N_SHRINE], shrine_cleared[N_SHRINE], boss_got[N_BOSS], chest_got[N_CHEST],
+        fairy_got[N_FAIRY], memory_got[N_MEMORY], stable_got[N_STABLE];  // (found, cleared, defeated, opened)
 } CollectRead;
 static CollectRead last;  // the last read; under lock
 
@@ -258,6 +267,7 @@ static void read_counts(CollectRead *out) {
     for (int i = 0; in_index[COLLECT_SHRINE] && i < N_SHRINE; i++) {
         CollectCounts *r = &out->counts[tab.shrine[i].region];
         bool cleared = flag_value(E_CLEARED + i) != 0, found = out->shrine_found[i] = cleared || flag_value(E_FOUND + i);
+        out->shrine_cleared[i] = cleared;
         r->shrines_total++, all->shrines_total++;
         r->shrines_found += found, all->shrines_found += found;
         r->shrines_cleared += cleared, all->shrines_cleared += cleared;
@@ -274,6 +284,9 @@ static void read_counts(CollectRead *out) {
         r->chests_total++, all->chests_total++;
         r->chests += got, all->chests += got;
     }
+    for (int i = 0; in_index[COLLECT_FAIRY] && i < N_FAIRY; i++) out->fairy_got[i] = flag_value(E_FAIRY + i) != 0;
+    for (int i = 0; in_index[COLLECT_MEMORY] && i < N_MEMORY; i++) out->memory_got[i] = flag_value(E_MEMORY + i) != 0;
+    for (int i = 0; in_index[COLLECT_STABLE] && i < N_STABLE; i++) out->stable_got[i] = flag_value(E_STABLE + i) != 0;
     for (int i = 0; i < N_TOWER; i++) out->counts[i].tower = flag_value(E_TOWER + i) != 0;
 }
 
@@ -285,7 +298,7 @@ static void set_state(CollectState s, const CollectRead *c) {
 }
 
 // ---- the regions' names, by text language (kept: a name given out stays valid)
-typedef struct { char folder[8]; char name[COLLECT_REGIONS][64]; } RegionNames;
+typedef struct { char folder[8]; CollectNames of; } RegionNames;
 static RegionNames *names[32];  // under lock
 static int nnames;
 static unsigned names_gen;      // under lock: one more for each language added
@@ -307,8 +320,9 @@ static void table_ready(void) {
             for (int i = 0; i < N_ENTRY; i++)
                 if (entry_used(i)) keys[nkeys++] = (Key){entry_hash(i), (uint16_t)i};
             qsort(keys, nkeys, sizeof *keys, key_cmp);
-            static const char *const what[COLLECT_KINDS] = {"Korok seeds", "shrines", "mini-bosses", "treasure chests"};
-            static const int total[COLLECT_KINDS] = {N_KOROK, N_SHRINE, N_BOSS, N_CHEST};
+            static const char *const what[COLLECT_KINDS] = {"Korok seeds", "shrines", "mini-bosses", "treasure chests", "stables",
+                                                            "great fairies", "memories"};
+            static const int total[COLLECT_KINDS] = {N_KOROK, N_SHRINE, N_BOSS, N_CHEST, N_STABLE, N_FAIRY, N_MEMORY};
             for (int k = 0; k < COLLECT_KINDS; k++)
                 if (tab.have[k]) LOG("[collect] %d %s from the game files\n", total[k], what[k]);
                 else LOG("[collect] the game files don't have the %d %s as expected (a mod?): no hints for them\n", total[k], what[k]);
@@ -325,7 +339,7 @@ static void table_ready(void) {
     RegionNames *n = calloc(1, sizeof *n);
     if (!n) return;
     snprintf(n->folder, sizeof n->folder, "%s", folder);
-    collect_table_names(&tab, folder, n->name);
+    collect_table_names(&tab, folder, &n->of);
     pthread_mutex_lock(&lock);
     names[nnames++] = n, names_gen++;
     pthread_mutex_unlock(&lock);
@@ -394,7 +408,18 @@ const char *collectibles_region_name(int region) {
     pthread_mutex_lock(&lock);
     RegionNames *n = names_find(folder);
     pthread_mutex_unlock(&lock);
-    return n && n->name[region][0] ? n->name[region] : NULL;
+    return n && n->of.region[region][0] ? n->of.region[region] : NULL;
+}
+
+const char *collectibles_place_name(const CollectPlace *p) {
+    if (p->kind == ATLAS_TOWER) return collectibles_region_name(p->of);
+    if (p->kind != COLLECT_SHRINE && p->kind != COLLECT_STABLE) return NULL;
+    const char *folder = language_text_folder();
+    pthread_mutex_lock(&lock);
+    RegionNames *n = names_find(folder);
+    pthread_mutex_unlock(&lock);
+    const char *name = !n ? "" : p->kind == COLLECT_SHRINE ? n->of.shrine[p->of] : n->of.stable[p->of];
+    return name[0] ? name : NULL;
 }
 
 unsigned collectibles_names_generation(void) {
@@ -441,6 +466,57 @@ int collectibles_missing(CollectPoint *out, int max) {
     }
     pthread_mutex_unlock(&lock);
     return n;
+}
+
+int collectibles_places(CollectPlace *out, int max) {
+    int n = 0;
+    pthread_mutex_lock(&lock);
+    if (state == COLLECT_READY) {
+        const bool *have = last.counts[COLLECT_REGIONS].have;
+        const struct { CollectKind kind; const CollectActor *at; const bool *got; int n; } list[] = {
+            {COLLECT_KOROK, tab.korok, last.korok_got, N_KOROK},
+            {COLLECT_BOSS, tab.boss, last.boss_got, N_BOSS},
+            {COLLECT_CHEST, tab.chest, last.chest_got, N_CHEST},
+            {COLLECT_FAIRY, tab.fairy, last.fairy_got, N_FAIRY},
+            {COLLECT_MEMORY, tab.memory, last.memory_got, N_MEMORY},
+        };
+        for (int k = 0; k < COUNT(list); k++)
+            for (int i = 0; have[list[k].kind] && i < list[k].n && n < max; i++) {
+                const CollectActor *a = &list[k].at[i];
+                out[n++] = (CollectPlace){a->x, a->z, list[k].kind, list[k].got[i] ? PLACE_DONE : PLACE_LEFT, 0, last.counts[a->region].tower};
+            }
+        for (int i = 0; have[COLLECT_SHRINE] && i < N_SHRINE && n < max; i++) {
+            const CollectShrine *sh = &tab.shrine[i];
+            out[n++] = (CollectPlace){sh->x, sh->z, COLLECT_SHRINE,
+                                      last.shrine_cleared[i] ? PLACE_DONE : last.shrine_found[i] ? PLACE_FOUND : PLACE_LEFT,
+                                      (uint8_t)i, last.counts[sh->region].tower};
+        }
+        for (int i = 0; have[COLLECT_STABLE] && i < N_STABLE && n < max; i++) {
+            const CollectStable *st = &tab.stable[i];
+            out[n++] = (CollectPlace){st->x, st->z, COLLECT_STABLE, last.stable_got[i] ? PLACE_DONE : PLACE_LEFT, (uint8_t)i,
+                                      last.counts[st->region].tower};
+        }
+        for (int i = 0; i < N_TOWER && n < max; i++) {
+            bool on = last.counts[i].tower;
+            out[n++] = (CollectPlace){tab.tower_x[i], tab.tower_z[i], ATLAS_TOWER, on ? PLACE_DONE : PLACE_LEFT, (uint8_t)i, on};
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return n;
+}
+
+bool collectibles_nearest_shrine(const float from[3], float to[3]) {
+    float best = -1;
+    pthread_mutex_lock(&lock);
+    if (state == COLLECT_READY && last.counts[COLLECT_REGIONS].have[COLLECT_SHRINE])
+        for (int i = 0; i < N_SHRINE; i++) {
+            const CollectShrine *sh = &tab.shrine[i];
+            float dx = sh->x - from[0], dy = sh->y - from[1], dz = sh->z - from[2], d = dx * dx + dy * dy + dz * dz;
+            if (last.shrine_found[i] || (best >= 0 && d >= best)) continue;
+            best = d, to[0] = sh->x, to[1] = sh->y, to[2] = sh->z;
+        }
+    pthread_mutex_unlock(&lock);
+    return best >= 0;
 }
 
 // collectibles: the counts, all of Hyrule and by region, and the towers activated (the first time: a few seconds to read

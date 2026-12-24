@@ -20,7 +20,7 @@ uint64_t plat_now_ns(void){return 1000000000;}
 void plat_accessibility_shortcuts(bool allow) { (void)allow; }
 #include "game_sites.h"
 GameSites g_site;  // (no game: runtime/hle/bindings.c finds no HUD prompt)
-const char *g_game_version;  // (no game: bow_drawn is false)
+const char *g_game_version;  // (no game: the bow is idle)
 uint64_t g_heap_max;
 Cpu *kernel_current_cpu(void){abort();}
 void vibration_update(SDL_Gamepad *p,bool f,int t){(void)p;(void)f;(void)t;abort();}
@@ -43,6 +43,7 @@ bool framepace_menu_ui(void){return paused;}
 bool framepace_title_ui(void){return false;}
 bool framepace_dialogue_ui(void){return false;}
 bool framepace_in_event(void){return false;}
+bool ui_scope_up(void) { return false; }
 // (the control endpoint and the DSU poll: off here; no controller, so no dual-stick)
 bool control_enabled(void){return false;}
 bool control_fly_toggle(void){abort();}

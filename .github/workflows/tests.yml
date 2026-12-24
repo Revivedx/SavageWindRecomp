@@ -29,6 +29,7 @@ jobs:
       layout: ${{ steps.filter.outputs.layout }}
       astc: ${{ steps.filter.outputs.astc }}
       simd: ${{ steps.filter.outputs.simd }}
+      patches: ${{ steps.filter.outputs.patches }}
       translate: ${{ steps.filter.outputs.translate }}
       feedback_alias: ${{ steps.filter.outputs.feedback_alias }}
       launch_flags: ${{ steps.filter.outputs.launch_flags }}
@@ -58,6 +59,15 @@ jobs:
               - 'tools/simd_c.py'
               - 'tools/test_simd*'
               - '.github/workflows/tests.yml'
+            patches:
+              - 'tools/patches.py'
+              - 'tools/game_sites.py'
+              - 'tools/lifter.py'
+              - 'tools/simd_c.py'
+              - 'tools/test_patches_arm.py'
+              - 'runtime/cpu.h'
+              - 'runtime/simd*.h'
+              - '.github/workflows/tests.yml'
             feedback_alias:
               - 'runtime/nvn/vulkan/exec.c'
               - 'tools/test_feedback_alias.py'
@@ -72,12 +82,12 @@ jobs:
               - 'tools/launch_flags_curated.txt'
               - '.github/workflows/tests.yml'
             nup:
-              - 'runtime/nup.*'
+              - 'runtime/nup*'
               - 'runtime/game_file_check.*'
               - 'third_party/zstd/**'
               - 'runtime/gamefs.*'
               - 'runtime/romfs_build.*'
-              - 'tools/test_nup.c'
+              - 'tools/test_nup*.c'
               - 'tools/test_gamefs.c'
               - '.github/workflows/tests.yml'
 
@@ -133,6 +143,16 @@ jobs:
           cache-dependency-glob: .github/workflows/tests.yml
       - run: uv run --no-project --with lz4 --with unicorn --with capstone python tools/test_simd.py --jobs "$(nproc)"
 
+  # The C of tools/patches.py compiles for x86-64 and for ARM, whose game code has no runtime/simd.h (no game code).
+  patches:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.patches == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 tools/test_patches_arm.py
+
   # Every GLSL translation of random Maxwell programs compiles (shaderc) and validates (SPIRV-Tools).
   translate:
     needs: changes
@@ -164,7 +184,8 @@ jobs:
       - uses: actions/checkout@v7
       - run: python3 tools/gen_launch_flags.py --check
 
-  # The NUP reader on containers the test makes, broken ones too, with the memory checks on (no game files).
+  # The NUP reader on containers the test makes, broken ones too, and a folder converted to one and back, stopped and cut off on
+  # the way, with the memory checks on (no game files).
   nup:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.nup == 'true') }}
@@ -175,3 +196,4 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends clang zlib1g-dev
       - run: make test-gamefs
       - run: make test-nup NUP_TEST_FLAGS="-g -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+      - run: make test-nup-convert NUP_TEST_FLAGS="-g -fsanitize=address,undefined -fno-sanitize-recover=undefined"

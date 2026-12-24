@@ -3148,6 +3148,22 @@ static int rm_rf(const char *p, bool keep_root) {
     return keep_root ? 0 : rmdir(p);
 }
 
+// Gameplay > Default compendium pictures: the player's picture of a Hyrule Compendium entry (pict_book/<entry>.jpg in the
+// save) is read as the one the game sells for that entry (UI/PictureBook/<entry>.jpg, a mod's first). The save keeps the
+// player's own, back with the option off. NULL: not one of those, or no such picture.
+static uint8_t *compendium_picture(const char *path, uint64_t *size) {
+    if (!g_settings.compendium_default_pictures || !is_save_path(path)) return NULL;
+    const char *at = strstr(path, "/pict_book/");
+    size_t len = strlen(path), n = 0;
+    if (!at || len < 4 || strcmp(path + len - 4, ".jpg")) return NULL;
+    char rel[256], host[1200];
+    if (snprintf(rel, sizeof rel, "UI/PictureBook/%s", at + 11) >= (int)sizeof rel || strchr(at + 11, '/')) return NULL;
+    if (!mods_find_file("", rel, host, sizeof host, NULL, 0)) snprintf(host, sizeof host, "%s/%s", g_romfs_dir ? g_romfs_dir : "", rel);
+    uint8_t *data = gf_load(host, 4u << 20, &n);
+    *size = n;
+    return data;
+}
+
 static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
     HostFs *fs = s->state;
     char p[2048], p2[2048];
@@ -3239,6 +3255,7 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
         }
         if (fs->save_history && !(mode & 2))
             f->patched = history_play_file(p + strlen(fs->root), &f->patched_size);
+        if (!f->patched && !(mode & 2)) f->patched = compendium_picture(p, &f->patched_size);
         if (!f->patched && pl >= 13 && !strcmp(p + pl - 13, "game_data.sav") && test_warp_active()) {
             struct stat sb;
             if (!fstat(fd, &sb) && sb.st_size > 0 && (f->patched = malloc((size_t)sb.st_size)) &&

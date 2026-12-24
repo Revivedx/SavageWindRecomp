@@ -27,7 +27,8 @@ enum {
     BIND_MENU_SUBTAB_PREV, BIND_MENU_SUBTAB_NEXT,        // pause menu sub-tab switch (mirrors right stick left/right)
     BIND_CONSOLE,                                        // opens/closes the console (runtime/ui/menu.mm; keyboard only)
     BIND_DURABILITY,                                     // inventory and Quick Replace only
-    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks + walk + tilt + gyro + fly + sub-tab + console + durability
+    BIND_MAP_PLACES,                                     // the game's map with Cheats > Interactive map on: opens it
+    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks + walk + tilt + gyro + fly + sub-tab + console + durability + map
 };
 // BIND_DEV_ANY (a capture only): the next press of either device is taken, a controller button for the controller side,
 // a key or mouse button for the keyboard side (only the stick-direction slots ignore the controller)
@@ -35,9 +36,10 @@ enum { BIND_DEV_PAD, BIND_DEV_KEY, BIND_DEV_ANY };
 // Gyro grouping is for the UI. Walk, Tilt and gyro bindings allow duplicates on both devices and never take part
 // in swaps, including when a legacy slot is rebound to their input. Other host slots keep their shared context.
 static inline bool bind_key_gyro(int slot) { return slot >= BIND_GYRO_UP && slot <= BIND_GYRO_CENTER; }
+// A shortcut of one menu: it may share its key with anything (the stick click with gameplay crouch)
+static inline bool bind_slot_shares(int slot) { return slot == BIND_DURABILITY || slot == BIND_MAP_PLACES; }
 static inline bool bind_key_same_context(int a, int b) {
-    // A menu shortcut may share the stick click with gameplay crouch.
-    if (a == BIND_DURABILITY || b == BIND_DURABILITY) return false;
+    if (bind_slot_shares(a) || bind_slot_shares(b)) return false;
     if ((a == BIND_MENU_SUBTAB_PREV || a == BIND_MENU_SUBTAB_NEXT) &&
         (b == BIND_MENU_SUBTAB_PREV || b == BIND_MENU_SUBTAB_NEXT))
         return true;
@@ -69,6 +71,9 @@ extern int16_t g_bind_pad[BIND_KEY_COUNT];  // PADB value, -1 = none; use bind_p
 extern int16_t g_bind_key[BIND_KEY_COUNT];  // SDL_Scancode or BIND_MOUSE + button per input (0 = none)
 extern int16_t g_bind_pad2[BIND_KEY_COUNT]; // optional secondary PADB value, -1 = none
 extern int16_t g_bind_key2[BIND_KEY_COUNT]; // optional secondary SDL_Scancode or BIND_MOUSE + button (0 = none)
+// BIND_MAP_PLACES until it is given a binding of its own: what D-pad Down is bound to
+#define BIND_FOLLOW (-2)
+int bind_host(int dev, int slot, bool alt); // what the slot answers to now, with that
 bool bind_pad_slot(int slot);               // raw buttons, walk, tilt, gyro and fly; false for stick directions
 
 const char *bind_input_name(int slot);         // "Pause menu", "Move forward", "Camera up"...
@@ -181,6 +186,7 @@ void act_reset(void);                         // every action back to the defaul
 uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode));    // actions the keyboard side holds
 uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons);         // ... the controller side holds
 uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host_buttons); // the runtime's A/B/X/Y in play
+uint64_t act_scope_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host_buttons);    // the game's in the scope, prompts following
 uint64_t act_game_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host_buttons);     // the game's A/B/X/Y in play
 void act_moving(bool on);                                                    // (Link moving: before act_poll)
 void act_publish(uint64_t keys, uint64_t pads);                             // (bit per action)

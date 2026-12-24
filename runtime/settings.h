@@ -153,6 +153,9 @@ typedef struct {
     // Tilink Beats, the Master Cycle Zero's radio (runtime/tilinkbeats.c): every station is off until the player turns it on
     bool tilinkbeats_fm;           // Hyrule FM: the game's own music, shuffled, from the player's game files
     bool tilinkbeats_ytm;          // YouTube Music: the player's own app window, started and controlled from the game
+    bool compendium_default_pictures;  // the Compendium shows the game's pictures in place of the player's (services/fs.c)
+    bool sensor_shrines_too;       // Sensor+ also reacts to shrines while set to something else (korok_sensor.c)
+    bool tilinkbeats_files;        // My Music: the player's own files, from the music folder next to savagewind.ini
     bool tilinkbeats_list;       // Tilink Beats: the playlist below, in YouTube Music (needs tilinkbeats_ytm)
     char tilinkbeats_playlist[256]; // Tilink Beats' playlist link (a music.youtube.com playlist)
     bool tilinkbeats_on_foot;      // the radio keeps playing after Link gets off the cycle
@@ -165,6 +168,7 @@ typedef struct {
     int vsync;           // VSYNC_*
     bool rumble;         // controller vibration
     int rumble_strength; // vibration intensity percent: 10..100 (default 100)
+    bool dualsense_haptics;  // the game's HD rumble on a wired DualSense's own actuators (hle/dualsense_haptics.c)
     bool adaptive_triggers;  // a DualSense's trigger gets heavier while it draws the bow (hle/vibration.c)
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
     bool guide_menu_button; // controller's Guide / Home button opens the Savage Wind menu (ui/menu.mm)
@@ -320,7 +324,14 @@ typedef struct {
     bool color_lut_set;      // the ini names a LUT (or none): the player chose; the first setup offers COLOR_LUT_RECOMMENDED
     unsigned game_options_first;  // the game's own options set before there is an option.sav (game_flags.c), 0: none
     char look_head[64], look_upper[64], look_lower[64];  // Gameplay > Armor look: the armor's actor, "" as worn
-    int crt_screen;              // Video > Colour > CRT screen: CRT_*
+    int outline_enemies;         // Options > Accessibility > Outlines: 0 off, or their colour (nvn/vulkan/exec.c outline_pass)
+    int outline_items;           // ... of things to pick up: the same
+    int outline_width;           // ... pixels of a 1080-line picture (1..8)
+    int screen_filter;           // Video > Colour > Screen filter: FILTER_*
+    int screen_filter_strength;  // ... percent, 0..100 (3D glasses: the depth)
+    int screen_filter_size;      // ... the handhelds' and pixels' blocks, pixels of a 1080-line picture (2..24)
+    int screen_filter_curve;     // ... the televisions' curved glass, percent (0: flat)
+    int screen_filter_hud;       // ... the HUD and menus too: 0 the televisions only, 1 on, 2 off
     // Options > Accessibility > Colour vision (runtime/colour_vision.h): a correction of the presented picture
     int colour_vision;           // COLOUR_VISION_*: 0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia
     int colour_vision_strength;  // percent, 10..100 (COLOUR_VISION_STRENGTH_DEFAULT)
@@ -339,6 +350,11 @@ typedef struct {
     bool collectibles_map_shrines;  // shrines not found yet on the game's map (runtime/collectibles_map.c)
     bool collectibles_map_bosses;   // overworld mini-bosses not defeated yet on the game's map (runtime/collectibles_map.c)
     bool collectibles_map_chests;   // treasure chests not opened yet on the game's map (runtime/collectibles_map.c)
+    bool map_atlas;          // the exact places of what there is to find on the game's map, done and left (runtime/ui/map_atlas.mm)
+    bool map_atlas_all;      // (in the regions whose tower isn't activated too)
+    unsigned map_atlas_off;  // (the kinds not shown: a bit for each, by CollectKind)
+    bool map_atlas_left;     // (only what is left, not what is done)
+    int map_pins;            // light beacons of our own: 0 off, 1 on the map, 2 in the world too (runtime/map_pins.c)
     bool more_stamps;        // up to 99,999 stamps on the map instead of 100 (runtime/map_stamps.c)
     bool show_all_places;    // every shrine, tower, lab and stable on the map (runtime/place_display.c)
     bool map_clear_rate;     // the map's completion percentage before the game is cleared (runtime/assists.c)
@@ -366,6 +382,7 @@ typedef struct {
     bool no_bullet_time;     // drawing the bow in the air does not slow time down (link_perks.c)
     bool skip_cutscenes;     // skippable cutscenes are skipped without pressing anything (link_perks.c)
     bool no_rain_slip;       // Link does not slip on wet walls (link_perks.c)
+    bool enemies_chase_far;   // enemies follow Link far out of their territory (link_perks.c)
     bool horse_call_anywhere; // the called horse comes from any distance, with any saddle (link_perks.c)
     int cryonis_blocks;      // Cryonis blocks that can stand at once (CRYONIS_CHOICES, link_perks.c)
     int climb_speed;         // percent of the speed Link climbs at (MOVE_SPEED_CHOICES, link_perks.c)
@@ -457,7 +474,15 @@ extern const char *const g_weather_keys[WEATHER_COUNT];  // (the ini and `weathe
 #define TEXT_SIZE_CHOICES {85, 100, 115, 130, 150}            // (Accessibility > Dialogue text size, percent)
 #define TEXT_SIZE_DEFAULT_INDEX 1
 #define COLOUR_VISION_COUNT 4  // (Accessibility > Colour vision: off, protanopia, deuteranopia, tritanopia)
-enum { CRT_OFF, CRT_FLAT, CRT_CURVED, CRT_COUNT };
+// Video > Colour > Screen filter (vulkan/screen_filter.h has their shader, exec.c runs it). Televisions, then handhelds
+// and pixels (drawn from blocks), then the 3D glasses. Keys: settings.c g_filter_keys.
+enum { FILTER_OFF, FILTER_CRT, FILTER_SCANLINES, FILTER_COMPOSITE, FILTER_TAPE, FILTER_MONO, FILTER_LCD, FILTER_DOTS,
+       FILTER_GREENS, FILTER_GREYS, FILTER_EARLY, FILTER_MOSAIC, FILTER_FEWER, FILTER_SMOOTH, FILTER_GLASSES, FILTER_COUNT };
+static inline bool filter_is_tv(int f) { return f >= FILTER_CRT && f <= FILTER_MONO; }
+#define OUTLINE_COLOURS 9  // off, red, orange, yellow, green, cyan, blue, pink, white
+static inline bool filter_takes_hud(int f, int hud) { return hud == 1 || (hud == 0 && filter_is_tv(f)); }
+static inline bool filter_is_blocks(int f) { return f >= FILTER_LCD && f <= FILTER_SMOOTH; }
+extern const char *const g_filter_keys[FILTER_COUNT];
 extern const char *const g_colour_vision_keys[COLOUR_VISION_COUNT];  // (the ini's names: off, protanopia, ...)
 #define COLOUR_VISION_STRENGTH_DEFAULT 100  // (percent)
 #define FOV_CHOICES {70, 80, 90, 100, 110, 120, 130, 140, 150}  // (percent; 100: the game's own)
@@ -495,7 +520,7 @@ static inline bool settings_quick_replace(void) {
 }
 static inline bool settings_collectibles_map(void) {
     return g_settings.collectibles_map_koroks || g_settings.collectibles_map_shrines ||
-           g_settings.collectibles_map_bosses || g_settings.collectibles_map_chests;
+           g_settings.collectibles_map_bosses || g_settings.collectibles_map_chests || g_settings.map_atlas;
 }
 
 void settings_load(void);

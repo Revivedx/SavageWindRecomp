@@ -1,6 +1,8 @@
 // What Link can do, changed by the player: Cheats, Accessibility and Gameplay options that game code patches ask for
 // (tools/patches.py; the sites are optional groups in tools/game_sites.py, so a game version without one of them goes
 // without that option).
+#include <math.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -28,6 +30,56 @@ int rt_no_rain_slip(void) { return g_settings.no_rain_slip; }
 
 // Cheats > Call your horse from anywhere: whistling works with any saddle as with the Ancient Saddle (_horse_warp)
 int rt_horse_call_anywhere(void) { return g_settings.horse_call_anywhere; }
+
+// Cheats > Enemies chase farther. An enemy turns back when Link leaves its territory (TerritoryArea of its AI program,
+// metres around where it was placed: 60 to 250 for most), and forgets Link past its LostDist (100 m, 30 m up or down).
+// A parameter is read once, when the enemy appears, as a pointer to its number, so an enemy gets a pointer to one of ours
+// from here, which holds the game's number or the longer one: the option works at once on those already there.
+// (_enemy_float_param, _enemy_lost_range; without the sites nothing changes)
+#define CHASE_RANGE 1500.0f
+#define CHASE_HEIGHT 300.0f
+#define TERRITORIES 32
+static float g_territory[TERRITORIES];  // the game's numbers, each once
+static float *g_territory_now;          // what the enemies read (guest memory)
+static int g_nterritory;
+static int g_chase_far = -1;
+static pthread_mutex_t g_territory_lock = PTHREAD_MUTEX_INITIALIZER;
+RT_ON_RESET(territory_reset) { g_nterritory = 0; g_territory_now = NULL; g_chase_far = -1; }
+
+static float territory(float game) { return g_settings.enemies_chase_far && game > 0 && game < CHASE_RANGE ? CHASE_RANGE : game; }
+
+// name: the CRC-32 of the parameter's name; ptr: where the game keeps its number
+uint64_t rt_enemy_float_param(uint32_t name, uint64_t ptr) {
+    if (name != 0x63aa494du || !ptr) return ptr;  // TerritoryArea
+    float v;
+    memcpy(&v, (const void *)(uintptr_t)ptr, sizeof v);
+    pthread_mutex_lock(&g_territory_lock);
+    if (!g_territory_now) g_territory_now = hle_alloc(sizeof g_territory);
+    int i = 0;
+    while (i < g_nterritory && g_territory[i] != v) i++;
+    if (g_territory_now && i < TERRITORIES) {
+        if (i == g_nterritory) g_territory[g_nterritory++] = v;
+        g_territory_now[i] = territory(v);
+        ptr = (uint64_t)(uintptr_t)&g_territory_now[i];
+    }
+    pthread_mutex_unlock(&g_territory_lock);
+    return ptr;
+}
+
+// Has the enemy lost Link: v0 how far it sees Link, v1 and v2 how far below and above
+void rt_enemy_lost_range(Cpu *c) {
+    if (g_chase_far != g_settings.enemies_chase_far) {
+        pthread_mutex_lock(&g_territory_lock);
+        g_chase_far = g_settings.enemies_chase_far;
+        for (int i = 0; i < g_nterritory; i++) g_territory_now[i] = territory(g_territory[i]);
+        pthread_mutex_unlock(&g_territory_lock);
+    }
+    if (!g_settings.enemies_chase_far) return;
+    union { uint32_t u; float f; } d = {.u = (uint32_t)c->v[0]}, lo = {.u = (uint32_t)c->v[1]}, hi = {.u = (uint32_t)c->v[2]};
+    if (d.f > 0) d.f = fmaxf(d.f, CHASE_RANGE);
+    lo.f = fminf(lo.f, -CHASE_HEIGHT), hi.f = fmaxf(hi.f, CHASE_HEIGHT);
+    c->v[0] = d.u, c->v[1] = lo.u, c->v[2] = hi.u;
+}
 
 // Cheats > Cryonis blocks: how many can stand at once. The game keeps three links to its blocks and, for a fourth,
 // takes the oldest one's place after breaking it (_cryonis_break). With a higher limit that block stays instead: its

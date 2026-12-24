@@ -742,6 +742,16 @@ def _arrow_gravity(gen, a):
             f'  /* {a:#x}: ldr s1, [x20, #0x108] (arrow gravity) */')
 
 
+# When an arrow's fall starts (#425): the game tests once per update whether the arrow (x0) is past its bow's distance.
+# An update of the console's is up to 8 m of flight, so above 30 fps the fall started several metres early. At the test's
+# entry, runtime/hle/framepace.c rt_arrow_falls answers for the console's updates (-1: the game's own test, as at 30 fps).
+def _arrow_falls(gen, a):
+    assert _word(gen, a) == 0xf9403408, hex(_word(gen, a))  # ldr x8, [x0, #0x68]
+    return ('{ extern int rt_arrow_falls(uint64_t); int falls = rt_arrow_falls(c->x[0]); '
+            'if (falls >= 0) { c->x[0] = (uint32_t)falls; return; } c->x[8] = LD64(c->x[0] + 0x68); }'
+            f'  /* {a:#x}: ldr x8, [x0, #0x68] (does the arrow fall?) */')
+
+
 # Experimental glide decay (runtime/hle/framepace.c rt_glide_overspeed_dec). The paraglider's stick-gated update
 # subtracts its OverSpeedDec parameter from velocity +0x181c (0x7000c866f0) or +0x1824 (0x7000c867b4) once per guest
 # update with no time step, so above 30 fps a windbomb launch loses its momentum too soon. The two sites hold the same
@@ -1000,11 +1010,13 @@ def _snd_frame_floor(gen, a):
 # a whole number of frames, seconds / the sound frame's length in seconds (1.9.0 0x7001334c64), and what fades the sound
 # reads that number as 30ths of a second. The same at 30 fps, but at 120 every such fade took four times its length, and
 # a fast travel's loading screen waits for one. The frame's length is at least the console's 1/30 s for this count only.
+# The divide goes through rt_fdiv_s: fp_op_s is not declared in the AArch64 asm lift, so the game code failed to build
+# on a Mac.
 
 def _snd_fade_frames(gen, a):
     assert _word(gen, a) == 0x1e201900, hex(_word(gen, a))  # fdiv s0, s8, s0
     return ('{ extern float rt_snd_fade_frame(float); union { uint32_t u; float f; } s = { .u = (uint32_t)c->v[0] }; '
-            's.f = rt_snd_fade_frame(s.f); c->v[0] = s.u; } fp_op_s(c, FOP_DIV, 0, 8, 0);'
+            's.f = rt_snd_fade_frame(s.f); c->v[0] = s.u; } rt_fdiv_s(c, 0, 8, 0);'
             f'  /* {a:#x}: fdiv s0, s8, s0 (a sound fade: seconds to 30ths) */')
 
 
@@ -1940,6 +1952,23 @@ def _horse_warp(gen, a):
             f'  /* {a:#x}: tbz w0, #0, {target:#x} (the horse\'s saddle: Call your horse from anywhere) */')
 
 
+# Cheats > Enemies chase farther (runtime/link_perks.c): the number of an AI program's parameter, as the enemy asks for it
+# by name (x20 the parameter, +8 its name's CRC-32; x0 where the number is), and the reach of the check that an enemy
+# has lost Link (v0 far, v1 below, v2 above).
+
+def _enemy_float_param(gen, a):
+    assert _word(gen, a) == 0x52800028, hex(_word(gen, a))  # mov w8, #1
+    return ('{ extern uint64_t rt_enemy_float_param(uint32_t, uint64_t); '
+            'c->x[0] = rt_enemy_float_param(LD32(c->x[20] + 8), c->x[0]); c->x[8] = 1; }'
+            f'  /* {a:#x}: mov w8, #1 (an AI number by name: Enemies chase farther) */')
+
+
+def _enemy_lost_range(gen, a):
+    assert _word(gen, a) == 0xbd40f102, hex(_word(gen, a))  # ldr s2, [x8, #0xf0]
+    return ('{ extern void rt_enemy_lost_range(Cpu *); c->v[2] = LD32(c->x[8] + 0xf0); rt_enemy_lost_range(c); }'
+            f'  /* {a:#x}: ldr s2, [x8, #0xf0] (has an enemy lost Link: Enemies chase farther) */')
+
+
 # Cheats > Cryonis blocks (runtime/link_perks.c rt_cryonis_break): the rune takes one of its three block slots for a new
 # block, and with all three in use breaks the oldest one's block first (x0 the rune, x1 the slot's link) and hands that
 # slot out. The call goes to the runtime, with the break itself and the check of a link it starts with.
@@ -2460,6 +2489,7 @@ PATCHES = {
     'weather_forecast_publish': _weather_forecast_publish,
     'weather_hud_refresh': _weather_hud_refresh,
     'arrow_fall_gravity': _arrow_gravity,
+    'arrow_falls': _arrow_falls,
     'glide_overspeed_dec_181c': _glide_overspeed_dec,
     'glide_overspeed_dec_1824': _glide_overspeed_dec,
     'glide_overspeed_add_181c': _glide_overspeed_add,
@@ -2594,6 +2624,8 @@ PATCHES = {
     'demo_skip_state': _demo_skip_state,
     'rain_slip': _rain_slip,
     'horse_warp': _horse_warp,
+    'enemy_float_param': _enemy_float_param,
+    'enemy_lost_range': _enemy_lost_range,
     'cryonis_break': _cryonis_break,
     'link_speed_run': _link_speed(0),
     'link_speed_swim': _link_speed(1),

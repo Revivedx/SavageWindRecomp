@@ -22,6 +22,9 @@ const char *settings_file(void) {
     return e && *e ? e : "savagewind.ini";
 }
 
+const char *const g_filter_keys[FILTER_COUNT] = {"off", "crt", "scanlines", "composite", "tape", "mono", "lcd", "dots", "greens",
+                                                 "greys", "early", "mosaic", "fewer", "smooth", "3d"};
+
 Settings g_settings = {
     .retain_manual_saves = false,  // (off by default: each manual save kept takes about 1 MB, with no cap)
     .fullscreen = false,
@@ -124,6 +127,9 @@ Settings g_settings = {
     .menu_remember_pos = false,
     .day_cycle_length = DAY_CYCLE_DEFAULT,
     .color_lut_strength = 100,
+    .screen_filter_strength = 100,
+    .outline_width = 3,
+    .screen_filter_size = 5,
     .haze = 100,
     .haze_low = -1,
     .volumetric_fog = false,
@@ -570,6 +576,7 @@ void settings_load(void) {
             g_settings.sharpening = p < 0 ? 0 : p > 100 ? 10 : (p + 5) / 10;
         }
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
+        else if (!strcmp(key, "dualsense_haptics")) g_settings.dualsense_haptics = atoi(val) != 0;
         else if (!strcmp(key, "adaptive_triggers")) g_settings.adaptive_triggers = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
         else if (!strcmp(key, "freecam_sticks")) g_settings.freecam_sticks = atoi(val) != 0;
@@ -599,6 +606,7 @@ void settings_load(void) {
         else if (!strcmp(key, "show_durability")) g_settings.show_durability = atoi(val) != 0;
         else if (!strcmp(key, "quick_drop")) g_settings.quick_drop = atoi(val) != 0;
         else if (!strcmp(key, "tilinkbeats_fm")) g_settings.tilinkbeats_fm = atoi(val) != 0;
+        else if (!strcmp(key, "tilinkbeats_files")) g_settings.tilinkbeats_files = atoi(val) != 0;
         else if (!strcmp(key, "tilinkbeats_ytm")) g_settings.tilinkbeats_ytm = atoi(val) != 0;
         else if (!strcmp(key, "tilinkbeats_list")) g_settings.tilinkbeats_list = atoi(val) != 0;
         else if (!strcmp(key, "tilinkbeats_playlist"))
@@ -611,6 +619,7 @@ void settings_load(void) {
         else if (!strcmp(key, "discord_app_id"))
             snprintf(g_settings.discord_app_id, sizeof g_settings.discord_app_id, "%s",
                      strcmp(val, "default") && strcmp(val, "none") ? val : "");
+        else if (!strcmp(key, "compendium_default_pictures")) g_settings.compendium_default_pictures = atoi(val) != 0;
         else if (!strcmp(key, "album_hq_export")) g_settings.album_hq_export = atoi(val) != 0;
         else if (!strcmp(key, "achievements")) g_settings.achievements = atoi(val) != 0;
         else if (!strcmp(key, "ach_popup_style")) {
@@ -844,6 +853,11 @@ void settings_load(void) {
         else if (!strcmp(key, "infinite_rupees")) g_settings.infinite_rupees = atoi(val) != 0;
         else if (!strcmp(key, "item_multiplier")) g_settings.item_multiplier = atoi(val);
         else if (!strcmp(key, "free_sprint")) g_settings.free_sprint = atoi(val) != 0;
+        else if (!strcmp(key, "map_atlas")) g_settings.map_atlas = atoi(val) != 0;
+        else if (!strcmp(key, "map_atlas_all")) g_settings.map_atlas_all = atoi(val) != 0;
+        else if (!strcmp(key, "map_atlas_off")) g_settings.map_atlas_off = (unsigned)atoi(val) & 0xff;
+        else if (!strcmp(key, "map_atlas_left")) g_settings.map_atlas_left = atoi(val) != 0;
+        else if (!strcmp(key, "map_pins")) g_settings.map_pins = atoi(val) == 1 || atoi(val) == 2 ? atoi(val) : 0;
         else if (!strcmp(key, "more_stamps")) g_settings.more_stamps = atoi(val) != 0;
         else if (!strcmp(key, "show_all_places")) g_settings.show_all_places = atoi(val) != 0;
         else if (!strcmp(key, "map_clear_rate")) g_settings.map_clear_rate = atoi(val) != 0;
@@ -874,12 +888,30 @@ void settings_load(void) {
         else if (!strcmp(key, "look_head")) look_set(g_settings.look_head, val);
         else if (!strcmp(key, "look_upper")) look_set(g_settings.look_upper, val);
         else if (!strcmp(key, "look_lower")) look_set(g_settings.look_lower, val);
-        else if (!strcmp(key, "crt_screen")) g_settings.crt_screen = !strcmp(val, "flat") ? CRT_FLAT : !strcmp(val, "curved") ? CRT_CURVED : CRT_OFF;
+        else if (!strcmp(key, "crt_screen")) {  // (the option before the other filters)
+            if (!strcmp(val, "flat") || !strcmp(val, "curved")) {
+                g_settings.screen_filter = FILTER_CRT;
+                g_settings.screen_filter_curve = !strcmp(val, "curved") ? 50 : 0;
+            }
+        }
+        else if (!strcmp(key, "screen_filter")) {
+            g_settings.screen_filter = FILTER_OFF;
+            for (int i = 0; i < FILTER_COUNT; i++)
+                if (!strcmp(val, g_filter_keys[i])) g_settings.screen_filter = i;
+        }
+        else if (!strcmp(key, "screen_filter_strength")) g_settings.screen_filter_strength = atoi(val);
+        else if (!strcmp(key, "outline_enemies")) g_settings.outline_enemies = (unsigned)atoi(val) < OUTLINE_COLOURS ? atoi(val) : 0;
+        else if (!strcmp(key, "outline_items")) g_settings.outline_items = (unsigned)atoi(val) < OUTLINE_COLOURS ? atoi(val) : 0;
+        else if (!strcmp(key, "outline_width")) g_settings.outline_width = atoi(val) < 1 ? 1 : atoi(val) > 8 ? 8 : atoi(val);
+        else if (!strcmp(key, "screen_filter_size")) g_settings.screen_filter_size = atoi(val);
+        else if (!strcmp(key, "screen_filter_curve")) g_settings.screen_filter_curve = atoi(val);
+        else if (!strcmp(key, "screen_filter_hud")) g_settings.screen_filter_hud = !strcmp(val, "on") ? 1 : !strcmp(val, "off") ? 2 : 0;
         else if (!strcmp(key, "colour_vision_strength")) g_settings.colour_vision_strength = atoi(val);  // (percent)
         else if (!strcmp(key, "god_mode")) g_settings.god_mode = atoi(val) != 0;
         else if (!strcmp(key, "health_regen")) g_settings.health_regen = atoi(val) != 0;
         else if (!strcmp(key, "show_health")) g_settings.show_health = atoi(val) != 0;
         else if (!strcmp(key, "sensor_plus_early")) g_settings.sensor_plus_early = atoi(val) != 0;
+        else if (!strcmp(key, "sensor_shrines_too")) g_settings.sensor_shrines_too = atoi(val) != 0;
         else if (!strcmp(key, "korok_sensor")) g_settings.korok_sensor = atoi(val) != 0;
         else if (!strcmp(key, "no_fall_damage")) g_settings.no_fall_damage = atoi(val) != 0;
         else if (!strcmp(key, "game_speed")) {
@@ -898,6 +930,7 @@ void settings_load(void) {
         else if (!strcmp(key, "no_bullet_time")) g_settings.no_bullet_time = atoi(val) != 0;
         else if (!strcmp(key, "skip_cutscenes")) g_settings.skip_cutscenes = atoi(val) != 0;
         else if (!strcmp(key, "no_rain_slip")) g_settings.no_rain_slip = atoi(val) != 0;
+        else if (!strcmp(key, "enemies_chase_far")) g_settings.enemies_chase_far = atoi(val) != 0;
         else if (!strcmp(key, "horse_call_anywhere")) g_settings.horse_call_anywhere = atoi(val) != 0;
         else if (!strcmp(key, "cryonis_blocks")) g_settings.cryonis_blocks = atoi(val);
         else if (!strcmp(key, "climb_speed")) g_settings.climb_speed = atoi(val);
@@ -1074,6 +1107,9 @@ void settings_load(void) {
     g_settings.color_lut_strength = CLAMP(g_settings.color_lut_strength, 0, 100);
     g_settings.colour_vision_strength = CLAMP(g_settings.colour_vision_strength, 10, 100);
     g_settings.stick_cam_x = CLAMP(g_settings.stick_cam_x, STICK_CAM_MIN, STICK_CAM_MAX);
+    g_settings.screen_filter_strength = CLAMP(g_settings.screen_filter_strength, 0, 100);
+    g_settings.screen_filter_size = CLAMP(g_settings.screen_filter_size, 2, 24);
+    g_settings.screen_filter_curve = CLAMP(g_settings.screen_filter_curve, 0, 100);
     g_settings.stick_cam_y = CLAMP(g_settings.stick_cam_y, STICK_CAM_MIN, STICK_CAM_MAX);
     g_settings.menu_text_size = CLAMP(g_settings.menu_text_size, 80, 150);
     g_settings.rumble_strength = CLAMP(g_settings.rumble_strength, RUMBLE_STRENGTH_MIN, RUMBLE_STRENGTH_MAX);
@@ -1174,6 +1210,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "reflex = %d\n", g_settings.reflex > REFLEX_OFF && g_settings.reflex < REFLEX_COUNT ? g_settings.reflex : REFLEX_OFF);
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
+    fprintf(f, "dualsense_haptics = %d\n", g_settings.dualsense_haptics);
     fprintf(f, "adaptive_triggers = %d\n", g_settings.adaptive_triggers);
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);
     fprintf(f, "guide_menu_button = %d\n", g_settings.guide_menu_button);
@@ -1189,6 +1226,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "show_durability = %d\n", g_settings.show_durability);
     fprintf(f, "quick_drop = %d\n", g_settings.quick_drop);
     fprintf(f, "tilinkbeats_fm = %d\n", g_settings.tilinkbeats_fm);
+    fprintf(f, "tilinkbeats_files = %d\n", g_settings.tilinkbeats_files);
     fprintf(f, "tilinkbeats_ytm = %d\n", g_settings.tilinkbeats_ytm);
     fprintf(f, "tilinkbeats_list = %d\n", g_settings.tilinkbeats_list);
     fprintf(f, "tilinkbeats_playlist = %s\n", g_settings.tilinkbeats_playlist[0] ? g_settings.tilinkbeats_playlist : "none");
@@ -1198,6 +1236,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "quick_sort = %d\n", g_settings.quick_sort);
     fprintf(f, "discord_rpc = %d\n", g_settings.discord_rpc);
     if (g_settings.discord_app_id[0]) fprintf(f, "discord_app_id = %s\n", g_settings.discord_app_id);
+    fprintf(f, "compendium_default_pictures = %d\n", g_settings.compendium_default_pictures);
     fprintf(f, "album_hq_export = %d\n", g_settings.album_hq_export ? 1 : 0);
     fprintf(f, "achievements = %d\n", g_settings.achievements ? 1 : 0);
     int ap = g_settings.ach_popup_style;
@@ -1321,6 +1360,11 @@ bool settings_save_to(const char *path) {
     fprintf(f, "infinite_rupees = %d\n", g_settings.infinite_rupees);
     fprintf(f, "item_multiplier = %d\n", g_settings.item_multiplier);
     fprintf(f, "free_sprint = %d\n", g_settings.free_sprint);
+    fprintf(f, "map_atlas = %d\n", g_settings.map_atlas);
+    fprintf(f, "map_atlas_all = %d\n", g_settings.map_atlas_all);
+    fprintf(f, "map_atlas_off = %u\n", g_settings.map_atlas_off);
+    fprintf(f, "map_atlas_left = %d\n", g_settings.map_atlas_left);
+    fprintf(f, "map_pins = %d\n", g_settings.map_pins);
     fprintf(f, "more_stamps = %d\n", g_settings.more_stamps);
     fprintf(f, "show_all_places = %d\n", g_settings.show_all_places);
     fprintf(f, "map_clear_rate = %d\n", g_settings.map_clear_rate);
@@ -1341,11 +1385,19 @@ bool settings_save_to(const char *path) {
     fprintf(f, "look_head = %s\n", g_settings.look_head[0] ? g_settings.look_head : "worn");
     fprintf(f, "look_upper = %s\n", g_settings.look_upper[0] ? g_settings.look_upper : "worn");
     fprintf(f, "look_lower = %s\n", g_settings.look_lower[0] ? g_settings.look_lower : "worn");
-    fprintf(f, "crt_screen = %s\n", g_settings.crt_screen == CRT_FLAT ? "flat" : g_settings.crt_screen == CRT_CURVED ? "curved" : "off");
+    int sf = g_settings.screen_filter;
+    fprintf(f, "screen_filter = %s\n", g_filter_keys[sf >= 0 && sf < FILTER_COUNT ? sf : 0]);
+    fprintf(f, "screen_filter_strength = %d\n", g_settings.screen_filter_strength);
+    fprintf(f, "outline_enemies = %d\noutline_items = %d\noutline_width = %d\n", g_settings.outline_enemies,
+            g_settings.outline_items, g_settings.outline_width);
+    fprintf(f, "screen_filter_size = %d\n", g_settings.screen_filter_size);
+    fprintf(f, "screen_filter_curve = %d\n", g_settings.screen_filter_curve);
+    fprintf(f, "screen_filter_hud = %s\n", g_settings.screen_filter_hud == 1 ? "on" : g_settings.screen_filter_hud == 2 ? "off" : "auto");
     fprintf(f, "god_mode = %d\n", g_settings.god_mode);
     fprintf(f, "health_regen = %d\n", g_settings.health_regen);
     fprintf(f, "show_health = %d\n", g_settings.show_health);
     fprintf(f, "sensor_plus_early = %d\n", g_settings.sensor_plus_early);
+    fprintf(f, "sensor_shrines_too = %d\n", g_settings.sensor_shrines_too);
     fprintf(f, "korok_sensor = %d\n", g_settings.korok_sensor);
     fprintf(f, "no_fall_damage = %d\n", g_settings.no_fall_damage);
     fprintf(f, "game_speed = %d\n", g_settings.game_speed ? g_settings.game_speed : 100);
@@ -1361,6 +1413,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "no_bullet_time = %d\n", g_settings.no_bullet_time);
     fprintf(f, "skip_cutscenes = %d\n", g_settings.skip_cutscenes);
     fprintf(f, "no_rain_slip = %d\n", g_settings.no_rain_slip);
+    fprintf(f, "enemies_chase_far = %d\n", g_settings.enemies_chase_far);
     fprintf(f, "horse_call_anywhere = %d\n", g_settings.horse_call_anywhere);
     fprintf(f, "cryonis_blocks = %d\n", g_settings.cryonis_blocks);
     fprintf(f, "climb_speed = %d\n", g_settings.climb_speed);

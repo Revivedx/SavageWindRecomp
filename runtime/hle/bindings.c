@@ -29,7 +29,8 @@ _Static_assert(PADB_LTRIGGER == SDL_GAMEPAD_BUTTON_COUNT, "trigger pseudo-button
     SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_DOWN, \
     [BIND_WALK ... BIND_GYRO_CENTER] = -1, \
     [BIND_FLY] = SDL_GAMEPAD_BUTTON_MISC1,  /* fly mode (test builds): the Capture / Share / Mute button, which the game never uses */ \
-    [BIND_MENU_SUBTAB_PREV ... BIND_CONSOLE] = -1, [BIND_DURABILITY] = SDL_GAMEPAD_BUTTON_LEFT_STICK}
+    [BIND_MENU_SUBTAB_PREV ... BIND_CONSOLE] = -1, [BIND_DURABILITY] = SDL_GAMEPAD_BUTTON_LEFT_STICK, \
+    [BIND_MAP_PLACES] = BIND_FOLLOW}
 #define DEF_KEY { \
     SDL_SCANCODE_E, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_SPACE, BIND_MOUSE + SDL_BUTTON_LEFT, SDL_SCANCODE_LCTRL, \
     BIND_MOUSE + SDL_BUTTON_MIDDLE, SDL_SCANCODE_Q, SDL_SCANCODE_R, BIND_MOUSE + SDL_BUTTON_RIGHT, SDL_SCANCODE_F, \
@@ -38,20 +39,26 @@ _Static_assert(PADB_LTRIGGER == SDL_GAMEPAD_BUTTON_COUNT, "trigger pseudo-button
     SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_I, SDL_SCANCODE_K, \
     SDL_SCANCODE_J, SDL_SCANCODE_L, SDL_SCANCODE_C, SDL_SCANCODE_T, \
     SDL_SCANCODE_I, SDL_SCANCODE_K, SDL_SCANCODE_J, SDL_SCANCODE_L, SDL_SCANCODE_U, SDL_SCANCODE_O, SDL_SCANCODE_P, \
-    SDL_SCANCODE_F7, 0, 0, SDL_SCANCODE_GRAVE, SDL_SCANCODE_LCTRL}
+    SDL_SCANCODE_F7, 0, 0, SDL_SCANCODE_GRAVE, SDL_SCANCODE_LCTRL, BIND_FOLLOW}
 static const int16_t k_def_pad[BIND_KEY_COUNT] = DEF_PAD, k_def_key[BIND_KEY_COUNT] = DEF_KEY;
 int16_t g_bind_pad[BIND_KEY_COUNT] = DEF_PAD, g_bind_key[BIND_KEY_COUNT] = DEF_KEY;
 int16_t g_bind_pad2[BIND_KEY_COUNT], g_bind_key2[BIND_KEY_COUNT];
 
 bool bind_pad_slot(int slot) {
-    return (slot >= 0 && slot < BIND_PAD_COUNT) || (slot >= BIND_WALK && slot <= BIND_MENU_SUBTAB_NEXT) || slot == BIND_DURABILITY;
+    return (slot >= 0 && slot < BIND_PAD_COUNT) || (slot >= BIND_WALK && slot <= BIND_MENU_SUBTAB_NEXT) || bind_slot_shares(slot);
+}
+
+int bind_host(int dev, int slot, bool alt) {
+    const int16_t *t = dev == BIND_DEV_PAD ? g_bind_pad : g_bind_key, *t2 = dev == BIND_DEV_PAD ? g_bind_pad2 : g_bind_key2;
+    if (t[slot] == BIND_FOLLOW && !(alt && t2[slot] > (dev == BIND_DEV_PAD ? -1 : 0))) slot = BIND_DOWN;
+    return alt ? t2[slot] : t[slot];
 }
 
 static const char *const k_ini[BIND_KEY_COUNT] = {
     "a", "b", "x", "y", "lstick", "rstick", "l", "r", "zl", "zr", "plus", "minus", "left", "up", "right", "down",
     "ls_up", "ls_down", "ls_left", "ls_right", "rs_up", "rs_down", "rs_left", "rs_right", "walk", "tilt",
     "gyro_up", "gyro_down", "gyro_left", "gyro_right", "gyro_turn_left", "gyro_turn_right", "gyro_center", "fly",
-    "menu_subtab_prev", "menu_subtab_next", "console", "durability",
+    "menu_subtab_prev", "menu_subtab_next", "console", "durability", "map_places",
 };
 // What each raw Switch input does apart from the 41 actions: the Key bindings page and the F1 overlay list these by
 // function, never by the Switch button. Left stick press has no function of its own (the action Crouch covers it): it
@@ -69,7 +76,7 @@ static const char *const k_names[BIND_KEY_COUNT] = {
     "Gyro turn left", "Gyro turn right", "Gyro recenter",
     "Fly mode (test builds)",
     "Menu: previous sub-tab", "Menu: next sub-tab",
-    "Console", "Show Equipment Durability",
+    "Console", "Show Equipment Durability", "Interactive map",
 };
 // controller buttons by position (savagewind.ini)
 static const char *const k_pad_ini[PADB_HOST_COUNT] = {
@@ -904,17 +911,30 @@ static uint64_t act_trigger_buttons(uint64_t raw, int (*held)(int scancode), uin
 // A is Interact's button, B Sprint's or Cancel's, X Jump's, Y Attack's or Water spin attack's, so a rebound Interact
 // still confirms there. Decoupled from raw menu rebinds, so that rebinding a menu slot (e.g. "Menu: sort / sensor")
 // never hijacks them in play. Only the raw keyboard/pad mask is rewritten; script/console/cursor/auto-continue bits
-// stay untouched. Not what the game reads: act_game_buttons.
-uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host) {
+// stay untouched. What the game reads in a cutscene too, whose Skip is on X, and in the scope (act_scope_buttons); in the
+// rest of play it reads act_game_buttons.
+static bool prompt_takes_button(int id);
+static uint64_t shown_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host, bool prompt_first) {
+#define SHOWN_HELD(id) (!(prompt_first && prompt_takes_button(id)) && act_held_host(id, held, host))
     raw &= ~((1ull << BIND_Y) | (1ull << BIND_X) | (1ull << BIND_A) | (1ull << BIND_B));
-    if (act_held_host(3, held, host) || act_held_host(36, held, host)) raw |= 1ull << BIND_Y;
+    if (SHOWN_HELD(3) || SHOWN_HELD(36)) raw |= 1ull << BIND_Y;
     // (With the game's Swap jump and cancel it reads Jump on B and Sprint / Cancel on X: Sprint moved to L3 set B and
     // jumped as well, #1468)
     const bool swap = a_jump_swap;
-    if (act_held_host(2, held, host)) raw |= 1ull << (swap ? BIND_B : BIND_X);
+    if (SHOWN_HELD(2)) raw |= 1ull << (swap ? BIND_B : BIND_X);
     if (act_held_host(0, held, host)) raw |= 1ull << BIND_A;
-    if (act_held_host(12, held, host) || act_held_host(14, held, host)) raw |= 1ull << (swap ? BIND_X : BIND_B);
+    if (SHOWN_HELD(12) || SHOWN_HELD(14)) raw |= 1ull << (swap ? BIND_X : BIND_B);
+#undef SHOWN_HELD
     return act_trigger_buttons(raw, held, host);
+}
+uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host) {
+    return shown_buttons(raw, held, host, false);
+}
+// The scope, with Prompts follow action bindings on: its Place pin is A, read from the button itself (#1829). An action
+// that shares Interact's button leaves the press to that prompt, as in the rest of play: with Interact on Attack's
+// button, placing a pin also swung the sword and left the scope.
+uint64_t act_scope_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host) {
+    return shown_buttons(raw, held, host, true);
 }
 
 // The game's A / B / X / Y in play (runtime/hle/input.c fill_state). The game answers only the actions still at their
@@ -925,18 +945,32 @@ uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t 
 // on their own, and Cancel's button lowered the shield, sprinted and dismounted. The bit pressed is the one the game
 // will test: its Swap jump and cancel tests a B mask as X and an X mask as B, so the controller side goes through
 // act_pad_host (the swap between where the two families are now, #1492), and the keyboard, never swapped, keeps its keys.
-static bool prompt_takes_button(int id);
+// The game also reads some of these buttons themselves, for no action of the page. With every action of a button moved,
+// none was left to press it and those stopped working (#1829): it then comes from the actions its prompt stands for, as
+// in act_gameplay_buttons. No action of the page answers to it a second time, as rt_act_query answers all of them.
 uint64_t act_game_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host) {
     raw &= ~((1ull << BIND_Y) | (1ull << BIND_X) | (1ull << BIND_A) | (1ull << BIND_B));
     const bool swap = a_jump_swap;
     const uint64_t custom = a_custom;
+    unsigned left = 0;  // the face buttons with an action of the page still at its factory binding
     for (int id = 0; id < ACT_COUNT; id++) {
+        // Hidden actions have no row on the Controls page and stay at their factory bindings when visible actions move:
+        // letting them set raw face bits would leak the Nintendo physical button (e.g. north/Xbox Y setting Switch X).
+        if (act_hidden(id)) continue;
         const int slot = act_switch_button(id);
         if (slot < BIND_A || slot > BIND_Y || (custom >> id & 1)) continue;
+        left |= 1u << (slot - BIND_A);
         if (prompt_takes_button(id)) continue;  // (Jump left to the game's swap on Interact's button: the prompt's)
         const int tested = swap && (slot == BIND_B || slot == BIND_X) ? (slot == BIND_B ? BIND_X : BIND_B) : slot;
         const int k = g_act_key[id], p = act_pad_host(id);
         if ((k > 0 && held && held(k)) || (p >= 0 && p < PADB_HOST_COUNT && (host >> p & 1))) raw |= 1ull << tested;
+    }
+    static const int8_t k_stands[] = {0, ACT_SPRINT, 14, 2, 3, 36};  // Interact; Sprint, Cancel; Jump; Attack, Water spin attack
+    for (unsigned i = 0; i < sizeof k_stands; i++) {
+        const int id = k_stands[i], slot = act_switch_button(id);
+        if (slot < BIND_A || slot > BIND_Y || (left >> (slot - BIND_A) & 1) || (id && prompt_takes_button(id))) continue;
+        const int tested = swap && (slot == BIND_B || slot == BIND_X) ? (slot == BIND_B ? BIND_X : BIND_B) : slot;
+        if (act_held_host(id, held, host)) raw |= 1ull << tested;
     }
     return act_trigger_buttons(raw, held, host);
 }

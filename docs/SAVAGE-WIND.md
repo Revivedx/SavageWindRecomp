@@ -809,6 +809,15 @@ Pendiente:
        por la razón del frame (`rt_arrow_gravity`, 1 a 30 FPS, sin la cámara lenta, como en la consola). Prueba:
        `SAVAGEWIND_LOG_ARROW=1` y `SAVAGEWIND_SCRIPT_CLOCK=1` disparando con ZR a 30, 60 y 120: la velocidad en el
        tiempo es la misma.
+     - El comienzo de esa caída (#425): la flecha vuela recta y rápida (con el Arco de la Guardia Real 8 m por frame
+       de consola) la distancia de su arco y luego cae de golpe a 1,5 m por frame. El juego mira una vez por
+       actualización si ya pasó esa distancia (1.9.0 0x70005efe10) y la caída empieza en la siguiente, así que con
+       pasos más cortos empezaba varios metros antes que en la consola y la flecha llegaba más corta y más baja. El
+       parche `arrow_falls` deja la respuesta a `rt_arrow_falls` (`framepace.c`): cuenta los frames de consola del
+       vuelo y solo mira la distancia cuando se completa uno: la que la flecha llevaría a 30 FPS. La primera
+       actualización de la caída suma además lo que hace igual la bajada tras n frames, n(n + 1)/2 x la gravedad. A 30
+       FPS o menos queda la prueba del juego; `SAVAGEWIND_ARROW_FALL=0` la deja siempre. Las flechas enemigas usan la
+       misma función.
      - Decaimiento del planeador (experimental, activo por defecto; `SAVAGEWIND_GLIDE_DECAY=0` lo desactiva): la
        actualización del planeador que comprueba el stick aplica su parámetro `OverSpeedDec` a la velocidad en `+0x181c`
        y `+0x1824` una vez por actualización del juego, sin paso de tiempo. Hay **cuatro** sites simétricos (1.9.0): dos

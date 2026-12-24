@@ -25,6 +25,7 @@
 #include "nvn/vulkan/shaders.h"  // (the shader key log: --scan-shaders)
 #endif
 #include "nup_mount.h"
+#include "nup_convert.h"
 #include "romfs_image.h"
 #include "services/save_convert.h"
 #include "services/save_profiles.h"
@@ -453,13 +454,32 @@ int main(int argc, char **argv) {
     static char cmd_src[1024];  // (setup's folder: made absolute now, rt_paths_init changes the working directory)
     static char place[1024];  // (--to: the place for the game files; absolute too)
     const char *profile = NULL;
-    bool json = false, yes = false;
+    bool json = false, yes = false, delete_folder = false;
     // (--game takes a folder only with --prepare: a plain --game stays the Steam entry below)
     for (int i = 1; i < argc; i++) prepare |= !strcmp(argv[i], "--prepare");
     for (int i = cmd ? 2 : 1; i < argc && !(cmd && cli_owns_args(cmd)); i++) {
         if (!strcmp(argv[i], "--json")) json = true;
         else if (!strcmp(argv[i], "--yes")) yes = true;
         else if (!strcmp(argv[i], "--verbose")) {}
+        else if (cmd && !strcmp(cmd, "convert-nup") && !strcmp(argv[i], "--delete-folder")) delete_folder = true;
+        else if (cmd && !strcmp(cmd, "convert-nup") && argv[i][0] != '-' && !cmd_src[0]) {  // (a file to make: its folder is there)
+            char dir[1024];
+            snprintf(dir, sizeof dir, "%s", argv[i]);
+            char *name = dir + strlen(dir);
+            while (name > dir && name[-1] != '/' && !(PLAT_EXE_SUFFIX[0] && name[-1] == '\\')) name--;
+            const char *file = argv[i] + (name - dir);
+            *name = 0;
+            if (realpath(argv[i], cmd_src)) {}
+            else if (strlen(file) < 5 || strcmp(file + strlen(file) - 4, ".nup") || !realpath(*dir ? dir : ".", cmd_src) ||
+                     strlen(cmd_src) + strlen(file) + 2 > sizeof cmd_src) {
+                fprintf(cli_out, "savagewind convert-nup: %s isn't a folder, nor a new .nup file in one\n", argv[i]);
+                return 2;
+            } else {
+                char *end = cmd_src + strlen(cmd_src);
+                if (end[-1] != '/' && end[-1] != '\\') strcat(cmd_src, "/");
+                strcat(cmd_src, file);
+            }
+        }
         else if (!strcmp(argv[i], "--profile") && i + 1 < argc) profile = argv[++i];
         else if (!strcmp(argv[i], "--to") && i + 1 < argc && (prepare || (cmd && !strcmp(cmd, "setup")))) {
             if (!realpath(argv[++i], place)) { fprintf(cli_out, "savagewind: --to %s: no such folder\n", argv[i]); return 2; }
@@ -517,9 +537,12 @@ int main(int argc, char **argv) {
     int sparse_heap = g_settings.sparse_heap;
     if (sparse_heap < 0 || sparse_heap >= SPARSE_HEAP_COUNT) sparse_heap = SPARSE_HEAP_AUTO;
     LOG("[settings] sparse_heap=%s\n", sparse_heap_modes[sparse_heap]);
+    nup_convert_clean(root);  // (what a conversion that was cut off left: runtime/nup_convert.h)
     if (cmd) {
         if (cli_owns_args(cmd)) return cli_run(cmd, argc - 2, argv + 2);
         if (!strcmp(cmd, "setup")) return launcher_setup_cli(root, cmd_src[0] ? cmd_src : NULL, place[0] ? place : NULL, json);
+        if (!strcmp(cmd, "convert-nup") || !strcmp(cmd, "unpack-nup"))
+            return launcher_convert_cli(root, cmd_src[0] ? cmd_src : NULL, !strcmp(cmd, "unpack-nup"), delete_folder, yes, json);
         if (!strcmp(cmd, "status")) return launcher_status_cli(root, json);
         if (!strcmp(cmd, "verify")) return launcher_verify_cli(root, json);
         if (!strcmp(cmd, "delete")) {

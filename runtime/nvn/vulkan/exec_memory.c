@@ -212,6 +212,14 @@ static bool gmem_import(uint64_t size) {
     return true;
 }
 
+// (#1884) RADV keeps what is left of a vertex buffer after its offset in 32 bits. In a heap past 4 GB the one mesh that lies
+// across the point 4 GB before its end would lose its last vertices (they read as zero). True: copy that stream instead.
+bool gmem_vertex_cut(VkBuffer buf, VkDeviceSize off, uint64_t size) {
+    if (!g_vk.radv || buf != gmem_buf || gmem_buf_hi || gmem_size <= 4ull << 30) return false;
+    uint64_t left = gmem_size - off;
+    return left >> 32 && (uint32_t)left < size;
+}
+
 // An in-place index fetch that reaches past 4 GB (size: its bytes). False: copy the indices instead, also for the one
 // mesh across the mark. Other drivers take a 64-bit offset, and copying every mesh past 4 GB would cost them.
 bool gmem_index_hi(VkBuffer *buf, VkDeviceSize *off, uint64_t size) {

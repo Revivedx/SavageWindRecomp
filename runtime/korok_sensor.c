@@ -1,5 +1,6 @@
 // Korok target for the native Sheikah Sensor (Switch 1.9.0).
 #include "achievements.h"
+#include "collectibles.h"
 #include "game_sites.h"
 #include "hle.h"
 #include "input_bind.h"
@@ -22,6 +23,7 @@ static uint64_t guide_opening;  // the picker whose open handler is setting AppH
 static uint64_t guide_panel;    // the picker whose guide bar has the Koroks prompt
 static bool guide_forced;       // rt_korok_picker_tick is setting the sensor guides itself
 static uint64_t overridden_radar;
+static bool shrine_nearer;       // rt_shrines_too aims the radar at a shrine
 static uint8_t native_found, native_reset;
 static float native_target[3];
 
@@ -262,9 +264,42 @@ static void leave_koroks(Cpu *cpu) {
     LOG("[korok-sensor] Korok Sensor is off: the target is Shrine again\n");
 }
 
+// Shrines with any target (#1669): with the sensor on something of the Compendium, or on Koroks, the radar is aimed at the
+// nearest shrine not found yet instead whenever that is the nearer of the two. The radar's own target comes back at its next
+// update (rt_korok_radar_restore), so its search goes on as it was. The shrines are those of the collectible hints.
+#define SHRINE_RANGE 200.0f  // (m: past it the radar gives no signal)
+static void shrines_too(Cpu *cpu) {
+    uint64_t slate = g_settings.sensor_shrines_too ? LD64(g_site.korok_slate_state) : 0;
+    bool was = shrine_nearer;
+    shrine_nearer = false;
+    if (!slate || LD32(slate + 0x38a8) != 1 || collectibles_poll() != COLLECT_READY) return;
+    uint64_t radar = cpu->x[0];
+    float link[3] = {read_float(cpu->sp + 0x34), read_float(cpu->sp + 0x38), read_float(cpu->sp + 0x3c)}, shrine[3];
+    if (!collectibles_nearest_shrine(link, shrine)) return;
+    float d2 = 0, own2 = 0;
+    bool own = LD8(radar + 0x51) && !LD8(radar + 0x5a);
+    for (int i = 0; i < 3; i++) {
+        float t = read_float(radar + 0x6c + 4 * i) - link[i], s = shrine[i] - link[i];
+        d2 += s * s, own2 += t * t;
+    }
+    if (d2 > SHRINE_RANGE * SHRINE_RANGE || (own && own2 <= d2)) return;
+    if (overridden_radar != radar) {
+        overridden_radar = radar;
+        native_found = LD8(radar + 0x51);
+        native_reset = LD8(radar + 0x5a);
+        memcpy(native_target, (const void *)(uintptr_t)(radar + 0x6c), sizeof native_target);
+    }
+    ST8(radar + 0x51, 1);
+    ST8(radar + 0x5a, 0);
+    memcpy((void *)(uintptr_t)(radar + 0x6c), shrine, sizeof shrine);
+    shrine_nearer = true;
+    if (!was) LOG("[sensor] a shrine %.0f m away is nearer than the target (%.0f m)\n", sqrtf(d2), own ? sqrtf(own2) : -1.0f);
+}
+
 void rt_korok_radar_update(Cpu *cpu, uint64_t native_update) {
     leave_koroks(cpu);
     if (!rt_korok_selected(cpu)) {
+        shrines_too(cpu);
         guest_call(cpu, native_update);
         return;
     }
@@ -292,6 +327,7 @@ void rt_korok_radar_update(Cpu *cpu, uint64_t native_update) {
     // The Compendium actor search may reset while our own target is ready.
     ST8(radar + 0x5a, 0);
     if (found) memcpy((void *)(uintptr_t)(radar + 0x6c), target, sizeof target);
+    shrines_too(cpu);
     guest_call(cpu, native_update);
     if (report) {
         if (found)
@@ -311,5 +347,6 @@ RT_ON_RESET(korok_sensor_reset) {
     guide_opening = 0;
     guide_panel = 0;
     guide_forced = false;
+    shrine_nearer = false;
     overridden_radar = 0;
 }
