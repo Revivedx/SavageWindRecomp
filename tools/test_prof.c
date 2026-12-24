@@ -33,10 +33,14 @@ uint64_t plat_now_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 void plat_sleep_until_ns(uint64_t t) {
+#ifdef _WIN32
+    while (plat_now_ns() < t) {}  // (nanosleep rounds to 15.6 ms without timeBeginPeriod)
+#else
     while (plat_now_ns() < t) {
         struct timespec ts = {0, 200000};
         nanosleep(&ts, NULL);
     }
+#endif
 }
 uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
 void rt_log_capped(void) {}
@@ -167,7 +171,15 @@ static void run_capture(int frames, Counts *out) {
 
 int main(void) {
     setenv("SAVAGEWIND_PROF_MB", "8", 1);  // small buffer: the full-buffer test below fills it
+#ifdef _WIN32
+    const char *tmp = getenv("TEMP");
+    if (!tmp || !tmp[0]) tmp = getenv("TMP");
+    char dir[512];
+    snprintf(dir, sizeof dir, "%s/test_prof_XXXXXX", tmp && tmp[0] ? tmp : ".");
+    setenv("SAVAGEWIND_PROF_SAMPLE", "200", 0);  // (Windows timer granularity makes 40 rounds finish quickly)
+#else
     char dir[] = "/tmp/test_prof_XXXXXX";
+#endif
     assert(mkdtemp(dir));
     assert(chdir(dir) == 0);
 
