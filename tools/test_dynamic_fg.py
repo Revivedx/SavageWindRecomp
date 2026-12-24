@@ -86,7 +86,7 @@ int main(void) {
 def main():
     root = Path(__file__).resolve().parents[1]
     src = (root / 'runtime/nvn/output_scale.c').read_text(encoding='utf-8')
-    state = src[src.index('static bool dyn_fg_disabled;'):src.index('// Whether frame generation was switched off')]
+    state = src[src.index('static bool dyn_fg_disabled;'):src.index('bool (*volatile dynamic_res_size_ok)')]
     check = src[src.index('#define DYN_FG_GAIN'):src.index('void dynamic_res_tick(')]
     with tempfile.TemporaryDirectory() as tmp:
         c = Path(tmp) / 'fg.c'

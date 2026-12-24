@@ -23,7 +23,7 @@ typedef enum {
     NUP_DLC_MERGED,     // the DLC is merged into the game's romfs (runtime/dlc_check.h)
     NUP_DAMAGED,        // a file of another size than the game's (found: which)
     NUP_MISSING,        // files of the game's not there (found: the folder and how many)
-    NUP_EXTRA,          // a file in romfs/ the game doesn't have (found: which)
+    NUP_EXTRA,          // a file in romfs/ the game doesn't have and could read (found: which)
     NUP_ONE_DLC,        // only one of the two DLC
     NUP_DLC_VERSION,    // the DLC isn't version 3.0 (found: its version)
     NUP_WRITE,          // extracting: a file couldn't be written

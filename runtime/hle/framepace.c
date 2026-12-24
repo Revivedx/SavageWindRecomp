@@ -739,6 +739,19 @@ float rt_snd_fade_frame(float seconds) {
     return on && seconds > 0 && seconds < 1.0f / 30 ? 1.0f / 30 : seconds;
 }
 
+// The step of the particles that their vertex shader moves (tools/patches.py _fx_shader_step, #1891). To draw a drop as a
+// streak that shader works out its position now and one frame later, and divides the difference by the frame's length.
+// When the difference is under 0.001 units it takes the whole way since the drop's birth instead, still divided by one
+// frame: harmless with the console's frames, but in slow motion at 72 fps a frame is 0.02 of those, and the water that
+// drips off a wet Link was drawn as lines across the screen. The step only looks ahead (the time is another constant), so
+// it stays one console frame when the frame is shorter. Particles the CPU moves (kind 0) bring their real movement per
+// frame and keep the real length. SAVAGEWIND_FX_STEP=0: the game's own.
+float rt_fx_shader_step(float frames, unsigned kind) {
+    static int on = -1;
+    if (on < 0) on = env_int("SAVAGEWIND_FX_STEP", 1) != 0;
+    return on && kind == 1 && frames > 0 && frames < 1.0f ? 1.0f : frames;
+}
+
 static uint64_t game_frames;  // rt_vfr_update calls: the game's frames (framepace_game_frame)
 uint64_t framepace_game_frame(void) { return __atomic_load_n(&game_frames, __ATOMIC_RELAXED); }
 float framepace_frame_ratio(void) {

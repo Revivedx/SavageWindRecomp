@@ -16,7 +16,7 @@ typedef enum {
     GFC_NO_TABLE,   // no hashes for this version: not checked
     GFC_DAMAGED,    // a file of the game's with other contents (or size)
     GFC_MISSING,    // a file of the game's not there
-    GFC_EXTRA,      // a file in romfs/ the game doesn't have (a mod copied into the game files)
+    GFC_EXTRA,      // a file in romfs/ the game doesn't have and could read (a mod copied into the game files)
     GFC_UNREADABLE, // a file that can't be read
 } GfcResult;
 
@@ -31,6 +31,13 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
 // The same for a folder about to be copied, from names and sizes alone (seconds, nothing read): romfs is the game's RomFS,
 // whatever its folder is called; the paths still start with romfs/. A file of the right size can still be damaged.
 GfcResult gfc_check_sizes(const char *romfs, const char *version, char *path, size_t cap, GfcEach each, void *ctx);
+
+// A file in romfs/ (path relative to it) that isn't the game's and has none of its names: not one of its files, nor of the
+// DLC's, nor of those inside their packs (runtime/data/game_names_<version>.bin). Without it the game is as it should be. Such are
+// what the base game had and the update dropped, left there when the update's files are put over the base game's (#1699,
+// #1847). No reason to stop: the setup says so in the log and leaves them out of its copy. A mod's own new files are only
+// read through a file of the game's that it changed, and that one stops it. false for a version without a table.
+bool gfc_unused(const char *version, const char *path);
 
 // The table's own consistency (tools/test_game_file_check.c): its sections sorted, its counts.
 bool gfc_table_info(const char *version, unsigned counts[3]);

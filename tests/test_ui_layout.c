@@ -34,7 +34,8 @@ bool rt_korok_map_label(Cpu *c, uint64_t root, bool koroks) { (void)c; (void)roo
 static bool pause_menu;
 bool framepace_menu_ui(void) { return pause_menu; }
 bool framepace_title_ui(void) { return false; }
-bool framepace_map_ui(void) { return false; }
+static bool map_up;
+bool framepace_map_ui(void) { return map_up; }
 static unsigned calls;
 static void native_draw(Cpu *c) { calls++; c->x[5] = 123; }
 
@@ -225,6 +226,17 @@ int main(void) {
     const unsigned zone_slots[] = {0x5, 0x8, 0xa, 0x18, 0x19, 0x1b, 0x26, 0x28, 0x29, 0x2c, 0x2e, 0x2f, 0x53, 0x54};
     for (unsigned i = 0; i < sizeof zone_slots / sizeof zone_slots[0]; i++) {
         ST64(slots+8*zone_slots[i], screen); assert(!ui_layout_begin(&c)); ST64(slots+8*zone_slots[i], 0);
+    }
+    // Over the map the menus' selection box keeps its place; on the pause pages it stays the renderer's, as the map's frame does.
+    {
+        uint64_t screen_name = base + 0xe800;
+        ST64(slots+8*0x44, screen); ST64(screen + 0xd0, screen_name);
+        strcpy((char *)(uintptr_t)screen_name, "BoxCursorTV");
+        pause_menu = true; assert(!ui_layout_begin(&c));
+        map_up = true; at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_draw);
+        assert(scope_at(at) == UI_LAYOUT_DIALOGUE);
+        strcpy((char *)(uintptr_t)screen_name, "AppHome_00"); assert(!ui_layout_begin(&c));
+        pause_menu = map_up = false; ST64(slots+8*0x44, 0); ST64(screen + 0xd0, 0);
     }
     ST64(slots+8*0x4a, screen);
     at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_draw);

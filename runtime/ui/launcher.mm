@@ -627,7 +627,9 @@ static bool make_root(const std::string &root) {
 // The copied game files against a clean dump's sizes and CRC-32s (runtime/game_file_check.h), once per setup, before the
 // game code is built from them: a damaged copy stops here, naming the file, instead of crashing the game later (#1536).
 // Mods never go into these files (the Mods tab, SWMM+ and the HD packs are applied in memory), so only the player's own
-// copy is checked; a mod copied into romfs/ (a Cemu habit) is named as a file the game doesn't have.
+// copy is checked; a mod copied into romfs/ (a Cemu habit) is named as a file the game doesn't have. Files there with a
+// name the game doesn't have, such as what the base game had and the update dropped, are left out and don't stop it (gfc_unused, #1847).
+static bool leave_out(void *version, const char *rel) { return gfc_unused((const char *)version, rel); }
 static void check_progress(uint64_t done, uint64_t total) { g_total = total, g_done = done; }
 // (path: the file, or the folder and how many of its files)
 // Every file with a problem, by kind: the message names them all, not one per setup (#1699)
@@ -1223,6 +1225,7 @@ static void *extract_thread(void *) {
     std::vector<std::string> dlc, nups;
     Nup *nup = NULL;  // (the source is a NUP file: what is in it, below)
     NupContents in_nup = {};
+    const char *version = NULL;  // (the folder's, once its exefs/main says it)
     bool unusable = false;  // (game packages rather than its files)
     NupRun run = {};
     run.progress = setup_progress;
@@ -1359,6 +1362,7 @@ static void *extract_thread(void *) {
             goto done;
         }
         if (!copy_source_intact(romfs, *v)) goto done;
+        version = v->name;
     }
     {
         unsigned long long rbytes = nup ? 0 : romfs_dir_bytes(romfs.c_str()), all = rbytes + dlc_bytes(dlc);
@@ -1432,7 +1436,7 @@ static void *extract_thread(void *) {
                 goto done;
             }
         } else if (!romfs_copy_tree(exefs.c_str(), (g_root + "/exefs").c_str(), NULL) ||
-            !romfs_copy_tree(romfs.c_str(), (g_root + "/romfs").c_str(), setup_progress)) {
+            !romfs_copy_tree_but(romfs.c_str(), (g_root + "/romfs").c_str(), version ? leave_out : NULL, (void *)version, setup_progress)) {
             set_failure(FAIL_COPY);
             goto done;
         }

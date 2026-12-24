@@ -42,6 +42,7 @@ bool framepace_map_ui(void) { return false; }
 bool pc_cursor_map_navigation(void) { return false; }
 bool pc_cursor_rotate_drag(void) { return false; }
 uint64_t pc_cursor_buttons(uint64_t buttons) { return buttons | pointer_injection; }
+int pc_cursor_page_stick(void) { return 0; }
 bool pc_gyro_keyboard_active(void) { return false; }
 bool motion_has_sensors(void) { return false; }
 uint64_t renderer_present_count(void) { return test_frame; }

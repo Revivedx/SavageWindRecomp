@@ -391,12 +391,16 @@ $(B)/inc/smaa_hlsl.inc: third_party/smaa/SMAA.hlsl
 	LC_ALL=C tr -d '\r' < $< | LC_ALL=C tr '\200-\377' '?' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' > $@
 $(B)/rt/nvn/smaa_data.o: $(B)/inc/smaa_hlsl.inc
 
-# The game files' sizes and CRC-32s (tools/game_file_hashes.py: hashes only) as C bytes for runtime/game_file_check.c
+# The game files' sizes and CRC-32s, and the names in their packs (tools/game_file_hashes.py: hashes only), as C bytes
+# for runtime/game_file_check.c
 # (macOS's od pads the last line with spaces and ends with an empty one)
 $(B)/inc/game_files_%.inc: runtime/data/game_files_%.bin
 	@mkdir -p $(dir $@)
 	od -An -v -tx1 $< | sed -e 's/^ *//' -e 's/ *$$//' -e '/^$$/d' -e 's/  */,0x/g' -e 's/^/0x/' -e 's/$$/,/' > $@
-$(B)/rt/game_file_check.o: $(B)/inc/game_files_1.9.0.inc
+$(B)/inc/game_names_%.inc: runtime/data/game_names_%.bin
+	@mkdir -p $(dir $@)
+	od -An -v -tx1 $< | sed -e 's/^ *//' -e 's/ *$$//' -e '/^$$/d' -e 's/  */,0x/g' -e 's/^/0x/' -e 's/$$/,/' > $@
+$(B)/rt/game_file_check.o: $(B)/inc/game_files_1.9.0.inc $(B)/inc/game_names_1.9.0.inc
 $(B)/rt/game_file_check.o: RTFLAGS += -I$(B)/inc
 $(B)/rt/nvn/smaa_data.o: RTFLAGS += -I$(B)/inc -Ithird_party/smaa/Textures
 
@@ -610,7 +614,7 @@ appimages:
 build/test_shaders: tools/test_shaders.m runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h
 	clang -O1 -fobjc-arc -framework Metal -framework Foundation -o $@ tools/test_shaders.m runtime/nvn/maxwell/translate.c
 
-build/test_romfs: tools/test_romfs.c runtime/romfs_build.c runtime/romfs_image.c runtime/romfs_build.h runtime/romfs_image.h runtime/game_file_check.c runtime/game_file_check.h runtime/gamefs.c runtime/gamefs.h $(B)/inc/game_files_1.9.0.inc
+build/test_romfs: tools/test_romfs.c runtime/romfs_build.c runtime/romfs_image.c runtime/romfs_build.h runtime/romfs_image.h runtime/game_file_check.c runtime/game_file_check.h runtime/gamefs.c runtime/gamefs.h $(B)/inc/game_files_1.9.0.inc $(B)/inc/game_names_1.9.0.inc
 	clang -O1 -Iruntime -I$(B)/inc -o $@ tools/test_romfs.c runtime/romfs_build.c runtime/romfs_image.c runtime/game_file_check.c runtime/gamefs.c -lpthread -lz
 
 $(B)/test_bind_capture: tools/test_bind_capture.c runtime/hle/bindings.c runtime/input_bind.h
@@ -961,7 +965,7 @@ test-dlc-check: $(B)/test_dlc_check
 
 # runtime/game_file_check.c: the built-in table of the game files' sizes and CRC-32s, and the check's verdicts
 .PHONY: test-game-file-check
-$(B)/test_game_file_check: tools/test_game_file_check.c runtime/game_file_check.c runtime/game_file_check.h runtime/gamefs.c runtime/gamefs.h $(B)/inc/game_files_1.9.0.inc
+$(B)/test_game_file_check: tools/test_game_file_check.c runtime/game_file_check.c runtime/game_file_check.h runtime/gamefs.c runtime/gamefs.h $(B)/inc/game_files_1.9.0.inc $(B)/inc/game_names_1.9.0.inc
 	@mkdir -p $(dir $@)
 	$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) -Iruntime -I$(B)/inc -o $@ tools/test_game_file_check.c runtime/game_file_check.c runtime/gamefs.c $(TEST_OS) -lz -lpthread
 test-game-file-check: $(B)/test_game_file_check
@@ -977,7 +981,7 @@ test-gamefs: $(B)/test_gamefs
 
 # runtime/nup.c: the NUP reader on containers made by the test, broken ones too (no game files)
 .PHONY: test-nup
-$(B)/test_nup: tools/test_nup.c runtime/nup.c runtime/nup.h runtime/zstd_lib.c runtime/game_file_check.c runtime/gamefs.c runtime/update_crypto.c $(B)/inc/game_files_1.9.0.inc
+$(B)/test_nup: tools/test_nup.c runtime/nup.c runtime/nup.h runtime/zstd_lib.c runtime/game_file_check.c runtime/gamefs.c runtime/update_crypto.c $(B)/inc/game_files_1.9.0.inc $(B)/inc/game_names_1.9.0.inc
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -std=gnu11 -Wall $(OSFLAGS) $(NUP_TEST_FLAGS) -Iruntime -I$(B)/inc -isystem third_party -o $@ tools/test_nup.c runtime/zstd_lib.c runtime/game_file_check.c runtime/gamefs.c $(TEST_OS) runtime/update_crypto.c -lz -lpthread
 test-nup: $(B)/test_nup

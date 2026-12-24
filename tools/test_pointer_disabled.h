@@ -14,5 +14,6 @@ bool quick_inventory_sort_hint(void) { return false; }
 int quick_drop_hint_state(void) { return 0; }
 bool pc_cursor_map_navigation(void) { return false; }
 uint64_t pc_cursor_buttons(uint64_t buttons) { return buttons; }
+int pc_cursor_page_stick(void) { return 0; }
 bool prof_toggle(void) { return false; }
 void photo_take(void) {}

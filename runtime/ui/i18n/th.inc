@@ -1887,6 +1887,7 @@ T("Open Continue on the title screen or System / Load in the game to load an arc
 T("This checkpoint could not be read.", "ไม่สามารถอ่านเซฟนี้ได้")
 T("Open Load in the same difficulty as the checkpoint.", "เปิดเมนูโหลดในโหมดความยากเดียวกับเซฟนี้")
 T("The checkpoint could not be loaded.", "ไม่สามารถโหลดเซฟได้")
+T("%s: this mod's code is for another version of the game and was left out.", "%s: โค้ดของม็อดนี้ทำมาสำหรับเกมเวอร์ชันอื่น จึงไม่ได้โหลด")
 T("Load this checkpoint? Unsaved progress will be lost.", "โหลดเซฟนี้หรือไม่? ความคืบหน้าที่ไม่ได้บันทึกจะหายไป")
 T("Load", "โหลด")
 T("Reset saved figure data", "รีเซ็ตข้อมูลฟิกเกอร์ที่บันทึกไว้")

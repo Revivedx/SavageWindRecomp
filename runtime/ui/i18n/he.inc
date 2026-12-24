@@ -1886,6 +1886,7 @@ T("Open Continue on the title screen or System / Load in the game to load an arc
 T("This checkpoint could not be read.", "לא ניתן לקרוא את השמירה הזו.")
 T("Open Load in the same difficulty as the checkpoint.", "פתחו את מסך הטעינה באותה רמת קושי שבה בוצעה השמירה.")
 T("The checkpoint could not be loaded.", "לא ניתן לטעון את השמירה.")
+T("%s: this mod's code is for another version of the game and was left out.", "%s: הקוד של המוד הזה מיועד לגרסה אחרת של המשחק ולא נטען.")
 T("Load this checkpoint? Unsaved progress will be lost.", "לטעון את השמירה הזו? התקדמות שלא נשמרה תאבד.")
 T("Load", "טעינה")
 T("Reset saved figure data", "אפס נתוני דמות שמורים")

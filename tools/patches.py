@@ -1020,6 +1020,18 @@ def _snd_fade_frames(gen, a):
             f'  /* {a:#x}: fdiv s0, s8, s0 (a sound fade: seconds to 30ths) */')
 
 
+# A particle effect's constants (runtime/hle/framepace.c rt_fx_shader_step, #1891): once a frame each emitter writes the
+# block its shaders read, with its time at +0x20 and the length of its frame, in console frames, at +0x2c (s0 here; s4 is
+# the alpha after it). x1: the emitter, whose resource (+0x98) says at +0x752 what moves the particles: 0 the CPU,
+# 1 the vertex shader, 2 a compute pass.
+def _fx_shader_step(gen, a):
+    assert _word(gen, a) == 0x2d059100, hex(_word(gen, a))  # stp s0, s4, [x8, #0x2c]
+    return ('{ extern float rt_fx_shader_step(float, unsigned); union { uint32_t u; float f; } s = { .u = (uint32_t)c->v[0] }; '
+            's.f = rt_fx_shader_step(s.f, LD8(LD64(c->x[1] + 0x98) + 0x752)); '
+            'ST32(c->x[8] + 0x2c, s.u); ST32(c->x[8] + 0x30, (uint32_t)c->v[4]); }'
+            f'  /* {a:#x}: stp s0, s4, [x8, #0x2c] (an emitter\'s frame length for its shaders) */')
+
+
 # The menus' speed (runtime/hle/framepace.c rt_gui_speed): once a frame the game stores its integer interval x 0.5 as
 # the GUI speed (the float at +0xb20 of a UI object; 1.8.2 0x700116d0e8): 1 at 30 fps, 0.5 at 60 and never lower, so
 # the menus' cursor and animations ran faster above 60 fps. The runtime gives the frame's real length instead, as Cemu's
@@ -2518,6 +2530,7 @@ PATCHES = {
     'phys_motion_tick_c': _phys_motion_tick,
     'snd_frame_floor': _snd_frame_floor,
     'snd_fade_frames': _snd_fade_frames,
+    'fx_shader_step': _fx_shader_step,
     'persp_matrix': _persp_matrix,
     'persp_matrix_offset': _persp_matrix_offset,
     'persp_unproject_y': _persp_unproject_y,

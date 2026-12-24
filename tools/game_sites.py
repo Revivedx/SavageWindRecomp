@@ -306,6 +306,8 @@ SITES = [
          'aa0003f4 7e21d800', 0),
     # a sound's fade out, seconds to a count of frames (tools/patches.py _snd_fade_frames): fdiv s0, s8, s0
     Site('snd_fade_frames', 'code', '1e201900 1e3c1001 1e2c1002 91004260 1e202008 1e21ac41 1e212800 1e380001', 0),
+    # an emitter's constants for its shaders (tools/patches.py _fx_shader_step): stp s0, s4, [x8, #0x2c]
+    Site('fx_shader_step', 'code', '52a7f00a bd402425 1e230c21 b900290a 2d059100 9101810a 1e210840 5e21d8a5', 4),
     Site('gui_speed', 'code', 'bd0b2100 94000000/fc000000 f9400260 94000000/fc000000 52800020 94000000/fc000000 '
          'a9414ff4 a8c27bfd', 0),
     # MainShortCut's HoldShortCutBg: repair P_Capture_00's alpha after a fractional opening frame (#173).
@@ -956,6 +958,7 @@ OPTIONAL_GROUPS = [
     ('kf_angle',),
     ('demo_move_arrive',),
     ('rail_point_radius',),
+    ('fx_shader_step',),
     ('phys_tick', 'phys_tick_mt', 'phys_motion_tick', 'phys_motion_tick_c'),
     ('yaz0_stream', 'yaz0_stream_ret'),
     ('pc_map_focus', 'pc_map_focus_target', 'pc_map_focus_now'),
@@ -1241,6 +1244,7 @@ KNOWN = {
         'phys_motion_tick_c': 0x70001207cc,
         'snd_frame_floor': 0x7001551004,
         'snd_fade_frames': 0x7001334c64,
+        'fx_shader_step': 0x7000050b88,
         'persp_matrix': 0x7000eb4a50,
         'persp_matrix_offset': 0x7000eb4a58,
         'persp_unproject_y': 0x7000eb4b28,

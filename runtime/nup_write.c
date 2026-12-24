@@ -129,11 +129,43 @@ static bool add_child(NupFolder *f, uint32_t id) {
     return true;
 }
 
+enum { EXEFS, ROMFS, AOC1, AOC2 };
+static const char *const TOP[] = {"exefs", "romfs", "aoc1", "aoc2"};
+
 typedef struct { char *name; bool is_dir; uint64_t size; } Entry;
-typedef struct { Entry *e; uint32_t n, cap; bool failed; } Entries;
+typedef struct { Entry *e; uint32_t n, cap; bool failed; const NupFolder *f; const char *rel; int section; } Entries;
+
+// The files in romfs/ that the game doesn't read stay out of the .nup, as of the setup's copy (gfc_unused), and so does a
+// folder with nothing else in it. It stops at the first file of another kind: a folder of the game's costs one listing.
+typedef struct { const NupFolder *f; const char *rel; bool some, other; } Unused;
+static bool unused_entry(void *ctx, const char *name, bool is_dir, uint64_t size);
+static bool unused_dir(const NupFolder *f, const char *rel) {
+    char full[4096];
+    Unused u = {.f = f, .rel = rel};
+    if ((size_t)snprintf(full, sizeof full, "%s/%s", f->root, rel) >= sizeof full || strlen(rel) > 1024) return false;
+    return gf_list(full, unused_entry, &u) && u.some && !u.other;
+}
+static bool unused_file(const NupFolder *f, const char *rel) { return gfc_unused(f->version, strchr(rel, '/') + 1); }
+static bool unused_entry(void *ctx, const char *name, bool is_dir, uint64_t size) {
+    Unused *u = ctx;
+    char rel[2048];
+    (void)size;
+    if (gfc_left_over(name)) return true;
+    if ((size_t)snprintf(rel, sizeof rel, "%s/%s", u->rel, name) >= sizeof rel) u->other = true;
+    else if (is_dir ? unused_dir(u->f, rel) : unused_file(u->f, rel)) u->some = true;
+    else u->other = true;
+    return !u->other;
+}
+
 static bool take_entry(void *ctx, const char *name, bool is_dir, uint64_t size) {
     Entries *l = ctx;
+    char rel[2048];
     if (gfc_left_over(name)) return true;
+    if (l->section == ROMFS && (size_t)snprintf(rel, sizeof rel, "%s/%s", l->rel, name) < sizeof rel &&
+        (is_dir ? unused_dir(l->f, rel) : unused_file(l->f, rel))) {
+        fprintf(stderr, "[nup] %s: isn't the game's, and the game doesn't read it: left out\n", rel);
+        return true;
+    }
     char *s = strdup(name);
     if (!s || !grow(&l->e, &l->cap, l->n + 1, sizeof *l->e)) { free(s); l->failed = true; return false; }
     l->e[l->n++] = (Entry){s, is_dir, size};
@@ -150,13 +182,10 @@ static void problem(Listing *l, NupResult r, GfcResult g, const char *path) {
     snprintf(l->found, l->cap, "%s", path);
 }
 
-enum { EXEFS, ROMFS, AOC1, AOC2 };
-static const char *const TOP[] = {"exefs", "romfs", "aoc1", "aoc2"};
-
 static bool list_dir(NupFolder *f, uint32_t at, Listing *l) {  // false: no memory
     char full[4096], rel[2048];
     const int section = f->dir[at].section;
-    Entries in = {0};
+    Entries in = {.f = f, .rel = f->dir[at].path, .section = section};
     snprintf(full, sizeof full, "%s/%s", f->root, f->dir[at].path);
     if (!gf_list(full, take_entry, &in)) problem(l, NUP_UNREADABLE, GFC_UNREADABLE, f->dir[at].path);
     if (in.n) qsort(in.e, in.n, sizeof *in.e, by_name);

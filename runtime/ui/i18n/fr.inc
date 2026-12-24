@@ -1887,6 +1887,7 @@ T("Open Continue on the title screen or System / Load in the game to load an arc
 T("This checkpoint could not be read.", "Impossible de lire cette sauvegarde.")
 T("Open Load in the same difficulty as the checkpoint.", "Ouvrez le menu de chargement dans le même mode de difficulté que la sauvegarde.")
 T("The checkpoint could not be loaded.", "Impossible de charger la sauvegarde.")
+T("%s: this mod's code is for another version of the game and was left out.", "%s : le code de ce mod est prévu pour une autre version du jeu et n'a pas été chargé.")
 T("Load this checkpoint? Unsaved progress will be lost.", "Charger cette sauvegarde ? La progression non sauvegardée sera perdue.")
 T("Load", "Charger")
 T("Reset saved figure data", "Réinitialiser les données sauvegardées de la figurine")

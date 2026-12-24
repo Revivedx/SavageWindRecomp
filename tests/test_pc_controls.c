@@ -28,6 +28,7 @@ bool pc_cursor_hide_system(void) { return map_pointer; }
 bool pc_cursor_map_navigation(void) { return map_pointer; }
 bool pc_cursor_rotate_drag(void) { return rotate_drag; }
 uint64_t pc_cursor_buttons(uint64_t buttons) { return buttons; }
+int pc_cursor_page_stick(void) { return 0; }
 void pc_cursor_window(SDL_Window *w) { (void)w; }
 bool menu_input_captured(void) { return captured; }
 bool prof_toggle(void) { return false; }
@@ -294,6 +295,10 @@ int main(void) {
     update(); assert(visible && relative_changes == changes);
     map_pointer = true; update(); assert(!visible);
     freed = true; update(); assert(visible && !relative);
+    // The quick menu reads the mouse's movement: relative there, its buttons still not the camera's (#1564)
+    freed = false; map_pointer = false; quick_open = true; update(); assert(relative && !mouse_held);
+    captured = true; update(); assert(!relative);
+    captured = quick_open = false; map_pointer = true; update(); assert(!relative);
     freed = false; update(); assert(!visible);
     captured = true; update(); assert(visible);
     captured = false; win_focused = false; update(); assert(visible);

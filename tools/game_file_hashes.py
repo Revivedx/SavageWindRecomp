@@ -8,6 +8,12 @@ and nothing of the files themselves.
 Layout (little-endian): "SWGF", u32 format (1), char version[16], u32 count per section (exefs, romfs, aoc), then
 each section's entries sorted by path hash: u64 FNV-1a 64 of the path relative to the section's folder ('/'
 separators), u32 size, u32 CRC-32.
+
+    tools/game_file_hashes.py names <romfs> <dlc romfs> <version> [out]
+
+Makes runtime/data/game_names_<version>.bin: the names of the files inside the game's and the DLC's packs (packs inside
+packs too) that aren't files of romfs/ themselves, as sorted u32 CRC-32s after "SWGN", u32 format (1), char version[16],
+u32 count. A file in romfs/ that is in neither table has a name the game doesn't know: the setup leaves it out (#1847).
 """
 import os
 import struct
@@ -55,7 +61,69 @@ def section(top):
     return out
 
 
+def yaz0(d):
+    if d[:4] != b"Yaz0":
+        return d
+    n, out, i = struct.unpack(">I", d[4:8])[0], bytearray(), 16
+    while len(out) < n:
+        code, i = d[i], i + 1
+        for bit in range(8):
+            if len(out) >= n:
+                break
+            if code & (0x80 >> bit):
+                out.append(d[i])
+                i += 1
+                continue
+            back, count = ((d[i] & 15) << 8 | d[i + 1]) + 1, d[i] >> 4
+            i += 2
+            if count:
+                count += 2
+            else:
+                count, i = d[i] + 0x12, i + 1
+            for _ in range(count):
+                out.append(out[-back])
+    return bytes(out[:n])
+
+
+def names_in(d, out):
+    """The names of a pack's files (a SARC, compressed or not), and of the packs inside it."""
+    d = yaz0(d)
+    if d[:4] != b"SARC":
+        return
+    e = "<" if d[6:8] == b"\xff\xfe" else ">"
+    data, count = struct.unpack(e + "I", d[12:16])[0], struct.unpack(e + "H", d[0x1A:0x1C])[0]
+    text = 0x20 + 16 * count + 8
+    for i in range(count):
+        _, name, start, end = struct.unpack(e + "4I", d[0x20 + 16 * i:0x30 + 16 * i])
+        at = text + (name & 0xFFFFFF) * 4
+        out.add(d[at:d.index(b"\0", at)].decode("utf-8").lstrip("/"))
+        inner = d[data + start:data + end]
+        if inner[:4] == b"SARC" or (inner[:4] == b"Yaz0" and inner[17:21] == b"SARC"):
+            names_in(inner, out)
+
+
+def names(romfs, aoc, version, out):
+    loose, inside = set(), set()
+    for top in (romfs, aoc):
+        for dirpath, _, files in os.walk(top, followlinks=True):
+            for n in files:
+                full = os.path.join(dirpath, n)
+                if top == romfs:
+                    loose.add(os.path.relpath(full, top).replace(os.sep, "/"))
+                with open(full, "rb") as f:
+                    head = f.read(21)
+                    if head[:4] == b"SARC" or (head[:4] == b"Yaz0" and head[17:21] == b"SARC"):
+                        names_in(head + f.read(), inside)
+    sums = sorted({zlib.crc32(n.encode("utf-8")) for n in inside - loose})
+    with open(out, "wb") as f:
+        f.write(b"SWGN" + struct.pack("<I16sI", 1, version.encode(), len(sums)) + struct.pack(f"<{len(sums)}I", *sums))
+    print(f"{out}: {len(sums)} names")
+
+
 def main():
+    if len(sys.argv) > 4 and sys.argv[1] == "names":
+        romfs, aoc, version = sys.argv[2:5]
+        return names(romfs, aoc, version, sys.argv[5] if len(sys.argv) > 5 else f"runtime/data/game_names_{version}.bin")
     if len(sys.argv) < 5:
         sys.exit(__doc__)
     exefs, romfs, aoc, version = sys.argv[1:5]

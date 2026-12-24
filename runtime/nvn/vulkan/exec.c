@@ -5008,7 +5008,7 @@ static void pipe_tab_grow(void) {
 static struct {
     struct { uint64_t gen; uint32_t origin, dmode; NvnProgram *np; Prog *pr; bool points; } prog;
     struct { uint64_t gen; Prog *pr; uint8_t cls, fb; } key;
-    struct { PipeKey k; Pipe *pp; } pipe;
+    Pipe *pipe[4];  // the last pipelines found, the latest first (each holds its key)
 } dmemo;
 
 // 8 bytes a step (PipeKey is ~700 bytes, hashed per draw); in-memory tables only - hmix values are compared with
@@ -7183,7 +7183,7 @@ void vk_exec_reset(void) {
     if (pipe_tab) memset(pipe_tab, 0, pipe_cap * sizeof *pipe_tab);
     prog_n = pipe_n = 0;
     memset(prog_memo, 0, sizeof prog_memo);
-    memset(&dmemo.pipe, 0, sizeof dmemo.pipe);
+    memset(dmemo.pipe, 0, sizeof dmemo.pipe);
     key_gen++;
     if (g_cs_tab) memset(g_cs_tab, 0, g_cs_cap * sizeof *g_cs_tab);
     g_cs_n = 0;
@@ -9717,8 +9717,8 @@ static void draw_(CmdRec *r, bool indexed) {
     PZ_SPAN("exec/draw/pre", pz0, pz1);
     // ---- pipeline
     Pipe *pp;
-    if (!no_key_gen && dmemo.pipe.pp && dmemo.key.gen == key_gen && dmemo.key.pr == pr && dmemo.key.cls == cls && dmemo.key.fb == fbk.draw) {
-        pp = dmemo.pipe.pp;
+    if (!no_key_gen && dmemo.pipe[0] && dmemo.key.gen == key_gen && dmemo.key.pr == pr && dmemo.key.cls == cls && dmemo.key.fb == fbk.draw) {
+        pp = dmemo.pipe[0];
         goto have_pipe;
     }
     dmemo.key.gen = key_gen; dmemo.key.pr = pr; dmemo.key.cls = cls; dmemo.key.fb = fbk.draw;
@@ -9784,8 +9784,11 @@ static void draw_(CmdRec *r, bool indexed) {
     k.s.a2c = st.ms[0xC] != 0;
     k.s.topo_class = cls;
     k.s.poly_fill = st.poly[2] != 1;
-    pp = dmemo.pipe.pp;
-    if (!pp || memcmp(&dmemo.pipe.k, &k, sizeof k)) {
+    int at = 0;  // (where it was among the last ones; a new one takes the oldest's place)
+    while (at < 3 && dmemo.pipe[at] && memcmp(&dmemo.pipe[at]->k, &k, sizeof k)) at++;
+    pp = dmemo.pipe[at];
+    if (pp && at == 3 && memcmp(&pp->k, &k, sizeof k)) pp = NULL;
+    if (!pp) {
         uint64_t ph = hash_words(0xcbf29ce484222325ull, &k, sizeof k);
         if (!ph) ph = 1;
         if (!pipe_tab) pipe_tab_grow();
@@ -9808,9 +9811,9 @@ static void draw_(CmdRec *r, bool indexed) {
             if (ready) { pp->w = ready; pp->pipe = ready->pipe; atomic_store(&pp->state, 1); atomic_fetch_add(&stat_warm, 1); }
             else if (sync_shaders() || !link_now(pp, must)) run_job(build_pipeline, pp);  // (asynchronous: a link alone is done here)
         }
-        dmemo.pipe.k = k;
-        dmemo.pipe.pp = pp;
     }
+    for (; at > 0; at--) dmemo.pipe[at] = dmemo.pipe[at - 1];
+    dmemo.pipe[0] = pp;
 have_pipe:
     if (atomic_load(&pp->state) == 0 && (one_shot_target() || draw_must_happen())) wait_built(&pp->state);
     if (atomic_load(&pp->state) != 1) {
@@ -10116,7 +10119,7 @@ have_pipe:
         uint64_t geo = mvec_mix(mvec_mix(indexed ? r->x[3] : 0, indexed ? (uint64_t)(uint32_t)r->x[4] : r->x[1]), r->x[2] << 8 | (uint64_t)rt_cap_kind);
         geo = mvec_mix(geo, indexed ? r->x[6] : r->x[4]);
         geo = mvec_mix(geo, st.program->stages[0].code_addr);
-        for (uint32_t m = dmemo.pipe.k.s.used_streams & 0xFFFF; m; m &= m - 1) geo = mvec_mix(geo, st.vbuf[__builtin_ctz(m)].addr);
+        for (uint32_t m = pp->k.s.used_streams & 0xFFFF; m; m &= m - 1) geo = mvec_mix(geo, st.vbuf[__builtin_ctz(m)].addr);
         rtr_capture(renderer_present_count(), geo, rt_has_cam ? (const float *)(uintptr_t)st.ubuf[0][0].addr : NULL, indexed ? r->x[3] : 0, (uint32_t)r->x[1],
                     (uint32_t)r->x[2], indexed ? 0 : (uint32_t)r->x[1], indexed ? (int32_t)r->x[4] : 0,
                     (uint32_t)(indexed ? r->x[6] : r->x[4]), (uint32_t)(indexed ? r->x[5] : r->x[3]), !pr->fi->uses_discard || rt_skin_cut, !st.poly[0] ? 0 : ((st.poly[0] == 1) == (st.poly[1] == 1)) ? 1 : 2, rt_cap_kind, rpc);
@@ -10219,7 +10222,7 @@ have_pipe:
     VkBuffer vbufs[17];
     VkDeviceSize voffs[17];
     uint32_t vdirty = 0;
-    for (uint32_t sm = dmemo.pipe.k.s.used_streams & ((1u << 17) - 1); sm; sm &= sm - 1) {
+    for (uint32_t sm = pp->k.s.used_streams & ((1u << 17) - 1); sm; sm &= sm - 1) {
         int s = __builtin_ctz(sm);
         VkSpan sp;
         if (s == ZERO_BINDING) {
@@ -10247,9 +10250,9 @@ have_pipe:
                 if (base_vertex > 0) max_index += (uint32_t)base_vertex;
                 scan_src = NULL;
             }
-            uint64_t stride = dmemo.pipe.k.s.stride[s], need;
+            uint64_t stride = pp->k.s.stride[s], need;
             if (!stride) need = 256;
-            else if (dmemo.pipe.k.s.divisor[s]) need = ((uint64_t)base_inst + inst + dmemo.pipe.k.s.divisor[s] - 1) / dmemo.pipe.k.s.divisor[s] * stride + 256;
+            else if (pp->k.s.divisor[s]) need = ((uint64_t)base_inst + inst + pp->k.s.divisor[s] - 1) / pp->k.s.divisor[s] * stride + 256;
             else need = (uint64_t)max_index * stride + 256;
             if (v.size && need > v.size) need = v.size;
             if (!v.addr) { static const uint8_t zero[256]; sp = vk_transient_copy(zero, 256, 16); }
@@ -12503,7 +12506,7 @@ static TexBackend *mvec_taa(VkCommandBuffer cb, TexBackend *b, uint64_t frame) {
     if (!mvec_vectors_img || mvec_vectors_img->width != w || mvec_vectors_img->height != h || !db || !db->image ||
         db->width != w || db->height != h)
         return NULL;
-    if (!g_vk.storage_ext) {  // (the R8 / R16F / RG16F storage images: every desktop and handheld GPU has them)
+    if (!g_vk.storage_ext) {  // (the R8 / R16F / RG16F / RG32UI storage images: every desktop and handheld GPU has them)
         static bool logged;
         if (!logged) LOG("[taa] unavailable: the device lacks shaderStorageImageExtendedFormats\n");
         logged = true;
@@ -12535,9 +12538,10 @@ static TexBackend *mvec_taa(VkCommandBuffer cb, TexBackend *b, uint64_t frame) {
                             post_view(mvec_vectors_img),
                             vk_image_view(db, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT),
                             post_view(hist[p])};
-        TexBackend *o[] = {hist[c], out};
+        // (16: here the last 8 lumas, RG32 uint; the seven passes never run in the same session)
+        TexBackend *o[] = {hist[c], out, post_image_ex(16, w, h, VK_FORMAT_R32G32_UINT, S)};
         vk_full_barrier(cb);
-        cpost_pass(cb, "taa_lite.comp", in, 4, o, 2, pc, w, h);
+        cpost_pass(cb, "taa_lite.comp", in, 4, o, 3, pc, w, h);
         vk_full_barrier(cb);
         gp_mark(cb, "post taa end");
         last = frame;

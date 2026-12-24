@@ -76,8 +76,8 @@ saves, settings and mods stay as they are. The page says all this before anythin
 How it goes:
 
 1. It checks the free space (about 15 GB; the file can go on another disk, but not on one formatted as FAT32) and that the
-   files are the game's own, all of them and nothing else: version 1.9.0, alone or with both DLC. With a file changed, missing
-   or added (a mod copied into `romfs/`, for example) it names it and stops.
+   files are the game's own, all of them: version 1.9.0, alone or with both DLC. With a file changed, missing or added (a mod
+   copied into `romfs/`, for example) it names it and stops. Extra files in `romfs/` that the game never reads stay out of it.
 2. It writes the file under a temporary name, reads it back from the disk and compares every file in it with the extracted
    one. Only then is the game played from it.
 3. It asks whether to delete the extracted copy. Keeping it is what happens unless you say otherwise: it isn't used while the

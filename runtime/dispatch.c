@@ -123,6 +123,11 @@ void hle_override(uint64_t addr, HostFn fn, const char *name) {
     LOG("[hle] override %s at %llx: %d PLT slots call it\n", name, (unsigned long long)addr, n);
 }
 
+HostFn hle_function(uint64_t stub) {
+    uint64_t i = (stub - HLE_BASE) / 16;
+    return stub >= HLE_BASE && i < (uint64_t)hle_count ? hle_slots[i].fn : NULL;
+}
+
 uint64_t hle_override_stub(uint64_t addr) {
     for (int i = 0; i < override_count; i++)
         if (overrides[i].addr == addr) return overrides[i].stub;

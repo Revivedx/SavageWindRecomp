@@ -1045,10 +1045,15 @@ static const char taa_instability[] =
 // the nearest surface among the pixel and its 4 diagonal neighbours (edges move with what is in front); the history
 // there (Catmull-Rom, 5 bilinear taps), clipped in YCoCg to the 3x3's mean +- 1.5 standard deviations (0.9 with
 // motion) and its extremes; the new sample a Lanczos 2 of the 3x3 at their jittered distances, deringed to the 3x3.
-// The history's .a counts the frames accumulated (/ 16): the blend is 1 / count down to 0.08 on a still pixel (0.3
-// in fast motion), more where the reactive mask (the vectors' .z: blended effects) is set (a plain blend: weighting
-// the samples by 1 / (1 + luma) darkened the scene, whose values are not display-range). No disocclusion or shading-change detection, no thin-feature locks: the
-// clipping alone drops stale history. The seven passes cost the GPU ~2.5 ms at 1440p (RTX 3060), this one ~0.5.
+// The history's .a counts the frames accumulated (up to 16, plus 17 x the still count below): the blend is 1 / count
+// down to 0.08 on a still pixel (0.3 in fast motion), more where the reactive mask (the vectors' .z: blended effects)
+// is set (a plain blend: weighting the samples by 1 / (1 + luma) darkened the scene, whose values are not
+// display-range). No disocclusion or shading-change detection: the clipping alone drops stale history.
+// A line thinner than a pixel (the lights of a distant tower) is missing from the whole 3x3 in some of the 8 jitter
+// phases, and clipping there would erase it from the history: it would blink with the camera still. So last8_i keeps
+// the pixel's last 8 lumas (8 bits each), and where the picture repeats with the jitter (no motion for 8 frames, then
+// 4 in a row with the luma of 8 frames before) the history is hardly clipped. What moves without a vector (grass,
+// water) doesn't repeat, and is clipped. The seven passes cost the GPU ~2.5 ms at 1440p (RTX 3060), this one ~0.67.
 static const char taa_lite[] =
         "layout(set = 0, binding = 0) uniform sampler2D color_t;\n"
         "layout(set = 0, binding = 1) uniform sampler2D vec_t;\n"
@@ -1056,6 +1061,7 @@ static const char taa_lite[] =
         "layout(set = 0, binding = 3) uniform sampler2D hist_t;\n"
         "layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D hist_i;\n"
         "layout(set = 0, binding = 9, rgba16f) uniform writeonly image2D out_i;\n"
+        "layout(set = 0, binding = 10, rg32ui) uniform uimage2D last8_i;\n"
         "float lanczos2_sq(float x2) {\n"
         "  x2 = min(x2, 4.0);\n"
         "  float a = 0.4 * x2 - 1.0, b = 0.25 * x2 - 1.0;\n"
@@ -1108,24 +1114,33 @@ static const char taa_lite[] =
         "  mu /= n;\n"
         "  vec3 sigma = sqrt(max(m2 / n - mu * mu, vec3(0.0)));\n"
         "  up = uw > FP16_MIN ? clamp(up / uw, lo, hi) : ycocg(max(c4.rgb, vec3(0.0)));\n"
+        "  uvec2 l8 = imageLoad(last8_i, p).xy;\n"
+        "  vec4 l0 = unpackUnorm4x8(l8.x), l4 = unpackUnorm4x8(l8.y), a8 = min(l0, l4), b8 = max(l0, l4);\n"
+        "  float yn = max(ycocg(max(c4.rgb, vec3(0.0))).x, 0.0);\n"
+        "  uint yq = uint(sqrt(yn / (1.0 + yn)) * 255.0 + 0.5);\n"
+        "  float range = max(max(b8.x, b8.y), max(b8.z, b8.w)) - min(min(a8.x, a8.y), min(a8.z, a8.w));\n"
+        "  bool same = abs(float(yq) / 255.0 - l4.w) <= 1.1 / 255.0 + 0.1 * range;\n"
+        "  imageStore(last8_i, p, uvec4((l8.x << 8) | yq, (l8.y << 8) | (l8.x >> 24), 0u, 0u));\n"
         "  vec3 res = up;\n"
-        "  float cnt = 1.0;\n"
+        "  float cnt = 1.0, still = 0.0;\n"
         "  if (!fresh) {\n"
         "    vec4 h = history(ruv);\n"
         "    vec3 hc = ycocg(max(h.rgb, vec3(0.0)));\n"
-        "    float prevn = clamp(h.a, 0.0, 1.0) * 16.0, vel = v4k(mv), react = clamp(v.z, 0.0, 1.0);\n"
+        "    float n0 = floor(texelFetch(hist_t, clampp(ivec2(ruv * pc.size.xy)), 0).a + 0.5);\n"
+        "    float pstill = floor(n0 / 17.0), prevn = n0 - 17.0 * pstill, vel = v4k(mv), react = clamp(v.z, 0.0, 1.0);\n"
+        "    still = vel < 0.25 ? min(pstill + 1.0, same ? 12.0 : 8.0) : 0.0;\n"
         "    float g = mix(1.5, 0.9, clamp(vel / 8.0, 0.0, 1.0));\n"
         "    vec3 bmin = max(mu - g * sigma, lo), bmax = min(mu + g * sigma, hi);\n"
         "    vec3 ctr = 0.5 * (bmin + bmax), ext = 0.5 * (bmax - bmin) + 1e-5, dl = hc - ctr, u3 = abs(dl / ext);\n"
         "    float mx = max(u3.x, max(u3.y, u3.z));\n"
-        "    if (mx > 1.0) hc = ctr + dl / mx;\n"
+        "    if (mx > 1.0) hc = mix(ctr + dl / mx, hc, still >= 12.0 ? 0.95 * (1.0 - react) : 0.0);\n"
         "    float alpha = max(1.0 / (prevn + 1.0), mix(0.08, 0.3, clamp(vel / 16.0, 0.0, 1.0)));\n"
         "    alpha = max(alpha, 0.5 * react);\n"
         "    res = mix(hc, up, alpha);\n"
         "    cnt = min(prevn + 1.0, 16.0);\n"
         "  }\n"
         "  vec3 o = max(rgb(res), vec3(0.0));\n"
-        "  imageStore(hist_i, p, vec4(o, cnt / 16.0));\n"
+        "  imageStore(hist_i, p, vec4(o, cnt + 17.0 * still));\n"
         "  imageStore(out_i, p, vec4(o, c4.a));\n"
         "}\n";
 static const char taa_resolve[] =

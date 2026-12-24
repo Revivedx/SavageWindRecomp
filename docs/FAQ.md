@@ -104,7 +104,11 @@ extract it is up to you, and we can't help with that part ([why](#how-do-i-get-t
 
 Setup checks individual files' sizes and checksums as well as the version and file count. "Damaged" means the named
 file differs from the original, through a bad copy or a mod. "A file that isn't the game's" means an extra file in
-`romfs/`. Setup lists them all (`savagewind.log` too), most of them before it copies anything.
+`romfs/` with a name that the game knows, as the files of a mod have. Setup lists them all (`savagewind.log` too), most of
+them before it copies anything.
+
+Extra files that the game never reads don't stop it. The usual ones are left over when the update's files are copied over the
+base game's, such as `romfs/Event/EventInfo.sbyml`. Since 0.7.3, setup leaves them out of its copy and names them in the log.
 
 Restore the damaged file from your own clean 1.9.0 copy with the update applied, or remove the extra file from the
 folder you set up from, then choose **Set up game files** again. Translations and other game mods belong in the
@@ -643,10 +647,11 @@ play well with Savage Wind.
 **Mods with code** (an `exefs/subsdk9` made with exlaunch or Skyline, such as Navi, or patches to the game's code:
 `.pchtxt`, `.ips`) install from [SWMM+](https://github.com/Revivedx/SWMMPlus) like any other: Savage Wind translates the
 mod's code, and the game's functions it changes, on your PC the first time (up to a minute) and runs them. It has to be
-made for version 1.9.0. That code has the same access to your PC as any other program, so only turn on mods from authors
-you trust. Changes a mod makes to the game's code once the game is running aren't supported; `savagewind.log` names what
-couldn't be applied. To start with the mods' files but without their code, use the launch option
-`SAVAGEWIND_NO_CODE_MODS=1`.
+made for version 1.9.0, except for mods for 1.6.0 that Savage Wind knows how to run: so far, Faster Master Cycle Zero
+1.0 ([#1873](https://github.com/Revivedx/SavageWindRecomp/issues/1873)). That code has the same access to your PC as any
+other program, so only turn on mods from authors you trust. Changes a mod makes to the game's code once the game is
+running aren't supported; `savagewind.log` names what couldn't be applied. To start with the mods' files but without
+their code, use the launch option `SAVAGEWIND_NO_CODE_MODS=1`.
 
 Language packs for Savage Wind's own menus are separate: `lang/<language>.txt` in the data folder is read over the
 built-in translations ([menu language packs](menu-language-packs.md)).

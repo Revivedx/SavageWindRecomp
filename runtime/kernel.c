@@ -641,6 +641,23 @@ static void query_memory(uint64_t addr, uint64_t out) {
     memcpy((void *)out, info, 0x28);
 }
 
+// The same for the code at pc: a code mod for an earlier version of the game sees that one's main module, an empty one
+// between rtld and the game's, instead of the game's own (runtime/codemods.c)
+static void query_memory_from(uint64_t pc, uint64_t addr, uint64_t out) {
+    uint64_t at, size;
+    if (!codemods_old_main(pc, &at, &size)) { query_memory(addr, out); return; }
+    const Module *m = &g_modules[0];
+    uint64_t data = at + size - 0x1000, ro = data - 0x1000;
+    uint64_t info[5] = {0};
+    if (addr >= at && addr < ro) info[0] = at, info[1] = ro - at, info[2] = 3, info[3] = 5;
+    else if (addr >= ro && addr < data) info[0] = ro, info[1] = 0x1000, info[2] = 3, info[3] = 1;
+    else if (addr >= data && addr < at + size) info[0] = data, info[1] = 0x1000, info[2] = 4, info[3] = 3;
+    else if (addr >= at + size && addr < m->base) info[0] = at + size, info[1] = m->base - info[0];
+    else if (addr >= m->base && addr < m->base + m->size) info[0] = m->base, info[1] = m->size, info[2] = 0x10;
+    else { query_memory(addr, out); return; }
+    memcpy((void *)out, info, 0x28);
+}
+
 // ------------------------------------------------------------------ threads
 static uint64_t next_thread_id = 0x50;
 
@@ -1262,7 +1279,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         x[0] = R_OK;
         break;
     case 0x06:  // QueryMemory(out_info, _, addr)
-        query_memory(x[2], x[0]);
+        query_memory_from(pc, x[2], x[0]);
         x[0] = R_OK;
         x[1] = 0;
         break;

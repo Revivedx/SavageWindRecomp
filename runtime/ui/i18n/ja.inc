@@ -1887,6 +1887,7 @@ T("Open Continue on the title screen or System / Load in the game to load an arc
 T("This checkpoint could not be read.", "このセーブデータを読み取れませんでした。")
 T("Open Load in the same difficulty as the checkpoint.", "セーブデータと同じ難易度モードでロード画面を開いてください。")
 T("The checkpoint could not be loaded.", "セーブデータをロードできませんでした。")
+T("%s: this mod's code is for another version of the game and was left out.", "%s：このMODのコードは別のバージョンのゲーム用のため、読み込まれませんでした。")
 T("Load this checkpoint? Unsaved progress will be lost.", "このセーブデータをロードしますか？保存していない進行状況は失われます。")
 T("Load", "ロード")
 T("Reset saved figure data", "保存されたフィギュアデータをリセット")

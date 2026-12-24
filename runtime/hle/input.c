@@ -117,8 +117,9 @@ static _Atomic bool host_test;  // (then a real controller is left out: the play
 // (#1839). A click bound to a prompt on screen is held here as that button, until its release; the others are dropped.
 static _Atomic uint64_t quick_clicks[2];  // (what the left and the right button hold)
 static uint64_t quick_click_buttons(void) { return atomic_load(&quick_clicks[0]) | atomic_load(&quick_clicks[1]); }
+extern bool pc_cursor_quick_menu(void);
 static uint64_t quick_click_prompt(int button) {
-    extern bool pc_cursor_quick_menu(void), quick_inventory_sort_hint(void);
+    extern bool quick_inventory_sort_hint(void);
     extern int quick_drop_hint_state(void);
     if (!pc_cursor_quick_menu() || (g_settings.disable_keyboard && !host_test)) return 0;
     int drop = quick_drop_hint_state(), host = BIND_MOUSE + button;
@@ -812,9 +813,13 @@ void input_mouse_update(SDL_Window *w) {
         if (hide) SDL_HideCursor();
         else SDL_ShowCursor();
     }
+    // The quick menus read the mouse's movement too (runtime/pc_cursor.c quick_motion), which would end at the screen's edge
+    static bool relative;
+    bool rel = want || (w && win_focused && pc_cursor_quick_menu() && !menu_input_captured() && !menu_cursor_free() &&
+                        !getenv("SAVAGEWIND_INPUT") && !getenv("SAVAGEWIND_HOST_INPUT"));
+    if (rel != relative) relative = rel, SDL_SetWindowRelativeMouseMode(w, rel);
     if (want == cur) return;
     cur = want;
-    SDL_SetWindowRelativeMouseMode(w, want);
     mouse_held = want;
     if (!want) {
         memset(mouse_down, 0, sizeof mouse_down);
@@ -1750,7 +1755,8 @@ static void fill_state(Cpu *c) {
     if (!menu && framepace_menu_ui() && !framepace_map_ui()) {
         int32_t sub_k = (game_key_slot(BIND_MENU_SUBTAB_NEXT) - game_key_slot(BIND_MENU_SUBTAB_PREV)) * 32767;
         int32_t sub_p = ((held_pad(BIND_MENU_SUBTAB_NEXT) ? 1 : 0) - (held_pad(BIND_MENU_SUBTAB_PREV) ? 1 : 0)) * 32767;
-        if (sub_k || sub_p) rx = clamp_axis(rx + sub_k + sub_p);
+        int32_t sub_w = pc_cursor_page_stick() * 32767;
+        if (sub_k || sub_p || sub_w) rx = clamp_axis(rx + sub_k + sub_p + sub_w);
     }
     // d-pad / arrow keys walk (setting) while the stick is at rest. "At rest" has a dead zone: a controller's stick
     // never reads exactly 0 (a DualSense rests at a few hundred), which used to turn the d-pad off altogether.

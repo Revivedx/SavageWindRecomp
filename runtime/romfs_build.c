@@ -354,9 +354,34 @@ static bool copy_dir(Dir *d, const char *dst, uint64_t *done, uint64_t total, vo
     return true;
 }
 
+// Takes out of the tree the files that skip says, and the folders left empty by that; true: something was taken out of d.
+// top: the length of the scanned folder's path and its '/'
+static bool prune(Dir *d, size_t top, RomfsSkip skip, void *ctx) {
+    int files = 0, dirs = 0;
+    for (int i = 0; i < d->nfiles; i++) {
+        File *f = d->files[i];
+        if (skip(ctx, f->path + top)) free(f->name), free(f->path), free(f);
+        else d->files[files++] = f;
+    }
+    bool some = files < d->nfiles;
+    for (int i = 0; i < d->ndirs; i++) {
+        Dir *c = d->dirs[i];
+        bool less = prune(c, top, skip, ctx);
+        some |= less;
+        if (less && !c->nfiles && !c->ndirs) free_tree(c);
+        else d->dirs[dirs++] = c;
+    }
+    d->nfiles = files, d->ndirs = dirs;
+    return some;
+}
+
 bool romfs_copy_tree(const char *src, const char *dst, void (*progress)(uint64_t, uint64_t)) {
+    return romfs_copy_tree_but(src, dst, NULL, NULL, progress);
+}
+bool romfs_copy_tree_but(const char *src, const char *dst, RomfsSkip skip, void *ctx, void (*progress)(uint64_t, uint64_t)) {
     Dir *t = scan(src, "", NULL, 0);
     if (!t) return false;
+    if (skip) prune(t, strlen(src) + 1, skip, ctx);
     Lists l = {0};
     flatten(t, &l);
     uint64_t total = 0, done = 0;
