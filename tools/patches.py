@@ -742,6 +742,16 @@ def _arrow_gravity(gen, a):
             f'  /* {a:#x}: ldr s1, [x20, #0x108] (arrow gravity) */')
 
 
+# When an arrow's fall starts (#425): the game tests once per update whether the arrow (x0) is past its bow's distance.
+# An update of the console's is up to 8 m of flight, so above 30 fps the fall started several metres early. At the test's
+# entry, runtime/hle/framepace.c rt_arrow_falls answers for the console's updates (-1: the game's own test, as at 30 fps).
+def _arrow_falls(gen, a):
+    assert _word(gen, a) == 0xf9403408, hex(_word(gen, a))  # ldr x8, [x0, #0x68]
+    return ('{ extern int rt_arrow_falls(uint64_t); int falls = rt_arrow_falls(c->x[0]); '
+            'if (falls >= 0) { c->x[0] = (uint32_t)falls; return; } c->x[8] = LD64(c->x[0] + 0x68); }'
+            f'  /* {a:#x}: ldr x8, [x0, #0x68] (does the arrow fall?) */')
+
+
 # Experimental glide decay (runtime/hle/framepace.c rt_glide_overspeed_dec). The paraglider's stick-gated update
 # subtracts its OverSpeedDec parameter from velocity +0x181c (0x7000c866f0) or +0x1824 (0x7000c867b4) once per guest
 # update with no time step, so above 30 fps a windbomb launch loses its momentum too soon. The two sites hold the same
@@ -2479,6 +2489,7 @@ PATCHES = {
     'weather_forecast_publish': _weather_forecast_publish,
     'weather_hud_refresh': _weather_hud_refresh,
     'arrow_fall_gravity': _arrow_gravity,
+    'arrow_falls': _arrow_falls,
     'glide_overspeed_dec_181c': _glide_overspeed_dec,
     'glide_overspeed_dec_1824': _glide_overspeed_dec,
     'glide_overspeed_add_181c': _glide_overspeed_add,

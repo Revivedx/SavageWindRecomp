@@ -26,7 +26,7 @@ code += section("typedef struct { int k, n; float *a; } Canvas;", "static float 
 code += section("enum { DIR_U =", "\n")
 code += "\n" + section("enum { G_KEEP,", "static const int k_dpad_slot")
 code += section("static void cell_origin(", "// The sheet as already redrawn")
-code += "static bool draw_glyph(Canvas *, Box, int, int, bool, int *);\n"
+code += "static bool draw_glyph(Canvas *, Box, int, int, bool, int *, const int[2][4], int, bool);\n"
 code += section("static int redraw_sheet(", "// SAVAGEWIND_GLYPH_DUMP:")
 
 build = root / "build"

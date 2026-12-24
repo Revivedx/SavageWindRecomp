@@ -10194,10 +10194,13 @@ have_pipe:
     uint32_t first_index = 0;
     if (use_index) {
         // (opt ib_first_index) the buffer bound at offset 0 and the draw's place in it as its first index: one bind
-        // for every mesh in the heap's buffer, where its offset differed from mesh to mesh
+        // for every mesh in the heap's buffer, where its offset differed from mesh to mesh. Past 4 GB (a bigger game
+        // memory) it is bound at 4 GB: RADV multiplies the first index by its size in 32 bits, so meshes with 32-bit
+        // indices there read those 4 GB below theirs, and their triangles stretched across the sky (#1884)
         uint32_t isz = itype_vk == VK_INDEX_TYPE_UINT16 ? 2 : 4;
-        VkDeviceSize boff = ib.off;
-        if (OPT_ON(IB_FIRST_INDEX) && ib.off % isz == 0 && ib.off / isz + icount <= 0x7FFFFFFFu) first_index = (uint32_t)(ib.off / isz), boff = 0;
+        VkDeviceSize boff = ib.off, base = ib.off & ~(VkDeviceSize)0xFFFFFFFFu;
+        if (OPT_ON(IB_FIRST_INDEX) && ib.off % isz == 0 && (ib.off - base) / isz + icount <= 0x7FFFFFFFu)
+            first_index = (uint32_t)((ib.off - base) / isz), boff = base;
         if (dc.ibuf != ib.buf || dc.ioff != boff || dc.itype != (uint32_t)itype_vk) {
             rec_CmdBindIndexBuffer(cb, ib.buf, boff, itype_vk);
             dc.ibuf = ib.buf; dc.ioff = boff; dc.itype = itype_vk;
@@ -10226,7 +10229,7 @@ have_pipe:
             Range v = st.vbuf[s];
             VkBuffer dbuf;
             VkDeviceSize doff;
-            if (v.addr && v.size && guest_fetch(v.addr, v.size, &dbuf, &doff)) {
+            if (v.addr && v.size && guest_fetch(v.addr, v.size, &dbuf, &doff) && !gmem_vertex_cut(dbuf, doff, v.size)) {
                 if (profd) prof_vertex_direct++;
                 race_probe_note(v.addr, v.size, false);
                 if (dc.vbuf[s] != dbuf || dc.voff[s] != doff) {

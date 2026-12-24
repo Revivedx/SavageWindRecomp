@@ -37,6 +37,19 @@ bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }  //
 bool input_toggle_sprint_action(bool held) { return held; }  // (runtime/hle/input.c)
 uint64_t framepace_period_ns(void) { return 0; }
 const char *collectibles_region_name(int) { return NULL; }  // (runtime/collectibles.c: no region labels)
+// (runtime/gamefs.c, without its .nup half: a file on the disk)
+uint8_t *gf_load(const char *path, size_t max, size_t *n) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    uint8_t *data = size >= 0 && (size_t)size <= max ? (uint8_t *)malloc((size_t)size + 1) : NULL;
+    rewind(f);
+    if (data && fread(data, 1, (size_t)size, f) != (size_t)size) free(data), data = NULL;
+    if (data) data[size] = 0, *n = (size_t)size;
+    fclose(f);
+    return data;
+}
 }
 const char *tr(const char *s) {
     return !strcmp(s, "Sort") ? "Сортировать" : !strcmp(s, "Drop") ? "Выбросить" : !strcmp(s, "Back") ? "Назад" : !strcmp(s, "Replace") ? "Заменить" : s;

@@ -240,6 +240,11 @@ SITES = [
          '14000000/fc000000', 5),
     # arrows' fall (tools/patches.py _arrow_gravity): the load of the gravity added to an arrow's velocity per update
     Site('arrow_fall_gravity', 'code', 'bd410a81 1e212849 bd410e81 1e21280a 94000000/fc000000 36000000/fff8001f f9404288 2d400500', 0),
+    # when an arrow's fall starts (tools/patches.py _arrow_falls): the test of its flight that says it is past its bow's
+    # distance. The pattern holds the fields rt_arrow_falls reads (the distance, the start, the actor and its position; its
+    # speed, at +0xb4, is not in it)
+    Site('arrow_falls', 'code', 'f9403408 1e249001 bd400100 1e212000 54000009/ff00001f f9400408 bd411c01 bd412002 bd412403 '
+         'bd43a504 1e243821 bd43b505 bd43c506', 0),
     # Experimental glide decay (tools/patches.py _glide_overspeed_dec): the paraglider's stick-gated update subtracts
     # its OverSpeedDec parameter from velocity +0x181c / +0x1824 once per guest update, with no time step. The first
     # three words are identical at both sites; the store word tells them apart. `at` 2 is the fsub at +8.
@@ -978,6 +983,7 @@ OPTIONAL_GROUPS = [
     ('tree_start',),  # (without it: distant trees drawn over near ones after loading, #1369)
     ('act_hold', 'act_trig', 'act_masks'),
     ('pouch_remove_arrows',),
+    ('arrow_falls',),
     ('stamps_load', 'stamps_loaded', 'stamps_store', 'stamps_free', 'stamp_add', 'stamps_icons', 'stamp_icon',
      'stamps_view', 'stamp_next', 'stamps_left',
      'stamps_max', 'stamps_text', 'stamps_text_max'),
@@ -1206,6 +1212,7 @@ KNOWN = {
         'weather_forecast_publish': 0x70014294a8,
         'weather_hud_refresh': 0x7000ddc7ac,
         'arrow_fall_gravity': 0x70005ee734,
+        'arrow_falls': 0x70005efe10,
         'glide_overspeed_dec_181c': 0x7000c866f0,
         'glide_overspeed_dec_1824': 0x7000c867b4,
         'glide_overspeed_add_181c': 0x7000c86718,

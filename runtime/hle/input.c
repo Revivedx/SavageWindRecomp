@@ -665,24 +665,40 @@ uint32_t rt_cam_pitch_scale(uint32_t lat, uint32_t lng) {
     return cam_mouse && cam_native_on() ? lng : lat;
 }
 
-// Link's bow is drawn: in 1.9.0 the bow's state machine is at the player + 0x1f8c (0 idle, 1 nocking, 2 drawing or
-// held drawn, 3 shot, 4 nocking again); guest memory read as it is, checked to lie in the heap
-static bool bow_drawn(void) {
-    if (!g_site.player_info || !g_game_version || strcmp(g_game_version, "1.9.0")) return false;
-    uint64_t pinfo = *(const volatile uint64_t *)(uintptr_t)g_site.player_info;
-    if (pinfo < HEAP_BASE || pinfo + 0x68 > HEAP_BASE + HEAP_MAX) return false;
-    uint64_t player = *(const volatile uint64_t *)(uintptr_t)(pinfo + 0x60);
-    if (player < HEAP_BASE || player + 0x1f90 > HEAP_BASE + HEAP_MAX) return false;
-    uint32_t state = *(const volatile uint32_t *)(uintptr_t)(player + 0x1f8c);
-    return state >= 1 && state <= 4;
+// Link's bow: in 1.9.0 its state machine is at the player + 0x1f8c. The game runs it only while Link aims a bow: one that
+// breaks does so as it shoots, and leaves the state at 3 until the next bow is drawn (#1676). bow_settled: a shot older
+// than a second and a half is that, idle.
+enum { BOW_IDLE, BOW_NOCK, BOW_DRAW /* or held drawn */, BOW_SHOT, BOW_NOCK_AGAIN };
+static uint32_t bow_settled(uint32_t state, uint64_t now) {
+    static _Atomic uint64_t shot_ns;  // when the state was first seen at BOW_SHOT (0: it isn't)
+    if (state != BOW_SHOT) {
+        shot_ns = 0;
+        return state <= BOW_NOCK_AGAIN ? state : BOW_IDLE;
+    }
+    uint64_t since = shot_ns;
+    if (!since) shot_ns = since = now;
+    return now > since && now - since > 1500000000ull ? BOW_IDLE : BOW_SHOT;
 }
 
-// The trigger that holds the string (vibration.h TENSION_*): the one ZR is on, while the bow is drawn
+// (guest memory read as it is, checked to lie in the heap)
+static uint32_t bow_state(void) {
+    if (!g_site.player_info || !g_game_version || strcmp(g_game_version, "1.9.0")) return BOW_IDLE;
+    uint64_t pinfo = *(const volatile uint64_t *)(uintptr_t)g_site.player_info;
+    if (pinfo < HEAP_BASE || pinfo + 0x68 > HEAP_BASE + HEAP_MAX) return BOW_IDLE;
+    uint64_t player = *(const volatile uint64_t *)(uintptr_t)(pinfo + 0x60);
+    if (player < HEAP_BASE || player + 0x1f90 > HEAP_BASE + HEAP_MAX) return BOW_IDLE;
+    return bow_settled(*(const volatile uint32_t *)(uintptr_t)(player + 0x1f8c), plat_now_ns());
+}
+
+// The trigger that holds the string (vibration.h TENSION_*): the one ZR is on, while the bow is drawn. Not once the
+// arrow is off: nothing holds the string then
 static int bow_tension(void) {
     if (!g_settings.adaptive_triggers || !pad) return TENSION_NONE;
     int host = g_bind_pad[BIND_ZR];
     int t = host == PADB_RTRIGGER ? TENSION_RIGHT : host == PADB_LTRIGGER ? TENSION_LEFT : TENSION_NONE;
-    return t && bow_drawn() ? t : TENSION_NONE;
+    if (!t) return TENSION_NONE;
+    uint32_t bow = bow_state();
+    return bow != BOW_IDLE && bow != BOW_SHOT ? t : TENSION_NONE;
 }
 
 // Magnesis holds an object: in 1.9.0 the Magnesis manager (its pointer at 0x7001e15f18 in main's data) keeps the held
@@ -699,7 +715,7 @@ static bool magnesis_holding(void) {
 // Gameplay > Dynamic HUD shows the HUD then, the aiming reticle being HUD (runtime/nvn/vulkan/exec.c hud_scale_now).
 bool input_aiming(void) {
     uint64_t t = aim_camera_ns;
-    return bow_drawn() || (t && plat_now_ns() - t < 250000000ull);
+    return bow_state() != BOW_IDLE || (t && plat_now_ns() - t < 250000000ull);
 }
 
 // A left-button drag in the inventory's Rotate mode, with the PC pointer on (runtime/pc_cursor.c): the drag turns Link

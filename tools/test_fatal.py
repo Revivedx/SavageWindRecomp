@@ -31,7 +31,8 @@ static void (*test_signal(int sig, void (*handler)(int)))(int);
 #undef signal
 
 static atomic_int ready, start, notices, parked, aborted, reset;
-static int reenter, early, fault, message, objects;
+static int reenter, early, fault, message, objects, model, stuck;
+static _Alignas(8) char model_mem[0x2000];
 static Cpu test_cpu;  // (objects) the guest registers the report reads
 static void pause_thread(void) {
     struct timespec ts = {0, 1000000};
@@ -52,7 +53,7 @@ uint64_t plat_now_ns(void) { return 100; }
 void plat_wait_until_ns(uint64_t t) {
     static __thread int sleeps;
     assert(t == 1000000100ull);
-    if (!sleeps++) return;  // wake once: the loser must sleep again without logging another line
+    if (sleeps++ < (stuck ? 7 : 1)) return;  // the loser must sleep again, and write its line itself only if the report is stuck
     atomic_fetch_add(&parked, 1);
     while (!atomic_load(&aborted)) pause_thread();
     pthread_exit(NULL);  // release test workers only after the owner's stubbed abort
@@ -60,11 +61,21 @@ void plat_wait_until_ns(uint64_t t) {
 void plat_fatal_notice(void) {
     assert(atomic_fetch_add(&notices, 1) == 0);
     if (reenter) rt_fault_report("nested", 0, 0, 0);
-    while (atomic_load(&parked) != 2) pause_thread();
+    while (!model && atomic_load(&parked) != 2) pause_thread();
 }
-void plat_print_backtrace(void) { if (early) rt_fatal_trace(); }
-Cpu *kernel_current_cpu(void) { return objects ? &test_cpu : NULL; }
+void plat_print_backtrace(void) {
+    if (early) rt_fatal_trace();
+    if (reenter || model) return;
+    while (atomic_load(&nlate_faults) != 2) pause_thread();  // both losers fault during the report
+    while (stuck && atomic_load(&parked) != 2) pause_thread();
+}
+Cpu *kernel_current_cpu(void) { return objects || model ? &test_cpu : NULL; }
 bool control_mem_peek(uint64_t a, void *b, size_t n) {  // (objects) 0x1000 bytes of heap: each word holds twice its offset
+    if (model) {  // (model) the first 0x2000 bytes of heap hold a small model file at 0x1000, its material at 0x1800
+        if (a < HEAP_BASE || a + n > HEAP_BASE + 0x2000) return false;
+        memcpy(b, (const char *)model_mem + (a - HEAP_BASE), n);
+        return true;
+    }
     if (!objects) abort();
     if (a < HEAP_BASE || a + n > HEAP_BASE + 0x1000) return false;
     for (size_t k = 0; k < n / 8; k++) ((uint64_t *)b)[k] = (a - HEAP_BASE) / 8 * 0x10 + 0x10 * k;
@@ -110,6 +121,7 @@ int main(int argc, char **argv) {
     fault = !strcmp(argv[1], "fault");
     message = !strcmp(argv[1], "message");
     objects = !strcmp(argv[1], "objects");
+    stuck = !strcmp(argv[1], "stuck");
     test_cpu.x[19] = HEAP_BASE + 0x100;  // dumped
     test_cpu.x[21] = HEAP_BASE + 0x100;  // (the same object again: once)
     test_cpu.x[22] = HEAP_BASE + 0x104;  // (unaligned)
@@ -117,14 +129,30 @@ int main(int argc, char **argv) {
     test_cpu.x[26] = HEAP_BASE + 0x2000;  // (not readable)
     test_cpu.x[28] = HEAP_BASE + 0x200;  // dumped
     test_cpu.x[0] = HEAP_BASE + 0x300;  // (not callee-saved)
-    int n = reenter || early ? 1 : 3;
+    if ((model = !strcmp(argv[1], "model"))) {
+        memset(&test_cpu, 0, sizeof test_cpu);
+        test_cpu.x[1] = HEAP_BASE + 0x1804;                              // (inside the material, not its start)
+        test_cpu.x[21] = HEAP_BASE + 0x100;                              // an object whose first word is the material
+        test_cpu.x[22] = HEAP_BASE + 0x1800;                             // (the same material again: once)
+        *(uint64_t *)(model_mem + 0x100) = HEAP_BASE + 0x1800;
+        memcpy(model_mem + 0x1000, "FRES    ", 8);
+        *(uint32_t *)(model_mem + 0x100c) = 0xcfeff;
+        *(uint32_t *)(model_mem + 0x1010) = 0x202;                       // the file's name
+        *(uint32_t *)(model_mem + 0x101c) = 0x1000;                      // its size
+        memcpy(model_mem + 0x1200, "\x07\0FileOne", 10);
+        memcpy(model_mem + 0x1800, "FMAT", 4);
+        *(uint64_t *)(model_mem + 0x1810) = HEAP_BASE + 0x1300;
+        memcpy(model_mem + 0x1300, "\x06\0Mt_One", 9);
+        memcpy(model_mem + 0x1400, "FRES    ", 8);                       // (these letters alone aren't a file)
+    }
+    int n = reenter || early || model ? 1 : 3;
     pthread_t threads[3];
     for (int i = 0; i < n; i++) assert(!pthread_create(&threads[i], NULL, worker, NULL));
     while (atomic_load(&ready) != n) pause_thread();
     atomic_store(&start, 1);
     for (int i = 0; i < n; i++) assert(!pthread_join(threads[i], NULL));
     assert(atomic_load(&notices) == (early ? 0 : 1));
-    assert(atomic_load(&parked) == (reenter || early ? 0 : 2));
+    assert(atomic_load(&parked) == (reenter || early || model ? 0 : 2));
     assert(atomic_load(&aborted) == 1);
     return 0;
 }
@@ -143,13 +171,18 @@ def main():
                         '-ffunction-sections', '-fdata-sections', '-fuse-ld=lld', '-Wl,--gc-sections',
                         *flags, '-I', str(ROOT / 'runtime'), str(source), '-o', str(exe)],
                        check=True, timeout=60, env=env)
-        for case in ('trace', 'fault', 'message', 'reentry', 'early-reentry', 'objects'):
+        for case in ('trace', 'fault', 'message', 'reentry', 'early-reentry', 'objects', 'model', 'stuck'):
             run = subprocess.run([str(exe), case], capture_output=True, text=True, timeout=10)
             assert run.returncode == 0, run.stdout + run.stderr
             lines = run.stderr.splitlines()
             secondary = [s for s in lines if s.startswith('FATAL: another fault on thread ')]
-            assert len(secondary) == (0 if 'reentry' in case else 2), run.stderr
+            assert len(secondary) == (0 if 'reentry' in case or case == 'model' else 2), run.stderr
             assert all(s.endswith(' while reporting the first one') for s in secondary), run.stderr
+            # The report's lines stay whole: the others' come after it, or before what follows a step it is stuck in.
+            if case == 'stuck':
+                assert set(secondary) == set(lines[1:3]), run.stderr
+            else:
+                assert lines[len(lines) - len(secondary):] == secondary, run.stderr
             assert lines.count('host backtrace (guest functions are f_<addr>):') == 1, run.stderr
             assert sum(s.startswith('*** ') for s in lines) == (1 if case == 'fault' else 0), run.stderr
             assert lines.count('FATAL: synthetic reason 42') == (1 if case == 'message' else 0), run.stderr
@@ -157,8 +190,10 @@ def main():
             if case == 'objects':  # the objects in x19-x28, 16 words each in two lines (#1805)
                 assert dumps == ['  [x19] 200 210 220 230 240 250 260 270', '  [x28] 400 410 420 430 440 450 460 470'], run.stderr
                 assert lines[lines.index(dumps[0]) + 1] == '       280 290 2a0 2b0 2c0 2d0 2e0 2f0', run.stderr
-            else:
+            elif case != 'model':
                 assert not dumps, run.stderr
+            models = [s for s in lines if ' of the model file ' in s]  # (SWMMPlus #33)
+            assert models == (['  x21: FMAT Mt_One of the model file FileOne'] if case == 'model' else []), run.stderr
             print(f'{case}: PASS ({0 if case == "early-reentry" else 1} notice, '
                   f'one abort, {len(secondary)} secondary lines)')
 
