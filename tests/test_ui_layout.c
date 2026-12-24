@@ -227,16 +227,16 @@ int main(void) {
     for (unsigned i = 0; i < sizeof zone_slots / sizeof zone_slots[0]; i++) {
         ST64(slots+8*zone_slots[i], screen); assert(!ui_layout_begin(&c)); ST64(slots+8*zone_slots[i], 0);
     }
-    // The menus' selection box keeps its place over the map, and only there.
+    // Over the map the menus' selection box keeps its place; on the pause pages it stays the renderer's, as the map's frame does.
     {
         uint64_t screen_name = base + 0xe800;
-        ST64(slots+8*0x24, screen); ST64(screen + 0xd0, screen_name);
+        ST64(slots+8*0x44, screen); ST64(screen + 0xd0, screen_name);
         strcpy((char *)(uintptr_t)screen_name, "BoxCursorTV");
-        assert(!ui_layout_begin(&c));
+        pause_menu = true; assert(!ui_layout_begin(&c));
         map_up = true; at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_draw);
         assert(scope_at(at) == UI_LAYOUT_DIALOGUE);
         strcpy((char *)(uintptr_t)screen_name, "AppHome_00"); assert(!ui_layout_begin(&c));
-        map_up = false; ST64(slots+8*0x24, 0); ST64(screen + 0xd0, 0);
+        pause_menu = map_up = false; ST64(slots+8*0x44, 0); ST64(screen + 0xd0, 0);
     }
     ST64(slots+8*0x4a, screen);
     at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_draw);
