@@ -238,6 +238,15 @@ int main(void) {
         strcpy((char *)(uintptr_t)screen_name, "AppHome_00"); assert(!ui_layout_begin(&c));
         pause_menu = map_up = false; ST64(slots+8*0x44, 0); ST64(screen + 0xd0, 0);
     }
+    // A shrine's trial and name share the top's anchor, but aren't HUD: what hides the HUD leaves the monk's words there.
+    {
+        uint64_t screen_name = base + 0xe800;
+        ST64(slots+8*0x24, screen); ST64(screen + 0xd0, screen_name);
+        strcpy((char *)(uintptr_t)screen_name, "MainDungeon_00");
+        at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_draw);
+        assert(scope_at(at) == hud_group_kind(UI_LAYOUT_NONE, 0, 1));
+        ST64(slots+8*0x24, 0); ST64(screen + 0xd0, 0);
+    }
     ST64(slots+8*0x4a, screen);
     at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_draw);
     assert(scope_at(at) == UI_LAYOUT_TALK);
