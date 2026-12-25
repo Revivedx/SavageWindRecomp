@@ -1811,6 +1811,14 @@ static void tab_display(void) {
                    "copy whenever more was drawn in between, much slower (on a Mac at 1080p, 36 instead of 60 frames "
                    "a second in the open world). Try it if water or a waterfall looks wrong.", false);
     }
+#ifdef _WIN32
+    {
+        static const char *const names[SPARSE_HEAP_COUNT] = {"Automatic", "On", "Off"};
+        opt_choice("Sparse GPU heap", &g_settings.sparse_heap, names, SPARSE_HEAP_COUNT, SPARSE_HEAP_AUTO,
+                   "Only give the graphics chip the game memory it uses, lowering RAM use on integrated GPUs and "
+                   "16 GB PCs. Off forces full allocation. Applies on next start.", false);
+    }
+#endif
 #endif
     {   // the air's haze (services/fs.c haze_patch): the game reads it at the start
         static const int haze[] = HAZE_CHOICES;

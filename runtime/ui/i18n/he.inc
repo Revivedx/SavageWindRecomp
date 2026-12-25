@@ -2179,3 +2179,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "ניסיוני")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "שחקו ב-VR במחשב, עם בקרי תנועה, בגוף ראשון או שלישי. מאת guideahon.")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "שחקו ברשת עם עד 8 שחקנים, או במסך מפוצל. מאת Jaumjvrs.")
+T("Sparse GPU heap", "ערימת GPU דלילה")
+T("Only give the graphics chip the game memory it uses, lowering RAM use on integrated GPUs and 16 GB PCs. Off forces full allocation. Applies on next start.", "מקצה לשבב הגרפי רק את זיכרון המשחק שבשימוש, ומפחית צריכת RAM בכרטיסים מובנים ובמחשבי 16 GB. כבוי כופה הקצאה מלאה. ייכנס לתוקף בהפעלה הבאה.")

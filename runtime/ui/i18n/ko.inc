@@ -2180,3 +2180,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "실험적")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "PC VR에서 모션 컨트롤로, 1인칭 또는 3인칭으로 플레이합니다. guideahon 제작.")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "최대 8명이 온라인으로, 또는 화면 분할로 플레이합니다. Jaumjvrs 제작.")
+T("Sparse GPU heap", "스파스 GPU 힙")
+T("Only give the graphics chip the game memory it uses, lowering RAM use on integrated GPUs and 16 GB PCs. Off forces full allocation. Applies on next start.", "GPU가 실제로 사용하는 게임 메모리만 할당해 내장 GPU 및 16 GB PC의 RAM 사용량을 줄입니다. 끄면 전체 할당을 강제합니다. 다음 시작 시 적용됩니다.")

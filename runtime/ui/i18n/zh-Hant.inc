@@ -2180,3 +2180,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "實驗性")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "在 PC VR 中遊玩，支援體感操作，第一或第三人稱。作者 guideahon。")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "最多 8 人連線，或分割畫面遊玩。作者 Jaumjvrs。")
+T("Sparse GPU heap", "稀疏 GPU 堆積")
+T("Only give the graphics chip the game memory it uses, lowering RAM use on integrated GPUs and 16 GB PCs. Off forces full allocation. Applies on next start.", "僅向顯示卡分配實際使用的遊戲記憶體，降低內顯與 16 GB 記憶體電腦的 RAM 佔用。關閉則強制全量分配。下次啟動時生效。")
