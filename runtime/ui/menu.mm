@@ -2149,7 +2149,7 @@ static void cheats_options(void) {
                "costs stamina again.");
     {
         static const int vals[] = MOVE_SPEED_CHOICES;
-        static const char *const names[] = {"100%", "125%", "150%", "200%", "300%"};
+        static const char *const names[] = {"50%", "75%", "100%", "125%", "150%", "200%", "300%"};
         static_assert(IM_ARRAYSIZE(vals) == IM_ARRAYSIZE(names));
         static const struct { const char *title; int *pct; } speeds[] = {{"Running speed", &g_settings.run_speed},
                                                                          {"Climbing speed", &g_settings.climb_speed},
@@ -2157,7 +2157,7 @@ static void cheats_options(void) {
         for (const auto &s : speeds) {
             int i = 0;
             while (i + 1 < IM_ARRAYSIZE(vals) && vals[i] < *s.pct) i++;
-            if (opt_dropdown(s.title, &i, names, IM_ARRAYSIZE(vals), 0,
+            if (opt_dropdown(s.title, &i, names, IM_ARRAYSIZE(vals), 2,
                              "100% is the game's own. Armor and meals that make Link faster still count on top."))
                 *s.pct = vals[i];
         }

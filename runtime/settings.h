@@ -464,7 +464,7 @@ const char *settings_file(void);  // savagewind.ini, or SAVAGEWIND_SETTINGS
 extern const char *const g_weather_keys[WEATHER_COUNT];  // (the ini and `weather` names: game, no_rain, ..., sun_shower)
 #define CRYONIS_CHOICES {3, 5, 10, 20}  // (blocks at once; 3: the game's own)
 #define CRYONIS_MAX 20
-#define MOVE_SPEED_CHOICES {100, 125, 150, 200, 300}  // (percent of the game's: run_speed, climb_speed, swim_speed)
+#define MOVE_SPEED_CHOICES {50, 75, 100, 125, 150, 200, 300}  // (percent of the game's: run_speed, climb_speed, swim_speed)
 #define DAMAGE_CHOICES {25, 50, 75, 100, 150, 200, 300, 400}  // (Accessibility's damage multipliers, percent)
 // (percent; 0: no perfect dodges, so no Flurry Rush; 100: the game's own, 500: 5 times it)
 #define PERFECT_DODGE_WINDOW_CHOICES {0, 100, 125, 150, 200, 300, 500}
