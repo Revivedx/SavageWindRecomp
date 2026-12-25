@@ -3670,6 +3670,8 @@ static bool frame_begin(const float clear[4], bool hdr_game) {
     cur_frame.ok = false;
     cur_frame.hdr_game = false;
     cur_frame.menu = false;
+    // (exit) nothing is presented any more, so no image comes back: each acquire would wait its 250 ms with the GPU lock held
+    if (atomic_load_explicit(&g_closing, memory_order_acquire)) return false;
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
     // minimised (Windows keeps the window's size then, but its surface is 0 x 0: every acquire was out of date)

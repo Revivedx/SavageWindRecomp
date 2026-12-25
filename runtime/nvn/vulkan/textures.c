@@ -343,7 +343,10 @@ bool renderer_texture_presented(NvnTexture *t) {
 
 void renderer_texture_scale(NvnTexture *t, float *sx, float *sy) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
-    if (b && b->scalable) { *sx = b->sx; *sy = b->sy; }
+    // (the image's own size over the guest's, not b->sx / b->sy: the image is made at whole texels (create_image's
+    //  lroundf), up to half a texel off the wanted scale, and the viewport, the copies and the ray tracing's pixels
+    //  have to land on the image's texels: 1600 x 1.70667 is 2730.67, the image 2731 wide)
+    if (b && b->scalable && t->width && t->height) { *sx = (float)b->width / (float)t->width; *sy = (float)b->height / (float)t->height; }
     else { *sx = 1; *sy = 1; }
 }
 
