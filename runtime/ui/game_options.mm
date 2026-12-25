@@ -294,7 +294,7 @@ constexpr int RUMBLE_STRENGTH_DEFAULT_INDEX = 9;
 static_assert(k_rumble_strength[RUMBLE_STRENGTH_DEFAULT_INDEX] == 100);
 const char *const k_ds_speaker[DS_SPEAKER_COUNT] = {"Off", "Layered", "Focused"};
 constexpr int k_ds_speaker_vol[] = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};  // DualSense speaker loudness %
-constexpr int DS_SPEAKER_VOL_DEFAULT_INDEX = 6;
+constexpr int DS_SPEAKER_VOL_DEFAULT_INDEX = 4;
 static_assert(k_ds_speaker_vol[DS_SPEAKER_VOL_DEFAULT_INDEX] == DS_SPEAKER_VOL_DEFAULT);
 const char *const k_invert[] = {"Off", "Up and down", "Left and right", "Both"};  // (MOTION_INVERT_* bits)
 constexpr int k_motion_sens_y[] = MOTION_SENS_Y_CHOICES;  // vertical motion aiming, % of the motion sensitivity
@@ -1629,6 +1629,28 @@ void build_items(void) {
                        [](const Item &, int x) {
                            g_settings.sfx_volume = x * 10;
                        }, 10));
+    auto add_ds_speaker_rows = [&](int page) {
+        v.push_back(choice(page, "DualSense speaker",
+                           "On a DualSense with a USB cable, play Sheikah Slate cues, bow twang and rain on the controller's speaker. Layered keeps the main audio fuller; Focused lowers handheld cues more on the main speakers. Disabled automatically when headphones are routed through the controller.",
+                           [](const Item &) { return (int)DS_SPEAKER_COUNT; },
+                           [](const Item &, int x) { return tr(k_ds_speaker[x]); },
+                           [](const Item &) { return g_settings.dualsense_speaker_mode; },
+                           [](const Item &, int x) { g_settings.dualsense_speaker_mode = x; }, DS_SPEAKER_OFF));
+        Item it_ds_spk_vol = choice(page, "DualSense speaker volume",
+                                    "Loudness of the DualSense controller's built-in speaker.",
+                                    [](const Item &) { return N(k_ds_speaker_vol); },
+                                    [](const Item &, int x) {
+                                        static std::string str;
+                                        str = pct(k_ds_speaker_vol[x]);
+                                        return str.c_str();
+                                    },
+                                    [](const Item &) { return nearest(k_ds_speaker_vol, N(k_ds_speaker_vol), (float)g_settings.dualsense_speaker_volume); },
+                                    [](const Item &, int x) { g_settings.dualsense_speaker_volume = k_ds_speaker_vol[x]; },
+                                    DS_SPEAKER_VOL_DEFAULT_INDEX);
+        it_ds_spk_vol.value_off = [](const Item &, int) { return g_settings.dualsense_speaker_mode == DS_SPEAKER_OFF; };
+        v.push_back(it_ds_spk_vol);
+    };
+    add_ds_speaker_rows(P_AUDIO);
     v.push_back(choice(P_AUDIO, "Audio output", "Stereo, 5.1 surround speakers, or 3D spatial sound for headphones. Surround 5.1 is untested on real 5.1 speakers.",
                        [](const Item &) { return (int)AUDIO_OUT_COUNT; },
                        [](const Item &, int x) {
@@ -1672,25 +1694,7 @@ void build_items(void) {
                        "On a DualSense with a USB cable, vibration uses the controller's fine haptics with the game's own frequencies. Without a cable it stays the normal rumble. With Steam Input off for the game.",
                        [](const Item &) { return (int)g_settings.dualsense_haptics; },
                        [](const Item &, int x) { g_settings.dualsense_haptics = x; }, 0));
-    v.push_back(choice(P_CONTROLS, "DualSense speaker",
-                       "On a DualSense with a USB cable, play Sheikah Slate cues, bow twang and rain on the controller's speaker. Layered keeps the main audio fuller; Focused lowers handheld cues more on the main speakers. Disabled automatically when headphones are routed through the controller.",
-                       [](const Item &) { return (int)DS_SPEAKER_COUNT; },
-                       [](const Item &, int x) { return tr(k_ds_speaker[x]); },
-                       [](const Item &) { return g_settings.dualsense_speaker_mode; },
-                       [](const Item &, int x) { g_settings.dualsense_speaker_mode = x; }, DS_SPEAKER_OFF));
-    Item it_ds_spk_vol = choice(P_CONTROLS, "DualSense speaker volume",
-                                "Loudness of the DualSense controller's built-in speaker.",
-                                [](const Item &) { return N(k_ds_speaker_vol); },
-                                [](const Item &, int x) {
-                                    static std::string str;
-                                    str = pct(k_ds_speaker_vol[x]);
-                                    return str.c_str();
-                                },
-                                [](const Item &) { return nearest(k_ds_speaker_vol, N(k_ds_speaker_vol), (float)g_settings.dualsense_speaker_volume); },
-                                [](const Item &, int x) { g_settings.dualsense_speaker_volume = k_ds_speaker_vol[x]; },
-                                DS_SPEAKER_VOL_DEFAULT_INDEX);
-    it_ds_spk_vol.value_off = [](const Item &, int) { return g_settings.dualsense_speaker_mode == DS_SPEAKER_OFF; };
-    v.push_back(it_ds_spk_vol);
+    add_ds_speaker_rows(P_CONTROLS);
     v.push_back(toggle(P_CONTROLS, "Free camera with both sticks",
                        "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
                        "While it's on: F8 or d-pad up changes the filter, [ and ] or d-pad left and right the hour, F7 or "

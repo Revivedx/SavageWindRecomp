@@ -66,26 +66,26 @@ typedef struct {
 } CueDef;
 
 static const CueDef k_cue_defs[CUE_COUNT] = {
-    [CUE_SHEIK_SENSOR]   = {"Sys_Item_SheikSensor", false, DS_DUCK_SENSOR,   0.75f,  70000000ull},
-    [CUE_SLATE_OPEN]     = {"SheikerStoneOpen_04_light", false, DS_DUCK_DIEGETIC, 0.85f,  80000000ull},
-    [CUE_SLATE_CLOSE]    = {"SheikerStoneClose_04", false, DS_DUCK_DIEGETIC, 0.85f,  80000000ull},
-    [CUE_CAMERA_SHUTTER] = {"Sys_Camera_Shutter", false, DS_DUCK_DIEGETIC, 0.90f,  80000000ull},
-    [CUE_CAMERA_DETECT]  = {"Sys_Camera_Detect", false, DS_DUCK_DIEGETIC, 0.80f,  80000000ull},
-    [CUE_DIVINE_CHARGED] = {"Sys_DivineProtection_Charged", false, DS_DUCK_DIEGETIC, 0.90f, 120000000ull},
-    [CUE_KAGO_READY]     = {"Pl_Kago_Ready", false, DS_DUCK_DIEGETIC, 0.90f, 120000000ull},
-    [CUE_KOROK_SOLVE]    = {"FindKorog_Solve", false, DS_DUCK_DIEGETIC, 0.90f, 120000000ull},
-    [CUE_KOROK_APPEAR]   = {"NV_Korogu_Man_Young_Normal00_HiddenKorok_Appear00", false, DS_DUCK_DIEGETIC, 0.90f, 150000000ull},
-    [CUE_HEART_ALERT_L]  = {"Sys_HeartAlert_L", false, DS_DUCK_DIEGETIC, 0.75f, 160000000ull},
-    [CUE_HEART_ALERT_S]  = {"Sys_HeartAlert_S", false, DS_DUCK_DIEGETIC, 0.75f, 160000000ull},
-    [CUE_LOCKON]         = {"Sys_MainScreen_Lockon", false, DS_DUCK_DIEGETIC, 0.75f,  60000000ull},
-    [CUE_REMOTE_BOMB]    = {"RemoteBomb", false, DS_DUCK_DIEGETIC, 0.80f,  80000000ull},
-    [CUE_ICE_MAKER]      = {"Sys_Item_IceMaker_Making", false, DS_DUCK_DIEGETIC, 0.80f, 100000000ull},
-    [CUE_BOW_RELEASE]    = {"Bow_Release", true,  DS_DUCK_NONE,     0.70f, 120000000ull},
-    [CUE_BOW_EMPTY]      = {"SE_BW_SHOT_EMPTY", false, DS_DUCK_NONE,     0.70f, 120000000ull},
-    [CUE_WEAPON_BROKEN]  = {"Weapon_Broken", false, DS_DUCK_NONE,     0.85f, 100000000ull},
-    [CUE_SHIELD_BROKEN]  = {"Pl_KagoShield_Broken00", false, DS_DUCK_NONE,     0.85f, 100000000ull},
-    [CUE_SHIELD_GUARD]   = {"SE_SH_GIRD_UP", false, DS_DUCK_NONE,     0.75f,  80000000ull},
-    [CUE_PARASHAWL]      = {"Pl_Parashawl_Equip", true,  DS_DUCK_NONE,     0.65f, 120000000ull},
+    [CUE_SHEIK_SENSOR]   = {"Sys_Item_SheikSensor", false, DS_DUCK_SENSOR,   0.65f,  70000000ull},
+    [CUE_SLATE_OPEN]     = {"SheikerStoneOpen_04_light", false, DS_DUCK_DIEGETIC, 0.70f,  80000000ull},
+    [CUE_SLATE_CLOSE]    = {"SheikerStoneClose_04", false, DS_DUCK_DIEGETIC, 0.70f,  80000000ull},
+    [CUE_CAMERA_SHUTTER] = {"Sys_Camera_Shutter", false, DS_DUCK_DIEGETIC, 0.72f,  80000000ull},
+    [CUE_CAMERA_DETECT]  = {"Sys_Camera_Detect", false, DS_DUCK_DIEGETIC, 0.68f,  80000000ull},
+    [CUE_DIVINE_CHARGED] = {"Sys_DivineProtection_Charged", false, DS_DUCK_DIEGETIC, 0.72f, 120000000ull},
+    [CUE_KAGO_READY]     = {"Pl_Kago_Ready", false, DS_DUCK_DIEGETIC, 0.72f, 120000000ull},
+    [CUE_KOROK_SOLVE]    = {"FindKorog_Solve", false, DS_DUCK_DIEGETIC, 0.72f, 120000000ull},
+    [CUE_KOROK_APPEAR]   = {"NV_Korogu_Man_Young_Normal00_HiddenKorok_Appear00", false, DS_DUCK_DIEGETIC, 0.72f, 150000000ull},
+    [CUE_HEART_ALERT_L]  = {"Sys_HeartAlert_L", false, DS_DUCK_DIEGETIC, 0.65f, 160000000ull},
+    [CUE_HEART_ALERT_S]  = {"Sys_HeartAlert_S", false, DS_DUCK_DIEGETIC, 0.65f, 160000000ull},
+    [CUE_LOCKON]         = {"Sys_MainScreen_Lockon", false, DS_DUCK_DIEGETIC, 0.62f,  60000000ull},
+    [CUE_REMOTE_BOMB]    = {"RemoteBomb", false, DS_DUCK_DIEGETIC, 0.65f,  80000000ull},
+    [CUE_ICE_MAKER]      = {"Sys_Item_IceMaker_Making", false, DS_DUCK_DIEGETIC, 0.68f, 100000000ull},
+    [CUE_BOW_RELEASE]    = {"Bow_Release", true,  DS_DUCK_NONE,     0.62f, 120000000ull},
+    [CUE_BOW_EMPTY]      = {"SE_BW_SHOT_EMPTY", false, DS_DUCK_NONE,     0.60f, 120000000ull},
+    [CUE_WEAPON_BROKEN]  = {"Weapon_Broken", false, DS_DUCK_NONE,     0.68f, 100000000ull},
+    [CUE_SHIELD_BROKEN]  = {"Pl_KagoShield_Broken00", false, DS_DUCK_NONE,     0.68f, 100000000ull},
+    [CUE_SHIELD_GUARD]   = {"SE_SH_GIRD_UP", false, DS_DUCK_NONE,     0.60f,  80000000ull},
+    [CUE_PARASHAWL]      = {"Pl_Parashawl_Equip", true,  DS_DUCK_NONE,     0.55f, 120000000ull},
 };
 
 typedef struct {
@@ -305,6 +305,7 @@ static void decode_and_store_cue(const uint8_t *bars, size_t n, const char *exac
         return;
     }
     double inv = (double)rate / (double)DS_SPEAKER_RATE;
+    float pk = 0.0f;
     for (size_t i = 0; i < out_n; i++) {
         double src = (double)i * inv;
         size_t i0 = (size_t)src;
@@ -313,7 +314,13 @@ static void decode_and_store_cue(const uint8_t *bars, size_t n, const char *exac
         float frac = (float)(src - (double)i0);
         float s0 = (float)pcm16[i0] * (1.0f / 32768.0f);
         float s1 = (float)pcm16[i1] * (1.0f / 32768.0f);
-        out[i] = s0 + (s1 - s0) * frac;
+        float v = s0 + (s1 - s0) * frac;
+        out[i] = v;
+        if (fabsf(v) > pk) pk = fabsf(v);
+    }
+    if (pk > 0.65f) {
+        float scale = 0.65f / pk;
+        for (size_t i = 0; i < out_n; i++) out[i] *= scale;
     }
     free(pcm16);
     g_cues[cue_id].pcm = out;
@@ -713,7 +720,7 @@ static DsDroplet g_drops[4];
 static DsBiquad g_hpf;
 static float g_rain_env;
 static float g_rain_hp_prev_x, g_rain_hp_prev_y;
-static float g_sw_gain_slew = 0.75f;
+static float g_sw_gain_slew = 0.15f;
 static uint32_t g_rng = 0x5EED1234u;
 
 static inline float rng_unit(void) {
@@ -776,23 +783,23 @@ static float rain_step(int level) {
         return 0.0f;
     }
 
-    // Subtle high-passed whisper (1-pole HPF on white noise).
+    // Delicate high-passed ambient rain whisper (never harsh white-noise hiss).
     float white = rng_unit() * 2.0f - 1.0f;
     float hp = 0.85f * (g_rain_hp_prev_y + white - g_rain_hp_prev_x);
     g_rain_hp_prev_x = white;
     g_rain_hp_prev_y = hp;
-    float sum = hp * 0.018f;
+    float sum = hp * 0.008f;
 
-    // Sparse, phase-crisp droplet pings (950..3200 Hz, well above 320 Hz HPF).
-    float spawn_prob = (level == 2 ? 16.0f : 6.0f) / (float)DS_SPEAKER_RATE;
+    // Sparse, delicate fine droplet pings (950..3200 Hz, well above 350 Hz HPF).
+    float spawn_prob = (level == 2 ? 15.0f : 6.0f) / (float)DS_SPEAKER_RATE;
     if (level > 0 && rng_unit() < spawn_prob) {
         for (int d = 0; d < 4; d++) {
             if (!g_drops[d].active) {
                 g_drops[d].active = true;
                 g_drops[d].phase = 0.0f;
                 g_drops[d].freq = 950.0f + rng_unit() * 2250.0f;
-                g_drops[d].amp = 0.07f + rng_unit() * 0.09f;
-                g_drops[d].decay = 0.992f + rng_unit() * 0.005f;
+                g_drops[d].amp = 0.045f + rng_unit() * 0.055f;
+                g_drops[d].decay = 0.992f + rng_unit() * 0.0045f;
                 break;
             }
         }
@@ -849,8 +856,8 @@ void dualsense_speaker_mix(float *out_mono, int frames) {
             }
         }
         g_sw_gain_slew += (target_gain - g_sw_gain_slew) * 0.005f;
-        float y = ds_hpf_320_step(&g_hpf, mix * g_sw_gain_slew);
-        out_mono[i] = tanhf(y);
+        float y = ds_hpf_350_step(&g_hpf, mix * g_sw_gain_slew);
+        out_mono[i] = 0.55f * tanhf(y / 0.55f);
     }
 }
 

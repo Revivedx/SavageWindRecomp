@@ -251,12 +251,12 @@ int main(void) {
     tension = TENSION_NONE;
     g_settings.adaptive_triggers = false;
     fake_spk_on = true;
-    fake_spk_vol = 70;
+    fake_spk_vol = 50;
     unsigned base_effects = effects;
     memset(effect, 0, sizeof effect);
     update_sync(pad, true);
     assert(effects == base_effects + 1);
-    assert(effect[5] == dualsense_speaker_hw_volume(70) && effect[7] == 0x30 && effect[37] == 0x02);
+    assert(effect[5] == dualsense_speaker_hw_volume(50) && effect[7] == 0x30 && effect[37] == 0x00);
     assert(spk_active_pad == pad);
 
     // Disconnect and immediately replug reusing the exact same pointer (without an intervening NULL frame).
@@ -265,7 +265,7 @@ int main(void) {
     memset(effect, 0, sizeof effect);
     update_sync(pad, true);
     assert(effects == base_effects + 2);
-    assert(effect[5] == dualsense_speaker_hw_volume(70) && effect[7] == 0x30 && effect[37] == 0x02);
+    assert(effect[5] == dualsense_speaker_hw_volume(50) && effect[7] == 0x30 && effect[37] == 0x00);
     assert(spk_active_pad == pad);
 
     // Disconnect -> NULL frame -> replug reusing the exact same pointer must also resend HID 0x02 routing.
@@ -274,7 +274,7 @@ int main(void) {
     memset(effect, 0, sizeof effect);
     update_sync(pad, true);
     assert(effects == base_effects + 3);
-    assert(effect[5] == dualsense_speaker_hw_volume(70) && effect[7] == 0x30 && effect[37] == 0x02);
+    assert(effect[5] == dualsense_speaker_hw_volume(50) && effect[7] == 0x30 && effect[37] == 0x00);
 
     // vibration_pad_closed() while a speaker-on effect is in flight must wait and leave spk_active_pad == NULL.
     vibration_pad_closed(pad);

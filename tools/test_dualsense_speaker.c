@@ -86,30 +86,33 @@ static float hpf_sine_gain(float freq_hz) {
     const int settle = 24000, measure = 12000;
     for (int i = 0; i < settle + measure; i++) {
         float x = sinf((float)i * freq_hz * (TAU / DS_SPEAKER_RATE));
-        float y = ds_hpf_320_step(&f, x);
+        float y = ds_hpf_350_step(&f, x);
         if (i >= settle) acc += (double)y * (double)y;
     }
     return (float)sqrt(2.0 * acc / (double)measure);
 }
 
 static void test_hid_report_and_merging(void) {
-    // Hardware volume mapping strictly stays inside 0x3D..0x64.
-    assert(dualsense_speaker_hw_volume(0) == 0x3D);
-    assert(dualsense_speaker_hw_volume(10) == 0x3D);
-    assert(dualsense_speaker_hw_volume(70) == 0x57);
-    assert(dualsense_speaker_hw_volume(100) == 0x64);
-    assert(dualsense_speaker_hw_volume(200) == 0x64);
+    // Hardware volume mapping strictly stays inside 0x24..0x54 (below DualSense analog clipping knee).
+    assert(dualsense_speaker_hw_volume(0) == 0x24);
+    assert(dualsense_speaker_hw_volume(10) == 0x24);
+    assert(dualsense_speaker_hw_volume(50) == 0x39);
+    assert(dualsense_speaker_hw_volume(100) == 0x54);
+    assert(dualsense_speaker_hw_volume(200) == 0x54);
+    assert(dualsense_speaker_sw_gain(10) > 0.01f && dualsense_speaker_sw_gain(10) < 0.02f);
+    assert(dualsense_speaker_sw_gain(50) > 0.13f && dualsense_speaker_sw_gain(50) < 0.16f);
+    assert(fabsf(dualsense_speaker_sw_gain(100) - 0.42f) < 1e-4f);
 
     // Speaker-only ON report.
     uint8_t r[47];
-    dualsense_build_effect_report(r, false, TENSION_NONE, true, true, 70);
+    dualsense_build_effect_report(r, false, TENSION_NONE, true, true, 50);
     assert(r[0] == (0x20 | 0x80));
     assert((r[0] & 0x02) == 0);  // NEVER sets UseRumbleNotHaptics!
     assert(r[1] == (0x02 | 0x80));
-    assert(r[5] == 0x57);
+    assert(r[5] == 0x39);
     assert(r[7] == 0x30);        // X_X_R: internal speaker reads USB Ch 2
     assert(r[9] == 0x00);
-    assert(r[37] == 0x02);       // +6 dB speaker preamp
+    assert(r[37] == 0x00);       // 0 dB speaker preamp (clean anti-clipping headroom)
 
     // Speaker-only OFF report resets volume, routing, and preamp cleanly.
     dualsense_build_effect_report(r, false, TENSION_NONE, true, false, 0);
@@ -124,7 +127,7 @@ static void test_hid_report_and_merging(void) {
     assert((r[0] & 0x02) == 0);
     assert(r[1] == (0x02 | 0x80));
     assert(r[10] == 0x05 && r[21] == 0x05);  // trigger release preserved
-    assert(r[5] == 0x64 && r[7] == 0x30 && r[37] == 0x02);
+    assert(r[5] == 0x54 && r[7] == 0x30 && r[37] == 0x00);
 
     // Merged report: concurrent bow draw tension (0x21) + speaker OFF must preserve BOTH!
     dualsense_build_effect_report(r, true, TENSION_RIGHT, true, false, 0);
@@ -139,12 +142,12 @@ static void test_hid_report_and_merging(void) {
     assert(r[10] == 0x21 && r[21] == 0x05);
 }
 
-static void test_hpf_320(void) {
+static void test_hpf_350(void) {
     float g50 = hpf_sine_gain(50.0f);
-    float g320 = hpf_sine_gain(320.0f);
+    float g350 = hpf_sine_gain(350.0f);
     float g2000 = hpf_sine_gain(2000.0f);
-    assert(g50 < 0.04f);                        // >28 dB bass rejection at 50 Hz
-    assert(g320 > 0.68f && g320 < 0.73f);       // -3 dB Butterworth corner at 320 Hz
+    assert(g50 < 0.03f);                        // >30 dB bass rejection at 50 Hz
+    assert(g350 > 0.68f && g350 < 0.73f);       // -3 dB Butterworth corner at 350 Hz
     assert(g2000 > 0.96f && g2000 < 1.02f);     // flat passband at 2 kHz
 }
 
@@ -205,6 +208,7 @@ static void test_rain_state_and_fadeout(void) {
     dualsense_speaker_sync(pad, true);
     dualsense_speaker_set_stream_ready(true);
 
+    // Rain fade-in produces delicate non-harsh signal, then fades out over ~100 ms to exact 0.0f.
     atomic_store(&g_rain_level, 2);
     float buf[1024];
     float active_rms = 0.0f;
@@ -212,7 +216,7 @@ static void test_rain_state_and_fadeout(void) {
         dualsense_speaker_mix(buf, 1024);
         active_rms = rms_of(buf, 1024);
     }
-    assert(active_rms > 0.002f);
+    assert(active_rms > 0.0005f && active_rms < 0.05f);
 
     // Entering indoors / pause drops rain_level -> 0: fades out over ~100 ms (4800 samples) to exact 0.0f.
     atomic_store(&g_rain_level, 0);
@@ -275,18 +279,22 @@ static void test_zero_work_off_and_runtime_lifecycle(void) {
     dualsense_speaker_mix(buf, 256);
     assert(rms_of(buf, 256) == 0.0f);
 
-    // Shrine sensor unmuted triggers audio cleanly through HPF + soft limiter.
+    // Shrine sensor unmuted triggers audio cleanly through 350 Hz HPF + soft limiter (never clips even at 100%).
     g_settings.shrine_sensor_volume = 100;
+    g_settings.dualsense_speaker_volume = 100;
+    fake_ticks_ms += 3000;
+    dualsense_speaker_sync(pad, true);
     fake_now_ns += 500000000ull;
     dualsense_speaker_on_voice(sensor_coefs);
     dualsense_speaker_mix(buf, 256);
-    assert(rms_of(buf, 256) > 0.1f);
-    for (int i = 0; i < 256; i++) assert(buf[i] > -1.0f && buf[i] < 1.0f);
+    assert(rms_of(buf, 256) > 0.03f);
+    for (int i = 0; i < 256; i++) assert(buf[i] > -0.55f && buf[i] < 0.55f);
 
-    // Synthetic bow twang fallback renders crisp bounded signal.
+    // Synthetic bow twang fallback renders crisp bounded signal strictly below soft-limiter ceiling.
     trigger_push(CUE_SYNTH_BOW, 0.75f);
     dualsense_speaker_mix(buf, 512);
-    assert(rms_of(buf, 512) > 0.05f);
+    assert(rms_of(buf, 512) > 0.01f);
+    for (int i = 0; i < 512; i++) assert(buf[i] > -0.55f && buf[i] < 0.55f);
 
     // Headphone safety guard disables speaker routing & ducking when DualSense is default playback device.
     fake_ticks_ms += 3000;
@@ -335,7 +343,8 @@ static void test_trigger_pool_and_sync_teardown(void) {
 
     float buf[512];
     dualsense_speaker_mix(buf, 512);
-    assert(rms_of(buf, 512) > 0.05f);
+    assert(rms_of(buf, 512) > 0.01f);
+    for (int i = 0; i < 512; i++) assert(buf[i] > -0.55f && buf[i] < 0.55f);
     for (int i = 0; i < DS_TRIGGER_RING; i++) assert(atomic_load(&g_trig_ring[i].state) == 0);
 
     // Render past the 140 ms bow synth duration so all voice slots return to SLOT_FREE.
@@ -346,7 +355,7 @@ static void test_trigger_pool_and_sync_teardown(void) {
     // Single push right after saturation recovery must drain and play immediately (no 31-cue stall).
     trigger_push(CUE_SYNTH_BOW, 0.8f);
     dualsense_speaker_mix(buf, 512);
-    assert(rms_of(buf, 512) > 0.05f);
+    assert(rms_of(buf, 512) > 0.01f);
     for (int i = 0; i < DS_TRIGGER_RING; i++) assert(atomic_load(&g_trig_ring[i].state) == 0);
 
     // Out-of-order slot scan: a producer mid-write on slot 0 (state == 1) must not stall draining other slots.
@@ -354,7 +363,7 @@ static void test_trigger_pool_and_sync_teardown(void) {
     atomic_store(&g_trig_ring[0].state, 1);
     trigger_push(CUE_SYNTH_BOW, 0.8f);
     dualsense_speaker_mix(buf, 512);
-    assert(rms_of(buf, 512) > 0.05f);
+    assert(rms_of(buf, 512) > 0.01f);
     atomic_store(&g_trig_ring[0].state, 0);
 
     // Synchronous teardown: populate slots, rain envelope, HPF, droplets, and an undrained trigger, then
@@ -391,12 +400,12 @@ static void test_trigger_pool_and_sync_teardown(void) {
 
 int main(void) {
     test_hid_report_and_merging();
-    test_hpf_320();
+    test_hpf_350();
     test_within_ns();
     test_ducking_and_headset_guard();
     test_rain_state_and_fadeout();
     test_zero_work_off_and_runtime_lifecycle();
     test_trigger_pool_and_sync_teardown();
-    puts("dualsense-speaker: HID routing/merge, 320 Hz HPF, ducking, headset guard, rain fade-out, Off zero-work, within_ns, trigger pool and sync reset checks passed");
+    puts("dualsense-speaker: HID routing/merge, 350 Hz HPF, anti-clipping headroom, ducking, headset guard, rain fade-out, Off zero-work, within_ns, trigger pool and sync reset checks passed");
     return 0;
 }

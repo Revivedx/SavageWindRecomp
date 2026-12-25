@@ -2,6 +2,7 @@
 // Champion ready) and tactile layers (bow release twang, raindrops, weapon/shield/paraglider) to a wired DualSense's
 // built-in speaker over its four-channel USB audio device, sharing the stream with dualsense_haptics.c.
 #pragma once
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -26,29 +27,30 @@ static inline bool ds_within_ns(uint64_t now, uint64_t ts, uint64_t max_age) {
     return ts != 0 && (uint64_t)(now - ts) <= max_age;
 }
 
-// 2nd-order Butterworth high-pass filter at 320 Hz (48 kHz sample rate), Direct Form II Transposed.
-// Protects the controller's small micro-speaker from low-frequency excursion and distortion.
+// 2nd-order Butterworth high-pass filter at 350 Hz (48 kHz sample rate), Direct Form II Transposed.
+// Protects the controller's small micro-speaker from low-frequency excursion and shell rattle.
 typedef struct {
     float z1, z2;
 } DsBiquad;
 
-static inline float ds_hpf_320_step(DsBiquad *f, float x) {
-    static const float b0 = 0.97081506f;
-    static const float b1 = -1.94163012f;
-    static const float b2 = 0.97081506f;
-    static const float a1 = -1.94077822f;
-    static const float a2 = 0.94248201f;
+static inline float ds_hpf_350_step(DsBiquad *f, float x) {
+    static const float b0 = 0.96812298f;
+    static const float b1 = -1.93624596f;
+    static const float b2 = 0.96812298f;
+    static const float a1 = -1.93522955f;
+    static const float a2 = 0.93726236f;
     float y = b0 * x + f->z1;
     f->z1 = b1 * x - a1 * y + f->z2;
     f->z2 = b2 * x - a2 * y;
     return y;
 }
 
-// Safe hardware volume mapping (10..100 -> 0x3D..0x64) and smooth software trim gain.
+// Clean hardware volume mapping (10..100 -> 0x24..0x54, strictly below DualSense's hardware clipping knee)
+// combined with a smooth perceptual software trim curve so even 100% never clips or buzzes.
 static inline uint8_t dualsense_speaker_hw_volume(int vol_pct) {
     if (vol_pct < DS_SPEAKER_VOL_MIN) vol_pct = DS_SPEAKER_VOL_MIN;
     if (vol_pct > DS_SPEAKER_VOL_MAX) vol_pct = DS_SPEAKER_VOL_MAX;
-    enum { HW_MIN = 0x3D, HW_MAX = 0x64 };
+    enum { HW_MIN = 0x24, HW_MAX = 0x54 };
     int span = DS_SPEAKER_VOL_MAX - DS_SPEAKER_VOL_MIN;
     return (uint8_t)(HW_MIN + ((vol_pct - DS_SPEAKER_VOL_MIN) * (HW_MAX - HW_MIN) + span / 2) / span);
 }
@@ -56,8 +58,7 @@ static inline uint8_t dualsense_speaker_hw_volume(int vol_pct) {
 static inline float dualsense_speaker_sw_gain(int vol_pct) {
     if (vol_pct < DS_SPEAKER_VOL_MIN) vol_pct = DS_SPEAKER_VOL_MIN;
     if (vol_pct > DS_SPEAKER_VOL_MAX) vol_pct = DS_SPEAKER_VOL_MAX;
-    float t = (float)(vol_pct - DS_SPEAKER_VOL_MIN) / (float)(DS_SPEAKER_VOL_MAX - DS_SPEAKER_VOL_MIN);
-    return 0.25f + 0.75f * t;
+    return powf((float)vol_pct / 100.0f, 1.5f) * 0.42f;
 }
 
 // Build one merged 47-byte DualSense USB output report (report 0x02 payload for SDL_SendGamepadEffect).
@@ -88,7 +89,7 @@ static inline void dualsense_build_effect_report(uint8_t r[47], bool set_tension
         if (speaker_on) {
             r[5] = dualsense_speaker_hw_volume(speaker_vol);
             r[7] = 0x30;  // X_X_R: internal speaker reads USB Ch 2 (FR)
-            r[37] = 0x02; // +6 dB speaker preamp
+            r[37] = 0x00; // 0 dB speaker preamp (clean headroom; +6 dB 0x02 overdrives the micro-speaker)
         } else {
             r[5] = 0x00;
             r[7] = 0x00;
@@ -129,7 +130,7 @@ bool dualsense_speaker_want_stream(void);
 void dualsense_speaker_set_stream_ready(bool ready);
 // Current desired HID speaker routing state for vibration.c's rumble_worker.
 bool dualsense_speaker_hid_state(int *vol);
-// Audio-thread lock-free mixer: renders 48 kHz mono samples (320 Hz HPF + soft limiter) for Ch 1-2.
+// Audio-thread lock-free mixer: renders 48 kHz mono samples (350 Hz HPF + soft limiter) for Ch 1-2.
 void dualsense_speaker_mix(float *out_mono, int frames);
 // Called from music_volume.c when a DSP-ADPCM voice is acquired (checks coefficient hash, triggers cue).
 void dualsense_speaker_on_voice(const int16_t *coefs);
