@@ -292,6 +292,10 @@ static_assert(k_deadzone[DEADZONE_DEFAULT] == (int)(STICK_DEADZONE_DEFAULT * 100
 constexpr int k_rumble_strength[] = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};  // vibration strength %
 constexpr int RUMBLE_STRENGTH_DEFAULT_INDEX = 9;
 static_assert(k_rumble_strength[RUMBLE_STRENGTH_DEFAULT_INDEX] == 100);
+const char *const k_ds_speaker[DS_SPEAKER_COUNT] = {"Off", "Layered", "Focused"};
+constexpr int k_ds_speaker_vol[] = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};  // DualSense speaker loudness %
+constexpr int DS_SPEAKER_VOL_DEFAULT_INDEX = 6;
+static_assert(k_ds_speaker_vol[DS_SPEAKER_VOL_DEFAULT_INDEX] == DS_SPEAKER_VOL_DEFAULT);
 const char *const k_invert[] = {"Off", "Up and down", "Left and right", "Both"};  // (MOTION_INVERT_* bits)
 constexpr int k_motion_sens_y[] = MOTION_SENS_Y_CHOICES;  // vertical motion aiming, % of the motion sensitivity
 constexpr int MOTION_SENS_Y_DEFAULT = 5;
@@ -1668,6 +1672,25 @@ void build_items(void) {
                        "On a DualSense with a USB cable, vibration uses the controller's fine haptics with the game's own frequencies. Without a cable it stays the normal rumble. With Steam Input off for the game.",
                        [](const Item &) { return (int)g_settings.dualsense_haptics; },
                        [](const Item &, int x) { g_settings.dualsense_haptics = x; }, 0));
+    v.push_back(choice(P_CONTROLS, "DualSense speaker",
+                       "On a DualSense with a USB cable, play Sheikah Slate cues, bow twang and rain on the controller's speaker. Layered keeps the main audio fuller; Focused lowers handheld cues more on the main speakers. Disabled automatically when headphones are routed through the controller.",
+                       [](const Item &) { return (int)DS_SPEAKER_COUNT; },
+                       [](const Item &, int x) { return tr(k_ds_speaker[x]); },
+                       [](const Item &) { return g_settings.dualsense_speaker_mode; },
+                       [](const Item &, int x) { g_settings.dualsense_speaker_mode = x; }, DS_SPEAKER_OFF));
+    Item it_ds_spk_vol = choice(P_CONTROLS, "DualSense speaker volume",
+                                "Loudness of the DualSense controller's built-in speaker.",
+                                [](const Item &) { return N(k_ds_speaker_vol); },
+                                [](const Item &, int x) {
+                                    static std::string str;
+                                    str = pct(k_ds_speaker_vol[x]);
+                                    return str.c_str();
+                                },
+                                [](const Item &) { return nearest(k_ds_speaker_vol, N(k_ds_speaker_vol), (float)g_settings.dualsense_speaker_volume); },
+                                [](const Item &, int x) { g_settings.dualsense_speaker_volume = k_ds_speaker_vol[x]; },
+                                DS_SPEAKER_VOL_DEFAULT_INDEX);
+    it_ds_spk_vol.value_off = [](const Item &, int) { return g_settings.dualsense_speaker_mode == DS_SPEAKER_OFF; };
+    v.push_back(it_ds_spk_vol);
     v.push_back(toggle(P_CONTROLS, "Free camera with both sticks",
                        "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
                        "While it's on: F8 or d-pad up changes the filter, [ and ] or d-pad left and right the hour, F7 or "

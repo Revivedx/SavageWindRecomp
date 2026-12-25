@@ -5089,6 +5089,8 @@ static void ui_event(const SDL_Event *e) {
         quit_log();
         extern void tilinkbeats_shutdown(void);  // runtime/tilinkbeats.c: the radio's browser window closes
         tilinkbeats_shutdown();
+        extern void dualsense_speaker_shutdown(void);  // runtime/hle/dualsense_speaker.c: reset speaker HID routing
+        dualsense_speaker_shutdown();
         vk_exit_quiet();  // stop producers, finish the GPU's work and shut NGX down before exit(0) (#1808)
         exit(0);
     }

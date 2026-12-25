@@ -40,6 +40,8 @@ Settings g_settings = {
     .tilinkbeats_volume = 40,
     .rumble = true,
     .rumble_strength = RUMBLE_STRENGTH_DEFAULT,
+    .dualsense_speaker_mode = DS_SPEAKER_OFF,
+    .dualsense_speaker_volume = DS_SPEAKER_VOL_DEFAULT,
     .freecam_sticks = true,
     .guide_menu_button = true,
     .controller_unfocused = false,
@@ -194,6 +196,7 @@ const char *const g_motion_source_keys[MOTION_SOURCE_COUNT] = {"auto", "controll
 
 static const char *const k_button_layout[BUTTON_LAYOUT_COUNT] = {"auto", "nintendo", "swap_ab", "xbox", "swap_xy", "gamecube"};
 static const char *const k_rstick_rot[RSTICK_ROT_COUNT] = {"off", "90", "180", "270"};
+static const char *const k_ds_speaker[DS_SPEAKER_COUNT] = {"off", "layered", "focused"};
 
 static const char *const k_quality[UPQ_COUNT] = {"ultra_quality", "quality", "balanced", "performance", "ultra_performance",
                                                  "native", "dynamic"};
@@ -577,6 +580,16 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
         else if (!strcmp(key, "dualsense_haptics")) g_settings.dualsense_haptics = atoi(val) != 0;
+        else if (!strcmp(key, "dualsense_speaker_mode")) {
+            bool matched = false;
+            for (int i = 0; i < DS_SPEAKER_COUNT; i++)
+                if (!strcmp(val, k_ds_speaker[i])) { g_settings.dualsense_speaker_mode = i; matched = true; break; }
+            if (!matched) {
+                int v = atoi(val);
+                g_settings.dualsense_speaker_mode = v >= 0 && v < DS_SPEAKER_COUNT ? v : DS_SPEAKER_OFF;
+            }
+        }
+        else if (!strcmp(key, "dualsense_speaker_volume")) g_settings.dualsense_speaker_volume = atoi(val);
         else if (!strcmp(key, "adaptive_triggers")) g_settings.adaptive_triggers = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
         else if (!strcmp(key, "freecam_sticks")) g_settings.freecam_sticks = atoi(val) != 0;
@@ -1113,6 +1126,9 @@ void settings_load(void) {
     g_settings.stick_cam_y = CLAMP(g_settings.stick_cam_y, STICK_CAM_MIN, STICK_CAM_MAX);
     g_settings.menu_text_size = CLAMP(g_settings.menu_text_size, 80, 150);
     g_settings.rumble_strength = CLAMP(g_settings.rumble_strength, RUMBLE_STRENGTH_MIN, RUMBLE_STRENGTH_MAX);
+    if (g_settings.dualsense_speaker_mode < DS_SPEAKER_OFF || g_settings.dualsense_speaker_mode >= DS_SPEAKER_COUNT)
+        g_settings.dualsense_speaker_mode = DS_SPEAKER_OFF;
+    g_settings.dualsense_speaker_volume = CLAMP(g_settings.dualsense_speaker_volume, DS_SPEAKER_VOL_MIN, DS_SPEAKER_VOL_MAX);
     g_settings.weapon_wear = CLAMP(g_settings.weapon_wear, WEAPON_WEAR_MIN, WEAPON_WEAR_MAX);
     if (g_settings.no_weapon_wear) g_settings.weapon_wear = 0;  // (Unbreakable weapons is Weapon wear's Fairy, 0x)
     g_settings.cryonis_blocks = CLAMP(g_settings.cryonis_blocks, 3, CRYONIS_MAX);
@@ -1211,6 +1227,11 @@ bool settings_save_to(const char *path) {
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
     fprintf(f, "dualsense_haptics = %d\n", g_settings.dualsense_haptics);
+    {
+        int sm = g_settings.dualsense_speaker_mode;
+        fprintf(f, "dualsense_speaker_mode = %s\n", k_ds_speaker[sm >= 0 && sm < DS_SPEAKER_COUNT ? sm : DS_SPEAKER_OFF]);
+    }
+    fprintf(f, "dualsense_speaker_volume = %d\n", g_settings.dualsense_speaker_volume);
     fprintf(f, "adaptive_triggers = %d\n", g_settings.adaptive_triggers);
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);
     fprintf(f, "guide_menu_button = %d\n", g_settings.guide_menu_button);

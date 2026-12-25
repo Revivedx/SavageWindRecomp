@@ -14,8 +14,16 @@ string while the bow is drawn. It needs Steam Input off for the game: with it on
 
 Controls > DualSense haptics (off by default): with a DualSense on a USB cable, the game's HD rumble plays on the
 controller's own actuators, left and right, with its own frequencies. The controller must show up as a sound device with
-four channels, as Windows and Linux do over USB; over Bluetooth the normal rumble stays. The controller's speaker is not
-used.
+four channels, as Windows and Linux do over USB; over Bluetooth the normal rumble stays.
+
+Controls > DualSense speaker (off by default): with a DualSense on a USB cable (and Steam Input off for the game),
+handheld cues (Sheikah Slate, Sensor, Korok, Champion ready, heart alert, runes) and tactile layers (bow release twang,
+raindrops, weapon/shield/paraglider) play through the controller's built-in speaker over the same four-channel USB audio
+device, shaped by a 320 Hz high-pass filter. **Layered** keeps tactile cues at full level on the main speakers and gently
+ducks handheld cues (-6 dB); **Focused** lowers handheld cues further on the main speakers (-12 dB, Sheikah Sensor -18 dB,
+respecting the Shrine sensor volume setting). **DualSense speaker volume** sets its loudness (10–100%, default 70%). If
+the system's default playback device is the DualSense itself (such as 3.5 mm headphones plugged into the controller),
+speaker routing and main-speaker ducking turn off automatically so headphone audio is never muted.
 
 Keyboard and mouse defaults:
 

@@ -41,6 +41,8 @@ bool SDL_SendGamepadEffect(SDL_Gamepad *pad, const void *data, int size) {
 }
 static bool haptics;
 bool dualsense_haptics(SDL_Gamepad *pad) { return pad && haptics; }
+void dualsense_speaker_sync(SDL_Gamepad *pad, bool focused) { (void)pad; (void)focused; }
+bool dualsense_speaker_hid_state(int *vol) { if (vol) *vol = 0; return false; }
 static void update_sync(SDL_Gamepad *pad, bool focused) {
     vibration_update(pad, focused, tension);
     vibration_flush();
