@@ -2175,3 +2175,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "Deneysel")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "PC VR'da, hareket kontrolleriyle, birinci veya üçüncü şahıs görünümünde oyna. Yapan: guideahon.")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "En fazla 8 oyuncuyla çevrimiçi veya bölünmüş ekranda oyna. Yapan: Jaumjvrs.")
+T("Master Cycle Zero anywhere", "Her yerde Master Cycle Zero")
+T("Summon the Master Cycle Zero in restricted regions such as Gerudo Desert and Eldin.", "Gerudo Çölü ve Eldin gibi kısıtlı bölgelerde de Master Cycle Zero çağırabilirsiniz.")

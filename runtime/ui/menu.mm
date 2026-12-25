@@ -2268,6 +2268,8 @@ static void cheats_options(void) {
     opt_section("Travel");
     opt_toggle("Call your horse from anywhere", &g_settings.horse_call_anywhere, false,
                "Whistle and your horse comes from any distance with any saddle, as it does with the Ancient Saddle.");
+    opt_toggle("Master Cycle Zero anywhere", &g_settings.master_cycle_anywhere, false,
+               "Summon the Master Cycle Zero in restricted regions such as Gerudo Desert and Eldin.");
     opt_toggle("Improved horse controls", &g_settings.improved_horse, false,
                "The horse answers the stick at once, small nudges included, and turns sharper at a canter and gallop"
                " without losing speed. It no longer stops dead and rears when it runs into something, or at cliff edges.");

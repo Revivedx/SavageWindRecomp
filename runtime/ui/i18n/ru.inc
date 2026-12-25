@@ -2184,3 +2184,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "Экспериментально")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "Играйте в VR на ПК, с управлением движениями, от первого или третьего лица. Автор: guideahon.")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "Играйте по сети (до 8 игроков) или на разделённом экране. Автор: Jaumjvrs.")
+T("Master Cycle Zero anywhere", "Триумфатор Zero где угодно")
+T("Summon the Master Cycle Zero in restricted regions such as Gerudo Desert and Eldin.", "Призывайте Триумфатор Zero в запретных областях, таких как пустыня Герудо и Элдин.")

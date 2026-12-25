@@ -526,6 +526,9 @@ SITES = [
     Site('demo_skip_state', 'code', 'b9401268 51000509 7100113f 54000008/ff00001f 9000000a/9f00001f 9100014a/ffc003ff 1000000b/9f00001f 3869694c', 0),
     Site('rain_slip', 'code', '36000000/fff8001f 52b7f016 90000017/9f00001f b90013f6 910043e1 910023e2 f94002f7/ffc003ff bd4017e0', 0),
     Site('horse_warp', 'code', '36000000/fff8001f 90000013/9f00001f 90000008/9f00001f 91000108/ffc003ff f9400273/ffc003ff 90000014/9f00001f 910073a1 910023e2', 0),
+    # Cheats > Master Cycle Zero anywhere (tools/patches.py _cycle_anywhere_a, _cycle_anywhere_b; runtime/link_perks.c)
+    Site('cycle_anywhere_a', 'code', '0a090108 7a409904 54000001/ff00001f 14000000/fc000000', 2),
+    Site('cycle_anywhere_b', 'code', '1ac02508 12000100 14000000/fc000000 52800020 14000000/fc000000', 1),
     # Cheats > Enemies chase farther (tools/patches.py _enemy_float_param, _enemy_lost_range; runtime/link_perks.c)
     Site('enemy_float_param', 'code', '7100041f 540000e1 f9400288 aa1403e0 f9402108 d63f0100 52800028 14000004', 6),
     Site('enemy_lost_range', 'code', 'bd40d100 bd411101 bd40f102 94000000/fc000000 36000000/fff8001f b9407e68 7100051f', 2),
@@ -1008,6 +1011,7 @@ OPTIONAL_GROUPS = [
     ('rain_slip',),  # (No slipping in the rain: without it it does nothing)
     ('enemy_float_param', 'enemy_lost_range'),  # (Enemies chase farther: without them it does nothing)
     ('horse_warp',),  # (Call your horse from anywhere: without it it does nothing)
+    ('cycle_anywhere_a', 'cycle_anywhere_b'),  # (Master Cycle Zero anywhere: all or none)
     ('cryonis_break',),  # (Cryonis blocks: without it it does nothing)
     ('link_speed_run', 'link_speed_swim', 'link_speed_climb'),  # (the three speeds: without them it does nothing)
     ('armor_resist_heat', 'armor_resist_cold', 'armor_resist_fire', 'armor_resist_ice', 'armor_resist_shock',
@@ -1388,6 +1392,8 @@ KNOWN = {
         'demo_skip_state': 0x7000d0a2e4,
         'rain_slip': 0x70011d9a9c,
         'horse_warp': 0x70011c3a90,
+        'cycle_anywhere_a': 0x7000b36d58,
+        'cycle_anywhere_b': 0x7000b37128,
         'enemy_float_param': 0x70014fdb08,
         'enemy_lost_range': 0x70007a3a4c,
         'cryonis_break': 0x7000b2e7c4,

@@ -2179,3 +2179,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "Experimental")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "Juega en PC VR, con controles de movimiento, en primera o tercera persona. De guideahon.")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "Juega en línea con hasta 8 jugadores, o en pantalla dividida. De Jaumjvrs.")
+T("Master Cycle Zero anywhere", "Moto Hyliana Alfa en cualquier lugar")
+T("Summon the Master Cycle Zero in restricted regions such as Gerudo Desert and Eldin.", "Invoca la Moto Hyliana Alfa en zonas restringidas como el Desierto de Gerudo y Eldin.")

@@ -932,6 +932,7 @@ void settings_load(void) {
         else if (!strcmp(key, "no_rain_slip")) g_settings.no_rain_slip = atoi(val) != 0;
         else if (!strcmp(key, "enemies_chase_far")) g_settings.enemies_chase_far = atoi(val) != 0;
         else if (!strcmp(key, "horse_call_anywhere")) g_settings.horse_call_anywhere = atoi(val) != 0;
+        else if (!strcmp(key, "master_cycle_anywhere")) g_settings.master_cycle_anywhere = atoi(val) != 0;
         else if (!strcmp(key, "cryonis_blocks")) g_settings.cryonis_blocks = atoi(val);
         else if (!strcmp(key, "climb_speed")) g_settings.climb_speed = atoi(val);
         else if (!strcmp(key, "swim_speed")) g_settings.swim_speed = atoi(val);
@@ -1415,6 +1416,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "no_rain_slip = %d\n", g_settings.no_rain_slip);
     fprintf(f, "enemies_chase_far = %d\n", g_settings.enemies_chase_far);
     fprintf(f, "horse_call_anywhere = %d\n", g_settings.horse_call_anywhere);
+    fprintf(f, "master_cycle_anywhere = %d\n", g_settings.master_cycle_anywhere);
     fprintf(f, "cryonis_blocks = %d\n", g_settings.cryonis_blocks);
     fprintf(f, "climb_speed = %d\n", g_settings.climb_speed);
     fprintf(f, "swim_speed = %d\n", g_settings.swim_speed);

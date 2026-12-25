@@ -2180,3 +2180,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "ทดลอง")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "เล่นแบบ PC VR ด้วยการควบคุมแบบเคลื่อนไหว ในมุมมองบุคคลที่หนึ่งหรือสาม โดย guideahon")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "เล่นออนไลน์ได้สูงสุด 8 คน หรือแบบแบ่งหน้าจอ โดย Jaumjvrs")
+T("Master Cycle Zero anywhere", "เรียก Master Cycle Zero ได้ทุกที่")
+T("Summon the Master Cycle Zero in restricted regions such as Gerudo Desert and Eldin.", "เรียก Master Cycle Zero ในพื้นที่ต้องห้ามได้ เช่น ทะเลทรายเกอรูโด และเอลดิน")

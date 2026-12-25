@@ -2180,3 +2180,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "실험적")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "PC VR에서 모션 컨트롤로, 1인칭 또는 3인칭으로 플레이합니다. guideahon 제작.")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "최대 8명이 온라인으로, 또는 화면 분할로 플레이합니다. Jaumjvrs 제작.")
+T("Master Cycle Zero anywhere", "마스터 바이크 제로 어디서나 소환")
+T("Summon the Master Cycle Zero in restricted regions such as Gerudo Desert and Eldin.", "겔드 사막과 올딘 지방 같은 제한 지역에서도 마스터 바이크 제로를 소환합니다.")
