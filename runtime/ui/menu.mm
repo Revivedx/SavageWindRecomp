@@ -1779,6 +1779,8 @@ static void tab_display(void) {
     }
     opt_toggle("Debanding", &g_settings.debanding, false,
                "Smooths colour banding in the sky and distant fog without blurring textures or affecting the HUD.");
+    opt_toggle("Vignette", &g_settings.vignette, false,
+               "Subtle darkening around the corners of the 3D scene without affecting the HUD.");
     opt_toggle("Grass", &g_settings.grass, true, "Grass blades and ground cover. Off: bare terrain, faster.");
     {
         static const char *const gd_names[GRASS_DIST_COUNT] = {"Follow draw distance", "Potato", "Original", "Medium", "High"};

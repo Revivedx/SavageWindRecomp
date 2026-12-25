@@ -1802,6 +1802,21 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o.rgb = mix(o.rgb, pc.col[w].rgb, 0.95 * cov[w]);\n"
                "}\n";
     }
+    // 3D-scene radial vignette (Video > Advanced > Vignette; exec.c scene_post): subtle corner darkening without touching the HUD.
+    if (!strcmp(name, "vignette.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 p; vec4 q; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  vec4 s = texelFetch(t, ivec2(gl_FragCoord.xy), 0);\n"
+               "  vec2 c = (gl_FragCoord.xy * pc.p.xy) * 2.0 - 1.0;\n"
+               "  float r = length(c * vec2(1.0, 0.92));\n"
+               "  float v = 1.0 - smoothstep(0.55, 1.35, r) * pc.p.z;\n"
+               "  o = vec4(s.rgb * v, s.a);\n"
+               "}\n";
+    }
     if (!strcmp(name, "deband.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
