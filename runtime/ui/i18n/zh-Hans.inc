@@ -2180,3 +2180,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "实验性")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "在 PC VR 中游玩，支持体感操作，第一或第三人称。作者 guideahon。")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "最多 8 人联机，或分屏游玩。作者 Jaumjvrs。")
+T("Master Cycle Zero anywhere", "随处召唤大师摩托零式")
+T("Summon the Master Cycle Zero in restricted regions such as Gerudo Desert and Eldin.", "可在格鲁德沙漠和奥尔汀地区等受限区域召唤大师摩托零式。")

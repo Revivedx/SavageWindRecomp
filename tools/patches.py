@@ -1964,6 +1964,25 @@ def _horse_warp(gen, a):
             f'  /* {a:#x}: tbz w0, #0, {target:#x} (the horse\'s saddle: Call your horse from anywhere) */')
 
 
+# Cheats > Master Cycle Zero anywhere (runtime/link_perks.c): allow spawning the Master Cycle Zero in restricted areas
+# (such as Gerudo Desert and Eldin). Both sites check whether the cycle may appear here.
+
+def _cycle_anywhere_a(gen, a):
+    w = _word(gen, a)
+    assert w & 0xff00001f == 0x54000001, hex(w)  # b.ne <cannot spawn>
+    target = a + sext((w >> 5) & 0x7ffff, 19) * 4
+    return ('{ extern int rt_master_cycle_anywhere(void); '
+            f'if (!FLAG_Z(c) && !rt_master_cycle_anywhere()) goto L_{target:x}; }}'
+            f'  /* {a:#x}: b.ne {target:#x} (Master Cycle Zero anywhere) */')
+
+
+def _cycle_anywhere_b(gen, a):
+    assert _word(gen, a) == 0x12000100, hex(_word(gen, a))  # and w0, w8, #1
+    return ('{ extern int rt_master_cycle_anywhere(void); '
+            'c->x[0] = rt_master_cycle_anywhere() ? 1 : (c->x[8] & 1); }'
+            f'  /* {a:#x}: and w0, w8, #1 (Master Cycle Zero anywhere) */')
+
+
 # Cheats > Enemies chase farther (runtime/link_perks.c): the number of an AI program's parameter, as the enemy asks for it
 # by name (x20 the parameter, +8 its name's CRC-32; x0 where the number is), and the reach of the check that an enemy
 # has lost Link (v0 far, v1 below, v2 above).
@@ -2637,6 +2656,8 @@ PATCHES = {
     'demo_skip_state': _demo_skip_state,
     'rain_slip': _rain_slip,
     'horse_warp': _horse_warp,
+    'cycle_anywhere_a': _cycle_anywhere_a,
+    'cycle_anywhere_b': _cycle_anywhere_b,
     'enemy_float_param': _enemy_float_param,
     'enemy_lost_range': _enemy_lost_range,
     'cryonis_break': _cryonis_break,

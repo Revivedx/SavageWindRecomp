@@ -31,6 +31,9 @@ int rt_no_rain_slip(void) { return g_settings.no_rain_slip; }
 // Cheats > Call your horse from anywhere: whistling works with any saddle as with the Ancient Saddle (_horse_warp)
 int rt_horse_call_anywhere(void) { return g_settings.horse_call_anywhere; }
 
+// Cheats > Master Cycle Zero anywhere: allows spawning in restricted regions (_cycle_anywhere_a / _cycle_anywhere_b)
+int rt_master_cycle_anywhere(void) { return g_settings.master_cycle_anywhere; }
+
 // Cheats > Enemies chase farther. An enemy turns back when Link leaves its territory (TerritoryArea of its AI program,
 // metres around where it was placed: 60 to 250 for most), and forgets Link past its LostDist (100 m, 30 m up or down).
 // A parameter is read once, when the enemy appears, as a pointer to its number, so an enemy gets a pointer to one of ours

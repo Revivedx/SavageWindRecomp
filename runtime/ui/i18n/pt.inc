@@ -2180,3 +2180,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "Experimental")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "Jogue em VR no PC, com controles de movimento, em primeira ou terceira pessoa. Por guideahon.")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "Jogue online com até 8 jogadores, ou em tela dividida. Por Jaumjvrs.")
+T("Master Cycle Zero anywhere", "Mestre Ciclo Zero em qualquer lugar")
+T("Summon the Master Cycle Zero in restricted regions such as Gerudo Desert and Eldin.", "Invoque a Mestre Ciclo Zero em regiões restritas como o Deserto Gerudo e Eldin.")

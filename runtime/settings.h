@@ -384,6 +384,7 @@ typedef struct {
     bool no_rain_slip;       // Link does not slip on wet walls (link_perks.c)
     bool enemies_chase_far;   // enemies follow Link far out of their territory (link_perks.c)
     bool horse_call_anywhere; // the called horse comes from any distance, with any saddle (link_perks.c)
+    bool master_cycle_anywhere; // spawn Master Cycle Zero in restricted regions (link_perks.c)
     int cryonis_blocks;      // Cryonis blocks that can stand at once (CRYONIS_CHOICES, link_perks.c)
     int climb_speed;         // percent of the speed Link climbs at (MOVE_SPEED_CHOICES, link_perks.c)
     int swim_speed;          // percent of the speed Link swims at (MOVE_SPEED_CHOICES, link_perks.c)

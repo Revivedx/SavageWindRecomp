@@ -40,7 +40,7 @@ bool ach_cheats_active(void) {
            g_settings.resist_shock ||
            g_settings.run_speed > 100 || g_settings.swim_speed > 100 || g_settings.climb_speed > 100 ||
            g_settings.cryonis_blocks > 3 ||
-           g_settings.horse_call_anywhere || g_settings.enemies_chase_far ||
+           g_settings.horse_call_anywhere || g_settings.master_cycle_anywhere || g_settings.enemies_chase_far ||
            g_settings.no_rain_slip ||
            g_settings.item_multiplier > 1 || g_settings.hero_soul_wind || g_settings.hero_soul_electric ||
            g_settings.hero_soul_fire || g_settings.hero_soul_water || g_settings.damage_taken < 100 ||
