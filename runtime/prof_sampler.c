@@ -63,26 +63,56 @@ static bool in_image(uintptr_t a) {
 // A thread's TEB, looked up once per thread: its NT_TIB says where its stack is (StackBase, the top, and StackLimit,
 // how far down it is committed; the guard page lies below that).
 typedef LONG (NTAPI *QueryThread)(HANDLE, int, void *, ULONG, ULONG *);
-static struct { HANDLE h; NT_TIB *tib; } tibs[MAX_THREADS * 2];
+static struct { DWORD tid; NT_TIB *tib; } tibs[MAX_THREADS * 2];
 static int ntibs;
-static NT_TIB *thread_tib(HANDLE h) {
-    for (int i = 0; i < ntibs; i++) if (tibs[i].h == h) return tibs[i].tib;
+static NT_TIB *thread_tib(HANDLE h, DWORD tid) {
+    for (int i = 0; i < ntibs; i++) if (tibs[i].tid == tid) return tibs[i].tib;
     static QueryThread q;
     if (!q) q = (QueryThread)(void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
     struct { LONG status; void *teb; uintptr_t pid, tid, affinity; LONG prio, base; } tbi;  // THREAD_BASIC_INFORMATION
     NT_TIB *tib = q && q(h, 0, &tbi, sizeof tbi, NULL) >= 0 ? tbi.teb : NULL;
-    if (ntibs < MAX_THREADS * 2) tibs[ntibs].h = h, tibs[ntibs++].tib = tib;
+    if (ntibs < MAX_THREADS * 2) tibs[ntibs].tid = tid, tibs[ntibs++].tib = tib;
     return tib;
+}
+
+static pthread_mutex_t win_reg_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t win_reg_once = PTHREAD_ONCE_INIT;
+static pthread_key_t win_reg_key;
+static DWORD win_reg_tids[MAX_THREADS];
+
+static void win_unregister_thread(void *slot) {
+    DWORD *p = (DWORD *)slot;
+    pthread_mutex_lock(&win_reg_lock);
+    *p = 0;
+    pthread_mutex_unlock(&win_reg_lock);
+}
+
+static void win_init_reg_key(void) {
+    if (pthread_key_create(&win_reg_key, win_unregister_thread)) abort();
+}
+
+void prof_sampler_register_thread(void) {
+    pthread_once(&win_reg_once, win_init_reg_key);
+    if (pthread_getspecific(win_reg_key)) return;
+    DWORD tid = GetCurrentThreadId();
+    pthread_mutex_lock(&win_reg_lock);
+    for (int i = 0; i < MAX_THREADS; i++) {
+        if (win_reg_tids[i]) continue;
+        win_reg_tids[i] = tid;
+        if (pthread_setspecific(win_reg_key, &win_reg_tids[i])) win_reg_tids[i] = 0;
+        break;
+    }
+    pthread_mutex_unlock(&win_reg_lock);
 }
 
 // Walks the stack of a suspended thread. The thread can be anywhere (a prologue, a system call, a driver's own code),
 // so the unwinder may read what is not there. The unwind therefore runs on a copy of the stack (from rsp up, at most
 // STACK_COPY bytes), with rsp and the frame register moved into it, and only inside loaded images; a fault still ends
 // this one sample, never the game (the thread is resumed by the caller either way).
-static int unwind(HANDLE h, CONTEXT *ctx, uint64_t *pc) {
+static int unwind(HANDLE h, DWORD tid, CONTEXT *ctx, uint64_t *pc) {
     volatile int d = 0;
     __try {
-        NT_TIB *tib = thread_tib(h);
+        NT_TIB *tib = thread_tib(h, tid);
         DWORD64 rsp0 = ctx->Rsp, top = tib ? (DWORD64)(uintptr_t)tib->StackBase : 0;
         if (!tib || rsp0 < (DWORD64)(uintptr_t)tib->StackLimit) top = 0;  // (not on its own stack: the leaf only)
         size_t len = top > rsp0 ? (size_t)(top - rsp0 < STACK_COPY ? top - rsp0 : STACK_COPY) : 0;
@@ -124,22 +154,55 @@ static void *sampler_main(void *arg) {
     pthread_t host[MAX_THREADS];
     uint32_t handle[MAX_THREADS];
     uint64_t entry[MAX_THREADS];
+    DWORD self_tid = GetCurrentThreadId();
+    DWORD seen[MAX_THREADS * 2];
+    DWORD reg[MAX_THREADS];
     for (uint64_t next = plat_now_ns(); __atomic_load_n(&g_running, __ATOMIC_ACQUIRE) && prof_enabled();
          next += (uint64_t)g_interval_us * 1000) {
         int n = kernel_running_threads(host, handle, entry, MAX_THREADS);
+        int nseen = 0;
         for (int i = 0; i < n; i++) {
             HANDLE h = (HANDLE)pthread_gethandle(host[i]);
             if (!h || h == GetCurrentThread()) continue;
-            uint64_t pc[DEPTH], tid = os_tid(h), t = 0;
+            uint64_t pc[DEPTH], t = 0;
+            DWORD tid = (DWORD)os_tid(h);
+            if (!tid || tid == self_tid) continue;
+            if (nseen < MAX_THREADS * 2) seen[nseen++] = tid;
             int d = 0;
             if (SuspendThread(h) == (DWORD)-1) continue;
             t = prof_ticks();
             CONTEXT ctx;
             memset(&ctx, 0, sizeof ctx);
             ctx.ContextFlags = CONTEXT_FULL;
-            if (GetThreadContext(h, &ctx)) d = unwind(h, &ctx, pc);
+            if (GetThreadContext(h, &ctx)) d = unwind(h, tid, &ctx, pc);
             ResumeThread(h);
             if (d) emit(t, tid, handle[i], pc, d);
+        }
+        // Named host threads (vk-record, etc.) are not in kernel_running_threads.
+        pthread_mutex_lock(&win_reg_lock);
+        memcpy(reg, win_reg_tids, sizeof reg);
+        pthread_mutex_unlock(&win_reg_lock);
+        for (int i = 0; i < MAX_THREADS; i++) {
+            DWORD tid = reg[i];
+            if (!tid || tid == self_tid) continue;
+            bool dup = false;
+            for (int j = 0; j < nseen; j++) if (seen[j] == tid) { dup = true; break; }
+            if (dup) continue;
+            if (nseen < MAX_THREADS * 2) seen[nseen++] = tid;
+            HANDLE h = OpenThread(THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION, FALSE, tid);
+            if (!h) continue;
+            uint64_t pc[DEPTH], t = 0;
+            int d = 0;
+            if (SuspendThread(h) != (DWORD)-1) {
+                t = prof_ticks();
+                CONTEXT ctx;
+                memset(&ctx, 0, sizeof ctx);
+                ctx.ContextFlags = CONTEXT_FULL;
+                if (GetThreadContext(h, &ctx)) d = unwind(h, tid, &ctx, pc);
+                ResumeThread(h);
+            }
+            CloseHandle(h);
+            if (d) emit(t, tid, 0, pc, d);
         }
         uint64_t now = plat_now_ns();
         if (next > now) plat_sleep_until_ns(next);
@@ -358,7 +421,7 @@ int prof_sampler_modules(ProfModule *out, int max) { (void)out; (void)max; retur
 
 #endif
 
-#ifndef __linux__
+#if !defined(__linux__) && !defined(_WIN32)
 void prof_sampler_register_thread(void) {}
 #endif
 
