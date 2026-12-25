@@ -2145,6 +2145,7 @@ static void readbacks_apply(void) {
     oq_apply();
     if (nreadbacks) {
         uint64_t done = vk_completed_seq();
+        bool flushed = false;
         int k = 0;
         for (int i = 0; i < nreadbacks; i++) {
             Readback *r = &readbacks[i];
@@ -2187,9 +2188,9 @@ static void readbacks_apply(void) {
             // memory of earlier readbacks again, whose bytes the CPU's caches could still hold. BOTW draws four linear
             // targets and reads them back together every ~10 s; on Mali the water lost its sky reflection for a frame at
             // that same rate.)
+            if (!flushed) { guest_copy_flush(); flushed = true; }
             for (uint32_t y = 0; y < r->rows; y++)
                 memcpy((void *)(uintptr_t)(r->addr + y * r->stride), r->ptr + (uint64_t)y * r->row, r->row);
-            guest_copy_flush();
             if (OPT_ON(READBACK_KEEP)) {
                 int slot = nrb_kept < RB_KEEP ? nrb_kept++ : -1;
                 if (slot < 0) {  // (full: the least recently used one goes)
