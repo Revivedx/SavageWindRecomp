@@ -167,6 +167,36 @@ void vibration_flush(void) {
     pthread_mutex_unlock(&rumble_lock);
 }
 
+static void lightbar_update(SDL_Gamepad *pad, bool focused) {
+    static SDL_Gamepad *led_pad;
+    static uint8_t led_r, led_g, led_b;
+    static bool led_active;
+    if (!g_settings.dualsense_lightbar) {
+        if (led_active && led_pad) SDL_SetGamepadLED(led_pad, 0, 0, 0);
+        led_active = false;
+        led_pad = NULL;
+        return;
+    }
+    if (!pad || !focused) return;
+    SDL_GamepadType t = SDL_GetGamepadType(pad);
+    if (t != SDL_GAMEPAD_TYPE_PS5 && t != SDL_GAMEPAD_TYPE_PS4) return;
+    extern bool link_health_read(int *cur_q, int *max_q);
+    int cur = 0, max = 0;
+    uint8_t r = 0, g = 120, b = 200;  // Sheikah cyan before health is known
+    if (link_health_read(&cur, &max) && max > 0) {
+        float frac = (float)cur / (float)max;
+        if (frac >= 0.6f) { r = 0; g = 180; b = 40; }
+        else if (frac >= 0.3f) { r = 220; g = 150; b = 0; }
+        else { r = 220; g = 20; b = 20; }
+    }
+    if (!led_active || pad != led_pad || r != led_r || g != led_g || b != led_b) {
+        SDL_SetGamepadLED(pad, r, g, b);
+        led_pad = pad;
+        led_r = r; led_g = g; led_b = b;
+        led_active = true;
+    }
+}
+
 void vibration_update(SDL_Gamepad *pad, bool focused, int tension) {
     static SDL_Gamepad *last_pad;
     static uint16_t last_low, last_high;
@@ -182,6 +212,7 @@ void vibration_update(SDL_Gamepad *pad, bool focused, int tension) {
     }
     bool haptics = dualsense_haptics(pad);
     if (!pad) return;
+    lightbar_update(pad, focused);
     if (!focused || !g_settings.adaptive_triggers || SDL_GetGamepadType(pad) != SDL_GAMEPAD_TYPE_PS5) tension = TENSION_NONE;
     pthread_mutex_lock(&lock);
     float scale = (float)g_settings.rumble_strength / 100.0f;

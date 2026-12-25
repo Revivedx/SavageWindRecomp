@@ -41,6 +41,8 @@ bool SDL_SendGamepadEffect(SDL_Gamepad *pad, const void *data, int size) {
 }
 static bool haptics;
 bool dualsense_haptics(SDL_Gamepad *pad) { return pad && haptics; }
+bool SDL_SetGamepadLED(SDL_Gamepad *pad, Uint8 r, Uint8 g, Uint8 b) { (void)pad; (void)r; (void)g; (void)b; return true; }
+bool link_health_read(int *cur_q, int *max_q) { (void)cur_q; (void)max_q; return false; }
 static void update_sync(SDL_Gamepad *pad, bool focused) {
     vibration_update(pad, focused, tension);
     vibration_flush();

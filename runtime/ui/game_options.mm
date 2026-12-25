@@ -1668,6 +1668,10 @@ void build_items(void) {
                        "On a DualSense with a USB cable, vibration uses the controller's fine haptics with the game's own frequencies. Without a cable it stays the normal rumble. With Steam Input off for the game.",
                        [](const Item &) { return (int)g_settings.dualsense_haptics; },
                        [](const Item &, int x) { g_settings.dualsense_haptics = x; }, 0));
+    v.push_back(toggle(P_CONTROLS, "DualSense lightbar",
+                       "On a DualSense or DualShock 4, colour the lightbar by Link's health (green, amber, red).",
+                       [](const Item &) { return (int)g_settings.dualsense_lightbar; },
+                       [](const Item &, int x) { g_settings.dualsense_lightbar = x != 0; }, 0));
     v.push_back(toggle(P_CONTROLS, "Free camera with both sticks",
                        "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
                        "While it's on: F8 or d-pad up changes the filter, [ and ] or d-pad left and right the hour, F7 or "

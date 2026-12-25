@@ -2180,3 +2180,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "ทดลอง")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "เล่นแบบ PC VR ด้วยการควบคุมแบบเคลื่อนไหว ในมุมมองบุคคลที่หนึ่งหรือสาม โดย guideahon")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "เล่นออนไลน์ได้สูงสุด 8 คน หรือแบบแบ่งหน้าจอ โดย Jaumjvrs")
+T("DualSense lightbar", "แถบไฟ DualSense")
+T("On a DualSense or DualShock 4, colour the lightbar by Link's health (green, amber, red).", "สำหรับ DualSense หรือ DualShock 4 จะเปลี่ยนสีแถบไฟตามพลังชีวิตของลิงก์ (เขียว ส้ม แดง)")
