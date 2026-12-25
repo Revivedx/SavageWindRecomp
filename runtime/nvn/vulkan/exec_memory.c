@@ -989,7 +989,12 @@ static void heap_export(uint64_t size) {
                                .memoryTypeIndex = type};
     VkDeviceMemory mem;
     VkResult r = vkAllocateMemory(g_vk.dev, &ai, NULL, &mem);
-    if (r != VK_SUCCESS) { LOG("[vk] guest heap export: allocation failed (%d), imported instead\n", r); return; }
+    if (r != VK_SUCCESS) {
+        // (amdgpu holds an import to the same limit, and reads the whole heap in before it refuses: 15 s and 1 GB, #589)
+        if (g_vk.radv) g_vk.host_import = false;
+        LOG("[vk] guest heap export: allocation failed (%d), %s\n", r, g_vk.radv ? "the shaders go without it" : "imported instead");
+        return;
+    }
     VkMemoryGetFdInfoKHR gi = {.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, .memory = mem,
                                .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
     int fd = -1;
@@ -1124,7 +1129,8 @@ void backend_heap_committed(void) {
 
 // Intel's Xe-architecture GPUs (Arc, and the integrated ones Mesa names by codename: Meteor Lake, Arrow Lake, Lunar
 // Lake, Alchemist, Battlemage). Only on them, for now, does a missing guest heap take the path without it (gmem_none,
-// #1375: an Arc 140T on Mesa's xe driver, whose heap import failed); SAVAGEWIND_VK_NO_GMEM=1 takes it anywhere (tests).
+// #1375: an Arc 140T on Mesa's xe driver, whose heap import failed), and on RADV (#589: a Ryzen 3 3200G with 8 GB, where
+// the heap is past what amdgpu shares, half of the RAM); SAVAGEWIND_VK_NO_GMEM=1 takes it anywhere (tests).
 static bool gpu_intel_arc(void) {
     if (getenv("SAVAGEWIND_VK_NO_GMEM")) return true;
     const char *n = g_vk.props.deviceName;
@@ -1181,10 +1187,10 @@ VkDescriptorBufferInfo gmem_info(void) {
         if (want > gmem_size && !gmem_import(want)) {
             LOG("[vk] guest heap import failed (%llu MB): shader global memory reads return zero\n", (unsigned long long)(want >> 20));
             off = 1;
-            if (!gmem_buf) gmem_none = gpu_intel_arc();
+            if (!gmem_buf) gmem_none = g_vk.radv || gpu_intel_arc();
         }
     } else if (off && !gmem_mapped && !gmem_buf) {
-        gmem_none = gpu_intel_arc();
+        gmem_none = g_vk.radv || gpu_intel_arc();
     }
     if (maxwell_gmem_bda) {  // (GMemInfo: the heap's device address and the size mapped there; zeros without one)
         static VkBuffer addr_of;
