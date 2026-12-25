@@ -10688,8 +10688,9 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
 // vk_fg_generate), 43 / 44 the pause menu without and with Link (pause_link_mirror), 45 a face of the surroundings cube
 // (env_cube_thin; 46 / 47 its blur, 48-53 each face's blur so far), 54: debanding, 55: volumetric fog (both scene_post),
 // 56-59 the screen filter: its blocks and its picture, for the window (56, 57) and for the 3D image alone (58, 59), 60: outlines.
-enum { POST_IMAGES = 61 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
-                            //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa; 36-37 GTAO)
+enum { POST_IMAGES = 62 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
+                            //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa; 36-37 GTAO;
+                            //  61: film grain)
 static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
 static TexBackend *post_image(int i, uint32_t w, uint32_t h, VkFormat f) { return post_image_ex(i, w, h, f, 0); }
 // Gameplay > Mirrored world: whether a mirrored blit can read and write image `b` (one sample, colour, a format the
@@ -11385,6 +11386,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
     bool dlss = dlss_wanted();
     bool ao = g_settings.finer_ao;
     bool deband = g_settings.debanding;
+    bool grain = g_settings.film_grain;
     bool fog = g_settings.volumetric_fog && !game_place_interior();  // (its light is the open sky's)
     bool fsr = fsr_on && g_settings.upscaler == UPSCALE_FSR1, cas = cas_on && g_settings.sharpening > 0;
     // (once a frame: this runs for every draw, and only the scene's composite uses it)
@@ -11403,7 +11405,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
     if (!fsr3 && !xess && !dlss) rt_jitter_set_phases(8);  // (theirs: set by fsr3_scene, dlss_scene)
     // (Render scale over 100%: the scene larger than its place in the final image, brought down to it below)
     bool big = OPT_ON(SCENE_AREA_DOWN) && render_scale_now() > RSCALE_100;
-    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao && !fog && !deband && !mirror && !big && !filter && !outlines_on()) return;
+    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao && !fog && !deband && !grain && !mirror && !big && !filter && !outlines_on()) return;
     NvnTexture *t = scene_composite(pr, r), *rt = st.rt.ncolor ? st.rt.color[0] : NULL;
     if (!t) return;
     const float *vp = st.viewport[0];
@@ -11451,7 +11453,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
                 fd.view = vk_image_view(zb, VK_IMAGE_VIEW_TYPE_2D, zb->format, 0, 1, 0, 1, (VkComponentMapping){0}, VK_IMAGE_ASPECT_DEPTH_BIT);
             else filter = FILTER_OFF;
         }
-        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok && !fog_ok && !deband && !mirror && !down && !filter && !lines) return;
+        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok && !fog_ok && !deband && !grain && !mirror && !down && !filter && !lines) return;
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return;
@@ -11513,13 +11515,21 @@ static void scene_post(Prog *pr, CmdRec *r) {
             src = post_view(db_out);
             out = in = db_out;
         }
+        if (grain) {
+            TexBackend *g_out = post_image(61, w, h, b->format);
+            float fpc[8] = {(float)(renderer_present_count() & 127), 0.022f, 0, 0, 0, 0, 0, 0};
+            gp_mark(cb, "film grain");
+            post_pass(cb, "film_grain.frag", &src, 1, g_out, fpc, false);
+            src = post_view(g_out);
+            out = in = g_out;
+        }
         TexBackend *f3 = (fsr3 || xess) ? fsr3_scene(cb, in, ow, oh) : NULL;  // (FSR 3 / 4 / XeSS: fsr3_scene picks)
         if (f3) {
             src = post_view(f3);
             out = f3;
             w = ow; h = oh;
             up = cas = down = false;
-        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok && !fog_ok && !deband && !mirror && !down && !filter && !lines) {
+        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok && !fog_ok && !deband && !grain && !mirror && !down && !filter && !lines) {
             // (xess is not in this test: when it is the mode in use, frs3_scene returning nothing means the frame had
             // no motion vectors yet - the first one after switching to it - and the game's own composite is drawn
             // instead. Leaving the function here with no output image set crashed on the next draw that sampled the

@@ -2184,3 +2184,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "Экспериментально")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "Играйте в VR на ПК, с управлением движениями, от первого или третьего лица. Автор: guideahon.")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "Играйте по сети (до 8 игроков) или на разделённом экране. Автор: Jaumjvrs.")
+T("Film grain", "Зернистость плёнки")
+T("Adds subtle animated film grain to the 3D scene without affecting the HUD.", "Добавляет лёгкое анимированное зерно плёнки к 3D-сцене без влияния на интерфейс.")
