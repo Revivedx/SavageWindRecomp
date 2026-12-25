@@ -2180,3 +2180,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "Experimenteel")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "Speel in PC-VR, met bewegingsbesturing, in eerste of derde persoon. Door guideahon.")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "Speel online met maximaal 8 spelers, of met gedeeld scherm. Door Jaumjvrs.")
+T("Vignette", "Vignet")
+T("Subtle darkening around the corners of the 3D scene without affecting the HUD.", "Subtiele verdonkering in de hoeken van de 3D-scène zonder de HUD te beïnvloeden.")

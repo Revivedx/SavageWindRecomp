@@ -2180,3 +2180,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "試験的")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "PC VR でプレイできます。モーション操作対応、一人称または三人称視点。guideahon 作。")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "最大 8 人のオンライン、または画面分割でプレイできます。Jaumjvrs 作。")
+T("Vignette", "ビネット")
+T("Subtle darkening around the corners of the 3D scene without affecting the HUD.", "HUD に影響を与えずに、3D シーンの四隅をわずかに暗くします。")
