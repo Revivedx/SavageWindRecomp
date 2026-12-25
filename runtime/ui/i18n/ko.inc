@@ -2180,3 +2180,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "실험적")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "PC VR에서 모션 컨트롤로, 1인칭 또는 3인칭으로 플레이합니다. guideahon 제작.")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "최대 8명이 온라인으로, 또는 화면 분할로 플레이합니다. Jaumjvrs 제작.")
+T("DualSense lightbar", "DualSense 라이트바")
+T("On a DualSense or DualShock 4, colour the lightbar by Link's health (green, amber, red).", "DualSense 또는 DualShock 4에서 링크의 체력에 따라 라이트바 색상을 바꿉니다(초록, 호박색, 빨강).")

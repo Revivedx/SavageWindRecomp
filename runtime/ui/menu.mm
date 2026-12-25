@@ -2788,6 +2788,8 @@ static void tab_about(void) {
                "On a DualSense, the trigger that draws the bow gets heavier like a string. With Steam Input off for the game.");
     opt_toggle("DualSense haptics", &g_settings.dualsense_haptics, false,
                "On a DualSense with a USB cable, vibration uses the controller's fine haptics with the game's own frequencies. Without a cable it stays the normal rumble. With Steam Input off for the game.");
+    opt_toggle("DualSense lightbar", &g_settings.dualsense_lightbar, false,
+               "On a DualSense or DualShock 4, colour the lightbar by Link's health (green, amber, red).");
     opt_toggle("Free camera with both sticks", &g_settings.freecam_sticks, true,
                "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
                "While it's on: F8 or d-pad up changes the filter, [ and ] or d-pad left and right the hour, F7 or "

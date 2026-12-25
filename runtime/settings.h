@@ -170,6 +170,7 @@ typedef struct {
     int rumble_strength; // vibration intensity percent: 10..100 (default 100)
     bool dualsense_haptics;  // the game's HD rumble on a wired DualSense's own actuators (hle/dualsense_haptics.c)
     bool adaptive_triggers;  // a DualSense's trigger gets heavier while it draws the bow (hle/vibration.c)
+    bool dualsense_lightbar; // colour a DualSense / DualShock 4 lightbar by Link's health (hle/vibration.c)
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
     bool guide_menu_button; // controller's Guide / Home button opens the Savage Wind menu (ui/menu.mm)
     bool controller_unfocused; // Controls: the controller keeps working with the window in the background (hle/input.c)

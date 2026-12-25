@@ -2179,3 +2179,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "ניסיוני")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "שחקו ב-VR במחשב, עם בקרי תנועה, בגוף ראשון או שלישי. מאת guideahon.")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "שחקו ברשת עם עד 8 שחקנים, או במסך מפוצל. מאת Jaumjvrs.")
+T("DualSense lightbar", "פס תאורה DualSense")
+T("On a DualSense or DualShock 4, colour the lightbar by Link's health (green, amber, red).", "בבקר DualSense או DualShock 4, צובע את פס התאורה לפי מד החיים של לינק (ירוק, כתום, אדום).")
