@@ -6860,6 +6860,17 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
          !g[23] && g[108] == 1500 && g[109] == 608 &&
          fabsf(g[112] - 1.0f / 352) < 1e-6f && fabsf(g[113] - 1.0f / 162) < 1e-6f)))
         m11 *= (720 / shape - 112) / 608;
+    // The dimmed picture AppMap draws over the map to show something new (the Sheikah Sensor): 1280x720 panes, a blurred
+    // capture of the whole window among them, over the whole window; and the shadow around it, a 1280x608 window's four
+    // corners, to the frame's inner edges as the map's own. In the 16:9 middle a lighter strip was left at the top and the
+    // bottom.
+    else if (tall_map && hud_kind() == UI_LAYOUT_MENU && size >= 34 * 16 && fabsf(m11 / shape - 2.74748f) < 0.001f &&
+             g[16] == 1 && g[21] == 1 && !g[19] && !g[23]) {  // (m11: not one widened above)
+        if (g[132] == 1280 && g[133] == 720 && g[134] == -640 && g[135] == 360) m11 /= shape;
+        else if (g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) && g[108] == 1280 && g[109] == 608 &&
+                 hud_window_piece(1280, 608, g + 132))
+            m11 *= (720 / shape - 112) / 608;
+    }
 
     // BootUp's centered artwork covers a taller title view at uniform scale. Logos and menu panes keep their size.
     if (tall && framepace_title_ui() && g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) &&
