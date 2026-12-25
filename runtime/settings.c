@@ -1116,9 +1116,9 @@ void settings_load(void) {
     g_settings.weapon_wear = CLAMP(g_settings.weapon_wear, WEAPON_WEAR_MIN, WEAPON_WEAR_MAX);
     if (g_settings.no_weapon_wear) g_settings.weapon_wear = 0;  // (Unbreakable weapons is Weapon wear's Fairy, 0x)
     g_settings.cryonis_blocks = CLAMP(g_settings.cryonis_blocks, 3, CRYONIS_MAX);
-    g_settings.climb_speed = CLAMP(g_settings.climb_speed, 100, 300);
-    g_settings.swim_speed = CLAMP(g_settings.swim_speed, 100, 300);
-    g_settings.run_speed = CLAMP(g_settings.run_speed, 100, 300);
+    g_settings.climb_speed = CLAMP(g_settings.climb_speed, 50, 300);
+    g_settings.swim_speed = CLAMP(g_settings.swim_speed, 50, 300);
+    g_settings.run_speed = CLAMP(g_settings.run_speed, 50, 300);
     if ((g_settings.perfect_dodge_window < 100 && g_settings.perfect_dodge_window != 0) ||  // (0: off)
         g_settings.perfect_dodge_window > PERFECT_DODGE_WINDOW_MAX)
         g_settings.perfect_dodge_window = 100;
