@@ -2180,3 +2180,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "Sperimentale")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "Gioca in VR su PC, con i controlli di movimento, in prima o terza persona. Di guideahon.")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "Gioca online fino a 8 giocatori, o a schermo condiviso. Di Jaumjvrs.")
+T("Sparse GPU heap", "Heap GPU sparso")
+T("Only give the graphics chip the game memory it uses, lowering RAM use on integrated GPUs and 16 GB PCs. Off forces full allocation. Applies on next start.", "Assegna al chip grafico solo la memoria di gioco effettivamente usata, riducendo la RAM su GPU integrate e PC da 16 GB. Disattivato forza l'allocazione completa. Si applica al prossimo avvio.")

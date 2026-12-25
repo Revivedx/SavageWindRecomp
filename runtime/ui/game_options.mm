@@ -1280,6 +1280,21 @@ void build_items(void) {
                            [](const Item &, int x) { return tr(k_scene_copies[x]); },
                            [](const Item &) { return g_settings.scene_copies >= 0 && g_settings.scene_copies < SCENE_COPIES_COUNT ? g_settings.scene_copies : 0; },
                            [](const Item &, int x) { g_settings.scene_copies = x; }, SCENE_COPIES_AUTO));
+#ifdef _WIN32
+    {
+        static const char *const k_sparse_heap_names[SPARSE_HEAP_COUNT] = {"Automatic", "On", "Off"};
+        v.push_back(choice(P_VIDEO_ADV, "Sparse GPU heap",
+                           "Only give the graphics chip the game memory it uses, lowering RAM use on integrated GPUs "
+                           "and 16 GB PCs. Off forces full allocation. Applies on next start.",
+                           [](const Item &) { return (int)SPARSE_HEAP_COUNT; },
+                           [](const Item &, int x) { return tr(k_sparse_heap_names[x]); },
+                           [](const Item &) {
+                               return g_settings.sparse_heap >= 0 && g_settings.sparse_heap < SPARSE_HEAP_COUNT
+                                          ? g_settings.sparse_heap : SPARSE_HEAP_AUTO;
+                           },
+                           [](const Item &, int x) { g_settings.sparse_heap = x; }, SPARSE_HEAP_AUTO));
+    }
+#endif
 #endif
     v.push_back(choice(P_VIDEO_ADV, "Haze", "How hazy the air is. Lower: clearer distances; above 100%: denser atmosphere. From the next start.",
                        [](const Item &) { return N(k_haze); },
