@@ -42,6 +42,7 @@ extern "C" bool vk_feedback_once(void);  // runtime/nvn/vulkan/exec.c (Video > S
 
 extern "C" {
 #include "../amiibo.h"
+#include "../codemods.h"
 #include "../benchmark.h"
 #include "../bookmarks.h"
 #include "../collectibles.h"
@@ -299,11 +300,11 @@ extern "C" void rt_native_history_bad_checkpoint(void) {
     menu_notice(tr("The checkpoint could not be loaded."));
 }
 
+extern "C" bool boot_splash_active(void);
 #ifndef SW_METAL
 // Once, when the game's first frames show without the start picture over them: a game started with ray tracing says
 // so. Its cost showed only from a later start than the one it was picked at, when nobody linked it to the slower frame
 // rate any more (#1363).
-extern "C" bool boot_splash_active(void);
 static void rt_start_notice(void) {
     static int frames = -1;
     if (frames == -2) return;
@@ -313,6 +314,18 @@ static void rt_start_notice(void) {
     menu_notice(tr("Ray tracing is on: it lowers the frame rate. Too slow? Turn it off on the Savage Wind start screen."), 7000);
 }
 #endif
+// A mod's code that was left out as it is for another version of the game (runtime/codemods.c), after any other notice
+static void code_mods_notice(void) {
+    static int frames;
+    if (!codemods_left_out(NULL, 0)) return;
+    if (boot_splash_active() || SDL_GetTicks() < g_notice_until.load()) { frames = 0; return; }
+    if (++frames < 90) return;
+    frames = 0;
+    char names[256], text[512];
+    codemods_left_out(names, sizeof names);
+    snprintf(text, sizeof text, tr("%s: this mod's code is for another version of the game and was left out."), names);
+    menu_notice(text, 10000);
+}
 static void notice_draw(const ImGuiIO &io, float scale) {
     if (SDL_GetTicks() >= g_notice_until.load()) return;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
@@ -4204,7 +4217,7 @@ static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bo
     if (gyro_show) *gyro_show = gyro_on;
     return g_open.load() || g_kbd.load() == 1 || g_sizes.load() || console_is_open() || gyro_on || hover ||
            g_settings.perf_overlay != PERF_OFF || g_settings.show_health || inventory_durability_prompt() || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
-           collect_map_shown() || pins_draw_wanted() || ach_ui_active() || bench_hud_visible() || tilinkbeats_draws() || SDL_GetTicks() < g_notice_until.load();
+           collect_map_shown() || pins_draw_wanted() || ach_ui_active() || bench_hud_visible() || tilinkbeats_draws() || SDL_GetTicks() < g_notice_until.load() || codemods_left_out(NULL, 0);
 }
 
 bool menu_render_needed(void) { return menu_draws(); }
@@ -4300,6 +4313,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 #ifndef SW_METAL
     rt_start_notice();
 #endif
+    code_mods_notice();
     notice_draw(io, scale);
     if (act_log_enabled()) act_overlay_draw(io, scale);
     if (!open && !kbd && !sizes && !con && (inventory_durability_prompt() || quick_inventory_sort_hint() || quick_drop_hint_state())) quick_inventory_hint_draw(io);

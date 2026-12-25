@@ -49,7 +49,8 @@ them up and builds the game code on your Mac. Everything it writes lives in
 Releases attach this disk image, built on GitHub's Apple Silicon runners (`.github/workflows/macos-dmg.yml`), with
 its SHA-256. It is ad-hoc signed, not notarized: the first time, Control-click the app and choose **Open** (or run
 `xattr -dr com.apple.quarantine "/Applications/Savage Wind.app"`). The in-game updater doesn't cover macOS yet:
-download the next release's disk image yourself.
+download the next release's disk image yourself. Nightly builds have a disk image too, added a few minutes after
+the other files.
 
 ## Recommended settings (MacBook Air / base M-series)
 

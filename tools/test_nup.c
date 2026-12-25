@@ -209,11 +209,12 @@ static void synthetic(void) {
     memcpy(mod + 0x40, id, 8), GOOD();
     NupResult r = planned(found, sizeof found, &c);
     CHECK(r == NUP_DAMAGED && !strcmp(found, "exefs/main"), "a main of another size: %d %s", r, found);
-    // main.npdm (#1847): one of another size is taken, within reason; the ExeFS's other files and romfs/main.npdm aren't
+    // main.npdm (#1847): one of another size is taken, within reason; the ExeFS's other files aren't
     static const struct { const char *name; int section; uint64_t size; NupResult want; } layers[] = {
         {"main.npdm", 0, 5000, NUP_OK}, {"main.npdm", 0, GFC_NPDM_MAX, NUP_OK}, {"main.npdm", 0, GFC_NPDM_MAX + 1, NUP_DAMAGED},
         {"rtld", 0, 5000, NUP_OK}, {"rtld", 0, GFC_RTLD_MAX + 1, NUP_DAMAGED}, {"sdk", 0, 5000, NUP_DAMAGED},
-        {"main.npdm", 1, 5000, NUP_EXTRA}, {"rtld", 1, 5000, NUP_EXTRA},
+        {"Event/EventInfo.product.sbyml", 1, 5000, NUP_EXTRA}, {"Pack/AocMainField.pack", 1, 5000, NUP_EXTRA},
+        {"main.npdm", 1, 5000, NUP_OK}, {"rtld", 1, 5000, NUP_OK}, {"Event/EventInfo.sbyml", 1, 5000, NUP_OK},  // (left out: gfc_unused)
     };
     for (size_t i = 0; i < sizeof layers / sizeof *layers; i++) {
         f[1].size = layers[i].size, GOOD(), open_it(&n);
@@ -221,7 +222,8 @@ static void synthetic(void) {
         Layer l = {n, &n->c[0], "1.9.0", layers[i].section ? "romfs" : "exefs", layers[i].section, have, layers[i].section == 1, NUP_OK, found, sizeof found};
         bool on = layer_file(&l, layers[i].name, 1);
         CHECK(l.r == layers[i].want && on == (l.r == NUP_OK), "%s of %llu bytes: %d", layers[i].name, (unsigned long long)layers[i].size, l.r);
-        CHECK(!on || (n->nitem == 1 && n->item[0].size == layers[i].size), "its own size kept");
+        if (layers[i].section) CHECK(!n->nitem, "%s taken from romfs/", layers[i].name);
+        else CHECK(!on || (n->nitem == 1 && n->item[0].size == layers[i].size), "its own size kept");
         nup_close(n);
     }
     f[1].size = 5000;

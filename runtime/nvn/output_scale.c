@@ -299,6 +299,13 @@ RT_ON_RESET(dynamic_fg_reset) {
     dyn_fg_since = 0;
 }
 
+bool (*volatile dynamic_res_size_ok)(double ratio);
+volatile bool dynamic_res_loading;
+static bool step_ok(int s) {
+    bool (*ok)(double) = dynamic_res_size_ok;
+    return !ok || ok(k_dyn_res_factors[dyn_res_step] / k_dyn_res_factors[s]);
+}
+
 // Whether frame generation was switched off by the dynamic mode for having no net gain. Never touches the setting:
 // fg_wanted() simply reads this, so the menu still shows what the player chose and a reboot gets a fresh chance.
 bool dynamic_fg_disabled(void) { return dyn_fg_disabled; }
@@ -408,6 +415,7 @@ static void dynamic_fg_check(float fps, float fps_generated, bool fg_on) {
 
 void dynamic_res_tick(float fps, float fps_generated, bool fg_on) {
     dynamic_fg_check(fps, fps_generated, fg_on);
+    if (framepace_loading_black()) dynamic_res_loading = true;
     if (dynamic_res_sync()) return;  // (keep dyn_res_step in line with the upscaler's mode)
     // (the first seconds are loading, shader compilation and pipeline builds: the frame rate there says nothing
     // about the scene's cost. Skip them, and everything after a reboot, which resets the counter.)
@@ -462,18 +470,18 @@ void dynamic_res_tick(float fps, float fps_generated, bool fg_on) {
     } else if (dyn_res_no_gain) {
         if (dyn_res_step != 0) dyn_res_step = 0, why = " (CPU-bound: Native)";
         // (stay at Native for the rest of the run: drawing smaller cannot help here. No more log lines for it.)
-    } else if (ratio > DYN_RES_GROW && dyn_res_step > 0) {
+    } else if (ratio > DYN_RES_GROW && dyn_res_step > 0 && step_ok(dyn_res_step - 1)) {
         dyn_res_step--;  // (clear of the target: room to be sharper)
         dyn_res_probe_step = -1;
         why = " (headroom)";
-    } else if (ratio >= DYN_RES_SHRINK && dyn_res_step > 0 && dyn_res_probe_step < 0) {
+    } else if (ratio >= DYN_RES_SHRINK && dyn_res_step > 0 && dyn_res_probe_step < 0 && step_ok(dyn_res_step - 1)) {
         // (at the target, or close enough that a smaller step is not called for: drift back towards full resolution
         // one step at a time. The start-up transients may have taken a few steps down; this walks them back once the
         // scene has settled, without a gain test that would need another step to compare against.)
         dyn_res_step--;
         why = " (at target: sharper)";
     } else if (dyn_res_step < max_step && (dyn_res_floor < 0 || dyn_res_step < dyn_res_floor) &&
-               ratio < DYN_RES_SHRINK) {
+               ratio < DYN_RES_SHRINK && step_ok(dyn_res_step + 1)) {
         dyn_res_probe_step = ++dyn_res_step;  // (well under the target: try one step smaller, judge it next time)
         why = " (trying smaller)";
     }

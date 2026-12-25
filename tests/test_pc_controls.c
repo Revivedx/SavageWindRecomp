@@ -28,6 +28,7 @@ bool pc_cursor_hide_system(void) { return map_pointer; }
 bool pc_cursor_map_navigation(void) { return map_pointer; }
 bool pc_cursor_rotate_drag(void) { return rotate_drag; }
 uint64_t pc_cursor_buttons(uint64_t buttons) { return buttons; }
+int pc_cursor_page_stick(void) { return 0; }
 void pc_cursor_window(SDL_Window *w) { (void)w; }
 bool menu_input_captured(void) { return captured; }
 bool prof_toggle(void) { return false; }
@@ -65,7 +66,7 @@ SDL_WindowFlags SDL_GetWindowFlags(SDL_Window *w) {
 uint64_t plat_now_ns(void) { return now; }
 void plat_accessibility_shortcuts(bool allow) { (void)allow; }
 GameSites g_site;  // (no game: runtime/hle/bindings.c finds no HUD prompt)
-const char *g_game_version;  // (no game: bow_drawn is false)
+const char *g_game_version;  // (no game: the bow is idle)
 uint64_t g_heap_max;
 void sheikah_cursor_use(SDL_Window *w) { (void)w; }
 bool SDL_SetWindowRelativeMouseMode(SDL_Window *w, bool on) {
@@ -294,6 +295,10 @@ int main(void) {
     update(); assert(visible && relative_changes == changes);
     map_pointer = true; update(); assert(!visible);
     freed = true; update(); assert(visible && !relative);
+    // The quick menu reads the mouse's movement: relative there, its buttons still not the camera's (#1564)
+    freed = false; map_pointer = false; quick_open = true; update(); assert(relative && !mouse_held);
+    captured = true; update(); assert(!relative);
+    captured = quick_open = false; map_pointer = true; update(); assert(!relative);
     freed = false; update(); assert(!visible);
     captured = true; update(); assert(visible);
     captured = false; win_focused = false; update(); assert(visible);

@@ -20,6 +20,8 @@ static void put(const char *path, const char *text) {
     if (f) fputs(text, f), fclose(f);
 }
 
+#define MOD_A "Event/EventInfo.product.sbyml"
+#define MOD_B "Pack/AocMainField.pack"
 static char all[400];
 static void each(void *ctx, GfcResult r, const char *path) {
     (*(int *)ctx)++;
@@ -48,36 +50,55 @@ int main(int argc, char **argv) {
 
     char d[200], f[300];
     snprintf(d, sizeof d, "%s/romfs", root), mkdir(d, 0755);
-    snprintf(f, sizeof f, "%s/romfs/my_mod.txt", root), put(f, "not the game's");
+    // Names the game doesn't know (#1847): what its base version had and the update dropped, a mod's own; and those it does,
+    // its files, the DLC's and those inside a pack
+    static const char *const unused[] = {"Event/EventInfo.sbyml", "Map/MainField/DebugDemoArea.smubin", "Acd_1/control.nacp",
+                                         "System/font/nvn_font/nvn_font.ntx", "my_mod.txt", "Version.txt"};
+    static const char *const used[] = {"Event/EventInfo.product.sbyml", "System/Version.txt", "System/AocVersion.txt", "Pack/AocMainField.pack"};
+    for (int i = 0; i < 6; i++) CHECK(gfc_unused("1.9.0", unused[i]) && !gfc_unused("0.0.0", unused[i]), "%s is read", unused[i]);
+    for (int i = 0; i < 4; i++) CHECK(!gfc_unused("1.9.0", used[i]), "%s isn't read", used[i]);
+    snprintf(d, sizeof d, "%s/romfs/Acd_1", root), mkdir(d, 0755);
+    snprintf(f, sizeof f, "%s/control.nacp", d), put(f, "dropped by the update");
+    r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, NULL, NULL);
+    CHECK(r == GFC_MISSING && !strcmp(path, "exefs (4)"), "a file the game doesn't read: %d %s", r, path);
+    snprintf(d, sizeof d, "%s/romfs", root);
+    r = gfc_check_sizes(d, "1.9.0", path, sizeof path, NULL, NULL);
+    CHECK(r == GFC_MISSING && !strcmp(path, "romfs (41062)"), "the same by size: %d %s", r, path);
+    remove(f), snprintf(f, sizeof f, "%s/romfs/Acd_1", root), rmdir(f);
+
+    // Two that it could read, as a mod's would be: a file of a pack, and one of the DLC's
+    snprintf(f, sizeof f, "%s/romfs/Pack", root), mkdir(f, 0755);
+    snprintf(f, sizeof f, "%s/romfs/Event", root), mkdir(f, 0755);
+    snprintf(f, sizeof f, "%s/romfs/" MOD_B, root), put(f, "not the game's");
     static const char *const left[] = {"desktop.ini", "Thumbs.db", ".DS_Store", ".directory", ".listing", "._Pack"};
     for (int i = 0; i < 6; i++) snprintf(f, sizeof f, "%s/romfs/%s", root, left[i]), put(f, "left over");
     CHECK(!gfc_left_over("desktop.ini.txt") && !gfc_left_over("listing") && !gfc_left_over(".hidden") && !gfc_left_over(""), "exact names");
     r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, NULL, NULL);
-    CHECK(r == GFC_EXTRA && !strcmp(path, "romfs/my_mod.txt"), "extra file: %d %s", r, path);
+    CHECK(r == GFC_EXTRA && !strcmp(path, "romfs/" MOD_B), "extra file: %d %s", r, path);
     // Every extra file, not only the first
-    snprintf(f, sizeof f, "%s/romfs/a_mod.txt", root), put(f, "not the game's");
+    snprintf(f, sizeof f, "%s/romfs/" MOD_A, root), put(f, "not the game's");
     int found = 0;
     r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, each, &found);
-    CHECK(r == GFC_EXTRA && found == 2 && !strcmp(path, "romfs/a_mod.txt"), "two extra files: %d %d %s", r, found, path);
-    CHECK(!strcmp(all, "4 romfs/a_mod.txt;4 romfs/my_mod.txt;"), "extra files: %s", all);
+    CHECK(r == GFC_EXTRA && found == 2 && !strcmp(path, "romfs/" MOD_A), "two extra files: %d %d %s", r, found, path);
+    CHECK(!strcmp(all, "4 romfs/" MOD_A ";4 romfs/" MOD_B ";"), "extra files: %s", all);
     // The same from names and sizes, of a folder with another name's path
     *all = 0, found = 0;
     r = gfc_check_sizes(d, "1.9.0", path, sizeof path, each, &found);
-    CHECK(r == GFC_EXTRA && !strcmp(all, "4 romfs/a_mod.txt;4 romfs/my_mod.txt;"), "extra files by size: %d %s", r, all);
+    CHECK(r == GFC_EXTRA && !strcmp(all, "4 romfs/" MOD_A ";4 romfs/" MOD_B ";"), "extra files by size: %d %s", r, all);
     remove(f);
     // The ExeFS's files in romfs/ as well are left alone, at its root only (#1767)
     static const char *const exe[] = {"main", "main.npdm", "rtld", "sdk", "subsdk0"};
     for (int i = 0; i < 5; i++) snprintf(f, sizeof f, "%s/romfs/%s", root, exe[i]), put(f, "code");
-    snprintf(f, sizeof f, "%s/romfs/subsdk0x", root), put(f, "not the game's");
     *all = 0, found = 0;
     r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, each, &found);
-    CHECK(r == GFC_EXTRA && !strcmp(all, "4 romfs/my_mod.txt;4 romfs/subsdk0x;"), "ExeFS files in romfs: %d %s", r, all);
+    CHECK(r == GFC_EXTRA && !strcmp(all, "4 romfs/" MOD_B ";"), "ExeFS files in romfs: %d %s", r, all);
     *all = 0, found = 0;
     r = gfc_check_sizes(d, "1.9.0", path, sizeof path, each, &found);
-    CHECK(r == GFC_EXTRA && !strcmp(all, "4 romfs/my_mod.txt;4 romfs/subsdk0x;"), "ExeFS files by size: %d %s", r, all);
-    remove(f);
+    CHECK(r == GFC_EXTRA && !strcmp(all, "4 romfs/" MOD_B ";"), "ExeFS files by size: %d %s", r, all);
     for (int i = 0; i < 5; i++) snprintf(f, sizeof f, "%s/romfs/%s", root, exe[i]), remove(f);
-    snprintf(f, sizeof f, "%s/romfs/my_mod.txt", root), remove(f);
+    snprintf(f, sizeof f, "%s/romfs/" MOD_B, root), remove(f);
+    snprintf(f, sizeof f, "%s/romfs/Pack", root), rmdir(f);
+    snprintf(f, sizeof f, "%s/romfs/Event", root), rmdir(f);
     for (int i = 0; i < 6; i++) snprintf(f, sizeof f, "%s/romfs/%s", root, left[i]), remove(f);
 
     // main.npdm (#1847): one that isn't the game's is no reason to stop, whatever is in it; the ExeFS's others are
@@ -207,7 +228,7 @@ int main(int argc, char **argv) {
     rmdir(root);
 
     if (fails) return 1;
-    puts("ok: table sorted and counted, unknown version, missing, extra (system files left alone), damaged");
+    puts("ok: table sorted and counted, unknown version, missing, extra (the system's and those the game doesn't read left alone), damaged");
     puts("ok: crash check disabled/absent table, copied paths, size/CRC, last eight opens, wrap, reset, unreadable, report");
     return 0;
 }

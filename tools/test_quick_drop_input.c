@@ -30,6 +30,7 @@ int bind_host(int dev, int slot, bool alt) { (void)dev; (void)slot; (void)alt; a
 int16_t g_bind_pad[BIND_KEY_COUNT] = {[0 ... BIND_KEY_COUNT - 1] = -1}, g_bind_pad2[BIND_KEY_COUNT] = {[0 ... BIND_KEY_COUNT - 1] = -1};
 void act_jump_swap(bool on) { (void)on; }
 void act_moving(bool on) { (void)on; }
+bool act_window_confirm(bool talk, int (*held)(int), uint32_t host) { (void)talk; (void)held; (void)host; return false; }  // (hle/bindings.c)
 static uint64_t test_frame = 100, pointer_injection, control_injection, replacement_retry;
 static bool game_menu = true;
 bool menu_input_captured(void) { return false; }
@@ -41,6 +42,7 @@ bool framepace_map_ui(void) { return false; }
 bool pc_cursor_map_navigation(void) { return false; }
 bool pc_cursor_rotate_drag(void) { return false; }
 uint64_t pc_cursor_buttons(uint64_t buttons) { return buttons | pointer_injection; }
+int pc_cursor_page_stick(void) { return 0; }
 bool pc_gyro_keyboard_active(void) { return false; }
 bool motion_has_sensors(void) { return false; }
 uint64_t renderer_present_count(void) { return test_frame; }

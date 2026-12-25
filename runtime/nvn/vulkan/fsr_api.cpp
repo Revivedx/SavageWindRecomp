@@ -4,12 +4,17 @@
 #include "fsr_passes.h"
 
 #include <atomic>
+#include <math.h>
 #include <mutex>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unordered_map>
 
 #include "../../rt.h"
+extern "C" {
+#include "../output_scale.h"
+}
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -123,7 +128,7 @@ static void layout(VkCommandBuffer cb, VkImage image, VkImageLayout from, VkImag
 #define FSR4_TEST_RING 8
 extern "C" bool vk_pipeline_robustness(void);  // (device.c)
 enum { VAR_NO_ROBUST = 1, VAR_READ_LAYOUT = 2, VAR_WAVE32 = 4, VAR_WAVE64 = 8 };
-static int variant, ctx_variant;
+static int variant;
 static int norobust_pipes;
 static const char *variant_name(void) {
     static const char *const n[4] = {"as usual", "no bounds checks", "read-only layouts", "no bounds checks, read-only layouts"};
@@ -286,6 +291,59 @@ static PFN_vkVoidFunction memory_reqs(const char *name, PFN_vkVoidFunction f) {
     return f;
 }
 
+// The images and buffers the DLL has, and the barrier it is recording: for the log and for a crash inside the driver
+// (#1798: the driver crashed in a barrier of a copy)
+enum { OBJ_IMAGE = 1, OBJ_BUFFER = 2, OBJ_GONE = 4 };
+static std::mutex objects_lock;
+static std::unordered_map<uint64_t, int> objects;
+static std::atomic<int> objects_live, objects_made;
+static void object_made(uint64_t h, int kind) {
+    std::lock_guard<std::mutex> l(objects_lock);
+    objects[h] = kind, objects_live++, objects_made++;
+}
+static void object_gone(uint64_t h) {
+    std::lock_guard<std::mutex> l(objects_lock);
+    auto o = objects.find(h);
+    if (o != objects.end() && !(o->second & OBJ_GONE)) o->second |= OBJ_GONE, objects_live--;
+}
+static VkResult VKAPI_PTR create_image(VkDevice dev, const VkImageCreateInfo *ci, const VkAllocationCallbacks *a, VkImage *out) {
+    VkResult r = vkCreateImage(dev, ci, a, out);
+    if (r == VK_SUCCESS) object_made((uint64_t)*out, OBJ_IMAGE);
+    return r;
+}
+static VkResult VKAPI_PTR create_buffer(VkDevice dev, const VkBufferCreateInfo *ci, const VkAllocationCallbacks *a, VkBuffer *out) {
+    VkResult r = vkCreateBuffer(dev, ci, a, out);
+    if (r == VK_SUCCESS) object_made((uint64_t)*out, OBJ_BUFFER);
+    return r;
+}
+static void VKAPI_PTR destroy_image(VkDevice dev, VkImage i, const VkAllocationCallbacks *a) {
+    object_gone((uint64_t)i);
+    vkDestroyImage(dev, i, a);
+}
+static void VKAPI_PTR destroy_buffer(VkDevice dev, VkBuffer b, const VkAllocationCallbacks *a) {
+    object_gone((uint64_t)b);
+    vkDestroyBuffer(dev, b, a);
+}
+static struct { uint32_t nb, ni; const VkBufferMemoryBarrier *b; const VkImageMemoryBarrier *i; } barrier_now;
+static int barriers;  // (of this dispatch)
+static void VKAPI_PTR pipeline_barrier(VkCommandBuffer cb, VkPipelineStageFlags src, VkPipelineStageFlags dst, VkDependencyFlags f,
+                                       uint32_t nm, const VkMemoryBarrier *m, uint32_t nb, const VkBufferMemoryBarrier *b,
+                                       uint32_t ni, const VkImageMemoryBarrier *i) {
+    barrier_now = {nb, ni, b, i}, barriers++;
+    vkCmdPipelineBarrier(cb, src, dst, f, nm, m, nb, b, ni, i);
+    barrier_now = {};
+}
+static PFN_vkVoidFunction watched(const char *name) {
+    static const struct { const char *name; PFN_vkVoidFunction f; } t[] = {
+        {"vkCreateImage", (PFN_vkVoidFunction)create_image},     {"vkCreateBuffer", (PFN_vkVoidFunction)create_buffer},
+        {"vkDestroyImage", (PFN_vkVoidFunction)destroy_image},   {"vkDestroyBuffer", (PFN_vkVoidFunction)destroy_buffer},
+        {"vkCmdPipelineBarrier", (PFN_vkVoidFunction)pipeline_barrier},
+    };
+    for (auto &e : t)
+        if (!strcmp(e.name, name)) return e.f;
+    return nullptr;
+}
+
 // The device functions handed to the DLL: an extension's KHR name this device was not made with is the core
 // function it was promoted to (as fsr3.cpp's backend wants)
 static PFN_vkVoidFunction VKAPI_PTR device_proc(VkDevice dev, const char *name) {
@@ -293,6 +351,7 @@ static PFN_vkVoidFunction VKAPI_PTR device_proc(VkDevice dev, const char *name) 
     PFN_vkVoidFunction f = vkGetDeviceProcAddr(dev, name);
     if (f && !strcmp(name, "vkCreateComputePipelines")) return (PFN_vkVoidFunction)compute_pipelines;
     if (f && !strcmp(name, "vkAllocateMemory")) return (PFN_vkVoidFunction)allocate_memory;
+    if (PFN_vkVoidFunction w = f ? watched(name) : nullptr) return w;
     size_t n = strlen(name);
     if (!f && n > 3 && n < 128 && !strcmp(name + n - 3, "KHR")) {
         char core[128];
@@ -367,21 +426,51 @@ extern "C" bool fsr3_api_wanted(void) {
     return on && fsr_api_has(3);
 }
 
-static ffxContext ctx;
-static int ctx_major;
-static uint32_t ctx_rw, ctx_rh, ctx_ow, ctx_oh;
-
+// The contexts, one for each size of the scene (#1798). FSR 4 takes any scene up to the size its context was made for, but
+// a context whose scene changed size again and again crashed AMD's driver at the sixth change, in both reports that have
+// the whole log (RX 9060 XT at 3840x2160, RX 7600 at 1920x1080), in a barrier of a copy: a frame at the same size as the
+// last one copies nothing (#1610's list of its passes), so a change makes the library load something again. A shop's
+// sell list changes the size twice, there and back. With a context for each of the two sizes no context sees a change,
+// and none is made again on the way back, which stalled the game (#1595). A third size uses one that is large enough,
+// for CTX_CHANGES changes at most, and then a new one takes the place of the one used longest ago.
+// The Dynamic mode would get there in play: it takes CTX_DYNAMIC of those changes at most (size_ready), then moves
+// between the two sizes that have a context until a loading screen, where the contexts are made again. Its contexts take
+// any size up to the output's.
+// FSR 3.1 needs none of this: 2000 changes of one 3.1.6 context made no image or copy. It keeps one context.
 extern "C" void vk_wait_idle_for_contexts(void);  // (device.c)
 
 #ifndef _WIN32
+struct OwnImage { VkImage image; VkDeviceMemory mem; };
+#endif
+struct Size {
+    uint32_t rw, rh, ow, oh;  // (the scene, the output)
+    bool operator==(const Size &o) const { return rw == o.rw && rh == o.rh && ow == o.ow && oh == o.oh; }
+    bool holds(const Size &o) const { return o.rw <= rw && o.rh <= rh && o.ow <= ow && o.oh <= oh; }
+};
+struct Context {
+    ffxContext ffx;
+    int id, major, variant;
+    Size made, last;  // (the largest it takes, its last frame's)
+    int changes;      // (of size since it was made)
+    uint64_t used, dispatches;
+#ifndef _WIN32
 // Images of the context's own (fsr4-vk): the exposure, a 1x1 R32F of 1 (it takes no frame without one unless the context has auto exposure),
 // and the scene as RGBA16F when the game's is a format fsr4-vk does not read (SDR: 10-bit)
-struct OwnImage { VkImage image; VkDeviceMemory mem; };
-static OwnImage own_exposure, own_colour;
-static VkDevice ctx_dev;
-static bool exposure_filled;
-static VkFormat ctx_format;
-static bool ctx_hdr;
+    OwnImage exposure, colour;
+    VkDevice dev;
+    uint32_t colour_w, colour_h;
+    bool exposure_filled, hdr;
+    VkFormat format;
+#endif
+};
+#define CTX_KEPT 2
+#define CTX_CHANGES 4
+#define CTX_DYNAMIC 2
+static Context contexts[CTX_KEPT];
+static bool limited(int major) { return major == 4; }
+static uint64_t ctx_uses;
+
+#ifndef _WIN32
 
 static void own_free(VkDevice dev, OwnImage *o) {
     if (o->image) vkDestroyImage(dev, o->image, nullptr);
@@ -424,17 +513,18 @@ static bool hdr_scene(VkFormat f) {
 }
 #endif
 
-static void given_forget(void);  // (#1798, below)
-extern "C" void fsr_api_destroy(void) {
-    if (!ctx) return;
+static void context_free(Context *c) {
+    if (!c->ffx) return;
     vk_wait_idle_for_contexts();
-    destroy_context(&ctx, nullptr);
-    ctx = nullptr;
-    given_forget();  // (the next context has been given nothing)
+    destroy_context(&c->ffx, nullptr);
 #ifndef _WIN32
-    own_free(ctx_dev, &own_exposure);
-    own_free(ctx_dev, &own_colour);
+    own_free(c->dev, &c->exposure);
+    own_free(c->dev, &c->colour);
 #endif
+    *c = {};
+}
+extern "C" void fsr_api_destroy(void) {
+    for (Context &c : contexts) context_free(&c);
 }
 
 // (the DLL's own messages: a line is logged once in a row, and at most 24 in a run)
@@ -465,9 +555,11 @@ static bool env_on(const char *name) {
 static bool linear_colour(void) { static int on = -1; if (on < 0) on = env_on("SAVAGEWIND_FSR4_LINEAR"); return on; }
 static bool debug_view(void) { static int on = -1; if (on < 0) on = env_on("SAVAGEWIND_FSR3_VIEW"); return on; }
 
-// (rw x rh -> ow x oh: the largest scene and output the context takes, at least this frame's: fits() below)
-static bool make_context(const Fsr3Dispatch *d, int major, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh) {
-    fsr_api_destroy();
+// (z: the largest scene and output the context takes)
+static bool make_context(Context *c, const Fsr3Dispatch *d, int major, const Size &z) {
+    context_free(c);
+    const uint32_t rw = z.rw, rh = z.rh, ow = z.ow, oh = z.oh;
+    const int made_before = objects_made;
     ffxCreateContextDescUpscale cd = {};
     cd.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     // (LDR input, low-resolution and jitter-free motion vectors, standard depth, as fsr3.cpp. FSR 4 is told the
@@ -510,40 +602,43 @@ static bool make_context(const Fsr3Dispatch *d, int major, uint32_t rw, uint32_t
     norobust_pipes = alloc_failed = 0;
     fsr_passes_context(variant == VAR_WAVE32 ? 32 : variant == VAR_WAVE64 ? 64 : 0);
     vk_pipelines_enter();  // (it makes its pipelines: device.c cache_gate)
-    ffxReturnCode_t e = create_context(&ctx, &cd.header, nullptr);
+    ffxReturnCode_t e = create_context(&c->ffx, &cd.header, nullptr);
     vk_pipelines_leave();
     if (e != FFX_API_RETURN_OK) {
         LOG("[fsr] FSR %s context %ux%u -> %ux%u: error %u\n", ver_name[major], rw, rh, ow, oh, (unsigned)e);
-        ctx = nullptr;
+        c->ffx = nullptr;
         return false;
     }
     if (alloc_failed) {
         LOG("[fsr] FSR %s context %ux%u -> %ux%u: made without all its memory, not used\n", ver_name[major], rw, rh, ow, oh);
-        fsr_api_destroy();
+        context_free(c);
         return false;
     }
     ffxQueryGetProviderVersion pv = {};
     pv.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
-    const char *got = query(&ctx, &pv.header) == FFX_API_RETURN_OK && pv.versionName ? pv.versionName : "?";
-    ctx_major = major, ctx_variant = variant;
+    const char *got = query(&c->ffx, &pv.header) == FFX_API_RETURN_OK && pv.versionName ? pv.versionName : "?";
+    static int ids;
+    c->id = ++ids, c->major = major, c->variant = variant;
     if (norobust_pipes) LOG("[fsr] %d pipelines without bounds checks on buffers\n", norobust_pipes);
 #ifndef _WIN32
-    ctx_dev = d->dev;
-    ctx_format = d->color.format, ctx_hdr = hdr, exposure_filled = false;
-    if ((!hdr && !own_make(d, VK_FORMAT_R32_SFLOAT, 1, 1, &own_exposure)) ||
+    c->colour_w = d->color.width, c->colour_h = d->color.height;
+    c->dev = d->dev, c->format = d->color.format, c->hdr = hdr;
+    if ((!hdr && !own_make(d, VK_FORMAT_R32_SFLOAT, 1, 1, &c->exposure)) ||
         (!reads_colour(d->color.format) &&
-         !own_make(d, VK_FORMAT_R16G16B16A16_SFLOAT, d->color.width, d->color.height, &own_colour))) {
+         !own_make(d, VK_FORMAT_R16G16B16A16_SFLOAT, d->color.width, d->color.height, &c->colour))) {
         LOG("[fsr] FSR %s context: no memory for its exposure or colour image\n", ver_name[major]);
-        fsr_api_destroy();
+        context_free(c);
         return false;
     }
 #endif
-    ctx_rw = rw, ctx_rh = rh, ctx_ow = ow, ctx_oh = oh;
-    LOG("[fsr] AMD FSR API context %ux%u -> %ux%u (asked for %s, got %s)\n", ctx_rw, ctx_rh, ctx_ow, ctx_oh,
-        major == 4 ? "the newest" : ver_name[major], got);
+    c->made = c->last = z;
+    int kept = 0;
+    for (const Context &o : contexts) kept += o.ffx != nullptr;
+    LOG("[fsr] AMD FSR API context %ux%u -> %ux%u (asked for %s, got %s): context %d, %d kept, %d images and buffers\n", rw, rh,
+        ow, oh, major == 4 ? "the newest" : ver_name[major], got, c->id, kept, objects_made - made_before);
 #ifndef _WIN32
     LOG("[fsr] fsr4-vk: %s colour%s\n", hdr ? "HDR, auto exposure," : "LDR, exposure 1,",
-        own_colour.image ? " (copied to RGBA16F)" : "");
+        c->colour.image ? " (copied to RGBA16F)" : "");
 #endif
     return true;
 }
@@ -564,59 +659,113 @@ static FfxApiResource resource(const Fsr3Image *m, bool uav, bool read_layout = 
 #endif
 }
 
-// The images a context is given (#1798). AMD's library may keep what it makes for an image by the image's handle, and
-// a driver gives a destroyed image's handle to an image it makes later. The scene's images are made anew at every new
-// size (exec.c post_image_ex) while the context is kept (#1595), so one of them can come back under a handle the context
-// was given for an image destroyed since: what the library holds for the old image would be used for the new one. So
-// the context is made again before it is given such a handle (textures.c calls fsr_api_image_gone as it destroys an
-// image, once the GPU is done with it); new handles alone keep it. FSR 4 had read a null pointer in AMD's driver on the
-// first frame back at full size after a minute at three quarters of it, every input a new image.
-static std::mutex given_lock;
-static struct { VkImage image; bool gone; } given[256];
-static int ngiven;  // (given_lock: images are destroyed on another thread than the one dispatching)
-
-extern "C" void fsr_api_image_gone(VkImage image) {
-    if (!image) return;
-    std::lock_guard<std::mutex> l(given_lock);
-    for (int i = 0; i < ngiven; i++)
-        if (given[i].image == image) given[i].gone = true;
-}
-
-static void given_forget(void) {
-    std::lock_guard<std::mutex> l(given_lock);
-    ngiven = 0;
-}
-
-// This frame's images into the context's list (before[i]: it had been given now[i] already). 1: one is a handle it was
-// given for an image destroyed since; 2: no room left to remember another. Either way the context is made again.
-static int given_take(const VkImage now[5], bool before[5]) {
-    std::lock_guard<std::mutex> l(given_lock);
-    int why = 0;
-    for (int i = 0; i < 5; i++) {
-        int k = 0;
-        while (k < ngiven && given[k].image != now[i]) k++;
-        before[i] = k < ngiven;
-        if (before[i] && given[k].gone) why = 1;
-        else if (!before[i] && ngiven < 256) given[ngiven].image = now[i], given[ngiven++].gone = false;
-        else if (!before[i] && !why) why = 2;
+// The context for a frame of size z (see contexts), NULL: none could be made
+static Context *context_for(const Fsr3Dispatch *d, int major, const Size &z) {
+    static bool no_room;  // (no memory for a second one: not tried again in this run)
+    const bool dynamic = limited(major) && dynamic_res_active();
+    const Size whole = {z.ow, z.oh, z.ow, z.oh}, make = dynamic && whole.holds(z) ? whole : z;
+    for (Context &c : contexts) {  // (other pipelines or another version: every context made again)
+        bool other = c.major != major || ((variant ^ c.variant) & ~VAR_READ_LAYOUT);
+#ifndef _WIN32
+        other |= c.format != d->color.format;  // (HDR turned on or off)
+#endif
+        if (c.ffx && (other || (dynamic && !c.made.holds(make)))) context_free(&c);
     }
-    return why;
+    for (Context &c : contexts)  // (the Dynamic mode always gets to a second size: both contexts now, not in play)
+        if (dynamic && !no_room && !c.ffx && !make_context(&c, d, major, make)) no_room = true;
+    Context *spare = nullptr, *fits = nullptr, *oldest = nullptr;
+    for (Context &c : contexts) {
+        if (!c.ffx) { spare = &c; continue; }
+        if (c.last == z || (!limited(major) && c.made.holds(z))) return &c;
+        if (!oldest || c.used < oldest->used) oldest = &c;
+        bool ok = c.made.holds(z) && c.changes < CTX_CHANGES;
+        if (ok && (!fits || c.used < fits->used)) fits = &c;
+    }
+    if (no_room && oldest) spare = nullptr;
+    if (!spare && fits) return fits;
+    Context *c = !limited(major) ? &contexts[0] : spare ? spare : oldest;
+    if (make_context(c, d, major, make)) return c;
+    bool others = false;
+    for (Context &o : contexts) others |= o.ffx != nullptr;
+    if (!others) return nullptr;
+    LOG("[fsr] FSR %s: trying again without the other context\n", ver_name[major]);
+    no_room = true;
+    fsr_api_destroy();
+    return make_context(c, d, major, make) ? c : nullptr;
 }
 
-// The images in the log at each change: "again", a handle the context had been given before, not last frame
+// For the Dynamic mode (output_scale.c dynamic_res_size_ok, the translating thread; the contexts are the recorder's): a
+// copy of what the contexts hold after the last dispatch, and whether a scene `ratio` times as large as that frame's
+// needs neither a new context nor one of the changes kept for the shops
+static std::mutex ready_mutex;
+static struct { int n, cur; Size last[CTX_KEPT], made[CTX_KEPT]; int changes[CTX_KEPT]; uint64_t used[CTX_KEPT]; } ready;
+static void ready_note(const Context *cur) {
+    std::lock_guard<std::mutex> l(ready_mutex);
+    ready.n = 0;
+    for (const Context &c : contexts) {
+        if (!c.ffx) continue;
+        int i = ready.n++;
+        if (&c == cur) ready.cur = i;
+        ready.last[i] = c.last, ready.made[i] = c.made, ready.changes[i] = c.changes, ready.used[i] = c.used;
+    }
+}
+static bool size_ready(double ratio) {
+    if (!rt_fsr4()) return true;
+    std::lock_guard<std::mutex> l(ready_mutex);
+    if (!ready.n) return true;
+    const Size &now = ready.last[ready.cur];
+    const double w = now.rw * ratio, h = now.rh * ratio;
+    int old = 0;
+    for (int i = 0; i < ready.n; i++) {
+        const Size &o = ready.last[i];
+        if (o.ow == now.ow && o.oh == now.oh && fabs(o.rw - w) < 3 && fabs(o.rh - h) < 3) return true;
+        if (ready.used[i] < ready.used[old]) old = i;
+    }
+    const Size &m = ready.made[old];
+    return ready.changes[old] < CTX_DYNAMIC && w < m.rw + 3 && h < m.rh + 3;  // (ratio: from rounded sizes)
+}
+
+// The images in the log at each change
 static VkImage in_last[5];
-static int in_logged;
-static void note_inputs(const Fsr3Dispatch *d, int major, const VkImage now[5], const bool before[5], bool remade, bool reset) {
-    if (!remade && !memcmp(now, in_last, sizeof in_last)) return;
-    const char *again[5];
-    for (int i = 0; i < 5; i++) again[i] = before[i] && now[i] != in_last[i] ? " again" : "";
+static void note_inputs(const Fsr3Dispatch *d, int major, const Context *c, bool reset) {
+    const VkImage now[5] = {d->color.image, d->depth.image, d->motion.image, d->reactive.image, d->output.image};
+    static int id, logged;
+    if (id == c->id && !memcmp(now, in_last, sizeof in_last)) return;
+    id = c->id;
     memcpy(in_last, now, sizeof in_last);
-    if (in_logged++ < 100)
-        LOG("[fsr] FSR %s images %ux%u -> %ux%u%s: colour %llx%s, depth %llx%s, vectors %llx%s, reactive %llx%s, output %llx%s\n",
+    if (logged++ < 100)
+        LOG("[fsr] FSR %s images %ux%u -> %ux%u%s: colour %llx, depth %llx, vectors %llx, reactive %llx, output %llx; context %d, "
+            "size changes %d, the library has %d images and buffers (%d made)\n",
             ver_name[major], d->color.width, d->color.height, d->output.width, d->output.height, reset ? " (reset)" : "",
-            (unsigned long long)(uintptr_t)now[0], again[0], (unsigned long long)(uintptr_t)now[1], again[1],
-            (unsigned long long)(uintptr_t)now[2], again[2], (unsigned long long)(uintptr_t)now[3], again[3],
-            (unsigned long long)(uintptr_t)now[4], again[4]);
+            (unsigned long long)(uintptr_t)now[0], (unsigned long long)(uintptr_t)now[1], (unsigned long long)(uintptr_t)now[2],
+            (unsigned long long)(uintptr_t)now[3], (unsigned long long)(uintptr_t)now[4], c->id, c->changes, (int)objects_live,
+            (int)objects_made);
+}
+
+// For a crash inside the dispatch (rt_crash_note): the context and the barrier the library was recording. No lock: the
+// process is going down.
+static const Context *crash_ctx;
+static const char *handle_name(uint64_t h) {
+    static const char *const ours[5] = {"our colour", "our depth", "our vectors", "our reactive mask", "our output"};
+    for (int i = 0; i < 5; i++)
+        if ((uint64_t)in_last[i] == h) return ours[i];
+    if (!h) return "none";
+    auto o = objects.find(h);
+    return o == objects.end() ? "unknown" : o->second & OBJ_GONE ? "the library's, destroyed" : "the library's";
+}
+static void crash_note(void) {
+    const Context *c = crash_ctx;
+    if (!c) return;
+    fprintf(stderr, "in AMD's FSR %s: context %d (%ux%u -> %ux%u), frame %llu of it at %ux%u -> %ux%u, size changes %d, %d barriers "
+            "before, %d images and buffers (%d made)\n", ver_name[c->major], c->id, c->made.rw, c->made.rh, c->made.ow, c->made.oh,
+            (unsigned long long)c->dispatches, c->last.rw, c->last.rh, c->last.ow, c->last.oh, c->changes,
+            barriers - (barrier_now.nb || barrier_now.ni), (int)objects_live, (int)objects_made);
+    for (uint32_t i = 0; i < barrier_now.nb && i < 16; i++)
+        fprintf(stderr, "  in vkCmdPipelineBarrier: buffer %llx, %s\n", (unsigned long long)barrier_now.b[i].buffer,
+                handle_name((uint64_t)barrier_now.b[i].buffer));
+    for (uint32_t i = 0; i < barrier_now.ni && i < 16; i++)
+        fprintf(stderr, "  in vkCmdPipelineBarrier: image %llx, %s, layout %d to %d\n", (unsigned long long)barrier_now.i[i].image,
+                handle_name((uint64_t)barrier_now.i[i].image), (int)barrier_now.i[i].oldLayout, (int)barrier_now.i[i].newLayout);
 }
 
 static bool failed[5];  // (a version that failed once is not tried again this run)
@@ -631,50 +780,26 @@ extern "C" bool fsr_api_dispatch(const Fsr3Dispatch *d, int major) {
         failed[major] = true;
         return false;
     }
-    if (ctx && d->color.format != ctx_format) fsr_api_destroy();  // (HDR turned on or off: another context)
 #endif
-    // A context takes any scene and output up to the sizes it was made for (FSR 3.1's renderSize and upscaleSize), so
-    // a smaller frame keeps it: the 16:9 scene of an event on an ultrawide screen, or a lower render scale. Making it
-    // again waited for the GPU to go idle and built FSR 4's pipelines, a stall of up to a second each way at every
-    // item-get or chest event (#1595). A larger frame makes it again at the larger of both sizes, so the two settle.
-    // (fsr4-vk on Linux copies an unread scene format into an image of the context's size: that one keeps exact sizes)
     test_begin(d);
-    bool remake = (variant ^ ctx_variant) & ~VAR_READ_LAYOUT;  // (other pipelines: the context made again)
-    bool fits = ctx && !remake && ctx_major == major && d->color.width <= ctx_rw && d->color.height <= ctx_rh &&
-                d->output.width <= ctx_ow && d->output.height <= ctx_oh;
-#ifndef _WIN32
-    if (fits && own_colour.image && (d->color.width != ctx_rw || d->color.height != ctx_rh)) fits = false;
-#endif
-    // (#1798: a handle the context had been given for an image destroyed since: the context made again first)
-    const VkImage now[5] = {d->color.image, d->depth.image, d->motion.image, d->reactive.image, d->output.image};
-    bool before[5];
-    int why = fits ? given_take(now, before) : 0;
-    if (why) {
-        static int remakes;
-        LOG("[fsr] FSR %s: the context made again (%d so far): %s\n", ver_name[major], ++remakes,
-            why == 1 ? "an image's handle it was given before is now another image's" : "256 images given to it");
-        fits = false;
+    const Size z = {d->color.width, d->color.height, d->output.width, d->output.height};
+    if (dynamic_res_loading && limited(major) && dynamic_res_active()) {  // (behind a loading screen)
+        dynamic_res_loading = false;
+        bool worn = false;
+        for (const Context &o : contexts) worn |= o.changes >= CTX_DYNAMIC;
+        if (worn) fsr_api_destroy();
     }
-    if (!fits) {
-        bool grow = ctx && ctx_major == major;
-        uint32_t rw = grow && ctx_rw > d->color.width ? ctx_rw : d->color.width;
-        uint32_t rh = grow && ctx_rh > d->color.height ? ctx_rh : d->color.height;
-        uint32_t ow = grow && ctx_ow > d->output.width ? ctx_ow : d->output.width;
-        uint32_t oh = grow && ctx_oh > d->output.height ? ctx_oh : d->output.height;
-#ifndef _WIN32
-        if (!reads_colour(d->color.format)) rw = d->color.width, rh = d->color.height;
-#endif
-        if (!make_context(d, major, rw, rh, ow, oh)) {
-            failed[major] = true;
-            return false;
-        }
-        given_take(now, before);
+    Context *c = context_for(d, major, z);
+    if (!c) {
+        failed[major] = true;
+        return false;
     }
-    // (another size than the last frame's: its history does not line up with this frame)
-    static uint32_t last_rw, last_rh, last_ow, last_oh;
-    bool resized = d->color.width != last_rw || d->color.height != last_rh || d->output.width != last_ow ||
-                   d->output.height != last_oh;
-    last_rw = d->color.width, last_rh = d->color.height, last_ow = d->output.width, last_oh = d->output.height;
+    // (another context than the last frame's, or another size: its history does not line up with this frame)
+    static int last_id;
+    const bool fresh = c->id != last_id || !(c->last == z);
+    if (!(c->last == z)) c->last = z, c->changes++;
+    last_id = c->id, c->used = ++ctx_uses, c->dispatches++;
+    if (fresh && limited(major)) dynamic_res_size_ok = size_ready, ready_note(c);
     ffxDispatchDescUpscale dd = {};
     dd.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
     dd.commandList = (void *)d->cb;
@@ -689,27 +814,37 @@ extern "C" bool fsr_api_dispatch(const Fsr3Dispatch *d, int major) {
     const VkImageLayout G = VK_IMAGE_LAYOUT_GENERAL, R = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                         T = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     const VkImageSubresourceRange whole = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (own_colour.image) {
-        Fsr3Image c = {own_colour.image, VK_FORMAT_R16G16B16A16_SFLOAT, d->color.width, d->color.height};
+    if (c->colour.image && (c->colour_w != d->color.width || c->colour_h != d->color.height)) {  // (of the scene's size)
+        vk_wait_idle_for_contexts();
+        own_free(c->dev, &c->colour);
+        c->colour_w = d->color.width, c->colour_h = d->color.height;
+        if (!own_make(d, VK_FORMAT_R16G16B16A16_SFLOAT, c->colour_w, c->colour_h, &c->colour)) {
+            LOG("[fsr] FSR %s: no memory for its colour image\n", ver_name[major]);
+            failed[major] = true;
+            return false;
+        }
+    }
+    if (c->colour.image) {
+        Fsr3Image f = {c->colour.image, VK_FORMAT_R16G16B16A16_SFLOAT, d->color.width, d->color.height};
         VkImageBlit blit = {};
         blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        blit.srcOffsets[1] = blit.dstOffsets[1] = {(int32_t)c.width, (int32_t)c.height, 1};
-        layout(d->cb, c.image, VK_IMAGE_LAYOUT_UNDEFINED, T);
-        vkCmdBlitImage(d->cb, d->color.image, G, c.image, T, 1, &blit, VK_FILTER_NEAREST);
-        layout(d->cb, c.image, T, R);
-        dd.color = resource(&c, false);
+        blit.srcOffsets[1] = blit.dstOffsets[1] = {(int32_t)f.width, (int32_t)f.height, 1};
+        layout(d->cb, f.image, VK_IMAGE_LAYOUT_UNDEFINED, T);
+        vkCmdBlitImage(d->cb, d->color.image, G, f.image, T, 1, &blit, VK_FILTER_NEAREST);
+        layout(d->cb, f.image, T, R);
+        dd.color = resource(&f, false);
     } else {
         layout(d->cb, d->color.image, G, R);
     }
-    if (own_exposure.image) {
-        if (!exposure_filled) {
+    if (c->exposure.image) {
+        if (!c->exposure_filled) {
             const VkClearColorValue one = {{1.0f, 0.0f, 0.0f, 0.0f}};
-            layout(d->cb, own_exposure.image, VK_IMAGE_LAYOUT_UNDEFINED, T);
-            vkCmdClearColorImage(d->cb, own_exposure.image, T, &one, 1, &whole);
-            layout(d->cb, own_exposure.image, T, R);
-            exposure_filled = true;
+            layout(d->cb, c->exposure.image, VK_IMAGE_LAYOUT_UNDEFINED, T);
+            vkCmdClearColorImage(d->cb, c->exposure.image, T, &one, 1, &whole);
+            layout(d->cb, c->exposure.image, T, R);
+            c->exposure_filled = true;
         }
-        Fsr3Image x = {own_exposure.image, VK_FORMAT_R32_SFLOAT, 1, 1};
+        Fsr3Image x = {c->exposure.image, VK_FORMAT_R32_SFLOAT, 1, 1};
         dd.exposure = resource(&x, false);
     }
     layout(d->cb, d->depth.image, G, R);
@@ -728,28 +863,31 @@ extern "C" bool fsr_api_dispatch(const Fsr3Dispatch *d, int major) {
     dd.sharpness = d->sharpness;
     dd.frameTimeDelta = d->dt_ms;
     dd.preExposure = 1.0f;
-    dd.reset = d->reset || resized || !fits;  // (!fits: a new context, no history)
+    dd.reset = d->reset || fresh;
     dd.cameraNear = d->near_;
     dd.cameraFar = d->far_;
     dd.cameraFovAngleVertical = d->fov_y;
     dd.viewSpaceToMetersFactor = 1.0f;  // (BOTW's units are meters)
     if (major == 4 && !linear_colour()) dd.flags |= FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
 #ifndef _WIN32
-    if (ctx_hdr) dd.flags &= ~(uint32_t)FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
+    if (c->hdr) dd.flags &= ~(uint32_t)FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
 #endif
     if (debug_view()) dd.flags |= FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW;
-    note_inputs(d, major, now, before, !fits, dd.reset);
+    note_inputs(d, major, c, dd.reset);
     vk_gpuprof_mark(d->cb, major == 4 ? "AMD FSR 4 upscale" : "AMD FSR API upscale");  // (SAVAGEWIND_GPUPROF_AT)
     test_mark(d->cb, 0);
     fsr_passes_begin(d->cb, tm.frames > FSR4_TEST_SKIP);
-    ffxReturnCode_t e = dispatch(&ctx, &dd.header);
+    void (*const note)(void) = rt_crash_note;
+    crash_ctx = c, barriers = 0, rt_crash_note = crash_note;
+    ffxReturnCode_t e = dispatch(&c->ffx, &dd.header);
+    crash_ctx = nullptr, rt_crash_note = note;
     fsr_passes_end();
     test_mark(d->cb, 1);
 #ifdef _WIN32
     if (rl) for (VkImage im : in) layout(d->cb, im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
 #endif
 #ifndef _WIN32
-    if (!own_colour.image) layout(d->cb, d->color.image, R, G);
+    if (!c->colour.image) layout(d->cb, d->color.image, R, G);
     layout(d->cb, d->depth.image, R, G);
     layout(d->cb, d->motion.image, R, G);
     layout(d->cb, d->reactive.image, R, G);

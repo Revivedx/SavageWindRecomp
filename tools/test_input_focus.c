@@ -15,7 +15,7 @@ uint64_t quick_drop_action_filter_buttons(uint64_t b) { return b; }
 int bind_pad_family(int type, int vendor, int product, const char *name, bool first) { (void)type, (void)vendor, (void)product, (void)name, (void)first; return 0; }
 
 GameSites g_site;
-const char *g_game_version;  // (no game: bow_drawn is false)
+const char *g_game_version;  // (no game: the bow is idle)
 uint64_t g_heap_max;
 void sheikah_cursor_use(SDL_Window *w) { (void)w; }
 int game_opt_get(int id) { (void)id; return 0; }  // (the game's defaults: no jump swap)
@@ -410,6 +410,15 @@ int main(void) {
     steering_axes(-32767, 0, 0, true, -32767, 0);
     steering_axes(32767, 32767, 5000, true, 32767, 5000);
     steering_axes(32767, 32767, 0, false, 32767, 32767);
+
+    // the bow's state: a bow that broke stays at "shot", and doesn't count as drawn for ever (#1676)
+    const uint64_t s = 1000000000;
+    assert(bow_settled(BOW_IDLE, 10 * s) == BOW_IDLE && bow_settled(BOW_DRAW, 10 * s) == BOW_DRAW);
+    assert(bow_settled(BOW_DRAW, 60 * s) == BOW_DRAW);  // (held drawn for as long as the player likes)
+    assert(bow_settled(BOW_SHOT, 61 * s) == BOW_SHOT && bow_settled(BOW_SHOT, 62 * s) == BOW_SHOT);
+    assert(bow_settled(BOW_SHOT, 63 * s) == BOW_IDLE && bow_settled(BOW_SHOT, 90 * s) == BOW_IDLE);
+    assert(bow_settled(BOW_NOCK, 91 * s) == BOW_NOCK && bow_settled(BOW_SHOT, 92 * s) == BOW_SHOT);  // (the next bow)
+    assert(bow_settled(5, 93 * s) == BOW_IDLE);
 
     menu_stick_rebound();
     SDL_Quit();

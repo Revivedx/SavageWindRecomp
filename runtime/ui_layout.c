@@ -524,6 +524,9 @@ uint64_t ui_layout_begin(Cpu *c) {
     // row is HUD kept whole, at the bottom's middle.)
     bool horse_row = !kind && screen_is_named(screen, "MainHorse_00");
     if (horse_row) kind = UI_LAYOUT_HUD;
+    // (BoxCursorTV over the map: the corners of the box around a choice, such as a pin's Delete. Drawn after the map's
+    // frame, the ones low on the screen went to a taller window's bottom edge as parts of it, away from their box.)
+    if (!kind && framepace_map_ui() && screen_is_named(screen, "BoxCursorTV")) kind = UI_LAYOUT_DIALOGUE;
     if (!kind && screen && ui_whole_screen(slots, count, screen)) kind = UI_LAYOUT_DIALOGUE;
     if (!kind || !ui_range(screen, 0x103)) return 0;
     const uint8_t *state = (const uint8_t *)(uintptr_t)screen;

@@ -43,6 +43,7 @@
 //                                  all four stick-gated sites: fsub (+0x181c / +0x1824) and their fadd mirrors;
 //                                  default: scale all four by the frame ratio (experimental, confirmed in game)
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -448,6 +449,95 @@ uint32_t rt_day_cycle_step(uint32_t bits) {
     return step.u;
 }
 
+// An arrow's flight (tools/patches.py _arrow_falls, #425): straight and fast for its bow's distance, then, all at once, a
+// fall at a fraction of the speed. The game looks once per update whether the arrow is past that distance, and the fall
+// starts one update later. On the console an update is up to 7 m of flight: from a Royal Guard's Bow (30 m) the fall
+// starts at 40.6 m. At 60 fps it started at 37 m or less, at 120 at 33.5, so arrows dropped early and landed short. Here
+// the updates of the straight part count console frames, and only those that complete one look at the distance. It is the
+// one the arrow would have flown at 30 fps, in whole frames at one speed each (it slows down as it flies), so the fall
+// starts where it does there. An update of 1/30 s or longer keeps the game's own test.
+// The fall's speed grows once per update, before the arrow moves, so shorter updates also fell less: the first one adds
+// what makes the drop after n console frames the console's, n(n + 1)/2 x the gravity.
+// SAVAGEWIND_ARROW_FALL=0: the game's own.
+#define ARROW_RANGE 0x68   // -> float: the bow's distance (10 or less: the fall starts at once)
+#define ARROW_START 0x11c  // x, y, z: where it was shot
+#define ARROW_ACTOR 8
+#define ARROW_SPEED 0xb4  // metres per console frame
+#define ACTOR_POS 0x3a4  // x; y and z 0x10 apart (the matrix's last column)
+typedef struct {
+    uint64_t arrow;   // (0: free)
+    uint64_t seen;    // the game's frame of its last update
+    float start[3];
+    float pos[3], t;  // where it was at its last update, and the console frames flown
+    float step;       // that update's length, and the speed it gave: the arrow moved with them after the update
+    float speed;
+    float pos30[3];   // where it would be at 30 fps, at the last console frame completed
+    float fall_at;    // when the fall starts (< 0: not known yet)
+    int first;        // the fall's first update is to come
+} ArrowFlight;
+static ArrowFlight g_arrows[64];
+static pthread_mutex_t g_arrows_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// 1: the fall starts with the next update, 0: not yet, -1: the game's own test
+int rt_arrow_falls(uint64_t arrow) {
+    static int on = -1;
+    if (on < 0) on = env_int("SAVAGEWIND_ARROW_FALL", 1) != 0;
+    float r = g_frame_ratio;
+    if (!on || !(r > 0.01f) || r > 0.999f) return -1;
+    uint64_t actor = VF(uint64_t, arrow, ARROW_ACTOR);
+    float range = *(float *)(uintptr_t)VF(uint64_t, arrow, ARROW_RANGE), start[3], pos[3];
+    float speed = VF(float, arrow, ARROW_SPEED);
+    for (int i = 0; i < 3; i++)
+        start[i] = VF(float, arrow, ARROW_START + 4 * i), pos[i] = VF(float, actor, ACTOR_POS + 0x10 * i);
+    uint64_t now = framepace_game_frame();
+    pthread_mutex_lock(&g_arrows_lock);
+    ArrowFlight *f = NULL, *old = &g_arrows[0];
+    for (int i = 0; i < 64 && !f; i++) {
+        if (g_arrows[i].arrow == arrow) f = &g_arrows[i];
+        else if (g_arrows[i].seen < old->seen) old = &g_arrows[i];
+    }
+    bool looks = true;
+    if (!f || now - f->seen > 2 || memcmp(f->start, start, sizeof start)) {  // (a new flight)
+        if (!f) f = old;
+        *f = (ArrowFlight){.arrow = arrow, .fall_at = -1};
+        memcpy(f->start, start, sizeof start);
+        memcpy(f->pos30, pos, sizeof pos);
+    } else {
+        float t0 = f->t;
+        f->t += f->step;
+        looks = floorf(f->t + 0.01f) > floorf(t0 + 0.01f);
+        if (looks) {
+            // The speed of this console frame at 30 fps: the last update's, less what the arrow slows down in the rest of
+            // a frame (the shot's first update, before it moves, already does it, for its own length)
+            float x = pos[0] - f->pos[0], y = pos[1] - f->pos[1], z = pos[2] - f->pos[2];
+            float moved = sqrtf(x * x + y * y + z * z), v = moved / f->step;
+            v = fminf(v, f->speed - fmaxf(f->speed - speed, 0) / r * (1 - f->step));
+            float k = moved > 0 ? v / moved : 0;
+            f->pos30[0] += x * k, f->pos30[1] += y * k, f->pos30[2] += z * k;
+        }
+    }
+    f->seen = now, f->step = r, f->speed = speed;
+    memcpy(f->pos, pos, sizeof pos);
+    if (looks && f->fall_at < 0) {
+        float x = f->pos30[0] - start[0], y = f->pos30[1] - start[1], z = f->pos30[2] - start[2];
+        if (range <= 10 || sqrtf(x * x + y * y + z * z) >= range) f->fall_at = floorf(f->t + 0.01f) + 1;
+    }
+    int falls = f->fall_at >= 0 && f->t + 1.5f * r >= f->fall_at;
+    if (falls) f->first = 1;
+    pthread_mutex_unlock(&g_arrows_lock);
+    return falls;
+}
+
+// The fall's first update of an arrow whose fall rt_arrow_falls started
+static int arrow_first_fall(uint64_t arrow) {
+    int first = 0;
+    pthread_mutex_lock(&g_arrows_lock);
+    for (int i = 0; i < 64; i++)
+        if (g_arrows[i].arrow == arrow) first = g_arrows[i].first, g_arrows[i].first = 0;
+    pthread_mutex_unlock(&g_arrows_lock);
+    return first;
+}
+
 // An arrow's gravity in its fall, added once per update (tools/patches.py _arrow_gravity, #144): per console frame.
 // SAVAGEWIND_LOG_ARROW=1 logs each falling arrow's update (time, velocity before it).
 float rt_arrow_gravity(uint64_t arrow, float g) {
@@ -457,7 +547,8 @@ float rt_arrow_gravity(uint64_t arrow, float g) {
         LOG("[arrow] %.3f s %#llx ratio %.3f gravity %.2f velocity %.2f %.2f %.2f\n", plat_now_ns() / 1e9,
             (unsigned long long)arrow, g_frame_ratio, g, VF(float, arrow, 0x110), VF(float, arrow, 0x114),
             VF(float, arrow, 0x118));
-    return g * g_frame_ratio;
+    float r = g_frame_ratio;
+    return g * (r < 1 && arrow_first_fall(arrow) ? 0.5f * (1 + r) : r);
 }
 
 // The paraglider's stick-gated update subtracts its OverSpeedDec parameter from velocity +0x181c / +0x1824 once per
@@ -663,6 +754,19 @@ float rt_snd_fade_frame(float seconds) {
     static int on = -1;
     if (on < 0) on = env_int("SAVAGEWIND_SND_FADE", 1) != 0;
     return on && seconds > 0 && seconds < 1.0f / 30 ? 1.0f / 30 : seconds;
+}
+
+// The step of the particles that their vertex shader moves (tools/patches.py _fx_shader_step, #1891). To draw a drop as a
+// streak that shader works out its position now and one frame later, and divides the difference by the frame's length.
+// When the difference is under 0.001 units it takes the whole way since the drop's birth instead, still divided by one
+// frame: harmless with the console's frames, but in slow motion at 72 fps a frame is 0.02 of those, and the water that
+// drips off a wet Link was drawn as lines across the screen. The step only looks ahead (the time is another constant), so
+// it stays one console frame when the frame is shorter. Particles the CPU moves (kind 0) bring their real movement per
+// frame and keep the real length. SAVAGEWIND_FX_STEP=0: the game's own.
+float rt_fx_shader_step(float frames, unsigned kind) {
+    static int on = -1;
+    if (on < 0) on = env_int("SAVAGEWIND_FX_STEP", 1) != 0;
+    return on && kind == 1 && frames > 0 && frames < 1.0f ? 1.0f : frames;
 }
 
 static uint64_t game_frames;  // rt_vfr_update calls: the game's frames (framepace_game_frame)

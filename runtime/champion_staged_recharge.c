@@ -81,11 +81,9 @@ RT_ON_RESET(champion_staged_reset) {
     champ_clear_state();
 }
 
-static bool champ_player_readable(uint64_t player) {
-    if (player < GUEST_LO || player + 0x1e30 > GUEST_HI) return false;
-    uint64_t a = 0, e = 0;
-    return plat_committed_range(player, player + 0x1e30, &a, &e) && a == player && e >= player + 0x1e30;
-}
+// The actor comes from the game on this very tick, which Link's own code calls, so it is there: only the address is
+// checked. Asking Windows whether its memory is committed (plat_committed_range) took about 5 ms every frame (#1887).
+static bool champ_player_ok(uint64_t player) { return player >= GUEST_LO && player < GUEST_HI - 0x1e30; }
 
 #define CHAMP_NO_CD_LEFT 0.01f  // seconds of a recharge left with champion_no_cd
 #define CHAMP_WATER_TIMER 0x1e1c
@@ -125,7 +123,7 @@ void rt_champion_staged_tick(Cpu *c) {
     Cpu scratch = *c;
     scratch.sp = (scratch.sp - 0x200) & ~15ull;
     uint64_t player = sw_get_player_actor(&scratch);
-    if (!champ_player_readable(player)) {
+    if (!champ_player_ok(player)) {
         g_champ_last_player = 0;
         return;
     }

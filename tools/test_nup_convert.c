@@ -97,6 +97,7 @@ const GfcNpdm *gfc_npdm_known(const char *version) {
     return &v;
 }
 bool gfc_left_over(const char *name) { return !strcmp(name, ".DS_Store"); }
+bool gfc_unused(const char *version, const char *path) { (void)version; return strstr(path, "Dropped") != NULL; }
 
 // ---- what the program has elsewhere
 static bool remove_tree(const char *p) {
@@ -373,6 +374,13 @@ int main(int argc, char **argv) {
     remove(p); write_file(AT("romfs/.DS_Store"), "x", 1);
     CHECK(convert(root, file, 2, found) == NUP_OK, "a file the system leaves: %s", found);
     remove(file), remove(p), remove(AT(NUP_RECORD));
+    // Files the game doesn't read (#1847) stay out, with the folders that hold nothing else; beside a mod's, that one is said
+    mkdir(AT("romfs/Acd_1"), 0755), mkdir(AT("romfs/Acd_1/In"), 0755);
+    write_file(AT("romfs/Acd_1/In/Dropped.nacp"), "x", 1), write_file(AT("romfs/Dropped.txt"), "x", 1);
+    CHECK(convert(root, file, 2, found) == NUP_OK, "files the game doesn't read: %s", found);
+    remove(file), remove(AT(NUP_RECORD));
+    write_file(AT("romfs/Acd_1/Mod.pack"), "mod", 3); REFUSED(NUP_EXTRA, "romfs/Acd_1/Mod.pack");
+    remove_tree(AT("romfs/Acd_1")), remove(AT("romfs/Dropped.txt"));
     write_file(AT("romfs/a-b/x.bin"), "short", 5); REFUSED(NUP_DAMAGED, "romfs/a-b/x.bin");
     make(root, true);
     FILE *f = fopen(AT("romfs/Pack/Big.pack"), "r+b");

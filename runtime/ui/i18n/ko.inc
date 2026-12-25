@@ -1887,6 +1887,7 @@ T("Open Continue on the title screen or System / Load in the game to load an arc
 T("This checkpoint could not be read.", "이 저장 데이터를 읽을 수 없습니다.")
 T("Open Load in the same difficulty as the checkpoint.", "저장 데이터와 같은 난이도 모드에서 불러오기 메뉴를 여세요.")
 T("The checkpoint could not be loaded.", "저장 데이터를 불러올 수 없습니다.")
+T("%s: this mod's code is for another version of the game and was left out.", "%s: 이 모드의 코드는 다른 버전의 게임용이라 불러오지 않았습니다.")
 T("Load this checkpoint? Unsaved progress will be lost.", "이 저장 데이터를 불러올까요? 저장하지 않은 진행 상황은 사라집니다.")
 T("Load", "불러오기")
 T("Reset saved figure data", "저장된 피규어 데이터 초기화")

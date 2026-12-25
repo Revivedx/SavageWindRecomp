@@ -18,7 +18,13 @@
 // They go into the game's image as it is loaded, and the functions whose instructions they change are translated again
 // with them, once, into a library of their own (tools/gen.py patch). Those run in the place of the game's, found at
 // their entry the way a hook is; a hook on the same function comes first, and its trampoline runs the patched one.
+//
+// Mods for an earlier version of the game (runtime/codemods_old.h). The addresses in such a module are places of that
+// version's main module. The module is shown an empty one in main's place (old_main), at addresses of its own: what it
+// works out from there can't be taken for a place of this game, and the hooks it writes there are looked up in the list
+// and taken where that code is here. A place the list doesn't have leaves the whole module out, before the game runs.
 #include "codemods.h"
+#include "codemods_old.h"
 
 #include <dirent.h>
 #include <pthread.h>
@@ -32,21 +38,29 @@
 #include <sys/mman.h>
 #endif
 
+#include "game_sites.h"
 #include "gamebuild.h"
 #include "hle.h"
 #include "mods.h"
 #include "paths.h"
 #include "platform.h"
 #include "rt.h"
+#include "update_crypto.h"
 
 #define PAGE 0x1000ull
 
 typedef struct {
     char name[128], nso[1200];
     const GameLibModule *m;
+    const OldModule *old;  // made for an earlier version of the game (NULL: for this one)
+    bool refused;          // ... and it can't be brought to this one: none of its hooks run
 } CodeMod;
 static CodeMod mods[MAX_CODE_MODS];
 static int nmods;
+static uint64_t old_main, old_main_size;  // what those modules see in main's place (0: there are none)
+static char left_out[256];  // the mods to tell the player about (codemods_left_out)
+static atomic_bool any_left_out;
+static pthread_mutex_t left_out_lock = PTHREAD_MUTEX_INITIALIZER;
 
 bool codemods_get(int i, const char **name, const char **nso, const GameLibModule **module) {
     if (i < 0 || i >= nmods) return false;
@@ -114,9 +128,48 @@ static const char *cache_dir(void) {
     return dir;
 }
 
-static void add_module(const char *mod, const char *nso, uint64_t *base, uint64_t end, void (*idle)(void)) {
+static void tell_left_out(const char *mod) {
+    const char *name = mod;
+    while (*name >= '0' && *name <= '9') name++;  // (SWMM+ puts the mod's number before its name)
+    name = *name == ' ' ? name + 1 : mod;
+    pthread_mutex_lock(&left_out_lock);
+    size_t n = strlen(left_out);
+    snprintf(left_out + n, sizeof left_out - n, "%s%s", n ? ", " : "", name);
+    any_left_out = true;
+    pthread_mutex_unlock(&left_out_lock);
+}
+
+bool codemods_left_out(char *names, size_t size) {
+    if (!any_left_out || !names) return any_left_out;
+    pthread_mutex_lock(&left_out_lock);
+    snprintf(names, size, "%s", left_out);
+    left_out[0] = 0;
+    any_left_out = false;
+    pthread_mutex_unlock(&left_out_lock);
+    return true;
+}
+
+static const OldModule *old_module(const char *nso) {
+    uint8_t h[32];
+    char hex[65];
+    if (!uc_sha256_file(nso, h)) return NULL;
+    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", h[i]);
+    for (size_t i = 0; i < sizeof OLD_MODULES / sizeof OLD_MODULES[0]; i++)
+        if (!strcmp(OLD_MODULES[i].sha256, hex)) return &OLD_MODULES[i];
+    return NULL;
+}
+
+// version: the one of the game the module is said to be for (NULL: nothing says so)
+static void add_module(const char *mod, const char *nso, const char *version, uint64_t *base, uint64_t end, void (*idle)(void)) {
     uint64_t size = nso_size(nso), hash = file_hash(nso);
     if (!size || !hash) { LOG("[codemods] %s: %s isn't a module, left out\n", mod, nso); return; }
+    const OldModule *old = old_module(nso);
+    if (old ? strcmp(old->now, g_game_version) != 0 : version != NULL) {
+        LOG("[codemods] %s: left out, its code is made for version %s of the game and Savage Wind can't bring it to %s\n",
+            mod, old ? old->then : version, g_game_version);
+        tell_left_out(mod);
+        return;
+    }
     if (nmods == MAX_CODE_MODS || *base + size > end) { LOG("[codemods] %s: no room left, left out\n", mod); return; }
     char lib[1300], why[300] = "";
     const char *dir = cache_dir();
@@ -143,6 +196,9 @@ static void add_module(const char *mod, const char *nso, uint64_t *base, uint64_
     snprintf(m->name, sizeof m->name, "%s", mod);
     snprintf(m->nso, sizeof m->nso, "%s", nso);
     m->m = &t->modules[0];
+    m->old = old;
+    m->refused = false;
+    if (old) LOG("[codemods] %s: %s, made for version %s of the game\n", mod, old->name, old->then);
     LOG("[codemods] %s: %s at %llx-%llx, %llu functions\n", mod, strrchr(nso, '/') + 1, (unsigned long long)*base,
         (unsigned long long)(*base + size), (unsigned long long)*m->m->count);
     *base += size;
@@ -353,6 +409,7 @@ static void fn_hooks_reset(void);
 
 void codemods_load(const char *exefs, void (*idle)(void)) {
     nmods = 0;
+    left_out[0] = 0, any_left_out = false;
     patches_reset();
     snprintf(exefs_dir, sizeof exefs_dir, "%s", exefs);
     fn_hooks_reset();
@@ -378,11 +435,13 @@ void codemods_load(const char *exefs, void (*idle)(void)) {
             char list[1300];
             snprintf(list, sizeof list, "%s/%s/" CODE_PATCHES, root, names[i]);
             read_patches(names[i], list);
-            for (int k = 1; k < 10; k++) {  // (subsdk0 is the game's)
+            for (int k = 1; k < 20; k++) {  // (subsdk0 is the game's; the second time, the modules marked as 1.6.0's)
+                if (k == 10) continue;
+                const char *version = k > 10 ? "1.6.0" : NULL;
                 char nso[1300];
                 struct stat st;
-                snprintf(nso, sizeof nso, "%s/%s/subsdk%d", root, names[i], k);
-                if (strlen(nso) < sizeof mods[0].nso && stat(nso, &st) == 0) add_module(names[i], nso, &base, end, idle);
+                snprintf(nso, sizeof nso, "%s/%s/%s%ssubsdk%d", root, names[i], version ? version : "", version ? "/" : "", k % 10);
+                if (strlen(nso) < sizeof mods[0].nso && stat(nso, &st) == 0) add_module(names[i], nso, version, &base, end, idle);
             }
         }
     }
@@ -390,7 +449,7 @@ void codemods_load(const char *exefs, void (*idle)(void)) {
 }
 
 static uint64_t alloc_below(uint64_t top, uint64_t size) {  // zeroed pages anywhere below top (0: none)
-    for (uint64_t a = top - 0x1000000; a > 0x100000000ull; a -= a > 0x1000000000ull ? 0x400000000ull : 0x10000000ull) {
+    for (uint64_t a = top - ((size + 0xFFFFFF) & ~0xFFFFFFull); a > 0x100000000ull; a -= a > 0x1000000000ull ? 0x400000000ull : 0x10000000ull) {
 #ifdef _WIN32
         if (VirtualAlloc((void *)(uintptr_t)a, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) return a;
 #else
@@ -403,16 +462,32 @@ static uint64_t alloc_below(uint64_t top, uint64_t size) {  // zeroed pages anyw
 }
 
 uint64_t codemods_rtld(void) {
-    static uint64_t at;
+    static uint64_t at, at_size;
     if (!nmods) return 0;
-    if (!at) at = alloc_below(MAIN_BASE, 3 * PAGE);
+    uint64_t size = 3 * PAGE;
+    old_main = 0;
+    for (int i = 0; i < nmods; i++)
+        if (mods[i].old) old_main_size = g_modules[0].size, size = 3 * PAGE + old_main_size;
+    if (at && (size > 3 * PAGE || at_size < size)) {  // (what the last start's mods wrote in the empty main goes)
+#ifdef _WIN32
+        VirtualFree((void *)(uintptr_t)at, 0, MEM_RELEASE);
+#else
+        munmap((void *)(uintptr_t)at, at_size);
+#endif
+        at = 0;
+    }
+    if (!at) at = alloc_below(MAIN_BASE, size), at_size = size;
     if (!at) LOG("[codemods] no memory below the game's modules: mods may not find them\n");
+    if (at && size > 3 * PAGE) old_main = at + 3 * PAGE;
     return at;
 }
 
 // ------------------------------------------------------------------ hooks
 
-typedef struct { uint64_t addr, target, back; } Hook;  // back: where its trampoline jumps to, behind the jump
+typedef struct {
+    uint64_t addr, target, back;  // back: where its trampoline jumps to, behind the jump
+    uint32_t fix;                 // OLD_*
+} Hook;
 typedef struct { uint64_t pc, addr; } Tramp;
 #define MAX_HOOKS 4096
 static Hook hooks[MAX_HOOKS];
@@ -424,8 +499,9 @@ static Map maps[64];
 static int nmaps;
 static int nunsupported;
 // What the mods changed as they started that needs its function translated again (codemods_started): a hook in the middle
-// of one (size: the jump's, with what is before it), or an instruction (size 0)
-typedef struct { uint64_t a; uint32_t size, word; } Pending;
+// of one (size: the jump's, with what is before it), or an instruction (size 0). at: where the mod wrote it, which isn't
+// a for a mod that has old_main
+typedef struct { uint64_t a, at; uint32_t size, word; } Pending;
 static Pending pending[1024];
 static int npending;
 static uint64_t written[8192];  // the mods' own code that they wrote as they started (addresses)
@@ -443,7 +519,7 @@ static void fn_hooks_reset(void) {
 }
 RT_ON_RESET(codemods_reset) { fn_hooks_reset(); }  // (the maps' guest memory is gone)
 
-static const CodeMod *mod_at(uint64_t a) {
+static CodeMod *mod_at(uint64_t a) {
     for (int i = 0; i < nmods; i++)
         if (a >= mods[i].m->base && a < mods[i].m->base + mods[i].m->size) return &mods[i];
     return NULL;
@@ -474,44 +550,112 @@ static int jump_at(uint64_t a, uint64_t *target) {
     return 0;
 }
 
-static bool later(uint64_t a, uint32_t size) {
+static bool in_old_main(uint64_t a) { return old_main && a >= old_main && a < old_main + old_main_size; }
+
+bool codemods_old_main(uint64_t pc, uint64_t *base, uint64_t *size) {
+    const CodeMod *m = old_main ? mod_at(pc) : NULL;
+    if (!m || !m->old) return false;
+    *base = old_main, *size = old_main_size;
+    return true;
+}
+
+static bool in_stubs(uint64_t a) { return a >= HLE_BASE && a < HLE_BASE + HLE_SIZE; }
+
+// A mod for an earlier version runs whole or not at all
+static void refuse(CodeMod *m, uint64_t a, const char *what) {
+    if (m->refused) return;
+    m->refused = true;
+    for (int i = 0; i < nhooks; i++)
+        if (in_stubs(hooks[i].addr) && mod_at(hooks[i].target) == m) loader_rebind_plt(hooks[i].target, hooks[i].addr);
+    LOG("[codemods] %s: left out, its change at %llx of version %s's main can't be brought to this one: %s\n", m->name,
+        (unsigned long long)(a - old_main), m->old->then, what);
+    uint64_t target;
+    for (int i = 0; i < npending; i++)  // (nothing of the game's is translated again for it)
+        if (pending[i].size && jump_at(pending[i].at + (word(pending[i].at) == NOP ? 4 : 0), &target) && mod_at(target) == m)
+            pending[i] = (Pending){0};
+    tell_left_out(m->name);
+}
+
+static bool later(uint64_t a, uint64_t at, uint32_t size) {
     if (started || npending == (int)(sizeof pending / sizeof pending[0])) return false;
-    pending[npending++] = (Pending){a, size, word(a)};
+    pending[npending++] = (Pending){a, at, size, word(at)};
     return true;
 }
 
 static void unsupported(uint64_t a, const char *what) {
+    if (in_old_main(a)) {
+        for (int i = 0; i < nmods; i++)  // (which of them wrote it isn't known for a change that isn't a jump)
+            if (mods[i].old) refuse(&mods[i], a, what);
+        return;
+    }
     if (nunsupported++ < 20) LOG("[codemods] change to the game's code at %llx not applied: %s\n", (unsigned long long)a, what);
+}
+
+// The place of this game that a mod for an earlier version hooks at a (NULL: the list doesn't have it)
+static const OldPlace *old_place(uint64_t a, uint64_t target) {
+    const CodeMod *m = mod_at(target);
+    for (int i = 0; m && m->old && i < (int)(sizeof m->old->places / sizeof m->old->places[0]) && m->old->places[i].now; i++)
+        if (old_main + m->old->places[i].then == a) return &m->old->places[i];
+    return NULL;
+}
+
+static bool add_hook(uint64_t fn, uint64_t target, uint64_t back, uint32_t fix) {
+    int i = 0, n = nhooks;
+    while (i < n && hooks[i].addr != fn) i++;
+    if (i == MAX_HOOKS) return false;
+    hooks[i].target = target, hooks[i].back = back, hooks[i].fix = fix;
+    hooks[i].addr = fn;
+    if (i == n) nhooks = n + 1;
+    const CodeMod *m = mod_at(target);
+    LOG("[codemods] %s hooks %llx with %llx\n", m ? m->name : "?", (unsigned long long)fn, (unsigned long long)target);
+    return true;
+}
+
+// A mod for an earlier version hooked one of the sdk's functions that the runtime does itself (the controllers'
+// state): no game code runs at its address, so the game's calls to it go to the mod
+static uint64_t stub_changed(uint64_t a) {
+    uint64_t target, from = a;
+    int size = jump_at(a, &target);
+    const CodeMod *m = size ? mod_at(target) : NULL;
+    if (!m || !m->old || m->refused || !hle_function(a)) return a + 4;
+    for (int i = 0, n = nhooks; i < n; i++)
+        if (hooks[i].addr == a) from = hooks[i].target;  // (hooked before)
+    if (!add_hook(a, target, a + size, 0)) unsupported(a, "too many hooks");
+    else loader_rebind_plt(from, target);
+    return a + size;
 }
 
 // The game's code changed at a. Returns the end of what was read there.
 static uint64_t code_changed(uint64_t a) {
-    uint64_t fn = a, target = 0;
-    if (!dispatch_lookup(fn) && word(a - 4) == NOP) fn = a - 4;  // (a jump aligned with a nop the function had already)
-    uint64_t at = word(fn) == NOP ? fn + 4 : fn;
+    bool old = in_old_main(a);
+    uint64_t wrote = a, target = 0;
+    if (!old && !dispatch_lookup(a) && word(a - 4) == NOP) wrote = a - 4;  // (a jump aligned with a nop the function had already)
+    uint64_t at = word(wrote) == NOP ? wrote + 4 : wrote;
     int size = jump_at(at, &target);
     if (!size) {
-        if (!later(a, 0)) unsupported(a, "changed instructions");
+        if (old || !later(a, a, 0)) unsupported(a, "changed instructions");
         return a + 4;
     }
+    uint64_t fn = wrote;
+    const OldPlace *place = NULL;
+    if (old) {
+        const CodeMod *m = mod_at(target);
+        if (m && m->refused) return at + size;
+        place = old_place(wrote, target);
+        if (!place) { unsupported(a, "it isn't in the list"); return at + size; }
+        fn = MAIN_BASE + place->now;
+    }
     if (!dispatch_lookup(fn)) {
-        if (!later(fn, (uint32_t)(at + size - fn))) unsupported(a, "a hook in the middle of a function");
+        if (!later(fn, wrote, (uint32_t)(at + size - wrote))) unsupported(a, "a hook in the middle of a function");
         return at + size;
     }
     if (!dispatch_lookup(target)) {
-        if (!later(fn, (uint32_t)(at + size - fn))) unsupported(a, "a hook to code made while running");
+        if (!later(fn, wrote, (uint32_t)(at + size - wrote))) unsupported(a, "a hook to code made while running");
         return at + size;
     }
-    int i = 0, n = nhooks;
-    while (i < n && hooks[i].addr != fn) i++;
-    if (i == MAX_HOOKS) { unsupported(a, "too many hooks"); return at + size; }
-    hooks[i].target = target, hooks[i].back = at + size;
-    hooks[i].addr = fn;
-    if (i == n) nhooks = n + 1;
+    if (!add_hook(fn, target, at + size, place ? place->fix : 0)) { unsupported(a, "too many hooks"); return at + size; }
     g_fnhook[(fn >> 2) & (FNHOOK_SIZE - 1)] = 1;
     g_fnprof |= FNPROF_HOOKS;
-    const CodeMod *m = mod_at(target);
-    LOG("[codemods] %s hooks %llx with %llx\n", m ? m->name : "?", (unsigned long long)fn, (unsigned long long)target);
     return at + size;
 }
 
@@ -528,7 +672,8 @@ static void carry_over(Map *m) {
                 continue;
             }
             m->seen[i] = now[i];
-            if (a >= read_to && game_text(a)) read_to = code_changed(a);
+            if (a >= read_to && (game_text(a) || in_old_main(a))) read_to = code_changed(a);
+            else if (a >= read_to && in_stubs(a)) read_to = stub_changed(a);
         }
 }
 
@@ -576,7 +721,7 @@ static bool was_written(uint64_t a) {
 // Code a mod wrote for a hook to jump to, from a up to the jump it ends with: changes to the mod's own module
 static void add_stub(Patched *late, uint64_t a) {
     const CodeMod *m = mod_at(a);
-    if (!m || !was_written(a)) return;
+    if (!m || m->refused || !was_written(a)) return;
     Patched *p = &late[m - mods];
     if (!p->lib) {
         *p = patched_new(m->m);
@@ -616,7 +761,7 @@ void codemods_started(void) {
     uint64_t target;
     for (int i = 0; i < nhooks; i++) add_stub(late, hooks[i].target);
     for (int i = 0; i < n; i++)
-        if (pending[i].size && jump_at(pending[i].a + (word(pending[i].a) == NOP ? 4 : 0), &target)) add_stub(late, target);
+        if (pending[i].size && jump_at(pending[i].at + (word(pending[i].at) == NOP ? 4 : 0), &target)) add_stub(late, target);
     for (int i = 0; i < MAX_CODE_MODS; i++)
         if (late[i].n) patched[npatched] = late[i], build_late();
     if (!n && npatched == before) return;
@@ -633,7 +778,7 @@ void codemods_started(void) {
             if (!q->size)
                 for (int b = 0; b < 4; b++) change_byte(&p, (uint32_t)(q->a - m->base) + (uint32_t)b, (uint8_t)(q->word >> (8 * b)), "a mod");
             else  // (and behind the jump, where a mod may go back to)
-                for (int b = 0; b < 2; b++)
+                for (int b = 0; b < (q->a == q->at ? 2 : 1); b++)
                     if (!is_entry(m, q->a + (b ? q->size : 0))) p.splits[p.nsplits++] = q->a + (b ? q->size : 0);
         }
         if (!any) { free(p.splits); continue; }
@@ -646,18 +791,32 @@ void codemods_started(void) {
     dispatch_init();  // (one thread runs so far)
     pthread_mutex_lock(&lock);
     for (int i = 0; i < n; i++)
-        if (pending[i].size) code_changed(pending[i].a);
+        if (pending[i].size) code_changed(pending[i].at);
     pthread_mutex_unlock(&lock);
 }
 
 static __thread uint64_t unhooked;  // the function this thread is about to enter as it was
+
+static void swap_v0_v1(Cpu *c) {
+    __uint128_t v = c->v[0];
+    c->v[0] = c->v[1], c->v[1] = v;
+}
+
+static uint32_t fix_of(uint64_t addr) {
+    for (int i = 0, n = nhooks; i < n; i++)
+        if (hooks[i].addr == addr) return hooks[i].fix;
+    return 0;
+}
 
 int codemods_enter(Cpu *c, uint64_t addr) {
     bool as_it_was = unhooked == addr;
     if (as_it_was) unhooked = 0;
     for (int i = 0, n = nhooks; i < n && !as_it_was; i++)
         if (hooks[i].addr == addr) {
+            const CodeMod *m = old_main ? mod_at(hooks[i].target) : NULL;
+            if (m && m->refused) break;
             c->pc = hooks[i].target;
+            if (hooks[i].fix & OLD_SWAP_V0_V1) swap_v0_v1(c);
             RT_DISPATCH(c);
             return 1;
         }
@@ -672,7 +831,14 @@ static void run_trampoline(Cpu *c) {
     for (int i = 0, n = ntramps; i < n; i++)
         if (tramps[i].pc == pc) {
             unhooked = tramps[i].addr;
+            if (in_stubs(unhooked)) {
+                HostFn host = hle_function(unhooked);
+                unhooked = 0;
+                host(c);
+                return;
+            }
             GuestFn f = dispatch_lookup(unhooked);
+            if (old_main && (fix_of(unhooked) & OLD_SWAP_V0_V1)) swap_v0_v1(c);
             __attribute__((musttail)) return f(c);
         }
     FATAL("no trampoline at %llx\n", (unsigned long long)pc);

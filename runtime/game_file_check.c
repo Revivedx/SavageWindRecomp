@@ -21,8 +21,11 @@
 static const unsigned char k_table_190[] = {
 #include "game_files_1.9.0.inc"
 };
-static const struct { const char *version; const unsigned char *data; size_t size; } k_tables[] = {
-    {"1.9.0", k_table_190, sizeof k_table_190},
+static const unsigned char k_names_190[] = {
+#include "game_names_1.9.0.inc"
+};
+static const struct { const char *version; const unsigned char *data; size_t size; const unsigned char *names; size_t names_size; } k_tables[] = {
+    {"1.9.0", k_table_190, sizeof k_table_190, k_names_190, sizeof k_names_190},
 };
 
 enum { SEC_EXEFS, SEC_ROMFS, SEC_AOC, SECTIONS };
@@ -119,6 +122,35 @@ typedef struct {
     File *f;
     size_t n, cap;
 } Files;
+
+// (the names inside the packs: "SWGN", u32 format, char version[16], u32 count, then their CRC-32s, sorted)
+static const unsigned char *pack_names(const char *version, unsigned *n) {
+    for (size_t t = 0; t < sizeof k_tables / sizeof *k_tables; t++) {
+        const unsigned char *d = k_tables[t].names;
+        if (strcmp(k_tables[t].version, version) || k_tables[t].names_size < 28 || memcmp(d, "SWGN", 4) || le32(d + 4) != 1) continue;
+        *n = le32(d + 24);
+        return k_tables[t].names_size == 28 + (size_t)*n * 4 ? d + 28 : NULL;
+    }
+    return NULL;
+}
+
+bool gfc_unused(const char *version, const char *path) {
+    Section sec[SECTIONS];
+    unsigned n;
+    const unsigned char *names = pack_names(version, &n);
+    if (!names || !table(version, sec)) return false;
+    uint64_t hash = gfc_path_hash(path);
+    if (find(&sec[SEC_ROMFS], hash) >= 0 || find(&sec[SEC_AOC], hash) >= 0) return false;
+    uint32_t crc = (uint32_t)crc32(0, (const unsigned char *)path, (uInt)strlen(path));
+    for (unsigned lo = 0, hi = n; lo < hi;) {
+        unsigned mid = lo + (hi - lo) / 2;
+        uint32_t at = le32(names + (size_t)mid * 4);
+        if (at == crc) return false;
+        if (at < crc) lo = mid + 1;
+        else hi = mid;
+    }
+    return true;
+}
 
 // Files a folder of the system's own puts in any folder, not the player's: never a reason to stop
 bool gfc_left_over(const char *name) {
@@ -219,6 +251,11 @@ static GfcResult report(const Files *files, size_t skip, char *path, size_t cap,
     return r;
 }
 
+// The files the game doesn't read, in the log; what: what is done about them
+static void log_unused(const char *rel, unsigned *n, const char *what) {
+    if ((*n)++ < 200) fprintf(stderr, "[launcher] game files: romfs/%s isn't the game's, and the game doesn't read it: %s\n", rel, what);
+}
+
 GfcResult gfc_check_sizes(const char *romfs, const char *version, char *path, size_t cap, GfcEach each, void *ctx) {
     Section sec[SECTIONS];
     if (path && cap) *path = 0;
@@ -226,13 +263,17 @@ GfcResult gfc_check_sizes(const char *romfs, const char *version, char *path, si
     Files files = {0};
     walk(romfs, ".", SEC_ROMFS, &files);
     if (files.n) qsort(files.f, files.n, sizeof *files.f, by_rel);
-    unsigned known = 0;
+    unsigned known = 0, unused = 0;
     for (size_t i = 0; i < files.n; i++) {
         File *f = &files.f[i];
         f->entry = find(&sec[SEC_ROMFS], gfc_path_hash(f->rel + 2));
-        if (f->entry < 0) f->result = exefs_file(f->rel + 2) ? GFC_OK : GFC_EXTRA;
-        else if (known++, f->size != entry(&sec[SEC_ROMFS], (unsigned)f->entry).size) f->result = GFC_DAMAGED;
+        if (f->entry < 0) {
+            if (exefs_file(f->rel + 2)) continue;
+            if (gfc_unused(version, f->rel + 2)) log_unused(f->rel + 2, &unused, "left out");
+            else f->result = GFC_EXTRA;
+        } else if (known++, f->size != entry(&sec[SEC_ROMFS], (unsigned)f->entry).size) f->result = GFC_DAMAGED;
     }
+    if (unused) fprintf(stderr, "[launcher] game files: %u in romfs/ that the game doesn't read, left out\n", unused);
     GfcResult r = report(&files, 2, path, cap, each, ctx);
     if (r == GFC_OK && known < sec[SEC_ROMFS].n) {
         r = GFC_MISSING;
@@ -256,11 +297,15 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
     unsigned char *seen[SECTIONS];
     for (int s = 0; s < SECTIONS; s++) seen[s] = calloc(sec[s].n + 1, 1);
     Job job = {root, &files, sec, 0, 0, 0, progress, {0}, false};
+    unsigned unused = 0;  // (in Savage Wind's own copy, or the player's folder used as it is: nothing is deleted there)
     for (size_t i = 0; i < files.n; i++) {
         File *f = &files.f[i];
         f->entry = find(&sec[f->sec], gfc_path_hash(f->rel + strlen(SEC_DIR[f->sec]) + 1));
         if (f->entry >= 0) seen[f->sec][f->entry] = 1, job.total += f->size;
-        else if (f->sec == SEC_ROMFS && !exefs_file(f->rel + strlen("romfs/"))) f->result = GFC_EXTRA;  // (exefs and aoc1: other files there are left alone)
+        else if (f->sec == SEC_ROMFS && !exefs_file(f->rel + strlen("romfs/"))) {  // (exefs and aoc1: other files there are left alone)
+            if (gfc_unused(version, f->rel + strlen("romfs/"))) log_unused(f->rel + strlen("romfs/"), &unused, "going on");
+            else f->result = GFC_EXTRA;
+        }
     }
     pthread_t th[4];
     int started = 0;
@@ -268,7 +313,7 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
         if (pthread_create(&th[started], NULL, worker, &job)) break;
     if (!started) worker(&job);
     for (int t = 0; t < started; t++) pthread_join(th[t], NULL);
-    bool others = false;  // (a file that isn't the game's own, and needn't be)
+    bool others = unused;  // (a file that isn't the game's own, and needn't be)
     const GfcNpdm *known = gfc_npdm_known(version);
     long rtld = find(&sec[SEC_EXEFS], gfc_path_hash(GFC_RTLD));
     if (rtld >= 0 && !seen[SEC_EXEFS][rtld]) {

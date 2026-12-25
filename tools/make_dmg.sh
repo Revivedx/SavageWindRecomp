@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 APP="build/Savage Wind.app"
 [ -d "$APP" ] || { echo "no $APP - run make app first" >&2; exit 1; }
 VERSION=$(sed -n 's/^#define SAVAGEWIND_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)  # (the release tag)
+VERSION=$VERSION${NIGHTLY:+-nightly.$NIGHTLY}  # (as VERSION in the Makefile)
 OUT="build/dist/Savage Wind-$VERSION-macOS.dmg"
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT

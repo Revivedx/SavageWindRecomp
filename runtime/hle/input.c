@@ -117,8 +117,9 @@ static _Atomic bool host_test;  // (then a real controller is left out: the play
 // (#1839). A click bound to a prompt on screen is held here as that button, until its release; the others are dropped.
 static _Atomic uint64_t quick_clicks[2];  // (what the left and the right button hold)
 static uint64_t quick_click_buttons(void) { return atomic_load(&quick_clicks[0]) | atomic_load(&quick_clicks[1]); }
+extern bool pc_cursor_quick_menu(void);
 static uint64_t quick_click_prompt(int button) {
-    extern bool pc_cursor_quick_menu(void), quick_inventory_sort_hint(void);
+    extern bool quick_inventory_sort_hint(void);
     extern int quick_drop_hint_state(void);
     if (!pc_cursor_quick_menu() || (g_settings.disable_keyboard && !host_test)) return 0;
     int drop = quick_drop_hint_state(), host = BIND_MOUSE + button;
@@ -665,24 +666,40 @@ uint32_t rt_cam_pitch_scale(uint32_t lat, uint32_t lng) {
     return cam_mouse && cam_native_on() ? lng : lat;
 }
 
-// Link's bow is drawn: in 1.9.0 the bow's state machine is at the player + 0x1f8c (0 idle, 1 nocking, 2 drawing or
-// held drawn, 3 shot, 4 nocking again); guest memory read as it is, checked to lie in the heap
-static bool bow_drawn(void) {
-    if (!g_site.player_info || !g_game_version || strcmp(g_game_version, "1.9.0")) return false;
-    uint64_t pinfo = *(const volatile uint64_t *)(uintptr_t)g_site.player_info;
-    if (pinfo < HEAP_BASE || pinfo + 0x68 > HEAP_BASE + HEAP_MAX) return false;
-    uint64_t player = *(const volatile uint64_t *)(uintptr_t)(pinfo + 0x60);
-    if (player < HEAP_BASE || player + 0x1f90 > HEAP_BASE + HEAP_MAX) return false;
-    uint32_t state = *(const volatile uint32_t *)(uintptr_t)(player + 0x1f8c);
-    return state >= 1 && state <= 4;
+// Link's bow: in 1.9.0 its state machine is at the player + 0x1f8c. The game runs it only while Link aims a bow: one that
+// breaks does so as it shoots, and leaves the state at 3 until the next bow is drawn (#1676). bow_settled: a shot older
+// than a second and a half is that, idle.
+enum { BOW_IDLE, BOW_NOCK, BOW_DRAW /* or held drawn */, BOW_SHOT, BOW_NOCK_AGAIN };
+static uint32_t bow_settled(uint32_t state, uint64_t now) {
+    static _Atomic uint64_t shot_ns;  // when the state was first seen at BOW_SHOT (0: it isn't)
+    if (state != BOW_SHOT) {
+        shot_ns = 0;
+        return state <= BOW_NOCK_AGAIN ? state : BOW_IDLE;
+    }
+    uint64_t since = shot_ns;
+    if (!since) shot_ns = since = now;
+    return now > since && now - since > 1500000000ull ? BOW_IDLE : BOW_SHOT;
 }
 
-// The trigger that holds the string (vibration.h TENSION_*): the one ZR is on, while the bow is drawn
+// (guest memory read as it is, checked to lie in the heap)
+static uint32_t bow_state(void) {
+    if (!g_site.player_info || !g_game_version || strcmp(g_game_version, "1.9.0")) return BOW_IDLE;
+    uint64_t pinfo = *(const volatile uint64_t *)(uintptr_t)g_site.player_info;
+    if (pinfo < HEAP_BASE || pinfo + 0x68 > HEAP_BASE + HEAP_MAX) return BOW_IDLE;
+    uint64_t player = *(const volatile uint64_t *)(uintptr_t)(pinfo + 0x60);
+    if (player < HEAP_BASE || player + 0x1f90 > HEAP_BASE + HEAP_MAX) return BOW_IDLE;
+    return bow_settled(*(const volatile uint32_t *)(uintptr_t)(player + 0x1f8c), plat_now_ns());
+}
+
+// The trigger that holds the string (vibration.h TENSION_*): the one ZR is on, while the bow is drawn. Not once the
+// arrow is off: nothing holds the string then
 static int bow_tension(void) {
     if (!g_settings.adaptive_triggers || !pad) return TENSION_NONE;
     int host = g_bind_pad[BIND_ZR];
     int t = host == PADB_RTRIGGER ? TENSION_RIGHT : host == PADB_LTRIGGER ? TENSION_LEFT : TENSION_NONE;
-    return t && bow_drawn() ? t : TENSION_NONE;
+    if (!t) return TENSION_NONE;
+    uint32_t bow = bow_state();
+    return bow != BOW_IDLE && bow != BOW_SHOT ? t : TENSION_NONE;
 }
 
 // Magnesis holds an object: in 1.9.0 the Magnesis manager (its pointer at 0x7001e15f18 in main's data) keeps the held
@@ -699,7 +716,7 @@ static bool magnesis_holding(void) {
 // Gameplay > Dynamic HUD shows the HUD then, the aiming reticle being HUD (runtime/nvn/vulkan/exec.c hud_scale_now).
 bool input_aiming(void) {
     uint64_t t = aim_camera_ns;
-    return bow_drawn() || (t && plat_now_ns() - t < 250000000ull);
+    return bow_state() != BOW_IDLE || (t && plat_now_ns() - t < 250000000ull);
 }
 
 // A left-button drag in the inventory's Rotate mode, with the PC pointer on (runtime/pc_cursor.c): the drag turns Link
@@ -796,9 +813,13 @@ void input_mouse_update(SDL_Window *w) {
         if (hide) SDL_HideCursor();
         else SDL_ShowCursor();
     }
+    // The quick menus read the mouse's movement too (runtime/pc_cursor.c quick_motion), which would end at the screen's edge
+    static bool relative;
+    bool rel = want || (w && win_focused && pc_cursor_quick_menu() && !menu_input_captured() && !menu_cursor_free() &&
+                        !getenv("SAVAGEWIND_INPUT") && !getenv("SAVAGEWIND_HOST_INPUT"));
+    if (rel != relative) relative = rel, SDL_SetWindowRelativeMouseMode(w, rel);
     if (want == cur) return;
     cur = want;
-    SDL_SetWindowRelativeMouseMode(w, want);
     mouse_held = want;
     if (!want) {
         memset(mouse_down, 0, sizeof mouse_down);
@@ -1734,7 +1755,8 @@ static void fill_state(Cpu *c) {
     if (!menu && framepace_menu_ui() && !framepace_map_ui()) {
         int32_t sub_k = (game_key_slot(BIND_MENU_SUBTAB_NEXT) - game_key_slot(BIND_MENU_SUBTAB_PREV)) * 32767;
         int32_t sub_p = ((held_pad(BIND_MENU_SUBTAB_NEXT) ? 1 : 0) - (held_pad(BIND_MENU_SUBTAB_PREV) ? 1 : 0)) * 32767;
-        if (sub_k || sub_p) rx = clamp_axis(rx + sub_k + sub_p);
+        int32_t sub_w = pc_cursor_page_stick() * 32767;
+        if (sub_k || sub_p || sub_w) rx = clamp_axis(rx + sub_k + sub_p + sub_w);
     }
     // d-pad / arrow keys walk (setting) while the stick is at rest. "At rest" has a dead zone: a controller's stick
     // never reads exactly 0 (a DualSense rests at a few hundred), which used to turn the d-pad off altogether.

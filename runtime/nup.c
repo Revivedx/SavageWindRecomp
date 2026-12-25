@@ -307,10 +307,11 @@ typedef struct {
     const char *version, *dir;  // the game's version; the folder to write to ("romfs")
     int section;                // game_file_check.h's
     uint8_t *have;              // the section's files found so far (1: in this layer, 2: in one before)
-    bool strict;                // files the game doesn't have are an error (a mod), not skipped
+    bool strict;                // files the game doesn't have and could read are an error (a mod), not skipped
     NupResult r;
     char *found;
     size_t cap;
+    unsigned unused;            // files left out, for the log
 } Layer;
 
 static bool junk(const char *path) {
@@ -325,6 +326,10 @@ static bool layer_file(void *ctx, const char *path, uint32_t file) {
     Extent e;
     if (!gfc_entry(l->version, l->section, path, &at, &size)) {
         if (!l->strict || junk(path)) return true;
+        if (gfc_unused(l->version, path)) {  // (strict: romfs/)
+            if (l->unused++ < 200) fprintf(stderr, "[launcher] NUP: %s/%s isn't the game's, and the game doesn't read it: left out\n", l->dir, path);
+            return true;
+        }
         l->r = NUP_EXTRA;
     } else if (l->have[at] == 2) return true;  // (the update's own comes first)
     else if (l->have[at]) l->r = NUP_MALFORMED;  // (twice in one folder)
@@ -353,7 +358,7 @@ static NupResult add_section(Nup *n, const char *version, int section, const cha
     NupResult r = NUP_OK;
     for (int i = 0; i < layers && r == NUP_OK; i++) {
         // (only the game's own romfs, updated: what the base game had and the update dropped isn't an extra file)
-        Layer l = {n, c[i], version, dir, section, have, section == 1 && i == 0, NUP_OK, found, cap};
+        Layer l = {n, c[i], version, dir, section, have, section == 1 && i == 0, NUP_OK, found, cap, 0};
         if (!walk(c[i], root[i], layer_file, &l)) r = l.r != NUP_OK ? l.r : NUP_MALFORMED;
         for (unsigned k = 0; k < counts[section]; k++) if (have[k]) have[k] = 2;
     }

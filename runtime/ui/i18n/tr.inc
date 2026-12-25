@@ -1861,6 +1861,7 @@ T("How often regular rain falls in regions where it can rain. Thunderstorms have
 T("How often thunderstorms occur in regions where they can happen. Fixed and scripted weather always take precedence.", "Fırtına görülebilen bölgelerde fırtınaların ne sıklıkla oluşacağını belirler. Sabit veya oyun tarafından belirlenen hava durumu her zaman önceliklidir.")
 T("Controls how often regular rain is a light shower or a heavy downpour. Does not affect thunderstorms.", "Normal yağmurun ne sıklıkla hafif veya şiddetli yağacağını belirler. Fırtınaları etkilemez.")
 T("The checkpoint could not be loaded.", "Arşiv kaydı yüklenemedi.")
+T("%s: this mod's code is for another version of the game and was left out.", "%s: bu modun kodu oyunun başka bir sürümü için olduğundan yüklenmedi.")
 T("Save History", "Kayıt Geçmişi")
 T("Save restored. Start the game and select it from the Load screen.", "Kayıt geri yüklendi. Oyunu başlatın ve Yükle ekranından bu kaydı seçin.")
 T("Retain manual saves", "Elle kaydedilen oyunları sakla")

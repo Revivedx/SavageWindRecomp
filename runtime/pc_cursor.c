@@ -67,6 +67,29 @@ static _Atomic uint64_t pointer_mouse_events;
 static uint64_t options_keyboard_mouse_events;
 static bool options_page_pending;
 static _Atomic bool quick_wheel_only;
+// The quick menus with the mouse (#1564): a clear move to the side chooses the next item, as the right stick does with the
+// pointer off. A wheel notch comes first: what the mouse moves with it, just after it, while the menu opens or up and down
+// changes nothing (#344).
+#define QUICK_STEP 300.f  // mouse counts for an item at sensitivity 1
+#define QUICK_REST_NS 300000000ull
+#define QUICK_REPEAT_NS 100000000ull  // at most an item each: a fast flick doesn't run through the list
+static _Atomic int64_t quick_dx,quick_dy;  // 1/1000 count, since the last item (window thread adds, game thread takes)
+static _Atomic uint64_t quick_moved_at,quick_rest_until;
+static void quick_rest(uint64_t ns){quick_dx=quick_dy=0;quick_rest_until=plat_now_ns()+ns;}
+static void quick_motion(float dx,float dy) {
+    uint64_t now=plat_now_ns();
+    if(now<quick_rest_until)return;
+    if(now-quick_moved_at>QUICK_REST_NS)quick_dx=quick_dy=0;  // (small moves with a pause between them don't add up)
+    quick_moved_at=now;quick_dx+=llround(dx*1000);quick_dy+=llround(dy*1000);
+}
+static int quick_step(void) {  // 1: an item to the right, -1: to the left
+    double step=1000.*QUICK_STEP/(g_settings.mouse_sens>.05f?g_settings.mouse_sens:.05f);
+    int64_t dx=quick_dx,dy=quick_dy;
+    if(llabs(dy)>=step&&llabs(dy)>llabs(dx)){quick_dx=quick_dy=0;return 0;}
+    if(llabs(dx)<step)return 0;
+    quick_rest(QUICK_REPEAT_NS);  // (from zero, so that the way back is not longer)
+    return dx>0?1:-1;
+}
 static _Atomic uint64_t confirm_until, hover_until, hover_rect[2], motion_at;
 static _Atomic uint64_t guide_until;  // a clicked button prompt holds its button until then (pause_guides)
 static _Atomic unsigned guide_bit;
@@ -204,6 +227,7 @@ void pc_cursor_frame(void) {
     bool ui = game_over_screen || dlc_screen || item_message_active || (g_site.pause_state &&
         (dialogue || shop_screen || framepace_menu_ui() || framepace_title_ui() || *(uint32_t *)(uintptr_t)g_site.pause_state == 4));
     active = enabled() && ui;
+    if(quick&&!quick_wheel_only)quick_rest(QUICK_REST_NS/2);
     quick_wheel_only=enabled()&&quick;
     if(quick_wheel_only){hover_leave();hover_until=0;click_pending=false;held=false;gesture_down=gesture_dragged=false;}
     if(!pc_cursor_active()){
@@ -360,8 +384,9 @@ bool pc_cursor_event(const SDL_Event *e) {
     }
     if (!enabled()) return false;
     if (!pc_cursor_active()) return false;
-    // The quick selector has no absolute pointer target. Ignore movement and
-    // clicks, but leave the wheel and the native keyboard/controller paths live.
+    // The quick selector has no absolute pointer target. Its clicks are ignored and movement
+    // only counts sideways; the wheel and the native keyboard/controller paths stay live.
+    if(quick_wheel_only&&e->type==SDL_EVENT_MOUSE_MOTION)quick_motion(e->motion.xrel,e->motion.yrel);
     if(quick_wheel_only&&(e->type==SDL_EVENT_MOUSE_MOTION||
        ((e->type==SDL_EVENT_MOUSE_BUTTON_DOWN||e->type==SDL_EVENT_MOUSE_BUTTON_UP)&&
         (e->button.button==SDL_BUTTON_LEFT||e->button.button==SDL_BUTTON_RIGHT))))return true;
@@ -685,6 +710,32 @@ uint64_t pc_cursor_buttons(uint64_t b) {
 
     return b;
 }
+// The Sheikah Slate's Album and Hyrule Compendium turn their pages with the right stick. A wheel notch is one flick of
+// it, so the game does the page, its limits and its sound (#1864): down is the next page, up the previous one. An opened
+// picture turns the same way. Each of the slate's pages has its own screen slot; only the shown one's is filled.
+int pc_cursor_page_stick(void) {
+    static uint64_t until,next;static int way;
+    if(!pc_cursor_active()||!g_site.screen_mgr||!g_site.pause_state||LD32(g_site.pause_state)!=2)return 0;
+    uint64_t mgr=LD64(g_site.screen_mgr),arr=ptr(mgr)?LD64(mgr+0x30):0;
+    if(!ptr(arr)||LD32(mgr+0x28)<=0x3e)return 0;
+    static const uint64_t vtables[]={0x7001cea188ull,0x7001ce67b0ull,0x7001ce9080ull};  // 0x1f runes, 0x20 album, 0x21 compendium
+    int page=-1;
+    for(int i=0;i<3;i++){uint64_t s=LD64(arr+8*(0x1f+i));if(ptr(s)&&LD8(s+0xfe)==2&&LD64(s)==vtables[i])page=i;}
+    if(page<0)return 0;
+    bool modal=false;  // (a question over the page, such as deleting a picture)
+    for(unsigned id=0x39;id<=0x3e;id+=5){uint64_t m=LD64(arr+8*id);if(ptr(m)&&LD8(m+0xfe)==2)modal=true;}
+    if(page==0||modal){atomic_exchange(&wheel,0);return 0;}  // (nothing to turn: the notches don't wait for the map's zoom)
+    uint64_t now=plat_now_ns();
+    if(now<until)return way;
+    if(now<next)return 0;
+    int notches=atomic_exchange(&wheel,0);
+    if(!notches)return 0;
+    way=notches<0?1:-1;until=now+80000000;next=now+250000000;
+    int left=abs(notches)-1;if(left>3)left=3;  // (a page per notch; a long spin stops soon after the hand does)
+    if(left)atomic_fetch_add(&wheel,-way*left);
+    if(getenv("SAVAGEWIND_PC_CURSOR_LOG"))LOG("[pc-slate-page] wheel %d, stick %d\n",notches,way);
+    return way;
+}
 // The native text writer also serves non-dialogue UI; only speed up the
 // MessageDialog's own text objects, even while the camera is active. Do not cache guest pointers across frames.
 int rt_dialogue_fast(uint64_t text) {
@@ -963,6 +1014,8 @@ static bool native_special(Cpu *c,uint64_t screens,uint64_t bounds) {
         if(total<1||total>21)total=count+1;
         for(int i=0;i<total;i++)if(LD32(quick+0x3884+4*i)==LD32(quick+0x387c))selected=i;
         int scroll=atomic_exchange(&wheel,0);
+        if(scroll)quick_rest(QUICK_REST_NS);
+        else scroll=-quick_step();
         if(scroll&&selected>=0) {
             int next=selected-scroll;if(next<0)next=0;if(next>=total)next=total-1;
             if(next!=selected) {

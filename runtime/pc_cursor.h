@@ -17,6 +17,7 @@ void pc_cursor_frame(void);
 void rt_pc_button_group(Cpu *c);
 void rt_pc_cursor_manager(Cpu *c, uint64_t activate, uint64_t bounds);
 uint64_t pc_cursor_buttons(uint64_t buttons);
+int pc_cursor_page_stick(void);  // the wheel in the Album and the Compendium: 1 right, -1 left, 0 at rest
 bool pc_cursor_hover_box(float box[4]);
 bool pc_cursor_hover_pressed(void);
 bool pc_cursor_map_navigation(void);

@@ -73,7 +73,8 @@ A build's SW Update follows its own kind unless the player chooses: Savage Wind 
 Stable (`v*` releases) or Nightly (that one release, checked with the nightly key). Going from a nightly to Stable
 offers the latest release, if it isn't older than the version the nightly was built from. The nightly key's private half is the repository secret `NIGHTLY_SIGNING_KEY` (without it nothing
 is published); `FEED_WEBHOOK_NIGHTLY`, if set, gets a chat message for each one. Locally, `make dist NIGHTLY=...`
-builds the same thing.
+builds the same thing. The macOS disk image is built in the same run and added to the release after the
+other files; if it fails, that nightly has none.
 
 ## Differences from macOS
 - Guest window 0x70_0000_0000..0x73_2000_0000 is reserved with VirtualAlloc and committed per region

@@ -1887,6 +1887,7 @@ T("Open Continue on the title screen or System / Load in the game to load an arc
 T("This checkpoint could not be read.", "Dit checkpoint kon niet worden gelezen.")
 T("Open Load in the same difficulty as the checkpoint.", "Open het laadmenu in dezelfde moeilijkheidsmodus als het checkpoint.")
 T("The checkpoint could not be loaded.", "Het checkpoint kon niet worden geladen.")
+T("%s: this mod's code is for another version of the game and was left out.", "%s: de code van deze mod is voor een andere versie van het spel en is weggelaten.")
 T("Load this checkpoint? Unsaved progress will be lost.", "Dit checkpoint laden? Niet-opgeslagen voortgang gaat verloren.")
 T("Load", "Laden")
 T("Reset saved figure data", "Opgeslagen figuurgegevens resetten")

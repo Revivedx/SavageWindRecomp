@@ -1887,6 +1887,7 @@ T("Open Continue on the title screen or System / Load in the game to load an arc
 T("This checkpoint could not be read.", "無法讀取此存檔。")
 T("Open Load in the same difficulty as the checkpoint.", "請在與該存檔相同的難度模式下開啟讀取畫面。")
 T("The checkpoint could not be loaded.", "無法載入此存檔。")
+T("%s: this mod's code is for another version of the game and was left out.", "%s：此模組的程式碼適用於其他版本的遊戲，未載入。")
 T("Load this checkpoint? Unsaved progress will be lost.", "要讀取此存檔嗎？尚未儲存的進度將會遺失。")
 T("Load", "讀取")
 T("Reset saved figure data", "重設已儲存的公仔資料")
