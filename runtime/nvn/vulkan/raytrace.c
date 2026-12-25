@@ -1730,6 +1730,7 @@ typedef struct {
     bool defer;  // (not at the flush: traced again after the late draws, as the frame before was)
     bool late;   // (rtr_reflect_late's pass: its own descriptor sets, rsets_late / gsets_late)
     VkImageView normal, albedo;
+    VkImageView prev;  // (prev_view as the frame was set up: rtr_scene_done may change it before this is recorded)
     VkSampler lsampler;
     uint32_t *fresh, n_fresh;  // (the colour cache's ranges to clear; cc_all: all of it)
     bool cc_use;  // (Video > Off-screen reflections, as the frame was set up)
@@ -1787,7 +1788,7 @@ static void refl_body(VkCommandBuffer cb, Job *j, bool fill) {
         VkDescriptorSet rs = (j->late ? rsets_late : rsets)[j->slot];
         VkDescriptorImageInfo r_out = {VK_NULL_HANDLE, refl_view, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo r_nrm = {j->sampler, j->normal, VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo r_prev = {j->lsampler, prev_view, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo r_prev = {j->lsampler, j->prev, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo r_dbg = {VK_NULL_HANDLE, img_view, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo r_alb = {j->sampler, j->albedo ? j->albedo : j->normal, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo r_add = {VK_NULL_HANDLE, radd_view, VK_IMAGE_LAYOUT_GENERAL};
@@ -2181,7 +2182,8 @@ VkDescriptorImageInfo rtr_refl_info(void) {
 void rtr_scene_done(VkCommandBuffer cb, VkImage scene, VkFormat fmt, uint32_t w, uint32_t h) {
     if (!rtr_reflections()) return;
     if (!prev_img || w != prev_w || h != prev_h || fmt != prev_fmt) {
-        // (another size or format: a new image; the old one is left, the frame being recorded may read it)
+        // (another size or format: a new image; the old one goes once the GPU is done with it, the frame being recorded may read it)
+        if (prev_img) image_retire(&prev_img, &prev_view, &prev_mem);
         image_make(&prev_img, &prev_mem, &prev_view, fmt, w, h);
         vk_image_init_layout(cb, prev_img, VK_IMAGE_ASPECT_COLOR_BIT);
         prev_w = w, prev_h = h, prev_fmt = fmt;
@@ -2483,7 +2485,7 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
             extern uint64_t framepace_script_frame(uint64_t presented);
             if (rab > 0 && ((framepace_script_frame(cur_frame) / (uint64_t)rab) & 1)) j->reflect = false;
         }
-        j->normal = normal, j->albedo = albedo_next, j->lsampler = vk_default_sampler(true);
+        j->normal = normal, j->albedo = albedo_next, j->prev = prev_view, j->lsampler = vk_default_sampler(true);
         memcpy(j->rpc, j->pc, 88);
         static int accum = -1;  // SAVAGEWIND_RT_REFL_ACCUM=0: no accumulation over frames, the same pixel of each 2x2 every frame
         static uint32_t was_on, phase, rframe;
