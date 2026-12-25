@@ -345,6 +345,13 @@ void renderer_texture_scale(NvnTexture *t, float *sx, float *sy) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
     if (b && b->scalable) { *sx = b->sx; *sy = b->sy; }
     else { *sx = 1; *sy = 1; }
+    // A capture's image has whole pixels (create_image): its scale is that image's. A message's glow is blurred in seven
+    // passes from one 140x37 image to another; at 1280x720 each drew over 24.67 of the 25 rows, and the next read all 25,
+    // so with Sharper text the glow slid up behind its text (down at 1280x800 and 2560x1440, where the rows round down).
+    if (b && b->rs_group == RS_MAP) {
+        *sx = fmaxf(roundf(t->width * b->sx), 1) / t->width;
+        *sy = fmaxf(roundf(t->height * b->sy), 1) / t->height;
+    }
 }
 
 // ================================================================== images
