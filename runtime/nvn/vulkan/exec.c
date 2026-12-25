@@ -1298,6 +1298,36 @@ uint64_t uub_serial;
 // (mvec_sync: the motion vector thread reads guest memory after the draw that handed it the ranges, mvec.c)
 void guest_copy_flush(void) { mvec_sync(); tex_async_drain(); __atomic_fetch_add(&gcopy_gen, 1, __ATOMIC_RELAXED); }
 
+#define UUB_BLOCK_SHIFT 14
+#define UUB_BLOCK_BITS 4096
+static uint64_t uub_lo = ~0ull, uub_hi;
+static uint64_t uub_blocks[UUB_BLOCK_BITS / 64];
+
+static void uub_blocks_add(uint64_t lo, uint64_t hi) {
+    if (lo < uub_lo) uub_lo = lo;
+    if (hi > uub_hi) uub_hi = hi;
+    uint64_t b0 = lo >> UUB_BLOCK_SHIFT, b1 = hi > lo ? (hi - 1) >> UUB_BLOCK_SHIFT : b0;
+    if (b1 - b0 >= UUB_BLOCK_BITS) { memset(uub_blocks, 0xff, sizeof uub_blocks); return; }
+    for (uint64_t b = b0; b <= b1; b++) uub_blocks[(b & (UUB_BLOCK_BITS - 1)) >> 6] |= 1ull << (b & 63);
+}
+
+static void uub_blocks_rebuild(void) {
+    uub_lo = ~0ull;
+    uub_hi = 0;
+    memset(uub_blocks, 0, sizeof uub_blocks);
+    for (int i = 0; i < nuub; i++) uub_blocks_add(uubt[i].lo, uubt[i].hi);
+}
+
+static inline bool uub_maybe(uint64_t lo, uint64_t hi) {
+    if (!nuub || hi <= uub_lo || lo >= uub_hi) return false;
+    if (hi <= lo) return true;
+    uint64_t b0 = lo >> UUB_BLOCK_SHIFT, b1 = (hi - 1) >> UUB_BLOCK_SHIFT;
+    if (b1 - b0 >= 8) return true;
+    for (uint64_t b = b0; b <= b1; b++)
+        if (uub_blocks[(b & (UUB_BLOCK_BITS - 1)) >> 6] >> (b & 63) & 1) return true;
+    return false;
+}
+
 // UpdateUniformBuffer wrote [lo, hi)
 static void uub_note(uint64_t lo, uint64_t hi) {
     uub_serial++;
@@ -1306,18 +1336,22 @@ static void uub_note(uint64_t lo, uint64_t hi) {
             if (lo < uubt[i].lo || hi > uubt[i].hi) {  // (grown: copies made before don't know it covers them)
                 if (lo < uubt[i].lo) uubt[i].lo = lo;
                 if (hi > uubt[i].hi) uubt[i].hi = hi;
+                uub_blocks_add(uubt[i].lo, uubt[i].hi);
                 guest_copy_flush();
             }
             uubt[i].serial = uub_serial;
             return;
         }
-    if (nuub < UUB_MAX) uubt[nuub++] = (__typeof__(uubt[0])){lo, hi, uub_serial};
-    else {  // (full: the range written longest ago gives its place. Kept full, every update to a 65th range dropped
-            // every copy for the rest of the session: after long play or teleports, PR #824)
+    if (nuub < UUB_MAX) {
+        uubt[nuub++] = (__typeof__(uubt[0])){lo, hi, uub_serial};
+        uub_blocks_add(lo, hi);
+    } else {  // (full: the range written longest ago gives its place. Kept full, every update to a 65th range dropped
+              // every copy for the rest of the session: after long play or teleports, PR #824)
         int lru = 0;
         for (int i = 1; i < UUB_MAX; i++)
             if (uubt[i].serial < uubt[lru].serial) lru = i;
         uubt[lru] = (__typeof__(uubt[0])){lo, hi, uub_serial};
+        uub_blocks_rebuild();
     }
     guest_copy_flush();  // (a range copies made before don't know; and a copy's mask names places, whose range changed)
 }
@@ -1394,8 +1428,10 @@ static VkSpan guest_copy_line(uint64_t addr, uint64_t size) {
     stat_gcopy_bytes += size;
     VkSpan s = vk_transient_copy((const void *)(uintptr_t)addr, size, 256);
     uint64_t mask = 0;
-    for (int i = 0; i < nuub; i++)
-        if (addr < uubt[i].hi && uubt[i].lo < addr + size) mask |= 1ull << i;
+    if (uub_maybe(addr, addr + size)) {
+        for (int i = 0; i < nuub; i++)
+            if (addr < uubt[i].hi && uubt[i].lo < addr + size) mask |= 1ull << i;
+    }
     GCopyLine *e = &ways[victim];
     e->addr = addr; e->size = (uint32_t)size; e->gen = gen; e->serial = uub_serial; e->mask = mask; e->chunk = (uint32_t)active; e->span = s;
     gcopy_tag[set].gen[victim] = (uint32_t)gen, gcopy_tag[set].key[victim] = key;
@@ -1438,8 +1474,10 @@ VkSpan guest_copy(uint64_t addr, uint64_t size) {
     stat_gcopy_bytes += size;
     VkSpan s = vk_transient_copy((const void *)(uintptr_t)addr, size, 256);
     uint64_t mask = 0;
-    for (int i = 0; i < nuub; i++)
-        if (addr < uubt[i].hi && uubt[i].lo < addr + size) mask |= 1ull << i;
+    if (uub_maybe(addr, addr + size)) {
+        for (int i = 0; i < nuub; i++)
+            if (addr < uubt[i].hi && uubt[i].lo < addr + size) mask |= 1ull << i;
+    }
     ways[victim] = (GcopyEntry){addr, size, gen, uub_serial, mask, active, s};
     gcopy_last_mask = mask;
     return s;
@@ -1753,7 +1791,7 @@ const char *renderer_stats(void) {
 
 uint64_t vbuf_gen = 1;
 uint64_t ubuf_gen[6] = {1, 1, 1, 1, 1, 1};
-static uint64_t rt_gen = 1, tex_gen[6] = {1, 1, 1, 1, 1, 1};
+static uint64_t rt_gen = 1, tex_gen[6] = {1, 1, 1, 1, 1, 1}, prog_key_gen = 1;
 // (opt set_reuse) a stage's storage buffers as bound: moved only by a bind that changes one (and st_defaults), with the
 // switch on or off (only set_reuse reads it: c0, the driver constants, is made of them)
 uint64_t sbuf_gen[6] = {1, 1, 1, 1, 1, 1};
@@ -1761,6 +1799,7 @@ uint64_t sbuf_gen[6] = {1, 1, 1, 1, 1, 1};
 static void st_defaults(void) {
     memset(&st, 0, sizeof st);
     key_gen++;  // (the keys' state changed without a bind: the binds that follow may equal these defaults)
+    prog_key_gen++;
     vbuf_gen++;
     for (int i = 0; i < 6; i++) ubuf_gen[i]++, sbuf_gen[i]++;
     rt_gen++;
@@ -3247,6 +3286,7 @@ static void begin_pass(void) {
     rec_CmdBeginRendering(cb, &ri);
     ps.open = true;
     key_gen++;  // (the pass's formats are in the pipeline key)
+    prog_key_gen++;
     drw.vp_sx = ps.sx; drw.vp_sy = ps.sy; drw.vp_ox = 0; drw.vp_oy = 0;
     stat_passes++;
 }
@@ -7163,8 +7203,25 @@ static uint32_t g_cs_cap, g_cs_n;
 // In-place reboot (device.c backend_reset; GPU idle): drop what is keyed by guest addresses - programs by code
 // address (the old Prog / Pipe objects are leaked, so pipeline keys holding their pointers can't collide), compute
 // programs, shared copies - and the heap import: its pages are replaced (re-imported on first use).
+static struct {
+    const ShaderInfo *fi;
+    uint64_t tex_gen, rt_gen, frame;
+    const void *tpool, *spool;
+    uint32_t view_gen, tpool_gen, sampler_gen;
+    uint8_t blend;
+    float bias;
+    bool valid;
+    uint32_t sdw_gw, sdw_gh;
+    float sdw_s;
+} fii_memo;
+
 void vk_exec_reset(void) {
     vk_mem_reset();
+    uub_lo = ~0ull;
+    uub_hi = 0;
+    memset(uub_blocks, 0, sizeof uub_blocks);
+    vk_exec_desc_reset();
+    fii_memo.valid = false;
     hud_event_dialogue = false;
     hud_scope = (HudScope){0};
     hud_frame = UINT64_MAX; hud_quick_ns = 0; hud_quick = false;
@@ -7185,6 +7242,7 @@ void vk_exec_reset(void) {
     memset(prog_memo, 0, sizeof prog_memo);
     memset(dmemo.pipe, 0, sizeof dmemo.pipe);
     key_gen++;
+    prog_key_gen++;
     if (g_cs_tab) memset(g_cs_tab, 0, g_cs_cap * sizeof *g_cs_tab);
     g_cs_n = 0;
     last_display_drawn = NULL;
@@ -9091,7 +9149,7 @@ static void draw_(CmdRec *r, bool indexed) {
     Prog *pr;
     bool vkey_flip = origin == 0;
     bool points = r->x[0] == 0;  // (a point list: its vertex shader writes a point size, ShaderKey.point_size)
-    if (!no_key_gen && dmemo.prog.pr && dmemo.prog.gen == key_gen && dmemo.prog.np == st.program && dmemo.prog.origin == origin && dmemo.prog.dmode == dmode &&
+    if (!no_key_gen && dmemo.prog.pr && dmemo.prog.gen == prog_key_gen && dmemo.prog.np == st.program && dmemo.prog.origin == origin && dmemo.prog.dmode == dmode &&
         dmemo.prog.points == points) {
         pr = dmemo.prog.pr;
     } else {
@@ -9103,7 +9161,7 @@ static void draw_(CmdRec *r, bool indexed) {
         for (int i = 0; i < st.nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(st.attrib[i] & 0xFF);
         for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(rt_format(i));
         pr = get_program(st.program, &vkey, &fkey);
-        dmemo.prog.gen = key_gen; dmemo.prog.np = st.program; dmemo.prog.origin = origin; dmemo.prog.dmode = dmode; dmemo.prog.pr = pr; dmemo.prog.points = points;
+        dmemo.prog.gen = prog_key_gen; dmemo.prog.np = st.program; dmemo.prog.origin = origin; dmemo.prog.dmode = dmode; dmemo.prog.pr = pr; dmemo.prog.points = points;
     }
     if (pr && atomic_load(&pr->state) == 0 && (one_shot_target() || draw_must_happen())) wait_built(&pr->state);
     if (!pr || atomic_load(&pr->state) != 1) {
@@ -9950,25 +10008,68 @@ have_pipe:
     static VkDescriptorImageInfo fii[64] __attribute__((aligned(64)));
     uint64_t prof_tx_ = profd ? SDL_GetTicksNS() : 0;
     drw.sdw_fix.s = 0;
-    shadow_copy_note(pr->fi);
-    if (stage_cpu_opts() & 64) tex_prefetch(1, pr->fi, 1);
-    for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
-        float sc[2]; uint32_t wh[2];
-        texture_info(1, pr->fi, i, &fii[i], sc, wh);
-        // The map's animated refraction must sample the background, before the
-        // interactive cursor and its labels. Sampling the finished UI produces
-        // a second, displaced scanline-shaped copy of "Mark" as the cursor moves.
-        if (g_cur_fs_hash == 0xe91b1fb6e1eb920bULL && i == 1 && map_background &&
-            map_background_frame == renderer_present_count()) {
-            fii[i].imageView = post_view(map_background);
-            fii[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-            sc[0] = sc[1] = 1;
-        }
+    extern uint32_t vk_view_gen;
+    extern uint64_t vk_frame_counter(void);
+    static int fii_nomemo = -1;
+    if (fii_nomemo < 0) fii_nomemo = getenv("SAVAGEWIND_VK_NO_TEX_MEMO") != NULL;
+    bool rt0_sc = st.rt.ncolor > 0 && vk_is_shadow_copy(st.rt.color[0]);
+    bool fii_ok = !fii_nomemo && pr->fi->ntex > 0 && pr->fi->ntex <= 64 && !fbk.n && !scene_up.t &&
+                  g_cur_fs_hash != 0xe91b1fb6e1eb920bULL && !rt0_sc;
+    uint64_t fii_frame = fii_ok ? vk_frame_counter() : 0;
+    uint32_t fii_tgen = (fii_ok && st.tpool) ? __atomic_load_n(&st.tpool->tex_gen, __ATOMIC_ACQUIRE) : 0;
+    uint32_t fii_sgen = (fii_ok && st.spool) ? __atomic_load_n(&st.spool->sampler_gen, __ATOMIC_ACQUIRE) : 0;
+    uint8_t fii_blend = st.color_state[0] & 1;
+    float fii_bias = (ps.mvec >= 0 && rt_jitter_on()) ? scene_mip_bias : 0.0f;
+    if (fii_ok && fii_memo.valid && fii_memo.fi == pr->fi && fii_memo.tex_gen == tex_gen[1] &&
+        fii_memo.rt_gen == rt_gen && fii_memo.frame == fii_frame && fii_memo.tpool == st.tpool && fii_memo.spool == st.spool &&
+        fii_memo.view_gen == vk_view_gen && fii_memo.tpool_gen == fii_tgen && fii_memo.sampler_gen == fii_sgen &&
+        fii_memo.blend == fii_blend && fii_memo.bias == fii_bias) {
+        drw.sdw_fix.gw = fii_memo.sdw_gw;
+        drw.sdw_fix.gh = fii_memo.sdw_gh;
+        drw.sdw_fix.s = fii_memo.sdw_s;
+    } else {
+        shadow_copy_note(pr->fi);
+        if (stage_cpu_opts() & 64) tex_prefetch(1, pr->fi, 1);
+        bool cacheable = fii_ok;
+        for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
+            float sc[2]; uint32_t wh[2];
+            texture_info(1, pr->fi, i, &fii[i], sc, wh);
+            // The map's animated refraction must sample the background, before the
+            // interactive cursor and its labels. Sampling the finished UI produces
+            // a second, displaced scanline-shaped copy of "Mark" as the cursor moves.
+            if (g_cur_fs_hash == 0xe91b1fb6e1eb920bULL && i == 1 && map_background &&
+                map_background_frame == renderer_present_count()) {
+                fii[i].imageView = post_view(map_background);
+                fii[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                sc[0] = sc[1] = 1;
+            }
+            if (pr->fi->tex[i].shadow || fii[i].imageLayout == VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT)
+                cacheable = false;
 
-        drw.tex_sc[1][i][0] = sc[0]; drw.tex_sc[1][i][1] = sc[1]; drw.tex_wh[1][i][0] = wh[0]; drw.tex_wh[1][i][1] = wh[1];
-        if (sc[0] > 1 && wh[0] == wh[1] && !drw.sdw_fix.s) {  // a shadow map made bigger (its texel size: cbuf_info)
-            NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
-            if (t && vk_texture_scale_group(t) == RS_SHADOW) { drw.sdw_fix.gw = wh[0]; drw.sdw_fix.gh = wh[1]; drw.sdw_fix.s = sc[0]; }
+            drw.tex_sc[1][i][0] = sc[0]; drw.tex_sc[1][i][1] = sc[1]; drw.tex_wh[1][i][0] = wh[0]; drw.tex_wh[1][i][1] = wh[1];
+            if (sc[0] > 1 && wh[0] == wh[1] && !drw.sdw_fix.s) {  // a shadow map made bigger (its texel size: cbuf_info)
+                NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
+                if (t && vk_texture_scale_group(t) == RS_SHADOW) { drw.sdw_fix.gw = wh[0]; drw.sdw_fix.gh = wh[1]; drw.sdw_fix.s = sc[0]; }
+            }
+        }
+        if (cacheable) {
+            fii_memo.fi = pr->fi;
+            fii_memo.tex_gen = tex_gen[1];
+            fii_memo.rt_gen = rt_gen;
+            fii_memo.frame = fii_frame;
+            fii_memo.tpool = st.tpool;
+            fii_memo.spool = st.spool;
+            fii_memo.view_gen = vk_view_gen;
+            fii_memo.tpool_gen = fii_tgen;
+            fii_memo.sampler_gen = fii_sgen;
+            fii_memo.blend = fii_blend;
+            fii_memo.bias = fii_bias;
+            fii_memo.sdw_gw = drw.sdw_fix.gw;
+            fii_memo.sdw_gh = drw.sdw_fix.gh;
+            fii_memo.sdw_s = drw.sdw_fix.s;
+            fii_memo.valid = true;
+        } else {
+            fii_memo.valid = false;
         }
     }
     drw.up_fix.sx = 0;
@@ -13029,31 +13130,6 @@ void vk_list_stats_frame(void) {
 // hashed it.
 extern _Atomic uint32_t g_nvn_program_sets;  // (objects.c: programs whose shaders were set, ever)
 static uint32_t program_sets_seen;
-static bool bind_changes(const CmdRec *r, const void *x) {
-    switch (r->op) {
-    case CMD_BIND_PROGRAM: {
-        // (a program object given other shaders is the same pointer: any SetShaders since the last look counts as a
-        // change. They come at loads, not between draws; the object itself is not read here - a cache miss a bind)
-        uint32_t sets = atomic_load_explicit(&g_nvn_program_sets, memory_order_relaxed);
-        if (sets != program_sets_seen) { program_sets_seen = sets; return true; }
-        return (const NvnProgram *)(uintptr_t)r->x[0] != st.program;
-    }
-    case CMD_BIND_BLEND: { const uint8_t *b = x; return memcmp(st.blend[b[0] & 7], b, 8) != 0; }
-    case CMD_BIND_CHANNEL_MASK: return memcmp(&st.channel_mask, x, 4) != 0;
-    case CMD_BIND_COLOR: return memcmp(st.color_state, x, 4) != 0;
-    case CMD_BIND_MULTISAMPLE: return memcmp(st.ms, x, 0x18) != 0;
-    case CMD_BIND_POLYGON: return memcmp(st.poly, x, 4) != 0;
-    case CMD_BIND_VERTEX_ATTRIB: {
-        int n = (int)r->x[0] > 16 ? 16 : (int)r->x[0];
-        return n != st.nattrib || memcmp(st.attrib, x, (size_t)n * 4) != 0;
-    }
-    case CMD_BIND_VERTEX_STREAM: {
-        int n = (int)r->x[0] > 16 ? 16 : (int)r->x[0];
-        return n != st.nstream || memcmp(st.stream, x, (size_t)n * 8) != 0;
-    }
-    default: return true;  // (render targets, depth clamp: few, and not worth a comparison)
-    }
-}
 
 // (this backend reads every record's data through REC_DATA: nvn.h short records)
 __attribute__((constructor)) static void cmd_short_ok(void) { g_cmd_short_ok = true; }
@@ -13099,7 +13175,7 @@ static void exec_list(uint64_t handle, int depth) {
             LOG("[op] %u depth %d: %llx %llx %llx %llx %llx\n", r->op, depth, (unsigned long long)r->x[0], (unsigned long long)r->x[1],
                 (unsigned long long)r->x[2], (unsigned long long)r->x[3], (unsigned long long)r->x[4]);
         if (lst_on) { lst_op(depth, r); lst_depth = depth; }
-        switch (r->op) {  // (key_gen: what the program and pipeline keys read)
+        switch (r->op) {
         case CMD_UI_SCOPE:
             if ((r->x[0] & ~1ull) == NVN_UI_PANE_X) { marker_pane_x = r->f[0], marker_pane_y = r->f[1]; marker_on_screen = r->x[0] & 1; break; }
             marker_pane_x = marker_pane_y = 0, marker_on_screen = false;  // (a layout's own scope: no pane's offset of another layout)
@@ -13107,14 +13183,6 @@ static void exec_list(uint64_t handle, int depth) {
             else hud_scope_leave(&hud_scope);
             if (r->x[0] & HUD_MIRROR) hud_mirror_anchor = hud_anchor_float(r->x[1]);
             break;
-        case CMD_BIND_PROGRAM: case CMD_BIND_BLEND: case CMD_BIND_CHANNEL_MASK: case CMD_BIND_COLOR: case CMD_BIND_MULTISAMPLE:
-        case CMD_BIND_POLYGON: case CMD_BIND_VERTEX_ATTRIB: case CMD_BIND_VERTEX_STREAM: case CMD_SET_RENDER_TARGETS:
-        case CMD_SET_DEPTH_CLAMP:
-            if (!OPT_ON(KEY_GEN_DIFF) || bind_changes(r, x)) key_gen++;
-            break;
-        default: break;
-        }
-        switch (r->op) {
         case CMD_END:
             if (lst_on) lst_end(depth);
             return;
@@ -13146,21 +13214,64 @@ static void exec_list(uint64_t handle, int depth) {
             }
             break;
         }
-        case CMD_BIND_PROGRAM: st.program = (NvnProgram *)(uintptr_t)r->x[0]; break;
-        case CMD_BIND_BLEND: { uint8_t *b = x; memcpy(st.blend[b[0] & 7], b, 8); break; }
-        case CMD_BIND_CHANNEL_MASK: memcpy(&st.channel_mask, x, 4); break;
-        case CMD_BIND_COLOR: memcpy(st.color_state, x, 4); break;
+        case CMD_BIND_PROGRAM: {
+            NvnProgram *np = (NvnProgram *)(uintptr_t)r->x[0];
+            if (OPT_ON(KEY_GEN_DIFF)) {
+                uint32_t sets = atomic_load_explicit(&g_nvn_program_sets, memory_order_relaxed);
+                if (sets != program_sets_seen) program_sets_seen = sets;
+                else if (np == st.program) break;
+            }
+            st.program = np;
+            key_gen++;
+            prog_key_gen++;
+            break;
+        }
+        case CMD_BIND_BLEND: {
+            const uint8_t *b = x;
+            uint8_t *dst = st.blend[b[0] & 7];
+            if (OPT_ON(KEY_GEN_DIFF) && !memcmp(dst, b, 8)) break;
+            memcpy(dst, b, 8);
+            key_gen++;
+            break;
+        }
+        case CMD_BIND_CHANNEL_MASK:
+            if (OPT_ON(KEY_GEN_DIFF) && !memcmp(&st.channel_mask, x, 4)) break;
+            memcpy(&st.channel_mask, x, 4);
+            key_gen++;
+            break;
+        case CMD_BIND_COLOR:
+            if (OPT_ON(KEY_GEN_DIFF) && !memcmp(st.color_state, x, 4)) break;
+            memcpy(st.color_state, x, 4);
+            key_gen++;
+            break;
         case CMD_BIND_DEPTH_STENCIL: memcpy(st.ds, x, 8); break;
-        case CMD_BIND_MULTISAMPLE: memcpy(st.ms, x, 0x18); break;
-        case CMD_BIND_POLYGON: memcpy(st.poly, x, 4); break;
-        case CMD_BIND_VERTEX_ATTRIB:
-            st.nattrib = (int)r->x[0] > 16 ? 16 : (int)r->x[0];
-            memcpy(st.attrib, x, st.nattrib * 4);
+        case CMD_BIND_MULTISAMPLE:
+            if (OPT_ON(KEY_GEN_DIFF) && !memcmp(st.ms, x, 0x18)) break;
+            memcpy(st.ms, x, 0x18);
+            key_gen++;
             break;
-        case CMD_BIND_VERTEX_STREAM:
-            st.nstream = (int)r->x[0] > 16 ? 16 : (int)r->x[0];
-            memcpy(st.stream, x, st.nstream * 8);
+        case CMD_BIND_POLYGON:
+            if (OPT_ON(KEY_GEN_DIFF) && !memcmp(st.poly, x, 4)) break;
+            memcpy(st.poly, x, 4);
+            key_gen++;
             break;
+        case CMD_BIND_VERTEX_ATTRIB: {
+            int n = (int)r->x[0] > 16 ? 16 : (int)r->x[0];
+            if (OPT_ON(KEY_GEN_DIFF) && n == st.nattrib && !memcmp(st.attrib, x, (size_t)n * 4)) break;
+            st.nattrib = n;
+            memcpy(st.attrib, x, (size_t)n * 4);
+            key_gen++;
+            prog_key_gen++;
+            break;
+        }
+        case CMD_BIND_VERTEX_STREAM: {
+            int n = (int)r->x[0] > 16 ? 16 : (int)r->x[0];
+            if (OPT_ON(KEY_GEN_DIFF) && n == st.nstream && !memcmp(st.stream, x, (size_t)n * 8)) break;
+            st.nstream = n;
+            memcpy(st.stream, x, (size_t)n * 8);
+            key_gen++;
+            break;
+        }
         case CMD_BIND_VERTEX_BUFFERS:
             if (r->x[0] < 16) nvn_bind_ranges(&st.vbuf[r->x[0]], x, r->x[1] < 16 - r->x[0] ? r->x[1] : 16 - r->x[0], "vertex", 0, r->x[0]);
             vbuf_gen++;
@@ -13235,7 +13346,8 @@ static void exec_list(uint64_t handle, int depth) {
             st.rt.has_dview = rt->has_dview;
             static int always = -1;
             if (always < 0) always = getenv("SAVAGEWIND_VK_PASS_RESTART") != NULL;
-            if (always || memcmp(&prev, &st.rt, sizeof prev)) { st.rt_dirty = true; rt_gen++; }
+            if (always || memcmp(&prev, &st.rt, sizeof prev)) { st.rt_dirty = true; rt_gen++; key_gen++; prog_key_gen++; }
+            else if (!OPT_ON(KEY_GEN_DIFF)) { key_gen++; prog_key_gen++; }
             if (nfbrun && memcmp(&prev, &st.rt, sizeof prev)) fbdump_flush();
             if (logfb > 0 && !fbskip && memcmp(&prev, &st.rt, sizeof prev))
                 LOG("[feedback] targets %d (%ux%u fmt %#x) depth %d after %u draws\n", st.rt.ncolor, st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->width : 0,
@@ -13274,6 +13386,7 @@ static void exec_list(uint64_t handle, int depth) {
             static bool logged;
             if (r->x[0] && !logged) { logged = true; LOG("[nvn] SetDepthClamp on (depth clamp %s)\n", g_vk.depth_clamp ? "supported" : "not supported"); }
             st.depth_clamp = r->x[0] != 0 && !off;
+            key_gen++;
             break;
         }
         case CMD_SET_RASTERIZER_DISCARD: {

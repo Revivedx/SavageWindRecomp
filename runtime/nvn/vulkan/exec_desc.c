@@ -266,19 +266,27 @@ typedef struct {
 } SrBind;
 typedef struct {
     bool valid;
-    const VkBindingInfo *binds;  // (the program's bindings and this set's indexes into them: one program and set)
-    const uint8_t *idxs;
     VkDescriptorSetLayout layout;
     const ShaderInfo *si;
     uint64_t seq, gen, gmem_size, heap;
     uint32_t gw;
     VkBuffer gmem;
-    int n, rows;
+    int nb, n, rows;
+    bool has_rscale, has_tint;
     VkDescriptorSet set;
     float rs[65][4], tint[8];
     SrBind b[MAX_BIND];
 } SrMemo;
-static SrMemo sr_memo[2];
+#define SR_SLOTS 16
+static SrMemo sr_memo[2][SR_SLOTS];
+
+static inline uint32_t sr_slot(const ShaderInfo *si) {
+    return (uint32_t)(((uintptr_t)si >> 5) ^ ((uintptr_t)si >> 13)) & (SR_SLOTS - 1);
+}
+
+void vk_exec_desc_reset(void) {
+    memset(sr_memo, 0, sizeof sr_memo);
+}
 
 static bool sr_bi_eq(const VkDescriptorBufferInfo *a, const VkDescriptorBufferInfo *b) {
     return a->buffer == b->buffer && a->offset == b->offset && a->range == b->range;
@@ -300,18 +308,20 @@ static VkDescriptorSet stage_set_memo(const VkBindingInfo *binds, const uint8_t 
                                        VkDescriptorSetLayout layout, int stage, ShaderInfo *si,
                                        const float *rscale_row0, const float tint[8], const VkDescriptorImageInfo *pre_ii,
                                        uint32_t *dyn, int *ndyn) {
-    SrMemo *m = &sr_memo[stage];
+    SrMemo *m = &sr_memo[stage][sr_slot(si)];
     uint64_t seq = vk_pending_seq() + (setc_gen << 40), gen = __atomic_load_n(&gcopy_gen, __ATOMIC_RELAXED);
     uint64_t heap = gmem_mapped ? 0 : kernel_heap_size();  // (guest_direct grows an import when the heap grew)
     VkBuffer gm0 = gmem_buf;  // (gmem_info, called for a storage binding, may grow the import during the call)
     uint64_t gs0 = gmem_size;
-    bool same = m->valid && m->binds == binds && m->idxs == idxs && m->layout == layout && m->si == si && m->seq == seq && m->gen == gen &&
-                m->gw == gw_gen && m->gmem == gm0 && m->gmem_size == gs0 && m->heap == heap;
+    bool same = m->valid && m->si == si && m->layout == layout && m->nb == nb && m->has_rscale == has_rscale &&
+                m->has_tint == has_tint && m->seq == seq && m->gen == gen && m->gw == gw_gen && m->gmem == gm0 &&
+                m->gmem_size == gs0 && m->heap == heap;
     bool changed = !same;
+    bool may_submit = false;
     stat_sr_calls++;
-    // The set's bindings in the order stage_set writes them: the same program's are the records' (written below last
-    // time); another's are picked from its bindings with stage_set's tests (its loop, then rscale / tint), so the
-    // walk over the set's bindings is made only when the program changed
+    // The set's bindings in the order stage_set writes them: the same layout and ShaderInfo share the record list;
+    // another's are picked from its bindings with stage_set's tests (its loop, then rscale / tint), so the walk over
+    // the set's bindings is made only when the layout/ShaderInfo changed.
     int nl = same ? m->n : 0;
     if (!same) {
         int ndy = 0;
@@ -334,10 +344,6 @@ static VkDescriptorSet stage_set_memo(const VkBindingInfo *binds, const uint8_t 
     VkDescriptorImageInfo ii[MAX_BIND];
     int n = 0;
     int sg = stage == 1 ? 1 : 0;
-    int rows = 1 + (si->ntex < 64 ? si->ntex : 64);
-    float rs[65][4];
-    if (rscale_row0) memcpy(rs[0], rscale_row0, 16);
-    else rs[0][0] = rs[0][1] = 1, rs[0][2] = rs[0][3] = 0;
     for (; n < nl; n++) {
         SrBind *r = &m->b[n];
         uint32_t binding = r->binding;
@@ -347,11 +353,11 @@ static VkDescriptorSet stage_set_memo(const VkBindingInfo *binds, const uint8_t 
             int ti = (int)binding - 32;
             float sc[2]; uint32_t wh[2];
             if (ti < si->ntex && pre_ii && ti < 64) { ii[n] = pre_ii[ti]; sc[0] = drw.tex_sc[sg][ti][0]; sc[1] = drw.tex_sc[sg][ti][1]; wh[0] = drw.tex_wh[sg][ti][0]; wh[1] = drw.tex_wh[sg][ti][1]; }
-            else if (ti < si->ntex) texture_info(stage, si, ti, &ii[n], sc, wh);
-            else if (binding == RT_MASK_BINDING) { ii[n] = rtr_mask_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }  // (as stage_set)
-            else if (binding == RT_REFL_BINDING) { ii[n] = rtr_refl_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
-            else if (binding == RT_RADD_BINDING) { ii[n] = rtr_radd_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
-            else if (binding == RT_GI_BINDING) { ii[n] = rtr_gi_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
+            else if (ti < si->ntex) { may_submit = true; texture_info(stage, si, ti, &ii[n], sc, wh); }
+            else if (binding == RT_MASK_BINDING) { may_submit = true; ii[n] = rtr_mask_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }  // (as stage_set)
+            else if (binding == RT_REFL_BINDING) { may_submit = true; ii[n] = rtr_refl_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
+            else if (binding == RT_RADD_BINDING) { may_submit = true; ii[n] = rtr_radd_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
+            else if (binding == RT_GI_BINDING) { may_submit = true; ii[n] = rtr_gi_info(); sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
             else { ii[n] = (VkDescriptorImageInfo){vk_default_sampler(true), vk_dummy_view(TEXTYPE_2D), VK_IMAGE_LAYOUT_GENERAL}; sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; }
             if (ti < 64) {
                 drw.tex_sc[sg][ti][0] = sc[0]; drw.tex_sc[sg][ti][1] = sc[1];
@@ -362,6 +368,7 @@ static VkDescriptorSet stage_set_memo(const VkBindingInfo *binds, const uint8_t 
             continue;
         }
         if (type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && binding == GMEM_BUFFER_INDEX && maxwell_gmem_bda) {
+            may_submit = true;
             bi[n] = gmem_info();
         } else if ((type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && binding < 17) || type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
             int k = (int)binding;
@@ -377,10 +384,14 @@ static VkDescriptorSet stage_set_memo(const VkBindingInfo *binds, const uint8_t 
                 in0 = q.addr, in1 = q.size;
             }
             bool keep = same && r->in0 == in0 && r->in1 == in1 && gmem_buf == gm0 && gmem_size == gs0;
-            for (uint64_t mk = keep ? r->mask : 0; mk && keep; mk &= mk - 1) keep = uubt[__builtin_ctzll(mk)].serial <= r->serial;
+            if (keep && r->mask && uub_serial != r->serial) {
+                for (uint64_t mk = r->mask; mk && keep; mk &= mk - 1)
+                    keep = uubt[__builtin_ctzll(mk)].serial <= r->serial;
+            }
             if (keep) {
                 stat_sr_kept++;
             } else {
+                may_submit = true;
                 gcopy_last_mask = 0;
                 r->made = cbuf_info(stage, si, k, 0, 0, 0);
                 r->in0 = in0, r->in1 = in1, r->mask = gcopy_last_mask, r->serial = uub_serial;
@@ -395,18 +406,24 @@ static VkDescriptorSet stage_set_memo(const VkBindingInfo *binds, const uint8_t 
                 bi[n].offset = 0;
             }
         } else if (type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
+            may_submit = true;
             bi[n] = binding == MVEC_HISTORY_BINDING ? mvec_history_info()
                   : binding == RTR_CAP_BINDING      ? rtr_cap_info()
                   : binding == GSNAP_BUFFER_INDEX   ? gsnap_info(stage)
                   : binding == GMEM2_BUFFER_INDEX   ? gmem_info_hi()
                                                     : gmem_info();
         } else if (binding == 18) {  // (the scale table: row 0, then one per texture, as stage_set fills it)
+            int rows = 1 + (si->ntex < 64 ? si->ntex : 64);
+            float rs[65][4];
+            if (rscale_row0) memcpy(rs[0], rscale_row0, 16);
+            else rs[0][0] = rs[0][1] = 1, rs[0][2] = rs[0][3] = 0;
             for (int t = 0; t < si->ntex && t < 64; t++)
                 rs[1 + t][0] = drw.tex_sc[sg][t][0], rs[1 + t][1] = drw.tex_sc[sg][t][1], rs[1 + t][2] = rs[1 + t][3] = 0;
             if (same && m->rows == rows && !memcmp(m->rs, rs, (size_t)rows * 16)) {
                 bi[n] = r->bi;
                 stat_sr_kept++;
             } else {
+                may_submit = true;
                 bi[n] = ubo_span(copy_dedupe_in(sg ? DEDUPE_RSCALE_F : DEDUPE_RSCALE_V, rs, (uint64_t)rows * 16, sizeof rs, 256), sizeof rs);
                 m->rows = rows;
                 memcpy(m->rs, rs, (size_t)rows * 16);
@@ -419,6 +436,7 @@ static VkDescriptorSet stage_set_memo(const VkBindingInfo *binds, const uint8_t 
                 bi[n] = r->bi;
                 stat_sr_kept++;
             } else {
+                may_submit = true;
                 bi[n] = ubo_span(copy_dedupe(DEDUPE_TINT, t, 32, 256), 32);
                 memcpy(m->tint, t, 32);
                 stat_sr_made++;
@@ -434,14 +452,17 @@ static VkDescriptorSet stage_set_memo(const VkBindingInfo *binds, const uint8_t 
         stat_sets++, stat_sets_reused++;  // (as set_finish_ident counts a set it finds)
         stat_sr_sets++;
     } else {
+        may_submit = true;
         ds = set_finish_ident(layout, n, key, ii, bi);
     }
     // (the bindings' records were written above; a submission, a new list generation or a new heap import during the
     // call - the image allocation's out-of-memory retry may submit, gmem_info may grow the import - and the memo is
     // not kept)
-    m->valid = vk_pending_seq() + (setc_gen << 40) == seq && __atomic_load_n(&gcopy_gen, __ATOMIC_RELAXED) == gen &&
-               gmem_buf == gm0 && gmem_size == gs0;
-    m->binds = binds, m->idxs = idxs, m->layout = layout, m->si = si, m->seq = seq, m->gen = gen, m->gw = gw_gen;
+    m->valid = !may_submit || (vk_pending_seq() + (setc_gen << 40) == seq &&
+               __atomic_load_n(&gcopy_gen, __ATOMIC_RELAXED) == gen &&
+               gmem_buf == gm0 && gmem_size == gs0);
+    m->layout = layout, m->si = si, m->nb = nb, m->has_rscale = has_rscale, m->has_tint = has_tint;
+    m->seq = seq, m->gen = gen, m->gw = gw_gen;
     m->gmem = gm0, m->gmem_size = gs0, m->heap = heap, m->n = n, m->set = ds;
     return ds;
 }
@@ -471,7 +492,7 @@ static inline __attribute__((always_inline)) VkDescriptorSet stage_set_prepare_i
     if (stage == 0 || stage == 1) {  // (opt set_reuse: a draw stage)
         if (OPT_ON(SET_REUSE) && !gx && !gy && !gz && sr_eligible(stage))
             return stage_set_memo(binds, idxs, nb, has_rscale, has_tint, layout, stage, si, rscale_row0, tint, pre_ii, dyn, ndyn);
-        sr_memo[stage].valid = false;  // (made the old way: the memo may no longer say what the next call would make)
+        sr_memo[stage][sr_slot(si)].valid = false;  // (made the old way: the memo may no longer say what the next call would make)
     }
     struct { uint32_t binding, off; } dv[32];
     int nd = 0;

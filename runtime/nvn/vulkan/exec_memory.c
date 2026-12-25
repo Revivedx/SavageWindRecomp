@@ -1329,8 +1329,8 @@ static bool gw_overlaps_exact(uint64_t lo, uint64_t hi);
 // of gw_check were 0.32 ms a frame of the queue thread, most of it on reads that answered "no". The bitmap is hashed
 // by block number (4096 bits: the 4 GB the heap holds, one bit each), so a block that shares a bit with one in the set
 // is asked of the exact search; no bit ever clears before the set does. A range wider than 8 blocks is always asked.
-#define GW_BLOCK_SHIFT 20
-#define GW_BLOCK_BITS 4096
+#define GW_BLOCK_SHIFT 14
+#define GW_BLOCK_BITS 262144
 static uint64_t gw_blocks[GW_BLOCK_BITS / 64];
 static inline bool gw_maybe(uint64_t lo, uint64_t hi) {  // false: no range of the set overlaps [lo, hi)
     if (!ngw || hi <= gw_lo || lo >= gw_hi) return false;
@@ -1557,10 +1557,18 @@ void gw_check(const uint32_t cbufs[6], bool vertices, uint64_t iaddr, uint64_t i
     bool wait = false;
     for (int s = 0; s < 6 && !wait; s++) {
         uint32_t m = cbufs[s];
-        if (!m) continue;
-        if ((opts & 128) && !gw_ubo_near(s, m)) continue;
-        if (chk_ubuf_gen[s] == ubuf_gen[s] && chk_ubuf_gw[s] == gw_gen && chk_ubuf_gc[s] == gc && (chk_cbuf_mask[s] & m) == m)
+        if (!m) {
+            if (s == 1 && !(cbufs[2] | cbufs[3] | cbufs[4] | cbufs[5])) break;
             continue;
+        }
+        if ((opts & 128) && !gw_ubo_near(s, m)) {
+            if (s == 1 && !(cbufs[2] | cbufs[3] | cbufs[4] | cbufs[5])) break;
+            continue;
+        }
+        if (chk_ubuf_gen[s] == ubuf_gen[s] && chk_ubuf_gw[s] == gw_gen && chk_ubuf_gc[s] == gc && (chk_cbuf_mask[s] & m) == m) {
+            if (s == 1 && !(cbufs[2] | cbufs[3] | cbufs[4] | cbufs[5])) break;
+            continue;
+        }
         wait = gw_ubo_copied(s, m);
         if (!wait) {
             if (chk_ubuf_gen[s] != ubuf_gen[s] || chk_ubuf_gw[s] != gw_gen || chk_ubuf_gc[s] != gc) {
@@ -1569,6 +1577,7 @@ void gw_check(const uint32_t cbufs[6], bool vertices, uint64_t iaddr, uint64_t i
                 chk_cbuf_mask[s] |= m;
             }
         }
+        if (s == 1 && !(cbufs[2] | cbufs[3] | cbufs[4] | cbufs[5])) break;
     }
     VkBuffer b;
     VkDeviceSize off;
@@ -2305,9 +2314,8 @@ static bool vdyn_hit(uint64_t addr, uint64_t size) {
 }
 
 // (render thread) a fetch read in place: copied instead (false) if its region was marked; some small ones sampled
-static bool vdyn_fetch(uint64_t addr, uint64_t size) {
+static bool vdyn_fetch(uint64_t addr, uint64_t size, bool gw) {
     if (!size || g_vk.heap_mirror || !vdyn_on()) return true;  // (heap_mirror: the GPU reads a copy as of the submission)
-    bool gw = gw_overlaps(addr, addr + size);
     if (gw && !OPT_ON(VDYN_GW)) return true;  // (opt vdyn_gw 0: vertex data shaders write is read in place, as before Beta 1)
     if (vdyn_mode == 2 && size <= VDYN_SAMPLE_MAX && !gw) return false;
     if (size <= VDYN_COPY_MAX && vdyn_hit(addr, size))
@@ -2457,22 +2465,30 @@ void vdyn_reset(void) {  // (vk_exec_reset, the GPU idle: another boot, other bu
 // in place from the import (guest_direct), its pages then geometry for the next list's copy (and its chunk wanted).
 // While a storing shader whose stores aren't known holds the list (barr.chunk_hold), in place.
 bool guest_fetch(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
-    if (gsnap_verts() && size && size <= gsnap_verts_max() && !gw_overlaps(addr, addr + size)) return false;  // (copied)
-    if (!vdyn_fetch(addr, size)) return false;  // (copied)
+    bool gw = size ? gw_overlaps(addr, addr + size) : false;
+    if (gsnap_verts() && size && size <= gsnap_verts_max() && !gw) return false;  // (copied)
+    if (!vdyn_fetch(addr, size, gw)) return false;  // (copied)
     if (!guest_direct(addr, size, buf, off)) return false;
     if (!hc_nch) return true;
-    if (barr.chunk_hold || !size || addr + size > HEAP_BASE + hc_size || gw_overlaps(addr, addr + size)) {
+    if (barr.chunk_hold || !size || addr + size > HEAP_BASE + hc_size || gw) {
         hc_stat_inplace++;
         return true;
     }
     uint64_t o = addr - HEAP_BASE, p0 = o / HC_PAGE, p1 = (o + size - 1) / HC_PAGE;
     bool all = true;
-    for (uint64_t w = p0 >> 6; w <= p1 >> 6; w++) {
-        uint64_t m = ~0ull;
-        if (w == p0 >> 6) m &= ~0ull << (p0 & 63);
-        if (w == p1 >> 6) m &= ~0ull >> (63 - (p1 & 63));
+    if ((p0 >> 6) == (p1 >> 6)) {
+        uint64_t w = p0 >> 6;
+        uint64_t m = (~0ull << (p0 & 63)) & (~0ull >> (63 - (p1 & 63)));
         if ((hc_ok[w] & m) != m) all = false;
         if ((hc_geo[w] & m) != m) hc_geo[w] |= m, hc_geo_new = true;
+    } else {
+        for (uint64_t w = p0 >> 6; w <= p1 >> 6; w++) {
+            uint64_t m = ~0ull;
+            if (w == p0 >> 6) m &= ~0ull << (p0 & 63);
+            if (w == p1 >> 6) m &= ~0ull >> (63 - (p1 & 63));
+            if ((hc_ok[w] & m) != m) all = false;
+            if ((hc_geo[w] & m) != m) hc_geo[w] |= m, hc_geo_new = true;
+        }
     }
     int c = (int)(o >> hc_shift), c1 = (int)((o + size - 1) >> hc_shift);
     HcChunk *ch = &hc_ch[c];

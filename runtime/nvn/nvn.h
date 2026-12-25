@@ -80,6 +80,7 @@ const NvnTexEntry *nvn_save_preview_entry(uint32_t id);
 typedef struct NvnDescPool {
     uint64_t addr;
     int count;
+    uint32_t tex_gen;      // generation of the registered texture entries
     uint32_t sampler_gen;  // generation of the registered sampler descriptions
     void *entries;  // NvnTexEntry[] or NvnSamplerDesc[]
 } NvnDescPool;

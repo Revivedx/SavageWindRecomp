@@ -258,6 +258,7 @@ VkDescriptorBufferInfo gmem_info(void);
 VkDescriptorBufferInfo gmem_info_hi(void);
 VkDescriptorBufferInfo gsnap_info(int stage);
 void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out, float sc[2], uint32_t wh[2]);
+void vk_exec_desc_reset(void);
 
 // ---- (opt set_reuse) what exec_desc.c's set memo uses of exec.c
 extern uint64_t gcopy_last_mask;
