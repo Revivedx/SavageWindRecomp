@@ -1,16 +1,27 @@
 // BC5 (NVN format 0x4C) view format: SAVAGEWIND_BC5_UNORM picks BC5_UNORM, else BC5_SNORM. The environment is read
 // once (the first fmt_of call), so changing it later in the process must not change the format.
 #include <assert.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <vulkan/vulkan.h>
+#include "vulkan/vk.h"
 
 VkFormat vk_format(uint32_t f);
 bool vk_format_alpha_one(uint32_t f);
+void renderer_texture_scale(NvnTexture *t, float *sx, float *sy);
+
+// The size a pass into a 140x37 capture covers, of the group and at the scale given.
+static bool covers(int group, float scale, float w, float h) {
+    TexBackend b = { .scalable = true, .rs_group = group, .sx = scale, .sy = scale };
+    NvnTexture t = { .width = 140, .height = 37, .backend = &b };
+    float sx, sy;
+    renderer_texture_scale(&t, &sx, &sy);
+    return fabsf(t.width * sx - w) < 0.001f && fabsf(t.height * sy - h) < 0.001f;
+}
 
 static void set_unorm(int on) {
 #ifdef _WIN32
@@ -40,6 +51,14 @@ int main(int argc, char **argv) {
     assert(vk_format(0x4E) == VK_FORMAT_BC7_SRGB_BLOCK);
 
     puts("PASS: 0x4C honours SAVAGEWIND_BC5_UNORM and reads it only once");
+
+    // A message's glow (Sharper text): whole pixels, as its image has. The scene's targets keep their exact scale.
+    assert(covers(RS_MAP, 720 / 1080.0f, 93, 25));
+    assert(covers(RS_MAP, 800 / 1080.0f, 104, 27));
+    assert(covers(RS_MAP, 1, 140, 37));
+    assert(covers(RS_MAP, 0.001f, 1, 1));
+    assert(covers(RS_SCENE, 0.75f, 105, 27.75f));
+    puts("PASS: a capture is drawn over the whole of its image");
 
     if (argc > 1 && !strcmp(argv[1], "--bench")) {
         const int n = 1000000;
