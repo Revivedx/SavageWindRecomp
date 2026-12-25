@@ -164,6 +164,7 @@ typedef struct TexBackend {
     bool cleared_new;            // made zeroed (create_image): float, scaled and depth targets
     bool native_post;           // shader-identified bloom target: never inherit a scene scale
     bool hdr_upgraded;           // the game's linear 10-bit final image, made RGBA16F for HDR (hdr.c)
+    bool fg_alpha;               // made while the HUD's opacity was wanted in it (textures.c fg_alpha_now), upgraded or not
     uint8_t rs_group;            // RS_*: which output scale its allocation follows (textures.c)
     uint32_t guest_w;            // (RS_SHADOW: the guest width its scale is worked out from)
     uint64_t touched_frame, frame_cleared;
@@ -257,6 +258,7 @@ extern bool vk_tex_rt_scope;  // (exec.c begin_pass, opt r8_dcc) images made now
 // made RGBA16F so the tonemap can keep highlights above white; hdr.c records the float image the present copy reads,
 // and device.c presents that instead of the clipped 8-bit copy.
 bool vk_hdr_targets_wanted(void);   // HDR not Off: the game's linear 10-bit final image is made RGBA16F
+bool vk_fg_alpha_wanted(void);      // DLSS Frame Generation: the same without HDR, for the HUD's opacity in its alpha
 bool vk_hdr_game_enabled(void);     // the game's HDR picture: the swapchain is HDR10 and frame generation is off
 bool vk_hdr_output(void);           // the swapchain is HDR10
 const char *vk_hdr_output_name(void);  // "HDR10" or "SDR": the picture now on the swapchain

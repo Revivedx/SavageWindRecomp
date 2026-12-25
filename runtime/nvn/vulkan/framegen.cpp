@@ -251,11 +251,13 @@ extern "C" bool fg_dispatch(VkCommandBuffer cb, const FgConfig *c, const FgFrame
     TRY(ffxFrameInterpolationPrepare(&g.fi, &pd));
 
     FfxResource hudless = image(&f->hudless, L"FG_HudlessColor", false);
+    FfxBackbufferTransferFunction tf = f->max_nits > 0 ? FFX_BACKBUFFER_TRANSFER_FUNCTION_PQ : FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
     FfxOpticalflowDispatchDescription od = {};
     od.commandList = cl;
     od.color = hudless;
     od.reset = f->reset;
-    od.backbufferTransferFunction = FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
+    od.backbufferTransferFunction = tf;
+    if (f->max_nits > 0) od.minMaxLuminance = {0, f->max_nits};
     od.opticalFlowVector = shared(R_OF_VECTOR);
     od.opticalFlowSCD = shared(R_OF_SCD);
     TRY(ffxOpticalflowContextDispatch(&g.of, &od));
@@ -280,9 +282,9 @@ extern "C" bool fg_dispatch(VkCommandBuffer cb, const FgConfig *c, const FgFrame
     dd.viewSpaceToMetersFactor = 1;
     dd.frameTimeDelta = f->frame_ms;
     dd.reset = f->reset;
-    dd.backBufferTransferFunction = FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
+    dd.backBufferTransferFunction = tf;
     dd.minMaxLuminance[0] = 0;
-    dd.minMaxLuminance[1] = 1;
+    dd.minMaxLuminance[1] = f->max_nits > 0 ? f->max_nits : 1;
     dd.frameID = f->frame_id;
     dd.dilatedDepth = pd.dilatedDepth;
     dd.dilatedMotionVectors = pd.dilatedMotionVectors;

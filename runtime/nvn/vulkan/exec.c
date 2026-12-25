@@ -7201,6 +7201,7 @@ static void save_view_png(TexBackend *b, VkImageView src, const char *path);
 static void fg_draw(Prog *pr, CmdRec *r);  // (frame generation, below: the camera, the depth, the HUD-less image)
 static void fg_before_draw(void);
 static void album_before_draw(Prog *pr, CmdRec *r);
+static bool fg_hud_draw(void);
 static bool freecam_hud_drop(Prog *pr, CmdRec *r);
 
 // SAVAGEWIND_ANISO_ALL=<presented frame>: from then on every texture takes Video > Anisotropic filtering's override,
@@ -9774,6 +9775,15 @@ static void draw_(CmdRec *r, bool indexed) {
         k.s.blend_on &= (uint8_t)~1u;
         k.s.write_mask[0] &= 0x7;
     }
+    // Frame generation: a HUD draw that covers what is under it by its alpha leaves in the image's alpha how much of the
+    // scene still shows, that alpha x (1 - its own) (fg_before_draw set it to 1); its colour is as the game has it
+    if ((k.s.blend_on & 1) && (k.s.write_mask[0] & 7) && blend_factor(k.s.blend[0][2]) == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA &&
+        fg_hud_draw()) {
+        k.s.blend[0][3] = 1, k.s.blend[0][4] = k.s.blend[0][2], k.s.blend[0][6] = 1;  // (ZERO, ONE_MINUS_SRC_ALPHA, ADD)
+        k.s.write_mask[0] |= 8;
+    } else if (fg_hud_draw()) {
+        k.s.write_mask[0] &= 7;  // (any other leaves that alpha alone)
+    }
     if (ps.mvec >= 0 && (pr->fi->mvec || pr->fi->mvec_still)) k.s.write_mask[ps.mvec] = 0xF;  // (mvec.c: only motion and still programs write it)
     if (ps.mvec >= 0 && pr->fi->mvec_mask) {  // (the reactive mask: .z alone, the strongest effect kept)
         static const uint8_t max_blend[8] = {0, 2, 2, 2, 2, 5, 5, 0};  // (ONE, ONE, MAX: blend_factor, blend_op)
@@ -11668,6 +11678,7 @@ static struct {
     NvnTexture *out_rt, *scene;  // the image the scene was composited into this frame, and the scene
     VkFormat present_format;     // the presented image's (the HUD-less copy is made in it)
     bool copy_pending, hudless_ok;
+    bool hud_clear, hud_on;      // out_rt's alpha is to be set to 1 before the HUD's first draw; it was: it holds the HUD's
     struct { NvnTexture *depth; uint64_t cb; int draws; float m[FG_CAMERA_FLOATS], link[3]; bool has_link; } cand[4];
     int ncand;
     double prev_vp[16];
@@ -11680,8 +11691,9 @@ static struct {
 // Its own images (with storage use, which post_image's lack): 0 the HUD-less copy, 1 motion vectors, 2..4 the
 // interpolated frames (DLSS's multi frame generation: up to 3)
 static TexBackend *fg_image(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage) {
-    static TexBackend img[7];  // (0 the HUD-less copy, 1 the camera's motion vectors, 2-4 the generated frames, 5 / 6 the
-                               //  final and HUD-less images unflipped with Mirrored world: vk_fg_generate)
+    static TexBackend img[17];  // (0 the HUD-less copy, 1 the camera's motion vectors, 2-4 the generated frames, 5 / 6 the
+                                //  final and HUD-less images unflipped with Mirrored world, 7 / 8 the final and HUD-less
+                                //  images in PQ and 9-11 the generated frames back in float, with HDR: vk_fg_generate; 12 the HUD's opacity, 13 the HUD's layer and 14-16 the generated frames with the HUD for DLSS)
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h || d->format != f)) {
         vk_views_forget(d);
@@ -11713,6 +11725,7 @@ static VkFormat srgb_of(VkFormat f) {
 
 static void fg_copy_hudless(void) {
     fg.copy_pending = false;
+    fg.hud_clear = fg.hud_on = false;
     TexBackend *s = fg.out_rt ? vk_tex(fg.out_rt, true) : NULL;
     if (!s || !s->image || s->aspect != VK_IMAGE_ASPECT_COLOR_BIT || s->layers != 1 || s->samples != 1) return;
     // (as the presented image has it: BOTW draws the HUD into a linear 10-bit image, then draws that into the 8-bit sRGB
@@ -11729,10 +11742,23 @@ static void fg_copy_hudless(void) {
     vk_full_barrier(cb);
     st.rt_dirty = true;
     fg.hudless_ok = true;
+    fg.hud_clear = g_fg_want == FG_DLSS && s->hdr_upgraded && vk_fg_alpha_wanted();
 }
 
+// (the HUD's opacity, exactly: the image's alpha set to 1 after the HUD-less copy, and each HUD draw's blending multiplies
+// it by 1 - its own alpha, draw_)
 static void fg_before_draw(void) {
     if (fg.copy_pending) fg_copy_hudless();
+    if (!fg.hud_clear || !st.rt.ncolor || st.rt.color[0] != fg.out_rt) return;
+    static const float one[4] = {1, 1, 1, 1};
+    static const int32_t all[4] = {0, 0, 16384, 16384};
+    int32_t sc[4];
+    fg.hud_clear = false;
+    fg.hud_on = true;
+    memcpy(sc, st.scissor[0], sizeof sc);
+    memcpy(st.scissor[0], all, sizeof all);
+    clear(0, 0, one, 0x8, false, 0, false, 0, 0);
+    memcpy(st.scissor[0], sc, sizeof sc);
 }
 
 // The Camera Rune's picture in full resolution (Options > album_hq_export; hle/photo.c). At the shutter the game shrinks the
@@ -11810,6 +11836,7 @@ static void world_vp_note(int i) {
     world_vp.frame = frame, world_vp.have = true;
     pthread_mutex_unlock(&world_vp.lock);
 }
+static bool fg_hud_draw(void) { return fg.hud_on && st.rt.ncolor && st.rt.color[0] == fg.out_rt; }
 
 static void fg_draw(Prog *pr, CmdRec *r) {
     if (!g_fg_want && !dlss_wanted() && !rt_xess() && !g_settings.finer_ao && !g_settings.volumetric_fog &&
@@ -11819,8 +11846,22 @@ static void fg_draw(Prog *pr, CmdRec *r) {
     if (fg.frame_id != fnow) {
         fg.frame_id = fnow;
         fg.ncand = 0;
-        fg.hudless_ok = fg.copy_pending = false;
+        fg.hudless_ok = fg.copy_pending = fg.hud_clear = fg.hud_on = false;
         fg.out_rt = fg.scene = NULL;
+    }
+    {   // (testing) SAVAGEWIND_FG_HUD_DRAWS=<n> (counted as SAVAGEWIND_FG_SHOT_AT): from there, one frame's draws over the
+        // HUD-less copy's image (the HUD's), with their blend, as [fg] HUD draw lines
+        extern uint64_t framepace_script_now(void);
+        static long at = -1;
+        static uint64_t on;
+        if (at < 0) at = getenv("SAVAGEWIND_FG_HUD_DRAWS") ? atol(getenv("SAVAGEWIND_FG_HUD_DRAWS")) : 0;
+        uint64_t t = framepace_script_now() ? framepace_script_now() : fnow;
+        if (at && (long)t >= at) on = fnow, at = 0;
+        if (on && on == fnow && fg.hudless_ok && st.rt.ncolor && st.rt.color[0] == fg.out_rt)
+            LOG("[fg] HUD draw: fs %016llx, %d textures, blend %d: colour %d %d op %d, alpha %d %d op %d, write %x\n",
+                (unsigned long long)g_cur_fs_hash, (int)pr->fi->ntex, (int)(st.color_state[0] & 1),
+                blend_factor(st.blend[0][1]), blend_factor(st.blend[0][2]), blend_op(st.blend[0][5]),
+                blend_factor(st.blend[0][3]), blend_factor(st.blend[0][4]), blend_op(st.blend[0][6]), st.channel_mask & 0xF);
     }
     if (st.rt.depth && vk_texture_scale_group(st.rt.depth) == RS_SCENE) {
         Range u = st.ubuf[0][0];
@@ -12053,6 +12094,8 @@ static struct {
     float prev_link[3];
 } cam_mv_cache = {.frame = ~0ull};
 
+extern bool vk_hdr_pq_pass(VkCommandBuffer cb, VkImageView src, VkImageView dst, uint32_t w, uint32_t h, bool decode);  // (device.c)
+
 // At the game's present (device.c), outside the window image's rendering: the frames between the previous one and
 // t (b: its image) into gens[], in order; how many (DLSS: Video > Frame generation multiplier - 1, FSR 3: 1), or 0
 // (not wanted, or this frame lacks what it needs: the next one starts over).
@@ -12132,10 +12175,14 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
         }
         if (ok) {
             TexBackend *hl = fg_image(0, b->width, b->height, srgb_of(unorm_of(b->format)), VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-            {   // (testing) SAVAGEWIND_FG_INPUTS_AT=<n>: the n-th generated frame's HUD-less image and motion vectors
+            bool dump = false;
+            {   // (testing) SAVAGEWIND_FG_INPUTS_AT=<n> (counted as SAVAGEWIND_FG_SHOT_AT): the first generated frame
+                // from there, its HUD-less image, motion vectors and final image, once
+                extern uint64_t framepace_script_frame(uint64_t presented);
                 static long at = -1;
                 if (at < 0) at = getenv("SAVAGEWIND_FG_INPUTS_AT") ? atol(getenv("SAVAGEWIND_FG_INPUTS_AT")) : 0;
-                if (at && (long)fg.frame_id + 1 == at) {
+                if (at && (long)framepace_script_frame(renderer_present_count() + 1) >= at) {
+                    at = 0, dump = true;
                     SDL_CreateDirectory("build/frames");
                     save_view_png(hl, raw_view(hl), "build/frames/fg_hudless.png");
                     save_view_png(mv, post_view(mv), "build/frames/fg_motion.png");
@@ -12143,30 +12190,49 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                     cb = vk_cmd();
                 }
             }
+            // HDR (b is the game's float picture, device.c present_locked): FSR 3 and DLSS-G get it and the HUD-less
+            // copy in PQ, A2B10G10R10, as HDR10 carries them; what they make is in PQ too, back to float below
+            bool pq = b->format == VK_FORMAT_R16G16B16A16_SFLOAT;
+            VkFormat io = pq ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : unorm_of(b->format);
+            TexBackend *in_c = b, *in_h = hl;
+            float peak = 0, gw, uw;
+            if (pq) {
+                in_c = fg_image(7, b->width, b->height, io, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                in_h = fg_image(8, hl->width, hl->height, io, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                vk_hdr_nits(&peak, &gw, &uw);
+                vk_full_barrier(cb);
+                ok = vk_hdr_pq_pass(cb, raw_view(b), raw_view(in_c), b->width, b->height, false) &&
+                     vk_hdr_pq_pass(cb, raw_view(hl), raw_view(in_h), hl->width, hl->height, false);
+                vk_full_barrier(cb);
+                static int told;
+                if (!told++) LOG("[fg] frame generation in PQ (A2B10G10R10), its frames back to the float picture\n");
+            }
             bool dlss = g_fg_want == FG_DLSS;
             int n = dlss ? frame_gen_mult(FG_DLSS) - 1 : 1;
             TexBackend *outs[3];
             for (int k = 0; k < n; k++)
-                outs[k] = fg_image(2 + k, b->width, b->height, unorm_of(b->format),
+                outs[k] = fg_image(2 + k, b->width, b->height, io,
                                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
             TexBackend *o = outs[0];
             // Mirrored world: the final and HUD-less images are flipped (scene_post, after the upscalers), the scene's
             // depth, the motion vectors and the camera aren't. Generation runs on copies of the two flipped back (fg
             // images 5 and 6, a mirrored blit each), all of it as the game made it, and what it makes is flipped after
             // (mirrored): no motion vector or matrix changes. A format the GPU can't blit: generated as it was.
-            TexBackend *color = b, *hudless = hl;
-            bool mirrored = false;
+            TexBackend *color = in_c, *hudless = in_h;
+            bool mirrored = false, hud_back = false;  // (hud_back: DLSS made the frames without the HUD)
+            TexBackend *ul = NULL;  // (DLSS: the HUD's layer)
+            const float srgb[8] = {pq ? 0.0f : 1.0f, fg.hud_on ? 1.0f : 0.0f};  // (the game's images: sRGB without HDR, else linear)
             if (rt_mirror()) {
-                TexBackend *uc = fg_image(5, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-                TexBackend *uh = fg_image(6, hl->width, hl->height, hl->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-                if (mirror_blit_ok(b) && mirror_blit_ok(uc) && mirror_blit_ok(hl) && mirror_blit_ok(uh)) {
+                TexBackend *uc = fg_image(5, in_c->width, in_c->height, in_c->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                TexBackend *uh = fg_image(6, in_h->width, in_h->height, in_h->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                if (mirror_blit_ok(in_c) && mirror_blit_ok(uc) && mirror_blit_ok(in_h) && mirror_blit_ok(uh)) {
                     gp_mark(cb, "frame generation: mirrored world, inputs unflipped");
-                    mirror_blit(cb, b, uc);
-                    mirror_blit(cb, hl, uh);
+                    mirror_blit(cb, in_c, uc);
+                    mirror_blit(cb, in_h, uh);
                     color = uc, hudless = uh, mirrored = true;
                 }
             }
-            FgConfig cfg = {b->width, b->height, db->width, db->height, unorm_of(b->format), unorm_of(hl->format), false};
+            FgConfig cfg = {b->width, b->height, db->width, db->height, unorm_of(color->format), unorm_of(hudless->format), false};
             static int dbg = -1;
             if (dbg < 0) dbg = getenv("SAVAGEWIND_FG_DEBUG_VIEW") != NULL;
             FgFrame f = {.color = {color->image, unorm_of(color->format), color->width, color->height},
@@ -12175,7 +12241,7 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                          .motion = {mv->image, mv->format, mv->width, mv->height},
                          .out = {o->image, o->format, o->width, o->height},
                          .near_ = m[56], .far_ = m[57], .fovy = 2 * atanf(1 / m[33]), .frame_ms = frame_ms,
-                         .frame_id = ++fg.frame_id, .reset = reset, .debug_view = dbg};
+                         .frame_id = ++fg.frame_id, .reset = reset, .debug_view = dbg, .max_nits = pq ? peak : 0};
             if (objv) f.motion_scale[0] = -0.5f * (float)db->width, f.motion_scale[1] = 0.5f * (float)db->height;
             {
                 static int lo = -1;
@@ -12189,15 +12255,49 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
             gp_mark(cb, dlss ? "frame generation: DLSS" : "frame generation: FSR 3 optical flow + interpolation");
             static int test = -1;  // (measuring) SAVAGEWIND_FG_TEST=2: no interpolation (the HUD-less copy shown instead)
             if (test < 0) test = getenv("SAVAGEWIND_FG_TEST") ? atoi(getenv("SAVAGEWIND_FG_TEST")) : 0;
-            if (test == 2) {
+            if (!ok) {
+                // (HDR: the PQ passes unavailable: no frame made this time)
+            } else if (test == 2) {
                 outs[0] = hl, n = 1;
                 ok = true;
                 mirrored = false;  // (hl itself, flipped already)
             } else if (dlss) {
                 // NVIDIA DLSS Frame Generation (dlss.c): the same inputs, and the camera's matrices. NGX records into cb
                 // on the recorder thread, in its turn, as FidelityFX does below (dlss.c dlssg_run)
-                DlssgFrame d = {.color = color, .hudless = hudless, .view_format = unorm_of(b->format), .depth = db, .motion = mv,
+                // The HUD kept out of generation: NGX gets the HUD-less image as its frame too, and each frame it makes
+                // gets the HUD back over it at the end (hud_back: fg_ui_layer.frag, fg_ui_over.frag), from the game's own
+                // final and HUD-less images. Handed to NGX (DLSSG.UIAlpha) the opacity left blocks around
+                // the HUD's soft shadows, and a mask smears under them. The HUD is the newer real frame's.
+                // (A/B) SAVAGEWIND_DLSSG_UI_IN=1: NGX gets the final image and the opacity instead;
+                // SAVAGEWIND_DLSSG_NO_UI_ALPHA=1, with it: no opacity either
+                TexBackend *ua = NULL;
+                static int ui_in = -1, no_ua;
+                if (ui_in < 0) {
+                    ui_in = getenv("SAVAGEWIND_DLSSG_UI_IN") != NULL;
+                    no_ua = getenv("SAVAGEWIND_DLSSG_NO_UI_ALPHA") != NULL;
+                }
+                if (!ui_in || !no_ua) {
+                    ul = fg_image(13, b->width, b->height, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                    VkImageView lv[3] = {raw_view(b), raw_view(hl), raw_view(ob)};
+                    gp_mark(cb, "frame generation: DLSS, the HUD's layer");
+                    post_pass(cb, "fg_ui_layer.frag", lv, 3, ul, srgb, false);
+                    vk_full_barrier(cb);
+                }
+                if (ui_in && !no_ua) {
+                    VkImageView uv[1] = {raw_view(ul)};
+                    const float flip[8] = {mirrored ? 1.0f : 0.0f};
+                    ua = fg_image(12, color->width, color->height, VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                    post_pass(cb, "fg_ui_alpha.frag", uv, 1, ua, flip, false);
+                    vk_full_barrier(cb);
+                    if (dump) save_view_png(ua, post_view(ua), "build/frames/fg_ui_alpha.png"), cb = vk_cmd();
+                }
+                gp_mark(cb, "frame generation: DLSS");  // (its own time again, after the passes above)
+                static int told;
+                if (!told++) LOG("[fg] DLSS frame generation: %s, its opacity %s\n", ui_in ? "NGX gets the HUD" : "the HUD kept out, put back over the frames made",
+                                 fg.hud_on ? "from its draws" : "estimated");
+                DlssgFrame d = {.color = ui_in ? color : hudless, .hudless = hudless, .view_format = unorm_of(color->format), .depth = db, .motion = mv,
                                 .out = {outs[0], outs[n > 1 ? 1 : 0], outs[n > 2 ? 2 : 0]}, .count = n,
+                                .ui_alpha = ui_in ? ua : NULL,
                                 .ysign = fg_ysign(), .gl_depth = nvn_depth_mode() == 0, .near_ = f.near_, .far_ = f.far_, .fovy = f.fovy,
                                 .reset = reset};
                 memcpy(d.vp, vp, sizeof vp), memcpy(d.prev_vp, fg.prev_vp, sizeof d.prev_vp);
@@ -12208,6 +12308,7 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                 memcpy(d.cam_pos, pos, sizeof pos), memcpy(d.cam_up, up, sizeof up);
                 memcpy(d.cam_right, right, sizeof right), memcpy(d.cam_fwd, fwd, sizeof fwd);
                 ok = vk_dlssg_dispatch(cb, &d);
+                hud_back = ok && !ui_in;
             } else if (atomic_load(&fg_failed)) {
                 ok = false;
             } else {
@@ -12225,6 +12326,30 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                 gp_mark(cb, "frame generation: mirrored world, outputs flipped");
                 for (int k = 0; k < n; k++) map_mirror_image(outs[k], 40);
                 cb = vk_cmd();
+            }
+            if (ok && pq && test != 2) {  // (the frames made, in PQ, back to float: presented as the game's are)
+                vk_full_barrier(cb);
+                for (int k = 0; k < n && ok; k++) {
+                    TexBackend *fl = fg_image(9 + k, outs[k]->width, outs[k]->height, VK_FORMAT_R16G16B16A16_SFLOAT,
+                                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                    ok = vk_hdr_pq_pass(cb, raw_view(outs[k]), raw_view(fl), fl->width, fl->height, true);
+                    outs[k] = fl;
+                }
+                vk_full_barrier(cb);
+            }
+            if (ok && hud_back) {  // (DLSS: the HUD back over each frame made, from the game's own final and HUD-less
+                                   //  images, as presented: linear with HDR, the frames back in float; into images of
+                                   //  their own)
+                vk_full_barrier(cb);
+                gp_mark(cb, "frame generation: DLSS, the HUD put back");
+                for (int k = 0; k < n; k++) {
+                    TexBackend *w = fg_image(14 + k, outs[k]->width, outs[k]->height, outs[k]->format,
+                                             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                    VkImageView ov[2] = {raw_view(outs[k]), raw_view(ul)};
+                    post_pass(cb, "fg_ui_over.frag", ov, 2, w, srgb, false);
+                    outs[k] = w;
+                }
+                vk_full_barrier(cb);
             }
             gp_mark(cb, "frame generation: done");
             vk_dyn_forget();
@@ -12244,7 +12369,7 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
     }
     fg.have_prev = ok;
     fg.ncand = 0;
-    fg.hudless_ok = fg.copy_pending = false;
+    fg.hudless_ok = fg.copy_pending = fg.hud_clear = fg.hud_on = false;
     fg.out_rt = fg.scene = NULL;
     return ngen;
 }
