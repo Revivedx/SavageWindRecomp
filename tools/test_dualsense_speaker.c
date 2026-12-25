@@ -317,6 +317,78 @@ static void test_zero_work_off_and_runtime_lifecycle(void) {
     assert(rms_of(buf, 512) == 0.0f);
 }
 
+static void test_trigger_pool_and_sync_teardown(void) {
+    SDL_Gamepad *pad = (SDL_Gamepad *)(uintptr_t)1;
+    g_loader_started = true;
+    g_settings.dualsense_speaker_mode = DS_SPEAKER_LAYERED;
+    g_settings.dualsense_speaker_volume = 80;
+    fake_default_device = "Speakers (Realtek Audio)";
+    fake_ticks_ms += 3000;
+    dualsense_speaker_sync(pad, true);
+    dualsense_speaker_set_stream_ready(true);
+    atomic_store(&g_rain_level, 0);
+
+    // Saturate the lock-free MPSC trigger pool past DS_TRIGGER_RING (33 cues -> 1 drop, which stalled
+    // the old cursor ring for 31 cues), drain, let slots finish, then verify the very next cue plays immediately.
+    for (int i = 0; i < DS_TRIGGER_RING + 1; i++) trigger_push(CUE_SYNTH_BOW, 0.7f);
+    for (int i = 0; i < DS_TRIGGER_RING; i++) assert(atomic_load(&g_trig_ring[i].state) == 2);
+
+    float buf[512];
+    dualsense_speaker_mix(buf, 512);
+    assert(rms_of(buf, 512) > 0.05f);
+    for (int i = 0; i < DS_TRIGGER_RING; i++) assert(atomic_load(&g_trig_ring[i].state) == 0);
+
+    // Render past the 140 ms bow synth duration so all voice slots return to SLOT_FREE.
+    for (int b = 0; b < 20; b++) dualsense_speaker_mix(buf, 512);
+    assert(rms_of(buf, 512) < 1e-4f);
+    for (int k = 0; k < DS_SPEAKER_SLOTS; k++) assert(g_slots[k].kind == SLOT_FREE);
+
+    // Single push right after saturation recovery must drain and play immediately (no 31-cue stall).
+    trigger_push(CUE_SYNTH_BOW, 0.8f);
+    dualsense_speaker_mix(buf, 512);
+    assert(rms_of(buf, 512) > 0.05f);
+    for (int i = 0; i < DS_TRIGGER_RING; i++) assert(atomic_load(&g_trig_ring[i].state) == 0);
+
+    // Out-of-order slot scan: a producer mid-write on slot 0 (state == 1) must not stall draining other slots.
+    for (int b = 0; b < 20; b++) dualsense_speaker_mix(buf, 512);
+    atomic_store(&g_trig_ring[0].state, 1);
+    trigger_push(CUE_SYNTH_BOW, 0.8f);
+    dualsense_speaker_mix(buf, 512);
+    assert(rms_of(buf, 512) > 0.05f);
+    atomic_store(&g_trig_ring[0].state, 0);
+
+    // Synchronous teardown: populate slots, rain envelope, HPF, droplets, and an undrained trigger, then
+    // verify speaker_teardown() clears everything immediately (before any subsequent dualsense_speaker_mix call).
+    atomic_store(&g_rain_level, 2);
+    for (int b = 0; b < 20; b++) dualsense_speaker_mix(buf, 256);
+    trigger_push(CUE_SYNTH_BOW, 0.8f);
+    dualsense_speaker_mix(buf, 64);
+    g_drops[0].active = true;
+    trigger_push(CUE_SYNTH_BOW, 0.8f);
+
+    bool had_slot = false, had_trig = false;
+    for (int k = 0; k < DS_SPEAKER_SLOTS; k++)
+        if (g_slots[k].kind != SLOT_FREE) had_slot = true;
+    for (int i = 0; i < DS_TRIGGER_RING; i++)
+        if (atomic_load(&g_trig_ring[i].state) == 2) had_trig = true;
+    assert(had_slot && had_trig && g_rain_env > 0.0f && (g_hpf.z1 != 0.0f || g_hpf.z2 != 0.0f));
+
+    dualsense_speaker_reset();
+    for (int k = 0; k < DS_SPEAKER_SLOTS; k++) assert(g_slots[k].kind == SLOT_FREE);
+    for (int d = 0; d < 4; d++) assert(!g_drops[d].active);
+    assert(g_hpf.z1 == 0.0f && g_hpf.z2 == 0.0f);
+    assert(g_rain_env == 0.0f);
+    assert(g_rain_hp_prev_x == 0.0f && g_rain_hp_prev_y == 0.0f);
+    for (int i = 0; i < DS_TRIGGER_RING; i++) assert(atomic_load(&g_trig_ring[i].state) == 0);
+
+    // Re-activating immediately without mixing while off must yield silence (no stale residual audio).
+    fake_ticks_ms += 3000;
+    dualsense_speaker_sync(pad, true);
+    dualsense_speaker_set_stream_ready(true);
+    dualsense_speaker_mix(buf, 512);
+    assert(rms_of(buf, 512) == 0.0f);
+}
+
 int main(void) {
     test_hid_report_and_merging();
     test_hpf_320();
@@ -324,6 +396,7 @@ int main(void) {
     test_ducking_and_headset_guard();
     test_rain_state_and_fadeout();
     test_zero_work_off_and_runtime_lifecycle();
-    puts("dualsense-speaker: HID routing/merge, 320 Hz HPF, ducking, headset guard, rain fade-out, Off zero-work, within_ns and reset checks passed");
+    test_trigger_pool_and_sync_teardown();
+    puts("dualsense-speaker: HID routing/merge, 320 Hz HPF, ducking, headset guard, rain fade-out, Off zero-work, within_ns, trigger pool and sync reset checks passed");
     return 0;
 }

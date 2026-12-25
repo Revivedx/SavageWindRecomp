@@ -159,9 +159,8 @@ static atomic_int g_active_mode;      // cached g_settings.dualsense_speaker_mod
 static atomic_int g_active_vol = DS_SPEAKER_VOL_DEFAULT;
 static atomic_int g_rain_level;       // 0 = off, 1 = light rain, 2 = heavy / thunder rain
 static atomic_uint g_duck_epoch;      // bumped with release semantics whenever ducking state changes
-static atomic_uint g_reset_gen;       // bumped on RT_ON_RESET / teardown so audio callback clears slots
 
-// Lock-free trigger ring (MPSC: voice / main threads -> audio callback thread)
+// Lock-free trigger pool (MPSC: voice / main threads -> audio callback thread)
 #define DS_TRIGGER_RING 32
 typedef struct {
     atomic_int state;  // 0 = free, 1 = writing, 2 = ready
@@ -170,19 +169,24 @@ typedef struct {
 } DsTriggerMsg;
 
 static DsTriggerMsg g_trig_ring[DS_TRIGGER_RING];
-static atomic_uint g_trig_write;
-static uint32_t g_trig_read;
+static atomic_uint g_trig_hint;
 
 static void trigger_push(int cue_id, float gain) {
     if (gain <= 0.0f) return;
-    uint32_t idx = atomic_fetch_add_explicit(&g_trig_write, 1, memory_order_relaxed) & (DS_TRIGGER_RING - 1);
-    DsTriggerMsg *m = &g_trig_ring[idx];
-    int expected = 0;
-    if (!atomic_compare_exchange_strong_explicit(&m->state, &expected, 1, memory_order_acquire, memory_order_relaxed))
-        return;  // ring saturated in an extreme burst: drop rather than block
-    m->cue_id = cue_id;
-    m->gain = gain;
-    atomic_store_explicit(&m->state, 2, memory_order_release);
+    uint32_t start = atomic_fetch_add_explicit(&g_trig_hint, 1, memory_order_relaxed);
+    for (uint32_t i = 0; i < DS_TRIGGER_RING; i++) {
+        DsTriggerMsg *m = &g_trig_ring[(start + i) & (DS_TRIGGER_RING - 1)];
+        if (atomic_load_explicit(&m->state, memory_order_relaxed) != 0) continue;
+        int expected = 0;
+        if (atomic_compare_exchange_strong_explicit(&m->state, &expected, 1,
+                                                    memory_order_acquire, memory_order_relaxed)) {
+            m->cue_id = cue_id;
+            m->gain = gain;
+            atomic_store_explicit(&m->state, 2, memory_order_release);
+            return;
+        }
+    }
+    // Pool saturated in an extreme burst: drop rather than block.
 }
 
 static bool trigger_cue_cooldown(int cue_id, uint64_t now) {
@@ -711,7 +715,6 @@ static float g_rain_env;
 static float g_rain_hp_prev_x, g_rain_hp_prev_y;
 static float g_sw_gain_slew = 0.75f;
 static uint32_t g_rng = 0x5EED1234u;
-static uint32_t g_seen_reset_gen;
 
 static inline float rng_unit(void) {
     uint32_t x = g_rng;
@@ -732,13 +735,12 @@ static DsVoiceSlot *alloc_slot(void) {
 }
 
 static void drain_triggers(void) {
-    for (int n = 0; n < DS_TRIGGER_RING; n++) {
-        DsTriggerMsg *m = &g_trig_ring[g_trig_read & (DS_TRIGGER_RING - 1)];
-        if (atomic_load_explicit(&m->state, memory_order_acquire) != 2) break;
+    for (int i = 0; i < DS_TRIGGER_RING; i++) {
+        DsTriggerMsg *m = &g_trig_ring[i];
+        if (atomic_load_explicit(&m->state, memory_order_acquire) != 2) continue;
         int cue_id = m->cue_id;
         float gain = m->gain;
         atomic_store_explicit(&m->state, 0, memory_order_release);
-        g_trig_read++;
 
         DsVoiceSlot *s = alloc_slot();
         memset(s, 0, sizeof *s);
@@ -809,18 +811,6 @@ static float rain_step(int level) {
 
 void dualsense_speaker_mix(float *out_mono, int frames) {
     if (!out_mono || frames <= 0) return;
-    uint32_t gen = atomic_load_explicit(&g_reset_gen, memory_order_acquire);
-    if (gen != g_seen_reset_gen) {
-        g_seen_reset_gen = gen;
-        memset(g_slots, 0, sizeof g_slots);
-        memset(g_drops, 0, sizeof g_drops);
-        g_hpf = (DsBiquad){0, 0};
-        g_rain_env = 0.0f;
-        g_rain_hp_prev_x = g_rain_hp_prev_y = 0.0f;
-        for (int i = 0; i < DS_TRIGGER_RING; i++) atomic_store_explicit(&g_trig_ring[i].state, 0, memory_order_relaxed);
-        g_trig_read = atomic_load_explicit(&g_trig_write, memory_order_relaxed);
-    }
-
     if (!atomic_load_explicit(&g_speaker_active, memory_order_acquire)) {
         // Still allow rain envelope to decay cleanly while inactive so re-entering never clicks.
         g_rain_env = 0.0f;
@@ -873,9 +863,15 @@ static void speaker_teardown(void) {
     atomic_store_explicit(&g_rain_level, 0, memory_order_relaxed);
     g_bow_prev = DS_BOW_IDLE;
     refresh_active_state();
-    atomic_fetch_add_explicit(&g_reset_gen, 1, memory_order_release);
     dualsense_haptics_stop();
     vibration_speaker_off();
+    // Audio stream is stopped and joined by dualsense_haptics_stop(); reset mixer and trigger pool synchronously.
+    memset(g_slots, 0, sizeof g_slots);
+    memset(g_drops, 0, sizeof g_drops);
+    g_hpf = (DsBiquad){0, 0};
+    g_rain_env = 0.0f;
+    g_rain_hp_prev_x = g_rain_hp_prev_y = 0.0f;
+    for (int i = 0; i < DS_TRIGGER_RING; i++) atomic_store_explicit(&g_trig_ring[i].state, 0, memory_order_release);
 }
 
 RT_ON_RESET(dualsense_speaker_reset) {

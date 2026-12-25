@@ -75,12 +75,12 @@ RT_ON_RESET(vibration_reset) {
 static pthread_mutex_t rumble_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t rumble_cond = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t rumble_done_cond = PTHREAD_COND_INITIALIZER;
-static SDL_Gamepad *req_pad, *inflight_pad, *failed_pad, *spk_active_pad;
+static SDL_Gamepad *req_pad, *inflight_pad, *closing_pad, *failed_pad, *spk_active_pad;
 static uint16_t req_low, req_high;
 static int req_tension;
 static bool req_spk_on;
 static int req_spk_vol;
-static uint64_t req_seq, done_seq;
+static uint64_t req_seq, done_seq, pad_close_gen;
 static bool worker_started;
 static bool force_resync;
 
@@ -100,6 +100,7 @@ static void *rumble_worker(void *arg) {
     int tension_sent = TENSION_NONE;
     bool spk_sent_on = false;
     int spk_sent_vol = -1;
+    uint64_t seen_close_gen = 0;
     pthread_mutex_lock(&rumble_lock);
     for (;;) {
         while (done_seq == req_seq || !req_pad) {
@@ -108,6 +109,13 @@ static void *rumble_worker(void *arg) {
                 pthread_cond_broadcast(&rumble_done_cond);
             }
             pthread_cond_wait(&rumble_cond, &rumble_lock);
+        }
+        if (seen_close_gen != pad_close_gen) {
+            effect_pad = NULL;
+            tension_sent = TENSION_NONE;
+            spk_sent_on = false;
+            spk_sent_vol = -1;
+            seen_close_gen = pad_close_gen;
         }
         SDL_Gamepad *p = req_pad;
         uint16_t lo = req_low, hi = req_high;
@@ -158,35 +166,42 @@ static void *rumble_worker(void *arg) {
 void vibration_pad_closed(SDL_Gamepad *gone) {
     if (!gone) return;
     pthread_mutex_lock(&rumble_lock);
+    closing_pad = gone;
     if (req_pad == gone) {
         req_pad = NULL;
-        done_seq = req_seq;
+        if (inflight_pad != gone) done_seq = req_seq;
     }
-    if (failed_pad == gone) failed_pad = NULL;
-    if (spk_active_pad == gone) spk_active_pad = NULL;
     while (inflight_pad == gone) pthread_cond_wait(&rumble_done_cond, &rumble_lock);
+    if (!req_pad && done_seq < req_seq) done_seq = req_seq;
+    if (spk_active_pad == gone) spk_active_pad = NULL;
+    if (failed_pad == gone) failed_pad = NULL;
+    pad_close_gen++;
+    force_resync = true;
+    if (closing_pad == gone) closing_pad = NULL;
+    pthread_cond_broadcast(&rumble_done_cond);
     pthread_mutex_unlock(&rumble_lock);
 }
 
 void vibration_flush(void) {
     pthread_mutex_lock(&rumble_lock);
-    while (done_seq < req_seq) pthread_cond_wait(&rumble_done_cond, &rumble_lock);
+    while (done_seq < req_seq || inflight_pad != NULL) pthread_cond_wait(&rumble_done_cond, &rumble_lock);
     pthread_mutex_unlock(&rumble_lock);
 }
 
 void vibration_speaker_off(void) {
     pthread_mutex_lock(&rumble_lock);
     force_resync = true;
-    if (worker_started && spk_active_pad) {
+    while (done_seq < req_seq || inflight_pad != NULL) pthread_cond_wait(&rumble_done_cond, &rumble_lock);
+    if (worker_started && spk_active_pad && spk_active_pad != closing_pad) {
         req_pad = spk_active_pad;
         req_low = 0;
         req_high = 0;
         req_tension = TENSION_NONE;
         req_spk_on = false;
         req_spk_vol = 0;
-        req_seq++;
+        uint64_t off_seq = ++req_seq;
         pthread_cond_signal(&rumble_cond);
-        while (done_seq < req_seq) pthread_cond_wait(&rumble_done_cond, &rumble_lock);
+        while (done_seq < off_seq) pthread_cond_wait(&rumble_done_cond, &rumble_lock);
     }
     pthread_mutex_unlock(&rumble_lock);
 }
