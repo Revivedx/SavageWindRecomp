@@ -1802,6 +1802,28 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o.rgb = mix(o.rgb, pc.col[w].rgb, 0.95 * cov[w]);\n"
                "}\n";
     }
+    // 3D-scene film grain (Video > Advanced > Film grain; exec.c scene_post): animated luminance-weighted grain without touching the HUD.
+    if (!strcmp(name, "film_grain.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 p; vec4 q; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "float hash12(vec2 p) {\n"
+               "  vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n"
+               "  p3 += dot(p3, p3.yzx + 33.33);\n"
+               "  return fract((p3.x + p3.y) * p3.z);\n"
+               "}\n"
+               "void main() {\n"
+               "  vec4 s = texelFetch(t, ivec2(gl_FragCoord.xy), 0);\n"
+               "  float n1 = hash12(gl_FragCoord.xy + vec2(pc.p.x * 13.0, pc.p.x * 29.0));\n"
+               "  float n2 = hash12(gl_FragCoord.xy + vec2(pc.p.x * 41.0, pc.p.x * 7.0));\n"
+               "  float grain = (n1 - n2) * pc.p.y;\n"
+               "  float y = dot(clamp(s.rgb, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));\n"
+               "  float w = 1.0 - smoothstep(0.35, 1.0, y) * 0.75;\n"
+               "  o = vec4(max(s.rgb + vec3(grain * w), 0.0), s.a);\n"
+               "}\n";
+    }
     if (!strcmp(name, "deband.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"

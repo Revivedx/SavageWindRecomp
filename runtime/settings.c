@@ -139,6 +139,7 @@ Settings g_settings = {
     .ambient_occlusion = true,
     .finer_ao = false,
     .debanding = false,
+    .film_grain = false,
     .local_lights = true,
     .light_shafts = true,
     .grass = true,
@@ -978,6 +979,7 @@ void settings_load(void) {
         else if (!strcmp(key, "ambient_occlusion")) g_settings.ambient_occlusion = atoi(val) != 0;
         else if (!strcmp(key, "finer_ao")) g_settings.finer_ao = atoi(val) != 0;
         else if (!strcmp(key, "debanding")) g_settings.debanding = atoi(val) != 0;
+        else if (!strcmp(key, "film_grain")) g_settings.film_grain = atoi(val) != 0;
         else if (!strcmp(key, "contact_shadows")) {  // (percent; the menu offers 0, 50 and 100)
             int v = atoi(val);
             g_settings.contact_shadows = v < 0 ? 0 : v > 100 ? 100 : v;
@@ -1446,6 +1448,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "ambient_occlusion = %d\n", g_settings.ambient_occlusion ? 1 : 0);
     fprintf(f, "finer_ao = %d\n", g_settings.finer_ao ? 1 : 0);
     fprintf(f, "debanding = %d\n", g_settings.debanding ? 1 : 0);
+    fprintf(f, "film_grain = %d\n", g_settings.film_grain ? 1 : 0);
     fprintf(f, "contact_shadows = %d\n", g_settings.contact_shadows);
     fprintf(f, "local_lights = %d\nlight_shafts = %d\n", g_settings.local_lights ? 1 : 0, g_settings.light_shafts ? 1 : 0);
     fprintf(f, "grass = %d\n", g_settings.grass ? 1 : 0);

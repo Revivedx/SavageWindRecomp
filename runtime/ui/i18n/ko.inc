@@ -2180,3 +2180,5 @@ T("A version of Savage Wind made by someone else, with its own download. It can 
 T("Experimental", "실험적")
 T("Play in PC VR, with motion controls, in first or third person. By guideahon.", "PC VR에서 모션 컨트롤로, 1인칭 또는 3인칭으로 플레이합니다. guideahon 제작.")
 T("Play online with up to 8 players, or in split screen. By Jaumjvrs.", "최대 8명이 온라인으로, 또는 화면 분할로 플레이합니다. Jaumjvrs 제작.")
+T("Film grain", "필름 그레인")
+T("Adds subtle animated film grain to the 3D scene without affecting the HUD.", "HUD에 영향을 주지 않고 3D 장면에 은은한 움직이는 필름 그레인을 추가합니다.")

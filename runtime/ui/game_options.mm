@@ -1247,6 +1247,9 @@ void build_items(void) {
     v.push_back(toggle(P_VIDEO_ADV, "Debanding", "Smooths colour banding in the sky and distant fog without blurring textures or affecting the HUD.",
                        [](const Item &) { return (int)g_settings.debanding; },
                        [](const Item &, int x) { g_settings.debanding = x != 0; }, 0));
+    v.push_back(toggle(P_VIDEO_ADV, "Film grain", "Adds subtle animated film grain to the 3D scene without affecting the HUD.",
+                       [](const Item &) { return (int)g_settings.film_grain; },
+                       [](const Item &, int x) { g_settings.film_grain = x != 0; }, 0));
     v.push_back(toggle(P_VIDEO_ADV, "Grass", "Grass blades and ground cover. Off: bare terrain, faster.",
                        [](const Item &) { return (int)g_settings.grass; },
                        [](const Item &, int x) { g_settings.grass = x; }, 1));
