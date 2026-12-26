@@ -1,5 +1,6 @@
 // Synthetic unit tests for Controls > DualSense speaker (runtime/hle/dualsense_speaker.c & dualsense_speaker.h),
 // with no game files or physical controller. make test-dualsense-speaker
+#define DS_SPEAKER_TEST 1
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -45,13 +46,15 @@ const char *SDL_GetAudioDeviceName(SDL_AudioDeviceID id) {
 }
 uint64_t plat_now_ns(void) { return fake_now_ns; }
 uint64_t kernel_heap_size(void) { return 0; }
+static bool fake_paused, fake_in_event, fake_dialogue;
 bool input_window_focused(void) { return fake_window_focused; }
 bool game_place_interior(void) { return false; }
-bool framepace_paused(void) { return false; }
+bool framepace_paused(void) { return fake_paused; }
 bool framepace_menu_ui(void) { return false; }
 bool framepace_title_ui(void) { return false; }
 bool framepace_loading_ui(void) { return false; }
-bool framepace_in_event(void) { return false; }
+bool framepace_in_event(void) { return fake_in_event; }
+bool framepace_dialogue_ui(void) { return fake_dialogue; }
 float shrine_sensor_gain(int vol) { return vol <= 0 ? 0.0f : vol >= 100 ? 1.0f : powf(vol / 100.0f, 1.5f); }
 bool rt_game_path(const char *rel, char *out, size_t n) { (void)rel; (void)out; (void)n; return false; }
 GfFile *gf_open(const char *path) { (void)path; return NULL; }
@@ -108,24 +111,24 @@ static void test_hid_report_and_merging(void) {
     dualsense_build_effect_report(r, false, TENSION_NONE, true, true, 50);
     assert(r[0] == (0x20 | 0x80));
     assert((r[0] & 0x02) == 0);  // NEVER sets UseRumbleNotHaptics!
-    assert(r[1] == (0x02 | 0x80));
+    assert(r[1] == 0x80);        // AudioControl2 only; NEVER touches mic LED or power-save mute (r[1] & 0x03 == 0)!
+    assert((r[1] & 0x03) == 0);
     assert(r[5] == 0x39);
     assert(r[7] == 0x30);        // X_X_R: internal speaker reads USB Ch 2
-    assert(r[9] == 0x00);
     assert(r[37] == 0x00);       // 0 dB speaker preamp (clean anti-clipping headroom)
 
     // Speaker-only OFF report resets volume, routing, and preamp cleanly.
     dualsense_build_effect_report(r, false, TENSION_NONE, true, false, 0);
     assert(r[0] == (0x20 | 0x80));
     assert((r[0] & 0x02) == 0);
-    assert(r[1] == (0x02 | 0x80));
-    assert(r[5] == 0x00 && r[7] == 0x00 && r[9] == 0x00 && r[37] == 0x00);
+    assert(r[1] == 0x80 && (r[1] & 0x03) == 0);
+    assert(r[5] == 0x00 && r[7] == 0x00 && r[37] == 0x00);
 
     // Merged report: concurrent trigger release (0x05) + speaker ON must preserve BOTH!
     dualsense_build_effect_report(r, true, TENSION_NONE, true, true, 100);
     assert(r[0] == (0x04 | 0x08 | 0x20 | 0x80));
     assert((r[0] & 0x02) == 0);
-    assert(r[1] == (0x02 | 0x80));
+    assert(r[1] == 0x80 && (r[1] & 0x03) == 0);
     assert(r[10] == 0x05 && r[21] == 0x05);  // trigger release preserved
     assert(r[5] == 0x54 && r[7] == 0x30 && r[37] == 0x00);
 
@@ -133,6 +136,7 @@ static void test_hid_report_and_merging(void) {
     dualsense_build_effect_report(r, true, TENSION_RIGHT, true, false, 0);
     assert(r[0] == (0x04 | 0x08 | 0x20 | 0x80));
     assert((r[0] & 0x02) == 0);
+    assert(r[1] == 0x80 && (r[1] & 0x03) == 0);
     assert(r[10] == 0x21 && r[21] == 0x05);  // bow draw preserved
     assert(r[5] == 0x00 && r[7] == 0x00 && r[37] == 0x00);
 
@@ -140,6 +144,14 @@ static void test_hid_report_and_merging(void) {
     dualsense_build_effect_report(r, true, TENSION_RIGHT, false, false, 0);
     assert(r[0] == 0x0C && r[1] == 0x00 && r[5] == 0x00 && r[7] == 0x00 && r[37] == 0x00);
     assert(r[10] == 0x21 && r[21] == 0x05);
+
+    // Bow release edge: fire only on a real shot (NOCK/DRAW/NOCK_AGAIN -> SHOT), never on B-cancel (-> IDLE).
+    assert(dualsense_speaker_bow_shot(DS_BOW_DRAW, DS_BOW_SHOT));
+    assert(dualsense_speaker_bow_shot(DS_BOW_NOCK, DS_BOW_SHOT));
+    assert(dualsense_speaker_bow_shot(DS_BOW_NOCK_AGAIN, DS_BOW_SHOT));
+    assert(!dualsense_speaker_bow_shot(DS_BOW_DRAW, DS_BOW_IDLE));
+    assert(!dualsense_speaker_bow_shot(DS_BOW_IDLE, DS_BOW_SHOT));
+    assert(!dualsense_speaker_bow_shot(DS_BOW_SHOT, DS_BOW_SHOT));
 }
 
 static void test_hpf_350(void) {
@@ -398,6 +410,51 @@ static void test_trigger_pool_and_sync_teardown(void) {
     assert(rms_of(buf, 512) == 0.0f);
 }
 
+static void test_cutscene_movie_and_dialogue_gating(void) {
+    SDL_Gamepad *pad = (SDL_Gamepad *)(uintptr_t)1;
+    g_loader_started = true;
+    g_settings.dualsense_speaker_mode = DS_SPEAKER_FOCUSED;
+    g_settings.dualsense_speaker_volume = 80;
+    fake_default_device = "Speakers (Realtek Audio)";
+    fake_paused = fake_in_event = fake_dialogue = false;
+    g_movie_playing = 0;
+    fake_ticks_ms += 3000;
+    dualsense_speaker_sync(pad, true);
+    dualsense_speaker_set_stream_ready(true);
+    dualsense_speaker_weather_frame();
+
+    int16_t slate_coefs[16] = {19, 29, 39, 49, 59, 69, 79, 89, 12, 23, 34, 45, 56, 67, 78, 90};
+    coef_tab_insert((const uint8_t *)slate_coefs, CUE_SLATE_OPEN);
+    uint64_t sh = ds_coef_hash((const uint8_t *)slate_coefs);
+    assert(dualsense_speaker_duck_gain(sh) == 0.25f);
+
+    // Cutscene (in_event), pre-rendered movie (g_movie_playing), and dialogue must each silence speaker & disable ducking!
+    float buf[512];
+    for (int kind = 0; kind < 3; kind++) {
+        uint32_t ep0 = dualsense_speaker_duck_epoch();
+        fake_in_event = (kind == 0);
+        g_movie_playing = (kind == 1) ? 1 : 0;
+        fake_dialogue = (kind == 2);
+        dualsense_speaker_weather_frame();
+        assert(dualsense_speaker_duck_epoch() > ep0);
+        assert(dualsense_speaker_duck_gain(sh) == 1.0f);  // main cutscene/dialogue audio untouched!
+        fake_now_ns += 500000000ull;
+        dualsense_speaker_on_voice(slate_coefs);
+        trigger_push(CUE_SYNTH_BOW, 0.8f);
+        dualsense_speaker_mix(buf, 512);
+        assert(rms_of(buf, 512) == 0.0f);
+
+        // Return to gameplay -> ducking & cues resume cleanly!
+        uint32_t ep1 = dualsense_speaker_duck_epoch();
+        fake_in_event = fake_dialogue = false;
+        g_movie_playing = 0;
+        dualsense_speaker_weather_frame();
+        assert(dualsense_speaker_duck_epoch() > ep1);
+        assert(dualsense_speaker_duck_gain(sh) == 0.25f);
+    }
+    dualsense_speaker_reset();
+}
+
 int main(void) {
     test_hid_report_and_merging();
     test_hpf_350();
@@ -406,6 +463,7 @@ int main(void) {
     test_rain_state_and_fadeout();
     test_zero_work_off_and_runtime_lifecycle();
     test_trigger_pool_and_sync_teardown();
-    puts("dualsense-speaker: HID routing/merge, 350 Hz HPF, anti-clipping headroom, ducking, headset guard, rain fade-out, Off zero-work, within_ns, trigger pool and sync reset checks passed");
+    test_cutscene_movie_and_dialogue_gating();
+    puts("dualsense-speaker: HID routing/merge, 350 Hz HPF, anti-clipping headroom, bow cancel, ducking, headset guard, rain fade-out, cutscene/movie/dialogue gating, Off zero-work, within_ns, trigger pool and sync reset checks passed");
     return 0;
 }

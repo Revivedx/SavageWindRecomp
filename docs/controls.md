@@ -22,9 +22,10 @@ raindrops, weapon/shield/paraglider) play through the controller's built-in spea
 device, shaped by a 350 Hz high-pass filter. **Layered** keeps tactile cues at full level on the main speakers and gently
 ducks handheld cues (-6 dB); **Focused** lowers handheld cues further on the main speakers (-12 dB, Sheikah Sensor -18 dB,
 respecting the Shrine sensor volume setting). **DualSense speaker volume** sets its loudness (10–100%, default 50%) in
-both Audio and Controls. If the system's default playback device is the DualSense itself (such as 3.5 mm headphones
-plugged into the controller), speaker routing and main-speaker ducking turn off automatically so headphone audio is never
-muted.
+both Audio and Controls. During cutscenes, pre-rendered movies, dialogue, menus and pause, controller speaker playback and
+main-speaker ducking turn off automatically while native HD rumble continues untouched. If the system's default playback
+device is the DualSense itself (such as 3.5 mm headphones plugged into the controller), speaker routing and main-speaker
+ducking turn off automatically so headphone audio is never muted.
 
 Keyboard and mouse defaults:
 

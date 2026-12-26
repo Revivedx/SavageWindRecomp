@@ -29,6 +29,13 @@
 #include "../shrine_sensor.h"
 #include "../vibration.h"
 
+#if defined(_WIN32) && !defined(DS_SPEAKER_TEST)
+#define COBJMACROS
+#include <windows.h>
+#include <mmdeviceapi.h>
+#include <propsys.h>
+#endif
+
 #define TAU 6.283185307179586f
 
 // ------------------------------------------------------------------ curated cues
@@ -154,6 +161,7 @@ static atomic_bool g_want_stream;     // wired DualSense + speaker mode != Off +
 static atomic_bool g_stream_ready;    // dualsense_haptics.c has the 4-ch USB stream open for speaker
 static atomic_bool g_focused;         // window / pad focused
 static atomic_bool g_headset_blocked; // default playback device is the DualSense itself (3.5 mm headphones)
+static atomic_bool g_scene_blocked;   // pause, menu, loading, cutscene, pre-rendered movie, or dialogue active
 static atomic_bool g_speaker_active;  // want_stream && stream_ready && focused && !headset_blocked
 static atomic_int g_active_mode;      // cached g_settings.dualsense_speaker_mode while active
 static atomic_int g_active_vol = DS_SPEAKER_VOL_DEFAULT;
@@ -204,14 +212,16 @@ static void refresh_active_state(void) {
     bool ready = atomic_load_explicit(&g_stream_ready, memory_order_relaxed);
     bool foc = atomic_load_explicit(&g_focused, memory_order_relaxed);
     bool hs = atomic_load_explicit(&g_headset_blocked, memory_order_relaxed);
+    bool blocked = atomic_load_explicit(&g_scene_blocked, memory_order_relaxed);
     bool active = mode != DS_SPEAKER_OFF && want && ready && foc && !hs;
+    int duck_mode = (active && !blocked) ? mode : DS_SPEAKER_OFF;
 
     bool prev_active = atomic_exchange_explicit(&g_speaker_active, active, memory_order_acq_rel);
-    int prev_mode = atomic_exchange_explicit(&g_active_mode, active ? mode : DS_SPEAKER_OFF, memory_order_acq_rel);
-    if (prev_active != active || prev_mode != (active ? mode : DS_SPEAKER_OFF)) {
+    int prev_mode = atomic_exchange_explicit(&g_active_mode, duck_mode, memory_order_acq_rel);
+    if (prev_active != active || prev_mode != duck_mode) {
         atomic_fetch_add_explicit(&g_duck_epoch, 1, memory_order_release);
     }
-    if (!active) atomic_store_explicit(&g_rain_level, 0, memory_order_relaxed);
+    if (!active || blocked) atomic_store_explicit(&g_rain_level, 0, memory_order_relaxed);
 }
 
 // ------------------------------------------------------------------ lazy RomFS .bars pre-decoder
@@ -460,6 +470,7 @@ static void *cue_loader_main(void *arg) {
     (void)arg;
     static const char *const priority[] = {
         "romfs/Sound/Resource/M_UI.bars",
+        "romfs/Sound/Resource/M_SceneStatic.bars",
         "romfs/Sound/Resource/GameROMPlayer.bars",
         "romfs/Voice/Common/NV_Korogu_Man_Young_Normal00.bars",
     };
@@ -550,26 +561,73 @@ static uint32_t read_bow_state_safe(void) {
 
 static void check_bow_transition(void) {
     uint32_t cur = read_bow_state_safe();
-    if (g_bow_prev == DS_BOW_DRAW && (cur == DS_BOW_SHOT || cur == DS_BOW_IDLE)) {
+    if (dualsense_speaker_bow_shot(g_bow_prev, cur)) {
         uint64_t now = plat_now_ns();
         if (trigger_cue_cooldown(CUE_BOW_RELEASE, now)) {
-            float gain = cur == DS_BOW_SHOT ? k_cue_defs[CUE_BOW_RELEASE].gain : 0.45f;
             bool have_pcm = atomic_load_explicit(&g_cues[CUE_BOW_RELEASE].pcm_ready, memory_order_acquire);
-            trigger_push(have_pcm ? CUE_BOW_RELEASE : CUE_SYNTH_BOW, gain);
+            trigger_push(have_pcm ? CUE_BOW_RELEASE : CUE_SYNTH_BOW, k_cue_defs[CUE_BOW_RELEASE].gain);
         }
     }
     g_bow_prev = cur;
 }
 
+static int win32_default_playback_is_controller(void) {
+#if defined(_WIN32) && !defined(DS_SPEAKER_TEST)
+    static const GUID k_clsid_enum = {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
+    static const GUID k_iid_enum   = {0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
+    static const PROPERTYKEY k_pkey_friendly = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
+
+    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    bool uninit = SUCCEEDED(hr);
+    int match = -1;
+    IMMDeviceEnumerator *en = NULL;
+    if (SUCCEEDED(CoCreateInstance(&k_clsid_enum, NULL, CLSCTX_ALL, &k_iid_enum, (void **)&en)) && en) {
+        IMMDevice *dev = NULL;
+        if (SUCCEEDED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, eMultimedia, &dev)) && dev) {
+            IPropertyStore *ps = NULL;
+            if (SUCCEEDED(IMMDevice_OpenPropertyStore(dev, STGM_READ, &ps)) && ps) {
+                PROPVARIANT pv;
+                PropVariantInit(&pv);
+                if (SUCCEEDED(IPropertyStore_GetValue(ps, &k_pkey_friendly, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal) {
+                    char utf8[256] = "";
+                    if (WideCharToMultiByte(CP_UTF8, 0, pv.pwszVal, -1, utf8, (int)sizeof utf8, NULL, NULL) > 1)
+                        match = dualsense_speaker_device_is_controller(utf8) ? 1 : 0;
+                }
+                PropVariantClear(&pv);
+                IPropertyStore_Release(ps);
+            }
+            IMMDevice_Release(dev);
+        }
+        IMMDeviceEnumerator_Release(en);
+    }
+    if (uninit) CoUninitialize();
+    return match;
+#else
+    return -1;
+#endif
+}
+
 void dualsense_speaker_weather_frame(void) {
     if (g_settings.dualsense_speaker_mode == DS_SPEAKER_OFF) return;
     bool active = atomic_load_explicit(&g_speaker_active, memory_order_relaxed);
-    if (!active || g_rt_unwind || !g_site.world_mgr) {
+    if (!active || g_rt_unwind) {
         atomic_store_explicit(&g_rain_level, 0, memory_order_relaxed);
         return;
     }
     extern volatile int g_movie_playing;
     extern bool input_window_focused(void);
+    bool movie = __atomic_load_n(&g_movie_playing, __ATOMIC_RELAXED) > 0;
+    bool paused = framepace_paused() || framepace_menu_ui() || framepace_title_ui() ||
+                  framepace_loading_ui() || movie;
+    bool in_event = framepace_in_event();
+    bool dialogue = framepace_dialogue_ui();
+    bool blocked = paused || in_event || dialogue;
+    bool prev_blocked = atomic_exchange_explicit(&g_scene_blocked, blocked, memory_order_acq_rel);
+    if (prev_blocked != blocked) refresh_active_state();
+    if (blocked || !g_site.world_mgr) {
+        atomic_store_explicit(&g_rain_level, 0, memory_order_relaxed);
+        return;
+    }
     uint64_t heap_sz = kernel_heap_size();
     uint64_t wm = *(const volatile uint64_t *)(uintptr_t)g_site.world_mgr;
     if (!wm || (wm & 7) || heap_sz < 0x7e0 || wm < HEAP_BASE || wm - HEAP_BASE > heap_sz - 0x7e0 ||
@@ -579,11 +637,9 @@ void dualsense_speaker_weather_frame(void) {
     }
     uint8_t cur = *(const volatile uint8_t *)(uintptr_t)(wm + 0x7d1);
     bool cutscene_weather = *(const volatile uint8_t *)(uintptr_t)(wm + 0x7d6) != 0;
-    bool paused = framepace_paused() || framepace_menu_ui() || framepace_title_ui() ||
-                  framepace_loading_ui() || g_movie_playing > 0;
     int lvl = dualsense_speaker_rain_for_state(cur, active, input_window_focused(),
                                                game_place_interior(), paused,
-                                               framepace_in_event(), cutscene_weather);
+                                               in_event, cutscene_weather);
     atomic_store_explicit(&g_rain_level, lvl, memory_order_relaxed);
 }
 
@@ -613,14 +669,22 @@ void dualsense_speaker_sync(SDL_Gamepad *pad, bool focused) {
     uint64_t now_ms = SDL_GetTicks();
     if (wired_ps5 && (!next_hs_check || now_ms >= next_hs_check)) {
         next_hs_check = now_ms + 2000;
-        if (!audio_init) audio_init = SDL_InitSubSystem(SDL_INIT_AUDIO);
-        const char *def_name = audio_init ? SDL_GetAudioDeviceName(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) : NULL;
-        bool blocked = dualsense_speaker_device_is_controller(def_name);
+        int win_match = win32_default_playback_is_controller();
+        const char *def_name = NULL;
+        bool blocked = false;
+        if (win_match >= 0) {
+            blocked = win_match == 1;
+        } else {
+            if (!audio_init) audio_init = SDL_InitSubSystem(SDL_INIT_AUDIO);
+            def_name = audio_init ? SDL_GetAudioDeviceName(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) : NULL;
+            blocked = dualsense_speaker_device_is_controller(def_name);
+        }
         atomic_store_explicit(&g_headset_blocked, blocked, memory_order_relaxed);
         if ((int)blocked != hs_logged) {
             hs_logged = (int)blocked;
             if (blocked)
-                LOG("[input] DualSense speaker: paused while default playback device is controller (%s)\n", def_name);
+                LOG("[input] DualSense speaker: paused while default playback device is controller%s%s%s\n",
+                    def_name ? " (" : "", def_name ? def_name : "", def_name ? ")" : "");
         }
     } else if (!wired_ps5) {
         next_hs_check = 0;
@@ -633,7 +697,10 @@ void dualsense_speaker_sync(SDL_Gamepad *pad, bool focused) {
 
     if (want && focused && atomic_load_explicit(&g_speaker_active, memory_order_relaxed)) {
         loader_start_once();
-        check_bow_transition();
+        if (!atomic_load_explicit(&g_scene_blocked, memory_order_relaxed))
+            check_bow_transition();
+        else
+            g_bow_prev = DS_BOW_IDLE;
     } else {
         g_bow_prev = DS_BOW_IDLE;
     }
@@ -658,7 +725,8 @@ bool dualsense_speaker_hid_state(int *vol) {
 // ------------------------------------------------------------------ music_volume.c voice & ducking hooks
 void dualsense_speaker_on_voice(const int16_t *coefs) {
     if (g_settings.dualsense_speaker_mode == DS_SPEAKER_OFF ||
-        !atomic_load_explicit(&g_speaker_active, memory_order_acquire))
+        !atomic_load_explicit(&g_speaker_active, memory_order_acquire) ||
+        atomic_load_explicit(&g_scene_blocked, memory_order_acquire))
         return;
     if (!coefs || ds_all_zero32((const uint8_t *)coefs)) return;
     uint64_t h = ds_coef_hash((const uint8_t *)coefs);
@@ -825,8 +893,20 @@ void dualsense_speaker_mix(float *out_mono, int frames) {
         return;
     }
 
-    drain_triggers();
-    int rain_lvl = atomic_load_explicit(&g_rain_level, memory_order_relaxed);
+    bool blocked = atomic_load_explicit(&g_scene_blocked, memory_order_acquire);
+    if (blocked) {
+        // Silence controller speaker immediately during cutscenes, movies, dialogue, menus, and pause
+        // (native HD Rumble on Ch 3-4 continues untouched via dualsense_haptics.c).
+        for (int i = 0; i < DS_TRIGGER_RING; i++) {
+            DsTriggerMsg *m = &g_trig_ring[i];
+            if (atomic_load_explicit(&m->state, memory_order_acquire) == 2)
+                atomic_store_explicit(&m->state, 0, memory_order_release);
+        }
+        memset(g_slots, 0, sizeof g_slots);
+    } else {
+        drain_triggers();
+    }
+    int rain_lvl = blocked ? 0 : atomic_load_explicit(&g_rain_level, memory_order_relaxed);
     float master = g_settings.volume;
     if (!isfinite(master) || master < 0.0f) master = 0.0f;
     if (master > 1.0f) master = 1.0f;
@@ -867,6 +947,7 @@ static void speaker_teardown(void) {
     atomic_store_explicit(&g_want_stream, false, memory_order_relaxed);
     atomic_store_explicit(&g_stream_ready, false, memory_order_relaxed);
     atomic_store_explicit(&g_focused, false, memory_order_relaxed);
+    atomic_store_explicit(&g_scene_blocked, false, memory_order_relaxed);
     atomic_store_explicit(&g_rain_level, 0, memory_order_relaxed);
     g_bow_prev = DS_BOW_IDLE;
     refresh_active_state();

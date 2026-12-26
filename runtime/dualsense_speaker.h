@@ -84,8 +84,7 @@ static inline void dualsense_build_effect_report(uint8_t r[47], bool set_tension
     }
     if (set_speaker) {
         r[0] |= 0x20 | 0x80;  // SpeakerVolume + AudioControl (never 0x02 UseRumbleNotHaptics)
-        r[1] |= 0x02 | 0x80;  // PowerSaveMute + AudioControl2 (speaker preamp)
-        r[9] = 0x00;
+        r[1] |= 0x80;         // AudioControl2 (speaker preamp); leave r[1] & 0x03 untouched (mic LED / mute)
         if (speaker_on) {
             r[5] = dualsense_speaker_hw_volume(speaker_vol);
             r[7] = 0x30;  // X_X_R: internal speaker reads USB Ch 2 (FR)
@@ -96,6 +95,11 @@ static inline void dualsense_build_effect_report(uint8_t r[47], bool set_tension
             r[37] = 0x00;
         }
     }
+}
+
+// Bow release edge check (0=IDLE, 1=NOCK, 2=DRAW, 3=SHOT, 4=NOCK_AGAIN): fire only on a real shot, never on cancel.
+static inline bool dualsense_speaker_bow_shot(uint32_t prev_state, uint32_t cur_state) {
+    return (prev_state == 1 || prev_state == 2 || prev_state == 4) && cur_state == 3;
 }
 
 // Headphone safety guard: true when the default playback audio device name belongs to the DualSense itself,

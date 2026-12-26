@@ -256,6 +256,7 @@ int main(void) {
     memset(effect, 0, sizeof effect);
     update_sync(pad, true);
     assert(effects == base_effects + 1);
+    assert((effect[0] & 0x02) == 0 && (effect[1] & 0x03) == 0);
     assert(effect[5] == dualsense_speaker_hw_volume(50) && effect[7] == 0x30 && effect[37] == 0x00);
     assert(spk_active_pad == pad);
 
