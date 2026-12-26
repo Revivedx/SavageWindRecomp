@@ -169,6 +169,8 @@ typedef struct {
     bool rumble;         // controller vibration
     int rumble_strength; // vibration intensity percent: 10..100 (default 100)
     bool dualsense_haptics;  // the game's HD rumble on a wired DualSense's own actuators (hle/dualsense_haptics.c)
+    int dualsense_speaker_mode;    // DS_SPEAKER_*: Off (default), Layered, or Focused (hle/dualsense_speaker.c)
+    int dualsense_speaker_volume;  // DualSense speaker loudness percent: 10..100 (default 50)
     bool adaptive_triggers;  // a DualSense's trigger gets heavier while it draws the bow (hle/vibration.c)
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
     bool guide_menu_button; // controller's Guide / Home button opens the Savage Wind menu (ui/menu.mm)
@@ -423,6 +425,12 @@ typedef struct {
 #define RUMBLE_STRENGTH_MIN 10
 #define RUMBLE_STRENGTH_MAX 100
 #define RUMBLE_STRENGTH_DEFAULT 100
+// Controls > DualSense speaker (runtime/hle/dualsense_speaker.c): Off by default; Layered keeps main speakers fuller,
+// Focused ducks handheld cues further on main speakers.
+enum { DS_SPEAKER_OFF = 0, DS_SPEAKER_LAYERED = 1, DS_SPEAKER_FOCUSED = 2, DS_SPEAKER_COUNT };
+#define DS_SPEAKER_VOL_MIN 10
+#define DS_SPEAKER_VOL_MAX 100
+#define DS_SPEAKER_VOL_DEFAULT 50
 #define STICK_CAM_MIN 100      // (Controller camera speed, percent, in steps of 25; 200 to start with)
 #define STICK_CAM_MAX 600
 #define STICK_CAM_DEFAULT 200

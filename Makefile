@@ -798,6 +798,15 @@ test-vibration: $(B)/test_vibration
 
 .PHONY: test-vibration
 
+$(B)/test_dualsense_speaker: tools/test_dualsense_speaker.c runtime/hle/dualsense_speaker.c runtime/dualsense_speaker.h runtime/vibration.h runtime/settings.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_dualsense_speaker.c -lpthread -lm
+
+test-dualsense-speaker: $(B)/test_dualsense_speaker
+	$(B)/test_dualsense_speaker
+
+.PHONY: test-dualsense-speaker
+
 $(B)/test_prof: tools/test_prof.c runtime/prof.c runtime/prof_sampler.c runtime/prof.h runtime/rt.h
 	@mkdir -p $(B)
 	$(CC) -O2 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) -Iruntime -o $@ tools/test_prof.c runtime/prof.c runtime/prof_sampler.c -lpthread

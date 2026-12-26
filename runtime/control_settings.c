@@ -41,6 +41,8 @@ static const Setting settings[] = {
     I(perf_overlay, 0, PERF_FULL, "off|fps|full"), I(fps_limit, 0, 360, NULL), B(fps_display),
     I(vsync, 0, VSYNC_COUNT - 1, "on|fast|adaptive|off"), B(dpad_move), B(menu_wrap), B(menu_xbox_ab), B(game_menu_swap_ab), B(freecam_sticks), B(guide_menu_button),
     B(controller_unfocused), B(disable_keyboard), B(prompts_follow), B(rumble), B(adaptive_triggers), B(dualsense_haptics),
+    I(dualsense_speaker_mode, 0, DS_SPEAKER_COUNT - 1, "off|layered|focused"),
+    I(dualsense_speaker_volume, DS_SPEAKER_VOL_MIN, DS_SPEAKER_VOL_MAX, NULL),
     I(outline_enemies, 0, OUTLINE_COLOURS - 1, "off|red|orange|yellow|green|cyan|blue|pink|white"),
     I(outline_items, 0, OUTLINE_COLOURS - 1, "off|red|orange|yellow|green|cyan|blue|pink|white"), I(outline_width, 1, 8, NULL),
     I(screen_filter, 0, FILTER_COUNT - 1,

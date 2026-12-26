@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "control.h"
+#include "dualsense_speaker.h"
 #include "game_sites.h"
 #include "hle.h"
 #include "settings.h"
@@ -121,23 +122,26 @@ int rt_weather_forecast(unsigned roll, unsigned clear, unsigned cloudy, unsigned
 
 void weather_frame(void) {
     int w = g_settings.weather;
-    if (w <= 0 || w >= WEATHER_COUNT || !g_site.world_mgr) return;
-    uint64_t wm = *(uint64_t *)(uintptr_t)g_site.world_mgr;
-    if (!wm || !*(uint32_t *)(uintptr_t)(wm + 0x5c0)) return;  // (the world isn't up yet)
-    if (*(volatile uint8_t *)(uintptr_t)(wm + 0x7d6)) return;   // (a cutscene's weather)
-    volatile uint8_t *now = (volatile uint8_t *)(uintptr_t)(wm + 0x7d1);
-    uint8_t cur = *now;
-    int want = w >= 3 ? w - 3 : -1;
-    if (w == 1 && (cur == 2 || cur == 3 || cur == 6 || cur == 7 || cur == 8)) want = 1;  // (rain of any kind: cloudy)
-    if (w == 2 && cur == 6) want = 1;                                                    // (a dry storm: cloudy)
-    if (w == 2 && cur == 7) want = 2;                                                    // (thunder rain: rain)
-    if (want < 0) return;
-    if (cur != want && logged < 20 && (cur != 255 || !logged)) {  // (255: none requested; held: rewritten each frame)
-        LOG("[weather] %d -> %d (setting %d)\n", cur, want, w);
-        logged++;
+    if (w > 0 && w < WEATHER_COUNT && g_site.world_mgr) {
+        uint64_t wm = *(uint64_t *)(uintptr_t)g_site.world_mgr;
+        if (wm && *(uint32_t *)(uintptr_t)(wm + 0x5c0) && !*(volatile uint8_t *)(uintptr_t)(wm + 0x7d6)) {
+            volatile uint8_t *now = (volatile uint8_t *)(uintptr_t)(wm + 0x7d1);
+            uint8_t cur = *now;
+            int want = w >= 3 ? w - 3 : -1;
+            if (w == 1 && (cur == 2 || cur == 3 || cur == 6 || cur == 7 || cur == 8)) want = 1;  // (rain of any kind: cloudy)
+            if (w == 2 && cur == 6) want = 1;                                                    // (a dry storm: cloudy)
+            if (w == 2 && cur == 7) want = 2;                                                    // (thunder rain: rain)
+            if (want >= 0) {
+                if (cur != want && logged < 20 && (cur != 255 || !logged)) {  // (255: none requested; held: rewritten each frame)
+                    LOG("[weather] %d -> %d (setting %d)\n", cur, want, w);
+                    logged++;
+                }
+                *now = (uint8_t)want;
+                *(volatile int32_t *)(uintptr_t)(wm + 0x794) = 4;  // (as setWeatherType leaves it: the change is taken up)
+            }
+        }
     }
-    *now = (uint8_t)want;
-    *(volatile int32_t *)(uintptr_t)(wm + 0x794) = 4;  // (as setWeatherType leaves it: the change is taken up)
+    dualsense_speaker_weather_frame();
 }
 
 // weather: show | <name>: game (the game's own again), no_rain, no_storms, or one weather held (settings.h names)

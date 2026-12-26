@@ -13,6 +13,7 @@
 // renderer and on our audren:u mixer alike. Cutscene streams (Event*, Demo*) mix music with sound effects and stay as they
 // are, whatever the volumes (scene_path): the sound effects' volume took the music of the cutscenes with it.
 #include "music_volume.h"
+#include "dualsense_speaker.h"
 #include "hle.h"
 #include "settings.h"
 #include "tilinkbeats.h"
@@ -200,6 +201,7 @@ typedef struct {
 static Voice g_voice[VOICE_CAP];
 static int g_nvoice;
 static float g_seen_music = 1.0f, g_seen_voice = 1.0f, g_seen_sfx = 1.0f;   // the gains music_voice_changed last applied
+static uint32_t g_seen_duck_epoch;
 
 static int voice_index(uint64_t voice) {   // g_lock held
     for (int i = 0; i < g_nvoice; i++)
@@ -231,6 +233,7 @@ static float kind_gain(uint8_t kind) {
 
 void music_voice_set(uint64_t voice, const int16_t *coefs) {
     if (coefs) tilinkbeats_voice(coefs);   // (the Master Cycle Zero's vanishing sound: runtime/tilinkbeats_cycle.c)
+    if (coefs) dualsense_speaker_on_voice(coefs);
     pthread_mutex_lock(&g_lock);
     int i = voice_index(voice);
     if (!coefs || all_zero((const uint8_t *)coefs)) {   // not ADPCM: a slot reused by another kind of voice
@@ -264,7 +267,7 @@ int music_voice_volume(uint64_t voice, float asked, float *out) {
         Voice *v = &g_voice[i];
         if (v->kind == VOICE_SFX) v->kind = classify_hash(v->hash);
         v->asked = asked;   // (recorded so sliders rescaling later know the game's level)
-        float g = kind_gain(v->kind);
+        float g = kind_gain(v->kind) * dualsense_speaker_duck_gain(v->hash);
         v->applied = g;
         if (v->kind != VOICE_SFX || g != 1.0f) {
             *out = asked * g;
@@ -279,15 +282,19 @@ int music_voice_changed(uint64_t *voice, float *vol, int max) {
     float gm = music_gain(g_settings.music_volume);
     float gv = volume_gain(g_settings.voice_volume);
     float gs = volume_gain(g_settings.sfx_volume);
+    uint32_t spk_epoch = dualsense_speaker_duck_epoch();
     // (read without the lock: a change is seen at a later update at worst)
-    if (gm == g_seen_music && gv == g_seen_voice && gs == g_seen_sfx && !__atomic_load_n(&g_dirty, __ATOMIC_RELAXED)) return 0;
+    if (gm == g_seen_music && gv == g_seen_voice && gs == g_seen_sfx && spk_epoch == g_seen_duck_epoch &&
+        !__atomic_load_n(&g_dirty, __ATOMIC_RELAXED))
+        return 0;
     pthread_mutex_lock(&g_lock);
     __atomic_store_n(&g_dirty, 0, __ATOMIC_RELAXED);
     int n = 0;
     for (int i = 0; i < g_nvoice; i++) {
         Voice *v = &g_voice[i];
         if (v->kind == VOICE_SFX) v->kind = classify_hash(v->hash);
-        float g = v->kind == VOICE_MUSIC ? gm : v->kind == VOICE_VOICE ? gv : v->kind == VOICE_SCENE ? 1.0f : gs;
+        float base = v->kind == VOICE_MUSIC ? gm : v->kind == VOICE_VOICE ? gv : v->kind == VOICE_SCENE ? 1.0f : gs;
+        float g = base * dualsense_speaker_duck_gain(v->hash);
         if (v->applied == g) continue;
         if (n == max) {   // the rest at the next update
             __atomic_store_n(&g_dirty, 1, __ATOMIC_RELAXED);
@@ -296,7 +303,7 @@ int music_voice_changed(uint64_t *voice, float *vol, int max) {
         voice[n] = v->voice, vol[n++] = v->asked * g, v->applied = g;
     }
     int changed = gm != g_seen_music || gv != g_seen_voice || gs != g_seen_sfx;
-    g_seen_music = gm, g_seen_voice = gv, g_seen_sfx = gs;
+    g_seen_music = gm, g_seen_voice = gv, g_seen_sfx = gs, g_seen_duck_epoch = spk_epoch;
     pthread_mutex_unlock(&g_lock);
     if (changed) LOG("[audio] volume m=%d%% v=%d%% sfx=%d%%: %d voice(s) updated\n",
                      g_settings.music_volume, g_settings.voice_volume, g_settings.sfx_volume, n);
@@ -307,6 +314,6 @@ int music_voice_changed(uint64_t *voice, float *vol, int max) {
 RT_ON_RESET(music_voices_reset) {
     pthread_mutex_lock(&g_lock);
     g_nvoice = 0;
-    g_seen_music = g_seen_voice = g_seen_sfx = 1.0f, g_dirty = 0;
+    g_seen_music = g_seen_voice = g_seen_sfx = 1.0f, g_seen_duck_epoch = 0, g_dirty = 0;
     pthread_mutex_unlock(&g_lock);
 }
