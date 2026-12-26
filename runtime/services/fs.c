@@ -3175,6 +3175,22 @@ static bool fs_retry(int *tries, const char *op, const char *path) {
     return false;
 }
 
+// A write to a save file, all of it. A disk that fills up takes the part that fits and returns its size, no error: the
+// rest is asked for again, so the error comes and the game doesn't take a cut save for a good one.
+static bool write_whole(int fd, const char *data, int64_t size, int64_t off, const char *path) {
+    int tries = 0;
+    for (int64_t done = 0; done < size;) {
+        ssize_t w = pwrite(fd, data + done, (size_t)(size - done), off + done);
+        if (w > 0) {
+            done += w;
+            continue;
+        }
+        if (!w) errno = ENOSPC;
+        if (errno != EINTR && !fs_retry(&tries, "write", path)) return false;
+    }
+    return true;
+}
+
 // Flush (nn::fs::IFile::Flush: the game flushes each file of a save, five a save) puts the file on the disk. Its data is
 // already in the system's cache (pwrite), and the flush to the disk (_commit, FlushFileBuffers on Windows) waited on
 // the thread saving: 1-3 ms a file on an NVMe drive, far more on a SATA SSD or a hard disk, so "Saving..." hitched
@@ -3283,10 +3299,7 @@ static void file_op(Service *s, IpcReq *req, IpcResp *resp) {
         IpcBuf *a = in_buf(req, 0);
         if (strstr(f->path, "savedata"))
             LOG("[save] write %s off %lld size %lld <- guest %llx\n", f->path, (long long)off, (long long)size, (unsigned long long)a->addr);
-        int tries = 0;
-        ssize_t w;
-        while ((w = pwrite(f->fd, (void *)(uintptr_t)a->addr, (size_t)size, off)) < 0 && fs_retry(&tries, "write", f->path)) {}
-        if (w < 0) resp->result = errno_result();
+        if (!write_whole(f->fd, (const char *)(uintptr_t)a->addr, size, off, f->path)) resp->result = errno_result();
         else if (is_save_path(f->path)) ach_autosave_note_write();  // (#1275)
         f->written = true;
         free(f->patched);  // (the game saved: its own data from now on)
