@@ -155,13 +155,21 @@ static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int
     }
 }
 
+// A table's header row, which the controller's cursor skips: its cells do nothing, and Down stopped on "Action" on the
+// left before it went on to the bindings on the right
+static void headers_row(void) {
+    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+    ImGui::TableHeadersRow();
+    ImGui::PopItemFlag();
+}
+
 // The table of actions: every one the game asks about (the ones no code in the game reaches are left out)
 static void action_table(const char *id, int fam, int cd, int cs, int ms) {
     if (!ImGui::BeginTable(id, 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX)) return;
     ImGui::TableSetupColumn(tr("Action"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn(tr("Controller"), ImGuiTableColumnFlags_WidthStretch, 1.3f);
     ImGui::TableSetupColumn(tr("Keyboard"), ImGuiTableColumnFlags_WidthStretch, 1.3f);
-    ImGui::TableHeadersRow();
+    headers_row();
     for (int a = 0; a < ACT_COUNT; a++) {
         if (act_hidden(a)) continue;
         char name[64];
@@ -186,7 +194,7 @@ static void switch_table(const char *id, const int *order, int rows, int fam, in
     ImGui::TableSetupColumn(tr("Action"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn(tr("Controller"), ImGuiTableColumnFlags_WidthStretch, 1.3f);
     ImGui::TableSetupColumn(tr("Keyboard"), ImGuiTableColumnFlags_WidthStretch, 1.3f);
-    ImGui::TableHeadersRow();
+    headers_row();
     for (int row = 0; row < rows; row++) {
         const int slot = order[row];
         ImGui::TableNextRow();
@@ -258,7 +266,7 @@ static void whole_table(const char *id, const int *order, int rows, int fam, int
     ImGui::TableSetupColumn(tr("Action"), ImGuiTableColumnFlags_WidthStretch, 2.0f);
     ImGui::TableSetupColumn(tr("Controller"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn(tr("Keyboard"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    ImGui::TableHeadersRow();
+    headers_row();
     for (int row = 0; row < rows; row++) {
         const int slot = order[row];
         char name[400];
