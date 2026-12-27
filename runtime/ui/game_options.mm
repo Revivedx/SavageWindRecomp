@@ -1257,6 +1257,12 @@ void build_items(void) {
     v.push_back(toggle(P_VIDEO_ADV, "Debanding", "Smooths colour banding in the sky and distant fog without blurring textures or affecting the HUD.",
                        [](const Item &) { return (int)g_settings.debanding; },
                        [](const Item &, int x) { g_settings.debanding = x != 0; }, 0));
+    v.push_back(toggle(P_VIDEO_ADV, "Vignette", "Subtle darkening around the corners of the 3D scene without affecting the HUD.",
+                       [](const Item &) { return (int)g_settings.vignette; },
+                       [](const Item &, int x) { g_settings.vignette = x != 0; }, 0));
+    v.push_back(toggle(P_VIDEO_ADV, "Film grain", "Adds subtle animated film grain to the 3D scene without affecting the HUD.",
+                       [](const Item &) { return (int)g_settings.film_grain; },
+                       [](const Item &, int x) { g_settings.film_grain = x != 0; }, 0));
     v.push_back(toggle(P_VIDEO_ADV, "Grass", "Grass blades and ground cover. Off: bare terrain, faster.",
                        [](const Item &) { return (int)g_settings.grass; },
                        [](const Item &, int x) { g_settings.grass = x; }, 1));
@@ -1290,6 +1296,22 @@ void build_items(void) {
                            [](const Item &, int x) { return tr(k_scene_copies[x]); },
                            [](const Item &) { return g_settings.scene_copies >= 0 && g_settings.scene_copies < SCENE_COPIES_COUNT ? g_settings.scene_copies : 0; },
                            [](const Item &, int x) { g_settings.scene_copies = x; }, SCENE_COPIES_AUTO));
+#ifdef _WIN32
+    {
+        static const char *const k_sparse_heap_names[SPARSE_HEAP_COUNT] = {"Automatic", "On", "Off"};
+        v.push_back(choice(P_VIDEO_ADV, "Use less RAM",
+                           "On: the game takes about 1 GB less RAM and runs a little slower. Try it if your PC runs "
+                           "out of memory, above all with integrated graphics. If your graphics driver can't do it, it "
+                           "turns itself off. From the next start.",
+                           [](const Item &) { return (int)SPARSE_HEAP_COUNT; },
+                           [](const Item &, int x) { return tr(k_sparse_heap_names[x]); },
+                           [](const Item &) {
+                               return g_settings.sparse_heap >= 0 && g_settings.sparse_heap < SPARSE_HEAP_COUNT
+                                          ? g_settings.sparse_heap : SPARSE_HEAP_AUTO;
+                           },
+                           [](const Item &, int x) { g_settings.sparse_heap = x; }, SPARSE_HEAP_AUTO));
+    }
+#endif
 #endif
     v.push_back(choice(P_VIDEO_ADV, "Haze", "How hazy the air is. Lower: clearer distances; above 100%: denser atmosphere. From the next start.",
                        [](const Item &) { return N(k_haze); },
@@ -1734,6 +1756,10 @@ void build_items(void) {
                        "On a DualSense with a USB cable, vibration uses the controller's fine haptics with the game's own frequencies. Without a cable it stays the normal rumble. With Steam Input off for the game.",
                        [](const Item &) { return (int)g_settings.dualsense_haptics; },
                        [](const Item &, int x) { g_settings.dualsense_haptics = x; }, 0));
+    v.push_back(toggle(P_CONTROLS, "DualSense lightbar",
+                       "On a DualSense or DualShock 4, colour the lightbar by Link's health (green, amber, red).",
+                       [](const Item &) { return (int)g_settings.dualsense_lightbar; },
+                       [](const Item &, int x) { g_settings.dualsense_lightbar = x != 0; }, 0));
     v.push_back(toggle(P_CONTROLS, "Free camera with both sticks",
                        "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
                        "While it's on: F8 or d-pad up changes the filter, [ and ] or d-pad left and right the hour, F7 or "

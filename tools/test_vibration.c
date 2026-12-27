@@ -41,6 +41,10 @@ bool SDL_SendGamepadEffect(SDL_Gamepad *pad, const void *data, int size) {
 }
 static bool haptics;
 bool dualsense_haptics(SDL_Gamepad *pad) { return pad && haptics; }
+static unsigned leds, led;
+bool SDL_SetGamepadLED(SDL_Gamepad *pad, Uint8 r, Uint8 g, Uint8 b) { assert(pad); led = r << 16 | g << 8 | b; leds++; return true; }
+static int life = -1;
+bool link_health_read(int *cur_q, int *max_q) { if (life < 0) return false; *cur_q = life; *max_q = 20; return true; }
 static void update_sync(SDL_Gamepad *pad, bool focused) {
     vibration_update(pad, focused, tension);
     vibration_flush();
@@ -203,6 +207,22 @@ int main(void) {
     now += 100; update_sync(pad, true); assert(effects == 1);
     tension = TENSION_LEFT; update_sync(pad, true); assert(effects == 2 && effect[10] == 0x05 && effect[21] == 0x21);
     update_sync(pad, false); assert(effects == 3 && effect[10] == 0x05 && effect[21] == 0x05);
+    // The lightbar: only with the option on, sent when its colour changes, SDL's blue again once off, and sent again to a
+    // controller connected later at the same address.
+    assert(leds == 0);
+    g_settings.dualsense_lightbar = true;
+    update_sync(pad, true); assert(leds == 1 && led == 0x0078C8);
+    life = 20; update_sync(pad, true); assert(leds == 2 && led == 0x00B428);
+    life = 19; update_sync(pad, true); assert(leds == 2);
+    life = 8; update_sync(pad, true); assert(leds == 3 && led == 0xDC9600);
+    life = 2; update_sync(pad, false); assert(leds == 3);
+    update_sync(pad, true); assert(leds == 4 && led == 0xDC1414);
+    vibration_pad_closed(pad);
+    update_sync(NULL, true);
+    update_sync(pad, true); assert(leds == 5 && led == 0xDC1414);
+    g_settings.dualsense_lightbar = false;
+    update_sync(pad, true); assert(leds == 6 && led == 0x000040);
+    now += 100; update_sync(pad, true); assert(leds == 6);
     vibration_pad_closed(pad);
 
     puts("vibration: HID packets, batching, motors, focus, disconnect, async rumble and reboot checks passed");

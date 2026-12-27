@@ -75,6 +75,19 @@ Same machine and method, three rounds:
 | Korok Forest | 187.3 | 197.8 | 197.4 |
 | Plateau | 239.4 | 239.8 | 239.6 |
 
+Retrained for 0.7.3 (2026-12-26, `073-next` bc92aeb5, same run, 11 boots, just under two hours with the waits): 437 of the
+runtime's 8,168 functions had changed since the profile above, `draw_`, `record` and `stage_set_prepare_in` among them.
+With this one the release build gives 2 out-of-date warnings (3 functions) and none of no data. Same machine, three
+interleaved rounds, now with the time of day held at noon, so these figures don't compare with the tables above (fps, the
+mean; in brackets the lowest and the highest visit):
+
+| Place | 0.7.2 official | bc92aeb5, profile above | bc92aeb5, this profile |
+| --- | ---: | ---: | ---: |
+| Kakariko | 176.3 (161-188) | 172.4 (164-180) | 182.8 (173-192) |
+| Hateno | 164.3 (159-169) | 148.3 (139-153) | 162.2 (158-167) |
+| Korok Forest | 156.2 (154-158) | 157.9 (156-159) | 157.5 (156-158) |
+| Plateau | 213.7 (213-214) | 212.6 (212-215) | 214.2 (213-217) |
+
 Earlier profiles, for comparison: the November 18 one (trained on `main` at b948239f with `perf_routes.py` over five
 routes, TAA) gave plateau +6.9% and castle +7.3% over the Alpha 6 one it replaced (PR #889, Fayberr's finding). The one
 before it (from `test` at 04aa642) measured on a 5700X3D + 3080 Ti against the plain build: with `PGO=use LTO=thin`

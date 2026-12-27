@@ -18,6 +18,11 @@ cp recomplauncher.json "$STAGE/"
 chflags hidden "$STAGE/recomplauncher.json"
 mkdir -p build/dist
 rm -f "$OUT"
-hdiutil create -volname "Savage Wind $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -imagekey zlib-level=9 \
-    -ov "$OUT" >/dev/null
+# (GitHub's Macs now and then answer "Resource busy" while another program still looks at the new volume: tried again)
+for try in 1 2 3; do
+    hdiutil create -volname "Savage Wind $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -imagekey zlib-level=9 \
+        -ov "$OUT" >/dev/null && break
+    [ $try = 3 ] && exit 1
+    sleep 15
+done
 echo "$OUT ($(du -h "$OUT" | cut -f1))"

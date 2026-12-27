@@ -732,6 +732,16 @@ SITES = [
          'f90013f9 a9035ff8', 0),
     Site('save_mgr', 'ref', '90000008/9f00001f 91000108/ffc003ff f9400114 b4000014/ff00001f 39427408 aa0003f3 '
          '36080008/fff8001f 91020260', 1),
+    # The save manager's three waits for the save thread (tools/patches.py _save_wait, _save_wait_late; #1899): where each
+    # starts the thread's work, and the store of its "waiting" state after that. 'end': the picture, a save's last file;
+    # 'auto': an autosave's start; 'manual': a manual save's
+    Site('save_wait_end', 'code', 'aa1303e0 94000000/fc000000 528001a8 b9003e68 14000000/fc000000', 0),
+    Site('save_wait_end_late', 'code', '528001a8 b9003e68 14000000/fc000000', 1),
+    Site('save_wait_auto', 'code', 'aa1403e0 94000000/fc000000 52800168 b9003e68 a9414ff4 a8c27bfd d65f03c0', 0),
+    Site('save_wait_auto_late', 'code', '94000000/fc000000 52800168 b9003e68 a9414ff4 a8c27bfd d65f03c0', 2),
+    Site('save_wait_manual', 'code', '7976d268 37380008/fff8001f 37400008/fff8001f b9403261 aa1403e0 94000000/fc000000 '
+         '14000000/fc000000 94000000/fc000000', 0),
+    Site('save_wait_manual_late', 'code', '52800048 b9003e68 a9414ff4 a8c27bfd d65f03c0', 1),
     # A treasure chest put in the world with an item in it (runtime/items.c items_request_chest), as the amiibo drop does
     # (its chest: TBox_Field_Iron with DropActor): the actor creation request (creator, name, heap, accessor, its
     # instance parameters, 0, 1), the creator and the object whose +0x28 is the heap it takes, and the instance
@@ -1046,6 +1056,9 @@ OPTIONAL_GROUPS = [
     ('item_tick', 'pouch_item_get', 'pouch_mgr'),
     ('pouch_item_get_one',),  # (Cheats > Item pickup multiplier for caught things: without it they come one at a time)
     ('pouch_item_remove',),
+    ('save_wait_end', 'save_wait_end_late'),  # (these three: without them a save can wait for ever, #1899)
+    ('save_wait_auto', 'save_wait_auto_late'),
+    ('save_wait_manual', 'save_wait_manual_late'),
     ('autosave_request', 'save_mgr'),  # (Gameplay > Autosave after an achievement: without them it does nothing)
     ('actor_create', 'actor_creator', 'actor_create_heap', 'inst_params_vt', 'inst_params_init', 'inst_params_add',
      'inst_params_add_string'),  # (reward chests: without them a reward waits for room in the pouch)
@@ -1449,6 +1462,12 @@ KNOWN = {
         'pouch_mgr': 0x7001e18570,
         'autosave_request': 0x7000d4b2cc,
         'save_mgr': 0x7001e166e8,
+        'save_wait_end': 0x7000d4bc18,
+        'save_wait_end_late': 0x7000d4bc24,
+        'save_wait_auto': 0x7000d4bfe4,
+        'save_wait_auto_late': 0x7000d4bff0,
+        'save_wait_manual': 0x7000d4bcac,
+        'save_wait_manual_late': 0x7000d4bcf0,
         'actor_create': 0x7001535b10,
         'actor_creator': 0x7001e95430,
         'actor_create_heap': 0x7001e14cd8,

@@ -38,6 +38,7 @@
 #include "../shrine_sensor.h"
 #include "../music_volume.h"
 #include "archive.h"
+#include "actor_patch.h"
 #include "armor_look.h"
 #include "fs_layout.h"
 #include "save_convert.h"
@@ -2229,8 +2230,8 @@ static void rstb_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
 
 // ---- Gameplay > Armor look: every piece of armor for the head (chest, legs) is served with the look of the chosen one
 // (armor_look.c), so whatever Link puts on looks like it
-// An armor's pack, unpacked: the mod's that replaces it, or the game's
-static uint8_t *armor_pack(const char *path, int k, size_t *n) {
+// A file as the game would read it: the mod's that replaces it, or the game's
+static uint8_t *file_as_played(const char *path, int k, size_t *n) {
     char host[1200];
     size_t zn = 0;
     uint8_t *z = NULL;
@@ -2247,7 +2248,13 @@ static uint8_t *armor_pack(const char *path, int k, size_t *n) {
         zn = R->rom_files[k].size;
         if ((z = malloc(zn ? zn : 1)) && romfs_image_pread(R->img, z, zn, R->rom_files[k].off) != (ssize_t)zn) free(z), z = NULL;
     }
-    uint8_t *d = z ? yaz0_unpack(z, zn, n) : NULL;
+    *n = zn;
+    return z;
+}
+// An armor's pack, unpacked
+static uint8_t *armor_pack(const char *path, int k, size_t *n) {
+    size_t zn = 0;
+    uint8_t *z = file_as_played(path, k, &zn), *d = z ? yaz0_unpack(z, zn, n) : NULL;
     free(z);
     return d;
 }
@@ -2272,16 +2279,17 @@ static uint8_t *armor_pack_again(int k, const uint8_t *d, size_t n, size_t *zn) 
     return d && romfs_image_pread(R->img, head, 16, R->rom_files[k].off) == 16 ? yaz0_pack(d, n, head, zn) : NULL;
 }
 
-static void armor_look_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
-    static const char info_path[] = "Actor/ActorInfo.product.sbyml";
+static const char info_path[] = "Actor/ActorInfo.product.sbyml";
+// false: ActorInfo is not served from memory by this
+static bool armor_look_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
     const struct { const char *look, *part; } slots[] = {
         {g_settings.look_head, "_Head"}, {g_settings.look_upper, "_Upper"}, {g_settings.look_lower, "_Lower"}};
-    if (!slots[0].look[0] && !slots[1].look[0] && !slots[2].look[0]) return;
+    if (!slots[0].look[0] && !slots[1].look[0] && !slots[2].look[0]) return false;
     int ik = 0;
     while (ik < R->rom_nfiles && strcmp(R->rom_files[ik].path, info_path)) ik++;
     size_t in = 0, zn = 0;
     uint8_t *info = ik < R->rom_nfiles ? armor_pack(info_path, ik, &in) : NULL;
-    if (!info) { LOG("[fs] armor look: no ActorInfo, every armor as worn\n"); return; }
+    if (!info) { LOG("[fs] armor look: no ActorInfo, every armor as worn\n"); return false; }
     for (int s = 0; s < 3; s++) {
         const char *look = slots[s].look;
         if (!look[0]) continue;
@@ -2323,9 +2331,126 @@ static void armor_look_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) 
         free(lp);
         LOG("[fs] armor look: %d packs look like %s (%zu KB)%s\n", done, look, bytes >> 10, failed ? ", some left as they are" : "");
     }
+    actor_info_patch(info, in);
     uint8_t *z = armor_pack_again(ik, info, in, &zn);
     free(info);
-    if (!armor_serve(ik, z, zn, fmeta, foff, fsz)) LOG("[fs] armor look: ActorInfo could not be packed\n");
+    bool served = armor_serve(ik, z, zn, fmeta, foff, fsz);
+    if (!served) LOG("[fs] armor look: ActorInfo could not be packed\n");
+    return served;
+}
+
+// The table of all actors with actor_patch.c's change, when the armor looks above haven't served it with theirs
+static void actor_info_patches(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
+    int k = 0;
+    while (k < R->rom_nfiles && strcmp(R->rom_files[k].path, info_path)) k++;
+    size_t n = 0, zn = 0;
+    uint8_t *d = k < R->rom_nfiles ? armor_pack(info_path, k, &n) : NULL;
+    uint8_t *z = d && actor_info_patch(d, n) ? armor_pack_again(k, d, n, &zn) : NULL;
+    armor_serve(k, z, zn, fmeta, foff, fsz);
+    free(d);
+}
+
+// The map unit inside Pack/TitleBG.pack, over its bytes there: the pack keeps its size. When it has no room for the
+// changed unit, the file after it is packed smaller (its contents stay) and begins later. name: the unit's path.
+static void actor_map_in_pack(const char *actor, char *name, size_t name_size) {
+    static const char pack_path[] = "Pack/TitleBG.pack";
+    int k = 0;
+    while (k < R->rom_nfiles && strcmp(R->rom_files[k].path, pack_path)) k++;
+    uint8_t h[0x20];
+    if (k == R->rom_nfiles || romfs_image_pread(R->img, h, 0x20, R->rom_files[k].off) != 0x20 || memcmp(h, "SARC", 4)) return;
+    const uint64_t file = R->rom_files[k].off, size = R->rom_files[k].size;
+    uint32_t doff, cnt = h[0x1A] | h[0x1B] << 8, me = 0, at[2] = {0}, next[2] = {~0u, 0}, next_i = 0;
+    memcpy(&doff, h + 0xC, 4);
+    size_t names = 0x20 + (size_t)cnt * 16 + 8;
+    uint8_t *tab = doff <= 16u << 20 && doff < size && names <= doff ? malloc((size_t)doff + 1) : NULL;
+    if (!tab || romfs_image_pread(R->img, tab, doff, file) != (ssize_t)doff) { free(tab); return; }
+    tab[doff] = 0;
+    for (uint32_t i = 0; i < cnt; i++) {
+        uint32_t attr;
+        memcpy(&attr, tab + 0x20 + i * 16 + 4, 4);
+        size_t s = names + (size_t)(attr & 0xFFFFFF) * 4;
+        if (!(attr >> 24) || s >= doff || crc32_str((char *)tab + s) != ACTOR_PATCH_MAP) continue;
+        snprintf(name, name_size, "%s", (char *)tab + s);
+        me = i, memcpy(at, tab + 0x20 + i * 16 + 8, 8);
+    }
+    for (uint32_t i = 0; at[1] && i < cnt; i++) {
+        uint32_t r[2];
+        memcpy(r, tab + 0x20 + i * 16 + 8, 8);
+        if (r[0] >= at[1] && r[0] < next[0]) next_i = i, memcpy(next, r, 8);
+    }
+    free(tab);
+    char host[1200];
+    if (at[1] <= at[0] || next[1] <= next[0] || next[1] - at[0] > 8u << 20 || (uint64_t)doff + next[1] > size ||
+        R->npatches + 3 > 16 || mods_find_file(R->ov_sub, pack_path, host, sizeof host, NULL, 0)) return;
+    size_t all = next[1] - at[0], follow = next[0] - at[0], n = 0, mn = 0, zn = 0, fn = 0, fz = 0, begin = follow;
+    uint8_t *d = malloc(all), *u = NULL, *m = NULL, *z = NULL, *f = NULL, *fp = NULL;
+    if (d && romfs_image_pread(R->img, d, all, file + doff + at[0]) == (ssize_t)all && (u = yaz0_unpack(d, at[1] - at[0], &n)) &&
+        (m = map_unit_patch(u, n, actor, &mn)) && (z = yaz0_pack_smallest(m, mn, d + 8, &zn)) && zn > follow) {
+        begin = (zn + 0xF) & ~(size_t)0xF;
+        begin += (next[0] - (at[0] + begin)) & 0xF;  // (at the same place within 16 bytes as it was)
+        f = yaz0_unpack(d + follow, all - follow, &fn);
+        fp = f ? yaz0_pack_smallest(f, fn, d + follow + 8, &fz) : NULL;
+    }
+    if (z && (zn <= follow || (fp && begin + fz <= all))) {
+        uint32_t *r = malloc(8), *r2 = malloc(8);
+        memcpy(d, z, zn);
+        if (fp) memmove(d + begin, fp, fz);
+        r[0] = at[0], r[1] = at[0] + (uint32_t)zn, r2[0] = at[0] + (uint32_t)begin, r2[1] = fp ? r2[0] + (uint32_t)fz : next[1];
+        R->patches[R->npatches++] = (Patch){file + 0x20 + me * 16 + 8, 8, (uint8_t *)r};
+        R->patches[R->npatches++] = (Patch){file + 0x20 + next_i * 16 + 8, 8, (uint8_t *)r2};
+        R->patches[R->npatches++] = (Patch){file + doff + at[0], all, d};
+        d = NULL;
+    }
+    free(d), free(u), free(m), free(z), free(f), free(fp);
+}
+
+// Runtime actor parameter patches (actor_patch.c): an actor's pack and the map unit it is in, with a mod's changes to
+// them kept. An add-on content's maps are sized by the game's own table, laid out first.
+static void actor_patches(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
+    static char actor[64];
+    if (R == &images[0]) actor[0] = 0;
+    int pack = -1, map = -1, maps = -1;
+    for (int i = 0; i < R->rom_nfiles; i++) {
+        const char *p = R->rom_files[i].path;
+        if (!strcmp(p, "Pack/AocMainField.pack")) maps = i;
+        if (strncmp(p, "Actor/Pack/", 11) && strncmp(p, "Map/MainField/", 14)) continue;
+        uint32_t crc = (uint32_t)crc32(0, (const Bytef *)p, (uInt)strlen(p));
+        if (crc == ACTOR_PATCH_PACK) pack = i;
+        if (crc == ACTOR_PATCH_MAP) map = i;
+    }
+    size_t n = 0, zn = 0, mn = 0;
+    if (R == &images[0] && pack >= 0) {
+        uint8_t *d = armor_pack(R->rom_files[pack].path, pack, &n);
+        uint8_t *z = d && actor_params_patch(d, n) ? armor_pack_again(pack, d, n, &zn) : NULL;
+        if (armor_serve(pack, z, zn, fmeta, foff, fsz)) {
+            const char *b = R->rom_files[pack].path + 11;
+            snprintf(actor, sizeof actor, "%.*s", (int)strcspn(b, "."), b);
+            actor_patch_name(actor);
+        }
+        free(d);
+    }
+    if (!actor[0]) return;
+    if (R == &images[0]) {
+        static const char *const dirs[] = {"", "Aoc/0010/"};
+        char path[200] = "";
+        actor_map_in_pack(actor, path, sizeof path);
+        R->grown = realloc(R->grown, sizeof *R->grown * (R->ngrown + 2));
+        for (int k = 0; path[0] && k < 2; k++) {
+            char name[300];
+            snprintf(name, sizeof name, "%s%s", dirs[k], path);
+            R->grown[R->ngrown++] = (GrownFile){strdup(name), ACTOR_PATCH_MAP_GROW};
+        }
+    }
+    if (maps >= 0) {  // (the game reads the unit here, and the file beside it only if it isn't: a mod can take it out)
+        uint8_t *d = file_as_played(R->rom_files[maps].path, maps, &n), *m = d ? map_pack_patch(d, n, actor, &mn) : NULL;
+        free(d);
+        if (armor_serve(maps, m, mn, fmeta, foff, fsz)) return;
+    }
+    if (map < 0) return;
+    uint8_t *d = armor_pack(R->rom_files[map].path, map, &n), *m = d ? map_unit_patch(d, n, actor, &mn) : NULL;
+    uint8_t *z = m ? armor_pack_again(map, m, mn, &zn) : NULL;
+    armor_serve(map, z, zn, fmeta, foff, fsz);
+    free(d), free(m);
 }
 
 static void rom_index(void) {
@@ -2408,7 +2533,8 @@ static void rom_index(void) {
     hud_letters_patch(fmeta, foff, fsz);
     if (R == &images[0]) title_footer_patch(fmeta, foff, fsz);
     font_widths_patch(fmeta, foff, fsz);
-    if (R == &images[0]) armor_look_patch(fmeta, foff, fsz);
+    actor_patches(fmeta, foff, fsz);
+    if (R == &images[0] && !armor_look_patch(fmeta, foff, fsz)) actor_info_patches(fmeta, foff, fsz);
     text_sheets_scan();
     menu_tex_scan();
     if (R == &images[0] && !atomic_load_explicit(&inventory_clip_layout_valid, memory_order_acquire))
@@ -3297,6 +3423,7 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
                            pl >= 4 && !strcmp(p + pl - 4, ".jpg");
         if (pl >= 13 && !strcmp(p + pl - 13, "game_data.sav")) {  // the playthrough being played (achievements)
             ach_set_active(p);
+            if (!(mode & 2)) actor_patch_save_read();
             if (!(mode & 2)) ach_game_loaded(p);  // (opened to read: loaded; to write, it's being saved over)
             if (log_saves) LOG("[fs] save: open %s %s\n", mode & 2 ? "write" : "read", p);
         }

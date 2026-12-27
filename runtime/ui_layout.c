@@ -224,6 +224,9 @@ static void ui_mirror_log(uint64_t root, int which) {
     ui_mirror_log_tree(root, 0, &budget);
 }
 
+// The north mark on the minimap's rim: it goes round with the map, so it goes to the mirrored side and turns the other way
+static bool ui_mirror_north(const char *name) { return (layout_scope & HUD_MINIMAP) && ui_pane_is(name, "Pa_North_00"); }
+
 // A group of markers rather than one: a pane with children, at its parent's place (no translation of its own copies
 // the parent's global x and y exactly). The enemies' gauges and the NPCs' names are such groups, one child for each
 // enemy or NPC on screen; a lone marker (an item's name) is moved to where the game projected it. On the world map
@@ -237,6 +240,7 @@ static bool ui_mirror_group(uint64_t parent, uint64_t pane) {
     // place (taken for a group, the label's text, its key and its glow each went to a place of their own).
     const char *name = (const char *)(uintptr_t)(pane + 0xb8);
     if (layout_scope & (HUD_MAP | HUD_MINIMAP)) {
+        if (ui_mirror_north(name) || ui_pane_is(name, "N_IconPlayer_00")) return false;
         if (!memcmp(name, "N_", 2)) return true;
         if (ui_pane_is(name, "Pa_Cursor_00") || ui_pane_is(name, "Pa_CursorDLC_00") || ui_pane_is(name, "Pa_PlayerNavi_00") ||
             ui_pane_is(name, "Pa_MapIconPlayer_00")) return false;
@@ -280,9 +284,11 @@ static int ui_mirror_marker(Cpu *c, void (*native)(Cpu *)) {
     uint64_t wrapper = c->x[2];
     if (!isfinite(ax) || !ui_range(wrapper, 0xb8)) return -1;
     uint64_t commands = *(uint64_t *)(uintptr_t)(wrapper + 0xb0);
-    // (Link's arrow turns with him: flipped, it points the way he faces on the flipped map)
-    unsigned flip = (layout_scope & (HUD_MAP | HUD_MINIMAP)) &&
-                    ui_pane_is((const char *)(uintptr_t)(pane + 0xb8), "Pa_MapIconPlayer_00") ? HUD_FLIP : 0;
+    // (Link's arrow turns with him: flipped, it points the way he faces on the flipped map. With the map's cursor on it
+    // the game draws another pane in its place, N_IconPlayer_00.)
+    const char *name = (const char *)(uintptr_t)(pane + 0xb8);
+    unsigned flip = !(layout_scope & (HUD_MAP | HUD_MINIMAP)) ? 0 : ui_mirror_north(name) ? HUD_TURN :
+                    ui_pane_is(name, "Pa_MapIconPlayer_00") || ui_pane_is(name, "N_IconPlayer_00") ? HUD_FLIP : 0;
     if (!nvn_ui_scope_at(commands, layout_scope | HUD_MIRROR | flip, hud_anchor_bits(ax))) return -1;
     mirror_inside = true, mirror_entry = pane;
     GUEST_CALL(native, c);  // (the gate re-enters once for this pane: the game draws it, and its children come back to the gate)

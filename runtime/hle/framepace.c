@@ -860,6 +860,8 @@ void rt_vfr_update(uint64_t vfr) {
     freecam_frame();
     extern void game_opt_tick(void);  // (runtime/game_flags.c)
     game_opt_tick();
+    extern void actor_patch_tick(void);  // (runtime/services/actor_patch.c)
+    actor_patch_tick();
     clock_probe(vfr);
     log_screens();
     extern void input_cam_frame(float ratio);  // runtime/hle/input.c: the mouse's motion in the frame, for the cameras

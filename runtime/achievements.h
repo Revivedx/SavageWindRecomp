@@ -113,6 +113,11 @@ void ach_live_start(void);  // achievements_live.c: the thread that reads them (
 void ach_live_stop(void);
 // A game data flag's object in the game's memory by the crc32 of its name (bool: value at +0xb bit 0; s32: at +0x18)
 bool ach_live_flag(uint32_t hash, uint64_t *obj, bool *s32);
+// The object of the game's second value for the bool flag at `obj` (+0x10 bit 0), kept for one flag (COPIED_HASH there)
+bool ach_live_copy(uint64_t obj, uint64_t *copy);
+// The entries of a watched text flag (achievements_live.c k_texts) as they are now, in order; 0: not found
+enum { ACH_TEXTS = 2, ACH_TEXT_MAX = 8 };
+int ach_live_texts(int which, char out[ACH_TEXT_MAX][64]);
 int64_t ach_live_play_seconds(void);  // live PlayReport_PlayTime in seconds, or -1 if unavailable / unset
 // Checks every achievement against the contents of the save at save_path (time `now`): the save's own achievements, and
 // when it is the play's save (the game opened it to write, or it is the one being played), toasts for what the save

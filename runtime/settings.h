@@ -122,6 +122,9 @@ typedef struct {
     int display;
     char display_name[64];
     int window_w, window_h;  // Video > Window size, pixels (0: not chosen; runtime/window_size.c)
+    // Savage Wind Configuration's own window as it was left (points; 0: never resized), and whether it was maximized
+    int config_w, config_h;
+    bool config_max;
     int upscaler;        // UPSCALE_*: Off (render at the window's size), or render smaller and scale up
     int upscale_quality; // UPQ_*: the upscaler's mode (how much smaller it renders)
     int antialias;       // AA_*: anti-aliasing of the game image before it is scaled to the window
@@ -176,6 +179,7 @@ typedef struct {
     int rumble_strength; // vibration intensity percent: 10..100 (default 100)
     bool dualsense_haptics;  // the game's HD rumble on a wired DualSense's own actuators (hle/dualsense_haptics.c)
     bool adaptive_triggers;  // a DualSense's trigger gets heavier while it draws the bow (hle/vibration.c)
+    bool dualsense_lightbar; // colour a DualSense / DualShock 4 lightbar by Link's health (hle/vibration.c)
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
     bool guide_menu_button; // controller's Guide / Home button opens the Savage Wind menu (ui/menu.mm)
     bool controller_unfocused; // Controls: the controller keeps working with the window in the background (hle/input.c)
@@ -306,6 +310,8 @@ typedef struct {
     bool ambient_occlusion; // quarter-res HBAO contact shadows (off: AO + blur cleared to 1.0: vulkan/exec.c)
     int finer_ao;           // screen-space horizon-based AO (GTAO) over scene depth (FINER_AO_*, vulkan/exec.c, off by default)
     bool debanding;         // 3D-scene spatial debanding + subtle dither (vulkan/exec.c, off by default)
+    bool vignette;          // subtle radial edge darkening on the 3D scene (vulkan/exec.c, off by default)
+    bool film_grain;        // subtle animated luminance-weighted film grain on the 3D scene (vulkan/exec.c, off by default)
     int contact_shadows;    // sun contact shadows after the lighting, percent strength 0-100 (0: off; vulkan/contact.c)
     bool local_lights;      // the light of lamps, torches and fires on their surroundings (off: skipped: vulkan/exec.c)
     bool light_shafts;      // beams of light through trees and openings (off: skipped: vulkan/exec.c)
@@ -475,7 +481,7 @@ const char *settings_file(void);  // savagewind.ini, or SAVAGEWIND_SETTINGS
 extern const char *const g_weather_keys[WEATHER_COUNT];  // (the ini and `weather` names: game, no_rain, ..., sun_shower)
 #define CRYONIS_CHOICES {3, 5, 10, 20}  // (blocks at once; 3: the game's own)
 #define CRYONIS_MAX 20
-#define MOVE_SPEED_CHOICES {100, 125, 150, 200, 300}  // (percent of the game's: run_speed, climb_speed, swim_speed)
+#define MOVE_SPEED_CHOICES {50, 75, 100, 125, 150, 200, 300}  // (percent of the game's: run_speed, climb_speed, swim_speed)
 #define DAMAGE_CHOICES {25, 50, 75, 100, 150, 200, 300, 400}  // (Accessibility's damage multipliers, percent)
 // (percent; 0: no perfect dodges, so no Flurry Rush; 100: the game's own, 500: 5 times it)
 #define PERFECT_DODGE_WINDOW_CHOICES {0, 100, 125, 150, 200, 300, 500}

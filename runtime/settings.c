@@ -140,6 +140,8 @@ Settings g_settings = {
     .ambient_occlusion = true,
     .finer_ao = FINER_AO_OFF,
     .debanding = false,
+    .vignette = false,
+    .film_grain = false,
     .local_lights = true,
     .lamp_hue = 30, .lamp_saturation = 100, .lamp_strength = 100, .fire_hue = 30, .fire_saturation = 100, .fire_strength = 100,
     .cycle_hue = 30, .cycle_saturation = 100, .cycle_strength = 100,
@@ -482,6 +484,12 @@ void settings_load(void) {
             for (int i = 0; i < FSMODE_COUNT; i++)
                 if (!strcmp(val, k_fsmode[i])) g_settings.fullscreen_mode = i;
         }
+        else if (!strcmp(key, "config_window")) {  // ("default" or WxH, then "maximized")
+            int w = 0, h = 0;
+            if (sscanf(val, "%dx%d", &w, &h) == 2 && w >= 320 && h >= 200 && w <= 16384 && h <= 16384)
+                g_settings.config_w = w, g_settings.config_h = h;
+            g_settings.config_max = strstr(val, "maximized") != NULL;
+        }
         else if (!strcmp(key, "display")) {  // (auto, or "<n> <name>": the n-th display, named so)
             int n = 0, at = 0;
             g_settings.display = 0, g_settings.display_name[0] = 0;
@@ -590,6 +598,7 @@ void settings_load(void) {
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
         else if (!strcmp(key, "dualsense_haptics")) g_settings.dualsense_haptics = atoi(val) != 0;
         else if (!strcmp(key, "adaptive_triggers")) g_settings.adaptive_triggers = atoi(val) != 0;
+        else if (!strcmp(key, "dualsense_lightbar")) g_settings.dualsense_lightbar = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
         else if (!strcmp(key, "freecam_sticks")) g_settings.freecam_sticks = atoi(val) != 0;
         else if (!strcmp(key, "guide_menu_button")) g_settings.guide_menu_button = atoi(val) != 0;
@@ -990,6 +999,8 @@ void settings_load(void) {
         else if (!strcmp(key, "ambient_occlusion")) g_settings.ambient_occlusion = atoi(val) != 0;
         else if (!strcmp(key, "finer_ao")) g_settings.finer_ao = atoi(val) < 0 || atoi(val) >= FINER_AO_COUNT ? FINER_AO_FULL : atoi(val);
         else if (!strcmp(key, "debanding")) g_settings.debanding = atoi(val) != 0;
+        else if (!strcmp(key, "vignette")) g_settings.vignette = atoi(val) != 0;
+        else if (!strcmp(key, "film_grain")) g_settings.film_grain = atoi(val) != 0;
         else if (!strcmp(key, "contact_shadows")) {  // (percent; the menu offers 0, 50 and 100)
             int v = atoi(val);
             g_settings.contact_shadows = v < 0 ? 0 : v > 100 ? 100 : v;
@@ -1146,9 +1157,9 @@ void settings_load(void) {
     g_settings.weapon_wear = CLAMP(g_settings.weapon_wear, WEAPON_WEAR_MIN, WEAPON_WEAR_MAX);
     if (g_settings.no_weapon_wear) g_settings.weapon_wear = 0;  // (Unbreakable weapons is Weapon wear's Fairy, 0x)
     g_settings.cryonis_blocks = CLAMP(g_settings.cryonis_blocks, 3, CRYONIS_MAX);
-    g_settings.climb_speed = CLAMP(g_settings.climb_speed, 100, 300);
-    g_settings.swim_speed = CLAMP(g_settings.swim_speed, 100, 300);
-    g_settings.run_speed = CLAMP(g_settings.run_speed, 100, 300);
+    g_settings.climb_speed = CLAMP(g_settings.climb_speed, 50, 300);
+    g_settings.swim_speed = CLAMP(g_settings.swim_speed, 50, 300);
+    g_settings.run_speed = CLAMP(g_settings.run_speed, 50, 300);
     if ((g_settings.perfect_dodge_window < 100 && g_settings.perfect_dodge_window != 0) ||  // (0: off)
         g_settings.perfect_dodge_window > PERFECT_DODGE_WINDOW_MAX)
         g_settings.perfect_dodge_window = 100;
@@ -1181,6 +1192,11 @@ bool settings_save_to(const char *path) {
     fprintf(f, "# Vulkan GPU index from the startup log, or auto; restart after changing\n");
     if (g_settings.gpu >= 0) fprintf(f, "gpu = %d\n", g_settings.gpu);
     else fprintf(f, "gpu = auto\n");
+    if (g_settings.config_w > 0 || g_settings.config_max) {  // (Savage Wind Configuration's window, not the game's)
+        char size[32] = "default";
+        if (g_settings.config_w > 0) snprintf(size, sizeof size, "%dx%d", g_settings.config_w, g_settings.config_h);
+        fprintf(f, "config_window = %s%s\n", size, g_settings.config_max ? " maximized" : "");
+    }
     if (g_settings.window_w > 0 && g_settings.window_h > 0)
         fprintf(f, "window_size = %dx%d\n", g_settings.window_w, g_settings.window_h);
     else
@@ -1242,6 +1258,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
     fprintf(f, "dualsense_haptics = %d\n", g_settings.dualsense_haptics);
     fprintf(f, "adaptive_triggers = %d\n", g_settings.adaptive_triggers);
+    fprintf(f, "dualsense_lightbar = %d\n", g_settings.dualsense_lightbar);
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);
     fprintf(f, "guide_menu_button = %d\n", g_settings.guide_menu_button);
     fprintf(f, "controller_unfocused = %d\n", g_settings.controller_unfocused);
@@ -1476,6 +1493,8 @@ bool settings_save_to(const char *path) {
     fprintf(f, "ambient_occlusion = %d\n", g_settings.ambient_occlusion ? 1 : 0);
     fprintf(f, "finer_ao = %d\n", g_settings.finer_ao);
     fprintf(f, "debanding = %d\n", g_settings.debanding ? 1 : 0);
+    fprintf(f, "vignette = %d\n", g_settings.vignette ? 1 : 0);
+    fprintf(f, "film_grain = %d\n", g_settings.film_grain ? 1 : 0);
     fprintf(f, "contact_shadows = %d\n", g_settings.contact_shadows);
     fprintf(f, "local_lights = %d\nlight_shafts = %d\n", g_settings.local_lights ? 1 : 0, g_settings.light_shafts ? 1 : 0);
     fprintf(f, "grass = %d\n", g_settings.grass ? 1 : 0);

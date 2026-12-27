@@ -123,7 +123,7 @@ void rt_cryonis_break(Cpu *c, uint64_t brk, uint64_t alive) {
 // Cheats > Running / Swimming / Climbing speed: what armor and meals make of Link's speed, scaled (_link_speed)
 float rt_link_speed(int kind, float rate) {
     int pct = kind == 0 ? g_settings.run_speed : kind == 1 ? g_settings.swim_speed : g_settings.climb_speed;
-    return pct > 100 ? rate * (float)pct / 100.0f : rate;
+    return pct > 0 && pct != 100 ? rate * (float)pct / 100.0f : rate;
 }
 
 // Cheats > Protection: Link has an armor effect at its highest level without wearing the armor. The game adds up what

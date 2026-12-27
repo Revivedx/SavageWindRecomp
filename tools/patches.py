@@ -2424,6 +2424,25 @@ def _equip_set_answer(gen, a):
             f'c->x[30] = {a + 4:#x}ull; f_{dest:x}(c); rt_equip_set_answer(c, c->x[19]); }}')
 
 
+# A save that never ends (#1899). The save manager's state goes from step to step on the game thread, and three of its
+# steps start work on the save thread and wait for it: they start the work first and store the "waiting" state after
+# that (1.9.0 0x7000d4bcf0, 0x7000d4bff0, 0x7000d4bc24). The save thread's completion callback acts on that state. When
+# the system takes the processor from the game thread between the two, which a PC with four cores or fewer does, the
+# work ends first: its callback finds no one waiting and sets "idle", and the late store then waits for a callback that
+# has already run. "Saving" stays on the screen and no save starts again. The state is stored before the work starts,
+# as the game itself does in its other saves (1.9.0 0x7000d4f9d8).
+def _save_wait(state, word, op):
+    def patch(gen, a):
+        assert _word(gen, a) == word, hex(_word(gen, a))
+        return ('{ ST32(c->x[19] + 0x3c, %d); %s }  /* %#x: the save manager waits from here */' % (state, op, a))
+    return patch
+
+
+def _save_wait_late(gen, a):
+    assert _word(gen, a) == 0xb9003e68, hex(_word(gen, a))  # str w8, [x19, #0x3c]
+    return '{ }  /* %#x: str w8, [x19, #0x3c] (stored before the work started) */' % a
+
+
 PATCHES = {
     'arabic_reader': _arabic_reader,
     'arabic_layouter': _arabic_layouter,
@@ -2705,6 +2724,12 @@ PATCHES = {
     'armor_resist_lightning': _armor_resist(5),
     'armor_fire_set': _armor_fire_set,
     'item_tick': _item_tick,
+    'save_wait_end': _save_wait(0xd, 0xaa1303e0, 'c->x[0] = c->x[19];'),  # mov x0, x19
+    'save_wait_end_late': _save_wait_late,
+    'save_wait_auto': _save_wait(0xb, 0xaa1403e0, 'c->x[0] = c->x[20];'),  # mov x0, x20
+    'save_wait_auto_late': _save_wait_late,
+    'save_wait_manual': _save_wait(2, 0x7976d268, 'c->x[8] = LD16(c->x[19] + 0x1b68);'),  # ldrh w8, [x19, #0x1b68]
+    'save_wait_manual_late': _save_wait_late,
     'place_count_read': _place_count_read,
     'place_travel': _place_travel,
     'place_icon': _place_icon,

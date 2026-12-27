@@ -4,7 +4,7 @@ Savage Wind can load a user-supplied Arabic translation for 1.9.0. The game uses
 
 Each player builds the pack from their own copy of the game files. Savage Wind neither ships a pack nor links to one, and a pack must not be shared, because it contains game files.
 
-The code is checked with synthetic tests, and in the game with a stand-in pack (Arabic letters in place of the English ones, without Arabic glyphs): item descriptions, quests, menus, the map's names and the load list. We have not tried a real translation ourselves; its author plays with one.
+The code is checked with synthetic tests, and in the game with a stand-in pack (Arabic letters in place of the English ones, without Arabic glyphs): item descriptions, quests, menus, the map's names and the load list. We have not tried a real translation ourselves; the author of this code tried theirs in a nightly build of 0.7.3 and it reads correctly.
 
 Place these files in the data folder alongside savagewind.ini, with this layout.
 

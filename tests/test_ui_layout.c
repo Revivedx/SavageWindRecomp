@@ -464,6 +464,25 @@ int main(void) {
         float mini_view[12] = {1, 0, 0, 540, 0, 1, 0, 0, 0, 0, 1, -989};
         hud_mirror_view(mini_view, hud_mirror_dx(540 - 500));
         assert(mini_view[3] == 460);
+        // Link's arrow with the map's cursor on it is one marker, flipped; the north mark on the minimap's rim one too,
+        // turned the other way. On the full map the north mark is a pane like any other.
+        for (int i = 0; i < 3; i++) {
+            pause_menu = i != 1;
+            tree_pane(cursor, i ? "Pa_North_00" : "N_IconPlayer_00", 0, caption, sensor + 8);
+            previous_calls = calls; at = cb->mem + cb->used;
+            rt_ui_layout_draw(&c, native_tree_layout);
+            assert(calls == previous_calls + 8);
+            r = rec_at(at);
+            for (int k = 0; k < 5; k++) r = rec_at((uint64_t)(uintptr_t)r + r->size);  // (the scope, two icons and their ends)
+            assert(r->op == CMD_UI_SCOPE);
+            assert(r->x[0] == (i == 0 ? marker | HUD_FLIP : i == 1 ? mini_marker | HUD_TURN : marker));
+            assert(hud_anchor_float(r->x[1]) == (i == 2 ? 90 : 0));
+        }
+        pause_menu = false;
+        // The mark 60 left of the centre and 30 up, turned by a quarter: 60 right of it, turned by a quarter the other way
+        float north[12] = {0, -1, 0, 440, 1, 0, 0, 30, 0, 0, 1, -989};
+        hud_mirror_turn(north, 500);
+        assert(north[0] == 0 && north[1] == 1 && north[3] == 560 && north[4] == -1 && north[5] == 0 && north[7] == 30);
         g_settings.mirrored_world = false;
         at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_tree_layout);
         assert(scope_at(at) == UI_LAYOUT_HUD);
