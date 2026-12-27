@@ -4007,7 +4007,7 @@ static void page_frame(int id, float scale, bool in_game, bool enter, void (*bef
     if (before) before(id, scale);  // (the start screen's own part of a page: Mods' SWMM+ card)
     ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
     if (enter) {
-        if (id == 8) {  // (pages without option rows: their first control; option-row pages: opt_focus_first)
+        if (id == 8 || id == 13) {  // (pages without option rows: their first item; the others: opt_focus_first)
             opt_focus_first(false);
             ImGui::SetKeyboardFocusHere();
             ImGui::SetNavCursorVisible(true);

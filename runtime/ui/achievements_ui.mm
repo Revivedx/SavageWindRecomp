@@ -22,6 +22,7 @@
 #include "achievements_ui.h"
 #include "ach_icon.h"
 #include "quick_hint_font.h"
+#include "ui_theme.h"
 extern "C" {
 #include "../rt.h"  // (g_romfs_dir)
 #include "../settings.h"
@@ -426,12 +427,16 @@ void ach_ui_tab(void) {
         ImGui::TextColored(GOLD, "%s", tr("Achievements paused for this session (cheats were used). Restart the game to resume."));
         ImGui::Spacing();
     }
+    bool first = true;
     for (int i = 0; i < g_ach_count; i++) {
         AchInfo in;
         ach_info(i, &in);
         if (!in.def) continue;
         ImGui::PushID(i);
         ImGui::Separator();
+        ImVec2 row = ImGui::GetCursorScreenPos();
+        float row_w = ImGui::GetContentRegionAvail().x;
+        bool claimable = false;
         ImTextureID pic = ach_icon(in.def->id);
         float side = ImGui::GetFontSize() * 3.2f;
         if (pic) {  // the picture on the left (dimmed while locked), the text in a group on its right
@@ -449,9 +454,12 @@ void ach_ui_tab(void) {
             char line[320];
             snprintf(line, sizeof line, tr("Reward: %s"), items);
             ImGui::TextColored(GOLD, "    %s", line);
-            if (ach_reward_claimable(i)) {
+            claimable = ach_reward_claimable(i);
+            if (claimable) {
                 ImGui::SameLine();
+                ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);  // (the mouse's: with the controller, A on the row)
                 if (ImGui::SmallButton(tr("Claim reward"))) ach_reward_claim(i);
+                ImGui::PopItemFlag();
             }
         }
         if (in.unlocked && in.at > 0) {
@@ -471,6 +479,20 @@ void ach_ui_tab(void) {
             ImGui::ProgressBar(in.target ? (float)in.cur / (float)in.target : 0.0f, ImVec2(ImGui::GetContentRegionAvail().x * 0.5f, 0), buf);
         }
         ImGui::EndGroup();
+        // (the whole entry is an item for the controller's cursor, not for the mouse: text alone can't be selected, and
+        //  the page scrolls with the selection)
+        ImGuiID id = ImGui::GetID("##entry");
+        ImRect r(row, ImVec2(row.x + row_w, ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y));
+        ImGui::ItemAdd(r, id);
+        if (ImGui::IsItemFocused() && GImGui->NavCursorVisible) {
+            ImGui::GetWindowDrawList()->AddRect(r.Min, r.Max, UI_ACCENT_LIGHT, ImGui::GetStyle().FrameRounding);
+            if (claimable && GImGui->NavActivatePressedId == id) ach_reward_claim(i);
+            if (first && GImGui->NavJustMovedToId == id) ImGui::SetScrollY(0);  // (the text over the list, too)
+            // left / right do nothing here (navigation would otherwise go to the sidebar's frame)
+            for (ImGuiKey k : {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_LeftArrow, ImGuiKey_RightArrow})
+                ImGui::SetKeyOwner(k, id);
+        }
+        first = false;
         ImGui::PopID();
     }
 }
