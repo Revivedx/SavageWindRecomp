@@ -3722,7 +3722,7 @@ extern "C" void launcher_run(const char *root, int mode) {
             static int nav = NAV_HOME;
             static Page last_page = (Page)-1;
             int focus_side = -999;
-            bool enter = false;
+            bool enter = false, side_moved = false;  // (side_moved: the controller's cursor went to another page on the sidebar)
             if (page != last_page) {
                 if (page == MAIN) nav = NAV_HOME;
                 else if (page == SETUP) nav = NAV_FILES;
@@ -3751,7 +3751,7 @@ extern "C" void launcher_run(const char *root, int mode) {
             if (!popup_open && !typing && !lock) {  // L / R (Q / E): the page before / after
                 int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
                          : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1 : 0;
-                if (step) nav = ui_sidebar_step(pages, npages, nav, step), focus_side = nav;
+                if (step) nav = ui_sidebar_step(pages, npages, nav, step), focus_side = nav, side_moved = true;
             }
             static int focus_side_req = -999;
             if (focus_side_req != -999) focus_side = focus_side_req, focus_side_req = -999;
@@ -3805,6 +3805,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                 if (nav == NAV_FILES) g_confirm_delete = g_confirm_setup = false;
                 if (nav >= 0 && side_pick < 0) bind_capture_cancel(), settings_save();  // (leaving a settings page)
                 nav = side_pick;
+                side_moved = side_focus;
                 if (nav == NAV_FILES) refresh_dlc();
             }
             page = nav == NAV_HOME ? MAIN : nav == NAV_FILES ? SETUP : SETTINGS;
@@ -3834,7 +3835,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                 // (the controller's cursor starts on Play. SetKeyboardFocusHere alone leaves ImGui's nav cursor hidden, and
                 //  A / Enter press the selected item only while it shows: Play looked selected but did nothing until a
                 //  d-pad move)
-                if (!play_selected) ImGui::SetKeyboardFocusHere(), ImGui::SetNavCursorVisible(true), play_selected = true;
+                if (!play_selected || enter) ImGui::SetKeyboardFocusHere(), ImGui::SetNavCursorVisible(true), play_selected = true;
                 bool pressed = ui_button(tr("Play"), UI_BTN_PRIMARY, u, ICON_PLAY, ImVec2(0, 44 * u), ready);
                 {   // SAVAGEWIND_LAUNCHER_PRESS_PLAY=<frame> (test): Play pressed on that frame of the Home page
                     static long press_at = getenv("SAVAGEWIND_LAUNCHER_PRESS_PLAY") ? atol(getenv("SAVAGEWIND_LAUNCHER_PRESS_PLAY")) : 0, home_frames;
@@ -4016,6 +4017,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else if (nav == NAV_GENERAL) {
                 ui_page_title(tr("General"), tr("The problem report, the game's own fonts and launch options"), u, g_ui);
+                if (enter) ImGui::SetKeyboardFocusHere(), ImGui::SetNavCursorVisible(true);
                 prelaunch_tab(sc);
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else if (nav >= 0) {
@@ -4066,9 +4068,11 @@ extern "C" void launcher_run(const char *root, int mode) {
                                          "copy. With no folder chosen, builds the game code again from Savage Wind's copy. "
                                          "Saves and settings are kept.");
 
-                // the controller's cursor starts on the first row (not the X), a few frames while the window lays out
+                // the controller's cursor starts on the first row (not the X), a few frames while the window lays out; going
+                // through the sidebar's pages it stays there, until A
                 static int seen_frame = -10, focus_first;  // (not drawn last frame: the window has just opened)
-                if (seen_frame != ImGui::GetFrameCount() - 1) focus_first = 4;
+                if (seen_frame != ImGui::GetFrameCount() - 1) focus_first = side_moved ? 0 : 4;
+                if (enter) focus_first = 4;
                 seen_frame = ImGui::GetFrameCount();
                 auto first_row = [&] {
                     if (focus_first > 0 && focus_first--) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
