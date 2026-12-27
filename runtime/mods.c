@@ -1199,6 +1199,15 @@ void mods_session_begin(const char *root) {
     if (scanned) mods_list_free(&list);
 }
 
+bool mods_session_language(const char *dir, const char *name) {
+    if (g_mod_session_started && mod_is_dir(dir) && mod_push_layer(dir, name)) {
+        g_mod_session_mods++;
+        fprintf(stderr, "[mods] language pack %s (%s)\n", name, dir);
+        return true;
+    }
+    return false;
+}
+
 int mods_session_mod_count(void) { return g_mod_session_mods; }
 
 int mods_report_line(char *out, size_t cap) {

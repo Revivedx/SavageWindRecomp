@@ -45,7 +45,8 @@ Changes to the SDK's files (marked "Savage Wind" in them):
   9.8 MB now (#1611).
 - `sdk/src/backends/vk/ffx_vk.cpp`: AMD's "device coherent, uncached" memory types are never chosen. Its drivers list
   them last, and the backend takes the last type that fits; they are slower and need a feature the device is not made
-  with.
+  with. Nor protected (encrypted) memory, listed after the plain types on some AMD chips: the upscaler's images read back
+  as noise from it (#1885).
 - `sdk/src/backends/vk/ffx_vk.cpp`: a resource whose upload buffer can't be made fails. The result was ignored, and the
   next dispatch copied from a buffer that does not exist, which lost the device.
 

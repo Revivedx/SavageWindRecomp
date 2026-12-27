@@ -937,6 +937,31 @@ uint64_t act_scope_buttons(uint64_t raw, int (*held)(int scancode), uint32_t hos
     return shown_buttons(raw, held, host, true);
 }
 
+// A window that waits for an answer, with Prompts follow action bindings on: its A is held through the other of its two
+// buttons. The pictures show Interact's; a talk, a shop and a question (talk) read Menu: confirm from the Switch layer, an
+// item's window reads Interact's (act_gameplay_buttons), so buying something asked for one and then the other (#1874).
+// Not a button that is also that window's cancel: Menu: back in a talk, Sprint's and Cancel's (Jump's with the game's
+// Swap jump and cancel) in an item's window.
+bool act_window_confirm(bool talk, int (*held)(int scancode), uint32_t host) {
+    static const int8_t k_cancel[] = {ACT_SPRINT, ACT_CANCEL}, k_cancel_swap[] = {2};  // (2: Jump)
+    const int8_t *cancel = a_jump_swap ? k_cancel_swap : k_cancel;
+    const int n = a_jump_swap ? 1 : 2;
+    for (int dev = 0; dev < 2; dev++) {
+        const bool pad = dev == BIND_DEV_PAD;
+        const int16_t *a2 = pad ? g_act_pad2 : g_act_key2;
+        const int16_t *b = pad ? g_bind_pad : g_bind_key, *b2 = pad ? g_bind_pad2 : g_bind_key2;
+        const int from[2] = {talk ? act_effective(dev, 0, NULL) : b[BIND_A], talk ? a2[0] : b2[BIND_A]};
+        for (int i = 0; i < 2; i++) {
+            const int h = from[i];
+            if (pad ? h < 0 || h >= PADB_HOST_COUNT || !(host >> h & 1) : h <= 0 || !held || !held(h)) continue;
+            bool back = talk && (b[BIND_B] == h || b2[BIND_B] == h);
+            for (int k = 0; !talk && k < n; k++) back |= act_effective(dev, cancel[k], NULL) == h || a2[cancel[k]] == h;
+            if (!back) return true;
+        }
+    }
+    return false;
+}
+
 // The game's A / B / X / Y in play (runtime/hle/input.c fill_state). The game answers only the actions still at their
 // factory binding from these bits (the others rt_act_query answers), so a bit is pressed only through the own binding
 // of such an action. They used to be rebuilt from six actions (Interact, Jump, Sprint, Cancel, Attack, Water spin

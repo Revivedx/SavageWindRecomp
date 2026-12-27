@@ -371,7 +371,8 @@ extern "C" void fsr_api_probe(VkDevice dev, VkPhysicalDevice phys) {
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(phys, &mp);
     for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
-        if (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD) uncached_types |= 1u << i;
+        if (mp.memoryTypes[i].propertyFlags & (VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_PROTECTED_BIT))
+            uncached_types |= 1u << i;  // (and protected memory, noise for ordinary images: #1885)
     dev_ctx = {dev, phys, device_proc};
     ffxQueryDescGetVersions q = {};
     q.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;

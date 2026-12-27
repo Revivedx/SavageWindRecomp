@@ -1249,6 +1249,13 @@ def generate_patched(name, nso, base, outdir, opts):
         m.sites = main_sites(m.nso, base, opts)[1]
         m.patches = patches.table(m.sites) if m.sites else {}
     changes = read_changes(opts.changes)
+    # (Savage Wind's own Arabic text does nothing without its pack: a mod with an Arabic text of its own, which hooks the
+    # same places, goes first: SWMMPlus#35)
+    arabic = [a for k, a in m.sites.items() if k.startswith('arabic_')]
+    if any(a - base + k in changes for a in arabic for k in range(4)):
+        print(f"{name}: a mod brings its own Arabic text, Savage Wind's is left out there", file=sys.stderr)
+        for a in arabic:
+            m.patches.pop(a, None)
     for a in sorted(m.patches):
         if any(a - base + k in changes for k in range(4)):
             print(f'{name}: {a:#x} is changed by Savage Wind too: its own change stays', file=sys.stderr)
@@ -1257,7 +1264,12 @@ def generate_patched(name, nso, base, outdir, opts):
     for off, b in changes.items():
         m.nso.image[off] = b
     n = m.nso
-    m.words = struct.unpack(f'<{n.text[1] // 4}I', bytes(n.image[n.text[0]:n.text[0] + n.text[1]]))
+    # (code a mod puts in the empty rest of the last page of the code, for a change to jump to: SWMMPlus#35)
+    end = m.hi
+    room = sorted({off & ~3 for off in changes if end - base <= off < n.rodata[0]})
+    if room:
+        m.hi = base + ((room[-1] + 4 + 0xFFF) & ~0xFFF)
+    m.words = struct.unpack(f'<{(m.hi - m.lo) // 4}I', bytes(n.image[n.text[0]:m.hi - base]))
     with open(opts.entries) as f:
         starts = sorted(int(l, 16) for l in f)
     known = set(starts)
@@ -1266,6 +1278,8 @@ def generate_patched(name, nso, base, outdir, opts):
         with open(opts.splits) as f:
             splits = [int(l, 16) for l in f]
         starts = sorted(known | set(splits))
+    if room:  # (each run of changes there: a function, besides those the changes jump to)
+        starts = sorted(set(starts) | {end} | {base + off for off in room if off - 4 not in room})
 
     def piece(a):  # the function a is in
         i = bisect.bisect_right(starts, a) - 1

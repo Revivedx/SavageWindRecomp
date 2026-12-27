@@ -98,6 +98,8 @@ typedef struct KFrameSplit { uint32_t handle[160]; uint64_t cpu[160], wait[160],
 void kernel_frame_thread(void);  // the calling thread presents the frames
 void kernel_frame_split(KFrameSplit *st, double frames, char *out, size_t size);
 void kernel_host_work_end(void);
+void kernel_save_thread(void);       // the calling thread writes the save (services/fs.c)
+uint64_t kernel_save_since(void);    // since when it has been at a save (plat_now_ns; 0: it isn't)
 // (profiling, runtime/prof_sampler.c) the host threads of the guest threads running now: up to max, with their handles
 // and entry points; returns how many
 int kernel_running_threads(pthread_t *host, uint32_t *handle, uint64_t *entry, int max);

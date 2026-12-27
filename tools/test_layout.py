@@ -441,6 +441,14 @@ def main():
     got, c = patch('--splits', lists['splits'])
     check(got == [funcs[1], funcs[1] + 4], f'patch: split in two ({[hex(a) for a in got]})')
     check(f'f_{funcs[1] + 4:x}(' in c.split(f'f_{funcs[1]:x}(')[-1], 'patch: the first piece goes on to the second')
+    # code in the empty rest of the code's last page: a changed function calls into the middle of it (SWMMPlus#35)
+    cave = funcs[-1] + 8 + 0x1C
+    lines('splits', '')
+    lines('changes', f'{funcs[1] - base:x} {struct.pack("<I", BL | (cave + 8 - funcs[1]) // 4).hex()}\n' +
+          f'{cave - base:x} {struct.pack("<IIII", MOVZ_X0 | (0x111 << 5), RET, MOVZ_X0 | (0x222 << 5), RET).hex()}\n')
+    got, c = patch()
+    check(got == [funcs[1], cave, cave + 8], f'patch: code past the end of the module ({[hex(a) for a in got]})')
+    check(re.search(r'0x222|546', c.split(f'f_{cave + 8:x}(')[-1]) is not None, 'patch: it is the code the mod put there')
     shutil.rmtree(out)
 
     # ---- sw_probe.py

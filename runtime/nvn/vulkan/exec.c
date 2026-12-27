@@ -979,6 +979,7 @@ void vk_translator_setup(void) {
     maxwell_gmem_base = HEAP_BASE;
     maxwell_gmem_size = HEAP_MAX;
     maxwell_wet_fix = g_settings.wet_fix;  // (Video > Wet grass fix: from the next start, as the translations are made)
+    maxwell_lc_extra = getenv("SAVAGEWIND_LC_FS");  // (testing, Light colours: more shaders that glow, "<fs hash>:<3 lamp|4 fire>,...")
     // saturate / fmin / fmax without their NaN tests where the driver's clamp / min / max are known to return the
     // same (translate.c plain_helper): RADV. SAVAGEWIND_XLATE_PLAIN_MINMAX=0 / 1: off / on with any driver.
     maxwell_lean = OPT_VAL(XLATE_LEAN) & MAXWELL_LEAN_ALL;  // (benchopt.h; SAVAGEWIND_OPT_OFF=xlate_lean: what precompilation makes too)
@@ -2145,6 +2146,7 @@ static void readbacks_apply(void) {
     oq_apply();
     if (nreadbacks) {
         uint64_t done = vk_completed_seq();
+        bool wrote = false;
         int k = 0;
         for (int i = 0; i < nreadbacks; i++) {
             Readback *r = &readbacks[i];
@@ -2187,9 +2189,13 @@ static void readbacks_apply(void) {
             // memory of earlier readbacks again, whose bytes the CPU's caches could still hold. BOTW draws four linear
             // targets and reads them back together every ~10 s; on Mali the water lost its sky reflection for a frame at
             // that same rate.)
+            // (once for them all: the helper threads are done with the memory before the first write, and the copies
+            // made of it are dropped after the last one, below. The game's thread comes here too, from nvnSyncWait,
+            // while the render thread records: with the generation raised before the write, a copy made in between
+            // kept the old bytes for the rest of the list.)
+            if (!wrote) { mvec_sync(); tex_async_drain(); wrote = true; }
             for (uint32_t y = 0; y < r->rows; y++)
                 memcpy((void *)(uintptr_t)(r->addr + y * r->stride), r->ptr + (uint64_t)y * r->row, r->row);
-            guest_copy_flush();
             if (OPT_ON(READBACK_KEEP)) {
                 int slot = nrb_kept < RB_KEEP ? nrb_kept++ : -1;
                 if (slot < 0) {  // (full: the least recently used one goes)
@@ -2211,6 +2217,7 @@ static void readbacks_apply(void) {
             }
         }
         nreadbacks = k;
+        if (wrote) __atomic_fetch_add(&gcopy_gen, 1, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&readback_lock);
 }
@@ -6860,6 +6867,17 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
          !g[23] && g[108] == 1500 && g[109] == 608 &&
          fabsf(g[112] - 1.0f / 352) < 1e-6f && fabsf(g[113] - 1.0f / 162) < 1e-6f)))
         m11 *= (720 / shape - 112) / 608;
+    // The dimmed picture AppMap draws over the map to show something new (the Sheikah Sensor): 1280x720 panes, a blurred
+    // capture of the whole window among them, over the whole window; and the shadow around it, a 1280x608 window's four
+    // corners, to the frame's inner edges as the map's own. In the 16:9 middle a lighter strip was left at the top and the
+    // bottom.
+    else if (tall_map && hud_kind() == UI_LAYOUT_MENU && size >= 34 * 16 && fabsf(m11 / shape - 2.74748f) < 0.001f &&
+             g[16] == 1 && g[21] == 1 && !g[19] && !g[23]) {  // (m11: not one widened above)
+        if (g[132] == 1280 && g[133] == 720 && g[134] == -640 && g[135] == 360) m11 /= shape;
+        else if (g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) && g[108] == 1280 && g[109] == 608 &&
+                 hud_window_piece(1280, 608, g + 132))
+            m11 *= (720 / shape - 112) / 608;
+    }
 
     // BootUp's centered artwork covers a taller title view at uniform scale. Logos and menu panes keep their size.
     if (tall && framepace_title_ui() && g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) &&
@@ -7563,6 +7581,27 @@ static void cs_make(CsBuild *c) {
     pthread_mutex_unlock(&warm_lock);
 }
 
+// One already built or failed (NULL: missing, or still being built), as warm_ready for graphics. Entries are never freed.
+static CsBuild *cs_ready(const ShaderInfo *si, const uint32_t local[3]) {
+    pthread_mutex_lock(&warm_lock);
+    CsBuild *c = cs_builds;
+    while (c && !(c->si == si && !memcmp(c->local, local, sizeof c->local))) c = c->next;
+    CsBuild *ready = c && atomic_load(&c->state) >= 2 ? c : NULL;
+    pthread_mutex_unlock(&warm_lock);
+    return ready;
+}
+
+static void cs_fill(CsProg *cp, CsBuild *c) {
+    cp->p.nbinds = c->nbinds;
+    memcpy(cp->p.binds, c->binds, sizeof c->binds[0] * (size_t)c->nbinds);
+    prog_index_sets(&cp->p);
+    stage_reuse_plan(&cp->p);
+    cp->p.set_layout[0] = c->set_layout;
+    cp->p.layout = c->layout;
+    cp->pipe = c->pipe;
+    atomic_store(&cp->p.state, atomic_load(&c->state) == 2 ? 1 : 2);
+}
+
 static void build_compute(void *arg) {
     CsProg *cp = arg;
     uint64_t pt0 = SDL_GetTicksNS();
@@ -7577,14 +7616,7 @@ static void build_compute(void *arg) {
     } else {
         atomic_fetch_add(&stat_warm, 1);
     }
-    cp->p.nbinds = c->nbinds;
-    memcpy(cp->p.binds, c->binds, sizeof c->binds[0] * (size_t)c->nbinds);
-    prog_index_sets(&cp->p);
-    stage_reuse_plan(&cp->p);
-    cp->p.set_layout[0] = c->set_layout;
-    cp->p.layout = c->layout;
-    cp->pipe = c->pipe;
-    atomic_store(&cp->p.state, atomic_load(&c->state) == 2 ? 1 : 2);
+    cs_fill(cp, c);
 }
 
 // Compute programs by code address, in a table that grows. It had 256 places: the game's shaders come back at other
@@ -7639,7 +7671,13 @@ static CsProg *compute_program(NvnProgram *np) {
     }
     save_glsl(cp->si->msl, ss->code_addr, "cs");
     cp->si = load_glsl(cp->si, ss->code_addr, "cs"); cp->p.vi = cp->si;
-    run_job(build_compute, cp);
+    CsBuild *ready = sync_shaders() ? NULL : cs_ready(cp->si, cp->local);
+    if (ready) {
+        cs_fill(cp, ready);
+        atomic_fetch_add(&stat_warm, 1);
+    } else {
+        run_job(build_compute, cp);
+    }
     return cp;
 }
 
@@ -9273,6 +9311,8 @@ static void draw_(CmdRec *r, bool indexed) {
     // Lamp and torch light off: the light lamps, torches and fires cast on what is around them (the half-size local
     // light draws, fs 8223c936230681b4) is skipped; the flames and lamps themselves still glow.
     if (!g_settings.local_lights && g_cur_fs_hash == UINT64_C(0x8223c936230681b4)) { stat_skipped++; return; }
+    if (g_cur_fs_hash == UINT64_C(0x8223c936230681b4) && rtr_reflections())  // (its light, for the traced reflections)
+        rtr_ll_light((const float *)(uintptr_t)st.ubuf[1][1].addr, (uint32_t)st.ubuf[1][1].size);
     // Light shafts off: the beams of light through trees and openings (additive quads over the lit scene, fs
     // 30abd0464613a855) are skipped.
     if (!g_settings.light_shafts && g_cur_fs_hash == UINT64_C(0x30abd0464613a855)) { stat_skipped++; return; }
@@ -9619,12 +9659,37 @@ static void draw_(CmdRec *r, bool indexed) {
     int rt_cap_kind = 0;
     // (a draw of 6 indices or fewer under a full viewport is a full-screen one only if its vertex shader reads no
     //  camera: the flat ground and water are quads too, and left out they were holes in the structure)
+    bool rt_glow = (pr->fi->out_mask & 0xF00000) != 0;  // (its fragment shader writes the light buffer, target 5: it glows)
     bool rt_has_cam = (pr->vi->cbuf_mask & 8) && st.ubuf[0][0].addr && st.ubuf[0][0].size >= 176;
     if (rtr_on() && st.rt.depth && (!fullscreen || rt_has_cam)) {
         uint8_t dg = vk_texture_scale_group(st.rt.depth);
         int ncol = 0;
         for (int i = 0; i < st.rt.ncolor && i < 8; i++) ncol += st.rt.color[i] != NULL;
-        if (dg == RS_SCENE && ncol >= 5) rt_cap_kind = 1;
+        // The scene's G-buffer only. The game draws a second view of the scene every frame, half the size each way,
+        // into a G-buffer of its own (open world and shrines alike). With every G-buffer taken, the last one drawn gave
+        // the reflections' pass its depth and normals: where no second trace follows the late draws (the Dako Tah
+        // shrine's entrance, looking down) the reflections were the small view's, a quarter of the target. The
+        // structure was right either way: both views draw the same scene.
+        // The scene's is the widest: a G-buffer narrower than the widest of the frame before is left out (after
+        // frames without a scene, a menu, the first frame can still take the small one).
+        static uint32_t gb_prev_w, gb_cur_w;
+        static uint64_t gb_frame = ~0ull;
+        if (dg == RS_SCENE && ncol >= 5) {
+            uint64_t pf = renderer_present_count();
+            if (pf != gb_frame) gb_prev_w = pf == gb_frame + 1 ? gb_cur_w : 0, gb_cur_w = 0, gb_frame = pf;
+            if (st.rt.depth->width > gb_cur_w) gb_cur_w = st.rt.depth->width;
+            if (st.rt.depth->width >= gb_prev_w) rt_cap_kind = 1;
+            static uint32_t said_w, said_out;
+            static int n_said;
+            if (n_said < 24 && (rt_cap_kind ? said_w != st.rt.depth->width : said_out != st.rt.depth->width)) {
+                n_said++;
+                if (rt_cap_kind) said_w = st.rt.depth->width, said_out = 0;
+                else said_out = st.rt.depth->width;
+                LOG("[rt] a G-buffer %ux%u (viewport %gx%g) %s, frame %llu\n", st.rt.depth->width, st.rt.depth->height,
+                    st.viewport[0][2], st.viewport[0][3], rt_cap_kind ? "is the scene's for ray tracing" : "is left out of ray tracing: narrower than the scene's",
+                    (unsigned long long)pf);
+            }
+        }
         if (rt_cap_kind == 1 && rtr_reflect_waiting() && !rtr_pending()) rtr_gb_late = true;
         else if (dg == RS_SCENE && st.rt.depth == rtr_depth && st.ds[0] && st.ds[1]) rtr_left_out(6, (uint32_t)r->x[2], true, g_cur_fs_hash);
         else if (dg == RS_SHADOW && rtr_shadow_passes()) rt_cap_kind = 2;
@@ -10122,7 +10187,7 @@ have_pipe:
         for (uint32_t m = pp->k.s.used_streams & 0xFFFF; m; m &= m - 1) geo = mvec_mix(geo, st.vbuf[__builtin_ctz(m)].addr);
         rtr_capture(renderer_present_count(), geo, rt_has_cam ? (const float *)(uintptr_t)st.ubuf[0][0].addr : NULL, indexed ? r->x[3] : 0, (uint32_t)r->x[1],
                     (uint32_t)r->x[2], indexed ? 0 : (uint32_t)r->x[1], indexed ? (int32_t)r->x[4] : 0,
-                    (uint32_t)(indexed ? r->x[6] : r->x[4]), (uint32_t)(indexed ? r->x[5] : r->x[3]), !pr->fi->uses_discard || rt_skin_cut, !st.poly[0] ? 0 : ((st.poly[0] == 1) == (st.poly[1] == 1)) ? 1 : 2, rt_cap_kind, rpc);
+                    (uint32_t)(indexed ? r->x[6] : r->x[4]), (uint32_t)(indexed ? r->x[5] : r->x[3]), !pr->fi->uses_discard || rt_skin_cut, (!st.poly[0] ? 0 : ((st.poly[0] == 1) == (st.poly[1] == 1)) ? 1 : 2) | (rt_glow ? 4 : 0), rt_cap_kind, rpc);
         rec_CmdPushConstants(cb, pr->layout, VK_SHADER_STAGE_VERTEX_BIT, RTR_PUSH_OFF, RTR_PUSH, rpc);
     }
     if (pr->fi->hdr) {  // (live HDR tone-mapping settings: hdr.c vk_hdr_params)
@@ -11349,7 +11414,7 @@ static int cam_best(uint32_t w, uint32_t h);
 static TexBackend *cam_depth(uint32_t w, uint32_t h);
 static bool scene_camera_and_depth(uint32_t w, uint32_t h, TexBackend **out_db, float inv_proj[16], float *out_near,
                                    float *out_far);
-static bool scene_camera_world(uint32_t w, uint32_t h, TexBackend **out_db, float inv_vp[16], float cam_pos[3]);
+static bool scene_camera_world(uint32_t w, uint32_t h, TexBackend **out_db, float inv_vp[16], float cam_pos[3], float out_vp[16]);
 
 static _Atomic int xess_failed;  // (xess_run: XeSS is not used again this run)
 
@@ -11440,8 +11505,8 @@ static void scene_post(Prog *pr, CmdRec *r) {
         float ao_inv_proj[16], ao_near = 0, ao_far = 0;
         bool ao_ok = ao && scene_camera_and_depth(b->width, b->height, &ao_db, ao_inv_proj, &ao_near, &ao_far);
         TexBackend *fog_db = NULL;
-        float fog_inv_vp[16], fog_cam[3];
-        bool fog_ok = fog && fog_light_now() && scene_camera_world(b->width, b->height, &fog_db, fog_inv_vp, fog_cam);
+        float fog_inv_vp[16], fog_vp[16], fog_cam[3];
+        bool fog_ok = fog && fog_light_now() && scene_camera_world(b->width, b->height, &fog_db, fog_inv_vp, fog_cam, fog_vp);
         TexBackend *lines = outlines_on() ? cam_depth(b->width, b->height) : NULL;  // (the depth image with the things' bits)
         FilterDepth fd = {.mirrored = mirror};
         if (filter == FILTER_GLASSES) {  // (no world camera - the title, a menu -: flat)
@@ -11462,7 +11527,10 @@ static void scene_post(Prog *pr, CmdRec *r) {
         uint32_t w = b->width, h = b->height;
         TexBackend *out = taa, *in = b;
         if (ao_ok) {
-            TexBackend *ao_raw = post_image(36, w, h, VK_FORMAT_R8_UNORM);
+            bool gtao_half = g_settings.finer_ao == FINER_AO_HALF;
+            uint32_t aw = gtao_half ? (w + 1) / 2 : w;
+            uint32_t ah = gtao_half ? (h + 1) / 2 : h;
+            TexBackend *ao_raw = post_image(36, aw, ah, VK_FORMAT_R8_UNORM);
             TexBackend *ao_out = post_image(37, w, h, b->format);
             VkImageView dv = vk_image_view(ao_db, VK_IMAGE_VIEW_TYPE_2D, ao_db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
             float gpc_ao[24];
@@ -11471,10 +11539,10 @@ static void scene_post(Prog *pr, CmdRec *r) {
             gpc_ao[18] = fg_ysign(); gpc_ao[19] = nvn_depth_mode() == 0 ? 1.0f : 0.0f;
             gpc_ao[20] = ao_near; gpc_ao[21] = ao_far; gpc_ao[22] = 0.85f; gpc_ao[23] = 0.85f;
             gp_mark(cb, "GTAO");
-            post_pass_pc(cb, "gtao.frag", &dv, 1, ao_raw, gpc_ao, sizeof gpc_ao, false);
+            post_pass_pc(cb, gtao_half ? "gtao_half.frag" : "gtao.frag", &dv, 1, ao_raw, gpc_ao, sizeof gpc_ao, false);
             VkImageView ai[3] = {src, post_view(ao_raw), dv};
-            float apc[8] = {(float)w, (float)h, 0, 0, 0.85f, 120.0f, 0, 0};
-            post_pass_pc(cb, "gtao_apply.frag", ai, 3, ao_out, apc, sizeof apc, false);
+            float apc[8] = {(float)w, (float)h, (float)aw, (float)ah, 0.85f, 120.0f, 0, 0};
+            post_pass_pc(cb, gtao_half ? "gtao_apply_half.frag" : "gtao_apply.frag", ai, 3, ao_out, apc, sizeof apc, false);
             src = post_view(ao_out);
             out = in = ao_out;
         }
@@ -11488,8 +11556,25 @@ static void scene_post(Prog *pr, CmdRec *r) {
             fpc[19] = fog_light.sun[0], fpc[27] = fog_light.sun[1], fpc[31] = fog_light.sun[2];
             VkHdrParams white;
             vk_hdr_params(&white);
-            fpc[20] = white.v[0]; fpc[21] = g_settings.tone_mapper ? 1.0f : 0.0f;
-            fpc[22] = fg_ysign(); fpc[23] = nvn_depth_mode() == 0 ? 1.0f : 0.0f;
+            float ysign = fg_ysign();
+            float sx = fog_cam[0] + fog_light.dir[0] * 1000.0f;
+            float sy = fog_cam[1] + fog_light.dir[1] * 1000.0f;
+            float sz = fog_cam[2] + fog_light.dir[2] * 1000.0f;
+            float cw = fog_vp[12] * sx + fog_vp[13] * sy + fog_vp[14] * sz + fog_vp[15];
+            bool sun_ok = cw > 0.01f && g_settings.light_shafts;
+            float sun_uv_x = 0.5f, sun_uv_y = 0.5f;
+            if (sun_ok) {
+                float cx = (fog_vp[0] * sx + fog_vp[1] * sy + fog_vp[2] * sz + fog_vp[3]) / cw;
+                float cy = (fog_vp[4] * sx + fog_vp[5] * sy + fog_vp[6] * sz + fog_vp[7]) / cw;
+                sun_uv_x = cx * 0.5f + 0.5f;
+                sun_uv_y = (cy * ysign) * 0.5f + 0.5f;
+                if (sun_uv_x < -0.75f || sun_uv_x > 1.75f || sun_uv_y < -0.75f || sun_uv_y > 1.75f) sun_ok = false;
+            }
+            int flags = (nvn_depth_mode() == 0 ? 1 : 0) | (g_settings.tone_mapper ? 2 : 0) | (ysign < 0.0f ? 4 : 0) | (sun_ok ? 8 : 0);
+            fpc[20] = white.v[0];
+            fpc[21] = sun_uv_x;
+            fpc[22] = sun_uv_y;
+            fpc[23] = (float)flags;
             memcpy(fpc + 24, fog_light.dir, 12);
             memcpy(fpc + 28, fog_light.air, 12);
             gp_mark(cb, "volumetric fog");
@@ -11624,6 +11709,9 @@ static void scene_post(Prog *pr, CmdRec *r) {
                 cb = vk_cmd();
             }
         }
+        // (nothing drawn after all: outlines were all there was to do and the camera's depth image has no stencil, or the
+        // mirror's blit isn't possible. The composite samples the game's own scene, #1930)
+        if (!out) return;
         scene_up.t = t;
         scene_up.img = out;
         scene_up.sx = (float)w / (float)t->width;
@@ -11680,8 +11768,9 @@ static struct {
 // Its own images (with storage use, which post_image's lack): 0 the HUD-less copy, 1 motion vectors, 2..4 the
 // interpolated frames (DLSS's multi frame generation: up to 3)
 static TexBackend *fg_image(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage) {
-    static TexBackend img[7];  // (0 the HUD-less copy, 1 the camera's motion vectors, 2-4 the generated frames, 5 / 6 the
-                               //  final and HUD-less images unflipped with Mirrored world: vk_fg_generate)
+    static TexBackend img[12];  // (0 the HUD-less copy, 1 the camera's motion vectors, 2-4 the generated frames, 5 / 6 the
+                                //  final and HUD-less images unflipped with Mirrored world, 7 / 8 the final and HUD-less
+                                //  images in PQ and 9-11 the generated frames back in float, with HDR: vk_fg_generate)
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h || d->format != f)) {
         vk_views_forget(d);
@@ -11932,7 +12021,7 @@ static bool scene_camera_and_depth(uint32_t w, uint32_t h, TexBackend **out_db, 
     return true;
 }
 
-static bool scene_camera_world(uint32_t w, uint32_t h, TexBackend **out_db, float inv_vp[16], float cam_pos[3]) {
+static bool scene_camera_world(uint32_t w, uint32_t h, TexBackend **out_db, float inv_vp[16], float cam_pos[3], float out_vp[16]) {
     int best = cam_best(w, h);
     if (best < 0) return false;
     TexBackend *db = vk_tex(fg.cand[best].depth, true);
@@ -11943,6 +12032,7 @@ static bool scene_camera_world(uint32_t w, uint32_t h, TexBackend **out_db, floa
     if (!invert4(vp, inv)) return false;
     for (int r = 0; r < 4; r++)
         for (int c = 0; c < 4; c++) inv_vp[c * 4 + r] = (float)inv[r * 4 + c];
+    if (out_vp) for (int i = 0; i < 16; i++) out_vp[i] = (float)vp[i];
     cam_pos[0] = m[47]; cam_pos[1] = m[51]; cam_pos[2] = m[55];
     *out_db = db;
     return true;
@@ -12053,6 +12143,8 @@ static struct {
     float prev_link[3];
 } cam_mv_cache = {.frame = ~0ull};
 
+extern bool vk_hdr_pq_pass(VkCommandBuffer cb, VkImageView src, VkImageView dst, uint32_t w, uint32_t h, bool decode);  // (device.c)
+
 // At the game's present (device.c), outside the window image's rendering: the frames between the previous one and
 // t (b: its image) into gens[], in order; how many (DLSS: Video > Frame generation multiplier - 1, FSR 3: 1), or 0
 // (not wanted, or this frame lacks what it needs: the next one starts over).
@@ -12132,10 +12224,13 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
         }
         if (ok) {
             TexBackend *hl = fg_image(0, b->width, b->height, srgb_of(unorm_of(b->format)), VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-            {   // (testing) SAVAGEWIND_FG_INPUTS_AT=<n>: the n-th generated frame's HUD-less image and motion vectors
+            {   // (testing) SAVAGEWIND_FG_INPUTS_AT=<n> (counted as SAVAGEWIND_FG_SHOT_AT): the first generated frame
+                // from there, its HUD-less image, motion vectors and final image, once
+                extern uint64_t framepace_script_frame(uint64_t presented);
                 static long at = -1;
                 if (at < 0) at = getenv("SAVAGEWIND_FG_INPUTS_AT") ? atol(getenv("SAVAGEWIND_FG_INPUTS_AT")) : 0;
-                if (at && (long)fg.frame_id + 1 == at) {
+                if (at && (long)framepace_script_frame(renderer_present_count() + 1) >= at) {
+                    at = 0;
                     SDL_CreateDirectory("build/frames");
                     save_view_png(hl, raw_view(hl), "build/frames/fg_hudless.png");
                     save_view_png(mv, post_view(mv), "build/frames/fg_motion.png");
@@ -12143,30 +12238,47 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                     cb = vk_cmd();
                 }
             }
+            // HDR (b is the game's float picture, device.c present_locked): FSR 3 and DLSS-G get it and the HUD-less
+            // copy in PQ, A2B10G10R10, as HDR10 carries them; what they make is in PQ too, back to float below
+            bool pq = b->format == VK_FORMAT_R16G16B16A16_SFLOAT;
+            VkFormat io = pq ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : unorm_of(b->format);
+            TexBackend *in_c = b, *in_h = hl;
+            float peak = 0, gw, uw;
+            if (pq) {
+                in_c = fg_image(7, b->width, b->height, io, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                in_h = fg_image(8, hl->width, hl->height, io, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                vk_hdr_nits(&peak, &gw, &uw);
+                vk_full_barrier(cb);
+                ok = vk_hdr_pq_pass(cb, raw_view(b), raw_view(in_c), b->width, b->height, false) &&
+                     vk_hdr_pq_pass(cb, raw_view(hl), raw_view(in_h), hl->width, hl->height, false);
+                vk_full_barrier(cb);
+                static int told;
+                if (!told++) LOG("[fg] frame generation in PQ (A2B10G10R10), its frames back to the float picture\n");
+            }
             bool dlss = g_fg_want == FG_DLSS;
             int n = dlss ? frame_gen_mult(FG_DLSS) - 1 : 1;
             TexBackend *outs[3];
             for (int k = 0; k < n; k++)
-                outs[k] = fg_image(2 + k, b->width, b->height, unorm_of(b->format),
+                outs[k] = fg_image(2 + k, b->width, b->height, io,
                                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
             TexBackend *o = outs[0];
             // Mirrored world: the final and HUD-less images are flipped (scene_post, after the upscalers), the scene's
             // depth, the motion vectors and the camera aren't. Generation runs on copies of the two flipped back (fg
             // images 5 and 6, a mirrored blit each), all of it as the game made it, and what it makes is flipped after
             // (mirrored): no motion vector or matrix changes. A format the GPU can't blit: generated as it was.
-            TexBackend *color = b, *hudless = hl;
+            TexBackend *color = in_c, *hudless = in_h;
             bool mirrored = false;
             if (rt_mirror()) {
-                TexBackend *uc = fg_image(5, b->width, b->height, b->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-                TexBackend *uh = fg_image(6, hl->width, hl->height, hl->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-                if (mirror_blit_ok(b) && mirror_blit_ok(uc) && mirror_blit_ok(hl) && mirror_blit_ok(uh)) {
+                TexBackend *uc = fg_image(5, in_c->width, in_c->height, in_c->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                TexBackend *uh = fg_image(6, in_h->width, in_h->height, in_h->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                if (mirror_blit_ok(in_c) && mirror_blit_ok(uc) && mirror_blit_ok(in_h) && mirror_blit_ok(uh)) {
                     gp_mark(cb, "frame generation: mirrored world, inputs unflipped");
-                    mirror_blit(cb, b, uc);
-                    mirror_blit(cb, hl, uh);
+                    mirror_blit(cb, in_c, uc);
+                    mirror_blit(cb, in_h, uh);
                     color = uc, hudless = uh, mirrored = true;
                 }
             }
-            FgConfig cfg = {b->width, b->height, db->width, db->height, unorm_of(b->format), unorm_of(hl->format), false};
+            FgConfig cfg = {b->width, b->height, db->width, db->height, unorm_of(color->format), unorm_of(hudless->format), false};
             static int dbg = -1;
             if (dbg < 0) dbg = getenv("SAVAGEWIND_FG_DEBUG_VIEW") != NULL;
             FgFrame f = {.color = {color->image, unorm_of(color->format), color->width, color->height},
@@ -12175,7 +12287,7 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                          .motion = {mv->image, mv->format, mv->width, mv->height},
                          .out = {o->image, o->format, o->width, o->height},
                          .near_ = m[56], .far_ = m[57], .fovy = 2 * atanf(1 / m[33]), .frame_ms = frame_ms,
-                         .frame_id = ++fg.frame_id, .reset = reset, .debug_view = dbg};
+                         .frame_id = ++fg.frame_id, .reset = reset, .debug_view = dbg, .max_nits = pq ? peak : 0};
             if (objv) f.motion_scale[0] = -0.5f * (float)db->width, f.motion_scale[1] = 0.5f * (float)db->height;
             {
                 static int lo = -1;
@@ -12189,14 +12301,16 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
             gp_mark(cb, dlss ? "frame generation: DLSS" : "frame generation: FSR 3 optical flow + interpolation");
             static int test = -1;  // (measuring) SAVAGEWIND_FG_TEST=2: no interpolation (the HUD-less copy shown instead)
             if (test < 0) test = getenv("SAVAGEWIND_FG_TEST") ? atoi(getenv("SAVAGEWIND_FG_TEST")) : 0;
-            if (test == 2) {
+            if (!ok) {
+                // (HDR: the PQ passes unavailable: no frame made this time)
+            } else if (test == 2) {
                 outs[0] = hl, n = 1;
                 ok = true;
                 mirrored = false;  // (hl itself, flipped already)
             } else if (dlss) {
                 // NVIDIA DLSS Frame Generation (dlss.c): the same inputs, and the camera's matrices. NGX records into cb
                 // on the recorder thread, in its turn, as FidelityFX does below (dlss.c dlssg_run)
-                DlssgFrame d = {.color = color, .hudless = hudless, .view_format = unorm_of(b->format), .depth = db, .motion = mv,
+                DlssgFrame d = {.color = color, .hudless = hudless, .view_format = unorm_of(color->format), .depth = db, .motion = mv,
                                 .out = {outs[0], outs[n > 1 ? 1 : 0], outs[n > 2 ? 2 : 0]}, .count = n,
                                 .ysign = fg_ysign(), .gl_depth = nvn_depth_mode() == 0, .near_ = f.near_, .far_ = f.far_, .fovy = f.fovy,
                                 .reset = reset};
@@ -12225,6 +12339,16 @@ int vk_fg_generate(NvnTexture *t, TexBackend *b, TexBackend **gens) {
                 gp_mark(cb, "frame generation: mirrored world, outputs flipped");
                 for (int k = 0; k < n; k++) map_mirror_image(outs[k], 40);
                 cb = vk_cmd();
+            }
+            if (ok && pq && test != 2) {  // (the frames made, in PQ, back to float: presented as the game's are)
+                vk_full_barrier(cb);
+                for (int k = 0; k < n && ok; k++) {
+                    TexBackend *fl = fg_image(9 + k, outs[k]->width, outs[k]->height, VK_FORMAT_R16G16B16A16_SFLOAT,
+                                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                    ok = vk_hdr_pq_pass(cb, raw_view(outs[k]), raw_view(fl), fl->width, fl->height, true);
+                    outs[k] = fl;
+                }
+                vk_full_barrier(cb);
             }
             gp_mark(cb, "frame generation: done");
             vk_dyn_forget();

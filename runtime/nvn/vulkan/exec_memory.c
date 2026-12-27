@@ -989,7 +989,12 @@ static void heap_export(uint64_t size) {
                                .memoryTypeIndex = type};
     VkDeviceMemory mem;
     VkResult r = vkAllocateMemory(g_vk.dev, &ai, NULL, &mem);
-    if (r != VK_SUCCESS) { LOG("[vk] guest heap export: allocation failed (%d), imported instead\n", r); return; }
+    if (r != VK_SUCCESS) {
+        // (amdgpu holds an import to the same limit, and reads the whole heap in before it refuses: 15 s and 1 GB, #589)
+        if (g_vk.radv) g_vk.host_import = false;
+        LOG("[vk] guest heap export: allocation failed (%d), %s\n", r, g_vk.radv ? "the shaders go without it" : "imported instead");
+        return;
+    }
     VkMemoryGetFdInfoKHR gi = {.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, .memory = mem,
                                .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
     int fd = -1;
@@ -1124,7 +1129,8 @@ void backend_heap_committed(void) {
 
 // Intel's Xe-architecture GPUs (Arc, and the integrated ones Mesa names by codename: Meteor Lake, Arrow Lake, Lunar
 // Lake, Alchemist, Battlemage). Only on them, for now, does a missing guest heap take the path without it (gmem_none,
-// #1375: an Arc 140T on Mesa's xe driver, whose heap import failed); SAVAGEWIND_VK_NO_GMEM=1 takes it anywhere (tests).
+// #1375: an Arc 140T on Mesa's xe driver, whose heap import failed), and on RADV (#589: a Ryzen 3 3200G with 8 GB, where
+// the heap is past what amdgpu shares, half of the RAM); SAVAGEWIND_VK_NO_GMEM=1 takes it anywhere (tests).
 static bool gpu_intel_arc(void) {
     if (getenv("SAVAGEWIND_VK_NO_GMEM")) return true;
     const char *n = g_vk.props.deviceName;
@@ -1181,10 +1187,10 @@ VkDescriptorBufferInfo gmem_info(void) {
         if (want > gmem_size && !gmem_import(want)) {
             LOG("[vk] guest heap import failed (%llu MB): shader global memory reads return zero\n", (unsigned long long)(want >> 20));
             off = 1;
-            if (!gmem_buf) gmem_none = gpu_intel_arc();
+            if (!gmem_buf) gmem_none = g_vk.radv || gpu_intel_arc();
         }
     } else if (off && !gmem_mapped && !gmem_buf) {
-        gmem_none = gpu_intel_arc();
+        gmem_none = g_vk.radv || gpu_intel_arc();
     }
     if (maxwell_gmem_bda) {  // (GMemInfo: the heap's device address and the size mapped there; zeros without one)
         static VkBuffer addr_of;
@@ -1619,7 +1625,9 @@ void gw_check(const uint32_t cbufs[6], bool vertices, uint64_t iaddr, uint64_t i
 // every place tried, with ~1 fetch a list across a chunk's edge.
 // Without a write watch (Linux: PAGEMAP_SCAN's write protection makes amdgpu wait for the GPU, as the heap is imported
 // as its user memory): the game's own flushes tell what it wrote (hc_soft, below).
-// Off on integrated GPUs (the import is already their memory), and with SAVAGEWIND_VK_HEAP_COPY=0
+// Off on integrated GPUs (the import is already their memory), and with SAVAGEWIND_VK_HEAP_COPY=0. With no guest heap to
+// read in place (gmem_none, any GPU) it is filled through the upload ring: what it doesn't hold is copied for every list
+// (87 MB a frame in Kakariko).
 // (=1: one buffer whatever the room, =2: chunks whatever the room). SAVAGEWIND_VK_HEAP_COPY_BUDGET_MB=<n>: plan for a
 // card of n MB of video memory (the shape, the chunks' plan and size: a smaller card simulated). _CHUNK_MB=<n>: the
 // chunk size (a power of 2, 4-1024). SAVAGEWIND_VK_HEAP_COPY_LOG=<lists>: what was copied, every that many lists.
@@ -1872,9 +1880,9 @@ static bool hc_on(void) {
     bool discrete = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     uint64_t heap = kernel_heap_size();
     // (gmem_mapped, RADV's heap: no write watch on that mapping, but the game's flushes tell the same there, #1327)
-    hc_state = force == 0 || (gmem_mapped && !hc_soft_on()) || !ww ? 0 : force == 1 ? 1 : force == 2 ? 2 : !discrete ? 0 : 2;
+    hc_state = force == 0 || (gmem_mapped && !hc_soft_on()) || !ww ? 0 : force == 1 ? 1 : force == 2 ? 2 : !discrete && !gmem_none ? 0 : 2;
     const char *cm = getenv("SAVAGEWIND_VK_HEAP_COPY_CHUNK_MB");
-    unsigned def = hc_vram <= VRAM_SMALL_HEAP ? HC_CHUNK_SMALL_MB : HC_CHUNK_MB;
+    unsigned def = hc_vram <= VRAM_SMALL_HEAP || gmem_none ? HC_CHUNK_SMALL_MB : HC_CHUNK_MB;
     unsigned mb = cm ? (unsigned)atoi(cm) : def;
     if (mb < 4 || mb > 1024 || (mb & (mb - 1))) mb = def;
     hc_shift = 20 + (unsigned)__builtin_ctz(mb);
@@ -1949,18 +1957,19 @@ void hc_free(void) {
 }
 
 static bool hc_ready(void) {  // the copy, made for the heap as imported now
-    if (!gmem_buf || g_vk.heap_mirror || !hc_on()) return false;
-    if (hc_size == gmem_size) return hc_nch > 0;
+    if ((!gmem_buf && !gmem_none) || g_vk.heap_mirror || !hc_on()) return false;
+    uint64_t size = gmem_none ? gmem_want() : gmem_size;
+    if (hc_size == size) return hc_nch > 0;
     hc_free();
-    hc_size = gmem_size;
+    hc_size = size;
     while (hc_state == 2 && (hc_size + (1ull << hc_shift) - 1) >> hc_shift > HC_MAXCH) hc_shift++;
     if (hc_state == 1) {
-        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = gmem_size,
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
                                  .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
                                       .requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT};
         if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &hc_ch[0].buf, &hc_ch[0].mem, NULL) != VK_SUCCESS) {
-            LOG("[vk] heap copy: no room for %llu MB in video memory, in chunks\n", (unsigned long long)(gmem_size >> 20));
+            LOG("[vk] heap copy: no room for %llu MB in video memory, in chunks\n", (unsigned long long)(size >> 20));
             hc_ch[0].buf = VK_NULL_HANDLE;
             hc_state = 2;
             hc_size = 0;
@@ -1969,7 +1978,7 @@ static bool hc_ready(void) {  // the copy, made for the heap as imported now
         hc_shift = 63;
         hc_nch = 1;
         atomic_store(&hc_ch[0].state, HC_LIVE);
-        LOG("[vk] heap copy: %llu MB in video memory\n", (unsigned long long)(gmem_size >> 20));
+        LOG("[vk] heap copy: %llu MB in video memory\n", (unsigned long long)(size >> 20));
     } else {
         pthread_mutex_lock(&hc_make_lock);
         hc_nch = (int)((hc_size + (1ull << hc_shift) - 1) >> hc_shift);
@@ -1982,7 +1991,7 @@ static bool hc_ready(void) {  // the copy, made for the heap as imported now
         }
         hc_lists = 0;
     }
-    hc_words = (size_t)((gmem_size / HC_PAGE + 63) / 64);
+    hc_words = (size_t)((size / HC_PAGE + 63) / 64);
     hc_geo = calloc(hc_words, 8), hc_ok = calloc(hc_words, 8);
     hc_pages_max = 65536;
     hc_pages = malloc(hc_pages_max * sizeof *hc_pages);
@@ -2124,10 +2133,21 @@ static void hc_copy_flush(VkCommandBuffer *cb, VkBuffer dst, VkBufferCopy *rg, i
         rec_CmdPipelineBarrier2(*cb, &(VkDependencyInfo){.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
                                                          .pMemoryBarriers = &mb});
     }
+    VkBuffer src = gmem_buf;
+    if (gmem_none) {  // (no import to copy from: through the upload ring)
+        uint64_t n = 0;
+        for (int i = 0; i < *nrg; i++) n += rg[i].size;
+        VkSpan sp = vk_transient(n, 16);
+        src = sp.buf;
+        for (int i = 0; i < *nrg; sp.off += rg[i].size, sp.ptr = (uint8_t *)sp.ptr + rg[i].size, i++) {
+            memcpy(sp.ptr, (const void *)(uintptr_t)(HEAP_BASE + rg[i].srcOffset), rg[i].size);
+            rg[i].srcOffset = sp.off;
+        }
+    }
     int lo = *nrg;  // (two imports: the runs from the first, then those from the second, whose offsets start at the split)
     if (gmem_buf_hi) for (lo = 0; lo < *nrg && rg[lo].srcOffset < maxwell_gmem_split_at; lo++) {}
     for (int i = lo; i < *nrg; i++) rg[i].srcOffset -= maxwell_gmem_split_at;
-    if (lo) rec_CmdCopyBuffer(*cb, gmem_buf, dst, (uint32_t)lo, rg);
+    if (lo) rec_CmdCopyBuffer(*cb, src, dst, (uint32_t)lo, rg);
     if (lo < *nrg) rec_CmdCopyBuffer(*cb, gmem_buf_hi, dst, (uint32_t)(*nrg - lo), rg + lo);
     for (int i = 0; i < *nrg; i++) hc_stat_bytes += rg[i].size;
     hc_stat_runs += (uint64_t)*nrg;
@@ -2455,15 +2475,17 @@ void vdyn_reset(void) {  // (vk_exec_reset, the GPU idle: another boot, other bu
 
 // A vertex or index fetch: from the copy if it holds [addr, addr + size) as it is now - within one live chunk - else
 // in place from the import (guest_direct), its pages then geometry for the next list's copy (and its chunk wanted).
-// While a storing shader whose stores aren't known holds the list (barr.chunk_hold), in place.
+// While a storing shader whose stores aren't known holds the list (barr.chunk_hold), in place. With no import (gmem_none)
+// "in place" is false: the caller copies it.
 bool guest_fetch(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
     if (gsnap_verts() && size && size <= gsnap_verts_max() && !gw_overlaps(addr, addr + size)) return false;  // (copied)
     if (!vdyn_fetch(addr, size)) return false;  // (copied)
-    if (!guest_direct(addr, size, buf, off)) return false;
-    if (!hc_nch) return true;
+    bool direct = guest_direct(addr, size, buf, off);
+    if (!direct && (!gmem_none || addr < HEAP_BASE)) return false;
+    if (!hc_nch) return direct;
     if (barr.chunk_hold || !size || addr + size > HEAP_BASE + hc_size || gw_overlaps(addr, addr + size)) {
         hc_stat_inplace++;
-        return true;
+        return direct;
     }
     uint64_t o = addr - HEAP_BASE, p0 = o / HC_PAGE, p1 = (o + size - 1) / HC_PAGE;
     bool all = true;
@@ -2481,16 +2503,16 @@ bool guest_fetch(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off)
             if (atomic_load_explicit(&hc_ch[k].state, memory_order_relaxed) == HC_NONE)
                 atomic_store_explicit(&hc_ch[k].state, HC_WANT, memory_order_relaxed), hc_want_any = true;
         hc_stat_edge++, hc_stat_inplace++;
-        return true;
+        return direct;
     }
     int s = atomic_load_explicit(&ch->state, memory_order_relaxed);
     if (s != HC_LIVE) {
         if (s == HC_NONE) atomic_store_explicit(&ch->state, HC_WANT, memory_order_relaxed), hc_want_any = true;
         ch->missed++;
         hc_stat_nochunk++, hc_stat_inplace++;
-        return true;
+        return direct;
     }
-    if (!all) { hc_stat_inplace++; return true; }
+    if (!all) { hc_stat_inplace++; return direct; }
     hc_stat_mirror++;
     ch->fetches++;
     *buf = ch->buf;

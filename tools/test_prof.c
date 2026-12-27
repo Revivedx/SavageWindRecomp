@@ -33,10 +33,14 @@ uint64_t plat_now_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 void plat_sleep_until_ns(uint64_t t) {
+#ifdef _WIN32
+    while (plat_now_ns() < t) {}  // (nanosleep rounds to 15.6 ms without timeBeginPeriod)
+#else
     while (plat_now_ns() < t) {
         struct timespec ts = {0, 200000};
         nanosleep(&ts, NULL);
     }
+#endif
 }
 uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
 void rt_log_capped(void) {}
@@ -80,7 +84,7 @@ static void *worker(void *arg) {
     return NULL;
 }
 
-typedef struct { uint64_t zones, accs, acc_calls, counters, frames, records, samples, stack_recs; uint32_t threads, sites, modules; int ok; } Counts;
+typedef struct { uint64_t zones, accs, acc_calls, counters, frames, records, samples, host_samples, stack_recs; uint32_t threads, sites, modules; int ok; } Counts;
 
 static Counts read_file(const char *path) {
     Counts c = {0};
@@ -118,7 +122,7 @@ static Counts read_file(const char *path) {
             case PROF_ACC: c.accs++; c.acc_calls += r[j].kind >> 8; break;
             case PROF_COUNTER: c.counters++; CHECK(r[j].t1 == 7, "counter value %llu", (unsigned long long)r[j].t1); break;
             case PROF_FRAME: c.frames++; break;
-            case PROF_SAMPLE: c.samples++; CHECK((r[j].kind >> 8) > 0 && (r[j].kind >> 8) <= 18, "sample depth %u", r[j].kind >> 8); break;
+            case PROF_SAMPLE: c.samples++; c.host_samples += !r[j].val; CHECK((r[j].kind >> 8) > 0 && (r[j].kind >> 8) <= 18, "sample depth %u", r[j].kind >> 8); break;
             case PROF_STACK: c.stack_recs++; break;
             default: CHECK(0, "kind %u", r[j].kind);
             }
@@ -132,6 +136,23 @@ static Counts read_file(const char *path) {
     fclose(f);
     return c;
 }
+
+#ifdef _WIN32
+// Named threads the kernel doesn't list (as vk-record): one that works all along, and many that name themselves and end
+// at once, so that some do while they are sampled.
+static _Atomic int host_stop;
+static void *host_thread(void *arg) {
+    (void)arg;
+    prof_thread_name("host");
+    while (!host_stop) spin_ns(1000);
+    return NULL;
+}
+static void *short_thread(void *arg) {
+    (void)arg;
+    prof_thread_name("short");
+    return NULL;
+}
+#endif
 
 static void wait_idle(void) {
     char s[256];
@@ -167,7 +188,15 @@ static void run_capture(int frames, Counts *out) {
 
 int main(void) {
     setenv("SAVAGEWIND_PROF_MB", "8", 1);  // small buffer: the full-buffer test below fills it
+#ifdef _WIN32
+    const char *tmp = getenv("TEMP");
+    if (!tmp || !tmp[0]) tmp = getenv("TMP");
+    char dir[512];
+    snprintf(dir, sizeof dir, "%s/test_prof_XXXXXX", tmp && tmp[0] ? tmp : ".");
+    setenv("SAVAGEWIND_PROF_SAMPLE", "200", 0);  // (Windows timer granularity makes 40 rounds finish quickly)
+#else
     char dir[] = "/tmp/test_prof_XXXXXX";
+#endif
     assert(mkdtemp(dir));
     assert(chdir(dir) == 0);
 
@@ -213,6 +242,29 @@ int main(void) {
     run_capture(10, &c2);
     CHECK(c2.ok && c2.frames == 11 && c2.zones == 2ull * 10 * (WORKERS + 1), "capture 2: frames %llu zones %llu",
           (unsigned long long)c2.frames, (unsigned long long)c2.zones);
+
+#ifdef _WIN32
+    // the runtime's own threads are sampled too, and threads that end meanwhile do no harm
+    {
+        g_nsampled = 0;
+        pthread_t h, t[8];
+        pthread_create(&h, NULL, host_thread, NULL);
+        CHECK(prof_start(), "start");
+        prof_frame(0);
+        for (int i = 0; i < 500; i++) {
+            for (int k = 0; k < 8; k++) pthread_create(&t[k], NULL, short_thread, NULL);
+            for (int k = 0; k < 8; k++) pthread_join(t[k], NULL);
+        }
+        prof_stop();
+        host_stop = 1;
+        pthread_join(h, NULL);
+        wait_idle();
+        Counts c3 = read_file(prof_last_file());
+        printf("sampler: %llu samples of threads the kernel does not list, 4000 threads ended meanwhile\n",
+               (unsigned long long)c3.host_samples);
+        CHECK(c3.ok && c3.host_samples > 20, "samples %llu", (unsigned long long)c3.host_samples);
+    }
+#endif
 
     // the command: the words a front end hands over
     {

@@ -1434,6 +1434,26 @@ def _placement_pool_size(gen, a):
             f'  /* {a:#x}: ldur w2, [x29, #-4] (placement: room in the pool of placed objects) */')
 
 
+def _placement_list_add(gen, a):
+    # x9: the list, x10: its count and room. A full list takes no more, without a word: counted for the log
+    assert _word(gen, a) == 0x2940314b, hex(_word(gen, a))  # ldp w11, w12, [x10]
+    return ('{ extern void rt_placement_add(uint32_t, uint32_t, uint32_t); '
+            'c->x[11] = LD32(c->x[10]); c->x[12] = LD32(c->x[10] + 4); '
+            'rt_placement_add((uint32_t)c->x[9], (uint32_t)c->x[11], (uint32_t)c->x[12]); }'
+            f'  /* {a:#x}: ldp w11, w12, [x10] (placement: an object in range goes into a list) */')
+
+
+def _placement_unit(gen, a):
+    assert _word(gen, a) == 0xb942501b, hex(_word(gen, a))  # ldr w27, [x0, #0x250]
+    return ('{ extern void rt_placement_fade(uint64_t, uint32_t); rt_placement_fade(c->x[0], (uint32_t)c->x[1]); '
+            'c->x[27] = LD32(c->x[0] + 0x250); }'
+            f'  /* {a:#x}: ldr w27, [x0, #0x250] (placement: how fast a new object fades in) */')
+
+
+def _placement_cells(gen, a):
+    return _replace_call(gen, a, 0x9428bbeb, 'rt_placement_cells')
+
+
 def _traverse_scale_default(gen, a):
     assert _word(gen, a) == 0x1e2e1001, hex(_word(gen, a))  # fmov s1, #1.0
     return ('{ extern uint32_t rt_traverse_scale(uint32_t, uint32_t); '
@@ -1687,6 +1707,18 @@ def _tree_start(gen, a):
     assert le & 0xff00001f == 0x5400000d, hex(le)  # b.le <distant tree hidden>
     near = a - 4 + ((le >> 5 & 0x7ffff) << 2)
     return f'goto L_{near:x};  /* {a:#x}: b (a tree in range at the start: its distant one hidden) */'
+
+
+# The same trees, the other way. A tree takes its near model closer than a distance of its own (85-140 m) and gives it
+# back to the terrain's distant one 1 m past it. The distance is the camera's, which goes several metres round the
+# player: turning it, or walking along that edge, swapped the two models back and forth, once per turn of the camera.
+# It is given back further out now (runtime/draw_distance.c rt_tree_margin). The distant tree is already whole out
+# there, so nothing is missing in between, and the near model comes in at the game's own distance.
+def _tree_margin(gen, a):
+    assert _word(gen, a) == 0x1e2c29a1, hex(_word(gen, a))  # fadd s1, s13, s12 (the distance + 1)
+    return (f'{{ extern uint32_t rt_tree_margin(uint32_t, uint32_t); '
+            f'c->v[1] = rt_tree_margin((uint32_t)c->v[13], (uint32_t)c->v[12]); }}'
+            f'  /* {a:#x}: fadd s1, s13, s12 (a near tree back to its distant one) */')
 
 
 # Accessibility > Infinite arrows (runtime/assists.c rt_infinite_arrows). The pause menu data's arrow removal (1.9.0
@@ -2357,6 +2389,17 @@ def _camera_leave(gen, a):
             f'  /* {a:#x}: ldr x0, [x8] (Camera::leave: clear pending crouch state) */')
 
 
+def _arabic_reader(gen, a):
+    assert _word(gen, a) == 0xf9400009
+    return ('{ extern int rt_arabic_reader(Cpu *); if (rt_arabic_reader(c)) return; '
+            'c->x[9] = LD64(c->x[0]); }')
+
+
+def _arabic_layouter(gen, a):
+    # The glyph-array path bypasses the character reader. Use the writer path for Arabic panes.
+    assert _word(gen, a) == 0xf900b2c8
+    return '{ extern int language_arabic(void); ST64(c->x[22] + 0x160, language_arabic() ? 0 : c->x[8]); }'
+
 
 # The armor popup has a native three-row layout for other items. On armor its
 # middle row becomes Equip Set. Keep the usual Equip/Remove and Cancel answers.
@@ -2398,6 +2441,13 @@ def _equip_set_answer(gen, a):
 
 
 PATCHES = {
+    'arabic_reader': _arabic_reader,
+    'arabic_layouter': _arabic_layouter,
+    'arabic_print': lambda g, a: _replace_call(g, a, 0x94000030, 'rt_arabic_print'),
+    'arabic_lines': lambda g, a: _replace_call(g, a, 0x9400000e, 'rt_arabic_print'),
+    'arabic_glyph': lambda g, a: _replace_call(g, a, 0x94000451, 'rt_arabic_glyph'),
+    'arabic_begin': lambda g, a: _replace_call(g, a, 0x97ffb9d0, 'rt_arabic_begin'),
+    'arabic_end': lambda g, a: _replace_call(g, a, 0x97ffb9ab, 'rt_arabic_end'),
     'silent_link': _silent_link,
     'enemy_hp_numbers': _enemy_hp_numbers,
     'hero_soul_wind': _hero_soul_wind,
@@ -2579,6 +2629,9 @@ PATCHES = {
     'placement_mass_units': _placement_cap(0xd281a908, 8, 0xd48),       # mov x8, #0xd48 (a movk adds the type count)
     'placement_mass_heap': _placement_cap(0x52a02808, 8, 0x1400000),    # mov w8, #0x1400000
     'placement_pool_size': _placement_pool_size,
+    'placement_list_add': _placement_list_add,
+    'placement_unit': _placement_unit,
+    'placement_cells': _placement_cells,
     'pouch_item_get_one': _pouch_item_get_one,
     'grass_range': _grass_range,
     'grass_fade_blades': _grass_fade(27, 0x240),
@@ -2592,6 +2645,7 @@ PATCHES = {
     'grass_blade_lateral_far': _grass_blade_lateral,
     'tree_ranges': _tree_ranges,
     'tree_start': _tree_start,
+    'tree_margin': _tree_margin,
     'game_heap_size': _game_heap_size,
     'game_root_heap_size': _game_root_heap_size,
     'game_fixed_heap_size': _game_heap_grow(0x52a2ec00, 0, 0x17600000, 'rt_game_fixed_heap'),   # mov w0, #0x17600000

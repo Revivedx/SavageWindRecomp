@@ -86,6 +86,7 @@ while [ -n "$queue" ]; do
     done
 done
 rm -f "$C/Frameworks"/.*.src
+tools/check_ffmpeg.sh tools/build_deps_macos.sh "$(ls "$C"/Frameworks/libavcodec*.dylib | head -1)"  # (not one from before a format was added)
 # ---- the Vulkan build (make app, the default): MoltenVK, the Vulkan driver the loader (copied above, it is linked)
 # opens through its manifest. A bundle's Contents/Resources/vulkan/icd.d is where the macOS loader looks first.
 if [ -f "$C/Frameworks/libvulkan.1.dylib" ]; then

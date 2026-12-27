@@ -279,9 +279,26 @@ the data folder (or `SAVAGEWIND_FSR4_LIB` points at it), Savage Wind loads it; o
 
 ### Does frame generation work everywhere?
 
-It works on Windows. Linux and the Steam Deck aren't tried yet. It adds a cost of its own, and on some systems it is
-slower instead of faster ([#635](https://github.com/Revivedx/SavageWindRecomp/issues/635)). Turn it off if that happens.
-Don't combine it with the NVIDIA app's or your driver's own frame generation.
+No. It depends on the system, the graphics card and its driver:
+
+| | AMD FSR 3 (2x) | NVIDIA DLSS (2x; 3x and 4x on RTX 50) |
+|---|---|---|
+| Windows | any card with a Vulkan 1.3 driver | GeForce RTX 40 and newer |
+| Linux | the same | GeForce RTX 40 and newer |
+| Steam Deck | offered, but nobody has confirmed how it runs | no |
+| macOS | no: about 2 fps in our contributors' test ([#1432](https://github.com/Revivedx/SavageWindRecomp/issues/1432)) | no |
+
+On Linux, a player has run both kinds on a GeForce RTX 5070 laptop
+([#1865](https://github.com/Revivedx/SavageWindRecomp/pull/1865)). We can't test it there ourselves, and nobody has told
+us about AMD or Intel cards on Linux yet. DLSS needs NVIDIA's library: choose **Download NVIDIA DLSS** in Savage Wind
+Configuration. If you downloaded it for Linux before 0.7.3, do it again: it only fetches the missing file.
+
+**HDR:** from 0.7.3 the picture stays in HDR with frame generation on, with FSR 3 and with DLSS. Before, it fell back
+to SDR.
+
+It adds a cost of its own, and on some systems it is slower instead of faster
+([#635](https://github.com/Revivedx/SavageWindRecomp/issues/635)). The performance overlay then says "Frame generation:
+no net gain": turn it off. Don't combine it with the NVIDIA app's or your driver's own frame generation.
 
 ### Why does TAA cost so much?
 
@@ -432,7 +449,7 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 | Crash at startup on older Intel UHD graphics | Testers needed, attach your log | [#622](https://github.com/Revivedx/SavageWindRecomp/issues/622), [#589](https://github.com/Revivedx/SavageWindRecomp/issues/589) |
 | Crash in the old man's cutscene before the paraglider, every time | A damaged game file from a bad dump: [check it](#it-crashes-in-the-old-mans-cutscene-on-top-of-the-temple-of-time) and dump again | [#1025](https://github.com/Revivedx/SavageWindRecomp/issues/1025) |
 | High RAM use | None yet | [#525](https://github.com/Revivedx/SavageWindRecomp/issues/525) |
-| Intel integrated graphics with 8 GB of RAM run out of memory | 16 GB of RAM with integrated graphics; a fix is planned for 0.7.3 | [#1554](https://github.com/Revivedx/SavageWindRecomp/issues/1554) |
+| Intel integrated graphics with 8 GB of RAM run out of memory | 0.7.3 has a change for it, and we are waiting for someone to confirm it: tell us how it goes. We still ask for 16 GB of RAM with integrated graphics | [#1554](https://github.com/Revivedx/SavageWindRecomp/issues/1554) |
 
 ### Performance
 
@@ -440,7 +457,7 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 |---|---|---|
 | Older GPUs and integrated graphics | Potato preset, and report on the tracker | [#589](https://github.com/Revivedx/SavageWindRecomp/issues/589) |
 | Frame generation slower instead of faster on some systems | Turn it off | [#635](https://github.com/Revivedx/SavageWindRecomp/issues/635) |
-| Frame generation ghosting around the Master Cycle Zero while the camera circles it | Turn frame generation off; a fix is planned for 0.7.3 | - |
+| Frame generation ghosting around the Master Cycle Zero while the camera circles it | Less of it from 0.7.3; turn frame generation off if you still see it | - |
 | TAA is expensive | Use another anti-aliasing option | [#654](https://github.com/Revivedx/SavageWindRecomp/issues/654) |
 
 ### Input and interface

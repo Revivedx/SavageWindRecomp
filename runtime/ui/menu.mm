@@ -36,6 +36,7 @@
 extern "C" bool vk_imgui_backend_init(void);  // runtime/nvn/vulkan/imgui_glue.cpp
 extern "C" bool vram_query_mb(int *total_mb, int *budget_mb);  // runtime/nvn/vulkan/vram.c
 extern "C" void rec_queue_lock(void), rec_queue_unlock(void);  // (runtime/nvn/vulkan/record.c)
+extern "C" const char *draw_trial_step(int);  // runtime/draw_distance.c (tests: SAVAGEWIND_DRAW_TRIAL)
 extern "C" const char *vk_cache_dir(void);  // runtime/nvn/vulkan/shaders.c
 #endif
 extern "C" bool vk_feedback_once(void);  // runtime/nvn/vulkan/exec.c (Video > Scene copies; Vulkan only)
@@ -65,6 +66,7 @@ bool rtr_started_with(void);
 #include "../ui/quick_inventory_layout.h"
 #include "../nvn/glyphs.h"
 #include "../color_grade.h"
+#include "../light_colour.h"
 #include "../dlss_fetch.h"
 #include "../xess_fetch.h"
 #include "../window_size.h"
@@ -437,6 +439,12 @@ bool menu_handle_event(const SDL_Event *e) {
         if (!e->key.repeat && e->key.scancode == SDL_SCANCODE_F5 && !typing) {  // 30 fps until F5 again (#994)
             menu_notice(framepace_cap30_toggle() ? tr("30 fps until F5 again") : tr("Frame rate as set again"));
             return true;
+        }
+        if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F3 || e->key.scancode == SDL_SCANCODE_F4) && !typing) {
+            if (const char *row = draw_trial_step(e->key.scancode == SDL_SCANCODE_F3 ? -1 : 1)) {
+                menu_notice(row, 5000);
+                return true;
+            }
         }
         if (!e->key.repeat && e->key.scancode == SDL_SCANCODE_F10 && !typing) {  // performance overlay: off, FPS, full
             g_settings.perf_overlay = (g_settings.perf_overlay + 1) % 3;
@@ -914,7 +922,7 @@ static void tab_colour(void) {
         "LCD grid", "Dot matrix", "Four greens", "Four greys", "Early colour screen", "Mosaic", "216 colours", "Smooth pixels",
         "3D glasses, red and cyan"};
     opt_choice("Screen filter", &g_settings.screen_filter, filter, FILTER_COUNT, 0,
-               "Shows the picture as other kinds of screens do: old televisions, handhelds, pixels or 3D glasses.");
+               "Shows the picture as other kinds of screens do: old televisions, handhelds, pixels or 3D glasses. The 3D glasses filter needs glasses with one red and one cyan lens, red on the left eye. Cinema glasses don't work.");
     int f = g_settings.screen_filter;
     opt_indent(1);
     if (!f) opt_disable_next();
@@ -931,6 +939,35 @@ static void tab_colour(void) {
     opt_choice("Filter the HUD too", &g_settings.screen_filter_hud, hud, 3, 0,
                "The screen filter also changes the HUD and the menus. Automatic: only the television filters do, because the others make small text hard to read. 3D glasses always leave them flat.");
     opt_indent(-1);
+    // Light colours (runtime/light_colour.h): a colour for each kind of light the game draws, live
+    opt_section("Light colours");
+    if (opt_section_collapsed()) return;
+    static const char *const title[LIGHT_KIND_COUNT][4] = {
+        {"Lamps and lanterns", "Lamp hue", "Lamp saturation", "Lamp strength"},
+        {"Torches and fires", "Fire hue", "Fire saturation", "Fire strength"},
+        {"Motorcycle headlight", "Headlight hue", "Headlight saturation", "Headlight strength"}};
+    static const char *const desc[LIGHT_KIND_COUNT] = {
+        "The colour of the light that lamps and lanterns throw. Their glass, paper lanterns and windows keep their own colour. Game's own: unchanged.",
+        "The colour of campfires and standing torches: the flames, the sparks and their light. Embers, fire arrows, other fires and blue flames keep their own colour. A torch carried in hand changes its flame, not its light. Game's own: unchanged.",
+        "The colour of the motorcycle's headlight. Game's own: unchanged."};
+    static std::string cnames[16];
+    const char *names[16];
+    for (int i = 0; i < g_light_colour_count && i < 16; i++) cnames[i] = tr(g_light_colours[i].name), names[i] = cnames[i].c_str();
+    for (int k = 0; k < LIGHT_KIND_COUNT; k++) {
+        int *f = light_colour_fields(k);
+        int c = f[0];
+        if (opt_choice(title[k][0], &c, names, g_light_colour_count, 0, desc[k])) light_colour_pick(k, c);
+        opt_indent(1);
+        if (opt_int(title[k][1], &f[1], 0, 355, 5, 30, "%d\xC2\xB0",  // i18n-skip
+                    "The colour, around the colour wheel: 0 red, 120 green, 240 blue. Moving it makes the colour Custom."))
+            f[0] = LIGHT_COLOUR_CUSTOM;
+        if (opt_int(title[k][2], &f[2], 0, 200, 10, 100, "%d%%",
+                    "How strong the colour is: 0% is white light. Moving it makes the colour Custom."))
+            f[0] = LIGHT_COLOUR_CUSTOM;
+        opt_int(title[k][3], &f[3], 25, 300, 25, 100, "%d%%", "How bright the light is. 100%: the game's.");
+        opt_indent(-1);
+    }
+    if (opt_button("Reset light colours", "All lights back to the game's own colours.")) light_colour_reset(-1);
 }
 #endif
 
@@ -1201,7 +1238,9 @@ static void tab_display(void) {
         if (opt_choice("Draw distance", &cur, names, DRAWDIST_COUNT, 1,
                        "How far out grass, trees, rocks, buildings and enemies appear. Higher costs more CPU and GPU time. "
                        "Potato: nearer than on the console, for weak PCs. "
-                       "Savage: rocks, buildings and creatures from further away than High, for a stronger PC.",
+                       "Savage: rocks, buildings and creatures from further away than High, distant landmarks from twice "
+                       "as far as on the console, and objects fade in instead of popping up. It costs a little more GPU "
+                       "time; for a stronger PC.",
                        true))
             g_settings.draw_distance = order[cur];
     }
@@ -1572,11 +1611,15 @@ static void tab_display(void) {
         if (!sub) opt_disable_next();
         opt_toggle("Ray-traced indirect light", &g_settings.rt_indirect, true, can ? "Light bounces off nearby surfaces: sunlit walls and ground tint and brighten the shade around them. Turning it on: from the next start." : no);
         if (!sub) opt_disable_next();
+        opt_toggle("Ray-traced lamp and torch shadows", &g_settings.rt_local, true, can ? "Lamps, torches and fires cast shadows: their light no longer passes through walls, characters and objects. From the next start." : no);
+        if (!sub) opt_disable_next();
+        opt_toggle("Ray-traced ambient occlusion", &g_settings.rt_ao, true, can ? "Corners, gaps and the ground under characters and objects get darker, from traced rays. Turning it on: from the next start." : no);
+        if (!sub) opt_disable_next();
         opt_toggle("Off-screen reflections", &g_settings.rt_offscreen, true,
                    can ? "Also reflects what the camera saw before and no longer shows. About 170 MB of video memory. Turning it on: from the next start." : no);
         static const char *const samples[4] = {"1", "2", "4", "8"};
         if (!sub) opt_disable_next();
-        opt_choice("Ray tracing samples", &g_settings.rt_samples, samples, 4, 2, can ? "Rays per pixel for the traced shadows and reflections. More: smoother, slower." : no, false);
+        opt_choice("Ray tracing samples", &g_settings.rt_samples, samples, 4, 0, can ? "Rays per pixel for the traced shadows and reflections. More: smoother, slower." : no, false);
         static const char *const res[2] = {"Half size", "Full size"};
         if (!sub) opt_disable_next();
         opt_choice("Ray tracing resolution", &g_settings.rt_resolution, res, 2, 0, can ? "The size the reflections are traced at. Full size: sharper, with four times the rays. From the next start." : no, false);
@@ -1767,9 +1810,14 @@ static void tab_display(void) {
                "Blurs the map for a moment when it opens and after each zoom. Off: sharp straight away.");
     opt_toggle("Ambient occlusion", &g_settings.ambient_occlusion, true, "Soft contact shadows in corners and foliage. "
                "Off: cleaner image, a little faster.");
-    opt_toggle("Finer ambient occlusion", &g_settings.finer_ao, false,
-               "Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows "
-               "in corners, under grass and around objects.");
+    {   // (from the least work to the most: not the order of the saved values)
+        static const char *const names[FINER_AO_COUNT] = {"Off", "Half size", "Full size"};
+        int cur = g_settings.finer_ao == FINER_AO_FULL ? 2 : g_settings.finer_ao == FINER_AO_HALF ? 1 : 0;
+        if (opt_choice("Finer ambient occlusion", &cur, names, FINER_AO_COUNT, 0,
+                       "Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows "
+                       "in corners, under grass and around objects. Half size: nearly the same picture, faster.", false))
+            g_settings.finer_ao = cur == 2 ? FINER_AO_FULL : cur == 1 ? FINER_AO_HALF : FINER_AO_OFF;
+    }
     {   // Sun contact shadows (vulkan/contact.c): percent strength; the ini takes any value, the row the nearest of three
         static const char *const names[3] = {"Off", "50%", "100%"};
         int cur = g_settings.contact_shadows <= 0 ? 0 : g_settings.contact_shadows < 75 ? 1 : 2;
@@ -1829,7 +1877,7 @@ static void tab_display(void) {
     }
     opt_toggle("Volumetric fog", &g_settings.volumetric_fog, false,
                "A haze that grows with distance and is thicker low down, in the colours of the game's own sky and sun. "
-               "It has no light beams or shadows.");
+               "Light shafts on: faint beams towards the sun.");
 #ifndef SW_METAL
     tab_colour();
 #endif

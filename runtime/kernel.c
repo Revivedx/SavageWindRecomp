@@ -978,6 +978,26 @@ static uint32_t svc_arbitrate_unlock(uint64_t addr) {
     return R_OK;
 }
 
+// A save that never ends (#1899: "Saving..." for good, the game running, every later save and picture behind it). The
+// thread that writes the save (services/fs.c names it) sleeps between saves on the condition of its queue: the one it has
+// waited on longest. Away from it for long, it is stuck in a save, and the window's thread writes the game's threads to
+// the log (nvn/vulkan/device.c hang_watch).
+static KThread *_Atomic g_save_thread;
+static uint64_t g_save_idle, g_save_idle_ns;     // the condition, and its longest wait (the save thread's own)
+static _Atomic uint64_t g_save_since;            // when it was woken from it (0: it waits there, or not known yet)
+RT_ON_RESET(save_thread_reset) {
+    atomic_store(&g_save_thread, NULL);
+    g_save_idle = g_save_idle_ns = 0;
+    atomic_store(&g_save_since, 0);
+}
+void kernel_save_thread(void) {
+    if (t_cur && atomic_load_explicit(&g_save_thread, memory_order_relaxed) != t_cur) {
+        save_thread_reset();
+        atomic_store(&g_save_thread, t_cur);
+    }
+}
+uint64_t kernel_save_since(void) { return atomic_load_explicit(&g_save_since, memory_order_relaxed); }
+
 static uint32_t svc_wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t tag, int64_t timeout) {
     klock();
     KThread *t = t_cur;
@@ -990,7 +1010,14 @@ static uint32_t svc_wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t
     t->wait_mutex = mutex;
     t->wait_tag = tag;
     mutex_release(mutex);
+    bool saver = t == atomic_load_explicit(&g_save_thread, memory_order_relaxed);
+    uint64_t w0 = saver ? plat_now_ns() : 0;
+    if (saver && key == g_save_idle) atomic_store(&g_save_since, 0);
     uint32_t r = block_current(timeout);
+    if (saver) {
+        uint64_t now = plat_now_ns();
+        if (now - w0 > g_save_idle_ns && now - w0 >= 1000000000ull) g_save_idle = key, g_save_idle_ns = now - w0;
+    }
     // A wait that timed out returns without the mutex, as on the console: user mode takes it again (BOTW 1.8.2's
     // InternalConditionVariableImplByHorizon::TimedWait calls Enter on 0xea01, sdk 0x71001492bc). Taken here too,
     // the thread then waited for the mutex it held, and every thread after it (the game's audio thread, waiting
@@ -1019,6 +1046,7 @@ static void svc_signal_process_wide_key(uint64_t key, int32_t count) {
             if (t->wait_kind == WAIT_CONDVAR && t->wait_addr == key && (!best || t->prio < best->prio)) best = t;
         if (!best) break;
         woken++;
+        if (best == atomic_load_explicit(&g_save_thread, memory_order_relaxed) && key == g_save_idle) atomic_store(&g_save_since, plat_now_ns());
         // the woken thread must reacquire its mutex
         uint64_t m = best->wait_mutex;
         best->wait_result = R_OK;

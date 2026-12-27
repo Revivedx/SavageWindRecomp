@@ -11,6 +11,7 @@
 #include <zlib.h>
 
 #include "../../hash.h"
+#include "../../light_colour.h"
 #include "../../platform.h"
 #include "../shader_archive.h"
 #include "shaders.h"
@@ -533,7 +534,22 @@ static uint64_t xlate_id_as(const char *id, const uint8_t *code, size_t max_size
     if (maxwell_rt_comp_pass(code, max_size, stage)) h = hash64(h, "rtlb1", 5);
     if (maxwell_rt_refl_pass(code, max_size, stage)) h = hash64(hash64(h, maxwell_rt_refl == 3 ? "rtrD5" : maxwell_rt_refl == 2 ? "rtrF5" : "rtrf6", 5), maxwell_rt_refl_max, sizeof maxwell_rt_refl_max);
     if (maxwell_rt_radd_pass(code, max_size, stage)) h = hash64(hash64(h, "rtra3", 5), &maxwell_rt_radd, sizeof maxwell_rt_radd);
-    if (maxwell_rt_gi_pass(code, max_size, stage)) h = hash64(h, "rtgi1", 5);
+    if (maxwell_rt_gi_pass(code, max_size, stage)) h = hash64(h, maxwell_rt_ao ? "rtgiA" : "rtgi1", 5);
+    if (maxwell_rt_ll_pass(code, max_size, stage) == 1) {
+        h = hash64(hash64(h, maxwell_rt_ll_dbg ? "rtllD" : "rtll3", 5), maxwell_rt_ll_near, sizeof maxwell_rt_ll_near);
+        h = hash64(hash64(h, &maxwell_rt_ll_rays, sizeof maxwell_rt_ll_rays), maxwell_rt_ll_size, sizeof maxwell_rt_ll_size);
+        h = hash64(h, maxwell_rt_ll_own, sizeof maxwell_rt_ll_own);
+    }
+    if (maxwell_rt_ll_pass(code, max_size, stage) == 2) h = hash64(hash64(h, maxwell_rt_ll_dbg ? "rtllSD" : "rtllS1", 6), maxwell_rt_ll_spot_near, sizeof maxwell_rt_ll_spot_near);
+    if (maxwell_lc_kind(code, max_size, stage)) {  // (Light colours; the light pass's text has the lamps' table in it)
+#define X(green, blue, tg, tb) #green "," #blue "," #tg "," #tb ";"
+        static const char lamps[] = "" LIGHT_LAMP_COLOURS(X);
+#undef X
+        char t[8];
+        snprintf(t, sizeof t, "lc5.%d", maxwell_lc_kind(code, max_size, stage));
+        h = hash64(h, t, strlen(t));
+        if (maxwell_lc_kind(code, max_size, stage) == 1) h = hash64(h, lamps, sizeof lamps - 1);
+    }
     if (maxwell_rt_refl_full && (maxwell_rt_refl_pass(code, max_size, stage) || maxwell_rt_radd_pass(code, max_size, stage))) h = hash64(h, "rtfull", 6);
     if (maxwell_wet_lighting(code, max_size, stage)) h = hash64(h, "wet", 3);  // (Video > Wet grass fix: its own translation)
     if (maxwell_dref_grad_shader(code, max_size, stage)) h = hash64(h, "dgrad", 5);  // (AMD: the light shafts' samples)
@@ -1961,6 +1977,111 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4(col.rgb * mix(1.0, ao, k), col.a);\n"
                "}\n";
     }
+    if (!strcmp(name, "gtao_half.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D depth_tex;\n"
+               "layout(push_constant) uniform P { mat4 inv_proj; vec4 dims; vec4 params; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "vec3 vpos_px(ivec2 px, float z) {\n"
+               "  vec2 cuv = (vec2(px) + 0.5) / pc.dims.xy;\n"
+               "  float nz = pc.dims.w > 0.5 ? z * 2.0 - 1.0 : z;\n"
+               "  vec4 c = pc.inv_proj * vec4(cuv.x * 2.0 - 1.0, (cuv.y * 2.0 - 1.0) * pc.dims.z, nz, 1.0);\n"
+               "  float cw = c.w;\n"
+               "  return c.xyz / (cw >= 0.0 ? max(cw, 1e-6) : min(cw, -1e-6));\n"
+               "}\n"
+               "vec3 vpos(vec2 uv) {\n"
+               "  ivec2 px = clamp(ivec2(uv * pc.dims.xy), ivec2(0), ivec2(pc.dims.xy) - 1);\n"
+               "  return vpos_px(px, texelFetch(depth_tex, px, 0).r);\n"
+               "}\n"
+               "void main() {\n"
+               "  ivec2 full_lim = ivec2(pc.dims.xy) - 1;\n"
+               "  ivec2 pxi = min(ivec2(gl_FragCoord.xy) * 2, full_lim);\n"
+               "  vec2 px = 1.0 / pc.dims.xy;\n"
+               "  vec2 uv = (vec2(pxi) + 0.5) * px;\n"
+               "  float dc = texelFetch(depth_tex, pxi, 0).r;\n"
+               "  if (dc >= 0.9999) { o = vec4(1.0); return; }\n"
+               "  vec3 P = vpos_px(pxi, dc);\n"
+               "  float dist = abs(P.z);\n"
+               "  if (dist > pc.params.y * 0.9 || dist > 140.0) { o = vec4(1.0); return; }\n"
+               "  vec3 Pr = vpos(uv + vec2(px.x, 0.0)), Pl = vpos(uv - vec2(px.x, 0.0));\n"
+               "  vec3 Pd = vpos(uv + vec2(0.0, px.y)), Pu = vpos(uv - vec2(0.0, px.y));\n"
+               "  vec3 dPdx = abs(Pr.z - P.z) < abs(P.z - Pl.z) ? (Pr - P) : (P - Pl);\n"
+               "  vec3 dPdy = abs(Pd.z - P.z) < abs(P.z - Pu.z) ? (Pd - P) : (P - Pu);\n"
+               "  vec3 N = normalize(cross(dPdx, dPdy));\n"
+               "  if (dot(N, -P) < 0.0) N = -N;\n"
+               "  float tan_half = max(abs(pc.inv_proj[1][1]), 0.1);\n"
+               "  float R = pc.params.z;\n"
+               "  float inv_max_r = 1.0 / (R * 2.2);\n"
+               "  float uv_r = clamp(0.5 * R / max(dist * tan_half, 0.05), 3.0 * px.y, 48.0 * px.y);\n"
+               "  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n"
+               "  float ign_off = ign * 0.35;\n"
+               "  float step_scale = uv_r * (1.0 / 3.35);\n"
+               "  float aspect = pc.dims.y * px.x;\n"
+               "  float occ = 0.0;\n"
+               "  for (int d = 0; d < 4; d++) {\n"
+               "    float a = (float(d) + ign) * 0.78539816;\n"
+               "    vec2 dir = vec2(cos(a) * aspect, sin(a)) * step_scale;\n"
+               "    float hpos = 0.0, hneg = 0.0;\n"
+               "    for (int s = 1; s <= 3; s++) {\n"
+               "      vec2 off = dir * (float(s) + ign_off);\n"
+               "      vec3 vp = vpos(uv + off) - P;\n"
+               "      float lp = dot(vp, vp);\n"
+               "      float inv_lp = inversesqrt(max(lp, 1e-6));\n"
+               "      float wp = clamp(1.0 - (lp * inv_lp) * inv_max_r, 0.0, 1.0);\n"
+               "      hpos = max(hpos, clamp(dot(vp, N) * inv_lp - 0.05, 0.0, 1.0) * wp);\n"
+               "      vec3 vn = vpos(uv - off) - P;\n"
+               "      float ln = dot(vn, vn);\n"
+               "      float inv_ln = inversesqrt(max(ln, 1e-6));\n"
+               "      float wn = clamp(1.0 - (ln * inv_ln) * inv_max_r, 0.0, 1.0);\n"
+               "      hneg = max(hneg, clamp(dot(vn, N) * inv_ln - 0.05, 0.0, 1.0) * wn);\n"
+               "    }\n"
+               "    occ += 0.5 * (hpos + hneg);\n"
+               "  }\n"
+               "  float ao = clamp(1.0 - (occ * 0.25) * pc.params.w, 0.25, 1.0);\n"
+               "  ao = mix(ao, 1.0, smoothstep(60.0, 140.0, dist));\n"
+               "  o = vec4(ao, ao, ao, 1.0);\n"
+               "}\n";
+    }
+    if (!strcmp(name, "gtao_apply_half.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D scene_tex;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D ao_tex;\n"
+               "layout(set = 0, binding = 2) uniform sampler2D depth_tex;\n"
+               "layout(push_constant) uniform P { vec4 dims; vec4 params; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+               "  vec4 col = texelFetch(scene_tex, p, 0);\n"
+               "  float zc = texelFetch(depth_tex, p, 0).r;\n"
+               "  if (zc >= 0.9999) { o = col; return; }\n"
+               "  ivec2 full_lim = ivec2(pc.dims.xy) - 1;\n"
+               "  ivec2 ao_lim = ivec2(pc.dims.zw) - 1;\n"
+               "  ivec2 hp = p >> 1;\n"
+               "  vec2 f = vec2(p & 1) * 0.5;\n"  // (where the pixel lies from that sample: without it 2x2 blocks show)
+               "  float sum = 0.0, wsum = 0.0;\n"
+               "  float inv_d = 1.0 / max(1.0 - zc, 1e-4);\n"
+               "  const float LOG2E = 1.44269504;\n"
+               "  float k_d = -pc.params.y * LOG2E;\n"
+               "  float k_s = -0.35 * LOG2E;\n"
+               "  for (int y = -1; y <= 1; y++) {\n"
+               "    for (int x = -1; x <= 1; x++) {\n"
+               "      ivec2 sp = clamp(hp + ivec2(x, y), ivec2(0), ao_lim);\n"
+               "      ivec2 sp_full = min(sp * 2, full_lim);\n"
+               "      float zs = texelFetch(depth_tex, sp_full, 0).r;\n"
+               "      float dz = (zc - zs) * inv_d;\n"
+               "      float w = exp2(dz * dz * k_d + dot(vec2(x, y) - f, vec2(x, y) - f) * k_s);\n"
+               "      sum += texelFetch(ao_tex, sp, 0).r * w;\n"
+               "      wsum += w;\n"
+               "    }\n"
+               "  }\n"
+               "  float ao = wsum > 1e-5 ? sum / wsum : 1.0;\n"
+               "  float luma = dot(max(col.rgb, 0.0), vec3(0.2126, 0.7152, 0.0722));\n"
+               "  float k = clamp(pc.params.x / (1.0 + luma * 0.8), 0.0, 1.0);\n"
+               "  o = vec4(col.rgb * mix(1.0, ao, k), col.a);\n"
+               "}\n";
+    }
     if (!strcmp(name, "volfog.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
@@ -1969,14 +2090,20 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(push_constant) uniform P { mat4 inv_vp; vec4 cam; vec4 dims; vec4 sun; vec4 air; } pc;\n"
                "layout(location = 0) out vec4 o;\n"
                "float hden(float y, float base_y) { return exp(-max(y - base_y, 0.0) * 0.015); }\n"
+               "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
                "void main() {\n"
+               "  int flags = int(pc.dims.w + 0.5);\n"
+               "  bool dm1 = (flags & 1) != 0;\n"
+               "  bool tm_on = (flags & 2) != 0;\n"
+               "  float ysign = (flags & 4) != 0 ? -1.0 : 1.0;\n"
+               "  bool sun_ok = (flags & 8) != 0;\n"
                "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
                "  vec4 col = texelFetch(scene_tex, p, 0);\n"
                "  float z = texelFetch(depth_tex, p, 0).r;\n"
                "  vec2 uv = (vec2(p) + 0.5) / vec2(textureSize(scene_tex, 0));\n"
                "  float z_pos = min(z, 0.9999);\n"
-               "  float nz = pc.dims.w > 0.5 ? z_pos * 2.0 - 1.0 : z_pos;\n"
-               "  vec4 w4 = pc.inv_vp * vec4(uv.x * 2.0 - 1.0, (uv.y * 2.0 - 1.0) * pc.dims.z, nz, 1.0);\n"
+               "  float nz = dm1 ? z_pos * 2.0 - 1.0 : z_pos;\n"
+               "  vec4 w4 = pc.inv_vp * vec4(uv.x * 2.0 - 1.0, (uv.y * 2.0 - 1.0) * ysign, nz, 1.0);\n"
                "  vec3 W = w4.xyz / (sign(w4.w == 0.0 ? 1.0 : w4.w) * max(abs(w4.w), 1e-6));\n"
                "  vec3 ray = W - pc.cam.xyz;\n"
                "  float dist = length(ray);\n"
@@ -2000,10 +2127,30 @@ static const char *builtin_src(const char *name, int *stage) {
                "  float cos_t = clamp(dot(dir, pc.sun.xyz), -1.0, 1.0);\n"
                "  float g = 0.72;\n"
                "  float hg = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cos_t, 0.05), 1.5);\n"
-               "  vec3 light = pc.air.rgb + vec3(pc.cam.w, pc.sun.w, pc.air.w) * hg;\n"
-               "  vec3 fog_col = pc.dims.y > 0.5 ? 1.0 - exp(-light) : light;\n"  // (Tone mapper off: as it is)
+               "  vec3 sun_col = vec3(pc.cam.w, pc.sun.w, pc.air.w);\n"
+               "  vec3 light = pc.air.rgb + sun_col * hg;\n"
+               "  vec3 fog_col = tm_on ? 1.0 - exp(-light) : light;\n"  // (Tone mapper off: as it is)
                "  fog_col *= pc.dims.x;\n"  // (HDR: the scene's white against the HUD's)
-               "  o = vec4(mix(col.rgb, fog_col, fog_amt), col.a);\n"
+               "  vec3 out_rgb = mix(col.rgb, fog_col, fog_amt);\n"
+               // screen-space radial light shafts (12 jittered depth taps toward the projected sun when in front of the camera)
+               "  if (sun_ok && cos_t > 0.05) {\n"
+               "    vec2 sun_uv = pc.dims.yz;\n"
+               "    vec2 delta = (sun_uv - uv) * (0.85 / 12.0);\n"
+               "    float jit = ign(gl_FragCoord.xy);\n"
+               "    float shaft = 0.0, weight = 1.0;\n"
+               "    for (int i = 0; i < 12; i++) {\n"
+               "      vec2 suv = uv + delta * (float(i) + jit);\n"
+               "      if (any(lessThan(suv, vec2(0.0))) || any(greaterThan(suv, vec2(1.0)))) break;\n"
+               "      float sd = textureLod(depth_tex, suv, 0.0).r;\n"
+               "      shaft += smoothstep(0.99999, 1.0, sd) * weight;\n"  // (the sky alone: hills a few hundred metres off block it too)
+               "      weight *= 0.90;\n"
+               "    }\n"
+               "    shaft *= (1.0 / 6.0) * smoothstep(0.05, 0.65, cos_t);\n"
+               "    float edge = 1.0 - smoothstep(0.65, 1.45, length(sun_uv - vec2(0.5)));\n"
+               "    vec3 ray_rgb = (tm_on ? 1.0 - exp(-sun_col * 1.15) : sun_col * 1.15) * pc.dims.x;\n"
+               "    out_rgb += ray_rgb * (shaft * edge * 0.55 * (1.0 - sky_w));\n"  // (not over the sky itself: it turned white)
+               "  }\n"
+               "  o = vec4(out_rgb, col.a);\n"
                "}\n";
     }
     if (!strcmp(name, "clear.vert")) {

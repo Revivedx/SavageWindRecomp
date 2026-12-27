@@ -14,6 +14,10 @@
   PsychoV test17 and Neutwo shader code: game mod by souperman9, tonemapper by Musa, RenoDX by ShortFuse (Carlos
   Lopez Jr.), RenoVK fork by Ritsu, and the TotK port by ProSep ([totk-pc-recomp#281](https://github.com/valentderah/totk-pc-recomp/pull/281));
   see `docs/hdr.md`.
+- HeshamRTL by Hesham ([7akeem0](https://github.com/7akeem0)) - Arabic letter shaping and right-to-left layout for the
+  game's text (`runtime/arabic.cpp`, `runtime/arabic.h`, their tests). HeshamRTL itself is not MIT; its author licenses
+  this adaptation under this project's MIT License. The joining table (`runtime/arabic_tables.inc`,
+  `tools/arabic_tables.py`) comes from Unicode's character names ([Arabic text packs](ARABIC.md)).
 - The Recomp Achievements channel's public specification, version 1: `runtime/launcher_channel.c` is our own, written
   from it, without that project's library ([Reporting achievements](LAUNCHER-ACHIEVEMENTS.md)).
 - The NUP container format's specification, version 1 (MIT): the reader (`runtime/nup.c`) and the writer (`runtime/nup_write.c`) are our

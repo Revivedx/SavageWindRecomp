@@ -381,15 +381,19 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
             bool given = i == 0 && env && *env;  // SAVAGEWIND_GAME_LIB: loaded as given, the library's own id decides
             if (!given && !id_matches(c[i])) {
                 snprintf(g_error, sizeof g_error, "%s was built for another version", c[i]);
+                LOG("[gamelib] not loaded: %s\n", g_error);
                 continue;
             }
             if (!lib_intact(c[i])) {
                 snprintf(g_error, sizeof g_error, "%s is damaged: in Savage Wind Configuration, choose Set up game "
                          "files to build the game code again", c[i]);
+                LOG("[gamelib] not loaded: %s\n", g_error);
                 continue;
             }
             g_tables = open_lib(c[i]);
             if (g_tables && !take_sites(g_tables)) g_tables = NULL;
+            // (every library tried gets its line in the log: the error shown is only the last one's)
+            if (!g_tables) LOG("[gamelib] not loaded: %s (%s)\n", c[i], g_error);
             if (g_tables) {
                 warm(c[i]);
                 LOG("[gamelib] %s (game version %s, %u sites)\n", c[i], g_game_version, *g_tables->nsites);

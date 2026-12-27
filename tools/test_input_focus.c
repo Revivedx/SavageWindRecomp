@@ -69,6 +69,8 @@ uint64_t act_scan_keys(uint64_t b, int (*held)(int)) { (void)b; (void)held; retu
 uint64_t act_scan_pad(uint64_t b, uint32_t host) { (void)b; (void)host; return 0; }
 uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int), uint32_t host) { (void)held; (void)host; return raw; }
 uint64_t act_game_buttons(uint64_t raw, int (*held)(int), uint32_t host) { (void)held; (void)host; return raw; }
+uint64_t act_scope_buttons(uint64_t raw, int (*held)(int), uint32_t host) { (void)held; (void)host; return raw; }
+bool act_window_confirm(bool talk, int (*held)(int), uint32_t host) { (void)talk; (void)held; (void)host; return false; }
 void act_publish(uint64_t keys, uint64_t pads) { (void)keys; (void)pads; }
 uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) {
     (void)live; (void)crouch_mode; (void)scope_mode; return buttons;
@@ -223,7 +225,29 @@ static void menu_stick_rebound(void) {
     pad_rx = pad_ry = 0;
 }
 
+// A window's second confirm button (fill_state): only a press made in the window counts, and a held one never twice (#1874)
+static void window_confirm_answers_once(void) {
+    const uint64_t a = 1ull << BTN_A;
+    // Interact talks to someone and is still down as the talk comes up: no answer until it is pressed again
+    assert(!(window_confirm(0, WINDOW_NONE, true) & a));
+    assert(!(window_confirm(0, WINDOW_TALK, true) & a) && !(window_confirm(0, WINDOW_TALK, true) & a));
+    assert(!(window_confirm(0, WINDOW_TALK, false) & a));
+    assert(window_confirm(0, WINDOW_TALK, true) & a);
+    // the press that answered a question stays one press through the item's window that comes after, whichever reads it
+    assert(window_confirm(a, WINDOW_ITEM, false) & a);
+    assert(window_confirm(0, WINDOW_TALK, true) & a);
+    assert(!(window_confirm(0, WINDOW_TALK, false) & a));
+    // back in play the button is no A
+    assert(window_confirm(0, WINDOW_TALK, true) & a);
+    assert(!(window_confirm(0, WINDOW_NONE, true) & a));
+    // the window's own button, down from before, is left as the game had it
+    assert(window_confirm(a, WINDOW_NONE, true) & a);
+    assert(window_confirm(a, WINDOW_TALK, true) & a);
+    window_confirm(0, WINDOW_NONE, false);
+}
+
 int main(void) {
+    window_confirm_answers_once();
     // Force SDL to deliver background events: the runtime must enforce its own focus policy.
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     assert(SDL_Init(SDL_INIT_GAMEPAD));

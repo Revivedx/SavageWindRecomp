@@ -1390,11 +1390,25 @@ Pendiente:
        no se dibuja. `rt_placement_cap` les da el doble (`placement_*`, `0x700153db7c`...). A 1,75x en la torre de
        Lanayru faltaban 549 objetos (rocas, las costillas del gigante); a 1,15x el máximo en 42 sitios fue 3401.
        Hoy: `medium` ("High" en el menú) 1,15, criaturas 1,3; `high` ("Savage" en el menú y en los preajustes Savage y
-       Savage RT) 1,5 en actores, criaturas y modelos lejanos. Lo propio de menos de 2000 m llega a 1000 m como mucho
+       Savage RT) 1,5 en actores y criaturas (los modelos lejanos, al doble desde 0.7.3). Lo propio de menos de 2000 m llega a 1000 m como mucho
        (`NEAR_MAX`). Las pérdidas cercanas de antes a 1,2-1,5x (#1311, #1395) eran esas listas llenas (puente
        Orni a 1,5x: 4558 objetos recién cargada la partida, 2628 después). La reserva de
        objetos colocados de una mazmorra (4096; la del mundo, 80600) también va al doble (`placement_pool_size`): en la
        Prueba final, que carga además los modelos lejanos de Hyrule, usa 3553 a 1,15x y se llenaba a 1,5x (#1362).
+       0.7.3: el sitio crece con el factor (idea y tamaños de itaskaev2, #1407): x2 hasta 1,75, x3 hasta 2,25, luego
+       x4 (`placement_room`, 20 MB de heap por paso). Se decide al arrancar. El log dice los tamaños, lo más llenas que
+       estuvieron las listas y, con FULL, cuántos objetos dejó fuera cada una (`placement_list_add`, `0x7001545888`).
+       Savage arranca con x3: sus modelos lejanos llegan al doble (`FAR_SAVAGE`; eran 1,5x hasta 0.7.2. El parpadeo y los
+       edificios que faltaban a 2x en Tabanta, 2026-10-29, eran de antes de tener sitio para todos los objetos).
+       En Savage, dos usos se quedan con la distancia del juego: la búsqueda desde el centro de las nueve celdas
+       de 200 m donde el juego coloca solo animales y enemigos (`placement_cells`, `0x7000b16424`: usa lo que hay a 100 m,
+       pero su lista de 4096 toma todo lo que esté en alcance; el propio juego deja fuera hasta 326 objetos y con 1,5x
+       eran 1728; ahora 520, no se sabe aún por qué no baja a 326) y `DragonDropItemTarget` (sin modelo, una lista de 35).
+       Aparición (`placement_unit`, `0x700153ba14`): el MassRenderer sube la opacidad de un objeto nuevo 0,2 por paso de
+       1/30 s (`+0x98`), 0,17 s en total. Las listas se rehacen solo cuando la cámara se ha movido bastante (más o menos
+       una vez por segundo andando), así que una opacidad por distancia iría a saltos. En Savage,
+       `rt_placement_fade` la hace durar 1 s; con 448 o más objetos apareciendo (el juego admite 512 a la vez) vuelve
+       la velocidad del juego.
      - Hierba (`grass_range` `0x70013ad8b0`, `grass_fade_blades` `0x70013a85d0`, `grass_fade_quads`
        `0x70013baa5c`): cada capa (briznas: celdas de 3 m en una rejilla de 47, +-69 m; quads cruzados: 10 m, 59 celdas,
        +-290 m) hace hierba en las celdas de una región delante de la cámara, las lista de la más cercana a la más
@@ -1439,10 +1453,15 @@ Pendiente:
        juega (unas dos veces por frame; el final a veces es 4444,5 m), así que `rt_tree_ranges` los pone cada vez al
        último valor del juego por un factor: dónde aparecen y su fundido, por el de los actores (el juego acaba sus
        árboles actor, 150 m, a mitad de ese fundido, 100-200 m; en High 240 m en 160-320 m), y hasta dónde llegan, su
-       fundido y el cambio de detalle, por el de los modelos lejanos (1,5). Pruebas: `SAVAGEWIND_TREE_NEAR` /
+       fundido y el cambio de detalle, por el de los modelos lejanos (2 en Savage). Pruebas: `SAVAGEWIND_TREE_NEAR` /
        `_FAR=<x>`.
-     - El nivel de detalle del terreno no cambia: no se encontró una distancia que lo elija (ver
-       `issue-logs/88-draw-distance/results.md` fuera del repo).
+     - Árboles cercanos que vuelven a su modelo lejano (`tree_margin`, `0x700122dfa4`): el bosque pone el modelo
+       cercano a menos de una distancia propia de cada árbol (85-140 m, más si la cámara está muy alta) y lo quitaba
+       1 m más allá. La distancia es la de la cámara, que da vueltas a 5-6 m del jugador: girarla o andar por ese borde
+       cambiaba el árbol de modelo una y otra vez (hasta 22 en 19 s). `rt_tree_margin` lo quita 16 m más allá: entra
+       donde siempre y el lejano ya está entero ahí. Original: 1 m. Prueba: `SAVAGEWIND_TREE_MARGIN=<m>`.
+     - El nivel de detalle del terreno no cambia, y no lo elige ninguna distancia: son anillos cuadrados alrededor de la
+       cámara (tera::ApertureMaps, de 16000 m a 31 m), cada uno la mitad del anterior y con los mismos texels.
      Costo (RTX 3060, 1440p, SMAA, sin límite, meseta girando la cámara, 3 rondas alternadas, ronda 4): Original
      76,9 fps (13,01 ms), Medium 71,5 (13,99 ms, +1,0), High 68,7 (14,55 ms, +1,5). `SAVAGEWIND_TRAVERSE_SCALE=<x>` y
      `SAVAGEWIND_FAR_SCALE=<x>` (pruebas) fuerzan los factores de actores y modelos lejanos.
@@ -2013,7 +2032,7 @@ memory are 64-byte aligned (they were 4: clang's aligned SSE stores faulted).
   the ground beside it went with him too.) His limbs and what he holds are still the optical flow's. The matrices are
   the camera's without the sub-pixel offset TAA and the temporal upscalers give it (`cam_view_proj`).
   `SAVAGEWIND_FG_MV_DEBUG=1` paints the pixels taken as him into the motion
-  vectors (dump them with `SAVAGEWIND_FG_INPUTS_AT=<n>`); `SAVAGEWIND_FG_NO_LINK=1` leaves him out. That is the
+  vectors (dump them with `SAVAGEWIND_FG_INPUTS_AT=<n>`, counted as `SAVAGEWIND_FG_SHOT_AT`); `SAVAGEWIND_FG_NO_LINK=1` leaves him out. That is the
   default again. `SAVAGEWIND_FG_OBJECT_VECTORS=1` makes the per-object motion vectors too (`mvec.c`, from PR #194:
   every scene draw matched with the previous frame's and run again on its inputs, jitter taken out), and frame
   generation takes them

@@ -28,7 +28,7 @@ static const Setting settings[] = {
     B(fullscreen), I(window_w, 0, 16384, NULL), I(window_h, 0, 16384, NULL),
     I(upscaler, 0, UPSCALE_COUNT - 1, "off|metalfx|fsr1|fsr3|dlss|fsr4|xess"),
     I(upscale_quality, 0, UPQ_COUNT - 1, "ultra_quality|quality|balanced|performance|ultra_performance|native|dynamic"),
-    I(antialias, 0, AA_TAA, "off|smaa|taa"), B(game_fxaa), B(wet_fix), B(rt), B(rt_shadows), B(rt_reflections), B(rt_offscreen), I(rt_samples, 0, 3, NULL), I(rt_distance, 0, 2, "near|medium|far"), B(rt_opaque), B(rt_indirect), I(rt_resolution, 0, 1, "half|full"),
+    I(antialias, 0, AA_TAA, "off|smaa|taa"), B(game_fxaa), B(wet_fix), B(rt), B(rt_shadows), B(rt_reflections), B(rt_offscreen), I(rt_samples, 0, 3, NULL), I(rt_distance, 0, 2, "near|medium|far"), B(rt_opaque), B(rt_indirect), B(rt_local), B(rt_ao), I(rt_resolution, 0, 1, "half|full"),
     I(stars, 0, STARS_COUNT - 1, "original|bright|brighter|brightest"),
     I(render_scale, 0, RSCALE_COUNT - 1, "50|75|100|125|150|200"),
     I(anisotropy, 0, 4, "game|2x|4x|8x|16x"), I(tex_lod_bias, 0, TEX_LOD_COUNT - 1, "default|sharp|sharper|ultra"), I(sharpening, 0, 10, NULL),
@@ -78,10 +78,13 @@ static const Setting settings[] = {
     B(transparent_gfx_menu),
     I(menu_speed, 70, 300, NULL), I(bloom, 0, 200, NULL), B(depth_of_field),
     B(map_zoom_blur),
-    B(ambient_occlusion), B(finer_ao), B(debanding), I(contact_shadows, 0, 100, NULL), B(volumetric_fog), B(local_lights), B(light_shafts),
+    B(ambient_occlusion), I(finer_ao, 0, FINER_AO_COUNT - 1, "off|full|half"), B(debanding), I(contact_shadows, 0, 100, NULL), B(volumetric_fog), B(local_lights), B(light_shafts),
     B(grass), B(grass_quads), I(grass_distance, 0, GRASS_DIST_COUNT - 1, "auto|potato|original|medium|high"), B(lens_flare), B(tone_mapper), B(fast_fma),I(color_exposure, -20, 20, NULL), I(color_contrast, -50, 50, NULL),
     I(color_saturation, -100, 100, NULL), I(color_temperature, -100, 100, NULL),
     I(color_tint, -100, 100, NULL),
+    I(lamp_colour, 0, 10, NULL), I(lamp_hue, 0, 355, NULL), I(lamp_saturation, 0, 200, NULL), I(lamp_strength, 25, 300, NULL),
+    I(fire_colour, 0, 10, NULL), I(fire_hue, 0, 355, NULL), I(fire_saturation, 0, 200, NULL), I(fire_strength, 25, 300, NULL),
+    I(cycle_colour, 0, 10, NULL), I(cycle_hue, 0, 355, NULL), I(cycle_saturation, 0, 200, NULL), I(cycle_strength, 25, 300, NULL),
     {"color_lut", g_settings.color_lut, TEXT, 0, 0, NULL},
     {"look_head", g_settings.look_head, TEXT, 0, 0, NULL}, {"look_upper", g_settings.look_upper, TEXT, 0, 0, NULL},
     {"look_lower", g_settings.look_lower, TEXT, 0, 0, NULL},
@@ -219,13 +222,15 @@ static void cmd_set(int argc, char **argv, ControlReply *r) {
     int n = named(s->names, argv[2]);
     if (s->kind == BOOL && !strcmp(argv[2], "true")) n = 1;
     if (s->kind == BOOL && !strcmp(argv[2], "false")) n = 0;
+    if (is(s, "finer_ao") && (!strcmp(argv[2], "on") || !strcmp(argv[2], "true"))) n = FINER_AO_FULL;  // (it was a switch)
+    if (is(s, "finer_ao") && !strcmp(argv[2], "false")) n = FINER_AO_OFF;
     if (is(s, "fps_limit") && (!strcmp(argv[2], "off") || !strcmp(argv[2], "unlimited"))) n = 0;
     bool text = is(s, "text_language"), voice = is(s, "voice_language");
     int languages = text ? language_text_count() : voice ? g_nvoice_languages : 0;
     if (text || voice) {
         if (!strcmp(argv[2], text ? "auto" : "text")) n = 0;
         for (int i = 1; i < languages; i++) {
-            if (!strcmp(argv[2], text ? g_text_languages[i].folder : g_voice_languages[i].folder) ||
+            if (!strcmp(argv[2], text ? language_text_key(i) : g_voice_languages[i].folder) ||
                 !strcmp(argv[2], text ? g_text_languages[i].name : g_voice_languages[i].name)) n = i;
         }
     }

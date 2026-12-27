@@ -16,6 +16,9 @@
 #define RTR_PUSH_OFF 116
 #define RTR_PUSH 76
 
+// A draw of the game's local light pass (exec.c): its fragment block 4, for the reflections of lamps, torches and fires
+void rtr_ll_light(const float *cb, uint32_t bytes);
+
 bool rtr_wanted(void);                // Video > Ray tracing, or SAVAGEWIND_RT (device.c: the extensions are asked for)
 void rtr_set_supported(bool can);     // (device.c) the device has what ray tracing takes
 bool rtr_supported(void);
@@ -58,6 +61,7 @@ VkDescriptorImageInfo rtr_radd_info(void);
 // back, times the albedo, at half the scene's size; the composition passes add it (maxwell/shader.h maxwell_rt_gi).
 // It is traced with the reflections (rtr_reflections is on for it alone too).
 bool rtr_indirect(void);
+float rtr_ao(void);
 VkDescriptorImageInfo rtr_gi_info(void);
 void rtr_flush_albedo(VkImageView albedo);
 // The reflections are traced at the flush, and again if the game draws more into the G-buffer afterwards (the water):
@@ -76,4 +80,10 @@ void rtr_scene_done(VkCommandBuffer cb, VkImage scene, VkFormat fmt, uint32_t w,
 // SAVAGEWIND_RT_SUN_SIZE=<radians>: the cone's half angle. The game's shadow passes read the mask
 // (maxwell/shader.h maxwell_rt_shadow): rtr_shadows gives that 1 or 2.
 int rtr_shadows(void);
+// Ray traced shadows of the local lights (Video > Ray-traced lamp and torch shadows, SAVAGEWIND_RT_LL=1): the local light
+// pass's variant (maxwell/shader.h maxwell_rt_ll) reads rtr_ll_data in a uniform block at RT_LL_BINDING: a = the frame's
+// structure by its address (low, high), 1 once this frame's is built (0: the pass lights as the game does), the
+// instance mask of the rays; o = the origin of the structure's space in the world.
+bool rtr_local_shadows(void);
+void rtr_ll_data(uint32_t a[4], float o[4]);
 VkDescriptorImageInfo rtr_mask_info(void);

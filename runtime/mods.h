@@ -71,6 +71,8 @@ bool mods_env_override(char *out, size_t cap);
 
 // Snapshot active overlay layers for the current boot: env override first, then enabled mods #1..#N.
 void mods_session_begin(const char *root);
+// Append a language pack for this boot, below explicit mods and outside the saved mod list.
+bool mods_session_language(const char *dir, const char *name);
 // The mods this run loaded, as the log counts them: each one an overlay's savagewind-mods.txt names, each Mods tab mod
 int mods_session_mod_count(void);
 
