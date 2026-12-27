@@ -939,7 +939,7 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
     // are left to the game, built where first drawn (as with Esc during setup, which played there: #1307).
     bool driver_stops = false;
     driver_crashes_forget();
-    {
+    if (!atomic_load(&p->cancel)) {  // (stopped before the pipelines: the next setup counts it)
         char ipath[1024], cpath[1024];
         vk_cache_path(ipath, sizeof ipath, "vk_precompile_inflight.bin");
         vk_cache_path(cpath, sizeof cpath, "vk_precompile_crashes.txt");

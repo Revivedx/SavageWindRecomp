@@ -777,7 +777,7 @@ extern "C" const char *renderer_gpu_name(void);  // (vulkan/device.c; NULL befor
 // (what is done stays in the caches).
 #ifndef SW_METAL
 static ShaderPrecompile g_pc;
-static std::atomic<bool> g_precompiling{false}, g_pc_only{false};
+static std::atomic<bool> g_precompiling{false}, g_pc_only{false}, g_pc_exit{false};
 
 static void run_precompile(void) {
     atomic_store(&g_pc.state, SP_IDLE);
@@ -788,6 +788,7 @@ static void run_precompile(void) {
     set_job("Precompiling shaders...");
     bool ok = shader_precompile_run(&g_pc, (g_root + "/romfs").c_str());
     g_precompiling = false;
+    while (g_pc_exit) SDL_Delay(1000);  // (stop_precompiling: the program ends here, a setup isn't taken for finished)
     if (ok) set_job("Shaders precompiled.");
     else if (atomic_load(&g_pc.state) == SP_CANCELLED) set_job("Shader precompilation stopped.");
     else {
@@ -1932,6 +1933,15 @@ static void stop_converting(void) {
     g_conv_cancel = true;
     for (int i = 0; i < 100 && g_converting; i++) SDL_Delay(50);
 }
+// The same for the shader precompile: cut short by the exit, the next one took it for a crash of the driver (precompile.c
+// inflight) - one compile at a time, and no pipelines after three. (15 s: it gives up on a stuck compile after 10)
+static void stop_precompiling(void) {
+#ifndef SW_METAL
+    g_pc_exit = true;
+    atomic_store(&g_pc.cancel, true);
+    for (int i = 0; i < 300 && g_precompiling; i++) SDL_Delay(50);
+#endif
+}
 // The extracted copy, once the game is played from a .nup with the same files
 static bool delete_extracted_copy(void) {
     if (game_running()) {
@@ -2025,9 +2035,7 @@ extern "C" int launcher_setup_cli(const char *root, const char *src, const char 
     const char *last_stage = "";
     for (bool busy = true; busy;) {
         if (cli_stop_requested()) {
-#ifndef SW_METAL
-            atomic_store(&g_pc.cancel, true);
-#endif
+            stop_precompiling();
             const char *stopped = tr("Stopped. Set up again to finish.");
             if (json) fprintf(cli_out, "{\"event\":\"done\",\"ok\":false,\"stopped\":true,\"message\":\"Stopped\",\"hint\":\"\"}\n");
             else fprintf(cli_out, "%s\n", stopped);
@@ -3896,6 +3904,7 @@ extern "C" void launcher_run(const char *root, int mode) {
             if (!launcher_pad_event(e)) ImGui_ImplSDL3_ProcessEvent(&e);
             if (e.type == SDL_EVENT_QUIT) {
                 stop_converting();
+                stop_precompiling();
                 if (own_window && winsize_config_note(win, true)) settings_save();
                 exit(0);
             }
