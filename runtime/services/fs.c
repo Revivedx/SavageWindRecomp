@@ -3191,6 +3191,21 @@ static bool write_whole(int fd, const char *data, int64_t size, int64_t off, con
     return true;
 }
 
+// A read of a save file, all of it or up to its end; -1 with errno when the disk fails it. A bad sector takes what comes
+// before it and returns that size, no error: the rest is asked for again, so the error comes and a save that
+// couldn't be read isn't taken for a short one.
+static ssize_t read_whole(int fd, char *data, int64_t size, int64_t off, const char *path) {
+    int tries = 0;
+    int64_t done = 0;
+    while (done < size) {
+        ssize_t n = pread(fd, data + done, (size_t)(size - done), off + done);
+        if (!n) break;
+        if (n > 0) done += n;
+        else if (errno != EINTR && !fs_retry(&tries, "read", path)) return -1;
+    }
+    return (ssize_t)done;
+}
+
 // Flush (nn::fs::IFile::Flush: the game flushes each file of a save, five a save) puts the file on the disk. Its data is
 // already in the system's cache (pwrite), and the flush to the disk (_commit, FlushFileBuffers on Windows) waited on
 // the thread saving: 1-3 ms a file on an NVMe drive, far more on a SATA SSD or a hard disk, so "Saving..." hitched
@@ -3238,12 +3253,35 @@ static bool is_save_path(const char *p) {
     return n && !strncmp(p, g_save_dir, n) && (p[n] == '/' || p[n] == '\\' || !p[n]);
 }
 
+// The playthrough itself, not what goes with it. Any error reading a file closes the game: right for this one, which taken
+// for empty would start a new game in its slot, unsaid. Without a slot's caption or the options it plays on with blank
+// ones, so those only leave a line in the log.
+static bool is_playthrough(const char *p) {
+    size_t n = strlen(p);
+    return n >= 13 && !strcmp(p + n - 13, "game_data.sav");
+}
+
+extern void save_unreadable_notice(void);  // (ui/menu.mm)
+
+// A slot the player asks to load (native_save_history.c): false when its playthrough is there and the disk fails to read it.
+bool fs_slot_readable(unsigned slot) {
+    char p[2048], b[65536];
+    snprintf(p, sizeof p, "%s/save_0/%u/game_data.sav", g_save_dir, slot);
+    int fd, tries = 0;
+    while ((fd = open(p, O_RDONLY)) < 0 && fs_retry(&tries, "open", p)) {}
+    if (fd < 0) return errno == ENOENT || errno == ENOTDIR;
+    ssize_t n;
+    for (int64_t off = 0; (n = read_whole(fd, b, sizeof b, off, p)) > 0;) off += n;
+    close(fd);
+    return !n;
+}
+
 // The game closed the file's session: its host descriptor (a Windows handle each) and the copy of the save go.
 static void file_close(Service *s) {
     HostFile *f = s->state;
     if (!f) return;
     s->state = NULL;
-    if (f->fd >= 0) close(f->fd);
+    if (f->fd >= 0 && close(f->fd)) LOG("[fs] close %s failed: %s\n", f->path, strerror(errno));
     if (f->save_written) save_written(f->path);
     if (f->album_written) {
         extern void photo_album_export(const char *save_path);
@@ -3280,9 +3318,16 @@ static void file_op(Service *s, IpcReq *req, IpcResp *resp) {
             n = 0;
         } else {
             uint64_t ft0 = plat_now_ns();
-            guest_os_write_begin(b->addr, size > 0 ? (uint64_t)size : 0);  // (opt tex_track: pread into read-only pages fails)
-            n = pread(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, off);
-            guest_os_write_end();
+            // A playthrough the disk doesn't give: the game starts a new one on 0 bytes and closes on an error. So it waits
+            // here, with a notice up, for the disk to come back. (a reboot from the menu cancels)
+            for (;;) {
+                guest_os_write_begin(b->addr, size > 0 ? (uint64_t)size : 0);  // (opt tex_track: pread into read-only pages fails)
+                n = read_whole(f->fd, (char *)(uintptr_t)b->addr, size, off, f->path);
+                guest_os_write_end();
+                if (n < 0 && is_save_path(f->path)) save_unreadable_notice();
+                if (n >= 0 || !is_playthrough(f->path) || g_rt_unwind) break;
+                for (int i = 0; i < 100 && !g_rt_unwind; i++) plat_sleep_until_ns(plat_now_ns() + 50000000ull);
+            }
             perfcount_add(PC_FILE_READS, 1), perfcount_add(PC_FILE_NS, plat_now_ns() - ft0);
             if (n > 0) perfcount_add(PC_FILE_BYTES, (uint64_t)n);
         }
@@ -3307,8 +3352,8 @@ static void file_op(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     case 2:  // Flush
-        if (f->fd >= 0 && f->written && !(is_save_path(f->path) && bench_drops_save()) && !flush_later(f->path))
-            fsync(f->fd);  // (its result unread, as before)
+        if (f->fd >= 0 && f->written && !(is_save_path(f->path) && bench_drops_save()) && !flush_later(f->path) && fsync(f->fd))
+            LOG("[fs] flush %s failed: %s\n", f->path, strerror(errno));  // (only said, as the flusher does)
         f->written = false;
         break;
     case 3: {
@@ -3320,9 +3365,11 @@ static void file_op(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     case 4: {
-        struct stat sb;
-        OUT(int64_t, 0) = f->patched ? (int64_t)f->patched_size :
-                          f->fd >= 0 && !fstat(f->fd, &sb) ? sb.st_size : 0;
+        struct stat sb = {0};
+        int tries = 0, r = 0;
+        while (!f->patched && f->fd >= 0 && (r = fstat(f->fd, &sb)) && fs_retry(&tries, "size of", f->path)) {}
+        if (r && is_playthrough(f->path)) { resp->result = errno_result(); break; }
+        OUT(int64_t, 0) = f->patched ? (int64_t)f->patched_size : r ? 0 : sb.st_size;
         resp_size(resp, 8);
         break;
     }
@@ -3390,15 +3437,18 @@ static void directory(Service *s, IpcReq *req, IpcResp *resp) {
 static int rm_rf(const char *p, bool keep_root) {
     DIR *d = opendir(p);
     if (!d) return unlink(p);
+    int failed = 0;  // errno of the first one that stays
     struct dirent *e;
     while ((e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         char c[2048];
         snprintf(c, sizeof c, "%s/%s", p, e->d_name);
-        rm_rf(c, false);
+        if (rm_rf(c, false) && errno != ENOENT && !failed) failed = errno;
     }
     closedir(d);
-    return keep_root ? 0 : rmdir(p);
+    if (!failed) return keep_root ? 0 : rmdir(p);
+    errno = failed;
+    return -1;
 }
 
 // Gameplay > Default compendium pictures: the player's picture of a Hyrule Compendium entry (pict_book/<entry>.jpg in the
@@ -3450,15 +3500,23 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
         while ((fd = open(p, O_CREAT | O_EXCL | O_RDWR, 0644)) < 0 && fs_retry(&tries, "create", p)) {}
         if (fd < 0) { resp->result = errno_result(); break; }
         while ((r = ftruncate(fd, IN(int64_t, 8))) && fs_retry(&tries, "resize", p)) {}
-        if (r) resp->result = errno_result();
-        close(fd);
+        if (r) {  // not left there half made: made again, it would be one that exists already
+            resp->result = errno_result();
+            close(fd);
+            unlink(p);
+        } else if (close(fd)) {
+            LOG("[fs] close %s failed: %s\n", p, strerror(errno));
+        }
         break;
     }
     case 1:
         while ((r = unlink(p)) && fs_retry(&tries, "delete", p)) {}
         if (r) resp->result = errno_result();
         break;
-    case 2: if (mkdir(p, 0755)) resp->result = errno_result(); break;
+    case 2:
+        while ((r = mkdir(p, 0755)) && fs_retry(&tries, "create folder", p)) {}
+        if (r) resp->result = errno_result();
+        break;
     case 3:
         while ((r = rmdir(p)) && fs_retry(&tries, "delete folder", p)) {}
         if (r) resp->result = errno_result();
@@ -3483,7 +3541,11 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     case 7: {  // GetEntryType
         struct stat sb;
-        if (stat(p, &sb)) { resp->result = FS_PATH_NOT_FOUND; break; }
+        if (stat(p, &sb)) {
+            if (errno != ENOENT && errno != ENOTDIR) LOG("[fs] look for %s failed: %s\n", p, strerror(errno));
+            resp->result = FS_PATH_NOT_FOUND;
+            break;
+        }
         OUT(uint32_t, 0) = S_ISDIR(sb.st_mode) ? 0 : 1;
         resp_size(resp, 4);
         break;
@@ -3554,7 +3616,9 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
         }
         break;
     case 11: case 12: OUT(int64_t, 0) = 0x40000000; resp_size(resp, 8); break;
-    case 13: rm_rf(p, true); break;
+    case 13:
+        if (rm_rf(p, true) && errno != ENOENT) LOG("[fs] empty folder %s failed: %s\n", p, strerror(errno));
+        break;
     case 14: memset(resp->data, 0, 0x20); resp_size(resp, 0x20); break;
     default: LOG("[fs] IFileSystem cmd %u (ok)\n", req->cmd);
     }

@@ -304,6 +304,11 @@ extern "C" void rt_native_history_bad_checkpoint(void) {
     menu_notice(tr("The checkpoint could not be loaded."));
 }
 
+// A file of a save that the disk doesn't read (services/fs.c)
+extern "C" void save_unreadable_notice(void) {
+    menu_notice(tr("This checkpoint could not be read."), 10000);
+}
+
 extern "C" bool boot_splash_active(void);
 #ifndef SW_METAL
 // Once, when the game's first frames show without the start picture over them: a game started with ray tracing says
