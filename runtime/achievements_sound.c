@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "achievements.h"
+#include "gamefs.h"
 #include "paths.h"
 #include "settings.h"
 
@@ -35,17 +36,11 @@ static bool off(const char *var) { return getenv(var) && !strcmp(getenv(var), "0
 // One sound out of a game sound bank (bank_path: in the game files' folder); false when it isn't there.
 static bool game_sound(const char *bank_path, const char *name, SDL_AudioSpec *spec, Sound *out) {
     char path[1200];
-    FILE *f = rt_game_path(bank_path, path, sizeof path) ? fopen(path, "rb") : NULL;
-    if (!f) return false;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t *bank = sz > 0 && sz < (64l << 20) ? malloc((size_t)sz) : NULL;
-    bool ok = bank && fread(bank, 1, (size_t)sz, f) == (size_t)sz;
-    fclose(f);
+    size_t sz = 0, n = 0;
+    uint8_t *bank = rt_game_path(bank_path, path, sizeof path) ? gf_load(path, 64u << 20, &sz) : NULL;
+    if (!bank) return false;
     int rate = 0;
-    size_t n = 0;
-    int16_t *samples = ok ? ach_bars_sound(bank, (size_t)sz, name, &rate, &n) : NULL;
+    int16_t *samples = ach_bars_sound(bank, sz, name, &rate, &n);
     free(bank);
     if (!samples) return false;
     spec->format = SDL_AUDIO_S16, spec->channels = 1, spec->freq = rate;

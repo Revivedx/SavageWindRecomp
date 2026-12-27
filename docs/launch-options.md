@@ -6,8 +6,8 @@ a terminal or a batch file: you can set them on the Savage Wind start screen.
 
 ## Add a launch option
 
-1. Open the start screen (Savage Wind Configuration) and stay on the first page, the one with Game files and Game
-   font. Scroll down to **Launch options**. The list is empty until you add something.
+1. Open the start screen (Savage Wind Configuration) and go to the **General** page, the one with Game font.
+   Scroll down to **Launch options**. The list is empty until you add something.
 2. Click the first field and type the name, for example `FSR3`. You can leave out the `SAVAGEWIND_` start. While you
    type, matching suggestions appear below the fields; click one to fill in its name and an example value. You can
    also type any name we gave you that is not in the suggestions.

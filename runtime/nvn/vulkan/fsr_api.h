@@ -24,13 +24,10 @@ void fsr_api_probe(VkDevice dev, VkPhysicalDevice phys);
 bool fsr_api_has(int major);
 // ...and has not failed yet this run (fsr_api_dispatch gives up on a version after its first failure)
 bool fsr_api_usable(int major);
-// Records that version's upscale into d->cb (its context made, and made again, for the sizes given); false when it
+// Records that version's upscale into d->cb (a context made for each of the two sizes in use); false when it
 // failed (the scene goes on without it, and that version is not tried again this run)
 bool fsr_api_dispatch(const Fsr3Dispatch *d, int major);
 void fsr_api_destroy(void);
-// An image is being destroyed (textures.c, once the GPU is done with it): a context given its handle is made again
-// before that handle, now another image's, is given to it (#1798). Any thread.
-void fsr_api_image_gone(VkImage image);
 
 bool fsr4_available(void);  // fsr_api_has(4)
 bool fsr3_api_wanted(void);  // SAVAGEWIND_FSR3_API=1 and fsr_api_has(3)

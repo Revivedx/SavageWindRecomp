@@ -52,7 +52,8 @@ The [1.9.0 compatibility guide][baseline-190] reports the retained console-basel
 on original Switch 1.9.0. Its Switch 2 Edition results are separate: plain shield clips differ, while the
 extended method is reported working. Recomp frame-rate behavior still needs testing.
 
-BLSS is excluded because it was patched in 1.8.0. Other entries without a specific working 1.9.0 reference
+BLSS (Bow Lift Smuggle Slide) is not in the tables because it was patched in 1.8.0; **Gameplay > Glitches** in the
+Savage Wind menu (F1) brings it back, off by default. Other entries without a specific working 1.9.0 reference
 have been removed; add them back only with version-specific evidence. BTB is retained on the strength of
 the contributor's successful 1.9.0 recomp tests linked in its row, rather than an assumed console result.
 

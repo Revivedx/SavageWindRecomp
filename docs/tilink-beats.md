@@ -9,6 +9,7 @@ turn it on, and with all of them off the game plays exactly as before.
 | Station | What it plays | Needs |
 |---|---|---|
 | **Hyrule FM** | The game's own music in random order, from your game files | Nothing |
+| **My Music** | Your own music files, in random order | Files in the `music` folder |
 | **YouTube Music** | Your own YouTube Music (your liked songs) | Windows, Google Chrome or Microsoft Edge signed in to music.youtube.com |
 | **SheikaTunes** | A YouTube Music playlist of your choice | The same, and the YouTube Music station on |
 
@@ -20,6 +21,7 @@ Open the Savage Wind menu (F1) > **Audio** > **Tilink Beats (experimental)**.
 |---|---|
 | Hyrule FM | Turns the station of the game's music on. |
 | Radio volume | How loud the stations are, 0 to 100% (40% to begin with). |
+| My Music | Turns the station of your own files on. |
 | YouTube Music | Turns the station of your own YouTube Music on. |
 | SheikaTunes | Turns the playlist station on. |
 | SheikaTunes playlist | The playlist's link: `https://music.youtube.com/playlist?list=...`. |
@@ -47,6 +49,15 @@ The radio is the cycle's:
   about 45 m. With **Keep playing on foot** it follows you instead.
 - When the cycle vanishes (put away with the rune, wrecked, sunk) the radio stops at once.
 - When the cycle runs out of energy the radio goes off, and comes back when you feed it.
+
+## My Music
+
+Put your files in the `music` folder next to `savagewind.ini` (the option shows where it is and how many files it
+found), or in folders inside it, up to four deep. mp3, ogg, opus, flac, wav, m4a and aac files play. The folder is read
+again every few seconds while you ride, so you can add files with the game open. The name and artist shown are the ones
+written in the file, or else the file's name.
+
+Nothing comes with Savage Wind, and your files are only read: they aren't copied, changed or sent anywhere.
 
 ## The YouTube Music stations
 

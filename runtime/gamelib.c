@@ -174,6 +174,18 @@ static bool lib_intact(const char *p) {
     return ok;
 }
 
+bool gamelib_tools_match(const char *src_dir) {
+    char path[1200], id[64] = "";
+    snprintf(path, sizeof path, "%s/id.txt", src_dir);
+    FILE *f = fopen(path, "rb");
+    if (!f) return true;  // (a source checkout)
+    bool read = fscanf(f, "%63s", id) == 1;
+    fclose(f);
+    if (read && !strcmp(id, GAMELIB_ID)) return true;
+    LOG("[gamelib] the game code builder is of another version: %s, this program needs %s\n", read ? id : "none", GAMELIB_ID);
+    return false;
+}
+
 bool gamelib_damaged(const char *game_dir) {
     char lib[1100];
     snprintf(lib, sizeof lib, "%s/%s", rt_game_code_dir(game_dir), GAMELIB_NAME);
@@ -314,7 +326,26 @@ static void text_huge(const GameLibTables *t, const char *spec, const char *path
 static const GameLibTables *open_lib(const char *path) {
 #ifdef _WIN32
     HMODULE h = LoadLibraryA(path);
-    if (!h) { snprintf(g_error, sizeof g_error, "can't load %s (error %lu)", path, GetLastError()); return NULL; }
+    if (!h) {
+        DWORD err = GetLastError();
+        snprintf(g_error, sizeof g_error, "can't load %s (error %lu)", path, err);
+        if (err == ERROR_PROC_NOT_FOUND) {  // it calls a function this program doesn't have: built by another version's
+            // files with this one's id (#1823). Without its id it counts as not built, so the start screen builds it again.
+            char id[1100];
+            snprintf(id, sizeof id, "%s.id", path);
+            remove(id);
+            snprintf(g_error, sizeof g_error, "%s was built with files of another version. Close Savage Wind, update it or "
+                     "extract the whole download again, then start it: it will build the game code again", path);
+        }
+        return NULL;
+    }
+    // (the library asks for the functions of "savagewind.exe": with this program under another name, a second copy of the
+    // program next to it was loaded for them, and the game crashed at its start)
+    HMODULE host = GetModuleHandleA("savagewind.exe");
+    if (host && host != GetModuleHandleA(NULL)) {
+        snprintf(g_error, sizeof g_error, "this program was renamed: it has to be called savagewind.exe to run the game");
+        return NULL;
+    }
     GameLibEntry entry = (GameLibEntry)(void *)GetProcAddress(h, GAMELIB_ENTRY);
 #else
     void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
@@ -350,15 +381,19 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
             bool given = i == 0 && env && *env;  // SAVAGEWIND_GAME_LIB: loaded as given, the library's own id decides
             if (!given && !id_matches(c[i])) {
                 snprintf(g_error, sizeof g_error, "%s was built for another version", c[i]);
+                LOG("[gamelib] not loaded: %s\n", g_error);
                 continue;
             }
             if (!lib_intact(c[i])) {
                 snprintf(g_error, sizeof g_error, "%s is damaged: in Savage Wind Configuration, choose Set up game "
                          "files to build the game code again", c[i]);
+                LOG("[gamelib] not loaded: %s\n", g_error);
                 continue;
             }
             g_tables = open_lib(c[i]);
             if (g_tables && !take_sites(g_tables)) g_tables = NULL;
+            // (every library tried gets its line in the log: the error shown is only the last one's)
+            if (!g_tables) LOG("[gamelib] not loaded: %s (%s)\n", c[i], g_error);
             if (g_tables) {
                 warm(c[i]);
                 LOG("[gamelib] %s (game version %s, %u sites)\n", c[i], g_game_version, *g_tables->nsites);

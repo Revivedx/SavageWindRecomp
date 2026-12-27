@@ -11,6 +11,11 @@ VibrationValue vibration_get(uint32_t handle);
 void vibration_permit(bool permitted);
 bool vibration_permitted(void);
 void vibration_clear(void);
-void vibration_update(SDL_Gamepad *pad, bool focused);
+// tension: the trigger that is drawing the bow (Controls > Adaptive triggers; a DualSense's only)
+enum { TENSION_NONE, TENSION_RIGHT, TENSION_LEFT };
+void vibration_update(SDL_Gamepad *pad, bool focused, int tension);
 void vibration_pad_closed(SDL_Gamepad *pad);
 void vibration_flush(void);
+// Controls > DualSense haptics (runtime/hle/dualsense_haptics.c): true while the rumble is played on that controller's
+// actuators, so SDL's motors stay at zero. NULL: no controller. The window's event thread.
+bool dualsense_haptics(SDL_Gamepad *pad);

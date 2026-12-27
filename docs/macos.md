@@ -47,9 +47,11 @@ them up and builds the game code on your Mac. Everything it writes lives in
 `savagewind.log`. Hold **Option** while opening the app for the configuration screen (what `--config` is elsewhere).
 
 Releases attach this disk image, built on GitHub's Apple Silicon runners (`.github/workflows/macos-dmg.yml`), with
-its SHA-256. It is ad-hoc signed, not notarized: the first time, Control-click the app and choose **Open** (or run
+its SHA-256. It is ad-hoc signed, not notarized, so macOS blocks the first start. After that first try, open **System
+Settings > Privacy & Security**, scroll down to Security and choose **Open Anyway** next to Savage Wind (or run
 `xattr -dr com.apple.quarantine "/Applications/Savage Wind.app"`). The in-game updater doesn't cover macOS yet:
-download the next release's disk image yourself.
+download the next release's disk image yourself. Nightly builds have a disk image too, added a few minutes after
+the other files.
 
 ## Recommended settings (MacBook Air / base M-series)
 

@@ -1,8 +1,9 @@
-// The RomFS image served from the romfs/ folder (romfs_image.h). The game reads from several threads, so a read only
-// holds the lock to find its files' descriptors: the open (a seek or two on a cold hard drive) and the pread run outside
-// it, and a descriptor in use is never closed.
+// The RomFS image served from the romfs/ folder, on the disk or in the player's .nup (romfs_image.h). The game reads from
+// several threads, so a read only holds the lock to find its files' descriptors: the open (a seek or two on a cold hard
+// drive) and the pread run outside it, and a descriptor in use is never closed.
 #include "romfs_image.h"
 #include "game_file_check.h"
+#include "gamefs.h"
 
 #include "platform.h"  // (Windows: pread)
 #include "romfs_build.h"
@@ -35,6 +36,7 @@ struct RomfsImage {
     pthread_mutex_t lock;
     OpenFile open[OPEN_FILES];
     uint64_t tick;
+    GfFile **mounted;  // each file, open, when the folder is in a .nup (runtime/gamefs.h); NULL: the disk's
     int check_prefix;  // start of romfs/ or aoc1/ in the host path; -1 for other folders
 };
 
@@ -50,9 +52,14 @@ RomfsImage *romfs_image_open(const char *dir, char *why, size_t why_size) {
     for (int k = 0; k < OPEN_FILES; k++) img->open[k].fd = -1;
     struct stat sb;
     char layout_why[256] = "";
-    if (stat(dir, &sb) == 0 && S_ISDIR(sb.st_mode) && romfs_layout(dir, &img->layout, layout_why, sizeof layout_why)) {
+    if (gf_is_dir(dir) && romfs_layout(dir, &img->layout, layout_why, sizeof layout_why)) {
         img->size = img->layout.size;
-        return img;
+        if (!gf_mounted(dir)) return img;
+        img->mounted = calloc((size_t)img->layout.nfiles, sizeof *img->mounted);
+        bool all = img->mounted != NULL;
+        for (int i = 0; all && i < img->layout.nfiles; i++) all = (img->mounted[i] = gf_open(img->layout.files[i].path)) != NULL;
+        if (all) return img;
+        snprintf(layout_why, sizeof layout_why, "its files can't be opened");
     }
     char bin[1100];
     snprintf(bin, sizeof bin, "%s.bin", dir);
@@ -107,6 +114,7 @@ static int file_fd(RomfsImage *img, int i, int *slot) {
 }
 
 static bool read_file(RomfsImage *img, int i, uint8_t *dst, uint64_t n, uint64_t off) {
+    if (img->mounted) return gf_pread(img->mounted[i], dst, n, off) == (int64_t)n;
     int slot, fd = file_fd(img, i, &slot);
     if (fd < 0) return false;
     bool ok = pread(fd, dst, n, (off_t)off) == (ssize_t)n;
@@ -153,6 +161,8 @@ void romfs_image_close(RomfsImage *img) {
     for (int k = 0; k < OPEN_FILES; k++)
         if (img->open[k].fd >= 0) close(img->open[k].fd);
     if (img->bin_fd >= 0) close(img->bin_fd);
+    for (int i = 0; img->mounted && i < img->layout.nfiles; i++) gf_close(img->mounted[i]);
+    free(img->mounted);
     romfs_layout_free(&img->layout);
     pthread_mutex_destroy(&img->lock);
     free(img);

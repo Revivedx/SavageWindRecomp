@@ -17,6 +17,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "rt.h"
 #include "achievements.h"
@@ -642,10 +643,19 @@ static bool buffered(int slot) {
     }
     return true;
 }
+static atomic_bool serve_end;  // (control_listen: the server's thread is to end, and clears it once it has)
 static void *serve(void *arg) {
     (void)arg;
     uint64_t exit_deadline = 0;
     for (;;) {
+        if (atomic_load(&serve_end)) {
+            for (int i = 0; i < MAX_CLIENTS; i++)
+                if (clients[i].socket != BAD_SOCKET) disconnect(i);
+            close_socket(listener);
+            listener = BAD_SOCKET;
+            atomic_store(&serve_end, false);
+            return NULL;
+        }
         pthread_mutex_lock(&queue_lock);
         Request *batch = finished;
         finished = finished_tail = NULL;
@@ -731,6 +741,7 @@ static void *serve(void *arg) {
 // Developer mode: the socket (SAVAGEWIND_CONTROL=<port>) or the console's developer commands alone (SAVAGEWIND_DEV=1).
 static bool env_on(const char *name) { const char *v = getenv(name); return v && *v && *v != '0'; }
 
+static unsigned listen_port;  // (the port served, for control_listen)
 static bool listen_on(unsigned value) {
 #ifdef _WIN32
     WSADATA wsa;
@@ -769,7 +780,21 @@ static bool listen_on(unsigned value) {
         return false;
     }
     pthread_detach(thread);
+    listen_port = value;
     return true;
+}
+
+// false: stops serving and lets the port go, for a copy of Savage Wind about to start in this one's place while it waits
+// (launch_wrapper_boot). true: serves it again (that copy could not be started).
+void control_listen(bool on) {
+    if (!listen_port || on == (listener != BAD_SOCKET)) return;
+    if (on) {
+        atomic_store(&serve_end, false);
+        listen_on(listen_port);
+        return;
+    }
+    atomic_store(&serve_end, true);
+    while (atomic_load(&serve_end)) nanosleep(&(struct timespec){0, 1000000}, NULL);  // (the thread looks every 10 ms)
 }
 
 // The port in the environment variable `name`, or 0 when it is not set or not a port (logged).

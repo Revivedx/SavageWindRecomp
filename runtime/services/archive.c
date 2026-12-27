@@ -28,6 +28,57 @@ uint8_t *yaz0_unpack(const uint8_t *d, size_t n, size_t *out_n) {
     return o;
 }
 
+// The longest match behind each byte (hash chains over the format's 4 KB window), then the cheapest way from each byte
+// to the end, from the end back: 9 bits a byte as it is, 17 or 25 a match with its flag.
+uint8_t *yaz0_pack_smallest(const uint8_t *d, size_t n, const uint8_t head[8], size_t *out_n) {
+    enum { WIN = 0x1000, LONGEST = 0x111, HASH = 1 << 16 };
+    if (n > 0x7fffffff / 9) return NULL;
+    int32_t *first = malloc(sizeof *first * HASH), *prev = malloc(sizeof *prev * (n + 1));
+    uint16_t *len = calloc(n + 1, sizeof *len), *dist = calloc(n + 1, sizeof *dist);
+    uint32_t *cost = malloc(sizeof *cost * (n + 1));
+    uint8_t *o = malloc(16 + n + n / 8 + 4);
+    if (!first || !prev || !len || !dist || !cost || !o) { free(o), o = NULL; goto done; }
+    memset(first, 0xff, sizeof *first * HASH);
+    for (size_t s = 0; s + 2 < n; s++) {
+        uint32_t h = (uint32_t)(((uint32_t)d[s] << 16 | (uint32_t)d[s + 1] << 8 | d[s + 2]) * 2654435761u) >> 16;
+        size_t lim = n - s < LONGEST ? n - s : LONGEST, best = 2;
+        for (int32_t c = first[h]; c >= 0 && s - (size_t)c <= WIN && best < lim; c = prev[c]) {
+            size_t l = 0;
+            if (d[(size_t)c + best] != d[s + best]) continue;
+            while (l < lim && d[(size_t)c + l] == d[s + l]) l++;
+            if (l > best) best = l, len[s] = (uint16_t)l, dist[s] = (uint16_t)(s - (size_t)c);
+        }
+        prev[s] = first[h], first[h] = (int32_t)s;
+    }
+    cost[n] = 0;
+    for (size_t s = n; s-- > 0;) {
+        uint32_t least = cost[s + 1] + 9, l = 1;
+        for (uint32_t k = 3; k <= len[s]; k++) {
+            uint32_t c = cost[s + k] + (k < 0x12 ? 17 : 25);
+            if (c < least) least = c, l = k;
+        }
+        cost[s] = least, len[s] = (uint16_t)l;
+    }
+    memcpy(o, "Yaz0", 4), memcpy(o + 8, head, 8);
+    for (int i = 0; i < 4; i++) o[4 + i] = (uint8_t)(n >> (24 - 8 * i));
+    size_t w = 16;
+    for (size_t s = 0; s < n;) {
+        uint8_t *flag = &o[w++];
+        *flag = 0;
+        for (int b = 0; b < 8 && s < n; b++) {
+            size_t l = len[s], back = (size_t)dist[s] - 1;
+            if (l == 1) *flag |= (uint8_t)(0x80 >> b), o[w++] = d[s];
+            else if (l < 0x12) o[w++] = (uint8_t)((l - 2) << 4 | back >> 8), o[w++] = (uint8_t)back;
+            else o[w++] = (uint8_t)(back >> 8), o[w++] = (uint8_t)back, o[w++] = (uint8_t)(l - 0x12);
+            s += l;
+        }
+    }
+    *out_n = w;
+done:
+    free(first), free(prev), free(len), free(dist), free(cost);
+    return o;
+}
+
 // SARC (little-endian): the node of `name` (its index; start and end in the data, which begins at *data_off), or -1
 int sarc_find(const uint8_t *d, size_t n, const char *name, uint32_t *data_off, uint32_t *start, uint32_t *end) {
     if (n < 0x20 || memcmp(d, "SARC", 4) || d[6] != 0xFF || d[7] != 0xFE || memcmp(d + 0x14, "SFAT", 4)) return -1;

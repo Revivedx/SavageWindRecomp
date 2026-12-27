@@ -192,7 +192,9 @@ static void cmd_sample(int argc, char **argv, ControlReply *r) {
 #define PROF_THREADS 8
 static struct { const char *name; pthread_t th; void *h; } named[PROF_THREADS];  // (h: Windows, a handle of its own)
 static _Atomic int nnamed;
+#ifdef _WIN32
 static uint64_t tsc0, ns0;
+#endif
 void control_prof_thread(const char *name) {  // (any thread, once, at its start)
     int i = atomic_fetch_add(&nnamed, 1);
     if (i >= PROF_THREADS) return;
@@ -349,18 +351,19 @@ static void cmd_frametrace(int argc, char **argv, ControlReply *r) {
         if (!f) { control_fail(r, "frametrace: cannot write %s: %s", argv[2], strerror(errno)); return; }
         fprintf(f, "end_ms,frame_ms,builds,build_ms,build_waits,build_wait_ms,upload_mb,tex_mb,astc_ms,astc_mb,gpu_wait_ms,"
                    "file_reads,file_mb,file_ms,valloc_ms,present_ms,faults,hard_faults,main_ms,render_ms,recorder_ms,"
-                   "rec_wait_ms,rec_present_ms\n");
+                   "tex_rows_ms,rec_wait_ms,rec_present_ms\n");
         for (unsigned i = 0; i < ft_n; i++) {
             const FtRow *w = &ft_rows[i];
             const uint64_t *d = w->d;
-            fprintf(f, "%.3f,%.3f,%llu,%.3f,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%llu,%.3f,%.3f,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%.3f,%.3f,%.3f\n",
+            fprintf(f, "%.3f,%.3f,%llu,%.3f,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%llu,%.3f,%.3f,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",
                     w->end / 1e6,
                     w->ns / 1e6, (unsigned long long)d[PC_BUILDS], d[PC_BUILD_NS] / 1e6, (unsigned long long)d[PC_BUILD_WAITS],
                     d[PC_BUILD_WAIT_NS] / 1e6, d[PC_UPLOAD_BYTES] / 1048576.0, d[PC_TEX_BYTES] / 1048576.0, d[PC_ASTC_NS] / 1e6,
                     d[PC_ASTC_BYTES] / 1048576.0, d[PC_GPU_WAIT_NS] / 1e6, (unsigned long long)d[PC_FILE_READS],
                     d[PC_FILE_BYTES] / 1048576.0, d[PC_FILE_NS] / 1e6, d[PC_VALLOC_NS] / 1e6, d[PC_PRESENT_NS] / 1e6,
                     (unsigned long long)d[PC_COUNT], (unsigned long long)d[PC_COUNT + 1], d[PC_COUNT + 2] / 1e3,
-                    d[PC_COUNT + 3] / 1e3, d[PC_COUNT + 4] / 1e3, d[PC_REC_WAIT_NS] / 1e6, d[PC_REC_PRESENT_NS] / 1e6);
+                    d[PC_COUNT + 3] / 1e3, d[PC_COUNT + 4] / 1e3, d[PC_TEX_ROWS_NS] / 1e6, d[PC_REC_WAIT_NS] / 1e6,
+                    d[PC_REC_PRESENT_NS] / 1e6);
         }
         bool ok = fclose(f) == 0;
         if (!ok) { control_fail(r, "frametrace: writing %s failed", argv[2]); return; }
@@ -556,8 +559,8 @@ void control_prof_init(void) {
         {"threads", "", "CPU time so far of each game thread and the render threads (ms)", cmd_threads},
         {"prof", "[start | stop | toggle | status | report]", "Profiler capture (swprof.py reads the file)", cmd_prof},
     };
-    ns0 = plat_now_ns();
 #ifdef _WIN32
+    ns0 = plat_now_ns();
     tsc0 = __rdtsc();
 #endif
     control_register(cmds, (int)(sizeof cmds / sizeof *cmds));

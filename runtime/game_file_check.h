@@ -16,7 +16,7 @@ typedef enum {
     GFC_NO_TABLE,   // no hashes for this version: not checked
     GFC_DAMAGED,    // a file of the game's with other contents (or size)
     GFC_MISSING,    // a file of the game's not there
-    GFC_EXTRA,      // a file in romfs/ the game doesn't have (a mod copied into the game files)
+    GFC_EXTRA,      // a file in romfs/ the game doesn't have and could read (a mod copied into the game files)
     GFC_UNREADABLE, // a file that can't be read
 } GfcResult;
 
@@ -32,6 +32,13 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
 // whatever its folder is called; the paths still start with romfs/. A file of the right size can still be damaged.
 GfcResult gfc_check_sizes(const char *romfs, const char *version, char *path, size_t cap, GfcEach each, void *ctx);
 
+// A file in romfs/ (path relative to it) that isn't the game's and has none of its names: not one of its files, nor of the
+// DLC's, nor of those inside their packs (runtime/data/game_names_<version>.bin). Without it the game is as it should be. Such are
+// what the base game had and the update dropped, left there when the update's files are put over the base game's (#1699,
+// #1847). No reason to stop: the setup says so in the log and leaves them out of its copy. A mod's own new files are only
+// read through a file of the game's that it changed, and that one stops it. false for a version without a table.
+bool gfc_unused(const char *version, const char *path);
+
 // The table's own consistency (tools/test_game_file_check.c): its sections sorted, its counts.
 bool gfc_table_info(const char *version, unsigned counts[3]);
 
@@ -40,6 +47,26 @@ uint64_t gfc_path_hash(const char *path);
 // One file of the table: section 0 exefs, 1 romfs, 2 aoc1; path relative to it. false: the game has no such file.
 // index: its place in the section, 0 to its count - 1 (gfc_table_info), for marking the files seen (runtime/nup.c).
 bool gfc_entry(const char *version, int section, const char *path, unsigned *index, uint32_t *size);
+uint32_t gfc_crc(const char *version, int section, unsigned index);  // (of a file gfc_entry found)
+
+// What Savage Wind takes from exefs/main.npdm: nothing else in it is used, and these are the same in every copy of a
+// version. So a main.npdm that isn't a clean dump's is no reason to stop (#1847): gfc_check says so in the log and goes
+// on, and the game starts with the version's own values whatever the file says (runtime/main.c).
+typedef struct { int priority; uint32_t stack; uint64_t program; } GfcNpdm;  // (the main thread's; the program id)
+#define GFC_NPDM "main.npdm"
+#define GFC_NPDM_MAX 0x10000  // larger than any (the game's is under 2 KB)
+bool gfc_npdm_read(const void *data, size_t n, GfcNpdm *out);  // false: not an NPDM, or cut short
+const GfcNpdm *gfc_npdm_known(const char *version);            // NULL: a version without a table
+bool gfc_npdm_same(const GfcNpdm *a, const GfcNpdm *b);
+
+// exefs/rtld, the Switch's own loader of the game's modules: nothing uses it. The game code is built and loaded without
+// it (tools/layout.py LOAD_ORDER, runtime/loader.c) and code mods get blank pages in its place (codemods_rtld). Another
+// one, or none, is no reason to stop.
+#define GFC_RTLD "rtld"
+#define GFC_RTLD_MAX 0x100000  // (what a .nup's is copied up to; the game's is 10 KB)
+
+// A file that systems and dump tools leave in folders, by its name alone: never the player's, nor the game's
+bool gfc_left_over(const char *name);
 
 // Optional crash check. Initialise before game threads start; NULL disables it and clears the last eight opens.
 void gfc_recent_init(const char *version);

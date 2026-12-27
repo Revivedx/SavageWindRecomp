@@ -289,6 +289,30 @@ int items_count(void) {
 }
 const GameItem *items_at(int i) { return i >= 0 && i < items_count() ? &g_items[i] : NULL; }
 
+// The looks to choose from for the head (0), body (1) or legs (2) (menu.mm Armor look), one per name: a
+// piece and its upgrades share the name and the look. The first actor, whatever the list's order.
+int items_armor_looks(int slot, const GameItem **out, int max) {
+    static const char *const parts[] = {"_Head", "_Upper", "_Lower"};
+    const char *part = parts[slot];
+    int n = 0;
+    for (int i = 0, all = items_count(); i < all; i++) {
+        const GameItem *it = &g_items[i];
+        const char *at = it->cat == ITEMCAT_ARMOR && !strncmp(it->actor, "Armor_", 6) ? strstr(it->actor, part) : NULL;
+        if (!at || at[strlen(part)]) continue;
+        char path[96];
+        size_t size;
+        snprintf(path, sizeof path, "Actor/Pack/%s.sbactorpack", it->actor);
+        uint8_t *pack = fs_game_file(path, &size);
+        free(pack);
+        if (!pack) continue;  // (an add-on's own: services/fs.c armor_look_patch reads the game's)
+        int k = 0;
+        while (k < n && strcmp(out[k]->name, it->name)) k++;
+        if (k == n && n < max) out[n++] = it;
+        else if (k < n && strcmp(it->actor, out[k]->actor) < 0) out[k] = it;
+    }
+    return n;
+}
+
 int items_base_durability(const char *actor) {
     if (!strcmp(actor, "Weapon_Sword_070")) return items_count() ? master_sword_life : 0;
     const GameItem *item = items_by_actor(actor);
@@ -340,6 +364,8 @@ bool items_available(void) {
         if (!strcmp(t->sites[k].name, "item_tick")) return true;
     return false;
 }
+
+bool items_remove_available(void) { return g_site.pouch_item_remove != 0 && items_available(); }
 
 // ---- requests, carried out on the game thread
 typedef struct { char actor[64]; int item, value, times, asked; unsigned seq; bool stack, remove; int chest; } Request;
@@ -415,6 +441,12 @@ static unsigned request(const GameItem *it, int i, int count, int chest, bool re
 }
 
 unsigned items_request_seq(int i, int count) { return request(items_at(i), i, count, 0, false); }
+
+bool items_request_remove(int i) {
+    const GameItem *item = items_at(i);
+    if (!items_remove_available() || !item || item->cat != ITEMCAT_ARMOR || item->stack) return false;
+    return request(item, i, 1, 0, true) != 0;
+}
 
 unsigned items_request_actor(const char *actor, int count) { return request(items_by_actor(actor), 0, count, 0, false); }
 
@@ -588,7 +620,9 @@ static bool spawn_chest(Cpu *c, const Request *req, uint64_t sstr_vt) {
 // is; sstr_vt: sead::SafeString's vtable. The name and its SafeString go on the guest stack below sp.
 void rt_item_tick(Cpu *c, uint64_t get, uint64_t mgr, uint64_t sstr_vt) {
     { extern void rt_hearts_tick(Cpu *c); rt_hearts_tick(c); }
+    { extern void rt_champion_staged_tick(Cpu *c); rt_champion_staged_tick(c); }
     { extern void rt_ach_autosave_tick(Cpu *c); rt_ach_autosave_tick(c); }  // (#1275)
+    { extern void rt_link_perks_tick(Cpu *c); rt_link_perks_tick(c); }
     if (!atomic_load_explicit(&g_pending, memory_order_relaxed)) return;
     Request req[32];
     pthread_mutex_lock(&g_req_lock);
@@ -630,7 +664,7 @@ void rt_item_tick(Cpu *c, uint64_t get, uint64_t mgr, uint64_t sstr_vt) {
             }
             LOG("[items] take %s: %s\n", req[r].actor, result);
             pthread_mutex_lock(&g_req_lock);
-            g_results[req[r].seq % 64] = (ItemResult){req[r].seq, req[r].item, 1, after >= 0 && after == before - 1};
+            g_result = g_results[req[r].seq % 64] = (ItemResult){req[r].seq, req[r].item, 1, after >= 0 && after == before - 1};
             pthread_mutex_unlock(&g_req_lock);
             continue;
         }

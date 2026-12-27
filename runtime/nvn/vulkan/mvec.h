@@ -5,11 +5,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "mvec_match.h"
 #include "vk.h"
 
-#define MVEC_CB 14    // the game's constant buffers, hardware slots 3..16
-#define MVEC_INST 4   // instanced streams copied per draw
-#define MVEC_FEAT 48  // a draw's fingerprint: the first 12 floats of each of its first 4 constant buffers
 // A motion program's inputs (maxwell/translate.c, ShaderKey mvec): the previous frame's history buffer at this binding
 // of the vertex set, and push constants: uint mflag (1: the draw moved, its vertex shader also runs on the previous
 // frame's inputs; 0: it stood still or has no match, the camera's motion is its vector), uint pb[14] (where each
@@ -42,25 +40,6 @@ static inline uint64_t mvec_mix(uint64_t h, uint64_t v) {
     h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
     return h * 0xff51afd7ed558ccdull;
 }
-
-// One recorded draw: its identity, its match in the previous frame and its copied inputs (offsets in its frame's
-// history buffer, mvec_records)
-typedef struct {
-    uint64_t key;
-    uint64_t key2;  // the key without the index buffer and range (mvec.c prev_match_loose)
-    uint32_t ord;   // among this frame's draws with the same key, in draw order
-    int32_t prev;   // the matching record of the previous frame, -1: none
-    float dist;     // its fingerprint's distance from that record's (mvec.c fingerprint_distance)
-    float jump;     // the largest change of a fingerprint value since that record (mvec_match.h; 0: none)
-    uint8_t nfeat;
-    float feat[MVEC_FEAT];  // the fingerprint: what tells apart draws of one key (the object's own constants)
-    uint8_t ncb, ninst;
-    uint8_t cb_slot[MVEC_CB];
-    uint32_t cb_off[MVEC_CB], cb_size[MVEC_CB];
-    uint8_t inst_stream[MVEC_INST];
-    uint32_t inst_off[MVEC_INST], inst_size[MVEC_INST];
-    uint64_t hash;  // of its inputs: the constants its vertex shader reads (but the camera block's matrices) and instanced streams
-} MvecRec;
 
 bool mvec_enabled(void);  // Video > Anti-aliasing TAA, or SAVAGEWIND_MVEC=1
 bool mvec_for_framegen(void);  // frame generation takes them: SAVAGEWIND_FG_OBJECT_VECTORS=1 (default: the camera's)

@@ -8,6 +8,9 @@ volatile int g_movie_playing;
 static bool title, loading, map, pause, in_event, in_dialogue;
 bool framepace_menu_ui(void) { return pause; }
 bool framepace_map_ui(void) { return map; }
+bool framepace_quick_ui(void) { return false; }
+bool menu_is_open(void) { return false; }
+bool framepace_paused(void) { return pause; }
 bool framepace_title_ui(void) { return title; }
 bool framepace_loading_ui(void) { return loading; }
 bool framepace_loading_black(void) { return loading; }
@@ -31,9 +34,19 @@ static uint64_t presented;
 uint64_t renderer_present_count(void) { return presented; }
 uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
 void rt_log_capped(void) {}
-uint64_t framepace_shown_frame(void) { return 0; }
+static uint64_t shown;
+uint64_t framepace_shown_frame(void) { return shown; }
 float winsize_refresh_rate(void) { return 60; }
 WinSize winsize_effective(bool fullscreen) { (void)fullscreen; return (WinSize){1920, 1080}; }
+// A hold's worth of frames at one rate: the Dynamic mode's factor after it
+static double dynamic_after(float fps) {
+    for (int i = 0; i < DYN_RES_HOLD; i++) dynamic_res_tick(fps, 0, false);
+    return dynamic_factor();
+}
+static double size_now, size_other;  // (the sizes an upscaler has ready, as shares of the output's)
+static bool two_sizes(double ratio) {
+    return fabs(size_now * ratio - size_now) < .002 || fabs(size_now * ratio - size_other) < .002;
+}
 static void near(double actual, double expected) {
     assert(fabs(actual - expected) < 1e-6);
 }
@@ -313,6 +326,35 @@ int main(void) {
     output_scale(5120, 1440, true, &o);
     assert(o.shape > 1.5);
 
+    // The Dynamic mode with an upscaler that has only two sizes ready (FSR 4, #1798): it moves between those two
+    {
+        Settings before = g_settings;
+        dlss_on = true, shown = 1000;
+        g_settings.upscaler = UPSCALE_DLSS, g_settings.upscale_quality = UPQ_DYNAMIC, g_settings.fps_limit = 60;
+        g_settings.render_scale = RSCALE_100;
+        dynamic_res_reset();
+        near(dynamic_after(30), 1.3);
+        near(dynamic_after(40), 1.3);  // (it gained: kept)
+        near(dynamic_after(40), 1.5);
+        near(dynamic_after(46), 1.5);
+        size_now = 1 / 1.5, size_other = 1 / 1.3;
+        dynamic_res_size_ok = two_sizes;
+        near(dynamic_after(46), 1.5);  // (1.7 would be a third size)
+        near(dynamic_after(80), 1.3);
+        size_now = 1 / 1.3, size_other = 1 / 1.5;
+        near(dynamic_after(80), 1.3);  // (and so would 1.0)
+        near(dynamic_after(46), 1.5);
+        dynamic_res_size_ok = NULL;
+        dynamic_res_reset();
+        assert(!dynamic_res_loading);
+        loading = true;
+        dynamic_res_tick(60, 0, false);
+        loading = false;
+        assert(dynamic_res_loading);
+        dlss_on = false, shown = 0;
+        g_settings = before;
+    }
+
     puts("PASS: taller map viewport, 16:9 fallback, disabled fill, title, loading, movies, cutscenes 16:9, ultrawide, "
-         "dynamic floor and render scale with DLSS, scope at 16:9");
+         "dynamic floor and render scale with DLSS, scope at 16:9, dynamic with two sizes");
 }

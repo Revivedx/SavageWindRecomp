@@ -15,6 +15,7 @@ Settings g_settings = {.hud_edges = true, .hud_size = 100};
 int g_opt[OPT_COUNT];
 void kmutex_lock(KMutex *m) { assert(!pthread_mutex_lock(&m->pm)); }
 void kmutex_unlock(KMutex *m) { assert(!pthread_mutex_unlock(&m->pm)); }
+uint64_t framepace_game_frame(void) { return 0; }
 uint64_t renderer_present_count(void) { return 1; }
 uint32_t kernel_current_thread_handle(void) { return 1; }
 uint64_t plat_now_ns(void) { return 1; }
@@ -27,11 +28,14 @@ void guest_call(Cpu *c, uint64_t address) { (void)c; (void)address; assert(!"une
 void nvn_sync_in_list(uint64_t guest) { (void)guest; }
 NvnTexture *nvn_texture_host(uint64_t guest) { (void)guest; return NULL; }
 void rt_quick_replace_ui_draw(Cpu *c, void (*native)(Cpu *)) { native(c); }
+bool rt_korok_selected(Cpu *c) { (void)c; return false; }
+bool rt_korok_map_label(Cpu *c, uint64_t root, bool koroks) { (void)c; (void)root; (void)koroks; return false; }
 
 static bool pause_menu;
 bool framepace_menu_ui(void) { return pause_menu; }
 bool framepace_title_ui(void) { return false; }
-bool framepace_map_ui(void) { return false; }
+static bool map_up;
+bool framepace_map_ui(void) { return map_up; }
 static unsigned calls;
 static void native_draw(Cpu *c) { calls++; c->x[5] = 123; }
 
@@ -223,6 +227,26 @@ int main(void) {
     for (unsigned i = 0; i < sizeof zone_slots / sizeof zone_slots[0]; i++) {
         ST64(slots+8*zone_slots[i], screen); assert(!ui_layout_begin(&c)); ST64(slots+8*zone_slots[i], 0);
     }
+    // Over the map the menus' selection box keeps its place; on the pause pages it stays the renderer's, as the map's frame does.
+    {
+        uint64_t screen_name = base + 0xe800;
+        ST64(slots+8*0x44, screen); ST64(screen + 0xd0, screen_name);
+        strcpy((char *)(uintptr_t)screen_name, "BoxCursorTV");
+        pause_menu = true; assert(!ui_layout_begin(&c));
+        map_up = true; at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_draw);
+        assert(scope_at(at) == UI_LAYOUT_DIALOGUE);
+        strcpy((char *)(uintptr_t)screen_name, "AppHome_00"); assert(!ui_layout_begin(&c));
+        pause_menu = map_up = false; ST64(slots+8*0x44, 0); ST64(screen + 0xd0, 0);
+    }
+    // A shrine's trial and name share the top's anchor, but aren't HUD: what hides the HUD leaves the monk's words there.
+    {
+        uint64_t screen_name = base + 0xe800;
+        ST64(slots+8*0x24, screen); ST64(screen + 0xd0, screen_name);
+        strcpy((char *)(uintptr_t)screen_name, "MainDungeon_00");
+        at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_draw);
+        assert(scope_at(at) == hud_group_kind(UI_LAYOUT_NONE, 0, 1));
+        ST64(slots+8*0x24, 0); ST64(screen + 0xd0, 0);
+    }
     ST64(slots+8*0x4a, screen);
     at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_draw);
     assert(scope_at(at) == UI_LAYOUT_TALK);
@@ -277,6 +301,23 @@ int main(void) {
     assert(!rt_ui_layout_pane_draw(&status_cpu, native_pane));
     ui_layout_end(&c, commands); layout_kind = UI_LAYOUT_NONE; layout_screen = 0;
     ST64(slots+8*0x27, 0); ST64(slots+8*0x25, screen);
+    // The minimap's static in a sandstorm goes whole with the minimap, whatever its panes' size (#1839); the full map's
+    // stays in its layout, and with the HUD where the game puts it nothing is marked.
+    memcpy((void *)(uintptr_t)(status+0xb8), "N_Sunaarashi_00", sizeof "N_Sunaarashi_00");
+    layout_kind = UI_LAYOUT_HUD; layout_is_minimap = true;
+    at = cb->mem + cb->used; previous_calls = calls;
+    assert(rt_ui_layout_pane_draw(&status_cpu, native_pane) && calls == previous_calls+1);
+    r = rec_at(at); assert(r->op == CMD_UI_SCOPE && r->x[0] == hud_group_kind(UI_LAYOUT_HUD, 1, -1));
+    r = rec_at((uint64_t)(uintptr_t)r + r->size); assert(r->op == CMD_UI_SCOPE && r->x[0] == UI_LAYOUT_NONE);
+    layout_is_minimap = false; assert(!rt_ui_layout_pane_draw(&status_cpu, native_pane));
+    layout_is_minimap = true;
+    {
+        bool edges = g_settings.hud_edges, dynamic = g_settings.dynamic_hud; int hud = g_settings.hud_size;
+        g_settings.hud_edges = g_settings.dynamic_hud = false; g_settings.hud_size = 100;
+        assert(!rt_ui_layout_pane_draw(&status_cpu, native_pane));
+        g_settings.hud_edges = edges; g_settings.dynamic_hud = dynamic; g_settings.hud_size = hud;
+    }
+    layout_is_minimap = false; layout_kind = UI_LAYOUT_NONE;
     // Nested cached lists restore the executing owner, including bounded overflow.
     HudScope scope = {0};
     hud_scope_enter(&scope, UI_LAYOUT_HUD); hud_scope_enter(&scope, UI_LAYOUT_DIALOGUE);
@@ -423,6 +464,25 @@ int main(void) {
         float mini_view[12] = {1, 0, 0, 540, 0, 1, 0, 0, 0, 0, 1, -989};
         hud_mirror_view(mini_view, hud_mirror_dx(540 - 500));
         assert(mini_view[3] == 460);
+        // Link's arrow with the map's cursor on it is one marker, flipped; the north mark on the minimap's rim one too,
+        // turned the other way. On the full map the north mark is a pane like any other.
+        for (int i = 0; i < 3; i++) {
+            pause_menu = i != 1;
+            tree_pane(cursor, i ? "Pa_North_00" : "N_IconPlayer_00", 0, caption, sensor + 8);
+            previous_calls = calls; at = cb->mem + cb->used;
+            rt_ui_layout_draw(&c, native_tree_layout);
+            assert(calls == previous_calls + 8);
+            r = rec_at(at);
+            for (int k = 0; k < 5; k++) r = rec_at((uint64_t)(uintptr_t)r + r->size);  // (the scope, two icons and their ends)
+            assert(r->op == CMD_UI_SCOPE);
+            assert(r->x[0] == (i == 0 ? marker | HUD_FLIP : i == 1 ? mini_marker | HUD_TURN : marker));
+            assert(hud_anchor_float(r->x[1]) == (i == 2 ? 90 : 0));
+        }
+        pause_menu = false;
+        // The mark 60 left of the centre and 30 up, turned by a quarter: 60 right of it, turned by a quarter the other way
+        float north[12] = {0, -1, 0, 440, 1, 0, 0, 30, 0, 0, 1, -989};
+        hud_mirror_turn(north, 500);
+        assert(north[0] == 0 && north[1] == 1 && north[3] == 560 && north[4] == -1 && north[5] == 0 && north[7] == 30);
         g_settings.mirrored_world = false;
         at = cb->mem + cb->used; rt_ui_layout_draw(&c, native_tree_layout);
         assert(scope_at(at) == UI_LAYOUT_HUD);

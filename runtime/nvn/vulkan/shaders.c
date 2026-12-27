@@ -6,10 +6,12 @@
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include <zlib.h>
 
 #include "../../hash.h"
+#include "../../light_colour.h"
 #include "../../platform.h"
 #include "../shader_archive.h"
 #include "shaders.h"
@@ -279,8 +281,30 @@ const char *vk_cache_dir_id(const char *id) {
 
 // The translations and SPIR-V of other builds (other ids) and of the versions before the folders by id: removed, so
 // that updates do not pile them up (the whole game's precompiled shaders are ~0.4 GB). Runs on a thread of its own.
+// And the temporary files (<file>.<pid>.tmp) a run left when it ended in the middle of a save, 13 MB and more each: not
+// this one's, nor one written in the last 10 minutes (another copy of the game may be at it).
+static int tmp_files_remove(void) {
+    int removed = 0;
+    DIR *d = opendir(vk_cache_dir());
+    if (!d) return 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        size_t n = strlen(e->d_name), i = n > 4 && !strcmp(e->d_name + n - 4, ".tmp") ? n - 4 : 0, end = i;
+        while (i && e->d_name[i - 1] >= '0' && e->d_name[i - 1] <= '9') i--;
+        if (!i || i == end || e->d_name[i - 1] != '.' || atoi(e->d_name + i) == (int)getpid()) continue;
+        char path[800];
+        vk_cache_path(path, sizeof path, e->d_name);
+        struct stat st;
+        if (!stat(path, &st) && S_ISREG(st.st_mode) && difftime(time(NULL), st.st_mtime) > 600 && !remove(path)) removed++;
+    }
+    closedir(d);
+    return removed;
+}
+
 static void *cleanup_thread(void *arg) {
     (void)arg;
+    int tmp = tmp_files_remove();
+    if (tmp) LOG("[shader] removed %d unfinished cache files of earlier runs\n", tmp);
     const char *keep[2] = {xlate_dir_id(), vk_cache_dir_id(vk_spirv_id())};
     static const char *const sub[2] = {"xlate", "spirv"};
     int removed = 0;
@@ -510,7 +534,22 @@ static uint64_t xlate_id_as(const char *id, const uint8_t *code, size_t max_size
     if (maxwell_rt_comp_pass(code, max_size, stage)) h = hash64(h, "rtlb1", 5);
     if (maxwell_rt_refl_pass(code, max_size, stage)) h = hash64(hash64(h, maxwell_rt_refl == 3 ? "rtrD5" : maxwell_rt_refl == 2 ? "rtrF5" : "rtrf6", 5), maxwell_rt_refl_max, sizeof maxwell_rt_refl_max);
     if (maxwell_rt_radd_pass(code, max_size, stage)) h = hash64(hash64(h, "rtra3", 5), &maxwell_rt_radd, sizeof maxwell_rt_radd);
-    if (maxwell_rt_gi_pass(code, max_size, stage)) h = hash64(h, "rtgi1", 5);
+    if (maxwell_rt_gi_pass(code, max_size, stage)) h = hash64(h, maxwell_rt_ao ? "rtgiA" : "rtgi1", 5);
+    if (maxwell_rt_ll_pass(code, max_size, stage) == 1) {
+        h = hash64(hash64(h, maxwell_rt_ll_dbg ? "rtllD" : "rtll3", 5), maxwell_rt_ll_near, sizeof maxwell_rt_ll_near);
+        h = hash64(hash64(h, &maxwell_rt_ll_rays, sizeof maxwell_rt_ll_rays), maxwell_rt_ll_size, sizeof maxwell_rt_ll_size);
+        h = hash64(h, maxwell_rt_ll_own, sizeof maxwell_rt_ll_own);
+    }
+    if (maxwell_rt_ll_pass(code, max_size, stage) == 2) h = hash64(hash64(h, maxwell_rt_ll_dbg ? "rtllSD" : "rtllS1", 6), maxwell_rt_ll_spot_near, sizeof maxwell_rt_ll_spot_near);
+    if (maxwell_lc_kind(code, max_size, stage)) {  // (Light colours; the light pass's text has the lamps' table in it)
+#define X(green, blue, tg, tb) #green "," #blue "," #tg "," #tb ";"
+        static const char lamps[] = "" LIGHT_LAMP_COLOURS(X);
+#undef X
+        char t[8];
+        snprintf(t, sizeof t, "lc5.%d", maxwell_lc_kind(code, max_size, stage));
+        h = hash64(h, t, strlen(t));
+        if (maxwell_lc_kind(code, max_size, stage) == 1) h = hash64(h, lamps, sizeof lamps - 1);
+    }
     if (maxwell_rt_refl_full && (maxwell_rt_refl_pass(code, max_size, stage) || maxwell_rt_radd_pass(code, max_size, stage))) h = hash64(h, "rtfull", 6);
     if (maxwell_wet_lighting(code, max_size, stage)) h = hash64(h, "wet", 3);  // (Video > Wet grass fix: its own translation)
     if (maxwell_dref_grad_shader(code, max_size, stage)) h = hash64(h, "dgrad", 5);  // (AMD: the light shafts' samples)
@@ -681,12 +720,12 @@ int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
     if (n < 5 || spv[0] != 0x07230203) return 0;
     uint32_t bound = spv[3];
     int32_t *binding = malloc(bound * sizeof *binding), *set = malloc(bound * sizeof *set);
-    uint8_t *flags = calloc(bound, 1);    // 1 Block, 2 BufferBlock
+    uint8_t *flags = calloc(bound, 1);    // 1 Block, 2 BufferBlock, 4 storage image
     uint32_t *op = calloc(bound, sizeof *op), *ref = calloc(bound, sizeof *ref), *sc = calloc(bound, sizeof *sc);
     for (uint32_t i = 0; i < bound; i++) binding[i] = set[i] = -1;
     for (size_t i = 5; i < n;) {
         uint32_t wc = spv[i] >> 16, o = spv[i] & 0xFFFF;
-        if (!wc) break;
+        if (!wc || wc > n - i) break;
         const uint32_t *w = spv + i;
         if (o == OP_DECORATE && wc >= 3 && w[1] < bound) {
             if (w[2] == DEC_BINDING && wc >= 4) binding[w[1]] = (int32_t)w[3];
@@ -695,6 +734,8 @@ int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
             else if (w[2] == DEC_BUFFER_BLOCK) flags[w[1]] |= 2;
         } else if ((o == OP_TYPE_IMAGE || o == OP_TYPE_SAMPLER || o == OP_TYPE_SAMPLED_IMAGE || o == OP_TYPE_STRUCT) && wc >= 2 && w[1] < bound) {
             op[w[1]] = o;
+            // OpTypeImage Sampled = 2 is a storage image, including through descriptor arrays.
+            if (o == OP_TYPE_IMAGE && wc >= 9 && w[7] == 2) flags[w[1]] |= 4;
         } else if ((o == OP_TYPE_ARRAY || o == OP_TYPE_RUNTIME_ARRAY) && wc >= 3 && w[1] < bound) {
             op[w[1]] = o;
             ref[w[1]] = w[2];
@@ -717,7 +758,7 @@ int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
         VkDescriptorType dt;
         if (t >= bound) continue;
         if (op[t] == OP_TYPE_SAMPLED_IMAGE) dt = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        else if (op[t] == OP_TYPE_IMAGE) dt = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        else if (op[t] == OP_TYPE_IMAGE) dt = (flags[t] & 4) ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         else if (op[t] == OP_TYPE_SAMPLER) dt = VK_DESCRIPTOR_TYPE_SAMPLER;
         else if (op[t] == OP_TYPE_STRUCT && (sc[id] == SC_STORAGE_BUFFER || (flags[t] & 2))) dt = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         else if (op[t] == OP_TYPE_STRUCT && sc[id] == SC_UNIFORM) dt = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -1020,10 +1061,17 @@ static const char taa_instability[] =
 // the nearest surface among the pixel and its 4 diagonal neighbours (edges move with what is in front); the history
 // there (Catmull-Rom, 5 bilinear taps), clipped in YCoCg to the 3x3's mean +- 1.5 standard deviations (0.9 with
 // motion) and its extremes; the new sample a Lanczos 2 of the 3x3 at their jittered distances, deringed to the 3x3.
-// The history's .a counts the frames accumulated (/ 16): the blend is 1 / count down to 0.08 on a still pixel (0.3
-// in fast motion), more where the reactive mask (the vectors' .z: blended effects) is set (a plain blend: weighting
-// the samples by 1 / (1 + luma) darkened the scene, whose values are not display-range). No disocclusion or shading-change detection, no thin-feature locks: the
-// clipping alone drops stale history. The seven passes cost the GPU ~2.5 ms at 1440p (RTX 3060), this one ~0.5.
+// The history's .a counts the frames accumulated (up to 16, plus 17 x the still count below, itself up to 16): the
+// blend is 1 / count down to 0.08 on a still pixel (0.3 in fast motion), more where the reactive mask (the vectors'
+// .z: blended effects) is set (a plain blend: weighting the samples by 1 / (1 + luma) darkened the scene, whose
+// values are not display-range). No disocclusion or shading-change detection: the clipping alone drops stale history.
+// A line thinner than a pixel (the lights of a distant tower) is missing from the whole 3x3 in some of the 8 jitter
+// phases, and clipping there would erase it from the history: it would blink with the camera still. So last8_i keeps
+// the pixel's last luma of each phase (8 bits each; pc.st.z: this frame's phase), and where the picture repeats with
+// the jitter (no motion for 8 frames, then 4 with the luma their phase had) the history is hardly clipped. By phase, not
+// by frames back: at a frame left out the sequence slips, and 8 frames in a row matched nothing (#1890). A frame that
+// doesn't match takes back 3. What moves without a vector (grass, water) seldom repeats, and is clipped. The seven
+// passes cost the GPU ~2.5 ms at 1440p (RTX 3060), this one ~0.69.
 static const char taa_lite[] =
         "layout(set = 0, binding = 0) uniform sampler2D color_t;\n"
         "layout(set = 0, binding = 1) uniform sampler2D vec_t;\n"
@@ -1031,6 +1079,7 @@ static const char taa_lite[] =
         "layout(set = 0, binding = 3) uniform sampler2D hist_t;\n"
         "layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D hist_i;\n"
         "layout(set = 0, binding = 9, rgba16f) uniform writeonly image2D out_i;\n"
+        "layout(set = 0, binding = 10, rg32ui) uniform uimage2D last8_i;\n"
         "float lanczos2_sq(float x2) {\n"
         "  x2 = min(x2, 4.0);\n"
         "  float a = 0.4 * x2 - 1.0, b = 0.25 * x2 - 1.0;\n"
@@ -1083,24 +1132,36 @@ static const char taa_lite[] =
         "  mu /= n;\n"
         "  vec3 sigma = sqrt(max(m2 / n - mu * mu, vec3(0.0)));\n"
         "  up = uw > FP16_MIN ? clamp(up / uw, lo, hi) : ycocg(max(c4.rgb, vec3(0.0)));\n"
+        "  uvec2 l8 = imageLoad(last8_i, p).xy;\n"
+        "  int ph = int(pc.st.z), pw = ph >> 2, pb = (ph & 3) * 8;\n"
+        "  uint was = bitfieldExtract(l8[pw], pb, 8);\n"
+        "  float yn = max(ycocg(max(c4.rgb, vec3(0.0))).x, 0.0);\n"
+        "  uint yq = uint(sqrt(yn / (1.0 + yn)) * 255.0 + 0.5);\n"
+        "  vec4 l0 = unpackUnorm4x8(l8.x), l4 = unpackUnorm4x8(l8.y), a8 = min(l0, l4), b8 = max(l0, l4);\n"
+        "  float range = max(max(b8.x, b8.y), max(b8.z, b8.w)) - min(min(a8.x, a8.y), min(a8.z, a8.w));\n"
+        "  bool same = abs(float(yq) - float(was)) <= 1.1 + 25.5 * range;\n"
+        "  l8[pw] = bitfieldInsert(l8[pw], yq, pb, 8);\n"
+        "  imageStore(last8_i, p, uvec4(l8, 0u, 0u));\n"
         "  vec3 res = up;\n"
-        "  float cnt = 1.0;\n"
+        "  float cnt = 1.0, still = 0.0;\n"
         "  if (!fresh) {\n"
         "    vec4 h = history(ruv);\n"
         "    vec3 hc = ycocg(max(h.rgb, vec3(0.0)));\n"
-        "    float prevn = clamp(h.a, 0.0, 1.0) * 16.0, vel = v4k(mv), react = clamp(v.z, 0.0, 1.0);\n"
+        "    float n0 = floor(texelFetch(hist_t, clampp(ivec2(ruv * pc.size.xy)), 0).a + 0.5);\n"
+        "    float pstill = floor(n0 / 17.0), prevn = n0 - 17.0 * pstill, vel = v4k(mv), react = clamp(v.z, 0.0, 1.0);\n"
+        "    still = vel >= 0.25 ? 0.0 : same || pstill < 8.0 ? min(pstill + 1.0, same ? 16.0 : 8.0) : max(pstill - 3.0, 8.0);\n"
         "    float g = mix(1.5, 0.9, clamp(vel / 8.0, 0.0, 1.0));\n"
         "    vec3 bmin = max(mu - g * sigma, lo), bmax = min(mu + g * sigma, hi);\n"
         "    vec3 ctr = 0.5 * (bmin + bmax), ext = 0.5 * (bmax - bmin) + 1e-5, dl = hc - ctr, u3 = abs(dl / ext);\n"
         "    float mx = max(u3.x, max(u3.y, u3.z));\n"
-        "    if (mx > 1.0) hc = ctr + dl / mx;\n"
+        "    if (mx > 1.0) hc = mix(ctr + dl / mx, hc, clamp(0.25 * still - 2.0, 0.0, 1.0) * 0.95 * (1.0 - react));\n"
         "    float alpha = max(1.0 / (prevn + 1.0), mix(0.08, 0.3, clamp(vel / 16.0, 0.0, 1.0)));\n"
         "    alpha = max(alpha, 0.5 * react);\n"
         "    res = mix(hc, up, alpha);\n"
         "    cnt = min(prevn + 1.0, 16.0);\n"
         "  }\n"
         "  vec3 o = max(rgb(res), vec3(0.0));\n"
-        "  imageStore(hist_i, p, vec4(o, cnt / 16.0));\n"
+        "  imageStore(hist_i, p, vec4(o, cnt + 17.0 * still));\n"
         "  imageStore(out_i, p, vec4(o, c4.a));\n"
         "}\n";
 static const char taa_resolve[] =
@@ -1217,6 +1278,8 @@ static const char taa_resolve[] =
         "  imageStore(out_i, p, vec4(col, c4.a));\n"
         "}\n";
 
+#include "nvn/vulkan/screen_filter.h"
+
 static const char *builtin_src(const char *name, int *stage) {
     if (!strcmp(name, "present.vert")) {
         *stage = STAGE_VERTEX;
@@ -1259,6 +1322,11 @@ static const char *builtin_src(const char *name, int *stage) {
                "  vec3 m = max(vec3(dot(pc.r0.xyz, l), dot(pc.r1.xyz, l), dot(pc.r2.xyz, l)), vec3(0.0));\n"
                "  o = vec4(lin ? m : enc(min(m, vec3(1.0))), 1.0);\n"
                "}\n";
+    }
+    // Video > Colour > Screen filter (exec.c screen_filter)
+    if (!strcmp(name, "screen_filter.frag") || !strcmp(name, "screen_cells.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return name[7] == 'c' ? k_screen_cells : k_screen_filter;
     }
     // ---- post passes before the present (Video tab "Anti-aliasing" / "Upscaler"): exec.c vk_present_draw.
     // Each draws a fullscreen triangle into an image the size of its output; push constants: two vec4.
@@ -1721,26 +1789,150 @@ static const char *builtin_src(const char *name, int *stage) {
         return "#version 450\n" GRADE_BODY;
 #undef GRADE_BODY
     }
+    // 3D-scene spatial debanding (Video > Advanced > Debanding; exec.c scene_post): smooths quantized sky/fog bands in
+    // sRGB space where neighbor differences stay under pc.p.w, plus a subtle triangular-PDF dither, preserving HDR and alpha.
+    // Accessibility > Outlines (exec.c outline_pass): s the scene depth's stencil, where two bits say what is there (1 an
+    // enemy, 2 an item). A pixel with neither and one of them within the line's width takes its colour.
+    if (!strcmp(name, "outline.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(set = 0, binding = 1) uniform usampler2D s;\n"
+               "layout(push_constant) uniform P { vec4 size; vec4 q; vec4 col[2]; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "uint kind(vec2 px) {\n"
+               "  vec2 uv = px / pc.size.xy;\n"
+               "  if (pc.q.z > 0.5) uv.x = 1.0 - uv.x;\n"
+               "  ivec2 n = ivec2(pc.size.zw), p = clamp(ivec2(floor(uv * pc.size.zw)), ivec2(0), n - 1);\n"
+               "  return (texelFetch(s, p, 0).r >> uint(pc.q.y)) & 3u;\n"
+               "}\n"
+               "void main() {\n"
+               "  o = texture(t, gl_FragCoord.xy / pc.size.xy);\n"
+               "  if (kind(gl_FragCoord.xy) != 0u) return;\n"
+               "  vec2 cov = vec2(0.0);\n"
+               "  for (int i = 0; i < 16; i++) {\n"
+               "    float a = 6.2831853 * float(i) / 16.0;\n"
+               "    vec2 d = vec2(cos(a), sin(a));\n"
+               "    for (int r = 0; r < 3; r++) {  // (the outermost ring, half a pixel further, softens the edge)\n"
+               "      uint k = kind(gl_FragCoord.xy + d * (r == 0 ? 0.5 * pc.q.x : pc.q.x + (r == 1 ? -0.5 : 0.5)));\n"
+               "      if (k == 1u || k == 2u) cov[k - 1u] = max(cov[k - 1u], r == 2 ? 0.5 : 1.0);\n"
+               "    }\n"
+               "  }\n"
+               "  cov *= vec2(pc.col[0].a, pc.col[1].a);\n"
+               "  int w = cov.x >= cov.y ? 0 : 1;\n"
+               "  o.rgb = mix(o.rgb, pc.col[w].rgb, 0.95 * cov[w]);\n"
+               "}\n";
+    }
+    // 3D-scene film grain (Video > Advanced > Film grain; exec.c scene_post): animated luminance-weighted grain without touching the HUD.
+    if (!strcmp(name, "film_grain.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 p; vec4 q; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "float hash12(vec2 p) {\n"
+               "  vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n"
+               "  p3 += dot(p3, p3.yzx + 33.33);\n"
+               "  return fract((p3.x + p3.y) * p3.z);\n"
+               "}\n"
+               "vec3 enc(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }\n"
+               "vec3 dec(vec3 c) { return mix(c / 12.92, pow(max((c + 0.055) / 1.055, 0.0), vec3(2.4)), step(0.04045, c)); }\n"
+               "void main() {\n"
+               "  vec4 s = texelFetch(t, ivec2(gl_FragCoord.xy), 0);\n"
+               "  float n1 = hash12(gl_FragCoord.xy + vec2(pc.p.x * 13.0, pc.p.x * 29.0));\n"
+               "  float n2 = hash12(gl_FragCoord.xy + vec2(pc.p.x * 41.0, pc.p.x * 7.0));\n"
+               "  float grain = (n1 - n2) * pc.p.y;\n"
+               "  float y = dot(clamp(s.rgb, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));\n"
+               "  float w = 1.0 - smoothstep(0.35, 1.0, y) * 0.75;\n"
+               "  o = vec4(dec(max(enc(s.rgb) + grain * w, 0.0)), s.a);\n"  // (the scene is linear light)
+               "}\n";
+    }
+    // 3D-scene radial vignette (Video > Advanced > Vignette; exec.c scene_post): subtle corner darkening without touching the HUD.
+    if (!strcmp(name, "vignette.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 p; vec4 q; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  vec4 s = texelFetch(t, ivec2(gl_FragCoord.xy), 0);\n"
+               "  vec2 c = (gl_FragCoord.xy * pc.p.xy) * 2.0 - 1.0;\n"
+               "  float r = length(c * vec2(1.0, 0.92));\n"
+               "  float v = 1.0 - smoothstep(0.55, 1.35, r) * pc.p.z;\n"
+               "  o = vec4(s.rgb * v, s.a);\n"
+               "}\n";
+    }
+    if (!strcmp(name, "deband.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 p; vec4 q; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "float hash12(vec2 p) {\n"
+               "  vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n"
+               "  p3 += dot(p3, p3.yzx + 33.33);\n"
+               "  return fract((p3.x + p3.y) * p3.z);\n"
+               "}\n"
+               "vec3 enc(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }\n"
+               "vec3 dec(vec3 c) { return mix(c / 12.92, pow(max((c + 0.055) / 1.055, 0.0), vec3(2.4)), step(0.04045, c)); }\n"
+               "void main() {\n"
+               "  vec4 s = texelFetch(t, ivec2(gl_FragCoord.xy), 0);\n"
+               "  vec2 px = pc.p.xy, uv = gl_FragCoord.xy * px, lo = 0.5 * px, hi = 1.0 - 0.5 * px;\n"
+               "  float h = hash12(gl_FragCoord.xy + vec2(pc.p.z * 17.0, pc.p.z * 31.0));\n"
+               "  float ang = h * 6.2831853, rad = 4.0 + 12.0 * fract(h * 13.7);\n"
+               "  mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));\n"
+               "  vec2 d1 = rot * vec2(rad, 0.0) * px, d2 = rot * vec2(0.0, rad) * px;\n"
+               "  vec3 a = enc(clamp(texture(t, clamp(uv + d1, lo, hi)).rgb, 0.0, 1.0));\n"
+               "  vec3 b = enc(clamp(texture(t, clamp(uv - d1, lo, hi)).rgb, 0.0, 1.0));\n"
+               "  vec3 c = enc(clamp(texture(t, clamp(uv + d2, lo, hi)).rgb, 0.0, 1.0));\n"
+               "  vec3 d = enc(clamp(texture(t, clamp(uv - d2, lo, hi)).rgb, 0.0, 1.0));\n"
+               "  vec3 avg = 0.25 * (a + b + c + d);\n"
+               "  vec3 hdr = max(s.rgb - vec3(1.0), vec3(0.0));\n"
+               "  vec3 cur = enc(clamp(s.rgb, 0.0, 1.0));\n"
+               "  vec3 maxdiff = max(max(abs(cur - a), abs(cur - b)), max(abs(cur - c), abs(cur - d)));\n"
+               "  float thr = pc.p.w;\n"
+               "  vec3 w = step(maxdiff, vec3(thr)) * (1.0 - smoothstep(0.0, thr, abs(cur - avg)));\n"
+               "  vec3 out_srgb = mix(cur, avg, w);\n"
+               "  float n1 = hash12(gl_FragCoord.xy + vec2(pc.p.z * 7.0, 13.0));\n"
+               "  float n2 = hash12(gl_FragCoord.xy + vec2(23.0, pc.p.z * 11.0));\n"
+               "  out_srgb = clamp(out_srgb + vec3((n1 - n2) * (1.0 / 255.0)), 0.0, 1.0);\n"
+               "  o = vec4(dec(out_srgb) + hdr, s.a);\n"
+               "}\n";
+    }
     // Frame generation's camera motion vectors (exec.c vk_fg_generate): the 3D scene's depth at each pixel back to
     // NDC, through m (the previous frame's view-projection x this one's inverse) to where that point was, as a uv
     // offset (previous - this). b = depth size, the rows' direction in NDC (+1: row 0 at the bottom), 1 when the depth
     // is OpenGL's -1..1 (NVN's default depth mode). Link's box (uv min, max) and depth range: his own motion there (lk.zw).
+    // Each pixel's motion on screen (exec.c cam_motion). cx, cy, cw: this frame's NDC to the previous frame's clip space;
+    // iw: to 1 / the point's w; box: to Link's box, -1..1 on each of its axes, times that w; link.xyz: what his step adds
+    // to the previous clip x, y, w; link.w: the image rows' direction, times 1 (depth 0..1), 2 (OpenGL's) or 3 (debug).
     if (!strcmp(name, "fg_mv.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
                "layout(set = 0, binding = 0) uniform sampler2D d;\n"
-               "layout(push_constant) uniform P { mat4 m; vec4 b; vec4 box; vec4 lk; } pc;\n"
+               "layout(push_constant) uniform P { vec4 cx, cy, cw, iw, box[3], link; } pc;\n"
                "layout(location = 0) out vec2 o;\n"
                "void main() {\n"
-               "  vec2 uv = gl_FragCoord.xy / pc.b.xy;\n"
+               "  float ys = sign(pc.link.w), mode = abs(pc.link.w);\n"
+               "  vec2 uv = gl_FragCoord.xy / vec2(textureSize(d, 0));\n"
                "  float z = texelFetch(d, ivec2(gl_FragCoord.xy), 0).r;\n"
-               "  vec4 c = pc.m * vec4(uv.x * 2.0 - 1.0, (uv.y * 2.0 - 1.0) * pc.b.z, pc.b.w > 0.5 ? z * 2.0 - 1.0 : z, 1.0);\n"
-               "  vec2 p = c.xy / max(abs(c.w), 1e-6) * sign(c.w);\n"
-               "  o = vec2(p.x, p.y * pc.b.z) * 0.5 + 0.5 - uv;\n"
-               "  bool inbox = all(greaterThanEqual(uv, pc.box.xy)) && all(lessThanEqual(uv, pc.box.zw));\n"
-               "  if (inbox && z >= pc.lk.x && z <= pc.lk.y) o = pc.lk.zw;\n"
-               "  if (pc.b.w > 1.5) o = vec2(inbox ? 1.0 : 0.0, inbox && z >= pc.lk.x && z <= pc.lk.y ? 1.0 : 0.0);  // (debug)\n"
+               "  vec4 n = vec4(uv.x * 2.0 - 1.0, (uv.y * 2.0 - 1.0) * ys, mode > 1.5 ? z * 2.0 - 1.0 : z, 1.0);\n"
+               "  float w = dot(pc.iw, n);\n"
+               "  vec3 c = vec3(dot(pc.cx, n), dot(pc.cy, n), dot(pc.cw, n));\n"
+               "  vec3 at = vec3(dot(pc.box[0], n), dot(pc.box[1], n), dot(pc.box[2], n));\n"
+               "  bool him = all(lessThanEqual(abs(at), vec3(w)));\n"
+               "  if (him) c += pc.link.xyz * w;\n"
+               "  vec2 p = c.xy / max(abs(c.z), 1e-6) * sign(c.z);\n"
+               "  o = vec2(p.x, p.y * ys) * 0.5 + 0.5 - uv;\n"
+               "  if (mode > 2.5) o = vec2(him ? 1.0 : 0.0);  // (debug)\n"
                "}\n";
+    }
+    if (!strcmp(name, "fg_hudless.frag")) {  // (exec.c fg_copy_hudless: into an sRGB image, encoded as a draw's output)
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() { o = texelFetch(t, ivec2(gl_FragCoord.xy), 0); }\n";
     }
     if (!strcmp(name, "gtao.frag")) {
         *stage = STAGE_FRAGMENT;
@@ -1827,6 +2019,182 @@ static const char *builtin_src(const char *name, int *stage) {
                "  float luma = dot(max(col.rgb, 0.0), vec3(0.2126, 0.7152, 0.0722));\n"
                "  float k = clamp(pc.params.x / (1.0 + luma * 0.8), 0.0, 1.0);\n"
                "  o = vec4(col.rgb * mix(1.0, ao, k), col.a);\n"
+               "}\n";
+    }
+    if (!strcmp(name, "gtao_half.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D depth_tex;\n"
+               "layout(push_constant) uniform P { mat4 inv_proj; vec4 dims; vec4 params; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "vec3 vpos_px(ivec2 px, float z) {\n"
+               "  vec2 cuv = (vec2(px) + 0.5) / pc.dims.xy;\n"
+               "  float nz = pc.dims.w > 0.5 ? z * 2.0 - 1.0 : z;\n"
+               "  vec4 c = pc.inv_proj * vec4(cuv.x * 2.0 - 1.0, (cuv.y * 2.0 - 1.0) * pc.dims.z, nz, 1.0);\n"
+               "  float cw = c.w;\n"
+               "  return c.xyz / (cw >= 0.0 ? max(cw, 1e-6) : min(cw, -1e-6));\n"
+               "}\n"
+               "vec3 vpos(vec2 uv) {\n"
+               "  ivec2 px = clamp(ivec2(uv * pc.dims.xy), ivec2(0), ivec2(pc.dims.xy) - 1);\n"
+               "  return vpos_px(px, texelFetch(depth_tex, px, 0).r);\n"
+               "}\n"
+               "void main() {\n"
+               "  ivec2 full_lim = ivec2(pc.dims.xy) - 1;\n"
+               "  ivec2 pxi = min(ivec2(gl_FragCoord.xy) * 2, full_lim);\n"
+               "  vec2 px = 1.0 / pc.dims.xy;\n"
+               "  vec2 uv = (vec2(pxi) + 0.5) * px;\n"
+               "  float dc = texelFetch(depth_tex, pxi, 0).r;\n"
+               "  if (dc >= 0.9999) { o = vec4(1.0); return; }\n"
+               "  vec3 P = vpos_px(pxi, dc);\n"
+               "  float dist = abs(P.z);\n"
+               "  if (dist > pc.params.y * 0.9 || dist > 140.0) { o = vec4(1.0); return; }\n"
+               "  vec3 Pr = vpos(uv + vec2(px.x, 0.0)), Pl = vpos(uv - vec2(px.x, 0.0));\n"
+               "  vec3 Pd = vpos(uv + vec2(0.0, px.y)), Pu = vpos(uv - vec2(0.0, px.y));\n"
+               "  vec3 dPdx = abs(Pr.z - P.z) < abs(P.z - Pl.z) ? (Pr - P) : (P - Pl);\n"
+               "  vec3 dPdy = abs(Pd.z - P.z) < abs(P.z - Pu.z) ? (Pd - P) : (P - Pu);\n"
+               "  vec3 N = normalize(cross(dPdx, dPdy));\n"
+               "  if (dot(N, -P) < 0.0) N = -N;\n"
+               "  float tan_half = max(abs(pc.inv_proj[1][1]), 0.1);\n"
+               "  float R = pc.params.z;\n"
+               "  float inv_max_r = 1.0 / (R * 2.2);\n"
+               "  float uv_r = clamp(0.5 * R / max(dist * tan_half, 0.05), 3.0 * px.y, 48.0 * px.y);\n"
+               "  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n"
+               "  float ign_off = ign * 0.35;\n"
+               "  float step_scale = uv_r * (1.0 / 3.35);\n"
+               "  float aspect = pc.dims.y * px.x;\n"
+               "  float occ = 0.0;\n"
+               "  for (int d = 0; d < 4; d++) {\n"
+               "    float a = (float(d) + ign) * 0.78539816;\n"
+               "    vec2 dir = vec2(cos(a) * aspect, sin(a)) * step_scale;\n"
+               "    float hpos = 0.0, hneg = 0.0;\n"
+               "    for (int s = 1; s <= 3; s++) {\n"
+               "      vec2 off = dir * (float(s) + ign_off);\n"
+               "      vec3 vp = vpos(uv + off) - P;\n"
+               "      float lp = dot(vp, vp);\n"
+               "      float inv_lp = inversesqrt(max(lp, 1e-6));\n"
+               "      float wp = clamp(1.0 - (lp * inv_lp) * inv_max_r, 0.0, 1.0);\n"
+               "      hpos = max(hpos, clamp(dot(vp, N) * inv_lp - 0.05, 0.0, 1.0) * wp);\n"
+               "      vec3 vn = vpos(uv - off) - P;\n"
+               "      float ln = dot(vn, vn);\n"
+               "      float inv_ln = inversesqrt(max(ln, 1e-6));\n"
+               "      float wn = clamp(1.0 - (ln * inv_ln) * inv_max_r, 0.0, 1.0);\n"
+               "      hneg = max(hneg, clamp(dot(vn, N) * inv_ln - 0.05, 0.0, 1.0) * wn);\n"
+               "    }\n"
+               "    occ += 0.5 * (hpos + hneg);\n"
+               "  }\n"
+               "  float ao = clamp(1.0 - (occ * 0.25) * pc.params.w, 0.25, 1.0);\n"
+               "  ao = mix(ao, 1.0, smoothstep(60.0, 140.0, dist));\n"
+               "  o = vec4(ao, ao, ao, 1.0);\n"
+               "}\n";
+    }
+    if (!strcmp(name, "gtao_apply_half.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D scene_tex;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D ao_tex;\n"
+               "layout(set = 0, binding = 2) uniform sampler2D depth_tex;\n"
+               "layout(push_constant) uniform P { vec4 dims; vec4 params; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+               "  vec4 col = texelFetch(scene_tex, p, 0);\n"
+               "  float zc = texelFetch(depth_tex, p, 0).r;\n"
+               "  if (zc >= 0.9999) { o = col; return; }\n"
+               "  ivec2 full_lim = ivec2(pc.dims.xy) - 1;\n"
+               "  ivec2 ao_lim = ivec2(pc.dims.zw) - 1;\n"
+               "  ivec2 hp = p >> 1;\n"
+               "  vec2 f = vec2(p & 1) * 0.5;\n"  // (where the pixel lies from that sample: without it 2x2 blocks show)
+               "  float sum = 0.0, wsum = 0.0;\n"
+               "  float inv_d = 1.0 / max(1.0 - zc, 1e-4);\n"
+               "  const float LOG2E = 1.44269504;\n"
+               "  float k_d = -pc.params.y * LOG2E;\n"
+               "  float k_s = -0.35 * LOG2E;\n"
+               "  for (int y = -1; y <= 1; y++) {\n"
+               "    for (int x = -1; x <= 1; x++) {\n"
+               "      ivec2 sp = clamp(hp + ivec2(x, y), ivec2(0), ao_lim);\n"
+               "      ivec2 sp_full = min(sp * 2, full_lim);\n"
+               "      float zs = texelFetch(depth_tex, sp_full, 0).r;\n"
+               "      float dz = (zc - zs) * inv_d;\n"
+               "      float w = exp2(dz * dz * k_d + dot(vec2(x, y) - f, vec2(x, y) - f) * k_s);\n"
+               "      sum += texelFetch(ao_tex, sp, 0).r * w;\n"
+               "      wsum += w;\n"
+               "    }\n"
+               "  }\n"
+               "  float ao = wsum > 1e-5 ? sum / wsum : 1.0;\n"
+               "  float luma = dot(max(col.rgb, 0.0), vec3(0.2126, 0.7152, 0.0722));\n"
+               "  float k = clamp(pc.params.x / (1.0 + luma * 0.8), 0.0, 1.0);\n"
+               "  o = vec4(col.rgb * mix(1.0, ao, k), col.a);\n"
+               "}\n";
+    }
+    if (!strcmp(name, "volfog.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D scene_tex;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D depth_tex;\n"
+               "layout(push_constant) uniform P { mat4 inv_vp; vec4 cam; vec4 dims; vec4 sun; vec4 air; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "float hden(float y, float base_y) { return exp(-max(y - base_y, 0.0) * 0.015); }\n"
+               "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
+               "void main() {\n"
+               "  int flags = int(pc.dims.w + 0.5);\n"
+               "  bool dm1 = (flags & 1) != 0;\n"
+               "  bool tm_on = (flags & 2) != 0;\n"
+               "  float ysign = (flags & 4) != 0 ? -1.0 : 1.0;\n"
+               "  bool sun_ok = (flags & 8) != 0;\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+               "  vec4 col = texelFetch(scene_tex, p, 0);\n"
+               "  float z = texelFetch(depth_tex, p, 0).r;\n"
+               "  vec2 uv = (vec2(p) + 0.5) / vec2(textureSize(scene_tex, 0));\n"
+               "  float z_pos = min(z, 0.9999);\n"
+               "  float nz = dm1 ? z_pos * 2.0 - 1.0 : z_pos;\n"
+               "  vec4 w4 = pc.inv_vp * vec4(uv.x * 2.0 - 1.0, (uv.y * 2.0 - 1.0) * ysign, nz, 1.0);\n"
+               "  vec3 W = w4.xyz / (sign(w4.w == 0.0 ? 1.0 : w4.w) * max(abs(w4.w), 1e-6));\n"
+               "  vec3 ray = W - pc.cam.xyz;\n"
+               "  float dist = length(ray);\n"
+               "  if (dist < 1.0) { o = col; return; }\n"
+               "  float sky_w = smoothstep(0.99985, 0.99999, z);\n"
+               "  vec3 dir = ray / dist;\n"
+               "  float start_d = 12.0;\n"
+               "  float end_d = mix(min(dist, 900.0), 900.0, sky_w);\n"
+               "  float eff = max(end_d - start_d, 0.0);\n"
+               "  if (eff <= 0.0) { o = col; return; }\n"
+               "  float base_y = pc.cam.y - 40.0;\n"
+               "  float y0 = pc.cam.y + dir.y * start_d;\n"
+               "  float ym = pc.cam.y + dir.y * (0.5 * (start_d + end_d));\n"
+               "  float y1 = pc.cam.y + dir.y * end_d;\n"
+               "  float avg_den = (hden(y0, base_y) + 4.0 * hden(ym, base_y) + hden(y1, base_y)) / 6.0;\n"
+               "  float optical = eff * avg_den * 0.0011;\n"
+               "  float fog_amt = clamp(1.0 - exp(-optical), 0.0, 0.42);\n"
+               "  fog_amt *= 1.0 - sky_w * smoothstep(0.02, 0.22, dir.y);\n"
+               // the light the air sends on: the sky's (air), and more of the sun's or the moon's near its place (a
+               // Henyey-Greenstein lobe), both the game's own (exec.c fog_light); then the game's tone curve, 1 - e^-x
+               "  float cos_t = clamp(dot(dir, pc.sun.xyz), -1.0, 1.0);\n"
+               "  float g = 0.72;\n"
+               "  float hg = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cos_t, 0.05), 1.5);\n"
+               "  vec3 sun_col = vec3(pc.cam.w, pc.sun.w, pc.air.w);\n"
+               "  vec3 light = pc.air.rgb + sun_col * hg;\n"
+               "  vec3 fog_col = tm_on ? 1.0 - exp(-light) : light;\n"  // (Tone mapper off: as it is)
+               "  fog_col *= pc.dims.x;\n"  // (HDR: the scene's white against the HUD's)
+               "  vec3 out_rgb = mix(col.rgb, fog_col, fog_amt);\n"
+               // screen-space radial light shafts (12 jittered depth taps toward the projected sun when in front of the camera)
+               "  if (sun_ok && cos_t > 0.05) {\n"
+               "    vec2 sun_uv = pc.dims.yz;\n"
+               "    vec2 delta = (sun_uv - uv) * (0.85 / 12.0);\n"
+               "    float jit = ign(gl_FragCoord.xy);\n"
+               "    float shaft = 0.0, weight = 1.0;\n"
+               "    for (int i = 0; i < 12; i++) {\n"
+               "      vec2 suv = uv + delta * (float(i) + jit);\n"
+               "      if (any(lessThan(suv, vec2(0.0))) || any(greaterThan(suv, vec2(1.0)))) break;\n"
+               "      float sd = textureLod(depth_tex, suv, 0.0).r;\n"
+               "      shaft += smoothstep(0.99999, 1.0, sd) * weight;\n"  // (the sky alone: hills a few hundred metres off block it too)
+               "      weight *= 0.90;\n"
+               "    }\n"
+               "    shaft *= (1.0 / 6.0) * smoothstep(0.05, 0.65, cos_t);\n"
+               "    float edge = 1.0 - smoothstep(0.65, 1.45, length(sun_uv - vec2(0.5)));\n"
+               "    vec3 ray_rgb = (tm_on ? 1.0 - exp(-sun_col * 1.15) : sun_col * 1.15) * pc.dims.x;\n"
+               "    out_rgb += ray_rgb * (shaft * edge * 0.55 * (1.0 - sky_w));\n"  // (not over the sky itself: it turned white)
+               "  }\n"
+               "  o = vec4(out_rgb, col.a);\n"
                "}\n";
     }
     if (!strcmp(name, "clear.vert")) {

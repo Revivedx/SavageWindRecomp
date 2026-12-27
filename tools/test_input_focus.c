@@ -15,13 +15,15 @@ uint64_t quick_drop_action_filter_buttons(uint64_t b) { return b; }
 int bind_pad_family(int type, int vendor, int product, const char *name, bool first) { (void)type, (void)vendor, (void)product, (void)name, (void)first; return 0; }
 
 GameSites g_site;
-const char *g_game_version;  // (no game: bow_drawn is false)
+const char *g_game_version;  // (no game: the bow is idle)
 uint64_t g_heap_max;
 void sheikah_cursor_use(SDL_Window *w) { (void)w; }
 int game_opt_get(int id) { (void)id; return 0; }  // (the game's defaults: no jump swap)
+bool game_opt_live(int id) { (void)id; return false; }
 Settings g_settings;
 int16_t g_bind_key[BIND_KEY_COUNT], g_bind_pad[BIND_KEY_COUNT];
 int16_t g_bind_key2[BIND_KEY_COUNT], g_bind_pad2[BIND_KEY_COUNT];  // (second bindings: none, as bindings.c act_init)
+int bind_host(int dev, int slot, bool alt) { (void)dev; (void)slot; (void)alt; abort(); }
 __attribute__((constructor)) static void no_second_bindings(void) {
     for (int i = 0; i < BIND_KEY_COUNT; i++) g_bind_pad2[i] = -1;
 }
@@ -46,7 +48,7 @@ bool motion_pad_sensor_only(SDL_Gamepad *p) { (void)p; return false; }
 SDL_JoystickID motion_sensor_pad(void) { return pad ? SDL_GetGamepadID(pad) : 0; }  // (the controller in use's)
 void motion_sensor_event(const SDL_Event *e) { (void)e; sensor_events++; }
 void motion_device_sensor_event(const SDL_Event *e) { (void)e; }
-void vibration_update(SDL_Gamepad *p, bool focused) { (void)p; vibrating = focused; }
+void vibration_update(SDL_Gamepad *p, bool focused, int tension) { (void)p; (void)tension; vibrating = focused; }
 void vibration_pad_closed(SDL_Gamepad *p) { (void)p; }
 uint64_t renderer_present_count(void) { return 0; }
 static uint64_t test_now_ns;
@@ -66,6 +68,9 @@ void bind_reset(int dev) { (void)dev; unexpected_helper(); }
 uint64_t act_scan_keys(uint64_t b, int (*held)(int)) { (void)b; (void)held; return 0; }
 uint64_t act_scan_pad(uint64_t b, uint32_t host) { (void)b; (void)host; return 0; }
 uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int), uint32_t host) { (void)held; (void)host; return raw; }
+uint64_t act_game_buttons(uint64_t raw, int (*held)(int), uint32_t host) { (void)held; (void)host; return raw; }
+uint64_t act_scope_buttons(uint64_t raw, int (*held)(int), uint32_t host) { (void)held; (void)host; return raw; }
+bool act_window_confirm(bool talk, int (*held)(int), uint32_t host) { (void)talk; (void)held; (void)host; return false; }
 void act_publish(uint64_t keys, uint64_t pads) { (void)keys; (void)pads; }
 uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) {
     (void)live; (void)crouch_mode; (void)scope_mode; return buttons;
@@ -106,6 +111,7 @@ bool framepace_menu_ui(void) { return game_menu; }
 bool framepace_quick_ui(void) { return quick_menu; }
 bool framepace_map_ui(void) { return game_map; }
 bool framepace_in_event(void) { return false; }
+bool ui_scope_up(void) { return false; }
 bool framepace_dialogue_ui(void) { return false; }
 bool game_options_hold_a(void) { return false; }  // (runtime/ui/game_options.mm: the Achievements page)
 
@@ -219,7 +225,29 @@ static void menu_stick_rebound(void) {
     pad_rx = pad_ry = 0;
 }
 
+// A window's second confirm button (fill_state): only a press made in the window counts, and a held one never twice (#1874)
+static void window_confirm_answers_once(void) {
+    const uint64_t a = 1ull << BTN_A;
+    // Interact talks to someone and is still down as the talk comes up: no answer until it is pressed again
+    assert(!(window_confirm(0, WINDOW_NONE, true) & a));
+    assert(!(window_confirm(0, WINDOW_TALK, true) & a) && !(window_confirm(0, WINDOW_TALK, true) & a));
+    assert(!(window_confirm(0, WINDOW_TALK, false) & a));
+    assert(window_confirm(0, WINDOW_TALK, true) & a);
+    // the press that answered a question stays one press through the item's window that comes after, whichever reads it
+    assert(window_confirm(a, WINDOW_ITEM, false) & a);
+    assert(window_confirm(0, WINDOW_TALK, true) & a);
+    assert(!(window_confirm(0, WINDOW_TALK, false) & a));
+    // back in play the button is no A
+    assert(window_confirm(0, WINDOW_TALK, true) & a);
+    assert(!(window_confirm(0, WINDOW_NONE, true) & a));
+    // the window's own button, down from before, is left as the game had it
+    assert(window_confirm(a, WINDOW_NONE, true) & a);
+    assert(window_confirm(a, WINDOW_TALK, true) & a);
+    window_confirm(0, WINDOW_NONE, false);
+}
+
 int main(void) {
+    window_confirm_answers_once();
     // Force SDL to deliver background events: the runtime must enforce its own focus policy.
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     assert(SDL_Init(SDL_INIT_GAMEPAD));
@@ -262,6 +290,29 @@ int main(void) {
     sample(0, false);
     controls(joy, false);
     controls(joy, true);
+    sample(held, true);
+
+    // Controls > Swap A and B in game menus: the right button is B there. It was down when the menu opened, so it says
+    // nothing until it is let go, and the same when the menu closes under it.
+    const uint64_t triggers = held & ~(1ull << BTN_A);
+    g_settings.game_menu_swap_ab = true;
+    sample(held, true);
+    game_menu = true;
+    for (int i = 0; i < 3; i++) sample(triggers, true);
+    controls(joy, false);
+    sample(0, false);
+    controls(joy, true);
+    sample(triggers | 1ull << BTN_B, true);
+    game_menu = false;
+    for (int i = 0; i < 3; i++) sample(triggers, true);
+    controls(joy, false);
+    sample(0, false);
+    controls(joy, true);
+    sample(held, true);
+    g_settings.game_menu_swap_ab = false;
+    game_menu = true;
+    sample(held, true);  // (off: the menus read A as ever, held or not)
+    game_menu = false;
     sample(held, true);
 
     // Losing focus must release cached input even if no further controller event arrives.
@@ -383,6 +434,15 @@ int main(void) {
     steering_axes(-32767, 0, 0, true, -32767, 0);
     steering_axes(32767, 32767, 5000, true, 32767, 5000);
     steering_axes(32767, 32767, 0, false, 32767, 32767);
+
+    // the bow's state: a bow that broke stays at "shot", and doesn't count as drawn for ever (#1676)
+    const uint64_t s = 1000000000;
+    assert(bow_settled(BOW_IDLE, 10 * s) == BOW_IDLE && bow_settled(BOW_DRAW, 10 * s) == BOW_DRAW);
+    assert(bow_settled(BOW_DRAW, 60 * s) == BOW_DRAW);  // (held drawn for as long as the player likes)
+    assert(bow_settled(BOW_SHOT, 61 * s) == BOW_SHOT && bow_settled(BOW_SHOT, 62 * s) == BOW_SHOT);
+    assert(bow_settled(BOW_SHOT, 63 * s) == BOW_IDLE && bow_settled(BOW_SHOT, 90 * s) == BOW_IDLE);
+    assert(bow_settled(BOW_NOCK, 91 * s) == BOW_NOCK && bow_settled(BOW_SHOT, 92 * s) == BOW_SHOT);  // (the next bow)
+    assert(bow_settled(5, 93 * s) == BOW_IDLE);
 
     menu_stick_rebound();
     SDL_Quit();

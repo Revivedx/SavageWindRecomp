@@ -171,6 +171,7 @@ SN T FN(slow)(uint64_t fpcr_, int op, T a, T b, T d) {
 
 // Scalar FP op (constant op folds the selection).
 SI T FN(op)(Cpu *c, int op, T a, T b, T d) {
+    if (FNATIVE(op)) return FCALC(op, a, b, d, K);
     if (__builtin_expect(c->fpcr & FPCR_SLOW, 0)) return FN(slow)(c->fpcr, op, a, b, d);
     if (FMINMAX(op)) return FN(minmax)(c, op, FN(fz)(c, a), FN(fz)(c, b));  // (picks an operand: flushed by hand)
     T r = FCALC(op, a, b, d, K);
@@ -228,6 +229,7 @@ SI VT FN(vfz)(Cpu *c, VT a) {
 
 // Vector FP op: native lanes, any NaN (or an FPCR_SLOW setting) reruns all lanes through the scalar path.
 SI VT FN(vop)(Cpu *c, int op, VT a, VT b, VT d) {
+    if (FNATIVE(op)) return FCALC(op, a, b, d, VK);
     if (__builtin_expect(c->fpcr & FPCR_SLOW, 0)) return FN(vslow)(c->fpcr, op, a, b, d);
     VT r;
     if (FMINMAX(op)) {

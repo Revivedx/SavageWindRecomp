@@ -31,13 +31,62 @@ int main(void) {
     g_settings.draw_distance = DRAWDIST_MEDIUM;
     const float medium = draw_distance_factor(), medium_far = far_factor();
     g_settings.draw_distance = DRAWDIST_HIGH;
-    CHECK(draw_distance_factor() > medium && far_factor() > medium_far && far_factor() <= FAR_MAX);
+    CHECK(draw_distance_factor() > medium && far_factor() > medium_far && far_factor() == FAR_SAVAGE);
+    CHECK(num(rt_traverse_scale(bits(1.0f), bits(3000))) == 2.0f && num(rt_traverse_scale(bits(1.0f), bits(150))) == 1.5f);
+    CHECK(medium_far == medium && medium == 1.15f);
     CHECK(rt_grass_blade_slots(0x100) == BLADE_SLOTS_HIGH);
-    CHECK(rt_placement_cap(0xd48) == 0xd48 * PLACEMENT_ROOM);
+    CHECK(rt_placement_cap(0xd48) == 0xd48 * 3);  // (Savage: its far models reach 2x)
     CHECK(rt_placement_cap(0xd48) * 3 <= 0xffff);  // (a placed model's units keep their u16 index)
     CHECK(rt_placement_heap_extra() >= rt_placement_cap(MASS_HEAP) - MASS_HEAP && rt_placement_heap_extra() < 208u << 20);
-    CHECK(rt_placement_pool_size(4096) == 8192 && rt_placement_pool_size(9000) == POOL_FIELD);
+    CHECK(rt_placement_pool_size(4096) == POOL_FIELD && rt_placement_pool_size(3000) == 9000);  // (a dungeon: never past it)
     CHECK(rt_placement_pool_size(20000) == 20000);  // (the overworld's: the game makes its own size)
+    // room that follows the distance, inside what the heap has under its limit and the units' index
+    CHECK(placement_room(1.0f) == 2 && placement_room(1.5f) == 2 && placement_room(2.0f) == 3 && placement_room(3.0f) == 4);
+    CHECK(0xd48 * placement_room(8.0f) * 3 <= 0xffff && (placement_room(8.0f) - 1) * MASS_HEAP + 0x200000u < 208u << 20);
+    // a near tree goes back to its distant one with more than the camera's turn round the player between the two
+    g_settings.draw_distance = DRAWDIST_ORIGINAL;
+    CHECK(rt_tree_margin(bits(120.0f), bits(1.0f)) == bits(121.0f));
+    g_settings.draw_distance = DRAWDIST_HIGH;
+    CHECK(num(rt_tree_margin(bits(120.0f), bits(1.0f))) >= 120.0f + 12.0f);
+    // new objects: the game's fade at Original and while many wait, a slower one at a longer distance
+    static uint8_t mass[0x300];
+    const uint64_t m = (uint64_t)(uintptr_t)mass;
+    float *speed = (float *)(mass + 0x98);
+    uint32_t *fading = (uint32_t *)(mass + 0x120 + 0x70);
+    *speed = 0.2f;
+    g_settings.draw_distance = DRAWDIST_ORIGINAL;
+    rt_placement_fade(m, 1);
+    CHECK(*speed == 0.2f);
+    g_settings.draw_distance = DRAWDIST_HIGH;
+    rt_placement_fade(m, 1);
+    CHECK(*speed > 0.03f && *speed < 0.04f);
+    *fading = FADE_BUSY;
+    rt_placement_fade(m, 1);
+    CHECK(*speed == 0.2f);
+    *fading = 0;
+    rt_placement_fade(m, 1);
+    CHECK(*speed < 0.04f);
+    for (int lv = 0; lv < DRAWDIST_COUNT; lv++) {  // (every other level: the game's)
+        if (lv == DRAWDIST_HIGH) continue;
+        g_settings.draw_distance = lv;
+        rt_placement_fade(m, 1);
+        CHECK(*speed == 0.2f);
+    }
+    // the cells where animals and enemies spawn: the game's own distance at Savage, the others as they were
+    g_settings.draw_distance = DRAWDIST_HIGH;
+    t_cell = true;
+    CHECK(rt_traverse_scale(bits(1.0f), bits(150)) == bits(1.0f));
+    t_cell = false;
+    CHECK(num(rt_traverse_scale(bits(1.0f), bits(150))) > 1.0f);
+    g_settings.draw_distance = DRAWDIST_MEDIUM;
+    t_cell = true;
+    CHECK(rt_traverse_scale(bits(1.0f), bits(150)) == bits(1.15f));
+    t_cell = false;
+    // the count of the objects left out
+    rt_log_bytes = 0;
+    for (uint32_t i = 0; i < 40; i++) rt_placement_add(6, i < 35 ? i : 35, 35);
+    rt_placement_add(6, 0, 35);
+    CHECK(!draw_trial_step(1));
     printf("%d checks, %d failures\n", checks, fails);
     return fails != 0;
 }

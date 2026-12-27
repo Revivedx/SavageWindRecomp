@@ -574,3 +574,11 @@ bool quick_replace_enabled(void) { return replace_enabled; }
 bool quick_replace_active(void) { return replace_owned; }
 bool quick_replace_card_drop_allowed(void) { return replace_modal; }
 bool quick_replace_card_sort_allowed(uint64_t screen) { (void)screen; return false; }
+
+// The synthetic guest memory sits at the fixed GUEST_LO, inside the shadow gap AddressSanitizer keeps inaccessible:
+// let the fixed mapping there succeed.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+const char *__asan_default_options(void) { return "protect_shadow_gap=0"; }
+#endif
+#endif

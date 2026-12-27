@@ -12,12 +12,18 @@
 #include "i18n.h"
 #include "launch_flags_ui.h"
 #include "osk.h"
+extern "C" {
+#include "../settings.h"
+#include "../wrapper_cmd.h"
+}
 
 namespace {
 
 LfList g_list;
 bool g_loaded;
 char g_name[LF_NAME_MAX], g_value[LF_VALUE_MAX];
+char g_wrapper[256];
+bool g_wrapper_loaded;
 char g_msg[200];            // the last problem, in red (empty: none)
 bool g_msg_error;
 char g_row_value[LF_MAX_FLAGS][LF_VALUE_MAX];
@@ -96,6 +102,42 @@ void launch_flags_ui(float sc) {
     if (ImGui::Checkbox(tr("Developer options"), &dev)) launch_flags_set_dev(dev);
     ImGui::PushTextWrapPos(0);
     ImGui::TextDisabled("%s", tr(k_dev_options_desc));  // (shown, not a tooltip: a controller can't hover)
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+
+    if (!g_wrapper_loaded) {
+        snprintf(g_wrapper, sizeof g_wrapper, "%s", g_settings.wrapper_cmd);
+        g_wrapper_loaded = true;
+    }
+    ImGui::TextUnformatted(tr("Wrapper command"));
+    ImGui::SetNextItemWidth(-1);
+    bool wrap_done = ui_input_text("##wrappercmd", g_wrapper, sizeof g_wrapper, ImGuiInputTextFlags_EnterReturnsTrue,
+                                   tr("e.g. firejail -- %command%"), tr("Wrapper command"));
+    bool wrap_blur = ImGui::IsItemDeactivatedAfterEdit();
+    if (wrap_done || wrap_blur) {
+        char *p = g_wrapper;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        size_t len = strlen(p);
+        while (len && (p[len - 1] == ' ' || p[len - 1] == '\t' || p[len - 1] == '\r' || p[len - 1] == '\n')) p[--len] = 0;
+        char *dummy_base[2] = {(char *)"savagewind", NULL};
+        char dummy_buf[512];
+        char *dummy_out[128];
+        if (!len) {
+            g_settings.wrapper_cmd[0] = 0;
+            g_wrapper[0] = 0;
+            g_msg[0] = 0;
+            settings_save();
+        } else if (wrapper_cmd_build_argv(p, dummy_base, dummy_buf, sizeof dummy_buf, dummy_out, 128) > 0) {
+            snprintf(g_settings.wrapper_cmd, sizeof g_settings.wrapper_cmd, "%s", p);
+            snprintf(g_wrapper, sizeof g_wrapper, "%s", g_settings.wrapper_cmd);
+            g_msg[0] = 0;
+            settings_save();
+        } else {
+            say(tr("Invalid wrapper command (unterminated quote or too long)."), true);
+        }
+    }
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextDisabled("%s", tr("Optional command to run the game through (for example a sandbox or performance wrapper). Use %command% where Savage Wind should go, or leave it out to append at the end. Bypassed by --no-launch-flags."));
     ImGui::PopTextWrapPos();
     ImGui::Spacing();
 

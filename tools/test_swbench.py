@@ -146,6 +146,20 @@ class BenchTests(unittest.TestCase):
         # 180 frames in 2.5 s. The last sample covers only half a second.
         self.assertIn('frames_per_second.avg: 72\n', result[1])
 
+    def test_constant_fractional_fps_round_trip(self):
+        # Even a correctly rounded sum of nine 59.9 samples can round up when divided by nine.
+        replies = [ok(frame=i * 60, fps=59.9, hour=12) for i in range(10)] + [ok(avg_ms=16)]
+        clock = [0.0]
+        def sleep(seconds):
+            clock[0] += seconds
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(swbench.time, 'sleep', side_effect=sleep), \
+                mock.patch.object(swbench.time, 'monotonic', side_effect=lambda: clock[0]):
+            path = str(Path(folder) / 'result.json')
+            result, _ = self.run_server(replies, '--duration', '9', '--out', path)
+            self.assertEqual(result[0], 0, result)
+            self.assertEqual(swbench.load(path)['summary']['fps']['avg'], 59.9)
+
     def test_compare_noise_hours_and_percent(self):
         with tempfile.TemporaryDirectory() as folder:
             paths = [str(Path(folder) / name) for name in ('a.json', 'b.json')]

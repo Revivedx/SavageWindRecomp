@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 APP="build/Savage Wind.app"
 [ -d "$APP" ] || { echo "no $APP - run make app first" >&2; exit 1; }
 VERSION=$(sed -n 's/^#define SAVAGEWIND_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)  # (the release tag)
+VERSION=$VERSION${NIGHTLY:+-nightly.$NIGHTLY}  # (as VERSION in the Makefile)
 OUT="build/dist/Savage Wind-$VERSION-macOS.dmg"
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
@@ -17,6 +18,11 @@ cp recomplauncher.json "$STAGE/"
 chflags hidden "$STAGE/recomplauncher.json"
 mkdir -p build/dist
 rm -f "$OUT"
-hdiutil create -volname "Savage Wind $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -imagekey zlib-level=9 \
-    -ov "$OUT" >/dev/null
+# (GitHub's Macs now and then answer "Resource busy" while another program still looks at the new volume: tried again)
+for try in 1 2 3; do
+    hdiutil create -volname "Savage Wind $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -imagekey zlib-level=9 \
+        -ov "$OUT" >/dev/null && break
+    [ $try = 3 ] && exit 1
+    sleep 15
+done
 echo "$OUT ($(du -h "$OUT" | cut -f1))"

@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdio.h>
 extern "C" {
+#include "../gamefs.h"
 #include "../rt.h"
 #include "../mods.h"
 #include "../services/archive.h"
@@ -225,21 +226,19 @@ static unsigned char *font_archive(size_t *size) {
     if (!g_romfs_dir) return nullptr;
     char path[1200];
     const char *overlay = getenv("SAVAGEWIND_ROMFS_OVERLAY");
-    FILE *file = nullptr;
+    size_t length = 0;
+    uint8_t *packed = nullptr;
     if (overlay && *overlay) {
         snprintf(path, sizeof path, "%s/Font/Font_EU.sbfarc", overlay);
-        file = fopen(path, "rb");
+        packed = gf_load(path, 16 * 1024 * 1024, &length);
     }
-    if (!file) {
+    if (!packed) {
         snprintf(path, sizeof path, "%s/Font/Font_EU.sbfarc", g_romfs_dir);
-        file = fopen(path, "rb");
+        packed = gf_load(path, 16 * 1024 * 1024, &length);
     }
-    if (!file) return nullptr;
-    fseek(file, 0, SEEK_END); long length = ftell(file); rewind(file);
-    if (length <= 0 || length > 16 * 1024 * 1024) { fclose(file); return nullptr; }
-    std::vector<unsigned char> packed(length);
-    bool read = fread(packed.data(), 1, length, file) == (size_t)length; fclose(file);
-    return read ? yaz0_unpack(packed.data(), packed.size(), size) : nullptr;
+    unsigned char *arc = packed ? yaz0_unpack(packed, length, size) : nullptr;
+    free(packed);
+    return arc;
 }
 
 static std::vector<Cell> g_game_cells;  // (game_fonts_add's glyphs, until game_fonts_fill)
@@ -309,20 +308,16 @@ void quick_hint_fonts_load(ImFontAtlas *atlas, ImFont **text, ImFont **buttons, 
     g_icons.rects.clear();
     if (!g_romfs_dir) return;
     char path[1200];
-    FILE *file = nullptr;
-    if (mods_find_file("", "Font/Font_EU.sbfarc", path, sizeof path, nullptr, 0)) {
-        file = fopen(path, "rb");
-    }
-    if (!file) {
+    size_t length = 0;
+    uint8_t *data = nullptr;
+    if (mods_find_file("", "Font/Font_EU.sbfarc", path, sizeof path, nullptr, 0)) data = gf_load(path, 16 * 1024 * 1024, &length);
+    if (!data) {
         snprintf(path, sizeof path, "%s/Font/Font_EU.sbfarc", g_romfs_dir);
-        file = fopen(path, "rb");
+        data = gf_load(path, 16 * 1024 * 1024, &length);
     }
-    if (!file) return;
-    fseek(file, 0, SEEK_END); long length = ftell(file); rewind(file);
-    if (length <= 0 || length > 16 * 1024 * 1024) { fclose(file); return; }
-    std::vector<unsigned char> packed(length);
-    bool read = fread(packed.data(), 1, length, file) == (size_t)length; fclose(file);
-    if (!read) return;
+    if (!data) return;
+    std::vector<unsigned char> packed(data, data + length);
+    free(data);
     size_t size;
     unsigned char *archive = yaz0_unpack(packed.data(), packed.size(), &size);
     if (!archive) return;
@@ -330,7 +325,7 @@ void quick_hint_fonts_load(ImFontAtlas *atlas, ImFont **text, ImFont **buttons, 
     for (unsigned c = 32; c < 127; c++) chars.push_back(c);
     // (and Cheats > Collectible hints on the map's labels, with the tower regions' names in the game's language)
     std::vector<const char *> labels = {tr("Sort"), tr("Drop"), tr("Back"), tr("Replace"), tr("Korok seeds"), tr("Shrines"),
-                                         tr("Korok seed"), tr("Shrine"), tr("Hints")};
+                                         tr("Korok seed"), tr("Shrine"), tr("Hints"), tr("Places"), tr("On / Off")};
     for (int i = 0; i < COLLECT_REGIONS; i++)
         if (const char *name = collectibles_region_name(i)) labels.push_back(name);
     for (const char *label : labels) {
@@ -343,6 +338,7 @@ void quick_hint_fonts_load(ImFontAtlas *atlas, ImFont **text, ImFont **buttons, 
     }
     std::vector<unsigned> icons;
     for (unsigned c = 0xe040; c <= 0xe043; c++) icons.push_back(c);
+    icons.push_back(0xe060);  // (D-pad Up: Cheats > More light beacons)
     icons.push_back(0xe061);  // (D-pad Down: Cheats > Collectible hints on the map's prompt)
     std::vector<Cell> cells;
     for (int i = 0; i < 2; i++) {

@@ -24,6 +24,9 @@ void launch_flags_play(const char *root);
 // start: changed launch options, or ray tracing changed on the start screen, whose window made the device (#1363).
 // why: for the log. Returns only if the restart failed.
 void launch_play_restart(const char *root, const char *why);
+// When starting straight into the game with a wrapper command set (SAVAGEWIND_WRAPPER or g_settings.wrapper_cmd),
+// re-execs the process inside that wrapper unless already wrapped or --no-launch-flags was passed.
+void launch_wrapper_boot(int argc, char **argv);
 
 #ifdef __cplusplus
 }

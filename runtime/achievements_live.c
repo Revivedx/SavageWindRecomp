@@ -15,6 +15,7 @@
 #include <time.h>
 
 #include "achievements.h"
+#include "achievements_report.h"
 #include "game_sites.h"
 #include "kernel.h"
 #include "platform.h"
@@ -35,6 +36,16 @@ static LiveFlag *flags;
 static int n_flags;
 static pthread_mutex_t flock_ = PTHREAD_MUTEX_INITIALIZER;  // (flags[] swapped by find_flags; read by ach_live_flag)
 static uint64_t vt_bool, vt_s32;
+// The text flags watched (ach_live_texts), each an array: one object of 0x178 bytes per entry - its class at +0, its
+// text (a sead::FixedSafeString<64>: the text's address at +8, inside the object) at +0x118, the hash at +0x170
+static const uint32_t k_texts[ACH_TEXTS] = {0xc247b696u, 0x71fe692eu};
+static uint64_t texts[ACH_TEXTS][ACH_TEXT_MAX];
+static int n_texts[ACH_TEXTS];
+// The game keeps a second value for each flag, which some of its code reads (the map's entries as they are set up read
+// the flag, and from then on this one): an object with its class at +0, the flag's object at +8 and for a bool the value
+// at +0x10 (bit 0). The game copies a value there when its own code sets the flag. Only this flag's is looked for.
+#define COPIED_HASH 0xb1b7d4a0u
+static uint64_t copied;
 
 static uint32_t rd32(uint64_t a) { return *(volatile uint32_t *)(uintptr_t)a; }
 static uint64_t rd64(uint64_t a) { return *(volatile uint64_t *)(uintptr_t)a; }
@@ -61,7 +72,23 @@ static int by_hash(const void *a, const void *b) {
     return (x->obj > y->obj) - (x->obj < y->obj);
 }
 
-// Every bool and s32 flag object on the heap
+// The text of a watched text flag's object, NULL if it isn't one (any more)
+static const char *text_of(uint64_t obj, uint32_t hash) {
+    uint64_t s = rd64(obj + 0x120);
+    if (!in_main(rd64(obj)) || rd32(obj + 0x170) != hash || s < obj + 0x118 || s >= obj + 0x170) return NULL;
+    return (const char *)(uintptr_t)s;
+}
+
+// The second value's object of the flag at `obj`, 0: not found
+static uint64_t copy_of(uint64_t lo, uint64_t hi, uint64_t obj) {
+    uint64_t a, e;
+    for (uint64_t at = lo; plat_committed_range(at, hi, &a, &e); at = e)
+        for (uint64_t p = (a + 7) & ~7ull; p + 0x18 <= e; p += 8)
+            if (rd64(p + 8) == obj && in_main(rd64(p))) return p;
+    return 0;
+}
+
+// Every bool and s32 flag object on the heap, and the watched text flags
 static bool find_flags(void) {
     uint64_t lo = HEAP_BASE, hi = HEAP_BASE + kernel_heap_size();
     if (hi <= lo) return false;
@@ -70,11 +97,18 @@ static bool find_flags(void) {
     if (!vt_bool || !vt_s32) return false;
     int cap = 1 << 15, n = 0;
     LiveFlag *f = malloc(sizeof *f * cap);
-    uint64_t a, e;
+    uint64_t a, e, text[ACH_TEXTS][ACH_TEXT_MAX];
+    int nt[ACH_TEXTS] = {0};
     for (uint64_t at = lo; f && plat_committed_range(at, hi, &a, &e); at = e)
         for (uint64_t p = (a + 7) & ~7ull; p + 0x28 <= e && f; p += 8) {
             uint64_t v = rd64(p);
-            if (v != vt_bool && v != vt_s32) continue;
+            if (v != vt_bool && v != vt_s32) {
+                if (!in_main(v) || p + 0x178 > e) continue;
+                uint32_t h = rd32(p + 0x170);
+                for (int t = 0; t < ACH_TEXTS; t++)
+                    if (h == k_texts[t] && text_of(p, h) && nt[t] < ACH_TEXT_MAX) text[t][nt[t]++] = p;
+                continue;
+            }
             if (n == cap) {
                 LiveFlag *g = realloc(f, sizeof *f * (cap *= 2));
                 if (!g) free(f);
@@ -85,9 +119,13 @@ static bool find_flags(void) {
         }
     if (!f || n < 1000) { free(f); return false; }
     qsort(f, (size_t)n, sizeof *f, by_hash);  // (the image in hash order: ach_save_get bisects it, 47k flags)
+    uint64_t copy = 0;
+    for (int i = 0; i < n && !copy; i++)
+        if (f[i].hash == COPIED_HASH && !f[i].s32) copy = copy_of(lo, hi, f[i].obj);
     pthread_mutex_lock(&flock_);
     free(flags);
-    flags = f, n_flags = n;
+    flags = f, n_flags = n, copied = copy;
+    memcpy(texts, text, sizeof texts), memcpy(n_texts, nt, sizeof n_texts);
     pthread_mutex_unlock(&flock_);
     LOG("[achievements] %d game data flags in memory, read every %d ms\n", n, LIVE_POLL_MS);
     return true;
@@ -144,6 +182,7 @@ static void *live_thread(void *arg) {
             }
         }
         ach_rewards_tick();  // (achievements_rewards.c: what the save being played has earned, or clears pending state when off)
+        ach_report_tick();  // (achievements_report.c)
         pthread_mutex_lock(&llock);
         struct timespec until;
         clock_gettime(CLOCK_REALTIME, &until);
@@ -172,6 +211,27 @@ bool ach_live_flag(uint32_t hash, uint64_t *obj, bool *s32) {
     if (at < 0 || rd64(f.obj) != (f.s32 ? vt_s32 : vt_bool) || rd32(f.obj + (f.s32 ? 0x1c : 0xc)) != hash) return false;
     *obj = f.obj, *s32 = f.s32;
     return true;
+}
+
+bool ach_live_copy(uint64_t obj, uint64_t *copy) {
+    pthread_mutex_lock(&flock_);
+    uint64_t c = copied;
+    pthread_mutex_unlock(&flock_);
+    if (!c || rd64(c + 8) != obj || !in_main(rd64(c))) return false;
+    *copy = c;
+    return true;
+}
+
+int ach_live_texts(int which, char out[ACH_TEXT_MAX][64]) {
+    int n = 0;
+    pthread_mutex_lock(&flock_);
+    for (int i = 0; which >= 0 && which < ACH_TEXTS && i < n_texts[which]; i++) {
+        const char *s = text_of(texts[which][i], k_texts[which]);
+        if (!s) { n = 0; break; }
+        snprintf(out[n++], 64, "%.63s", s);
+    }
+    pthread_mutex_unlock(&flock_);
+    return n;
 }
 
 int64_t ach_live_play_seconds(void) {

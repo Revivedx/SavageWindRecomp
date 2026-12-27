@@ -16,6 +16,8 @@ extern "C" {
 #include "../framepace.h"
 }
 
+static bool g_show_overlay = true;
+
 namespace {
 
 // A results card, its height from the font: a fixed 64 px left the value cut off and the card scrollable at some
@@ -140,7 +142,7 @@ void bench_ui_tab(bool *want_close) {
     static int dur_idx = 1;     // 10 s
     static int settle_idx = 1;  // 5 s
     static bool uncap = true;
-    static bool camera_pan = false;
+    static bool camera_pan = false, cover = false, mute = false;
     static bool has_baseline = false;
     static BenchSnapshot baseline;
     static int selected_row = -1;  // -1 = overall
@@ -198,6 +200,12 @@ void bench_ui_tab(bool *want_close) {
                    tr("Gently pans the camera during measurement to stress streaming and LODs instead of holding a fixed view."));
     }
 
+    opt_toggle(tr("Show benchmark overlay"), &g_show_overlay, true,
+               tr("Display the live progress and frametime window in the top-right corner while the benchmark runs."));
+    opt_toggle(tr("Hide the game"), &cover, false,
+               tr("Covers the screen while the benchmark runs, so places you haven't reached yet aren't shown. The game is still drawn behind it, and the results are the same."));
+    opt_toggle(tr("Mute the game"), &mute, false, tr("No sound while the benchmark runs."));
+
     bool active = snap.phase >= BENCH_TELEPORTING && snap.phase <= BENCH_RESTORING;
     bool waiting = bench_waiting_for_play();
     if (waiting && !active) {
@@ -212,7 +220,7 @@ void bench_ui_tab(bool *want_close) {
                           tr("Runs the selected benchmark suite and returns Link cleanly to his starting position with full results."),
                           OPT_BUTTON_PRIMARY)) {
         if (!active && !waiting && can_start) {
-            BenchConfig cfg = {mode, single_route, dur_vals[dur_idx], settle_vals[settle_idx], uncap, camera_pan};
+            BenchConfig cfg = {mode, single_route, dur_vals[dur_idx], settle_vals[settle_idx], uncap, camera_pan, cover, mute};
             if (bench_start(&cfg)) {
                 notice[0] = 0;
                 selected_row = -1;
@@ -383,12 +391,16 @@ void bench_ui_tab(bool *want_close) {
 }
 
 void bench_ui_overlay(float display_w, float display_h, float scale) {
-    (void)display_h;
     BenchSnapshot snap;
     bench_snapshot(&snap);
     if (snap.phase < BENCH_TELEPORTING || snap.phase > BENCH_RESTORING) return;
-
-    ImGui::SetNextWindowPos(ImVec2(display_w - 16 * scale, 16 * scale), 0, ImVec2(1.0f, 0.0f));
+    if (snap.cfg.cover) {  // (the progress in its middle, also without the overlay: never a black screen that says nothing)
+        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ImVec2(display_w, display_h), IM_COL32(5, 9, 8, 255));
+        ImGui::SetNextWindowPos(ImVec2(display_w * .5f, display_h * .5f), 0, ImVec2(.5f, .5f));
+    } else if (g_show_overlay)
+        ImGui::SetNextWindowPos(ImVec2(display_w - 16 * scale, 16 * scale), 0, ImVec2(1.0f, 0.0f));
+    else
+        return;
     ImGui::SetNextWindowBgAlpha(0.78f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22 * scale, 18 * scale));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12 * scale);

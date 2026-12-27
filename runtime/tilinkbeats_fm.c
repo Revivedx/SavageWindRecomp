@@ -18,8 +18,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "gamefs.h"
 #include "input_bind.h"
 #include "platform.h"
+#include "benchmark.h"
 #include "rt.h"
 #include "settings.h"
 
@@ -60,7 +62,7 @@ static const Track k_tracks[] = {
 #define FADE_OUT (2 * RATE)
 
 typedef struct {
-    FILE *f;
+    GfFile *f;
     uint32_t nch, loop, loop_start, samples, nblocks, block_size, block_samples, last_size, last_samples, last_padded;
     long data, seek;                // file offsets: the first block, the SEEK section's entries (0: none)
     int16_t coef[2][16];
@@ -81,19 +83,21 @@ static int g_avail = -1;            // (-1: not looked yet)
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
-static FILE *track_open(int i) {
+static bool read_at(GfFile *f, long at, void *to, size_t n) { return at >= 0 && gf_pread(f, to, n, (uint64_t)at) == (int64_t)n; }
+
+static GfFile *track_open(int i) {
     char path[1024];
     if (!g_romfs_dir) return NULL;
     snprintf(path, sizeof path, "%s/Sound/Resource/Stream/%s.bfstm", g_romfs_dir, k_tracks[i].file);
-    return fopen(path, "rb");
+    return gf_open(path);
 }
 
 bool st_fm_available(void) {
     if (g_avail < 0) {
         int n = 0;
         for (int i = 0; i < NTRACKS; i++) {
-            FILE *f = track_open(i);
-            if (f) n++, fclose(f);
+            GfFile *f = track_open(i);
+            if (f) n++, gf_close(f);
         }
         g_avail = n;
         LOG("[tilinkbeats] Hyrule FM: %d of %d tracks in the game files\n", n, NTRACKS);
@@ -104,7 +108,7 @@ bool st_fm_available(void) {
 // The header of the open file; false when it isn't a stream this decoder plays
 static bool stream_header(Stream *s) {
     uint8_t h[0x80];   // (up to 8 sections: the village streams have a fourth one)
-    if (fread(h, 1, sizeof h, s->f) != sizeof h || memcmp(h, "FSTM", 4) || rd16(h + 4) != 0xFEFF) return false;
+    if (!read_at(s->f, 0, h, sizeof h) || memcmp(h, "FSTM", 4) || rd16(h + 4) != 0xFEFF) return false;
     uint32_t info = 0, seek = 0, data = 0;
     for (unsigned i = 0, n = rd16(h + 0x10); i < n && i < 8; i++) {
         const uint8_t *r = h + 0x14 + i * 12;
@@ -113,11 +117,10 @@ static bool stream_header(Stream *s) {
         if (rd16(r) == 0x4002) data = rd32(r + 4);
     }
     uint8_t b[0x800];
-    if (!info || !data || fseek(s->f, (long)info, SEEK_SET)) return false;
-    size_t n = fread(b, 1, sizeof b, s->f);
+    int64_t n = info && data ? gf_pread(s->f, b, sizeof b, info) : 0;
     if (n < 0x80 || memcmp(b, "INFO", 4)) return false;
     const uint8_t *body = b + 8;
-    size_t blen = n - 8;
+    size_t blen = (size_t)n - 8;
     uint32_t si = rd32(body + 4), tab = rd32(body + 20);
     if (si + 0x38 > blen || tab + 4 > blen || body[si] != 2) return false;   // DSP-ADPCM only
     const uint8_t *st = body + si;
@@ -151,7 +154,7 @@ static bool stream_seek(Stream *s, uint32_t block) {
         for (uint32_t c = 0; c < 2; c++) {
             uint8_t e[4];
             uint32_t src = c < s->nch ? c : 0;
-            if (fseek(s->f, s->seek + (long)(block * s->nch + src) * 4, SEEK_SET) || fread(e, 1, 4, s->f) != 4) return false;
+            if (!read_at(s->f, s->seek + (long)(block * s->nch + src) * 4, e, 4)) return false;
             s->h1[c] = (int16_t)rd16(e), s->h2[c] = (int16_t)rd16(e + 2);
         }
     }
@@ -168,7 +171,7 @@ static uint32_t stream_block(Stream *s, int16_t *out) {
     long at = s->data + (long)s->block * s->nch * s->block_size;
     for (uint32_t c = 0; c < 2; c++) {
         uint32_t src = c < s->nch ? c : 0;
-        if (fseek(s->f, at + (long)src * (last ? s->last_padded : s->block_size), SEEK_SET) || fread(raw, 1, size, s->f) != size)
+        if (!read_at(s->f, at + (long)src * (last ? s->last_padded : s->block_size), raw, size))
             return 0;
         int h1 = s->h1[c], h2 = s->h2[c];
         const int16_t *coef = s->coef[c];
@@ -191,7 +194,7 @@ static uint32_t stream_block(Stream *s, int16_t *out) {
 }
 
 static void stream_close(Stream *s) {
-    if (s->f) fclose(s->f);
+    gf_close(s->f);
     memset(s, 0, sizeof *s);
 }
 
@@ -221,9 +224,9 @@ static int next_track(void) {
             if (order[left - 1] == last && NTRACKS > 1) { int t = order[0]; order[0] = order[left - 1], order[left - 1] = t; }
         }
         int t = order[--left];
-        FILE *f = track_open(t);
+        GfFile *f = track_open(t);
         if (!f) continue;
-        fclose(f);
+        gf_close(f);
         return last = t;
     }
     return -1;
@@ -249,7 +252,7 @@ static void *fm_thread(void *arg) {
         fade += want ? 0.04f : -0.05f;   // (20 ms steps: half a second in, a little faster out)
         fade = fade < 0 ? 0 : fade > 1 ? 1 : fade;
         if (!want && fade == 0 && device_on) SDL_PauseAudioStreamDevice(out), device_on = false;
-        float vol = (g_settings.mute_unfocused && !input_window_focused()) ? 0.0f : g_settings.volume;
+        float vol = (g_settings.mute_unfocused && !input_window_focused()) || bench_muted() ? 0.0f : g_settings.volume;
         // (the streams are mastered near full scale and the game mixes its music well under that: FM_LEVEL brings the
         // station to the game's level at 100 %; the setting is perceptual, as the music volume's)
         SDL_SetAudioStreamGain(out, vol * FM_LEVEL * tilinkbeats_level() * fade);

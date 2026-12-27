@@ -346,6 +346,11 @@ static uint64_t drop_player(Cpu *cpu) {
     return drop_range(info, 0x68) ? drop_call(cpu, g_site.player_actor, info, 0, 0) : 0;
 }
 
+uint64_t sw_get_player_actor(Cpu *cpu) {
+    if (!cpu || !g_site.player_actor || !dispatch_lookup(g_site.player_actor)) return 0;
+    return drop_player(cpu);
+}
+
 static bool drop_index_matches(uint64_t link, uint64_t actor) {
     if (!drop_range(link, 0x10) || !LD8(link + 0xc) || LD32(link + 8) == UINT32_MAX) return false;
     uint64_t block = LD64(link);

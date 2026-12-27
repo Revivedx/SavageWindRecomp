@@ -17,6 +17,7 @@ uint32_t rt_stamina(uint32_t oldv, uint32_t newv);
 int32_t rt_link_life(int32_t oldv, int32_t newv);
 uint32_t rt_life_cost(uint32_t cost, int32_t life, int whose);
 int rt_cook_great_success(void);
+int rt_blss(void);
 
 static uint32_t f2u(float f) {
     uint32_t u;
@@ -75,6 +76,12 @@ int main(void) {
     check(rt_cook_great_success() == 0, "cooking great success off");
     g_settings.cook_great_success = true;
     check(rt_cook_great_success() == 1, "cooking great success on");
+
+    // Bow Lift Smuggle Slide: the game's own ray unless the option is on
+    g_settings.blss = false;
+    check(rt_blss() == 0, "BLSS off");
+    g_settings.blss = true;
+    check(rt_blss() == 1, "BLSS on");
 
     printf("test_assists: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

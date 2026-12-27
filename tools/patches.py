@@ -20,6 +20,14 @@ def _word(gen, a):
     return struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
 
 
+def _sensor_plus_get(gen, a):
+    assert _word(gen, a) == 0xf0008368  # adrp x8, flag handles
+    page = adrp_page(_word(gen, a), a)
+    return ('{ extern _Bool rt_sensor_plus_early(void); '
+            'if (rt_sensor_plus_early()) { c->x[0] = 1; return; } '
+            f'c->x[8] = {page:#x}ull; }}')
+
+
 def _korok_radar_begin(gen, a):
     assert _word(gen, a) == 0xb9405c08  # ldr w8, [x0, #0x5c]
     return ('{ extern void rt_korok_radar_restore(uint64_t); rt_korok_radar_restore(c->x[0]); '
@@ -28,14 +36,26 @@ def _korok_radar_begin(gen, a):
 
 def _korok_panel_focus(gen, a):
     assert _word(gen, a) == _sub_sp(0x80)
-    return ('{ extern _Bool rt_korok_panel_focus(Cpu *); if (rt_korok_panel_focus(c)) return; '
-            'c->sp -= 0x80; }')
+    return ('{ extern void rt_korok_panel_focus(Cpu *); rt_korok_panel_focus(c); c->sp -= 0x80; }')
 
 
-def _korok_panel_select(gen, a):
-    assert _word(gen, a) == 0xa9bc7bfd  # stp x29, x30, [sp, #-0x40]!
-    return ('{ extern void rt_korok_panel_select(Cpu *); rt_korok_panel_select(c); '
-            'c->sp -= 0x40; ST64(c->sp, c->x[29]); ST64(c->sp + 8, c->x[30]); }')
+def _korok_picker_tick(gen, a):
+    assert _word(gen, a) == 0xa9be7bfd  # stp x29, x30, [sp, #-0x20]!
+    return ('{ extern _Bool rt_korok_picker_tick(Cpu *); if (rt_korok_picker_tick(c)) return; '
+            'c->sp -= 0x20; ST64(c->sp, c->x[29]); ST64(c->sp + 8, c->x[30]); }')
+
+
+def _korok_picker_open(gen, a):
+    assert _word(gen, a) == 0xa9be7bfd  # stp x29, x30, [sp, #-0x20]!
+    return ('{ extern void rt_korok_picker_open(uint64_t); rt_korok_picker_open(c->x[0]); '
+            'c->sp -= 0x20; ST64(c->sp, c->x[29]); ST64(c->sp + 8, c->x[30]); }')
+
+
+def _korok_guides(gen, a):
+    assert _word(gen, a) == 0xf95b3a60  # ldr x0, [x19, #0x3670]
+    assert _word(gen, a + 0x1c) == 0x5286d708  # mov w8, #0x36b8: AppHome's guide bar
+    return ('{ extern void rt_korok_guides(Cpu *, uint64_t); rt_korok_guides(c, c->x[19] + 0x36b8); '
+            'c->x[0] = LD64(c->x[19] + 0x3670); }')
 
 
 def _korok_radar_update(gen, a):
@@ -525,9 +545,9 @@ def _title_msg(gen, a):
     assert _word(gen, a) == _sub_sp(0x40), hex(_word(gen, a))
     title = gen.sites['title_msg_file']
     return ('{ extern int rt_title_msg(uint64_t, uint64_t); '
-            'extern _Bool rt_korok_message(uint64_t, uint64_t, uint64_t); '
+            'extern _Bool rt_korok_message(Cpu *, uint64_t, uint64_t, uint64_t); '
             f'if ((c->x[0] == {title:#x}ull && rt_title_msg(c->x[1], c->x[2])) || '
-            'rt_korok_message(c->x[0], c->x[1], c->x[2])) { c->x[0] = 0; return; } '
+            'rt_korok_message(c, c->x[0], c->x[1], c->x[2])) { c->x[0] = 0; return; } '
             'c->sp -= 0x40; }'
             f'  /* {a:#x}: sub sp, sp, #0x40 (message lookup) */')
 
@@ -722,6 +742,16 @@ def _arrow_gravity(gen, a):
             f'  /* {a:#x}: ldr s1, [x20, #0x108] (arrow gravity) */')
 
 
+# When an arrow's fall starts (#425): the game tests once per update whether the arrow (x0) is past its bow's distance.
+# An update of the console's is up to 8 m of flight, so above 30 fps the fall started several metres early. At the test's
+# entry, runtime/hle/framepace.c rt_arrow_falls answers for the console's updates (-1: the game's own test, as at 30 fps).
+def _arrow_falls(gen, a):
+    assert _word(gen, a) == 0xf9403408, hex(_word(gen, a))  # ldr x8, [x0, #0x68]
+    return ('{ extern int rt_arrow_falls(uint64_t); int falls = rt_arrow_falls(c->x[0]); '
+            'if (falls >= 0) { c->x[0] = (uint32_t)falls; return; } c->x[8] = LD64(c->x[0] + 0x68); }'
+            f'  /* {a:#x}: ldr x8, [x0, #0x68] (does the arrow fall?) */')
+
+
 # Experimental glide decay (runtime/hle/framepace.c rt_glide_overspeed_dec). The paraglider's stick-gated update
 # subtracts its OverSpeedDec parameter from velocity +0x181c (0x7000c866f0) or +0x1824 (0x7000c867b4) once per guest
 # update with no time step, so above 30 fps a windbomb launch loses its momentum too soon. The two sites hold the same
@@ -826,6 +856,27 @@ def _stale_target_exit(gen, a):
         if w & 0xff00001f == 0xb5000013:  # cbnz x19, <this code>
             return b + 4
     raise AssertionError('stale target: no cbnz x19 above %#x' % a)
+
+
+# The target manager's update (1.9.0 0x7000b33090) stores the aimed actor (+ 0x410) before it asks the helper above for its
+# link, and can keep the previous one (+ 0x408) for four 30 fps frames. The helper ignored a stale actor, but its pointer
+# stayed stored: the next user made a virtual call on whatever object had taken its memory (#1829: a LinkTagAnd, whose
+# table has no such entry). A stale actor is now never stored, as if nothing was aimed at, and never kept.
+def _stale_actor_aimed(gen, a):
+    assert _word(gen, a) == 0xf9020a60, hex(_word(gen, a))  # str x0, [x19, #0x410]
+    w = _word(gen, a + 8)
+    assert w & 0xfff8001f == 0x36000000, hex(w)  # tbz w0, #0, <nothing aimed at>
+    none = a + 8 + sext((w >> 5) & 0x3fff, 14) * 4
+    return ('{ extern int rt_actor_link_valid(uint64_t); '
+            'if (!rt_actor_link_valid(c->x[0])) { goto L_%x; } '
+            'ST64(c->x[19] + 0x410, c->x[0]); }' % none)
+
+
+def _stale_actor_last(gen, a):
+    assert _word(gen, a) == 0xf9412e68, hex(_word(gen, a))  # ldr x8, [x19, #0x258]
+    return ('{ extern int rt_actor_link_valid(uint64_t); uint64_t last = LD64(c->x[19] + 0x408); '
+            'if (last && !rt_actor_link_valid(last)) ST64(c->x[19] + 0x408, 0); '
+            'c->x[8] = LD64(c->x[19] + 0x258); }')
 
 
 def _stale_actor_ai_msg(gen, a):
@@ -953,6 +1004,32 @@ def _snd_frame_floor(gen, a):
     return ('{ extern float rt_snd_frame_floor(void); union { uint32_t u; float f; } m = { .f = rt_snd_frame_floor() }; '
             'c->v[1] = m.u; }'
             f'  /* {a:#x}: fmov s1, #0.5 (sound frame: floor of the delta frame) */')
+
+
+# A sound told to fade out in some seconds (runtime/hle/framepace.c rt_snd_fade_frame, #1812): the game keeps the fade as
+# a whole number of frames, seconds / the sound frame's length in seconds (1.9.0 0x7001334c64), and what fades the sound
+# reads that number as 30ths of a second. The same at 30 fps, but at 120 every such fade took four times its length, and
+# a fast travel's loading screen waits for one. The frame's length is at least the console's 1/30 s for this count only.
+# The divide goes through rt_fdiv_s: fp_op_s is not declared in the AArch64 asm lift, so the game code failed to build
+# on a Mac.
+
+def _snd_fade_frames(gen, a):
+    assert _word(gen, a) == 0x1e201900, hex(_word(gen, a))  # fdiv s0, s8, s0
+    return ('{ extern float rt_snd_fade_frame(float); union { uint32_t u; float f; } s = { .u = (uint32_t)c->v[0] }; '
+            's.f = rt_snd_fade_frame(s.f); c->v[0] = s.u; } rt_fdiv_s(c, 0, 8, 0);'
+            f'  /* {a:#x}: fdiv s0, s8, s0 (a sound fade: seconds to 30ths) */')
+
+
+# A particle effect's constants (runtime/hle/framepace.c rt_fx_shader_step, #1891): once a frame each emitter writes the
+# block its shaders read, with its time at +0x20 and the length of its frame, in console frames, at +0x2c (s0 here; s4 is
+# the alpha after it). x1: the emitter, whose resource (+0x98) says at +0x752 what moves the particles: 0 the CPU,
+# 1 the vertex shader, 2 a compute pass.
+def _fx_shader_step(gen, a):
+    assert _word(gen, a) == 0x2d059100, hex(_word(gen, a))  # stp s0, s4, [x8, #0x2c]
+    return ('{ extern float rt_fx_shader_step(float, unsigned); union { uint32_t u; float f; } s = { .u = (uint32_t)c->v[0] }; '
+            's.f = rt_fx_shader_step(s.f, LD8(LD64(c->x[1] + 0x98) + 0x752)); '
+            'ST32(c->x[8] + 0x2c, s.u); ST32(c->x[8] + 0x30, (uint32_t)c->v[4]); }'
+            f'  /* {a:#x}: stp s0, s4, [x8, #0x2c] (an emitter\'s frame length for its shaders) */')
 
 
 # The menus' speed (runtime/hle/framepace.c rt_gui_speed): once a frame the game stores its integer interval x 0.5 as
@@ -1178,6 +1255,15 @@ def _enemy_regen(gen, a):
             f'  /* {a:#x}: b.ls {target:#x} (an enemy heals) */')
 
 
+def _blss(gen, a):
+    # While Link steps up onto something, a ray ahead of him finds a body there and he takes on its velocity (a moving
+    # platform carries him along). x3 is the collision group the ray ignores: none in 1.6.0, so it also hit the object
+    # he holds (the Bow Lift Smuggle Slide), and Link's own in 1.9.0, which misses it. The option brings back none.
+    assert _word(gen, a) == 0xaa0003e3, hex(_word(gen, a))  # mov x3, x0
+    return ('{ extern int rt_blss(void); c->x[3] = rt_blss() ? 0ull : c->x[0]; }'
+            f'  /* {a:#x}: mov x3, x0 (the group the step-up ray ignores) */')
+
+
 def _cook_great_success(gen, a):
     # The cook result's random bonus check: the dish's success rate (w22) against a random percentage (w8), and when
     # the rate is above it the branch goes to the bonus, which sets the result's great-success flag and adds the
@@ -1330,6 +1416,26 @@ def _placement_pool_size(gen, a):
     return ('{ extern uint32_t rt_placement_pool_size(uint32_t); '
             'c->x[2] = rt_placement_pool_size(LD32(c->x[29] - 4)); }'
             f'  /* {a:#x}: ldur w2, [x29, #-4] (placement: room in the pool of placed objects) */')
+
+
+def _placement_list_add(gen, a):
+    # x9: the list, x10: its count and room. A full list takes no more, without a word: counted for the log
+    assert _word(gen, a) == 0x2940314b, hex(_word(gen, a))  # ldp w11, w12, [x10]
+    return ('{ extern void rt_placement_add(uint32_t, uint32_t, uint32_t); '
+            'c->x[11] = LD32(c->x[10]); c->x[12] = LD32(c->x[10] + 4); '
+            'rt_placement_add((uint32_t)c->x[9], (uint32_t)c->x[11], (uint32_t)c->x[12]); }'
+            f'  /* {a:#x}: ldp w11, w12, [x10] (placement: an object in range goes into a list) */')
+
+
+def _placement_unit(gen, a):
+    assert _word(gen, a) == 0xb942501b, hex(_word(gen, a))  # ldr w27, [x0, #0x250]
+    return ('{ extern void rt_placement_fade(uint64_t, uint32_t); rt_placement_fade(c->x[0], (uint32_t)c->x[1]); '
+            'c->x[27] = LD32(c->x[0] + 0x250); }'
+            f'  /* {a:#x}: ldr w27, [x0, #0x250] (placement: how fast a new object fades in) */')
+
+
+def _placement_cells(gen, a):
+    return _replace_call(gen, a, 0x9428bbeb, 'rt_placement_cells')
 
 
 def _traverse_scale_default(gen, a):
@@ -1587,6 +1693,18 @@ def _tree_start(gen, a):
     return f'goto L_{near:x};  /* {a:#x}: b (a tree in range at the start: its distant one hidden) */'
 
 
+# The same trees, the other way. A tree takes its near model closer than a distance of its own (85-140 m) and gives it
+# back to the terrain's distant one 1 m past it. The distance is the camera's, which goes several metres round the
+# player: turning it, or walking along that edge, swapped the two models back and forth, once per turn of the camera.
+# It is given back further out now (runtime/draw_distance.c rt_tree_margin). The distant tree is already whole out
+# there, so nothing is missing in between, and the near model comes in at the game's own distance.
+def _tree_margin(gen, a):
+    assert _word(gen, a) == 0x1e2c29a1, hex(_word(gen, a))  # fadd s1, s13, s12 (the distance + 1)
+    return (f'{{ extern uint32_t rt_tree_margin(uint32_t, uint32_t); '
+            f'c->v[1] = rt_tree_margin((uint32_t)c->v[13], (uint32_t)c->v[12]); }}'
+            f'  /* {a:#x}: fadd s1, s13, s12 (a near tree back to its distant one) */')
+
+
 # Accessibility > Infinite arrows (runtime/assists.c rt_infinite_arrows). The pause menu data's arrow removal (1.9.0
 # 0x7000d93814; x0 the pause menu data, x1 the arrow's name, w2 how many) returns at once when the actor info doesn't
 # tag the item 0x19f6c13a (an arrow), else takes the count off the pouch's arrows of that name (each item's count at
@@ -1813,6 +1931,135 @@ def _horse_play_rate(gen, a):
     return ('{ extern float rt_horse_play_rate(uint64_t, float); union { uint32_t u; float f; } r = '
             '{ .u = (uint32_t)c->v[0] }; r.f = rt_horse_play_rate(c->x[20], r.f); ST32(c->x[8] + 0x154, r.u); }'
             f'  /* {a:#x}: str s0, [x8, #0x154] (the ridden horse\'s rate while it steers) */')
+
+
+# Infinite arrows with a full quiver (runtime/assists.c rt_infinite_arrows, #1783): the pouch's "is there no room for
+# this" (1.9.0 0x7000d91198) keeps the item's type in w23 (2: arrows) and, for a stack, stores there what the stack
+# check (w0: it fits) says the other way round. With the option on arrows always fit, so a chest gives its arrows and
+# opens; the item get itself keeps the stack at 999.
+
+def _arrow_stack_full(gen, a):
+    assert _word(gen, a) == 0x52000017, hex(_word(gen, a))  # eor w23, w0, #1
+    return ('{ extern int rt_infinite_arrows(void); '
+            'uint32_t full = (uint32_t)c->x[0] ^ 1u; '
+            'c->x[23] = (uint32_t)c->x[23] == 2 && rt_infinite_arrows() ? 0 : full; }'
+            f'  /* {a:#x}: eor w23, w0, #1 (a full stack: arrows with Infinite arrows) */')
+
+
+# Accessibility > No bullet time (runtime/link_perks.c): whether Link's bow may slow time down now (1.9.0 0x7000cda080:
+# x0 Link, returns w0). Both places that start it ask here.
+
+def _bullet_time_ok(gen, a):
+    assert _word(gen, a) == 0xfc1d0fe8, hex(_word(gen, a))  # str d8, [sp, #-0x30]!
+    return ('{ extern int rt_no_bullet_time(void); if (rt_no_bullet_time()) { c->x[0] = 0; return; } '
+            'c->sp -= 0x30; ST64(c->sp, (uint64_t)c->v[8]); }'
+            f'  /* {a:#x}: str d8, [sp, #-0x30]! (may the bow slow time down: No bullet time) */')
+
+
+# Gameplay > Skip cutscenes (runtime/link_perks.c rt_demo_skip_state): the demo manager's skip prompt (1.9.0
+# 0x7000d0a244, every frame of an event; x19 the manager, its state at +0x10, the event at +8). A press that skips
+# stores 3 there, and the prompt's second press also sets bit 37 of the event's flags (+0x340); the manager's update
+# then fades out and skips. The option stores the same without a press.
+
+def _demo_skip_state(gen, a):
+    assert _word(gen, a) == 0xb9401268, hex(_word(gen, a))  # ldr w8, [x19, #0x10]
+    return ('{ extern uint32_t rt_demo_skip_state(uint32_t); '
+            'uint32_t was = (uint32_t)LD32(c->x[19] + 0x10), now = rt_demo_skip_state(was); '
+            'if (now != was) { ST32(c->x[19] + 0x10, now); '
+            'if (was != 4) { uint64_t ev = LD64(c->x[19] + 8); ST64(ev + 0x340, LD64(ev + 0x340) | (1ull << 37)); } } '
+            'c->x[8] = now; }'
+            f'  /* {a:#x}: ldr w8, [x19, #0x10] (the skip prompt: Skip cutscenes) */')
+
+
+# Cheats > No slipping in the rain (runtime/link_perks.c): the check of a wall Link climbs asks the weather whether it
+# is wet (w0) and leaves with "no slip" when it isn't.
+
+def _rain_slip(gen, a):
+    w = _word(gen, a)
+    assert w & 0xfff8001f == 0x36000000, hex(w)  # tbz w0, #0, <no slip>
+    target = gen.lift(a).target
+    return ('{ extern int rt_no_rain_slip(void); '
+            f'if (!(c->x[0] & 1) || rt_no_rain_slip()) goto L_{target:x}; }}'
+            f'  /* {a:#x}: tbz w0, #0, {target:#x} (a wet wall: No slipping in the rain) */')
+
+
+# Cheats > Call your horse from anywhere (runtime/link_perks.c): can the called horse appear next to Link (1.9.0
+# 0x70011c3a54). First whether it wears the saddle that does it (w0), then where the story and the place allow it:
+# only the saddle's answer changes.
+
+def _horse_warp(gen, a):
+    w = _word(gen, a)
+    assert w & 0xfff8001f == 0x36000000, hex(w)  # tbz w0, #0, <it can't>
+    target = gen.lift(a).target
+    return ('{ extern int rt_horse_call_anywhere(void); '
+            f'if (!(c->x[0] & 1) && !rt_horse_call_anywhere()) goto L_{target:x}; }}'
+            f'  /* {a:#x}: tbz w0, #0, {target:#x} (the horse\'s saddle: Call your horse from anywhere) */')
+
+
+# Cheats > Enemies chase farther (runtime/link_perks.c): the number of an AI program's parameter, as the enemy asks for it
+# by name (x20 the parameter, +8 its name's CRC-32; x0 where the number is), and the reach of the check that an enemy
+# has lost Link (v0 far, v1 below, v2 above).
+
+def _enemy_float_param(gen, a):
+    assert _word(gen, a) == 0x52800028, hex(_word(gen, a))  # mov w8, #1
+    return ('{ extern uint64_t rt_enemy_float_param(uint32_t, uint64_t); '
+            'c->x[0] = rt_enemy_float_param(LD32(c->x[20] + 8), c->x[0]); c->x[8] = 1; }'
+            f'  /* {a:#x}: mov w8, #1 (an AI number by name: Enemies chase farther) */')
+
+
+def _enemy_lost_range(gen, a):
+    assert _word(gen, a) == 0xbd40f102, hex(_word(gen, a))  # ldr s2, [x8, #0xf0]
+    return ('{ extern void rt_enemy_lost_range(Cpu *); c->v[2] = LD32(c->x[8] + 0xf0); rt_enemy_lost_range(c); }'
+            f'  /* {a:#x}: ldr s2, [x8, #0xf0] (has an enemy lost Link: Enemies chase farther) */')
+
+
+# Cheats > Cryonis blocks (runtime/link_perks.c rt_cryonis_break): the rune takes one of its three block slots for a new
+# block, and with all three in use breaks the oldest one's block first (x0 the rune, x1 the slot's link) and hands that
+# slot out. The call goes to the runtime, with the break itself and the check of a link it starts with.
+
+def _cryonis_break(gen, a):
+    def call(at):
+        w = _word(gen, at)
+        assert w >> 26 == 0x25, hex(w)  # bl
+        return at + sext(w & 0x3ffffff, 26) * 4
+    brk = call(a)
+    return ('{ extern void rt_cryonis_break(Cpu *, uint64_t, uint64_t); '
+            f'rt_cryonis_break(c, {brk:#x}ull, {call(brk + 0x1c):#x}ull); }}'
+            f'  /* {a:#x}: bl {brk:#x} (the oldest Cryonis block breaks: Cryonis blocks) */')
+
+
+# Cheats > Running / Swimming / Climbing speed (runtime/link_perks.c rt_link_speed): Link's rate of motion (1.9.0
+# 0x7000cd72ec) is s9 (sand and snow) times s8, what the armor's and the meals' level gives for running, swimming or
+# climbing. Each of the three is scaled where it goes into s8.
+
+def _link_speed(kind):
+    def patch(gen, a):
+        w = _word(gen, a)
+        assert w == (0x1e28cc08 if kind == 0 else 0x1e204008), hex(w)  # fcsel s8, s0, s8, gt / fmov s8, s0
+        src = '(uint32_t)c->v[COND_GT(c) ? 0 : 8]' if kind == 0 else '(uint32_t)c->v[0]'
+        return ('{ extern float rt_link_speed(int, float); union { uint32_t u; float f; } r = '
+                f'{{ .u = {src} }}; r.f = rt_link_speed({kind}, r.f); c->v[8] = r.u; }}'
+                f'  /* {a:#x}: Link\'s {("running", "swimming", "climbing")[kind]} rate: Cheats */')
+    return patch
+
+
+# Cheats > Protection (runtime/link_perks.c rt_armor_resist): what the worn armor adds up to for one effect (x0 the
+# equipment, returns w0, the level). Link's update and the screen's gauges both ask these.
+
+def _armor_resist(kind):
+    def patch(gen, a):
+        assert _word(gen, a) == _sub_sp(0x50), hex(_word(gen, a))
+        return ('{ extern int rt_armor_resist(int); '
+                f'int level = rt_armor_resist({kind}); if (level) {{ c->x[0] = (uint32_t)level; return; }} c->sp -= 0x50; }}'
+                f'  /* {a:#x}: sub sp, sp, #0x50 (an armor effect\'s level: Cheats > Protection) */')
+    return patch
+
+
+# The levels alone stop at 2 for fire: the third, no fire at all, is the whole set's bonus (bit 4 of the byte read).
+def _armor_fire_set(gen, a):
+    assert _word(gen, a) == 0x39400008, hex(_word(gen, a))  # ldrb w8, [x0]
+    return ('{ extern int rt_armor_resist(int); c->x[8] = LD8(c->x[0]) | (rt_armor_resist(2) ? 0x10u : 0u); }'
+            f'  /* {a:#x}: ldrb w8, [x0] (the armor sets\' bonuses: Fireproof) */')
 
 
 # Adding items (runtime/items.c rt_item_tick): at the entry of Link's damage handling (every frame in play, on the game
@@ -2126,6 +2373,17 @@ def _camera_leave(gen, a):
             f'  /* {a:#x}: ldr x0, [x8] (Camera::leave: clear pending crouch state) */')
 
 
+def _arabic_reader(gen, a):
+    assert _word(gen, a) == 0xf9400009
+    return ('{ extern int rt_arabic_reader(Cpu *); if (rt_arabic_reader(c)) return; '
+            'c->x[9] = LD64(c->x[0]); }')
+
+
+def _arabic_layouter(gen, a):
+    # The glyph-array path bypasses the character reader. Use the writer path for Arabic panes.
+    assert _word(gen, a) == 0xf900b2c8
+    return '{ extern int language_arabic(void); ST64(c->x[22] + 0x160, language_arabic() ? 0 : c->x[8]); }'
+
 
 # The armor popup has a native three-row layout for other items. On armor its
 # middle row becomes Equip Set. Keep the usual Equip/Remove and Cancel answers.
@@ -2166,7 +2424,33 @@ def _equip_set_answer(gen, a):
             f'c->x[30] = {a + 4:#x}ull; f_{dest:x}(c); rt_equip_set_answer(c, c->x[19]); }}')
 
 
+# A save that never ends (#1899). The save manager's state goes from step to step on the game thread, and three of its
+# steps start work on the save thread and wait for it: they start the work first and store the "waiting" state after
+# that (1.9.0 0x7000d4bcf0, 0x7000d4bff0, 0x7000d4bc24). The save thread's completion callback acts on that state. When
+# the system takes the processor from the game thread between the two, which a PC with four cores or fewer does, the
+# work ends first: its callback finds no one waiting and sets "idle", and the late store then waits for a callback that
+# has already run. "Saving" stays on the screen and no save starts again. The state is stored before the work starts,
+# as the game itself does in its other saves (1.9.0 0x7000d4f9d8).
+def _save_wait(state, word, op):
+    def patch(gen, a):
+        assert _word(gen, a) == word, hex(_word(gen, a))
+        return ('{ ST32(c->x[19] + 0x3c, %d); %s }  /* %#x: the save manager waits from here */' % (state, op, a))
+    return patch
+
+
+def _save_wait_late(gen, a):
+    assert _word(gen, a) == 0xb9003e68, hex(_word(gen, a))  # str w8, [x19, #0x3c]
+    return '{ }  /* %#x: str w8, [x19, #0x3c] (stored before the work started) */' % a
+
+
 PATCHES = {
+    'arabic_reader': _arabic_reader,
+    'arabic_layouter': _arabic_layouter,
+    'arabic_print': lambda g, a: _replace_call(g, a, 0x94000030, 'rt_arabic_print'),
+    'arabic_lines': lambda g, a: _replace_call(g, a, 0x9400000e, 'rt_arabic_print'),
+    'arabic_glyph': lambda g, a: _replace_call(g, a, 0x94000451, 'rt_arabic_glyph'),
+    'arabic_begin': lambda g, a: _replace_call(g, a, 0x97ffb9d0, 'rt_arabic_begin'),
+    'arabic_end': lambda g, a: _replace_call(g, a, 0x97ffb9ab, 'rt_arabic_end'),
     'silent_link': _silent_link,
     'enemy_hp_numbers': _enemy_hp_numbers,
     'hero_soul_wind': _hero_soul_wind,
@@ -2177,6 +2461,7 @@ PATCHES = {
     'rune_no_cd_stasis': _rune_no_cd_stasis,
     'cook_great_success': _cook_great_success,
     'enemy_regen': _enemy_regen,
+    'blss_step_ray': _blss,
     'ui_layout_draw': _ui_layout_draw,
     'ui_layout_pane': _ui_layout_pane,
     'replace_tick_call': _replace_tick_call,
@@ -2249,9 +2534,13 @@ PATCHES = {
     'title_update': _title_tick,
     'title_button': _title_event,
     'pause_button': _pause_button,
+    'sensor_plus_get': _sensor_plus_get,
+    'sensor_compendium_get': _sensor_plus_get,
     'korok_radar_begin': _korok_radar_begin,
     'korok_panel_focus': _korok_panel_focus,
-    'korok_panel_select': _korok_panel_select,
+    'korok_picker_tick': _korok_picker_tick,
+    'korok_picker_open': _korok_picker_open,
+    'korok_guides': _korok_guides,
     'korok_radar_update': _korok_radar_update,
     'korok_search_npc': _korok_search_found,
     'korok_search_linked': _korok_search_found,
@@ -2281,6 +2570,7 @@ PATCHES = {
     'weather_forecast_publish': _weather_forecast_publish,
     'weather_hud_refresh': _weather_hud_refresh,
     'arrow_fall_gravity': _arrow_gravity,
+    'arrow_falls': _arrow_falls,
     'glide_overspeed_dec_181c': _glide_overspeed_dec,
     'glide_overspeed_dec_1824': _glide_overspeed_dec,
     'glide_overspeed_add_181c': _glide_overspeed_add,
@@ -2297,6 +2587,8 @@ PATCHES = {
     'stale_actor_flag3': _stale_actor_flag,
     'stale_actor_flag4': _stale_actor_flag,
     'stale_actor_ai_msg': _stale_actor_ai_msg,
+    'stale_actor_aimed': _stale_actor_aimed,
+    'stale_actor_last': _stale_actor_last,
     'phys_solver_steps': _solver_steps,
     'kf_angle': _kf_angle,
     'demo_move_arrive': _demo_move_arrive,
@@ -2306,6 +2598,8 @@ PATCHES = {
     'phys_motion_tick': _phys_motion_tick,
     'phys_motion_tick_c': _phys_motion_tick,
     'snd_frame_floor': _snd_frame_floor,
+    'snd_fade_frames': _snd_fade_frames,
+    'fx_shader_step': _fx_shader_step,
     'persp_matrix': _persp_matrix,
     'persp_matrix_offset': _persp_matrix_offset,
     'persp_unproject_y': _persp_unproject_y,
@@ -2337,6 +2631,9 @@ PATCHES = {
     'placement_mass_units': _placement_cap(0xd281a908, 8, 0xd48),       # mov x8, #0xd48 (a movk adds the type count)
     'placement_mass_heap': _placement_cap(0x52a02808, 8, 0x1400000),    # mov w8, #0x1400000
     'placement_pool_size': _placement_pool_size,
+    'placement_list_add': _placement_list_add,
+    'placement_unit': _placement_unit,
+    'placement_cells': _placement_cells,
     'pouch_item_get_one': _pouch_item_get_one,
     'grass_range': _grass_range,
     'grass_fade_blades': _grass_fade(27, 0x240),
@@ -2350,6 +2647,7 @@ PATCHES = {
     'grass_blade_lateral_far': _grass_blade_lateral,
     'tree_ranges': _tree_ranges,
     'tree_start': _tree_start,
+    'tree_margin': _tree_margin,
     'game_heap_size': _game_heap_size,
     'game_root_heap_size': _game_root_heap_size,
     'game_fixed_heap_size': _game_heap_grow(0x52a2ec00, 0, 0x17600000, 'rt_game_fixed_heap'),   # mov w0, #0x17600000
@@ -2407,7 +2705,31 @@ PATCHES = {
     'horse_ride': _horse_ride,
     'horse_stick_scale': _horse_stick_scale,
     'horse_play_rate': _horse_play_rate,
+    'arrow_stack_full': _arrow_stack_full,
+    'bullet_time_ok': _bullet_time_ok,
+    'demo_skip_state': _demo_skip_state,
+    'rain_slip': _rain_slip,
+    'horse_warp': _horse_warp,
+    'enemy_float_param': _enemy_float_param,
+    'enemy_lost_range': _enemy_lost_range,
+    'cryonis_break': _cryonis_break,
+    'link_speed_run': _link_speed(0),
+    'link_speed_swim': _link_speed(1),
+    'link_speed_climb': _link_speed(2),
+    'armor_resist_heat': _armor_resist(0),
+    'armor_resist_cold': _armor_resist(1),
+    'armor_resist_fire': _armor_resist(2),
+    'armor_resist_ice': _armor_resist(3),
+    'armor_resist_shock': _armor_resist(4),
+    'armor_resist_lightning': _armor_resist(5),
+    'armor_fire_set': _armor_fire_set,
     'item_tick': _item_tick,
+    'save_wait_end': _save_wait(0xd, 0xaa1303e0, 'c->x[0] = c->x[19];'),  # mov x0, x19
+    'save_wait_end_late': _save_wait_late,
+    'save_wait_auto': _save_wait(0xb, 0xaa1403e0, 'c->x[0] = c->x[20];'),  # mov x0, x20
+    'save_wait_auto_late': _save_wait_late,
+    'save_wait_manual': _save_wait(2, 0x7976d268, 'c->x[8] = LD16(c->x[19] + 0x1b68);'),  # ldrh w8, [x19, #0x1b68]
+    'save_wait_manual_late': _save_wait_late,
     'place_count_read': _place_count_read,
     'place_travel': _place_travel,
     'place_icon': _place_icon,

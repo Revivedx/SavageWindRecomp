@@ -1,18 +1,7 @@
 // Windows host check; no GPU or game files needed.
 // clang -O1 -Wall -Wextra -fuse-ld=lld -ffunction-sections -fdata-sections tools/test_perfmon_pdh.c \
-//   -Wl,--gc-sections -lpthread -lpdh -o build/test_perfmon_pdh.exe
+//   -Wl,--gc-sections -lpthread -o build/test_perfmon_pdh.exe
 #include <assert.h>
-#include <windows.h>
-#include <pdh.h>
-#include <pdhmsg.h>
-
-static PDH_STATUS WINAPI fake_collect(PDH_HQUERY query);
-static PDH_STATUS WINAPI fake_array(PDH_HCOUNTER counter, DWORD format, DWORD *size, DWORD *count,
-                                    PDH_FMT_COUNTERVALUE_ITEM_A *items);
-static PDH_STATUS WINAPI fake_value(PDH_HCOUNTER counter, DWORD format, DWORD *type, PDH_FMT_COUNTERVALUE *value);
-#define PdhCollectQueryData fake_collect
-#define PdhGetFormattedCounterArrayA fake_array
-#define PdhGetFormattedCounterValue fake_value
 #include "../runtime/perfmon.c"
 
 uint64_t rt_log_bytes;
@@ -102,6 +91,26 @@ int main(void) {
         assert(!pdh_instance_luid(short_name, &luid));
     }
     puts("ok: LUID parser, high/low order, mixed hex, PID prefixes, malformed and truncated names");
+
+    // Windows' own library has them all; one that lacks them all (kernel32 here) gives no numbers, and nothing is called
+    assert(pdh_lib() && pdh.array && pdh.value);
+    wchar_t from[MAX_PATH] = L"", system[MAX_PATH] = L"";
+    HMODULE lib = NULL;
+    assert(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(void *)pdh.value, &lib) &&
+           GetModuleFileNameW(lib, from, MAX_PATH) && GetSystemDirectoryW(system, MAX_PATH));
+    assert(!_wcsnicmp(from, system, wcslen(system)));
+    pdh_bind((void *)GetModuleHandleA("kernel32.dll"));
+    assert(!pdh.ok && !pdh.open && !pdh.value);
+    assert(sample().gpu_pct == -1 && cpu_clock_mhz() == -1 && thermal_zone_c() == -1);
+    // (a library with all but PdhGetFormattedCounterValue, as in #1846: only the processor's clock is missing)
+    pdh.tried = wp.tried = cc.tried = tz.tried = false;
+    assert(pdh_lib());
+    pdh.value = NULL;
+    assert(cpu_clock_mhz() == -1);
+    (void)sample();
+    assert(wp.tried && !cc.ok);
+    puts("ok: pdh.dll from System32, and one that lacks functions");
+    pdh.collect = fake_collect, pdh.array = fake_array, pdh.value = fake_value;
 
     wp.tried = wp.ok = wp.mem_ok = wp.shared_ok = true;
     wp.eng = (PDH_HCOUNTER)1;

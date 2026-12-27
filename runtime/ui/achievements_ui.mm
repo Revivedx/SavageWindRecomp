@@ -18,6 +18,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"  // (ImTextCharFromUtf8)
 #include "../achievements.h"
+#include "../achievements_report.h"
 #include "achievements_ui.h"
 #include "ach_icon.h"
 #include "quick_hint_font.h"
@@ -31,7 +32,7 @@ namespace {
 // holds, and fades out.
 const double TOAST_SECONDS = 5.5, FADE_IN = 0.30, FADE_OUT = 0.40;
 struct Toast { int index, kind; double start; bool is_progress; unsigned prog_cur, prog_target; };  // kind: 0 the achievement, 1 its reward given, 2 no room for it,
-                                                                                              // 3 in a chest in front of Link
+                                                                                              // 3 in a chest in front of Link, 4 this session reports (index 0, unused)
 std::deque<Toast> shown;  // render thread only
 const ImVec4 GOLD(0.93f, 0.76f, 0.33f, 1), GREY(0.62f, 0.62f, 0.60f, 1);
 ImFont *g_title_font, *g_body_font;  // (ach_ui_fonts)
@@ -76,9 +77,9 @@ void pull_new(double now) {
         if (!(demo_due && !demo_ids.empty()) && !ach_toast_take(&i)) break;
         if (shown.size() >= 3) shown.erase(progress_one());
         if (demo_due && !demo_ids.empty()) i = demo_ids.front(), demo_ids.pop_front(), fprintf(stderr, "[achievements] demo toast\n");
-        int kind = i >= ACH_TOAST_CHEST ? 3 : i >= ACH_TOAST_WAITING ? 2 : i >= ACH_TOAST_REWARD ? 1 : 0;
+        int kind = i >= ACH_TOAST_REPORT ? 4 : i >= ACH_TOAST_CHEST ? 3 : i >= ACH_TOAST_WAITING ? 2 : i >= ACH_TOAST_REWARD ? 1 : 0;
         shown.push_back({i - kind * ACH_TOAST_REWARD, kind, now, false, 0, 0});
-        any = true;
+        any |= kind != 4;  // (the report's notice has no sound)
         last |= i >= 0 && i < g_ach_count && g_ach_defs[i].kind == ACH_META;
     }
     if (last) ach_sound_play_final();  // (once for the batch: the last achievement's own, else the game's "Yahaha!")
@@ -207,6 +208,7 @@ bool ach_ui_game_fonts(ImFontAtlas *atlas) {
     add(tr("Achievement Obtained")), add(tr("Reward Obtained")), add(tr("Reward Waiting")), add(tr("Reward: %s"));
     add(tr("No room in the pouch: make some and the reward comes by itself."));
     add(tr("Reward in a Chest")), add(tr("No room in the pouch: the reward is in the chest in front of you."));
+    add(tr("Report to RecompLauncher")), add(tr("Your achievements are reported")), add(tr("From now on this session. To stop it: Options > Gameplay."));
     for (int i = 0; i < g_ach_count; i++) add(tr(g_ach_defs[i].name)), add(tr(g_ach_defs[i].desc));
     // Normal_00: the game's text; its titles (item names, the option rows) are the same font, slanted (slanted_text)
     static const char *const fonts[] = {"Normal_00.bffnt"};
@@ -233,7 +235,10 @@ void ach_ui_toasts(float display_w, float display_h, float scale) {
         return;
     }
     double now = ImGui::GetTime();
-    while (!shown.empty() && now - shown.front().start > TOAST_SECONDS) shown.pop_front();
+    while (!shown.empty() && now - shown.front().start > TOAST_SECONDS) {
+        if (shown.front().kind == 4) ach_report_noticed();  // (it was up for its whole time)
+        shown.pop_front();
+    }
     pull_new(now);
     look_progress();
     show_progress(now);
@@ -257,6 +262,13 @@ void ach_ui_toasts(float display_w, float display_h, float scale) {
             char pbuf[64];
             snprintf(pbuf, sizeof pbuf, "%u / %u: %s", t.prog_cur, t.prog_target, tr(in.def->desc));
             desc = pbuf;
+            rew.clear();
+            return;
+        }
+        if (t.kind == 4) {
+            *head = tr("Report to RecompLauncher");
+            *name = tr("Your achievements are reported");
+            desc = tr("From now on this session. To stop it: Options > Gameplay.");
             rew.clear();
             return;
         }
@@ -301,7 +313,7 @@ void ach_ui_toasts(float display_w, float display_h, float scale) {
                sd = df->CalcTextSizeA(s_desc, FLT_MAX, 0, desc.c_str());
         ImVec2 sr = rew.empty() ? ImVec2(0, 0) : rf->CalcTextSizeA(s_desc, FLT_MAX, 0, rew.c_str());
         float rgap = rew.empty() ? 0 : 4 * scale;  // (the reward line, under the description)
-        ImTextureID pic = ach_icon(in.def->id);  // (the player's picture for it, if there is one)
+        ImTextureID pic = shown[k].kind == 4 ? (ImTextureID)0 : ach_icon(in.def->id);  // (the player's picture for it, if there is one)
         float pad = 16 * scale, icon = 76 * scale, gap = 18 * scale;
         float text_w = std::max(std::max(sh.x, sr.x), std::max(sn.x, sd.x));
         float w = std::max(pad + icon + gap + text_w + pad * 1.6f, all_w);
@@ -366,6 +378,11 @@ void ach_ui_toasts(float display_w, float display_h, float scale) {
         if (pic) {
             float pr = ir * 0.86f;
             dl->AddImage(pic, ImVec2(cx - pr, cy - pr), ImVec2(cx + pr, cy + pr), ImVec2(0, 0), ImVec2(1, 1), col(1, 1, 1, a));
+        } else if (shown[k].kind == 4) {  // (the report's notice: an arrow going out)
+            float r = ir * 0.5f;
+            ImU32 c = col(0.98f, 0.84f, 0.45f, a);
+            dl->AddRectFilled(ImVec2(cx - r * 0.3f, cy - r * 0.1f), ImVec2(cx + r * 0.3f, cy + r), c);
+            dl->AddTriangleFilled(ImVec2(cx - r, cy), ImVec2(cx, cy - r), ImVec2(cx + r, cy), c);
         } else {  // (no picture: three triangles in gold)
             ImU32 gold = col(0.98f, 0.84f, 0.45f, a);
             float t = ir * 0.62f, hgt = t * 0.866f, bx = cx - t, by = cy + hgt;
@@ -399,8 +416,7 @@ void ach_ui_toasts(float display_w, float display_h, float scale) {
 }
 
 void ach_ui_tab(void) {
-    int total = g_ach_count;
-    ImGui::TextColored(GOLD, "%s  %d / %d", tr("Achievements unlocked"), ach_unlocked_total(), total);
+    ImGui::TextColored(GOLD, "%s  %d / %d", tr("Achievements unlocked"), ach_unlocked_total(), ach_total());
     ImGui::TextColored(GREY, "%s", tr("They unlock as you play. Each save has its own and they're only announced once: a new game starts from zero. Some give a reward, once for each save."));
     ImGui::Spacing();
     if (!g_settings.achievements) {
@@ -410,7 +426,7 @@ void ach_ui_tab(void) {
         ImGui::TextColored(GOLD, "%s", tr("Achievements paused for this session (cheats were used). Restart the game to resume."));
         ImGui::Spacing();
     }
-    for (int i = 0; i < total; i++) {
+    for (int i = 0; i < g_ach_count; i++) {
         AchInfo in;
         ach_info(i, &in);
         if (!in.def) continue;

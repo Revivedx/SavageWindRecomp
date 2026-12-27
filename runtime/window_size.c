@@ -345,18 +345,24 @@ void winsize_refresh(void *win) {
     refresh_display(win ? SDL_GetDisplayForWindow((SDL_Window *)win) : target_display());
 }
 
-// Savage Wind Configuration (runtime/ui/launcher.mm) is always a window, never fullscreen: 1280 x 800 points, at most
-// 90 % of the display's usable area, never smaller than 960 x 600 (or the display). The game's own Video settings
+// Savage Wind Configuration (runtime/ui/launcher.mm) is always a window, never fullscreen: the size the player left it
+// at (#1933; at most the display's usable area), or 1280 x 800 points, at most 90 % of that area; never smaller than
+// 960 x 600 (or the display). It opens maximized if it was closed so. The game's own Video settings
 // (fullscreen, size, monitor) apply once Play is pressed (winsize_config_mode(false), then winsize_apply).
 static bool g_config_mode;
+static SDL_Window *g_config_sized;  // the window that has Configuration's size (sized once: the player's own resizing stays)
+static WinSize g_config_seen;        // its size then, or as noted since
 void winsize_config_mode(bool on) { g_config_mode = on; }
 bool winsize_config_active(void) { return g_config_mode; }
 void winsize_config_size(unsigned display, int *w, int *h, int *min_w, int *min_h) {
     int cw = 1280, ch = 800, mw = 960, mh = 600;
+    bool own = g_settings.config_w > 0 && g_settings.config_h > 0;
+    if (own) cw = g_settings.config_w, ch = g_settings.config_h;
     SDL_Rect u;
     if (display && SDL_GetDisplayUsableBounds((SDL_DisplayID)display, &u) && u.w > 0 && u.h > 0) {
-        if (cw > u.w * 9 / 10) cw = u.w * 9 / 10;
-        if (ch > u.h * 9 / 10) ch = u.h * 9 / 10;
+        int most_w = own ? u.w : u.w * 9 / 10, most_h = own ? u.h : u.h * 9 / 10;
+        if (cw > most_w) cw = most_w;
+        if (ch > most_h) ch = most_h;
         if (mw > u.w) mw = u.w;
         if (mh > u.h) mh = u.h;
     }
@@ -373,20 +379,52 @@ static void config_window(SDL_Window *w) {
         SDL_SetWindowFullscreen(w, false);
         SDL_SyncWindow(w);
     }
-    if (SDL_GetWindowFlags(w) & SDL_WINDOW_MAXIMIZED) SDL_RestoreWindow(w);
+    if (g_config_sized != w && (SDL_GetWindowFlags(w) & SDL_WINDOW_MAXIMIZED)) SDL_RestoreWindow(w), SDL_SyncWindow(w);
     int cw, ch, mw, mh;
     winsize_config_size(d, &cw, &ch, &mw, &mh);
     SDL_SetWindowMinimumSize(w, mw, mh);
     int now_w = 0, now_h = 0;
     SDL_GetWindowSize(w, &now_w, &now_h);
-    static SDL_Window *sized;  // (sized once per window: the player's own resizing stays)
-    if (sized != w || now_w < mw || now_h < mh) {
+    if (g_config_sized != w || now_w < mw || now_h < mh) {
+        // the whole window on the screen, title bar too, when the size kept is nearly the display's
+        int top = 0, left = 0, bottom = 0, right = 0;
+        SDL_Rect u;
+        if (d && SDL_GetDisplayUsableBounds(d, &u) && SDL_GetWindowBordersSize(w, &top, &left, &bottom, &right)) {
+            if (cw > u.w - left - right && u.w - left - right >= mw) cw = u.w - left - right;
+            if (ch > u.h - top - bottom && u.h - top - bottom >= mh) ch = u.h - top - bottom;
+        }
         SDL_SetWindowSize(w, cw, ch);
         if (d) SDL_SetWindowPosition(w, (int)SDL_WINDOWPOS_CENTERED_DISPLAY(d), (int)SDL_WINDOWPOS_CENTERED_DISPLAY(d));
         SDL_SyncWindow(w);
-        sized = w;
-        LOG("[window] Configuration: a %dx%d window (at least %dx%d)\n", cw, ch, mw, mh);
+        SDL_GetWindowSize(w, &g_config_seen.w, &g_config_seen.h);
+        if (g_settings.config_max) SDL_MaximizeWindow(w);
+        g_config_sized = w;
+        LOG("[window] Configuration: a %dx%d window (at least %dx%d)%s\n", cw, ch, mw, mh, g_settings.config_max ? ", maximized" : "");
     }
+}
+
+bool winsize_config_note(void *win, bool now) {
+    SDL_Window *w = (SDL_Window *)win;
+    static WinSize last;
+    static bool last_max, known;
+    static uint64_t since;
+    if (!w || !g_config_mode || g_config_sized != w || getenv("SAVAGEWIND_WINDOW") || getenv("SAVAGEWIND_HIDDEN")) return false;
+    SDL_WindowFlags f = SDL_GetWindowFlags(w);
+    if (f & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIDDEN)) return false;
+    bool max = (f & SDL_WINDOW_MAXIMIZED) != 0;
+    WinSize s = {0, 0};
+    SDL_GetWindowSize(w, &s.w, &s.h);
+    uint64_t t = SDL_GetTicks();
+    if (!same(s, last) || max != last_max || !known) last = s, last_max = max, since = t, known = true;
+    if (!now && t - since < 1000) return false;  // (still being dragged)
+    bool changed = max != g_settings.config_max;
+    g_settings.config_max = max;
+    if (!max && s.w > 0 && s.h > 0 && !same(s, g_config_seen)) {  // (maximized: the size to go back to stays)
+        g_config_seen = s;
+        g_settings.config_w = s.w, g_settings.config_h = s.h;
+        changed = true;
+    }
+    return changed;
 }
 
 void winsize_apply(void *win) {
@@ -396,7 +434,11 @@ void winsize_apply(void *win) {
         config_window(w);
         return;
     }
-    SDL_SetWindowMinimumSize(w, 0, 0);  // (back from Configuration: the game's sizes)
+    if (g_config_sized == w) {  // (back from Configuration: the game's sizes, from a plain window as always)
+        g_config_sized = NULL;
+        if (SDL_GetWindowFlags(w) & SDL_WINDOW_MAXIMIZED) SDL_RestoreWindow(w), SDL_SyncWindow(w);
+    }
+    SDL_SetWindowMinimumSize(w, 0, 0);
     static bool first = true;
     // test windows (SAVAGEWIND_WINDOW / SAVAGEWIND_HIDDEN) keep their size and display at start and are never made
     // fullscreen

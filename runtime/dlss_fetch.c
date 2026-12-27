@@ -68,6 +68,8 @@ extern char **environ;
 static const LibFile k_files[] = {
     {"lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16", "libnvidia-ngx-dlss.so.310.9.16", 59481944,
      "30982c937afed85c96b8d313323de9a650a2eec6de1bb0f714b21750f4ce98f6"},
+    {"lib/Linux_x86_64/rel/libnvidia-ngx-dlssg.so.310.9.16", "libnvidia-ngx-dlssg.so.310.9.16", 7391232,
+     "574839cae01c835de4d5845c36ca9cf75361f8160bd52397142c36a24e29e6f7"},
     {"LICENSE.txt", "NVIDIA-DLSS-LICENSE.txt", 26620, "d4216e39ebef5f9b50a6712ebb37beeb5379862a67733a9999c651f21592aaf0"},
 };
 

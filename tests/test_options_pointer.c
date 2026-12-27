@@ -10,6 +10,8 @@
 #undef RT_ON_RESET
 #define RT_ON_RESET(fn) static void fn(void)
 #include "../runtime/pc_cursor.c"
+#include "../runtime/map_strip.c"
+void input_mouse_position(float *x,float *y){(void)x;(void)y;abort();}
 
 Settings g_settings = {.pc_cursor = true};
 GameSites g_site;
@@ -37,6 +39,7 @@ float output_ui_extra_y(void){return 0;}
 static bool test_cam_live;
 bool input_cam_live(void){return test_cam_live;}
 uint64_t framepace_script_frame(uint64_t value){return value;}
+uint64_t framepace_game_frame(void){static uint64_t frame;return ++frame;}
 void input_pc_escape(bool down){(void)down;abort();}
 void input_pc_map_axes(float out[2]){(void)out;abort();}
 void input_pc_rotate_motion(float dx,float dy){(void)dx;(void)dy;abort();}
@@ -538,7 +541,7 @@ int main(void) {
     pc_cursor_reset();assert(!options_scroll_valid&&!options_screen_active&&!options_rows_active);
     assert(!pointer_gamepad_input);
     puts("PASS: controller opens/owns map, native helper bypass, cursor-cache release outside window, stick dead zone, mouse reclaim and WASD preservation");
-    // Quick equipment: movement/click/drag cannot select; wheel moves once and
+    // Quick equipment: clicks cannot select, nor movement as the menu opens; wheel moves once and
     // clamps. The cursor is hidden even if its old absolute position is outside.
     quick_test_screen=GUEST_LO+0xa000;quick_test_list=GUEST_LO+0xe000;
     ST64(sa+8*0x2d,quick_test_screen);ST64(quick_test_screen,0x7001cf51d8ull);
@@ -560,6 +563,20 @@ int main(void) {
     assert(pc_cursor_event(&event));frame++;native_special(&cpu,sa,0);assert(quick_test_moves==1);
     event.wheel.y=1;assert(pc_cursor_event(&event));frame++;native_special(&cpu,sa,0);
     assert(quick_test_moves==2&&LD32(quick_test_screen+0x387c)==20);
+    // A clear move to the side chooses (#1564): an item for 300 counts, half as many at sensitivity 2
+    #define QUICK_MOVE(x,y,moves,item) do {event.type=SDL_EVENT_MOUSE_MOTION;event.motion.xrel=x;event.motion.yrel=y; \
+        assert(pc_cursor_event(&event));frame++;assert(native_special(&cpu,sa,0)); \
+        assert(quick_test_moves==moves&&LD32(quick_test_screen+0x387c)==item);} while(0)
+    g_settings.mouse_sens=1;
+    QUICK_MOVE(400,0,2,20);                         // just after the wheel: nothing
+    now+=QUICK_REST_NS+1;ST32(quick_test_screen+0x387c,10);
+    QUICK_MOVE(200,0,2,10);QUICK_MOVE(1000,20,3,20);QUICK_MOVE(1000,0,3,20);  // a flick: one item, then a short rest
+    now+=QUICK_REPEAT_NS+1;QUICK_MOVE(310,0,4,30);
+    now+=QUICK_REPEAT_NS+1;QUICK_MOVE(900,0,4,30);  // the end of the list holds, and the way back is not longer
+    now+=QUICK_REPEAT_NS+1;QUICK_MOVE(-310,0,5,20);
+    now+=QUICK_REST_NS+1;QUICK_MOVE(-200,0,5,20);now+=QUICK_REST_NS+1;QUICK_MOVE(-200,0,5,20);  // a pause between
+    now+=QUICK_REST_NS+1;QUICK_MOVE(-100,350,5,20);QUICK_MOVE(-250,0,5,20);  // up and down
+    now+=QUICK_REST_NS+1;g_settings.mouse_sens=2;QUICK_MOVE(160,0,6,30);now+=QUICK_REPEAT_NS+1;QUICK_MOVE(-160,0,7,20);g_settings.mouse_sens=0;
     event.type=SDL_EVENT_KEY_DOWN;event.key.scancode=SDL_SCANCODE_RIGHT;
     assert(!pc_cursor_event(&event));assert(pc_cursor_buttons(1ull<<14)==(1ull<<14));
     ST32(g_site.pause_state,0);ST64(sa+8*0x2d,0);pc_cursor_frame();assert(!quick_wheel_only);
@@ -770,12 +787,63 @@ int main(void) {
     assert(pc_cursor_sensor_active());
     assert(pc_cursor_buttons((1ull<<12)|(1ull<<5))==(8|(1ull<<5)));
     assert(pc_cursor_buttons(1ull<<5)==(1ull<<5));
+    // The interactive map's strip up over it: closed, D-pad Left is still the sensor's; open, it isn't; the map gone, it is
+    StripView strip={-168,-251,42,{-590,-335,-490,-305},true,false};
+    map_strip_frame(&strip);assert(pc_cursor_buttons(1ull<<12)==8);
+    map_strip_act(STRIP_OPEN);assert(!pc_cursor_sensor_active()&&pc_cursor_map_navigation()&&pc_cursor_buttons(1ull<<12)==1ull<<12);
+    now+=200000000;assert(pc_cursor_buttons(1ull<<12)==8);
+    // A click on an icon is the strip's alone; one on the map beside it, and its release over the strip, the map's
+    map_strip_frame(&strip);
+    {
+        window_width=1280;window_height=720;
+        SDL_Event click={0};click.button.button=SDL_BUTTON_LEFT;click.button.x=640;click.button.y=360+251;
+        unsigned p=presses,r=releases;
+        click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;assert(pc_cursor_event(&click)&&presses==p&&!held);
+        click.type=SDL_EVENT_MOUSE_BUTTON_UP;assert(pc_cursor_event(&click)&&releases==r&&map_strip_switched()==1u<<4);
+        click.button.y=360;click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;assert(pc_cursor_event(&click)&&presses==p+1&&held);
+        click.button.y=360+251;click.type=SDL_EVENT_MOUSE_BUTTON_UP;assert(pc_cursor_event(&click)&&releases==r+1&&!held&&!map_strip_switched());
+    }
+    now+=200000000;
     pointer_gamepad_input=true;assert(!pc_cursor_sensor_active());
     assert(pc_cursor_buttons(1ull<<12)==(1ull<<12));
     pointer_gamepad_input=false;map_canvas_active=false;
     assert(pc_cursor_buttons(1ull<<12)==(1ull<<12));
     map_canvas_active=true;g_settings.pc_cursor=false;
     assert(pc_cursor_buttons(1ull<<12)==(1ull<<12));g_settings.pc_cursor=true;
+    // The slate's Album and Compendium (#1864): a wheel notch is one flick of the right stick, down to the next page
+    {
+        uint64_t mgr=(uint64_t)(uintptr_t)memory+0xb000,list=mgr+0x100,page=mgr+0x400,box=mgr+0x600,state=mgr+0x800;
+        memset((void*)(uintptr_t)mgr,0,0x900);
+        uint64_t old_mgr=g_site.screen_mgr,old_pause=g_site.pause_state;
+        g_site.screen_mgr=mgr+0x80;ST64(mgr+0x80,mgr);g_site.pause_state=state;ST32(state,2);
+        ST32(mgr+0x28,0x55);ST64(mgr+0x30,list);
+        ST64(list+8*0x3e,box);
+        ST8(page+0xfe,2);map_canvas_active=false;
+        const uint64_t pages[]={0x7001ce67b0ull,0x7001ce9080ull};
+        for(unsigned i=0;i<2;i++) {
+            ST64(page,pages[i]);ST64(list+8*0x20,i?0:page);ST64(list+8*0x21,i?page:0);now+=1000000000;wheel=0;assert(!pc_cursor_page_stick());
+            wheel=-1;assert(pc_cursor_page_stick()==1&&!wheel);
+            now+=79000000;assert(pc_cursor_page_stick()==1);
+            now+=1000000;assert(!pc_cursor_page_stick());now+=1000000000;assert(!pc_cursor_page_stick());
+            wheel=1;assert(pc_cursor_page_stick()==-1);now+=1000000000;assert(!pc_cursor_page_stick());
+            // Three notches are three flicks with the stick at rest between them; a long spin ends soon after
+            unsigned flicks=0;int last=0;
+            wheel=-3;for(int t=0;t<300;t++){int v=pc_cursor_page_stick();assert(v>=0);flicks+=v&&!last;last=v;now+=10000000;}
+            assert(flicks==3&&!wheel);
+            wheel=-40;flicks=0;for(int t=0;t<300;t++){int v=pc_cursor_page_stick();flicks+=v&&!last;last=v;now+=10000000;}
+            assert(flicks==4&&!wheel);
+        }
+        // Off, or the controller's turn: untouched. A question over the page, or the Runes: the notches are dropped
+        g_settings.pc_cursor=false;wheel=-1;assert(!pc_cursor_page_stick()&&wheel==-1);g_settings.pc_cursor=true;
+        ST8(box+0xfe,2);assert(!pc_cursor_page_stick()&&!wheel);ST8(box+0xfe,0);
+        ST64(list+8*0x21,0);ST64(list+8*0x1f,page);ST64(page,0x7001cea188ull);wheel=-1;assert(!pc_cursor_page_stick()&&!wheel);
+        // Any other screen keeps its own wheel: the map (the page hidden), the inventory, play
+        ST64(list+8*0x1f,0);ST64(list+8*0x20,page);ST64(page,pages[0]);ST8(page+0xfe,0);wheel=-1;assert(!pc_cursor_page_stick()&&wheel==-1);
+        ST8(page+0xfe,2);ST32(state,4);assert(!pc_cursor_page_stick()&&wheel==-1);
+        ST32(state,0);assert(!pc_cursor_page_stick()&&wheel==-1);
+        wheel=0;g_site.screen_mgr=old_mgr;g_site.pause_state=old_pause;map_canvas_active=true;
+        memset((void*)(uintptr_t)mgr,0,0x900);
+    }
     // The panel's visibility survives a trip to the compendium; a one-tick
     // open request cannot tell us who should receive input on return.
     sensor_test_screen=(uint64_t)(uintptr_t)memory+0xb000;

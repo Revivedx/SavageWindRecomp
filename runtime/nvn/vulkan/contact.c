@@ -9,7 +9,7 @@
 //
 // The cascades (896 texels across tens of metres) are too coarse for the shadow a foot, a stone or a strap casts
 // where it touches. So at the first draw after the composite, a full-screen draw marches each sunlit pixel within
-// 80 m 16 steps toward the sun through the scene's depth; where the ray passes a little behind something close, the
+// 40 m 16 steps toward the sun through the scene's depth; where the ray passes a little behind something close, the
 // pixel is in a contact shadow and its colour is multiplied down (blending dst * k: no copy of the colour and no
 // storage usage on the game's targets, so turning it on and off needs no new images). What is drawn after the
 // composite (water, effects, the sky) is left as it is. Only the sun mask's sunlit pixels are darkened, so the
@@ -94,14 +94,16 @@ static const char *k_contact_src =
     "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
     // (how much of the colour to take away, 0 to 0.6)
     "float shade(ivec2 px, vec2 uv, float z, float sun) {\n"
-    "  if (!(sun > 0.0) || !(z < 80.0)) return 0.0;\n"
+    "  if (!(sun > 0.0) || !(z < 40.0)) return 0.0;\n"
     "  vec3 p = view_at(uv, z);\n"
     // (only direct sunlight is taken away: a face turned from the sun gets none, and the composite put its ambient
     //  light and fog there; a face at a grazing angle a share)
     "  float facing = smoothstep(0.0, 0.3, dot(normal_at(px), pc.sun.xyz));\n"
     "  if (facing <= 0.0 || blade(px, z)) return 0.0;\n"
-    // (longer further out, where a pixel covers more ground: 0.24 m up to 4 m, 0.6 m at 10 m, 1.8 m from 30 m)
-    "  float step_len = 0.6 * clamp(z / 10.0, 0.4, 3.0) / 16.0;\n"
+    // (longer further out, where a pixel covers more ground: 0.24 m up to 4 m, 0.6 m from 10 m. It went on to 1.8 m at
+    //  30 m: that far it found the sheets of leaves a tree is made of, which cross each other, and drew a dark stroke
+    //  along each crossing, #1840)
+    "  float step_len = 0.6 * clamp(z / 10.0, 0.4, 1.0) / 16.0;\n"
     "  float lo = 0.02 + z * 0.002, hi = 0.10 + z * 0.006;\n"
     // (a hit counts once the ray has stayed behind a surface for 8 cm, and two steps at least: the ray passes
     //  behind a grass blade, a few centimetres across, within a step or two, behind a limb, a stone or a wall for
@@ -122,7 +124,7 @@ static const char *k_contact_src =
     "      run = 0;\n"
     "    }\n"
     "  }\n"
-    "  return min(pc.sun.w * hit * (1.0 - smoothstep(40.0, 80.0, z)) * facing * sun, 0.6);\n"
+    "  return min(pc.sun.w * hit * (1.0 - smoothstep(15.0, 40.0, z)) * facing * sun, 0.6);\n"
     "}\n"
     "void main() {\n"
     "  dim = ivec2(pc.size.xy);\n"
@@ -156,6 +158,7 @@ static struct {
     int masks;                   // passes that looked like the mask this frame (the first one is taken)
     bool flip, dm1;
     bool pending;                // the composite was drawn: the march comes before whatever is drawn next
+    bool done;                   // this frame's march is made: once a G-buffer
     float pc[16];
     bool logged, no_cam_logged, none_logged;
     uint64_t on_frame, ran;      // (the log: the frame the setting was seen on first, marches recorded)
@@ -165,7 +168,7 @@ RT_ON_RESET(contact_reset) {
     C.gb_frame = 0;
     C.gb_depth_t = C.scene_t = C.mask_t = C.mask_last = NULL;
     C.scene = C.depth = C.mask = NULL;
-    C.pending = false;
+    C.pending = C.done = false;
 }
 
 static bool make_pipeline(VkFormat fmt) {
@@ -240,6 +243,7 @@ static TexBackend *target(NvnTexture *t) { return t && t->backend ? vk_tex(t, tr
 
 static void march(void) {
     C.pending = false;
+    C.done = true;
     // (looked up now: a backend kept since the G-buffer was seen may have been remade)
     TexBackend *sb = target(C.scene_t), *db = target(C.gb_depth_t), *mb = target(C.mask_t);
     if (!sb || !db || !sb->image || !db->image || !make_pipeline(sb->format)) return;
@@ -322,6 +326,10 @@ void contact_draw(bool flip_y, bool depth_minus_one) {
         comp = db && db->width == C.scene->width && db->height == C.scene->height;
     }
     if (C.pending && !comp) march();
+    // (the first run of composite draws is the lighting. Later ones into the same buffer, over its depth and with the
+    // same camera are fog and effects: up to six more a frame in Hateno, and a march after each multiplied the shadow
+    // down to black, #1840)
+    if (comp && C.done) return;
     if (comp && !C.pending) {
         Range u = st.ubuf[1][0];
         const float *f = (const float *)(uintptr_t)u.addr;
@@ -357,7 +365,7 @@ void contact_draw(bool flip_y, bool depth_minus_one) {
         C.gb_depth_t = d, C.scene_t = c5, C.mask_t = C.mask_last = NULL;
         C.scene = sb, C.depth = db, C.mask = NULL, C.masks = 0;
         C.flip = flip_y, C.dm1 = depth_minus_one;
-        C.pending = false;
+        C.pending = C.done = false;
         return;
     }
     // the mask: after the G-buffer, 6 targets at half the scene's size (rounded either way), the sixth RGBA8; the

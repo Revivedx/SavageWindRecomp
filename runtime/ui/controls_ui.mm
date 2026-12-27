@@ -26,14 +26,14 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
     const bool waiting2 = cap_dev == dev && cap_slot == slot && cap_alt;
     if (waiting) snprintf(lbl, sizeof lbl, "%s  %d##%d_%d", tr(dev == BIND_DEV_PAD ? "Press a button..." : "Press a key..."),
                           (ms_left + 999) / 1000, dev, slot);
-    else snprintf(lbl, sizeof lbl, "%s##%d_%d", tr(dev == BIND_DEV_PAD ? bind_pad_label(g_bind_pad[slot], fam) :
-                                                    bind_key_label(g_bind_key[slot])), dev, slot);
+    else snprintf(lbl, sizeof lbl, "%s##%d_%d", tr(dev == BIND_DEV_PAD ? bind_pad_label(bind_host(dev, slot, false), fam) :
+                                                    bind_key_label(bind_host(dev, slot, false))), dev, slot);
     // changed from the default: gold text; the same button / key on two inputs (a hand-edited savagewind.ini): red
     const int16_t *t = dev == BIND_DEV_PAD ? g_bind_pad : g_bind_key;
     int pushed = 0;
     bool dup = false;
     for (int i = 0; i < BIND_KEY_COUNT; i++)
-        dup |= i != slot && i != BIND_DURABILITY && slot != BIND_DURABILITY &&
+        dup |= i != slot && !bind_slot_shares(i) && !bind_slot_shares(slot) &&
                (dev == BIND_DEV_KEY ? bind_key_same_context(i, slot) : bind_pad_slot(i)) && t[i] == t[slot] &&
                t[slot] > (dev == BIND_DEV_PAD ? -1 : 0);
     if (waiting) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.42f, 0.12f, 1)); pushed++; }
@@ -50,7 +50,7 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
     }
     ImGui::PopStyleColor(pushed);
     if (ImGui::BeginPopupContextItem()) {  // (#1492: only the action rows had one)
-        const int h = dev == BIND_DEV_PAD ? g_bind_pad[slot] : g_bind_key[slot];
+        const int h = bind_host(dev, slot, false);
         if (ImGui::MenuItem(tr("Use default"), NULL, false, !bind_is_default_slot(dev, slot))) { bind_set1(dev, slot, BIND_HOST_DEFAULT); settings_save(); }
         if (ImGui::MenuItem(tr("Unbind"), NULL, false, dev == BIND_DEV_PAD ? h >= 0 : h > 0)) { bind_set1(dev, slot, dev == BIND_DEV_PAD ? -1 : 0); settings_save(); }
         ImGui::EndPopup();
@@ -91,16 +91,19 @@ static const char *host_name(int dev, int host, int fam) {
 }
 // what the slot is bound to now
 static const char *slot_binding(int dev, int slot, int fam) {
-    if (!bind_slot_is_action(slot)) return host_name(dev, dev == BIND_DEV_PAD ? g_bind_pad[slot] : g_bind_key[slot], fam);
-    const int h = dev == BIND_DEV_PAD ? g_act_pad[slot - BIND_ACTION] : g_act_key[slot - BIND_ACTION];
-    return h == ACT_NONE ? tr("Unbound") : h == ACT_FOLLOW ? tr("Default") : host_name(dev, h, fam);
+    if (!bind_slot_is_action(slot)) return host_name(dev, bind_host(dev, slot, false), fam);
+    const int h = act_effective(dev, slot - BIND_ACTION, NULL);  // (where it acts: the game's jump swap, a follow)
+    return h == ACT_NONE ? tr("Unbound") : host_name(dev, h, fam);
 }
 
-// An action's cell: its own binding in gold, or (grey) the button of the Switch input the game reads for it, which
-// is what it follows until it is given one. Right-click: back to that, or nothing.
+// An action's cell: the button it answers to now (act_effective), in gold when that is a binding of its own, grey when
+// it is its factory binding (where the game's Swap jump and cancel puts it) or Sprint's, which Lower shield follows.
+// Right-click: back to the factory binding, or nothing.
 static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int ms_left) {
     const int slot = BIND_ACTION + id;
-    const int host = dev == BIND_DEV_PAD ? g_act_pad[id] : g_act_key[id];
+    int how;
+    act_effective(dev, id, &how);
+    const bool own = how == 0;
     const int host2 = dev == BIND_DEV_PAD ? g_act_pad2[id] : g_act_key2[id];
     const bool cap_alt = bind_capture_is_alt();
     const bool waiting = cap_dev == dev && cap_slot == slot && !cap_alt;
@@ -108,14 +111,10 @@ static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int
     char lbl[96], lbl2[96];
     if (waiting) snprintf(lbl, sizeof lbl, "%s  %d##a%d_%d", tr(dev == BIND_DEV_PAD ? "Press a button..." : "Press a key..."),
                           (ms_left + 999) / 1000, dev, id);
-    else if (host == ACT_FOLLOW) {
-        const int b = act_switch_button(id);  // (-1 until the game has run: the start screen)
-        snprintf(lbl, sizeof lbl, "%s##a%d_%d", b < 0 ? tr("Default") :
-                 host_name(dev, dev == BIND_DEV_PAD ? g_bind_pad[b] : g_bind_key[b], fam), dev, id);
-    } else snprintf(lbl, sizeof lbl, "%s##a%d_%d", slot_binding(dev, slot, fam), dev, id);
+    else snprintf(lbl, sizeof lbl, "%s##a%d_%d", slot_binding(dev, slot, fam), dev, id);
     int pushed = 0;
     if (waiting) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.42f, 0.12f, 1)); pushed++; }
-    if (host != ACT_FOLLOW) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.82f, 0.38f, 1)); pushed++; }
+    if (own) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.82f, 0.38f, 1)); pushed++; }
     else if (!waiting) { ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)); pushed++; }
     float avail = ImGui::GetContentRegionAvail().x;
     float gap = ImGui::GetStyle().ItemSpacing.x;
@@ -128,8 +127,11 @@ static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int
     }
     ImGui::PopStyleColor(pushed);
     if (ImGui::BeginPopupContextItem()) {
-        if (ImGui::MenuItem(tr("Use default"), NULL, false, host != ACT_FOLLOW)) { act_set(dev, id, ACT_FOLLOW); settings_save(); }
-        if (ImGui::MenuItem(tr("Unbind"), NULL, false, host != ACT_NONE)) { act_set(dev, id, ACT_NONE); settings_save(); }
+        if (ImGui::MenuItem(tr("Use default"), NULL, false, own)) { act_set(dev, id, ACT_FOLLOW); settings_save(); }
+        if (ImGui::MenuItem(tr("Unbind"), NULL, false, (dev == BIND_DEV_PAD ? g_act_pad[id] : g_act_key[id]) != ACT_NONE)) {
+            act_set(dev, id, ACT_NONE);
+            settings_save();
+        }
         ImGui::EndPopup();
     }
     if (waiting && !ImGui::IsItemVisible()) ImGui::SetScrollHereY(0.5f);
@@ -362,6 +364,9 @@ extern "C" void controls_bindings_draw(float scale) {
         ImGui::SeparatorText(tr("D-pad, sticks and menu"));
         static const int nav[] = {BIND_UP, BIND_DOWN, BIND_LEFT, BIND_RIGHT, BIND_LSTICK, BIND_RSTICK, BIND_PLUS, BIND_MINUS};
         whole_table("##binds_simple_nav", nav, (int)(sizeof nav / sizeof *nav), fam, cd, cs, ms);
+        ImGui::SeparatorText(tr("Menus"));  // (not a whole button of the controller: a shortcut of Savage Wind's, here too)
+        static const int own[] = {BIND_MAP_PLACES};
+        switch_table("##binds_simple_menus", own, 1, fam, cd, cs, ms);
     } else {
         // the page: the game's actions first (they follow the Switch inputs below until given a binding of their own)
         action_table("##actions", fam, cd, cs, ms);
@@ -374,7 +379,7 @@ extern "C" void controls_bindings_draw(float scale) {
         ImGui::SeparatorText(tr("Menus"));
         static const int menus[] = {BIND_PLUS, BIND_MINUS, BIND_UP, BIND_LEFT, BIND_RIGHT, BIND_DOWN, BIND_A, BIND_B, BIND_X,
                                     BIND_Y, BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_MENU_SUBTAB_PREV,
-                                    BIND_MENU_SUBTAB_NEXT, BIND_DURABILITY, BIND_CONSOLE, FIXED_ESC, FIXED_F2, FIXED_F1};
+                                    BIND_MENU_SUBTAB_NEXT, BIND_DURABILITY, BIND_MAP_PLACES, BIND_CONSOLE, FIXED_ESC, FIXED_F2, FIXED_F1};
         switch_table("##binds_menus", menus, (int)(sizeof menus / sizeof *menus), fam, cd, cs, ms);
         ImGui::SeparatorText(tr("Movement, camera and motion"));
         static const int other[] = {BIND_LS_UP, BIND_LS_DOWN, BIND_LS_LEFT, BIND_LS_RIGHT, BIND_RS_UP, BIND_RS_DOWN,

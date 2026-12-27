@@ -88,6 +88,7 @@ patchelf --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/savagewind"
 if ls "$APPDIR/usr/lib" | grep -iE 'x264|x265|xvid|postproc|vulkan'; then  # (no GPL codecs, no Vulkan loader)
     echo "package: library that must not ship"; exit 1
 fi
+tools/check_ffmpeg.sh tools/linux/build_deps.sh "$(ls "$APPDIR"/usr/lib/libavcodec.so* | head -1)"  # (not one from before a format was added)
 echo "bundled: $(ls "$APPDIR/usr/lib" | tr '\n' ' ')"
 
 # ---- AppImage (appimagetool runs extracted: no FUSE in the container)

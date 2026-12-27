@@ -14,9 +14,10 @@
 
 enum { KEEP, COPY, DRAW };
 static int mode, cell_w, cell_h;
+static const int no_face[2][4];  // (the face buttons: draw_glyph's, below)
 
-static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *copy) {
-    (void)b; (void)kind; (void)pack;
+static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *copy, const int face[2][4], int lswap, bool in_game) {
+    (void)b; (void)kind; (void)pack; (void)face; (void)lswap; (void)in_game;
     *copy = 0;
     if (code != 0xE091 || mode == KEEP) return false;
     if (mode == COPY) { *copy = 0xE041; return false; }
@@ -57,7 +58,7 @@ static void check_sheet(unsigned k, unsigned target, bool clipped, Result *resul
     unsigned bleed = 0;
     for (mode = KEEP; mode <= DRAW; mode++) {
         memset(storage, 0xa5, bytes + 64);
-        assert(redraw_sheet(&f, orig, base, k, 0, img, k == 1 ? rgb_base : NULL, k == 1 ? rgb : NULL)
+        assert(redraw_sheet(&f, orig, base, k, 0, img, k == 1 ? rgb_base : NULL, k == 1 ? rgb : NULL, no_face, -1, true)
                == (mode != KEEP));
         for (unsigned y = 0; y < H; y++)
             for (unsigned x = 0; x < W; x++) {

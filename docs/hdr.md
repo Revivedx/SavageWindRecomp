@@ -32,6 +32,10 @@ With HDR on:
 The in-game HUD is part of the game's picture. The 3D scene and the HUD/menu have separate whites (`hdr_game_nits`
 and `hdr_ui_nits`, both 203 by default); the peak is the final cap for both.
 
+Frame generation (AMD FSR 3, NVIDIA DLSS) keeps HDR on: the game's float picture and its HUD-less copy go to it in
+PQ (A2B10G10R10, as HDR10 carries them), and the frames it makes come back to float and are presented as the game's
+are (`exec.c` `vk_fg_generate`).
+
 BOTW's shader archives (`Bootup_Graphics.pack` → `uking_sys` / AGL `hdr_compose`) and its embedded shader names
 (`HDRCompose`, `hdr_compose`, `HDR_TONEMAPPING`, `HDR_BLOOM_COMPOSE`) confirm this pass; the `72cb7ff600` program
 is the one the game draws into the 1600x900 scene target.
@@ -153,6 +157,7 @@ follows the display's HDR state at the next start.
 - `SAVAGEWIND_HDR_TONEMAP=0`: keep the game's tonemap (the float path still presents its output, without the extended
   curve; the game's own 8-bit copy would clip it).
 - `SAVAGEWIND_SAVE_MSL=1`: save translated GLSL under `build/glsl/`.
+- `SAVAGEWIND_LOAD_MSL=<dir>`: build a shader from `<dir>/<hash>_<cs|vs|fs>.glsl` (a saved file, edited, named by the hash in its saved name) instead of its translation; the log says `[shader] cs <hash>: GLSL from <path>`.
 - The log says whether the tonemap was replaced and whether the present found the float picture:
   `[hdr] the game's tonemap runs as the HDR tonemap (fs 72cb7ff600)`, `[hdr] presenting the game's float picture`,
   `[hdr] HDR10 output, but the game's float picture was not found`. On Windows the first start logs the ICC profile and
@@ -176,7 +181,6 @@ follows the display's HDR state at the next start.
 
 ## Limitations
 
-- AMD FSR 3 frame generation is off while HDR is on: its intermediate copies are 8-bit and would clip the picture.
 - FSR 1 on the final image is off while HDR is on (it expects a gamma-encoded signal). The scene upscaler and TAA run;
   the grade and sharpening passes preserve values above 1.0, so the extended highlights survive them.
 - The PsychoV port is the subset the RenoDX BOTW mod actually runs (`ApplyTest17BT2020` with its fixed configuration);

@@ -19,6 +19,7 @@
 #include "game_sites.h"
 #include "hle.h"
 #include "services/save_profiles.h"
+#include "settings.h"
 
 typedef struct { const char *name; bool s32; int def, lo, hi; } GameOpt;
 static const GameOpt k_opts[GOPT_COUNT] = {
@@ -108,8 +109,41 @@ static bool live_get(int id, int *v) {
 static _Atomic int want[GOPT_COUNT];  // a value to set on the game's thread, + 1 (0: none)
 static _Atomic bool ticking;          // the game runs its frames: it takes them
 
+// Before the first game there is no option.sav (the game makes it): what the player set in Savage Wind Configuration
+// went nowhere, and every switch jumped back (#1848). Those values wait in savagewind.ini (game_options_first: three
+// bits for each option, its value + 1), go to the game once it runs, and leave the settings when option.sav has them.
+_Static_assert(GOPT_COUNT * 3 <= 32, "game_options_first holds every option");
+static int first_get(int id) { return (int)(__atomic_load_n(&g_settings.game_options_first, __ATOMIC_RELAXED) >> id * 3 & 7) - 1; }
+static void first_set(int id, int v) {  // (-1: none)
+    unsigned old = __atomic_load_n(&g_settings.game_options_first, __ATOMIC_RELAXED), now;
+    do now = (old & ~(7u << id * 3)) | (unsigned)(v + 1) << id * 3;
+    while (!__atomic_compare_exchange_n(&g_settings.game_options_first, &old, now, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    if (now != old) settings_save();
+}
+static bool first_looked;    // this game was looked at once: an option.sav from now on is one it makes
+static unsigned first_wait;  // frames until the next look
+static void first_tick(void) {
+    if (!__atomic_load_n(&g_settings.game_options_first, __ATOMIC_RELAXED)) return;
+    if (first_wait) { first_wait--; return; }
+    first_wait = 15;
+    for (int id = 0; id < GOPT_COUNT; id++) {
+        int first = first_get(id), v;
+        uint32_t file;
+        if (first < 0) continue;
+        bool made = file_get(hash_of(id), &file);
+        if (made && !first_looked) { first_set(id, -1); continue; }  // (a save that was there: its own options stay)
+        if (atomic_load(&want[id]) || !live_get(id, &v)) continue;
+        // Starting without an option.sav, the game sets its defaults, also after it was given these: given again, until
+        // the game and its option.sav both have them
+        if (v != clamp(id, first)) atomic_store(&want[id], clamp(id, first) + 1);
+        else if (made && file_set(hash_of(id), (uint32_t)v)) first_set(id, -1);
+    }
+    first_looked = true;
+}
+
 RT_ON_RESET(game_opt_reset) {
     atomic_store(&ticking, false);
+    first_looked = false; first_wait = 0;
     for (int i = 0; i < GOPT_COUNT; i++) atomic_store(&want[i], 0);
 }
 
@@ -124,10 +158,24 @@ static int entry_of(int id) {
     return -1;
 }
 
+// The player set a row of the game's own Options screen, or it went back to its default (runtime/ui/game_options.mm
+// rt_opt_store, rt_opt_reset; row +0x50 its entry, +0x54 on/off, +0x58 value): that is the value to keep now
+static bool storing;  // (game_opt_tick's own call)
+void game_opt_row(uint64_t row, bool to_default) {
+    if (storing || !__atomic_load_n(&g_settings.game_options_first, __ATOMIC_RELAXED)) return;
+    for (int id = 0; id < GOPT_COUNT; id++)
+        if (first_get(id) >= 0 && entry_of(id) == (int)LD32(row + 0x50)) {
+            int v = to_default ? k_opts[id].def : k_opts[id].s32 ? (int)LD32(row + 0x58) : LD8(row + 0x54) != 0;
+            atomic_store(&want[id], 0);
+            first_set(id, clamp(id, v));
+        }
+}
+
 // The game's thread, once a frame (runtime/hle/framepace.c rt_vfr_update): the values asked for, stored by the code that
 // stores a row of its Options screen (opt_store). It refuses while a save is being loaded: asked again the next frame.
 void game_opt_tick(void) {
     atomic_store_explicit(&ticking, true, memory_order_relaxed);
+    first_tick();
     for (int id = 0; id < GOPT_COUNT; id++) {
         int w = atomic_load_explicit(&want[id], memory_order_relaxed), v, entry;
         Cpu *c;
@@ -145,7 +193,9 @@ void game_opt_tick(void) {
             ST8(row + 0x64, w - 1 != 0);
             ST32(row + 0x68, k_opts[id].s32);
             c->sp = row, c->x[0] = row;
+            storing = true;
             guest_call(c, g_site.opt_store);
+            storing = false;
             *c = saved;
             if (!live_get(id, &v) || v != w - 1) continue;
         }
@@ -160,7 +210,7 @@ int game_opt_get(int id) {
     if (live_get(id, &cur)) return clamp(id, cur);
     uint32_t v;
     if (file_get(hash_of(id), &v)) return clamp(id, (int)v);
-    return k_opts[id].def;
+    return first_get(id) >= 0 ? clamp(id, first_get(id)) : k_opts[id].def;
 }
 
 void game_opt_set(int id, int v) {
@@ -176,9 +226,11 @@ void game_opt_set(int id, int v) {
             *b = (uint8_t)((*b & ~1u) | (v & 1));
         }
     }
-    if (!file_set(hash_of(id), (uint32_t)v))
-        fprintf(stderr, "[options] %s = %d: in the game's memory only (no option.sav yet: the game writes it)\n",
-                k_opts[id].name, v);
+    if (file_set(hash_of(id), (uint32_t)v)) first_set(id, -1);
+    else {
+        first_set(id, v);
+        fprintf(stderr, "[options] %s = %d: kept in the settings until the game has made its option.sav\n", k_opts[id].name, v);
+    }
 }
 
 int game_opt_default(int id) { return id >= 0 && id < GOPT_COUNT ? k_opts[id].def : 0; }

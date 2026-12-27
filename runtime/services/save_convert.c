@@ -17,6 +17,7 @@
 #include <unistd.h>
 #include <utime.h>
 
+#include "../gamefs.h"
 #include "../platform.h"
 #include "archive.h"
 #include "msbt.h"
@@ -650,9 +651,8 @@ ScCode sc_format_load(const char *bootup_path, ScFormat **out, ScReport *r) {
     char why[512];
     size_t n = 0;
     *out = NULL;
-    if (!is_file(bootup_path)) { fail(r, SC_NO_BOOTUP, "%s", bootup_path); return r->code; }
-    uint8_t *pack = read_file(bootup_path, &n, (size_t)1 << 31, why, sizeof why);
-    if (!pack) { fail(r, SC_NO_BOOTUP, "%s", why); return r->code; }
+    uint8_t *pack = gf_load(bootup_path, (size_t)1 << 30, &n);  // (the player's game files, in a folder or in a .nup)
+    if (!pack) { fail(r, SC_NO_BOOTUP, "%s", bootup_path); return r->code; }
     ScFormat *f = calloc(1, sizeof *f);
     static const char *const want[] = {"GameData/gamedata.ssarc", "GameData/savedataformat.ssarc"};
     uint8_t *arcs[2] = {NULL, NULL};
@@ -1931,11 +1931,11 @@ int sc_load_list(const char *save_dir, bool master, ScLoadEntry **out) {
 
 void sc_history_place_names(const char *game_root, const char *language,
                             void (*visit)(void *, const char *, size_t, const char *), void *ctx) {
-    char path[PATH_CAP], inner[64], why[64];
+    char path[PATH_CAP], inner[64];
     if (!*game_root || (size_t)snprintf(path, sizeof path, "%s/romfs/Pack/Bootup_%s.pack", game_root, language) >= sizeof path ||
         (size_t)snprintf(inner, sizeof inner, "Message/Msg_%s.product.ssarc", language) >= sizeof inner) return;
     size_t n, mn;
-    uint8_t *pack = read_file(path, &n, 64 * 1024 * 1024, why, sizeof why);
+    uint8_t *pack = gf_load(path, 64 * 1024 * 1024, &n);
     if (!pack) return;
     uint32_t off, start, end;
     uint8_t *messages = NULL;

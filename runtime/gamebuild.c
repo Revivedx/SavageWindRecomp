@@ -51,9 +51,12 @@ static void end_all(void) {
     pthread_mutex_unlock(&g_plock);
 }
 
+// Every program of the build runs below the normal priority: it uses the whole PC for minutes, and the PC's other programs
+// come first. All of them alike, so that among themselves nothing changes: with only the compilers there, the generators
+// kept a PC of 4 processors to themselves.
 static PlatProc spawn(char **argv, const char *log) {
     pthread_mutex_lock(&g_plock);
-    PlatProc p = g_quitting ? 0 : plat_spawn((const char *const *)argv, log, false);
+    PlatProc p = g_quitting ? 0 : plat_spawn((const char *const *)argv, log, false, true);
     if (p && g_nprocs < MAX_PROCS) g_procs[g_nprocs++] = p;
     pthread_mutex_unlock(&g_plock);
     return p;
@@ -705,6 +708,11 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     Tools t;
     if (!find_tools(&t)) {
         snprintf(why, why_size, "the game code builder is missing from this copy of Savage Wind");
+        return false;
+    }
+    if (!gamelib_tools_match(t.inc)) {
+        snprintf(why, why_size, "the files of this copy of Savage Wind are of different versions. Close it, then update it "
+                 "or extract the whole download again");
         return false;
     }
     const char *code_dir = rt_game_code_dir(game_dir);  // (the library's folder, and the build's work in it)

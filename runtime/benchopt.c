@@ -10,9 +10,16 @@
 
 // Each one's "on": 1, or a number where the switch is a setting (prefetch_cmds: 64-byte lines ahead, 1 KB. On the
 // Steam Deck 8 to 64 lines all measured 2-2.7% off the render thread's cycles, 16 the most; 0 is the old code)
-#define OPT_DEFAULT(id) (OPT_##id == OPT_PREFETCH_CMDS ? 16 : OPT_##id == OPT_PREFETCH_CALLS ? 2 : OPT_##id == OPT_XLATE_LEAN ? 127 : OPT_##id == OPT_FB_BARRIER ? 3 : OPT_DEFAULT_GAME(id))
-// (the game-thread switches: window_poll in milliseconds)
-#define OPT_DEFAULT_GAME(id) (OPT_##id == OPT_WINDOW_POLL ? 4 : 1)
+#define OPT_DEFAULT(id) (OPT_##id == OPT_PREFETCH_CMDS ? 16 : OPT_##id == OPT_PREFETCH_CALLS ? 2 : OPT_##id == OPT_XLATE_LEAN ? 127 : OPT_##id == OPT_FB_BARRIER ? 3 : OPT_##id == OPT_GSNAP_CS_W ? 0 : OPT_DEFAULT_GAME(id))
+// (window_poll in milliseconds. Off on Windows: between two polls the thread that owns the window sleeps and answers no
+// message, where SDL's wait returns for each one. With the display on an Intel GPU and the game on an NVIDIA one the
+// desktop flashed over the game, in a window too, and stopped with this off (#1931))
+#ifdef _WIN32
+#define WINDOW_POLL_DEFAULT 0
+#else
+#define WINDOW_POLL_DEFAULT 4
+#endif
+#define OPT_DEFAULT_GAME(id) (OPT_##id == OPT_WINDOW_POLL ? WINDOW_POLL_DEFAULT : 1)
 #define X(id, name, text) [OPT_##id] = OPT_DEFAULT(id),
 int g_opt[OPT_COUNT] = {BENCHOPT_LIST(X)};
 static const int opt_default[OPT_COUNT] = {BENCHOPT_LIST(X)};

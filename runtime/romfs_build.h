@@ -32,6 +32,10 @@ uint64_t romfs_dir_bytes(const char *dir);
 // above. false = failed.
 bool romfs_copy_tree(const char *src, const char *dst, void (*progress)(uint64_t done, uint64_t total));
 
+// The same without the files that skip says (rel: the path under src), nor the folders that held nothing else.
+typedef bool (*RomfsSkip)(void *ctx, const char *rel);
+bool romfs_copy_tree_but(const char *src, const char *dst, RomfsSkip skip, void *ctx, void (*progress)(uint64_t done, uint64_t total));
+
 #ifdef __cplusplus
 }
 #endif

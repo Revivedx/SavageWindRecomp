@@ -338,8 +338,8 @@ static bool utf8_to_wchar(const char *s, wchar_t *out, size_t cap) {
     return true;
 }
 
-// Bit 0: libnvidia-ngx-dlss.so, Super Resolution. Bit 1: libnvidia-ngx-dlssg.so, frame generation, when it is in the
-// same folder (the setup downloads Super Resolution; frame generation stays off without its own library).
+// Bit 0: libnvidia-ngx-dlss.so, Super Resolution. Bit 1: libnvidia-ngx-dlssg.so, frame generation. The setup
+// downloads both; each stays off without its own library.
 static int dlls_here(void) {
     static int have = -1;
     if (have > 0) return have;  // (a miss is not remembered: Configuration can download the library while running)
@@ -1001,6 +1001,7 @@ static void dlssg_run(void *arg) {
     p_setp(p, "DLSSG.HUDLess", &j->hudless);
     for (size_t i = 0; i < sizeof k_fg_null / sizeof *k_fg_null; i++) p_setp(p, k_fg_null[i], NULL);
     for (size_t i = 0; i < sizeof k_fg_zero_u / sizeof *k_fg_zero_u; i++) p_setu(p, k_fg_zero_u[i], 0);
+    p_setu(p, "DLSSG.ColorBuffersHDR", j->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);  // (HDR: PQ, exec.c vk_fg_generate)
     for (size_t i = 0; i < sizeof k_fg_zero_f / sizeof *k_fg_zero_f; i++) p_setf(p, k_fg_zero_f[i], 0);
     p_setp(p, "DLSSG.CameraViewToClip", j->view_to_clip);
     p_setp(p, "DLSSG.ClipToCameraView", j->clip_to_view);

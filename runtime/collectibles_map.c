@@ -144,8 +144,22 @@ static bool prompt_bar(float box[4], char *text, size_t size) {
     return true;
 }
 
+// The choice of a stamp is up: nine square buttons 64 units wide shown at once (pc_cursor.c native_special's picker)
+static bool stamps_up(uint64_t screen) {
+    uint64_t group = rd64(screen + 0x38), head = group + 8, link = guest(group, 0x18) ? rd64(head) : 0;
+    int n = 0;
+    for (int i = 0; i < 256 && link != head && guest(link, 0x60); i++, link = rd64(link)) {
+        uint64_t button = link - 8, pane = rd64(button + 0x58);
+        float b[4];
+        if ((*(volatile uint16_t *)(uintptr_t)(button + 0x3a) & 0x10) && guest(pane, 0xf8) && pane_box(pane, b) &&
+            fabsf(b[2] - b[0] - 64) < 1 && fabsf(b[3] - b[1] - 64) < 1)
+            n++;
+    }
+    return n >= 9;
+}
+
 bool collectibles_map_view(CollectMapView *v) {
-    if (!settings_collectibles_map() || strcmp(g_game_version, "1.9.0") || !framepace_map_ui()) return false;
+    if ((!settings_collectibles_map() && !g_settings.map_pins) || strcmp(g_game_version, "1.9.0") || !framepace_map_ui()) return false;
     uint64_t screen = screen_at(MAP_SCREEN);
     if (!guest(screen, 0x3630) || rd64(screen) != MAP_CLASS) return false;
     if (screen_active(0x39) || screen_active(0x3e) || sensor_panel(screen)) return false;
@@ -160,6 +174,7 @@ bool collectibles_map_view(CollectMapView *v) {
     v->cursor[0] = rdf(d + 0x3868) / v->scale[0], v->cursor[1] = -rdf(d + 0x386c) / v->scale[1];
     if (!isfinite(v->cursor[0]) || !isfinite(v->cursor[1])) v->cursor[0] = v->cursor[1] = 1e9f;  // (no region there)
     if (!prompt_bar(v->bar, v->bar_text, sizeof v->bar_text)) v->bar[0] = 1, v->bar[2] = 0, v->bar_text[0] = 0;
+    v->stamps = g_settings.map_atlas && stamps_up(screen);
     return true;
 }
 

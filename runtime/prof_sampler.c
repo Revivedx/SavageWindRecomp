@@ -63,26 +63,63 @@ static bool in_image(uintptr_t a) {
 // A thread's TEB, looked up once per thread: its NT_TIB says where its stack is (StackBase, the top, and StackLimit,
 // how far down it is committed; the guard page lies below that).
 typedef LONG (NTAPI *QueryThread)(HANDLE, int, void *, ULONG, ULONG *);
-static struct { HANDLE h; NT_TIB *tib; } tibs[MAX_THREADS * 2];
+static struct { DWORD tid; NT_TIB *tib; } tibs[MAX_THREADS * 2];
 static int ntibs;
-static NT_TIB *thread_tib(HANDLE h) {
-    for (int i = 0; i < ntibs; i++) if (tibs[i].h == h) return tibs[i].tib;
+static NT_TIB *thread_tib(HANDLE h, DWORD tid) {
+    for (int i = 0; i < ntibs; i++) if (tibs[i].tid == tid) return tibs[i].tib;
     static QueryThread q;
     if (!q) q = (QueryThread)(void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
     struct { LONG status; void *teb; uintptr_t pid, tid, affinity; LONG prio, base; } tbi;  // THREAD_BASIC_INFORMATION
     NT_TIB *tib = q && q(h, 0, &tbi, sizeof tbi, NULL) >= 0 ? tbi.teb : NULL;
-    if (ntibs < MAX_THREADS * 2) tibs[ntibs].h = h, tibs[ntibs++].tib = tib;
+    if (ntibs < MAX_THREADS * 2) tibs[ntibs].tid = tid, tibs[ntibs++].tib = tib;
     return tib;
+}
+
+// The runtime's own named threads (vk-record, the shader workers...: prof_thread_name), which kernel_running_threads
+// doesn't list. Each keeps a handle to itself from its registration on: while it is open, Windows gives the thread's id
+// to no other thread, of this program or another's, so what is suspended is always the thread that registered. The
+// handle is used and closed under win_reg_lock. A suspended thread can't hold that lock: the sampler does.
+static pthread_mutex_t win_reg_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t win_reg_once = PTHREAD_ONCE_INIT;
+static pthread_key_t win_reg_key;
+static struct WinThread { HANDLE h; DWORD tid; NT_TIB *tib; } win_reg[MAX_THREADS];
+
+static void win_unregister_thread(void *slot) {
+    struct WinThread *w = slot;
+    pthread_mutex_lock(&win_reg_lock);
+    CloseHandle(w->h);
+    memset(w, 0, sizeof *w);
+    pthread_mutex_unlock(&win_reg_lock);
+}
+
+static void win_init_reg_key(void) {
+    if (pthread_key_create(&win_reg_key, win_unregister_thread)) abort();
+}
+
+void prof_sampler_register_thread(void) {
+    pthread_once(&win_reg_once, win_init_reg_key);
+    if (pthread_getspecific(win_reg_key)) return;
+    HANDLE h;
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h,
+                         THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION, FALSE, 0))
+        return;
+    pthread_mutex_lock(&win_reg_lock);
+    int i = 0;
+    while (i < MAX_THREADS && win_reg[i].h) i++;
+    if (i < MAX_THREADS && !pthread_setspecific(win_reg_key, &win_reg[i]))
+        win_reg[i] = (struct WinThread){h, GetCurrentThreadId(), (NT_TIB *)NtCurrentTeb()};
+    else
+        CloseHandle(h);
+    pthread_mutex_unlock(&win_reg_lock);
 }
 
 // Walks the stack of a suspended thread. The thread can be anywhere (a prologue, a system call, a driver's own code),
 // so the unwinder may read what is not there. The unwind therefore runs on a copy of the stack (from rsp up, at most
 // STACK_COPY bytes), with rsp and the frame register moved into it, and only inside loaded images; a fault still ends
 // this one sample, never the game (the thread is resumed by the caller either way).
-static int unwind(HANDLE h, CONTEXT *ctx, uint64_t *pc) {
+static int unwind(NT_TIB *tib, CONTEXT *ctx, uint64_t *pc) {
     volatile int d = 0;
     __try {
-        NT_TIB *tib = thread_tib(h);
         DWORD64 rsp0 = ctx->Rsp, top = tib ? (DWORD64)(uintptr_t)tib->StackBase : 0;
         if (!tib || rsp0 < (DWORD64)(uintptr_t)tib->StackLimit) top = 0;  // (not on its own stack: the leaf only)
         size_t len = top > rsp0 ? (size_t)(top - rsp0 < STACK_COPY ? top - rsp0 : STACK_COPY) : 0;
@@ -116,6 +153,20 @@ static int unwind(HANDLE h, CONTEXT *ctx, uint64_t *pc) {
     return d;
 }
 
+// Suspends a thread, takes its stack and lets it go on: the frames stored in pc, their time in t. tib is looked up before
+// (thread_tib asks the loader the first time, whose lock the suspended thread could hold).
+static int sample(HANDLE h, NT_TIB *tib, uint64_t *pc, uint64_t *t) {
+    int d = 0;
+    if (SuspendThread(h) == (DWORD)-1) return 0;  // (it has ended)
+    *t = prof_ticks();
+    CONTEXT ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.ContextFlags = CONTEXT_FULL;
+    if (GetThreadContext(h, &ctx)) d = unwind(tib, &ctx, pc);
+    ResumeThread(h);
+    return d;
+}
+
 static void *sampler_main(void *arg) {
     (void)arg;
     prof_thread_name("sampler");
@@ -124,22 +175,29 @@ static void *sampler_main(void *arg) {
     pthread_t host[MAX_THREADS];
     uint32_t handle[MAX_THREADS];
     uint64_t entry[MAX_THREADS];
+    DWORD self_tid = GetCurrentThreadId(), seen[MAX_THREADS];
     for (uint64_t next = plat_now_ns(); __atomic_load_n(&g_running, __ATOMIC_ACQUIRE) && prof_enabled();
          next += (uint64_t)g_interval_us * 1000) {
-        int n = kernel_running_threads(host, handle, entry, MAX_THREADS);
+        int n = kernel_running_threads(host, handle, entry, MAX_THREADS), nseen = 0;
         for (int i = 0; i < n; i++) {
             HANDLE h = (HANDLE)pthread_gethandle(host[i]);
-            if (!h || h == GetCurrentThread()) continue;
-            uint64_t pc[DEPTH], tid = os_tid(h), t = 0;
-            int d = 0;
-            if (SuspendThread(h) == (DWORD)-1) continue;
-            t = prof_ticks();
-            CONTEXT ctx;
-            memset(&ctx, 0, sizeof ctx);
-            ctx.ContextFlags = CONTEXT_FULL;
-            if (GetThreadContext(h, &ctx)) d = unwind(h, &ctx, pc);
-            ResumeThread(h);
+            DWORD tid = h ? (DWORD)os_tid(h) : 0;
+            if (!tid || tid == self_tid) continue;
+            seen[nseen++] = tid;
+            uint64_t pc[DEPTH], t = 0;
+            int d = sample(h, thread_tib(h, tid), pc, &t);
             if (d) emit(t, tid, handle[i], pc, d);
+        }
+        for (int i = 0; i < MAX_THREADS; i++) {  // (the named ones the list above doesn't have)
+            uint64_t pc[DEPTH], t = 0;
+            int d = 0;
+            pthread_mutex_lock(&win_reg_lock);
+            struct WinThread w = win_reg[i];
+            bool skip = !w.h || w.tid == self_tid;
+            for (int j = 0; j < nseen && !skip; j++) skip = seen[j] == w.tid;
+            if (!skip) d = sample(w.h, w.tib, pc, &t);
+            pthread_mutex_unlock(&win_reg_lock);
+            if (d) emit(t, w.tid, 0, pc, d);
         }
         uint64_t now = plat_now_ns();
         if (next > now) plat_sleep_until_ns(next);
@@ -358,7 +416,7 @@ int prof_sampler_modules(ProfModule *out, int max) { (void)out; (void)max; retur
 
 #endif
 
-#ifndef __linux__
+#if !defined(__linux__) && !defined(_WIN32)
 void prof_sampler_register_thread(void) {}
 #endif
 

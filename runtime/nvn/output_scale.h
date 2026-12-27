@@ -77,6 +77,9 @@ void output_world_proj_set(float t, float a, float n, float f);
 bool output_world_proj(WorldProj *p);
 
 float output_view_shape(void);
+// The shape the view had earlier in this run (not 16:9) that is this one, or 0: some of the game's layouts keep the
+// projection they were made with, widened to that one (vulkan/exec.c hud_unwiden)
+float output_view_shape_was(float shape);
 // The window's shape over 16:9 whether or not the view is widened to it (the loading screen keeps 16:9)
 float output_window_shape(void);
 bool output_tall_map(float shape);
@@ -94,6 +97,11 @@ float output_ui_extra_y(void);
 void dynamic_res_tick(float fps, float fps_generated, bool fg_on);
 double dynamic_res_target(void);
 void dynamic_res_reset(void);
+// (set by an upscaler for which a new size of the scene can stall the game, FSR 4: whether one `ratio` times as large as
+// the last frame's can be drawn without; NULL: any can. dynamic_res_loading: a loading screen has hidden the world since
+// the upscaler last cleared it)
+extern bool (*volatile dynamic_res_size_ok)(double ratio);
+extern volatile bool dynamic_res_loading;
 // For the F10 overlay: whether the Dynamic mode is in use, the factor it has settled on, and whether frame generation
 // has been turned off for having no net gain.
 bool dynamic_res_active(void);

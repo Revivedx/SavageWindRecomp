@@ -523,6 +523,28 @@ int main(void) {
         found = false;
         while (ach_toast_take(&t)) found |= t == idx("master_mode");
         CHECK(found && is_unlocked("master_mode"));
+        // Master Mode's one red Bokoblin: another Master Mode save with it beaten, the same way; not in normal mode
+        {
+            int red = idx("master_red_bokoblin");
+            Buf rb = new_save();
+            add(&rb, "Defeated_Enemy_GanonBeast_Num", 1), add(&rb, "Defeated_Enemy_Bokoblin_Junior_Num", 1);
+            AchSave rs = as(&rb);
+            CHECK(red >= 0 && g_ach_defs[red].bonus && !is_unlocked("master_red_bokoblin"));
+            int before = ach_unlocked_total();
+            ach_set_active(SLOT_H0);
+            ach_update(SLOT_H0, &rs, 7005);
+            CHECK(!is_unlocked("master_red_bokoblin"));
+            ach_game_loaded(SLOT_H2);
+            ach_set_active(SLOT_H2);
+            ach_update(SLOT_H2, &bs, 7005);
+            while (ach_toast_take(&t)) {}
+            ach_set_active(SLOT_H2);
+            ach_update(SLOT_H2, &rs, 7005);
+            found = false;
+            while (ach_toast_take(&t)) found |= t == red;
+            CHECK(found && is_unlocked("master_red_bokoblin") && ach_unlocked_total() == before);
+            free(rb.d);
+        }
         // then a new normal game: still unlocked, not announced again; and after a restart
         ach_set_active(SLOT_H1);
         CHECK(ach_update(SLOT_H1, &ns2, 7006) == 0 && is_unlocked("master_mode") && !is_unlocked("ganon"));
@@ -569,6 +591,26 @@ int main(void) {
             found = false;
             while (ach_toast_take(&t)) found |= t == idx("master_mode");
             CHECK(!found && is_unlocked("master_mode"));
+            free(zero.d);
+        }
+        // a new game with no save yet (SWMMPlus#34): what its flags announced goes in its first save, not announced again
+        {
+            unlink("achievements.txt");
+            ach_state_load("achievements.txt");
+            Buf zero = new_save();
+            add(&zero, "MaxHartValue", 12);
+            AchSave zs = as(&zero);
+            time_t T = time(NULL) + 200;
+            ach_live_update(&zs, T), ach_live_update(&zs, T + 20);
+            while (ach_toast_take(&t)) {}
+            CHECK(ach_live_update(&os, T + 21) == 1 && ach_toast_take(&t) && t == idx("paraglider"));
+            CHECK(ach_update_played("hsave/save_8/1/game_data.sav", &os, T + 30, T + 30) == 0);
+            CHECK(is_unlocked("paraglider") && ach_toast_pending() == 0);
+            ach_game_gone("hsave/save_8/1/game_data.sav");  // the save being played, deleted: there is none before again
+            CHECK(ach_update_played("hsave/save_8/1/game_data.sav", &os, T + 40, T + 40) == 0);
+            CHECK(is_unlocked("paraglider") && ach_toast_pending() == 0);
+            ach_update_played("hsave/save_8/1/game_data.sav", &zs, T + 50, T + 50);  // replaced by another playthrough's
+            CHECK(!is_unlocked("paraglider") && ach_toast_pending() == 0);
             free(zero.d);
         }
         // Ganon's end: his count goes up in the same look as the game resets other flags (a flag going back makes the
@@ -709,6 +751,88 @@ int main(void) {
             CHECK(m1 == m2 && c1 == c2 && t1 == t2);
         }
         free(bown);
+    }
+
+    // the bonus one (ACH_FLAG_NONE): Ganon beaten with no Divine Beast freed. It stays when one is freed later, isn't
+    // decided from memory, and counts neither for "all" nor in the totals
+    {
+#define SLOT_NB0 "bsave/save_7/0/game_data.sav"
+#define SLOT_NB1 "bsave/save_7/1/game_data.sav"
+#define SLOT_NB2 "bsave/save_8/0/game_data.sav"
+        int nb = idx("ganon_no_beasts"), all = idx("all");
+        CHECK(nb >= 0 && g_ach_defs[nb].bonus && ach_total() == g_ach_count - 3);
+        Buf st[5];  // before Ganon; beaten with none freed; one freed after; beaten with one freed; a new game
+        static const int ganon[5] = {0, 1, 1, 1, 0}, ruta[5] = {0, 0, 1, 1, 0};
+        AchSave sv[5];
+        for (int i = 0; i < 5; i++) {
+            st[i] = new_save();
+            add(&st[i], "Defeated_Enemy_GanonBeast_Num", ganon[i]);
+            add(&st[i], "Clear_RemainsWater", ruta[i]);
+            add(&st[i], "Clear_RemainsFire", 0), add(&st[i], "Clear_RemainsElectric", 0), add(&st[i], "Clear_RemainsWind", 0);
+            sv[i] = as(&st[i]);
+            uint32_t c1, t1;
+            CHECK(ach_eval(&g_ach_defs[nb], &sv[i], &c1, &t1) == (i == 1) && t1 == 1);
+        }
+        unlink("achievements.txt");
+        ach_state_load("achievements.txt");
+        while (ach_toast_take(&t)) {}
+        ach_game_loaded(SLOT_NB0);
+        CHECK(ach_wants_reread(SLOT_NB0) && ach_update(SLOT_NB0, &sv[0], 8000) == 0);
+        // in memory it looks met (what the end's reset shows a player who freed one): not from there
+        time_t T = time(NULL) + 1000;
+        ach_live_update(&sv[0], T), ach_live_update(&sv[0], T + 20), ach_live_update(&sv[1], T + 21);
+        CHECK(is_unlocked("ganon") && !is_unlocked("ganon_no_beasts"));
+        while (ach_toast_take(&t)) {}
+        CHECK(ach_update_played(SLOT_NB0, &sv[1], 8001, 8001) == 1 && is_unlocked("ganon_no_beasts"));
+        CHECK(ach_toast_take(&t) && t == nb && !ach_toast_take(&t));
+        CHECK(ach_unlocked_total() == 2);  // (Ganon's and the first enemy's; the bonus one isn't counted)
+        ach_info(all, &in);
+        CHECK(in.cur == 2 && in.target == (uint32_t)g_ach_count - 4);
+        // a Divine Beast freed afterwards, saved in another slot and over this one: kept, with its time, not announced
+        CHECK(ach_update_played(SLOT_NB1, &sv[2], 8002, 8002) == 1 && is_unlocked("ganon_no_beasts") && is_unlocked("beast_ruta"));
+        CHECK(ach_toast_take(&t) && t == idx("beast_ruta") && !ach_toast_take(&t));
+        ach_info(nb, &in);
+        CHECK(in.at == 8001);
+        CHECK(ach_update_played(SLOT_NB0, &sv[2], 8003, 8003) == 0 && is_unlocked("ganon_no_beasts"));
+        // cheats pause unlocks, not what the playthrough has
+        ach_set_blocked(true);
+        CHECK(ach_update_played(SLOT_NB1, &sv[2], 8004, 8004) == 0 && is_unlocked("ganon_no_beasts"));
+        ach_set_blocked(false);
+        // after a restart, and the save loaded again
+        ach_state_load("achievements.txt");
+        ach_game_loaded(SLOT_NB1);
+        CHECK(ach_wants_reread(SLOT_NB1) && ach_update(SLOT_NB1, &sv[2], 8005) == 0 && is_unlocked("ganon_no_beasts"));
+        // another playthrough, which had freed one: not its; nor a new game's, written over the slot that had it
+        ach_game_loaded(SLOT_NB2);
+        CHECK(ach_wants_reread(SLOT_NB2) && ach_update(SLOT_NB2, &sv[3], 8006) == 0 && !is_unlocked("ganon_no_beasts"));
+        CHECK(ach_update_played(SLOT_NB1, &sv[4], 8007, 8007) == 0 && !is_unlocked("ganon_no_beasts"));
+        while (ach_toast_take(&t)) {}
+        for (int i = 0; i < 5; i++) free(st[i].d);
+        unlink("achievements.txt");
+        ach_state_load("achievements.txt");
+    }
+    // "all" needs every other one and not the bonus one
+    {
+#define SLOT_ALL "nsave/save_9/0/game_data.sav"
+        FILE *f = fopen("achievements.txt", "wb");
+        fprintf(f, "@\t%s\t9000\n", SLOT_ALL);
+        for (int i = 0; i < g_ach_count; i++)
+            if (g_ach_defs[i].kind != ACH_META && !g_ach_defs[i].bonus) fprintf(f, "%s\t100\n", g_ach_defs[i].id);
+        fclose(f);
+        ach_state_load("achievements.txt");
+        CHECK(ach_unlocked_total() == ach_total() - 1);
+        Buf e = new_save();
+        add(&e, "Defeated_Enemy_GanonBeast_Num", 0);
+        AchSave es2 = as(&e);
+        ach_game_loaded(SLOT_ALL);
+        time_t T = time(NULL) + 2000;
+        while (ach_toast_take(&t)) {}
+        ach_live_update(&es2, T), ach_live_update(&es2, T + 20);
+        CHECK(is_unlocked("all") && !is_unlocked("ganon_no_beasts") && ach_unlocked_total() == ach_total());
+        while (ach_toast_take(&t)) {}
+        free(e.d);
+        unlink("achievements.txt");
+        ach_state_load("achievements.txt");
     }
 
     // too small / not a save

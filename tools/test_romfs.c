@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "platform.h"  // (Windows: POSIX mkdir)
+#include "romfs_build.h"
 #include "romfs_image.h"
 
 #define ROOT "build/romfs_test"
@@ -164,6 +165,11 @@ static void *reader(void *arg) {
     return NULL;
 }
 
+static bool skip_sound(void *ctx, const char *rel) {
+    ++*(int *)ctx;
+    return !strncmp(rel, "Sound/", 6) || !strcmp(rel, "Pack/odd.pack");
+}
+
 int main(int argc, char **argv) {
     g_rng = argc > 1 ? strtoull(argv[1], NULL, 0) : 1;
     remove_tree();
@@ -194,6 +200,18 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 8; i++) pthread_join(t[i], NULL), bad += r[i].bad;
     CHECK(!bad, "%d of 32000 reads from 8 threads differ", bad);
     romfs_image_close(img);
+
+    // a copy without some of the files: a folder left with none goes too, one that was empty before stays (#1847)
+    int asked = 0;
+    struct stat st;
+    CHECK(romfs_copy_tree_but(ROOT "/romfs", ROOT "/copy", skip_sound, &asked, NULL) && asked == g_nfiles, "copy without some, %d asked", asked);
+    CHECK(stat(ROOT "/copy/Sound", &st) && stat(ROOT "/copy/Pack/odd.pack", &st), "left out");
+    CHECK(!stat(ROOT "/copy/Pack/big.pack", &st) && !stat(ROOT "/copy/Empty", &st), "the rest");
+    for (int i = 0; i < g_nfiles; i++) {
+        char p[600];
+        snprintf(p, sizeof p, ROOT "/copy/%s", g_files[i].rel), remove(p);
+    }
+    CHECK(!rmdir(ROOT "/copy/Pack") && !rmdir(ROOT "/copy/Empty") && !rmdir(ROOT "/copy"), "nothing else in it");
 
     // an older version's romfs.bin, with no folder there
     FILE *f = fopen(ROOT "/romfs.bin", "wb");

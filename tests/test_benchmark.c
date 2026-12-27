@@ -96,10 +96,36 @@ static void test_markdown_and_routes(void) {
     assert(strstr(md, "| **Overall** | **120.0** |") != NULL);
 }
 
+static void test_gpu_telemetry(void) {
+    BenchSnapshot snap = {0};
+    snap.has_results = snap.overall.valid = true;
+    char md[4096];
+    const struct { float load, temp, clock; const char *expected; } cases[] = {
+        {71, -1, -1, "load 71% | peak temp - | avg clock -\n"},
+        {71, 65, -1, "load 71% | peak temp 65 C | avg clock -\n"},
+        {71, -1, 1500, "load 71% | peak temp - | avg clock 1500 MHz\n"},
+        {-1, 65, 1500, "load - | peak temp 65 C | avg clock 1500 MHz\n"},
+        {-1, 65, -1, "load - | peak temp 65 C | avg clock -\n"},
+        {-1, -1, 1500, "load - | peak temp - | avg clock 1500 MHz\n"},
+        {0, 0, -1, "load 0% | peak temp 0 C | avg clock -\n"},
+        {71, 65, 1500, "load 71% | peak temp 65 C | avg clock 1500 MHz\n"},
+        {-1, -1, -1, NULL},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        snap.overall.gpu_load_avg = cases[i].load;
+        snap.overall.gpu_temp_peak = cases[i].temp;
+        snap.overall.gpu_clock_avg = cases[i].clock;
+        bench_format_markdown(&snap, md, sizeof md);
+        if (cases[i].expected) assert(strstr(md, cases[i].expected));
+        else assert(!strstr(md, "GPU telemetry"));
+    }
+}
+
 int main(void) {
     test_steady_60fps();
     test_spikes_and_hitches();
     test_markdown_and_routes();
+    test_gpu_telemetry();
     printf("PASS: bench_compute_stats, hitches, 1%%/0.1%% lows, sparkline, markdown, routes\n");
     return 0;
 }

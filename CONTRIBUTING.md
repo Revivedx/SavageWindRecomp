@@ -70,17 +70,19 @@ If you tried what the FAQ says and the problem is still there on the latest rele
 
 Open a GitHub issue with:
 
-- your platform (Windows / Linux), hardware (CPU, GPU) and window size
-- the Savage Wind version: a release (e.g. 0.2.0-alpha.2), or the `test` commit you built
+- your platform (Windows / Linux / macOS), hardware (CPU, GPU) and window size
+- the Savage Wind version: a release (e.g. 0.7.2-beta.1), a nightly (e.g. 0.7.2-beta.1-nightly.202612232324), or the
+  `test` commit you built
 - the game version (the `main` build id that `python tools/sw_probe.py` prints; 1.9.0 is the only one supported)
 - what you did, what happened, and what you expected
 - a screenshot or short clip if it's visual
-- for crashes: the log the app prints to the terminal (run it from a terminal to capture it)
+- for crashes: `savagewind.log`, from the run that crashed (in the data folder, see
+  [docs/data-folder.md](docs/data-folder.md))
 
 ## Building
 
-See [docs/BUILD-windows.md](docs/BUILD-windows.md) for Windows and
-[docs/linux.md](docs/linux.md) for Linux. In short: put your own 1.9.0 files in `extracted/`, `make gen` once to
+See [docs/BUILD-windows.md](docs/BUILD-windows.md) for Windows, [docs/linux.md](docs/linux.md) for Linux and
+[docs/macos.md](docs/macos.md) for macOS. In short: put your own 1.9.0 files in `extracted/`, `make gen` once to
 recompile the game code from them, then `make -j`.
 
 ## Project layout
@@ -91,8 +93,9 @@ recompile the game code from them, then `make -j`.
   - `kernel.c`, `loader.c`, `ipc.c`, `services/` - the Switch OS replacement
   - `hle/` - host replacements (NVN bootstrap, input, movies, heaps, ...)
   - `nvn/` - the graphics layer: command recording (`cmdbuf.c`), objects (`objects.c`), the Vulkan backend
-    (`vulkan/`), the Maxwell shader translator (`maxwell/translate.c`); `metal.m` / `renderer.m` are LAS Recomp's
-    macOS backend, kept but not maintained here (Windows and Linux are the targets)
+    (`vulkan/`), the Maxwell shader translator (`maxwell/translate.c`); Windows and Linux are the main targets; macOS
+    (Apple Silicon) runs through the same Vulkan backend with MoltenVK, with the help of contributors. `metal.m` /
+    `renderer.m` are LAS Recomp's old Metal backend, which isn't maintained
   - `ui/` - the ImGui overlay menu and the start screen
 - `docs/SAVAGE-WIND.md` - developer notes (in Spanish): what changed from LAS Recomp, the boot so far, debugging
   switches (`SAVAGEWIND_*` environment variables).

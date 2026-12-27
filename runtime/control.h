@@ -84,6 +84,8 @@ void control_console_free(ControlConsoleResult *r);
 // Names of the commands the console may run that start with `prefix`, sorted; returns the count and copies up to
 // `max` pointers (valid for the life of the process).
 int control_console_names(const char *prefix, const char **out, int max);
+// Stop (false) or start again (true) serving the port taken at start, for a copy about to take this process's place.
+void control_listen(bool on);
 // For tests and `report`: run a line now on the calling thread, with the console's rights. Not for other threads.
 void control_exec_line(const char *line, bool console, ControlConsoleResult *out);
 

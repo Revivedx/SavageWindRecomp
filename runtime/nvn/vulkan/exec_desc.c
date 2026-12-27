@@ -6,6 +6,7 @@
 
 #include "../../benchopt.h"
 #include "../../kernel.h"
+#include "../../light_colour.h"
 #include "../../rt.h"
 #include "exec/internal.h"
 #include "mvec.h"
@@ -24,7 +25,8 @@ VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, 
                 uint64_t ua = gsnap_cs.addr[i] ? gsnap_cs.addr[i] : st.ubuf[5][i].addr;
                 u[0] = (uint32_t)ua; u[1] = (uint32_t)(ua >> 32); u[2] = (uint32_t)st.ubuf[5][i].size;
                 uint32_t *e = &drv[(0x310 + 16 * i) / 4];
-                e[0] = (uint32_t)st.sbuf[5][i].addr; e[1] = (uint32_t)(st.sbuf[5][i].addr >> 32); e[2] = (uint32_t)st.sbuf[5][i].size;
+                uint64_t sa = gsnap_cs.saddr[i] ? gsnap_cs.saddr[i] : st.sbuf[5][i].addr;
+                e[0] = (uint32_t)sa; e[1] = (uint32_t)(sa >> 32); e[2] = (uint32_t)st.sbuf[5][i].size;
             }
         } else {
             uint32_t base = 0x110 + 0x100 * (stage == 1 ? 4 : 0);
@@ -282,8 +284,39 @@ static SrMemo sr_memo[2];
 static bool sr_bi_eq(const VkDescriptorBufferInfo *a, const VkDescriptorBufferInfo *b) {
     return a->buffer == b->buffer && a->offset == b->offset && a->range == b->range;
 }
+// Light colours' block (runtime/light_colour.h): built when a colour changes, and one copy a submission
+static VkDescriptorBufferInfo lc_info(void) {
+    static uint64_t seq_ = ~0ull;
+    static uint32_t serial_;
+    static VkDescriptorBufferInfo bi_;
+    static uint8_t d[LIGHT_COLOUR_BLOCK_BYTES];
+    uint32_t serial = light_colour_serial();
+    if (serial != serial_) light_colour_block(d), serial_ = serial, seq_ = ~0ull;
+    if (seq_ != vk_pending_seq()) {
+        bi_ = ubo_span(vk_transient_copy(d, sizeof d, 256), sizeof d);
+        seq_ = vk_pending_seq();
+    }
+    return bi_;
+}
+
 static bool sr_ii_eq(const VkDescriptorImageInfo *a, const VkDescriptorImageInfo *b) {
     return a->sampler == b->sampler && a->imageView == b->imageView && a->imageLayout == b->imageLayout;
+}
+
+// The local light pass's block with ray traced shadows on (raytrace.h rtr_ll_data): one copy a submission, and
+// another when its contents change (the frame's structure is built, a new frame's origin)
+static VkDescriptorBufferInfo rt_ll_info(void) {
+    static uint64_t seq_ = ~0ull;
+    static VkDescriptorBufferInfo bi_;
+    static uint32_t last[8];
+    uint32_t d[8];
+    rtr_ll_data(d, (float *)&d[4]);
+    if (seq_ != vk_pending_seq() || memcmp(last, d, sizeof d)) {
+        bi_ = ubo_span(vk_transient_copy(d, sizeof d, 256), sizeof d);
+        seq_ = vk_pending_seq();
+        memcpy(last, d, sizeof d);
+    }
+    return bi_;
 }
 
 static bool sr_eligible(int stage) {
@@ -319,6 +352,7 @@ static VkDescriptorSet stage_set_memo(const VkBindingInfo *binds, const uint8_t 
             bool take = (b->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && b->binding >= 32) ||
                         (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b->binding == GMEM_BUFFER_INDEX && maxwell_gmem_bda) ||
                         (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b->binding < 17) ||
+                        (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && (b->binding == RT_LL_BINDING || b->binding == LC_BINDING)) ||
                         (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC && ndy < 32 && ++ndy) ||
                         b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             if (take) m->b[nl].binding = b->binding, m->b[nl].type = b->type, nl++;
@@ -399,6 +433,10 @@ static VkDescriptorSet stage_set_memo(const VkBindingInfo *binds, const uint8_t 
                   : binding == GSNAP_BUFFER_INDEX   ? gsnap_info(stage)
                   : binding == GMEM2_BUFFER_INDEX   ? gmem_info_hi()
                                                     : gmem_info();
+        } else if (binding == RT_LL_BINDING) {
+            bi[n] = rt_ll_info();
+        } else if (binding == LC_BINDING) {
+            bi[n] = lc_info();
         } else if (binding == 18) {  // (the scale table: row 0, then one per texture, as stage_set fills it)
             for (int t = 0; t < si->ntex && t < 64; t++)
                 rs[1 + t][0] = drw.tex_sc[sg][t][0], rs[1 + t][1] = drw.tex_sc[sg][t][1], rs[1 + t][2] = rs[1 + t][3] = 0;
@@ -521,6 +559,12 @@ static inline __attribute__((always_inline)) VkDescriptorSet stage_set_prepare_i
                   : b->binding == GSNAP_BUFFER_INDEX   ? gsnap_info(stage)
                   : b->binding == GMEM2_BUFFER_INDEX   ? gmem_info_hi()
                                                        : gmem_info();
+            if (!ident) w[n].pBufferInfo = &bi[n];
+        } else if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b->binding == RT_LL_BINDING) {
+            bi[n] = rt_ll_info();
+            if (!ident) w[n].pBufferInfo = &bi[n];
+        } else if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b->binding == LC_BINDING) {
+            bi[n] = lc_info();
             if (!ident) w[n].pBufferInfo = &bi[n];
         } else {
             continue;

@@ -5,6 +5,9 @@
 # only this release and checks it with the nightly key (runtime/update_core.c, runtime/platform/sw_update_key.h).
 # No game code or Nintendo data in any of it: the start screen builds the game code on the player's machine.
 #
+# The macOS disk image is an extra: it is built beside the others and added to the release afterwards (mac,
+# mac-attach). The nightly never waits for it, and comes out without it if it fails.
+#
 # Secrets: NIGHTLY_SIGNING_KEY (the nightly key's private half, PEM; without it nothing is published),
 # FEED_WEBHOOK_NIGHTLY (optional: a chat webhook told about each nightly).
 name: Nightly
@@ -112,6 +115,45 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # Nothing that publishes lists this job, so its failure only leaves the nightly without a Mac image. Same steps as
+  # macos-dmg.yml. No key and no write permission here: it runs Homebrew and downloaded sources.
+  mac:
+    needs: stamp
+    runs-on: macos-15
+    timeout-minutes: 45
+    continue-on-error: true
+    env:
+      NIGHTLY: ${{ needs.stamp.outputs.nightly }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build tools and MoltenVK
+        run: brew install ninja molten-vk
+      - uses: actions/cache@v6
+        with:
+          path: build/deps
+          key: macos-deps-${{ hashFiles('tools/build_deps_macos.sh') }}
+      - name: Dependencies, generator helper, compiler
+        run: |
+          make deps
+          make gen-helper
+          tools/fetch_zig.sh
+      - name: App and disk image
+        run: make dmg NIGHTLY="$NIGHTLY"
+      - name: Checksum
+        run: |
+          cd build/dist
+          # (GitHub stores a release asset's spaces as dots: named that way here, so the .sha256 names the real file)
+          for f in *.dmg; do g="${f// /.}"; [ "$f" = "$g" ] || mv "$f" "$g"; shasum -a 256 "$g" > "$g.sha256"; done
+          ls -l
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: |
+            build/dist/*.dmg
+            build/dist/*.dmg.sha256
+          if-no-files-found: error
+          retention-days: 3
+
   publish:
     needs: [stamp, windows, linux]
     runs-on: ubuntu-latest
@@ -128,7 +170,8 @@ jobs:
       - name: Download the builds
         run: |
           set -eu
-          gh run download "$GITHUB_RUN_ID" -D dl
+          # (by name: the run can also hold the Mac image, which mac-attach adds)
+          gh run download "$GITHUB_RUN_ID" -n windows -n linux-x86_64 -n linux-aarch64 -D dl
           mkdir dist && find dl -type f \( -name '*.zip' -o -name '*.AppImage' \) -exec mv {} dist/ \;
           ls -l dist
           [ "$(ls dist | wc -l)" = 3 ] || { echo "expected the Windows zip and two AppImages"; exit 1; }
@@ -153,6 +196,9 @@ jobs:
             echo
             echo "It updates itself to the next nightly from Savage Wind Configuration (only to nightlies: to go back"
             echo "to the releases, download the last one from the releases page)."
+            echo
+            echo "On a Mac it doesn't update itself: download each nightly's .dmg from here. It is added a few minutes"
+            echo "after the other files, and a nightly can come without one."
             echo
             if [ -n "$prev" ] && git merge-base --is-ancestor "$prev" "$GITHUB_SHA"; then
               echo "Changes since the previous nightly (${prev::8}):"
@@ -191,3 +237,30 @@ jobs:
           jq -n --arg title "Nightly: $VERSION" --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/nightly" \
             '{allowed_mentions: {parse: []}, embeds: [{title: $title, url: $url, color: 15105570}]}' \
             | curl -fsS -H "Content-Type: application/json" -d @- "$HOOK"
+
+  mac-attach:
+    needs: [stamp, publish, mac]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: write  # (gh release upload)
+      actions: read    # (gh run download)
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.stamp.outputs.version }}
+    steps:
+      - name: Add the Mac image to the nightly
+        run: |
+          set -eu
+          gh run download "$GITHUB_RUN_ID" -n mac -D mac || { echo "::warning::this nightly has no Mac image"; exit 0; }
+          ls -l mac
+          dmg="mac/Savage.Wind-$VERSION-macOS.dmg"
+          (cd mac && sha256sum -c "${dmg#mac/}.sha256")
+          # (a newer nightly may have replaced the release while the image was being built)
+          names=$(gh release view nightly --json assets --jq '.assets[].name')
+          printf '%s\n' "$names" | grep -qF -- "-$VERSION-" ||
+            { echo "::warning::the release is no longer $VERSION: Mac image not added"; exit 0; }
+          gh release upload nightly "$dmg" "$dmg.sha256" --clobber
