@@ -118,6 +118,7 @@ figure or figure data is involved.
 | Stronger Heart (`hearts_20`) | Sea-Breeze Boomerang |
 | Shrine Veteran (`shrine_60`) | Sword of the Six Sages |
 | The Lost Island (`eventide`) | Cap, Tunic and Trousers of the Wind |
+| Horse Lover (`stables`) | Traveler's Bridle and Traveler's Saddle |
 | Kings of the Wild (`lynel_all`) | Twilight Bow |
 | Captured Memories (`memories`) | Cap, Tunic and Trousers of Time |
 | Master Chef (`cook_100`) | Biggoron's Sword |

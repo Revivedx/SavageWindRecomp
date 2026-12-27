@@ -195,8 +195,34 @@ extern bool maxwell_rt_refl_full;
 // (maxwell_rt_gi_pass, all twelve) add the light the nearby surfaces send back, already times the albedo, a texture
 // at RT_GI_BINDING half the pass's size each way. Part of their ids.
 extern bool maxwell_rt_gi;
+extern bool maxwell_rt_ao;  // (and take away the ambient occlusion in its .a)
 bool maxwell_rt_gi_pass(const uint8_t *blob, size_t max_size, int stage);
 #define RT_GI_BINDING 98
+// Ray traced shadows of the local lights (vulkan/raytrace.c), set like maxwell_rt_shadow: the game's local light pass
+// (maxwell_rt_ll_pass: one draw a lamp, torch or fire) multiplies its light by what a ray from the pixel to the light
+// finds. The frame's structure comes by its address in a small uniform block at RT_LL_BINDING of the fragment set
+// (raytrace.h rtr_ll_data). maxwell_rt_ll_near: how far from the light the ray starts (a GLSL float). Part of its id.
+extern bool maxwell_rt_ll;
+extern char maxwell_rt_ll_near[16];
+extern char maxwell_rt_ll_own[16];  // how near the light only solid meshes stop its ray (a GLSL float, metres). Part of its id.
+extern int maxwell_rt_ll_rays;       // (testing) rays a pixel of the local light pass, 1 as shipped
+extern char maxwell_rt_ll_size[16];  // (testing) the radius of the disc around the light they start from, in metres, 0 as shipped
+extern bool maxwell_rt_ll_dbg;  // (SAVAGEWIND_RT_LL_DEBUG, testing: the rays' answers in colours)
+extern bool maxwell_rt_ll_spot;         // the spot light too (the Master Cycle Zero's headlight)
+extern char maxwell_rt_ll_spot_near[16];
+int maxwell_rt_ll_pass(const uint8_t *blob, size_t max_size, int stage);  // 1: lamps and torches, 2: the spot light
+#define RT_LL_BINDING 22
+// Video > Colour > Light colours (runtime/light_colour.h): the shaders that draw a light the player can colour take
+// its matrix from a small uniform block at LC_BINDING of the fragment set (three vec4 rows a kind, then the kinds
+// that have a colour, as bits). maxwell_lc_kind: 0 any other shader; 1 the local light pass (a lamp's or a fire's light,
+// told apart by the light's own colour); 2 the spot light (the Master Cycle Zero's headlight); 3 what glows of a lamp;
+// 4 flames. Always in those shaders' text (the choice is live): part of their ids. With no colour chosen the code is
+// one test of the block and the outputs are the game's.
+// (testing) maxwell_lc_extra: more shaders, "<fs hash>:<3|4>,..." (SAVAGEWIND_LC_FS). "off": none, the shaders as they
+// were before Light colours, to measure what the option costs untouched.
+extern const char *maxwell_lc_extra;
+int maxwell_lc_kind(const uint8_t *blob, size_t max_size, int stage);
+#define LC_BINDING 23
 // Video > Stars (settings.h stars), set like maxwell_wet_fix: the night sky's star points' brightness and size
 // (1 and 1: the game's). maxwell_stars: 1 their vertex shader, 2 their fragment shader, 0 any other; part of ids.
 extern float maxwell_star_gain, maxwell_star_size;

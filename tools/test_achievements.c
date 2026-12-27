@@ -593,6 +593,26 @@ int main(void) {
             CHECK(!found && is_unlocked("master_mode"));
             free(zero.d);
         }
+        // a new game with no save yet (SWMMPlus#34): what its flags announced goes in its first save, not announced again
+        {
+            unlink("achievements.txt");
+            ach_state_load("achievements.txt");
+            Buf zero = new_save();
+            add(&zero, "MaxHartValue", 12);
+            AchSave zs = as(&zero);
+            time_t T = time(NULL) + 200;
+            ach_live_update(&zs, T), ach_live_update(&zs, T + 20);
+            while (ach_toast_take(&t)) {}
+            CHECK(ach_live_update(&os, T + 21) == 1 && ach_toast_take(&t) && t == idx("paraglider"));
+            CHECK(ach_update_played("hsave/save_8/1/game_data.sav", &os, T + 30, T + 30) == 0);
+            CHECK(is_unlocked("paraglider") && ach_toast_pending() == 0);
+            ach_game_gone("hsave/save_8/1/game_data.sav");  // the save being played, deleted: there is none before again
+            CHECK(ach_update_played("hsave/save_8/1/game_data.sav", &os, T + 40, T + 40) == 0);
+            CHECK(is_unlocked("paraglider") && ach_toast_pending() == 0);
+            ach_update_played("hsave/save_8/1/game_data.sav", &zs, T + 50, T + 50);  // replaced by another playthrough's
+            CHECK(!is_unlocked("paraglider") && ach_toast_pending() == 0);
+            free(zero.d);
+        }
         // Ganon's end: his count goes up in the same look as the game resets other flags (a flag going back makes the
         // look quiet). Once they settle - or when the game then loads the save it wrote - both Ganon achievements are
         // news. A death (flags back, then as they were) announces nothing.

@@ -13,8 +13,9 @@
 // rock models) go past FAR_DIST; everything else stops there. Actors with a nearer distance of their own, made beyond
 // it, crashed the game while it loaded the world (2x: distances of 1000-2000 m taken to 2000-4000 m, at the Great
 // Plateau; 2x capped at 2000 m, and 2x of only the 2000 m-and-more ones, both loaded and played). The far models go
-// at most FAR_MAX times out: at 2x, buildings far off flickered and whole blocks of them went missing (Tabantha, user
-// play test 2026-10-29), and 1.5x was fine.
+// 1.5x out at most until 2026-12-23: at 2x, buildings far off flickered and whole blocks of them went missing (Tabantha,
+// user play test 2026-10-29). That was before the lists had room for every object (#1556, rt_placement_cap): with it,
+// Savage has them at 2x (FAR_SAVAGE, user play test 2026-12-22).
 //
 // High's factor for the nearer actors, 1.6, was the highest that kept every actor in round 3 (2026-10-29: a copy of a 100%
 // save warped to Kakariko, Hyrule Castle's front, Korok Forest, Lurelin, Hateno and Gerudo Town, walking and turning
@@ -49,8 +50,9 @@
 // actors' factor (the game's hand-off, half way through that fade), and end and fade out the far models' factor times
 // further out.
 //
-// The terrain's own detail levels are not changed: no distance that picks them was found. Its heights and materials
-// come from maps rendered around the camera (tera::ApertureMaps) whose extents follow their texture sizes.
+// The terrain's own detail levels are not changed: no distance picks them. Its heights and materials come from square
+// maps around the camera (tera::ApertureMaps), 16000 m to 31 m, each half the size of the one before with as many
+// texels, and its mesh follows them.
 //
 // (tests) SAVAGEWIND_TRAVERSE_SCALE=<x>: this factor instead of the setting's; SAVAGEWIND_FAR_SCALE=<x>: the far
 // models' and the distant trees' factor; SAVAGEWIND_GRASS_BLADES / _QUADS=<x>: the grass layers' factors;
@@ -69,11 +71,42 @@
 
 #define FAR_DIST 2000.0f  // (metres)
 #define NEAR_MAX 1000.0f  // (metres: the nearer actors' scaled distance at most)
-#define FAR_MAX 1.5f
-#define PLACEMENT_ROOM 2  // (rt_placement_cap)
+#define FAR_SAVAGE 2.0f
+#define FAR_MAX 1.5f  // (the far models with a factor that isn't a level's: SAVAGEWIND_TRAVERSE_SCALE)
+#define PLACEMENT_ROOM 2  // (rt_placement_cap: at least)
+#define PLACEMENT_FADE 1.0f  // (seconds: rt_placement_fade)
 // (Video > Fixed high LOD, removed: it took the far models to 1.5x and the actors to at least High's, and the game
 // then left actors out: rocks and houses by Rito Village (#1311), the Final Trial's placements (#1362), the rocks next
 // to Link by Vah Rudania (#1395).)
+
+// (tests) SAVAGEWIND_DRAW_TRIAL=<n>: rows of distances to compare in play, F3 and F4 for the row before and the next
+// (runtime/ui/menu.mm). A row's 0 is what the level gives, its fade is in seconds (0: the game's).
+typedef struct { const char *name; int level; float factor, far, near_max, fade; } DrawTrial;
+static const DrawTrial k_trials[] = {
+    {"1 Original", DRAWDIST_ORIGINAL, 0, 0, 0, 0},
+    {"2 Savage as in 0.7.2", DRAWDIST_HIGH, 0, 1.5f, 0, 0},
+    {"3 = 2 + objects fade in", DRAWDIST_HIGH, 0, 1.5f, 0, PLACEMENT_FADE},
+    {"4 Savage", DRAWDIST_HIGH, 0, 0, 0, PLACEMENT_FADE},
+    {"5 Everything at 2x", DRAWDIST_HIGH, 2, 2, 1500, PLACEMENT_FADE},
+};
+#define TRIALS ((int)(sizeof k_trials / sizeof *k_trials))
+static _Atomic int g_trial = -2;
+static const DrawTrial *trial(void) {
+    int t = atomic_load_explicit(&g_trial, memory_order_relaxed);
+    if (t == -2) {
+        const char *e = getenv("SAVAGEWIND_DRAW_TRIAL");
+        t = e && atoi(e) >= 1 && atoi(e) <= TRIALS ? atoi(e) - 1 : -1;
+        atomic_store(&g_trial, t);
+    }
+    return t >= 0 ? &k_trials[t] : NULL;
+}
+const char *draw_trial_step(int by) {  // the row now in use; NULL: not a trial run
+    if (!trial()) return NULL;
+    int t = (atomic_load(&g_trial) + by + TRIALS) % TRIALS;
+    atomic_store(&g_trial, t);
+    LOG("[draw distance] trial row: %s\n", k_trials[t].name);
+    return k_trials[t].name;
+}
 
 // the level in use: the setting's, or (tests) SAVAGEWIND_DRAWDIST_AT=<script frame>:<level 0-3>,... from that frame of
 // SAVAGEWIND_SCRIPT_CLOCK on, so one run (one weather, one camera) shows several levels
@@ -90,6 +123,7 @@ static int level(void) {
             at = *end == ',' ? end + 1 : end;
         }
     }
+    if (trial()) return trial()->level;
     return forced >= 0 ? forced : g_settings.draw_distance;
 }
 
@@ -119,12 +153,13 @@ float draw_distance_factor(void) {
         env = f >= 0.25f && f <= 8.0f ? f : 0;
     }
     if (env > 0) return env;
+    if (trial() && trial()->factor > 0) return trial()->factor;
     int d = level();
     float f = d > DRAWDIST_ORIGINAL && d < DRAWDIST_COUNT ? k_factor[d] : 1.0f;
     return f;
 }
 
-// the far models' and the distant trees' factor: the actors' one, at most FAR_MAX
+// the far models' and the distant trees' factor: the actors' one, and further at Savage
 static float far_factor(void) {
     static float env = -1;
     if (env < 0) {
@@ -133,7 +168,13 @@ static float far_factor(void) {
         env = f >= 0.25f && f <= 8.0f ? f : 0;
     }
     if (env > 0) return env;
-    if (level() == DRAWDIST_POTATO && !getenv("SAVAGEWIND_TRAVERSE_SCALE")) return POTATO_FAR;
+    if (trial() && trial()->far > 0) return trial()->far;
+    static int scaled = -1;
+    if (scaled < 0) scaled = getenv("SAVAGEWIND_TRAVERSE_SCALE") != NULL;
+    if (!scaled) {
+        if (level() == DRAWDIST_POTATO) return POTATO_FAR;
+        if (level() == DRAWDIST_HIGH) return FAR_SAVAGE;
+    }
     float f = draw_distance_factor();
     return f > FAR_MAX ? FAR_MAX : f;
 }
@@ -400,6 +441,24 @@ void rt_tree_ranges(uint64_t tree) {
     logged = f;
 }
 
+// How far past the distance where a tree takes its near model it gives it back to the terrain's distant tree
+// (tools/patches.py _tree_margin; float bits, dist and the game's 1 m). The camera goes round the player at 5-6 m, so
+// turning it moves a tree by up to twice that: the margin is wider than one whole turn. Original: the game's.
+#define TREE_MARGIN 16.0f
+uint32_t rt_tree_margin(uint32_t dist, uint32_t game) {
+    static float env = -1;  // (tests) SAVAGEWIND_TREE_MARGIN=<metres>
+    union { uint32_t u; float f; } d = {.u = dist}, m = {.u = game};
+    if (env < 0) {
+        const char *s = getenv("SAVAGEWIND_TREE_MARGIN");
+        env = s ? (float)atof(s) : 0;
+        if (!(env >= 0 && env <= 100)) env = 0;
+    }
+    if (env > 0) m.f = env;
+    else if (level() != DRAWDIST_ORIGINAL) m.f = TREE_MARGIN;
+    d.f += m.f;
+    return d.u;
+}
+
 // What Potato brings nearer. Potato kept every actor to 60% of the game's distances, but enemies at that edge stood
 // still and took hits without chasing (#1361: the game keeps them farther than it updates them), and Riju never came
 // to the lookout post south-east of Gerudo Town for Vah Naboris (#1516, #1519, #954: there at Original, missing at
@@ -413,6 +472,17 @@ void rt_tree_ranges(uint64_t tree) {
 static _Thread_local Cpu *t_cpu;
 static _Thread_local uint64_t t_obj;
 void rt_traverse_obj(Cpu *c) { t_cpu = c, t_obj = c->x[0]; }
+
+// The game also searches from the middle of each of the nine 200 m cells around Link, where it places animals and enemies
+// by itself (tools/patches.py _placement_cells). It uses the objects up to 100 m from there, but its list, 4096, takes any
+// in range: the game's own distances leave out up to 326, 1.5 times them 1728. So at Savage this search keeps the game's:
+// it leaves 520 at 1.5 times (Lanayru Tower): why it is not 326 is not known yet.
+static _Thread_local bool t_cell;
+void rt_placement_cells(Cpu *c, void (*native)(Cpu *)) {
+    t_cell = true;
+    native(c);
+    t_cell = false;
+}
 
 enum { GAME_SLOTS = 4096 };
 static uint64_t game_key[GAME_SLOTS];
@@ -463,7 +533,7 @@ static int traverse_class(void) {
     memcpy(c, &keep, sizeof keep);
     bool named = found && name >= GUEST_LO && name < GUEST_HI;
     const char *n = named ? (const char *)(uintptr_t)name : "";
-    int cls = !named ? 0 : traverse_is_scenery(n) ? 1 : traverse_is_creature(n) ? 2 : 0;
+    int cls = !named ? 0 : !strcmp(n, "DragonDropItemTarget") ? 3 : traverse_is_scenery(n) ? 1 : traverse_is_creature(n) ? 2 : 0;
     key[slot] = t_obj, val[slot] = (int8_t)cls;
     static int nlog;
     if (cls == 2 && nlog < 3) nlog++, LOG("[draw distance] creature: %s\n", n);
@@ -475,7 +545,7 @@ static bool traverse_keeps_game(void) {
     return traverse_class() != 1;
 }
 
-RT_ON_RESET(traverse_reset) { t_cpu = NULL, t_obj = 0; memset(game_key, 0, sizeof game_key); }
+RT_ON_RESET(traverse_reset) { t_cpu = NULL, t_obj = 0, t_cell = false; memset(game_key, 0, sizeof game_key); }
 
 // Enemies, people and animals at Medium: CREATURE_FACTOR of the game's distance, the scenery at the level's (at High
 // that is further, so they go with it).
@@ -490,6 +560,9 @@ RT_ON_RESET(traverse_reset) { t_cpu = NULL, t_obj = 0; memset(game_key, 0, sizeo
 uint32_t rt_traverse_scale(uint32_t scale, uint32_t dist) {
     float f = draw_distance_factor();
     if (f == 1.0f) return scale;  // (Original: the game's own, bit for bit)
+    const bool savage = level() == DRAWDIST_HIGH;
+    if (savage && t_cell) return scale;  // (rt_placement_cells)
+    if (savage && traverse_class() == 3) return scale;  // (no model, and the game's list has room for 35 of them)
     if (f < 1.0f && traverse_keeps_game()) return scale;  // (Potato: only the scenery comes nearer)
     if (f > 1.0f) {
         static float cf = -1;
@@ -499,12 +572,13 @@ uint32_t rt_traverse_scale(uint32_t scale, uint32_t dist) {
         }
         if (cf > f && traverse_class() == 2) f = cf;
     }
-    static float near_max = -1, near_min = -1;
-    if (near_max < 0) {
+    static float env_max = -1, near_min = -1;
+    if (env_max < 0) {
         const char *a = getenv("SAVAGEWIND_NEAR_MAX"), *b = getenv("SAVAGEWIND_NEAR_MIN");
-        near_max = a && atof(a) >= 100 ? (float)atof(a) : NEAR_MAX;
+        env_max = a && atof(a) >= 100 ? (float)atof(a) : NEAR_MAX;
         near_min = b ? (float)atof(b) : 0;
     }
+    float near_max = trial() && trial()->near_max > 0 ? trial()->near_max : env_max;
     union { uint32_t u; float f; } s = {.u = scale}, d = {.u = dist};
     float game = (d.f > 0 ? d.f : 100.0f) * s.f;  // (the game's distance)
     if (game >= FAR_DIST) f = far_factor();
@@ -528,13 +602,74 @@ void rt_placement_pool_full(void) {
 // The map's placement lists and the renderer of the placed models without an actor (tools/patches.py _placement_cap):
 // a size the game makes them with -> PLACEMENT_ROOM times it. They are fixed arrays that the game fills each frame in
 // map cell order and cuts without a word once full, so with more objects in range the ones left out were anywhere,
-// near Link too. At 1.75x Lanayru Tower needs 4213 models (of the game's 3400: the rocks and the giant's ribs below it
+// near Link too (rt_placement_add counts them for the log). At 1.75x Lanayru Tower needs 4213 models (of the game's 3400: the rocks and the giant's ribs below it
 // were missing), Akkala Tower 4273; at 1.15x the fullest of 42 places needed 3401.
+// The further the setting reaches, the more room: twice up to 1.75x, three times up to 2.25x, then four (the sizes and
+// their growth with the setting are itaskaev2's, #1407). Decided once, as the game's heap is made bigger for them when
+// the program starts: a longer distance chosen while playing keeps them until the program starts again.
 // (tests) SAVAGEWIND_PLACEMENT_ROOM=<1-4>: 1 is the game's own size.
+static uint32_t placement_room(float f) { return f <= 1.75f ? PLACEMENT_ROOM : f <= 2.25f ? 3 : 4; }
+static uint32_t g_room;
 uint32_t rt_placement_cap(uint32_t game) {
-    const char *e = getenv("SAVAGEWIND_PLACEMENT_ROOM");
-    uint32_t k = e && atoi(e) >= 1 && atoi(e) <= 4 ? (uint32_t)atoi(e) : PLACEMENT_ROOM;
-    return game * k;
+    if (!g_room) {
+        const char *e = getenv("SAVAGEWIND_PLACEMENT_ROOM");
+        float f = draw_distance_factor(), far = far_factor();
+        g_room = e && atoi(e) >= 1 && atoi(e) <= 4 ? (uint32_t)atoi(e) : placement_room(f > far ? f : far);
+        LOG("[draw distance] room for placed objects: %u in range, %u as actors, %u drawn without one (%u times the "
+            "game's), %u MB heap\n", 0x1000 * g_room, 0x5dc * g_room, 0xd48 * g_room, g_room, 20 * g_room);
+    }
+    return game * g_room;
+}
+
+// An object in range goes into one of the placement manager's eight lists (tools/patches.py _placement_list_add; count
+// and room before it does). The log gets how full the first two ever were, and how many objects a list left out: the
+// drawn one, 0, is also cut at the renderer's units. The lists of rt_placement_cells are counted apart.
+void rt_placement_add(uint32_t list, uint32_t count, uint32_t room) {
+    static struct { uint32_t n, room, out, told_n, told_out; } sets[2][8];
+    if (list >= 8) return;
+    const bool cell = t_cell;
+    __typeof__(sets[0][0]) *l = sets[cell];
+    if (!count && l[list].n) {  // (a new fill: the one before is whole)
+        uint32_t n = l[list].n, out = l[list].out, units = 0xd48 * g_room;
+        if (!cell && list == 0 && n > units && n - units > out) out = n - units;
+        if (!cell && list < 2 && n > l[list].told_n + l[list].told_n / 10) {
+            l[list].told_n = n;
+            LOG("[draw distance] placed objects %s: %u, the most so far (room for %u)\n",
+                list ? "as actors" : "in range", n, list ? l[list].room : units < l[0].room ? units : l[0].room);
+        }
+        if (out > l[list].told_out + l[list].told_out / 10) {
+            l[list].told_out = out;
+            LOG("[draw distance] FULL: placement list %u%s has room for %u and left out %u objects (draw distance "
+                "factor %.2f)\n", list, cell ? " of a spawn cell" : "", l[list].room, out, draw_distance_factor());
+        }
+        l[list].n = l[list].out = 0;
+    }
+    l[list].room = room;
+    l[list].n++;
+    if ((int32_t)count >= (int32_t)room) l[list].out++;
+}
+
+// How fast an object that comes into range fades in (tools/patches.py _placement_unit; mass: the renderer of the placed
+// models without an actor, buf: which of its three buffers it fills). The game adds 0.2 to its opacity 30 times a second:
+// it is whole in 0.17 s, and bushes and rocks, which have no far model, popped in. About once a second the game looks for
+// new ones, up to 400 at a time in a wood, so at Savage they take PLACEMENT_FADE. The renderer fades 512 at
+// a time; near that (after a load or a warp) the game's own speed comes back, or the rest would wait for it.
+// (tests) SAVAGEWIND_PLACEMENT_FADE=<seconds>: 0 is the game's.
+#define FADE_BUSY 448u
+void rt_placement_fade(uint64_t mass, uint32_t buf) {
+    static float env = -1, game = 0.2f, set = -1;
+    if (env < 0) {
+        const char *e = getenv("SAVAGEWIND_PLACEMENT_FADE");
+        env = e && atof(e) >= 0 && atof(e) <= 8 ? (float)atof(e) : PLACEMENT_FADE;
+    }
+    float *speed = (float *)(uintptr_t)(mass + 0x98);
+    if (*speed != set) game = *speed;
+    float s = trial() ? trial()->fade : level() == DRAWDIST_HIGH ? env : 0;
+    uint32_t fading = buf < 3 ? LD32(mass + 0x120 + buf * 0x70) : FADE_BUSY;
+    float want = s > 0 && fading < FADE_BUSY ? 1.0f / (30.0f * s) : game;
+    if (want > game) want = game;
+    if (*speed != want) *speed = want;
+    set = want;
 }
 
 // What the game's heap grows by for them (runtime/kernel.c kernel_memory_setup). The game makes the renderer's heap with

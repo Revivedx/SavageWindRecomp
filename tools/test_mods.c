@@ -542,6 +542,18 @@ int main(void) {
     test_session_overlay_and_restart();
     test_session_log();
 
+    char root[512], path[MOD_PATH_CAP];
+    make_tmp_root(root, sizeof root, "language");
+    write_text(root, "Pack/text", "local");
+    mods_session_begin(root);
+    CHECK(!mods_session_language("missing/translation", "Translation"));
+    CHECK(mods_session_language(root, "Translation"));
+    CHECK(mods_find_file("", "Pack/text", path, sizeof path, NULL, 0));
+    CHECK(mods_active_count() == 1);
+    mods_session_begin(root);
+    CHECK(!mods_find_file("", "Pack/text", path, sizeof path, NULL, 0));
+    rm_rf(root);
+
     printf("test_mods: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

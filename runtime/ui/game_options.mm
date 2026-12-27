@@ -52,6 +52,7 @@ bool rtr_supported(void);  // (nvn/vulkan/raytrace.h)
 bool rtr_started_with(void);
 #include "../gamelib.h"
 #include "../color_grade.h"
+#include "../light_colour.h"
 #include "../dlss_fetch.h"
 #include "../xess_fetch.h"
 #include "../pc_cursor.h"
@@ -113,7 +114,7 @@ enum { KIND_TOGGLE = 0, KIND_CHOICE = 1, KIND_BUTTON = 2 };
 enum Page { P_MAIN, P_GAMEPLAY, P_VIDEO, P_COLOUR, P_AUDIO, P_CONTROLS, P_BINDS, P_LANGUAGE, P_ACCESS, P_VIDEO_ADV, P_HDR,
             P_HUD, P_ACHIEVEMENTS, P_COUNT };
 // A_FIXED: a greyed row for an input that can never be rebound (Item.arg: 0 Esc, 1 F2); A_BIND: Item.arg is a binding slot (an input, or BIND_ACTION + an action); the next key, mouse button or controller button binds it
-enum Action { A_NONE, A_PAGE, A_BIND, A_BINDS_HEADER, A_RESET_BINDS, A_RESTART, A_QUIT, A_SIZE_LIST, A_FIXED, A_REPORT, A_SAVE_HDR_LOOK };
+enum Action { A_NONE, A_PAGE, A_BIND, A_BINDS_HEADER, A_RESET_BINDS, A_RESTART, A_QUIT, A_SIZE_LIST, A_FIXED, A_REPORT, A_SAVE_HDR_LOOK, A_RESET_LIGHTS };
 static char g_report_dir[64];  // Problem report: the zip made this run (its row's description names it)
 
 struct Item {
@@ -917,7 +918,7 @@ void build_items(void) {
                        [](const Item &, int x) { g_settings.perf_overlay = x; }, PERF_OFF));
     // Advanced options: what the graphics presets set (settings.c k_gpreset), and the rest of the image quality.
     // Draw distance (runtime/draw_distance.c): applied while playing, from the next placed actor the game looks at
-    v.push_back(choice(P_VIDEO_ADV, "Draw distance", "How far out grass, trees, rocks, buildings and enemies appear. Higher costs more CPU and GPU time. Potato: nearer than on the console, for weak PCs. Savage: rocks, buildings and creatures from further away than High, for a stronger PC.",
+    v.push_back(choice(P_VIDEO_ADV, "Draw distance", "How far out grass, trees, rocks, buildings and enemies appear. Higher costs more CPU and GPU time. Potato: nearer than on the console, for weak PCs. Savage: rocks, buildings and creatures from further away than High, distant landmarks from twice as far as on the console, and objects fade in instead of popping up. It costs a little more GPU time; for a stronger PC.",
                        [](const Item &) { return (int)DRAWDIST_COUNT; },
                        [](const Item &, int x) { return tr(k_drawdist[k_drawdist_order[x]]); },
                        [](const Item &) {
@@ -1071,16 +1072,20 @@ void build_items(void) {
                            [](const Item &) { return (int)g_settings.rt_opaque; }, [](const Item &, int x) { g_settings.rt_opaque = x; }, 1));
         v.push_back(toggle(P_VIDEO_ADV, "Ray-traced indirect light", "Light bounces off nearby surfaces: sunlit walls and ground tint and brighten the shade around them. Turning it on: from the next start.",
                            [](const Item &) { return (int)g_settings.rt_indirect; }, [](const Item &, int x) { g_settings.rt_indirect = x; }, 1));
+        v.push_back(toggle(P_VIDEO_ADV, "Ray-traced lamp and torch shadows", "Lamps, torches and fires cast shadows: their light no longer passes through walls, characters and objects. From the next start.",
+                           [](const Item &) { return (int)g_settings.rt_local; }, [](const Item &, int x) { g_settings.rt_local = x; }, 1));
+        v.push_back(toggle(P_VIDEO_ADV, "Ray-traced ambient occlusion", "Corners, gaps and the ground under characters and objects get darker, from traced rays. Turning it on: from the next start.",
+                           [](const Item &) { return (int)g_settings.rt_ao; }, [](const Item &, int x) { g_settings.rt_ao = x; }, 1));
         v.push_back(toggle(P_VIDEO_ADV, "Off-screen reflections", "Also reflects what the camera saw before and no longer shows. About 170 MB of video memory. Turning it on: from the next start.",
                            [](const Item &) { return (int)g_settings.rt_offscreen; }, [](const Item &, int x) { g_settings.rt_offscreen = x; }, 1));
         v.push_back(choice(P_VIDEO_ADV, "Ray tracing samples", "Rays per pixel for the traced shadows and reflections. More: smoother, slower.",
                            [](const Item &) { return 4; },
                            [](const Item &, int x) {
                                static const char *const n[4] = {"1", "2", "4", "8"};
-                               return n[x >= 0 && x < 4 ? x : 2];
+                               return n[x >= 0 && x < 4 ? x : 0];
                            },
-                           [](const Item &) { return g_settings.rt_samples >= 0 && g_settings.rt_samples < 4 ? g_settings.rt_samples : 2; },
-                           [](const Item &, int x) { g_settings.rt_samples = x; }, 2));
+                           [](const Item &) { return g_settings.rt_samples >= 0 && g_settings.rt_samples < 4 ? g_settings.rt_samples : 0; },
+                           [](const Item &, int x) { g_settings.rt_samples = x; }, 0));
         v.push_back(choice(P_VIDEO_ADV, "Ray tracing resolution", "The size the reflections are traced at. Full size: sharper, with four times the rays. From the next start.",
                            [](const Item &) { return 2; },
                            [](const Item &, int x) {
@@ -1232,9 +1237,14 @@ void build_items(void) {
     v.push_back(toggle(P_VIDEO_ADV, "Ambient occlusion", "Soft contact shadows in corners and foliage. Off: cleaner, faster.",
                        [](const Item &) { return (int)g_settings.ambient_occlusion; },
                        [](const Item &, int x) { g_settings.ambient_occlusion = x; }, 1));
-    v.push_back(toggle(P_VIDEO_ADV, "Finer ambient occlusion", "Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects.",
-                       [](const Item &) { return (int)g_settings.finer_ao; },
-                       [](const Item &, int x) { g_settings.finer_ao = x; }, 0));
+    v.push_back(choice(P_VIDEO_ADV, "Finer ambient occlusion", "Adds screen-space horizon-based ambient occlusion (GTAO) from the scene depth for crisp contact shadows in corners, under grass and around objects. Half size: nearly the same picture, faster.",
+                       [](const Item &) { return (int)FINER_AO_COUNT; },
+                       [](const Item &, int x) {
+                           static const char *const n[FINER_AO_COUNT] = {"Off", "Half size", "Full size"};
+                           return tr(n[x >= 0 && x < FINER_AO_COUNT ? x : 0]);
+                       },
+                       [](const Item &) { return g_settings.finer_ao == FINER_AO_FULL ? 2 : g_settings.finer_ao == FINER_AO_HALF ? 1 : 0; },
+                       [](const Item &, int x) { g_settings.finer_ao = x == 2 ? FINER_AO_FULL : x == 1 ? FINER_AO_HALF : FINER_AO_OFF; }, 0));
     // sun contact shadows (vulkan/contact.c): percent strength; the ini takes any value, the row the nearest of three
     v.push_back(choice(P_VIDEO_ADV, "Sun contact shadows", "Small sun shadows where things touch: under Link, props and stones. Off: the game's shadows only.",
                        [](const Item &) { return 3; },
@@ -1290,7 +1300,7 @@ void build_items(void) {
                        },
                        [](const Item &) { return nearest(k_haze, N(k_haze), (float)g_settings.haze); },
                        [](const Item &, int x) { g_settings.haze = k_haze[x]; }, 2));
-    v.push_back(toggle(P_VIDEO_ADV, "Volumetric fog", "A haze that grows with distance and is thicker low down, in the colours of the game's own sky and sun. It has no light beams or shadows.",
+    v.push_back(toggle(P_VIDEO_ADV, "Volumetric fog", "A haze that grows with distance and is thicker low down, in the colours of the game's own sky and sun. Light shafts on: faint beams towards the sun.",
                        [](const Item &) { return (int)g_settings.volumetric_fog; },
                        [](const Item &, int x) { g_settings.volumetric_fog = x; }, 0));
     v.push_back(button(P_VIDEO_ADV, "HDR options", "HDR on or off, brightness, the tone mapper, colour and presets.",
@@ -1374,7 +1384,7 @@ void build_items(void) {
                        [](const Item &) { return (g_settings.color_lut_strength + 5) / 10; },
                        [](const Item &, int x) { g_settings.color_lut_strength = x * 10; }, 10));
     v.push_back(choice(P_COLOUR, "Screen filter",
-                       "Shows the picture as other kinds of screens do: old televisions, handhelds, pixels or 3D glasses.",
+                       "Shows the picture as other kinds of screens do: old televisions, handhelds, pixels or 3D glasses. The 3D glasses filter needs glasses with one red and one cyan lens, red on the left eye. Cinema glasses don't work.",
                        [](const Item &) { return N(k_filter); }, [](const Item &, int x) { return tr(k_filter[x]); },
                        [](const Item &) { return g_settings.screen_filter; },
                        [](const Item &, int x) { g_settings.screen_filter = x; }, 0));
@@ -1405,6 +1415,62 @@ void build_items(void) {
                        [](const Item &) { return N(k_filter_hud); }, [](const Item &, int x) { return tr(k_filter_hud[x]); },
                        [](const Item &) { return g_settings.screen_filter_hud; },
                        [](const Item &, int x) { g_settings.screen_filter_hud = x; }, 0));
+    // Light colours (runtime/light_colour.h): a colour for each kind of light, live. A row's own number is its kind.
+    // A ready colour sets the hue and saturation rows; moving one of those makes the colour Custom.
+    {
+        static const char *const title[LIGHT_KIND_COUNT][4] = {
+            {"Lamps and lanterns", "Lamp hue", "Lamp saturation", "Lamp strength"},
+            {"Torches and fires", "Fire hue", "Fire saturation", "Fire strength"},
+            {"Motorcycle headlight", "Headlight hue", "Headlight saturation", "Headlight strength"}};
+        static const char *const desc[LIGHT_KIND_COUNT] = {
+            "The colour of the light that lamps and lanterns throw. Their glass, paper lanterns and windows keep their own colour. Game's own: unchanged.",
+            "The colour of campfires and standing torches: the flames, the sparks and their light. Embers, fire arrows, other fires and blue flames keep their own colour. A torch carried in hand changes its flame, not its light. Game's own: unchanged.",
+            "The colour of the motorcycle's headlight. Game's own: unchanged."};
+        for (int k = 0; k < LIGHT_KIND_COUNT; k++) {
+            Item c = choice(P_COLOUR, title[k][0], desc[k], [](const Item &) { return g_light_colour_count; },
+                            [](const Item &, int x) { return tr(g_light_colours[x].name); },
+                            [](const Item &it) { return light_colour_fields(it.arg)[0]; },
+                            [](const Item &it, int x) { light_colour_pick(it.arg, x); }, 0);
+            c.arg = k;
+            v.push_back(c);
+            Item h = choice(P_COLOUR, title[k][1], "The colour, around the colour wheel: 0 red, 120 green, 240 blue. Moving it makes the colour Custom.",
+                            [](const Item &) { return 72; },
+                            [](const Item &, int x) {
+                                static char buf[16];
+                                snprintf(buf, sizeof buf, "%d\xC2\xB0", x * 5);  // i18n-skip
+                                return (const char *)buf;
+                            },
+                            [](const Item &it) { return light_colour_fields(it.arg)[1] / 5; },
+                            [](const Item &it, int x) { light_colour_fields(it.arg)[1] = x * 5, light_colour_fields(it.arg)[0] = LIGHT_COLOUR_CUSTOM; }, 6);
+            h.arg = k, h.wrap = true;
+            h.reset = [](const Item &it) { light_colour_pick(it.arg, 0); };
+            v.push_back(h);
+            Item sa = choice(P_COLOUR, title[k][2], "How strong the colour is: 0% is white light. Moving it makes the colour Custom.",
+                             [](const Item &) { return 21; },
+                             [](const Item &, int x) {
+                                 static std::string str;
+                                 str = pct(x * 10);
+                                 return str.c_str();
+                             },
+                             [](const Item &it) { return light_colour_fields(it.arg)[2] / 10; },
+                             [](const Item &it, int x) { light_colour_fields(it.arg)[2] = x * 10, light_colour_fields(it.arg)[0] = LIGHT_COLOUR_CUSTOM; }, 10);
+            sa.arg = k;
+            sa.reset = [](const Item &it) { light_colour_pick(it.arg, 0); };
+            v.push_back(sa);
+            Item st = choice(P_COLOUR, title[k][3], "How bright the light is. 100%: the game's.",
+                             [](const Item &) { return 12; },
+                             [](const Item &, int x) {
+                                 static std::string str;
+                                 str = pct(25 + x * 25);
+                                 return str.c_str();
+                             },
+                             [](const Item &it) { return (light_colour_fields(it.arg)[3] - 25) / 25; },
+                             [](const Item &it, int x) { light_colour_fields(it.arg)[3] = 25 + x * 25; }, 3);
+            st.arg = k;
+            v.push_back(st);
+        }
+        v.push_back(button(P_COLOUR, "Reset light colours", "All lights back to the game's own colours.", "Reset", A_RESET_LIGHTS, 0));
+    }
 #endif
 
     // Gameplay
@@ -3181,6 +3247,11 @@ extern "C" int rt_opt_decide(uint64_t row) {
         mark_all_rows(rd64(row));
         return 2;
     }
+    case A_RESET_LIGHTS:
+        light_colour_reset(-1);
+        settings_save();
+        mark_all_rows(rd64(row));
+        return 2;
     case A_QUIT:
         return 3;
     case A_REPORT: {  // (runtime/problem_report.c) made in the data folder; no file manager over the game

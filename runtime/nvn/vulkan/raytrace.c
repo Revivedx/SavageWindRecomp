@@ -24,6 +24,7 @@
 
 #include "../../rt.h"
 #include "../../settings.h"
+#include "../../light_colour.h"
 #include "raytrace.h"
 #include "mvec.h"
 #include "record.h"
@@ -45,7 +46,7 @@ typedef struct { VkBuffer buf; VkDeviceMemory mem; uint64_t size, addr; void *pt
 #define AS_ARENA (384ull << 20)  // bytes of bottom-level structures at least at first (grown by meshes_reset, up to as_cap_max)
 #define SCRATCH_M (96ull << 20)  // build scratch a frame (mode 1 / 2)
 
-typedef struct { uint32_t vfirst, nverts, ifirst, ntris; uint8_t opaque, kind, cull; struct Mesh *mesh; } Geo;
+typedef struct { uint32_t vfirst, nverts, ifirst, ntris; uint8_t opaque, kind, cull, glow; struct Mesh *mesh; } Geo;
 // A mesh's structure (mode 1 / 2). Its indices are copied once (rebased to its lowest); the draw is told apart from a
 // different mesh at the same address by a hash of some of them.
 typedef struct Mesh {
@@ -177,6 +178,70 @@ static bool as_grow;  // (a mesh found no room in the structures' arena: the nex
 #define KEEP_FRAMES 240    // a mesh no draw asked for in this many frames is let go
 #define KEEP_NS 4000000000ull  // ... and in this long (240 frames is under a second at 280 fps)
 static uint64_t frame_ns;  // when this frame began
+// The local lights of the frame (lamps, torches, fires: the draws of the game's local light pass, rtr_ll_light), for the
+// reflections' rays: where each is, in the world, its colour and its source's size. ll_buf: a list a pass in flight
+// (NRES slots, the flush's and the late pass's), written when the pass is set up.
+#define LL_MAX 64
+#define LL_ROOM 4096  // (bytes a list: a count, then LL_MAX of two vec4)
+static struct { double pos[3]; float radius, col[3], size; } lamps[LL_MAX];
+static uint32_t n_lamps;
+static uint64_t lamps_frame = ~0ull;
+static Buf ll_buf;
+// A lamp's own housing (Video > Ray-traced lamp and torch shadows). The light of a wall lantern sits inside a metal
+// housing whose faces look at it, so its ray was stopped a hand away and the lamp lit nothing. Each pass asks, for
+// every light of the frame, which solid mesh it meets within OWN_R along both ways of an axis (k_own_src): the light is
+// inside that mesh, its housing. A wall the lamp hangs on is on one side only. Those meshes are not "solid" (instance
+// mask 8) in the frames after, and near the light only solid meshes stop its rays (translate.c rt_ll_vis).
+// A known housing has mask 16 instead, which this pass's rays see too: with mask 8 alone it stopped finding the
+// housing it had just set aside, forgot it 30 frames later, and the lamp lost its light for a few frames each time
+// (in a house with 9 such lamps: found in 5 passes of every 26).
+// own_buf: a region a result slot: a count, then for each light its place (vec4) and what it found (uvec4, the
+// instance's custom index + 1 for each axis, 0: none). Written here, filled in by the pass, read with its results.
+#define OWN_R 0.4f
+#define OWN_ROOM 4096
+#define OWN_TAB 1024
+static Buf own_buf;
+static VkPipeline own_pipe;
+static VkDescriptorSet own_sets[NRES];
+static struct { uint32_t id; uint64_t frame; } own_tab[OWN_TAB];
+static void own_add(uint32_t id) {
+    for (uint32_t h = id * 2654435761u >> 22, k = 0; k < 8; k++, h = (h + 1) & (OWN_TAB - 1))
+        if (own_tab[h].id == id || own_tab[h].frame + 30 < cur_frame) { own_tab[h].id = id, own_tab[h].frame = cur_frame; return; }
+}
+static bool own_has(uint32_t id) {
+    for (uint32_t h = id * 2654435761u >> 22, k = 0; k < 8; k++, h = (h + 1) & (OWN_TAB - 1))
+        if (own_tab[h].id == id) return own_tab[h].frame + 30 >= cur_frame;
+    return false;
+}
+static const char *k_own_src =
+    "#version 460\n"
+    "#extension GL_EXT_ray_query : require\n"
+    "layout(local_size_x = 64) in;\n"
+    "layout(set = 0, binding = 0) uniform accelerationStructureEXT tlas;\n"
+    "struct Lamp { vec4 pos; uvec4 own; };\n"
+    "layout(set = 0, binding = 3, std430) buffer Own { uint n; uint pad[3]; Lamp lamp[]; };\n"
+    "layout(push_constant, std430) uniform PC { float reach; uint mask; };\n"
+    "int met(vec3 o, vec3 d) {\n"
+    "  rayQueryEXT q;\n"
+    "  rayQueryInitializeEXT(q, tlas, gl_RayFlagsCullNoOpaqueEXT | gl_RayFlagsCullBackFacingTrianglesEXT, mask, o, 0.0, d, reach);\n"
+    "  while (rayQueryProceedEXT(q)) {}\n"
+    "  if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionTriangleEXT) return -1;\n"
+    "  return rayQueryGetIntersectionInstanceCustomIndexEXT(q, true);\n"
+    "}\n"
+    "void main() {\n"
+    "  uint i = gl_GlobalInvocationID.x;\n"
+    "  if (i >= n) return;\n"
+    "  vec3 o = lamp[i].pos.xyz;\n"
+    "  uvec3 r = uvec3(0u);\n"
+    "  for (int a = 0; a < 3; a++) {\n"
+    "    vec3 ax = vec3(a == 0, a == 1, a == 2);\n"
+    "    int p = met(o, ax);\n"
+    "    if (p >= 0 && met(o, -ax) == p) r[a] = uint(p) + 1u;\n"
+    "  }\n"
+    "  lamp[i].own = uvec4(r, 0u);\n"
+    "}\n";
+static float ll_glow = 1.0f;  // SAVAGEWIND_RT_LL_GLOW=<x>: how bright a light's source is in the reflections (0: none)
+
 // Room let go in the two arenas, taken again first-fit (a mesh that comes back asks for the sizes it had)
 typedef struct { uint64_t off, size; } Hole;
 static Hole *holes[2];  // [0] structures (bytes), [1] indices
@@ -197,13 +262,14 @@ static uint32_t build_budget = 600000;  // triangles built from nothing a frame 
 // on, as before there were settings.
 static bool from_env(void) { return getenv("SAVAGEWIND_RT") != NULL; }
 // (the rows as they were when the device was made: what this process runs with)
-static struct { bool rt, shadows, reflections, opaque, indirect, offscreen; int resolution; } started;
+static struct { bool rt, shadows, reflections, opaque, indirect, offscreen, local, ao; int resolution; } started;
 bool rtr_wanted(void) {
     if (wanted < 0) {
         wanted = getenv("SAVAGEWIND_RT") ? atoi(getenv("SAVAGEWIND_RT")) > 0 : g_settings.rt;
         started.rt = g_settings.rt, started.shadows = g_settings.rt_shadows, started.reflections = g_settings.rt_reflections;
         started.opaque = g_settings.rt_opaque, started.indirect = g_settings.rt_indirect;
-        started.offscreen = g_settings.rt_offscreen, started.resolution = g_settings.rt_resolution;
+        started.offscreen = g_settings.rt_offscreen, started.resolution = g_settings.rt_resolution, started.local = g_settings.rt_local;
+        started.ao = g_settings.rt_ao;
     }
     return wanted;
 }
@@ -217,7 +283,11 @@ bool rtr_restart_needed(void) {
     if (!g_settings.rt) return false;
     return g_settings.rt_shadows != started.shadows || g_settings.rt_reflections != started.reflections ||
            g_settings.rt_resolution != started.resolution || (g_settings.rt_opaque && !started.opaque) ||
-           (g_settings.rt_indirect && !started.indirect) || (g_settings.rt_offscreen && !started.offscreen);
+           // (indirect light and ambient occlusion share a pass and its readers: with either on at the start, the
+           //  other turns on at once)
+           ((g_settings.rt_indirect || g_settings.rt_ao) && !started.indirect && !started.ao) ||
+           (g_settings.rt_offscreen && !started.offscreen) ||
+           g_settings.rt_local != started.local;
 }
 // The game runs with ray tracing as it started (the F1 menu and the game's Options grey its rows and the presets of
 // the other kind: changing it takes the start screen, #1363)
@@ -243,11 +313,30 @@ static bool refl_wanted(void) {
     if (v < 0) v = getenv("SAVAGEWIND_RT_REFLECT") ? atoi(getenv("SAVAGEWIND_RT_REFLECT")) > 0 : !from_env() && (g_settings.rt_reflections || g_settings.rt_opaque);
     return v;
 }
+// Video > Ray-traced ambient occlusion: its strength, 0 off (SAVAGEWIND_RT_AO=<strength>, testing). It comes from
+// the indirect light's rays, in its image's .a, so that pass runs for either.
+float rtr_ao(void) {
+    static float v = -1;
+    if (v < 0) v = getenv("SAVAGEWIND_RT_AO") ? (float)atof(getenv("SAVAGEWIND_RT_AO")) : !from_env() && g_settings.rt_ao ? 0.7f : 0;
+    return dev_ok && mode ? v : 0;
+}
+// (the indirect light itself, of that pass: off when only the ambient occlusion started it, or turned off since)
+static bool gi_light(void) {
+    if (from_env() || getenv("SAVAGEWIND_RT_GI")) return getenv("SAVAGEWIND_RT_GI") && atoi(getenv("SAVAGEWIND_RT_GI")) > 0;
+    return g_settings.rt_indirect;
+}
 // Video > Ray-traced indirect light (SAVAGEWIND_RT_GI=1, testing). It runs with the reflections' pass: their
 // structure, their late trace and their images of the frame before.
 bool rtr_indirect(void) {
     static int v = -1;
     if (v < 0) v = getenv("SAVAGEWIND_RT_GI") ? atoi(getenv("SAVAGEWIND_RT_GI")) > 0 : !from_env() && g_settings.rt_indirect;
+    return dev_ok && mode && (v || rtr_ao() > 0);
+}
+// Video > Ray-traced lamp and torch shadows (SAVAGEWIND_RT_LL=1, testing): the game's local light pass traces a ray from
+// each pixel to its light (maxwell/shader.h maxwell_rt_ll) against the frame's structure.
+bool rtr_local_shadows(void) {
+    static int v = -1;
+    if (v < 0) v = getenv("SAVAGEWIND_RT_LL") ? atoi(getenv("SAVAGEWIND_RT_LL")) > 0 : !from_env() && g_settings.rt_local;
     return dev_ok && mode && v;
 }
 int rtr_shadows(void) { return !dev_ok || !mode || !shadow_env() ? 0 : shadow_env() == 2 ? 2 : 1; }
@@ -296,6 +385,22 @@ void rtr_device_ready(bool have) {
     maxwell_rt_refl = !rtr_reflections() || !refl_wanted() ? 0 : getenv("SAVAGEWIND_RT_REFLECT") ? atoi(getenv("SAVAGEWIND_RT_REFLECT")) : from_env() || g_settings.rt_reflections;
     // Video > Ray-traced indirect light: the composition passes add it (shader.h maxwell_rt_gi)
     maxwell_rt_gi = rtr_indirect();
+    maxwell_rt_ao = rtr_ao() > 0;
+    // Video > Ray-traced lamp and torch shadows: the local light pass traces them (shader.h maxwell_rt_ll).
+    // SAVAGEWIND_RT_LL_NEAR=<m>: how far from the light the rays start
+    maxwell_rt_ll = rtr_local_shadows();
+    maxwell_rt_ll_dbg = getenv("SAVAGEWIND_RT_LL_DEBUG") != NULL;
+    // (testing) SAVAGEWIND_RT_LL_SPOT=0: the spot light (the Master Cycle Zero's headlight) as the game draws it;
+    // SAVAGEWIND_RT_LL_SPOT_NEAR=<m>: how far from the lamp its rays start
+    if (getenv("SAVAGEWIND_RT_LL_SPOT")) maxwell_rt_ll_spot = atoi(getenv("SAVAGEWIND_RT_LL_SPOT")) != 0;
+    if (getenv("SAVAGEWIND_RT_LL_SPOT_NEAR")) snprintf(maxwell_rt_ll_spot_near, sizeof maxwell_rt_ll_spot_near, "%.3ff", fmin(fmax(atof(getenv("SAVAGEWIND_RT_LL_SPOT_NEAR")), 0.0), 10.0));
+    // (testing soft edges) SAVAGEWIND_RT_LL_RAYS=<1..16>: rays a pixel; SAVAGEWIND_RT_LL_SIZE=<m>: the radius of the
+    // disc around the light they start from (0: all from the light, a hard edge)
+    if (getenv("SAVAGEWIND_RT_LL_RAYS")) maxwell_rt_ll_rays = atoi(getenv("SAVAGEWIND_RT_LL_RAYS")) < 1 ? 1 : atoi(getenv("SAVAGEWIND_RT_LL_RAYS")) > 16 ? 16 : atoi(getenv("SAVAGEWIND_RT_LL_RAYS"));
+    if (getenv("SAVAGEWIND_RT_LL_SIZE")) snprintf(maxwell_rt_ll_size, sizeof maxwell_rt_ll_size, "%.3ff", fmin(fmax(atof(getenv("SAVAGEWIND_RT_LL_SIZE")), 0.0), 2.0));
+    // (testing) SAVAGEWIND_RT_LL_OWN=<m>: how near the light only solid meshes stop it (0: as before 0.7.3, every mesh)
+    if (getenv("SAVAGEWIND_RT_LL_OWN")) snprintf(maxwell_rt_ll_own, sizeof maxwell_rt_ll_own, "%.3ff", fmin(fmax(atof(getenv("SAVAGEWIND_RT_LL_OWN")), 0.0), 2.0));
+    if (getenv("SAVAGEWIND_RT_LL_NEAR")) snprintf(maxwell_rt_ll_near, sizeof maxwell_rt_ll_near, "%.3ff", fmin(fmax(atof(getenv("SAVAGEWIND_RT_LL_NEAR")), 0.0), 10.0));
     // Video > Ray tracing resolution (SAVAGEWIND_RT_REFL_FULL=1, testing): the reflections traced at the scene's size;
     // the composition passes read them by it (shader.h maxwell_rt_refl_full)
     refl_full = getenv("SAVAGEWIND_RT_REFL_FULL") ? atoi(getenv("SAVAGEWIND_RT_REFL_FULL")) != 0 : !from_env() && g_settings.rt_resolution == 1;
@@ -507,24 +612,42 @@ static const char *k_shadow_src =
     "  int nr = rays & 255;\n"
     "  rot = fract(rot + float(rays >> 8) * 0.618034);\n"
     "  uint flags = gl_RayFlagsTerminateOnFirstHitEXT | (all == 1 ? gl_RayFlagsOpaqueEXT : all == 0 ? gl_RayFlagsCullNoOpaqueEXT : 0u);\n"
+    // (the faces the game's shadow pass culls cast nothing, as in its own map. The pass looks from the light and a
+    //  ray runs towards it, so the faces culled there, the instance's back faces, are the ray's front faces.)
+    "  uint cf = (depth01 & 256) != 0 ? gl_RayFlagsCullFrontFacingTrianglesEXT : 0u;\n"
+    "  flags |= cf;\n"
     "  float lit = 0.0, thru = 0.0;\n"
+    "  float t0 = float((flip_y >> 8) & 0xFFF) * 0.01 + float(flip_y >> 20) * 0.001 * dist;\n"
     "  for (int i = 0; i < nr; i++) {\n"
     "    float a = 6.2831853 * (rot + float(i) * 0.618034), r = sun.w * sqrt((float(i) + 0.5) / float(nr));\n"
     "    vec3 dir = normalize(sun.xyz + (tx * cos(a) + ty * sin(a)) * r);\n"
+    // (one ray from the surface on. What it meets before t0, where the rays used to start, is a caster too near to
+    //  trust, such as the boots on the ground they stand on: the cascades, which hold every caster, decide there, so
+    //  a character's shadow reaches its feet, #1240. Until 0.7.3 that was a second, short ray for every lit pixel.)
     "    rayQueryEXT q;\n"
-    "    rayQueryInitializeEXT(q, tlas, flags, uint(depth01), o, float((flip_y >> 8) & 0xFFF) * 0.01 + float(flip_y >> 20) * 0.001 * dist, dir, far_t);\n"
-    "    bool cand = false;\n"
-    // (an alpha-tested triangle on the way: the ray ends there and the cascades, which hold every caster, decide)
-    "    while (rayQueryProceedEXT(q)) { cand = true; rayQueryTerminateEXT(q); }\n"
-    "    if (cand) { lit += 1.0; thru += 1.0; }\n"
-    "    else if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) lit += 1.0;\n"
+    "    rayQueryInitializeEXT(q, tlas, flags, uint(depth01 & 255), o, all == 0 ? t0 : 0.0, dir, far_t);\n"
+    "    bool cand = false, near = false, dark = false;\n"
+    // (an alpha-tested triangle on the way: the ray ends there and the cascades decide)
+    "    while (rayQueryProceedEXT(q)) {\n"
+    "      if (rayQueryGetIntersectionTEXT(q, false) < t0) near = true;\n"
+    "      else { cand = true; rayQueryTerminateEXT(q); }\n"
+    "    }\n"
+    "    if (!cand && rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {\n"
+    "      dark = true;\n"
+    "      if (rayQueryGetIntersectionTEXT(q, true) < t0) {\n"  // (the first hit ended it before t0: what is past it?)
+    "        near = true;\n"
+    "        rayQueryEXT q2;\n"
+    "        rayQueryInitializeEXT(q2, tlas, flags, uint(depth01 & 255), o, t0, dir, far_t);\n"
+    "        while (rayQueryProceedEXT(q2)) { cand = true; rayQueryTerminateEXT(q2); }\n"
+    "        dark = !cand && rayQueryGetIntersectionTypeEXT(q2, true) != gl_RayQueryCommittedIntersectionNoneEXT;\n"
+    "      }\n"
+    "    }\n"
+    "    if (!dark) { lit += 1.0; if (cand || near) thru += 1.0; }\n"
     "  }\n"
-    // (a caster nearer than the rays start, such as the boots on the ground they stand on: the cascades decide there
-    //  too, so a character's shadow reaches its feet, #1240)
-    "  if (lit > thru) {\n"
+    // (with only the meshes without alpha test in the rays, mode 0, the near ones are looked for apart, as before)
+    "  if (all == 0 && lit > thru) {\n"
     "    rayQueryEXT q;\n"
-    "    rayQueryInitializeEXT(q, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, uint(depth01), o, 0.0, sun.xyz,\n"
-    "                          float((flip_y >> 8) & 0xFFF) * 0.01 + float(flip_y >> 20) * 0.001 * dist);\n"
+    "    rayQueryInitializeEXT(q, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT | cf, uint(depth01 & 255), o, 0.0, sun.xyz, t0);\n"
     "    while (rayQueryProceedEXT(q)) {}\n"
     "    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) thru = lit;\n"
     "  }\n"
@@ -602,6 +725,8 @@ static const char *k_refl_src =
     "layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D add_img;\n"
     "layout(set = 0, binding = 8) uniform sampler2D hist_tex;\n"
     "layout(set = 0, binding = 9, std430) buffer CC { uint cc[]; };\n"
+    "struct Lamp { vec4 pr; vec4 cs; };\n"
+    "layout(set = 0, binding = 10, std430) readonly buffer LL { uvec4 ll_n; Lamp ll[]; };\n"
     "vec3 cc_dec(uint v) { vec3 c = vec3(float(v & 1023u), float((v >> 10) & 1023u), float((v >> 20) & 1023u)) / 1023.0; return c * c * 8.0; }\n"
     "uint cc_enc(vec3 c) { uvec3 u = uvec3(sqrt(clamp(c, vec3(0.0), vec3(8.0)) / 8.0) * 1023.0 + 0.5); return u.x | u.y << 10 | u.z << 20 | 1u << 30; }\n"
     "uint cc_sub(vec2 b) { return 1.0 - b.x - b.y > 0.5 ? 1u : b.x > 0.5 ? 2u : b.y > 0.5 ? 3u : 0u; }\n"
@@ -612,6 +737,22 @@ static const char *k_refl_src =
     "              dot(vec4(m[8], m[9], m[10], m[11]), c)) + vec3(m[12], m[13], m[14]);\n"
     "}\n"
     "float clip_w(float z) { return p23 / (z + p22); }\n"
+    // (the sources of the local lights the ray passes before it hits anything: a flame is drawn blended and is in no
+    //  structure, so a fire, a torch or an open lamp had no reflection. Each is a soft ball of its light's colour, as
+    //  wide as the source (a lamp inside its housing is behind the housing's hit and adds nothing). .a: how much of
+    //  the ray it covers.)
+    "vec4 lamps(vec3 o, vec3 R, float tmax) {\n"
+    "  vec4 g = vec4(0.0);\n"
+    "  for (uint i = 0u; i < min(ll_n.x, 64u); i++) {\n"
+    "    vec3 d = ll[i].pr.xyz - o;\n"
+    "    float s = dot(d, R);\n"
+    "    if (s <= 0.0 || s >= tmax) continue;\n"
+    "    float a = ll[i].cs.w;\n"
+    "    float w = exp(-max(dot(d, d) - s * s, 0.0) / (a * a));\n"
+    "    g += vec4(ll[i].cs.rgb * w, w);\n"
+    "  }\n"
+    "  return vec4(g.rgb, min(g.a, 1.0));\n"
+    "}\n"
     // (one ray from o along R: what it hit, coloured from the frame before or the colour cache, premultiplied by how far
     //  that is trusted (.a, 0: nothing); stg and dbg for the testing views)
     "vec4 trace(vec3 o, vec3 R, bool level, inout int stg, inout vec3 dbg) {\n"
@@ -620,9 +761,10 @@ static const char *k_refl_src =
     "  while (rayQueryProceedEXT(q)) {}\n"
     "  if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionTriangleEXT) {\n"
     "    if ((mode & 255) == 2) dbg = vec3(0.0, 0.0, 0.5);\n"
-    "    return vec4(0.0);\n"
+    "    return lamps(o, R, far_t);\n"
     "  }\n"
     "  float t = rayQueryGetIntersectionTEXT(q, true);\n"
+    "  vec4 lg = lamps(o, R, t);\n"
     "  if ((mode & 255) == 2) dbg = vec3(fract(log2(max(t, 0.01))), 0.2, 0.2);\n"
     "  vec4 h = vec4(o + R * t, 1.0);\n"
     "  stg = t < 0.5 ? 7 : 4;\n"
@@ -662,9 +804,9 @@ static const char *k_refl_src =
     "  if ((mode & 255) == 9) k = 0.0;\n"  // (9, testing: the cache alone)
     // (and within reach; premultiplied, for the readers' filter)
     "  float a = (k + (1.0 - k) * cch.a) * (1.0 - smoothstep(1500.0, 3000.0, t));\n"
-    "  if (a <= 0.0) return vec4(0.0);\n"
+    "  if (a <= 0.0) return lg;\n"
     "  if (stg == 5 || k < 1.0) stg = 6;\n"
-    "  return vec4(mix(cch.rgb, sc, k) * a, a);\n"
+    "  return vec4(mix(cch.rgb, sc, k) * a * (1.0 - lg.a) + lg.rgb, max(a, lg.a));\n"
     "}\n"
     "void main() {\n"
     "  ivec2 p = ivec2(gl_GlobalInvocationID.xy), hp = p;\n"
@@ -725,7 +867,11 @@ static const char *k_refl_src =
     "      level = N.y > 0.94;\n"
     "      if (level) N = normalize(mix(N, vec3(0.0, 1.0, 0.0), float((mode >> 10) & 63) / 64.0));\n"
     "      vec3 R = reflect(V, N);\n"
-    "      if (dot(R, N) > 0.0 && keep > 0.0) {\n"
+    // (a ray only where something takes the traced colour sharply: the water, a gloss of 3 and over (what the opaque
+    //  reflections add starts above 3.5) and the characters' metal by their mask. The rest, ground, rock, grass, bark,
+    //  keeps the game's own reflection: its blurred lookups took next to nothing of the traced one, in clear weather
+    //  and in rain, and its rays were 1.8 ms of the pass's 7.8 at 1440p on an RTX 3060)
+    "      if (dot(R, N) > 0.0 && keep > 0.0 && (level || gl >= 2.5 || sm > 0.55)) {\n"
     "        vec3 o = pg + N * (0.03 + 0.003 * dist);\n"
     // (a level surface: the water is in the structure too, since the draws after the flush are, and in layers a few
     //  centimetres apart; the ray leaves from above them all. mode's bits 29..30: 0 12 cm, 1 none, 2 30 cm)
@@ -812,8 +958,11 @@ static const char *k_fill_src =
     "  if ((flip_y & 1) != 0) n.y = -n.y;\n"
     "  vec3 p0 = point(n, clip_w(-1.0)), p1 = point(n, clip_w(1.0)), pg = point(n, clip_w(d * 2.0 - 1.0));\n"
     "  vec3 dir = p1 - p0;\n"
+    // (only the stretch of the ray by the point the depth buffer has: the triangle wanted is there or nowhere, and a
+    //  ray across the whole scene for every pixel was 2 ms of a 16 ms frame at 1440p on an RTX 3060)
+    "  float tg = length(pg - p0) / length(dir), tw = max(0.012 * tg, 0.004 / length(dir));\n"
     "  rayQueryEXT q;\n"
-    "  rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsCullBackFacingTrianglesEXT, 1u, p0, 0.0, dir, 1.0);\n"
+    "  rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsCullBackFacingTrianglesEXT, 1u, p0, max(tg - tw, 0.0), dir, min(tg + tw, 1.0));\n"
     "  while (rayQueryProceedEXT(q)) {}\n"
     "  if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionTriangleEXT) return;\n"
     "  float t = rayQueryGetIntersectionTEXT(q, true);\n"
@@ -856,6 +1005,9 @@ static const char *k_gi_src =
     "layout(constant_id = 1) const float GI_RANGE = 25.0;\n"
     "layout(constant_id = 2) const float GI_SHADE_LO = 2.0;\n"
     "layout(constant_id = 3) const float GI_SHADE_HI = 5.0;\n"
+    "layout(constant_id = 4) const float AO_STRENGTH = 0.0;\n"
+    "layout(constant_id = 5) const float AO_RANGE = 1.5;\n"
+    "layout(constant_id = 6) const float AO_SUN = 0.5;\n"
     "vec3 cc_dec(uint v) { vec3 c = vec3(float(v & 1023u), float((v >> 10) & 1023u), float((v >> 20) & 1023u)) / 1023.0; return c * c * 8.0; }\n"
     "uint cc_sub(vec2 b) { return 1.0 - b.x - b.y > 0.5 ? 1u : b.x > 0.5 ? 2u : b.y > 0.5 ? 3u : 0u; }\n"
     "layout(push_constant, std430) uniform PC { float m[16]; ivec2 size; int flip_y; int mode; float p22; float p23; float pm[16]; float far_t; float cam_far; };\n"
@@ -868,7 +1020,10 @@ static const char *k_gi_src =
     "void main() {\n"
     "  ivec2 hp = ivec2(gl_GlobalInvocationID.xy);\n"
     "  if (any(greaterThanEqual(hp * 2, size))) return;\n"
-    "  if (((mode >> 19) & 1) != 0) { imageStore(out_img, hp, vec4(0.0)); return; }\n"  // (turned off since the start)
+    // (bit 19: the light turned off since the start; the ambient occlusion, AO_STRENGTH, may still be wanted)
+    "  float aos = ((mode >> 23) & 1) != 0 ? 0.0 : AO_STRENGTH;\n"
+    "  bool light = ((mode >> 19) & 1) == 0;\n"
+    "  if (!light && aos <= 0.0) { imageStore(out_img, hp, vec4(0.0)); return; }\n"
     "  ivec2 p = min(hp * 2 + ivec2((mode >> 24) & 1, (mode >> 25) & 1), size - 1);\n"
     "  float d = texelFetch(depth_tex, p, 0).r;\n"
     "  vec4 res = vec4(0.0);\n"
@@ -905,15 +1060,35 @@ static const char *k_gi_src =
     //  frames does the rest: 4 a frame cost 4.5 ms at 1440p on an RTX 3060)
     "      int ns = ((mode >> 17) & 3) >= 2 ? 2 : 1;\n"
     "      vec3 sum = vec3(0.0);\n"
-    "      for (int i = 0; i < ns; i++) {\n"
+    "      float occ = 0.0;\n"
+    "      vec3 alb = texelFetch(albedo_tex, p, 0).rgb;\n"
+    // (in the shade only: a surface the sun lights already has the game's light many times the bounce, and adding it
+    //  there washed the sunlit rock out. How lit the point was the frame before: its lit colour over its albedo, the
+    //  light it took; from GI_SHADE_LO of it all the bounce, from GI_SHADE_HI none)
+    "      float w = 1.0, shade = 1.0;\n"
+    "      if (all(greaterThan(huv, vec2(0.0))) && all(lessThan(huv, vec2(1.0)))) {\n"
+    "        const vec3 Y = vec3(0.2126, 0.7152, 0.0722);\n"
+    "        float lit = dot(textureLod(prev_tex, huv, 0.0).rgb, Y) / max(dot(alb, Y), 0.04);\n"
+    "        w = 1.0 - smoothstep(GI_SHADE_LO, GI_SHADE_HI, lit);\n"
+    "        shade = w;\n"
+    "        if ((mode & 255) == 11) dbg = vec3(lit / 32.0, w, 0.0);\n"
+    "      }\n"
+    "      if (!light) w = 0.0;\n"
+    // (and where it takes none of it, no ray: by day most of the screen, 0.7.3; with the ambient occlusion on, a short
+    //  one there, for the occlusion alone)
+    "      bool far = w > 0.0;\n"
+    "      for (int i = 0; i < (far || aos > 0.0 ? ns : 0); i++) {\n"
     "        vec2 xi = fract(xi0 + float(i) * vec2(0.754878, 0.569840));\n"
     "        float r = sqrt(xi.x), ph = 6.2831853 * xi.y;\n"
     "        vec3 dir = normalize(tx * (r * cos(ph)) + ty * (r * sin(ph)) + N * sqrt(max(1.0 - xi.x, 0.0)));\n"
     "        rayQueryEXT q;\n"
-    "        rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 1u, o, 0.0, dir, GI_RANGE);\n"
+    "        rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 1u, o, 0.0, dir, far ? GI_RANGE : AO_RANGE);\n"
     "        while (rayQueryProceedEXT(q)) {}\n"
     "        if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionTriangleEXT) continue;\n"
     "        float t = rayQueryGetIntersectionTEXT(q, true);\n"
+    // (the ambient occlusion: how near the ray was stopped, all of it up to a third of AO_RANGE, none from AO_RANGE)
+    "        occ += 1.0 - smoothstep(0.33 * AO_RANGE, AO_RANGE, t);\n"
+    "        if (!far) continue;\n"
     "        vec4 h = vec4(o + dir * t, 1.0);\n"
     "        vec4 c = vec4(dot(vec4(pm[0], pm[1], pm[2], pm[3]), h), dot(vec4(pm[4], pm[5], pm[6], pm[7]), h), 0.0,\n"
     "                      dot(vec4(pm[12], pm[13], pm[14], pm[15]), h));\n"
@@ -928,25 +1103,25 @@ static const char *k_gi_src =
     "          k *= 1.0 - smoothstep(0.04, 0.10, (c.w - seen) / max(seen, 0.5) - 0.3 / max(seen, 0.5));\n"
     "          if (k > 0.0) L = textureLod(prev_tex, s * 0.5 + 0.5, 0.0).rgb;\n"
     "        }\n"
-    "        if (k < 1.0 && ((mode >> 28) & 1) != 0) {\n"  // (not on screen: the colour cache, if it has the triangle)
+    // (not on screen: the colour cache, if it has the triangle: the part of it the ray hit, or the mean of its other
+    //  parts that have a colour, as the reflections do. Measured: 1 to 6 % of the hits had only those.)
+    "        if (k < 1.0 && ((mode >> 28) & 1) != 0) {\n"
     "          uint ti = (uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)) + uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true))) * 4u;\n"
-    "          uint v = ti + 3u < uint(cc.length()) ? cc[ti + cc_sub(rayQueryGetIntersectionBarycentricsEXT(q, true))] : 0u;\n"
-    "          if ((v >> 30) != 0u) { L = mix(cc_dec(v), L, k); k = 1.0; }\n"
+    "          if (ti + 3u < uint(cc.length())) {\n"
+    "            uint v = cc[ti + cc_sub(rayQueryGetIntersectionBarycentricsEXT(q, true))];\n"
+    "            vec4 ch = vec4(0.0);\n"
+    "            if ((v >> 30) != 0u) ch = vec4(cc_dec(v), 1.0);\n"
+    "            else {\n"
+    "              for (uint ci = 0u; ci < 4u; ci++) { v = cc[ti + ci]; if ((v >> 30) != 0u) ch += vec4(cc_dec(v), 1.0); }\n"
+    "              if (ch.a > 0.0) ch /= ch.a;\n"
+    "            }\n"
+    "            if (ch.a > 0.0) { L = mix(ch.rgb, L, k); k = 1.0; }\n"
+    "          }\n"
     "        }\n"
     "        sum += L * k * (1.0 - smoothstep(0.6 * GI_RANGE, GI_RANGE, t));\n"
     "      }\n"
-    "      vec3 alb = texelFetch(albedo_tex, p, 0).rgb;\n"
-    // (in the shade only: a surface the sun lights already has the game's light many times the bounce, and adding it
-    //  there washed the sunlit rock out. How lit the point was the frame before: its lit colour over its albedo, the
-    //  light it took; from GI_SHADE_LO of it all the bounce, from GI_SHADE_HI none)
-    "      float w = 1.0;\n"
-    "      if (all(greaterThan(huv, vec2(0.0))) && all(lessThan(huv, vec2(1.0)))) {\n"
-    "        const vec3 Y = vec3(0.2126, 0.7152, 0.0722);\n"
-    "        float lit = dot(textureLod(prev_tex, huv, 0.0).rgb, Y) / max(dot(alb, Y), 0.04);\n"
-    "        w = 1.0 - smoothstep(GI_SHADE_LO, GI_SHADE_HI, lit);\n"
-    "        if ((mode & 255) == 11) dbg = vec3(lit / 32.0, w, 0.0);\n"
-    "      }\n"
-    "      res = vec4(alb * sum / float(ns) * GI_STRENGTH * keep * w, 1.0);\n"
+    // (.a: the share of the pass's light the ambient occlusion takes away; less of it where the sun lights the point)
+    "      res = vec4(alb * sum / float(ns) * GI_STRENGTH * keep * w, occ / float(ns) * aos * keep * mix(AO_SUN, 1.0, shade));\n"
     "    }\n"
     "  }\n"
     // (accumulated: a tenth of this frame's over what the surface had; none where it was off screen)
@@ -1005,9 +1180,9 @@ static void init(void) {
         {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};  // (the shadow filter's history)
     VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 5, .pBindings = lb};
     VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &dlayout));
-    VkDescriptorPoolSize ps_[4] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 7 * NRES}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 27 * NRES},
-                                   {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 15 * NRES}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8 * NRES}};
-    VkDescriptorPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 7 * NRES, .poolSizeCount = 4, .pPoolSizes = ps_};
+    VkDescriptorPoolSize ps_[4] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 8 * NRES}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 29 * NRES},
+                                   {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 16 * NRES}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 13 * NRES}};
+    VkDescriptorPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 8 * NRES, .poolSizeCount = 4, .pPoolSizes = ps_};
     VK_CHECK(vkCreateDescriptorPool(g_vk.dev, &pi, NULL, &dpool));
     for (int i = 0; i < NRES; i++) {
         VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
@@ -1024,6 +1199,20 @@ static void init(void) {
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"}};
     VK_CHECK(vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &ci, &pipe));
+    if (rtr_local_shadows()) {
+        VkShaderModule om = vk_compile_glsl(k_own_src, STAGE_COMPUTE, "rt_own");
+        if (!om) FATAL("[rt] the lamps' housing shader did not compile\n");
+        VkComputePipelineCreateInfo oci = ci;
+        oci.stage.module = om;
+        VK_CHECK(vk_create_compute_pipelines(VK_NULL_HANDLE, 1, &oci, &own_pipe));
+        buf_make(&own_buf, (uint64_t)NRES * OWN_ROOM, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+        memset(own_buf.ptr, 0, own_buf.size);
+        for (int i = 0; i < NRES; i++) {
+            VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
+                                              .descriptorSetCount = 1, .pSetLayouts = &dlayout};
+            VK_CHECK(vkAllocateDescriptorSets(g_vk.dev, &ai, &own_sets[i]));
+        }
+    }
     if (rtr_shadows()) {
         VkShaderModule sm = vk_compile_glsl(k_shadow_src, STAGE_COMPUTE, "rt_shadow");
         if (!sm) FATAL("[rt] the shadow shader did not compile\n");
@@ -1041,7 +1230,7 @@ static void init(void) {
         }
     }
     if (rtr_reflections()) {
-        VkDescriptorSetLayoutBinding rb[10] = {
+        VkDescriptorSetLayoutBinding rb[11] = {
             {0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
             {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
             {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
@@ -1051,8 +1240,9 @@ static void init(void) {
             {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
             {7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
             {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-            {9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
-        VkDescriptorSetLayoutCreateInfo rl = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 10, .pBindings = rb};
+            {9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+            {10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+        VkDescriptorSetLayoutCreateInfo rl = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 11, .pBindings = rb};
         VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &rl, NULL, &rlayout));
         VkPushConstantRange rr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 160};
         VkPipelineLayoutCreateInfo rpl = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &rlayout,
@@ -1072,6 +1262,9 @@ static void init(void) {
         // (without the cache: a few cells, so the binding has something)
         buf_make(&ccache, cc_on ? (uint64_t)(PIDX_CAP / 3 + 1) * CC_K * 4 : 4096, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
         LOG("[rt] reflections: the colour cache %s, %u MB\n", cc_on ? "on" : "off", (unsigned)(ccache.size >> 20));
+        buf_make(&ll_buf, (uint64_t)NRES * 2 * LL_ROOM, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+        memset(ll_buf.ptr, 0, ll_buf.size);
+        if (getenv("SAVAGEWIND_RT_LL_GLOW")) ll_glow = (float)fmin(fmax(atof(getenv("SAVAGEWIND_RT_LL_GLOW")), 0.0), 64.0);
         for (int i = 0; i < NRES; i++) {
             VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
                                               .descriptorSetCount = 1, .pSetLayouts = &rlayout};
@@ -1082,11 +1275,13 @@ static void init(void) {
             // (SAVAGEWIND_RT_GI_STRENGTH=<x>: how much of the light sent back is added; SAVAGEWIND_RT_GI_RANGE=<m>: how far
             //  the rays go; SAVAGEWIND_RT_GI_SHADE=<lo>:<hi>: how lit a point may be, its colour over its albedo, for all of
             //  the bounce and for none)
-            float sv[4] = {getenv("SAVAGEWIND_RT_GI_STRENGTH") ? (float)atof(getenv("SAVAGEWIND_RT_GI_STRENGTH")) : 0.35f,
-                           getenv("SAVAGEWIND_RT_GI_RANGE") ? (float)atof(getenv("SAVAGEWIND_RT_GI_RANGE")) : 25.0f, 2.0f, 5.0f};
+            float sv[7] = {getenv("SAVAGEWIND_RT_GI_STRENGTH") ? (float)atof(getenv("SAVAGEWIND_RT_GI_STRENGTH")) : 0.35f,
+                           getenv("SAVAGEWIND_RT_GI_RANGE") ? (float)atof(getenv("SAVAGEWIND_RT_GI_RANGE")) : 25.0f, 2.0f, 5.0f,
+                           rtr_ao(), getenv("SAVAGEWIND_RT_AO_RANGE") ? (float)atof(getenv("SAVAGEWIND_RT_AO_RANGE")) : 1.5f,
+                           getenv("SAVAGEWIND_RT_AO_SUN") ? (float)atof(getenv("SAVAGEWIND_RT_AO_SUN")) : 0.5f};
             if (getenv("SAVAGEWIND_RT_GI_SHADE")) sscanf(getenv("SAVAGEWIND_RT_GI_SHADE"), "%f:%f", &sv[2], &sv[3]);
-            VkSpecializationMapEntry se[4] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}, {3, 12, 4}};
-            VkSpecializationInfo spi = {4, se, sizeof sv, sv};
+            VkSpecializationMapEntry se[7] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}, {3, 12, 4}, {4, 16, 4}, {5, 20, 4}, {6, 24, 4}};
+            VkSpecializationInfo spi = {7, se, sizeof sv, sv};
             VkShaderModule gm = vk_compile_glsl(k_gi_src, STAGE_COMPUTE, "rt_gi");
             if (!gm) FATAL("[rt] the indirect light's shader did not compile\n");
             rci.stage.module = gm;
@@ -1165,6 +1360,12 @@ static void results_take(bool all) {
         }
         r->used = false;
         const uint32_t *s = (const uint32_t *)((const uint8_t *)stats_host.ptr + 64 * r->slot);
+        if (own_buf.ptr) {  // (the housings this pass found: not solid for the frames after)
+            const uint32_t *ob = (const uint32_t *)((const uint8_t *)own_buf.ptr + (uint64_t)OWN_ROOM * (uint32_t)r->slot);
+            for (uint32_t i = 0; i < ob[0] && i < LL_MAX; i++)
+                for (int k = 0; k < 3; k++)
+                    if (ob[4 + i * 8 + 4 + k]) own_add(ob[4 + i * 8 + 4 + k] - 1);
+        }
         uint64_t ts[QN] = {0}, csize = 0;
         // (the late reflections may be in a later submission: their two stay 0 when not done yet, and are not counted)
         vkGetQueryPoolResults(g_vk.dev, qpool, (uint32_t)r->slot * QN, QN, sizeof ts, ts, 8, VK_QUERY_RESULT_64_BIT);
@@ -1698,7 +1899,7 @@ static bool capture_(uint64_t frame, uint64_t geo, const float *cam, uint64_t ia
         tris_shadow += count / 3;
     }
     if (cull && cam && cam[28] * cam[33] < 0.0f) cull = 3 - cull;  // (a projection that mirrors: the windings swap)
-    geos[ngeo++] = (Geo){vcur, nverts, icur, mesh ? mesh->count / 3 : count / 3, opaque, (uint8_t)kind, (uint8_t)cull, mesh};
+    geos[ngeo++] = (Geo){vcur, nverts, icur, mesh ? mesh->count / 3 : count / 3, opaque, (uint8_t)kind, (uint8_t)(cull & 3), (uint8_t)(cull >> 2 & 1), mesh};
     int32_t si[2] = {mesh ? (int32_t)mesh->stride : 0, (int32_t)base_inst};
     memcpy(&pc[17], si, 8);
     vcur += nverts;
@@ -1730,11 +1931,13 @@ typedef struct {
     bool defer;  // (not at the flush: traced again after the late draws, as the frame before was)
     bool late;   // (rtr_reflect_late's pass: its own descriptor sets, rsets_late / gsets_late)
     VkImageView normal, albedo;
+    VkImageView prev;  // (prev_view as the frame was set up: rtr_scene_done may change it before this is recorded)
     VkSampler lsampler;
     uint32_t *fresh, n_fresh;  // (the colour cache's ranges to clear; cc_all: all of it)
     bool cc_use;  // (Video > Off-screen reflections, as the frame was set up)
     bool cc_all, fill;  // (fill: the colour cache is filled in this pass)
     float rpc[40];
+    uint32_t ll_off;  // (the local lights' list of this pass, in ll_buf)
     bool shadows, mask_new;  // (the sun shadow mask: traced, or marked not this frame's when there is no sun)
     uint32_t mw, mh;
     float spc[34];
@@ -1787,13 +1990,16 @@ static void refl_body(VkCommandBuffer cb, Job *j, bool fill) {
         VkDescriptorSet rs = (j->late ? rsets_late : rsets)[j->slot];
         VkDescriptorImageInfo r_out = {VK_NULL_HANDLE, refl_view, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo r_nrm = {j->sampler, j->normal, VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo r_prev = {j->lsampler, prev_view, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo r_prev = {j->lsampler, j->prev, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo r_dbg = {VK_NULL_HANDLE, img_view, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo r_alb = {j->sampler, j->albedo ? j->albedo : j->normal, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo r_add = {VK_NULL_HANDLE, radd_view, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo r_hist = {j->lsampler, rhist_view, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorBufferInfo r_cc = {ccache.buf, 0, VK_WHOLE_SIZE};
-        VkWriteDescriptorSet rw[10] = {
+        VkDescriptorBufferInfo r_ll = {ll_buf.buf, j->ll_off, LL_ROOM};
+        VkWriteDescriptorSet rw[11] = {
+            {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = rs, .dstBinding = 10, .descriptorCount = 1,
+             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &r_ll},
             {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = rs, .dstBinding = 9, .descriptorCount = 1,
              .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &r_cc},
             {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = rs, .dstBinding = 8, .descriptorCount = 1,
@@ -1814,7 +2020,7 @@ static void refl_body(VkCommandBuffer cb, Job *j, bool fill) {
              .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &r_prev},
             {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = rs, .dstBinding = 5, .descriptorCount = 1,
              .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &r_dbg}};
-        vkUpdateDescriptorSets(g_vk.dev, 10, rw, 0, NULL);
+        vkUpdateDescriptorSets(g_vk.dev, 11, rw, 0, NULL);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rplayout, 0, 1, &rs, 0, NULL);
         vkCmdPushConstants(cb, rplayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 160, j->rpc);
         if (fill) {  // (the colour cache first: what is on screen this frame, for the rays that leave it)
@@ -1829,14 +2035,14 @@ static void refl_body(VkCommandBuffer cb, Job *j, bool fill) {
             VkDescriptorSet gs = (j->late ? gsets_late : gsets)[j->slot];
             VkDescriptorImageInfo g_out = {VK_NULL_HANDLE, gi_view, VK_IMAGE_LAYOUT_GENERAL};
             VkDescriptorImageInfo g_hist = {j->lsampler, gihist_view, VK_IMAGE_LAYOUT_GENERAL};
-            VkWriteDescriptorSet gw[10];
+            VkWriteDescriptorSet gw[11];
             memcpy(gw, rw, sizeof gw);
-            for (int i = 0; i < 10; i++) {
+            for (int i = 0; i < 11; i++) {
                 gw[i].dstSet = gs;
                 if (gw[i].dstBinding == 2) gw[i].pImageInfo = &g_out;
                 if (gw[i].dstBinding == 8) gw[i].pImageInfo = &g_hist;
             }
-            vkUpdateDescriptorSets(g_vk.dev, 10, gw, 0, NULL);
+            vkUpdateDescriptorSets(g_vk.dev, 11, gw, 0, NULL);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rplayout, 0, 1, &gs, 0, NULL);
             // (its mode: the reflections' with bit 19, which it has no use for, set when it was turned off since the
             //  start: it then adds nothing; turning it on needs the composition passes translated with it)
@@ -1844,7 +2050,9 @@ static void refl_body(VkCommandBuffer cb, Job *j, bool fill) {
             memcpy(gpc, j->rpc, sizeof gpc);
             int32_t gm;
             memcpy(&gm, &gpc[19], 4);
-            gm = (gm & ~(1 << 19)) | (from_env() || g_settings.rt_indirect ? 0 : 1 << 19);
+            gm = (gm & ~(1 << 19 | 1 << 23)) | (gi_light() ? 0 : 1 << 19);
+            // (bit 23, free in this pass: the ambient occlusion turned off since the start)
+            if (!from_env() && !getenv("SAVAGEWIND_RT_AO") && !g_settings.rt_ao) gm |= 1 << 23;
             memcpy(&gpc[19], &gm, 4);
             vkCmdPushConstants(cb, rplayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 160, gpc);
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gi_pipe);
@@ -1976,6 +2184,29 @@ static void flush_rec(void *arg) {
     static int check = -1;  // SAVAGEWIND_RT_CHECK=0: no rays (what the capture and the structures cost alone)
     if (check < 0) check = getenv("SAVAGEWIND_RT_CHECK") ? atoi(getenv("SAVAGEWIND_RT_CHECK")) != 0 : from_env();  // (testing only: never from the options)
     if (check) vkCmdDispatch(cb, (j->w + 7) / 8, (j->h + 7) / 8, 1);
+    if (own_pipe && *(const uint32_t *)((const uint8_t *)own_buf.ptr + (uint64_t)OWN_ROOM * (uint32_t)j->slot)) {
+        VkDescriptorSet os = own_sets[j->slot];
+        VkDescriptorBufferInfo ob = {own_buf.buf, (uint64_t)OWN_ROOM * (uint32_t)j->slot, OWN_ROOM};
+        VkWriteDescriptorSet ow[2] = {
+            {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .pNext = &wa, .dstSet = os, .dstBinding = 0, .descriptorCount = 1,
+             .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR},
+            {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = os, .dstBinding = 3, .descriptorCount = 1,
+             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &ob}};
+        vkUpdateDescriptorSets(g_vk.dev, 2, ow, 0, NULL);
+        struct { float reach; uint32_t mask; } op = {OWN_R, 8u | 16u};  // (solid meshes, and the housings already known)
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, own_pipe);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, playout, 0, 1, &os, 0, NULL);
+        vkCmdPushConstants(cb, playout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, &op);
+        vkCmdDispatch(cb, 1, 1, 1);
+        // (its answers are read from the mapped buffer, with the pass's results: results_take. The memory is coherent.)
+        VkBufferMemoryBarrier2 hb = {.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                     .srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+                                     .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                     .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .buffer = own_buf.buf,
+                                     .offset = (uint64_t)OWN_ROOM * (uint32_t)j->slot, .size = OWN_ROOM};
+        VkDependencyInfo hd = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .bufferMemoryBarrierCount = 1, .pBufferMemoryBarriers = &hb};
+        vkCmdPipelineBarrier2(cb, &hd);
+    }
     vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, qpool, q + 3);
     if (j->mw) {
         if (j->mask_new) {
@@ -2083,6 +2314,64 @@ VkDescriptorImageInfo rtr_mask_info(void) {
     return (VkDescriptorImageInfo){vk_default_sampler(true), maskf_view, VK_IMAGE_LAYOUT_GENERAL};
 }
 
+// A draw of the game's local light pass: its light (row 0 of its block: the radius; 3: the colour times the
+// intensity, .w the source's size; 4: where it is in the world). Kept for the reflections of this frame's late pass
+// and the next frame's.
+void rtr_ll_light(const float *cb, uint32_t bytes) {
+    if (!refl_pipe || !cb || bytes < 80) return;
+    if (lamps_frame != cur_frame) lamps_frame = cur_frame, n_lamps = 0;
+    if (n_lamps >= LL_MAX || !(cb[0] > 0.0f) || !(cb[12] + cb[13] + cb[14] > 0.0f)) return;
+    for (int k = 0; k < 3; k++) lamps[n_lamps].pos[k] = cb[16 + k], lamps[n_lamps].col[k] = cb[12 + k];
+    light_colour_apply(lamps[n_lamps].col);  // (Video > Colour > Light colours: the reflection's ball in the player's colour)
+    lamps[n_lamps].radius = cb[0], lamps[n_lamps].size = cb[15];
+    n_lamps++;
+}
+
+// A pass's list of them, relative to the frame's origin: this frame's when its lights are drawn already (the late
+// pass), the frame before's otherwise; older ones are gone (daylight, another place).
+static void ll_fill(Job *j) {
+    j->ll_off = (uint32_t)((j->slot * 2 + (j->late ? 1 : 0)) * LL_ROOM);
+    float *o = (float *)((uint8_t *)ll_buf.ptr + j->ll_off);
+    uint32_t n = ll_glow > 0.0f && have_origin && lamps_frame + 1 >= cur_frame && lamps_frame <= cur_frame ? n_lamps : 0;
+    for (uint32_t i = 0; i < n; i++) {
+        float *l = o + 4 + i * 8;
+        // (the block's colour is the light's power, tens of thousands for a lamp, and its source's size a centimetre:
+        //  the ball takes the colour's hue at a flame's brightness in the lit scene, and a width from the light's reach)
+        float top = fmaxf(fmaxf(lamps[i].col[0], lamps[i].col[1]), fmaxf(lamps[i].col[2], 1e-6f));
+        for (int k = 0; k < 3; k++) l[k] = (float)(lamps[i].pos[k] - origin[k]), l[4 + k] = lamps[i].col[k] / top * 4.0f * ll_glow;
+        l[3] = lamps[i].radius, l[7] = fminf(fmaxf(0.04f * lamps[i].radius, 0.1f), 0.4f);
+    }
+    // (testing) SAVAGEWIND_RT_LL_TEST=<ahead>:<up>:<aside>: one more light, a lamp's orange, that far ahead of the camera,
+    // above it and to its side, in metres: a source with no flame drawn, so only its reflection shows
+    static float tl[3] = {-1, 0, 0};
+    if (tl[0] < 0) { tl[0] = 0; if (getenv("SAVAGEWIND_RT_LL_TEST")) sscanf(getenv("SAVAGEWIND_RT_LL_TEST"), "%f:%f:%f", &tl[0], &tl[1], &tl[2]); }
+    if (tl[0] > 0 && ll_glow > 0.0f && have_origin && n < LL_MAX) {
+        float *l = o + 4 + n++ * 8, fx = j->pc[3], fz = j->pc[11], fl = sqrtf(fx * fx + fz * fz);
+        if (fl > 0) fx /= fl, fz /= fl; else fx = 0, fz = 1;
+        l[0] = j->pc[12] + fx * tl[0] + fz * tl[2], l[1] = j->pc[13] + tl[1], l[2] = j->pc[14] + fz * tl[0] - fx * tl[2], l[3] = 6.0f;
+        l[4] = 4.0f * ll_glow, l[5] = 2.0f * ll_glow, l[6] = 0.8f * ll_glow, l[7] = 0.25f;
+    }
+    memcpy(o, &n, 4);
+}
+
+void rtr_ll_data(uint32_t a[4], float o[4]) {
+    static VkAccelerationStructureKHR of;
+    static uint64_t addr;
+    static int mask = -1;  // SAVAGEWIND_RT_LL_MASK=<n>: the instances the rays see (1: the scene's meshes; 2: the shadow maps' own)
+    if (mask < 0) mask = getenv("SAVAGEWIND_RT_LL_MASK") ? atoi(getenv("SAVAGEWIND_RT_LL_MASK")) & 0xFF : 1;
+    // (the row turned off while the game runs: the variants are compiled in, they take every ray as free)
+    bool ok = tlas && have_origin && flushed_frame == cur_frame && (from_env() || g_settings.rt_local);
+    if (ok && of != tlas) {
+        VkAccelerationStructureDeviceAddressInfoKHR ai = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
+                                                          .accelerationStructure = tlas};
+        addr = fn.as_addr(g_vk.dev, &ai);
+        of = tlas;
+    }
+    a[0] = ok ? (uint32_t)addr : 0, a[1] = ok ? (uint32_t)(addr >> 32) : 0, a[2] = ok, a[3] = (uint32_t)mask;
+    for (int k = 0; k < 3; k++) o[k] = ok ? (float)origin[k] : 0.0f;
+    o[3] = 0;
+}
+
 void rtr_flush_albedo(VkImageView albedo) { albedo_next = albedo; }
 bool rtr_reflect_waiting(void) { return late_pending; }
 bool rtr_reflect_open(void) { return hist_pending; }
@@ -2095,6 +2384,7 @@ void rtr_reflect_late(VkCommandBuffer cb, VkImageView depth, VkImageView normal,
     j->cb = cb, j->geo = NULL, j->range = NULL, j->infos = NULL, j->pranges = NULL, j->fresh = NULL, j->n_fresh = 0, j->cc_all = false;
     j->refl_new = false;
     j->late = true;
+    if (ll_buf.ptr) ll_fill(j);
     if (depth) j->depth = depth;
     if (normal) j->normal = normal;
     if (albedo) j->albedo = albedo;
@@ -2181,7 +2471,8 @@ VkDescriptorImageInfo rtr_refl_info(void) {
 void rtr_scene_done(VkCommandBuffer cb, VkImage scene, VkFormat fmt, uint32_t w, uint32_t h) {
     if (!rtr_reflections()) return;
     if (!prev_img || w != prev_w || h != prev_h || fmt != prev_fmt) {
-        // (another size or format: a new image; the old one is left, the frame being recorded may read it)
+        // (another size or format: a new image; the old one goes once the GPU is done with it, the frame being recorded may read it)
+        if (prev_img) image_retire(&prev_img, &prev_view, &prev_mem);
         image_make(&prev_img, &prev_mem, &prev_view, fmt, w, h);
         vk_image_init_layout(cb, prev_img, VK_IMAGE_ASPECT_COLOR_BIT);
         prev_w = w, prev_h = h, prev_fmt = fmt;
@@ -2256,8 +2547,11 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
             static int wind = -1;  // (testing) SAVAGEWIND_RT_WIND=1: the other winding
             static int nocull = -1;  // (testing) SAVAGEWIND_RT_NOCULL=1: no face is culled
             if (wind < 0) wind = getenv("SAVAGEWIND_RT_WIND") != NULL, nocull = getenv("SAVAGEWIND_RT_NOCULL") != NULL;
+            // (mask 8, solid: what stops a lamp's light right by the lamp. Not a draw with both faces or one that glows,
+            //  its glass, and not its housing: own_buf)
+            bool housing = e->cull && !e->glow && own_has(m->ifirst / 3), solid = e->cull && !e->glow && !housing;
             in[ninst++] = (VkAccelerationStructureInstanceKHR){
-                .transform = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}}, .instanceCustomIndex = m->ifirst / 3, .mask = e->kind == 2 ? 2 : 1,
+                .transform = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}}, .instanceCustomIndex = m->ifirst / 3, .mask = e->kind == 2 ? 2 : solid ? 9 : housing ? 17 : 1,
                 .flags = !e->cull || nocull ? VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR
                                   : ((e->cull == 1) != (wind != 0)) ? VK_GEOMETRY_INSTANCE_TRIANGLE_FLIP_FACING_BIT_KHR : 0,
                 .accelerationStructureReference = m->as_addr};
@@ -2401,6 +2695,17 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
     j->scratch_addr = (scratch.addr + 4095) & ~4095ull;
     if (mode && tlas_scratch + 8192 > SCRATCH_M) FATAL("[rt] the top level's scratch does not fit\n");
     j->depth = depth, j->sampler = vk_default_sampler(false), j->slot = slot, j->w = w, j->h = h, j->shot = shot, j->img_new = img_made;
+    if (own_buf.ptr) {  // (the lights whose housing this pass looks for: the frame's, or the frame before's)
+        uint32_t *ob = (uint32_t *)((uint8_t *)own_buf.ptr + (uint64_t)OWN_ROOM * (uint32_t)slot);
+        uint32_t n = have_origin && lamps_frame + 1 >= cur_frame && lamps_frame <= cur_frame ? n_lamps : 0;
+        for (uint32_t i = 0; i < n; i++) {
+            float *l = (float *)(ob + 4 + i * 8);
+            for (int k = 0; k < 3; k++) l[k] = (float)(lamps[i].pos[k] - origin[k]);
+            l[3] = 0;
+            ob[4 + i * 8 + 4] = ob[4 + i * 8 + 5] = ob[4 + i * 8 + 6] = ob[4 + i * 8 + 7] = 0;
+        }
+        ob[0] = n;
+    }
     memcpy(j->pc, scene_m, 64);
     static int view = -1, flip = -1;  // (testing) SAVAGEWIND_RT_VIEW=1: the depth buffer's distances, 2: the rays'; _FLIP: the other way up
     if (view < 0) view = getenv("SAVAGEWIND_RT_VIEW") ? atoi(getenv("SAVAGEWIND_RT_VIEW")) : 0;
@@ -2483,7 +2788,7 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
             extern uint64_t framepace_script_frame(uint64_t presented);
             if (rab > 0 && ((framepace_script_frame(cur_frame) / (uint64_t)rab) & 1)) j->reflect = false;
         }
-        j->normal = normal, j->albedo = albedo_next, j->lsampler = vk_default_sampler(true);
+        j->normal = normal, j->albedo = albedo_next, j->prev = prev_view, j->lsampler = vk_default_sampler(true);
         memcpy(j->rpc, j->pc, 88);
         static int accum = -1;  // SAVAGEWIND_RT_REFL_ACCUM=0: no accumulation over frames, the same pixel of each 2x2 every frame
         static uint32_t was_on, phase, rframe;
@@ -2500,6 +2805,7 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
         memcpy(&j->rpc[22], pm, 64);
         j->rpc[38] = 6000.0f;  // (how far a ray goes)
         j->rpc[39] = cam_far;
+        ll_fill(j);
     }
     if (mask) {
         static int sflip = -1;  // (testing) SAVAGEWIND_RT_SUN_FLIP=1: the other way along the light
@@ -2533,8 +2839,12 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
         // What casts: the meshes of the shadow maps' passes (instance mask 2), which are the game's own choice of
         // casters: it leaves the grass out, and with the scene's meshes casting too every blade shadowed the next
         // one and the meadows went dark and noisy. SAVAGEWIND_RT_CASTERS=3: the scene's as well (mask 1).
+        // And of those meshes the faces the game's shadow pass draws: it culls one side, and with both sides casting
+        // a room whose shell looks inwards, a shrine, was all in shadow: its ceiling stopped every ray, where the
+        // game's map has only the blocks and the characters. Above the low byte, 256: both sides, as until 0.7.3
+        // (SAVAGEWIND_RT_CASTERS=258).
         static int casters = -1;
-        if (casters < 0) casters = getenv("SAVAGEWIND_RT_CASTERS") ? atoi(getenv("SAVAGEWIND_RT_CASTERS")) : 2;
+        if (casters < 0) casters = (getenv("SAVAGEWIND_RT_CASTERS") ? atoi(getenv("SAVAGEWIND_RT_CASTERS")) : 2) ^ 256;
         memcpy(&j->spc[19], &casters, 4);
         // How far a caster must be (SAVAGEWIND_RT_TMIN=<cm>:<per mille of the distance from the eye>): the shadow
         // maps' meshes are not always the ones on screen (another level of detail), and a surface just under its

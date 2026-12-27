@@ -574,7 +574,7 @@ static bool settle(Slot *sl, const Slot *prev, int i, bool met, time_t now, bool
     if (blocked) return false;
     // what the save had before doesn't matter for the notice (the slot may hold another playthrough's old save): only
     // what the save being played had
-    time_t at = play ? (had && prev->at[i] ? prev->at[i] : now) : sl->unlocked[i] ? sl->at[i] : now;
+    time_t at = play ? (had && prev && prev->at[i] ? prev->at[i] : now) : sl->unlocked[i] ? sl->at[i] : now;
     bool changed = !sl->unlocked[i] || sl->at[i] != at;
     sl->unlocked[i] = true, sl->at[i] = at;
     if (play && !had && toast_n < MAX_TOAST) {

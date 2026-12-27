@@ -187,6 +187,7 @@ uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode));    // a
 uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons);         // ... the controller side holds
 uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host_buttons); // the runtime's A/B/X/Y in play
 uint64_t act_scope_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host_buttons);    // the game's in the scope, prompts following
+bool act_window_confirm(bool talk, int (*held)(int scancode), uint32_t host_buttons);          // a window's A through its other button
 uint64_t act_game_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host_buttons);     // the game's A/B/X/Y in play
 void act_moving(bool on);                                                    // (Link moving: before act_poll)
 void act_publish(uint64_t keys, uint64_t pads);                             // (bit per action)

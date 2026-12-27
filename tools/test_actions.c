@@ -1319,6 +1319,51 @@ static void a_button_with_all_its_actions_moved_is_still_pressed(void) {
     play_reset();
 }
 
+// A window takes A from Interact's button and from Menu: confirm: act_window_confirm is the one its base doesn't read
+// (a talk reads the Switch layer, an item's window act_gameplay_buttons), unless it is that window's cancel (#1874).
+static void a_window_takes_both_confirm_buttons_but_never_its_cancel(void) {
+    static const int face[] = {SOUTH, EAST, SDL_GAMEPAD_BUTTON_WEST, NORTH};
+    const int west = SDL_GAMEPAD_BUTTON_WEST;
+    for (int layout = 0; layout < 6; layout++) {
+        for (int swap = 0; swap < 2; swap++) {
+            play_reset();
+            game_swap = swap;
+            act_jump_swap(game_swap);
+            if (layout == 1) bind_swap_ab();
+            if (layout == 2) act_set(BIND_DEV_PAD, 0, west);
+            if (layout == 3) act_set(BIND_DEV_PAD, 0, SOUTH);   // (Menu: back is there)
+            if (layout == 4) act_set(BIND_DEV_PAD, 0, west), act_set(BIND_DEV_PAD, CANCEL, EAST);  // (Menu: confirm is there)
+            if (layout == 5) act_set2(BIND_DEV_PAD, 0, west);
+            for (int i = 0; i < 4; i++) {
+                const uint32_t p = PAD(face[i]);
+                const uint64_t layer = (uint64_t)(g_bind_pad[BIND_A] == face[i]) << BIND_A | (uint64_t)(g_bind_pad[BIND_B] == face[i]) << BIND_B;
+                const uint64_t item = act_gameplay_buttons(0, NULL, p);
+                const bool t = act_window_confirm(true, NULL, p), w = act_window_confirm(false, NULL, p);
+                assert(!(t && layer >> BIND_B & 1) && !(w && item >> BIND_B & 1));
+                const bool talk = t || (layer >> BIND_A & 1), window = w || (item >> BIND_A & 1);
+                if (layout < 2) {  // (default, Swap A and B: exactly what they answered to)
+                    assert(talk == (layer >> BIND_A & 1) && window == (item >> BIND_A & 1));
+                    assert(talk == window);
+                }
+                if (layout == 2 || layout == 5) assert(talk == (face[i] == west || face[i] == EAST) && window == talk);
+                if (layout == 3) assert(talk == (face[i] == EAST) && window == (face[i] == SOUTH || face[i] == EAST));
+                if (layout == 4 && !swap) assert(talk == (face[i] == west || face[i] == EAST) && window == (face[i] == west));
+            }
+        }
+    }
+    game_swap = false;
+    act_jump_swap(false);
+    // (the keyboard, on its own bindings)
+    play_reset();
+    act_set(BIND_DEV_KEY, 0, SDL_SCANCODE_K);
+    key_down[SDL_SCANCODE_K] = 1;
+    assert(act_window_confirm(true, held, 0) && !act_window_confirm(false, held, 0));
+    key_down[SDL_SCANCODE_K] = 0, key_down[g_bind_key[BIND_A]] = 1;
+    assert(act_window_confirm(false, held, 0) && !act_window_confirm(true, held, 0));
+    key_down[g_bind_key[BIND_A]] = 0;
+    play_reset();
+}
+
 // Any layout of the page's face button actions over the four face buttons, with the game's Swap jump and cancel and
 // without: A, B, X and Y can each be pressed (what reads the button itself, #1829), and a press still does the actions
 // the page shows on it and no other, so the button given for the first never does an action a second time (#1835).
@@ -1407,6 +1452,7 @@ int main(void) {
     hidden_actions_do_not_leak_factory_face_buttons();
     a_cutscene_skips_with_the_button_its_prompt_shows();
     a_button_with_all_its_actions_moved_is_still_pressed();
+    a_window_takes_both_confirm_buttons_but_never_its_cancel();
     any_layout_presses_every_button_and_no_other_action();
     puts("action bindings: default fallthrough, custom host bindings, schema migration, held / pressed, menus, shared keys, pad capture, contexts, A / B swap, reset and ini passed");
     return 0;

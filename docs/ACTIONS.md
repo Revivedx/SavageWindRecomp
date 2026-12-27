@@ -22,7 +22,10 @@ none of it (in play `act_game_buttons` builds them from the actions on the page)
 their own, go on following the raw input, and press no face button. A face button whose actions
 have all moved comes from the ones its prompt stands for, as the game also reads the button itself in places. A cutscene
 reads the buttons themselves (Skip is X): there each goes to the button its prompt shows (`act_gameplay_buttons`; the
-raw Switch layer with Prompts follow action bindings off). So does the scope (Place pin is A) with that setting on
+raw Switch layer with Prompts follow action bindings off). With that setting on, every window that waits for a confirm
+(a talk, a shop, a question, an item's window) takes both Interact's button, which its pictures show, and Menu: confirm
+(`act_window_confirm`), except one that is that window's cancel; a press from before the window opened doesn't count as
+one through the second button. The scope (Place pin is A) follows its prompts with that setting on too
 (`act_scope_buttons`), where an action sharing Interact's button leaves the press to the prompt, as in play; with it off
 the scope is as the rest of play. The scope is recognized in 1.9.0 only (`ui_scope_up`).
 

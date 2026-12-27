@@ -479,10 +479,34 @@ static bool bars_hybrid(uint8_t *own, size_t on, const uint8_t *vb, size_t vn) {
     return true;
 }
 
+// Voice/<lang>/StaticVoicePack.ssarc: a hundred of those banks together (Demo154_1's too), which is where the game
+// takes them from. The path's own pack (`own`) with each bank as bars_hybrid leaves it, or NULL when it isn't one.
+// Replaced whole, as it was from Beta 1 on, a subtitle stayed on its first page (#169 again, #1916). It unpacks to
+// the same size as before (and packs to about the same), so the ResourceSizeTable fits.
+static uint8_t *static_voice_pack(const uint8_t *own, size_t on, const uint8_t *vb, size_t vn, size_t *out_n) {
+    if (on < 16 || vn < 16 || memcmp(own, "Yaz0", 4) || memcmp(vb, "Yaz0", 4)) return NULL;
+    size_t an = 0, bn = 0;
+    uint8_t *a = yaz0_unpack(own, on, &an), *b = yaz0_unpack(vb, vn, &bn), *out = NULL;
+    int cnt = a && b ? sarc_count(a, an) : 0, done = 0;
+    for (int k = 0; k < cnt; k++) {
+        const char *name = NULL;
+        const uint8_t *bank;
+        size_t bank_n;
+        uint32_t doff, s, e;
+        if (!sarc_node(a, an, k, &name, &bank, &bank_n) || !name) continue;
+        if (sarc_find(b, bn, name, &doff, &s, &e) < 0) continue;  // (a scene the voices don't have: left as is)
+        done += bars_hybrid(a + (bank - a), bank_n, b + doff + s, e - s);
+    }
+    if (done) out = yaz0_pack_smallest(a, an, own + 8, out_n);
+    free(a), free(b);
+    return out;
+}
+
 static uint64_t loaded_size(const uint8_t head[8], uint64_t size);
 static void rstb_name(const char *path, char *out, size_t cap);
 
-// TitleBG_<lang>.pack embeds Voice/<vl>/NV_Custom_NoActor.bars (Champion power voices, #1007) and StaticVoicePack.ssarc.
+// TitleBG_<lang>.pack embeds Voice/<vl>/NV_Custom_NoActor.bars (Champion power voices, #1007) and StaticVoicePack.ssarc
+// (static_voice_pack).
 // Rebuild each non-chosen pack with the chosen voice folder's files while keeping its own SARC entry names.
 static int titlebg_voice_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz, const char *pre, size_t pl,
                                RomFile **chosen, int nc) {
@@ -531,6 +555,9 @@ static int titlebg_voice_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz
                 got = romfs_image_pread(R->img, buf, vn, (*hit)->off) == (ssize_t)vn;
             }
             if (got) {
+                size_t hn = 0;
+                uint8_t *h = static_voice_pack(src[k], src_sz[k], buf, vn, &hn);
+                if (h) free(buf), buf = h, vn = hn;
                 rep[k] = buf;
                 src[k] = buf;
                 src_sz[k] = vn;
@@ -597,7 +624,7 @@ static void voice_redirect(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
     qsort(chosen, nc, sizeof *chosen, by_name_after);
     int n = 0, nh = 0, nov = 0;
     uint64_t *ov_at = calloc(nc, sizeof *ov_at);  // (where a chosen file's overlay copy is appended; 0: not yet)
-    struct Hybrid { int file; uint8_t *data; } *hy = malloc(sizeof *hy * R->rom_nfiles);
+    struct Hybrid { int file; uint8_t *data; uint64_t size; } *hy = malloc(sizeof *hy * R->rom_nfiles);
     for (int i = 0; i < R->rom_nfiles; i++) {
         const char *p = R->rom_files[i].path;
         if (strncmp(p, "Voice/", 6) || !strncmp(p, pre, pl) || !strncmp(p, "Voice/Common/", 13)) continue;
@@ -610,7 +637,8 @@ static void voice_redirect(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
         bool ov = mods_find_file(R->ov_sub, (*hit)->path, host, sizeof host, NULL, 0) && !stat(host, &sb);
         nov += ov;
         size_t pn = strlen(p), on = R->rom_files[i].size, vn = ov ? (size_t)sb.st_size : (*hit)->size;
-        if (pn > 5 && !strcmp(p + pn - 5, ".bars") && on < (1u << 20) && vn < (1u << 20)) {
+        bool pack = !strcmp(strrchr(p, '/'), "/StaticVoicePack.ssarc");
+        if (((pn > 5 && !strcmp(p + pn - 5, ".bars")) || pack) && on < (1u << 20) && vn < (1u << 20)) {
             uint8_t *own = malloc(on ? on : 1), *vb = malloc(vn ? vn : 1);
             bool got = false;
             if (ov) {
@@ -618,10 +646,15 @@ static void voice_redirect(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
                 got = f && fread(vb, 1, vn, f) == vn;
                 if (f) fclose(f);
             } else got = romfs_image_pread(R->img, vb, vn, (*hit)->off) == (ssize_t)vn;
-            bool ok = romfs_image_pread(R->img, own, on, R->rom_files[i].off) == (ssize_t)on && got &&
-                      bars_hybrid(own, on, vb, vn);
+            size_t hn = on;
+            bool ok = romfs_image_pread(R->img, own, on, R->rom_files[i].off) == (ssize_t)on && got;
+            if (ok && pack) {
+                uint8_t *h = static_voice_pack(own, on, vb, vn, &hn);
+                ok = h != NULL;
+                if (h) free(own), own = h;
+            } else if (ok) ok = bars_hybrid(own, on, vb, vn);
             free(vb);
-            if (ok) { hy[nh++] = (struct Hybrid){i, own}; n++; continue; }
+            if (ok) { hy[nh++] = (struct Hybrid){i, own, hn}; n++; continue; }
             free(own);
         }
         uint8_t *meta = meta_copy(fmeta, foff, fsz);
@@ -657,15 +690,16 @@ static void voice_redirect(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
     if (nh) {  // the banks, one after another past the end of the image
         uint8_t *meta = meta_copy(fmeta, foff, fsz);
         uint64_t total = 0;
-        for (int k = 0; k < nh; k++) total += (R->rom_files[hy[k].file].size + 0xF) & ~0xFull;
+        for (int k = 0; k < nh; k++) total += (hy[k].size + 0xF) & ~0xFull;
         R->voice_banks = calloc(1, total);
         for (uint64_t k = 0, at = 0; k < (uint64_t)nh; k++) {
             RomFile *f = &R->rom_files[hy[k].file];
             uint64_t rel = R->ov_end + at - R->rom_data_off;
-            memcpy(R->voice_banks + at, hy[k].data, f->size);
+            memcpy(R->voice_banks + at, hy[k].data, hy[k].size);
             memcpy(meta + f->meta + 8, &rel, 8);
+            memcpy(meta + f->meta + 0x10, &hy[k].size, 8);
             free(hy[k].data);
-            at += (f->size + 0xF) & ~0xFull;
+            at += (hy[k].size + 0xF) & ~0xFull;
         }
         if (R->ov_n == R->ov_cap) { R->ov_cap = R->ov_cap ? R->ov_cap * 2 : 256; R->ov = realloc(R->ov, sizeof *R->ov * R->ov_cap); }
         R->ov[R->ov_n++] = (Overlay){R->ov_end, total, NULL, -1, R->voice_banks};
@@ -1151,9 +1185,45 @@ static void menu_tex_scan(void) {
 
 // Gameplay > Sharper text: the font sheets in the game's own archives, so that their textures can be told from others
 // (runtime/nvn/text_upscale.c). External_00 is left out: glyphs.c redraws those, and Ancient_00's sheet is too small.
-static void text_sheets_scan(void) {
+static void text_sheets_archive(const char *path, const uint8_t *arc, size_t an, bool overlay) {
     static const char *const fonts[] = {"Normal_00.bffnt", "NormalS_00.bffnt", "Caption_00.bffnt", "Special_00.bffnt"};
     static const int kinds[] = {TEXT_FONT_NORMAL, TEXT_FONT_OUTLINE, TEXT_FONT_CAPTION, TEXT_FONT_OTHER};
+    for (size_t i = 0; arc && i < sizeof fonts / sizeof *fonts; i++) {
+        uint32_t doff, s, e;
+        if (sarc_find(arc, an, fonts[i], &doff, &s, &e) < 0 || e - s < 0x40) continue;
+        const uint8_t *f = arc + doff + s;
+        size_t n = e - s, p = *(const uint16_t *)(f + 6);
+        while (p + 32 <= n) {  // (FFNT sections: TGLP holds the sheets)
+            uint32_t size = *(const uint32_t *)(f + p + 4);
+            if (!memcmp(f + p, "TGLP", 4)) {  // (its sheets: the layers of one texture in a BNTX, texels after "BRTD")
+                size_t off = *(const uint32_t *)(f + p + 28), format = *(const uint16_t *)(f + p + 18);
+                uint32_t w = *(const uint16_t *)(f + p + 24), h = *(const uint16_t *)(f + p + 26);
+                if (overlay && (!w || !h || off >= n || !f[p + 8] || !f[p + 9] ||
+                    (uint32_t)*(const uint16_t *)(f + p + 20) * (f[p + 8] + 1) > w ||
+                    (uint32_t)*(const uint16_t *)(f + p + 22) * (f[p + 9] + 1) > h)) break;
+                uint64_t bytes = (uint64_t)w * h / (format == 8 ? 1 : 2);  // (8: R8, 12: BC4)
+                for (size_t a = off; a + 0x10 + bytes <= n && a < off + 0x2000; a += 4)
+                    if (!memcmp(f + a, "BRTD", 4)) {
+                        if (overlay && text_sheet_known(f + a + 0x10, bytes)) break;
+                        // (its cells: f[p + 8], f[p + 9] in size; cols and rows at p + 20, p + 22)
+                        TextSheetInfo *info = calloc(1, sizeof *info);
+                        if (info) {
+                            *info = (TextSheetInfo){kinds[i], f[p + 8], f[p + 9], *(const uint16_t *)(f + p + 20),
+                                                    *(const uint16_t *)(f + p + 22)};
+                            snprintf(info->name, sizeof info->name, "%.20s/%s", path + 5, fonts[i]);
+                        }
+                        text_sheet_add(f + a + 0x10, bytes, info);
+                        break;
+                    }
+                break;
+            }
+            if (size < 8 || (overlay && size > n - p)) break;
+            p += size;
+        }
+    }
+}
+
+static void text_sheets_scan(void) {
     static bool done;
     if (done || !g_settings.sharper_text || R != &images[0]) return;
     done = true;
@@ -1163,35 +1233,7 @@ static void text_sheets_scan(void) {
         size_t zn = R->rom_files[k].size, an = 0;
         uint8_t *z = malloc(zn), *arc = NULL;
         if (romfs_image_pread(R->img, z, zn, R->rom_files[k].off) == (ssize_t)zn) arc = yaz0_unpack(z, zn, &an);
-        for (size_t i = 0; arc && i < sizeof fonts / sizeof *fonts; i++) {
-            uint32_t doff, s, e;
-            if (sarc_find(arc, an, fonts[i], &doff, &s, &e) < 0 || e - s < 0x40) continue;
-            const uint8_t *f = arc + doff + s;
-            uint32_t n = e - s, p = *(const uint16_t *)(f + 6);
-            while (p + 32 <= n) {  // (FFNT sections: TGLP holds the sheets)
-                uint32_t size = *(const uint32_t *)(f + p + 4);
-                if (!memcmp(f + p, "TGLP", 4)) {  // (its sheets: the layers of one texture in a BNTX, texels after "BRTD")
-                    uint32_t off = *(const uint32_t *)(f + p + 28), format = *(const uint16_t *)(f + p + 18);
-                    uint32_t w = *(const uint16_t *)(f + p + 24), h = *(const uint16_t *)(f + p + 26);
-                    uint64_t bytes = (uint64_t)w * h / (format == 8 ? 1 : 2);  // (8: R8, 12: BC4)
-                    for (uint32_t a = off; a + 0x10 + bytes <= n && a < off + 0x2000; a += 4)
-                        if (!memcmp(f + a, "BRTD", 4)) {
-                            // (its cells: f[p + 8], f[p + 9] in size; cols and rows at p + 20, p + 22)
-                            TextSheetInfo *info = calloc(1, sizeof *info);
-                            if (info) {
-                                *info = (TextSheetInfo){kinds[i], f[p + 8], f[p + 9], *(const uint16_t *)(f + p + 20),
-                                                        *(const uint16_t *)(f + p + 22)};
-                                snprintf(info->name, sizeof info->name, "%.20s/%s", path + 5, fonts[i]);
-                            }
-                            text_sheet_add(f + a + 0x10, bytes, info);
-                            break;
-                        }
-                    break;
-                }
-                if (size < 8) break;
-                p += size;
-            }
-        }
+        text_sheets_archive(path, arc, an, false);
         free(z);
         free(arc);
     }
@@ -1609,7 +1651,7 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
 // (CWDH: left, glyph width, advance) set to the letters'; same size unpacked, so the ResourceSizeTable stays.
 // A mod's own External_00 (a button pack, Home > Better controllers): glyphs.c learns its sheet so that its icons follow
 // the bindings too
-static void font_pack_note(const char *host) {
+static void font_pack_note(const char *host, const char *path) {
     FILE *fp = fopen(host, "rb");
     if (!fp) return;
     uint8_t *z = NULL, *arc = NULL;
@@ -1624,6 +1666,10 @@ static void font_pack_note(const char *host) {
     uint32_t doff, s, e;
     if (arc && sarc_find(arc, an, "External_00.bffnt", &doff, &s, &e) >= 0 && e > s && doff + e <= an)
         glyphs_pack_font(arc + doff + s, e - s);
+    // The stock scan runs only once per process. Learn the translation's different sheet hashes
+    // even when Arabic was first selected on an in-place restart.
+    if (arc && g_settings.sharper_text && language_arabic() && !strcmp(path, "Font/Font_US.sbfarc"))
+        text_sheets_archive(path, arc, an, true);
     free(z), free(arc);
 }
 
@@ -1635,7 +1681,7 @@ static void font_widths_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
         char host[1200];
         if (!strncmp(p, "Font/Font_", 10) && pl >= 7 && !strcmp(p + pl - 7, ".sbfarc") &&
             mods_find_file(R->ov_sub, p, host, sizeof host, NULL, 0))
-            font_pack_note(host);
+            font_pack_note(host, p);
     }
     if (getenv("SAVAGEWIND_NO_HUD_LETTERS")) return;
     int done = 0, nf = 0, mods = 0;
@@ -3244,6 +3290,7 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
         f->fd = fd;
         strlcpy(f->path, p, sizeof f->path);
         size_t pl = strlen(p);
+        if ((mode & 2) && is_save_path(p) && strstr(p, ".sav")) kernel_save_thread();
         f->save_written = (mode & 2) && ((pl >= 13 && !strcmp(p + pl - 13, "game_data.sav")) ||
                                          (pl >= 11 && !strcmp(p + pl - 11, "caption.sav")));
         f->album_written = (mode & 2) && is_save_path(p) && (strstr(p, "/album/") || strstr(p, "\\album\\")) &&

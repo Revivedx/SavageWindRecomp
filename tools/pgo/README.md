@@ -134,10 +134,23 @@ uncapped, two starts each (with the profile made the same way on the base before
 all threads 48.9 -> 46.9 ms.
 
 Retrained on the same Deck for 0.7.2 (2026-12-20, `test` 007696b1), as one `tools/pgo/train.py --configs play` run
-with the window at 1280x800 (seven places, a boot each, about 7 minutes): the profile above had gone stale for 236 of
+with the window at 1280x800 (seven places, a boot each, about 7 minutes a boot): the profile above had gone stale for 236 of
 4,419 functions, this one 2. Against the profile above, same code, `SAVAGEWIND_HANDHELD=0` (no handheld frame cap),
 render scale 150, three interleaved rounds: Hyrule Castle 63.2 -> 63.5 fps, Kakariko 68.0 -> 68.8, Hateno 69.7 -> 69.2,
 Plateau 80.3 -> 79.8 (within the noise: at that scale the GPU sets the pace).
+
+Retrained the same way for 0.7.3 (2026-12-26, 7e0e96f6; seven boots of about 7 minutes, 48 in all): the profile above had
+gone stale for 261 of 5,176 functions and had no data for 20 files, this one 3 and 0. Against the profile above, same
+code, method and settings, three interleaved rounds (fps, the mean):
+
+| Place | Profile above | This profile |
+| --- | ---: | ---: |
+| Hyrule Castle | 61.6 | 63.2 |
+| Kakariko | 65.1 | 67.4 |
+| Hateno | 67.5 | 68.9 |
+| Plateau | 79.0 | 79.2 |
+
+The rounds of one place differ by up to 5.4 fps with the profile above and by up to 2.4 with this one.
 
 To make it again, inside the build container (which has `libclang-rt-21-dev` for the instrumented link):
 

@@ -1532,6 +1532,23 @@ static uint64_t menu_ab_muted(uint64_t keys) {
     return menu_ab_waiting ? (1ull << BTN_A | 1ull << BTN_B) & ~keys : 0;
 }
 
+// With Prompts follow action bindings on, a talk, a shop, a question and an item's window each take A from the button the
+// picture shows and from Menu: confirm (act_window_confirm). The second one counts only from a press made in the window:
+// Interact's own press, still down as the talk it started came up, would answer the first line. Down from before, it
+// waits until it is up; if A was already down the bit just stays, which is no new press either.
+enum { WINDOW_NONE, WINDOW_ITEM, WINDOW_TALK };
+static int window_was;
+static bool window_a_was, window_a_waiting;
+RT_ON_RESET(window_confirm_reset) { window_was = WINDOW_NONE; window_a_was = window_a_waiting = false; }
+static uint64_t window_confirm(uint64_t raw, int window, bool other) {
+    const uint64_t a = 1ull << BTN_A;
+    if (window != window_was) window_was = window, window_a_waiting = other && !window_a_was;
+    if (!other) window_a_waiting = false;
+    if (window != WINDOW_NONE && other && !window_a_waiting) raw |= a;
+    window_a_was = (raw & a) != 0;
+    return raw;
+}
+
 // The ones a keyboard or mouse holds (the interactive map takes its keys as they are pressed: strip_press)
 uint64_t input_buttons_keyboard(void) { return key_buttons; }
 
@@ -1715,6 +1732,10 @@ static void fill_state(Cpu *c) {
     if (!in_menu && !(event && !g_settings.prompts_follow))
         raw = (event ? act_gameplay_buttons : scope ? act_scope_buttons : act_game_buttons)(raw, game_key, pad_menu ? 0 : host_buttons) &
               ~menu_ab_muted(kbtn);
+    const bool talk = ui_menu && !pad_menu && !framepace_title_ui() && !framepace_menu_ui();
+    const int window = !g_settings.prompts_follow ? WINDOW_NONE : talk ? WINDOW_TALK : event ? WINDOW_ITEM : WINDOW_NONE;
+    // (asked in play too, as the talk Interact is about to start: a press from before the window is told from one in it)
+    raw = window_confirm(raw, window, !pad_menu && act_window_confirm(window != WINDOW_ITEM, game_key, menu_ab_waiting ? 0 : host_buttons));
     uint64_t b = raw | (menu ? 0 : escape_buttons | bow | quick_click_buttons()) | script_buttons;
     if (!menu) b |= auto_continue_buttons(b);  // (not while the overlay has the controls)
     b=pc_cursor_buttons(b);

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include "../runtime/settings.c"
 #include "../runtime/hle/bindings.c"
+#include "../runtime/light_colour.c"
 bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }  // (runtime/hle/input.c)
 bool input_toggle_sprint_action(bool held) { return held; }  // (runtime/hle/input.c)
 GameSites g_site;  // (no game: bindings.c finds no HUD prompt)
@@ -122,12 +123,21 @@ int main(int argc, char **argv) {
            g_settings.render_scale == RSCALE_100 && !g_settings.rt);
     g_settings.tex_lod_bias = keep_lod_bias;
     graphics_preset_apply(GPRESET_SAVAGE_RT);
-    assert(g_settings.rt && g_settings.rt_opaque && g_settings.rt_indirect && g_settings.rt_offscreen &&
+    assert(g_settings.rt && g_settings.rt_opaque && g_settings.rt_indirect && g_settings.rt_offscreen && g_settings.rt_local &&
            g_settings.rt_samples == 3 && g_settings.rt_resolution == 1 && g_settings.rt_distance == 2 && !g_settings.fixed_lod);
     assert(graphics_preset_current() == GPRESET_SAVAGE_RT);
     graphics_preset_apply(GPRESET_CONSOLE_RT);
-    assert(g_settings.rt && !g_settings.rt_opaque && !g_settings.rt_indirect && g_settings.rt_samples == 0 &&
+    assert(g_settings.rt && !g_settings.rt_opaque && !g_settings.rt_indirect && !g_settings.rt_local && g_settings.rt_samples == 0 &&
            g_settings.draw_distance == DRAWDIST_ORIGINAL && graphics_preset_current() == GPRESET_CONSOLE_RT);
+    graphics_preset_apply(GPRESET_HIGH_RT);  // (one ray a pixel: the filter carries it, 0.7.3)
+    assert(g_settings.rt && g_settings.rt_indirect && g_settings.rt_local && g_settings.rt_samples == 0 && graphics_preset_current() == GPRESET_HIGH_RT);
+    // (the ambient occlusion's row belongs to no profile: one keeps it as the player has it, and stays itself)
+    g_settings.rt_ao = true;
+    graphics_preset_apply(GPRESET_SAVAGE_RT);
+    assert(g_settings.rt_ao && graphics_preset_current() == GPRESET_SAVAGE_RT);
+    g_settings.rt_ao = false;
+    assert(graphics_preset_current() == GPRESET_SAVAGE_RT);
+    graphics_preset_apply(GPRESET_CONSOLE_RT);
     g_settings.rt_samples = 1;  // (a changed ray-traced row: Custom)
     assert(graphics_preset_current() == -1);
     // the rows: the four, then the ray-traced three only on a card with ray tracing
@@ -161,5 +171,108 @@ int main(int argc, char **argv) {
     assert(!g_settings.grass_quads);
     g_settings.grass_quads = true;
     settings_save();
+    // settings_version 9: files as 0.7.2 wrote them (every key, no rt_local, version 7) of the three ray-traced
+    // profiles, of the defaults and of 8 rays set by hand
+    {
+        const Settings keep = g_settings;
+        char path[1024];
+        snprintf(path, sizeof path, "%s.v7", argv[1]);
+        setenv("SAVAGEWIND_SETTINGS", path, 1);
+        static const struct { int preset, samples_then, samples_now; bool local_now; int preset_now; } c[] = {
+            {GPRESET_CONSOLE_RT, 0, 0, false, GPRESET_CONSOLE_RT},
+            {GPRESET_HIGH_RT, 1, 0, true, GPRESET_HIGH_RT},
+            {GPRESET_SAVAGE_RT, 3, 3, true, GPRESET_SAVAGE_RT},
+            {GPRESET_ORIGINAL, 2, 0, true, GPRESET_ORIGINAL},  // (the defaults: ray tracing off, 4 rays in the file)
+            {GPRESET_HIGH_RT, 3, 3, true, -1},                 // (8 rays by hand on High RT: Custom, kept)
+        };
+        for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+            g_rt_card = true;
+            graphics_preset_apply(c[i].preset);
+            g_settings.rt_samples = c[i].samples_then;
+            settings_save();
+            char text[65536], out[65536] = "";
+            FILE *f = fopen(path, "r");
+            assert(f);
+            size_t n = fread(text, 1, sizeof text - 1, f), at = 0;
+            fclose(f);
+            text[n] = 0;
+            bool had_local = false, had_version = false;
+            for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) {
+                if (!strncmp(line, "rt_local", 8)) { had_local = true; continue; }
+                if (!strncmp(line, "settings_version", 16)) { had_version = true; line = "settings_version = 7"; }
+                at += (size_t)snprintf(out + at, sizeof out - at, "%s\n", line);
+            }
+            assert(had_local && had_version && strstr(out, "rt_samples = "));
+            f = fopen(path, "w");
+            assert(f);
+            fputs(out, f);
+            fclose(f);
+            g_settings.rt_local = true;  // (a start's default: the file has no such key)
+            g_loaded = false;
+            settings_load();
+            assert(g_settings.rt_samples == c[i].samples_now && g_settings.rt_local == c[i].local_now);
+            assert(graphics_preset_current() == c[i].preset_now);
+            // (and once saved by this version, loaded as it is)
+            settings_save();
+            g_loaded = false;
+            settings_load();
+            assert(g_settings.rt_samples == c[i].samples_now && g_settings.rt_local == c[i].local_now);
+        }
+        // (a file of this version with 4 rays chosen keeps them)
+        graphics_preset_apply(GPRESET_HIGH_RT);
+        g_settings.rt_samples = 2;
+        settings_save();
+        g_loaded = false;
+        settings_load();
+        assert(g_settings.rt_samples == 2);
+        remove(path);
+        setenv("SAVAGEWIND_SETTINGS", argv[1], 1);
+        g_settings = keep;
+    }
+    {   // Light colours: a ready colour draws its own colour whatever hue and saturation sit beside it in the settings
+        Settings keep = g_settings;
+        float a[9], b[9];
+        uint8_t ba[LIGHT_COLOUR_BLOCK_BYTES], bb[LIGHT_COLOUR_BLOCK_BYTES];
+        for (int k = 0; k < LIGHT_KIND_COUNT; k++) {
+            for (int c = 1; c < g_light_colour_count - 1; c++) {
+                light_colour_reset(-1);
+                light_colour_pick(k, c);  // (as the menu sets it: the table's hue and saturation beside it)
+                assert(light_colour_matrix(k, a));
+                light_colour_block(ba);
+                int *f = light_colour_fields(k);
+                f[1] = 200, f[2] = 35;  // (as a file edited by hand may have it)
+                assert(light_colour_matrix(k, b) && !memcmp(a, b, sizeof a));
+                light_colour_block(bb);
+                assert(!memcmp(ba, bb, sizeof ba));
+            }
+            light_colour_reset(-1);
+            light_colour_pick(k, g_light_colour_count - 1);  // (Custom: the settings' own)
+            int *f = light_colour_fields(k);
+            f[1] = 0, f[2] = 130;
+            assert(light_colour_matrix(k, a));
+            f[1] = 225;
+            assert(light_colour_matrix(k, b) && memcmp(a, b, sizeof a));
+        }
+        // (which lights the lamps' colour takes: every people's lamps; not a fire, a firefly, a Zora lamp or a shrine's)
+        light_colour_reset(-1);
+        light_colour_pick(LIGHT_KIND_LAMP, 7);
+        static const float lamp[][2] = {{.5f, .2f}, {.65f, .35f}, {.78f, .4f}, {.8f, .4f}, {.8f, .1f}, {.65f, .25f}, {.55f, .1f}, {.6f, .2f}, {.7f, .3f}, {.7071f, .3175f}, {.695f, .29f}};
+        static const float not_lamp[][2] = {{.36f, .032f}, {.36f, .06f}, {.3f, .15f}, {.84f, .18f}, {.786f, .087f}, {2.43f, 2.86f}, {10, 20}, {1, 1}};
+        for (size_t i = 0; i < sizeof lamp / sizeof *lamp; i++) {
+            float c[3] = {100, 100 * lamp[i][0], 100 * lamp[i][1]};
+            light_colour_apply(c);
+            assert(c[2] > c[0] && c[2] > c[1]);  // (blue)
+        }
+        for (size_t i = 0; i < sizeof not_lamp / sizeof *not_lamp; i++) {
+            float c[3] = {100, 100 * not_lamp[i][0], 100 * not_lamp[i][1]}, was[3];
+            memcpy(was, c, sizeof was);
+            light_colour_apply(c);
+            assert(!memcmp(was, c, sizeof was));
+        }
+        light_colour_reset(-1);
+        assert(!light_colour_matrix(LIGHT_KIND_LAMP, a) && !light_colour_any());
+        g_settings = keep;
+    }
+    printf("PASS: load cursor=%s, toggle and save for next boot; Potato and High presets; 72 fps offered\n", argv[2]);
     printf("PASS: load cursor=%s, toggle and save for next boot; Potato and High presets; 40, 72 and 80 fps offered\n", argv[2]);
 }

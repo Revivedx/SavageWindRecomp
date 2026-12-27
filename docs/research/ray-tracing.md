@@ -307,7 +307,8 @@ las sombras trazadas sean más suaves, que se fundan.
   frames distintos; las primeras comparaciones de esta sesión mezclaron estados y no valen). `SAVAGEWIND_RT_AB=<n>`
   alterna trazado y sombras del juego cada n frames dentro de una corrida y lo anota en el log.
 
-**Visto** (`player-testst-phase0\cam\pl-ab-0_0\` y `pl-ab-15_4\`, frames 5010 sin trazado y 5070 con él, misma
+**Visto** (`player-tests
+t-phase0\cam\pl-ab-0_0\` y `pl-ab-15_4\`, frames 5010 sin trazado y 5070 con él, misma
 escena): la sombra del árbol sobre la roca y la de Link sobre la hierba salen más suaves y fundidas con el trazado; la
 roca y la hierba, iguales. Con la cámara girando hay capturas alternas (5370 a 5550) pero no se han comparado una a
 una, y una foto no dice si la penumbra parpadea.
@@ -952,3 +953,505 @@ traducidos a los 13 idiomas. La barra de memoria de vídeo del F1 cuenta ahora e
 - La mancha pálida sobre la roca lejana del lago y la estela de la sombra en movimiento (no se han vuelto a mirar).
 - El ahorro de la distancia es pequeño; si hace falta abaratar, lo que pesa son las 4 muestras de sombra por defecto
   (5,1 ms frente a 2,4 con 1) y la resolución completa.
+
+## 0.7.3, paso 1: las luces locales descifradas (2026-12-20)
+
+Rama `073-rt` (desde `main` e6795d92). Pregunta: de dónde sale la luz de antorchas, faroles y hogueras, y si se le
+puede dar sombra trazada sin un pase propio.
+
+**Método.** Texto traducido del fragment shader `8223c936230681b4` (`SAVAGEWIND_SAVE_MSL=1`) leído entero, y sus draws
+registrados con un registro temporal (no está en el código) en una corrida oculta: Kakariko (`SAVAGEWIND_TEST_WARP=kakariko`),
+22:00, cielo despejado, 1920x1080, juego 1.9.0, RTX 3060. Tres frames registrados, 63 draws en cada uno.
+
+**Qué es.** Una luz por draw. Cada draw es una malla de volumen (864 índices, una esfera) con ese fragment shader,
+sumada (blend aditivo) a un destino de 800x450 con dos capas: la 0 recibe la luz difusa y la 1 la especular. Lee la
+profundidad (textura 0), un cubo (textura 1), las normales con los bits de material en .a (textura 2) y la rampa de
+los personajes (textura 3).
+
+**Constantes de la luz** (bloque del fragment shader en el enlace 4, vectores de 4 floats):
+
+| Vector | Contenido |
+|---|---|
+| 0 | .x radio (m), .y 1/radio², .z alcance del cubo de sombra, .w fuerza de la sombra |
+| 1, 2 | caja en mundo (mínimo, máximo) fuera de la cual la luz se apaga: la habitación |
+| 3 | .rgb color por intensidad, .a tamaño de la fuente (brillo especular) |
+| 4 | posición en mundo |
+| 5 | posición en espacio de vista |
+| 6 | .xy centro y .z caída de un recorte circular en pantalla |
+
+El bloque del enlace 3 es el de cámara: sus vectores 7 a 9 son la matriz de vista a mundo (3x4), y el 12 lineariza la
+profundidad. El shader ya reconstruye la posición del píxel en vista y en mundo, y el vector de la luz al píxel.
+
+**Visto en Kakariko de noche:** 63 luces, radio de 1,6 a 13,4 m (la mayoría de 2 a 5 m), color naranja con la
+intensidad cambiando cada frame (el parpadeo). La atenuación es una ventana por el radio: (1 - (d²/r²)²)².
+
+**La sombra del juego.** El shader ya tiene un término de sombra: busca en el cubo (textura 1) con el vector de la luz
+al píxel, y compara esa distancia con la del píxel. **En las 63 luces el cubo es uno de relleno de 3x3**: ninguna
+proyecta sombra. Es lo que ven los jugadores: la luz de un farol atraviesa paredes y personajes, con o sin ray tracing.
+No se ha visto todavía ninguna luz con un cubo de verdad (por mirar: santuarios, interiores, la antorcha en la mano).
+
+**Qué significa para el paso 2.** Es el caso barato:
+
+- La sombra trazada cabe dentro de una variante de este mismo shader: un rayo (`ray query`, que vale en un fragment
+  shader) desde la posición del píxel hacia la de la luz, y su resultado ocupa el lugar del término del cubo. No hace
+  falta pase propio, ni lista de luces, ni máscara por luz.
+- La estructura de rayos está en ejes de mundo, relativa al origen del frame; el shader tiene el vector del píxel a
+  la luz en vista y la rotación a mundo, así que origen y dirección salen de lo que ya calcula.
+- Solo cuesta en los píxeles que cubre el volumen de cada luz, a 800x450. Los radios son pequeños.
+- Hace falta que la estructura del frame exista antes de estos draws (hoy se construye para las sombras del sol, que
+  van antes; por comprobar el orden exacto), y un enlace nuevo para ella en el set del fragment shader.
+- Solo cambia el texto de este shader, y solo con ray tracing encendido: la caché de shaders de quien no lo usa queda
+  igual.
+
+**Sin hacer en este paso:** medir cuántos píxeles cubren las luces (coste real), comprobar el orden de los draws
+respecto a la construcción de la estructura, y mirar un santuario y un interior.
+
+## Sombras trazadas de lámparas y antorchas (0.7.3, paso 2)
+
+Fila nueva en Video: **Ray-traced lamp and torch shadows** (`rt_local`, encendida por defecto dentro de ray tracing;
+apagada en el preajuste Console RT). Cambia desde el próximo inicio, como las demás filas de efectos.
+
+**Cómo.** Una variante del shader de luz local (`8223c936230681b4`), solo con ray tracing y la fila encendidos: una
+función con un `ray query` y, al final de `main`, el resultado multiplica las dos salidas (difusa y especular). El rayo
+sale **de la luz hacia el píxel** y no toma triángulos vistos por detrás: el farol o el brasero donde está metida la
+luz se ve desde dentro y la deja salir. (La primera versión iba del píxel a la luz y paraba 0,5 m antes: los faroles
+tapaban su propia luz en las fachadas.) Las mallas con prueba de alfa dejan pasar la luz. La estructura del frame
+entra por su dirección en un bloque pequeño (enlace 22 del set del fragment shader) que se rellena por envío; si el
+frame aún no la tiene, la luz queda como la del juego.
+
+**Visto.** Kakariko de noche (63 luces): Link y los personajes proyectan sombra de la hoguera y de los faroles; las
+fachadas con faroles quedan iluminadas igual que antes. Interior del castillo: los braseros dan sombra de su propio
+pie en el suelo. Santuario: las lámparas funcionan, la estructura existe antes de estos draws en los tres sitios
+(vista de prueba `SAVAGEWIND_RT_LL_DEBUG=1`: verde llega, rojo tapado, azul sin estructura; no salió azul).
+
+**Coste (RTX 3060, 1440p).** Lago a mediodía: 45,0 fps frente a 45,2 sin la fila (ruido; casi no hay luces).
+Kakariko de noche junto a la hoguera, 63 luces: 31,3 a 29,4 fps, unos 2 ms por frame. Con ray tracing apagado:
+113 fps frente a 110 de la referencia, sin cambio; el texto del shader no cambia para quien no usa ray tracing ni
+para quien apaga la fila.
+
+**Límites conocidos.** Un rayo por píxel de luz a 800x450: borde duro y algo dentado. Solo proyecta sombra lo que
+está en la estructura del frame (lo dibujado en la escena; máscara 1). Las luces que el juego no dibuja con este
+shader no cambian. Sin mirar: la antorcha en la mano y las flechas de fuego.
+
+Variables de prueba: `SAVAGEWIND_RT_LL` (0/1), `SAVAGEWIND_RT_LL_NEAR` (metros desde la luz donde empieza el rayo,
+0,05), `SAVAGEWIND_RT_LL_MASK`, `SAVAGEWIND_RT_LL_DEBUG`.
+
+## Luces locales en la luz indirecta y los reflejos (0.7.3, paso 3)
+
+**Lo que ya había.** Los rayos de la luz indirecta y de los reflejos toman el color de lo que golpean de la escena
+iluminada del frame anterior (o de la caché de color). Esa escena ya lleva la luz de lámparas y antorchas, y desde el
+paso 2 con su sombra: las superficies iluminadas por un farol ya rebotan y ya se reflejan, sin tocar nada.
+
+**Medido de noche (Kakariko, 22:00).** El rebote existe pero casi no se ve: la vista de prueba de la luz indirecta
+(lo que se suma, por 4) sale casi negra; hay que multiplicarla por 48 para ver un halo junto a la hoguera y en los
+banderines. Motivo: la fuerza del rebote (0,35) está ajustada a superficies al sol, y una zona iluminada por un farol
+es pequeña y mucho más débil. Subir la fuerza solo de noche es una decisión de aspecto, no hecha aquí.
+
+**Lo que faltaba y se añade: la fuente de la luz en los reflejos.** Una llama se dibuja con mezcla y no está en la
+estructura de rayos: una hoguera, una antorcha o una lámpara abierta no tenían reflejo. Ahora cada draw del pase de
+luces locales deja su luz en una lista del frame (hasta 64: posición, alcance, color), que los pases de reflejos
+reciben en un buffer (enlace 10). El rayo de reflejo suma, para cada luz que pasa cerca antes de golpear algo, una
+bola suave del tono de la luz, de 10 a 40 cm según su alcance. Una lámpara dentro de su carcasa queda detrás del golpe
+en la carcasa y no suma (la carcasa ya se reflejaba). El color del bloque es la potencia de la luz (decenas de miles)
+y su tamaño de fuente un centímetro: no sirven tal cual, por eso el brillo es fijo (4 en unidades de la escena) con
+el tono de la luz.
+
+**Visto.** Con una luz de prueba (`SAVAGEWIND_RT_LL_TEST=20:-1:6`, sin llama dibujada) en el lago de la Meseta de
+noche: su reflejo naranja en el agua, roto por las ondas; sin la lista (`SAVAGEWIND_RT_LL_GLOW=0`) no está. Las 63
+luces reales de Kakariko llegan a la lista (posiciones registradas). **No visto:** una llama real reflejada en agua;
+no encontré en Kakariko un encuadre con agua quieta junto a una llama (el estanque de la estatua queda tapado).
+
+**Coste (RTX 3060, 1440p, Kakariko de noche, 63 luces).** 31,5 fps con y sin la lista; reflejos 7,8 ms en ambos.
+
+Variables de prueba: `SAVAGEWIND_RT_LL_GLOW` (brillo, 0 lo quita), `SAVAGEWIND_RT_LL_TEST=<delante>:<arriba>:<lado>`.
+
+## Bordes suaves en las sombras de lámparas: medido, sin activar (0.7.3, paso 4, inicio)
+
+Dos variables de prueba: `SAVAGEWIND_RT_LL_RAYS=<1..16>` (rayos por píxel del pase de luces) y
+`SAVAGEWIND_RT_LL_SIZE=<m>` (radio del disco alrededor de la luz del que salen). Por defecto 1 rayo desde la luz
+misma: el aspecto del paso 2, sin cambio.
+
+Medido en Kakariko de noche (63 luces, RTX 3060, 1440p):
+
+| Rayos | Disco | fps | Aspecto |
+|---|---|---|---|
+| 1 | 0 | 31,4 | borde duro (lo que hay) |
+| 4 | 0,12 m | 26,3 (+6 ms) | borde suave, poco visible con el parpadeo de la hoguera |
+| 8 | 0,12 m | 21,0 (+16 ms) | igual, más caro |
+| 1 | 0,12 / 0,3 m | sin cambio medible | **punteado fijo** junto a los troncos de la hoguera y donde algo tapa la luz de cerca |
+
+Conclusión: el rayo único disperso es gratis pero necesita filtro; cuatro rayos son demasiado caros para lo que
+dan. El pase de luces suma cada luz directamente en la imagen iluminada, así que no hay una máscara que filtrar:
+el filtro tendría que ser el temporal del juego (TAA/FSR), girando el patrón cada frame, y solo vale con él
+encendido. Pendiente de decidir con el filtro de ruido del paso 4.
+
+Otras comprobaciones de esta ronda:
+
+- **RT apagado, misma imagen:** el texto traducido del shader de luces (`8223c936230681b4`) es idéntico byte a byte
+  entre la build de `main` y esta rama con RT apagado, y también con RT encendido y la fila de sombras de lámparas
+  apagada. La comparación píxel a píxel no decide: dos pasadas de la *misma* build difieren en la mitad de los
+  píxeles (animación y antialiasing), y `main` contra la rama difiere lo mismo (media 1,4–2,7 de 255 en ambos casos).
+- **Rebote nocturno a ×1, ×4 y ×12** (`SAVAGEWIND_RT_GI_STRENGTH=0.35 / 1.4 / 4.2`): incluso a ×12 el cambio es
+  pequeño (brillo medio 22,8 → 24,4 de 255): de noche el rebote tiene poco de donde sacar luz.
+- **Luz en la mano:** una espada ígnea desenvainada ilumina como luz local y recibe las sombras trazadas. La
+  antorcha no se pudo probar así (bolsa de armas llena en la partida de prueba) ni la flecha de fuego.
+
+## Un rayo por píxel por defecto (0.7.3, paso 4)
+
+**Medido antes de tocar el filtro** (RTX 3060, 1440p, turno de medida, partida de prueba):
+
+| Lugar | RT apagado | 1 rayo | 2 rayos | 4 rayos | 8 rayos |
+|---|---|---|---|---|---|
+| Lago de la Meseta, mediodía | ~112 fps | 62,4 fps | — | 52,1 fps | — |
+| Kakariko, 10:00 | 114 fps | 47,9 fps | 44,0 fps | 36,3 fps | 29,2 fps |
+
+En Kakariko, de 4 a 1 rayo: sombras del sol 9,5 → 3,2 ms; reflejos + luz indirecta 8,9 → 6,4 ms. En el lago:
+sombras 3,5 → 1,35 ms, reflejos + indirecta 7,4 → 6,0 ms (la luz indirecta sola son 3,3 ms).
+
+**Calidad, lado a lado (1 contra 4 rayos):** en quieto no se distinguen (lago y Kakariko: bordes de sombra, sombras
+de árbol sobre hierba, fachada, reflejo del agua). Girando la cámara y corriendo, tampoco hay ruido nuevo: el borde
+de la sombra de Link en carrera sale algo dentado *en los dos* (la máscara va a media resolución). Con la
+acumulación entre frames apagada (`SAVAGEWIND_RT_SHADOW_ACCUM=0`, lo que se ve en una zona recién aparecida) el
+borde de 1 rayo sale igual de limpio: el filtro espacial 5x5 basta para las penumbras de este tamaño de sol.
+
+**Conclusión:** el filtro que ya había aguanta 1 rayo; no hacía falta uno nuevo para esto. Lo que cambia es el valor:
+el ajuste por defecto de «Ray tracing samples» pasa de 4 a 1 y el perfil High RT de 2 a 1. Savage RT sigue en 8
+(decisión del dueño: a 8 rayos Kakariko va a 29 fps y no se ve mejor). Quien ya tenga un valor guardado lo conserva.
+
+**No visto:** lluvia (la previsión se fijó pero no llegó a llover en la pasada), reflejos en metal rugoso de cerca,
+vídeo en movimiento (solo capturas durante el movimiento), AMD/Intel/Deck.
+
+Idea para Ultra (no hecha): bordes suaves en las sombras de lámparas con un rayo disperso cuyo patrón gire cada frame
+y lo limpie el antialiasing temporal; sin TAA/FSR deja punteado.
+
+## Ajustes guardados y rendimiento de la traza tardía (0.7.3, después del paso 4)
+
+**settings_version 9.** El menú escribe todas las claves, así que un archivo de 0.7.2 ya trae `rt_samples` aunque el
+jugador no lo tocara, y no trae `rt_local`. Los archivos anteriores se pasan una vez: Console RT tal como era conserva
+las sombras de lámparas apagadas, High RT tal como era (2 rayos) pasa a 1 con el perfil, y en el resto el valor por
+defecto antiguo (4 rayos) pasa a 1. Lo demás se queda, también los 8 de Savage RT.
+
+**8 contra 1 rayo** (Kakariko de día y con lluvia, lago; quieto, girando, corriendo): sin diferencia visible, tampoco
+en el suelo mojado. Kakariko: 29 fps a 8 rayos, 47–49 a 1. Savage RT sigue en 8 hasta que decida el dueño.
+
+**Dónde iba el tiempo a 1 rayo (lago, RTX 3060, 1440p, traza tardía 5,5–6,0 ms):** reflejos 2,3 ms, caché de color de
+lo que está fuera de pantalla 2,1 ms, luz indirecta 0,9–1,4 ms. La «segunda traza» de los reflejos ya no existía: la
+primera se salta cuando el frame anterior tuvo traza tardía (0,00 ms en el registro).
+
+Dos cambios, misma imagen:
+
+- **Caché de color:** el pase lanzaba, por cada píxel, un rayo desde la cámara a través de toda la escena para saber
+  qué triángulo se ve. Ahora solo el tramo junto al punto que ya da el buffer de profundidad (±1,2 %). Comprobado
+  mirando al agua hacia abajo: los acantilados y árboles fuera de pantalla siguen reflejados, y sin la caché no.
+- **Luz indirecta:** no se lanza rayo donde la superficie no toma nada del rebote (al sol, el peso ya era 0).
+  Resultado idéntico por construcción; ahorra poco (≈0,5 ms).
+
+| Lugar (día) | RT apagado | 0.7.2 (4 rayos) | 1 rayo | 1 rayo + estos cambios |
+|---|---|---|---|---|
+| Lago de la Meseta | 135 fps | 52,1 | 62,4 | 68,4 |
+| Kakariko | 110 fps | 36,3 | 47,9 | 48,6 |
+
+Kakariko de noche (63 luces): 31,4 fps a 4 rayos, 41,5 a 1 rayo.
+
+**Visto de paso:** con un cetro de fuego en la mano, su luz roja llena la sombra de Link al sol. Pasa igual con RT
+apagado (es la luz del juego); con RT la sombra trazada es más oscura debajo y el relleno se ve más vivo.
+
+**Lo que queda por ganar:** en Kakariko el coste está en las sombras del sol (2,5–3,2 ms a 1 rayo, con un segundo
+rayo corto por píxel iluminado) y en los reflejos; la caché ahí pesa menos.
+
+## Sombras del sol: un rayo en vez de dos (0.7.3)
+
+Cada píxel iluminado lanzaba un segundo rayo corto para saber si había un proyector más cerca de donde empiezan los
+rayos (las botas sobre el suelo, #1240). Ahora el rayo principal sale desde la superficie y lo que encuentra antes de
+ese punto cuenta como «cerca»; solo si el primer impacto cae ahí se lanza otro rayo desde el punto de siempre. El
+modo 0 (solo mallas sin alpha test) conserva el rayo corto aparte.
+
+RTX 3060, 1440p, 1 rayo, misma tanda contra la build anterior: máscara en Kakariko 2,45 → 1,98 ms (48,5 → 49,4 fps),
+lago 1,33 → 0,96 ms (68,3 → 68,7 fps). Sin diferencia visible en la sombra de Link sobre roca y hierba (quieto,
+corriendo, escalando); el contacto de los pies en suelo llano no se llegó a encuadrar.
+
+**8 / 1 / 8 en una sola pasada** (Kakariko, 10:00 fija, despejado): alternando 8, 1, 8, 1, 8, 1 rayos cada 2,5 s, la
+escena pasa de sol a sombra por una nube entre la segunda y la cuarta foto y se queda así: la sombra no sigue al
+ajuste. Con la hora fija las nubes siguen moviéndose, así que dos fotos de tandas distintas no sirven de prueba.
+
+## Oclusión ambiental trazada (0.7.3, paso 5a)
+
+Fila nueva: Vídeo > Oclusión ambiental con trazado de rayos (`rt_ao`, apagada por defecto y fuera de los perfiles; al
+encenderla, desde el próximo inicio; apagarla es al momento). No tiene pase propio: sale del rayo que la luz
+indirecta ya lanza desde cada píxel de su imagen a media resolución.
+
+- Cada rayo que choca suma oclusión según lo cerca que choca: toda hasta un tercio de 1,5 m, nada a partir de 1,5 m.
+- Donde la luz indirecta no lanzaba rayo (píxeles al sol, o la fila de luz indirecta apagada) se lanza uno corto, de
+  1,5 m, solo para la oclusión. Al sol cuenta la mitad.
+- El resultado va en el canal alfa de la imagen de luz indirecta, que nadie leía, y pasa por su mismo filtro temporal.
+  Los doce pases de composición que sumaban esa luz hacen `c0 * (1 - a) + luz`. Su texto solo cambia con la fila
+  encendida al inicio (identificador «rtgiA» en vez de «rtgi1»); con el trazado apagado nada cambia.
+- Con solo la oclusión encendida el pase corre sin luz (bit 19 del modo); con cualquiera de las dos filas encendida
+  al inicio, la otra se puede encender sin reiniciar. Bit 23 del modo del pase: oclusión apagada desde el inicio.
+- Pruebas: `SAVAGEWIND_RT_AO=<fuerza>` (0,7 la de la fila), `SAVAGEWIND_RT_AO_RANGE` (1,5), `SAVAGEWIND_RT_AO_SUN` (0,5).
+
+La oclusión del juego (HBAO a 400x225) no se toca: las dos filas son independientes. Visto en Kakariko alternando
+las cuatro combinaciones en una misma pasada: la del juego apenas oscurece hierba y copas; la trazada añade la
+sombra de contacto bajo Link y los personajes, los aleros, las bases de muros y postes y el interior de las copas.
+Juntas no se ve doble oscurecimiento molesto. Las copas de los árboles se oscurecen bastante (las hojas cuentan
+como planos enteros para estos rayos): es lo primero que bajar si se ve excesivo.
+
+RTX 3060, 1440p, 1 rayo, alternando la fila en vivo: lago al mediodía, traza tardía 4,8 ms con y sin ella (61 fps);
+Kakariko al mediodía, fotograma de GPU unos 0,3 ms más (45,5 fps con y sin ella); Kakariko de noche, unos 0,3 ms
+(38,3 fps con y sin ella). Sin probar: AMD, Intel, Deck, interiores y santuarios.
+
+## El faro de la Moto Maestra con sombras trazadas (0.7.3)
+
+**Cómo lo dibuja el juego** (visto con el volcado de un frame y `skipfs`, de noche en Kakariko y en la Meseta). El
+faro solo se enciende con Link montado. Es **un** draw del mismo pase de luces locales (el volumen esférico de 864
+índices, sumado al búfer de luz de 800x450 y dos capas), pero con un fragment shader propio, `02e887b03c98606b`: un
+cono calculado en el espacio de la cámara (el sitio de la luz es la fila 6 de su bloque, el eje la fila 7), que lee
+la profundidad y las normales y **no tiene ningún término de sombra**: la luz atraviesa postes, árboles y personajes.
+Saltarse ese shader quita el haz entero. Con la moto aparecen además dos luces pequeñas (`305e1d8c0c7ef754`, las
+partes que brillan); saltárselas no cambia nada que se vea en el suelo. El paso 2 solo tocaba `8223c936230681b4`,
+así que el faro no tenía sombras de ningún tipo.
+
+**Cómo.** Una segunda clase en `maxwell_rt_ll_pass` (2: la luz de foco), con la fila **Ray-traced lamp and torch
+shadows** y ray tracing encendidos: el rayo sale de la lámpara hacia el píxel, como el de las lámparas, con el píxel
+y la luz tomados del espacio de la cámara y llevados al del mundo con las filas 7 a 9 del bloque de la cámara. Dos
+diferencias: solo se traza donde el shader iluminó algo (el volumen cubre también lo que queda detrás del foco), y el
+rayo empieza a 1,2 m de la lámpara, para que el cuerno y la rueda delantera de la propia moto, justo delante, no
+tapen el haz. Tiene su propia identidad de shader (`rtllS1`); el texto de la variante de lámparas no cambia.
+
+De paso: apagar la fila con el juego en marcha ya hace efecto (el bloque dice a las variantes que no hay estructura
+y toman todos los rayos como libres); encenderla sigue pidiendo el próximo inicio.
+
+**Visto** (Kakariko, 22:00, RTX 3060, 1440p, la fila encendida y apagada en la misma partida): con el foco hacia la
+pared del fondo, los postes, la valla y las banderas proyectan sombra nítida en la roca; apagada, la pared queda lisa.
+De lado y por detrás, la mancha del haz en el suelo junto a la moto es igual con y sin: ni la moto ni Link lo tapan.
+En marcha el haz y sus sombras siguen a la moto sin saltos visibles en las capturas. Con 3 m de arranque en vez de
+1,2 no vi diferencia en esas vistas.
+
+**Coste (RTX 3060, 1440p, en la moto junto a la hoguera de Kakariko, 22:00, capturas de `gpuprof` alternando la
+fila).** El pase de luces locales: 1,60 ms con la fila (tres capturas), 1,12 ms con la sombra del faro fuera
+(`SAVAGEWIND_RT_LL_SPOT=0`) y 0,11–0,24 ms sin la fila. El faro solo cuesta, pues, unos 0,5 ms, y solo con Link montado.
+
+**Sin hacer / sin mirar.** El reflejo del faro en agua y suelo mojado (lo iluminado entra en los reflejos por el
+color de pantalla, como cualquier otra luz; no lo fotografié). El borde es duro, un rayo por píxel de luz, como el
+de las lámparas. Lo que está a menos de 1,2 m de la lámpara no da sombra. La hierba no está en la estructura y no
+da sombra. Las otras luces del pase que el juego dibuja sin sombra (`3bced7d30eab6c0f`, de 26 a 44 por frame) siguen
+como en el juego. AMD, Intel y Deck sin probar.
+
+Variables de prueba: `SAVAGEWIND_RT_LL_SPOT=0` (el faro como lo dibuja el juego), `SAVAGEWIND_RT_LL_SPOT_NEAR`
+(metros), y `SAVAGEWIND_RT_LL_DEBUG` vale también para el faro.
+
+## Colores de las luces (0.7.3)
+
+Vídeo > Color > Colores de las luces: un color por clase de luz, no por lámpara. Apagado por defecto (los colores del
+juego, exactos); cambia en vivo, sin reinicio y sin tocar la partida. Código: `runtime/light_colour.c`.
+
+Las clases y cómo se distinguen (todo leído de los bloques de constantes del pase de luces locales, fs
+`8223c936230681b4` y `3bced7d30eab6c0f`, que es la misma luz sin término de sombra):
+
+| Clase | Cómo se reconoce | Qué cambia |
+|---|---|---|
+| Lámparas y faroles | los colores de la tabla de abajo (`LIGHT_LAMP_COLOURS`) | la luz que proyectan |
+| Antorchas y hogueras | color exactamente 1 : 0,36 : 0,032 (hogueras y antorchas fijas) | la luz, la llama (fs `388a7c70d0588920`) y las chispas (`96e5acd9d80fd208`, `9e1d04f9b7b5ced3`) |
+| Faro de la moto | su propio shader (`02e887b03c98606b`) | la luz del faro |
+
+Los colores de las lámparas (verde y azul respecto al rojo; 1.9.0, a las 22:00). Cada luz se emparejó con el objeto que
+el mapa pone ahí; ninguna otra luz tuvo uno de estos colores, y la más cercana es la de las luciérnagas (0,786 : 0,087):
+
+| Color | Luces distintas | Dónde |
+|---|---|---|
+| 1 : 0,5 : 0,2 | 151 | Kakariko, Lurelin, Ciudad Goron |
+| 1 : 0,78 : 0,4 | 131 | Rito, laboratorio de Akkala |
+| 1 : 0,65 : 0,35 | 99 | Hateno y su laboratorio |
+| 1 : 0,65 : 0,25 | 91 | Ciudadela Gerudo y su bazar |
+| 1 : 0,8 : 0,4 | 90 | Tarrey (63); las habas luminosas del Gran Árbol Deku (27) |
+| 1 : 0,55 : 0,1 | 72 | postas |
+| 1 : 0,8 : 0,1 | 47 | guarida del clan Yiga (44), Ciudad Goron (3) |
+| 1 : 0,6 : 0,2 | 11 | Ciudad Goron |
+| 1 : 0,695–0,707 : 0,29–0,3175 | cambia | faroles que lleva la gente, la tienda de Kilton |
+
+Las lámparas de los zora son azules (1 : 2,43 : 2,86) y se quedan. Las antorchas de pie de Kakariko, Gerudo y Lurelin
+oscilan entre 0,30 : 0,15 y 0,36 : 0,06, como la flecha de fuego, y por eso siguen con el color del juego.
+
+Cualquier otra luz se queda como en el juego: en el registro de una pasada por Kakariko aparecen, con otras
+proporciones, el estallido de una flecha de fuego y la hierba que arde (0,30–0,36 : 0,06–0,15, cambiante), luciérnagas
+(0,79–0,84 : 0,09–0,18), la bomba remota (azul) y otras. La regla es «en caso de
+duda, el color del juego»: una primera versión que tomaba toda luz cálida teñía de azul la luz de una flecha de fuego
+cuyas llamas seguían naranjas.
+
+- La luz: una matriz 3x3 por clase. La parte naranja del color se cambia por el color elegido y el blanco se queda
+  blanco. (Una rotación de tono llevaba el rojo a magenta.)
+- La llama: sus valores están muy por encima de 1 y su centro pálido sale de que el segundo canal también satura. La
+  ventaja del canal mayor toma el color elegido y la parte del canal medio se queda casi blanca: centro pálido, borde
+  del color. La palidez es una constante, `LIGHT_FLAME_PALE` (0,6), que el shader lee del bloque.
+- Un píxel que no es cálido no se toca: una llama azul conserva su color.
+- Con trazado de rayos: las sombras, la luz rebotada y los reflejos parten de la luz ya teñida; la bola de la lámpara
+  en los reflejos trazados se tiñe con la misma regla (`light_colour_apply`).
+
+Mostrado en juego (RTX 3060, Kakariko a las 22:00, hojas en `073\rt\luces-color`): rojo, azul, cian, verde y morado,
+sin y con trazado de rayos; flecha de fuego y bomba; faroles y antorchas de cerca.
+
+No siguen el color, y la ayuda de la opción lo dice: las brasas de los troncos (un material, no identificado), el
+cristal de los faroles grandes, los faroles de papel y las ventanas (materiales), los fuegos con otra proporción de
+color, y el reflejo de las llamas en el agua sin reflejos trazados.
+
+El faro de la moto se vio en rojo, azul, cian, verde y morado (`7-faro-de-la-moto.png`). Un color de la lista dibuja
+siempre el suyo: su tono y saturación salen de la tabla, y los del ajuste solo cuentan para «Personalizado» (un
+archivo editado a mano con un color de la lista y otro tono al lado dibujaba ese otro tono; hay prueba en
+`tests/test_pc_settings.c`).
+
+Sin ver: la antorcha en la mano, el fuego de enemigos, la lava, y cómo convive
+con LUT, gradación y HDR (el cambio se hace antes de todos ellos, en la luz lineal de la escena). Los shaders de llama
+y chispas son de efectos genéricos: otro efecto cálido dibujado con ellos tomaría el color; en las pasadas, las llamas
+de la flecha de fuego y de la hierba no lo tomaron.
+
+Coste (RTX 3060, 1440p, Kakariko a las 22:00 sin trazado de rayos, capturas de `gpuprof`; los shaders como eran, con
+`SAVAGEWIND_LC_FS=off`, contra los nuevos, alternando partidas):
+
+| | Pase de luces locales | Pases de efectos (llamas) | Fotograma |
+|---|---|---|---|
+| Shaders como eran (8 capturas) | 0,180 ms | 0,154 ms | 12,0 ms |
+| Nuevos, colores del juego (8) | 0,180 ms | 0,158 ms | 12,0 ms |
+| Nuevos, lámparas y fuegos en azul (8) | 0,186 ms | 0,17 ms | 12,1 ms |
+
+Es decir, nada medible con la opción sin tocar y unas centésimas de milisegundo con un color elegido; la diferencia del
+fotograma entero queda dentro del ruido entre capturas (±0,4 ms). El bloque de matrices se construye solo cuando cambia
+un ajuste (`light_colour_serial`). El texto de esos shaders cambia para todos (una decena de shaders se recompilan una
+vez).
+
+## Trazado de caminos: qué se probó y qué falta (0.7.3, sin código en el juego)
+
+**Acumular el fotograma terminado no sirve (mostrado).** 256 capturas con la cámara quieta en Kakariko, de noche y a
+mediodía, con los rayos de serie y con uno, promediadas en luz lineal a 1, 16, 64 y 256 muestras. Un solo fotograma
+ya no tiene ruido visible (los filtros lo esconden); la diferencia media entre un fotograma y el promedio de 256 es
+de 3 a 3,5 sobre 255 de noche y de 5 a 9 a mediodía, y casi toda es movimiento. El promedio emborrona la llama, el
+humo, la hierba y a los aldeanos: una exposición larga, no una imagen más limpia. El mundo no se para con la cámara.
+
+**Coste bruto de los rayos de rebote (medido, RTX 3060, Kakariko a mediodía, sin reescalado).** Rayos sin sombrear:
+uno en coseno desde la normal del G-buffer y el siguiente desde cada impacto; el camino acaba en el cielo. Trazados a
+media resolución en cada eje (una cuarta parte de los píxeles). Una pasada cada uno, ±1 ms.
+
+| Salida | Píxeles trazados | 1 rayo | 2 rayos | 4 rayos |
+|---|---|---|---|---|
+| 1440p | 1280x720 | +2,9 ms | +3,6 ms | +6,5 ms |
+| 1080p | 960x540 | +1,6 ms | +3,4 ms | +6,4 ms |
+
+Unos 3 ms por rayo de rebote y megapíxel, solo los rayos. Un camino real añade un rayo de sombra al sol por rebote,
+el muestreo de las lámparas y un filtro. A resolución completa en 1440p es cuatro veces más: 12 ms solo para los
+rayos del primer rebote. En una 3060, tiempo real solo a media resolución, con un rebote y un filtro: lo que ya es
+la luz indirecta.
+
+**Lo que falta para un trazador de verdad.** En un impacto fuera de pantalla hoy solo hay el color ya iluminado de la
+caché de color (CC_K = 4 celdas de 4 bytes por triángulo). Para un segundo rebote hace falta, en cada impacto:
+
+- *Albedo.* Una segunda caché con la misma forma e índice que la de color, llenada igual (un rayo por píxel alterno
+  que encuentra su triángulo) pero leyendo el objetivo de albedo del fotograma en vez del color iluminado, sin
+  reproyección. 16 bytes por triángulo: unos 16 MB por millón de triángulos (la estructura ocupa 77 MB con un
+  millón). El alfa del albedo (brillo) cabe en los bits libres.
+- *Normal.* La geométrica del triángulo, con la extensión de Vulkan que devuelve los vértices del triángulo impactado
+  (VK_KHR_ray_tracing_position_fetch; las estructuras se construyen con el permiso de acceso a datos, algo más de
+  memoria) o, sin ella, dos bytes de normal en octaedro por triángulo escritos al construir la malla. Sin normales
+  suavizadas: se notará en las formas redondas a un rebote, poco a dos.
+- *Sol y cielo en unidades del juego.* La dirección del sol ya la tenemos; su color y el del cielo hay que leerlos de
+  los bloques de uniformes del juego (por localizar). Hoy color iluminado / albedo da 2 en sombra y de 4,5 a 8 al sol.
+- *El aspecto.* La luz del juego va por rampas (toon); un estimador físico da otra imagen. Habría que aplicar la rampa
+  del juego al resultado del primer rebote, o limitar el trazador a la luz indirecta y dejar la directa al juego.
+- *Un mundo quieto* para acumular en modo foto: parar efectos, viento y animaciones desde nuestro lado (por estudiar).
+
+Trabajo estimado: caché de albedo 2 días, normales 1 o 2, sol y cielo 1 o 2, el paso de caminos con acumulación 2 o 3,
+aspecto y ajuste 3 o más. Unas dos semanas con riesgo en el aspecto. Recomendación: después de 0.7.3.
+
+Fuentes: Kajiya, «The Rendering Equation» (1986), para el estimador; la documentación de Khronos de las extensiones
+de Vulkan citadas. Ningún código de terceros.
+
+## Rayos de reflejo solo donde algo refleja (0.7.3, paso 5b)
+
+Antes cada píxel con normal trazaba un rayo de reflejo. Ahora solo lo trazan el agua (superficies a nivel), los
+materiales con brillo 3 o más y el metal de los personajes por su máscara especular. Suelo, roca, hierba y corteza
+(brillo 0 a 2) conservan el reflejo del propio juego: sus consultas borrosas no tomaban casi nada del trazado.
+
+- **Mostrado** (RTX 3060, Kakariko, 1440p sin reescalado, reflejos a 1280x720): pares con la misma cámara en la misma
+  partida, alternando cada 240 fotogramas «todos los rayos» y «solo donde algo refleja». Mediodía despejado (plaza y
+  suelo con estanque) y lluvia (tres cámaras, con el brillo de los faroles en el suelo mojado): ninguna diferencia
+  fuera de lo que se mueve (niebla, hierba, llama, animales). El estanque refleja igual de día y de noche.
+- **Coste medido:** la pasada de reflejos baja de 7,8 a 6,0-6,1 ms (31,1 a 32,8 fps en esa escena pesada). Con el
+  umbral en brillo 4 ahorra lo mismo (6,1 ms), así que queda el más prudente.
+- Solo cambia el sombreador de cómputo de reflejos: los sombreadores del juego y las cachés de los jugadores no se
+  tocan; con ray tracing apagado nada cambia.
+- **Sin ver:** santuarios y castillo por dentro (piedra pulida: brillo por comprobar), nieve y hielo, vídeo en
+  movimiento, AMD/Intel/Deck.
+
+## «Calidad foto» con la cámara quieta: medido, sin construir (0.7.3)
+
+Las mismas cámaras quietas en Kakariko (plaza, estanque y un farol de cerca; mediodía y 22:00) con los ajustes de
+serie (1 rayo, reflejos a media resolución) y con todo subido: 8 rayos, reflejos a resolución completa, luz indirecta
+a 50 m y 8 rayos por lámpara. **Mostrado:** ninguna diferencia que un jugador vería, ni en la imagen entera ni en
+recortes ampliados; lo que cambia es lo que se mueve. **Coste** (RTX 3060, 1440p sin reescalado): de 44 a 16 fps;
+los reflejos pasan de 5,1 a 11,4 ms y las sombras del sol con 8 rayos de 1,6 a 10,8-18 ms. No se construye el
+interruptor: los filtros ya dejan limpio el fotograma de serie.
+
+Nota de pruebas: `rt_resolution` se guarda como 0 o 1 en el archivo de ajustes; escribir `full` a mano se lee como 0
+(media). El menú escribe el número, así que a los jugadores no les afecta.
+
+### La antorcha en la mano: la llama sigue el color, su luz no (0.7.3)
+
+**Medido** (cada fotograma registrado, Kakariko de noche). La antorcha encendida en la mano son dos luces del
+sombreador sin término de sombra, con el color parpadeante 1 : 0,30-0,36 : 0,06-0,15 y tamaño de fuente 0,100: una
+grande con alcance de 10,8 a 13 m y una pequeña de 4,2 a 5 m, siempre a 0,2-0,7 m de Link en horizontal y de 2,0 a
+2,8 m sobre sus pies, también mientras camina 24 m. La flecha de fuego usa el mismo sombreador, color y tamaño:
+montada en el arco está junto a Link, a 1,5 m de altura, con alcance de 6 a 8 m; al estallar da un destello a ras de
+suelo con alcance de hasta 23,5 m durante unos fotogramas y luego una bola a 2 m de altura con alcance de 8 a 9,9 m
+durante unos 90 fotogramas. El cetro de fuego a la espalda es un rojo fijo, 1 : 0,119 : 0,015, alcance 4,2 m.
+
+Ni el color, ni el tamaño, ni el alcance solos separan la antorcha de la flecha. Las dos claves juntas sí, en todo
+lo registrado: alcance de 10 m o más **y** a menos de 1,2 m de Link en horizontal **y** entre 1,8 y 3,2 m sobre sus
+pies. No se ha construido: la posición de Link sale de las celdas de control y el bloque de colores solo se
+reconstruye cuando cambia un ajuste; haría falta leerla en el lado del dibujado y escribirla cada fotograma (un día
+de trabajo, con sus casos: Link cargando, escenas). Para 0.7.3 la ayuda de la fila lo dice: la antorcha que se
+lleva en la mano cambia su llama, no su luz. Sin ver: un incendio grande de hierba, madera ardiendo, la antorcha de
+un enemigo.
+
+### Más rayos en movimiento: mirado, sin perfil nuevo (0.7.3)
+
+**Visto**: con los ajustes de serie (1 rayo, reflejos a media resolución) no aparecen ruido, estelas ni manchas
+caminando ni justo después de un giro, de día y de noche, en Kakariko. La comparación con todo subido (8 rayos,
+reflejos a resolución completa, 50 m de luz indirecta, 8 rayos por lámpara) es débil: son dos arranques, las
+posiciones no coinciden y las fotos no se tomaron durante el giro. No se construyó el perfil «Ultra RT» (Savage RT
+más la oclusión ambiental trazada): esa fila cuesta unos 0,3 ms, poco para un perfil propio; sigue apagada por
+defecto para quien la quiera.
+
+## El farol que no alumbraba: su propia carcasa (0.7.3)
+
+Con las sombras trazadas de lámparas y antorchas, los faroles de pared (una casa de Hateno por dentro, de noche)
+dejaban de alumbrar: toda su luz quedaba parada (vista de depuración, todo rojo). Causa, vista: el rayo sale de la
+luz, que está dentro del farol; primero topa con su cristal (un dibujo que brilla y de dos caras, así que la regla
+de las caras traseras no lo deja salir) y, quitado el cristal, con su carcasa de metal (sólida, de una cara, mirando
+a la luz).
+
+Lo que no sirvió, probado: empezar el rayo a 0,4 m (pasaría la pared de la que cuelga el farol); cerca de la luz
+contar solo las mallas sólidas (la carcasa corta la luz en cuña); tomar por carcasa lo que se encuentra en el sentido
+opuesto al píxel (rayas por los barrotes); cerca nada y lejos las dos caras (corta la cara lejana de la carcasa).
+
+La regla que quedó:
+
+- Una malla es «sólida» (máscara 8 de su instancia) si se dibuja con una sola cara y no brilla (no escribe el búfer
+  de luz, objetivo 5) y no es la carcasa de una luz.
+- Carcasa de una luz: cada pasada lanza, por cada luz del fotograma, dos rayos opuestos por cada eje (6 en total,
+  0,4 m, solo mallas sólidas); si los dos de un eje dan con la misma malla, la luz está dentro de ella. Una pared
+  está a un solo lado. El resultado se lee con los de la pasada y vale 30 fotogramas.
+- El rayo de cada píxel va en dos tramos: hasta 0,4 m de la luz solo lo paran las mallas sólidas; más allá, todas,
+  como antes.
+
+Visto (arreglo frente a hoy y a RT apagado, 2560x1440, 21:00-22:00): los faroles de pared de Hateno vuelven a alumbrar
+como sin RT; Kakariko (hoguera, antorchas, casas), el establo del humedal y un santuario se ven igual que hoy. En la
+vista de depuración, desde fuera de la casa por tres lados, no entra luz por las paredes (los píxeles verdes fuera
+solo cambian junto a los faroles exteriores de la puerta). En seis fotos tomadas durante un giro no se vio fallo (prueba débil). No se
+escenificaron: dos faroles pegados, algo fino junto a un farol, un objeto en la mano junto a uno.
+
+Coste, medido con arranques alternados (2 y 2): Hateno dentro +1,7 a +2,4 ms; Kakariko de noche +0,7 a +1,1 ms. Es
+el segundo tramo del rayo; buscar las carcasas (6 rayos por luz) no se nota. La primera versión, que buscaba la
+carcasa en cada píxel, costaba +5,5 a +9,5 ms en esa casa. Con las sombras de lámparas apagadas no cambia nada. El
+sombreador de las luces locales cambia de texto: se vuelve a compilar una vez (solo ese).
+
+La luz rebotada y los reflejos toman el color de la pantalla ya iluminada, así que siguen al arreglo sin más (leído).
+
+Variable de prueba: `SAVAGEWIND_RT_LL_OWN` (metros del tramo cercano; 0: como antes, todas las mallas).

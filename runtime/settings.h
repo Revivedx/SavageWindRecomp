@@ -104,6 +104,10 @@ enum { FORECAST_NORMAL, FORECAST_LESS, FORECAST_MORE, FORECAST_NEVER, FORECAST_A
 enum { FORECAST_REFRESH_PENDING = 1u << 16 };
 enum { RAIN_NORMAL, RAIN_LIGHTER, RAIN_HEAVIER, RAIN_INTENSITY_COUNT };
 
+// Video > Finer ambient occlusion (vulkan/exec.c scene_post): the size it is worked out at. Full size is 1, what the
+// settings file held when this was a switch.
+enum { FINER_AO_OFF = 0, FINER_AO_FULL = 1, FINER_AO_HALF = 2, FINER_AO_COUNT };
+
 // Video > Stars (maxwell/translate.c maxwell_stars): the game's own, then brighter and bigger
 enum { STARS_ORIGINAL, STARS_BRIGHT, STARS_BRIGHTER, STARS_BRIGHTEST, STARS_COUNT };
 
@@ -132,6 +136,8 @@ typedef struct {
     bool rt_opaque;      // reflections added on the materials the game gives none (metal gear, shiny surfaces): next start
     int rt_resolution;   // the reflections traced at 0 half the scene's size each way, 1 its full size: next start
     bool rt_indirect;    // ray-traced indirect light: the light nearby surfaces send back (next start)
+    bool rt_local;       // ray traced shadows for the light of lamps, torches and fires (next start)
+    bool rt_ao;          // ray-traced ambient occlusion, from the indirect light's rays (turning it on: next start)
     int stars;           // STARS_*: the night sky's stars, brighter and bigger (maxwell/translate.c maxwell_stars)
     int render_scale;    // 50%, 75%, 100% (RSCALE_100: the window's size), 125%, 150%, 200% (nvn/output_scale.c)
     int anisotropy;      // texture filtering: 0 the game's own, 1..4 = 2x, 4x, 8x, 16x (vulkan/textures.c)
@@ -298,7 +304,7 @@ typedef struct {
     int bloom;              // the glow around bright light, percent (off: 0; 100: the game's bloom; 0-200)
     bool depth_of_field;    // the distance blur over far pixels (off: its draw is skipped: vulkan/exec.c)
     bool ambient_occlusion; // quarter-res HBAO contact shadows (off: AO + blur cleared to 1.0: vulkan/exec.c)
-    bool finer_ao;          // screen-space horizon-based AO (GTAO) over scene depth (vulkan/exec.c, off by default)
+    int finer_ao;           // screen-space horizon-based AO (GTAO) over scene depth (FINER_AO_*, vulkan/exec.c, off by default)
     bool debanding;         // 3D-scene spatial debanding + subtle dither (vulkan/exec.c, off by default)
     int contact_shadows;    // sun contact shadows after the lighting, percent strength 0-100 (0: off; vulkan/contact.c)
     bool local_lights;      // the light of lamps, torches and fires on their surroundings (off: skipped: vulkan/exec.c)
@@ -322,6 +328,11 @@ typedef struct {
     char color_lut[128];     // color_lut_id(): "" none, "sw:<file>" shipped, "<file>" the player's luts/ folder
     int color_lut_strength;  // percent, 0..100
     bool color_lut_set;      // the ini names a LUT (or none): the player chose; the first setup offers COLOR_LUT_RECOMMENDED
+    // Video > Colour > Light colours (runtime/light_colour.h): a kind's four fields stay in this order. colour: 0 the
+    // game's own, 1.. a ready colour, the last Custom (hue 0..355, saturation 0..200 percent); strength 25..300 percent
+    int lamp_colour, lamp_hue, lamp_saturation, lamp_strength;      // lamps and lanterns
+    int fire_colour, fire_hue, fire_saturation, fire_strength;      // torches, campfires, cooking fires
+    int cycle_colour, cycle_hue, cycle_saturation, cycle_strength;  // the Master Cycle Zero's headlight
     unsigned game_options_first;  // the game's own options set before there is an option.sav (game_flags.c), 0: none
     char look_head[64], look_upper[64], look_lower[64];  // Gameplay > Armor look: the armor's actor, "" as worn
     int outline_enemies;         // Options > Accessibility > Outlines: 0 off, or their colour (nvn/vulkan/exec.c outline_pass)

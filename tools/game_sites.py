@@ -61,7 +61,18 @@ PAD_QUERY = ('a9be7bfd a9014ff4 910003fd 7100a43f 90000008/9f00001f 91000108/ffc
              '7200001f 1a941114')
 OPT_TWO_SITES = ('opt_two_redraw', 'opt_two_select', 'opt_two_state', 'opt_two_decide', 'opt_two_after', 'opt_two_row_state', 'opt_two_update_control', 'opt_two_initial_control', 'opt_two_left', 'opt_two_right', 'opt_two_text', 'opt_two_help', 'opt_two_pane_calc')
 
+# Both Print wrappers are identical to their byte-string counterparts. Anchor at the UTF-16 PrintImpl
+# signature (+0x58) and require both calls to reach its entry (patches.py).
+ARABIC_PRINT = 'f9001be5 aa0003f3 2d2903a9 94000000/fc000000 1e204008 2d6903a1 2d418e62 8b36c708'
+
 SITES = [
+    Site('arabic_reader', 'code', 'f9400009 78402528 f9000009 2a0803e0 d65f03c0', 0),
+    Site('arabic_print', 'code', ARABIC_PRINT, -70),
+    Site('arabic_lines', 'code', ARABIC_PRINT, -36),
+    Site('arabic_glyph', 'code', 'bd401a61 1e202820 bd001a60 94000451 52800028 bd001a6c b900c7f9', 3),
+    Site('arabic_begin', 'code', 'f940aa68 910023e0 f9001fe8 94000000/fc000000 f940b268 b4000008/ff00001f f940ba61', 3),
+    Site('arabic_end', 'code', '910023e0 94000000/fc000000 910023e0 97ffb9ab 910023e0 94000000/fc000000 39c47268', 3),
+    Site('arabic_layouter', 'code', 'f90007f7 f90002c8 f9403a68 f900b2c8 f9403e68 f900b6c8 b4000018/ff00001f', 3),
 
     # Inventory's armor popup: the two equip/remove builders share the three-row button layout.
     Site('equip_set_open', 'code', 'f95b2663 f9427108 d63f0100 aa1303e0 a9414ff4 a8c27bfd 17fffc86', 2),
@@ -468,6 +479,14 @@ SITES = [
     Site('placement_list_made', 'code', '5280bb9a 911ac260 aa1903e2 2a1a03e1 52800103 94000000/fc000000 911cc260 2a1a03e1', 0),
     Site('placement_mass_units', 'code', 'd281a908 910043e1 f903da7a f2c2ee08 aa1a03e0 a90223f8 529999a8 72a7c988', 0),
     Site('placement_mass_heap', 'code', '52a02808 f9413129 eb08001f 910043e1 aa1603e2 9a883000 90000008/9f00001f 91000108/ffc003ff', 0),
+    # ... an object going into one of those lists (x9: which; w11, w12: how many it has, its room), and one of the
+    # renderer's units taking the object it draws (x0: the renderer, w1: its buffer), whose fade-in is set there
+    Site('placement_list_add', 'code', '2940314b 6b0c017f 5400000a/ff00001f f940054c 710006ff 5400000b/ff00001f 7100057f '
+         'aa0b03ed', 0),
+    Site('placement_unit', 'code', 'b942501b 2a0503f8 aa0403f5 b9400088 aa0203f7 2a0103f6 aa0003f9 36180008/fff8001f', 0),
+    # ... and the search from the middle of each 200 m cell for the animals and enemies the game places by itself
+    Site('placement_cells', 'code', '94000000/fc000000 d10073a2 aa1803e0 aa1703e1 94000000/fc000000 b9400328 7100011f '
+         '5400000c/ff00001f', 0),
     # ... and how many entries that pool of placed objects is made with (the overworld's own count becomes 80600 in there)
     Site('placement_pool_size', 'code', 'aa1603e0 52800102 94000000/fc000000 2a1f03e1 aa1603e2 aa0003f7 94000000/fc000000 '
          'b85fc3a2 aa1703e0 aa1403e1 f9003677 94000000/fc000000', 7),
@@ -494,6 +513,9 @@ SITES = [
     # tree drawn over it (tools/patches.py _tree_start, #1369)
     Site('tree_start', 'code', '14000000/fc000000 9ba9297c 910103e2 aa1503e0 78402f81 94000000/fc000000 1e202008 '
          '54000005/ff00001f', 0),
+    # a near tree going back to its distant one: the 1 m the game leaves past the distance it came in at
+    # (tools/patches.py _tree_margin)
+    Site('tree_margin', 'code', '1e2c29a1 1e212140 5400000d/ff00001f 394002e8 910103e2 aa1503e0 52800023 121b7508', 0),
     # the terrain's distant trees (tools/patches.py _tree_ranges): the entry of their per-frame shader setup
     Site('tree_ranges', 'code', '90000008/9f00001f 91000108/ffc003ff f9400108 b4000008/ff00001f f9452908 '
          'b4000008/ff00001f 39406108 37280008/fff8001f 39402008 36000008/fff8001f d10143ff', 0),
@@ -908,8 +930,11 @@ SITES = [
 # Without them the mouse turns the camera through the right stick, as before (runtime/hle/input.c); without the
 # second group it turns it without the game's camera inversion options. Without the pause System page's sites it
 # has no Achievements button (Achievements are still in Options).
+ARABIC_SITES = ('arabic_reader', 'arabic_print', 'arabic_lines', 'arabic_glyph',
+                'arabic_begin', 'arabic_end', 'arabic_layouter')
 OPTIONAL_GROUPS = [
     ('sensor_plus_get', 'sensor_compendium_get'),
+    ARABIC_SITES,
     ('equip_set_open', 'equip_set_layout_equip', 'equip_set_layout_remove', 'equip_set_text_equip',
      'equip_set_text_remove', 'equip_set_choose', 'equip_set_answer', 'pouch_equip_armor', 'armor_series',
      'inventory_equip_preview', 'inventory_preview_owner'),
@@ -977,12 +1002,16 @@ OPTIONAL_GROUPS = [
     ('placement_pool_take',),  # (a full placement pool skips the placement: without it, a crash, #1362)
     ('placement_list_a', 'placement_list_b', 'placement_list_made', 'placement_mass_units', 'placement_mass_heap',
      'placement_pool_size'),
+    ('placement_list_add',),  # (the log's count of the objects left out)
+    ('placement_cells',),  # (without it a longer distance fills their list with objects from outside the cell)
+    ('placement_unit',),  # (without it new objects appear as fast as in the game)
     ('traverse_entry', 'byml_get_string', 'byml_sstr_vt'),  # (Potato's enemies at the game's distance: without them they come nearer too)
     ('grass_range', 'grass_fade_blades', 'grass_fade_quads'),
     ('grass_blade_slots', 'grass_blade_cap_a', 'grass_blade_cap_b', 'grass_blade_cap_c', 'grass_blade_cap_c_max',
      'grass_blade_lateral_near',
      'grass_blade_lateral_far'),
     ('tree_ranges',),
+    ('tree_margin',),  # (without it: trees at that distance swap models back and forth as the camera turns)
     ('tree_start',),  # (without it: distant trees drawn over near ones after loading, #1369)
     ('act_hold', 'act_trig', 'act_masks'),
     ('pouch_remove_arrows',),
@@ -1038,6 +1067,13 @@ OPTIONAL = {n for g in OPTIONAL_GROUPS for n in g}
 
 KNOWN = {
     '1.9.0': {
+        'arabic_reader': 0x700001a064,
+        'arabic_print': 0x700001ddf0,
+        'arabic_lines': 0x700001de78,
+        'arabic_glyph': 0x700001e3f0,
+        'arabic_begin': 0x7000031110,
+        'arabic_end': 0x70000311b0,
+        'arabic_layouter': 0x700002f29c,
         'cjk_font_size': 0x7000017d40,
         'cjk_font_bin': 0x7000017d78,
         'cjk_font_quad': 0x7000017f78,
@@ -1297,6 +1333,9 @@ KNOWN = {
         'placement_list_made': 0x700153dba0,
         'placement_mass_units': 0x700153dd58,
         'placement_mass_heap': 0x700153a2e4,
+        'placement_list_add': 0x7001545888,
+        'placement_unit': 0x700153ba14,
+        'placement_cells': 0x7000b16424,
         'placement_pool_size': 0x70010abf8c,
         'byml_get_string': 0x700128d8b4,
         'byml_sstr_vt': 0x7001bc32b8,
@@ -1312,6 +1351,7 @@ KNOWN = {
         'grass_blade_lateral_far': 0x70013a8f20,
         'tree_ranges': 0x70013c94ac,
         'tree_start': 0x700122d9f4,
+        'tree_margin': 0x700122dfa4,
         'game_heap_size': 0x700000071c,
         'game_root_heap_size': 0x7000c617c0,
         'game_fixed_heap_size': 0x700131aef8,
@@ -1690,6 +1730,9 @@ def resolve(main, known=None, log=None):
             found, hits = main.locate(s)
         except SiteError as e:
             problems.append(f'{s.name}: {e}')
+            continue
+        # Only the 1.9.0 writer layout is verified. Never fall back to an address without a signature.
+        if s.name in ARABIC_SITES and (not known or s.name not in known or found is None):
             continue
         # This experiment changes native object routing. A stale KNOWN address
         # must never turn it on after a failed signature check.

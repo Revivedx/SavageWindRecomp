@@ -22,7 +22,7 @@
     X(DISPATCH_LEAN, "dispatch_lean", "indirect calls of the game code: 8-byte cache entries, no stack frame, a miss found by hash (0: as before, or Beta 1's per-thread table with SAVAGEWIND_VK_CPU_OPTS bit 1024; above 1: the core hand-over check only every that many calls)") \
     X(YIELD_FAST, "yield_fast", "a yield with no thread of the same or a better priority waiting for the core keeps it: no release, no wake-ups") \
     X(CORE_WAKE_ONE, "core_wake_one", "a core let go wakes only the thread that gets it next (0: every thread waiting for it)") \
-    X(WINDOW_POLL, "window_poll", "the window loop takes its events every this many milliseconds (0: as before, SDL's wait, which polls every millisecond)") \
+    X(WINDOW_POLL, "window_poll", "the window loop takes its events every this many milliseconds (0, and on Windows: SDL's wait, which polls every millisecond while a controller is open)") \
     X(SUBMIT_BIG, "submit_big", "submissions: on 4 cores or fewer with the GPU overlap, a command list goes to the GPU in pieces of about 1200 draws, not 300 (SAVAGEWIND_VK_SUBMIT_DRAWS overrides)") \
     X(SET_IDENT, "set_ident", "descriptor sets: looked up by a hash of the buffer and image infos; the write structs are built only for a set not found") \
     X(VB_ONE_CALL, "vb_one_call", "vertex buffers: the streams a draw changes bound in one call (a run of streams), not one call each (Beta 1's batched binds, the same thing: their code, this switch)") \

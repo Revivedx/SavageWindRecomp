@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "light_colour.h"
 #include "gpu_select.h"
 
 #include <math.h>
@@ -89,7 +90,7 @@ Settings g_settings = {
     .vsync = VSYNC_DEFAULT,
     .gpu = -1,
     .wide_view = true,
-    .rt_shadows = true, .rt_reflections = true, .rt_offscreen = true, .rt_samples = 2, .rt_distance = 2, .rt_opaque = true, .rt_indirect = true,  // (Video > Ray tracing itself: off)
+    .rt_shadows = true, .rt_reflections = true, .rt_offscreen = true, .rt_samples = 0, .rt_distance = 2, .rt_opaque = true, .rt_indirect = true, .rt_local = true,  // (Video > Ray tracing itself: off)
     .stars = STARS_BRIGHTEST,  // (Video > Stars: the player test picked x8; the game's own barely show on PC)
     .hud_edges = false,
     .cutscenes_16_9 = false,
@@ -137,9 +138,11 @@ Settings g_settings = {
     .depth_of_field = true,
     .map_zoom_blur = true,
     .ambient_occlusion = true,
-    .finer_ao = false,
+    .finer_ao = FINER_AO_OFF,
     .debanding = false,
     .local_lights = true,
+    .lamp_hue = 30, .lamp_saturation = 100, .lamp_strength = 100, .fire_hue = 30, .fire_saturation = 100, .fire_strength = 100,
+    .cycle_hue = 30, .cycle_saturation = 100, .cycle_strength = 100,
     .light_shafts = true,
     .grass = true,
     .grass_quads = true,
@@ -178,10 +181,15 @@ const char *const g_ach_popup_keys[ACH_POPUP_COUNT] = {"classic", "steam", "play
 // as it was (Fixed high LOD on, everything else the preset's) have it turned off; one set by hand elsewhere stays.
 // The option itself was removed on 2026-12-02 (#1395): every file now plays without it.
 // settings_version 7 (2026-12-11): bloom is now adjustable 0-200% (was on/off). Old files with bloom=1 become 100%.
+// settings_version 9 (2026-12-21, 0.7.3; 8 is another change's): ray tracing traces one ray a pixel by default (the
+// filter over the frames leaves it looking as four do) and has a row for lamp and torch shadows, on by default. The
+// menu wrote every key, so an older file has rt_samples whether or not its player chose it, and has no rt_local:
+// one on Console RT as it was keeps lamp shadows off (the profile's), one on High RT as it was (2 rays) goes to
+// 1 ray with the profile, and elsewhere the old default of 4 rays becomes 1. Other values stay, Savage RT's 8 too.
+#define SETTINGS_VERSION 9
 // settings_version 8 (2026-12-21): sparse_heap = off was written by itself on Intel GPUs without strict nonresident access
 // (#1554), and by hand for crashes while the game's memory was shared piece by piece (#619, #596). Neither is left: older
 // files go back to auto, which shares the whole heap where there is memory for it, as off does.
-#define SETTINGS_VERSION 8
 
 static const char *const k_drawdist[DRAWDIST_COUNT] = {"original", "medium", "high", "potato"};  // (DRAWDIST_*)
 
@@ -439,6 +447,7 @@ void settings_reload(void) {
     settings_load();
 }
 
+static void settings_step_9(bool local_key);
 // Gameplay > Armor look: an armor's actor name ("Armor_005_Head"), or worn
 static void look_set(char out[64], const char *val) {
     snprintf(out, 64, "%s", !strncmp(val, "Armor_", 6) && strlen(val) < 64 && !strpbrk(val, "/\\.") ? val : "");
@@ -458,6 +467,7 @@ void settings_load(void) {
     }
     char line[256];
     bool tip_key = false;
+    bool rt_local_key = false;
     int version = 1;
     char old_res[16] = "";
     while (fgets(line, sizeof line, f)) {
@@ -551,6 +561,8 @@ void settings_load(void) {
         else if (!strcmp(key, "rt_opaque")) g_settings.rt_opaque = atoi(val) != 0;
         else if (!strcmp(key, "rt_resolution")) g_settings.rt_resolution = atoi(val) == 1;
         else if (!strcmp(key, "rt_indirect")) g_settings.rt_indirect = atoi(val) != 0;
+        else if (!strcmp(key, "rt_local")) g_settings.rt_local = atoi(val) != 0, rt_local_key = true;
+        else if (!strcmp(key, "rt_ao")) g_settings.rt_ao = atoi(val) != 0;
         else if (!strcmp(key, "stars")) {
             static const char *const names[STARS_COUNT] = {"original", "bright", "brighter", "brightest"};
             for (int i = 0; i < STARS_COUNT; i++)
@@ -976,7 +988,7 @@ void settings_load(void) {
         else if (!strcmp(key, "depth_of_field")) g_settings.depth_of_field = atoi(val) != 0;
         else if (!strcmp(key, "map_zoom_blur")) g_settings.map_zoom_blur = atoi(val) != 0;
         else if (!strcmp(key, "ambient_occlusion")) g_settings.ambient_occlusion = atoi(val) != 0;
-        else if (!strcmp(key, "finer_ao")) g_settings.finer_ao = atoi(val) != 0;
+        else if (!strcmp(key, "finer_ao")) g_settings.finer_ao = atoi(val) < 0 || atoi(val) >= FINER_AO_COUNT ? FINER_AO_FULL : atoi(val);
         else if (!strcmp(key, "debanding")) g_settings.debanding = atoi(val) != 0;
         else if (!strcmp(key, "contact_shadows")) {  // (percent; the menu offers 0, 50 and 100)
             int v = atoi(val);
@@ -1004,6 +1016,18 @@ void settings_load(void) {
         else if (!strcmp(key, "colour_saturation")) g_settings.color_saturation = atoi(val);
         else if (!strcmp(key, "colour_temperature")) g_settings.color_temperature = atoi(val);
         else if (!strcmp(key, "colour_tint")) g_settings.color_tint = atoi(val);
+        else if (!strcmp(key, "lamp_colour")) g_settings.lamp_colour = atoi(val);
+        else if (!strcmp(key, "lamp_hue")) g_settings.lamp_hue = atoi(val);
+        else if (!strcmp(key, "lamp_saturation")) g_settings.lamp_saturation = atoi(val);
+        else if (!strcmp(key, "lamp_strength")) g_settings.lamp_strength = atoi(val);
+        else if (!strcmp(key, "fire_colour")) g_settings.fire_colour = atoi(val);
+        else if (!strcmp(key, "fire_hue")) g_settings.fire_hue = atoi(val);
+        else if (!strcmp(key, "fire_saturation")) g_settings.fire_saturation = atoi(val);
+        else if (!strcmp(key, "fire_strength")) g_settings.fire_strength = atoi(val);
+        else if (!strcmp(key, "cycle_colour")) g_settings.cycle_colour = atoi(val);
+        else if (!strcmp(key, "cycle_hue")) g_settings.cycle_hue = atoi(val);
+        else if (!strcmp(key, "cycle_saturation")) g_settings.cycle_saturation = atoi(val);
+        else if (!strcmp(key, "cycle_strength")) g_settings.cycle_strength = atoi(val);
         else if (!strcmp(key, "colour_lut")) {  // (none: no LUT)
             snprintf(g_settings.color_lut, sizeof g_settings.color_lut, "%s", strcmp(val, "none") ? val : "");
             g_settings.color_lut_set = true;
@@ -1021,7 +1045,7 @@ void settings_load(void) {
         else if (!strcmp(key, "text_language")) {  // (a region language: USen, EUes, ...; auto)
             g_settings.text_language = 0;
             for (int i = 1; i < g_ntext_languages; i++)
-                if (!strcmp(val, g_text_languages[i].folder)) g_settings.text_language = i;
+                if (!strcmp(val, language_text_key(i))) g_settings.text_language = i;
         }
         else if (!strcmp(key, "voice_language")) {  // (a Voice/ folder; text)
             g_settings.voice_language = 0;
@@ -1061,6 +1085,7 @@ void settings_load(void) {
         g_settings.achievements = false;  // (off for everyone once: who wants them turns them on again)
         LOG("[settings] %s: version %d achievements 1 -> 0 (off by default now)\n", SETTINGS_FILE, version);
     }
+    if (version < 9) settings_step_9(rt_local_key);
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
@@ -1105,6 +1130,11 @@ void settings_load(void) {
     g_settings.color_temperature = CLAMP(g_settings.color_temperature, -100, 100);
     g_settings.color_tint = CLAMP(g_settings.color_tint, -100, 100);
     g_settings.color_lut_strength = CLAMP(g_settings.color_lut_strength, 0, 100);
+    for (int k = 0; k < LIGHT_KIND_COUNT; k++) {
+        int *lc = light_colour_fields(k);
+        lc[0] = CLAMP(lc[0], 0, g_light_colour_count - 1), lc[1] = CLAMP(lc[1], 0, 355);
+        lc[2] = CLAMP(lc[2], 0, 200), lc[3] = CLAMP(lc[3], 25, 300);
+    }
     g_settings.colour_vision_strength = CLAMP(g_settings.colour_vision_strength, 10, 100);
     g_settings.stick_cam_x = CLAMP(g_settings.stick_cam_x, STICK_CAM_MIN, STICK_CAM_MAX);
     g_settings.screen_filter_strength = CLAMP(g_settings.screen_filter_strength, 0, 100);
@@ -1191,8 +1221,8 @@ bool settings_save_to(const char *path) {
     fprintf(f, "rt = %d\nrt_shadows = %d\nrt_reflections = %d\nrt_offscreen = %d\nrt_samples = %d\nrt_distance = %d\n", g_settings.rt ? 1 : 0,
             g_settings.rt_shadows ? 1 : 0, g_settings.rt_reflections ? 1 : 0, g_settings.rt_offscreen ? 1 : 0, g_settings.rt_samples,
             g_settings.rt_distance);
-    fprintf(f, "rt_opaque = %d\nrt_resolution = %d\nrt_indirect = %d\n", g_settings.rt_opaque ? 1 : 0, g_settings.rt_resolution == 1 ? 1 : 0,
-            g_settings.rt_indirect ? 1 : 0);
+    fprintf(f, "rt_opaque = %d\nrt_resolution = %d\nrt_indirect = %d\nrt_local = %d\nrt_ao = %d\n", g_settings.rt_opaque ? 1 : 0, g_settings.rt_resolution == 1 ? 1 : 0,
+            g_settings.rt_indirect ? 1 : 0, g_settings.rt_local ? 1 : 0, g_settings.rt_ao ? 1 : 0);
     {
         static const char *const names[STARS_COUNT] = {"original", "bright", "brighter", "brightest"};
         fprintf(f, "stars = %s\n", names[g_settings.stars >= 0 && g_settings.stars < STARS_COUNT ? g_settings.stars : 0]);
@@ -1444,7 +1474,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "depth_of_field = %d\n", g_settings.depth_of_field ? 1 : 0);
     fprintf(f, "map_zoom_blur = %d\n", g_settings.map_zoom_blur ? 1 : 0);
     fprintf(f, "ambient_occlusion = %d\n", g_settings.ambient_occlusion ? 1 : 0);
-    fprintf(f, "finer_ao = %d\n", g_settings.finer_ao ? 1 : 0);
+    fprintf(f, "finer_ao = %d\n", g_settings.finer_ao);
     fprintf(f, "debanding = %d\n", g_settings.debanding ? 1 : 0);
     fprintf(f, "contact_shadows = %d\n", g_settings.contact_shadows);
     fprintf(f, "local_lights = %d\nlight_shafts = %d\n", g_settings.local_lights ? 1 : 0, g_settings.light_shafts ? 1 : 0);
@@ -1460,10 +1490,18 @@ bool settings_save_to(const char *path) {
     fprintf(f, "colour_saturation = %d\n", g_settings.color_saturation);
     fprintf(f, "colour_temperature = %d\n", g_settings.color_temperature);
     fprintf(f, "colour_tint = %d\n", g_settings.color_tint);
+    {
+        static const char *const kinds[LIGHT_KIND_COUNT] = {"lamp", "fire", "cycle"};
+        for (int k = 0; k < LIGHT_KIND_COUNT; k++) {
+            const int *lc = light_colour_fields(k);
+            fprintf(f, "%s_colour = %d\n%s_hue = %d\n%s_saturation = %d\n%s_strength = %d\n", kinds[k], lc[0], kinds[k], lc[1],
+                    kinds[k], lc[2], kinds[k], lc[3]);
+        }
+    }
     fprintf(f, "colour_lut = %s\n", g_settings.color_lut[0] ? g_settings.color_lut : "none");
     fprintf(f, "colour_lut_strength = %d\n", g_settings.color_lut_strength);
     int tl = g_settings.text_language, vl = g_settings.voice_language;
-    fprintf(f, "text_language = %s\n", tl > 0 && tl < g_ntext_languages ? g_text_languages[tl].folder : "auto");
+    fprintf(f, "text_language = %s\n", tl > 0 && tl < g_ntext_languages ? language_text_key(tl) : "auto");
     fprintf(f, "voice_language = %s\n", vl > 0 && vl < g_nvoice_languages ? g_voice_languages[vl].folder : "text");
     fprintf(f, "save_backups = %d\n", g_settings.save_backups);
     fprintf(f, "retain_manual_saves = %d\n", g_settings.retain_manual_saves);
@@ -1488,7 +1526,7 @@ bool settings_save_to(const char *path) {
 // tracing on. Original is also the defaults above. The effects (Video > Advanced: bloom, depth of field, ambient
 // occlusion, grass, lens flare, light shafts, lamp and torch light, tone mapper) are off in Potato, on in the rest.
 // Ray tracing: Console RT the cheapest (shadows and water reflections, 1 ray, half size, near), High RT about half
-// (with indirect light, 2 rays, medium distance), Savage RT all of it (8 rays, full size, far).
+// (with indirect light and lamp shadows, 1 ray, medium distance), Savage RT all of it (8 rays, full size, far).
 typedef struct {
     int draw_distance, shadow_res;
     int bloom;
@@ -1501,6 +1539,7 @@ typedef struct {
     bool ambient_occlusion, light_shafts, local_lights, tone_mapper, fixed_lod;
     bool rt, rt_shadows, rt_reflections, rt_opaque, rt_indirect, rt_offscreen;
     int rt_samples, rt_resolution, rt_distance;
+    bool rt_local;
 } GPreset;
 #define GP_ORIGINAL DRAWDIST_ORIGINAL, SHADOW_CONSOLE, 100, true, true, true, 1 /* 2x */, AA_OFF, true, UPSCALE_DEFAULT, \
                     UPQ_QUALITY, true, RSCALE_100, true, true, true, true, false
@@ -1515,10 +1554,11 @@ static const GPreset k_gpreset[GPRESET_COUNT] = {
     {GP_HIGH, false},
     {GP_SAVAGE, false},
     // (ray tracing: shadows, reflections, opaque, indirect, off-screen; samples 0..3 = 1..8 rays, half/full size,
-    //  near/medium/far)
-    {GP_ORIGINAL, true, true, true, false, false, false, 0, 0, 0},
-    {GP_HIGH, true, true, true, false, true, false, 1, 0, 1},
-    {GP_SAVAGE, true, true, true, true, true, true, 3, 1, 2},
+    //  near/medium/far; lamp and torch shadows. One ray a pixel but in Savage: the filter over the frames
+    //  leaves it looking as four do, still and moving, for 6 ms less in a village at 1440p on an RTX 3060)
+    {GP_ORIGINAL, true, true, true, false, false, false, 0, 0, 0, false},
+    {GP_HIGH, true, true, true, false, true, false, 0, 0, 1, true},
+    {GP_SAVAGE, true, true, true, true, true, true, 3, 1, 2, true},
     {DRAWDIST_ORIGINAL, SHADOW_CONSOLE, 100, true, true, true, 1 /* 2x */, AA_OFF, true, UPSCALE_SPATIAL, UPQ_ULTRA, true,
      RSCALE_100, true, true, true, true, false, false},
 };
@@ -1559,8 +1599,7 @@ int graphics_preset_row(int preset, int kind) {
     return -1;
 }
 
-static bool preset_matches(const GPreset *k) {
-    const bool rt = g_settings.rt && rtr_supported();
+static bool preset_matches_rt(const GPreset *k, bool rt) {
     if (g_settings.draw_distance != k->draw_distance || g_settings.shadow_res != k->shadow_res ||
         g_settings.bloom != k->bloom || g_settings.depth_of_field != k->depth_of_field || g_settings.grass != k->grass ||
         g_settings.lens_flare != k->lens_flare || g_settings.anisotropy != k->anisotropy ||
@@ -1574,7 +1613,37 @@ static bool preset_matches(const GPreset *k) {
     return !k->rt || (g_settings.rt_shadows == k->rt_shadows && g_settings.rt_reflections == k->rt_reflections &&
                       g_settings.rt_opaque == k->rt_opaque && g_settings.rt_indirect == k->rt_indirect &&
                       g_settings.rt_offscreen == k->rt_offscreen && g_settings.rt_samples == k->rt_samples &&
-                      g_settings.rt_resolution == k->rt_resolution && g_settings.rt_distance == k->rt_distance);
+                      g_settings.rt_resolution == k->rt_resolution && g_settings.rt_distance == k->rt_distance &&
+                      g_settings.rt_local == k->rt_local);
+}
+
+static bool preset_matches(const GPreset *k) { return preset_matches_rt(k, g_settings.rt && rtr_supported()); }
+
+// settings_load, a file older than settings_version 9 (see SETTINGS_VERSION). Whether the file is on a ray-traced
+// profile as 0.7.2 had it: the profile of today but for its rays then, and without the lamp shadows' row. Whatever
+// the card: the file says what its player chose.
+static bool was_rt_preset(int id, int samples_then) {
+    const GPreset *k = &k_gpreset[id];
+    if (!g_settings.rt || g_settings.rt_samples != samples_then) return false;
+    const int samples = g_settings.rt_samples;
+    const bool local = g_settings.rt_local;
+    g_settings.rt_samples = k->rt_samples, g_settings.rt_local = k->rt_local;
+    const bool m = preset_matches_rt(k, true);
+    g_settings.rt_samples = samples, g_settings.rt_local = local;
+    return m;
+}
+
+static void settings_step_9(bool local_key) {
+    if (was_rt_preset(GPRESET_CONSOLE_RT, 0)) {
+        if (!local_key) g_settings.rt_local = false;
+        LOG("[settings] %s: Console RT from an older version: lamp and torch shadows stay off\n", SETTINGS_FILE);
+    } else if (was_rt_preset(GPRESET_HIGH_RT, 1)) {
+        g_settings.rt_samples = 0;
+        LOG("[settings] %s: High RT from an older version: rt_samples 1 -> 0 (the profile's now)\n", SETTINGS_FILE);
+    } else if (g_settings.rt_samples == 2) {
+        g_settings.rt_samples = 0;
+        LOG("[settings] %s: from an older version: rt_samples 2 -> 0 (the new default)\n", SETTINGS_FILE);
+    }
 }
 
 
@@ -1612,6 +1681,7 @@ void graphics_preset_apply(int preset) {
         g_settings.rt_opaque = k->rt_opaque, g_settings.rt_indirect = k->rt_indirect;
         g_settings.rt_offscreen = k->rt_offscreen, g_settings.rt_samples = k->rt_samples;
         g_settings.rt_resolution = k->rt_resolution, g_settings.rt_distance = k->rt_distance;
+        g_settings.rt_local = k->rt_local;
     }
     if (preset == GPRESET_HANDHELD) g_settings.sharpening = 7, g_settings.tex_lod_bias = TEX_LOD_SHARP;  // (the upscaled image's softness)
     if (preset == GPRESET_POTATO) g_settings.sharpening = 8;  // (AMD CAS 80%: FSR 1 from half the lines and Dynamic is soft)
