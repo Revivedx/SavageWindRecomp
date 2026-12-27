@@ -390,8 +390,8 @@ bool menu_handle_event(const SDL_Event *e) {
     // typing (a text field, the on-screen keyboard, the name entry): keys are text, not menu shortcuts
     bool typing = g_kbd.load() == 1 || console_is_open() || (g_open.load() && g_text_busy.load());
     if (!g_open.load() && !console_is_open() && bench_active() &&
-        ((e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && e->key.scancode == SDL_SCANCODE_ESCAPE) ||
-         (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e->gbutton.button == g_bind_pad[BIND_B]))) {
+        ((settings_kbm_allowed() && e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && e->key.scancode == SDL_SCANCODE_ESCAPE) ||
+         (settings_pad_allowed() && e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e->gbutton.button == g_bind_pad[BIND_B]))) {
         bench_cancel();
         return true;
     }
@@ -496,7 +496,7 @@ bool menu_handle_event(const SDL_Event *e) {
         // (a release always counts: a controller can go behind Steam Input with a button held)
         bool both = half && (!down || !sensors_only) && menu_chord_button(&chord, e->gbutton.which, half, down);
         if (sensors_only) return true;
-        if (down && !typing && overlay_enabled() &&
+        if ((settings_pad_allowed() || g_open.load()) && down && !typing && overlay_enabled() &&
             (both ||
              (g_settings.guide_menu_button && e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE))) {
             set_open(!g_open.load());
@@ -2825,6 +2825,13 @@ static void tab_about(void) {
                "bind the shield to another key under Key bindings.");
     ImGui::Spacing();
     header("Controls");
+    {
+        static const char *const input_sources[INPUT_SOURCE_COUNT] = {"Automatic", "Keyboard/Mouse", "Controller"};
+        opt_choice("Input source", &g_settings.input_source, input_sources, INPUT_SOURCE_COUNT, INPUT_SOURCE_AUTO,
+                   "Which input devices control the game. Automatic: both keyboard/mouse and controller. "
+                   "Keyboard/Mouse: ignores controllers. Controller: ignores keyboard and mouse in play and menus and "
+                   "frees the pointer; F1 and fullscreen shortcuts still work.");
+    }
     opt_toggle("Controller rumble", &g_settings.rumble, true, "Vibrate the controller during play.");
     if (g_settings.rumble) {
         float r = (float)g_settings.rumble_strength;

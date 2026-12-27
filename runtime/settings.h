@@ -180,6 +180,7 @@ typedef struct {
     bool guide_menu_button; // controller's Guide / Home button opens the Savage Wind menu (ui/menu.mm)
     bool controller_unfocused; // Controls: the controller keeps working with the window in the background (hle/input.c)
     bool disable_keyboard;     // Controls: ignore keyboard gameplay inputs for controller-only play (hle/input.c)
+    int input_source;          // INPUT_SOURCE_*: which input devices reach the game (hle/input.c)
     int gpu;             // Vulkan adapter index from the startup log; -1: automatic (restart required)
     bool quick_replace_chests;  // native full-inventory replacement when opening chests (1.9.0)
     bool equip_armor_sets;     // offer Equip Set in the armor inventory
@@ -508,6 +509,10 @@ enum { MOTION_INVERT_UD = 1, MOTION_INVERT_LR = 2 };
 // only a DSU server; Off no sensors (the sticks, keys and mouse still tilt a shrine apparatus)
 enum { MOTION_SOURCE_AUTO, MOTION_SOURCE_CONTROLLER, MOTION_SOURCE_DSU, MOTION_SOURCE_OFF, MOTION_SOURCE_COUNT };
 extern const char *const g_motion_source_keys[MOTION_SOURCE_COUNT];  // (the ini's names: auto, controller, dsu, off)
+// Controls > Input source (runtime/hle/input.c): Automatic accepts both, Keyboard/Mouse ignores controllers,
+// Controller ignores keyboard & mouse in play/game menus and releases mouse capture (F1 overlay always accepts both).
+enum { INPUT_SOURCE_AUTO, INPUT_SOURCE_KBM, INPUT_SOURCE_CONTROLLER, INPUT_SOURCE_COUNT };
+extern const char *const g_input_source_keys[INPUT_SOURCE_COUNT];  // (the ini's names: auto, kbm, controller)
 enum { ICONS_AUTO, ICONS_KEYBOARD, ICONS_XBOX, ICONS_PLAYSTATION, ICONS_NINTENDO, ICONS_STEAMDECK, ICONS_COUNT };
 enum {
     BUTTON_LAYOUT_AUTO,
@@ -526,6 +531,8 @@ extern const char *const g_ach_popup_keys[ACH_POPUP_COUNT];
 
 extern Settings g_settings;
 
+static inline bool settings_kbm_allowed(void) { return g_settings.input_source != INPUT_SOURCE_CONTROLLER; }
+static inline bool settings_pad_allowed(void) { return g_settings.input_source != INPUT_SOURCE_KBM; }
 static inline bool settings_quick_replace(void) {
     return g_settings.quick_replace_chests || g_settings.quick_replace_ground;
 }

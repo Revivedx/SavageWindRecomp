@@ -603,6 +603,66 @@ int main(void) {
         host_test = prev_host_test; win_focused = prev_focus;
         puts("PASS: a click bound to a quick menu prompt on screen is its button, and any other is dropped");
     }
+
+    // Controls > Input source: Controller blocks keyboard, mouse camera/capture, mouse clicks, Esc, pc_bow & locks prompts
+    {
+        bool prev_host_test = host_test, prev_focus = win_focused;
+        bool prev_cam = g_settings.mouse_camera, prev_bow = g_settings.pc_bow;
+        bool prev_ui = pointer_ui, prev_cap = captured, prev_freed = freed;
+        int prev_src = g_settings.input_source;
+        host_test = false; win_focused = true;
+        pointer_ui = captured = freed = false;
+        g_settings.mouse_camera = true; g_settings.pc_bow = true;
+        g_settings.input_source = INPUT_SOURCE_AUTO;
+        assert(mouse_capture_wanted(true));
+        input_mouse_update((SDL_Window *)1);
+        assert(relative && mouse_held);
+        g_settings.input_source = INPUT_SOURCE_CONTROLLER;
+        assert(!mouse_capture_wanted(true));
+        input_mouse_update((SDL_Window *)1);
+        assert(!relative && !mouse_held);
+        assert(input_last_device() == DEVICE_PAD);
+        memset(keys_down, 0, sizeof keys_down);
+        memset(mouse_down, 0, sizeof mouse_down);
+        // Gameplay key press ignored
+        SDL_Event ev = {0};
+        ev.type = SDL_EVENT_KEY_DOWN; ev.key.scancode = SDL_SCANCODE_W;
+        input_handle_event(&ev);
+        assert(key_ly == 0 && key_buttons == 0);
+        // Mouse motion & mouse buttons & pc_bow & Esc all ignored
+        ev.type = SDL_EVENT_MOUSE_MOTION; ev.motion.xrel = 40; ev.motion.yrel = -20;
+        input_handle_event(&ev);
+        int32_t mx = 1, my = 1;
+        mouse_stick(&mx, &my);
+        assert(mx == 0 && my == 0 && cam_dx_milli == 0 && cam_dy_milli == 0);
+        ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN; ev.button.button = SDL_BUTTON_RIGHT;
+        input_handle_event(&ev);
+        assert(!pc_bow_wanted && pc_bow_sample() == 0);
+        ev.button.button = SDL_BUTTON_LEFT;
+        input_handle_event(&ev);
+        assert(!mouse_down[SDL_BUTTON_LEFT] && key_buttons == 0);
+        input_pc_escape(true);
+        assert(escape_buttons == 0);
+        // Switching to Keyboard/Mouse locks automatic icons to keyboard and restores mouse capture
+        g_settings.input_source = INPUT_SOURCE_KBM;
+        assert(mouse_capture_wanted(true));
+        input_mouse_update((SDL_Window *)1);
+        assert(relative && mouse_held);
+        assert(input_last_device() == DEVICE_KEYBOARD);
+        ev.type = SDL_EVENT_KEY_UP; ev.key.scancode = SDL_SCANCODE_W;
+        input_handle_event(&ev);
+        ev.type = SDL_EVENT_KEY_DOWN; ev.key.scancode = SDL_SCANCODE_SPACE;
+        input_handle_event(&ev);
+        assert(input_buttons_now() & (1ull << BTN_X));
+        ev.type = SDL_EVENT_KEY_UP; ev.key.scancode = SDL_SCANCODE_SPACE;
+        input_handle_event(&ev);
+        g_settings.input_source = prev_src;
+        g_settings.mouse_camera = prev_cam; g_settings.pc_bow = prev_bow;
+        pointer_ui = prev_ui; captured = prev_cap; freed = prev_freed;
+        host_test = prev_host_test; win_focused = prev_focus;
+        input_mouse_update((SDL_Window *)1);
+        puts("PASS: input_source isolates Controller and Keyboard/Mouse modes cleanly");
+    }
 }
 
 uint64_t quick_replace_buttons(uint64_t b) { return b; }

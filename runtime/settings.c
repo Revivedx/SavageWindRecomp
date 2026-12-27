@@ -45,6 +45,7 @@ Settings g_settings = {
     .guide_menu_button = true,
     .controller_unfocused = false,
     .disable_keyboard = false,
+    .input_source = INPUT_SOURCE_AUTO,
     .stamina_drain = 100,
     .game_speed = 100,
     .damage_taken = 100,
@@ -199,6 +200,7 @@ const char *const g_weather_keys[WEATHER_COUNT] = {"game", "no_rain", "no_storms
 const char *const g_colour_vision_keys[COLOUR_VISION_COUNT] = {"off", "protanopia", "deuteranopia", "tritanopia"};
 static const char *const k_icons[ICONS_COUNT] = {"auto", "keyboard", "xbox", "playstation", "nintendo", "steamdeck"};
 const char *const g_motion_source_keys[MOTION_SOURCE_COUNT] = {"auto", "controller", "dsu", "off"};
+const char *const g_input_source_keys[INPUT_SOURCE_COUNT] = {"auto", "kbm", "controller"};
 
 static const char *const k_button_layout[BUTTON_LAYOUT_COUNT] = {"auto", "nintendo", "swap_ab", "xbox", "swap_xy", "gamecube"};
 static const char *const k_rstick_rot[RSTICK_ROT_COUNT] = {"off", "90", "180", "270"};
@@ -595,6 +597,10 @@ void settings_load(void) {
         else if (!strcmp(key, "guide_menu_button")) g_settings.guide_menu_button = atoi(val) != 0;
         else if (!strcmp(key, "controller_unfocused")) g_settings.controller_unfocused = atoi(val) != 0;
         else if (!strcmp(key, "disable_keyboard")) g_settings.disable_keyboard = atoi(val) != 0;
+        else if (!strcmp(key, "input_source")) {
+            for (int i = 0; i < INPUT_SOURCE_COUNT; i++)
+                if (!strcmp(val, g_input_source_keys[i])) g_settings.input_source = i;
+        }
         else if (!strcmp(key, "quick_replace")) {
             bool on = atoi(val) != 0;
             g_settings.quick_replace_chests = on;
@@ -1119,6 +1125,7 @@ void settings_load(void) {
     if (!(g_settings.motion_sens_y >= 0.5f && g_settings.motion_sens_y <= 2.0f)) g_settings.motion_sens_y = 1.0f;
     if (!(g_settings.shrine_stick_sens >= 0.1f && g_settings.shrine_stick_sens <= 10.0f)) g_settings.shrine_stick_sens = 1.0f;
     if (g_settings.motion_source < 0 || g_settings.motion_source >= MOTION_SOURCE_COUNT) g_settings.motion_source = MOTION_SOURCE_AUTO;
+    if (g_settings.input_source < 0 || g_settings.input_source >= INPUT_SOURCE_COUNT) g_settings.input_source = INPUT_SOURCE_AUTO;
     if (g_settings.fov < 50 || g_settings.fov > 200) g_settings.fov = 100;
     if (g_settings.hud_size != 0 && (g_settings.hud_size < 50 || g_settings.hud_size > 150)) g_settings.hud_size = 100;
     if (g_settings.text_size < 85 || g_settings.text_size > 150) g_settings.text_size = 100;
@@ -1246,6 +1253,10 @@ bool settings_save_to(const char *path) {
     fprintf(f, "guide_menu_button = %d\n", g_settings.guide_menu_button);
     fprintf(f, "controller_unfocused = %d\n", g_settings.controller_unfocused);
     fprintf(f, "disable_keyboard = %d\n", g_settings.disable_keyboard);
+    {
+        int isrc = g_settings.input_source;
+        fprintf(f, "input_source = %s\n", g_input_source_keys[isrc >= 0 && isrc < INPUT_SOURCE_COUNT ? isrc : INPUT_SOURCE_AUTO]);
+    }
     fprintf(f, "quick_replace_chests = %d\n", g_settings.quick_replace_chests);
     fprintf(f, "quick_replace_ground = %d\n", g_settings.quick_replace_ground);
     fprintf(f, "equip_armor_sets = %d\n", g_settings.equip_armor_sets);

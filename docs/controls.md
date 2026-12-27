@@ -9,6 +9,12 @@ Controller buttons, sticks and motion only control the game while its window has
 inputs; returning reads the controller's current state. Controls > Allow Controller in background changes this so the
 controller keeps working when you switch away; keyboard and mouse still need the window's focus.
 
+Controls > Input source (Automatic by default) chooses which input devices control the game: Automatic accepts both
+keyboard/mouse and controllers; Keyboard/Mouse ignores controllers (buttons, sticks, motion sensors and rumble) and
+locks automatic button prompts to keyboard icons; Controller ignores keyboard and mouse inputs in play and game menus,
+releases window mouse capture so the pointer stays free across monitors, and locks automatic prompts to the controller
+while keeping F1, Alt+Enter/F11 fullscreen and the F1 overlay menu usable.
+
 Controls > Adaptive triggers (off by default): on a DualSense, the trigger that draws the bow gets heavier like a
 string while the bow is drawn. It needs Steam Input off for the game: with it on, the game sees an Xbox controller.
 

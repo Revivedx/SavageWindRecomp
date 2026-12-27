@@ -1745,6 +1745,15 @@ void build_items(void) {
                        "Steam Input if it opens the Steam menu at the same time; F1, Esc and Back + Start still open this menu.",
                        [](const Item &) { return (int)g_settings.guide_menu_button; },
                        [](const Item &, int x) { g_settings.guide_menu_button = x; }, 1));
+    static const char *const k_input_source[INPUT_SOURCE_COUNT] = {"Automatic", "Keyboard/Mouse", "Controller"};
+    v.push_back(choice(P_CONTROLS, "Input source",
+                       "Which input devices control the game. Automatic: both keyboard/mouse and controller. "
+                       "Keyboard/Mouse: ignores controllers. Controller: ignores keyboard and mouse in play and menus and "
+                       "frees the pointer; F1 and fullscreen shortcuts still work.",
+                       [](const Item &) { return (int)INPUT_SOURCE_COUNT; },
+                       [](const Item &, int x) { return tr(k_input_source[x]); },
+                       [](const Item &) { return g_settings.input_source; },
+                       [](const Item &, int x) { g_settings.input_source = x; }, INPUT_SOURCE_AUTO));
     v.push_back(toggle(P_CONTROLS, "Allow Controller in background",
                        "Allow Controller use when the game is in the background",
                        [](const Item &) { return (int)g_settings.controller_unfocused; },

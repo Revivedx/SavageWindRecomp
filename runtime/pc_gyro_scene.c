@@ -45,7 +45,7 @@ void pc_gyro_scene_tick(void) {
     bool recent = last_actor_ns && now >= last_actor_ns && now - last_actor_ns < 150000000ull;
     bool on = enabled() && g_site.main_end > 0x7001e14d20ull && ptr(LD64(0x7001e14d18ull)) &&
               (recent || (interaction && paused));
-    bool show = on && !paused, drag = show && g_settings.gyro_scene;
+    bool show = on && !paused, drag = show && g_settings.gyro_scene && settings_kbm_allowed();
     if (interaction && !on) motion_virtual_end();
     if (on != interaction || active != drag) {
         pthread_mutex_lock(&lock);
