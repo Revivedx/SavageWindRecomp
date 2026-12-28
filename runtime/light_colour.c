@@ -102,17 +102,30 @@ bool light_colour_matrix(int kind, float m[9]) {
     return true;
 }
 
+static int classify_light(const float rgb[3], const float pos[3], float radius, float size, const float link[3]) {
+    if (!(rgb[0] > rgb[2]) || !(rgb[0] > 0.0f)) return -1;
+    float g = rgb[1] / rgb[0], b = rgb[2] / rgb[0];
+#define X(green, blue, tg, tb) || (fabsf(g - green) < tg && fabsf(b - blue) < tb)
+    if (0 LIGHT_LAMP_COLOURS(X)) return LIGHT_KIND_LAMP;
+#undef X
+    if (fabsf(g - 0.36f) < 0.02f && fabsf(b - 0.032f) < 0.015f) return LIGHT_KIND_FIRE;
+    if (link && pos && radius >= 10.0f && fabsf(size - 0.1f) < 0.015f &&
+        g > 0.25f && g < 0.40f && b > 0.04f && b < 0.18f) {
+        float dx = pos[0] - link[0], dy = pos[1] - link[1], dz = pos[2] - link[2];
+        if (dx * dx + dz * dz < 1.44f && dy >= 1.8f && dy <= 3.2f) return LIGHT_KIND_FIRE;
+    }
+    return -1;
+}
+
 // (as the local light pass's shader tells them apart: the lamps' lights by LIGHT_LAMP_COLOURS, a campfire's or a
 //  standing torch's is 1 : 0.36 : 0.032; any other light is left as it is)
 void light_colour_apply(float rgb[3]) {
-    if (!(rgb[0] > rgb[2]) || !(rgb[0] > 0.0f)) return;
-    float g = rgb[1] / rgb[0], b = rgb[2] / rgb[0];
-    int kind;
-#define X(green, blue, tg, tb) || (fabsf(g - green) < tg && fabsf(b - blue) < tb)
-    if (0 LIGHT_LAMP_COLOURS(X)) kind = LIGHT_KIND_LAMP;
-#undef X
-    else if (fabsf(g - 0.36f) < 0.02f && fabsf(b - 0.032f) < 0.015f) kind = LIGHT_KIND_FIRE;
-    else return;
+    light_colour_apply_at(rgb, NULL, 0.0f, 0.0f, NULL);
+}
+
+void light_colour_apply_at(float rgb[3], const float pos[3], float radius, float size, const float link[3]) {
+    int kind = classify_light(rgb, pos, radius, size, link);
+    if (kind < 0) return;
     float m[9];
     if (!light_colour_matrix(kind, m)) return;
     float o[3];
@@ -121,7 +134,7 @@ void light_colour_apply(float rgb[3]) {
 }
 
 void light_colour_block(void *out) {
-    float b[LIGHT_KIND_COUNT * 4 + 2][4];
+    float b[LIGHT_KIND_COUNT * 4 + 3][4];
     uint32_t on = 0;
     memset(b, 0, sizeof b);
     for (int k = 0; k < LIGHT_KIND_COUNT; k++) {

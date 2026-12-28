@@ -2322,7 +2322,10 @@ void rtr_ll_light(const float *cb, uint32_t bytes) {
     if (lamps_frame != cur_frame) lamps_frame = cur_frame, n_lamps = 0;
     if (n_lamps >= LL_MAX || !(cb[0] > 0.0f) || !(cb[12] + cb[13] + cb[14] > 0.0f)) return;
     for (int k = 0; k < 3; k++) lamps[n_lamps].pos[k] = cb[16 + k], lamps[n_lamps].col[k] = cb[12 + k];
-    light_colour_apply(lamps[n_lamps].col);  // (Video > Colour > Light colours: the reflection's ball in the player's colour)
+    extern bool control_tp_link_pos(float pos[3]);  // runtime/control_tp.c
+    float link[3];
+    const float *lp = light_colour_any() && control_tp_link_pos(link) ? link : NULL;
+    light_colour_apply_at(lamps[n_lamps].col, cb + 16, cb[0], cb[15], lp);  // (Video > Colour > Light colours: the reflection's ball in the player's colour)
     lamps[n_lamps].radius = cb[0], lamps[n_lamps].size = cb[15];
     n_lamps++;
 }

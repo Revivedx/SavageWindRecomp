@@ -546,7 +546,7 @@ static uint64_t xlate_id_as(const char *id, const uint8_t *code, size_t max_size
         static const char lamps[] = "" LIGHT_LAMP_COLOURS(X);
 #undef X
         char t[8];
-        snprintf(t, sizeof t, "lc5.%d", maxwell_lc_kind(code, max_size, stage));
+        snprintf(t, sizeof t, "lc6.%d", maxwell_lc_kind(code, max_size, stage));
         h = hash64(h, t, strlen(t));
         if (maxwell_lc_kind(code, max_size, stage) == 1) h = hash64(h, lamps, sizeof lamps - 1);
     }

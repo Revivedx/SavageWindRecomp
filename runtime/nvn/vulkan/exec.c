@@ -9329,7 +9329,7 @@ static void draw_(CmdRec *r, bool indexed) {
     // Lamp and torch light off: the light lamps, torches and fires cast on what is around them (the half-size local
     // light draws, fs 8223c936230681b4) is skipped; the flames and lamps themselves still glow.
     if (!g_settings.local_lights && g_cur_fs_hash == UINT64_C(0x8223c936230681b4)) { stat_skipped++; return; }
-    if (g_cur_fs_hash == UINT64_C(0x8223c936230681b4) && rtr_reflections())  // (its light, for the traced reflections)
+    if ((g_cur_fs_hash == UINT64_C(0x8223c936230681b4) || g_cur_fs_hash == UINT64_C(0x3bced7d30eab6c0f)) && rtr_reflections())  // (its light, for the traced reflections)
         rtr_ll_light((const float *)(uintptr_t)st.ubuf[1][1].addr, (uint32_t)st.ubuf[1][1].size);
     // Light shafts off: the beams of light through trees and openings (additive quads over the lit scene, fs
     // 30abd0464613a855) are skipped.

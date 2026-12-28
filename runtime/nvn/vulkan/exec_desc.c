@@ -284,6 +284,7 @@ static SrMemo sr_memo[2];
 static bool sr_bi_eq(const VkDescriptorBufferInfo *a, const VkDescriptorBufferInfo *b) {
     return a->buffer == b->buffer && a->offset == b->offset && a->range == b->range;
 }
+extern bool control_tp_link_pos(float pos[3]);  // runtime/control_tp.c
 // Light colours' block (runtime/light_colour.h): built when a colour changes, and one copy a submission
 static VkDescriptorBufferInfo lc_info(void) {
     static uint64_t seq_ = ~0ull;
@@ -293,6 +294,9 @@ static VkDescriptorBufferInfo lc_info(void) {
     uint32_t serial = light_colour_serial();
     if (serial != serial_) light_colour_block(d), serial_ = serial, seq_ = ~0ull;
     if (seq_ != vk_pending_seq()) {
+        float *link = (float *)(d + (LIGHT_KIND_COUNT * 4 + 2) * 16);
+        if (light_colour_any() && control_tp_link_pos(link)) link[3] = 1.0f;
+        else memset(link, 0, 16);
         bi_ = ubo_span(vk_transient_copy(d, sizeof d, 256), sizeof d);
         seq_ = vk_pending_seq();
     }

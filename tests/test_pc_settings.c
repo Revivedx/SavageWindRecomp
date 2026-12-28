@@ -270,6 +270,31 @@ int main(int argc, char **argv) {
             assert(!memcmp(was, c, sizeof was));
         }
         light_colour_reset(-1);
+        light_colour_pick(LIGHT_KIND_FIRE, 7);  // Blue
+        {   // Held torch vs fire arrow / fire rod (docs/research/ray-tracing.md)
+            const float link[3] = {100.0f, 50.0f, 200.0f};
+            float torch[3] = {100, 33, 10}, arrow[3] = {100, 33, 10}, rod[3] = {100, 11.9f, 1.5f};
+            float far_torch[3] = {100, 33, 10}, no_link[3] = {100, 33, 10};
+            const float torch_pos[3] = {100.4f, 52.3f, 200.3f};
+            const float arrow_pos[3] = {100.4f, 51.5f, 200.3f};
+            const float far_pos[3] = {102.0f, 52.3f, 200.0f};
+            float was[3];
+            light_colour_apply_at(torch, torch_pos, 12.0f, 0.1f, link);
+            assert(torch[2] > torch[0] && torch[2] > torch[1]);  // matched: turned blue
+            memcpy(was, arrow, sizeof was);
+            light_colour_apply_at(arrow, arrow_pos, 7.0f, 0.1f, link);
+            assert(!memcmp(was, arrow, sizeof was));  // fire arrow on bow: left alone
+            memcpy(was, rod, sizeof was);
+            light_colour_apply_at(rod, torch_pos, 4.2f, 0.1f, link);
+            assert(!memcmp(was, rod, sizeof was));  // fire rod: left alone
+            memcpy(was, far_torch, sizeof was);
+            light_colour_apply_at(far_torch, far_pos, 12.0f, 0.1f, link);
+            assert(!memcmp(was, far_torch, sizeof was));  // too far horizontally: left alone
+            memcpy(was, no_link, sizeof was);
+            light_colour_apply_at(no_link, torch_pos, 12.0f, 0.1f, NULL);
+            assert(!memcmp(was, no_link, sizeof was));  // no Link position: left alone
+        }
+        light_colour_reset(-1);
         assert(!light_colour_matrix(LIGHT_KIND_LAMP, a) && !light_colour_any());
         g_settings = keep;
     }
