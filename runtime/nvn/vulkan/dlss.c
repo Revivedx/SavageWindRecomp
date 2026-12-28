@@ -676,6 +676,8 @@ static VkFormat g_color_format, g_output_format;
 static float g_mv_sx, g_mv_sy;
 static bool g_mv_scale_set;
 static int g_model;  // (settings dlss_preset it was made with: another one after a visit to the start screen)
+static unsigned g_min_w, g_min_h, g_max_w, g_max_h;  // (made for every size between them; g_max_w 0: for g_in_w x g_in_h)
+static bool g_dynamic_rejected;  // (NGX refused one feature for every size: one for each size from then on)
 
 void vk_wait_idle_for_contexts(void);  // (device.c)
 static void release_feature(void) {  // (the GPU done with it: dlss_run waits, vk_dlss_shutdown comes after the last frame)
@@ -683,6 +685,7 @@ static void release_feature(void) {  // (the GPU done with it: dlss_run waits, v
     if (g_params) N.destroy_params(g_params);
     g_feature = NULL, g_params = NULL;
     g_in_w = g_in_h = g_out_w = g_out_h = g_quality = 0;
+    g_min_w = g_min_h = g_max_w = g_max_h = 0;
     g_color_format = g_output_format = VK_FORMAT_UNDEFINED;
     g_mv_sx = g_mv_sy = 0.0f;
     g_mv_scale_set = false;
@@ -741,6 +744,22 @@ typedef struct {
 } DlssJob;
 static _Atomic int g_failed;  // (a job failed: known to the queue thread a frame late, as FSR 3's)
 
+// The scene's sizes one feature takes for this output, from lo to hi (NVIDIA's DLSS Programming Guide, 3.2.2 Dynamic
+// Resolution Support): in Quality, from half the output's size to all of it. False: only the size it is made for.
+static bool dlss_sizes(unsigned ow, unsigned oh, unsigned lo[2], unsigned hi[2]) {
+    NgxParam *p = g_capability_params;  // (the only map with the callback)
+    void *f = NULL;
+    if (!p || !p_getp(p, "DLSSOptimalSettingsCallback", &f) || !f) return false;
+    p_setu(p, "Width", ow);
+    p_setu(p, "Height", oh);
+    p_seti(p, "PerfQualityValue", NGX_PERF_MAXQUALITY);
+    p_seti(p, "RTXValue", 0);
+    return NGX_OK(((NgxResult (*)(NgxParam *))f)(p)) && p_getu(p, "DLSS.Get.Dynamic.Min.Render.Width", &lo[0]) &&
+           p_getu(p, "DLSS.Get.Dynamic.Min.Render.Height", &lo[1]) &&
+           p_getu(p, "DLSS.Get.Dynamic.Max.Render.Width", &hi[0]) &&
+           p_getu(p, "DLSS.Get.Dynamic.Max.Render.Height", &hi[1]) && lo[0] < hi[0] && lo[1] < hi[1];
+}
+
 // The recorder thread (or the queue thread, with the recorder off): NGX's feature made again when the sizes, the
 // formats or the mode changed, and the frame evaluated
 static void dlss_run(void *arg) {
@@ -748,8 +767,9 @@ static void dlss_run(void *arg) {
     unsigned cw = j->color.r.img.width, ch = j->color.r.img.height, ow = j->out.r.img.width, oh = j->out.r.img.height;
     VkFormat cf = j->color.r.img.format, of = j->out.r.img.format;
     if (!g_available) { atomic_store(&g_failed, 1); return; }
-    if (!g_feature || g_in_w != cw || g_in_h != ch || g_out_w != ow || g_out_h != oh || g_quality != j->quality ||
-        g_color_format != cf || g_output_format != of || g_model != g_settings.dlss_preset) {
+    bool fits = g_max_w ? cw >= g_min_w && ch >= g_min_h && cw <= g_max_w && ch <= g_max_h : g_in_w == cw && g_in_h == ch;
+    if (!g_feature || !fits || g_out_w != ow || g_out_h != oh || g_quality != j->quality || g_color_format != cf ||
+        g_output_format != of || g_model != g_settings.dlss_preset) {
         if (g_feature) vk_wait_idle_for_contexts();  // (frames in flight still use it)
         release_feature();
         static const int q[] = {NGX_PERF_ULTRAQUALITY, NGX_PERF_MAXQUALITY, NGX_PERF_BALANCED, NGX_PERF_MAXPERF,
@@ -759,19 +779,26 @@ static void dlss_run(void *arg) {
         unsigned start = (requested == 0 && uq_rejected) ? 1 : requested;
         // Some driver/NGX combinations reject Ultra Quality at a particular render size. Remember that
         // rejection so dynamic-resolution steps go straight to Quality, and step down without duplicate retries.
-        // The scene at the output's size (Native, or Dynamic at its full size) is DLAA, NGX's 1x mode, first.
-        int modes[6], nm = 0;
+        // The scene at the output's size is DLAA, NGX's 1x mode, first (not in Dynamic's one feature, made in Quality).
+        // In Dynamic, one feature made for the largest size takes the others too: making it again at every step waited
+        // for the GPU, a stutter each time. Sizes under NGX's smallest (2.4x to 3.0x) are made one by one.
+        unsigned lo[2], hi[2];
+        bool dynamic = j->quality == UPQ_DYNAMIC && !g_dynamic_rejected && dlss_sizes(ow, oh, lo, hi) && cw >= lo[0] &&
+                       ch >= lo[1] && cw <= hi[0] && ch <= hi[1];
+        int modes[7], nm = 0;
+        if (dynamic) modes[nm++] = NGX_PERF_MAXQUALITY;
         if (cw + 1 >= ow && ch + 1 >= oh && !dlaa_rejected) modes[nm++] = NGX_PERF_DLAA;  // (a pixel's rounding)
         for (unsigned m = start; m < (start < 4 ? 4u : 5u); m++) modes[nm++] = q[m];
         bool created = false;
         for (int i = 0; i < nm && !created; i++) {
             int mode = modes[i];
+            bool all = dynamic && !i;
             if (!ok(N.alloc_params(&g_params), "allocate parameters")) { atomic_store(&g_failed, 1); return; }
             NgxParam *p = g_params;
             p_setu(p, "CreationNodeMask", 1);
             p_setu(p, "VisibilityNodeMask", 1);
-            p_setu(p, "Width", cw);
-            p_setu(p, "Height", ch);
+            p_setu(p, "Width", all ? hi[0] : cw);
+            p_setu(p, "Height", all ? hi[1] : ch);
             p_setu(p, "OutWidth", ow);
             p_setu(p, "OutHeight", oh);
             p_seti(p, "PerfQualityValue", mode);
@@ -782,14 +809,19 @@ static void dlss_run(void *arg) {
             NgxResult r = N.create(j->cb, NGX_FEATURE_SUPERSAMPLING, p, &g_feature);
             if (NGX_OK(r)) {
                 created = true;
+                if (all) g_min_w = lo[0], g_min_h = lo[1], g_max_w = hi[0], g_max_h = hi[1];
                 static bool made_once;  // (the first: NGX's DLSS library may have loaded just now)
                 if (!made_once) made_once = true, dlss_exit_first();
                 if (i) LOG("[dlss] NGX mode %d rejected; using fallback NGX mode %d\n", modes[0], mode);
                 static int made_logged;  // (the first few: what the scene came in at, and the mode it was made in)
-                if (made_logged++ < 16) LOG("[dlss] made for %ux%u -> %ux%u, NGX mode %d (setting %u)\n", cw, ch, ow, oh, mode, j->quality);
-                static bool dlaa_logged;  // (once: Dynamic makes the feature again each time it comes back to full size)
+                if (made_logged++ < 16) {
+                    LOG("[dlss] made for %ux%u -> %ux%u, NGX mode %d (setting %u)\n", cw, ch, ow, oh, mode, j->quality);
+                    if (all) LOG("[dlss] it takes every size from %ux%u to %ux%u\n", lo[0], lo[1], hi[0], hi[1]);
+                }
+                static bool dlaa_logged;  // (once: it may be made again many times)
                 if (mode == NGX_PERF_DLAA && !dlaa_logged) dlaa_logged = true, LOG("[dlss] DLAA (NGX's 1x mode) at %ux%u\n", cw, ch);
             } else {
+                if (all) g_dynamic_rejected = true;
                 if (mode == NGX_PERF_ULTRAQUALITY) uq_rejected = true;
                 if (mode == NGX_PERF_DLAA) dlaa_rejected = true;
                 LOG("[dlss] NGX mode %d rejected: %s (%#x)\n", mode, result_name(r), r);
@@ -809,8 +841,6 @@ static void dlss_run(void *arg) {
         VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
         vkCmdPipelineBarrier2(j->cb, &di);  // (what making it recorded, before this frame's evaluation reads it; on the recorder: no queuing)
         p_setf(g_params, "Sharpness", 0.0f);
-        p_setu(g_params, "DLSS.Render.Subrect.Dimensions.Width", cw);
-        p_setu(g_params, "DLSS.Render.Subrect.Dimensions.Height", ch);
         p_setf(g_params, "DLSS.Pre.Exposure", 1.0f);
         p_setf(g_params, "DLSS.Exposure.Scale", 1.0f);
     }
@@ -818,6 +848,8 @@ static void dlss_run(void *arg) {
     NgxParam *p = g_params;
     p_setp(p, "Color", &in_color);
     p_setp(p, "Output", &out);
+    p_setu(p, "DLSS.Render.Subrect.Dimensions.Width", cw);
+    p_setu(p, "DLSS.Render.Subrect.Dimensions.Height", ch);
     p_setp(p, "Depth", &in_depth);
     p_setp(p, "MotionVectors", &in_motion);
     // (the parameters outlive the frame: a frame without the mask clears the one before's)
@@ -833,6 +865,7 @@ static void dlss_run(void *arg) {
         g_mv_sx = sx; g_mv_sy = sy; g_mv_scale_set = true;
     }
     if (!ok(N.evaluate(j->cb, g_feature, p, NULL), "evaluate")) {
+        if (g_max_w) g_dynamic_rejected = true;
         vk_wait_idle_for_contexts();
         release_feature();
         atomic_store(&g_failed, 1);
