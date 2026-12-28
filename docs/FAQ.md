@@ -164,6 +164,9 @@ About 20 GB of disk and 8 GB of RAM with a dedicated graphics card: the game tak
 Windows for about 6.5 GB, so keep the page file on and close other programs on an 8 GB PC. Integrated graphics take
 their video memory from the PC's RAM: 16 GB there.
 
+On Windows, if the PC runs out of memory, set **Video > Advanced > Use less RAM** to On and restart: the game takes about
+1 GB less and runs a little slower. Automatic turns it on only for Intel integrated graphics with little memory to share.
+
 ### Where are my saves? Can I bring saves from the Wii U or Cemu?
 
 See [Saves](saves.md). Wii U and Cemu saves can be imported from **Savage Wind Configuration > Settings > Saves**.

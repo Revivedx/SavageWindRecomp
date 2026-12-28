@@ -30,7 +30,7 @@ static void (*test_signal(int sig, void (*handler)(int)))(int);
 #undef abort
 #undef signal
 
-static atomic_int ready, start, notices, parked, aborted, reset;
+static atomic_int ready, start, notices, parked, aborted, reset, in_trace;
 static int reenter, early, fault, message, objects, model, stuck;
 static _Alignas(8) char model_mem[0x2000];
 static Cpu test_cpu;  // (objects) the guest registers the report reads
@@ -53,6 +53,7 @@ uint64_t plat_now_ns(void) { return 100; }
 void plat_wait_until_ns(uint64_t t) {
     static __thread int sleeps;
     assert(t == 1000000100ull);
+    while (stuck && !atomic_load(&in_trace)) pause_thread();  // (no time passes here: a busy PC could be late to the step it is stuck in)
     if (sleeps++ < (stuck ? 7 : 1)) return;  // the loser must sleep again, and write its line itself only if the report is stuck
     atomic_fetch_add(&parked, 1);
     while (!atomic_load(&aborted)) pause_thread();
@@ -64,6 +65,7 @@ void plat_fatal_notice(void) {
     while (!model && atomic_load(&parked) != 2) pause_thread();
 }
 void plat_print_backtrace(void) {
+    atomic_store(&in_trace, 1);
     if (early) rt_fatal_trace();
     if (reenter || model) return;
     while (atomic_load(&nlate_faults) != 2) pause_thread();  // both losers fault during the report

@@ -45,7 +45,11 @@ unsigned winsize_start_display(void);
 
 // Savage Wind Configuration's window (runtime/ui/launcher.mm): while on, winsize_apply makes the window a window of
 // Configuration's size, never fullscreen, whatever Video says; off (Play), the next winsize_apply puts the game's back.
+// Its size and whether it is maximized are the player's from the last time (g_settings.config_w, config_h, config_max).
 // winsize_config_size: that size in points on a display (0: no display known), and the smallest it may be resized to.
 void winsize_config_mode(bool on);
 bool winsize_config_active(void);
 void winsize_config_size(unsigned display, int *w, int *h, int *min_w, int *min_h);
+// Once per frame of Configuration: puts the size the player gave the window into g_settings once it has been still for
+// a second (now: at once, as it closes). True: g_settings changed, to be saved.
+bool winsize_config_note(void *sdl_window, bool now);

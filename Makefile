@@ -707,6 +707,16 @@ test-game-place: $(B)/test_game_place
 
 .PHONY: test-game-place
 
+# Runtime actor parameter patches, on files made up by the test
+$(B)/test_actor_patch: tests/test_actor_patch.c runtime/services/actor_patch.c runtime/services/archive.c $(RT_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -Iruntime -o $@ $(filter %.c,$^) -lz
+
+test-actor-patch: $(B)/test_actor_patch
+	$(B)/test_actor_patch
+
+.PHONY: test-actor-patch
+
 # Cheats > Collectible hints on the map: the table built from the player's own game files, the same as
 # tools/gen_collectibles.py builds it. The player supplies RomFS locally; nothing of it is distributed.
 $(B)/test_collectibles_table: tests/test_collectibles_table.c runtime/collectibles_table.c runtime/collectibles_table.h \

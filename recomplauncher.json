@@ -10,7 +10,8 @@
   },
   "start": {
     "program": ["savagewind.exe", "Savage_Wind-x86_64.AppImage", "Savage Wind.app", "Savage Wind.app/Contents/MacOS/savagewind"],
-    "args": ["--game"]
+    "args": ["--game"],
+    "opens": "game"
   },
   "prepare": {
     "program": ["savagewind.exe", "Savage_Wind-x86_64.AppImage", "Savage Wind.app", "Savage Wind.app/Contents/MacOS/savagewind"],
@@ -173,5 +174,23 @@
   "actions": [
     { "id": "saves", "label": "Saves", "help": "Your save slots and save profiles.", "open": "saves" },
     { "id": "logs", "label": "Logs", "help": "savagewind.log, which goes with a bug report.", "open": "logs" }
-  ]
+  ],
+  "system": {
+    "windows": { "version": "10", "graphics": { "vulkan": "1.3" } },
+    "linux": { "glibc": "2.35", "graphics": { "vulkan": "1.3" } },
+    "macos": {
+      "version": "15",
+      "minimum": {
+        "os": "macOS 15 or later",
+        "cpu": "Apple Silicon (M1 or later); Intel Macs are not supported"
+      }
+    },
+    "minimum": {
+      "os": "Windows 10 or later or Linux on x86-64",
+      "cpu": "a 4-thread CPU with SSE4.2 (AVX2 runs faster)",
+      "gpu": "GPU with Vulkan 1.3",
+      "ram": "8 GB (16 GB with integrated graphics)",
+      "storage": "about 20 GB of free disk space"
+    }
+  }
 }

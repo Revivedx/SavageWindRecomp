@@ -2,7 +2,7 @@
 # and make dmg on Apple Silicon. The image holds no game code (the start screen builds it on the player's Mac from
 # their own files), so no Nintendo data. A published release gets the .dmg and its .sha256 attached; a push to test
 # that changes the macOS packaging builds it as an artifact (for testers with a Mac). Ad-hoc signed, not notarized:
-# the first open needs Control-click > Open (docs/macos.md).
+# the first open needs System Settings > Privacy & Security > Open Anyway (docs/macos.md).
 name: macOS disk image
 
 on:

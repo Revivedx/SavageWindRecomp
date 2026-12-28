@@ -1149,11 +1149,11 @@ VkDescriptorBufferInfo gmem_info(void) {
             if (gmem_sparse) {
                 if (want > gmem_size) gmem_size = want;
             } else if (!gmem_buf && want && !gmem_sparse_create(want)) {
-                bool auto_mode = g_settings.sparse_heap == SPARSE_HEAP_AUTO;
-                if (auto_mode) {
+                bool from_menu = getenv("SAVAGEWIND_VK_SPARSE_HEAP") == NULL;
+                if (from_menu) {  // (Automatic and On alike: the player gets the game back)
                     char reason[512];
                     size_t n = 0;
-                    n += (size_t)snprintf(reason + n, sizeof reason - n, "The selected GPU cannot use the sparse guest heap:");
+                    n += (size_t)snprintf(reason + n, sizeof reason - n, "This graphics card or its driver can't do \"Use less RAM\" (sparse_heap):");
                     if (!g_vk.sparse_buffer && n < sizeof reason)
                         n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- sparse buffer or residency support is unavailable");
                     if (!g_vk.sparse_queue && n < sizeof reason)
@@ -1165,22 +1165,22 @@ VkDescriptorBufferInfo gmem_info(void) {
                     if (n < sizeof reason)
                         snprintf(reason + n, sizeof reason - n,
                                  "\n- sparse heap initialization or host-memory binding failed (see the log for details)");
-                    LOG("[vk] sparse guest heap initialization failed in auto mode; disabling it, saving sparse_heap=off and restarting after the error dialog closes\n");
+                    LOG("[vk] sparse guest heap initialization failed; disabling it, saving sparse_heap=off and restarting after the error dialog closes\n");
                     g_settings.sparse_heap = SPARSE_HEAP_OFF;
                     settings_save();
                     char message[1024];
-                    snprintf(message, sizeof message, "%s\n\nAdapter: %s\nSparse heap has been turned off in savagewind.ini. The game will restart when you close this message.",
+                    snprintf(message, sizeof message, "%s\n\nAdapter: %s\nThe option has been turned off. The game will restart when you close this message.",
                              reason, g_vk.props.deviceName);
-                    if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Sparse heap unavailable", message, NULL))
+                    if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Use less RAM isn't available", message, NULL))
                         LOG("[vk] could not show sparse heap error dialog: %s\n", SDL_GetError());
                     if (setenv("SAVAGEWIND_VK_SPARSE_HEAP", "0", 1) != 0)
                         FATAL("could not disable the sparse heap for the automatic restart\n");
                     plat_exec(NULL);
                     FATAL("could not restart with the sparse heap disabled\n");
                 }
-                LOG("[vk] sparse guest heap initialization failed with sparse_heap=on; leaving the setting unchanged\n");
+                LOG("[vk] sparse guest heap initialization failed with SAVAGEWIND_VK_SPARSE_HEAP=1; leaving the setting unchanged\n");
                 FATAL("sparse guest heap initialization failed (the lines above say why): this GPU or driver can't use "
-                      "it. Set sparse_heap = auto in savagewind.ini, or start without SAVAGEWIND_VK_SPARSE_HEAP=1\n");
+                      "it. Start without SAVAGEWIND_VK_SPARSE_HEAP=1\n");
             }
         } else
 #endif

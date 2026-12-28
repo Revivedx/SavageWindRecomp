@@ -46,13 +46,14 @@ your own copy of the game.
 
 ## Features
 
-- The whole game and both DLC, from your own copy, every file checked at setup
+- The whole game and both DLC, from your own copy, every file checked at setup: from extracted folders, or played
+  straight from a NUP file
 - Frame rates from 30 to 360 fps, or your display's own rate
 - Resolutions up to 4K and beyond, and ultrawide
 - Upscaling with NVIDIA DLSS (and DLAA), Intel XeSS, AMD FSR 3, FSR 4 and FSR 1
 - Frame generation with AMD FSR 3 or NVIDIA DLSS (RTX 40 and newer; 3x and 4x on RTX 50), and NVIDIA Reflex
-- Ray tracing (work in progress, off by default): traced sun shadows, reflections and indirect light, with RT
-  presets, on graphics cards that have it
+- Ray tracing (work in progress, off by default): traced sun, lamp and torch shadows, reflections and indirect light,
+  with RT presets, on graphics cards that have it
 - Graphics presets from Potato, below console quality, to Savage, far beyond it
 - Longer draw distance, sharper shadows, adjustable field of view, colour grading and HDR
 - Keyboard and mouse with real mouse camera, and any controller, gyro included (Steam Input, DSU servers, handhelds)
@@ -67,6 +68,7 @@ your own copy of the game.
   equipment durability numbers, all off by default
 - Photo mode, colour vision filters, accessibility options, cheats and a teleport
   ([Cheats and assists](docs/cheats-and-assists.md))
+- An interactive map with Korok seeds, shrines, chests and more, what is done and what is left (off by default)
 - Settings search in the F1 menu and in Savage Wind Configuration
 - Discord Rich Presence (off by default)
 - Tilink Beats (experimental, off by default): a radio for the Master Cycle Zero, with the game's own music or your
@@ -85,8 +87,8 @@ supported.
      ([docs/linux.md](docs/linux.md)).
    - **Linux on ARM:** the file ending in `aarch64.AppImage`. It is highly experimental.
    - **macOS (Apple Silicon):** the file ending in `macOS.dmg`. Open it and drag **Savage Wind** onto Applications.
-     It isn't notarized, so the first time Control-click the app and choose **Open**
-     ([docs/macos.md](docs/macos.md)). Experimental: the maintainers don't test macOS themselves.
+     It isn't notarized, so macOS blocks the first start: then choose **Open Anyway** in System Settings >
+     Privacy & Security ([docs/macos.md](docs/macos.md)). Experimental: the maintainers don't test macOS themselves.
 2. Start it and choose the folder with your extracted game (`exefs/` and `romfs/`). Then choose **Set up game files**.
    It checks the version, copies the files and recompiles the game code once, about 15 minutes on a 12-thread CPU.
    Your own files aren't changed.

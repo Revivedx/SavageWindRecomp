@@ -77,6 +77,9 @@ static pthread_cond_t rumble_done_cond = PTHREAD_COND_INITIALIZER;
 static SDL_Gamepad *req_pad, *inflight_pad, *failed_pad;
 static uint16_t req_low, req_high;
 static int req_tension;
+#define LED_NONE 0xFFFFFFFFu
+static uint32_t req_led = LED_NONE;
+static bool led_forget;  // (a controller was closed: its address may be the next one's)
 static uint64_t req_seq, done_seq;
 static bool worker_started;
 
@@ -107,6 +110,7 @@ static void *rumble_worker(void *arg) {
     (void)arg;
     SDL_Gamepad *tension_pad = NULL;  // what the last tension went to
     int tension_sent = TENSION_NONE;
+    uint32_t led_sent = LED_NONE;
     pthread_mutex_lock(&rumble_lock);
     for (;;) {
         while (done_seq == req_seq || !req_pad) {
@@ -119,11 +123,15 @@ static void *rumble_worker(void *arg) {
         SDL_Gamepad *p = req_pad;
         uint16_t lo = req_low, hi = req_high;
         int tension = req_tension;
+        uint32_t led = req_led;
+        if (led_forget) led_forget = false, led_sent = LED_NONE;
         uint64_t seq = req_seq;
         inflight_pad = p;
         pthread_mutex_unlock(&rumble_lock);
 
-        if (p != tension_pad) tension_pad = p, tension_sent = TENSION_NONE;
+        if (p != tension_pad) tension_pad = p, tension_sent = TENSION_NONE, led_sent = LED_NONE;
+        if (led != led_sent && led != LED_NONE) SDL_SetGamepadLED(p, (Uint8)(led >> 16), (Uint8)(led >> 8), (Uint8)led);
+        led_sent = led;
         if (tension != tension_sent) {
             static bool told;
             tension_sent = tension;
@@ -157,6 +165,7 @@ void vibration_pad_closed(SDL_Gamepad *gone) {
         done_seq = req_seq;
     }
     if (failed_pad == gone) failed_pad = NULL;
+    led_forget = true;
     while (inflight_pad == gone) pthread_cond_wait(&rumble_done_cond, &rumble_lock);
     pthread_mutex_unlock(&rumble_lock);
 }
@@ -167,11 +176,33 @@ void vibration_flush(void) {
     pthread_mutex_unlock(&rumble_lock);
 }
 
+// Controls > DualSense lightbar: the colour for Link's health on a DualSense or a DualShock 4, 0xRRGGBB. LED_NONE: leave the
+// light alone. Turned off while it was lit: SDL's own blue of the first player again.
+static uint32_t lightbar_colour(SDL_Gamepad *pad, bool focused) {
+    static SDL_Gamepad *lit;
+    static uint32_t last = LED_NONE;
+    if (pad != lit) lit = NULL, last = LED_NONE;
+    if (!g_settings.dualsense_lightbar) return lit ? 0x000040 : LED_NONE;
+    if (!focused) return last;
+    SDL_GamepadType t = SDL_GetGamepadType(pad);
+    if (t != SDL_GAMEPAD_TYPE_PS5 && t != SDL_GAMEPAD_TYPE_PS4) return LED_NONE;
+    extern bool link_health_read(int *cur_q, int *max_q);
+    int cur = 0, max = 0;
+    last = 0x0078C8;  // (Sheikah cyan until the health is known)
+    if (link_health_read(&cur, &max)) {
+        float frac = (float)cur / (float)max;
+        last = frac >= 0.6f ? 0x00B428 : frac >= 0.3f ? 0xDC9600 : 0xDC1414;
+    }
+    lit = pad;
+    return last;
+}
+
 void vibration_update(SDL_Gamepad *pad, bool focused, int tension) {
     static SDL_Gamepad *last_pad;
     static uint16_t last_low, last_high;
     static uint64_t last_ms;
     static int last_tension;
+    static uint32_t last_led = LED_NONE;
     if (!pad || !focused || !g_settings.rumble) vibration_clear();
     bool changed = pad != last_pad;
     if (changed) {
@@ -179,9 +210,11 @@ void vibration_update(SDL_Gamepad *pad, bool focused, int tension) {
         last_low = last_high = 0;
         last_ms = 0;
         last_tension = TENSION_NONE;
+        last_led = LED_NONE;
     }
     bool haptics = dualsense_haptics(pad);
     if (!pad) return;
+    uint32_t led = lightbar_colour(pad, focused);
     if (!focused || !g_settings.adaptive_triggers || SDL_GetGamepadType(pad) != SDL_GAMEPAD_TYPE_PS5) tension = TENSION_NONE;
     pthread_mutex_lock(&lock);
     float scale = (float)g_settings.rumble_strength / 100.0f;
@@ -191,7 +224,7 @@ void vibration_update(SDL_Gamepad *pad, bool focused, int tension) {
     if (haptics) low = high = 0;
     uint64_t now = SDL_GetTicks();
     // A short lease stops the motors if the event loop stalls; refresh unchanged effects while it is alive.
-    if (!changed && tension == last_tension && low == last_low && high == last_high && (!(low || high) || now - last_ms < 50)) return;
+    if (!changed && tension == last_tension && led == last_led && low == last_low && high == last_high && (!(low || high) || now - last_ms < 50)) return;
     static int nlog;  // (SAVAGEWIND_MOTION_LOG: rumble going on and off, next to the sensor stream's health - a
                       // controller might change its sensor reports once it rumbles, #220)
     if (!(low || high) != !(last_low || last_high) && ENV("SAVAGEWIND_MOTION_LOG") && nlog < 200) {
@@ -200,6 +233,7 @@ void vibration_update(SDL_Gamepad *pad, bool focused, int tension) {
     }
     last_low = low;
     last_tension = tension;
+    last_led = led;
     last_high = high;
     last_ms = now;
     // SDL_RumbleGamepad can block on Bluetooth HID writes (e.g. DualSense on Windows); run it off the event thread
@@ -217,6 +251,7 @@ void vibration_update(SDL_Gamepad *pad, bool focused, int tension) {
         req_low = low;
         req_high = high;
         req_tension = tension;
+        req_led = led;
         req_seq++;
         pthread_cond_signal(&rumble_cond);
     }

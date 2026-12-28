@@ -7040,7 +7040,8 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
 //   - a marker (HUD_MIRROR, ui_layout.c ui_mirror_marker), moved whole, its text and pictures unflipped. The world map's
 //     (HUD_MAP) only over its terrain flipped this frame (map_background_before_cursor); the minimap's (HUD_MINIMAP) about
 //     its centre, over its capture flipped (minimap_mirror_capture): that centre is the capture's own quad's pane's x.
-//     Never the terrain's own quad. Link's arrow (HUD_FLIP) is flipped too, to point the way he faces on the flipped map;
+//     Never the terrain's own quad. Link's arrow (HUD_FLIP) is flipped too, to point the way he faces on the flipped map; the
+//     north mark (HUD_TURN) turns the other way, its letter unflipped;
 //   - what people say over their heads (Message3D_00) and the stamina wheel over Link: the point the game projects them to
 //     is in their view, not in a pane's place. It is mirrored, each pane keeping its own offset off it (the extra wheels
 //     beside the sword icon are that offset alone, and stay). A bubble's text follows its box's point;
@@ -7055,7 +7056,9 @@ static bool hud_mirror_patch(const float *g, uint64_t size, float *m) {
         minimap_centre = g[19], minimap_centre_clip = HUD_M00 * g[19] / -g[27], minimap_centre_frame = frame;
     bool full_map = framepace_map_ui(), minimap = !full_map && (hud_scope.kind & HUD_MINIMAP);
     bool map_flipped = full_map && map_mirrored_frame == frame && !map_terrain_draw;
-    bool minimap_flipped = minimap && minimap_centre_frame == frame && !minimap_terrain_draw;
+    // (the north mark is drawn before the capture: the frame before's centre)
+    bool minimap_flipped = minimap && !minimap_terrain_draw &&
+                           (minimap_centre_frame == frame || ((hud_scope.kind & HUD_TURN) && minimap_centre_frame + 1 == frame));
     float own = hypotf(g[16 + 0], g[16 + 4]) * marker_pane_x;  // (a pane's offset off the point: hud_patch_at)
     static float bubble_x;  // (the last bubble's mirrored point, in the 16:9 screen's clip space, for its text)
     static uint64_t bubble_frame = UINT64_MAX;
@@ -7080,6 +7083,7 @@ static bool hud_mirror_patch(const float *g, uint64_t size, float *m) {
     float centre = minimap ? minimap_centre : 0, dx = hud_mirror_dx(hud_mirror_anchor - centre);
     memcpy(m, g, n);
     if (text) hud_mirror_matrix(m, dx);
+    else if (hud_scope.kind & HUD_TURN) hud_mirror_turn(m + 16, centre);
     else if (hud_scope.kind & HUD_FLIP) {
         for (int k = 16; k < 19; k++) m[k] = -g[k];
         m[16 + 3] = 2 * centre - g[16 + 3];
@@ -9117,6 +9121,20 @@ static void env_cube_thin(Prog *pr) {
 }
 
 static void pause_link_mirror(Prog *pr, CmdRec *r);
+
+// Death Mountain's column of fire (one opaque draw) stands just behind the crater's rim, and seen from afar the
+// depth can't tell them apart: a step is 1.6 m at 4500 m with a near plane of 0.75 m, which the game moves from
+// frame to frame, so the rim's middle peak changed shape all the time (#1346, #1852). It is drawn 8 steps further
+// away with that near plane, 13 m, and fewer with a nearer one, whose steps are longer; at least 3 (36 m with the
+// nearest, 0.1 m), as with 2 the rim still broke now and then. Always 8 moved it by up to 100 m, another distance
+// every frame, and its top, in the ash cloud, was cut off at another height each time (#1852).
+// (a function of its own: draw_ keeps its shape, and with it its data in the PGO profile)
+static float volcano_steps(void) {
+    float wp[4];
+    rt_world_projection(wp);  // (its near plane: 0 before the first one)
+    return wp[2] > 0 ? fmaxf(3, wp[2] * (8 / 0.75f)) : 8;
+}
+
 static void draw_(CmdRec *r, bool indexed) {
     if (profd) prof_tp_ = SDL_GetTicksNS();
     ProfZone pz0 = PZ_NOW();
@@ -9976,13 +9994,11 @@ have_pipe:
         bool on = (st.poly[3] & 4) && !off;
         if (on) memcpy(f, st.poly_offset, sizeof f);
         if (equal_tol) { f[1] -= 8; on = true; }  // (see the EQUAL comment above: a few depth ulps nearer)
-        // Death Mountain's column of fire (one opaque draw) stands just behind the crater's rim, and seen from afar the
-        // depth can't tell them apart: a step is 1.6 m at 4500 m with a near plane of 0.75 m, which the game moves from
-        // frame to frame, so the rim's middle peak changed shape all the time (#1346, #1852). It is drawn 8 steps further
-        // away (1 cm at 50 m with the nearest near plane, 0.1 m). SAVAGEWIND_NO_VOLCANO_FIX=1: at the game's depth.
+        // Death Mountain's column of fire is drawn some depth steps further away (volcano_steps).
+        // SAVAGEWIND_NO_VOLCANO_FIX=1: at the game's depth.
         static int volcano = -1;
         if (volcano < 0) volcano = getenv("SAVAGEWIND_NO_VOLCANO_FIX") == NULL;
-        if (volcano && !off && g_cur_fs_hash == UINT64_C(0x5445e4446c0f7ff7)) { f[1] += 8; on = true; }
+        if (volcano && !off && g_cur_fs_hash == UINT64_C(0x5445e4446c0f7ff7)) { f[1] += volcano_steps(); on = true; }
         if (!DYN_SAME(bias_on, (uint32_t)on)) rec_CmdSetDepthBiasEnable(cb, on);
         if (memcmp(dc.bias, f, sizeof f)) {
             rec_CmdSetDepthBias(cb, f[1], f[2], f[0]);
@@ -10753,8 +10769,9 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
 // vk_fg_generate), 43 / 44 the pause menu without and with Link (pause_link_mirror), 45 a face of the surroundings cube
 // (env_cube_thin; 46 / 47 its blur, 48-53 each face's blur so far), 54: debanding, 55: volumetric fog (both scene_post),
 // 56-59 the screen filter: its blocks and its picture, for the window (56, 57) and for the 3D image alone (58, 59), 60: outlines.
-enum { POST_IMAGES = 61 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
-                            //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa; 36-37 GTAO)
+enum { POST_IMAGES = 63 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
+                            //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa; 36-37 GTAO;
+                            //  61: vignette, 62: film grain)
 static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
 static TexBackend *post_image(int i, uint32_t w, uint32_t h, VkFormat f) { return post_image_ex(i, w, h, f, 0); }
 // Gameplay > Mirrored world: whether a mirrored blit can read and write image `b` (one sample, colour, a format the
@@ -11435,6 +11452,30 @@ static TexBackend *outline_pass(VkCommandBuffer cb, TexBackend *db, VkImageView 
     return o;
 }
 
+// Vignette (1) and film grain (2): on the finished scene, at its final size. Before TAA or an upscaler, the grain would be
+// averaged away and would disturb their history. Returns the image they leave, `out` (NULL: still `src`) without them.
+// (functions of their own: scene_post keeps its shape, and with it its data in the PGO profile)
+static int scene_finish_wanted(void) { return (g_settings.vignette ? 1 : 0) | (g_settings.film_grain ? 2 : 0); }
+static TexBackend *scene_finish(VkCommandBuffer cb, int which, TexBackend *out, VkImageView src, uint32_t w, uint32_t h, VkFormat fmt) {
+    if (which & 1) {
+        TexBackend *v = post_image(61, w, h, fmt);
+        float pv[8] = {1.0f / (float)w, 1.0f / (float)h, 0.28f};
+        VkImageView vi[3] = {out ? post_view(out) : src};
+        gp_mark(cb, "vignette");
+        post_pass(cb, "vignette.frag", vi, 1, v, pv, false);
+        out = v;
+    }
+    if (which & 2) {
+        TexBackend *g = post_image(62, w, h, fmt);
+        float pg[8] = {(float)(renderer_present_count() & 127), 0.022f};
+        VkImageView gi[3] = {out ? post_view(out) : src};
+        gp_mark(cb, "film grain");
+        post_pass(cb, "film_grain.frag", gi, 1, g, pg, false);
+        out = g;
+    }
+    return out;
+}
+
 static void scene_post(Prog *pr, CmdRec *r) {
     scene_up.t = NULL;
     if (g_settings.upscaler == UPSCALE_XESS && atomic_load(&xess_failed)) {
@@ -11450,6 +11491,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
     bool dlss = dlss_wanted();
     bool ao = g_settings.finer_ao;
     bool deband = g_settings.debanding;
+    int fin = scene_finish_wanted();
     bool fog = g_settings.volumetric_fog && !game_place_interior();  // (its light is the open sky's)
     bool fsr = fsr_on && g_settings.upscaler == UPSCALE_FSR1, cas = cas_on && g_settings.sharpening > 0;
     // (once a frame: this runs for every draw, and only the scene's composite uses it)
@@ -11468,7 +11510,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
     if (!fsr3 && !xess && !dlss) rt_jitter_set_phases(8);  // (theirs: set by fsr3_scene, dlss_scene)
     // (Render scale over 100%: the scene larger than its place in the final image, brought down to it below)
     bool big = OPT_ON(SCENE_AREA_DOWN) && render_scale_now() > RSCALE_100;
-    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao && !fog && !deband && !mirror && !big && !filter && !outlines_on()) return;
+    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !ao && !fog && !(deband | fin) && !mirror && !big && !filter && !outlines_on()) return;
     NvnTexture *t = scene_composite(pr, r), *rt = st.rt.ncolor ? st.rt.color[0] : NULL;
     if (!t) return;
     const float *vp = st.viewport[0];
@@ -11516,7 +11558,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
                 fd.view = vk_image_view(zb, VK_IMAGE_VIEW_TYPE_2D, zb->format, 0, 1, 0, 1, (VkComponentMapping){0}, VK_IMAGE_ASPECT_DEPTH_BIT);
             else filter = FILTER_OFF;
         }
-        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok && !fog_ok && !deband && !mirror && !down && !filter && !lines) return;
+        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !ao_ok && !fog_ok && !(deband | fin) && !mirror && !down && !filter && !lines) return;
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return;
@@ -11604,7 +11646,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
             out = f3;
             w = ow; h = oh;
             up = cas = down = false;
-        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok && !fog_ok && !deband && !mirror && !down && !filter && !lines) {
+        } else if (!up && !dlss && !cas && !taa && !grade && !ao_ok && !fog_ok && !(deband | fin) && !mirror && !down && !filter && !lines) {
             // (xess is not in this test: when it is the mode in use, frs3_scene returning nothing means the frame had
             // no motion vectors yet - the first one after switching to it - and the game's own composite is drawn
             // instead. Leaving the function here with no output image set crashed on the next draw that sampled the
@@ -11668,6 +11710,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
             out = d;
             w = ow; h = oh;
         }
+        out = scene_finish(cb, fin, out, src, w, h, b->format);
         // Mirrored world: the finished scene flipped left to right, a mirrored blit into post image 38. Last, so that
         // TAA, DLSS, FSR 3 / 4 and XeSS take the game's unflipped scene with its unflipped depth and motion vectors and
         // keep their history as it is (the game's target and the upscalers' outputs left as they are). A format the GPU
@@ -12656,13 +12699,15 @@ static TexBackend *mvec_taa(VkCommandBuffer cb, TexBackend *b, uint64_t frame) {
         TexBackend *out = post_image_ex(31, w, h, F16, S);
         static const VkComponentMapping id = {0};
         float flip = nvn_window_origin() == 0 ? -1.0f : 1.0f;
+        // (which of the 8 phases this is, from the jitter's x: Halton 2's are 1/2, 1/4, 3/4, 1/8, 5/8, 3/8, 7/8, 1/16)
+        int x16 = (int)lroundf((jit[0] * (float)w * 0.5f + 0.5f) * 16.0f), phase = x16 & 1 || x16 < 2 || x16 > 14 ? 7 : x16 / 2 - 1;
         float pc[16] = {(float)w, (float)h, 1.0f / (float)w, 1.0f / (float)h, jit[0] * (float)w * 0.5f,
-                        -jit[1] * flip * (float)h * 0.5f, 0, 0, 0, 0, 0, 0, valid ? 1.0f : 0.0f, 8.0f, 0, 0};
+                        -jit[1] * flip * (float)h * 0.5f, 0, 0, 0, 0, 0, 0, valid ? 1.0f : 0.0f, 8.0f, (float)phase, 0};
         VkImageView in[] = {vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, b->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT),
                             post_view(mvec_vectors_img),
                             vk_image_view(db, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT),
                             post_view(hist[p])};
-        // (16: here the last 8 lumas, RG32 uint; the seven passes never run in the same session)
+        // (16: here the last luma of each of the 8 phases, RG32 uint; the seven passes never run in the same session)
         TexBackend *o[] = {hist[c], out, post_image_ex(16, w, h, VK_FORMAT_R32G32_UINT, S)};
         vk_full_barrier(cb);
         cpost_pass(cb, "taa_lite.comp", in, 4, o, 3, pc, w, h);

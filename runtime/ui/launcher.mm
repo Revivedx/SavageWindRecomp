@@ -129,7 +129,7 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 #endif
 
 // The version this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read it).
-#define SAVAGEWIND_VERSION "0.7.2-beta.1"
+#define SAVAGEWIND_VERSION "0.7.3-beta.1"
 // A nightly build (Makefile NIGHTLY, .github/workflows/nightly.yml): this version plus the build's UTC time,
 // "0.7.0-beta.1-nightly.202611281530". Everything that names this build uses SW_VERSION.
 #ifdef SW_NIGHTLY
@@ -3636,7 +3636,11 @@ extern "C" void launcher_run(const char *root, int mode) {
         while (SDL_PollEvent(&e)) {
             if (page == SETTINGS && bind_capture_event(&e)) continue;  // (waiting for a new binding: controls_ui.mm)
             if (!launcher_pad_event(e)) ImGui_ImplSDL3_ProcessEvent(&e);
-            if (e.type == SDL_EVENT_QUIT) { stop_converting(); exit(0); }
+            if (e.type == SDL_EVENT_QUIT) {
+                stop_converting();
+                if (own_window && winsize_config_note(win, true)) settings_save();
+                exit(0);
+            }
             if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
                 pthread_mutex_lock(&g_lock);
                 bool b = g_busy;
@@ -3644,6 +3648,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                 if (!b) refresh_dlc();
             }
         }
+        if (own_window && winsize_config_note(win, false)) settings_save();  // (its size, kept for the next time: #1933)
         // extraction finished: re-check
         pthread_mutex_lock(&g_lock);
         bool busy = g_busy;
@@ -3786,6 +3791,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                 ImVec2 xs = ImGui::CalcTextSize(ICON_XMARK);
                 wdl->AddText(ImVec2((a.x + b.x - xs.x) * 0.5f, (a.y + b.y - xs.y) * 0.5f), UI_TEXT, ICON_XMARK);
                 if (quit && !busy) {
+                    if (own_window) winsize_config_note(win, true);
                     settings_save();
                     exit(0);
                 }
@@ -4742,7 +4748,10 @@ extern "C" void launcher_run(const char *root, int mode) {
     }
     // play: cancel the size traversal before handing the window to the game
     g_file_size.stop();
-    if (own_window) winsize_config_mode(false), winsize_apply(win);  // (the game's own Video settings: fullscreen...)
+    if (own_window) {
+        winsize_config_note(win, true);  // (saved below)
+        winsize_config_mode(false), winsize_apply(win);  // (the game's own Video settings: fullscreen...)
+    }
     settings_save();
     SDL_SetWindowTitle(win, "Savage Wind");
     splash_unload();

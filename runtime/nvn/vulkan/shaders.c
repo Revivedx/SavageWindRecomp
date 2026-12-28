@@ -1061,15 +1061,17 @@ static const char taa_instability[] =
 // the nearest surface among the pixel and its 4 diagonal neighbours (edges move with what is in front); the history
 // there (Catmull-Rom, 5 bilinear taps), clipped in YCoCg to the 3x3's mean +- 1.5 standard deviations (0.9 with
 // motion) and its extremes; the new sample a Lanczos 2 of the 3x3 at their jittered distances, deringed to the 3x3.
-// The history's .a counts the frames accumulated (up to 16, plus 17 x the still count below): the blend is 1 / count
-// down to 0.08 on a still pixel (0.3 in fast motion), more where the reactive mask (the vectors' .z: blended effects)
-// is set (a plain blend: weighting the samples by 1 / (1 + luma) darkened the scene, whose values are not
-// display-range). No disocclusion or shading-change detection: the clipping alone drops stale history.
+// The history's .a counts the frames accumulated (up to 16, plus 17 x the still count below, itself up to 16): the
+// blend is 1 / count down to 0.08 on a still pixel (0.3 in fast motion), more where the reactive mask (the vectors'
+// .z: blended effects) is set (a plain blend: weighting the samples by 1 / (1 + luma) darkened the scene, whose
+// values are not display-range). No disocclusion or shading-change detection: the clipping alone drops stale history.
 // A line thinner than a pixel (the lights of a distant tower) is missing from the whole 3x3 in some of the 8 jitter
 // phases, and clipping there would erase it from the history: it would blink with the camera still. So last8_i keeps
-// the pixel's last 8 lumas (8 bits each), and where the picture repeats with the jitter (no motion for 8 frames, then
-// 4 in a row with the luma of 8 frames before) the history is hardly clipped. What moves without a vector (grass,
-// water) doesn't repeat, and is clipped. The seven passes cost the GPU ~2.5 ms at 1440p (RTX 3060), this one ~0.67.
+// the pixel's last luma of each phase (8 bits each; pc.st.z: this frame's phase), and where the picture repeats with
+// the jitter (no motion for 8 frames, then 4 with the luma their phase had) the history is hardly clipped. By phase, not
+// by frames back: at a frame left out the sequence slips, and 8 frames in a row matched nothing (#1890). A frame that
+// doesn't match takes back 3. What moves without a vector (grass, water) seldom repeats, and is clipped. The seven
+// passes cost the GPU ~2.5 ms at 1440p (RTX 3060), this one ~0.69.
 static const char taa_lite[] =
         "layout(set = 0, binding = 0) uniform sampler2D color_t;\n"
         "layout(set = 0, binding = 1) uniform sampler2D vec_t;\n"
@@ -1131,12 +1133,15 @@ static const char taa_lite[] =
         "  vec3 sigma = sqrt(max(m2 / n - mu * mu, vec3(0.0)));\n"
         "  up = uw > FP16_MIN ? clamp(up / uw, lo, hi) : ycocg(max(c4.rgb, vec3(0.0)));\n"
         "  uvec2 l8 = imageLoad(last8_i, p).xy;\n"
-        "  vec4 l0 = unpackUnorm4x8(l8.x), l4 = unpackUnorm4x8(l8.y), a8 = min(l0, l4), b8 = max(l0, l4);\n"
+        "  int ph = int(pc.st.z), pw = ph >> 2, pb = (ph & 3) * 8;\n"
+        "  uint was = bitfieldExtract(l8[pw], pb, 8);\n"
         "  float yn = max(ycocg(max(c4.rgb, vec3(0.0))).x, 0.0);\n"
         "  uint yq = uint(sqrt(yn / (1.0 + yn)) * 255.0 + 0.5);\n"
+        "  vec4 l0 = unpackUnorm4x8(l8.x), l4 = unpackUnorm4x8(l8.y), a8 = min(l0, l4), b8 = max(l0, l4);\n"
         "  float range = max(max(b8.x, b8.y), max(b8.z, b8.w)) - min(min(a8.x, a8.y), min(a8.z, a8.w));\n"
-        "  bool same = abs(float(yq) / 255.0 - l4.w) <= 1.1 / 255.0 + 0.1 * range;\n"
-        "  imageStore(last8_i, p, uvec4((l8.x << 8) | yq, (l8.y << 8) | (l8.x >> 24), 0u, 0u));\n"
+        "  bool same = abs(float(yq) - float(was)) <= 1.1 + 25.5 * range;\n"
+        "  l8[pw] = bitfieldInsert(l8[pw], yq, pb, 8);\n"
+        "  imageStore(last8_i, p, uvec4(l8, 0u, 0u));\n"
         "  vec3 res = up;\n"
         "  float cnt = 1.0, still = 0.0;\n"
         "  if (!fresh) {\n"
@@ -1144,12 +1149,12 @@ static const char taa_lite[] =
         "    vec3 hc = ycocg(max(h.rgb, vec3(0.0)));\n"
         "    float n0 = floor(texelFetch(hist_t, clampp(ivec2(ruv * pc.size.xy)), 0).a + 0.5);\n"
         "    float pstill = floor(n0 / 17.0), prevn = n0 - 17.0 * pstill, vel = v4k(mv), react = clamp(v.z, 0.0, 1.0);\n"
-        "    still = vel < 0.25 ? min(pstill + 1.0, same ? 12.0 : 8.0) : 0.0;\n"
+        "    still = vel >= 0.25 ? 0.0 : same || pstill < 8.0 ? min(pstill + 1.0, same ? 16.0 : 8.0) : max(pstill - 3.0, 8.0);\n"
         "    float g = mix(1.5, 0.9, clamp(vel / 8.0, 0.0, 1.0));\n"
         "    vec3 bmin = max(mu - g * sigma, lo), bmax = min(mu + g * sigma, hi);\n"
         "    vec3 ctr = 0.5 * (bmin + bmax), ext = 0.5 * (bmax - bmin) + 1e-5, dl = hc - ctr, u3 = abs(dl / ext);\n"
         "    float mx = max(u3.x, max(u3.y, u3.z));\n"
-        "    if (mx > 1.0) hc = mix(ctr + dl / mx, hc, still >= 12.0 ? 0.95 * (1.0 - react) : 0.0);\n"
+        "    if (mx > 1.0) hc = mix(ctr + dl / mx, hc, clamp(0.25 * still - 2.0, 0.0, 1.0) * 0.95 * (1.0 - react));\n"
         "    float alpha = max(1.0 / (prevn + 1.0), mix(0.08, 0.3, clamp(vel / 16.0, 0.0, 1.0)));\n"
         "    alpha = max(alpha, 0.5 * react);\n"
         "    res = mix(hc, up, alpha);\n"
@@ -1816,6 +1821,45 @@ static const char *builtin_src(const char *name, int *stage) {
                "  cov *= vec2(pc.col[0].a, pc.col[1].a);\n"
                "  int w = cov.x >= cov.y ? 0 : 1;\n"
                "  o.rgb = mix(o.rgb, pc.col[w].rgb, 0.95 * cov[w]);\n"
+               "}\n";
+    }
+    // 3D-scene film grain (Video > Advanced > Film grain; exec.c scene_post): animated luminance-weighted grain without touching the HUD.
+    if (!strcmp(name, "film_grain.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 p; vec4 q; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "float hash12(vec2 p) {\n"
+               "  vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n"
+               "  p3 += dot(p3, p3.yzx + 33.33);\n"
+               "  return fract((p3.x + p3.y) * p3.z);\n"
+               "}\n"
+               "vec3 enc(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }\n"
+               "vec3 dec(vec3 c) { return mix(c / 12.92, pow(max((c + 0.055) / 1.055, 0.0), vec3(2.4)), step(0.04045, c)); }\n"
+               "void main() {\n"
+               "  vec4 s = texelFetch(t, ivec2(gl_FragCoord.xy), 0);\n"
+               "  float n1 = hash12(gl_FragCoord.xy + vec2(pc.p.x * 13.0, pc.p.x * 29.0));\n"
+               "  float n2 = hash12(gl_FragCoord.xy + vec2(pc.p.x * 41.0, pc.p.x * 7.0));\n"
+               "  float grain = (n1 - n2) * pc.p.y;\n"
+               "  float y = dot(clamp(s.rgb, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));\n"
+               "  float w = 1.0 - smoothstep(0.35, 1.0, y) * 0.75;\n"
+               "  o = vec4(dec(max(enc(s.rgb) + grain * w, 0.0)), s.a);\n"  // (the scene is linear light)
+               "}\n";
+    }
+    // 3D-scene radial vignette (Video > Advanced > Vignette; exec.c scene_post): subtle corner darkening without touching the HUD.
+    if (!strcmp(name, "vignette.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 p; vec4 q; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  vec4 s = texelFetch(t, ivec2(gl_FragCoord.xy), 0);\n"
+               "  vec2 c = (gl_FragCoord.xy * pc.p.xy) * 2.0 - 1.0;\n"
+               "  float r = length(c * vec2(1.0, 0.92));\n"
+               "  float v = 1.0 - smoothstep(0.55, 1.35, r) * pc.p.z;\n"
+               "  o = vec4(s.rgb * v, s.a);\n"
                "}\n";
     }
     if (!strcmp(name, "deband.frag")) {

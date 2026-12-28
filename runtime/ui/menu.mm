@@ -1827,6 +1827,10 @@ static void tab_display(void) {
     }
     opt_toggle("Debanding", &g_settings.debanding, false,
                "Smooths colour banding in the sky and distant fog without blurring textures or affecting the HUD.");
+    opt_toggle("Vignette", &g_settings.vignette, false,
+               "Subtle darkening around the corners of the 3D scene without affecting the HUD.");
+    opt_toggle("Film grain", &g_settings.film_grain, false,
+               "Adds subtle animated film grain to the 3D scene without affecting the HUD.");
     opt_toggle("Grass", &g_settings.grass, true, "Grass blades and ground cover. Off: bare terrain, faster.");
     {
         static const char *const gd_names[GRASS_DIST_COUNT] = {"Follow draw distance", "Potato", "Original", "Medium", "High"};
@@ -1859,6 +1863,15 @@ static void tab_display(void) {
                    "copy whenever more was drawn in between, much slower (on a Mac at 1080p, 36 instead of 60 frames "
                    "a second in the open world). Try it if water or a waterfall looks wrong.", false);
     }
+#ifdef _WIN32
+    {
+        static const char *const names[SPARSE_HEAP_COUNT] = {"Automatic", "On", "Off"};
+        opt_choice("Use less RAM", &g_settings.sparse_heap, names, SPARSE_HEAP_COUNT, SPARSE_HEAP_AUTO,
+                   "On: the game takes about 1 GB less RAM and runs a little slower. Try it if your PC runs out of "
+                   "memory, above all with integrated graphics. If your graphics driver can't do it, it turns itself off. "
+                   "From the next start.", false);
+    }
+#endif
 #endif
     {   // the air's haze (services/fs.c haze_patch): the game reads it at the start
         static const int haze[] = HAZE_CHOICES;
@@ -2197,7 +2210,7 @@ static void cheats_options(void) {
                "costs stamina again.");
     {
         static const int vals[] = MOVE_SPEED_CHOICES;
-        static const char *const names[] = {"100%", "125%", "150%", "200%", "300%"};
+        static const char *const names[] = {"50%", "75%", "100%", "125%", "150%", "200%", "300%"};
         static_assert(IM_ARRAYSIZE(vals) == IM_ARRAYSIZE(names));
         static const struct { const char *title; int *pct; } speeds[] = {{"Running speed", &g_settings.run_speed},
                                                                          {"Climbing speed", &g_settings.climb_speed},
@@ -2205,7 +2218,7 @@ static void cheats_options(void) {
         for (const auto &s : speeds) {
             int i = 0;
             while (i + 1 < IM_ARRAYSIZE(vals) && vals[i] < *s.pct) i++;
-            if (opt_dropdown(s.title, &i, names, IM_ARRAYSIZE(vals), 0,
+            if (opt_dropdown(s.title, &i, names, IM_ARRAYSIZE(vals), 2,
                              "100% is the game's own. Armor and meals that make Link faster still count on top."))
                 *s.pct = vals[i];
         }
@@ -2836,6 +2849,8 @@ static void tab_about(void) {
                "On a DualSense, the trigger that draws the bow gets heavier like a string. With Steam Input off for the game.");
     opt_toggle("DualSense haptics", &g_settings.dualsense_haptics, false,
                "On a DualSense with a USB cable, vibration uses the controller's fine haptics with the game's own frequencies. Without a cable it stays the normal rumble. With Steam Input off for the game.");
+    opt_toggle("DualSense lightbar", &g_settings.dualsense_lightbar, false,
+               "On a DualSense or DualShock 4, colour the lightbar by Link's health (green, amber, red).");
     opt_toggle("Free camera with both sticks", &g_settings.freecam_sticks, true,
                "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
                "While it's on: F8 or d-pad up changes the filter, [ and ] or d-pad left and right the hour, F7 or "

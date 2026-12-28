@@ -17,6 +17,9 @@ controller's own actuators, left and right, with its own frequencies. The contro
 four channels, as Windows and Linux do over USB; over Bluetooth the normal rumble stays. The controller's speaker is not
 used.
 
+Controls > DualSense lightbar (off by default): the light of a DualSense or a DualShock 4 shows Link's health: green from
+60% up, amber from 30%, red below. It needs Steam Input off for the game.
+
 Keyboard and mouse defaults:
 
 | Action | Key | Action | Key |

@@ -2,13 +2,26 @@
 
 What changed in each Savage Wind release. The `test` branch holds what the next one will contain.
 
-## 0.7.3 - not released yet
+## 0.7.3 (0.7.3-beta.1) - 2026-12-27
 
 The game played straight from a NUP file, an interactive map, many new cheats and options, shadows from lamps and
 torches with ray tracing, HDR with frame generation, much shorter loading at high frame rates, and fixes for Intel
 graphics and PCs with 8 GB of RAM. Every new option is off, or at the game's own value, until you change it, except
 where it says otherwise. On the first start the game code is built again for this version (a few minutes); your game
 files, saves and settings stay.
+
+### Known issues (still working on them)
+
+- **FSR 4 on AMD Radeon RX 6000 and RX 7000 is slow on Vulkan**, inside AMD's own library, and we have reported it to
+  AMD ([FidelityFX-SDK#222](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/issues/222),
+  [#1610](https://github.com/Revivedx/SavageWindRecomp/issues/1610)). On these cards FSR 3 or XeSS run faster.
+- **Intel integrated graphics with 8 GB of RAM:** this version has a change for it that nobody has confirmed yet
+  ([#1554](https://github.com/Revivedx/SavageWindRecomp/issues/1554)). We still ask for 16 GB of RAM with integrated
+  graphics.
+- **Above 30 fps** some mechanics still differ from the console
+  ([#425](https://github.com/Revivedx/SavageWindRecomp/issues/425)). Lower the frame rate to 30 for that moment.
+- **macOS** is experimental: we have no Mac to test on. A crash after changing the graphics settings is being looked
+  into ([#1938](https://github.com/Revivedx/SavageWindRecomp/issues/1938)).
 
 ### Changed
 
@@ -50,9 +63,10 @@ files, saves and settings stay.
   ([#1627](https://github.com/Revivedx/SavageWindRecomp/pull/1627)), by jfpaardoo; More light beacons, up to 200
   besides the game's five, on the map or in the world too
   ([#1729](https://github.com/Revivedx/SavageWindRecomp/discussions/1729)).
-- **Cheats:** running, climbing and swimming speed up to 300%; Heatproof, Coldproof, Fireproof, Freezeproof and
-  Shockproof ([#1664](https://github.com/Revivedx/SavageWindRecomp/discussions/1664)); No slipping in the rain
-  ([#1714](https://github.com/Revivedx/SavageWindRecomp/discussions/1714)); up to 20 Cryonis blocks
+- **Cheats:** running, climbing and swimming speed from 50% to 300% (the slower ones:
+  [#1905](https://github.com/Revivedx/SavageWindRecomp/pull/1905) by jfpaardoo); Heatproof, Coldproof, Fireproof,
+  Freezeproof and Shockproof ([#1664](https://github.com/Revivedx/SavageWindRecomp/discussions/1664)); No slipping in
+  the rain ([#1714](https://github.com/Revivedx/SavageWindRecomp/discussions/1714)); up to 20 Cryonis blocks
   ([#1728](https://github.com/Revivedx/SavageWindRecomp/discussions/1728)); Call your horse from anywhere
   ([#1782](https://github.com/Revivedx/SavageWindRecomp/discussions/1782)); Champion abilities no cooldown
   ([#1795](https://github.com/Revivedx/SavageWindRecomp/discussions/1795),
@@ -85,15 +99,21 @@ files, saves and settings stay.
   game's own sun and sky, with light shafts ([#1883](https://github.com/Revivedx/SavageWindRecomp/pull/1883) by
   Katkat95); Debanding ([#1761](https://github.com/Revivedx/SavageWindRecomp/pull/1761) by jfpaardoo); Screen filter,
   with old televisions, handheld screens, pixels and red and cyan 3D glasses
-  ([#1701](https://github.com/Revivedx/SavageWindRecomp/discussions/1701)); Custom window size
+  ([#1701](https://github.com/Revivedx/SavageWindRecomp/discussions/1701)); Vignette
+  ([#1909](https://github.com/Revivedx/SavageWindRecomp/pull/1909)) and Film grain
+  ([#1910](https://github.com/Revivedx/SavageWindRecomp/pull/1910)), both light, by jfpaardoo; Custom window size
   ([#1752](https://github.com/Revivedx/SavageWindRecomp/pull/1752) by jfpaardoo); a 40 fps limit on desktop
   ([#1814](https://github.com/Revivedx/SavageWindRecomp/pull/1814) by ShannoonRuaaa).
+- **Use less RAM** (Video > Advanced, Windows): the game takes about 1 GB less RAM and runs a little slower, for PCs
+  that run out of memory ([#1908](https://github.com/Revivedx/SavageWindRecomp/pull/1908) by jfpaardoo).
 - **Audio:** separate Voice and Sound effects volumes ([#1755](https://github.com/Revivedx/SavageWindRecomp/pull/1755)
   by jfpaardoo); My Music, a Tilink Beats station that plays your own files
   ([#1842](https://github.com/Revivedx/SavageWindRecomp/discussions/1842)).
 - **DualSense:** Adaptive triggers, where the trigger gets heavier as the bow is drawn, and DualSense haptics over USB
   ([#1676](https://github.com/Revivedx/SavageWindRecomp/discussions/1676)). We haven't tried the haptics on a real
-  controller yet: tell us how they feel.
+  controller yet: tell us how they feel. The lightbar of a DualSense or a DualShock 4 can show Link's health
+  ([#1906](https://github.com/Revivedx/SavageWindRecomp/pull/1906) by jfpaardoo); not tried on a real controller
+  either.
 - **Controls:** Swap A and B in game menus ([#1760](https://github.com/Revivedx/SavageWindRecomp/pull/1760) by
   jfpaardoo).
 - **Achievements:** four more: Plus Ultra ([#1802](https://github.com/Revivedx/SavageWindRecomp/pull/1802) by
@@ -134,6 +154,10 @@ files, saves and settings stay.
 - **Shaders and picture copies** wait less on other threads
   ([#1876](https://github.com/Revivedx/SavageWindRecomp/pull/1876),
   [#1877](https://github.com/Revivedx/SavageWindRecomp/pull/1877) by Katkat95).
+- **Drawing** finds the last few materials faster ([#1893](https://github.com/Revivedx/SavageWindRecomp/pull/1893) by
+  Toyo-tez).
+- **Ray tracing** no longer keeps video memory each time the picture's size changes
+  ([#1911](https://github.com/Revivedx/SavageWindRecomp/pull/1911) by Dathinel).
 - **Shader caches** are written to the disk less often, and what a crash left of one is deleted
   ([#1644](https://github.com/Revivedx/SavageWindRecomp/issues/1644)).
 - **Quick menus** open and close with less of a hitch when Prompts follow action bindings is on and the overlay shows
@@ -164,14 +188,26 @@ files, saves and settings stay.
   ([#1819](https://github.com/Revivedx/SavageWindRecomp/pull/1819) by Pancakse).
 - **Warping:** Link dissolves into rings again, as in older versions of the game
   ([#1850](https://github.com/Revivedx/SavageWindRecomp/issues/1850)).
-- **Death Mountain:** the crater's rim no longer flickers from far away
+- **Death Mountain:** the crater's rim no longer flickers from far away, and the top of its fire jumps much less
   ([#1852](https://github.com/Revivedx/SavageWindRecomp/issues/1852)).
 - **Sun contact shadows** no longer draw black strokes on trees, grass and walls
   ([#1840](https://github.com/Revivedx/SavageWindRecomp/issues/1840)).
+- **Screens taller than 16:9** (16:10, 4:3): a shrine's name and the sharper messages stay on their glow, and the
+  dimmed map reaches the frame ([#1897](https://github.com/Revivedx/SavageWindRecomp/pull/1897),
+  [#1903](https://github.com/Revivedx/SavageWindRecomp/pull/1903),
+  [#1904](https://github.com/Revivedx/SavageWindRecomp/pull/1904) by sandymac).
 - **Changing the window's shape while playing:** the menus, the HUD, the picture behind the inventory and FSR 3 stay
   right ([#1849](https://github.com/Revivedx/SavageWindRecomp/issues/1849)).
 - **HUD at edges:** a sandstorm's static stays on the minimap, and the strip behind the sensor's message stays with
   its text ([#1839](https://github.com/Revivedx/SavageWindRecomp/discussions/1839)).
+- **FSR 3** no longer fills the picture with noise on AMD cards whose driver offers protected memory, such as the 780M
+  on Linux; not confirmed on one yet ([#1885](https://github.com/Revivedx/SavageWindRecomp/issues/1885)). **FSR 4** no
+  longer crashes after its picture size changes many times, as when going in and out of shops
+  ([#1798](https://github.com/Revivedx/SavageWindRecomp/issues/1798)).
+- **TAA:** the thin lights of distant towers stay lit while the camera stands still
+  ([#1890](https://github.com/Revivedx/SavageWindRecomp/issues/1890)). Not tried on the AMD card of the report.
+- **Bullet time after a swim:** the drops falling off Link no longer draw white lines across the screen
+  ([#1891](https://github.com/Revivedx/SavageWindRecomp/issues/1891)).
 - **"More memory for HD textures":** the texts are back on Intel Arc
   ([#1871](https://github.com/Revivedx/SavageWindRecomp/issues/1871)), and no more triangles across the sky, or meshes
   cut short, on AMD cards on Linux ([#1884](https://github.com/Revivedx/SavageWindRecomp/issues/1884)). We tested both
@@ -183,6 +219,10 @@ files, saves and settings stay.
 
 ### Fixes
 
+- **Saving:** on PCs with few processor cores, a save could stay on "Saving" for good. No later save was written until
+  the game was closed, and the Hyrule Compendium and the Album had no pictures
+  ([#1899](https://github.com/Revivedx/SavageWindRecomp/issues/1899)). The first save of a new game no longer stops the
+  achievements with an error ([SWMMPlus#34](https://github.com/Revivedx/SWMMPlus/issues/34)).
 - **Intel graphics:** no crash from memory damaged while it is shared with the graphics card
   ([#1644](https://github.com/Revivedx/SavageWindRecomp/issues/1644),
   [#596](https://github.com/Revivedx/SavageWindRecomp/issues/596),
@@ -191,6 +231,11 @@ files, saves and settings stay.
   [#1445](https://github.com/Revivedx/SavageWindRecomp/issues/1445)), and Intel graphics of 2015-2020 with 8 GB of RAM
   use only the memory the game needs ([#1554](https://github.com/Revivedx/SavageWindRecomp/issues/1554)). That last
   one isn't confirmed on such a PC yet: tell us how it goes.
+- **AMD cards on Linux with 8 GB of RAM:** the game runs when its memory can't be shared with the graphics card, and
+  keeps its geometry in video memory there, which is much faster
+  ([#1901](https://github.com/Revivedx/SavageWindRecomp/pull/1901),
+  [#1902](https://github.com/Revivedx/SavageWindRecomp/pull/1902) by Dathinel). We tested it by turning the sharing
+  off on another card.
 - **PCs with 8 GB of RAM and a newer graphics card:** the game starts
   ([#1697](https://github.com/Revivedx/SavageWindRecomp/issues/1697)). Tested by imitating the memory limit, not on
   such a PC.
@@ -206,6 +251,12 @@ files, saves and settings stay.
 - **Starting and updating:** a `pdh.dll` in the game's folder no longer keeps the program from starting
   ([#1846](https://github.com/Revivedx/SavageWindRecomp/issues/1846)); an update that mixed files of two versions is
   named before the build, with what to do ([#1823](https://github.com/Revivedx/SavageWindRecomp/issues/1823)).
+- **Windows:** the game goes on when the graphics driver gives an error as the window comes back from minimized
+  ([#1923](https://github.com/Revivedx/SavageWindRecomp/issues/1923)), and the desktop no longer flashes over the game
+  on a PC with two graphics cards ([#1931](https://github.com/Revivedx/SavageWindRecomp/issues/1931)). Neither is
+  confirmed on the PCs of the reports yet.
+- **Subtitles:** with voices in another language, every page of a long line is shown again
+  ([#1916](https://github.com/Revivedx/SavageWindRecomp/issues/1916)).
 - **High frame rates:** arrows start to drop where they do at 30 fps
   ([#425](https://github.com/Revivedx/SavageWindRecomp/issues/425)); motion aiming has the same speed at any frame
   rate ([#1856](https://github.com/Revivedx/SavageWindRecomp/issues/1856)), and the tilt key and the gyro keys move
@@ -222,14 +273,24 @@ files, saves and settings stay.
   button always shows or hides the numbers ([#1838](https://github.com/Revivedx/SavageWindRecomp/issues/1838)).
 - **The game's own options** can be set in Configuration before the first game
   ([#1848](https://github.com/Revivedx/SavageWindRecomp/issues/1848)).
+- **Champions' powers:** with Staged recharge on, the charges take the time they should and no longer come back in
+  seconds ([#1926](https://github.com/Revivedx/SavageWindRecomp/pull/1926) by nefilbatabk-dev).
 - **macOS:** the world is no longer black with "More memory for HD textures" on
   ([#1837](https://github.com/Revivedx/SavageWindRecomp/pull/1837) by kevinherzig,
-  [#1832](https://github.com/Revivedx/SavageWindRecomp/issues/1832)).
+  [#1832](https://github.com/Revivedx/SavageWindRecomp/issues/1832)), and Chinese reads in Savage Wind's settings on newer versions of
+  macOS, not confirmed on one yet ([#1925](https://github.com/Revivedx/SavageWindRecomp/issues/1925)).
 - **Overlay and benchmark:** a full second of frame times above 120 fps, and a missing graphics card reading shows as
   missing instead of zero ([#1826](https://github.com/Revivedx/SavageWindRecomp/pull/1826),
   [#1827](https://github.com/Revivedx/SavageWindRecomp/pull/1827) by Dathinel).
 - **Crash report:** it names the model file the game was handling, which helps find a faulty mod
   ([SWMMPlus#33](https://github.com/Revivedx/SWMMPlus/issues/33)).
+- **Mods with code:** a code mod made for version 1.6.0 of the game can run on 1.9.0, Faster Master Cycle Zero the
+  first ([#1873](https://github.com/Revivedx/SavageWindRecomp/issues/1873)), and patches that add code after the end
+  of the game's own work ([SWMMPlus#35](https://github.com/Revivedx/SWMMPlus/issues/35)).
+- **Savage Wind Configuration** opens at the size you left it, maximized too
+  ([#1933](https://github.com/Revivedx/SavageWindRecomp/issues/1933)).
+- **Mirrored world:** the N on the minimap's edge goes round with the mirrored map, and Link's arrow on the big map no
+  longer flips when the cursor is on it ([#1936](https://github.com/Revivedx/SavageWindRecomp/issues/1936)).
 - **Map hints:** a mod that changes one kind, such as the mini-bosses, no longer turns off the others.
 - **Logs:** a crash in a second thread no longer breaks up the crash report, and the log names every game code library
   tried and why it wasn't used.
@@ -250,6 +311,8 @@ files, saves and settings stay.
   ([#1889](https://github.com/Revivedx/SavageWindRecomp/pull/1889) by Dathinel); command records and descriptor tests
   ([#1780](https://github.com/Revivedx/SavageWindRecomp/pull/1780),
   [#1739](https://github.com/Revivedx/SavageWindRecomp/pull/1739) by Dathinel).
+- RecompLauncher's file says that Play opens the game and what the PC needs
+  ([#1920](https://github.com/Revivedx/SavageWindRecomp/pull/1920) by Xarishark).
 - A build stops with one line when `generated/` comes from an older generator, and `SAVAGEWIND_LOG_READS` logs how
   long reads of the game's files take.
 - Documentation: menu paths, assists and cheats ([#1811](https://github.com/Revivedx/SavageWindRecomp/pull/1811) by

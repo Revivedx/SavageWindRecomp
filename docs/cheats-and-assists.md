@@ -120,7 +120,7 @@ game is shipped with Savage Wind.
 | No slipping in the rain | Link climbs wet walls as if they were dry. |
 | Call your horse from anywhere | Whistle and your horse comes from any distance with any saddle, as it does with the Ancient Saddle. Where the game keeps horses out (Hyrule Castle, for one) it still does. |
 | Cryonis blocks | How many blocks of ice can stand at once: 3 (the game's own), 5, 10 or 20. One more breaks the oldest. |
-| Running speed, Climbing speed, Swimming speed | How fast Link moves, from 100% (the game's own) to 300%. Armor and meals that make Link faster still count on top. |
+| Running speed, Climbing speed, Swimming speed | How fast Link moves, from 50% to 300% (100%: the game's own). Armor and meals that make Link faster still count on top. |
 | Heatproof, Coldproof, Fireproof, Freezeproof, Shockproof | Link has that protection at its highest level, whatever he wears. Shockproof covers lightning too. |
 | Improved horse controls | The horse answers the stick at once, small nudges included, and turns sharper at a canter and gallop without losing speed in the turn. The horse no longer stops dead and rears when it runs into something, even a small rock, at any pace. It doesn't stop at cliff edges either, even at a walk: mind where you ride. |
 | Show shrines and towers | Shows every shrine, tower, stable and ancient lab on the map, and makes the shrines, towers and labs travel destinations (a stable is shown but never travelled to). Nothing is saved and no tower is activated, so the map fog stays as it is. |
