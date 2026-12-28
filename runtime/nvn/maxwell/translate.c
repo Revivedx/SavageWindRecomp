@@ -2800,7 +2800,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
                //  6 ms in a village at night; it waits for a filter.)
                "  vec3 dn_ = dl_ / len_;\n"
                "  vec3 tx_ = normalize(cross(dn_, abs(dn_.y) < 0.9f ? vec3(0.0f, 1.0f, 0.0f) : vec3(1.0f, 0.0f, 0.0f))), ty_ = cross(dn_, tx_);\n"
-               "  float rot_ = fract(52.9829189f * fract(0.06711056f * gl_FragCoord.x + 0.00583715f * gl_FragCoord.y));\n"
+               "  float rot_ = fract(52.9829189f * fract(0.06711056f * gl_FragCoord.x + 0.00583715f * gl_FragCoord.y)%s);\n"
                "  vec3 lp_ = uintBitsToFloat(cb4[4].xyz) - rtll_o.xyz, pp_ = pw_ - rtll_o.xyz;\n"
                "  float v_ = 0.0f;\n"
                "  for (int i_ = 0; i_ < %d; i_++) {\n"
@@ -2827,7 +2827,8 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
                "    if (!hit_) v_ += 1.0f;\n"
                "  }\n"
                "  return v_ / %d.0f;\n}\n",
-           set, RT_LL_BINDING, maxwell_rt_ll_near, maxwell_rt_ll_rays, maxwell_rt_ll_size, maxwell_rt_ll_rays,
+           set, RT_LL_BINDING, maxwell_rt_ll_near, atof(maxwell_rt_ll_size) > 0.0 ? " + rtll_o.w" : "",
+           maxwell_rt_ll_rays, maxwell_rt_ll_size, maxwell_rt_ll_rays,
            maxwell_rt_ll_near, maxwell_rt_ll_own, maxwell_rt_ll_near, maxwell_rt_ll_near, maxwell_rt_ll_near, maxwell_rt_ll_near, maxwell_rt_ll_rays);
     if (c->rt_lb && !dbg)
         sp(&s, "layout(set = %d, binding = %d) uniform sampler2D rt_mask;\n"

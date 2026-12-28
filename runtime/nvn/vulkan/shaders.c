@@ -536,7 +536,7 @@ static uint64_t xlate_id_as(const char *id, const uint8_t *code, size_t max_size
     if (maxwell_rt_radd_pass(code, max_size, stage)) h = hash64(hash64(h, "rtra3", 5), &maxwell_rt_radd, sizeof maxwell_rt_radd);
     if (maxwell_rt_gi_pass(code, max_size, stage)) h = hash64(h, maxwell_rt_ao ? "rtgiA" : "rtgi1", 5);
     if (maxwell_rt_ll_pass(code, max_size, stage) == 1) {
-        h = hash64(hash64(h, maxwell_rt_ll_dbg ? "rtllD" : "rtll3", 5), maxwell_rt_ll_near, sizeof maxwell_rt_ll_near);
+        h = hash64(hash64(h, maxwell_rt_ll_dbg ? "rtllD" : atof(maxwell_rt_ll_size) > 0.0 ? "rtll4" : "rtll3", 5), maxwell_rt_ll_near, sizeof maxwell_rt_ll_near);
         h = hash64(hash64(h, &maxwell_rt_ll_rays, sizeof maxwell_rt_ll_rays), maxwell_rt_ll_size, sizeof maxwell_rt_ll_size);
         h = hash64(h, maxwell_rt_ll_own, sizeof maxwell_rt_ll_own);
     }

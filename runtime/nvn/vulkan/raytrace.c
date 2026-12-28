@@ -2369,7 +2369,7 @@ void rtr_ll_data(uint32_t a[4], float o[4]) {
     }
     a[0] = ok ? (uint32_t)addr : 0, a[1] = ok ? (uint32_t)(addr >> 32) : 0, a[2] = ok, a[3] = (uint32_t)mask;
     for (int k = 0; k < 3; k++) o[k] = ok ? (float)origin[k] : 0.0f;
-    o[3] = 0;
+    o[3] = ok && atof(maxwell_rt_ll_size) > 0.0 ? (float)(cur_frame & 63u) * 0.61803399f : 0.0f;
 }
 
 void rtr_flush_albedo(VkImageView albedo) { albedo_next = albedo; }
