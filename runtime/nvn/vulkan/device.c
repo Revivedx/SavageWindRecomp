@@ -2076,7 +2076,7 @@ static VkImageView hdr_game_views[8];
 static VmaAllocation hdr_game_mem[8];
 static uint32_t hdr_game_count;
 static VkSampler hdr_pres_sampler;
-static VkDescriptorSetLayout hdr_pres_dsl;
+static VkDescriptorSetLayout hdr_pres_dsl, hdr_ui_dsl;
 static VkPipelineLayout hdr_pq_layout, hdr_ui_layout;
 static VkPipeline hdr_pq_pipe, hdr_ui_pipe;
 static VkPipeline hdr_fg_enc_pipe, hdr_fg_dec_pipe;
@@ -3508,7 +3508,8 @@ static const char k_hdr_pq_fs[] =
     "}\n";
 static const char k_hdr_ui_fs[] =
     "#version 450\n"
-    "layout(set = 0, binding = 0) uniform sampler2D ui;\n"
+    "layout(set = 0, binding = 0) uniform sampler2D src;\n"
+    "layout(set = 0, binding = 1) uniform sampler2D ui;\n"
     "layout(push_constant) uniform P { vec4 p; } pc;\n"
     "layout(location = 0) out vec4 o;\n"
     "vec3 srgb_decode(vec3 c) {\n"
@@ -3520,13 +3521,19 @@ static const char k_hdr_ui_fs[] =
     "  return pow((c1 + c2 * y) / (1.0 + c3 * y), vec3(m2));\n"
     "}\n"
     "void main() {\n"
-    "  vec4 u = texelFetch(ui, ivec2(gl_FragCoord.xy), 0);\n"
-    "  if (u.a <= 0.0) discard;\n"
-    "  vec3 c = srgb_decode(clamp(u.rgb / u.a, 0.0, 1.0));\n"
     "  const mat3 to2020 = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);\n"
-    "  vec3 nits = max(to2020 * c, vec3(0.0)) * pc.p.z;\n"
+    "  ivec2 px = ivec2(gl_FragCoord.xy);\n"
+    "  vec3 c = max(texelFetch(src, px, 0).rgb, vec3(0.0));\n"
+    "  vec3 nits = to2020 * c * pc.p.z;\n"
     "  if (pc.p.w > 0.0) nits = min(nits, vec3(pc.p.w));\n"
-    "  o = vec4(pq(nits), u.a);\n"
+    "  vec4 u = texelFetch(ui, px, 0);\n"
+    "  if (u.a > 0.0) {\n"
+    "    vec3 ui_lin = srgb_decode(clamp(u.rgb / u.a, 0.0, 1.0));\n"
+    "    vec3 ui_nits = max(to2020 * ui_lin, vec3(0.0)) * pc.p.z;\n"
+    "    if (pc.p.w > 0.0) ui_nits = min(ui_nits, vec3(pc.p.w));\n"
+    "    nits = mix(nits, ui_nits, clamp(u.a, 0.0, 1.0));\n"
+    "  }\n"
+    "  o = vec4(pq(nits), 1.0);\n"
     "}\n";
 static const char k_hdr_fg_enc_fs[] =  // (float picture -> PQ: .z the UI white in nits; no cap, the present caps)
     "#version 450\n"
@@ -3589,7 +3596,8 @@ static VkPipeline hdr_fullscreen_pipe(const char *fs, bool blend, VkFormat fmt) 
     VkPipelineRenderingCreateInfo ri = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
                                         .colorAttachmentCount = 1, .pColorAttachmentFormats = &fmt};
     VkPipelineDepthStencilStateCreateInfo dss = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    VkPipelineLayout layout = blend ? hdr_ui_layout : hdr_pq_layout;
+    VkPipelineLayout layout = hdr_pq_layout;  // (blend unused for single-pass HDR composite)
+    if (fs == k_hdr_ui_fs) layout = hdr_ui_layout;
     VkGraphicsPipelineCreateInfo gi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri, .stageCount = 2,
                                        .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia, .pViewportState = &vp,
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &dss,
@@ -3609,6 +3617,7 @@ static void hdr_present_release(void) {
     if (hdr_pq_layout) vkDestroyPipelineLayout(g_vk.dev, hdr_pq_layout, NULL), hdr_pq_layout = VK_NULL_HANDLE;
     if (hdr_ui_layout) vkDestroyPipelineLayout(g_vk.dev, hdr_ui_layout, NULL), hdr_ui_layout = VK_NULL_HANDLE;
     if (hdr_pres_dsl) vkDestroyDescriptorSetLayout(g_vk.dev, hdr_pres_dsl, NULL), hdr_pres_dsl = VK_NULL_HANDLE;
+    if (hdr_ui_dsl) vkDestroyDescriptorSetLayout(g_vk.dev, hdr_ui_dsl, NULL), hdr_ui_dsl = VK_NULL_HANDLE;
     if (hdr_pres_sampler) vkDestroySampler(g_vk.dev, hdr_pres_sampler, NULL), hdr_pres_sampler = VK_NULL_HANDLE;
     hdr_pres_fmt = VK_FORMAT_UNDEFINED;
 }
@@ -3624,21 +3633,27 @@ static bool hdr_present_init(void) {
     VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
     VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1,
                                           .pBindings = &b};
+    VkDescriptorSetLayoutBinding ub[2] = {
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo uli = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2,
+                                           .pBindings = ub};
     VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
     VkPipelineLayoutCreateInfo pl = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                      .pSetLayouts = &hdr_pres_dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
     if (vkCreateSampler(g_vk.dev, &si, NULL, &hdr_pres_sampler) != VK_SUCCESS ||
-        vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &hdr_pres_dsl) != VK_SUCCESS) {
+        vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &hdr_pres_dsl) != VK_SUCCESS ||
+        vkCreateDescriptorSetLayout(g_vk.dev, &uli, NULL, &hdr_ui_dsl) != VK_SUCCESS) {
         LOG("[vk] HDR present resources unavailable; the picture goes out unconverted\n");
         hdr_present_release();
         return false;
     }
     VkPipelineLayoutCreateInfo plq = pl, plu = pl;
     if (vkCreatePipelineLayout(g_vk.dev, &plq, NULL, &hdr_pq_layout) != VK_SUCCESS) hdr_pq_layout = VK_NULL_HANDLE;
-    plu.pSetLayouts = &hdr_pres_dsl;
+    plu.pSetLayouts = &hdr_ui_dsl;
     if (vkCreatePipelineLayout(g_vk.dev, &plu, NULL, &hdr_ui_layout) != VK_SUCCESS) hdr_ui_layout = VK_NULL_HANDLE;
     if (hdr_pq_layout) hdr_pq_pipe = hdr_fullscreen_pipe(k_hdr_pq_fs, false, hdr_format);
-    if (hdr_ui_layout) hdr_ui_pipe = hdr_fullscreen_pipe(k_hdr_ui_fs, true, hdr_format);
+    if (hdr_ui_layout) hdr_ui_pipe = hdr_fullscreen_pipe(k_hdr_ui_fs, false, hdr_format);
     if (!hdr_pq_pipe || !hdr_ui_pipe) {
         LOG("[vk] HDR present passes unavailable; the picture goes out unconverted\n");
         hdr_present_release();
@@ -3664,8 +3679,26 @@ static void hdr_pass_draw(VkCommandBuffer cb, VkPipeline p, VkPipelineLayout l, 
     rec_CmdDraw(cb, 3, 1, 0, 0);
 }
 
+static void hdr_ui_pass_draw(VkCommandBuffer cb, VkImageView src, VkImageView ui, const float nits[4]) {
+    VkDescriptorSet ds = vk_alloc_set(hdr_ui_dsl);
+    VkDescriptorImageInfo ii[2] = {
+        {hdr_pres_sampler, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {hdr_pres_sampler, ui, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+    VkWriteDescriptorSet w[2] = {
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0,
+         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 1,
+         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[1]}};
+    rec_UpdateDescriptorSets(2, w);
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hdr_ui_pipe);
+    vk_dyn_forget();
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hdr_ui_layout, 0, 1, &ds, 0, NULL);
+    rec_CmdPushConstants(cb, hdr_ui_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, nits);
+    rec_CmdDraw(cb, 3, 1, 0, 0);
+}
+
 // After the game's frame, the float picture in hdr_game_images[i] into the HDR10 swapchain. menu: g_vk.sc_images[i]
-// holds the overlay menu (premultiplied sRGB over a clear 0) and is blended on at the UI white.
+// holds the overlay menu (premultiplied sRGB over a clear 0) and is blended in linear light at the UI white before PQ.
 static void hdr_game_write(VkCommandBuffer cb, uint32_t i, bool menu) {
     if (!hdr_present_init()) {
         image_barrier(cb, hdr_sc_images[i], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -3691,8 +3724,8 @@ static void hdr_game_write(VkCommandBuffer cb, uint32_t i, bool menu) {
     nits[3] = nits[0];  // the display peak is the final cap for every element: scene, flashes, particles, menu
     static int logged;
     if (!logged++) LOG("[hdr] present: paper white %.0f nits, peak %.0f nits (final cap)\n", nits[2], nits[0]);
-    hdr_pass_draw(cb, hdr_pq_pipe, hdr_pq_layout, hdr_game_views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, nits);
-    if (menu) hdr_pass_draw(cb, hdr_ui_pipe, hdr_ui_layout, g_vk.sc_views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, nits);
+    if (menu) hdr_ui_pass_draw(cb, hdr_game_views[i], g_vk.sc_views[i], nits);
+    else hdr_pass_draw(cb, hdr_pq_pipe, hdr_pq_layout, hdr_game_views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, nits);
     rec_CmdEndRendering(cb);
     vk_dyn_forget();
     image_barrier(cb, hdr_sc_images[i], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
