@@ -191,8 +191,8 @@ follows the display's HDR state at the next start.
   stable mapping between display numbers and those groups, so on an unusual multi-monitor setup the description may
   name another display's profile. The log and the setting's description name the profile used. On Linux and macOS the
   peak is set manually.
-- The overlay menu is composited with the game's float picture in linear Rec. 2020 nits before PQ encoding
-  (`hdr_ui_pass_draw`), so translucent panels and anti-aliased edges blend in linear light.
+- The overlay menu is composited with the game's float picture on the sRGB curve before PQ encoding
+  (`hdr_ui_pass_draw`), so translucent panels and anti-aliased edges match SDR.
 - The extended curve needs the scene's 1600x900 (docked) tonemap target; at the game's 1280x720 handheld resolution
   that target stays 10-bit and highlights clip at white, as without HDR.
 - The optional **Video > Colour** grade, including its LUT, still runs on the HDR scene (`exec.c` `scene_post`,

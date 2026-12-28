@@ -3512,6 +3512,9 @@ static const char k_hdr_ui_fs[] =
     "layout(set = 0, binding = 1) uniform sampler2D ui;\n"
     "layout(push_constant) uniform P { vec4 p; } pc;\n"
     "layout(location = 0) out vec4 o;\n"
+    "vec3 srgb_encode(vec3 c) {\n"
+    "  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greaterThan(c, vec3(0.0031308)));\n"
+    "}\n"
     "vec3 srgb_decode(vec3 c) {\n"
     "  return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));\n"
     "}\n"
@@ -3531,7 +3534,7 @@ static const char k_hdr_ui_fs[] =
     "    vec3 ui_lin = srgb_decode(clamp(u.rgb / u.a, 0.0, 1.0));\n"
     "    vec3 ui_nits = max(to2020 * ui_lin, vec3(0.0)) * pc.p.z;\n"
     "    if (pc.p.w > 0.0) ui_nits = min(ui_nits, vec3(pc.p.w));\n"
-    "    nits = mix(nits, ui_nits, clamp(u.a, 0.0, 1.0));\n"
+    "    nits = srgb_decode(mix(srgb_encode(nits / pc.p.z), srgb_encode(ui_nits / pc.p.z), clamp(u.a, 0.0, 1.0))) * pc.p.z;\n"
     "  }\n"
     "  o = vec4(pq(nits), 1.0);\n"
     "}\n";
@@ -3698,7 +3701,7 @@ static void hdr_ui_pass_draw(VkCommandBuffer cb, VkImageView src, VkImageView ui
 }
 
 // After the game's frame, the float picture in hdr_game_images[i] into the HDR10 swapchain. menu: g_vk.sc_images[i]
-// holds the overlay menu (premultiplied sRGB over a clear 0) and is blended in linear light at the UI white before PQ.
+// holds the overlay menu (premultiplied sRGB over a clear 0) and is blended on the sRGB curve at the UI white before PQ.
 static void hdr_game_write(VkCommandBuffer cb, uint32_t i, bool menu) {
     if (!hdr_present_init()) {
         image_barrier(cb, hdr_sc_images[i], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
