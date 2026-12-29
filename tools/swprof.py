@@ -2,7 +2,7 @@
 """Reads a capture of the on-demand profiler (runtime/prof.c) and says where the time went.
 
 Usage:
-  swprof.py [capture.swprof] [--top N] [--slow MS] [--json FILE] [--csv FILE] [--frames FIRST:LAST] [--exe RUNTIME_BINARY]
+  swprof.py [capture.swprof] [--top N] [--slow MS] [--json FILE] [--csv FILE] [--frames FIRST:LAST] [--exe RUNTIME_BINARY] [--thread NAME]
 
 Without a file the newest profile/swprof-*.swprof is used. Python 3.8, standard library only.
 
@@ -296,10 +296,10 @@ def wait_intervals(cap, ti):
     return merged
 
 
-def sampler_summary(cap, fr, span, nframes, symbols):
+def sampler_summary(cap, fr, span, nframes, symbols, thread=None):
     """Where the threads were, by sample: game code / the runtime / the driver and system / waiting. Runtime functions
     by self (top frame) and inclusive (anywhere in the stack); what the runtime was doing when a sample sat in the
-    driver or system."""
+    driver or system. When thread is given, only samples from that thread name are counted."""
     if not cap.samples:
         return {}
     mods = sorted(cap.modules)
@@ -327,6 +327,8 @@ def sampler_summary(cap, fr, span, nframes, symbols):
             continue
         ti = by_tid.get(tid)
         tname = cap.threads[ti][0] if ti is not None else f'os thread {tid}'
+        if thread is not None and tname != thread:
+            continue
         if ti is not None and ti not in waits:
             waits[ti] = wait_intervals(cap, ti)
         times[tname].append(t)
@@ -368,6 +370,7 @@ def sampler_summary(cap, fr, span, nframes, symbols):
 
     return {
         'samples': total, 'interval_ms': round(interval, 3), 'symbols_note': symbols.note,
+        **({'thread_filter': thread} if thread is not None else {}),
         'threads': [{'name': n, 'samples': sum(c.values()),
                      **{k: round(100 * c[k] / sum(c.values()), 1) for k in CATEGORIES}}
                     for n, c in sorted(split.items(), key=lambda kv: -sum(kv[1].values()))],
@@ -382,7 +385,7 @@ def _inside(intervals, t):
     return i >= 0 and intervals[i][0] <= t < intervals[i][1]
 
 
-def analyse(cap, first=None, last=None, exe=None):
+def analyse(cap, first=None, last=None, exe=None, thread=None):
     fr = Frames(cap, first, last)
     nframes = max(len(fr.items), 1)
     result = {'file': os.path.basename(cap.path), 'duration_s': round(cap.duration_ms / 1000, 3), 'events': cap.records,
@@ -403,6 +406,8 @@ def analyse(cap, first=None, last=None, exe=None):
     per_frame_self = collections.defaultdict(lambda: collections.defaultdict(float))  # frame mark index -> key -> ms
     top = collections.defaultdict(lambda: [0, 0.0])  # (thread, name) -> calls, self ms
     for ti, (tname, tid) in enumerate(cap.threads):
+        if thread is not None and tname != thread:
+            continue
         stats, events = build_tree(cap.zones[ti], cap.sites, span)
         zone_frames = collections.defaultdict(lambda: collections.defaultdict(float))
         for start, end, path in events:
@@ -473,7 +478,10 @@ def analyse(cap, first=None, last=None, exe=None):
                                       'top': [{'thread': k[0], 'name': k[1], 'ms': round(v, 2)} for k, v in cause]})
     result['gpu'] = gpu_summary(cap, fr, span, nframes)
     runtime = next((m for m in cap.modules if m[3] == MOD_RUNTIME), None)
-    result['sampler'] = sampler_summary(cap, fr, span, nframes, Symbols(exe, runtime))
+    result['sampler'] = sampler_summary(cap, fr, span, nframes, Symbols(exe, runtime), thread=thread)
+    if thread is not None and not result['threads'] and not result['sampler']:
+        known = ', '.join(sorted({name for name, _ in cap.threads}))
+        raise SystemExit(f'no thread named {thread!r} in capture (known threads: {known})')
     per = result['sampler'].pop('_per_frame', {}) if result['sampler'] else {}
     for sf, (i, n, start, dur) in zip(result['slow_frames'], sorted(fr.items, key=lambda it: -it[3])[:10]):
         c = per.get(i)
@@ -542,7 +550,8 @@ def text_report(res, top_n, slow_ms):
             w(f"  {r['ms_per_frame']:8.3f}  {r['rows_per_frame']:7.2f}x  {r['draws_per_frame']:8.1f} draws  max {r['max_ms']:.2f}  {r['name']}")
     sp = res.get('sampler')
     if sp:
-        w(f"\nSampler: {sp['samples']} samples, one per {sp['interval_ms']} ms per thread. Share of each thread's time:")
+        label = f"Sampler (thread {sp['thread_filter']})" if sp.get('thread_filter') else 'Sampler'
+        w(f"\n{label}: {sp['samples']} samples, one per {sp['interval_ms']} ms per thread. Share of each thread's time:")
         w(f"  {'thread':<24}{'samples':>8}" + ''.join(f'{c:>15}' for c in CATEGORIES))
         for t in sp['threads']:
             w(f"  {t['name']:<24}{t['samples']:>8}" + ''.join(f'{t[c]:>14}%' for c in CATEGORIES))
@@ -616,6 +625,7 @@ def main(argv=None):
     ap.add_argument('--csv', metavar='FILE', help='one row per frame: its time and the self time of the top places')
     ap.add_argument('--frames', metavar='FIRST:LAST', help='only these frame numbers')
     ap.add_argument('--exe', metavar='FILE', help='the runtime binary of the captured run, to name its functions in the sampler section')
+    ap.add_argument('--thread', metavar='NAME', help='only this thread in the sampler, top places and zone report (e.g. vk-record, nvn-queue)')
     a = ap.parse_args(argv)
     path = a.capture or newest()
     if not path:
@@ -625,7 +635,7 @@ def main(argv=None):
         lo, _, hi = a.frames.partition(':')
         first = int(lo) if lo else None
         last = int(hi) if hi else None
-    res = analyse(Capture(path), first, last, a.exe)
+    res = analyse(Capture(path), first, last, a.exe, a.thread)
     print(text_report(res, a.top, a.slow))
     if a.csv:
         write_csv(res, a.csv)
