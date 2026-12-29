@@ -121,6 +121,9 @@ int bind_pad_from_name(const char *name);
 // preserving JumpButtonChange and raw Switch injection. Before act_schema = 2, legacy ini raw-button rebinds migrate
 // for action/device pairs without an act_* line. Menus also use the Switch layer. input.c publishes host state.
 #define ACT_COUNT 41
+// Not one of the game's: its ledge prompt (climbing down from an edge) on a binding of its own. For act_set and act_set2,
+// and in the ini (act_key_41 = ...)
+#define ACT_CLIMB_DOWN 41
 enum { ACT_FOLLOW = -1, ACT_NONE = -2 };
 extern int16_t g_act_key[ACT_COUNT];  // SDL_Scancode / BIND_MOUSE + button, or ACT_NONE
 extern int16_t g_act_pad[ACT_COUNT];  // PADB value or ACT_NONE
@@ -128,7 +131,10 @@ extern int16_t g_act_key2[ACT_COUNT]; // optional secondary key, or ACT_NONE
 extern int16_t g_act_pad2[ACT_COUNT]; // optional secondary controller button, or ACT_NONE
 // An action as a capture slot: bind_capture_begin(dev, BIND_ACTION + id)
 #define BIND_ACTION 0x100
-static inline bool bind_slot_is_action(int slot) { return slot >= BIND_ACTION && slot < BIND_ACTION + ACT_COUNT; }
+static inline bool bind_slot_is_action(int slot) { return slot >= BIND_ACTION && slot <= BIND_ACTION + ACT_CLIMB_DOWN; }
+// The rows of the actions on the Controls pages, 0 to ACT_COUNT: the ledge prompt's comes right after Interact's
+static inline int act_row(int row) { return row == 0 ? 0 : row == 1 ? ACT_CLIMB_DOWN : row - 1; }
+int act_bound(int dev, int id, bool second);  // the stored binding of an action or the ledge prompt, or ACT_NONE
 
 // Rotate a signed stick vector (+X right, +Y up) in 90-degree clockwise steps (0=off, 1=90 CW, 2=180, 3=90 CCW).
 static inline int32_t input_stick_neg(int32_t v) { return v <= -32767 ? 32767 : v >= 32767 ? -32767 : -v; }
@@ -176,6 +182,11 @@ bool act_sprint_custom(void);  // Sprint has a binding of its own: the game asks
 bool act_cycle_live(void);  // the game asks about Cycle accelerate (38) every frame: Link rides the Master Cycle Zero
 // The HUD's A prompt: 0 while it isn't shown, else a hash of its label (the same text: the same prompt, in any language)
 uint32_t act_a_prompt_label(void);
+uint32_t act_label_hash(const uint16_t *text);  // what act_a_prompt_label gives for these words (UTF-16)
+bool act_climb_bound(void);                     // the ledge prompt has a binding
+void prompt_text_poll(void);                    // (runtime/prompt_text.c: reads those words once the prompt has a binding)
+bool act_climb_prompt(void);                    // ... and that prompt is on screen
+void act_climb_label(uint32_t label);           // the words it is known by (0: unknown, Interact keeps the prompt)
 // A pane of the HUD's A slot by name (DoCommand_00 > N_A_00 > ...), or 0
 uint64_t act_a_slot_pane(const char *name);
 // A pane of one of the HUD's four face-button diamond slots (slot 0..3: N_A_00, N_B_00, N_X_00, N_Y_00), or 0

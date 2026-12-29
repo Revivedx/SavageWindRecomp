@@ -34,6 +34,7 @@
 
 #include "i18n.h"
 #include "binding_row_layout.h"
+#include "auto_quality_ui.h"
 #include "option_rows.h"
 #include "../korok_sensor.h"
 
@@ -114,7 +115,8 @@ enum { KIND_TOGGLE = 0, KIND_CHOICE = 1, KIND_BUTTON = 2 };
 enum Page { P_MAIN, P_GAMEPLAY, P_VIDEO, P_COLOUR, P_AUDIO, P_CONTROLS, P_BINDS, P_LANGUAGE, P_ACCESS, P_VIDEO_ADV, P_HDR,
             P_HUD, P_ACHIEVEMENTS, P_COUNT };
 // A_FIXED: a greyed row for an input that can never be rebound (Item.arg: 0 Esc, 1 F2); A_BIND: Item.arg is a binding slot (an input, or BIND_ACTION + an action); the next key, mouse button or controller button binds it
-enum Action { A_NONE, A_PAGE, A_BIND, A_BINDS_HEADER, A_RESET_BINDS, A_RESTART, A_QUIT, A_SIZE_LIST, A_FIXED, A_REPORT, A_SAVE_HDR_LOOK, A_RESET_LIGHTS };
+enum Action { A_NONE, A_PAGE, A_BIND, A_BINDS_HEADER, A_RESET_BINDS, A_RESTART, A_QUIT, A_SIZE_LIST, A_FIXED, A_REPORT, A_SAVE_HDR_LOOK, A_RESET_LIGHTS,
+              A_CHOOSE_QUALITY };
 static char g_report_dir[64];  // Problem report: the zip made this run (its row's description names it)
 
 struct Item {
@@ -451,7 +453,7 @@ void build_items(void) {
                      [](const Item &) { return graphics_preset_count(rtr_started_with()) + 1; },
                      [](const Item &, int x) {
                          int k = rtr_started_with();
-                         return tr(x < graphics_preset_count(k) ? g_gpreset_names[graphics_preset_id(x, k)] : "Custom");
+                         return tr(x < graphics_preset_count(k) ? g_gpreset_names[graphics_preset_id(x, k)] : auto_quality_row_name());
                      },
                      [](const Item &) {
                          int k = rtr_started_with(), p = graphics_preset_row(graphics_preset_current(), k);
@@ -467,6 +469,8 @@ void build_items(void) {
                                   : it.desc);
     };
     v.push_back(gp);
+    v.push_back(button(P_VIDEO, "Automatic (benchmark)", "Runs the benchmark and sets the highest quality that holds 60 fps. Opens the Savage Wind menu, where you start it and can undo it.",
+                       "Open", A_CHOOSE_QUALITY, 0));
     v.push_back(button(P_VIDEO, "Advanced options", "Draw distance, upscaler, anti-aliasing, shadows, bloom and more.", "Open", A_PAGE, P_VIDEO_ADV));
     v.push_back(toggle(P_VIDEO, "Transparent graphics menu",
                        "Keep the game visible behind the in-game menu while adjusting Video, Colour, and HDR settings.",
@@ -546,6 +550,9 @@ void build_items(void) {
     v.push_back(toggle(P_GAMEPLAY, "Start at Continue", "Goes past the title screen into your latest save by itself. Any button stops it. From the next start.",
                        [](const Item &) { return (int)g_settings.auto_continue; },
                        [](const Item &, int x) { g_settings.auto_continue = x; }, 0));
+    v.push_back(toggle(P_GAMEPLAY, "Continue after Game Over", "When Link dies, takes Continue by itself. If he dies again within a minute, the menu stays.",
+                       [](const Item &) { return (int)g_settings.game_over_continue; },
+                       [](const Item &, int x) { g_settings.game_over_continue = x; }, 0));
     v.push_back(choice(P_GAMEPLAY, "Dialogue text speed",
                        "How fast dialogue text appears during conversations.",
                        [](const Item &) { return N(k_text_speed); },
@@ -1235,6 +1242,9 @@ void build_items(void) {
     v.push_back(toggle(P_VIDEO_ADV, "Map zoom blur", "Blurs the map for a moment when it opens and after each zoom. Off: sharp straight away.",
                        [](const Item &) { return (int)g_settings.map_zoom_blur; },
                        [](const Item &, int x) { g_settings.map_zoom_blur = x; }, 1));
+    v.push_back(toggle(P_VIDEO_ADV, "Quick menu blur", "Blurs the world while you choose a weapon, a shield, a bow or a rune. Off: it stays sharp.",
+                       [](const Item &) { return (int)g_settings.menu_blur; },
+                       [](const Item &, int x) { g_settings.menu_blur = x; }, 1));
     v.push_back(toggle(P_VIDEO_ADV, "Ambient occlusion", "Soft contact shadows in corners and foliage. Off: cleaner, faster.",
                        [](const Item &) { return (int)g_settings.ambient_occlusion; },
                        [](const Item &, int x) { g_settings.ambient_occlusion = x; }, 1));
@@ -1270,6 +1280,9 @@ void build_items(void) {
     v.push_back(toggle(P_VIDEO_ADV, "Ground cover", "Distant grass ground-cover layer. Off: keeps near grass blades only.",
                        [](const Item &) { return (int)g_settings.grass_quads; },
                        [](const Item &, int x) { g_settings.grass_quads = x; }, 1));
+    v.push_back(toggle(P_VIDEO_ADV, "Cut grass", "Weapons and bombs cut the grass. Off: it stays standing.",
+                       [](const Item &) { return (int)g_settings.cut_grass; },
+                       [](const Item &, int x) { g_settings.cut_grass = x; }, 1));
     v.push_back(choice(P_VIDEO_ADV, "Grass distance", "How far out grass blades are drawn. High reaches about 2.45x independently of Draw distance.",
                        [](const Item &) { return N(k_grass_dist); }, [](const Item &, int x) { return tr(k_grass_dist[x]); },
                        [](const Item &) { return g_settings.grass_distance >= 0 && g_settings.grass_distance < GRASS_DIST_COUNT ? g_settings.grass_distance : 0; },
@@ -1447,7 +1460,7 @@ void build_items(void) {
             {"Motorcycle headlight", "Headlight hue", "Headlight saturation", "Headlight strength"}};
         static const char *const desc[LIGHT_KIND_COUNT] = {
             "The colour of the light that lamps and lanterns throw. Their glass, paper lanterns and windows keep their own colour. Game's own: unchanged.",
-            "The colour of campfires and standing torches: the flames, the sparks and their light. Embers, fire arrows, other fires and blue flames keep their own colour. A torch carried in hand changes its flame, not its light. Game's own: unchanged.",
+            "The colour of campfires and standing torches: the flames, the sparks and their light. Embers, fire arrows, other fires and blue flames keep their own colour. A torch carried in hand changes with them. Game's own: unchanged.",
             "The colour of the motorcycle's headlight. Game's own: unchanged."};
         for (int k = 0; k < LIGHT_KIND_COUNT; k++) {
             Item c = choice(P_COLOUR, title[k][0], desc[k], [](const Item &) { return g_light_colour_count; },
@@ -2025,8 +2038,13 @@ void build_items(void) {
         if (!slot_has_pad(slot)) it.desc = "Press A, then the new key. Esc cancels.";
         v.push_back(it);
     };
-    for (int id = 0; id < ACT_COUNT; id++)
-        if (!act_hidden(id) && act_name(id)) bind(BIND_ACTION + id, act_name(id));
+    for (int row = 0; row <= ACT_COUNT; row++) {
+        const int id = act_row(row);
+        if (act_hidden(id) || !act_name(id)) continue;
+        bind(BIND_ACTION + id, act_name(id));
+        if (id == ACT_CLIMB_DOWN)
+            v.back().desc = "Once bound, Interact no longer climbs down on that device.";
+    }
     // the game's menus: what the Switch buttons do outside the actions, listed by function (never by button name)
     for (int sl : {BIND_PLUS, BIND_MINUS, BIND_UP, BIND_LEFT, BIND_RIGHT, BIND_DOWN, BIND_A, BIND_B, BIND_X, BIND_Y,
                    BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_MENU_SUBTAB_PREV, BIND_MENU_SUBTAB_NEXT, BIND_DURABILITY,
@@ -2270,7 +2288,7 @@ void build_items(void) {
     v.push_back(toggle(P_ACCESS, "Infinite stamina", "The stamina wheel never runs out.",
                        [](const Item &) { return (int)g_settings.infinite_stamina; },
                        [](const Item &, int x) { g_settings.infinite_stamina = x; }, 0));
-    v.push_back(choice(P_ACCESS, "Stamina drain", "How fast stamina drains. 100% is the game's own.",
+    v.push_back(choice(P_ACCESS, "Stamina drain", "How fast stamina drains, except the bow in midair. 100% is the game's own.",
                        [](const Item &) { return N(k_damage); },
                        [](const Item &, int x) {
                            static std::string s;
@@ -2870,7 +2888,7 @@ void quit_poll(void) {
 
 // ---- The F1 menu (runtime/ui/menu.mm): the rows of these pages it has none of its own for, through the same Items, so
 // both menus change a setting the same way (the game's Options screen gives way to the F1 menu: rt_pause_button)
-static const char *const k_f1_gameplay[] = {"Start at Continue", "Skip fast travel animation", "Skip cutscenes", "Dialogue text speed",
+static const char *const k_f1_gameplay[] = {"Start at Continue", "Continue after Game Over", "Skip fast travel animation", "Skip cutscenes", "Dialogue text speed",
                                             "Keep crouch after camera",
                                             "Day/night cycle length", "Mirrored world", "Rain frequency", "Thunderstorm frequency",
                                             "Rain intensity", "Champion staged recharge", "Quick inventory sorting",
@@ -3307,6 +3325,9 @@ extern "C" int rt_opt_decide(uint64_t row) {
         settings_save();
         mark_all_rows(rd64(row));
         return 2;
+    case A_CHOOSE_QUALITY:
+        menu_open_page(0);  // (Video in the F1 menu: its button, and its result with Undo)
+        return 2;
     case A_QUIT:
         return 3;
     case A_REPORT: {  // (runtime/problem_report.c) made in the data folder; no file manager over the game
@@ -3315,6 +3336,18 @@ extern "C" int rt_opt_decide(uint64_t row) {
     }
     }
     return 2;
+}
+
+// A row's value as its text (ui/auto_quality_ui.mm); false: no row has that title
+extern "C" bool game_options_value(const char *title, char *out, size_t size) {
+    ensure_items();
+    for (const Item &it : g_items) {
+        if (it.kind == KIND_BUTTON || !it.title || strcmp(it.title, title)) continue;
+        const int v = it.get(it);
+        snprintf(out, size, "%s", it.kind == KIND_TOGGLE ? tr(v ? "On" : "Off") : it.label(it, v));
+        return true;
+    }
+    return false;
 }
 
 // Window size's list (menu.mm, render thread): a size was picked, the row shows it

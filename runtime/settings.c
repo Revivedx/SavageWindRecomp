@@ -1,4 +1,6 @@
 #include "settings.h"
+#include "auto_quality.h"
+#include "auto_quality_plan.h"
 #include "light_colour.h"
 #include "gpu_select.h"
 
@@ -27,6 +29,7 @@ const char *const g_filter_keys[FILTER_COUNT] = {"off", "crt", "scanlines", "com
                                                  "greys", "early", "mosaic", "fewer", "smooth", "3d"};
 
 Settings g_settings = {
+    .auto_level = -1,
     .retain_manual_saves = false,  // (off by default: each manual save kept takes about 1 MB, with no cap)
     .fullscreen = false,
     .volume = 1.0f,
@@ -53,6 +56,7 @@ Settings g_settings = {
     .damage_dealt = 100,
     .perfect_dodge_window = 100,
     .run_speed = 100,
+    .sprint_speed = 100,
     .swim_speed = 100,
     .climb_speed = 100,
     .cryonis_blocks = 3,
@@ -62,6 +66,7 @@ Settings g_settings = {
     .item_multiplier = 1,
     .upscaler = UPSCALE_DEFAULT,  // (Off: the window's resolution; MetalFX on macOS)
     .upscale_quality = UPQ_QUALITY,
+    .dlss_preset = DLSS_PRESET_OPT_AUTO,
     .game_fxaa = true,
     .anisotropy = 1,  // (2x: the Original graphics preset)
     .render_scale = RSCALE_100,
@@ -139,6 +144,8 @@ Settings g_settings = {
     .bloom = 100,
     .depth_of_field = true,
     .map_zoom_blur = true,
+    .menu_blur = true,
+    .cut_grass = true,
     .ambient_occlusion = true,
     .finer_ao = FINER_AO_OFF,
     .debanding = false,
@@ -454,9 +461,21 @@ void settings_reload(void) {
 }
 
 static void settings_step_9(bool local_key);
+static const char *const k_aq_level[AQ_LEVELS] = {"potato", "original_dynamic", "original", "high", "savage"};
+static const char *const k_aq_field[AQF_COUNT];
+static AqSet aq_seen;  // the settings as last read, saved or set by a preset: what differs at a save is the player's
+static AqSet aq_read(void);
+static void aq_note_by_hand(void);
 // Gameplay > Armor look: an armor's actor name ("Armor_005_Head"), or worn
 static void look_set(char out[64], const char *val) {
     snprintf(out, 64, "%s", !strncmp(val, "Armor_", 6) && strlen(val) < 64 && !strpbrk(val, "/\\.") ? val : "");
+}
+
+static const char *const k_dlss_preset[DLSS_PRESET_OPT_COUNT] = {"auto", "e", "k"};
+static int dlss_preset_of(const char *val) {
+    for (int i = 0; i < DLSS_PRESET_OPT_COUNT; i++)
+        if (!strcmp(val, k_dlss_preset[i])) return i;
+    return DLSS_PRESET_OPT_AUTO;
 }
 
 void settings_load(void) {
@@ -469,6 +488,7 @@ void settings_load(void) {
         gyro_startup_overrides();
         pc_controls_env();
         hdr_look_init_peak();
+        aq_seen = aq_read();
         return;
     }
     char line[256];
@@ -541,6 +561,9 @@ void settings_load(void) {
         else if (!strcmp(key, "upscaler_quality")) {
             for (int i = 0; i < UPQ_COUNT; i++)
                 if (!strcmp(val, k_quality[i])) g_settings.upscale_quality = i;
+        }
+        else if (!strcmp(key, "dlss_preset")) {
+            g_settings.dlss_preset = dlss_preset_of(val);
         }
         else if (!strcmp(key, "window_size")) {  // (WxH in pixels, or default)
             int w = 0, h = 0;
@@ -885,6 +908,15 @@ void settings_load(void) {
         else if (!strcmp(key, "stick_camera_x")) g_settings.stick_cam_x = atoi(val);  // (percent)
         else if (!strcmp(key, "stick_camera_y")) g_settings.stick_cam_y = atoi(val);  // (percent)
         else if (!strcmp(key, "start_at_continue")) g_settings.auto_continue = atoi(val) != 0;
+        else if (!strcmp(key, "auto_level")) {
+            for (int i = 0; i < AQ_LEVELS; i++)
+                if (!strcmp(val, k_aq_level[i])) g_settings.auto_level = i;
+        }
+        else if (!strcmp(key, "set_by_hand")) {  // (a line for each)
+            for (int i = 0; i < AQF_COUNT; i++)
+                if (!strcmp(val, k_aq_field[i])) g_settings.by_hand |= AQF_BIT(i);
+        }
+        else if (!strcmp(key, "game_over_continue")) g_settings.game_over_continue = atoi(val) != 0;
         else if (!strcmp(key, "text_speed")) {
             for (int i = 0; i < TEXT_SPEED_COUNT; i++)
                 if (!strcmp(val, k_text_speed[i])) g_settings.text_speed = i;
@@ -978,6 +1010,7 @@ void settings_load(void) {
         else if (!strcmp(key, "climb_speed")) g_settings.climb_speed = atoi(val);
         else if (!strcmp(key, "swim_speed")) g_settings.swim_speed = atoi(val);
         else if (!strcmp(key, "run_speed")) g_settings.run_speed = atoi(val);
+        else if (!strcmp(key, "sprint_speed")) g_settings.sprint_speed = atoi(val);
         else if (!strcmp(key, "resist_heat")) g_settings.resist_heat = atoi(val) != 0;
         else if (!strcmp(key, "resist_cold")) g_settings.resist_cold = atoi(val) != 0;
         else if (!strcmp(key, "resist_fire")) g_settings.resist_fire = atoi(val) != 0;
@@ -1017,6 +1050,8 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "depth_of_field")) g_settings.depth_of_field = atoi(val) != 0;
         else if (!strcmp(key, "map_zoom_blur")) g_settings.map_zoom_blur = atoi(val) != 0;
+        else if (!strcmp(key, "menu_blur")) g_settings.menu_blur = atoi(val) != 0;
+        else if (!strcmp(key, "cut_grass")) g_settings.cut_grass = atoi(val) != 0;
         else if (!strcmp(key, "ambient_occlusion")) g_settings.ambient_occlusion = atoi(val) != 0;
         else if (!strcmp(key, "finer_ao")) g_settings.finer_ao = atoi(val) < 0 || atoi(val) >= FINER_AO_COUNT ? FINER_AO_FULL : atoi(val);
         else if (!strcmp(key, "debanding")) g_settings.debanding = atoi(val) != 0;
@@ -1185,6 +1220,7 @@ void settings_load(void) {
     g_settings.climb_speed = CLAMP(g_settings.climb_speed, 50, 300);
     g_settings.swim_speed = CLAMP(g_settings.swim_speed, 50, 300);
     g_settings.run_speed = CLAMP(g_settings.run_speed, 50, 300);
+    g_settings.sprint_speed = CLAMP(g_settings.sprint_speed, 50, 300);
     if ((g_settings.perfect_dodge_window < 100 && g_settings.perfect_dodge_window != 0) ||  // (0: off)
         g_settings.perfect_dodge_window > PERFECT_DODGE_WINDOW_MAX)
         g_settings.perfect_dodge_window = 100;
@@ -1199,10 +1235,30 @@ void settings_load(void) {
     pc_controls_env();
     gyro_startup_overrides();
     hdr_look_init_peak();
+    aq_seen = aq_read();
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
 
 static atomic_bool save_held, save_wanted;
+
+// The DLSS model (dlss_preset) is only changed with the game closed. While it runs, every save keeps the one the file
+// has: one put there meanwhile (by hand, or by savagewind settings set) is for the next start, and isn't lost.
+static atomic_bool game_on;
+static int dlss_preset_in_file(void) {
+    int v = g_settings.dlss_preset;
+    FILE *f = fopen(SETTINGS_FILE, "r");
+    char line[256], val[16];
+    while (f && fgets(line, sizeof line, f)) {
+        val[0] = 0;
+        if (sscanf(line, " dlss_preset = %15s", val) == 1) v = dlss_preset_of(val);
+    }
+    if (f) fclose(f);
+    return v;
+}
+void settings_game(bool on) {
+    if (!on) g_settings.dlss_preset = dlss_preset_in_file();  // (back on the start screen: what the next start will use)
+    atomic_store(&game_on, on);
+}
 
 void settings_save(void) {
     if (atomic_load(&save_held)) { atomic_store(&save_wanted, true); return; }
@@ -1215,6 +1271,8 @@ void settings_save_hold(bool on) {
 }
 
 bool settings_save_to(const char *path) {
+    aq_note_by_hand();
+    int dp = atomic_load(&game_on) ? dlss_preset_in_file() : g_settings.dlss_preset;  // (before the file is emptied)
     FILE *f = fopen(path, "w");
     if (!f) { LOG("[settings] cannot write %s\n", path); return false; }
     fprintf(f, "# Savage Wind settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
@@ -1261,6 +1319,7 @@ bool settings_save_to(const char *path) {
     int u = g_settings.upscaler, uq = g_settings.upscale_quality;
     fprintf(f, "upscaler = %s\n", u >= 0 && u < UPSCALE_COUNT ? ups[u] : "off");
     fprintf(f, "upscaler_quality = %s\n", k_quality[uq >= 0 && uq < UPQ_COUNT ? uq : UPQ_QUALITY]);
+    fprintf(f, "dlss_preset = %s\n", k_dlss_preset[dp >= 0 && dp < DLSS_PRESET_OPT_COUNT ? dp : DLSS_PRESET_OPT_AUTO]);
     {
         static const int rs[RSCALE_COUNT] = {50, 75, 100, 125, 150, 200};
         int r = g_settings.render_scale;
@@ -1507,6 +1566,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "climb_speed = %d\n", g_settings.climb_speed);
     fprintf(f, "swim_speed = %d\n", g_settings.swim_speed);
     fprintf(f, "run_speed = %d\n", g_settings.run_speed);
+    fprintf(f, "sprint_speed = %d\n", g_settings.sprint_speed);
     fprintf(f, "resist_heat = %d\n", g_settings.resist_heat);
     fprintf(f, "resist_cold = %d\n", g_settings.resist_cold);
     fprintf(f, "resist_fire = %d\n", g_settings.resist_fire);
@@ -1531,6 +1591,8 @@ bool settings_save_to(const char *path) {
     fprintf(f, "bloom = %d\n", g_settings.bloom);
     fprintf(f, "depth_of_field = %d\n", g_settings.depth_of_field ? 1 : 0);
     fprintf(f, "map_zoom_blur = %d\n", g_settings.map_zoom_blur ? 1 : 0);
+    fprintf(f, "menu_blur = %d\n", g_settings.menu_blur ? 1 : 0);
+    fprintf(f, "cut_grass = %d\n", g_settings.cut_grass ? 1 : 0);
     fprintf(f, "ambient_occlusion = %d\n", g_settings.ambient_occlusion ? 1 : 0);
     fprintf(f, "finer_ao = %d\n", g_settings.finer_ao);
     fprintf(f, "debanding = %d\n", g_settings.debanding ? 1 : 0);
@@ -1573,10 +1635,14 @@ bool settings_save_to(const char *path) {
     fprintf(f, "stick_camera_x = %d\n", g_settings.stick_cam_x);
     fprintf(f, "stick_camera_y = %d\n", g_settings.stick_cam_y);
     fprintf(f, "start_at_continue = %d\n", g_settings.auto_continue);
+    fprintf(f, "game_over_continue = %d\n", g_settings.game_over_continue);
     int ts = g_settings.text_speed;
     fprintf(f, "text_speed = %s\n", k_text_speed[ts >= 0 && ts < TEXT_SPEED_COUNT ? ts : TEXT_SPEED_NORMAL]);
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
     fprintf(f, "camera_keep_stealth = %d\n", g_settings.camera_keep_stealth);
+    if (g_settings.auto_level >= 0 && g_settings.auto_level < AQ_LEVELS) fprintf(f, "auto_level = %s\n", k_aq_level[g_settings.auto_level]);
+    for (int i = 0; i < AQF_COUNT; i++)
+        if (g_settings.by_hand & AQF_BIT(i)) fprintf(f, "set_by_hand = %s\n", k_aq_field[i]);
     bind_settings_save(f);
     fclose(f);
     return true;
@@ -1745,4 +1811,132 @@ void graphics_preset_apply(int preset) {
     }
     if (preset == GPRESET_HANDHELD) g_settings.sharpening = 7, g_settings.tex_lod_bias = TEX_LOD_SHARP;  // (the upscaled image's softness)
     if (preset == GPRESET_POTATO) g_settings.sharpening = 8;  // (AMD CAS 80%: FSR 1 from half the lines and Dynamic is soft)
+    g_settings.auto_level = -1, g_settings.by_hand = 0;  // (one choice for all of them: none is set one by one any more)
+    aq_seen = aq_read();
+}
+
+// ---- Automatic quality (settings.h auto_quality_*; the rules are in auto_quality_plan.h)
+#define AQ_FIELDS(X)                                                                  \
+    X(DRAW_DISTANCE, draw_distance, "draw_distance", "Draw distance")                 \
+    X(SHADOWS, shadow_res, "shadow_resolution", "Shadow resolution")                  \
+    X(BLOOM, bloom, "bloom", "Bloom")                                                 \
+    X(DEPTH_OF_FIELD, depth_of_field, "depth_of_field", "Depth of field")             \
+    X(GRASS, grass, "grass", "Grass")                                                 \
+    X(LENS_FLARE, lens_flare, "lens_flare", "Lens flare")                             \
+    X(ANISOTROPY, anisotropy, "anisotropy", "Anisotropic filtering")                  \
+    X(ANTIALIAS, antialias, "antialias", "Anti-aliasing")                             \
+    X(GAME_FXAA, game_fxaa, "game_fxaa", "Anti-aliasing")                             \
+    X(UPSCALER, upscaler, "upscaler", "Upscaler")                                     \
+    X(UPSCALE_QUALITY, upscale_quality, "upscaler_quality", "Upscaler mode")          \
+    X(RENDER_SCALE, render_scale, "render_scale", "Render scale")                     \
+    X(SHARPENING, sharpening, "sharpening", "Sharpening (AMD CAS)")                   \
+    X(AMBIENT_OCCLUSION, ambient_occlusion, "ambient_occlusion", "Ambient occlusion") \
+    X(LIGHT_SHAFTS, light_shafts, "light_shafts", "Light shafts")                     \
+    X(LOCAL_LIGHTS, local_lights, "local_lights", "Lamp and torch light")             \
+    X(TONE_MAPPER, tone_mapper, "tone_mapper", "Tone mapper")
+#define X(f, member, key, title) [AQF_##f] = key,
+static const char *const k_aq_field[AQF_COUNT] = {AQ_FIELDS(X)};
+#undef X
+#define X(f, member, key, title) [AQF_##f] = title,
+const char *const g_auto_quality_titles[AQF_COUNT] = {AQ_FIELDS(X)};
+#undef X
+
+static AqSet aq_read(void) {
+    AqSet s;
+#define X(f, member, key, title) s.v[AQF_##f] = g_settings.member;
+    AQ_FIELDS(X)
+#undef X
+    return s;
+}
+
+static void aq_write(const AqSet *s) {
+#define X(f, member, key, title) g_settings.member = s->v[AQF_##f];
+    AQ_FIELDS(X)
+#undef X
+    aq_seen = *s;
+}
+
+static void aq_levels(AqSet out[AQ_LEVELS]) {
+    static const int preset[AQ_LEVELS] = {GPRESET_POTATO, GPRESET_ORIGINAL, GPRESET_ORIGINAL, GPRESET_HIGH, GPRESET_SAVAGE};
+    for (int i = 0; i < AQ_LEVELS; i++) {
+        const GPreset *k = &k_gpreset[preset[i]];
+        out[i] = (AqSet){{[AQF_DRAW_DISTANCE] = k->draw_distance, [AQF_SHADOWS] = k->shadow_res, [AQF_BLOOM] = k->bloom,
+                          [AQF_DEPTH_OF_FIELD] = k->depth_of_field, [AQF_GRASS] = k->grass, [AQF_LENS_FLARE] = k->lens_flare,
+                          [AQF_ANISOTROPY] = k->anisotropy, [AQF_ANTIALIAS] = k->antialias, [AQF_GAME_FXAA] = k->game_fxaa,
+                          [AQF_UPSCALER] = k->upscaler, [AQF_UPSCALE_QUALITY] = k->upscale_quality,
+                          [AQF_RENDER_SCALE] = k->render_scale, [AQF_SHARPENING] = i == AQ_POTATO ? 8 : 0,
+                          [AQF_AMBIENT_OCCLUSION] = k->ambient_occlusion, [AQF_LIGHT_SHAFTS] = k->light_shafts,
+                          [AQF_LOCAL_LIGHTS] = k->local_lights, [AQF_TONE_MAPPER] = k->tone_mapper}};
+    }
+    out[AQ_ORIGINAL_DYNAMIC].v[AQF_UPSCALER] = UPSCALE_SPATIAL, out[AQ_ORIGINAL_DYNAMIC].v[AQF_UPSCALE_QUALITY] = UPQ_DYNAMIC;
+}
+
+// (DLSS, XeSS, FSR 3 and 4: with its mode, render scale and sharpening)
+static uint32_t aq_locked(void) {
+    return g_settings.upscaler != UPSCALE_OFF && g_settings.upscaler != UPSCALE_SPATIAL ? AQF_UPSCALING : 0;
+}
+
+static void aq_note_by_hand(void) {
+    AqSet now = aq_read();
+    g_settings.by_hand |= aq_differ(&now, &aq_seen);
+    aq_seen = now;
+}
+
+int auto_quality_level(void) {
+    AqSet now = aq_read(), levels[AQ_LEVELS];
+    aq_levels(levels);
+    return aq_nearest(&now, levels, AQ_LEVELS, aq_locked());
+}
+
+int auto_quality_shown(void) {
+    AqSet now = aq_read(), levels[AQ_LEVELS];
+    aq_levels(levels);
+    const int l = g_settings.auto_level;
+    // (the sharpening aside, as for the presets' names)
+    return l >= 0 && l < AQ_LEVELS && !(aq_differ(&now, &levels[l]) & ~(aq_locked() | AQF_BIT(AQF_SHARPENING))) ? l : -1;
+}
+
+uint32_t auto_quality_same(bool all) {
+    aq_note_by_hand();
+    AqSet now = aq_read(), levels[AQ_LEVELS], got[AQ_LEVELS];
+    aq_levels(levels);
+    const int from = aq_nearest(&now, levels, AQ_LEVELS, aq_locked());
+    uint32_t same = 0;
+    for (int i = 0; i < AQ_LEVELS; i++) {
+        got[i] = now;
+        aq_apply(&got[i], &levels[i], aq_plan(&now, &levels[from], &levels[i], g_settings.by_hand, aq_locked(), all).change);
+        if (i && !aq_differ(&got[i - 1], &got[i])) same |= 1u << (i - 1);
+    }
+    return same;
+}
+
+static struct { bool any; AqUndo set; int level; uint32_t by_hand; } aq_last;
+
+uint32_t auto_quality_apply(int level, bool all, uint32_t *kept) {
+    if (kept) *kept = 0;
+    if (level < 0 || level >= AQ_LEVELS) return 0;
+    aq_note_by_hand();
+    AqSet now = aq_read(), levels[AQ_LEVELS];
+    aq_levels(levels);
+    AqPlan p = aq_plan(&now, &levels[aq_nearest(&now, levels, AQ_LEVELS, aq_locked())], &levels[level], g_settings.by_hand,
+                       aq_locked(), all);
+    aq_last.any = true, aq_last.level = g_settings.auto_level, aq_last.by_hand = g_settings.by_hand;
+    aq_last.set = aq_apply(&now, &levels[level], p.change);
+    aq_write(&now);
+    g_settings.auto_level = level;
+    if (all) g_settings.by_hand &= ~p.change;
+    if (kept) *kept = p.kept;
+    return p.change;
+}
+
+uint32_t auto_quality_undo(void) {
+    if (!aq_last.any) return 0;
+    aq_last.any = false;
+    aq_note_by_hand();
+    AqSet now = aq_read();
+    uint32_t back = aq_undo(&now, &aq_last.set);
+    aq_write(&now);
+    g_settings.auto_level = aq_last.level;
+    g_settings.by_hand |= aq_last.by_hand & back;
+    return back;
 }

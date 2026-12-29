@@ -30,6 +30,9 @@ Autosaves keep using the game's normal rotation. Turn retention off in **F1 → 
 or **Savage Wind Configuration → Settings → Saves** to pause archiving. Your existing checkpoints
 remain available.
 
+With **Gameplay > Continue after Game Over** on, the Game Over menu's Continue is taken by itself when Link dies. If he
+dies again within a minute of being back in play, the menu stays; any button in it leaves the choice to you.
+
 To load a checkpoint from the overlay, open **Continue** on the title screen or **System → Load**
 while playing. Open **Save History** with **F1** or the controller's overlay shortcut, then choose
 a checkpoint and confirm **Load**. The game loads that checkpoint through its normal loading

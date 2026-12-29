@@ -104,7 +104,7 @@ static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int
     int how;
     act_effective(dev, id, &how);
     const bool own = how == 0;
-    const int host2 = dev == BIND_DEV_PAD ? g_act_pad2[id] : g_act_key2[id];
+    const int host2 = act_bound(dev, id, true);
     const bool cap_alt = bind_capture_is_alt();
     const bool waiting = cap_dev == dev && cap_slot == slot && !cap_alt;
     const bool waiting2 = cap_dev == dev && cap_slot == slot && cap_alt;
@@ -128,7 +128,7 @@ static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int
     ImGui::PopStyleColor(pushed);
     if (ImGui::BeginPopupContextItem()) {
         if (ImGui::MenuItem(tr("Use default"), NULL, false, own)) { act_set(dev, id, ACT_FOLLOW); settings_save(); }
-        if (ImGui::MenuItem(tr("Unbind"), NULL, false, (dev == BIND_DEV_PAD ? g_act_pad[id] : g_act_key[id]) != ACT_NONE)) {
+        if (ImGui::MenuItem(tr("Unbind"), NULL, false, act_bound(dev, id, false) != ACT_NONE)) {
             act_set(dev, id, ACT_NONE);
             settings_save();
         }
@@ -155,14 +155,23 @@ static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int
     }
 }
 
+// A table's header row, which the controller's cursor skips: its cells do nothing, and Down stopped on "Action" on the
+// left before it went on to the bindings on the right
+static void headers_row(void) {
+    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+    ImGui::TableHeadersRow();
+    ImGui::PopItemFlag();
+}
+
 // The table of actions: every one the game asks about (the ones no code in the game reaches are left out)
 static void action_table(const char *id, int fam, int cd, int cs, int ms) {
     if (!ImGui::BeginTable(id, 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX)) return;
     ImGui::TableSetupColumn(tr("Action"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn(tr("Controller"), ImGuiTableColumnFlags_WidthStretch, 1.3f);
     ImGui::TableSetupColumn(tr("Keyboard"), ImGuiTableColumnFlags_WidthStretch, 1.3f);
-    ImGui::TableHeadersRow();
-    for (int a = 0; a < ACT_COUNT; a++) {
+    headers_row();
+    for (int row = 0; row <= ACT_COUNT; row++) {
+        const int a = act_row(row);
         if (act_hidden(a)) continue;
         char name[64];
         action_name(a, name, sizeof name);
@@ -170,6 +179,11 @@ static void action_table(const char *id, int fam, int cd, int cs, int ms) {
         ImGui::TableNextColumn();
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(name);
+        if (a == ACT_CLIMB_DOWN) {
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextDisabled("%s", tr("Once bound, Interact no longer climbs down on that device."));
+            ImGui::PopTextWrapPos();
+        }
         ImGui::TableNextColumn();
         action_cell(BIND_DEV_PAD, a, fam, cd, cs, ms);
         ImGui::TableNextColumn();
@@ -186,7 +200,7 @@ static void switch_table(const char *id, const int *order, int rows, int fam, in
     ImGui::TableSetupColumn(tr("Action"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn(tr("Controller"), ImGuiTableColumnFlags_WidthStretch, 1.3f);
     ImGui::TableSetupColumn(tr("Keyboard"), ImGuiTableColumnFlags_WidthStretch, 1.3f);
-    ImGui::TableHeadersRow();
+    headers_row();
     for (int row = 0; row < rows; row++) {
         const int slot = order[row];
         ImGui::TableNextRow();
@@ -258,7 +272,7 @@ static void whole_table(const char *id, const int *order, int rows, int fam, int
     ImGui::TableSetupColumn(tr("Action"), ImGuiTableColumnFlags_WidthStretch, 2.0f);
     ImGui::TableSetupColumn(tr("Controller"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn(tr("Keyboard"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    ImGui::TableHeadersRow();
+    headers_row();
     for (int row = 0; row < rows; row++) {
         const int slot = order[row];
         char name[400];
@@ -327,7 +341,7 @@ extern "C" void controls_bindings_draw(float scale) {
     if (msg[0]) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s", msg);
 
     bool all_default = true;
-    for (int a = 0; a < ACT_COUNT; a++) all_default &= act_is_default(a);
+    for (int a = 0; a <= ACT_CLIMB_DOWN; a++) all_default &= act_is_default(a);
 
     ImGui::Spacing();
     for (int m = 0; m < 2; m++) {

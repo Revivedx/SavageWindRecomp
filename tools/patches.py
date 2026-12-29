@@ -992,6 +992,32 @@ def _phys_motion_tick(gen, a):
             f'  /* {a:#x}: ldrb w8, [x{motion}, #0xd] (body: deactivation check counter) */')
 
 
+# A cutscene's wait for a moment of an animation (runtime/hle/framepace.c rt_as_trigger_wait, #1979, #196): the event
+# action WaitForASTriggerEvent (1.9.0 0x700077ca50, x19 = the action, x20 = the actor) asks the actor's animations
+# (+0x560) in every update whether they pass a marked frame in that same update, and a mark passed before the wait
+# starts never comes again. Without animations the action gives up and the scene goes on: the runtime hands it none
+# once it has waited longer than any mark is away.
+
+def _as_trigger_wait(gen, a):
+    assert _word(gen, a) == 0xf942b280, hex(_word(gen, a))  # ldr x0, [x20, #0x560]
+    return ('{ extern uint64_t rt_as_trigger_wait(uint64_t, uint64_t); '
+            'c->x[0] = rt_as_trigger_wait(c->x[19], LD64(c->x[20] + 0x560)); }'
+            f'  /* {a:#x}: ldr x0, [x20, #0x560] (event action: wait for an animation\'s mark) */')
+
+
+# Link's hold on a wall (runtime/hle/framepace.c rt_climb_grip_still, #425): while he climbs, a constraint ties a body of
+# his to the wall's point, which follows him a part of the way each frame, and the constraint makes up for the rest: the
+# point's sideways offset from him. The game takes an offset under 5 mm as none (1.9.0 0x70011d9f74), so that he hangs
+# still. Climbing sideways at 0.72 m/s the offset is 15 mm at 30 fps and 1.9 mm at 240: taken as none, that part of
+# every step was lost, and Link crept at a third of his speed or not at all. The 5 mm are scaled to the frame.
+
+def _climb_grip_still(gen, a):
+    assert _word(gen, a) == 0xbd49bd23, hex(_word(gen, a))  # ldr s3, [x9, #0x9bc]
+    return ('{ extern float rt_climb_grip_still(float); union { uint32_t u; float f; } m = { .u = LD32(c->x[9] + 0x9bc) }; '
+            'm.f = rt_climb_grip_still(m.f); c->v[3] = m.u; }'
+            f'  /* {a:#x}: ldr s3, [x9, #0x9bc] (climbing: a sideways offset taken as none) */')
+
+
 # The sound system's frame (runtime/hle/framepace.c rt_snd_frame_floor, #145): once a frame the game hands its sound
 # system the delta frame, at least 0.5 (1.9.0 0x7001551004; 1.8.2 0x710143ce64 in the Ghidra project): in console
 # frames, with the frame rate (30) it makes the seconds every sound timer and fade steps by. The floor is a 60 fps
@@ -1463,6 +1489,16 @@ def _grass_range(gen, a):
             f'  /* {a:#x}: ldr s4, [x1] (grass view context: its screen-size limits) */')
 
 
+# Every change to the grass (1.9.0 0x7001493d0c) is a request (x19): its kind at +0, the place (x, y, z) behind +8, radius
+# +0x10, amount +0x14, then a byte each for what it does: +0x18 writes the grass's own map and blades, +0x19 and +0x1a
+# what goes with it. Cut grass off (runtime/draw_distance.c rt_grass_cut) clears +0x18 for a cut before it is read.
+
+def _grass_cut(gen, a):
+    assert _word(gen, a) == 0x39406268, hex(_word(gen, a))  # ldrb w8, [x19, #0x18]
+    return ('{ extern void rt_grass_cut(uint64_t); rt_grass_cut(c->x[19]); c->x[8] = LD8(c->x[19] + 0x18); }'
+            f'  /* {a:#x}: ldrb w8, [x19, #0x18] (a change to the grass: does it write the grass itself) */')
+
+
 # ... and how each grass layer fades out: by cell, from 1 / (k * distance), with k = max(the camera's tan(fovy / 2)
 # at +0x170, tan(10 deg)) stored once a frame (blades: +0x373e8 of their manager, 1.9.0 0x70013a85d0; crossed quads:
 # +0x4fdb8, 0x70013baa5c). The blades fade from about 8 m to 21.5 m (clamp((1 / (k d) - 0.1) / 0.17), k = 0.466 in
@@ -1856,6 +1892,17 @@ def _sprint_cost(gen, a):
     assert _word(gen, a) == 0xbd400100, hex(_word(gen, a))  # ldr s0, [x8]
     return ('{ extern uint32_t rt_sprint_cost(uint32_t); c->v[0] = rt_sprint_cost(LD32(c->x[8])); }'
             f'  /* {a:#x}: ldr s0, [x8] (a sprint\'s stamina: Cheats) */')
+
+
+# Accessibility > Stamina drain leaves the bow's slow motion in midair at the game's own cost (runtime/assists.c
+# rt_bow_slow_cost, D1963): the player's update loads EnergyBowSlow, the stamina a second of it takes, and hands it to
+# the per-second cost 0x7000ce9e98, its only user. The option scales the wheel's whole loss of a frame in its setter
+# (_stamina), where the costs are already one number, so this one is divided by the option beforehand.
+
+def _bow_slow_cost(gen, a):
+    assert _word(gen, a) == 0xbd41f100, hex(_word(gen, a))  # ldr s0, [x8, #0x1f0]
+    return ('{ extern uint32_t rt_bow_slow_cost(uint32_t); c->v[0] = rt_bow_slow_cost(LD32(c->x[8] + 0x1f0)); }'
+            f'  /* {a:#x}: ldr s0, [x8, #0x1f0] (the bow\'s slow motion: Stamina drain) */')
 
 
 # Free sprint's "in combat": the game hands its battle info (x1) to the music mode that is on (the virtual method at
@@ -2592,6 +2639,8 @@ PATCHES = {
     'phys_solver_steps': _solver_steps,
     'kf_angle': _kf_angle,
     'demo_move_arrive': _demo_move_arrive,
+    'as_trigger_wait': _as_trigger_wait,
+    'climb_grip_still': _climb_grip_still,
     'rail_point_radius': _rail_point_radius,
     'phys_tick': _phys_tick,
     'phys_tick_mt': _phys_tick,
@@ -2636,6 +2685,7 @@ PATCHES = {
     'placement_cells': _placement_cells,
     'pouch_item_get_one': _pouch_item_get_one,
     'grass_range': _grass_range,
+    'grass_cut': _grass_cut,
     'grass_fade_blades': _grass_fade(27, 0x240),
     'grass_fade_quads': _grass_fade(24, 0x4),
     'grass_blade_slots': _grass_blade_slots,
@@ -2693,6 +2743,7 @@ PATCHES = {
     'pouch_item_get': _pouch_item_get,
     'sprint_cost': _sprint_cost,
     'sprint_press_cost': _sprint_cost,
+    'bow_slow_cost': _bow_slow_cost,
     'battle_info_field': _battle_info(0),
     'battle_info_b': _battle_info(1),
     'battle_info_c': _battle_info(2),

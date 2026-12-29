@@ -75,6 +75,7 @@ int main(void) {
     assert(is_link("extracted/exefs") && has("extracted/exefs", "main") && has("extracted/romfs", "a") && !is_link("extracted/aoc1"));
     assert(rt_real_path("extracted/romfs", real, sizeof real) && rt_real_path(place, at, sizeof at));
     assert(!strncmp(real, at, strlen(at)));  // (a link of ours is inside the place, not inside extracted/)
+    assert(!rt_player_link("extracted", false, again, sizeof again, at, sizeof at) && !rt_player_link(place, false, again, sizeof again, at, sizeof at));  // (ours)
     rt_set_game_dir("");  // (an older version's savagewind.ini: the choice is found again)
     assert(rt_game_links_place(again, sizeof again) && path_eq(again, place));
     // the disk away: they stay, and lead there again with it
@@ -92,6 +93,16 @@ int main(void) {
     rt_game_links_update();
     assert(!is_link("extracted/exefs") && is_dir("extracted/romfs") && !has("extracted/romfs", "a"));
     assert(link_target("extracted" SEP "aoc2", at, sizeof at) && !strcmp(base_name(at), "mine"));
+    // that one is the player's: found, and where it leads; the DLC's only when they are what is asked for
+    assert(rt_player_link("extracted", false, again, sizeof again, at, sizeof at) && !strcmp(again, "extracted/aoc2") && !strcmp(base_name(at), "mine"));
+    assert(rt_player_link("extracted", true, again, sizeof again, at, sizeof at));
+    snprintf(p, sizeof p, "%s" SEP "disk-link", start), assert(link_make(other, p));
+    assert(rt_player_link(p, true, again, sizeof again, at, sizeof at) && !strcmp(again, p) && !strcmp(base_name(at), RT_PLACE_NAME));
+    assert(link_drop(p));
+    mkdir("theirs", 0755);
+    snprintf(real, sizeof real, "%s" SEP "theirs", start), assert(link_make(real, "theirs" SEP "romfs"));
+    assert(rt_player_link("theirs", false, again, sizeof again, at, sizeof at) && !rt_player_link("theirs", true, again, sizeof again, at, sizeof at));
+    assert(link_drop("theirs" SEP "romfs") && rmdir("theirs") == 0);
     // back to extracted/: only ours go, and what they led to stays
     rt_set_game_dir("");
     rt_game_links_update();

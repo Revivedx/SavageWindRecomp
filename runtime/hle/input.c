@@ -7,6 +7,7 @@
 #include <SDL3/SDL.h>
 #include <ctype.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +22,10 @@
 #include "../map_strip.h"
 #include "../input_bind.h"
 #include "../framepace.h"
+#include "../benchmark.h"
+#include "../game_over.h"
 #include "../motion.h"
+#include "../mouse_pace.h"
 #include "../pc_gyro_scene.h"
 #include "../vibration.h"
 #include "../framepace.h"
@@ -427,7 +431,9 @@ void input_reset(void) {
 // small offset past the game's own stick dead zone so slow motion still turns it. SAVAGEWIND_MOUSE_SCALE (px/s for
 // a full tilt) and SAVAGEWIND_MOUSE_DEADZONE (0..1) tune that.
 static _Atomic int64_t mouse_dx_milli, mouse_dy_milli;  // motion since the last stick sample, 1/1000 pixel
-static _Atomic int64_t cam_dx_milli, cam_dy_milli;      // motion since the last camera frame (input_cam_frame)
+static _Atomic int64_t cam_dx_milli, cam_dy_milli;      // a test script's motion since the last camera frame (input_cam_frame)
+static MousePace cam_pace;                              // the mouse's, handed out evenly over the frames (mouse_pace.h)
+static pthread_mutex_t cam_pace_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic bool mouse_held;                         // relative mode on (main thread decides, game thread reads)
 
 // The camera's own input. Every camera action reads the right stick through one function, which the runtime answers
@@ -436,7 +442,7 @@ static _Atomic bool mouse_held;                         // relative mode on (mai
 // update) in degrees - 0.022 per count x the sensitivity, as Quake and Source count it - over the turn a full tilt
 // makes in that frame: CAM_DEG_PER_TILT per 30th of a second (CameraChase's yaw at the game's default camera speed:
 // 1.6 x 1.78 x its lngStickScale, 1). Neither clamped to the stick's circle (no top speed) nor curved (no dead zone,
-// no square), so a frame's turn is the mouse's motion in it, at any frame rate.
+// no square), so a frame's turn is the mouse's motion in it, at any frame rate (laid evenly over it: mouse_pace.h).
 // Both axes alike: the cameras turn the horizontal part CAM_YAW_PER_PITCH times as fast as the vertical one (the
 // game's 1.78 for the horizontal stick speed), so the vertical part gets that much more of the mouse's motion. The
 // chase-like cameras square the vertical part once more: rt_cam_pitch leaves that out for the mouse, scaled to turn
@@ -458,6 +464,21 @@ static _Atomic uint64_t cam_read_ns;  // the last camera input read (rt_cam_stic
 static _Atomic bool cam_mouse;        // the mouse gives this frame's camera input ...
 static float cam_vx, cam_vy;          // ... this one (game thread, input_cam_frame)
 static _Atomic int cam_reverse;       // the game's Camera X-axis / Y-axis options: Inverted (bits 0 / 1, rt_cam_reverse)
+
+// A mouse event (main thread), at the time SDL says it came: the clock plat_now_ns counts, from another start
+static void cam_mouse_add(const SDL_Event *e) {
+    static int64_t start;
+    if (!start) start = (int64_t)plat_now_ns() - (int64_t)SDL_GetTicksNS();
+    pthread_mutex_lock(&cam_pace_lock);
+    mouse_pace_add(&cam_pace, (uint64_t)((int64_t)e->motion.timestamp + start), e->motion.xrel, e->motion.yrel);
+    pthread_mutex_unlock(&cam_pace_lock);
+}
+static void cam_mouse_forget(void) {
+    cam_dx_milli = cam_dy_milli = 0;
+    pthread_mutex_lock(&cam_pace_lock);
+    mouse_pace_reset(&cam_pace);
+    pthread_mutex_unlock(&cam_pace_lock);
+}
 
 static int cam_log_left(void) {
     static int n = -1;
@@ -499,7 +520,11 @@ void input_cam_frame(float ratio) {
         motion_dualstick(pad_lx / 32767.0f, pad_ly / 32767.0f, pad_rx / 32767.0f, pad_ry / 32767.0f,
                          ratio > 0.05f && ratio < 10.0f ? ratio / 30.0 : 1.0 / 60.0, reset);
     }
-    double dx = (double)atomic_exchange(&cam_dx_milli, 0) / 1000.0, dy = (double)atomic_exchange(&cam_dy_milli, 0) / 1000.0;
+    double dx, dy;
+    pthread_mutex_lock(&cam_pace_lock);
+    mouse_pace_take(&cam_pace, plat_now_ns(), &dx, &dy);
+    pthread_mutex_unlock(&cam_pace_lock);
+    dx += (double)atomic_exchange(&cam_dx_milli, 0) / 1000.0, dy += (double)atomic_exchange(&cam_dy_milli, 0) / 1000.0;
     if ((dx != 0 || dy != 0) && cam_log_left())
         LOG("[mouse] frame: %.1f %.1f counts, ratio %.3f, held %d/%d\n", dx, dy, ratio, (int)mouse_held, (int)test_mouse);
     extern bool bench_active(void);  // (a benchmark's camera is its own, #1330)
@@ -731,7 +756,7 @@ static int bow_tension(void) {
 // Magnesis holds an object: in 1.9.0 the Magnesis manager (its pointer at 0x7001e15f18 in main's data) keeps the held
 // object at +0x318 (set by the object's Magnesis component when it is caught, cleared on release and when the rune
 // goes away); guest memory read as it is, checked to lie in the heap
-static bool magnesis_holding(void) {
+bool magnesis_holding(void) {
     if (!g_game_version || strcmp(g_game_version, "1.9.0")) return false;
     uint64_t mgr = *(const volatile uint64_t *)(uintptr_t)0x7001e15f18ull;
     if (mgr < HEAP_BASE || mgr + 0x340 > HEAP_BASE + HEAP_MAX) return false;
@@ -795,7 +820,8 @@ static void window_focus(bool focused) {
     }
     plat_accessibility_shortcuts(!focused);  // (Shift five times: Windows' Sticky Keys prompt, while the game has the focus)
     input_reset();
-    mouse_dx_milli = mouse_dy_milli = cam_dx_milli = cam_dy_milli = 0;
+    mouse_dx_milli = mouse_dy_milli = 0;
+    cam_mouse_forget();
     recompute_pad();  // release cached controls on loss; sample current controls on return
 }
 void input_focus_update(SDL_Window *w) {
@@ -824,7 +850,8 @@ void input_mouse_update(SDL_Window *w) {
             atomic_store(&replace_clicks, 0);
             atomic_store(&quick_clicks[0], 0);
             atomic_store(&quick_clicks[1], 0);
-            mouse_dx_milli = mouse_dy_milli = cam_dx_milli = cam_dy_milli = 0;
+            mouse_dx_milli = mouse_dy_milli = 0;
+            cam_mouse_forget();
             escape_buttons = 0;
             pad_hid_cursor = false;
         }
@@ -1204,8 +1231,7 @@ void input_handle_event(const SDL_Event *e) {
         } else if (mouse_held) {
             mouse_dx_milli += (int64_t)lround(e->motion.xrel * 1000);
             mouse_dy_milli += (int64_t)lround(e->motion.yrel * 1000);
-            cam_dx_milli += (int64_t)lround(e->motion.xrel * 1000);
-            cam_dy_milli += (int64_t)lround(e->motion.yrel * 1000);
+            cam_mouse_add(e);
         }
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
@@ -1499,6 +1525,19 @@ static uint64_t auto_continue_buttons(uint64_t player) {
     uint64_t now = plat_now_ns();
     if (framepace_dlc_ui()) return now % 1500000000ull < 125000000ull ? 1ull << BTN_B : 0;
     return now % 1200000000ull < 125000000ull ? 1ull << BTN_A : 0;
+}
+// Gameplay > Continue after Game Over (runtime/game_over.c)
+static GameOver game_over;
+RT_ON_RESET(game_over_reset) { game_over = (GameOver){0}; }
+static uint64_t game_over_buttons(uint64_t player) {
+    const int64_t kx = key_lx + menu_lx, ky = key_ly + menu_ly, px = pad_lx, py = pad_ly, r = 16000ll * 16000;
+    const bool stick = kx * kx + ky * ky > r || px * px + py * py > r;
+    const bool on = g_settings.game_over_continue && !bench_active(), was = game_over.up;
+    const bool press = game_over_step(&game_over, plat_now_ns(), on, framepace_game_over_ui(), framepace_game_over_quit_ui(),
+                                      framepace_loading_ui(), player || stick);
+    if (on && game_over.up && !was)
+        LOG("[input] Game Over: %s\n", game_over.leave ? "the menu stays (again within a minute, or a button)" : "taking Continue");
+    return press ? 1ull << BTN_A : 0;
 }
 void input_frame(uint64_t frame) {
     extern uint64_t renderer_present_count(void);
@@ -1803,7 +1842,7 @@ static void fill_state(Cpu *c) {
     // (asked in play too, as the talk Interact is about to start: a press from before the window is told from one in it)
     raw = window_confirm(raw, window, any_live && act_window_confirm(window != WINDOW_ITEM, game_key, (pad_menu || menu_ab_waiting) ? 0 : host_buttons));
     uint64_t b = raw | (menu ? 0 : escape_buttons | quick_click_buttons()) | script_buttons;
-    if (!menu) b |= auto_continue_buttons(b);  // (not while the overlay has the controls)
+    if (!menu) b |= auto_continue_buttons(b), b |= game_over_buttons(b);  // (not while the overlay has the controls)
     b=pc_cursor_buttons(b);
     // (Accessibility toggles: a menu, a cutscene or a talk lets go, so the shield or the bow isn't still up after it)
     bool in_play = !in_menu && !pc_cursor_active() && !framepace_in_event() && !framepace_dialogue_ui();
@@ -1860,12 +1899,16 @@ static void fill_state(Cpu *c) {
     // Mirrored world (Gameplay page): the scene is flipped left to right (runtime/nvn/vulkan/exec.c scene_post), so in
     // play left and right on the sticks, the keys and the mouse go the other way; the game's menus and the overlay
     // are not flipped (the gyroscope: runtime/hle/motion.c mirror)
+    // (While a message box shows, the camera still takes the right stick: that one stays flipped, #1936. The left one moves
+    // Link under a line spoken in play, and the choices of a conversation, which aren't flipped.)
     extern bool ui_layout_mirror_rotate(void);  // runtime/ui_layout.c
+    bool play_sticks = !framepace_quick_ui() && !framepace_menu_ui() && !framepace_title_ui() && (!in_menu || cam_reading());
     if (g_settings.mirrored_world &&
-        ((!in_menu && !framepace_quick_ui() && !framepace_menu_ui() && !framepace_title_ui()) ||
-         framepace_map_ui() || map_keys || ui_layout_mirror_rotate()))  // (in play, on the map and turning Link in the
-                                                                       //  inventory: those are flipped)
-        lx = -lx, rx = -rx;
+        (play_sticks || framepace_map_ui() || map_keys || ui_layout_mirror_rotate())) {  // (in play, on the map and turning
+                                                                                         //  Link in the inventory)
+        rx = -rx;
+        if (!(in_menu && framepace_dialogue_ui() && framepace_in_event())) lx = -lx;
+    }
     control_input_apply(&b, &lx, &ly, &rx, &ry);
     // (after the control endpoint's buttons and sticks: a scripted press latches as a player's does)
     b = toggle_sprint(b, lx, ly, in_play);
@@ -1877,6 +1920,7 @@ static void fill_state(Cpu *c) {
     bool guard_assist = (g_settings.guard_crouch != GUARD_ACTION_ON || g_settings.guard_scope != GUARD_ACTION_ON) &&
                         in_play && !dualstick_on() && !pc_gyro_keyboard_active() && !freecam_active();
     act_moving((int64_t)lx * lx + (int64_t)ly * ly > 8000ll * 8000);
+    prompt_text_poll();
     b = act_poll(!in_menu, b, guard_assist ? g_settings.guard_crouch : GUARD_ACTION_ON,
                  guard_assist ? g_settings.guard_scope : GUARD_ACTION_ON);
     // stick directions also appear as buttons (bits 16-23)

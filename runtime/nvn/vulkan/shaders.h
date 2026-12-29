@@ -23,6 +23,9 @@ bool vk_pso_warm_stage(const ShaderInfo *si, int stage);  // (graphics pipeline 
 VkPipelineCache vk_precompiled_cache(void);
 bool vk_precompiled_cache_save(void);
 bool vk_precompiled_cache_ok(void);
+bool vk_precompiled_shared(void);  // (another savagewind.exe was open at this start: pre_unread.h)
+void vk_precompiled_answered(int answered, int asked);  // (exec.c, after a pre-warm: pre_unread.h)
+const char *vk_cache_file_state(bool pre);  // vk_precompiled.bin (pre) or vk_pipelines.bin at this start: its size, or why it is not used
 // maxwell_translate through a cache (memory and cache/xlate/): the same ShaderInfo for the same binary and key, never
 // freed. Failed translations are not cached.
 ShaderInfo *vk_translate_cached(const uint8_t *code, size_t max_size, int stage, const ShaderKey *key);
@@ -40,7 +43,13 @@ bool vk_pso_add(int kind, uint64_t id0, uint64_t id1, const void *state, size_t 
 bool vk_pso_fragment_key(const void *state, size_t n, ShaderKey *fk);  // (a seeded draw's fragment key as drawn here)
 void vk_pso_flush(void);
 void vk_pso_rewarm(void);  // the list read again and pre-warmed (after the seed's records joined it in this process)
-void vk_shader_cache_read_ahead(void);  // (the pre-warm, first) cache/xlate's and cache/spirv's packs into the file cache
+// (the pre-warm, first) whether cache/ is on a hard drive; the packs of cache/xlate and cache/spirv read whole into the
+// system's file cache; those packs, and the entry of a source's SPIR-V in its own (spirv.c)
+bool vk_shader_cache_slow(void);
+void vk_shader_cache_read_ahead(bool translations, bool spirv);
+CachePack *vk_translation_pack(void);
+CachePack *vk_spirv_pack(void);
+uint64_t vk_spirv_key(const char *src, int stage);
 // Only what the translation reads of a key (the Shader Program Header's inputs and outputs); vk_sph_inputs: the
 // vertex attributes / fragment inputs a shader reads (bit i: attribute or varying i).
 void vk_key_normalize(const uint8_t *code, int stage, ShaderKey *key);

@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "achievements.h"
+#include "audio_out.h"
 #include "gamefs.h"
 #include "paths.h"
 #include "settings.h"
@@ -23,18 +24,19 @@
 #define FINAL_SOUND "Sys_Challenge_Complete"
 
 typedef struct {
-    SDL_AudioStream *stream;
+    SDL_AudioStream *stream;  // (NULL until first played and while the device refuses: the next notice asks again)
+    SDL_AudioSpec spec;
     Uint8 *pcm;
     Uint32 len;
 } Sound;
 
 static Sound usual, final;
-static bool tried;
+static bool loaded;
 
 static bool off(const char *var) { return getenv(var) && !strcmp(getenv(var), "0"); }
 
 // One sound out of a game sound bank (bank_path: in the game files' folder); false when it isn't there.
-static bool game_sound(const char *bank_path, const char *name, SDL_AudioSpec *spec, Sound *out) {
+static bool game_sound(const char *bank_path, const char *name, Sound *out) {
     char path[1200];
     size_t sz = 0, n = 0;
     uint8_t *bank = rt_game_path(bank_path, path, sizeof path) ? gf_load(path, 64u << 20, &sz) : NULL;
@@ -43,43 +45,37 @@ static bool game_sound(const char *bank_path, const char *name, SDL_AudioSpec *s
     int16_t *samples = ach_bars_sound(bank, sz, name, &rate, &n);
     free(bank);
     if (!samples) return false;
-    spec->format = SDL_AUDIO_S16, spec->channels = 1, spec->freq = rate;
+    out->spec = (SDL_AudioSpec){SDL_AUDIO_S16, 1, rate};
     out->pcm = (Uint8 *)samples, out->len = (Uint32)(n * sizeof *samples);
     return true;
 }
 
-static void open_stream(Sound *s, const SDL_AudioSpec *spec) {
-    s->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, spec, NULL, NULL);
-    if (s->stream) SDL_ResumeAudioStreamDevice(s->stream);
-}
-
-static void open_once(void) {
-    tried = true;
+static void load_once(void) {
+    loaded = true;
     if (off("SAVAGEWIND_ACH_SOUND")) return;
     if (getenv("SAVAGEWIND_NO_AUDIO") && strcmp(getenv("SAVAGEWIND_NO_AUDIO"), "0")) return;
-    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
-    SDL_AudioSpec spec = {SDL_AUDIO_S16, 1, 48000};
-    game_sound(GAME_BANK, GAME_SOUND, &spec, &usual);
+    game_sound(GAME_BANK, GAME_SOUND, &usual);
+    game_sound(FINAL_BANK, FINAL_SOUND, &final);
     static const char *const files[] = {"achievement.wav", "sounds/achievement.wav"};
     for (size_t i = 0; i < sizeof files / sizeof files[0] && !usual.pcm; i++) {
         SDL_AudioSpec w;
         Uint8 *buf;
         Uint32 len;
-        if (SDL_LoadWAV(files[i], &w, &buf, &len)) spec = w, usual.pcm = buf, usual.len = len;
+        if (SDL_LoadWAV(files[i], &w, &buf, &len)) usual.spec = w, usual.pcm = buf, usual.len = len;
     }
     if (!usual.pcm) {  // (SDL_free on a malloc'd block is fine: the buffer is never freed, it lives as long as the process)
         int16_t *samples = malloc(48000 * sizeof *samples);
         if (!samples) return;
         size_t n = ach_synth_jingle(samples, 48000, 48000);
+        usual.spec = (SDL_AudioSpec){SDL_AUDIO_S16, 1, 48000};
         usual.pcm = (Uint8 *)samples, usual.len = (Uint32)(n * sizeof *samples);
     }
-    open_stream(&usual, &spec);
-    SDL_AudioSpec fspec;
-    if (game_sound(FINAL_BANK, FINAL_SOUND, &fspec, &final)) open_stream(&final, &fspec);
 }
 
 static void play(Sound *s) {
-    if (!s->stream || !s->pcm || !s->len) return;
+    if (!s->pcm || !s->len) return;
+    if (!s->stream && (s->stream = audio_out_open(&s->spec))) SDL_ResumeAudioStreamDevice(s->stream);
+    if (!s->stream) return;
     SDL_ClearAudioStream(s->stream);  // (two unlocks in a row restart it rather than queue it twice)
     SDL_SetAudioStreamGain(s->stream, g_settings.volume);
     SDL_PutAudioStreamData(s->stream, s->pcm, (int)s->len);
@@ -87,11 +83,11 @@ static void play(Sound *s) {
 }
 
 void ach_sound_play(void) {
-    if (!tried) open_once();
+    if (!loaded) load_once();
     play(&usual);
 }
 
 void ach_sound_play_final(void) {
-    if (!tried) open_once();
-    play(final.stream ? &final : &usual);
+    if (!loaded) load_once();
+    play(final.pcm ? &final : &usual);
 }

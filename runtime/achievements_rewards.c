@@ -24,6 +24,7 @@
 #include "hle.h"
 #include "items.h"
 #include "rt.h"
+#include "ui/i18n.h"
 #include "settings.h"
 
 #define REWARDS_FILE "achievement-rewards.txt"  // (the data root is the working directory)
@@ -88,6 +89,7 @@ size_t ach_reward_text(int index, char *out, size_t n) {
     for (int p = 0; p < MAX_PIECES && r->actors[p]; p++) {
         const GameItem *it = items_by_actor(r->actors[p]);
         if (!it) continue;
+        ui_register_glyphs(it->name);
         int k = snprintf(out + w, n - w, "%s%s", w ? ", " : "", it->name);
         if (k < 0 || (size_t)k >= n - w) break;
         w += (size_t)k;

@@ -31,6 +31,8 @@ static const ImU32 kGold = UI_ACCENT_LIGHT;  // (the selection's colour)
 static bool g_next_disabled;
 void opt_disable_next(void) { g_next_disabled = true; }
 static bool g_value_dim;  // the next row's value is shown greyed (a value that can't be picked yet)
+static bool g_value_set;
+void opt_value_set_next(void) { g_value_set = true; }
 static int g_indent;
 static bool g_focus_req, g_take_first;  // (opt_focus_first: requested / this page's first row takes it)
 static bool g_restore_req, g_take_restore;  // (opt_restore_focus: restore the last focused row on this page)
@@ -55,6 +57,7 @@ static int g_footer_n, g_footer_i;
 static ImVec2 g_col_p;      // the rows' column: its top left, width and full height (the footer included)
 static float g_col_w, g_col_h;
 static float footer_button_h(void) { return ImGui::GetFontSize() * 2.6f; }  // (as tall as a row)
+float opt_label_margin(void) { return U(12) + U(4); }
 static float footer_gap(void) { return U(10); }
 
 // ---- the Search page: rows collected instead of drawn, and the row to go to
@@ -485,7 +488,7 @@ bool opt_choice_avail(const char *label, int *v, int *shown, const char *const *
     int cur = *v >= 0 && *v < n ? *v : 0;
     if (*shown < 0 || *shown >= n || (avail[*shown] && *shown != cur)) *shown = cur;  // (changed elsewhere)
     int s = *shown;
-    g_value_dim = !avail[s];
+    g_value_dim = !avail[s] && !g_value_set, g_value_set = false;
     int step = row(label, tr(names[s]), s != def, desc, true, true);
     if (!step) return false;
     s += step == 2 ? 1 : step;
@@ -611,6 +614,7 @@ static bool button_at(const char *label, const char *value, const char *desc, in
         ImGui::SetNavCursorVisible(true);
         ImGui::SetScrollHereY(0);
     }
+    if (opt_goto_hit(label)) goto_item(item_id);
     bool off = g_next_disabled;
     g_next_disabled = false;
     bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;

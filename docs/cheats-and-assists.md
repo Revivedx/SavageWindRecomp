@@ -50,7 +50,7 @@ your settings.
 | Weapon wear | How fast weapons, bows and shields wear out: Fairy (never), 0.12x, 0.17x, 0.2x, 0.25x, 0.33x, Peter Pan (0.5x), Hylian (1x, the game's own), Hero (1.5x), Master (2x), Legend (2.5x), Dude, are you ok? (3x). |
 | Infinite arrows | Shooting a bow uses up no arrows. You still need one arrow to shoot. |
 | Infinite stamina | The stamina wheel never runs out. |
-| Stamina drain | How fast stamina drains: 25% to 400%. 100% is the game's own. |
+| Stamina drain | How fast stamina drains when sprinting, climbing, swimming and gliding: 25% to 400%. 100% is the game's own. The slow motion of the bow in midair always costs what it does in the game. |
 | Cooking great success | Every dish cooked at a cooking pot is a great success, with its bonus effect. |
 | Game speed | How fast the game runs in play: 50% to 200%. 100% is the game's own. |
 | Perfect dodge window | How long after a side hop or backflip a hit still counts as a perfect dodge: 100% (the game's own) to 500%. |

@@ -26,6 +26,7 @@
 #include "../platform.h"
 #include "../settings.h"
 #include "../ui/menu.h"
+#include "dynamic_res.h"
 #include "../window_size.h"  // (winsize_refresh_rate: the display's rate, the dynamic resolution's default target)
 #include "output_scale.h"
 
@@ -242,17 +243,12 @@ double upscale_factor(void) {
 // and 1440p runs) it changes nothing and only makes the picture softer. GPU load readings are unreliable across
 // vendors, so instead of guessing the limiter this measures it: each step's settled frame rate is kept in a small
 // table, and a step smaller is only kept if it actually raised the rate over the step above it. The first step that
-// does not is undone, and the scale goes back to full resolution and stays there for the rest of the run. That is
-// what makes this a feature on a GPU-bound machine and a no-op on the machine that withdrew #852, without a hardware
-// whitelist. A step is judged only after DYN_RES_HOLD frames, so a load spike or a shader compile cannot shrink the
-// picture. SAVAGEWIND_DYNAMIC_LOG=1: every step and what it decided.
-#define DYN_RES_STEPS 8        // 1.0 (Native) down to 3.0x, the upscaler's scale factors
-#define DYN_RES_HOLD 60        // presented frames a step is held before its rate is judged (1 s at 60 fps)
-#define DYN_RES_SHRINK 0.92    // under this share of the target, try one step smaller
-#define DYN_RES_GROW 1.10      // over it, one step sharper
-#define DYN_RES_GAIN 1.05      // a step smaller has to gain at least this share of the rate to be kept
-static const double k_dyn_res_factors[DYN_RES_STEPS] = {1.0, 1.3, 1.5, 1.7, 2.0, 2.4, 2.7, 3.0};
-static volatile int dyn_res_step;         // 0: Native, dyn_res_max_step(): smallest
+// does not, twice, is undone, and the scale stays at the step before (full resolution, if none gained) until a
+// loading screen some minutes later. That is what makes this a feature on a GPU-bound machine and a no-op on the
+// machine that withdrew #852, without a hardware whitelist. The decision is in dynamic_res.h, numbers only; here is
+// what feeds it.
+// SAVAGEWIND_DYNAMIC_LOG=1: every step and what it decided.
+static DynRes dyn_res = DYN_RES_START;
 
 // The smallest step allowed: the scene never smaller than a third of the window's lines, Ultra Performance's size at
 // a render scale of 100%. Below 100% that stops it earlier: the Potato preset (50%, Dynamic) goes from half the lines
@@ -267,15 +263,24 @@ static int dyn_res_max_step(void) {
 }
 // The factor the governor has settled on: upscale_factor and the F10 overlay read it.
 double dynamic_factor(void) {
-    int s = dyn_res_step;
+    int s = dyn_res.step;
     return s >= 0 && s < DYN_RES_STEPS ? k_dyn_res_factors[s] : 1.0;
 }
-static int dyn_res_hold;
-static float dyn_res_rate[DYN_RES_STEPS];  // the settled rate measured at each step (0: not measured)
-static int dyn_res_probe_step = -1;        // the step whose gain is being measured (-1: none)
-static bool dyn_res_no_gain;               // a step smaller gained nothing: the CPU is the limit, stay at Native
-static int dyn_res_floor = -1;             // the last step that gained frames: never smaller (-1: not found yet)
-static int dyn_res_logged;                 // the "stay at Native" decision is logged once, not every hold
+// Where Dynamic settled, in every log: a player's report has to show why it stayed at full size (#589). A line for each
+// size and reason, once, and a few a run.
+static void dynamic_res_say(float presented, double target) {
+    static struct { const char *why; int step; } said[5];
+    static int lines;
+    if (lines >= (int)(sizeof said / sizeof *said)) return;
+    const char *why = dyn_res_verdict(&dyn_res, presented, target, dyn_res_max_step());
+    int s = dyn_res.step;
+    if (!why) return;
+    for (int i = 0; i < lines; i++)
+        if (said[i].why == why && said[i].step == s) return;
+    said[lines].why = why, said[lines++].step = s;
+    LOG("[dynamic-res] settled at %.0f%% of the size (%.1fx): %.0f fps, %.0f wanted: %s\n", 100 / k_dyn_res_factors[s],
+        k_dyn_res_factors[s], presented, target, why);
+}
 static bool dyn_fg_disabled;               // frame generation had no net gain: turned off for this run
 static bool dyn_fg_no_gain;                // the same verdict, outside the Dynamic mode (a hint, not an action)
 static float dyn_fg_baseline;              // real fps measured with frame generation off, before it was enabled
@@ -292,10 +297,6 @@ RT_ON_RESET(dynamic_fg_reset) {
 
 bool (*volatile dynamic_res_size_ok)(double ratio);
 volatile bool dynamic_res_loading;
-static bool step_ok(int s) {
-    bool (*ok)(double) = dynamic_res_size_ok;
-    return !ok || ok(k_dyn_res_factors[dyn_res_step] / k_dyn_res_factors[s]);
-}
 
 // Whether frame generation was switched off by the dynamic mode for having no net gain. Never touches the setting:
 // fg_wanted() simply reads this, so the menu still shows what the player chose and a reboot gets a fresh chance.
@@ -332,7 +333,7 @@ static bool dynamic_res_sync(void) {
     bool active = dynamic_res_active();
     if (last_active && !active) dynamic_res_reset();
     last_active = active;
-    if (!active) { dyn_res_step = 0; return false; }
+    if (!active) { dyn_res.step = 0; return false; }
     static int forced = -2;
     if (forced == -2) {
         const char *e = getenv("SAVAGEWIND_DYNAMIC_RES_STEP");
@@ -340,7 +341,7 @@ static bool dynamic_res_sync(void) {
         if (forced >= DYN_RES_STEPS) forced = DYN_RES_STEPS - 1;
     }
     if (forced < 0) return false;
-    dyn_res_step = forced < dyn_res_max_step() ? forced : dyn_res_max_step();
+    dyn_res.step = forced < dyn_res_max_step() ? forced : dyn_res_max_step();
     return true;
 }
 
@@ -406,12 +407,15 @@ static void dynamic_fg_check(float fps, float fps_generated, bool fg_on) {
 
 void dynamic_res_tick(float fps, float fps_generated, bool fg_on) {
     dynamic_fg_check(fps, fps_generated, fg_on);
-    if (framepace_loading_black()) dynamic_res_loading = true;
-    if (dynamic_res_sync()) return;  // (keep dyn_res_step in line with the upscaler's mode)
+    if (framepace_loading_black()) {
+        dynamic_res_loading = true;
+        dyn_res_new_place(&dyn_res);
+    }
+    if (dynamic_res_sync()) return;  // (keep the step in line with the upscaler's mode)
     // (the first seconds are loading, shader compilation and pipeline builds: the frame rate there says nothing
     // about the scene's cost. Skip them, and everything after a reboot, which resets the counter.)
-    if (framepace_shown_frame() < 180) { dyn_res_hold = 0; return; }
-    if (!dynamic_res_active() || fps <= 0) { dyn_res_hold = 0; return; }
+    if (framepace_shown_frame() < 180) { dyn_res.hold = 0; return; }
+    if (!dynamic_res_active() || fps <= 0) { dyn_res.hold = 0; return; }
     // (only in play: the title screen, loading screens, menus and cutscenes cost the GPU little or nothing of the
     // scene's, so a step judged there gains nothing. On the title it was judged "CPU-bound" at 141 fps and held at
     // full size for the whole run, while the world at 1440p, render scale 200%, ran GPU-bound at 58 fps)
@@ -420,79 +424,29 @@ void dynamic_res_tick(float fps, float fps_generated, bool fg_on) {
     // step made that target again, empty. The quick select's world went black when the governor stepped while it was
     // up (#1553, FSR 1 Dynamic on a UHD 620). A step being measured is judged once play is back.
     if (framepace_menu_ui() || framepace_map_ui() || framepace_quick_ui()) {
-        dyn_res_hold = 0;
+        dyn_res.hold = 0;
         return;
     }
     if (framepace_title_ui() || framepace_loading_ui() || framepace_in_event()) {
-        dyn_res_hold = 0;
-        if (dyn_res_probe_step >= 0) dyn_res_step = dyn_res_probe_step - 1, dyn_res_probe_step = -1;  // (judged later)
+        dyn_res_interrupt(&dyn_res);
         return;
     }
     // (the rate to hold: what is presented. With frame generation on that includes the generated frames.)
     float presented = fps + (fg_on ? fps_generated : 0.0f);
     double target = dynamic_res_target();
     if (target <= 0) return;
-    if (++dyn_res_hold < DYN_RES_HOLD) return;
-    dyn_res_hold = 0;
-    float ratio = (float)(presented / target);
-    int before = dyn_res_step, max_step = dyn_res_max_step();
-    const char *why = "";
-    dyn_res_rate[dyn_res_step] = presented;  // (settled rate at the step we have been holding)
-    if (dyn_res_step > max_step) {  // (Render scale lowered since: back to the smallest size it allows)
-        dyn_res_step = max_step;
-        dyn_res_probe_step = -1;
-        why = " (render scale: the smallest allowed)";
-    } else if (dyn_res_probe_step >= 0) {
-        // (a step smaller was taken DYN_RES_HOLD frames ago: this is its settled rate. Keep it only if it gained
-        // frames over the step it came from - that is the whole test of whether the GPU is the limit here.)
-        int probe = dyn_res_probe_step;
-        dyn_res_probe_step = -1;
-        if (dyn_res_rate[probe] < dyn_res_rate[probe - 1] * DYN_RES_GAIN) {
-            // (no gain: the step before is where the GPU stopped being the limit. Back to it and never smaller -
-            // all the way back to Native threw away the steps that had gained: 1440p at 200%, 53 fps at 1.0x, 75 at
-            // 1.3x, 73 at 1.5x, and it went back to 53. Only when the first step gains nothing is it the CPU.)
-            dyn_res_step = dyn_res_floor = probe - 1;
-            dyn_res_no_gain = dyn_res_floor == 0;
-            why = dyn_res_no_gain ? " (no gain: CPU-bound, back to Native)"
-                                  : " (no gain smaller: back one step, the smallest from now on)";
-        } else {
-            why = " (kept: it gained frames)";
-        }
-    } else if (dyn_res_no_gain) {
-        if (dyn_res_step != 0) dyn_res_step = 0, why = " (CPU-bound: Native)";
-        // (stay at Native for the rest of the run: drawing smaller cannot help here. No more log lines for it.)
-    } else if (ratio > DYN_RES_GROW && dyn_res_step > 0 && step_ok(dyn_res_step - 1)) {
-        dyn_res_step--;  // (clear of the target: room to be sharper)
-        dyn_res_probe_step = -1;
-        why = " (headroom)";
-    } else if (ratio >= DYN_RES_SHRINK && dyn_res_step > 0 && dyn_res_probe_step < 0 && step_ok(dyn_res_step - 1)) {
-        // (at the target, or close enough that a smaller step is not called for: drift back towards full resolution
-        // one step at a time. The start-up transients may have taken a few steps down; this walks them back once the
-        // scene has settled, without a gain test that would need another step to compare against.)
-        dyn_res_step--;
-        why = " (at target: sharper)";
-    } else if (dyn_res_step < max_step && (dyn_res_floor < 0 || dyn_res_step < dyn_res_floor) &&
-               ratio < DYN_RES_SHRINK && step_ok(dyn_res_step + 1)) {
-        dyn_res_probe_step = ++dyn_res_step;  // (well under the target: try one step smaller, judge it next time)
-        why = " (trying smaller)";
-    }
-    if ((dyn_res_step != before || (dyn_res_no_gain && !dyn_res_logged)) && getenv("SAVAGEWIND_DYNAMIC_LOG")) {
-        LOG("[dynamic-res] %.0f fps (%s) at a target of %.0f: %.2fx -> %.2fx%s\n", presented,
-            fg_on ? "presented" : "real", target, k_dyn_res_factors[before], k_dyn_res_factors[dyn_res_step], why);
-        if (dyn_res_no_gain) dyn_res_logged = 1;
-    }
+    int before = dyn_res.step;
+    const char *why = dyn_res_frame(&dyn_res, fps, presented, target, dyn_res_max_step(), dynamic_res_size_ok);
+    if (why && getenv("SAVAGEWIND_DYNAMIC_LOG"))
+        LOG("[dynamic-res] %.0f fps (%s) at a target of %.0f: %.2fx -> %.2fx (%s)\n", presented,
+            fg_on ? "presented" : "real", target, k_dyn_res_factors[before], k_dyn_res_factors[dyn_res.step], why);
+    dynamic_res_say(presented, target);
 }
 
 // A new window or boot: the scale starts over at full size, with a fresh chance to measure the limiter. The frame
 // generation decision is NOT reset by a resize - only a reboot (backend reset) should give it another chance.
 void dynamic_res_reset(void) {
-    dyn_res_step = 0;
-    dyn_res_hold = 0;
-    dyn_res_probe_step = -1;
-    dyn_res_no_gain = false;
-    dyn_res_floor = -1;
-    dyn_res_logged = 0;
-    memset((void *)dyn_res_rate, 0, sizeof dyn_res_rate);
+    dyn_res = (DynRes)DYN_RES_START;
 }
 
 // The window's shape over 16:9 while the game's views are widened to fill it, else 1; the field of view's factor in
@@ -541,8 +495,9 @@ void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o) {
     extern bool ui_scope_frame_up(void);  // (runtime/ui_layout.c: the scope's frame covers 16:9 only, #1189)
     // (not in the pause menu or the map: going from the map back to the menu draws the scope's walls for a moment, the view
     // went 16:9 for those frames, and the targets at the window's scale were made again, the menu's blurred picture of
-    // the game with them: black after the map on any window but 16:9, #1551)
-    bool scope = ui_scope_frame_up() && !framepace_menu_ui() && !framepace_map_ui();
+    // the game with them: black after the map on any window but 16:9, #1551. Nor in a scene: the one that gives a rune
+    // shows the Slate with those walls drawn behind it, and the picture jumped to 16:9 with bars as the Slate came up, #1934)
+    bool scope = ui_scope_frame_up() && !framepace_menu_ui() && !framepace_map_ui() && !framepace_in_event();
     // The Camera rune open: its pictures are the 16:9 frame, which a wider or taller view came out squeezed or
     // stretched in (5120x1440, #1251); while it is up the view is 16:9 with bars, as the picture will be. On a wider
     // window too: its frame is laid out for 16:9, and HUD at edges took its corners out to the window's (#1355).

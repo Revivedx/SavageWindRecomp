@@ -312,6 +312,12 @@ SITES = [
     Site('rail_point_radius', 'code', 'bd60f100 1e202020 54000005/ff00001f 1e2c1001 f9403668 aa1403e0 aa1f03e1 aa1f03e2', 0),
     Site('kf_angle', 'code', '0e612800 0e0e3c08 0e040d00 0f3f5400 0ea0a800 6e180400 4e221c00 6e211c00 3c9983a0 '
          '94000000/fc000000 3cd883a6 1e2008c0', 9),
+    # a cutscene's wait for a moment of an animation (tools/patches.py _as_trigger_wait): the actor's animations,
+    # ldr x0, [x20, #0x560]
+    Site('as_trigger_wait', 'code', 'b4000000/ff00001f aa0003f4 94000000/fc000000 f942b280 b4000000/ff00001f '
+         '90000008/9f00001f 90000009/9f00001f f9400108/ffc003ff f9400129/ffc003ff 90000005/9f00001f', 3),
+    # Link's hold on a wall (tools/patches.py _climb_grip_still): the sideways offset under which it counts as none
+    Site('climb_grip_still', 'code', 'bd49bd23 3dc017e5 3940b6a9 3d800be5 2d538500 1e214002 1e202008 1e22cc02', 0),
     # the sound system's frame (tools/patches.py _snd_frame_floor): the delta frame, at least 0.5, its timers' step
     Site('snd_frame_floor', 'code', '1e2c1001 1e212000 1e204c28 94000000/fc000000 b4000000/ff00001f bd415660 '
          'aa0003f4 7e21d800', 0),
@@ -497,6 +503,9 @@ SITES = [
          '1e20cd20 bd024360', 7),
     Site('grass_fade_quads', 'code', 'bd4172e9 aa1703e0 94000000/fc000000 1e202120 90000008/9f00001f 1e20cd20 '
          'bd000700', 6),
+    # a change to the grass (tools/patches.py _grass_cut): its flag "write the grass itself", read from the request (x19)
+    Site('grass_cut', 'code', 'bd401661 1e202028 54000009/ff00001f f9400668 bd400100 bd400902 39406268 2d3e0ba0 '
+         '34000008/ff00001f bd401260 d10043a2 f94016a0 b9400261', 6),
     # the blades' draw slots (tools/patches.py _grass_blade_slots): how many their manager makes, and the two passes
     # that stop at the 256th cell
     Site('grass_blade_slots', 'code', 'a9416ffc 52802001 52800103 aa1c03e0 aa1b03e2 94000000/fc000000', 1),
@@ -591,6 +600,10 @@ SITES = [
          '94000000/fc000000', 2),
     Site('sprint_press_cost', 'code', 'f9401a68 bd400100 94000000/fc000000 f9400660 90000001/9f00001f '
          '91000021/ffc003ff 94000000/fc000000 36000000/fff8001f', 1),
+    # Link's update loading what a second of the bow's slow motion in midair costs, EnergyBowSlow (tools/patches.py
+    # _bow_slow_cost; Accessibility > Stamina drain leaves it alone)
+    Site('bow_slow_cost', 'code', '7100553f 52801509 9a9f8129 f8696908 bd41f100 94000000/fc000000 39710668 '
+         '36280008/fff8001f', 4),
     # the three battle music controllers taking the game's battle info, its first word the count their music starts on
     # (1 or more) and fades out on (0): the field battle music's and two others' (tools/patches.py _battle_info;
     # Cheats > Free sprint). Whichever music mode is on hands the info to one of them.
@@ -992,6 +1005,8 @@ OPTIONAL_GROUPS = [
     ('cjk_font_size', 'cjk_font_bin', 'cjk_font_quad', 'cjk_font_evict_width', 'cjk_font_evict_prev', 'cjk_font_evict_tail'),
     ('kf_angle',),
     ('demo_move_arrive',),
+    ('as_trigger_wait',),
+    ('climb_grip_still',),
     ('rail_point_radius',),
     ('fx_shader_step',),
     ('phys_tick', 'phys_tick_mt', 'phys_motion_tick', 'phys_motion_tick_c'),
@@ -1017,6 +1032,7 @@ OPTIONAL_GROUPS = [
     ('placement_unit',),  # (without it new objects appear as fast as in the game)
     ('traverse_entry', 'byml_get_string', 'byml_sstr_vt'),  # (Potato's enemies at the game's distance: without them they come nearer too)
     ('grass_range', 'grass_fade_blades', 'grass_fade_quads'),
+    ('grass_cut',),  # (without it Cut grass off does nothing)
     ('grass_blade_slots', 'grass_blade_cap_a', 'grass_blade_cap_b', 'grass_blade_cap_c', 'grass_blade_cap_c_max',
      'grass_blade_lateral_near',
      'grass_blade_lateral_far'),
@@ -1033,7 +1049,7 @@ OPTIONAL_GROUPS = [
     ('no_wear_store',),
     ('no_wear_hit', 'no_wear_ret'),
     ('link_life_store', 'link_life_tick'),
-    ('stamina_store',),
+    ('stamina_store', 'bow_slow_cost'),  # (Stamina drain: without the second it would scale the bow too)
     ('just_avoid_time_side_step', 'just_avoid_time_back_jump'),  # (Perfect dodge window: without both, the setting does nothing)
     ('guard_just_enter', 'guard_just_calc', 'guard_just_window'),  # (Perfect guard window: without all three, the setting does nothing)
     ('guard_just_read',),  # (Perfect guard window's independent part: without it, the window ends with the action's animation)
@@ -1285,6 +1301,8 @@ KNOWN = {
         'stale_actor_last': 0x7000b330d0,
         'phys_solver_steps': 0x700156f930,
         'demo_move_arrive': 0x7000c711dc,
+        'as_trigger_wait': 0x700077cb64,
+        'climb_grip_still': 0x70011d9f74,
         'rail_point_radius': 0x7000c89d4c,
         'kf_angle': 0x70012d57fc,
         'phys_tick': 0x70000f5e20,
@@ -1353,6 +1371,7 @@ KNOWN = {
         'byml_get_string': 0x700128d8b4,
         'byml_sstr_vt': 0x7001bc32b8,
         'grass_range': 0x70013ad8b0,
+        'grass_cut': 0x7001493d9c,
         'grass_fade_blades': 0x70013a85d0,
         'grass_fade_quads': 0x70013baa5c,
         'grass_blade_slots': 0x70013a7230,
@@ -1422,6 +1441,7 @@ KNOWN = {
         'guard_just_window': 0x7000c77e64,
         'guard_just_read': 0x7000cec48c,
         'sprint_cost': 0x7000c84854,
+        'bow_slow_cost': 0x7000cd2aec,
         'sprint_press_cost': 0x7000c848a0,
         'battle_info_field': 0x7001345060,
         'battle_info_b': 0x700133dcac,

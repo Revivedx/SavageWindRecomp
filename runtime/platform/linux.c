@@ -71,6 +71,16 @@ int plat_protect(uint64_t addr, uint64_t size, int prot) {
     return mprotect((void *)(uintptr_t)addr, size, p);
 }
 
+uint64_t plat_memory_free(void) {
+    char line[128];
+    unsigned long long kb = 0;
+    FILE *f = fopen("/proc/meminfo", "r");
+    while (f && fgets(line, sizeof line, f))
+        if (sscanf(line, "MemAvailable: %llu", &kb) == 1) break;
+    if (f) fclose(f);
+    return kb << 10;
+}
+
 // ---- time
 uint64_t plat_now_ns(void) {
     struct timespec ts;
@@ -264,6 +274,8 @@ void plat_init(void) {
 
 // (inside an AppImage: the binary in its mount, which stays mounted while this process lives - re-exec included)
 const char *plat_log_path(void) { return g_log_path; }
+
+bool plat_same_program_running(void) { return false; }  // (asked for what only NVIDIA's Windows driver was seen to do)
 
 bool plat_exe_path(char *buf, size_t size) {
     ssize_t n = readlink("/proc/self/exe", buf, size - 1);

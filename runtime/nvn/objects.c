@@ -9,6 +9,7 @@
 #include "../framepace.h"
 #include "../game_sites.h"
 #include "../kernel.h"
+#include "../pc_cursor.h"  // (inventory_durability_sent)
 #include "../platform.h"
 #include "../prof.h"
 #include "../benchopt.h"
@@ -248,6 +249,7 @@ static void qop_run(const QOp *o) {
         break;
     case QOP_FENCE: { NvnSync *s = o->p; s->seq = renderer_fence_seq(); s->signaled = 1; break; }
     case QOP_PRESENT:
+        inventory_durability_taken((unsigned)o->a);
         backend_present_frame(o->p, o->frame);
         if (frame_split()) frame_split_log();
         break;
@@ -1537,13 +1539,16 @@ NVN(nvnQueuePresentTexture) {
     }
     TL("present (backend)");
     if (async_exec()) {
-        if (i >= 0 && i < w->num) queue_put(QOP_PRESENT, 0, HOST(NvnTexture, w->textures[i]));
+        if (i >= 0 && i < w->num) queue_put(QOP_PRESENT, inventory_durability_sent(), HOST(NvnTexture, w->textures[i]));
         TL("present queued");
         frame_next();
         return;
     }
     if (host_work()) kernel_host_work_begin();
-    if (i >= 0 && i < w->num) backend_present_frame(HOST(NvnTexture, w->textures[i]), frame);
+    if (i >= 0 && i < w->num) {
+        inventory_durability_taken(inventory_durability_sent());
+        backend_present_frame(HOST(NvnTexture, w->textures[i]), frame);
+    }
     if (host_work()) kernel_host_work_end();
     TL("presented");
     frame_next();

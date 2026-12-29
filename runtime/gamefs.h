@@ -30,6 +30,16 @@ bool gf_mounted(const char *path);  // inside what is mounted rather than on the
 typedef bool (*GfEach)(void *ctx, const char *name, bool is_dir, uint64_t size);
 bool gf_list(const char *dir, GfEach each, void *ctx);
 
+// ---- writing one (the setup's copy, what is taken out of a NUP)
+// The copy's file can be a hard link to the player's own, the same file under two names, so one that is there is never opened
+// to be written. A new one is made whole under gf_part's name, in the same folder (n: one for each thread that writes), and
+// gf_put gives it the file's name in one step. false: the file there stays as it was, and the new one is deleted;
+// *held (or NULL): a program has the one there open (Windows)
+void gf_part(char *out, size_t size, const char *to, int n);
+bool gf_put(const char *part, const char *to, bool *held);
+// Windows: the first file under dir (or dir itself, a file) that can't be deleted or replaced now because a program has it open. false: none
+bool gf_held(const char *dir, char *path, size_t size);
+
 // ---- what is mounted (runtime/nup_mount.c)
 typedef struct {
     void *self;

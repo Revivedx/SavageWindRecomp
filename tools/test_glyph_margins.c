@@ -14,9 +14,9 @@
 
 enum { KEEP, COPY, DRAW };
 static int mode, cell_w, cell_h;
-static const int no_face[2][4];  // (the face buttons: draw_glyph's, below)
+static const int no_face[2][FACE_SLOTS];  // (the face buttons: draw_glyph's, below)
 
-static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *copy, const int face[2][4], int lswap, bool in_game) {
+static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *copy, const int face[2][FACE_SLOTS], int lswap, bool in_game) {
     (void)b; (void)kind; (void)pack; (void)face; (void)lswap; (void)in_game;
     *copy = 0;
     if (code != 0xE091 || mode == KEEP) return false;

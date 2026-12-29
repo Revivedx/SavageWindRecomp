@@ -337,6 +337,9 @@ Reports like these decide what gets optimized next, so they are the most useful 
 
 ### What should I change first on a weak PC?
 
+In a game, **Video > Automatic (benchmark)** (F1) runs the benchmark in two places and sets the highest quality that holds 60
+fps. It leaves alone what you set by hand, shows what changed, and has an Undo. To do it yourself:
+
 1. **Video > Graphics preset > Potato.** It lowers draw distance and shadows below the console's.
 2. **Frame rate limit at 30.** A steady 30 fps feels better than a jumping 45.
 3. **Lower the internal resolution, with FSR 1.**

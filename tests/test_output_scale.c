@@ -38,9 +38,9 @@ static uint64_t shown;
 uint64_t framepace_shown_frame(void) { return shown; }
 float winsize_refresh_rate(void) { return 60; }
 WinSize winsize_effective(bool fullscreen) { (void)fullscreen; return (WinSize){1920, 1080}; }
-// A hold's worth of frames at one rate: the Dynamic mode's factor after it
+// A hold's worth of frames at one rate: the Dynamic mode's factor after it (tests/test_dynamic_res.c: its decisions)
 static double dynamic_after(float fps) {
-    for (int i = 0; i < DYN_RES_HOLD; i++) dynamic_res_tick(fps, 0, false);
+    for (int i = 0; i < DYN_RES_HOLD || i < fps * DYN_RES_WINDOW; i++) dynamic_res_tick(fps, 0, false);
     return dynamic_factor();
 }
 static double size_now, size_other;  // (the sizes an upscaler has ready, as shares of the output's)
@@ -334,9 +334,7 @@ int main(void) {
         g_settings.render_scale = RSCALE_100;
         dynamic_res_reset();
         near(dynamic_after(30), 1.3);
-        near(dynamic_after(40), 1.3);  // (it gained: kept)
-        near(dynamic_after(40), 1.5);
-        near(dynamic_after(46), 1.5);
+        near(dynamic_after(40), 1.5);  // (it gained: kept, and the next at once)
         size_now = 1 / 1.5, size_other = 1 / 1.3;
         dynamic_res_size_ok = two_sizes;
         near(dynamic_after(46), 1.5);  // (1.7 would be a third size)

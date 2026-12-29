@@ -39,6 +39,10 @@ uint32_t glyphs_font_generation(void);
 
 // The diamond vertex (0: East, 1: South, 2: North, 3: West) for each Switch face button (A, B, X, Y) on the HUD.
 void glyphs_hud_positions(int pos[4]);
+// The vertex where a controller button (SDL_GAMEPAD_BUTTON_*) is, with those positions; -1: not a face button.
+int glyphs_hud_corner(int host, const int pos[4]);
+// The controller button at the vertex of Switch face button i (0..3: A B X Y): what its dim letter shows.
+int glyphs_hud_letter_host(int i, const int pos[4]);
 // The HUD's layouts were patched with these positions (runtime/services/fs.c, when the game files are opened).
 void glyphs_hud_positions_built(const int pos[4]);
 // True when glyphs_hud_positions differs from the layout the HUD has this boot (bindings or HUD button layout changed

@@ -63,6 +63,10 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
 bool opt_text_editing(const char *label);
 // the next row is shown greyed out and can't be changed (e.g. not usable in this mode)
 void opt_disable_next(void);
+// the next opt_choice_avail's value isn't greyed: it can't be picked there, but it is what is set
+void opt_value_set_next(void);
+// how far a row's label is from the row's left edge: for a caller's own text between rows
+float opt_label_margin(void);
 // rows after this sit one step in (+1) or back out (-1): options that belong to the row above
 void opt_indent(int step);
 // Buttons, for the actions a page is for (a row looks like a setting, and those were missed): primary (filled with the

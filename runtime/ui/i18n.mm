@@ -267,19 +267,32 @@ static std::mutex dyn_lock;
 static std::unordered_set<uint32_t> seen_glyphs;
 static std::string dynamic_glyphs;
 static int dynamic_gen = 0;
+static std::vector<std::pair<unsigned, unsigned>> merged_glyphs;  // (what the fallback fonts were last asked for)
 
+// The languages whose texts need glyphs from a fallback font (ui_merge_fallback_font)
+static bool fallback_lang(const char *l) {
+    for (const char *f : {"ja", "ko", "zh-Hans", "zh-Hant", "ru", "th", "he"})
+        if (!strcmp(l, f)) return true;
+    return false;
+}
+
+// The fonts are made again only for a glyph they lack and can get. Every one has Latin-1 and Latin Extended-A, the
+// fallback fonts have the ranges they were made with, and without a fallback font only a CJK text brings one in.
 extern "C" void ui_register_glyphs(const char *text) {
     if (!text || !*text) return;
+    const bool fallback = fallback_lang(ui_lang()) || fallback_lang(menu_lang_for(language_text_code()));
     std::lock_guard<std::mutex> g(dyn_lock);
     bool added = false;
     const unsigned char *p = (const unsigned char *)text;
     while (*p) {
         const unsigned char *start = p;
         unsigned c = decode(p);
-        if (c >= 0x80) {
+        if (c >= 0x180) {
             if (seen_glyphs.insert(c).second) {
                 dynamic_glyphs.append((const char *)start, (size_t)(p - start));
-                added = true;
+                bool have = false;
+                for (auto &r : merged_glyphs) have |= c >= r.first && c <= r.second;
+                added |= !have && (fallback || c >= 0x2E80);
             }
         }
     }
@@ -636,6 +649,9 @@ bool ui_merge_fallback_font(ImFontAtlas *atlas, float size, const ImFontConfig *
         b.AddText("0123456789%()/:.,-+ ");
         ranges.clear();
         b.BuildRanges(&ranges);
+        std::lock_guard<std::mutex> g(dyn_lock);
+        merged_glyphs.clear();
+        for (int i = 0; i + 1 < ranges.Size && ranges[i]; i += 2) merged_glyphs.emplace_back(ranges[i], ranges[i + 1]);
     }
 
     bool merged = false;

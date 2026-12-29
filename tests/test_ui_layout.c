@@ -30,6 +30,8 @@ NvnTexture *nvn_texture_host(uint64_t guest) { (void)guest; return NULL; }
 void rt_quick_replace_ui_draw(Cpu *c, void (*native)(Cpu *)) { native(c); }
 bool rt_korok_selected(Cpu *c) { (void)c; return false; }
 bool rt_korok_map_label(Cpu *c, uint64_t root, bool koroks) { (void)c; (void)root; (void)koroks; return false; }
+static uint64_t numbers_screen; static unsigned numbers_draws, *numbers_calls;
+void inventory_durability_drawn(Cpu *c, uint64_t screen) { (void)c; numbers_screen = screen; numbers_draws = *numbers_calls; }
 
 static bool pause_menu;
 bool framepace_menu_ui(void) { return pause_menu; }
@@ -122,7 +124,9 @@ int main(void) {
     Cpu c = {0}; c.x[0] = screen; c.x[1] = context;
     // Inactive layouts must return before touching an unusable render context.
     c.x[1] = 0; assert(!ui_layout_begin(&c));
+    numbers_calls = &calls;
     rt_ui_layout_draw(&c, native_draw); assert(calls == 1); calls = 0;
+    assert(numbers_screen == screen && numbers_draws == 1);  // (the durability numbers go on after the screen's tiles)
     ST8(screen+0x100, 1); ST8(screen+0xfe, 2); c.x[1] = context;
     for (unsigned i = 0; i < 4; i++) {
         ST8(screen+0x100, i == 0 ? 0 : 1); ST8(screen+0x102, i == 1);

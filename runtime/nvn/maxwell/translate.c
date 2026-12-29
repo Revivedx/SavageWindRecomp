@@ -2749,8 +2749,8 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
            set, RT_REFL_BINDING, maxwell_rt_refl_full ? "1.0f" : "0.5f", maxwell_rt_refl_max, maxwell_rt_refl == 3,
            // (2, testing: whatever the level of detail; 3: the level of detail itself in red, the traced share in green)
            maxwell_rt_refl == 2 ? "1.0f" : "clamp(2.0f - lod, 0.0f, 1.0f)");
-    if (c->lc && !dbg)  // (Light colours: the kinds' matrices, and which kinds have one)
-        sp(&s, "layout(std140, set = %d, binding = %d) uniform LcT { vec4 lc_r[9]; vec4 lc_t[3]; vec4 lc_k; uvec4 lc_on; };\n"
+    if (c->lc && !dbg)  // (Light colours: the kinds' matrices, which kinds have one, and Link's position for the held torch)
+        sp(&s, "layout(std140, set = %d, binding = %d) uniform LcT { vec4 lc_r[9]; vec4 lc_t[3]; vec4 lc_k; uvec4 lc_on; vec4 lc_link; };\n"
                "vec3 lc_mul(vec3 c_, int k_) { return max(vec3(dot(lc_r[k_ * 3].xyz, c_), dot(lc_r[k_ * 3 + 1].xyz, c_), dot(lc_r[k_ * 3 + 2].xyz, c_)), vec3(0.0f)); }\n",
            set, LC_BINDING);
     if (c->rt_ll == 2 && !dbg && info->ntex >= 1 && c->uses_rscale && (c->in_attr_mask & 1))
@@ -2800,7 +2800,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
                //  6 ms in a village at night; it waits for a filter.)
                "  vec3 dn_ = dl_ / len_;\n"
                "  vec3 tx_ = normalize(cross(dn_, abs(dn_.y) < 0.9f ? vec3(0.0f, 1.0f, 0.0f) : vec3(1.0f, 0.0f, 0.0f))), ty_ = cross(dn_, tx_);\n"
-               "  float rot_ = fract(52.9829189f * fract(0.06711056f * gl_FragCoord.x + 0.00583715f * gl_FragCoord.y));\n"
+               "  float rot_ = fract(52.9829189f * fract(0.06711056f * gl_FragCoord.x + 0.00583715f * gl_FragCoord.y)%s);\n"
                "  vec3 lp_ = uintBitsToFloat(cb4[4].xyz) - rtll_o.xyz, pp_ = pw_ - rtll_o.xyz;\n"
                "  float v_ = 0.0f;\n"
                "  for (int i_ = 0; i_ < %d; i_++) {\n"
@@ -2827,7 +2827,8 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
                "    if (!hit_) v_ += 1.0f;\n"
                "  }\n"
                "  return v_ / %d.0f;\n}\n",
-           set, RT_LL_BINDING, maxwell_rt_ll_near, maxwell_rt_ll_rays, maxwell_rt_ll_size, maxwell_rt_ll_rays,
+           set, RT_LL_BINDING, maxwell_rt_ll_near, atof(maxwell_rt_ll_size) > 0.0 ? " + rtll_o.w" : "",
+           maxwell_rt_ll_rays, maxwell_rt_ll_size, maxwell_rt_ll_rays,
            maxwell_rt_ll_near, maxwell_rt_ll_own, maxwell_rt_ll_near, maxwell_rt_ll_near, maxwell_rt_ll_near, maxwell_rt_ll_near, maxwell_rt_ll_rays);
     if (c->rt_lb && !dbg)
         sp(&s, "layout(set = %d, binding = %d) uniform sampler2D rt_mask;\n"
@@ -3006,6 +3007,8 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
             sp(&s, maxwell_rt_ll_dbg ? "  { float v_ = rt_ll_vis(v0.xy); c1.rgb = vec3(0.0f);\n"
                                        "    c0.rgb = rtll_a.z == 0u ? vec3(0.0f, 0.0f, 0.5f) : v_ > 0.5f ? vec3(0.0f, 0.2f, 0.0f) : vec3(0.5f, 0.0f, 0.0f); }\n"
                                      : "  { float v_ = rt_ll_vis(v0.xy); c0.rgb *= v_; c1.rgb *= v_; }\n");
+        // (The torch in Link's hand is two lights of a flickering orange, one reaching 11 to 13 m and one 4 to 5 m, 2 to 3 m
+        //  above Link's feet. The source's size says nothing: the game makes it smaller with the camera's distance.)
         // (Light colours. 1, the local light pass: the light's own colour, row 3 of its block, says the kind: a lamp's is
         //  one of LIGHT_LAMP_COLOURS and a campfire's or a standing torch's 1 : 0.36 : 0.032; any other light stays (a
         //  blue flame's, a fire arrow's burst, burning grass, a cooking fire, a firefly: their flames are not ours to turn). 2, the spot light. 3 / 4, what
@@ -3014,7 +3017,11 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         if (c->lc == 1 && !dbg)
             sp(&s, "  if (lc_on.x != 0u) { vec3 l_ = uintBitsToFloat(cb4[3].xyz);\n"
                    "    if (l_.r > l_.b && l_.r > 0.0f) { float g_ = l_.g / l_.r, b_ = l_.b / l_.r;\n"
-                   "      int k_ = false" LIGHT_LAMP_COLOURS(X) " ? 0 : abs(g_ - 0.36f) < 0.02f && abs(b_ - 0.032f) < 0.015f ? 1 : 3;\n"
+                   "      vec3 lp_ = uintBitsToFloat(cb4[4].xyz); vec2 ld_ = lp_.xz - lc_link.xz; float ly_ = lp_.y - lc_link.y;\n"
+                   "      float lr_ = uintBitsToFloat(cb4[0].x);\n"
+                   "      bool torch_ = lc_link.w > 0.0f && (lr_ >= 10.0f || lr_ > 3.5f && lr_ < 5.5f) &&\n"
+                   "        g_ > 0.25f && g_ < 0.40f && b_ > 0.04f && b_ < 0.18f && dot(ld_, ld_) < 1.44f && ly_ >= 1.8f && ly_ <= 3.2f;\n"
+                   "      int k_ = false" LIGHT_LAMP_COLOURS(X) " ? 0 : (abs(g_ - 0.36f) < 0.02f && abs(b_ - 0.032f) < 0.015f) || torch_ ? 1 : 3;\n"
                    "      if ((lc_on.x >> k_ & 1u) != 0u) { c0.rgb = lc_mul(c0.rgb, k_); c1.rgb = lc_mul(c1.rgb, k_); } } }\n");
 #undef X
         if (c->lc == 2 && !dbg)

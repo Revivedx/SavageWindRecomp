@@ -20,6 +20,7 @@ enum BenchMode {
     BENCH_MODE_QUICK = 1,   // Plateau, Kakariko, Korok Forest
     BENCH_MODE_SINGLE = 2,  // one chosen canonical route
     BENCH_MODE_SPOT = 3,    // Link's current position and view (no teleport)
+    BENCH_MODE_CHOOSE = 4,  // Video > Automatic (benchmark): the quality levels, measured one by one in two places
 };
 
 typedef enum {
@@ -42,6 +43,7 @@ typedef struct {
     bool camera_pan;   // gently sweep camera yaw during measurement on canonical routes
     bool cover;        // an opaque screen over the game for the run, with the progress on it (#1733)
     bool mute;         // no sound for the run (#1733)
+    bool all;          // BENCH_MODE_CHOOSE: what the player set by hand is measured and changed as the levels have it
 } BenchConfig;
 
 typedef struct {
@@ -81,6 +83,19 @@ typedef struct {
     float gpu_clock_avg;
 } BenchRouteStats;
 
+// What Video > Automatic (benchmark) did in its last run (auto_quality.h aq_next). The settings are already the level's.
+#define BENCH_CHOICE_PLACES 2
+typedef struct {
+    int serial;            // one more with each run that ended (0: none yet)
+    bool ok;               // false: cancelled, or no place could be measured; the settings are as they were
+    int before, after;     // levels (auto_quality.h AQ_*)
+    uint32_t changed, kept;  // settings (auto_quality_plan.h AQF_*): what it set, what it left to the player
+    int places;
+    const char *place[BENCH_CHOICE_PLACES];
+    float fps_before[BENCH_CHOICE_PLACES], fps_after[BENCH_CHOICE_PLACES];  // (0: that level wasn't measured there)
+    float target;
+} BenchChoice;
+
 typedef struct {
     BenchPhase phase;
     BenchConfig cfg;
@@ -101,6 +116,8 @@ typedef struct {
     char cpu_name[64];
     int width, height;
     char settings_summary[256];
+    int level;       // BENCH_MODE_CHOOSE: the level being measured
+    BenchChoice choice;
 } BenchSnapshot;
 
 int bench_route_count(void);
@@ -110,6 +127,7 @@ bool bench_start(const BenchConfig *cfg);
 void bench_cancel(void);
 bool bench_waiting_for_play(void);  // started from the pause menu: runs once it closes (#1330)
 bool bench_active(void);
+bool bench_settled(void);  // no run, and what it had set for itself (Link safe) is given back: the settings can be saved
 // A write to the save folder happens now: true when it belongs to a save the benchmark caused (drop it)
 bool bench_drops_save(void);
 bool bench_hud_visible(void);

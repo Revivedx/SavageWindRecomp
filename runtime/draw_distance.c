@@ -391,6 +391,23 @@ uint32_t rt_grass_blade_slots(uint32_t game) {
     return g_blade_slots;
 }
 uint32_t rt_grass_blade_cap(void) { return g_blade_slots - 1; }
+
+// Cut grass off (discussion 1921): a change to the grass (tools/patches.py _grass_cut) that is a cut no longer writes the
+// grass itself; the rest of what the request does stays the game's. Kinds seen in play: 1 a cut (swords, bombs), 2 round
+// what comes near, 4 steps and fire (bends or scorches it, both left alone). 8, a 10 m trail behind something that
+// moves, is only read in the code: the game treats it as a cut (0x7001493d0c), so it counts as one here.
+// SAVAGEWIND_LOG_GRASS=1 logs every request.
+void rt_grass_cut(uint64_t req) {
+    uint32_t kind = LD32(req);
+    static int log = -1;
+    if (log < 0) log = getenv("SAVAGEWIND_LOG_GRASS") != NULL;
+    if (log) {
+        float r, m; uint32_t a = LD32(req + 0x10), b = LD32(req + 0x14);
+        memcpy(&r, &a, 4), memcpy(&m, &b, 4);
+        LOG("[grass] kind %u radius %.2f amount %.2f flags %08x force %u\n", kind, r, m, LD32(req + 0x18), LD8(req + 0x1c));
+    }
+    if (!g_settings.cut_grass && (kind == 1 || kind == 8)) ST8(req + 0x18, 0);
+}
 // ... and the per-frame pass that points each slot at this frame's half of its shader block (tools/patches.py
 // _grass_blade_cap_swap): every slot, or a slot past the 256th keeps another frame's half and its cell flickers.
 // (tests) SAVAGEWIND_GRASS_OLDSWAP=1: the game's 256 there, as round 3 had it.

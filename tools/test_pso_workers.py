@@ -18,13 +18,19 @@ FIXTURE = r'''
 enum { N = 7 };
 static int pso_recs[N], pso_nrecs = N;
 static _Atomic int pso_next, pso_finished, pso_workers, pso_built, pso_found, pso_skipped;
-static _Atomic int pso_cache_hits, pso_cache_misses, pre_libs_found, pre_libs_missed;
+static _Atomic int pso_cache_hits, pso_cache_misses, pso_cache_untold, pre_libs_found, pre_libs_missed, pre_libs_elsewhere;
+static _Atomic uint64_t pso_miss_ns;
+static const char *vk_cache_file_state(bool pre) { return pre ? "read" : "none"; }
+static void vk_precompiled_answered(int answered, int asked) { (void)answered, (void)asked; }
 static _Atomic bool pso_running;
-static void vk_shader_cache_read_ahead(void) {}
+static void pso_read_shaders(void) {}
+static void pso_shaders_used(void) {}
 #define pthread_once_t int
 #define PTHREAD_ONCE_INIT 0
 #define pthread_once(o, fn) do { if (!*(o)) { *(o) = 1; (fn)(); } } while (0)
-static uint64_t pso_t0;
+static uint64_t pso_t0, pso_mem0, pso_reads0, pso_reads0_ns;
+static uint64_t plat_memory_free(void) { return 0; }
+static void cache_pack_reads(uint64_t *n, uint64_t *ns) { *n = *ns = 0; }
 static void pso_load(void) {}
 static int plat_cpu_count(void) { return 8; }  // four attempts
 static bool maxwell_translation_uncacheable(void) { return false; }

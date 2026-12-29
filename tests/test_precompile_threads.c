@@ -70,6 +70,7 @@ void vk_cache_path(char *out, size_t n, const char *name) { snprintf(out, n, "%s
 const char *vk_shader_version_full(void) { return "test"; }
 bool vk_precompiled_cache_ok(void) { return true; }
 bool vk_precompiled_cache_save(void) { return true; }
+bool vk_precompiled_shared(void) { return false; }
 void vk_pipeline_cache_save(void) { saves++; }
 int vk_cache_save_every_ms(void) { return 0; }
 int vk_keylog_read(VkKeyLogEntry **out) { *out = NULL; return 0; }

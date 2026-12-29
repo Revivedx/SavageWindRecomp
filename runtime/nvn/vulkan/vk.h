@@ -68,6 +68,7 @@ typedef struct {
     bool amd_proprietary;      // the driver is AMD's own (Windows; textures.c's cube-compatible rule, #59)
     bool amd_sc;               // ... with its own shader compiler, not LLPC (RX 6000 and older: spirv.c, precompile.c)
     bool moltenvk;             // the driver is MoltenVK (macOS, on Metal: strict output types, no integer blending)
+    bool nvidia;               // ... NVIDIA's own (its pipeline cache data: device.c vk_precompiled_answered)
     bool cache_lock;           // the pipeline cache's copy never overlaps a pipeline being made (device.c, Intel, #1587)
     bool render_lock;          // (testing) no pipeline made while a pass begins (SAVAGEWIND_VK_RENDER_LOCK, #1554)
     bool dummy_depth;          // passes without a depth target get a dummy one (dummy_depth.h, Intel's legacy driver, #1554)

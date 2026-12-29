@@ -14,6 +14,7 @@
 
 #include "game_file_check.h"
 #include "game_versions.h"
+#include "gamefs.h"
 #include "platform.h"
 #include "update_crypto.h"
 #define ZSTD_STATIC_LINKING_ONLY  // (ZSTD_d_stableOutBuffer: a file decoded straight into the caller's memory)
@@ -494,6 +495,7 @@ typedef struct {
     const NupRun *run;
     uint8_t (*sha)[32];
     atomic_size_t next;
+    atomic_int workers;
     _Atomic uint64_t done;
     uint64_t total;
     atomic_int result;
@@ -532,24 +534,29 @@ static void *extract_worker(void *ctx) {
     Work w;
     FILE *in[MAX_FILES] = {0};
     if (j->run->thread_start) j->run->thread_start();
+    int me = atomic_fetch_add(&j->workers, 1);
     if (!work_make(&w)) job_fail(j, NUP_UNREADABLE, "memory");
     for (size_t i; atomic_load(&j->result) == NUP_OK && (i = atomic_fetch_add(&j->next, 1)) < j->n->nitem;) {
         const Item *it = &j->n->item[i];
         if (!nup_in_folder(it->to, j->only)) continue;
         int k = (int)(it->c - j->n->c);
-        char to[2300];
+        char to[2300], part[2400];
         Extent e;
         NupResult r = extent(it->c, it->file, &e);
         if (r == NUP_OK && !in[k] && !(in[k] = fopen(it->c->path, "rb"))) r = NUP_UNREADABLE;
         if (r == NUP_OK && j->root && (size_t)snprintf(to, sizeof to, "%s/%s", j->root, it->to) >= sizeof to) r = NUP_WRITE;
-        FILE *f = r == NUP_OK && j->root ? fopen(to, "wb") : NULL;
+        // (never into a file that is there: an older copy can be a hard link to the player's own. gamefs.h, gf_put)
+        if (r == NUP_OK && j->root) gf_part(part, sizeof part, to, me), remove(part);
+        FILE *f = r == NUP_OK && j->root ? fopen(part, "wbx") : NULL;
         if (r == NUP_OK && j->root && !f) r = NUP_WRITE;
         if (r == NUP_OK) {
             JobFile jf = {.j = j};
             uc_sha256_init(&jf.sha);
             r = unpack(in[k], &e, &w, f, NULL, 0, job_wrote, &jf);
             if (f && fclose(f) && r == NUP_OK) r = NUP_WRITE;
-            if (f && r != NUP_OK) remove(to);
+            bool held;
+            if (f && r != NUP_OK) remove(part);
+            else if (f && !gf_put(part, to, &held)) r = held ? NUP_HELD : NUP_WRITE;
             if (r == NUP_OK && j->sha) uc_sha256_final(&jf.sha, j->sha[i]);
         }
         if (r != NUP_OK) job_fail(j, r, it->to);

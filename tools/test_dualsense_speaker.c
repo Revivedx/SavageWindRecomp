@@ -57,9 +57,16 @@ bool framepace_in_event(void) { return fake_in_event; }
 bool framepace_dialogue_ui(void) { return fake_dialogue; }
 float shrine_sensor_gain(int vol) { return vol <= 0 ? 0.0f : vol >= 100 ? 1.0f : powf(vol / 100.0f, 1.5f); }
 bool rt_game_path(const char *rel, char *out, size_t n) { (void)rel; (void)out; (void)n; return false; }
-GfFile *gf_open(const char *path) { (void)path; return NULL; }
-uint64_t gf_size(const GfFile *f) { (void)f; return 0; }
-int64_t gf_pread(GfFile *f, void *dst, uint64_t n, uint64_t off) { (void)f; (void)dst; (void)n; (void)off; return -1; }
+static const uint8_t *fake_file;  // (what gf_open opens; NULL: nothing there)
+static uint64_t fake_file_size;
+GfFile *gf_open(const char *path) { (void)path; return (GfFile *)(uintptr_t)fake_file; }
+uint64_t gf_size(const GfFile *f) { (void)f; return fake_file_size; }
+int64_t gf_pread(GfFile *f, void *dst, uint64_t n, uint64_t off) {
+    (void)f;
+    if (!fake_file || off > fake_file_size || n > fake_file_size - off) return -1;
+    memcpy(dst, fake_file + off, n);
+    return (int64_t)n;
+}
 void gf_close(GfFile *f) { (void)f; }
 uint8_t *gf_load(const char *path, size_t max, size_t *n) { (void)path; (void)max; (void)n; return NULL; }
 bool gf_list(const char *dir, GfEach each, void *ctx) { (void)dir; (void)each; (void)ctx; return false; }
@@ -70,6 +77,10 @@ int16_t *ach_bars_sound(const uint8_t *b, size_t n, const char *name, int *rate,
 int sarc_find(const uint8_t *d, size_t n, const char *name, uint32_t *data_off, uint32_t *start, uint32_t *end) {
     (void)d; (void)n; (void)name; (void)data_off; (void)start; (void)end;
     return -1;
+}
+int sarc_count(const uint8_t *d, size_t n) {
+    int count = d[0x1A] | d[0x1B] << 8;
+    return 0x20 + (size_t)count * 16 + 8 > n ? -1 : count;
 }
 void dualsense_haptics_stop(void) {
     stop_stream_calls++;
@@ -458,7 +469,40 @@ static void test_cutscene_movie_and_dialogue_gating(void) {
     dualsense_speaker_reset();
 }
 
+static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+
+// Cryonis: freezing and shattering a block are cues, the sound the game repeats while aiming isn't (#1676); their bank is
+// read out of its pack
+static void test_cryonis_cues_and_pack_bank(void) {
+    assert(match_cue_name("Sys_Item_IceMaker_Making") < 0);
+    assert(match_cue_name("IceMakerBlock_TouchMaking") == CUE_ICE_FREEZE);
+    assert(match_cue_name("IceMakerBlock_TouchMaking_End") < 0);
+    assert(match_cue_name("IceMakerBlock_Crush") == CUE_ICE_SHATTER);
+
+    static uint8_t pack[0x200];
+    memcpy(pack, "SARC\x14\0\xFF\xFE", 8);
+    put32(pack + 8, sizeof pack), put32(pack + 0xC, 0x80);  // (the files start here)
+    memcpy(pack + 0x14, "SFAT\x0C\0\x02\0", 8);            // two files
+    put32(pack + 0x24, 0x01000000), put32(pack + 0x28, 0), put32(pack + 0x2C, 0x10);
+    put32(pack + 0x34, 0x01000002), put32(pack + 0x38, 0x20), put32(pack + 0x3C, 0xA0);
+    memcpy(pack + 0x40, "SFNT\x08", 5);
+    strcpy((char *)pack + 0x48, "other"), strcpy((char *)pack + 0x50, "ice.bars");
+    uint8_t *bars = pack + 0xA0;
+    memcpy(bars, "BARS", 4), memcpy(bars + 8, "\xFF\xFE", 2), put32(bars + 0xC, 1);
+    put32(bars + 0x14, 0x20), put32(bars + 0x18, 0xFFFFFFFFu);
+    memcpy(bars + 0x20, "AMTA\xFF\xFE", 6), put32(bars + 0x38, 0x1C);
+    memcpy(bars + 0x3C, "STRG", 4), put32(bars + 0x40, 0x14), strcpy((char *)bars + 0x44, "IceMakerBlock_Crush");
+    fake_file = pack, fake_file_size = sizeof pack;
+    assert(load_pack_bars("pack", "ice.bars") == 1);
+    assert(load_pack_bars("pack", "other") == 0 && load_pack_bars("pack", "none.bars") == 0);
+    fake_file_size = 0x90;  // (cut short)
+    assert(load_pack_bars("pack", "ice.bars") == 0);
+    fake_file = NULL;
+    assert(load_pack_bars("pack", "ice.bars") == 0);
+}
+
 int main(void) {
+    test_cryonis_cues_and_pack_bank();
     test_hid_report_and_merging();
     test_hpf_350();
     test_within_ns();
@@ -467,6 +511,6 @@ int main(void) {
     test_zero_work_off_and_runtime_lifecycle();
     test_trigger_pool_and_sync_teardown();
     test_cutscene_movie_and_dialogue_gating();
-    puts("dualsense-speaker: HID routing/merge, 350 Hz HPF, anti-clipping headroom, bow cancel, ducking, headset guard, rain fade-out, cutscene/movie/dialogue gating, Off zero-work, within_ns, trigger pool and sync reset checks passed");
+    puts("dualsense-speaker: HID routing/merge, 350 Hz HPF, anti-clipping headroom, bow cancel, ducking, headset guard, rain fade-out, cutscene/movie/dialogue gating, Off zero-work, within_ns, Cryonis cues, trigger pool and sync reset checks passed");
     return 0;
 }

@@ -634,7 +634,7 @@ int main(void) {
         input_handle_event(&ev);
         int32_t mx = 1, my = 1;
         mouse_stick(&mx, &my);
-        assert(mx == 0 && my == 0 && cam_dx_milli == 0 && cam_dy_milli == 0);
+        assert(mx == 0 && my == 0 && cam_dx_milli == 0 && cam_dy_milli == 0 && cam_pace.n == 0);
         ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN; ev.button.button = SDL_BUTTON_RIGHT;
         input_handle_event(&ev);
         assert(!pc_bow_wanted && pc_bow_sample() == 0);

@@ -30,6 +30,7 @@
 #include "../../gpu_select.h"
 #include "../../ui/menu.h"
 #include "../../window_size.h"
+#include "../precompile.h"
 #include "mvec.h"
 #include "raytrace.h"
 #include "vk.h"
@@ -40,6 +41,7 @@
 #include "cache_gate.h"
 #include "heap_marker.h"
 #include "dummy_depth.h"
+#include "pre_unread.h"
 #include "fsr_api.h"
 #include "xess.h"
 #include "../output_scale.h"
@@ -1016,6 +1018,7 @@ static void create_device(void) {
     g_vk.turnip = drv.driverID == VK_DRIVER_ID_MESA_TURNIP;
     g_vk.amd_proprietary = drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
     g_vk.moltenvk = drv.driverID == VK_DRIVER_ID_MOLTENVK;
+    g_vk.nvidia = drv.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
     // Intel's Windows driver (integrated GPUs, and Arc per Intel's KB 000103625) faults in vkGetPipelineCacheData
     // (igvk64.dll, reading 0x170) when another thread is making a pipeline with the same cache: the crashes in the
     // precompilation, the pre-warm and play of #1502, #1579 and #1587, whichever compile was in flight. Making them one
@@ -1708,6 +1711,8 @@ static uint64_t pc_saved_at;
 static pthread_mutex_t pc_save_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool pc_off;
 
+static const char PC_NO_FILE[] = "no file yet", PC_NO_MEMORY[] = "not enough memory to read it";
+
 static uint64_t data_hash(const void *p, size_t n) { return hash64(0xcbf29ce484222325ull ^ n, p, n); }
 
 static void pc_header(PcHeader *h) {
@@ -1761,7 +1766,8 @@ static void *pc_read(FILE *f, size_t *size, const char **why) {
     }
     if (h.size != (uint64_t)n - sizeof h) { *why = "cut short"; return NULL; }
     uint8_t *d = malloc(h.size ? h.size : 1);
-    if (!d || fread(d, 1, h.size, f) != h.size || data_hash(d, h.size) != h.hash) { free(d); *why = "damaged"; return NULL; }
+    if (!d) { *why = PC_NO_MEMORY; return NULL; }  // (the file may be fine)
+    if (fread(d, 1, h.size, f) != h.size || data_hash(d, h.size) != h.hash) { free(d); *why = "damaged"; return NULL; }
     // the driver's own header (VkPipelineCacheHeaderVersionOne): length, version 1, vendor, device, UUID
     uint32_t w[4];
     if (h.size < 16 + VK_UUID_SIZE) { free(d); *why = "empty"; return NULL; }
@@ -1790,7 +1796,7 @@ static VkPipelineCache pc_open(const char *name, bool load, bool open_only, char
     VkPipelineCache c = VK_NULL_HANDLE;
     VkResult r = vkCreatePipelineCache(g_vk.dev, &pc, NULL, &c);
     if (r != VK_SUCCESS && data) {
-        *why = "rejected by the driver";
+        *why = r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY ? PC_NO_MEMORY : "rejected by the driver";
         free(data);
         data = NULL;
         if (open_only) return VK_NULL_HANDLE;
@@ -1802,6 +1808,95 @@ static VkPipelineCache pc_open(const char *name, bool load, bool open_only, char
     if (!data) *size = 0;
     free(data);
     return c;
+}
+
+// For the pre-warm's line (exec.c): what each file was at this start, "14.8 MB" or why it isn't used
+static char pc_states[2][64] = {"not read", "not read"};
+static void pc_state(bool pre, size_t sz, const char *why) {
+    if (sz) snprintf(pc_states[pre], sizeof pc_states[pre], "%.1f MB", sz / 1048576.0);
+    else snprintf(pc_states[pre], sizeof pc_states[pre], "%s", why);
+}
+const char *vk_cache_file_state(bool pre) { return pc_states[pre]; }
+
+// vk_precompiled.bin is only written by the precompilation, so a file that is no good (damaged, cut short, refused by
+// the driver) has to be asked for again: vk_precompiled_cache_ok says no, and a plain start precompiles (main.c). Once:
+// cache/vk_precompiled_refused.txt names the GPU, driver and build it was made again for. When that one is refused too,
+// nothing is made a third time, or each start would take minutes. A file that loads removes it.
+static const char *pre_refused;  // why this start's file is no good (NULL: it is used, there is none, or it was made again)
+static bool pre_given_up;        // ... and it had been made again already
+static void pre_refused_key(char *path, size_t npath, char *key, size_t nkey) {
+    PcHeader h;
+    pc_header(&h);
+    vk_cache_path(path, npath, "vk_precompiled_refused.txt");
+    snprintf(key, nkey, "%016llx", (unsigned long long)data_hash(&h, sizeof h));
+}
+static void pre_refused_check(const char *why) {  // (at load)
+    char path[512], key[24], was[24] = "";
+    pre_refused_key(path, sizeof path, key, sizeof key);
+    if (!why) { remove(path); return; }
+    if (why == PC_NO_FILE || why == PC_NO_MEMORY) return;
+    pre_refused = why;
+    FILE *f = fopen(path, "r");
+    if (f) {
+        if (fscanf(f, "%23s", was) != 1) was[0] = 0;
+        fclose(f);
+    }
+    pre_given_up = !strcmp(was, key);
+    if (pre_given_up) LOG("[vk] precompiled shaders: refused again after being made again (%s): not made a third time\n", why);
+}
+
+// A file that is whole and that the driver can't read (pre_unread.h): cache/vk_precompiled_unread.txt has the key above
+// and "again" for the next start, which takes the file as refused, so it is made again, or "made" once it was
+static const char PC_UNREAD[] = "whole, but the driver can't read what is in it";
+static bool pre_alone, pre_from_file;  // no other savagewind.exe was open as this start loaded it; it was loaded
+static PreNote pre_unread_note(void) {
+    char path[512], key[24], was[24] = "", is[16] = "";
+    pre_refused_key(path, sizeof path, key, sizeof key);
+    vk_cache_path(path, sizeof path, "vk_precompiled_unread.txt");
+    FILE *f = fopen(path, "r");
+    if (!f) return PRE_NOTE_NONE;
+    if (fscanf(f, "%23s %15s", was, is) != 2) was[0] = 0;
+    fclose(f);
+    return strcmp(was, key) ? PRE_NOTE_NONE : !strcmp(is, "made") ? PRE_NOTE_MADE : PRE_NOTE_AGAIN;
+}
+static void pre_unread_note_set(PreNote note) {
+    char path[512], key[24];
+    pre_refused_key(path, sizeof path, key, sizeof key);
+    vk_cache_path(path, sizeof path, "vk_precompiled_unread.txt");
+    if (note == PRE_NOTE_NONE) { remove(path); return; }
+    FILE *f = fopen(path, "w");
+    if (f) { fprintf(f, "%s %s\n", key, note == PRE_NOTE_MADE ? "made" : "again"); fclose(f); }
+}
+// precompile.c: whether what this start makes may not be readable later, another savagewind.exe being open as it started
+bool vk_precompiled_shared(void) { return g_vk.nvidia && g_vk.gpl && !pc_off && !pre_alone; }
+// exec.c, at the end of a pre-warm: of asked shaders looked up in vk_precompiled.bin, how many it answered itself
+void vk_precompiled_answered(int answered, int asked) {
+    // (only NVIDIA's driver was seen to do this, and to say where it had a shader from; a file whose setup was stopped
+    //  lacks the rest and is asked for again already)
+    if (!g_vk.nvidia || !pre_from_file || shader_precompile_status(NULL, NULL, 0) != 1) return;
+    const char *what = NULL;
+    switch (pre_unread_verdict(answered, asked, pre_alone, pre_unread_note())) {
+    case PRE_SAYS_NOTHING: case PRE_READS_NOW: return;
+    case PRE_READS: pre_unread_note_set(PRE_NOTE_NONE); return;
+    case PRE_ASK_AGAIN: pre_unread_note_set(PRE_NOTE_AGAIN); what = "the next start makes it again"; break;
+    case PRE_WAIT: what = "looked at again at a start with no other savagewind.exe open"; break;
+    case PRE_GIVE_UP: what = "it was made again for that already, not made a third time"; break;
+    }
+    LOG("[vk] precompiled shaders: the driver can't read the file, %d of %d answered by it: %s\n", answered, asked, what);
+}
+
+static void pre_made_again(void) {  // (vk_precompiled.bin written)
+    if (!pre_refused) return;
+    char path[512], key[24];
+    if (pre_refused == PC_UNREAD) {  // (a note of its own: the one below goes with the first file that loads)
+        pre_unread_note_set(PRE_NOTE_MADE);
+        pre_refused = NULL;
+        return;
+    }
+    pre_refused_key(path, sizeof path, key, sizeof key);
+    FILE *f = fopen(path, "w");
+    if (f) { fprintf(f, "%s %s\n", key, pre_refused); fclose(f); }
+    pre_refused = NULL;
 }
 
 static void pc_log(const char *what, const char *path, size_t sz, const char *why) {
@@ -1820,10 +1915,11 @@ static void *pc_load_thread(void *arg) {
     prof_thread_name("pcache-load");
     char path[512];
     size_t sz;
-    const char *why = "no file yet";
+    const char *why = PC_NO_FILE;
     uint64_t t0 = SDL_GetTicksNS();
     VkPipelineCache c = pc_open("vk_pipelines.bin", true, false, path, sizeof path, &sz, &why);
     __atomic_store_n(&g_vk.pcache, c, __ATOMIC_RELEASE);
+    pc_state(false, sz, why);
     atomic_store(&pc_loading, false);
     pc_log("pipeline cache", path, sz, why);
     LOG("[vk] pipeline cache loaded in %.0f ms (on its own thread)\n", (SDL_GetTicksNS() - t0) / 1e6);
@@ -1839,7 +1935,7 @@ static void pipeline_cache_load(void) {
     pc_off = getenv("SAVAGEWIND_VK_NO_PIPELINE_CACHE") != NULL;
     char path[512];
     size_t sz;
-    const char *why = pc_off ? "off (SAVAGEWIND_VK_NO_PIPELINE_CACHE)" : "no file yet";
+    const char *why = pc_off ? "off (SAVAGEWIND_VK_NO_PIPELINE_CACHE)" : PC_NO_FILE;
     vk_cache_path(path, sizeof path, "vk_pipelines.bin");
     FILE *probe = g_vk.moltenvk && !g_vk.gpl && !pc_off ? fopen(path, "rb") : NULL;
     if (probe) {
@@ -1855,11 +1951,21 @@ static void pipeline_cache_load(void) {
     }
     g_vk.pcache = pc_open("vk_pipelines.bin", !pc_off, false, path, sizeof path, &sz, &why);
     pc_log("pipeline cache", path, sz, why);
+    pc_state(false, sz, why);
+    if (!g_vk.gpl || pc_off) pc_state(true, 0, pc_off ? why : "not used without pipeline libraries");
     if (g_vk.gpl && !pc_off) {
-        why = "no file yet";
-        g_vk.pcache_pre = pc_open("vk_precompiled.bin", true, true, path, sizeof path, &sz, &why);
+        why = PC_NO_FILE;
+        // (not with another savagewind.exe open: what is made then is what can't be read later. The note stays)
+        pre_alone = !plat_same_program_running();
+        bool unread = pre_unread_leave_out(pre_alone, pre_unread_note());
+        g_vk.pcache_pre = pc_open("vk_precompiled.bin", !unread, true, path, sizeof path, &sz, &why);
+        pre_from_file = g_vk.pcache_pre != VK_NULL_HANDLE;
+        if (unread) why = PC_UNREAD;
         if (g_vk.pcache_pre) pc_log("precompiled shaders", path, sz, why);
         else LOG("[vk] precompiled shaders: none (%s: %s)\n", path, why);
+        pc_state(true, sz, why);
+        if (unread) pre_refused = why;
+        else pre_refused_check(g_vk.pcache_pre ? NULL : why);
     }
     pc_saved_at = SDL_GetTicks();
 }
@@ -1877,9 +1983,11 @@ VkPipelineCache vk_precompiled_cache(void) {
     return g_vk.pcache_pre;
 }
 
-// precompile.c: whether vk_precompiled.bin is there for this GPU, driver and shader translator (its header only)
+// precompile.c: whether vk_precompiled.bin is there for this GPU, driver and shader translator (its header), and was
+// good when this start read it (pre_refused)
 bool vk_precompiled_cache_ok(void) {
     if (!g_vk.dev || !g_vk.gpl || pc_off) return true;
+    if (pre_refused) return pre_given_up;
     char path[512];
     vk_cache_path(path, sizeof path, "vk_precompiled.bin");
     FILE *f = fopen(path, "rb");
@@ -2008,6 +2116,7 @@ bool vk_precompiled_cache_save(void) {
     int postponed = atomic_load(&pc_postponed);
     size_t sz;
     bool ok = pc_write(g_vk.pcache_pre, "vk_precompiled.bin", &sz, true);
+    if (ok) pre_made_again();
     if (!ok && atomic_load(&pc_postponed) != postponed) atomic_fetch_add(&pre_new, news ? news : 1);  // (its next round)
     else if (!save_every_ms() || !ok)
         LOG("[vk] precompiled shaders %s: %.1f MB, %.0f ms\n", ok ? "saved" : "NOT saved", sz / 1048576.0, (SDL_GetTicksNS() - t0) / 1e6);
@@ -2134,7 +2243,7 @@ static VkImageView hdr_game_views[8];
 static VmaAllocation hdr_game_mem[8];
 static uint32_t hdr_game_count;
 static VkSampler hdr_pres_sampler;
-static VkDescriptorSetLayout hdr_pres_dsl;
+static VkDescriptorSetLayout hdr_pres_dsl, hdr_ui_dsl;
 static VkPipelineLayout hdr_pq_layout, hdr_ui_layout;
 static VkPipeline hdr_pq_pipe, hdr_ui_pipe;
 static VkPipeline hdr_fg_enc_pipe, hdr_fg_dec_pipe;
@@ -3572,9 +3681,13 @@ static const char k_hdr_pq_fs[] =
     "}\n";
 static const char k_hdr_ui_fs[] =
     "#version 450\n"
-    "layout(set = 0, binding = 0) uniform sampler2D ui;\n"
+    "layout(set = 0, binding = 0) uniform sampler2D src;\n"
+    "layout(set = 0, binding = 1) uniform sampler2D ui;\n"
     "layout(push_constant) uniform P { vec4 p; } pc;\n"
     "layout(location = 0) out vec4 o;\n"
+    "vec3 srgb_encode(vec3 c) {\n"
+    "  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greaterThan(c, vec3(0.0031308)));\n"
+    "}\n"
     "vec3 srgb_decode(vec3 c) {\n"
     "  return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));\n"
     "}\n"
@@ -3584,13 +3697,19 @@ static const char k_hdr_ui_fs[] =
     "  return pow((c1 + c2 * y) / (1.0 + c3 * y), vec3(m2));\n"
     "}\n"
     "void main() {\n"
-    "  vec4 u = texelFetch(ui, ivec2(gl_FragCoord.xy), 0);\n"
-    "  if (u.a <= 0.0) discard;\n"
-    "  vec3 c = srgb_decode(clamp(u.rgb / u.a, 0.0, 1.0));\n"
     "  const mat3 to2020 = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);\n"
-    "  vec3 nits = max(to2020 * c, vec3(0.0)) * pc.p.z;\n"
+    "  ivec2 px = ivec2(gl_FragCoord.xy);\n"
+    "  vec3 c = max(texelFetch(src, px, 0).rgb, vec3(0.0));\n"
+    "  vec3 nits = to2020 * c * pc.p.z;\n"
     "  if (pc.p.w > 0.0) nits = min(nits, vec3(pc.p.w));\n"
-    "  o = vec4(pq(nits), u.a);\n"
+    "  vec4 u = texelFetch(ui, px, 0);\n"
+    "  if (u.a > 0.0) {\n"
+    "    vec3 ui_lin = srgb_decode(clamp(u.rgb / u.a, 0.0, 1.0));\n"
+    "    vec3 ui_nits = max(to2020 * ui_lin, vec3(0.0)) * pc.p.z;\n"
+    "    if (pc.p.w > 0.0) ui_nits = min(ui_nits, vec3(pc.p.w));\n"
+    "    nits = srgb_decode(mix(srgb_encode(nits / pc.p.z), srgb_encode(ui_nits / pc.p.z), clamp(u.a, 0.0, 1.0))) * pc.p.z;\n"
+    "  }\n"
+    "  o = vec4(pq(nits), 1.0);\n"
     "}\n";
 static const char k_hdr_fg_enc_fs[] =  // (float picture -> PQ: .z the UI white in nits; no cap, the present caps)
     "#version 450\n"
@@ -3653,7 +3772,8 @@ static VkPipeline hdr_fullscreen_pipe(const char *fs, bool blend, VkFormat fmt) 
     VkPipelineRenderingCreateInfo ri = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
                                         .colorAttachmentCount = 1, .pColorAttachmentFormats = &fmt};
     VkPipelineDepthStencilStateCreateInfo dss = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    VkPipelineLayout layout = blend ? hdr_ui_layout : hdr_pq_layout;
+    VkPipelineLayout layout = hdr_pq_layout;  // (blend unused for single-pass HDR composite)
+    if (fs == k_hdr_ui_fs) layout = hdr_ui_layout;
     VkGraphicsPipelineCreateInfo gi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri, .stageCount = 2,
                                        .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia, .pViewportState = &vp,
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &dss,
@@ -3673,6 +3793,7 @@ static void hdr_present_release(void) {
     if (hdr_pq_layout) vkDestroyPipelineLayout(g_vk.dev, hdr_pq_layout, NULL), hdr_pq_layout = VK_NULL_HANDLE;
     if (hdr_ui_layout) vkDestroyPipelineLayout(g_vk.dev, hdr_ui_layout, NULL), hdr_ui_layout = VK_NULL_HANDLE;
     if (hdr_pres_dsl) vkDestroyDescriptorSetLayout(g_vk.dev, hdr_pres_dsl, NULL), hdr_pres_dsl = VK_NULL_HANDLE;
+    if (hdr_ui_dsl) vkDestroyDescriptorSetLayout(g_vk.dev, hdr_ui_dsl, NULL), hdr_ui_dsl = VK_NULL_HANDLE;
     if (hdr_pres_sampler) vkDestroySampler(g_vk.dev, hdr_pres_sampler, NULL), hdr_pres_sampler = VK_NULL_HANDLE;
     hdr_pres_fmt = VK_FORMAT_UNDEFINED;
 }
@@ -3688,21 +3809,27 @@ static bool hdr_present_init(void) {
     VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
     VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1,
                                           .pBindings = &b};
+    VkDescriptorSetLayoutBinding ub[2] = {
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo uli = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2,
+                                           .pBindings = ub};
     VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
     VkPipelineLayoutCreateInfo pl = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                      .pSetLayouts = &hdr_pres_dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
     if (vkCreateSampler(g_vk.dev, &si, NULL, &hdr_pres_sampler) != VK_SUCCESS ||
-        vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &hdr_pres_dsl) != VK_SUCCESS) {
+        vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &hdr_pres_dsl) != VK_SUCCESS ||
+        vkCreateDescriptorSetLayout(g_vk.dev, &uli, NULL, &hdr_ui_dsl) != VK_SUCCESS) {
         LOG("[vk] HDR present resources unavailable; the picture goes out unconverted\n");
         hdr_present_release();
         return false;
     }
     VkPipelineLayoutCreateInfo plq = pl, plu = pl;
     if (vkCreatePipelineLayout(g_vk.dev, &plq, NULL, &hdr_pq_layout) != VK_SUCCESS) hdr_pq_layout = VK_NULL_HANDLE;
-    plu.pSetLayouts = &hdr_pres_dsl;
+    plu.pSetLayouts = &hdr_ui_dsl;
     if (vkCreatePipelineLayout(g_vk.dev, &plu, NULL, &hdr_ui_layout) != VK_SUCCESS) hdr_ui_layout = VK_NULL_HANDLE;
     if (hdr_pq_layout) hdr_pq_pipe = hdr_fullscreen_pipe(k_hdr_pq_fs, false, hdr_format);
-    if (hdr_ui_layout) hdr_ui_pipe = hdr_fullscreen_pipe(k_hdr_ui_fs, true, hdr_format);
+    if (hdr_ui_layout) hdr_ui_pipe = hdr_fullscreen_pipe(k_hdr_ui_fs, false, hdr_format);
     if (!hdr_pq_pipe || !hdr_ui_pipe) {
         LOG("[vk] HDR present passes unavailable; the picture goes out unconverted\n");
         hdr_present_release();
@@ -3728,8 +3855,26 @@ static void hdr_pass_draw(VkCommandBuffer cb, VkPipeline p, VkPipelineLayout l, 
     rec_CmdDraw(cb, 3, 1, 0, 0);
 }
 
+static void hdr_ui_pass_draw(VkCommandBuffer cb, VkImageView src, VkImageView ui, const float nits[4]) {
+    VkDescriptorSet ds = vk_alloc_set(hdr_ui_dsl);
+    VkDescriptorImageInfo ii[2] = {
+        {hdr_pres_sampler, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {hdr_pres_sampler, ui, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+    VkWriteDescriptorSet w[2] = {
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0,
+         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 1,
+         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[1]}};
+    rec_UpdateDescriptorSets(2, w);
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hdr_ui_pipe);
+    vk_dyn_forget();
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hdr_ui_layout, 0, 1, &ds, 0, NULL);
+    rec_CmdPushConstants(cb, hdr_ui_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, nits);
+    rec_CmdDraw(cb, 3, 1, 0, 0);
+}
+
 // After the game's frame, the float picture in hdr_game_images[i] into the HDR10 swapchain. menu: g_vk.sc_images[i]
-// holds the overlay menu (premultiplied sRGB over a clear 0) and is blended on at the UI white.
+// holds the overlay menu (premultiplied sRGB over a clear 0) and is blended on the sRGB curve at the UI white before PQ.
 static void hdr_game_write(VkCommandBuffer cb, uint32_t i, bool menu) {
     if (!hdr_present_init()) {
         image_barrier(cb, hdr_sc_images[i], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -3755,8 +3900,8 @@ static void hdr_game_write(VkCommandBuffer cb, uint32_t i, bool menu) {
     nits[3] = nits[0];  // the display peak is the final cap for every element: scene, flashes, particles, menu
     static int logged;
     if (!logged++) LOG("[hdr] present: paper white %.0f nits, peak %.0f nits (final cap)\n", nits[2], nits[0]);
-    hdr_pass_draw(cb, hdr_pq_pipe, hdr_pq_layout, hdr_game_views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, nits);
-    if (menu) hdr_pass_draw(cb, hdr_ui_pipe, hdr_ui_layout, g_vk.sc_views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, nits);
+    if (menu) hdr_ui_pass_draw(cb, hdr_game_views[i], g_vk.sc_views[i], nits);
+    else hdr_pass_draw(cb, hdr_pq_pipe, hdr_pq_layout, hdr_game_views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, nits);
     rec_CmdEndRendering(cb);
     vk_dyn_forget();
     image_barrier(cb, hdr_sc_images[i], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -4281,20 +4426,25 @@ void ui_window_show(void) {
     window_hidden = false;
 }
 
+// Before a hidden window's first picture: on Wayland and in gamescope a window that isn't shown gets no pictures. (On the
+// others it is shown after it, with something in it.)
+void ui_window_show_before_picture(void) {
+    bool first = !strcmp(g_video_driver, "wayland");
+#ifdef __linux__
+    first = first || g_gamescope_session;
+#endif
+    if (!first || !window_hidden) return;
+    ui_window_show();
+    SDL_PumpEvents();
+}
+
 // (runtime/main.c, before each boot; the main thread) the picture up, and the window shown with it
 void boot_splash_start(void) {
     if (!window) return;  // (made later, in ui_run: Linux and macOS)
     if (!getenv("SAVAGEWIND_HIDDEN") && !getenv("SAVAGEWIND_NO_BOOT_SPLASH") && g_settings.boot_picture) {
         gpu_lock();
         boot_splash_open();
-#ifdef __linux__
-        if (!strcmp(g_video_driver, "wayland") || g_gamescope_session) {
-#else
-        if (!strcmp(g_video_driver, "wayland")) {
-#endif
-            ui_window_show();
-            SDL_PumpEvents();
-        }
+        ui_window_show_before_picture();
         boot_hold = true, boot_alpha = 1, boot_hold_since = SDL_GetTicksNS();
         boot_title_at = boot_settled_at = boot_fade_at = boot_draws_prev = 0;
         boot_draws_last = vk_draw_total();
@@ -5100,7 +5250,7 @@ void ui_window_init(void) {
     quit_sig_hook();
 #endif
     // Video > Window size (runtime/window_size.c: pixels; SDL's window size is pixels / the display's pixel density)
-    winsize_refresh(NULL);
+    winsize_refresh_start();
     WinSize ws = winsize_effective(false);
     // made on Video > Monitor's display (the primary one: Automatic; test windows too)
     bool test = getenv("SAVAGEWIND_WINDOW") || getenv("SAVAGEWIND_HIDDEN");

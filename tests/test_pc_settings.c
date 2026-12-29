@@ -146,6 +146,50 @@ int main(int argc, char **argv) {
     graphics_preset_apply(GPRESET_CONSOLE_RT);
     g_settings.rt_samples = 1;  // (a changed ray-traced row: Custom)
     assert(graphics_preset_current() == -1);
+    // Automatic quality (settings.c auto_quality_*): a level over a preset, what is the player's, and undo
+    g_settings.sharpening = 0;
+    graphics_preset_apply(GPRESET_ORIGINAL);
+    uint32_t left;
+    assert(auto_quality_level() == AQ_ORIGINAL && auto_quality_shown() == -1 && !g_settings.by_hand);
+    assert(__builtin_popcount(auto_quality_apply(AQ_HIGH, false, &left)) == 6 && !left);
+    // (High leaves the asynchronous shaders on, so no preset matches: the row says High (automatic))
+    assert(g_settings.async_shaders && graphics_preset_current() == -1 && auto_quality_shown() == AQ_HIGH && !g_settings.by_hand);
+    g_settings.sharpening = 3;  // (no preset's name depends on it)
+    assert(auto_quality_shown() == AQ_HIGH);
+    g_settings.sharpening = 0;
+    assert(__builtin_popcount(auto_quality_undo()) == 6 && graphics_preset_current() == GPRESET_ORIGINAL && g_settings.auto_level == -1);
+    assert(!auto_quality_undo());
+    g_settings.rt = true, g_settings.shadow_res = SHADOW_EXTREME;  // (the player's, though nothing was saved yet)
+    assert(__builtin_popcount(auto_quality_apply(AQ_HIGH, false, &left)) == 5 && left == AQF_BIT(AQF_SHADOWS));
+    assert(g_settings.rt && g_settings.shadow_res == SHADOW_EXTREME && g_settings.by_hand == AQF_BIT(AQF_SHADOWS) && auto_quality_shown() == -1);
+    g_settings.render_scale = RSCALE_75;  // (changed since: undo leaves it)
+    assert(__builtin_popcount(auto_quality_undo()) == 4 && g_settings.render_scale == RSCALE_75 && g_settings.draw_distance == DRAWDIST_ORIGINAL);
+    assert(g_settings.by_hand == (AQF_BIT(AQF_SHADOWS) | AQF_BIT(AQF_RENDER_SCALE)));
+    graphics_preset_apply(GPRESET_ORIGINAL);
+    assert(!g_settings.by_hand && g_settings.auto_level == -1);
+    assert(!auto_quality_same(false));
+    g_settings.upscaler = UPSCALE_DLSS;
+    // (with it Original + Dynamic is Original: never measured, and not the level it is taken for)
+    assert(auto_quality_same(false) == 1u << AQ_ORIGINAL_DYNAMIC && auto_quality_level() == AQ_ORIGINAL);
+    assert(__builtin_popcount(auto_quality_apply(AQ_ORIGINAL_DYNAMIC, true, &left)) == 0 && g_settings.upscaler == UPSCALE_DLSS);
+    // away and back, with a save in between: the same value, and the player's
+    graphics_preset_apply(GPRESET_ORIGINAL);
+    char other[512];
+    snprintf(other, sizeof other, "%s.hand", argv[1]);
+    g_settings.shadow_res = SHADOW_HIGH, assert(settings_save_to(other));
+    g_settings.shadow_res = SHADOW_CONSOLE, assert(settings_save_to(other));
+    assert(g_settings.by_hand == AQF_BIT(AQF_SHADOWS));
+    assert(__builtin_popcount(auto_quality_apply(AQ_HIGH, false, &left)) == 5 && left == AQF_BIT(AQF_SHADOWS));
+    assert(settings_save_to(other));
+    // ... and both are in the file for the next start
+    setenv("SAVAGEWIND_SETTINGS", other, 1);
+    g_settings.by_hand = 0, g_settings.auto_level = -1, g_loaded = false;
+    settings_load();
+    assert(g_settings.by_hand == AQF_BIT(AQF_SHADOWS) && g_settings.auto_level == AQ_HIGH);
+    setenv("SAVAGEWIND_SETTINGS", argv[1], 1);
+    remove(other);
+    graphics_preset_apply(GPRESET_CONSOLE_RT);
+    g_settings.rt_samples = 1;
     // the rows: the four, then the ray-traced three only on a card with ray tracing
     assert(graphics_preset_count(-1) == 7 && graphics_preset_id(4, -1) == GPRESET_CONSOLE_RT && graphics_preset_id(7, -1) == -1);
     // (in game only the kind the game started with: four without ray tracing, three with it)

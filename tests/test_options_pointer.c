@@ -11,6 +11,7 @@
 #define RT_ON_RESET(fn) static void fn(void)
 #include "../runtime/pc_cursor.c"
 #include "../runtime/map_strip.c"
+#include "../runtime/services/formats.c"
 void input_mouse_position(float *x,float *y){(void)x;(void)y;abort();}
 
 Settings g_settings = {.pc_cursor = true};
@@ -18,8 +19,6 @@ GameSites g_site;
 uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
 void rt_log_capped(void){}
 const char *g_game_version="1.9.0";
-int items_count(void){return 0;}
-int items_base_durability(const char *actor){(void)actor;return 0;}
 void rt_equip_set_preview_tick(Cpu *c){(void)c;}
 static uint64_t now=1000000000,frame=1;
 bool menu_cursor_free(void){return false;}
@@ -68,8 +67,19 @@ int rt_opt_two_column(uint64_t row){return row==dual_row?0:-1;}
 int rt_opt_pointer_kind(uint64_t row){return (int)LD32(row+0x50);}
 static int quit_dialog;
 int rt_quit_dialog_back(void){return quit_dialog;}
+static uint64_t actor_file;  // a small BYML: {generalLife: 40} at 0x40
 void guest_call(Cpu *cpu,uint64_t address){
-    if(address==0x7000e30700ull){actions++;last_action=LD32(LD64(cpu->x[0])+0x36c0);}
+    if(address==0x700108dc0cull){  // the game's actor data: the file and the actor's place in it
+        assert(cpu->x[3]==0&&LD64(cpu->x[1])==0);
+        if(!strcmp((char*)(uintptr_t)cpu->x[2],"Nobody")){cpu->x[0]=0;return;}
+        strcpy((char*)(uintptr_t)(actor_file+0x80),(char*)(uintptr_t)cpu->x[2]);
+        ST64(cpu->x[1],actor_file);ST64(cpu->x[1]+8,actor_file+0x40);cpu->x[0]=1;
+    }else if(address==0x700108e7a0ull){  // has tag: Important
+        assert(LD64(cpu->x[1])==actor_file&&cpu->x[2]==0x4850af43u);
+        const char *actor=(char*)(uintptr_t)(actor_file+0x80);
+        cpu->x[0]=!strcmp(actor,"Weapon_Sword_070")||!strcmp(actor,"Weapon_Sword_080");
+    }
+    else if(address==0x7000e30700ull){actions++;last_action=LD32(LD64(cpu->x[0])+0x36c0);}
     else if(address==0x7000e2eed8ull)refreshes++;
     else if(address==0x7000d671d4ull)scroll_updates++;
     else if(address==0x7000d6ea78ull){
@@ -134,6 +144,57 @@ void guest_call(Cpu *cpu,uint64_t address){
     else abort();
 }
 
+// Show Equipment Durability (#1967): a new one's durability comes from the game's own data, without the item list. In the
+// quick selectors the numbers are there from the first frame, slide with the tiles, and each picture shows the ones made
+// with it.
+static void durability_numbers(uint64_t base) {
+    static const char *const names[]={"Weapon_Sword_001","Weapon_Sword_070","Weapon_Sword_080","Weapon_Sword_502","Nobody","Weapon_Sword_002"};
+    uint64_t screen=base,list=base+0x3a00,file=actor_file=base+0x3e00;
+    memset((void*)(uintptr_t)base,0,0x5000);
+    memcpy((void*)(uintptr_t)file,"YB\2\0",4);ST32(file+4,0x10);ST32(file+12,0x40);
+    ST32(file+0x10,1u<<8|0xc2);ST32(file+0x14,0xc);ST32(file+0x18,0x18);strcpy((char*)(uintptr_t)(file+0x1c),"generalLife");
+    ST32(file+0x40,1u<<8|BYML_DICT);ST32(file+0x44,(uint32_t)BYML_INT<<24);ST32(file+0x48,40);
+    g_site.actor_info=base+0x3f80;ST64(base+0x3f80,base+0x3f00);
+    g_site.actor_info_lookup=0x700108dc0cull;g_site.actor_info_has_tag=0x700108e7a0ull;
+    ST64(screen+0x37a8,list);ST32(screen+0x3884,UINT32_MAX);ST32(list+0x2ac,7);
+    for(unsigned i=0;i<6;i++) {
+        uint64_t item=base+0x4000+0x100*i,name=item+0x90;
+        strcpy((char*)(uintptr_t)name,names[i]);
+        ST32(item+0x20,1000+i);ST8(item+0x25,1);ST64(item+0x30,name);
+        ST64(screen+0x37c8+8*i,item);ST32(screen+0x3888+4*i,i);
+    }
+    Cpu cpu={0};cpu.sp=base+0x4f00;
+    static const int maxima[]={40,40,0,0,0,40};
+    for(unsigned i=0;i<6;i++)assert(durability_maximum(&cpu,base+0x4090+0x100*i)==maxima[i]);
+    DurabilityLabel l[DURABILITY_LABELS];
+    g_settings.show_durability=true;
+    // the first item in the middle; the lent sword, the One-Hit Obliterator and what the game doesn't know have no number
+    float *row=(float*)(uintptr_t)(list+0x2c0);*row=-94;
+    quick_selector_durability(&cpu,screen,6,false,false);inventory_durability_drawn(&cpu,screen);
+    unsigned first=inventory_durability_sent();
+    // the next one is chosen: the game moves the tiles after the numbers are read, and draws them after that
+    quick_selector_durability(&cpu,screen,6,false,false);*row=-112.8f;
+    inventory_durability_drawn(&cpu,screen+8);inventory_durability_drawn(&cpu,screen);
+    unsigned second=inventory_durability_sent();
+    inventory_durability_taken(first);
+    assert(inventory_durability(l)==2&&inventory_durability_quick());
+    assert(l[0].x==6&&l[0].current==1000&&l[0].maximum==40&&l[1].x==100&&l[1].current==1001&&l[1].alpha==1);
+    inventory_durability_taken(second);
+    assert(inventory_durability(l)==2&&fabsf(l[0].x+12.8f)<.01f&&fabsf(l[1].x-81.2f)<.01f);
+    // a tile sliding in at the end of the row: its number fades in with it
+    *row=-6*94+2*94+23.5f;
+    inventory_durability_drawn(&cpu,screen);inventory_durability_taken(inventory_durability_sent());
+    assert(inventory_durability(l)==2&&l[0].current==1001&&l[0].alpha==1&&l[1].current==1005&&fabsf(l[1].alpha-.5f)<.01f);
+    // another item in the place of the one that was read, or a row that makes no sense: no number
+    ST64(screen+0x37c8+8*5,base+0x4100);
+    inventory_durability_drawn(&cpu,screen);inventory_durability_taken(inventory_durability_sent());
+    assert(inventory_durability(l)==1);
+    *row=NAN;
+    inventory_durability_drawn(&cpu,screen);inventory_durability_taken(inventory_durability_sent());
+    assert(!inventory_durability(l));
+    g_settings.show_durability=false;memset((void*)(uintptr_t)base,0,0x5000);
+}
+
 int main(void) {
     g_settings.hud_edges=true;test_shape=.9f;
     assert(fabsf(dialogue_extra_y()-40)<.001f);
@@ -147,6 +208,7 @@ int main(void) {
     memory=mmap((void*)GUEST_LO,65536,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
 #endif
     assert(memory==(void*)GUEST_LO);
+    durability_numbers(GUEST_LO+0x100);
     uint64_t screen=GUEST_LO+0x100,rows=GUEST_LO+0x500,row=GUEST_LO+0x600;
     uint64_t table=GUEST_LO+0x800,entries=GUEST_LO+0x900,button=GUEST_LO+0xa00;
     g_site.opt_screen_rows=0x36b0;g_site.opt_table=table;
@@ -875,7 +937,7 @@ int main(void) {
     ST8(sensor_test_panel+0x5a,255);assert(map_sensor_panel(&cpu,sensor_test_screen));
     ST8(sensor_test_panel+0x58,0);assert(!map_sensor_panel(&cpu,sensor_test_screen));
     sensor_test_screen=sensor_test_panel=0;pc_cursor_reset();assert(!pc_cursor_sensor_active());
-    puts("PASS: DLC navigation and Adventure Log scrolling; Options scroll/click/shared focus, SDL ownership/cursor visibility, page rebuild, Adventure Log/Ability Controls list registry, stationary hover, nested category clicks/locks, viewport preservation, pause header transitions/modal priority, quit question over Options, setting gate and reboot reset (synthetic host state).");
+    puts("PASS: DLC navigation and Adventure Log scrolling; Options scroll/click/shared focus, SDL ownership/cursor visibility, page rebuild, Adventure Log/Ability Controls list registry, stationary hover, nested category clicks/locks, viewport preservation, pause header transitions/modal priority, quit question over Options, setting gate and reboot reset, durability numbers on the sliding tiles (synthetic host state).");
 #ifdef _WIN32
     VirtualFree(vt_memory,0,MEM_RELEASE);
     VirtualFree(memory,0,MEM_RELEASE);

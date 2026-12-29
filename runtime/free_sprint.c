@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "hle.h"
+#include "platform.h"
 #include "settings.h"
 
 #define BATTLE_SETTERS 3
@@ -24,7 +25,19 @@ void rt_battle_info(int which, int32_t n) {
 // cost: the float's bits; 0 (0.0f) takes nothing
 bool rt_in_combat(void) { return in_combat(); }
 
-uint32_t rt_sprint_cost(uint32_t cost) { return g_settings.free_sprint && !in_combat() ? 0 : cost; }
+// The game asks what sprinting costs every frame of a sprint, and at its press: that is
+// also how Sprinting speed (link_perks.c rt_link_speed) knows that Link sprints. A few frames without it, he doesn't.
+#define SPRINT_HOLD_NS 120000000ull
+static uint64_t sprint_ns;  // when it last asked
+bool rt_sprinting(void) {
+    uint64_t t = __atomic_load_n(&sprint_ns, __ATOMIC_RELAXED);
+    return t && plat_now_ns() - t < SPRINT_HOLD_NS;
+}
+
+uint32_t rt_sprint_cost(uint32_t cost) {
+    __atomic_store_n(&sprint_ns, plat_now_ns(), __ATOMIC_RELAXED);
+    return g_settings.free_sprint && !in_combat() ? 0 : cost;
+}
 
 RT_ON_RESET(free_sprint_reset) {
     for (int i = 0; i < BATTLE_SETTERS; i++) __atomic_store_n(&battle[i], 0, __ATOMIC_RELAXED);

@@ -818,6 +818,14 @@ static void hud_positions_from_bindings(int pos[4]) {
     memcpy(pos, k_nintendo, sizeof k_nintendo);
 }
 
+// A layout chosen by hand says where the buttons are on the controller in the hands, and its places stand as they are
+// (Xbox: only for a pad with the Switch's letters, the others' places are known)
+static bool hud_layout_preset(void) {
+    int layout = g_settings.button_layout;
+    return layout > BUTTON_LAYOUT_AUTO && layout < BUTTON_LAYOUT_COUNT &&
+           !(layout == BUTTON_LAYOUT_XBOX && glyphs_pad_family() != 0);
+}
+
 void glyphs_hud_positions(int pos[4]) {
     static const int k_presets[BUTTON_LAYOUT_COUNT][4] = {
         {0, 1, 2, 3},  // BUTTON_LAYOUT_AUTO (fallback: Nintendo)
@@ -827,21 +835,27 @@ void glyphs_hud_positions(int pos[4]) {
         {0, 1, 3, 2},  // BUTTON_LAYOUT_SWAP_XY:  East A, South B, West X, North Y
         {1, 3, 0, 2},  // BUTTON_LAYOUT_GAMECUBE: South A, West B, East X, North Y
     };
-    int layout = g_settings.button_layout;
-    if (layout > BUTTON_LAYOUT_AUTO && layout < BUTTON_LAYOUT_COUNT) {
-        if (layout == BUTTON_LAYOUT_XBOX && glyphs_pad_family() != 0) {
-            hud_positions_from_bindings(pos);
-            return;
-        }
-        memcpy(pos, k_presets[layout], 4 * sizeof(int));
-        return;
-    }
-    hud_positions_from_bindings(pos);
+    if (hud_layout_preset()) memcpy(pos, k_presets[g_settings.button_layout], 4 * sizeof(int));
+    else hud_positions_from_bindings(pos);
+}
+
+int glyphs_hud_corner(int host, const int pos[4]) {
+    if (hud_layout_preset())
+        for (int i = 0; i < 4; i++)
+            if (g_bind_pad[BIND_A + i] == host) return pos[i];
+    return face_vertex(host);
+}
+
+int glyphs_hud_letter_host(int i, const int pos[4]) {
+    static const int k_host[4] = {SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST};
+    int own = g_bind_pad[BIND_A + i];
+    return hud_layout_preset() || face_vertex(own) < 0 ? own : k_host[pos[i]];  // (on a shoulder: that letter stays)
 }
 
 static int g_hud_built[4];
-static _Atomic bool g_hud_built_valid;
-RT_ON_RESET(glyphs_hud_built_reset) { g_hud_built_valid = false; }  // (the next boot patches the layouts again)
+static _Atomic bool g_hud_built_valid;  // (false: a mod's HUD, left as it is)
+static uint64_t g_rune_btn;             // rune_slot's pane
+RT_ON_RESET(glyphs_hud_built_reset) { g_hud_built_valid = false, g_rune_btn = 0; }  // (the next boot patches the layouts again)
 
 void glyphs_hud_positions_built(const int pos[4]) {
     memcpy(g_hud_built, pos, sizeof g_hud_built);
@@ -886,6 +900,23 @@ static bool in_play(void) { return g_site.pause_state && LD32(g_site.pause_state
 // With no prompt on screen the last answer stays: the game redraws the button's texture and lays the slot out only
 // while the prompt shows, so going back as it vanished left the next rune prompt's first frame in the old state ("Y
 // Activate" in the slot's own corner). Another prompt (Take, Talk) is what puts it back.
+// The ledge prompt with a binding of its own (Controls > Climb down a ledge) is one more case of the same: the A character
+// and slot stand for that binding. They stay so for a moment after it has gone, for a prompt that comes and goes, but not
+// in a conversation, whose windows show the A character too.
+#define LEDGE_KEEP_MS 1000
+static bool ledge_out(void) {
+    static uint64_t seen;
+    const uint64_t now = SDL_GetTicks();
+    if (!act_climb_bound() || framepace_dialogue_ui()) return seen = 0, false;
+    if (act_climb_prompt()) seen = now;
+    else if (act_a_prompt_label() > 1) seen = 0;  // (another prompt)
+    return seen && now - seen < LEDGE_KEEP_MS;
+}
+// (its second binding when it has no first; none on this device: ACT_NONE, and Interact answers the prompt there)
+static int ledge_host(int dev) {
+    const int h = act_bound(dev, ACT_CLIMB_DOWN, false);
+    return h != ACT_NONE ? h : act_bound(dev, ACT_CLIMB_DOWN, true);
+}
 static int g_letter_swap = -1;  // the dim letter (B X Y: 1-3) in the slot's own corner while the slot is moved, or -1
 static bool rune_out(void) {
     static uint32_t rune_label;
@@ -940,16 +971,26 @@ static bool rune_slot(int host, int *moved) {  // host < 0: back to the slot's o
     static uint64_t applied_ns;
     int pos[4];
     glyphs_hud_positions(pos);
-    int own = pos[0], to = host >= 0 ? face_vertex(host) : -1;
-    if (to < 0 || to == 3 || own == 3) to = own;
     *moved = -1;
+    static int laid;  // the corner the slot had when its pane was found (3: another place)
+    uint64_t btn = g_rune_btn;  // (looked up again only when the HUD was rebuilt)
+    if (!btn || strncmp((const char *)(uintptr_t)(btn + 0xb8), "N_BtnA_00", 10)) {
+        btn = g_rune_btn = act_a_slot_pane("N_BtnA_00");
+        for (laid = 0; laid < 3 && (getf(btn, 0x30) != k_act_xy[laid][0] || getf(btn, 0x34) != k_act_xy[laid][1]);) laid++;
+    }
+    if (!btn) return true;
+    if (!g_hud_built_valid) {  // (its A stays where the mod has it, and only a rune on another button than A moves)
+        static const int k_nintendo[4] = {0, 1, 2, 3};
+        if (laid == 0) memcpy(pos, k_nintendo, sizeof pos);
+        else if (laid != pos[0]) return true;
+        if (host == g_bind_pad[BIND_A]) host = -1;
+    }
+    int own = pos[0], to = host < 0 ? -1 : g_hud_built_valid ? glyphs_hud_corner(host, pos) : face_vertex(host);
+    if (to < 0 || to == 3 || own == 3) to = own;
     for (int i = 1; i < 4 && to != own; i++)
         if (pos[i] == to) *moved = i;
-    static uint64_t btn;  // (looked up again only when the HUD was rebuilt)
-    if (!btn || strncmp((const char *)(uintptr_t)(btn + 0xb8), "N_BtnA_00", 10)) btn = act_a_slot_pane("N_BtnA_00");
     uint64_t now = SDL_GetTicksNS(), period = framepace_period_ns();
     uint64_t settle = (period ? period : 33333333ull) * 3 / 2;  // RUNE_SETTLE
-    if (!btn) return true;
     bool there = getf(btn, 0x30) == k_act_xy[to][0] && getf(btn, 0x34) == k_act_xy[to][1];
     if (there && to == applied) return to == own || now - applied_ns >= settle;
     if (there) { applied = to, applied_ns = now; return to == own; }
@@ -1005,27 +1046,30 @@ static void hud_diamond_sync(const int pos[4], bool a_rune_active) {
 }
 
 // Controls > Prompts follow action bindings (g_settings.prompts_follow); off: the Switch layer everywhere and the slot
-// in its own corner (put back if the setting goes off with the slot moved)
+// in its own corner (put back if the setting goes off with the slot moved). The ledge prompt shows its own binding either
+// way: Interact's button, which the Switch layer would show, does nothing there.
 static void resolve_face(void) {
-    bool on = g_settings.prompts_follow, play = on && in_play(), rune = play && rune_out();
+    bool on = g_settings.prompts_follow, play = on && in_play(), ledge = in_play() && ledge_out(), rune = play && !ledge && rune_out();
     bool cycle = play && !rune && act_cycle_live();
     // On a horse A, B and L are Speed up horse, Dismount and Pet horse, unless A has a prompt of its own up (#1947)
     const bool horse = play && !rune && !cycle && act_asked_within(ACT_HORSE_SPEED, HORSE_ASKED_MS);
     const bool horse_a = horse && !act_a_prompt_label();
     // (a talk and a cutscene read the shoulder buttons and the stick clicks from the Switch layer)
     const bool shoulders = play && !framepace_dialogue_ui() && !framepace_in_event();
-    int rune_host = rune ? act_effective(BIND_DEV_PAD, ACT_ACTIVATE_RUNE, NULL) : -1, moved = -1;
-    if ((play || !on) && !rune_slot(rune_host, &moved)) rune = false;  // (the characters follow once the slot is there)
-    g_letter_swap = rune ? moved : -1;
+    const bool moving = rune || ledge;  // (also while the slot settles: the sync would put it back, and it never would)
+    int a_host = rune ? act_effective(BIND_DEV_PAD, ACT_ACTIVATE_RUNE, NULL) : ledge ? ledge_host(BIND_DEV_PAD) : -1, moved = -1;
+    if ((play || !on) && !rune_slot(a_host, &moved)) rune = ledge = false;  // (the characters follow once the slot is there)
+    g_letter_swap = rune || ledge ? moved : -1;
     int pos[4];
     glyphs_hud_positions(pos);
-    hud_diamond_sync(pos, rune);
+    hud_diamond_sync(pos, moving);
     for (int dev = 0; dev < 2; dev++)
         for (int i = 0; i < FACE_SLOTS; i++) {
             int layer = dev ? g_bind_key[BIND_A + i] : g_bind_pad[BIND_A + i];
             int h = (i < 4 ? play : shoulders) ? act_prompt_host(dev ? BIND_DEV_KEY : BIND_DEV_PAD, BIND_A + i) : -1;
-            if (rune && i == 0) {
-                int r = act_effective(dev ? BIND_DEV_KEY : BIND_DEV_PAD, ACT_ACTIVATE_RUNE, NULL);
+            if ((rune || ledge) && i == 0) {
+                const int d = dev ? BIND_DEV_KEY : BIND_DEV_PAD;
+                int r = rune ? act_effective(d, ACT_ACTIVATE_RUNE, NULL) : ledge_host(d);
                 if (dev ? r > 0 : r >= 0) h = r;
             }
             if (cycle && i < 2) {  // (on the Master Cycle Zero its prompts are Accelerate and Brake: #967)
@@ -1057,6 +1101,11 @@ static void fill_menu_face(int face[2][FACE_SLOTS]) {
 // The Switch button whose controller button a dim letter shows: its own, or A's for the letter that took the slot's
 // own corner while the slot is at the rune's (that corner is A's place on the controller)
 static int letter_slot_of(int lswap, int b) { return lswap >= 0 && b == BIND_A + lswap ? BIND_A : b; }
+static int letter_host(int b) {
+    int pos[4];
+    glyphs_hud_positions(pos);
+    return glyphs_hud_letter_host(b - BIND_A, pos);
+}
 static int face_pad_of(const int face[2][FACE_SLOTS], int b) { return b >= BIND_A && b < FACE_SLOTS ? face[0][b - BIND_A] : g_bind_pad[b]; }
 static int face_key_of(const int face[2][FACE_SLOTS], int b) { return b >= BIND_A && b < FACE_SLOTS ? face[1][b - BIND_A] : g_bind_key[b]; }
 
@@ -1071,6 +1120,9 @@ static uint32_t generation(bool in_game) {
         for (int d = 0; d < 2; d++)
             for (int i = 0; i < FACE_SLOTS; i++) h = (h ^ (uint16_t)g_face[d][i]) * 16777619u;
         h = (h ^ (uint32_t)(g_letter_swap + 1)) * 16777619u;
+        int pos[4];
+        glyphs_hud_positions(pos);  // (the dim letters)
+        h = (h ^ (uint32_t)(pos[0] | pos[1] << 2 | pos[2] << 4 | pos[3] << 6)) * 16777619u;
     }
     if (k == ICONS_KEYBOARD) {
         if (in_game) {
@@ -1134,7 +1186,7 @@ static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *cop
     if (kind == ICONS_NINTENDO) {  // the game's glyphs, following the controller bindings
         int host = -1;
         if (m.kind == G_BUTTON) host = face_pad_of(face, m.arg);
-        else if (m.kind == G_LETTER) host = g_bind_pad[letter_slot_of(lswap, m.arg)];
+        else if (m.kind == G_LETTER) host = letter_host(letter_slot_of(lswap, m.arg));
         else if (m.kind == G_DPAD && !(m.arg & (m.arg - 1))) host = g_bind_pad[k_dpad_slot[dir_index(m.arg)]];
         int want = host >= 0 ? nintendo_code(host) : 0;
         if (want && want != code) *copy = want;
@@ -1169,7 +1221,7 @@ static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *cop
     // Xbox / PlayStation / Steam Deck: buttons through the bindings; the sticks keep the game's (L / R)
     switch (m.kind) {
     case G_BUTTON: pad_button(c, b, face_pad_of(face, m.arg), fam); return true;
-    case G_LETTER: pad_button(c, b, g_bind_pad[letter_slot_of(lswap, m.arg)], fam); return true;
+    case G_LETTER: pad_button(c, b, letter_host(letter_slot_of(lswap, m.arg)), fam); return true;
     case G_DPAD:
         if (!(m.arg & (m.arg - 1))) {
             int host = g_bind_pad[k_dpad_slot[dir_index(m.arg)]];

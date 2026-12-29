@@ -64,6 +64,13 @@ static CachePack *pack;
 static pthread_once_t pack_once = PTHREAD_ONCE_INIT;
 static void pack_init(void) { pack = vk_cache_pack("spirv", vk_cache_dir_id(vk_spirv_id())); }
 
+// (the pre-warm, exec.c) the pack, and the entry a source's SPIR-V has in it
+CachePack *vk_spirv_pack(void) {
+    pthread_once(&pack_once, pack_init);
+    return pack;
+}
+uint64_t vk_spirv_key(const char *src, int stage) { return src_hash(src, stage); }
+
 static uint32_t *unpack(const uint8_t *z, size_t n, size_t *nwords) {
     uint32_t words;
     if (n <= 8 || memcmp(z, "SPZ1", 4)) return NULL;

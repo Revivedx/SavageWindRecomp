@@ -100,7 +100,6 @@ static int g_nstack;
 // asks again later, rather than leaving the list (Cheats > Add items, give) empty for the whole run
 static pthread_mutex_t g_list_mu = PTHREAD_MUTEX_INITIALIZER;
 static atomic_bool g_list_done;
-static int master_sword_life;
 
 static int str_cmp(const void *a, const void *b) {
     return strcmp(*(const char *const *)a, *(const char *const *)b);
@@ -191,9 +190,6 @@ static bool list_read(void) {
         if (!byml_at(&b, actors, i, &t, &a, NULL)) break;
         if (t != BYML_DICT) continue;
         const char *actor = byml_get_str(&b, a, "name"), *profile = byml_get_str(&b, a, "profile");
-        // The Master Sword is absent from the give list. Read its life without making it grantable.
-        if (actor && !strcmp(actor, "Weapon_Sword_070"))
-            master_sword_life = byml_get_int(&b, a, "generalLife", 0);
         if (!actor || !profile || !has_tag(&b, a, can_get)) continue;
         // Horse gear is tagged Important (left out of Cheats > Add items), so keep it in g_all only for items_by_actor.
         if (!strcmp(profile, "HorseReins") || !strcmp(profile, "HorseSaddle")) {
@@ -208,7 +204,6 @@ static bool list_read(void) {
                     extra[nextra++] = (GameItem){
                         .actor = copy(actor, strlen(actor)), .name = name, .cat = ITEMCAT_ARMOR, .value = 1,
                     };
-                    ui_register_glyphs(name);
                 }
             }
             continue;
@@ -267,7 +262,6 @@ static bool list_read(void) {
     for (int i = 0; i < g_nitems; i++)
         if (!w || g_items[w - 1].cat != g_items[i].cat || strcmp(g_items[w - 1].name, g_items[i].name)) g_items[w++] = g_items[i];
     g_nitems = w;
-    for (int i = 0; i < g_nitems; i++) ui_register_glyphs(g_items[i].name);
     LOG("[items] %d items can be added\n", g_nitems);
     free(d);
     return true;
@@ -286,6 +280,12 @@ int items_count(void) {
         if (!atomic_load(&g_list_done)) return 0;
     }
     return g_nitems;
+}
+void items_names_drawn(void) {
+    static atomic_bool done;
+    int n = items_count();
+    if (!n || atomic_exchange(&done, true)) return;
+    for (int i = 0; i < n; i++) ui_register_glyphs(g_items[i].name);
 }
 const GameItem *items_at(int i) { return i >= 0 && i < items_count() ? &g_items[i] : NULL; }
 
@@ -311,12 +311,6 @@ int items_armor_looks(int slot, const GameItem **out, int max) {
         else if (k < n && strcmp(it->actor, out[k]->actor) < 0) out[k] = it;
     }
     return n;
-}
-
-int items_base_durability(const char *actor) {
-    if (!strcmp(actor, "Weapon_Sword_070")) return items_count() ? master_sword_life : 0;
-    const GameItem *item = items_by_actor(actor);
-    return item ? item->durability : 0;
 }
 
 const GameItem *items_by_actor(const char *actor) {
@@ -709,6 +703,7 @@ bool items_matches(int i, const char *text) {
 static void cmd_give(int argc, char **argv, ControlReply *r) {
     if (argc < 2 || argc > 3) { control_fail(r, "Usage: give <actor, part of a name or its pinyin> [count]"); return; }
     int count = argc == 3 ? atoi(argv[2]) : 1, i = 0, n = items_count();
+    items_names_drawn();  // (the console shows them)
     while (i < n && strcmp(g_items[i].actor, argv[1])) i++;
     if (i == n) {  // not an actor: the items whose name, actor or pinyin has this in it. One is given, several are listed
         int found = 0, first = n;
@@ -749,6 +744,7 @@ static void cmd_take(int argc, char **argv, ControlReply *r) {
         return;
     }
     int match = -1;
+    items_names_drawn();  // (the console shows them)
     for (int i = 0, n = items_count(); i < n; i++) {
         const GameItem *item = items_at(i);
         if (item->cat != ITEMCAT_ARMOR || item->stack) continue;

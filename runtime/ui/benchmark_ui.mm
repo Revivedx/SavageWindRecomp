@@ -14,6 +14,7 @@ extern "C" {
 #include "../benchmark.h"
 #include "../control.h"
 #include "../framepace.h"
+#include "../settings.h"
 }
 
 static bool g_show_overlay = true;
@@ -413,7 +414,11 @@ void bench_ui_overlay(float display_w, float display_h, float scale) {
                                           ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
     ImGui::SetWindowFontScale(0.76f);
 
-    if (snap.phase == BENCH_RESTORING) {
+    if (snap.cfg.mode == BENCH_MODE_CHOOSE) {
+        ImGui::TextColored(ImVec4(0.55f, 0.88f, 0.38f, 1.0f), "%s  %d / %d", tr("Automatic (benchmark)"), snap.route_idx + 1,
+                           snap.route_total > 0 ? snap.route_total : 1);
+        ImGui::Text("%s: %s", tr("Graphics preset"), tr(g_auto_quality_names[snap.level]));
+    } else if (snap.phase == BENCH_RESTORING) {
         ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.35f, 1.0f), "%s", tr("BENCHMARK"));
     } else {
         ImGui::TextColored(ImVec4(0.55f, 0.88f, 0.38f, 1.0f), "%s  %d / %d",

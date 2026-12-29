@@ -973,6 +973,10 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
             else pr.vs = first[g->vs], pr.fs = first[g->fs];
             if ((g->cs >= 0 && pr.cs >= 0) || (graphics && g->cs < 0 && pr.vs >= 0 && pr.fs >= 0)) pairs[np++] = pr;
         }
+        // (only said: closing it now changes nothing, the driver gave its cache away as this process started)
+        if (vk_precompiled_shared())
+            LOG("[precompile] another savagewind.exe was open as this one started: NVIDIA's driver may not read these shaders "
+                "at a later start, and then they are made again, once\n");
         if (g_vk.gpl) {  // (every key's: the predicted, the logged ones that differ, the motion vector variants)
             pairs = realloc(pairs, sizeof *pairs * (size_t)(np + njobs + 1));
             for (int i = 0; i < njobs; i++) {

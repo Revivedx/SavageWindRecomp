@@ -199,6 +199,9 @@ int bind_label_family(void) {
 static void result(int kind, int dev, int slot, int other);
 static int act_default(int dev, int id);
 static void act_refresh(void);
+static bool climb_on(int dev);  // (the ledge prompt, further down)
+static bool climb_bound(void);
+static void climb_swap(int dev, int a, int b);
 
 void bind_reset(int dev) {
     if (dev == BIND_DEV_PAD) {
@@ -208,7 +211,7 @@ void bind_reset(int dev) {
         memcpy(g_bind_key, k_def_key, sizeof g_bind_key);
         memset(g_bind_key2, 0, sizeof g_bind_key2);
     }
-    for (int id = 0; id < ACT_COUNT; id++) {
+    for (int id = 0; id <= ACT_CLIMB_DOWN; id++) {
         act_set(dev, id, ACT_FOLLOW);
         act_set2(dev, id, ACT_NONE);
     }
@@ -222,7 +225,7 @@ void bind_clear_keyboard(void) {
         g_bind_key[i] = 0;
         g_bind_key2[i] = 0;
     }
-    for (int id = 0; id < ACT_COUNT; id++) {
+    for (int id = 0; id <= ACT_CLIMB_DOWN; id++) {
         act_set(BIND_DEV_KEY, id, ACT_NONE);
         act_set2(BIND_DEV_KEY, id, ACT_NONE);
     }
@@ -237,7 +240,7 @@ bool bind_keyboard_cleared(void) {
     }
     for (int id = 0; id < ACT_COUNT; id++)
         if (!act_hidden(id) && (g_act_key[id] != ACT_NONE || g_act_key2[id] != ACT_NONE)) return false;
-    return true;
+    return !climb_on(BIND_DEV_KEY);
 }
 
 void bind_reset_slot(int slot) {
@@ -273,6 +276,7 @@ void bind_swap_ab(void) {
             if (g_act_pad[id] == a) act_set(BIND_DEV_PAD, id, b);
             else if (g_act_pad[id] == b) act_set(BIND_DEV_PAD, id, a);
         }
+        climb_swap(BIND_DEV_PAD, a, b);
         a = g_bind_pad[BIND_A], b = g_bind_pad[BIND_B];
     }
     if (a == south && b == east)
@@ -290,7 +294,7 @@ bool bind_ab_swapped(void) {
 }
 
 bool bind_is_default(int dev) {
-    for (int id = 0; id < ACT_COUNT; id++)
+    for (int id = 0; id <= ACT_CLIMB_DOWN; id++)
         if (!bind_is_default_slot(dev, BIND_ACTION + id)) return false;
     if (dev == BIND_DEV_PAD) {
         if (memcmp(g_bind_pad, k_def_pad, sizeof g_bind_pad)) return false;
@@ -305,6 +309,7 @@ bool bind_is_default(int dev) {
 bool bind_is_default_slot(int dev, int slot) {
     if (bind_slot_is_action(slot)) {
         int id = slot - BIND_ACTION;
+        if (id == ACT_CLIMB_DOWN) return !climb_on(dev);
         return act_default(dev, id) == (dev == BIND_DEV_PAD ? g_act_pad[id] : g_act_key[id]) &&
                (dev == BIND_DEV_PAD ? g_act_pad2[id] : g_act_key2[id]) == ACT_NONE;
     }
@@ -425,6 +430,7 @@ int bind_move_whole(int dev, int slot, int host) {
         if (a2[id] == to) act_set2(dev, id, from);
         else if (from != ACT_NONE && a2[id] == from) act_set2(dev, id, to);
     }
+    climb_swap(dev, from, to);
     act_refresh();
     LOG("[input] %s %s -> %s with its actions%s%s\n", dev == BIND_DEV_PAD ? "controller" : "keyboard", k_names[slot],
         dev == BIND_DEV_PAD ? k_pad_ini[host] : bind_key_label(host), other >= 0 ? ", swapped with " : "",
@@ -441,9 +447,11 @@ bool bind_actions_follow(void) {
             g_act_pad2[id] != act_host(BIND_DEV_PAD, g_bind_pad2[b]) || g_act_key2[id] != act_host(BIND_DEV_KEY, g_bind_key2[b]))
             return false;
     }
-    return true;
+    return !climb_bound();
 }
 void bind_actions_follow_now(void) {
+    for (int dev = BIND_DEV_PAD, i = 0; i < 2; i++, dev = BIND_DEV_KEY)  // (the ledge prompt: Interact's again)
+        act_set(dev, ACT_CLIMB_DOWN, ACT_NONE), act_set2(dev, ACT_CLIMB_DOWN, ACT_NONE);
     for (int id = 0; id < ACT_COUNT; id++) {
         const int b = act_switch_button(id);
         if (act_hidden(id) || b < 0) continue;
@@ -635,6 +643,21 @@ static _Atomic uint64_t a_mask_diff;  // k_masks[id] != k_masks_190[id] at the l
 static _Atomic bool a_jump_swap;
 static uint64_t a_explicit_key, a_explicit_pad;  // ini/action edits take precedence over legacy raw-button lines
 
+// The ledge prompt (D1658: Link at an edge he can climb down from): not an action of the game's but one of Interact's
+// prompts, on a binding of its own. Nothing is bound from the start: Interact answers it, as always. Kept apart from the
+// game's actions, whose table has 41 entries.
+static int16_t climb_key[2] = {ACT_NONE, ACT_NONE}, climb_pad[2] = {ACT_NONE, ACT_NONE};  // [0] main, [1] second
+static bool climb_on(int dev) {
+    return dev == BIND_DEV_PAD ? climb_pad[0] >= 0 || climb_pad[1] >= 0 : climb_key[0] > 0 || climb_key[1] > 0;
+}
+static bool climb_bound(void) { return climb_on(BIND_DEV_KEY) || climb_on(BIND_DEV_PAD); }
+static void climb_swap(int dev, int a, int b) {  // (the two buttons change places: bind_swap_ab, bind_move_whole)
+    int16_t *c = dev == BIND_DEV_PAD ? climb_pad : climb_key;
+    for (int i = 0; i < 2; i++)
+        if (c[i] != ACT_NONE) c[i] = (int16_t)(c[i] == a ? b : c[i] == b ? a : c[i]);
+}
+bool act_climb_bound(void) { return climb_bound(); }
+
 static const uint32_t *k_masks;  // the game's table: one pad mask (sead::Controller bit) per action
 static _Atomic uint64_t a_keys, a_pads;  // held now, by the keyboard side / the controller side (main thread)
 static _Atomic uint64_t a_hold, a_trig;  // frozen at the last poll: what the game's queries see
@@ -654,7 +677,10 @@ static const char *const k_act_names[ACT_COUNT] = {
                          (1ull << 20) | (1ull << 21) | (1ull << 22) | (1ull << 23) | (1ull << 24) | (1ull << 29) | \
                          (1ull << 30) | (1ull << 32))
 
-const char *act_name(int id) { return id >= 0 && id < ACT_COUNT ? k_act_names[id] : NULL; }
+const char *act_name(int id) {
+    if (id == ACT_CLIMB_DOWN) return "Climb down a ledge";  // (our words for it, not the prompt's)
+    return id >= 0 && id < ACT_COUNT ? k_act_names[id] : NULL;
+}
 bool act_hidden(int id) { return id >= 0 && id < ACT_COUNT && (ACT_HIDDEN_MASK >> id & 1); }
 
 // The game's mask bits are sead's pad indices (open-ead: PadIdx), not the Switch's nn::hid bits.
@@ -695,6 +721,7 @@ static int act_default(int dev, int id) {
 }
 
 bool act_is_default(int id) {
+    if (id == ACT_CLIMB_DOWN) return !climb_bound();
     return id < 0 || id >= ACT_COUNT ||
         (g_act_key[id] == act_default(BIND_DEV_KEY, id) && g_act_pad[id] == act_default(BIND_DEV_PAD, id) &&
          g_act_key2[id] == ACT_NONE && g_act_pad2[id] == ACT_NONE);
@@ -732,6 +759,7 @@ static void act_refresh(void) {
 // line) is explicit, a reset is not. Before, a reset marked every action explicit, and the hidden lock-on check (29)
 // stopped following Guard after one (#1057).
 void act_set(int dev, int id, int host) {
+    if (id == ACT_CLIMB_DOWN) (dev == BIND_DEV_PAD ? climb_pad : climb_key)[0] = (int16_t)(host < 0 ? ACT_NONE : host);
     if (id < 0 || id >= ACT_COUNT) return;
     const bool reset = host < 0 && host != ACT_NONE;
     if (reset) host = act_default(dev, id);
@@ -743,6 +771,7 @@ void act_set(int dev, int id, int host) {
 }
 
 void act_set2(int dev, int id, int host) {
+    if (id == ACT_CLIMB_DOWN) (dev == BIND_DEV_PAD ? climb_pad : climb_key)[1] = (int16_t)(host < 0 ? ACT_NONE : host);
     if (id < 0 || id >= ACT_COUNT) return;
     if (host < 0) host = ACT_NONE;
     if (dev == BIND_DEV_PAD) g_act_pad2[id] = (int16_t)host;
@@ -758,6 +787,7 @@ void act_reset(void) {
         g_act_pad2[i] = ACT_NONE;
     }
     a_explicit_key = a_explicit_pad = 0;
+    climb_key[0] = climb_key[1] = climb_pad[0] = climb_pad[1] = ACT_NONE;
     act_refresh();
 }
 
@@ -871,9 +901,16 @@ uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons) {
 // page, the prompts) and for the prompt's claim on Interact's button: its own binding; a factory controller binding
 // where the game's Swap jump and cancel moves it (act_pad_host); Lower shield on Sprint's button while it follows a
 // moved Sprint. *how: 0 a binding of its own (or none), 1 its factory binding, 2 following Sprint.
+int act_bound(int dev, int id, bool second) {
+    if (id == ACT_CLIMB_DOWN) return (dev == BIND_DEV_PAD ? climb_pad : climb_key)[second];
+    if (id < 0 || id >= ACT_COUNT) return ACT_NONE;
+    return dev == BIND_DEV_PAD ? (second ? g_act_pad2 : g_act_pad)[id] : (second ? g_act_key2 : g_act_key)[id];
+}
+
 int act_effective(int dev, int id, int *how) {
     int dummy;
     if (!how) how = &dummy;
+    if (id == ACT_CLIMB_DOWN) return *how = !climb_on(dev), act_bound(dev, id, false);
     if (id < 0 || id >= ACT_COUNT) return *how = 0, ACT_NONE;
     if (id == ACT_LOWER_SHIELD && lower_shield_follows(dev)) {
         *how = 2;
@@ -916,6 +953,8 @@ static uint64_t act_trigger_buttons(uint64_t raw, int (*held)(int scancode), uin
 // stay untouched. What the game reads in a cutscene too, whose Skip is on X, and in the scope (act_scope_buttons); in the
 // rest of play it reads act_game_buttons.
 static bool prompt_takes_button(int id);
+static void climb_poll(int (*held)(int scancode), uint32_t host);
+static uint64_t held_now;  // the actions whose binding is held at this poll (act_poll, right after, takes it)
 static uint64_t shown_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host, bool prompt_first) {
 #define SHOWN_HELD(id) (!(prompt_first && prompt_takes_button(id)) && act_held_host(id, held, host))
     raw &= ~((1ull << BIND_Y) | (1ull << BIND_X) | (1ull << BIND_A) | (1ull << BIND_B));
@@ -976,9 +1015,12 @@ bool act_window_confirm(bool talk, int (*held)(int scancode), uint32_t host) {
 // none was left to press it and those stopped working (#1829): it then comes from the actions its prompt stands for, as
 // in act_gameplay_buttons. No action of the page answers to it a second time, as rt_act_query answers all of them.
 uint64_t act_game_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host) {
+    climb_poll(held, host);
     raw &= ~((1ull << BIND_Y) | (1ull << BIND_X) | (1ull << BIND_A) | (1ull << BIND_B));
     const bool swap = a_jump_swap;
     const uint64_t custom = a_custom;
+    held_now = (a_keys | a_pads) & custom;  // (Lower shield as it follows a moved Sprint)
+    for (int id = 0; id < ACT_COUNT; id++) held_now |= (uint64_t)act_held_host(id, held, host) << id;
     unsigned left = 0;  // the face buttons with an action of the page still at its factory binding
     for (int id = 0; id < ACT_COUNT; id++) {
         // Hidden actions have no row on the Controls page and stay at their factory bindings when visible actions move:
@@ -1139,6 +1181,9 @@ static int interact_prompt_alpha(void) {
         a_label = pane_child(group, "T_GuideA_01", 0, &budget);
         if (!group) { screen = group = hud = a_label = 0; memset(hud_groups, 0, sizeof hud_groups); return 0; }
     }
+    // (+0xfe: 0 not shown, 1 opening, 2 up, 3 closing. Until the first prompt after a load its panes are as the layout
+    //  file has them, visible and opaque: an action on Interact's button did nothing until some prompt had been up)
+    if (!LD8(screen + 0xfe)) return 0;
     return (LD8(group + 0x58) & 1) && (LD8(hud + 0x58) & 1) ? LD8(hud + 0x5a) : 0;  // (visible; global alpha)
 }
 static bool interact_prompt_up(void) { return interact_prompt_alpha() >= 0x80; }
@@ -1152,17 +1197,73 @@ uint64_t act_hud_slot_pane(int slot, const char *name) {
 
 uint64_t act_a_slot_pane(const char *name) { return act_hud_slot_pane(0, name); }
 
+uint32_t act_label_hash(const uint16_t *text) {  // (64 characters at most)
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < 64 && text[i]; i++) h = (h ^ text[i]) * 16777619u;
+    return h | 1;
+}
+
 uint32_t act_a_prompt_label(void) {  // (while the prompt is on screen at all: fading in or out too)
     if (!interact_prompt_alpha() || !a_label) return 0;
     uint64_t text = LD64(a_label + 0xe0);
     if (text < GUEST_LO || text >= GUEST_HI - 128) return 1;
-    uint32_t h = 2166136261u;
-    for (int i = 0; i < 64; i++) {
-        uint16_t ch = LD16(text + 2 * i);
-        if (!ch) break;
-        h = (h ^ ch) * 16777619u;
+    return act_label_hash((const uint16_t *)(uintptr_t)text);
+}
+
+#define EDGE_KEEP_MS 100  // (several of the game's updates at any frame rate it runs at)
+
+// ---- The ledge prompt on a binding of its own. The prompt is known by its words, from the player's own game files
+// (runtime/prompt_text.c). Not found there, or not what is on screen (a mod's text): the prompt stays Interact's.
+static _Atomic uint32_t climb_label;  // act_label_hash of the prompt's words, 0 while unknown
+void act_climb_label(uint32_t label) { climb_label = label; }
+
+static _Atomic bool climb_owns;   // the prompt a_prompt_ms stands for is the ledge one, and its own binding has it
+static _Atomic bool climb_up;     // it is on screen now: that binding answers for Interact, and Interact does not
+static _Atomic bool climb_after;  // ... it has gone with Interact held: nothing until Interact is let go
+static _Atomic bool climb_hold, climb_trig, climb_served;
+static bool climb_prev;    // its binding was held at the last poll
+static bool climb_polled;  // (this poll is one of play: act_game_buttons comes before act_poll)
+
+// What answers the ledge prompt: its own binding, and Interact's on a device (keyboard, controller) where it has none
+static void climb_hosts(int p[2], int k[2]) {
+    const bool pad = climb_on(BIND_DEV_PAD), key = climb_on(BIND_DEV_KEY);
+    p[0] = pad ? climb_pad[0] : act_effective(BIND_DEV_PAD, 0, NULL), p[1] = pad ? climb_pad[1] : g_act_pad2[0];
+    k[0] = key ? climb_key[0] : act_effective(BIND_DEV_KEY, 0, NULL), k[1] = key ? climb_key[1] : g_act_key2[0];
+}
+static bool climb_held(int (*held)(int scancode), uint32_t host) {
+    int p[2], k[2];
+    climb_hosts(p, k);
+    for (int i = 0; i < 2; i++)
+        if ((k[i] > 0 && held && held(k[i])) || (p[i] >= 0 && p[i] < PADB_HOST_COUNT && (host >> p[i] & 1))) return true;
+    return false;
+}
+bool act_climb_prompt(void) {
+    const uint32_t label = climb_label;
+    return climb_bound() && label > 1 && act_a_prompt_label() == label;
+}
+
+static void climb_poll(int (*held)(int scancode), uint32_t host) {
+    static uint64_t edge_ms;
+    climb_polled = true;
+    if (!climb_bound()) {
+        climb_up = climb_after = climb_hold = climb_trig = climb_owns = climb_prev = false;
+        return;
     }
-    return h | 1;
+    // (Interact counts as held only on a device where the prompt isn't its own)
+    const bool up = act_climb_prompt(), interact = act_held_host(0, climb_on(BIND_DEV_KEY) ? held : NULL,
+                                                                 climb_on(BIND_DEV_PAD) ? host : 0);
+    const bool now_held = climb_held(held, host);
+    const uint64_t now = SDL_GetTicks();
+    climb_after = !up && interact && (climb_up || climb_after);
+    if (up && !climb_up && act_log_on()) LOG("[act] the ledge prompt is on screen at t=%.2f s\n", now / 1000.0);
+    climb_up = up;
+    if (up) climb_owns = true;
+    // (a press nobody has asked about yet is kept for a moment, as act_poll keeps the actions')
+    if (up && now_held && !climb_prev) climb_trig = true, edge_ms = now;
+    else if (!up || climb_served || now - edge_ms > EDGE_KEEP_MS) climb_trig = false;
+    climb_served = false;
+    climb_hold = up && now_held;
+    climb_prev = now_held;
 }
 
 // When the prompt was last seen (each controller poll): answering it takes it away within the same frame, before the
@@ -1171,19 +1272,28 @@ uint32_t act_a_prompt_label(void) {  // (while the prompt is on screen at all: f
 static _Atomic uint64_t a_prompt_ms;
 static _Atomic uint64_t a_suppress_logged;  // (logging build: actions already reported muted in this run of the prompt)
 
+// Sprint held since before the prompt appeared goes on (#733): running past a chest with Interact and Sprint on one button
+// stopped the run while its prompt was up. A press made with the prompt up is the prompt's, and Sprint starts once the
+// prompt has gone, as before. Not in a conversation. The other actions held with it go on too: Cancel, on the same button,
+// was let go and pressed again as the prompt went.
+static _Atomic uint64_t carried;  // while Sprint is one of them: the actions held at every poll since before the prompt
+
 static bool shares_interact(int id);
 // The HUD's A prompt or a conversation had Interact's button within the grace, and id answers on that button too: the
 // press is the prompt's. Both where the runtime answers (rt_act_query) and where the game does (act_game_buttons).
 static bool prompt_takes_button(int id) {
+    if (carried >> id & 1) return false;
     return SDL_GetTicks() - a_prompt_ms < PROMPT_GRACE_MS && shares_interact(id);
 }
 
 // id would answer through Interact's button although the game puts it on another Switch button: any binding of it
 // (main or second, either device, where it acts now: act_effective) is one of Interact's
+// (while the prompt is the ledge one with a binding of its own, the prompt's are climb_hosts instead)
 static bool shares_interact(int id) {
     if (id <= 0 || id >= ACT_COUNT || mask_button(k_masks_190[id]) == mask_button(k_masks_190[0])) return false;
-    const int ip[2] = {act_effective(BIND_DEV_PAD, 0, NULL), g_act_pad2[0]};
-    const int ik[2] = {act_effective(BIND_DEV_KEY, 0, NULL), g_act_key2[0]};
+    int ip[2] = {act_effective(BIND_DEV_PAD, 0, NULL), g_act_pad2[0]};
+    int ik[2] = {act_effective(BIND_DEV_KEY, 0, NULL), g_act_key2[0]};
+    if (climb_owns) climb_hosts(ip, ik);
     const int p[2] = {act_effective(BIND_DEV_PAD, id, NULL), g_act_pad2[id]};
     const int k[2] = {act_effective(BIND_DEV_KEY, id, NULL), g_act_key2[id]};
     for (int i = 0; i < 2; i++)
@@ -1205,7 +1315,6 @@ static bool conversation_up(void) {
 }
 
 // ---- the controller poll and the game's queries
-#define EDGE_KEEP_MS 100  // (several of the game's updates at any frame rate it runs at)
 static _Atomic uint64_t a_prev;
 static _Atomic bool a_served;  // a pressed query was answered since the last poll
 
@@ -1289,8 +1398,17 @@ uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) 
     a_prev = cur;
     a_live = live;
     was_live = live;
+    if (!live || !climb_polled) {  // (held through a menu closing: not a new press)
+        climb_up = climb_after = climb_hold = climb_trig = false;
+        climb_prev = true;
+    }
+    climb_polled = false;
+    // (another prompt, or none for a while: Interact has it again)
+    if (climb_owns && !climb_up && (now - a_prompt_ms >= PROMPT_GRACE_MS || interact_prompt_up() || conversation_up()))
+        climb_owns = false;
+    bool talking = false;
     if (live && any_shares_interact()) {
-        bool prompt = interact_prompt_up(), talk = !prompt && conversation_up();
+        bool prompt = climb_up || interact_prompt_up(), talk = !prompt && conversation_up();
         if (prompt || talk) {
             // (logging build: when a run of polls with the prompt's button taken starts, and why)
             if (act_log_on() && now - a_prompt_ms >= PROMPT_GRACE_MS) {
@@ -1298,9 +1416,12 @@ uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) 
                 LOG("[act] prompt takes Interact's button: %s (alpha %d, label %#x) at t=%.2f s\n",
                     prompt ? "HUD A prompt" : "conversation", interact_prompt_alpha(), act_a_prompt_label(), now / 1000.0);
             }
-            a_prompt_ms = now;
+            a_prompt_ms = now, talking = talk;
         }
     }
+    uint64_t go_on = now - a_prompt_ms >= PROMPT_GRACE_MS ? held_now : carried & held_now;
+    carried = (go_on >> ACT_SPRINT & 1) && !talking ? go_on : 0;
+    held_now = 0;  // (a menu or a cutscene doesn't ask: let go)
     if (act_log_on()) act_log_poll();
     return buttons;
 }
@@ -1325,6 +1446,12 @@ int rt_act_query(int kind, uint64_t pad, uint64_t id, uint64_t lr, uint64_t mask
         act_refresh();
     bool custom = id < ACT_COUNT && (a_custom >> id & 1);
     if (act_log_on()) act_log_query(kind, pad, (unsigned)id, lr, custom && a_live);
+    if (id == 0 && a_live && (climb_up || climb_after)) {  // Interact, while the ledge prompt is on a binding of its own
+        if (kind) climb_served = true;
+        const int r = kind ? climb_trig : climb_hold;
+        if (r && act_log_on()) LOG("[act] the ledge prompt's binding answers (%s)\n", kind ? "pressed" : "held");
+        return r;
+    }
     if (id >= ACT_COUNT || !a_live || !custom) return -1;
     int r;
     if (kind) {
@@ -1358,7 +1485,7 @@ static bool act_settings_load(const char *key, const char *val) {
     const char *num = key + (pad2 || kb2 ? 9 : 8);
     char *end;
     long id = strtol(num, &end, 10);
-    if (end == num || *end || id < 0 || id >= ACT_COUNT) return true;
+    if (end == num || *end || id < 0 || (id >= ACT_COUNT && id != ACT_CLIMB_DOWN)) return true;
     int host = ACT_FOLLOW;
     if (!strcmp(val, "none")) host = ACT_NONE;
     else if (pad || pad2) {
@@ -1386,5 +1513,11 @@ static void act_settings_save(FILE *f) {
             fprintf(f, "act_pad_%d = %s\n", i, p == ACT_NONE ? "none" : k_pad_ini[p]);
         if (k2 > 0) fprintf(f, "act_key2_%d = %s\n", i, bind_key_label(k2));
         if (p2 >= 0 && p2 < PADB_HOST_COUNT) fprintf(f, "act_pad2_%d = %s\n", i, k_pad_ini[p2]);
+    }
+    for (int i = 0; i < 2; i++) {
+        const char *n = i ? "2" : "";
+        if (climb_key[i] > 0) fprintf(f, "act_key%s_%d = %s\n", n, ACT_CLIMB_DOWN, bind_key_label(climb_key[i]));
+        if (climb_pad[i] >= 0 && climb_pad[i] < PADB_HOST_COUNT)
+            fprintf(f, "act_pad%s_%d = %s\n", n, ACT_CLIMB_DOWN, k_pad_ini[climb_pad[i]]);
     }
 }

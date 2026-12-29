@@ -192,6 +192,7 @@ size_t bench_format_markdown(const BenchSnapshot *snap, char *buf, size_t n) {
 #include <pthread.h>
 #include "achievements.h"
 #include "control.h"
+#include "auto_quality.h"
 #include "framepace.h"
 #include "hle.h"
 #include "nvn/output_scale.h"
@@ -199,6 +200,7 @@ size_t bench_format_markdown(const BenchSnapshot *snap, char *buf, size_t n) {
 #include "perfmon.h"
 #include "rt.h"
 #include "settings.h"
+#include "window_size.h"
 
 extern bool control_fly_set(bool want);
 extern bool control_look_start(bool use_yaw, double yaw, bool use_pitch, double pitch, int settle);
@@ -442,6 +444,7 @@ static void restore_overrides(void) {
         test_warp_hold_hour(g_orig_hour_held && g_orig_hour >= 0.0f ? g_orig_hour : -1.0f);
 }
 
+static int has_paraglider(void);
 static void build_route_queue(const BenchConfig *cfg) {
     g_queue_len = 0;
     g_queue_pos = 0;
@@ -455,9 +458,88 @@ static void build_route_queue(const BenchConfig *cfg) {
         int r = cfg->single_route;
         if (r < 0 || r >= BENCH_ROUTE_COUNT) r = 0;
         g_queue[g_queue_len++] = r;
+    } else if (cfg->mode == BENCH_MODE_CHOOSE) {
+        if (has_paraglider() == 0) {
+            g_queue[g_queue_len++] = 0;  // Great Plateau: the only one an early save can go to
+        } else {
+            g_queue[g_queue_len++] = 6;  // Korok Forest: the graphics card
+            g_queue[g_queue_len++] = 1;  // Kakariko Village: the processor
+        }
     } else {
         g_queue[g_queue_len++] = -1;  // Current spot
     }
+}
+
+// ---- Video > Automatic (benchmark): at each place the levels aq_next asks for, then the next place with what it chose
+static struct {
+    bool on, all;       // on: a level of the run is on the settings (or the player's own); all: BenchConfig.all
+    int home, at, top;  // the player's level, the one this place starts from, the highest to try
+    uint32_t skip, changed, kept;
+    float target, fps[BENCH_CHOICE_PLACES][AQ_LEVELS];
+    const char *place[BENCH_CHOICE_PLACES];
+    int places;         // measured to the end
+} g_choose;
+
+static void choose_set(int level) {
+    if (g_snap.level == level) return;
+    auto_quality_undo();  // (each level from the player's own settings, never over another level)
+    g_choose.changed = g_choose.kept = 0;
+    if (level != g_choose.home || g_choose.all) g_choose.changed = auto_quality_apply(level, g_choose.all, &g_choose.kept);
+    g_snap.level = level;
+    dynamic_res_reset();  // (Original + Dynamic and Potato: each finds its own size)
+}
+
+static void choose_begin(void) {
+    memset(&g_choose, 0, sizeof g_choose);
+    g_choose.on = true, g_choose.all = g_snap.cfg.all;
+    g_choose.home = g_choose.at = g_snap.level = auto_quality_level();
+    // (the Great Plateau alone says nothing of Savage's shadows: 107 fps there, 35 to 49 in Korok Forest, on an RTX 3060)
+    g_choose.top = has_paraglider() == 0 && g_choose.home <= AQ_HIGH ? AQ_HIGH : AQ_SAVAGE;
+    g_choose.skip = auto_quality_same(g_choose.all);
+    if (g_choose.all) g_snap.level = -1, choose_set(g_choose.home);  // (its level as it is, not as the player has it)
+    float t = AQ_TARGET, hz = winsize_refresh_rate();
+    if (g_orig_fps_limit > 0 && g_orig_fps_limit < t) t = (float)g_orig_fps_limit;
+    if (hz >= 20 && hz < t) t = hz;
+    g_choose.target = t;
+}
+
+// A level was measured (frames 0: it couldn't be). True: another one to measure here.
+static bool choose_measured(const char *place, const BenchRouteStats *st) {
+    if (g_choose.places >= BENCH_CHOICE_PLACES) return false;
+    float *fps = g_choose.fps[g_choose.places];
+    PerfStats ps;
+    perfmon_snapshot(&ps);
+    float f = st->valid && st->median_ms > 0 ? (float)(1000.0 / st->median_ms) : 0.01f;
+    const bool full = ps.vram_total_mb > 0 && st->vram_peak_mb > ps.vram_total_mb * 0.9f;
+    LOG("[quality] %s, %s: %.1f fps (aim %.0f)%s\n", place, g_auto_quality_names[g_snap.level], f, g_choose.target,
+        full ? ", the video memory is nearly full" : "");
+    if (full && g_snap.level > g_choose.home) f = 0.01f;  // (never up into full video memory: it stutters later)
+    fps[g_snap.level] = f;
+    AqNext n = aq_next(fps, g_choose.at, g_choose.home, g_choose.top, g_choose.skip, g_choose.target);
+    LOG("[quality] %s %s: %s\n", n.measure ? "measures" : "chooses", g_auto_quality_names[n.level], n.why);
+    choose_set(n.level);
+    if (n.measure) return true;
+    g_choose.place[g_choose.places++] = place;
+    g_choose.at = g_choose.top = n.level;
+    return false;
+}
+
+static void choose_end(bool cancelled) {
+    if (!g_choose.on) return;
+    g_choose.on = false;
+    const bool ok = !cancelled && g_choose.places > 0;
+    if (!ok) auto_quality_undo(), g_choose.changed = g_choose.kept = 0, g_snap.level = g_choose.home;
+    else choose_set(g_choose.at);
+    if (ok && g_choose.at == g_choose.home) g_settings.auto_level = g_choose.home;
+    BenchChoice c = {.serial = g_snap.choice.serial + 1, .ok = ok, .before = g_choose.home, .after = g_snap.level,
+                     .changed = g_choose.changed, .kept = g_choose.kept, .places = g_choose.places, .target = g_choose.target};
+    for (int i = 0; i < c.places; i++) {
+        c.place[i] = g_choose.place[i];
+        if (!g_choose.all) c.fps_before[i] = g_choose.fps[i][c.before];  // (with all it was not the player's own)
+        c.fps_after[i] = g_choose.fps[i][c.after];
+    }
+    g_snap.choice = c;
+    LOG("[quality] %s: %s -> %s\n", ok ? "done" : "nothing chosen", g_auto_quality_names[c.before], g_auto_quality_names[c.after]);
 }
 
 static void begin_phase(BenchPhase p, uint64_t now_ns, double target_s) {
@@ -542,7 +624,7 @@ static void finish_run(void) {
     g_safety_until_ns = plat_now_ns() + 3000000000ull;
     atomic_store(&g_run_end_ns, plat_now_ns());
     g_snap.phase = g_cancelled_run ? BENCH_CANCELLED : BENCH_DONE;
-    menu_open_page(15);
+    menu_open_page(g_snap.cfg.mode == BENCH_MODE_CHOOSE ? 0 : 15);  // (Video, Benchmark)
 }
 
 static void enter_restoring(uint64_t now_ns) {
@@ -550,6 +632,7 @@ static void enter_restoring(uint64_t now_ns) {
     compute_overall_stats();
     g_snap.has_results = g_snap.nresults > 0;
     restore_overrides();
+    choose_end(g_cancelled_run);
     g_tp_sent = false;
     if (g_snap.cfg.mode == BENCH_MODE_SPOT) {
         finish_run();
@@ -580,7 +663,15 @@ static void record_failed_route(int ridx, const char *reason) {
 
 static void finish_measuring_route(uint64_t now_ns, double elapsed_s) {
     int ridx = g_queue[g_queue_pos];
-    if (g_snap.nresults < BENCH_MAX_RESULTS) {
+    if (g_choose.on) {
+        BenchRouteStats st = {.vram_peak_mb = g_vram_peak};
+        bench_compute_stats(g_route_us, g_route_frames, elapsed_s, &st);
+        if (choose_measured(k_routes[ridx].name, &st)) {
+            // (Dynamic goes down a step a second)
+            begin_phase(BENCH_SETTLING, now_ns, (double)g_snap.cfg.settle_s + (dynamic_res_active() ? 5 : 0));
+            return;
+        }
+    } else if (g_snap.nresults < BENCH_MAX_RESULTS) {
         BenchRouteStats *st = &g_snap.results[g_snap.nresults++];
         memset(st, 0, sizeof *st);
         snprintf(st->id, sizeof st->id, "%s", ridx >= 0 ? k_routes[ridx].id : "spot");
@@ -593,7 +684,7 @@ static void finish_measuring_route(uint64_t now_ns, double elapsed_s) {
         bench_compute_stats(g_route_us, g_route_frames, elapsed_s, st);
     }
     // Append to combined buffer for accurate overall percentiles & 1% / 0.1% lows
-    if (g_route_frames > 0) {
+    if (g_route_frames > 0 && !g_choose.on) {
         uint32_t need = g_all_frames + g_route_frames;
         if (need > g_all_cap) {
             uint32_t new_cap = g_all_cap ? g_all_cap : 4096;
@@ -656,6 +747,13 @@ bool bench_active(void) {
     bool a = g_snap.phase >= BENCH_TELEPORTING && g_snap.phase <= BENCH_RESTORING;
     pthread_mutex_unlock(&g_lock);
     return a;
+}
+
+bool bench_settled(void) {
+    pthread_mutex_lock(&g_lock);
+    bool s = !(g_snap.phase >= BENCH_TELEPORTING && g_snap.phase <= BENCH_RESTORING) && !g_safety_until_ns && !g_safety_saved;
+    pthread_mutex_unlock(&g_lock);
+    return s;
 }
 
 // The teleports of a run make the game autosave, and the one the way back asks for is written a moment after the run
@@ -766,6 +864,7 @@ void bench_frame(uint64_t frame) {
             g_safety_until_ns = 0;  // (a run started within the last one's 3 s keeps its saved values)
             save_and_apply_overrides(&g_snap.cfg);
             build_route_queue(&g_snap.cfg);
+            if (g_snap.cfg.mode == BENCH_MODE_CHOOSE) choose_begin();
             start_current_route(now);
             LOG("[benchmark] started mode=%d routes=%d duration=%ds settle=%ds\n",
                 g_snap.cfg.mode, g_queue_len, g_snap.cfg.duration_s, g_snap.cfg.settle_s);
@@ -853,12 +952,12 @@ void bench_frame(uint64_t frame) {
     }
     case BENCH_AIMING: {
         if (!control_look_active() || elapsed >= 4.0) {
-            begin_phase(BENCH_SETTLING, now, (double)g_snap.cfg.settle_s);
+            begin_phase(BENCH_SETTLING, now, (double)g_snap.cfg.settle_s + (g_choose.on && dynamic_res_active() ? 5 : 0));
         }
         break;
     }
     case BENCH_SETTLING: {
-        if (elapsed >= (double)g_snap.cfg.settle_s) {
+        if (elapsed >= g_snap.phase_target_s) {
             g_route_frames = 0;
             g_vram_peak = 0.0f;
             g_ram_peak = 0.0f;
@@ -932,6 +1031,7 @@ RT_ON_RESET(bench_reset) {
         g_settings.perf_overlay = g_orig_perf_overlay;
         g_overrides_saved = false;
     }
+    choose_end(true);
     restore_safety();
     g_safety_until_ns = 0;
     g_snap.phase = BENCH_IDLE;
@@ -960,6 +1060,11 @@ static void cmd_bench(int argc, char **argv, ControlReply *r) {
         const char *pn = (snap.phase >= 0 && snap.phase <= BENCH_CANCELLED) ? phase_names[snap.phase] : "unknown";
         control_field_str(r, "phase", pn);
         control_field_bool(r, "has_results", snap.has_results);
+        if (snap.choice.serial) {
+            control_field_bool(r, "chosen", snap.choice.ok);
+            control_field_str(r, "level_before", g_auto_quality_names[snap.choice.before]);
+            control_field_str(r, "level_after", g_auto_quality_names[snap.choice.after]);
+        }
         if (snap.phase >= BENCH_TELEPORTING && snap.phase <= BENCH_RESTORING) {
             control_field_str(r, "route", snap.current_route_name);
             control_field_num(r, "live_fps", snap.live_fps);
@@ -987,6 +1092,7 @@ static void cmd_bench(int argc, char **argv, ControlReply *r) {
     if (!strcmp(argv[1], "full")) cfg.mode = BENCH_MODE_FULL;
     else if (!strcmp(argv[1], "quick")) cfg.mode = BENCH_MODE_QUICK;
     else if (!strcmp(argv[1], "spot")) cfg.mode = BENCH_MODE_SPOT;
+    else if (!strcmp(argv[1], "choose")) cfg.mode = BENCH_MODE_CHOOSE, cfg.duration_s = 6;
     else if (!strcmp(argv[1], "route")) {
         if (argc < 3) {
             control_fail(r, "bench route: specify one of plateau, kakariko, field, rito, castle, hateno, korok");
@@ -1002,7 +1108,7 @@ static void cmd_bench(int argc, char **argv, ControlReply *r) {
         cfg.mode = BENCH_MODE_SINGLE;
         cfg.single_route = found;
     } else {
-        control_fail(r, "bench: use bench [status | full | quick | spot | route <name> | cancel] [cover] [mute]");
+        control_fail(r, "bench: use bench [status | full | quick | spot | choose | route <name> | cancel] [cover] [mute]");
         return;
     }
     if (!bench_start(&cfg)) {
@@ -1014,7 +1120,7 @@ static void cmd_bench(int argc, char **argv, ControlReply *r) {
 
 void bench_control_init(void) {
     static const ControlCmd cmds[] = {
-        {"bench", "[status | full [cover] [mute] | quick ... | spot ... | route <name> ... | cancel]", "Run or inspect the built-in performance benchmark", cmd_bench, CONTROL_PLAYER},
+        {"bench", "[status | full [cover] [mute] | quick ... | spot ... | choose ... | route <name> ... | cancel]", "Run or inspect the built-in performance benchmark", cmd_bench, CONTROL_PLAYER},
     };
     control_register(cmds, 1);
 }

@@ -116,6 +116,10 @@ of an old and a new profile was worse than the new one alone: regenerate instead
   instrumentation profile format version" error: make a new one (below).
 - It goes stale as the runtime changes. A function that was edited since loses its data and is built as usual; everything else keeps working. Regenerating every so often keeps the gain. After a change to a hot function (anything in `runtime/nvn/vulkan/` that runs per
   draw), check the `PGO=use` build log for "profile data may be out of date" and retrain if it names more than a few functions.
+- That log gives a number, not names. `make check-hot-profile` names the functions that run for every draw and no longer
+  fit the profile, in a few seconds and without a build: run it before a change to one is merged. One branch more in
+  `draw_` took its profile away, and a nightly in the making measured 8 to 11% slower at Kakariko and Hateno. Put what is
+  new in a function of its own and call it without a condition. The ones from before are in `hot_profile_known.txt`.
 - The instrumented build must have the same function structure as the normal one: the profile is keyed by a hash of the
   control flow, so `#ifdef SW_PGO_GENERATE` must not add or remove branches or loops in a function that is also profiled
   (`present_locked` calls `pgo_frame()` unconditionally for this reason; both builds have the same statements).
@@ -124,8 +128,13 @@ of an old and a new profile was worse than the new one alone: regenerate instead
   `draw_`). When it is defined in another file, clang (21.1.8 and 23.1.3 were tried) gives the declaration a counter that
   nothing adds to, and with `PGO=use` reads it as the count of the function around it: that function is built as one that
   never runs, and no warning says so. `draw_` lost 4% at Hateno that way. Include the header, or declare the function at
-  the top of the file; a variable declared in a body does no harm. `tools/check_local_decls.py` finds new ones. The ones
-  from before are in `local_decls_known.txt`: about 15 of them run often, and are to go before the next full training.
+  the top of the file; a variable declared in a body does no harm. `tools/check_local_decls.py` finds new ones, and every
+  build but a release runs it before it links. The ones from before are in `local_decls_known.txt`.
+- **Before the next full training:** move the declarations out of the 15 functions that run often (the first part of
+  `local_decls_known.txt`: `texture_info`, `scene_post`, `fg_draw`, `exec_list`...), and take the three out of
+  `hot_profile_known.txt`. Not sooner: moved alone, they lose their profile. Already measured with the counts put right
+  to match, four rounds against `draw_` alone (2026-12-28): Hateno 173.8 -> 176.2 fps with 5 of 8 pairs up, Kakariko
+  190.8 -> 190.8, so no gain was shown and it needs no measuring again.
 
 ## Making a new profile
 

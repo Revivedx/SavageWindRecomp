@@ -136,6 +136,7 @@ python3 tools/test_simd.py --jobs 8   # floating point and SIMD
 python3 tools/i18n_check.py           # any text a player reads
 python3 tools/gen_launch_flags.py --check
 python3 tools/check_local_decls.py    # any .c file of runtime/
+make check-hot-profile                # a function that runs for every draw (needs clang and llvm-profdata)
 git diff --check
 ```
 

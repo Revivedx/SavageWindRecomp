@@ -109,21 +109,32 @@ CachePack *vk_cache_pack(const char *sub, const char *id) {
     return p;
 }
 
-// (exec.c's pre-warm, before its first pipeline) On a hard drive, the packs of the translations and their SPIR-V read
-// ahead, each whole and in file order. The pre-warm reads the ~10000 entries of the pipeline list's shaders one at a
-// time, scattered over ~0.6 GB: with the files out of the system's cache, as at the first start after the PC starts,
-// that is a seek each (#1580). SAVAGEWIND_CACHE_READ_AHEAD=1 / =0: on / off whatever the drive (testing).
-void vk_shader_cache_read_ahead(void) {
-    char name[96], dir[512];
+CachePack *vk_translation_pack(void) {
+    pthread_once(&xlate_pack_once, xlate_pack_init);
+    return xlate_pack;
+}
+
+// SAVAGEWIND_CACHE_READ_AHEAD=1 / =0: taken as on a hard drive or not, whatever it is; =2: as 1, the packs whole (testing)
+bool vk_shader_cache_slow(void) {
     const char *e = getenv("SAVAGEWIND_CACHE_READ_AHEAD");
-    if (e ? !atoi(e) : !cache_pack_on_hard_drive(vk_cache_dir())) return;
+    return e ? atoi(e) != 0 : cache_pack_on_hard_drive(vk_cache_dir());
+}
+
+// The packs of the translations and of their SPIR-V read whole and in file order: ~0.6 GB, of which the pipeline list
+// needs a fifth. For when the memory for that fifth isn't there (exec.c pso_read_shaders).
+void vk_shader_cache_read_ahead(bool translations, bool spirv) {
+    char name[96], dir[512];
     uint64_t t0 = plat_now_ns(), n = 0;
-    snprintf(name, sizeof name, "xlate/%s", xlate_dir_id());
-    vk_cache_path(dir, sizeof dir, name);
-    n += cache_pack_read_ahead(dir);
-    snprintf(name, sizeof name, "spirv/%s", vk_cache_dir_id(vk_spirv_id()));
-    vk_cache_path(dir, sizeof dir, name);
-    n += cache_pack_read_ahead(dir);
+    if (translations) {
+        snprintf(name, sizeof name, "xlate/%s", xlate_dir_id());
+        vk_cache_path(dir, sizeof dir, name);
+        n += cache_pack_read_ahead(dir);
+    }
+    if (spirv) {
+        snprintf(name, sizeof name, "spirv/%s", vk_cache_dir_id(vk_spirv_id()));
+        vk_cache_path(dir, sizeof dir, name);
+        n += cache_pack_read_ahead(dir);
+    }
     LOG("[shader] shader caches read ahead: %llu MB in %.0f ms\n", (unsigned long long)(n >> 20), (plat_now_ns() - t0) / 1e6);
 }
 
@@ -536,7 +547,7 @@ static uint64_t xlate_id_as(const char *id, const uint8_t *code, size_t max_size
     if (maxwell_rt_radd_pass(code, max_size, stage)) h = hash64(hash64(h, "rtra3", 5), &maxwell_rt_radd, sizeof maxwell_rt_radd);
     if (maxwell_rt_gi_pass(code, max_size, stage)) h = hash64(h, maxwell_rt_ao ? "rtgiA" : "rtgi1", 5);
     if (maxwell_rt_ll_pass(code, max_size, stage) == 1) {
-        h = hash64(hash64(h, maxwell_rt_ll_dbg ? "rtllD" : "rtll3", 5), maxwell_rt_ll_near, sizeof maxwell_rt_ll_near);
+        h = hash64(hash64(h, maxwell_rt_ll_dbg ? "rtllD" : atof(maxwell_rt_ll_size) > 0.0 ? "rtll4" : "rtll3", 5), maxwell_rt_ll_near, sizeof maxwell_rt_ll_near);
         h = hash64(hash64(h, &maxwell_rt_ll_rays, sizeof maxwell_rt_ll_rays), maxwell_rt_ll_size, sizeof maxwell_rt_ll_size);
         h = hash64(h, maxwell_rt_ll_own, sizeof maxwell_rt_ll_own);
     }
@@ -546,7 +557,8 @@ static uint64_t xlate_id_as(const char *id, const uint8_t *code, size_t max_size
         static const char lamps[] = "" LIGHT_LAMP_COLOURS(X);
 #undef X
         char t[8];
-        snprintf(t, sizeof t, "lc5.%d", maxwell_lc_kind(code, max_size, stage));
+        const int lc = maxwell_lc_kind(code, max_size, stage);
+        snprintf(t, sizeof t, lc == 1 ? "lc6.%d" : "lc5.%d", lc);
         h = hash64(h, t, strlen(t));
         if (maxwell_lc_kind(code, max_size, stage) == 1) h = hash64(h, lamps, sizeof lamps - 1);
     }
@@ -2216,7 +2228,11 @@ static const char *builtin_src(const char *name, int *stage) {
                "  vec3 ray = W - pc.cam.xyz;\n"
                "  float dist = length(ray);\n"
                "  if (dist < 1.0) { o = col; return; }\n"
-               "  float sky_w = smoothstep(0.99985, 0.99999, z);\n"
+               // How far counts as the sky: by the depth a near plane at 1 m gives. The game's own near plane goes from 1 m to
+               // 0.1 m and back, in one frame at times, as the camera nears Link or the ground: a far hill's raw depth jumps
+               // with it, and the haze over the far cliffs blinked (#1942).
+               "  float near_k = abs(pc.inv_vp[2][3]) * (dm1 ? 2.0 : 1.0);\n"  // (1 / near - 1 / far)
+               "  float sky_w = smoothstep(0.99985, 0.99999, 1.0 - (1.0 - z) * near_k);\n"
                "  vec3 dir = ray / dist;\n"
                "  float start_d = 12.0;\n"
                "  float end_d = mix(min(dist, 900.0), 900.0, sky_w);\n"
@@ -2250,7 +2266,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "      vec2 suv = uv + delta * (float(i) + jit);\n"
                "      if (any(lessThan(suv, vec2(0.0))) || any(greaterThan(suv, vec2(1.0)))) break;\n"
                "      float sd = textureLod(depth_tex, suv, 0.0).r;\n"
-               "      shaft += smoothstep(0.99999, 1.0, sd) * weight;\n"  // (the sky alone: hills a few hundred metres off block it too)
+               "      shaft += smoothstep(0.99999, 1.0, 1.0 - (1.0 - sd) * near_k) * weight;\n"  // (the sky alone: hills a few hundred metres off block it too)
                "      weight *= 0.90;\n"
                "    }\n"
                "    shaft *= (1.0 / 6.0) * smoothstep(0.05, 0.65, cos_t);\n"

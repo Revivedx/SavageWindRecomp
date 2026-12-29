@@ -7,6 +7,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
+
 #include "game_sites.h"
 #include "input_bind.h"
 #include "settings.h"
@@ -1433,6 +1439,270 @@ static void a_bow_held_by_the_mouse_reaches_a_moved_action(void) {
     act_added(0);
     play_reset();
 }
+
+// A made-up HUD at an address of the game's: the screen manager's list with DoCommand_00 alone, its panes N_InOut_00 and
+// N_A_00 (no other group, no label) as the layout file has them, visible and opaque. +0xfe: 0 not shown, 2 up.
+#define HUD_AT 0x7100000000ull
+static uint8_t *hud_mem;
+static void hud_pane(unsigned at, unsigned parent, const char *name) {
+    uint8_t *p = hud_mem + at;
+    p[0x58] = 1, p[0x5a] = 255;
+    strcpy((char *)p + 0xb8, name);
+    *(uint64_t *)(p + 0x28) = HUD_AT + at + 0x20;  // (no children: the list's head)
+    if (!parent) return;
+    *(uint64_t *)(p + 0x10) = HUD_AT + parent + 0x20;  // (its only child: back to the head)
+    *(uint64_t *)(hud_mem + parent + 0x28) = HUD_AT + at + 8;
+}
+static void hud_shown(int state) { hud_mem[0x200 + 0xfe] = (uint8_t)state; }
+static void hud_make(void) {
+    if (!hud_mem) {
+#ifdef _WIN32
+        hud_mem = VirtualAlloc((void *)(uintptr_t)HUD_AT, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+        hud_mem = mmap((void *)(uintptr_t)HUD_AT, 0x2000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+#endif
+        assert((uintptr_t)hud_mem == HUD_AT);
+    }
+    *(uint64_t *)hud_mem = HUD_AT + 0x40;                                             // the manager
+    *(uint32_t *)(hud_mem + 0x40 + 0x28) = 1, *(uint64_t *)(hud_mem + 0x40 + 0x30) = HUD_AT + 0x100;  // its list
+    *(uint64_t *)(hud_mem + 0x100) = HUD_AT + 0x200;
+    strcpy((char *)hud_mem + 0x400, "DoCommand_00");
+    *(uint64_t *)(hud_mem + 0x200 + 0xd0) = HUD_AT + 0x400;
+    *(uint64_t *)(hud_mem + 0x200 + 0x30) = HUD_AT + 0x500, *(uint64_t *)(hud_mem + 0x500 + 0x18) = HUD_AT + 0x800;  // its layout, the root pane
+    hud_pane(0x800, 0, "RootPane");
+    hud_pane(0xa00, 0x800, "N_InOut_00");
+    hud_pane(0xc00, 0xa00, "N_A_00");
+    g_site.screen_mgr = HUD_AT;
+    hud_shown(0);
+}
+static void hud_gone(void) { g_site.screen_mgr = 0, now += 300, poll_actions(true); }
+
+// Sprint on Interact's button right after a load, before any prompt has been up: the HUD's panes are visible in memory
+// and nothing is on screen, so the button sprints. With the prompt up it is the prompt's.
+static void a_prompt_not_shown_yet_takes_no_button(void) {
+    play_reset();
+    act_set(BIND_DEV_PAD, 0, SOUTH);
+    hud_make();
+    now += 300, play_pad(0), now += 16;
+    assert(play_pad(PAD(SOUTH)) & BIT(SPRINT));
+    now += 16, assert(play_pad(PAD(SOUTH)) & BIT(SPRINT));
+    now += 16, play_pad(0);
+    hud_shown(2);
+    now += 16, play_pad(0), now += 16;
+    uint64_t press = play_pad(PAD(SOUTH));
+    assert(press & BIT(0) && !(press & BIT(SPRINT)));
+    now += 16, play_pad(0), hud_gone();
+    play_reset();
+}
+
+// #733: Interact and Sprint on one button. Held since before the prompt appeared, Sprint goes on through the prompt and
+// after it; let go and pressed again with the prompt up, or pressed with it already up, the press is Interact's alone.
+// Sprint at its factory binding, which the game reads from the button, and moved (or on a second button), which
+// rt_act_query answers. On the keyboard too.
+static uint64_t play_key(bool down) {
+    key_down[SDL_SCANCODE_F] = down;
+    return play_pad(0);
+}
+static uint64_t press_shared(int dev, int button, bool down) {
+    now += 16;
+    return dev == BIND_DEV_KEY ? play_key(down) : play_pad(down ? PAD(button) : 0);
+}
+static void a_held_sprint_goes_on_past_a_prompt(void) {
+    // 0 Sprint's own button, 1 both moved, 2 Sprint's second binding, 3 a key, 4 as 0 with a key of its own for Sprint
+    for (int way = 0; way < 5; way++) {
+        const int dev = way == 3 ? BIND_DEV_KEY : BIND_DEV_PAD, button = way == 0 || way == 4 ? SOUTH : NORTH;
+        play_reset();
+        hud_make();
+        act_set(dev, 0, way == 3 ? SDL_SCANCODE_F : button);
+        if (way == 1 || way == 3) act_set(dev, SPRINT, way == 3 ? SDL_SCANCODE_F : button);
+        if (way == 2) act_set2(BIND_DEV_PAD, SPRINT, button);
+        if (way == 4) act_set(BIND_DEV_KEY, SPRINT, SDL_SCANCODE_J);
+        now += 300, press_shared(dev, button, false);
+        const uint64_t before = press_shared(dev, button, true);  // (all it holds, Cancel too: no action sees a new press)
+        assert(before & BIT(SPRINT) && press_shared(dev, button, true) == before);
+        hud_shown(2);
+        for (int i = 0; i < 40; i++) assert(press_shared(dev, button, true) == before);
+        hud_shown(0);
+        for (int i = 0; i < 40; i++) assert(press_shared(dev, button, true) == before);
+
+        hud_shown(2);  // a new press with the prompt up: Interact's, however long it is held
+        press_shared(dev, button, true), press_shared(dev, button, false);
+        for (int i = 0; i < 40; i++) {
+            uint64_t seen = press_shared(dev, button, true);
+            assert(seen & BIT(0) && !(seen & BIT(SPRINT)));
+        }
+        hud_shown(0);  // the prompt gone and its moment over: the button sprints
+        for (int i = 0; i < 20; i++) press_shared(dev, button, true);
+        assert(press_shared(dev, button, true) & BIT(SPRINT));
+
+        press_shared(dev, button, false), now += 300;  // a conversation takes a held Sprint as well
+        press_shared(dev, button, true), press_shared(dev, button, true);
+        dialogue_up = true, cam_live = false;
+        press_shared(dev, button, true);
+        assert(!(press_shared(dev, button, true) & BIT(SPRINT)));
+        dialogue_up = false, cam_live = true;
+        press_shared(dev, button, false), hud_gone();
+    }
+    play_reset();
+}
+// The ledge prompt (D1658) on a binding of its own: Interact's query answers from it while the HUD shows those words, and
+// only then. The words here are made up.
+static const uint16_t WORDS[] = {'G', 'o', ' ', 'u', 'n', 'd', 'e', 'r', 0}, OTHER[] = {'W', 'a', 'v', 'e', 0};
+static void hud_words(const uint16_t *words) {
+    hud_pane(0xe00, 0xc00, "T_GuideA_01");
+    *(uint64_t *)(hud_mem + 0xe00 + 0xe0) = HUD_AT + 0x1000;
+    for (int i = 0; i == 0 || words[i - 1]; i++) ((uint16_t *)(hud_mem + 0x1000))[i] = words[i];
+}
+static void hud_new(const uint16_t *words) {  // (rebuilt: the earlier tests' has no label, and its panes are remembered)
+    hud_gone(), hud_make(), hud_words(words), hud_shown(2);
+    hud_mem[0x400] = 0, act_a_prompt_label(), hud_mem[0x400] = 'D';
+}
+static void climb_down_has_a_binding_of_its_own(void) {
+    const int KEY = SDL_SCANCODE_H, LB = SDL_GAMEPAD_BUTTON_LEFT_SHOULDER;
+    enum { UNBOUND, UNKNOWN, OTHER_WORDS, ON };
+    for (int moved = 0; moved < 2; moved++)  // Interact at its factory binding, then on another button
+        for (int way = UNBOUND; way <= ON; way++) {
+            play_reset(), hud_new(way == OTHER_WORDS ? OTHER : WORDS);
+            const int interact = moved ? SOUTH : EAST;
+            if (moved) act_set(BIND_DEV_PAD, 0, SOUTH);
+            act_climb_label(way == UNKNOWN ? 0 : act_label_hash(WORDS));
+            assert(!act_climb_bound());
+            if (way != UNBOUND) act_set(BIND_DEV_PAD, ACT_CLIMB_DOWN, LB), act_set(BIND_DEV_KEY, ACT_CLIMB_DOWN, KEY);
+            assert(act_climb_bound() == (way != UNBOUND));
+            // Interact answers, unless the prompt is known to be this one and has its own binding
+            play_pad(0), now += 16;
+            const uint64_t by_interact = play_pad(PAD(interact));
+            assert(!!(by_interact & BIT(0)) == (way != ON));
+            if (way != ON) assert(hold(0) == (moved ? 1 : -1) && trig(0) == (moved ? 1 : -1));
+            else assert(!hold(0) && !trig(0));
+            now += 16, play_pad(0), now += 16;
+            const uint64_t by_row = play_pad(PAD(LB));
+            assert(!!(by_row & BIT(0)) == (way == ON));
+            if (way == ON) {
+                assert(trig(0) == 1);
+                now += 16, play_pad(PAD(LB));
+                assert(hold(0) == 1 && trig(0) == 0);  // (one press)
+                now += 16, play_pad(0), now += 16;
+                key_down[KEY] = 1, play_pad(0);
+                assert(hold(0) == 1 && trig(0) == 1);
+                key_down[KEY] = 0;
+                // Interact held as the prompt goes: nothing until it is let go, then as always
+                now += 16, play_pad(PAD(interact)), hud_shown(0);
+                for (int i = 0; i < 40; i++) now += 16, play_pad(PAD(interact)), assert(!hold(0) && !trig(0));
+                now += 16, play_pad(0), now += 16;
+                assert(play_pad(PAD(interact)) & BIT(0));
+                now += 16, play_pad(0), now += 16;
+                assert(!(play_pad(PAD(LB)) & BIT(0)));  // (no prompt: its binding does nothing)
+                // another prompt is Interact's
+                hud_words(OTHER), hud_shown(2), now += 16, play_pad(0), now += 16;
+                assert(play_pad(PAD(interact)) & BIT(0));
+                now += 16, play_pad(0), now += 16;
+                assert(!(play_pad(PAD(LB)) & BIT(0)));
+            }
+            hud_shown(0), now += 300, play_pad(0), now += 16;
+        }
+
+    // On Jump's button, Jump at its factory binding: the press is the prompt's, and Jump's again once it has gone
+    play_reset(), hud_new(WORDS);
+    act_climb_label(act_label_hash(WORDS));
+    act_set(BIND_DEV_PAD, ACT_CLIMB_DOWN, NORTH);
+    play_pad(0), now += 16;
+    uint64_t seen = play_pad(PAD(NORTH));
+    assert(seen & BIT(0) && !(seen & BIT(JUMP)));
+    hud_shown(0), now += 16;
+    assert(!(play_pad(PAD(NORTH)) & (BIT(0) | BIT(JUMP))));
+    now += 16, play_pad(0), now += 300, play_pad(0), now += 16;
+    assert(play_pad(PAD(NORTH)) & BIT(JUMP));
+    // ... and Interact moved onto Jump's button: another prompt has that button again
+    act_set(BIND_DEV_PAD, 0, NORTH), act_set(BIND_DEV_PAD, ACT_CLIMB_DOWN, LB);
+    now += 16, play_pad(0), hud_words(WORDS), hud_shown(2), now += 16, play_pad(0);
+    hud_words(OTHER), now += 16, play_pad(0), now += 16;
+    seen = play_pad(PAD(NORTH));
+    assert(seen & BIT(0) && !(seen & BIT(JUMP)));
+
+    // Bound on one device only: Interact goes on answering the prompt on the other
+    for (int dev = 0; dev < 2; dev++) {
+        const bool pad = dev == 0;
+        play_reset(), hud_new(WORDS);
+        act_set(pad ? BIND_DEV_PAD : BIND_DEV_KEY, ACT_CLIMB_DOWN, pad ? LB : KEY);
+        play_pad(0), now += 16;
+        assert(act_climb_prompt() && !!(play_pad(PAD(EAST)) & BIT(0)) == !pad);
+        now += 16, play_pad(0), now += 16;
+        key_down[SDL_SCANCODE_E] = 1;
+        assert(!!(play_pad(0) & BIT(0)) == pad);
+        key_down[SDL_SCANCODE_E] = 0, now += 16, play_pad(0), now += 16;
+        key_down[KEY] = 1;
+        assert(!!(play_pad(pad ? PAD(LB) : 0) & BIT(0)));
+        key_down[KEY] = 0, hud_shown(0), now += 300, play_pad(0), now += 16;
+    }
+
+    // On the button of each action in turn, bound there: with the prompt up the press is the prompt's and no other action's
+    // on the page, unless the game itself has that action on A too; with no prompt, that action's as always
+    for (int id = 1; id < ACT_COUNT; id++) {
+        if (act_hidden(id)) continue;
+        const int b = SDL_GAMEPAD_BUTTON_MISC1;
+        play_reset(), hud_new(WORDS);
+        act_set(BIND_DEV_PAD, id, b), act_set(BIND_DEV_PAD, ACT_CLIMB_DOWN, b);
+        play_pad(0), now += 16;
+        uint64_t got = play_pad(PAD(b));
+        assert(got & BIT(0));
+        if (act_switch_button(id) != BIND_A) assert(!(got & BIT(id)));
+        hud_shown(0), now += 16, play_pad(0), now += 300, play_pad(0), now += 16;
+        got = play_pad(PAD(b));
+        assert(got & BIT(id) && !(got & BIT(0)));
+        now += 16, play_pad(0), now += 300;
+    }
+
+    // Its row on the Controls pages: every id once, this one after Interact, and what the pages show and set
+    play_reset();
+    uint64_t rows = 0;
+    for (int row = 0; row <= ACT_COUNT; row++) rows |= 1ull << act_row(row);
+    assert(rows == (1ull << (ACT_COUNT + 1)) - 1 && act_row(0) == 0 && act_row(1) == ACT_CLIMB_DOWN && act_row(2) == 1);
+    const int slot = BIND_ACTION + ACT_CLIMB_DOWN;
+    int how;
+    assert(bind_slot_is_action(slot) && !bind_slot_is_action(slot + 1) && !act_hidden(ACT_CLIMB_DOWN));
+    assert(!strcmp(bind_input_name(slot), act_name(ACT_CLIMB_DOWN)));
+    assert(act_is_default(ACT_CLIMB_DOWN) && bind_actions_follow());
+    assert(act_effective(BIND_DEV_PAD, ACT_CLIMB_DOWN, &how) == ACT_NONE && how == 1);
+    bind_capture_begin(BIND_DEV_ANY, slot);
+    SDL_Event press = {.gbutton = {.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN, .button = LB, .down = true}};
+    assert(bind_capture_event(&press) && !bind_capture_active(NULL, NULL, NULL));
+    assert(act_effective(BIND_DEV_PAD, ACT_CLIMB_DOWN, &how) == LB && how == 0 && !act_is_default(ACT_CLIMB_DOWN));
+    assert(act_bound(BIND_DEV_PAD, ACT_CLIMB_DOWN, false) == LB && act_bound(BIND_DEV_KEY, ACT_CLIMB_DOWN, false) == ACT_NONE);
+    assert(!bind_is_default_slot(BIND_DEV_PAD, slot) && bind_is_default_slot(BIND_DEV_KEY, slot) && !bind_actions_follow());
+    for (int id = 0; id < ACT_COUNT; id++) assert(act_is_default(id));
+    bind_move_whole(BIND_DEV_PAD, BIND_L, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);  // (the Simple mode: it moves with its button)
+    assert(act_bound(BIND_DEV_PAD, ACT_CLIMB_DOWN, false) == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    bind_actions_follow_now();
+    assert(!act_climb_bound() && bind_actions_follow());
+    act_set2(BIND_DEV_KEY, ACT_CLIMB_DOWN, KEY), bind_reset_slot(slot);
+    assert(!act_climb_bound());
+
+    // Saved and read again; a reset clears it
+    play_reset(), hud_gone();
+    act_set(BIND_DEV_PAD, ACT_CLIMB_DOWN, ACT_NONE);
+    assert(!act_climb_bound());
+    char *saved = save_bindings();
+    assert(!strstr(saved, "_41 = "));  // (not bound: not a word in the file)
+    free(saved);
+    act_set(BIND_DEV_PAD, ACT_CLIMB_DOWN, LB), act_set2(BIND_DEV_KEY, ACT_CLIMB_DOWN, KEY);
+    saved = save_bindings();
+    assert(strstr(saved, "act_pad_41 = lshoulder\n") && strstr(saved, "act_key2_41 = H\n"));
+    bind_reset(BIND_DEV_PAD);
+    assert(act_climb_bound() && !bind_is_default(BIND_DEV_KEY) && bind_is_default(BIND_DEV_PAD));
+    bind_reset(BIND_DEV_KEY);
+    assert(!act_climb_bound() && bind_is_default(BIND_DEV_KEY));
+    char *text = strdup(saved);  // (load_bindings cuts it up)
+    load_bindings(text);
+    char *again = save_bindings();
+    assert(act_climb_bound() && !strcmp(saved, again));
+    free(saved), free(text), free(again);
+    act_reset();
+    assert(!act_climb_bound());
+    act_climb_label(0);
+    play_reset();
+}
+
 int main(void) {
     static const uint32_t k_masks_190[ACT_COUNT] = {
         0x1, 0x2, 0x8, 0x10, 0x8, 0x1, 0x8, 0x2, 0x8, 0x2, 0x8, 0x8, 0x2, 0x4, 0x2, 0x40, 0x1, 0x80, 0x20, 0x8, 0x2,
@@ -1487,6 +1757,9 @@ int main(void) {
     a_window_takes_both_confirm_buttons_but_never_its_cancel();
     a_bow_held_by_the_mouse_reaches_a_moved_action();
     any_layout_presses_every_button_and_no_other_action();
+    a_prompt_not_shown_yet_takes_no_button();
+    a_held_sprint_goes_on_past_a_prompt();
+    climb_down_has_a_binding_of_its_own();
     puts("action bindings: default fallthrough, custom host bindings, schema migration, held / pressed, menus, shared keys, pad capture, contexts, A / B swap, reset and ini passed");
     return 0;
 }

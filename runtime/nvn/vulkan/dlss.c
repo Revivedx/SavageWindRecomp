@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "../../paths.h"
+#include "../../settings.h"
 
 #if defined(_WIN32) || (defined(__linux__) && defined(__x86_64__))
 
@@ -674,6 +675,7 @@ static unsigned g_in_w, g_in_h, g_out_w, g_out_h, g_quality;
 static VkFormat g_color_format, g_output_format;
 static float g_mv_sx, g_mv_sy;
 static bool g_mv_scale_set;
+static int g_model;  // (settings dlss_preset it was made with: another one after a visit to the start screen)
 
 void vk_wait_idle_for_contexts(void);  // (device.c)
 static void release_feature(void) {  // (the GPU done with it: dlss_run waits, vk_dlss_shutdown comes after the last frame)
@@ -706,12 +708,19 @@ static bool dlss_older_rtx(const char *name) {
     return false;
 }
 static void p_dlss_preset(NgxParam *p) {
-    static int preset = -2;
-    if (preset == -2) {
+    static int preset, chosen = -1;
+    if (chosen != g_settings.dlss_preset) {
+        chosen = g_settings.dlss_preset;
         const char *e = getenv("SAVAGEWIND_DLSS_PRESET");
-        preset = e ? atoi(e) : dlss_older_rtx(g_vk.props.deviceName) ? DLSS_PRESET_E : DLSS_PRESET_K;
+        if (e) preset = atoi(e);
+        else if (g_settings.dlss_preset == DLSS_PRESET_OPT_E) preset = DLSS_PRESET_E;
+        else if (g_settings.dlss_preset == DLSS_PRESET_OPT_K) preset = DLSS_PRESET_K;
+        else preset = dlss_older_rtx(g_vk.props.deviceName) ? DLSS_PRESET_E : DLSS_PRESET_K;
         LOG("[dlss] model: preset %d (%s)\n", preset,
-            e ? "SAVAGEWIND_DLSS_PRESET" : preset == DLSS_PRESET_E ? "CNN: an RTX 20 / 30 card" : "transformer");
+            e ? "SAVAGEWIND_DLSS_PRESET"
+              : g_settings.dlss_preset == DLSS_PRESET_OPT_E ? "CNN (E)"
+              : g_settings.dlss_preset == DLSS_PRESET_OPT_K ? "Transformer (K)"
+              : preset == DLSS_PRESET_E ? "CNN: an RTX 20 / 30 card" : "transformer");
     }
     if (preset <= DLSS_PRESET_DEFAULT) return;
     static const char *const hints[] = {"DLSS.Hint.Render.Preset.DLAA", "DLSS.Hint.Render.Preset.Quality",
@@ -740,7 +749,7 @@ static void dlss_run(void *arg) {
     VkFormat cf = j->color.r.img.format, of = j->out.r.img.format;
     if (!g_available) { atomic_store(&g_failed, 1); return; }
     if (!g_feature || g_in_w != cw || g_in_h != ch || g_out_w != ow || g_out_h != oh || g_quality != j->quality ||
-        g_color_format != cf || g_output_format != of) {
+        g_color_format != cf || g_output_format != of || g_model != g_settings.dlss_preset) {
         if (g_feature) vk_wait_idle_for_contexts();  // (frames in flight still use it)
         release_feature();
         static const int q[] = {NGX_PERF_ULTRAQUALITY, NGX_PERF_MAXQUALITY, NGX_PERF_BALANCED, NGX_PERF_MAXPERF,
@@ -768,6 +777,7 @@ static void dlss_run(void *arg) {
             p_seti(p, "PerfQualityValue", mode);
             p_seti(p, "DLSS.Feature.Create.Flags", NGX_DLSS_IS_HDR | NGX_DLSS_MV_LOWRES);
             p_seti(p, "DLSS.Enable.Output.Subrects", 0);
+            g_model = g_settings.dlss_preset;
             p_dlss_preset(p);
             NgxResult r = N.create(j->cb, NGX_FEATURE_SUPERSAMPLING, p, &g_feature);
             if (NGX_OK(r)) {

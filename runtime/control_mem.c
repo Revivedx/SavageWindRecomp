@@ -549,7 +549,25 @@ bool control_mem_poke(uint64_t a, const void *buf, size_t n) {
 #endif
 }
 
-// Every place in writable guest memory that holds three floats in a row within tol of v[0..2], found by one background
+// In place on every system: the heap stays mapped while the game runs, and a texture page made read-only (textrack.c)
+// is opened again by the write's own fault.
+static size_t swap_fn(const void *p, size_t n, void *ctx) {
+    (void)n;
+    uint32_t *w = ctx;
+    return __atomic_compare_exchange_n((uint32_t *)(uintptr_t)p, &w[0], w[1], false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+bool control_mem_swap(uint64_t a, uint32_t old, uint32_t now) {
+    uint32_t w[2] = {old, now};
+    if (a % 4 || a < HEAP_BASE || a + 4 > HEAP_BASE + HEAP_MAX || !window(a, 4)) return false;
+#ifdef _WIN32
+    size_t ret;
+    return ms_guarded((const void *)(uintptr_t)a, 4, swap_fn, w, &ret) && ret;
+#else
+    return swap_fn((const void *)(uintptr_t)a, 4, w);
+#endif
+}
+
+// Every place on the game's heap that holds three floats in a row within tol of v[0..2], found by one background
 // pass (about 0.3 s for 3 GB, below-normal priority; the frame never waits).
 #define VEC_MAX 256
 typedef struct { const float *v; float tol; uint64_t guest; size_t found; } VecCtx;
@@ -581,7 +599,11 @@ static void *vec_worker(void *unused) {
     int n = collect_regions(addr, size, writable);
     VecCtx c = {vec_v, vec_tol, 0, 0};
     for (int i = 0; i < n && c.found < VEC_MAX; i++) {
-        if (!writable[i]) continue;
+        // the heap's part of it (the system may report it joined to its neighbours): a stack's words change owner all the time
+        uint64_t lo = addr[i] > HEAP_BASE ? addr[i] : HEAP_BASE, hi = addr[i] + size[i];
+        if (hi > HEAP_BASE + HEAP_MAX) hi = HEAP_BASE + HEAP_MAX;
+        if (!writable[i] || lo >= hi) continue;
+        size[i] = hi - lo, addr[i] = lo;
         for (uint64_t off = 0; off < size[i] && c.found < VEC_MAX;) {
             uint64_t a = addr[i] + off;
             uint64_t lim = (a & ~4095ull) + CHUNK;

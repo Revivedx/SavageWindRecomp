@@ -22,6 +22,30 @@ static AqChoice run(const char *what, int level, const AqWindow *w, int n, float
 }
 #define W(...) ((const AqWindow[]){__VA_ARGS__}), (int)(sizeof((const AqWindow[]){__VA_ARGS__}) / sizeof(AqWindow))
 
+// The button on a PC that gives real[i] fps on level i at a place, one place after the other: what it chooses, and how
+// many levels it had to measure.
+static int press(const float real[][AQ_LEVELS], int places, int home, uint32_t skip, float target, int *measured) {
+    int at = home, top = AQ_SAVAGE;
+    *measured = 0;
+    for (int p = 0; p < places; p++, top = at) {
+        float fps[AQ_LEVELS] = {0};
+        for (;;) {
+            AqNext n = aq_next(fps, at, home, top, skip, target);
+            if (!n.measure) { at = n.level; break; }
+            if (fps[n.level] > 0 || n.level > top) { printf("measures %d again or over the top   <-- WRONG\n", n.level); failed++; return at; }
+            fps[n.level] = real[p][n.level], ++*measured;
+        }
+    }
+    return at;
+}
+static void button(const char *what, const float real[][AQ_LEVELS], int places, int home, uint32_t skip, float target, int want, int runs) {
+    int n, got = press(real, places, home, skip, target, &n);
+    bool ok = got == want && n == runs;
+    printf("%-46s %s: %s after %d%s\n", what, names[home], names[got], n, ok ? "" : "   <-- WRONG");
+    failed += !ok;
+}
+#define P(...) ((const float[][AQ_LEVELS]){__VA_ARGS__}), (int)(sizeof((const float[][AQ_LEVELS]){__VA_ARGS__}) / sizeof(float[AQ_LEVELS]))
+
 int main(void) {
     first("RTX 3060 12 GB, 1920x1200, 32 GB", (AqPc){true, 12113, 32600, 1200}, AQ_ORIGINAL);
     first("RTX 3060 12 GB, 4K", (AqPc){true, 12113, 32600, 2160}, AQ_ORIGINAL_DYNAMIC);
@@ -54,6 +78,36 @@ int main(void) {
     run("processor's time not known", AQ_ORIGINAL, W({60, 5, 0, 1}), 60, AQ_HIGH, false, AQ_STAY, AQ_ORIGINAL);
     run("limit of 30", AQ_ORIGINAL, W({30, 12, 9.7f, 1}), 30, AQ_HIGH, false, AQ_UP, AQ_HIGH);
     run("no numbers", AQ_ORIGINAL, W({0, 0, 0, 1}), 60, AQ_HIGH, false, AQ_STAY, AQ_ORIGINAL);
+
+    // the button (made up, but for the first: the four presets in Kakariko, RTX 3060 at 1920x1200)
+    button("button: RTX 3060, Kakariko", P({192, 199, 199, 184, 127}), AQ_ORIGINAL, 0, 60, AQ_SAVAGE, 3);
+    button("button: ... and a forest where Savage is slow", P({200, 200, 190, 150, 62}, {192, 199, 199, 184, 127}), AQ_ORIGINAL, 0, 60, AQ_HIGH, 4);
+    button("button: ... only the second place is slow", P({192, 199, 199, 184, 127}, {200, 200, 190, 150, 62}), AQ_ORIGINAL, 0, 60, AQ_HIGH, 5);
+    button("button: already on Savage, 62 fps are enough", P({200, 200, 190, 150, 62}), AQ_SAVAGE, 0, 60, AQ_SAVAGE, 1);
+    button("button: High at 58 fps stays", P({90, 80, 70, 58, 40}), AQ_HIGH, 0, 60, AQ_HIGH, 1);
+    button("button: Original at 70: no room for High", P({90, 80, 70, 58, 40}), AQ_ORIGINAL, 0, 60, AQ_ORIGINAL, 1);
+    button("button: slow graphics card", P({75, 61, 40, 28, 15}), AQ_ORIGINAL, 0, 60, AQ_ORIGINAL_DYNAMIC, 2);
+    button("button: from Savage all the way", P({75, 50, 40, 28, 15}), AQ_SAVAGE, 0, 60, AQ_POTATO, 5);
+    button("button: slow processor: the picture stays", P({45, 45, 44, 38, 30}), AQ_ORIGINAL, 0, 60, AQ_ORIGINAL, 3);
+    button("button: slow processor, on High", P({45, 45, 44, 38, 30}), AQ_HIGH, 0, 60, AQ_ORIGINAL, 4);
+    button("button: slow in all", P({30, 24, 15, 10, 6}), AQ_ORIGINAL, 0, 60, AQ_POTATO, 3);
+    button("button: with DLSS, no Original + Dynamic", P({75, 40, 40, 28, 15}), AQ_ORIGINAL, 1u << AQ_ORIGINAL_DYNAMIC, 60, AQ_POTATO, 2);
+    button("button: from Potato, over the one skipped", P({200, 150, 150, 100, 50}), AQ_POTATO, 1u << AQ_ORIGINAL_DYNAMIC, 60, AQ_HIGH, 4);
+    button("button: limit of 30", P({90, 80, 50, 38, 20}), AQ_ORIGINAL, 0, 30, AQ_HIGH, 3);
+    button("button: a 144 Hz screen still aims at 60", P({160, 150, 100, 80, 60}), AQ_ORIGINAL, 0, 144, AQ_HIGH, 3);
+    // any PC where a lighter level is never slower: what it picks holds, unless nothing does; and going up asks for room
+    unsigned seed = 7;
+    for (int i = 0; i < 200000; i++) {
+        float real[2][AQ_LEVELS];
+        for (int p = 0; p < 2; p++) {
+            float f = 5 + (seed = seed * 1103515245u + 12345u) / 65536 % 80;
+            for (int l = AQ_SAVAGE; l >= 0; l--) real[p][l] = f, f *= 1 + (seed = seed * 1103515245u + 12345u) / 65536 % 60 / 100.0f;
+        }
+        int home = i % AQ_LEVELS, n, got = press(real, 2, home, 0, 60, &n);
+        float slow = real[0][got] < real[1][got] ? real[0][got] : real[1][got], least = real[0][0] < real[1][0] ? real[0][0] : real[1][0];
+        if (got > home && slow < 60 * AQ_ROOM) { printf("up without room at %d\n", i); return 1; }
+        if (slow < 54 && least >= 54 / 0.95f) { printf("too slow at %d: %.0f, %.0f was there\n", i, slow, least); return 1; }
+    }
 
     // No PC goes up and then comes straight back down: a level it moves up to fits by the table's own costs. And a move is one level.
     for (int lv = 0; lv < AQ_LEVELS; lv++)

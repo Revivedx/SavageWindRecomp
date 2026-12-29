@@ -1,4 +1,4 @@
-// Automatic quality (Video > Choose for this PC): which level a PC gets, as functions of numbers only, no game and no
+// Automatic quality (Video > Automatic (benchmark)): which level a PC gets, as functions of numbers only, no game and no
 // settings (tests/test_auto_quality.c). The levels are presets that exist; what applies them is elsewhere.
 #pragma once
 #include <stdbool.h>
@@ -23,6 +23,42 @@ static inline int aq_first(const AqPc *pc) {
 // scale: Dynamic's picture size, 1 = whole.
 typedef struct { float fps, gpu_ms, cpu_ms, scale; } AqWindow;
 #define AQ_FRAME_OF_CPU 1.65f
+
+// The button measures the levels themselves, one after the other, with no frame rate limit: no cost table, and the
+// processor and the graphics card are both in the number. fps: what each level gave at this place (0: not measured yet).
+// home: the level the player had; from: where this place starts (home, or what the place before chose); top: the
+// highest to try; skip: levels that would change nothing against the next one up (a bit each). Going above home asks
+// for room, as no two places cost the same; staying asks only for nearly the target.
+typedef struct { int level; bool measure; const char *why; } AqNext;  // (measure: that level next; or else it is chosen)
+#define AQ_ROOM 1.25f
+static inline AqNext aq_next(const float fps[AQ_LEVELS], int from, int home, int top, uint32_t skip, float target) {
+    if (!(target > 0 && target < AQ_TARGET)) target = AQ_TARGET;
+#define HOLDS(i) (fps[i] >= target * ((i) > home ? AQ_ROOM : 0.9f))
+    if (!(fps[from] > 0)) return (AqNext){from, true, "measured first"};
+    if (HOLDS(from)) {
+        for (int at = from;;) {
+            int up = at + 1;
+            while (up <= top && (skip >> up & 1)) up++;
+            if (up > top) return (AqNext){at, false, "the highest there is to try"};
+            if (fps[at] < target * AQ_ROOM) return (AqNext){at, false, "it holds the aim, without room for more"};
+            if (!(fps[up] > 0)) return (AqNext){up, true, "room to spare"};
+            if (!HOLDS(up)) return (AqNext){at, false, "the next level is too slow"};
+            at = up;
+        }
+    }
+    float best = fps[from];
+    for (int i = from - 1; i >= 0; i--) {
+        if (skip >> i & 1) continue;
+        if (!(fps[i] > 0)) return (AqNext){i, true, "short of the aim"};
+        if (HOLDS(i)) return (AqNext){i, false, "the highest that holds the aim"};
+        if (fps[i] > best) best = fps[i];
+    }
+    // (none holds it: the processor is the limit, or the PC is slow for the game. The highest that is as fast as any)
+    int i = from < home ? from : home;
+    while (i > 0 && !(fps[i] >= best * 0.95f)) i--;
+    return (AqNext){i, false, "none holds the aim: the best of the fastest"};
+#undef HOLDS
+}
 
 typedef enum { AQ_STAY, AQ_DOWN, AQ_DOWN_CPU, AQ_UP } AqMove;  // (AQ_DOWN_CPU: draw distance and shadows a step down, the level stays)
 typedef struct { AqMove move; int level; const char *why; } AqChoice;

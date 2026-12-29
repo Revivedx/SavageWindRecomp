@@ -11,6 +11,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #ifndef O_BINARY
 #define O_BINARY 0
@@ -278,3 +281,57 @@ bool gf_mount(const char *root, const char *abs_root, const GfPack *pack) {
     pthread_mutex_unlock(&lock);
     return ok;
 }
+
+// ---- writing one
+void gf_part(char *out, size_t size, const char *to, int n) {
+    const char *s = strrchr(to, '/');
+    snprintf(out, size, "%.*s.sw-part%d", s ? (int)(s - to + 1) : 0, to, n);  // (short: no longer than the path it stands for)
+}
+
+bool gf_put(const char *part, const char *to, bool *held) {
+    if (held) *held = false;
+#ifdef _WIN32
+    if (MoveFileExA(part, to, MOVEFILE_REPLACE_EXISTING)) return true;
+    DWORD e = GetLastError(), a = GetFileAttributesA(to);
+    // (access denied is also what a write-protected file says, and a folder with that name)
+    if (held) *held = a != INVALID_FILE_ATTRIBUTES && !(a & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY)) &&
+                      (e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED);
+    remove(part);
+    return false;
+#else
+    bool ok = !rename(part, to);
+    remove(part);  // (two names of one file: rename leaves both)
+    return ok;
+#endif
+}
+
+#ifdef _WIN32
+typedef struct { const char *dir; char *path; size_t size; bool found; } Held;
+static bool file_held(const char *p) {
+    HANDLE f = CreateFileA(p, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION;
+    CloseHandle(f);
+    return false;
+}
+static bool held_each(void *ctx, const char *name, bool is_dir, uint64_t size) {
+    (void)size;
+    Held *h = ctx;
+    char p[2048];
+    if ((size_t)snprintf(p, sizeof p, "%s/%s", h->dir, name) >= sizeof p) return true;
+    DWORD a = GetFileAttributesA(p);
+    if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_REPARSE_POINT)) return true;  // (a link: nothing is deleted through it)
+    if (is_dir) h->found = gf_held(p, h->path, h->size);
+    else if (file_held(p)) snprintf(h->path, h->size, "%s", p), h->found = true;
+    return !h->found;
+}
+bool gf_held(const char *dir, char *path, size_t size) {
+    Held h = {dir, path, size, false};
+    DWORD a = gf_mounted(dir) ? INVALID_FILE_ATTRIBUTES : GetFileAttributesA(dir);
+    if (a == INVALID_FILE_ATTRIBUTES) return false;
+    if (a & FILE_ATTRIBUTE_DIRECTORY) gf_list(dir, held_each, &h);
+    else if (file_held(dir)) snprintf(path, size, "%s", dir), h.found = true;
+    return h.found;
+}
+#else
+bool gf_held(const char *dir, char *path, size_t size) { (void)dir, (void)path, (void)size; return false; }
+#endif

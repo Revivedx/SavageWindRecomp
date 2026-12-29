@@ -123,6 +123,8 @@ int plat_protect(uint64_t addr, uint64_t size, int prot) {
     return mprotect((void *)(uintptr_t)addr, size, p);
 }
 
+uint64_t plat_memory_free(void) { return 0; }
+
 uint64_t plat_now_ns(void) {
     if (!tb.denom) mach_timebase_info(&tb);
     return mach_absolute_time() * tb.numer / tb.denom;
@@ -159,6 +161,8 @@ void plat_thread_elevate(void) {}
 void plat_thread_background(void) {}
 
 const char *plat_log_path(void) { return g_log_path; }  // ("": dev mode, the log goes to stderr)
+
+bool plat_same_program_running(void) { return false; }  // (asked for what only NVIDIA's Windows driver was seen to do)
 
 bool plat_exe_path(char *buf, size_t size) {
     uint32_t len = (uint32_t)size;

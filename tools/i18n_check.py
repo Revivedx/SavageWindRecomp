@@ -159,6 +159,14 @@ def c_quote(s):
     return '"' + s.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\t', '\\t') + '"'
 
 
+# The languages without a fallback font: a character outside the in-game menu's font (menu.mm's latin_ext) shows as "?"
+LATIN = ('de', 'es', 'fr', 'it', 'nl', 'pt', 'tr')
+
+
+def no_glyph(key, s):  # (but for a character the English text has too: an example in Chinese)
+    return sorted({c for c in s if c not in key and not (ord(c) <= 0x17F or 0x2013 <= ord(c) <= 0x2026)})
+
+
 def main():
     want = keys()
     args = sys.argv[1:]
@@ -184,7 +192,10 @@ def main():
             print(f'  unused:  {k[:90]!r}')
         for k in english[:20]:
             print(f'  english: {k[:90]!r}  ({want[k]})')
-        bad |= bool(missing)
+        odd = [(k, no_glyph(k, v)) for k, v in have.items() if no_glyph(k, v)] if lang in LATIN else []
+        for k, c in odd[:20]:
+            print(f'  no glyph: {" ".join(f"U+{ord(x):04X}" for x in c)} in {k[:90]!r}')
+        bad |= bool(missing or odd)
     sys.exit(1 if bad else 0)
 
 

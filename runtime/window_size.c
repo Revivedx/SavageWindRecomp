@@ -339,6 +339,17 @@ static void refresh_display(SDL_DisplayID d) {
         desk.w, desk.h, density, hz, nm, buf);
 }
 
+void winsize_refresh_start(void) {
+    read_displays();
+    SDL_DisplayID d = target_display();
+    const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(d ? d : SDL_GetPrimaryDisplay());
+    if (!dm) return;
+    float density = dm->pixel_density > 0 ? dm->pixel_density : 1;
+    pthread_mutex_lock(&g_m);  // (g_display stays: the modes are still to be read)
+    g_desk = (WinSize){(int)lroundf(dm->w * density), (int)lroundf(dm->h * density)}, g_density = density;
+    pthread_mutex_unlock(&g_m);
+}
+
 void winsize_refresh(void *win) {
     read_displays();
     // (no window yet: the display it will be made on)

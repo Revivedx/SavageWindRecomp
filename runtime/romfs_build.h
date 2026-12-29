@@ -36,6 +36,16 @@ bool romfs_copy_tree(const char *src, const char *dst, void (*progress)(uint64_t
 typedef bool (*RomfsSkip)(void *ctx, const char *rel);
 bool romfs_copy_tree_but(const char *src, const char *dst, RomfsSkip skip, void *ctx, void (*progress)(uint64_t done, uint64_t total));
 
+// Every file under dir but those that skip says, in no order; links (or NULL): set when dir, or anything in it, is a link.
+// false: a folder can't be read
+bool romfs_list(const char *dir, RomfsSkip skip, void *skip_ctx, void (*each)(void *ctx, const char *rel, uint64_t size), void *ctx, bool *links);
+// The three that copy: a file there is is replaced by a new one, whole or not at all, and never written into (gamefs.h, gf_put).
+// After one that failed, the file it stopped at because a program has it open; "" when it was something else.
+const char *romfs_copy_held(void);
+// One file, as romfs_copy_tree copies them
+bool romfs_copy_file(const char *src, const char *dst, uint64_t size, uint64_t *done, uint64_t total,
+                     void (*progress)(uint64_t done, uint64_t total));
+
 #ifdef __cplusplus
 }
 #endif

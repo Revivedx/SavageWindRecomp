@@ -72,6 +72,7 @@ uint64_t act_game_buttons(uint64_t raw, int (*held)(int), uint32_t host) { (void
 uint64_t act_scope_buttons(uint64_t raw, int (*held)(int), uint32_t host) { (void)held; (void)host; return raw; }
 bool act_window_confirm(bool talk, int (*held)(int), uint32_t host) { (void)talk; (void)held; (void)host; return false; }
 void act_publish(uint64_t keys, uint64_t pads) { (void)keys; (void)pads; }
+void prompt_text_poll(void) {}
 uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) {
     (void)live; (void)crouch_mode; (void)scope_mode; return buttons;
 }
@@ -107,6 +108,13 @@ void motion_mouse_yaw(float s) { (void)s; unexpected_helper(); }
 void motion_dualstick(float lx, float ly, float rx, float ry, double dt, bool reset) { (void)lx; (void)ly; (void)rx; (void)ry; (void)dt; (void)reset; unexpected_helper(); }
 void motion_poll(void) {}
 bool framepace_title_ui(void) { return false; }
+bool framepace_loading_ui(void) { return false; }
+bool framepace_game_over_ui(void) { return false; }
+bool framepace_game_over_quit_ui(void) { return false; }
+bool game_over_step(GameOver *g, uint64_t now, bool on, bool menu, bool modal, bool loading, bool player) {
+    (void)g, (void)now, (void)on, (void)menu, (void)modal, (void)loading, (void)player;
+    return false;
+}
 static bool game_menu, quick_menu, game_map;
 bool framepace_menu_ui(void) { return game_menu; }
 bool framepace_quick_ui(void) { return quick_menu; }

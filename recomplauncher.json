@@ -16,8 +16,7 @@
   "prepare": {
     "program": ["savagewind.exe", "Savage_Wind-x86_64.AppImage", "Savage Wind.app", "Savage Wind.app/Contents/MacOS/savagewind"],
     "args": ["--prepare", "--game", "{game}"],
-    "label": "Copying your game files and building the game code",
-    "timeout": 7200
+    "label": "Copying your game files and building the game code"
   },
   "config": [
     {

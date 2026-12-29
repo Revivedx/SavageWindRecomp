@@ -1085,6 +1085,10 @@ dan. El pase de luces suma cada luz directamente en la imagen iluminada, así qu
 el filtro tendría que ser el temporal del juego (TAA/FSR), girando el patrón cada frame, y solo vale con él
 encendido. Pendiente de decidir con el filtro de ruido del paso 4.
 
+Con el disco distinto de 0 el patrón gira ahora en cada frame (#1951). Visto en la hoguera de Kakariko (22:00, RTX 3060,
+1440p, FSR 3, un rayo, discos de 0,12 y 0,3 m): el punteado fijo pasa a ser un grano fino, que con 0,3 m aún se nota.
+Con el disco a 0 (lo que hay) el texto de los shaders no cambia.
+
 Otras comprobaciones de esta ronda:
 
 - **RT apagado, misma imagen:** el texto traducido del shader de luces (`8223c936230681b4`) es idéntico byte a byte
@@ -1392,7 +1396,16 @@ interruptor: los filtros ya dejan limpio el fotograma de serie.
 Nota de pruebas: `rt_resolution` se guarda como 0 o 1 en el archivo de ajustes; escribir `full` a mano se lee como 0
 (media). El menú escribe el número, así que a los jugadores no les afecta.
 
-### La antorcha en la mano: la llama sigue el color, su luz no (0.7.3)
+### La antorcha en la mano: su luz también sigue el color (0.8.0, #1950)
+
+En 0.7.3 la llama seguía el color y su luz no. Lo que sigue se midió entonces, con una corrección: **el tamaño de fuente
+no sirve para reconocerla**. No es fijo en 0,100: el juego lo baja con la distancia de la cámara (0,100 a 3,8 m,
+0,087 a 5,8 m, 0,057 a 6,9 m y 0,029 a 8,4 m; el de la hoguera también baja). Con esa condición la luz
+pasaba del color elegido al naranja al girar la cámara. Quedan la proporción del color, el alcance y el sitio respecto a
+Link, y con la altura mínima de 1,8 m también se reconoce la luz pequeña (la flecha montada está a 1,5 m).
+
+Las luces de este sombreador no van a la lista de los reflejos trazados: tiene 64 sitios y Kakariko de noche ya manda 63
+de las otras; con las dos juntas son de 93 a 110 y de 13 a 18 lámparas se quedaban fuera.
 
 **Medido** (cada fotograma registrado, Kakariko de noche). La antorcha encendida en la mano son dos luces del
 sombreador sin término de sombra, con el color parpadeante 1 : 0,30-0,36 : 0,06-0,15 y tamaño de fuente 0,100: una
@@ -1404,7 +1417,7 @@ durante unos 90 fotogramas. El cetro de fuego a la espalda es un rojo fijo, 1 : 
 
 Ni el color, ni el tamaño, ni el alcance solos separan la antorcha de la flecha. Las dos claves juntas sí, en todo
 lo registrado: alcance de 10 m o más **y** a menos de 1,2 m de Link en horizontal **y** entre 1,8 y 3,2 m sobre sus
-pies. No se ha construido: la posición de Link sale de las celdas de control y el bloque de colores solo se
+pies. En 0.7.3 no se construyó: la posición de Link sale de las celdas de control y el bloque de colores solo se
 reconstruye cuando cambia un ajuste; haría falta leerla en el lado del dibujado y escribirla cada fotograma (un día
 de trabajo, con sus casos: Link cargando, escenas). Para 0.7.3 la ayuda de la fila lo dice: la antorcha que se
 lleva en la mano cambia su llama, no su luz. Sin ver: un incendio grande de hierba, madera ardiendo, la antorcha de

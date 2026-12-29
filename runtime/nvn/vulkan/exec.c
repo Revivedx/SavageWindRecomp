@@ -58,6 +58,7 @@
 #include "../../services/fs_layout.h"
 #include "../../perfcount.h"
 #include "../hud_scale.h"
+#include "../shader_archive.h"
 
 static uint64_t stat_build_waits;  // draws that waited for their pipeline (draw_must_happen)
 static uint64_t stat_links_now;    // pipelines linked on the render thread within the frame's budget (link_now)
@@ -1992,10 +1993,12 @@ static TexBackend *map_background;
 static NvnTexture *map_background_target;
 static uint64_t map_background_frame = UINT64_MAX, map_background_main_frame = UINT64_MAX;
 static uint64_t map_chrome_frame = UINT64_MAX;
-// Gameplay > Mirrored world: the main target the map's terrain was put on, the frame it was, the frame it was flipped
-static NvnTexture *map_mirror_target;
-static uint64_t map_mirror_frame = UINT64_MAX, map_mirrored_frame = UINT64_MAX;
-static void map_background_before_cursor(bool terrain);
+// Gameplay > Mirrored world: the frame the map's terrain was last drawn flipped, and its picture's centre then (its pane's
+// x in layout units, and in the 16:9 screen's clip space: hud_patch). Away from the screen's middle while the map slides in
+// or out between the slate's pages.
+static uint64_t map_mirrored_frame = UINT64_MAX;
+static float map_centre, map_centre_clip;
+static void map_background_before_cursor(void);
 // ... and the HUD minimap's terrain capture, drawn into since it was last flipped (minimap_mirror_capture), its storage,
 // whether what it holds is flipped, whether this draw puts it on the HUD, and the frame one did and the picture's
 // centre then (its pane's x in layout units, and in the 16:9 screen's clip space: hud_patch)
@@ -3749,6 +3752,7 @@ typedef struct Prog {
     bool hdr_tried;             // (the variant was attempted: no retry every frame when it is not ours)
     uint64_t code[2], cmax[2];  // translation inputs (copied: translated on the translator thread)
     int8_t ui;                  // vertex shader of the game's layouts (freecam_hud_drop): 0 unknown, 1 yes, -1 no
+    int8_t cover;               // fragment shader of the ground cover (ground_cover): 0 unknown, 1 yes, -1 no
     ShaderKey vkey, fkey;
     VkShaderModule vs, fs;
     VkBindingInfo binds[MAX_BIND];
@@ -5080,11 +5084,13 @@ static VkPrimitiveTopology topo_class_base(uint8_t c) {
 
 // The driver's verdict on the pipeline cache for a pipeline just made (creation feedback): to the cache saver
 // (device.c), and counted for the pre-warm's log.
-static _Atomic int pso_cache_hits, pso_cache_misses;
+static _Atomic int pso_cache_hits, pso_cache_misses, pso_cache_untold;  // (untold: made with no feedback asked for)
+static _Atomic uint64_t pso_miss_ns;  // the driver's time for the misses, all threads together
 static void cache_feedback(const VkPipelineCreationFeedback *fb) {
     bool hit = (fb->flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) &&
                (fb->flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT);
     atomic_fetch_add(hit ? &pso_cache_hits : &pso_cache_misses, 1);
+    if (!hit && fb->flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) atomic_fetch_add(&pso_miss_ns, fb->duration);
     extern void vk_pipeline_cache_note(bool hit);
     vk_pipeline_cache_note(hit);
 }
@@ -5234,6 +5240,7 @@ static VkResult create_pipeline_in(const PipeState *k, VkShaderModule vsm, VkSha
         if (g_vk.amd_proprietary) {  // (no feedback asked for: the cache saver takes every pipeline as new)
             extern void vk_pipeline_cache_note(bool hit);
             vk_pipeline_cache_note(false);
+            atomic_fetch_add(&pso_cache_untold, 1);
         } else {
             cache_feedback(&fb);
         }
@@ -5261,6 +5268,12 @@ static const VkDynamicState DYN_FS[] = {VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_D
                                         VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE};
 static const VkDynamicState DYN_OUT[] = {VK_DYNAMIC_STATE_BLEND_CONSTANTS};
 
+// Looked up in the precompiled shaders' cache (gpl_stage_lib): how many were there and were not (#1803: a start whose
+// pre-warm compiled ~5800 of them for 40 s, its precompiled shaders loaded, says nothing of which were missing), and how
+// many of those found the driver says it took from somewhere else, a cache of its own: a file it loads but can't use
+// looks fine for as long as that one has them all.
+static _Atomic int pre_libs_found, pre_libs_missed, pre_libs_elsewhere;
+
 static VkResult gpl_create(VkGraphicsPipelineCreateInfo *pi, VkGraphicsPipelineLibraryFlagsEXT what, VkPipelineCache cache,
                            VkPipeline *out) {
     VkGraphicsPipelineLibraryCreateInfoEXT li = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT,
@@ -5282,8 +5295,11 @@ static VkResult gpl_create(VkGraphicsPipelineCreateInfo *pi, VkGraphicsPipelineL
         cache_feedback(&fb);
     } else if (cache && cache == g_vk.pcache_pre) {
         extern void vk_precompiled_cache_note(bool hit);
-        vk_precompiled_cache_note((fb.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) &&
-                                  (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT));
+        bool told = fb.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT;
+        bool hit = told && (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT);
+        vk_precompiled_cache_note(hit);
+        if (told && !hit && (pi->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT))
+            atomic_fetch_add(&pre_libs_elsewhere, 1);
     }
     return r;
 }
@@ -5343,10 +5359,7 @@ static VkPipeline gpl_shader_lib(VkShaderModule m, int stage, VkPipelineLayout l
 
 static int samples_log2(uint32_t n) { int l = 0; while ((1u << l) < n && l < 6) l++; return l; }
 
-// A stage's library for this state: made once (the first thread to make it keeps it). pre_libs_*: how many the
-// precompiled shaders' cache had and did not have (#1803: a start whose pre-warm compiled ~5800 of them for 40 s, its
-// precompiled shaders loaded, says nothing of which were missing)
-static _Atomic int pre_libs_found, pre_libs_missed;
+// A stage's library for this state: made once (the first thread to make it keeps it)
 static VkPipeline gpl_stage_lib(StageBuild *b, int stage, const PipeState *s) {
     int variant = stage == STAGE_VERTEX ? (s->depth_clamp ? 1 : 0) | (s->poly_fill ? 2 : 0)
                                         : (samples_log2(s->samples) << 1) | (s->a2c ? 1 : 0);
@@ -6660,6 +6673,11 @@ static float bubble_anchor_x, bubble_anchor_y, marker_pane_x, marker_pane_y;
 static bool marker_on_screen;  // (the pane is one of the markers layout's placed on the screen: ui_layout.c, the extra wheels)
 static bool bubble_anchor_set;
 
+// The two programs that show the Hero's Path on the map (AppMap): its lines, drawn into a 1280x720 picture first.
+static bool hero_path_draw(void) {
+    return g_cur_fs_hash == UINT64_C(0xca6df6204dfb7a13) || g_cur_fs_hash == UINT64_C(0xd393b86d514e9c9b);
+}
+
 static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_NO_HUD_FIX") != NULL;
@@ -6911,8 +6929,9 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
     // The dimmed picture AppMap draws over the map to show something new (the Sheikah Sensor): 1280x720 panes, a blurred
     // capture of the whole window among them, over the whole window; and the shadow around it, a 1280x608 window's four
     // corners, to the frame's inner edges as the map's own. In the 16:9 middle a lighter strip was left at the top and the
-    // bottom.
-    else if (tall_map && hud_kind() == UI_LAYOUT_MENU && size >= 34 * 16 && fabsf(m11 / shape - 2.74748f) < 0.001f &&
+    // bottom. (Not the panes that show the Hero's Path, 1280x720 as well: its lines are laid out as the map's icons, and
+    // over the whole window they came out 1/shape as tall, off the roads Link had taken, #1957.)
+    else if (tall_map && hud_kind() == UI_LAYOUT_MENU && !hero_path_draw() && size >= 34 * 16 && fabsf(m11 / shape - 2.74748f) < 0.001f &&
              g[16] == 1 && g[21] == 1 && !g[19] && !g[23]) {  // (m11: not one widened above)
         if (g[132] == 1280 && g[133] == 720 && g[134] == -640 && g[135] == 360) m11 /= shape;
         else if (g_cur_fs_hash == UINT64_C(0xd4fa32dabc35066c) && g[108] == 1280 && g[109] == 608 &&
@@ -7079,24 +7098,35 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
 // minimap goes to its mirrored place here, before hud_patch_at lays the HUD out for the window's shape, HUD size and HUD
 // at edges as it does any other. False: not such a draw.
 //   - a marker (HUD_MIRROR, ui_layout.c ui_mirror_marker), moved whole, its text and pictures unflipped. The world map's
-//     (HUD_MAP) only over its terrain flipped this frame (map_background_before_cursor); the minimap's (HUD_MINIMAP) about
+//     (HUD_MAP) about its terrain's middle, only over a terrain flipped this frame; the minimap's (HUD_MINIMAP) about
 //     its centre, over its capture flipped (minimap_mirror_capture): that centre is the capture's own quad's pane's x.
 //     Never the terrain's own quad. Link's arrow (HUD_FLIP) is flipped too, to point the way he faces on the flipped map; the
 //     north mark (HUD_TURN) turns the other way, its letter unflipped;
 //   - what people say over their heads (Message3D_00) and the stamina wheel over Link: the point the game projects them to
 //     is in their view, not in a pane's place. It is mirrored, each pane keeping its own offset off it (the extra wheels
 //     beside the sword icon are that offset alone, and stay). A bubble's text follows its box's point;
-//   - the stamps on the map and the minimap: a 2D transform straight to clip space (hud_patch_at), its x row negated.
+//   - the stamps on the map and the minimap: a 2D transform straight to clip space (hud_patch_at), its x row negated;
+//   - the Hero's Path: its lines are one picture as large as the screen, flipped as the terrain under it.
 static bool hud_mirror_patch(const float *g, uint64_t size, float *m) {
     TexBackend *tb = st.rt.ncolor && st.rt.color[0] ? (TexBackend *)st.rt.color[0]->backend : NULL;
     if (size < 64 || !tb || tb->rs_group != RS_OUT) return false;
     uint64_t frame = renderer_present_count();
     bool view = size >= 28 * 4 && g[0] > 0 && g[5] > 0 && g[14] == -1 && !g[15] && isfinite(g[19]) && g[27] < 0;
-    bool text = g[0] > 0 && g[5] != 0 && g[14] == -1 && g[15] > 0 && !g[1] && !g[2] && !g[12] && !g[13];
+    // (a text in a pane turned one way inside another turned back, as the letter of Link's button at the map's edge, comes
+    // with a trace of the turns)
+    bool text = g[0] > 0 && g[5] != 0 && g[14] == -1 && g[15] > 0 && fabsf(g[1]) < 1e-4f * g[0] && !g[2] && !g[12] && !g[13];
     if (minimap_terrain_draw && view)
         minimap_centre = g[19], minimap_centre_clip = HUD_M00 * g[19] / -g[27], minimap_centre_frame = frame;
-    bool full_map = framepace_map_ui(), minimap = !full_map && (hud_scope.kind & HUD_MINIMAP);
-    bool map_flipped = full_map && map_mirrored_frame == frame && !map_terrain_draw;
+    // The world map's terrain: flipped about its own middle, as it is drawn. By its draw alone, not by the screens' state:
+    // a tower's scene shows the map with no menu up, and the map slides in before the menu says it is there (#1936).
+    if (map_terrain_draw && view) {
+        map_centre = g[19], map_centre_clip = HUD_M00 * g[19] / -g[27], map_mirrored_frame = frame;
+        memcpy(m, g, size > 0x10000 ? 0x10000 : size);
+        for (int k = 16; k < 19; k++) m[k] = -g[k];
+        return true;
+    }
+    bool full_map = map_mirrored_frame == frame || framepace_map_ui(), minimap = !full_map && (hud_scope.kind & HUD_MINIMAP);
+    bool map_flipped = map_mirrored_frame == frame && !map_terrain_draw;
     // (the north mark is drawn before the capture: the frame before's centre)
     bool minimap_flipped = minimap && !minimap_terrain_draw &&
                            (minimap_centre_frame == frame || ((hud_scope.kind & HUD_TURN) && minimap_centre_frame + 1 == frame));
@@ -7107,10 +7137,16 @@ static bool hud_mirror_patch(const float *g, uint64_t size, float *m) {
     if ((map_flipped || minimap_flipped) && g[4] && fabsf(g[4]) < 1 && !g[5] && !g[6] && !g[8] && g[9] > 0 && g[9] < 1 && !g[10] &&
         !g[12] && !g[13] && !g[14] && g[15] == -1 && g[4] > 0) {
         memcpy(m, g, n);
-        m[4] = -g[4], m[7] = 2 * (minimap ? minimap_centre_clip : 0) - g[7];
+        m[4] = -g[4], m[7] = 2 * (minimap ? minimap_centre_clip : map_centre_clip) - g[7];
         return true;
     }
     if (!view && !text) return false;
+    if (view && map_flipped && hero_path_draw()) {
+        memcpy(m, g, n);
+        for (int k = 16; k < 19; k++) m[k] = -g[k];
+        m[16 + 3] = 2 * map_centre - g[16 + 3];
+        return true;
+    }
     bool bubble = (hud_scope.kind & HUD_BUBBLES) != 0;
     if (bubble || ((hud_scope.kind & HUD_MARKERS) && marker_on_screen)) {
         if (text && (!bubble || bubble_frame != frame)) return false;
@@ -7121,7 +7157,7 @@ static bool hud_mirror_patch(const float *g, uint64_t size, float *m) {
         return true;
     }
     if (!(hud_scope.kind & HUD_MIRROR) || ((hud_scope.kind & HUD_MAP) && !map_flipped) || (minimap && !minimap_flipped)) return false;
-    float centre = minimap ? minimap_centre : 0, dx = hud_mirror_dx(hud_mirror_anchor - centre);
+    float centre = minimap ? minimap_centre : (hud_scope.kind & HUD_MAP) ? map_centre : 0, dx = hud_mirror_dx(hud_mirror_anchor - centre);
     memcpy(m, g, n);
     if (text) hud_mirror_matrix(m, dx);
     else if (hud_scope.kind & HUD_TURN) hud_mirror_turn(m + 16, centre);
@@ -7251,8 +7287,7 @@ void vk_exec_reset(void) {
     map_background_target = NULL;
     map_background_frame = map_background_main_frame = UINT64_MAX;
     map_chrome_frame = UINT64_MAX;
-    map_mirror_target = NULL;
-    map_mirror_frame = map_mirrored_frame = UINT64_MAX;
+    map_mirrored_frame = UINT64_MAX;
     minimap_capture = NULL;
     memset(map_blur_written, 0, sizeof map_blur_written);
     minimap_capture_addr = 0, minimap_centre_frame = UINT64_MAX;
@@ -7784,7 +7819,7 @@ static PsoRec *pso_recs;     // the list as read at start: what the pre-warm bui
 static int pso_nrecs;
 static _Atomic int pso_next, pso_finished, pso_workers, pso_built, pso_found, pso_skipped;
 static _Atomic bool pso_running;
-static uint64_t pso_t0;
+static uint64_t pso_t0, pso_mem0, pso_reads0, pso_reads0_ns;  // (as it starts: free memory, and cache_pack_reads)
 
 static void pso_header(PsoHeader *h) {
     memset(h, 0, sizeof *h);
@@ -8060,12 +8095,88 @@ static void pso_warm_one(const PsoRec *r) {
     atomic_fetch_add(&pso_built, 1);
 }
 
+typedef struct { uint64_t id; int stage; } PsoShader;
+static int pso_shader_cmp(const void *a, const void *b) {
+    const PsoShader *x = a, *y = b;
+    return x->id != y->id ? (x->id > y->id) - (x->id < y->id) : x->stage - y->stage;
+}
+
+// (one worker before the first pipeline, the others wait) On a hard drive, the shaders of the list read into memory in
+// file order. The pre-warm asks for its ~10000 entries of the two packs one at a time and all over them: with the files
+// out of the system's cache, as at the first start after the PC starts, that is a seek each (#1580). Reading the packs
+// whole first was no help on a PC short of memory: they were gone again before they were used (#1961). At most half of
+// the free memory; with less than that takes, or not known, the pack is read whole all the same.
+static void pso_read_shaders(void) {
+    if (!vk_shader_cache_slow()) return;
+    const char *e = getenv("SAVAGEWIND_CACHE_READ_AHEAD");
+    uint64_t t0 = plat_now_ns(), room = plat_memory_free(), need = 0, got[2] = {0};
+    size_t n = 0, k = 0;
+    PsoShader *s = e && atoi(e) == 2 ? NULL : malloc(((size_t)pso_nrecs * 2 + 1) * sizeof *s);
+    uint64_t *ids = s ? malloc(((size_t)pso_nrecs * 2 + 1) * sizeof *ids) : NULL;
+    if (!ids) { free(s); vk_shader_cache_read_ahead(true, true); return; }
+    for (int i = 0; i < pso_nrecs; i++) {
+        const PsoRec *r = &pso_recs[i];
+        s[n++] = (PsoShader){r->id[0], r->kind == 1 ? STAGE_VERTEX : STAGE_COMPUTE};
+        if (r->kind == 1) s[n++] = (PsoShader){r->id[1], STAGE_FRAGMENT};
+    }
+    qsort(s, n, sizeof *s, pso_shader_cmp);
+    for (size_t i = 0; i < n; i++)
+        if (!k || pso_shader_cmp(&s[k - 1], &s[i])) s[k++] = s[i];
+    for (size_t i = 0; i < k; i++) ids[i] = s[i].id;
+    got[0] = cache_pack_hold(vk_translation_pack(), ids, k, room / 2, &need);
+    if (need && !got[0]) vk_shader_cache_read_ahead(true, false);
+    uint64_t t1 = plat_now_ns();
+    // (what SPIR-V they need is known from their sources only, as stage_build and cs_make give them)
+    n = 0;
+    for (size_t i = 0; i < k; i++) {
+        ShaderInfo *si = vk_translate_load_id(s[i].id, s[i].stage);
+        if (!si || !si->msl) continue;
+        char *fixed = s[i].stage == STAGE_COMPUTE ? NULL : fixed_source(si, s[i].stage);
+        ids[n++] = vk_spirv_key(fixed ? fixed : si->msl, s[i].stage);
+        free(fixed);
+    }
+    uint64_t t2 = plat_now_ns();
+    got[1] = cache_pack_hold(vk_spirv_pack(), ids, n, plat_memory_free() / 2, &need);
+    if (need && !got[1]) vk_shader_cache_read_ahead(false, true);
+    LOG("[pso] the list's %zu shaders read in file order: %.1f MB of translations in %.0f ms, %.1f MB of SPIR-V in %.0f ms "
+        "(%.0f ms to tell which); %llu MB of memory free before\n", k, got[0] / 1048576.0, (t1 - t0) / 1e6, got[1] / 1048576.0,
+        (plat_now_ns() - t2) / 1e6, (t2 - t1) / 1e6, (unsigned long long)(room >> 20));
+    free(ids);
+    free(s);
+}
+
+static void pso_shaders_used(void) {  // (those read for pipelines this device can't build, or a draw built first)
+    cache_pack_let_go(vk_translation_pack());
+    cache_pack_let_go(vk_spirv_pack());
+}
+
 static void pso_worker_done(void) {
     if (atomic_fetch_sub(&pso_workers, 1) == 1) {
+        pso_shaders_used();
         LOG("[pso] pre-warm done in %.0f ms: %d pipelines built, %d built first by draws, %d skipped (shaders missing or "
             "state unsupported); pipeline cache %d hits, %d misses; shader libraries %d from the precompiled shaders, %d not "
             "in them\n", (SDL_GetTicksNS() - pso_t0) / 1e6, atomic_load(&pso_built), atomic_load(&pso_found), atomic_load(&pso_skipped),
             atomic_load(&pso_cache_hits), atomic_load(&pso_cache_misses), atomic_load(&pre_libs_found), atomic_load(&pre_libs_missed));
+        // The same in plain words, with what the two files were at this start: a player's log says whether the caches
+        // work there (#1961: minutes at every start). The driver's time for a shader that neither file had tells the rest:
+        // a few ms, it had it in a cache of its own; tens of ms, it compiled it. Other pipelines are links of these.
+        int miss = atomic_load(&pso_cache_misses), untold = atomic_load(&pso_cache_untold);
+        double miss_ms = atomic_load(&pso_miss_ns) / 1e6;
+        char rest[80] = "";
+        if (untold) snprintf(rest, sizeof rest, ", %d the driver tells nothing about", untold);
+        int elsewhere = atomic_load(&pre_libs_elsewhere);
+        LOG("[pso] shaders for it: %d from vk_precompiled.bin (%s), %d not from it but from the driver's own cache, %d from "
+            "vk_pipelines.bin (%s), both files with what this start made before; %d in none (the driver took %.1f ms for "
+            "each)%s\n", atomic_load(&pre_libs_found) - elsewhere, vk_cache_file_state(true), elsewhere,
+            atomic_load(&pso_cache_hits), vk_cache_file_state(false), miss, miss ? miss_ms / miss : 0.0, rest);
+        vk_precompiled_answered(atomic_load(&pre_libs_found) - elsewhere, atomic_load(&pre_libs_found) + atomic_load(&pre_libs_missed));
+        // Whether it was the disk: ~10 ms an entry is a hard drive's seek, and little free memory why they weren't in it
+        uint64_t reads, ns;
+        cache_pack_reads(&reads, &ns);
+        reads -= pso_reads0, ns -= pso_reads0_ns;
+        LOG("[pso] meanwhile %llu entries of the shader caches were read one at a time, %.2f ms each; %llu MB of memory "
+            "free as it started, %llu MB now\n", (unsigned long long)reads, reads ? ns / 1e6 / reads : 0.0,
+            (unsigned long long)(pso_mem0 >> 20), (unsigned long long)(plat_memory_free() >> 20));
         atomic_store(&pso_running, false);
     }
 }
@@ -8076,7 +8187,7 @@ static void *pso_worker(void *arg) {
     extern void vk_pipeline_cache_wait(void);
     vk_pipeline_cache_wait();  // (MoltenVK: the pipeline cache loading on a thread of its own, device.c)
     static pthread_once_t ahead = PTHREAD_ONCE_INIT;
-    pthread_once(&ahead, vk_shader_cache_read_ahead);  // (one worker reads, the others wait: shaders.c)
+    pthread_once(&ahead, pso_read_shaders);
     // (debugging) SAVAGEWIND_PSO_SLOW_MS=<n>: each pipeline takes n ms longer, to see the wait and its bar (device.c
     // then saves the first bar frame as build/pso_wait.png)
     int slow = getenv("SAVAGEWIND_PSO_SLOW_MS") ? atoi(getenv("SAVAGEWIND_PSO_SLOW_MS")) : 0;
@@ -8256,6 +8367,8 @@ static void pso_start(void) {  // the list read, and its pre-warm started
     if (n < 2) n = 2;
     if (n > 16) n = 16;
     pso_t0 = SDL_GetTicksNS();
+    pso_mem0 = plat_memory_free();
+    cache_pack_reads(&pso_reads0, &pso_reads0_ns);
     atomic_store(&pso_next, 0);
     atomic_store(&pso_finished, 0);
     atomic_store(&pso_built, 0);
@@ -9092,6 +9205,25 @@ static bool env_cube_held(void) {
                           renderer_present_count(), framepace_frame_ratio());
 }
 
+// Quick menu blur off: with the menu of weapons, shields, bows or runes open, the game shrinks the finished picture to
+// 640x360 (fs b7025e455de54d02), blurs it there (9a59a0637ab21c88, a few passes) and blends it back over the window with
+// the menus' plain picture draw (10e88719ecc264ca), before the menu itself. That one draw, the first after the blur, is
+// skipped; the darker edges and the menu stay (discussion 1912).
+// (a function of its own: draw_ keeps its shape, and with it its data in the PGO profile)
+static __attribute__((noinline)) bool menu_blur_held(void) {
+    static bool blurred;  // (the draw before this one wrote the blurred picture)
+    const NvnTexture *c = st.rt.ncolor > 0 ? st.rt.color[0] : NULL;
+    bool small = c && c->width == 640 && c->height == 360, after = blurred;
+    blurred = small && (g_cur_fs_hash == UINT64_C(0xb7025e455de54d02) || g_cur_fs_hash == UINT64_C(0x9a59a0637ab21c88));
+    return after && !small && !g_settings.menu_blur && g_cur_fs_hash == UINT64_C(0x10e88719ecc264ca);
+}
+
+// Is this draw one to leave out: too soon a blend of the surroundings cube, or the quick menus' blur?
+static bool draw_held(void) {
+    bool blur = menu_blur_held();
+    return env_cube_held() || blur;
+}
+
 // The surroundings cube's thin lights, spread out (#1765). The game draws that cube a face at a time at 64x64, 1.4
 // degrees a texel, and a light much thinner than a texel (the glow along a tower's sides 300 m away, a fifth of one)
 // lights a whole texel where it crosses the texel's centre and none where it doesn't: a line of texels 50 times as
@@ -9202,6 +9334,27 @@ static float volcano_steps(void) {
     float wp[4];
     rt_world_projection(wp);  // (its near plane: 0 before the first one)
     return wp[2] > 0 ? fmaxf(3, wp[2] * (8 / 0.75f)) : 8;
+}
+
+// The ground cover (Video > Ground cover: the sheets of painted grass and plants past the blades), by its three fragment
+// shaders (1.9.0, by code hash): two of uking_grass's archive and one of uking_flower's. Nothing else drew with them in
+// 15 places over the map.
+// 8 if this draw is one of it, for rtr_capture, or 0. (Like the function below, not in draw_ itself: another branch there
+// and draw_ loses its data in the PGO profile, which cost 8 to 11 % fps in Kakariko and Hateno)
+static uint32_t ground_cover(Prog *pr) {
+    if (!pr->cover) {
+        uint64_t h = shader_code_hash((const uint8_t *)(uintptr_t)pr->code[1], pr->cmax[1], STAGE_FRAGMENT, NULL);
+        pr->cover = h == 0x626a342e75aac8aeull || h == 0x86bd18e4373b52bcull || h == 0xbe1f59dc81971203ull ? 1 : -1;
+    }
+    return pr->cover > 0 ? 8 : 0;
+}
+
+// Mirrored world: does this draw put the world map's terrain on the screen, by whichever program? The game has another
+// than the one draw_ knows (known: it is that one) while the map fades between pages.
+static __attribute__((noinline)) bool map_terrain_shown(Prog *pr, const NvnTexture *rt0, bool known) {
+    if (known || !rt_mirror() || pr->fi->ntex <= 0 || !rt0 || !rt0->backend || ((TexBackend *)rt0->backend)->rs_group != RS_OUT) return known;
+    const NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
+    return t && t->width == 2250 && t->height == 1080;
 }
 
 static void draw_(CmdRec *r, bool indexed) {
@@ -9324,7 +9477,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (bloom) { stat_skipped++; return; }
     }
     if (!g_settings.depth_of_field && g_cur_fs_hash == UINT64_C(0xf7731492223eb16a)) { stat_skipped++; return; }
-    if (env_cube_held()) { stat_skipped++; return; }
+    if (draw_held()) { stat_skipped++; return; }
     env_cube_thin(pr);
     // Map zoom blur off: as it opens and after each zoom, the world map blurs the screen (1280x720, four passes each
     // way) and blends that back over the map for about half a second, through a mask and a ramp. Its two blend draws
@@ -9350,7 +9503,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (t && t->width == t->height && t->width >= 300) map_fine += t->width >= 3000 ? 4 : 1;
         else if (t && t->width == t->height && t->width >= 64) map_coarse++;
     }
-    bool map_terrain = false;  // (this draw puts the terrain picture on screen: map_background_before_cursor)
+    bool map_terrain = false;  // (this draw puts the terrain picture on screen: hud_mirror_patch)
     if (g_cur_fs_hash == UINT64_C(0xc94630386244616e) && pr->fi->ntex > 0) {
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
         if (t && t->width == 2250 && t->height == 1080) {
@@ -9424,7 +9577,8 @@ static void draw_(CmdRec *r, bool indexed) {
             st.rt_dirty = true;
         }
     }
-    map_background_before_cursor(map_terrain);
+    map_terrain = map_terrain_shown(pr, rt0, map_terrain);
+    map_background_before_cursor();
     map_terrain_draw = map_terrain;
     if (zoom_blur && rt_mirror()) map_blur_mirror(pr, map_frame == renderer_present_count());
     minimap_terrain_draw = minimap_mirror_capture(pr);
@@ -10323,7 +10477,8 @@ have_pipe:
         for (uint32_t m = pp->k.s.used_streams & 0xFFFF; m; m &= m - 1) geo = mvec_mix(geo, st.vbuf[__builtin_ctz(m)].addr);
         rtr_capture(renderer_present_count(), geo, rt_has_cam ? (const float *)(uintptr_t)st.ubuf[0][0].addr : NULL, indexed ? r->x[3] : 0, (uint32_t)r->x[1],
                     (uint32_t)r->x[2], indexed ? 0 : (uint32_t)r->x[1], indexed ? (int32_t)r->x[4] : 0,
-                    (uint32_t)(indexed ? r->x[6] : r->x[4]), (uint32_t)(indexed ? r->x[5] : r->x[3]), !pr->fi->uses_discard || rt_skin_cut, (!st.poly[0] ? 0 : ((st.poly[0] == 1) == (st.poly[1] == 1)) ? 1 : 2) | (rt_glow ? 4 : 0), rt_cap_kind, rpc);
+                    (uint32_t)(indexed ? r->x[6] : r->x[4]), (uint32_t)(indexed ? r->x[5] : r->x[3]), !pr->fi->uses_discard || rt_skin_cut, (!st.poly[0] ? 0 : ((st.poly[0] == 1) == (st.poly[1] == 1)) ? 1 : 2) | (rt_glow ? 4 : 0) |
+                    ground_cover(pr), rt_cap_kind, rpc);
         rec_CmdPushConstants(cb, pr->layout, VK_SHADER_STAGE_VERTEX_BIT, RTR_PUSH_OFF, RTR_PUSH, rpc);
     }
     if (pr->fi->hdr) {  // (live HDR tone-mapping settings: hdr.c vk_hdr_params)
@@ -10884,8 +11039,8 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
 // output, 3, 4: FSR EASU / RCAS of the presented image; 5, 6: FSR EASU / RCAS of the 3D scene (5 also the scene
 // brought down to the window's size, Render scale over 100%), 7: its CAS
 // sharpening (scene_post), 32: its colour grading, 33: the map background before cursor UI, 34: its DLSS output,
-// 35: DLSS's motion vectors (dlss_scene); Mirrored world's flipped copies: 38 the scene's (scene_post), 41 the world
-// map's, 42 the minimap's (map_mirror_image), 39 / 40 the map zoom blur's and frame generation's (map_blur_mirror,
+// 35: DLSS's motion vectors (dlss_scene); Mirrored world's flipped copies: 38 the scene's (scene_post),
+// 42 the minimap's (map_mirror_image), 39 / 40 the map zoom blur's and frame generation's (map_blur_mirror,
 // vk_fg_generate), 43 / 44 the pause menu without and with Link (pause_link_mirror), 45 a face of the surroundings cube
 // (env_cube_thin; 46 / 47 its blur, 48-53 each face's blur so far), 54: debanding, 55: volumetric fog (both scene_post),
 // 56-59 the screen filter: its blocks and its picture, for the window (56, 57) and for the 3D image alone (58, 59), 60: outlines.
@@ -10991,27 +11146,17 @@ static void pause_link_mirror(Prog *pr, CmdRec *r) {
 // Keep the map's decorative refraction separate from its interactive UI.
 // The 830x160 caption capture precedes the cursor's arrows and text. At that
 // point the main target still contains only the map and its world markers.
-// Gameplay > Mirrored world: AppMap's terrain quad (terrain: fs c94630386244616e
-// drawing the 2250x1080 picture) is the first thing on the main target. At the
-// next draw, before any icon, label or the cursor, the target is flipped so the
-// terrain matches the mirrored world; what is drawn over it stays unflipped (its
-// markers moved to their mirrored places instead: hud_patch, HUD_MAP), and the
-// caption capture below already sees the flipped map.
-static void map_background_before_cursor(bool terrain) {
+// Gameplay > Mirrored world: the terrain's own quad is drawn flipped (hud_mirror_patch),
+// so the capture already has the flipped map.
+static void map_background_before_cursor(void) {
     uint64_t frame = renderer_present_count();
     if (!g_site.pause_state || LD32(g_site.pause_state) != 2) {
         map_background_target = NULL; map_background_main_frame = map_background_frame = UINT64_MAX;
-        map_mirror_target = NULL; map_mirror_frame = map_mirrored_frame = UINT64_MAX;
         return;
-    }
-    if (!terrain && map_mirror_frame == frame) {
-        map_mirror_frame = UINT64_MAX;  // (tried once: later draws are over the terrain)
-        if (map_mirror_image(map_mirror_target->backend, 41)) map_mirrored_frame = frame;
     }
     NvnTexture *rt = st.rt.ncolor == 1 ? st.rt.color[0] : NULL;
     if (!rt) return;
     if (rt->width == 1920 && rt->height == 1080 && rt->backend) {
-        if (terrain && rt_mirror()) { map_mirror_target = rt; map_mirror_frame = frame; }
         map_background_target = rt; map_background_main_frame = frame; return;
     }
     if (rt->width != 830 || rt->height != 160 || !map_background_target ||

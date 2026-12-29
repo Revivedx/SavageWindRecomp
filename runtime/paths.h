@@ -73,6 +73,9 @@ bool rt_remove_game_file(const char *game_dir, const char *name);
 bool rt_remove_game_files(const char *game_dir);
 // A symlink or junction, a broken one too (not followed)
 bool rt_is_link(const char *p);
+// A link of the player's own at game_dir or at one of the folders in it (not ours, above): what is behind it is theirs.
+// dlc_only: of the folders in it, only the DLC's. path: the link, to: where it leads
+bool rt_player_link(const char *game_dir, bool dlc_only, char *path, size_t n, char *to, size_t nto);
 
 typedef struct SDL_Window SDL_Window;
 bool rt_user_splash(char *out, size_t n);  // the player's splash.jpg / .png in the data root, if any

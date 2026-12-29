@@ -12,6 +12,7 @@
 // present_pace keeps its grid for the game's clock but leaves the wait to the sleep (backend_frame_paced): the frame
 // would otherwise wait there after it was made, the delay this takes away.
 // On + Boost also asks the driver to keep the GPU's clocks up.
+// A driver whose sleep doesn't hold the interval is told by its frames, and present_pace waits again (reflex_hold.h).
 //
 // Each frame the game draws gets an id (a multiple of 8) at its start, and it goes with the frame: with its command
 // lists and its present through the queue (objects.c QOp.frame), on its submissions (VkLatencySubmissionPresentIdNV,
@@ -23,7 +24,8 @@
 //
 // Off (the default): no call to the extension, and nothing chained to the swapchain, the submissions or the presents.
 // The device has the extension enabled where the driver offers it (unused, it does nothing).
-// SAVAGEWIND_REFLEX=<0|1|2>: over the setting (tests). SAVAGEWIND_REFLEX_STATS=<frames>: the markers and the driver's
+// SAVAGEWIND_REFLEX=<0|1|2>: over the setting (tests). SAVAGEWIND_REFLEX_NO_HOLD=1: the driver is asked for no
+// interval, as if it didn't hold it (tests). SAVAGEWIND_REFLEX_STATS=<frames>: the markers and the driver's
 // reports with Reflex off too (the swapchain is made with latency reports on), and every <frames> drawn frames a
 // "[reflex]" line: frames reported, how many with all six markers, the mean and 99th percentile of simulation start to
 // present end and to the end of the frame's GPU work.
@@ -31,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "reflex_hold.h"
 #include "vk.h"
 #include "../../framepace.h"
 #include "../../settings.h"
@@ -52,6 +55,7 @@ static uint32_t iv_set;
 static VkSemaphore sleep_sem;  // the sleep's timeline semaphore
 static uint64_t sleep_val;     // (sc)
 static uint64_t frame_id;      // (render thread) the last frame's id
+static ReflexHold hold;        // (render thread) whether the sleep keeps the interval
 static bool paced;             // (render thread) the sleep held its start: present_pace leaves the wait to it
 static _Atomic uint64_t submit_id;  // (queue thread) the frame its submissions belong to
 
@@ -201,6 +205,7 @@ uint64_t backend_frame_start(void) {
     uint32_t iv = mode ? (uint32_t)(framepace_period_ns() / 1000) : 0;
     state_log(mode, iv);
     paced = false;
+    if (!mode) hold = (ReflexHold){0};
     if (!mode && !every) return 0;
     vk_swapchain_lock();
     VkSwapchainKHR sc = lat_sc;
@@ -209,8 +214,10 @@ uint64_t backend_frame_start(void) {
         return 0;
     }
     if (mode != mode_set || iv != iv_set) {
+        static int no_hold = -1;
+        if (no_hold < 0) no_hold = getenv("SAVAGEWIND_REFLEX_NO_HOLD") != NULL;
         VkLatencySleepModeInfoNV mi = {.sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV, .lowLatencyMode = mode != REFLEX_OFF,
-                                       .lowLatencyBoost = mode == REFLEX_BOOST, .minimumIntervalUs = iv};
+                                       .lowLatencyBoost = mode == REFLEX_BOOST, .minimumIntervalUs = no_hold ? 0 : iv};
         VkResult r = set_sleep_mode(g_vk.dev, sc, &mi);
         if (r != VK_SUCCESS) { static int n; if (n++ < 5) LOG("[reflex] vkSetLatencySleepModeNV: %d\n", r); }
         mode_set = mode, iv_set = iv;
@@ -237,6 +244,11 @@ uint64_t backend_frame_start(void) {
             break;
         }
     }
+    if (paced && reflex_hold_frame(&hold, mode, iv, plat_now_ns())) {
+        static bool told;
+        if (!told) LOG("[reflex] the driver doesn't keep the frame rate limit (%u us between frames): Savage Wind waits itself\n", iv);
+        told = true;
+    }
     frame_id += 8;
     lat_mark(frame_id, VK_LATENCY_MARKER_SIMULATION_START_NV);
     if (every) stats_frame(every, mode, iv);
@@ -244,7 +256,7 @@ uint64_t backend_frame_start(void) {
 }
 
 void backend_frame_end(uint64_t frame) { lat_mark(frame, VK_LATENCY_MARKER_SIMULATION_END_NV); }
-bool backend_frame_paced(void) { return paced && vk_reflex_mode(); }
+bool backend_frame_paced(void) { return paced && !hold.ours && vk_reflex_mode(); }
 
 // The queue thread starts on frame's command lists; and has submitted its last (device.c vk_frame_end, its present's)
 void backend_frame_submit(uint64_t frame) {

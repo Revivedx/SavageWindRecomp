@@ -38,6 +38,7 @@ struct Dir {
     File **files;
     int ndirs, nfiles;
     uint32_t off;  // entry offset in the directory table
+    bool links, unread;  // (something in it, at any depth: a link; a folder that can't be read)
 };
 
 static int by_name_dir(const void *a, const void *b) { return strcmp((*(Dir *const *)a)->name, (*(Dir *const *)b)->name); }
@@ -50,7 +51,8 @@ static void scan_entry(Dir *dir, char *p, const char *name, bool is_dir, uint64_
     if (is_dir) {
         Dir *c = scan(p, name, dir, depth + 1);
         free(p);
-        if (!c) return;
+        if (!c) { dir->unread = true; return; }
+        dir->links |= c->links, dir->unread |= c->unread;
         if (dir->ndirs == *cd) dir->dirs = realloc(dir->dirs, sizeof *dir->dirs * (*cd = *cd ? *cd * 2 : 8));
         dir->dirs[dir->ndirs++] = c;
         return;
@@ -109,6 +111,7 @@ static Dir *scan(const char *path, const char *name, Dir *parent, int depth) {
         snprintf(p, n, "%s/%s", path, e.cFileName);
         bool is_dir = (e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;  // (a junction too: followed, as by stat)
         uint64_t size = (uint64_t)e.nFileSizeHigh << 32 | e.nFileSizeLow;
+        dir->links |= (e.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
         if (!is_dir && (e.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {  // (a link to a file: the size is its target's)
             struct stat st;
             if (stat(p, &st) != 0 || !S_ISREG(st.st_mode)) { free(p); continue; }
@@ -125,6 +128,7 @@ static Dir *scan(const char *path, const char *name, Dir *parent, int depth) {
         char *p = malloc(n);
         snprintf(p, n, "%s/%s", path, e->d_name);
         struct stat st;
+        dir->links |= !lstat(p, &st) && S_ISLNK(st.st_mode);
         if (stat(p, &st) != 0) { free(p); continue; }
         if (S_ISDIR(st.st_mode) || S_ISREG(st.st_mode)) scan_entry(dir, p, e->d_name, S_ISDIR(st.st_mode), (uint64_t)st.st_size, depth, &cd, &cf);
         else free(p);
@@ -175,6 +179,31 @@ static uint32_t align4(uint32_t x) { return (x + 3) & ~3u; }
 static uint64_t align16(uint64_t x) { return (x + 15) & ~15ull; }
 static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 static void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
+
+static bool link_at(const char *p) {
+#ifdef _WIN32
+    DWORD a = GetFileAttributesA(p);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT);
+#else
+    struct stat st;
+    return !lstat(p, &st) && S_ISLNK(st.st_mode);
+#endif
+}
+
+bool romfs_list(const char *dir, RomfsSkip skip, void *skip_ctx, void (*each)(void *, const char *, uint64_t), void *ctx, bool *links) {
+    Dir *t = scan(dir, "", NULL, 0);
+    if (!t) return false;
+    if (links) *links |= t->links || link_at(dir);
+    bool ok = !t->unread;
+    Lists l = {0};
+    flatten(t, &l);
+    size_t top = strlen(dir) + 1;
+    for (int i = 0; i < l.nf; i++)
+        if (!skip || !skip(skip_ctx, l.files[i]->path + top)) each(ctx, l.files[i]->path + top, l.files[i]->size);
+    free(l.dirs), free(l.files);
+    free_tree(t);
+    return ok;
+}
 
 uint64_t romfs_dir_bytes(const char *dir) {
     Dir *t = scan(dir, "", NULL, 0);
@@ -290,23 +319,37 @@ void romfs_layout_free(RomfsLayout *l) {
 }
 
 // ------------------------------------------------------------------ copying the player's folder
-static bool copy_file(const char *src, const char *dst, uint64_t size, uint64_t *done, uint64_t total,
-                      void (*progress)(uint64_t, uint64_t)) {
-    remove(dst);
+static char g_held[1200];  // (romfs_copy_held)
+const char *romfs_copy_held(void) { return g_held; }
+
+// Another name for the player's own file, or a clone of it: at once, and with no room of its own. Never over a file there is
+static bool link_file(const char *src, const char *dst) {
 #ifdef __APPLE__
-    if (clonefile(src, dst, 0) == 0) goto linked;  // (APFS: a copy-on-write clone, instant)
+    if (clonefile(src, dst, 0) == 0) return true;  // (APFS: a copy-on-write clone)
 #endif
 #ifdef _WIN32
-    if (CreateHardLinkA(dst, src, NULL)) goto linked;  // (same NTFS volume: a hard link)
+    return CreateHardLinkA(dst, src, NULL);  // (same NTFS volume)
 #else
-    if (link(src, dst) == 0) goto linked;  // (same volume: a hard link)
+    return link(src, dst) == 0;  // (same volume)
 #endif
-    {
+}
+
+static bool copy_file(const char *src, const char *dst, uint64_t size, uint64_t *done, uint64_t total,
+                      void (*progress)(uint64_t, uint64_t)) {
+    if (link_file(src, dst)) goto linked;
+    // The file there, if any, is never written over (gf_put): it can be the player's own under another name. When it couldn't
+    // be deleted, because a program had it open, opening it to write emptied the player's file.
+    char part[2048];
+    gf_part(part, sizeof part, dst, 0);
+    remove(part);
+    bool held, is_link = link_file(src, part);
+    if (!is_link) {
         // A read error ends fread as the end of the file does: the copy is whole only with the size the folder listed.
         // A shorter one (an unreadable sector, a drive that went away) would be served to the game as it is, its tail
         // missing, and could crash it only at the first scene that loads it (#368 looks like one): the setup fails.
-        FILE *in = fopen(src, "rb"), *out = in ? fopen(dst, "wb") : NULL;
+        FILE *in = fopen(src, "rb"), *out = in ? fopen(part, "wbx") : NULL;  // (x: only as a new file)
         bool ok = in && out;
+        if (in && !out) fprintf(stderr, "[romfs] can't write in the folder of %s\n", dst);
         uint64_t copied = 0;
         static uint8_t buf[1 << 20];
         while (ok) {
@@ -320,17 +363,30 @@ static bool copy_file(const char *src, const char *dst, uint64_t size, uint64_t 
         if (in) fclose(in);
         if (out && fclose(out) != 0) ok = false;
         if (ok && copied != size) ok = false;
-        if (!ok && out) {
-            fprintf(stderr, "[romfs] copying %s: %llu of %llu bytes\n", src, (unsigned long long)copied,
-                    (unsigned long long)size);
-            remove(dst);
+        if (!ok) {
+            if (out) {
+                fprintf(stderr, "[romfs] copying %s: %llu of %llu bytes\n", src, (unsigned long long)copied, (unsigned long long)size);
+                remove(part);
+            }
+            return false;
         }
-        return ok;
     }
+    if (!gf_put(part, dst, &held)) {
+        if (held) snprintf(g_held, sizeof g_held, "%s", dst);
+        fprintf(stderr, "[romfs] %s can't be replaced%s: left as it was\n", dst, held ? ", a program has it open" : "");
+        return false;
+    }
+    if (!is_link) return true;  // (its bytes are counted)
 linked:
     *done += size;
     if (progress) progress(*done, total);
     return true;
+}
+
+bool romfs_copy_file(const char *src, const char *dst, uint64_t size, uint64_t *done, uint64_t total,
+                     void (*progress)(uint64_t, uint64_t)) {
+    *g_held = 0;
+    return copy_file(src, dst, size, done, total, progress);
 }
 
 static bool copy_dir(Dir *d, const char *dst, uint64_t *done, uint64_t total, void (*progress)(uint64_t, uint64_t)) {
@@ -379,6 +435,7 @@ bool romfs_copy_tree(const char *src, const char *dst, void (*progress)(uint64_t
     return romfs_copy_tree_but(src, dst, NULL, NULL, progress);
 }
 bool romfs_copy_tree_but(const char *src, const char *dst, RomfsSkip skip, void *ctx, void (*progress)(uint64_t, uint64_t)) {
+    *g_held = 0;
     Dir *t = scan(src, "", NULL, 0);
     if (!t) return false;
     if (skip) prune(t, strlen(src) + 1, skip, ctx);

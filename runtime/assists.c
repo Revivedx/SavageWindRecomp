@@ -83,6 +83,19 @@ uint32_t rt_stamina(uint32_t oldv, uint32_t newv) {
     return out;
 }
 
+// What a second of the bow's slow motion in midair costs (tools/patches.py _bow_slow_cost): Stamina drain leaves it at the
+// game's own. rt_stamina scales the whole loss of a frame, all costs in one, so this one is divided here and comes out as
+// it was, also beside other costs.
+uint32_t rt_bow_slow_cost(uint32_t cost) {
+    const int pct = g_settings.stamina_drain;
+    if (pct <= 0 || pct == 100) return cost;
+    float f;
+    memcpy(&f, &cost, 4);
+    f = f * 100.0f / (float)pct;
+    memcpy(&cost, &f, 4);
+    return cost;
+}
+
 // Perfect dodge window: PlayerSideStep and PlayerBackJump's enter_ copy their JustAvoidTime parameter into the action's
 // state (tools/patches.py _just_avoid_time). The parameter is in seconds; at 100% the game's own value stays,
 // and at 0 (Off) there are no perfect dodges and no Flurry Rush.

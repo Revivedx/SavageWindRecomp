@@ -38,7 +38,7 @@ bool ach_cheats_active(void) {
            g_settings.champion_no_cd ||
            g_settings.resist_heat || g_settings.resist_cold || g_settings.resist_fire || g_settings.resist_ice ||
            g_settings.resist_shock ||
-           g_settings.run_speed > 100 || g_settings.swim_speed > 100 || g_settings.climb_speed > 100 ||
+           g_settings.run_speed > 100 || g_settings.sprint_speed > 100 || g_settings.swim_speed > 100 || g_settings.climb_speed > 100 ||
            g_settings.cryonis_blocks > 3 ||
            g_settings.horse_call_anywhere || g_settings.enemies_chase_far ||
            g_settings.no_rain_slip ||

@@ -30,6 +30,10 @@ prints it and what the recompiler will find there.
 The copy Savage Wind makes goes in its data folder, or in another place you choose on the same page (another disk, for
 example): see [Moving the data folder](data-folder.md).
 
+On Windows and Linux, a copy on the same disk as your folder takes no room of its own: both are the same files under two names
+(hard links). Savage Wind never writes into them, and setting up again only replaces its own names. But if another program
+changes a file in your folder, the copy changes too, and the next setup will say that the file is damaged.
+
 ## A NUP file
 
 Instead of a folder, the setup takes a **NUP file** (`.nup`): an open container, without encryption, that holds the
@@ -147,3 +151,6 @@ savagewind --prepare --game <folder with exefs and romfs, or a .nup file> [--to 
 It copies the game files and builds the game code, printing `progress <0 to 1> <step>` lines, and exits with 0 when
 they are ready. The shader pipelines need a window, so they are left out and compile the first time they are drawn.
 `--game` on its own is unchanged: it is the Steam entry that goes straight into the game.
+
+Run again with the same folder, as a launcher does at each update, it reads the copy that is there from end to end and
+copies only the files that are wrong, missing or different. With nothing changed, nothing is written.

@@ -344,6 +344,9 @@ void ui_icon_text(const char *icon, ImU32 icon_col, const char *text, ImU32 text
 int ui_sidebar(const UiNavPage *pages, int n, int cur, float u, ImVec2 size, bool *focused, int focus_page,
                bool *activated) {
     if (activated) *activated = false;
+    // from a page, navigation reaches the sidebar as one item, its frame: on to the page's own item, before it is drawn
+    static ImGuiID frame;
+    if (frame && GImGui->NavId == frame && GImGui->NavCursorVisible && focus_page == -999) focus_page = cur;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, col(UI_BASE));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * u, 8 * u));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 2 * u));
@@ -381,6 +384,15 @@ int ui_sidebar(const UiNavPage *pages, int n, int cur, float u, ImVec2 size, boo
     }
     ImGui::PopStyleVar();
     ImGui::EndChild();
+    frame = ImGui::GetItemID();
+    // Right goes into the page, as A. When it is let go: the page's first row would take the press as its own
+    static bool right;
+    if (!any_focus) right = false;
+    else if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, false) || ImGui::IsKeyPressed(ImGuiKey_RightArrow, false)) right = true;
+    else if (right && !ImGui::IsKeyDown(ImGuiKey_GamepadDpadRight) && !ImGui::IsKeyDown(ImGuiKey_RightArrow)) {
+        right = false;
+        if (activated) *activated = true;
+    }
     if (focused) *focused = any_focus;
     return pick;
 }

@@ -46,7 +46,7 @@ typedef struct { VkBuffer buf; VkDeviceMemory mem; uint64_t size, addr; void *pt
 #define AS_ARENA (384ull << 20)  // bytes of bottom-level structures at least at first (grown by meshes_reset, up to as_cap_max)
 #define SCRATCH_M (96ull << 20)  // build scratch a frame (mode 1 / 2)
 
-typedef struct { uint32_t vfirst, nverts, ifirst, ntris; uint8_t opaque, kind, cull, glow; struct Mesh *mesh; } Geo;
+typedef struct { uint32_t vfirst, nverts, ifirst, ntris; uint8_t opaque, kind, cull, glow, cover; struct Mesh *mesh; } Geo;
 // A mesh's structure (mode 1 / 2). Its indices are copied once (rebased to its lowest); the draw is told apart from a
 // different mesh at the same address by a hash of some of them.
 typedef struct Mesh {
@@ -1082,7 +1082,10 @@ static const char *k_gi_src =
     "        float r = sqrt(xi.x), ph = 6.2831853 * xi.y;\n"
     "        vec3 dir = normalize(tx * (r * cos(ph)) + ty * (r * sin(ph)) + N * sqrt(max(1.0 - xi.x, 0.0)));\n"
     "        rayQueryEXT q;\n"
-    "        rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 1u, o, 0.0, dir, far ? GI_RANGE : AO_RANGE);\n"
+    // (with the ambient occlusion, not the ground cover: sheets metres wide with grass painted on them, which stay in the
+    //  structure whole where the game has faded them out, near the camera. The rays take every mesh as solid, and the
+    //  ground under those sheets had dark patches with straight edges, #1956)
+    "        rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, aos > 0.0 ? 32u : 1u, o, 0.0, dir, far ? GI_RANGE : AO_RANGE);\n"
     "        while (rayQueryProceedEXT(q)) {}\n"
     "        if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionTriangleEXT) continue;\n"
     "        float t = rayQueryGetIntersectionTEXT(q, true);\n"
@@ -1898,8 +1901,10 @@ static bool capture_(uint64_t frame, uint64_t geo, const float *cam, uint64_t ia
     } else if (kind != 1) {
         tris_shadow += count / 3;
     }
+    bool cover = cull & 8;
+    cull &= 7;
     if (cull && cam && cam[28] * cam[33] < 0.0f) cull = 3 - cull;  // (a projection that mirrors: the windings swap)
-    geos[ngeo++] = (Geo){vcur, nverts, icur, mesh ? mesh->count / 3 : count / 3, opaque, (uint8_t)kind, (uint8_t)(cull & 3), (uint8_t)(cull >> 2 & 1), mesh};
+    geos[ngeo++] = (Geo){vcur, nverts, icur, mesh ? mesh->count / 3 : count / 3, opaque, (uint8_t)kind, (uint8_t)(cull & 3), (uint8_t)(cull >> 2 & 1), cover, mesh};
     int32_t si[2] = {mesh ? (int32_t)mesh->stride : 0, (int32_t)base_inst};
     memcpy(&pc[17], si, 8);
     vcur += nverts;
@@ -2369,7 +2374,7 @@ void rtr_ll_data(uint32_t a[4], float o[4]) {
     }
     a[0] = ok ? (uint32_t)addr : 0, a[1] = ok ? (uint32_t)(addr >> 32) : 0, a[2] = ok, a[3] = (uint32_t)mask;
     for (int k = 0; k < 3; k++) o[k] = ok ? (float)origin[k] : 0.0f;
-    o[3] = 0;
+    o[3] = ok && atof(maxwell_rt_ll_size) > 0.0 ? (float)(cur_frame & 63u) * 0.61803399f : 0.0f;
 }
 
 void rtr_flush_albedo(VkImageView albedo) { albedo_next = albedo; }
@@ -2429,7 +2434,7 @@ void rtr_reflect_late(VkCommandBuffer cb, VkImageView depth, VkImageView normal,
             m->built = 1;
             m->drawn = cur_frame;
             in[flush_ninst++] = (VkAccelerationStructureInstanceKHR){
-                .transform = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}}, .instanceCustomIndex = m->ifirst / 3, .mask = 1,
+                .transform = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}}, .instanceCustomIndex = m->ifirst / 3, .mask = 1 | (e->cover ? 0 : 32),
                 .flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR, .accelerationStructureReference = m->as_addr};
         }
         j->geo = g, j->range = rg, j->infos = infos, j->pranges = pranges, j->ngeo = nb, j->ninst = flush_ninst;
@@ -2549,9 +2554,10 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
             if (wind < 0) wind = getenv("SAVAGEWIND_RT_WIND") != NULL, nocull = getenv("SAVAGEWIND_RT_NOCULL") != NULL;
             // (mask 8, solid: what stops a lamp's light right by the lamp. Not a draw with both faces or one that glows,
             //  its glass, and not its housing: own_buf)
+            // (mask 32: what the ambient occlusion's rays meet, all of the scene but the ground cover: k_gi_src)
             bool housing = e->cull && !e->glow && own_has(m->ifirst / 3), solid = e->cull && !e->glow && !housing;
             in[ninst++] = (VkAccelerationStructureInstanceKHR){
-                .transform = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}}, .instanceCustomIndex = m->ifirst / 3, .mask = e->kind == 2 ? 2 : solid ? 9 : housing ? 17 : 1,
+                .transform = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}}, .instanceCustomIndex = m->ifirst / 3, .mask = e->kind == 2 ? 2 : (solid ? 9 : housing ? 17 : 1) | (e->cover ? 0 : 32),
                 .flags = !e->cull || nocull ? VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR
                                   : ((e->cull == 1) != (wind != 0)) ? VK_GEOMETRY_INSTANCE_TRIANGLE_FLIP_FACING_BIT_KHR : 0,
                 .accelerationStructureReference = m->as_addr};

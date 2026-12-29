@@ -685,9 +685,11 @@ int main(int argc, char **argv) {
         boot_splash_start();
 #endif
         { extern void launcher_swmm_mods_apply(void); launcher_swmm_mods_apply(); }  // (SWMM+'s mods: runtime/ui/launcher.mm)
+        settings_game(true);
         boot(root);
         int kind = ui_run();  // window and input on the main thread; returns when a reboot is requested
         teardown();
+        settings_game(false);
         sc_lock_drop(save_lock);
         mode = kind == RT_REBOOT_TITLE ? LAUNCHER_CONFIG : LAUNCHER_NONE;
     }

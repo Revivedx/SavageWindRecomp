@@ -65,6 +65,8 @@ void plat_wait_until_ns(uint64_t t);       // wait for plat_now_ns() >= t withou
 void plat_thread_realtime(uint64_t period_ns);  // periodic timing thread (vsync): don't coalesce its timers
 void plat_thread_elevate(void);            // latency-critical thread (game main, render, recorder): favor P-cores on hybrid architectures
 void plat_thread_background(void);         // a thread of long work (setup's shaders): runs where nothing else wants the core
+// The memory in bytes that can still be taken without the system pushing something out to the disk for it. 0: not known
+uint64_t plat_memory_free(void);
 int plat_cpu_count(void);       // logical processors this process may run on (its affinity, after plat_cpu_placement)
 int plat_core_count(void);      // physical cores among them (0: not known on this system)
 // Whether a thread that waits for work a few microseconds away spins for it before it sleeps (the recorder thread,
@@ -87,6 +89,9 @@ void plat_cpu_placement(void);
 // ---- process
 void plat_init(void);                                // first thing in main()
 bool plat_exe_path(char *buf, size_t size);
+// Another process of a program with this one's file name, other than those this one was started from (a restart's waits
+// for it). Windows only: false elsewhere.
+bool plat_same_program_running(void);
 const char *plat_log_path(void);  // the log file this run writes ("": stderr goes to a console, pipe or file)
 void plat_exec(char *const argv[]);  // replace the process (NULL = same command line); returns only on failure
 // The same, keeping the exit status on Windows too (the new process's becomes this one's): only for restarts at

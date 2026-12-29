@@ -8,7 +8,21 @@
 #define main unused_fs_main
 #include "../runtime/settings.c"
 #include "../runtime/hle/bindings.c"
+// The HUD's panes, made up: glyphs.c moves them, and there is no game to have them
+static uint64_t fake_slot_pane(int slot, const char *name) {
+    static struct { int slot; _Alignas(8) char pane[0x100]; } panes[64];
+    for (int i = 0; i < 64; i++) {
+        char *own = panes[i].pane + 0xb8;
+        if (!*own) panes[i].slot = slot, strcpy(own, name);
+        if (panes[i].slot == slot && !strcmp(own, name)) return (uint64_t)(uintptr_t)panes[i].pane;
+    }
+    abort();
+}
+#define act_hud_slot_pane fake_slot_pane
+#define act_a_slot_pane(name) fake_slot_pane(0, name)
 #include "../runtime/nvn/glyphs.c"
+#undef act_hud_slot_pane
+#undef act_a_slot_pane
 #include "../runtime/mods.c"
 #ifdef IN
 #undef IN
@@ -25,7 +39,9 @@
 #define SERVICE(name, fn) static void fn(Service *s, IpcReq *req, IpcResp *resp)
 #undef RT_ON_RESET
 #define RT_ON_RESET(fn) static void fn(void)
+#define rd32 fs_rd32  // (glyphs.c has its own)
 #include "../runtime/services/fs.c"
+#undef rd32
 #undef main
 
 const TextLanguage g_text_languages[] = {{"Auto", NULL, NULL}};
@@ -49,11 +65,7 @@ void menu_tex_add(const uint8_t *b, uint64_t n) { (void)b, (void)n; }
 int menu_tex_count(void) { return 0; }
 void text_sheet_add(const uint8_t *b, size_t n, const TextSheetInfo *info) { (void)b, (void)n, (void)info; }
 int text_sheet_count(void) { return 0; }
-uint8_t *yaz0_unpack(const uint8_t *z, size_t zn, size_t *out_n) { (void)z, (void)zn, (void)out_n; return NULL; }
-int sarc_find(const uint8_t *arc, size_t an, const char *name, uint32_t *doff, uint32_t *s, uint32_t *e) {
-    (void)arc, (void)an, (void)name, (void)doff, (void)s, (void)e;
-    return -1;
-}
+#include "../runtime/services/archive.c"
 ssize_t romfs_image_pread(RomfsImage *img, void *buf, size_t n, uint64_t off) {
     (void)img, (void)buf, (void)n, (void)off;
     return -1;
@@ -65,6 +77,40 @@ RomfsImage *romfs_image_open(const char *dir, char *why, size_t why_size) {
 uint64_t plat_now_ns(void) { return 0; }
 void kernel_watch_write(const char *what, uint64_t addr, uint64_t size) { (void)what, (void)addr, (void)size; }
 const char *rt_version(void) { return "0.0"; }
+uint64_t rt_log_bytes;
+void rt_log_capped(void) {}
+const int g_light_colour_count = 1;
+int *light_colour_fields(int kind) { (void)kind; static int f[8]; return f; }
+bool rtr_supported(void) { return false; }
+uint64_t framepace_period_ns(void) { return 33333333; }
+bool framepace_dialogue_ui(void) { return false; }
+bool framepace_in_event(void) { return false; }
+bool framepace_loading_ui(void) { return false; }
+bool framepace_save_load_ui(void) { return false; }
+bool framepace_title_ui(void) { return false; }
+bool input_cam_live(void) { return false; }
+bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }
+bool input_toggle_sprint_action(bool held) { return held; }
+bool gf_is_dir(const char *path) { (void)path; return false; }
+void guest_call(Cpu *c, uint64_t addr) { (void)c, (void)addr; }
+RtDlcCheck rt_dlc_check(const char *root) { (void)root; return (RtDlcCheck){0}; }
+const char *rt_dlc_state_name(RtDlcState state) { (void)state; return ""; }
+ScCode sc_history_capture(const char *save_dir, ScReport *r) { (void)save_dir, (void)r; return (ScCode)0; }
+uint8_t *sc_history_read(const char *save_dir, const char *id, size_t *size, bool *master) {
+    (void)save_dir, (void)id, (void)size, (void)master;
+    return NULL;
+}
+uint8_t *sc_load_entry_read(const char *save_dir, int slot, const char *id, size_t *size, bool *master) {
+    (void)save_dir, (void)slot, (void)id, (void)size, (void)master;
+    return NULL;
+}
+void sc_report_free(ScReport *r) { (void)r; }
+const char *sp_session_save_dir(void) { return ""; }
+bool text_upscale(const uint8_t *src, uint32_t w, uint32_t h, uint32_t scale, bool edges, uint32_t cell_w, uint32_t cell_h,
+                  uint8_t *dst) {
+    (void)src, (void)w, (void)h, (void)scale, (void)edges, (void)cell_w, (void)cell_h, (void)dst;
+    return false;
+}
 
 static size_t append_sec(uint8_t *b, size_t o, const char tag[4], const void *body, uint32_t body_sz) {
     uint32_t sz = 8 + body_sz;
@@ -160,7 +206,60 @@ static const uint8_t *find_pane(const uint8_t *b, size_t n, const char *name) {
 
 static bool nearf(float a, float b) { return fabsf(a - b) < 1e-4f; }
 
+// A mod's Layout/Common.sblarc, made up: the four button layouts and the four letters' pictures
+static size_t build_common(uint8_t *b, size_t cap) {
+    static const char *const names[5] = {"blyt/PaDoCommandA_00.bflyt", "blyt/PaDoCommandB_00.bflyt", "blyt/PaDoCommandX_00.bflyt",
+                                         "blyt/PaDoCommandY_00.bflyt", "timg/__Combined.bntx"};
+    enum { DATA = 0x200, EACH = 0x20 };
+    memset(b, 0, cap);
+    memcpy(b, "SARC\x14\0\xFF\xFE", 8);
+    uint32_t v = DATA;
+    memcpy(b + 0xC, &v, 4), memcpy(b + 0x14, "SFAT\x0C\0\x05\0", 8);
+    size_t at = 0x20 + 5 * 16 + 8;
+    for (uint32_t i = 0, name = 0; i < 5; i++) {
+        uint32_t node[4] = {i, 1u << 24 | name / 4, i * EACH, i < 4 ? (i + 1) * EACH : (uint32_t)cap - DATA};
+        memcpy(b + 0x20 + i * 16, node, 16), strcpy((char *)b + at + name, names[i]);
+        name += (uint32_t)(strlen(names[i]) + 4) & ~3u;
+        if (i < 4) memset(b + DATA + i * EACH, 'a' + (int)i, EACH);
+    }
+    uint8_t *t = b + DATA + 4 * EACH;  // (the BNTX)
+    for (uint32_t i = 0; i < 4; i++) {
+        uint8_t *brti = t + 0x20 + i * 0x100;
+        uint64_t base = 0x20 + i * 0x100, name = base + 0x80, ptrs = base + 0xA0, data = base + 0xC0;
+        uint32_t size = 0x20;
+        memcpy(brti, "BRTI", 4), memcpy(brti + 0x50, &size, 4), memcpy(brti + 0x60, &name, 8), memcpy(brti + 0x70, &ptrs, 8);
+        t[name] = 15, sprintf((char *)t + name + 2, "Nt_KeyTex%c_00^d", "ABXY"[i]);
+        memcpy(t + ptrs, &data, 8), memset(t + data, '0' + (int)i, size);
+    }
+    return cap;
+}
+
+// A mod's own Pack/Bootup.pack: its buttons are moved only with a layout chosen by hand and the game's own letters (#1969)
+static void test_mod_buttons(void) {
+    static uint8_t game[0x900], mod[0x900];
+    size_t n = build_common(game, sizeof game);
+    memcpy(mod, game, n);
+    g_settings.button_layout = BUTTON_LAYOUT_XBOX;
+    assert(!hud_mod_keeps(game, n, mod, n));
+    g_settings.button_layout = BUTTON_LAYOUT_AUTO;
+    assert(hud_mod_keeps(game, n, mod, n));
+    g_settings.button_layout = BUTTON_LAYOUT_XBOX;
+    for (size_t i = 0; i < 4; i++) {
+        uint8_t *picture = mod + 0x280 + 0x20 + i * 0x100 + 0xC0;
+        picture[0x1F] ^= 1;  // (one byte of one letter's picture)
+        assert(strstr(hud_mod_keeps(game, n, mod, n), "pictures"));
+        picture[0x1F] ^= 1;
+        mod[0x200 + i * 0x20 + 5] ^= 1;  // (one byte of one layout)
+        assert(strstr(hud_mod_keeps(game, n, mod, n), "layouts"));
+        mod[0x200 + i * 0x20 + 5] ^= 1;
+    }
+    mod[0x280 + 0x20 + 0x82] = 'M';  // (A's picture under another name)
+    assert(hud_mod_keeps(game, n, mod, n));
+    assert(hud_mod_keeps(game, n, mod, 0x100));  // (cut short)
+}
+
 int main(void) {
+    test_mod_buttons();
     bind_reset(BIND_DEV_PAD);
     bind_reset(BIND_DEV_KEY);
 
@@ -206,6 +305,30 @@ int main(void) {
     glyphs_hud_positions(pos);
     assert(pos[0] == 1 && pos[1] == 0 && pos[2] == 2 && pos[3] == 3);
     g_settings.button_icons = ICONS_AUTO;
+    bind_reset(BIND_DEV_PAD);
+
+    // An Xbox-lettered pad in Switch mode, HUD button layout Xbox (#1969): Activate rune on the Switch's A stays on the
+    // A slot, at the bottom, and the dim letters keep the pad's own places whatever the actions are on
+    g_settings.button_layout = BUTTON_LAYOUT_XBOX;
+    glyphs_hud_positions(pos);
+    assert(glyphs_hud_corner(SDL_GAMEPAD_BUTTON_EAST, pos) == 1 && glyphs_hud_corner(SDL_GAMEPAD_BUTTON_SOUTH, pos) == 0);
+    assert(glyphs_hud_corner(SDL_GAMEPAD_BUTTON_NORTH, pos) == 3 && glyphs_hud_corner(SDL_GAMEPAD_BUTTON_WEST, pos) == 2);
+    assert(glyphs_hud_corner(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, pos) == -1);
+    assert(glyphs_hud_letter_host(2, pos) == SDL_GAMEPAD_BUTTON_NORTH);
+    g_settings.button_icons = ICONS_XBOX;  // (an Xbox pad: its places are the buttons' own)
+    glyphs_hud_positions(pos);
+    assert(glyphs_hud_corner(SDL_GAMEPAD_BUTTON_EAST, pos) == 0);
+    // Automatic, Jump and Attack exchanged by action: the slots change places, and each dim letter is the button there
+    g_settings.button_icons = ICONS_AUTO;
+    g_settings.button_layout = BUTTON_LAYOUT_AUTO;
+    g_act_pad[2] = SDL_GAMEPAD_BUTTON_WEST, g_act_pad[3] = SDL_GAMEPAD_BUTTON_NORTH;
+    glyphs_hud_positions(pos);
+    assert(pos[2] == 3 && pos[3] == 2);
+    assert(glyphs_hud_letter_host(2, pos) == SDL_GAMEPAD_BUTTON_WEST && glyphs_hud_letter_host(3, pos) == SDL_GAMEPAD_BUTTON_NORTH);
+    bind_reset(BIND_DEV_PAD);
+    g_bind_pad[BIND_X] = SDL_GAMEPAD_BUTTON_LEFT_SHOULDER;  // (a letter whose button isn't a face button stays that one)
+    glyphs_hud_positions(pos);
+    assert(glyphs_hud_letter_host(2, pos) == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
     bind_reset(BIND_DEV_PAD);
 
     // bind_pad_family() detection for PlayStation, Xbox, Nintendo, Steam Deck
@@ -276,6 +399,57 @@ int main(void) {
         assert(g0[9] == at && g0[0x5C] == at && g0[0x5D] == 0);
     }
     assert(panes == 12);
+
+    // A rune out with Activate rune on the top button: the slot goes there and stays there, and its character follows once
+    // the panes had their time to settle; when the rune is put away it goes back
+    static uint32_t playing;
+    g_site.pause_state = (uint64_t)(uintptr_t)&playing;
+    g_settings.button_layout = BUTTON_LAYOUT_AUTO, g_settings.prompts_follow = 1;
+    static const int k_switch[4] = {SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST};
+    for (int i = 0; i < 4; i++) g_bind_pad[BIND_A + i] = k_switch[i];
+    for (int i = 0; i < ACT_COUNT; i++) g_act_pad[i] = ACT_FOLLOW;
+    g_act_pad[ACT_ACTIVATE_RUNE] = SDL_GAMEPAD_BUTTON_NORTH;
+    glyphs_hud_positions(pos);
+    glyphs_hud_positions_built(pos);
+    uint64_t slot = fake_slot_pane(0, "N_BtnA_00");
+    setf(slot, 0x30, 26.0f), setf(slot, 0x34, 0.0f);
+    for (int frame = 0; frame < 6; frame++) {
+        a_asked_ms[ACT_ACTIVATE_RUNE] = (uint32_t)SDL_GetTicks() | 1;
+        SDL_Delay(20);
+        resolve_face();
+        assert(nearf(getf(slot, 0x30), 0.0f) && nearf(getf(slot, 0x34), 26.0f));
+    }
+    assert(g_face[0][0] == SDL_GAMEPAD_BUTTON_NORTH && g_letter_swap == 2);
+    playing = 1;  // (the pause menu)
+    resolve_face();
+    playing = 0, a_asked_ms[ACT_ACTIVATE_RUNE] = 0;
+    SDL_Delay(RUNE_ASKED_MS + 20);
+    g_act_pad[ACT_ACTIVATE_RUNE] = ACT_FOLLOW;
+    resolve_face();
+    assert(nearf(getf(slot, 0x30), 26.0f) && nearf(getf(slot, 0x34), 0.0f));
+
+    // A mod's HUD, left as it is: the rune's prompt stays in the mod's place for A whatever the layout, with a rune or not,
+    // and goes to the rune's button when that is another one
+    glyphs_hud_built_reset();
+    for (int place = 0; place < 2; place++) {
+        const float x = place ? 0.0f : 26.0f, y = place ? -26.0f : 0.0f;
+        setf(slot, 0x30, x), setf(slot, 0x34, y), g_rune_btn = 0;
+        for (int layout = BUTTON_LAYOUT_AUTO; layout < BUTTON_LAYOUT_COUNT; layout++)
+            for (int rune = 0; rune < 2; rune++) {
+                g_settings.button_layout = layout;
+                a_asked_ms[ACT_ACTIVATE_RUNE] = rune ? (uint32_t)SDL_GetTicks() | 1 : 0;
+                SDL_Delay(rune ? 5 : RUNE_ASKED_MS + 5);
+                for (int frame = 0; frame < 3; frame++) resolve_face();
+                assert(nearf(getf(slot, 0x30), x) && nearf(getf(slot, 0x34), y));
+            }
+    }
+    setf(slot, 0x30, 26.0f), setf(slot, 0x34, 0.0f), g_rune_btn = 0;
+    g_act_pad[ACT_ACTIVATE_RUNE] = SDL_GAMEPAD_BUTTON_NORTH;
+    a_asked_ms[ACT_ACTIVATE_RUNE] = (uint32_t)SDL_GetTicks() | 1;
+    SDL_Delay(5);
+    resolve_face();
+    assert(nearf(getf(slot, 0x30), 0.0f) && nearf(getf(slot, 0x34), 26.0f));
+    g_act_pad[ACT_ACTIVATE_RUNE] = ACT_FOLLOW;
 
     // Settings load/save round-trip for button_layout
     const char *tmp = "build/test_hud_button_layout.ini";

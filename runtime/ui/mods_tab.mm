@@ -14,6 +14,7 @@
 #include "imgui.h"
 #include "mods_tab.h"
 #include "option_rows.h"
+#include "ui_theme.h"
 
 extern "C" {
 #include "../mods.h"
@@ -369,6 +370,18 @@ void mods_tab_draw(bool in_game, bool *want_restart) {
                                  "Takes effect the next time the game starts.")) {
             g_settings.game_memory_mb = more ? 6144 : 0;
             settings_save();
+        }
+        // (left on from a pack since taken out, or turned on hoping for more speed: it only takes RAM the
+        // PC may be short of, #1961)
+        if (!in_game && !opt_section_collapsed() && more && !env && !g_list.enabled_count &&
+            (swmm.empty() || !g_settings.swmm_mods)) {
+            float pad = ImGui::GetFontSize() * 32 / 34;  // (where the rows' labels start)
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + pad);
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - pad);
+            ImGui::PushStyleColor(ImGuiCol_Text, UI_YELLOW);
+            ImGui::TextUnformatted(tr("No mod is on. Without an HD texture pack this only uses about 3 GB more RAM."));
+            ImGui::PopStyleColor();
+            ImGui::PopTextWrapPos();
         }
     }
 

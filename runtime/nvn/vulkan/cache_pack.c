@@ -1,9 +1,11 @@
 #include "cache_pack.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <zlib.h>
 
 #ifdef _WIN32
@@ -56,6 +58,8 @@ static bool file_lock(File f) { return flock(f, LOCK_EX | LOCK_NB) == 0; }
 typedef struct { uint64_t id, at; uint32_t size, crc, zero, sum; } Entry;
 #define SIZE_LIMIT (64u << 20)
 
+typedef struct { uint64_t id, at; uint32_t size; uint8_t *d; } Held;
+
 struct CachePack {
     File bin, idx;
     bool writer;
@@ -63,6 +67,8 @@ struct CachePack {
     uint64_t end, idx_end;
     Entry *tab;  // (open addressing, size 0: free)
     size_t cap, n;
+    Held *held;  // (by id; d NULL: given out)
+    size_t nheld;
 };
 
 static uint32_t sum_of(const Entry *e) { return (uint32_t)crc32(0x53575031u, (const Bytef *)e, offsetof(Entry, sum)); }
@@ -130,11 +136,47 @@ bool cache_pack_has(CachePack *p, uint64_t id) {
     return p && find(p, id, &e) && e.crc != 0;
 }
 
+static int by_id(const void *a, const void *b) {
+    uint64_t x = ((const Held *)a)->id, y = ((const Held *)b)->id;
+    return (x > y) - (x < y);
+}
+static int by_place(const void *a, const void *b) {
+    uint64_t x = ((const Held *)a)->at, y = ((const Held *)b)->at;
+    return (x > y) - (x < y);
+}
+
+static uint8_t *take_held(CachePack *p, const Entry *e) {
+    uint8_t *d = NULL;
+    pthread_mutex_lock(&p->m);
+    Held k = {.id = e->id}, *h = p->nheld ? bsearch(&k, p->held, p->nheld, sizeof k, by_id) : NULL;
+    if (h && h->at == e->at) d = h->d, h->d = NULL;  // (else stored again since)
+    pthread_mutex_unlock(&p->m);
+    return d;
+}
+
+static _Atomic uint64_t reads, reads_ns;
+static uint64_t now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+void cache_pack_reads(uint64_t *n, uint64_t *ns) {
+    *n = atomic_load(&reads);
+    *ns = atomic_load(&reads_ns);
+}
+
 uint8_t *cache_pack_get(CachePack *p, uint64_t id, size_t *n) {
     Entry e;
     if (!p || !find(p, id, &e) || !e.crc) return NULL;
-    uint8_t *d = malloc(e.size);
-    if (d && file_at(p->bin, d, e.size, e.at, false) && (uint32_t)(crc32(0, d, e.size) | 1) == e.crc) {
+    uint8_t *d = take_held(p, &e);
+    bool read = d != NULL;
+    if (!d && (d = malloc(e.size))) {
+        uint64_t t0 = now_ns();
+        read = file_at(p->bin, d, e.size, e.at, false);
+        atomic_fetch_add(&reads_ns, now_ns() - t0);
+        atomic_fetch_add(&reads, 1);
+    }
+    if (read && (uint32_t)(crc32(0, d, e.size) | 1) == e.crc) {
         *n = e.size;
         return d;
     }
@@ -186,6 +228,74 @@ uint64_t cache_pack_read_ahead(const char *dir) {
     return at;
 }
 
+// The same for a few of the entries, without counting on the system's file cache: a PC short of memory drops what was
+// read ahead before it is used, and it is all read again with a seek each (#1961). What lies between two of them is
+// read over when that takes no longer than a seek.
+#define READ_OVER (256u << 10)
+uint64_t cache_pack_hold(CachePack *p, const uint64_t *ids, size_t n, uint64_t room, uint64_t *need) {
+    const size_t chunk = 4u << 20;
+    uint64_t sum = 0;
+    size_t k = 0;
+    *need = 0;
+    if (!p) return 0;
+    cache_pack_let_go(p);
+    Held *h = malloc((n ? n : 1) * sizeof *h);
+    uint8_t *buf = malloc(chunk);
+    for (size_t i = 0; h && i < n; i++) {
+        Entry e;
+        if (find(p, ids[i], &e) && e.crc) h[k++] = (Held){.id = e.id, .at = e.at, .size = e.size};
+    }
+    if (k) qsort(h, k, sizeof *h, by_place);
+    n = k, k = 0;
+    for (size_t i = 0; i < n; i++)  // (an id twice)
+        if (!k || h[k - 1].at != h[i].at) h[k++] = h[i], sum += h[i].size;
+    *need = sum;
+    if (!buf || !k || sum > room) { free(h); free(buf); return 0; }
+    bool ok = true;
+    for (size_t i = 0; ok && i < k;) {
+        size_t j = i;
+        uint64_t at = h[i].at, end = at + h[i].size;
+        while (j + 1 < k && h[j + 1].at <= end + READ_OVER) j++, end = h[j].at + h[j].size;
+        for (size_t first = i; ok && at < end;) {
+            size_t len = end - at < chunk ? (size_t)(end - at) : chunk;
+            ok = file_at(p->bin, buf, len, at, false);
+            while (first <= j && h[first].at + h[first].size <= at) first++;
+            for (size_t m = first; ok && m <= j && h[m].at < at + len; m++) {
+                uint64_t from = h[m].at > at ? h[m].at : at, to = h[m].at + h[m].size;
+                if (to > at + len) to = at + len;
+                if (!h[m].d && !(h[m].d = malloc(h[m].size))) ok = false;
+                else memcpy(h[m].d + (from - h[m].at), buf + (from - at), (size_t)(to - from));
+            }
+            at += len;
+        }
+        i = j + 1;
+    }
+    free(buf);
+    if (!ok) {  // (as if there were none: each is read when asked for)
+        for (size_t i = 0; i < k; i++) free(h[i].d);
+        free(h);
+        return 0;
+    }
+    qsort(h, k, sizeof *h, by_id);
+    pthread_mutex_lock(&p->m);
+    p->held = h;
+    p->nheld = k;
+    pthread_mutex_unlock(&p->m);
+    return sum;
+}
+
+void cache_pack_let_go(CachePack *p) {
+    if (!p) return;
+    pthread_mutex_lock(&p->m);
+    Held *h = p->held;
+    size_t n = p->nheld;
+    p->held = NULL;
+    p->nheld = 0;
+    pthread_mutex_unlock(&p->m);
+    for (size_t i = 0; i < n; i++) free(h[i].d);
+    free(h);
+}
+
 // Whether the drive dir is on has a seek penalty (a hard drive; unknown: no). Windows only: elsewhere no.
 bool cache_pack_on_hard_drive(const char *dir) {
 #ifdef _WIN32
@@ -210,6 +320,7 @@ bool cache_pack_on_hard_drive(const char *dir) {
 
 void cache_pack_close(CachePack *p) {
     if (!p) return;
+    cache_pack_let_go(p);
     file_close(p->bin);
     file_close(p->idx);
     pthread_mutex_destroy(&p->m);

@@ -7,6 +7,8 @@
 //   2. the list is cut to the real one in a few rounds: split it into four groups, nudge the members of group g by
 //      g * 0.05 (a few centimetres, undone right after) and read how far pos moved. Copies the game rewrites do not
 //      move it, the real one does, so the amount names its group. Four rounds narrow 256 candidates to one;
+//      The list is old by then and the game's threads keep running: a place that no longer holds Link's position is
+//      dropped before each write, and the write itself only happens if the word is still the one just read;
 //   3. the target is written to it and checked.
 // That address is reused (re-checked before each use, found again when the game moved it). Better still, path_addr() reaches
 // it straight from PlayerInfo (a pointer chain found with mem path), so even the first teleport needs no search.
@@ -51,7 +53,8 @@ static uint64_t cache;                    // the real position's address (0: not
 static uint64_t cand[MAX_CAND];
 static float orig[MAX_CAND][3];           // what each candidate held before we touched it
 static size_t ncand, tried;
-static float p0x;                         // pos.x when a round wrote its nudges
+static bool nudged[MAX_CAND];              // whether this round wrote to it
+static float p0x;                         // pos.x when the first round wrote its nudges
 static uint64_t wrote_frame, wrote_ns;
 static char why[200];
 
@@ -117,7 +120,16 @@ static void land_follow(const float *pp) {
     control_cell_set(&control_cell_player_fall_top, &y);
     control_cell_set(&control_cell_player_fall_top2, &y);
 }
+static bool searching;  // (for the log)
+static bool search_start(const float *pp, const char *reason) {
+    if (!control_mem_find_vec3_start(pp, 0.001f)) return false;
+    searching = true;
+    LOG("[teleport] looking for Link's position in memory (%s)\n", reason);
+    return true;
+}
 static void finish(int st, const char *msg) {
+    if (searching) LOG("[teleport] search ended after %zu rounds: %s\n", tried, msg);
+    searching = false;
     if (st == DONE) land_until = plat_now_ns() + LAND_NS;
     if (st == FAILED || st == DONE) hold_stop();
     state = st;
@@ -128,11 +140,32 @@ static void finish(int st, const char *msg) {
 static bool waited(uint64_t frame) { return frame >= wrote_frame + WAIT_FRAMES && plat_now_ns() - wrote_ns >= WAIT_NS; }
 static void stamp(uint64_t frame) { wrote_frame = frame; wrote_ns = plat_now_ns(); }
 
+static uint32_t bits(float f) { uint32_t u; memcpy(&u, &f, sizeof u); return u; }
+
+// Does this place still hold Link's position? x against the search's first round (his own copy may still show a nudge);
+// y and z against now, as he may be falling and the copy is an update or two behind.
+static bool holds_link(uint64_t a, float v[3], const float *pp) {
+    return control_mem_peek(a, v, 3 * sizeof(float)) && fabsf(v[0] - p0x) <= NUDGE && fabsf(v[1] - pp[1]) <= 2.0f && fabsf(v[2] - pp[2]) <= 1.0f;
+}
+
+// from -> to, each word only if it is still from's; all three or none.
+static bool swap_pos(uint64_t a, const float from[3], const float to[3]) {
+    for (int i = 0; i < 3; i++)
+        if (!control_mem_swap(a + 4 * (uint64_t)i, bits(from[i]), bits(to[i]))) {
+            while (i-- > 0) control_mem_swap(a + 4 * (uint64_t)i, bits(to[i]), bits(from[i]));
+            return false;
+        }
+    return true;
+}
+
 static void restore_round(void) {  // undo this round's nudges (each member that still holds what we wrote)
     size_t sz = (ncand + GROUPS - 1) / GROUPS;
     for (size_t i = sz; i < ncand; i++) {
         float v[3], n = (float)(i / sz) * NUDGE;
-        if (control_mem_peek(cand[i], v, sizeof v) && fabsf(v[0] - (orig[i][0] + n)) < NUDGE / 2) control_mem_poke(cand[i], orig[i], sizeof orig[i]);
+        for (int k = 0; nudged[i] && k < 4; k++) {  // (again if the game wrote it in between)
+            if (!control_mem_peek(cand[i], v, sizeof v) || fabsf(v[0] - (orig[i][0] + n)) >= NUDGE / 2 || fabsf(v[2] - orig[i][2]) > 1.0f) break;
+            if (control_mem_swap(cand[i], bits(v[0]), bits(orig[i][0]))) break;
+        }
     }
 }
 
@@ -140,19 +173,23 @@ static void restore_round(void) {  // undo this round's nudges (each member that
 static void start_round(uint64_t frame, bool first) {
     const float *pp = pinfo_pos();
     if (!pp) { finish(FAILED, "World unloaded"); return; }
+    if (first) p0x = pp[0];  // (later rounds keep it: the game's copy has not yet shown the undone nudge, so reading it now would be off)
+    size_t keep = 0;
+    for (size_t i = 0; i < ncand; i++) if (holds_link(cand[i], orig[keep], pp)) cand[keep++] = cand[i];
+    ncand = keep;
     if (ncand == 0) { finish(FAILED, "Position not found"); return; }
     if (ncand == 1) {  // the last one: write the target and see
-        if (!control_mem_peek(cand[0], orig[0], sizeof orig[0]) || !control_mem_poke(cand[0], target, sizeof target)) { finish(FAILED, "Position not writable"); return; }
+        bool put = false;
+        for (int k = 0; k < 4 && !put && holds_link(cand[0], orig[0], pp); k++) put = swap_pos(cand[0], orig[0], target);
+        if (!put) { finish(FAILED, "Position not writable"); return; }
         stamp(frame); state = TEST; tried++;
         return;
     }
     size_t sz = (ncand + GROUPS - 1) / GROUPS;
-    if (first) p0x = pp[0];  // (later rounds keep it: the game's copy has not yet shown the undone nudge, so reading it now would be off)
     for (size_t i = 0; i < ncand; i++) {
-        float v[3];
-        if (!control_mem_peek(cand[i], v, sizeof v)) { memset(orig[i], 0, sizeof orig[i]); continue; }
-        memcpy(orig[i], v, sizeof v);
-        if (i >= sz) { float n3[3] = {v[0] + (float)(i / sz) * NUDGE, v[1], v[2]}; control_mem_poke(cand[i], n3, sizeof n3); }
+        nudged[i] = false;
+        for (int k = 0; i >= sz && k < 4 && !nudged[i] && holds_link(cand[i], orig[i], pp); k++)
+            nudged[i] = control_mem_swap(cand[i], bits(orig[i][0]), bits(orig[i][0] + (float)(i / sz) * NUDGE));
     }
     tried++; stamp(frame); state = PROBE;
 }
@@ -215,12 +252,10 @@ void control_tp_frame(uint64_t frame) {
         return;
     }
     // the address is not the real position (TEST), or went stale (VERIFY): put it back
-    float v[3];
-    uint64_t a = state == TEST ? cand[0] : cache;
-    if (control_mem_peek(a, v, sizeof v) && !memcmp(v, target, sizeof v)) control_mem_poke(a, orig[0], sizeof orig[0]);
+    swap_pos(state == TEST ? cand[0] : cache, target, orig[0]);
     if (state == TEST) { finish(FAILED, "Position verification failed"); return; }
     cache = 0;
-    if (!control_mem_find_vec3_start(pp, 0.001f)) { finish(FAILED, "Position search failed to start"); return; }
+    if (!search_start(pp, "he did not move with the known address")) { finish(FAILED, "Position search failed to start"); return; }
     state = SCAN; why[0] = 0;
 }
 
@@ -280,7 +315,7 @@ static bool tp_begin(const float t[3], uint64_t frame, char *err, size_t nerr) {
         }
     }
     cache = 0;
-    if (!control_mem_find_vec3_start(pp, 0.001f)) {
+    if (!search_start(pp, "no known address")) {
         hold_stop();
         snprintf(err, nerr, "Position search busy");
         return false;
@@ -337,7 +372,7 @@ int control_tp_status(char *buf, size_t n) {
 static void cmd_teleport(int argc, char **argv, ControlReply *r) {
     uint64_t frame = renderer_present_count();
     if (argc == 2 && !strcmp(argv[1], "status")) { status_fields(r); return; }
-    if (argc == 2 && !strcmp(argv[1], "forget")) { cache = 0; hold_stop(); state = IDLE; why[0] = 0; control_field_str(r, "state", "idle"); return; }
+    if (argc == 2 && !strcmp(argv[1], "forget")) { cache = 0; searching = false; hold_stop(); state = IDLE; why[0] = 0; control_field_str(r, "state", "idle"); return; }
     float t[3];
     if (argc != 4 || !number(argv[1], &t[0]) || !number(argv[2], &t[1]) || !number(argv[3], &t[2])) {
         control_fail(r, "Usage: teleport <x> <y> <z> | status | forget");
@@ -370,6 +405,7 @@ RT_ON_RESET(control_tp_reset) {
     atomic_store_explicit(&ui_req_pending, 0, memory_order_release);
     cache = 0;
     ncand = tried = 0;
+    searching = false;
     state = IDLE;
     why[0] = 0;
     then_look.have = false;

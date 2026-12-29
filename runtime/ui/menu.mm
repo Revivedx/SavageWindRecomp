@@ -28,6 +28,7 @@
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
 #include "console.h"
+#include "auto_quality_ui.h"
 #include "benchmark_ui.h"
 #ifdef SW_METAL
 #include "imgui_impl_metal.h"
@@ -298,6 +299,7 @@ static void menu_notice(const char *text, uint64_t ms = 2000) {
     snprintf(g_notice, sizeof g_notice, "%s", text);
     g_notice_until.store(SDL_GetTicks() + ms);
 }
+void menu_notice_show(const char *text, unsigned ms) { menu_notice(text, ms); }  // (ui/auto_quality_ui.mm)
 extern "C" void rt_native_history_bad_checkpoint(void) {
     menu_notice(tr("The checkpoint could not be loaded."));
 }
@@ -648,7 +650,7 @@ static void load_fonts(void) {
     g_fonts_lang = ui_lang_generation() * 10007 + ui_dynamic_generation();
     ImFontConfig cfg;
     cfg.OversampleH = 2;
-    static const ImWchar latin_ext[] = {0x20, 0xFF, 0x0100, 0x017F, 0};
+    static const ImWchar latin_ext[] = {0x20, 0xFF, 0x0100, 0x017F, UI_PUNCT_RANGE, 0};
     auto add = [&](const char *path, float size, ImFontConfig c) {
         ImFont *f = io.Fonts->AddFontFromFileTTF(path, size, &c, latin_ext);
         if (f) ui_merge_fallback_font(io.Fonts, size, &cfg);
@@ -948,7 +950,7 @@ static void tab_colour(void) {
         {"Motorcycle headlight", "Headlight hue", "Headlight saturation", "Headlight strength"}};
     static const char *const desc[LIGHT_KIND_COUNT] = {
         "The colour of the light that lamps and lanterns throw. Their glass, paper lanterns and windows keep their own colour. Game's own: unchanged.",
-        "The colour of campfires and standing torches: the flames, the sparks and their light. Embers, fire arrows, other fires and blue flames keep their own colour. A torch carried in hand changes its flame, not its light. Game's own: unchanged.",
+        "The colour of campfires and standing torches: the flames, the sparks and their light. Embers, fire arrows, other fires and blue flames keep their own colour. A torch carried in hand changes with them. Game's own: unchanged.",
         "The colour of the motorcycle's headlight. Game's own: unchanged."};
     static std::string cnames[16];
     const char *names[16];
@@ -1039,6 +1041,7 @@ static void draw_vram_bar(void) {
 }
 
 static bool g_page_in_game;  // (page_body) the page is drawn in game (the F1 menu), not on the start screen
+static bool g_page_game_running;  // (menu_page_draw) Configuration is open beside a running game
 
 // Ray tracing's cost, in orange under the rows that turn it on (the start screen): it only showed at a later start,
 // when nobody linked it to the slower frame rate any more (#1363)
@@ -1060,7 +1063,7 @@ static void tab_display(void) {
         // (in game only the presets of the kind the game started with: ray tracing is set on the start screen, #1363)
         const int kind = g_page_in_game ? (int)rtr_started_with() : -1, np = graphics_preset_count(kind);
         for (int i = 0; i < np; i++) names[i] = g_gpreset_names[graphics_preset_id(i, kind)];
-        names[np] = "Custom";
+        names[np] = auto_quality_row_name();
         int p = graphics_preset_row(graphics_preset_current(), kind), cur = p < 0 ? np : p;
         const char *desc = "Sets the draw distance, shadows, upscaler, anti-aliasing, texture filtering and the Advanced "
                            "options at once. Potato: for weak PCs (nearer, smaller shadows, FSR 1, the effects off). "
@@ -1075,11 +1078,13 @@ static void tab_display(void) {
             static std::string d2;
             d2 = tr(desc);
             if (rtr_supported()) d2 = d2 + "\n\n" + tr("Ray tracing is changed on the Savage Wind start screen, with the game closed.");
+            if (cur == np && auto_quality_shown() >= 0) opt_value_set_next();
             if (opt_choice_avail("Graphics preset", &cur, &shown, names, avail, np + 1, def, d2.c_str(), false))
                 graphics_preset_apply(graphics_preset_id(cur, kind));
         } else if (opt_choice("Graphics preset", &cur, names, np + 1, def, desc, false))
             graphics_preset_apply(graphics_preset_id(cur, kind));
         rt_cost_note();
+        if (g_page_in_game && auto_quality_row()) set_open(false);
     }
     draw_vram_bar();
     opt_toggle("Transparent graphics menu", &g_settings.transparent_gfx_menu, false,
@@ -1414,6 +1419,15 @@ static void tab_display(void) {
                              "Only with an upscaler: choose one above first.");
         } else if (opt_choice_avail("Upscaler mode", &mi, &mshown, mn, mavail, nm, mdef, md.c_str()))
             g_settings.upscale_quality = k_upscale_mode_order[mi], render_scale_fit();  // (Native, DLAA: 100%)
+        if (!g_page_in_game) {
+            static const char *const presets[DLSS_PRESET_OPT_COUNT] = {"Auto", "CNN (E)", "Transformer (K)"};
+            bool disabled = g_page_game_running || g_settings.upscaler != UPSCALE_DLSS;
+            const char *desc = g_page_game_running
+                ? "Close the game to change the DLSS model. It is read once when the game starts."
+                : "Auto picks CNN (E) on RTX 20/30 and Transformer (K) on RTX 40+. Transformer costs more on RTX 20/30 cards (e.g. 5.1 ms vs 2.0 ms in 4K Quality on RTX 3060).";
+            if (disabled) opt_disable_next();
+            opt_choice("DLSS preset", &g_settings.dlss_preset, presets, DLSS_PRESET_OPT_COUNT, DLSS_PRESET_OPT_AUTO, desc);
+        }
         opt_indent(-1);
     }
 #ifdef SW_METAL
@@ -1808,6 +1822,8 @@ static void tab_display(void) {
                "out to the horizon, a little faster.");
     opt_toggle("Map zoom blur", &g_settings.map_zoom_blur, true,
                "Blurs the map for a moment when it opens and after each zoom. Off: sharp straight away.");
+    opt_toggle("Quick menu blur", &g_settings.menu_blur, true,
+               "Blurs the world while you choose a weapon, a shield, a bow or a rune. Off: it stays sharp.");
     opt_toggle("Ambient occlusion", &g_settings.ambient_occlusion, true, "Soft contact shadows in corners and foliage. "
                "Off: cleaner image, a little faster.");
     {   // (from the least work to the most: not the order of the saved values)
@@ -1838,6 +1854,9 @@ static void tab_display(void) {
         if (!g_settings.grass) opt_disable_next();
         opt_toggle("Ground cover", &g_settings.grass_quads, true,
                    "Distant grass ground-cover layer. Off: keeps near grass blades only.");
+        if (!g_settings.grass) opt_disable_next();
+        opt_toggle("Cut grass", &g_settings.cut_grass, true,
+                   "Weapons and bombs cut the grass. Off: it stays standing.");
         if (!g_settings.grass) opt_disable_next();
         opt_choice("Grass distance", &g_settings.grass_distance, gd_names, GRASS_DIST_COUNT, GRASS_DIST_FOLLOW,
                    "How far out grass blades and ground cover are drawn. Follow draw distance matches Draw distance; "
@@ -1914,6 +1933,7 @@ static void armor_look_rows(void) {
     static int nlooks[3], from;
     if (from != items_count()) {
         from = items_count();
+        items_names_drawn();
         for (int r = 0; r < 3; r++) nlooks[r] = items_armor_looks(r, looks[r], MAX_LOOKS);
     }
     for (int r = 0; r < 3; r++) {
@@ -2223,13 +2243,16 @@ static void cheats_options(void) {
         static const char *const names[] = {"50%", "75%", "100%", "125%", "150%", "200%", "300%"};
         static_assert(IM_ARRAYSIZE(vals) == IM_ARRAYSIZE(names));
         static const struct { const char *title; int *pct; } speeds[] = {{"Running speed", &g_settings.run_speed},
+                                                                         {"Sprinting speed", &g_settings.sprint_speed},
                                                                          {"Climbing speed", &g_settings.climb_speed},
                                                                          {"Swimming speed", &g_settings.swim_speed}};
         for (const auto &s : speeds) {
             int i = 0;
             while (i + 1 < IM_ARRAYSIZE(vals) && vals[i] < *s.pct) i++;
             if (opt_dropdown(s.title, &i, names, IM_ARRAYSIZE(vals), 2,
-                             "100% is the game's own. Armor and meals that make Link faster still count on top."))
+                             s.pct == &g_settings.sprint_speed
+                                 ? "On top of Running speed, only while Link sprints. 100% is the game's own."
+                                 : "100% is the game's own. Armor and meals that make Link faster still count on top."))
                 *s.pct = vals[i];
         }
     }
@@ -2636,6 +2659,7 @@ static void tab_cheats(void) {
         opt_end();
         return;
     }
+    items_names_drawn();
     // A dropdown of kinds, none open at first: the whole list at once was too long to find anything in. Critters and
     // fairies are materials to the game (Animal_Insect_*), listed apart here.
     enum { C_NONE, C_WEAPON, C_BOW, C_SHIELD, C_ARROW, C_ARMOR, C_MATERIAL, C_CRITTER, C_ALL, C_COUNT };
@@ -3047,7 +3071,7 @@ static float collect_ground_light(const CollectGround &g, float x, float z, floa
             lin[i] = c > .04045f ? powf((c + .055f) / 1.055f, 2.4f) : c / 12.92f;
         }
     const CollectMapView &v = g.view;
-    float s = fminf(g.w / 1280.f, g.h / 720.f), lx = x * v.scale[0] * v.zoom + v.translate[0];
+    float s = fminf(g.w / 1280.f, g.h / 720.f), lx = collect_map_x(&v, x);
     float ly = -z * v.scale[1] * v.zoom + v.translate[1], r = rad * v.scale[0] * v.zoom * s;
     float cx = g.w * .5f + lx * s, cy = g.h * .5f - ly * s;
     int x0 = (int)fmaxf(floorf(cx - r), floorf(g.w * .5f - v.half[0] * s)), x1 = (int)fminf(ceilf(cx + r), ceilf(g.w * .5f + v.half[0] * s));
@@ -3326,7 +3350,7 @@ static void collect_map_draw(ImGuiIO &io) {
         if (k_now[i] < 0) k_now[i] = g_collect_alpha < 1 ? k_to[i] : 0;
         k_now[i] += fminf(fmaxf(k_to[i] - k_now[i], -dt / .25f), dt / .25f);
     }
-    auto screen = [&](float x, float z) { return ImVec2(cx + (x * k0 + v.translate[0]) * s, cy - (-z * k1 + v.translate[1]) * s); };
+    auto screen = [&](float x, float z) { return ImVec2(cx + collect_map_x(&v, x) * s, cy - (-z * k1 + v.translate[1]) * s); };
     ImVec2 lo(cx - v.half[0] * s, cy - v.half[1] * s), hi(cx + v.half[0] * s, cy + v.half[1] * s);
     dl->PushClipRect(lo, hi, true);
     float r = COLLECT_R * k0 * s, near = COLLECT_R * COLLECT_R;
@@ -3418,7 +3442,7 @@ static void pins_map(ImDrawList *dl, ImGuiIO &io, const CollectMapView &v) {
     dl->PushClipRect(ImVec2(cx - v.half[0] * s, cy - v.half[1] * s), ImVec2(cx + v.half[0] * s, cy + v.half[1] * s), true);
     const MapPin *p;
     for (int i = 0, n = map_pins(&p); i < n; i++)
-        pin_draw(dl, ImVec2(cx + (p[i].x * k0 + v.translate[0]) * s, cy - (-p[i].z * k1 + v.translate[1]) * s), (i == under ? 13 : 10) * u,
+        pin_draw(dl, ImVec2(cx + collect_map_x(&v, p[i].x) * s, cy - (-p[i].z * k1 + v.translate[1]) * s), (i == under ? 13 : 10) * u,
                  k_pin_colour[p[i].colour]);
     dl->PopClipRect();
 }
@@ -4007,7 +4031,7 @@ static void page_frame(int id, float scale, bool in_game, bool enter, void (*bef
     if (before) before(id, scale);  // (the start screen's own part of a page: Mods' SWMM+ card)
     ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
     if (enter) {
-        if (id == 8) {  // (pages without option rows: their first control; option-row pages: opt_focus_first)
+        if (id == 8 || id == 13) {  // (pages without option rows: their first item; the others: opt_focus_first)
             opt_focus_first(false);
             ImGui::SetKeyboardFocusHere();
             ImGui::SetNavCursorVisible(true);
@@ -4029,11 +4053,13 @@ static void page_frame(int id, float scale, bool in_game, bool enter, void (*bef
 
 // The start screen draws a settings page (launcher.mm: its sidebar is its own): in its fonts
 void menu_page_draw(int id, float scale, ImFont *font, ImFont *font_big, ImFont *font_semi, bool enter,
-                    void (*before)(int id, float scale)) {
+                    bool game_running, void (*before)(int id, float scale)) {
     ImFont *f0 = g_font, *f1 = g_font_big, *m0 = g_menu_font, *m1 = g_menu_font_big, *m2 = g_menu_font_semi;
     g_font = g_menu_font = font, g_font_big = g_menu_font_big = font_big, g_menu_font_semi = font_semi;
     g_tab = id;
+    g_page_game_running = game_running;
     page_frame(id, scale, false, enter, before);
+    g_page_game_running = false;
     g_font = f0, g_font_big = f1, g_menu_font = m0, g_menu_font_big = m1, g_menu_font_semi = m2;
 }
 
@@ -4255,7 +4281,7 @@ static void link_health_draw(ImGuiIO &io, float scale) {
 }
 
 static void inventory_durability_draw(const ImGuiIO &io) {
-    DurabilityLabel labels[20];
+    DurabilityLabel labels[DURABILITY_LABELS];
     int count = inventory_durability(labels);
     if (!count) return;
     int drop = quick_drop_hint_state();
@@ -4270,10 +4296,11 @@ static void inventory_durability_draw(const ImGuiIO &io) {
         ImVec2 extent = g_menu_font->CalcTextSizeA(size, FLT_MAX, 0, text);
         ImVec2 pos(roundf(io.DisplaySize.x * .5f + d.x * scale - extent.x * .5f),
                    roundf(io.DisplaySize.y * .5f - d.y * scale));
-        ImU32 color = d.current < 20 * d.maximum ? IM_COL32(255, 115, 100, 255) :
-                      d.current <= 50 * d.maximum ? IM_COL32(255, 218, 100, 255) : IM_COL32_WHITE;
+        int alpha = (int)(255 * d.alpha + .5f);
+        ImU32 color = d.current < 20 * d.maximum ? IM_COL32(255, 115, 100, alpha) :
+                      d.current <= 50 * d.maximum ? IM_COL32(255, 218, 100, alpha) : IM_COL32(255, 255, 255, alpha);
         draw->AddRectFilled(ImVec2(pos.x - 3 * scale, pos.y), ImVec2(pos.x + extent.x + 3 * scale, pos.y + size),
-                            IM_COL32(0, 0, 0, 180), 3 * scale);
+                            IM_COL32(0, 0, 0, (int)(180 * d.alpha + .5f)), 3 * scale);
         draw->AddText(g_menu_font, size, pos, color, text);
     }
 }
@@ -4390,6 +4417,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 
     if (g_settings.perf_overlay != PERF_OFF) perf_overlay_draw(io, scale);
     if (!open && !kbd && !sizes && !con) link_health_draw(io, scale);
+    auto_quality_frame();
     if (!open && !kbd && !sizes && !con && bench_hud_visible()) bench_ui_overlay(io.DisplaySize.x, io.DisplaySize.y, scale);
     ach_ui_toasts(io.DisplaySize.x, io.DisplaySize.y, scale);
     if (!open && !kbd && !sizes && !con) tilinkbeats_ui_draw(io.DisplaySize.x, io.DisplaySize.y);

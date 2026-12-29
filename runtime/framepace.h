@@ -22,6 +22,8 @@ bool framepace_title_ui(void);
 bool framepace_dlc_ui(void);
 // The loading screen is up (a 16:9 layout: its tip, the logo)
 bool framepace_loading_ui(void);
+bool framepace_game_over_ui(void);       // the Game Over menu is up and takes buttons
+bool framepace_game_over_quit_ui(void);  // ... and the quit window is over it
 bool framepace_loading_black(void);  // (and the world is hidden by it: not in its fades)
 bool framepace_save_load_ui(void);    // the native Load dialog on the title screen or over the pause menu
 // The pause menu's pages or the map are up (16:9 layouts that cover the whole picture)

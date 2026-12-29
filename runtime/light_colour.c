@@ -121,7 +121,7 @@ void light_colour_apply(float rgb[3]) {
 }
 
 void light_colour_block(void *out) {
-    float b[LIGHT_KIND_COUNT * 4 + 2][4];
+    float b[LIGHT_KIND_COUNT * 4 + 3][4];  // (the last row, where Link is, is exec_desc.c's)
     uint32_t on = 0;
     memset(b, 0, sizeof b);
     for (int k = 0; k < LIGHT_KIND_COUNT; k++) {

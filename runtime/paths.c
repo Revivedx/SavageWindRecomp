@@ -395,6 +395,20 @@ bool rt_remove_game_file(const char *game_dir, const char *name) {
 
 bool rt_is_link(const char *p) { return is_link(p); }
 
+bool rt_player_link(const char *game_dir, bool dlc_only, char *path, size_t n, char *to, size_t nto) {
+    static const char *const names[] = {NULL, "exefs", "romfs", "aoc1", "aoc2"};
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        char ours[1100];
+        if (dlc_only && names[i] && names[i][0] != 'a') continue;
+        if (names[i]) snprintf(path, n, "%s/%s", game_dir, names[i]);
+        else snprintf(path, n, "%s", game_dir);
+        if (!is_link(path) || (names[i] && is_default_dir(game_dir) && our_link(names[i], ours, sizeof ours))) continue;
+        if (!rt_real_path(path, to, nto) && !link_target(path, to, nto)) snprintf(to, nto, "?");
+        return true;
+    }
+    return false;
+}
+
 bool rt_remove_game_files(const char *game_dir) {
     if (!game_dir_ok(game_dir)) {
         fprintf(stderr, "[paths] refusing to delete game files in %s (not <data root>/extracted)\n", game_dir);

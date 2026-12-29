@@ -3,6 +3,9 @@
 // test_nup <file.nup>... [--to <folder>] [--read <folder> [every]]: --read compares each file (one in every, by default all),
 // read in place, whole and in pieces, with the same one extracted there
 #include "../runtime/nup.c"
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
@@ -340,6 +343,50 @@ static void reading(void) {
     remove(NUP_FILE);
 }
 
+// Extracting over a file that is there: it can be the player's own under another name, so it is replaced and never written
+static bool says(const char *path, const char *text) {
+    char b[64] = "";
+    FILE *f = fopen(path, "rb");
+    if (f) b[fread(b, 1, sizeof b - 1, f)] = 0, fclose(f);
+    return f && !strcmp(b, text);
+}
+static void over_a_file(void) {
+#define TO_DIR "test_nup_out"
+    static const char *const own = TO_DIR "/own", *const to = TO_DIR "/romfs/raw";
+    char found[300] = "", part[300];
+    remove(to), remove(own), remove(TO_DIR "/romfs/big");
+    mkdir(TO_DIR, 0755), mkdir(TO_DIR "/romfs", 0755);
+    FILE *f = fopen(own, "wb");
+    fputs("the player's", f), fclose(f);
+#ifdef _WIN32
+    CHECK(CreateHardLinkA(to, own, NULL), "a hard link");
+#else
+    CHECK(!link(own, to), "a hard link");
+#endif
+    Nup *n = in_place(8, (uint64_t)8 * BLOCK + LAST, true);
+#ifdef _WIN32
+    FILE *held = fopen(to, "rb");
+    NupResult h = nup_extract(n, TO_DIR, NULL, NULL, NULL, found, sizeof found);
+    CHECK(h == NUP_HELD && !strcmp(found, "romfs/raw") && says(own, "the player's"), "over a file in use: %d %s", h, found);
+    fclose(held);
+    CHECK(says(to, "the player's"), "the file in use was changed");
+#endif
+    NupResult r = nup_extract(n, TO_DIR, NULL, NULL, NULL, found, sizeof found);
+    CHECK(r == NUP_OK && says(to, "raw file") && says(own, "the player's"), "over a hard link: %d %s", r, found);
+    nup_close(n);
+    // a damaged one: the file there stays
+    n = in_place(8, (uint64_t)8 * BLOCK + LAST, false);
+    f = fopen(TO_DIR "/romfs/big", "wb"), fputs("older", f), fclose(f);
+    r = nup_extract(n, TO_DIR, NULL, NULL, NULL, found, sizeof found);
+    CHECK(r != NUP_OK && says(TO_DIR "/romfs/big", "older"), "a damaged one over a file: %d", r);
+    nup_close(n);
+    for (int i = 0; i < MAX_THREADS; i++) {
+        gf_part(part, sizeof part, to, i);
+        CHECK(remove(part), "a temporary file left, %d", i);
+    }
+    remove(to), remove(own), remove(TO_DIR "/romfs/big"), rmdir(TO_DIR "/romfs"), rmdir(TO_DIR), remove(NUP_FILE);
+}
+
 // ---- a real one against the files extracted from it
 typedef struct { Nup *n; const char *dir; int every; atomic_int next, files, bad; _Atomic uint64_t bytes; } Real;
 static void *real_thread(void *arg) {
@@ -389,6 +436,7 @@ int main(int argc, char **argv) {
     if (argc < 2) {
         synthetic();
         reading();
+        over_a_file();
         printf(fails ? "NUP reader: %d failed\n" : "NUP reader: ok\n", fails);
         return fails != 0;
     }

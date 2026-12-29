@@ -69,7 +69,7 @@ static void update_drop_hint(Cpu *c) {
 
 // Show Equipment Durability in the selector on screen: weapons, shields and bows
 static void selector_durability(Cpu *c) {
-    extern void quick_selector_durability(uint64_t, int, int, bool, bool);
+    extern void quick_selector_durability(Cpu *, uint64_t, int, bool, bool);
     const bool replace = quick_replace_active();
     uint64_t screen = c->x[0];
     if ((!replace && !g_settings.show_durability) || !g_site.pouch_lock || !g_site.pouch_unlock || !guest_range(screen, 0x38e5) || LD8(screen + 0x38e4) == 2 ||
@@ -77,8 +77,7 @@ static void selector_durability(Cpu *c) {
     uint64_t mgr = LD64(screen + 0x3640);
     if (!guest_range(mgr, 0x45000)) return;
     probe_call(c, g_site.pouch_lock, mgr + 0x28, 0, 0);
-    quick_selector_durability(screen, (int32_t)LD32(screen + 0x3880), (int32_t)LD32(screen + 0x387c), replace,
-                              quick_replace_bottom_layout());
+    quick_selector_durability(c, screen, (int32_t)LD32(screen + 0x3880), replace, quick_replace_bottom_layout());
     probe_call(c, g_site.pouch_unlock, mgr + 0x28, 0, 0);
 }
 

@@ -1,6 +1,7 @@
 // User settings (savagewind.ini in the data root, runtime/paths.h), edited from the in-game menu.
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 
 // Upscalers (Video > Upscaler; runtime/nvn/output_scale.c): Off renders at the window's size; the others render
 // smaller by their quality mode's factor and scale up to the window. DLSS needs NVIDIA's DLLs, which the setup downloads.
@@ -28,6 +29,7 @@ enum { UPSCALE_OFF = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /* AMD
 // while Video > Advanced > Dynamic resolution is on (one setting, two shapes - see nvn/output_scale.c).
 enum { UPQ_ULTRA = 0, UPQ_QUALITY = 1, UPQ_BALANCED = 2, UPQ_PERFORMANCE = 3, UPQ_ULTRA_PERFORMANCE = 4,
        UPQ_NATIVE = 5, UPQ_DYNAMIC = 6, UPQ_COUNT };
+enum { DLSS_PRESET_OPT_AUTO = 0, DLSS_PRESET_OPT_E = 1, DLSS_PRESET_OPT_K = 2, DLSS_PRESET_OPT_COUNT };
 // TAA (Vulkan): the game's own motion vectors (vulkan/mvec.c) and a jittered camera (output_scale.c rt_jitter_on)
 // blend each frame with the ones before it (vulkan/exec.c mvec_taa)
 enum { AA_OFF = 0, AA_SMAA = 1, AA_TAA = 2 };
@@ -127,6 +129,7 @@ typedef struct {
     bool config_max;
     int upscaler;        // UPSCALE_*: Off (render at the window's size), or render smaller and scale up
     int upscale_quality; // UPQ_*: the upscaler's mode (how much smaller it renders)
+    int dlss_preset;     // DLSS_PRESET_OPT_*: Auto (E on RTX 20/30, K on RTX 40+), CNN (E), Transformer (K)
     int antialias;       // AA_*: anti-aliasing of the game image before it is scaled to the window
     bool game_fxaa;      // the game's own FXAA, in its scene -> final image composite (vulkan/exec.c fxaa_patch)
     bool wet_fix;        // Video > Wet grass fix: tames the white glare of rain in sunshine (maxwell/translate.c maxwell_wet_lighting)
@@ -319,7 +322,10 @@ typedef struct {
     bool light_shafts;      // beams of light through trees and openings (off: skipped: vulkan/exec.c)
     bool map_zoom_blur;  // the blur the world map lays over itself as it opens and after each zoom (off: its blend
                          // draws are skipped: vulkan/exec.c)
+    bool menu_blur;      // the blur over the world behind the quick menus of weapons, shields, bows and runes (off: its blend
+                         // draw is skipped: vulkan/exec.c menu_blur_held)
     bool grass;          // grass blades and crossed quads (off: draw_distance.c hides both layers)
+    bool cut_grass;      // weapons, bombs and the like cut the grass (off: it stays standing: draw_distance.c rt_grass_cut)
     bool grass_quads;    // distant ground-cover layer (crossed quads; off: keeps near grass blades only)
     bool fixed_lod;      // (Fixed high LOD, removed: always false; the presets still list it)
     int grass_distance;  // GRASS_DIST_*: independent grass draw distance (0: follow draw_distance)
@@ -407,6 +413,7 @@ typedef struct {
     int climb_speed;         // percent of the speed Link climbs at (MOVE_SPEED_CHOICES, link_perks.c)
     int swim_speed;          // percent of the speed Link swims at (MOVE_SPEED_CHOICES, link_perks.c)
     int run_speed;           // percent of the speed Link walks and runs at (MOVE_SPEED_CHOICES, link_perks.c)
+    int sprint_speed;        // the same while he sprints, on top of run_speed (free_sprint.c rt_sprinting)
     bool resist_heat;        // hot places do Link no harm (link_perks.c rt_armor_resist)
     bool resist_cold;        // cold places do Link no harm (link_perks.c rt_armor_resist)
     bool resist_fire;        // Link does not catch fire (link_perks.c rt_armor_resist)
@@ -433,11 +440,14 @@ typedef struct {
     char game_files_dir[512];  // Savage Wind's folder for the game files in a place the player chose ("": extracted/ in the data root; runtime/paths.h)
     char wrapper_cmd[256];  // optional command to wrap the launched game process ("" = none; %command% or appended)
     bool auto_continue;  // Gameplay > Start at Continue: past the start screen into the latest save (hle/input.c)
+    bool game_over_continue;  // Gameplay > Continue after Game Over: the menu's Continue by itself (runtime/game_over.c)
     int text_speed;      // TEXT_SPEED_*: dialogue text appearance speed (Normal, Fast, Instant)
     int text_size;       // Accessibility > Dialogue text size, percent (TEXT_SIZE_CHOICES, vulkan/exec.c)
     unsigned different_files;  // the videos and songs with other contents the setup told the player about (a CRC-32 of their list), 0: none
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool camera_keep_stealth;  // Gameplay > Keep crouch after camera (runtime/camera_stealth.c)
+    int auto_level;      // the level Automatic quality chose last (auto_quality.h AQ_*), -1: none, or a preset was picked since
+    uint32_t by_hand;    // the preset's settings the player changed one by one (auto_quality_plan.h AQF_*, a bit each)
 } Settings;
 
 #define RUMBLE_STRENGTH_MIN 10
@@ -478,6 +488,16 @@ static inline bool graphics_preset_rt(int preset) { return preset >= GPRESET_CON
 int graphics_preset_count(int kind);         // how many presets this machine offers: the rows of Graphics preset
 int graphics_preset_id(int row, int kind);   // the preset of an offered row (-1 past the last: Custom)
 int graphics_preset_row(int preset, int kind);  // an offered preset's row, or -1
+// Automatic quality (Video > Automatic (benchmark)): a level (auto_quality.h AQ_*) applied over the settings. What the
+// player set by hand stays, and so does the upscaler when it is another than FSR 1; with all, only the upscaler does.
+// Masks of auto_quality_plan.h AQF_*.
+extern const char *const g_auto_quality_names[5];    // the levels (ui/auto_quality_ui.mm)
+extern const char *const g_auto_quality_titles[17];  // the settings, as their rows in Video are called
+int auto_quality_level(void);  // the level the settings come from, the player's own changes aside
+int auto_quality_shown(void);  // the level Automatic chose, while the settings are still exactly it (-1: no)
+uint32_t auto_quality_apply(int level, bool all, uint32_t *kept);  // what it changed; kept: what it left to the player
+uint32_t auto_quality_same(bool all);  // levels that would leave the settings as the next one up does (1 << level)
+uint32_t auto_quality_undo(void);  // the last one put back, but for what the player has set since; what it changed
 // This machine is a PC handheld (runtime/handheld.h), a Steam Deck; the size of its screen (false: the desktop's)
 bool settings_handheld(void);
 bool settings_steam_deck(void);
@@ -490,7 +510,7 @@ const char *settings_file(void);  // savagewind.ini, or SAVAGEWIND_SETTINGS
 extern const char *const g_weather_keys[WEATHER_COUNT];  // (the ini and `weather` names: game, no_rain, ..., sun_shower)
 #define CRYONIS_CHOICES {3, 5, 10, 20}  // (blocks at once; 3: the game's own)
 #define CRYONIS_MAX 20
-#define MOVE_SPEED_CHOICES {50, 75, 100, 125, 150, 200, 300}  // (percent of the game's: run_speed, climb_speed, swim_speed)
+#define MOVE_SPEED_CHOICES {50, 75, 100, 125, 150, 200, 300}  // (percent of the game's: run_speed, sprint_speed, climb_speed, swim_speed)
 #define DAMAGE_CHOICES {25, 50, 75, 100, 150, 200, 300, 400}  // (Accessibility's damage multipliers, percent)
 // (percent; 0: no perfect dodges, so no Flurry Rush; 100: the game's own, 500: 5 times it)
 #define PERFECT_DODGE_WINDOW_CHOICES {0, 100, 125, 150, 200, 300, 500}
@@ -561,6 +581,7 @@ unsigned settings_weather_forecast_options(void);
 unsigned settings_take_weather_refresh(void);  // returns the previous options and consumes the refresh request
 void settings_set_weather_forecast_option(int *setting, int value);
 void settings_save(void);
+void settings_game(bool on);       // the game runs (main.c): saves keep the file's dlss_preset
 void settings_save_hold(bool on);  // on: g_settings has a benchmark's own values; a save asked for waits for off
 int hdr_look_current(void);   // 0 Off, 1..3 the selected slot while its values still match, or 4 (Custom)
 void hdr_look_apply(int slot);  // 0 Off, 1..3 a saved slot, into the HDR settings

@@ -116,8 +116,8 @@ static void draw_cells(ImDrawList *dl, const CollectPlace *p, int n, const Colle
                        ImVec2 lo, ImVec2 hi, float a) {
     static Cell cells[ROWS][COLS];
     memset(cells, 0, sizeof cells);
-    float side = CELL * u, kx = v.scale[0] * v.zoom * s, kz = v.scale[1] * v.zoom * s;
-    float ox = cx + v.translate[0] * s, oy = cy - v.translate[1] * s;  // (the world's middle on the screen)
+    float side = CELL * u, ox = cx + collect_map_x(&v, 0) * s, oy = cy - v.translate[1] * s;  // (the world's middle on the screen)
+    float kx = (v.mirrored ? -v.scale[0] : v.scale[0]) * v.zoom * s, kz = v.scale[1] * v.zoom * s;
     int c0 = (int)floorf((lo.x - ox) / side), r0 = (int)floorf((lo.y - oy) / side);
     for (int i = 0; i < n; i++) {
         if (!place_shown(p[i])) continue;
@@ -158,7 +158,8 @@ static void draw_cells(ImDrawList *dl, const CollectPlace *p, int n, const Colle
 
 static void draw_singles(ImDrawList *dl, const CollectPlace *p, int n, const CollectMapView &v, float cx, float cy, float s, float u,
                          ImVec2 lo, ImVec2 hi, float a) {
-    float kx = v.scale[0] * v.zoom * s, kz = v.scale[1] * v.zoom * s, ox = cx + v.translate[0] * s, oy = cy - v.translate[1] * s;
+    float kx = (v.mirrored ? -v.scale[0] : v.scale[0]) * v.zoom * s, kz = v.scale[1] * v.zoom * s;
+    float ox = cx + collect_map_x(&v, 0) * s, oy = cy - v.translate[1] * s;
     ImVec2 cur(ox + v.cursor[0] * kx, oy + v.cursor[1] * kz);
     float near = NEAR * u * NEAR * u;
     const CollectPlace *at = nullptr;

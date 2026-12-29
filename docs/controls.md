@@ -24,7 +24,7 @@ controller's own actuators, left and right, with its own frequencies. The contro
 four channels, as Windows and Linux do over USB; over Bluetooth the normal rumble stays.
 
 Audio / Controls > DualSense speaker (off by default): with a DualSense on a USB cable (and Steam Input off for the game),
-handheld cues (Sheikah Slate, Sensor, Korok, Champion ready, heart alert, runes) and tactile layers (bow release twang,
+handheld cues (Sheikah Slate, Sensor, Korok, Champion ready, heart alert, runes: Remote Bomb, Cryonis) and tactile layers (bow release twang,
 raindrops, weapon/shield/paraglider) play through the controller's built-in speaker over the same four-channel USB audio
 device, shaped by a 350 Hz high-pass filter. **Layered** keeps tactile cues at full level on the main speakers and gently
 ducks handheld cues (-6 dB); **Focused** lowers handheld cues further on the main speakers (-12 dB, Sheikah Sensor -18 dB,
@@ -52,8 +52,15 @@ Keyboard and mouse defaults:
 | Tilt the controller (hold, motion puzzles) | T + mouse | | |
 
 Every game action has its own key and its own controller button, set on the Key bindings page of the game's Options
-(a keyboard/mouse button and a controller button per row; see [ACTIONS.md](ACTIONS.md)). Mouse sensitivity
-(horizontal and vertical), Y inversion and motion sensitivity and inversion are on the Controls page. The game's
+(a keyboard/mouse button and a controller button per row; see [ACTIONS.md](ACTIONS.md)). A second key or button for the
+same action, such as a back paddle for Sprint, is set with the **+** beside each binding on the Controls page of F1 or of
+Savage Wind Configuration; the game's own page shows and sets the first one only. Interact and Sprint can share a
+button: held, it sprints, also past a chest or an item; pressed with a prompt on screen, it does what the prompt says.
+**Climb down a ledge** has a row of its own, with nothing bound at first: Interact climbs down, as in the game. Once you
+bind it on the keyboard or the controller, Interact no longer climbs down there, so you can talk or pick things up near
+an edge without climbing down by mistake. If a mod changes the words of that prompt, Interact goes on climbing down.
+A mod that draws the HUD's buttons with its own pictures keeps them, so that prompt can show Interact's.
+Mouse sensitivity (horizontal and vertical), Y inversion and motion sensitivity and inversion are on the Controls page. The game's
 button prompts show the keys you bound, or your controller's own buttons (Controls > Button icons: Automatic follows
 the device you use). The mouse turns the camera directly, as in a PC game: 0.022° per count at 100% sensitivity (as
 Quake and Source count it), on both axes (the vertical one scaled by Controls > Mouse vertical sensitivity), with no

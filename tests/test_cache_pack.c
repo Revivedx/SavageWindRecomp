@@ -78,6 +78,43 @@ int main(int argc, char **argv) {
     struct stat st;  // read ahead: the whole of pack.bin, past several of its 4 MB pieces
     CHECK(stat(bin, &st) == 0 && st.st_size > (8 << 20) && cache_pack_read_ahead(dir) == (uint64_t)st.st_size);
     CHECK(cache_pack_read_ahead("no such folder") == 0 && good(p, 4321, 0) && put(p, 9002, 0));  // (still the writer)
+    // some held in memory: each is given out once, then read as ever; one stored again since is the new one
+    uint64_t ids[700], need = 0, sum = 0;
+    for (uint64_t i = 0; i < 700; i++) ids[i] = (i * 13 + i / 100 * 900) % 9500;  // (runs, long gaps, some not there)
+    ids[1] = ids[0];
+    for (int i = 0; i < 700; i++) {
+        bool again = false;
+        for (int j = 0; j < i; j++) again |= ids[j] == ids[i];
+        if (!again && cache_pack_has(p, ids[i])) sum += len_of(ids[i]);
+    }
+    CHECK(cache_pack_hold(p, ids, 700, sum - 1, &need) == 0 && need == sum);  // (no room for them)
+    CHECK(cache_pack_hold(p, ids, 700, sum, &need) == sum && need == sum);
+    CHECK(put(p, ids[5], 4) && good(p, ids[5], 4) && put(p, ids[5], ids[5] == 7));
+    FILE *lost = fopen(bin, "r+b");  // (from memory: the file's bytes are others now)
+    uint8_t keep[4096], other[4096];
+    memset(other, 0x5A, sizeof other);
+    fseek(lost, 0, SEEK_SET);
+    CHECK(fread(keep, 1, sizeof keep, lost) == sizeof keep);
+    fseek(lost, 0, SEEK_SET);
+    fwrite(other, 1, sizeof other, lost);
+    fflush(lost);
+    uint64_t n0, n1, ns0, ns1;
+    cache_pack_reads(&n0, &ns0);
+    CHECK(ids[0] == 0 && good(p, 0, 0));
+    cache_pack_reads(&n1, &ns1);
+    CHECK(n1 == n0 && ns1 == ns0);  // (nothing read)
+    fseek(lost, 0, SEEK_SET);
+    fwrite(keep, 1, sizeof keep, lost);
+    fclose(lost);
+    for (int r = 0; r < 2; r++)
+        for (int i = 0; i < 700; i++) CHECK(cache_pack_has(p, ids[i]) ? good(p, ids[i], ids[i] == 7) : ids[i] == 9001 || ids[i] > 9002);
+    cache_pack_reads(&n0, &ns0);
+    CHECK(good(p, 0, 0));
+    cache_pack_reads(&n1, &ns1);
+    CHECK(n1 == n0 + 1 && ns1 >= ns0);
+    CHECK(cache_pack_hold(p, ids, 700, 1u << 30, &need) == sum);  // (twice, and closed with some left)
+    CHECK(cache_pack_hold(p, ids, 0, 1u << 30, &need) == 0 && need == 0);
+    CHECK(cache_pack_hold(p, ids, 700, 1u << 30, &need) == sum);
     CHECK(put(p, 9001, 0));
     cache_pack_close(p);
 

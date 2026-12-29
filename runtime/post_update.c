@@ -221,7 +221,8 @@ void post_update_reset_shaders(const char *version) {
     // this version may be the one that gets through (#1502).
     static const char *const dirs[] = {"xlate", "spirv"};
     static const char *const files[] = {"vk_pipelines.bin", "vk_precompiled.bin", "precompiled.txt",
-                                        "vk_precompile_crashes.txt"};
+                                        "vk_precompile_crashes.txt", "vk_precompiled_refused.txt",
+                                        "vk_precompiled_unread.txt"};
     char q[1100];
     for (size_t i = 0; i < sizeof dirs / sizeof *dirs; i++) {
         cache_file(q, sizeof q, dirs[i]);

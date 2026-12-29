@@ -53,7 +53,8 @@ enum {
     CUE_HEART_ALERT_S,
     CUE_LOCKON,
     CUE_REMOTE_BOMB,
-    CUE_ICE_MAKER,
+    CUE_ICE_FREEZE,
+    CUE_ICE_SHATTER,
     CUE_BOW_RELEASE,
     CUE_BOW_EMPTY,
     CUE_WEAPON_BROKEN,
@@ -86,7 +87,9 @@ static const CueDef k_cue_defs[CUE_COUNT] = {
     [CUE_HEART_ALERT_S]  = {"Sys_HeartAlert_S", false, DS_DUCK_DIEGETIC, 0.65f, 160000000ull},
     [CUE_LOCKON]         = {"Sys_MainScreen_Lockon", false, DS_DUCK_DIEGETIC, 0.62f,  60000000ull},
     [CUE_REMOTE_BOMB]    = {"RemoteBomb", false, DS_DUCK_DIEGETIC, 0.65f,  80000000ull},
-    [CUE_ICE_MAKER]      = {"Sys_Item_IceMaker_Making", false, DS_DUCK_DIEGETIC, 0.68f, 100000000ull},
+    // (not Sys_Item_IceMaker_Making: the game repeats it all the time Cryonis is aimed at water, #1676)
+    [CUE_ICE_FREEZE]     = {"IceMakerBlock_TouchMaking", false, DS_DUCK_DIEGETIC, 0.68f, 100000000ull},
+    [CUE_ICE_SHATTER]    = {"IceMakerBlock_Crush", false, DS_DUCK_DIEGETIC, 0.68f, 100000000ull},
     [CUE_BOW_RELEASE]    = {"Bow_Release", true,  DS_DUCK_NONE,     0.62f, 120000000ull},
     [CUE_BOW_EMPTY]      = {"SE_BW_SHOT_EMPTY", false, DS_DUCK_NONE,     0.60f, 120000000ull},
     [CUE_WEAPON_BROKEN]  = {"Weapon_Broken", false, DS_DUCK_NONE,     0.68f, 100000000ull},
@@ -447,6 +450,35 @@ static int load_bars_path(const char *path) {
     return n;
 }
 
+// One bank of a pack, without reading the rest of the pack (TitleBG.pack: 140 MB)
+static int load_pack_bars(const char *path, const char *name) {
+    GfFile *f = gf_open(path);
+    if (!f) return 0;
+    uint64_t fsz = gf_size(f);
+    uint8_t head[0x20], *index = NULL, *bars = NULL;
+    uint32_t data = 0;
+    int hits = 0;
+    if (gf_pread(f, head, sizeof head, 0) == (int64_t)sizeof head && !memcmp(head, "SARC", 4) && !bars_big(head + 6)) data = bars_rd32(head + 0xC, false);
+    if (data > sizeof head && data <= (4u << 20) && data <= fsz && (index = malloc(data)) && gf_pread(f, index, data, 0) == (int64_t)data) {
+        int count = sarc_count(index, data);
+        for (int i = 0; i < count; i++) {
+            const uint8_t *node = index + 0x20 + (size_t)i * 16;
+            uint32_t attr = bars_rd32(node + 4, false), start = bars_rd32(node + 8, false), end = bars_rd32(node + 12, false);
+            size_t at = 0x20 + (size_t)count * 16 + 8 + (size_t)(attr & 0xFFFFFF) * 4;
+            if (!(attr >> 24) || at >= data || strncmp((const char *)index + at, name, data - at)) continue;
+            size_t size = end > start ? end - start : 0;
+            if (size && size <= (64u << 20) && data + (uint64_t)end <= fsz && (bars = malloc(size)) &&
+                gf_pread(f, bars, size, data + (uint64_t)start) == (int64_t)size)
+                hits = parse_bars_buffer(bars, size);
+            break;
+        }
+    }
+    free(bars);
+    free(index);
+    gf_close(f);
+    return hits;
+}
+
 typedef struct {
     const char *dir;
     int hits;
@@ -495,6 +527,8 @@ static void *cue_loader_main(void *arg) {
             free(pack);
         }
     }
+    if (!atomic_load_explicit(&g_loader_cancel, memory_order_relaxed) && rt_game_path("romfs/Pack/TitleBG.pack", path, sizeof path))
+        hits += load_pack_bars(path, "Sound/Resource/Obj_IceMakerBlock.bars");
     // Scan remaining Sound/Resource/*.bars metadata to collect weapon/bow/paraglider/rune cues.
     if (!atomic_load_explicit(&g_loader_cancel, memory_order_relaxed) && !all_exact_cues_loaded() &&
         rt_game_path("romfs/Sound/Resource", path, sizeof path)) {

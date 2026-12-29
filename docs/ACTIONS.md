@@ -1,7 +1,8 @@
 # Per-action bindings
 
-Each game action owns one keyboard/mouse binding and one controller binding. Its factory defaults are copied from
-its Switch button's original layout using the fixed 1.9.0 mask table below: Jump starts on Space / North, Interact
+Each game action owns one keyboard/mouse binding and one controller binding, and an optional second one of each
+(`act_key2_<id>` / `act_pad2_<id>` in the ini, the **+** in the overlay and in Configuration). Its factory defaults
+are copied from its Switch button's original layout using the fixed 1.9.0 mask table below: Jump starts on Space / North, Interact
 on E / East, and so on. If either device differs from its factory default, the action reads its own host bindings on
 both devices, independent of raw Switch rebinds. With both devices at factory defaults, the game answers through the
 Switch layer as before, preserving its Jump button change option and raw Switch injection. Multiple actions may share
@@ -87,6 +88,7 @@ own page lists it greyed too.
 | Id | Action | Default (Switch button) | Notes |
 |---|---|---|---|
 | 0 | Interact | A | |
+| 41 | Climb down a ledge | none | not one of the game's: Interact's prompt at an edge, on a binding of its own |
 | 2 | Jump | X | |
 | 3 | Attack | Y | |
 | 5 | Shield bash | A | with the shield up |
@@ -127,7 +129,7 @@ act_pad_9 = none
 ```
 
 `act_key_<id>` / `act_pad_<id>` take a key or controller button name as `bind_key_*` / `bind_pad_*` do (`none`: no
-binding). `<id>` is the game's action number, 0 to 40. A missing action/device line starts from its factory default;
+binding). `<id>` is the game's action number, 0 to 40, or 41 for Climb down a ledge. A missing action/device line starts from its factory default;
 when loading a legacy file without `act_schema = 2`, `bind_key_<button>` and `bind_pad_<button>` lines migrate into
 bindings for actions reading that button unless an explicit action line exists on that device. Explicit lines win
 in either file order. Migration uses the
@@ -165,6 +167,16 @@ One action follows another: Lower shield, which puts the weapon away before Link
 has a binding of its own and Lower shield is still at its factory binding on that device (#1468). Bound elsewhere, it
 answers from its own binding only. The rule reads the stored binding, so it needs no extra line in savagewind.ini.
 
+Climb down a ledge (41, #1658) is one of Interact's prompts, not an action the game asks about: at an edge Link can
+climb down from, the game asks for Interact. Nothing is bound at first, and Interact climbs down as always. Once the
+row has a binding on the keyboard or the controller, Interact no longer climbs down on that device, and the row's
+binding answers the game's question about Interact while that prompt is on screen, and only then: every other prompt
+stays Interact's. The prompt's picture shows the row's binding, also with
+Prompts follow action bindings off: Interact's button does nothing there. The prompt is
+known by its words, which `runtime/prompt_text.c` reads once from the player's own game files, in the text language; only
+a hash of them is kept. When they aren't found there, when another prompt of that slot has the same words, or when a mod
+has changed them on screen, the row does nothing and Interact keeps the prompt.
+
 An answered action reads host keys/mouse buttons and controller buttons directly. A device left at its factory default
 uses that default host input when the other device is customized. The main thread publishes which actions each side
 holds on every key or button event; the game thread freezes that once per controller poll (`act_poll`, in `fill_state`), and "pressed" is the edge between two polls. A press nobody asked about
@@ -188,7 +200,9 @@ before the next poll is kept for the next query, so a short tap is not lost.
   own binding in gold, grey for its factory binding (where the game's swap puts it) or, for Lower shield, Sprint's.
 - While the HUD's A prompt or a conversation is up, any action answering on Interact's button (a main or second
   binding, either device, or a factory binding the game's swap puts there) is not pressed: the button does what the
-  prompt says, as on the Switch where they are different buttons.
+  prompt says, as on the Switch where they are different buttons. Sprint is the exception while its button was already
+  held when the HUD's prompt appeared: it goes on, with whatever else was held with it, and a new press is
+  the prompt's (#733). Not in a conversation.
 - The 13 ids the game never asks about (1, 4, 6, 7, 8, 16, 20 to 24, 29, 30) are not on the page. No id above 40 is used:
   all 175 query sites (157 calls and 18 tail branches, in 91 functions) pass a constant from 0 to 40.
 

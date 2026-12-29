@@ -52,10 +52,11 @@ bool light_colour_matrix(int kind, float m[9]);
 void light_colour_apply(float rgb[3]);
 // The block the shaders read: three vec4 rows a kind (xyz the matrix's row); a vec4 a kind for what glows (xyz the
 // colour chosen at full strength, w the saturation's scale, below 0 with the game's own colour); a vec4 of the kinds'
-// strengths (w: LIGHT_FLAME_PALE); then uvec4 (.x: bit k set = kind k has a colour or a strength)
+// strengths (w: LIGHT_FLAME_PALE); uvec4 (.x: bit k set = kind k has a colour or a strength); then vec4 lc_link
+// (xyz: Link's world position, w: 1 when valid, 0 otherwise: tells the held torch apart from fire arrows).
 // How pale a flame's hot core is under a chosen colour, at 100 % saturation: 0 = the pure colour, 1 = white
 #define LIGHT_FLAME_PALE 0.6f
-#define LIGHT_COLOUR_BLOCK_BYTES ((LIGHT_KIND_COUNT * 4 + 2) * 16)
+#define LIGHT_COLOUR_BLOCK_BYTES ((LIGHT_KIND_COUNT * 4 + 3) * 16)
 void light_colour_block(void *out);
 // A number that changes when one of the kinds' settings has: the block is built again only then
 uint32_t light_colour_serial(void);

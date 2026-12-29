@@ -15,6 +15,8 @@
 #include "rt.h"
 #include "settings.h"
 
+extern bool rt_sprinting(void);  // (free_sprint.c)
+
 // Accessibility > No bullet time: drawing the bow in the air doesn't slow time down (_bullet_time_ok)
 int rt_no_bullet_time(void) { return g_settings.no_bullet_time; }
 
@@ -120,8 +122,10 @@ void rt_cryonis_break(Cpu *c, uint64_t brk, uint64_t alive) {
     g_nice = n - drop;
 }
 
-// Cheats > Running / Swimming / Climbing speed: what armor and meals make of Link's speed, scaled (_link_speed)
+// Cheats > Running / Swimming / Climbing speed: what armor and meals make of Link's speed, scaled (_link_speed).
+// Sprinting speed goes on top of Running speed's while he sprints.
 float rt_link_speed(int kind, float rate) {
+    if (kind == 0 && g_settings.sprint_speed != 100 && rt_sprinting()) rate = rate * (float)g_settings.sprint_speed / 100.0f;
     int pct = kind == 0 ? g_settings.run_speed : kind == 1 ? g_settings.swim_speed : g_settings.climb_speed;
     return pct > 0 && pct != 100 ? rate * (float)pct / 100.0f : rate;
 }

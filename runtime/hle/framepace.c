@@ -182,6 +182,17 @@ bool framepace_title_ui(void) {
 }
 bool framepace_dlc_ui(void) { return screen_up(0x3f); }  // (screen 0x3f)
 
+// The Game Over menu (Continue, Quit) fully up and taking buttons, as the game itself asks (1.9.0 0x7000f6e08c: +0xfe 2,
+// +0xfd not negative); and the quit window over it (screen 0x39)
+bool framepace_game_over_ui(void) {
+    const uint64_t s = screen_at(0x30);
+    return s && VF(uint8_t, s, 0xfe) == 2 && VF(int8_t, s, 0xfd) >= 0;
+}
+bool framepace_game_over_quit_ui(void) {
+    const uint64_t s = screen_at(0x30), quit = screen_at(0x39);
+    return s && quit && VF(uint8_t, s, 0xfe) == 2 && VF(uint8_t, quit, 0xfe) == 2;
+}
+
 // (screen 0x55: the loading screen with its tip, up from a load's start until its fade into the game is over)
 bool framepace_loading_ui(void) { return screen_up(0x55); }
 // The loading screen hides the world: not while its black fades in over it or out again (screen 0x4e, the black: 1 coming,
@@ -588,6 +599,39 @@ static bool link_climbing(void) {
     return *(const volatile uint32_t *)(uintptr_t)(player + 0xcec) >> 7 & 1;
 }
 
+// Link's hold on a wall (tools/patches.py _climb_grip_still, #425): the sideways offset between him and the wall's point
+// he holds that the game takes as none, 5 mm. Climbing sideways the offset is in proportion to the frame's length (15 mm
+// at 30 fps, 7.6 at 60, 3.2 at 144, 1.9 at 240), and under the 5 mm that part of each step was lost: after a stop on Toto
+// Sah's net he went at 0.26 m/s or stood still at 240 fps, for 0.70 at 30 and 60. Scaled to the frame (at most the
+// console's), so the game's value at 30 fps. SAVAGEWIND_CLIMB_GRIP=0: the game's at every rate.
+float rt_climb_grip_still(float still) {
+    static int on = -1;
+    if (on < 0) on = env_int("SAVAGEWIND_CLIMB_GRIP", 1) != 0;
+    float r = g_frame_ratio;
+    return on && r > 0 && r < 1 ? still * r : still;
+}
+
+// A cutscene waits for a marked frame of an animation (tools/patches.py _as_trigger_wait, #196, #1979). The game sees a
+// mark only in the update that passes it. Master Kohga's entrance waits three times, for the frames 2, 100 and 177 of
+// one animation: a wait that starts a moment late misses the first, takes the next mark for its own, and the last wait
+// never ends. A wait over 120 console frames (4 s) is given up: 100 is the longest of the two scenes that use it.
+// Called by the game's thread that runs the event. SAVAGEWIND_AS_WAIT=<console frames>; 0: no limit.
+static struct { uint64_t action, frame; float waited; } as_wait;
+RT_ON_RESET(as_wait_reset) { memset(&as_wait, 0, sizeof as_wait); }
+
+uint64_t rt_as_trigger_wait(uint64_t action, uint64_t animations) {
+    static int limit = -1;
+    if (limit < 0) limit = env_int("SAVAGEWIND_AS_WAIT", 120);
+    uint64_t frame = framepace_game_frame();
+    if (action != as_wait.action || frame > as_wait.frame + 1) as_wait.action = action, as_wait.waited = 0;
+    if (frame != as_wait.frame) as_wait.waited += g_frame_ratio;
+    as_wait.frame = frame;
+    if (limit <= 0 || as_wait.waited <= limit) return animations;
+    LOG("[event] a wait for an animation's mark given up after %.0f console frames\n", as_wait.waited);
+    as_wait.action = 0;
+    return 0;
+}
+
 // The physics step's solver microsteps (tools/patches.py _solver_steps, #161, #425): the game asks for delta frame x 6,
 // rounded (1.9.0 0x700156f930): 6 at 30 fps, 3 at 60, 2 at ~90, 1 or 2 at 120 (its delta frame wobbles around 0.25),
 // 1 from ~150. Holding a cucco over his head, Link's jump (0.61-0.63 m at 30 fps) depends on that count: 2 gave 0.13-0.20,
@@ -602,12 +646,26 @@ static bool link_climbing(void) {
 // tries, 1 to 4 open them), and the cucco, which 2 would hold down, is outside.
 // While Link climbs, the console's 6 at every rate, interiors included (#425): how far a climbing jump and plain climbing
 // take him along a wall depends on the count alone. A jump up is 3.65 m with 6, 3.71 with 8, 3.77 with 1, and 4.63 to
-// 4.69 with 2 or 3. SAVAGEWIND_SOLVER_STEPS=0: the game's count.
+// 4.69 with 2 or 3.
+// While Magnesis holds something, the game's own count (#425): with the 8 or 9 of 60 fps Oman Au's metal door stayed shut
+// in most tries when Link walked back with it; pulled closer with the D-pad it opened. With 3 it opens both ways.
+// Where that count is 1 (from ~150 fps, at times from ~110), every other step gets 2: with 1 alone hinges give way to the
+// pull. Vah Ruta's crank came up to 2 m off its place, tilted and jammed in most tries at 144, 165 and 240 fps, and also
+// with 2 in one step of three. With 2 in every step it went round, but Oman Au's door, pulled closer with the D-pad at
+// 240, stayed shut in 4 tries of 7. With 1 and 2 in turn both work in every try. (The game asks once a frame.)
+// SAVAGEWIND_SOLVER_STEPS=0: the game's count.
+bool magnesis_holding(void);  // runtime/hle/input.c
 float rt_solver_steps(float delta_frame, float per_frame) {
     static int keep = -1;
     if (keep < 0) keep = env_int("SAVAGEWIND_SOLVER_STEPS", 1) != 0;
     if (!keep || delta_frame <= 0 || delta_frame >= 1) return delta_frame * per_frame;
     if (link_climbing()) return per_frame;
+    if (magnesis_holding()) {
+        static bool two;
+        if (delta_frame * per_frame >= 1.5f) return delta_frame * per_frame;
+        two = !two;
+        return two ? 2.0f : 1.0f;
+    }
     if (delta_frame >= 0.4f) return per_frame / sqrtf(delta_frame);
     return delta_frame >= 0.27f && game_place_interior() ? delta_frame * per_frame : 1.0f;
 }

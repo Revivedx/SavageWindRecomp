@@ -13,6 +13,7 @@
 #include "framepace.h"
 #include "nvn/nvn.h"
 #include "nvn/hud_scale.h"
+#include "pc_cursor.h"
 
 static bool ui_range(uint64_t p, uint64_t n) {
     return p >= GUEST_LO && p < GUEST_HI && n <= GUEST_HI - p;
@@ -240,20 +241,49 @@ static bool ui_mirror_group(uint64_t parent, uint64_t pane) {
     // place (taken for a group, the label's text, its key and its glow each went to a place of their own).
     const char *name = (const char *)(uintptr_t)(pane + 0xb8);
     if (layout_scope & (HUD_MAP | HUD_MINIMAP)) {
-        if (ui_mirror_north(name) || ui_pane_is(name, "N_IconPlayer_00")) return false;
+        if (ui_mirror_north(name) || ui_pane_is(name, "N_IconPlayer_00") || ui_pane_is(name, "N_PlayerRotate_00")) return false;
+        // (the bubble at the edge for Link off the map's picture: its place is a pane's inside it, ui_mirror_link_bubble)
+        if (ui_pane_is(name, "Pa_PlayerNavi_00")) return true;
         if (!memcmp(name, "N_", 2)) return true;
-        if (ui_pane_is(name, "Pa_Cursor_00") || ui_pane_is(name, "Pa_CursorDLC_00") || ui_pane_is(name, "Pa_PlayerNavi_00") ||
-            ui_pane_is(name, "Pa_MapIconPlayer_00")) return false;
+        if (ui_pane_is(name, "Pa_Cursor_00") || ui_pane_is(name, "Pa_CursorDLC_00") ||
+            ui_pane_is(name, "Pa_MapIconPlayer_00") || ui_pane_is(name, "Pa_MapIconPlayerDLC_00") ||
+            !strncmp(name, "Pa_MapIconDeadDLC_", 18)) return false;
     }
     return *(float *)(uintptr_t)(pane + 0x7c) == *(float *)(uintptr_t)(parent + 0x7c) &&
            *(float *)(uintptr_t)(pane + 0x8c) == *(float *)(uintptr_t)(parent + 0x8c);
 }
 
-// The full world map's own panels, which stay where the game puts them: not markers (the Sheikah Sensor's settings; the
-// completion rate, time and temperature at the left with the sensor's label at the right; Hero's Path's bar)
-static bool ui_map_panel(const char *name) {
-    return ui_pane_is(name, "Pa_SensorBox_00") || ui_pane_is(name, "N_AllMapTime_00") ||
-           ui_pane_is(name, "Pa_MapDLCGaugeL_00");
+// The full world map's own panels, which stay where the game puts them: not markers (the Sheikah Sensor's settings; what
+// is in N_AllMapTime_00: the completion rate, time and temperature at the left with the sensor's label at the right and
+// Hero's Path's bar, all but the path's own marks, Link's figure on it in N_MapSR_02 and where he fell, #1936)
+static bool ui_map_panel(uint64_t parent, const char *name) {
+    if (ui_pane_is((const char *)(uintptr_t)(parent + 0xb8), "N_AllMapTime_00"))
+        return !ui_pane_is(name, "N_MapSR_02") && strncmp(name, "Pa_MapIconDeadDLC_", 18);
+    return ui_pane_is(name, "Pa_SensorBox_00") || ui_pane_is(name, "Pa_MapDLCGaugeL_00");
+}
+
+// A pane's child by its name (0: none)
+static uint64_t ui_child_named(uint64_t pane, const char *name) {
+    if (!ui_range(pane, 0xf8)) return 0;
+    uint64_t head = pane + 0x20, link = *(uint64_t *)(uintptr_t)(pane + 0x28);
+    for (int i = 0; i < 64 && link != head && ui_range(link, 0x100); i++, link = *(uint64_t *)(uintptr_t)(link + 8))
+        if (ui_pane_is((const char *)(uintptr_t)(link - 8 + 0xb8), name)) return link - 8;
+    return 0;
+}
+
+// The icon the map's cursor is on, drawn larger in its place (Pa_MapIconBtn_00, with a pane for each kind of icon and
+// only that one's shown): Link's arrow. At its parent's place, the middle of the canvas, it is a group and its arrow
+// comes as a marker of its own; with the map moved it is one marker, #1936.
+static bool ui_mirror_link_button(uint64_t pane) {
+    if (!ui_pane_is((const char *)(uintptr_t)(pane + 0xb8), "Pa_MapIconBtn_00")) return false;
+    uint64_t arrow = ui_child_named(ui_child_named(ui_child_named(pane, "N_InOut_00"), "N_Btn_00"), "N_IconPlayer_00");
+    return arrow && (*(uint8_t *)(uintptr_t)(arrow + 0x58) & 1);
+}
+
+// The bubble at the edge of the map for Link off its picture (Pa_PlayerNavi_00): its back, a drop that points at him
+// (P_Base_00, beside N_PlayerRotate_00, his arrow and the button that goes to him, which stay unflipped)
+static bool ui_mirror_link_bubble(uint64_t parent, const char *name) {
+    return ui_pane_is(name, "P_Base_00") && ui_child_named(parent, "N_PlayerRotate_00");
 }
 
 // Gameplay > Mirrored world: MainScreen3D_00's markers over the world (an enemy's gauge, an item's name) are the root
@@ -268,7 +298,7 @@ static int ui_mirror_marker(Cpu *c, void (*native)(Cpu *)) {
     uint64_t pane = c->x[0];
     if (pane == layout_mirror) return 0;
     if (!ui_pane_child(mirror_level, pane)) return -1;
-    if ((layout_scope & (HUD_MAP | HUD_MINIMAP)) && ui_map_panel((const char *)(uintptr_t)(pane + 0xb8))) return -1;
+    if ((layout_scope & (HUD_MAP | HUD_MINIMAP)) && ui_map_panel(mirror_level, (const char *)(uintptr_t)(pane + 0xb8))) return -1;
     // (the stamina wheels: the renderer mirrors the point they are drawn at, exec.c hud_patch mirror_point)
     if (in_wheel || in_screen_pane) return -1;
     if (hud_pane_hidden((const char *)(uintptr_t)(pane + 0xb8))) return 1;
@@ -288,7 +318,8 @@ static int ui_mirror_marker(Cpu *c, void (*native)(Cpu *)) {
     // the game draws another pane in its place, N_IconPlayer_00.)
     const char *name = (const char *)(uintptr_t)(pane + 0xb8);
     unsigned flip = !(layout_scope & (HUD_MAP | HUD_MINIMAP)) ? 0 : ui_mirror_north(name) ? HUD_TURN :
-                    ui_pane_is(name, "Pa_MapIconPlayer_00") || ui_pane_is(name, "N_IconPlayer_00") ? HUD_FLIP : 0;
+                    ui_pane_is(name, "Pa_MapIconPlayer_00") || ui_pane_is(name, "N_IconPlayer_00") ||
+                    ui_mirror_link_button(pane) || ui_mirror_link_bubble(mirror_level, name) ? HUD_FLIP : 0;
     if (!nvn_ui_scope_at(commands, layout_scope | HUD_MIRROR | flip, hud_anchor_bits(ax))) return -1;
     mirror_inside = true, mirror_entry = pane;
     GUEST_CALL(native, c);  // (the gate re-enters once for this pane: the game draws it, and its children come back to the gate)
@@ -616,9 +647,10 @@ void rt_ui_layout_draw(Cpu *c, void (*native)(Cpu *)) {
     // without a layout kind; Hide HUD elements only took the mark under the hearts, #1606)
     bool emblem = g_settings.hud_hide_master_mode && !strcmp(g_game_version, "1.9.0") &&
                   screen_is_named(c->x[0], "MainHardMode_00");
-    uint64_t commands = ui_layout_begin(c);
+    uint64_t screen = c->x[0], commands = ui_layout_begin(c);
     ui_korok_map_legend(c);
     if (!hud_screen_hidden() && !emblem) GUEST_CALL(native, c);
+    inventory_durability_drawn(c, screen);
     ui_layout_end(c, commands);
     layout_kind = outer; layout_screen = outer_screen; layout_is_minimap = outer_minimap; layout_bubbles = outer_bubbles;
     layout_scope = outer_scope; layout_mirror = outer_mirror; mirror_entry = outer_entry; mirror_inside = outer_inside;

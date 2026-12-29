@@ -11,6 +11,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <intrin.h>
 #include <timeapi.h>
 #include <objbase.h>
@@ -222,6 +223,12 @@ int plat_protect(uint64_t addr, uint64_t size, int prot) {
     DWORD p = prot == PLAT_PROT_NONE ? PAGE_NOACCESS : prot == PLAT_PROT_READ ? PAGE_READONLY : PAGE_READWRITE, old;
     if (addr >= g_lo && addr < g_hi) plat_commit(addr, size);
     return VirtualProtect((void *)(uintptr_t)addr, size, p, &old) ? 0 : -1;
+}
+
+uint64_t plat_memory_free(void) {  // (what it may still promise too: a small or full page file)
+    MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
+    if (!GlobalMemoryStatusEx(&ms)) return 0;
+    return ms.ullAvailPhys < ms.ullAvailPageFile ? ms.ullAvailPhys : ms.ullAvailPageFile;
 }
 
 // ---- time
@@ -538,6 +545,31 @@ const char *plat_log_path(void) { return g_log_path; }
 bool plat_exe_path(char *buf, size_t size) {
     DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)size);
     return n > 0 && n < size;
+}
+
+bool plat_same_program_running(void) {
+    wchar_t exe[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (!n || n >= MAX_PATH) return false;
+    const wchar_t *slash = wcsrchr(exe, L'\\'), *name = slash ? slash + 1 : exe;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    // those of this name, and then without this process, its parent, that one's...
+    struct { DWORD pid, parent; } p[64];
+    int k = 0, own = 0;
+    PROCESSENTRY32W e = {.dwSize = sizeof e};
+    for (BOOL ok = Process32FirstW(snap, &e); ok && k < 64; ok = Process32NextW(snap, &e))
+        if (!_wcsicmp(e.szExeFile, name)) p[k].pid = e.th32ProcessID, p[k++].parent = e.th32ParentProcessID;
+    CloseHandle(snap);
+    DWORD at = GetCurrentProcessId();
+    for (int step = 0; step < k; step++) {
+        int i = 0;
+        while (i < k && p[i].pid != at) i++;
+        if (i == k) break;
+        own++;
+        at = p[i].parent;
+    }
+    return k > own;
 }
 
 // Quote one argument the way CommandLineToArgvW / the CRT parse it back.

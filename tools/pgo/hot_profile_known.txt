@@ -1,0 +1,7 @@
+# Shorter since the profile (#1936 took branches out of it), so it can't be put right by moving something: outside the
+# map it returns at its first line. Kakariko and Hateno run as fast as before with it like this (194 and 168 fps).
+exec.c:map_background_before_cursor
+nes.
+exec.c:scene_post
+exec.c:fg_draw
+texture_info

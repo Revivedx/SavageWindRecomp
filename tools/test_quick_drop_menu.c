@@ -4,8 +4,9 @@
 #include "../runtime/quick_drop.c"
 Settings g_settings;
 static int numbers;  // (Show Equipment Durability, runtime/pc_cursor.c)
-void quick_selector_durability(uint64_t s, int count, int selected, bool replace, bool bottom) {
-    assert(s == 0x7240050000ull && count == 2 && selected == 1 && !replace && !bottom);
+void quick_selector_durability(Cpu *c, uint64_t s, int count, bool replace, bool bottom) {
+    (void)c;
+    assert(s == 0x7240050000ull && count == 2 && !replace && !bottom);
     numbers++;
 }
 uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)

@@ -854,6 +854,13 @@ Pendiente:
        Mientras Link escala (`link_climbing`) se dan los 6 de la consola a cualquier velocidad, también en interiores
        (#425): lo que sube con el salto y lo que avanza al escalar dependen solo de la cuenta. Salto hacia arriba en
        una pared de los Picos Gemelos: 3,65 m con 6, 3,71 con 8, 3,77 con 1 y 4,63-4,69 con 2 o 3.
+       Mientras Magnesis sujeta algo (`magnesis_holding`, `input.c`) vale la cuenta del juego (#425): con los 8 o 9 de
+       60 FPS la primera puerta metálica de Oman Au se quedaba cerrada en la mayoría de los intentos si Link la sacaba
+       andando hacia atrás (con la cruceta abajo sí abría); con 3 abre de las dos formas.
+       Donde esa cuenta es 1 (desde ~150 FPS, a ratos desde ~110), un paso sí y otro no recibe 2 (#425): con 1 solo las
+       bisagras ceden al tirón. La manivela de Vah Ruta se salía hasta 2 m de su sitio, torcida, y se encajaba a 144, 165
+       y 240 FPS (también con 2 en uno de cada tres). Con 2 en todos daba la vuelta, pero la puerta de Oman Au, acercada
+       con la cruceta a 240, se quedaba cerrada en 4 de 7 intentos. Alternando 1 y 2 van las dos.
      - Bruma (Vídeo > Opciones avanzadas > Bruma, `haze` en el ini, `services/fs.c` `haze_patch`): la neblina del exterior de BOTW es su
        dispersión atmosférica, por clima en `Pack/TitleBG.pack` `WorldMgr/normal.bwinfo` (AAMP, 20 climas en el objeto
        raíz): `CalcMie` y `CalcRayleigh` (lo blanco y lo azul del aire: más bajos, más claro; a 0,6x el cielo se oscurece
@@ -909,6 +916,17 @@ Pendiente:
        sin cambios). Aparte, sin relación con esto: a 120 FPS y sin límite el interruptor de suelo con Link encima
        tiembla ~1 cm (el botón, un cuerpo dinámico entre el impulso de su IA, el límite de su guía y el peso de Link;
        medido 9-12 mm de pico a pico con `SAVAGEWIND_PHYS_TICK=0` también); a 60 y 30 no.
+     - Esperas de una escena a un momento de una animación (#196, #1979): la acción `WaitForASTriggerEvent` pregunta en
+       cada fotograma si la animación pasa por una marca en ese mismo fotograma. La entrada del Maestro Kogg espera
+       tres veces, a los fotogramas 2, 100 y 177 de una animación: si la primera espera empieza un momento tarde, cada
+       una coge la marca siguiente y la última no acaba nunca. `rt_as_trigger_wait` da por terminada la que pasa de 120
+       fotogramas de la consola (`SAVAGEWIND_AS_WAIT`, 0: sin límite) y lo apunta en el registro. Solo dos escenas del
+       juego la usan (`Demo331_0` y `Demo347_0`).
+     - Trepar de lado (#425): Link va atado a un punto de la pared que lo sigue en parte cada fotograma, y la atadura
+       compensa el resto (el desvío lateral entre los dos). El juego toma por nulo un desvío de menos de 5 mm, para que
+       cuelgue quieto. Trepando a 0,72 m/s el desvío es de 15 mm a 30 FPS y de 1,9 a 240: se perdía esa parte de cada
+       paso. `rt_climb_grip_still` da los 5 mm a escala del fotograma (`SAVAGEWIND_CLIMB_GRIP=0`: los del juego). Medido
+       en la red de Toto Sah tras pararse: antes 0,20 m/s a 120 FPS y 0 desde 165; ahora 0,69-0,70 de 30 a 360.
      - Vsync: Vídeo > Sincronización vertical (ver "VSync y VRR" abajo). Por defecto Rápida (MAILBOX), sin tearing;
        cada refresco muestra la imagen más nueva. Una frecuencia que divide la del monitor (60 en 60/120/240 Hz) es
        la más fluida; una que no (60 o 90 en 144 Hz) alterna 2 y 3 refrescos por imagen; por encima de la del
@@ -2266,6 +2284,11 @@ the mode or the interval changes.
 **Off.** No call to the extension, and nothing chained to the swapchain, the submissions or the presents; the log
 says `[reflex] off` (or `not available`). The device enables the extension, with `VK_KHR_present_id`, wherever the
 driver has it, so the row can be switched in game; unused, it does nothing.
+
+**A driver that doesn't hold the interval.** A GTX 960M's took it and let every sleep return at once: 264 fps in the
+loading screens with a 60 fps limit (#1961). The frame starts are counted (`reflex_hold.h`): two seconds in a row with
+a quarter more frames than the interval has room for, and `present_pace` waits again as with Reflex off, until the
+mode is changed. The log says it once. `SAVAGEWIND_REFLEX_NO_HOLD=1` makes any driver such a one.
 
 **Tests.** `SAVAGEWIND_REFLEX=0|1|2` overrides the setting; the control endpoint's `set reflex off|on|boost` changes
 it live. `SAVAGEWIND_REFLEX_STATS=<frames>`: the markers and the driver's reports (`vkGetLatencyTimingsNV`) with Reflex

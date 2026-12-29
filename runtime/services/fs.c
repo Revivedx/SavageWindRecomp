@@ -1543,18 +1543,72 @@ static bool controls_page_from_pack(const char *host, int k, const uint8_t *fmet
     return true;
 }
 
+static const char *const k_hud_layouts[4] = {"blyt/PaDoCommandA_00.bflyt", "blyt/PaDoCommandB_00.bflyt",
+                                             "blyt/PaDoCommandX_00.bflyt", "blyt/PaDoCommandY_00.bflyt"};
+
+// A texture of a BNTX by its name: what describes it (BRTI) and its data
+static bool bntx_find(const uint8_t *b, size_t n, const char *name, const uint8_t **brti, const uint8_t **data, uint32_t *size) {
+    size_t nl = strlen(name);
+    for (size_t p = 0x20; p + 0x78 <= n; p += 8) {
+        if (memcmp(b + p, "BRTI", 4)) continue;
+        uint64_t at, ptrs, d;
+        memcpy(&at, b + p + 0x60, 8), memcpy(&ptrs, b + p + 0x70, 8);
+        if (at > n || n - at < 2 + nl + 1 || (size_t)(b[at] | b[at + 1] << 8) != nl || memcmp(b + at + 2, name, nl)) continue;
+        if (ptrs > n || n - ptrs < 8) return false;
+        memcpy(&d, b + ptrs, 8), memcpy(size, b + p + 0x50, 4);
+        if (!*size || d > n || n - d < *size) return false;
+        *brti = b + p, *data = b + d;
+        return true;
+    }
+    return false;
+}
+
+// Why a mod's Layout/Common.sblarc keeps its HUD buttons as they are, or NULL: they go where HUD button layout says only
+// with one chosen by hand, and only if the four letters' pictures and layouts are the game's, byte for byte (a mod with
+// buttons of its own may have them for another place)
+static const char *hud_mod_keeps(const uint8_t *game, size_t gn, const uint8_t *mod, size_t mn) {
+    if (g_settings.button_layout <= BUTTON_LAYOUT_AUTO || g_settings.button_layout >= BUTTON_LAYOUT_COUNT) return "HUD button layout is Automatic";
+    uint32_t gd, gs, ge, md, ms, me;
+    for (int i = 0; i < 4; i++)
+        if (sarc_find(game, gn, k_hud_layouts[i], &gd, &gs, &ge) < 0 || sarc_find(mod, mn, k_hud_layouts[i], &md, &ms, &me) < 0 ||
+            ge - gs != me - ms || memcmp(game + gd + gs, mod + md + ms, ge - gs))
+            return "its button layouts are its own";
+    if (sarc_find(game, gn, "timg/__Combined.bntx", &gd, &gs, &ge) < 0 || sarc_find(mod, mn, "timg/__Combined.bntx", &md, &ms, &me) < 0)
+        return "its pictures weren't found";
+    static const char *const pictures[4] = {"Nt_KeyTexA_00^d", "Nt_KeyTexB_00^d", "Nt_KeyTexX_00^d", "Nt_KeyTexY_00^d"};
+    for (int i = 0; i < 4; i++) {
+        const uint8_t *gt, *mt, *gp, *mp;
+        uint32_t gz, mz;
+        if (!bntx_find(game + gd + gs, ge - gs, pictures[i], &gt, &gp, &gz) || !bntx_find(mod + md + ms, me - ms, pictures[i], &mt, &mp, &mz))
+            return "its letters' pictures weren't found";
+        // (0x10 to 0x5C: format, size, mips and channels, no pointers)
+        if (gz != mz || memcmp(gt + 0x10, mt + 0x10, 0x4C) || memcmp(gp, mp, gz)) return "its letters' pictures are its own";
+    }
+    return NULL;
+}
+
+static uint8_t *file_read(const char *host, size_t max, size_t *n) {
+    FILE *f = fopen(host, "rb");
+    if (!f) return NULL;
+    long fl = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
+    uint8_t *b = fl > 0 && (size_t)fl <= max && !fseek(f, 0, SEEK_SET) ? malloc((size_t)fl) : NULL;
+    if (b && fread(b, 1, (size_t)fl, f) != (size_t)fl) free(b), b = NULL;
+    fclose(f);
+    if (b) *n = (size_t)fl;
+    return b;
+}
+
 static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
     static const char pack_path[] = "Pack/Bootup.pack";
-    static const char *const layouts[] = {"blyt/PaDoCommandA_00.bflyt", "blyt/PaDoCommandB_00.bflyt",
-                                          "blyt/PaDoCommandX_00.bflyt", "blyt/PaDoCommandY_00.bflyt"};
     int k = 0;
     while (k < R->rom_nfiles && strcmp(R->rom_files[k].path, pack_path)) k++;
     char host[1200];
     if (k == R->rom_nfiles) return;
-    if (mods_find_file(R->ov_sub, pack_path, host, sizeof host, NULL, 0)) {
-        if (R == &images[0]) inventory_layout_from_overlay(host);
-        if (R == &images[0]) controls_page_from_pack(host, k, fmeta, foff, fsz);
-        return;
+    const bool mod = mods_find_file(R->ov_sub, pack_path, host, sizeof host, NULL, 0);
+    if (mod) {
+        if (R != &images[0]) return;
+        inventory_layout_from_overlay(host);
+        if (controls_page_from_pack(host, k, fmeta, foff, fsz) || g_settings.button_layout == BUTTON_LAYOUT_AUTO) return;
     }
     uint64_t t0 = plat_now_ns();
     size_t pn = R->rom_files[k].size, zn = 0, an = 0, nn = 0;
@@ -1564,7 +1618,21 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
     if (romfs_image_pread(R->img, pack, pn, R->rom_files[k].off) == (ssize_t)pn)
         node = sarc_find(pack, pn, "Layout/Common.sblarc", &pdoff, &ps, &pe);
     if (node >= 0) arc = yaz0_unpack(pack + pdoff + ps, pe - ps, &an);
-    if (R == &images[0] && arc) inventory_layout_from_common(arc, an);
+    if (R == &images[0] && arc && !mod) inventory_layout_from_common(arc, an);
+    if (mod && arc) {  // (from here on the pack is the mod's)
+        size_t mpn = 0, man = 0;
+        uint8_t *mpack = file_read(host, 128u << 20, &mpn), *marc = NULL;
+        node = mpack ? sarc_find(mpack, mpn, "Layout/Common.sblarc", &pdoff, &ps, &pe) : -1;
+        if (node >= 0) marc = yaz0_unpack(mpack + pdoff + ps, pe - ps, &man);
+        const char *keeps = marc ? hud_mod_keeps(arc, an, marc, man) : "no Layout/Common.sblarc in it";
+        free(pack), free(arc);
+        pack = mpack, pn = mpn, arc = marc, an = man;
+        if (keeps) {
+            LOG("[fs] HUD buttons: a mod's %s, left where they are (%s)\n", pack_path, keeps);
+            free(pack), free(arc);
+            return;
+        }
+    }
     if (getenv("SAVAGEWIND_NO_HUD_LETTERS")) { free(pack), free(arc); return; }
     const char *why = node < 0 ? "no Layout/Common.sblarc" : !arc ? "archive not readable" : NULL;
     int pos[4];
@@ -1574,7 +1642,7 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
         memcpy(arc2, arc, an);
         nn = an;
         for (int i = 0; i < 4 && !why; i++) {
-            int li = sarc_find(arc, an, layouts[i], &adoff, &as, &ae);
+            int li = sarc_find(arc, an, k_hud_layouts[i], &adoff, &as, &ae);
             if (li < 0 || ae - as > 0x2000 - 64) { why = "layout not found"; break; }
             size_t at = (nn + 0x7F) & ~(size_t)0x7F;
             memset(arc2 + nn, 0, at - nn);
@@ -1588,7 +1656,7 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
         }
     }
     if (!why && panes != 12) why = "letters not as expected";
-    if (arc && !why) {  // the Controls page's lines and the tips' marks to the device's buttons (runtime/nvn/hw_illust.c)
+    if (arc && !why && !mod) {  // the Controls page's lines and the tips' marks to the device's buttons (runtime/nvn/hw_illust.c)
         static const char *const lay[] = {"blyt/PaAllControllerTipsNN_00.bflyt", "blyt/PaMessageTipsDrcImageNN_00.bflyt"};
         int dev = glyphs_console();
         for (int i = dev >= 0 ? 0 : 1; i < 2; i++) {  // (HW_LAYOUT_CONTROLS, _TIPS; the Switch's: the tips' face marks)
@@ -1642,8 +1710,8 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
         R->grown[R->ngrown++] = (GrownFile){"Pack/Bootup.pack", delta};
     }
     glyphs_hud_positions_built(pos);
-    LOG("[fs] HUD letters: %d button letters use the icon font (archive %zu -> %zu bytes, pack +%llu KB, %.0f ms)\n",
-        panes, (size_t)old, zn, (unsigned long long)(delta >> 10), (plat_now_ns() - t0) / 1e6);
+    LOG("[fs] HUD letters: %d button letters%s use the icon font (archive %zu -> %zu bytes, pack +%llu KB, %.0f ms)\n",
+        panes, mod ? " of a mod's Pack/Bootup.pack" : "", (size_t)old, zn, (unsigned long long)(delta >> 10), (plat_now_ns() - t0) / 1e6);
 }
 
 // The HUD diamond's letters are spare cells of the icon font (glyphs_letter_code): the power button, an arrow and two

@@ -35,6 +35,7 @@ typedef enum {
     NUP_DIFFERENT,      // read back from the disk, a file isn't what was written (found: which)
     NUP_NO_MEMORY,
     NUP_BUSY,           // another Savage Wind is converting
+    NUP_HELD,           // extracting: the file there can't be replaced, a program has it open (found: which)
     NUP_INSIDE,         // the .nup is, or would be, inside the game files' own folder, whose files are deleted
 } NupResult;
 

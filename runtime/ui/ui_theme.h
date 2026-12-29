@@ -78,6 +78,9 @@
 #define ICON_SEARCH       "\xef\x80\x82"  // f002
 #define ICON_ROTATE       "\xef\x8b\xb1"  // f2f1
 
+// Dashes, typographic quotes (the German and French texts use them) and the ellipsis, for every text font's ranges;
+// tools/i18n_check.py keeps the Latin languages' texts inside them
+#define UI_PUNCT_RANGE 0x2013, 0x2026
 // The fonts a context uses (ui_theme_fonts): body text (and its icons), its semibold, the bold headings, built for
 // one layout unit (14 px text at 14 * unit px): draw them with ImGui's font scale = ui_unit / fonts.unit. Build them
 // again when the unit changes a lot (another output size), so the text stays sharp.

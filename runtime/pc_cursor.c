@@ -6,7 +6,6 @@
 #include <string.h>
 #include "pc_cursor.h"
 #include "durability_view.h"
-#include "items.h"
 #include "ui/quick_inventory_layout.h"
 #include "pc_cursor_math.h"
 #include "map_strip.h"
@@ -15,6 +14,7 @@
 #include "hle.h"
 #include "nvn/output_scale.h"
 #include "nvn/hud_scale.h"
+#include "services/formats.h"
 #include "settings.h"
 
 static _Atomic bool active, focused = true;
@@ -1840,12 +1840,45 @@ static bool quantity_pointer(Cpu *c,uint64_t screens,unsigned count) {
 
 // The game thread publishes only numbers and pane coordinates. Expire the
 // snapshot when the inventory manager stops ticking (including on close).
+typedef struct {
+    DurabilityLabel labels[DURABILITY_LABELS];
+    int count;
+    uint64_t until;
+    bool quick;  // (the numbers are over a quick selector, not the inventory)
+} DurabilitySet;
 static SDL_SpinLock durability_lock;
-static DurabilityLabel durability_labels[20];
-static int durability_count;
-static uint64_t durability_until;
-static _Atomic bool durability_quick;  // (the numbers are over a quick selector, not the inventory)
-bool inventory_durability_quick(void) { return durability_quick; }
+static DurabilitySet durability_now;  // the frame the game is making
+// A picture waits in the queue while the game makes the next one, and the tiles move from one to the next: each picture
+// keeps its own numbers, or they would run a frame ahead of the tiles.
+static DurabilitySet durability_sent[8], durability_shown;
+static unsigned durability_pictures;
+// What the numbers are, read before the game moves its screens. Where they go is read when the screen is drawn
+// (inventory_durability_drawn): by then its tiles are where the picture has them.
+typedef struct {
+    uint64_t screen, bounds, until;  // (screen 0: none)
+    bool quick, bottom;
+    int reach;  // (a quick selector: tiles shown to each side of the middle one)
+    struct { uint64_t item; DurabilityLabel label; } tiles[DURABILITY_LABELS];  // (maximum 0: no number)
+} DurabilityHeld;
+static DurabilityHeld durability_held;
+unsigned inventory_durability_sent(void) {
+    SDL_LockSpinlock(&durability_lock);
+    unsigned picture = durability_pictures++ % 8;
+    durability_sent[picture] = durability_now;
+    SDL_UnlockSpinlock(&durability_lock);
+    return picture;
+}
+void inventory_durability_taken(unsigned picture) {
+    SDL_LockSpinlock(&durability_lock);
+    durability_shown = durability_sent[picture % 8];
+    SDL_UnlockSpinlock(&durability_lock);
+}
+bool inventory_durability_quick(void) {
+    SDL_LockSpinlock(&durability_lock);
+    bool quick = durability_shown.quick;
+    SDL_UnlockSpinlock(&durability_lock);
+    return quick;
+}
 static DurabilityView durability_view;  // (shown or not: the option at the opening, then the button)
 
 static bool durability_known(void) { return !strcmp(g_game_version, "1.9.0"); }
@@ -1855,20 +1888,43 @@ void inventory_durability_toggle(void) { durability_view_toggle(&durability_view
 int inventory_durability(DurabilityLabel *labels) {
     if (durability_hidden()) return 0;
     SDL_LockSpinlock(&durability_lock);
-    int n = plat_now_ns() < durability_until ? durability_count : 0;
-    if (labels && n) memcpy(labels, durability_labels, n * sizeof *labels);
+    int n = plat_now_ns() < durability_shown.until ? durability_shown.count : 0;
+    if (labels && n) memcpy(labels, durability_shown.labels, n * sizeof *labels);
     SDL_UnlockSpinlock(&durability_lock);
     return n;
 }
 
+// How much durability a new one has: generalLife in the game's own actor data, which it keeps in memory. The item list
+// (items.h) has it too, but making that list reads and unpacks files and adds every item's name to the menu's fonts,
+// which stopped the game for a moment the first time a number was needed (#1967). 0: no number.
+static int durability_maximum(Cpu *c, uint64_t name) {
+    const char *actor = (const char *)(uintptr_t)name;
+    if (!strcmp(actor, "Weapon_Sword_502")) return 0;  // (the One-Hit Obliterator)
+    if (!g_site.actor_info || !g_site.actor_info_lookup || !g_site.actor_info_has_tag) return 0;
+    uint64_t info = LD64(g_site.actor_info);
+    if (!ptr(info)) return 0;
+    Cpu look = *c;
+    look.sp -= 0x100;
+    uint64_t at = look.sp + 0x10;  // (where the game puts the data it found: the whole file, and the actor in it)
+    memset((void *)(uintptr_t)at, 0, 16);
+    look.x[3] = 0;
+    if (!(call(&look, g_site.actor_info_lookup, info, at, name) & 1)) return 0;
+    uint64_t file = LD64(at), node = LD64(at + 8);
+    if (!ptr(file) || node <= file || !ptr(node) || node - file > UINT32_MAX) return 0;
+    // (what the story lends has no number, but the Master Sword does)
+    if (strcmp(actor, "Weapon_Sword_070") && call(&look, g_site.actor_info_has_tag, info, at, 0x4850af43u) & 1) return 0;
+    Byml b;
+    return byml_open(&b, (const uint8_t *)(uintptr_t)file, GUEST_HI - file) ? byml_get_int(&b, node - file, "generalLife", 0) : 0;
+}
+
 // The caller holds the pouch lock. Both views refer to the same live records.
-static bool durability_read(uint64_t item, DurabilityLabel *label) {
+static bool durability_read(Cpu *c, uint64_t item, DurabilityLabel *label) {
     if (!ptr(item) || !LD8(item + 0x25)) return false;
     unsigned type = LD32(item + 0x18);
     if (type > 3 || type == 2) return false;
     uint64_t name = LD64(item + 0x30);
     if (!ptr(name) || !memchr((const void *)name, 0, 97)) return false;
-    int maximum = items_base_durability((const char *)name);
+    int maximum = durability_maximum(c, name);
     int current = (int32_t)LD32(item + 0x20);
     // Life Up is bit 1, independent of the gold tier bit. Its bonus
     // is in whole points, while the pouch stores wear in hundredths.
@@ -1876,14 +1932,13 @@ static bool durability_read(uint64_t item, DurabilityLabel *label) {
     if (maximum <= 0 || maximum > 100000 || bonus > 100000) return false;
     maximum += bonus;
     if (current < 0) return false;  // (above the maximum is fine: durability moved from another weapon in the game)
+    label->alpha = 1;
     label->current = current;
     label->maximum = maximum;
     return true;
 }
 
 static _Atomic uint64_t durability_active_until;
-static int durability_center = -1;
-static uint64_t durability_settle_until;
 bool inventory_durability_active(void) {
     return plat_now_ns() < durability_active_until;
 }
@@ -1892,55 +1947,96 @@ bool inventory_durability_prompt(void) {
     return inventory_durability_active() && (g_settings.show_durability || !durability_hidden());
 }
 
-static void durability_publish(const DurabilityLabel *visible, int count, bool quick) {
+static void durability_hold(DurabilityHeld *h) {
+    h->until = plat_now_ns() + 80000000;
     SDL_LockSpinlock(&durability_lock);
-    durability_quick = quick;
-    memcpy(durability_labels, visible, count * sizeof *visible);
-    durability_count = count;
-    durability_until = plat_now_ns() + 80000000;
+    durability_held = *h;
+    if (!h->screen) durability_now.count = 0;
     SDL_UnlockSpinlock(&durability_lock);
 }
 
 // The quick selectors, and Quick Replace, which uses the same screen. In the native display order the optional
-// unequip cell is -1 and the highlighted item is always in the middle. The Durability button works in Quick Replace
-// only: a quick selector follows the option.
-void quick_selector_durability(uint64_t screen, int count, int selected, bool replace, bool bottom) {
+// unequip cell is -1, and the row slides until the highlighted item is in the middle. The Durability button works in
+// Quick Replace only: a quick selector follows the option.
+void quick_selector_durability(Cpu *c, uint64_t screen, int count, bool replace, bool bottom) {
     if (!durability_known()) return;
     durability_view_frame(&durability_view, framepace_game_frame(), g_settings.show_durability);
     if (replace) durability_active_until = plat_now_ns() + 80000000;
     if (durability_hidden()) return;
-    DurabilityLabel visible[7] = {0};
-    const int reach = replace ? 3 : 2;  // (a quick selector fades out the tiles past the second)
-    int n = 0;
-    uint64_t list = LD64(screen + 0x37a8);
-    int total = ptr(list) && list < GUEST_HI - 0x2b0 ? (int32_t)LD32(list + 0x2ac) : 0;
-    int center = -1;
-    if (count > 0 && count <= 20 && total >= count && total <= count + 1) {
-        for (int i = 0; i < total; i++)
-            if ((int32_t)LD32(screen + 0x3884 + 4 * i) == selected) center = i;
+    // (a quick selector fades out the tiles past the second)
+    DurabilityHeld held = {.screen = screen, .quick = true, .bottom = bottom, .reach = replace ? 3 : 2};
+    for (int i = 0; i < count && count <= 20; i++) {
+        held.tiles[i].item = LD64(screen + 0x37c8 + 8 * i);
+        durability_read(c, held.tiles[i].item, &held.tiles[i].label);
     }
-    // Selection changes before the tiles slide into position. Withhold
-    // the numbers during the slide rather than label the previous item.
-    uint64_t now = plat_now_ns();
-    if (center != durability_center) {
-        durability_center = center;
-        durability_settle_until = now + 150000000;
-    }
-    if (now < durability_settle_until) center = -1;
-    for (int i = 0; center >= 0 && i < total; i++) {
-        int delta = i - center;
-        if (delta < -reach || delta > reach) continue;
+    durability_hold(&held);
+}
+
+static int selector_labels(const DurabilityHeld *held, DurabilityLabel *out) {
+    uint64_t screen = held->screen, list = LD64(screen + 0x37a8);
+    if (!ptr(list) || list >= GUEST_HI - 0x2d0) return 0;
+    int total = (int32_t)LD32(list + 0x2ac), n = 0;
+    float row = *(float *)(uintptr_t)(list + 0x2c0);  // (its place now; it goes to the highlighted item over some frames)
+    if (!isfinite(row)) return 0;
+    for (int i = 0; i < total && total <= 21; i++) {
+        // MainShortCut_00 centers 76-unit tiles on a 94-unit pitch, and fades them out from half a tile past the last.
+        float x = i * 94 + row, past = (fabsf(x) - held->reach * 94) / 47;
         unsigned index = LD32(screen + 0x3884 + 4 * i);
-        if (index >= (unsigned)count) continue;
-        uint64_t item = LD64(screen + 0x37c8 + 8 * index);
-        if (!durability_read(item, &visible[n])) continue;
-        // MainShortCut_00 centers 76-unit tiles on a 94-unit pitch.
+        if (past >= 1 || index >= 20 || !held->tiles[index].label.maximum ||
+            LD64(screen + 0x37c8 + 8 * index) != held->tiles[index].item) continue;
         // Leave the upper-left modifier and lower-right stat uncovered.
-        visible[n].x = delta * 94 + 6;
-        visible[n].y = 128 - (bottom ? QUICK_INVENTORY_CHEST_SHIFT : 0);
-        n++;
+        DurabilityLabel d = held->tiles[index].label;
+        d.x = x + 6;
+        d.y = 128 - (held->bottom ? QUICK_INVENTORY_CHEST_SHIFT : 0);
+        d.alpha = past > 0 ? 1 - past : 1;
+        out[n++] = d;
     }
-    durability_publish(visible, n, true);
+    return n;
+}
+
+// The three cached pages each own twenty buttons. Use the same
+// bounds and pause-screen adjustment as the native cursor hit test.
+static int inventory_labels(Cpu *c, const DurabilityHeld *held, DurabilityLabel *out) {
+    uint64_t s = held->screen, head = s + 0x88, link = LD64(head + 8);
+    int offset = (int32_t)LD32(s + 0x9c), n = 0;
+    for (int i = 0; i < 256 && link != head && ptr(link) && n < DURABILITY_LABELS; i++, link = LD64(link + 8)) {
+        uint64_t node = link - offset;
+        if (!ptr(node)) break;
+        uint64_t button = LD64(node + 0x18);
+        if (!ptr(button)) continue;
+        unsigned slot = LD32(button + 0x44) - 9;
+        if (slot >= DURABILITY_LABELS || !held->tiles[slot].label.maximum) continue;
+        uint64_t pane = LD64(button + 0x60);
+        if (!ptr(pane)) continue;
+        float box[4] = {0};
+        call(c, held->bounds, (uintptr_t)box, pane, 0);
+        float x = (box[0] + box[2]) * .5f, y = (box[1] + box[3]) * .5f;
+        if (!isfinite(x) || !isfinite(y) || fabsf(y) > 360) continue;
+        DurabilityLabel d = held->tiles[slot].label;
+        d.x = x + 5;
+        d.y = box[3] + hud_pause_anchor(y, 360) * output_pause_extra_y() - 6;
+        // The game fades a sliding page out over the edges of the list, at -570 and 10: a number (24 to each side) goes
+        // before it is past them.
+        d.alpha = fminf(1, fminf(d.x - 24 + 570, 10 - (d.x + 24)) / 30);
+        if (d.alpha > 0) out[n++] = d;
+    }
+    return n;
+}
+
+void inventory_durability_drawn(Cpu *c, uint64_t screen) {
+    if (!screen || screen != __atomic_load_n(&durability_held.screen, __ATOMIC_RELAXED)) return;
+    SDL_LockSpinlock(&durability_lock);
+    DurabilityHeld held = durability_held;
+    SDL_UnlockSpinlock(&durability_lock);
+    if (screen != held.screen || plat_now_ns() >= held.until) return;
+    DurabilitySet set = {.quick = held.quick};
+    Cpu scratch = *c;
+    scratch.sp -= 0x100;
+    set.count = held.quick ? selector_labels(&held, set.labels) : inventory_labels(&scratch, &held, set.labels);
+    set.until = plat_now_ns() + 80000000;
+    SDL_LockSpinlock(&durability_lock);
+    durability_now = set;
+    SDL_UnlockSpinlock(&durability_lock);
 }
 
 // Keep Rotate anchored on the right. Move the other native guides with
@@ -1987,49 +2083,30 @@ static void durability_tick(Cpu *c, uint64_t bounds) {
     if (!open) return;
     uint64_t pouch = LD64(s + 0x3628);
     unsigned page = LD32(s + 0x365c), ring = LD8(s + 0x3a30);
-    DurabilityLabel labels[20] = {0}, visible[20];
-    int count = 0;
+    DurabilityHeld held = {0};
     if (!ptr(pouch) || pouch > GUEST_HI - 0x444a0 || page >= 50 || ring >= 3 ||
-        LD32(s + 0x3a48) || LD32(s + 0x368c)) goto publish;
-
-    durability_active_until = plat_now_ns() + 80000000;
+        LD32(s + 0x3a48) || LD32(s + 0x368c) > 1) goto hold;
+    if (!LD32(s + 0x368c)) durability_active_until = plat_now_ns() + 80000000;  // (1: a page is sliding in)
     if (durability_hidden()) return;
     // A window over the items (Equip / Drop / Cancel: SystemWindow_00) covers them, and the numbers are drawn over it (#1732)
     uint64_t window = LD32(m + 0x28) > 0x39 && screens <= GUEST_HI - 8 * 0x3a ? LD64(screens + 8 * 0x39) : 0;
-    if (ptr(window) && window <= GUEST_HI - 0x100 && LD8(window + 0xfe)) goto publish;
-    if (!items_count()) goto publish;
+    if (ptr(window) && window <= GUEST_HI - 0x100 && LD8(window + 0xfe)) goto hold;
+    held.screen = s;
+    held.bounds = bounds;
     call(&scratch, g_site.pouch_lock, pouch + 0x28, 0, 0);
-    int slots = page < LD32(pouch + 0x44498) ? (int)call(&scratch, g_site.pouch_page_count, pouch, page, 0) : 0;
-    for (int i = 0; i < slots && slots <= 20; i++) {
-        uint64_t item = call(&scratch, g_site.pouch_page_item, pouch, page, i);
-        durability_read(item, &labels[i]);
+    // The page shown and the ones beside it, which slide in and out with it
+    for (unsigned k = 0; k < 3; k++) {
+        unsigned p = page + k - 1, first = (ring + k + 2) % 3 * 20;
+        int slots = p < LD32(pouch + 0x44498) ? (int)call(&scratch, g_site.pouch_page_count, pouch, p, 0) : 0;
+        for (int i = 0; i < slots && slots <= 20; i++) {
+            uint64_t item = call(&scratch, g_site.pouch_page_item, pouch, p, i);
+            held.tiles[first + i].item = item;
+            durability_read(&scratch, item, &held.tiles[first + i].label);
+        }
     }
     call(&scratch, g_site.pouch_unlock, pouch + 0x28, 0, 0);
-    // The three cached pages each own twenty buttons. Use the same
-    // bounds and pause-screen adjustment as the native cursor hit test.
-    uint64_t head = s + 0x88, link = LD64(head + 8);
-    int offset = (int32_t)LD32(s + 0x9c);
-    for (int i = 0; i < 256 && link != head && ptr(link); i++, link = LD64(link + 8)) {
-        uint64_t node = link - offset;
-        if (!ptr(node)) break;
-        uint64_t button = LD64(node + 0x18);
-        if (!ptr(button)) continue;
-        unsigned slot = LD32(button + 0x44) - 9 - ring * 20;
-        if (slot >= 20 || !labels[slot].maximum) continue;
-        uint64_t pane = LD64(button + 0x60);
-        if (!ptr(pane)) continue;
-        float box[4] = {0};
-        call(&scratch, bounds, (uintptr_t)box, pane, 0);
-        float x = (box[0] + box[2]) * .5f, y = (box[1] + box[3]) * .5f;
-        if (!isfinite(x) || !isfinite(y) || fabsf(x) > 640 || fabsf(y) > 360) continue;
-        DurabilityLabel d = labels[slot];
-        d.x = x + 5;
-        d.y = box[3] + hud_pause_anchor(y, 360) * output_pause_extra_y() - 6;
-        visible[count++] = d;
-        if (count == 20) break;
-    }
-publish:
-    durability_publish(visible, count, false);
+hold:
+    durability_hold(&held);
 }
 
 void rt_pc_cursor_manager(Cpu *c, uint64_t activate, uint64_t bounds) {
@@ -2167,11 +2244,10 @@ void rt_pc_cursor_manager(Cpu *c, uint64_t activate, uint64_t bounds) {
 RT_ON_RESET(pc_cursor_reset) {
     durability_active_until = 0;
     durability_view.opened = false;
-    durability_center = -1;
-    durability_settle_until = 0;
     SDL_LockSpinlock(&durability_lock);
-    durability_count = 0;
-    durability_until = 0;
+    durability_held.screen = 0;
+    durability_now.until = durability_shown.until = 0;
+    for (int i = 0; i < 8; i++) durability_sent[i].until = 0;
     SDL_UnlockSpinlock(&durability_lock);
     dlc_screen=dlc_back_until=0;dlc_frame=UINT64_MAX;dlc_drag=0;
     quest_scroll_frame=UINT64_MAX;
