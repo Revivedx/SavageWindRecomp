@@ -41,10 +41,12 @@ Settings g_settings = {
     .tilinkbeats_volume = 40,
     .rumble = true,
     .rumble_strength = RUMBLE_STRENGTH_DEFAULT,
+    .dualsense_speaker_mode = DS_SPEAKER_OFF,
+    .dualsense_speaker_volume = DS_SPEAKER_VOL_DEFAULT,
     .freecam_sticks = true,
     .guide_menu_button = true,
     .controller_unfocused = false,
-    .disable_keyboard = false,
+    .input_source = INPUT_SOURCE_AUTO,
     .stamina_drain = 100,
     .game_speed = 100,
     .damage_taken = 100,
@@ -201,9 +203,11 @@ const char *const g_weather_keys[WEATHER_COUNT] = {"game", "no_rain", "no_storms
 const char *const g_colour_vision_keys[COLOUR_VISION_COUNT] = {"off", "protanopia", "deuteranopia", "tritanopia"};
 static const char *const k_icons[ICONS_COUNT] = {"auto", "keyboard", "xbox", "playstation", "nintendo", "steamdeck"};
 const char *const g_motion_source_keys[MOTION_SOURCE_COUNT] = {"auto", "controller", "dsu", "off"};
+const char *const g_input_source_keys[INPUT_SOURCE_COUNT] = {"auto", "kbm", "controller", "controller_mouse"};
 
 static const char *const k_button_layout[BUTTON_LAYOUT_COUNT] = {"auto", "nintendo", "swap_ab", "xbox", "swap_xy", "gamecube"};
 static const char *const k_rstick_rot[RSTICK_ROT_COUNT] = {"off", "90", "180", "270"};
+static const char *const k_ds_speaker[DS_SPEAKER_COUNT] = {"off", "layered", "focused"};
 
 static const char *const k_quality[UPQ_COUNT] = {"ultra_quality", "quality", "balanced", "performance", "ultra_performance",
                                                  "native", "dynamic"};
@@ -597,13 +601,29 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
         else if (!strcmp(key, "dualsense_haptics")) g_settings.dualsense_haptics = atoi(val) != 0;
+        else if (!strcmp(key, "dualsense_speaker_mode")) {
+            bool matched = false;
+            for (int i = 0; i < DS_SPEAKER_COUNT; i++)
+                if (!strcmp(val, k_ds_speaker[i])) { g_settings.dualsense_speaker_mode = i; matched = true; break; }
+            if (!matched) {
+                int v = atoi(val);
+                g_settings.dualsense_speaker_mode = v >= 0 && v < DS_SPEAKER_COUNT ? v : DS_SPEAKER_OFF;
+            }
+        }
+        else if (!strcmp(key, "dualsense_speaker_volume")) g_settings.dualsense_speaker_volume = atoi(val);
         else if (!strcmp(key, "adaptive_triggers")) g_settings.adaptive_triggers = atoi(val) != 0;
         else if (!strcmp(key, "dualsense_lightbar")) g_settings.dualsense_lightbar = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
         else if (!strcmp(key, "freecam_sticks")) g_settings.freecam_sticks = atoi(val) != 0;
         else if (!strcmp(key, "guide_menu_button")) g_settings.guide_menu_button = atoi(val) != 0;
         else if (!strcmp(key, "controller_unfocused")) g_settings.controller_unfocused = atoi(val) != 0;
-        else if (!strcmp(key, "disable_keyboard")) g_settings.disable_keyboard = atoi(val) != 0;
+        else if (!strcmp(key, "disable_keyboard")) {  // (until 0.7.3; no file with it has input_source)
+            if (atoi(val)) g_settings.input_source = INPUT_SOURCE_PAD_MOUSE;
+        }
+        else if (!strcmp(key, "input_source")) {
+            for (int i = 0; i < INPUT_SOURCE_COUNT; i++)
+                if (!strcmp(val, g_input_source_keys[i])) g_settings.input_source = i;
+        }
         else if (!strcmp(key, "quick_replace")) {
             bool on = atoi(val) != 0;
             g_settings.quick_replace_chests = on;
@@ -905,6 +925,7 @@ void settings_load(void) {
             for (int i = 0; i < COLOUR_VISION_COUNT; i++)
                 if (!strcmp(val, g_colour_vision_keys[i])) g_settings.colour_vision = i;
         }
+        else if (!strcmp(key, "different_files")) g_settings.different_files = (unsigned)strtoul(val, NULL, 10);
         else if (!strcmp(key, "game_options_first")) g_settings.game_options_first = (unsigned)strtoul(val, NULL, 10);
         else if (!strcmp(key, "look_head")) look_set(g_settings.look_head, val);
         else if (!strcmp(key, "look_upper")) look_set(g_settings.look_upper, val);
@@ -1130,6 +1151,7 @@ void settings_load(void) {
     if (!(g_settings.motion_sens_y >= 0.5f && g_settings.motion_sens_y <= 2.0f)) g_settings.motion_sens_y = 1.0f;
     if (!(g_settings.shrine_stick_sens >= 0.1f && g_settings.shrine_stick_sens <= 10.0f)) g_settings.shrine_stick_sens = 1.0f;
     if (g_settings.motion_source < 0 || g_settings.motion_source >= MOTION_SOURCE_COUNT) g_settings.motion_source = MOTION_SOURCE_AUTO;
+    if (g_settings.input_source < 0 || g_settings.input_source >= INPUT_SOURCE_COUNT) g_settings.input_source = INPUT_SOURCE_AUTO;
     if (g_settings.fov < 50 || g_settings.fov > 200) g_settings.fov = 100;
     if (g_settings.hud_size != 0 && (g_settings.hud_size < 50 || g_settings.hud_size > 150)) g_settings.hud_size = 100;
     if (g_settings.text_size < 85 || g_settings.text_size > 150) g_settings.text_size = 100;
@@ -1154,6 +1176,9 @@ void settings_load(void) {
     g_settings.stick_cam_y = CLAMP(g_settings.stick_cam_y, STICK_CAM_MIN, STICK_CAM_MAX);
     g_settings.menu_text_size = CLAMP(g_settings.menu_text_size, 80, 150);
     g_settings.rumble_strength = CLAMP(g_settings.rumble_strength, RUMBLE_STRENGTH_MIN, RUMBLE_STRENGTH_MAX);
+    if (g_settings.dualsense_speaker_mode < DS_SPEAKER_OFF || g_settings.dualsense_speaker_mode >= DS_SPEAKER_COUNT)
+        g_settings.dualsense_speaker_mode = DS_SPEAKER_OFF;
+    g_settings.dualsense_speaker_volume = CLAMP(g_settings.dualsense_speaker_volume, DS_SPEAKER_VOL_MIN, DS_SPEAKER_VOL_MAX);
     g_settings.weapon_wear = CLAMP(g_settings.weapon_wear, WEAPON_WEAR_MIN, WEAPON_WEAR_MAX);
     if (g_settings.no_weapon_wear) g_settings.weapon_wear = 0;  // (Unbreakable weapons is Weapon wear's Fairy, 0x)
     g_settings.cryonis_blocks = CLAMP(g_settings.cryonis_blocks, 3, CRYONIS_MAX);
@@ -1177,7 +1202,17 @@ void settings_load(void) {
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
 
-void settings_save(void) { settings_save_to(SETTINGS_FILE); }
+static atomic_bool save_held, save_wanted;
+
+void settings_save(void) {
+    if (atomic_load(&save_held)) { atomic_store(&save_wanted, true); return; }
+    settings_save_to(SETTINGS_FILE);
+}
+
+void settings_save_hold(bool on) {
+    atomic_store(&save_held, on);
+    if (!on && atomic_exchange(&save_wanted, false)) settings_save();
+}
 
 bool settings_save_to(const char *path) {
     FILE *f = fopen(path, "w");
@@ -1257,12 +1292,17 @@ bool settings_save_to(const char *path) {
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
     fprintf(f, "dualsense_haptics = %d\n", g_settings.dualsense_haptics);
+    {
+        int sm = g_settings.dualsense_speaker_mode;
+        fprintf(f, "dualsense_speaker_mode = %s\n", k_ds_speaker[sm >= 0 && sm < DS_SPEAKER_COUNT ? sm : DS_SPEAKER_OFF]);
+    }
+    fprintf(f, "dualsense_speaker_volume = %d\n", g_settings.dualsense_speaker_volume);
     fprintf(f, "adaptive_triggers = %d\n", g_settings.adaptive_triggers);
     fprintf(f, "dualsense_lightbar = %d\n", g_settings.dualsense_lightbar);
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);
     fprintf(f, "guide_menu_button = %d\n", g_settings.guide_menu_button);
     fprintf(f, "controller_unfocused = %d\n", g_settings.controller_unfocused);
-    fprintf(f, "disable_keyboard = %d\n", g_settings.disable_keyboard);
+    fprintf(f, "input_source = %s\n", g_input_source_keys[g_settings.input_source]);
     fprintf(f, "quick_replace_chests = %d\n", g_settings.quick_replace_chests);
     fprintf(f, "quick_replace_ground = %d\n", g_settings.quick_replace_ground);
     fprintf(f, "equip_armor_sets = %d\n", g_settings.equip_armor_sets);
@@ -1428,6 +1468,7 @@ bool settings_save_to(const char *path) {
     int cv = g_settings.colour_vision;
     fprintf(f, "colour_vision = %s\n", g_colour_vision_keys[cv >= 0 && cv < COLOUR_VISION_COUNT ? cv : 0]);
     fprintf(f, "colour_vision_strength = %d\n", g_settings.colour_vision_strength);
+    if (g_settings.different_files) fprintf(f, "different_files = %u\n", g_settings.different_files);
     if (g_settings.game_options_first) fprintf(f, "game_options_first = %u\n", g_settings.game_options_first);
     fprintf(f, "look_head = %s\n", g_settings.look_head[0] ? g_settings.look_head : "worn");
     fprintf(f, "look_upper = %s\n", g_settings.look_upper[0] ? g_settings.look_upper : "worn");

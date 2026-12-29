@@ -293,6 +293,10 @@ static_assert(k_deadzone[DEADZONE_DEFAULT] == (int)(STICK_DEADZONE_DEFAULT * 100
 constexpr int k_rumble_strength[] = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};  // vibration strength %
 constexpr int RUMBLE_STRENGTH_DEFAULT_INDEX = 9;
 static_assert(k_rumble_strength[RUMBLE_STRENGTH_DEFAULT_INDEX] == 100);
+const char *const k_ds_speaker[DS_SPEAKER_COUNT] = {"Off", "Layered", "Focused"};
+constexpr int k_ds_speaker_vol[] = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};  // DualSense speaker loudness %
+constexpr int DS_SPEAKER_VOL_DEFAULT_INDEX = 4;
+static_assert(k_ds_speaker_vol[DS_SPEAKER_VOL_DEFAULT_INDEX] == DS_SPEAKER_VOL_DEFAULT);
 const char *const k_invert[] = {"Off", "Up and down", "Left and right", "Both"};  // (MOTION_INVERT_* bits)
 constexpr int k_motion_sens_y[] = MOTION_SENS_Y_CHOICES;  // vertical motion aiming, % of the motion sensitivity
 constexpr int MOTION_SENS_Y_DEFAULT = 5;
@@ -1149,9 +1153,6 @@ void build_items(void) {
             return tr("No net gain here: the upscaler's Dynamic mode would switch this off.");
         if (dynamic_fg_disabled())
             return tr("The upscaler's Dynamic mode switched this off: no net gain.");
-        if (frame_gen_hdr_sdr())  // (runtime/nvn/vulkan/device.c: its frames are 8-bit)
-            return tr("Twice the frames on screen. Adds a little delay. With HDR output, the picture is SDR's while this "
-                      "is on: HDR's brighter highlights need it off.");
         return tr("Twice the frames on screen. Adds a little delay.");
     };
     // DLSS's multi frame generation (3x, 4x where the GPU makes that many)
@@ -1594,7 +1595,7 @@ void build_items(void) {
                        [](const Item &) { return (int)g_settings.equip_armor_sets; },
                        [](const Item &, int x) { g_settings.equip_armor_sets = x != 0; }, 0));
     v.push_back(toggle(P_GAMEPLAY, "Show Equipment Durability",
-                       "Open the inventory and the choice of equipment to replace with current and maximum durability shown. The Durability button shows or hides it there, with this option on or off.",
+                       "Open the inventory and the choice of equipment to replace with current and maximum durability shown. The Durability button shows or hides it there, with this option on or off. With it on, the quick weapon, bow and shield choice shows it too.",
                        [](const Item &) { return (int)g_settings.show_durability; },
                        [](const Item &, int x) { g_settings.show_durability = x; }, 0));
     v.push_back(toggle(P_GAMEPLAY, "Achievement rewards",
@@ -1713,6 +1714,28 @@ void build_items(void) {
                        [](const Item &, int x) {
                            g_settings.sfx_volume = x * 10;
                        }, 10));
+    auto add_ds_speaker_rows = [&](int page) {
+        v.push_back(choice(page, "DualSense speaker",
+                           "On a DualSense with a USB cable, play Sheikah Slate cues, bow twang and rain on the controller's speaker. Layered keeps the main audio fuller; Focused lowers handheld cues more on the main speakers. Disabled automatically when headphones are routed through the controller.",
+                           [](const Item &) { return (int)DS_SPEAKER_COUNT; },
+                           [](const Item &, int x) { return tr(k_ds_speaker[x]); },
+                           [](const Item &) { return g_settings.dualsense_speaker_mode; },
+                           [](const Item &, int x) { g_settings.dualsense_speaker_mode = x; }, DS_SPEAKER_OFF));
+        Item it_ds_spk_vol = choice(page, "DualSense speaker volume",
+                                    "Loudness of the DualSense controller's built-in speaker.",
+                                    [](const Item &) { return N(k_ds_speaker_vol); },
+                                    [](const Item &, int x) {
+                                        static std::string str;
+                                        str = pct(k_ds_speaker_vol[x]);
+                                        return str.c_str();
+                                    },
+                                    [](const Item &) { return nearest(k_ds_speaker_vol, N(k_ds_speaker_vol), (float)g_settings.dualsense_speaker_volume); },
+                                    [](const Item &, int x) { g_settings.dualsense_speaker_volume = k_ds_speaker_vol[x]; },
+                                    DS_SPEAKER_VOL_DEFAULT_INDEX);
+        it_ds_spk_vol.value_off = [](const Item &, int) { return g_settings.dualsense_speaker_mode == DS_SPEAKER_OFF; };
+        v.push_back(it_ds_spk_vol);
+    };
+    add_ds_speaker_rows(P_AUDIO);
     v.push_back(choice(P_AUDIO, "Audio output", "Stereo, 5.1 surround speakers, or 3D spatial sound for headphones. Surround 5.1 is untested on real 5.1 speakers.",
                        [](const Item &) { return (int)AUDIO_OUT_COUNT; },
                        [](const Item &, int x) {
@@ -1760,6 +1783,7 @@ void build_items(void) {
                        "On a DualSense or DualShock 4, colour the lightbar by Link's health (green, amber, red).",
                        [](const Item &) { return (int)g_settings.dualsense_lightbar; },
                        [](const Item &, int x) { g_settings.dualsense_lightbar = x != 0; }, 0));
+    add_ds_speaker_rows(P_CONTROLS);
     v.push_back(toggle(P_CONTROLS, "Free camera with both sticks",
                        "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
                        "While it's on: F8 or d-pad up changes the filter, [ and ] or d-pad left and right the hour, F7 or "
@@ -1771,14 +1795,19 @@ void build_items(void) {
                        "Steam Input if it opens the Steam menu at the same time; F1, Esc and Back + Start still open this menu.",
                        [](const Item &) { return (int)g_settings.guide_menu_button; },
                        [](const Item &, int x) { g_settings.guide_menu_button = x; }, 1));
+    static const char *const k_input_source[INPUT_SOURCE_COUNT] = {"Automatic", "Keyboard/Mouse", "Controller", "Controller and mouse"};
+    v.push_back(choice(P_CONTROLS, "Input source",
+                       "Which devices control the game. Keyboard/Mouse ignores controllers. Controller ignores the keyboard and the mouse and "
+                       "frees the pointer. Controller and mouse ignores only the keyboard. The Savage Wind menu and the "
+                       "shortcuts for fullscreen and screenshots work with every choice.",
+                       [](const Item &) { return (int)INPUT_SOURCE_COUNT; },
+                       [](const Item &, int x) { return tr(k_input_source[x]); },
+                       [](const Item &) { return g_settings.input_source; },
+                       [](const Item &, int x) { g_settings.input_source = x; }, INPUT_SOURCE_AUTO));
     v.push_back(toggle(P_CONTROLS, "Allow Controller in background",
                        "Allow Controller use when the game is in the background",
                        [](const Item &) { return (int)g_settings.controller_unfocused; },
                        [](const Item &, int x) { g_settings.controller_unfocused = x; }, 0));
-    v.push_back(toggle(P_CONTROLS, "Disable keyboard in play",
-                       "Ignore keyboard keys during gameplay for controller-only play. F1, Esc, fullscreen and screenshot shortcuts still work.",
-                       [](const Item &) { return (int)g_settings.disable_keyboard; },
-                       [](const Item &, int x) { g_settings.disable_keyboard = x; }, 0));
     v.push_back(toggle(P_CONTROLS, "D-pad as left stick", "The d-pad also moves like the left stick.",
                        [](const Item &) { return (int)g_settings.dpad_move; },
                        [](const Item &, int x) { g_settings.dpad_move = x; }, 0));
@@ -2405,7 +2434,7 @@ uint64_t two_call(uint64_t fn, uint64_t a = 0, uint64_t b = 0, uint64_t d = 0) {
     c->x[0] = a; c->x[1] = b; c->x[2] = d;
     guest_call(c, fn);
     uint64_t result = c->x[0];
-    *c = saved;
+    cpu_put_back(c, &saved);
     return result;
 }
 bool two_ptr(uint64_t p) { return p >= 0x7000000000ull && p < 0x7320000000ull; }
@@ -2856,7 +2885,7 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Skip fast trav
 // ImGui ID conflict, #1337)
 static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
                                             "Menus wrap around", "Xbox menu confirm/back", "Swap A and B in game menus", "Guide button opens menu",
-                                            "Disable keyboard in play", "Right stick rotation",
+                                            "Input source", "Right stick rotation",
                                             "Right stick menu debounce", "Motion source", "Active motion device",
                                             "Motion sensitivity", "Vertical motion sensitivity", "Invert motion",
                                             "Lean to turn", "Shrine keyboard gyro", "Shrine mouse drag",

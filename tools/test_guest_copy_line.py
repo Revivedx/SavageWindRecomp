@@ -71,6 +71,7 @@ static VkSpan vk_transient_copy(const void *data, uint64_t size, uint64_t align)
 #define GCOPY_WAYS 4
 #define UUB_MAX 64
 static void mvec_sync(void) {}
+static void tex_async_drain(void) {}  // (tex_async.h: no helper threads here)
 @DECLS@
 @FUNCS@
 
@@ -89,7 +90,7 @@ static void reset(void) {
     memset(gcopy_line_rr, 0, sizeof gcopy_line_rr);
     memset(gcopy_tag, 0, sizeof gcopy_tag);
     memset(uubt, 0, sizeof uubt);
-    nuub = 0; uub_serial = 0; gcopy_gen = 1; pending = 1; active = 0;
+    nuub = 0; uub_blocks_rebuild(); uub_serial = 0; gcopy_gen = 1; pending = 1; active = 0;
     memset(chunks, 0, sizeof chunks);
     stat_gcopy_hit = stat_gcopy_miss = stat_gcopy_bytes = 0;
 }
@@ -154,7 +155,7 @@ int main(void) {
 
 
 def build(src, mutate=None):
-    funcs = [function(src, n) for n in ('guest_copy_flush', 'uub_note', 'gcopy_key', 'gcopy_slot', 'guest_copy_line', 'guest_copy')]
+    funcs = [function(src, n) for n in ('guest_copy_flush', 'uub_blocks_add', 'uub_blocks_rebuild', 'uub_maybe', 'uub_note', 'gcopy_key', 'gcopy_slot', 'guest_copy_line', 'guest_copy')]
     decls = [line(src, 'typedef struct { uint64_t addr, size, gen, serial, mask; int chunk; VkSpan span; } GcopyEntry;'),
              line(src, 'static GcopyEntry gcopy['),
              line(src, 'static uint8_t gcopy_rr['),
@@ -166,6 +167,10 @@ def build(src, mutate=None):
                [line(src, 'typedef struct { uint64_t lo, hi, serial; } UubEntry;'), line(src, 'static UubEntry uubt[')]),
              line(src, 'static int nuub;'),
              line(src, 'static uint64_t uub_serial;'),
+             line(src, '#define UUB_BLOCK_SHIFT'),
+             line(src, '#define UUB_BLOCK_BITS'),
+             line(src, 'static uint64_t uub_blocks['),
+             line(src, 'static uint64_t uub_lo'),
              line(src, 'typedef struct { uint64_t addr, gen, serial, mask; uint32_t size, chunk; VkSpan span; } GCopyLine;'),
              line(src, '_Static_assert(sizeof(GCopyLine)'),
              line(src, 'static GCopyLine gcopy_line['),

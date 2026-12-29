@@ -110,6 +110,11 @@ them before it copies anything.
 Extra files that the game never reads don't stop it. The usual ones are left over when the update's files are copied over the
 base game's, such as `romfs/Event/EventInfo.sbyml`. Since 0.7.3, setup leaves them out of its copy and names them in the log.
 
+A video (`romfs/Movie`) or a streamed song (`romfs/Sound/Resource/Stream`) with the right size but other contents than the
+ones Savage Wind knows doesn't stop it either, since 0.8.0. Setup says which they are at its end, and `savagewind.log` names
+them too. You can play: only that scene may look wrong, or that song sound wrong. A missing one, one of another size, or a
+song whose first part makes no sense still stops setup, and so does any other file with other contents.
+
 Restore the damaged file from your own clean 1.9.0 copy with the update applied, or remove the extra file from the
 folder you set up from, then choose **Set up game files** again. Translations and other game mods belong in the
 [Mods tab](#can-i-use-mods); keep the [DLC separate](game-files.md#the-dlc) too. If it still fails on the latest release,
@@ -432,7 +437,6 @@ a new one. The full list is on the [issue tracker](https://github.com/Revivedx/S
 |---|---|---|
 | Mechanics and scripted scenes that break above 30 fps | Lower the frame rate to 30 for that moment | [#425](https://github.com/Revivedx/SavageWindRecomp/issues/425) |
 | Game Over text stays half revealed, mainly between 70 and 120 fps | Try limiting to 60 fps | [#482](https://github.com/Revivedx/SavageWindRecomp/issues/482), [#507](https://github.com/Revivedx/SavageWindRecomp/issues/507) |
-| Can't dismount the horse (seen at 120 fps; not reproduced yet, a save on the horse would help) | Lower the frame rate | [#625](https://github.com/Revivedx/SavageWindRecomp/issues/625) |
 | Infinite loading screen after boarding a Divine Beast | Set the game up with the DLC in its own folders, not merged into `romfs` ([how](game-files.md#the-dlc)) | [#663](https://github.com/Revivedx/SavageWindRecomp/issues/663) |
 
 ### Graphics

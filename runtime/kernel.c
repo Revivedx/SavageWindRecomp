@@ -1255,6 +1255,7 @@ static void svc_entry(Cpu *c, uint32_t imm, uint64_t pc) {
 }
 
 void backend_heap_set(uint64_t size);  // renderer: the game set its heap's size (runtime/nvn)
+void backend_heap_sparse(void);     // ... on Windows, before that memory is there: whether the GPU can use it in parts
 void backend_heap_committed(void);  // ... and its memory is there, the game without its address yet (Windows)
 
 static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
@@ -1274,6 +1275,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         region_remove(HEAP_BASE);
         if (size) {
             #ifdef _WIN32
+            backend_heap_sparse();
             bool eager = !plat_guest_sparse_heap_enabled();
 
             LOG("[kernel] guest heap backing: %s commit (sparse opt-in %s)\n",

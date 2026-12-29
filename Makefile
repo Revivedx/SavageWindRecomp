@@ -750,7 +750,12 @@ test-pc-controls: $(B)/test_pc_controls $(B)/test_pc_settings $(B)/test_options_
 	 printf 'settings_version = 3\npc_cursor = 1\nframe_rate = 40\n' > "$$tmp"; \
 	 $(B)/test_pc_settings "$$tmp" 1 1 0 0; \
 	 $(B)/test_pc_settings "$$tmp" 0 0 1 1; \
-	 SAVAGEWIND_PC_CURSOR=0 $(B)/test_pc_settings "$$tmp" 0 1 2 2
+	 SAVAGEWIND_PC_CURSOR=0 $(B)/test_pc_settings "$$tmp" 0 1 2 2; \
+	 printf 'settings_version = 9\ndisable_keyboard = 0\n' > "$$tmp"; \
+	 $(B)/test_pc_settings "$$tmp" legacy 0 0 0; \
+	 printf 'settings_version = 9\ndisable_keyboard = 1\n' > "$$tmp"; \
+	 $(B)/test_pc_settings "$$tmp" legacy 3 0 0; \
+	 $(B)/test_pc_settings "$$tmp" legacy 3 0 0
 
 .PHONY: test-pc-controls
 
@@ -818,6 +823,15 @@ test-vibration: $(B)/test_vibration
 	$(B)/test_vibration
 
 .PHONY: test-vibration
+
+$(B)/test_dualsense_speaker: tools/test_dualsense_speaker.c runtime/hle/dualsense_speaker.c runtime/dualsense_speaker.h runtime/vibration.h runtime/settings.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_dualsense_speaker.c -lpthread -lm
+
+test-dualsense-speaker: $(B)/test_dualsense_speaker
+	$(B)/test_dualsense_speaker
+
+.PHONY: test-dualsense-speaker
 
 $(B)/test_prof: tools/test_prof.c runtime/prof.c runtime/prof_sampler.c runtime/prof.h runtime/rt.h
 	@mkdir -p $(B)
@@ -1170,6 +1184,26 @@ test-cache-gate: $(B)/test_cache_gate
 
 .PHONY: test-cache-gate
 
+# "Use less RAM" picked by Automatic: left out for a few starts after a lost device, never for good
+$(B)/test_heap_marker: tests/test_heap_marker.c runtime/nvn/vulkan/heap_marker.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-heap-marker: $(B)/test_heap_marker
+	$(B)/test_heap_marker
+
+.PHONY: test-heap-marker
+
+# Automatic quality: the level a PC starts with, and the one correction after it has been measured
+$(B)/test_auto_quality: tests/test_auto_quality.c runtime/auto_quality.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-auto-quality: $(B)/test_auto_quality
+	$(B)/test_auto_quality
+
+.PHONY: test-auto-quality
+
 # Intel's legacy driver: passes without a depth target get a dummy one, and their pipelines its format (#1554)
 $(B)/test_dummy_depth: tests/test_dummy_depth.c runtime/nvn/vulkan/dummy_depth.h
 	@mkdir -p $(B)
@@ -1269,6 +1303,16 @@ test-draw-distance: $(B)/test_draw_distance
 
 .PHONY: test-draw-distance
 
+# The registers put back after a call of the game's functions from the runtime (runtime/rt.h cpu_put_back, #1947).
+$(B)/test_cpu_put_back: tests/test_cpu_put_back.c runtime/rt.h runtime/cpu.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< -lm
+
+test-cpu-put-back: $(B)/test_cpu_put_back
+	$(B)/test_cpu_put_back
+
+.PHONY: test-cpu-put-back
+
 # Linux / Gamescope HDR10 session policy, WSI env classification, and swapchain format preference.
 $(B)/test_hdr_session: tests/test_hdr_session.c runtime/nvn/vulkan/hdr_session.h
 	@mkdir -p $(B)
@@ -1323,6 +1367,16 @@ test-audio-mix: $(B)/test_audio_mix
 	$(B)/test_audio_mix
 
 .PHONY: test-audio-mix
+
+# (the game's sound when its device refuses at first, runtime/audio_out.c: against stand-ins for SDL's audio)
+$(B)/test_audio_out: tests/test_audio_out.c runtime/audio_out.c runtime/audio_out.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< -lSDL3 -lpthread $(if $(filter windows,$(PLATFORM)),-lole32)
+
+test-audio-out: $(B)/test_audio_out
+	$(B)/test_audio_out
+
+.PHONY: test-audio-out
 
 $(B)/test_movie_stop: tests/test_movie_stop.c runtime/hle/movie.c runtime/mods.c runtime/mods.h runtime/hle.h runtime/kernel.h runtime/settings.h
 	@mkdir -p $(B)

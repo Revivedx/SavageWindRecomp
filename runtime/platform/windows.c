@@ -67,6 +67,8 @@ void plat_guest_sparse_heap_configure(bool auto_on) {
     sparse_heap_configured = true;
 }
 
+void plat_guest_sparse_heap_off(void) { sparse_heap_enabled = false; }
+
 static bool lazy_commit(uint64_t a, ULONG_PTR access) {
     if (a < g_lo || a >= g_hi) return false;
     MEMORY_BASIC_INFORMATION mi;

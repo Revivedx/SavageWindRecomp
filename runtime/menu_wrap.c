@@ -23,7 +23,7 @@ static uint64_t call(Cpu *c, uint64_t fn, uint64_t x0, uint64_t x1) {
     c->x[0] = x0, c->x[1] = x1;
     guest_call(c, fn);
     uint64_t r = c->x[0];
-    *c = saved;
+    cpu_put_back(c, &saved);
     return r;
 }
 

@@ -377,15 +377,16 @@ static uint32_t grass_fade(uint64_t mgr, uint32_t k, int quads) {
     if (x.f > 0 && x.f < 3.0e38f) x.f /= f;
     return x.u;
 }
-// The blades' draw slots, made once when the grass is set up at boot (the game's 256). At High there are 512, for a
-// region up to 2.5 times the game's; the two passes that stop at the 256th cell stop at the last slot instead.
+// The blades' draw slots, made once when the grass is set up at boot (the game's 256). At High (Draw distance's or
+// Grass distance's) there are 512, for a region up to 2.5 times the game's; the two passes that stop at the 256th cell
+// stop at the last slot instead.
 // (Original and Medium: the game's 256 and 255, so a game started at those levels draws as the game does.)
 #define BLADE_SLOTS_HIGH 512
 static uint32_t g_blade_slots = 0x100;
 uint32_t rt_grass_blade_slots(uint32_t game) {
     const char *e = getenv("SAVAGEWIND_GRASS_SLOTS");  // (tests: this many instead)
     g_blade_slots = e && atoi(e) >= 16 && atoi(e) <= 4096 ? (uint32_t)atoi(e) :
-                    level() == DRAWDIST_HIGH ? BLADE_SLOTS_HIGH : game;
+                    level() == DRAWDIST_HIGH || grass_level() == DRAWDIST_HIGH ? BLADE_SLOTS_HIGH : game;
     if (g_blade_slots != game) LOG("[draw distance] grass blades: %u draw slots (game %u)\n", g_blade_slots, game);
     return g_blade_slots;
 }
@@ -530,10 +531,10 @@ static int traverse_class(void) {
     guest_call(c, g_site.byml_get_string);
     bool found = c->x[0] & 1;
     uint64_t name = *(uint64_t *)(uintptr_t)(buf + 16);
-    memcpy(c, &keep, sizeof keep);
+    cpu_put_back(c, &keep);
     bool named = found && name >= GUEST_LO && name < GUEST_HI;
     const char *n = named ? (const char *)(uintptr_t)name : "";
-    int cls = !named ? 0 : !strcmp(n, "DragonDropItemTarget") ? 3 : traverse_is_scenery(n) ? 1 : traverse_is_creature(n) ? 2 : 0;
+    int cls = !named ? 0 : traverse_is_scenery(n) ? 1 : traverse_is_creature(n) ? 2 : 0;
     key[slot] = t_obj, val[slot] = (int8_t)cls;
     static int nlog;
     if (cls == 2 && nlog < 3) nlog++, LOG("[draw distance] creature: %s\n", n);
@@ -557,12 +558,12 @@ RT_ON_RESET(traverse_reset) { t_cpu = NULL, t_obj = 0, t_cell = false; memset(ga
 
 // the traverse distance scale (float bits) as the game has it, and the actor's own distance (float bits; 0 or less:
 // the game takes 100) -> the scale to use
+// The game asks for every placed object each time it looks for the ones in range, so at Savage no name is read here (0.7.3
+// did, #1947). DragonDropItemTarget, whose list has room for 35, needs none: its distance, 1000 m, is NEAR_MAX already.
 uint32_t rt_traverse_scale(uint32_t scale, uint32_t dist) {
     float f = draw_distance_factor();
     if (f == 1.0f) return scale;  // (Original: the game's own, bit for bit)
-    const bool savage = level() == DRAWDIST_HIGH;
-    if (savage && t_cell) return scale;  // (rt_placement_cells)
-    if (savage && traverse_class() == 3) return scale;  // (no model, and the game's list has room for 35 of them)
+    if (t_cell && level() == DRAWDIST_HIGH) return scale;  // (rt_placement_cells)
     if (f < 1.0f && traverse_keeps_game()) return scale;  // (Potato: only the scenery comes nearer)
     if (f > 1.0f) {
         static float cf = -1;

@@ -167,6 +167,65 @@ static bool exefs_file(const char *path) {
            (!strncmp(path, "subsdk", 6) && path[6] >= '0' && path[6] <= '9' && !path[7]);
 }
 
+static bool words(const unsigned char *b, size_t at, const uint32_t *want, size_t n) {
+    for (size_t i = 0; i < n; i++) if (le32(b + at + 4 * i) != want[i]) return false;
+    return true;
+}
+// A streamed song's header, compared with the one its own few values call for: channels, parts, blocks, the frames of the last
+// block. In all 688 of the game's songs every place and size follows from those, up to the file's end. The game's sound code
+// follows them unchecked and crashed on a header with random values. What is free, as the sound itself: the rate, where it
+// loops, the decoder's values.
+static bool song_header(const unsigned char *b, size_t n, uint64_t size) {
+    enum { D = 8, S = D + 0x18, C = D + 0x64, BLOCK = 0x2000, FRAMES = 0x3800 };  // (places in INFO: what it holds, the stream's values, the channels)
+    if (n < 0x60 || memcmp(b, "FSTM\xFF\xFE", 6) || (b[16] != 3 && b[16] != 4)) return false;
+    const uint32_t info = b[16] == 4 ? 0x60 : 0x40;
+    if (n < info + C) return false;
+    const unsigned char *s = b + info + S;
+    const uint32_t loop = s[1], ch = s[2], parts = s[3], blocks = le32(s + 16), last = le32(s + 32);
+    if (ch < 1 || ch > 6 || loop > 1 || (parts != 0) != (b[16] == 4) || !blocks || blocks > size / BLOCK + 1 || !last || last > FRAMES) return false;
+    const uint32_t last_size = last / 14 * 8 + (last % 14 ? 1 + (last % 14 + 1) / 2 : 0), last_pad = (last_size + 31) & ~31u;
+    const uint32_t info_size = (C + 4 + 62 * ch + 63) & ~63u, seek = info + info_size, seek_size = (8 + blocks * ch * 4 + 31) & ~31u;
+    const uint32_t regn = seek + seek_size, regn_size = parts ? 0x20 + 0x100 * parts : 0, data = regn + regn_size;
+    const uint64_t data_size = 0x20 + ((uint64_t)(blocks - 1) * BLOCK + last_pad) * ch;
+    if (data + data_size != size || size > UINT32_MAX || (uint64_t)data + 8 > n) return false;
+
+    const uint32_t file[] = {info << 16 | 0xFEFF, 0x40000, (uint32_t)size, b[16], 0x4000, info, info_size, 0x4001, seek, seek_size};
+    if (!words(b, 4, file, sizeof file / 4)) return false;
+    const uint32_t part_ref[] = {0x4003, regn, regn_size}, data_ref[] = {0x4002, data, (uint32_t)data_size};
+    if (parts && !words(b, 0x2C, part_ref, 3)) return false;
+    if (!words(b, parts ? 0x38 : 0x2C, data_ref, 3)) return false;
+    if (memcmp(b + info, "INFO", 4) || le32(b + info + 4) != info_size || memcmp(b + seek, "SEEK", 4) || le32(b + seek + 4) != seek_size) return false;
+    if (memcmp(b + data, "DATA", 4) || le32(b + data + 4) != (uint32_t)data_size) return false;
+    if (parts && (memcmp(b + regn, "REGN", 4) || le32(b + regn + 4) != regn_size)) return false;
+
+    const uint32_t rate = le32(s + 4), start = le32(s + 8), frames = (blocks - 1) * FRAMES + last;
+    const uint32_t places[] = {0x4100, 0x18, 0, 0xFFFFFFFF, 0x0101, 0x64}, stream[] = {frames, blocks, BLOCK, FRAMES, last_size, last, last_pad, 4, FRAMES, 0x1F00, 0x18};
+    if (!words(b, info + D, places, 6) || !words(s, 12, stream, 11) || s[0] != 2) return false;
+    if (rate < 8000 || rate > 48000 || start >= frames || (loop ? start % FRAMES : start)) return false;
+    // Then where the parts are, and the loop as it was made: its start is moved to a block's, and its end by as much
+    const uint32_t moved = start - le32(s + 68), tail[] = {0x100, 0, parts ? 0x18 : 0xFFFFFFFF, start - moved, frames - moved};
+    if (!words(s, 56, tail, 5) || moved >= FRAMES) return false;
+    for (uint32_t i = 0; i < parts; i++) {
+        const unsigned char *r = b + regn + 0x20 + 0x100 * i;
+        if (le32(r) >= le32(r + 4) || le32(r + 4) > frames) return false;
+    }
+    if (le32(b + info + C) != ch) return false;
+    for (uint32_t i = 0; i < ch; i++) {
+        const uint32_t ref[] = {0x4102, 4 + 8 * ch + 8 * i}, value[] = {0x0300, 8 * (ch - i) + 46 * i};
+        if (!words(b, info + C + 4 + 8 * i, ref, 2) || !words(b, info + C + ref[1], value, 2)) return false;
+    }
+    return true;
+}
+
+bool gfc_media(const char *path, const void *head, size_t n, uint64_t size) {
+    static const struct { const char *dir, *ext; } kind[] = {{"romfs/Movie/", ".webm"}, {"romfs/Sound/Resource/Stream/", ".bfstm"}};
+    for (size_t i = 0; i < sizeof kind / sizeof *kind; i++) {
+        size_t d = strlen(kind[i].dir), e = strlen(kind[i].ext), len = strlen(path);
+        if (len > d + e && !memcmp(path, kind[i].dir, d) && !strchr(path + d, '/') && !strcmp(path + len - e, kind[i].ext)) return i == 0 || song_header(head, n, size);
+    }
+    return false;
+}
+
 typedef struct { const char *root, *rel; int sec; Files *out; } Walk;
 static void walk(const char *root, const char *rel, int sec, Files *out);
 static bool walk_entry(void *ctx, const char *name, bool is_dir, uint64_t size) {
@@ -220,7 +279,10 @@ static void *worker(void *arg) {
             if (is_npdm(f) && read == (uint64_t)got) j->npdm_read = gfc_npdm_read(buf, (size_t)got, &j->npdm);
         }
         if (got < 0 || read != f->size) f->result = GFC_UNREADABLE;
-        else if ((uint32_t)crc != e.crc) f->result = GFC_DAMAGED;
+        else if ((uint32_t)crc != e.crc) {
+            got = gf_pread(fp, buf, GFC_HEAD, 0);
+            f->result = gfc_media(f->rel, buf, got > 0 ? (size_t)got : 0, f->size) ? GFC_DIFFERENT : GFC_DAMAGED;
+        }
         gf_close(fp);
     }
     free(buf);
@@ -232,12 +294,17 @@ static int by_rel(const void *a, const void *b) { return strcmp(((const File *)a
 // Every file with a problem, to the log and the caller; skip: characters of rel left out, "romfs/" in their place
 static GfcResult report(const Files *files, size_t skip, char *path, size_t cap, GfcEach each, void *ctx) {
     GfcResult r = GFC_OK;
-    unsigned problems = 0;
+    unsigned problems = 0, different = 0;
     for (size_t i = 0; i < files->n; i++) {
         const File *f = &files->f[i];
         if (f->result == GFC_OK) continue;
         char rel[4200];
         snprintf(rel, sizeof rel, "%s%s", skip ? "romfs/" : "", f->rel + skip);
+        if (f->result == GFC_DIFFERENT) {
+            if (each) each(ctx, f->result, rel);
+            if (different++ < 200) fprintf(stderr, "[launcher] game files: %s has other contents than the one Savage Wind knows (a video or a song: no reason to stop)\n", rel);
+            continue;
+        }
         if (r == GFC_OK) {
             r = f->result;
             if (path && cap) snprintf(path, cap, "%s", rel);
@@ -248,6 +315,7 @@ static GfcResult report(const Files *files, size_t skip, char *path, size_t cap,
                     f->result == GFC_DAMAGED ? "is damaged" : "can't be read");
     }
     if (problems > 1) fprintf(stderr, "[launcher] game files: %u with a problem\n", problems);
+    if (different) fprintf(stderr, "[launcher] game files: %u videos or songs with other contents\n", different);
     return r;
 }
 
@@ -313,7 +381,7 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
         if (pthread_create(&th[started], NULL, worker, &job)) break;
     if (!started) worker(&job);
     for (int t = 0; t < started; t++) pthread_join(th[t], NULL);
-    bool others = unused;  // (a file that isn't the game's own, and needn't be)
+    bool others = unused, media = false;  // (others: a file that isn't the game's own, and needn't be)
     const GfcNpdm *known = gfc_npdm_known(version);
     long rtld = find(&sec[SEC_EXEFS], gfc_path_hash(GFC_RTLD));
     if (rtld >= 0 && !seen[SEC_EXEFS][rtld]) {
@@ -321,6 +389,7 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
         fprintf(stderr, "[launcher] game files: exefs/" GFC_RTLD " isn't there, and isn't used: going on\n");
     }
     for (size_t i = 0; i < files.n; i++) {
+        media |= files.f[i].result == GFC_DIFFERENT;
         if (files.f[i].result != GFC_DAMAGED) continue;
         if (is_rtld(&files.f[i])) {
             files.f[i].result = GFC_OK, others = true;
@@ -347,6 +416,7 @@ GfcResult gfc_check(const char *root, const char *version, bool with_dlc, void (
     }
     fprintf(stderr, "[launcher] game files checked: %zu files, %llu MB, %s%s\n", files.n,
             (unsigned long long)(job.total >> 20), r != GFC_OK ? "problem: " :
+            media ? "the game's own but for those videos or songs" :
             others ? "all that is used is the game's own" : "all the game's own",
             r == GFC_OK || !path ? "" : path);
     for (int s = 0; s < SECTIONS; s++) free(seen[s]);

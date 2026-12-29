@@ -96,6 +96,7 @@ const GfcNpdm *gfc_npdm_known(const char *version) {
     (void)version;
     return &v;
 }
+bool gfc_media(const char *path, const void *head, size_t n, uint64_t size) { return n && head && n <= size && !strcmp(path, "romfs/Movie/Film.mp4"); }
 bool gfc_left_over(const char *name) { return !strcmp(name, ".DS_Store"); }
 bool gfc_unused(const char *version, const char *path) { (void)version; return strstr(path, "Dropped") != NULL; }
 
@@ -386,6 +387,18 @@ int main(int argc, char **argv) {
     FILE *f = fopen(AT("romfs/Pack/Big.pack"), "r+b");
     fseek(f, 8 << 20, SEEK_SET), fputc(0xEE, f), fclose(f);  // (the right size, one other byte)
     REFUSED(NUP_DAMAGED, "romfs/Pack/Big.pack");
+    // A video with other contents (gfc_media) is packed as it is, and comes back as it was
+    make(root, true);
+    f = fopen(AT("romfs/Movie/Film.mp4"), "r+b");
+    fseek(f, 5 << 20, SEEK_SET), fputc(0xEE, f), fseek(f, 0, SEEK_CUR), fputc(0xEF, f), fclose(f);
+    CHECK(convert(root, file, 2, found) == NUP_OK, "a video with other contents: %s", found);
+    CHECK(nup_mount(root) == NUP_MOUNT_OK && nup_delete_folder(root) && !exists(AT("romfs/Movie/Film.mp4")), "its folder deleted");
+    nup_unmount();
+    CHECK(back(root, found) == NUP_OK, "a video with other contents, back: %s", found);
+    f = fopen(AT("romfs/Movie/Film.mp4"), "rb");
+    CHECK(f && !fseek(f, 5 << 20, SEEK_SET) && fgetc(f) == 0xEE && fgetc(f) == 0xEF, "the same contents after both");
+    if (f) fclose(f);
+    remove(file), make(root, true), snprintf(p, sizeof p, "%s/romfs/Pack/Big.pack", root);
     remove(p); REFUSED(NUP_MISSING, "romfs (1)");
     make(root, true), remove_tree(AT("aoc2")); REFUSED(NUP_ONE_DLC, "");
     make(root, true), write_file(AT("aoc2/System/AocVersion.txt"), "2.0", 3); REFUSED(NUP_DLC_VERSION, "2.0");

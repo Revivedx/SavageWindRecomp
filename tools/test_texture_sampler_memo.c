@@ -16,6 +16,7 @@ static float scene_mip_bias;
 static bool rt_jitter_on(void) { return false; }
 static uint64_t vk_frame_counter(void) { return 1; }
 static unsigned resolutions;
+const NvnTexEntry *nvn_save_preview_entry(uint32_t id) { (void)id; return NULL; }  // (nvn.h: no save pictures here)
 #include "registration.inc"
 
 // Model only the slow resolver. A distinct sampler handle represents each filtering mode.

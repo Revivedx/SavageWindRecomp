@@ -515,7 +515,7 @@ void rt_item_get_one(Cpu *c, uint64_t get) {
     g_in_give = true;
     guest_call(c, get);
     g_in_give = false;
-    memcpy(c, &keep, sizeof keep);
+    cpu_put_back(c, &keep);
     static int nlog;
     if (nlog++ < 20) LOG("[items] %s caught: %d more (pickup multiplier x%d)\n", (const char *)(uintptr_t)cstr, mult - 1, mult);
 }
@@ -686,7 +686,7 @@ void rt_item_tick(Cpu *c, uint64_t get, uint64_t mgr, uint64_t sstr_vt) {
         g_result = g_results[req[r].seq % 64] = (ItemResult){req[r].seq, req[r].item, req[r].asked, added};
         pthread_mutex_unlock(&g_req_lock);
     }
-    memcpy(c, keep, sizeof *c);
+    cpu_put_back(c, keep);
     free(keep);
 }
 

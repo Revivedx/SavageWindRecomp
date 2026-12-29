@@ -138,6 +138,13 @@ int ui_run(void);  // window loop; returns the reboot kind requested (the window
 
 // ---- helpers
 void guest_call(Cpu *c, uint64_t addr);   // call guest function at addr (saves/restores x30)
+// Puts back the registers kept (Cpu keep = *c) before calling guest functions on a running thread's Cpu. Never with
+// *c = keep: preempt isn't a register, the kernel sets it from other threads, and a copy from before the calls wiped a
+// request made during them. The thread then kept its core from a better one until its next syscall, up to 40 ms (#1947).
+static inline void cpu_put_back(Cpu *c, const Cpu *keep) {
+    memcpy(c, keep, offsetof(Cpu, preempt));
+    memcpy(c->v, keep->v, sizeof c->v);
+}
 uint64_t guest_sym(const char *name);     // cached loader_find_symbol, fatal if missing
 void *hle_alloc(uint64_t size);           // zeroed guest-visible memory (never freed)
 extern const char *g_romfs_dir;

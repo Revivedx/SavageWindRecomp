@@ -397,7 +397,12 @@ static NupResult pack_file(Pack *p, File *x, int fd, Tools *t, uint8_t *out) {
     char more;
     if (pread(fd, &more, 1, (off_t)x->size) != 0) return NUP_DAMAGED;  // (longer than it was)
     uc_sha256_final(&sha, x->sha);
-    if (x->crc >= 0 && (uint32_t)crc != (uint32_t)x->crc) return NUP_DAMAGED;
+    if (x->crc >= 0 && (uint32_t)crc != (uint32_t)x->crc) {
+        size_t n = x->size < GFC_HEAD ? (size_t)x->size : GFC_HEAD;
+        if (!read_all(fd, t->in, n, 0)) return NUP_UNREADABLE;
+        if (!gfc_media(x->path, t->in, n, x->size)) return NUP_DAMAGED;
+        fprintf(stderr, "[nup] %s has other contents than the one Savage Wind knows (a video or a song): packed as it is\n", x->path);
+    }
     x->codec = smaller, x->stored = smaller ? ob.pos : x->size;
     return NUP_OK;
 }

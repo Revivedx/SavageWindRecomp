@@ -869,7 +869,12 @@ bool glyphs_hud_positions_stale(void) {
 #define ACT_CYCLE_ACCELERATE 38
 #define ACT_CYCLE_BRAKE 39
 #define RUNE_ASKED_MS 150      // asked that recently: a rune is out
-static int g_face[2][4];       // latched by generation(): per device (pad, keys) the host for A, B, X, Y
+#define ACT_DISMOUNT 25
+#define ACT_HORSE_SPEED 26
+#define ACT_PET_HORSE 27
+#define HORSE_ASKED_MS 1000    // asked that recently: Link is on a horse (its prompts take a moment to fade out)
+#define FACE_SLOTS (BIND_ZR + 1)
+static int g_face[2][FACE_SLOTS];  // latched by generation(): per device (pad, keys) the host for A, B, X, Y, the stick clicks, L, R, ZL, ZR
 
 static bool in_play(void) { return g_site.pause_state && LD32(g_site.pause_state) == 0; }  // (not the pause menu, map)
 
@@ -1004,6 +1009,11 @@ static void hud_diamond_sync(const int pos[4], bool a_rune_active) {
 static void resolve_face(void) {
     bool on = g_settings.prompts_follow, play = on && in_play(), rune = play && rune_out();
     bool cycle = play && !rune && act_cycle_live();
+    // On a horse A, B and L are Speed up horse, Dismount and Pet horse, unless A has a prompt of its own up (#1947)
+    const bool horse = play && !rune && !cycle && act_asked_within(ACT_HORSE_SPEED, HORSE_ASKED_MS);
+    const bool horse_a = horse && !act_a_prompt_label();
+    // (a talk and a cutscene read the shoulder buttons and the stick clicks from the Switch layer)
+    const bool shoulders = play && !framepace_dialogue_ui() && !framepace_in_event();
     int rune_host = rune ? act_effective(BIND_DEV_PAD, ACT_ACTIVATE_RUNE, NULL) : -1, moved = -1;
     if ((play || !on) && !rune_slot(rune_host, &moved)) rune = false;  // (the characters follow once the slot is there)
     g_letter_swap = rune ? moved : -1;
@@ -1011,9 +1021,9 @@ static void resolve_face(void) {
     glyphs_hud_positions(pos);
     hud_diamond_sync(pos, rune);
     for (int dev = 0; dev < 2; dev++)
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < FACE_SLOTS; i++) {
             int layer = dev ? g_bind_key[BIND_A + i] : g_bind_pad[BIND_A + i];
-            int h = play ? act_prompt_host(dev ? BIND_DEV_KEY : BIND_DEV_PAD, BIND_A + i) : -1;
+            int h = (i < 4 ? play : shoulders) ? act_prompt_host(dev ? BIND_DEV_KEY : BIND_DEV_PAD, BIND_A + i) : -1;
             if (rune && i == 0) {
                 int r = act_effective(dev ? BIND_DEV_KEY : BIND_DEV_PAD, ACT_ACTIVATE_RUNE, NULL);
                 if (dev ? r > 0 : r >= 0) h = r;
@@ -1021,6 +1031,11 @@ static void resolve_face(void) {
             if (cycle && i < 2) {  // (on the Master Cycle Zero its prompts are Accelerate and Brake: #967)
                 int id = i == 0 ? ACT_CYCLE_ACCELERATE : ACT_CYCLE_BRAKE;
                 int r = act_effective(dev ? BIND_DEV_KEY : BIND_DEV_PAD, id, NULL);  // (Cycle brake moves with the swap)
+                if (dev ? r > 0 : r >= 0) h = r;
+            }
+            const int on_horse = !horse ? -1 : i == BIND_A && horse_a ? ACT_HORSE_SPEED : i == BIND_B ? ACT_DISMOUNT : i == BIND_L ? ACT_PET_HORSE : -1;
+            if (on_horse >= 0) {
+                int r = act_effective(dev ? BIND_DEV_KEY : BIND_DEV_PAD, on_horse, NULL);
                 if (dev ? r > 0 : r >= 0) h = r;
             }
             g_face[dev][i] = h >= 0 && (dev ? h > 0 : 1) ? h : layer;
@@ -1032,8 +1047,8 @@ static void resolve_face(void) {
 }
 // Pure Switch-layer face buttons for ImGui menu/quick-menu/map hint fonts (glyphs_font_generation):
 // independent of in_play()/pause_state so opening or closing quick menus does not rebuild the ImGui font atlas.
-static void fill_menu_face(int face[2][4]) {
-    for (int i = 0; i < 4; i++) {
+static void fill_menu_face(int face[2][FACE_SLOTS]) {
+    for (int i = 0; i < FACE_SLOTS; i++) {
         face[0][i] = g_bind_pad[BIND_A + i];
         face[1][i] = g_bind_key[BIND_A + i];
     }
@@ -1042,8 +1057,8 @@ static void fill_menu_face(int face[2][4]) {
 // The Switch button whose controller button a dim letter shows: its own, or A's for the letter that took the slot's
 // own corner while the slot is at the rune's (that corner is A's place on the controller)
 static int letter_slot_of(int lswap, int b) { return lswap >= 0 && b == BIND_A + lswap ? BIND_A : b; }
-static int face_pad_of(const int face[2][4], int b) { return b >= BIND_A && b <= BIND_Y ? face[0][b - BIND_A] : g_bind_pad[b]; }
-static int face_key_of(const int face[2][4], int b) { return b >= BIND_A && b <= BIND_Y ? face[1][b - BIND_A] : g_bind_key[b]; }
+static int face_pad_of(const int face[2][FACE_SLOTS], int b) { return b >= BIND_A && b < FACE_SLOTS ? face[0][b - BIND_A] : g_bind_pad[b]; }
+static int face_key_of(const int face[2][FACE_SLOTS], int b) { return b >= BIND_A && b < FACE_SLOTS ? face[1][b - BIND_A] : g_bind_key[b]; }
 
 // in_game: true for the game's own NVN textures (follows action bindings in play + menu pointer state);
 //          false for ImGui's menu/quick-menu/map hint fonts (stable Switch layer across pause transitions).
@@ -1054,7 +1069,7 @@ static uint32_t generation(bool in_game) {
     if (in_game) {
         resolve_face();
         for (int d = 0; d < 2; d++)
-            for (int i = 0; i < 4; i++) h = (h ^ (uint16_t)g_face[d][i]) * 16777619u;
+            for (int i = 0; i < FACE_SLOTS; i++) h = (h ^ (uint16_t)g_face[d][i]) * 16777619u;
         h = (h ^ (uint32_t)(g_letter_swap + 1)) * 16777619u;
     }
     if (k == ICONS_KEYBOARD) {
@@ -1103,7 +1118,7 @@ static const char *const k_kind_names[ICONS_COUNT] = {"auto", "keyboard", "Xbox"
 
 // The icon for one glyph: false = keep the game's (or *copy: the game's glyph for that code instead)
 static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *copy,
-                       const int face[2][4], int lswap, bool in_game) {
+                       const int face[2][FACE_SLOTS], int lswap, bool in_game) {
     Meaning m = meaning(code);
     *copy = 0;
     if (m.kind == G_KEEP) return false;
@@ -1237,7 +1252,7 @@ static const SheetFont *sheet_of(uint64_t addr, uint64_t pool_lo, uint64_t pool_
 // A cell goes with its gutter (on its left and above it): the enlarged sheet's edges reach into it (glyphs_draw_sheet
 // keeps them out of the others'), and the grey blocks' showed as a faint box around the dim A and B (#1598).
 static int redraw_sheet(const SheetFont *f, const uint8_t *orig, const uint8_t *base, uint32_t k, int kind, uint8_t *img,
-                        const uint8_t *rgb_base, uint8_t *rgb, const int face[2][4], int lswap, bool in_game) {
+                        const uint8_t *rgb_base, uint8_t *rgb, const int face[2][FACE_SLOTS], int lswap, bool in_game) {
     uint32_t w = f->sheet_w, h = f->sheet_h, W = w * k, n = CELL * k, cw = f->cw, ch = f->ch, nw = cw * k, nh = ch * k;
     memcpy(img, base, (uint64_t)W * h * k);
     if (rgb) memcpy(rgb, rgb_base, (uint64_t)w * h * 3);
@@ -1314,7 +1329,7 @@ bool glyphs_apply(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32_t fo
     uint32_t gen = (menu_sheet ? (glyphs_font_generation() ^ 0x3c3c0000u) : glyphs_generation()) ^ (f->pack ? 0x5a5a0000u : 0);
     bool dump = getenv("SAVAGEWIND_GLYPH_DUMP") != NULL;
     if (!dump && sheet_cached(gen, 1, lin, f->bytes)) return true;
-    int face[2][4], lswap = -1;
+    int face[2][FACE_SLOTS], lswap = -1;
     if (menu_sheet) fill_menu_face(face);
     else memcpy(face, g_face, sizeof face), lswap = g_letter_swap;
     int kind = resolve_kind();
@@ -1372,7 +1387,7 @@ bool glyphs_draw_sheet(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32
         free(orig);
         return false;
     }
-    int face[2][4], lswap = -1;
+    int face[2][FACE_SLOTS], lswap = -1;
     if (menu_sheet) fill_menu_face(face);
     else memcpy(face, g_face, sizeof face), lswap = g_letter_swap;
     uint64_t t0 = SDL_GetTicksNS();
@@ -1476,7 +1491,7 @@ static void layout_cache_add(uint32_t gen, int code, uint32_t w, uint32_t h, uin
 // The icon li for the device in use into out, s texels for each of the texture's (rows out_row apart; out may be lin
 // at s = 1). False when the game's own stays (lin unchanged at s = 1).
 static bool layout_draw(const LayoutIcon *li, uint32_t w, uint32_t h, const uint8_t *lin, uint32_t row, uint32_t s,
-                        uint8_t *out, uint32_t out_row, const int face[2][4], int lswap, bool in_game) {
+                        uint8_t *out, uint32_t out_row, const int face[2][FACE_SLOTS], int lswap, bool in_game) {
     // the icon's box (its lit pixels), in a cell canvas with the texture centred in it (scaled down to fit)
     float k = w > CELL || h > CELL ? (float)CELL / (float)(w > h ? w : h) : 1;
     float ox = (CELL - w * k) / 2, oy = (CELL - h * k) / 2;
@@ -1526,7 +1541,7 @@ bool glyphs_draw_layout(uint32_t w, uint32_t h, const uint8_t *lin, uint32_t row
         bool uses_face = layout_code_uses_face(li->code);
         uint32_t gen = uses_face ? glyphs_generation() : glyphs_font_generation();
         if (layout_cached(gen, li->code, w, h, s, out, w * s)) return true;
-        int face[2][4], lswap = -1;
+        int face[2][FACE_SLOTS], lswap = -1;
         if (uses_face) memcpy(face, g_face, sizeof face), lswap = g_letter_swap;
         else fill_menu_face(face);
         if (layout_draw(li, w, h, lin, row, s, out, w * s, face, lswap, uses_face)) {
@@ -1550,7 +1565,7 @@ bool glyphs_apply_layout(uint32_t format, uint32_t w, uint32_t h, uint8_t *lin, 
     bool uses_face = layout_code_uses_face(li->code);
     uint32_t gen = uses_face ? glyphs_generation() : glyphs_font_generation();
     if (layout_cached(gen, li->code, w, h, 1, lin, row)) return true;
-    int face[2][4], lswap = -1;
+    int face[2][FACE_SLOTS], lswap = -1;
     if (uses_face) memcpy(face, g_face, sizeof face), lswap = g_letter_swap;
     else fill_menu_face(face);
     bool drawn = layout_draw(li, w, h, lin, row, 1, lin, row, face, lswap, uses_face);

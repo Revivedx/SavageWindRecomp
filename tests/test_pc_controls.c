@@ -195,9 +195,9 @@ static void strip_keys_test(void) {
     now += 200000000;
     key(SDL_SCANCODE_2, true), assert(key_buttons == left && !map_strip_live()), key(SDL_SCANCODE_2, false);
     strip_draw(true, false);
-    g_settings.disable_keyboard = true;
+    g_settings.input_source = INPUT_SOURCE_PAD_MOUSE;
     key(SDL_SCANCODE_4, true), key(SDL_SCANCODE_4, false), assert(map_strip_open());
-    g_settings.disable_keyboard = false;
+    g_settings.input_source = INPUT_SOURCE_AUTO;
     puts("PASS: the interactive map's keys, and none of them on the map under it");
 }
 static void strip_binding_test(void) {
@@ -524,16 +524,16 @@ int main(void) {
         puts("PASS: input_rotate_stick rotates right stick in 90-degree steps and clamps -32768");
     }
 
-    // Disable keyboard in play ignores gameplay keys while leaving controller-only play intact (#1491)
+    // Controller and mouse (Disable keyboard in play until 0.7.3) ignores gameplay keys while leaving controller-only play intact (#1491)
     {
         bool prev_host_test = host_test, prev_focus = win_focused;
         host_test = false; win_focused = true;
         memset(keys_down, 0, sizeof keys_down);
-        g_settings.disable_keyboard = false;
+        g_settings.input_source = INPUT_SOURCE_AUTO;
         e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = SDL_SCANCODE_W;
         input_handle_event(&e);
         assert(key_ly > 0);
-        g_settings.disable_keyboard = true;
+        g_settings.input_source = INPUT_SOURCE_PAD_MOUSE;
         recompute_keyboard();
         assert(key_buttons == 0 && key_lx == 0 && key_ly == 0);
         e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = SDL_SCANCODE_SPACE;
@@ -541,13 +541,13 @@ int main(void) {
         assert(key_buttons == 0 && key_ly == 0 && !(input_buttons_now() & (1ull << BTN_X)));
         e.type = SDL_EVENT_KEY_UP; e.key.scancode = SDL_SCANCODE_SPACE; input_handle_event(&e);
         e.type = SDL_EVENT_KEY_UP; e.key.scancode = SDL_SCANCODE_W; input_handle_event(&e);
-        g_settings.disable_keyboard = false;
+        g_settings.input_source = INPUT_SOURCE_AUTO;
         e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = SDL_SCANCODE_SPACE;
         input_handle_event(&e);
         assert(input_buttons_now() & (1ull << BTN_X));
         e.type = SDL_EVENT_KEY_UP; e.key.scancode = SDL_SCANCODE_SPACE; input_handle_event(&e);
         host_test = prev_host_test; win_focused = prev_focus;
-        puts("PASS: disable_keyboard ignores gameplay keyboard inputs and restores cleanly");
+        puts("PASS: Controller and mouse ignores gameplay keyboard inputs and restores cleanly");
     }
 
     // The aiming cameras leave a resting stick's noise to the gyroscope (#1712), and only that: small tilts of the stick
@@ -594,14 +594,81 @@ int main(void) {
         assert(!CLICK(SDL_BUTTON_LEFT, true) && !CLICK(SDL_BUTTON_LEFT, false));
         drop_shown = 2;
         assert(CLICK(SDL_BUTTON_LEFT, true) == x && !CLICK(SDL_BUTTON_LEFT, false));
-        g_settings.disable_keyboard = true;
+        g_settings.input_source = INPUT_SOURCE_PAD_MOUSE;
         assert(!CLICK(SDL_BUTTON_LEFT, true) && !CLICK(SDL_BUTTON_LEFT, false));
-        g_settings.disable_keyboard = false;
+        g_settings.input_source = INPUT_SOURCE_AUTO;
 #undef CLICK
         g_bind_key[BIND_Y] = BIND_MOUSE + SDL_BUTTON_LEFT; g_bind_key[BIND_X] = prev_x;
         drop_shown = 0; quick_open = sort_shown = false; pointer_ui = prev_ui;
         host_test = prev_host_test; win_focused = prev_focus;
         puts("PASS: a click bound to a quick menu prompt on screen is its button, and any other is dropped");
+    }
+
+    // Controls > Input source: Controller blocks keyboard, mouse camera/capture, mouse clicks, Esc, pc_bow & locks prompts
+    {
+        bool prev_host_test = host_test, prev_focus = win_focused;
+        bool prev_cam = g_settings.mouse_camera, prev_bow = g_settings.pc_bow;
+        bool prev_ui = pointer_ui, prev_cap = captured, prev_freed = freed;
+        int prev_src = g_settings.input_source;
+        host_test = false; win_focused = true;
+        pointer_ui = captured = freed = false;
+        g_settings.mouse_camera = true; g_settings.pc_bow = true;
+        g_settings.input_source = INPUT_SOURCE_AUTO;
+        assert(mouse_capture_wanted(true));
+        input_mouse_update((SDL_Window *)1);
+        assert(relative && mouse_held);
+        g_settings.input_source = INPUT_SOURCE_CONTROLLER;
+        assert(!mouse_capture_wanted(true));
+        input_mouse_update((SDL_Window *)1);
+        assert(!relative && !mouse_held);
+        assert(input_last_device() == DEVICE_PAD);
+        memset(keys_down, 0, sizeof keys_down);
+        memset(mouse_down, 0, sizeof mouse_down);
+        // Gameplay key press ignored
+        SDL_Event ev = {0};
+        ev.type = SDL_EVENT_KEY_DOWN; ev.key.scancode = SDL_SCANCODE_W;
+        input_handle_event(&ev);
+        assert(key_ly == 0 && key_buttons == 0);
+        // Mouse motion & mouse buttons & pc_bow & Esc all ignored
+        ev.type = SDL_EVENT_MOUSE_MOTION; ev.motion.xrel = 40; ev.motion.yrel = -20;
+        input_handle_event(&ev);
+        int32_t mx = 1, my = 1;
+        mouse_stick(&mx, &my);
+        assert(mx == 0 && my == 0 && cam_dx_milli == 0 && cam_dy_milli == 0);
+        ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN; ev.button.button = SDL_BUTTON_RIGHT;
+        input_handle_event(&ev);
+        assert(!pc_bow_wanted && pc_bow_sample() == 0);
+        ev.button.button = SDL_BUTTON_LEFT;
+        input_handle_event(&ev);
+        assert(!mouse_down[SDL_BUTTON_LEFT] && key_buttons == 0);
+        input_pc_escape(true);
+        assert(escape_buttons == 0);
+        // Controller and mouse: the mouse still turns the camera, the keyboard does nothing
+        g_settings.input_source = INPUT_SOURCE_PAD_MOUSE;
+        input_mouse_update((SDL_Window *)1);
+        input_handle_event(&ev);
+        assert(relative && mouse_held && key_ly == 0);
+        ev.type = SDL_EVENT_KEY_UP;
+        input_handle_event(&ev);
+        // Switching to Keyboard/Mouse locks automatic icons to keyboard and restores mouse capture
+        g_settings.input_source = INPUT_SOURCE_KBM;
+        assert(mouse_capture_wanted(true));
+        input_mouse_update((SDL_Window *)1);
+        assert(relative && mouse_held);
+        assert(input_last_device() == DEVICE_KEYBOARD);
+        ev.type = SDL_EVENT_KEY_UP; ev.key.scancode = SDL_SCANCODE_W;
+        input_handle_event(&ev);
+        ev.type = SDL_EVENT_KEY_DOWN; ev.key.scancode = SDL_SCANCODE_SPACE;
+        input_handle_event(&ev);
+        assert(input_buttons_now() & (1ull << BTN_X));
+        ev.type = SDL_EVENT_KEY_UP; ev.key.scancode = SDL_SCANCODE_SPACE;
+        input_handle_event(&ev);
+        g_settings.input_source = prev_src;
+        g_settings.mouse_camera = prev_cam; g_settings.pc_bow = prev_bow;
+        pointer_ui = prev_ui; captured = prev_cap; freed = prev_freed;
+        host_test = prev_host_test; win_focused = prev_focus;
+        input_mouse_update((SDL_Window *)1);
+        puts("PASS: input_source isolates Controller and Keyboard/Mouse modes cleanly");
     }
 }
 

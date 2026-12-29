@@ -166,6 +166,8 @@ static bool gmem_import_piece(uint64_t at, uint64_t size, uint32_t memory_type, 
 }
 
 static bool gmem_import(uint64_t size) {
+    const char *fail = getenv("SAVAGEWIND_TEST_SPARSE_FAIL");  // (tests: =2, a GPU that can't share the whole heap either)
+    if (fail && atoi(fail) == 2) { LOG("[vk] guest heap import: SAVAGEWIND_TEST_SPARSE_FAIL=2\n"); return false; }
     PFN_vkGetMemoryHostPointerPropertiesEXT props =
         (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryHostPointerPropertiesEXT");
     VkMemoryHostPointerPropertiesEXT mp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
@@ -243,6 +245,10 @@ static bool gmem_sparse_create(uint64_t size) {
                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
                                      (maxwell_gmem_bda ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0);
+    if (getenv("SAVAGEWIND_TEST_SPARSE_FAIL")) {  // (tests: a GPU that can't)
+        LOG("[vk] sparse guest heap: SAVAGEWIND_TEST_SPARSE_FAIL\n");
+        return false;
+    }
     bool mirror = g_vk.heap_mirror;
     if (!mirror && !plat_guest_sparse_heap_enabled()) return false;
     if (mirror && plat_any_written(HEAP_BASE, 4096) < 0) {
@@ -897,6 +903,7 @@ bool gmem_mapped;     // the heap is GPU memory mapped at its addresses (backend
 // No guest heap for shaders (no host memory import, or it failed, #1375): their global memory reads return zero and
 // their stores go nowhere, so nothing in guest memory waits for the GPU's stores (gw_note)
 static bool gmem_none;
+static bool gmem_auto_failed;  // (Windows) Automatic picked "Use less RAM" and the GPU couldn't (backend_heap_sparse)
 
 #ifdef __linux__
 #include <errno.h>
@@ -1117,6 +1124,58 @@ static uint64_t gmem_want(void) {
 }
 
 #ifdef _WIN32
+// The heap in parts (the sparse heap, the copies of heap_mirror) is made as the game asks for its heap, before that has
+// any memory: if the GPU can't, the heap is still committed and imported whole, as on any other PC. (Until 0.8.0 the
+// first draw made it, too late for that: an error box and a restart, for Automatic too.)
+void backend_heap_sparse(void) {
+    vk_wait_ready();
+    uint64_t want = gmem_want();
+    if (getenv("SAVAGEWIND_VK_NO_GMEM") || !g_vk.host_import || gmem_buf || !want) return;
+    gpu_lock();  // (it binds the first piece, and the boot picture is drawn from a thread of its own meanwhile)
+    if (g_vk.heap_mirror && !gmem_sparse_create(want)) g_vk.heap_mirror = false;  // (imported: in parts, or whole)
+    bool ok = gmem_buf || !plat_guest_sparse_heap_enabled() || gmem_sparse_create(want);
+    gpu_unlock();
+    if (ok) return;
+    if (!getenv("SAVAGEWIND_VK_SPARSE_HEAP")) {
+        if (g_settings.sparse_heap != SPARSE_HEAP_ON) {  // (Automatic: nobody asked for it, so nobody is told)
+            LOG("[vk] sparse guest heap: can't be used here, though Automatic picked it: the whole heap this time\n");
+            plat_guest_sparse_heap_off();
+            gmem_auto_failed = true;
+            return;
+        }
+        // On: the player asked for it, and gets the game back
+        char reason[512];
+        size_t n = 0;
+        n += (size_t)snprintf(reason + n, sizeof reason - n, "This graphics card or its driver can't do \"Use less RAM\" (sparse_heap):");
+        if (!g_vk.sparse_buffer && n < sizeof reason)
+            n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- sparse buffer or residency support is unavailable");
+        if (!g_vk.sparse_queue && n < sizeof reason)
+            n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- no selected queue supports sparse binding");
+        if (!g_vk.sparse_nonresident_strict && n < sizeof reason)
+            n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- strict nonresident access is unavailable");
+        if (!g_vk.sparse_host_import && n < sizeof reason)
+            n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- the sparse host-memory import probe failed");
+        if (n < sizeof reason)
+            snprintf(reason + n, sizeof reason - n,
+                     "\n- sparse heap initialization or host-memory binding failed (see the log for details)");
+        LOG("[vk] sparse guest heap initialization failed; disabling it, saving sparse_heap=off and restarting after the error dialog closes\n");
+        g_settings.sparse_heap = SPARSE_HEAP_OFF;
+        settings_save();
+        char message[1024];
+        snprintf(message, sizeof message, "%s\n\nAdapter: %s\nThe option has been turned off. The game will restart when you close this message.",
+                 reason, g_vk.props.deviceName);
+        if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Use less RAM isn't available", message, NULL))
+            LOG("[vk] could not show sparse heap error dialog: %s\n", SDL_GetError());
+        if (setenv("SAVAGEWIND_VK_SPARSE_HEAP", "0", 1) != 0)
+            FATAL("could not disable the sparse heap for the automatic restart\n");
+        plat_exec(NULL);
+        FATAL("could not restart with the sparse heap disabled\n");
+    }
+    LOG("[vk] sparse guest heap initialization failed with SAVAGEWIND_VK_SPARSE_HEAP=1; leaving the setting unchanged\n");
+    FATAL("sparse guest heap initialization failed (the lines above say why): this GPU or driver can't use "
+          "it. Start without SAVAGEWIND_VK_SPARSE_HEAP=1\n");
+}
+
 // The whole heap is imported as the game makes it (its one SetHeapSize a boot, kernel.c), before it has the address: an
 // import on Windows loses what is written to the first byte of a page at that moment (1094 of 2000 in a test program, RTX 3060), and
 // the first draw, where it was until now, comes with the game's threads at work. If it can't be, gmem_info tries then.
@@ -1138,59 +1197,30 @@ static bool gpu_intel_arc(void) {
                                              strstr(n, "(LNL") || strstr(n, "(DG2") || strstr(n, "(BMG"));
 }
 
+// Without the shared memory: the GPUs above, and one that could neither do the "Use less RAM" Automatic picked nor import
+// the whole heap (an Intel graphics card with little shared memory). With zeros in its place every draw waited for the
+// GPU: 2 to 4 fps (#589).
+static bool gmem_goes_without(void) { return g_vk.radv || gpu_intel_arc() || gmem_auto_failed; }
+
 VkDescriptorBufferInfo gmem_info(void) {
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL || !g_vk.host_import;
     uint64_t want = gmem_want();
     if (!off && !gmem_mapped) {
 #ifdef _WIN32
-        if (g_vk.heap_mirror && !gmem_buf && want && !gmem_sparse_create(want)) g_vk.heap_mirror = false;  // (imported whole)
-        if (plat_guest_sparse_heap_enabled() || g_vk.heap_mirror) {
-            if (gmem_sparse) {
-                if (want > gmem_size) gmem_size = want;
-            } else if (!gmem_buf && want && !gmem_sparse_create(want)) {
-                bool from_menu = getenv("SAVAGEWIND_VK_SPARSE_HEAP") == NULL;
-                if (from_menu) {  // (Automatic and On alike: the player gets the game back)
-                    char reason[512];
-                    size_t n = 0;
-                    n += (size_t)snprintf(reason + n, sizeof reason - n, "This graphics card or its driver can't do \"Use less RAM\" (sparse_heap):");
-                    if (!g_vk.sparse_buffer && n < sizeof reason)
-                        n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- sparse buffer or residency support is unavailable");
-                    if (!g_vk.sparse_queue && n < sizeof reason)
-                        n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- no selected queue supports sparse binding");
-                    if (!g_vk.sparse_nonresident_strict && n < sizeof reason)
-                        n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- strict nonresident access is unavailable");
-                    if (!g_vk.sparse_host_import && n < sizeof reason)
-                        n += (size_t)snprintf(reason + n, sizeof reason - n, "\n- the sparse host-memory import probe failed");
-                    if (n < sizeof reason)
-                        snprintf(reason + n, sizeof reason - n,
-                                 "\n- sparse heap initialization or host-memory binding failed (see the log for details)");
-                    LOG("[vk] sparse guest heap initialization failed; disabling it, saving sparse_heap=off and restarting after the error dialog closes\n");
-                    g_settings.sparse_heap = SPARSE_HEAP_OFF;
-                    settings_save();
-                    char message[1024];
-                    snprintf(message, sizeof message, "%s\n\nAdapter: %s\nThe option has been turned off. The game will restart when you close this message.",
-                             reason, g_vk.props.deviceName);
-                    if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Use less RAM isn't available", message, NULL))
-                        LOG("[vk] could not show sparse heap error dialog: %s\n", SDL_GetError());
-                    if (setenv("SAVAGEWIND_VK_SPARSE_HEAP", "0", 1) != 0)
-                        FATAL("could not disable the sparse heap for the automatic restart\n");
-                    plat_exec(NULL);
-                    FATAL("could not restart with the sparse heap disabled\n");
-                }
-                LOG("[vk] sparse guest heap initialization failed with SAVAGEWIND_VK_SPARSE_HEAP=1; leaving the setting unchanged\n");
-                FATAL("sparse guest heap initialization failed (the lines above say why): this GPU or driver can't use "
-                      "it. Start without SAVAGEWIND_VK_SPARSE_HEAP=1\n");
-            }
+        if (gmem_sparse) {  // (made by backend_heap_sparse)
+            if (want > gmem_size) gmem_size = want;
         } else
 #endif
         if (want > gmem_size && !gmem_import(want)) {
             LOG("[vk] guest heap import failed (%llu MB): shader global memory reads return zero\n", (unsigned long long)(want >> 20));
             off = 1;
-            if (!gmem_buf) gmem_none = g_vk.radv || gpu_intel_arc();
+            if (!gmem_buf) gmem_none = gmem_goes_without();
+            if (!gmem_buf && gmem_auto_failed)
+                LOG("[vk] shared memory: neither \"Use less RAM\" nor the whole heap works on this GPU: the game's data is copied to it instead\n");
         }
     } else if (off && !gmem_mapped && !gmem_buf) {
-        gmem_none = g_vk.radv || gpu_intel_arc();
+        gmem_none = gmem_goes_without();
     }
     if (maxwell_gmem_bda) {  // (GMemInfo: the heap's device address and the size mapped there; zeros without one)
         static VkBuffer addr_of;
@@ -1335,8 +1365,8 @@ static bool gw_overlaps_exact(uint64_t lo, uint64_t hi);
 // of gw_check were 0.32 ms a frame of the queue thread, most of it on reads that answered "no". The bitmap is hashed
 // by block number (4096 bits: the 4 GB the heap holds, one bit each), so a block that shares a bit with one in the set
 // is asked of the exact search; no bit ever clears before the set does. A range wider than 8 blocks is always asked.
-#define GW_BLOCK_SHIFT 20
-#define GW_BLOCK_BITS 4096
+#define GW_BLOCK_SHIFT 14
+#define GW_BLOCK_BITS 262144
 static uint64_t gw_blocks[GW_BLOCK_BITS / 64];
 static inline bool gw_maybe(uint64_t lo, uint64_t hi) {  // false: no range of the set overlaps [lo, hi)
     if (!ngw || hi <= gw_lo || lo >= gw_hi) return false;
@@ -1563,10 +1593,18 @@ void gw_check(const uint32_t cbufs[6], bool vertices, uint64_t iaddr, uint64_t i
     bool wait = false;
     for (int s = 0; s < 6 && !wait; s++) {
         uint32_t m = cbufs[s];
-        if (!m) continue;
-        if ((opts & 128) && !gw_ubo_near(s, m)) continue;
-        if (chk_ubuf_gen[s] == ubuf_gen[s] && chk_ubuf_gw[s] == gw_gen && chk_ubuf_gc[s] == gc && (chk_cbuf_mask[s] & m) == m)
+        if (!m) {
+            if (s == 1 && !(cbufs[2] | cbufs[3] | cbufs[4] | cbufs[5])) break;
             continue;
+        }
+        if ((opts & 128) && !gw_ubo_near(s, m)) {
+            if (s == 1 && !(cbufs[2] | cbufs[3] | cbufs[4] | cbufs[5])) break;
+            continue;
+        }
+        if (chk_ubuf_gen[s] == ubuf_gen[s] && chk_ubuf_gw[s] == gw_gen && chk_ubuf_gc[s] == gc && (chk_cbuf_mask[s] & m) == m) {
+            if (s == 1 && !(cbufs[2] | cbufs[3] | cbufs[4] | cbufs[5])) break;
+            continue;
+        }
         wait = gw_ubo_copied(s, m);
         if (!wait) {
             if (chk_ubuf_gen[s] != ubuf_gen[s] || chk_ubuf_gw[s] != gw_gen || chk_ubuf_gc[s] != gc) {
@@ -1575,6 +1613,7 @@ void gw_check(const uint32_t cbufs[6], bool vertices, uint64_t iaddr, uint64_t i
                 chk_cbuf_mask[s] |= m;
             }
         }
+        if (s == 1 && !(cbufs[2] | cbufs[3] | cbufs[4] | cbufs[5])) break;
     }
     VkBuffer b;
     VkDeviceSize off;
@@ -2325,9 +2364,8 @@ static bool vdyn_hit(uint64_t addr, uint64_t size) {
 }
 
 // (render thread) a fetch read in place: copied instead (false) if its region was marked; some small ones sampled
-static bool vdyn_fetch(uint64_t addr, uint64_t size) {
+static bool vdyn_fetch(uint64_t addr, uint64_t size, bool gw) {
     if (!size || g_vk.heap_mirror || !vdyn_on()) return true;  // (heap_mirror: the GPU reads a copy as of the submission)
-    bool gw = gw_overlaps(addr, addr + size);
     if (gw && !OPT_ON(VDYN_GW)) return true;  // (opt vdyn_gw 0: vertex data shaders write is read in place, as before Beta 1)
     if (vdyn_mode == 2 && size <= VDYN_SAMPLE_MAX && !gw) return false;
     if (size <= VDYN_COPY_MAX && vdyn_hit(addr, size))
@@ -2478,23 +2516,31 @@ void vdyn_reset(void) {  // (vk_exec_reset, the GPU idle: another boot, other bu
 // While a storing shader whose stores aren't known holds the list (barr.chunk_hold), in place. With no import (gmem_none)
 // "in place" is false: the caller copies it.
 bool guest_fetch(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
-    if (gsnap_verts() && size && size <= gsnap_verts_max() && !gw_overlaps(addr, addr + size)) return false;  // (copied)
-    if (!vdyn_fetch(addr, size)) return false;  // (copied)
+    bool gw = size ? gw_overlaps(addr, addr + size) : false;
+    if (gsnap_verts() && size && size <= gsnap_verts_max() && !gw) return false;  // (copied)
+    if (!vdyn_fetch(addr, size, gw)) return false;  // (copied)
     bool direct = guest_direct(addr, size, buf, off);
     if (!direct && (!gmem_none || addr < HEAP_BASE)) return false;
     if (!hc_nch) return direct;
-    if (barr.chunk_hold || !size || addr + size > HEAP_BASE + hc_size || gw_overlaps(addr, addr + size)) {
+    if (barr.chunk_hold || !size || addr + size > HEAP_BASE + hc_size || gw) {
         hc_stat_inplace++;
         return direct;
     }
     uint64_t o = addr - HEAP_BASE, p0 = o / HC_PAGE, p1 = (o + size - 1) / HC_PAGE;
     bool all = true;
-    for (uint64_t w = p0 >> 6; w <= p1 >> 6; w++) {
-        uint64_t m = ~0ull;
-        if (w == p0 >> 6) m &= ~0ull << (p0 & 63);
-        if (w == p1 >> 6) m &= ~0ull >> (63 - (p1 & 63));
+    if ((p0 >> 6) == (p1 >> 6)) {
+        uint64_t w = p0 >> 6;
+        uint64_t m = (~0ull << (p0 & 63)) & (~0ull >> (63 - (p1 & 63)));
         if ((hc_ok[w] & m) != m) all = false;
         if ((hc_geo[w] & m) != m) hc_geo[w] |= m, hc_geo_new = true;
+    } else {
+        for (uint64_t w = p0 >> 6; w <= p1 >> 6; w++) {
+            uint64_t m = ~0ull;
+            if (w == p0 >> 6) m &= ~0ull << (p0 & 63);
+            if (w == p1 >> 6) m &= ~0ull >> (63 - (p1 & 63));
+            if ((hc_ok[w] & m) != m) all = false;
+            if ((hc_geo[w] & m) != m) hc_geo[w] |= m, hc_geo_new = true;
+        }
     }
     int c = (int)(o >> hc_shift), c1 = (int)((o + size - 1) >> hc_shift);
     HcChunk *ch = &hc_ch[c];

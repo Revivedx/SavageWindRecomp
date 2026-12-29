@@ -33,6 +33,7 @@ jobs:
       translate: ${{ steps.filter.outputs.translate }}
       feedback_alias: ${{ steps.filter.outputs.feedback_alias }}
       launch_flags: ${{ steps.filter.outputs.launch_flags }}
+      local_decls: ${{ steps.filter.outputs.local_decls }}
       nup: ${{ steps.filter.outputs.nup }}
     steps:
       - uses: dorny/paths-filter@v4
@@ -80,6 +81,11 @@ jobs:
               - 'runtime/**'
               - 'tools/gen_launch_flags.py'
               - 'tools/launch_flags_curated.txt'
+              - '.github/workflows/tests.yml'
+            local_decls:
+              - 'runtime/**/*.c'
+              - 'tools/check_local_decls.py'
+              - 'tools/pgo/local_decls_known.txt'
               - '.github/workflows/tests.yml'
             nup:
               - 'runtime/nup*'
@@ -183,6 +189,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: python3 tools/gen_launch_flags.py --check
+
+  # No function of runtime/ declares another in its body: the profile-guided build would take it for one that never runs.
+  local_decls:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.local_decls == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 tools/check_local_decls.py
 
   # The NUP reader on containers the test makes, broken ones too, and a folder converted to one and back, stopped and cut off on
   # the way, with the memory checks on (no game files).

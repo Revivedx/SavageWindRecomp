@@ -180,8 +180,10 @@ before the next poll is kept for the next query, so a short tap is not lost.
   action bindings, the face buttons' characters follow the actions in play (`act_prompt_host`): the button every action
   of that character's family answers to (with the game's Swap jump and cancel it draws B for Jump and X for Sprint and
   Cancel), or, when the family is split, the button of the action its prompts mostly name (Interact, Cancel, Jump,
-  Attack); Activate rune's while a rune is out, Cycle accelerate's and Cycle brake's on the Master Cycle Zero (#967).
-  The other buttons' icons (D-pad, L, R...) show their raw inputs.
+  Attack); Activate rune's while a rune is out, Speed up horse's, Dismount's and Pet horse's on a horse (#1947), Cycle
+  accelerate's and Cycle brake's on the Master Cycle Zero (#967). L, R, ZL, ZR and the stick clicks follow theirs too,
+  except in a conversation or a cutscene; when the family is split they show Aim rune, Throw weapon, Guard, Bow, Crouch
+  and Scope. The other buttons' icons (D-pad, +, -) show their raw inputs.
 - The Controls page and the game's Key bindings page show the button an action answers to now (`act_effective`): its
   own binding in gold, grey for its factory binding (where the game's swap puts it) or, for Lower shield, Sprint's.
 - While the HUD's A prompt or a conversation is up, any action answering on Interact's button (a main or second

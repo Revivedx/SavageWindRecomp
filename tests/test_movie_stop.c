@@ -214,11 +214,105 @@ static int test_normal_paced_acquire_succeeds(void) {
     return 0;
 }
 
+// A picture of another size than the file's own, or of another pixel format (a file with other contents, #1937)
+static int test_other_picture_size(void) {
+    uint64_t obj[2] = {0};
+    Decoder *d = make_video_decoder(obj);
+    d->width = 64, d->height = 32, d->stride = 256;
+    d->out_cap = 256 * 32 * 3 / 2;
+    static uint8_t mem[256 * 32 * 3 / 2 + 1];
+    static const struct { int w, h, fmt, luma; } k[] = {{64, 32, AV_PIX_FMT_YUV420P, 200}, {16, 8, AV_PIX_FMT_YUV420P, 200},
+        {128, 96, AV_PIX_FMT_YUV420P, 200}, {64, 32, AV_PIX_FMT_YUV444P, 200}, {64, 32, AV_PIX_FMT_NONE, 16}};
+    for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+        AVFrame *f = k[i].fmt == AV_PIX_FMT_NONE ? NULL : av_frame_alloc();  // (NULL: a black picture)
+        if (f) {
+            f->width = k[i].w, f->height = k[i].h, f->format = k[i].fmt;
+            CHECK(av_frame_get_buffer(f, 1) >= 0, "a frame");
+            for (int p = 0; p < 3; p++) memset(f->data[p], p ? 90 : 200, (size_t)f->linesize[p] * (size_t)(p && k[i].fmt == AV_PIX_FMT_YUV420P ? k[i].h / 2 : k[i].h));
+        }
+        memset(mem, 77, sizeof mem);
+        d->out_mem[0] = mem, d->out_busy[0] = false, d->nready = 0;
+        CHECK(emit_frame(d, f, 0, 0) && d->out_size[0] == sizeof mem - 1, "case %zu: %u bytes", i, d->out_size[0]);
+        int chroma = f ? 90 : 128;
+        CHECK(abs(mem[0] - k[i].luma) < 3 && abs(mem[63] - k[i].luma) < 3 && abs(mem[31 * 256 + 63] - k[i].luma) < 3, "case %zu: %d %d", i, mem[0], mem[63]);
+        CHECK(abs(mem[32 * 256] - chroma) < 3 && abs(mem[32 * 256 + 63] - chroma) < 3 && mem[sizeof mem - 1] == 77, "case %zu: colour %d", i, mem[32 * 256 + 62]);
+        av_frame_free(&f);
+    }
+    return 0;
+}
+
+// A video that can't be played (#1937: no header, or no file at all) is a black picture and its end, not an error
+static int test_unplayable_video(void) {
+    FILE *o = fopen("test_movie_bad.webm", "wb");
+    CHECK(o, "a file to write");
+    for (int i = 0; i < 100000; i++) fputc(i * 7919 >> 5 & 255, o);
+    fclose(o);
+    g_romfs_dir = ".";
+    static const char *const names[] = {"content:/test_movie_bad.webm", "content:/test_movie_none.webm"};
+    for (int i = 0; i < 2; i++) {
+        uint64_t ex[2] = {0}, mdata = 0;
+        Cpu c = {0};
+        c.x[0] = (uint64_t)(uintptr_t)ex;
+        movie_extractor_ctor(&c);
+        c.x[0] = (uint64_t)(uintptr_t)ex, c.x[1] = (uint64_t)(uintptr_t)names[i];
+        ex_set_data_source_path(&c);
+        CHECK(c.x[0] == 0, "%s: refused", names[i]);
+        int32_t tracks = -1;
+        c.x[0] = (uint64_t)(uintptr_t)ex, c.x[1] = (uint64_t)(uintptr_t)&tracks;
+        ex_get_track_count(&c);
+        c.x[0] = (uint64_t)(uintptr_t)ex, c.x[1] = 0, c.x[2] = (uint64_t)(uintptr_t)&mdata;
+        ex_get_track_config(&c);
+        CHECK(tracks == 1 && c.x[0] == 0 && md((uint64_t)(uintptr_t)&mdata)->codecpar, "%s: %d tracks", names[i], tracks);
+        uint64_t t = 0;
+        c.x[0] = (uint64_t)(uintptr_t)ex, c.x[1] = (uint64_t)(uintptr_t)&t;
+        ex_get_sample_track(&c);
+        CHECK(c.x[0] == 1, "%s: a sample", names[i]);
+        c.x[0] = (uint64_t)(uintptr_t)ex, c.x[1] = 0;
+        ex_seek(&c);
+        CHECK(c.x[0] == 0, "%s: can't be sought in", names[i]);
+        c.x[0] = (uint64_t)(uintptr_t)ex, c.x[1] = (uint64_t)(uintptr_t)&t;
+        ex_get_sample_time(&c);
+        CHECK(c.x[0] == 1, "%s: a sample's time", names[i]);
+
+        uint64_t obj[2] = {0};
+        Decoder *d = make_video_decoder(obj);
+        c.x[0] = (uint64_t)(uintptr_t)obj, c.x[1] = (uint64_t)(uintptr_t)&mdata;
+        dec_configure(&c);
+        CHECK(c.x[0] == 0 && d->width == 1920 && d->height == 1080, "%s: configured %dx%d", names[i], d->width, d->height);
+        c.x[0] = (uint64_t)(uintptr_t)obj, c.x[1] = 0, c.x[2] = 0, c.x[3] = 0, c.x[4] = 0, c.x[5] = MOVIE_EOS;
+        dec_send_input(&c);
+        CHECK(d->nready == 2 && !(d->ready[0].flags & MOVIE_EOS) && (d->ready[1].flags & MOVIE_EOS) && d->out_mem[d->ready[0].idx][0] == 16,
+              "%s: %d outputs", names[i], d->nready);
+        c.x[0] = (uint64_t)(uintptr_t)obj;
+        dec_dtor(&c);
+        c.x[0] = (uint64_t)(uintptr_t)ex;
+        ex_dtor(&c);
+    }
+    remove("test_movie_bad.webm");
+    return 0;
+}
+
+// What the game is told of a video's size
+static int test_told_size(void) {
+    static const int k[][4] = {{1920, 1080, 1920, 1080}, {2560, 1440, 2560, 1440}, {256, 1080, 256, 1080}, {1281, 721, 1280, 720},
+        {6016, 1080, 1920, 1080}, {3840, 2160, 1920, 1080}, {0, 0, 1920, 1080}, {65535, 65535, 1920, 1080}, {-2, 1080, 1920, 1080}};
+    for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+        AVCodecParameters p = {.width = k[i][0], .height = k[i][1]};
+        int w, h;
+        movie_size(&p, &w, &h);
+        CHECK(w == k[i][2] && h == k[i][3], "%dx%d is told as %dx%d", k[i][0], k[i][1], w, h);
+    }
+    return 0;
+}
+
 int main(void) {
+    if (test_told_size()) return 1;
+    if (test_other_picture_size()) return 1;
+    if (test_unplayable_video()) return 1;
     if (test_stop_rejects_already_stopped_acquire()) return 1;
     if (test_stop_wakes_and_aborts_paced_acquire()) return 1;
     if (test_stopped_guards_input_and_release()) return 1;
     if (test_normal_paced_acquire_succeeds()) return 1;
-    printf("movie stop tests passed\n");
+    printf("movie tests passed\n");
     return 0;
 }

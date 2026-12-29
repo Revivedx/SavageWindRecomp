@@ -2,7 +2,8 @@
 // player's own files, already extracted, and nothing else. Written from the specification, like the reader (runtime/nup.h).
 //
 // Only a folder that is the game's own, whole, is packed: 1.9.0 alone or with both DLC, every file there with its size and
-// CRC-32 (runtime/game_file_check.h) and nothing beside them. The same files always give the same .nup, byte for byte.
+// CRC-32 (runtime/game_file_check.h; a video or a song may have other contents, gfc_media) and nothing beside them. The
+// same files always give the same .nup, byte for byte.
 #pragma once
 #include "game_file_check.h"
 #include "nup.h"

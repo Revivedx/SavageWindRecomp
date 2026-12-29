@@ -38,6 +38,7 @@
 #include "record.h"
 #include "vk13.h"
 #include "cache_gate.h"
+#include "heap_marker.h"
 #include "dummy_depth.h"
 #include "fsr_api.h"
 #include "xess.h"
@@ -376,6 +377,54 @@ static void heap_mirror_pick(const VkPhysicalDeviceMemoryProperties *mp) {
 }
 #endif
 
+#ifdef _WIN32
+// (heap_marker.h) cache/heap_marker.txt: a device lost while Automatic had "Use less RAM" on
+static bool heap_on_trial;  // Automatic picked it, and could have done without
+void vk_cache_path(char *out, size_t n, const char *name);
+static bool heap_marker_read(char *path, size_t n, HeapMarker *m) {
+    vk_cache_path(path, n, "heap_marker.txt");
+    char s[128] = "";
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    size_t got = fread(s, 1, sizeof s - 1, f);
+    fclose(f);
+    s[got] = 0;
+    if (heap_marker_parse(s, m)) return true;
+    *m = (HeapMarker){0};
+    return false;
+}
+static void heap_marker_write(const char *path, const HeapMarker *m) {
+    char s[128];
+    heap_marker_print(s, sizeof s, m);
+    FILE *f = fopen(path, "wb");
+    if (!f || fputs(s, f) < 0) LOG("[vk] could not write %s\n", path);
+    if (f) fclose(f);
+}
+static bool heap_marker_whole(void) {  // this start: the whole heap, for a device lost before
+    char path[1200];
+    HeapMarker m = {0};
+    if (!heap_marker_read(path, sizeof path, &m)) return false;
+    if (!heap_marker_same(&m, g_vk.props.vendorID, g_vk.props.deviceID, g_vk.props.driverVersion)) {
+        LOG("[vk] sparse heap auto: another driver or GPU since the device was lost with it, tried again\n");
+        remove(path);
+        return false;
+    }
+    if (!heap_marker_start(&m, g_vk.props.vendorID, g_vk.props.deviceID, g_vk.props.driverVersion)) return false;
+    LOG("[vk] sparse heap auto: the GPU was lost with it (%u times): the whole heap imported, for this start and %u more\n",
+        m.losses, m.starts);
+    heap_marker_write(path, &m);
+    return true;
+}
+static void heap_marker_note_lost(void) {
+    char path[1200];
+    HeapMarker m = {0};
+    (void)heap_marker_read(path, sizeof path, &m);
+    heap_marker_lost(&m, g_vk.props.vendorID, g_vk.props.deviceID, g_vk.props.driverVersion);
+    heap_marker_write(path, &m);
+    LOG("[vk] sparse heap auto: left out of the next %u starts\n", m.starts);
+}
+#endif
+
 // Discrete GPU first (SAVAGEWIND_GPU=<index> picks one), needs Vulkan 1.3 (or 1.2 with the extensions above) and a
 // queue that can present.
 static void pick_device(void) {
@@ -461,7 +510,13 @@ static void pick_device(void) {
         if (intel_igpu)
             LOG("[vk] sparse heap auto: shared memory %llu MB, %s\n", (unsigned long long)(local >> 20),
                 small ? "under 6144 MB: the sparse heap" : "6144 MB or more: the whole heap imported");
-        plat_guest_sparse_heap_configure(intel_igpu && small);
+        bool pick = intel_igpu && small;
+        // A card where the whole heap works too: one lost device, and the next starts go back to it (heap_marker.h). Not
+        // the Intel ones above: the whole heap doesn't fit there. No card is one of these yet but in tests:
+        // SAVAGEWIND_TEST_SPARSE_AUTO=1, as if Automatic picked it for this GPU.
+        if (getenv("SAVAGEWIND_TEST_SPARSE_AUTO") && g_settings.sparse_heap == SPARSE_HEAP_AUTO && !getenv("SAVAGEWIND_VK_SPARSE_HEAP"))
+            pick = heap_on_trial = !heap_marker_whole();
+        plat_guest_sparse_heap_configure(pick);
         heap_mirror_pick(&mp);
     }
 #endif
@@ -683,6 +738,9 @@ static bool g_fault_ext;
 void vk_device_fault_report(void) {
     static int once;
     if (once++) return;
+#ifdef _WIN32
+    if (heap_on_trial && plat_guest_sparse_heap_enabled()) heap_marker_note_lost();
+#endif
     extern void vk_checkpoints_report(void);
     vk_checkpoints_report();
     if (!g_fault_ext) return;
@@ -2285,6 +2343,12 @@ bool vk_hdr_targets_wanted(void) {  // (hdr.c: the final linear 10-bit image as 
     if (off || !window) return false;
     float white;
     return hdr_wanted(&white);  // (On, or Automatic while the display is in HDR; otherwise the SDR path is unchanged)
+}
+
+bool vk_fg_alpha_wanted(void) {  // (exec.c fg_before_draw: that image's alpha keeps the HUD's opacity, 10-bit has 2 bits of it)
+    static int est = -1;
+    if (est < 0) est = getenv("SAVAGEWIND_DLSSG_UI_EST") != NULL;  // (A/B: the opacity estimated from the two images)
+    return !est && window && fg_mode() == FG_DLSS;
 }
 
 static void hdr_metadata_send(VkSwapchainKHR sc) {
@@ -5173,6 +5237,8 @@ static void ui_event(const SDL_Event *e) {
         quit_log();
         extern void tilinkbeats_shutdown(void);  // runtime/tilinkbeats.c: the radio's browser window closes
         tilinkbeats_shutdown();
+        extern void dualsense_speaker_shutdown(void);  // runtime/hle/dualsense_speaker.c: reset speaker HID routing
+        dualsense_speaker_shutdown();
         vk_exit_quiet();  // stop producers, finish the GPU's work and shut NGX down before exit(0) (#1808)
         exit(0);
     }

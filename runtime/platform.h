@@ -34,6 +34,7 @@ bool plat_reset_guest(uint64_t lo, uint64_t hi);
 bool plat_guest_sparse_heap_enabled(void);
 #ifdef _WIN32
 void plat_guest_sparse_heap_configure(bool auto_on);  // (auto_on: what sparse_heap = auto picks for this GPU)
+void plat_guest_sparse_heap_off(void);  // (this run: the GPU can't; before the heap has its memory)
 bool plat_guest_commit_sparse_range(uint64_t addr, uint64_t size);
 #endif
 enum { PLAT_PROT_NONE = 0, PLAT_PROT_READ = 1, PLAT_PROT_RW = 3 };

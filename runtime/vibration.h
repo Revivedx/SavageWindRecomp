@@ -19,3 +19,7 @@ void vibration_flush(void);
 // Controls > DualSense haptics (runtime/hle/dualsense_haptics.c): true while the rumble is played on that controller's
 // actuators, so SDL's motors stay at zero. NULL: no controller. The window's event thread.
 bool dualsense_haptics(SDL_Gamepad *pad);
+// Stop the shared 4-ch DualSense USB audio stream (in-place reboot / shutdown).
+void dualsense_haptics_stop(void);
+// Flush a speaker-off HID report if speaker audio routing was enabled on the active DualSense.
+void vibration_speaker_off(void);

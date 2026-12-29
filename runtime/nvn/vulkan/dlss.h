@@ -39,6 +39,7 @@ typedef struct {
     TexBackend *motion;   // camera motion vectors at depth's size (RG16F, uv: where each pixel was - here)
     TexBackend *out[3];   // the interpolated frames, in order (storage images, color's size and view_format)
     int count;            // how many (1 .. vk_dlssg_max_mult() - 1): multi frame generation beyond 1
+    TexBackend *ui_alpha;  // the HUD's opacity (R8, color's size; exec.c fg_ui_alpha.frag), or NULL: none
     // the world camera: view-projection now and in the previous frame, and projection (row-major, column vectors,
     // OpenGL's clip space: z -1..1)
     double vp[16], prev_vp[16], proj[16];

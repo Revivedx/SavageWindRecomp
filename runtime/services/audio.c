@@ -11,6 +11,7 @@
 #include "../hle.h"
 #include "../settings.h"
 #include "../audio_mix.h"
+#include "../audio_out.h"
 #include "../benchmark.h"
 #include "../input_bind.h"
 #include "../ipc.h"
@@ -658,7 +659,15 @@ static int output_target(SDL_AudioStream *st, uint32_t rate, uint32_t n, uint32_
     return target;
 }
 
+// After a stream that came late (output_later): the first 10 ms rise from silence, as it starts in the middle of a sound
+static void fade_in(float *out, uint32_t n, uint32_t ch, uint32_t rate, uint32_t *at) {
+    const uint32_t len = rate / 100;
+    for (uint32_t i = 0; i < n && *at < len; i++, ++*at)
+        for (uint32_t k = 0; k < ch; k++) out[i * ch + k] *= (float)*at / (float)len;
+}
+
 static SDL_AudioStream *output_open(uint32_t rate, uint32_t ch, FILE **wav);
+static SDL_AudioStream *output_later(uint32_t rate, uint32_t ch);
 static void audio_notify_device_change(int mode);
 
 static void *renderer_tick(void *arg) {
@@ -666,6 +675,7 @@ static void *renderer_tick(void *arg) {
     prof_thread_name("audren");
     uint32_t N = r->sample_count > 4096 ? 4096 : r->sample_count;
     uint64_t next = 0;
+    uint32_t fade = r->sample_rate;  // (past its end: no fade)
     struct timespec now;
     if (!r->stream_ch) r->stream_ch = audio_output_channels(g_settings.audio_output);
     int target = output_target(r->stream, r->sample_rate, N, r->stream_ch);
@@ -677,6 +687,10 @@ static void *renderer_tick(void *arg) {
             SDL_DestroyAudioStream(r->stream);
             r->stream_ch = ch;
             r->stream = output_open(r->sample_rate, ch, NULL);
+            target = output_target(r->stream, r->sample_rate, N, ch);
+        }
+        if (!r->stream && (r->stream = output_later(r->sample_rate, ch))) {
+            r->stream_ch = ch, fade = 0, next = 0;
             target = output_target(r->stream, r->sample_rate, N, ch);
         }
         int frame_bytes = (int)(N * ch * sizeof(float));
@@ -700,7 +714,11 @@ static void *renderer_tick(void *arg) {
             memset(r->out, 0, frame_bytes);
         }
         pthread_mutex_unlock(&r->lock);
-        if (r->stream) { apply_gain(r->stream); SDL_PutAudioStreamData(r->stream, r->out, frame_bytes); }
+        if (r->stream) {
+            fade_in(r->out, N, ch, r->sample_rate, &fade);
+            apply_gain(r->stream);
+            SDL_PutAudioStreamData(r->stream, r->out, frame_bytes);
+        }
         if (r->wav && r->state == 0) {
             fwrite(r->out, 1, frame_bytes, r->wav);
             r->wav_bytes += frame_bytes;
@@ -981,6 +999,17 @@ static void request_update(Renderer *r, IpcReq *req, IpcResp *resp) {
     (void)resp;
 }
 
+static SDL_AudioStream *output_start(SDL_AudioStream *st) {
+    if (!st) return NULL;
+    if (getenv("SAVAGEWIND_AUDIO_GAIN")) SDL_SetAudioStreamGain(st, (float)atof(getenv("SAVAGEWIND_AUDIO_GAIN")));
+    SDL_ResumeAudioStreamDevice(st);
+    return st;
+}
+
+static SDL_AudioStream *output_later(uint32_t rate, uint32_t ch) {
+    return output_start(audio_out_later(&(SDL_AudioSpec){SDL_AUDIO_F32, (int)ch, (int)rate}));
+}
+
 // The renderer's output: a float SDL stream (NULL without a device or with SAVAGEWIND_NO_AUDIO), and with
 // SAVAGEWIND_AUDIO_WAV=<file> a recording of it.
 static SDL_AudioStream *output_open(uint32_t rate, uint32_t ch, FILE **wav) {
@@ -991,14 +1020,7 @@ static SDL_AudioStream *output_open(uint32_t rate, uint32_t ch, FILE **wav) {
         // (when the recording starts on plat_now_ns's clock, to line it up with other logs: the [clock] probe)
         LOG("[audren] recording %s (%u ch) from %.3f s\n", getenv("SAVAGEWIND_AUDIO_WAV"), ch, plat_now_ns() / 1e9);
     }
-    if (getenv("SAVAGEWIND_NO_AUDIO") && strcmp(getenv("SAVAGEWIND_NO_AUDIO"), "0")) return NULL;
-    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { LOG("[audren] SDL audio init failed: %s\n", SDL_GetError()); return NULL; }
-    SDL_AudioSpec spec = {SDL_AUDIO_F32, (int)ch, (int)rate};
-    SDL_AudioStream *st = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
-    if (!st) { LOG("[audren] SDL audio open failed: %s\n", SDL_GetError()); return NULL; }
-    if (getenv("SAVAGEWIND_AUDIO_GAIN")) SDL_SetAudioStreamGain(st, (float)atof(getenv("SAVAGEWIND_AUDIO_GAIN")));
-    SDL_ResumeAudioStreamDevice(st);
-    return st;
+    return output_start(audio_out_open(&(SDL_AudioSpec){SDL_AUDIO_F32, (int)ch, (int)rate}));
 }
 
 static void renderer_open_output(Renderer *r) {
@@ -1312,6 +1334,7 @@ static void sdk_render_thread(Cpu *c) {
     uint32_t N = r->samples ? r->samples : 240;
     if (!r->stream_ch) r->stream_ch = audio_output_channels(g_settings.audio_output);
     int target = output_target(r->stream, r->rate, N, r->stream_ch);
+    uint32_t fade = r->rate;  // (past its end: no fade)
     uint64_t next = plat_now_ns(), frame_ns = (uint64_t)N * 1000000000ull / (r->rate ? r->rate : 48000);
     kernel_thread_off_cores();       // (the DSP's work: beside the game's cores, not waiting for one)
     plat_thread_realtime(frame_ns);  // (the host thread under it: ahead of the game's when the CPU is busy)
@@ -1329,6 +1352,11 @@ static void sdk_render_thread(Cpu *c) {
             r->stream_ch = want_ch;
             r->stream = output_open(r->rate, want_ch, NULL);
             if (r->stream) SDL_SetAudioStreamGetCallback(r->stream, sdk_stream_get, NULL);
+            target = output_target(r->stream, r->rate, N, want_ch);
+        }
+        if (!r->stream && (r->stream = output_later(r->rate, want_ch))) {
+            r->stream_ch = want_ch, fade = 0;
+            SDL_SetAudioStreamGetCallback(r->stream, sdk_stream_get, NULL);
             target = output_target(r->stream, r->rate, N, want_ch);
         }
         if (r->stream) {
@@ -1361,7 +1389,11 @@ static void sdk_render_thread(Cpu *c) {
         uint32_t n = r->out_n ? r->out_n : N;
         if (!r->out_n) memset(r->out, 0, sizeof(float) * ch * n);
         int bytes = (int)(n * ch * sizeof(float));
-        if (r->stream) { apply_gain(r->stream); SDL_PutAudioStreamData(r->stream, r->out, bytes); }
+        if (r->stream) {
+            fade_in(r->out, n, ch, r->rate, &fade);
+            apply_gain(r->stream);
+            SDL_PutAudioStreamData(r->stream, r->out, bytes);
+        }
         // SAVAGEWIND_AUDIO_LOG: every 10 s, the time a frame took (the renderer's mutex, then rendering) and the
         // times the device ran dry.
         r->frames++;
@@ -1558,7 +1590,7 @@ HLE_FUNC("_ZN2nn5audio26RequestUpdateAudioRendererENS0_19AudioRendererHandleEPKN
             memcpy(&c->v[0], &vol[i], 4);
             guest_call(c, set);
         }
-        *c = saved;
+        cpu_put_back(c, &saved);
     }
     SDK_AUDIO_CALL("_ZN2nn5audio26RequestUpdateAudioRendererENS0_19AudioRendererHandleEPKNS0_19AudioRendererConfigE");
 }
@@ -1789,14 +1821,7 @@ SERVICE("audout:u", audout_u) {
         pthread_mutex_init(&a->lock, NULL);
         a->ev_r = kernel_create_event(&a->event);
         if (getenv("SAVAGEWIND_AUDOUT_WAV")) a->wav = fopen(getenv("SAVAGEWIND_AUDOUT_WAV"), "wb");
-        if (!(getenv("SAVAGEWIND_NO_AUDIO") && strcmp(getenv("SAVAGEWIND_NO_AUDIO"), "0")) && SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-            SDL_AudioSpec spec = {SDL_AUDIO_S16, (int)a->channels, (int)a->rate};
-            a->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
-            if (a->stream) {
-                if (getenv("SAVAGEWIND_AUDIO_GAIN")) SDL_SetAudioStreamGain(a->stream, (float)atof(getenv("SAVAGEWIND_AUDIO_GAIN")));
-                SDL_ResumeAudioStreamDevice(a->stream);
-            }
-        }
+        a->stream = output_start(audio_out_open(&(SDL_AudioSpec){SDL_AUDIO_S16, (int)a->channels, (int)a->rate}));
         pthread_create(&a->thread, NULL, audout_thread, a);
         audio_track(NULL, a);
         IpcBuf *b = out_buf(req, 0);

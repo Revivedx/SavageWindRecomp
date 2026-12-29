@@ -88,6 +88,22 @@ mean; in brackets the lowest and the highest visit):
 | Korok Forest | 156.2 (154-158) | 157.9 (156-159) | 157.5 (156-158) |
 | Plateau | 213.7 (213-214) | 212.6 (212-215) | 214.2 (213-217) |
 
+Retrained for 0.8.0 (2026-12-27, `080-next` 49cd49fd, same run, 11 boots): 207 of the runtime's 8,303 functions had
+changed since the profile above, `draw_` and `scene_post` among them, and with it that code measured 8% below 0.7.3 at
+Hateno. The new one alone left it about 4% below: clang had dropped the counts of `draw_` (the function declared in its
+body, "Limits"). With that declaration gone nothing is below 0.7.3. The counter that belonged to it, always 0, was taken
+out of the training's data by a script (`draw_`: 1288 counters -> 1287, the same hash); nothing was trained again for
+it. The release build gives 2 out-of-date warnings, for the 3 functions that write the profile in the instrumented build
+and are empty in this one. Same machine, all in one folder, four interleaved rounds (fps, the mean; in brackets the
+lowest and the highest visit):
+
+| Place | 0.7.3 official | This profile, before `draw_` was put right (two rounds) | This profile |
+| --- | ---: | ---: | ---: |
+| Kakariko | 187.3 (181-194) | 185.0 (182-191) | 190.8 (183-195) |
+| Hateno | 172.1 (164-177) | 165.4 (161-170) | 173.8 (166-182) |
+| Korok Forest (two rounds) | 189.8 (188-191) | - | 192.6 (190-195) |
+| Plateau (two rounds, at the 240 fps limit) | 239.6 (239-240) | - | 239.8 (240-240) |
+
 Earlier profiles, for comparison: the November 18 one (trained on `main` at b948239f with `perf_routes.py` over five
 routes, TAA) gave plateau +6.9% and castle +7.3% over the Alpha 6 one it replaced (PR #889, Fayberr's finding). The one
 before it (from `test` at 04aa642) measured on a 5700X3D + 3080 Ti against the plain build: with `PGO=use LTO=thin`
@@ -103,6 +119,13 @@ of an old and a new profile was worse than the new one alone: regenerate instead
 - The instrumented build must have the same function structure as the normal one: the profile is keyed by a hash of the
   control flow, so `#ifdef SW_PGO_GENERATE` must not add or remove branches or loops in a function that is also profiled
   (`present_locked` calls `pgo_frame()` unconditionally for this reason; both builds have the same statements).
+
+- No function may be declared inside another function's body (`extern uint64_t vk_frame_counter(void);` in the middle of
+  `draw_`). When it is defined in another file, clang (21.1.8 and 23.1.3 were tried) gives the declaration a counter that
+  nothing adds to, and with `PGO=use` reads it as the count of the function around it: that function is built as one that
+  never runs, and no warning says so. `draw_` lost 4% at Hateno that way. Include the header, or declare the function at
+  the top of the file; a variable declared in a body does no harm. `tools/check_local_decls.py` finds new ones. The ones
+  from before are in `local_decls_known.txt`: about 15 of them run often, and are to go before the next full training.
 
 ## Making a new profile
 

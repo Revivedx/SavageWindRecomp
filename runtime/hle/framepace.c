@@ -576,6 +576,18 @@ float rt_glide_overspeed_add(float v, float dec) {
     return v + dec * g_frame_ratio;
 }
 
+// Link holds on to a wall: climbing, still, or in a climbing jump. The bit the game's own check of it reads, in the
+// player's state flags (1.9.0: +0xcec, bit 7); it goes off some frames after he lets go. Guest memory read as it is,
+// checked to lie in the heap.
+static bool link_climbing(void) {
+    if (!g_site.player_info || !g_game_version || strcmp(g_game_version, "1.9.0")) return false;
+    uint64_t top = HEAP_BASE + kernel_heap_size(), pinfo = *(const volatile uint64_t *)(uintptr_t)g_site.player_info;
+    if (pinfo < HEAP_BASE || pinfo + 0x68 > top) return false;
+    uint64_t player = *(const volatile uint64_t *)(uintptr_t)(pinfo + 0x60);
+    if (player < HEAP_BASE || player + 0xcf0 > top) return false;
+    return *(const volatile uint32_t *)(uintptr_t)(player + 0xcec) >> 7 & 1;
+}
+
 // The physics step's solver microsteps (tools/patches.py _solver_steps, #161, #425): the game asks for delta frame x 6,
 // rounded (1.9.0 0x700156f930): 6 at 30 fps, 3 at 60, 2 at ~90, 1 or 2 at 120 (its delta frame wobbles around 0.25),
 // 1 from ~150. Holding a cucco over his head, Link's jump (0.61-0.63 m at 30 fps) depends on that count: 2 gave 0.13-0.20,
@@ -587,12 +599,15 @@ float rt_glide_overspeed_add(float v, float dec) {
 // ~100 fps: at 80 and 90 the ones on Dako Tah's posts came off as the shrine loaded, and its current had no way through
 // (#1864, #1063, #705); they hold with the game's 2, and with 1 from 105. So in shrines and the other interiors the game
 // keeps its own count from ~75 to ~110 fps; more isn't better there (6 or 8 at 90 leave Oman Au's doors stuck in some
-// tries, 1 to 4 open them), and the cucco, which 2 would hold down, is outside. SAVAGEWIND_SOLVER_STEPS=0: the game's
-// count.
+// tries, 1 to 4 open them), and the cucco, which 2 would hold down, is outside.
+// While Link climbs, the console's 6 at every rate, interiors included (#425): how far a climbing jump and plain climbing
+// take him along a wall depends on the count alone. A jump up is 3.65 m with 6, 3.71 with 8, 3.77 with 1, and 4.63 to
+// 4.69 with 2 or 3. SAVAGEWIND_SOLVER_STEPS=0: the game's count.
 float rt_solver_steps(float delta_frame, float per_frame) {
     static int keep = -1;
     if (keep < 0) keep = env_int("SAVAGEWIND_SOLVER_STEPS", 1) != 0;
     if (!keep || delta_frame <= 0 || delta_frame >= 1) return delta_frame * per_frame;
+    if (link_climbing()) return per_frame;
     if (delta_frame >= 0.4f) return per_frame / sqrtf(delta_frame);
     return delta_frame >= 0.27f && game_place_interior() ? delta_frame * per_frame : 1.0f;
 }

@@ -196,7 +196,7 @@ void game_opt_tick(void) {
             storing = true;
             guest_call(c, g_site.opt_store);
             storing = false;
-            *c = saved;
+            cpu_put_back(c, &saved);
             if (!live_get(id, &v) || v != w - 1) continue;
         }
         atomic_compare_exchange_strong(&want[id], &w, 0);  // (not a newer one)

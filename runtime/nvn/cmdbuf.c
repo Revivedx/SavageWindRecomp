@@ -63,14 +63,18 @@ typedef struct Shadow {
     uint64_t lo, hi;  // the guest memory it stands for (written so far); lo == hi == 0: none
     uint64_t win;     // end of the memory the game added there (0: none)
     uint64_t free_to; // claims below this go over no other live shadow (shadow_claim takes no lock)
+    struct Shadow *rb_p, *rb_l, *rb_r;
+    struct Shadow *prev, *next;
+    uint8_t rb_red;
+    bool in_live;
     HBlock *blocks;
     int nblocks, cap;
     int users;        // command buffers recording into it
     bool dead;        // overlapped: out of the live list (freed when its last user leaves)
 } Shadow;
 
-static Shadow **g_live;  // shadows of guest memory, sorted by lo, never overlapping
-static int g_nlive, g_caplive;
+static Shadow *g_live_root, *g_live_head;  // shadows of guest memory, sorted by lo, never overlapping
+static int g_nlive;
 static HBlock *g_free;   // blocks ready for reuse
 static int g_nfree, g_capfree;
 static uint64_t g_free_bytes;
@@ -102,8 +106,8 @@ static HBlock block_get(uint64_t want) {  // (lock held) a free block that fits 
     if (stats < 0) stats = getenv("SAVAGEWIND_CMD_STATS") != NULL;
     if (stats && now >= stats_at) {  // (test) what the command records hold, every 600 frames
         uint64_t live = 0;
-        for (int i = 0; i < g_nlive; i++)
-            for (int j = 0; j < g_live[i]->nblocks; j++) live += g_live[i]->blocks[j].size;
+        for (Shadow *s = g_live_head; s; s = s->next)
+            for (int j = 0; j < s->nblocks; j++) live += s->blocks[j].size;
         LOG("[cmdbuf] frame %llu: %d lists' shadows, %llu MB of records; %d free blocks, %llu MB\n",
             (unsigned long long)now, g_nlive, (unsigned long long)(live >> 20), g_nfree,
             (unsigned long long)(g_free_bytes >> 20));
@@ -140,13 +144,240 @@ static void shadow_unuse(Shadow *sh) {  // (lock held)
     if (!--sh->users && sh->dead) { free(sh->blocks); free(sh); }
 }
 
-static int live_index(uint64_t lo) {  // (lock held) the first live shadow not wholly before lo
-    int a = 0, b = g_nlive;
-    while (a < b) {
-        int m = (a + b) / 2;
-        if (g_live[m]->hi <= lo && g_live[m]->lo < lo) a = m + 1; else b = m;
+static void rb_rotate_left(Shadow *x) {
+    Shadow *y = x->rb_r;
+    x->rb_r = y->rb_l;
+    if (y->rb_l) y->rb_l->rb_p = x;
+    y->rb_p = x->rb_p;
+    if (!x->rb_p) g_live_root = y;
+    else if (x == x->rb_p->rb_l) x->rb_p->rb_l = y;
+    else x->rb_p->rb_r = y;
+    y->rb_l = x;
+    x->rb_p = y;
+}
+
+static void rb_rotate_right(Shadow *x) {
+    Shadow *y = x->rb_l;
+    x->rb_l = y->rb_r;
+    if (y->rb_r) y->rb_r->rb_p = x;
+    y->rb_p = x->rb_p;
+    if (!x->rb_p) g_live_root = y;
+    else if (x == x->rb_p->rb_r) x->rb_p->rb_r = y;
+    else x->rb_p->rb_l = y;
+    y->rb_r = x;
+    x->rb_p = y;
+}
+
+static void rb_insert_fixup(Shadow *z) {
+    while (z->rb_p && z->rb_p->rb_red) {
+        Shadow *gp = z->rb_p->rb_p;
+        if (z->rb_p == gp->rb_l) {
+            Shadow *u = gp->rb_r;
+            if (u && u->rb_red) {
+                z->rb_p->rb_red = 0;
+                u->rb_red = 0;
+                gp->rb_red = 1;
+                z = gp;
+            } else {
+                if (z == z->rb_p->rb_r) {
+                    z = z->rb_p;
+                    rb_rotate_left(z);
+                }
+                z->rb_p->rb_red = 0;
+                gp->rb_red = 1;
+                rb_rotate_right(gp);
+            }
+        } else {
+            Shadow *u = gp->rb_l;
+            if (u && u->rb_red) {
+                z->rb_p->rb_red = 0;
+                u->rb_red = 0;
+                gp->rb_red = 1;
+                z = gp;
+            } else {
+                if (z == z->rb_p->rb_l) {
+                    z = z->rb_p;
+                    rb_rotate_right(z);
+                }
+                z->rb_p->rb_red = 0;
+                gp->rb_red = 1;
+                rb_rotate_left(gp);
+            }
+        }
     }
-    return a;
+    if (g_live_root) g_live_root->rb_red = 0;
+}
+
+static void rb_swap_nodes(Shadow *a, Shadow *b) {
+    // Swap tree links and colors between a and b without moving payload (external pointers to Shadow stay valid).
+    Shadow *ap = a->rb_p, *al = a->rb_l, *ar = a->rb_r;
+    uint8_t ac = a->rb_red;
+    Shadow *bp = b->rb_p, *bl = b->rb_l, *br = b->rb_r;
+    uint8_t bc = b->rb_red;
+
+    if (bp == a) {
+        a->rb_p = b;
+        b->rb_p = ap;
+        if (!ap) g_live_root = b;
+        else if (ap->rb_l == a) ap->rb_l = b;
+        else ap->rb_r = b;
+        if (ar == b) {
+            b->rb_l = al; if (al) al->rb_p = b;
+            b->rb_r = a;
+        } else {
+            b->rb_r = ar; if (ar) ar->rb_p = b;
+            b->rb_l = a;
+        }
+        a->rb_l = bl; if (bl) bl->rb_p = a;
+        a->rb_r = br; if (br) br->rb_p = a;
+    } else if (ap == b) {
+        rb_swap_nodes(b, a);
+        return;
+    } else {
+        a->rb_p = bp; a->rb_l = bl; a->rb_r = br;
+        b->rb_p = ap; b->rb_l = al; b->rb_r = ar;
+        if (!ap) g_live_root = b;
+        else if (ap->rb_l == a) ap->rb_l = b;
+        else ap->rb_r = b;
+        if (!bp) g_live_root = a;
+        else if (bp->rb_l == b) bp->rb_l = a;
+        else bp->rb_r = a;
+        if (al) al->rb_p = b;
+        if (ar) ar->rb_p = b;
+        if (bl) bl->rb_p = a;
+        if (br) br->rb_p = a;
+    }
+    a->rb_red = bc;
+    b->rb_red = ac;
+}
+
+static void rb_delete_fixup(Shadow *x, Shadow *xp) {
+    while (x != g_live_root && (!x || !x->rb_red)) {
+        if (x == xp->rb_l) {
+            Shadow *w = xp->rb_r;
+            if (w && w->rb_red) {
+                w->rb_red = 0;
+                xp->rb_red = 1;
+                rb_rotate_left(xp);
+                w = xp->rb_r;
+            }
+            if ((!w || !w->rb_l || !w->rb_l->rb_red) && (!w || !w->rb_r || !w->rb_r->rb_red)) {
+                if (w) w->rb_red = 1;
+                x = xp;
+                xp = x->rb_p;
+            } else {
+                if (!w->rb_r || !w->rb_r->rb_red) {
+                    if (w->rb_l) w->rb_l->rb_red = 0;
+                    w->rb_red = 1;
+                    rb_rotate_right(w);
+                    w = xp->rb_r;
+                }
+                w->rb_red = xp->rb_red;
+                xp->rb_red = 0;
+                if (w->rb_r) w->rb_r->rb_red = 0;
+                rb_rotate_left(xp);
+                x = g_live_root;
+                break;
+            }
+        } else {
+            Shadow *w = xp->rb_l;
+            if (w && w->rb_red) {
+                w->rb_red = 0;
+                xp->rb_red = 1;
+                rb_rotate_right(xp);
+                w = xp->rb_l;
+            }
+            if ((!w || !w->rb_r || !w->rb_r->rb_red) && (!w || !w->rb_l || !w->rb_l->rb_red)) {
+                if (w) w->rb_red = 1;
+                x = xp;
+                xp = x->rb_p;
+            } else {
+                if (!w->rb_l || !w->rb_l->rb_red) {
+                    if (w->rb_r) w->rb_r->rb_red = 0;
+                    w->rb_red = 1;
+                    rb_rotate_left(w);
+                    w = xp->rb_l;
+                }
+                w->rb_red = xp->rb_red;
+                xp->rb_red = 0;
+                if (w->rb_l) w->rb_l->rb_red = 0;
+                rb_rotate_right(xp);
+                x = g_live_root;
+                break;
+            }
+        }
+    }
+    if (x) x->rb_red = 0;
+}
+
+static Shadow *live_lower_bound(uint64_t lo) {  // (lock held) first live shadow not wholly before lo
+    Shadow *cur = g_live_root, *res = NULL;
+    while (cur) {
+        if (cur->hi <= lo && cur->lo < lo) cur = cur->rb_r;
+        else { res = cur; cur = cur->rb_l; }
+    }
+    return res;
+}
+
+static void live_insert(Shadow *sh) {  // (lock held) ordered by lo; callers erase overlapping shadows first
+    Shadow *p = NULL, *cur = g_live_root;
+    bool left = false;
+    while (cur) {
+        p = cur;
+        if (sh->lo < cur->lo) { cur = cur->rb_l; left = true; }
+        else { cur = cur->rb_r; left = false; }
+    }
+    sh->rb_p = p;
+    sh->rb_l = sh->rb_r = NULL;
+    sh->rb_red = 1;
+    if (!p) {
+        g_live_root = sh;
+        sh->prev = sh->next = NULL;
+        g_live_head = sh;
+    } else if (left) {
+        p->rb_l = sh;
+        sh->prev = p->prev;
+        sh->next = p;
+        if (p->prev) p->prev->next = sh;
+        else g_live_head = sh;
+        p->prev = sh;
+    } else {
+        p->rb_r = sh;
+        sh->prev = p;
+        sh->next = p->next;
+        if (p->next) p->next->prev = sh;
+        p->next = sh;
+    }
+    rb_insert_fixup(sh);
+    sh->in_live = true;
+    g_nlive++;
+}
+
+static void live_erase(Shadow *sh) {  // (lock held)
+    if (!sh->in_live) return;
+    if (sh->prev) sh->prev->next = sh->next;
+    else g_live_head = sh->next;
+    if (sh->next) sh->next->prev = sh->prev;
+    sh->prev = sh->next = NULL;
+
+    if (sh->rb_l && sh->rb_r) {
+        Shadow *succ = sh->rb_r;
+        while (succ->rb_l) succ = succ->rb_l;
+        rb_swap_nodes(sh, succ);
+    }
+    Shadow *child = sh->rb_l ? sh->rb_l : sh->rb_r;
+    Shadow *parent = sh->rb_p;
+    uint8_t was_red = sh->rb_red;
+    if (child) child->rb_p = parent;
+    if (!parent) g_live_root = child;
+    else if (sh == parent->rb_l) parent->rb_l = child;
+    else parent->rb_r = child;
+    if (!was_red && g_live_root) rb_delete_fixup(child, parent);
+
+    sh->rb_p = sh->rb_l = sh->rb_r = NULL;
+    sh->rb_red = 0;
+    sh->in_live = false;
+    g_nlive--;
 }
 
 // A command buffer moves from shadow `old` (NULL: none yet), having used `used` guest bytes there, to the shadow
@@ -159,25 +390,21 @@ static Shadow *shadow_switch(Shadow *old, uint64_t used, bool recording, uint64_
     if (old && !old->dead && old->lo < old->hi && old->lo + used < old->hi) old->hi = old->lo + used;
     Shadow *sh = NULL;
     if (lo < hi) {
-        int a = live_index(lo);
-        Shadow *same = a < g_nlive && g_live[a]->lo == lo && g_live[a]->win == hi ? g_live[a] : NULL;
+        Shadow *a = live_lower_bound(lo);
+        Shadow *same = a && a->lo == lo && a->win == hi ? a : NULL;
         if (same && (same->users == (same == old)) && !(recording && same == old)) sh = same;
         else {
-            int end = a;
-            while (end < g_nlive && g_live[end]->lo <= lo) end++;
-            for (int i = a; i < end; i++) shadow_kill(g_live[i]);
-            if (g_nlive - (end - a) + 1 > g_caplive) {
-                g_caplive = g_caplive ? g_caplive * 2 : 1024;
-                g_live = realloc(g_live, g_caplive * sizeof *g_live);
+            for (Shadow *cur = a, *nxt; cur && cur->lo <= lo; cur = nxt) {
+                nxt = cur->next;
+                live_erase(cur);
+                shadow_kill(cur);
             }
-            memmove(g_live + a + 1, g_live + end, (g_nlive - end) * sizeof *g_live);
-            g_nlive += 1 - (end - a);
             sh = calloc(1, sizeof *sh);
             sh->lo = sh->hi = lo;
             sh->win = hi;
-            sh->free_to = a + 1 < g_nlive && g_live[a + 1]->lo < hi ? g_live[a + 1]->lo : hi;
-            g_live[a] = sh;
-            if (a > 0 && g_live[a - 1]->free_to > lo) g_live[a - 1]->free_to = lo;
+            live_insert(sh);
+            sh->free_to = sh->next && sh->next->lo < hi ? sh->next->lo : hi;
+            if (sh->prev && sh->prev->free_to > lo) sh->prev->free_to = lo;
         }
     } else {
         sh = calloc(1, sizeof *sh);
@@ -194,18 +421,14 @@ static void shadow_claim(Shadow *sh, uint64_t end) {
     if (end <= sh->hi || sh->dead) return;
     if (end <= sh->free_to) { sh->hi = end; return; }
     kmutex_lock(&g_shadow_lock);
-    if (!sh->dead) {
-        int i = live_index(sh->lo);
-        while (i < g_nlive && g_live[i] != sh) i++;
-        if (i < g_nlive) {
-            int last = i + 1;
-            while (last < g_nlive && g_live[last]->lo < end) last++;
-            for (int k = i + 1; k < last; k++) shadow_kill(g_live[k]);
-            memmove(g_live + i + 1, g_live + last, (g_nlive - last) * sizeof *g_live);
-            g_nlive -= last - (i + 1);
-            sh->hi = end;
-            sh->free_to = i + 1 < g_nlive && g_live[i + 1]->lo < sh->win ? g_live[i + 1]->lo : sh->win;
+    if (!sh->dead && sh->in_live) {
+        for (Shadow *cur = sh->next, *nxt; cur && cur->lo < end; cur = nxt) {
+            nxt = cur->next;
+            live_erase(cur);
+            shadow_kill(cur);
         }
+        sh->hi = end;
+        sh->free_to = sh->next && sh->next->lo < sh->win ? sh->next->lo : sh->win;
     }
     kmutex_unlock(&g_shadow_lock);
 }
@@ -220,11 +443,11 @@ static void shadow_leave(Shadow *sh, uint64_t used) {  // (a command buffer is f
 // A memory pool is finalized: the lists recorded in its memory [lo, hi) are dead.
 void cmdbuf_pool_gone(uint64_t lo, uint64_t hi) {
     kmutex_lock(&g_shadow_lock);
-    int a = live_index(lo), end = a;
-    while (end < g_nlive && g_live[end]->lo < hi) end++;
-    for (int i = a; i < end; i++) shadow_kill(g_live[i]);
-    memmove(g_live + a, g_live + end, (g_nlive - end) * sizeof *g_live);
-    g_nlive -= end - a;
+    for (Shadow *cur = live_lower_bound(lo), *nxt; cur && cur->lo < hi; cur = nxt) {
+        nxt = cur->next;
+        live_erase(cur);
+        shadow_kill(cur);
+    }
     kmutex_unlock(&g_shadow_lock);
 }
 
@@ -255,11 +478,13 @@ RT_ON_RESET(cmdbuf_shadow_reset) {  // (reboot: every list is dead; command buff
         g_command_buffers = cb->registry_next;
         free(cb);
     }
-    for (int i = 0; i < g_nlive; i++) {
-        for (int k = 0; k < g_live[i]->nblocks; k++) free(g_live[i]->blocks[k].mem);
-        free(g_live[i]->blocks);
-        free(g_live[i]);
+    for (Shadow *s = g_live_head, *nxt; s; s = nxt) {
+        nxt = s->next;
+        for (int k = 0; k < s->nblocks; k++) free(s->blocks[k].mem);
+        free(s->blocks);
+        free(s);
     }
+    g_live_root = g_live_head = NULL;
     g_nlive = 0;
     for (int i = 0; i < g_ngrave; i++) free(g_grave[i].mem);
     g_ngrave = 0;

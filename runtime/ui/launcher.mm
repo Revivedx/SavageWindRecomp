@@ -51,6 +51,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libswscale/swscale.h>
+#include <zlib.h>
 #include "nup.h"
 #include "platform.h"
 #include "paths.h"
@@ -634,15 +635,15 @@ static void check_progress(uint64_t done, uint64_t total) { g_total = total, g_d
 // (path: the file, or the folder and how many of its files)
 // Every file with a problem, by kind: the message names them all, not one per setup (#1699)
 struct BadFiles {
-    std::vector<std::string> extra, damaged;
+    std::vector<std::string> extra, damaged, different;  // (different: gfc_media, which alone doesn't stop the setup)
     static void add(void *ctx, GfcResult what, const char *rel) {
         BadFiles *b = (BadFiles *)ctx;
         if (what == GFC_EXTRA) b->extra.push_back(plain_text(rel));
         else if (what == GFC_DAMAGED) b->damaged.push_back(plain_text(rel));
+        else if (what == GFC_DIFFERENT) b->different.push_back(plain_text(rel));
     }
 };
-static std::string file_list(const std::vector<std::string> &files) {
-    const size_t SHOWN = 20;
+static std::string file_list(const std::vector<std::string> &files, const size_t SHOWN = 20) {
     std::string list;
     for (size_t i = 0; i < files.size() && i < SHOWN; i++) list += files[i] + "\n";
     if (files.size() > SHOWN) {
@@ -673,6 +674,18 @@ static void file_problem(const std::vector<std::string> &files, bool extra, std:
                             "files again from your dump (or dump the game again), then choose Set up game files. Mods go in the Mods "
                             "tab, never into the game files.");
 }
+// The videos and songs with other contents (gfc_media): told once the game files are ready (different_note), and to go on
+static std::vector<std::string> g_different;  // (the last check's: the setup's thread, then the page's)
+static bool g_different_due;                  // (to be shown; guarded by g_lock)
+static std::string different_text(size_t shown) {
+    return std::string(tr("These videos or songs aren't the ones Savage Wind knows:")) + "\n" + file_list(g_different, shown) +
+           tr("You can play: only that scene may look wrong, or that song sound wrong.");
+}
+static unsigned different_crc(void) {  // (settings.different_files)
+    uLong crc = crc32(0, NULL, 0);
+    for (auto &f : g_different) crc = crc32(crc, (const Bytef *)f.c_str(), (uInt)f.size() + 1);
+    return g_different.empty() ? 0 : (unsigned)crc | 1;
+}
 static void set_file_failure(GfcResult r, const std::string &path, BadFiles bad) {
     if (r == GFC_DAMAGED && bad.damaged.empty()) bad.damaged.push_back(path);  // (a NUP file's: one path)
     if (r == GFC_EXTRA && bad.extra.empty()) bad.extra.push_back(path);
@@ -685,6 +698,8 @@ static void set_file_failure(GfcResult r, const std::string &path, BadFiles bad)
             if (head.empty()) head = h, hint = t;
             else hint += "\n\n" + h + "\n" + t;
         }
+        if (!bad.different.empty())
+            hint += std::string("\n\n") + tr("These videos or songs differ too, but they don't stop the setup:") + "\n" + file_list(bad.different);
         set_job(head, true, hint);
         return;
     }
@@ -709,6 +724,7 @@ static bool files_intact(const std::string &root, const char *version, bool dlc)
     char path[600] = "";
     BadFiles bad;
     GfcResult r = gfc_check(root.c_str(), version, dlc, check_progress, path, sizeof path, BadFiles::add, &bad);
+    g_different = bad.different;
     if (r == GFC_OK || r == GFC_NO_TABLE) return true;
     set_file_failure(r, plain_text(path), bad);
     return false;
@@ -1214,6 +1230,8 @@ static void *extract_thread(void *) {
     // Another place for the game files (#1687's idea): the new copy is made, checked and its game code built before the
     // old one goes. With no folder chosen to set up from, it is made from the old one: a move.
     const std::string old_root = g_root;
+    const bool by_player = !src.empty();
+    g_different.clear();
     bool moving = !dest.empty() && dest != old_root, moved = false, from_old = false;
     bool old_good = moving && check_copied_files(old_root).empty();
     if (moving && src.empty() && old_good) src = old_root, from_old = true;
@@ -1472,8 +1490,12 @@ check:
             std::string head, hint;
             dlc_problem_text(dc, &head, &hint);
             set_job(head, true, hint);
-        } else
-            set_job(dlc_only ? "Downloadable content ready." : "Game files ready.");
+        } else {
+            set_job(dlc_only ? "Downloadable content ready." : "Game files ready.", false, g_different.empty() ? "" : different_text(20));
+            pthread_mutex_lock(&g_lock);
+            g_different_due = !g_different.empty() && (by_player || different_crc() != g_settings.different_files);
+            pthread_mutex_unlock(&g_lock);
+        }
     }
 done:
     if (nup) nup_unmount(), nup_close(nup);
@@ -2927,6 +2949,45 @@ static bool menu_tip(float s) {
     return go;
 }
 
+// After a setup that found videos or songs with other contents (gfc_media): which, and that the game can be played. Once:
+// an update that checks the same files again doesn't open it. Returns true once OK is pressed.
+static bool different_note(float s) {
+    bool go = false;
+    ImVec2 ds = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.8f, 760 * s), 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(36 * s, 28 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 20 * s);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImGui::ColorConvertU32ToFloat4(UI_RAISED));
+    bool open = ImGui::BeginPopupModal("##different", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    if (open) {
+        bool keys = !ImGui::IsWindowAppearing();  // (not a key pressed before it opened)
+        ImGui::SetWindowFontScale(1.1f);
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted(tr("Game files ready."));
+        ImGui::Spacing();
+        ImGui::TextUnformatted(different_text(8).c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 14 * s));
+        ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 180 * s) * 0.5f);
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::SetItemDefaultFocus();
+        if (ui_button(tr("OK"), UI_BTN_PRIMARY, s * 2, NULL, ImVec2(180 * s, 44 * s)) ||
+            (keys && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false))) ||
+            (keys && getenv("SAVAGEWIND_LAUNCHER_TIP_GO"))) {  // (test: OK)
+            g_settings.different_files = different_crc();
+            settings_save();
+            ImGui::CloseCurrentPopup();
+            go = true;
+        }
+        ImGui::EndPopup();
+    }
+    return go;
+}
+
 // Start-screen text: a soft drop shadow, then the text with a top-to-bottom colour gradient (top == bottom: flat)
 static void text_fx(ImDrawList *dl, ImFont *font, float size, ImVec2 p, ImU32 top, ImU32 bottom, const char *t,
                     float shadow) {
@@ -3509,6 +3570,7 @@ extern "C" void launcher_run(const char *root, int mode) {
     if (!auto_setup) explain_status(status);
     bool play = false;
     bool play_selected = false;  // (Play selected on the first frame; again after a "Title screen" reboot)
+    bool different_open = false, different_then_play = false;  // (different_note: to be opened; setup mode, the game after it)
     bool tip_then_play = false;  // (setup mode: the game files just got ready; the first-start note, then the game)
     if (auto_setup) {
         fprintf(stderr, "[launcher] setting up this version by itself (%s)\n", status.empty() ? "new version" : status.c_str());
@@ -3659,8 +3721,13 @@ extern "C" void launcher_run(const char *root, int mode) {
             if (g_root == rt_game_dir()) saves_tab_set_game_files(rt_game_dir());  // (the setup may have moved them)
             g_file_size.reset(g_root);
             status = check_game_files(g_root);
-            if (status.empty() && g_setup_only) {  // set up: on into the game (after the first-start note)
-                if (g_settings.menu_tip_seen) play = true;
+            pthread_mutex_lock(&g_lock);
+            different_open = status.empty() && g_different_due;
+            g_different_due = false;
+            pthread_mutex_unlock(&g_lock);
+            if (status.empty() && g_setup_only) {  // set up: on into the game (after the notes)
+                if (different_open) different_then_play = true;
+                else if (g_settings.menu_tip_seen) play = true;
                 else tip_then_play = true;
             } else if (status.empty() && !stay_on_setup_finished()) page = MAIN;
         }
@@ -3722,7 +3789,7 @@ extern "C" void launcher_run(const char *root, int mode) {
             static int nav = NAV_HOME;
             static Page last_page = (Page)-1;
             int focus_side = -999;
-            bool enter = false;
+            bool enter = false, side_moved = false;  // (side_moved: the controller's cursor went to another page on the sidebar)
             if (page != last_page) {
                 if (page == MAIN) nav = NAV_HOME;
                 else if (page == SETUP) nav = NAV_FILES;
@@ -3751,7 +3818,7 @@ extern "C" void launcher_run(const char *root, int mode) {
             if (!popup_open && !typing && !lock) {  // L / R (Q / E): the page before / after
                 int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
                          : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1 : 0;
-                if (step) nav = ui_sidebar_step(pages, npages, nav, step), focus_side = nav;
+                if (step) nav = ui_sidebar_step(pages, npages, nav, step), focus_side = nav, side_moved = true;
             }
             static int focus_side_req = -999;
             if (focus_side_req != -999) focus_side = focus_side_req, focus_side_req = -999;
@@ -3805,6 +3872,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                 if (nav == NAV_FILES) g_confirm_delete = g_confirm_setup = false;
                 if (nav >= 0 && side_pick < 0) bind_capture_cancel(), settings_save();  // (leaving a settings page)
                 nav = side_pick;
+                side_moved = side_focus;
                 if (nav == NAV_FILES) refresh_dlc();
             }
             page = nav == NAV_HOME ? MAIN : nav == NAV_FILES ? SETUP : SETTINGS;
@@ -3834,7 +3902,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                 // (the controller's cursor starts on Play. SetKeyboardFocusHere alone leaves ImGui's nav cursor hidden, and
                 //  A / Enter press the selected item only while it shows: Play looked selected but did nothing until a
                 //  d-pad move)
-                if (!play_selected) ImGui::SetKeyboardFocusHere(), ImGui::SetNavCursorVisible(true), play_selected = true;
+                if (!play_selected || enter) ImGui::SetKeyboardFocusHere(), ImGui::SetNavCursorVisible(true), play_selected = true;
                 bool pressed = ui_button(tr("Play"), UI_BTN_PRIMARY, u, ICON_PLAY, ImVec2(0, 44 * u), ready);
                 {   // SAVAGEWIND_LAUNCHER_PRESS_PLAY=<frame> (test): Play pressed on that frame of the Home page
                     static long press_at = getenv("SAVAGEWIND_LAUNCHER_PRESS_PLAY") ? atol(getenv("SAVAGEWIND_LAUNCHER_PRESS_PLAY")) : 0, home_frames;
@@ -4016,6 +4084,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else if (nav == NAV_GENERAL) {
                 ui_page_title(tr("General"), tr("The problem report, the game's own fonts and launch options"), u, g_ui);
+                if (enter) ImGui::SetKeyboardFocusHere(), ImGui::SetNavCursorVisible(true);
                 prelaunch_tab(sc);
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else if (nav >= 0) {
@@ -4066,9 +4135,11 @@ extern "C" void launcher_run(const char *root, int mode) {
                                          "copy. With no folder chosen, builds the game code again from Savage Wind's copy. "
                                          "Saves and settings are kept.");
 
-                // the controller's cursor starts on the first row (not the X), a few frames while the window lays out
+                // the controller's cursor starts on the first row (not the X), a few frames while the window lays out; going
+                // through the sidebar's pages it stays there, until A
                 static int seen_frame = -10, focus_first;  // (not drawn last frame: the window has just opened)
-                if (seen_frame != ImGui::GetFrameCount() - 1) focus_first = 4;
+                if (seen_frame != ImGui::GetFrameCount() - 1) focus_first = side_moved ? 0 : 4;
+                if (enter) focus_first = 4;
                 seen_frame = ImGui::GetFrameCount();
                 auto first_row = [&] {
                     if (focus_first > 0 && focus_first--) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
@@ -4698,6 +4769,12 @@ extern "C" void launcher_run(const char *root, int mode) {
 
             // the first start's note on where the settings are: after Play, or in setup mode once the game files are
             // ready; OK starts the game
+            if (different_open) ImGui::OpenPopup("##different"), different_open = false;
+            if (different_note(s) && different_then_play) {
+                different_then_play = false;
+                if (g_settings.menu_tip_seen) play = true;
+                else tip_then_play = true;
+            }
             if (g_tip_test) ImGui::OpenPopup("##menutip"), g_tip_test = false;
             if (tip_then_play) ImGui::OpenPopup("##menutip"), tip_then_play = false;
             if (menu_tip(s)) play = true;

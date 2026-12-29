@@ -786,6 +786,7 @@ static void act_migrate(int dev, int slot) {
 }
 
 int act_prompt_host(int dev, int sw) {
+    if (sw < BIND_A || sw > BIND_ZR) return -1;
     // (with the game's Swap jump and cancel the game draws B for the actions it reads on X, Jump, and X for those on B,
     // Sprint and Cancel: the character stands for that family)
     const int family = a_jump_swap && (sw == BIND_B || sw == BIND_X) ? (sw == BIND_B ? BIND_X : BIND_B) : sw;
@@ -796,8 +797,9 @@ int act_prompt_host(int dev, int sw) {
         if (h == ACT_NONE || (dev != BIND_DEV_PAD && h <= 0)) continue;  // (unbound: says nothing about the others)
         if (host >= 0 && h != host) {
             // (the family is split: the character stands for the action its prompts mostly name, Interact's Talk and
-            // Pick up, Cancel's Back, Jump, Attack; a rune and the Master Cycle Zero are glyphs.c's own cases)
-            static const int8_t k_rep[4] = {0, 14, 2, 3};
+            // Pick up, Cancel's Back, Jump, Attack; a rune, a horse and the Master Cycle Zero are glyphs.c's own cases)
+            // (then the stick clicks, L, R, ZL and ZR: Crouch, Scope, Aim rune, Throw weapon, Guard, Bow)
+            static const int8_t k_rep[] = {0, 14, 2, 3, ACT_CROUCH, 15, 33, 28, 13, ACT_BOW};
             int r = act_effective(dev, k_rep[family - BIND_A], NULL);
             return r == ACT_NONE || (dev != BIND_DEV_PAD && r <= 0) ? -1 : r;
         }
@@ -1235,13 +1237,16 @@ static uint64_t focus_press(FocusPress *press, uint64_t buttons, unsigned bit,
 void act_jump_swap(bool on) { a_jump_swap = on; }
 bool act_sprint_custom(void) { return a_custom >> ACT_SPRINT & 1; }  // (Sprint bound elsewhere than B: input.c)
 
+static uint64_t a_added;  // actions held by something other than their bindings (Mouse bow aiming), set before act_poll
+void act_added(uint64_t set) { a_added = set; }
+
 static bool a_moving;  // the left stick (or the keys that move Link) out of its rest: act_moving, before act_poll
 void act_moving(bool on) { a_moving = on; }
 
 uint64_t act_poll(bool live, uint64_t buttons, int crouch_mode, int scope_mode) {
     static bool was_live;
     uint64_t custom = a_custom;
-    uint64_t cur = live ? (a_keys | a_pads) & custom : 0, prev = a_prev;
+    uint64_t cur = live ? (a_keys | a_pads | a_added) & custom : 0, prev = a_prev;
     uint64_t now = SDL_GetTicks();
     if (!live) crouch_mode = scope_mode = GUARD_ACTION_ON;
     bool guarding = (buttons >> BIND_ZL & 1) != 0;
@@ -1328,7 +1333,7 @@ int rt_act_query(int kind, uint64_t pad, uint64_t id, uint64_t lr, uint64_t mask
     } else {
         r = (int)(a_hold >> id & 1);
     }
-    if (r && prompt_takes_button((int)id)) {
+    if (r && !(a_added >> id & 1) && prompt_takes_button((int)id)) {
         r = 0;  // (the prompt's button answers the prompt)
         if (act_log_on() && !(a_suppress_logged >> id & 1)) {
             a_suppress_logged |= 1ull << id;

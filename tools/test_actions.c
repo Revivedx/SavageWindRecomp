@@ -1196,6 +1196,13 @@ static void prompt_characters_follow_the_actions(void) {
     assert(act_effective(BIND_DEV_PAD, CANCEL, &how) == EAST && how == 0);
     act_set(BIND_DEV_PAD, SPRINT, SDL_GAMEPAD_BUTTON_LEFT_STICK);
     assert(act_effective(BIND_DEV_PAD, LOWER_SHIELD, &how) == SDL_GAMEPAD_BUTTON_LEFT_STICK && how == 2);
+    // The shoulder buttons and the stick clicks too: ZR shows Bow's key, L Aim rune's while Pet horse has another
+    play_reset();
+    act_set(BIND_DEV_KEY, 18, SDL_SCANCODE_V), act_set(BIND_DEV_KEY, 27, SDL_SCANCODE_N);
+    assert(act_prompt_host(BIND_DEV_KEY, BIND_ZR) == SDL_SCANCODE_V);
+    assert(act_prompt_host(BIND_DEV_KEY, BIND_ZL) == BIND_MOUSE + SDL_BUTTON_RIGHT);
+    assert(act_prompt_host(BIND_DEV_KEY, BIND_L) == SDL_SCANCODE_Q);
+    assert(act_prompt_host(BIND_DEV_KEY, BIND_PLUS) == -1);
     play_reset();
 }
 
@@ -1401,6 +1408,31 @@ static void any_layout_presses_every_button_and_no_other_action(void) {
     play_reset();
 }
 
+
+// Mouse bow aiming holds Bow and Cancel as actions: with one on a key of its own the game no longer reads its button
+// (#1947). An action at its factory binding stays the button's.
+static void a_bow_held_by_the_mouse_reaches_a_moved_action(void) {
+    const int bow = 18, cancel = 14;
+    play_reset();
+    act_added(1ull << bow);
+    poll_actions(true);
+    assert(hold(bow) == -1 && hold(cancel) == -1);
+    act_set(BIND_DEV_KEY, bow, SDL_SCANCODE_V);
+    act_set(BIND_DEV_KEY, cancel, SDL_SCANCODE_X);
+    poll_actions(true);
+    assert(hold(bow) == 1 && trig(bow) == 1 && hold(cancel) == 0);
+    act_added(1ull << bow | 1ull << cancel);
+    poll_actions(true);
+    assert(hold(bow) == 1 && trig(bow) == 0 && hold(cancel) == 1 && trig(cancel) == 1);
+    act_added(0);
+    poll_actions(true);
+    assert(hold(bow) == 0 && hold(cancel) == 0);
+    act_added(1ull << bow);
+    poll_actions(false);
+    assert(hold(bow) == -1);  // (a menu: the Switch layer)
+    act_added(0);
+    play_reset();
+}
 int main(void) {
     static const uint32_t k_masks_190[ACT_COUNT] = {
         0x1, 0x2, 0x8, 0x10, 0x8, 0x1, 0x8, 0x2, 0x8, 0x2, 0x8, 0x8, 0x2, 0x4, 0x2, 0x40, 0x1, 0x80, 0x20, 0x8, 0x2,
@@ -1453,6 +1485,7 @@ int main(void) {
     a_cutscene_skips_with_the_button_its_prompt_shows();
     a_button_with_all_its_actions_moved_is_still_pressed();
     a_window_takes_both_confirm_buttons_but_never_its_cancel();
+    a_bow_held_by_the_mouse_reaches_a_moved_action();
     any_layout_presses_every_button_and_no_other_action();
     puts("action bindings: default fallthrough, custom host bindings, schema migration, held / pressed, menus, shared keys, pad capture, contexts, A / B swap, reset and ini passed");
     return 0;

@@ -37,6 +37,9 @@ int g_opt[OPT_COUNT];
 #define MVEC_HISTORY_BINDING 22
 #define GSNAP_BUFFER_INDEX 23
 #define RTR_CAP_BINDING 62
+#define RT_LL_BINDING 22  // (this and the next: uniform blocks, maxwell/shader.h)
+#define LC_BINDING 23
+#define LIGHT_COLOUR_BLOCK_BYTES 224
 #define RT_MASK_BINDING 95
 #define RT_REFL_BINDING 96
 #define RT_RADD_BINDING 97
@@ -118,6 +121,9 @@ static VkDescriptorImageInfo rtr_mask_info(void) {calls++; return (VkDescriptorI
 static VkDescriptorImageInfo rtr_refl_info(void) {calls++; return (VkDescriptorImageInfo){(VkSampler)82,(VkImageView)92,VK_IMAGE_LAYOUT_GENERAL};}
 static VkDescriptorImageInfo rtr_radd_info(void) {calls++; return (VkDescriptorImageInfo){(VkSampler)83,(VkImageView)93,VK_IMAGE_LAYOUT_GENERAL};}
 static VkDescriptorImageInfo rtr_gi_info(void) {calls++; return (VkDescriptorImageInfo){(VkSampler)84,(VkImageView)94,VK_IMAGE_LAYOUT_GENERAL};}
+static uint32_t light_colour_serial(void) {return 1;}
+static void light_colour_block(void *out) {memset(out,0,LIGHT_COLOUR_BLOCK_BYTES);}
+static void rtr_ll_data(uint32_t a[4],float o[4]) {memset(a,0,16);memset(o,0,16);}
 static VkSampler vk_default_sampler(bool b) {(void)b;return (VkSampler)71;}
 static VkImageView vk_dummy_view(int t) {(void)t;return (VkImageView)72;}
 #define TEXTYPE_2D 1
