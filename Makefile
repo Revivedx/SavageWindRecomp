@@ -833,6 +833,15 @@ test-dualsense-speaker: $(B)/test_dualsense_speaker
 
 .PHONY: test-dualsense-speaker
 
+$(B)/test_dualsense_haptics: tools/test_dualsense_haptics.c runtime/hle/dualsense_haptics.c runtime/dualsense_speaker.h runtime/vibration.h runtime/settings.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Wno-unused-function -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_dualsense_haptics.c -lpthread -lm
+
+test-dualsense-haptics: $(B)/test_dualsense_haptics
+	$(B)/test_dualsense_haptics
+
+.PHONY: test-dualsense-haptics
+
 $(B)/test_prof: tools/test_prof.c runtime/prof.c runtime/prof_sampler.c runtime/prof.h runtime/rt.h
 	@mkdir -p $(B)
 	$(CC) -O2 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) $(if $(filter windows,$(PLATFORM)),-fms-extensions) -Iruntime -o $@ tools/test_prof.c runtime/prof.c runtime/prof_sampler.c -lpthread

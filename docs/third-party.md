@@ -22,6 +22,12 @@
   from it, without that project's library ([Reporting achievements](LAUNCHER-ACHIEVEMENTS.md)).
 - The NUP container format's specification, version 1 (MIT): the reader (`runtime/nup.c`) and the writer (`runtime/nup_write.c`) are our
   own, written from it.
+- [rx580-SavageWindRecomp](https://github.com/Pedro-Cesar-Rocha/rx580-SavageWindRecomp) by Pedro Cesar Rocha (MIT) -
+  DualSense Bluetooth 3 kHz HID output report `0x32` framing (`bt_crc_step`, `bt_s8`, `bt_build_report` in
+  `runtime/hle/dualsense_haptics.c`) adapted from its `dualsense.c`. The underlying hardware byte layout was documented by
+  [SAxense](https://apps.sdore.me/SAxense) ([egormanga/SAxense](https://github.com/egormanga/SAxense)) and
+  [ds5-bt-haptics](https://github.com/yyusvf/ds5-bt-haptics) / [DS5Dongle](https://github.com/awalol/DS5Dongle) (no
+  MPL-2.0 source code copied).
 - [envytools](https://github.com/envytools/envytools) - NVIDIA GPU documentation used for the shader translator.
 - The Switch homebrew community's documentation ([Switchbrew](https://switchbrew.org)).
 - [Ghidra](https://github.com/NationalSecurityAgency/ghidra) and the

@@ -19,9 +19,11 @@ shortcuts for fullscreen and screenshots go on working.
 Controls > Adaptive triggers (off by default): on a DualSense, the trigger that draws the bow gets heavier like a
 string while the bow is drawn. It needs Steam Input off for the game: with it on, the game sees an Xbox controller.
 
-Controls > DualSense haptics (off by default): with a DualSense on a USB cable, the game's HD rumble plays on the
-controller's own actuators, left and right, with its own frequencies. The controller must show up as a sound device with
-four channels, as Windows and Linux do over USB; over Bluetooth the normal rumble stays.
+Controls > DualSense haptics (off by default): on a DualSense, the game's HD rumble plays on the controller's own
+actuators, left and right, with its own frequencies. Over USB the controller must show up as a four-channel sound device
+(as Windows and Linux expose over USB). Over Bluetooth a background worker streams 3 kHz HID output report `0x32`
+packets directly to that controller, leaving normal SDL rumble active until a write actually succeeds (and falling back
+with exponential backoff if another program holds write access).
 
 Audio / Controls > DualSense speaker (off by default): with a DualSense on a USB cable (and Steam Input off for the game),
 handheld cues (Sheikah Slate, Sensor, Korok, Champion ready, heart alert, runes) and tactile layers (bow release twang,
