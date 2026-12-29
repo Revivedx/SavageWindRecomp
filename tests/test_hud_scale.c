@@ -125,16 +125,16 @@ int main(void) {
 
     // The minimap's scissor in pixels goes with its corner: 1920 wide, the right edge stays
     double p = 1700, n = 200;
-    hud_scale_span(&p, &n, 960, 960, 0.5f);
+    hud_scale_span(&p, &n, 960, 960, 0.5f, 0);
     assert(NEAR(n, 100) && NEAR(p, 1810));
     // and in the middle it stays around the centre
     p = 860, n = 200;
-    hud_scale_span(&p, &n, 960, 960, 0.5f);
+    hud_scale_span(&p, &n, 960, 960, 0.5f, 0);
     assert(NEAR(n, 100) && NEAR(p, 910));
 
     // Bigger than the game's: from the same corner, 1.5 times the size
     p = 1700, n = 200;
-    hud_scale_span(&p, &n, 960, 960, 1.5f);
+    hud_scale_span(&p, &n, 960, 960, 1.5f, 0);
     assert(NEAR(n, 300) && NEAR(p, 1590));
     float big[12] = {1, 0, 0, -600, 0, 1, 0, 300, 0, 0, 1, -1000};
     project(big, m00, m11, 0, 0, &x0, &y0);
@@ -142,9 +142,19 @@ int main(void) {
     project(big, m00, m11, 0, 0, &a0, &b0);
     assert(NEAR(a0, -1 + (x0 + 1) * 1.5f) && NEAR(b0, 1 + (y0 - 1) * 1.5f));
 
+    // HUD at edges on a 21.5:9 window, 1720x720: the minimap's mask went from the 16:9 band's right edge (1500) to the
+    // window's; it shrinks to the window's edge, as the minimap does
+    p = 1520, n = 180;
+    hud_scale_span(&p, &n, 860, 640, 0.8f, 220);
+    assert(NEAR(n, 144) && NEAR(p, 1560));
+    // the same down a 4:3 window, 960x720
+    p = 560, n = 140;
+    hud_scale_span(&p, &n, 360, 270, 0.5f, 90);
+    assert(NEAR(n, 70) && NEAR(p, 640));
+
     // Hidden HUD (0%): collapses spans, view and combined matrices to the corner/center anchor (#780)
     p = 1700, n = 200;
-    hud_scale_span(&p, &n, 960, 960, 0.0f);
+    hud_scale_span(&p, &n, 960, 960, 0.0f, 0);
     assert(NEAR(n, 0) && NEAR(p, 1920));
     float zero[12] = {1, 0, 0, -600, 0, 1, 0, 300, 0, 0, 1, -1000};
     hud_scale_view(zero, 0.0f, m00, m11, -1, 1);

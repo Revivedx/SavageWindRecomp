@@ -132,9 +132,10 @@ static inline void hud_scale_matrix(float *m, float s, float ax, float ay) {
     }
 }
 
-// A scissor's position and length in pixels, on one axis of a screen centred at c
-static inline void hud_scale_span(double *pos, double *len, double c, double edge, float s) {
-    double a = c + hud_anchor((float)(*pos + *len / 2 - c), (float)edge);
+// A scissor's position and length in pixels, on one axis of a screen centred at c. moved: how far HUD at edges has
+// already taken it; the panes shrink to their 16:9 edge first and move after, so its anchor moves with it.
+static inline void hud_scale_span(double *pos, double *len, double c, double edge, float s, double moved) {
+    double a = c + moved + hud_anchor((float)(*pos + *len / 2 - moved - c), (float)edge);
     *pos = a + (*pos - a) * s;
     *len *= s;
 }

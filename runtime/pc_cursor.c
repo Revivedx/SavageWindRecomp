@@ -42,6 +42,7 @@ static void pointer_hover_sound(Cpu *c,uint64_t screen,uint64_t key);
 
 static _Atomic uint64_t position;
 static _Atomic bool position_inside;
+static _Atomic uint64_t press_position;  // where the left button last went down
 static _Atomic unsigned presses, releases;
 static _Atomic bool held;
 static bool right_back_held; // window thread: release must clear Back even after the menu closes
@@ -51,6 +52,7 @@ static unsigned last_press, last_release;
 static uint64_t next_log;
 static bool click_pending;
 static uint64_t click_deadline;
+static uint64_t click_screen,click_settle;  // the screen of the last click, and up to when its hover stays on the clicked item
 static uint64_t injected_manager;
 static uint32_t saved_action;
 static _Atomic int wheel;
@@ -132,7 +134,7 @@ static int beast_hover=-1;
 static bool pointer_test(void) { return getenv("SAVAGEWIND_PC_POINTER_SCRIPT") != NULL; }
 
 static bool enabled(void) {
-    return g_settings.pc_cursor;
+    return g_settings.pc_cursor && settings_kbm_allowed();
 }
 bool pc_cursor_enabled(void) { return enabled(); }
 extern bool menu_cursor_free(void);
@@ -313,6 +315,11 @@ static void sample_pointer(void) {
         gesture_down=false;
     }
     if(!pc_cursor_active()||plat_now_ns()>click_deadline)click_pending=false;
+    // A click is for what was under the pointer when the button went down. The game's UI looks at the mouse once a frame,
+    // and a hand still moving had the pointer over the next item by then: that one was selected (#1947).
+    if(click_pending&&!pointer_test()) {
+        uint64_t p=press_position;uint32_t xy[2]={(uint32_t)p,(uint32_t)(p>>32)};memcpy(point,xy,sizeof point);
+    }
 }
 
 static void window_position(float x,float y) {
@@ -446,7 +453,7 @@ bool pc_cursor_event(const SDL_Event *e) {
             if(held)item_confirm_until=plat_now_ns()+50000000;
             return true;
         }
-        if (held) presses++; else releases++;
+        if (held) { press_position = position; presses++; } else releases++;
         return true;
     }
     return false;
@@ -497,7 +504,7 @@ static uint64_t call(Cpu *c, uint64_t fn, uint64_t x0, uint64_t x1, uint64_t x2)
     c->x[0]=x0;c->x[1]=x1;c->x[2]=x2;
     guest_call(c,fn);
     uint64_t result=c->x[0];
-    *c=saved;
+    cpu_put_back(c,&saved);
     return result;
 }
 static bool ptr(uint64_t p) { return p>=GUEST_LO && p<GUEST_HI-0x100; }
@@ -601,7 +608,7 @@ void pc_cursor_options_tick(uint64_t screen) {
     if(page_changed) {
         *(float*)(view+0x2c)=*(float*)(view+0x30)=0;
         options_scroll=0;options_scroll_valid=false;
-        Cpu*c=kernel_current_cpu();if(c){Cpu saved=*c;c->x[0]=view;float ratio=1;memcpy(&c->v[0],&ratio,4);guest_call(c,0x7000d671d4);*c=saved;}
+        Cpu*c=kernel_current_cpu();if(c){Cpu saved=*c;c->x[0]=view;float ratio=1;memcpy(&c->v[0],&ratio,4);guest_call(c,0x7000d671d4);cpu_put_back(c,&saved);}
     }
     int scroll=atomic_exchange(&wheel,0);
     if(scroll)rt_opt_wheel_scrolled();
@@ -615,7 +622,7 @@ void pc_cursor_options_tick(uint64_t screen) {
         if(options_scroll_valid) {
             *(float*)(view+0x2c)=*(float*)(view+0x30)=options_scroll;
             if(scroll) {
-                Cpu *c=kernel_current_cpu();if(c){Cpu saved=*c;c->x[0]=view;float ratio=1;memcpy(&c->v[0],&ratio,4);guest_call(c,0x7000d671d4);*c=saved;}
+                Cpu *c=kernel_current_cpu();if(c){Cpu saved=*c;c->x[0]=view;float ratio=1;memcpy(&c->v[0],&ratio,4);guest_call(c,0x7000d671d4);cpu_put_back(c,&saved);}
             }
         }
     }
@@ -766,7 +773,7 @@ static void set_hover(float x,float y,float half) {
     float b[4]={x-half,y-half,x+half,y+half};set_hover_rect(b);
 }
 static void inventory_shift(Cpu *c,uint64_t s,float dx) {
-    Cpu saved=*c;c->x[0]=s;memcpy(&c->v[0],&dx,4);guest_call(c,0x7000e3e398);*c=saved;
+    Cpu saved=*c;c->x[0]=s;memcpy(&c->v[0],&dx,4);guest_call(c,0x7000e3e398);cpu_put_back(c,&saved);
 }
 
 // Change only the native preview yaw target. Do not rotate translation or
@@ -1395,7 +1402,7 @@ static bool quest_scroll(Cpu *c,uint64_t screen) {
         // page origin; zero and the global extent are not its scroll bounds.
         float origin[2]={NAN,NAN};Cpu saved_origin=*c;
         c->x[0]=list;c->x[1]=0;c->x[2]=category;c->x[3]=(uintptr_t)origin;
-        guest_call(c,0x7000d6ea78);*c=saved_origin;
+        guest_call(c,0x7000d6ea78);cpu_put_back(c,&saved_origin);
         if(!isfinite(origin[1]))return false;
         minimum=fmaxf(minimum,-origin[1]);
         float content=row_height+(rows-1)*stride;
@@ -1407,7 +1414,7 @@ static bool quest_scroll(Cpu *c,uint64_t screen) {
             // Immediate mode rebuilds row layouts while the cursor manager is
             // still traversing them, which can displace or hide the list.
             Cpu saved=*c;c->x[0]=list;c->x[1]=0;memcpy(&c->v[0],&delta,4);
-            guest_call(c,0x7000d6e8e0);*c=saved;
+            guest_call(c,0x7000d6e8e0);cpu_put_back(c,&saved);
         }
         return true;
     }
@@ -1837,6 +1844,8 @@ static SDL_SpinLock durability_lock;
 static DurabilityLabel durability_labels[20];
 static int durability_count;
 static uint64_t durability_until;
+static _Atomic bool durability_quick;  // (the numbers are over a quick selector, not the inventory)
+bool inventory_durability_quick(void) { return durability_quick; }
 static DurabilityView durability_view;  // (shown or not: the option at the opening, then the button)
 
 static bool durability_known(void) { return !strcmp(g_game_version, "1.9.0"); }
@@ -1883,22 +1892,25 @@ bool inventory_durability_prompt(void) {
     return inventory_durability_active() && (g_settings.show_durability || !durability_hidden());
 }
 
-static void durability_publish(const DurabilityLabel *visible, int count) {
+static void durability_publish(const DurabilityLabel *visible, int count, bool quick) {
     SDL_LockSpinlock(&durability_lock);
+    durability_quick = quick;
     memcpy(durability_labels, visible, count * sizeof *visible);
     durability_count = count;
     durability_until = plat_now_ns() + 80000000;
     SDL_UnlockSpinlock(&durability_lock);
 }
 
-// Quick Replace uses the native selector's display order. Its optional
-// unequip cell is -1 and the highlighted item is always in the middle.
-void quick_replace_durability(uint64_t screen, int count, int selected, bool bottom) {
+// The quick selectors, and Quick Replace, which uses the same screen. In the native display order the optional
+// unequip cell is -1 and the highlighted item is always in the middle. The Durability button works in Quick Replace
+// only: a quick selector follows the option.
+void quick_selector_durability(uint64_t screen, int count, int selected, bool replace, bool bottom) {
     if (!durability_known()) return;
     durability_view_frame(&durability_view, framepace_game_frame(), g_settings.show_durability);
-    durability_active_until = plat_now_ns() + 80000000;
+    if (replace) durability_active_until = plat_now_ns() + 80000000;
     if (durability_hidden()) return;
     DurabilityLabel visible[7] = {0};
+    const int reach = replace ? 3 : 2;  // (a quick selector fades out the tiles past the second)
     int n = 0;
     uint64_t list = LD64(screen + 0x37a8);
     int total = ptr(list) && list < GUEST_HI - 0x2b0 ? (int32_t)LD32(list + 0x2ac) : 0;
@@ -1917,7 +1929,7 @@ void quick_replace_durability(uint64_t screen, int count, int selected, bool bot
     if (now < durability_settle_until) center = -1;
     for (int i = 0; center >= 0 && i < total; i++) {
         int delta = i - center;
-        if (delta < -3 || delta > 3) continue;
+        if (delta < -reach || delta > reach) continue;
         unsigned index = LD32(screen + 0x3884 + 4 * i);
         if (index >= (unsigned)count) continue;
         uint64_t item = LD64(screen + 0x37c8 + 8 * index);
@@ -1928,7 +1940,7 @@ void quick_replace_durability(uint64_t screen, int count, int selected, bool bot
         visible[n].y = 128 - (bottom ? QUICK_INVENTORY_CHEST_SHIFT : 0);
         n++;
     }
-    durability_publish(visible, n);
+    durability_publish(visible, n, true);
 }
 
 // Keep Rotate anchored on the right. Move the other native guides with
@@ -2017,7 +2029,7 @@ static void durability_tick(Cpu *c, uint64_t bounds) {
         if (count == 20) break;
     }
 publish:
-    durability_publish(visible, count);
+    durability_publish(visible, count, false);
 }
 
 void rt_pc_cursor_manager(Cpu *c, uint64_t activate, uint64_t bounds) {
@@ -2127,6 +2139,9 @@ void rt_pc_cursor_manager(Cpu *c, uint64_t activate, uint64_t bounds) {
         if(dialogue_active&&!choices&&click_pending){confirm_until=plat_now_ns()+50000000;click_pending=false;}
         if(hover_control==control)hover_leave();return;
     }
+    // The game opens the clicked item's window some frames later, and for the item selected by then: a pointer already
+    // over another one of that screen had it opened for that one
+    if(!click_pending&&!pointer_test()&&hit_screen==click_screen&&plat_now_ns()<click_settle)return;
     // The PC hover is drawn this frame; the game's own highlight may still be playing its transition.
     if(hit&&best<1e29f) {
         uint64_t button=LD64(hit+0x18),pane=LD64(button+0x60);
@@ -2144,7 +2159,7 @@ void rt_pc_cursor_manager(Cpu *c, uint64_t activate, uint64_t bounds) {
         if(LD64(control+0x48)!=hit)call(c,activate,control,hit,0);
         injected_manager=manager;saved_action=LD32(manager+0x10);
         ST32(manager+0x10,1); // The exact action used by the game's confirm button, processed by its own code next.
-        click_pending=false;
+        click_pending=false;click_screen=hit_screen;click_settle=plat_now_ns()+250000000;
         if(getenv("SAVAGEWIND_PC_CURSOR_LOG"))LOG("[pc-click] confirm node %llx\n",hit);
     }
 }
@@ -2168,7 +2183,7 @@ RT_ON_RESET(pc_cursor_reset) {
     options_scroll_valid=false;options_scroll=0;options_keyboard=false;options_page_pending=false;pointer_keyboard_input=false;pointer_gamepad_input=false;pointer_mouse_events=0;options_keyboard_mouse_events=0;options_screen_active=options_rows_active=0;
     active = false; held = false; frame_press = frame_release = frame_held = false;
     quick_wheel_only=false;
-    click_pending=false;
+    click_pending=false;click_screen=click_settle=0;
     injected_manager=0;
     confirm_until=hover_until=guide_until=0;wheel=0;map_down=false;special_frame=UINT64_MAX;
     rotate_mode=false;rotate_info=rotate_group=0;

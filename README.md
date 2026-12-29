@@ -89,8 +89,9 @@ supported.
    - **macOS (Apple Silicon):** the file ending in `macOS.dmg`. Open it and drag **Savage Wind** onto Applications.
      It isn't notarized, so macOS blocks the first start: then choose **Open Anyway** in System Settings >
      Privacy & Security ([docs/macos.md](docs/macos.md)). Experimental: the maintainers don't test macOS themselves.
-2. Start it and choose the folder with your extracted game (`exefs/` and `romfs/`). Then choose **Set up game files**.
-   It checks the version, copies the files and recompiles the game code once, about 15 minutes on a 12-thread CPU.
+2. Start it and choose the folder with your extracted game (`exefs/` and `romfs/`), or your NUP file ([what they must
+   hold](#your-game-files)). Then choose **Set up game files**. It checks every file, copies a folder's files (a NUP file is
+   played where it is) and recompiles the game code once, about 15 minutes on a 12-thread CPU.
    Your own files aren't changed.
 3. Play. Settings and languages are in the game's Options. **Savage Wind Configuration** has your game files and the
    rest of the settings.
@@ -100,6 +101,42 @@ AppImages. Before that, extract the new zip over the old folder or use the new A
 release's app over the old one. Your game files, saves and settings stay.
 
 Something wrong? See the [FAQ](docs/FAQ.md), which also lists the known issues.
+
+## Your game files
+
+Only version **1.9.0** works, as extracted folders or as one NUP file (`.nup`, since 0.7.3).
+
+**Extracted folders:**
+
+```
+any folder/
+  exefs/   main, main.npdm, rtld, sdk, subsdk0
+  romfs/   the complete RomFS: base game + the 1.9.0 update
+  aoc1/    optional: the first DLC's RomFS, version 3.0
+  aoc2/    optional: the second DLC's RomFS (System/AocVersion.txt)
+```
+
+**A NUP file:** the same files in one container, without encryption. The game is played straight from it.
+
+```
+YourGame.nup
+  the game
+    exefs/   main, main.npdm, rtld, sdk, subsdk0
+    romfs/   the complete RomFS: base game + the 1.9.0 update
+  first DLC (optional)
+    romfs/   the first DLC's RomFS, version 3.0
+  second DLC (optional)
+    romfs/   System/AocVersion.txt
+```
+
+- The update can also be a package of its own beside the base game's.
+- The DLC goes in whole, both or none, and never merged into the game's `romfs/`.
+- Already set up from folders? **Convert to a NUP file**, on the Game files page of Savage Wind Configuration, makes one.
+- `.nsp` and `.xci` files don't work, renamed to `.nup` neither, and support for them will not be added.
+
+**Nintendo Switch 2 is not supported for now**, and neither is the game's Nintendo Switch 2 Edition.
+
+More in [Game files](docs/game-files.md) and the [FAQ](docs/FAQ.md#extracted-folders-or-a-nup-file-which-one-should-i-use).
 
 ## Saves
 

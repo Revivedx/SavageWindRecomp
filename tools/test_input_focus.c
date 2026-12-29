@@ -79,6 +79,7 @@ bool act_cycle_live(void) { return false; }
 bool act_sprint_custom(void) { return false; }
 void act_jump_swap(bool on) { (void)on; }
 void act_moving(bool on) { (void)on; }
+void act_added(uint64_t set) { (void)set; }
 bool bench_active(void) { return false; }
 void motion_script(float p, float r, float ps, float ys) { (void)p; (void)r; (void)ps; (void)ys; unexpected_helper(); }
 // (the control endpoint, the virtual gyro and the DSU poll: off here)
@@ -409,6 +410,35 @@ int main(void) {
     assert(hidden);
     focus(true);
     sample(held, true);
+    // Controls > Input source = Keyboard/Mouse ignores real virtual gamepad buttons, sticks, sensors & rumble
+    g_settings.input_source = INPUT_SOURCE_KBM;
+    int sensors_before = sensor_events;
+    SDL_Event se = {0};
+    se.type = SDL_EVENT_GAMEPAD_SENSOR_UPDATE;
+    se.gsensor.which = id;
+    input_handle_event(&se);
+    recompute_pad();
+    vibration_update(pad, pad_focused() && !host_test, 0);
+    sample(0, false);
+    assert(!vibrating && sensor_events == sensors_before && input_last_device() == DEVICE_KEYBOARD);
+    // Gameplay toggles (toggle_zl) must stay active in Keyboard/Mouse mode even though pad_menu is true!
+    g_settings.toggle_zl = true;
+    key_buttons = 1ull << BTN_ZL;
+    sample_raw(1ull << BTN_ZL, false, 1ull << BTN_ZL);
+    key_buttons = 0;
+    sample_raw(1ull << BTN_ZL, false, 0);  // stays toggled on -> proves in_play/in_menu isn't broken by pad_menu!
+    g_settings.toggle_zl = false;
+    sample(0, false);
+    // Switching to Controller restores live gamepad buttons, sticks, vibration & locks prompts to controller
+    g_settings.input_source = INPUT_SOURCE_CONTROLLER;
+    recompute_pad();
+    vibration_update(pad, pad_focused() && !host_test, 0);
+    sample(held, true);
+    assert(vibrating && input_last_device() == DEVICE_PAD);
+    g_settings.input_source = INPUT_SOURCE_AUTO;
+    recompute_pad();
+    sample(held, true);
+
     input_focus_update(hidden);
     sample(0, false);
     SDL_DestroyWindow(hidden);

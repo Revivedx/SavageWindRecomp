@@ -405,6 +405,7 @@ static void autosave_switch(bool off) {
 }
 
 static void save_and_apply_overrides(const BenchConfig *cfg) {
+    settings_save_hold(true);  // (closing the menu saves: a run's god mode and frame rate limit stayed in the file)
     if (!g_overrides_saved) {
         g_orig_fps_limit = g_settings.fps_limit;
         g_orig_vsync = g_settings.vsync;
@@ -518,6 +519,7 @@ static void restore_safety(void) {
     g_settings.no_fall_damage = g_orig_no_fall_damage;
     g_settings.silent_link = g_orig_silent_link;
     g_safety_saved = false;
+    settings_save_hold(false);
     autosave_switch(false);
 }
 

@@ -154,10 +154,10 @@ bool act_is_default(int id);                  // both sides equal their factory 
 bool act_hidden(int id);                      // no code reaches it in the game (or only by a computed number): not on the page
 const char *act_name(int id);                 // what the game does with it, or NULL while unknown
 int act_switch_button(int id);                // the Switch input (BIND_*) in the game table (1.9.0 fallback before boot)
-// The host button a Switch face button's prompt character stands for in play (dev BIND_DEV_PAD / BIND_DEV_KEY, sw
-// BIND_A..BIND_Y, the character the game draws: with its Swap jump and cancel, B for Jump and X for Sprint / Cancel):
+// The host button a Switch button's prompt character stands for in play (dev BIND_DEV_PAD / BIND_DEV_KEY, sw
+// BIND_A..BIND_ZR, the character the game draws: with its Swap jump and cancel, B for Jump and X for Sprint / Cancel):
 // the one every action of that family answers to (act_effective), or, when they differ, the one of the action its
-// prompts mostly name (Interact, Cancel, Jump, Attack); -1 when that one is unbound (the character keeps following the
+// prompts mostly name (Interact, Cancel, Jump, Attack...); -1 when that one is unbound (the character keeps following the
 // Switch layer, g_bind_pad / g_bind_key)
 int act_prompt_host(int dev, int sw);
 // What action id answers to on one device now (act_pad_host's swap, Lower shield following Sprint); *how (may be NULL):
@@ -170,6 +170,7 @@ bool act_asked_within(int id, unsigned ms);
 #define ACT_LOWER_SHIELD 9  // ("Lower shield": also puts the weapon away)
 #define ACT_CANCEL 14
 #define ACT_CROUCH 17
+#define ACT_BOW 18
 void act_jump_swap(bool on);  // the game's Swap jump and cancel, from runtime/hle/input.c: factory pad answers follow it
 bool act_sprint_custom(void);  // Sprint has a binding of its own: the game asks for the action, not for B (toggle sprint)
 bool act_cycle_live(void);  // the game asks about Cycle accelerate (38) every frame: Link rides the Master Cycle Zero
@@ -189,6 +190,7 @@ uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t 
 uint64_t act_scope_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host_buttons);    // the game's in the scope, prompts following
 bool act_window_confirm(bool talk, int (*held)(int scancode), uint32_t host_buttons);          // a window's A through its other button
 uint64_t act_game_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host_buttons);     // the game's A/B/X/Y in play
+void act_added(uint64_t set);                                                // (held by no binding of theirs: before act_poll)
 void act_moving(bool on);                                                    // (Link moving: before act_poll)
 void act_publish(uint64_t keys, uint64_t pads);                             // (bit per action)
 // The controller poll (game thread, once per GetNpadStates): freezes the held / pressed sets the game's queries see.

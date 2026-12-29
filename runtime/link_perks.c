@@ -155,6 +155,6 @@ void rt_link_perks_tick(Cpu *c) {
         guest_call(c, g_site.armor_effects_update);
         g_resist_seen = now;
     }
-    memcpy(c, keep, sizeof *c);
+    cpu_put_back(c, keep);
     free(keep);
 }

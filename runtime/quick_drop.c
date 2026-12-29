@@ -52,10 +52,6 @@ static void update_drop_hint(Cpu *c) {
     if (!guest_range(mgr, 0x45000)) return;
     int state = 1;
     probe_call(c, g_site.pouch_lock, mgr + 0x28, 0, 0);
-    if (quick_replace_active()) {
-        extern void quick_replace_durability(uint64_t, int, int, bool);
-        quick_replace_durability(screen, count, selected, quick_replace_bottom_layout());
-    }
     if (count > 0 && count <= 20 && selected >= 0 && selected < count) {
         uint64_t item = LD64(screen + 0x37c8 + (uint64_t)selected * 8);
         if (guest_range(item, 0x38) && LD8(item + 0x25) &&
@@ -69,6 +65,21 @@ static void update_drop_hint(Cpu *c) {
     probe_call(c, g_site.pouch_unlock, mgr + 0x28, 0, 0);
     if (quick_replace_active()) state += quick_replace_bottom_layout() ? 5 : 3;
     atomic_store(&drop_hint, (hint_now_ms() << 3) | state);
+}
+
+// Show Equipment Durability in the selector on screen: weapons, shields and bows
+static void selector_durability(Cpu *c) {
+    extern void quick_selector_durability(uint64_t, int, int, bool, bool);
+    const bool replace = quick_replace_active();
+    uint64_t screen = c->x[0];
+    if ((!replace && !g_settings.show_durability) || !g_site.pouch_lock || !g_site.pouch_unlock || !guest_range(screen, 0x38e5) || LD8(screen + 0x38e4) == 2 ||
+        LD32(screen + 0x3738) > 2) return;
+    uint64_t mgr = LD64(screen + 0x3640);
+    if (!guest_range(mgr, 0x45000)) return;
+    probe_call(c, g_site.pouch_lock, mgr + 0x28, 0, 0);
+    quick_selector_durability(screen, (int32_t)LD32(screen + 0x3880), (int32_t)LD32(screen + 0x387c), replace,
+                              quick_replace_bottom_layout());
+    probe_call(c, g_site.pouch_unlock, mgr + 0x28, 0, 0);
 }
 
 RT_ON_RESET(quick_drop_reset) {
@@ -191,7 +202,8 @@ static void quick_drop_menu(Cpu *c) {
 
 
 void rt_quick_drop_menu(Cpu *c) {
-    if (quick_replace_menu(c)) { update_drop_hint(c); return; }
+    if (quick_replace_menu(c)) { update_drop_hint(c); selector_durability(c); return; }
+    selector_durability(c);
     if (!quick_drop_enabled()) {
         menu_screen = menu_buttons = 0;
         atomic_store(&drop_hint, 0);

@@ -851,6 +851,9 @@ Pendiente:
        Desde la 0.5.0, por encima de ~75 FPS se da 1 por paso (las puertas de Magnesis de Oman Au). A 80 y 90 FPS eso
        soltaba las cadenas del santuario Dako Tah de sus postes al cargar (#1864): en los interiores
        (`game_place_interior`) el juego guarda su propia cuenta, 2, entre ~75 y ~110 FPS.
+       Mientras Link escala (`link_climbing`) se dan los 6 de la consola a cualquier velocidad, también en interiores
+       (#425): lo que sube con el salto y lo que avanza al escalar dependen solo de la cuenta. Salto hacia arriba en
+       una pared de los Picos Gemelos: 3,65 m con 6, 3,71 con 8, 3,77 con 1 y 4,63-4,69 con 2 o 3.
      - Bruma (Vídeo > Opciones avanzadas > Bruma, `haze` en el ini, `services/fs.c` `haze_patch`): la neblina del exterior de BOTW es su
        dispersión atmosférica, por clima en `Pack/TitleBG.pack` `WorldMgr/normal.bwinfo` (AAMP, 20 climas en el objeto
        raíz): `CalcMie` y `CalcRayleigh` (lo blanco y lo azul del aire: más bajos, más claro; a 0,6x el cielo se oscurece
@@ -1747,6 +1750,18 @@ sus páginas se confirmen al usarse; sin esa selección temprana, el modo `auto`
 saber que la GPU era Intel integrada. Desde la pantalla de inicio, la ventana y Vulkan ya se inicializan antes de
 iniciar el juego.
 
+El buffer sparse se crea en `SetHeapSize` (`backend_heap_sparse`), antes de que el heap tenga memoria. Si la GPU no puede,
+con `auto` el heap se confirma y se importa entero, como en los demás PC, y solo lo dice el log. Con `on`, que lo elige
+el jugador, sale el aviso, la opción se apaga y el juego se reinicia. Hasta la 0.8.0 se creaba en el primer dibujo y el
+aviso salía también con `auto`. Si tampoco se puede importar entero (Intel con poca memoria compartida), el juego sigue
+sin memoria compartida (`gmem_none`), como en RADV y Arc. `SAVAGEWIND_TEST_SPARSE_FAIL=1` finge el primer fallo, `=2` los dos.
+
+En una GPU donde el heap entero también funcionaría, una GPU perdida con `auto` se apunta en `cache/heap_marker.txt` y los
+arranques siguientes usan el heap entero: uno tras la primera vez, 4 tras la segunda y 16 tras las demás
+(`heap_marker.h`). Con otro controlador u otra GPU se olvida. Hoy `auto` no elige ninguna GPU así: en las Intel de arriba
+el heap entero no cabe, y ahí no se aplica. `SAVAGEWIND_TEST_SPARSE_AUTO=1` hace que `auto` lo active en cualquier GPU y
+`SAVAGEWIND_TEST_DEVICE_LOST=<fotograma>` finge la pérdida, para probarlo.
+
 Antes cada ventana de 2 MiB se importaba durante el juego, y en Windows una importación (`VK_EXT_external_memory_host`)
 **pierde lo que otro hilo escriba en el primer byte de una página en ese momento**: se queda con el valor anterior. En una
 RTX 3060, con un hilo llenando 2 MiB de 0xFF mientras se importan, 1094 de 2000 importaciones dejaron algún 0xFFFFFF00, y
@@ -2027,7 +2042,9 @@ memory are 64-byte aligned (they were 4: clang's aligned SSE stores faulted).
   stepping forward and back in the generated frames) gives a box around him in the world, his feet + 0.1 to 1.9 m and 0.7 m to
   each side; a point of the scene inside it moved by his step between the two frames, and is seen by each frame's camera
   from where it was. Riding, the box is 4.6 m along the way he goes, 1.6 m across and reaches the ground, with the horse
-  or the Master Cycle Zero in it. (Until 0.7.3 the pixels of a box on the screen all took the motion of his middle: with
+  or the Master Cycle Zero in it. Gliding (bit 15 of the player's flags at +0xcec, 1.9.0), it is 2.4 m wide both ways and
+  reaches 2.8 m over his feet, for the paraglider; surfing (bit 23
+  at +0xcf0), it starts 0.1 m under his feet, for the shield. (Until 0.7.3 the pixels of a box on the screen all took the motion of his middle: with
   the cycle pointing at the camera and the camera turning, its two ends move apart on the screen, and they left a ghost;
   the ground beside it went with him too.) His limbs and what he holds are still the optical flow's. The matrices are
   the camera's without the sub-pixel offset TAA and the temporal upscalers give it (`cam_view_proj`).
@@ -2169,8 +2186,28 @@ to clip and back), row-major for a row vector times the matrix (D3D's way, as St
 near / far and vertical field of view. Savage Wind's are OpenGL's (column vectors, y up, z -1..1 with depth (z / w + 1)
 / 2): `vk_dlssg_dispatch` takes them to D3D's clip space (uv.y down, depth z / w) and transposes them.
 
+**The HUD.** Frame generation doesn't get it: NGX gets the HUD-less copy as its frame as well as the HUD-less one, and
+the HUD is put back over each frame it makes (`shaders.c` `fg_ui_layer.frag`, `fg_ui_over.frag`): made x (1 - alpha) + (final - (1 -
+alpha) x HUD-less), both in linear, as the game blends its HUD. alpha is the HUD's own: after the HUD-less copy the alpha of the image the
+game draws its HUD into is set to 1 (`exec.c` `fg_before_draw`), and each HUD draw multiplies it by 1 - its own alpha, so
+it ends as how much of the scene still shows. That needs an RGBA16F image: HDR's already is; without HDR it is made one
+when DLSS Frame Generation is chosen as the image is made. Without it (chosen later, `SAVAGEWIND_DLSSG_UI_EST=1`) or where
+the HUD's draws leave no alpha, the least opacity that explains the final image over the HUD-less one. Where there is no HUD that is NGX's frame,
+under opaque HUD the final image. The HUD on the frames made is the newer real frame's, at the game's frame rate.
+Handed to NGX instead (`DLSSG.UIAlpha`, as NVIDIA's guide asks), the opacity left blocks with straight edges around
+the soft dark shadows of the button prompts, and a mask (1 wherever the two images differ, as FSR 3 does) smeared the
+scene under them. With NGX's HUD recomposition as well (asked for when the feature is made) there were no blocks, but
+the letters took on colour from behind them, strongly with HDR (measured with an estimated opacity; with the HUD's own, less, but more than the way above).
+
 **Tests.** `SAVAGEWIND_DLSSG_MTX=col` hands the matrices over untransposed, `SAVAGEWIND_DLSSG_MVSIGN=<x>,<y>` multiplies the vectors' signs, `SAVAGEWIND_DLSSG_MV_TEST=1` clears the
-vectors and says the camera's motion isn't in them (NGX then takes it from depth and the matrices alone).
+vectors and says the camera's motion isn't in them (NGX then takes it from depth and the matrices alone). `SAVAGEWIND_DLSSG_UI_IN=1` hands NGX the final image and the HUD's opacity instead (`SAVAGEWIND_DLSSG_NO_UI_ALPHA=1`
+with it: no opacity; `SAVAGEWIND_DLSSG_UI_RECOMP=1`: NGX's HUD recomposition on).
+`SAVAGEWIND_DLSSG_UI_EST=1` estimates the HUD's opacity from the two images instead of taking it from the HUD's draws. With
+`SAVAGEWIND_DLSSG_UI_IN=1`, `SAVAGEWIND_FG_INPUTS_AT` also writes the opacity handed over, `build/frames/fg_ui_alpha.png`.
+`SAVAGEWIND_DLSSG_OBJSEP=<n>` hands NGX another least linear depth between two surfaces than its default, 40.
+`SAVAGEWIND_DLSS_NGX_LOG=<1|2>` puts
+NGX's own log in this one (`[ngx]` lines, 2 verbose), and `SAVAGEWIND_FG_HUD_DRAWS=<n>` (counted as
+`SAVAGEWIND_FG_SHOT_AT`) lists one frame's HUD draws with their blend.
 `SAVAGEWIND_FG_SHOT_AT` and `SAVAGEWIND_GPUPROF_AT` ("frame generation: DLSS") as for FSR 3.
 
 **Measured** (2026-10-28, RTX 5060 Ti, hidden 3840x2160 window, the 3D scene at 2560x1440 (DLSS Super Resolution

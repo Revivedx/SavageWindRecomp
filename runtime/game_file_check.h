@@ -18,6 +18,8 @@ typedef enum {
     GFC_MISSING,    // a file of the game's not there
     GFC_EXTRA,      // a file in romfs/ the game doesn't have and could read (a mod copied into the game files)
     GFC_UNREADABLE, // a file that can't be read
+    GFC_DIFFERENT,  // a video or a streamed song of the right size with other contents (gfc_media): only for each, never a
+                    // result, and no reason to stop
 } GfcResult;
 
 // root holds exefs/, romfs/ and, with the DLC, aoc1/. progress(done, total) in bytes, from the checking threads.
@@ -38,6 +40,14 @@ GfcResult gfc_check_sizes(const char *romfs, const char *version, char *path, si
 // #1847). No reason to stop: the setup says so in the log and leaves them out of its copy. A mod's own new files are only
 // read through a file of the game's that it changed, and that one stops it. false for a version without a table.
 bool gfc_unused(const char *version, const char *path);
+
+// A video or a streamed song of the base game's (path with its romfs/): romfs/Movie/*.webm, romfs/Sound/Resource/Stream/*.bfstm.
+// One of the right size with other contents only looks or sounds wrong, and the game goes on after it, so it is told and
+// doesn't stop the setup nor the packing (#1937: the same two files in several players' copies). head: its first n bytes,
+// GFC_HEAD of them. A song's header has to make sense, because the game crashed on one that didn't: false for such a one.
+// A video's can be anything (runtime/hle/movie.c plays it, or a black picture).
+enum { GFC_HEAD = 0x10000 };  // (the longest header of the game's songs: 0xBE00)
+bool gfc_media(const char *path, const void *head, size_t n, uint64_t size);
 
 // The table's own consistency (tools/test_game_file_check.c): its sections sorted, its counts.
 bool gfc_table_info(const char *version, unsigned counts[3]);

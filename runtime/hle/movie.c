@@ -175,6 +175,7 @@ typedef struct {
     AVFormatContext *fmt;
     AVIOContext *io;  // (a movie inside a .nup: it reads file)
     MovieFile file;
+    AVCodecParameters *blank;  // the file can't be played (fmt is NULL): one video track with no pictures in it
     int map[16], ntracks;  // exposed track -> stream
     uint64_t selected;  // bitmask of streams
     AVPacket *pkt;
@@ -214,6 +215,7 @@ static void ex_fill(Extractor *e) {
         }
         g_skip_held = held, g_skip_pressed_at = pressed_at;
     }
+    if (e->blank) e->eof = true;
     while (!e->have_pkt && !e->eof) {
         if (av_read_frame(e->fmt, e->pkt) < 0) { e->eof = true; break; }
         if (e->selected & (1ull << e->pkt->stream_index)) e->have_pkt = true;
@@ -240,6 +242,7 @@ static int64_t nup_movie_seek(void *p, int64_t off, int whence) {
     return to;
 }
 static void ex_close(Extractor *e) {
+    avcodec_parameters_free(&e->blank);
     if (e->fmt) avformat_close_input(&e->fmt);
     if (e->io) av_freep(&e->io->buffer), avio_context_free(&e->io);
     gf_close(e->file.f), e->file.f = NULL;
@@ -256,6 +259,12 @@ static bool ex_open(Extractor *e, const char *host) {
     if (e->fmt) e->fmt->pb = e->io;
     if (e->fmt && avformat_open_input(&e->fmt, host, NULL, NULL) >= 0) return true;  // (host: only its extension is looked at)
     ex_close(e);  // (avformat_open_input freed fmt)
+    return false;
+}
+
+static bool ex_playable(AVFormatContext *fmt) {
+    for (unsigned i = 0; i < fmt->nb_streams; i++)
+        if (fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) return avcodec_find_decoder(fmt->streams[i]->codecpar->codec_id);
     return false;
 }
 
@@ -279,9 +288,16 @@ static void ex_set_data_source(Cpu *c) {
         if (mods_find_file("", rel, alt, sizeof alt, NULL, 0)) snprintf(host, sizeof host, "%s", alt);
     }
     LOG("[movie] open %s -> %s\n", path ? path : "(null)", host);
-    if (!ex_open(e, host) || avformat_find_stream_info(e->fmt, NULL) < 0) {
-        LOG("[movie] cannot open %s\n", host);
-        c->x[0] = 1;
+    if (!ex_open(e, host) || avformat_find_stream_info(e->fmt, NULL) < 0 || !ex_playable(e->fmt)) {
+        // The game doesn't expect one of its own videos to fail: told so, it crashed (#1937, a file whose header isn't the
+        // game's). It gets a black picture and the video's end instead, and goes on after it.
+        LOG("[movie] cannot play %s: a black picture in its place\n", host);
+        ex_close(e);
+        if (!(e->blank = avcodec_parameters_alloc())) { c->x[0] = 1; return; }
+        e->blank->codec_type = AVMEDIA_TYPE_VIDEO, e->blank->codec_id = AV_CODEC_ID_VP9;
+        e->blank->width = 1920, e->blank->height = 1080;
+        e->ntracks = 1;
+        c->x[0] = 0;
         return;
     }
     e->pkt = av_packet_alloc();
@@ -305,8 +321,16 @@ static void ex_set_data_source_path(Cpu *c) {
 
 static void ex_get_track_count(Cpu *c) {
     Extractor *e = self_state(c);
-    *(int32_t *)(uintptr_t)c->x[1] = e->fmt ? e->ntracks : 0;
+    *(int32_t *)(uintptr_t)c->x[1] = e->fmt || e->blank ? e->ntracks : 0;
     c->x[0] = 0;
+}
+
+// The size the game is told. It makes its own buffers for the pictures and doesn't expect them to fail: a 2560x1440 video
+// plays, a 3840x2160 one crashed it, and so did one of its own whose first picture said another width (#1937). Past
+// 2560x1440 it gets its own videos' size, and the pictures are scaled to that (emit_frame).
+static void movie_size(const AVCodecParameters *p, int *w, int *h) {
+    *w = p->width & ~1, *h = p->height & ~1;
+    if (*w < 16 || *h < 16 || (int64_t)*w * *h > 2560 * 1440) *w = 1920, *h = 1080;
 }
 
 static void ex_get_track_config(Cpu *c) {
@@ -314,23 +338,25 @@ static void ex_get_track_config(Cpu *c) {
     int i = (int)c->x[1];
     MediaData *m = md(c->x[2]);
     md_clear(m);
-    if (!e->fmt || i >= e->ntracks) { c->x[0] = 1; return; }
-    AVStream *s = e->fmt->streams[e->map[i]];
-    AVCodecParameters *p = s->codecpar;
+    if ((!e->fmt && !e->blank) || i >= e->ntracks) { c->x[0] = 1; return; }
+    AVStream *s = e->fmt ? e->fmt->streams[e->map[i]] : NULL;
+    AVCodecParameters *p = s ? s->codecpar : e->blank;
     m->codecpar = p;
     if (p->codec_type == AVMEDIA_TYPE_VIDEO) {
         md_set_str(m, "mime", p->codec_id == AV_CODEC_ID_VP9 ? "video/x-vnd.on2.vp9" :
                               p->codec_id == AV_CODEC_ID_VP8 ? "video/x-vnd.on2.vp8" : "video/avc");
-        md_set_int(m, "width", p->width);
-        md_set_int(m, "height", p->height);
-        int fps = s->avg_frame_rate.den ? s->avg_frame_rate.num / s->avg_frame_rate.den : 30;
+        int w, h;
+        movie_size(p, &w, &h);
+        md_set_int(m, "width", w);
+        md_set_int(m, "height", h);
+        int fps = s && s->avg_frame_rate.den ? s->avg_frame_rate.num / s->avg_frame_rate.den : 30;
         md_set_int(m, "frame-rate", fps ? fps : 30);
     } else {
         md_set_str(m, "mime", p->codec_id == AV_CODEC_ID_VORBIS ? "audio/vorbis" : "audio/mp4a-latm");
         md_set_int(m, "sample-rate", p->sample_rate);
         md_set_int(m, "channel-count", p->ch_layout.nb_channels);
     }
-    if (e->fmt->duration > 0) md_set_int(m, "durationUs", e->fmt->duration);
+    if (e->fmt && e->fmt->duration > 0) md_set_int(m, "durationUs", e->fmt->duration);
     c->x[0] = 0;
 }
 
@@ -383,7 +409,7 @@ static void ex_get_sample_time(Cpu *c) {
 // slot 8: SeekTo(int64 timeUs)
 static void ex_seek(Cpu *c) {
     Extractor *e = self_state(c);
-    if (!e->fmt) { c->x[0] = 1; return; }
+    if (!e->fmt) { c->x[0] = !e->blank; return; }  // (blank: at its end wherever it is)
     if (e->have_pkt) { av_packet_unref(e->pkt); e->have_pkt = false; }
     e->eof = false;
     av_seek_frame(e->fmt, -1, (int64_t)c->x[1], AVSEEK_FLAG_BACKWARD);
@@ -479,8 +505,9 @@ typedef struct {
     bool out_busy[NOUT];
     OutReady ready[NOUT];
     int nready;
+    bool shown;  // (a picture came out of it)
     int width, height, stride, sample_rate, channels;
-    struct SwsContext *sws;
+    struct SwsContext *sws, *fit;  // (fit: emit_frame's, a picture of another size)
     uint8_t *rgba;
     size_t rgba_cap;  // bytes rgba can hold; a later frame can be larger than the first
     int rgba_w, rgba_h;
@@ -556,9 +583,8 @@ static void dec_configure(Cpu *c) {
     d->frame = av_frame_alloc();
     d->pkt = av_packet_alloc();
     d->video = p->codec_type == AVMEDIA_TYPE_VIDEO;
-    d->width = p->width;
-    d->height = p->height;
-    d->stride = (p->width + 255) & ~255;
+    if (d->video) movie_size(p, &d->width, &d->height);
+    d->stride = (d->width + 255) & ~255;
     d->sample_rate = p->sample_rate;
     d->channels = p->ch_layout.nb_channels;
     if (d->video) {  // (the "frame-rate" the extractor put in the track's MediaData)
@@ -707,7 +733,7 @@ static void dec_get_input_buffer(Cpu *c) {
     c->x[0] = 0;
 }
 
-// Copy a decoded frame into an output slot; caller holds the lock.
+// Copy a decoded frame (f NULL: a black picture) into an output slot; caller holds the lock.
 static bool emit_frame(Decoder *d, AVFrame *f, int64_t time, uint32_t flags) {
     int slot = -1;
     for (int i = 0; i < NOUT; i++) if (!d->out_busy[i]) { slot = i; break; }
@@ -718,13 +744,23 @@ static bool emit_frame(Decoder *d, AVFrame *f, int64_t time, uint32_t flags) {
         size = 0;
     } else if (d->video) {
         int h = d->height, w = d->width, uv_off = d->stride * ((h + 15) & ~15);
-        for (int y = 0; y < h; y++) memcpy(o + y * d->stride, f->data[0] + y * f->linesize[0], w);
-        for (int y = 0; y < h / 2; y++) {  // interleave U and V into NV12
-            uint8_t *uv = o + uv_off + y * d->stride;
-            const uint8_t *u = f->data[1] + y * f->linesize[1], *v = f->data[2] + y * f->linesize[2];
-            for (int x = 0; x < w / 2; x++) { uv[2 * x] = u[x]; uv[2 * x + 1] = v[x]; }
-        }
         size = (uint32_t)(uv_off + d->stride * (h / 2));
+        d->shown = true;
+        if (f && f->format == AV_PIX_FMT_YUV420P && f->width == w && f->height == h) {
+            for (int y = 0; y < h; y++) memcpy(o + y * d->stride, f->data[0] + y * f->linesize[0], w);
+            for (int y = 0; y < h / 2; y++) {  // interleave U and V into NV12
+                uint8_t *uv = o + uv_off + y * d->stride;
+                const uint8_t *u = f->data[1] + y * f->linesize[1], *v = f->data[2] + y * f->linesize[2];
+                for (int x = 0; x < w / 2; x++) { uv[2 * x] = u[x]; uv[2 * x + 1] = v[x]; }
+            }
+        } else {
+            // A picture of another size than the game was told (movie_size), or of another pixel format: scaled to it
+            memset(o, 16, (size_t)uv_off), memset(o + uv_off, 128, size - (uint32_t)uv_off);
+            if (f) d->fit = sws_getCachedContext(d->fit, f->width, f->height, (enum AVPixelFormat)f->format, w, h, AV_PIX_FMT_NV12, SWS_BILINEAR, NULL, NULL, NULL);
+            uint8_t *dst[4] = {o, o + uv_off};
+            int dst_stride[4] = {d->stride, d->stride};
+            if (f && d->fit) sws_scale(d->fit, (const uint8_t *const *)f->data, f->linesize, 0, f->height, dst, dst_stride);
+        }
     } else {
         // planar float -> interleaved s16
         int ch = f->ch_layout.nb_channels, n = f->nb_samples;
@@ -737,7 +773,7 @@ static bool emit_frame(Decoder *d, AVFrame *f, int64_t time, uint32_t flags) {
         for (int i = 0; i < n; i++)
             for (int k = 0; k < ch; k++) {
                 int src = native ? vorbis51[k] : k;
-                float s = f->format == AV_SAMPLE_FMT_FLTP ? ((const float *)f->data[src])[i] : 0.0f;
+                float s = f->format == AV_SAMPLE_FMT_FLTP ? ((const float *)f->extended_data[src])[i] : 0.0f;
                 if (s > 1.0f) s = 1.0f;
                 if (s < -1.0f) s = -1.0f;
                 out[i * ch + k] = (int16_t)(s * 32767.0f);
@@ -798,6 +834,7 @@ static void dec_send_input(Cpu *c) {
         n_frames++;
         produced = true;
     }
+    if ((flags & MOVIE_EOS) && d->video && !d->shown) produced = emit_frame(d, NULL, 0, 0);  // (nothing in it could be decoded)
     if (flags & MOVIE_EOS) { d->eos_pending = true; d->eos_time = time; }
     produced |= flush_pending(d);
     if (idx >= 0 && idx < NIN) d->in_busy[idx] = false;
@@ -956,6 +993,7 @@ static void dec_dtor(Cpu *c) {
     av_frame_free(&d->frame);
     av_packet_free(&d->pkt);
     if (d->sws) sws_freeContext(d->sws), d->sws = NULL;
+    if (d->fit) sws_freeContext(d->fit), d->fit = NULL;
     free(d->rgba), d->rgba = NULL;
     pthread_mutex_unlock(&d->lock);
     movie_track(1, d, false);  // (d itself stays: the game's object may still point at it)

@@ -501,6 +501,10 @@ static void submit_run(const void *p) {
         static int n;
         if (n++ < 20) LOG("[vk] vkQueueSubmit2 of submission %llu took %llu ms\n", (unsigned long long)a->seq, (unsigned long long)(dt / 1000000));
     }
+    static long lose = -1;  // (tests) SAVAGEWIND_TEST_DEVICE_LOST=<frame>: from that presented frame on, as if the GPU were lost
+    if (lose < 0) lose = getenv("SAVAGEWIND_TEST_DEVICE_LOST") ? atol(getenv("SAVAGEWIND_TEST_DEVICE_LOST")) : 0;
+    extern uint64_t renderer_present_count(void);
+    if (lose > 0 && renderer_present_count() >= (uint64_t)lose) r = VK_ERROR_DEVICE_LOST;
     if (r == VK_ERROR_DEVICE_LOST) { extern void vk_devlost_dump(void); vk_devlost_dump(); }
     VK_CHECK(r);
     atomic_store_explicit(&submitted, a->seq, memory_order_release);

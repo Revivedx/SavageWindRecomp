@@ -428,7 +428,7 @@ bool menu_handle_event(const SDL_Event *e) {
             return true;
         }
         if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F1 ||
-                               (!pc_cursor_enabled() && e->key.scancode == SDL_SCANCODE_ESCAPE && !g_open.load()))) {
+                               (!pc_cursor_enabled() && settings_kbm_allowed() && e->key.scancode == SDL_SCANCODE_ESCAPE && !g_open.load()))) {
             if (!overlay_enabled() || e->key.scancode == SDL_SCANCODE_ESCAPE) {  // (Esc keeps freeing the cursor)
                 if (e->key.scancode == (pc_cursor_enabled() ? SDL_SCANCODE_F2 : SDL_SCANCODE_ESCAPE) && !typing) g_cursor_free = !g_cursor_free.load();
                 return true;
@@ -2117,6 +2117,16 @@ static void tab_audio(void) {
                    "Volume of the game's sound effects. Music and voices keep their volume. 0% mutes sound effects.")) {
         g_settings.sfx_volume = (int)lroundf(sfx_pct);
     }
+    {
+        static const char *const ds_spk_modes[DS_SPEAKER_COUNT] = {"Off", "Layered", "Focused"};
+        opt_choice("DualSense speaker", &g_settings.dualsense_speaker_mode, ds_spk_modes, DS_SPEAKER_COUNT, DS_SPEAKER_OFF,
+                   "On a DualSense with a USB cable, play Sheikah Slate cues, bow twang and rain on the controller's speaker. Layered keeps the main audio fuller; Focused lowers handheld cues more on the main speakers. Disabled automatically when headphones are routed through the controller.");
+        if (g_settings.dualsense_speaker_mode == DS_SPEAKER_OFF) opt_disable_next();
+        float sv = (float)g_settings.dualsense_speaker_volume;
+        if (opt_slider("DualSense speaker volume", &sv, DS_SPEAKER_VOL_MIN, DS_SPEAKER_VOL_MAX, 5, DS_SPEAKER_VOL_DEFAULT, "%g%%",
+                       "Loudness of the DualSense controller's built-in speaker."))
+            g_settings.dualsense_speaker_volume = (int)lroundf(sv);
+    }
     static const char *const audio_out[AUDIO_OUT_COUNT] = {"Stereo", "Surround 5.1", "3D Headphones"};
     opt_choice("Audio output", &g_settings.audio_output, audio_out, AUDIO_OUT_COUNT, AUDIO_OUT_STEREO,
                "Stereo: two-channel mix. Surround 5.1: all six channels (front, centre, subwoofer and rear) for a 5.1 "
@@ -2851,6 +2861,16 @@ static void tab_about(void) {
                "On a DualSense with a USB cable, vibration uses the controller's fine haptics with the game's own frequencies. Without a cable it stays the normal rumble. With Steam Input off for the game.");
     opt_toggle("DualSense lightbar", &g_settings.dualsense_lightbar, false,
                "On a DualSense or DualShock 4, colour the lightbar by Link's health (green, amber, red).");
+    static const char *const ds_spk_modes[DS_SPEAKER_COUNT] = {"Off", "Layered", "Focused"};
+    opt_choice("DualSense speaker", &g_settings.dualsense_speaker_mode, ds_spk_modes, DS_SPEAKER_COUNT, DS_SPEAKER_OFF,
+               "On a DualSense with a USB cable, play Sheikah Slate cues, bow twang and rain on the controller's speaker. Layered keeps the main audio fuller; Focused lowers handheld cues more on the main speakers. Disabled automatically when headphones are routed through the controller.");
+    if (g_settings.dualsense_speaker_mode == DS_SPEAKER_OFF) opt_disable_next();
+    {
+        float sv = (float)g_settings.dualsense_speaker_volume;
+        if (opt_slider("DualSense speaker volume", &sv, DS_SPEAKER_VOL_MIN, DS_SPEAKER_VOL_MAX, 5, DS_SPEAKER_VOL_DEFAULT, "%g%%",
+                       "Loudness of the DualSense controller's built-in speaker."))
+            g_settings.dualsense_speaker_volume = (int)lroundf(sv);
+    }
     opt_toggle("Free camera with both sticks", &g_settings.freecam_sticks, true,
                "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
                "While it's on: F8 or d-pad up changes the filter, [ and ] or d-pad left and right the hour, F7 or "
@@ -4239,7 +4259,7 @@ static void inventory_durability_draw(const ImGuiIO &io) {
     int count = inventory_durability(labels);
     if (!count) return;
     int drop = quick_drop_hint_state();
-    float scale = drop >= 4 ? quick_inventory_layout(io.DisplaySize.x, io.DisplaySize.y, drop >= 6).scale
+    float scale = inventory_durability_quick() ? quick_inventory_layout(io.DisplaySize.x, io.DisplaySize.y, drop >= 6).scale
                             : fminf(io.DisplaySize.x / 1280.f, io.DisplaySize.y / (720.f + 2 * output_ui_extra_y()));
     ImDrawList *draw = ImGui::GetBackgroundDrawList();
     for (int i = 0; i < count; i++) {

@@ -439,7 +439,7 @@ void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
     int mode = g_settings.motion_source;
     SDL_Gamepad *want = NULL;
     int why = PAD_NONE;
-    if (mode == MOTION_SOURCE_AUTO || mode == MOTION_SOURCE_CONTROLLER) {
+    if (settings_pad_allowed() && (mode == MOTION_SOURCE_AUTO || mode == MOTION_SOURCE_CONTROLLER)) {
         if (pad_sensors(in_use)) want = in_use, why = PAD_IN_USE;
         if (!want && in_use && mode == MOTION_SOURCE_AUTO) {
             SDL_JoystickID id = SDL_GetGamepadID(in_use);
@@ -1054,7 +1054,7 @@ void motion_poll(void) {
         hs.rate_total = hs.total, hs.rate_ns = now;
     }
     bool off = setting == MOTION_SOURCE_OFF;
-    bool native = native_first(now) && !off && setting != MOTION_SOURCE_DSU;
+    bool native = settings_pad_allowed() && native_first(now) && !off && setting != MOTION_SOURCE_DSU;
     if (backend.source == SRC_PAD && !native) {
         if (native_fresh(now) && !off && setting != MOTION_SOURCE_DSU)
             LOG("[motion] a DSU server answers: it comes before %s's sensor, which has no rate\n", backend.pad_name);

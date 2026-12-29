@@ -62,7 +62,7 @@ void rt_ach_autosave_tick(Cpu *c) {
     Cpu keep = *c;
     c->x[0] = mgr, c->x[1] = 0, c->x[2] = 1;
     guest_call(c, g_site.autosave_request);
-    *c = keep;
+    cpu_put_back(c, &keep);
     tries++, last_try_ns = now;
     LOG("[achievements] autosave requested (%d)\n", tries);
 }

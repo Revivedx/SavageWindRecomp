@@ -21,14 +21,14 @@ static void log_real_proc(Cpu *c, const char *name) {
         real_gpa = c->x[0];
         LOG("[nvn-real] bootstrap %llx -> nvnDeviceGetProcAddress %llx\n", (unsigned long long)boot,
             (unsigned long long)real_gpa);
-        *c = saved;
+        cpu_put_back(c, &saved);
         if (!real_gpa) { on = 0; return; }
     }
     c->x[0] = 0;  // (no device: the lookup the game itself does first, FUN_710000eb00(0, ...))
     c->x[1] = (uint64_t)(uintptr_t)name;
     guest_call(c, real_gpa);
     LOG("[nvn-real] %s %llx\n", name, (unsigned long long)c->x[0]);
-    *c = saved;
+    cpu_put_back(c, &saved);
 }
 
 static uint64_t nvn_proc(const char *name) {

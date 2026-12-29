@@ -538,6 +538,18 @@ int main(void) {
     // WASD's pointer-map navigation remains available after controller use.
     pointer_gamepad_input=true;event.type=SDL_EVENT_KEY_DOWN;event.key.scancode=SDL_SCANCODE_W;
     assert(!pc_cursor_event(&event)&&!pointer_gamepad_input&&pc_cursor_map_navigation());
+    // A click acts on what was under the pointer as the button went down, though the hand had moved on by the time the
+    // game's UI looked at the mouse (#1947). The next frame the pointer is where the hand is.
+    map_canvas_active=false;active=focused=true;window_width=1280;window_height=720;
+    frame++;sample_pointer();
+    event.type=SDL_EVENT_MOUSE_BUTTON_DOWN;event.button.button=SDL_BUTTON_LEFT;event.button.x=360;event.button.y=360;
+    assert(pc_cursor_event(&event));
+    event.type=SDL_EVENT_MOUSE_MOTION;event.motion.x=458;event.motion.y=360;event.motion.xrel=98;
+    assert(pc_cursor_event(&event));
+    frame++;sample_pointer();assert(frame_press&&!click_pending);
+    event.type=SDL_EVENT_MOUSE_BUTTON_UP;event.button.x=458;assert(pc_cursor_event(&event));
+    frame++;sample_pointer();assert(click_pending&&point[0]==-280&&point[1]==0);
+    click_pending=false;frame++;sample_pointer();assert(point[0]==-182);
     pc_cursor_reset();assert(!options_scroll_valid&&!options_screen_active&&!options_rows_active);
     assert(!pointer_gamepad_input);
     puts("PASS: controller opens/owns map, native helper bypass, cursor-cache release outside window, stick dead zone, mouse reclaim and WASD preservation");
@@ -608,6 +620,13 @@ int main(void) {
     assert(activations==old_activations+1);
     point[1]=-154;click_pending=true;
     rt_pc_cursor_manager(&cpu,0x7000f57da8,0x7000123404);
+    assert(activated_node==other&&LD32(manager+0x10)==1&&!click_pending);
+    // The clicked item stays the selected one while the game opens its window, though the pointer has moved on (#1947)
+    point[1]=-96;rt_pc_cursor_manager(&cpu,0x7000f57da8,0x7000123404);
+    assert(activated_node==other);
+    now+=300000000;motion_at=now;rt_pc_cursor_manager(&cpu,0x7000f57da8,0x7000123404);
+    assert(activated_node==node);
+    point[1]=-154;click_pending=true;rt_pc_cursor_manager(&cpu,0x7000f57da8,0x7000123404);
     assert(activated_node==other&&LD32(manager+0x10)==1&&!click_pending);
     // Quit opens a different screen over Game Over. Its nodes must own hover
     // and clicks; the underlying Continue/Quit controls must not steal focus.

@@ -2,6 +2,7 @@
 // files). With a folder argument it checks that folder as the setup does and prints the result (a real copy: OK).
 #include "game_file_check.h"
 
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,8 +30,57 @@ static void each(void *ctx, GfcResult r, const char *path) {
     snprintf(all + n, sizeof all - n, "%d %s;", r, path);
 }
 
+static void le(unsigned char *p, int n, uint32_t v) { for (int i = 0; i < n; i++) p[i] = (unsigned char)(v >> 8 * i); }
+// A made-up header for a stereo song of that size (runtime/game_file_check.c song_header); its length
+static size_t song(unsigned char *b, uint32_t size) {
+    enum { D = 0x48, S = D + 0x18, C = D + 0x64, SEEK = 0x140 };
+    uint32_t blocks = 1, lpad, seek, data;
+    for (;; blocks++) {  // (as many blocks as leave the last one a whole number of 32 bytes, 8192 at most)
+        seek = (8 + blocks * 8 + 31) & ~31u, data = SEEK + seek;
+        lpad = (size - data - 0x20) / 2 - (blocks - 1) * 0x2000;
+        if (lpad <= 0x2000) break;
+    }
+    uint32_t last = lpad / 8 * 14;
+    memset(b, 0, data + 0x20);
+    memcpy(b, "FSTM\xFF\xFE\x40", 7), le(b + 8, 4, 0x40000), le(b + 12, 4, size), b[16] = 3;
+    const uint32_t r[3][3] = {{0x4000, 0x40, 0x100}, {0x4001, SEEK, seek}, {0x4002, data, size - data}};
+    for (int i = 0; i < 3; i++) {
+        for (int k = 0; k < 3; k++) le(b + 0x14 + 12 * i + 4 * k, 4, r[i][k]);
+        memcpy(b + r[i][1], i == 0 ? "INFO" : i == 1 ? "SEEK" : "DATA", 4), le(b + r[i][1] + 4, 4, r[i][2]);
+    }
+    le(b + D, 4, 0x4100), le(b + D + 4, 4, 0x18), le(b + D + 12, 4, 0xFFFFFFFF), le(b + D + 16, 4, 0x0101), le(b + D + 20, 4, 0x64);
+    const uint32_t v[] = {48000, 0x3800, (blocks - 1) * 0x3800 + last, blocks, 0x2000, 0x3800, lpad, last, lpad, 4, 0x3800, 0x1F00, 0x18, 0x100, 0, 0xFFFFFFFF, 0x3000, (blocks - 1) * 0x3800 + last - 0x800};
+    b[S] = 2, b[S + 1] = 1, b[S + 2] = 2;
+    for (size_t i = 0; i < sizeof v / sizeof *v; i++) le(b + S + 4 + 4 * i, 4, v[i]);
+    b[C] = 2;
+    for (int i = 0; i < 2; i++) {
+        le(b + C + 4 + 8 * i, 4, 0x4102), le(b + C + 8 + 8 * i, 4, (uint32_t)(0x14 + 8 * i));
+        le(b + C + 0x14 + 8 * i, 4, 0x0300), le(b + C + 0x18 + 8 * i, 4, (uint32_t)(0x10 + 38 * i));
+    }
+    return data + 0x20;
+}
+
 int main(int argc, char **argv) {
     char path[600];
+    if (argc == 3 && !strcmp(argv[1], "songs")) {  // a folder of the player's own songs: each header makes sense, and it says which not
+        DIR *dir = opendir(argv[2]);
+        unsigned good = 0, bad = 0;
+        static unsigned char b[GFC_HEAD];
+        for (struct dirent *e; dir && (e = readdir(dir));) {
+            size_t n = strlen(e->d_name);
+            if (n < 6 || strcmp(e->d_name + n - 6, ".bfstm")) continue;
+            snprintf(path, sizeof path, "%s/%s", argv[2], e->d_name);
+            FILE *s = fopen(path, "rb");
+            if (!s) continue;
+            n = fread(b, 1, sizeof b, s), fseek(s, 0, SEEK_END);
+            snprintf(path, sizeof path, "romfs/Sound/Resource/Stream/%s", e->d_name);
+            if (gfc_media(path, b, n, (uint64_t)ftell(s))) good++;
+            else bad++, printf("%s\n", e->d_name);
+            fclose(s);
+        }
+        printf("%u good, %u not\n", good, bad);
+        return !good;
+    }
     if (argc > 1) {
         GfcResult r = gfc_check(argv[1], argc > 2 ? argv[2] : "1.9.0", argc > 3 && !strcmp(argv[3], "dlc"), NULL, path, sizeof path, NULL, NULL);
         printf("result %d %s\n", r, path);
@@ -155,6 +205,70 @@ int main(int argc, char **argv) {
     remove(f);
     r = gfc_check_sizes(rd, "1.9.0", path, sizeof path, NULL, NULL);
     CHECK(r == GFC_MISSING && !strcmp(path, "romfs (41062)"), "missing by name: %d %s", r, path);
+    put(f, "1.0.0");
+
+    // A video or a streamed song of the right size with other contents (#1937) is told and is no reason to stop: what does stop
+    // is the result, whatever its place in the list. Of another size, or not one of those, it stops
+    static const char *const media[] = {"romfs/Movie/Demo138_0.webm", "romfs/Sound/Resource/Stream/BGM_RemainsElec_B0.bfstm"};
+    static const char *const not_media[] = {"romfs/Movie/a/Demo138_0.webm", "romfs/Movie/Demo138_0.webm.bak", "romfs/Movie/.webm", "romfs/Movie/x.bfstm",
+        "romfs/Sound/Resource/BGM.bfstm", "aoc1/Movie/Demo138_0.webm", "Movie/Demo138_0.webm", "romfs/Voice/USes/Stream_Demo138_0/Demo138_0_Text001.bfstm"};
+    static unsigned char head[GFC_HEAD];
+    const uint32_t len = 3003328;
+    size_t hn = song(head, len);
+    for (int i = 0; i < 2; i++) CHECK(gfc_media(media[i], head, sizeof head, len), "%s isn't one", media[i]);
+    for (size_t i = 0; i < sizeof not_media / sizeof *not_media; i++) CHECK(!gfc_media(not_media[i], head, sizeof head, len), "%s is one", not_media[i]);
+    // A song's header has to make sense; a video's needn't. The sound itself (after hn) isn't looked at
+    CHECK(gfc_media(media[0], "", 0, 0) && !gfc_media(media[1], head, 0, len) && !gfc_media(media[1], head, sizeof head, len + 1), "a header cut short");
+    memset(head + hn, 0xA5, sizeof head - hn);
+    CHECK(gfc_media(media[1], head, sizeof head, len), "other sound");
+    // Every byte that says a size, a place or a kind, with each of its bits turned: taken only with the rate, the loop, the
+    // decoder's values and the empty bytes (0x38 to 0x3F, 0xD0 to 0x13F)
+    unsigned taken = 0;
+    for (size_t i = 0; i < 0x148; i++)
+        for (int bit = 0; bit < 8; bit++) {
+            head[i] ^= (unsigned char)(1 << bit);
+            bool ok = gfc_media(media[1], head, sizeof head, len), loose = (i >= 0x38 && i < 0x40) || (i >= 0x64 && i < 0x68) || i >= 0xD0;
+            if (i >= 0x140) loose = false;
+            if (ok) taken++;
+            CHECK(!ok || loose, "taken with bit %d of 0x%x turned", bit, (unsigned)i);
+            CHECK(ok || i < 0xD0 || i >= 0x140, "refused with bit %d of 0x%x turned", bit, (unsigned)i);
+            head[i] ^= (unsigned char)(1 << bit);
+        }
+    CHECK(taken > 0x70 * 8, "%u taken", taken);
+    CHECK(gfc_media(media[1], head, sizeof head, len), "the header as it was");
+    static const char *const dirs[] = {"Movie", "Sound", "Sound/Resource", "Sound/Resource/Stream"};
+    for (int i = 0; i < 4; i++) snprintf(d, sizeof d, "%s/romfs/%s", root, dirs[i]), mkdir(d, 0755);
+    char one[300], want[400];
+    for (int i = 0; i < 2; i++) {
+        unsigned at;
+        uint32_t size = 0;
+        CHECK(gfc_entry("1.9.0", 1, media[i] + 6, &at, &size) && size, "%s isn't the game's", media[i]);
+        snprintf(one, sizeof one, "%s/%s", root, media[i]);
+        FILE *o = fopen(one, "wb");
+        if (o) fwrite(head, 1, i ? hn : 0, o), fseek(o, (long)size - 1, SEEK_SET), fputc(0, o), fclose(o);
+    }
+    snprintf(want, sizeof want, "%d %s;%d %s;%d romfs/System/Version.txt;", GFC_DIFFERENT, media[0], GFC_DIFFERENT, media[1], GFC_DAMAGED);
+    *all = 0, found = 0;
+    r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, each, &found);
+    CHECK(r == GFC_DAMAGED && !strcmp(path, "romfs/System/Version.txt") && !strcmp(all, want), "beside a damaged file: %d %s %s", r, path, all);
+    remove(f);
+    snprintf(want, sizeof want, "%d %s;%d %s;", GFC_DIFFERENT, media[0], GFC_DIFFERENT, media[1]);
+    *all = 0, found = 0;
+    r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, each, &found);
+    CHECK(r == GFC_MISSING && !strcmp(path, "exefs (4)") && !strcmp(all, want), "alone: %d %s %s", r, path, all);  // (the rest of the game isn't there)
+    r = gfc_check_sizes(rd, "1.9.0", path, sizeof path, NULL, NULL);
+    CHECK(r == GFC_MISSING && !strcmp(path, "romfs (41060)"), "by size: %d %s", r, path);
+    FILE *o = fopen(one, "r+b");
+    if (o) fseek(o, 0x4C, SEEK_SET), fputs("junk", o), fclose(o);
+    r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, NULL, NULL);
+    CHECK(r == GFC_DAMAGED && !strcmp(path, media[1]), "a song whose header makes no sense: %d %s", r, path);
+    o = fopen(one, "ab");
+    if (o) fputc(0, o), fclose(o);
+    r = gfc_check(root, "1.9.0", false, NULL, path, sizeof path, NULL, NULL);
+    CHECK(r == GFC_DAMAGED && !strcmp(path, media[1]), "a song of another size: %d %s", r, path);
+    for (int i = 0; i < 2; i++) snprintf(one, sizeof one, "%s/%s", root, media[i]), remove(one);
+    for (int i = 3; i >= 0; i--) snprintf(d, sizeof d, "%s/romfs/%s", root, dirs[i]), rmdir(d);
+    snprintf(d, sizeof d, "%s/romfs/System", root);
     put(f, "1.0.0");
 
     gfc_recent_init(NULL);

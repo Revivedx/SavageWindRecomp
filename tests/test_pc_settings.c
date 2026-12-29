@@ -25,11 +25,17 @@ void rt_log_capped(void) {}
 int main(int argc, char **argv) {
     assert(argc == 6);
     setenv("SAVAGEWIND_SETTINGS", argv[1], 1);
+    if (!strcmp(argv[2], "legacy")) {  // Disable keyboard in play (until 0.7.3) is Input source's Controller and mouse
+        settings_load();
+        assert(g_settings.input_source == atoi(argv[3]));
+        settings_save();
+        return 0;
+    }
     settings_load();
     assert(g_settings.pc_cursor == (atoi(argv[2]) != 0));
     assert(g_settings.rumble == (atoi(argv[3]) != 0));
     assert(g_settings.guide_menu_button == (atoi(argv[3]) != 0));
-    assert(g_settings.disable_keyboard == (atoi(argv[3]) == 0));
+    assert(g_settings.input_source == (atoi(argv[4]) % INPUT_SOURCE_COUNT));
     assert(g_settings.sparse_heap == atoi(argv[4]));
     assert(g_settings.tex_lod_bias == atoi(argv[5]));
     assert(g_settings.audio_output == atoi(argv[4]));
@@ -72,7 +78,7 @@ int main(int argc, char **argv) {
     }
     g_settings.rumble = !g_settings.rumble;
     g_settings.guide_menu_button = !g_settings.guide_menu_button;
-    g_settings.disable_keyboard = !g_settings.disable_keyboard;
+    g_settings.input_source = (g_settings.input_source + 1) % INPUT_SOURCE_COUNT;
     // UI changes must remain possible even when startup debug overrides were supplied.
     g_settings.pc_cursor = !g_settings.pc_cursor;
     g_settings.sparse_heap = (g_settings.sparse_heap + 1) % SPARSE_HEAP_COUNT;
@@ -274,5 +280,30 @@ int main(int argc, char **argv) {
         g_settings = keep;
     }
     printf("PASS: load cursor=%s, toggle and save for next boot; Potato and High presets; 72 fps offered\n", argv[2]);
+    {  // a save asked for during a benchmark is written after it, with the player's own values
+        settings_save();
+        settings_save_hold(true);
+        const bool was = g_settings.god_mode;
+        g_settings.god_mode = !was;
+        settings_save();
+        g_settings.god_mode = was;
+        const int text = g_settings.menu_text_size == 123 ? 124 : 123;  // (the runs share the file)
+        g_settings.menu_text_size = text;
+        char line[256], want[32], want_text[32];
+        snprintf(want, sizeof want, "god_mode = %d", was);
+        snprintf(want_text, sizeof want_text, "menu_text_size = %d", text);
+        for (int after = 0; after < 2; after++) {
+            if (after) settings_save_hold(false);
+            FILE *f = fopen(SETTINGS_FILE, "r");
+            assert(f);
+            bool god = false, size = false;
+            while (fgets(line, sizeof line, f)) {
+                god |= !strncmp(line, want, strlen(want));
+                size |= !strncmp(line, want_text, strlen(want_text));
+            }
+            fclose(f);
+            assert(god && size == (bool)after);
+        }
+    }
     printf("PASS: load cursor=%s, toggle and save for next boot; Potato and High presets; 40, 72 and 80 fps offered\n", argv[2]);
 }

@@ -83,7 +83,7 @@ static void layout_label(Cpu *cpu, uint64_t layout, const char *pane) {
         cpu->x[2] = (uintptr_t)message;
         guest_call(cpu, g_site.korok_panel_set_text);
     }
-    *cpu = saved;
+    cpu_put_back(cpu, &saved);
 }
 
 static uint32_t map_sensor_panel(uint64_t panel) {
@@ -245,7 +245,7 @@ static bool scan(Cpu *cpu, float out[3]) {
     active_search = search;
     guest_call(cpu, g_site.korok_search);
     active_search = 0;
-    *cpu = saved;
+    cpu_put_back(cpu, &saved);
     if (!LD8(search + 0x48)) return false;
     memcpy(out, (const void *)(uintptr_t)(search + 0x50), sizeof target);
     return isfinite(out[0]) && isfinite(out[1]) && isfinite(out[2]);

@@ -178,12 +178,14 @@ typedef struct {
     bool rumble;         // controller vibration
     int rumble_strength; // vibration intensity percent: 10..100 (default 100)
     bool dualsense_haptics;  // the game's HD rumble on a wired DualSense's own actuators (hle/dualsense_haptics.c)
+    int dualsense_speaker_mode;    // DS_SPEAKER_*: Off (default), Layered, or Focused (hle/dualsense_speaker.c)
+    int dualsense_speaker_volume;  // DualSense speaker loudness percent: 10..100 (default 50)
     bool adaptive_triggers;  // a DualSense's trigger gets heavier while it draws the bow (hle/vibration.c)
     bool dualsense_lightbar; // colour a DualSense / DualShock 4 lightbar by Link's health (hle/vibration.c)
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
     bool guide_menu_button; // controller's Guide / Home button opens the Savage Wind menu (ui/menu.mm)
     bool controller_unfocused; // Controls: the controller keeps working with the window in the background (hle/input.c)
-    bool disable_keyboard;     // Controls: ignore keyboard gameplay inputs for controller-only play (hle/input.c)
+    int input_source;          // INPUT_SOURCE_*: which input devices reach the game (hle/input.c)
     int gpu;             // Vulkan adapter index from the startup log; -1: automatic (restart required)
     bool quick_replace_chests;  // native full-inventory replacement when opening chests (1.9.0)
     bool equip_armor_sets;     // offer Equip Set in the armor inventory
@@ -433,6 +435,7 @@ typedef struct {
     bool auto_continue;  // Gameplay > Start at Continue: past the start screen into the latest save (hle/input.c)
     int text_speed;      // TEXT_SPEED_*: dialogue text appearance speed (Normal, Fast, Instant)
     int text_size;       // Accessibility > Dialogue text size, percent (TEXT_SIZE_CHOICES, vulkan/exec.c)
+    unsigned different_files;  // the videos and songs with other contents the setup told the player about (a CRC-32 of their list), 0: none
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool camera_keep_stealth;  // Gameplay > Keep crouch after camera (runtime/camera_stealth.c)
 } Settings;
@@ -440,6 +443,12 @@ typedef struct {
 #define RUMBLE_STRENGTH_MIN 10
 #define RUMBLE_STRENGTH_MAX 100
 #define RUMBLE_STRENGTH_DEFAULT 100
+// Controls > DualSense speaker (runtime/hle/dualsense_speaker.c): Off by default; Layered keeps main speakers fuller,
+// Focused ducks handheld cues further on main speakers.
+enum { DS_SPEAKER_OFF = 0, DS_SPEAKER_LAYERED = 1, DS_SPEAKER_FOCUSED = 2, DS_SPEAKER_COUNT };
+#define DS_SPEAKER_VOL_MIN 10
+#define DS_SPEAKER_VOL_MAX 100
+#define DS_SPEAKER_VOL_DEFAULT 50
 #define STICK_CAM_MIN 100      // (Controller camera speed, percent, in steps of 25; 200 to start with)
 #define STICK_CAM_MAX 600
 #define STICK_CAM_DEFAULT 200
@@ -514,6 +523,11 @@ enum { MOTION_INVERT_UD = 1, MOTION_INVERT_LR = 2 };
 // only a DSU server; Off no sensors (the sticks, keys and mouse still tilt a shrine apparatus)
 enum { MOTION_SOURCE_AUTO, MOTION_SOURCE_CONTROLLER, MOTION_SOURCE_DSU, MOTION_SOURCE_OFF, MOTION_SOURCE_COUNT };
 extern const char *const g_motion_source_keys[MOTION_SOURCE_COUNT];  // (the ini's names: auto, controller, dsu, off)
+// Controls > Input source (runtime/hle/input.c): Automatic takes every device, Keyboard/Mouse ignores controllers,
+// Controller ignores keyboard and mouse and lets the pointer go, Controller and mouse ignores the keyboard only (what
+// "Disable keyboard in play" did until 0.7.3). The F1 menu takes every device always.
+enum { INPUT_SOURCE_AUTO, INPUT_SOURCE_KBM, INPUT_SOURCE_CONTROLLER, INPUT_SOURCE_PAD_MOUSE, INPUT_SOURCE_COUNT };
+extern const char *const g_input_source_keys[INPUT_SOURCE_COUNT];  // (the ini's names: auto, kbm, controller, controller_mouse)
 enum { ICONS_AUTO, ICONS_KEYBOARD, ICONS_XBOX, ICONS_PLAYSTATION, ICONS_NINTENDO, ICONS_STEAMDECK, ICONS_COUNT };
 enum {
     BUTTON_LAYOUT_AUTO,
@@ -532,6 +546,8 @@ extern const char *const g_ach_popup_keys[ACH_POPUP_COUNT];
 
 extern Settings g_settings;
 
+static inline bool settings_kbm_allowed(void) { return g_settings.input_source != INPUT_SOURCE_CONTROLLER; }
+static inline bool settings_pad_allowed(void) { return g_settings.input_source != INPUT_SOURCE_KBM; }
 static inline bool settings_quick_replace(void) {
     return g_settings.quick_replace_chests || g_settings.quick_replace_ground;
 }
@@ -545,6 +561,7 @@ unsigned settings_weather_forecast_options(void);
 unsigned settings_take_weather_refresh(void);  // returns the previous options and consumes the refresh request
 void settings_set_weather_forecast_option(int *setting, int value);
 void settings_save(void);
+void settings_save_hold(bool on);  // on: g_settings has a benchmark's own values; a save asked for waits for off
 int hdr_look_current(void);   // 0 Off, 1..3 the selected slot while its values still match, or 4 (Custom)
 void hdr_look_apply(int slot);  // 0 Off, 1..3 a saved slot, into the HDR settings
 void hdr_look_store(int slot);  // the HDR settings into slot 1..3
