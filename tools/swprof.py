@@ -318,6 +318,7 @@ def sampler_summary(cap, fr, span, nframes, symbols, thread=None):
     waits = {}
     split = collections.defaultdict(lambda: collections.Counter())  # thread -> category -> samples
     times = collections.defaultdict(list)
+    matched_tids = set()
     rt_self, rt_incl, rt_callers = collections.Counter(), collections.Counter(), collections.Counter()
     rt_waits = collections.Counter()  # waits found by the stack (WAIT_FUNCS), not by a zone
     per_frame = collections.defaultdict(collections.Counter)  # frame mark index -> category -> samples
@@ -327,8 +328,10 @@ def sampler_summary(cap, fr, span, nframes, symbols, thread=None):
             continue
         ti = by_tid.get(tid)
         tname = cap.threads[ti][0] if ti is not None else f'os thread {tid}'
-        if thread is not None and tname != thread:
-            continue
+        if thread is not None:
+            if tname != thread:
+                continue
+            matched_tids.add(tid)
         if ti is not None and ti not in waits:
             waits[ti] = wait_intervals(cap, ti)
         times[tname].append(t)
@@ -370,7 +373,7 @@ def sampler_summary(cap, fr, span, nframes, symbols, thread=None):
 
     return {
         'samples': total, 'interval_ms': round(interval, 3), 'symbols_note': symbols.note,
-        **({'thread_filter': thread} if thread is not None else {}),
+        **({'thread_filter': thread, 'thread_count': len(matched_tids)} if thread is not None else {}),
         'threads': [{'name': n, 'samples': sum(c.values()),
                      **{k: round(100 * c[k] / sum(c.values()), 1) for k in CATEGORIES}}
                     for n, c in sorted(split.items(), key=lambda kv: -sum(kv[1].values()))],
@@ -479,9 +482,13 @@ def analyse(cap, first=None, last=None, exe=None, thread=None):
     result['gpu'] = gpu_summary(cap, fr, span, nframes)
     runtime = next((m for m in cap.modules if m[3] == MOD_RUNTIME), None)
     result['sampler'] = sampler_summary(cap, fr, span, nframes, Symbols(exe, runtime), thread=thread)
-    if thread is not None and not result['threads'] and not result['sampler']:
-        known = ', '.join(sorted({name for name, _ in cap.threads}))
-        raise SystemExit(f'no thread named {thread!r} in capture (known threads: {known})')
+    if thread is not None:
+        n_threads = max(len(result['threads']), result['sampler'].get('thread_count', 0))
+        if not n_threads:
+            known = ', '.join(sorted({name for name, _ in cap.threads}))
+            raise SystemExit(f'no thread named {thread!r} in capture (known threads: {known})')
+        result['thread_filter'] = thread
+        result['thread_count'] = n_threads
     per = result['sampler'].pop('_per_frame', {}) if result['sampler'] else {}
     for sf, (i, n, start, dur) in zip(result['slow_frames'], sorted(fr.items, key=lambda it: -it[3])[:10]):
         c = per.get(i)
@@ -526,6 +533,10 @@ def text_report(res, top_n, slow_ms):
     out = []
     w = out.append
     w(f"Capture {res['file']}: {res['duration_s']} s, {res['events']} events")
+    if res.get('thread_filter') is not None:
+        tc = res.get('thread_count', 1)
+        noun = f'{tc} threads' if tc != 1 else '1 thread'
+        w(f"Filtered to thread {res['thread_filter']} ({noun})")
     f = res['frames']
     if f:
         w(f"\nFrames: {f['count']}, {f['fps_avg']} fps average; frame time ms: avg {f['ms_avg']}, p50 {f['ms_p50']}, "
@@ -550,7 +561,13 @@ def text_report(res, top_n, slow_ms):
             w(f"  {r['ms_per_frame']:8.3f}  {r['rows_per_frame']:7.2f}x  {r['draws_per_frame']:8.1f} draws  max {r['max_ms']:.2f}  {r['name']}")
     sp = res.get('sampler')
     if sp:
-        label = f"Sampler (thread {sp['thread_filter']})" if sp.get('thread_filter') else 'Sampler'
+        if sp.get('thread_filter') is not None:
+            tc = res.get('thread_count', sp.get('thread_count', 1))
+            label = f"Sampler (thread {sp['thread_filter']}, {tc} threads)" if tc > 1 else f"Sampler (thread {sp['thread_filter']})"
+            pct_note = f"percent of the {tc} filtered threads' samples" if tc > 1 else "percent of this thread's samples"
+        else:
+            label = 'Sampler'
+            pct_note = 'percent of all samples'
         w(f"\n{label}: {sp['samples']} samples, one per {sp['interval_ms']} ms per thread. Share of each thread's time:")
         w(f"  {'thread':<24}{'samples':>8}" + ''.join(f'{c:>15}' for c in CATEGORIES))
         for t in sp['threads']:
@@ -560,7 +577,7 @@ def text_report(res, top_n, slow_ms):
                            ('runtime_waits', 'Waits found by the stack, not by a zone (counted as waiting above)'),
                            ('runtime_inclusive', 'Runtime functions by inclusive time (anywhere in the stack)')):
             if sp[key]:
-                w(f'\n{title}; percent of all samples, ms per frame:')
+                w(f'\n{title}; {pct_note}, ms per frame:')
                 for r in sp[key][:top_n]:
                     w(f"  {r['percent']:6.2f}%  {r['ms_per_frame']:8.3f}  {r['name']}")
         if sp['symbols_note']:
