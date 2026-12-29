@@ -23,17 +23,32 @@ CODE = r'''
 #include "hle.h"
 #include "ipc.h"
 
-// The call named here fails with EIO, after letting `after` of them through
+// The call named here fails with broken_errno, after letting `after` of them through
 static const char *broken = "";
+static int broken_errno = EIO;
 static int after;
 static bool fails(const char *call) {
     if (strcmp(broken, call) || after-- > 0) return false;
-    errno = EIO;
+    errno = broken_errno;
     return true;
 }
 static ssize_t t_pread(int fd, void *b, size_t n, off_t off) {
     if (!strcmp(broken, "cut")) return broken = "pread", pread(fd, b, n / 3, off);  // (what came before the bad sector)
     return fails("pread") ? -1 : pread(fd, b, n, off);
+}
+static ssize_t t_pwrite(int fd, const void *b, size_t n, off_t off) {
+    return fails("pwrite") ? -1 : pwrite(fd, b, n, off);
+}
+static int t_open(const char *p, int flags, ...) {
+    mode_t m = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        m = va_arg(ap, mode_t);
+        va_end(ap);
+    }
+    if (fails("open")) return -1;
+    return (flags & O_CREAT) ? open(p, flags, m) : open(p, flags);
 }
 static int t_fsync(int fd) { return fails("fsync") ? -1 : fsync(fd); }
 static int t_close(int fd) { int r = close(fd); return fails("close") ? -1 : r; }
@@ -50,6 +65,8 @@ static int t_thread(pthread_t *t, const pthread_attr_t *a, void *(*f)(void *), v
     return EAGAIN;  // no flusher: Flush is done by the caller
 }
 #define pread t_pread
+#define pwrite t_pwrite
+#define open t_open
 #define fsync t_fsync
 #define close(fd) t_close(fd)
 #define fstat(fd, s) t_fstat(fd, s)
@@ -63,6 +80,8 @@ static int t_thread(pthread_t *t, const pthread_attr_t *a, void *(*f)(void *), v
 #undef RT_ON_RESET
 #define RT_ON_RESET(fn) __attribute__((unused)) static void fn(void)
 #include "services/fs.c"
+#undef open
+#undef pwrite
 #undef close
 #undef stat
 #undef unlink
@@ -89,12 +108,23 @@ void guest_os_write_begin(uint64_t a, uint64_t n) { (void)a, (void)n; }
 void guest_os_write_end(void) {}
 uint64_t plat_now_ns(void) { return 0; }
 void plat_sleep_until_ns(uint64_t t) { (void)t; }
-static int notices, reboot;
+static int notices, reboot, full_notices, failing_notices, not_written;
 void save_unreadable_notice(void) {  // (at the third, the disk comes back, or the player leaves for the title)
     if (++notices != 3) return;
     if (reboot) g_rt_unwind = 1;
     else broken = "";
 }
+void save_disk_full_notice(void) {
+    if (++full_notices != 3) return;
+    if (reboot) g_rt_unwind = 1;
+    else broken = "";
+}
+void save_disk_failing_notice(void) {
+    if (++failing_notices != 3) return;
+    if (reboot) g_rt_unwind = 1;
+    else broken = "";
+}
+void save_not_written_notice(void) { not_written++; }
 bool fs_slot_readable(unsigned slot);
 bool bench_drops_save(void) { return false; }
 void ach_autosave_note_write(void) {}
@@ -127,9 +157,10 @@ static bool said(const char *what) {  // a new line of the log with these words 
 }
 // One request to a service with this call broken; its result
 static uint32_t ask(Service *s, uint32_t cmd, const char *path, const char *call, int let) {
+    notices = full_notices = failing_notices = not_written = 0;
     IpcReq req = {.cmd = cmd, .data = in, .nx = path != NULL, .na = 0, .nb = !path};
     if (path) req.x[0] = (IpcBuf){(uint64_t)(uintptr_t)path, 64};
-    else buf.addr = (uint64_t)(uintptr_t)data, req.b[0] = buf;
+    else buf.addr = (uint64_t)(uintptr_t)data, req.b[0] = buf, req.a[0] = buf, req.na = 1;
     said("");  // (what came before is not this request's)
     memset(&resp, 0, sizeof resp);
     broken = call, after = let;
@@ -151,13 +182,25 @@ int main(int argc, char **argv) {
     HostFs root = {0};
     snprintf(root.root, sizeof root.root, "%s", argv[1]);
     Service *fs = service_new("IFileSystem", filesystem, &root), *f;
-    char at[1200];
+    char parent[1200], elsewhere_dir[1200], at[1200], fullp[1200], fullleftp[1200], wp[1200];
+    snprintf(parent, sizeof parent, "%s", argv[1]);
+    char *slash = strrchr(parent, '/');
+    if (slash) *slash = 0;
+    snprintf(elsewhere_dir, sizeof elsewhere_dir, "%s/elsewhere", parent);
+    (mkdir)(elsewhere_dir, 0755);
+    HostFs elsewhere_root = {0};
+    snprintf(elsewhere_root.root, sizeof elsewhere_root.root, "%s", elsewhere_dir);
+    Service *elsewhere = service_new("IFileSystem", filesystem, &elsewhere_root);
     snprintf(at, sizeof at, "%s/game_data.sav", argv[1]);
+    snprintf(fullp, sizeof fullp, "%s/full", argv[1]);
+    snprintf(fullleftp, sizeof fullleftp, "%s/full_left", argv[1]);
+    snprintf(wp, sizeof wp, "%s/full_write.sav", argv[1]);
     const uint32_t bad = MAKE_RESULT(2, 4000);
     int64_t size = 2000;
 
-    memcpy(in + 8, &size, 8);  // created half: an error, and nothing left behind
-    CHECK("create", ask(fs, 0, "/game_data.sav", "ftruncate", 0) == bad && said("resize") && access(at, F_OK));
+    memcpy(in + 8, &size, 8);  // its resize waits for the disk to come back
+    CHECK("create", !ask(fs, 0, "/game_data.sav", "ftruncate", 0) && said("resize") && !access(at, F_OK) &&
+                    failing_notices == 3 && full_notices == 0);
     unlink(at);
     CHECK("create close", !ask(fs, 0, "/game_data.sav", "close", 0) && said("close") && !access(at, F_OK));
     f = open_file(fs, "/game_data.sav", 3);
@@ -167,7 +210,7 @@ int main(int argc, char **argv) {
     CHECK("read cut", !ask(f, 0, NULL, "cut", 0) && *(int64_t *)resp.data == 2000 && notices == 3 && said("read"));
     notices = 0, reboot = 1;
     CHECK("read left", !ask(f, 0, NULL, "pread", 0) && *(int64_t *)resp.data == 0 && notices == 3);
-    notices = g_rt_unwind = 0;
+    notices = g_rt_unwind = reboot = 0;
     CHECK("read whole", !ask(f, 0, NULL, "", 0) && *(int64_t *)resp.data == 2000 && !said("read"));
     want(2000, 10);
     CHECK("read at the end", !ask(f, 0, NULL, "", 0) && *(int64_t *)resp.data == 0 && !said("read"));
@@ -182,9 +225,66 @@ int main(int argc, char **argv) {
     CHECK("close", !ask(f, 99, NULL, "close", 0) && said("close"));
     CHECK("type", ask(fs, 7, "/game_data.sav", "stat", 0) == FS_PATH_NOT_FOUND && said("look for"));
     CHECK("type of none", ask(fs, 7, "/none", "", 0) == FS_PATH_NOT_FOUND && !said("look for"));
-    CHECK("mkdir", ask(fs, 2, "/d", "mkdir", 0) == bad && said("create folder"));
+    CHECK("mkdir", !ask(fs, 2, "/d", "mkdir", 0) && said("create folder") &&
+                   failing_notices == 3 && full_notices == 0);
+    assert(!ask(fs, 0, "/d/x", "", 0) && !ask(fs, 0, "/d/y", "", 0));
+    CHECK("delete folder", !ask(fs, 4, "/d", "unlink", 0) && said("delete folder") &&
+                           failing_notices == 3 && full_notices == 0);
     assert(!ask(fs, 2, "/d", "", 0) && !ask(fs, 0, "/d/x", "", 0) && !ask(fs, 0, "/d/y", "", 0));
-    CHECK("delete folder", ask(fs, 4, "/d", "unlink", 0) == bad && said("delete folder"));
+    broken_errno = ENOSPC;
+    CHECK("full waits", !ask(fs, 2, "/full", "mkdir", 0) && full_notices == 3 && failing_notices == 0 &&
+                        !access(fullp, F_OK));
+    broken_errno = EIO;
+    assert(!ask(fs, 0, "/full_write.sav", "", 0));
+    Service *fw = open_file(fs, "/full_write.sav", 3);
+    for (int i = 0; i < 512; i++) data[i] = (uint8_t)(i ^ 0x5a);
+    want(0, 512);
+    broken_errno = ENOSPC;
+    uint32_t wr = ask(fw, 1, NULL, "pwrite", 0);
+    uint8_t got[512];
+    int rfd = open(wp, O_RDONLY);
+    bool same = rfd >= 0 && read(rfd, got, sizeof got) == (ssize_t)sizeof got && !memcmp(got, data, sizeof got);
+    if (rfd >= 0) close(rfd);
+    CHECK("full write waits", !wr && full_notices == 3 && failing_notices == 0 && same);
+    broken_errno = EIO;
+    assert(!ask(fw, 99, NULL, "", 0));
+    broken_errno = ENOSPC;
+    CHECK("full elsewhere", ask(elsewhere, 2, "/x", "mkdir", 0) == bad && full_notices == 0 &&
+                            failing_notices == 0 && !said("the save waits"));
+    reboot = 1;
+    CHECK("full left", ask(fs, 2, "/full_left", "mkdir", 0) == FS_TARGET_LOCKED && full_notices == 3 &&
+                       failing_notices == 0 && not_written == 0 && access(fullleftp, F_OK) &&
+                       !said("another program"));
+    reboot = g_rt_unwind = 0;
+    broken_errno = EIO;
+    assert(!ask(fs, 0, "/failing_open.sav", "", 0));
+    uint32_t mode = 3;
+    memcpy(in, &mode, 4);
+    CHECK("failing open", !ask(fs, 8, "/failing_open.sav", "open", 0) && resp.nobjects == 1 &&
+                          failing_notices == 3 && full_notices == 0 && said("open to write"));
+    mode = 1;
+    memcpy(in, &mode, 4);
+    broken_errno = EACCES;
+    CHECK("denied read", ask(fs, 8, "/denied.sav", "open", 0) == bad && notices == 0 && full_notices == 0 &&
+                         failing_notices == 0 && not_written == 0);
+    CHECK("denied elsewhere", ask(elsewhere, 0, "/denied", "open", 0) == bad && notices == 0 &&
+                              full_notices == 0 && failing_notices == 0 && not_written == 0);
+    broken_errno = EACCES;
+    CHECK("denied", ask(fs, 2, "/denied_dir", "mkdir", 0) == FS_TARGET_LOCKED && not_written == 1 &&
+                    full_notices == 0 && failing_notices == 0 && !said("the save waits"));
+    broken_errno = EIO;
+    assert(!ask(fs, 0, "/denied_delete.sav", "", 0));
+    broken_errno = EACCES;
+    CHECK("denied delete", ask(fs, 1, "/denied_delete.sav", "unlink", 0) == FS_TARGET_LOCKED &&
+                           not_written == 1 && full_notices == 0 && failing_notices == 0 &&
+                           !said("the save waits"));
+    mode = 3;
+    memcpy(in, &mode, 4);
+    broken_errno = EROFS;
+    CHECK("denied open", ask(fs, 8, "/denied_open.sav", "open", 0) == FS_TARGET_LOCKED &&
+                         not_written == 1 && notices == 0 && full_notices == 0 && failing_notices == 0 &&
+                         !said("the save waits"));
+    broken_errno = EIO;
     CHECK("empty folder", !ask(fs, 13, "/d", "unlink", 0) && said("empty folder"));
     CHECK("empty no folder", !ask(fs, 13, "/none", "", 0) && !said("empty folder"));
     CHECK("gone meanwhile", !ask(fs, 2, "/g", "", 0) && !ask(fs, 0, "/g/x", "", 0) && !ask(fs, 4, "/g", "gone", 0));
@@ -194,6 +294,20 @@ int main(int argc, char **argv) {
     CHECK("slot unreadable", !fs_slot_readable(0));
     broken = "";
     CHECK("empty folder good", !ask(fs, 13, "/d", "", 0) && !ask(fs, 3, "/d", "", 0));
+    char save0[1200];
+    snprintf(save0, sizeof save0, "%s/save_0", argv[1]);
+    assert(!chmod(save0, 0555));
+    notices = full_notices = failing_notices = not_written = 0;
+    said("");
+    bool refused = fs_save_refused();
+    assert(!chmod(save0, 0755));
+    CHECK("save refused", refused && not_written == 1 && notices == 0 && full_notices == 0 &&
+                          failing_notices == 0 && said("save_0 can't be written to: not saved"));
+    notices = full_notices = failing_notices = not_written = 0;
+    said("");
+    bool allowed = fs_save_refused();
+    CHECK("save allowed", !allowed && not_written == 0 && notices == 0 && full_notices == 0 &&
+                          failing_notices == 0 && !said("not saved"));
     return bad_checks ? 1 : 0;
 }
 '''

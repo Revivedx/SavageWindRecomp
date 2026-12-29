@@ -308,6 +308,15 @@ extern "C" void rt_native_history_bad_checkpoint(void) {
 extern "C" void save_unreadable_notice(void) {
     menu_notice(tr("This checkpoint could not be read."), 10000);
 }
+extern "C" void save_disk_full_notice(void) {
+    menu_notice(tr("The disk is full. Free some space to finish saving."), 1500);
+}
+extern "C" void save_disk_failing_notice(void) {
+    menu_notice(tr("The disk is failing. The save will finish if it recovers."), 1500);
+}
+extern "C" void save_not_written_notice(void) {
+    menu_notice(tr("Not saved: the save folder can't be written to."), 10000);
+}
 
 extern "C" bool boot_splash_active(void);
 #ifndef SW_METAL

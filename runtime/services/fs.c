@@ -3152,6 +3152,20 @@ static uint32_t errno_result(void) {
     return MAKE_RESULT(2, 4000);
 }
 
+static bool is_save_path(const char *p) {
+    size_t n = g_save_dir ? strlen(g_save_dir) : 0;
+    return n && !strncmp(p, g_save_dir, n) && (p[n] == '/' || p[n] == '\\' || !p[n]);
+}
+
+extern void save_disk_full_notice(void);  // (ui/menu.mm)
+extern void save_disk_failing_notice(void);  // (ui/menu.mm)
+extern void save_not_written_notice(void);  // (ui/menu.mm)
+
+#ifdef __linux__
+static bool disk_full(int e) { return e == ENOSPC || e == EDQUOT; }
+static bool not_allowed(int e) { return e == EACCES || e == EPERM || e == EROFS; }
+#endif
+
 // A save operation that failed: whether to try again (it waited). On Windows another program can hold a save file for a
 // moment (OneDrive's sync of a Desktop folder, an antivirus scan, a backup): opening, writing or renaming it then fails
 // with EACCES. The game takes any error there as fatal: an SDK assertion in SaveMgrThread, "svcBreak(reason=0)" while
@@ -3169,11 +3183,61 @@ static bool fs_retry(int *tries, const char *op, const char *path) {
         return true;
     }
 #endif
+#ifdef __linux__
+    // A full or failing disk closed the game in the middle of a save; the saving thread waits here instead, with a notice
+    // each second, until the disk takes the write or the game is left.
+    if (strcmp(op, "read") && strcmp(op, "open") && strcmp(op, "size of") && !not_allowed(e) &&
+        is_save_path(path) && !g_rt_unwind) {
+        if (!*tries) LOG("[fs] %s %s: %s; the save waits\n", op, path, strerror(e));
+        if (*tries % 20 == 0) {
+            if (disk_full(e)) save_disk_full_notice();
+            else save_disk_failing_notice();
+        }
+        (*tries)++;
+        plat_sleep_until_ns(plat_now_ns() + 50000000ull);
+        errno = e;
+        return true;
+    }
+    *tries = 0;
+#endif
     LOG("[fs] %s %s failed: %s%s\n", op, path, strerror(e),
         *tries ? " (still held by another program: OneDrive, an antivirus or a backup tool can lock the save folder)" : "");
     errno = e;
     return false;
 }
+
+// The result of a write that failed. On Linux the game closes on an error of 3000 or more and plays on, without that
+// save, on a lower one, so a save path gets FS_TARGET_LOCKED instead of 4000, and a notice when writing is not allowed.
+static uint32_t write_result(const char *path) {
+#ifdef __linux__
+    int e = errno;
+#endif
+    uint32_t r = errno_result();
+#ifdef __linux__
+    if (is_save_path(path) && r == MAKE_RESULT(2, 4000)) {
+        if (not_allowed(e)) save_not_written_notice();
+        return FS_TARGET_LOCKED;
+    }
+#else
+    (void)path;
+#endif
+    return r;
+}
+
+#ifdef __linux__
+// Whether the save folder refuses writes: a read-only folder or file system, or one owned by another user. The player asks
+// to save, and is told on screen when the folder can't be written to, because the game would say it saved all the same.
+bool fs_save_refused(void) {
+    char p[1200];
+    struct stat sb;
+    snprintf(p, sizeof p, "%s/save_0", g_save_dir);
+    if (stat(p, &sb) || !S_ISDIR(sb.st_mode)) snprintf(p, sizeof p, "%s", g_save_dir);
+    if (!access(p, W_OK | X_OK) || !not_allowed(errno)) return false;
+    LOG("[fs] %s can't be written to: not saved\n", p);
+    save_not_written_notice();
+    return true;
+}
+#endif
 
 // A write to a save file, all of it. A disk that fills up takes the part that fits and returns its size, no error: the
 // rest is asked for again, so the error comes and the game doesn't take a cut save for a good one.
@@ -3246,11 +3310,6 @@ static bool flush_later(const char *path) {
     if (queued) pthread_cond_signal(&flush_cv);
     pthread_mutex_unlock(&flush_lock);
     return queued;
-}
-
-static bool is_save_path(const char *p) {
-    size_t n = g_save_dir ? strlen(g_save_dir) : 0;
-    return n && !strncmp(p, g_save_dir, n) && (p[n] == '/' || p[n] == '\\' || !p[n]);
 }
 
 // The playthrough itself, not what goes with it. Any error reading a file closes the game: right for this one, which taken
@@ -3344,7 +3403,7 @@ static void file_op(Service *s, IpcReq *req, IpcResp *resp) {
         IpcBuf *a = in_buf(req, 0);
         if (strstr(f->path, "savedata"))
             LOG("[save] write %s off %lld size %lld <- guest %llx\n", f->path, (long long)off, (long long)size, (unsigned long long)a->addr);
-        if (!write_whole(f->fd, (const char *)(uintptr_t)a->addr, size, off, f->path)) resp->result = errno_result();
+        if (!write_whole(f->fd, (const char *)(uintptr_t)a->addr, size, off, f->path)) resp->result = write_result(f->path);
         else if (is_save_path(f->path)) ach_autosave_note_write();  // (#1275)
         f->written = true;
         free(f->patched);  // (the game saved: its own data from now on)
@@ -3360,7 +3419,7 @@ static void file_op(Service *s, IpcReq *req, IpcResp *resp) {
         if (f->fd < 0 || (is_save_path(f->path) && bench_drops_save())) break;
         int tries = 0, r;
         while ((r = ftruncate(f->fd, IN(int64_t, 0))) && fs_retry(&tries, "resize", f->path)) {}
-        if (r) resp->result = errno_result();
+        if (r) resp->result = write_result(f->path);
         f->written = true;
         break;
     }
@@ -3498,10 +3557,10 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
     case 0: {  // CreateFile(option, size)
         int fd;
         while ((fd = open(p, O_CREAT | O_EXCL | O_RDWR, 0644)) < 0 && fs_retry(&tries, "create", p)) {}
-        if (fd < 0) { resp->result = errno_result(); break; }
+        if (fd < 0) { resp->result = write_result(p); break; }
         while ((r = ftruncate(fd, IN(int64_t, 8))) && fs_retry(&tries, "resize", p)) {}
         if (r) {  // not left there half made: made again, it would be one that exists already
-            resp->result = errno_result();
+            resp->result = write_result(p);
             close(fd);
             unlink(p);
         } else if (close(fd)) {
@@ -3511,24 +3570,24 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 1:
         while ((r = unlink(p)) && fs_retry(&tries, "delete", p)) {}
-        if (r) resp->result = errno_result();
+        if (r) resp->result = write_result(p);
         break;
     case 2:
         while ((r = mkdir(p, 0755)) && fs_retry(&tries, "create folder", p)) {}
-        if (r) resp->result = errno_result();
+        if (r) resp->result = write_result(p);
         break;
     case 3:
         while ((r = rmdir(p)) && fs_retry(&tries, "delete folder", p)) {}
-        if (r) resp->result = errno_result();
+        if (r) resp->result = write_result(p);
         break;
     case 4:
         while ((r = rm_rf(p, false)) && fs_retry(&tries, "delete folder", p)) {}
-        if (r) resp->result = errno_result();
+        if (r) resp->result = write_result(p);
         break;
     case 5: case 6:
         host_path(fs, in_path(req, 1), p2, sizeof p2);
         while ((r = rename(p, p2)) && fs_retry(&tries, "rename", p)) {}
-        if (r) resp->result = errno_result();
+        if (r) resp->result = write_result(p);
         else if (strlen(p2) >= 13 && !strcmp(p2 + strlen(p2) - 13, "game_data.sav")) ach_set_active(p2);  // (saved via a temp file)
         if (!r) {
             save_written(p2);
@@ -3553,8 +3612,9 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
     case 8: {  // OpenFile(mode)
         uint32_t mode = IN(uint32_t, 0);
         int fd;
-        while ((fd = open(p, (mode & 2) ? O_RDWR : O_RDONLY)) < 0 && fs_retry(&tries, "open", p)) {}
-        if (fd < 0) { resp->result = errno_result(); break; }
+        while ((fd = open(p, (mode & 2) ? O_RDWR : O_RDONLY)) < 0 &&
+               fs_retry(&tries, (mode & 2) ? "open to write" : "open", p)) {}
+        if (fd < 0) { resp->result = (mode & 2) ? write_result(p) : errno_result(); break; }
         HostFile *f = calloc(1, sizeof *f);
         f->fd = fd;
         strlcpy(f->path, p, sizeof f->path);

@@ -43,6 +43,7 @@ extern void rt_native_history_draw(Cpu *, const uint64_t[4], const ScLoadEntry *
 extern void rt_native_history_bad_checkpoint(void);
 extern void save_unreadable_notice(void);
 extern bool fs_slot_readable(unsigned slot);
+extern bool fs_save_refused(void);
 
 static bool native_history_enabled(void) {
     return g_settings.native_save_history && g_site.native_history_button &&
@@ -271,6 +272,10 @@ bool rt_native_history_accept(Cpu *cpu) {
     static const uint32_t cancel[0x48 / 4] = {[0x44 / 4] = CANCEL_BUTTON};
     if (cpu->x[1] && g_site.native_history_mode && native_history_load_mode() && LD32(cpu->x[1] + 0x44) == START_BUTTON &&
         row_unreadable(cpu)) cpu->x[1] = (uint64_t)(uintptr_t)cancel;
+#ifdef __linux__
+    if (cpu->x[1] && g_site.native_history_mode && !native_history_load_mode() && LD32(cpu->x[1] + 0x44) == START_BUTTON &&
+        fs_save_refused()) cpu->x[1] = (uint64_t)(uintptr_t)cancel;
+#endif
     if (!view.active || view.screen != cpu->x[0] || !cpu->x[1] || !native_history_load_mode()) return true;
     unsigned button = LD32(cpu->x[1] + 0x44);
     if (button == CANCEL_BUTTON) view.pinned = false;
