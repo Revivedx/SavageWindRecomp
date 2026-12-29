@@ -3028,6 +3028,7 @@ static float collect_ground_light(const CollectGround &g, float x, float z, floa
         }
     const CollectMapView &v = g.view;
     float s = fminf(g.w / 1280.f, g.h / 720.f), lx = x * v.scale[0] * v.zoom + v.translate[0];
+    if (v.mirror) lx = -lx;
     float ly = -z * v.scale[1] * v.zoom + v.translate[1], r = rad * v.scale[0] * v.zoom * s;
     float cx = g.w * .5f + lx * s, cy = g.h * .5f - ly * s;
     int x0 = (int)fmaxf(floorf(cx - r), floorf(g.w * .5f - v.half[0] * s)), x1 = (int)fminf(ceilf(cx + r), ceilf(g.w * .5f + v.half[0] * s));
@@ -3306,7 +3307,10 @@ static void collect_map_draw(ImGuiIO &io) {
         if (k_now[i] < 0) k_now[i] = g_collect_alpha < 1 ? k_to[i] : 0;
         k_now[i] += fminf(fmaxf(k_to[i] - k_now[i], -dt / .25f), dt / .25f);
     }
-    auto screen = [&](float x, float z) { return ImVec2(cx + (x * k0 + v.translate[0]) * s, cy - (-z * k1 + v.translate[1]) * s); };
+    auto screen = [&](float x, float z) {
+        float lx = x * k0 + v.translate[0];
+        return ImVec2(cx + (v.mirror ? -lx : lx) * s, cy - (-z * k1 + v.translate[1]) * s);
+    };
     ImVec2 lo(cx - v.half[0] * s, cy - v.half[1] * s), hi(cx + v.half[0] * s, cy + v.half[1] * s);
     dl->PushClipRect(lo, hi, true);
     float r = COLLECT_R * k0 * s, near = COLLECT_R * COLLECT_R;
@@ -3397,9 +3401,11 @@ static void pins_map(ImDrawList *dl, ImGuiIO &io, const CollectMapView &v) {
     if (!atlas) collect_prompt(dl, v, cx, cy, s, u, tr(under >= 0 ? "Remove beacon" : "Beacon"), BIND_UP, "\xee\x81\xa0", right);  // (U+E060: D-pad Up)
     dl->PushClipRect(ImVec2(cx - v.half[0] * s, cy - v.half[1] * s), ImVec2(cx + v.half[0] * s, cy + v.half[1] * s), true);
     const MapPin *p;
-    for (int i = 0, n = map_pins(&p); i < n; i++)
-        pin_draw(dl, ImVec2(cx + (p[i].x * k0 + v.translate[0]) * s, cy - (-p[i].z * k1 + v.translate[1]) * s), (i == under ? 13 : 10) * u,
+    for (int i = 0, n = map_pins(&p); i < n; i++) {
+        float lx = p[i].x * k0 + v.translate[0];
+        pin_draw(dl, ImVec2(cx + (v.mirror ? -lx : lx) * s, cy - (-p[i].z * k1 + v.translate[1]) * s), (i == under ? 13 : 10) * u,
                  k_pin_colour[p[i].colour]);
+    }
     dl->PopClipRect();
 }
 

@@ -64,8 +64,8 @@ bool collectibles_nearest_shrine(const float from[3], float to[3]);
 // prompt on the map's prompt bar (left, bottom, right, top; bar[2] < bar[0]: none shown), its label and button
 // right-aligned in it, and bar_text its label (UTF-8). False: this option and More light beacons are off, the
 // full map isn't up, a panel covers it or it is in Hero's Path mode (game 1.9.0 only). stamps: the choice of a stamp is
-// up over it.
-typedef struct { float translate[2], zoom, scale[2], half[2], cursor[2], bar[4]; char bar_text[96]; bool stamps; } CollectMapView;
+// up over it. mirror: Gameplay > Mirrored world flips the map horizontally about the screen's middle.
+typedef struct { float translate[2], zoom, scale[2], half[2], cursor[2], bar[4]; char bar_text[96]; bool stamps, mirror; } CollectMapView;
 bool collectibles_map_view(CollectMapView *v);
 
 // The ground under the hints (runtime/collectibles_map.c): a small copy of the game image (without the overlay), which

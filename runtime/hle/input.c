@@ -1799,6 +1799,8 @@ static void fill_state(Cpu *c) {
          framepace_map_ui() || map_keys || ui_layout_mirror_rotate()))  // (in play, on the map and turning Link in the
                                                                        //  inventory: those are flipped)
         lx = -lx, rx = -rx;
+    else if (g_settings.mirrored_world && talk && !framepace_quick_ui())
+        rx = -rx;  // (a dialog box is over the mirrored world: the camera still turns with it)
     control_input_apply(&b, &lx, &ly, &rx, &ry);
     // (after the control endpoint's buttons and sticks: a scripted press latches as a player's does)
     b = toggle_sprint(b, lx, ly, in_play);

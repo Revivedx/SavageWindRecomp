@@ -241,7 +241,7 @@ static bool ui_mirror_group(uint64_t parent, uint64_t pane) {
     const char *name = (const char *)(uintptr_t)(pane + 0xb8);
     if (layout_scope & (HUD_MAP | HUD_MINIMAP)) {
         if (ui_mirror_north(name) || ui_pane_is(name, "N_IconPlayer_00")) return false;
-        if (!memcmp(name, "N_", 2)) return true;
+        if (!memcmp(name, "N_", 2) || ui_pane_is(name, "Pa_MapIconBtn_00")) return true;
         if (ui_pane_is(name, "Pa_Cursor_00") || ui_pane_is(name, "Pa_CursorDLC_00") || ui_pane_is(name, "Pa_PlayerNavi_00") ||
             ui_pane_is(name, "Pa_MapIconPlayer_00")) return false;
     }

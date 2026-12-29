@@ -175,6 +175,7 @@ bool collectibles_map_view(CollectMapView *v) {
     if (!isfinite(v->cursor[0]) || !isfinite(v->cursor[1])) v->cursor[0] = v->cursor[1] = 1e9f;  // (no region there)
     if (!prompt_bar(v->bar, v->bar_text, sizeof v->bar_text)) v->bar[0] = 1, v->bar[2] = 0, v->bar_text[0] = 0;
     v->stamps = g_settings.map_atlas && stamps_up(screen);
+    v->mirror = rt_mirror();
     return true;
 }
 
