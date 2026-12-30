@@ -50,7 +50,9 @@ static int t_open(const char *p, int flags, ...) {
     if (fails("open")) return -1;
     return (flags & O_CREAT) ? open(p, flags, m) : open(p, flags);
 }
-static int t_fsync(int fd) { return fails("fsync") ? -1 : fsync(fd); }
+static int host_work, core_held;  // (core_held: a flush or an exchange with the game's core not given up)
+static int t_fsync(int fd) { return core_held += !host_work, fails("fsync") ? -1 : fsync(fd); }
+static int t_rename(const char *p, const char *q) { return core_held += !host_work, fails("rename") ? -1 : rename(p, q); }
 static int t_close(int fd) { int r = close(fd); return fails("close") ? -1 : r; }
 static int t_fstat(int fd, struct stat *s) { return fails("fstat") ? -1 : fstat(fd, s); }
 static int t_stat(const char *p, struct stat *s) { return fails("stat") ? -1 : stat(p, s); }
@@ -68,6 +70,7 @@ static int t_thread(pthread_t *t, const pthread_attr_t *a, void *(*f)(void *), v
 #define pwrite t_pwrite
 #define open t_open
 #define fsync t_fsync
+#define rename t_rename
 #define close(fd) t_close(fd)
 #define fstat(fd, s) t_fstat(fd, s)
 #define stat(p, s) t_stat(p, s)
@@ -101,8 +104,8 @@ const char *sp_session_save_dir(void) { return g_save_dir; }
 ScCode sc_history_capture(const char *d, ScReport *r) { (void)d, (void)r; return SC_OK; }
 void sc_report_free(ScReport *r) { (void)r; }
 void kernel_watch_write(const char *what, uint64_t a, uint64_t n) { (void)what, (void)a, (void)n; }
-void kernel_host_work_begin(void) {}
-void kernel_host_work_end(void) {}
+void kernel_host_work_begin(void) { host_work++; }
+void kernel_host_work_end(void) { host_work--; }
 void kernel_save_thread(void) {}
 void guest_os_write_begin(uint64_t a, uint64_t n) { (void)a, (void)n; }
 void guest_os_write_end(void) {}
@@ -176,6 +179,25 @@ static Service *open_file(Service *fs, const char *path, uint32_t mode) {
 }
 static void want(int64_t off, int64_t size) { memcpy(in + 8, &off, 8), memcpy(in + 16, &size, 8); }
 
+// A save of 3000 'a' that the game opens to write 3000 'b' over it
+static char over[1200], aside[1210];
+static Service *open_over(Service *fs) {
+    int fd = (open)(over, O_CREAT | O_TRUNC | O_WRONLY, 0640);
+    memset(data, 'a', 3000);
+    assert(fd >= 0 && (pwrite)(fd, data, 3000, 0) == 3000 && !(close)(fd));
+    return open_file(fs, "/over.sav", 3);
+}
+static bool holds(char c) {
+    uint8_t got[3001];
+    int fd = (open)(over, O_RDONLY);
+    ssize_t n = (pread)(fd, got, sizeof got, 0);
+    (close)(fd);
+    if (n != 3000) return false;
+    while (n && got[n - 1] == c) n--;
+    return !n;
+}
+static bool alone(void) { return access(aside, F_OK) != 0; }
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     g_save_dir = argv[1];
@@ -241,13 +263,13 @@ int main(int argc, char **argv) {
     want(0, 512);
     broken_errno = ENOSPC;
     uint32_t wr = ask(fw, 1, NULL, "pwrite", 0);
+    int waited = full_notices, failing = failing_notices;
+    assert(!ask(fw, 99, NULL, "", 0));  // (it takes its place when closed)
     uint8_t got[512];
     int rfd = open(wp, O_RDONLY);
     bool same = rfd >= 0 && read(rfd, got, sizeof got) == (ssize_t)sizeof got && !memcmp(got, data, sizeof got);
     if (rfd >= 0) close(rfd);
-    CHECK("full write waits", !wr && full_notices == 3 && failing_notices == 0 && same);
-    broken_errno = EIO;
-    assert(!ask(fw, 99, NULL, "", 0));
+    CHECK("full write waits", !wr && waited == 3 && failing == 0 && same);
     broken_errno = ENOSPC;
     CHECK("full elsewhere", ask(elsewhere, 2, "/x", "mkdir", 0) == bad && full_notices == 0 &&
                             failing_notices == 0 && !said("the save waits"));
@@ -308,6 +330,80 @@ int main(int argc, char **argv) {
     bool allowed = fs_save_refused();
     CHECK("save allowed", !allowed && not_written == 0 && notices == 0 && full_notices == 0 &&
                           failing_notices == 0 && !said("not saved"));
+    // A save written over an older one
+    snprintf(over, sizeof over, "%s/over.sav", argv[1]);
+    snprintf(aside, sizeof aside, "%s.new", over);
+    broken_errno = EIO, reboot = g_rt_unwind = 0;
+    f = open_over(fs);
+    core_held = 0;
+    memset(in, 0, 8);  // (to size 0)
+    CHECK("over: resize keeps the old", !ask(f, 3, NULL, "", 0) && holds('a'));
+    memset(data, 'b', 3000), want(0, 3000);
+    CHECK("over: write keeps the old", !ask(f, 1, NULL, "", 0) && holds('a'));
+    CHECK("over: read sees the new", (memset(data, 0, 3000), !ask(f, 0, NULL, "", 0)) && data[0] == 'b' && data[2999] == 'b');
+    CHECK("over: closed is the new", !ask(f, 99, NULL, "", 0) && holds('b') && alone());
+    CHECK("over: the core is given up", !core_held && !host_work);
+    struct stat ms;
+    (stat)(over, &ms);
+    CHECK("over: same mode", (ms.st_mode & 0777) == 0640);
+    // in pieces, the disk full at the second
+    f = open_over(fs);
+    memset(in, 0, 8), ask(f, 3, NULL, "", 0);
+    memset(data, 'b', 3000), want(0, 1000);
+    CHECK("over pieces: first", !ask(f, 1, NULL, "", 0));
+    want(1000, 2000);
+    broken_errno = ENOSPC;
+    CHECK("over pieces: full waits", !ask(f, 1, NULL, "pwrite", 0) && full_notices == 3 && holds('a'));
+    CHECK("over pieces: whole", !ask(f, 99, NULL, "", 0) && holds('b') && alone());
+    // left for the title while it waits
+    f = open_over(fs);
+    memset(in, 0, 8), ask(f, 3, NULL, "", 0);
+    memset(data, 'b', 3000), want(0, 1000);
+    ask(f, 1, NULL, "", 0);
+    want(1000, 2000);
+    reboot = 1;
+    CHECK("over left: refused", ask(f, 1, NULL, "pwrite", 0) != 0);
+    reboot = g_rt_unwind = 0;
+    CHECK("over left: the old stays", !ask(f, 99, NULL, "", 0) && holds('a') && alone());
+    f = open_over(fs);
+    memset(in, 0, 8), ask(f, 3, NULL, "", 0);
+    memset(data, 'b', 3000), want(0, 3000);
+    ask(f, 1, NULL, "", 0);
+    broken_errno = EIO;
+    CHECK("over flush fails: the old stays, said", !ask(f, 99, NULL, "fsync", 0) && holds('a') && alone() && not_written == 1);
+    f = open_over(fs);
+    memset(data, 'b', 3000), want(0, 3000);
+    ask(f, 1, NULL, "", 0);
+    broken_errno = ENOSPC, core_held = 0;
+    CHECK("over replace: full waits", !ask(f, 99, NULL, "rename", 0) && full_notices == 3 && holds('b') && alone() && !core_held);
+    // no resize
+    f = open_over(fs);
+    memset(data, 'b', 3000), want(0, 3000);
+    CHECK("over no resize", !ask(f, 1, NULL, "", 0) && holds('a') && !ask(f, 99, NULL, "", 0) && holds('b') && alone());
+    // a part: in place
+    f = open_over(fs);
+    memset(data, 'b', 3000), want(0, 10);
+    CHECK("over part", !ask(f, 1, NULL, "", 0) && alone() && !ask(f, 99, NULL, "", 0) && !holds('a') && !holds('b'));
+    // a longer <path>.new, left by a game that died
+    f = open_over(fs);
+    int left = (open)(aside, O_CREAT | O_WRONLY, 0600);
+    assert(left >= 0 && (pwrite)(left, "z", 1, 5000) == 1 && !(close)(left));
+    memset(data, 'b', 3000), want(0, 3000);
+    ask(f, 1, NULL, "", 0);
+    CHECK("over leftover", !ask(f, 99, NULL, "", 0) && holds('b') && alone());
+    // left while <path>.new can't be made
+    f = open_over(fs);
+    memset(in, 0, 8);
+    broken_errno = ENOSPC, reboot = 1;
+    CHECK("over no .new, left: refused", ask(f, 3, NULL, "open", 0) != 0);
+    reboot = g_rt_unwind = 0;
+    CHECK("over no .new, left: the old stays", !ask(f, 99, NULL, "", 0) && holds('a') && alone());
+    // an error that won't pass: said, not waited for
+    f = open_over(fs);
+    memset(in, 0, 8);
+    broken_errno = EBUSY;
+    CHECK("over other error: said", ask(f, 3, NULL, "open", 0) != 0 && not_written == 1 && !said("the save waits"));
+    CHECK("over other error: the old stays", !ask(f, 99, NULL, "", 0) && holds('a') && alone());
     return bad_checks ? 1 : 0;
 }
 '''

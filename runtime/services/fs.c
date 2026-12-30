@@ -3115,7 +3115,7 @@ void fs_manual_history_start(bool have_save_lock) {
     atomic_store(&g_save_history_dirty, false);
     if (g_save_history_session) capture_manual_saves();
 }
-typedef struct { int fd; char path[1100]; uint8_t *patched; uint64_t patched_size; bool written, save_written, album_written; } HostFile;  // (written: since its last Flush)
+typedef struct { int fd; char path[1100]; uint8_t *patched; uint64_t patched_size; bool written, save_written, album_written, aside, cut; } HostFile;  // (written: since its last Flush; aside, cut: save_aside)
 
 // The game wrote a file of a save (game_data.sav, or caption.sav next to it: Master Mode's mark): the achievements
 // read the save now, as played - before the game may load it back (after Ganon's end it does at once)
@@ -3164,6 +3164,7 @@ extern void save_not_written_notice(void);  // (ui/menu.mm)
 #ifdef __linux__
 static bool disk_full(int e) { return e == ENOSPC || e == EDQUOT; }
 static bool not_allowed(int e) { return e == EACCES || e == EPERM || e == EROFS; }
+static bool may_recover(int e) { return disk_full(e) || e == EIO; }
 #endif
 
 // A save operation that failed: whether to try again (it waited). On Windows another program can hold a save file for a
@@ -3186,7 +3187,7 @@ static bool fs_retry(int *tries, const char *op, const char *path) {
 #ifdef __linux__
     // A full or failing disk closed the game in the middle of a save; the saving thread waits here instead, with a notice
     // each second, until the disk takes the write or the game is left.
-    if (strcmp(op, "read") && strcmp(op, "open") && strcmp(op, "size of") && !not_allowed(e) &&
+    if (strcmp(op, "read") && strcmp(op, "open") && strcmp(op, "size of") && may_recover(e) &&
         is_save_path(path) && !g_rt_unwind) {
         if (!*tries) LOG("[fs] %s %s: %s; the save waits\n", op, path, strerror(e));
         if (*tries % 20 == 0) {
@@ -3215,7 +3216,7 @@ static uint32_t write_result(const char *path) {
     uint32_t r = errno_result();
 #ifdef __linux__
     if (is_save_path(path) && r == MAKE_RESULT(2, 4000)) {
-        if (not_allowed(e)) save_not_written_notice();
+        if (!may_recover(e)) save_not_written_notice();
         return FS_TARGET_LOCKED;
     }
 #else
@@ -3335,11 +3336,55 @@ bool fs_slot_readable(unsigned slot) {
     return !n;
 }
 
+#ifdef __linux__
+// A .sav the game writes whole goes to <path>.new, which takes its place once closed (save_replace): the older save
+// stays until then, whatever stops the new one. 0 for what is written in place: a part of a file, a link, or a folder
+// that takes no new file. -1 with errno when <path>.new can't be made: nothing is written.
+static int save_aside(HostFile *f, int64_t size) {
+    size_t n = strlen(f->path);
+    struct stat sb;
+    if (f->aside) return 1;
+    if (!is_save_path(f->path) || n < 4 || strcmp(f->path + n - 4, ".sav") || lstat(f->path, &sb) ||
+        !S_ISREG(sb.st_mode) || (size && size < sb.st_size)) return 0;
+    char p[1110];
+    snprintf(p, sizeof p, "%s.new", f->path);
+    int fd, tries = 0;
+    while ((fd = open(p, O_CREAT | O_TRUNC | O_RDWR, sb.st_mode & 0777)) < 0 && fs_retry(&tries, "create", p)) {}
+    if (fd < 0) return not_allowed(errno) ? 0 : -1;
+    fchmod(fd, sb.st_mode & 07777);  // (whatever the umask)
+    close(f->fd);
+    f->fd = fd;
+    return f->aside = true;
+}
+
+// The new save, closed: on the disk, then in the older one's place. Flushed here, not later (flush_later): a power cut
+// after the exchange would leave neither. A flush that failed isn't tried again: the kernel drops what it couldn't write.
+static bool save_replace(HostFile *f) {
+    char p[1110];
+    snprintf(p, sizeof p, "%s.new", f->path);
+    int tries = 0, r = -1;
+    if (!f->cut && (r = fsync(f->fd))) LOG("[fs] flush %s failed: %s\n", p, strerror(errno));
+    while (!r && (r = rename(p, f->path)) && fs_retry(&tries, "replace", f->path)) r = 0;
+    if (!r) return true;
+    if (!f->cut) save_not_written_notice();
+    unlink(p);
+    LOG("[fs] save: %s stays as it was\n", f->path);
+    return false;
+}
+#endif
+
 // The game closed the file's session: its host descriptor (a Windows handle each) and the copy of the save go.
 static void file_close(Service *s) {
     HostFile *f = s->state;
     if (!f) return;
     s->state = NULL;
+#ifdef __linux__
+    if (f->aside) {
+        kernel_host_work_begin();  // (a flush, and maybe a wait: the game's other threads of the core go on)
+        if (!save_replace(f)) f->save_written = false;
+        kernel_host_work_end();
+    }
+#endif
     if (f->fd >= 0 && close(f->fd)) LOG("[fs] close %s failed: %s\n", f->path, strerror(errno));
     if (f->save_written) save_written(f->path);
     if (f->album_written) {
@@ -3403,7 +3448,13 @@ static void file_op(Service *s, IpcReq *req, IpcResp *resp) {
         IpcBuf *a = in_buf(req, 0);
         if (strstr(f->path, "savedata"))
             LOG("[save] write %s off %lld size %lld <- guest %llx\n", f->path, (long long)off, (long long)size, (unsigned long long)a->addr);
-        if (!write_whole(f->fd, (const char *)(uintptr_t)a->addr, size, off, f->path)) resp->result = write_result(f->path);
+#ifdef __linux__
+        if (!off && size && save_aside(f, size) < 0) {
+            resp->result = write_result(f->path);
+            break;
+        }
+#endif
+        if (!write_whole(f->fd, (const char *)(uintptr_t)a->addr, size, off, f->path)) resp->result = write_result(f->path), f->cut = true;
         else if (is_save_path(f->path)) ach_autosave_note_write();  // (#1275)
         f->written = true;
         free(f->patched);  // (the game saved: its own data from now on)
@@ -3411,15 +3462,25 @@ static void file_op(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     case 2:  // Flush
+        if (f->aside) break;  // (when it's closed: save_replace)
         if (f->fd >= 0 && f->written && !(is_save_path(f->path) && bench_drops_save()) && !flush_later(f->path) && fsync(f->fd))
             LOG("[fs] flush %s failed: %s\n", f->path, strerror(errno));  // (only said, as the flusher does)
         f->written = false;
         break;
     case 3: {
         if (f->fd < 0 || (is_save_path(f->path) && bench_drops_save())) break;
+#ifdef __linux__
+        if (!IN(int64_t, 0)) {
+            if (save_aside(f, 0) < 0) {
+                resp->result = write_result(f->path);
+                break;
+            }
+            f->cut = false;
+        }
+#endif
         int tries = 0, r;
         while ((r = ftruncate(f->fd, IN(int64_t, 0))) && fs_retry(&tries, "resize", f->path)) {}
-        if (r) resp->result = write_result(f->path);
+        if (r) resp->result = write_result(f->path), f->cut = true;
         f->written = true;
         break;
     }
