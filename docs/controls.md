@@ -9,6 +9,12 @@ Controller buttons, sticks and motion only control the game while its window has
 inputs; returning reads the controller's current state. Controls > Allow Controller in background changes this so the
 controller keeps working when you switch away; keyboard and mouse still need the window's focus.
 
+Controls > Pause when the controller disconnects (off by default) opens the game's pause menu when the controller you are
+playing with goes away: an empty battery, a pulled cable, or out of range. In a cutscene or a talk it waits for the end,
+and play goes on if a controller has connected again by then. The system has to notice that the controller is gone: a
+wireless USB receiver that stays connected as a controller after the controller has turned off can't be told from one
+lying still.
+
 Controls > Input source chooses which devices control the game. Automatic (the default) takes them all. Keyboard/Mouse
 ignores controllers: buttons, sticks, motion sensors and rumble. Controller ignores the keyboard and the mouse, and the
 pointer can leave the window. Controller and mouse ignores only the keyboard; it is what "Disable keyboard in play" did in

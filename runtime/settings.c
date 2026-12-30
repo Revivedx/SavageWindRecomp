@@ -49,6 +49,7 @@ Settings g_settings = {
     .freecam_sticks = true,
     .guide_menu_button = true,
     .controller_unfocused = false,
+    .pause_on_pad_loss = false,
     .input_source = INPUT_SOURCE_AUTO,
     .stamina_drain = 100,
     .game_speed = 100,
@@ -639,6 +640,7 @@ void settings_load(void) {
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
         else if (!strcmp(key, "freecam_sticks")) g_settings.freecam_sticks = atoi(val) != 0;
         else if (!strcmp(key, "guide_menu_button")) g_settings.guide_menu_button = atoi(val) != 0;
+        else if (!strcmp(key, "pause_on_pad_loss")) g_settings.pause_on_pad_loss = atoi(val) != 0;
         else if (!strcmp(key, "controller_unfocused")) g_settings.controller_unfocused = atoi(val) != 0;
         else if (!strcmp(key, "disable_keyboard")) {  // (until 0.7.3; no file with it has input_source)
             if (atoi(val)) g_settings.input_source = INPUT_SOURCE_PAD_MOUSE;
@@ -1361,6 +1363,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);
     fprintf(f, "guide_menu_button = %d\n", g_settings.guide_menu_button);
     fprintf(f, "controller_unfocused = %d\n", g_settings.controller_unfocused);
+    fprintf(f, "pause_on_pad_loss = %d\n", g_settings.pause_on_pad_loss ? 1 : 0);
     fprintf(f, "input_source = %s\n", g_input_source_keys[g_settings.input_source]);
     fprintf(f, "quick_replace_chests = %d\n", g_settings.quick_replace_chests);
     fprintf(f, "quick_replace_ground = %d\n", g_settings.quick_replace_ground);

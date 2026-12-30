@@ -1821,6 +1821,11 @@ void build_items(void) {
                        "Allow Controller use when the game is in the background",
                        [](const Item &) { return (int)g_settings.controller_unfocused; },
                        [](const Item &, int x) { g_settings.controller_unfocused = x; }, 0));
+    v.push_back(toggle(P_CONTROLS, "Pause when the controller disconnects",
+                       "Open the game's pause menu when the controller you are playing with disconnects, as with an empty "
+                       "battery. During a cutscene or a talk it opens afterwards.",
+                       [](const Item &) { return (int)g_settings.pause_on_pad_loss; },
+                       [](const Item &, int x) { g_settings.pause_on_pad_loss = x != 0; }, 0));
     v.push_back(toggle(P_CONTROLS, "D-pad as left stick", "The d-pad also moves like the left stick.",
                        [](const Item &) { return (int)g_settings.dpad_move; },
                        [](const Item &, int x) { g_settings.dpad_move = x; }, 0));

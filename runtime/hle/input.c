@@ -1023,6 +1023,9 @@ bool input_pad_id_sensor_only(SDL_JoystickID id) {
         if (SDL_GetGamepadID(pads[i]) == id) return input_pad_sensor_only(pads[i]);
     return false;
 }
+static _Atomic bool pad_lost;  // the controller in use is gone: pad_lost_buttons opens the pause menu
+static uint64_t pad_opened_ns;  // when the last controller for playing connected
+#define PAD_MOVED_NS 5000000000ull  // one gone this soon after that: the same one, now on its cable
 static void pad_use(SDL_Gamepad *p) {
     if (p == pad || input_pad_sensor_only(p)) return;
     if (pad) vibration_update(pad, false, 0);
@@ -1054,6 +1057,7 @@ static void pad_open(SDL_JoystickID id) {
         vibration_update(pad, false, 0);
         pad = NULL;
     }
+    if (!sensors_only) pad_lost = false, pad_opened_ns = plat_now_ns();  // (back before the pause menu opened: play goes on)
     if (!pad && !sensors_only) pad_use(p);
     else motion_pads(pad, pads, npads);
 }
@@ -1268,9 +1272,11 @@ void input_handle_event(const SDL_Event *e) {
             pads[i] = pads[--npads];
             motion_pad_removed(gone);
             if (gone == pad) {  // (the one in use: another connected one, if any)
+                const bool playing = input_last_device() == DEVICE_PAD;
                 SDL_Gamepad *next = NULL;
                 for (int k = 0; k < npads && !next; k++)
                     if (!input_pad_sensor_only(pads[k])) next = pads[k];
+                pad_lost = g_settings.pause_on_pad_loss && playing && !(next && plat_now_ns() - pad_opened_ns < PAD_MOVED_NS);
                 pad_use(next);
             }
             motion_pads(pad, pads, npads);
@@ -1538,6 +1544,32 @@ static uint64_t game_over_buttons(uint64_t player) {
     if (on && game_over.up && !was)
         LOG("[input] Game Over: %s\n", game_over.leave ? "the menu stays (again within a minute, or a button)" : "taking Continue");
     return press ? 1ull << BTN_A : 0;
+}
+// Controls > Pause when the controller disconnects: Plus is pressed for the player, once a second until the pause menu
+// is up, in case the game doesn't take the first one. Not in a cutscene, a talk or a movie, where Plus could skip
+// something and nothing happens to Link: it waits for play to come back. A controller that connects
+// meanwhile, or a button on another device, calls it off.
+static uint64_t pad_lost_ns;  // the first press; 0: not in play since the controller went
+RT_ON_RESET(pad_lost_reset) { pad_lost = false; pad_lost_ns = 0; }
+static uint64_t pad_lost_buttons(uint64_t player) {
+    extern volatile int g_movie_playing;  // runtime/hle/movie.c
+    if (!pad_lost) {
+        pad_lost_ns = 0;
+        return 0;
+    }
+    if (player || framepace_menu_ui() || framepace_title_ui() || bench_active()) {
+        LOG("[input] controller disconnected: %s\n", framepace_menu_ui() ? "the game is paused" : "not paused");
+        pad_lost_reset();
+        return 0;
+    }
+    if (framepace_quick_ui() || framepace_in_event() || framepace_dialogue_ui() || framepace_loading_ui() ||
+        framepace_game_over_ui() || freecam_active() || g_movie_playing > 0) {
+        pad_lost_ns = 0;
+        return 0;
+    }
+    const uint64_t now = plat_now_ns();
+    if (!pad_lost_ns) pad_lost_ns = now;
+    return (now - pad_lost_ns) % 1000000000ull < 125000000ull ? 1ull << BTN_PLUS : 0;
 }
 void input_frame(uint64_t frame) {
     extern uint64_t renderer_present_count(void);
@@ -1842,6 +1874,7 @@ static void fill_state(Cpu *c) {
     // (asked in play too, as the talk Interact is about to start: a press from before the window is told from one in it)
     raw = window_confirm(raw, window, any_live && act_window_confirm(window != WINDOW_ITEM, game_key, (pad_menu || menu_ab_waiting) ? 0 : host_buttons));
     uint64_t b = raw | (menu ? 0 : escape_buttons | quick_click_buttons()) | script_buttons;
+    const uint64_t lost = pad_lost_buttons(b);  // (with the window in the background too)
     if (!menu) b |= auto_continue_buttons(b), b |= game_over_buttons(b);  // (not while the overlay has the controls)
     b=pc_cursor_buttons(b);
     // (Accessibility toggles: a menu, a cutscene or a talk lets go, so the shield or the bow isn't still up after it)
@@ -1856,6 +1889,7 @@ static void fill_state(Cpu *c) {
         if (g_inject_plus > 0) { until = renderer_present_count() + 10; g_inject_plus = 0; }
         if (renderer_present_count() < until) b |= 1ull << BTN_PLUS;
     }
+    b |= lost;
     // (the sticks of a controller without a gyroscope turning a shrine apparatus move neither Link nor the camera
     // meanwhile; with one, the game keeps them as on the console)
     bool sticks = !pad_menu && !(dualstick_on() && !motion_has_sensors());

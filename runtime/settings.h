@@ -187,6 +187,7 @@ typedef struct {
     bool dualsense_lightbar; // colour a DualSense / DualShock 4 lightbar by Link's health (hle/vibration.c)
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
     bool guide_menu_button; // controller's Guide / Home button opens the Savage Wind menu (ui/menu.mm)
+    bool pause_on_pad_loss;    // Controls: the pause menu opens when the controller in use disconnects (hle/input.c)
     bool controller_unfocused; // Controls: the controller keeps working with the window in the background (hle/input.c)
     int input_source;          // INPUT_SOURCE_*: which input devices reach the game (hle/input.c)
     int gpu;             // Vulkan adapter index from the startup log; -1: automatic (restart required)

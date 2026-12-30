@@ -911,6 +911,8 @@ T("100% is the game's own.", "100% คือค่าเดิมของเก
 T("Free camera with both sticks", "กล้องอิสระด้วยสติกทั้งสอง")
 T("Allow Controller in background", "ยอมให้ใช้คอนโทรลเลอร์เบื้องหลัง")
 T("Allow Controller use when the game is in the background", "ยอมให้ใช้คอนโทรลเลอร์เมื่อเกมอยู่เบื้องหลัง")
+T("Pause when the controller disconnects", "หยุดเกมเมื่อคอนโทรลเลอร์หลุดการเชื่อมต่อ")
+T("Open the game's pause menu when the controller you are playing with disconnects, as with an empty battery. During a cutscene or a talk it opens afterwards.", "เปิดเมนูหยุดเกมเมื่อคอนโทรลเลอร์ที่ใช้เล่นอยู่หลุดการเชื่อมต่อ เช่น แบตเตอรี่หมด ระหว่างคัตซีนหรือบทสนทนา เมนูจะเปิดหลังจากจบ")
 T("Input source", "แหล่งรับข้อมูลอินพุต")
 T("Controller and mouse", "คอนโทรลเลอร์และเมาส์")
 T("Which devices control the game. Keyboard/Mouse ignores controllers. Controller ignores the keyboard and the mouse and frees the pointer. Controller and mouse ignores only the keyboard. The Savage Wind menu and the shortcuts for fullscreen and screenshots work with every choice.", "เลือกอุปกรณ์ที่ใช้ควบคุมเกม คีย์บอร์ด/เมาส์จะไม่รับคอนโทรลเลอร์ คอนโทรลเลอร์จะไม่รับคีย์บอร์ดและเมาส์และปล่อยเคอร์เซอร์ให้เป็นอิสระ คอนโทรลเลอร์และเมาส์จะไม่รับเฉพาะคีย์บอร์ด เมนู Savage Wind และปุ่มลัดเต็มหน้าจอกับภาพหน้าจอใช้ได้กับทุกตัวเลือก")

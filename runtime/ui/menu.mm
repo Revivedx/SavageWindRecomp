@@ -2901,6 +2901,9 @@ static void tab_about(void) {
                "d-pad down saves a picture in the screenshots folder.");
     opt_toggle("Allow Controller in background", &g_settings.controller_unfocused, false,
                "Allow Controller use when the game is in the background");
+    opt_toggle("Pause when the controller disconnects", &g_settings.pause_on_pad_loss, false,
+               "Open the game's pause menu when the controller you are playing with disconnects, as with an empty "
+               "battery. During a cutscene or a talk it opens afterwards.");
     opt_toggle("Controller camera speed", &g_settings.stick_cam_on, false,
                "The right stick turns the camera faster than the game allows, at the two speeds below.");
     if (g_settings.stick_cam_on) {
