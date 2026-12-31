@@ -9,6 +9,16 @@
 #define HLE_FUNC(sym, fn) static void fn(Cpu *c)
 #undef RT_ON_RESET
 #define RT_ON_RESET(fn) static void fn(void)
+// (virtual controllers have no serial number)
+#include <SDL3/SDL.h>
+static SDL_JoystickID serial_id[2];
+static const char *serial_text[2];
+static const char *test_serial(SDL_Gamepad *p) {
+    for (int i = 0; i < 2; i++)
+        if (serial_id[i] && SDL_GetGamepadID(p) == serial_id[i]) return serial_text[i];
+    return NULL;
+}
+#define SDL_GetGamepadSerial test_serial
 #include "../runtime/hle/input.c"
 uint64_t quick_drop_action_filter_buttons(uint64_t b) { return b; }
 #include "test_pointer_disabled.h"
@@ -257,10 +267,11 @@ static void window_confirm_answers_once(void) {
 }
 
 // Controls > Pause when the controller disconnects: a controller connects, a button is pressed on it, and it goes away
-static SDL_JoystickID connect_pad(void) {
+static SDL_JoystickID connect_pad(uint16_t vendor) {
     SDL_VirtualJoystickDesc desc;
     SDL_INIT_INTERFACE(&desc);
     desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.vendor_id = vendor;
     desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
     desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
     SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
@@ -268,16 +279,20 @@ static SDL_JoystickID connect_pad(void) {
     pump();
     return id;
 }
-static void lose_pad(int device) {
-    SDL_JoystickID id = connect_pad();
+static void disconnect_pad(SDL_JoystickID id) {
+    assert(SDL_DetachVirtualJoystick(id));
+    pump();
+}
+static SDL_JoystickID play_pad(int device) {
+    SDL_JoystickID id = connect_pad(1);
     test_now_ns += 10000000000ull;  // (in use for a while)
     for (int i = 0; i < npads; i++)  // (a real one may be connected too)
         if (SDL_GetGamepadID(pads[i]) == id) pad_use(pads[i]);
     assert(pad && SDL_GetGamepadID(pad) == id);
     last_device = device;
-    assert(SDL_DetachVirtualJoystick(id));
-    pump();
+    return id;
 }
+static void lose_pad(int device) { disconnect_pad(play_pad(device)); }
 static bool plus(uint64_t ms) {  // (Plus is held at the next poll, this much later)
     uint64_t state[5] = {0};
     uint32_t id = 0;
@@ -287,81 +302,92 @@ static bool plus(uint64_t ms) {  // (Plus is held at the next poll, this much la
     fill_state(&c);
     return state[1] >> BTN_PLUS & 1;
 }
-static void pad_loss(void) {
-    focus(true);
-    lose_pad(DEVICE_PAD);
-    assert(!plus(0) && !plus(1000));  // (off)
-
-    g_settings.pause_on_pad_loss = true;
-    lose_pad(DEVICE_KEYBOARD);
-    assert(!plus(0) && !plus(1000));  // (the player was on the keyboard)
-
-    lose_pad(DEVICE_PAD);
-    assert(plus(0) && !plus(200) && plus(800));  // the game didn't take the first press: once more
+static bool pauses(void) {  // (a second in play, then Plus; the game's menu opens and is closed again)
+    if (plus(0) || plus(900)) return false;
+    const bool on = plus(150);
     game_menu = true;
     assert(!plus(10));
     game_menu = false;
-    assert(!plus(0) && !plus(1000));  // closed by the player: it stays closed
-
-    focus(false);  // (Allow Controller in background)
+    assert(!plus(0) && !plus(1050));  // closed by the player: it stays closed
+    return on;
+}
+static void pad_loss(void) {
+    focus(true);
     lose_pad(DEVICE_PAD);
-    assert(plus(0));
-    game_menu = true, plus(0), game_menu = false;
+    assert(!pauses());  // (off)
+    g_settings.pause_on_pad_loss = true;
+    lose_pad(DEVICE_KEYBOARD);
+    assert(!pauses());  // (the player was on the keyboard)
+    lose_pad(DEVICE_PAD);
+    assert(pauses());
+    focus(false);  // (in the background too)
+    lose_pad(DEVICE_PAD);
+    assert(pauses());
     focus(true);
 
-    bool *const wait[] = {&game_event, &quick_menu};  // a cutscene or a talk, the quick menus: afterwards
-    for (int i = 0; i < 2; i++) {
+    lose_pad(DEVICE_PAD);  // the game doesn't take it: once a second, up to 10 s
+    int presses = 0;
+    plus(0);
+    for (int i = 0; i < 300; i++) {
+        const bool on = plus(50);
+        assert(!on || (i + 1) % 20 < 3);
+        if (on && (i + 1) % 20 == 0) presses++;
+    }
+    assert(presses == 9 && !pad_lost);
+
+    // gone first, then back at once on the cable: play goes on, and the next loss counts from its own start
+    lose_pad(DEVICE_PAD);
+    assert(!plus(0) && !plus(700));
+    SDL_JoystickID id = connect_pad(1);
+    assert(!plus(0) && !plus(400) && !plus(1000));
+    last_device = DEVICE_KEYBOARD;
+    disconnect_pad(id);
+    lose_pad(DEVICE_PAD);
+    assert(pauses());
+
+    // on the cable first, then the wireless one goes: the same maker, and the serial numbers don't say otherwise
+    static const struct { uint16_t vendor; const char *wireless, *cable; uint64_t ms; bool pause; } move[] = {
+        {1, NULL, NULL, 2000, false}, {1, "a", "a", 2000, false}, {1, "a", NULL, 2000, false},
+        {1, "a", "b", 2000, true}, {2, NULL, NULL, 2000, true}, {1, "a", "a", 6000, true}};
+    for (int i = 0; i < (int)(sizeof move / sizeof *move); i++) {
+        SDL_JoystickID idle = connect_pad(1), wireless = play_pad(DEVICE_PAD), cable = connect_pad(move[i].vendor);
+        serial_id[0] = wireless, serial_id[1] = cable;
+        serial_text[0] = move[i].wireless, serial_text[1] = move[i].cable;
+        test_now_ns += move[i].ms * 1000000;
+        disconnect_pad(wireless);
+        if (!move[i].pause) assert(pad && SDL_GetGamepadID(pad) == cable);
+        assert(pauses() == move[i].pause);
+        last_device = DEVICE_KEYBOARD;
+        disconnect_pad(cable);
+        disconnect_pad(idle);
+    }
+
+    bool *const wait[] = {&game_event, &quick_menu, &captured};  // a cutscene or a talk, the quick menus, the F1 menu
+    for (int i = 0; i < 3; i++) {
         *wait[i] = true;
         lose_pad(DEVICE_PAD);
-        assert(!plus(0) && !plus(5000));
+        assert(!plus(0) && !plus(5000) && !plus(20000));
         *wait[i] = false;
-        assert(plus(300));
-        game_menu = true, plus(0), game_menu = false;
+        assert(pauses());
+        *wait[i] = true;  // back before it ends
+        lose_pad(DEVICE_PAD);
+        id = connect_pad(1);
+        *wait[i] = false;
+        assert(!pauses());
+        last_device = DEVICE_KEYBOARD;
+        disconnect_pad(id);
     }
-    game_event = true;  // back before the cutscene ends: no pause
-    lose_pad(DEVICE_PAD);
-    SDL_JoystickID back = connect_pad();
-    game_event = false;
-    assert(!plus(0) && !plus(1000));
-    lose_pad(DEVICE_PAD);  // the one in use goes, another has been lying there for long
-    assert(plus(0));
-    game_menu = true, plus(0), game_menu = false;
-    assert(SDL_DetachVirtualJoystick(back));
-    pump();
-    pad_lost_reset();
-    lose_pad(DEVICE_PAD);  // back before the menu opened, and gone again: pressed at once, not with the old count
-    assert(plus(0) && !plus(200));
-    back = connect_pad();
-    assert(!plus(0));
-    last_device = DEVICE_KEYBOARD;
-    assert(SDL_DetachVirtualJoystick(back));
-    pump();
-    lose_pad(DEVICE_PAD);
-    assert(plus(500));
-    game_menu = true, plus(0), game_menu = false;
     game_menu = true;  // asleep in the pause menu: nothing, then or once it closes
     lose_pad(DEVICE_PAD);
     assert(!plus(0));
     game_menu = false;
-    assert(!plus(0) && !plus(1000));
-    SDL_JoystickID wireless = connect_pad();  // the cable plugged in: a second one, then the wireless one goes
-    for (int i = 0; i < npads; i++)
-        if (SDL_GetGamepadID(pads[i]) == wireless) pad_use(pads[i]);
-    test_now_ns += 60000000000ull;
-    SDL_JoystickID cable = connect_pad();
-    last_device = DEVICE_PAD;
-    test_now_ns += 2000000000ull;
-    assert(SDL_GetGamepadID(pad) == wireless && SDL_DetachVirtualJoystick(wireless));
-    pump();
-    assert(pad && !plus(0) && !plus(1000));
-    assert(SDL_DetachVirtualJoystick(cable));
-    pump();
-    pad_lost_reset();
+    assert(!pauses());
+
     g_movie_playing = 1;
     lose_pad(DEVICE_PAD);
-    assert(!plus(0));
+    assert(!plus(0) && !plus(5000));
     g_movie_playing = 0;
-    assert(plus(300));
+    assert(!plus(0) && plus(1050));
     key_buttons = 1ull << BTN_B;  // the player goes on with the keyboard
     assert(!plus(10));
     key_buttons = 0;
@@ -369,7 +395,7 @@ static void pad_loss(void) {
 
     lose_pad(DEVICE_PAD);
     pad_lost_reset();  // the game restarts in place
-    assert(!plus(0));
+    assert(!pauses());
     g_settings.pause_on_pad_loss = false;
 }
 

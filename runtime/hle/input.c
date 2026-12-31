@@ -1024,8 +1024,16 @@ bool input_pad_id_sensor_only(SDL_JoystickID id) {
     return false;
 }
 static _Atomic bool pad_lost;  // the controller in use is gone: pad_lost_buttons opens the pause menu
-static uint64_t pad_opened_ns;  // when the last controller for playing connected
-#define PAD_MOVED_NS 5000000000ull  // one gone this soon after that: the same one, now on its cable
+static SDL_JoystickID pad_opened;  // the last controller for playing that connected
+static uint64_t pad_opened_ns;     // ... and when
+#define PAD_MOVED_NS 5000000000ull
+// Whether the controller that is going is the one that connected last, now on its cable: the same maker, and the same
+// serial number where both have one. (Not the product number: an Xbox controller's is another one over the cable.)
+static bool pad_moved(SDL_Gamepad *gone, SDL_Gamepad *to) {
+    if (SDL_GetGamepadID(to) != pad_opened || plat_now_ns() - pad_opened_ns >= PAD_MOVED_NS) return false;
+    const char *a = SDL_GetGamepadSerial(gone), *b = SDL_GetGamepadSerial(to);
+    return SDL_GetGamepadVendor(gone) == SDL_GetGamepadVendor(to) && (!a || !*a || !b || !*b || !strcmp(a, b));
+}
 static void pad_use(SDL_Gamepad *p) {
     if (p == pad || input_pad_sensor_only(p)) return;
     if (pad) vibration_update(pad, false, 0);
@@ -1057,7 +1065,10 @@ static void pad_open(SDL_JoystickID id) {
         vibration_update(pad, false, 0);
         pad = NULL;
     }
-    if (!sensors_only) pad_lost = false, pad_opened_ns = plat_now_ns();  // (back before the pause menu opened: play goes on)
+    if (!sensors_only) {  // (back before the pause menu opened: play goes on)
+        pad_lost = false;
+        pad_opened = id, pad_opened_ns = plat_now_ns();
+    }
     if (!pad && !sensors_only) pad_use(p);
     else motion_pads(pad, pads, npads);
 }
@@ -1272,11 +1283,13 @@ void input_handle_event(const SDL_Event *e) {
             pads[i] = pads[--npads];
             motion_pad_removed(gone);
             if (gone == pad) {  // (the one in use: another connected one, if any)
-                const bool playing = input_last_device() == DEVICE_PAD;
+                const bool pause = g_settings.pause_on_pad_loss && input_last_device() == DEVICE_PAD;
                 SDL_Gamepad *next = NULL;
-                for (int k = 0; k < npads && !next; k++)
-                    if (!input_pad_sensor_only(pads[k])) next = pads[k];
-                pad_lost = g_settings.pause_on_pad_loss && playing && !(next && plat_now_ns() - pad_opened_ns < PAD_MOVED_NS);
+                bool moved = false;
+                for (int k = 0; k < npads && !moved; k++)
+                    if (!input_pad_sensor_only(pads[k]) && ((moved = pause && pad_moved(gone, pads[k])) || !next))
+                        next = pads[k];
+                pad_lost = pause && !moved;
                 pad_use(next);
             }
             motion_pads(pad, pads, npads);
@@ -1546,10 +1559,13 @@ static uint64_t game_over_buttons(uint64_t player) {
     return press ? 1ull << BTN_A : 0;
 }
 // Controls > Pause when the controller disconnects: Plus is pressed for the player, once a second until the pause menu
-// is up, in case the game doesn't take the first one. Not in a cutscene, a talk or a movie, where Plus could skip
-// something and nothing happens to Link: it waits for play to come back. A controller that connects
-// meanwhile, or a button on another device, calls it off.
-static uint64_t pad_lost_ns;  // the first press; 0: not in play since the controller went
+// is up, in case the game doesn't take the first one, and not for ever. The first press waits a second too: going from
+// wireless to its cable, a PlayStation or Switch Pro controller is gone first and back right after. Not in a cutscene, a
+// talk or a movie, where Plus could skip something and nothing happens to Link, nor behind the F1 menu: it waits for play
+// to come back. A controller that connects meanwhile, or a button on another device, calls it off.
+#define PAD_LOST_PRESS_NS 1000000000ull
+#define PAD_LOST_STOP_NS 10000000000ull
+static uint64_t pad_lost_ns;  // since when it has been in play without the controller; 0: it isn't
 RT_ON_RESET(pad_lost_reset) { pad_lost = false; pad_lost_ns = 0; }
 static uint64_t pad_lost_buttons(uint64_t player) {
     extern volatile int g_movie_playing;  // runtime/hle/movie.c
@@ -1557,19 +1573,19 @@ static uint64_t pad_lost_buttons(uint64_t player) {
         pad_lost_ns = 0;
         return 0;
     }
-    if (player || framepace_menu_ui() || framepace_title_ui() || bench_active()) {
+    const uint64_t now = plat_now_ns(), t = pad_lost_ns ? now - pad_lost_ns : 0;
+    if (player || framepace_menu_ui() || framepace_title_ui() || bench_active() || t >= PAD_LOST_STOP_NS) {
         LOG("[input] controller disconnected: %s\n", framepace_menu_ui() ? "the game is paused" : "not paused");
         pad_lost_reset();
         return 0;
     }
     if (framepace_quick_ui() || framepace_in_event() || framepace_dialogue_ui() || framepace_loading_ui() ||
-        framepace_game_over_ui() || freecam_active() || g_movie_playing > 0) {
+        framepace_game_over_ui() || freecam_active() || menu_input_captured() || g_movie_playing > 0) {
         pad_lost_ns = 0;
         return 0;
     }
-    const uint64_t now = plat_now_ns();
     if (!pad_lost_ns) pad_lost_ns = now;
-    return (now - pad_lost_ns) % 1000000000ull < 125000000ull ? 1ull << BTN_PLUS : 0;
+    return t >= PAD_LOST_PRESS_NS && t % PAD_LOST_PRESS_NS < 125000000ull ? 1ull << BTN_PLUS : 0;
 }
 void input_frame(uint64_t frame) {
     extern uint64_t renderer_present_count(void);
