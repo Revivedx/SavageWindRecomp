@@ -2045,7 +2045,14 @@ static void refl_body(VkCommandBuffer cb, Job *j, bool fill) {
         vkUpdateDescriptorSets(g_vk.dev, 11, rw, 0, NULL);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rplayout, 0, 1, &rs, 0, NULL);
         vkCmdPushConstants(cb, rplayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 160, j->rpc);
-        if (fill) {  // (the colour cache first: what is on screen this frame, for the rays that leave it)
+        static int fill_every = -1;
+        static uint64_t fill_n;
+        if (fill_every < 0) {
+            const char *e = getenv("SAVAGEWIND_RT_FILL_EVERY");
+            fill_every = e ? atoi(e) : 1;
+        }
+        bool do_fill = fill && fill_every > 0 && (fill_n++ % (uint64_t)fill_every) == 0;
+        if (do_fill) {  // (the colour cache first: what is on screen this frame, for the rays that leave it)
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fill_pipe);
             vkCmdDispatch(cb, ((j->w + 1) / 2 + 7) / 8, ((j->h + 1) / 2 + 7) / 8, 1);
             barrier(cb);
