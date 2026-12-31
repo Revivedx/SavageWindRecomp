@@ -18,6 +18,11 @@ RomfsImage *romfs_image_open(const char *dir, char *why, size_t why_size);
 uint64_t romfs_image_size(const RomfsImage *img);
 // n bytes of the image at off, past its end zeros; any thread. n, or -1 when a file couldn't be read (logged).
 ssize_t romfs_image_pread(RomfsImage *img, void *dst, uint64_t n, uint64_t off);
+// f is told of each of those reads from here on, on its thread (the ns it took, its bytes); NULL: no more. start_watch.c
+void romfs_image_time(void (*f)(uint64_t ns, uint64_t bytes));
+// Another number once the file at off has been written again, told without reading it: its date, or the .nup's own hash.
+// 0: not known.
+uint64_t romfs_image_stamp(const RomfsImage *img, uint64_t off);
 void romfs_image_close(RomfsImage *img);
 
 #ifdef __cplusplus

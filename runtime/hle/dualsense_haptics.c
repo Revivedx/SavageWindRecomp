@@ -10,6 +10,7 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#include "../dualsense_device.h"
 #include "../dualsense_speaker.h"
 #include "../rt.h"
 #include "../settings.h"
@@ -69,20 +70,6 @@ static void SDLCALL feed(void *user, SDL_AudioStream *s, int need, int total) {
     }
 }
 
-static SDL_AudioDeviceID find(void) {
-    int n = 0;
-    SDL_AudioDeviceID *ids = SDL_GetAudioPlaybackDevices(&n), found = 0;
-    for (int i = 0; ids && i < n && !found; i++) {
-        const char *name = SDL_GetAudioDeviceName(ids[i]);
-        SDL_AudioSpec spec;
-        if (name && (strstr(name, "DualSense") || strstr(name, "Wireless Controller")) &&
-            SDL_GetAudioDeviceFormat(ids[i], &spec, NULL) && spec.channels >= 4)
-            found = ids[i];
-    }
-    SDL_free(ids);
-    return found;
-}
-
 static void stop(void) {
     atomic_store_explicit(&hd_active, false, memory_order_relaxed);
     atomic_store_explicit(&spk_active, false, memory_order_relaxed);
@@ -109,17 +96,19 @@ bool dualsense_haptics(SDL_Gamepad *pad) {
         return false;
     }
     uint64_t now = SDL_GetTicks();
-    if (now < next_try) {
+    static SDL_Gamepad *last_pad;  // (another controller: its own sound card at once)
+    if (now < next_try && pad == last_pad) {
         bool open = stream != NULL;
         atomic_store_explicit(&hd_active, want_hd && open, memory_order_relaxed);
         atomic_store_explicit(&spk_active, want_spk && open, memory_order_relaxed);
         dualsense_speaker_set_stream_ready(want_spk && open);
         return want_hd && open;
     }
+    last_pad = pad;
     next_try = now + 2000;  // (looked at again now and then: its sound card comes and goes with the cable)
     static bool audio;
     if (!audio) audio = SDL_InitSubSystem(SDL_INIT_AUDIO);
-    SDL_AudioDeviceID id = audio ? find() : 0;
+    SDL_AudioDeviceID id = audio ? dualsense_device_find(pad) : 0;
     if (stream && id == device) {
         atomic_store_explicit(&hd_active, want_hd, memory_order_relaxed);
         atomic_store_explicit(&spk_active, want_spk, memory_order_relaxed);

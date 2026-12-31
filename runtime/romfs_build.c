@@ -27,7 +27,7 @@
 typedef struct Dir Dir;
 typedef struct {
     char *name, *path;
-    uint64_t size, data_off;
+    uint64_t size, data_off, date;
     uint32_t off;  // entry offset in the file table
     Dir *parent;
 } File;
@@ -47,7 +47,7 @@ static int by_name_file(const void *a, const void *b) { return strcmp((*(File *c
 static Dir *scan(const char *path, const char *name, Dir *parent, int depth);
 
 // An entry of dir (p: its path, taken) found by scan: a subdirectory scanned in turn, or a file of size bytes
-static void scan_entry(Dir *dir, char *p, const char *name, bool is_dir, uint64_t size, int depth, int *cd, int *cf) {
+static void scan_entry(Dir *dir, char *p, const char *name, bool is_dir, uint64_t size, uint64_t date, int depth, int *cd, int *cf) {
     if (is_dir) {
         Dir *c = scan(p, name, dir, depth + 1);
         free(p);
@@ -58,7 +58,7 @@ static void scan_entry(Dir *dir, char *p, const char *name, bool is_dir, uint64_
         return;
     }
     File *f = calloc(1, sizeof *f);
-    f->name = strdup(name), f->path = p, f->size = size, f->parent = dir;
+    f->name = strdup(name), f->path = p, f->size = size, f->date = date, f->parent = dir;
     if (dir->nfiles == *cf) dir->files = realloc(dir->files, sizeof *dir->files * (*cf = *cf ? *cf * 2 : 16));
     dir->files[dir->nfiles++] = f;
 }
@@ -69,7 +69,7 @@ static bool scan_mounted(void *ctx, const char *name, bool is_dir, uint64_t size
     size_t n = strlen(s->dir->path) + strlen(name) + 2;
     char *p = malloc(n);
     snprintf(p, n, "%s/%s", s->dir->path, name);
-    scan_entry(s->dir, p, name, is_dir, size, s->depth, &s->cd, &s->cf);
+    scan_entry(s->dir, p, name, is_dir, size, 0, s->depth, &s->cd, &s->cf);
     return true;
 }
 
@@ -111,13 +111,14 @@ static Dir *scan(const char *path, const char *name, Dir *parent, int depth) {
         snprintf(p, n, "%s/%s", path, e.cFileName);
         bool is_dir = (e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;  // (a junction too: followed, as by stat)
         uint64_t size = (uint64_t)e.nFileSizeHigh << 32 | e.nFileSizeLow;
+        uint64_t date = (uint64_t)e.ftLastWriteTime.dwHighDateTime << 32 | e.ftLastWriteTime.dwLowDateTime;
         dir->links |= (e.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
         if (!is_dir && (e.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {  // (a link to a file: the size is its target's)
             struct stat st;
             if (stat(p, &st) != 0 || !S_ISREG(st.st_mode)) { free(p); continue; }
-            size = (uint64_t)st.st_size;
+            size = (uint64_t)st.st_size, date = (uint64_t)st.st_mtime;
         }
-        scan_entry(dir, p, e.cFileName, is_dir, size, depth, &cd, &cf);
+        scan_entry(dir, p, e.cFileName, is_dir, size, date, depth, &cd, &cf);
     }
     if (h != INVALID_HANDLE_VALUE) FindClose(h);
 #else
@@ -130,7 +131,8 @@ static Dir *scan(const char *path, const char *name, Dir *parent, int depth) {
         struct stat st;
         dir->links |= !lstat(p, &st) && S_ISLNK(st.st_mode);
         if (stat(p, &st) != 0) { free(p); continue; }
-        if (S_ISDIR(st.st_mode) || S_ISREG(st.st_mode)) scan_entry(dir, p, e->d_name, S_ISDIR(st.st_mode), (uint64_t)st.st_size, depth, &cd, &cf);
+        if (S_ISDIR(st.st_mode) || S_ISREG(st.st_mode)) scan_entry(dir, p, e->d_name, S_ISDIR(st.st_mode), (uint64_t)st.st_size,
+                                                                       (uint64_t)st.st_mtime, depth, &cd, &cf);
         else free(p);
     }
     closedir(d);
@@ -303,7 +305,7 @@ bool romfs_layout(const char *dir, RomfsLayout *out, char *why, size_t why_size)
     out->nfiles = l.nf;
     for (int i = 0; i < l.nf; i++)  // (in data order: sorted by start)
         out->files[i] = (RomfsLayoutFile){ROMFS_DATA_START + l.files[i]->data_off, l.files[i]->size,
-                                          strdup(l.files[i]->path)};
+                                          strdup(l.files[i]->path), l.files[i]->date};
     ok = true;
 fail:
     free(dtab), free(ftab), free(dbuckets), free(fbuckets), free(l.dirs), free(l.files);

@@ -1787,6 +1787,13 @@ static void bc4_channel(const uint8_t *blocks, uint32_t wb, uint32_t hb, uint32_
     for (uint32_t by = 0; by < hb; by++)
         for (uint32_t bx = 0; bx < wb; bx++) {
             const uint8_t *k = blocks + ((uint64_t)by * wb + bx) * stride + at;
+            uint8_t *o = out + (uint64_t)by * 4 * pw + bx * 4;
+            uint64_t bits = 0;
+            for (int i = 0; i < 6; i++) bits |= (uint64_t)k[2 + i] << (8 * i);
+            if (!bits) {  // (one value: most of a sheet is empty)
+                for (int y = 0; y < 4; y++) memset(o + (uint64_t)y * pw, k[0], 4);
+                continue;
+            }
             int e0 = k[0], e1 = k[1], pal[8] = {e0, e1};
             if (e0 > e1) for (int i = 1; i < 7; i++) pal[i + 1] = ((7 - i) * e0 + i * e1 + 3) / 7;
             else {
@@ -1794,32 +1801,111 @@ static void bc4_channel(const uint8_t *blocks, uint32_t wb, uint32_t hb, uint32_
                 pal[6] = 0;
                 pal[7] = 255;
             }
-            uint64_t bits = 0;
-            for (int i = 0; i < 6; i++) bits |= (uint64_t)k[2 + i] << (8 * i);
-            for (int i = 0; i < 16; i++) out[(uint64_t)(by * 4 + i / 4) * pw + bx * 4 + i % 4] = (uint8_t)pal[(bits >> (3 * i)) & 7];
+            for (int y = 0; y < 4; y++, bits >>= 12) {
+                uint8_t row[4] = {(uint8_t)pal[bits & 7], (uint8_t)pal[bits >> 3 & 7], (uint8_t)pal[bits >> 6 & 7], (uint8_t)pal[bits >> 9 & 7]};
+                memcpy(o + (uint64_t)y * pw, row, 4);
+            }
         }
 }
 
 // ---- Sharper text / Sharper menus: the enlarging, off the frame
 // A sheet was enlarged (text_upscale) in the frame that first used it, on this thread: 3-18 ms each, and a menu brings
 // dozens at once - the map's first frame enlarged 49 sheets for 159 ms of its 214 (an M4, both settings at 4x), the
-// inventory's 32. Now a sheet of 128x128 texels or more goes up at once with its texels repeated (blocky, a frame or
-// a few), a thread of its own enlarges it, and the sheet goes up again when that is done (vk_tex: enl_key). Jobs are
-// told apart by the texels and how they are enlarged, not by the texture: the same sheet in two textures is enlarged
-// once, and a texture destroyed meanwhile leaves nothing to clean up. Results are kept ENL_KEEP_NS for a texture
-// made again (a menu closed and opened). SAVAGEWIND_SHARPER_SYNC=1: in the frame, as before.
+// inventory's 32. Then sheets of 128x128 texels or more were enlarged by a thread, but still went up in their large size at
+// once with their texels repeated, and the smaller ones were made in the frame: at 4x the first inventory wrote 106 MB for
+// the GPU in one frame of 106 ms, the first map 80 MB in 95 ms (a 5600X and an RTX 3060, 1440p, #1967).
+// Now the frame sends the game's own texels only and the GPU stretches them into the image (enl_soft: as without the
+// setting). The thread makes the sharp sheet with its smaller levels, straight into memory the GPU reads, and the sheet's
+// next use copies that (vk_tex: enl_key), up to ENL_FRAME_BYTES a frame. Jobs are told apart by the texels and how they are
+// enlarged, not by the texture: the same sheet in two textures is enlarged once, and a texture destroyed meanwhile
+// leaves nothing to clean up. Results are kept ENL_KEEP_NS for a texture made again (a menu closed and opened).
+// The button glyph sheet (glyphs.c) is drawn by the thread too, 11-15 ms at 4x: the frame draws it at the game's size
+// (enl_glyphs). When only its icons change (another device, a menu opened with the keyboard), the ones up stay until then.
+// SAVAGEWIND_SHARPER_SYNC=1: all of it in the frame.
 #define ENL_KEEP_NS 20000000000ull
+#define ENL_FRAME_BYTES (24u << 20)
 typedef struct EnlJob {
     struct EnlJob *next;
-    uint64_t key, done_ns;
-    uint32_t pw, ph, s, cw, ch;
-    bool edges, done;
-    uint8_t *plain, *big;
+    uint64_t key, used_ns, seq;   // (seq: the last submission that copies from buf)
+    uint64_t frame;               // (when it was asked for)
+    uint32_t pw, ph, s, layer, levels, wait;  // (wait: text_redraw_generation() to move on from before it is made again; 0: none)
+    bool edges, taken, done;
+    const TextSheetInfo *ti;
+    uint8_t *plain;               // what it is made from: a sheet's texels
+    GlyphSheetJob *glyphs;        // ... or the button glyphs
+    VkBuffer buf;
+    VmaAllocation mem;
 } EnlJob;
+typedef enum { ENL_FIRST, ENL_READY, ENL_REDRAW } EnlWhy;  // why a sheet goes up: new texels / its job is done / new outlines
 static pthread_mutex_t enl_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t enl_cond = PTHREAD_COND_INITIALIZER;
-static EnlJob *enl_jobs;             // (enl_lock) every job, oldest first
+static EnlJob *enl_jobs;             // (enl_lock) every job, in the order they are made
 static _Atomic uint32_t enl_gen = 1; // moves on with every job done
+static EnlWhy enl_why;               // (render thread)
+static uint64_t enl_frame, enl_frame_bytes;  // (render thread) copied in that frame
+
+static uint64_t enl_bytes(uint32_t pw, uint32_t ph, uint32_t s, uint32_t levels) {
+    uint64_t n = 0;
+    for (uint32_t lv = 0; lv < levels; lv++) n += (uint64_t)(pw * s >> lv) * (ph * s >> lv);
+    return n;
+}
+
+// An image and its smaller levels, one after the other in out (memory for the GPU: written only, in order). big is used up
+static void enl_levels(uint8_t *big, uint32_t dw, uint32_t dh, uint32_t levels, uint8_t *out) {
+    for (uint32_t lv = 0; lv < levels; lv++) {
+        uint32_t w = dw >> lv, h = dh >> lv;
+        memcpy(out, big, (uint64_t)w * h);
+        out += (uint64_t)w * h;
+        if (lv + 1 < levels)  // (2 x 2 texels -> 1, in place: each row is read before it is overwritten)
+            for (uint32_t y = 0; y < h / 2; y++)
+                for (uint32_t x = 0; x < w / 2; x++) {
+                    const uint8_t *a = big + (uint64_t)y * 2 * w + x * 2, *z = a + w;
+                    big[(uint64_t)y * (w / 2) + x] = (uint8_t)((a[0] + a[1] + z[0] + z[1] + 2) / 4);
+                }
+    }
+}
+
+// A sheet enlarged, with its smaller levels, in out.
+// Returns what text_wait becomes: the outlines its glyphs are drawn from are still being made (text_redraw.c); 0: no.
+static uint32_t enl_make(const uint8_t *plain, uint32_t pw, uint32_t ph, uint32_t s, bool edges, const TextSheetInfo *ti,
+                         uint32_t layer, uint32_t levels, uint8_t *out) {
+    const uint32_t dw = pw * s, dh = ph * s;
+    uint32_t wait = 0;
+    uint8_t *big = malloc((uint64_t)dw * dh);
+    if (!big || !text_upscale(plain, pw, ph, s, edges, ti ? ti->cell_w : 0, ti ? ti->cell_h : 0, big)) {
+        memset(out, 0, enl_bytes(pw, ph, s, levels));
+        free(big);
+        return 0;
+    }
+    // (the glyphs drawn again from their outlines, before the lower levels are made from them. Until those are made,
+    // the sheet goes up as enlarged, and again once they are: vk_tex.)
+    if (ti) {
+        uint32_t gen = text_redraw_generation();  // (before: outlines made meanwhile still move it on)
+        if (text_redraw_sheet(ti, layer, plain, pw, ph, big, s, vk_cache_dir()) < 0) wait = gen;
+    }
+    enl_levels(big, dw, dh, levels, out);
+    free(big);
+    return wait;
+}
+
+static void enl_free(EnlJob *j) {
+    if (j->buf) vmaDestroyBuffer(g_vk.vma, j->buf, j->mem);
+    free(j->plain);
+    free(j);
+}
+
+// (enl_lock) done jobs past their time are let go, once no submission copies from them any more. Whether any is left
+static bool enl_expire(void) {
+    uint64_t now = SDL_GetTicksNS(), gpu = vk_completed_seq();
+    for (EnlJob **p = &enl_jobs; *p;) {
+        EnlJob *j = *p;
+        if (j->done && now - j->used_ns > ENL_KEEP_NS && j->seq <= gpu) {
+            *p = j->next;
+            enl_free(j);
+        } else p = &j->next;
+    }
+    return enl_jobs != NULL;
+}
 
 static void *enl_thread(void *arg) {
     (void)arg;
@@ -1827,17 +1913,45 @@ static void *enl_thread(void *arg) {
     pthread_mutex_lock(&enl_lock);
     for (;;) {
         EnlJob *j = enl_jobs;
-        while (j && (j->done || !j->plain)) j = j->next;
-        if (!j) { pthread_cond_wait(&enl_cond, &enl_lock); continue; }
-        uint8_t *plain = j->plain;
-        j->plain = NULL;  // (taken)
+        while (j && (j->done || j->taken)) j = j->next;
+        if (!j) {
+            if (enl_expire()) {  // (looked at again later: their memory isn't kept until a menu needs another sheet)
+                struct timespec at;
+                clock_gettime(CLOCK_REALTIME, &at);
+                at.tv_sec += 5;
+                pthread_cond_timedwait(&enl_cond, &enl_lock, &at);
+            } else pthread_cond_wait(&enl_cond, &enl_lock);
+            continue;
+        }
+        j->taken = true;  // (not done yet, so nobody lets it go)
         pthread_mutex_unlock(&enl_lock);
-        if (!text_upscale(plain, j->pw, j->ph, j->s, j->edges, j->cw, j->ch, j->big))
-            memset(j->big, 0, (uint64_t)j->pw * j->s * j->ph * j->s);
-        free(plain);
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = enl_bytes(j->pw, j->ph, j->s, j->levels),
+                                 .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                      .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+        VmaAllocationInfo info;
+        VkBuffer buf = VK_NULL_HANDLE;
+        VmaAllocation mem = NULL;
+        uint32_t wait = 0;
+        if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &buf, &mem, &info) == VK_SUCCESS) {
+            uint8_t *big = j->glyphs ? malloc((uint64_t)j->pw * j->s * j->ph * j->s) : NULL;
+            if (big) {
+                glyphs_sheet_draw(j->glyphs, j->s, big);
+                enl_levels(big, j->pw * j->s, j->ph * j->s, j->levels, info.pMappedData);
+                free(big);
+            } else if (j->plain) wait = enl_make(j->plain, j->pw, j->ph, j->s, j->edges, j->ti, j->layer, j->levels, info.pMappedData);
+            else memset(info.pMappedData, 0, bi.size);
+            vmaFlushAllocation(g_vk.vma, mem, 0, VK_WHOLE_SIZE);
+        } else {
+            buf = VK_NULL_HANDLE;
+            LOG("[vk] sharper text: no memory for a sheet of %ux%u: it stays as the game has it\n", j->pw, j->ph);
+        }
+        free(j->plain), j->plain = NULL;
+        free(j->glyphs), j->glyphs = NULL;
         pthread_mutex_lock(&enl_lock);
+        j->buf = buf, j->mem = mem, j->wait = wait;
+        j->used_ns = SDL_GetTicksNS();
         j->done = true;
-        j->done_ns = SDL_GetTicksNS();
         atomic_fetch_add(&enl_gen, 1);
     }
     return NULL;
@@ -1849,144 +1963,234 @@ static bool enl_async(void) {
     return on;
 }
 
-// (enl_lock) the job with this key; done ones past their time are let go on the way
-static EnlJob *enl_find(uint64_t key) {
-    uint64_t now = SDL_GetTicksNS();
-    EnlJob *found = NULL;
-    for (EnlJob **p = &enl_jobs; *p;) {
-        EnlJob *j = *p;
-        if (j->key == key) found = j;
-        else if (j->done && now - j->done_ns > ENL_KEEP_NS) {
-            *p = j->next;
-            free(j->big);
-            free(j);
-            continue;
-        }
-        p = &j->next;
-    }
-    return found;
+static EnlJob *enl_find(uint64_t key) {  // (enl_lock)
+    EnlJob *j = enl_jobs;
+    while (j && j->key != key) j = j->next;
+    return j;
 }
 
-// Whether the sheet a texture waits for (enl_key) has been enlarged: vk_tex asks when enl_gen has moved.
-static bool enl_ready(uint64_t key) {
+// Whether there is room in this frame for n more bytes of enlarged sheets (at least one always goes)
+static bool enl_room(uint64_t n) {
+    uint64_t frame = renderer_present_count();
+    if (enl_frame != frame) enl_frame = frame, enl_frame_bytes = 0;
+    return !enl_frame_bytes || enl_frame_bytes + n <= ENL_FRAME_BYTES;
+}
+
+// Whether the sheet a texture waits for (enl_key) has been enlarged: vk_tex asks when enl_gen has moved. later: it has, but
+// this frame has copied enough: to ask again in the next one.
+static bool enl_ready(uint64_t key, bool *later) {
     pthread_mutex_lock(&enl_lock);
     EnlJob *j = enl_find(key);
     bool ready = !j || j->done;  // (no job any more: up again, which makes one)
+    *later = ready && j && !enl_room(enl_bytes(j->pw, j->ph, j->s, j->levels));
     pthread_mutex_unlock(&enl_lock);
-    return ready;
+    return ready && !*later;
 }
 
-// `big` for a sheet: enlarged if that is done (true), else its texels repeated, with the enlarging queued (false).
-static bool enl_take(const uint8_t *plain, uint32_t pw, uint32_t ph, uint32_t s, bool edges, uint32_t cw, uint32_t ch, uint8_t *big,
-                     uint64_t *key_out) {
-    uint64_t texels = (uint64_t)pw * ph, key = hash_full(plain, texels);
-    key ^= ((uint64_t)pw << 40 | (uint64_t)ph << 20 | s << 2 | (edges ? 1 : 0)) * 0x9E3779B97F4A7C15ull ^ ((uint64_t)cw << 32 | ch) * 0xC2B2AE3D27D4EB4Full;
-    if (!key) key = 1;
-    *key_out = key;
+static void enl_copy(VkCommandBuffer cb, TexBackend *b, VkBuffer buf, uint64_t off, uint32_t dw, uint32_t dh, uint32_t first,
+                     uint32_t levels, uint32_t layer) {
+    for (uint32_t lv = first; lv < levels; lv++) {
+        uint32_t w = dw >> lv, h = dh >> lv;
+        VkBufferImageCopy rg = {.bufferOffset = off, .bufferRowLength = w, .bufferImageHeight = h,
+                                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
+                                .imageExtent = {w < level_w(b, lv) ? w : level_w(b, lv), h < level_h(b, lv) ? h : level_h(b, lv), 1}};
+        rec_CmdCopyBufferToImage(cb, buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+        off += (uint64_t)w * h;
+    }
+}
+
+// The game's own texels into the level of their size (the last), and from there stretched by the GPU into the larger ones
+static void enl_soft(VkCommandBuffer cb, TexBackend *b, const uint8_t *plain, uint32_t pw, uint32_t ph, uint32_t layer) {
+    VkSpan s = vk_transient_copy(plain, (uint64_t)pw * ph, 16);
+    uint32_t last = b->levels - 1;
+    enl_copy(cb, b, s.buf, s.off, pw << last, ph << last, last, b->levels, layer);
+    for (uint32_t lv = last; lv > 0; lv--) {
+        VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                               .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                               .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT};
+        VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+        rec_CmdPipelineBarrier2(cb, &di);
+        VkImageBlit bl = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
+                          .srcOffsets = {{0, 0, 0}, {(int32_t)level_w(b, lv), (int32_t)level_h(b, lv), 1}},
+                          .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv - 1, layer, 1},
+                          .dstOffsets = {{0, 0, 0}, {(int32_t)level_w(b, lv - 1), (int32_t)level_h(b, lv - 1), 1}}};
+        rec_CmdBlitImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
+    }
+}
+
+// (enl_lock) A done job's sheet into the texture's image
+static void enl_put(VkCommandBuffer cb, TexBackend *b, EnlJob *j, uint32_t layer) {
+    j->used_ns = SDL_GetTicksNS();
+    if (!j->buf) return;
+    enl_room(0);  // (this frame's count)
+    enl_frame_bytes += enl_bytes(j->pw, j->ph, j->s, j->levels);
+    j->seq = vk_pending_seq();
+    enl_copy(cb, b, j->buf, 0, j->pw * j->s, j->ph * j->s, 0, j->levels, layer);
+    if (j->wait) b->text_wait = j->wait;
+    if (j->frame) {
+        LOG("[vk] sharper text: %ux%u sheet sharp %llu frames after its first\n", j->pw, j->ph,
+            (unsigned long long)(renderer_present_count() - j->frame));
+        j->frame = 0;
+    }
+}
+
+// A texture of one layer whose job is done: its texels aren't decoded again. false: no such job any more
+static bool enl_again(VkCommandBuffer cb, TexBackend *b) {
+    if (enl_why != ENL_READY || b->layers > 1) return false;
+    pthread_mutex_lock(&enl_lock);
+    EnlJob *j = enl_find(b->enl_key);
+    bool ok = j && j->done;
+    if (ok) b->enl_key = 0, enl_put(cb, b, j, 0);
+    pthread_mutex_unlock(&enl_lock);
+    return ok;
+}
+
+static bool enl_start(void) {  // the thread, if it isn't there yet
+    static bool started;
+    if (!started) {
+        pthread_t th;
+        started = pthread_create(&th, NULL, enl_thread, NULL) == 0;
+        if (started) pthread_detach(th);
+    }
+    return started;
+}
+
+// The button glyph sheet the same way (blocks: its BC4 blocks). false: something else is in its memory, or no job can be made.
+static bool enl_glyphs(VkCommandBuffer cb, NvnTexture *t, TexBackend *b, const uint8_t *blocks, uint32_t wb, uint32_t hb) {
+    const uint32_t pw = wb * 4, ph = hb * 4, s = b->glyph_scale, levels = b->levels;
+    uint64_t key;
+    GlyphSheetJob *g = glyphs_sheet_job(t->addr, t->pool->storage, t->pool->storage + t->pool->size, t->format, t->width,
+                                        t->height, blocks, wb, hb, &key);
+    if (!g) return false;
+    key ^= (uint64_t)s << 8;
     pthread_mutex_lock(&enl_lock);
     EnlJob *j = enl_find(key);
-    if (j && j->done) {
-        memcpy(big, j->big, texels * s * s);
+    if (j && j->done && j->buf && (enl_why != ENL_FIRST || enl_room(enl_bytes(pw, ph, s, levels)))) {
+        b->enl_key = 0;
+        enl_put(cb, b, j, 0);
+        pthread_mutex_unlock(&enl_lock);
+        free(g);
+        return true;
+    }
+    if (j) j->used_ns = SDL_GetTicksNS();  // (not let go meanwhile)
+    bool failed = j && j->done && !j->buf;
+    pthread_mutex_unlock(&enl_lock);
+    if (failed || !enl_start()) { free(g); return false; }
+    if (enl_why == ENL_FIRST) {
+        uint8_t *plain = malloc((uint64_t)pw * ph);
+        if (!plain) { free(g); return false; }
+        glyphs_sheet_draw(g, 1, plain);
+        enl_soft(cb, b, plain, pw, ph, 0);
+        free(plain);
+    }
+    pthread_mutex_lock(&enl_lock);
+    if (!j) {  // (jobs are only added on this thread; one that isn't done stays. First in line: it says which button to press)
+        if (!(j = calloc(1, sizeof *j))) { pthread_mutex_unlock(&enl_lock); free(g); return false; }
+        *j = (EnlJob){.next = enl_jobs, .key = key, .frame = renderer_present_count(), .pw = pw, .ph = ph, .s = s,
+                      .levels = levels, .glyphs = g};
+        enl_jobs = j;
+        g = NULL;
+        pthread_cond_signal(&enl_cond);
+    }
+    b->enl_key = key;
+    b->enl_seen = j->done ? atomic_load(&enl_gen) - 1 : atomic_load(&enl_gen);
+    pthread_mutex_unlock(&enl_lock);
+    free(g);
+    return true;
+}
+
+// A sheet up, by its job: sharp if that is done; else as the game has it (unless it is up already), with the job queued.
+// false: no job can be made. *texel (malloc'd) is the job's from then on, and NULL here.
+static bool enl_up(VkCommandBuffer cb, TexBackend *b, uint8_t **texel, uint32_t pw, uint32_t ph, bool edges, uint32_t layer) {
+    uint8_t *plain = *texel;
+    const TextSheetInfo *ti = b->text_info;
+    const uint32_t s = b->text_scale, levels = b->levels;
+    const uint64_t texels = (uint64_t)pw * ph;
+    uint64_t key = hash_full(plain, texels);
+    key ^= ((uint64_t)pw << 40 | (uint64_t)ph << 20 | s << 2 | (edges ? 1 : 0)) * 0x9E3779B97F4A7C15ull ^
+           (ti ? ((uint64_t)ti->cell_w << 40 | (uint64_t)ti->cell_h << 16 | (layer + 1)) * 0xC2B2AE3D27D4EB4Full : 0);
+    if (!key) key = 1;
+    pthread_mutex_lock(&enl_lock);
+    EnlJob *j = enl_find(key);
+    bool soft = false;
+    if (j && j->done && j->wait && enl_why == ENL_REDRAW && j->wait != text_redraw_generation()) {
+        j->key = 0;  // (its glyphs' outlines have been made since: made again, this one expires)
+        j = NULL;
+    }
+    if (j && j->done && (enl_why != ENL_FIRST || enl_room(enl_bytes(pw, ph, s, levels)))) {
+        enl_put(cb, b, j, layer);
+        if (!j->buf && enl_why == ENL_FIRST) enl_soft(cb, b, plain, pw, ph, layer);
         pthread_mutex_unlock(&enl_lock);
         return true;
     }
-    if (!j && (j = calloc(1, sizeof *j))) {
-        *j = (EnlJob){.key = key, .pw = pw, .ph = ph, .s = s, .cw = cw, .ch = ch, .edges = edges,
-                      .plain = malloc(texels), .big = malloc(texels * s * s)};
-        if (!j->plain || !j->big) {
-            free(j->plain), free(j->big), free(j);
-            j = NULL;
-        } else {
-            memcpy(j->plain, plain, texels);
-            EnlJob **p = &enl_jobs;
-            while (*p) p = &(*p)->next;
-            *p = j;
-            static bool started;
-            if (!started) {
-                pthread_t th;
-                started = pthread_create(&th, NULL, enl_thread, NULL) == 0;
-                if (started) pthread_detach(th);
-            }
-            pthread_cond_signal(&enl_cond);
+    if (!j) {
+        j = enl_start() ? calloc(1, sizeof *j) : NULL;
+        if (!j) {
+            pthread_mutex_unlock(&enl_lock);
+            return false;
         }
+        if (enl_why == ENL_FIRST) enl_soft(cb, b, plain, pw, ph, layer);  // (first: the thread lets the texels go)
+        soft = true;
+        *texel = NULL;
+        *j = (EnlJob){.key = key, .frame = renderer_present_count(), .pw = pw, .ph = ph, .s = s, .layer = layer, .levels = levels,
+                      .edges = edges, .ti = ti, .plain = plain};
+        EnlJob **p = &enl_jobs;
+        while (*p) p = &(*p)->next;
+        *p = j;
+        pthread_cond_signal(&enl_cond);
     }
+    b->enl_key = key;  // (up again when it is done: vk_tex)
+    b->enl_seen = j->done ? atomic_load(&enl_gen) - 1 : atomic_load(&enl_gen);
     pthread_mutex_unlock(&enl_lock);
-    if (!j) return text_upscale(plain, pw, ph, s, edges, cw, ch, big) || (memset(big, 0, texels * s * s), true);
-    for (uint32_t y = 0; y < ph; y++) {  // the texels repeated s x s
-        uint8_t *row = big + (uint64_t)y * s * pw * s;
-        for (uint32_t x = 0; x < pw; x++) memset(row + (uint64_t)x * s, plain[(uint64_t)y * pw + x], s);
-        for (uint32_t k = 1; k < s; k++) memcpy(row + (uint64_t)k * pw * s, row, (uint64_t)pw * s);
-    }
-    return false;
+    if (enl_why == ENL_FIRST && !soft) enl_soft(cb, b, plain, pw, ph, layer);
+    return true;
 }
 
 // Gameplay > Sharper text: a font sheet, decoded and enlarged (create_image made its image for that)
 static void upload_text_sheet(VkCommandBuffer cb, NvnTexture *t, TexBackend *b, const LevelLayout *l, const uint8_t *src, bool linear,
                               uint32_t layer) {
-    uint32_t bc4 = t->format == 0x49, stride = bc4 ? 8 : 1, s = b->text_scale, nlevels = b->levels;
+    if (enl_again(cb, b)) return;
+    uint32_t bc4 = t->format == 0x49, stride = bc4 ? 8 : 1, s = b->text_scale;
     uint32_t pw = l->wb * (bc4 ? 4 : 1), ph = l->hb * (bc4 ? 4 : 1), dw = pw * s, dh = ph * s;
-    uint8_t *blocks = malloc((uint64_t)l->wb * l->hb * stride), *plain = malloc((uint64_t)pw * ph), *big = malloc((uint64_t)dw * dh);
-    uint64_t total = 0;
-    for (uint32_t lv = 0; lv < nlevels; lv++) total += (uint64_t)(dw >> lv) * (dh >> lv);
-    VkSpan out = vk_transient(total, 16);
+    // (kept from sheet to sheet, on this thread: a menu brings dozens at once, and new memory costs more than filling it)
+    static uint8_t *blocks;
+    static uint64_t blocks_n;
+    uint64_t need = (uint64_t)l->wb * l->hb * stride;
+    if (need > blocks_n) free(blocks), blocks = malloc(need), blocks_n = blocks ? need : 0;
+    uint8_t *plain = malloc((uint64_t)pw * ph);
+    if (!blocks || !plain) { free(plain); return; }
     if (linear) for (uint32_t y = 0; y < l->hb; y++) memcpy(blocks + (uint64_t)y * l->wb * stride, src + (uint64_t)y * t->stride, l->wb * stride);
     else tegra_deswizzle(src, blocks, l->wb, l->hb, 1, stride, l->block_height_log2, l->block_depth_log2);
-    uint64_t t0 = SDL_GetTicksNS();
     if (bc4) bc4_channel(blocks, l->wb, l->hb, stride, 0, plain);
     else memcpy(plain, blocks, (uint64_t)pw * ph);
     // (the menus' textures are shapes and glows, not a letter's coverage: interpolated only, no edges redrawn)
-    const TextSheetInfo *ti = b->text_info;  // (NULL for the menus')
-    bool edges = bc4 && !b->menu_tex, enlarged = true;
-    uint32_t cw = ti ? ti->cell_w : 0, ch = ti ? ti->cell_h : 0;
+    bool edges = bc4 && !b->menu_tex;
     if (!layer) b->enl_key = 0;  // (an array's layers: the last one still being enlarged is the one waited for)
     // A menu texture that is only fully off or fully on is a mask the layout cuts pieces with (#1317: the partial
     // hearts' quarter masks, 32x32): interpolated, its edge turned into a ramp, and two pieces cut by complementary
     // masks each covered part of the pixels along it, a light line between them. Such a mask is enlarged texel by texel.
     bool hard_mask = b->menu_tex && pw <= 64 && ph <= 64;  // (a mask is small: the hearts' are 32x32; a large one-bit picture keeps its smooth edges)
     for (uint64_t i = 0, n = (uint64_t)pw * ph; hard_mask && i < n; i++) hard_mask = plain[i] == 0 || plain[i] == 255;
+    if (!hard_mask && enl_async() && b->levels == (s == 4 ? 3u : 2u) && enl_up(cb, b, &plain, pw, ph, edges, layer)) {
+        free(plain);
+        return;
+    }
+    VkSpan out = vk_transient(enl_bytes(pw, ph, s, b->levels), 16);
     if (hard_mask) {
-        for (uint32_t y = 0; y < dh; y++)
-            for (uint32_t x = 0; x < dw; x++) big[(uint64_t)y * dw + x] = plain[(uint64_t)(y / s) * pw + x / s];
+        uint8_t *o = out.ptr;
+        for (uint32_t lv = 0; lv < b->levels; lv++) {  // (its smaller levels, down to its own size: the same texels)
+            uint32_t k = s >> lv ? s >> lv : 1, w = dw >> lv, h = dh >> lv;
+            for (uint32_t y = 0; y < h; y++)
+                for (uint32_t x = 0; x < w; x++) *o++ = plain[(uint64_t)(y / k) * pw + x / k];
+        }
         static int nlog;
         if (nlog++ < 20) LOG("[vk] sharper menus: %ux%u mask (nvn %#x) enlarged texel by texel\n", pw, ph, t->format);
-    } else if (enl_async() && (uint64_t)pw * ph >= 128 * 128) {
-        uint64_t key;
-        enlarged = enl_take(plain, pw, ph, s, edges, cw, ch, big, &key);
-        if (!enlarged) b->enl_key = key, b->enl_seen = atomic_load(&enl_gen);  // (up again when it is: vk_tex)
-    } else if (!text_upscale(plain, pw, ph, s, edges, cw, ch, big))
-        memset(big, 0, (uint64_t)dw * dh);
-    // (the glyphs drawn again from their outlines, before the lower levels are made from them. Until those are made,
-    // the sheet goes up as enlarged, and again once they are: vk_tex.)
-    if (ti && enlarged) {
-        uint32_t gen = text_redraw_generation();  // (before: outlines made meanwhile still move it on)
-        if (text_redraw_sheet(ti, layer, plain, pw, ph, big, s, vk_cache_dir()) < 0) b->text_wait = gen;
+    } else {
+        uint32_t wait = enl_make(plain, pw, ph, s, edges, b->text_info, layer, b->levels, out.ptr);
+        if (wait) b->text_wait = wait;
     }
-    uint64_t at = 0;
-    for (uint32_t lv = 0; lv < nlevels; lv++) {
-        uint32_t w = dw >> lv, h = dh >> lv;
-        memcpy((uint8_t *)out.ptr + at, big, (uint64_t)w * h);
-        at += (uint64_t)w * h;
-        if (lv + 1 < nlevels)  // (2 x 2 texels -> 1, in place: each row is read before it is overwritten)
-            for (uint32_t y = 0; y < h / 2; y++)
-                for (uint32_t x = 0; x < w / 2; x++) {
-                    const uint8_t *a = big + (uint64_t)y * 2 * w + x * 2, *z = a + w;
-                    big[(uint64_t)y * (w / 2) + x] = (uint8_t)((a[0] + a[1] + z[0] + z[1] + 2) / 4);
-                }
-    }
-    LOG("[vk] sharper text: %ux%u sheet (nvn %#x) %s in %.0f ms\n", pw, ph, t->format,
-        enlarged ? "enlarged" : "up as it is, enlarging on its thread", (SDL_GetTicksNS() - t0) / 1e6);
-    free(blocks);
     free(plain);
-    free(big);
-    uint64_t off = out.off;
-    for (uint32_t lv = 0; lv < nlevels; lv++) {
-        uint32_t w = dw >> lv, h = dh >> lv;
-        VkBufferImageCopy rg = {.bufferOffset = off, .bufferRowLength = w, .bufferImageHeight = h,
-                                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
-                                .imageExtent = {w < level_w(b, lv) ? w : level_w(b, lv), h < level_h(b, lv) ? h : level_h(b, lv), 1}};
-        rec_CmdCopyBufferToImage(cb, out.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
-        off += (uint64_t)w * h;
-    }
+    enl_copy(cb, b, out.buf, out.off, dw, dh, 0, b->levels, layer);
 }
 
 // The half heart (heart_half_enlarge): deswizzled, widened, one level
@@ -2009,38 +2213,30 @@ static void upload_heart_half(VkCommandBuffer cb, NvnTexture *t, TexBackend *b, 
 // (glyphs_draw_sheet, glyphs_draw_layout), and their mip levels down to the game's size (drawn smaller than the larger
 // image, they would alias without them)
 static void upload_glyph_sheet(VkCommandBuffer cb, NvnTexture *t, TexBackend *b, const LevelLayout *l, const uint8_t *src, bool linear) {
+    if (enl_again(cb, b)) return;
     bool bc4 = t->format == 0x49;
     uint32_t k = b->glyph_scale, bpb = bc4 ? 8 : 1, dw = l->wb * (bc4 ? 4 : 1) * k, dh = l->hb * (bc4 ? 4 : 1) * k;
-    uint8_t *blocks = malloc((uint64_t)l->wb * l->hb * bpb), *big = calloc((uint64_t)dw * dh, 1);
-    if (!blocks || !big) { free(blocks); free(big); return; }
+    uint8_t *blocks = malloc((uint64_t)l->wb * l->hb * bpb);
+    if (!blocks) return;
     if (linear) for (uint32_t y = 0; y < l->hb; y++) memcpy(blocks + (uint64_t)y * l->wb * bpb, src + (uint64_t)y * t->stride, l->wb * bpb);
     else tegra_deswizzle(src, blocks, l->wb, l->hb, 1, bpb, l->block_height_log2, l->block_depth_log2);
+    b->glyph_gen = glyphs_generation();
+    b->enl_key = 0;
+    if (bc4 && enl_async() && b->layers == 1 && b->levels == (k == 4 ? 3u : 2u) && enl_glyphs(cb, t, b, blocks, l->wb, l->hb)) {
+        free(blocks);
+        return;
+    }
+    uint8_t *big = calloc((uint64_t)dw * dh, 1);
+    if (!big) { free(blocks); return; }
     if (bc4)
         glyphs_draw_sheet(t->addr, t->pool->storage, t->pool->storage + t->pool->size, t->format, t->width, t->height, blocks,
                           l->wb, l->hb, k, big);
     else glyphs_draw_layout(l->wb, l->hb, blocks, l->wb, k, big);
-    b->glyph_gen = glyphs_generation();
     free(blocks);
-    uint64_t total = 0;
-    for (uint32_t lv = 0; lv < b->levels; lv++) total += (uint64_t)(dw >> lv) * (dh >> lv);
-    VkSpan out = vk_transient(total, 16);
-    uint64_t at = 0;
-    for (uint32_t lv = 0; lv < b->levels; lv++) {
-        uint32_t w = dw >> lv, h = dh >> lv;
-        memcpy((uint8_t *)out.ptr + at, big, (uint64_t)w * h);
-        VkBufferImageCopy rg = {.bufferOffset = out.off + at, .bufferRowLength = w, .bufferImageHeight = h,
-                                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, 0, 1},
-                                .imageExtent = {w < level_w(b, lv) ? w : level_w(b, lv), h < level_h(b, lv) ? h : level_h(b, lv), 1}};
-        rec_CmdCopyBufferToImage(cb, out.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
-        at += (uint64_t)w * h;
-        if (lv + 1 < b->levels)  // (2 x 2 texels -> 1, in place: each row is read before it is overwritten)
-            for (uint32_t y = 0; y < h / 2; y++)
-                for (uint32_t x = 0; x < w / 2; x++) {
-                    const uint8_t *a = big + (uint64_t)y * 2 * w + x * 2, *z = a + w;
-                    big[(uint64_t)y * (w / 2) + x] = (uint8_t)((a[0] + a[1] + z[0] + z[1] + 2) / 4);
-                }
-    }
+    VkSpan out = vk_transient(enl_bytes(dw, dh, 1, b->levels), 16);
+    enl_levels(big, dw, dh, b->levels, out.ptr);
     free(big);
+    enl_copy(cb, b, out.buf, out.off, dw, dh, 0, b->levels, 0);
 }
 
 // Its sampler (exec.c): filtering between those levels, which the game's own sampler for it doesn't. Biased half a
@@ -2359,14 +2555,26 @@ TexBackend *vk_tex(NvnTexture *t, bool for_render) {
     if (!for_render && !b->gpu_owned && vk_trace_tex(t))  // (CPU-owned: guest memory is uploaded when it changed)
         vk_trace_event(t, 1, NULL, 0, "use: CPU-owned, uploaded %d dynamic %d", b->uploaded, b->dynamic);
     if (b->pending_rgba) upload_pending(b);
-    if (b->glyph_gen && b->glyph_gen != glyphs_generation()) upload_levels(t, b, 1);  // (button icons: other device)
+    if (b->glyph_gen && b->glyph_gen != glyphs_generation()) {  // (button icons: other device)
+        enl_why = ENL_REDRAW;
+        upload_levels(t, b, 1);
+        enl_why = ENL_FIRST;
+    }
     if (b->text_wait && b->text_wait != text_redraw_generation()) {  // (a font sheet: outlines made since, text_redraw.c)
         b->text_wait = 0;
+        enl_why = ENL_REDRAW;
         upload_levels(t, b, ~0u);
+        enl_why = ENL_FIRST;
     }
-    if (b->enl_key && b->enl_seen != atomic_load(&enl_gen)) {  // (a sheet up as it was: enlarged since? upload_text_sheet)
-        b->enl_seen = atomic_load(&enl_gen);
-        if (enl_ready(b->enl_key)) upload_levels(t, b, ~0u);
+    if (b->enl_key && b->enl_seen != atomic_load(&enl_gen)) {  // (a sheet up as it was: enlarged since? enl_up)
+        uint32_t gen = atomic_load(&enl_gen);
+        bool later;
+        b->enl_seen = gen;
+        if (enl_ready(b->enl_key, &later)) {
+            enl_why = ENL_READY;
+            upload_levels(t, b, ~0u);
+            enl_why = ENL_FIRST;
+        } else if (later) b->enl_seen = gen - 1;
     }
     // Levels nvnTextureWriteTexels filled go up now, also into an image the GPU draws into: BOTW writes level 0 of its
     // 32x32x32 noise that way and then renders the smaller levels from it (the noise stayed black: GPU-owned images

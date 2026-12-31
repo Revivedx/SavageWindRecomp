@@ -599,6 +599,17 @@ def _native_history_tick(gen, a):
             f'rt_native_history_tick(c); c->x[30] = {a + 4:#x}ull; f_{target:x}(c); }}')
 
 
+# Gameplay > Minimum loading screen time (runtime/loading_hold.c, D1960): the step list of a stage load isn't run while the screen
+# is held. The caller ignores the answer, and the same step comes again in the next frame.
+
+def _load_steps_call(gen, a):
+    word = _word(gen, a)
+    assert word >> 26 == 0x25 and _word(gen, a - 4) == 0xaa1303e0, hex(word)
+    target = a + sext(word & 0x3ffffff, 26) * 4
+    return (f'{{ extern int rt_loading_hold(void); extern void f_{target:x}(Cpu *); '
+            f'if (!rt_loading_hold()) {{ c->x[30] = {a + 4:#x}ull; f_{target:x}(c); }} }}')
+
+
 def _native_history_open(gen, a):
     word = _word(gen, a)
     assert word >> 26 == 0x25 and _word(gen, a - 4) == 0xaa1303e0, hex(word)
@@ -996,13 +1007,24 @@ def _phys_motion_tick(gen, a):
 # action WaitForASTriggerEvent (1.9.0 0x700077ca50, x19 = the action, x20 = the actor) asks the actor's animations
 # (+0x560) in every update whether they pass a marked frame in that same update, and a mark passed before the wait
 # starts never comes again. Without animations the action gives up and the scene goes on: the runtime hands it none
-# once it has waited longer than any mark is away.
+# for a mark that passed before the wait began, and once it has waited longer than any mark is away.
 
 def _as_trigger_wait(gen, a):
     assert _word(gen, a) == 0xf942b280, hex(_word(gen, a))  # ldr x0, [x20, #0x560]
     return ('{ extern uint64_t rt_as_trigger_wait(uint64_t, uint64_t); '
             'c->x[0] = rt_as_trigger_wait(c->x[19], LD64(c->x[20] + 0x560)); }'
             f'  /* {a:#x}: ldr x0, [x20, #0x560] (event action: wait for an animation\'s mark) */')
+
+
+# The marks themselves (runtime/hle/framepace.c rt_as_mark, #1979): an animation's update adds each mark that it passes
+# to a list that lasts until the next update (1.9.0 0x70014a5a0c, x20 = the animation's controller, w21 = the mark's
+# kind). The runtime notes the kind that the event action above waits for.
+
+def _as_mark(gen, a):
+    assert _word(gen, a) == 0x790002d5, hex(_word(gen, a))  # strh w21, [x22]
+    return ('ST16(c->x[22], (uint16_t)c->x[21]); if ((uint32_t)c->x[21] == 0x48) '
+            '{ extern void rt_as_mark(uint64_t); rt_as_mark(c->x[20]); }'
+            f'  /* {a:#x}: strh w21, [x22] (an animation passes a mark: its kind) */')
 
 
 # Link's hold on a wall (runtime/hle/framepace.c rt_climb_grip_still, #425): while he climbs, a constraint ties a body of
@@ -1016,6 +1038,17 @@ def _climb_grip_still(gen, a):
     return ('{ extern float rt_climb_grip_still(float); union { uint32_t u; float f; } m = { .u = LD32(c->x[9] + 0x9bc) }; '
             'm.f = rt_climb_grip_still(m.f); c->v[3] = m.u; }'
             f'  /* {a:#x}: ldr s3, [x9, #0x9bc] (climbing: a sideways offset taken as none) */')
+
+
+# A switch worked by water (runtime/hle/framepace.c rt_water_check_gap, #425): the check asks in every update whether water
+# touches its body. The water is drops thrown every few console frames, and the update that falls between two of them
+# reads none. The runtime keeps the touch for the rest of a console frame.
+
+def _water_check_gap(gen, a):
+    assert _word(gen, a) == 0xbd407d00, hex(_word(gen, a))  # ldr s0, [x8, #0x7c]
+    return ('{ extern float rt_water_check_gap(uint64_t, float); union { uint32_t u; float f; } m = { .u = LD32(c->x[8] + 0x7c) }; '
+            'm.f = rt_water_check_gap(c->x[19], m.f); c->v[0] = m.u; }'
+            f'  /* {a:#x}: ldr s0, [x8, #0x7c] (a chemical check: the water that touches it) */')
 
 
 # The sound system's frame (runtime/hle/framepace.c rt_snd_frame_floor, #145): once a frame the game hands its sound
@@ -1689,6 +1722,22 @@ def _texture_retry(gen, a):
             f'  /* {a:#x}: mov w0, #1 */')
 
 
+# The malice's first frame (GrudgeRenderer, 1.9.0 0x7001252748: x19 the renderer, x20 the actor's model, x21 its malice): it takes
+# textures from its material that may not be there, with the pool above full (#1762). runtime/texture_retry.c looks first, and
+# gives it others; with none to give this frame doesn't draw it, as when the actor has no malice (the cbz before).
+
+def _malice_draw(gen, a):
+    words = (0xf9400515, None, 0x3962c2a8, 0x52800069, 0x6a28013f)  # ldr x21, [x8, #8]; cbz x21, done; ldrb w8, [x21, #0x8b0]...
+    assert all(w is None or _word(gen, a - 8 + 4 * i) == w for i, w in enumerate(words)), hex(a)
+    assert _word(gen, a - 4) & 0xff00001f == 0xb4000015, hex(_word(gen, a - 4))
+    call = gen.lift(a + 12).target  # b.eq: mov x0, x19; mov x1, x20; mov x2, x21; bl (the function that takes them)
+    assert tuple(_word(gen, call + 4 * i) for i in range(3)) == (0xaa1303e0, 0xaa1403e1, 0xaa1503e2), hex(call)
+    done, take = gen.lift(a - 4).target, gen.lift(call + 12).target
+    return ('{ extern uint32_t rt_malice_flags(Cpu *, uint64_t, uint64_t, uint64_t, uint64_t); '
+            f'uint32_t w = rt_malice_flags(c, c->x[19], c->x[20], c->x[21], {take:#x}ull); '
+            f'if (w > 0xff) goto L_{done:x}; c->x[8] = w; }}  /* {a:#x}: ldrb w8, [x21, #0x8b0] */')
+
+
 # The smaller heaps the HD texture pack's own emulator patch also enlarges (UI, Havok physics, game data, save area):
 # the pack's sizes with game_memory_mb, the game's own without it (runtime/kernel.c rt_game_heap_pick).
 
@@ -1991,6 +2040,23 @@ def _arrow_stack_full(gen, a):
             'uint32_t full = (uint32_t)c->x[0] ^ 1u; '
             'c->x[23] = (uint32_t)c->x[23] == 2 && rt_infinite_arrows() ? 0 : full; }'
             f'  /* {a:#x}: eor w23, w0, #1 (a full stack: arrows with Infinite arrows) */')
+
+
+# More than 100 pieces of armor (runtime/pouch_room.c): the same function's one exit, its answer in w23 (after what Infinite
+# arrows makes of it), and the call that takes each item of a save into the pouch.
+
+def _pouch_room(gen, a):
+    assert _word(gen, a) == 0xaa1303e0, hex(_word(gen, a))  # mov x0, x19
+    return ('{ extern void rt_pouch_room(Cpu *); rt_pouch_room(c); c->x[0] = c->x[19]; }'
+            f'  /* {a:#x}: mov x0, x19 (whether the pouch has room) */')
+
+
+def _pouch_load_item(gen, a):
+    word = _word(gen, a)
+    assert word >> 26 == 0x25, hex(word)
+    target = a + sext(word & 0x3ffffff, 26) * 4
+    return (f'{{ extern void rt_pouch_loading(int); extern void f_{target:x}(Cpu *); rt_pouch_loading(1); '
+            f'c->x[30] = {a + 4:#x}ull; f_{target:x}(c); rt_pouch_loading(0); }}')
 
 
 # Accessibility > No bullet time (runtime/link_perks.c): whether Link's bow may slow time down now (1.9.0 0x7000cda080:
@@ -2640,7 +2706,9 @@ PATCHES = {
     'kf_angle': _kf_angle,
     'demo_move_arrive': _demo_move_arrive,
     'as_trigger_wait': _as_trigger_wait,
+    'as_mark': _as_mark,
     'climb_grip_still': _climb_grip_still,
+    'water_check_gap': _water_check_gap,
     'rail_point_radius': _rail_point_radius,
     'phys_tick': _phys_tick,
     'phys_tick_mt': _phys_tick,
@@ -2712,6 +2780,7 @@ PATCHES = {
     'game_shrine_buffer': _game_shrine_buffer,
     'game_shrine_heap': _game_shrine_heap,
     'texture_retry': _texture_retry,
+    'malice_draw': _malice_draw,
     'game_ui_heap': _game_heap_pick(0x52a03800, 0, 0x1c00000, 0x3600000),        # mov w0, #0x1c00000
     'game_ui_heap_b': _game_heap_pick(0x52a03600, 0, 0x1b00000, 0x3600000),      # mov w0, #0x1b00000
     'game_havok_heap': _game_heap_pick(0x52a05a03, 3, 0x2d00000, 0x3780000),     # mov w3, #0x2d00000
@@ -2741,6 +2810,7 @@ PATCHES = {
     'guard_just_window': _guard_just_window,
     'guard_just_read': _guard_just_read,
     'pouch_item_get': _pouch_item_get,
+    'load_steps_call': _load_steps_call,
     'sprint_cost': _sprint_cost,
     'sprint_press_cost': _sprint_cost,
     'bow_slow_cost': _bow_slow_cost,
@@ -2757,6 +2827,8 @@ PATCHES = {
     'horse_stick_scale': _horse_stick_scale,
     'horse_play_rate': _horse_play_rate,
     'arrow_stack_full': _arrow_stack_full,
+    'pouch_room': _pouch_room,
+    'pouch_load_item': _pouch_load_item,
     'bullet_time_ok': _bullet_time_ok,
     'demo_skip_state': _demo_skip_state,
     'rain_slip': _rain_slip,

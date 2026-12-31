@@ -40,10 +40,12 @@
 
 extern "C" {
 #include "../achievements.h"
+#include "../confirm_button.h"
 #include "../input_bind.h"
 #include "../language.h"
 #include "../game_flags.h"
 #include "../game_sites.h"
+#include "../nvn/glyphs.h"
 #include "../nvn/output_scale.h"
 #include "../problem_report.h"
 #include "../motion.h"
@@ -53,8 +55,10 @@ bool rtr_supported(void);  // (nvn/vulkan/raytrace.h)
 bool rtr_started_with(void);
 #include "../gamelib.h"
 #include "../color_grade.h"
+#include "../looks.h"
 #include "../light_colour.h"
 #include "../dlss_fetch.h"
+#include "../dualsense_speaker.h"
 #include "../xess_fetch.h"
 #include "../pc_cursor.h"
 #include "../window_size.h"
@@ -68,6 +72,7 @@ bool menu_size_list_up(void);
 bool renderer_gpu_rtx(void);                // vulkan/device.c, metal.m
 const char *vk_hdr_icc_description(void);   // runtime/nvn/vulkan/device.c
 const char *vk_hdr_output_name(void);       // "HDR10" or "SDR"
+bool vk_hdr_game_enabled(void);
 bool vk_feedback_once(void);                // runtime/nvn/vulkan/exec.c (Scene copies; Vulkan only)
 }
 
@@ -135,6 +140,13 @@ struct Item {
     bool (*value_off)(const Item &, int v);      // KIND_CHOICE: value v can't be picked yet (shown greyed)
     bool wrap;                                   // KIND_CHOICE: a step past either end goes to the other one
 };
+
+// A look is on and used (runtime/looks.h): the tone mapper and the LUT, which it replaces, are greyed
+#ifdef SW_METAL
+bool look_used(void) { return false; }
+#else
+bool look_used(void) { return g_settings.color_look && !vk_hdr_game_enabled(); }
+#endif
 
 std::vector<Item> g_items;
 void build_items(void);
@@ -249,9 +261,6 @@ const int k_shadow_order[] = {SHADOW_POTATO, SHADOW_CONSOLE, SHADOW_HIGH, SHADOW
 const char *const k_text[] = {"Off", "2x", "4x"};  // (sharper_text / 2)
 const char *const k_text_speed[TEXT_SPEED_COUNT] = {"Normal", "Fast", "Instant"};
 const char *const k_icons[] = {"Automatic", "Keyboard", "Xbox", "PlayStation", "Nintendo", "Steam Deck"};  // (ICONS_*)
-const char *const k_button_layout[BUTTON_LAYOUT_COUNT] = {
-    "Automatic", "Nintendo", "Swap A / B", "Xbox", "Swap X / Y", "GameCube"
-};  // (BUTTON_LAYOUT_*)
 const char *const k_rstick_rot[RSTICK_ROT_COUNT] = {"Off", "90 deg CW", "180 deg", "90 deg CCW"};  // (RSTICK_ROT_*)
 static int fps_at(int x) { const int *l; fps_choices(&l); return l[x]; }  // frame rate (0: Off, no limit)
 static int fps_count() { const int *l; return fps_choices(&l); }
@@ -286,6 +295,7 @@ static_assert(k_fov[FOV_DEFAULT_INDEX] == 100);
 constexpr int k_hud_size[] = HUD_SIZE_CHOICES;  // the HUD's size, % of the game's own (0: hidden)
 constexpr int HUD_SIZE_DEFAULT_INDEX = 11;
 static_assert(k_hud_size[HUD_SIZE_DEFAULT_INDEX] == 100);
+constexpr int k_loading_time[] = {0, 5, 10, 15};  // Minimum loading screen time, s
 constexpr int k_menu_speed[] = MENU_SPEED_CHOICES;  // menu cursor/UI speed, % of the game's own
 constexpr int MENU_SPEED_DEFAULT_INDEX = 3;
 static_assert(k_menu_speed[MENU_SPEED_DEFAULT_INDEX] == 100);
@@ -299,6 +309,7 @@ const char *const k_ds_speaker[DS_SPEAKER_COUNT] = {"Off", "Layered", "Focused"}
 constexpr int k_ds_speaker_vol[] = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};  // DualSense speaker loudness %
 constexpr int DS_SPEAKER_VOL_DEFAULT_INDEX = 4;
 static_assert(k_ds_speaker_vol[DS_SPEAKER_VOL_DEFAULT_INDEX] == DS_SPEAKER_VOL_DEFAULT);
+constexpr int k_ds_speaker_main[] = {0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100};  // %
 const char *const k_invert[] = {"Off", "Up and down", "Left and right", "Both"};  // (MOTION_INVERT_* bits)
 constexpr int k_motion_sens_y[] = MOTION_SENS_Y_CHOICES;  // vertical motion aiming, % of the motion sensitivity
 constexpr int MOTION_SENS_Y_DEFAULT = 5;
@@ -315,6 +326,22 @@ int nearest(const int *v, int n, float x) {
 }
 
 std::string pct(int v) { return std::to_string(v) + "%"; }
+
+// Confirm button's: what its value means here first (the page scrolls a long text along), then the row
+static const char *confirm_desc(const Item &) {
+    static std::string s;
+    const int now = confirm_button();
+    s.clear();
+    if (glyphs_hud_positions_stale()) s += std::string(tr("Restart the game to update the HUD buttons.")) + " ";
+    if (now == CONFIRM_CUSTOM)
+        s += std::string(tr("Custom: your earlier settings or key bindings don't match either layout. They stay as they "
+                            "are until you choose Right or Bottom.")) + " ";
+    else if (now == CONFIRM_RIGHT && bind_label_family() != 0)
+        s += std::string(tr("On your controller the right button confirms now. Bottom changes that.")) + " ";
+    s += tr("Which button confirms, in play and in every menu; the other one goes back. Right: the Nintendo layout. "
+            "Bottom: the Xbox layout, also for PlayStation controllers.");
+    return s.c_str();
+}
 
 Item toggle(int page, const char *title, const char *desc, int (*get)(const Item &), void (*set)(const Item &, int),
             int def) {
@@ -371,7 +398,7 @@ const char *ups_label(const Item &, int x) {
     if (u == UPSCALE_FSR1) return tr("AMD FSR 1");
     if (u == UPSCALE_FSR3) return upscaler_available(u) ? tr("AMD FSR 3") : soon("FSR 3");
     if (u == UPSCALE_FSR4)
-        return upscaler_available(u) ? tr("AMD FSR 4") : soon("FSR 4", fsr4_offered() ? "(coming soon)" : "(AMD Radeon only)");
+        return upscaler_available(u) ? tr("AMD FSR 4") : soon("FSR 4", fsr4_why_not());
     if (u == UPSCALE_XESS)
         return upscaler_available(u) ? tr("Intel XeSS")
                : soon("XeSS", xess_fetch_missing() ? "(download it in Savage Wind Configuration)" : "(libxess.dll needed)");
@@ -553,6 +580,16 @@ void build_items(void) {
     v.push_back(toggle(P_GAMEPLAY, "Continue after Game Over", "When Link dies, takes Continue by itself. If he dies again within a minute, the menu stays.",
                        [](const Item &) { return (int)g_settings.game_over_continue; },
                        [](const Item &, int x) { g_settings.game_over_continue = x; }, 0));
+    v.push_back(choice(P_GAMEPLAY, "Minimum loading screen time", "Keeps each loading screen up at least this long, to read its tip. The game waits behind it, in silence.",
+                       [](const Item &) { return N(k_loading_time); },
+                       [](const Item &, int x) {
+                           static char str[16];
+                           if (!k_loading_time[x]) return tr("Off");
+                           snprintf(str, sizeof str, tr("%d s"), (int)k_loading_time[x]);
+                           return (const char *)str;
+                       },
+                       [](const Item &) { return nearest(k_loading_time, N(k_loading_time), (float)g_settings.loading_time); },
+                       [](const Item &, int x) { g_settings.loading_time = (int)k_loading_time[x]; }, 0));
     v.push_back(choice(P_GAMEPLAY, "Dialogue text speed",
                        "How fast dialogue text appears during conversations.",
                        [](const Item &) { return N(k_text_speed); },
@@ -1296,9 +1333,12 @@ void build_items(void) {
     v.push_back(toggle(P_VIDEO_ADV, "Lamp and torch light", "The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.",
                        [](const Item &) { return (int)g_settings.local_lights; },
                        [](const Item &, int x) { g_settings.local_lights = x; }, 1));
-    v.push_back(toggle(P_VIDEO_ADV, "Tone mapper", "Filmic tone mapping and colour grade. Off: raw linear output without highlight compression.",
+    Item tone = toggle(P_VIDEO_ADV, "Tone mapper", "Filmic tone mapping and colour grade. Off: raw linear output without highlight compression.",
                        [](const Item &) { return (int)g_settings.tone_mapper; },
-                       [](const Item &, int x) { g_settings.tone_mapper = x; }, 1));
+                       [](const Item &, int x) { g_settings.tone_mapper = x; }, 1);
+    tone.value_off = [](const Item &, int) { return look_used(); };
+    tone.desc_fn = [](const Item &it) { return tr(look_used() ? "Not used while Clarity is on. Your choice is kept." : it.desc); };
+    v.push_back(tone);
     if (gamelib_compat())  // (runtime/gamelib.h: a CPU without FMA instructions; simd.h simd_fma_unfused)
         v.push_back(toggle(P_VIDEO_ADV, "Fast math", "Your CPU has no FMA instructions. On: faster, some results round a tiny bit differently from the console.",
                            [](const Item &) { return (int)g_settings.fast_fma; },
@@ -1402,6 +1442,17 @@ void build_items(void) {
                        [](const Item &) { return 41; }, signed_pct,
                        [](const Item &) { return g_settings.color_tint / 5 + 20; },
                        [](const Item &, int x) { g_settings.color_tint = (x - 20) * 5; }, 20));
+    // (runtime/looks.h: in place of the game's tone map and the LUT, whose rows are greyed meanwhile)
+    Item look = choice(P_COLOUR, "Clarity", "Looks from Cemu's Clarity pack, in place of the tone mapper and the LUT.",
+                       [](const Item &) { return look_count(); },
+                       [](const Item &, int x) { return x ? look_name(x) : tr("Off"); },
+                       [](const Item &) { return g_settings.color_look; },
+                       [](const Item &, int x) { g_settings.color_look = x; }, 0);
+    look.value_off = [](const Item &, int x) { return x && vk_hdr_game_enabled(); };
+    look.desc_fn = [](const Item &it) {
+        return tr(vk_hdr_game_enabled() ? "A look ends at white, so it isn't used while the picture is HDR." : it.desc);
+    };
+    v.push_back(look);
     Item lut = choice(P_COLOUR, "LUT", "A colour look. Yours: .cube or .png files in the luts folder.",
                       [](const Item &) { return g_nluts; },
                       [](const Item &, int x) { return x ? color_lut_name(x) : tr("None"); },
@@ -1409,6 +1460,8 @@ void build_items(void) {
                       [](const Item &, int x) {
                           snprintf(g_settings.color_lut, sizeof g_settings.color_lut, "%s", color_lut_id(x));
                       }, 0);
+    lut.value_off = [](const Item &, int) { return look_used(); };
+    lut.desc_fn = [](const Item &it) { return tr(look_used() ? "Not used while Clarity is on. Your choice is kept." : it.desc); };
     v.push_back(lut);
     v.push_back(choice(P_COLOUR, "LUT intensity", "How much of the LUT's look is used.",
                        [](const Item &) { return 11; },
@@ -1747,6 +1800,25 @@ void build_items(void) {
                                     DS_SPEAKER_VOL_DEFAULT_INDEX);
         it_ds_spk_vol.value_off = [](const Item &, int) { return g_settings.dualsense_speaker_mode == DS_SPEAKER_OFF; };
         v.push_back(it_ds_spk_vol);
+        Item it_main = choice(page, "Also on main speakers",
+                              "How loud the sounds the controller plays (Sheikah Slate, sensor, runes, heart alert) stay on the main speakers. 0%: only on the controller. Full volume whenever the controller isn't playing them. To start with: 50% in Layered, 25% in Focused (the sensor lower).",
+                              [](const Item &) { return N(k_ds_speaker_main); },
+                              [](const Item &, int x) {
+                                  static std::string str;
+                                  str = pct(k_ds_speaker_main[x]);
+                                  return str.c_str();
+                              },
+                              [](const Item &) {
+                                  return nearest(k_ds_speaker_main, N(k_ds_speaker_main),
+                                                 (float)dualsense_speaker_main_shown(g_settings.dualsense_speaker_mode, g_settings.dualsense_speaker_main));
+                              },
+                              [](const Item &, int x) {
+                                  g_settings.dualsense_speaker_main =
+                                      dualsense_speaker_main_stored(g_settings.dualsense_speaker_mode, k_ds_speaker_main[x]);
+                              }, 0);
+        it_main.reset = [](const Item &) { g_settings.dualsense_speaker_main = DS_SPEAKER_MAIN_MODE; };
+        it_main.value_off = [](const Item &, int) { return g_settings.dualsense_speaker_mode == DS_SPEAKER_OFF; };
+        v.push_back(it_main);
     };
     add_ds_speaker_rows(P_AUDIO);
     v.push_back(choice(P_AUDIO, "Audio output", "Stereo, 5.1 surround speakers, or 3D spatial sound for headphones. Surround 5.1 is untested on real 5.1 speakers.",
@@ -1769,6 +1841,17 @@ void build_items(void) {
                        [](const Item &, int x) { g_settings.mute_unfocused = x; }, 0));
 
     // Controls
+    Item it_confirm = choice(P_CONTROLS, "Confirm button", nullptr, [](const Item &) { return (int)CONFIRM_COUNT; },
+                             [](const Item &, int x) {
+                                 static const char *const o[CONFIRM_COUNT] = {"Right (Nintendo)", "Bottom (Xbox, PlayStation)", "Custom"};
+                                 return tr(o[x]);
+                             },
+                             [](const Item &) { return confirm_button(); },
+                             [](const Item &, int x) { bind_capture_cancel(), confirm_button_set(x); }, CONFIRM_RIGHT);
+    // (Custom can't be picked: greyed, except while it is what the player has)
+    it_confirm.value_off = [](const Item &, int x) { return x == CONFIRM_CUSTOM && confirm_button() != CONFIRM_CUSTOM; };
+    it_confirm.desc_fn = confirm_desc;
+    v.push_back(it_confirm);
     v.push_back(toggle(P_CONTROLS, "Controller rumble", "Vibrate the controller during play.",
                        [](const Item &) { return (int)g_settings.rumble; },
                        [](const Item &, int x) { g_settings.rumble = x; }, 1));
@@ -1828,15 +1911,6 @@ void build_items(void) {
                        "In the game's menus, pressing past the last item goes to the first, and back.",
                        [](const Item &) { return (int)g_settings.menu_wrap; },
                        [](const Item &, int x) { g_settings.menu_wrap = x; }, 0));
-    v.push_back(toggle(P_CONTROLS, "Xbox menu confirm/back",
-                       "Use the bottom button (Xbox A) to confirm and the right button (Xbox B) to go back in Savage Wind menus without swapping in-game controls.",
-                       [](const Item &) { return (int)g_settings.menu_xbox_ab; },
-                       [](const Item &, int x) { g_settings.menu_xbox_ab = x; }, 0));
-    v.push_back(toggle(P_CONTROLS, "Swap A and B in game menus",
-                       "Swap the A and B controller buttons inside the game's own menus and title screen (bottom button "
-                       "confirms, right button goes back), without changing gameplay controls.",
-                       [](const Item &) { return (int)g_settings.game_menu_swap_ab; },
-                       [](const Item &, int x) { g_settings.game_menu_swap_ab = x != 0; }, 0));
     v.push_back(toggle(P_CONTROLS, "Prompts follow action bindings",
                        "In play, prompts show the buttons you bound, the rune's in its own spot.",
                        [](const Item &) { return (int)g_settings.prompts_follow; },
@@ -2022,12 +2096,6 @@ void build_items(void) {
                        [](const Item &, int x) { return tr(k_icons[x]); },
                        [](const Item &) { return g_settings.button_icons; },
                        [](const Item &, int x) { g_settings.button_icons = x; }, ICONS_AUTO));
-    v.push_back(choice(P_CONTROLS, "HUD button layout",
-                       "Where the four face buttons sit on the HUD diamond, from the next start. Automatic: follows your bindings.",
-                       [](const Item &) { return N(k_button_layout); },
-                       [](const Item &, int x) { return tr(k_button_layout[x]); },
-                       [](const Item &) { return g_settings.button_layout; },
-                       [](const Item &, int x) { g_settings.button_layout = x; }, BUTTON_LAYOUT_AUTO));
 
     // Key bindings: one row per action (key | controller button), then the inputs no action covers. A waits for the
     // next press: a key or mouse button binds the keyboard side, a controller button the controller side
@@ -2048,8 +2116,12 @@ void build_items(void) {
     // the game's menus: what the Switch buttons do outside the actions, listed by function (never by button name)
     for (int sl : {BIND_PLUS, BIND_MINUS, BIND_UP, BIND_LEFT, BIND_RIGHT, BIND_DOWN, BIND_A, BIND_B, BIND_X, BIND_Y,
                    BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_MENU_SUBTAB_PREV, BIND_MENU_SUBTAB_NEXT, BIND_DURABILITY,
-                   BIND_MAP_PLACES})
+                   BIND_MAP_PLACES, BIND_ARMOR_NEXT, BIND_ARMOR_PREV}) {
         bind(sl, bind_input_name(sl));
+        if (sl == BIND_ARMOR_NEXT || sl == BIND_ARMOR_PREV)
+            v.back().desc = "While playing: puts on another armor set you own, two pieces or more.";
+        if (const char *help = bind_tab_help(sl)) v.back().desc = help;
+    }
     // Esc and F2 are hard-wired (the game can always be paused, the cursor freed): shown greyed, never rebound
     v.push_back(button(P_BINDS, "Pause menu / back", "Fixed: this key always works.", "", A_FIXED, 0));
     v.push_back(button(P_BINDS, "Free mouse cursor", "Fixed: this key frees the mouse cursor.", "", A_FIXED, 1));
@@ -2888,7 +2960,7 @@ void quit_poll(void) {
 
 // ---- The F1 menu (runtime/ui/menu.mm): the rows of these pages it has none of its own for, through the same Items, so
 // both menus change a setting the same way (the game's Options screen gives way to the F1 menu: rt_pause_button)
-static const char *const k_f1_gameplay[] = {"Start at Continue", "Continue after Game Over", "Skip fast travel animation", "Skip cutscenes", "Dialogue text speed",
+static const char *const k_f1_gameplay[] = {"Start at Continue", "Continue after Game Over", "Minimum loading screen time", "Skip fast travel animation", "Skip cutscenes", "Dialogue text speed",
                                             "Keep crouch after camera",
                                             "Day/night cycle length", "Mirrored world", "Rain frequency", "Thunderstorm frequency",
                                             "Rain intensity", "Champion staged recharge", "Quick inventory sorting",
@@ -2901,13 +2973,14 @@ static const char *const k_f1_gameplay[] = {"Start at Continue", "Continue after
                                             "Manual achievement reward claim"};
 // (not the stick dead zones: runtime/ui/menu.mm draws them as 1% sliders, and a second row of the same name is an
 // ImGui ID conflict, #1337)
-static const char *const k_f1_controls[] = {"Button icons", "HUD button layout", "Prompts follow action bindings",
-                                            "Menus wrap around", "Xbox menu confirm/back", "Swap A and B in game menus", "Guide button opens menu",
+static const char *const k_f1_controls[] = {"Button icons", "Prompts follow action bindings",
+                                            "Menus wrap around", "Guide button opens menu",
                                             "Input source", "Right stick rotation",
                                             "Right stick menu debounce", "Motion source", "Active motion device",
                                             "Motion sensitivity", "Vertical motion sensitivity", "Invert motion",
                                             "Lean to turn", "Shrine keyboard gyro", "Shrine mouse drag",
                                             "Shrine stick tilt speed", "Invert shrine stick tilt"};
+static const char *const k_f1_confirm[] = {"Confirm button"};
 static const char *const k_f1_access[] = {"Colour vision", "Correction strength", "Dialogue text size"};
 // (the assists: every player's, so the Gameplay page and not Cheats, which is developer mode only)
 static const char *const k_f1_assists[] = {"God mode", "Health regeneration", "No fall damage", "Enemy HP on screen",
@@ -2946,21 +3019,30 @@ static void f1_item_row(const Item &it) {
     }
 }
 
-// which: 0 Gameplay, 1 Controls, 2 Accessibility (colour vision), 3 Accessibility (the assists)
+// which: 0 Gameplay, 1 Controls, 2 Accessibility (colour vision), 3 Accessibility (the assists), 4 Controls' first row
 void game_items_f1_rows(int which) {
     ensure_items();
     const char *const *titles = which == 0   ? k_f1_gameplay
                                 : which == 1 ? k_f1_controls
                                 : which == 2 ? k_f1_access
+                                : which == 4 ? k_f1_confirm
                                              : k_f1_assists;
     size_t n = which == 0   ? std::size(k_f1_gameplay)
                : which == 1 ? std::size(k_f1_controls)
                : which == 2 ? std::size(k_f1_access)
+               : which == 4 ? std::size(k_f1_confirm)
                             : std::size(k_f1_assists);
-    int page = which == 0 ? P_GAMEPLAY : which == 1 ? P_CONTROLS : P_ACCESS;
+    int page = which == 0 ? P_GAMEPLAY : which == 1 || which == 4 ? P_CONTROLS : P_ACCESS;
     for (size_t t = 0; t < n; t++)  // (in this list's order)
         for (const Item &it : g_items)
             if (it.page == page && !strcmp(it.title, titles[t])) { f1_item_row(it); break; }
+}
+
+// Why FSR 4 is greyed: the real reason, not only the card (AMD has no library for Linux, #1984)
+extern "C" const char *fsr4_why_not(void) {
+    int s = fsr4_state();
+    return s == FSR4_OK ? "(coming soon)" : s == FSR4_NOT_AMD ? "(AMD Radeon only)"
+         : s == FSR4_NO_LIBRARY ? "(AMD library missing)" : "(not on this GPU)";
 }
 
 // The game gets no A while the Achievements page is up (runtime/hle/input.c): A on a row would move the cursor onto
@@ -3185,7 +3267,8 @@ extern "C" int rt_opt_store(uint64_t row) {
     // (the sizes offered follow Fullscreen, texts and Upscaler mode's values the upscaler; Colour: the preset sets the
     // sliders, they the preset). A value kept on show because it couldn't be picked goes once it can (Upscaler mode
     // after Off: the mode stored, not the Off shown).
-    if (it->page == P_VIDEO || it->page == P_VIDEO_ADV || it->page == P_HDR || it->page == P_COLOUR) {
+    if (it->page == P_VIDEO || it->page == P_VIDEO_ADV || it->page == P_HDR || it->page == P_COLOUR ||
+        !strcmp(it->title, "DualSense speaker")) {  // (the row under it stands at the mode's own value)
         for (size_t i = 0; i < g_items.size() && i < g_shown.size(); i++) {
             const Item &o = g_items[i];
             // The mode row's values depend on the upscaler (Off is one grey value; DLSS adds DLAA). A highlight
@@ -3200,7 +3283,7 @@ extern "C" int rt_opt_store(uint64_t row) {
         mark_all_rows(rd64(row));
     }
     if (past_end) g_dirty.push_back(row);                // (first: the row shows the value at the other end)
-    else if (it->page == P_ACCESS && it->desc_fn) g_dirty.push_back(row);  // (Colour vision: the text names the type)
+    else if ((it->page == P_ACCESS || it->page == P_CONTROLS) && it->desc_fn) g_dirty.push_back(row);  // (Colour vision: the text names the type; Confirm button's says what is in use)
     return 1;
 }
 

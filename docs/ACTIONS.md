@@ -76,6 +76,16 @@ actions are rows of their own, bound to the same raw slots with the same default
 | Menu: previous / next tab 2 | ZL / ZR | ZL / ZR | the same, in the menus that use the triggers |
 | Menu: inspect / zoom | right stick click | right stick click | inspect an item, zoom the map |
 
+The two sub-tab rows (Menu: previous / next sub-tab: the inventory's categories, the quest log's lists) have nothing
+bound by default; the right stick does it. Bound to a button of the four main tab rows, a sub-tab row takes it from
+them, and the other way round: the row that loses it is left unbound. The actions of that button (Aim rune on L) keep it.
+
+Next / Previous armor set (`armor_next`, `armor_prev`; #643) are Savage Wind's own and unbound by default. While playing
+they put on the next owned series of two pieces or more, in the inventory's order: the same sets as Equip Set
+(`runtime/equip_set.c`). Two outfits of one series are a set each when their dyes differ (#1988). A slot the set has no
+piece for keeps what Link wears. They do nothing in a menu, in a scene or where the game forbids changing equipment, and
+share their button or key with anything, like Walk and Tilt.
+
 Left stick click (Crouch, a menu use) has no function of its own beyond the action, so it is not listed; it keeps its
 slot and default. D-pad down's own is Magnesis pulling closer (#967); Call horse and Throw distance, its actions, keep
 their own bindings when it moves. Two greyed rows, Esc and F2, are fixed

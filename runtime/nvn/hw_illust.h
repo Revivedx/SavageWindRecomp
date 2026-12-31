@@ -9,7 +9,7 @@
 enum { HW_ILLUST_FRONT, HW_ILLUST_TOP, HW_ILLUST_TIP_ZL, HW_ILLUST_TIP_ZR, HW_ILLUST_TIP_FACE, HW_ILLUST_TIP_STICK,
        HW_ILLUST_COUNT };
 // The devices drawn instead of the Switch
-enum { HW_DEVICE_DECK, HW_DEVICE_XBOX, HW_DEVICE_PS5, HW_DEVICE_COUNT };
+enum { HW_DEVICE_DECK, HW_DEVICE_XBOX, HW_DEVICE_PS5, HW_DEVICE_PS4, HW_DEVICE_COUNT };
 
 // The illustration of kind `which` (HW_ILLUST_*) the texture holds, -1 when it is none: an R8G8 (grey, alpha) texture
 // w x h texels, rows `row` bytes apart in lin, recognised by its size and contents.

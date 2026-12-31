@@ -80,7 +80,8 @@ static uint16_t req_low, req_high;
 static int req_tension;
 #define LED_NONE 0xFFFFFFFFu
 static uint32_t req_led = LED_NONE;
-static bool led_forget;  // (a controller was closed: its address may be the next one's)
+static bool led_forget;  // (send the colour even if it is the last one: a controller was closed and its address may be the
+                         //  next one's, or LED_AGAIN_MS)
 static bool req_spk_on;
 static int req_spk_vol;
 static uint64_t req_seq, done_seq, pad_close_gen;
@@ -237,12 +238,19 @@ static uint32_t lightbar_colour(SDL_Gamepad *pad, bool focused) {
     return last;
 }
 
+// Steam, open beside the game, sets its own colour about a second after a controller connects, and ours, sent only when it
+// changes, stayed under it until Link's health changed (#1676). So it is sent once more, this long after a controller
+// connects or becomes the one in use: past the 5 s in which SDL drops a colour it has just sent (SDL_LED_MIN_REPEAT_MS).
+// Once only: a program that keeps setting its own would take turns with us.
+#define LED_AGAIN_MS 6000
+
 void vibration_update(SDL_Gamepad *pad, bool focused, int tension) {
     static SDL_Gamepad *last_pad;
     static uint16_t last_low, last_high;
     static uint64_t last_ms;
     static int last_tension;
     static uint32_t last_led = LED_NONE;
+    static uint64_t led_again_at;  // (0: sent again already)
     static bool last_spk_on;
     static int last_spk_vol;
     if (!pad || !focused || !g_settings.rumble) vibration_clear();
@@ -276,9 +284,12 @@ void vibration_update(SDL_Gamepad *pad, bool focused, int tension) {
     pthread_mutex_unlock(&lock);
     if (haptics) low = high = 0;
     uint64_t now = SDL_GetTicks();
+    if (changed) led_again_at = now + LED_AGAIN_MS;
+    bool led_again = led_again_at && now >= led_again_at && focused;
+    if (led_again) led_again_at = 0, led_again = g_settings.dualsense_lightbar && led != LED_NONE;
     bool spk_changed = spk_on != last_spk_on || (spk_on && spk_vol != last_spk_vol);
     // A short lease stops the motors if the event loop stalls; refresh unchanged effects while it is alive.
-    if (!changed && !spk_changed && tension == last_tension && led == last_led && low == last_low && high == last_high && (!(low || high) || now - last_ms < 50)) return;
+    if (!changed && !spk_changed && !led_again && tension == last_tension && led == last_led && low == last_low && high == last_high && (!(low || high) || now - last_ms < 50)) return;
     static int nlog;  // (SAVAGEWIND_MOTION_LOG: rumble going on and off, next to the sensor stream's health - a
                       // controller might change its sensor reports once it rumbles, #220)
     if (!(low || high) != !(last_low || last_high) && ENV("SAVAGEWIND_MOTION_LOG") && nlog < 200) {
@@ -308,6 +319,7 @@ void vibration_update(SDL_Gamepad *pad, bool focused, int tension) {
         req_high = high;
         req_tension = tension;
         req_led = led;
+        if (led_again) led_forget = true;
         req_spk_on = spk_on;
         req_spk_vol = spk_vol;
         req_seq++;

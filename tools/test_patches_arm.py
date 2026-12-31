@@ -55,7 +55,7 @@ int feclearexcept(int), fetestexcept(int), fesetround(int), fegetround(void);
 SHARED = 'static uint64_t qr_chest_ai, qr_query, qr_toast;\nstatic unsigned qr_chest_mode;\nstatic int qr_toast_saved;\n'
 # Patches that read more of the game's code than the patterns have. A new one has to be looked at by hand
 NOT_COVERED = {'arabic_print', 'arabic_lines', 'stale_actor_target', 'stale_actor_flag', 'stale_actor_flag2',
-               'stale_actor_flag3', 'stale_actor_flag4'}
+               'stale_actor_flag3', 'stale_actor_flag4', 'malice_draw'}
 
 
 def load_patches():

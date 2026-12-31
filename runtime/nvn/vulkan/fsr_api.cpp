@@ -40,6 +40,7 @@ static PfnFfxCreateContext create_context;
 static PfnFfxDestroyContext destroy_context;
 static PfnFfxQuery query;
 static PfnFfxDispatch dispatch;
+static char not_found[2400];  // (where the library was looked for, when no file was there)
 
 extern "C" bool fsr_api_present(void) {
     static int have = -1;
@@ -53,7 +54,10 @@ extern "C" bool fsr_api_present(void) {
     wchar_t *slash = wcsrchr(path, L'\\');
     if (!slash) return false;
     wcscpy(slash + 1, L"amd_fidelityfx_loader_vk.dll");
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return false;
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+        WideCharToMultiByte(CP_UTF8, 0, path, -1, not_found, sizeof not_found, NULL, NULL);
+        return false;
+    }
     HMODULE m = LoadLibraryW(path);
     if (!m) {
         LOG("[fsr] amd_fidelityfx_loader_vk.dll did not load (error %lu)\n", (unsigned long)GetLastError());
@@ -75,7 +79,11 @@ extern "C" bool fsr_api_present(void) {
     if (env && *env) snprintf(path, sizeof path, "%s", env);
     else if (!rt_resource(FSR_SO, NULL, path, sizeof path)) snprintf(path, sizeof path, "%s/" FSR_SO, rt_data_root());
     FILE *f = fopen(path, "rb");
-    if (!f) return false;
+    if (!f) {
+        if (env && *env) snprintf(not_found, sizeof not_found, "%s (SAVAGEWIND_FSR4_LIB)", path);
+        else snprintf(not_found, sizeof not_found, FSR_SO " next to the executable, and %s", path);
+        return false;
+    }
     fclose(f);
     void *m = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!m) {
@@ -103,6 +111,7 @@ static uint32_t ver_key[5];  // (minor and patch number of the version kept, to 
 static char ver_name[5][32];
 static std::atomic<bool> ver_have[5];
 static bool amd_gpu;
+static bool answered;  // (the DLL listed its versions)
 
 static void layout(VkCommandBuffer cb, VkImage image, VkImageLayout from, VkImageLayout to) {
     VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -364,10 +373,14 @@ static PFN_vkVoidFunction VKAPI_PTR device_proc(VkDevice dev, const char *name) 
 static VkDeviceContext dev_ctx;
 
 extern "C" void fsr_api_probe(VkDevice dev, VkPhysicalDevice phys) {
-    if (!fsr_api_present()) return;
     VkPhysicalDeviceProperties p;
     vkGetPhysicalDeviceProperties(phys, &p);
     amd_gpu = p.vendorID == 0x1002;
+    if (!fsr_api_present()) {
+        static bool said;
+        if (amd_gpu && not_found[0] && !said) LOG("[fsr] no AMD FSR 4 library here: looked for %s\n", not_found), said = true;
+        return;
+    }
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(phys, &mp);
     for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
@@ -412,6 +425,7 @@ extern "C" void fsr_api_probe(VkDevice dev, VkPhysicalDevice phys) {
         snprintf(ver_name[major], sizeof ver_name[major], "%s", s);  // (a copy: AMD says the names may be overwritten)
         ver_have[major] = true;
     }
+    answered = true;
     // FSR 4 runs on AMD Radeon graphics only
     if (ver_have[4] && !amd_gpu) ver_have[4] = false;
     LOG("[fsr] AMD FSR API: upscaler versions %s%s\n", list,
@@ -421,6 +435,9 @@ extern "C" void fsr_api_probe(VkDevice dev, VkPhysicalDevice phys) {
 extern "C" bool vk_api12(void);  // (device.c)
 extern "C" bool fsr_api_has(int major) { return major >= 1 && major <= 4 && ver_have[major] && !vk_api12(); }
 extern "C" bool fsr4_available(void) { return fsr_api_has(4); }
+extern "C" int fsr4_state(void) {
+    return fsr4_available() ? FSR4_OK : !amd_gpu ? FSR4_NOT_AMD : !answered ? FSR4_NO_LIBRARY : FSR4_NOT_OFFERED;
+}
 extern "C" bool fsr3_api_wanted(void) {
     static int on = -1;
     if (on < 0) on = getenv("SAVAGEWIND_FSR3_API") && atoi(getenv("SAVAGEWIND_FSR3_API")) != 0;

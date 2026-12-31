@@ -118,6 +118,40 @@ int main(void) {
     assert(g_bind_key[BIND_WALK] == SDL_SCANCODE_GRAVE);
     bind_reset(BIND_DEV_KEY);
 
+    // A sub-tab row takes its button from the main tab rows, main or second, and gives it back the same way; nothing
+    // else loses one, and the actions of L in play keep theirs (D1658)
+    bind_reset(BIND_DEV_PAD);
+    const int lb = SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, y = g_bind_pad[BIND_Y], rune = act_bound(BIND_DEV_PAD, 33, false);
+    int d, s, other, serial;
+    assert(g_bind_pad[BIND_L] == lb && rune == lb);
+    e = (SDL_Event){0}; e.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+    bind_capture_begin(BIND_DEV_PAD, BIND_MENU_SUBTAB_PREV);
+    e.gbutton.button = (Uint8)y;
+    assert(bind_capture_event(&e)); ended(1);
+    assert(g_bind_pad[BIND_Y] == y);  // (Menu: sort keeps its button)
+    bind_capture_begin(BIND_DEV_PAD, BIND_MENU_SUBTAB_PREV);
+    e.gbutton.button = (Uint8)lb;
+    assert(bind_capture_event(&e));
+    assert(bind_last_result(&d, &s, &other, &serial) == 8 && s == BIND_MENU_SUBTAB_PREV && other == BIND_L);
+    assert(g_bind_pad[BIND_MENU_SUBTAB_PREV] == lb && g_bind_pad[BIND_L] == -1 && g_bind_pad[BIND_Y] == y);
+    assert(act_bound(BIND_DEV_PAD, 33, false) == rune && bind_actions_follow());
+    bind_actions_follow_now();
+    assert(act_bound(BIND_DEV_PAD, 33, false) == rune);
+    bind_capture_begin(BIND_DEV_PAD, BIND_L);
+    assert(bind_capture_event(&e)); ended(8);
+    assert(g_bind_pad[BIND_L] == lb && g_bind_pad[BIND_MENU_SUBTAB_PREV] == -1);
+    bind_capture_begin_alt(BIND_DEV_PAD, BIND_MENU_SUBTAB_NEXT, true);  // (the second button does it too)
+    e.gbutton.button = SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER;
+    assert(bind_capture_event(&e)); ended(8);
+    assert(g_bind_pad2[BIND_MENU_SUBTAB_NEXT] == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER && g_bind_pad[BIND_R] == -1);
+    bind_reset(BIND_DEV_KEY);
+    bind_capture_begin(BIND_DEV_KEY, BIND_MENU_SUBTAB_PREV);
+    e = (SDL_Event){0}; e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = SDL_SCANCODE_Q;
+    assert(bind_capture_event(&e)); ended(8);
+    assert(g_bind_key[BIND_MENU_SUBTAB_PREV] == SDL_SCANCODE_Q && g_bind_key[BIND_L] == 0 && bind_actions_follow());
+    bind_reset(BIND_DEV_KEY);
+    bind_reset(BIND_DEV_PAD);
+
     puts("binding capture: confirm releases, assignments, cancellation and timeout passed");
     return 0;
 }

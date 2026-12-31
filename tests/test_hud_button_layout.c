@@ -7,6 +7,7 @@
 
 #define main unused_fs_main
 #include "../runtime/settings.c"
+#include "../runtime/looks.c"
 #include "../runtime/hle/bindings.c"
 // The HUD's panes, made up: glyphs.c moves them, and there is no game to have them
 static uint64_t fake_slot_pane(int slot, const char *name) {

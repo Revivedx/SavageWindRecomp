@@ -17,6 +17,7 @@
 #include "ui_theme.h"
 
 extern "C" {
+#include "../kernel.h"
 #include "../mods.h"
 #include "../settings.h"
 }
@@ -356,30 +357,66 @@ void mods_tab_draw(bool in_game, bool *want_restart) {
         }
     }
 
-    // game_memory_mb (runtime/kernel.c kernel_memory_setup): the game's heap at 6144 MB instead of its own 3120, read
-    // once when the game starts. Off by default; under 12 GB of RAM it can only be turned off.
+    // game_memory_mb (runtime/game_memory.h): the game's heap at 6144 MB (On) or 8192 (Maximum) instead of its own 3120,
+    // read once when the game starts. Off by default; under 12 GB of RAM it can only be turned off.
     opt_section("HD texture packs");
     {
-        bool more = g_settings.game_memory_mb > 0, low_ram = SDL_GetSystemRAM() < 12 * 1024;
-        if (low_ram && !more) opt_disable_next();
-        if (opt_toggle("More memory for HD textures", &more, false,
-                       low_ram ? "Needs a PC with 16 GB of RAM: it gives the game 6 GB of memory instead of its own 3 GB, "
-                                 "for big HD texture packs."
-                               : "Gives the game 6 GB of memory instead of its own 3 GB, so big HD texture packs load. It "
-                                 "uses about 3 GB more RAM, with or without a pack: leave it off if you don't use one. "
-                                 "Takes effect the next time the game starts.")) {
-            g_settings.game_memory_mb = more ? 6144 : 0;
+        static const char *const names[] = {"Off", "On", "Maximum"};
+        static const char *const whys[] = {
+            NULL,
+            "Maximum is only on Windows for now.",
+            "Maximum is only for NVIDIA graphics cards for now.",
+            "Maximum needs a PC with 32 GB of RAM.",
+            "Maximum needs a graphics card with 8 GB of memory.",
+            "Maximum needs a newer NVIDIA driver.",
+            "Maximum doesn't work together with Use less RAM: turn that off first, then restart.",
+            "When Savage Wind started, %.1f GB of memory was free and Maximum needs 18.5: it runs as On. Close other programs "
+            "and start it again.",
+        };
+        static_assert(GAME_MEMORY_MAXIMUM_FREE_MB == 18944, "18.5 GB, in the texts");
+        static int shown = -1;
+        GameMemoryWhy why = kernel_memory_maximum_why();
+        bool low_ram = SDL_GetSystemRAM() < 12 * 1024;
+        const bool avail[] = {true, !low_ram, why == GAME_MEMORY_FITS || why == GAME_MEMORY_FREE};  // (free: it can be picked for the next start)
+        int step = g_settings.game_memory_mb <= 0 ? 0 : g_settings.game_memory_mb < GAME_MEMORY_MAXIMUM_MB ? 1 : 2;
+        std::string desc =
+            low_ram ? tr("Needs a PC with 16 GB of RAM: it gives the game 6 GB of memory instead of its own 3 GB, "
+                         "for big HD texture packs.")
+            : (shown < 0 ? step : shown) == 2
+                ? tr("Gives the game 8 GB of memory, up to 3.5 GB of it for textures. For an HD texture pack whose textures "
+                     "still go missing with On. The game then takes 13 to 15 GB of RAM and up to 5 GB of video memory, "
+                     "and makes a few of its shaders again once. Close other programs first: with less than 18.5 GB of memory "
+                     "free it starts as On. New and little tested. Takes effect the next time the game starts.")
+                : tr("Gives the game 6 GB of memory instead of its own 3 GB, so big HD texture packs load. It "
+                     "uses about 3 GB more RAM, with or without a pack: leave it off if you don't use one. "
+                     "Takes effect the next time the game starts.");
+        if (!low_ram && whys[why] && (shown < 0 ? step : shown) == 2) {
+            char because[512];
+            if (why == GAME_MEMORY_FREE) snprintf(because, sizeof because, tr(whys[why]), kernel_memory_free_mb() / 1024.0);
+            else snprintf(because, sizeof because, "%s", tr(whys[why]));
+            desc = std::string(because) + "\n\n" + desc;
+        }
+        if (opt_choice_avail("More memory for HD textures", &step, &shown, names, avail, 3, 0, desc.c_str())) {
+            g_settings.game_memory_mb = step == 2 ? GAME_MEMORY_MAXIMUM_MB : step ? GAME_MEMORY_ON_MB : 0;
             settings_save();
         }
-        // (left on from a pack since taken out, or turned on hoping for more speed: it only takes RAM the
-        // PC may be short of, #1961)
-        if (!in_game && !opt_section_collapsed() && more && !env && !g_list.enabled_count &&
-            (swmm.empty() || !g_settings.swmm_mods)) {
+        // Said under the row, not only in its help: Maximum that runs as On (#1861; in the game only if it started with
+        // Maximum); and left on from a pack since taken out, or turned on hoping for more speed: it only takes RAM the
+        // PC may be short of (#1961)
+        const char *note = NULL;
+        char refused[512];
+        if (step == 2 && why == GAME_MEMORY_FREE && !(in_game && kernel_memory_changed(g_settings.game_memory_mb))) {
+            snprintf(refused, sizeof refused, tr(whys[why]), kernel_memory_free_mb() / 1024.0);
+            note = refused;
+        } else if (!in_game && step && !g_list.enabled_count && (swmm.empty() || !g_settings.swmm_mods))
+            note = tr(step == 2 ? "No mod is on. Without an HD texture pack this only uses more RAM."
+                                : "No mod is on. Without an HD texture pack this only uses about 3 GB more RAM.");
+        if (note && !env && !opt_section_collapsed()) {
             float pad = ImGui::GetFontSize() * 32 / 34;  // (where the rows' labels start)
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + pad);
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - pad);
             ImGui::PushStyleColor(ImGuiCol_Text, UI_YELLOW);
-            ImGui::TextUnformatted(tr("No mod is on. Without an HD texture pack this only uses about 3 GB more RAM."));
+            ImGui::TextUnformatted(note);
             ImGui::PopStyleColor();
             ImGui::PopTextWrapPos();
         }

@@ -39,6 +39,7 @@ void motion_mouse_yaw(float y){(void)y;abort();}
 void motion_script(float a,float b,float c,float d){(void)a;(void)b;(void)c;(void)d;abort();}
 void watch_arm(void){abort();}
 bool menu_input_captured(void){return captured;}
+void equip_set_step(int by) { (void)by; }
 bool framepace_menu_ui(void){return paused;}
 bool framepace_title_ui(void){return false;}
 bool framepace_dialogue_ui(void){return false;}

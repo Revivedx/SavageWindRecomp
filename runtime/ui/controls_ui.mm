@@ -19,14 +19,24 @@ extern "C" {
 }
 extern "C" bool control_enabled(void);  // runtime/control.c: is the test endpoint on (SAVAGEWIND_CONTROL)?
 
+// A binding's button. The menu under it (Unbind, Use default) opens with a right click, and without a mouse with Delete
+// or the controller's top face button. ImGui presses the button too with that one: such a press doesn't count.
+static bool binding_button(const char *lbl, ImVec2 size) {
+    const bool pressed = ImGui::Button(lbl, size), top = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false);
+    if (ImGui::IsItemFocused() && !bind_capture_active(NULL, NULL, NULL) &&
+        (top || ImGui::IsKeyPressed(ImGuiKey_Delete, false))) ImGui::OpenPopup(ImGui::GetItemID());
+    return pressed && !top;
+}
+
+// (### in their labels: the button is the same one whatever it says, so the cursor stays on it when its binding changes)
 static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_left) {
     char lbl[96], lbl2[96];
     const bool cap_alt = bind_capture_is_alt();
     const bool waiting = cap_dev == dev && cap_slot == slot && !cap_alt;
     const bool waiting2 = cap_dev == dev && cap_slot == slot && cap_alt;
-    if (waiting) snprintf(lbl, sizeof lbl, "%s  %d##%d_%d", tr(dev == BIND_DEV_PAD ? "Press a button..." : "Press a key..."),
+    if (waiting) snprintf(lbl, sizeof lbl, "%s  %d###%d_%d", tr(dev == BIND_DEV_PAD ? "Press a button..." : "Press a key..."),
                           (ms_left + 999) / 1000, dev, slot);
-    else snprintf(lbl, sizeof lbl, "%s##%d_%d", tr(dev == BIND_DEV_PAD ? bind_pad_label(bind_host(dev, slot, false), fam) :
+    else snprintf(lbl, sizeof lbl, "%s###%d_%d", tr(dev == BIND_DEV_PAD ? bind_pad_label(bind_host(dev, slot, false), fam) :
                                                     bind_key_label(bind_host(dev, slot, false))), dev, slot);
     // changed from the default: gold text; the same button / key on two inputs (a hand-edited savagewind.ini): red
     const int16_t *t = dev == BIND_DEV_PAD ? g_bind_pad : g_bind_key;
@@ -44,7 +54,7 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
     float w2 = avail * 0.34f;
     float w1 = avail - w2 - gap;
     if (w1 < 1) w1 = avail * 0.6f;
-    if (ImGui::Button(lbl, ImVec2(w1, 0))) {
+    if (binding_button(lbl, ImVec2(w1, 0))) {
         if (waiting) bind_capture_cancel();
         else bind_capture_begin(dev, slot);
     }
@@ -59,14 +69,14 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
     ImGui::SameLine();
     int h2 = dev == BIND_DEV_PAD ? g_bind_pad2[slot] : g_bind_key2[slot];
     bool has2 = dev == BIND_DEV_PAD ? (h2 >= 0) : (h2 > 0);
-    if (waiting2) snprintf(lbl2, sizeof lbl2, "... %d##2_%d_%d", (ms_left + 999) / 1000, dev, slot);
-    else if (has2) snprintf(lbl2, sizeof lbl2, "%s##2_%d_%d", tr(dev == BIND_DEV_PAD ? bind_pad_label(h2, fam) : bind_key_label(h2)), dev, slot);
-    else snprintf(lbl2, sizeof lbl2, "+##2_%d_%d", dev, slot);
+    if (waiting2) snprintf(lbl2, sizeof lbl2, "... %d###2_%d_%d", (ms_left + 999) / 1000, dev, slot);
+    else if (has2) snprintf(lbl2, sizeof lbl2, "%s###2_%d_%d", tr(dev == BIND_DEV_PAD ? bind_pad_label(h2, fam) : bind_key_label(h2)), dev, slot);
+    else snprintf(lbl2, sizeof lbl2, "+###2_%d_%d", dev, slot);
     int p2 = 0;
     if (waiting2) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.42f, 0.12f, 1)); p2++; }
     if (has2) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.82f, 0.38f, 1)); p2++; }
     else if (!waiting2) { ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)); p2++; }
-    if (ImGui::Button(lbl2, ImVec2(-FLT_MIN, 0))) {
+    if (binding_button(lbl2, ImVec2(-FLT_MIN, 0))) {
         if (waiting2) bind_capture_cancel();
         else bind_capture_begin_alt(dev, slot, true);
     }
@@ -98,7 +108,7 @@ static const char *slot_binding(int dev, int slot, int fam) {
 
 // An action's cell: the button it answers to now (act_effective), in gold when that is a binding of its own, grey when
 // it is its factory binding (where the game's Swap jump and cancel puts it) or Sprint's, which Lower shield follows.
-// Right-click: back to the factory binding, or nothing.
+// Its menu (binding_button): back to the factory binding, or nothing.
 static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int ms_left) {
     const int slot = BIND_ACTION + id;
     int how;
@@ -109,9 +119,9 @@ static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int
     const bool waiting = cap_dev == dev && cap_slot == slot && !cap_alt;
     const bool waiting2 = cap_dev == dev && cap_slot == slot && cap_alt;
     char lbl[96], lbl2[96];
-    if (waiting) snprintf(lbl, sizeof lbl, "%s  %d##a%d_%d", tr(dev == BIND_DEV_PAD ? "Press a button..." : "Press a key..."),
+    if (waiting) snprintf(lbl, sizeof lbl, "%s  %d###a%d_%d", tr(dev == BIND_DEV_PAD ? "Press a button..." : "Press a key..."),
                           (ms_left + 999) / 1000, dev, id);
-    else snprintf(lbl, sizeof lbl, "%s##a%d_%d", slot_binding(dev, slot, fam), dev, id);
+    else snprintf(lbl, sizeof lbl, "%s###a%d_%d", slot_binding(dev, slot, fam), dev, id);
     int pushed = 0;
     if (waiting) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.42f, 0.12f, 1)); pushed++; }
     if (own) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.82f, 0.38f, 1)); pushed++; }
@@ -121,7 +131,7 @@ static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int
     float w2 = avail * 0.34f;
     float w1 = avail - w2 - gap;
     if (w1 < 1) w1 = avail * 0.6f;
-    if (ImGui::Button(lbl, ImVec2(w1, 0))) {
+    if (binding_button(lbl, ImVec2(w1, 0))) {
         if (waiting) bind_capture_cancel();
         else bind_capture_begin(dev, slot);
     }
@@ -137,14 +147,14 @@ static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int
     if (waiting && !ImGui::IsItemVisible()) ImGui::SetScrollHereY(0.5f);
     ImGui::SameLine();
     bool has2 = host2 >= 0;
-    if (waiting2) snprintf(lbl2, sizeof lbl2, "... %d##a2_%d_%d", (ms_left + 999) / 1000, dev, id);
-    else if (has2) snprintf(lbl2, sizeof lbl2, "%s##a2_%d_%d", host_name(dev, host2, fam), dev, id);
-    else snprintf(lbl2, sizeof lbl2, "+##a2_%d_%d", dev, id);
+    if (waiting2) snprintf(lbl2, sizeof lbl2, "... %d###a2_%d_%d", (ms_left + 999) / 1000, dev, id);
+    else if (has2) snprintf(lbl2, sizeof lbl2, "%s###a2_%d_%d", host_name(dev, host2, fam), dev, id);
+    else snprintf(lbl2, sizeof lbl2, "+###a2_%d_%d", dev, id);
     int p2 = 0;
     if (waiting2) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.42f, 0.12f, 1)); p2++; }
     if (has2) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.82f, 0.38f, 1)); p2++; }
     else if (!waiting2) { ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)); p2++; }
-    if (ImGui::Button(lbl2, ImVec2(-FLT_MIN, 0))) {
+    if (binding_button(lbl2, ImVec2(-FLT_MIN, 0))) {
         if (waiting2) bind_capture_cancel();
         else bind_capture_begin_alt(dev, slot, true);
     }
@@ -219,6 +229,11 @@ static void switch_table(const char *id, const int *order, int rows, int fam, in
             continue;
         }
         ImGui::TextUnformatted(tr(bind_input_name(slot)));
+        if (slot == BIND_L || slot == BIND_MENU_SUBTAB_PREV) {  // (once, on the first row of each kind)
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextDisabled("%s", tr(bind_tab_help(slot)));
+            ImGui::PopTextWrapPos();
+        }
         ImGui::TableNextColumn();
         if (bind_pad_slot(slot)) cell(BIND_DEV_PAD, slot, fam, cd, cs, ms);
         else ImGui::TextDisabled("%s", tr(slot == BIND_WALK ? "Tilt the stick" : slot == BIND_TILT ? "Motion sensors" :
@@ -247,13 +262,13 @@ static void whole_cell(int dev, int slot, int fam, int cap_dev, int cap_slot, in
     char lbl[96];
     const bool waiting = cap_dev == dev && cap_slot == slot;
     const int host = dev == BIND_DEV_PAD ? g_bind_pad[slot] : g_bind_key[slot];
-    if (waiting) snprintf(lbl, sizeof lbl, "%s  %d##w%d_%d", tr(dev == BIND_DEV_PAD ? "Press a button..." : "Press a key..."),
+    if (waiting) snprintf(lbl, sizeof lbl, "%s  %d###w%d_%d", tr(dev == BIND_DEV_PAD ? "Press a button..." : "Press a key..."),
                           (ms_left + 999) / 1000, dev, slot);
-    else snprintf(lbl, sizeof lbl, "%s##w%d_%d", host_name(dev, host, fam), dev, slot);
+    else snprintf(lbl, sizeof lbl, "%s###w%d_%d", host_name(dev, host, fam), dev, slot);
     int pushed = 0;
     if (waiting) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.42f, 0.12f, 1)); pushed++; }
     if (!bind_is_default_slot(dev, slot)) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.82f, 0.38f, 1)); pushed++; }
-    if (ImGui::Button(lbl, ImVec2(-FLT_MIN, 0))) {
+    if (binding_button(lbl, ImVec2(-FLT_MIN, 0))) {
         if (waiting) bind_capture_cancel();
         else bind_capture_begin_whole(dev, slot);
     }
@@ -291,21 +306,48 @@ static void whole_table(const char *id, const int *order, int rows, int fam, int
     ImGui::EndTable();
 }
 
+// The letters printed on the controller in use, which one in Switch mode may not say truly (#807)
+static void letters_row(int vendor, int product) {
+    if (!vendor && !product) return;  // (nothing to know it by the next time)
+    static const char *const names[PAD_LETTERS_COUNT] = {"Automatic", "Nintendo", "Xbox"};
+    int ms = 0;
+    const int asking = bind_pad_letters_asking(&ms);
+    const int now = asking ? asking : bind_pad_letters(vendor, product);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(tr("Letters on this controller"));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11);
+    if (ImGui::BeginCombo("##letters", tr(names[now]))) {
+        for (int i = 0; i < PAD_LETTERS_COUNT; i++)
+            if (ImGui::Selectable(tr(names[i]), i == now)) bind_capture_cancel(), bind_pad_letters_choose(vendor, product, i);
+        ImGui::EndCombo();
+    }
+    ImGui::PushTextWrapPos(0);
+    if (asking) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s  %d", tr("Press the bottom button."), (ms + 999) / 1000);
+    else ImGui::TextDisabled("%s", tr("For a controller whose letters aren't the ones shown here, like an Xbox one in Switch mode. For all controllers of this model."));
+    ImGui::PopTextWrapPos();
+}
+
 extern "C" void controls_bindings_draw(float scale) {
     (void)scale;
     int fam = glyphs_pad_family();
     static const char *const fam_name[] = {"Nintendo", "Xbox", "PlayStation", "Steam Deck"};
-    int n = 0;
-    SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    const char *pad_name = ids && n > 0 ? SDL_GetGamepadNameForID(ids[0]) : NULL;
-    char line[300];
+    const SDL_JoystickID pad = bind_pad_current();
+    const int n = pad ? 1 : 0;
+    const char *pad_name = pad ? SDL_GetGamepadNameForID(pad) : NULL;
+    char line[600];  // (Thai: three bytes a letter)
     if (n > 0) snprintf(line, sizeof line, tr("Controller: %s  (%s button names)"), pad_name ? pad_name : tr("connected"), fam_name[fam % 4]);
     else snprintf(line, sizeof line, tr("No controller connected  (%s button names shown)"), fam_name[fam % 4]);
-    SDL_free(ids);
     ImGui::TextUnformatted(line);
+    if (pad) letters_row(SDL_GetGamepadVendorForID(pad), SDL_GetGamepadProductForID(pad));
     ImGui::PushTextWrapPos(0);
     ImGui::TextDisabled("%s", tr("Select a binding, then press the new button or key. Esc (or 5 seconds) cancels. A button "
                                  "that's already in use swaps with the old one."));
+    char keys[96];
+    if (n > 0) snprintf(keys, sizeof keys, "%s / %s", bind_key_label(SDL_SCANCODE_DELETE), tr(bind_pad_label(SDL_GAMEPAD_BUTTON_NORTH, fam)));
+    else snprintf(keys, sizeof keys, "%s", bind_key_label(SDL_SCANCODE_DELETE));
+    snprintf(line, sizeof line, tr("Right-click a binding, or press %s on it, to remove it or bring the default back."), keys);
+    ImGui::TextDisabled("%s", line);
     ImGui::PopTextWrapPos();
 
     int cd, cs, ms;
@@ -332,11 +374,12 @@ extern "C" void controls_bindings_draw(float scale) {
         else if (kind == 2)
             snprintf(msg, sizeof msg, tr("%s is now %s; %s moved to %s (swapped)."), name, now, other,
                      slot_binding(rdev, rother, fam));
+        else if (kind == 8) snprintf(msg, sizeof msg, tr("%s is now %s; %s is now unbound."), name, now, other);
         else if (kind == 3) snprintf(msg, sizeof msg, tr("Cancelled: %s unchanged."), name);
         else if (kind == 4) snprintf(msg, sizeof msg, tr("Nothing pressed: %s unchanged."), name);
-        else if (kind == 6) snprintf(msg, sizeof msg, "%s", tr("A and B swapped, with the actions on them."));
+        else if (kind == 6 || kind == 9) msg[0] = 0;  // (Confirm button's row shows it; the page's first line and every button name)
         else if (kind == 7) snprintf(msg, sizeof msg, "%s", tr("Keyboard bindings cleared."));
-        if (kind == 1 || kind == 2 || kind == 5 || kind == 6 || kind == 7) settings_save();
+        if (kind == 1 || kind == 2 || kind >= 5) settings_save();
     }
     if (msg[0]) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s", msg);
 
@@ -379,8 +422,8 @@ extern "C" void controls_bindings_draw(float scale) {
         static const int nav[] = {BIND_UP, BIND_DOWN, BIND_LEFT, BIND_RIGHT, BIND_LSTICK, BIND_RSTICK, BIND_PLUS, BIND_MINUS};
         whole_table("##binds_simple_nav", nav, (int)(sizeof nav / sizeof *nav), fam, cd, cs, ms);
         ImGui::SeparatorText(tr("Menus"));  // (not a whole button of the controller: a shortcut of Savage Wind's, here too)
-        static const int own[] = {BIND_MAP_PLACES};
-        switch_table("##binds_simple_menus", own, 1, fam, cd, cs, ms);
+        static const int own[] = {BIND_MAP_PLACES, BIND_ARMOR_NEXT, BIND_ARMOR_PREV};
+        switch_table("##binds_simple_menus", own, (int)(sizeof own / sizeof *own), fam, cd, cs, ms);
     } else {
         // the page: the game's actions first (they follow the Switch inputs below until given a binding of their own)
         action_table("##actions", fam, cd, cs, ms);
@@ -393,7 +436,8 @@ extern "C" void controls_bindings_draw(float scale) {
         ImGui::SeparatorText(tr("Menus"));
         static const int menus[] = {BIND_PLUS, BIND_MINUS, BIND_UP, BIND_LEFT, BIND_RIGHT, BIND_DOWN, BIND_A, BIND_B, BIND_X,
                                     BIND_Y, BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_RSTICK, BIND_MENU_SUBTAB_PREV,
-                                    BIND_MENU_SUBTAB_NEXT, BIND_DURABILITY, BIND_MAP_PLACES, BIND_CONSOLE, FIXED_ESC, FIXED_F2, FIXED_F1};
+                                    BIND_MENU_SUBTAB_NEXT, BIND_DURABILITY, BIND_MAP_PLACES, BIND_ARMOR_NEXT, BIND_ARMOR_PREV,
+                                    BIND_CONSOLE, FIXED_ESC, FIXED_F2, FIXED_F1};
         switch_table("##binds_menus", menus, (int)(sizeof menus / sizeof *menus), fam, cd, cs, ms);
         ImGui::SeparatorText(tr("Movement, camera and motion"));
         static const int other[] = {BIND_LS_UP, BIND_LS_DOWN, BIND_LS_LEFT, BIND_LS_RIGHT, BIND_RS_UP, BIND_RS_DOWN,
@@ -416,16 +460,9 @@ extern "C" void controls_bindings_draw(float scale) {
     ImGui::BeginDisabled(bind_keyboard_cleared());
     if (ImGui::Button(tr("Clear keyboard bindings"))) { bind_capture_cancel(); bind_clear_keyboard(); }
     ImGui::EndDisabled();
-    // the Xbox convention (confirm on the bottom button) in one click; Reset goes back to Nintendo's
-    const bool swapped = ImGui::Button(tr("Swap A and B (Xbox: A confirms)"));
-    if (swapped) { bind_capture_cancel(); bind_swap_ab(); }
     // in game: the HUD's diamond was laid out when the game started (runtime/services/fs.c) and moves at the next one
-    if (glyphs_hud_positions_stale()) {
+    if (glyphs_hud_positions_stale())
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s", tr("Restart the game to update the HUD buttons."));
-        // the note appears under the button: scroll down to it when it falls below the bottom of the page
-        if (swapped && ImGui::GetItemRectMax().y > ImGui::GetWindowDrawList()->GetClipRectMax().y)
-            ImGui::SetScrollHereY(1.0f);
-    }
 
     ImGui::PushTextWrapPos(0);
     ImGui::TextDisabled("%s", tr("Bindings apply to the game only. Esc and F1 always open the in-game menu, and so do the "

@@ -21,6 +21,8 @@
     X(equip_set_answer) \
     X(inventory_preview_owner) \
     X(inventory_equip_preview) \
+    X(inventory_apply_equip)   /* the armor and weapon models of the slots changed in the inventory (x0: its screen) */ \
+    X(equip_models_ready)      /* returns 1 once they have loaded */ \
     X(pouch_equip_armor) \
     X(armor_series) \
     X(screen_mgr)              /* ScreenMgr *: +0x28 screen count, +0x30 screen pointers by id */                      \
@@ -35,6 +37,11 @@
     X(msg_lookup) \
     X(title_options_state)     /* field: the title menu's active button screen (0x6a: Options; 1.8.2 +0x363c) */       \
     X(dialog_answer)           /* the two-button dialog's answer (u32) */                                              \
+    X(pouch_room)              /* the pouch's "is there no room for this", at its exit (runtime/pouch_room.c) */       \
+    X(pouch_load_item)         /* the call that takes one item of a save into the pouch */                              \
+    X(load_steps_call)         /* a stage load's steps run once a frame (runtime/loading_hold.c) */                    \
+    X(load_step)               /* u32: the step a stage load is on, 12 the last */                                     \
+    X(load_world)              /* the world whose flags at +0xa58 a load sets every frame (a pointer) */               \
     X(pause_state)             /* u32: 0 playing, 2 in the pause menu or the map */                                    \
     X(event_mgr)               /* ksys::evt::Manager *: its active event at +0x1d2b8 */                                \
     X(controller_step)         /* float: the controllers' hold counter step (1) */                                     \

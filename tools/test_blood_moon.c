@@ -26,6 +26,12 @@ bool framepace_title_ui(void) { return title; }
 bool framepace_loading_ui(void) { return false; }
 bool framepace_paused(void) { return false; }
 bool framepace_in_event(void) { return false; }
+void (*rt_crash_memory_note)(void);
+bool control_mem_peek(uint64_t a, void *b, size_t n) {
+    if (!guest_pointer(a, n)) return false;
+    memcpy(b, (const void *)(uintptr_t)a, n);
+    return true;
+}
 uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
 void rt_log_capped(void) {}
 
@@ -43,8 +49,10 @@ static bool test_reason(void) {
     assert(!take_reason(owner));
     put32(status + 8, WHY_TEXTURES);  // (a cause noted, no moon asked for)
     assert(!take_reason(owner) && *(uint32_t *)(uintptr_t)(status + 8) == WHY_TEXTURES);
+    put32(status + 8, WHY_RESOURCES | WHY_HEAP_S);  // (another heap low: not the textures)
+    assert(take_reason(owner) == (WHY_RESOURCES | WHY_HEAP_S) && !blood_moon_textures_out());
     put32(status + 8, WHY_RESOURCES | WHY_TEXTURES);
-    assert(take_reason(owner) == (WHY_RESOURCES | WHY_TEXTURES) && !take_reason(owner));
+    assert(take_reason(owner) == (WHY_RESOURCES | WHY_TEXTURES) && blood_moon_textures_out() && !take_reason(owner));
 
     // one heap watched (64 of 100 MB), a pool with 500 of 512 MB taken and a texture that did not fit
     const char *heap_name = "ForResourceS", *tex_name = "Model/Test.Tex.bfres";
@@ -58,10 +66,17 @@ static bool test_reason(void) {
     put32(tex + 0x118 + 0x14, 0x118), put64(tex + 0x120, handle + 0x118), put64(handle + 0x118 + 8, tex + 0x118);
     *(uint8_t *)(uintptr_t)(handle + 0x19) = 2, put64(handle + 0x168, m + 0x840);
     char fig[600];
-    resource_figures(mgr, fig, sizeof fig);
+    resource_figures(mgr, 1, fig, sizeof fig);
     assert(!strcmp(fig, "ForResourceS 64 of 100 MB, texture pool 500 of 512 MB, 1 textures without room, first Model/Test.Tex.bfres"));
-    resource_figures(0, fig, sizeof fig);
+    resource_figures(0, 1, fig, sizeof fig);
     assert(!fig[0]);
+    // a second one left out: both named in a crash's report, one in the blood moon's line
+    put64(handle + 0x118 + 8, m + 0xc18), put64(m + 0xc18 + 8, tex + 0x118);
+    *(uint8_t *)(uintptr_t)(m + 0xb00 + 0x19) = 5, put64(m + 0xb00 + 0x168, m + 0x800);
+    resource_figures(mgr, 6, fig, sizeof fig);
+    assert(strstr(fig, "2 textures without room, first Model/Test.Tex.bfres, ForResourceS"));
+    resource_figures(mgr, 1, fig, sizeof fig);
+    assert(!strcmp(strstr(fig, "2 textures"), "2 textures without room, first Model/Test.Tex.bfres"));
     return true;
 }
 

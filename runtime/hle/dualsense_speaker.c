@@ -168,6 +168,8 @@ static atomic_bool g_scene_blocked;   // pause, menu, loading, cutscene, pre-ren
 static atomic_bool g_speaker_active;  // want_stream && stream_ready && focused && !headset_blocked
 static atomic_int g_active_mode;      // cached g_settings.dualsense_speaker_mode while active
 static atomic_int g_active_vol = DS_SPEAKER_VOL_DEFAULT;
+static atomic_int g_active_main = DS_SPEAKER_MAIN_MODE;  // cached g_settings.dualsense_speaker_main
+static atomic_uint g_play_run = 1;    // a new number each time the controller starts to play cues: what it played before is over
 static atomic_int g_rain_level;       // 0 = off, 1 = light rain, 2 = heavy / thunder rain
 static atomic_uint g_duck_epoch;      // bumped with release semantics whenever ducking state changes
 
@@ -182,8 +184,8 @@ typedef struct {
 static DsTriggerMsg g_trig_ring[DS_TRIGGER_RING];
 static atomic_uint g_trig_hint;
 
-static void trigger_push(int cue_id, float gain) {
-    if (gain <= 0.0f) return;
+static bool trigger_push(int cue_id, float gain) {  // false: the controller won't play it
+    if (gain <= 0.0f) return false;
     uint32_t start = atomic_fetch_add_explicit(&g_trig_hint, 1, memory_order_relaxed);
     for (uint32_t i = 0; i < DS_TRIGGER_RING; i++) {
         DsTriggerMsg *m = &g_trig_ring[(start + i) & (DS_TRIGGER_RING - 1)];
@@ -194,10 +196,10 @@ static void trigger_push(int cue_id, float gain) {
             m->cue_id = cue_id;
             m->gain = gain;
             atomic_store_explicit(&m->state, 2, memory_order_release);
-            return;
+            return true;
         }
     }
-    // Pool saturated in an extreme burst: drop rather than block.
+    return false;  // Pool saturated in an extreme burst: drop rather than block.
 }
 
 static bool trigger_cue_cooldown(int cue_id, uint64_t now) {
@@ -221,7 +223,13 @@ static void refresh_active_state(void) {
 
     bool prev_active = atomic_exchange_explicit(&g_speaker_active, active, memory_order_acq_rel);
     int prev_mode = atomic_exchange_explicit(&g_active_mode, duck_mode, memory_order_acq_rel);
-    if (prev_active != active || prev_mode != duck_mode) {
+    int main_pct = g_settings.dualsense_speaker_main;
+    int prev_main = atomic_exchange_explicit(&g_active_main, main_pct, memory_order_acq_rel);
+    if (prev_mode == DS_SPEAKER_OFF && duck_mode != DS_SPEAKER_OFF) {
+        unsigned run = atomic_load_explicit(&g_play_run, memory_order_relaxed) + 1;
+        atomic_store_explicit(&g_play_run, run ? run : 1, memory_order_release);
+    }
+    if (prev_active != active || prev_mode != duck_mode || prev_main != main_pct) {
         atomic_fetch_add_explicit(&g_duck_epoch, 1, memory_order_release);
     }
     if (!active || blocked) atomic_store_explicit(&g_rain_level, 0, memory_order_relaxed);
@@ -757,31 +765,31 @@ bool dualsense_speaker_hid_state(int *vol) {
 }
 
 // ------------------------------------------------------------------ music_volume.c voice & ducking hooks
-void dualsense_speaker_on_voice(const int16_t *coefs) {
+uint32_t dualsense_speaker_on_voice(const int16_t *coefs) {
     if (g_settings.dualsense_speaker_mode == DS_SPEAKER_OFF ||
         !atomic_load_explicit(&g_speaker_active, memory_order_acquire) ||
         atomic_load_explicit(&g_scene_blocked, memory_order_acquire))
-        return;
-    if (!coefs || ds_all_zero32((const uint8_t *)coefs)) return;
+        return 0;
+    if (!coefs || ds_all_zero32((const uint8_t *)coefs)) return 0;
+    const uint32_t run = atomic_load_explicit(&g_play_run, memory_order_acquire);
     uint64_t h = ds_coef_hash((const uint8_t *)coefs);
     int cue_id = coef_tab_lookup(h, NULL);
-    if (cue_id < 0) return;
+    if (cue_id < 0) return 0;
 
     float gain = k_cue_defs[cue_id].gain;
     if (cue_id == CUE_SHEIK_SENSOR) {
-        if (g_settings.shrine_sensor_volume <= 0) return;
+        if (g_settings.shrine_sensor_volume <= 0) return 0;
         gain *= shrine_sensor_gain(g_settings.shrine_sensor_volume);
     }
     uint64_t now = plat_now_ns();
-    if (!trigger_cue_cooldown(cue_id, now)) return;
-    if (atomic_load_explicit(&g_cues[cue_id].pcm_ready, memory_order_acquire)) {
-        trigger_push(cue_id, gain);
-    } else if (cue_id == CUE_BOW_RELEASE || cue_id == CUE_BOW_EMPTY) {
-        trigger_push(CUE_SYNTH_BOW, gain);
-    }
+    const bool ready = atomic_load_explicit(&g_cues[cue_id].pcm_ready, memory_order_acquire);
+    if (!trigger_cue_cooldown(cue_id, now)) return ready ? run : 0;  // (its other channel: the controller has just begun it)
+    if (ready) return trigger_push(cue_id, gain) ? run : 0;
+    if (cue_id == CUE_BOW_RELEASE || cue_id == CUE_BOW_EMPTY) trigger_push(CUE_SYNTH_BOW, gain);
+    return 0;
 }
 
-float dualsense_speaker_duck_gain(uint64_t coef_hash) {
+float dualsense_speaker_duck_gain(uint64_t coef_hash, uint32_t played) {
     int mode = atomic_load_explicit(&g_active_mode, memory_order_acquire);
     if (mode == DS_SPEAKER_OFF) return 1.0f;
     bool active = atomic_load_explicit(&g_speaker_active, memory_order_acquire);
@@ -789,7 +797,12 @@ float dualsense_speaker_duck_gain(uint64_t coef_hash) {
     if (!active || hs) return 1.0f;
     uint8_t duck_kind = DS_DUCK_NONE;
     if (coef_tab_lookup(coef_hash, &duck_kind) < 0) return 1.0f;
-    return dualsense_speaker_duck_factor(mode, active, hs, (int)duck_kind);
+    int main_pct = atomic_load_explicit(&g_active_main, memory_order_acquire);
+    if (main_pct == DS_SPEAKER_MAIN_MODE) return dualsense_speaker_duck_factor(mode, active, hs, (int)duck_kind);
+    // (the slider was moved, maybe to 0: lowered only while the controller plays this very sound. One that began before the
+    // speaker did, or that a pause cut off there, would be heard nowhere.)
+    if (!played || played != atomic_load_explicit(&g_play_run, memory_order_acquire)) return 1.0f;
+    return dualsense_speaker_main_gain(mode, main_pct, (int)duck_kind);
 }
 
 uint32_t dualsense_speaker_duck_epoch(void) {

@@ -17,13 +17,24 @@ void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o);
 // was. Around fast travel on a wider window the world goes to 16:9 and back, and the first frame of each was shown
 // squeezed to half width or stretched to double (#1243).
 void output_scale_fit_source(double dw, double dh, double src_w, double src_h, OutScale *o);
+// The loading screen on a wider window: its picture stays 16:9 in the middle, and what is at its left and right ends (the
+// coloured band, black) goes on to the window's edges. The crop reaches past the picture there, where the present's
+// sampler repeats the last column.
+void output_scale_loading_sides(double dw, OutScale *o);
+// A pane of the start screen (its size in the layout) is the game's logo: one pane for the languages in Latin and Cyrillic
+// letters and for Korean, a wider one for Japanese and Chinese
+static inline bool output_title_logo(float w, float h) { return (w == 382 && h == 300) || (w == 596 && h == 187); }
 // Fullscreen on a size the display has no mode for (runtime/window_size.c): output_scale ran on that iw x ih image
 // size; this moves its placement onto the sw x sh screen (scaled to fit, centred).
 void output_scale_screen(double sw, double sh, int iw, int ih, OutScale *o);
 // The upscaler (Video > Upscaler): whether this build has it (UPSCALE_*), a quality mode's factor (UPQ_*: render size
 // = window / factor per axis), and the factor in use (1: Off)
 bool upscaler_available(int u);
-bool fsr4_offered(void);  // AMD FSR 4 usable on this PC (an AMD Radeon and AMD's DLLs; held back or not)
+// AMD FSR 4 on this PC, or why not (the menus and the log say it): another maker's card; no AMD library that loads and
+// answers (AMD has none for Linux); a library that doesn't offer FSR 4 for this card or its driver
+enum { FSR4_OK, FSR4_NOT_AMD, FSR4_NO_LIBRARY, FSR4_NOT_OFFERED };
+int fsr4_state(void);
+const char *fsr4_why_not(void);  // the note of a greyed FSR 4, in English (tr it), for both menus (ui/game_options.mm)
 bool frame_gen_available(int fg);  // FG_*: Video > Frame generation's choices this GPU can run
 // Video > Frame generation multiplier: whether frame generation fg (FG_*) makes mult - 1 frames for each drawn here,
 // and the multiplier in use with it (the setting, or the most it makes below that)

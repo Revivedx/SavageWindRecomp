@@ -203,6 +203,12 @@ bool framepace_loading_black(void) {
     int state = black ? VF(uint8_t, black, 0xfe) : 0;
     return framepace_loading_ui() && state != 1 && state != 3;
 }
+// That black fully up: of the game only the loading screen shows. From the start screen its band has already come in when
+// screen 0x55 appears.
+bool framepace_black_up(void) {
+    uint64_t black = screen_at(0x4e);
+    return black && VF(uint8_t, black, 0xfe) == 2;
+}
 
 // (pause state 2: the pause menu's pages and the map; 4 is the quick menus over the game)
 bool framepace_menu_ui(void) { return *(uint32_t *)(uintptr_t)PAUSE_STATE == 2; }
@@ -611,22 +617,103 @@ float rt_climb_grip_still(float still) {
     return on && r > 0 && r < 1 ? still * r : still;
 }
 
+// A switch worked by water (tools/patches.py _water_check_gap, #425): Vah Ruta's last terminal has one over its flames, and
+// they go out when the water has touched it for 60 console frames on end. The water is a drop thrown every 4 of them. The
+// console asks once a frame and at 30 and 60 fps the drops overlap; above, an update now and then falls between two of
+// them and finds none, and the count starts again: at 120 and 240 fps it never got there (53 and 40 at most) and the
+// flames stayed. So a touch lasts what is left of a console frame. The game only asks whether the number is over 0.
+// SAVAGEWIND_WATER_GAP=0: as the game does it.
+static struct { uint64_t check, frame; float left; } water_touch;
+RT_ON_RESET(water_touch_reset) { memset(&water_touch, 0, sizeof water_touch); }
+float rt_water_check_gap(uint64_t check, float touch) {
+    static int on = -1;
+    if (on < 0) on = env_int("SAVAGEWIND_WATER_GAP", 1) != 0;
+    if (!on) return touch;
+    if (touch > 0) {
+        water_touch.check = check, water_touch.frame = framepace_game_frame(), water_touch.left = 1 - framepace_frame_ratio();
+        return touch;
+    }
+    if (water_touch.check != check || water_touch.left < 0.001f) return touch;
+    uint64_t frame = framepace_game_frame();
+    if (frame != water_touch.frame) water_touch.left -= framepace_frame_ratio(), water_touch.frame = frame;
+    return 1;
+}
+
 // A cutscene waits for a marked frame of an animation (tools/patches.py _as_trigger_wait, #196, #1979). The game sees a
-// mark only in the update that passes it. Master Kohga's entrance waits three times, for the frames 2, 100 and 177 of
-// one animation: a wait that starts a moment late misses the first, takes the next mark for its own, and the last wait
-// never ends. A wait over 120 console frames (4 s) is given up: 100 is the longest of the two scenes that use it.
-// Called by the game's thread that runs the event. SAVAGEWIND_AS_WAIT=<console frames>; 0: no limit.
+// mark only in the update that passes it. Master Kohga's entrance waits three times, for the frames 2, 100 and 177 of one
+// animation, with a line of text before the second and the third wait. The text takes its time in updates and in loading,
+// the animation in game time: on a PC under 20 fps the text can end after the mark has passed, and that wait never ended.
+// So the marks that pass in a scene are noted (_as_mark), and a wait takes the oldest that no wait has had yet: one that
+// passed before the wait began ends it at once. Behind that, a wait over 120 console frames (4 s) is given up: 100 is the
+// longest of the two scenes that use it. The marks come from the animations' jobs, the waits from the event's thread. SAVAGEWIND_AS_WAIT=<console frames>; 0: as the game does it.
+#define AS_MARK 0x48       // the kind of mark the action waits for
+#define AS_MARK_AGE 300.f  // console frames after which a mark is of no scene's wait any more
+static pthread_mutex_t as_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct { uint64_t controller; float clock; } as_marks[16];  // oldest first
+static int as_marks_n;
+static float as_clock;     // console frames gone by, while a mark is kept
 static struct { uint64_t action, frame; float waited; } as_wait;
-RT_ON_RESET(as_wait_reset) { memset(&as_wait, 0, sizeof as_wait); }
+RT_ON_RESET(as_wait_reset) { memset(&as_wait, 0, sizeof as_wait); as_marks_n = 0; }
+
+static int as_wait_limit(void) {
+    static int limit = -1;
+    if (limit < 0) limit = env_int("SAVAGEWIND_AS_WAIT", 120), limit = limit < 0 ? 0 : limit;
+    return limit;
+}
+
+static void as_mark_drop(int i) { memmove(as_marks + i, as_marks + i + 1, (--as_marks_n - i) * sizeof *as_marks); }
+
+void rt_as_mark(uint64_t controller) {
+    if (!in_event()) return;
+    pthread_mutex_lock(&as_lock);
+    if (!as_marks_n) as_clock = 0;
+    if (as_marks_n == 16) as_mark_drop(0);
+    as_marks[as_marks_n].controller = controller, as_marks[as_marks_n++].clock = as_clock;
+    pthread_mutex_unlock(&as_lock);
+}
+
+// (once per game update)
+static void as_marks_age(void) {
+    pthread_mutex_lock(&as_lock);
+    as_clock += g_frame_ratio;
+    while (as_marks_n && as_clock - as_marks[0].clock > AS_MARK_AGE) as_mark_drop(0);
+    pthread_mutex_unlock(&as_lock);
+}
+
+// The game's own check (1.9.0 0x70014a2b28): the first controller, moving, with a mark of the kind in this update's list.
+static bool as_game_sees(uint64_t slot, uint64_t controller) {
+    float rate;
+    memcpy(&rate, (void *)(uintptr_t)(slot + 0x10), 4);
+    if (!(rate > 0)) return false;
+    int n = (int8_t)LD8(controller + 0xf7);
+    for (int i = 0; i < n && i < 32; i++)
+        if (LD16(controller + 0x940 + i * 0x20) == AS_MARK && LD16(controller + 0x942 + i * 0x20) & 1) return true;
+    return false;
+}
 
 uint64_t rt_as_trigger_wait(uint64_t action, uint64_t animations) {
-    static int limit = -1;
-    if (limit < 0) limit = env_int("SAVAGEWIND_AS_WAIT", 120);
+    int limit = as_wait_limit();
+    if (!limit || !animations) return animations;
     uint64_t frame = framepace_game_frame();
     if (action != as_wait.action || frame > as_wait.frame + 1) as_wait.action = action, as_wait.waited = 0;
     if (frame != as_wait.frame) as_wait.waited += g_frame_ratio;
     as_wait.frame = frame;
-    if (limit <= 0 || as_wait.waited <= limit) return animations;
+    uint64_t list = (int32_t)LD32(animations + 0xb8) > 0 ? LD64(animations + 0xc0) : 0;
+    uint64_t slot = list && (int32_t)LD32(list + 0x20) > 0 ? LD64(list + 0x28) : 0;
+    uint64_t controller = slot ? LD64(slot) : 0;
+    bool noted = false;
+    float age = 0;
+    pthread_mutex_lock(&as_lock);
+    for (int i = 0; controller && !noted && i < as_marks_n; i++)
+        if (as_marks[i].controller == controller) noted = true, age = as_clock - as_marks[i].clock, as_mark_drop(i);
+    pthread_mutex_unlock(&as_lock);
+    if (noted) {
+        as_wait.action = 0;
+        if (as_game_sees(slot, controller)) return animations;
+        LOG("[event] a wait for an animation's mark began %.1f console frames after it passed\n", age);
+        return 0;
+    }
+    if (as_wait.waited <= limit) return animations;
     LOG("[event] a wait for an animation's mark given up after %.0f console frames\n", as_wait.waited);
     as_wait.action = 0;
     return 0;
@@ -643,7 +730,11 @@ uint64_t rt_as_trigger_wait(uint64_t action, uint64_t animations) {
 // ~100 fps: at 80 and 90 the ones on Dako Tah's posts came off as the shrine loaded, and its current had no way through
 // (#1864, #1063, #705); they hold with the game's 2, and with 1 from 105. So in shrines and the other interiors the game
 // keeps its own count from ~75 to ~110 fps; more isn't better there (6 or 8 at 90 leave Oman Au's doors stuck in some
-// tries, 1 to 4 open them), and the cucco, which 2 would hold down, is outside.
+// tries, 1 to 4 open them), and the cucco, which 2 would hold down, is outside. Outside it keeps it too while something
+// awake hangs on a chain (joints_look, #425): at 80 fps the metal block chained to a well was pulled in against it.
+// While a pulley is awake and Magnesis holds nothing, the console's 6 from ~75 fps up (#425): the pans of Qua Raym's
+// first scale are held by friction, and under Link the one on the left sank 0.3 m in 12 s at 30 fps, but 4 to 6 m at 90
+// and 120 with the 1 or 2 it got. With 6 it sank 0.3 to 0.6 m at 90, 120 and 240 in 13 tries of 14.
 // While Link climbs, the console's 6 at every rate, interiors included (#425): how far a climbing jump and plain climbing
 // take him along a wall depends on the count alone. A jump up is 3.65 m with 6, 3.71 with 8, 3.77 with 1, and 4.63 to
 // 4.69 with 2 or 3.
@@ -652,8 +743,14 @@ uint64_t rt_as_trigger_wait(uint64_t action, uint64_t animations) {
 // Where that count is 1 (from ~150 fps, at times from ~110), every other step gets 2: with 1 alone hinges give way to the
 // pull. Vah Ruta's crank came up to 2 m off its place, tilted and jammed in most tries at 144, 165 and 240 fps, and also
 // with 2 in one step of three. With 2 in every step it went round, but Oman Au's door, pulled closer with the D-pad at
-// 240, stayed shut in 4 tries of 7. With 1 and 2 in turn both work in every try. (The game asks once a frame.)
+// 240, stayed shut in 4 tries of 7. With 1 and 2 in turn both work, but at 240 the door still stays shut in about half the
+// tries when Link walks back with it; the D-pad opens it. (The game asks once a frame.)
 // SAVAGEWIND_SOLVER_STEPS=0: the game's count.
+static uint64_t g_chain_frame, g_pulley_frame;  // the last frame something awake hung on one (joints_look), 0: none
+static bool joint_now(const uint64_t *frame) {
+    uint64_t f = __atomic_load_n(frame, __ATOMIC_RELAXED);
+    return f && framepace_game_frame() - f <= 2;
+}
 bool magnesis_holding(void);  // runtime/hle/input.c
 float rt_solver_steps(float delta_frame, float per_frame) {
     static int keep = -1;
@@ -667,7 +764,9 @@ float rt_solver_steps(float delta_frame, float per_frame) {
         return two ? 2.0f : 1.0f;
     }
     if (delta_frame >= 0.4f) return per_frame / sqrtf(delta_frame);
-    return delta_frame >= 0.27f && game_place_interior() ? delta_frame * per_frame : 1.0f;
+    if (joint_now(&g_pulley_frame)) return per_frame;
+    if (delta_frame < 0.27f) return 1.0f;
+    return joint_now(&g_chain_frame) || game_place_interior() ? delta_frame * per_frame : 1.0f;
 }
 
 // Keyframed bodies' turn (tools/patches.py _kf_angle, #209): the angle of a keyframed body's turn toward its target,
@@ -714,7 +813,7 @@ typedef struct {
 static PhysWorld g_phys[PHYS_WORLDS];
 static int g_phys_tick = -1;
 
-RT_ON_RESET(phys_tick_reset) { memset(g_phys, 0, sizeof g_phys); }
+RT_ON_RESET(phys_tick_reset) { memset(g_phys, 0, sizeof g_phys), g_chain_frame = g_pulley_frame = 0; }
 
 static PhysWorld *phys_world(uint64_t world, bool add) {
     for (int i = 0; i < PHYS_WORLDS; i++) {
@@ -732,6 +831,33 @@ static PhysWorld *phys_world(uint64_t world, bool add) {
     return NULL;
 }
 
+// The joints among this world's awake bodies that need the solver's count (rt_solver_steps): told by the class of a
+// constraint's data (1.9.0). A hinge, a slider, a contact and what Link carries are other classes. On the thread that
+// steps the world, in its step.
+static void joints_look(uint64_t world) {
+    const uint64_t ball_and_socket = 0x7001b96030ull, pulley = 0x7001b95808ull, top = HEAP_BASE + HEAP_MAX;
+    if (!g_game_version || strcmp(g_game_version, "1.9.0")) return;
+#define HEAP_PTR(p) ((p) >= HEAP_BASE && (p) < top && !((p) & 7))
+    uint64_t islands = LD64(world + 0x40), now = framepace_game_frame();
+    uint32_t n = LD32(world + 0x48);
+    if (!HEAP_PTR(islands) || n > 4096) return;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t island = LD64(islands + 8 * i), bodies = HEAP_PTR(island) ? LD64(island + 0x60) : 0;
+        uint32_t m = HEAP_PTR(bodies) ? LD32(island + 0x68) : 0;
+        for (uint32_t k = 0; k < m && m <= 4096; k++) {
+            uint64_t body = LD64(bodies + 8 * k), list = HEAP_PTR(body) ? LD64(body + 0xf8) : 0;
+            uint32_t joints = HEAP_PTR(list) ? LD32(body + 0x100) & 0xffff : 0;
+            for (uint32_t j = 0; j < joints && joints <= 64; j++) {
+                uint64_t joint = LD64(list + 0x50 * j), data = HEAP_PTR(joint) ? LD64(joint + 0x18) : 0;
+                uint64_t kind = HEAP_PTR(data) ? LD64(data) : 0;
+                if (kind == ball_and_socket) __atomic_store_n(&g_chain_frame, now, __ATOMIC_RELAXED);
+                else if (kind == pulley) __atomic_store_n(&g_pulley_frame, now, __ATOMIC_RELAXED);
+            }
+        }
+    }
+#undef HEAP_PTR
+}
+
 // A world's step (its deactivation counter's update): whether it completes a console frame (the counter and the
 // checks go on), with the solver's slowing and stopping scaled to the step
 int rt_phys_tick(uint64_t world) {
@@ -741,6 +867,7 @@ int rt_phys_tick(uint64_t world) {
     if (!p) return 1;
     float r = g_frame_ratio;
     if (!(r > 0) || r > 1) r = 1;  // (a frame of 1/30 s or longer: the game's values, as on the console)
+    if (r < 0.45f) joints_look(world);  // (for rt_solver_steps, which asks under 0.4)
     p->frames += r;
     int tick = p->frames >= 0.999f;
     if (tick) p->frames = fmaxf(p->frames - 1, 0);
@@ -919,6 +1046,7 @@ uint64_t framepace_shown_frame(void) { return __atomic_load_n(&shown_frames, __A
 void rt_vfr_update(uint64_t vfr) {
     __atomic_fetch_add(&game_frames, 1, __ATOMIC_RELAXED);
     gamelib_sync();
+    as_marks_age();
     {
         extern uint64_t renderer_present_count(void);
         static uint64_t presented = ~0ull;

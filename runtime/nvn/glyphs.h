@@ -23,6 +23,13 @@ bool glyphs_sheet_known(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint3
 bool glyphs_draw_sheet(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32_t format, uint32_t w, uint32_t h,
                        const uint8_t *lin, uint32_t wb, uint32_t hb, uint32_t k, uint8_t *out);
 
+// The same in two steps, the second on any thread: what the sheet is drawn from now (free() it; NULL: it isn't one), with a
+// key that is the same for the same icons, and the drawing, k (1 to 4) times larger.
+typedef struct GlyphSheetJob GlyphSheetJob;
+GlyphSheetJob *glyphs_sheet_job(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32_t format, uint32_t w, uint32_t h,
+                                const uint8_t *lin, uint32_t wb, uint32_t hb, uint64_t *key);
+void glyphs_sheet_draw(const GlyphSheetJob *j, uint32_t k, uint8_t *out);
+
 // The same for the HUD's button textures (R8 masks, w x h texels, rows `row` bytes apart in lin): true when the texture
 // is one of them.
 bool glyphs_apply_layout(uint32_t format, uint32_t w, uint32_t h, uint8_t *lin, uint32_t row);
@@ -39,6 +46,8 @@ uint32_t glyphs_font_generation(void);
 
 // The diamond vertex (0: East, 1: South, 2: North, 3: West) for each Switch face button (A, B, X, Y) on the HUD.
 void glyphs_hud_positions(int pos[4]);
+// Those come from button_layout in savagewind.ini, not from the bindings
+bool glyphs_hud_layout_drawn(void);
 // The vertex where a controller button (SDL_GAMEPAD_BUTTON_*) is, with those positions; -1: not a face button.
 int glyphs_hud_corner(int host, const int pos[4]);
 // The controller button at the vertex of Switch face button i (0..3: A B X Y): what its dim letter shows.

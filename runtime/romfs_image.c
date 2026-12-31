@@ -11,6 +11,7 @@
 
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,7 @@ struct RomfsImage {
     RomfsLayout layout;
     int bin_fd;  // an older version's romfs.bin; -1: served from the folder
     uint64_t size;
+    uint64_t stamp;  // the .nup's or romfs.bin's own; 0: each file has its date
     pthread_mutex_t lock;
     OpenFile open[OPEN_FILES];
     uint64_t tick;
@@ -55,6 +57,7 @@ RomfsImage *romfs_image_open(const char *dir, char *why, size_t why_size) {
     if (gf_is_dir(dir) && romfs_layout(dir, &img->layout, layout_why, sizeof layout_why)) {
         img->size = img->layout.size;
         if (!gf_mounted(dir)) return img;
+        img->stamp = gf_stamp(dir);
         img->mounted = calloc((size_t)img->layout.nfiles, sizeof *img->mounted);
         bool all = img->mounted != NULL;
         for (int i = 0; all && i < img->layout.nfiles; i++) all = (img->mounted[i] = gf_open(img->layout.files[i].path)) != NULL;
@@ -65,7 +68,7 @@ RomfsImage *romfs_image_open(const char *dir, char *why, size_t why_size) {
     snprintf(bin, sizeof bin, "%s.bin", dir);
     img->bin_fd = open(bin, O_RDONLY | O_BINARY);
     if (img->bin_fd >= 0 && fstat(img->bin_fd, &sb) == 0) {
-        img->size = (uint64_t)sb.st_size;
+        img->size = (uint64_t)sb.st_size, img->stamp = (uint64_t)sb.st_mtime;
         return img;
     }
     if (why) snprintf(why, why_size, "%s", layout_why[0] ? layout_why : "no game data folder");
@@ -74,6 +77,17 @@ RomfsImage *romfs_image_open(const char *dir, char *why, size_t why_size) {
 }
 
 uint64_t romfs_image_size(const RomfsImage *img) { return img->size; }
+
+uint64_t romfs_image_stamp(const RomfsImage *img, uint64_t off) {
+    if (img->bin_fd >= 0 || img->mounted) return img->stamp;
+    int lo = 0, hi = img->layout.nfiles - 1, at = -1;  // (the last file that begins at off or before: an empty file shares its start)
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (img->layout.files[mid].start <= off) at = mid, lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return at >= 0 ? img->layout.files[at].date : 0;
+}
 
 // The open descriptor of file i, marked busy in its slot (*slot), or -1 (*slot: the one to reuse, -1: every slot busy).
 // lock held.
@@ -125,7 +139,7 @@ static bool read_file(RomfsImage *img, int i, uint8_t *dst, uint64_t n, uint64_t
     return ok;
 }
 
-ssize_t romfs_image_pread(RomfsImage *img, void *dst_, uint64_t n, uint64_t off) {
+static ssize_t image_pread(RomfsImage *img, void *dst_, uint64_t n, uint64_t off) {
     if (img->bin_fd >= 0) return pread(img->bin_fd, dst_, n, (off_t)off);
     const RomfsLayout *l = &img->layout;
     uint8_t *dst = dst_;
@@ -154,6 +168,18 @@ ssize_t romfs_image_pread(RomfsImage *img, void *dst_, uint64_t n, uint64_t off)
         }
     }
     return (ssize_t)n;
+}
+
+static void (*_Atomic timed_by)(uint64_t ns, uint64_t bytes);
+void romfs_image_time(void (*f)(uint64_t ns, uint64_t bytes)) { atomic_store(&timed_by, f); }
+
+ssize_t romfs_image_pread(RomfsImage *img, void *dst, uint64_t n, uint64_t off) {
+    void (*timed)(uint64_t, uint64_t) = atomic_load_explicit(&timed_by, memory_order_relaxed);
+    if (!timed) return image_pread(img, dst, n, off);
+    uint64_t t0 = plat_now_ns();
+    ssize_t r = image_pread(img, dst, n, off);
+    timed(plat_now_ns() - t0, n);
+    return r;
 }
 
 void romfs_image_close(RomfsImage *img) {

@@ -169,7 +169,15 @@ static bool serve(const char *root, Nup *n, bool all) {
         if (all || strncmp(nup_file_path(n, i), "exefs/", 6)) s->item[s->files++] = i;
     if (absolute(root)) snprintf(abs_root, sizeof abs_root, "%s", root);
     else snprintf(abs_root, sizeof abs_root, "%s/%s", rt_data_root(), root);
-    GfPack pack = {s, s->files, served_path, served_size, served_read, served_free};
+    uint64_t stamp = 0xCBF29CE484222325ull;  // (its parts' SHA-256, together)
+    for (int k = 0; k < nup_parts(n); k++) {
+        const char *part;
+        uint64_t size;
+        uint8_t sha[32];
+        nup_part(n, k, &part, &size, sha);
+        for (int i = 0; i < 32; i++) stamp = (stamp ^ sha[i]) * 0x100000001B3ull;
+    }
+    GfPack pack = {s, s->files, served_path, served_size, served_read, served_free, stamp};
     return gf_mount(root, abs_root, &pack);
 }
 

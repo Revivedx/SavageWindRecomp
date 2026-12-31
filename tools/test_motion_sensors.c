@@ -391,6 +391,73 @@ static void fast_turn(void) {
     printf("fast level turn: the tilt stays level PASS\n");
 }
 
+// The controller on the table (a bias of 1.5 degrees/s), then steady hands following something at 2 degrees a second for
+// ten seconds, then holding still: the aim follows all of it and stays there. (The turn was learnt as the bias: the aim
+// made a quarter of it and then went back, #1646.) A bias that changes is still learnt on the table.
+static void slow_turn(void) {
+    select_motion(SRC_PAD);
+    settings(1, 1, 0, false);
+    double flat[3] = {0, 0, -1}, b = 1.5 * PI / 180, at[3] = {0};
+    sensor_accel(flat);
+    for (int i = 0; i < 25 * 250; i++) {
+        double t = i * 0.004, shake = t > 5 ? 0.01 : 0;
+        double w[3] = {shake * sin(t * 9), shake * sin(t * 7 + 1), b + shake * sin(t * 8) + (t > 5 && t <= 15 ? 2 * PI / 180 : 0)};
+        sensor_accel(flat);
+        fuse_gyro(w, 0.004);
+        Mat m;
+        quat_mat(g.aim_q, m);
+        if (i == 5 * 250 || i == 15 * 250 || i == 25 * 250 - 1) at[i / (10 * 250)] = atan2(-m[0][1], m[1][1]) * 180 / PI;
+    }
+    if (fabs(at[1] - at[0] - 20) > 1.5 || fabs(at[2] - at[1]) > 1.5) {
+        fprintf(stderr, "slow turn: %.1f of 20 degrees, then %.1f by itself\n", at[1] - at[0], at[2] - at[1]);
+        abort();
+    }
+    double moved[3] = {0, 0, 4 * PI / 180};
+    for (int i = 0; i < 4 * 250; i++) fuse_gyro(moved, 0.004);
+    near(round((g.bias[2] - moved[2]) * 1e3), 0, "a new bias on the table");
+    select_motion(SRC_NONE);
+    printf("a slow steady turn: followed, not taken for the gyroscope's bias PASS\n");
+}
+
+// Two minutes of aiming about, then the controller held level: with any sensitivity and inversion the aim ends near
+// level too, and a turn up takes it straight up (down when inverted). With twice the sensitivity it had ended on its
+// side, and up went sideways (#1646)
+static void aim_after_turns(float sens, float sens_y, int invert, bool lean) {
+    select_motion(SRC_PAD);
+    settings(sens, sens_y, invert, lean);
+    Mat a, b;
+    quat_mat((Quat){1, 0, 0, 0}, a);
+    double still[3] = {0, 0, -1}, w[3];
+    sensor_accel(still);
+    for (int i = 1; i <= 120 * 250; i++) {
+        double t = i * 0.004, part = fmin(1, fmin(t, 120 - t));
+        euler_mat(part * (0.8 * sin(t * 0.4) + 0.4 * sin(t * 1.1 + 1)) + t / 60, part * (0.35 * sin(t * 0.7 + 2) + 0.2 * sin(t * 1.9)),
+                  part * (0.3 * sin(t * 0.5 + 1) + 0.15 * sin(t * 1.3 + 2)), b);
+        pose_turn(a, b, w);
+        for (int k = 0; k < 3; k++) w[k] /= 0.004;
+        double acc[3] = {-b[2][0], -b[2][1], -b[2][2]};
+        sensor_accel(acc);
+        fuse_gyro(w, 0.004);
+        memcpy(a, b, sizeof a);
+        if (sens == 1 && sens_y == 1 && !invert && !lean)
+            near(fabs(g.q.w * g.aim_q.w + g.q.x * g.aim_q.x + g.q.y * g.aim_q.y + g.q.z * g.aim_q.z), 1, "unit: the controller's own pose");
+    }
+    double quiet[3] = {0, 0, 0}, up[3] = {1, 0, 0};
+    for (int i = 0; i < 500; i++) fuse_gyro(quiet, 0.004);  // (held still for two seconds)
+    quat_mat(g.aim_q, a);
+    for (int i = 0; i < 25; i++) fuse_gyro(up, 0.004);
+    quat_mat(g.aim_q, b);
+    double side = atan2(a[0][1] * b[1][1] - a[1][1] * b[0][1], a[0][1] * b[0][1] + a[1][1] * b[1][1]) * 180 / PI;
+    double rise = (asin(b[2][1]) - asin(a[2][1])) * 180 / PI * (invert & MOTION_INVERT_UD ? -1 : 1), roll = asin(a[2][0]) * 180 / PI;
+    double high = asin(a[2][1]) * 180 / PI;
+    if (fabs(roll) > 15 || fabs(high) > 10 || rise < 4 || fabs(side) > rise * 0.15) {
+        fprintf(stderr, "aim after turns (%.1f x %.1f, inverted %d, lean %d): leans %.1f degrees, %.1f up; up took it %.1f up and %.1f sideways\n",
+                sens, sens_y, invert, lean, roll, high, rise, side);
+        abort();
+    }
+    select_motion(SRC_NONE);
+}
+
 // A DualSense at a shrine apparatus (#1685), as SDL's events at 250 Hz: `seconds` of it turning by w (rad/s, Switch
 // axes), `hand` adding the unsteadiness of the hands holding it, while the sticks are where they are. real: its true pose.
 static Quat real;
@@ -549,6 +616,10 @@ int main(void) {
     dsu_axes();
     scaled_accel();
     fast_turn();
+    slow_turn();
+    for (int k = 0; k < 16; k++) aim_after_turns(k & 1 ? 2 : 1, k & 2 ? 1.5f : 1, k & 4 ? MOTION_INVERT_LR | MOTION_INVERT_UD : 0, k & 8);
+    settings(1, 1, 0, false);
+    printf("two minutes of aiming at any sensitivity: the aim ends near level, up is up PASS\n");
     every_frame();
     sticks_and_sensors();
     return 0;

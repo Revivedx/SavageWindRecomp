@@ -65,6 +65,7 @@
 #define KP 0.6                // gravity's pull on the tilt, per radian of error per second
 #define PULL_FULL 0.7         // ... whole up to this turn rate (rad/s), then less,
 #define PULL_NONE 2.5         // ... and none from this one (fuse_gyro)
+#define AIM_BACK 0.6          // the aim's pull to the controller's lean and height, per radian of error and turn (fuse_gyro)
 #define TILT_PER_PIXEL (0.2 * PI / 180)
 #define PITCH_MAX (85 * PI / 180)
 #define VALVE_VENDOR 0x28de
@@ -145,7 +146,10 @@ static struct {
     bool started;           // its orientation was set from gravity (first accelerometer reading)
     Quat q;                 // its physical orientation
     Quat aim_q;             // its turns as motion aiming takes them (sensitivity, inversion, lean: aim_turn)
+    double aim_off;         // ... how far aim_q has turned left / right beyond q (rad): fuse_gyro
+    double aim_up, q_up;    // ... how far up aim_q should be, and how far q was at the last reading (rad)
     double bias[3];         // its gyroscope at rest (rad/s, Switch axes)
+    bool bias_known;        // ... learnt with the controller lying still for a second
     double mean[3], var[3]; // its gyroscope's recent mean and variance (rad/s, (rad/s)^2; ~0.2 s)
     double acc_mean, acc_var;  // its accelerometer's recent strength, mean and variance (G, G^2; ~0.2 s)
     double acc_rest;           // its accelerometer's strength lying or held still (G; 0: not seen yet): sensor_accel
@@ -261,8 +265,9 @@ static void select_motion(int source) {
     backend.source = source;
     backend.epoch++;
     g.sensors = source != SRC_NONE, g.started = false, g.gyro_ts = 0;
-    g.q = g.aim_q = (Quat){1, 0, 0, 0};
+    g.q = g.aim_q = (Quat){1, 0, 0, 0}, g.aim_off = g.aim_up = g.q_up = 0;
     memset(g.bias, 0, sizeof g.bias);
+    g.bias_known = false;
     memset(g.mean, 0, sizeof g.mean);
     memset(g.var, 0, sizeof g.var);
     memset(g.lin, 0, sizeof g.lin);
@@ -600,6 +605,9 @@ static void aim_turn(const double w[3], Mat m, double out[3]) {
 // left over ~0.2 s) the reading is the bias, whatever its size: learnt within a quarter second. Held still in the
 // hands (a steady reading close to the bias) it is refined slowly, so a slow steady turn isn't taken for bias. (It
 // was only learnt in the second case, from 0: a bias above ~3 degrees/s never was, and the aim drifted.)
+// Steady hands following something at 2 degrees a second look held still too: the turn was learnt as the bias within
+// seconds, the aim stopped following, and then went on by itself the other way (#1646). So once the controller has
+// lain still for a second, a reading in the hands only refines the bias from close by (0.6 degrees/s), over 20 s.
 static void fuse_gyro(const double raw[3], double dt) {
     double an = sqrt(g.acc[0] * g.acc[0] + g.acc[1] * g.acc[1] + g.acc[2] * g.acc[2]);
     double ka = dt / 0.2 > 1 ? 1 : dt / 0.2, sd = 0;
@@ -618,8 +626,9 @@ static void fuse_gyro(const double raw[3], double dt) {
                       (g.mean[2] - g.bias[2]) * (g.mean[2] - g.bias[2]));
     double tau = 0;
     if (only_gravity) {
-        if (sd < 0.006) tau = 0.25;                   // lying still: the sensor's noise only
-        else if (sd < 0.02 && off < 0.05) tau = 4.0;  // held still, near the bias (~3 degrees/s)
+        bool known = g.bias_known && off > 0.01;
+        if (sd < 0.006 && (!known || g.still_s >= 2)) tau = 0.25;  // lying still: the sensor's noise only
+        else if (sd < 0.02 && off < 0.05 && !known) tau = g.bias_known ? 20 : 4;  // held still, near the bias (~3 degrees/s)
     }
     if (tau > 0) {
         double k = dt / tau > 1 ? 1 : dt / tau;
@@ -629,6 +638,7 @@ static void fuse_gyro(const double raw[3], double dt) {
     // (whether it lies on a table or a dock or is in the player's hands, which are never that still for a whole second:
     // sensors_lying, sensors_moved)
     g.still_s = only_gravity && sd < 0.006 ? g.still_s + dt : 0;
+    if (g.still_s >= 1) g.bias_known = true;
     g.lying_s = g.still_s >= 1 ? 0.5 : fmax(0, g.lying_s - dt);
     for (int i = 0; i < 3; i++) g.turned[i] += (w[i] - g.turned[i] / 2) * dt;
     Mat m;
@@ -648,8 +658,33 @@ static void fuse_gyro(const double raw[3], double dt) {
     g.q = qnorm(qmul(g.q, rotation_step(w, dt)));
     // Each sensor increment is split and scaled here, before a window or game frame can batch turns about several
     // axes (scaling their sum depended on the frame rate), and in the world's axes: composed on the left.
-    double aim[3];
+    // With a sensitivity other than 1, or left / right inverted, the aim has turned further than the controller, and
+    // its right isn't the controller's: up / down turned it about the wrong axis, sideways or the other way, worse with
+    // every turn and with the yaw's drift, until the sensors were turned off and on (#1646). So the turn is taken in
+    // the controller's heading and given in the aim's. Both headings are their X axes' (nearly upright, the controller
+    // on its side, that has none: the last difference is carried on by the turns).
+    Mat a;
+    quat_mat(g.aim_q, a);
+    if (hypot(m[0][0], m[1][0]) > 0.3 && hypot(a[0][0], a[1][0]) > 0.3)
+        g.aim_off = atan2(a[1][0], a[0][0]) - atan2(m[1][0], m[0][0]);
+    double aim[3], c = cos(g.aim_off), sn = sin(g.aim_off);
     aim_turn(w, m, aim);
+    g.aim_off = wrap(g.aim_off + (aim[2] - (m[2][0] * w[0] + m[2][1] * w[1] + m[2][2] * w[2])) * dt);
+    // Scaled or inverted turns about several axes don't add up to the pose they started from when the controller is
+    // back in its own, and gravity's pull on q can't mend that. The aim's lean goes back to the controller's (to level
+    // when a lean turns) and its height to what the controller's own, scaled, gives: a small part of each turn, so the
+    // aim never moves by itself.
+    double lean = (g_settings.motion_lean ? 0 : m[2][0]) - a[2][0], up = 0;
+    if (hypot(m[2][1], m[2][2]) > 0.3 && hypot(a[2][1], a[2][2]) > 0.3) {
+        double q_up = atan2(m[2][1], m[2][2]), ky = sens() * sens_y() * (g_settings.motion_invert & MOTION_INVERT_UD ? -1 : 1);
+        g.aim_up = wrap(g.aim_up + ky * wrap(q_up - g.q_up));
+        g.q_up = q_up;
+        up = wrap(g.aim_up - atan2(a[2][1], a[2][2]));
+    }
+    double back = AIM_BACK * sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+    double x = c * aim[0] - sn * aim[1], y = sn * aim[0] + c * aim[1];
+    aim[0] = x + back * (lean * a[1][0] + up * a[0][0]);
+    aim[1] = y + back * (up * a[1][0] - lean * a[0][0]);
     g.aim_q = qnorm(qmul(rotation_step(aim, dt), g.aim_q));
 }
 
@@ -681,7 +716,7 @@ static void sensor_accel(const double acc_in[3]) {
     if (!g.started && an > 0.5) {
         double v = -g.acc[1] / an;
         g.q = euler_quat(0, asin(v > 1 ? 1 : v < -1 ? -1 : v), atan2(g.acc[0], -g.acc[2]));
-        g.aim_q = g.q;
+        g.aim_q = g.q, g.aim_off = 0, g.aim_up = g.q_up = asin(v > 1 ? 1 : v < -1 ? -1 : v);
         g.started = true;
     }
     Mat m;

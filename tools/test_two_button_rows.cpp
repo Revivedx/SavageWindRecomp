@@ -42,6 +42,7 @@ int color_lut_list(void) { abort(); }
 void pc_cursor_options_page_changed(void) { abort(); }
 void pc_cursor_options_tick(uint64_t) { abort(); }
 bool upscaler_available(int) { abort(); }
+int fsr4_state(void) { abort(); }
 bool renderer_gpu_rtx(void) { abort(); }
 int windisplay_list(WinDisplay *) { abort(); }
 int windisplay_target(void) { abort(); }
@@ -56,6 +57,9 @@ void color_preset_apply(int) { abort(); }
 const char *color_lut_name(int) { abort(); }
 int color_lut_index(const char *) { abort(); }
 const char *color_lut_id(int) { abort(); }
+int look_count(void) { abort(); }
+const char *look_name(int) { abort(); }
+bool vk_hdr_game_enabled(void) { abort(); }
 int language_text_count(void) { abort(); }
 int language_text_index(void) { abort(); }
 const int g_color_preset_count = 0, g_nvoice_languages = 0;

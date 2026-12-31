@@ -11,7 +11,8 @@ extern "C" {
 #endif
 
 #define ROMFS_DATA_START 0x200u
-typedef struct { uint64_t start, size; char *path; } RomfsLayoutFile;  // start: offset in the image
+// start: offset in the image; date: when the file was last written, in the system's own units (0: not known)
+typedef struct { uint64_t start, size; char *path; uint64_t date; } RomfsLayoutFile;
 typedef struct {
     uint8_t header[ROMFS_DATA_START];  // the image's first bytes (the 0x50-byte header, then zeros)
     uint64_t tables_off, tables_size;  // dir hash, dir entries, file hash and file entries, one blob

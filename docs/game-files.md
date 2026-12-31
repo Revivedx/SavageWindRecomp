@@ -148,8 +148,10 @@ window:
 savagewind --prepare --game <folder with exefs and romfs, or a .nup file> [--to <place for the game files>]
 ```
 
-It copies the game files and builds the game code, printing `progress <0 to 1> <step>` lines, and exits with 0 when
-they are ready. The shader pipelines need a window, so they are left out and compile the first time they are drawn.
+It copies the game files, builds the game code and, with Precompile all shaders on or after an update, prepares the
+shaders for the graphics card. It prints `progress <0 to 1> <step>` lines and exits with 0 when the game files are
+ready. If the shaders can't be finished there (no display, or the graphics driver stops), that isn't an error: the
+first start goes on with them.
 `--game` on its own is unchanged: it is the Steam entry that goes straight into the game.
 
 Run again with the same folder, as a launcher does at each update, it reads the copy that is there from end to end and

@@ -21,6 +21,10 @@ void osk_cancel(void);  // (menu closed / reboot: drop it, the field keeps its t
 // Menu shortcuts (back, tabs, close) must not fire then: the keys are text.
 bool ui_text_busy(void);
 
+// A popup is up, or was when this frame began: ImGui closes one on B / Esc before the menus see the press, which must do
+// nothing else.
+bool ui_popup_busy(void);
+
 // The typed text (big font) and the key grid, drawn into the current window: d-pad / stick move, A types, B deletes,
 // Start / + OK; typed keys work too (Enter OK, Esc cancel). text: ASCII, at most max_chars. Returns 1 OK, -1 cancel,
 // 0 still typing.

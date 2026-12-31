@@ -649,7 +649,9 @@ Pendiente:
          hecho bajo otra variante se traduce otra vez y el fichero se sustituye; el resto, la lista de pipelines y las
          cachés de pipelines (que el driver indexa por contenido) siguen valiendo. `cache/precompiled.txt` guarda la
          versión completa (`vk_shader_version_full`), así que Configuración ofrece "Volver a hacer" tras un cambio de
-         variante, y esa pasada solo rehace los shaders de memoria global. Los ids salen de una cabecera generada por
+         variante, y esa pasada solo rehace los shaders de memoria global. Su tercera línea, `libraries`, dice que se
+         pidieron las librerías de todos: con ella, y con los dos ficheros de caché leídos, esa pasada solo pide al
+         driver los 54 de memoria global (`record_part`, #1961); sin ella, los 22.152. Los ids salen de una cabecera generada por
          el Makefile (`build/inc/shader_ids.h`, reescrita solo cuando cambia un hash; `-include` en `translate.o` y
          `spirv.o`), y los mensajes de rechazo distinguen "another shader translator build" de "another device
          setup". `warm_module` aplica el mismo arreglo del blur de distancia que `stage_build`: antes esas librerías
@@ -670,6 +672,12 @@ Pendiente:
          se lee al crear la ventana, antes de la precompilación de la pantalla de inicio, la precompilación vuelve a
          leerla y arranca el precalentamiento cuando la semilla ha entrado (`vk_pso_rewarm`): si no, el primer
          arranque tras la instalación enlazaba todo en el draw y solo el siguiente precalentaba.
+       - 2026-12-29 (#1766): lo que la precompilación salta (lo que hizo caer al driver, los rayos de luz) también se
+         salta en el precalentamiento (`cache/vk_prewarm_left.bin`, `pipe_left.h`), y una caída en el
+         precalentamiento apunta ahí su pipeline. Con el compilador propio de AMD (`g_vk.amd_sc`) los pipelines los
+         hace otro proceso del mismo programa (`apart_run`, `precompile.c`): si el driver cae, se arranca de nuevo sin
+         ese shader y sigue desde lo guardado. La lista de saltados vuelve a probarse con otro driver u otro traductor
+         (`cache/vk_precompile_skip_for.txt`). Para probarlo en otro driver: `SAVAGEWIND_PRECOMPILE_APART=1`.
        - 2026-11-14: la semilla pasa a 8.561 pipelines (una vuelta de una hora por torres, pueblos, lugares, establos y
          santuarios con TAA + FSR 3, SMAA al 75 %, FSR 1 y sombras altas: los ajustes de AA y escalado dan casi todos
          los nuevos). El zip de Problem report lleva `pipelines/vk_pipelines.list` y `pipelines/vk_shader_keys.list`
@@ -850,7 +858,12 @@ Pendiente:
        el salto normal sigue en 0,68.
        Desde la 0.5.0, por encima de ~75 FPS se da 1 por paso (las puertas de Magnesis de Oman Au). A 80 y 90 FPS eso
        soltaba las cadenas del santuario Dako Tah de sus postes al cargar (#1864): en los interiores
-       (`game_place_interior`) el juego guarda su propia cuenta, 2, entre ~75 y ~110 FPS.
+       (`game_place_interior`) el juego guarda su propia cuenta, 2, entre ~75 y ~110 FPS. Fuera también, mientras algo
+       despierto cuelga de una cadena (`joints_look`: una articulación de rótula en un cuerpo despierto, #425): a 80 FPS
+       el bloque metálico encadenado a un pozo acababa pegado a él. Con una polea despierta se dan los 6 de la consola
+       desde ~75 FPS: los platos de la balanza de Qua Raym se sujetan por fricción, y bajo Link el izquierdo bajaba 0,3 m
+       en 12 s a 30 FPS y de 4 a 6 a 90 y 120; con 6 baja de 0,3 a 0,6 a 90, 120 y 240
+       (un intento de 7 a 240 aún se hundió 4 m). Mientras Magnesis sujeta algo manda su cuenta.
        Mientras Link escala (`link_climbing`) se dan los 6 de la consola a cualquier velocidad, también en interiores
        (#425): lo que sube con el salto y lo que avanza al escalar dependen solo de la cuenta. Salto hacia arriba en
        una pared de los Picos Gemelos: 3,65 m con 6, 3,71 con 8, 3,77 con 1 y 4,63-4,69 con 2 o 3.
@@ -860,7 +873,8 @@ Pendiente:
        Donde esa cuenta es 1 (desde ~150 FPS, a ratos desde ~110), un paso sí y otro no recibe 2 (#425): con 1 solo las
        bisagras ceden al tirón. La manivela de Vah Ruta se salía hasta 2 m de su sitio, torcida, y se encajaba a 144, 165
        y 240 FPS (también con 2 en uno de cada tres). Con 2 en todos daba la vuelta, pero la puerta de Oman Au, acercada
-       con la cruceta a 240, se quedaba cerrada en 4 de 7 intentos. Alternando 1 y 2 van las dos.
+       con la cruceta a 240, se quedaba cerrada en 4 de 7 intentos. Alternando 1 y 2 van las dos;
+       tirando de la puerta al andar hacia atrás a 240 aún se queda cerrada en la mitad de los intentos (8 de 16).
      - Bruma (Vídeo > Opciones avanzadas > Bruma, `haze` en el ini, `services/fs.c` `haze_patch`): la neblina del exterior de BOTW es su
        dispersión atmosférica, por clima en `Pack/TitleBG.pack` `WorldMgr/normal.bwinfo` (AAMP, 20 climas en el objeto
        raíz): `CalcMie` y `CalcRayleigh` (lo blanco y lo azul del aire: más bajos, más claro; a 0,6x el cielo se oscurece
@@ -918,15 +932,22 @@ Pendiente:
        medido 9-12 mm de pico a pico con `SAVAGEWIND_PHYS_TICK=0` también); a 60 y 30 no.
      - Esperas de una escena a un momento de una animación (#196, #1979): la acción `WaitForASTriggerEvent` pregunta en
        cada fotograma si la animación pasa por una marca en ese mismo fotograma. La entrada del Maestro Kogg espera
-       tres veces, a los fotogramas 2, 100 y 177 de una animación: si la primera espera empieza un momento tarde, cada
-       una coge la marca siguiente y la última no acaba nunca. `rt_as_trigger_wait` da por terminada la que pasa de 120
-       fotogramas de la consola (`SAVAGEWIND_AS_WAIT`, 0: sin límite) y lo apunta en el registro. Solo dos escenas del
-       juego la usan (`Demo331_0` y `Demo347_0`).
+       tres veces, a los fotogramas 2, 100 y 177 de una animación, con una frase antes de la segunda y la tercera. La
+       frase dura lo que tarda en cargarse más unos fotogramas contados; la animación va por tiempo de juego. Medido: a
+       20 FPS la frase acaba antes que la marca; con un paso de 18 FPS acaba 27 y 65 fotogramas de la consola tarde, y
+       de 10 FPS, 126 y 258, y la espera no acababa nunca. `rt_as_mark` apunta las marcas que pasan durante una escena y
+       `rt_as_trigger_wait` da por cumplida la que pasó antes de empezar la espera; además corta la espera que pasa de
+       120 fotogramas de la consola (`SAVAGEWIND_AS_WAIT`, 0: lo del juego). Solo dos escenas la usan (`Demo331_0` y
+       `Demo347_0`).
      - Trepar de lado (#425): Link va atado a un punto de la pared que lo sigue en parte cada fotograma, y la atadura
        compensa el resto (el desvío lateral entre los dos). El juego toma por nulo un desvío de menos de 5 mm, para que
        cuelgue quieto. Trepando a 0,72 m/s el desvío es de 15 mm a 30 FPS y de 1,9 a 240: se perdía esa parte de cada
        paso. `rt_climb_grip_still` da los 5 mm a escala del fotograma (`SAVAGEWIND_CLIMB_GRIP=0`: los del juego). Medido
        en la red de Toto Sah tras pararse: antes 0,20 m/s a 120 FPS y 0 desde 165; ahora 0,69-0,70 de 30 a 360.
+     - El agua del último terminal de Vah Ruta (#425): las llamas se apagan cuando el agua toca su sensor 60 fotogramas de
+       la consola seguidos, y la trompa suelta una gota cada 4. Por encima de 60 FPS alguna actualización caía entre dos
+       gotas y la cuenta volvía a empezar: a 120 y 240 FPS no pasó de 53 y 40, y las llamas seguían. `rt_water_check_gap`
+       mantiene el toque lo que queda de un fotograma de la consola (`SAVAGEWIND_WATER_GAP=0`: como el juego).
      - Vsync: Vídeo > Sincronización vertical (ver "VSync y VRR" abajo). Por defecto Rápida (MAILBOX), sin tearing;
        cada refresco muestra la imagen más nueva. Una frecuencia que divide la del monitor (60 en 60/120/240 Hz) es
        la más fluida; una que no (60 o 90 en 144 Hz) alterna 2 y 3 refrescos por imagen; por encima de la del
@@ -1531,6 +1552,12 @@ Pendiente:
        `FindDungeon_Finish=0`, `IsPlayed_Demo154_1=0`, `Npc_King001_Disappear=0` lanza `FindDungeon`/`Demo154_0`,
        que sigue en `Demo154_1` (antes, un tip pide Minus y luego B). Con texto pt-BR y voces JPja se ven las 13
        páginas, a tiempo con la voz japonesa.
+     - Bancos guardados (2026-12-29): lo que `voice_redirect` hace con los bancos (leer unos 1500 archivos pequeños y
+       volver a empaquetar cada `StaticVoicePack.ssarc`) se guarda en `cache/voices.bin` (`voice_cache.c`) y el
+       arranque siguiente lo lee de ahí. Se rehace cuando cambian las voces elegidas, o el tamaño o la fecha de uno de
+       esos archivos o del de un mod que lo sustituye (de un `.nup`, su SHA-256). Quien cambie `bars_hybrid`,
+       `static_voice_pack` o `titlebg_voice_pack` sube `VOICE_KEY`. El log dice antes de empezar que los hace. Prueba:
+       `make test-voice-cache`.
    - Menús traducidos (2026-10-16): la pantalla de inicio y el menú del juego siguen al idioma de texto (Auto: el
      del sistema). `tr("texto en inglés")` (`runtime/ui/i18n.mm`) busca el texto en la tabla del idioma,
      `runtime/ui/i18n/<idioma>.inc` (`T("English", "...")`; `""` deja el inglés). Los widgets de
@@ -2364,6 +2391,15 @@ Savage Wind's own look (`COLOR_LUT_RECOMMENDED`, the shipped `Savage_Wind.cube` 
 `COLOR_LUT_RECOMMENDED_STRENGTH`): the start screen's "Savage Wind colour look" toggle, on unless the ini already
 names a LUT (`colour_lut`, `none` included). Players' third-party packs (e.g. Nexus ones whose licence forbids
 redistribution) are never shipped: they load them themselves.
+
+**Clarity** (`clarity`, off by default). The presets of Cemu's Clarity pack: a look takes the place of the
+game's own tone map, inside the scene's composite draw, so it adds no pass. `runtime/looks.c` has the presets' numbers,
+`vulkan/look_passes.h` the passes, `hdr.c` puts both into the replacement shader (the look's numbers as constants), and
+`exec.c` `scene_look` makes a look's program at its first draw and keeps it for the run. While one is on, the tone mapper and
+the LUT rest (greyed, their values kept); Bloom and the sliders of this page still count. With HDR on, no look is used: a look
+ends at white. A look's own sharpening runs only with Sharpening at 0, no upscaler and no TAA. All 20 presets are
+there; the film pass that 8 of them need is our own (`vulkan/film_pass.h`, `make test-film-pass`). `make test-looks` runs the passes on the CPU over a
+made-up scene against what the pack's own shader gives there: at most 0.04/255 off.
 
 **Cost** (RTX 3060, Great Plateau, `SAVAGEWIND_GPUPROF_AT`, three frames each): 0.10 ms at 1920 x 1080, 0.13 ms at
 2560 x 1440; the LUT adds 0.005-0.008 ms. Neutral: 0 (no pass).

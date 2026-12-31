@@ -178,7 +178,7 @@ GENFLAGS += -D_FILE_OFFSET_BITS=64 $(GENARCH)
 # --stack: every thread's default stack, reserved (committed as it grows): 256 MB, the guest threads' recursion runs on
 # it (runtime/kernel.c thread_start)
 LDFLAGS  := -fuse-ld=lld -Wl,--stack,268435456 $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lavformat -lavcodec -lavutil -lswscale \
-            -lvulkan-1 -lwinmm -lole32 -lshell32 -lcomdlg32 -luuid -lgdi32 -ladvapi32 -lshaderc_shared -lws2_32 -lwinhttp -l:libz.a -lpthread \
+            -lvulkan-1 -lwinmm -lole32 -lcfgmgr32 -lshell32 -lcomdlg32 -luuid -lgdi32 -ladvapi32 -lshaderc_shared -lws2_32 -lwinhttp -l:libz.a -lpthread \
             $(if $(RELEASE),-Wl$(comma)--subsystem$(comma)windows)  # release: no console window (log -> savagewind.log)
 BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
 BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
@@ -592,6 +592,7 @@ dist:
 	cp third_party/fonts/FontAwesome/LICENSE.txt "$(DIST)/FontAwesome-LICENSE.txt"
 	cp third_party/zstd/LICENSE.txt "$(DIST)/Zstandard-LICENSE.txt"  # (NUP files, BSD)
 	cp docs/media/wordmark.png docs/media/wordmark_config.png docs/media/wordmark_boot.png docs/media/default_splash.jpg "$(DIST)/"  # (the name in the menus' header: runtime/ui/ui_theme.h)
+	cp third_party/sweetfx/LICENSE "$(DIST)/SweetFX-LICENSE.txt"  # (Video > Colour's looks, MIT)
 	cp third_party/FidelityFX/LICENSE.txt "$(DIST)/FidelityFX-LICENSE.txt"  # (AMD FidelityFX SDK, MIT: README "License")
 	if [ -f build/fsr-dlls/amd_fidelityfx_loader_vk.dll ]; then cp build/fsr-dlls/amd_fidelityfx_*_vk.dll \
 	    build/fsr-dlls/AMD-FidelityFX-DLL-LICENSE.txt "$(DIST)/"; fi  # (AMD FSR 4: tools/fetch_fsr_dlls.py; AMD's licence allows binary redistribution with this notice)
@@ -660,6 +661,26 @@ $(B)/test_bind_capture: tools/test_bind_capture.c runtime/hle/bindings.c runtime
 test-bind-capture: $(B)/test_bind_capture
 	$(B)/test_bind_capture
 
+# Letters on this controller, with made-up controllers of SDL's own
+$(B)/test_pad_letters: tests/test_pad_letters.c runtime/confirm_button.c runtime/confirm_button.h runtime/hle/bindings.c runtime/input_bind.h
+	@mkdir -p $(B)
+	$(CC) -O1 -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tests/test_pad_letters.c runtime/confirm_button.c runtime/hle/bindings.c -lSDL3
+
+test-pad-letters: $(B)/test_pad_letters
+	$(B)/test_pad_letters
+
+.PHONY: test-pad-letters
+
+# Controls > Confirm button: what it shows for the settings of an older version, and what choosing does
+$(B)/test_confirm_button: tests/test_confirm_button.c runtime/confirm_button.c runtime/confirm_button.h runtime/hle/bindings.c runtime/input_bind.h runtime/settings.h
+	@mkdir -p $(B)
+	$(CC) -O1 -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tests/test_confirm_button.c runtime/confirm_button.c runtime/hle/bindings.c -lSDL3
+
+test-confirm-button: $(B)/test_confirm_button
+	$(B)/test_confirm_button
+
+.PHONY: test-confirm-button
+
 .PHONY: test-bind-capture
 
 $(B)/test_blood_moon: tools/test_blood_moon.c runtime/blood_moon.c runtime/blood_moon.h
@@ -670,6 +691,16 @@ test-blood-moon: $(B)/test_blood_moon
 	$(B)/test_blood_moon
 
 .PHONY: test-blood-moon
+
+# Window glass for ray-traced shadows: the keys read from a model file, and the list kept between starts
+$(B)/test_rt_glass: tests/test_rt_glass.c runtime/nvn/vulkan/rt_glass_keys.c runtime/nvn/vulkan/rt_glass.h
+	@mkdir -p $(B)
+	$(CC) -O1 -g -Wall $(OSFLAGS) -Iruntime -o $@ tests/test_rt_glass.c runtime/nvn/vulkan/rt_glass_keys.c
+
+test-rt-glass: $(B)/test_rt_glass
+	$(B)/test_rt_glass
+
+.PHONY: test-rt-glass
 
 # The teleport's search for Link's position: never a write to a place that stopped holding it
 $(B)/test_teleport_search: tests/test_teleport_search.c runtime/control_tp.c runtime/control_mem.h runtime/control_cells.h
@@ -712,6 +743,34 @@ test-game-over: $(B)/test_game_over
 	$(B)/test_game_over
 
 .PHONY: test-game-over
+
+# Minimum loading screen time (runtime/loading_hold.h): which loads wait, and for how long
+$(B)/test_loading_hold: tools/test_loading_hold.c runtime/loading_hold.h
+	@mkdir -p $(B)
+	$(CC) -O1 $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_loading_hold.c
+
+test-loading-hold: $(B)/test_loading_hold
+	$(B)/test_loading_hold
+
+.PHONY: test-loading-hold
+
+# Up to 160 armors (runtime/more_armor.c): counting the armor in a save
+$(B)/test_more_armor: tests/test_more_armor.c runtime/more_armor.c runtime/more_armor.h
+	@mkdir -p $(B)
+	$(CC) -O1 $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tests/test_more_armor.c runtime/more_armor.c -lz
+
+test-more-armor: $(B)/test_more_armor
+	$(B)/test_more_armor
+
+# More than 100 pieces of armor (runtime/pouch_room.h): what is kept back in the pouch
+$(B)/test_pouch_room: tools/test_pouch_room.c runtime/pouch_room.h
+	@mkdir -p $(B)
+	$(CC) -O1 $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_pouch_room.c
+
+test-pouch-room: $(B)/test_pouch_room
+	$(B)/test_pouch_room
+
+.PHONY: test-more-armor test-pouch-room
 
 # the Accessibility assists' arithmetic (runtime/assists.c): wear, damage, stamina drain
 $(B)/test_assists: tools/test_assists.c runtime/assists.c runtime/settings.h
@@ -762,6 +821,16 @@ test-actor-patch: $(B)/test_actor_patch
 
 .PHONY: test-actor-patch
 
+# What the item get is told for one of an item (armour in its own colours), on a list of actors made up by the test
+$(B)/test_item_value: tests/test_item_value.c runtime/services/formats.c runtime/item_value.h $(RT_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -Iruntime -o $@ $(filter %.c,$^)
+
+test-item-value: $(B)/test_item_value
+	$(B)/test_item_value
+
+.PHONY: test-item-value
+
 # Cheats > Collectible hints on the map: the table built from the player's own game files, the same as
 # tools/gen_collectibles.py builds it. The player supplies RomFS locally; nothing of it is distributed.
 $(B)/test_collectibles_table: tests/test_collectibles_table.c runtime/collectibles_table.c runtime/collectibles_table.h \
@@ -778,7 +847,7 @@ test-collectibles: $(B)/test_collectibles_table
 
 $(B)/test_discord_rpc: tests/test_discord_rpc.c runtime/discord_rpc.c runtime/discord_rpc.h
 	@mkdir -p $(dir $@)
-	$(CC) -O1 -Iruntime -o $@ $<
+	$(CC) -O1 -Iruntime -o $@ $< -pthread
 
 $(B)/test_wrapper_cmd: tests/test_wrapper_cmd.c runtime/wrapper_cmd.c runtime/wrapper_cmd.h
 	@mkdir -p $(dir $@)
@@ -898,6 +967,15 @@ test-dualsense-speaker: $(B)/test_dualsense_speaker
 	$(B)/test_dualsense_speaker
 
 .PHONY: test-dualsense-speaker
+
+$(B)/test_dualsense_device: tests/test_dualsense_device.c runtime/hle/dualsense_device.c runtime/hle/dualsense_haptics.c runtime/dualsense_device.h runtime/dualsense_speaker.h runtime/vibration.h runtime/settings.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tests/test_dualsense_device.c -lpthread -lm
+
+test-dualsense-device: $(B)/test_dualsense_device
+	$(B)/test_dualsense_device
+
+.PHONY: test-dualsense-device
 
 $(B)/test_prof: tools/test_prof.c runtime/prof.c runtime/prof_sampler.c runtime/prof.h runtime/rt.h
 	@mkdir -p $(B)
@@ -1118,6 +1196,14 @@ $(B)/test_gamefs: tools/test_gamefs.c runtime/gamefs.c runtime/gamefs.h runtime/
 test-gamefs: $(B)/test_gamefs
 	cd $(B) && ./test_gamefs
 
+# runtime/services/voice_cache.c: the voice banks kept for the next start, damaged files too (no game files)
+.PHONY: test-voice-cache
+$(B)/test_voice_cache: tools/test_voice_cache.c runtime/services/voice_cache.c runtime/services/voice_cache.h runtime/gamefs.c runtime/gamefs.h
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) -Iruntime -o $@ tools/test_voice_cache.c runtime/services/voice_cache.c runtime/gamefs.c $(TEST_OS) -lpthread -lz
+test-voice-cache: $(B)/test_voice_cache
+	cd $(B) && ./test_voice_cache
+
 # runtime/nup.c: the NUP reader on containers made by the test, broken ones too (no game files)
 .PHONY: test-nup
 $(B)/test_nup: tools/test_nup.c runtime/nup.c runtime/nup.h runtime/zstd_lib.c runtime/game_file_check.c runtime/gamefs.c runtime/update_crypto.c $(B)/inc/game_files_1.9.0.inc $(B)/inc/game_names_1.9.0.inc
@@ -1225,6 +1311,17 @@ bench-textures: $(B)/test_textures_format
 .PHONY: test-textures bench-textures
 endif
 
+# Video > Colour's looks: the shader's passes on the CPU, against what Cemu's Clarity pack gives.
+$(B)/test_looks: tests/test_looks.cpp tests/glsl.h tests/look_scene.h tests/look_numbers.inc runtime/looks.c runtime/looks.h runtime/nvn/vulkan/film_pass.h runtime/nvn/vulkan/look_passes.h runtime/nvn/vulkan/look_fog.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -c runtime/looks.c -o $(B)/test_looks_c.o
+	$(CXX) -std=c++17 -O1 -Wall -Wextra -o $@ $< $(B)/test_looks_c.o -lm
+
+test-looks: $(B)/test_looks
+	$(B)/test_looks
+
+.PHONY: test-looks
+
 # Real Options routing + binding capture, using synthetic guest rows rather than game assets.
 $(B)/two_button_bindings.o: runtime/hle/bindings.c runtime/input_bind.h
 	@mkdir -p $(B)
@@ -1298,6 +1395,26 @@ test-auto-quality-plan: $(B)/test_auto_quality_plan
 
 .PHONY: test-auto-quality-plan
 
+# The film pass of the Clarity looks against the numbers of the effect it stands for
+$(B)/test_film_pass: tests/test_film_pass.cpp runtime/nvn/vulkan/film_pass.h
+	@mkdir -p $(B)
+	$(CXX) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-film-pass: $(B)/test_film_pass tests/data/film_pass.csv
+	$(B)/test_film_pass tests/data/film_pass.csv
+
+.PHONY: test-film-pass
+
+# Which Intel graphics draw with feedback loops and which with copies (#1986)
+$(B)/test_feedback_intel: tests/test_feedback_intel.c runtime/nvn/vulkan/feedback_intel.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-feedback-intel: $(B)/test_feedback_intel
+	$(B)/test_feedback_intel
+
+.PHONY: test-feedback-intel
+
 # Intel's legacy driver: passes without a depth target get a dummy one, and their pipelines its format (#1554)
 $(B)/test_dummy_depth: tests/test_dummy_depth.c runtime/nvn/vulkan/dummy_depth.h
 	@mkdir -p $(B)
@@ -1337,6 +1454,16 @@ test-loop-shadow: $(B)/test_loop_shadow
 	$(B)/test_loop_shadow
 
 .PHONY: test-loop-shadow
+
+# The pipelines a driver crashed in, left out of the pre-warm (#1766)
+$(B)/test_pipe_left: tests/test_pipe_left.c runtime/nvn/vulkan/pipe_left.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-pipe-left: $(B)/test_pipe_left
+	$(B)/test_pipe_left
+
+.PHONY: test-pipe-left
 
 $(B)/test_thread_where: tests/test_thread_where.c runtime/sampler.c
 	@mkdir -p $(B)
@@ -1414,6 +1541,16 @@ test-draw-distance: $(B)/test_draw_distance
 	$(B)/test_draw_distance
 
 .PHONY: test-draw-distance
+
+# The game's memory: its sizes with Off, On and Maximum, and which PC gets Maximum (runtime/game_memory.h, #1861).
+$(B)/test_game_memory: tests/test_game_memory.c runtime/game_memory.h runtime/rt.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< -lm
+
+test-game-memory: $(B)/test_game_memory
+	$(B)/test_game_memory
+
+.PHONY: test-game-memory
 
 # The registers put back after a call of the game's functions from the runtime (runtime/rt.h cpu_put_back, #1947).
 $(B)/test_cpu_put_back: tests/test_cpu_put_back.c runtime/rt.h runtime/cpu.h
@@ -1567,6 +1704,15 @@ test-quick-inventory-sort: $(B)/test_quick_inventory_sort $(B)/test_gamelib_site
 	$(B)/test_gamelib_sites
 
 .PHONY: test-quick-inventory-sort
+
+$(B)/test_equip_set: tools/test_equip_set.c runtime/equip_set.c $(RT_HDRS)
+	@mkdir -p $(B)
+	$(CC) -std=gnu11 -O1 -g $(QUICK_FLAGS) -o $@ $<
+
+test-equip-set: $(B)/test_equip_set
+	$(B)/test_equip_set
+
+.PHONY: test-equip-set
 
 $(B)/test_quick_hint_font: tools/test_quick_hint_font.cpp runtime/ui/quick_hint_font.mm runtime/ui/quick_hint_font.h runtime/mods.h \
                          $(B)/imgui/imgui.o $(B)/imgui/imgui_draw.o $(B)/imgui/imgui_tables.o $(B)/imgui/imgui_widgets.o \

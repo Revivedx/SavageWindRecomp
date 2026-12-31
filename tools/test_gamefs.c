@@ -37,7 +37,7 @@ static bool pack_read(void *s, int i, void *dst, uint64_t n, uint64_t off) {
     return strcmp(FILES[i].path, "romfs/Sound.y") != 0;  // (one that can't be read)
 }
 static void pack_free(void *s) { (void)s; atomic_fetch_add(&freed, 1); }
-static const GfPack PACK = {NULL, NFILES, pack_path, pack_size, pack_read, pack_free};
+static const GfPack PACK = {NULL, NFILES, pack_path, pack_size, pack_read, pack_free, 77};
 
 typedef struct { int files, dirs, stop; uint64_t bytes; char names[400]; } Seen;
 static bool see(void *ctx, const char *name, bool is_dir, uint64_t size) {
@@ -122,6 +122,7 @@ int main(void) {
     CHECK(gf_mount("root", "C:\\data/root", &PACK), "mount");
     same_everywhere("root", "pack");
     same_everywhere("C:/data\\root", "pack by its absolute path");
+    CHECK(gf_stamp("root/romfs") == 77 && !gf_stamp("root/exefs/main") && !gf_stamp(DISK "/romfs"), "the pack's stamp");
     CHECK(gf_mounted("root/romfs/nothing") && !gf_mounted("root/exefs/main") && !gf_mounted("root") && !gf_mounted("roo") &&
               !gf_mounted("root/romfsx") && !gf_mounted("root/romfs/../../romfs"), "what is in the pack");
     CHECK(holds(DISK "/romfs/Pack/Bootup.pack", "bootup"), "the disk's files with a pack mounted");

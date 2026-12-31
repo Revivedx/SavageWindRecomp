@@ -462,30 +462,83 @@ uint64_t kernel_heap_size(void) { return heap_size; }  // bytes from HEAP_BASE s
 // is decided once, at start, and kept across "Quit to Start Screen". The map's bigger placement lists add their own part
 // (runtime/draw_distance.c rt_placement_heap_extra, #1556, from PR #1407): inside the 208 MB the heap has under its limit,
 // as another limit would translate the shaders again, and kept out of what game_memory_mb adds (memory_added).
-#define GAME_HEAP_CONSOLE 0xC3000000ull  // 3120 MB
+// The sizes: runtime/game_memory.h.
 uint64_t g_heap_max = HEAP_MAX_CONSOLE;
-static uint64_t game_heap = GAME_HEAP_CONSOLE, placement_heap;
-static uint64_t memory_added(void) { return game_heap - placement_heap - GAME_HEAP_CONSOLE; }
+static GameMemory memory = {GAME_HEAP_CONSOLE, HEAP_MAX_CONSOLE, 0, false};
+static uint64_t memory_added(void) { return game_memory_added(&memory); }
+static GameMemoryCard memory_card;
+static bool memory_card_known;
+static int memory_ram_mb, memory_free_mb, memory_mb;
+static uint64_t memory_space = GUEST_HI_SAID - GUEST_LO;  // (what the game is told its address space is)
 
-void kernel_memory_setup(int mb) {
+static void memory_plan(int mb, uint64_t placement) {
+    memory = game_memory_plan(mb, placement);
+    g_heap_max = memory.limit;
+    memory_space = (memory.maximum ? GUEST_HI : GUEST_HI_SAID) - GUEST_LO;
+}
+
+static void memory_say(void) {
+    if (!memory_added()) return;
+    LOG("[kernel] game memory: %llu MB heap (the game's own: %llu MB), limit %llu MB\n", (unsigned long long)(memory.heap >> 20),
+        (unsigned long long)(GAME_HEAP_CONSOLE >> 20), (unsigned long long)(g_heap_max >> 20));
+}
+
+GameMemoryWhy kernel_memory_maximum_why(void) {
+    return game_memory_maximum_why(memory_ram_mb, memory_free_mb, memory_card_known ? &memory_card : NULL);
+}
+
+int kernel_memory_free_mb(void) { return memory_free_mb; }
+
+// Maximum on a PC that can't have it (left in savagewind.ini from another one, or a launch option): On
+static void memory_maximum_check(void) {
+    GameMemoryWhy why = kernel_memory_maximum_why();
+    if (!memory.maximum || why == GAME_MEMORY_FITS) return;
+    static const char *const say[] = {[GAME_MEMORY_SYSTEM] = "only on Windows for now", [GAME_MEMORY_CARD] = "only with an NVIDIA card for now",
+                                      [GAME_MEMORY_RAM] = "it needs 32 GB of RAM", [GAME_MEMORY_VRAM] = "it needs 8 GB of video memory",
+                                      [GAME_MEMORY_DRIVER] = "this graphics driver doesn't give that much memory at once",
+                                      [GAME_MEMORY_SPARSE] = "not together with Use less RAM"};
+    if (why == GAME_MEMORY_FREE) {
+        LOG("[kernel] More memory for HD textures: Maximum needs %d MB of memory free at the start, %d are: On instead\n",
+            GAME_MEMORY_MAXIMUM_FREE_MB, memory_free_mb);
+        memory_plan(GAME_MEMORY_ON_MB, memory.placement);
+        return;
+    }
+    char vram[48] = "";
+    if (memory_card_known) snprintf(vram, sizeof vram, ", %llu MB of video memory", (unsigned long long)memory_card.vram_mb);
+    LOG("[kernel] More memory for HD textures: Maximum isn't for this PC (%s; %d MB of RAM%s): On instead\n", say[why], memory_ram_mb, vram);
+    memory_plan(GAME_MEMORY_ON_MB, memory.placement);
+}
+
+void kernel_memory_setup(int mb, int ram_mb) {
     static bool done;
     if (done) return;
     done = true;
     extern uint64_t rt_placement_heap_extra(void);
-    placement_heap = rt_placement_heap_extra();
-    game_heap += placement_heap;
-    if (mb <= 0) return;
-    uint64_t want = (uint64_t)mb << 20, room = HEAP_MAX_CONSOLE - GAME_HEAP_CONSOLE;
-    if (want < GAME_HEAP_CONSOLE) want = GAME_HEAP_CONSOLE;
-    if (want > HEAP_MAX_LARGEST - room) want = HEAP_MAX_LARGEST - room;
-    want &= ~0xFFFFFull;  // (whole MB)
-    game_heap = want + placement_heap;
-    g_heap_max = (want + room + 0xFFFFFFull) & ~0xFFFFFFull;  // (16 MB steps)
-    LOG("[kernel] game memory: %llu MB heap (the game's own: %llu MB), limit %llu MB\n", (unsigned long long)(game_heap >> 20),
-        (unsigned long long)(GAME_HEAP_CONSOLE >> 20), (unsigned long long)(g_heap_max >> 20));
+    memory_ram_mb = ram_mb, memory_mb = mb;
+#ifdef _WIN32
+    memory_free_mb = (int)(plat_commit_free() >> 20);
+#endif
+    memory_plan(mb, rt_placement_heap_extra());
+    if (mb >= GAME_MEMORY_MAXIMUM_MB && !memory.maximum) LOG("[kernel] More memory for HD textures: Maximum is only on Windows for now: On instead\n");
+    memory_maximum_check();
+    if (mb > 0 && !memory_added())
+        LOG("[kernel] game memory: %d MB is too little to add to the game's own %llu MB: that stays\n", mb,
+            (unsigned long long)(GAME_HEAP_CONSOLE >> 20));
+    memory_say();
 }
 
-uint64_t rt_game_heap_size(void) { return game_heap; }
+bool kernel_memory_changed(int mb) { return mb != memory_mb; }
+bool kernel_memory_notice(int mb) { return game_memory_notice(memory_mb, mb, memory_ram_mb); }
+
+void kernel_memory_card(const GameMemoryCard *card) {
+    if (memory_card_known) return;  // (a device made again: the game has its memory)
+    memory_card = *card, memory_card_known = true;
+    bool was = memory.maximum;
+    memory_maximum_check();
+    if (was && !memory.maximum) memory_say();
+}
+
+uint64_t rt_game_heap_size(void) { return memory.heap; }
 
 // The resource system's FixedHeap and the TexArcWork heap inside it grow by the same amount: a quarter of what
 // game_memory_mb adds, at most 688 MB, the pack's own emulator patch's (TexArcWork 192 -> 880 MB; both come out of
@@ -495,9 +548,7 @@ uint64_t rt_game_heap_size(void) { return game_heap; }
 // memory while loading models 12 to 60 minutes into every session with the pack (5 in a row); at the pack's size it
 // ran 2.9 hours. The game's own sizes without the setting.
 uint64_t rt_game_heap_grow(uint64_t size) {
-    uint64_t add = memory_added() / 4;
-    if (add > 0x2B000000ull) add = 0x2B000000ull;
-    return size + (add & ~0xFFFFFull);
+    return size + game_memory_textures_work(&memory);
 }
 
 // The resource manager's ForResourceS (which 0) and ForResourceL (1) heaps, sized from its settings, and
@@ -510,8 +561,7 @@ uint64_t rt_game_heap_grow(uint64_t size) {
 // the same proportion as the 225 MB one (64 MB at 6144 MB).
 static uint64_t shrine_extra(void);
 uint64_t rt_game_resource_heap(uint32_t size, int which) {
-    uint64_t add = which ? memory_added() / 6 : 0;
-    if (add > 0x20000000ull) add = 0x20000000ull;
+    uint64_t add = which ? game_memory_resources(&memory) : 0;
     if (which == 3) add = add * size / 0xe100000;
     add &= ~0xFFFFFull;
     if (which == 1) add += shrine_extra();
@@ -528,17 +578,20 @@ uint64_t rt_game_resource_heap(uint32_t size, int which) {
 // The GPU memory pool the models' textures load into (500 MB, made at boot): with an HD texture pack models whose
 // textures don't fit are left out. It takes two thirds of what game_memory_mb adds, at most 2 GB (the pack's own
 // emulator patch: about 2.5 GB at 6 GB). The game's own size without the setting.
-// The pool stays at the pack's own patch's size at most, 2032 MB (0x7f000000; SAVAGEWIND_TEXTURE_POOL_UNCAPPED=1:
-// about 2.5 GB at 6 GB, as before).
+// The pool stays at the pack's own patch's size at most, 2032 MB, and at 3500 MB with Maximum.
+// With another number in savagewind.ini it is what fits beside the rest of the game, where that is less.
+// SAVAGEWIND_TEXTURE_POOL_UNCAPPED=1 with On: as much more as fits beside the rest of the game (about 2.2 GB; all of the
+// 2.5 GB it asks for was a crash as the world loaded, #1762).
 uint64_t rt_game_texture_pool(uint64_t size) {
-    uint64_t add = memory_added() / 3 * 2;
-    if (add > 0x80000000ull) add = 0x80000000ull;
-    uint64_t total = size + (add & ~0xFFFFFull);
-    if (total > 0x7f000000ull && !getenv("SAVAGEWIND_TEXTURE_POOL_UNCAPPED")) total = 0x7f000000ull;
+    bool uncapped = getenv("SAVAGEWIND_TEXTURE_POOL_UNCAPPED") != NULL;
+    uint64_t asked, total = game_memory_pool(&memory, size, uncapped, shrine_extra(), &asked);
     if (total != size) {
         static bool logged;
         if (!logged) LOG("[kernel] game memory: texture pool %llu MB -> %llu MB\n", (unsigned long long)(size >> 20),
                          (unsigned long long)(total >> 20));
+        if (!logged && asked != total)
+            LOG("[kernel] game memory: the texture pool%s would be %llu MB, %llu MB fit beside the rest of the game\n",
+                uncapped ? " with SAVAGEWIND_TEXTURE_POOL_UNCAPPED" : "", (unsigned long long)(asked >> 20), (unsigned long long)(total >> 20));
         logged = true;
     }
     return total;
@@ -550,7 +603,7 @@ uint64_t rt_game_texture_pool(uint64_t size) {
 // It must be the game's own memory: a heap anywhere else is not found by the resources in it, and nothing loads.
 #define GAME_SHRINE_BUFFER 0x1E00000ull
 static uint64_t shrine_extra(void) {
-    if (game_heap <= GAME_HEAP_CONSOLE) return 0;  // (no room without game_memory_mb)
+    if (memory.heap <= GAME_HEAP_CONSOLE) return 0;  // (no room without game_memory_mb)
     static uint64_t extra;
     static bool done;
     if (done) return extra;
@@ -574,7 +627,7 @@ uint64_t rt_game_heap_pick(uint64_t size, uint64_t more) { return memory_added()
 // GameDataWork's bigger size there (4 -> 12 MB): without it the next heap made in FixedHeap fails at start. It has the
 // rest of the pack's room too (its patch: FixedHeap 374 -> 1104 MB, 42 MB more than TexArcWork's growth).
 uint64_t rt_game_fixed_heap(uint64_t size) {
-    return rt_game_heap_grow(size) + rt_game_heap_pick(0, 0x2A00000);
+    return rt_game_heap_grow(size) + rt_game_heap_pick(0, GAME_MEMORY_FIXED_MORE);
 }
 
 // Writable guest data regions (heap, mapped/physical memory, module .data): for debug/runtime memory scans.
@@ -1489,7 +1542,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 9: v = 0; break;
         case 11: v = ((uint64_t)arc4random() << 32) | arc4random(); break;
         case 12: v = GUEST_LO; break;
-        case 13: v = GUEST_HI - GUEST_LO; break;
+        case 13: v = memory_space; break;
         case 14: v = STACK_BASE; break;
         case 15: v = STACK_SIZE; break;
         case 16: case 17: v = 0; break;

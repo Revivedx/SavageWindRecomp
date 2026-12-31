@@ -21,6 +21,9 @@ void sheikah_cursor_use(SDL_Window *w) { (void)w; }
 int game_opt_get(int id) { (void)id; return 0; }  // (the game's defaults: no jump swap)
 bool game_opt_live(int id) { (void)id; return false; }
 Settings g_settings;
+bool bind_pad_letters_update(void) { return false; }
+void bind_pad_connected(void) {}
+void bind_pad_note(uint32_t id) { (void)id; }
 int16_t g_bind_key[BIND_KEY_COUNT], g_bind_pad[BIND_KEY_COUNT];
 int16_t g_bind_key2[BIND_KEY_COUNT], g_bind_pad2[BIND_KEY_COUNT];  // (second bindings: none, as bindings.c act_init)
 int bind_host(int dev, int slot, bool alt) { (void)dev; (void)slot; (void)alt; abort(); }
@@ -35,6 +38,7 @@ static int sensor_events;
 static bool vibrating;
 
 bool menu_input_captured(void) { return captured; }
+void equip_set_step(int by) { (void)by; }
 static bool binding_capture;
 bool bind_capture_active(int *dev, int *slot, int *ms_left) { (void)dev, (void)slot, (void)ms_left; return binding_capture; }
 bool menu_cursor_free(void) { return false; }
@@ -301,7 +305,7 @@ int main(void) {
     controls(joy, true);
     sample(held, true);
 
-    // Controls > Swap A and B in game menus: the right button is B there. It was down when the menu opened, so it says
+    // game_menu_swap_ab: the right button is B there. It was down when the menu opened, so it says
     // nothing until it is let go, and the same when the menu closes under it.
     const uint64_t triggers = held & ~(1ull << BTN_A);
     g_settings.game_menu_swap_ab = true;
@@ -321,6 +325,24 @@ int main(void) {
     g_settings.game_menu_swap_ab = false;
     game_menu = true;
     sample(held, true);  // (off: the menus read A as ever, held or not)
+    game_menu = false;
+    sample(held, true);
+
+    // Controls > Confirm button chosen on the game's own page with A held: that press doesn't turn into B
+    game_menu = true;
+    const int16_t right = g_bind_pad[BIND_A], bottom = g_bind_pad[BIND_B];
+    g_bind_pad[BIND_A] = bottom, g_bind_pad[BIND_B] = right;
+    for (int i = 0; i < 3; i++) sample(triggers, true);
+    controls(joy, false);
+    sample(0, false);
+    controls(joy, true);
+    sample(triggers | 1ull << BTN_B, true);
+    g_bind_pad[BIND_A] = right, g_bind_pad[BIND_B] = bottom;
+    for (int i = 0; i < 3; i++) sample(triggers, true);
+    controls(joy, false);
+    sample(0, false);
+    controls(joy, true);
+    sample(held, true);
     game_menu = false;
     sample(held, true);
 

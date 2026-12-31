@@ -26,6 +26,7 @@ uint8_t *gf_load(const char *path, size_t max, size_t *n);
 bool gf_is_file(const char *path, uint64_t *size);  // (size: NULL when it isn't wanted)
 bool gf_is_dir(const char *path);
 bool gf_mounted(const char *path);  // inside what is mounted rather than on the disk
+uint64_t gf_stamp(const char *path);  // the stamp of what is mounted there (GfPack); 0: the disk's
 // Every entry of a folder, but . and .. : no order. each returns false to stop. false: not a folder
 typedef bool (*GfEach)(void *ctx, const char *name, bool is_dir, uint64_t size);
 bool gf_list(const char *dir, GfEach each, void *ctx);
@@ -48,6 +49,7 @@ typedef struct {
     uint64_t (*size)(void *self, int i);
     bool (*read)(void *self, int i, void *dst, uint64_t n, uint64_t off);  // any thread; n and off inside the file
     void (*free)(void *self);
+    uint64_t stamp;  // another number for another pack: a hash of what is in it (0: not known)
 } GfPack;
 // Serves the pack's top folders ("romfs", "aoc1") under root (and abs_root, the same folder's absolute path) in place of
 // the disk's. One at a time: another mount, or pack NULL, takes the last one away, which is freed once its files are

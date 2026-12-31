@@ -38,6 +38,16 @@ bool ui_text_busy(void) {
     return s.open || (g && (g->IO.WantTextInput || g->WantTextInputNextFrame == 1));
 }
 
+bool ui_popup_busy(void) {
+    static int frame = -1;
+    static bool was, now;
+    const int f = ImGui::GetFrameCount();
+    const bool open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    if (f != frame) was = now && f == frame + 1, frame = f, now = open;
+    else now |= open;
+    return now || was;
+}
+
 bool ui_input_text_cancelled(void) { return s_cancelled_now; }
 
 // (test) SAVAGEWIND_FIELD_FOCUS=<label>:<n>[:edit]: the n-th time field <label> is drawn it gets the nav cursor (a

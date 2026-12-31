@@ -2,6 +2,7 @@
 #include "auto_quality.h"
 #include "auto_quality_plan.h"
 #include "light_colour.h"
+#include "looks.h"
 #include "gpu_select.h"
 
 #include <math.h>
@@ -46,6 +47,7 @@ Settings g_settings = {
     .rumble_strength = RUMBLE_STRENGTH_DEFAULT,
     .dualsense_speaker_mode = DS_SPEAKER_OFF,
     .dualsense_speaker_volume = DS_SPEAKER_VOL_DEFAULT,
+    .dualsense_speaker_main = DS_SPEAKER_MAIN_MODE,
     .freecam_sticks = true,
     .guide_menu_button = true,
     .controller_unfocused = false,
@@ -634,6 +636,7 @@ void settings_load(void) {
             }
         }
         else if (!strcmp(key, "dualsense_speaker_volume")) g_settings.dualsense_speaker_volume = atoi(val);
+        else if (!strcmp(key, "dualsense_speaker_main")) g_settings.dualsense_speaker_main = atoi(val);
         else if (!strcmp(key, "adaptive_triggers")) g_settings.adaptive_triggers = atoi(val) != 0;
         else if (!strcmp(key, "dualsense_lightbar")) g_settings.dualsense_lightbar = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
@@ -916,7 +919,9 @@ void settings_load(void) {
             for (int i = 0; i < AQF_COUNT; i++)
                 if (!strcmp(val, k_aq_field[i])) g_settings.by_hand |= AQF_BIT(i);
         }
+        else if (!strcmp(key, "loading_time")) { const int t = atoi(val); g_settings.loading_time = t < 0 ? 0 : t > 15 ? 15 : t; }
         else if (!strcmp(key, "game_over_continue")) g_settings.game_over_continue = atoi(val) != 0;
+        else if (!strcmp(key, "more_armor")) g_settings.more_armor = atoi(val) != 0;
         else if (!strcmp(key, "text_speed")) {
             for (int i = 0; i < TEXT_SPEED_COUNT; i++)
                 if (!strcmp(val, k_text_speed[i])) g_settings.text_speed = i;
@@ -1099,6 +1104,10 @@ void settings_load(void) {
             snprintf(g_settings.color_lut, sizeof g_settings.color_lut, "%s", strcmp(val, "none") ? val : "");
             g_settings.color_lut_set = true;
         }
+        else if (!strcmp(key, "clarity")) {
+            g_settings.color_look = look_index(val);
+            if (!g_settings.color_look && val[0] && strcmp(val, "off")) LOG("[settings] clarity = %s: no such look, Off\n", val);
+        }
         else if (!strcmp(key, "colour_lut_strength")) g_settings.color_lut_strength = atoi(val);  // (percent)
         else if (!strcmp(key, "game_memory_mb")) g_settings.game_memory_mb = atoi(val);  // (0: the game's own)
         else if (!strcmp(key, "sharper_menus"))  // (off / 2x / 4x)
@@ -1214,6 +1223,7 @@ void settings_load(void) {
     if (g_settings.dualsense_speaker_mode < DS_SPEAKER_OFF || g_settings.dualsense_speaker_mode >= DS_SPEAKER_COUNT)
         g_settings.dualsense_speaker_mode = DS_SPEAKER_OFF;
     g_settings.dualsense_speaker_volume = CLAMP(g_settings.dualsense_speaker_volume, DS_SPEAKER_VOL_MIN, DS_SPEAKER_VOL_MAX);
+    g_settings.dualsense_speaker_main = CLAMP(g_settings.dualsense_speaker_main, DS_SPEAKER_MAIN_MODE, 100);
     g_settings.weapon_wear = CLAMP(g_settings.weapon_wear, WEAPON_WEAR_MIN, WEAPON_WEAR_MAX);
     if (g_settings.no_weapon_wear) g_settings.weapon_wear = 0;  // (Unbreakable weapons is Weapon wear's Fairy, 0x)
     g_settings.cryonis_blocks = CLAMP(g_settings.cryonis_blocks, 3, CRYONIS_MAX);
@@ -1241,22 +1251,28 @@ void settings_load(void) {
 
 static atomic_bool save_held, save_wanted;
 
-// The DLSS model (dlss_preset) is only changed with the game closed. While it runs, every save keeps the one the file
-// has: one put there meanwhile (by hand, or by savagewind settings set) is for the next start, and isn't lost.
+// The DLSS model (dlss_preset) and the room for armor (more_armor) are only changed with the game closed. While it runs,
+// every save keeps what the file has: one put there meanwhile is for the next start, and isn't lost.
 static atomic_bool game_on;
-static int dlss_preset_in_file(void) {
-    int v = g_settings.dlss_preset;
+typedef struct { int dlss_preset; bool more_armor; } ClosedOnly;
+static ClosedOnly closed_only_in_file(void) {
+    ClosedOnly v = {g_settings.dlss_preset, g_settings.more_armor};
     FILE *f = fopen(SETTINGS_FILE, "r");
     char line[256], val[16];
+    int on;
     while (f && fgets(line, sizeof line, f)) {
         val[0] = 0;
-        if (sscanf(line, " dlss_preset = %15s", val) == 1) v = dlss_preset_of(val);
+        if (sscanf(line, " dlss_preset = %15s", val) == 1) v.dlss_preset = dlss_preset_of(val);
+        else if (sscanf(line, " more_armor = %d", &on) == 1) v.more_armor = on != 0;
     }
     if (f) fclose(f);
     return v;
 }
 void settings_game(bool on) {
-    if (!on) g_settings.dlss_preset = dlss_preset_in_file();  // (back on the start screen: what the next start will use)
+    if (!on) {  // (back on the start screen: what the next start will use)
+        ClosedOnly v = closed_only_in_file();
+        g_settings.dlss_preset = v.dlss_preset, g_settings.more_armor = v.more_armor;
+    }
     atomic_store(&game_on, on);
 }
 
@@ -1272,7 +1288,9 @@ void settings_save_hold(bool on) {
 
 bool settings_save_to(const char *path) {
     aq_note_by_hand();
-    int dp = atomic_load(&game_on) ? dlss_preset_in_file() : g_settings.dlss_preset;  // (before the file is emptied)
+    ClosedOnly closed = {g_settings.dlss_preset, g_settings.more_armor};
+    if (atomic_load(&game_on)) closed = closed_only_in_file();  // (before the file is emptied)
+    int dp = closed.dlss_preset;
     FILE *f = fopen(path, "w");
     if (!f) { LOG("[settings] cannot write %s\n", path); return false; }
     fprintf(f, "# Savage Wind settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
@@ -1356,6 +1374,7 @@ bool settings_save_to(const char *path) {
         fprintf(f, "dualsense_speaker_mode = %s\n", k_ds_speaker[sm >= 0 && sm < DS_SPEAKER_COUNT ? sm : DS_SPEAKER_OFF]);
     }
     fprintf(f, "dualsense_speaker_volume = %d\n", g_settings.dualsense_speaker_volume);
+    fprintf(f, "dualsense_speaker_main = %d\n", g_settings.dualsense_speaker_main);
     fprintf(f, "adaptive_triggers = %d\n", g_settings.adaptive_triggers);
     fprintf(f, "dualsense_lightbar = %d\n", g_settings.dualsense_lightbar);
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);
@@ -1620,6 +1639,7 @@ bool settings_save_to(const char *path) {
                     kinds[k], lc[2], kinds[k], lc[3]);
         }
     }
+    fprintf(f, "clarity = %s\n", look_id(g_settings.color_look));
     fprintf(f, "colour_lut = %s\n", g_settings.color_lut[0] ? g_settings.color_lut : "none");
     fprintf(f, "colour_lut_strength = %d\n", g_settings.color_lut_strength);
     int tl = g_settings.text_language, vl = g_settings.voice_language;
@@ -1635,7 +1655,9 @@ bool settings_save_to(const char *path) {
     fprintf(f, "stick_camera_x = %d\n", g_settings.stick_cam_x);
     fprintf(f, "stick_camera_y = %d\n", g_settings.stick_cam_y);
     fprintf(f, "start_at_continue = %d\n", g_settings.auto_continue);
+    fprintf(f, "loading_time = %d\n", g_settings.loading_time);
     fprintf(f, "game_over_continue = %d\n", g_settings.game_over_continue);
+    fprintf(f, "more_armor = %d\n", closed.more_armor);
     int ts = g_settings.text_speed;
     fprintf(f, "text_speed = %s\n", k_text_speed[ts >= 0 && ts < TEXT_SPEED_COUNT ? ts : TEXT_SPEED_NORMAL]);
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);

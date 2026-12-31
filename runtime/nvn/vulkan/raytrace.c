@@ -26,6 +26,7 @@
 #include "../../settings.h"
 #include "../../light_colour.h"
 #include "raytrace.h"
+#include "rt_glass.h"
 #include "mvec.h"
 #include "record.h"
 #include "vk13.h"
@@ -58,6 +59,8 @@ typedef struct Mesh {
     uint64_t as_off, as_room;  // its structure's place in the arena
     uint32_t ifirst, count, lo, nverts;  // (count, nverts: of all its instances)
     uint32_t stride;                     // vertices an instance
+    uint32_t vcrc;                       // its first vertices' checksum (rt_glass.h)
+    uint8_t glass;                       // 0: not asked yet, 1: no, 2: window glass
     uint8_t opaque, built;
 } Mesh;
 typedef struct {
@@ -299,6 +302,16 @@ static int shadow_mode = -1;  // SAVAGEWIND_RT_SHADOWS
 static int shadow_env(void) {
     if (shadow_mode < 0) { const char *e = getenv("SAVAGEWIND_RT_SHADOWS"); shadow_mode = e ? atoi(e) : !from_env() && g_settings.rt_shadows ? 4 : 0; }
     return shadow_mode;
+}
+// Window glass lets the sun's rays through (rt_glass.h): with ray-traced shadows, unless SAVAGEWIND_RT_GLASS=0 (for
+// telling a problem of this from another: glass then stops the sun, as it did before 0.8.0).
+static const uint8_t *vb0;  // the first vertex buffer of the draw being captured (rtr_first_vertices)
+static uint64_t vb0_size;
+void rtr_first_vertices(const void *p, uint64_t size) { vb0 = p, vb0_size = size; }
+static bool glass_wanted(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SAVAGEWIND_RT_GLASS"); on = (!e || atoi(e)) && shadow_env(); }
+    return on;
 }
 // The reflections' pass runs for either of Ray-traced reflections (into the game's own: water, wet and polished
 // ground) and Reflections on opaque surfaces (added where the game has none: metal gear, shiny materials).
@@ -1141,6 +1154,7 @@ static const char *k_gi_src =
 static void init(void) {
     if (inited) return;
     inited = true;
+    if (glass_wanted()) rt_glass_start();
     geos = malloc(sizeof *geos * MAX_GEO);
     buf_make(&cap, (uint64_t)vcap * 16, CAP_USAGE, false);
     for (int i = 0; i < NIDX; i++)
@@ -1691,6 +1705,9 @@ static Mesh *mesh_get(uint64_t geo, uint64_t iaddr, uint32_t itype, uint32_t cou
     *m = (Mesh){.key = key, .as_size = bs.accelerationStructureSize, .build_scratch = bs.buildScratchSize,
                 .update_scratch = bs.updateScratchSize, .ihash = ih, .seen = cur_frame, .seen_ns = frame_ns, .as_off = at, .as_room = room,
                 .ifirst = (uint32_t)ifirst, .count = count, .lo = lo, .nverts = hi - lo + 1, .stride = stride, .opaque = opaque};
+    // (what rt_glass_is matches a shape by; an instanced draw or one with no indices is no window)
+    if (glass_wanted() && iaddr && inst == 1 && vb0 && vb0_size >= RT_GLASS_HEAD) m->vcrc = rt_glass_crc(vb0, RT_GLASS_HEAD);
+    else m->glass = 1;
     as_used += room;
     if (cc_on > 0) {  // (its cells of the colour cache held another mesh's colours; next to the last range: one range)
         uint32_t f0 = (uint32_t)ifirst / 3, fn_ = count / 3;
@@ -2556,6 +2573,11 @@ void rtr_flush(VkCommandBuffer cb, VkImageView depth, VkImageView normal, uint32
             //  its glass, and not its housing: own_buf)
             // (mask 32: what the ambient occlusion's rays meet, all of the scene but the ground cover: k_gi_src)
             bool housing = e->cull && !e->glow && own_has(m->ifirst / 3), solid = e->cull && !e->glow && !housing;
+            // (left out: window glass among the sun's casters, so the sun passes. The scene's own draw of the same glass
+            //  stays, for reflections and the rest. Asked again each frame until the keys are read: glass stops the sun
+            //  till then)
+            if (e->kind == 2 && !m->glass) m->glass = (uint8_t)rt_glass_is(m->count, m->stride, m->vcrc);
+            if (e->kind == 2 && m->glass == 2) continue;
             in[ninst++] = (VkAccelerationStructureInstanceKHR){
                 .transform = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}}, .instanceCustomIndex = m->ifirst / 3, .mask = e->kind == 2 ? 2 : (solid ? 9 : housing ? 17 : 1) | (e->cover ? 0 : 32),
                 .flags = !e->cull || nocull ? VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR

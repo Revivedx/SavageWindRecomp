@@ -1,4 +1,4 @@
-// Discord Rich Presence, through the local pipe of the Discord app (Windows; elsewhere nothing happens). Its own thread
+// Discord Rich Presence, through the local pipe of the Discord app (a Unix socket on Linux and macOS). Its own thread
 // does all the talking: with Discord closed the game loses nothing, and it connects whenever Discord opens.
 // Off by default: the switch is Options > Gameplay (savagewind.ini discord_rpc), and SAVAGEWIND_DISCORD=0|1 forces it
 // either way. The Discord application is the project's built-in public id (SAVAGEWIND_DISCORD_DEFAULT_APP_ID in

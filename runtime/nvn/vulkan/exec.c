@@ -2,6 +2,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_cpuinfo.h>
 #include <SDL3/SDL_timer.h>
+#include <fcntl.h>
 #include <float.h>
 #include <math.h>
 #include <stdarg.h>
@@ -26,6 +27,7 @@
 #include "../../control.h"
 #include "../../prof.h"
 #include "../../platform.h"
+#include "../precompile.h"
 #include "shaders.h"
 #include "vk.h"
 #include "exec/internal.h"
@@ -33,6 +35,7 @@
 #include "bloom_scale.h"
 #include "cube_pace.h"
 #include "exec_copy.h"
+#include "pipe_left.h"
 #include "vram.h"
 #include "fsr3.h"
 #include "fsr_api.h"
@@ -5149,6 +5152,38 @@ static void mvk_modules_unlock(uint64_t mask) {
     for (int i = MVK_MODULE_LOCKS - 1; i >= 0; i--) if (mask >> i & 1) pthread_mutex_unlock(&mvk_module_locks[i]);
 }
 
+// ---- a driver that dies making a pipeline (pipe_left.h). What this thread is handing it, for the crash's log; in the
+// pre-warm it is also written down, and left out of it from the next start on.
+static __thread struct { uint64_t id[2]; const char *step; int only; bool warm; } pipe_at;  // (only: 1 its vertex shader, 2 its fragment shader)
+static uint64_t pipe_left_key;
+static char pipe_left_path[1024];
+static PipeLeft *pipe_left;  // (read by the pre-warm's threads, changed while none runs)
+static int npipe_left;
+
+static bool pipe_left_write(const PipeLeft *l) {  // (plain open and write: also from the crash handler)
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
+    int fd = open(pipe_left_path, O_WRONLY | O_CREAT | O_APPEND | O_BINARY, 0644);
+    if (fd < 0) return false;
+    bool ok = write(fd, l, sizeof *l) == (int)sizeof *l;
+    close(fd);
+    return ok;
+}
+
+static void pipe_at_note(void) {  // (dispatch.c fatal_trace)
+    if (!pipe_at.step) return;
+    if (!pipe_at.id[0] && !pipe_at.id[1]) {  // (setup's compiles have a note of their own, precompile.c)
+        fprintf(stderr, "in the driver, making a pipeline: %s\n", pipe_at.step);
+        return;
+    }
+    fprintf(stderr, "in the driver, making a pipeline: %s (translations %016llx %016llx)%s\n", pipe_at.step,
+            (unsigned long long)pipe_at.id[0], (unsigned long long)pipe_at.id[1], pipe_at.warm ? ", in the pre-warm" : "");
+    if (!pipe_at.warm || !pipe_left_path[0]) return;
+    PipeLeft l = {pipe_left_key, {pipe_at.only == 2 ? 0 : pipe_at.id[0], pipe_at.only == 1 ? 0 : pipe_at.id[1]}, PIPE_LEFT_CRASH, 0};
+    if (!pipe_left_write(&l)) fprintf(stderr, "  (it could not be noted)\n");
+}
+
 static VkResult create_pipeline_in(const PipeState *k, VkShaderModule vsm, VkShaderModule fsm, VkPipelineLayout layout,
                                    VkPipelineCache cache, VkPipelineCreateFlags flags, VkPipeline *out);
 static VkResult create_pipeline(const PipeState *k, VkShaderModule vsm, VkShaderModule fsm, VkPipelineLayout layout, VkPipeline *out) {
@@ -5229,7 +5264,9 @@ static VkResult create_pipeline_in(const PipeState *k, VkShaderModule vsm, VkSha
                                        .flags = flags | (k->feedback ? VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT : 0)};
     *out = VK_NULL_HANDLE;
     uint64_t mlk = mvk_modules_lock(vsm, fsm);
+    pipe_at.step = "made whole";
     VkResult r = vk_create_graphics_pipelines(cache, 1, &pi, out);
+    pipe_at.step = NULL;
     mvk_modules_unlock(mlk);
     if (r == VK_PIPELINE_COMPILE_REQUIRED) {
         *out = VK_NULL_HANDLE;  // (a lookup: not in the cache)
@@ -5285,7 +5322,13 @@ static VkResult gpl_create(VkGraphicsPipelineCreateInfo *pi, VkGraphicsPipelineL
     pi->pNext = &fci;
     pi->flags |= VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
     *out = VK_NULL_HANDLE;
+    const bool vs = what == VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT;
+    const bool lookup = pi->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+    pipe_at.only = !pi->stageCount ? 0 : vs ? 1 : 2;
+    pipe_at.step = !pi->stageCount ? "a library of its fixed state" : vs ? lookup ? "the vertex shader looked up" : "the vertex shader's library"
+                                                                  : lookup ? "the fragment shader looked up" : "the fragment shader's library";
     VkResult r = vk_create_graphics_pipelines(cache, 1, pi, out);
+    pipe_at.step = NULL, pipe_at.only = 0;
     if (r == VK_PIPELINE_COMPILE_REQUIRED) {
         *out = VK_NULL_HANDLE;  // (lookup only: not in that cache)
     } else if (r != VK_SUCCESS) {
@@ -5501,7 +5544,9 @@ static VkResult make_graphics(const PipeState *s, StageBuild *v, StageBuild *f, 
                                                  .pLibraries = libs};
             VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &li, .layout = layout};
             *out = VK_NULL_HANDLE;
+            pipe_at.step = "linked from its libraries";
             VkResult r = vk_create_graphics_pipelines(VK_NULL_HANDLE, 1, &pi, out);
+            pipe_at.step = NULL;
             if (r == VK_SUCCESS) { *linked = true; return r; }
             static int n;
             if (n++ < 10) LOG("[vk] pipeline link failed: %d (made whole)\n", r);
@@ -5764,11 +5809,13 @@ static void build_pipeline(void *arg) {
     if (warm_get(k->prog->vi, k->prog->fi, &k->s, &w)) {
         VkPipeline p;
         bool linked;
+        pipe_at.id[0] = vk_translate_id(k->prog->vi), pipe_at.id[1] = vk_translate_id(k->prog->fi);
         VkResult r = make_graphics(&k->s, k->prog->stages.v, k->prog->stages.f, k->prog->vs, k->prog->fs, k->prog->layout, &p, &linked);
         if (r == VK_SUCCESS && linked) whole_for(w, k->prog->vs, k->prog->fs, k->prog->layout);
         if (r == VK_SUCCESS && !linked && g_vk.shader_stats) shader_stats_extra(&k->s, k->prog->vs, k->prog->fs, k->prog->layout, w);
         warm_done(w, p, r);
-        if (r == VK_SUCCESS) pso_record(1, vk_translate_id(k->prog->vi), vk_translate_id(k->prog->fi), &k->s, sizeof k->s);
+        if (r == VK_SUCCESS) pso_record(1, pipe_at.id[0], pipe_at.id[1], &k->s, sizeof k->s);
+        pipe_at.id[0] = pipe_at.id[1] = 0;
         atomic_fetch_add(&stat_compiles, 1);
         atomic_fetch_add(&prof_c_pipe, SDL_GetTicksNS() - pt0); atomic_fetch_add(&prof_c_npipe, 1);
         perfcount_add(PC_BUILDS, 1); perfcount_add(PC_BUILD_NS, SDL_GetTicksNS() - pt0);
@@ -6944,6 +6991,16 @@ static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *o
         size >= 34 * 16 && !g[19] && !g[23] &&
         g[132] == 1280 && g[133] == 720 && g[134] == -640 && g[135] == 360)
         m00 /= shape, m11 /= shape;
+    // On a wider one all of the artwork's layers grow together: the sharp and the blurred picture, the figure in front and
+    // the two halves of the shade behind the menu, each over half the screen's height. Stretched to the window's width,
+    // or only some of them, they came apart (#98). They are what the start screen draws before its logo; the pages over it
+    // (the added content's drawings, the blurred picture behind a menu) come after.
+    if (!tall && framepace_title_ui() && size >= 34 * 16 && fabsf(m11 - 2.74748f) < 0.001f) {
+        static uint64_t logo_frame = UINT64_MAX;
+        uint64_t frame = renderer_present_count();
+        if (output_title_logo(g[132], g[133])) logo_frame = frame;
+        else if (logo_frame != frame && g[21] * g[133] >= 400) m00 *= shape, m11 *= shape;
+    }
     // a 40-degree HUD layer's pane over the whole 16:9 width (a taller window: height) -> the 16:9 matrix
     float m11_flat = tall ? m11 / shape : m11, edge = tall ? shape : 1 / shape;
     if (size >= 34 * 16 && fabsf(m11_flat - 2.74748f) < 0.001f) {
@@ -7313,6 +7370,9 @@ void vk_exec_reset(void) {
 // The 3D scene upscaled / sharpened for this draw (scene_post): sampled instead of the scene texture, at its scale.
 static void scene_post(Prog *pr, CmdRec *r);
 static void hdr_make_tonemap_prog(Prog *pr);
+static Prog *scene_look(Prog *pr);
+// Video > Bloom as the tonemap's draw needs it: with a look, no value the game's own shader could do
+static inline int scene_bloom(void) { return vk_look_on() ? -1 : g_settings.bloom; }
 static void save_view_png(TexBackend *b, VkImageView src, const char *path);
 static void fg_draw(Prog *pr, CmdRec *r);  // (frame generation, below: the camera, the depth, the HUD-less image)
 static void fg_before_draw(void);
@@ -7669,7 +7729,9 @@ static void cs_make(CsBuild *c) {
                                                     .pSpecializationInfo = &spec},
                                           .layout = c->layout};
         uint64_t mlk = mvk_modules_lock(m, VK_NULL_HANDLE);
+        pipe_at.step = "a compute program";
         r = m ? vk_create_compute_pipelines(g_vk.pcache, 1, &ci, &c->pipe) : VK_ERROR_INVALID_SHADER_NV;
+        pipe_at.step = NULL;
         mvk_modules_unlock(mlk);
         if (r == VK_SUCCESS) cache_feedback(&fb);
         else LOG("[compute] pipeline failed: %d\n", r);
@@ -7817,7 +7879,7 @@ static PsoRec *pso_pend;     // records not written yet
 static int pso_npend, pso_pend_cap;
 static PsoRec *pso_recs;     // the list as read at start: what the pre-warm builds
 static int pso_nrecs;
-static _Atomic int pso_next, pso_finished, pso_workers, pso_built, pso_found, pso_skipped;
+static _Atomic int pso_next, pso_finished, pso_workers, pso_built, pso_found, pso_skipped, pso_left;
 static _Atomic bool pso_running;
 static uint64_t pso_t0, pso_mem0, pso_reads0, pso_reads0_ns;  // (as it starts: free memory, and cache_pack_reads)
 
@@ -8071,6 +8133,8 @@ static bool pso_state_ok(const PipeState *s) {
 }
 
 static void pso_warm_one(const PsoRec *r) {
+    if (npipe_left && pipe_left_has(pipe_left, npipe_left, r->id[0], r->id[1])) { atomic_fetch_add(&pso_left, 1); return; }
+    pipe_at.id[0] = r->id[0], pipe_at.id[1] = r->id[1], pipe_at.warm = true;
     if (r->kind == 1) {
         ShaderInfo *vi = vk_translate_load_id(r->id[0], STAGE_VERTEX);
         ShaderInfo *fi = vi ? vk_translate_load_id(r->id[1], STAGE_FRAGMENT) : NULL;
@@ -8093,6 +8157,13 @@ static void pso_warm_one(const PsoRec *r) {
         cs_make(c);
     }
     atomic_fetch_add(&pso_built, 1);
+}
+
+uint64_t vk_pso_spirv_key(const ShaderInfo *si, int stage) {
+    char *fixed = stage == STAGE_COMPUTE ? NULL : fixed_source(si, stage);
+    uint64_t h = vk_spirv_key(fixed ? fixed : si->msl, stage);
+    free(fixed);
+    return h;
 }
 
 typedef struct { uint64_t id; int stage; } PsoShader;
@@ -8131,9 +8202,7 @@ static void pso_read_shaders(void) {
     for (size_t i = 0; i < k; i++) {
         ShaderInfo *si = vk_translate_load_id(s[i].id, s[i].stage);
         if (!si || !si->msl) continue;
-        char *fixed = s[i].stage == STAGE_COMPUTE ? NULL : fixed_source(si, s[i].stage);
-        ids[n++] = vk_spirv_key(fixed ? fixed : si->msl, s[i].stage);
-        free(fixed);
+        ids[n++] = vk_pso_spirv_key(si, s[i].stage);
     }
     uint64_t t2 = plat_now_ns();
     got[1] = cache_pack_hold(vk_spirv_pack(), ids, n, plat_memory_free() / 2, &need);
@@ -8146,8 +8215,51 @@ static void pso_read_shaders(void) {
 }
 
 static void pso_shaders_used(void) {  // (those read for pipelines this device can't build, or a draw built first)
-    cache_pack_let_go(vk_translation_pack());
-    cache_pack_let_go(vk_spirv_pack());
+    vk_shader_cache_let_go();
+}
+
+// What earlier crashes and setup left out, for this GPU, driver and translator. false: the driver stopped the last
+// pre-warms one after another, and this one is not made (its pipelines are built where first drawn).
+static bool pipe_left_load(void) {
+    PsoHeader h;
+    pso_header(&h);
+    const uint32_t driver = g_vk.props.driverVersion;
+    const uint64_t key = hash_words(hash_words(0xcbf29ce484222325ull, &h, sizeof h), &driver, sizeof driver);
+    vk_cache_path(pipe_left_path, sizeof pipe_left_path, "vk_prewarm_left.bin");
+    pipe_left_key = key;
+    free(pipe_left), pipe_left = NULL, npipe_left = 0;
+    FILE *f = fopen(pipe_left_path, "rb");
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f) / (long)sizeof *pipe_left;
+        fseek(f, 0, SEEK_SET);
+        if (n > 0 && (pipe_left = malloc(sizeof *pipe_left * (size_t)n)))
+            npipe_left = pipe_left_keep(pipe_left, (int)fread(pipe_left, sizeof *pipe_left, (size_t)n, f), key);
+        fclose(f);
+    }
+    rt_pipe_crash_note = pipe_at_note;
+    // (a process of setup's own, on AMD's compiler: the one that started it counts, and goes on with each crash)
+    if (pipe_left_in_a_row(pipe_left, npipe_left) < PIPE_LEFT_CRASHES_MAX || shader_apart_process()) return true;
+    LOG("[pso] no pre-warm: the driver crashed in the last %d, one after another (cache/vk_prewarm_left.bin). Pipelines are "
+        "built where first drawn\n", pipe_left_in_a_row(pipe_left, npipe_left));
+    return false;
+}
+
+static void pipe_left_ended(void) {  // (the pre-warm got to its end)
+    int n = atomic_load(&pso_left);
+    if (n) LOG("[pso] %d pipelines left to the game: the driver crashed in them or in one of their shaders before "
+               "(cache/vk_prewarm_left.bin)\n", n);
+    PipeLeft l = {pipe_left_key, {0, 0}, PIPE_LEFT_DONE, 0};
+    if (pipe_left_in_a_row(pipe_left, npipe_left)) pipe_left_write(&l);
+}
+
+// precompile.c: a shader setup leaves out, as the translation it is drawn with
+void vk_pso_leave_out(uint64_t id, int stage) {
+    if (!pipe_left_path[0]) pipe_left_load();
+    PipeLeft l = {pipe_left_key, {stage == STAGE_FRAGMENT ? 0 : id, stage == STAGE_FRAGMENT ? id : 0}, PIPE_LEFT_SETUP, 0};
+    for (int i = 0; i < npipe_left; i++)
+        if (!memcmp(&pipe_left[i], &l, sizeof l)) return;
+    pipe_left_write(&l);  // (read by the pre-warm that comes after setup, and by those of the next starts)
 }
 
 static void pso_worker_done(void) {
@@ -8169,6 +8281,7 @@ static void pso_worker_done(void) {
             "vk_pipelines.bin (%s), both files with what this start made before; %d in none (the driver took %.1f ms for "
             "each)%s\n", atomic_load(&pre_libs_found) - elsewhere, vk_cache_file_state(true), elsewhere,
             atomic_load(&pso_cache_hits), vk_cache_file_state(false), miss, miss ? miss_ms / miss : 0.0, rest);
+        pipe_left_ended();
         vk_precompiled_answered(atomic_load(&pre_libs_found) - elsewhere, atomic_load(&pre_libs_found) + atomic_load(&pre_libs_missed));
         // Whether it was the disk: ~10 ms an entry is a hard drive's seek, and little free memory why they weren't in it
         uint64_t reads, ns;
@@ -8276,6 +8389,8 @@ bool vk_pso_warm_stage(const ShaderInfo *si, int stage) {
     return ok;
 }
 
+static _Atomic int cs_compiled;  // (setup's compute programs that the cache didn't have, or that the driver said nothing of)
+int vk_compute_compiled(void) { return atomic_load(&cs_compiled); }
 bool vk_pso_warm_compute(const ShaderInfo *si, const uint32_t local[3]) {
     VkBindingInfo binds[MAX_BIND];
     int nb = 0;
@@ -8286,7 +8401,11 @@ bool vk_pso_warm_compute(const ShaderInfo *si, const uint32_t local[3]) {
     VkSpecializationMapEntry me[4] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}, {GATHER_BIAS_ID, 12, 4}};
     struct { uint32_t local[3]; float bias; } sd = {{local[0], local[1], local[2]}, vk_gather_bias()};
     VkSpecializationInfo spec = {4, me, sizeof sd, &sd};
+    VkPipelineCreationFeedback fb = {0};
+    VkPipelineCreationFeedbackCreateInfo fci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO,
+                                                .pPipelineCreationFeedback = &fb};
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                      .pNext = g_vk.amd_proprietary ? NULL : &fci,  // (as in pipeline_create: not asked of AMD's own driver)
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main",
                                                 .pSpecializationInfo = &spec},
@@ -8297,6 +8416,7 @@ bool vk_pso_warm_compute(const ShaderInfo *si, const uint32_t local[3]) {
     mvk_modules_unlock(mlk);
     extern void vk_pipeline_cache_note(bool hit);
     if (ok) vk_pipeline_cache_note(false);
+    if (ok && !(fb.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT)) atomic_fetch_add(&cs_compiled, 1);
     if (ok) vk_destroy_pipeline(p);
     vkDestroyPipelineLayout(g_vk.dev, l, NULL);
     vkDestroyDescriptorSetLayout(g_vk.dev, sl[0], NULL);
@@ -8362,6 +8482,8 @@ static void pso_start(void) {  // the list read, and its pre-warm started
     // (without the translation cache, draws translate anew and never meet what the pre-warm loads)
     if (!pso_nrecs || getenv("SAVAGEWIND_NO_SHADER_WARM") || getenv("SAVAGEWIND_NO_XLATE_CACHE") || maxwell_translation_uncacheable())
         return;
+    if (!pipe_left_load()) return;
+    atomic_store(&pso_left, 0);
     // most of the CPU (as run_job), leaving some to the game booting meanwhile
     int n = plat_cpu_count() - 4;
     if (n < 2) n = 2;
@@ -8392,7 +8514,10 @@ static void pso_start(void) {  // the list read, and its pre-warm started
 
 static void pso_init(void) {
     vk_cache_cleanup();
-    pso_start();
+    // (where setup makes the pipelines in a process of its own, precompile.c apart_run, the pre-warm comes after them, in
+    //  that process first: here it would compile them all before setup, and a crash end this one)
+    if (vk_prewarm_later()) pso_load();
+    else pso_start();
 }
 
 // A pre-warm still building (main.c's --precompile-shaders waits for it: exiting under its workers tore the device
@@ -9329,11 +9454,19 @@ static void pause_link_mirror(Prog *pr, CmdRec *r);
 // away with that near plane, 13 m, and fewer with a nearer one, whose steps are longer; at least 3 (36 m with the
 // nearest, 0.1 m), as with 2 the rim still broke now and then. Always 8 moved it by up to 100 m, another distance
 // every frame, and its top, in the ash cloud, was cut off at another height each time (#1852).
+// The near plane is that of the draw's own projection (the scene camera block, as in mvec.h's MvecCamera).
+// rt_world_projection can already be another frame's: Link walking, it jumps between 0.1 and 1 m, and with the wrong one
+// the column stood up to 130 m back for one frame and part of it blinked (#1852).
 // (a function of its own: draw_ keeps its shape, and with it its data in the PGO profile)
 static float volcano_steps(void) {
-    float wp[4];
-    rt_world_projection(wp);  // (its near plane: 0 before the first one)
-    return wp[2] > 0 ? fmaxf(3, wp[2] * (8 / 0.75f)) : 8;
+    enum { PROJ = 7 * 4, ROWS = 11 * 4 };
+    float block[ROWS];
+    const Range u = st.ubuf[0][0];
+    if (!u.addr || u.size < sizeof block) return 8;
+    memcpy(block, (const void *)(uintptr_t)u.addr, sizeof block);
+    const float *p = block + PROJ;
+    const float near_ = p[14] == -1 ? p[11] / (p[10] - 1) : 0;
+    return near_ > 0 ? fmaxf(3, near_ * (8 / 0.75f)) : 8;
 }
 
 // The ground cover (Video > Ground cover: the sheets of painted grass and plants past the blades), by its three fragment
@@ -9694,7 +9827,8 @@ static void draw_(CmdRec *r, bool indexed) {
     // HDR replacement shader is needed in SDR mode when: tone mapper is off (the replacement shader
     // does the bypass), or when bloom strength is scaled (not 0%, not 100%). At bloom=0% with tone
     // mapper on, the bloom targets are cleared instead and the replacement shader is not loaded.
-    bool bloom_needs_shader = g_settings.bloom != 0 && g_settings.bloom != 100;
+    // A look (Video > Colour) needs it too: scene_bloom is neither 0 nor 100 then.
+    bool bloom_needs_shader = scene_bloom() != 0 && scene_bloom() != 100;
     bool hdr_replacement_needed = vk_hdr_game_enabled() || !g_settings.tone_mapper || bloom_needs_shader;
     if (hdr_replacement_needed && pr->fi && pr->fi->ntex == 2 && !pr->hdr && !pr->hdr_tried)
         hdr_make_tonemap_prog(pr);
@@ -9717,7 +9851,7 @@ static void draw_(CmdRec *r, bool indexed) {
     }
     album_before_draw(pr, r);
     scene_post(pr, r);
-    if (pr->hdr && (vk_hdr_game_enabled() || !g_settings.tone_mapper || bloom_needs_shader)) pr = pr->hdr;  // (the game's tonemap draw: HDR, tone mapper off, or adjustable bloom)
+    if (pr->hdr && (vk_hdr_game_enabled() || !g_settings.tone_mapper || bloom_needs_shader)) pr = scene_look(pr);  // (the game's tonemap draw: HDR, tone mapper off, adjustable bloom, or a look)
     fg_draw(pr, r);
     snap_reason = "draw-depthwrite";
     if (st.rt.depth && st.ds[0] && st.ds[1]) snapshots_invalidate(st.rt.depth);
@@ -10475,6 +10609,7 @@ have_pipe:
         geo = mvec_mix(geo, indexed ? r->x[6] : r->x[4]);
         geo = mvec_mix(geo, st.program->stages[0].code_addr);
         for (uint32_t m = pp->k.s.used_streams & 0xFFFF; m; m &= m - 1) geo = mvec_mix(geo, st.vbuf[__builtin_ctz(m)].addr);
+        rtr_first_vertices((const void *)(uintptr_t)st.vbuf[0].addr, st.vbuf[0].size);
         rtr_capture(renderer_present_count(), geo, rt_has_cam ? (const float *)(uintptr_t)st.ubuf[0][0].addr : NULL, indexed ? r->x[3] : 0, (uint32_t)r->x[1],
                     (uint32_t)r->x[2], indexed ? 0 : (uint32_t)r->x[1], indexed ? (int32_t)r->x[4] : 0,
                     (uint32_t)(indexed ? r->x[6] : r->x[4]), (uint32_t)(indexed ? r->x[5] : r->x[3]), !pr->fi->uses_discard || rt_skin_cut, (!st.poly[0] ? 0 : ((st.poly[0] == 1) == (st.poly[1] == 1)) ? 1 : 2) | (rt_glow ? 4 : 0) |
@@ -10991,8 +11126,8 @@ static VkPipelineLayout post_layout;
 static VkDescriptorSetLayout post_set_layout;
 
 static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
-    static struct { const char *fs; VkFormat f; VkPipeline p; } cache[32];
-    for (int i = 0; i < 32; i++) if (cache[i].p && cache[i].fs == fs && cache[i].f == fmt) return cache[i].p;
+    static struct { const char *fs; VkFormat f; VkPipeline p; } cache[64];
+    for (int i = 0; i < 64; i++) if (cache[i].p && cache[i].fs == fs && cache[i].f == fmt) return cache[i].p;
     if (!post_layout) {
         VkDescriptorSetLayoutBinding b[3];
         for (uint32_t i = 0; i < 3; i++)
@@ -11004,9 +11139,11 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
                                          .pSetLayouts = &post_set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &r};
         VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &post_layout));
     }
+    char with_look[16] = "";  // (the fog under a look: its vertex shader works out what the look makes of the greys)
+    if (!strncmp(fs, "volfog.frag.", 12)) snprintf(with_look, sizeof with_look, "volfog.vert.%d", atoi(fs + 12));
     VkPipelineShaderStageCreateInfo stages[2] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
-         .module = vk_builtin_shader("post.vert"), .pName = "main"},
+         .module = vk_builtin_shader(*with_look ? with_look : "post.vert"), .pName = "main"},
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
          .module = vk_builtin_shader(fs), .pName = "main"}};
     VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
@@ -11031,7 +11168,7 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = post_layout};
     VkPipeline p;
     VK_CHECK(vk_create_graphics_pipelines(g_vk.pcache, 1, &pi, &p));
-    for (int i = 0; i < 32; i++) if (!cache[i].p) { cache[i].fs = fs; cache[i].f = fmt; cache[i].p = p; break; }
+    for (int i = 0; i < 64; i++) if (!cache[i].p) { cache[i].fs = fs; cache[i].f = fmt; cache[i].p = p; break; }
     return p;
 }
 
@@ -11546,7 +11683,7 @@ static bool grade_wanted(VkImageView *lut, float pc[16]) {
     if (off || !color_grade_get(&g)) return false;
     int n = 0;
     float dmin[3] = {0, 0, 0}, dscale[3] = {1, 1, 1};
-    if (g.lut_strength > 0) *lut = grade_lut(&n, dmin, dscale);
+    if (g.lut_strength > 0 && !vk_look_on()) *lut = grade_lut(&n, dmin, dscale);  // (a look takes the LUT's place)
     if (!*lut) g.lut_strength = 0;
     float p[16] = {g.gain[0], g.gain[1], g.gain[2], g.contrast, g.saturation, g.lut_strength, (float)n, 0,
                    dmin[0], dmin[1], dmin[2], 0, dscale[0], dscale[1], dscale[2], 0};
@@ -11608,6 +11745,8 @@ static bool dlss_wanted(void);
 
 // HDR: BOTW's scene tonemap, matched by its fragment shader's own constants and its two float scene/bloom textures,
 // independent of the draw's target. The draw uses the variant with the replacement shader (hdr.c).
+static Prog *tonemap_prog_build(Prog *pr, char *src);
+static struct { Prog *pr; int scene_slot, glow_slot; } tonemap_slots[8];  // (what a look's program is built from)
 static void hdr_make_tonemap_prog(Prog *pr) {
     if (pr->hdr || pr->hdr_tried) return;
     static int off = -1;
@@ -11648,7 +11787,7 @@ static void hdr_make_tonemap_prog(Prog *pr) {
             glow_slot = i;
     }
     if (scene_slot < 0 || glow_slot < 0) return;  // (this draw binds something else; a later one may be the composite)
-    char *src = vk_hdr_tonemap_source(msl, scene_slot, glow_slot);
+    char *src = vk_hdr_tonemap_source(msl, scene_slot, glow_slot, NULL);
     if (!src) {
         pr->hdr_tried = true;
         static int told;
@@ -11656,13 +11795,31 @@ static void hdr_make_tonemap_prog(Prog *pr) {
                             (unsigned long long)pr->code[1]);
         return;
     }
+    Prog *h = tonemap_prog_build(pr, src);
+    if (!h) {
+        pr->hdr_tried = true;  // (a shader the driver refused: keep the game's tonemap, don't retry every draw)
+        LOG("[hdr] the HDR tonemap failed to compile; the game's tonemap stays\n");
+        return;
+    }
+    for (size_t i = 0; i < sizeof tonemap_slots / sizeof *tonemap_slots; i++)
+        if (!tonemap_slots[i].pr) {
+            tonemap_slots[i].scene_slot = scene_slot, tonemap_slots[i].glow_slot = glow_slot, tonemap_slots[i].pr = pr;
+            break;
+        }
+    pr->hdr = h;
+    LOG("[hdr] the game's tonemap runs as the HDR tonemap (fs %llx)\n", (unsigned long long)pr->code[1]);
+}
+
+// The tonemap's program with another fragment shader (vk_hdr_tonemap_source; ours from here on). NULL when it can't be made.
+static Prog *tonemap_prog_build(Prog *pr, char *src) {
+    if (!src) return NULL;
     ShaderInfo *fi = malloc(sizeof *fi);
     Prog *h = calloc(1, sizeof *h);
     if (!fi || !h) {
         free(fi);
         free(h);
         free(src);
-        return;
+        return NULL;
     }
     *fi = *pr->fi;
     fi->msl = src;
@@ -11677,15 +11834,35 @@ static void hdr_make_tonemap_prog(Prog *pr) {
     atomic_store(&h->state, 0);
     compile_program(h);
     if (atomic_load(&h->state) != 1) {
-        pr->hdr_tried = true;  // (a shader the driver refused: keep the game's tonemap, don't retry every draw)
-        LOG("[hdr] the HDR tonemap failed to compile; the game's tonemap stays\n");
         free(src);
         free(fi);
         free(h);
-        return;
+        return NULL;
     }
-    pr->hdr = h;
-    LOG("[hdr] the game's tonemap runs as the HDR tonemap (fs %llx)\n", (unsigned long long)pr->code[1]);
+    return h;
+}
+
+// The program the tonemap's draw runs in place of its own: the chosen look's, built at its first draw and kept for the run
+// (going back to it costs nothing), else pr->hdr. A look the driver refuses leaves the picture as without one.
+static Prog *scene_look(Prog *pr) {
+    if (!vk_look_on()) return pr->hdr;
+    static struct { Prog *pr, *made; int look; } kept[64];
+    static int n;
+    int look = g_settings.color_look;
+    for (int i = 0; i < n; i++)
+        if (kept[i].pr == pr && kept[i].look == look) return kept[i].made ? kept[i].made : pr->hdr;
+    const Look *l = look_at(look);
+    if (!l || n == (int)(sizeof kept / sizeof *kept)) return pr->hdr;
+    Prog *made = NULL;
+    uint64_t t0 = SDL_GetTicksNS();
+    for (size_t i = 0; i < sizeof tonemap_slots / sizeof *tonemap_slots; i++)
+        if (tonemap_slots[i].pr == pr)
+            made = tonemap_prog_build(pr, vk_hdr_tonemap_source(pr->fi->msl, tonemap_slots[i].scene_slot, tonemap_slots[i].glow_slot, l));
+    LOG(made ? "[colour] look \"%s\": its shader made in %.1f ms\n" : "[colour] look \"%s\" can't be used here (%.1f ms): the game's own picture stays\n",
+        l->id, (double)(SDL_GetTicksNS() - t0) / 1e6);
+    kept[n].pr = pr, kept[n].look = look, kept[n].made = made;
+    n++;
+    return made ? made : pr->hdr;
 }
 static bool mvec_scene_view(Prog *pr, CmdRec *r, NvnTexture **taa_t, TexBackend **taa);
 static TexBackend *fsr3_scene(VkCommandBuffer cb, TexBackend *b, uint32_t ow, uint32_t oh);
@@ -11803,7 +11980,14 @@ static TexBackend *scene_air(VkCommandBuffer cb, TexBackend *b, VkImageView src,
         memcpy(fpc + 24, fog_light.dir, 12);
         memcpy(fpc + 28, fog_light.air, 12);
         gp_mark(cb, "volumetric fog");
-        post_pass_pc(cb, "volfog.frag", fi, 2, fog_out, fpc, sizeof fpc, false);
+        static char with_look[LOOK_MOST + 1][16];  // (post_pipeline knows a shader by its name's address)
+        const char *fs = "volfog.frag";
+        if (vk_look_on() && look_at(g_settings.color_look)) {
+            char *n = with_look[g_settings.color_look];
+            if (!*n) snprintf(n, sizeof with_look[0], "volfog.frag.%d", g_settings.color_look);
+            fs = n;
+        }
+        post_pass_pc(cb, fs, fi, 2, fog_out, fpc, sizeof fpc, false);
         out = fog_out;
     }
     return out;

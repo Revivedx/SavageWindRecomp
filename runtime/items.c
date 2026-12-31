@@ -10,9 +10,9 @@
 //
 // Adding: the pause menu data's item get (1.9.0 0x7000d921bc; x0 the pause menu data, x1 the item's name as a
 // sead::SafeString, w2 its value, x3 its weapon modifier or NULL) is what picking an item up calls: a stack's value
-// is how many, a weapon's its durability x 100 (a new one: generalLife x 100). The game thread calls it from
-// rt_item_tick (tools/patches.py _item_tick), at the entry of Link's damage handling, which runs every frame in play,
-// as picking an item up does.
+// is how many, a weapon's its durability x 100 (a new one: generalLife x 100), that of armour that can be dyed its dye
+// (0: its own colours). The game thread calls it from rt_item_tick (tools/patches.py _item_tick), at the entry of Link's
+// damage handling, which runs every frame in play, as picking an item up does.
 #include <ctype.h>
 #include <math.h>
 #include <pthread.h>
@@ -26,6 +26,7 @@
 #include "game_sites.h"
 #include "gamelib.h"
 #include "hle.h"
+#include "item_value.h"
 #include "items.h"
 #include "kernel.h"
 #include "language.h"
@@ -38,6 +39,7 @@
 #include "settings.h"
 #include "ui/i18n.h"
 
+void rt_equip_set_tick(Cpu *cpu, uint64_t pouch);  // runtime/equip_set.c
 uint8_t *fs_game_file(const char *path, size_t *out_n);  // runtime/services/fs.c
 
 static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
@@ -105,22 +107,6 @@ static int str_cmp(const void *a, const void *b) {
     return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
-static uint32_t tag(const char *s) {  // (the tags are CRC-32s of their names)
-    uint32_t c = 0xffffffff;
-    for (; *s; s++) {
-        c ^= (uint8_t)*s;
-        for (int k = 0; k < 8; k++) c = c >> 1 ^ (0xedb88320 & -(c & 1));
-    }
-    return ~c;
-}
-static bool has_tag(const Byml *b, uint32_t actor, uint32_t t) {
-    uint8_t ty; uint32_t tags, v;
-    if (!byml_get(b, actor, "tags", &ty, &tags) || ty != BYML_DICT) return false;
-    uint32_t n = byml_count(b, tags);
-    for (uint32_t i = 0; i < n; i++)
-        if (byml_at(b, tags, i, &ty, &v, NULL) && v == t) return true;
-    return false;
-}
 static int actor_cmp(const void *a, const void *b) {
     return strcmp(((const GameItem *)a)->actor, ((const GameItem *)b)->actor);
 }
@@ -174,8 +160,8 @@ static bool list_read(void) {
         // leaves out what the pouch can't hold
         {"CapturedActor", ITEMCAT_MATERIAL},
     };
-    uint32_t can_get = tag("CanGetPouch"), important = tag("Important"), cooked = tag("CookResult"), rupee = tag("Rupee"),
-             arrow = tag("Arrow");
+    uint32_t can_get = item_tag("CanGetPouch"), important = item_tag("Important"), cooked = item_tag("CookResult"),
+             rupee = item_tag("Rupee"), arrow = item_tag("Arrow");
     uint32_t na = byml_count(&b, actors);
     g_items = calloc(na ? na : 1, sizeof *g_items);
     // Plants, mushrooms, fruit and fish as they are in the world (Item_Plant_I, Animal_Fish_L) have no name of their
@@ -190,7 +176,7 @@ static bool list_read(void) {
         if (!byml_at(&b, actors, i, &t, &a, NULL)) break;
         if (t != BYML_DICT) continue;
         const char *actor = byml_get_str(&b, a, "name"), *profile = byml_get_str(&b, a, "profile");
-        if (!actor || !profile || !has_tag(&b, a, can_get)) continue;
+        if (!actor || !profile || !item_has_tag(&b, a, can_get)) continue;
         // Horse gear is tagged Important (left out of Cheats > Add items), so keep it in g_all only for items_by_actor.
         if (!strcmp(profile, "HorseReins") || !strcmp(profile, "HorseSaddle")) {
             const char *name = msg_name(actor);
@@ -208,14 +194,14 @@ static bool list_read(void) {
             }
             continue;
         }
-        if (has_tag(&b, a, important) || has_tag(&b, a, cooked) || has_tag(&b, a, rupee))
+        if (item_has_tag(&b, a, important) || item_has_tag(&b, a, cooked) || item_has_tag(&b, a, rupee))
             continue;
         // The One-Hit Obliterator belongs to one quest: outside it, Link can't put it away and it drains his hearts (#652)
         if (!strcmp(actor, "Weapon_Sword_502")) continue;
         int cat = -1;
         for (size_t p = 0; p < sizeof profiles / sizeof *profiles; p++)
             if (!strcmp(profile, profiles[p].profile)) cat = profiles[p].cat;
-        if (cat < 0 || (cat == ITEMCAT_ARROW && !has_tag(&b, a, arrow))) continue;
+        if (cat < 0 || (cat == ITEMCAT_ARROW && !item_has_tag(&b, a, arrow))) continue;
         if (cat == ITEMCAT_MATERIAL && !strncmp(actor, "Obj_", 4) && strstr(actor, "Arrow")) cat = ITEMCAT_ARROW;  // (bundles: Obj_AncientArrow_C_01)
         const char *name = msg_name(actor);
         if (!name) {
@@ -228,7 +214,7 @@ static bool list_read(void) {
         char py[256];  // (the MSBT reader stops a name at 160 bytes: the readings always fit)
         if (pinyin_text(name, py, sizeof py)) it->pinyin = copy(py, strlen(py));
         it->stack = cat == ITEMCAT_ARROW || cat == ITEMCAT_MATERIAL;
-        it->value = cat <= ITEMCAT_SHIELD ? byml_get_int(&b, a, "generalLife", 1) * 100 : 1;
+        it->value = item_give_value(&b, a, cat);
         it->attack = byml_get_int(&b, a, "attackPower", 0);
         it->durability = cat <= ITEMCAT_SHIELD ? byml_get_int(&b, a, "generalLife", 0) : 0;
         it->guard = byml_get_int(&b, a, "weaponCommonGuardPower", 0);
@@ -617,6 +603,7 @@ void rt_item_tick(Cpu *c, uint64_t get, uint64_t mgr, uint64_t sstr_vt) {
     { extern void rt_champion_staged_tick(Cpu *c); rt_champion_staged_tick(c); }
     { extern void rt_ach_autosave_tick(Cpu *c); rt_ach_autosave_tick(c); }  // (#1275)
     { extern void rt_link_perks_tick(Cpu *c); rt_link_perks_tick(c); }
+    rt_equip_set_tick(c, *(volatile uint64_t *)(uintptr_t)mgr);  // (#643)
     if (!atomic_load_explicit(&g_pending, memory_order_relaxed)) return;
     Request req[32];
     pthread_mutex_lock(&g_req_lock);

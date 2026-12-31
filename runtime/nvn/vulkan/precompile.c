@@ -78,6 +78,8 @@ typedef struct Work {
     int njobs;
     Pair *pairs;
     int npairs;
+    VkPrecompiled *got;           // per job, by worker
+    bool part;                    // only what reads the game's memory is asked for (record_part)
     _Atomic int next, made, cached, failed, built, mvec_failed;
     // the pipelines step: the driver's compiles share a memory budget (pipe_take)
     int *order;                   // pairs, largest shader first
@@ -100,7 +102,7 @@ static void *worker(void *arg) {
         const Job *j = &w->jobs[i];
         const SaShader *s = &w->set->shaders[j->shader];
         char why[300] = "";
-        int r = vk_precompile_one(s->code, s->max_size, s->stage, &j->key, why, sizeof why);
+        int r = vk_precompile_one(s->code, s->max_size, s->stage, &j->key, &w->got[i], why, sizeof why);
         // (a motion variant the translator refuses - varyings 30 / 31 or the motion target's slot in use - is one the
         // game cannot draw either: not a failure)
         if (r < 0 && j->mvec) atomic_fetch_add(&w->mvec_failed, 1);
@@ -194,6 +196,25 @@ static uint64_t pair_id(const Work *w, const Pair *pr) {
 #define AMD_SC_ENDLESS_FS 0xeae34574762a4d77ull
 static bool driver_endless(uint64_t shader) { return g_vk.amd_sc && shader == AMD_SC_ENDLESS_FS; }
 
+// AMD's own shader compiler crashes in some shaders whatever is left out (one more kind turned up after each fix, #1766),
+// and a crash took the start screen with it: a start of the program for every shader it can't take. So there the
+// pipelines are made by this program started once more, hidden (apart_run): a crash costs the compile it was in, the
+// next one leaves that out and goes on from what was saved, and the pre-warm after it is tried there first too.
+// SAVAGEWIND_PRECOMPILE_APART=0 / 1: never / on any driver.
+#define CHILD_ENV "SAVAGEWIND_PRECOMPILE_CHILD"  // (in that process: the file it says how far it is in)
+static bool apart_wanted(void) {
+    const char *e = getenv("SAVAGEWIND_PRECOMPILE_APART");
+    return e && *e ? atoi(e) != 0 : g_vk.amd_sc;
+}
+// (--prepare starts a process for the shaders too, launcher.mm prepare_shaders: that one makes them itself and is the one
+// started again)
+static bool own_process(void) { return getenv(CHILD_ENV) || getenv("SAVAGEWIND_PREPARE_PROGRESS"); }
+static bool pipes_apart(void) { return apart_wanted() && !own_process(); }
+// Whether this is that process, on a driver where a crash in it is counted and gone on from by the one that started it. On
+// the others --prepare's process keeps to the rules of a setup in this program (SETUP_CRASHES_MAX: #1554).
+bool shader_apart_process(void) { return apart_wanted() && own_process(); }
+bool vk_prewarm_later(void) { return getenv(CHILD_ENV) || (apart_wanted() && !g_vk.pcache_pre); }
+
 // AMD's Windows driver crashes compiling some of the game's light shafts (loop_shadow.h: a depth-compare sample in a
 // loop), at once (0.0 to 0.1 s into the compile) and in the same shaders on different PCs: 7516e064cef9566a on two
 // (#1796, #1800: calling an address that is no code, amdvlk64.dll+20f8e9 down to +61f304 as #1766's), 02d3d49b88786f75 when
@@ -230,6 +251,29 @@ static void driver_crashes_forget(void) {
     if (n) LOG("[precompile] earlier crashes of setup forgotten: every pipeline is tried again (%s)\n",
                g_vk.cache_lock ? "Intel's were the cache's copy" : "AMD's came with shaders now left out");
     if ((c = fopen(cleared, "wb"))) fclose(c);
+}
+
+// What is left out is tried again with another driver or another translation of the shaders: either may have cured it, and
+// two setups ended by hand in the same compiles leave good ones out. A list from before there was this stamp: also
+// where a crash costs only the one compile (apart_run, whose log then names it), else it is taken as this driver's.
+static void skip_stamp(void) {
+    char path[1024], now[300], was[300] = "";
+    vk_cache_path(path, sizeof path, "vk_precompile_skip_for.txt");
+    snprintf(now, sizeof now, "%08x:%08x %08x %s\n", g_vk.props.vendorID, g_vk.props.deviceID, g_vk.props.driverVersion, vk_shader_version());
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        if (!fgets(was, sizeof was, f)) was[0] = 0;
+        fclose(f);
+    }
+    if (!strcmp(was, now)) return;
+    if (was[0] || g_vk.amd_sc) {
+        char skip[1024], suspect[1024];
+        vk_cache_path(skip, sizeof skip, "vk_precompile_skip.bin");
+        vk_cache_path(suspect, sizeof suspect, "vk_precompile_suspect.bin");
+        remove(suspect);
+        if (!remove(skip)) LOG("[precompile] the compiles left out before are tried again (another driver or shader translator, or it wasn't known which)\n");
+    }
+    if ((f = fopen(path, "wb"))) fputs(now, f), fclose(f);
 }
 
 // The compile a crash came in, when the thread that crashed was making it (pipe_crash_note writes it into
@@ -334,6 +378,14 @@ static bool skipped(uint64_t id) {
     return false;
 }
 
+// What setup leaves out is left out of the pre-warm too, which comes right after it and at every start: a pipeline of
+// the list with that shader was made there all the same, in the driver that had crashed in it (#1766).
+static void prewarm_too(const Work *w, const Pair *pr) {
+    const Job *j = &w->jobs[pr->fs >= 0 ? pr->fs : pr->vs >= 0 ? pr->vs : pr->cs];
+    const SaShader *s = &w->set->shaders[j->shader];
+    vk_pso_leave_out(vk_translate_id_for(s->code, s->max_size, s->stage, &j->key), s->stage);
+}
+
 // For a crash while setup compiles (dispatch.c fatal_trace): the log of one inside a driver had no shader and no thread
 // (#1735, #1766). Also for a compile left to the driver, which goes on while the game plays: its Work is never freed.
 static Work *_Atomic note_work;
@@ -433,12 +485,23 @@ static void pipe_progress_save(bool *unmarked) {
     vk_pipeline_cache_save();  // (Intel: the next compiles wait for it. With 12 threads compiling without a pause a save
     if (g_vk.gpl) vk_precompiled_cache_save();  //  that waited for a free moment never came: device.c cache_gate)
 }
+// (in the process apart_run started) how far it is: done, total, and 1 once setup has ended, with what it built
+static void child_says(int done, int total, bool ended, int built) {
+    const char *to = getenv(CHILD_ENV);
+    if (!to) return;
+    char tmp[1100];
+    snprintf(tmp, sizeof tmp, "%s.new", to);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    fprintf(f, "%d %d %d %d\n", done, total, ended, built);
+    if (fclose(f) || !vk_replace_file_nowait(tmp, to)) remove(tmp);
+}
 static bool pipe_watch(Work *w, pthread_t *th, int nt) {
     static int stall_s = -1;
     if (stall_s < 0) { const char *e = getenv("SAVAGEWIND_PRECOMPILE_STALL_S"); stall_s = e && atoi(e) > 0 ? atoi(e) : PIPE_STALL_S; }
     int last = atomic_load(&w->p->done);
     uint64_t last_t = SDL_GetTicksNS(), saved_t = last_t;
-    bool unmarked = false;
+    bool unmarked = w->part;  // (a part: the file still names the version before, and what it says stays true)
     for (;;) {
         int out = 0;
         for (int i = 0; i < nt; i++) out += atomic_load(&w->th[i].out);
@@ -449,7 +512,7 @@ static bool pipe_watch(Work *w, pthread_t *th, int nt) {
         uint64_t every = vk_cache_save_every_ms() ? (uint64_t)vk_cache_save_every_ms() * 1000000ull : PIPE_SAVE_S * 1000000000ull;
         if (now - saved_t >= every) saved_t = now, pipe_progress_save(&unmarked);
         int d = atomic_load(&w->p->done);
-        if (d != last) last = d, last_t = now;
+        if (d != last) last = d, last_t = now, child_says(d, atomic_load(&w->p->total), false, 0);
         bool cancel = atomic_load(&w->p->cancel);
         if (!cancel && now - last_t < (uint64_t)stall_s * 1000000000ull) continue;
         pthread_mutex_lock(&w->lock);  // (nothing more taken: a thread that comes back leaves)
@@ -483,6 +546,105 @@ static bool pipe_watch(Work *w, pthread_t *th, int nt) {
     }
     for (int i = 0; i < nt; i++) pthread_join(th[i], NULL);
     return false;
+}
+
+// The process that makes the pipelines, started again for as long as each crash of the driver tells what to leave out.
+// true: it got to the end. false: the driver kept crashing without saying where, or it could not be started, or setup
+// was stopped; what was saved is kept, the rest is left to the game.
+#define APART_STUCK_S 900      // (no step forward: a driver that hangs outside a compile, which the process sees itself)
+static long file_size_of(const char *name) {
+    char path[1024];
+    vk_cache_path(path, sizeof path, name);
+    struct stat st;
+    return stat(path, &st) ? 0 : (long)st.st_size;
+}
+static void apart_log(const char *path) {  // (its lines, into this log, without main.c's "\r[precompile]  35%")
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    static char line[4096];
+    while (fgets(line, sizeof line, f)) {
+        char *s = line;
+        for (int percent, n = 0; sscanf(s, "\r[precompile] %d%%%n", &percent, &n) == 1 && n; n = 0) s += n;
+        if (s == line || (*s && *s != '\n')) fputs(s, stderr);
+    }
+    fclose(f);
+}
+// (the process that makes the shaders ended with this code: whether to start it again. launcher.mm asks too)
+#define APART_CRASHES_MAX 40   // (in all)
+#define APART_UNNAMED_MAX 3    // (one after another with nothing new to leave out)
+void shader_apart_started(ShaderApart *a) { a->left = file_size_of("vk_prewarm_left.bin"); }
+bool shader_apart_again(ShaderApart *a, int code) {
+    if (code == 0 || code == 1) return false;  // (it got to its end, or said why not)
+    a->crashes++;
+    const bool named = file_size_of("vk_precompile_crashed.bin") > 0 || file_size_of("vk_prewarm_left.bin") > a->left;
+    a->unnamed = named ? 0 : a->unnamed + 1;
+    const bool again = a->crashes < APART_CRASHES_MAX && a->unnamed < APART_UNNAMED_MAX;
+    LOG("[precompile] the driver crashed in the process making the pipelines (exit %d, crash %d%s): %s\n", code, a->crashes,
+        named ? "" : ", it didn't say in which one", !again ? "the rest is left to the game"
+        : named ? "it goes on without that one" : "it goes on, one at a time");
+    return again;
+}
+static bool apart_run(ShaderPrecompile *p, const char *romfs, int *built) {
+    char exe[1200], state[1024], out[1024], root[1100];
+    if (!plat_exe_path(exe, sizeof exe)) return false;
+    vk_cache_path(state, sizeof state, "vk_precompile_child.txt");
+    vk_cache_path(out, sizeof out, "vk_precompile_child.log");
+    snprintf(root, sizeof root, "%s", romfs);
+    char *end = strrchr(root, '/');
+    if (end) *end = 0;
+    for (ShaderApart tries = {0};;) {
+        remove(state);
+        shader_apart_started(&tries);
+        const char *hidden = getenv("SAVAGEWIND_HIDDEN");
+        const bool was_hidden = hidden != NULL;
+        setenv(CHILD_ENV, state, 1);
+        if (!was_hidden) setenv("SAVAGEWIND_HIDDEN", "1", 1);
+        const char *const argv[] = {exe, "--precompile-shaders", root, NULL};
+        PlatProc proc = plat_spawn(argv, out, false, false);
+        unsetenv(CHILD_ENV);
+        if (!was_hidden) unsetenv("SAVAGEWIND_HIDDEN");
+        if (!proc) return false;
+        int code, done = 0, total = 0, ended = 0, moved = -1;
+        uint64_t t0 = SDL_GetTicksNS();
+        bool killed = false;
+        for (;;) {
+            code = plat_proc_wait(proc, false);
+            FILE *f = fopen(state, "rb");
+            if (f) {
+                int d, t, e, b;
+                if (fscanf(f, "%d %d %d %d", &d, &t, &e, &b) == 4) {
+                    done = d, total = t, ended = e;
+                    if (e) *built = b;
+                }
+                fclose(f);
+            }
+            if (total > 0) atomic_store(&p->total, total), atomic_store(&p->done, done);
+            if (code != -1) break;
+            const uint64_t now = SDL_GetTicksNS();
+            if (done + ended != moved) moved = done + ended, t0 = now;
+            if (atomic_load(&p->cancel) || now - t0 > APART_STUCK_S * 1000000000ull) {
+                plat_proc_kill(proc);
+                killed = true;
+                break;
+            }
+            SDL_Delay(100);
+        }
+        apart_log(out);
+        remove(state);
+        remove(out);
+        if (atomic_load(&p->cancel)) {  // (ended from here: what it was compiling is no crash)
+            char path[1024];
+            vk_cache_path(path, sizeof path, "vk_precompile_inflight.bin");
+            remove(path);
+            return false;
+        }
+        if (killed) {
+            LOG("[precompile] the process making the pipelines stood still for %d minutes: ended, the rest is left to the game\n", APART_STUCK_S / 60);
+            return ended;
+        }
+        if (ended && (code == 0 || code == 1)) return true;
+        if (!shader_apart_again(&tries, code)) return ended;
+    }
 }
 
 static int pair_cmp(const void *a, const void *b) { return memcmp(a, b, sizeof(Pair)); }
@@ -694,7 +856,7 @@ static int seed_import(const SaSet *set, const uint8_t *recs, int nrecs) {
             char why[300] = "";
             maxwell_gmem_base = HEAP_BASE;  // (as worker: global memory relative to the guest heap)
             maxwell_gmem_size = HEAP_MAX;
-            uint64_t fid = vk_precompile_one(set->shaders[fs].code, set->shaders[fs].max_size, STAGE_FRAGMENT, &fk, why, sizeof why) >= 0
+            uint64_t fid = vk_precompile_one(set->shaders[fs].code, set->shaders[fs].max_size, STAGE_FRAGMENT, &fk, NULL, why, sizeof why) >= 0
                                ? vk_translate_id_for(set->shaders[fs].code, set->shaders[fs].max_size, STAGE_FRAGMENT, &fk) : 0;
             if (fid && vk_pso_add((int)kind, id[0], fid, state, vk_pso_state_size())) rekeyed++;  // (not in added: that counts the seed's own records)
             else if (!fid) LOG("[precompile] pipeline seed: fragment shader %016llx as drawn here: %s\n", (unsigned long long)code[1], why);
@@ -804,23 +966,76 @@ bool shader_precompile_export_seed(const char *romfs, const char *out, char *why
 static void status_path(char *out, size_t n) { vk_cache_path(out, n, "precompiled.txt"); }
 
 // cache/precompiled.txt: the shader version with the device's translation variant (vk_shader_version_full), then
-// "<shaders> <YYYY-MM-DD>". Another variant (the global memory switches changed with a driver, a device or a new
+// "<shaders> <YYYY-MM-DD>", then "libraries" when every shader's was asked for and is in the caches (setup without a Vulkan
+// device makes none). Another variant (the global memory switches changed with a driver, a device or a new
 // default) means the global memory shaders' translations and libraries are missing: offered again, which only redoes
 // those (the rest are cache hits).
-int shader_precompile_status(int *shaders, char *date, int n) {
-    char path[512], version[128] = "", day[32] = "";
-    int count = 0;
+typedef struct { char version[128], day[32]; int count; bool libraries; } Record;
+static bool record_read(Record *r) {
+    char path[512], word[16] = "";
+    memset(r, 0, sizeof *r);
     status_path(path, sizeof path);
     FILE *f = fopen(path, "r");
-    if (!f) return 0;
-    if (!fgets(version, sizeof version, f) || fscanf(f, "%d %31s", &count, day) != 2) version[0] = 0;
+    if (!f) return false;
+    bool ok = fgets(r->version, sizeof r->version, f) && fscanf(f, "%d %31s", &r->count, r->day) == 2;
+    r->libraries = ok && fscanf(f, "%15s", word) == 1 && !strcmp(word, "libraries");
     fclose(f);
-    version[strcspn(version, "\r\n")] = 0;
-    if (!version[0]) return 0;
-    if (shaders) *shaders = count;
-    if (date && n > 0) snprintf(date, (size_t)n, "%s", day);
+    r->version[strcspn(r->version, "\r\n")] = 0;
+    return ok && r->version[0];
+}
+static void record_write(const Record *r) {
+    char path[512];
+    status_path(path, sizeof path);
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "%s\n%d %s\n%s", r->version, r->count, r->day, r->libraries ? "libraries\n" : "");
+    fclose(f);
+}
+
+int shader_precompile_status(int *shaders, char *date, int n) {
+    Record r;
+    if (!record_read(&r)) return 0;
+    if (shaders) *shaders = r.count;
+    if (date && n > 0) snprintf(date, (size_t)n, "%s", r.day);
     // (the shaders' libraries go with the GPU and driver: a new driver drops them)
-    return strcmp(version, vk_shader_version_full()) || !vk_precompiled_cache_ok() ? 2 : 1;
+    return strcmp(r.version, vk_shader_version_full()) || !vk_precompiled_cache_ok() ? 2 : 1;
+}
+
+// Everything was made before, and since then only the variant changed: how much memory the game has (More memory for HD
+// textures), and with it how shaders read it, in one binding, in two or by address. The shaders that do are other ones now,
+// 54 of 22152, and the rest are in the caches as they were (translate.c maxwell_translation_variant). Asking the driver for
+// all of them again took 194 s from a hard drive (#1961). Another translator, the one switch that reaches every shader (p),
+// or caches this start couldn't read: everything.
+static bool record_part(void) {
+    Record r;
+    const char *is = vk_shader_version_full(), *a, *b, *c, *d;
+    if (!record_read(&r) || !r.libraries || !strcmp(r.version, is) || !vk_precompiled_cache_kept()) return false;
+    a = strchr(r.version, '+'), b = strchr(is, '+');  // "<translator>+<switches> <base>+<size>"
+    if (!a || !b || a - r.version != b - is || strncmp(r.version, is, (size_t)(b - is))) return false;
+    c = strchr(a, ' '), d = strchr(b, ' ');
+    return c && d && !memchr(a, 'p', (size_t)(c - a)) == !memchr(b, 'p', (size_t)(d - b));
+}
+
+// On a hard drive (vk_shader_cache_slow): the translations of these pairs (NULL: every job's) and their SPIR-V, in file order
+static void hold(const Work *w, const Pair *pairs, int npairs) {
+    uint64_t *ids = malloc(sizeof *ids * ((size_t)w->njobs * 2 + 1));
+    size_t n = 0, k = 0;
+    if (!ids) return;
+    if (pairs) {
+        uint8_t *in = calloc((size_t)w->njobs + 1, 1);
+        for (int i = 0; in && i < npairs; i++) {
+            const int js[3] = {pairs[i].vs, pairs[i].fs, pairs[i].cs};
+            for (int s = 0; s < 3; s++) if (js[s] >= 0) in[js[s]] = 1;
+        }
+        for (int i = 0; in && i < w->njobs; i++) if (in[i] && w->got[i].id) ids[n++] = w->got[i].id;
+        for (int i = 0; in && i < w->njobs; i++) if (in[i] && w->got[i].id) ids[n + k++] = w->got[i].spirv;
+        free(in);
+    } else for (int i = 0; i < w->njobs; i++) {
+        const SaShader *s = &w->set->shaders[w->jobs[i].shader];
+        ids[n++] = vk_translate_id_for(s->code, s->max_size, s->stage, &w->jobs[i].key);
+    }
+    vk_shader_cache_hold(ids, n, ids + n, k);
+    free(ids);
 }
 
 bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
@@ -904,7 +1119,13 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
     if (seed) LOG("[precompile] pipeline seed %s: %d pipelines, %d keys of its own\n", seed_path, nseed, nseed_keys);
     else LOG("[precompile] pipeline seed: none (%s: %s)\n", seed_path, seed_why);
     // translate and compile them
-    Work w = {.p = p, .set = &set, .jobs = jobs, .njobs = njobs};
+    const bool slow = vk_shader_cache_slow();
+    VkPrecompiled *got = calloc((size_t)njobs + 1, sizeof *got);
+    Work w = {.p = p, .set = &set, .jobs = jobs, .njobs = njobs, .got = got, .part = record_part()};
+    if (slow) {  // (this start's pre-warm reads the same files, in an order of its own: one after the other)
+        while (vk_pso_prewarm_running() && !atomic_load(&p->cancel)) SDL_Delay(50);
+        if (!atomic_load(&p->cancel)) hold(&w, NULL, 0);
+    }
     atomic_store(&p->done, 0);
     atomic_store(&p->total, njobs);
     atomic_store(&p->state, SP_COMPILING);
@@ -926,6 +1147,7 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
     LOG("[precompile] %d translations in %.1f s on %d threads: %d made, %d were cached, %d failed, %d motion variants the "
         "translator refuses (not drawn either)\n", njobs, (SDL_GetTicksNS() - t0) / 1e9, started, atomic_load(&w.made),
         atomic_load(&w.cached), atomic_load(&w.failed), atomic_load(&w.mvec_failed));
+    bool libraries = false;  // (all asked for, and the driver gave each back)
     // into the pipeline cache: the compute pipelines (their whole state is known: the group size); with graphics
     // pipeline libraries (exec.c), every vertex and fragment shader's libraries, into a cache of their own
     // (cache/vk_precompiled.bin, device.c). Without them, whole pipelines only
@@ -939,7 +1161,9 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
     // are left to the game, built where first drawn (as with Esc during setup, which played there: #1307).
     bool driver_stops = false;
     driver_crashes_forget();
-    {
+    if (g_vk.dev) skip_stamp();
+    const bool apart = g_vk.dev && g_vk.gpl && pipes_apart();
+    if (!apart) {
         char ipath[1024], cpath[1024];
         vk_cache_path(ipath, sizeof ipath, "vk_precompile_inflight.bin");
         vk_cache_path(cpath, sizeof cpath, "vk_precompile_crashes.txt");
@@ -951,7 +1175,7 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
             if (c) { if (fscanf(c, "%d", &crashes) != 1) crashes = 0; fclose(c); }
             crashes++;
             if ((c = fopen(cpath, "w"))) fprintf(c, "%d\n", crashes), fclose(c);
-            if (crashes >= SETUP_CRASHES_MAX) {
+            if (crashes >= SETUP_CRASHES_MAX && !shader_apart_process()) {
                 driver_stops = true;
                 remove(ipath);  // (inflight_open would leave out one more compile: nothing is compiled now)
                 LOG("[precompile] the driver stopped setup %d times in a row: the pipelines are left to the game "
@@ -959,7 +1183,22 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
             }
         } else remove(cpath);  // (the last setup returned)
     }
-    if (g_vk.dev && !atomic_load(&p->cancel) && !getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES") && !driver_stops) {
+    if (apart && !atomic_load(&p->cancel) && !getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES")) {
+        LOG("[precompile] the pipelines are made by another process: AMD's own shader compiler crashes in some of them, and that one "
+            "goes on without them (#1766)\n");
+        extern void vk_pipeline_cache_save(void);
+        atomic_store(&p->done, 0);
+        atomic_store(&p->total, 0);
+        atomic_store(&p->state, SP_PIPELINES);
+        vk_pso_flush();
+        vk_pipeline_cache_save();  // (before: it would write over what that process makes)
+        const uint64_t tp = SDL_GetTicksNS();
+        libraries = apart_run(p, romfs, &p->pipelines);
+        if (libraries) LOG("[precompile] pipelines made by that process: %d in %.1f s\n", p->pipelines, (SDL_GetTicksNS() - tp) / 1e9);
+        while (vk_pso_prewarm_running()) SDL_Delay(20);  // (this start's: it reads the caches that are changed now)
+        vk_caches_read_again();
+        if (!atomic_load(&p->cancel)) vk_pso_rewarm();
+    } else if (g_vk.dev && !atomic_load(&p->cancel) && !getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES") && !driver_stops) {
         int *first = malloc(sizeof *first * (size_t)(set.nshaders ? set.nshaders : 1));  // shader -> its predicted job
         for (int i = 0; i < set.nshaders; i++) first[i] = -1;
         for (int i = 0; i < njobs; i++)
@@ -977,6 +1216,10 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
         if (vk_precompiled_shared())
             LOG("[precompile] another savagewind.exe was open as this one started: NVIDIA's driver may not read these shaders "
                 "at a later start, and then they are made again, once\n");
+        // (stopped before its end, the record no longer says they are all there; not so when only a part is asked for: the
+        //  rest is, whatever becomes of it, and the version in it is still the one before)
+        Record rec;
+        if (!w.part && record_read(&rec) && rec.libraries) rec.libraries = false, record_write(&rec);
         if (g_vk.gpl) {  // (every key's: the predicted, the logged ones that differ, the motion vector variants)
             pairs = realloc(pairs, sizeof *pairs * (size_t)(np + njobs + 1));
             for (int i = 0; i < njobs; i++) {
@@ -989,13 +1232,16 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
         int nu = 0, nendless = 0, nloop = 0, nloop_fs = 0;
         uint8_t *loop_fs = calloc((size_t)set.nshaders + 1, 1);  // (amd_loop_shadow by shader: 0 not asked, 1 no, 2 yes)
         for (int i = 0; i < np; i++) {
-            if (driver_endless(pair_shader(&w, &pairs[i]))) { nendless++; continue; }
+            const Pair *q = &pairs[i];
+            if (w.part && !((q->vs >= 0 && got[q->vs].gmem) || (q->fs >= 0 && got[q->fs].gmem) || (q->cs >= 0 && got[q->cs].gmem))) continue;
+            if (driver_endless(pair_shader(&w, &pairs[i]))) { nendless++; prewarm_too(&w, &pairs[i]); continue; }
             int fs = pairs[i].fs >= 0 ? jobs[pairs[i].fs].shader : -1;
             if (fs >= 0 && !loop_fs[fs]) loop_fs[fs] = amd_loop_shadow(&set.shaders[fs]) ? 2 : 1, nloop_fs += loop_fs[fs] == 2;
-            if (fs >= 0 && loop_fs[fs] == 2) { nloop += !i || memcmp(&pairs[i], &pairs[i - 1], sizeof *pairs); continue; }
+            if (fs >= 0 && loop_fs[fs] == 2) { nloop += !i || memcmp(&pairs[i], &pairs[i - 1], sizeof *pairs); prewarm_too(&w, &pairs[i]); continue; }
             if (!nu || memcmp(&pairs[i], &pairs[nu - 1], sizeof *pairs)) pairs[nu++] = pairs[i];
         }
         free(loop_fs);
+        if (w.part) LOG("[precompile] only the memory the game has changed since the last time: %d shaders read it, the others are kept\n", nu);
         if (nendless) LOG("[precompile] shader %016llx left to the game: AMD's own shader compiler never finishes it (#1766)\n",
                           (unsigned long long)AMD_SC_ENDLESS_FS);
         if (nloop) LOG("[precompile] %d light shaft shaders (%d compiles) left to the game: AMD's driver crashes compiling some of "
@@ -1021,6 +1267,8 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
         atomic_store(&p->total, nu);
         atomic_store(&p->state, SP_PIPELINES);
         uint64_t tp = SDL_GetTicksNS();
+        const int compiled = vk_precompiled_compiled(), cs_compiled = vk_compute_compiled();
+        if (slow && nu) hold(&w, pairs, nu);
         // After a driver took setup down, one compile at a time: the next crash names the one compile that caused it
         // (with 8 threads each crash left out 8, 7 of them fine, and setup came back to it over and over: #589, Intel
         // UHD 620), and a driver that breaks with compiles on several threads at once gets through. Not when the crash
@@ -1039,6 +1287,14 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
             if (f) fclose(f);
         }
         inflight_open(npt, crashed);
+        for (int i = 0, n = 0; i < nu && nskip; i++) {
+            if (!skipped(pair_id(pw, &pairs[i]))) continue;
+            prewarm_too(pw, &pairs[i]);
+            const Job *j = &w.jobs[pairs[i].vs >= 0 ? pairs[i].vs : pairs[i].fs >= 0 ? pairs[i].fs : pairs[i].cs];
+            if (n++ < 40) LOG("[precompile]   left out: %s shader %016llx\n", set.shaders[j->shader].stage == STAGE_VERTEX ? "vertex"
+                              : set.shaders[j->shader].stage == STAGE_FRAGMENT ? "fragment" : "compute",
+                              (unsigned long long)set.shaders[j->shader].hash);
+        }
         for (int i = 0; i < npt; i++) {
             pw->th[i].w = pw;
             atomic_store(&pw->th[i].pair, -1);
@@ -1065,8 +1321,12 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
         extern void vk_pipeline_cache_save(void);
         vk_pipeline_cache_save();
         if (g_vk.gpl) vk_precompiled_cache_save();
-        LOG("[precompile] %d %s: %d built in %.1f s\n", nu, g_vk.gpl ? "shaders and compute programs (pipeline libraries)" : "programs",
-            p->pipelines, (SDL_GetTicksNS() - tp) / 1e9);
+        // (asked for: most can be in the caches already, and then the driver only looks each up)
+        if (g_vk.gpl) LOG("[precompile] pipeline libraries: %d of %d shaders and compute programs asked for in %.1f s, %d libraries and %d compute "
+                          "programs compiled, the others were in the cache\n", p->pipelines, nu, (SDL_GetTicksNS() - tp) / 1e9,
+                          vk_precompiled_compiled() - compiled, vk_compute_compiled() - cs_compiled);
+        else LOG("[precompile] %d programs: %d built in %.1f s\n", nu, p->pipelines, (SDL_GetTicksNS() - tp) / 1e9);
+        libraries = g_vk.gpl && !left && !atomic_load(&p->cancel);
         int added = 0;
         if (seed && !atomic_load(&p->cancel)) {  // (the list's header names the device: only with one)
             added = seed_import(&set, seed, nseed);
@@ -1078,7 +1338,7 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
         // skipped every pipeline whose shaders were not translated yet. The first start after an update (a nightly's new
         // translator: 22159 translations, none cached) skipped all 17950 pipelines of the list, and every one was linked
         // where first drawn for the whole session - dips at the "You got" box's way in and out, 138 -> 120 fps (#1510).
-        if (!atomic_load(&p->cancel) && (added || atomic_load(&w.made))) vk_pso_rewarm();
+        if (!atomic_load(&p->cancel) && (added || atomic_load(&w.made) || shader_apart_process())) vk_pso_rewarm();  // (that process: the pre-warm is tried there)
 release_pipelines:
         free(first);
         if (!left) {
@@ -1091,6 +1351,8 @@ release_pipelines:
         }
     }
 finish:
+    if (slow) vk_shader_cache_let_go();
+    free(got);
     free(seed);
     p->shaders = set.nshaders;
     p->keys = njobs;
@@ -1109,16 +1371,12 @@ finish:
         return false;
     }
     p->seconds = (SDL_GetTicksNS() - t0) / 1e9;
-    char path[512];
-    status_path(path, sizeof path);
-    FILE *f = fopen(path, "w");
-    if (f) {
-        time_t now = time(NULL);
-        char date[32];
-        strftime(date, sizeof date, "%Y-%m-%d", localtime(&now));
-        fprintf(f, "%s\n%d %s\n", vk_shader_version_full(), p->shaders, date);
-        fclose(f);
-    }
+    Record done = {.count = p->shaders, .libraries = libraries};
+    time_t now = time(NULL);
+    snprintf(done.version, sizeof done.version, "%s", vk_shader_version_full());
+    strftime(done.day, sizeof done.day, "%Y-%m-%d", localtime(&now));
+    record_write(&done);
+    child_says(p->pipelines, p->pipelines, true, p->pipelines);
     atomic_store(&p->state, SP_DONE);
     return true;
 }

@@ -21,7 +21,7 @@ typedef struct {
     const char *name;   // in the text language, UTF-8
     const char *pinyin; // the name's readings, syllables spaced ("kao lu yu"): what the search finds it by too
     int cat;            // ITEMCAT_*
-    int value;          // what the item get is given for one: durability x 100 (weapons, bows, shields), else 1
+    int value;          // what the item get is given for one: item_value.h
     bool stack;         // one pouch entry holds many (arrows, materials)
     // what the pouch shows of it (ActorInfo; 0 where it has none)
     int attack;         // attackPower (weapons, bows, arrows)

@@ -89,6 +89,7 @@ extern "C" bool gamelib_damaged(const char *game_dir);
 void controls_bindings_draw(float scale);  // ui/controls_ui.mm
 void ui_window_init(void);
 bool ui_window_init_cli(void);
+void vk_cache_path(char *out, size_t n, const char *name);
 SDL_Window *ui_window(void);
 #ifdef SW_METAL
 void *ui_metal_layer(void);
@@ -796,6 +797,9 @@ static void run_precompile(void) {
                 "time they are drawn. The log has the details.");
     }
 }
+
+// --prepare: the shaders are made by a process of their own (prepare_shaders, below), once the game files are ready
+static bool g_shaders_apart, g_shaders_due;
 
 static void *precompile_thread(void *) {
     run_precompile();
@@ -1656,8 +1660,10 @@ check:
     {
         std::string why = check_game_files(g_root);
 #ifndef SW_METAL
-        if (why.empty() && !dlc_only && (g_settings.precompile_shaders || new_version) && shader_precompile_available())
-            run_precompile();  // (a new version: always, the caches were emptied at its start)
+        if (why.empty() && !dlc_only && (g_settings.precompile_shaders || new_version) && shader_precompile_available()) {
+            if (g_shaders_apart) g_shaders_due = true;
+            else run_precompile();  // (a new version: always, the caches were emptied at its start)
+        }
 #endif
         if (why.empty()) post_update_finish(SW_VERSION);
         if (why.empty() && g_settings.dlss_download && dlss_fetch_offered() && !dlss_fetch_present())
@@ -3259,7 +3265,7 @@ static bool menu_item(const char *label, bool enabled, bool *hovered = NULL, con
 // Controllers, as in the in-game menu (runtime/ui/menu.mm): read straight from SDL, Nintendo layout - the right face
 // button (A) confirms, the bottom one (B) goes back; d-pad / left stick move. (ImGui's own SDL gamepad handling is
 // switched off: it used the Xbox layout and, per the user, didn't work on the start screen.) With A and B swapped in the
-// bindings (Controls: "Swap A and B", the Xbox convention) the bottom one confirms and the right one goes back - from
+// bindings (Controls > Confirm button at Bottom) the bottom one confirms and the right one goes back - from
 // when Settings closes: a swap made there doesn't change Settings' own buttons under the player (launcher_run keeps
 // this as it was while the Settings page is up).
 static bool g_pad_ab_swapped;
@@ -3288,6 +3294,7 @@ static void launcher_pad_open_all(void) {
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
     for (int i = 0; ids && i < n; i++) SDL_OpenGamepad(ids[i]);
     SDL_free(ids);
+    bind_pad_connected();
 }
 
 // true when the event was a controller event (handled here)
@@ -3296,12 +3303,14 @@ static bool launcher_pad_event(const SDL_Event &e) {
     switch (e.type) {
     case SDL_EVENT_GAMEPAD_ADDED:
         SDL_OpenGamepad(e.gdevice.which);
+        bind_pad_connected();
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
         return true;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
-        // a release goes to the key its press went to ("Swap A and B" pressed with A swaps the mapping in between)
+        // a release goes to the key its press went to ("Confirm button" changed with A swaps the mapping in between)
         static ImGuiKey pressed_as[SDL_GAMEPAD_BUTTON_COUNT];
         bool down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+        if (down) bind_pad_note(e.gbutton.which);
         int b = e.gbutton.button;
         ImGuiKey k = launcher_pad_key(e.gbutton.button);
         if (b >= 0 && b < SDL_GAMEPAD_BUTTON_COUNT) {
@@ -3645,34 +3654,103 @@ extern "C" void boot_splash_close(void) {
 }
 #endif
 
+// (--prepare, below)
+static void prepare_line(int percent, const std::string &step) {
+    static std::string last_step;
+    static int last_percent = -1;
+    if (step.empty() || (step == last_step && percent == last_percent)) return;
+    printf("progress %.2f %s\n", percent / 100.0, step.c_str());
+    fflush(stdout);
+    last_step = step, last_percent = percent;
+}
+
+#ifndef SW_METAL
+// The shaders and their pipelines, by this program started again with --precompile-shaders-if-needed: they need the
+// Vulkan device, and a driver that crashes or hangs in them must not take a finished setup with it (the first start then
+// makes what is missing, as without --prepare). After a crash it is started again without the shader that caused it
+// (shader_apart_again, #1766). It says how far it is in a file (runtime/main.c), as its output is the
+// log on Linux. from, to: its part of the bar, in percent.
+static void prepare_shaders(int from, int to) {
+    const uint64_t STUCK_MS = 15 * 60000;  // (this long without a step forward: ended)
+    char exe[1200], state[1024], out[1024];
+    if (!plat_exe_path(exe, sizeof exe)) return;
+    vk_cache_path(state, sizeof state, "prepare_shaders.txt");
+    vk_cache_path(out, sizeof out, "prepare_shaders.log");
+    ShaderApart tries = {};
+    float most = 0;  // (the bar doesn't go back)
+    int code;
+again:
+    remove(state);
+    shader_apart_started(&tries);
+    setenv("SAVAGEWIND_PREPARE_PROGRESS", state, 1);
+    const char *const argv[] = {exe, "--precompile-shaders-if-needed", g_root.c_str(), NULL};  // i18n-skip
+    PlatProc p = plat_spawn(argv, out, false, false);
+    unsetenv("SAVAGEWIND_PREPARE_PROGRESS");
+    code = p ? -1 : 1;
+    float at = 0, moved = -1;
+    int step = SP_IDLE;
+    uint64_t t0 = SDL_GetTicks();
+    while (p && (code = plat_proc_wait(p, false)) == -1) {
+        if (FILE *f = fopen(state, "rb")) {
+            float v;
+            int s;
+            if (fscanf(f, "%f %d", &v, &s) == 2) at = v < 0 ? 0 : v > 1 ? 1 : v, step = s;
+            fclose(f);
+        }
+        if (at != moved) moved = at, t0 = SDL_GetTicks();
+        if (SDL_GetTicks() - t0 > STUCK_MS) {
+            fprintf(stderr, "[prepare] the shaders stopped moving at %d %%: ended\n", (int)(at * 100));
+            plat_proc_kill(p);
+            code = 1;
+            break;
+        }
+        if (at > most) most = at;
+        prepare_line(from + (int)((to - from) * most), tr(step == SP_READING ? "Reading the shader archives..."
+                     : step == SP_COMPILING ? "Translating and compiling shaders..."
+                     : step == SP_PIPELINES || step == SP_DONE ? "Building pipelines..." : "Precompiling shaders..."));
+        SDL_Delay(500);
+    }
+    if (FILE *f = fopen(out, "rb")) {  // (Windows: its log, into this one)
+        char b[4096];
+        for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;) fwrite(b, 1, n, stderr);
+        fclose(f);
+    }
+    remove(state);
+    remove(out);
+    if (shader_apart_again(&tries, code)) goto again;
+    if (code) fprintf(stderr, "[prepare] shaders not finished (exit %d): the first start goes on with them\n", code);
+}
+#endif
+
 // (runtime/main.c) --prepare --game <folder>: what Set up game files does on the start screen, without a window, for a
-// launcher that brings the player's copy. One "progress <0-1> <step>" line each time the step or the bar moves (the
-// shader pipelines need a window and are left out: they compile when first drawn). 0: the game files are ready.
+// launcher that brings the player's copy. One "progress <0-1> <step>" line each time the step or the bar moves. 0: the
+// game files are ready.
 extern "C" int launcher_prepare(const char *root, const char *src, const char *to) {
     g_root = root;
     if (to && !choose_place(to)) { fprintf(stderr, "[prepare] the game files can't go in %s\n", to); return 1; }
     g_src = src;
     g_update_copy = true;
     g_busy = true;
-    if (post_update_pending(SW_VERSION)) post_update_reset_shaders(SW_VERSION);  // (as a plain start does)
+    bool new_version = post_update_pending(SW_VERSION);
+    if (new_version) post_update_reset_shaders(SW_VERSION);  // (as a plain start does)
+    float part = 1;  // (of the bar, for the game files and code)
+#ifndef SW_METAL
+    g_shaders_apart = true;
+    if ((g_settings.precompile_shaders || new_version) && shader_precompile_available()) part = 0.8f;
+#endif
     pthread_t t;
     pthread_create(&t, NULL, extract_thread, NULL);
-    std::string last_step;
-    int last_percent = -1;
+    std::string step;
+    int percent;
     for (;;) {
         pthread_mutex_lock(&g_lock);
         bool busy = g_busy;
         std::string job = g_job;
         pthread_mutex_unlock(&g_lock);
-        std::string step = trv(job);
-        int percent = (int)(extract_progress() * 100);
-        if (!job.empty() && (step != last_step || percent != last_percent)) {
-            printf("progress %.2f %s\n", percent / 100.0, step.c_str());
-            fflush(stdout);
-        }
-        last_step = step;
-        last_percent = percent;
+        step = job.empty() ? "" : trv(job);
+        percent = (int)(extract_progress() * part * 100);
         if (!busy) break;
+        prepare_line(percent, step);
         SDL_Delay(500);
     }
     pthread_join(t, NULL);
@@ -3680,6 +3758,10 @@ extern "C" int launcher_prepare(const char *root, const char *src, const char *t
     bool failed = g_job_failed;
     pthread_mutex_unlock(&g_lock);
     bool ok = !failed && check_game_files(g_root).empty();
+#ifndef SW_METAL
+    if (ok && g_shaders_due) prepare_shaders((int)(part * 100), 99), percent = 99;
+#endif
+    prepare_line(percent, step);
 #if defined(_WIN32) || defined(__linux__)
     plat_exit_status = ok ? 0 : 1;
 #endif
@@ -3891,6 +3973,7 @@ extern "C" void launcher_run(const char *root, int mode) {
         }
         if (page != SETTINGS) g_pad_ab_swapped = bind_ab_swapped() || g_settings.menu_xbox_ab;  // (Settings up: as it was when it opened)
         SDL_Event e;
+        bind_pad_letters_update();
         while (SDL_PollEvent(&e)) {
             if (page == SETTINGS && bind_capture_event(&e)) continue;  // (waiting for a new binding: controls_ui.mm)
             if (!launcher_pad_event(e)) ImGui_ImplSDL3_ProcessEvent(&e);
@@ -4011,7 +4094,7 @@ extern "C" void launcher_run(const char *root, int mode) {
             for (int i = 0; i < nset; i++) pages[npages + i].on = !lock;
             npages += nset;
             pages[npages++] = {NAV_GENERAL, "General", ICON_SLIDERS, 2, !lock};
-            bool popup_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+            bool popup_open = ui_popup_busy();
             if (!popup_open && !typing && !lock) {  // L / R (Q / E): the page before / after
                 int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
                          : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1 : 0;

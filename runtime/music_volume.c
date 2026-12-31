@@ -197,6 +197,7 @@ typedef struct {
     float asked;     // the volume the game set (1 until it sets one: nn::audio's start value)
     float applied;   // the gain the voice's volume carries now (1: as the game set it)
     uint8_t kind;    // VOICE_*
+    uint32_t played; // dualsense_speaker_on_voice's answer: a DualSense plays it too
 } Voice;
 static Voice g_voice[VOICE_CAP];
 static int g_nvoice;
@@ -233,7 +234,7 @@ static float kind_gain(uint8_t kind) {
 
 void music_voice_set(uint64_t voice, const int16_t *coefs) {
     if (coefs) tilinkbeats_voice(coefs);   // (the Master Cycle Zero's vanishing sound: runtime/tilinkbeats_cycle.c)
-    if (coefs) dualsense_speaker_on_voice(coefs);
+    const uint32_t played = coefs ? dualsense_speaker_on_voice(coefs) : 0;
     pthread_mutex_lock(&g_lock);
     int i = voice_index(voice);
     if (!coefs || all_zero((const uint8_t *)coefs)) {   // not ADPCM: a slot reused by another kind of voice
@@ -243,7 +244,7 @@ void music_voice_set(uint64_t voice, const int16_t *coefs) {
         if (i >= 0) {
             uint64_t h = coef_hash((const uint8_t *)coefs);
             uint8_t k = classify_hash(h);
-            g_voice[i] = (Voice){voice, h, 1.0f, 1.0f, k};
+            g_voice[i] = (Voice){voice, h, 1.0f, 1.0f, k, played};
             __atomic_store_n(&g_dirty, 1, __ATOMIC_RELAXED);   // its start volume may need the gain
             static int logged;
             if (k == VOICE_MUSIC && logged++ < 16)
@@ -267,7 +268,7 @@ int music_voice_volume(uint64_t voice, float asked, float *out) {
         Voice *v = &g_voice[i];
         if (v->kind == VOICE_SFX) v->kind = classify_hash(v->hash);
         v->asked = asked;   // (recorded so sliders rescaling later know the game's level)
-        float g = kind_gain(v->kind) * dualsense_speaker_duck_gain(v->hash);
+        float g = kind_gain(v->kind) * dualsense_speaker_duck_gain(v->hash, v->played);
         v->applied = g;
         if (v->kind != VOICE_SFX || g != 1.0f) {
             *out = asked * g;
@@ -294,7 +295,7 @@ int music_voice_changed(uint64_t *voice, float *vol, int max) {
         Voice *v = &g_voice[i];
         if (v->kind == VOICE_SFX) v->kind = classify_hash(v->hash);
         float base = v->kind == VOICE_MUSIC ? gm : v->kind == VOICE_VOICE ? gv : v->kind == VOICE_SCENE ? 1.0f : gs;
-        float g = base * dualsense_speaker_duck_gain(v->hash);
+        float g = base * dualsense_speaker_duck_gain(v->hash, v->played);
         if (v->applied == g) continue;
         if (n == max) {   // the rest at the next update
             __atomic_store_n(&g_dirty, 1, __ATOMIC_RELAXED);

@@ -183,6 +183,7 @@ typedef struct {
     bool dualsense_haptics;  // the game's HD rumble on a wired DualSense's own actuators (hle/dualsense_haptics.c)
     int dualsense_speaker_mode;    // DS_SPEAKER_*: Off (default), Layered, or Focused (hle/dualsense_speaker.c)
     int dualsense_speaker_volume;  // DualSense speaker loudness percent: 10..100 (default 50)
+    int dualsense_speaker_main;    // how loud the handheld cues stay on the main speakers, 0..100 %; -1: as the mode has it
     bool adaptive_triggers;  // a DualSense's trigger gets heavier while it draws the bow (hle/vibration.c)
     bool dualsense_lightbar; // colour a DualSense / DualShock 4 lightbar by Link's health (hle/vibration.c)
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
@@ -201,6 +202,7 @@ typedef struct {
     bool champion_staged_recharge; // recharge champion abilities one charge at a time right after use
     bool quick_sort;      // native sorting in the quick equipment selector
     bool menu_wrap;      // the game's menus wrap around: past the last button to the first (runtime/menu_wrap.c)
+    // (these two and button_layout have no row of their own: Controls > Confirm button reads them, runtime/confirm_button.h)
     bool menu_xbox_ab;   // use bottom button (Xbox A) to confirm and right button (Xbox B) to go back in Savage Wind menus
     bool game_menu_swap_ab; // swap A and B controller buttons inside the game's own menus and title screen
     bool prompts_follow; // in play the button prompts follow the per-action bindings, the rune's in its button's corner
@@ -255,8 +257,8 @@ typedef struct {
     int update_channel;       // which builds SW Update offers: 0 the build's own, 1 stable, 2 nightly (update_core.h UcChannel)
     bool companion_apps;      // the read-only companion socket for map and tracker apps (control_companion_start); off
     bool swmm_mods;           // Play loads the mods SWMM+ deployed (runtime/ui/launcher.mm); on
-    int game_memory_mb;  // the game's heap in MB, for HD texture packs (0: the game's own 3120; up to 6144), read at
-                         // start (runtime/kernel.c kernel_memory_setup)
+    int game_memory_mb;  // the game's heap in MB, for HD texture packs (0: the game's own 3120; On 6144; Maximum 8192,
+                         // where the PC can: runtime/game_memory.h), read at start (runtime/kernel.c kernel_memory_setup)
     int shadow_res;      // SHADOW_*: shadow maps at the console's size, bigger, or (Potato) smaller
     int sharper_menus;   // the menus' one-channel textures enlarged this many times (2 or 4; 0: off), runtime/nvn/text_upscale.c
     int sharper_text;    // the game's font sheets enlarged this many times (2 or 4; 0: off), runtime/nvn/text_upscale.c
@@ -339,6 +341,7 @@ typedef struct {
     int color_saturation;    // percent, -100..100 (-100: black and white)
     int color_temperature;   // -100 (cooler, blue) .. 100 (warmer, orange)
     int color_tint;          // -100 (green) .. 100 (magenta)
+    int color_look;          // looks.h look_index(): 0 Off (the game's own tone map); in the ini by its name
     char color_lut[128];     // color_lut_id(): "" none, "sw:<file>" shipped, "<file>" the player's luts/ folder
     int color_lut_strength;  // percent, 0..100
     bool color_lut_set;      // the ini names a LUT (or none): the player chose; the first setup offers COLOR_LUT_RECOMMENDED
@@ -440,7 +443,9 @@ typedef struct {
     char game_files_dir[512];  // Savage Wind's folder for the game files in a place the player chose ("": extracted/ in the data root; runtime/paths.h)
     char wrapper_cmd[256];  // optional command to wrap the launched game process ("" = none; %command% or appended)
     bool auto_continue;  // Gameplay > Start at Continue: past the start screen into the latest save (hle/input.c)
+    int loading_time;         // Gameplay > Minimum loading screen time: at least this many seconds, 0 off (runtime/loading_hold.c)
     bool game_over_continue;  // Gameplay > Continue after Game Over: the menu's Continue by itself (runtime/game_over.c)
+    bool more_armor;     // Gameplay > Up to 160 armors: changed with the game closed only (runtime/more_armor.h)
     int text_speed;      // TEXT_SPEED_*: dialogue text appearance speed (Normal, Fast, Instant)
     int text_size;       // Accessibility > Dialogue text size, percent (TEXT_SIZE_CHOICES, vulkan/exec.c)
     unsigned different_files;  // the videos and songs with other contents the setup told the player about (a CRC-32 of their list), 0: none
@@ -459,6 +464,9 @@ enum { DS_SPEAKER_OFF = 0, DS_SPEAKER_LAYERED = 1, DS_SPEAKER_FOCUSED = 2, DS_SP
 #define DS_SPEAKER_VOL_MIN 10
 #define DS_SPEAKER_VOL_MAX 100
 #define DS_SPEAKER_VOL_DEFAULT 50
+#define DS_SPEAKER_MAIN_MODE (-1)     // (dualsense_speaker_main not moved: the two below)
+#define DS_SPEAKER_MAIN_LAYERED 50
+#define DS_SPEAKER_MAIN_FOCUSED 25    // (the Sheikah Sensor: 12, dualsense_speaker.h)
 #define STICK_CAM_MIN 100      // (Controller camera speed, percent, in steps of 25; 200 to start with)
 #define STICK_CAM_MAX 600
 #define STICK_CAM_DEFAULT 200
@@ -581,7 +589,7 @@ unsigned settings_weather_forecast_options(void);
 unsigned settings_take_weather_refresh(void);  // returns the previous options and consumes the refresh request
 void settings_set_weather_forecast_option(int *setting, int value);
 void settings_save(void);
-void settings_game(bool on);       // the game runs (main.c): saves keep the file's dlss_preset
+void settings_game(bool on);       // the game runs (main.c): saves keep the file's dlss_preset and more_armor
 void settings_save_hold(bool on);  // on: g_settings has a benchmark's own values; a save asked for waits for off
 int hdr_look_current(void);   // 0 Off, 1..3 the selected slot while its values still match, or 4 (Custom)
 void hdr_look_apply(int slot);  // 0 Off, 1..3 a saved slot, into the HDR settings

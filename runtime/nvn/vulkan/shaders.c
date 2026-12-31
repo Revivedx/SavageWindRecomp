@@ -1,6 +1,7 @@
 // Translated NVN programs (with their cache), shader modules, descriptor layouts from the SPIR-V itself, built-in
 // shaders. GLSL -> SPIR-V is in spirv.c.
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -116,8 +117,13 @@ CachePack *vk_translation_pack(void) {
 
 // SAVAGEWIND_CACHE_READ_AHEAD=1 / =0: taken as on a hard drive or not, whatever it is; =2: as 1, the packs whole (testing)
 bool vk_shader_cache_slow(void) {
-    const char *e = getenv("SAVAGEWIND_CACHE_READ_AHEAD");
-    return e ? atoi(e) != 0 : cache_pack_on_hard_drive(vk_cache_dir());
+    static _Atomic int slow = -1;  // (asked for each shader by the precompile)
+    int s = atomic_load(&slow);
+    if (s < 0) {
+        const char *e = getenv("SAVAGEWIND_CACHE_READ_AHEAD");
+        atomic_store(&slow, s = e ? atoi(e) != 0 : cache_pack_on_hard_drive(vk_cache_dir()));
+    }
+    return s;
 }
 
 // The packs of the translations and of their SPIR-V read whole and in file order: ~0.6 GB, of which the pipeline list
@@ -136,6 +142,24 @@ void vk_shader_cache_read_ahead(bool translations, bool spirv) {
         n += cache_pack_read_ahead(dir);
     }
     LOG("[shader] shader caches read ahead: %llu MB in %.0f ms\n", (unsigned long long)(n >> 20), (plat_now_ns() - t0) / 1e6);
+}
+
+// At most half of the free memory for each pack; what doesn't fit is read whole into the system's cache, as the pre-warm does
+void vk_shader_cache_hold(const uint64_t *translations, size_t nt, const uint64_t *spirv, size_t ns) {
+    const char *e = getenv("SAVAGEWIND_CACHE_READ_AHEAD");
+    if (e && atoi(e) == 2) { vk_shader_cache_read_ahead(nt > 0, ns > 0); return; }
+    uint64_t t0 = plat_now_ns(), need = 0, got[2] = {0};
+    if (nt) got[0] = cache_pack_hold(vk_translation_pack(), translations, nt, plat_memory_free() / 2, &need);
+    if (nt && need && !got[0]) vk_shader_cache_read_ahead(true, false);
+    need = 0;
+    if (ns) got[1] = cache_pack_hold(vk_spirv_pack(), spirv, ns, plat_memory_free() / 2, &need);
+    if (ns && need && !got[1]) vk_shader_cache_read_ahead(false, true);
+    LOG("[shader] read in file order: %.1f MB of translations, %.1f MB of SPIR-V in %.0f ms\n", got[0] / 1048576.0, got[1] / 1048576.0,
+        (plat_now_ns() - t0) / 1e6);
+}
+void vk_shader_cache_let_go(void) {
+    cache_pack_let_go(vk_translation_pack());
+    cache_pack_let_go(vk_spirv_pack());
 }
 
 uint8_t *vk_cache_file_read(const char *path, size_t *n) {
@@ -615,7 +639,7 @@ ShaderInfo *vk_xlate_read(const uint8_t *code, size_t max_size, int stage, const
 
 // Shader precompilation (precompile.c): the translation and SPIR-V of a shader binary with a key, into the caches
 // only (nothing kept in memory). 1 made (translated or compiled), 0 both were cached, -1 failed.
-int vk_precompile_one(const uint8_t *code, size_t max_size, int stage, const ShaderKey *key, char *why, size_t nwhy) {
+int vk_precompile_one(const uint8_t *code, size_t max_size, int stage, const ShaderKey *key, VkPrecompiled *got, char *why, size_t nwhy) {
     XlateHeader hd;
     uint64_t h = xlate_id(code, max_size, stage, key, &hd);
     keylog_add(code, max_size, stage, key);
@@ -633,6 +657,7 @@ int vk_precompile_one(const uint8_t *code, size_t max_size, int stage, const Sha
         made = true;
     }
     int r = vk_spirv_ensure(si->msl, stage);
+    if (got) *got = (VkPrecompiled){h, vk_shader_cache_slow() ? vk_pso_spirv_key(si, stage) : 0, si->uses_gmem};
     maxwell_free(si);
     if (r < 0) snprintf(why, nwhy, "GLSL to SPIR-V failed");
     return r < 0 ? -1 : made || r > 0;
@@ -2202,9 +2227,20 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4(col.rgb * mix(1.0, ao, k), col.a);\n"
                "}\n";
     }
-    if (!strcmp(name, "volfog.frag")) {
+    // volfog.frag, and volfog.frag.<look> with one of Video > Colour's, whose fog goes through the look (hdr.c vk_look_fog_glsl)
+    if (!strncmp(name, "volfog.vert.", 12)) {
+        *stage = STAGE_VERTEX;
+        static char *made;
+        free(made);
+        return made = vk_look_fog_glsl(look_at(atoi(name + 12)), true);
+    }
+    if (!strncmp(name, "volfog.frag", 11)) {
         *stage = STAGE_FRAGMENT;
-        return "#version 450\n"
+        static const char head[] = "#version 450\n"
+                                   "#define fog_tone(x) (tm_on ? 1.0 - exp(-(x)) : (x))\n"  // (Tone mapper off: as it is)
+                                   "#define fog_scene(c) (c)\n"
+                                   "#define fog_done(fogged, clear, c) (fogged)\n";
+        static const char body[] =
                "layout(set = 0, binding = 0) uniform sampler2D scene_tex;\n"
                "layout(set = 0, binding = 1) uniform sampler2D depth_tex;\n"
                "layout(push_constant) uniform P { mat4 inv_vp; vec4 cam; vec4 dims; vec4 sun; vec4 air; } pc;\n"
@@ -2247,15 +2283,16 @@ static const char *builtin_src(const char *name, int *stage) {
                "  float fog_amt = clamp(1.0 - exp(-optical), 0.0, 0.42);\n"
                "  fog_amt *= 1.0 - sky_w * smoothstep(0.02, 0.22, dir.y);\n"
                // the light the air sends on: the sky's (air), and more of the sun's or the moon's near its place (a
-               // Henyey-Greenstein lobe), both the game's own (exec.c fog_light); then the game's tone curve, 1 - e^-x
+               // Henyey-Greenstein lobe), both the game's own (exec.c fog_light); then the scene's tone curve
                "  float cos_t = clamp(dot(dir, pc.sun.xyz), -1.0, 1.0);\n"
                "  float g = 0.72;\n"
                "  float hg = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cos_t, 0.05), 1.5);\n"
                "  vec3 sun_col = vec3(pc.cam.w, pc.sun.w, pc.air.w);\n"
                "  vec3 light = pc.air.rgb + sun_col * hg;\n"
-               "  vec3 fog_col = tm_on ? 1.0 - exp(-light) : light;\n"  // (Tone mapper off: as it is)
+               "  vec3 fog_col = fog_tone(light);\n"
                "  fog_col *= pc.dims.x;\n"  // (HDR: the scene's white against the HUD's)
-               "  vec3 out_rgb = mix(col.rgb, fog_col, fog_amt);\n"
+               "  vec3 clear = fog_scene(col.rgb);\n"
+               "  vec3 out_rgb = mix(clear, fog_col, fog_amt);\n"
                // screen-space radial light shafts (12 jittered depth taps toward the projected sun when in front of the camera)
                "  if (sun_ok && cos_t > 0.05) {\n"
                "    vec2 sun_uv = pc.dims.yz;\n"
@@ -2271,11 +2308,20 @@ static const char *builtin_src(const char *name, int *stage) {
                "    }\n"
                "    shaft *= (1.0 / 6.0) * smoothstep(0.05, 0.65, cos_t);\n"
                "    float edge = 1.0 - smoothstep(0.65, 1.45, length(sun_uv - vec2(0.5)));\n"
-               "    vec3 ray_rgb = (tm_on ? 1.0 - exp(-sun_col * 1.15) : sun_col * 1.15) * pc.dims.x;\n"
+               "    vec3 ray_rgb = fog_tone(sun_col * 1.15) * pc.dims.x;\n"
                "    out_rgb += ray_rgb * (shaft * edge * 0.55 * (1.0 - sky_w));\n"  // (not over the sky itself: it turned white)
                "  }\n"
-               "  o = vec4(out_rgb, col.a);\n"
+               "  o = vec4(fog_done(out_rgb, clear, col.rgb), col.a);\n"
                "}\n";
+        static char *made;
+        free(made);
+        char *look = name[11] ? vk_look_fog_glsl(look_at(atoi(name + 12)), false) : NULL;
+        const char *top = look ? look : head;
+        size_t n = strlen(top) + sizeof body;
+        made = malloc(n);
+        if (made) snprintf(made, n, "%s%s", top, body);
+        free(look);
+        return made;
     }
     if (!strcmp(name, "clear.vert")) {
         *stage = STAGE_VERTEX;
@@ -2309,7 +2355,7 @@ static const char *builtin_src(const char *name, int *stage) {
 }
 
 VkShaderModule vk_builtin_shader(const char *name) {
-    static struct { char name[32]; VkShaderModule m; } cache[64];
+    static struct { char name[32]; VkShaderModule m; } cache[128];
     static int n;
     for (int i = 0; i < n; i++) if (!strcmp(cache[i].name, name)) return cache[i].m;
     int stage = 0;
@@ -2317,6 +2363,6 @@ VkShaderModule vk_builtin_shader(const char *name) {
     if (!src) FATAL("no built-in shader %s\n", name);
     VkShaderModule m = vk_compile_glsl(src, stage, name);
     if (!m) FATAL("built-in shader %s failed to compile\n", name);
-    if (n < 64) { snprintf(cache[n].name, sizeof cache[n].name, "%s", name); cache[n++].m = m; }
+    if (n < 128) { snprintf(cache[n].name, sizeof cache[n].name, "%s", name); cache[n++].m = m; }
     return m;
 }

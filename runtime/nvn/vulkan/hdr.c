@@ -118,6 +118,10 @@ void vk_hdr_params(VkHdrParams *p) {
         p->v[8] = 0.0f;  // (use game's vanilla tonemap curve)
         p->v[17] = 0.0f; // (SDR: clamp highlights to 1.0)
     }
+    // A look's own sharpening works on the scene before TAA and the upscalers, which would take it for detail, and would add
+    // to Video > Sharpening: it runs only without them.
+    if (vk_look_on() && !g_settings.sharpening && g_settings.upscaler == UPSCALE_OFF && g_settings.antialias != AA_TAA)
+        p->v[18] = 1.0f;
 }
 
 // ---- the float picture the game's present copy reads
@@ -319,7 +323,76 @@ static const char k_mbbt[] =
     "  return SW_XYZ_TO_709 * (SW_2020_TO_XYZ * out2020);\n"
     "}\n";
 
-char *vk_hdr_tonemap_source(const char *orig, int scene_texture, int glow_texture) {
+// Video > Colour's looks (runtime/looks.h): their passes as text, in place of the curves above
+#include "film_pass.h"
+#define LOOK_GLSL(...) #__VA_ARGS__ "\n"
+static const char k_look_passes[] =
+#include "look_passes.h"
+    ;
+static const char k_look_fog[] =
+#include "look_fog.h"
+    ;
+#undef LOOK_GLSL
+
+// The look's functions and its main: the original's statements before its first sample (they work out where to read), the
+// bloom at the player's strength, then the look. The output is 0..1, as the game's own.
+static char *look_source(const char *orig, size_t prologue, const char *pre1, size_t pre1_len, const char *pre2, size_t pre2_len,
+                         int scene_texture, const char *scene_uv, int glow_texture, const char *glow_uv, const Look *look) {
+    char numbers[8192];
+    if (look_constants(look, numbers, sizeof numbers) < 0) return NULL;
+    size_t cap = prologue + pre1_len + pre2_len + strlen(scene_uv) + strlen(glow_uv) + sizeof numbers + sizeof k_film_pass_glsl + sizeof k_look_passes +
+                 2048;
+    char *out = malloc(cap);
+    if (!out) return NULL;
+    int n = snprintf(out, cap,
+                     "%.*s"
+                     "// (SavageWind: Video > Colour > Clarity)\n"
+                     "layout(push_constant) uniform VkHdrParams { vec4 p[5]; } sw_hdr;\n"
+                     "%s"
+                     "#define lk_px (1.0 / vec2(textureSize(t%d, 0)))\n"
+                     "vec3 lk_scene(vec2 uv) { return min(texture(t%d, uv).rgb, vec3(10000.0)); }\n"
+                     "%s%s"
+                     "void main() {\n"
+                     "%.*s%.*s"
+                     "  vec3 sw_bloom = min(texture(t%d, %s).rgb, vec3(10000.0)) * sw_hdr.p[1].z;\n"
+                     "  c0 = vec4(look_picture(%s, sw_bloom, sw_hdr.p[4].z > 0.5), 1.0);\n"
+                     "}\n",
+                     (int)prologue, orig, numbers, scene_texture, scene_texture, k_film_pass_glsl, k_look_passes,
+                     (int)pre1_len, pre1, (int)pre2_len, pre2 ? pre2 : "", glow_texture, glow_uv, scene_uv);
+    if (n > 0 && (size_t)n < cap) return out;
+    free(out);
+    return NULL;
+}
+
+// The start of volfog.vert.<look> (whole) and volfog.frag.<look>: the look over one colour, the fog's way back through it
+// (look_fog.h), and fog_tone, fog_scene and fog_done as volfog.frag's body calls them. The caller frees it.
+char *vk_look_fog_glsl(const Look *look, bool vertex) {
+    char numbers[8192];
+    if (!look || look_constants(look, numbers, sizeof numbers) < 0) return NULL;
+    size_t cap = sizeof numbers + sizeof k_film_pass_glsl + sizeof k_look_passes + sizeof k_look_fog + 1024;
+    char *out = malloc(cap);
+    if (!out) return NULL;
+    snprintf(out, cap,
+             "#version 450\n"
+             "%s"
+             "const vec2 lk_px = vec2(0.0);\n"
+             "vec3 fog_patch;\n"
+             "vec3 lk_scene(vec2 uv) { return fog_patch; }\n"
+             "layout(location = 0) flat %s vec3 fog_grey[12];\n"
+             "%s%s%s%s",
+             numbers, vertex ? "out" : "in", k_film_pass_glsl, k_look_passes, k_look_fog,
+             vertex ? "void main() {\n"
+                      "  for (int i = 0; i < 12; i++) fog_grey[i] = fog_look(vec3(fog_step(i)));\n"
+                      "  vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);\n"
+                      "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+                      "}\n"
+                    : "#define fog_tone(x) (1.0 - exp(-(x)))\n"
+                      "#define fog_scene(c) fog_unlook(c)\n"
+                      "#define fog_done(fogged, clear, c) fog_relook(fogged, clear, c)\n");
+    return out;
+}
+
+char *vk_hdr_tonemap_source(const char *orig, int scene_texture, int glow_texture, const Look *look) {
     if (!orig || scene_texture < 0 || glow_texture < 0 || glow_texture == scene_texture) return NULL;
     const char *main = strstr(orig, "void main()");
     if (!main) return NULL;
@@ -371,6 +444,13 @@ char *vk_hdr_tonemap_source(const char *orig, int scene_texture, int glow_textur
         free(scene_uv);
         free(glow_uv);
         return NULL;
+    }
+    if (look) {
+        char *own = look_source(orig, (size_t)(main - orig), pre1, pre1_len, pre2, pre2_len, scene_texture, scene_uv, glow_texture,
+                                glow_uv, look);
+        free(scene_uv);
+        free(glow_uv);
+        return own;
     }
     char functions[65536];
     int flen = snprintf(functions, sizeof functions,

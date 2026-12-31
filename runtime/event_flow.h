@@ -9,6 +9,7 @@
 #include "hle.h"
 
 void fast_travel_frame(void);                                 // once a presented frame (Gameplay > Skip fast travel animation)
+void event_waits_skipped(void);                                // the game's thread: Skip cutscenes skips the scene that plays
 void quick_replace_flow(uint64_t file, const char *name);     // runtime/quick_replace.c: the chests' flows
 
 static inline bool flow_range(uint64_t at, uint64_t size) {
@@ -61,6 +62,20 @@ static inline int flow_before(uint64_t chart, int i) {
             if (found >= 0) return -1;
             found = k;
         }
+    return found;
+}
+// The address of the whole number `want` or `other` that the event's parameters hold, 0 for none or more than one
+static inline uint64_t flow_int(uint64_t chart, int i, int want, int other) {
+    const uint64_t e = flow_event(chart, i), params = e ? LD64(e + 0x10) : 0;
+    uint64_t found = 0;
+    if (!flow_range(params, 0x10)) return 0;
+    for (int k = 0, n = LD16(params + 2); k < n && flow_range(params + 0x10 + 8 * k, 8); k++) {
+        const uint64_t item = LD64(params + 0x10 + 8 * k);
+        if (!flow_range(item, 0x18) || LD8(item) != 2) continue;
+        const int v = (int32_t)LD32(item + 0x10);
+        if (found || (v != want && v != other)) return 0;
+        found = item + 0x10;
+    }
     return found;
 }
 // The address of the text (a length, then the characters) that one of the event's parameters holds, 0 for none

@@ -68,6 +68,7 @@ bool control_enabled(void);      // developer mode (SAVAGEWIND_CONTROL=<port> or
 bool control_endpoint_on(void);  // is the socket server listening (SAVAGEWIND_CONTROL or SAVAGEWIND_COMPANION)?
 void control_fly_wheel(float notches);  // mouse wheel while flying: faster / slower
 bool control_fly_toggle(void);   // fly mode on/off (the hotkey, bound as bind_key_fly); false when it could not turn on
+bool control_fly_notice(void);   // fly mode started with the hotkey is on: the overlay shows how to end it (not for the `fly` command)
 void control_input_apply(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
 
 // ---- a front end that is not the socket (the in-game console): lines go in from its thread, run in control_frame()

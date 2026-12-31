@@ -67,6 +67,9 @@ void plat_thread_elevate(void);            // latency-critical thread (game main
 void plat_thread_background(void);         // a thread of long work (setup's shaders): runs where nothing else wants the core
 // The memory in bytes that can still be taken without the system pushing something out to the disk for it. 0: not known
 uint64_t plat_memory_free(void);
+#ifdef _WIN32
+uint64_t plat_commit_free(void);  // (0: not known)
+#endif
 int plat_cpu_count(void);       // logical processors this process may run on (its affinity, after plat_cpu_placement)
 int plat_core_count(void);      // physical cores among them (0: not known on this system)
 // Whether a thread that waits for work a few microseconds away spins for it before it sleeps (the recorder thread,

@@ -28,7 +28,8 @@ enum {
     BIND_CONSOLE,                                        // opens/closes the console (runtime/ui/menu.mm; keyboard only)
     BIND_DURABILITY,                                     // inventory and Quick Replace only
     BIND_MAP_PLACES,                                     // the game's map with Cheats > Interactive map on: opens it
-    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks + walk + tilt + gyro + fly + sub-tab + console + durability + map
+    BIND_ARMOR_NEXT, BIND_ARMOR_PREV,                    // in play: the next / previous armor set (runtime/equip_set.c)
+    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks + walk + tilt + gyro + fly + sub-tab + console + durability + map + armor sets
 };
 // BIND_DEV_ANY (a capture only): the next press of either device is taken, a controller button for the controller side,
 // a key or mouse button for the keyboard side (only the stick-direction slots ignore the controller)
@@ -36,8 +37,9 @@ enum { BIND_DEV_PAD, BIND_DEV_KEY, BIND_DEV_ANY };
 // Gyro grouping is for the UI. Walk, Tilt and gyro bindings allow duplicates on both devices and never take part
 // in swaps, including when a legacy slot is rebound to their input. Other host slots keep their shared context.
 static inline bool bind_key_gyro(int slot) { return slot >= BIND_GYRO_UP && slot <= BIND_GYRO_CENTER; }
-// A shortcut of one menu: it may share its key with anything (the stick click with gameplay crouch)
-static inline bool bind_slot_shares(int slot) { return slot == BIND_DURABILITY || slot == BIND_MAP_PLACES; }
+// A shortcut of one menu: it may share its key with anything (the stick click with gameplay crouch). The armor sets' too:
+// putting one on a button never leaves the game's menus without it.
+static inline bool bind_slot_shares(int slot) { return slot >= BIND_DURABILITY && slot <= BIND_ARMOR_PREV; }
 static inline bool bind_key_same_context(int a, int b) {
     if (bind_slot_shares(a) || bind_slot_shares(b)) return false;
     if ((a == BIND_MENU_SUBTAB_PREV || a == BIND_MENU_SUBTAB_NEXT) &&
@@ -56,13 +58,27 @@ enum { DEVICE_KEYBOARD, DEVICE_PAD };
 int input_last_device(void);
 int input_pad_family(void);  // the open controller: 0 Nintendo / other / none, 1 Xbox, 2 PlayStation, 3 Steam Deck
 bool input_window_focused(void);
-bool input_menu_ab_swapped(void);  // a game menu is up with Controls > Swap A and B in game menus on
+bool input_menu_ab_swapped(void);  // a game menu is up with game_menu_swap_ab on (confirm_button.h)
 bool input_pad_focused(void);  // the controller device with Controls > Controller in background on
 #define BIND_VALVE_VENDOR 0x28de  // (USB vendor of the Steam Deck's controls and of Steam Input's virtual pads)
 #define BIND_DECK_PRODUCT 0x1205  // (the Steam Deck's controls, read directly)
 // A controller's family for its icons and drawings (the numbers above), from what SDL says of it (type, USB vendor and
 // product, name; first: the first Valve pad opened); runtime/hle/bindings.c
 int bind_pad_family(int type, int vendor, int product, const char *name, bool first);
+
+// The letters printed on a controller (Controls > Letters on this controller, #807), kept by its USB vendor and product
+enum { PAD_LETTERS_AUTO, PAD_LETTERS_NINTENDO, PAD_LETTERS_XBOX, PAD_LETTERS_COUNT };
+int bind_pad_letters(int vendor, int product);
+// Automatic at once; the other two ask for a press of the bottom button first (bind_capture_event takes it)
+void bind_pad_letters_choose(int vendor, int product, int letters);
+int bind_pad_letters_asking(int *ms_left);  // the choice waiting for that press, PAD_LETTERS_AUTO: none
+// Main thread, every turn of the window's loop: gives the connected controllers the button order their entry asks for.
+// true: an entry or the connected controllers changed since the last call
+bool bind_pad_letters_update(void);
+void bind_pad_connected(void);
+// The controller the Controls page is about: the one last noted while it is connected, else the first one (0: none)
+void bind_pad_note(uint32_t id);  // (an SDL_JoystickID: not every file here has SDL)
+uint32_t bind_pad_current(void);
 
 // Controller binding values: an SDL_GamepadButton, or the analog triggers as buttons
 enum { PADB_LTRIGGER = 26 /* SDL_GAMEPAD_BUTTON_COUNT */, PADB_RTRIGGER, PADB_HOST_COUNT };
@@ -77,6 +93,7 @@ int bind_host(int dev, int slot, bool alt); // what the slot answers to now, wit
 bool bind_pad_slot(int slot);               // raw buttons, walk, tilt, gyro and fly; false for stick directions
 
 const char *bind_input_name(int slot);         // "Pause menu", "Move forward", "Camera up"...
+const char *bind_tab_help(int slot);           // what the pause menu's tab and sub-tab rows switch (NULL: other rows)
 const char *bind_input_group(int slot);        // "gyro" for the seven gyro slots, NULL otherwise
 const char *bind_pad_label(int host, int fam); // controller button in the pad family's own words (fam: input_pad_family)
 const char *bind_key_label(int scancode);
@@ -84,7 +101,8 @@ int bind_label_family(void);                   // the connected controller's fam
 void bind_reset(int dev);
 void bind_clear_keyboard(void);                // clears all gameplay keyboard bindings (controls_ui.mm)
 bool bind_keyboard_cleared(void);              // true when all gameplay keyboard slots & non-hidden actions are cleared
-void bind_swap_ab(void);                       // the controller's A on the bottom button, B on the right (and their actions)
+int bind_confirm(void);                        // CONFIRM_* (confirm_button.h): where the bindings have confirm and back
+void bind_confirm_at(bool bottom);             // confirm at the bottom and back on the right, or the other way round, with their actions
 bool bind_ab_swapped(void);                    // A on the bottom face button and B on the right one (the Xbox convention)
 void bind_reset_slot(int slot);              // one input (or action: BIND_ACTION + id) back to its defaults, both devices
 bool bind_is_default(int dev);
@@ -102,7 +120,8 @@ void bind_capture_cancel(void);
 bool bind_capture_active(int *dev, int *slot, int *ms_left);
 // Main thread, before anything else sees the event: true = consumed by a capture
 bool bind_capture_event(const SDL_Event *e);
-// Last change for the UI: 0 none, 1 set, 2 swapped (with *other), 3 cancelled, 4 timed out, 5 reset, 6 A / B swapped; *serial bumps
+// Last change for the UI: 0 none, 1 set, 2 swapped (with *other), 3 cancelled, 4 timed out, 5 reset, 6 confirm and back moved, 7 keyboard cleared,
+// 8 set, and *other left with none; 9 a controller's letters set; *serial bumps
 int bind_last_result(int *dev, int *slot, int *other, int *serial);
 
 // savagewind.ini: bind_pad_<input> / bind_key_<input> (only the ones that differ from the defaults are written)

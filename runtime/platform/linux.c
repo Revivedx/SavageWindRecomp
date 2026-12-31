@@ -322,7 +322,7 @@ const char *plat_symbol(uint64_t pc, uint64_t *offset) {
 
 // Fatal error without a terminal: say so in a message box rather than vanishing (the details are in the log).
 void plat_fatal_notice(void) {
-    if (!g_log_path[0]) return;
+    if (!g_log_path[0] || getenv("SAVAGEWIND_PREPARE_PROGRESS")) return;  // (--prepare's shaders: nobody to press OK)
     fflush(stderr);
     char text[2000];
     // (the GPU out of memory, vk.h VK_CHECK: the reason a player can act on, #117; no usable GPU, device.c

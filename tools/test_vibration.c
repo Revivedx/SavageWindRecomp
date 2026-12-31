@@ -267,6 +267,31 @@ int main(void) {
     now += 100; update_sync(pad, true); assert(leds == 6);
     vibration_pad_closed(pad);
 
+    // The colour once more, a few seconds after a controller connects or becomes the one in use, and only once (another
+    // program, Steam, had set its own); not while the window is in the background, nor with the option off.
+    SDL_Gamepad *other = (SDL_Gamepad *)(uintptr_t)2;
+    g_settings.dualsense_lightbar = true;
+    life = 20;
+    unsigned base_leds = leds;
+    now += 100; update_sync(pad, true); assert(leds == base_leds + 1);
+    now += LED_AGAIN_MS - 1; update_sync(pad, true); assert(leds == base_leds + 1);
+    led = 0x0000FF;
+    now += 1; update_sync(pad, true); assert(leds == base_leds + 2 && led == 0x00B428);
+    for (int i = 0; i < 20; i++) now += 1000, update_sync(pad, true);
+    assert(leds == base_leds + 2);
+    update_sync(other, true); assert(leds == base_leds + 3);  // (the second controller in use)
+    now += LED_AGAIN_MS; update_sync(other, false); assert(leds == base_leds + 3);
+    now += 100; update_sync(other, true); assert(leds == base_leds + 4 && led == 0x00B428);
+    vibration_pad_closed(other);
+    update_sync(other, true); assert(leds == base_leds + 5);  // (connected again)
+    now += LED_AGAIN_MS; update_sync(other, true); assert(leds == base_leds + 6);
+    g_settings.dualsense_lightbar = false;
+    vibration_pad_closed(other);
+    base_leds = leds;
+    update_sync(pad, true);
+    now += LED_AGAIN_MS; update_sync(pad, true); assert(leds == base_leds);
+    vibration_pad_closed(pad);
+
     // DualSense speaker replug at the exact same SDL_Gamepad * address must resend HID 0x02 speaker routing.
     tension = TENSION_NONE;
     g_settings.adaptive_triggers = false;

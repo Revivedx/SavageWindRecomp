@@ -34,6 +34,9 @@ void rtr_name_address(uint64_t a);  // (a device fault's address: which ray trac
 // at slot 3: the view in rows 0-2, the projection in rows 7-10; NULL: none, the scene's camera places it). kind: 1 the scene's G-buffer, 2 a shadow map.
 // cull: the faces the game culls, by their winding in its clip space (0 none, 1 counter-clockwise, 2 clockwise);
 // 4 more: it glows, 8 more: it is ground cover (the ambient occlusion's rays pass it).
+// Before rtr_capture, on the same thread: the draw's first vertex buffer, as the game gave it (what tells window glass
+// from other meshes, rt_glass.h)
+void rtr_first_vertices(const void *p, uint64_t size);
 // geo: what tells its mesh from others (its index range and vertex streams, its shaders), for the kept structures.
 // false: not captured (no room, or a camera it can't place); pc is then one that writes nothing that is used.
 bool rtr_capture(uint64_t frame, uint64_t geo, const float *cam, uint64_t iaddr, uint32_t itype, uint32_t count, uint32_t first,

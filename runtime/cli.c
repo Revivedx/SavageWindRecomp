@@ -422,6 +422,9 @@ static int cmd_settings(int argc, char **argv) {
         } else if (strchr(a[2], '\n') || strlen(a[2]) >= sizeof was->value) {
             fprintf(cli_out, "That value can't be used for %s\n", a[1]);
             rc = 1;
+        } else if (!strcmp(a[1], "more_armor")) {  // (it says what can be lost and copies the saves first)
+            fprintf(cli_out, "more_armor can only be changed in Savage Wind Configuration with the game closed\n");
+            rc = 1;
         } else if (!before && !settings_save_to(path)) {
             fprintf(cli_out, "%s couldn't be written\n", path);
             rc = 1;

@@ -283,7 +283,8 @@ spent inside AMD's own library, and we have reported it to AMD
 
 FSR 4 on Linux: AMD ships its FSR 4 libraries for Windows only, and Savage Wind doesn't ship or download one for
 Linux. On an AMD Radeon, if an `amd_fidelityfx_upscaler_vk.so` with the FSR API is already next to the executable or in
-the data folder (or `SAVAGEWIND_FSR4_LIB` points at it), Savage Wind loads it; otherwise FSR 4 is not offered there.
+the data folder (or `SAVAGEWIND_FSR4_LIB` points at it), Savage Wind loads it; otherwise FSR 4 is not offered there:
+the Upscaler option says "(AMD library missing)", and the log says where it was looked for.
 
 ### Does frame generation work everywhere?
 
@@ -660,6 +661,13 @@ HD texture packs use the same mod folders (`mods/<name>/romfs/...`) and enabling
 on **Mods > HD texture packs > More memory for HD textures** (needs 16 GB of RAM), then restart Savage Wind. This gives the game 6 GB
 instead of its own 3 GB, using about 3 GB more RAM; it takes effect on the next start. More memory does not convert
 file formats or make an incompatible pack work.
+
+If textures of a big pack still go missing with it **On**, there is **Maximum**: 8 GB for the game, up to 3.5 GB of it for
+textures. The game then takes 13 to 15 GB of RAM. It's only for Windows PCs with 32 GB of RAM and an NVIDIA card with 8 GB of
+memory or more, and it is new and little tested. Close other programs first: with less than 18.5 GB of memory (RAM and page
+file) free when Savage Wind starts, it runs as **On** and the option says so. If Windows manages the page
+file's size itself, what the file could still grow doesn't count as free, so a PC with plenty of RAM can get **On** too:
+closing programs helps there as well.
 
 **Mods are other people's work.** Savage Wind doesn't check, test or support them, and isn't responsible for what they
 do, including if they break the game or your saves. Back up your saves before trying one. `savagewind.log` lists the

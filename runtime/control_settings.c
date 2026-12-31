@@ -3,6 +3,7 @@
 #include "control.h"
 #include "settings.h"
 #include "language.h"
+#include "looks.h"
 #include "nvn/output_scale.h"
 
 #include <errno.h>
@@ -48,6 +49,7 @@ static const Setting settings[] = {
     B(controller_unfocused), I(input_source, 0, INPUT_SOURCE_COUNT - 1, "auto|kbm|controller|controller_mouse"), B(prompts_follow), B(rumble), B(adaptive_triggers), B(dualsense_haptics), B(dualsense_lightbar),
     I(dualsense_speaker_mode, 0, DS_SPEAKER_COUNT - 1, "off|layered|focused"),
     I(dualsense_speaker_volume, DS_SPEAKER_VOL_MIN, DS_SPEAKER_VOL_MAX, NULL),
+    I(dualsense_speaker_main, DS_SPEAKER_MAIN_MODE, 100, NULL),
     I(outline_enemies, 0, OUTLINE_COLOURS - 1, "off|red|orange|yellow|green|cyan|blue|pink|white"),
     I(outline_items, 0, OUTLINE_COLOURS - 1, "off|red|orange|yellow|green|cyan|blue|pink|white"), I(outline_width, 1, 8, NULL),
     I(screen_filter, 0, FILTER_COUNT - 1,
@@ -98,7 +100,7 @@ static const Setting settings[] = {
     {"look_lower", g_settings.look_lower, TEXT, 0, 0, NULL},
     {"discord_app_id", g_settings.discord_app_id, TEXT, 0, 0, NULL},
     {"wrapper_cmd", g_settings.wrapper_cmd, TEXT, 0, 0, NULL},
-    I(color_lut_strength, 0, 100, NULL), B(color_lut_set), B(no_weapon_wear),
+    I(color_look, 0, LOOK_MOST, NULL), I(color_lut_strength, 0, 100, NULL), B(color_lut_set), B(no_weapon_wear),
     I(weapon_wear, WEAPON_WEAR_MIN, WEAPON_WEAR_MAX, NULL), B(infinite_arrows),
     B(infinite_stamina), B(infinite_rupees), I(item_multiplier, 1, 8, NULL), B(free_sprint), B(improved_horse), B(collectibles_map_koroks), B(collectibles_map_shrines), B(collectibles_map_bosses), B(collectibles_map_chests), B(map_atlas), B(map_atlas_all), B(map_atlas_left), B(show_all_places), B(more_stamps), I(map_pins, 0, 2, "off|map|world"), B(map_clear_rate), B(cook_great_success), B(skip_travel_anim), B(no_enemy_regen), I(weather, 0, WEATHER_COUNT - 1,
                            "game|no_rain|no_storms|clear|cloudy|rain|heavy_rain|snow|heavy_snow|thunderstorm|thunder_rain|sun_shower"),
@@ -108,7 +110,7 @@ static const Setting settings[] = {
     I(game_speed, 50, 200, NULL),
     I(text_language, 0, 0, NULL), I(voice_language, 0, 0, NULL), B(save_backups), B(stick_cam_on), I(stick_cam_x, STICK_CAM_MIN, STICK_CAM_MAX, NULL),
     I(stick_cam_y, STICK_CAM_MIN, STICK_CAM_MAX, NULL), B(toggle_zl), B(toggle_zr), B(toggle_sprint), I(menu_text_size, 80, 150, NULL),
-    B(old_ui), B(menu_remember_pos), B(auto_continue), B(game_over_continue), B(menu_tip_seen), B(camera_keep_stealth),
+    B(old_ui), B(menu_remember_pos), B(auto_continue), I(loading_time, 0, 15, NULL), B(game_over_continue), B(more_armor), B(menu_tip_seen), B(camera_keep_stealth),
 };
 #undef B
 #undef I
@@ -291,6 +293,9 @@ static void cmd_set(int argc, char **argv, ControlReply *r) {
     }
     if (is(s, "dlss_preset")) {
         control_fail(r, "dlss_preset can only be changed in Savage Wind Configuration with the game closed"); return;
+    }
+    if (is(s, "more_armor")) {
+        control_fail(r, "more_armor can only be changed in Savage Wind Configuration with the game closed"); return;
     }
 #ifdef SW_METAL
     if (is(s, "antialias") && v == AA_TAA) {

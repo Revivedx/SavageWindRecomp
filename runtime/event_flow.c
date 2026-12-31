@@ -61,7 +61,51 @@ static bool travel_leaving(void) {
     return travel_hold > 0 && (framepace_in_event() || --travel_hold > 0);  // (the map closes some frames before the travel starts)
 }
 
+// Options > Gameplay > Skip cutscenes: the waits that Hestu's dance (Demo707_0) and the Great Fairies' upgrade (Demo029_0)
+// still make once they are skipped (#610), up to two seconds of black screen. What they wait for is over by then: the
+// new clothes have an event of their own that ends when they are on, and the game's own scene for the third upgrade has
+// no such wait. Only while a scene is being skipped; the numbers come back when its event ends.
+#define WAIT_SHORT 1
+typedef struct { uint16_t event, frames; } Wait;
+static const Wait fairy_waits[] = {{45, 60}, {89, 20}, {88, 16}, {50, 60}, {41, 30}};  // (upgrades 1, 2, 3, 4 and 4)
+static const Wait hestu_waits[] = {{59, 20}, {69, 23}, {60, 55}};
+static struct Waits {
+    const char *name;
+    const Wait *waits;
+    int count;
+    _Atomic uint64_t file;  // as last loaded
+    atomic_bool shortened;
+} waits[2] = {{"Demo029_0", fairy_waits, sizeof fairy_waits / sizeof *fairy_waits},
+              {"Demo707_0", hestu_waits, sizeof hestu_waits / sizeof *hestu_waits}};
+
+// Every wait as expected, or nothing is changed (another version's flow, a mod's, or the file is gone)
+static bool waits_set(const struct Waits *w, bool shorter) {
+    const uint64_t file = atomic_load(&w->file), chart = file ? flow_chart_of(file) : 0;
+    uint64_t at[8];
+    if (!chart) return false;
+    for (int i = 0; i < w->count; i++)
+        if (!flow_is_action(chart, w->waits[i].event, "Demo_WaitFrame") ||
+            !(at[i] = flow_int(chart, w->waits[i].event, w->waits[i].frames, WAIT_SHORT))) return false;
+    for (int i = 0; i < w->count; i++) ST32(at[i], shorter ? WAIT_SHORT : w->waits[i].frames);
+    return true;
+}
+
+void event_waits_skipped(void) {
+    for (int i = 0; i < 2; i++)
+        if (!atomic_load(&waits[i].shortened) && waits_set(&waits[i], true)) {
+            atomic_store(&waits[i].shortened, true);
+            LOG("[skip] %s: its waits are shortened\n", waits[i].name);
+        }
+}
+
+static void waits_back(void) {
+    if (framepace_in_event()) return;
+    for (int i = 0; i < 2; i++)
+        if (atomic_exchange(&waits[i].shortened, false)) waits_set(&waits[i], false);
+}
+
 void fast_travel_frame(void) {
+    waits_back();
     const bool leaving = travel_leaving();
     for (int i = 0; i < 2; i++) {
         struct Travel *t = &travel[i];
@@ -95,10 +139,16 @@ void rt_event_flow(Cpu *c) {
             travel[i].frames = 0;
             atomic_store(&travel[i].file, file);
         }
+    for (int i = 0; i < 2; i++)
+        if (!strcmp(name, waits[i].name)) {
+            atomic_store(&waits[i].shortened, false);
+            atomic_store(&waits[i].file, file);
+        }
     quick_replace_flow(file, name);
 }
 
 RT_ON_RESET(event_flow_reset) {
     travel_hold = 0;
     for (int i = 0; i < 2; i++) atomic_store(&travel[i].file, 0), travel[i].skipping = false;
+    for (int i = 0; i < 2; i++) atomic_store(&waits[i].file, 0), atomic_store(&waits[i].shortened, false);
 }

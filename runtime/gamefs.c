@@ -179,6 +179,14 @@ bool gf_mounted(const char *path) {
     return in;
 }
 
+uint64_t gf_stamp(const char *path) {
+    char rel[1200];
+    Mount *m = hold();
+    uint64_t stamp = inside(m, path, rel, sizeof rel) ? m->pack.stamp : 0;
+    let_go(m);
+    return stamp;
+}
+
 bool gf_is_file(const char *path, uint64_t *size) {
     char rel[1200];
     Mount *m = hold();

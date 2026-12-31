@@ -235,11 +235,24 @@ static bool held_gyro(int slot) {
     return held_key(g_bind_key[slot]) || (g_bind_key2[slot] && held_key(g_bind_key2[slot]));
 }
 
+extern void equip_set_step(int by);  // runtime/equip_set.c
 static _Atomic bool durability_down;
 bool input_durability_down(void) { return durability_down; }
 
+// The armor sets' keys act once per press. A key still held when the menu closes is not a new press.
+static void armor_set_keys(void) {
+    static bool was[2];
+    for (int i = 0; i < 2; i++) {
+        bool down = ((pad_focused() || host_test) && held_pad(BIND_ARMOR_NEXT + i)) ||
+                    (((win_focused && !kbd_blocked()) || host_test) && game_key_slot(BIND_ARMOR_NEXT + i));
+        if (down && !was[i] && !menu_input_captured()) equip_set_step(i ? -1 : 1);
+        was[i] = down;
+    }
+}
+
 // Combine both devices so releasing one does not cancel the other.
 static void recompute_motion(void) {
+    armor_set_keys();
     bool stick = (pad_focused() || host_test) && held_pad(BIND_DURABILITY);
     bool key = ((win_focused && !kbd_blocked()) || host_test) && game_key_slot(BIND_DURABILITY);
     durability_down = !menu_input_captured() && (stick || key);
@@ -839,6 +852,7 @@ static bool mouse_capture_wanted(bool has_window) {
            !menu_input_captured() && !menu_cursor_free() &&
            !getenv("SAVAGEWIND_INPUT") && !getenv("SAVAGEWIND_HOST_INPUT");
 }
+static void note_family(void);
 void input_mouse_update(SDL_Window *w) {
     static int input_source = INPUT_SOURCE_AUTO;  // (Controls > Input source changed: release stale inputs and refresh sensors)
     if (g_settings.input_source != input_source) {
@@ -867,6 +881,7 @@ void input_mouse_update(SDL_Window *w) {
         pad_live = pad_now;
         if (g_settings.controller_unfocused) recompute_pad();  // (off: the focus path already re-samples)
     }
+    if (bind_pad_letters_update()) recompute_pad(), note_family();
     motion_poll();
     input_focus_update(w);
     static bool gyro_keys;  // (the gyro keys start or stop working without a key event: entering an apparatus)
@@ -1027,6 +1042,7 @@ static void pad_use(SDL_Gamepad *p) {
     if (p == pad || input_pad_sensor_only(p)) return;
     if (pad) vibration_update(pad, false, 0);
     pad = p;
+    bind_pad_note(pad ? SDL_GetGamepadID(pad) : 0);
     if (pad) {
         LOG("[input] gamepad in use: %s\n", SDL_GetGamepadName(pad));
         if (!user_touched_kbd && !pad_blocked()) last_device = DEVICE_PAD;
@@ -1043,6 +1059,7 @@ static void pad_open(SDL_JoystickID id) {
     SDL_Gamepad *p = SDL_OpenGamepad(id);
     if (!p) return;
     pads[npads++] = p;
+    bind_pad_connected();
     if (!first_valve && SDL_GetGamepadVendor(p) == BIND_VALVE_VENDOR) first_valve = id;
     bool sensors_only = input_pad_sensor_only(p);
     LOG("[input] gamepad: %s (%04x:%04x)%s%s\n", SDL_GetGamepadName(p), SDL_GetGamepadVendor(p), SDL_GetGamepadProduct(p),
@@ -1606,19 +1623,26 @@ static bool ui_menu_active(void) {
     return framepace_title_ui() || framepace_menu_ui() || (framepace_in_event() && framepace_dialogue_ui());
 }
 
-// Controls > Swap A and B in game menus: the controller's A and B change places in the pause menu, the map and the title
-// screen, and runtime/nvn/glyphs.c's prompts with them.
+// game_menu_swap_ab (a settings file from before Controls > Confirm button): the controller's A and B change places in the
+// pause menu, the map and the title screen, and runtime/nvn/glyphs.c's prompts with them.
 bool input_menu_ab_swapped(void) {
     return g_settings.game_menu_swap_ab && (framepace_menu_ui() || framepace_title_ui());
 }
 
 // A button still down when that swap comes or goes would turn into the other one, a press nobody made (closing the map
-// with A also talked to whoever stood there): A and B say nothing from then until both are up. fill_state looks at the
+// with A also talked to whoever stood there): A and B say nothing from then until both are up. The same when the bindings
+// move them: Confirm button changed on the game's own page would make the press that chose it go back. fill_state looks at the
 // swap at each of the game's polls; the runtime's own readers (input_buttons_now) get the same answer.
 static bool menu_ab_on, menu_ab_waiting;
+static int menu_ab_at[2] = {-100, -100};  // (where the bindings had A and B at the last poll; -100: no poll yet)
 static void menu_ab_update(uint64_t pad) {
     const bool on = input_menu_ab_swapped();
     if (on != menu_ab_on) menu_ab_on = on, menu_ab_waiting = true;
+    const int a = g_bind_pad[BIND_A], b = g_bind_pad[BIND_B];
+    if (a != menu_ab_at[0] || b != menu_ab_at[1]) {
+        if (menu_ab_at[0] != -100) menu_ab_waiting = true;
+        menu_ab_at[0] = a, menu_ab_at[1] = b;
+    }
     if (!(pad & (1ull << BTN_A | 1ull << BTN_B))) menu_ab_waiting = false;
 }
 static uint64_t menu_ab_swap(uint64_t pad) {  // (the pad's buttons, menu_ab_update's answer applied)

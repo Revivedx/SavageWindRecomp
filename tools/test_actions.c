@@ -457,6 +457,15 @@ static void host_pad_slots(void) {
         bind_reset_slot(slot);
         assert(g_bind_pad[slot] == -1 && bind_is_default_slot(BIND_DEV_PAD, slot));
     }
+    // The armor sets' keys: unbound until chosen, and they take no button or key from anything (#643)
+    for (int slot = BIND_ARMOR_NEXT; slot <= BIND_ARMOR_PREV; slot++) {
+        assert(bind_pad_slot(slot) && g_bind_pad[slot] == -1 && g_bind_key[slot] == 0);
+        capture_pad(BIND_DEV_ANY, slot, SDL_GAMEPAD_BUTTON_EAST);
+        assert(g_bind_pad[BIND_A] == SDL_GAMEPAD_BUTTON_EAST);
+        bind_reset_slot(slot);
+        assert(g_bind_pad[slot] == -1);
+    }
+    assert(bind_slot_from_name("armor_next") == BIND_ARMOR_NEXT && bind_slot_from_name("armor_prev") == BIND_ARMOR_PREV);
     for (int slot = BIND_LS_UP; slot <= BIND_RS_RIGHT; slot++) assert(!bind_pad_slot(slot));
     // Host actions share inputs without taking raw menu buttons or another action's binding.
     capture_pad(BIND_DEV_ANY, BIND_WALK, SDL_GAMEPAD_BUTTON_SOUTH);
@@ -603,7 +612,7 @@ static void swapped_jump_sprint_masks_keep_keyboard_bindings(void) {
     assert(hold(2) == -1 && hold(12) == -1);
 }
 
-// "Swap A and B (Xbox: A confirms)" sets that convention: the Switch's A and its actions on the bottom button, B and
+// Controls > Confirm button at Bottom sets the Xbox convention: the Switch's A and its actions on the bottom button, B and
 // its actions on the right one. A second press keeps it (#934: it swapped back), and A / B actions a swap kept from
 // before left on the other of the two follow; other actions stay where they are.
 static void swap_ab_sets_the_xbox_convention(void) {
@@ -611,7 +620,7 @@ static void swap_ab_sets_the_xbox_convention(void) {
     bind_reset(BIND_DEV_PAD);
     for (int press = 0; press < 3; press++) {
         if (press == 2) act_set(BIND_DEV_PAD, 14, south), act_set(BIND_DEV_PAD, 0, east);  // (Cancel, Interact left behind)
-        bind_swap_ab();
+        bind_confirm_at(true);
         assert(g_bind_pad[BIND_A] == south && g_bind_pad[BIND_B] == east);
         for (int id = 0; id < ACT_COUNT; id++) {
             int sb = act_switch_button(id);
@@ -1146,11 +1155,11 @@ static void a_moved_sprint_puts_the_weapon_away(void) {
     play_reset();
 }
 
-// Swap A and B (Xbox: A confirms), then the game's Swap jump and cancel: Jump stays reachable (#1492 swaps between the
+// Confirm button at Bottom, then the game's Swap jump and cancel: Jump stays reachable (#1492 swaps between the
 // buttons the two families are on now)
 static void swap_ab_then_the_games_swap_keeps_jump(void) {
     play_reset();
-    bind_swap_ab();
+    bind_confirm_at(true);
     play_swap(true);
     assert(tap(PAD(EAST)) & BIT(JUMP));
     assert(tap(PAD(NORTH)) & BIT(SPRINT));
@@ -1342,7 +1351,7 @@ static void a_window_takes_both_confirm_buttons_but_never_its_cancel(void) {
             play_reset();
             game_swap = swap;
             act_jump_swap(game_swap);
-            if (layout == 1) bind_swap_ab();
+            if (layout == 1) bind_confirm_at(true);
             if (layout == 2) act_set(BIND_DEV_PAD, 0, west);
             if (layout == 3) act_set(BIND_DEV_PAD, 0, SOUTH);   // (Menu: back is there)
             if (layout == 4) act_set(BIND_DEV_PAD, 0, west), act_set(BIND_DEV_PAD, CANCEL, EAST);  // (Menu: confirm is there)
@@ -1354,7 +1363,7 @@ static void a_window_takes_both_confirm_buttons_but_never_its_cancel(void) {
                 const bool t = act_window_confirm(true, NULL, p), w = act_window_confirm(false, NULL, p);
                 assert(!(t && layer >> BIND_B & 1) && !(w && item >> BIND_B & 1));
                 const bool talk = t || (layer >> BIND_A & 1), window = w || (item >> BIND_A & 1);
-                if (layout < 2) {  // (default, Swap A and B: exactly what they answered to)
+                if (layout < 2) {  // (default, Confirm button at Bottom: exactly what they answered to)
                     assert(talk == (layer >> BIND_A & 1) && window == (item >> BIND_A & 1));
                     assert(talk == window);
                 }

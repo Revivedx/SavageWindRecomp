@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "../runtime/settings.c"
+#include "../runtime/looks.c"
 #include "../runtime/hle/bindings.c"
 #include "../runtime/light_colour.c"
 bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }  // (runtime/hle/input.c)
@@ -32,6 +33,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     settings_load();
+    assert(g_settings.dualsense_speaker_main == DS_SPEAKER_MAIN_MODE);  // (not in the file: as the speaker's mode has it)
     assert(g_settings.pc_cursor == (atoi(argv[2]) != 0));
     assert(g_settings.rumble == (atoi(argv[3]) != 0));
     assert(g_settings.guide_menu_button == (atoi(argv[3]) != 0));
@@ -208,6 +210,15 @@ int main(int argc, char **argv) {
         g_settings.draw_distance = DRAWDIST_ORIGINAL, g_loaded = false;  // (read again, as at the next boot)
         settings_load();
         assert(g_settings.draw_distance == d);
+    }
+    // How loud the DualSense speaker's sounds stay on the main speakers: 0 % is a value of its own, not "not moved"
+    static const int main_in[] = {0, 5, 100, DS_SPEAKER_MAIN_MODE, 250, -7}, main_out[] = {0, 5, 100, DS_SPEAKER_MAIN_MODE, 100, DS_SPEAKER_MAIN_MODE};
+    for (int i = 0; i < 6; i++) {
+        g_settings.dualsense_speaker_main = main_in[i];
+        settings_save();
+        g_settings.dualsense_speaker_main = 33, g_loaded = false;
+        settings_load();
+        assert(g_settings.dualsense_speaker_main == main_out[i]);
     }
     for (int p = 0; p < GPRESET_COUNT; p++) {
         graphics_preset_apply(p);

@@ -25,6 +25,7 @@
 bool control_camera_view(float view[12]);  // runtime/nvn/*
 
 static _Atomic bool on;
+static _Atomic bool by_button;           // started with the hotkey, which can be pressed by accident: the screen says so (#1980)
 static _Atomic int32_t in_x, in_y;       // left stick as the game would have seen it (-32767..32767)
 static _Atomic bool in_up, in_down, in_boost;
 static bool level;                       // mode: false look, true level
@@ -121,6 +122,7 @@ bool control_fly_set(bool want) {
     } else {
         LOG("[control] fly mode: off (speed was %g)\n", atomic_load(&speed));
     }
+    atomic_store(&by_button, false);
     atomic_store(&on, want);
     return want;
 }
@@ -130,7 +132,12 @@ void control_fly_wheel(float notches) {
     double s = atomic_load(&speed) * pow(WHEEL_STEP, notches);
     atomic_store(&speed, s < MIN_SPEED ? MIN_SPEED : s > MAX_SPEED ? MAX_SPEED : s);
 }
-bool control_fly_toggle(void) { return control_fly_set(!atomic_load(&on)); }
+bool control_fly_toggle(void) {
+    bool now = control_fly_set(!atomic_load(&on));
+    atomic_store(&by_button, now);
+    return now;
+}
+bool control_fly_notice(void) { return atomic_load(&on) && atomic_load(&by_button); }
 
 static void fields(ControlReply *r) {
     control_field_bool(r, "fly", atomic_load(&on));

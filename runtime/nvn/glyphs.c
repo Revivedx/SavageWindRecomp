@@ -21,6 +21,7 @@
 // SAVAGEWIND_GLYPH_DUMP=1 saves each sheet as uploaded, the original beside it (build/glyph_sheet_<n>.pgm, bottom-up).
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -351,18 +352,17 @@ static Shape ring(Shape s, float t) { s.ring = t; return s; }
 
 // ---- text (Fira Sans SemiBold)
 static stbtt_fontinfo g_font;
-static int g_font_state;  // 0 not tried, 1 loaded, -1 missing
+static int g_font_state;  // 1 loaded, -1 missing
 
-static bool font_ready(void) {
-    if (g_font_state) return g_font_state > 0;
+static void font_load(void) {
     g_font_state = -1;
     char path[1100];
     if (!rt_resource("FiraSans-SemiBold.ttf", "third_party/fonts/FiraSans/FiraSans-SemiBold.ttf", path, sizeof path)) {
         LOG("[glyphs] Fira Sans not found: button labels left out\n");
-        return false;
+        return;
     }
     FILE *f = fopen(path, "rb");
-    if (!f) return false;
+    if (!f) return;
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
@@ -370,11 +370,15 @@ static bool font_ready(void) {
     if (fread(d, 1, (size_t)n, f) != (size_t)n || !stbtt_InitFont(&g_font, d, stbtt_GetFontOffsetForIndex(d, 0))) {
         fclose(f);
         free(d);
-        return false;
+        return;
     }
     fclose(f);
     g_font_state = 1;  // (d stays: stbtt reads it)
-    return true;
+}
+static bool font_ready(void) {  // (icons are drawn on two threads: glyphs_sheet_draw)
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, font_load);
+    return g_font_state > 0;
 }
 
 // The text's capitals cap_h tall (less if it is wider than max_w), centred on (cx, cy): coverage into t (sizes in
@@ -699,7 +703,7 @@ static void pad_button(Canvas *c, Box b, int host, int fam) {
 
 // A key's short label ("Ctrl", "Space"), NULL for the arrow keys (*dir set)
 static const char *key_short(int sc, int *dir) {
-    static char buf[16];
+    static _Thread_local char buf[16];
     *dir = 0;
     switch (sc) {
     case SDL_SCANCODE_UP: *dir = DIR_U; return NULL;
@@ -762,6 +766,15 @@ static void keys_icon(Canvas *c, Box b, const int *slots, int dirs) {
     keycap(c, b, NULL, dirs);  // (a mix: show the directions)
 }
 
+// What the pointer does now, which some of the keyboard's icons follow. A sheet drawn on another thread is drawn for the
+// moment it was asked for (t_pointer), whatever is opened or closed meanwhile.
+typedef struct { bool set, preview, sensor, camera; } PointerIcons;
+static _Thread_local PointerIcons t_pointer;
+static PointerIcons pointer_icons(void) {
+    if (t_pointer.set) return t_pointer;
+    return (PointerIcons){true, pc_cursor_preview_active(), pc_cursor_sensor_active(), g_settings.mouse_camera != 0};
+}
+
 // Controls > Button icons: Keyboard always shows keys, and a controller's choice (Xbox, PlayStation...) always that
 // controller's buttons, also while the keyboard and mouse are in use: a Steam Deck's trackpad camera reaches the game as
 // a mouse, and its prompts went to keys though Steam Deck was chosen (#1770). Automatic: the device used last.
@@ -820,7 +833,7 @@ static void hud_positions_from_bindings(int pos[4]) {
 
 // A layout chosen by hand says where the buttons are on the controller in the hands, and its places stand as they are
 // (Xbox: only for a pad with the Switch's letters, the others' places are known)
-static bool hud_layout_preset(void) {
+bool glyphs_hud_layout_drawn(void) {
     int layout = g_settings.button_layout;
     return layout > BUTTON_LAYOUT_AUTO && layout < BUTTON_LAYOUT_COUNT &&
            !(layout == BUTTON_LAYOUT_XBOX && glyphs_pad_family() != 0);
@@ -835,12 +848,12 @@ void glyphs_hud_positions(int pos[4]) {
         {0, 1, 3, 2},  // BUTTON_LAYOUT_SWAP_XY:  East A, South B, West X, North Y
         {1, 3, 0, 2},  // BUTTON_LAYOUT_GAMECUBE: South A, West B, East X, North Y
     };
-    if (hud_layout_preset()) memcpy(pos, k_presets[g_settings.button_layout], 4 * sizeof(int));
+    if (glyphs_hud_layout_drawn()) memcpy(pos, k_presets[g_settings.button_layout], 4 * sizeof(int));
     else hud_positions_from_bindings(pos);
 }
 
 int glyphs_hud_corner(int host, const int pos[4]) {
-    if (hud_layout_preset())
+    if (glyphs_hud_layout_drawn())
         for (int i = 0; i < 4; i++)
             if (g_bind_pad[BIND_A + i] == host) return pos[i];
     return face_vertex(host);
@@ -849,7 +862,7 @@ int glyphs_hud_corner(int host, const int pos[4]) {
 int glyphs_hud_letter_host(int i, const int pos[4]) {
     static const int k_host[4] = {SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST};
     int own = g_bind_pad[BIND_A + i];
-    return hud_layout_preset() || face_vertex(own) < 0 ? own : k_host[pos[i]];  // (on a shoulder: that letter stays)
+    return glyphs_hud_layout_drawn() || face_vertex(own) < 0 ? own : k_host[pos[i]];  // (on a shoulder: that letter stays)
 }
 
 static int g_hud_built[4];
@@ -1140,14 +1153,19 @@ static uint32_t generation(bool in_game) {
 uint32_t glyphs_generation(void) { return generation(true); }
 uint32_t glyphs_font_generation(void) { return generation(false); }
 
+// The PlayStation drawing: the DualShock 4 for one of them, else the DualSense
+static int playstation_drawn(void) {
+    SDL_JoystickID id = bind_pad_current();
+    return id && SDL_GetGamepadTypeForID(id) == SDL_GAMEPAD_TYPE_PS4 ? HW_DEVICE_PS4 : HW_DEVICE_PS5;
+}
 static int glyphs_console_wanted(void) {
     switch (g_settings.button_icons) {
     case ICONS_STEAMDECK: return HW_DEVICE_DECK;
     case ICONS_XBOX: return HW_DEVICE_XBOX;
-    case ICONS_PLAYSTATION: return HW_DEVICE_PS5;
+    case ICONS_PLAYSTATION: return playstation_drawn();
     case ICONS_AUTO: {  // the controller in use (an Xbox or PlayStation one also on a Deck), else the Deck's own
         int f = bind_label_family();  // (the controller connected, also before the game opens one)
-        if (f == 1 || f == 2) return f == 1 ? HW_DEVICE_XBOX : HW_DEVICE_PS5;
+        if (f == 1 || f == 2) return f == 1 ? HW_DEVICE_XBOX : playstation_drawn();
         return f == 3 || settings_steam_deck() ? HW_DEVICE_DECK : -1;
     }
     default: return -1;  // (keyboard, Nintendo: the game's Switch)
@@ -1160,7 +1178,8 @@ RT_ON_RESET(glyphs_console_reset) { g_console = -2; }  // (a restart decides aga
 int glyphs_console(void) {
     if (g_console == -2) {
         g_console = glyphs_console_wanted();
-        static const char *const names[HW_DEVICE_COUNT] = {"the Steam Deck", "an Xbox controller", "a DualSense"};
+        static const char *const names[HW_DEVICE_COUNT] = {"the Steam Deck", "an Xbox controller", "a DualSense",
+                                                          "a DualShock 4"};
         LOG("[glyphs] Controls page: %s\n", g_console >= 0 ? names[g_console] : "the game's Switch");
     }
     return g_console;
@@ -1195,8 +1214,8 @@ static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *cop
     if (kind == ICONS_KEYBOARD) {
         switch (m.kind) {
         case G_BUTTON:
-            if (in_game && m.arg == BIND_RSTICK && pc_cursor_preview_active()) { mouse(c, b, SDL_BUTTON_LEFT, 0); return true; }
-            key_icon(c, b, (in_game && m.arg == BIND_Y && pc_cursor_sensor_active()) ? g_bind_key[BIND_LEFT] : face_key_of(face, m.arg)); return true;
+            if (in_game && m.arg == BIND_RSTICK && pointer_icons().preview) { mouse(c, b, SDL_BUTTON_LEFT, 0); return true; }
+            key_icon(c, b, (in_game && m.arg == BIND_Y && pointer_icons().sensor) ? g_bind_key[BIND_LEFT] : face_key_of(face, m.arg)); return true;
         case G_LETTER: key_icon(c, b, g_bind_key[letter_slot_of(lswap, m.arg)]); return true;
         case G_DPAD:
             if (!(m.arg & (m.arg - 1))) key_icon(c, b, g_bind_key[k_dpad_slot[dir_index(m.arg)]]);
@@ -1209,9 +1228,9 @@ static bool draw_glyph(Canvas *c, Box b, int code, int kind, bool pack, int *cop
             return true;
         }
         default: {  // the right stick: the mouse when it turns the camera, else its keys
-            if (in_game && pc_cursor_preview_active()) { mouse(c, b, SDL_BUTTON_LEFT, 0); return true; }
+            if (in_game && pointer_icons().preview) { mouse(c, b, SDL_BUTTON_LEFT, 0); return true; }
             static const int rs[4] = {BIND_RS_UP, BIND_RS_DOWN, BIND_RS_LEFT, BIND_RS_RIGHT};
-            if (g_settings.mouse_camera) mouse(c, b, 0, m.arg);
+            if (pointer_icons().camera) mouse(c, b, 0, m.arg);
             else if (!(m.arg & (m.arg - 1))) key_icon(c, b, g_bind_key[rs[dir_index(m.arg)]]);
             else keys_icon(c, b, rs, m.arg);
             return true;
@@ -1414,54 +1433,91 @@ bool glyphs_sheet_known(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint3
 // Gameplay > Sharper text. The icons are shapes and Fira Sans, so they are drawn again at the larger size rather
 // than enlarged; the game's own glyphs (the ones kept, and all of them with the Nintendo icons) are enlarged as the
 // game's text is (text_upscale.c), once a boot: the sheet's contents never change.
-static uint8_t *g_big;
+// At 4x that is 11 to 30 ms, so textures.c has it done by a thread (#1967): the job has all it is drawn from that changes
+// during play, taken on the render thread together with its key.
+struct GlyphSheetJob {
+    const SheetFont *f;
+    uint32_t gen, w, h, wb, hb;
+    int face[2][FACE_SLOTS], lswap, kind;
+    bool menu_sheet;
+    PointerIcons pointer;
+    uint8_t lin[];
+};
+static uint8_t *g_big;  // (g_big_lock)
 static uint32_t g_big_k;
 static const SheetFont *g_big_f;
+static pthread_mutex_t g_big_lock = PTHREAD_MUTEX_INITIALIZER;
+
+GlyphSheetJob *glyphs_sheet_job(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32_t format, uint32_t w, uint32_t h,
+                                const uint8_t *lin, uint32_t wb, uint32_t hb, uint64_t *key) {
+    if (w != wb * 4 || h != hb * 4) return NULL;
+    const SheetFont *f = sheet_of(addr, pool_lo, pool_hi, format, w, h);
+    if (!f || f->fmt != FMT_BC4) return NULL;  // (BC4 only: a BC3 sheet keeps the game's size, textures.c)
+    GlyphSheetJob *j = malloc(sizeof *j + (uint64_t)wb * hb * 8);
+    if (!j) return NULL;
+    *j = (GlyphSheetJob){.f = f, .w = w, .h = h, .wb = wb, .hb = hb, .lswap = -1, .menu_sheet = addr < GUEST_LO || addr >= GUEST_HI};
+    j->gen = (j->menu_sheet ? (glyphs_font_generation() ^ 0x3c3c0000u) : glyphs_generation()) ^ (f->pack ? 0x5a5a0000u : 0);
+    if (j->menu_sheet) fill_menu_face(j->face);
+    else memcpy(j->face, g_face, sizeof j->face), j->lswap = g_letter_swap;
+    j->kind = resolve_kind();
+    j->pointer = pointer_icons();
+    memcpy(j->lin, lin, (uint64_t)wb * hb * 8);
+    *key = ((uint64_t)j->gen << 32 | (uint32_t)(f == &k_sheet ? 0 : f - g_packs + 1)) * 0x9E3779B97F4A7C15ull | 1;
+    return j;
+}
+
+void glyphs_sheet_draw(const GlyphSheetJob *j, uint32_t k, uint8_t *out) {
+    const SheetFont *f = j->f;
+    const uint32_t w = j->w, h = j->h;
+    uint64_t bytes = (uint64_t)w * k * h * k;
+    bool dump = getenv("SAVAGEWIND_GLYPH_DUMP") != NULL;
+    if (!dump && sheet_cached(j->gen, k, out, bytes)) return;
+    uint8_t *orig = malloc((uint64_t)w * h);
+    if (!orig) { memset(out, 0, bytes); return; }
+    uint64_t t0 = SDL_GetTicksNS();
+    bc4_decode(j->lin, j->wb, j->hb, orig, 8);
+    const uint8_t *base = orig;
+    if (k > 1) {
+        pthread_mutex_lock(&g_big_lock);
+        if (g_big_k != k || g_big_f != f) {
+            free(g_big);
+            g_big = malloc(bytes);
+            g_big_k = g_big && text_upscale(orig, w, h, k, true, f->cw, f->ch, g_big) ? k : 0;
+            g_big_f = f;
+        }
+        base = g_big_k == k ? g_big : NULL;
+    }
+    int changed = 0;
+    t_pointer = j->pointer;
+    if (base) changed = redraw_sheet(f, orig, base, k, j->kind, out, NULL, NULL, j->face, j->lswap, !j->menu_sheet);
+    else memset(out, 0, bytes);
+    t_pointer.set = false;
+    if (k > 1) pthread_mutex_unlock(&g_big_lock);
+    if (base) sheet_cache_add(j->gen, k, out, bytes);
+    static _Atomic int nlog;
+    if (atomic_fetch_add(&nlog, 1) < 16)
+        LOG("[glyphs] button glyph sheet drawn %ux: %s icons, %d glyphs redrawn in %.1f ms\n", k, k_kind_names[j->kind], changed,
+            (SDL_GetTicksNS() - t0) / 1e6);
+    if (dump) dump_sheet(NULL, out, w * k, h * k);
+    free(orig);
+}
 
 bool glyphs_draw_sheet(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32_t format, uint32_t w, uint32_t h,
                        const uint8_t *lin, uint32_t wb, uint32_t hb, uint32_t k, uint8_t *out) {
-    uint64_t bytes = (uint64_t)w * k * h * k;
     if (k < 2 || k > 4 || w != wb * 4 || h != hb * 4) return false;
-    const SheetFont *f = sheet_of(addr, pool_lo, pool_hi, format, w, h);
-    if (f && f->fmt != FMT_BC4) f = NULL;  // (BC4 only: a BC3 sheet keeps the game's size, textures.c)
-    bool dump = getenv("SAVAGEWIND_GLYPH_DUMP") != NULL;
-    bool menu_sheet = addr < GUEST_LO || addr >= GUEST_HI;
-    uint32_t gen = 0;
-    if (f) {
-        gen = (menu_sheet ? (glyphs_font_generation() ^ 0x3c3c0000u) : glyphs_generation()) ^ (f->pack ? 0x5a5a0000u : 0);
-        if (!dump && sheet_cached(gen, k, out, bytes)) return true;
+    uint64_t key;
+    GlyphSheetJob *j = glyphs_sheet_job(addr, pool_lo, pool_hi, format, w, h, lin, wb, hb, &key);
+    if (j) {
+        glyphs_sheet_draw(j, k, out);
+        free(j);
+        return true;
     }
-    uint8_t *orig = malloc((uint64_t)w * h);
+    uint8_t *orig = malloc((uint64_t)w * h);  // (something else in its memory now: only enlarged)
     if (!orig) return false;
     bc4_decode(lin, wb, hb, orig, 8);
-    if (!f) {  // (something else in its memory now: only enlarged)
-        if (!text_upscale(orig, w, h, k, false, 0, 0, out)) memset(out, 0, bytes);
-        free(orig);
-        return false;
-    }
-    int face[2][FACE_SLOTS], lswap = -1;
-    if (menu_sheet) fill_menu_face(face);
-    else memcpy(face, g_face, sizeof face), lswap = g_letter_swap;
-    uint64_t t0 = SDL_GetTicksNS();
-    pthread_mutex_lock(&g_sheet_lock);
-    if (g_big_k != k || g_big_f != f) {
-        free(g_big);
-        g_big = malloc(bytes);
-        g_big_k = g_big && text_upscale(orig, w, h, k, true, f->cw, f->ch, g_big) ? k : 0;
-        g_big_f = f;
-    }
-    pthread_mutex_unlock(&g_sheet_lock);
-    int kind = resolve_kind(), changed = 0;
-    if (g_big_k == k) changed = redraw_sheet(f, orig, g_big, k, kind, out, NULL, NULL, face, lswap, !menu_sheet);
-    else memset(out, 0, bytes);
-    sheet_cache_add(gen, k, out, bytes);
-    static int nlog;
-    if (nlog++ < 16)
-        LOG("[glyphs] button glyph sheet %llx drawn %ux: %s icons, %d glyphs redrawn in %.0f ms\n", (unsigned long long)addr,
-            k, k_kind_names[kind], changed, (SDL_GetTicksNS() - t0) / 1e6);
-    if (dump) dump_sheet(NULL, out, w * k, h * k);
+    if (!text_upscale(orig, w, h, k, false, 0, 0, out)) memset(out, 0, (uint64_t)w * k * h * k);
     free(orig);
-    return true;
+    return false;
 }
 
 // Some prompts are not text: the HUD draws them with textures of its own layouts (Layout/Common.sblarc): the action

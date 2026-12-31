@@ -51,6 +51,15 @@
   [CINEMA 3](https://freshluts.com/luts/219) and "Dormant" is [CARIBE](https://freshluts.com/luts/217), both
   uploaded by Andy; "Ember" is [powerful cold](https://freshluts.com/luts/107), uploaded by sagi hershkovich
   (`third_party/luts/README.md`).
+- Clarity (Video > Colour > Clarity) is the Clarity graphic pack of Cemu, remade for this project: the looks' names and
+  numbers are the pack's own presets, from
+  [Cemu's graphic packs](https://github.com/cemu-project/cemu_graphic_packs) (CC0 1.0), by Jamie and Kiri with Crementif;
+  the presets by Serfrost, Bruz, CellHunter, Jamie, t3nka, The Complaining Gamer, Visk, Silentverge, Godot, Hexaae, MaranBr,
+  YeMaoWuXin and Cobalt. Their LumaSharpen, Levels, Curves and Vibrance passes are ports of
+  [SweetFX](https://github.com/CeeJayDK/SweetFX) by CeeJay.dk (MIT, `third_party/sweetfx/LICENSE`); the other passes are this
+  project's own. [Clear Skies](https://github.com/devall96/ClearSkies) by devall96 (MIT), which brings Clarity to the
+  recompilation as a Vulkan layer, was the inspiration for having it built in and what we compared our pictures with; none
+  of its code is used.
 
 ## What the Windows release bundles
 
@@ -79,4 +88,5 @@ The Windows release zip also bundles, unchanged unless noted, under their own li
   `NotoSansHebrew-OFL.txt`).
 - Font Awesome Free's solid icons (`fa-solid-900.ttf`, by Fonticons, Inc.; the font under SIL OFL 1.1, the icons
   under CC BY 4.0: `FontAwesome-LICENSE.txt`), the same icons as SWMM+, for the menus' sidebar and buttons.
+- Four passes ported from SweetFX (MIT, `SweetFX-LICENSE.txt`), in Video > Colour's looks.
 - Three colour LUTs in `colour-luts/` (CC0 1.0, from FreshLUTs: see "Credits" and `colour-luts/README.md`).

@@ -19,6 +19,7 @@ Settings g_settings = {
     .rumble_strength = 100,
     .dualsense_speaker_mode = DS_SPEAKER_OFF,
     .dualsense_speaker_volume = DS_SPEAKER_VOL_DEFAULT,
+    .dualsense_speaker_main = DS_SPEAKER_MAIN_MODE,
 };
 GameSites g_site;
 const char *g_game_version = "1.9.0";
@@ -267,7 +268,7 @@ static void test_zero_work_off_and_runtime_lifecycle(void) {
     int vol = -1;
     assert(!dualsense_speaker_hid_state(&vol) && vol == 0);
     assert(dualsense_speaker_duck_epoch() == epoch0);
-    assert(dualsense_speaker_duck_gain(0x12345679ull) == 1.0f);
+    assert(dualsense_speaker_duck_gain(0x12345679ull, 0) == 1.0f);
 
     float buf[512];
     dualsense_speaker_mix(buf, 512);
@@ -295,8 +296,8 @@ static void test_zero_work_off_and_runtime_lifecycle(void) {
     assert(dualsense_speaker_want_stream());
     assert(dualsense_speaker_hid_state(&vol) && vol == g_settings.dualsense_speaker_volume);
     assert(dualsense_speaker_duck_epoch() > epoch0);
-    assert(dualsense_speaker_duck_gain(ds_coef_hash((const uint8_t *)sensor_coefs)) == 0.12f);
-    assert(dualsense_speaker_duck_gain(ds_coef_hash((const uint8_t *)slate_coefs)) == 0.25f);
+    assert(dualsense_speaker_duck_gain(ds_coef_hash((const uint8_t *)sensor_coefs), 0) == 0.12f);
+    assert(dualsense_speaker_duck_gain(ds_coef_hash((const uint8_t *)slate_coefs), 0) == 0.25f);
 
     // Shrine sensor muted (shrine_sensor_volume == 0) must not trigger sensor cue on speaker.
     g_settings.shrine_sensor_volume = 0;
@@ -328,8 +329,8 @@ static void test_zero_work_off_and_runtime_lifecycle(void) {
     dualsense_speaker_sync(pad, true);
     assert(!dualsense_speaker_want_stream());
     assert(!dualsense_speaker_hid_state(&vol));
-    assert(dualsense_speaker_duck_gain(ds_coef_hash((const uint8_t *)sensor_coefs)) == 1.0f);
-    assert(dualsense_speaker_duck_gain(ds_coef_hash((const uint8_t *)slate_coefs)) == 1.0f);
+    assert(dualsense_speaker_duck_gain(ds_coef_hash((const uint8_t *)sensor_coefs), 0) == 1.0f);
+    assert(dualsense_speaker_duck_gain(ds_coef_hash((const uint8_t *)slate_coefs), 0) == 1.0f);
 
     // Re-enable on normal speakers, then test RT_ON_RESET cleanup.
     fake_ticks_ms += 3000;
@@ -346,7 +347,7 @@ static void test_zero_work_off_and_runtime_lifecycle(void) {
     assert(speaker_off_calls == offs_before + 1);
     assert(dualsense_speaker_duck_epoch() > epoch_before_reset);
     assert(atomic_load(&g_rain_level) == 0);
-    assert(dualsense_speaker_duck_gain(ds_coef_hash((const uint8_t *)sensor_coefs)) == 1.0f);
+    assert(dualsense_speaker_duck_gain(ds_coef_hash((const uint8_t *)sensor_coefs), 0) == 1.0f);
     dualsense_speaker_mix(buf, 512);
     assert(rms_of(buf, 512) == 0.0f);
 }
@@ -424,6 +425,108 @@ static void test_trigger_pool_and_sync_teardown(void) {
     assert(rms_of(buf, 512) == 0.0f);
 }
 
+// "Also on main speakers": not moved, every mode is what it was; moved, a sound is lowered only while the
+// controller plays that very one
+static void test_main_speaker_volume(void) {
+    assert(g_settings.dualsense_speaker_main == DS_SPEAKER_MAIN_MODE);
+    assert(dualsense_speaker_main_shown(DS_SPEAKER_LAYERED, DS_SPEAKER_MAIN_MODE) == 50);
+    assert(dualsense_speaker_main_shown(DS_SPEAKER_FOCUSED, DS_SPEAKER_MAIN_MODE) == 25);
+    for (int mode = DS_SPEAKER_LAYERED; mode <= DS_SPEAKER_FOCUSED; mode++) {
+        const int own = dualsense_speaker_main_own(mode);
+        float last[2] = {-1.0f, -1.0f};
+        for (int pct = 0; pct <= 100; pct++) {
+            assert(dualsense_speaker_main_shown(mode, dualsense_speaker_main_stored(mode, pct)) == pct);
+            const float cue = dualsense_speaker_main_gain(mode, pct, DS_DUCK_DIEGETIC), sensor = dualsense_speaker_main_gain(mode, pct, DS_DUCK_SENSOR);
+            assert(fabsf(cue - pct / 100.0f) < 1e-6f && sensor <= cue + 1e-6f && cue > last[0] && sensor > last[1]);
+            assert(dualsense_speaker_main_gain(mode, pct, DS_DUCK_NONE) == 1.0f);  // (bow, weapons, shield: never lowered)
+            last[0] = cue, last[1] = sensor;
+        }
+        // the ends, and the mode's own place on the slider: the levels it has without it
+        for (int kind = DS_DUCK_DIEGETIC; kind <= DS_DUCK_SENSOR; kind++) {
+            assert(dualsense_speaker_main_gain(mode, 0, kind) == 0.0f && fabsf(dualsense_speaker_main_gain(mode, 100, kind) - 1.0f) < 1e-6f);
+            assert(fabsf(dualsense_speaker_main_gain(mode, own, kind) - dualsense_speaker_duck_factor(mode, true, false, kind)) < 1e-6f);
+        }
+        assert(dualsense_speaker_main_stored(mode, own) == DS_SPEAKER_MAIN_MODE);
+    }
+
+    SDL_Gamepad *pad = (SDL_Gamepad *)(uintptr_t)1;
+    static float pcm[256];
+    for (int i = 0; i < 256; i++) pcm[i] = 0.5f;
+    int16_t slate[16] = {19, 29, 39, 49, 59, 69, 79, 89, 12, 23, 34, 45, 56, 67, 78, 90};
+    int16_t shutter[16] = {7, 17, 27, 37, 47, 57, 67, 77, 87, 97, 8, 18, 28, 38, 48, 58};  // (its samples weren't found)
+    coef_tab_insert((const uint8_t *)slate, CUE_SLATE_OPEN);
+    coef_tab_insert((const uint8_t *)shutter, CUE_CAMERA_SHUTTER);
+    const uint64_t h = ds_coef_hash((const uint8_t *)slate), hs = ds_coef_hash((const uint8_t *)shutter);
+    g_cues[CUE_SLATE_OPEN].pcm = pcm, g_cues[CUE_SLATE_OPEN].pcm_len = 256;
+    atomic_store(&g_cues[CUE_SLATE_OPEN].pcm_ready, true);
+    g_loader_started = true;
+    fake_default_device = "Speakers (Realtek Audio)";
+    fake_paused = fake_in_event = fake_dialogue = false, g_movie_playing = 0;
+    g_settings.dualsense_speaker_mode = DS_SPEAKER_LAYERED;
+    g_settings.dualsense_speaker_main = 0;
+
+    // The speaker isn't there yet: played by nobody else, so at full volume, also once the speaker comes
+    dualsense_speaker_set_stream_ready(false);
+    fake_ticks_ms += 3000, fake_now_ns += 500000000ull;
+    dualsense_speaker_sync(pad, true);
+    dualsense_speaker_weather_frame();
+    uint32_t before = dualsense_speaker_on_voice(slate);
+    assert(!before && dualsense_speaker_duck_gain(h, before) == 1.0f);
+    dualsense_speaker_set_stream_ready(true);
+    assert(dualsense_speaker_duck_gain(h, before) == 1.0f);
+
+    // It plays this one: only there. Its second channel, a moment later, goes with it
+    fake_now_ns += 500000000ull;
+    uint32_t on = dualsense_speaker_on_voice(slate);
+    assert(on && dualsense_speaker_duck_gain(h, on) == 0.0f);
+    fake_now_ns += 1000000ull;
+    assert(dualsense_speaker_on_voice(slate) == on);
+    assert(!dualsense_speaker_on_voice(shutter) && dualsense_speaker_duck_gain(hs, 0) == 1.0f);
+
+    // Moving the slider reaches the sounds that are playing
+    uint32_t epoch = dualsense_speaker_duck_epoch();
+    g_settings.dualsense_speaker_main = 40;
+    dualsense_speaker_sync(pad, true);
+    assert(dualsense_speaker_duck_epoch() != epoch && fabsf(dualsense_speaker_duck_gain(h, on) - 0.4f) < 1e-6f);
+    g_settings.dualsense_speaker_main = 0;
+    dualsense_speaker_sync(pad, true);
+    assert(dualsense_speaker_duck_gain(h, on) == 0.0f);
+
+    // A pause empties the controller's speaker: the main ones take over, and keep that sound after it
+    fake_paused = true;
+    dualsense_speaker_weather_frame();
+    assert(dualsense_speaker_duck_gain(h, on) == 1.0f);
+    fake_paused = false;
+    dualsense_speaker_weather_frame();
+    assert(dualsense_speaker_duck_gain(h, on) == 1.0f);
+    fake_now_ns += 500000000ull;
+    on = dualsense_speaker_on_voice(slate);
+    assert(on && dualsense_speaker_duck_gain(h, on) == 0.0f);
+
+    // Unplugged, the window left, headphones in the controller, switched off: full volume
+    dualsense_speaker_set_stream_ready(false);
+    assert(dualsense_speaker_duck_gain(h, on) == 1.0f);
+    dualsense_speaker_set_stream_ready(true);
+    dualsense_speaker_sync(pad, false);
+    assert(dualsense_speaker_duck_gain(h, on) == 1.0f);
+    dualsense_speaker_sync(NULL, true);
+    assert(dualsense_speaker_duck_gain(h, on) == 1.0f);
+    fake_ticks_ms += 3000, fake_default_device = "Headset Earphone (DualSense Wireless Controller)";
+    dualsense_speaker_sync(pad, true);
+    assert(dualsense_speaker_duck_gain(h, on) == 1.0f);
+    fake_ticks_ms += 3000, fake_default_device = "Speakers (Realtek Audio)";
+    g_settings.dualsense_speaker_mode = DS_SPEAKER_OFF;
+    dualsense_speaker_sync(pad, true);
+    assert(dualsense_speaker_duck_gain(h, on) == 1.0f);
+
+    // Not moved: as before the slider, whoever plays the sound
+    g_settings.dualsense_speaker_main = DS_SPEAKER_MAIN_MODE;
+    g_settings.dualsense_speaker_mode = DS_SPEAKER_FOCUSED;
+    dualsense_speaker_sync(pad, true);
+    assert(dualsense_speaker_duck_gain(h, 0) == 0.25f && dualsense_speaker_duck_gain(h, on) == 0.25f);
+    dualsense_speaker_reset();
+}
+
 static void test_cutscene_movie_and_dialogue_gating(void) {
     SDL_Gamepad *pad = (SDL_Gamepad *)(uintptr_t)1;
     g_loader_started = true;
@@ -440,7 +543,7 @@ static void test_cutscene_movie_and_dialogue_gating(void) {
     int16_t slate_coefs[16] = {19, 29, 39, 49, 59, 69, 79, 89, 12, 23, 34, 45, 56, 67, 78, 90};
     coef_tab_insert((const uint8_t *)slate_coefs, CUE_SLATE_OPEN);
     uint64_t sh = ds_coef_hash((const uint8_t *)slate_coefs);
-    assert(dualsense_speaker_duck_gain(sh) == 0.25f);
+    assert(dualsense_speaker_duck_gain(sh, 0) == 0.25f);
 
     // Cutscene (in_event), pre-rendered movie (g_movie_playing), and dialogue must each silence speaker & disable ducking!
     float buf[512];
@@ -451,7 +554,7 @@ static void test_cutscene_movie_and_dialogue_gating(void) {
         fake_dialogue = (kind == 2);
         dualsense_speaker_weather_frame();
         assert(dualsense_speaker_duck_epoch() > ep0);
-        assert(dualsense_speaker_duck_gain(sh) == 1.0f);  // main cutscene/dialogue audio untouched!
+        assert(dualsense_speaker_duck_gain(sh, 0) == 1.0f);  // main cutscene/dialogue audio untouched!
         fake_now_ns += 500000000ull;
         dualsense_speaker_on_voice(slate_coefs);
         trigger_push(CUE_SYNTH_BOW, 0.8f);
@@ -464,7 +567,7 @@ static void test_cutscene_movie_and_dialogue_gating(void) {
         g_movie_playing = 0;
         dualsense_speaker_weather_frame();
         assert(dualsense_speaker_duck_epoch() > ep1);
-        assert(dualsense_speaker_duck_gain(sh) == 0.25f);
+        assert(dualsense_speaker_duck_gain(sh, 0) == 0.25f);
     }
     dualsense_speaker_reset();
 }
@@ -510,6 +613,7 @@ int main(void) {
     test_rain_state_and_fadeout();
     test_zero_work_off_and_runtime_lifecycle();
     test_trigger_pool_and_sync_teardown();
+    test_main_speaker_volume();
     test_cutscene_movie_and_dialogue_gating();
     puts("dualsense-speaker: HID routing/merge, 350 Hz HPF, anti-clipping headroom, bow cancel, ducking, headset guard, rain fade-out, cutscene/movie/dialogue gating, Off zero-work, within_ns, Cryonis cues, trigger pool and sync reset checks passed");
     return 0;

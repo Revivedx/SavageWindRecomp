@@ -46,14 +46,19 @@ extern "C" {
 #include "../amiibo.h"
 #include "../codemods.h"
 #include "../benchmark.h"
+#include "../blood_moon.h"
 #include "../bookmarks.h"
 #include "../collectibles.h"
 #include "../control.h"
 #include "../control_places.h"
 #include "../discord_rpc.h"
+#include "../dualsense_speaker.h"
 #include "../game_sites.h"
 #include "../hle.h"
 #include "../items.h"
+#include "../kernel.h"
+#include "../more_armor.h"
+#include "../pouch_room.h"
 #include "../motion.h"
 #include "../settings.h"
 bool rtr_supported(void);  // (nvn/vulkan/raytrace.h)
@@ -67,6 +72,7 @@ bool rtr_started_with(void);
 #include "../ui/quick_inventory_layout.h"
 #include "../nvn/glyphs.h"
 #include "../color_grade.h"
+#include "../looks.h"
 #include "../light_colour.h"
 #include "../dlss_fetch.h"
 #include "../xess_fetch.h"
@@ -139,7 +145,7 @@ extern "C" void menu_test_open(void) {
     if (getenv("SAVAGEWIND_MENU_TAB")) { extern int g_tab_request_ext; g_tab_request_ext = atoi(getenv("SAVAGEWIND_MENU_TAB")); }
 }
 
-// A and B swapped in the bindings (Controls: "Swap A and B", the Xbox convention) when the menu opened: its confirm
+// A and B swapped in the bindings (Controls > Confirm button at Bottom) when the menu opened: its confirm
 // and back follow a swap from the next time it opens, so a swap made in the menu doesn't move its own buttons under
 // the player (key_from_pad).
 static std::atomic<bool> g_ab_swapped_open{false};
@@ -330,6 +336,22 @@ static void code_mods_notice(void) {
     snprintf(text, sizeof text, tr("%s: this mod's code is for another version of the game and was left out."), names);
     menu_notice(text, 10000);
 }
+// Once a start, with More memory for HD textures Off: textures haven't fitted in the game's memory for a minute (an HD texture
+// pack's), and the player sees missing walls and red moons and not why (#1762). The game asks for a blood moon then
+// (runtime/blood_moon.c): said once that and any loading are over.
+static bool g_textures_told;
+static bool textures_notice_due(void) { return !g_textures_told && blood_moon_textures_out() && kernel_memory_notice(g_settings.game_memory_mb); }
+static void textures_notice(void) {
+    static int frames;
+    if (!textures_notice_due()) return;
+    if (boot_splash_active() || framepace_title_ui() || framepace_loading_ui() || framepace_in_event() || framepace_paused() ||
+        g_open.load() || SDL_GetTicks() < g_notice_until.load()) { frames = 0; return; }
+    if (++frames < 90) return;
+    g_textures_told = true;
+    LOG("[textures] they haven't fitted in the game's memory for a minute: the player is told of More memory for HD textures\n");
+    menu_notice(tr("Textures don't fit in the game's memory, so walls can be missing. Turn on Mods > More memory for HD textures "
+                   "on the start screen."), 12000);
+}
 static void notice_draw(const ImGuiIO &io, float scale) {
     if (SDL_GetTicks() >= g_notice_until.load()) return;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
@@ -505,7 +527,7 @@ bool menu_handle_event(const SDL_Event *e) {
             return true;
         }
         if (!capturing()) return false;
-        // a release goes to the key its press went to: "Swap A and B" pressed with A swaps the mapping in between,
+        // a release goes to the key its press went to: "Confirm button" changed with A swaps the mapping in between,
         // and its release must not leave the menu's A held
         static ImGuiKey pressed_as[SDL_GAMEPAD_BUTTON_COUNT];
         int b = e->gbutton.button;
@@ -717,6 +739,13 @@ static void load_fonts(void) {
 extern "C" void vk_imgui_fonts_changed(void);  // (runtime/nvn/vulkan/imgui_glue.cpp)
 extern "C" const char *vk_hdr_icc_description(void);  // (runtime/nvn/vulkan/device.c)
 extern "C" const char *vk_hdr_output_name(void);
+#ifdef SW_METAL
+static bool vk_hdr_game_enabled(void) { return true; }  // (no looks there: runtime/looks.h)
+#else
+extern "C" bool vk_hdr_game_enabled(void);
+#endif
+// A look is on and used: the tone mapper and the LUT, which it replaces, are greyed
+static bool look_used(void) { return g_settings.color_look && !vk_hdr_game_enabled(); }
 static void fonts_follow_language(void) {
     bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || settings_quick_replace() || settings_collectibles_map() ||
                       g_settings.map_pins;
@@ -896,6 +925,20 @@ static void tab_colour(void) {
             "The colour of the light: below 0 cooler (bluer), above 0 warmer (more orange).");
     opt_int("Tint", &g_settings.color_tint, -100, 100, 5, 0, "%+d",
             "Below 0 toward green, above 0 toward magenta: evens out a colour cast.");
+    // Clarity (runtime/looks.h): in place of the game's tone map and the LUT; the names are their makers' own
+    bool look = look_used();
+    {
+        const char *names[LOOK_MOST + 1];
+        int n = look_count();
+        for (int i = 0; i < n; i++) names[i] = i ? look_name(i) : tr("Off");
+        bool picked, hdr = vk_hdr_game_enabled();
+        if (hdr) opt_disable_next();
+        opt_list("Clarity", &g_settings.color_look, names, n, 0,
+                 hdr ? tr("A look ends at white, so it isn't used while the picture is HDR.")
+                     : tr("A whole look for the 3D image, from the presets of Cemu's Clarity pack, by the players who made them. "
+                          "It brings its own tone mapper and takes the LUT's place. Bloom and the sliders above still count."),
+                 &picked);
+    }
     {   // LUT: None, the shipped ones, the player's own (listed again every couple of seconds while shown)
         static int n;
         static uint64_t at;
@@ -911,11 +954,15 @@ static void tab_colour(void) {
                     "go in this folder: .cube files (up to 64 x 64 x 64) and ReShade-style .png strips (1024 x 32, "
                     "4096 x 64). They are listed by file name.\n\n%s"), color_lut_folder());
         bool picked;
+        if (look) {
+            opt_disable_next();
+            snprintf(desc, sizeof desc, "%s", tr("Not used while Clarity is on. Your choice is kept."));
+        }
         if (opt_list("LUT", &cur, names, n, 0, desc, &picked))
             snprintf(g_settings.color_lut, sizeof g_settings.color_lut, "%s", color_lut_id(cur));
     }
     opt_indent(1);
-    if (!g_settings.color_lut[0]) opt_disable_next();
+    if (!g_settings.color_lut[0] || look) opt_disable_next();
     opt_int("LUT intensity", &g_settings.color_lut_strength, 0, 100, 5, 100, "%d%%",
             "How much of the LUT's look is used: 100% is all of it, 0% none.");
     opt_indent(-1);
@@ -1311,7 +1358,7 @@ static void tab_display(void) {
                                                             : std::string(tr("FSR 3")) + " " + tr("(coming soon)");
         std::string fsr4 = upscaler_available(UPSCALE_FSR4)
                                ? std::string(tr("AMD FSR 4"))
-                               : std::string(tr("FSR 4")) + " " + tr(fsr4_offered() ? "(coming soon)" : "(AMD Radeon only)");
+                               : std::string(tr("FSR 4")) + " " + tr(fsr4_why_not());
         std::string dlss = upscaler_available(UPSCALE_DLSS) ? std::string(tr("DLSS")) :
                            std::string(tr("DLSS")) + " " +
                                tr(dlss_fetch_missing() ? "(download it in Savage Wind Configuration)" : "(NVIDIA RTX only)");
@@ -1867,8 +1914,11 @@ static void tab_display(void) {
     opt_toggle("Light shafts", &g_settings.light_shafts, true, "Beams of sunlight through trees and openings. Off: no beams.");
     opt_toggle("Lamp and torch light", &g_settings.local_lights, true,
                "The light lamps, torches and fires cast around them. Off: the flames still glow, faster at night.");
+    bool look = look_used();
+    if (look) opt_disable_next();
     opt_toggle("Tone mapper", &g_settings.tone_mapper, true,
-               "Filmic tone mapping and colour grade. Off: raw linear output without highlight compression.");
+               look ? "Not used while Clarity is on. Your choice is kept."
+                    : "Filmic tone mapping and colour grade. Off: raw linear output without highlight compression.");
     if (gamelib_compat())  // (runtime/gamelib.h: a CPU without FMA instructions; simd.h simd_fma_unfused)
         opt_toggle("Fast math", &g_settings.fast_fma, true, "Your CPU has no FMA instructions, so the game's math runs "
                    "in software. On: about 10% faster; some results round a tiny bit differently from the console, "
@@ -1950,6 +2000,104 @@ static void armor_look_rows(void) {
                         "the game's own look. It takes effect the next time you start the game."), &picked))
             snprintf(*rows[r].value, sizeof *rows[r].value, "%s", cur ? looks[r][cur - 1]->actor : "");
     }
+}
+
+// Gameplay > Up to 160 armors. Turning it on or off opens a box that says what it does and where the copy of the saves
+// goes; only its button changes the setting, once the copy is made. In the game's own menu the row only tells.
+static void more_armor_row(void) {
+    static MoreArmorSaves saves;
+    static bool to, failed;
+    auto gap = [] { ImGui::Dummy(ImVec2(0, ImGui::GetFontSize() * 0.4f)); };
+    const bool closed = !g_page_in_game && !g_page_game_running;
+    bool v = g_settings.more_armor;
+    // (tests: SAVAGEWIND_LAUNCHER_SHOT=<frame>:settings:14:askarmor opens the box, :askarmoryes presses its button too)
+    static const char *const ask = getenv("SAVAGEWIND_LAUNCHER_SHOT") ? strstr(getenv("SAVAGEWIND_LAUNCHER_SHOT"), ":askarmor") : NULL;
+    static bool shot = ask != NULL, press = ask && !strcmp(ask, ":askarmoryes");
+    if (!closed) opt_disable_next();
+    // (the number is ARMOR_MORE_MAX, so the texts have a %d for it)
+    auto with = [](const char *text) { char b[2048]; snprintf(b, sizeof b, text, ARMOR_MORE_MAX); return std::string(b); };
+    const std::string name = with(tr("Up to %d armors"));
+    const std::string about = with(tr("Room for up to %d pieces of armor instead of the game's 100, on more pages of the pouch. "
+                                      "Past 100, the more armor Link has, the fewer meals fit. Turning it on or off asks first and "
+                                      "copies your saves. From the next start."));
+    if (opt_toggle(name.c_str(), &v, false,
+                   closed ? about.c_str()
+                   : pouch_room_mod() ? "One of your mods already makes room for more armor, so the mod's own limit is used instead of this one."
+                          : "Close the game to change this, in Savage Wind Configuration. It is read once when the game starts.") ||
+        (shot && !opt_collecting())) {
+        if (shot) v = !g_settings.more_armor, shot = false;
+        if (!closed || v == g_settings.more_armor) return;
+        more_armor_look(&saves);
+        to = v, failed = false;
+        ImGui::OpenPopup("##morearmor");
+    }
+    if (opt_collecting() ||
+        !ImGui::BeginPopupModal("##morearmor", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) return;
+    ImGui::PushTextWrapPos(fminf(ImGui::GetFontSize() * 34, ImGui::GetIO().DisplaySize.x * 0.7f));
+    ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s",
+                       to ? with(tr("Turn on up to %d armors?")).c_str() : tr("Go back to 100 armors?"));
+    gap();
+    if (to) {
+        ImGui::TextWrapped("%s", with(tr("Link can carry up to %d pieces of armor instead of 100, on more pages of the pouch. Past "
+                                         "100, armor and meals share the room that is left: when it is full, new ones are refused, as "
+                                         "the game does at 100 today. Weapons, materials and key items always keep their room.")).c_str());
+        gap();
+        ImGui::TextWrapped("%s", tr("A save with more than 100 pieces needs this option from then on. Without it, or in an older "
+                                    "version, only the first 100 in the pouch are loaded. The rest are gone for good once what "
+                                    "Link carries changes and the game is saved, which it also does by itself."));
+    } else {
+        ImGui::TextWrapped("%s", tr("The game has room for 100 pieces of armor again, as in older versions. From a save with "
+                                    "more, only the first 100 in the pouch are loaded. The rest are gone for good once what Link "
+                                    "carries changes and the game is saved, which it also does by itself."));
+        if (saves.most > ARMOR_GAME_MAX) {
+            gap();
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.5f, 0.4f, 1));
+            ImGui::TextWrapped(tr("The most armor in one of your saves: %d pieces."), saves.most);
+            ImGui::PopStyleColor();
+        }
+        if (saves.unread)
+            ImGui::TextWrapped("%s", tr("Some saves could not be read, so their armor is not counted."));
+    }
+    gap();
+    if (saves.profiles) {
+        ImGui::TextWrapped("%s", tr("Your saves are copied to this folder first:"));
+        const bool abs = saves.backup[0] == '/' || saves.backup[0] == '\\' || saves.backup[1] == ':';
+        ImGui::TextDisabled("%s", (abs ? std::string(saves.backup) : std::string(rt_data_root()) + "/" + saves.backup).c_str());
+        if (saves.profiles > 1)
+            ImGui::TextWrapped("%s", tr("The other profiles' saves are copied too, each beside its own folder."));
+    } else {
+        ImGui::TextWrapped("%s", tr("You have no saves yet, so there is nothing to back up."));
+    }
+    if (failed) {
+        gap();
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.5f, 0.4f, 1));
+        ImGui::TextWrapped("%s", tr("The saves could not be copied, so nothing was changed. Is the game running, or the disk full?"));
+        ImGui::PopStyleColor();
+    }
+    ImGui::PopTextWrapPos();
+    gap();
+    const ImVec2 size(ImGui::GetFontSize() * 9, 0);
+    const bool yes = ImGui::Button(to ? tr("Turn on") : tr("Turn off"), size) || press;
+    press = false;
+    ImGui::SameLine();
+    const bool no = ImGui::Button(tr("Cancel"), size) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
+                    ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    ImGui::SetItemDefaultFocus();
+    if (no) ImGui::CloseCurrentPopup();
+    else if (yes) {
+        char where[1100];
+        if (more_armor_backup(&saves, where, sizeof where)) {
+            g_settings.more_armor = to;
+            settings_save();
+            LOG("[saves] more armors %s; copy of the saves: %s\n", to ? "on" : "off", saves.profiles ? saves.backup : "none to copy");
+            ImGui::CloseCurrentPopup();
+        } else {
+            LOG("[saves] more armors left as it was: no copy of %s\n", where);
+            more_armor_look(&saves);  // (the copy counts anew: the box goes on saying what there is)
+            failed = true;
+        }
+    }
+    ImGui::EndPopup();
 }
 
 // Gameplay: the game's own options (the console game's pause menu > System > Options: runtime/game_flags.c, in the
@@ -2067,6 +2215,7 @@ static void tab_gameplay(void) {
         game_opt_defaults();
     opt_section("Savage Wind");
     armor_look_rows();
+    more_armor_row();
     if (g_page_in_game) {
         int64_t ps = current_play_seconds();
         if (ps >= 0) {
@@ -2110,6 +2259,16 @@ static void tab_gameplay(void) {
     opt_end();
 }
 
+// Under both DualSense speaker rows (Audio, Controls)
+static void ds_speaker_main_row(void) {
+    const int mode = g_settings.dualsense_speaker_mode;
+    float v = (float)dualsense_speaker_main_shown(mode, g_settings.dualsense_speaker_main);
+    if (mode == DS_SPEAKER_OFF) opt_disable_next();
+    if (opt_slider("Also on main speakers", &v, 0, 100, 5, (float)dualsense_speaker_main_own(mode), "%g%%",
+                   "How loud the sounds the controller plays (Sheikah Slate, sensor, runes, heart alert) stay on the main speakers. 0%: only on the controller. Full volume whenever the controller isn't playing them. To start with: 50% in Layered, 25% in Focused (the sensor lower)."))
+        g_settings.dualsense_speaker_main = dualsense_speaker_main_stored(mode, (int)lroundf(v));
+}
+
 static void tab_audio(void) {
     opt_begin("##audio", ImGui::GetFontSize() / 34);
     opt_section("Sound");
@@ -2146,6 +2305,7 @@ static void tab_audio(void) {
         if (opt_slider("DualSense speaker volume", &sv, DS_SPEAKER_VOL_MIN, DS_SPEAKER_VOL_MAX, 5, DS_SPEAKER_VOL_DEFAULT, "%g%%",
                        "Loudness of the DualSense controller's built-in speaker."))
             g_settings.dualsense_speaker_volume = (int)lroundf(sv);
+        ds_speaker_main_row();
     }
     static const char *const audio_out[AUDIO_OUT_COUNT] = {"Stereo", "Surround 5.1", "3D Headphones"};
     opt_choice("Audio output", &g_settings.audio_output, audio_out, AUDIO_OUT_COUNT, AUDIO_OUT_STEREO,
@@ -2214,7 +2374,6 @@ extern "C" bool hearts_set(int32_t count);
 extern "C" void test_warp_set_hour(float hour);
 extern "C" void test_warp_hold_hour(float hour);
 extern "C" float test_warp_hour(bool *held);
-#include "../blood_moon.h"
 
 // The cheat rows, in sections by what they change (tab_cheats adds the Map and Add items sections after them)
 static void cheats_options(void) {
@@ -2872,6 +3031,8 @@ static void tab_about(void) {
                "bind the shield to another key under Key bindings.");
     ImGui::Spacing();
     header("Controls");
+    void game_items_f1_rows(int which);
+    game_items_f1_rows(4);
     opt_toggle("Controller rumble", &g_settings.rumble, true, "Vibrate the controller during play.");
     if (g_settings.rumble) {
         float r = (float)g_settings.rumble_strength;
@@ -2894,6 +3055,7 @@ static void tab_about(void) {
         if (opt_slider("DualSense speaker volume", &sv, DS_SPEAKER_VOL_MIN, DS_SPEAKER_VOL_MAX, 5, DS_SPEAKER_VOL_DEFAULT, "%g%%",
                        "Loudness of the DualSense controller's built-in speaker."))
             g_settings.dualsense_speaker_volume = (int)lroundf(sv);
+        ds_speaker_main_row();
     }
     opt_toggle("Free camera with both sticks", &g_settings.freecam_sticks, true,
                "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
@@ -2934,7 +3096,6 @@ static void tab_about(void) {
                "again. Not on horseback.");
     ImGui::Spacing();
     header("Prompts and motion");
-    void game_items_f1_rows(int which);
     game_items_f1_rows(1);
     opt_end_inline();
     ImGui::Spacing();
@@ -4076,7 +4237,7 @@ static bool shell_body(float scale, bool in_game) {
     bool valid = false;
     for (int i = 0; i < n; i++) valid |= pages[i].id == g_tab && pages[i].on;
     if (!valid) g_tab = 8;  // (Controls, the first settings page)
-    bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();
+    bool any_popup = ui_popup_busy(), typing = ui_text_busy();
     static bool side_focus;  // (from the frame before)
     int focus_page = -999;
     bool enter = false;
@@ -4280,6 +4441,28 @@ static void link_health_draw(ImGuiIO &io, float scale) {
     dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y), col, buf);
 }
 
+// Fly mode started with its button (developer mode): Link leaves the ground and half the buttons stop, so say what it is
+// and which button ends it (#1980).
+static void fly_notice_draw(const ImGuiIO &io, float scale) {
+    if (!control_fly_notice()) return;
+    int kind = glyphs_icons();
+    int family = kind == ICONS_XBOX ? 1 : kind == ICONS_PLAYSTATION ? 2 : kind == ICONS_STEAMDECK ? 3 : 0;
+    int key = g_bind_key[BIND_FLY] ? g_bind_key[BIND_FLY] : g_bind_key2[BIND_FLY];
+    int pad = g_bind_pad[BIND_FLY] >= 0 ? g_bind_pad[BIND_FLY] : g_bind_pad2[BIND_FLY];
+    const char *button = key && (kind == ICONS_KEYBOARD || pad < 0) ? bind_key_label(key) : pad >= 0 ? bind_pad_label(pad, family) : NULL;
+    char text[320];
+    if (button) snprintf(text, sizeof text, tr("Fly mode is on. Press %s to end it."), tr(button));
+    else snprintf(text, sizeof text, "%s", tr("Fly mode is on."));
+    ImFont *f = ImGui::GetFont();
+    float fs = 26 * scale, pad_x = 12 * scale, wrap = io.DisplaySize.x * 0.8f;
+    ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, wrap, text);
+    ImVec2 a(io.DisplaySize.x * 0.5f - ts.x * 0.5f - pad_x, io.DisplaySize.y - ts.y - 40 * scale);
+    ImVec2 b(a.x + ts.x + 2 * pad_x, a.y + ts.y + pad_x);
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    dl->AddRectFilled(a, b, IM_COL32(0x13, 0x14, 0x17, 200), 6 * scale);
+    dl->AddText(f, fs, ImVec2(a.x + pad_x, a.y + pad_x * 0.5f), UI_TEXT, text, NULL, wrap);
+}
+
 static void inventory_durability_draw(const ImGuiIO &io) {
     DurabilityLabel labels[DURABILITY_LABELS];
     int count = inventory_durability(labels);
@@ -4326,8 +4509,8 @@ static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bo
     if (pointer_hover) *pointer_hover = hover;
     if (gyro_show) *gyro_show = gyro_on;
     return g_open.load() || g_kbd.load() == 1 || g_sizes.load() || console_is_open() || gyro_on || hover ||
-           g_settings.perf_overlay != PERF_OFF || g_settings.show_health || inventory_durability_prompt() || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
-           collect_map_shown() || pins_draw_wanted() || ach_ui_active() || bench_hud_visible() || tilinkbeats_draws() || SDL_GetTicks() < g_notice_until.load() || codemods_left_out(NULL, 0);
+           g_settings.perf_overlay != PERF_OFF || g_settings.show_health || control_fly_notice() || inventory_durability_prompt() || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
+           collect_map_shown() || pins_draw_wanted() || ach_ui_active() || bench_hud_visible() || tilinkbeats_draws() || SDL_GetTicks() < g_notice_until.load() || codemods_left_out(NULL, 0) || textures_notice_due();
 }
 
 bool menu_render_needed(void) { return menu_draws(); }
@@ -4416,7 +4599,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     }
 
     if (g_settings.perf_overlay != PERF_OFF) perf_overlay_draw(io, scale);
-    if (!open && !kbd && !sizes && !con) link_health_draw(io, scale);
+    if (!open && !kbd && !sizes && !con) link_health_draw(io, scale), fly_notice_draw(io, scale);
     auto_quality_frame();
     if (!open && !kbd && !sizes && !con && bench_hud_visible()) bench_ui_overlay(io.DisplaySize.x, io.DisplaySize.y, scale);
     ach_ui_toasts(io.DisplaySize.x, io.DisplaySize.y, scale);
@@ -4425,6 +4608,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     rt_start_notice();
 #endif
     code_mods_notice();
+    textures_notice();
     notice_draw(io, scale);
     if (act_log_enabled()) act_overlay_draw(io, scale);
     if (!open && !kbd && !sizes && !con && (inventory_durability_prompt() || quick_inventory_sort_hint() || quick_drop_hint_state())) quick_inventory_hint_draw(io);
@@ -4487,7 +4671,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         }
         ImGui::SetCursorScreenPos(ImVec2(wp.x, wp.y + head));
         ImGui::BeginChild("##body", ImVec2(w, h - head - foot), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
-        bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();  // (before the
+        bool any_popup = ui_popup_busy(), typing = ui_text_busy();  // (before the
         bool b_used = shell_body(scale, true);                                                                 //  pages run)
         ImGui::EndChild();
         // B with nothing focused-deeper closes the menu (not the Esc / B that ends typing: typing is from the frame

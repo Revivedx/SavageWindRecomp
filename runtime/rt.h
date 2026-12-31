@@ -43,10 +43,15 @@ static inline void rt_log(const char *fmt, ...) {
 
 // ---- address space layout (guest addresses == host addresses)
 // macOS reserves 0x2_0000_0000-0x70_0000_0000, and guest addresses must fit in 39 bits, so the
-// guest lives in a 15.5 GB window at 0x70_0000_0000 claimed at startup (see main.c). It holds the heap at its largest
-// (game_memory_mb, HEAP_MAX below); only what the game maps in it is committed.
+// guest lives in a 15.5 GB window (Windows: 17.5) at 0x70_0000_0000 claimed at startup (see main.c). It holds the
+// heap at its largest (game_memory_mb, HEAP_MAX below); only what the game maps in it is committed.
 #define GUEST_LO     0x7000000000ull
+#ifdef _WIN32
+#define GUEST_HI     0x7460000000ull   // (17.5 GB: game_memory.h's Maximum is Windows only)
+#else
 #define GUEST_HI     0x73E0000000ull
+#endif
+#define GUEST_HI_SAID 0x73E0000000ull  // the end the game is told without Maximum (kernel.c svcGetInfo)
 // The exefs modules (main, subsdk0..9, sdk) sit back to back from MAIN_BASE, main first, as tools/layout.py
 // places them; the game code library says where each one is (runtime/gamelib.h). Both bounds: tools/layout.py too.
 #define MAIN_BASE    0x7000000000ull
@@ -64,7 +69,11 @@ static inline void rt_log(const char *fmt, ...) {
 // The heap's limit: 3.25 GB for the game's own 3120 MB heap, more with game_memory_mb (kernel_memory_setup, set once
 // at start, before the renderer sizes its view of the heap). At most HEAP_BASE + HEAP_MAX_LARGEST, inside GUEST_HI.
 #define HEAP_MAX_CONSOLE 0x00D0000000ull   // 3.25 GB
-#define HEAP_MAX_LARGEST 0x0190000000ull   // 6.25 GB: a 6144 MB heap and the same room the game's own has
+#ifdef _WIN32
+#define HEAP_MAX_LARGEST 0x0210000000ull   // 8.25 GB: an 8192 MB heap (game_memory.h) and the same room the game's own has
+#else
+#define HEAP_MAX_LARGEST 0x0190000000ull   // 6.25 GB: a 6144 MB one
+#endif
 extern uint64_t g_heap_max;
 #define HEAP_MAX     g_heap_max
 
@@ -102,8 +111,10 @@ HostFn hle_function(uint64_t stub);  // the host function a fake address stands 
 uint64_t hle_override_stub(uint64_t guest_addr);  // the host stub address the override's PLT slots hold, else 0
 void rt_fatal_trace(void) __attribute__((noreturn));
 void rt_fatal(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
+extern void (*rt_crash_memory_note)(void);  // (runtime/blood_moon.c) the resource heaps and the texture pool, once the rest is out
 extern void (*rt_crash_note)(void);  // (set by the Vulkan recorder) what it was handing the driver, printed by rt_fatal_trace
 extern void (*rt_setup_crash_note)(void);  // (set by the shader precompilation) what the driver was compiling
+extern void (*rt_pipe_crash_note)(void);  // (set by the pre-warm) the pipeline this thread was making
 void crash_handler_install(void);  // per thread (alternate signal stack)
 
 // ---- kernel.c

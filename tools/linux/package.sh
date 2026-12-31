@@ -55,6 +55,7 @@ cp third_party/fonts/FontAwesome/LICENSE.txt "$APPDIR/usr/bin/FontAwesome-LICENS
 cp third_party/zstd/LICENSE.txt "$APPDIR/usr/bin/Zstandard-LICENSE.txt"  # (NUP files: the decoder, BSD)
 cp docs/media/wordmark.png docs/media/wordmark_config.png docs/media/wordmark_boot.png docs/media/default_splash.jpg "$APPDIR/usr/bin/"  # (the name in the menus' header)
 cp third_party/FidelityFX/LICENSE.txt "$APPDIR/usr/bin/FidelityFX-LICENSE.txt"  # (AMD FidelityFX SDK, MIT: frame generation)
+cp third_party/sweetfx/LICENSE "$APPDIR/usr/bin/SweetFX-LICENSE.txt"  # (Video > Colour's looks, MIT)
 mkdir "$APPDIR/usr/bin/colour-luts" && cp third_party/luts/*.cube third_party/luts/README.md "$APPDIR/usr/bin/colour-luts/"  # (CC0: Video > Colour)
 cp README.md LICENSE "$APPDIR/usr/bin/"  # (licenses and source links of the bundled components: README "License")
 cp recomplauncher.json "$APPDIR/"  # (RecompLauncher reads /recomplauncher.json from inside the AppImage)

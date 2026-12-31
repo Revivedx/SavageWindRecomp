@@ -16,6 +16,8 @@
 #include <vk_mem_alloc.h>  // (Debian / Ubuntu libvulkan-memory-allocator-dev)
 #endif
 
+#include "../../looks.h"
+#include "../../settings.h"
 #include "../nvn.h"
 #include "../maxwell/shader.h"
 
@@ -182,7 +184,7 @@ typedef struct TexBackend {
     uint8_t text_scale;          // a font sheet enlarged by this much on upload (runtime/nvn/text_upscale.c); 0: not one
     const struct TextSheetInfo *text_info;  // ... and its font: its glyphs drawn again (text_redraw.c)
     uint32_t text_wait;          // ... once their outlines are made: up again when text_redraw_generation() is past this
-    uint64_t enl_key;            // ... up with its texels repeated while a thread enlarges it (textures.c enl_take); 0: no
+    uint64_t enl_key;            // ... up as the game has it while a thread enlarges it (textures.c enl_up); 0: no
     uint32_t enl_seen;           // ... and the enl_gen it was last asked at
     bool heart_half;             // the HUD's half heart, HEART_SCALE times wider on upload (textures.c)
     uint32_t glyph_gen;          // a button glyph sheet (runtime/nvn/glyphs.c): the icons it was uploaded with
@@ -266,11 +268,16 @@ const char *vk_hdr_output_name(void);  // "HDR10" or "SDR": the picture now on t
 void vk_hdr_nits(float *peak, float *game, float *ui);
 // The live HDR tonemap parameters (hdr.c): 5 vec4s, the push constant block of the HDR tonemap program.
 // game/UI, peak/game, SDR pivot, hue | blowout, vanilla saturation, bloom, clamp | tone mapper, exposure,
-// highlights, shadows | contrast, saturation, purity_highlights, flare | gamma, 0, 0, 0
+// highlights, shadows | contrast, saturation, purity_highlights, flare | gamma, highlights kept, a look's sharpening, 0
 typedef struct { float v[20]; } VkHdrParams;
 void vk_hdr_params(VkHdrParams *p);
 const char *vk_hdr_icc_description(void);  // the startup ICC profile/peak, for the HDR settings description
-char *vk_hdr_tonemap_source(const char *orig, int scene_texture, int glow_texture);  // NULL when not ours to replace
+// NULL when not ours to replace. look: Video > Colour's (runtime/looks.h), in place of the HDR curves; NULL: these
+char *vk_hdr_tonemap_source(const char *orig, int scene_texture, int glow_texture, const Look *look);
+// The volumetric fog under a look: volfog.vert.<look>, or the start of volfog.frag.<look> (malloc'ed; NULL: no look)
+char *vk_look_fog_glsl(const Look *look, bool vertex);
+// Video > Colour > Clarity is on. Not with HDR: a look ends at white.
+static inline bool vk_look_on(void) { return g_settings.color_look && !vk_hdr_game_enabled(); }
 void vk_hdr_record(VkImage win, VkImage src, VkFormat fmt, uint32_t w, uint32_t h);  // src 0: forget win
 bool vk_hdr_source(VkImage win, VkImage *src, VkFormat *fmt, uint32_t *w, uint32_t *h);
 void vk_hdr_image_gone(VkImage img);

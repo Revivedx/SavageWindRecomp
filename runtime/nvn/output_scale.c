@@ -68,14 +68,9 @@ bool upscaler_available(int u) {
 #endif
 }
 
-// FSR 4 is on this PC (an AMD Radeon, AMD's DLLs found), whether or not it is held back (the menu says which)
-bool fsr4_offered(void) {
 #ifdef SW_METAL
-    return false;
-#else
-    return fsr4_available();
+int fsr4_state(void) { return FSR4_NOT_AMD; }  // (elsewhere: vulkan/fsr_api.cpp)
 #endif
-}
 
 bool frame_gen_available(int fg) {
 #ifdef SW_METAL
@@ -244,9 +239,9 @@ double upscale_factor(void) {
 // vendors, so instead of guessing the limiter this measures it: each step's settled frame rate is kept in a small
 // table, and a step smaller is only kept if it actually raised the rate over the step above it. The first step that
 // does not, twice, is undone, and the scale stays at the step before (full resolution, if none gained) until a
-// loading screen some minutes later. That is what makes this a feature on a GPU-bound machine and a no-op on the
-// machine that withdrew #852, without a hardware whitelist. The decision is in dynamic_res.h, numbers only; here is
-// what feeds it.
+// loading screen some minutes later, or at full resolution a little longer without one. That is what makes this a
+// feature on a GPU-bound machine and a no-op on the machine that withdrew #852, without a hardware whitelist. The
+// decision is in dynamic_res.h, numbers only; here is what feeds it.
 // SAVAGEWIND_DYNAMIC_LOG=1: every step and what it decided.
 static DynRes dyn_res = DYN_RES_START;
 
@@ -477,8 +472,8 @@ void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o) {
     double shape = wide_test > 0 ? wide_test : (dw / dh) / (16.0 / 9.0);
     g_window_shape = (float)shape;
     // A wider window (21:9, 32:9) sees more to the sides, a taller one (16:10, 4:3: shape < 1) more above and below
-    // (#125); the HUD keeps its 16:9 layout in the middle either way. Taller title screens fill the window too.
-    // Fit wider title/loading layouts to keep their artwork and text aligned (#98). Taller views keep their shape
+    // (#125); the HUD keeps its 16:9 layout in the middle either way. The start screen fills the window too.
+    // Fit the wider loading layout to keep its artwork and text aligned (#98). Taller views keep their shape
     // through the loading overlay so the world doesn't change aspect while fading out or back in.
     // The frames before the start screen first comes up count as it too (#805): the game makes its layout projection
     // there, once, and widened then (rt_persp) it kept the window's aspect on the 16:9 start screen, whose artwork came
@@ -487,7 +482,8 @@ void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o) {
     if (framepace_title_ui()) title_seen = true;
     bool title_fit = framepace_title_ui() || !title_seen;
 #ifndef SW_METAL
-    title_fit = title_fit && shape >= 1;  // Vulkan cover-crops the artwork on taller title screens.
+    // Vulkan covers the window with the start screen's artwork on any shape (exec.c hud_patch_at)
+    title_fit = !title_seen && shape >= 1;
 #endif
     extern volatile int g_movie_playing;  // runtime/hle/movie.c: pre-rendered 16:9 cutscenes
     bool movie = __atomic_load_n(&g_movie_playing, __ATOMIC_RELAXED) > 0;
@@ -909,6 +905,14 @@ void output_scale_fit_source(double dw, double dh, double src_w, double src_h, O
         return;
     }
     o->vx = (dw - o->vw) / 2, o->vy = (dh - o->vh) / 2;
+}
+
+extern volatile int g_movie_playing;  // runtime/hle/movie.c
+void output_scale_loading_sides(double dw, OutScale *o) {
+    if (!g_settings.wide_view || !framepace_black_up() || __atomic_load_n(&g_movie_playing, __ATOMIC_RELAXED) > 0) return;
+    if (o->vx <= 0 || o->vw <= 0 || o->crop[0] != 0 || o->crop[2] != 1) return;
+    o->crop[0] = -o->vx / o->vw, o->crop[2] = dw / o->vw;
+    o->vx = 0, o->vw = dw;
 }
 
 void output_scale_screen(double sw, double sh, int iw, int ih, OutScale *o) {

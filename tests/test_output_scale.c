@@ -14,6 +14,8 @@ bool framepace_paused(void) { return pause; }
 bool framepace_title_ui(void) { return title; }
 bool framepace_loading_ui(void) { return loading; }
 bool framepace_loading_black(void) { return loading; }
+static bool black;
+bool framepace_black_up(void) { return black; }
 bool framepace_in_event(void) { return in_event; }
 bool framepace_dialogue_ui(void) { return in_dialogue; }
 static bool scope_up;
@@ -53,6 +55,8 @@ static void near(double actual, double expected) {
 
 int main(void) {
     OutScale o;
+    output_scale(2560, 1080, true, &o);  // (before the start screen first comes up, #805)
+    near(o.shape, 1); near(o.vx, 320);
     output_scale(1280, 800, true, &o);
     near(o.shape, .9);
     near(o.vw, 1280); near(o.vh, 800);
@@ -88,7 +92,11 @@ int main(void) {
     near(o.shape, .9); near(o.vh, 800); near(o.vy, 0);
 #endif
     output_scale(2560, 1080, true, &o);
+#ifdef SW_METAL
     near(o.shape, 1); near(o.vw, 1920); near(o.vx, 320);
+#else
+    assert(o.shape > 1.3); near(o.vw, 2560); near(o.vx, 0);
+#endif
     title = false; loading = true;
     output_scale(1280, 800, true, &o);
     near(o.shape, .9); near(o.vh, 800); near(o.vy, 0);
@@ -97,7 +105,27 @@ int main(void) {
     near(o.shape, 1); near(o.vh, 720);
     output_scale(2560, 1080, true, &o);
     near(o.shape, 1); near(o.vw, 1920); near(o.vx, 320);
+    // Its band goes on to the window's sides (D1954), with the picture's own pixels where they were
+    black = true;
+    output_scale_loading_sides(2560, &o);
+    near(o.vx, 0); near(o.vw, 2560); near(o.vy, 0); near(o.vh, 1080); near(o.crop[1], 0); near(o.crop[3], 1);
+    near((320 - o.vx) / o.vw * o.crop[2] + o.crop[0], 0); near((2240 - o.vx) / o.vw * o.crop[2] + o.crop[0], 1);
+    output_scale(2560, 1080, true, &o);  // (the world's last frame, already the window's shape, fills it)
+    output_scale_fit_source(2560, 1080, 2560, 1080, &o);
+    output_scale_loading_sides(2560, &o);
+    near(o.vx, 0); near(o.crop[0], 0); near(o.crop[2], 1);
+    output_scale(1920, 1080, true, &o);
+    output_scale_loading_sides(1920, &o);
+    near(o.vw, 1920); near(o.crop[0], 0); near(o.crop[2], 1);
+    g_settings.wide_view = false;  // (Fill wide screens off: bars, as everywhere)
+    output_scale(2560, 1080, false, &o);
+    output_scale_loading_sides(2560, &o);
+    near(o.vx, 320); near(o.crop[2], 1);
+    g_settings.wide_view = true;
     loading = false;
+    black = false;
+    output_scale_loading_sides(2560, &o);
+    near(o.vx, 320); near(o.crop[2], 1);
     output_scale(1920, 1200, true, &o);
     near(o.shape, .9); near(o.vh, 1200);
 
@@ -334,7 +362,9 @@ int main(void) {
         g_settings.render_scale = RSCALE_100;
         dynamic_res_reset();
         near(dynamic_after(30), 1.3);
-        near(dynamic_after(40), 1.5);  // (it gained: kept, and the next at once)
+        near(dynamic_after(40), 1.0);  // (the first size's gain counts once full size is measured on both sides of it, #589)
+        near(dynamic_after(30), 1.3);  // (it did gain)
+        near(dynamic_after(40), 1.5);
         size_now = 1 / 1.5, size_other = 1 / 1.3;
         dynamic_res_size_ok = two_sizes;
         near(dynamic_after(46), 1.5);  // (1.7 would be a third size)
@@ -342,6 +372,21 @@ int main(void) {
         size_now = 1 / 1.3, size_other = 1 / 1.5;
         near(dynamic_after(80), 1.3);  // (and so would 1.0)
         near(dynamic_after(46), 1.5);
+        // (two heavy minutes with only those two sizes, 40 fps at 1.3x: it stays at 1.5x where that gains, goes back to
+        // 1.3x where it doesn't, and never asks for a third one, not even to measure a size once more, #589)
+        for (int gains = 1; gains >= 0; gains--) {
+            dynamic_res_size_ok = NULL;
+            dynamic_res_reset();
+            near(dynamic_after(30), 1.3), near(dynamic_after(40), 1.0), near(dynamic_after(30), 1.3);
+            dynamic_res_size_ok = two_sizes;
+            for (int i = 0; i < 46 * 120; i++) {
+                bool small = dynamic_factor() > 1.4;
+                size_now = 1 / (small ? 1.5 : 1.3), size_other = 1 / (small ? 1.3 : 1.5);
+                dynamic_res_tick(small && gains ? 46 : 40, 0, false);
+                assert(fabs(dynamic_factor() - 1.3) < 1e-6 || fabs(dynamic_factor() - 1.5) < 1e-6);
+            }
+            near(dynamic_factor(), gains ? 1.5 : 1.3);
+        }
         dynamic_res_size_ok = NULL;
         dynamic_res_reset();
         assert(!dynamic_res_loading);
@@ -352,6 +397,10 @@ int main(void) {
         dlss_on = false, shown = 0;
         g_settings = before;
     }
+
+    // the start screen's logo in every language, and the artwork, which is not it
+    assert(output_title_logo(382, 300) && output_title_logo(596, 187));
+    assert(!output_title_logo(1280, 720) && !output_title_logo(1920, 1080) && !output_title_logo(480, 720));
 
     puts("PASS: taller map viewport, 16:9 fallback, disabled fill, title, loading, movies, cutscenes 16:9, ultrawide, "
          "dynamic floor and render scale with DLSS, scope at 16:9, dynamic with two sizes");

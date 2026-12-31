@@ -15,6 +15,7 @@ uint64_t g_watch_lo, g_watch_hi;
 static bool captured, title, paused;
 
 bool menu_input_captured(void) { return captured; }
+void equip_set_step(int by) { (void)by; }
 bool framepace_title_ui(void) { return title; }
 bool framepace_menu_ui(void) { return paused; }
 void motion_tilt_held(bool held) { (void)held; }

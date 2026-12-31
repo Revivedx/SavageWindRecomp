@@ -11,8 +11,10 @@ void vk_shaders_init(void);
 uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t *nwords);  // malloc'd, NULL on error
 int vk_spirv_ensure(const char *src, int stage);  // in the SPIR-V cache: 0 was there, 1 compiled now, -1 failed
 // (precompile.c) translation + SPIR-V of a binary with a key into the caches: 1 made, 0 cached already, -1 failed (why
-// says why)
-int vk_precompile_one(const uint8_t *code, size_t max_size, int stage, const ShaderKey *key, char *why, size_t nwhy);
+// says why). got (may be NULL): the translation's id and its SPIR-V's in their packs, and whether it reads the game's memory
+typedef struct { uint64_t id, spirv; bool gmem; } VkPrecompiled;
+int vk_precompile_one(const uint8_t *code, size_t max_size, int stage, const ShaderKey *key, VkPrecompiled *got, char *why, size_t nwhy);
+uint64_t vk_pso_spirv_key(const ShaderInfo *si, int stage);  // (exec.c) its SPIR-V's as a pipeline is made with it
 ShaderInfo *vk_xlate_read(const uint8_t *code, size_t max_size, int stage, const ShaderKey *key);  // (maxwell_free it)
 // (exec.c) a pipeline built and thrown away, for the driver to compile the program's shaders (and keep them)
 bool vk_pso_warm(const ShaderInfo *vi, const ShaderInfo *fi, const uint8_t attr_kind[32]);
@@ -23,6 +25,11 @@ bool vk_pso_warm_stage(const ShaderInfo *si, int stage);  // (graphics pipeline 
 VkPipelineCache vk_precompiled_cache(void);
 bool vk_precompiled_cache_save(void);
 bool vk_precompiled_cache_ok(void);
+bool vk_precompiled_cache_kept(void);  // both files of this start were read, and the driver took them: what was in them is there
+bool vk_prewarm_later(void);           // the pre-warm at the start waits for setup (AMD's own compiler, #1766)
+bool vk_caches_read_again(void);       // both files read as the next start would, after another process filled them
+int vk_precompiled_compiled(void);     // the libraries that weren't in it and were compiled, since the process started
+int vk_compute_compiled(void);         // (exec.c) the compute programs, which are in the pipelines' cache, likewise
 bool vk_precompiled_shared(void);  // (another savagewind.exe was open at this start: pre_unread.h)
 void vk_precompiled_answered(int answered, int asked);  // (exec.c, after a pre-warm: pre_unread.h)
 const char *vk_cache_file_state(bool pre);  // vk_precompiled.bin (pre) or vk_pipelines.bin at this start: its size, or why it is not used
@@ -42,11 +49,16 @@ int vk_pso_records(int (*fn)(void *ctx, int kind, const uint64_t id[2], const vo
 bool vk_pso_add(int kind, uint64_t id0, uint64_t id1, const void *state, size_t n);
 bool vk_pso_fragment_key(const void *state, size_t n, ShaderKey *fk);  // (a seeded draw's fragment key as drawn here)
 void vk_pso_flush(void);
+void vk_pso_leave_out(uint64_t id, int stage);  // this translation left out of the pre-warms, as out of setup (pipe_left.h)
 void vk_pso_rewarm(void);  // the list read again and pre-warmed (after the seed's records joined it in this process)
 // (the pre-warm, first) whether cache/ is on a hard drive; the packs of cache/xlate and cache/spirv read whole into the
 // system's file cache; those packs, and the entry of a source's SPIR-V in its own (spirv.c)
 bool vk_shader_cache_slow(void);
 void vk_shader_cache_read_ahead(bool translations, bool spirv);
+// (precompile.c, on a hard drive) these entries read into memory in file order, to be given out once each; and what is left
+void vk_shader_cache_hold(const uint64_t *translations, size_t nt, const uint64_t *spirv, size_t ns);
+void vk_shader_cache_let_go(void);
+bool vk_pso_prewarm_running(void);  // (exec.c: it holds and lets go of its own)
 CachePack *vk_translation_pack(void);
 CachePack *vk_spirv_pack(void);
 uint64_t vk_spirv_key(const char *src, int stage);

@@ -2,6 +2,25 @@
 
 What changed in each Savage Wind release. The `test` branch holds what the next one will contain.
 
+## 0.8.0 (in progress)
+
+### Added
+
+- **Clarity** (Video > Colour > Clarity, off by default): the 20 looks of Cemu's Clarity graphic pack, built in, with their
+  own names: Serfrost, Bruz, CellHunter, Jamie, t3nka, ViskClarity and the others. A look brings its own tone mapper and
+  takes the place of the tone mapper and the LUT; Bloom and the colour sliders still count. Its sharpening works with
+  Sharpening at 0 and no upscaler or TAA, and no look is used with HDR on. It costs about 0.1 ms a frame on an RTX 3060 at
+  1080p. Thanks to Jamie, Kiri and Crementif for the pack, to everyone who made its presets, and to devall96, whose
+  [Clear Skies](https://github.com/devall96/ClearSkies) brought Clarity to the PC version first and gave us the idea.
+
+### Changed
+
+- **Sunlight through windows with ray-traced shadows** (Video): with Ray-traced shadows on, window glass no longer
+  stops the sun, so a patch of sunlight falls on the floor behind a window when the sun is low enough. Savage Wind
+  learns which shapes are glass from your own game files the first time (a few seconds while you already play, kept in
+  the cache folder afterwards). Glass in a model that a mod replaces still stops the sun. Nothing changes with
+  ray tracing off. The launch option `SAVAGEWIND_RT_GLASS=0` brings back the earlier behaviour, for bug reports.
+
 ## 0.7.3 (0.7.3-beta.1) - 2026-12-27
 
 The game played straight from a NUP file, an interactive map, many new cheats and options, shadows from lamps and

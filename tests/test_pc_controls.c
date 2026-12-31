@@ -31,6 +31,8 @@ uint64_t pc_cursor_buttons(uint64_t buttons) { return buttons; }
 int pc_cursor_page_stick(void) { return 0; }
 void pc_cursor_window(SDL_Window *w) { (void)w; }
 bool menu_input_captured(void) { return captured; }
+static int armor_steps;
+void equip_set_step(int by) { armor_steps += by; }
 bool prof_toggle(void) { return false; }
 bool menu_cursor_free(void) { return freed; }
 void vibration_update(SDL_Gamepad *p, bool focused, int tension) { (void)p; (void)focused; (void)tension; }
@@ -278,6 +280,24 @@ static void strip_clicks_test(void) {
     puts("PASS: the interactive map's clicks and pointer");
 }
 
+// The next / previous armor set (#643): one step per press, none for a key held on, unbound or pressed in the overlay
+static void armor_set_test(void) {
+    key(SDL_SCANCODE_F9, true), key(SDL_SCANCODE_F9, false);
+    assert(!armor_steps);
+    g_bind_key[BIND_ARMOR_NEXT] = SDL_SCANCODE_F9, g_bind_key2[BIND_ARMOR_PREV] = SDL_SCANCODE_F10;
+    key(SDL_SCANCODE_F9, true), key(SDL_SCANCODE_W, true), key(SDL_SCANCODE_W, false);
+    assert(armor_steps == 1);
+    key(SDL_SCANCODE_F9, false), key(SDL_SCANCODE_F9, true), key(SDL_SCANCODE_F9, false);
+    assert(armor_steps == 2);
+    key(SDL_SCANCODE_F10, true), key(SDL_SCANCODE_F10, false);
+    assert(armor_steps == 1);
+    captured = true;
+    key(SDL_SCANCODE_F9, true);
+    captured = false;
+    key(SDL_SCANCODE_W, true), key(SDL_SCANCODE_W, false), key(SDL_SCANCODE_F9, false);
+    assert(armor_steps == 1);
+    g_bind_key[BIND_ARMOR_NEXT] = g_bind_key2[BIND_ARMOR_PREV] = 0;
+}
 int main(void) {
     unsetenv("SAVAGEWIND_INPUT"); unsetenv("SAVAGEWIND_HOST_INPUT");
     assert(g_bind_key[BIND_RIGHT] == SDL_SCANCODE_1);
@@ -304,6 +324,7 @@ int main(void) {
     captured = false; win_focused = false; update(); assert(visible);
     win_focused = true; update(); assert(!visible);
     pointer_ui = map_pointer = false; update(); assert(relative && !visible);
+    armor_set_test();
     g_settings.mouse_camera = false; update(); assert(!relative && visible);
     changes = visibility_changes; update(); assert(visibility_changes == changes);
     puts("PASS: camera/menu/map transitions, absolute map input, F2, focus, overlay and idle cursor visibility");

@@ -8,6 +8,7 @@
 
 #include "../hle.h"
 #include "../input_bind.h"
+#include "../confirm_button.h"
 #include "../game_sites.h"
 #include "../settings.h"
 #include "../framepace.h"
@@ -30,7 +31,7 @@ _Static_assert(PADB_LTRIGGER == SDL_GAMEPAD_BUTTON_COUNT, "trigger pseudo-button
     [BIND_WALK ... BIND_GYRO_CENTER] = -1, \
     [BIND_FLY] = SDL_GAMEPAD_BUTTON_MISC1,  /* fly mode (test builds): the Capture / Share / Mute button, which the game never uses */ \
     [BIND_MENU_SUBTAB_PREV ... BIND_CONSOLE] = -1, [BIND_DURABILITY] = SDL_GAMEPAD_BUTTON_LEFT_STICK, \
-    [BIND_MAP_PLACES] = BIND_FOLLOW}
+    [BIND_MAP_PLACES] = BIND_FOLLOW, [BIND_ARMOR_NEXT] = -1, [BIND_ARMOR_PREV] = -1}
 #define DEF_KEY { \
     SDL_SCANCODE_E, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_SPACE, BIND_MOUSE + SDL_BUTTON_LEFT, SDL_SCANCODE_LCTRL, \
     BIND_MOUSE + SDL_BUTTON_MIDDLE, SDL_SCANCODE_Q, SDL_SCANCODE_R, BIND_MOUSE + SDL_BUTTON_RIGHT, SDL_SCANCODE_F, \
@@ -39,7 +40,7 @@ _Static_assert(PADB_LTRIGGER == SDL_GAMEPAD_BUTTON_COUNT, "trigger pseudo-button
     SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_I, SDL_SCANCODE_K, \
     SDL_SCANCODE_J, SDL_SCANCODE_L, SDL_SCANCODE_C, SDL_SCANCODE_T, \
     SDL_SCANCODE_I, SDL_SCANCODE_K, SDL_SCANCODE_J, SDL_SCANCODE_L, SDL_SCANCODE_U, SDL_SCANCODE_O, SDL_SCANCODE_P, \
-    SDL_SCANCODE_F7, 0, 0, SDL_SCANCODE_GRAVE, SDL_SCANCODE_LCTRL, BIND_FOLLOW}
+    SDL_SCANCODE_F7, 0, 0, SDL_SCANCODE_GRAVE, SDL_SCANCODE_LCTRL, BIND_FOLLOW, 0, 0}
 static const int16_t k_def_pad[BIND_KEY_COUNT] = DEF_PAD, k_def_key[BIND_KEY_COUNT] = DEF_KEY;
 int16_t g_bind_pad[BIND_KEY_COUNT] = DEF_PAD, g_bind_key[BIND_KEY_COUNT] = DEF_KEY;
 int16_t g_bind_pad2[BIND_KEY_COUNT], g_bind_key2[BIND_KEY_COUNT];
@@ -59,6 +60,7 @@ static const char *const k_ini[BIND_KEY_COUNT] = {
     "ls_up", "ls_down", "ls_left", "ls_right", "rs_up", "rs_down", "rs_left", "rs_right", "walk", "tilt",
     "gyro_up", "gyro_down", "gyro_left", "gyro_right", "gyro_turn_left", "gyro_turn_right", "gyro_center", "fly",
     "menu_subtab_prev", "menu_subtab_next", "console", "durability", "map_places",
+    "armor_next", "armor_prev",
 };
 // What each raw Switch input does apart from the 41 actions: the Key bindings page and the F1 overlay list these by
 // function, never by the Switch button. Left stick press has no function of its own (the action Crouch covers it): it
@@ -77,6 +79,7 @@ static const char *const k_names[BIND_KEY_COUNT] = {
     "Fly mode (test builds)",
     "Menu: previous sub-tab", "Menu: next sub-tab",
     "Console", "Show Equipment Durability", "Interactive map",
+    "Next armor set", "Previous armor set",
 };
 // controller buttons by position (savagewind.ini)
 static const char *const k_pad_ini[PADB_HOST_COUNT] = {
@@ -97,6 +100,12 @@ int bind_pad_from_name(const char *name) {
 const char *bind_input_name(int slot) {
     if (bind_slot_is_action(slot)) return act_name(slot - BIND_ACTION) ? act_name(slot - BIND_ACTION) : "Action";  // (the page numbers the unnamed)
     return slot >= 0 && slot < BIND_KEY_COUNT ? k_names[slot] : "?";
+}
+
+const char *bind_tab_help(int slot) {
+    if (slot >= BIND_L && slot <= BIND_ZR) return "The pause menu's main tabs. Tab and tab 2 do the same.";
+    if (slot == BIND_MENU_SUBTAB_PREV || slot == BIND_MENU_SUBTAB_NEXT) return "Inside a tab: the inventory's categories, the quest log's lists.";
+    return NULL;
 }
 
 const char *bind_input_group(int slot) { return bind_key_gyro(slot) ? "gyro" : NULL; }
@@ -146,6 +155,183 @@ static bool contains_ci(const char *hay, const char *needle) {
     return false;
 }
 
+// ------------------------------------------------------------------ the letters on a controller (#807, #1969)
+// An 8BitDo or a Flydigi with Xbox letters says it is Nintendo's in its Switch mode, so its icons were Nintendo's.
+// The player says which letters it has. Such a controller sends the button printed A either as the button of that place
+// or as Nintendo's A, the one on the right, and nothing it says of itself tells which: one press of the bottom button
+// does. Sent by letter, A / B and X / Y change places as they come in, and from there every button is where it is.
+// Kept by USB vendor and product, so two alike share an entry: a serial number would tell them apart, but it is often
+// the controller's Bluetooth address, and players paste their settings file in public.
+typedef struct { uint16_t vendor, product; uint8_t letters; bool by_letter; } PadModel;
+static PadModel models[64];  // (letters PAD_LETTERS_AUTO: a free place)
+static _Atomic bool letters_dirty;
+static _Atomic int ask_letters;  // the choice that waits for the bottom button
+static int ask_vendor, ask_product;
+static Uint64 ask_start;
+
+static PadModel *model_of(int vendor, int product) {
+    if (vendor || product)
+        for (size_t i = 0; i < sizeof models / sizeof *models; i++)
+            if (models[i].letters && models[i].vendor == vendor && models[i].product == product) return &models[i];
+    return NULL;
+}
+static PadModel *model_new(int vendor, int product) {
+    PadModel *m = model_of(vendor, product);
+    for (size_t i = 0; !m && i < sizeof models / sizeof *models; i++)
+        if (!models[i].letters) m = &models[i], *m = (PadModel){(uint16_t)vendor, (uint16_t)product, PAD_LETTERS_AUTO, false};
+    return m;
+}
+int bind_pad_letters(int vendor, int product) {
+    const PadModel *m = model_of(vendor, product);
+    return m ? m->letters : PAD_LETTERS_AUTO;
+}
+
+static _Atomic SDL_JoystickID noted_pad;
+void bind_pad_note(SDL_JoystickID id) { noted_pad = id; }
+SDL_JoystickID bind_pad_current(void) {
+    int n = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&n), id = ids && n > 0 ? ids[0] : 0;
+    for (int i = 0; ids && i < n; i++) if (ids[i] == noted_pad) id = ids[i];
+    SDL_free(ids);
+    return id;
+}
+
+// SDL keeps a mapping for all controllers of one GUID, and for those connected later in the same run: the exchanged one
+// is always made from the first one seen, so a controller that comes back doesn't get it twice.
+typedef struct { SDL_GUID guid; char *first; bool swapped; } PadMap;
+static PadMap maps[64];
+static int nmaps;
+static PadMap *map_of(SDL_GUID g) {
+    for (int i = 0; i < nmaps; i++) if (!memcmp(&maps[i].guid, &g, sizeof g)) return &maps[i];
+    return NULL;
+}
+// "guid,name,a:b0,b:b1,x:b2,y:b3,...": the same with a / b and x / y exchanged
+static char *map_exchanged(const char *map) {
+    char *out = SDL_strdup(map);
+    int field = 0;
+    for (char *p = out; p && *p; p++) {
+        if (p == out || p[-1] == ',') field++;
+        else continue;
+        if (field > 2 && p[1] == ':' && *p) {
+            const char *at = strchr("abxy", *p);
+            if (at) *p = "bayx"[at - "abxy"];
+        }
+    }
+    return out;
+}
+static bool face_held(SDL_Gamepad *g) {
+    for (int b = SDL_GAMEPAD_BUTTON_SOUTH; b <= SDL_GAMEPAD_BUTTON_NORTH; b++)
+        if (SDL_GetGamepadButton(g, (SDL_GamepadButton)b)) return true;
+    return false;
+}
+
+void bind_pad_connected(void) { letters_dirty = true; }
+bool bind_pad_letters_update(void) {
+    if (!atomic_exchange(&letters_dirty, false)) return false;
+    int n = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&n);
+    for (int i = 0; ids && i < n; i++) {
+        const PadModel *m = model_of(SDL_GetGamepadVendorForID(ids[i]), SDL_GetGamepadProductForID(ids[i]));
+        const bool want = m && m->by_letter;
+        const SDL_GUID guid = SDL_GetGamepadGUIDForID(ids[i]);
+        PadMap *k = map_of(guid);
+        if (k ? k->swapped == want : !want) continue;
+        // (a button held meanwhile would never be let go: its release comes as the other one)
+        bool held = false;
+        for (int j = 0; j < n; j++) {
+            SDL_GUID g = SDL_GetGamepadGUIDForID(ids[j]);
+            held |= !memcmp(&g, &guid, sizeof g) && face_held(SDL_GetGamepadFromID(ids[j]));
+        }
+        if (held) { letters_dirty = true; continue; }
+        if (!k) {
+            char *first = nmaps < (int)(sizeof maps / sizeof *maps) ? SDL_GetGamepadMappingForID(ids[i]) : NULL;
+            if (!first) continue;
+            k = &maps[nmaps++], *k = (PadMap){guid, first, false};
+        }
+        char *map = want ? map_exchanged(k->first) : NULL;
+        bool ok = SDL_SetGamepadMapping(ids[i], want ? map : k->first);
+        SDL_free(map);
+        k->swapped = want;  // (also when it failed: it would fail on every turn)
+        LOG("[input] %s: A / B and X / Y %s%s%s\n", SDL_GetGamepadNameForID(ids[i]), want ? "exchanged" : "as they come",
+            ok ? "" : ", failed: ", ok ? "" : SDL_GetError());
+    }
+    SDL_free(ids);
+    return true;
+}
+
+static void result(int kind, int dev, int slot, int other);
+void bind_pad_letters_choose(int vendor, int product, int letters) {
+    ask_letters = PAD_LETTERS_AUTO;
+    if (letters == PAD_LETTERS_AUTO) {
+        PadModel *m = model_of(vendor, product);
+        if (m) m->letters = PAD_LETTERS_AUTO, m->by_letter = false;
+        LOG("[input] controller %04x:%04x: letters automatic\n", vendor, product);
+        letters_dirty = true;
+        result(9, BIND_DEV_PAD, -1, -1);
+        return;
+    }
+    ask_vendor = vendor, ask_product = product, ask_start = SDL_GetTicks();
+    ask_letters = letters;
+}
+int bind_pad_letters_asking(int *ms_left) {
+    const int letters = ask_letters;
+    const int left = BIND_CAPTURE_MS - (int)(SDL_GetTicks() - ask_start);
+    if (letters == PAD_LETTERS_AUTO) return PAD_LETTERS_AUTO;
+    if (left <= 0) { ask_letters = PAD_LETTERS_AUTO; return PAD_LETTERS_AUTO; }
+    if (ms_left) *ms_left = left;
+    return letters;
+}
+static bool letters_event(const SDL_Event *e) {
+    switch (e->type) {
+    case SDL_EVENT_KEY_DOWN:
+        if (e->key.scancode == SDL_SCANCODE_ESCAPE) ask_letters = PAD_LETTERS_AUTO;
+        return true;
+    case SDL_EVENT_TEXT_INPUT: return true;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        return e->gaxis.axis != SDL_GAMEPAD_AXIS_LEFT_TRIGGER && e->gaxis.axis != SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: {
+        const SDL_JoystickID id = e->gbutton.which;
+        const bool south = e->gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH, east = e->gbutton.button == SDL_GAMEPAD_BUTTON_EAST;
+        if ((!south && !east) || input_pad_id_sensor_only(id) || SDL_GetGamepadVendorForID(id) != ask_vendor ||
+            SDL_GetGamepadProductForID(id) != ask_product) return true;
+        const PadMap *k = map_of(SDL_GetGamepadGUIDForID(id));
+        PadModel *m = model_new(ask_vendor, ask_product);
+        if (m) m->by_letter = east != (k && k->swapped), m->letters = (uint8_t)ask_letters;
+        LOG("[input] controller %04x:%04x: %s letters, sent by %s%s\n", ask_vendor, ask_product,
+            ask_letters == PAD_LETTERS_XBOX ? "Xbox" : "Nintendo", m && m->by_letter ? "letter" : "place", m ? "" : " (no room: not kept)");
+        ask_letters = PAD_LETTERS_AUTO;
+        letters_dirty = true;
+        result(9, BIND_DEV_PAD, -1, -1);
+        return true;
+    }
+    default: return false;
+    }
+}
+
+static const char *const k_letters_ini[PAD_LETTERS_COUNT] = {"auto", "nintendo", "xbox"};
+static bool letters_load(const char *key, const char *val) {
+    unsigned vendor, product;
+    char what[16];
+    const int n = sscanf(key, "pad_%4x_%4x_%15s", &vendor, &product, what);  // i18n-skip
+    if (n != 3 || !(vendor || product)) return false;
+    PadModel *m = model_new((int)vendor, (int)product);
+    if (!m) return true;
+    // (the file has the letters first: without them the entry is a free place, and by_letter alone says nothing)
+    if (!strcmp(what, "letters")) {
+        for (int i = 1; i < PAD_LETTERS_COUNT; i++) if (!strcmp(val, k_letters_ini[i])) m->letters = (uint8_t)i;
+    } else if (!strcmp(what, "by_letter") && m->letters) m->by_letter = atoi(val) != 0;
+    letters_dirty = true;
+    return true;
+}
+static void letters_save(FILE *f) {
+    for (size_t i = 0; i < sizeof models / sizeof *models; i++) {
+        const PadModel *m = &models[i];
+        if (!m->letters) continue;
+        fprintf(f, "pad_%04x_%04x_letters = %s\n", m->vendor, m->product, k_letters_ini[m->letters]);
+        if (m->by_letter) fprintf(f, "pad_%04x_%04x_by_letter = 1\n", m->vendor, m->product);
+    }
+}
+
 // Steam Input (a Deck's Gaming Mode) shows every controller as a virtual one of Valve's, an "Xbox 360" pad; SDL gives
 // the controller behind it (type, name) when Steam says, often it doesn't (an 8BitDo: "Steam Virtual Gamepad"). So:
 // PlayStation by its type, Sony vendor or name; Nintendo's by theirs; a Valve pad is the Deck's own controls when it
@@ -158,6 +344,8 @@ static bool contains_ci(const char *hay, const char *needle) {
 #define BIND_TYPE_GAMECUBE (-1)
 #endif
 int bind_pad_family(int type, int vendor, int product, const char *name, bool first) {
+    int letters = bind_pad_letters(vendor, product);
+    if (letters != PAD_LETTERS_AUTO) return letters == PAD_LETTERS_XBOX ? 1 : 0;
     if (type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5 ||
         vendor == 0x054c || contains_ci(name, "playstation") || contains_ci(name, "dualsense") ||
         contains_ci(name, "dualshock") || contains_ci(name, "sixaxis") || contains_ci(name, "ps5") ||
@@ -187,16 +375,13 @@ int bind_label_family(void) {
     extern int input_pad_family(void);  // runtime/hle/input.c (the game's open pad, or SAVAGEWIND_PAD_TYPE)
     int f = input_pad_family();
     if (f) return f;
-    int n = 0;  // start screen: input.c hasn't opened a pad yet
-    SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    if (ids && n > 0)
-        f = bind_pad_family(SDL_GetGamepadTypeForID(ids[0]), SDL_GetGamepadVendorForID(ids[0]),
-                            SDL_GetGamepadProductForID(ids[0]), SDL_GetGamepadNameForID(ids[0]), true);
-    SDL_free(ids);
+    SDL_JoystickID id = bind_pad_current();  // start screen: input.c hasn't opened a pad yet
+    if (id)
+        f = bind_pad_family(SDL_GetGamepadTypeForID(id), SDL_GetGamepadVendorForID(id), SDL_GetGamepadProductForID(id),
+                            SDL_GetGamepadNameForID(id), true);
     return f;
 }
 
-static void result(int kind, int dev, int slot, int other);
 static int act_default(int dev, int id);
 static void act_refresh(void);
 static bool climb_on(int dev);  // (the ledge prompt, further down)
@@ -259,33 +444,44 @@ void bind_reset_slot(int slot) {
     act_refresh();
 }
 
-// The controller's confirm and back buttons in the Xbox convention, as the button says ("Xbox: A confirms"): the
-// Switch's A on the bottom button and its B on the right one. From Nintendo's layout the two, and every action on
-// either of the two host buttons, take each other's. Then the game's own A and B actions still on the other one of the
-// two follow them: bindings made one by one, or an earlier swap, can leave some behind. The button used to swap back
-// and forth, so a press after a swap kept from the last session put confirm back on the right button and left Cancel
-// (letting go of a wall, closing the paraglider, leaving a talk) on the confirm button (#934). Already in the Xbox
-// convention, the Switch's buttons stay; Reset controller to defaults goes back to Nintendo's.
-void bind_swap_ab(void) {
+// Which of the controller's buttons confirms: the right one with back at the bottom (Nintendo's places), the bottom one
+// with back on the right (Xbox, PlayStation), or neither: other buttons, or a game action of A or B on the other one of
+// the two (#934: Cancel left on the confirm button). (The hidden actions have no row: one of them says nothing.)
+int bind_confirm(void) {
+    const int a = g_bind_pad[BIND_A], b = g_bind_pad[BIND_B];
+    const bool bottom = bind_ab_swapped();
+    if (!bottom && (a != SDL_GAMEPAD_BUTTON_EAST || b != SDL_GAMEPAD_BUTTON_SOUTH)) return CONFIRM_CUSTOM;
+    for (int id = 0; id < ACT_COUNT; id++) {
+        const int sb = act_switch_button(id);
+        if (!act_hidden(id) && ((sb == BIND_A && g_act_pad[id] == b) || (sb == BIND_B && g_act_pad[id] == a))) return CONFIRM_CUSTOM;
+    }
+    return bottom ? CONFIRM_BOTTOM : CONFIRM_RIGHT;
+}
+
+// Puts confirm at the bottom and back on the right, or the other way round. From one to the other the two, and every
+// action on either host button, take each other's; from any other layout each goes to its button as a whole. Then the
+// game's own A and B actions still on the other one of the two follow them: bindings made one by one, or an earlier
+// swap, can leave some behind (#934: letting go of a wall, closing the paraglider, leaving a talk on the confirm button).
+void bind_confirm_at(bool bottom) {
     const int south = SDL_GAMEPAD_BUTTON_SOUTH, east = SDL_GAMEPAD_BUTTON_EAST;
-    int a = g_bind_pad[BIND_A], b = g_bind_pad[BIND_B];
-    if (a < 0 || b < 0 || a == b) return;
-    if (a != south || b != east) {
-        g_bind_pad[BIND_A] = (int16_t)b, g_bind_pad[BIND_B] = (int16_t)a;
+    const int a = bottom ? south : east, b = bottom ? east : south;
+    if (g_bind_pad[BIND_A] == b && g_bind_pad[BIND_B] == a) {
+        g_bind_pad[BIND_A] = (int16_t)a, g_bind_pad[BIND_B] = (int16_t)b;
         for (int id = 0; id < ACT_COUNT; id++) {
             if (g_act_pad[id] == a) act_set(BIND_DEV_PAD, id, b);
             else if (g_act_pad[id] == b) act_set(BIND_DEV_PAD, id, a);
         }
         climb_swap(BIND_DEV_PAD, a, b);
-        a = g_bind_pad[BIND_A], b = g_bind_pad[BIND_B];
+    } else {
+        if (g_bind_pad[BIND_A] != a) bind_move_whole(BIND_DEV_PAD, BIND_A, a);
+        if (g_bind_pad[BIND_B] != b) bind_move_whole(BIND_DEV_PAD, BIND_B, b);
     }
-    if (a == south && b == east)
-        for (int id = 0; id < ACT_COUNT; id++) {
-            int sb = act_switch_button(id);
-            if (sb == BIND_A && g_act_pad[id] == east) act_set(BIND_DEV_PAD, id, south);
-            else if (sb == BIND_B && g_act_pad[id] == south) act_set(BIND_DEV_PAD, id, east);
-        }
-    LOG("[input] controller: confirm and back in the Xbox convention (A on %s, B on %s)\n", k_pad_ini[a], k_pad_ini[b]);
+    for (int id = 0; id < ACT_COUNT; id++) {
+        const int sb = act_switch_button(id);
+        if (sb == BIND_A && g_act_pad[id] == b) act_set(BIND_DEV_PAD, id, a);
+        else if (sb == BIND_B && g_act_pad[id] == a) act_set(BIND_DEV_PAD, id, b);
+    }
+    LOG("[input] controller: %s confirms, %s goes back\n", k_pad_ini[a], k_pad_ini[b]);
     result(6, BIND_DEV_PAD, -1, -1);
 }
 
@@ -349,6 +545,7 @@ void bind_capture_begin_whole(int dev, int slot) {
 bool bind_capture_is_alt(void) { return cap_dev >= 0 && cap_alt; }
 
 void bind_capture_cancel(void) {
+    ask_letters = PAD_LETTERS_AUTO;
     if (cap_dev < 0) return;
     result(3, cap_dev, cap_slot, -1);
     cap_dev = -1;
@@ -438,13 +635,42 @@ int bind_move_whole(int dev, int slot, int host) {
     return other;
 }
 
+static bool subtab_slot(int slot) { return slot == BIND_MENU_SUBTAB_PREV || slot == BIND_MENU_SUBTAB_NEXT; }
+static bool maintab_slot(int slot) { return slot >= BIND_L && slot <= BIND_ZR; }
+
+// A pause menu's main tabs and what is inside a tab can't switch on the same press: a sub-tab row takes its button from
+// the main tab rows, and they take it back the same way (D1658). The one that loses it is left with none, not with the
+// other's old button, which may be a menu button too. Only these: a sub-tab row put on Menu: confirm must not leave the
+// menus without one. Returns the row that lost its button, or -1.
+static int tabs_take(int dev, int slot, int host) {
+    if (!subtab_slot(slot) && !maintab_slot(slot)) return -1;
+    const int none = dev == BIND_DEV_PAD ? -1 : 0;
+    int16_t *t = dev == BIND_DEV_PAD ? g_bind_pad : g_bind_key, *t2 = dev == BIND_DEV_PAD ? g_bind_pad2 : g_bind_key2;
+    int lost = -1;
+    for (int i = 0; i < BIND_KEY_COUNT; i++) {
+        if (subtab_slot(slot) ? !maintab_slot(i) : !subtab_slot(i)) continue;
+        if (t[i] == host) t[i] = (int16_t)none, lost = i;
+        if (t2[i] == host) t2[i] = (int16_t)none, lost = i;
+    }
+    if (lost >= 0) LOG("[input]   %s has lost that button\n", k_names[lost]);
+    return lost;
+}
+
+// A main tab row with no button of its own (tabs_take, Unbind): the actions of its Switch input keep theirs
+static bool tab_unbound(int dev, int slot) {
+    return maintab_slot(slot) && act_host(dev, dev == BIND_DEV_PAD ? g_bind_pad[slot] : g_bind_key[slot]) == ACT_NONE;
+}
+
 // Every action on the page is on the button of its Switch input (so the Simple mode says what each button does)
 bool bind_actions_follow(void) {
     for (int id = 0; id < ACT_COUNT; id++) {
         const int b = act_switch_button(id);
         if (act_hidden(id) || b < 0) continue;
-        if (g_act_pad[id] != act_host(BIND_DEV_PAD, g_bind_pad[b]) || g_act_key[id] != act_host(BIND_DEV_KEY, g_bind_key[b]) ||
-            g_act_pad2[id] != act_host(BIND_DEV_PAD, g_bind_pad2[b]) || g_act_key2[id] != act_host(BIND_DEV_KEY, g_bind_key2[b]))
+        if (!tab_unbound(BIND_DEV_PAD, b) && (g_act_pad[id] != act_host(BIND_DEV_PAD, g_bind_pad[b]) ||
+                                              g_act_pad2[id] != act_host(BIND_DEV_PAD, g_bind_pad2[b])))
+            return false;
+        if (!tab_unbound(BIND_DEV_KEY, b) && (g_act_key[id] != act_host(BIND_DEV_KEY, g_bind_key[b]) ||
+                                              g_act_key2[id] != act_host(BIND_DEV_KEY, g_bind_key2[b])))
             return false;
     }
     return !climb_bound();
@@ -455,18 +681,23 @@ void bind_actions_follow_now(void) {
     for (int id = 0; id < ACT_COUNT; id++) {
         const int b = act_switch_button(id);
         if (act_hidden(id) || b < 0) continue;
-        act_set(BIND_DEV_PAD, id, act_host(BIND_DEV_PAD, g_bind_pad[b]));
-        act_set(BIND_DEV_KEY, id, act_host(BIND_DEV_KEY, g_bind_key[b]));
-        act_set2(BIND_DEV_PAD, id, act_host(BIND_DEV_PAD, g_bind_pad2[b]));
-        act_set2(BIND_DEV_KEY, id, act_host(BIND_DEV_KEY, g_bind_key2[b]));
+        if (!tab_unbound(BIND_DEV_PAD, b)) {
+            act_set(BIND_DEV_PAD, id, act_host(BIND_DEV_PAD, g_bind_pad[b]));
+            act_set2(BIND_DEV_PAD, id, act_host(BIND_DEV_PAD, g_bind_pad2[b]));
+        }
+        if (!tab_unbound(BIND_DEV_KEY, b)) {
+            act_set(BIND_DEV_KEY, id, act_host(BIND_DEV_KEY, g_bind_key[b]));
+            act_set2(BIND_DEV_KEY, id, act_host(BIND_DEV_KEY, g_bind_key2[b]));
+        }
     }
 }
 
 // Bind `host` to `slot`; only legacy host slots swap. Actions, Walk, Tilt and gyro allow shared inputs.
 static void assign(int dev, int slot, int host) {
     if (cap_whole && !bind_slot_is_action(slot)) {
-        int moved = bind_move_whole(dev, slot, host);
-        result(moved >= 0 ? 2 : 1, dev, slot, moved);
+        int moved = bind_move_whole(dev, slot, host), lost = tabs_take(dev, slot, host);
+        act_refresh();
+        result(moved >= 0 ? 2 : lost >= 0 ? 8 : 1, dev, slot, moved >= 0 ? moved : lost);
         return;
     }
     if (cap_alt) {
@@ -476,7 +707,9 @@ static void assign(int dev, int slot, int host) {
             return;
         }
         bind_set2(dev, slot, host);
-        result(1, dev, slot, -1);
+        int lost = tabs_take(dev, slot, host);
+        act_refresh();
+        result(lost >= 0 ? 8 : 1, dev, slot, lost);
         return;
     }
     if (bind_slot_is_action(slot)) {  // an action may share its key with any other: nothing swaps
@@ -498,11 +731,13 @@ static void assign(int dev, int slot, int host) {
         dev == BIND_DEV_PAD ? k_pad_ini[host] : bind_key_label(host), other >= 0 ? " (swapped with " : "",
         other >= 0 ? k_names[other] : "", other >= 0 ? ")" : "");
     if (other >= 0) LOG("[input]   %s -> %s\n", k_names[other], dev == BIND_DEV_PAD ? bind_pad_label(t[other], 0) : bind_key_label(t[other]));
-    result(other >= 0 ? 2 : 1, dev, slot, other);
+    int lost = tabs_take(dev, slot, host);
     act_refresh();
+    result(other >= 0 ? 2 : lost >= 0 ? 8 : 1, dev, slot, other >= 0 ? other : lost);
 }
 
 bool bind_capture_event(const SDL_Event *e) {
+    if (bind_pad_letters_asking(NULL)) return letters_event(e);
     int dev = cap_dev;
     if (dev < 0) return false;
     // which sides this capture takes (BIND_DEV_ANY: both, the controller only where the input has a controller side)
@@ -573,6 +808,7 @@ bool bind_capture_event(const SDL_Event *e) {
 static bool act_settings_load(const char *key, const char *val);
 static void act_migrate(int dev, int slot);
 bool bind_settings_load(const char *key, const char *val) {
+    if (!strncmp(key, "pad_", 4)) return letters_load(key, val);
     if (!strncmp(key, "act_", 4)) return act_settings_load(key, val);
     bool pad2 = !strncmp(key, "bind_pad2_", 10), kb2 = !strncmp(key, "bind_key2_", 10);
     if (pad2 || kb2) {
@@ -615,6 +851,7 @@ bool bind_settings_load(const char *key, const char *val) {
 static void act_settings_save(FILE *f);
 void bind_settings_save(FILE *f) {
     act_settings_save(f);
+    letters_save(f);
     for (int i = 0; i < BIND_KEY_COUNT; i++)
         if (bind_pad_slot(i) && g_bind_pad[i] != k_def_pad[i] && g_bind_pad[i] >= -1 && g_bind_pad[i] < PADB_HOST_COUNT)
             fprintf(f, "bind_pad_%s = %s\n", k_ini[i], g_bind_pad[i] < 0 ? "none" : k_pad_ini[g_bind_pad[i]]);
@@ -651,7 +888,7 @@ static bool climb_on(int dev) {
     return dev == BIND_DEV_PAD ? climb_pad[0] >= 0 || climb_pad[1] >= 0 : climb_key[0] > 0 || climb_key[1] > 0;
 }
 static bool climb_bound(void) { return climb_on(BIND_DEV_KEY) || climb_on(BIND_DEV_PAD); }
-static void climb_swap(int dev, int a, int b) {  // (the two buttons change places: bind_swap_ab, bind_move_whole)
+static void climb_swap(int dev, int a, int b) {  // (the two buttons change places: bind_confirm_at, bind_move_whole)
     int16_t *c = dev == BIND_DEV_PAD ? climb_pad : climb_key;
     for (int i = 0; i < 2; i++)
         if (c[i] != ACT_NONE) c[i] = (int16_t)(c[i] == a ? b : c[i] == b ? a : c[i]);

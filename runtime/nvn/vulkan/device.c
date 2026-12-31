@@ -27,6 +27,7 @@
 #include "../../perfcount.h"
 #include "../../prof.h"
 #include "../../settings.h"
+#include "../../start_watch.h"
 #include "../../gpu_select.h"
 #include "../../ui/menu.h"
 #include "../../window_size.h"
@@ -41,6 +42,7 @@
 #include "cache_gate.h"
 #include "heap_marker.h"
 #include "dummy_depth.h"
+#include "feedback_intel.h"
 #include "pre_unread.h"
 #include "fsr_api.h"
 #include "xess.h"
@@ -519,6 +521,15 @@ static void pick_device(void) {
         if (getenv("SAVAGEWIND_TEST_SPARSE_AUTO") && g_settings.sparse_heap == SPARSE_HEAP_AUTO && !getenv("SAVAGEWIND_VK_SPARSE_HEAP"))
             pick = heap_on_trial = !heap_marker_whole();
         plat_guest_sparse_heap_configure(pick);
+        {   // (before anything here uses the game's memory's size)
+            VkPhysicalDeviceMaintenance3Properties m3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
+            VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, .pNext = &m3};
+            VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv};
+            vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+            kernel_memory_card(&(GameMemoryCard){.nvidia = drv.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY,
+                                                 .sparse = plat_guest_sparse_heap_enabled(), .vram_mb = local >> 20,
+                                                 .alloc_max = m3.maxMemoryAllocationSize});
+        }
         heap_mirror_pick(&mp);
     }
 #endif
@@ -1095,12 +1106,13 @@ static void create_device(void) {
     // RADV on GCN chips (Polaris, Vega and older) drew the loops wrong: the pause menus' blurred background came out
     // black and their cursor off its slot (RX 560, issue #90); RDNA (the Steam Deck, a 660M) is fine. Those take the
     // copies; SAVAGEWIND_VK_FEEDBACK_LOOP=1 turns the loops on there anyway.
-    // Intel integrated GPUs (Iris Plus on Mesa ANV, UHD / Iris Xe on Intel's Windows driver) drew them wrong as well:
-    // flickering text and UI edges, white slivers in the sky, shredded menu labels (#342, #352, #399); with the copies
-    // all of it went away, and 0.3.1 (copies) never had it. They take the copies too. So does Intel Arc: an A770 on
-    // the Windows driver (101.9175) drew orange seams along triangle edges in the world and none on the title screen,
-    // where no pass loops (#1421).
-    bool intel_gpu = g_vk.props.vendorID == 0x8086;
+    // Intel integrated GPUs (UHD / Iris Xe on Intel's Windows driver) drew them wrong as well: flickering text and UI
+    // edges, white slivers in the sky, shredded menu labels (#352, #399); with the copies all of it went away, and 0.3.1
+    // (copies) never had it. An Iris Plus on Mesa ANV had a wrong picture too (#342), never tied to the loops or
+    // cleared of them. They take the copies. So does Intel Arc: an A770 on the Windows driver (101.9175) drew orange seams along
+    // triangle edges in the world and none on the title screen, where no pass loops (#1421). Iris Xe on a Mesa from 25.2.8 on
+    // draws them right (#1986): feedback_intel.h.
+    bool intel_gpu = feedback_intel_copies(&g_vk.props, drv.driverID);
     // Vega (Renoir, Raven) draws the loops right: with the pipeline libraries off (below) the picture was correct at 45 to
     // 60 fps with the loops on and 8 to 12 fps with the copies (#291).
     bool gcn_off = ((radv_gcn() && !radv_vega()) || win_legacy || intel_gpu) && !getenv("SAVAGEWIND_VK_FEEDBACK_LOOP");
@@ -1624,7 +1636,11 @@ static void create_device(void) {
     xess_probe(g_vk.inst, g_vk.dev, g_vk.phys);  // (makes the XeSS context where libxess.dll is next to the game)
     if (g_settings.upscaler == UPSCALE_FSR4 && !fsr4_available()) {  // (a settings file from a PC with an AMD Radeon)
         g_settings.upscaler = fsr3_available() && fsr3_upscaler_enabled() ? UPSCALE_FSR3 : UPSCALE_SPATIAL;
-        LOG("[fsr] FSR 4 is not offered on this GPU: upscaler %d instead\n", g_settings.upscaler);
+        int why = fsr4_state();
+        LOG("[fsr] the Upscaler setting is FSR 4, which can't run here (%s): %s instead\n",
+            why == FSR4_NOT_AMD ? "not an AMD Radeon" : why == FSR4_NO_LIBRARY ? "no AMD library for it"
+                                                                              : "not offered for this GPU or its driver",
+            g_settings.upscaler == UPSCALE_FSR3 ? "FSR 3" : "FSR 1");
     }
     if (g_settings.upscaler == UPSCALE_XESS && !xess_available()) {  // (a settings file from a PC with libxess.dll)
         g_settings.upscaler = fsr3_available() && fsr3_upscaler_enabled() ? UPSCALE_FSR3 : UPSCALE_SPATIAL;
@@ -1849,6 +1865,7 @@ static void pre_refused_check(const char *why) {  // (at load)
 // and "again" for the next start, which takes the file as refused, so it is made again, or "made" once it was
 static const char PC_UNREAD[] = "whole, but the driver can't read what is in it";
 static bool pre_alone, pre_from_file;  // no other savagewind.exe was open as this start loaded it; it was loaded
+static bool pipes_from_file;           // (vk_pipelines.bin, which has the compute shaders)
 static PreNote pre_unread_note(void) {
     char path[512], key[24], was[24] = "", is[16] = "";
     pre_refused_key(path, sizeof path, key, sizeof key);
@@ -1951,6 +1968,7 @@ static void pipeline_cache_load(void) {
     }
     g_vk.pcache = pc_open("vk_pipelines.bin", !pc_off, false, path, sizeof path, &sz, &why);
     pc_log("pipeline cache", path, sz, why);
+    pipes_from_file = sz && !why;
     pc_state(false, sz, why);
     if (!g_vk.gpl || pc_off) pc_state(true, 0, pc_off ? why : "not used without pipeline libraries");
     if (g_vk.gpl && !pc_off) {
@@ -1983,6 +2001,36 @@ VkPipelineCache vk_precompiled_cache(void) {
     return g_vk.pcache_pre;
 }
 
+// precompile.c, after another process filled them (apart_run): this one's caches as the next start would read them. The
+// ones there were stay: a pipeline being made may hold them. No pre-warm runs, and the start screen makes none.
+bool vk_caches_read_again(void) {
+    if (!g_vk.dev || pc_off) return false;
+    char path[512];
+    size_t sz;
+    const char *why = PC_NO_FILE;
+    pthread_mutex_lock(&pc_save_lock);
+    VkPipelineCache c = pc_open("vk_pipelines.bin", true, true, path, sizeof path, &sz, &why);
+    if (c) {
+        __atomic_store_n(&g_vk.pcache, c, __ATOMIC_RELEASE);
+        atomic_store(&pc_new, 0);
+        pipes_from_file = true;
+        pc_state(false, sz, NULL);
+        pc_log("pipeline cache", path, sz, NULL);
+    }
+    bool ok = c != VK_NULL_HANDLE;
+    why = PC_NO_FILE;
+    c = g_vk.gpl ? pc_open("vk_precompiled.bin", true, true, path, sizeof path, &sz, &why) : VK_NULL_HANDLE;
+    if (c) {
+        __atomic_store_n(&g_vk.pcache_pre, c, __ATOMIC_RELEASE);
+        pre_from_file = true;
+        pre_refused = NULL;
+        pc_state(true, sz, NULL);
+        pc_log("precompiled shaders", path, sz, NULL);
+    } else if (g_vk.gpl) LOG("[vk] precompiled shaders: none (%s: %s)\n", path, why);
+    pthread_mutex_unlock(&pc_save_lock);
+    return ok && c;
+}
+
 // precompile.c: whether vk_precompiled.bin is there for this GPU, driver and shader translator (its header), and was
 // good when this start read it (pre_refused)
 bool vk_precompiled_cache_ok(void) {
@@ -1998,6 +2046,10 @@ bool vk_precompiled_cache_ok(void) {
               !memcmp(h.uuid, want.uuid, VK_UUID_SIZE) && !memcmp(h.shaders, want.shaders, sizeof h.shaders) && h.size;
     if (f) fclose(f);
     return ok;
+}
+
+bool vk_precompiled_cache_kept(void) {
+    return g_vk.dev && g_vk.gpl && !pc_off && pipes_from_file && pre_from_file && !pre_refused && vk_precompiled_cache_ok();
 }
 
 // A finished temporary file in place of path, in one step (the old file stays whole until then).
@@ -2101,10 +2153,11 @@ void vk_pipeline_cache_save(void) { pipeline_cache_save(true); }
 static void vk_pipeline_cache_save_try(void) { pipeline_cache_save(false); }  // (the saves along the way in play)
 
 // exec.c, after each library made in the precompiled shaders' cache: hit = it had it
-static _Atomic int pre_new;
+static _Atomic int pre_new, pre_compiled;
 void vk_precompiled_cache_note(bool hit) {
-    if (!hit) atomic_fetch_add(&pre_new, 1);
+    if (!hit) atomic_fetch_add(&pre_new, 1), atomic_fetch_add(&pre_compiled, 1);
 }
+int vk_precompiled_compiled(void) { return atomic_load(&pre_compiled); }
 
 // precompile.c, along the way and at its end (not written again when nothing in it is new)
 bool vk_precompiled_cache_save(void) {
@@ -2951,7 +3004,9 @@ static VkResult queue_present(VkQueue q, const VkPresentInfoKHR *info, uint64_t 
     bool mark = id && id == rid;
     if (mark) vk_reflex_present_marker(info->pSwapchains[0], id, false);
     if (!timed) {
+        uint64_t t0 = start_watch_on() ? SDL_GetTicksNS() : 0;
         VkResult r = vkQueuePresentKHR(q, &pi);
+        if (t0) start_watch_took(START_PRESENT, SDL_GetTicksNS() - t0);
         if (mark) vk_reflex_present_marker(info->pSwapchains[0], id, true);
         return r;
     }
@@ -4408,7 +4463,8 @@ static int boot_splash_thread(void *arg) {
     (void)arg;
     while (atomic_load(&boot_drawing)) {
         gpu_lock();
-        if (atomic_load(&boot_drawing)) boot_splash_frame();
+        uint64_t t0 = SDL_GetTicksNS();
+        if (atomic_load(&boot_drawing)) boot_splash_frame(), start_watch_took(START_PICTURE, SDL_GetTicksNS() - t0);
         gpu_unlock();
         SDL_Delay(16);  // (~60 a second: the picture moves slowly)
     }
@@ -4600,6 +4656,7 @@ static void present_locked(NvnTexture *t, uint64_t rid) {
     { SW_ZONE("present/collect_ground"); collect_ground_copy(b); }
     t0 += pso_wait();  // (not the acquire's time)
     bool held = boot_held();
+    if (start_watch_on()) start_watch_frame(framepace_title_ui(), framepace_loading_ui());
     if (!held && boot_splash_active()) boot_splash_close();  // (the game's own frames from here on)
     // HDR: the game copied its float 10-bit image (linear, HUD included) into the 8-bit image it presents (hdr.c). Use
     // the float source instead, so the picture keeps the tonemap's highlights. The boot picture is SDR and has its own
@@ -4668,10 +4725,12 @@ static void present_locked(NvnTexture *t, uint64_t rid) {
         if (winsize_virtual(&iw, &ih) && (iw != (int)dw || ih != (int)dh)) {
             output_scale(iw, ih, g_settings.wide_view, &os);
             output_scale_fit_source(iw, ih, src->width, src->height, &os);
+            output_scale_loading_sides(iw, &os);
             output_scale_screen(dw, dh, iw, ih, &os);
         } else {
             output_scale(dw, dh, g_settings.wide_view, &os);
             output_scale_fit_source(dw, dh, src->width, src->height, &os);
+            output_scale_loading_sides(dw, &os);
         }
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh;
         float crop[4] = {(float)os.crop[0], (float)os.crop[1], (float)os.crop[2], (float)os.crop[3]};  // (uv origin, size)
@@ -4685,7 +4744,9 @@ static void present_locked(NvnTexture *t, uint64_t rid) {
         }
         VkCommandBuffer cb = vk_cmd();
         float pv[8] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
-        memcpy(g_shot_crop, crop, sizeof crop);
+        // (a screenshot is the game's picture: without the loading screen's sides)
+        static const float whole[4] = {0, 0, 1, 1};
+        memcpy(g_shot_crop, crop[2] > 1 ? whole : crop, sizeof crop);
         uint64_t td = SDL_GetTicksNS();
         // the generated frames, as the game's are (crop, anti-aliasing, menu), then this one: spaced evenly over a frame
         for (int k = 0; k < ngen; k++) {
@@ -5287,10 +5348,6 @@ void ui_window_init(void) {
     if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) FATAL("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
     pick_device();
     create_device();
-    if (g_settings.upscaler == UPSCALE_FSR4 && !fsr4_available()) {  // (a settings file from a PC with an AMD Radeon)
-        g_settings.upscaler = fsr3_available() && fsr3_upscaler_enabled() ? UPSCALE_FSR3 : UPSCALE_SPATIAL;
-        LOG("[fsr] FSR 4 is not offered on this GPU: upscaler %d instead\n", g_settings.upscaler);
-    }
     create_swapchain();
     vk_exec_init();
     vk_shaders_init();
@@ -5363,7 +5420,9 @@ static void window_event_log(const SDL_Event *e) {
     default: return;
     }
     static unsigned n;  // (a few hundred: a window that flickers between states doesn't fill the log)
-    if (n++ < 400) LOG("[window] %s (frame %llu)\n", what, (unsigned long long)total_frames);
+    if (n++ >= 400) return;
+    if (start_watch_on()) LOG("[window] %s (%.2f s after the start)\n", what, start_watch_s());
+    else LOG("[window] %s (frame %llu)\n", what, (unsigned long long)total_frames);
 }
 
 // One window event (the main thread's loop, ui_run).
@@ -5414,6 +5473,11 @@ static void hang_watch(void) {
         dumped = true;
         LOG("[hang-watch] no frame for %d s (frame %llu): the game's threads\n", watch_s, (unsigned long long)total_frames);
         extern void kernel_dump_threads_try(void);  // runtime/kernel.c
+        kernel_dump_threads_try();
+    }
+    if (watch_s > 0 && start_watch_tick()) {  // (no title screen yet, #1991)
+        LOG("[start] no title screen %.0f s after the start: the game's threads\n", start_watch_s());
+        extern void kernel_dump_threads_try(void);
         kernel_dump_threads_try();
     }
     // A save still going after 20 s with the game running (#1899): the same, once for each

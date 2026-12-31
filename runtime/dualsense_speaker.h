@@ -116,6 +116,26 @@ static inline float dualsense_speaker_duck_factor(int mode, bool active, bool he
     return 1.0f;
 }
 
+// The main speakers' level of the handheld cues, in percent, as the mode has it: where the slider stands until it is moved
+static inline int dualsense_speaker_main_own(int mode) {
+    return mode == DS_SPEAKER_FOCUSED ? DS_SPEAKER_MAIN_FOCUSED : DS_SPEAKER_MAIN_LAYERED;
+}
+static inline int dualsense_speaker_main_shown(int mode, int main_pct) {
+    return main_pct == DS_SPEAKER_MAIN_MODE ? dualsense_speaker_main_own(mode) : main_pct;
+}
+// ... and what is kept when the slider is put at pct: back at the mode's own value it follows the mode again
+static inline int dualsense_speaker_main_stored(int mode, int pct) {
+    return pct == dualsense_speaker_main_own(mode) ? DS_SPEAKER_MAIN_MODE : pct;
+}
+// The gain for a slider that was moved. In Focused the Sheikah Sensor stays below the others: at 0 % and 100 % it is as
+// they are, and at the mode's own 25 % it has its own 12 %, with a straight line between those.
+static inline float dualsense_speaker_main_gain(int mode, int main_pct, int duck_kind) {
+    if (duck_kind == DS_DUCK_NONE) return 1.0f;
+    const float g = (float)main_pct / 100.0f;
+    if (mode != DS_SPEAKER_FOCUSED || duck_kind != DS_DUCK_SENSOR) return g;
+    return g <= 0.25f ? g * (0.12f / 0.25f) : 0.12f + (g - 0.25f) * (0.88f / 0.75f);
+}
+
 // Weather -> rain intensity level (0 = off, 1 = light rain / sun shower, 2 = heavy / thunder rain).
 static inline int dualsense_speaker_rain_for_state(uint8_t weather_type, bool active, bool focused,
                                                    bool interior, bool paused, bool in_event, bool cutscene_weather) {
@@ -136,10 +156,12 @@ void dualsense_speaker_set_stream_ready(bool ready);
 bool dualsense_speaker_hid_state(int *vol);
 // Audio-thread lock-free mixer: renders 48 kHz mono samples (350 Hz HPF + soft limiter) for Ch 1-2.
 void dualsense_speaker_mix(float *out_mono, int frames);
-// Called from music_volume.c when a DSP-ADPCM voice is acquired (checks coefficient hash, triggers cue).
-void dualsense_speaker_on_voice(const int16_t *coefs);
-// Main-speaker ducking gain for an ADPCM voice hash (1.0f when Off, inactive, headset-blocked, or unmatched).
-float dualsense_speaker_duck_gain(uint64_t coef_hash);
+// Called from music_volume.c when a DSP-ADPCM voice is acquired (checks coefficient hash, triggers cue). Not 0: the
+// controller plays it too, for dualsense_speaker_duck_gain.
+uint32_t dualsense_speaker_on_voice(const int16_t *coefs);
+// Main-speaker ducking gain for an ADPCM voice hash (1.0f when Off, inactive, headset-blocked, or unmatched). played: what
+// dualsense_speaker_on_voice answered for that voice.
+float dualsense_speaker_duck_gain(uint64_t coef_hash, uint32_t played);
 // Monotonic epoch bumped whenever ducking state changes (acquire load for music_voice_changed).
 uint32_t dualsense_speaker_duck_epoch(void);
 // Game/present-thread weather hook (called from weather_frame; returns immediately when speaker mode is Off).

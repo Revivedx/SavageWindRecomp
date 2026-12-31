@@ -84,6 +84,10 @@ SITES = [
     Site('equip_set_answer', 'code', '94000000/fc000000 36000000/fff8001f 94000000/fc000000 51000c08 7100251f 54000008/ff00001f f00044c9 9106e929', 2),
     Site('inventory_preview_owner', 'ref', '90000008/9f00001f 91000108/ffc003ff f9400114 b4000014/ff00001f f95b1660 94000000/fc000000 b81fc3a0 d10013a1 aa1403e0', 1),
     Site('inventory_equip_preview', 'code', 'a9be7bfd a9014ff4 910003fd 90000008/9f00001f aa0003f4 f9453d08 aa0103f3 f9400100 94000000/fc000000 b4000000/ff00001f b9401a60', 0),
+    # the pause menu closing: the models of what was put on or taken off in it are asked for, slot by slot; and whether
+    # all of them have loaded (the menu waits for it to go)
+    Site('inventory_apply_equip', 'code', 'a9bc7bfd f9000bf7 a90257f6 a9034ff4 910003fd 90000008/9f00001f aa0003f3 f9400108/ffc003ff f9400100 94000000/fc000000 b4000000/ff00001f 90000008/9f00001f 91000108/ffc003ff f9400114', 0),
+    Site('equip_models_ready', 'call', 'a9bf7bfd 910003fd 94000000/fc000000 36000000/fff8001f 94000000/fc000000 36000000/fff8001f 90000008/9f00001f 91000108/ffc003ff f9400108 b94a7908', 2),
     Site('pouch_equip_armor', 'code', 'a9bd7bfd a90157f6 a9024ff4 910003fd 9100a013 aa0003f4 2a0203f5 aa1303e0 2a0103f6', 0),
     Site('armor_series', 'code', '90000003/9f00001f 90000002/9f00001f 91173c42 f9422c63 52800024 14000000/fc000000 f0002c42 910f5042', 0),
     # Text writer's elapsed-time accumulation (dialogue Fast multiplier).
@@ -316,8 +320,13 @@ SITES = [
     # ldr x0, [x20, #0x560]
     Site('as_trigger_wait', 'code', 'b4000000/ff00001f aa0003f4 94000000/fc000000 f942b280 b4000000/ff00001f '
          '90000008/9f00001f 90000009/9f00001f f9400108/ffc003ff f9400129/ffc003ff 90000005/9f00001f', 3),
+    # the animations' list of this update's marks (tools/patches.py _as_mark): a new one, strh w21, [x22]
+    Site('as_mark', 'code', '52800028 aa1303e1 9a8a0136 910022c0 790002d5 790006c8 94000000/fc000000 b9001adf bd001ec8 3943de88', 4),
     # Link's hold on a wall (tools/patches.py _climb_grip_still): the sideways offset under which it counts as none
     Site('climb_grip_still', 'code', 'bd49bd23 3dc017e5 3940b6a9 3d800be5 2d538500 1e214002 1e202008 1e22cc02', 0),
+    # a chemical check's water (tools/patches.py _water_check_gap): ldr s0, [x8, #0x7c]
+    Site('water_check_gap', 'code', '540001a0 7100051f 54000080 350001e8 bd41b800 14000003 f9404808 bd407d00 1e202008 '
+         '1a9fd7e0', 7),
     # the sound system's frame (tools/patches.py _snd_frame_floor): the delta frame, at least 0.5, its timers' step
     Site('snd_frame_floor', 'code', '1e2c1001 1e212000 1e204c28 94000000/fc000000 b4000000/ff00001f bd415660 '
          'aa0003f4 7e21d800', 0),
@@ -341,6 +350,13 @@ SITES = [
     # the wait for the ground (tools/patches.py _tp_gate): is the map around Link not loaded yet? (the world pauses for it)
     Site('tp_gate', 'code', 'd10283ff fd002be8 f90037f9 a905fbfd a9075ff8 a90857f6 a9094ff4 910163fd '
          '90000016/9f00001f', 0),
+    # A stage load is a list of steps, one function run once a frame by its only caller (runtime/loading_hold.c, D1960): the
+    # call; the step's number, 12 being the one that brings Link back and closes the loading screen; and the world whose
+    # flags (+0xa58) the function's first act sets again every frame.
+    Site('load_steps_call', 'code', '12000001 aa1303e0 94000000/fc000000 14000000/fc000000 f94002a0 94000000/fc000000 '
+         'b949ae68', 2),
+    Site('load_step', 'ref', '90000018/9f00001f f9415660 b9400308/ffc003ff 35000008/ff00001f b5000000/ff00001f', 2),
+    Site('load_world', 'got', '90000015/9f00001f aa0003f3 f94002b5/ffc003ff f94002a8 b4000008/ff00001f b94a5909', 2),
     Site('pause_state', 'ref', '90000013/9f00001f b9400268/ffc003ff 35000008/ff00001f 90000008/9f00001f '
          'b9400108/ffc003ff 35000008/ff00001f b9400268/ffc003ff 34000008/ff00001f', 1),
     Site('event_mgr', 'ref', '9000000d/9f00001f 910001ad/ffc003ff f94001a0 aa1703e1 94000000/fc000000 aa1703e0 '
@@ -553,6 +569,11 @@ SITES = [
     # the stamina setter's store, PlayerInfo +0xa4 (tools/patches.py _stamina)
     Site('stamina_store', 'code', '1e204008 94000000/fc000000 bd00a668 f9400ff3 a940fbfd fc4207e8 d65f03c0', 2),
     Site('arrow_stack_full', 'code', '52000017 14000000/fc000000 aa1503e0 52800081 2a1f03e2 94000000/fc000000 0b140008 7101911f', 0),
+    # the pouch's "is there no room for this" at its one exit, and the reading of a save's items (runtime/pouch_room.c)
+    Site('pouch_room', 'code', 'aa1303e0 94000000/fc000000 14000000/fc000000 9101a2a1 aa1503e0 aa1603e2 2a1403e3 '
+         '94000000/fc000000', 0),
+    Site('pouch_load_item', 'code', '94000000/fc000000 f9400348 b4000008/ff00001f 3400001c/ff00001f 7100239f '
+         '54000001/ff00001f b9400ff8 9100a3e0', 0),
     Site('bullet_time_ok', 'code', 'fc1d0fe8 a900fbfd f9000ff5 a9024ff4 910023fd b94cec14 aa0003f3 b94cf815', 0),
     Site('demo_skip_state', 'code', 'b9401268 51000509 7100113f 54000008/ff00001f 9000000a/9f00001f 9100014a/ffc003ff 1000000b/9f00001f 3869694c', 0),
     Site('rain_slip', 'code', '36000000/fff8001f 52b7f016 90000017/9f00001f b90013f6 910043e1 910023e2 f94002f7/ffc003ff bd4017e0', 0),
@@ -883,6 +904,9 @@ SITES = [
     # ... and TextureHandle's second try at a texture that found no room in that pool: mov w0, #1 / ret, empty in the
     # game (the words after it are the next function's start)
     Site('texture_retry', 'code', '52800020 d65f03c0 a9bd7bfd f9000bf5 a9024ff4 910003fd 39406008 9104c015', 0),
+    # ... and where the malice's renderer looks at whether an actor's malice has yet to take its textures (ldrb w8, [x21,
+    # #0x8b0]; mov w9, #3; bics wzr, w9, w8; b.eq): it takes them whether they are there or not
+    Site('malice_draw', 'code', '3962c2a8 52800069 6a28013f 54000000/ff00001f b94002b9 7100073f 5400000b/ff00001f aa1f03fa', 0),
     # ... and the smaller heaps the HD texture pack's own emulator patch (for 1.6.0) also enlarges: UiHeap (28 MB, or
     # 27 MB in the mode the branch before it picks), Havok's HavokMainHeap (45 MB), PhysicsSystem (0x24000: mov w0,
     # #0x4000 / movk w0, #2, lsl #16), PhysicsTempDefault / PhysicsTempLow (384 / 192 KB), GameDataWork (4 MB, in
@@ -961,6 +985,7 @@ OPTIONAL_GROUPS = [
     ('equip_set_open', 'equip_set_layout_equip', 'equip_set_layout_remove', 'equip_set_text_equip',
      'equip_set_text_remove', 'equip_set_choose', 'equip_set_answer', 'pouch_equip_armor', 'armor_series',
      'inventory_equip_preview', 'inventory_preview_owner'),
+    ('inventory_apply_equip', 'equip_models_ready'),  # (without them: no Next / Previous Armor Set)
     ('korok_radar_begin', 'korok_radar_update', 'korok_search', 'korok_search_npc', 'korok_search_linked',
      'korok_panel_focus', 'korok_panel_select', 'korok_picker_tick', 'korok_panel_set_text', 'korok_panel_messages', 'korok_slate_state',
      'korok_shrine_mode',
@@ -1006,7 +1031,9 @@ OPTIONAL_GROUPS = [
     ('kf_angle',),
     ('demo_move_arrive',),
     ('as_trigger_wait',),
+    ('as_mark',),
     ('climb_grip_still',),
+    ('water_check_gap',),
     ('rail_point_radius',),
     ('fx_shader_step',),
     ('phys_tick', 'phys_tick_mt', 'phys_motion_tick', 'phys_motion_tick_c'),
@@ -1050,6 +1077,7 @@ OPTIONAL_GROUPS = [
     ('no_wear_hit', 'no_wear_ret'),
     ('link_life_store', 'link_life_tick'),
     ('stamina_store', 'bow_slow_cost'),  # (Stamina drain: without the second it would scale the bow too)
+    ('load_steps_call', 'load_step', 'load_world'),  # (without all three: no hold of the loading screen)
     ('just_avoid_time_side_step', 'just_avoid_time_back_jump'),  # (Perfect dodge window: without both, the setting does nothing)
     ('guard_just_enter', 'guard_just_calc', 'guard_just_window'),  # (Perfect guard window: without all three, the setting does nothing)
     ('guard_just_read',),  # (Perfect guard window's independent part: without it, the window ends with the action's animation)
@@ -1057,6 +1085,7 @@ OPTIONAL_GROUPS = [
     ('camera_squat_idle', 'camera_enter_start', 'camera_exit_finished', 'camera_exit_active', 'camera_leave'),
     ('horse_crash', 'horse_stop_check'),  # (Cheats > Improved horse controls' stops: without them it does nothing)
     ('horse_ride', 'horse_stick_scale', 'horse_play_rate'),  # (Cheats > Improved horse controls' steering: without them it does nothing)
+    ('pouch_room', 'pouch_load_item'),  # (without both: 100 pieces of armor, as in the game)
     ('arrow_stack_full',),  # (Infinite arrows with 999 of them: without it it does nothing)
     ('bullet_time_ok',),  # (No bullet time: without it it does nothing)
     ('demo_skip_state',),  # (Skip cutscenes: without it it does nothing)
@@ -1085,6 +1114,7 @@ OPTIONAL_GROUPS = [
     ('game_save_buffer',),
     ('game_shrine_buffer', 'game_shrine_heap'),  # (both or neither: the heap is the buffer's whole size)
     ('game_resource_s', 'game_resource_l', 'game_starter_pack', 'game_starter_pack_title'),  # (StarterPackMgr grows inside ForResourceL)
+    ('malice_draw',),  # (without it a malice whose textures found no room in the texture pool is a crash)
     ('texture_retry',),  # (a model texture that found no room once: without it, missing until its model loads again)
     ('game_ui_heap', 'game_ui_heap_b'),
     ('game_havok_heap', 'game_physics_system', 'game_physics_temp', 'game_physics_temp_low'),
@@ -1169,6 +1199,8 @@ KNOWN = {
         'equip_set_text_remove': 0x7000e58cc8,
         'equip_set_choose': 0x7000e59984,
         'equip_set_answer': 0x7000e40a28,
+        'inventory_apply_equip': 0x7000e38600,
+        'equip_models_ready': 0x7000e89090,
         'pouch_equip_armor': 0x7000d96fd8,
         'inventory_equip_preview': 0x7000e3c2d0,
         'inventory_preview_owner': 0x7001e15fb8,
@@ -1302,7 +1334,9 @@ KNOWN = {
         'phys_solver_steps': 0x700156f930,
         'demo_move_arrive': 0x7000c711dc,
         'as_trigger_wait': 0x700077cb64,
+        'as_mark': 0x70014a5b80,
         'climb_grip_still': 0x70011d9f74,
+        'water_check_gap': 0x700080d690,
         'rail_point_radius': 0x7000c89d4c,
         'kf_angle': 0x70012d57fc,
         'phys_tick': 0x70000f5e20,
@@ -1323,6 +1357,9 @@ KNOWN = {
         'persp_unproject_x': 0x7000eb4b58,
         'persp_own_begin': 0x70010bb2ec,
         'persp_own_end': 0x70010bb478,
+        'load_steps_call': 0x7000c3ec70,
+        'load_step': 0x7001e11d84,
+        'load_world': 0x7001e57bd8,
         'pause_state': 0x7001e1611c,
         'tp_gate': 0x70010b7a40,
         'event_mgr': 0x7001e3a638,
@@ -1398,6 +1435,7 @@ KNOWN = {
         'game_shrine_buffer': 0x700156087c,
         'game_shrine_heap': 0x7000d0389c,
         'texture_retry': 0x700131ed0c,
+        'malice_draw': 0x7001252748,
         'game_ui_heap': 0x7000e612ec,
         'game_ui_heap_b': 0x7000e61348,
         'game_havok_heap': 0x700156dfc8,
@@ -1457,6 +1495,8 @@ KNOWN = {
         'horse_stick_scale': 0x70006b1cf4,
         'horse_play_rate': 0x70006b218c,
         'arrow_stack_full': 0x7000d913ec,
+        'pouch_room': 0x7000d913cc,
+        'pouch_load_item': 0x7000d903d0,
         'bullet_time_ok': 0x7000cda080,
         'demo_skip_state': 0x7000d0a2e4,
         'rain_slip': 0x70011d9a9c,

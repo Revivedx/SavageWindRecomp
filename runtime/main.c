@@ -37,6 +37,8 @@
 #include "control.h"
 #include "cli.h"
 #include "launch_flags_boot.h"
+#include "pouch_room.h"
+#include "start_watch.h"
 
 const char *g_romfs_dir;
 uint64_t g_program_id;
@@ -191,6 +193,7 @@ static void boot(const char *root) {
 
     char why[512];
     if (!gamelib_load(root, why, sizeof why)) FATAL("%s\n", why);
+    start_watch_step("the game's code is loaded");
     const char *check_files = getenv("SAVAGEWIND_CRASH_FILE_CHECK");
     gfc_recent_init(check_files && !strcmp(check_files, "1") ? g_game_version : NULL);
     codemods_load(exefs, reboot_idle);
@@ -233,6 +236,7 @@ static void boot(const char *root) {
     uint64_t init_main = hle_register("<rtld_init_main>", rtld_init_main);
     uint64_t fini_main = has_fini ? hle_register("<rtld_fini_main>", rtld_fini_main) : 0;
     KThread *t = kernel_create_main_thread(start, stack_size, prio);
+    start_watch_step("the game starts");
     kernel_run_main(t, t->handle, 0, init_sdk, init_main, fini_main);
 }
 
@@ -296,18 +300,37 @@ static int scan_shaders(const char *root) {
 // --precompile-shaders-if-needed: only when they aren't precompiled for this GPU and driver yet. The pipelines
 // need the Vulkan device: a window is made for it (SAVAGEWIND_PRECOMPILE_NO_PIPELINES=1: translations and SPIR-V
 // only, no window).
+// SAVAGEWIND_PREPARE_PROGRESS=<file>, set by --prepare for the process it starts (launcher.mm prepare_shaders): how far
+// it is goes to that file, the window stays hidden, and without a display there is nothing to do.
 static void *precompile_progress(void *arg) {
     ShaderPrecompile *p = arg;
+    const char *to = getenv("SAVAGEWIND_PREPARE_PROGRESS");
     while (atomic_load(&p->state) < SP_DONE) {
-        fprintf(stderr, "\r[precompile] %3d%%", (int)(shader_precompile_progress(p) * 100));
+        FILE *f = to ? fopen(to, "wb") : NULL;
+        if (f) fprintf(f, "%.4f %d\n", shader_precompile_progress(p), atomic_load(&p->state)), fclose(f);
+        if (!to) fprintf(stderr, "\r[precompile] %3d%%", (int)(shader_precompile_progress(p) * 100));
         SDL_Delay(500);
     }
     return NULL;
 }
 
+bool ui_window_init_cli(void);  // (runtime/nvn/vulkan/device.c: the device on a hidden window; false: no display)
+extern bool vk_pso_prewarm_running(void);
+extern void vk_pipeline_cache_save(void);
+static void prewarm_finish(void) {  // the pipelines' pre-warm that is going: built and kept
+    double w0 = plat_now_ns() / 1e9;
+    while (vk_pso_prewarm_running()) SDL_Delay(100);
+    vk_pipeline_cache_save();
+    fprintf(stderr, "[precompile] pipelines pre-warmed and saved (%.1f s)\n", plat_now_ns() / 1e9 - w0);
+}
 static int precompile_shaders(const char *root, bool if_needed) {
     extern void ui_window_init(void);  // (the Vulkan device, for the pipelines; SAVAGEWIND_HIDDEN keeps the window hidden)
-    if (!getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES")) ui_window_init();
+    if (getenv("SAVAGEWIND_PREPARE_PROGRESS")) {
+        if (!ui_window_init_cli()) {
+            fprintf(stderr, "[precompile] no display: left for the first start\n");
+            return 1;
+        }
+    } else if (!getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES")) ui_window_init();
     // --precompile-shaders-if-needed: nothing to do when they were made for this translator, GPU and driver (the
     // status needs the device made above: without it a new driver isn't seen). For a launcher or script that calls
     // it before every start: a run on precompiled shaders still makes every library again (about a minute).
@@ -316,6 +339,9 @@ static int precompile_shaders(const char *root, bool if_needed) {
         int nsh = 0;
         if (shader_precompile_status(&nsh, date, sizeof date) == 1) {
             fprintf(stderr, "[precompile] up to date: %d shaders, %s\n", nsh, date);
+            // (after a crash in the last run's pre-warm: this one's, begun with the device, has to get to its end here
+            // too, or the crashes left in it would close the game at its start)
+            if (shader_apart_process()) prewarm_finish();
             return 0;
         }
     }
@@ -328,14 +354,10 @@ static int precompile_shaders(const char *root, bool if_needed) {
     if (started) pthread_join(t, NULL);
     fprintf(stderr, "\n[precompile] %s: %d shaders, %d translations (%d made, %d cached, %d failed) in %.1f s%s%s\n",
             ok ? "done" : "stopped", p.shaders, p.keys, p.made, p.cached, p.failed, p.seconds, ok ? "" : ": ", ok ? "" : p.why);
-    if (!getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES")) {  // the seeded pipelines' pre-warm it started: built and kept
-        extern bool vk_pso_prewarm_running(void);
-        extern void vk_pipeline_cache_save(void);
-        double w0 = plat_now_ns() / 1e9;
-        while (vk_pso_prewarm_running()) SDL_Delay(100);
-        vk_pipeline_cache_save();
-        fprintf(stderr, "[precompile] pipelines pre-warmed and saved (%.1f s)\n", plat_now_ns() / 1e9 - w0);
-    }
+    if (!getenv("SAVAGEWIND_PRECOMPILE_NO_PIPELINES")) prewarm_finish();
+#if defined(_WIN32) || defined(__linux__)
+    plat_exit_status = ok ? 0 : 1;  // (with a device up, the exit goes through plat_terminate)
+#endif
     return ok ? 0 : 1;
 }
 
@@ -531,7 +553,7 @@ int main(int argc, char **argv) {
     {   // (before the renderer: it sizes its view of the heap by HEAP_MAX). SAVAGEWIND_GAME_MEMORY_MB=<MB> overrides
         // game_memory_mb for one run (a launcher starting the game with an HD texture pack)
         const char *e = getenv("SAVAGEWIND_GAME_MEMORY_MB");
-        kernel_memory_setup(e && *e ? atoi(e) : g_settings.game_memory_mb);
+        kernel_memory_setup(e && *e ? atoi(e) : g_settings.game_memory_mb, SDL_GetSystemRAM());
     }
     static const char *const sparse_heap_modes[SPARSE_HEAP_COUNT] = {"auto", "on", "off"};
     int sparse_heap = g_settings.sparse_heap;
@@ -666,6 +688,12 @@ int main(int argc, char **argv) {
                 settings_save();
                 launch_play_restart(root, "ray tracing changed");
             }
+            // The game's memory changed there (Mods > More memory for HD textures): its size was settled before that window
+            // opened, so Play went on with the old one until the start after.
+            if (!getenv("SAVAGEWIND_GAME_MEMORY_MB") && kernel_memory_changed(g_settings.game_memory_mb)) {
+                settings_save();
+                launch_play_restart(root, "the game's memory changed");
+            }
 #endif
         }
         // The game holds the lock on its save folder while it runs, so the Saves tab of another Savage Wind refuses to
@@ -682,10 +710,12 @@ int main(int argc, char **argv) {
         // the start screen's picture, moving, until the game's title screen is up (vulkan/device.c; a window made
         // already: Windows, or back from the start screen)
         extern void boot_splash_start(void);
+        start_watch_begin();  // (its title screen is seen by vulkan/device.c)
         boot_splash_start();
 #endif
         { extern void launcher_swmm_mods_apply(void); launcher_swmm_mods_apply(); }  // (SWMM+'s mods: runtime/ui/launcher.mm)
         settings_game(true);
+        pouch_room_init();
         boot(root);
         int kind = ui_run();  // window and input on the main thread; returns when a reboot is requested
         teardown();

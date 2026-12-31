@@ -145,6 +145,15 @@ int main(int argc, char **argv) {
         memcpy(model_mem + 0x1800, "FMAT", 4);
         *(uint64_t *)(model_mem + 0x1810) = HEAP_BASE + 0x1300;
         memcpy(model_mem + 0x1300, "\x06\0Mt_One", 9);
+        *(uint8_t *)(model_mem + 0x18a9) = 3;                            // three textures: there; nowhere; not in the object
+        *(uint64_t *)(model_mem + 0x1830) = HEAP_BASE + 0x1900;
+        *(uint64_t *)(model_mem + 0x1838) = HEAP_BASE + 0x1920;
+        *(uint64_t *)(model_mem + 0x150) = HEAP_BASE + 0x1940;
+        *(uint64_t *)(model_mem + 0x1900) = *(uint64_t *)(model_mem + 0x1910) = *(uint64_t *)(model_mem + 0x1940) = HEAP_BASE;
+        for (int i = 0; i < 3; i++) {
+            *(uint64_t *)(model_mem + 0x1920 + 8 * i) = HEAP_BASE + 0x1960 + 8 * (uint64_t)i;
+            memcpy(model_mem + 0x1960 + 8 * i, (const char *[3]){"\x03\0T_0", "\x03\0T_1", "\x03\0T_2"}[i], 6);
+        }
         memcpy(model_mem + 0x1400, "FRES    ", 8);                       // (these letters alone aren't a file)
     }
     int n = reenter || early || model ? 1 : 3;
@@ -196,6 +205,9 @@ def main():
                 assert not dumps, run.stderr
             models = [s for s in lines if ' of the model file ' in s]  # (SWMMPlus #33)
             assert models == (['  x21: FMAT Mt_One of the model file FileOne'] if case == 'model' else []), run.stderr
+            missing = [s for s in lines if ' without its texture ' in s]  # (#1762)
+            assert missing == (['    without its texture 1, T_1 (in both)', '    without its texture 2, T_2 (in the object only)']
+                               if case == 'model' else []), run.stderr
             print(f'{case}: PASS ({0 if case == "early-reentry" else 1} notice, '
                   f'one abort, {len(secondary)} secondary lines)')
 

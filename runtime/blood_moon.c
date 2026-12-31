@@ -84,63 +84,87 @@ enum {
 #define RESOURCE_MGR 0x1e967b0
 static const uint32_t k_why_code[4] = {0xf9401408, 0xb9400909, 0x321e0129, 0xb9000909};
 
-static uint64_t guest_u64(uint64_t a) { return guest_pointer(a, 8) ? *(uint64_t *)(uintptr_t)a : 0; }
+// (what isn't readable reads as 0: the figures are in a crash's report too)
+bool control_mem_peek(uint64_t a, void *buf, size_t n);  // runtime/control_mem.c
+static uint64_t guest_u64(uint64_t a) { uint64_t v = 0; return control_mem_peek(a, &v, 8) ? v : 0; }
+static uint32_t guest_u32(uint64_t a) { uint32_t v = 0; return control_mem_peek(a, &v, 4) ? v : 0; }
 static const char *guest_name(uint64_t a, char *b, size_t cap) {  // (a string pointer in guest memory)
     size_t n = 0;
     uint64_t s = guest_u64(a);
-    if (guest_pointer(s, cap))
-        while (n + 1 < cap && ((const char *)(uintptr_t)s)[n]) b[n] = ((const char *)(uintptr_t)s)[n], n++;
+    while (n + 1 < cap && control_mem_peek(s + n, b + n, 1) && b[n]) n++;
     b[n] = 0;
     return b;
 }
 
+static atomic_bool textures_out;
+bool blood_moon_textures_out(void) { return atomic_load(&textures_out); }
+
 static uint32_t take_reason(uint64_t owner) {
     uint64_t status = guest_u64(guest_u64(owner) + 0x28);
     if (!guest_pointer(status, 12) || !(*(uint32_t *)(uintptr_t)(status + 8) & WHY_ASKED)) return 0;
-    return __atomic_exchange_n((uint32_t *)(uintptr_t)(status + 8), 0, __ATOMIC_ACQ_REL);
+    uint32_t why = __atomic_exchange_n((uint32_t *)(uintptr_t)(status + 8), 0, __ATOMIC_ACQ_REL);
+    if (why & WHY_TEXTURES) atomic_store(&textures_out, true);
+    return why;
 }
 
 // The resource heaps the check watches (a list of them, each with the share that must stay free), then the texture pool
-static void resource_figures(uint64_t mgr, char *b, size_t cap) {
+// (most: how many of those left out to name)
+static void resource_figures(uint64_t mgr, int most, char *b, size_t cap) {
     size_t n = 0;
     char name[64];
     b[0] = 0;
     if (!guest_pointer(mgr, 0x9c0c48)) return;
     uint64_t head = mgr + 0x9c0928, node = guest_u64(head + 8);
-    int32_t off = *(int32_t *)(uintptr_t)(head + 0x14);
+    int32_t off = (int32_t)guest_u32(head + 0x14);
     for (int i = 0; i < 16 && node != head && guest_pointer(node - off, 0x110); i++, node = guest_u64(node + 8)) {
         uint64_t u = node - off, heap = guest_u64(u + 0x20);
-        if (!heap || *(float *)(uintptr_t)(u + 0x28) <= 0) continue;
-        int64_t used = *(int64_t *)(uintptr_t)(u + 0xa8) + *(int32_t *)(uintptr_t)(u + 0xbc);
+        union { uint32_t u; float f; } share = {guest_u32(u + 0x28)};
+        if (!heap || share.f <= 0) continue;
+        int64_t used = (int64_t)guest_u64(u + 0xa8) + (int32_t)guest_u32(u + 0xbc);
         int k = snprintf(b + n, cap - n, "%s %lld of %u MB, ", guest_name(heap + 0x28, name, sizeof name),
-                         (long long)(used >> 20), *(uint32_t *)(uintptr_t)(u + 0xd0) >> 20);
+                         (long long)(used >> 20), guest_u32(u + 0xd0) >> 20);
         if (k < 0 || (n += (size_t)k) >= cap) return;
     }
     uint64_t tex = guest_u64(mgr + 0x9c0c40), pool = guest_pointer(tex, 0x130) ? guest_u64(tex + 0x20) : 0;
     if (!guest_pointer(pool, 0x5dc8)) return;
     uint64_t used = guest_u64(pool + 0x5db8), left = guest_u64(pool + 0x5dc0);
-    head = tex + 0x118, node = guest_u64(head + 8), off = *(int32_t *)(uintptr_t)(head + 0x14);
+    head = tex + 0x118, node = guest_u64(head + 8), off = (int32_t)guest_u32(head + 0x14);
     int out = 0;
-    char first[64] = "";
+    char names[8 * 66] = "";
+    size_t len = 0;
     for (int i = 0; i < 5000 && node != head && guest_pointer(node - off, 0x180); i++, node = guest_u64(node + 8)) {
-        uint8_t state = *(uint8_t *)(uintptr_t)(node - off + 0x19);  // (2, 5: no room for it in the pool)
-        if ((state == 2 || state == 5) && !out++) guest_name(node - off + 0x168, first, sizeof first);
+        uint8_t state = 0;  // (2, 5: no room for it in the pool)
+        if (!control_mem_peek(node - off + 0x19, &state, 1) || (state != 2 && state != 5) || out++ >= most) continue;
+        int k = snprintf(names + len, sizeof names - len, ", %s", guest_name(node - off + 0x168, name, sizeof name));
+        if (k > 0 && len + (size_t)k < sizeof names) len += (size_t)k;
     }
     snprintf(b + n, cap - n, "texture pool %llu of %llu MB, %d textures without room%s%s", (unsigned long long)(used >> 20),
-             (unsigned long long)((used + left) >> 20), out, out ? ", first " : "", first);
+             (unsigned long long)((used + left) >> 20), out, out ? ", first " : "", out ? names + 2 : "");
+}
+
+// In a crash's report: a model whose textures found no room can bring the game down (#1762)
+static bool layout_known(void) {
+    return g_site.main_data && !memcmp((const void *)(uintptr_t)(MAIN_BASE + WHY_CODE), k_why_code, sizeof k_why_code);
+}
+static void crash_note(void) {
+    char fig[900];
+    if (!layout_known()) return;
+    resource_figures(guest_u64(MAIN_BASE + RESOURCE_MGR), 6, fig, sizeof fig);
+    if (fig[0]) fprintf(stderr, "the game's memory: %s\n", fig);
 }
 
 static void log_reason(void) {
     static uint32_t last;
     static unsigned quiet;
     if (quiet) quiet--;
-    if (!g_site.main_data || memcmp((const void *)(uintptr_t)(MAIN_BASE + WHY_CODE), k_why_code, sizeof k_why_code)) return;
+    if (!layout_known()) return;
+    rt_crash_memory_note = crash_note;
     uint32_t why = take_reason(MAIN_BASE + WHY_OWNER);
     // (a heap still low asks again every frame until the moon starts; Cheats > Blood moon now has no reason of its own)
     if (!why || why == WHY_RESOURCES || (why == last && quiet)) return;
     last = why, quiet = 3600;
     char fig[600];
-    resource_figures(guest_u64(MAIN_BASE + RESOURCE_MGR), fig, sizeof fig);
+    resource_figures(guest_u64(MAIN_BASE + RESOURCE_MGR), 1, fig, sizeof fig);
     LOG("[blood-moon] the game asks for one by itself, low on memory:%s%s%s%s%s%s (0x%x) | %s\n",
         why & WHY_TEXTURES ? " textures that don't fit for 60 s;" : "", why & WHY_HEAP_S ? " ForResourceS;" : "",
         why & WHY_HEAP_L ? " ForResourceL;" : "", why & WHY_AUDIO ? " Audio;" : "", why & WHY_HAVOK ? " HavokMainHeap;" : "",

@@ -431,6 +431,63 @@ class SamplerTest(unittest.TestCase):
         self.assertEqual(sym.name(RUNTIME + 0x200), 'helper')
         self.assertEqual(sym.name(RUNTIME + 0x300 + (1 << 21)), 'runtime+0x%x' % (0x300 + (1 << 21)))
 
+    def test_thread_filter(self):
+        sites = {1: 'work_a', 2: 'work_b'}
+        recs = [(0, 0, 0, 0, 0, swprof.FRAME),
+                (0, 10 * TPM, 0, 1, 0, swprof.FRAME),
+                (0, 0, 6 * TPM, 0, 1, swprof.ZONE),
+                (1, 0, 4 * TPM, 0, 2, swprof.ZONE),
+                # two samples on thread 0 (tid 100), one on thread 1 (tid 101)
+                (0, 1 * TPM, 100, 0, 0, swprof.SAMPLE | (1 << 8)),
+                (0, RUNTIME + 0x100, 0, 0, 0, swprof.STACK),
+                (0, 2 * TPM, 100, 0, 0, swprof.SAMPLE | (1 << 8)),
+                (0, RUNTIME + 0x100, 0, 0, 0, swprof.STACK),
+                (1, 1 * TPM, 101, 0, 0, swprof.SAMPLE | (1 << 8)),
+                (1, RUNTIME + 0x200, 0, 0, 0, swprof.STACK)]
+        p = os.path.join(self.dir.name, 'two.swprof')
+        with open(p, 'wb') as fh:
+            fh.write(build(sites, ['vk-record', 'nvn-queue'], recs, MODULES))
+        cap = swprof.Capture(p)
+        # no filter: both threads, percentages over all 3 samples, no thread_filter key
+        full = swprof.analyse(cap)
+        self.assertNotIn('thread_filter', full)
+        self.assertEqual(full['sampler']['samples'], 3)
+        full_text = swprof.text_report(full, 10, 33.4)
+        self.assertIn('percent of all samples', full_text)
+        # filtered: only vk-record, percentages over its own 2 samples (100%, not 66.7%)
+        filt = swprof.analyse(cap, thread='vk-record')
+        self.assertEqual(filt['thread_filter'], 'vk-record')
+        self.assertEqual(filt['thread_count'], 1)
+        self.assertEqual([t['name'] for t in filt['threads']], ['vk-record'])
+        self.assertEqual(filt['sampler']['samples'], 2)
+        self.assertEqual(filt['sampler']['runtime_self'][0]['percent'], 100.0)
+        filt_text = swprof.text_report(filt, 10, 33.4)
+        self.assertIn('Filtered to thread vk-record (1 thread)', filt_text)
+        self.assertIn("percent of this thread's samples", filt_text)
+        self.assertNotIn('work_b', filt_text)
+        # --json carries thread_filter
+        out_json = os.path.join(self.dir.name, 'out.json')
+        with contextlib.redirect_stdout(io.StringIO()):
+            swprof.main([p, '--thread', 'vk-record', '--json', out_json])
+        with open(out_json) as fh:
+            data = json.load(fh)
+        self.assertEqual(data['thread_filter'], 'vk-record')
+        self.assertEqual(data['thread_count'], 1)
+        # unknown thread name exits with known names listed
+        with self.assertRaises(SystemExit) as cm:
+            swprof.analyse(cap, thread='missing')
+        self.assertIn('vk-record', str(cm.exception))
+        # duplicate thread names: all included and counted
+        dup = os.path.join(self.dir.name, 'dup.swprof')
+        with open(dup, 'wb') as fh:
+            fh.write(build(sites, ['worker', 'worker'], recs, MODULES))
+        dres = swprof.analyse(swprof.Capture(dup), thread='worker')
+        self.assertEqual(dres['thread_count'], 2)
+        self.assertEqual(dres['sampler']['thread_count'], 2)
+        self.assertEqual(len(dres['threads']), 2)
+        self.assertEqual(dres['sampler']['samples'], 3)
+        self.assertIn('Filtered to thread worker (2 threads)', swprof.text_report(dres, 10, 33.4))
+
 
 if __name__ == '__main__':
     unittest.main()

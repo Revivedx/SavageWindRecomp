@@ -582,7 +582,9 @@ static const char *host_sym(uint64_t pc, uint64_t *offset) {
 }
 
 void (*rt_crash_note)(void);
+void (*rt_crash_memory_note)(void);
 void (*rt_setup_crash_note)(void);
+void (*rt_pipe_crash_note)(void);
 
 uint64_t rt_log_bytes;  // what rt_log has taken this run (rt.h RT_LOG_CAP)
 
@@ -638,6 +640,23 @@ static uint64_t model_file_of(uint64_t p) {
     }
     return 0;
 }
+// The material's textures that aren't there: in its file (left out, or not loaded yet) or only in the object that draws it. The
+// game's own drawing of the malice takes them without a look (#1762: a read at 0x1c, with no room left in the texture pool).
+static void fatal_material(uint64_t mat, uint64_t obj) {
+    uint8_t n = 0;
+    uint64_t in_file = 0, names = 0, in_obj = 0;
+    if (!control_mem_peek(mat + 0xa9, &n, sizeof n) || !control_mem_peek(mat + 0x30, &in_file, sizeof in_file) ||
+        !control_mem_peek(mat + 0x38, &names, sizeof names)) return;
+    if (obj && !control_mem_peek(obj + 0x50, &in_obj, sizeof in_obj)) in_obj = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t name, f = 1, o = 1;
+        char tex[128];
+        if (!control_mem_peek(names + 8 * (uint64_t)i, &name, sizeof name) || !peek_name(name, tex, sizeof tex)) continue;
+        if (!control_mem_peek(in_file + 8 * (uint64_t)i, &f, sizeof f)) f = 1;
+        if (in_obj && !control_mem_peek(in_obj + 8 * (uint64_t)i, &o, sizeof o)) o = 1;
+        if (!f || !o) fprintf(stderr, "    without its texture %d, %s (%s)\n", i, tex, f ? "in the object only" : o ? "in the file only" : "in both");
+    }
+}
 // Which model the crash was handling: a register, or the first word of the object it holds, that points into a model file.
 static void fatal_models(const Cpu *c) {
     uint64_t seen[31];
@@ -661,6 +680,7 @@ static void fatal_models(const Cpu *c) {
             uint32_t at;
             if (!f || !control_mem_peek(f + 0x10, &at, sizeof at) || at < 2 || !peek_name(f + at - 2, file, sizeof file)) snprintf(file, sizeof file, "?");
             fprintf(stderr, "  x%d: %.4s %s of the model file %s\n", i, (const char *)&magic, part, file);
+            if (magic == 0x54414d46) fatal_material(a, k ? p : 0);  // "FMAT"
             break;
         }
     }
@@ -672,6 +692,7 @@ static void fatal_trace(void) {
     plat_print_backtrace();
     if (rt_crash_note) rt_crash_note();
     if (rt_setup_crash_note) rt_setup_crash_note();
+    if (rt_pipe_crash_note) rt_pipe_crash_note();
     Cpu *c = kernel_current_cpu();
     if (c) {
         fprintf(stderr, "guest: sp=%llx lr=%llx\n", c->sp, c->x[30]);
@@ -723,6 +744,7 @@ static void fatal_trace(void) {
     const char *damaged = fs_damaged_note();
     if (damaged) fprintf(stderr, "FATAL: %s\n", damaged);  // (the line plat_fatal_notice shows)
     { extern void gfc_recent_report(void); gfc_recent_report(); }
+    if (rt_crash_memory_note) rt_crash_memory_note();
     for (unsigned i = 0; i < 8; i++) late_fault_line(i);
     plat_fatal_notice();
     // our crash handler also catches SIGABRT: without this abort() re-entered it forever (a 5 GB log)

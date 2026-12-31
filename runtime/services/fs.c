@@ -44,8 +44,11 @@
 #include "save_convert.h"
 #include "save_history_play.h"
 #include "save_profiles.h"
+#include "voice_cache.h"
 #include "../mods.h"
+#include "../paths.h"
 #include "../perfcount.h"
+#include "../start_watch.h"
 #include "../platform.h"
 #include "../game_place.h"
 #include "../map_stamps.h"
@@ -503,108 +506,172 @@ static uint8_t *static_voice_pack(const uint8_t *own, size_t on, const uint8_t *
     return out;
 }
 
+// The same, but each pair of packs is only made once: the pack inside TitleBG_<lang>.pack is the one in Voice/<lang>, and
+// packing one takes longer than reading all the other banks.
+typedef struct { uint8_t *own, *vb, *out; size_t on, vn, out_n; } PackMade;
+typedef struct { PackMade *packs; int n; bool unread; } VoiceMaking;  // (unread: a file couldn't be read, so nothing is kept)
+static uint8_t *static_voice_pack_once(VoiceMaking *w, const uint8_t *own, size_t on, const uint8_t *vb, size_t vn, size_t *out_n) {
+    PackMade *p = w->packs, *end = p + w->n;
+    while (p < end && (p->on != on || p->vn != vn || memcmp(p->own, own, on) || memcmp(p->vb, vb, vn))) p++;
+    if (p == end) {
+        w->packs = realloc(w->packs, sizeof *w->packs * (size_t)(w->n + 1));
+        p = w->packs + w->n++;
+        *p = (PackMade){.own = memcpy(malloc(on + 1), own, on), .vb = memcpy(malloc(vn + 1), vb, vn), .on = on, .vn = vn};
+        p->out = static_voice_pack(own, on, vb, vn, &p->out_n);
+    }
+    if (!p->out) return NULL;
+    *out_n = p->out_n;
+    return memcpy(malloc(p->out_n), p->out, p->out_n);
+}
+
+// ---- kept for the next start (voice_cache.h)
+#define VOICE_KEY 1  // one more when bars_hybrid, static_voice_pack or titlebg_voice_pack makes something else of the same files
+
+static uint64_t hash_more(uint64_t h, const void *d, size_t n) {
+    for (const uint8_t *p = d; n--; p++) h = (h ^ *p) * 0x100000001B3ull;
+    return h;
+}
+
+static bool titlebg_name(const char *p) {
+    size_t n = strlen(p);
+    return !strncmp(p, "Pack/TitleBG_", 13) && n > 5 && !strcmp(p + n - 5, ".pack");
+}
+
+// A hash of what the banks are made from: the chosen voices, and which files there are, their sizes and dates (a mod's
+// too, where it replaces one of the chosen voices'). 0: a file without a date, so nothing would say that it changed.
+static uint64_t voice_key(const char *pre, RomFile **chosen, int nc) {
+    uint64_t h = hash_more(0xCBF29CE484222325ull, pre, strlen(pre));
+    h = hash_more(h, &(int){VOICE_KEY}, sizeof(int));
+    for (int i = 0; i < R->rom_nfiles; i++) {
+        const RomFile *f = &R->rom_files[i];
+        const char *dot = strrchr(f->path, '.');
+        if (!titlebg_name(f->path) && (strncmp(f->path, "Voice/", 6) || !dot || (strcmp(dot, ".bars") && strcmp(dot, ".ssarc")))) continue;
+        uint64_t v[3] = {(uint64_t)i, f->size, romfs_image_stamp(R->img, f->off)};
+        if (!v[2]) return 0;
+        h = hash_more(hash_more(h, v, sizeof v), f->path, strlen(f->path));
+    }
+    for (int k = 0; k < nc; k++) {
+        char host[1200];
+        struct stat sb;
+        if (!mods_find_file(R->ov_sub, chosen[k]->path, host, sizeof host, NULL, 0) || stat(host, &sb)) continue;
+        uint64_t v[2] = {(uint64_t)sb.st_size, (uint64_t)sb.st_mtime};
+        h = hash_more(hash_more(h, v, sizeof v), host, strlen(host));
+    }
+    return h ? h : 1;
+}
+
 static uint64_t loaded_size(const uint8_t head[8], uint64_t size);
 static void rstb_name(const char *path, char *out, size_t cap);
 
 // TitleBG_<lang>.pack embeds Voice/<vl>/NV_Custom_NoActor.bars (Champion power voices, #1007) and StaticVoicePack.ssarc
 // (static_voice_pack).
-// Rebuild each non-chosen pack with the chosen voice folder's files while keeping its own SARC entry names.
-static int titlebg_voice_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz, const char *pre, size_t pl,
-                               RomFile **chosen, int nc) {
-    int patched = 0;
-    for (int i = 0; i < R->rom_nfiles; i++) {
-        const char *p = R->rom_files[i].path;
-        size_t pn = strlen(p);
-        if (strncmp(p, "Pack/TitleBG_", 13) || pn <= 5 || strcmp(p + pn - 5, ".pack")) continue;
-        size_t sz = R->rom_files[i].size;
-        if (sz < 0x20 || sz > (16u << 20)) continue;
-        uint8_t *pack = malloc(sz);
-        if (!pack) continue;
-        if (romfs_image_pread(R->img, pack, sz, R->rom_files[i].off) != (ssize_t)sz ||
-            memcmp(pack, "SARC", 4) || memcmp(pack + 6, "\xFF\xFE", 2)) {
-            free(pack);
-            continue;
+// One of them (file i) made again with the chosen voice folder's files, its own SARC entry names kept; malloc'd. NULL: the
+// chosen language's own, or not a pack like that.
+static uint8_t *titlebg_voice_pack(int i, const char *pre, size_t pl, RomFile **chosen, int nc, VoiceMaking *w,
+                                   uint64_t *out_n) {
+    size_t sz = R->rom_files[i].size;
+    if (sz < 0x20 || sz > (16u << 20)) return NULL;
+    uint8_t *pack = malloc(sz);
+    if (!pack) return NULL;
+    if (romfs_image_pread(R->img, pack, sz, R->rom_files[i].off) != (ssize_t)sz) {
+        w->unread = true;
+        free(pack);
+        return NULL;
+    }
+    if (memcmp(pack, "SARC", 4) || memcmp(pack + 6, "\xFF\xFE", 2)) {
+        free(pack);
+        return NULL;
+    }
+    int cnt = sarc_count(pack, sz);
+    uint32_t data_off = rd32(pack + 12);
+    if (cnt <= 0 || cnt > 64 || data_off < 0x20 + (uint32_t)cnt * 16 || data_off > sz) {
+        free(pack);
+        return NULL;
+    }
+    uint8_t *rep[64] = {0};
+    const uint8_t *src[64] = {0};
+    size_t src_sz[64] = {0};
+    bool any = false;
+    for (int k = 0; k < cnt; k++) {
+        const char *name = NULL;
+        if (!sarc_node(pack, sz, k, &name, &src[k], &src_sz[k])) { any = false; break; }
+        if (!name || strncmp(name, "Voice/", 6) || !strncmp(name, pre, pl) || !strchr(name + 6, '/')) continue;
+        RomFile key = {.path = (char *)name}, *kp = &key;
+        RomFile **hit = bsearch(&kp, chosen, nc, sizeof *chosen, by_name_after);
+        if (!hit) continue;
+        char host[1200];
+        struct stat sb;
+        bool ov = mods_find_file(R->ov_sub, (*hit)->path, host, sizeof host, NULL, 0) && !stat(host, &sb);
+        size_t vn = ov ? (size_t)sb.st_size : (*hit)->size;
+        uint8_t *buf = malloc(vn ? vn : 1);
+        bool got = false;
+        if (buf && ov) {
+            FILE *f = fopen(host, "rb");
+            got = f && fread(buf, 1, vn, f) == vn;
+            if (f) fclose(f);
+        } else if (buf) {
+            got = romfs_image_pread(R->img, buf, vn, (*hit)->off) == (ssize_t)vn;
         }
-        int cnt = sarc_count(pack, sz);
-        uint32_t data_off = rd32(pack + 12);
-        if (cnt <= 0 || cnt > 64 || data_off < 0x20 + (uint32_t)cnt * 16 || data_off > sz) {
-            free(pack);
-            continue;
+        if (got) {
+            size_t hn = 0;
+            uint8_t *h = static_voice_pack_once(w, src[k], src_sz[k], buf, vn, &hn);
+            if (h) free(buf), buf = h, vn = hn;
+            rep[k] = buf;
+            src[k] = buf;
+            src_sz[k] = vn;
+            any = true;
+        } else {
+            w->unread = true;
+            free(buf);
         }
-        uint8_t *rep[64] = {0};
-        const uint8_t *src[64] = {0};
-        size_t src_sz[64] = {0};
-        bool any = false;
-        for (int k = 0; k < cnt; k++) {
-            const char *name = NULL;
-            if (!sarc_node(pack, sz, k, &name, &src[k], &src_sz[k])) { any = false; break; }
-            if (!name || strncmp(name, "Voice/", 6) || !strncmp(name, pre, pl) || !strchr(name + 6, '/')) continue;
-            RomFile key = {.path = (char *)name}, *kp = &key;
-            RomFile **hit = bsearch(&kp, chosen, nc, sizeof *chosen, by_name_after);
-            if (!hit) continue;
-            char host[1200];
-            struct stat sb;
-            bool ov = mods_find_file(R->ov_sub, (*hit)->path, host, sizeof host, NULL, 0) && !stat(host, &sb);
-            size_t vn = ov ? (size_t)sb.st_size : (*hit)->size;
-            uint8_t *buf = malloc(vn ? vn : 1);
-            bool got = false;
-            if (buf && ov) {
-                FILE *f = fopen(host, "rb");
-                got = f && fread(buf, 1, vn, f) == vn;
-                if (f) fclose(f);
-            } else if (buf) {
-                got = romfs_image_pread(R->img, buf, vn, (*hit)->off) == (ssize_t)vn;
-            }
-            if (got) {
-                size_t hn = 0;
-                uint8_t *h = static_voice_pack(src[k], src_sz[k], buf, vn, &hn);
-                if (h) free(buf), buf = h, vn = hn;
-                rep[k] = buf;
-                src[k] = buf;
-                src_sz[k] = vn;
-                any = true;
-            } else {
-                free(buf);
-            }
-        }
-        if (!any) {
-            for (int k = 0; k < cnt; k++) free(rep[k]);
-            free(pack);
-            continue;
-        }
-        uint32_t s_off[64], e_off[64];
-        size_t out_sz = data_off;
-        for (int k = 0; k < cnt; k++) {
-            out_sz = (out_sz + 7) & ~7ull;
-            s_off[k] = (uint32_t)(out_sz - data_off);
-            e_off[k] = (uint32_t)(s_off[k] + src_sz[k]);
-            out_sz += src_sz[k];
-        }
-        uint8_t *out = calloc(1, out_sz);
-        if (out) {
-            memcpy(out, pack, data_off);
-            uint32_t total = (uint32_t)out_sz;
-            memcpy(out + 8, &total, 4);
-            for (int k = 0; k < cnt; k++) {
-                memcpy(out + 0x20 + k * 16 + 8, &s_off[k], 4);
-                memcpy(out + 0x20 + k * 16 + 12, &e_off[k], 4);
-                if (src_sz[k]) memcpy(out + data_off + s_off[k], src[k], src_sz[k]);
-            }
-            meta_copy(fmeta, foff, fsz);
-            uint64_t rel = R->ov_end - R->rom_data_off, size64 = out_sz;
-            memcpy(R->ov_meta + R->rom_files[i].meta + 8, &rel, 8);
-            memcpy(R->ov_meta + R->rom_files[i].meta + 0x10, &size64, 8);
-            if (R->ov_n == R->ov_cap) { R->ov_cap = R->ov_cap ? R->ov_cap * 2 : 256; R->ov = realloc(R->ov, sizeof *R->ov * R->ov_cap); }
-            R->ov[R->ov_n++] = (Overlay){R->ov_end, size64, NULL, -1, out};
-            R->ov_end = (R->ov_end + size64 + 0xF) & ~0xFull;
-            R->voice_packs = realloc(R->voice_packs, sizeof *R->voice_packs * (R->nvoice_packs + 1));
-            R->voice_packs[R->nvoice_packs++] = out;
-            patched++;
-        }
+    }
+    if (!any) {
         for (int k = 0; k < cnt; k++) free(rep[k]);
         free(pack);
+        return NULL;
     }
-    return patched;
+    uint32_t s_off[64], e_off[64];
+    size_t out_sz = data_off;
+    for (int k = 0; k < cnt; k++) {
+        out_sz = (out_sz + 7) & ~7ull;
+        s_off[k] = (uint32_t)(out_sz - data_off);
+        e_off[k] = (uint32_t)(s_off[k] + src_sz[k]);
+        out_sz += src_sz[k];
+    }
+    uint8_t *out = calloc(1, out_sz);
+    if (out) {
+        memcpy(out, pack, data_off);
+        uint32_t total = (uint32_t)out_sz;
+        memcpy(out + 8, &total, 4);
+        for (int k = 0; k < cnt; k++) {
+            memcpy(out + 0x20 + k * 16 + 8, &s_off[k], 4);
+            memcpy(out + 0x20 + k * 16 + 12, &e_off[k], 4);
+            if (src_sz[k]) memcpy(out + data_off + s_off[k], src[k], src_sz[k]);
+        }
+        *out_n = out_sz;
+    }
+    for (int k = 0; k < cnt; k++) free(rep[k]);
+    free(pack);
+    return out;
+}
+
+static void titlebg_voice_serve(int i, uint8_t *out, uint64_t out_n, const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
+    meta_copy(fmeta, foff, fsz);
+    uint64_t rel = R->ov_end - R->rom_data_off, size64 = out_n;
+    memcpy(R->ov_meta + R->rom_files[i].meta + 8, &rel, 8);
+    memcpy(R->ov_meta + R->rom_files[i].meta + 0x10, &size64, 8);
+    if (R->ov_n == R->ov_cap) { R->ov_cap = R->ov_cap ? R->ov_cap * 2 : 256; R->ov = realloc(R->ov, sizeof *R->ov * R->ov_cap); }
+    R->ov[R->ov_n++] = (Overlay){R->ov_end, size64, NULL, -1, out};
+    R->ov_end = (R->ov_end + size64 + 0xF) & ~0xFull;
+    R->voice_packs = realloc(R->voice_packs, sizeof *R->voice_packs * (R->nvoice_packs + 1));
+    R->voice_packs[R->nvoice_packs++] = out;
+}
+
+// What an earlier start made for file i, taken out of *kept
+static bool voice_kept(VoiceMade *kept, int n, int i, VoiceMade *out) {
+    for (int k = 0; k < n; k++)
+        if (kept[k].file == i && kept[k].data) { *out = kept[k], kept[k].data = NULL; return true; }
+    return false;
 }
 
 // Voices in another language than the text (runtime/language.c): every Voice/<lang>/<path> but Common's takes the
@@ -625,7 +692,19 @@ static void voice_redirect(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
     qsort(chosen, nc, sizeof *chosen, by_name_after);
     int n = 0, nh = 0, nov = 0;
     uint64_t *ov_at = calloc(nc, sizeof *ov_at);  // (where a chosen file's overlay copy is appended; 0: not yet)
-    struct Hybrid { int file; uint8_t *data; uint64_t size; } *hy = malloc(sizeof *hy * R->rom_nfiles);
+    uint64_t t0 = plat_now_ns(), key = R == &images[0] ? voice_key(pre, chosen, nc) : 0;  // (the add-on content has no such banks)
+    char dir[1100], keep[1200];
+    const char *cache = getenv("SAVAGEWIND_CACHE_DIR");
+    snprintf(dir, sizeof dir, "%s%s", cache && *cache ? cache : rt_data_root(), cache && *cache ? "" : "/cache");
+    snprintf(keep, sizeof keep, "%s/voices.bin", dir);
+    mkdir(dir, 0755);
+    VoiceMade *kept = NULL;  // (the last start's)
+    int nkept = 0;
+    bool have = key && voice_cache_load(keep, key, &kept, &nkept);
+    if (R == &images[0] && !have)
+        LOG("[fs] voices: making the text's banks for %s's voices%s\n", vf, key ? ", kept for the next start (this takes some seconds)" : "");
+    VoiceMade *hy = malloc(sizeof *hy * (size_t)(R->rom_nfiles + 1));  // the banks, then the TitleBG packs
+    VoiceMaking w = {0};
     for (int i = 0; i < R->rom_nfiles; i++) {
         const char *p = R->rom_files[i].path;
         if (strncmp(p, "Voice/", 6) || !strncmp(p, pre, pl) || !strncmp(p, "Voice/Common/", 13)) continue;
@@ -639,7 +718,9 @@ static void voice_redirect(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
         nov += ov;
         size_t pn = strlen(p), on = R->rom_files[i].size, vn = ov ? (size_t)sb.st_size : (*hit)->size;
         bool pack = !strcmp(strrchr(p, '/'), "/StaticVoicePack.ssarc");
-        if (((pn > 5 && !strcmp(p + pn - 5, ".bars")) || pack) && on < (1u << 20) && vn < (1u << 20)) {
+        bool bank = ((pn > 5 && !strcmp(p + pn - 5, ".bars")) || pack) && on < (1u << 20) && vn < (1u << 20);
+        if (bank && have && voice_kept(kept, nkept, i, &hy[nh])) { nh++, n++; continue; }
+        if (bank && !have) {
             uint8_t *own = malloc(on ? on : 1), *vb = malloc(vn ? vn : 1);
             bool got = false;
             if (ov) {
@@ -649,13 +730,14 @@ static void voice_redirect(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
             } else got = romfs_image_pread(R->img, vb, vn, (*hit)->off) == (ssize_t)vn;
             size_t hn = on;
             bool ok = romfs_image_pread(R->img, own, on, R->rom_files[i].off) == (ssize_t)on && got;
+            w.unread |= !ok;
             if (ok && pack) {
-                uint8_t *h = static_voice_pack(own, on, vb, vn, &hn);
+                uint8_t *h = static_voice_pack_once(&w, own, on, vb, vn, &hn);
                 ok = h != NULL;
                 if (h) free(own), own = h;
             } else if (ok) ok = bars_hybrid(own, on, vb, vn);
             free(vb);
-            if (ok) { hy[nh++] = (struct Hybrid){i, own, hn}; n++; continue; }
+            if (ok) { hy[nh++] = (VoiceMade){i, own, hn}; n++; continue; }
             free(own);
         }
         uint8_t *meta = meta_copy(fmeta, foff, fsz);
@@ -686,8 +768,20 @@ static void voice_redirect(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
         }
         n++;
     }
-    int np = titlebg_voice_patch(fmeta, foff, fsz, pre, pl, chosen, nc);
-    free(chosen), free(ov_at);
+    int np = 0;
+    for (int i = 0; i < R->rom_nfiles; i++) {
+        if (!titlebg_name(R->rom_files[i].path)) continue;
+        VoiceMade *m = &hy[nh + np];
+        *m = (VoiceMade){.file = i};
+        if (have) voice_kept(kept, nkept, i, m);
+        else m->data = titlebg_voice_pack(i, pre, pl, chosen, nc, &w, &m->size);
+        np += m->data != NULL;
+    }
+    for (int k = 0; k < w.n; k++) free(w.packs[k].own), free(w.packs[k].vb), free(w.packs[k].out);
+    for (int k = 0; k < nkept; k++) free(kept[k].data);
+    free(w.packs), free(kept), free(chosen), free(ov_at);
+    if (key && !have && !w.unread && !voice_cache_store(keep, key, hy, nh + np)) LOG("[fs] voices: %s can't be written\n", keep);
+    for (int k = nh; k < nh + np; k++) titlebg_voice_serve(hy[k].file, hy[k].data, hy[k].size, fmeta, foff, fsz);
     if (nh) {  // the banks, one after another past the end of the image
         uint8_t *meta = meta_copy(fmeta, foff, fsz);
         uint64_t total = 0;
@@ -707,8 +801,8 @@ static void voice_redirect(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
         R->ov_end = (R->ov_end + total + 0xF) & ~0xFull;
     }
     free(hy);
-    LOG("[fs] voices: %d files play %s's voices (%d banks keep the text's subtitle markers, %d from the overlay folder, %d TitleBG packs)\n",
-        n, vf, nh, nov, np);
+    LOG("[fs] voices: %d files play %s's voices (%d banks keep the text's subtitle markers, %d from the overlay folder, %d TitleBG packs; %s in %.2f s)\n",
+        n, vf, nh, nov, np, have ? "kept from an earlier start, read" : "made", (plat_now_ns() - t0) / 1e9);
 }
 
 // The game sets aside memory for a resource by its path's entry in System/Resource/ResourceSizeTable (the RSTB: the
@@ -1563,11 +1657,11 @@ static bool bntx_find(const uint8_t *b, size_t n, const char *name, const uint8_
     return false;
 }
 
-// Why a mod's Layout/Common.sblarc keeps its HUD buttons as they are, or NULL: they go where HUD button layout says only
+// Why a mod's Layout/Common.sblarc keeps its HUD buttons as they are, or NULL: they go where button_layout says only
 // with one chosen by hand, and only if the four letters' pictures and layouts are the game's, byte for byte (a mod with
 // buttons of its own may have them for another place)
 static const char *hud_mod_keeps(const uint8_t *game, size_t gn, const uint8_t *mod, size_t mn) {
-    if (g_settings.button_layout <= BUTTON_LAYOUT_AUTO || g_settings.button_layout >= BUTTON_LAYOUT_COUNT) return "HUD button layout is Automatic";
+    if (g_settings.button_layout <= BUTTON_LAYOUT_AUTO || g_settings.button_layout >= BUTTON_LAYOUT_COUNT) return "button_layout is auto";
     uint32_t gd, gs, ge, md, ms, me;
     for (int i = 0; i < 4; i++)
         if (sarc_find(game, gn, k_hud_layouts[i], &gd, &gs, &ge) < 0 || sarc_find(mod, mn, k_hud_layouts[i], &md, &ms, &me) < 0 ||
@@ -2721,6 +2815,26 @@ uint8_t *fs_game_file(const char *path, size_t *out_n) {
     return d;
 }
 
+// The files of the game's own RomFS image whose path starts with prefix, one a call, from any thread: the first at
+// index k or later, its path in out and its size in *size; returns its index (ask again with it plus one), or -1 when
+// there is no other, or the image isn't open. For host features that go through many of the player's files
+// (runtime/nvn/vulkan/rt_glass.c).
+int fs_game_file_next(int k, const char *prefix, char *out, size_t cap, uint64_t *size) {
+    RomImage *m = &images[0];
+    int found = -1;
+    size_t pl = strlen(prefix);
+    pthread_mutex_lock(&game_file_lock);
+    for (; fs_game_files_open() && k >= 0 && k < m->rom_nfiles && found < 0; k++) {
+        const char *path = m->rom_files[k].path;
+        if (strncmp(path, prefix, pl) || strlen(path) >= cap) continue;
+        strcpy(out, path);
+        *size = m->rom_files[k].size;
+        found = k;
+    }
+    pthread_mutex_unlock(&game_file_lock);
+    return found;
+}
+
 // Path of the file of image m containing image offset `off` (NULL if none).
 static const char *image_file_at(const RomImage *m, uint64_t off) {
     int lo = 0, hi = m->rom_nfiles - 1;
@@ -2879,7 +2993,7 @@ static Service *open_image(int k, const char *dir, const char *name) {
         R = m;
         rom_index();
         R = &images[0];
-        if (!k) atomic_store_explicit(&game_image_open, true, memory_order_release);
+        if (!k) atomic_store_explicit(&game_image_open, true, memory_order_release), start_watch_step("the game's files are open");
     }
     Storage *st = calloc(1, sizeof *st);
     st->img = m;

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "../runtime/settings.c"
+#include "../runtime/looks.c"
 #include "../runtime/hle/bindings.c"
 #include "../runtime/light_colour.c"
 GameSites g_site;  // (no game: bindings.c finds no HUD prompt)

@@ -27,6 +27,10 @@ static uint64_t rnd(void) {  // splitmix64
     return z ^ (z >> 31);
 }
 
+uint64_t plat_now_ns(void) { static _Atomic uint64_t t; return t += 1000; }  // (romfs_image_time)
+static uint64_t g_reads, g_read_bytes, g_read_ns;
+static void count_read(uint64_t ns, uint64_t bytes) { g_reads++, g_read_bytes += bytes, g_read_ns += ns; }
+
 static int g_fail;
 #define CHECK(c, ...) \
     do { if (!(c)) { g_fail++; fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); } } while (0)
@@ -199,6 +203,11 @@ int main(int argc, char **argv) {
     bad = 0;
     for (int i = 0; i < 8; i++) pthread_join(t[i], NULL), bad += r[i].bad;
     CHECK(!bad, "%d of 32000 reads from 8 threads differ", bad);
+    romfs_image_time(count_read);
+    romfs_image_pread(img, buf, 100, 0), romfs_image_pread(img, buf, 4096, 0x200);
+    romfs_image_time(NULL);
+    romfs_image_pread(img, buf, 100, 0);
+    CHECK(g_reads == 2 && g_read_bytes == 4196 && g_read_ns == 2000, "reads timed: %d, %d bytes", (int)g_reads, (int)g_read_bytes);
     romfs_image_close(img);
 
     // a copy without some of the files: a folder left with none goes too, one that was empty before stays (#1847)

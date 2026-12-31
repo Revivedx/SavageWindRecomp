@@ -35,6 +35,7 @@ bool act_window_confirm(bool talk, int (*held)(int), uint32_t host) { (void)talk
 static uint64_t test_frame = 100, pointer_injection, control_injection, replacement_retry;
 static bool game_menu = true;
 bool menu_input_captured(void) { return false; }
+void equip_set_step(int by) { (void)by; }
 bool menu_cursor_free(void) { return false; }
 bool framepace_title_ui(void) { return false; }
 bool framepace_loading_ui(void) { return false; }

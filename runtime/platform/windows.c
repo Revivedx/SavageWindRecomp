@@ -231,6 +231,11 @@ uint64_t plat_memory_free(void) {  // (what it may still promise too: a small or
     return ms.ullAvailPhys < ms.ullAvailPageFile ? ms.ullAvailPhys : ms.ullAvailPageFile;
 }
 
+uint64_t plat_commit_free(void) {  // (RAM and page file together: what programs may still be promised)
+    MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
+    return GlobalMemoryStatusEx(&ms) ? ms.ullAvailPageFile : 0;
+}
+
 // ---- time
 static LARGE_INTEGER qpf;
 
@@ -416,7 +421,7 @@ static const char *plat_gpu_need_text(void) {
 // Fatal error (rt_fatal_trace): the last FATAL / exception line of the log in a message box, when there is no console.
 void plat_fatal_notice(void) {
     plat_accessibility_shortcuts(true);  // (the shortcuts as they were: the process ends)
-    if (!g_log_path[0]) return;
+    if (!g_log_path[0] || getenv("SAVAGEWIND_PRECOMPILE_CHILD") || getenv("SAVAGEWIND_PREPARE_PROGRESS")) return;  // (a process for the shaders: started again)
     fflush(stderr);
     char text[1600] = "Savage Wind stopped because of an error.";
     FILE *f = fopen(g_log_path, "rb");

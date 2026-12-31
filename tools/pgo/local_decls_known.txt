@@ -117,8 +117,6 @@ runtime/main.c main rtr_restart_needed
 runtime/main.c main save_backup_at_start
 runtime/main.c main ui_window_init_hidden
 runtime/main.c precompile_shaders ui_window_init
-runtime/main.c precompile_shaders vk_pipeline_cache_save
-runtime/main.c precompile_shaders vk_pso_prewarm_running
 runtime/main.c rtld_init_main rt_title_menu_prepare
 runtime/main.c teardown nvn_queue_idle
 runtime/main.c teardown prof_shutdown

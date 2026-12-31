@@ -34,18 +34,29 @@
 #define MAX_SHEETS 64
 
 static uint64_t sheets[MAX_SHEETS];
+static size_t sheet_size[MAX_SHEETS];
 static const TextSheetInfo *sheet_info[MAX_SHEETS];
 static int nsheets;
 
-// (the whole sheet: the first rows of one can be empty, and the same as any other texture's)
+// (the whole sheet: the first rows of one can be empty, and the same as any other texture's. In four lanes of 8 bytes: a menu's
+// first frame asks it of every one-channel texture it brings, 1 MB for the largest, and a byte at a time took a
+// millisecond for each MB. Never kept beyond this run.)
 static uint64_t sheet_hash(const uint8_t *p, size_t n) {
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 0x100000001b3ull;
-    return h;
+    uint64_t h[4] = {0xcbf29ce484222325ull ^ n, 0xC2B2AE3D27D4EB4Full, 0x165667B19E3779F9ull, 0x27D4EB2F165667C5ull}, r;
+    size_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        uint64_t v[4];
+        memcpy(v, p + i, 32);
+        for (int k = 0; k < 4; k++) h[k] = (h[k] ^ v[k]) * 0x9E3779B97F4A7C15ull, h[k] ^= h[k] >> 29;
+    }
+    r = h[0];
+    for (int k = 1; k < 4; k++) r = (r ^ h[k]) * 0x100000001b3ull, r ^= r >> 31;
+    for (; i < n; i++) r = (r ^ p[i]) * 0x100000001b3ull;
+    return r ^ r >> 32;
 }
 
 void text_sheet_add(const uint8_t *sheet, size_t bytes, const TextSheetInfo *info) {
-    if (nsheets < MAX_SHEETS) sheet_info[nsheets] = info, sheets[nsheets++] = sheet_hash(sheet, bytes);
+    if (nsheets < MAX_SHEETS) sheet_info[nsheets] = info, sheet_size[nsheets] = bytes, sheets[nsheets++] = sheet_hash(sheet, bytes);
 }
 
 int text_sheet_count(void) { return nsheets; }
@@ -79,10 +90,12 @@ bool menu_tex_known(const uint8_t *texels, size_t bytes) {
 }
 
 static int sheet_find(const uint8_t *texels, size_t bytes) {
-    if (!nsheets) return -1;
-    uint64_t h = sheet_hash(texels, bytes);
-    for (int i = 0; i < nsheets; i++)
+    uint64_t h = 0;
+    for (int i = 0; i < nsheets; i++) {
+        if (sheet_size[i] != bytes) continue;  // (most textures: not read)
+        if (!h) h = sheet_hash(texels, bytes);
         if (sheets[i] == h) return i;
+    }
     return -1;
 }
 

@@ -4,7 +4,7 @@
 // drawings of the Switch: Nt_NNillust_00, the console from the front (576x288), and Nt_NNillust_01, from the top
 // (576x100), R8G8 textures (grey, alpha) the layout tints. They are recognised on upload by size and contents, like the
 // button glyphs (runtime/nvn/glyphs.c), and redrawn here for the device in use (the Steam Deck, an Xbox controller, a
-// DualSense: glyphs_console): flat shapes in the original's greys (body 193 with a 3-texel outline of 135, bezel 103,
+// DualSense, a DualShock 4: glyphs_console): flat shapes in the original's greys (body 193 with a 3-texel outline of 135, bezel 103,
 // screen 5, controls 13 / 29 / 55), so the page keeps its look; the page's lines are moved to that device's buttons
 // (hw_illust_layout). The tips (PaMessageTipsDrcImageNN_00) show close-ups of the Switch (Nt_GamePadIllustSnn_00..03):
 // they become the same parts of the device's drawing, enlarged. Labels are strokes, not a font. Nothing of Nintendo's, Valve's, Microsoft's or Sony's is shipped:
@@ -358,6 +358,51 @@ static void ps5_drawn(Paint *p) {
 
 static void ps5_front(Paint *p) {
     ps5_drawn(p);
+}
+
+// DualShock 4: rounder lobes than the DualSense's around the d-pad and the face buttons, slimmer grips; the light bar's
+// line at the touchpad's top, Share and Options at its sides, the speaker under it, the PS button between the sticks.
+// (The d-pad, the sticks and the face buttons sit where the DualSense drawing has them, so its lines, marks and
+// close-ups serve both; Share and Options have lines of their own, k_tips_ps4)
+static void ps4_drawn(Paint *p) {
+    const Shape parts[] = {
+        box(289, 82, 128, 66, 14),
+        circle(180, 81, 60), circle(399, 83, 60),
+        seg(162, 116, 146, 214, 38), seg(417, 116, 433, 214, 38),  // the grips
+    };
+    body_k(p, parts, 5, 26);
+    for (int i = 0; i < 2; i++) {  // the round fields under the d-pad and the face buttons
+        float x = i ? 399 : 180, y = i ? 83 : 81;
+        paint(p, circle(x, y, 45), OUTLINE), paint(p, circle(x, y, 43.5f), BODY);
+    }
+    paint(p, box(289, 53, 55, 31, 6), OUTLINE), paint(p, box(289, 53, 53, 29, 5), PAD);  // the touchpad
+    paint(p, box(289, 28.5f, 34, 1.3f, 1.2f), BODY);                                         // the light bar's line in it
+    static const float dirs[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
+    for (int i = 0; i < 4; i++) {  // the d-pad's keys, each with its point to the middle
+        float dx = dirs[i][0], dy = dirs[i][1], x = 180 + dx * 20, y = 81 + dy * 20;
+        paint(p, box(x, y, dx ? 9 : 8, dx ? 8 : 9, 2.5f), BUTTON);
+        for (int k = 0; k < 6; k++) paint(p, box(x - dx * (8 + k), y - dy * (8 + k), dx ? 1 : 7 - k, dx ? 7 - k : 1, 0.5f), BUTTON);
+        paint(p, seg(x + dx * 4, y + dy * 4, x - dy * 2.5f, y - dx * 2.5f, 0.8f), MARK);
+        paint(p, seg(x + dx * 4, y + dy * 4, x + dy * 2.5f, y + dx * 2.5f, 0.8f), MARK);
+    }
+    for (int i = 0; i < 2; i++) {
+        float x = i ? 340 : 238;
+        paint(p, circle(x, 112, 27), OUTLINE), paint(p, circle(x, 112, 25.5f), BEZEL);
+        pad_stick(p, x, 112, 22);
+    }
+    static const float face[4][2] = {{399, 59}, {375, 83}, {423, 83}, {399, 107}};  // triangle, square, circle, cross
+    for (int i = 0; i < 4; i++) {
+        paint(p, circle(face[i][0], face[i][1], 11), CAP), paint(p, circle(face[i][0], face[i][1], 9.5f), BUTTON);
+        ps_symbol(p, face[i][0], face[i][1], i, MARK);
+    }
+    paint(p, box(224, 36, 3, 7, 3), BUTTON), paint(p, box(354, 36, 3, 7, 3), BUTTON);      // Share, Options
+    for (int r = 0; r < 3; r++)                                                            // the speaker
+        for (int c = 0; c < 4 + (r == 1); c++) paint(p, circle(283 - (r == 1) * 2 + c * 4, 91 + r * 3.6f, 1.1f), BEZEL);
+    paint(p, circle(289, 118, 7.5f), OUTLINE), paint(p, circle(289, 118, 6), BUTTON);      // PS (plain: no logo)
+}
+
+static void ps4_front(Paint *p) {
+    ps4_drawn(p);
 }
 
 // A controller from the top: its back edge between the shoulders, the bumper in front of the trigger on each side
@@ -720,9 +765,38 @@ static const PaneEdit k_tips_ps5[] = {
     {"P_Line_165", {-17.5f, 29}, {101.13f, 29}, {10, 10}, -90, {1, 1}},
     {"P_Line_169", {-22.5f, 29}, {96.13f, 29}, {150.13f, 10}, 0, {1, 1}},
 };
+// The DualShock 4 has its buttons where the DualSense drawing has them, but for Share and Options, 16 texels further in
+// and 14 down: their two lines on every page, instead of the ones above.
+static const PaneEdit k_tips_ps4[] = {
+    {"P_Line_25", {-34, -82}, {60, -82}, {141, 10}, 0, {1, 1}},
+    {"P_Line_26", {-29, -82}, {65, -82}, {10, 10}, 0, {1, 1}},
+    {"P_Line_87", {-29, -98}, {65, -96.66f}, {9.66f, 10}, -90, {1, 1}},
+    {"P_Line_86", {-29, -103}, {65, -101.66f}, {10, 10}, -90, {1, 1}},
+    {"P_Line_79", {-358, 211}, {-262.66f, 211}, {142.34f, 10}, 0, {1, 1}},
+    {"P_Line_81", {-353, 211}, {-257.66f, 211}, {10, 10}, 0, {1, 1}},
+    {"P_Line_82", {-353, 175}, {-257.66f, 176.34f}, {29.66f, 10}, -90, {1, 1}},
+    {"P_Line_85", {-353, 170}, {-257.66f, 171.34f}, {10, 10}, -90, {1, 1}},
+    {"P_Line_99", {-34, -82}, {60, -82}, {141, 10}, 0, {1, 1}},
+    {"P_Line_100", {-29, -82}, {65, -82}, {10, 10}, 0, {1, 1}},
+    {"P_Line_110", {-29, -98}, {65, -96.66f}, {9.66f, 10}, -90, {1, 1}},
+    {"P_Line_109", {-29, -103}, {65, -101.66f}, {10, 10}, -90, {1, 1}},
+    {"P_Line_113", {-358, 205}, {-262.66f, 205}, {142.34f, 10}, 0, {1, 1}},
+    {"P_Line_115", {-353, 205}, {-257.66f, 205}, {10, 10}, 0, {1, 1}},
+    {"P_Line_116", {-353, 175}, {-257.66f, 176.34f}, {23.66f, 10}, -90, {1, 1}},
+    {"P_Line_117", {-353, 170}, {-257.66f, 171.34f}, {10, 10}, -90, {1, 1}},
+    {"P_Line_149", {-34, -86}, {60, -86}, {141, 10}, 0, {1, 1}},
+    {"P_Line_150", {-29, -86}, {65, -86}, {10, 10}, 0, {1, 1}},
+    {"P_Line_155", {-29, -98}, {65, -96.66f}, {5.66f, 10}, -90, {1, 1}},
+    {"P_Line_154", {-29, -103}, {65, -101.66f}, {10, 10}, -90, {1, 1}},
+    {"P_Line_158", {-358, 187}, {-262.66f, 187}, {142.34f, 10}, 0, {1, 1}},
+    {"P_Line_160", {-353, 187}, {-257.66f, 187}, {10, 10}, 0, {1, 1}},
+    {"P_Line_161", {-353, 175}, {-257.66f, 176.34f}, {5.66f, 10}, -90, {1, 1}},
+    {"P_Line_162", {-353, 170}, {-257.66f, 171.34f}, {10, 10}, -90, {1, 1}},
+};
 static const struct { const PaneEdit *e; size_t n; } k_tips[HW_DEVICE_COUNT] = {
     {k_tips_deck, sizeof k_tips_deck / sizeof *k_tips_deck},
     {k_tips_xbox, sizeof k_tips_xbox / sizeof *k_tips_xbox},
+    {k_tips_ps5, sizeof k_tips_ps5 / sizeof *k_tips_ps5},
     {k_tips_ps5, sizeof k_tips_ps5 / sizeof *k_tips_ps5},
 };
 
@@ -938,6 +1012,7 @@ static const struct { const PaneEdit *e; size_t n; } k_marks[HW_DEVICE_COUNT] = 
     {k_marks_deck, sizeof k_marks_deck / sizeof *k_marks_deck},
     {k_marks_xbox, sizeof k_marks_xbox / sizeof *k_marks_xbox},
     {k_marks_ps5, sizeof k_marks_ps5 / sizeof *k_marks_ps5},
+    {k_marks_ps5, sizeof k_marks_ps5 / sizeof *k_marks_ps5},
 };
 
 static float rdf(const uint8_t *p) { float f; memcpy(&f, p, 4); return f; }
@@ -960,7 +1035,7 @@ static bool each_pane(uint8_t *d, size_t n, bool (*f)(uint8_t *pane, void *ctx),
     return true;
 }
 
-typedef struct { const PaneEdit *e; size_t n; int found; const int *face; } EditCtx;
+typedef struct { const PaneEdit *e; size_t n; int found; const int *face; const PaneEdit *over; size_t nover; } EditCtx;
 static const PaneEdit *edit_for(const uint8_t *pane, const EditCtx *c) {
     char name[25];
     memcpy(name, pane + 0x0C, 24);
@@ -997,6 +1072,8 @@ static bool edit_pane(uint8_t *pane, void *ctx) {
     const PaneEdit *e = edit_for(pane, ctx);
     if (!e) return true;
     e = face_target(e, ctx);
+    const EditCtx *c = ctx;
+    for (size_t i = 0; i < c->nover; i++) if (!strcmp(c->over[i].name, e->name)) e = &c->over[i];
     wrf(pane + 0x2C, e->t[0]), wrf(pane + 0x30, e->t[1]);   // translation x, y
     wrf(pane + 0x40, e->rot);                               // rotation z
     wrf(pane + 0x44, e->scale[0]), wrf(pane + 0x48, e->scale[1]);
@@ -1026,7 +1103,7 @@ int hw_illust_layout(int device, int layout, uint8_t *flyt, size_t n, const int 
             {"P_Color_26", {-15, 9.5f}}, {"P_Point_03", {-15, 9.5f}}};
         bool moved = false;
         for (int i = 0; i < 4; i++) moved |= face[i] != i;
-        EditCtx c = {k_face_marks, sizeof k_face_marks / sizeof *k_face_marks, 0, face};
+        EditCtx c = {k_face_marks, sizeof k_face_marks / sizeof *k_face_marks, 0, face, NULL, 0};
         if (!moved || !each_pane(flyt, n, check_pane, &c) || c.found != (int)c.n) return 0;
         each_pane(flyt, n, switch_face_pane, &c);
         return c.found;
@@ -1034,7 +1111,8 @@ int hw_illust_layout(int device, int layout, uint8_t *flyt, size_t n, const int 
     if (device < 0 || device >= HW_DEVICE_COUNT) return 0;
     EditCtx c = {layout == HW_LAYOUT_TIPS ? k_marks[device].e : k_tips[device].e,
                  layout == HW_LAYOUT_TIPS ? k_marks[device].n : k_tips[device].n, 0,
-                 layout == HW_LAYOUT_TIPS ? face : NULL};
+                 layout == HW_LAYOUT_TIPS ? face : NULL, NULL, 0};
+    if (device == HW_DEVICE_PS4 && layout == HW_LAYOUT_CONTROLS) c.over = k_tips_ps4, c.nover = sizeof k_tips_ps4 / sizeof *k_tips_ps4;
     if (!each_pane(flyt, n, check_pane, &c) || c.found != (int)c.n) return 0;
     each_pane(flyt, n, edit_pane, &c);
     return c.found;
@@ -1049,10 +1127,11 @@ static const TipCrop k_tips_crop[HW_DEVICE_COUNT][4] = {
     {{1, 76, 36, 116}, {1, 500, 36, 116}, {0, 505, 56, 165}, {0, 71, 56, 168}},  // Steam Deck
     {{1, 170, 42, 112}, {1, 406, 42, 112}, {0, 367, 89, 235}, {0, 210, 88, 247}},  // Xbox
     {{1, 207, 42, 112}, {1, 369, 42, 112}, {0, 370, 84, 229}, {0, 208, 84, 237}},  // DualSense
+    {{1, 207, 42, 112}, {1, 369, 42, 112}, {0, 370, 84, 229}, {0, 208, 84, 237}},  // DualShock 4
 };
 
 static void (*const k_draw[HW_DEVICE_COUNT][2])(Paint *) = {
-    {deck_front, deck_top}, {xbox_front, xbox_top}, {ps5_front, ps5_top},
+    {deck_front, deck_top}, {xbox_front, xbox_top}, {ps5_front, ps5_top}, {ps4_front, ps5_top},
 };
 
 static void tip(int device, int which, Paint *p) {
