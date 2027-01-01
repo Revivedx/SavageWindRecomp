@@ -3229,7 +3229,7 @@ void fs_manual_history_start(bool have_save_lock) {
     atomic_store(&g_save_history_dirty, false);
     if (g_save_history_session) capture_manual_saves();
 }
-typedef struct { int fd; char path[1100]; uint8_t *patched; uint64_t patched_size; bool written, save_written, album_written; } HostFile;  // (written: since its last Flush)
+typedef struct { int fd; char path[1100]; uint8_t *patched; uint64_t patched_size; bool written, save_written, album_written, aside, cut; } HostFile;  // (written: since its last Flush; aside, cut: save_aside)
 
 // The game wrote a file of a save (game_data.sav, or caption.sav next to it: Master Mode's mark): the achievements
 // read the save now, as played - before the game may load it back (after Ganon's end it does at once)
@@ -3266,6 +3266,21 @@ static uint32_t errno_result(void) {
     return MAKE_RESULT(2, 4000);
 }
 
+static bool is_save_path(const char *p) {
+    size_t n = g_save_dir ? strlen(g_save_dir) : 0;
+    return n && !strncmp(p, g_save_dir, n) && (p[n] == '/' || p[n] == '\\' || !p[n]);
+}
+
+extern void save_disk_full_notice(void);  // (ui/menu.mm)
+extern void save_disk_failing_notice(void);  // (ui/menu.mm)
+extern void save_not_written_notice(void);  // (ui/menu.mm)
+
+#ifdef __linux__
+static bool disk_full(int e) { return e == ENOSPC || e == EDQUOT; }
+static bool not_allowed(int e) { return e == EACCES || e == EPERM || e == EROFS; }
+static bool may_recover(int e) { return disk_full(e) || e == EIO; }
+#endif
+
 // A save operation that failed: whether to try again (it waited). On Windows another program can hold a save file for a
 // moment (OneDrive's sync of a Desktop folder, an antivirus scan, a backup): opening, writing or renaming it then fails
 // with EACCES. The game takes any error there as fatal: an SDK assertion in SaveMgrThread, "svcBreak(reason=0)" while
@@ -3283,10 +3298,91 @@ static bool fs_retry(int *tries, const char *op, const char *path) {
         return true;
     }
 #endif
+#ifdef __linux__
+    // A full or failing disk closed the game in the middle of a save; the saving thread waits here instead, with a notice
+    // each second, until the disk takes the write or the game is left.
+    if (strcmp(op, "read") && strcmp(op, "open") && strcmp(op, "size of") && may_recover(e) &&
+        is_save_path(path) && !g_rt_unwind) {
+        if (!*tries) LOG("[fs] %s %s: %s; the save waits\n", op, path, strerror(e));
+        if (*tries % 20 == 0) {
+            if (disk_full(e)) save_disk_full_notice();
+            else save_disk_failing_notice();
+        }
+        (*tries)++;
+        plat_sleep_until_ns(plat_now_ns() + 50000000ull);
+        errno = e;
+        return true;
+    }
+    *tries = 0;
+#endif
     LOG("[fs] %s %s failed: %s%s\n", op, path, strerror(e),
         *tries ? " (still held by another program: OneDrive, an antivirus or a backup tool can lock the save folder)" : "");
     errno = e;
     return false;
+}
+
+// The result of a write that failed. On Linux the game closes on an error of 3000 or more and plays on, without that
+// save, on a lower one, so a save path gets FS_TARGET_LOCKED instead of 4000, and a notice when writing is not allowed.
+static uint32_t write_result(const char *path) {
+#ifdef __linux__
+    int e = errno;
+#endif
+    uint32_t r = errno_result();
+#ifdef __linux__
+    if (is_save_path(path) && r == MAKE_RESULT(2, 4000)) {
+        if (!may_recover(e)) save_not_written_notice();
+        return FS_TARGET_LOCKED;
+    }
+#else
+    (void)path;
+#endif
+    return r;
+}
+
+#ifdef __linux__
+// Whether the save folder refuses writes: a read-only folder or file system, or one owned by another user. The player asks
+// to save, and is told on screen when the folder can't be written to, because the game would say it saved all the same.
+bool fs_save_refused(void) {
+    char p[1200];
+    struct stat sb;
+    snprintf(p, sizeof p, "%s/save_0", g_save_dir);
+    if (stat(p, &sb) || !S_ISDIR(sb.st_mode)) snprintf(p, sizeof p, "%s", g_save_dir);
+    if (!access(p, W_OK | X_OK) || !not_allowed(errno)) return false;
+    LOG("[fs] %s can't be written to: not saved\n", p);
+    save_not_written_notice();
+    return true;
+}
+#endif
+
+// A write to a save file, all of it. A disk that fills up takes the part that fits and returns its size, no error: the
+// rest is asked for again, so the error comes and the game doesn't take a cut save for a good one.
+static bool write_whole(int fd, const char *data, int64_t size, int64_t off, const char *path) {
+    int tries = 0;
+    for (int64_t done = 0; done < size;) {
+        ssize_t w = pwrite(fd, data + done, (size_t)(size - done), off + done);
+        if (w > 0) {
+            done += w;
+            continue;
+        }
+        if (!w) errno = ENOSPC;
+        if (errno != EINTR && !fs_retry(&tries, "write", path)) return false;
+    }
+    return true;
+}
+
+// A read of a save file, all of it or up to its end; -1 with errno when the disk fails it. A bad sector takes what comes
+// before it and returns that size, no error: the rest is asked for again, so the error comes and a save that
+// couldn't be read isn't taken for a short one.
+static ssize_t read_whole(int fd, char *data, int64_t size, int64_t off, const char *path) {
+    int tries = 0;
+    int64_t done = 0;
+    while (done < size) {
+        ssize_t n = pread(fd, data + done, (size_t)(size - done), off + done);
+        if (!n) break;
+        if (n > 0) done += n;
+        else if (errno != EINTR && !fs_retry(&tries, "read", path)) return -1;
+    }
+    return (ssize_t)done;
 }
 
 // Flush (nn::fs::IFile::Flush: the game flushes each file of a save, five a save) puts the file on the disk. Its data is
@@ -3331,17 +3427,79 @@ static bool flush_later(const char *path) {
     return queued;
 }
 
-static bool is_save_path(const char *p) {
-    size_t n = g_save_dir ? strlen(g_save_dir) : 0;
-    return n && !strncmp(p, g_save_dir, n) && (p[n] == '/' || p[n] == '\\' || !p[n]);
+// The playthrough itself, not what goes with it. Any error reading a file closes the game: right for this one, which taken
+// for empty would start a new game in its slot, unsaid. Without a slot's caption or the options it plays on with blank
+// ones, so those only leave a line in the log.
+static bool is_playthrough(const char *p) {
+    size_t n = strlen(p);
+    return n >= 13 && !strcmp(p + n - 13, "game_data.sav");
 }
+
+extern void save_unreadable_notice(void);  // (ui/menu.mm)
+
+// A slot the player asks to load (native_save_history.c): false when its playthrough is there and the disk fails to read it.
+bool fs_slot_readable(unsigned slot) {
+    char p[2048], b[65536];
+    snprintf(p, sizeof p, "%s/save_0/%u/game_data.sav", g_save_dir, slot);
+    int fd, tries = 0;
+    while ((fd = open(p, O_RDONLY)) < 0 && fs_retry(&tries, "open", p)) {}
+    if (fd < 0) return errno == ENOENT || errno == ENOTDIR;
+    ssize_t n;
+    for (int64_t off = 0; (n = read_whole(fd, b, sizeof b, off, p)) > 0;) off += n;
+    close(fd);
+    return !n;
+}
+
+#ifdef __linux__
+// A .sav the game writes whole goes to <path>.new, which takes its place once closed (save_replace): the older save
+// stays until then, whatever stops the new one. 0 for what is written in place: a part of a file, a link, or a folder
+// that takes no new file. -1 with errno when <path>.new can't be made: nothing is written.
+static int save_aside(HostFile *f, int64_t size) {
+    size_t n = strlen(f->path);
+    struct stat sb;
+    if (f->aside) return 1;
+    if (!is_save_path(f->path) || n < 4 || strcmp(f->path + n - 4, ".sav") || lstat(f->path, &sb) ||
+        !S_ISREG(sb.st_mode) || (size && size < sb.st_size)) return 0;
+    char p[1110];
+    snprintf(p, sizeof p, "%s.new", f->path);
+    int fd, tries = 0;
+    while ((fd = open(p, O_CREAT | O_TRUNC | O_RDWR, sb.st_mode & 0777)) < 0 && fs_retry(&tries, "create", p)) {}
+    if (fd < 0) return not_allowed(errno) ? 0 : -1;
+    fchmod(fd, sb.st_mode & 07777);  // (whatever the umask)
+    close(f->fd);
+    f->fd = fd;
+    return f->aside = true;
+}
+
+// The new save, closed: on the disk, then in the older one's place. Flushed here, not later (flush_later): a power cut
+// after the exchange would leave neither. A flush that failed isn't tried again: the kernel drops what it couldn't write.
+static bool save_replace(HostFile *f) {
+    char p[1110];
+    snprintf(p, sizeof p, "%s.new", f->path);
+    int tries = 0, r = -1;
+    if (!f->cut && (r = fsync(f->fd))) LOG("[fs] flush %s failed: %s\n", p, strerror(errno));
+    while (!r && (r = rename(p, f->path)) && fs_retry(&tries, "replace", f->path)) r = 0;
+    if (!r) return true;
+    if (!f->cut) save_not_written_notice();
+    unlink(p);
+    LOG("[fs] save: %s stays as it was\n", f->path);
+    return false;
+}
+#endif
 
 // The game closed the file's session: its host descriptor (a Windows handle each) and the copy of the save go.
 static void file_close(Service *s) {
     HostFile *f = s->state;
     if (!f) return;
     s->state = NULL;
-    if (f->fd >= 0) close(f->fd);
+#ifdef __linux__
+    if (f->aside) {
+        kernel_host_work_begin();  // (a flush, and maybe a wait: the game's other threads of the core go on)
+        if (!save_replace(f)) f->save_written = false;
+        kernel_host_work_end();
+    }
+#endif
+    if (f->fd >= 0 && close(f->fd)) LOG("[fs] close %s failed: %s\n", f->path, strerror(errno));
     if (f->save_written) save_written(f->path);
     if (f->album_written) {
         extern void photo_album_export(const char *save_path);
@@ -3378,9 +3536,16 @@ static void file_op(Service *s, IpcReq *req, IpcResp *resp) {
             n = 0;
         } else {
             uint64_t ft0 = plat_now_ns();
-            guest_os_write_begin(b->addr, size > 0 ? (uint64_t)size : 0);  // (opt tex_track: pread into read-only pages fails)
-            n = pread(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, off);
-            guest_os_write_end();
+            // A playthrough the disk doesn't give: the game starts a new one on 0 bytes and closes on an error. So it waits
+            // here, with a notice up, for the disk to come back. (a reboot from the menu cancels)
+            for (;;) {
+                guest_os_write_begin(b->addr, size > 0 ? (uint64_t)size : 0);  // (opt tex_track: pread into read-only pages fails)
+                n = read_whole(f->fd, (char *)(uintptr_t)b->addr, size, off, f->path);
+                guest_os_write_end();
+                if (n < 0 && is_save_path(f->path)) save_unreadable_notice();
+                if (n >= 0 || !is_playthrough(f->path) || g_rt_unwind) break;
+                for (int i = 0; i < 100 && !g_rt_unwind; i++) plat_sleep_until_ns(plat_now_ns() + 50000000ull);
+            }
             perfcount_add(PC_FILE_READS, 1), perfcount_add(PC_FILE_NS, plat_now_ns() - ft0);
             if (n > 0) perfcount_add(PC_FILE_BYTES, (uint64_t)n);
         }
@@ -3397,10 +3562,13 @@ static void file_op(Service *s, IpcReq *req, IpcResp *resp) {
         IpcBuf *a = in_buf(req, 0);
         if (strstr(f->path, "savedata"))
             LOG("[save] write %s off %lld size %lld <- guest %llx\n", f->path, (long long)off, (long long)size, (unsigned long long)a->addr);
-        int tries = 0;
-        ssize_t w;
-        while ((w = pwrite(f->fd, (void *)(uintptr_t)a->addr, (size_t)size, off)) < 0 && fs_retry(&tries, "write", f->path)) {}
-        if (w < 0) resp->result = errno_result();
+#ifdef __linux__
+        if (!off && size && save_aside(f, size) < 0) {
+            resp->result = write_result(f->path);
+            break;
+        }
+#endif
+        if (!write_whole(f->fd, (const char *)(uintptr_t)a->addr, size, off, f->path)) resp->result = write_result(f->path), f->cut = true;
         else if (is_save_path(f->path)) ach_autosave_note_write();  // (#1275)
         f->written = true;
         free(f->patched);  // (the game saved: its own data from now on)
@@ -3408,22 +3576,34 @@ static void file_op(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     case 2:  // Flush
-        if (f->fd >= 0 && f->written && !(is_save_path(f->path) && bench_drops_save()) && !flush_later(f->path))
-            fsync(f->fd);  // (its result unread, as before)
+        if (f->aside) break;  // (when it's closed: save_replace)
+        if (f->fd >= 0 && f->written && !(is_save_path(f->path) && bench_drops_save()) && !flush_later(f->path) && fsync(f->fd))
+            LOG("[fs] flush %s failed: %s\n", f->path, strerror(errno));  // (only said, as the flusher does)
         f->written = false;
         break;
     case 3: {
         if (f->fd < 0 || (is_save_path(f->path) && bench_drops_save())) break;
+#ifdef __linux__
+        if (!IN(int64_t, 0)) {
+            if (save_aside(f, 0) < 0) {
+                resp->result = write_result(f->path);
+                break;
+            }
+            f->cut = false;
+        }
+#endif
         int tries = 0, r;
         while ((r = ftruncate(f->fd, IN(int64_t, 0))) && fs_retry(&tries, "resize", f->path)) {}
-        if (r) resp->result = errno_result();
+        if (r) resp->result = write_result(f->path), f->cut = true;
         f->written = true;
         break;
     }
     case 4: {
-        struct stat sb;
-        OUT(int64_t, 0) = f->patched ? (int64_t)f->patched_size :
-                          f->fd >= 0 && !fstat(f->fd, &sb) ? sb.st_size : 0;
+        struct stat sb = {0};
+        int tries = 0, r = 0;
+        while (!f->patched && f->fd >= 0 && (r = fstat(f->fd, &sb)) && fs_retry(&tries, "size of", f->path)) {}
+        if (r && is_playthrough(f->path)) { resp->result = errno_result(); break; }
+        OUT(int64_t, 0) = f->patched ? (int64_t)f->patched_size : r ? 0 : sb.st_size;
         resp_size(resp, 8);
         break;
     }
@@ -3491,15 +3671,18 @@ static void directory(Service *s, IpcReq *req, IpcResp *resp) {
 static int rm_rf(const char *p, bool keep_root) {
     DIR *d = opendir(p);
     if (!d) return unlink(p);
+    int failed = 0;  // errno of the first one that stays
     struct dirent *e;
     while ((e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         char c[2048];
         snprintf(c, sizeof c, "%s/%s", p, e->d_name);
-        rm_rf(c, false);
+        if (rm_rf(c, false) && errno != ENOENT && !failed) failed = errno;
     }
     closedir(d);
-    return keep_root ? 0 : rmdir(p);
+    if (!failed) return keep_root ? 0 : rmdir(p);
+    errno = failed;
+    return -1;
 }
 
 // Gameplay > Default compendium pictures: the player's picture of a Hyrule Compendium entry (pict_book/<entry>.jpg in the
@@ -3549,29 +3732,37 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
     case 0: {  // CreateFile(option, size)
         int fd;
         while ((fd = open(p, O_CREAT | O_EXCL | O_RDWR, 0644)) < 0 && fs_retry(&tries, "create", p)) {}
-        if (fd < 0) { resp->result = errno_result(); break; }
+        if (fd < 0) { resp->result = write_result(p); break; }
         while ((r = ftruncate(fd, IN(int64_t, 8))) && fs_retry(&tries, "resize", p)) {}
-        if (r) resp->result = errno_result();
-        close(fd);
+        if (r) {  // not left there half made: made again, it would be one that exists already
+            resp->result = write_result(p);
+            close(fd);
+            unlink(p);
+        } else if (close(fd)) {
+            LOG("[fs] close %s failed: %s\n", p, strerror(errno));
+        }
         break;
     }
     case 1:
         while ((r = unlink(p)) && fs_retry(&tries, "delete", p)) {}
-        if (r) resp->result = errno_result();
+        if (r) resp->result = write_result(p);
         break;
-    case 2: if (mkdir(p, 0755)) resp->result = errno_result(); break;
+    case 2:
+        while ((r = mkdir(p, 0755)) && fs_retry(&tries, "create folder", p)) {}
+        if (r) resp->result = write_result(p);
+        break;
     case 3:
         while ((r = rmdir(p)) && fs_retry(&tries, "delete folder", p)) {}
-        if (r) resp->result = errno_result();
+        if (r) resp->result = write_result(p);
         break;
     case 4:
         while ((r = rm_rf(p, false)) && fs_retry(&tries, "delete folder", p)) {}
-        if (r) resp->result = errno_result();
+        if (r) resp->result = write_result(p);
         break;
     case 5: case 6:
         host_path(fs, in_path(req, 1), p2, sizeof p2);
         while ((r = rename(p, p2)) && fs_retry(&tries, "rename", p)) {}
-        if (r) resp->result = errno_result();
+        if (r) resp->result = write_result(p);
         else if (strlen(p2) >= 13 && !strcmp(p2 + strlen(p2) - 13, "game_data.sav")) ach_set_active(p2);  // (saved via a temp file)
         if (!r) {
             save_written(p2);
@@ -3584,7 +3775,11 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     case 7: {  // GetEntryType
         struct stat sb;
-        if (stat(p, &sb)) { resp->result = FS_PATH_NOT_FOUND; break; }
+        if (stat(p, &sb)) {
+            if (errno != ENOENT && errno != ENOTDIR) LOG("[fs] look for %s failed: %s\n", p, strerror(errno));
+            resp->result = FS_PATH_NOT_FOUND;
+            break;
+        }
         OUT(uint32_t, 0) = S_ISDIR(sb.st_mode) ? 0 : 1;
         resp_size(resp, 4);
         break;
@@ -3592,8 +3787,9 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
     case 8: {  // OpenFile(mode)
         uint32_t mode = IN(uint32_t, 0);
         int fd;
-        while ((fd = open(p, (mode & 2) ? O_RDWR : O_RDONLY)) < 0 && fs_retry(&tries, "open", p)) {}
-        if (fd < 0) { resp->result = errno_result(); break; }
+        while ((fd = open(p, (mode & 2) ? O_RDWR : O_RDONLY)) < 0 &&
+               fs_retry(&tries, (mode & 2) ? "open to write" : "open", p)) {}
+        if (fd < 0) { resp->result = (mode & 2) ? write_result(p) : errno_result(); break; }
         HostFile *f = calloc(1, sizeof *f);
         f->fd = fd;
         strlcpy(f->path, p, sizeof f->path);
@@ -3655,7 +3851,9 @@ static void filesystem_op(Service *s, IpcReq *req, IpcResp *resp) {
         }
         break;
     case 11: case 12: OUT(int64_t, 0) = 0x40000000; resp_size(resp, 8); break;
-    case 13: rm_rf(p, true); break;
+    case 13:
+        if (rm_rf(p, true) && errno != ENOENT) LOG("[fs] empty folder %s failed: %s\n", p, strerror(errno));
+        break;
     case 14: memset(resp->data, 0, 0x20); resp_size(resp, 0x20); break;
     default: LOG("[fs] IFileSystem cmd %u (ok)\n", req->cmd);
     }

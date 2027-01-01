@@ -310,6 +310,20 @@ extern "C" void rt_native_history_bad_checkpoint(void) {
     menu_notice(tr("The checkpoint could not be loaded."));
 }
 
+// A file of a save that the disk doesn't read (services/fs.c)
+extern "C" void save_unreadable_notice(void) {
+    menu_notice(tr("This checkpoint could not be read."), 10000);
+}
+extern "C" void save_disk_full_notice(void) {
+    menu_notice(tr("The disk is full. Free some space to finish saving."), 1500);
+}
+extern "C" void save_disk_failing_notice(void) {
+    menu_notice(tr("The disk is failing. The save will finish if it recovers."), 1500);
+}
+extern "C" void save_not_written_notice(void) {
+    menu_notice(tr("Not saved: the save folder can't be written to."), 10000);
+}
+
 extern "C" bool boot_splash_active(void);
 #ifndef SW_METAL
 // Once, when the game's first frames show without the start picture over them: a game started with ray tracing says

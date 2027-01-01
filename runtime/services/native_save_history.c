@@ -41,6 +41,9 @@ extern bool menu_input_captured(void);
 extern bool rt_native_history_panes(uint64_t, bool, uint64_t[4]);
 extern void rt_native_history_draw(Cpu *, const uint64_t[4], const ScLoadEntry *);
 extern void rt_native_history_bad_checkpoint(void);
+extern void save_unreadable_notice(void);
+extern bool fs_slot_readable(unsigned slot);
+extern bool fs_save_refused(void);
 
 static bool native_history_enabled(void) {
     return g_settings.native_save_history && g_site.native_history_button &&
@@ -249,7 +252,30 @@ void rt_native_history_pick(Cpu *cpu, uint64_t screen, uint32_t row) {
         view.first + (int)row + 1, view.count, view.checkpoint.save.id);
 }
 
+// The save about to load is one the disk doesn't read: said on screen.
+static bool row_unreadable(Cpu *cpu) {
+    uint64_t manager = g_site.history_save_manager ? LD64(g_site.history_save_manager) : 0;
+    unsigned row = g_site.history_dialog_row ? LD32(g_site.history_dialog_row) : ROWS;
+    if (!manager || row >= ROWS || (view.active && view.pinned && view.checkpoint.slot < 0)) return false;
+    uint64_t record = slot_record(cpu, manager, row);
+    unsigned slot = view.active && view.pinned ? (unsigned)view.checkpoint.slot
+                  : record && LD8(record + 0x300) ? LD32(record + 0x2fc) : 8;
+    if (slot >= 8 || fs_slot_readable(slot)) return false;
+    LOG("[fs] save slot %u can't be read: not loaded\n", slot);
+    save_unreadable_notice();
+    return true;
+}
+
 bool rt_native_history_accept(Cpu *cpu) {
+    // (taken for Cancel: back to the list, with the other saves. A start only refused leaves the dialog dead. The game reads
+    // no more of the button than its number, and keeps the button: it gets another one here, its own stays a start)
+    static const uint32_t cancel[0x48 / 4] = {[0x44 / 4] = CANCEL_BUTTON};
+    if (cpu->x[1] && g_site.native_history_mode && native_history_load_mode() && LD32(cpu->x[1] + 0x44) == START_BUTTON &&
+        row_unreadable(cpu)) cpu->x[1] = (uint64_t)(uintptr_t)cancel;
+#ifdef __linux__
+    if (cpu->x[1] && g_site.native_history_mode && !native_history_load_mode() && LD32(cpu->x[1] + 0x44) == START_BUTTON &&
+        fs_save_refused()) cpu->x[1] = (uint64_t)(uintptr_t)cancel;
+#endif
     if (!view.active || view.screen != cpu->x[0] || !cpu->x[1] || !native_history_load_mode()) return true;
     unsigned button = LD32(cpu->x[1] + 0x44);
     if (button == CANCEL_BUTTON) view.pinned = false;

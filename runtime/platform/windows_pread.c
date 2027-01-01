@@ -33,7 +33,9 @@ static ssize_t prw(int fd, void *buf, size_t n, off_t off, bool write) {
             }
             fprintf(stderr, "[plat] %s of %lu bytes at %llu failed: Windows error %lu\n", write ? "write" : "read",
                 (unsigned long)chunk, (unsigned long long)o, (unsigned long)e);
-            errno = EIO;
+            // (another program holding the bytes: fs.c waits for it; a full disk said as one)
+            errno = e == ERROR_LOCK_VIOLATION || e == ERROR_SHARING_VIOLATION ? EACCES
+                  : e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL ? ENOSPC : EIO;
             return done ? (ssize_t)done : -1;
         }
         if (!got) break;
