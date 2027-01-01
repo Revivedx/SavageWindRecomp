@@ -61,6 +61,7 @@ bool SDL_SetGamepadLED(SDL_Gamepad *pad, Uint8 r, Uint8 g, Uint8 b) { assert(pad
 static int life = -1;
 bool link_health_read(int *cur_q, int *max_q) { if (life < 0) return false; *cur_q = life; *max_q = 20; return true; }
 void dualsense_speaker_sync(SDL_Gamepad *pad, bool focused) { (void)pad; (void)focused; }
+void dualsense_cinema_sync(bool haptics_active, bool focused) { (void)haptics_active; (void)focused; }
 bool dualsense_speaker_hid_state(int *vol) {
     if (vol) *vol = fake_spk_on ? fake_spk_vol : 0;
     return fake_spk_on;

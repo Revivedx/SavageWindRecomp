@@ -1004,7 +1004,7 @@ test-dualsense-speaker: $(B)/test_dualsense_speaker
 
 .PHONY: test-dualsense-speaker
 
-$(B)/test_dualsense_device: tests/test_dualsense_device.c runtime/hle/dualsense_device.c runtime/hle/dualsense_haptics.c runtime/dualsense_device.h runtime/dualsense_speaker.h runtime/vibration.h runtime/settings.h
+$(B)/test_dualsense_device: tests/test_dualsense_device.c runtime/hle/dualsense_device.c runtime/hle/dualsense_haptics.c runtime/dualsense_cinema.h runtime/dualsense_device.h runtime/dualsense_speaker.h runtime/vibration.h runtime/settings.h
 	@mkdir -p $(B)
 	$(CC) -O1 -Wall -Wextra -Werror -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tests/test_dualsense_device.c -lpthread -lm
 
@@ -1013,7 +1013,7 @@ test-dualsense-device: $(B)/test_dualsense_device
 
 .PHONY: test-dualsense-device
 
-$(B)/test_dualsense_haptics: tools/test_dualsense_haptics.c runtime/hle/dualsense_haptics.c runtime/dualsense_device.h runtime/dualsense_speaker.h runtime/vibration.h runtime/settings.h
+$(B)/test_dualsense_haptics: tools/test_dualsense_haptics.c runtime/hle/dualsense_haptics.c runtime/dualsense_cinema.h runtime/dualsense_device.h runtime/dualsense_speaker.h runtime/vibration.h runtime/settings.h
 	@mkdir -p $(B)
 	$(CC) -O1 -Wall -Wextra -Werror -Wno-unused-function -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_dualsense_haptics.c -lpthread -lm
 
@@ -1021,6 +1021,15 @@ test-dualsense-haptics: $(B)/test_dualsense_haptics
 	$(B)/test_dualsense_haptics
 
 .PHONY: test-dualsense-haptics
+
+$(B)/test_dualsense_cinema: tools/test_dualsense_cinema.c runtime/hle/dualsense_cinema.c runtime/dualsense_cinema.h runtime/framepace.h runtime/settings.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Wno-unused-function -Iruntime -o $@ tools/test_dualsense_cinema.c -lpthread -lm
+
+test-dualsense-cinema: $(B)/test_dualsense_cinema
+	$(B)/test_dualsense_cinema
+
+.PHONY: test-dualsense-cinema
 
 $(B)/test_prof: tools/test_prof.c runtime/prof.c runtime/prof_sampler.c runtime/prof.h runtime/rt.h
 	@mkdir -p $(B)

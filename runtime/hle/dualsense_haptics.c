@@ -24,6 +24,7 @@
 #include <string.h>
 #include <wchar.h>
 
+#include "../dualsense_cinema.h"
 #include "../dualsense_device.h"
 #include "../dualsense_speaker.h"
 #include "../platform.h"
@@ -50,9 +51,11 @@ static atomic_bool hd_active;
 static atomic_bool spk_active;
 
 typedef struct { float phase, amp; } Osc;
-// Separate oscillator state per transport so USB and Bluetooth never contend or require blocking joins on handoff.
+// Separate oscillator and cinema-reader state per transport so USB and Bluetooth never contend or require blocking joins on handoff.
 static Osc usb_osc[2][2];
 static Osc bt_osc[2][2];
+static DsCinemaReader usb_cinema;
+static DsCinemaReader bt_cinema;
 
 static float osc_step(Osc *o, float freq, float amp, float slew, float rate) {
     o->amp += (amp - o->amp) * slew;
@@ -63,12 +66,17 @@ static float osc_step(Osc *o, float freq, float amp, float slew, float rate) {
 
 static float band(float f, float lo, float hi, float def) { return !isfinite(f) || f <= 0 ? def : f < lo ? lo : f > hi ? hi : f; }
 
-static void synth_vcm(Osc osc[2][2], float *l, float *r, int n, float rate) {
+static void synth_vcm(Osc osc[2][2], DsCinemaReader *cinema, float *l, float *r, int n, float rate) {
     static const uint32_t handle[2] = {3, 0x10003};  // (hid_vibration_handles: left, right)
     float k = (float)g_settings.rumble_strength / 100.0f;
     float slew = 1.0f - expf(-1.0f / (rate * 0.002f));  // ~2 ms amplitude slew at both 48 kHz and 3 kHz
     float top = rate * 0.45f;
     VibrationValue v[2] = {vibration_get(handle[0]), vibration_get(handle[1])};
+    float native_amp = 0.0f;
+    for (int side = 0; side < 2; side++) {
+        if (v[side].low_amplitude > native_amp) native_amp = v[side].low_amplitude;
+        if (v[side].high_amplitude > native_amp) native_amp = v[side].high_amplitude;
+    }
     for (int i = 0; i < n; i++) {
         for (int side = 0; side < 2; side++) {
             float lo_f = band(v[side].low_frequency, 40.0f, fminf(626.0f, top), 160.0f);
@@ -78,6 +86,7 @@ static void synth_vcm(Osc osc[2][2], float *l, float *r, int n, float rate) {
             (side ? r : l)[i] = x > 1.0f ? 1.0f : x < -1.0f ? -1.0f : x;
         }
     }
+    dualsense_cinema_mix(cinema, l, r, n, rate, k, native_amp);
 }
 
 static void SDLCALL feed(void *user, SDL_AudioStream *s, int need, int total) {
@@ -89,8 +98,8 @@ static void SDLCALL feed(void *user, SDL_AudioStream *s, int need, int total) {
         int n = need / (int)(4 * sizeof *buf) + 1;
         if (n > 256) n = 256;
         if (spk_on) dualsense_speaker_mix(spk, n);
-        if (hd) synth_vcm(usb_osc, l, r, n, (float)RATE);
-        else memset(usb_osc, 0, sizeof usb_osc);
+        if (hd) synth_vcm(usb_osc, &usb_cinema, l, r, n, (float)RATE);
+        else { memset(usb_osc, 0, sizeof usb_osc); memset(&usb_cinema, 0, sizeof usb_cinema); }
         for (int i = 0; i < n; i++) {
             // DualSense HID AudioControl 0x30 reads USB Ch 2 (FR); mirror mono bus to both Ch 1 and Ch 2.
             buf[4 * i] = buf[4 * i + 1] = spk_on ? spk[i] : 0;
@@ -299,6 +308,7 @@ static void *bt_worker(void *arg) {
         if (atomic_load_explicit(&bt_want, memory_order_acquire) &&
             atomic_load_explicit(&bt_req_gen, memory_order_acquire) == my_gen) {
             memset(bt_osc, 0, sizeof bt_osc);
+            memset(&bt_cinema, 0, sizeof bt_cinema);
             bt_backoff_ms = BT_BACKOFF_MIN_MS;
             bt_retry_at_ms = 0;
             atomic_store_explicit(&bt_active_gen, my_gen, memory_order_release);
@@ -318,7 +328,7 @@ static void *bt_worker(void *arg) {
         uint64_t next = plat_now_ns() + BT_PERIOD_NS;
         while (atomic_load_explicit(&bt_want, memory_order_acquire) &&
                atomic_load_explicit(&bt_req_gen, memory_order_acquire) == my_gen) {
-            synth_vcm(bt_osc, l, r, BT_FRAMES, (float)BT_RATE);
+            synth_vcm(bt_osc, &bt_cinema, l, r, BT_FRAMES, (float)BT_RATE);
             bool silent = true;
             for (int i = 0; i < BT_FRAMES && silent; i++)
                 silent = fabsf(l[i]) < 1.0f / 256.0f && fabsf(r[i]) < 1.0f / 256.0f;
@@ -417,6 +427,7 @@ static bool update_usb(SDL_Gamepad *pad, bool want_hd, bool want_spk) {
         return false;
     }
     memset(usb_osc, 0, sizeof usb_osc);
+    memset(&usb_cinema, 0, sizeof usb_cinema);
     atomic_store_explicit(&hd_active, want_hd, memory_order_relaxed);
     atomic_store_explicit(&spk_active, want_spk, memory_order_relaxed);
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 4, RATE};
@@ -473,6 +484,7 @@ static bool update_bt_async(SDL_Gamepad *pad) {
 }
 
 void dualsense_haptics_stop(void) {
+    dualsense_cinema_stop();
     stop_bt_async();
     stop_usb();
     next_try = 0;

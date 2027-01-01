@@ -14,6 +14,7 @@
 #include <time.h>
 #include <wchar.h>
 
+#include "../runtime/dualsense_cinema.h"
 #include "../runtime/dualsense_speaker.h"
 #include "../runtime/settings.h"
 #include "../runtime/vibration.h"
@@ -71,6 +72,10 @@ VibrationValue vibration_get(uint32_t handle) {
 bool dualsense_speaker_want_stream(void) { return atomic_load(&mock_want_spk); }
 void dualsense_speaker_set_stream_ready(bool ready) { atomic_store(&mock_spk_stream_ready, ready); }
 void dualsense_speaker_mix(float *out_mono, int n) { memset(out_mono, 0, (size_t)n * sizeof *out_mono); }
+void dualsense_cinema_mix(DsCinemaReader *r, float *l, float *r_out, int n, float rate, float gain, float native_amp) {
+    (void)r; (void)l; (void)r_out; (void)n; (void)rate; (void)gain; (void)native_amp;
+}
+void dualsense_cinema_stop(void) {}
 
 uint64_t plat_now_ns(void) { return atomic_load(&mock_now_ns); }
 void plat_wait_until_ns(uint64_t t) {
