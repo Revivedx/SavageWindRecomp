@@ -18,6 +18,7 @@
 #include "../prof.h"
 #include "../shrine_sensor.h"
 #include "../music_volume.h"
+#include "../dualsense_cinema.h"
 
 // ------------------------------------------------------------------ audren: a CPU mixer modelled on
 // Ryujinx's AudioRenderer (VoiceState / DataSourceHelper / StateUpdater, copies in notes/ryujinx_audio).
@@ -616,13 +617,26 @@ static void render_frame(Renderer *r, float *out, int mode) {
     if (f) apply_effects(r, 0, f);
     uint32_t out_ch = audio_output_channels(mode);
     uint32_t inputs = f && r->sink_used ? (r->sink_inputs > 6 ? 6 : r->sink_inputs) : 2;
+    bool cinema = dualsense_cinema_wanted();
+    float c_fl[256], c_fr[256], c_lfe[256];
+    uint32_t cn = 0;
     for (uint32_t i = 0; i < N; i++) {
         float ch[6] = {0};
         if (f && r->sink_used)
             for (uint32_t c = 0; c < inputs; c++)
                 if (r->sink_input[c] < f->bufs) ch[c] = f->buf[r->sink_input[c] * N + i] * f->volume * (1.0f / 32768.0f);
+        if (cinema) {
+            c_fl[cn] = ch[0];
+            c_fr[cn] = inputs >= 2 ? ch[1] : ch[0];
+            c_lfe[cn] = inputs >= 4 ? ch[3] : 0.0f;
+            if (++cn == 256) {
+                dualsense_cinema_audio(c_fl, c_fr, c_lfe, cn, r->sample_rate ? r->sample_rate : 48000);
+                cn = 0;
+            }
+        }
         audio_mix_sample(&r->mix3d, ch, inputs, mode, out + i * out_ch);
     }
+    if (cn) dualsense_cinema_audio(c_fl, c_fr, c_lfe, cn, r->sample_rate ? r->sample_rate : 48000);
 }
 
 // Output gain: menu volume times SAVAGEWIND_AUDIO_GAIN (applied live), muted if unfocused.
@@ -1245,6 +1259,9 @@ static void sdk_take_sink(SdkRen *r, uint64_t list) {
                 uint64_t a = buf + (uint64_t)idx * n * 4;
                 if (idx >= 0 && in_guest(a, (uint64_t)n * 4)) ch[k] = (const int32_t *)(uintptr_t)a;
             }
+            bool cinema = dualsense_cinema_wanted();
+            float c_fl[256], c_fr[256], c_lfe[256];
+            uint32_t cn = 0;
             for (uint32_t s = 0; s < n; s++) {
                 float v[6] = {0};
                 for (uint32_t k = 0; k < inputs; k++) v[k] = ch[k] ? (float)ch[k][s] * (1.0f / 32768.0f) : 0.0f;
@@ -1258,8 +1275,18 @@ static void sdk_take_sink(SdkRen *r, uint64_t list) {
                     }
                     in = m;
                 }
+                if (cinema) {
+                    c_fl[cn] = in[0];
+                    c_fr[cn] = inputs >= 2 ? in[1] : in[0];
+                    c_lfe[cn] = inputs >= 4 ? in[3] : 0.0f;
+                    if (++cn == 256) {
+                        dualsense_cinema_audio(c_fl, c_fr, c_lfe, cn, r->rate ? r->rate : 48000);
+                        cn = 0;
+                    }
+                }
                 audio_mix_sample(&r->mix3d, in, inputs, mode, r->out + s * out_ch);
             }
+            if (cn) dualsense_cinema_audio(c_fl, c_fr, c_lfe, cn, r->rate ? r->rate : 48000);
             r->out_n = n;
             return;
         }

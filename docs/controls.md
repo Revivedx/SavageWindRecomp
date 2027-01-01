@@ -45,7 +45,10 @@ Controls > DualSense haptics (off by default): on a DualSense, the game's HD rum
 actuators, left and right, with its own frequencies. Over USB the controller must show up as a four-channel sound device
 (as Windows and Linux expose over USB). Over Bluetooth a background worker streams 3 kHz HID output report `0x32`
 packets directly to that controller, leaving normal SDL rumble active until a write actually succeeds (and falling back
-with exponential backoff if another program holds write access).
+with exponential backoff if another program holds write access). During pre-rendered movies and rumble-less cutscenes
+(never in gameplay, dialogue, menus or on the title screen), it also turns the 5.1 soundtrack's LFE and stereo sub-bass
+(24–85 Hz, ignoring center-channel dialogue) into directional actuator rumble, yielding automatically whenever the game
+sends its own vibration.
 
 Audio / Controls > DualSense speaker (off by default): with a DualSense on a USB cable (and Steam Input off for the game),
 handheld cues (Sheikah Slate, Sensor, Korok, Champion ready, heart alert, runes: Remote Bomb, Cryonis) and tactile layers (bow release twang,

@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <string.h>
 
+#include "../dualsense_cinema.h"
 #include "../dualsense_speaker.h"
 #include "../hle.h"
 #include "../vibration.h"
@@ -270,6 +271,7 @@ void vibration_update(SDL_Gamepad *pad, bool focused, int tension) {
     }
     dualsense_speaker_sync(pad, focused);
     bool haptics = dualsense_haptics(pad);
+    dualsense_cinema_sync(haptics, focused && pad != NULL);
     int spk_vol = 0;
     bool spk_on = dualsense_speaker_hid_state(&spk_vol);
     if (!pad) return;
