@@ -68,6 +68,7 @@ int glyphs_letter_index(int btn);
 // the Switch: Button icons' device, or on Automatic the controller connected. Decided when the game files are opened
 // (the layouts are patched then): another one shows from the next start.
 int glyphs_console(void);
+bool glyphs_console_stale(void);  // another one would be drawn from the next start
 // Active controller family for button prompts (0 Nintendo/Switch, 1 Xbox, 2 PlayStation, 3 Steam Deck).
 int glyphs_pad_family(void);
 // The icons the prompts show now (ICONS_*, never ICONS_AUTO): Button icons' choice, or on Automatic the device in use

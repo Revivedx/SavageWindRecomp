@@ -344,19 +344,17 @@ static void log_windows_adapters(VkPhysicalDevice *pd, uint32_t n) {
 // game was filling read -256 then, and the game crashed as it loaded the paths of the next area (#1405, #1644).
 #define HEAP_MIRROR_SPARE_MB 512
 #define HEAP_MIRROR_VRAM_MB 3072
-static void heap_mirror_pick(const VkPhysicalDeviceMemoryProperties *mp) {
-    const char *e = getenv("SAVAGEWIND_VK_HEAP_MIRROR");
+// (shared, the card's own: the largest heap of each, and what Windows grants of it)
+static void heap_grants(const VkPhysicalDeviceMemoryProperties *mp, uint64_t size[2], uint64_t budget[2]) {
     uint32_t ne = 0;
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof *ep);
-    if (!ep) return;
-    vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    bool ext = has_ext(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    if (ep) vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
+    bool ext = ep && has_ext(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     free(ep);
     VkPhysicalDeviceMemoryBudgetPropertiesEXT bud = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
     VkPhysicalDeviceMemoryProperties2 mp2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &bud};
     if (ext) vkGetPhysicalDeviceMemoryProperties2(g_vk.phys, &mp2);
-    uint64_t size[2] = {0}, budget[2] = {0};  // (shared, the card's own: the largest heap of each)
     for (uint32_t i = 0; i < mp->memoryHeapCount; i++) {
         int own = (mp->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0;
         if (mp->memoryHeaps[i].size <= size[own]) continue;
@@ -366,6 +364,11 @@ static void heap_mirror_pick(const VkPhysicalDeviceMemoryProperties *mp) {
     const char *es = getenv("SAVAGEWIND_SHARED_BUDGET_MB");  // (tests: a PC with less)
     if (es && atoll(es) > 0) budget[0] = (uint64_t)atoll(es) << 20;
     budget[1] = vram_budget_cap(budget[1]);
+}
+static void heap_mirror_pick(const VkPhysicalDeviceMemoryProperties *mp) {
+    const char *e = getenv("SAVAGEWIND_VK_HEAP_MIRROR");
+    uint64_t size[2] = {0}, budget[2] = {0};
+    heap_grants(mp, size, budget);
     uint64_t heap = rt_game_heap_size();
     bool tight = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && budget[0] &&
                  budget[0] < heap + ((uint64_t)HEAP_MIRROR_SPARE_MB << 20);
@@ -498,7 +501,7 @@ static void pick_device(void) {
             "no FSR 3\n", api12_forced() ? " (SAVAGEWIND_VK_API12)" : "");
     g_vk.is_mali = g_vk.props.vendorID == 0x13B5;  // (Arm)
 #ifdef _WIN32
-    {   // sparse_heap = auto: only an Intel integrated GPU whose shared memory can't hold the whole guest heap
+    {   // sparse_heap = auto: an AMD integrated GPU short of shared memory (below), or an Intel integrated GPU whose shared memory can't hold the whole guest heap
         // (3120 MB) and the game's textures. It was on for every Intel integrated GPU, and those with memory to spare crashed in
         // the game code a few minutes in (#596 UHD 620 with 16 GB, #619 Iris Xe, #695 Arc 130T with 8972 MB), fixed
         // there by sparse_heap = off; the sparse heap was made for the ones that run out of shared memory (#197).
@@ -515,11 +518,24 @@ static void pick_device(void) {
             LOG("[vk] sparse heap auto: shared memory %llu MB, %s\n", (unsigned long long)(local >> 20),
                 small ? "under 6144 MB: the sparse heap" : "6144 MB or more: the whole heap imported");
         bool pick = intel_igpu && small;
-        // A card where the whole heap works too: one lost device, and the next starts go back to it (heap_marker.h). Not
-        // the Intel ones above: the whole heap doesn't fit there. No card is one of these yet but in tests:
-        // SAVAGEWIND_TEST_SPARSE_AUTO=1, as if Automatic picked it for this GPU.
-        if (getenv("SAVAGEWIND_TEST_SPARSE_AUTO") && g_settings.sparse_heap == SPARSE_HEAP_AUTO && !getenv("SAVAGEWIND_VK_SPARSE_HEAP"))
-            pick = heap_on_trial = !heap_marker_whole();
+        // AMD's integrated GPUs that Windows grants less shared memory than the game's memory needs (heap_marker.h
+        // heap_amd_picks). The whole heap works there too: one lost device, and the next starts go back to it. Not the
+        // Intel ones above: the whole heap doesn't fit there. Tests: SAVAGEWIND_TEST_SPARSE_AUTO=1, as if Automatic picked
+        // it for this GPU; =2, as if this GPU were an AMD integrated one (with SAVAGEWIND_SHARED_BUDGET_MB).
+        const char *test = getenv("SAVAGEWIND_TEST_SPARSE_AUTO");
+        bool amd = (g_vk.props.vendorID == 0x1002 && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) ||
+                   (test && atoi(test) == 2);
+        if ((amd || test) && g_settings.sparse_heap == SPARSE_HEAP_AUTO && !getenv("SAVAGEWIND_VK_SPARSE_HEAP")) {
+            uint64_t size[2] = {0}, grant[2] = {0}, heap = rt_game_heap_size();
+            heap_grants(&mp, size, grant);
+            bool want = amd ? heap < GAME_HEAP_CONSOLE + GAME_HEAP_LEAST_MORE &&  // (never tried with more game memory)
+                              heap_amd_picks(heap >> 20, grant[0] >> 20, grant[1] >> 20) : true;
+            if (want) pick = heap_on_trial = !heap_marker_whole();
+            LOG("[vk] \"Use less RAM\" (sparse_heap = auto): %s; Windows grants this integrated GPU %llu MB of shared memory "
+                "and %llu MB of its own, the game's memory takes %llu MB\n",
+                pick ? "turned on by itself" : want ? "not this time, after a lost graphics device" : "not needed or no room, off",
+                (unsigned long long)(grant[0] >> 20), (unsigned long long)(grant[1] >> 20), (unsigned long long)(heap >> 20));
+        }
         plat_guest_sparse_heap_configure(pick);
         {   // (before anything here uses the game's memory's size)
             VkPhysicalDeviceMaintenance3Properties m3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
@@ -5133,6 +5149,7 @@ void vk_shaders_init(void);
 // GPU lock stop here, so the recorder cannot present a surface the window manager has already destroyed.
 static void vk_close_gate(void) {
     if (atomic_exchange_explicit(&g_closing, true, memory_order_acq_rel)) return;  // idempotent
+    vk_pso_prewarm_stop();  // (before the GPU lock: a frame waiting for the pre-warm holds it, vk_pso_wait)
     gpu_lock();  // boot_hold is the GPU lock's (boot_held); let go before the waits below
     atomic_store(&boot_drawing, false);
     boot_hold = false;

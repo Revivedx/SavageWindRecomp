@@ -86,7 +86,20 @@ static bool said_is(const char *want) {
     return ok;
 }
 
+// ---- the log: how often a line is in it
+#define LOG_FILE "achievements-report-test.log"
+static int logged(const char *text) {
+    char line[256];
+    int n = 0;
+    fflush(stderr);
+    FILE *f = fopen(LOG_FILE, "r");
+    while (f && fgets(line, sizeof line, f)) n += strstr(line, text) != NULL;
+    if (f) fclose(f);
+    return n;
+}
+
 int main(void) {
+    CHECK(freopen(LOG_FILE, "w", stderr));
     remove("achievements-report-test.txt");
     ach_state_load("achievements-report-test.txt");
     ach_report_init();
@@ -100,7 +113,13 @@ int main(void) {
         if (k == 3) option = false;
         for (int i = 0; i < 3; i++) ach_report_tick(), ach_report_noticed();
         CHECK(!starts && !stops && !ach_toast_pending());
+        CHECK(logged("started by RecompLauncher") == (k >= 2));  // (once, and only when it did)
     }
+    CHECK(logged("Achievements on, Report to RecompLauncher off") == 1);
+    ach_set_enabled(false), option = true;
+    for (int i = 0; i < 3; i++) ach_report_tick(), ach_report_noticed();
+    CHECK(!starts && !ach_toast_pending() && logged("Achievements off, Report to RecompLauncher on") == 1);
+    ach_set_enabled(true);
 
     // the notice first: queued once, and nothing before it has been shown
     session("the-session"), option = true;
@@ -126,6 +145,7 @@ int main(void) {
     SLEEP_S(11);
     ach_report_tick();
     CHECK(said_is("-paraglider "));
+    CHECK(logged("events for RecompLauncher: 1, earlier ones among them: 1\n") == 1);
     ach_report_tick();
     CHECK(said_is(""));
 
@@ -135,6 +155,7 @@ int main(void) {
     CHECK(said_is(""));
     ach_report_tick(), ach_report_tick();
     CHECK(said_is("+beedle +maracas "));
+    CHECK(logged("events for RecompLauncher: 3, earlier ones among them: 1\n") == 1 && logged("events for") == 2);
 
     // the same save loaded again: nothing twice
     ach_game_loaded(SLOT), ach_report_tick();
@@ -156,6 +177,8 @@ int main(void) {
     for (int i = 0; i < 5; i++) ach_report_tick();
     CHECK(starts == 1 && !running && !ach_toast_pending());
 
+    CHECK(!logged("the-session"));
+    fclose(stderr), remove(LOG_FILE);
     remove("achievements-report-test.txt");
     printf(fails ? "%d FAILED\n" : "all achievement report tests passed\n", fails);
     return fails ? 1 : 0;

@@ -240,6 +240,12 @@ int main(void) {
     int t, n = 0;
     while (ach_toast_take(&t)) n++;
     CHECK(n == 7 && ach_toast_pending() == 0);
+    // the popup style "None": an unlock and its reward without a notice, the others with theirs
+    for (int i = 0; i < g_ach_count; i++) {
+        CHECK(!ach_toast_kept(i) && !ach_toast_kept(ACH_TOAST_REWARD + i));
+        CHECK(ach_toast_kept(ACH_TOAST_WAITING + i) && ach_toast_kept(ACH_TOAST_CHEST + i));
+    }
+    CHECK(ach_toast_kept(ACH_TOAST_REPORT));
     CHECK(ach_update(SLOT_A, &s, 2000) == 0);  // nothing new the second time
 
     // the rest of the beasts

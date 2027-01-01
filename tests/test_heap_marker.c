@@ -34,6 +34,14 @@ int main(void) {
     CHECK(heap_marker_parse(s, &r) && heap_marker_same(&r, 0x1002, 0x1681, 8) && r.losses == 1 && r.starts == 1);
     CHECK(!heap_marker_parse("", &r) && !heap_marker_parse("heap 2 1 2 3 4 5", &r) && !heap_marker_parse("heap 1 1002", &r));
     CHECK(heap_marker_parse("heap 1 1002 1681 7 1 4000000000", &r) && whole_starts(&r) == 16);
+    // Automatic on AMD integrated GPUs, the memory that players' logs show (shared, own)
+    CHECK(heap_amd_picks(3142, 2796, 5592));    // Radeon 680M, 16 GB
+    CHECK(heap_amd_picks(3142, 2875, 5750));    // 660M
+    CHECK(heap_amd_picks(3142, 3616, 7233));    // 780M
+    CHECK(!heap_amd_picks(3142, 5325, 10651));  // 24 GB, 8 of them for video: enough
+    CHECK(!heap_amd_picks(3142, 5810, 3840));   // Steam Deck on Windows: enough
+    CHECK(!heap_amd_picks(3142, 3509, 256));    // no room for the copies
+    CHECK(!heap_amd_picks(3142, 0, 5592));      // not known
     printf("heap marker: ok\n");
     return 0;
 }

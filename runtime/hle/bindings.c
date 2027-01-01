@@ -226,6 +226,10 @@ static bool face_held(SDL_Gamepad *g) {
 }
 
 void bind_pad_connected(void) { letters_dirty = true; }
+void bind_pad_restarted(void) {  // (SDL's controllers started again: it forgot the mappings)
+    while (nmaps) SDL_free(maps[--nmaps].first);
+    letters_dirty = true;
+}
 bool bind_pad_letters_update(void) {
     if (!atomic_exchange(&letters_dirty, false)) return false;
     int n = 0;
@@ -973,6 +977,20 @@ static bool raw_moved(int b) {
            g_bind_pad2[b] != -1;
 }
 
+// Jump and Attack exchanged one action at a time left Dodge, Crouch step and Paraglider on Jump's old button, now
+// Attack's: with the shield up one press hopped and attacked (#1970), and the exchange the other way round did the same
+// to Water spin attack. While such an action is on its factory button and that one has been given to the other of the
+// two, it goes with its own. Left alone where nobody else took the button, and once it has a binding of its own.
+#define ACT_JUMP 2
+#define ACT_ATTACK 3
+static int act_leader(int dev, int id) {  // the action whose bindings id answers to on dev, or -1: its own
+    const int lead = id == 10 || id == 11 || id == 19 ? ACT_JUMP : id == 36 ? ACT_ATTACK : -1;
+    if (lead < 0) return -1;
+    const int16_t *a = dev == BIND_DEV_PAD ? g_act_pad : g_act_key, *a2 = dev == BIND_DEV_PAD ? g_act_pad2 : g_act_key2;
+    const int own = act_default(dev, id), other = lead == ACT_JUMP ? ACT_ATTACK : ACT_JUMP;
+    return a[id] == own && a2[id] == ACT_NONE && a[lead] != own && a[lead] != ACT_NONE && a2[lead] != own && a[other] == own ? lead : -1;
+}
+
 static void act_refresh(void) {
     uint64_t custom = 0, diff = 0;
     for (int id = 0; id < ACT_COUNT; id++) {
@@ -980,7 +998,7 @@ static void act_refresh(void) {
         if (swapped) diff |= 1ull << id;
         // (an action on the page keeps its own bindings when its Switch input moves; a hidden one, with no row of its
         // own, goes on following that input)
-        if (!act_is_default(id) || swapped || (!act_hidden(id) && raw_moved(mask_button(k_masks_190[id]))))
+        if (!act_is_default(id) || swapped || act_leader(BIND_DEV_PAD, id) >= 0 || act_leader(BIND_DEV_KEY, id) >= 0 || (!act_hidden(id) && raw_moved(mask_button(k_masks_190[id]))))
             custom |= 1ull << id;
     }
     // Action 29 is the hidden Z-targeting/lock-on check sharing BIND_ZL with action 13 ("Guard / lock on", #1016).
@@ -1093,7 +1111,8 @@ uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode)) {
     uint64_t out = 0, custom = a_custom;
     for (int id = 0; id < ACT_COUNT; id++) {
         if (!(custom >> id & 1)) continue;
-        int k = g_act_key[id], k2 = g_act_key2[id];
+        const int lead = act_leader(BIND_DEV_KEY, id), from = lead < 0 ? id : lead;
+        int k = g_act_key[from], k2 = g_act_key2[from];
         out |= (uint64_t)((k > 0 && held(k)) || (k2 > 0 && held(k2))) << id;
     }
     if (!(a_explicit_key >> 29 & 1) && (custom >> 13 & 1))
@@ -1104,6 +1123,8 @@ uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode)) {
 // An action's controller binding as it acts: a factory binding is the button the game reads for it, which the game's
 // Swap jump and cancel moves between B and X (#1492)
 static int act_pad_host(int id) {
+    const int lead = act_leader(BIND_DEV_PAD, id);
+    if (lead >= 0) id = lead;
     int k = g_act_pad[id];
     const int own = mask_button((k_masks ? k_masks : k_masks_190)[id]);
     if (a_jump_swap && (own == BIND_B || own == BIND_X) && k == g_bind_pad[own]) {
@@ -1124,7 +1145,8 @@ uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons) {
     uint64_t out = 0, custom = a_custom;
     for (int id = 0; id < ACT_COUNT; id++) {
         if (!(custom >> id & 1)) continue;
-        int k = act_pad_host(id), k2 = g_act_pad2[id];
+        const int lead = act_leader(BIND_DEV_PAD, id);
+        int k = act_pad_host(id), k2 = g_act_pad2[lead < 0 ? id : lead];
         bool on = (k >= 0 && k < PADB_HOST_COUNT && (host_buttons >> k & 1)) ||
                   (k2 >= 0 && k2 < PADB_HOST_COUNT && (host_buttons >> k2 & 1));
         out |= (uint64_t)on << id;
@@ -1137,7 +1159,8 @@ uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons) {
 // What an action answers to on one device now, for everything that shows it (the Controls page, the game's Key bindings
 // page, the prompts) and for the prompt's claim on Interact's button: its own binding; a factory controller binding
 // where the game's Swap jump and cancel moves it (act_pad_host); Lower shield on Sprint's button while it follows a
-// moved Sprint. *how: 0 a binding of its own (or none), 1 its factory binding, 2 following Sprint.
+// moved Sprint, and Dodge and the others on Jump's or Attack's while they go with it (act_leader). *how: 0 a binding of its
+// own (or none), 1 its factory binding, 2 following another action.
 int act_bound(int dev, int id, bool second) {
     if (id == ACT_CLIMB_DOWN) return (dev == BIND_DEV_PAD ? climb_pad : climb_key)[second];
     if (id < 0 || id >= ACT_COUNT) return ACT_NONE;
@@ -1153,6 +1176,11 @@ int act_effective(int dev, int id, int *how) {
         *how = 2;
         return act_effective(dev, ACT_SPRINT, NULL);
     }
+    const int lead = act_leader(dev, id);
+    if (lead >= 0) {
+        *how = 2;
+        return act_effective(dev, lead, NULL);
+    }
     const int h = dev == BIND_DEV_PAD ? g_act_pad[id] : g_act_key[id];
     *how = h != ACT_NONE && h == act_default(dev, id);
     return dev == BIND_DEV_PAD && h != ACT_NONE ? act_pad_host(id) : h;
@@ -1160,7 +1188,9 @@ int act_effective(int dev, int id, int *how) {
 
 static bool act_held_host(int id, int (*held)(int scancode), uint32_t host) {
     if (id < 0 || id >= ACT_COUNT) return false;
-    int k = g_act_key[id], k2 = g_act_key2[id], p = act_pad_host(id), p2 = g_act_pad2[id];
+    const int kl = act_leader(BIND_DEV_KEY, id), pl = act_leader(BIND_DEV_PAD, id);
+    const int kf = kl < 0 ? id : kl, pf = pl < 0 ? id : pl;
+    int k = g_act_key[kf], k2 = g_act_key2[kf], p = act_pad_host(id), p2 = g_act_pad2[pf];
     return (k > 0 && held && held(k)) || (k2 > 0 && held && held(k2)) ||
            (p >= 0 && p < PADB_HOST_COUNT && (host >> p & 1)) ||
            (p2 >= 0 && p2 < PADB_HOST_COUNT && (host >> p2 & 1));

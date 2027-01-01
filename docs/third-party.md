@@ -7,7 +7,8 @@
 - [Ryujinx](https://github.com/Ryujinx/Ryujinx) (MIT) - its shader decoder was the reference for instruction field
   layouts.
 - [TotK Recomp](https://github.com/valentderah/totk-pc-recomp) by Valiantsin Dzerakh (MIT) - the generator passes that
-  keep registers and flags in C locals (`tools/regs.py`, `tools/flags.py`, the flag helpers in `runtime/cpu.h`), and
+  keep registers and flags in C locals (`tools/regs.py`, `tools/flags.py`, the flag helpers in `runtime/cpu.h`), the
+  resolver of the game code's jump tables (`tools/jumptables.py`), and
   the rule for skipping a draw whose pipeline is still building and linking ready stages inline (`TOTK_PIPE_SKIP`;
   `runtime/nvn/vulkan/exec.c` one_shot_target, link_now; `third_party/totk-pc-recomp/LICENSE`).
 - [RenoDX](https://github.com/clshortfuse/renodx) (MIT) - the HDR tonemap approach and the ported MacLeod-Boynton,
@@ -22,6 +23,12 @@
   from it, without that project's library ([Reporting achievements](LAUNCHER-ACHIEVEMENTS.md)).
 - The NUP container format's specification, version 1 (MIT): the reader (`runtime/nup.c`) and the writer (`runtime/nup_write.c`) are our
   own, written from it.
+- [rx580-SavageWindRecomp](https://github.com/Pedro-Cesar-Rocha/rx580-SavageWindRecomp) by Pedro Cesar Rocha (MIT) -
+  DualSense Bluetooth 3 kHz HID output report `0x32` framing (`bt_crc_step`, `bt_s8`, `bt_build_report` in
+  `runtime/hle/dualsense_haptics.c`) adapted from its `dualsense.c`. The underlying hardware byte layout was documented by
+  [SAxense](https://apps.sdore.me/SAxense) ([egormanga/SAxense](https://github.com/egormanga/SAxense)) and
+  [ds5-bt-haptics](https://github.com/yyusvf/ds5-bt-haptics) / [DS5Dongle](https://github.com/awalol/DS5Dongle) (no
+  MPL-2.0 source code copied).
 - [envytools](https://github.com/envytools/envytools) - NVIDIA GPU documentation used for the shader translator.
 - The Switch homebrew community's documentation ([Switchbrew](https://switchbrew.org)).
 - [Ghidra](https://github.com/NationalSecurityAgency/ghidra) and the
@@ -75,8 +82,7 @@ The Windows release zip also bundles, unchanged unless noted, under their own li
 - Zig 0.17.0 (MIT; its bundled LLVM, Clang and LLD: Apache 2.0 with LLVM Exceptions; the MinGW-w64 headers and
   runtime: their own permissive licenses), trimmed to what the game code build uses.
 - `swgen/`, this project's generator frozen with PyInstaller 6.22 (GPL 2.0 with the bootloader exception): Python
-  3.14 (PSF License), Capstone 5.0.9 (BSD), [Unicorn 2.1.4](https://github.com/unicorn-engine/unicorn/tree/2.1.4)
-  (GPL 2.0, source at that link) and python-lz4 4.4.5 (BSD).
+  3.14 (PSF License) and python-lz4 4.4.5 (BSD). Capstone and Unicorn are only used by our own tests and tools.
 - AMD FidelityFX SDK 1.1.4 (MIT, `FidelityFX-LICENSE.txt`), compiled into savagewind.exe: FSR 3 frame interpolation,
   optical flow and the Vulkan backend, from [its source](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v1.1.4)
   with two alignment fixes (`third_party/FidelityFX/README.md`) and shaders compiled by `tools/ffx_shaders.py`.

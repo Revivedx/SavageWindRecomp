@@ -2,7 +2,7 @@
 // folder of made-up files is laid out and read back through the image, and every file is found the way the game
 // finds it (by its name's hash, in the image's own tables). Also: reads at random offsets against one whole read,
 // reads from several threads at once over more files than the reader keeps open, and the romfs.bin fallback.
-//   make build/test_romfs && build/test_romfs [seed]      (works in build/romfs_test, removed afterwards)
+//   make test-romfs, or make build/test_romfs && build/test_romfs [seed]      (works in build/romfs_test, removed afterwards)
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -28,6 +28,8 @@ static uint64_t rnd(void) {  // splitmix64
 }
 
 uint64_t plat_now_ns(void) { static _Atomic uint64_t t; return t += 1000; }  // (romfs_image_time)
+uint64_t rt_log_bytes;  // (platform.h LOG)
+void rt_log_capped(void) {}
 static uint64_t g_reads, g_read_bytes, g_read_ns;
 static void count_read(uint64_t ns, uint64_t bytes) { g_reads++, g_read_bytes += bytes, g_read_ns += ns; }
 
@@ -75,8 +77,14 @@ static void make_tree(void) {
     make_file("Pack/big.pack", (3u << 20) + 7, true);
     make_file("Sound/Resource/Stream/deep.bfstm", 4096, true);
     char name[400];
-    memset(name, 'n', 200);
-    snprintf(name + 200, sizeof name - 200, ".long");
+    size_t len = 200;
+#ifdef _WIN32  // (a path there has 259 characters at most: a shorter name from a deep folder)
+    char here[1024];
+    size_t before = getcwd(here, sizeof here) ? strlen(here) + sizeof "/" ROOT "/romfs/.long" : 0;
+    if (before + len > 258) len = before < 248 ? 258 - before : 10;
+#endif
+    memset(name, 'n', len);
+    snprintf(name + len, sizeof name - len, ".long");
     make_file(name, 33, true);
     make_file(".DS_Store", 10, false);  // (hidden files aren't the game's: left out)
     for (int i = 0; i < 80; i++) {      // (more files than the reader keeps open)
@@ -86,7 +94,8 @@ static void make_tree(void) {
 }
 
 static void remove_tree(void) {
-    for (int i = g_nmade - 1; i >= 0; i--) remove(g_made[i]);
+    for (int i = g_nmade - 1; i >= 0; i--)
+        if (remove(g_made[i])) rmdir(g_made[i]);  // (Windows' remove leaves folders)
     remove(ROOT "/romfs.bin");
     remove(ROOT "/moved");
     rmdir(ROOT);

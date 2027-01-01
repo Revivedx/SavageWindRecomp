@@ -62,6 +62,17 @@ static PlatProc spawn(char **argv, const char *log) {
     return p;
 }
 
+// why, when spawn failed (the start screen goes by these words)
+static void not_started(const char *what, char *why, size_t why_size) {
+#ifdef _WIN32
+    if (plat_app_control_error(plat_spawn_error)) {
+        snprintf(why, why_size, "Windows app control blocked %s (error %lu)", what, plat_spawn_error);
+        return;
+    }
+#endif
+    snprintf(why, why_size, "%s didn't start", what);
+}
+
 // plat_proc_wait without blocking, then forgotten once it has ended
 static int finished(PlatProc p) {
     pthread_mutex_lock(&g_plock);
@@ -572,6 +583,10 @@ static bool link_library(const Tools *t, const Units *units, const char *work, c
     }
     PlatProc p = f ? spawn(a.v, log) : 0;
     args_free(&a);
+    if (f && !p) {
+        not_started("the compiler", why, why_size);
+        return false;
+    }
     int r = p ? wait_for(p) : 255;
     if (r != 0) {
         char last[300];
@@ -587,8 +602,12 @@ static bool link_library(const Tools *t, const Units *units, const char *work, c
 static bool run_tool(Args *a, const char *log, const char *what, void (*idle)(void), char *why, size_t why_size) {
     PlatProc p = spawn(a->v, log);
     args_free(a);
-    int r = p ? -1 : 255;
-    while (p && (r = finished(p)) < 0) {
+    if (!p) {
+        not_started(what, why, why_size);
+        return false;
+    }
+    int r;
+    while ((r = finished(p)) < 0) {
         if (idle) idle();
         sleep_ms(10);
     }
@@ -627,6 +646,7 @@ static bool build_small(const char *nso, uint64_t base, const GamePatch *patch, 
     add(&a, nso);
     add(&a, at);
     add(&a, work);
+    add(&a, "--jobs"), add(&a, "1");  // (little code)
     if (patch) {
         add(&a, "--module"), add(&a, patch->module);
         add(&a, "--changes"), add(&a, patch->changes);
@@ -660,7 +680,7 @@ static bool build_small(const char *nso, uint64_t base, const GamePatch *patch, 
     while (ok && (next < units.n || nrun)) {
         while (nrun < jobs && next < units.n) {
             PlatProc p = start_compile(&t, &units.u[next]);
-            if (!p) { snprintf(why, why_size, "the compiler didn't start"); ok = false; break; }
+            if (!p) { not_started("the compiler", why, why_size); ok = false; break; }
             run[nrun].p = p, run[nrun++].unit = next++;
         }
         for (int k = 0; k < nrun; k++) {
@@ -761,8 +781,8 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
             char last[300];
             log_tail(log, last, sizeof last);
             LOG("[gamebuild] module layout failed: %s\n", last);
-            snprintf(why, why_size, "%s: %s",
-                     p ? "the game files' code modules can't be loaded" : "the game code builder didn't start", last);
+            if (p) snprintf(why, why_size, "the game files' code modules can't be loaded: %s", last);
+            else not_started("the game code builder", why, why_size);
             ok = false;
         }
         for (int i = 0; i < ngen; i++) total += weight[i];
@@ -786,9 +806,12 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         add(&a, g->out);
         if (strcmp(g->name, "main")) { add(&a, "--hle"); add(&a, t.hle); }
         add_split(&a, GAMELIB_GENARGS);
+        // one process for each module: more of them only take the cores from the compilers that run beside them (a whole
+        // setup took 422 s with 4, 2 and 1, and 400 s before that), at 0.6 GB each
+        add(&a, "--jobs"), add(&a, "1");
         g->p = spawn(a.v, g->log);
         args_free(&a);
-        if (!g->p) { snprintf(why, why_size, "the game code builder didn't start"); ok = false; }
+        if (!g->p) { not_started("the game code builder", why, why_size); ok = false; }
     }
 
     gc_begin(&t);
@@ -854,7 +877,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         while (nrun < jobs && nretry > 0) {
             int i = retry[--nretry];
             PlatProc p = start_compile(&t, &units.u[i]);
-            if (!p) { snprintf(why, why_size, "the compiler didn't start"); ok = false; break; }
+            if (!p) { not_started("the compiler", why, why_size); ok = false; break; }
             run[nrun].p = p, run[nrun].unit = i;
             nrun++;
         }
@@ -866,7 +889,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
                 continue;
             }
             PlatProc p = start_compile(&t, &units.u[next]);
-            if (!p) { snprintf(why, why_size, "the compiler didn't start"); ok = false; break; }
+            if (!p) { not_started("the compiler", why, why_size); ok = false; break; }
             run[nrun].p = p, run[nrun].unit = next++;
             nrun++;
         }

@@ -34,6 +34,7 @@
 
 #include "i18n.h"
 #include "binding_row_layout.h"
+#include "caption_font.h"
 #include "auto_quality_ui.h"
 #include "option_rows.h"
 #include "../korok_sensor.h"
@@ -229,7 +230,7 @@ const char *const k_aa[] = {"Off", "FXAA", "SMAA", "TAA"};  // (settings.h AA_RO
 const char *const k_aniso[] = {"Off", "2x", "4x", "8x", "16x"};  // (settings anisotropy 0..4)
 const char *const k_tex_lod[] = {"Default", "Sharp", "Sharper", "Ultra"};  // (settings tex_lod_bias 0..3)
 const char *const k_grass_dist[] = {"Follow draw distance", "Potato", "Original", "Medium", "High"};
-const char *const k_ach_popup_styles[] = {"Classic", "Steam", "PlayStation", "Xbox"};
+const char *const k_ach_popup_styles[] = {"Classic", "Steam", "PlayStation", "Xbox", "None"};
 // (shown with Potato first, the nearest: k_drawdist_order maps a row index to settings.h DRAWDIST_*)
 const char *const k_drawdist[] = {"Original", "High", "Savage", "Potato"};  // (settings.h DRAWDIST_*; the ini: medium, high)
 const int k_drawdist_order[] = {DRAWDIST_POTATO, DRAWDIST_ORIGINAL, DRAWDIST_MEDIUM, DRAWDIST_HIGH};
@@ -340,6 +341,14 @@ static const char *confirm_desc(const Item &) {
         s += std::string(tr("On your controller the right button confirms now. Bottom changes that.")) + " ";
     s += tr("Which button confirms, in play and in every menu; the other one goes back. Right: the Nintendo layout. "
             "Bottom: the Xbox layout, also for PlayStation controllers.");
+    return s.c_str();
+}
+
+// Button icons': the Controls page's drawing is made when the game starts (glyphs_console)
+static const char *icons_desc(const Item &it) {
+    static std::string s;
+    s = glyphs_console_stale() ? std::string(tr("Restart the game to change the controller drawn on the Controls page.")) + " " : "";
+    s += tr(it.desc);
     return s.c_str();
 }
 
@@ -1324,6 +1333,20 @@ void build_items(void) {
                        [](const Item &) { return N(k_grass_dist); }, [](const Item &, int x) { return tr(k_grass_dist[x]); },
                        [](const Item &) { return g_settings.grass_distance >= 0 && g_settings.grass_distance < GRASS_DIST_COUNT ? g_settings.grass_distance : 0; },
                        [](const Item &, int x) { g_settings.grass_distance = x; }, 0));
+    v.push_back(choice(P_VIDEO_ADV, "Wind strength",  // (wind.c; 10 to 400 % in steps of 10)
+                       "How strongly the wind moves hair, clothes, grass and trees. Only what you see changes: gliding, arrows "
+                       "and fire stay the same. 100%: the game's. No measured cost in fps.",
+                       [](const Item &) { return (WIND_STRENGTH_MAX - WIND_STRENGTH_MIN) / 10 + 1; },
+                       [](const Item &, int x) {
+                           static char buf[16];
+                           snprintf(buf, sizeof buf, "%d%%", WIND_STRENGTH_MIN + x * 10);
+                           return (const char *)buf;
+                       },
+                       [](const Item &) {
+                           int w = g_settings.wind_strength;
+                           return ((w < WIND_STRENGTH_MIN ? WIND_STRENGTH_MIN : w > WIND_STRENGTH_MAX ? WIND_STRENGTH_MAX : w) - WIND_STRENGTH_MIN) / 10;
+                       },
+                       [](const Item &, int x) { g_settings.wind_strength = WIND_STRENGTH_MIN + x * 10; }, (100 - WIND_STRENGTH_MIN) / 10));
     v.push_back(toggle(P_VIDEO_ADV, "Lens flare", "Sun glare and lens flare. Off: no sun flare.",
                        [](const Item &) { return (int)g_settings.lens_flare; },
                        [](const Item &, int x) { g_settings.lens_flare = x; }, 1));
@@ -1354,6 +1377,7 @@ void build_items(void) {
     {
         static const char *const k_sparse_heap_names[SPARSE_HEAP_COUNT] = {"Automatic", "On", "Off"};
         v.push_back(choice(P_VIDEO_ADV, "Use less RAM",
+                           "Automatic: on by itself only on AMD and Intel integrated graphics short of shared memory. "
                            "On: the game takes about 1 GB less RAM and runs a little slower. Try it if your PC runs "
                            "out of memory, above all with integrated graphics. If your graphics driver can't do it, it "
                            "turns itself off. From the next start.",
@@ -1872,7 +1896,7 @@ void build_items(void) {
                        [](const Item &) { return (int)g_settings.adaptive_triggers; },
                        [](const Item &, int x) { g_settings.adaptive_triggers = x; }, 0));
     v.push_back(toggle(P_CONTROLS, "DualSense haptics",
-                       "On a DualSense with a USB cable, vibration uses the controller's fine haptics with the game's own frequencies. Without a cable it stays the normal rumble. With Steam Input off for the game.",
+                       "On a DualSense, vibration uses the controller's fine haptics with the game's own frequencies, with a USB cable or over Bluetooth. With Steam Input off for the game.",
                        [](const Item &) { return (int)g_settings.dualsense_haptics; },
                        [](const Item &, int x) { g_settings.dualsense_haptics = x; }, 0));
     v.push_back(toggle(P_CONTROLS, "DualSense lightbar",
@@ -1904,6 +1928,11 @@ void build_items(void) {
                        "Allow Controller use when the game is in the background",
                        [](const Item &) { return (int)g_settings.controller_unfocused; },
                        [](const Item &, int x) { g_settings.controller_unfocused = x; }, 0));
+    v.push_back(toggle(P_CONTROLS, "Pause when the controller disconnects",
+                       "Open the game's pause menu when the controller you are playing with disconnects, as with an empty "
+                       "battery. During a cutscene or a talk it opens afterwards.",
+                       [](const Item &) { return (int)g_settings.pause_on_pad_loss; },
+                       [](const Item &, int x) { g_settings.pause_on_pad_loss = x != 0; }, 0));
     v.push_back(toggle(P_CONTROLS, "D-pad as left stick", "The d-pad also moves like the left stick.",
                        [](const Item &) { return (int)g_settings.dpad_move; },
                        [](const Item &, int x) { g_settings.dpad_move = x; }, 0));
@@ -2096,6 +2125,7 @@ void build_items(void) {
                        [](const Item &, int x) { return tr(k_icons[x]); },
                        [](const Item &) { return g_settings.button_icons; },
                        [](const Item &, int x) { g_settings.button_icons = x; }, ICONS_AUTO));
+    v.back().desc_fn = icons_desc;
 
     // Key bindings: one row per action (key | controller button), then the inputs no action covers. A waits for the
     // next press: a key or mouse button binds the keyboard side, a controller button the controller side
@@ -2917,6 +2947,8 @@ std::u16string utf16(const char *s) {
 void put_text_coloured(uint32_t id, const char *s, uint64_t out, char16_t colour) {
     std::u16string &t = g_text[id];
     std::u16string n = utf16(ui_visual_order(s).c_str());
+    if (id >= MSG_BASE && ((id - MSG_BASE) % 256 == MSG_TITLE || (id - MSG_BASE) % 256 == MSG_DESC))
+        n = caption_text(n, language_booted_folder());
     static const char16_t tag[] = {0x0e, 0, 3, 2};  // (then the colour)
     if (colour != 0xffff) n = std::u16string(tag, 4) + colour + n + std::u16string(tag, 4) + (char16_t)0xffff;
     if (t != n) t = n;

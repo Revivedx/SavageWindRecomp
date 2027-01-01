@@ -43,6 +43,10 @@ there. Its own privacy policy applies to that, not ours.
 - RecompLauncher may show a notice of its own, so you can see two. Savage Wind keeps its own, which also tells about rewards.
 - The game never waits for RecompLauncher. If the connection drops, the lines wait and go when it is back.
 - "Pause achievements when cheats are used" still applies: what doesn't unlock isn't reported.
+- The notice of point 4 also comes with "Achievement popup style" at "None".
+- When nothing arrives, `savagewind.log` says why. `started by RecompLauncher` comes with the state of both options; without
+  that line, the launcher didn't start the game. `reporting to RecompLauncher` follows the notice, and
+  `[launcher] connected` the connection. `events for RecompLauncher` counts what was handed over in this session.
 - On Linux, a sandbox (Flatpak) can hide the socket from the game. This has not been tried.
 
 ## For developers

@@ -21,6 +21,7 @@
 #include "../settings.h"
 #include "../map_strip.h"
 #include "../input_bind.h"
+#include "pad_retry.h"
 #include "../framepace.h"
 #include "../benchmark.h"
 #include "../game_over.h"
@@ -847,6 +848,7 @@ bool input_pad_focused(void) {  // runtime/hle/motion.c: the controller's own fo
     return pad_focused();
 }
 static void pads_motion_refresh(void);
+static void pads_retry(void);
 static bool mouse_capture_wanted(bool has_window) {
     return has_window && win_focused && !kbm_blocked() && g_settings.mouse_camera && !pc_cursor_active() &&
            !menu_input_captured() && !menu_cursor_free() &&
@@ -881,6 +883,7 @@ void input_mouse_update(SDL_Window *w) {
         pad_live = pad_now;
         if (g_settings.controller_unfocused) recompute_pad();  // (off: the focus path already re-samples)
     }
+    pads_retry();
     if (bind_pad_letters_update()) recompute_pad(), note_family();
     motion_poll();
     input_focus_update(w);
@@ -1038,6 +1041,17 @@ bool input_pad_id_sensor_only(SDL_JoystickID id) {
         if (SDL_GetGamepadID(pads[i]) == id) return input_pad_sensor_only(pads[i]);
     return false;
 }
+static _Atomic bool pad_lost;  // the controller in use is gone: pad_lost_buttons opens the pause menu
+static SDL_JoystickID pad_opened;  // the last controller for playing that connected
+static uint64_t pad_opened_ns;     // ... and when
+#define PAD_MOVED_NS 5000000000ull
+// Whether the controller that is going is the one that connected last, now on its cable: the same maker, and the same
+// serial number where both have one. (Not the product number: an Xbox controller's is another one over the cable.)
+static bool pad_moved(SDL_Gamepad *gone, SDL_Gamepad *to) {
+    if (SDL_GetGamepadID(to) != pad_opened || plat_now_ns() - pad_opened_ns >= PAD_MOVED_NS) return false;
+    const char *a = SDL_GetGamepadSerial(gone), *b = SDL_GetGamepadSerial(to);
+    return SDL_GetGamepadVendor(gone) == SDL_GetGamepadVendor(to) && (!a || !*a || !b || !*b || !strcmp(a, b));
+}
 static void pad_use(SDL_Gamepad *p) {
     if (p == pad || input_pad_sensor_only(p)) return;
     if (pad) vibration_update(pad, false, 0);
@@ -1052,13 +1066,20 @@ static void pad_use(SDL_Gamepad *p) {
     recompute_pad();
 }
 static void pads_motion_refresh(void) { motion_pads(pad, pads, npads); }
+static PadRetry pad_retry;
 static void pad_open(SDL_JoystickID id) {
     for (int i = 0; i < npads; i++)
         if (SDL_GetGamepadID(pads[i]) == id) return;
     if (npads == (int)(sizeof pads / sizeof *pads)) return;
     SDL_Gamepad *p = SDL_OpenGamepad(id);
-    if (!p) return;
+    if (!p) {
+        const char *name = SDL_GetGamepadNameForID(id);
+        LOG("[input] gamepad: %s doesn't open: %s\n", name ? name : "(gone again)", SDL_GetError());
+        pad_retry_failed(&pad_retry, plat_now_ns());
+        return;
+    }
     pads[npads++] = p;
+    pad_retry_opened(&pad_retry);
     bind_pad_connected();
     if (!first_valve && SDL_GetGamepadVendor(p) == BIND_VALVE_VENDOR) first_valve = id;
     bool sensors_only = input_pad_sensor_only(p);
@@ -1071,8 +1092,29 @@ static void pad_open(SDL_JoystickID id) {
         vibration_update(pad, false, 0);
         pad = NULL;
     }
+    if (!sensors_only) {  // (back before the pause menu opened: play goes on)
+        pad_lost = false;
+        pad_opened = id, pad_opened_ns = plat_now_ns();
+    }
     if (!pad && !sensors_only) pad_use(p);
     else motion_pads(pad, pads, npads);
+}
+static void pads_scan(void) {
+    int n = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&n);
+    for (int i = 0; ids && i < n; i++) pad_open(ids[i]);
+    SDL_free(ids);
+}
+// The window loop: SDL's controllers started again for one that didn't open (pad_retry.h)
+static void pads_retry(void) {
+    if (!pad_retry_due(&pad_retry, plat_now_ns(), npads)) return;
+    const uint64_t t0 = plat_now_ns();
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    const bool ok = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    bind_pad_restarted();
+    LOG("[input] a controller didn't open: SDL's controllers started again (try %d, %.0f ms)%s%s\n", pad_retry.tries,
+        (plat_now_ns() - t0) / 1e6, ok ? "" : ", failed: ", ok ? "" : SDL_GetError());
+    pads_scan();
 }
 
 // Moving the mouse or pressing its buttons brings the pointer back (the controller hid it, #1481). Every event of the
@@ -1154,10 +1196,7 @@ void input_handle_event(const SDL_Event *e) {
     static bool scanned;  // pads present at startup: their ADDED event may have gone to the start screen's loop
     if (!scanned) {
         scanned = true;
-        int n = 0;
-        SDL_JoystickID *ids = SDL_GetGamepads(&n);
-        for (int i = 0; i < n; i++) pad_open(ids[i]);
-        SDL_free(ids);
+        pads_scan();
     }
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
@@ -1284,10 +1323,15 @@ void input_handle_event(const SDL_Event *e) {
             SDL_Gamepad *gone = pads[i];
             pads[i] = pads[--npads];
             motion_pad_removed(gone);
+            LOG("[input] gamepad gone: %s\n", SDL_GetGamepadName(gone));
             if (gone == pad) {  // (the one in use: another connected one, if any)
+                const bool pause = g_settings.pause_on_pad_loss && input_last_device() == DEVICE_PAD;
                 SDL_Gamepad *next = NULL;
-                for (int k = 0; k < npads && !next; k++)
-                    if (!input_pad_sensor_only(pads[k])) next = pads[k];
+                bool moved = false;
+                for (int k = 0; k < npads && !moved; k++)
+                    if (!input_pad_sensor_only(pads[k]) && ((moved = pause && pad_moved(gone, pads[k])) || !next))
+                        next = pads[k];
+                pad_lost = pause && !moved;
                 pad_use(next);
             }
             motion_pads(pad, pads, npads);
@@ -1555,6 +1599,35 @@ static uint64_t game_over_buttons(uint64_t player) {
     if (on && game_over.up && !was)
         LOG("[input] Game Over: %s\n", game_over.leave ? "the menu stays (again within a minute, or a button)" : "taking Continue");
     return press ? 1ull << BTN_A : 0;
+}
+// Controls > Pause when the controller disconnects: Plus is pressed for the player, once a second until the pause menu
+// is up, in case the game doesn't take the first one, and not for ever. The first press waits a second too: going from
+// wireless to its cable, a PlayStation or Switch Pro controller is gone first and back right after. Not in a cutscene, a
+// talk or a movie, where Plus could skip something and nothing happens to Link, nor behind the F1 menu: it waits for play
+// to come back. A controller that connects meanwhile, or a button on another device, calls it off.
+#define PAD_LOST_PRESS_NS 1000000000ull
+#define PAD_LOST_STOP_NS 10000000000ull
+static uint64_t pad_lost_ns;  // since when it has been in play without the controller; 0: it isn't
+RT_ON_RESET(pad_lost_reset) { pad_lost = false; pad_lost_ns = 0; }
+static uint64_t pad_lost_buttons(uint64_t player) {
+    extern volatile int g_movie_playing;  // runtime/hle/movie.c
+    if (!pad_lost) {
+        pad_lost_ns = 0;
+        return 0;
+    }
+    const uint64_t now = plat_now_ns(), t = pad_lost_ns ? now - pad_lost_ns : 0;
+    if (player || framepace_menu_ui() || framepace_title_ui() || bench_active() || t >= PAD_LOST_STOP_NS) {
+        LOG("[input] controller disconnected: %s\n", framepace_menu_ui() ? "the game is paused" : "not paused");
+        pad_lost_reset();
+        return 0;
+    }
+    if (framepace_quick_ui() || framepace_in_event() || framepace_dialogue_ui() || framepace_loading_ui() ||
+        framepace_game_over_ui() || freecam_active() || menu_input_captured() || g_movie_playing > 0) {
+        pad_lost_ns = 0;
+        return 0;
+    }
+    if (!pad_lost_ns) pad_lost_ns = now;
+    return t >= PAD_LOST_PRESS_NS && t % PAD_LOST_PRESS_NS < 125000000ull ? 1ull << BTN_PLUS : 0;
 }
 void input_frame(uint64_t frame) {
     extern uint64_t renderer_present_count(void);
@@ -1866,6 +1939,7 @@ static void fill_state(Cpu *c) {
     // (asked in play too, as the talk Interact is about to start: a press from before the window is told from one in it)
     raw = window_confirm(raw, window, any_live && act_window_confirm(window != WINDOW_ITEM, game_key, (pad_menu || menu_ab_waiting) ? 0 : host_buttons));
     uint64_t b = raw | (menu ? 0 : escape_buttons | quick_click_buttons()) | script_buttons;
+    const uint64_t lost = pad_lost_buttons(b);  // (with the window in the background too)
     if (!menu) b |= auto_continue_buttons(b), b |= game_over_buttons(b);  // (not while the overlay has the controls)
     b=pc_cursor_buttons(b);
     // (Accessibility toggles: a menu, a cutscene or a talk lets go, so the shield or the bow isn't still up after it)
@@ -1880,6 +1954,7 @@ static void fill_state(Cpu *c) {
         if (g_inject_plus > 0) { until = renderer_present_count() + 10; g_inject_plus = 0; }
         if (renderer_present_count() < until) b |= 1ull << BTN_PLUS;
     }
+    b |= lost;
     // (the sticks of a controller without a gyroscope turning a shrine apparatus move neither Link nor the camera
     // meanwhile; with one, the game keeps them as on the console)
     bool sticks = !pad_menu && !(dualstick_on() && !motion_has_sensors());

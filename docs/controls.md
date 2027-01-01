@@ -24,6 +24,13 @@ confirm/back" and "HUD button layout": an older settings file keeps working as i
 bindings don't say the same shows Custom until you choose Right or Bottom. `button_layout` in savagewind.ini (`auto`,
 `nintendo`, `swap_ab`, `xbox`, `swap_xy`, `gamecube`) still draws the HUD's four buttons in other places.
 
+Controls > Pause when the controller disconnects (off by default) opens the game's pause menu when the controller you
+are playing with goes away: an empty battery, a pulled cable, or out of range. It waits a second for the controller to
+come back, as when it goes from wireless to its cable. In a cutscene or a talk, or with the F1 menu open, it waits for
+the end, and play goes on if a controller has connected again by then. It also pauses while the window is in the
+background. The system has to notice that the controller is gone: a wireless USB receiver that stays connected as a
+controller after the controller has turned off can't be told from one lying still.
+
 Controls > Input source chooses which devices control the game. Automatic (the default) takes them all. Keyboard/Mouse
 ignores controllers: buttons, sticks, motion sensors and rumble. Controller ignores the keyboard and the mouse, and the
 pointer can leave the window. Controller and mouse ignores only the keyboard; it is what "Disable keyboard in play" did in
@@ -34,9 +41,11 @@ shortcuts for fullscreen and screenshots go on working.
 Controls > Adaptive triggers (off by default): on a DualSense, the trigger that draws the bow gets heavier like a
 string while the bow is drawn. It needs Steam Input off for the game: with it on, the game sees an Xbox controller.
 
-Controls > DualSense haptics (off by default): with a DualSense on a USB cable, the game's HD rumble plays on the
-controller's own actuators, left and right, with its own frequencies. The controller must show up as a sound device with
-four channels, as Windows and Linux do over USB; over Bluetooth the normal rumble stays.
+Controls > DualSense haptics (off by default): on a DualSense, the game's HD rumble plays on the controller's own
+actuators, left and right, with its own frequencies. Over USB the controller must show up as a four-channel sound device
+(as Windows and Linux expose over USB). Over Bluetooth a background worker streams 3 kHz HID output report `0x32`
+packets directly to that controller, leaving normal SDL rumble active until a write actually succeeds (and falling back
+with exponential backoff if another program holds write access).
 
 Audio / Controls > DualSense speaker (off by default): with a DualSense on a USB cable (and Steam Input off for the game),
 handheld cues (Sheikah Slate, Sensor, Korok, Champion ready, heart alert, runes: Remote Bomb, Cryonis) and tactile layers (bow release twang,

@@ -9,7 +9,7 @@
 #include "hle.h"
 
 void fast_travel_frame(void);                                 // once a presented frame (Gameplay > Skip fast travel animation)
-void event_waits_skipped(void);                                // the game's thread: Skip cutscenes skips the scene that plays
+void event_waits_skipped(void);                                // the game's thread: the scene that plays is being skipped
 void quick_replace_flow(uint64_t file, const char *name);     // runtime/quick_replace.c: the chests' flows
 
 static inline bool flow_range(uint64_t at, uint64_t size) {

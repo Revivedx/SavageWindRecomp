@@ -3109,11 +3109,13 @@ static void begin_pass(void) {
         // #385: RenderDoc also shows duplicate G-buffer attachments on RADV Phoenix.
         // Opt-in test of the existing Mali correction, without enabling unrelated Mali paths.
         static int dedup = -1;
-        if (dedup < 0) dedup = getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS") &&
-                              atoi(getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS")) != 0;
+        if (dedup < 0) dedup = (getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS") &&
+                              atoi(getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS")) != 0) | g_vk.turnip;
         // (MoltenVK too: Apple's GPUs are tilers like Mali. Each attachment has its own tile memory and both store at
         // the end of every 32x32 tile in no set order, so the G-buffer took the unwritten duplicate's contents in random
         // tiles - square blocks of wrong lighting over the scene.)
+        // (Turnip as well, in dedup so that this function keeps its profile; Adreno's tiles: old G-buffer contents over the new, Link black and a ghost of the scene in some
+        // shrines - #875, found and tried on an Adreno 830 by DoomCanoe)
         if (g_vk.is_mali || g_vk.moltenvk || dedup) {  // BOTW binds targets 1 / 3 again as 2 / 4, never writing the duplicates.
             // Twice is undefined in Vulkan; an unwritten slot can store loaded contents over the drawn one.
             // Keep only the first view. Its pipeline format is retained; the duplicate stays UNDEFINED.
@@ -7880,7 +7882,7 @@ static int pso_npend, pso_pend_cap;
 static PsoRec *pso_recs;     // the list as read at start: what the pre-warm builds
 static int pso_nrecs;
 static _Atomic int pso_next, pso_finished, pso_workers, pso_built, pso_found, pso_skipped, pso_left;
-static _Atomic bool pso_running;
+static _Atomic bool pso_running, pso_stopped;  // (stopped: the program is ending, vk_pso_prewarm_stop)
 static uint64_t pso_t0, pso_mem0, pso_reads0, pso_reads0_ns;  // (as it starts: free memory, and cache_pack_reads)
 
 static void pso_header(PsoHeader *h) {
@@ -8050,7 +8052,7 @@ int vk_pso_records(int (*fn)(void *ctx, int kind, const uint64_t id[2], const vo
 // On an M4 (MoltenVK) 6499 of the seed's 12936 graphics records were such, and a 90 s walk from a fresh install built
 // 115-268 pipelines in play (5-50 ms each without pipeline libraries, their draws skipped until then: materials
 // appearing late), 94% of them a seeded record with only this changed:
-//   - Mali and MoltenVK attach a texture bound to two colour slots once (begin_pass: BOTW's G-buffer passes bind
+//   - Mali, MoltenVK and Turnip attach a texture bound to two colour slots once (begin_pass: BOTW's G-buffer passes bind
 //     targets 1 and 3 again as 2 and 4, so slots 2 and 4 have no format in their passes; another of its passes binds
 //     targets 3 and 2 again as 4 and 5);
 //   - without attachment feedback loops a pipeline is never made with one (the draw samples a copy instead).
@@ -8059,7 +8061,7 @@ int vk_pso_records(int (*fn)(void *ctx, int kind, const uint64_t id[2], const vo
 static bool pso_host_variant(PipeState *s) {
     bool changed = false;
     static int dedup = -1;  // (as begin_pass)
-    if (dedup < 0) dedup = getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS") && atoi(getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS")) != 0;
+    if (dedup < 0) dedup = (getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS") && atoi(getenv("SAVAGEWIND_VK_DEDUP_ATTACHMENTS")) != 0) | g_vk.turnip;
     if (g_vk.is_mali || g_vk.moltenvk || dedup) {
         static const int8_t dups[][4] = {{2, 1, 4, 3}, {4, 3, 5, 2}};  // (slot, the slot it repeats) twice
         for (size_t d = 0; d < sizeof dups / sizeof *dups; d++) {
@@ -8265,6 +8267,12 @@ void vk_pso_leave_out(uint64_t id, int stage) {
 static void pso_worker_done(void) {
     if (atomic_fetch_sub(&pso_workers, 1) == 1) {
         pso_shaders_used();
+        if (atomic_load(&pso_stopped) && atomic_load(&pso_finished) < pso_nrecs) {
+            // (cut short: it says nothing about the driver's crashes before it, nor about how good the caches are)
+            LOG("[pso] pre-warm stopped by the exit: %d of %d pipelines done\n", atomic_load(&pso_finished), pso_nrecs);
+            atomic_store(&pso_running, false);
+            return;
+        }
         LOG("[pso] pre-warm done in %.0f ms: %d pipelines built, %d built first by draws, %d skipped (shaders missing or "
             "state unsupported); pipeline cache %d hits, %d misses; shader libraries %d from the precompiled shaders, %d not "
             "in them\n", (SDL_GetTicksNS() - pso_t0) / 1e6, atomic_load(&pso_built), atomic_load(&pso_found), atomic_load(&pso_skipped),
@@ -8304,7 +8312,7 @@ static void *pso_worker(void *arg) {
     // (debugging) SAVAGEWIND_PSO_SLOW_MS=<n>: each pipeline takes n ms longer, to see the wait and its bar (device.c
     // then saves the first bar frame as build/pso_wait.png)
     int slow = getenv("SAVAGEWIND_PSO_SLOW_MS") ? atoi(getenv("SAVAGEWIND_PSO_SLOW_MS")) : 0;
-    for (int i; (i = atomic_fetch_add(&pso_next, 1)) < pso_nrecs;) {
+    for (int i; !atomic_load(&pso_stopped) && (i = atomic_fetch_add(&pso_next, 1)) < pso_nrecs;) {
         pso_warm_one(&pso_recs[i]);
         if (slow > 0) SDL_Delay((Uint32)slow);
         atomic_fetch_add(&pso_finished, 1);
@@ -8478,6 +8486,7 @@ bool vk_pso_warm(const ShaderInfo *vi, const ShaderInfo *fi, const uint8_t attr_
 }
 
 static void pso_start(void) {  // the list read, and its pre-warm started
+    if (atomic_load(&pso_stopped)) return;
     pso_load();
     // (without the translation cache, draws translate anew and never meet what the pre-warm loads)
     if (!pso_nrecs || getenv("SAVAGEWIND_NO_SHADER_WARM") || getenv("SAVAGEWIND_NO_XLATE_CACHE") || maxwell_translation_uncacheable())
@@ -8524,6 +8533,16 @@ static void pso_init(void) {
 // down beneath them, a crash on MoltenVK)
 bool vk_pso_prewarm_running(void) { return atomic_load(&pso_running); }
 
+// (before exit: device.c's close gate, main.c, the start screen) The pre-warm stopped for good and waited for: its
+// workers build pipelines on the device, and libraries that registered exit handlers after ours (the validation layer,
+// as pipelines are made) tear down under them first. Each worker ends after the pipeline it is building. 3 s at most in
+// all, for a compile the driver never gives back: the process is ended anyway then.
+void vk_pso_prewarm_stop(void) {
+    atomic_store(&pso_stopped, true);
+    static _Atomic int waited;
+    while (atomic_load(&pso_running) && atomic_fetch_add(&waited, 5) < 3000) SDL_Delay(5);
+}
+
 // precompile.c, once the pipeline seed's records have joined the list in this process: the start screen's
 // precompilation runs after vk_exec_init read the list (at the window's creation), so the pre-warm of this start never
 // saw them, and the first boot after the setup would link every seeded pipeline where first drawn, as if there were
@@ -8553,13 +8572,13 @@ bool vk_pso_wait_needed(void) {
     static uint64_t mark;
     uint64_t d = cum_draws - mark;
     mark = cum_draws;
-    return atomic_load(&pso_running) && d >= PSO_WAIT_DRAWS;
+    return atomic_load(&pso_running) && !atomic_load(&pso_stopped) && d >= PSO_WAIT_DRAWS;
 }
 
 bool vk_pso_wait(int ms, float *done) {
-    for (int t = 0; t < ms && atomic_load(&pso_running); t += 5) SDL_Delay(5);
+    for (int t = 0; t < ms && atomic_load(&pso_running) && !atomic_load(&pso_stopped); t += 5) SDL_Delay(5);
     *done = pso_nrecs ? (float)atomic_load(&pso_finished) / (float)pso_nrecs : 1.0f;
-    return !atomic_load(&pso_running);
+    return !atomic_load(&pso_running) || atomic_load(&pso_stopped);  // (the frame that waits holds the lock the close needs)
 }
 
 // (opt disp_free) Between two dispatches with nothing else in between, the barrier below orders the earlier ones

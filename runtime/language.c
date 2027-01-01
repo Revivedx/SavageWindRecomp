@@ -165,10 +165,12 @@ const char *language_menu_code(void) {
 }
 
 static int booted_text = -1, booted_voice = -1;
+static const char *booted_folder;
 static int arabic;
 void language_booted(void) {
     booted_text = g_settings.text_language;
     booted_voice = g_settings.voice_language;
+    booted_folder = language_text_folder();
     // The generator emits the seven sites together. A library without them must keep stock USen.
     arabic = booted_text == TEXT_ARABIC && g_site.arabic_reader && text_count(true) > TEXT_ARABIC &&
              mods_session_language(ARABIC_ROMFS, "Arabic");
@@ -176,6 +178,7 @@ void language_booted(void) {
 
 // Keep the writer consistent with the loaded resources until the next boot.
 int language_arabic(void) { return arabic; }
+const char *language_booted_folder(void) { return booted_folder; }
 int language_pending(void) {
     return booted_text >= 0 && (booted_text != g_settings.text_language || booted_voice != g_settings.voice_language);
 }

@@ -173,9 +173,12 @@ Guard and Bow once those have bindings of their own, because the game also reads
 runtime's own features in play (the quick replace selector, sorting) read `act_gameplay_buttons` instead, where A is
 Interact's button and B Cancel's or Sprint's.
 
-One action follows another: Lower shield, which puts the weapon away before Link runs, takes Sprint's press when Sprint
+Some actions follow another one. Lower shield, which puts the weapon away before Link runs, takes Sprint's press when Sprint
 has a binding of its own and Lower shield is still at its factory binding on that device (#1468). Bound elsewhere, it
 answers from its own binding only. The rule reads the stored binding, so it needs no extra line in savagewind.ini.
+Dodge, Crouch step and Paraglider go with Jump, and Water spin attack with Attack, while they are at their factory binding
+and that button now belongs to the other of the two: with only Jump and Attack exchanged, one press with the shield up
+hopped and attacked (#1970).
 
 Climb down a ledge (41, #1658) is one of Interact's prompts, not an action the game asks about: at an edge Link can
 climb down from, the game asks for Interact. Nothing is bound at first, and Interact climbs down as always. Once the
@@ -207,7 +210,7 @@ before the next poll is kept for the next query, so a short tap is not lost.
   except in a conversation or a cutscene; when the family is split they show Aim rune, Throw weapon, Guard, Bow, Crouch
   and Scope. The other buttons' icons (D-pad, +, -) show their raw inputs.
 - The Controls page and the game's Key bindings page show the button an action answers to now (`act_effective`): its
-  own binding in gold, grey for its factory binding (where the game's swap puts it) or, for Lower shield, Sprint's.
+  own binding in gold, grey for its factory binding (where the game's swap puts it) or, for one that follows another, that action's.
 - While the HUD's A prompt or a conversation is up, any action answering on Interact's button (a main or second
   binding, either device, or a factory binding the game's swap puts there) is not pressed: the button does what the
   prompt says, as on the Switch where they are different buttons. Sprint is the exception while its button was already

@@ -414,6 +414,14 @@ static void core_yield(KThread *t) {
     core_acquire(t);
 }
 
+// A poll (a wait with no time) that found nothing, before the game's first present: a waiter of the same priority gets the
+// core. Until it draws, the game's main loop only looks for messages, 200,000 times a second, and never sleeps; the thread
+// that loads the game has its priority and its core. It got the core only when the main loop happened to wait for a mutex:
+// 0.6 s here, 35 to 120 s on some PCs (#1991). From the first present on the main loop sleeps every frame.
+static void core_poll_point(KThread *t) {
+    if (t && t->core_held >= 0 && !atomic_load_explicit(&g_frame_thread, memory_order_relaxed)) core_yield(t);
+}
+
 // Moves t to another core (svcSetThreadCoreMask). The running thread changes cores at once; another one picks the
 // new core up the next time it acquires one.
 static void core_move(KThread *t, int core) {
@@ -1238,6 +1246,14 @@ out:
     return r;
 }
 
+// WaitSynchronization as the game calls it. (Not in svc_impl: another branch there and its profile no longer fits, `make
+// check-hot-profile`)
+static __attribute__((noinline)) uint32_t wait_or_poll(uint64_t handles_ptr, int32_t count, int64_t timeout, int32_t *index) {
+    uint32_t r = svc_wait_synchronization(handles_ptr, count, timeout, index);
+    if (!timeout && r == R_TIMEOUT) core_poll_point(t_cur);
+    return r;
+}
+
 // ------------------------------------------------------------------ debug output
 static void debug_string(uint64_t p, uint64_t len) {
     fprintf(stderr, "[guest] %.*s", (int)len, (const char *)(uintptr_t)p);
@@ -1479,7 +1495,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         break;
     case 0x18: {  // WaitSynchronization(_, handles, count, timeout)
         int32_t idx = -1;
-        x[0] = svc_wait_synchronization(x[1], (int32_t)x[2], (int64_t)x[3], &idx);
+        x[0] = wait_or_poll(x[1], (int32_t)x[2], (int64_t)x[3], &idx);
         x[1] = (uint32_t)idx;
         break;
     }
@@ -1662,6 +1678,7 @@ void kernel_reset(void) {
         g_cores[i].nwaiting = 0;
         g_cores[i].nshared = 0;
     }
+    atomic_store(&g_frame_thread, NULL);
     g_rt_unwind = 0;
     kunlock();
 }

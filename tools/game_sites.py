@@ -253,6 +253,15 @@ SITES = [
     Site('weather_hud_refresh', 'code', 'a9be7bfd f9000bf3 910003fd aa0003f3 94000000/fc000000 '
          '36000000/fff8001f 91020260 f9400bf3 90000001/9f00001f 91000021/ffc003ff a8c27bfd '
          '14000000/fc000000', 5),
+    # Wind strength (tools/patches.py _wind_cloth, _wind_look). The first: a model's wind is ready on the stack (the world's,
+    # or the one of an actor in a wind of its own) and only its cloth reads it. The other three: the smoothed strength
+    # that only the grass and the scene's constants for the shaders read. Nothing the game plays by reads any of them.
+    Site('wind_cloth', 'code', '90000008/9f00001f d10063a1 f9400108/ffc003ff f9406e60 f9400108 bd407108 b9402268 53041102', 0),
+    Site('wind_look', 'code', 'bd406800 1e251001 1e211800 1e25d001 1e210800 bd408001 1e200821 2f00e400', 0),
+    Site('wind_look_low', 'code', 'bd406900 1e211800 1e25d001 1e210800 bd408101 1e200821 2f00e400 1e202028 '
+         '540000c4 1e2e1002 1e204020 1e222020 5400004d 1e204040 14000000/fc000000 aa0003e8', 0),
+    Site('wind_look_high', 'code', 'bd406900 1e211800 1e25d001 1e210800 bd408101 1e200821 2f00e400 1e202028 '
+         '540000c4 1e2e1002 1e204020 1e222020 5400004d 1e204040 14000000/fc000000 3940a008', 0),
     # arrows' fall (tools/patches.py _arrow_gravity): the load of the gravity added to an arrow's velocity per update
     Site('arrow_fall_gravity', 'code', 'bd410a81 1e212849 bd410e81 1e21280a 94000000/fc000000 36000000/fff8001f f9404288 2d400500', 0),
     # when an arrow's fall starts (tools/patches.py _arrow_falls): the test of its flight that says it is past its bow's
@@ -663,6 +672,22 @@ SITES = [
          '94000000/fc000000', 0),
     Site('horse_play_rate', 'code', 'bd015500 14000000/fc000000 3948b669 1e2e2140 3948ba68 54000004/ff00001f '
          '35000009/ff00001f 34000008/ff00001f', 0),
+    # the cycle's own update right after it has found where its wheels touch the ground (x19 the cycle), and its AI
+    # loading how much of it is under water before it vanishes (tools/patches.py _cycle_wheels, _cycle_sunk;
+    # runtime/cycle_water.c; Cheats > Ride the Master Cycle Zero on water); a physics body's place, speed and push
+    Site('cycle_wheels', 'code', 'aa1303e0 94000000/fc000000 aa1303e0 94000000/fc000000 aa1303e0 94000000/fc000000 '
+         'aa1303e0 94000000/fc000000 bd4e4260', 0),
+    # (and the last word of each wheel's matrix, just before the model gets it: _cycle_wheel_bone)
+    Site('cycle_wheel_front', 'code', '2d368ba0 2d3217a4 bc1a03a6 bc1b03a1 94000000/fc000000 f9427268 52824a09 d10403a1', 3),
+    Site('cycle_wheel_rear', 'code', '2d34cbb6 2d368ba0 2d3217a4 bc1a03a6 bc1b03a1 94000000/fc000000 f946ee68 f9400100', 4),
+    Site('cycle_sunk', 'code', 'bd46f6a0 bd400101 1e212000 5400000d/ff00001f 90000002/9f00001f 91000042/ffc003ff '
+         'aa1303e0 aa1403e1', 0),
+    Site('body_position', 'code', 'd10083ff a9017bfd 910043fd aa0003e8 f9405c00 b4000000/ff00001f f9400008 910013e1 '
+         'f9401108', 0),
+    Site('body_velocity', 'code', 'd10083ff a9017bfd 910043fd aa0003e8 f9405c00 b4000000/ff00001f f9400008 910013e1 '
+         'f9402d08', 0),
+    Site('body_impulse', 'code', 'a9bd7bfd f9000bf5 a9024ff4 910003fd 90000008/9f00001f aa0003f5 f9400108/ffc003ff '
+         'aa0203f3 aa0103f4 f9400100 94000000/fc000000 37000000/fff8001f', 0),
     # the pouch taking arrows off for the player's bow (tools/patches.py _remove_arrows; Accessibility > Infinite arrows)
     Site('pouch_remove_arrows', 'code', 'd101c3ff a9017bfd a9026ffc a90367fa a9045ff8 a90557f6 a9064ff4 910043fd '
          '90000008/9f00001f aa0003f3 f9400108/ffc003ff aa0103e0', 0),
@@ -1069,6 +1094,8 @@ OPTIONAL_GROUPS = [
     ('act_hold', 'act_trig', 'act_masks'),
     ('pouch_remove_arrows',),
     ('arrow_falls',),
+    ('wind_cloth',),
+    ('wind_look', 'wind_look_low', 'wind_look_high'),  # (one strength for the shaders, in three forms)
     ('stamps_load', 'stamps_loaded', 'stamps_store', 'stamps_free', 'stamp_add', 'stamps_icons', 'stamp_icon',
      'stamps_view', 'stamp_next', 'stamps_left',
      'stamps_max', 'stamps_text', 'stamps_text_max'),
@@ -1084,6 +1111,8 @@ OPTIONAL_GROUPS = [
     ('sprint_cost', 'sprint_press_cost', 'battle_info_field', 'battle_info_b', 'battle_info_c'),  # (Cheats > Free sprint: without them it does nothing)
     ('camera_squat_idle', 'camera_enter_start', 'camera_exit_finished', 'camera_exit_active', 'camera_leave'),
     ('horse_crash', 'horse_stop_check'),  # (Cheats > Improved horse controls' stops: without them it does nothing)
+    ('cycle_wheels', 'cycle_sunk', 'body_position', 'body_velocity', 'body_impulse'),  # (the cycle on water: without them it does nothing)
+    ('cycle_wheel_front', 'cycle_wheel_rear'),  # (its wheels lying flat there: without them they stay upright)
     ('horse_ride', 'horse_stick_scale', 'horse_play_rate'),  # (Cheats > Improved horse controls' steering: without them it does nothing)
     ('pouch_room', 'pouch_load_item'),  # (without both: 100 pieces of armor, as in the game)
     ('arrow_stack_full',),  # (Infinite arrows with 999 of them: without it it does nothing)
@@ -1311,6 +1340,10 @@ KNOWN = {
         'weather_forecast_rotate': 0x70014295c0,
         'weather_forecast_publish': 0x70014294a8,
         'weather_hud_refresh': 0x7000ddc7ac,
+        'wind_cloth': 0x70012fa964,
+        'wind_look': 0x700142e058,
+        'wind_look_low': 0x700142e0b0,
+        'wind_look_high': 0x700142e0f8,
         'arrow_fall_gravity': 0x70005ee734,
         'arrow_falls': 0x70005efe10,
         'glide_overspeed_dec_181c': 0x7000c866f0,
@@ -1492,6 +1525,13 @@ KNOWN = {
         'camera_exit_active': 0x7000cacfac,
         'camera_leave': 0x7000ca3734,
         'horse_ride': 0x70006afe60,
+        'cycle_wheels': 0x70005c8220,
+        'cycle_sunk': 0x7000976c24,
+        'cycle_wheel_front': 0x70005cd874,
+        'cycle_wheel_rear': 0x70005cde0c,
+        'body_position': 0x70012d3e88,
+        'body_velocity': 0x70012d4c7c,
+        'body_impulse': 0x70012d6380,
         'horse_stick_scale': 0x70006b1cf4,
         'horse_play_rate': 0x70006b218c,
         'arrow_stack_full': 0x7000d913ec,

@@ -284,6 +284,7 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_LOG_UI", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_LOG_VIEWCREATE", LF_KIND_NUMBER, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_LOG_VIEWS", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
+    {"SAVAGEWIND_LOG_WIND", LF_KIND_NUMBER, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_MALLOC_HUGE", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_MAX_INTERVAL", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_MENU_AT", LF_KIND_NUMBER, LF_GROUP_DEV, "", ""},
@@ -539,7 +540,7 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_TEST_FREE_GB", LF_KIND_NUMBER, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_TEST_KOROK_SENSOR", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_TEST_PAD_ICONS", LF_KIND_NUMBER, LF_GROUP_DEV, "", ""},
-    {"SAVAGEWIND_TEST_SPARSE_AUTO", LF_KIND_SWITCH, LF_GROUP_DEV, "", ""},
+    {"SAVAGEWIND_TEST_SPARSE_AUTO", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_TEST_SPARSE_FAIL", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_TEST_STEAM_RUNNING", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_TEST_TIME", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
@@ -709,6 +710,7 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_WINDOW", LF_KIND_NUMBER, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_WINDOW_SHOT", LF_KIND_NUMBER, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_WINDOW_SHOT_AT", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
+    {"SAVAGEWIND_WIND_STRENGTH", LF_KIND_NUMBER, LF_GROUP_PLAY, "200", "How strongly the wind moves hair, clothes, grass and trees, in percent (10 to 400; 100: the game's own)."},
     {"SAVAGEWIND_WRAPPED", LF_KIND_TEXT, LF_GROUP_INTERNAL, "", "Remembers that this process was already started inside its wrapper command."},
     {"SAVAGEWIND_WRAPPER", LF_KIND_TEXT, LF_GROUP_LAUNCHER, "", "Command line override for the Launch options wrapper command."},
     {"SAVAGEWIND_X", LF_KIND_TEXT, LF_GROUP_INTERNAL, "", "An example name in a code comment."},
@@ -719,4 +721,4 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_XLATE_VERIFY", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_YAZ0", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
 };
-const int LF_TABLE_N = 715;
+const int LF_TABLE_N = 717;

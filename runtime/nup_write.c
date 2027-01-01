@@ -137,13 +137,17 @@ typedef struct { Entry *e; uint32_t n, cap; bool failed; const NupFolder *f; con
 
 // The files in romfs/ that the game doesn't read stay out of the .nup, as of the setup's copy (gfc_unused), and so does a
 // folder with nothing else in it. It stops at the first file of another kind: a folder of the game's costs one listing.
-typedef struct { const NupFolder *f; const char *rel; bool some, other; } Unused;
+typedef struct { const NupFolder *f; const char *rel; bool romfs, some, other; } Unused;
 static bool unused_entry(void *ctx, const char *name, bool is_dir, uint64_t size);
-static bool unused_dir(const NupFolder *f, const char *rel) {
+// Whether nothing in a folder is the game's or a mod's: only files the game doesn't read (in romfs/), or no file at all, as
+// in the folders SWMM+ makes for a mod's new ones.
+static bool unused_dir(const NupFolder *f, const char *rel, bool romfs, bool *some) {
     char full[4096];
-    Unused u = {.f = f, .rel = rel};
+    Unused u = {.f = f, .rel = rel, .romfs = romfs};
     if ((size_t)snprintf(full, sizeof full, "%s/%s", f->root, rel) >= sizeof full || strlen(rel) > 1024) return false;
-    return gf_list(full, unused_entry, &u) && u.some && !u.other;
+    bool ok = gf_list(full, unused_entry, &u) && !u.other;
+    *some |= u.some;
+    return ok;
 }
 static bool unused_file(const NupFolder *f, const char *rel) { return gfc_unused(f->version, strchr(rel, '/') + 1); }
 static bool unused_entry(void *ctx, const char *name, bool is_dir, uint64_t size) {
@@ -152,7 +156,8 @@ static bool unused_entry(void *ctx, const char *name, bool is_dir, uint64_t size
     (void)size;
     if (gfc_left_over(name)) return true;
     if ((size_t)snprintf(rel, sizeof rel, "%s/%s", u->rel, name) >= sizeof rel) u->other = true;
-    else if (is_dir ? unused_dir(u->f, rel) : unused_file(u->f, rel)) u->some = true;
+    else if (is_dir) u->other |= !unused_dir(u->f, rel, u->romfs, &u->some);
+    else if (u->romfs && unused_file(u->f, rel)) u->some = true;
     else u->other = true;
     return !u->other;
 }
@@ -161,9 +166,10 @@ static bool take_entry(void *ctx, const char *name, bool is_dir, uint64_t size) 
     Entries *l = ctx;
     char rel[2048];
     if (gfc_left_over(name)) return true;
-    if (l->section == ROMFS && (size_t)snprintf(rel, sizeof rel, "%s/%s", l->rel, name) < sizeof rel &&
-        (is_dir ? unused_dir(l->f, rel) : unused_file(l->f, rel))) {
-        fprintf(stderr, "[nup] %s: isn't the game's, and the game doesn't read it: left out\n", rel);
+    bool romfs = l->section == ROMFS, some = !is_dir;
+    if ((size_t)snprintf(rel, sizeof rel, "%s/%s", l->rel, name) < sizeof rel &&
+        (is_dir ? unused_dir(l->f, rel, romfs, &some) : romfs && unused_file(l->f, rel))) {
+        fprintf(stderr, some ? "[nup] %s: isn't the game's, and the game doesn't read it: left out\n" : "[nup] %s/: no file in it: left out\n", rel);
         return true;
     }
     char *s = strdup(name);

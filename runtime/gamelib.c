@@ -329,6 +329,8 @@ static const GameLibTables *open_lib(const char *path) {
     if (!h) {
         DWORD err = GetLastError();
         snprintf(g_error, sizeof g_error, "can't load %s (error %lu)", path, err);
+        if (plat_app_control_error(err))  // (the start screen and the error box go by these words)
+            snprintf(g_error, sizeof g_error, "Windows app control blocked %s (error %lu)", path, err);
         if (err == ERROR_PROC_NOT_FOUND) {  // it calls a function this program doesn't have: built by another version's
             // files with this one's id (#1823). Without its id it counts as not built, so the start screen builds it again.
             char id[1100];

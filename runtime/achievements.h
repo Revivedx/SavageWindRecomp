@@ -163,6 +163,10 @@ bool ach_toast_take(int *index);      // the oldest one not yet shown: an achiev
 #define ACH_TOAST_WAITING 2000
 #define ACH_TOAST_CHEST 3000  // (+ index: no room in the pouch, the reward is in a chest in front of Link)
 #define ACH_TOAST_REPORT 4000  // this session reports to RecompLauncher (achievements_report.c); no achievement's
+// With the popup style "None" (ACH_POPUP_NONE) an unlock and its reward go by without a notice. The others stay: what
+// the player has to act on, and the report's, which it waits for. Taken from the queue all the same: a full one holds
+// back unlocks.
+static inline bool ach_toast_kept(int code) { return code >= ACH_TOAST_WAITING; }
 bool ach_toast_push(int code);  // false: not queued (achievements off, or the queue is full)
 // Told of each achievement announced (its index) and of each save the game loads; set before the threads start
 // (achievements_report.c). Called with the achievements' lock held: they only take a note.

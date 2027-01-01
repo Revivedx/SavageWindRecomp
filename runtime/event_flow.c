@@ -61,10 +61,11 @@ static bool travel_leaving(void) {
     return travel_hold > 0 && (framepace_in_event() || --travel_hold > 0);  // (the map closes some frames before the travel starts)
 }
 
-// Options > Gameplay > Skip cutscenes: the waits that Hestu's dance (Demo707_0) and the Great Fairies' upgrade (Demo029_0)
-// still make once they are skipped (#610), up to two seconds of black screen. What they wait for is over by then: the
-// new clothes have an event of their own that ends when they are on, and the game's own scene for the third upgrade has
-// no such wait. Only while a scene is being skipped; the numbers come back when its event ends.
+// Skipping a scene, by hand or with Options > Gameplay > Skip cutscenes: the waits that Hestu's dance (Demo707_0) and the
+// Great Fairies' upgrade (Demo029_0) still make once they are skipped (#610), up to two seconds of black screen. What
+// they wait for is over by then: the new clothes have an event of their own that ends when they are on, and the game's
+// own scene for the third upgrade has no such wait. Only while a scene is being skipped; the numbers come back when its
+// event ends.
 #define WAIT_SHORT 1
 typedef struct { uint16_t event, frames; } Wait;
 static const Wait fairy_waits[] = {{45, 60}, {89, 20}, {88, 16}, {50, 60}, {41, 30}};  // (upgrades 1, 2, 3, 4 and 4)

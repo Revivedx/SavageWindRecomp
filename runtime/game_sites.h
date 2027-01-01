@@ -48,6 +48,9 @@
     X(frame_loop_interval_ret) /* the frame loop's return address from setting the present interval */                \
     X(title_version_format)    /* "Ver.%s": the title screen's version line */                                         \
     X(player_info)             /* uking::act::PlayerInfo * (test tools) */                                              \
+    X(body_position)           /* where a physics body is (x0; s0 s1 s2; runtime/cycle_water.c) */                       \
+    X(body_velocity)           /* and its speed, alike */                                                              \
+    X(body_impulse)            /* pushes it: (body, impulse, where), three floats each */                              \
     X(actor_create)            /* the actor creation request (runtime/items.c: reward chests) */                          \
     X(actor_creator)           /* where the actor creator's address is */                                               \
     X(actor_create_heap)       /* where the object is whose +0x28 is the heap actors are made on */                      \

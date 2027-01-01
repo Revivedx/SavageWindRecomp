@@ -18,6 +18,7 @@ std::string ui_visual_order(const char *s) { return s; }  // (i18n.mm: right-to-
 extern "C" {
 // Reached by live Options code (window size rows), never called by this routing test.
 bool gamelib_compat(void) { return false; }
+const char *language_booted_folder(void) { return "USen"; }
 int graphics_preset_current(void) { abort(); }
 void graphics_preset_apply(int) { abort(); }
 int settings_aa_row(void) { abort(); }

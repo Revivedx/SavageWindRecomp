@@ -15,7 +15,7 @@ extern "C" {
 typedef struct NupFolder NupFolder;
 
 // Lists root's exefs/, romfs/ and aoc1/ + aoc2/ against the version's table, by names and sizes (seconds). NULL: *result and
-// found say why (NUP_EXTRA: also a folder with nothing in it, its path ends in /); each as in gfc_check.
+// found say why; each as in gfc_check. A folder with no file in it is left out.
 NupFolder *nup_folder_open(const char *root, const char *version, NupResult *result, char *found, size_t cap, GfcEach each, void *ctx);
 void nup_folder_close(NupFolder *f);
 uint64_t nup_folder_bytes(const NupFolder *f);

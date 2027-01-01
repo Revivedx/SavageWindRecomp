@@ -26,9 +26,10 @@ static int pso_nrecs = N;
 static _Atomic int pso_next, pso_finished, pso_workers, pso_built, pso_found, pso_skipped, pso_left;
 static _Atomic int pso_cache_hits, pso_cache_misses, pso_cache_untold, pre_libs_found, pre_libs_missed, pre_libs_elsewhere;
 static _Atomic uint64_t pso_miss_ns;
+static int answers;
 static const char *vk_cache_file_state(bool pre) { return pre ? "read" : "none"; }
-static void vk_precompiled_answered(int answered, int asked) { (void)answered, (void)asked; }
-static _Atomic bool pso_running;
+static void vk_precompiled_answered(int answered, int asked) { (void)answered, (void)asked, answers++; }
+static _Atomic bool pso_running, pso_stopped;
 static void pso_read_shaders(void) {}
 static void pso_shaders_used(void) {}
 #define pthread_once_t int
@@ -142,7 +143,23 @@ int main(void) {
     // another driver starts with nothing left out
     g_vk.props.driverVersion++;
     begin(0), finish(), built_but(0);
-    puts("PASS: pre-warm completes with partial or failed worker starts and retries, and leaves out what the driver crashed in");
+    // stopped by the exit: no crash is forgotten and the caches aren't judged; nothing starts again after it
+    crashed_in(0), crashed_in(1);
+    begin(0);
+    int was = answers;
+    vk_pso_prewarm_stop();
+    CHECK(vk_pso_prewarm_running());  // (a worker that never ends: the stop gives up waiting)
+    finish();
+    CHECK(answers == was && atomic_load(&pso_finished) == 0);
+    begin(0);
+    CHECK(attempt == 0 && !vk_pso_prewarm_running());
+    pso_stopped = false;
+    begin(0);  // (the list as the file has it)
+    CHECK(pipe_left_in_a_row(pipe_left, npipe_left) == 2);
+    finish(), built_but(2);
+    begin(0), finish();
+    CHECK(answers == was + 2 && pipe_left_in_a_row(pipe_left, npipe_left) == 0);
+    puts("PASS: pre-warm completes with partial or failed worker starts and retries, leaves out what the driver crashed in, and stops");
 }
 '''
 
@@ -159,7 +176,8 @@ def main():
     skip = src[src.index(one):].split('\n', 2)[1]
     assert 'pipe_left_has(' in skip, skip
     left += one.replace('const ', '') + skip + '\n    r->built++;\n}\n'
-    status = src[src.index('bool vk_pso_prewarm_running(void) {'):].split('}', 1)[0] + '}'
+    status = src[src.index('bool vk_pso_prewarm_running(void) {'):].split('}', 1)[0] + '}\n'
+    status += src[src.index('void vk_pso_prewarm_stop(void) {'):].split('\n}', 1)[0] + '\n}\n'
     with tempfile.TemporaryDirectory() as tmp:
         c = Path(tmp) / 'warm.c'
         exe = c.with_suffix('.exe' if os.name == 'nt' else '')

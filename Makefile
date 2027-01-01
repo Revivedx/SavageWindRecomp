@@ -199,7 +199,7 @@ endif
 
 # GAMELIB_ID: what the game code library is built from (the generator, the headers it is compiled against, the
 # flags). A library with another id is rebuilt by the start screen, never loaded.
-GAMELIB_SRCS := tools/gen.py tools/lifter.py tools/analyze.py tools/nso.py tools/passes.py tools/patches.py \
+GAMELIB_SRCS := tools/gen.py tools/lifter.py tools/analyze.py tools/jumptables.py tools/nso.py tools/passes.py tools/patches.py \
                 tools/simd_c.py tools/regs.py tools/flags.py tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
                 runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/simd_softfma.h runtime/gamelib.h
 GAMELIB_SRCS += tools/layout.py tools/game_sites.py
@@ -615,7 +615,7 @@ dist:
 # game files (runtime/gamebuild.c). PyInstaller only builds for the OS it runs on.
 # macOS arm64: the relocatable Python 3.12 from `make deps` (macOS 11+ / 15+: the helper runs where the app does);
 #   without it Homebrew's python@3.12 (then only on the macOS it was built for).
-# Windows x86-64: from the MSYS2 shell with a python.org CPython 3.12 (prebuilt unicorn / capstone wheels), e.g.
+# Windows x86-64: from the MSYS2 shell with a python.org CPython 3.12, e.g.
 #   make gen-helper GEN_PY="/c/Users/<you>/AppData/Local/Programs/Python/Python312/python.exe"
 ifeq ($(PLATFORM),macos)
 GEN_PY    ?= $(firstword $(wildcard build/deps/python/bin/python3.12) python3.12)
@@ -634,7 +634,7 @@ gen-helper: build/gen-venv/.ok
 
 build/gen-venv/.ok:
 	$(GEN_PY) -m venv build/gen-venv
-	$(GEN_VPY) -m pip install -q capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5 pyinstaller==6.22.3
+	$(GEN_VPY) -m pip install -q lz4==4.4.5 pyinstaller==6.22.3
 	touch $@
 
 # Linux: build/dist/Savage_Wind-<version>-<arch>.AppImage, built in Ubuntu 22.04 containers (podman) with SDL3, LGPL
@@ -651,8 +651,14 @@ appimages:
 build/test_shaders: tools/test_shaders.m runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h
 	clang -O1 -fobjc-arc -framework Metal -framework Foundation -o $@ tools/test_shaders.m runtime/nvn/maxwell/translate.c
 
-build/test_romfs: tools/test_romfs.c runtime/romfs_build.c runtime/romfs_image.c runtime/romfs_build.h runtime/romfs_image.h runtime/game_file_check.c runtime/game_file_check.h runtime/gamefs.c runtime/gamefs.h $(B)/inc/game_files_1.9.0.inc $(B)/inc/game_names_1.9.0.inc
-	clang -O1 -Iruntime -I$(B)/inc -o $@ tools/test_romfs.c runtime/romfs_build.c runtime/romfs_image.c runtime/game_file_check.c runtime/gamefs.c -lpthread -lz
+TEST_ROMFS_SRCS := tools/test_romfs.c runtime/romfs_build.c runtime/romfs_image.c runtime/game_file_check.c runtime/gamefs.c $(TEST_OS)
+$(B)/test_romfs: $(TEST_ROMFS_SRCS) runtime/romfs_build.h runtime/romfs_image.h runtime/game_file_check.h runtime/gamefs.h $(B)/inc/game_files_1.9.0.inc $(B)/inc/game_names_1.9.0.inc
+	$(CC) -O1 $(OSFLAGS) -Iruntime -I$(B)/inc -o $@ $(TEST_ROMFS_SRCS) -lpthread -lz
+
+test-romfs: $(B)/test_romfs
+	$(B)/test_romfs
+
+.PHONY: test-romfs
 
 $(B)/test_bind_capture: tools/test_bind_capture.c runtime/hle/bindings.c runtime/input_bind.h
 	@mkdir -p $(B)
@@ -873,6 +879,16 @@ test-pc-controls: $(B)/test_pc_controls $(B)/test_pc_settings $(B)/test_options_
 
 .PHONY: test-pc-controls
 
+# Which model files, and which models of a file, get an item's or an enemy's outline
+$(B)/test_actor_draws: tests/test_actor_draws.c runtime/nvn/vulkan/actor_draws.c runtime/nvn/vulkan/actor_draws.h
+	@mkdir -p $(dir $@)
+	$(CC) -O1 $(OSFLAGS) -Iruntime -I$(B)/inc -o $@ $<
+
+test-actor-draws: $(B)/test_actor_draws
+	$(B)/test_actor_draws
+
+.PHONY: test-actor-draws
+
 # The places and the letters of the HUD's four buttons, by the controller, the bindings and HUD button layout
 $(B)/test_hud_button_layout: tests/test_hud_button_layout.c runtime/nvn/glyphs.c runtime/nvn/glyphs.h runtime/services/fs.c \
                              runtime/services/archive.c runtime/hle/bindings.c runtime/settings.c runtime/mods.c runtime/settings.h
@@ -931,6 +947,26 @@ test-menu-chord: $(B)/test_menu_chord
 
 .PHONY: test-menu-chord
 
+# (A controller that connects but can't be opened, runtime/hle/pad_retry.h)
+$(B)/test_pad_retry: tests/test_pad_retry.c runtime/hle/pad_retry.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall $(OSFLAGS) -o $@ tests/test_pad_retry.c
+
+test-pad-retry: $(B)/test_pad_retry
+	$(B)/test_pad_retry
+
+.PHONY: test-pad-retry
+
+# (The signs the game's Options font lacks, runtime/ui/caption_font.h)
+$(B)/test_caption_font: tests/test_caption_font.cpp runtime/ui/caption_font.h
+	@mkdir -p $(B)
+	$(CXX) -std=c++17 -O1 -Wall $(OSFLAGS) -o $@ tests/test_caption_font.cpp
+
+test-caption-font: $(B)/test_caption_font
+	$(B)/test_caption_font
+
+.PHONY: test-caption-font
+
 # (Show Equipment Durability and its button, runtime/durability_view.h)
 $(B)/test_durability_view: tests/test_durability_view.c runtime/durability_view.h
 	@mkdir -p $(B)
@@ -976,6 +1012,15 @@ test-dualsense-device: $(B)/test_dualsense_device
 	$(B)/test_dualsense_device
 
 .PHONY: test-dualsense-device
+
+$(B)/test_dualsense_haptics: tools/test_dualsense_haptics.c runtime/hle/dualsense_haptics.c runtime/dualsense_device.h runtime/dualsense_speaker.h runtime/vibration.h runtime/settings.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Wno-unused-function -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_dualsense_haptics.c -lpthread -lm
+
+test-dualsense-haptics: $(B)/test_dualsense_haptics
+	$(B)/test_dualsense_haptics
+
+.PHONY: test-dualsense-haptics
 
 $(B)/test_prof: tools/test_prof.c runtime/prof.c runtime/prof_sampler.c runtime/prof.h runtime/rt.h
 	@mkdir -p $(B)
@@ -1290,6 +1335,17 @@ test-service-events: $(B)/test_service_events
 	$(B)/test_service_events
 
 .PHONY: test-service-events
+
+# Before the first frame the main loop's polls let the thread that loads the game have their core (#1991).
+$(B)/test_poll_core: tests/test_poll_core.c runtime/kernel.c runtime/ksync.c $(RT_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< runtime/ksync.c -fuse-ld=lld -Wl,--gc-sections \
+	    $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) $(GC_TEST_UNDEF) -lpthread
+
+test-poll-core: $(B)/test_poll_core
+	$(B)/test_poll_core
+
+.PHONY: test-poll-core
 endif
 
 # The BC5 view format (NVN 0x4C, SAVAGEWIND_BC5_UNORM): vk_format is the only function the section GC keeps from
@@ -1531,6 +1587,16 @@ test-mvec-match: $(B)/test_mvec_match
 	$(B)/test_mvec_match
 
 .PHONY: test-mvec-match
+
+# Wind strength (runtime/wind.c): 100 % leaves the game's own bits, the rest scales the cloth's and the plants' wind.
+$(B)/test_wind: tests/test_wind.c runtime/wind.c runtime/settings.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< -lm
+
+test-wind: $(B)/test_wind
+	$(B)/test_wind
+
+.PHONY: test-wind
 
 # Draw distance (runtime/draw_distance.c): Original keeps the game's numbers, the levels above reach further (#1556).
 $(B)/test_draw_distance: tests/test_draw_distance.c runtime/draw_distance.c runtime/game_sites.h runtime/settings.h

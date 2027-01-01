@@ -549,12 +549,28 @@ static bool said(const std::string &low, std::initializer_list<const char *> wor
         if (low.find(w) != std::string::npos) return true;
     return false;
 }
+// Windows' app control blocked one of our programs (#2000): the start screen's hint, and the error box when it is the game
+// code's library at Play (platform/windows.c plat_fatal_notice).
+extern "C" const char *launcher_app_control_text(void) {
+    return tr("Smart App Control, part of Windows' security, only lets programs run that are signed or that "
+              "Microsoft already knows. Savage Wind isn't signed, and its game code is built on each PC from your "
+              "own copy of the game, so that can't be signed either. There is no list of exceptions: while it is "
+              "on, Savage Wind can't run on this PC. Turning it off is your decision. It protects the whole PC, not "
+              "only from this program, and older versions of Windows can't turn it back on without being installed "
+              "again. On a work or school PC, the block can also come from its administrator.");
+}
+
 static void set_build_failure(const char *why) {
     std::string low = why, detail = why;
     for (auto &c : low) c = (char)tolower((unsigned char)c);
     for (auto &c : detail) if (c == '%' || (unsigned char)c < 0x20) c = ' ';  // (shown as text: trv fills % in)
     const char *head = "The game code didn't build";
     const char *hint;
+    // (the builder's own libraries can be blocked too: then its log has Windows' text, or Python's number)
+    if (said(low, {"windows app control", "application control policy", "winerror 4551"})) {
+        set_job("Windows blocked Savage Wind", true, std::string(launcher_app_control_text()) + "\n\n" + tr("Details:") + " " + detail);
+        return;
+    }
     if (said(low, {"no space", "disk full", "nospaceleft", "not enough space", "enospc", "file system is full"}))
         head = "The disk is full", hint = "Building the game code ran out of disk space. Free at least 5 GB on this disk and choose Set up game files.";
     else if (said(low, {"out of memory", "outofmemory", "cannot allocate", "bad_alloc", "not enough memory", "memoryerror"}))
@@ -778,7 +794,8 @@ extern "C" const char *renderer_gpu_name(void);  // (vulkan/device.c; NULL befor
 // (what is done stays in the caches).
 #ifndef SW_METAL
 static ShaderPrecompile g_pc;
-static std::atomic<bool> g_precompiling{false}, g_pc_only{false};
+extern "C" void vk_pso_prewarm_stop(void);  // (vulkan/exec.c)
+static std::atomic<bool> g_precompiling{false}, g_pc_only{false}, g_pc_exit{false};
 
 static void run_precompile(void) {
     atomic_store(&g_pc.state, SP_IDLE);
@@ -789,6 +806,7 @@ static void run_precompile(void) {
     set_job("Precompiling shaders...");
     bool ok = shader_precompile_run(&g_pc, (g_root + "/romfs").c_str());
     g_precompiling = false;
+    while (g_pc_exit) SDL_Delay(1000);  // (stop_precompiling: the program ends here, setup isn't taken for finished)
     if (ok) set_job("Shaders precompiled.");
     else if (atomic_load(&g_pc.state) == SP_CANCELLED) set_job("Shader precompilation stopped.");
     else {
@@ -1938,6 +1956,20 @@ static void stop_converting(void) {
     g_conv_cancel = true;
     for (int i = 0; i < 100 && g_converting; i++) SDL_Delay(50);
 }
+// The same for the shader precompile: cut short by the exit, the next one took it for a crash of the driver (precompile.c
+// inflight) - one compile at a time, and no pipelines after three. (15 s: it gives up on a stuck compile after 10)
+static void stop_precompiling(SDL_Window *hide) {
+#ifndef SW_METAL
+    if (!g_precompiling) return;
+    g_pc_exit = true;
+    atomic_store(&g_pc.cancel, true);
+    if (hide) SDL_HideWindow(hide);  // (closed for the player: it answers nothing meanwhile)
+    vk_pso_prewarm_stop();  // (on AMD's compiler the precompile waits for this start's pre-warm too)
+    for (int i = 0; i < 300 && g_precompiling; i++) SDL_Delay(50);
+#else
+    (void)hide;
+#endif
+}
 // The extracted copy, once the game is played from a .nup with the same files
 static bool delete_extracted_copy(void) {
     if (game_running()) {
@@ -2031,9 +2063,7 @@ extern "C" int launcher_setup_cli(const char *root, const char *src, const char 
     const char *last_stage = "";
     for (bool busy = true; busy;) {
         if (cli_stop_requested()) {
-#ifndef SW_METAL
-            atomic_store(&g_pc.cancel, true);
-#endif
+            stop_precompiling(NULL);
             const char *stopped = tr("Stopped. Set up again to finish.");
             if (json) fprintf(cli_out, "{\"event\":\"done\",\"ok\":false,\"stopped\":true,\"message\":\"Stopped\",\"hint\":\"\"}\n");
             else fprintf(cli_out, "%s\n", stopped);
@@ -3980,6 +4010,7 @@ extern "C" void launcher_run(const char *root, int mode) {
             if (e.type == SDL_EVENT_QUIT) {
                 stop_converting();
                 if (own_window && winsize_config_note(win, true)) settings_save();
+                stop_precompiling(own_window ? win : NULL);
                 exit(0);
             }
             if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {

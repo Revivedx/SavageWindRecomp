@@ -741,6 +741,23 @@ def _weather_hud_refresh(gen, a):
             f'if (!(c->x[0] & 1) && !refresh) goto L_{normal_scroll:x}; }}')
 
 
+# Wind strength (runtime/wind.c), only of what is seen: the copy of the wind each model's cloth gets, and the strength the
+# shaders of grass and trees get. The wind itself stays the game's.
+def _wind_cloth(gen, a):
+    page = adrp_page(_word(gen, a), a)
+    assert _word(gen, a) & 0x9f00001f == 0x90000008  # adrp x8, the frame's length
+    assert _word(gen, a + 4) == 0xd10063a1  # sub x1, x29, #0x18: the wind, 3 floats
+    return ('{ extern void rt_wind_cloth(uint64_t); rt_wind_cloth(c->x[29] - 0x18); '
+            f'c->x[8] = {page:#x}ull; }}')
+
+
+def _wind_look(gen, a):
+    w = _word(gen, a)
+    assert w & 0xfffffc1f == 0xbd406800, hex(w)  # ldr s0, [xN, #0x68]
+    return ('{ extern uint32_t rt_wind_look(uint32_t); '
+            f'c->v[0] = rt_wind_look((uint32_t)LD32(c->x[{w >> 5 & 31}] + 0x68)); }}')
+
+
 # Arrows (#144): once in their fall, an arrow's velocity is its last direction x its speed plus a gravity vector
 # (0, ArrowGravity, 0), added once per update with no time step (1.9.0 0x70005ee668; the straight part before it scales
 # by the delta frame). Above 30 fps it fell 2 or 4 times as fast per second and landed short. The load of its Y part
@@ -2029,6 +2046,37 @@ def _horse_play_rate(gen, a):
             f'  /* {a:#x}: str s0, [x8, #0x154] (the ridden horse\'s rate while it steers) */')
 
 
+# Cheats > Ride the Master Cycle Zero on water (runtime/cycle_water.c). The cycle's own update (1.9.0 0x70005c8190, x19 the
+# cycle) calls for the point where each wheel touches the ground, then drives with it: in between, a wheel in water gets the
+# surface. Its AI (1.9.0 0x70009766cc, x21 the cycle) loads the part of it under water and has it vanish past a limit.
+
+def _cycle_wheels(gen, a):
+    assert _word(gen, a) == 0xaa1303e0, hex(_word(gen, a))  # mov x0, x19
+    return ('{ extern void rt_cycle_wheels(Cpu *, uint64_t); rt_cycle_wheels(c, c->x[19]); c->x[0] = c->x[19]; }'
+            f'  /* {a:#x}: mov x0, x19 (the cycle, its wheels\' ground just found) */')
+
+
+def _cycle_sunk(gen, a):
+    assert _word(gen, a) == 0xbd46f6a0, hex(_word(gen, a))  # ldr s0, [x21, #0x6f4]
+    return ('{ extern float rt_cycle_sunk(float); union { uint32_t u; float f; } r = { .u = LD32(c->x[21] + 0x6f4) }; '
+            'r.f = rt_cycle_sunk(r.f); c->v[0] = r.u; }'
+            f'  /* {a:#x}: ldr s0, [x21, #0x6f4] (how much of the cycle is under water) */')
+
+
+# The cycle's model (1.9.0 0x70005cd030, x19 the cycle): each wheel's matrix is worked out at x29 - 0x70 and handed to its
+# bone in x2. On water the bone gets a turned copy, the wheel lying flat; the game's own stays, as it aims the arms with it.
+# x29 - 0xa0 holds the chassis's matrix.
+
+def _cycle_wheel_bone(wheel):
+    def patch(gen, a):
+        assert _word(gen, a) == 0xbc1b03a1, hex(_word(gen, a))  # stur s1, [x29, #-0x50]
+        return ('{ extern uint64_t rt_cycle_wheel_bone(uint64_t, int, uint64_t, uint64_t); '
+                'ST32(c->x[29] - 0x50, (uint32_t)c->v[1]); '
+                f'c->x[2] = rt_cycle_wheel_bone(c->x[19], {wheel}, c->x[29] - 0x70, c->x[29] - 0xa0); }}'
+                f'  /* {a:#x}: stur s1, [x29, #-0x50] (a wheel\'s matrix, whole) */')
+    return patch
+
+
 # Infinite arrows with a full quiver (runtime/assists.c rt_infinite_arrows, #1783): the pouch's "is there no room for
 # this" (1.9.0 0x7000d91198) keeps the item's type in w23 (2: arrows) and, for a stack, stores there what the stack
 # check (w0: it fits) says the other way round. With the option on arrows always fit, so a chest gives its arrows and
@@ -2682,6 +2730,10 @@ PATCHES = {
     'weather_forecast_refresh': _weather_forecast_refresh,
     'weather_forecast_publish': _weather_forecast_publish,
     'weather_hud_refresh': _weather_hud_refresh,
+    'wind_cloth': _wind_cloth,
+    'wind_look': _wind_look,
+    'wind_look_low': _wind_look,
+    'wind_look_high': _wind_look,
     'arrow_fall_gravity': _arrow_gravity,
     'arrow_falls': _arrow_falls,
     'glide_overspeed_dec_181c': _glide_overspeed_dec,
@@ -2823,6 +2875,10 @@ PATCHES = {
     'camera_exit_finished': _camera_exit_finished,
     'camera_exit_active': _camera_exit_active,
     'camera_leave': _camera_leave,
+    'cycle_wheels': _cycle_wheels,
+    'cycle_sunk': _cycle_sunk,
+    'cycle_wheel_front': _cycle_wheel_bone(0),
+    'cycle_wheel_rear': _cycle_wheel_bone(1),
     'horse_ride': _horse_ride,
     'horse_stick_scale': _horse_stick_scale,
     'horse_play_rate': _horse_play_rate,

@@ -73,14 +73,16 @@ void pull_new(double now) {
     bool demo_due = demo > 0 && now >= demo;
     auto progress_one = [] { return std::find_if(shown.begin(), shown.end(), [](const Toast &t) { return t.is_progress; }); };
     auto due = [&] { return (demo_due && !demo_ids.empty()) || ach_toast_pending() > 0; };
+    const bool none = g_settings.ach_popup_style == ACH_POPUP_NONE;
     // (at most 3 at once; an achievement doesn't wait for a progress notice to leave: it takes its place, #1654)
     while ((shown.size() < 3 || progress_one() != shown.end()) && due()) {
         if (!(demo_due && !demo_ids.empty()) && !ach_toast_take(&i)) break;
-        if (shown.size() >= 3) shown.erase(progress_one());
         if (demo_due && !demo_ids.empty()) i = demo_ids.front(), demo_ids.pop_front(), fprintf(stderr, "[achievements] demo toast\n");
+        if (none && !ach_toast_kept(i)) continue;
+        if (shown.size() >= 3) shown.erase(progress_one());
         int kind = i >= ACH_TOAST_REPORT ? 4 : i >= ACH_TOAST_CHEST ? 3 : i >= ACH_TOAST_WAITING ? 2 : i >= ACH_TOAST_REWARD ? 1 : 0;
         shown.push_back({i - kind * ACH_TOAST_REWARD, kind, now, false, 0, 0});
-        any |= kind != 4;  // (the report's notice has no sound)
+        any |= kind != 4 && !none;  // (the report's notice has no sound)
         last |= i >= 0 && i < g_ach_count && g_ach_defs[i].kind == ACH_META;
     }
     if (last) ach_sound_play_final();  // (once for the batch: the last achievement's own, else the game's "Yahaha!")
@@ -248,7 +250,7 @@ void ach_ui_toasts(float display_w, float display_h, float scale) {
     const float base = ImGui::GetFontSize();
     const float s_head = base * 0.62f, s_name = base * 1.12f, s_desc = base * 0.70f;
     int style = g_settings.ach_popup_style;
-    if (style < ACH_POPUP_CLASSIC || style >= ACH_POPUP_COUNT) style = ACH_POPUP_CLASSIC;
+    if (style < ACH_POPUP_CLASSIC || style >= ACH_POPUP_NONE) style = ACH_POPUP_CLASSIC;  // (None: the notices it keeps)
     bool bottom_up = style == ACH_POPUP_STEAM || style == ACH_POPUP_XBOX;
     float y = style == ACH_POPUP_STEAM ? display_h - 24 * scale
             : style == ACH_POPUP_XBOX ? display_h - 40 * scale

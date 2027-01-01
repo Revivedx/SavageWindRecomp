@@ -56,7 +56,8 @@ bool rt_resource(const char *name, const char *dev_rel, char *out, size_t n) {
     return false;
 }
 int input_pad_family(void) { return 0; }
-int input_last_device(void) { return 0; }
+static int device, device_flips;  // (flips: another device at every question, as with a mouse and a controller at once)
+int input_last_device(void) { return device_flips ? device ^= 1 : device; }
 bool input_menu_ab_swapped(void) { return false; }
 bool pc_cursor_preview_active(void) { return false; }
 bool pc_cursor_sensor_active(void) { return false; }
@@ -259,8 +260,31 @@ static void test_mod_buttons(void) {
     assert(hud_mod_keeps(game, n, mod, 0x100));  // (cut short)
 }
 
+// The icons are drawn for the device their number was made with, also when it changes in between (#1969)
+static void test_icons_match_their_number(void) {
+    g_settings.button_icons = ICONS_AUTO;
+    uint32_t number[2];
+    int kind[2];
+    for (device = 0; device < 2; device++) number[device] = generation(false, &kind[device]);
+    assert(number[0] != number[1] && kind[0] != kind[1]);
+    device = 0, device_flips = 1;
+    for (int i = 0; i < 8; i++) {
+        int k;
+        const uint32_t n = generation(false, &k);
+        assert(n == number[k == kind[1]]);
+    }
+    device = 0, device_flips = 0;
+    // The Controls page's drawing stays the one of the start
+    g_settings.button_icons = ICONS_XBOX, g_console = -2;
+    assert(!glyphs_console_stale() && glyphs_console() == HW_DEVICE_XBOX && !glyphs_console_stale());
+    g_settings.button_icons = ICONS_NINTENDO;
+    assert(glyphs_console_stale() && glyphs_console() == HW_DEVICE_XBOX);
+    g_settings.button_icons = ICONS_AUTO, g_console = -2;
+}
+
 int main(void) {
     test_mod_buttons();
+    test_icons_match_their_number();
     bind_reset(BIND_DEV_PAD);
     bind_reset(BIND_DEV_KEY);
 

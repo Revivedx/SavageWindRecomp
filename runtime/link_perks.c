@@ -10,6 +10,7 @@
 
 #include "cpu.h"
 #include "event_flow.h"
+#include "framepace.h"
 #include "game_sites.h"
 #include "gamelib.h"
 #include "hle.h"
@@ -25,9 +26,10 @@ int rt_no_bullet_time(void) { return g_settings.no_bullet_time; }
 // what the game keeps about the skip prompt (1: a press shows it, 2: it is shown, 4: one press skips, 3: skip); the
 // game sets 1 or 4 only while this cutscene can be skipped. Returns the state to go on with (_demo_skip_state).
 uint32_t rt_demo_skip_state(uint32_t state) {
-    if (!g_settings.skip_cutscenes || (state != 1 && state != 2 && state != 4)) return state;
-    event_waits_skipped();
-    return 3;
+    if (g_settings.skip_cutscenes && (state == 1 || state == 2 || state == 4)) state = 3;
+    else if (state != 3 || !framepace_in_event()) return state;
+    event_waits_skipped();  // (also after the player's own skip)
+    return state;
 }
 
 // Cheats > No slipping in the rain: wet walls hold as dry ones (_rain_slip)

@@ -9,6 +9,16 @@
 #define HLE_FUNC(sym, fn) static void fn(Cpu *c)
 #undef RT_ON_RESET
 #define RT_ON_RESET(fn) static void fn(void)
+// (virtual controllers have no serial number)
+#include <SDL3/SDL.h>
+static SDL_JoystickID serial_id[2];
+static const char *serial_text[2];
+static const char *test_serial(SDL_Gamepad *p) {
+    for (int i = 0; i < 2; i++)
+        if (serial_id[i] && SDL_GetGamepadID(p) == serial_id[i]) return serial_text[i];
+    return NULL;
+}
+#define SDL_GetGamepadSerial test_serial
 #include "../runtime/hle/input.c"
 uint64_t quick_drop_action_filter_buttons(uint64_t b) { return b; }
 #include "test_pointer_disabled.h"
@@ -54,6 +64,7 @@ void motion_sensor_event(const SDL_Event *e) { (void)e; sensor_events++; }
 void motion_device_sensor_event(const SDL_Event *e) { (void)e; }
 void vibration_update(SDL_Gamepad *p, bool focused, int tension) { (void)p; (void)tension; vibrating = focused; }
 void vibration_pad_closed(SDL_Gamepad *p) { (void)p; }
+void bind_pad_restarted(void) {}
 uint64_t renderer_present_count(void) { return 0; }
 static uint64_t test_now_ns;
 uint64_t plat_now_ns(void) { return test_now_ns; }
@@ -119,11 +130,12 @@ bool game_over_step(GameOver *g, uint64_t now, bool on, bool menu, bool modal, b
     (void)g, (void)now, (void)on, (void)menu, (void)modal, (void)loading, (void)player;
     return false;
 }
-static bool game_menu, quick_menu, game_map;
+static bool game_menu, quick_menu, game_map, game_event;
+volatile int g_movie_playing;
 bool framepace_menu_ui(void) { return game_menu; }
 bool framepace_quick_ui(void) { return quick_menu; }
 bool framepace_map_ui(void) { return game_map; }
-bool framepace_in_event(void) { return false; }
+bool framepace_in_event(void) { return game_event; }
 bool ui_scope_up(void) { return false; }
 bool framepace_dialogue_ui(void) { return false; }
 bool game_options_hold_a(void) { return false; }  // (runtime/ui/game_options.mm: the Achievements page)
@@ -257,6 +269,139 @@ static void window_confirm_answers_once(void) {
     assert(window_confirm(a, WINDOW_NONE, true) & a);
     assert(window_confirm(a, WINDOW_TALK, true) & a);
     window_confirm(0, WINDOW_NONE, false);
+}
+
+// Controls > Pause when the controller disconnects: a controller connects, a button is pressed on it, and it goes away
+static SDL_JoystickID connect_pad(uint16_t vendor) {
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.vendor_id = vendor;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+    assert(id);
+    pump();
+    return id;
+}
+static void disconnect_pad(SDL_JoystickID id) {
+    assert(SDL_DetachVirtualJoystick(id));
+    pump();
+}
+static SDL_JoystickID play_pad(int device) {
+    SDL_JoystickID id = connect_pad(1);
+    test_now_ns += 10000000000ull;  // (in use for a while)
+    for (int i = 0; i < npads; i++)  // (a real one may be connected too)
+        if (SDL_GetGamepadID(pads[i]) == id) pad_use(pads[i]);
+    assert(pad && SDL_GetGamepadID(pad) == id);
+    last_device = device;
+    return id;
+}
+static void lose_pad(int device) { disconnect_pad(play_pad(device)); }
+static bool plus(uint64_t ms) {  // (Plus is held at the next poll, this much later)
+    uint64_t state[5] = {0};
+    uint32_t id = 0;
+    Cpu c = {0};
+    test_now_ns += ms * 1000000;
+    c.x[0] = (uintptr_t)state, c.x[1] = (uintptr_t)&id;
+    fill_state(&c);
+    return state[1] >> BTN_PLUS & 1;
+}
+static bool pauses(void) {  // (a second in play, then Plus; the game's menu opens and is closed again)
+    if (plus(0) || plus(900)) return false;
+    const bool on = plus(150);
+    game_menu = true;
+    assert(!plus(10));
+    game_menu = false;
+    assert(!plus(0) && !plus(1050));  // closed by the player: it stays closed
+    return on;
+}
+static void pad_loss(void) {
+    focus(true);
+    lose_pad(DEVICE_PAD);
+    assert(!pauses());  // (off)
+    g_settings.pause_on_pad_loss = true;
+    lose_pad(DEVICE_KEYBOARD);
+    assert(!pauses());  // (the player was on the keyboard)
+    lose_pad(DEVICE_PAD);
+    assert(pauses());
+    focus(false);  // (in the background too)
+    lose_pad(DEVICE_PAD);
+    assert(pauses());
+    focus(true);
+
+    lose_pad(DEVICE_PAD);  // the game doesn't take it: once a second, up to 10 s
+    int presses = 0;
+    plus(0);
+    for (int i = 0; i < 300; i++) {
+        const bool on = plus(50);
+        assert(!on || (i + 1) % 20 < 3);
+        if (on && (i + 1) % 20 == 0) presses++;
+    }
+    assert(presses == 9 && !pad_lost);
+
+    // gone first, then back at once on the cable: play goes on, and the next loss counts from its own start
+    lose_pad(DEVICE_PAD);
+    assert(!plus(0) && !plus(700));
+    SDL_JoystickID id = connect_pad(1);
+    assert(!plus(0) && !plus(400) && !plus(1000));
+    last_device = DEVICE_KEYBOARD;
+    disconnect_pad(id);
+    lose_pad(DEVICE_PAD);
+    assert(pauses());
+
+    // on the cable first, then the wireless one goes: the same maker, and the serial numbers don't say otherwise
+    static const struct { uint16_t vendor; const char *wireless, *cable; uint64_t ms; bool pause; } move[] = {
+        {1, NULL, NULL, 2000, false}, {1, "a", "a", 2000, false}, {1, "a", NULL, 2000, false},
+        {1, "a", "b", 2000, true}, {2, NULL, NULL, 2000, true}, {1, "a", "a", 6000, true}};
+    for (int i = 0; i < (int)(sizeof move / sizeof *move); i++) {
+        SDL_JoystickID idle = connect_pad(1), wireless = play_pad(DEVICE_PAD), cable = connect_pad(move[i].vendor);
+        serial_id[0] = wireless, serial_id[1] = cable;
+        serial_text[0] = move[i].wireless, serial_text[1] = move[i].cable;
+        test_now_ns += move[i].ms * 1000000;
+        disconnect_pad(wireless);
+        if (!move[i].pause) assert(pad && SDL_GetGamepadID(pad) == cable);
+        assert(pauses() == move[i].pause);
+        last_device = DEVICE_KEYBOARD;
+        disconnect_pad(cable);
+        disconnect_pad(idle);
+    }
+
+    bool *const wait[] = {&game_event, &quick_menu, &captured};  // a cutscene or a talk, the quick menus, the F1 menu
+    for (int i = 0; i < 3; i++) {
+        *wait[i] = true;
+        lose_pad(DEVICE_PAD);
+        assert(!plus(0) && !plus(5000) && !plus(20000));
+        *wait[i] = false;
+        assert(pauses());
+        *wait[i] = true;  // back before it ends
+        lose_pad(DEVICE_PAD);
+        id = connect_pad(1);
+        *wait[i] = false;
+        assert(!pauses());
+        last_device = DEVICE_KEYBOARD;
+        disconnect_pad(id);
+    }
+    game_menu = true;  // asleep in the pause menu: nothing, then or once it closes
+    lose_pad(DEVICE_PAD);
+    assert(!plus(0));
+    game_menu = false;
+    assert(!pauses());
+
+    g_movie_playing = 1;
+    lose_pad(DEVICE_PAD);
+    assert(!plus(0) && !plus(5000));
+    g_movie_playing = 0;
+    assert(!plus(0) && plus(1050));
+    key_buttons = 1ull << BTN_B;  // the player goes on with the keyboard
+    assert(!plus(10));
+    key_buttons = 0;
+    assert(!plus(1000));
+
+    lose_pad(DEVICE_PAD);
+    pad_lost_reset();  // the game restarts in place
+    assert(!pauses());
+    g_settings.pause_on_pad_loss = false;
 }
 
 int main(void) {
@@ -505,6 +650,7 @@ int main(void) {
     assert(bow_settled(5, 93 * s) == BOW_IDLE);
 
     menu_stick_rebound();
+    pad_loss();
     SDL_Quit();
     puts("input focus and menu stick checks passed");
 }

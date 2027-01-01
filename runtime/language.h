@@ -41,4 +41,6 @@ const char *language_voice_folder(void);
 // The game reads both when it starts: language_booted() (each boot) notes the settings it starts with,
 // language_pending() tells whether they changed since
 void language_booted(void);
+// language_text_folder() of this boot: the fonts the game has loaded (NULL before)
+const char *language_booted_folder(void);
 int language_pending(void);

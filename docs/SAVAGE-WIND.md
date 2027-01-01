@@ -1507,6 +1507,13 @@ Pendiente:
      Costo (RTX 3060, 1440p, SMAA, sin límite, meseta girando la cámara, 3 rondas alternadas, ronda 4): Original
      76,9 fps (13,01 ms), Medium 71,5 (13,99 ms, +1,0), High 68,7 (14,55 ms, +1,5). `SAVAGEWIND_TRAVERSE_SCALE=<x>` y
      `SAVAGEWIND_FAR_SCALE=<x>` (pruebas) fuerzan los factores de actores y modelos lejanos.
+   - Fuerza del viento (`wind_strength` del ini, 10 a 400 %, 100 el del juego; `runtime/wind.c`, Vídeo > Avanzado;
+     `SAVAGEWIND_WIND_STRENGTH` por encima del ajuste): cuánto mueve el viento el pelo, la ropa, la hierba y los
+     árboles. Sólo cambia lo que se ve: la copia del viento que cada modelo le da a su tela, y la fuerza (0 a 1) que
+     reciben los shaders de hierba y plantas. El planeador, las flechas, el fuego y la química leen el viento en otro
+     sitio. Tope: el juego corta el viento de la tela en 20 m/s y la fuerza de las plantas en 1, así que con tiempo
+     despejado las plantas llegan a su máximo entre 165 % (6 m/s) y 330 % (3 m/s). `SAVAGEWIND_LOG_WIND=1`: lo que
+     recibe cada uno.
    - Overlay de rendimiento (F10: off, FPS, full; ajuste `perf_overlay`): FPS y ms del juego con gráfico, CPU (total
      y del juego), RAM, GPU (uso, temperatura, potencia, reloj, VRAM) por NVML, que trae el driver de NVIDIA
      (cargado en tiempo de ejecución), y en Linux amdgpu por sysfs. Temperatura de CPU: hwmon en Linux; en Windows
@@ -1782,7 +1789,10 @@ escribirán los shaders. Limitar las páginas visibles a 1 GiB podría dejar lec
 La opción `sparse_heap` de `savagewind.ini` acepta `auto`, `on` y `off`. `auto` (por defecto) lo activa solo en una GPU
 integrada Intel cuya memoria compartida no llega a 6144 MiB (no cabe el heap entero más las texturas), y lo
 desactiva en las demás (#596, #619 y #695: las Intel con memoria de sobra fallaban en el código del juego con el
-heap sparse); el cambio se aplica al reiniciar. `SAVAGEWIND_VK_SPARSE_HEAP=1` fuerza
+heap sparse). También en una integrada AMD cuando Windows le concede menos memoria compartida que el heap y 512 MiB más y
+al menos 3072 MiB propios (`heap_amd_picks`), con la memoria del juego de la consola; el registro dice cuándo se activó
+solo, y tras perder el dispositivo gráfico los siguientes inicios importan el heap entero (`heap_marker.h`).
+`SAVAGEWIND_TEST_SPARSE_AUTO=2` prueba esa regla en cualquier GPU. El cambio se aplica al reiniciar. `SAVAGEWIND_VK_SPARSE_HEAP=1` fuerza
 la activación y cualquier otro valor explícito la desactiva. En GPUs compatibles, conserva el espacio de direcciones
 completo del heap y crea un buffer Vulkan sparse virtual de hasta 3328 MiB. Las partes del heap que la GPU usa en su
 sitio se copian a memoria de la GPU, de 64 en 64 KiB (`g_vk.heap_mirror`, más abajo). En una Intel UHD, la memoria de GPU

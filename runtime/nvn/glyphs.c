@@ -1124,8 +1124,10 @@ static int face_key_of(const int face[2][FACE_SLOTS], int b) { return b >= BIND_
 
 // in_game: true for the game's own NVN textures (follows action bindings in play + menu pointer state);
 //          false for ImGui's menu/quick-menu/map hint fonts (stable Switch layer across pause transitions).
-static uint32_t generation(bool in_game) {
-    int k = resolve_kind();
+// *kind: the icons that number is of. The window's thread changes the device in use and the setting at any moment: asked
+// again for the drawing, they could be others, and the wrong ones stayed in the caches under this number (#1969).
+static uint32_t generation(bool in_game, int *kind) {
+    const int k = *kind = resolve_kind();
     uint32_t h = (2166136261u ^ (uint32_t)k) * 16777619u;  // (its own step: beside the layout, two pairs of both had one number)
     h = (h ^ (uint32_t)g_settings.button_layout) * 16777619u;
     if (in_game) {
@@ -1150,8 +1152,8 @@ static uint32_t generation(bool in_game) {
     return h | 1;
 }
 
-uint32_t glyphs_generation(void) { return generation(true); }
-uint32_t glyphs_font_generation(void) { return generation(false); }
+uint32_t glyphs_generation(void) { int kind; return generation(true, &kind); }
+uint32_t glyphs_font_generation(void) { int kind; return generation(false, &kind); }
 
 // The PlayStation drawing: the DualShock 4 for one of them, else the DualSense
 static int playstation_drawn(void) {
@@ -1184,6 +1186,7 @@ int glyphs_console(void) {
     }
     return g_console;
 }
+bool glyphs_console_stale(void) { return g_console != -2 && g_console != glyphs_console_wanted(); }
 
 static const char *const k_kind_names[ICONS_COUNT] = {"auto", "keyboard", "Xbox", "PlayStation", "Nintendo", "Steam Deck"};
 
@@ -1397,13 +1400,13 @@ bool glyphs_apply(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32_t fo
     const SheetFont *f = w == wb * 4 && h == hb * 4 ? sheet_of(addr, pool_lo, pool_hi, format, w, h) : NULL;
     if (!f) return false;
     bool menu_sheet = addr < GUEST_LO || addr >= GUEST_HI;
-    uint32_t gen = (menu_sheet ? (glyphs_font_generation() ^ 0x3c3c0000u) : glyphs_generation()) ^ (f->pack ? 0x5a5a0000u : 0);
+    int kind;
+    uint32_t gen = generation(!menu_sheet, &kind) ^ (menu_sheet ? 0x3c3c0000u : 0) ^ (f->pack ? 0x5a5a0000u : 0);
     bool dump = getenv("SAVAGEWIND_GLYPH_DUMP") != NULL;
     if (!dump && sheet_cached(gen, 1, lin, f->bytes)) return true;
     int face[2][FACE_SLOTS], lswap = -1;
     if (menu_sheet) fill_menu_face(face);
     else memcpy(face, g_face, sizeof face), lswap = g_letter_swap;
-    int kind = resolve_kind();
     bool bc3 = f->fmt != FMT_BC4;
     uint32_t bpb = bc3 ? 16 : 8;
     uint8_t *orig = malloc((uint64_t)w * h), *img = malloc((uint64_t)w * h);
@@ -1456,10 +1459,9 @@ GlyphSheetJob *glyphs_sheet_job(uint64_t addr, uint64_t pool_lo, uint64_t pool_h
     GlyphSheetJob *j = malloc(sizeof *j + (uint64_t)wb * hb * 8);
     if (!j) return NULL;
     *j = (GlyphSheetJob){.f = f, .w = w, .h = h, .wb = wb, .hb = hb, .lswap = -1, .menu_sheet = addr < GUEST_LO || addr >= GUEST_HI};
-    j->gen = (j->menu_sheet ? (glyphs_font_generation() ^ 0x3c3c0000u) : glyphs_generation()) ^ (f->pack ? 0x5a5a0000u : 0);
+    j->gen = generation(!j->menu_sheet, &j->kind) ^ (j->menu_sheet ? 0x3c3c0000u : 0) ^ (f->pack ? 0x5a5a0000u : 0);
     if (j->menu_sheet) fill_menu_face(j->face);
     else memcpy(j->face, g_face, sizeof j->face), j->lswap = g_letter_swap;
-    j->kind = resolve_kind();
     j->pointer = pointer_icons();
     memcpy(j->lin, lin, (uint64_t)wb * hb * 8);
     *key = ((uint64_t)j->gen << 32 | (uint32_t)(f == &k_sheet ? 0 : f - g_packs + 1)) * 0x9E3779B97F4A7C15ull | 1;
@@ -1599,7 +1601,7 @@ static void layout_cache_add(uint32_t gen, int code, uint32_t w, uint32_t h, uin
 // The icon li for the device in use into out, s texels for each of the texture's (rows out_row apart; out may be lin
 // at s = 1). False when the game's own stays (lin unchanged at s = 1).
 static bool layout_draw(const LayoutIcon *li, uint32_t w, uint32_t h, const uint8_t *lin, uint32_t row, uint32_t s,
-                        uint8_t *out, uint32_t out_row, const int face[2][FACE_SLOTS], int lswap, bool in_game) {
+                        uint8_t *out, uint32_t out_row, int kind, const int face[2][FACE_SLOTS], int lswap, bool in_game) {
     // the icon's box (its lit pixels), in a cell canvas with the texture centred in it (scaled down to fit)
     float k = w > CELL || h > CELL ? (float)CELL / (float)(w > h ? w : h) : 1;
     float ox = (CELL - w * k) / 2, oy = (CELL - h * k) / 2;
@@ -1616,7 +1618,7 @@ static bool layout_draw(const LayoutIcon *li, uint32_t w, uint32_t h, const uint
     Box b = {ox + (bx0 + bx1 + 1) * k / 2, oy + (by0 + by1 + 1) * k / 2, (by1 - by0 + 1) * k, (bx1 - bx0 + 1) * k};
     Canvas cv;
     if (!canvas_init(&cv, (int)s)) return false;
-    int copy = 0, kind = resolve_kind();
+    int copy = 0;
     bool drawn = draw_glyph(&cv, b, li->code, kind, false, &copy, face, lswap, in_game);  // (Nintendo: the game's own, even with other bindings)
     if (!drawn && kind == ICONS_NINTENDO && copy) {
         if (copy >= 0xE040 && copy <= 0xE043) {
@@ -1647,15 +1649,16 @@ bool glyphs_draw_layout(uint32_t w, uint32_t h, const uint8_t *lin, uint32_t row
     const LayoutIcon *li = s >= 2 && s <= 4 ? find_layout_icon(w, h, lin, row) : NULL;
     if (li) {
         bool uses_face = layout_code_uses_face(li->code);
-        uint32_t gen = uses_face ? glyphs_generation() : glyphs_font_generation();
+        int kind;
+        uint32_t gen = generation(uses_face, &kind);
         if (layout_cached(gen, li->code, w, h, s, out, w * s)) return true;
         int face[2][FACE_SLOTS], lswap = -1;
         if (uses_face) memcpy(face, g_face, sizeof face), lswap = g_letter_swap;
         else fill_menu_face(face);
-        if (layout_draw(li, w, h, lin, row, s, out, w * s, face, lswap, uses_face)) {
+        if (layout_draw(li, w, h, lin, row, s, out, w * s, kind, face, lswap, uses_face)) {
             layout_cache_add(gen, li->code, w, h, s, out, w * s);
             static int nlog;
-            if (nlog++ < 16) LOG("[glyphs] layout icon %04X (%ux%u) drawn %ux: %s icons\n", li->code, w, h, s, k_kind_names[resolve_kind()]);
+            if (nlog++ < 16) LOG("[glyphs] layout icon %04X (%ux%u) drawn %ux: %s icons\n", li->code, w, h, s, k_kind_names[kind]);
             return true;
         }
     }
@@ -1671,14 +1674,15 @@ bool glyphs_apply_layout(uint32_t format, uint32_t w, uint32_t h, uint8_t *lin, 
     const LayoutIcon *li = find_layout_icon(w, h, lin, row);
     if (!li) return false;
     bool uses_face = layout_code_uses_face(li->code);
-    uint32_t gen = uses_face ? glyphs_generation() : glyphs_font_generation();
+    int kind;
+    uint32_t gen = generation(uses_face, &kind);
     if (layout_cached(gen, li->code, w, h, 1, lin, row)) return true;
     int face[2][FACE_SLOTS], lswap = -1;
     if (uses_face) memcpy(face, g_face, sizeof face), lswap = g_letter_swap;
     else fill_menu_face(face);
-    bool drawn = layout_draw(li, w, h, lin, row, 1, lin, row, face, lswap, uses_face);
+    bool drawn = layout_draw(li, w, h, lin, row, 1, lin, row, kind, face, lswap, uses_face);
     if (drawn) layout_cache_add(gen, li->code, w, h, 1, lin, row);
     static int nlog;
-    if (nlog++ < 16) LOG("[glyphs] layout icon %04X (%ux%u): %s icons%s\n", li->code, w, h, k_kind_names[resolve_kind()], drawn ? "" : ", kept");
+    if (nlog++ < 16) LOG("[glyphs] layout icon %04X (%ux%u): %s icons%s\n", li->code, w, h, k_kind_names[kind], drawn ? "" : ", kept");
     return true;
 }

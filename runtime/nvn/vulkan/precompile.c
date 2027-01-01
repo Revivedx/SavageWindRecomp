@@ -1163,7 +1163,7 @@ bool shader_precompile_run(ShaderPrecompile *p, const char *romfs) {
     driver_crashes_forget();
     if (g_vk.dev) skip_stamp();
     const bool apart = g_vk.dev && g_vk.gpl && pipes_apart();
-    if (!apart) {
+    if (!apart && !atomic_load(&p->cancel)) {  // (stopped before the pipelines: the next setup counts it)
         char ipath[1024], cpath[1024];
         vk_cache_path(ipath, sizeof ipath, "vk_precompile_inflight.bin");
         vk_cache_path(cpath, sizeof cpath, "vk_precompile_crashes.txt");

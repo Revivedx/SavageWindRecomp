@@ -7,6 +7,13 @@
 #include <stdint.h>
 #include <stdio.h>
 
+// Automatic on an AMD integrated GPU, in MB: on where Windows grants less shared memory than the game's memory and 512 MB
+// more for the rest, if its own memory has room for the copies (device.c heap_mirror_pick asks the same of other cards).
+// AMD's driver gives a third of the memory it may use as shared: 2.9 to 3.6 GB on PCs with 16 GB (Radeon 660M to 780M).
+static inline bool heap_amd_picks(uint64_t heap, uint64_t shared, uint64_t own) {
+    return shared && shared < heap + 512 && own >= 3072;
+}
+
 typedef struct { uint32_t vendor, device, driver, losses, starts; } HeapMarker;
 
 static inline bool heap_marker_parse(const char *s, HeapMarker *m) {

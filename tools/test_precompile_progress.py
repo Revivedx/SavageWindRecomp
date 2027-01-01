@@ -17,7 +17,7 @@ STUBS = r'''
 #include "nvn/precompile.h"
 
 static int fail_start, fail_compile, cached, attempts, joins, runs, saves;
-static int windows, hidden_windows, no_display, going;  // (going: how many more looks find the pre-warm at work)
+static int stops, windows, hidden_windows, no_display, going;  // (going: how many more looks find the pre-warm at work)
 static bool apart;
 static void *precompile_progress(void *arg) { return arg; }
 static int start(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
@@ -41,6 +41,7 @@ static int plat_exit_status;
 void ui_window_init(void) { windows++; }
 bool ui_window_init_cli(void) { hidden_windows++; return !no_display; }
 bool shader_apart_process(void) { return apart; }
+void vk_pso_prewarm_stop(void) { stops++; }
 bool vk_pso_prewarm_running(void) { return going > 0 && going--; }
 void vk_pipeline_cache_save(void) { assert(!going); saves++; }  // (what it built is kept only once it is done)
 static uint64_t plat_now_ns(void) { return 0; }
@@ -64,7 +65,7 @@ static void set(const char *name, const char *value) {
 #endif
 }
 static int run(bool if_needed) {
-    attempts = joins = runs = saves = windows = hidden_windows = 0;
+    stops = attempts = joins = runs = saves = windows = hidden_windows = 0;
     plat_exit_status = -1;
     going = 3;  // (the pre-warm that the device begins)
     return precompile_shaders(".", if_needed);
@@ -73,11 +74,11 @@ static int run(bool if_needed) {
 int main(void) {
     cached = 1;
     assert(run(true) == 0);
-    assert(!attempts && !joins && !runs && !saves && windows == 1 && going == 3);
+    assert(!attempts && !joins && !runs && !saves && windows == 1 && going == 3 && stops == 1);  // (the pre-warm stopped before the exit)
     // After a crash in the last run's pre-warm, up to date or not, this one's gets to its end there (#1766)
     apart = true;
     assert(run(true) == 0);
-    assert(!attempts && !runs && saves == 1 && !going);
+    assert(!attempts && !runs && saves == 1 && !going && !stops);
     apart = false;
     cached = 0;
     for (fail_start = 0; fail_start <= 1; fail_start++) {

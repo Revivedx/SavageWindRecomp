@@ -316,6 +316,7 @@ static void *precompile_progress(void *arg) {
 
 bool ui_window_init_cli(void);  // (runtime/nvn/vulkan/device.c: the device on a hidden window; false: no display)
 extern bool vk_pso_prewarm_running(void);
+extern void vk_pso_prewarm_stop(void);
 extern void vk_pipeline_cache_save(void);
 static void prewarm_finish(void) {  // the pipelines' pre-warm that is going: built and kept
     double w0 = plat_now_ns() / 1e9;
@@ -342,6 +343,7 @@ static int precompile_shaders(const char *root, bool if_needed) {
             // (after a crash in the last run's pre-warm: this one's, begun with the device, has to get to its end here
             // too, or the crashes left in it would close the game at its start)
             if (shader_apart_process()) prewarm_finish();
+            else vk_pso_prewarm_stop();  // (the one begun with the device: stopped before the exit)
             return 0;
         }
     }
@@ -371,6 +373,9 @@ static int export_pipeline_seed(const char *root, const char *out) {
     snprintf(image, sizeof image, "%s/romfs", root);
     bool ok = shader_precompile_export_seed(image, out, why, sizeof why);
     fprintf(stderr, "[precompile] pipeline seed %s: %s%s\n", ok ? "written" : "NOT written", out, ok ? "" : why);
+#if defined(_WIN32) || defined(__linux__)
+    plat_exit_status = ok ? 0 : 1;  // (with a device up, the exit goes through plat_terminate)
+#endif
     return ok ? 0 : 1;
 }
 #endif

@@ -2372,13 +2372,16 @@ static void upload_levels(NvnTexture *t, TexBackend *b, uint32_t level_mask) {
                     tegra_deswizzle(src, lin, l.wb, l.hb, l.d, fi->bpb, l.block_height_log2, l.block_depth_log2);
                 perfcount_add(PC_TEX_ROWS_NS, SDL_GetTicksNS() - t0);
             }
+            // (their number from before the drawing, which can take 50 ms: Button icons changed again meanwhile showed the
+            // first choice until something else changed them, #1969)
+            const uint32_t glyph_gen = lv == 0 && layer == 0 && lin != s.ptr ? glyphs_generation() : 0;
             if (lv == 0 && layer == 0 && (t->format == 0x49 || t->format == 0x48 || t->format == 0x44) && t->pool &&  // (button glyphs: device icons; BC3: a pack)
                 glyphs_apply(t->addr, t->pool->storage, t->pool->storage + t->pool->size, t->format, t->width,
                              t->height, lin, l.wb, l.hb))
-                b->glyph_gen = glyphs_generation();
+                b->glyph_gen = glyph_gen;
             if (lv == 0 && layer == 0 && t->format == 0x01 && !linear &&  // (the HUD's button textures, likewise)
                 glyphs_apply_layout(t->format, l.w, l.h, lin, row))
-                b->glyph_gen = glyphs_generation();
+                b->glyph_gen = glyph_gen;
             if (lv == 0 && layer == 0 && t->format == 0x0D && !linear) {  // (the Controls page's and tips' drawings)
                 if (heart_half_known(l.w, l.h, lin, row)) heart_half_pad(lin, row);  // (and the hearts' halves)
                 int which = hw_illust_which(l.w, l.h, lin, row), dev = glyphs_console();

@@ -1155,6 +1155,39 @@ static void a_moved_sprint_puts_the_weapon_away(void) {
     play_reset();
 }
 
+// #1970: Jump and Attack exchanged on their own rows. Guarding, one press is Jump and Dodge or Attack, never both; Dodge,
+// Crouch step, Paraglider and Water spin attack go with their own of the two until they have a binding of their own.
+static void jump_and_attack_exchanged_alone(void) {
+    enum { CROUCH_STEP = 10, DODGE = 11, PARAGLIDER = 19, SPIN = 36 };
+    const int west = SDL_GAMEPAD_BUTTON_WEST;
+    const uint64_t jumps = BIT(JUMP) | BIT(CROUCH_STEP) | BIT(DODGE) | BIT(PARAGLIDER), attacks = BIT(ATTACK) | BIT(SPIN);
+    int how;
+    for (int swap = 0; swap < 2; swap++) {
+        play_reset();
+        play_swap(swap);
+        act_set(BIND_DEV_PAD, JUMP, west), act_set(BIND_DEV_PAD, ATTACK, NORTH);
+        uint64_t w = tap(PAD(PADB_LTRIGGER) | PAD(west)), n = tap(PAD(PADB_LTRIGGER) | PAD(NORTH));
+        assert((w & (jumps | attacks)) == jumps && (n & (jumps | attacks)) == attacks);
+        assert(act_effective(BIND_DEV_PAD, DODGE, &how) == west && how == 2);
+        assert(act_effective(BIND_DEV_PAD, SPIN, &how) == NORTH && how == 2);
+    }
+    act_set(BIND_DEV_PAD, DODGE, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    assert(!(tap(PAD(west)) & BIT(DODGE)) && tap(PAD(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) & BIT(DODGE));
+    // Jump moved and its old button free: they stay on it
+    play_reset();
+    act_set(BIND_DEV_PAD, JUMP, SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    uint64_t n = tap(PAD(NORTH));
+    assert(n & BIT(DODGE) && n & BIT(PARAGLIDER) && !(n & (BIT(JUMP) | BIT(ATTACK))));
+    assert(act_effective(BIND_DEV_PAD, DODGE, &how) == NORTH && how == 1);
+    // The keyboard the same way, and the controller's own stay
+    play_reset();
+    const int jump = g_act_key[JUMP], attack = g_act_key[ATTACK];
+    act_set(BIND_DEV_KEY, JUMP, attack), act_set(BIND_DEV_KEY, ATTACK, jump);
+    assert(act_effective(BIND_DEV_KEY, DODGE, &how) == attack && how == 2);
+    assert(act_effective(BIND_DEV_PAD, DODGE, &how) == NORTH && how == 1 && tap(PAD(NORTH)) & BIT(DODGE));
+    play_reset();
+}
+
 // Confirm button at Bottom, then the game's Swap jump and cancel: Jump stays reachable (#1492 swaps between the
 // buttons the two families are on now)
 static void swap_ab_then_the_games_swap_keeps_jump(void) {
@@ -1753,6 +1786,7 @@ int main(void) {
     hybrid_guard_and_b();
     sprint_does_not_cancel_elsewhere();
     a_moved_sprint_puts_the_weapon_away();
+    jump_and_attack_exchanged_alone();
     swap_ab_then_the_games_swap_keeps_jump();
     a_stale_swap_copy();
     a_secondary_on_interacts_button();

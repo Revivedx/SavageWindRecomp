@@ -188,6 +188,7 @@ typedef struct {
     bool dualsense_lightbar; // colour a DualSense / DualShock 4 lightbar by Link's health (hle/vibration.c)
     bool freecam_sticks; // both stick clicks together turn the free camera on and off (hle/input.c)
     bool guide_menu_button; // controller's Guide / Home button opens the Savage Wind menu (ui/menu.mm)
+    bool pause_on_pad_loss;    // Controls: the pause menu opens when the controller in use disconnects (hle/input.c)
     bool controller_unfocused; // Controls: the controller keeps working with the window in the background (hle/input.c)
     int input_source;          // INPUT_SOURCE_*: which input devices reach the game (hle/input.c)
     int gpu;             // Vulkan adapter index from the startup log; -1: automatic (restart required)
@@ -212,7 +213,7 @@ typedef struct {
     char discord_app_id[32];  // optional custom Discord application id ("" uses SAVAGEWIND_DISCORD_DEFAULT_APP_ID)
     bool album_hq_export; // Options > Gameplay: save a full-resolution PNG copy in screenshots/album/ on Camera Rune capture
     bool achievements;    // Options > Gameplay: track achievements as you play, show unlock pop-ups, and grant their item rewards (off by default)
-    int ach_popup_style;  // ACH_POPUP_*: notification popup visual style (achievements_ui.mm)
+    int ach_popup_style;  // ACH_POPUP_*: notification popup visual style, or none (achievements_ui.mm)
     bool ach_progress_popups;  // show incremental progress pop-ups for multi-step achievements (achievements_ui.mm)
     bool manual_reward_claim;  // claim unlocked achievement rewards manually from the Achievements tab (achievements_rewards.c)
     bool achievement_rewards; // Options > Gameplay > Achievement rewards: some achievements reward the player.
@@ -328,6 +329,7 @@ typedef struct {
                          // draw is skipped: vulkan/exec.c menu_blur_held)
     bool grass;          // grass blades and crossed quads (off: draw_distance.c hides both layers)
     bool cut_grass;      // weapons, bombs and the like cut the grass (off: it stays standing: draw_distance.c rt_grass_cut)
+    int wind_strength;   // percent: how strongly hair, clothes, grass and trees move with the wind (100: the game's; wind.c)
     bool grass_quads;    // distant ground-cover layer (crossed quads; off: keeps near grass blades only)
     bool fixed_lod;      // (Fixed high LOD, removed: always false; the presets still list it)
     int grass_distance;  // GRASS_DIST_*: independent grass draw distance (0: follow draw_distance)
@@ -411,6 +413,7 @@ typedef struct {
     bool skip_cutscenes;     // skippable cutscenes are skipped without pressing anything (link_perks.c)
     bool no_rain_slip;       // Link does not slip on wet walls (link_perks.c)
     bool enemies_chase_far;   // enemies follow Link far out of their territory (link_perks.c)
+    bool cycle_on_water;     // the Master Cycle Zero floats and drives on water (runtime/cycle_water.c)
     bool horse_call_anywhere; // the called horse comes from any distance, with any saddle (link_perks.c)
     int cryonis_blocks;      // Cryonis blocks that can stand at once (CRYONIS_CHOICES, link_perks.c)
     int climb_speed;         // percent of the speed Link climbs at (MOVE_SPEED_CHOICES, link_perks.c)
@@ -474,6 +477,8 @@ enum { DS_SPEAKER_OFF = 0, DS_SPEAKER_LAYERED = 1, DS_SPEAKER_FOCUSED = 2, DS_SP
 #define HAZE_CHOICES {75, 90, 100, 125, 150}  // (percent of the game's haze: below 75 the whole picture turns teal)
 #define HAZE_MIN 75
 #define HAZE_MAX 150
+#define WIND_STRENGTH_MIN 10
+#define WIND_STRENGTH_MAX 400
 enum { GRASS_DIST_FOLLOW = 0, GRASS_DIST_POTATO, GRASS_DIST_ORIGINAL, GRASS_DIST_MEDIUM, GRASS_DIST_HIGH, GRASS_DIST_COUNT };
 enum { DRAWDIST_ORIGINAL, DRAWDIST_MEDIUM, DRAWDIST_HIGH, DRAWDIST_POTATO, DRAWDIST_COUNT };  // (Original: the game's own
                                                                                   // distances; Potato: nearer)
@@ -569,7 +574,7 @@ enum {
 
 enum { GUARD_ACTION_ON, GUARD_ACTION_OFF, GUARD_ACTION_HOLD, GUARD_ACTION_COUNT };
 enum { RSTICK_ROT_0, RSTICK_ROT_90, RSTICK_ROT_180, RSTICK_ROT_270, RSTICK_ROT_COUNT };
-enum { ACH_POPUP_CLASSIC, ACH_POPUP_STEAM, ACH_POPUP_PLAYSTATION, ACH_POPUP_XBOX, ACH_POPUP_COUNT };
+enum { ACH_POPUP_CLASSIC, ACH_POPUP_STEAM, ACH_POPUP_PLAYSTATION, ACH_POPUP_XBOX, ACH_POPUP_NONE, ACH_POPUP_COUNT };
 extern const char *const g_ach_popup_keys[ACH_POPUP_COUNT];
 
 extern Settings g_settings;

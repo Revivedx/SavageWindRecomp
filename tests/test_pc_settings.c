@@ -220,6 +220,15 @@ int main(int argc, char **argv) {
         settings_load();
         assert(g_settings.dualsense_speaker_main == main_out[i]);
     }
+    // every achievement popup style comes back, None too; a name this version doesn't know is Classic
+    for (int i = 0; i < ACH_POPUP_COUNT; i++) {
+        g_settings.ach_popup_style = i;
+        settings_save();
+        g_settings.ach_popup_style = -1, g_loaded = false;
+        settings_load();
+        assert(g_settings.ach_popup_style == i);
+    }
+    assert(!strcmp(g_ach_popup_keys[ACH_POPUP_NONE], "none") && ACH_POPUP_CLASSIC == 0);
     for (int p = 0; p < GPRESET_COUNT; p++) {
         graphics_preset_apply(p);
         assert((g_settings.draw_distance == DRAWDIST_HIGH) == (p == GPRESET_SAVAGE || p == GPRESET_SAVAGE_RT));

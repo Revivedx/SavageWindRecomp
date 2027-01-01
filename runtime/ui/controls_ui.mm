@@ -107,7 +107,7 @@ static const char *slot_binding(int dev, int slot, int fam) {
 }
 
 // An action's cell: the button it answers to now (act_effective), in gold when that is a binding of its own, grey when
-// it is its factory binding (where the game's Swap jump and cancel puts it) or Sprint's, which Lower shield follows.
+// it is its factory binding (where the game's Swap jump and cancel puts it) or that of an action it follows (bindings.c).
 // Its menu (binding_button): back to the factory binding, or nothing.
 static void action_cell(int dev, int id, int fam, int cap_dev, int cap_slot, int ms_left) {
     const int slot = BIND_ACTION + id;

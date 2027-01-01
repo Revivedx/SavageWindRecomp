@@ -76,6 +76,7 @@ int bind_pad_letters_asking(int *ms_left);  // the choice waiting for that press
 // true: an entry or the connected controllers changed since the last call
 bool bind_pad_letters_update(void);
 void bind_pad_connected(void);
+void bind_pad_restarted(void);  // (input.c: SDL's controllers were started again)
 // The controller the Controls page is about: the one last noted while it is connected, else the first one (0: none)
 void bind_pad_note(uint32_t id);  // (an SDL_JoystickID: not every file here has SDL)
 uint32_t bind_pad_current(void);
@@ -185,8 +186,9 @@ int act_switch_button(int id);                // the Switch input (BIND_*) in th
 // prompts mostly name (Interact, Cancel, Jump, Attack...); -1 when that one is unbound (the character keeps following the
 // Switch layer, g_bind_pad / g_bind_key)
 int act_prompt_host(int dev, int sw);
-// What action id answers to on one device now (act_pad_host's swap, Lower shield following Sprint); *how (may be NULL):
-// 0 a binding of its own or none, 1 its factory binding, 2 following Sprint
+// What action id answers to on one device now (act_pad_host's swap, Lower shield following Sprint, Dodge and others
+// Jump or Attack); *how (may be NULL):
+// 0 a binding of its own or none, 1 its factory binding, 2 following another action
 int act_effective(int dev, int id, int *how);
 // The game asked about action id in the last ms milliseconds (its HUD shows what it can do now: Activate rune while a
 // rune is out)

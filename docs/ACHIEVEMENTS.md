@@ -83,6 +83,10 @@ They can also be reported to RecompLauncher, off by default: [Reporting achievem
   `game_fonts_add` in `runtime/ui/quick_hint_font.mm`), the name slanted as the game's titles; a language whose letters
   that font lacks falls back to the overlay's fonts. Also an "Achievements" tab in the start screen's Settings. `SAVAGEWIND_ACH_DEMO=<seconds>[:<id>,<id>...]`: then the toasts of
   those achievements (the first one's without ids), to see them.
+  "Achievement popup style" at "None" leaves out the notice and the sound of an unlock and of its reward, for players
+  whose own overlay follows `achievements.txt`. No room in the pouch, a reward in a chest and the report to RecompLauncher
+  still have their notice, in the Classic look, and progress popups have their own option. The notices are queued as
+  always and dropped when taken: the report and the rewards count on the queue, and a full one holds back unlocks.
 - **Sound** (`runtime/achievements_sound.c`, `achievements_bars.c`): the notice comes with the game's own hidden Korok
   "Yahaha!" (`NV_Korogu_Man_Young_Normal00_HiddenKorok_Appear00` in `Voice/Common/NV_Korogu_Man_Young_Normal00.bars`),
   read from the player's RomFS and decoded (DSP-ADPCM) the first time a sound is needed: nothing of the game ships with

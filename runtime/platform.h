@@ -123,6 +123,13 @@ bool plat_remove_tree(const char *dir);      // rm -rf
 bool plat_file_flush(const char *path);
 #ifdef _WIN32
 #define PLAT_EXE_SUFFIX ".exe"
+// Windows' own error for the last plat_spawn of this thread (0: it started).
+extern __thread unsigned long plat_spawn_error;
+// Is it an error of Smart App Control or another app control policy: a file Windows doesn't let run for not being signed
+// or known (#2000)? winerror.h ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION and ..._REPUTATION_*.
+static inline bool plat_app_control_error(unsigned long e) {
+    return e == 4551 || (e >= 4556 && e <= 4559) || (e >= 4580 && e <= 4582);
+}
 #define PLAT_VENV_PYTHON "venv/Scripts/python.exe"  // relative to the venv's parent
 #else
 #define PLAT_EXE_SUFFIX ""

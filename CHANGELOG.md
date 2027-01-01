@@ -12,14 +12,73 @@ What changed in each Savage Wind release. The `test` branch holds what the next 
   Sharpening at 0 and no upscaler or TAA, and no look is used with HDR on. It costs about 0.1 ms a frame on an RTX 3060 at
   1080p. Thanks to Jamie, Kiri and Crementif for the pack, to everyone who made its presets, and to devall96, whose
   [Clear Skies](https://github.com/devall96/ClearSkies) brought Clarity to the PC version first and gave us the idea.
+- **Achievement popup style: None** (Options > Gameplay): achievements unlock with no popup and no sound, for an overlay
+  of your own that follows `achievements.txt`. Notices about a reward that has no room in the pouch still show, and progress
+  popups keep their own option ([#1994](https://github.com/Revivedx/SavageWindRecomp/discussions/1994), asked for by
+  UzR-VIII). The log also says why nothing is reported to RecompLauncher.
+- **Ride the Master Cycle Zero on water** (Cheats, off by default): it drives on seas, lakes and rivers, and its wheels lie
+  flat while it does. Our own work, from an idea by pasifuer
+  ([SWMMPlus#42](https://github.com/Revivedx/SWMMPlus/issues/42)).
+- **Wind strength** (Options > Video > Advanced, 100% by default): how strongly the wind moves hair, clothes, grass and
+  trees, from 10% to 400%. Only what you see changes: gliding, arrows and fire stay the same.
+- **Pause when the controller disconnects** (Options > Controls, off by default): the game's pause menu opens when the
+  controller you are playing with goes away, as with an empty battery. It waits a second in case the controller comes
+  back, and in a cutscene or a talk until it ends. Thanks to seeebek
+  ([#1989](https://github.com/Revivedx/SavageWindRecomp/pull/1989)).
+- **DualSense haptics over Bluetooth** (Options > Controls > DualSense haptics, off by default): the fine vibration that
+  needed a USB cable now works over Bluetooth too. The normal rumble stays until the controller accepts it. Thanks to
+  ddd-ms ([#1946](https://github.com/Revivedx/SavageWindRecomp/pull/1946)), with the packet format from Pedro Cesar
+  Rocha's fork. We couldn't try it with a real DualSense.
 
 ### Changed
 
+- **Use less RAM on AMD integrated graphics (Windows):** with the option on Automatic, it now turns itself on when Windows
+  grants the graphics less shared memory than the game needs, as it already did on Intel's. If you chose On or Off
+  yourself, that stays. The log says when it was turned on by itself.
+- **DLSS with Quality on Dynamic:** changing the resolution no longer makes DLSS start again, so the hitch at each change is
+  shorter with preset K (at 4K on an RTX 3060, the longest frame went from 34 to 19 ms at 60 fps). At full size, Dynamic now
+  uses DLSS Quality instead of DLAA; choosing DLAA yourself stays the same. Thanks to alejandro-kid
+  ([#1990](https://github.com/Revivedx/SavageWindRecomp/pull/1990)).
+- **More of the game's own jumps take the quick way:** the part that turns your game's program into PC code finds nearly
+  all of its jump tables now, and it is half the size. Thanks to rimacias, who brought it over from TotK Recomp, and to
+  Dathinel, who fitted it to our generator ([#1548](https://github.com/Revivedx/SavageWindRecomp/pull/1548)).
+- **Smart App Control (Windows, error 4551):** when Windows blocks Savage Wind for not being signed, setup and Play now say
+  so and explain what it means, instead of blaming an antivirus. New FAQ entry
+  ([#2000](https://github.com/Revivedx/SavageWindRecomp/issues/2000)).
 - **Sunlight through windows with ray-traced shadows** (Video): with Ray-traced shadows on, window glass no longer
   stops the sun, so a patch of sunlight falls on the floor behind a window when the sun is low enough. Savage Wind
   learns which shapes are glass from your own game files the first time (a few seconds while you already play, kept in
   the cache folder afterwards). Glass in a model that a mod replaces still stops the sun. Nothing changes with
   ray tracing off. The launch option `SAVAGEWIND_RT_GLASS=0` brings back the earlier behaviour, for bug reports.
+
+### Fixed
+
+- A controller that connected but couldn't be opened stayed dead until the next start, with nothing in the log. It can
+  happen when two Joy-Cons join or part during play: SDL reads the Joy-Con again and gives up on it if it doesn't answer
+  in time. Savage Wind now says so in the log and, while no other controller is connected, tries again
+  ([#1998](https://github.com/Revivedx/SavageWindRecomp/discussions/1998), reported by zhangxianjun666).
+- The game's own Options screen (Use old UI) left out % and a few other signs in the help line: "100 is its own level".
+  In Japanese, some kanji were missing too.
+- **A start that took one or two minutes on some PCs** before the first picture, with the disk idle: the thread that loads
+  the game waited for a core that the main one never gave up
+  ([#1991](https://github.com/Revivedx/SavageWindRecomp/issues/1991)).
+- **Closing the game while it prepares shaders** no longer keeps it open for a minute or more, and closing it during the
+  first setup no longer counts as a crash of the graphics driver. Thanks to alejandro-kid
+  ([#1993](https://github.com/Revivedx/SavageWindRecomp/pull/1993)).
+- **Jump and Attack exchanged under Bindings:** one press with the shield up no longer hops and attacks at once. Dodge,
+  Crouch step and Paraglider go with Jump, and Water spin attack with Attack, unless they have a binding of their own
+  ([#1970](https://github.com/Revivedx/SavageWindRecomp/issues/1970)).
+- **Adreno graphics (Turnip driver):** Link no longer turns black in some shrines, with a ghost of the scene over the
+  picture. Found and tried on an AYN Odin 3 by DoomCanoe
+  ([#875](https://github.com/Revivedx/SavageWindRecomp/issues/875)).
+- **Item outlines** no longer go around lotus pads, the paraglider or remote bombs
+  ([#1995](https://github.com/Revivedx/SavageWindRecomp/issues/1995)).
+- **Button icons** changed twice in a row no longer stay on the first choice, and the option says when the Controls page's
+  drawing needs a restart ([#1969](https://github.com/Revivedx/SavageWindRecomp/issues/1969)).
+- **Hestu's dance and the Great Fairies' upgrades**, skipped by hand, go on without the wait they still made
+  ([#610](https://github.com/Revivedx/SavageWindRecomp/issues/610)).
+- **Convert to a NUP file, and Back to a folder,** no longer stop at an empty folder in the game's `romfs/` or DLC, as SWMM+
+  can make there for a mod. Empty folders are left out; a mod's file is still named and refused.
 
 ## 0.7.3 (0.7.3-beta.1) - 2026-12-27
 

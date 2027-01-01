@@ -369,9 +369,21 @@ int main(int argc, char **argv) {
         CHECK(r == (want) && !strcmp(found, text) && !exists(file) && nothing_left(root, file) && !there(root, NUP_RECORD), "%d %s, not %d %s", r, found, want, text); } while (0)
 #define AT(rel) (snprintf(p, sizeof p, "%s/%s", root, rel), p)
     write_file(AT("romfs/Actor/Mod.pack"), "mod", 3); REFUSED(NUP_EXTRA, "romfs/Actor/Mod.pack");
-    remove(p); REFUSED(NUP_EXTRA, "romfs/Actor/");
-    remove_tree(AT("romfs/Actor")); mkdir(AT("aoc1/Navi"), 0755); REFUSED(NUP_EXTRA, "aoc1/Navi/");
-    remove_tree(p); write_file(AT("exefs/subsdk9"), "mod", 3); REFUSED(NUP_EXTRA, "exefs/subsdk9");
+    remove_tree(AT("romfs/Actor")); write_file(AT("aoc1/Navi/Mod.txt"), "mod", 3); REFUSED(NUP_EXTRA, "aoc1/Navi/Mod.txt");
+    remove_tree(AT("aoc1/Navi")); write_file(AT("exefs/subsdk9"), "mod", 3); REFUSED(NUP_EXTRA, "exefs/subsdk9");
+    // The empty folders SWMM+ makes for a mod's new ones stay out, on the way back too; beside them a mod's file is said
+    remove(p), mkdir(AT("romfs/savagewind-code"), 0755), mkdir(AT("romfs/savagewind-code/002 Mod"), 0755), mkdir(AT("romfs/savagewind-code/002 Mod/In"), 0755);
+    mkdir(AT("romfs/savagewind-code/003"), 0755), mkdir(AT("aoc1/Navi"), 0755), mkdir(AT("aoc1/Navi/In"), 0755);
+    CHECK(convert(root, file, 2, found) == NUP_OK, "folders with nothing in them: %s", found);
+    CHECK(nup_back_to_folder(root, NULL, NULL, found, sizeof found) == NUP_OK && !there(root, NUP_RECORD), "and back: %s", found);
+    remove(file);
+    CHECK(convert(root, file, 2, found) == NUP_OK, "again: %s", found);
+    write_file(AT("romfs/savagewind-code/002 Mod/In/a"), "mod", 3);
+    r = nup_back_to_folder(root, NULL, NULL, found, sizeof found);
+    CHECK(r == NUP_DIFFERENT && !strcmp(found, "romfs/savagewind-code/002 Mod/In/a") && there(root, NUP_RECORD), "back with a mod's file: %d %s", r, found);
+    remove(file), remove(AT(NUP_RECORD)); REFUSED(NUP_EXTRA, "romfs/savagewind-code/002 Mod/In/a");
+    remove_tree(AT("romfs/savagewind-code")), remove_tree(AT("aoc1/Navi"));
+    write_file(AT("exefs/subsdk9"), "mod", 3);
     remove(p); write_file(AT("romfs/.DS_Store"), "x", 1);
     CHECK(convert(root, file, 2, found) == NUP_OK, "a file the system leaves: %s", found);
     remove(file), remove(p), remove(AT(NUP_RECORD));
@@ -400,6 +412,7 @@ int main(int argc, char **argv) {
     if (f) fclose(f);
     remove(file), make(root, true), snprintf(p, sizeof p, "%s/romfs/Pack/Big.pack", root);
     remove(p); REFUSED(NUP_MISSING, "romfs (1)");
+    make(root, true), remove(AT("romfs/a-b/x.bin")); REFUSED(NUP_MISSING, "romfs (1)");  // (its folder is empty now)
     make(root, true), remove_tree(AT("aoc2")); REFUSED(NUP_ONE_DLC, "");
     make(root, true), write_file(AT("aoc2/System/AocVersion.txt"), "2.0", 3); REFUSED(NUP_DLC_VERSION, "2.0");
     make(root, true), remove(AT("exefs/sdk")); REFUSED(NUP_MISSING, "exefs (1)");

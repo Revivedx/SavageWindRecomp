@@ -51,6 +51,7 @@ Settings g_settings = {
     .freecam_sticks = true,
     .guide_menu_button = true,
     .controller_unfocused = false,
+    .pause_on_pad_loss = false,
     .input_source = INPUT_SOURCE_AUTO,
     .stamina_drain = 100,
     .game_speed = 100,
@@ -148,6 +149,7 @@ Settings g_settings = {
     .map_zoom_blur = true,
     .menu_blur = true,
     .cut_grass = true,
+    .wind_strength = 100,
     .ambient_occlusion = true,
     .finer_ao = FINER_AO_OFF,
     .debanding = false,
@@ -174,7 +176,7 @@ static const char *const k_tex_lod_bias[TEX_LOD_COUNT] = {"default", "sharp", "s
 static const char *const k_grass_dist[GRASS_DIST_COUNT] = {"auto", "potato", "original", "medium", "high"};
 static const char *const k_fsmode[FSMODE_COUNT] = {"auto", "borderless", "exclusive"};  // (FSMODE_*)
 static const char *const k_audio_out[AUDIO_OUT_COUNT] = {"stereo", "surround_51", "headphones_3d"};  // (AUDIO_OUT_*)
-const char *const g_ach_popup_keys[ACH_POPUP_COUNT] = {"classic", "steam", "playstation", "xbox"};
+const char *const g_ach_popup_keys[ACH_POPUP_COUNT] = {"classic", "steam", "playstation", "xbox", "none"};
 
 // settings_version 2 (2026-10-19): the upscaler's mode, the window size and the 300% mouse default. Older files: their
 // "resolution" (the internal resolution, removed) gives the upscaler's mode, and a mouse sensitivity at the old
@@ -642,6 +644,7 @@ void settings_load(void) {
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
         else if (!strcmp(key, "freecam_sticks")) g_settings.freecam_sticks = atoi(val) != 0;
         else if (!strcmp(key, "guide_menu_button")) g_settings.guide_menu_button = atoi(val) != 0;
+        else if (!strcmp(key, "pause_on_pad_loss")) g_settings.pause_on_pad_loss = atoi(val) != 0;
         else if (!strcmp(key, "controller_unfocused")) g_settings.controller_unfocused = atoi(val) != 0;
         else if (!strcmp(key, "disable_keyboard")) {  // (until 0.7.3; no file with it has input_source)
             if (atoi(val)) g_settings.input_source = INPUT_SOURCE_PAD_MOUSE;
@@ -942,6 +945,7 @@ void settings_load(void) {
         else if (!strcmp(key, "skip_travel_anim")) g_settings.skip_travel_anim = atoi(val) != 0;
         else if (!strcmp(key, "no_enemy_regen")) g_settings.no_enemy_regen = atoi(val) != 0;
         else if (!strcmp(key, "cook_great_success")) g_settings.cook_great_success = atoi(val) != 0;
+        else if (!strcmp(key, "cycle_on_water")) g_settings.cycle_on_water = atoi(val) != 0;
         else if (!strcmp(key, "improved_horse")) g_settings.improved_horse = atoi(val) != 0;
         else if (!strcmp(key, "collectibles_map")) {
             bool on = atoi(val) != 0;
@@ -1057,6 +1061,7 @@ void settings_load(void) {
         else if (!strcmp(key, "map_zoom_blur")) g_settings.map_zoom_blur = atoi(val) != 0;
         else if (!strcmp(key, "menu_blur")) g_settings.menu_blur = atoi(val) != 0;
         else if (!strcmp(key, "cut_grass")) g_settings.cut_grass = atoi(val) != 0;
+        else if (!strcmp(key, "wind_strength")) g_settings.wind_strength = atoi(val);  // (wind.c keeps it in its range)
         else if (!strcmp(key, "ambient_occlusion")) g_settings.ambient_occlusion = atoi(val) != 0;
         else if (!strcmp(key, "finer_ao")) g_settings.finer_ao = atoi(val) < 0 || atoi(val) >= FINER_AO_COUNT ? FINER_AO_FULL : atoi(val);
         else if (!strcmp(key, "debanding")) g_settings.debanding = atoi(val) != 0;
@@ -1380,6 +1385,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "freecam_sticks = %d\n", g_settings.freecam_sticks);
     fprintf(f, "guide_menu_button = %d\n", g_settings.guide_menu_button);
     fprintf(f, "controller_unfocused = %d\n", g_settings.controller_unfocused);
+    fprintf(f, "pause_on_pad_loss = %d\n", g_settings.pause_on_pad_loss ? 1 : 0);
     fprintf(f, "input_source = %s\n", g_input_source_keys[g_settings.input_source]);
     fprintf(f, "quick_replace_chests = %d\n", g_settings.quick_replace_chests);
     fprintf(f, "quick_replace_ground = %d\n", g_settings.quick_replace_ground);
@@ -1537,6 +1543,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "no_enemy_regen = %d\n", g_settings.no_enemy_regen);
     fprintf(f, "cook_great_success = %d\n", g_settings.cook_great_success);
     fprintf(f, "improved_horse = %d\n", g_settings.improved_horse);
+    fprintf(f, "cycle_on_water = %d\n", g_settings.cycle_on_water);
     fprintf(f, "collectibles_map_koroks = %d\n", g_settings.collectibles_map_koroks);
     fprintf(f, "collectibles_map_shrines = %d\n", g_settings.collectibles_map_shrines);
     fprintf(f, "collectibles_map_bosses = %d\n", g_settings.collectibles_map_bosses);
@@ -1612,6 +1619,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "map_zoom_blur = %d\n", g_settings.map_zoom_blur ? 1 : 0);
     fprintf(f, "menu_blur = %d\n", g_settings.menu_blur ? 1 : 0);
     fprintf(f, "cut_grass = %d\n", g_settings.cut_grass ? 1 : 0);
+    fprintf(f, "wind_strength = %d\n", g_settings.wind_strength);
     fprintf(f, "ambient_occlusion = %d\n", g_settings.ambient_occlusion ? 1 : 0);
     fprintf(f, "finer_ao = %d\n", g_settings.finer_ao);
     fprintf(f, "debanding = %d\n", g_settings.debanding ? 1 : 0);

@@ -418,6 +418,8 @@ static const char *plat_gpu_need_text(void) {
            "for the graphics card named above. If its latest driver still lacks them, that card cannot run Savage Wind.";
 }
 
+extern const char *launcher_app_control_text(void);  // (ui/launcher.mm)
+
 // Fatal error (rt_fatal_trace): the last FATAL / exception line of the log in a message box, when there is no console.
 void plat_fatal_notice(void) {
     plat_accessibility_shortcuts(true);  // (the shortcuts as they were: the process ends)
@@ -440,6 +442,14 @@ void plat_fatal_notice(void) {
         if (line) {
             char *end = strchr(line, '\n');
             if (end) *end = 0;
+            if (strstr(line, "Windows app control")) {  // (gamelib.c open_lib; in the menu language, so not MessageBoxA)
+                static char msg[6000];
+                static wchar_t wmsg[6000];
+                snprintf(msg, sizeof msg, "%s\n\n%.600s\n\n%s", launcher_app_control_text(), line, g_log_path);
+                MultiByteToWideChar(CP_UTF8, 0, msg, -1, wmsg, 6000);
+                MessageBoxW(NULL, wmsg, L"Savage Wind", MB_ICONERROR | MB_OK);
+                return;
+            }
             snprintf(text, sizeof text, "Savage Wind stopped because of an error:\n\n%.600s", line);
             if (strstr(line, "device lost")) {
                 size_t l = strlen(text);
@@ -729,6 +739,7 @@ void plat_crash_handler_install(void) {
 }
 
 // ---- child processes
+__thread unsigned long plat_spawn_error;
 PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_log, bool background) {
     const DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | (background ? BELOW_NORMAL_PRIORITY_CLASS : 0);
     static __thread char cmd[32768];
@@ -740,6 +751,7 @@ PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_
     SECURITY_ATTRIBUTES sa = {.nLength = sizeof sa, .bInheritHandle = TRUE};
     HANDLE log = CreateFileW(wlog, append_log ? FILE_APPEND_DATA : GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                              &sa, append_log ? OPEN_ALWAYS : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    plat_spawn_error = log == INVALID_HANDLE_VALUE ? GetLastError() : 0;
     if (log == INVALID_HANDLE_VALUE) return 0;
     STARTUPINFOW si = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = NULL, .hStdOutput = log,
                        .hStdError = log};
@@ -772,7 +784,10 @@ PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_
         }
     }
     if (!ok) ok = CreateProcessW(app, wcmd, NULL, NULL, TRUE, flags, NULL, NULL, &si, &pi);
-    if (!ok) fprintf(stderr, "[plat] could not start %s (error %lu)\n", argv[0], GetLastError());
+    if (!ok) {
+        plat_spawn_error = GetLastError();
+        fprintf(stderr, "[plat] could not start %s (error %lu)\n", argv[0], plat_spawn_error);
+    }
     CloseHandle(log);
     if (!ok) return 0;
     // every child in one job that ends with this process (a compiler's own children too: no leftovers on quit)

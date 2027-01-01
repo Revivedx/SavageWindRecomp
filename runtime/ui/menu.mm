@@ -1910,6 +1910,9 @@ static void tab_display(void) {
                    "High extends grass to about 2.45x without raising actor limits.", false);
         opt_indent(-1);
     }
+    opt_int("Wind strength", &g_settings.wind_strength, WIND_STRENGTH_MIN, WIND_STRENGTH_MAX, 10, 100, "%d%%",  // (wind.c)
+            "How strongly the wind moves hair, clothes, grass and trees. Only what you see changes: gliding, arrows and "
+            "fire stay the same. 100%: the game's. No measured cost in fps.");
     opt_toggle("Lens flare", &g_settings.lens_flare, true, "Sun glare and lens flare. Off: no sun flare.");
     opt_toggle("Light shafts", &g_settings.light_shafts, true, "Beams of sunlight through trees and openings. Off: no beams.");
     opt_toggle("Lamp and torch light", &g_settings.local_lights, true,
@@ -1936,6 +1939,7 @@ static void tab_display(void) {
     {
         static const char *const names[SPARSE_HEAP_COUNT] = {"Automatic", "On", "Off"};
         opt_choice("Use less RAM", &g_settings.sparse_heap, names, SPARSE_HEAP_COUNT, SPARSE_HEAP_AUTO,
+                   "Automatic: on by itself only on AMD and Intel integrated graphics short of shared memory. "
                    "On: the game takes about 1 GB less RAM and runs a little slower. Try it if your PC runs out of "
                    "memory, above all with integrated graphics. If your graphics driver can't do it, it turns itself off. "
                    "From the next start.", false);
@@ -2524,6 +2528,9 @@ static void cheats_options(void) {
     opt_toggle("Improved horse controls", &g_settings.improved_horse, false,
                "The horse answers the stick at once, small nudges included, and turns sharper at a canter and gallop"
                " without losing speed. It no longer stops dead and rears when it runs into something, or at cliff edges.");
+    opt_toggle("Ride the Master Cycle Zero on water", &g_settings.cycle_on_water, false,
+               "The Master Cycle Zero floats and drives on water instead of vanishing in it. "
+               "Link can get off out there, but not back on: he swims ashore and calls it again.");
 }
 
 // Case-insensitive: does s contain needle (an empty needle matches)
@@ -3043,7 +3050,7 @@ static void tab_about(void) {
     opt_toggle("Adaptive triggers", &g_settings.adaptive_triggers, false,
                "On a DualSense, the trigger that draws the bow gets heavier like a string. With Steam Input off for the game.");
     opt_toggle("DualSense haptics", &g_settings.dualsense_haptics, false,
-               "On a DualSense with a USB cable, vibration uses the controller's fine haptics with the game's own frequencies. Without a cable it stays the normal rumble. With Steam Input off for the game.");
+               "On a DualSense, vibration uses the controller's fine haptics with the game's own frequencies, with a USB cable or over Bluetooth. With Steam Input off for the game.");
     opt_toggle("DualSense lightbar", &g_settings.dualsense_lightbar, false,
                "On a DualSense or DualShock 4, colour the lightbar by Link's health (green, amber, red).");
     static const char *const ds_spk_modes[DS_SPEAKER_COUNT] = {"Off", "Layered", "Focused"};
@@ -3063,6 +3070,9 @@ static void tab_about(void) {
                "d-pad down saves a picture in the screenshots folder.");
     opt_toggle("Allow Controller in background", &g_settings.controller_unfocused, false,
                "Allow Controller use when the game is in the background");
+    opt_toggle("Pause when the controller disconnects", &g_settings.pause_on_pad_loss, false,
+               "Open the game's pause menu when the controller you are playing with disconnects, as with an empty "
+               "battery. During a cutscene or a talk it opens afterwards.");
     opt_toggle("Controller camera speed", &g_settings.stick_cam_on, false,
                "The right stick turns the camera faster than the game allows, at the two speeds below.");
     if (g_settings.stick_cam_on) {

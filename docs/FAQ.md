@@ -137,6 +137,20 @@ That step runs a compiler over your files, so it needs free space and a working 
 If it still fails, [open an issue](#reporting-a-problem) with `savagewind.log`
 ([#618](https://github.com/Revivedx/SavageWindRecomp/issues/618)).
 
+### Windows blocks Savage Wind (Smart App Control, error 4551)
+
+Smart App Control is part of Windows 11's security. It only lets programs run that are signed or that Microsoft already
+knows. Savage Wind isn't signed, and signing it wouldn't be enough: the game code is built on each PC from your own copy of
+the game, so that library is new on every PC and can't be signed.
+
+Smart App Control has no list of exceptions, so while it is on, Savage Wind can't run on that PC. An antivirus exclusion
+doesn't change it.
+
+Turning it off is your decision. It protects the whole PC, not only from this program, and older versions of Windows can't
+turn it back on without being installed again. Its page in Windows Security, under App & browser control, shows whether it
+is on. On a work or school PC, the block can also come from a policy of its administrator
+([#2000](https://github.com/Revivedx/SavageWindRecomp/issues/2000)).
+
 ### How long does setup take?
 
 About 15 minutes on a 12-thread CPU, and longer on fewer threads: a Steam Deck needs around 15 for the game code
@@ -762,9 +776,10 @@ simply ignore this project.
 
 ### Why is it free? Can I donate?
 
-It's free, and there's no way to donate, on purpose. Nintendo still sells this game, and a fan project that takes money is
-a different thing, legally and morally, from one that doesn't. There are no paid versions, no early access and no
-sponsors. The best way to help is a good bug report.
+It's free, and the project takes no donations, on purpose. Nintendo still sells this game, and a fan project that takes
+money is a different thing, legally and morally, from one that doesn't. There are no paid versions, no early access and
+no sponsors. The developer has a personal tip page on their own profile: it isn't part of Savage Wind, and tipping there
+gets you nothing extra here. The best way to help is a good bug report.
 
 ### Why do I have to own the game?
 
