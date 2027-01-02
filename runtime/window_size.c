@@ -4,7 +4,8 @@
 // those that fit on the window's display (its desktop size), and the desktop size itself; fullscreen also offers
 // bigger ones the display has a mode for (GPU downsampling such as NVIDIA DSR adds them).
 //   In a window: the window's inside is that size (in pixels), centred on its display.
-//   Fullscreen: the desktop size is borderless fullscreen (no mode change); another size the display has a mode for
+//   Fullscreen: the desktop size is borderless fullscreen (no mode change), unless the display has a much faster mode
+//   of that size than the desktop's (faster_mode, #623); another size the display has a mode for
 //   switches the display to it (exclusive fullscreen); any other (a 21:9 size on a 16:9 display) stays borderless and
 //   the game image is that size, scaled to fit the screen (winsize_virtual; runtime/nvn/vulkan/device.c). Video >
 //   Fullscreen mode can make it always borderless (no mode change) or always exclusive (the desktop's size too).
@@ -295,6 +296,11 @@ static bool find_mode(SDL_DisplayID d, WinSize s, SDL_DisplayMode *out) {
     return found;
 }
 
+// Whether a mode of the desktop's size is enough faster than the desktop (165 Hz on a 60 Hz one, #623) to switch the
+// display for. Not 65 Hz on a 60 Hz laptop panel: losing the focus (Windows key, Alt+Tab) switches it back, and on an
+// AMD integrated GPU the whole screen froze there.
+static bool faster_mode(float hz, float desktop_hz) { return hz > desktop_hz * 1.1f; }
+
 // Read display d (its desktop size, modes, refresh rate) when it isn't the one read last (0: the primary)
 static void refresh_display(SDL_DisplayID d) {
     if (!d) d = SDL_GetPrimaryDisplay();
@@ -305,7 +311,7 @@ static void refresh_display(SDL_DisplayID d) {
     const SDL_DisplayMode *cur = SDL_GetCurrentDisplayMode(d);  // (exclusive fullscreen: the mode in use)
     float hz = cur && cur->refresh_rate > 0 ? cur->refresh_rate : dm->refresh_rate;
     SDL_DisplayMode max_mode;
-    if (find_mode(d, desk, &max_mode) && max_mode.refresh_rate > hz) {
+    if (find_mode(d, desk, &max_mode) && faster_mode(max_mode.refresh_rate, hz)) {
         // If the monitor supports a higher refresh rate for its desktop resolution
         // (e.g. Windows 11 Dynamic Refresh Rate / power savings reporting 60 Hz while the panel is 165 Hz),
         // adopt the true panel refresh rate unless locked in exclusive fullscreen at another rate.
@@ -489,7 +495,7 @@ void winsize_apply(void *win) {
         SDL_DisplayMode mode;
         bool has_mode = find_mode(d, s, &mode);
         const SDL_DisplayMode *dm = d ? SDL_GetDesktopDisplayMode(d) : NULL;
-        bool higher_hz = has_mode && dm && (mode.refresh_rate > dm->refresh_rate + 1.0f);
+        bool higher_hz = has_mode && dm && faster_mode(mode.refresh_rate, dm->refresh_rate);
         bool want_mode = fm == FSMODE_EXCLUSIVE || (fm != FSMODE_BORDERLESS && (!same(s, desk) || higher_hz));
         bool exclusive = want_mode && has_mode;
         if (!same(s, desk) && !exclusive) virt = s;
