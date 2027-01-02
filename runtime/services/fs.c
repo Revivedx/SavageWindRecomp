@@ -1657,28 +1657,48 @@ static bool bntx_find(const uint8_t *b, size_t n, const char *name, const uint8_
     return false;
 }
 
+static bool same_layout(const uint8_t *game, size_t gn, const uint8_t *mod, size_t mn, const char *name) {
+    uint32_t gd, gs, ge, md, ms, me;
+    return sarc_find(game, gn, name, &gd, &gs, &ge) >= 0 && sarc_find(mod, mn, name, &md, &ms, &me) >= 0 &&
+           ge - gs == me - ms && !memcmp(game + gd + gs, mod + md + ms, ge - gs);
+}
+
+static bool same_pictures(const uint8_t *game, size_t gn, const uint8_t *mod, size_t mn, const char *const *pictures, int count) {
+    uint32_t gd, gs, ge, md, ms, me;
+    if (sarc_find(game, gn, "timg/__Combined.bntx", &gd, &gs, &ge) < 0 || sarc_find(mod, mn, "timg/__Combined.bntx", &md, &ms, &me) < 0)
+        return false;
+    for (int i = 0; i < count; i++) {
+        const uint8_t *gt, *mt, *gp, *mp;
+        uint32_t gz, mz;
+        if (!bntx_find(game + gd + gs, ge - gs, pictures[i], &gt, &gp, &gz) || !bntx_find(mod + md + ms, me - ms, pictures[i], &mt, &mp, &mz))
+            return false;
+        // (0x10 to 0x5C: format, size, mips and channels, no pointers)
+        if (gz != mz || memcmp(gt + 0x10, mt + 0x10, 0x4C) || memcmp(gp, mp, gz)) return false;
+    }
+    return true;
+}
+
 // Why a mod's Layout/Common.sblarc keeps its HUD buttons as they are, or NULL: they go where button_layout says only
 // with one chosen by hand, and only if the four letters' pictures and layouts are the game's, byte for byte (a mod with
 // buttons of its own may have them for another place)
 static const char *hud_mod_keeps(const uint8_t *game, size_t gn, const uint8_t *mod, size_t mn) {
     if (g_settings.button_layout <= BUTTON_LAYOUT_AUTO || g_settings.button_layout >= BUTTON_LAYOUT_COUNT) return "button_layout is auto";
-    uint32_t gd, gs, ge, md, ms, me;
-    for (int i = 0; i < 4; i++)
-        if (sarc_find(game, gn, k_hud_layouts[i], &gd, &gs, &ge) < 0 || sarc_find(mod, mn, k_hud_layouts[i], &md, &ms, &me) < 0 ||
-            ge - gs != me - ms || memcmp(game + gd + gs, mod + md + ms, ge - gs))
-            return "its button layouts are its own";
-    if (sarc_find(game, gn, "timg/__Combined.bntx", &gd, &gs, &ge) < 0 || sarc_find(mod, mn, "timg/__Combined.bntx", &md, &ms, &me) < 0)
-        return "its pictures weren't found";
     static const char *const pictures[4] = {"Nt_KeyTexA_00^d", "Nt_KeyTexB_00^d", "Nt_KeyTexX_00^d", "Nt_KeyTexY_00^d"};
-    for (int i = 0; i < 4; i++) {
-        const uint8_t *gt, *mt, *gp, *mp;
-        uint32_t gz, mz;
-        if (!bntx_find(game + gd + gs, ge - gs, pictures[i], &gt, &gp, &gz) || !bntx_find(mod + md + ms, me - ms, pictures[i], &mt, &mp, &mz))
-            return "its letters' pictures weren't found";
-        // (0x10 to 0x5C: format, size, mips and channels, no pointers)
-        if (gz != mz || memcmp(gt + 0x10, mt + 0x10, 0x4C) || memcmp(gp, mp, gz)) return "its letters' pictures are its own";
-    }
-    return NULL;
+    for (int i = 0; i < 4; i++)
+        if (!same_layout(game, gn, mod, mn, k_hud_layouts[i])) return "its button layouts are its own";
+    return same_pictures(game, gn, mod, mn, pictures, 4) ? NULL : "its letters' pictures are its own or missing";
+}
+
+static const char *const k_controls_layouts[2] = {"blyt/PaAllControllerTipsNN_00.bflyt", "blyt/PaMessageTipsDrcImageNN_00.bflyt"};
+
+// An unrelated mod can supply the pack and even change other pictures in the same BNTX. The texture upload still
+// redraws the original controller. Move its lines with it, leaving a mod's own drawing or layout alone.
+static bool mod_uses_game_controls(const uint8_t *game, size_t gn, const uint8_t *mod, size_t mn, int layout) {
+    static const char *const front[] = {"Nt_NNillust_00^f", "Nt_NNillust_01^f"};
+    static const char *const tips[] = {"Nt_GamePadIllustSnn_00^f", "Nt_GamePadIllustSnn_01^f",
+                                       "Nt_GamePadIllustSnn_02^f", "Nt_GamePadIllustSnn_03^f"};
+    if (!same_layout(game, gn, mod, mn, k_controls_layouts[layout])) return false;
+    return layout == HW_LAYOUT_CONTROLS ? same_pictures(game, gn, mod, mn, front, 2) : same_pictures(game, gn, mod, mn, tips, 4);
 }
 
 static uint8_t *file_read(const char *host, size_t max, size_t *n) {
@@ -1702,7 +1722,7 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
     if (mod) {
         if (R != &images[0]) return;
         inventory_layout_from_overlay(host);
-        if (controls_page_from_pack(host, k, fmeta, foff, fsz) || g_settings.button_layout == BUTTON_LAYOUT_AUTO) return;
+        if (controls_page_from_pack(host, k, fmeta, foff, fsz)) return;
     }
     uint64_t t0 = plat_now_ns();
     size_t pn = R->rom_files[k].size, zn = 0, an = 0, nn = 0;
@@ -1713,18 +1733,21 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
         node = sarc_find(pack, pn, "Layout/Common.sblarc", &pdoff, &ps, &pe);
     if (node >= 0) arc = yaz0_unpack(pack + pdoff + ps, pe - ps, &an);
     if (R == &images[0] && arc && !mod) inventory_layout_from_common(arc, an);
+    bool hud = true, controls[2] = {!mod, !mod};
     if (mod && arc) {  // (from here on the pack is the mod's)
         size_t mpn = 0, man = 0;
         uint8_t *mpack = file_read(host, 128u << 20, &mpn), *marc = NULL;
         node = mpack ? sarc_find(mpack, mpn, "Layout/Common.sblarc", &pdoff, &ps, &pe) : -1;
         if (node >= 0) marc = yaz0_unpack(mpack + pdoff + ps, pe - ps, &man);
         const char *keeps = marc ? hud_mod_keeps(arc, an, marc, man) : "no Layout/Common.sblarc in it";
+        if (marc)
+            for (int i = 0; i < 2; i++) controls[i] = mod_uses_game_controls(arc, an, marc, man, i);
         free(pack), free(arc);
         pack = mpack, pn = mpn, arc = marc, an = man;
         if (keeps) {
             LOG("[fs] HUD buttons: a mod's %s, left where they are (%s)\n", pack_path, keeps);
-            free(pack), free(arc);
-            return;
+            hud = false;
+            if (!controls[0] && !controls[1]) { free(pack), free(arc); return; }
         }
     }
     if (getenv("SAVAGEWIND_NO_HUD_LETTERS")) { free(pack), free(arc); return; }
@@ -1732,10 +1755,11 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
     int pos[4];
     glyphs_hud_positions(pos);
     if (!why) {
-        arc2 = malloc(an + 4 * (0x80 + 0x2000));
+        arc2 = malloc(an + (hud ? 4 * (0x80 + 0x2000) : 0));
+        if (!arc2) { free(pack), free(arc); return; }
         memcpy(arc2, arc, an);
         nn = an;
-        for (int i = 0; i < 4 && !why; i++) {
+        for (int i = 0; hud && i < 4 && !why; i++) {
             int li = sarc_find(arc, an, k_hud_layouts[i], &adoff, &as, &ae);
             if (li < 0 || ae - as > 0x2000 - 64) { why = "layout not found"; break; }
             size_t at = (nn + 0x7F) & ~(size_t)0x7F;
@@ -1749,17 +1773,20 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
             nn += ln;
         }
     }
-    if (!why && panes != 12) why = "letters not as expected";
-    if (arc && !why && !mod) {  // the Controls page's lines and the tips' marks to the device's buttons (runtime/nvn/hw_illust.c)
-        static const char *const lay[] = {"blyt/PaAllControllerTipsNN_00.bflyt", "blyt/PaMessageTipsDrcImageNN_00.bflyt"};
+    if (hud && !why && panes != 12) why = "letters not as expected";
+    if (arc && !why) {  // the Controls page's lines and the tips' marks to the device's buttons (runtime/nvn/hw_illust.c)
+        bool changed = false;
         int dev = glyphs_console();
         for (int i = dev >= 0 ? 0 : 1; i < 2; i++) {  // (HW_LAYOUT_CONTROLS, _TIPS; the Switch's: the tips' face marks)
-            int li = sarc_find(arc, an, lay[i], &adoff, &as, &ae);
+            if (!controls[i]) continue;
+            int li = sarc_find(arc, an, k_controls_layouts[i], &adoff, &as, &ae);
             int moved = li >= 0 ? hw_illust_layout(dev, i, arc2 + adoff + as, ae - as, pos) : 0;
+            if (moved) changed = true;
             if (dev >= 0 || moved)
                 LOG("[fs] %s: %d panes moved to device %d's buttons%s\n", i ? "Tips" : "Controls page", moved, dev,
                     moved ? "" : " (layout not as expected)");
         }
+        if (!hud && !changed) { free(pack), free(arc), free(arc2); return; }
     }
     if (why) {
         LOG("[fs] HUD letters: %s, the game's letters stay\n", why);
@@ -1797,12 +1824,15 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
     if (R->ov_n == R->ov_cap) { R->ov_cap = R->ov_cap ? R->ov_cap * 2 : 256; R->ov = realloc(R->ov, sizeof *R->ov * R->ov_cap); }
     R->ov[R->ov_n++] = (Overlay){R->ov_end, size, NULL, -1, R->hud_pack};
     R->ov_end = (R->ov_end + size + 0xF) & ~0xFull;
-    R->grown = realloc(R->grown, sizeof *R->grown * (R->ngrown + 1));
-    R->grown[R->ngrown++] = (GrownFile){"Layout/Common.blarc", nn - an};
+    if (nn > an) {
+        R->grown = realloc(R->grown, sizeof *R->grown * (R->ngrown + 1));
+        R->grown[R->ngrown++] = (GrownFile){"Layout/Common.blarc", nn - an};
+    }
     if (delta) {  // (the pack too: a mod's ResourceSizeTable holds its Bootup.pack to its size, and the pack no longer fit)
         R->grown = realloc(R->grown, sizeof *R->grown * (R->ngrown + 1));
         R->grown[R->ngrown++] = (GrownFile){"Pack/Bootup.pack", delta};
     }
+    if (!hud) return;
     glyphs_hud_positions_built(pos);
     LOG("[fs] HUD letters: %d button letters%s use the icon font (archive %zu -> %zu bytes, pack +%llu KB, %.0f ms)\n",
         panes, mod ? " of a mod's Pack/Bootup.pack" : "", (size_t)old, zn, (unsigned long long)(delta >> 10), (plat_now_ns() - t0) / 1e6);
