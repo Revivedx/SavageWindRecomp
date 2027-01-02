@@ -895,8 +895,13 @@ $(B)/test_hud_button_layout: tests/test_hud_button_layout.c runtime/nvn/glyphs.c
 	@mkdir -p $(dir $@)
 	$(CC) -O1 -ffunction-sections -fdata-sections -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -I$(B)/inc -isystem third_party -o $@ $< -fuse-ld=lld -Wl,--gc-sections $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) -lSDL3 -lm
 
-test-hud-button-layout: $(B)/test_hud_button_layout
+$(B)/test_hw_illust: tests/test_hw_illust.c runtime/nvn/hw_illust.c runtime/nvn/hw_illust.h
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -o $@ $< -lm
+
+test-hud-button-layout: $(B)/test_hud_button_layout $(B)/test_hw_illust
 	$(B)/test_hud_button_layout
+	$(B)/test_hw_illust
 
 .PHONY: test-hud-button-layout
 
