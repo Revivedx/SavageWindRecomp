@@ -114,6 +114,11 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBi
     return VK_FALSE;
 }
 
+#ifdef _WIN32  // (VK_EXT_full_screen_exclusive: its header, vulkan_win32.h, needs windows.h)
+typedef struct { VkStructureType sType; void *pNext; int fullScreenExclusive; } FullScreenExclusiveInfo;
+static bool g_surface_caps2, g_fse_control;  // (create_swapchain)
+#endif
+
 // SAVAGEWIND_VK_VALIDATION=1: Khronos validation layer (MSYS2 package vulkan-validation-layers)
 static void create_instance(void) {
 #ifdef __APPLE__
@@ -136,8 +141,14 @@ static void create_instance(void) {
         for (uint32_t i = 0; i < nie; i++) {
             if (!strcmp(ie[i].extensionName, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) g_cs_ext = true;
             if (!strcmp(ie[i].extensionName, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) portability = true;
+#ifdef _WIN32
+            if (!strcmp(ie[i].extensionName, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) g_surface_caps2 = true;
+#endif
         }
         if (g_cs_ext) ext[n_ext++] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
+#ifdef _WIN32
+        if (g_surface_caps2) ext[n_ext++] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
+#endif
 #ifdef __APPLE__  // (elsewhere the loader lists it too, and it would bring in layered drivers - Mesa's Dozen on Windows)
         if (portability) ext[n_ext++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, g_portability = true;
 #else
@@ -1046,6 +1057,10 @@ static void create_device(void) {
     g_vk.amd_proprietary = drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
     g_vk.moltenvk = drv.driverID == VK_DRIVER_ID_MOLTENVK;
     g_vk.nvidia = drv.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
+#ifdef _WIN32
+    g_fse_control = g_vk.amd_proprietary && g_surface_caps2 && has_ext(ep, ne, "VK_EXT_full_screen_exclusive");
+    if (g_fse_control) ext[n_ext++] = "VK_EXT_full_screen_exclusive";
+#endif
     // Intel's Windows driver (integrated GPUs, and Arc per Intel's KB 000103625) faults in vkGetPipelineCacheData
     // (igvk64.dll, reading 0x170) when another thread is making a pipeline with the same cache: the crashes in the
     // precompilation, the pre-warm and play of #1502, #1579 and #1587, whichever compile was in flight. Making them one
@@ -2764,6 +2779,13 @@ static void create_swapchain(void) {
 #ifdef VK_NV_low_latency2
     VkSwapchainLatencyCreateInfoNV lci = {.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV, .latencyModeEnable = VK_TRUE};
     if (latency) ci.pNext = &lci;
+#endif
+#ifdef _WIN32
+    // AMD's driver takes the screen for itself under any window that fills it, borderless too: the Start menu opened
+    // behind the game, out of sight. Not when the player has the display switched for the game.
+    FullScreenExclusiveInfo fse = {.sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT, .pNext = (void *)ci.pNext,
+                                   .fullScreenExclusive = 2};  // (VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT)
+    if (g_fse_control && !SDL_GetWindowFullscreenMode(window)) ci.pNext = &fse;
 #endif
     vk_reflex_swapchain(VK_NULL_HANDLE, false);
     VkSwapchainKHR new_sc = VK_NULL_HANDLE;
