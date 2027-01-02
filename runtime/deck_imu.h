@@ -26,6 +26,8 @@ typedef struct {
 bool deck_imu_decode(const uint8_t *p, size_t n, DsuPacket *out, uint32_t *num);
 // A state report with the motion sensors off: zeros where the accelerometer and gyroscope go.
 bool deck_imu_report_still(const uint8_t *p, size_t n);
+// Matches a uevent HID_ID= line for the Steam Deck or InputPlumber's virtual Deck (deck-uhid) pads.
+bool deck_imu_hid_id_match(const char *line);
 void deck_imu_init(DeckImu *d);
 void deck_imu_close(DeckImu *d);
 // Reads the queued reports and hands each to sample (timestamp: microseconds from the packet numbers).
