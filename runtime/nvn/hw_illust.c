@@ -330,30 +330,46 @@ static void xbox_front(Paint *p) {
 // DualSense (PS5): the d-pad's four buttons and the face buttons high on the outside, the sticks low and inboard; the
 // touchpad across the top, Create and Options beside it, the PS and mute buttons between the sticks
 static void ps5_drawn(Paint *p) {
+    // The two shells spread out below the buttons. The dark strip around the sticks runs down
+    // the inside of each grip. Keep the button centres shared with the DualShock 4's callouts.
+    paint(p, box(170, 24, 27, 19, 15), BUTTON), paint(p, box(408, 24, 27, 19, 15), BUTTON);
     const Shape parts[] = {
-        box(288, 93, 170, 84, 60),
-        seg(180, 150, 172, 240, 40), seg(396, 150, 404, 240, 40),  // the grips
+        box(289, 91, 144, 87, 34),
+        seg(161, 62, 136, 132, 46), seg(417, 62, 442, 132, 46),
+        ellipse(119, 191, 45, 84), ellipse(459, 191, 45, 84),
     };
-    body_k(p, parts, 3, 28);
-    paint(p, box(289, 51, 70, 33, 9), OUTLINE), paint(p, box(289, 51, 68, 31, 8), PAD);  // the touchpad
-    paint(p, seg(213, 30, 213, 48, 1.2f), BEZEL), paint(p, seg(365, 30, 365, 48, 1.2f), BEZEL);  // its light bars
-    for (int i = 0; i < 4; i++) {  // the d-pad's buttons, each an arrow's key
-        float dx = i == 2 ? -18 : i == 3 ? 18 : 0, dy = i == 0 ? -18 : i == 1 ? 18 : 0;
-        bool across = i >= 2;
-        paint(p, box(180 + dx, 81 + dy, across ? 9 : 7.5f, across ? 7.5f : 9, 2.5f), BUTTON);
+    const Shape arch = box(289, 343, 158, 171, 101);
+    const Shape middle[] = {box(289, 48, 73, 56, 17), ellipse(289, 348, 179, 270)};
+    body_tone(p, parts, 5, 37, &arch, middle, 2, BUTTON);
+    paint(p, box(289, 45, 69, 37, 17), OUTLINE), paint(p, box(289, 45, 67, 35, 15), PAD);
+    for (int i = 0; i < 4; i++) {  // the four separate keys of the d-pad
+        float dx = i == 2 ? -1 : i == 3 ? 1 : 0, dy = i == 0 ? -1 : i == 1 ? 1 : 0;
+        float x = 180 + dx * 18, y = 81 + dy * 18;
+        paint(p, box(x, y, 9, 9, 3), BEZEL), paint(p, box(x, y, 7.5f, 7.5f, 2), PAD);
+        paint(p, seg(x + dx * 3, y + dy * 3, x - dx - dy * 3, y - dy + dx * 3, 1), CAP);
+        paint(p, seg(x + dx * 3, y + dy * 3, x - dx + dy * 3, y - dy - dx * 3, 1), CAP);
     }
-    pad_stick(p, 238, 112, 22);
-    pad_stick(p, 340, 112, 22);
+    for (int i = 0; i < 2; i++) {
+        float x = i ? 340 : 238;
+        paint(p, circle(x, 112, 27), BEZEL), paint(p, circle(x, 112, 25.5f), DARK);
+        pad_stick(p, x, 112, 22);
+        paint_ring(p, circle(x, 112, 18), 1, OUTLINE);
+    }
     static const float face[4][2] = {{399, 59}, {375, 83}, {423, 83}, {399, 107}};  // triangle, square, circle, cross
     for (int i = 0; i < 4; i++) {
-        paint(p, circle(face[i][0], face[i][1], 11), CAP), paint(p, circle(face[i][0], face[i][1], 9.5f), BUTTON);
-        ps_symbol(p, face[i][0], face[i][1], i, MARK);
+        float x = face[i][0], y = face[i][1];
+        paint(p, circle(x, y, 11), BEZEL), paint(p, circle(x, y, 9.5f), PAD);
+        ps_symbol(p, x, y, i, BUTTON);
     }
-    pill(p, 208, 22, 3, 7), pill(p, 370, 22, 3, 7);                                        // Create, Options
-    for (int r = 0; r < 2; r++)                                                             // the speaker
-        for (int c = 0; c < 5; c++) paint(p, circle(281 + c * 4, 94 + r * 4, 1.1f), BEZEL);
-    paint(p, circle(289, 117, 6), BUTTON);                                                  // PS
-    pill(p, 289, 137, 9, 2.5f);                                                             // mute
+    paint(p, seg(207, 18, 209, 26, 3.5f), BUTTON), paint(p, seg(371, 18, 369, 26, 3.5f), BUTTON);
+    for (int i = -1; i <= 1; i++) {  // Create and Options
+        paint(p, seg(206 + i * 3, 12, 205 + i * 5, 7, 1), CAP);
+        paint(p, seg(367, 10 + i * 2.5f, 377, 10 + i * 2.5f, 0.8f), CAP);
+    }
+    for (int r = 0; r < 2; r++)
+        for (int c = 0; c < 5 - r; c++) paint(p, circle(279 + c * 5 + r * 2.5f, 88 + r * 5, 1.5f), BEZEL);
+    paint(p, circle(289, 112, 6), MARK);  // guide button, plain
+    paint(p, box(289, 131, 9, 2.5f, 2.5f), MARK);
 }
 
 static void ps5_front(Paint *p) {
@@ -421,7 +437,19 @@ static void xbox_top(Paint *p) {
     pad_top(p, 170, 406, "LB", "LT", "RB", "RT");
 }
 static void ps5_top(Paint *p) {
-    pad_top(p, 207, 369, "L1", "L2", "R1", "R2");
+    // The tips put a solid mark across the lower part of each trigger. Leave the label
+    // above that mark and the bumper's below its own, clear of the Controls page dots too.
+    const Shape parts[] = {box(288, 61, 143, 26, 23)};
+    const Shape strip[] = {box(288, 59, 117, 21, 13)};
+    body_tone(p, parts, 1, 0, NULL, strip, 1, BUTTON);
+    paint(p, box(288, 57, 11, 5, 5), OUTLINE), paint(p, box(288, 57, 9, 3, 3), DARK);
+    for (int side = 0; side < 2; side++) {
+        float x = side ? 369 : 207;
+        paint(p, box(x, 22, 39, 20, 14), DARK), paint(p, box(x, 22, 37, 18, 12), CAP);
+        paint(p, box(x, 58, 43, 19, 10), DARK), paint(p, box(x, 58, 41, 17, 8), CAP);
+        label(p, side ? "R2" : "L2", x + (side ? 20 : -20), 11, 9, BODY);
+        label(p, side ? "R1" : "L1", x, 66, 10, BODY);
+    }
 }
 
 // ---- the Controls page's lines (PaAllControllerTipsNN_00.bflyt), moved to the device's buttons
