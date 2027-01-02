@@ -327,49 +327,118 @@ static void xbox_front(Paint *p) {
     xbox_drawn(p);
 }
 
-// DualSense (PS5): the d-pad's four buttons and the face buttons high on the outside, the sticks low and inboard; the
-// touchpad across the top, Create and Options beside it, the PS and mute buttons between the sticks
-static void ps5_drawn(Paint *p) {
-    // The two shells spread out below the buttons. The dark strip around the sticks runs down
-    // the inside of each grip. Keep the button centres shared with the DualShock 4's callouts.
-    paint(p, box(170, 24, 27, 19, 15), BUTTON), paint(p, box(408, 24, 27, 19, 15), BUTTON);
-    const Shape parts[] = {
-        box(289, 91, 144, 87, 34),
-        seg(161, 62, 136, 132, 46), seg(417, 62, 442, 132, 46),
-        ellipse(119, 191, 45, 84), ellipse(459, 191, 45, 84),
-    };
-    const Shape arch = box(289, 343, 158, 171, 101);
-    const Shape middle[] = {box(289, 48, 73, 56, 17), ellipse(289, 348, 179, 270)};
-    body_tone(p, parts, 5, 37, &arch, middle, 2, BUTTON);
-    paint(p, box(289, 45, 69, 37, 17), OUTLINE), paint(p, box(289, 45, 67, 35, 15), PAD);
-    for (int i = 0; i < 4; i++) {  // the four separate keys of the d-pad
-        float dx = i == 2 ? -1 : i == 3 ? 1 : 0, dy = i == 0 ? -1 : i == 1 ? 1 : 0;
-        float x = 180 + dx * 18, y = 81 + dy * 18;
-        paint(p, box(x, y, 9, 9, 3), BEZEL), paint(p, box(x, y, 7.5f, 7.5f, 2), PAD);
-        paint(p, seg(x + dx * 3, y + dy * 3, x - dx - dy * 3, y - dy + dx * 3, 1), CAP);
-        paint(p, seg(x + dx * 3, y + dy * 3, x - dx + dy * 3, y - dy - dx * 3, 1), CAP);
+// Outlines the shapes above can't make: a closed line of quadratic curves, each row a curve's control point and its end,
+// where the next one starts
+typedef struct { float cx, cy, x, y; } Curve;
+#define CURVES(c) (c), (int)(sizeof(c) / sizeof *(c))
+
+// Paints the outline placed by `at` (x' = at[0] x + at[2] y + at[4], y' = at[1] x + at[3] y + at[5]; NULL: as it is), in
+// greys `top` to `bottom`, with an edge `line` thick inside it
+static void paint_curves(Paint *p, const Curve *q, int n, const float *at, float line, uint8_t edge, uint8_t top, uint8_t bottom) {
+    enum { STEPS = 8, MOST = 12 * STEPS };
+    static const float as_is[6] = {1, 0, 0, 1, 0, 0};
+    float pt[MOST + 1][2], x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    int m = 0;
+    if (!at) at = as_is;
+    for (int i = 0; i < n && m < MOST; i++) {
+        const Curve *a = &q[(i + n - 1) % n], *b = &q[i];
+        for (int k = 0; k < STEPS; k++, m++) {
+            float t = k / (float)STEPS, u = 1 - t;
+            float x = u * u * a->x + 2 * u * t * b->cx + t * t * b->x, y = u * u * a->y + 2 * u * t * b->cy + t * t * b->y;
+            pt[m][0] = at[0] * x + at[2] * y + at[4], pt[m][1] = at[1] * x + at[3] * y + at[5];
+            x0 = minf(x0, pt[m][0]), x1 = maxf(x1, pt[m][0]), y0 = minf(y0, pt[m][1]), y1 = maxf(y1, pt[m][1]);
+        }
     }
+    pt[m][0] = pt[0][0], pt[m][1] = pt[0][1];
+    int X0 = (int)maxf(x0 - 1, 0), X1 = (int)minf(x1 + 2, (float)p->w), Y0 = (int)maxf(y0 - 1, 0), Y1 = (int)minf(y1 + 2, (float)p->h);
+    for (int y = Y0; y < Y1; y++) {
+        float py = y + 0.5f, reach = line + 1;
+        int level[MOST], nl = 0;  // (only the pieces level with this row: the others change nothing in it)
+        for (int i = 0; i < m; i++)
+            if (minf(pt[i][1], pt[i + 1][1]) < py + reach && maxf(pt[i][1], pt[i + 1][1]) > py - reach) level[nl++] = i;
+        for (int x = X0; x < X1; x++) {
+            float px = x + 0.5f, d = reach * reach;
+            bool in = false;
+            for (int i = 0; i < nl; i++) {
+                const float *s = pt[level[i]], *e = pt[level[i] + 1];
+                float ax = px - s[0], ay = py - s[1], bx = e[0] - s[0], by = e[1] - s[1];
+                float h = clampf((ax * bx + ay * by) / maxf(bx * bx + by * by, 1e-6f), 0, 1), ex = ax - bx * h, ey = ay - by * h;
+                d = minf(d, ex * ex + ey * ey);
+                if ((s[1] > py) != (e[1] > py) && ax < bx * ay / by) in = !in;
+            }
+            d = in ? -sqrtf(d) : sqrtf(d);
+            float c = clampf(0.5f - d, 0, 1);
+            if (c <= 0) continue;
+            float f = line > 0 ? clampf(0.5f - (d + line), 0, 1) : 1, g = top + (bottom - top) * clampf((py - y0) / (y1 - y0), 0, 1);
+            uint8_t *t = p->lin + (uint64_t)y * p->row + x * 2;
+            float a0 = t[1] / 255.0f, a = c + a0 * (1 - c);
+            t[0] = (uint8_t)lroundf(((edge * (1 - f) + g * f) * c + t[0] * a0 * (1 - c)) / maxf(a, 1e-6f));
+            t[1] = (uint8_t)lroundf(a * 255);
+        }
+    }
+}
+
+// DualSense (PS5): the d-pad's four buttons and the face buttons high on the outside, the sticks low and inboard; the
+// touchpad across the top, Create and Options beside it, the PS and mute buttons between the sticks. Two light shells
+// over the dark middle, which shows down the inside of the grips. (The buttons' centres serve the DualShock 4's lines too)
+static void ps5_drawn(Paint *p) {
+    static const Curve bumper[] = {{146, 5, 165, 1.5f}, {186, 0, 197, 2}, {199, 9, 197, 14}, {170, 14, 146, 18}};
+    static const Curve middle[] = {
+        {289, 0, 391, 9}, {455, 95, 455, 256}, {434, 262, 429, 264}, {425, 265, 422, 258}, {410, 228, 397, 194}, {385, 153, 364, 154},
+        {289, 158, 214, 154}, {193, 153, 181, 194}, {168, 228, 156, 258}, {153, 265, 149, 264}, {144, 262, 123, 256}, {123, 95, 187, 9},
+    };
+    static const Curve shell[] = {
+        {219, 9, 221, 25}, {224, 44, 227, 62}, {231, 80, 217, 96}, {189, 128, 171, 176}, {161, 204, 147, 244}, {140, 268, 121, 257},
+        {105, 247, 101, 228}, {97, 212, 98, 190}, {99, 112, 139, 16}, {141, 12, 146, 11}, {176, 4, 213, 3},
+    };
+    static const Curve shine[] = {  // the light along the shell's outer edge
+        {170, 7, 145, 15}, {106, 110, 101, 190}, {100, 225, 111, 244}, {102, 205, 112, 148}, {122, 85, 149, 22}, {163, 13, 203, 6},
+    };
+    static const Curve pad[] = {
+        {225, 4, 235, 3.5f}, {289, 0.5f, 343, 3.5f}, {353, 4, 354, 14}, {350, 38, 346, 64}, {343, 81, 328, 81}, {289, 82, 250, 81},
+        {235, 81, 232, 64}, {228, 38, 224, 14},
+    };
+    static const Curve key[] = {  // the d-pad's key that points up, from its centre
+        {-10, -11, -5, -11.5f}, {0, -12, 5, -11.5f}, {10, -11, 10, -6}, {10, -2, 10, 2}, {10, 4.5f, 7.5f, 7}, {5, 9.5f, 2.5f, 12},
+        {0, 14, -2.5f, 12}, {-5, 9.5f, -7.5f, 7}, {-10, 4.5f, -10, 2}, {-10, -2, -10, -6},
+    };
+    static const float right[6] = {-1, 0, 0, 1, 2 * 289, 0};  // the right half: the left one's, mirrored about the middle
+    for (int i = 0; i < 2; i++) paint_curves(p, CURVES(bumper), i ? right : NULL, 1.5f, DARK, CAP, BUTTON);
+    paint_curves(p, CURVES(middle), NULL, 1.5f, DARK, 40, BUTTON);
     for (int i = 0; i < 2; i++) {
-        float x = i ? 340 : 238;
-        paint(p, circle(x, 112, 27), BEZEL), paint(p, circle(x, 112, 25.5f), DARK);
-        pad_stick(p, x, 112, 22);
-        paint_ring(p, circle(x, 112, 18), 1, OUTLINE);
+        paint_curves(p, CURVES(shell), i ? right : NULL, 1.5f, BEZEL, 205, 176);
+        paint_curves(p, CURVES(shine), i ? right : NULL, 0, 0, 216, 192);
+    }
+    paint_curves(p, CURVES(pad), NULL, 1.5f, BEZEL, 205, 176);
+    paint(p, circle(180, 81, 35), MARK), paint(p, circle(180, 81, 34), 188);  // the round fields under the buttons
+    paint(p, circle(399, 83, 37), MARK), paint(p, circle(399, 83, 36), 188);
+    for (int i = 0; i < 4; i++) {  // the d-pad's keys
+        float dx = i == 2 ? -1 : i == 3 ? 1 : 0, dy = i == 0 ? -1 : i == 1 ? 1 : 0, x = 180 + dx * 18, y = 81 + dy * 18;
+        paint_curves(p, CURVES(key), (float[6]){-dy, dx, -dx, -dy, x, y}, 1.3f, BEZEL, 212, 200);
+        paint(p, seg(x + dx * 5, y + dy * 5, x + dx - dy * 3, y + dy + dx * 3, 1), CAP);
+        paint(p, seg(x + dx * 5, y + dy * 5, x + dx + dy * 3, y + dy - dx * 3, 1), CAP);
     }
     static const float face[4][2] = {{399, 59}, {375, 83}, {423, 83}, {399, 107}};  // triangle, square, circle, cross
     for (int i = 0; i < 4; i++) {
         float x = face[i][0], y = face[i][1];
-        paint(p, circle(x, y, 11), BEZEL), paint(p, circle(x, y, 9.5f), PAD);
+        paint(p, circle(x, y + 0.5f, 11.5f), BEZEL), paint(p, circle(x, y, 10.3f), 208);
         ps_symbol(p, x, y, i, BUTTON);
     }
-    paint(p, seg(207, 18, 209, 26, 3.5f), BUTTON), paint(p, seg(371, 18, 369, 26, 3.5f), BUTTON);
-    for (int i = -1; i <= 1; i++) {  // Create and Options
-        paint(p, seg(206 + i * 3, 12, 205 + i * 5, 7, 1), CAP);
-        paint(p, seg(367, 10 + i * 2.5f, 377, 10 + i * 2.5f, 0.8f), CAP);
+    for (int i = 0; i < 2; i++) {  // the sticks
+        float x = i ? 340 : 238;
+        paint(p, circle(x, 112, 27), BEZEL), paint(p, circle(x, 112, 25.8f), SCREEN);
+        paint(p, circle(x, 112, 22.5f), BUTTON), paint_ring(p, circle(x, 112, 20.5f), 1.2f, OUTLINE);
+        paint(p, circle(x, 112, 18), DARK), paint(p, circle(x, 112, 16.5f), CAP), paint(p, circle(x, 112, 13), 66);
     }
-    for (int r = 0; r < 2; r++)
-        for (int c = 0; c < 5 - r; c++) paint(p, circle(279 + c * 5 + r * 2.5f, 88 + r * 5, 1.5f), BEZEL);
-    paint(p, circle(289, 112, 6), MARK);  // guide button, plain
-    paint(p, box(289, 131, 9, 2.5f, 2.5f), MARK);
+    paint(p, seg(207, 18, 209, 26, 3.5f), BUTTON), paint(p, seg(371, 18, 369, 26, 3.5f), BUTTON);  // Create, Options
+    for (int i = -1; i <= 1; i++) {
+        paint(p, seg(206 + i * 3, 12, 205 + i * 5, 8, 0.9f), CAP);
+        paint(p, seg(367, 10 + i * 2.5f, 377, 10 + i * 2.5f, 0.7f), CAP);
+    }
+    for (int r = 0; r < 2; r++)                                                             // the speaker
+        for (int c = 0; c < 5 - r; c++) paint(p, circle(279 + c * 5 + r * 2.5f, 91 + r * 4.5f, 1.4f), BEZEL);
+    paint(p, circle(289, 114, 6.5f), MARK);                                                 // PS (plain: no logo)
+    paint(p, box(289, 131, 9, 2, 2), BEZEL);                                                // mute
 }
 
 static void ps5_front(Paint *p) {
@@ -437,16 +506,31 @@ static void xbox_top(Paint *p) {
     pad_top(p, 170, 406, "LB", "LT", "RB", "RT");
 }
 static void ps5_top(Paint *p) {
+    static const Curve shell[] = {
+        {147, 35, 168, 35}, {288, 34, 408, 35}, {429, 35, 431, 56}, {430, 64, 425, 74}, {420, 88, 402, 88}, {288, 91, 174, 88},
+        {156, 88, 151, 74}, {146, 64, 145, 56},
+    };
+    static const Curve middle[] = {  // the dark part, around the shoulders
+        {158, 39, 167, 39}, {288, 43, 409, 39}, {418, 39, 418, 47}, {418, 62, 412, 72}, {406, 82, 390, 82}, {288, 84.5f, 186, 82},
+        {170, 82, 164, 72}, {158, 62, 158, 47},
+    };
+    static const Curve trigger[] = {
+        {-38, 24, -35, 11}, {-33, 1.5f, -19, 1.5f}, {0, 1, 19, 1.5f}, {33, 1.5f, 35, 11}, {38, 24, 38, 42}, {0, 43, -38, 42},
+    };
+    static const Curve bumper[] = {
+        {-42, 40, -37, 40}, {0, 39, 37, 40}, {42, 40, 42, 45}, {42, 53, 40, 62}, {37, 76, 24, 76.5f}, {0, 77, -24, 76.5f},
+        {-37, 76, -40, 62}, {-42, 53, -42, 45},
+    };
+    paint_curves(p, CURVES(shell), NULL, 2, OUTLINE, 205, 180);
+    paint_curves(p, CURVES(middle), NULL, 0, 0, 40, BUTTON);
+    paint(p, box(288, 57, 11, 5, 5), OUTLINE), paint(p, box(288, 57, 9.5f, 3.5f, 3.5f), DARK);  // the USB port
     // The tips put a solid mark across the lower part of each trigger. Leave the label
     // above that mark and the bumper's below its own, clear of the Controls page dots too.
-    const Shape parts[] = {box(288, 61, 143, 26, 23)};
-    const Shape strip[] = {box(288, 59, 117, 21, 13)};
-    body_tone(p, parts, 1, 0, NULL, strip, 1, BUTTON);
-    paint(p, box(288, 57, 11, 5, 5), OUTLINE), paint(p, box(288, 57, 9, 3, 3), DARK);
     for (int side = 0; side < 2; side++) {
         float x = side ? 369 : 207;
-        paint(p, box(x, 22, 39, 20, 14), DARK), paint(p, box(x, 22, 37, 18, 12), CAP);
-        paint(p, box(x, 58, 43, 19, 10), DARK), paint(p, box(x, 58, 41, 17, 8), CAP);
+        const float at[6] = {1, 0, 0, 1, x, 0};
+        paint_curves(p, CURVES(trigger), at, 1.5f, DARK, 74, 44);
+        paint_curves(p, CURVES(bumper), at, 1.5f, DARK, 70, 48);
         label(p, side ? "R2" : "L2", x + (side ? 20 : -20), 11, 9, BODY);
         label(p, side ? "R1" : "L1", x, 66, 10, BODY);
     }
