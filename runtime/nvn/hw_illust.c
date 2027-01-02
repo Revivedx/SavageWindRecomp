@@ -410,8 +410,6 @@ static void ps5_drawn(Paint *p) {
         paint_curves(p, CURVES(shine), i ? right : NULL, 0, 0, 216, 192);
     }
     paint_curves(p, CURVES(pad), NULL, 1.5f, BEZEL, 205, 176);
-    paint(p, circle(180, 81, 35), MARK), paint(p, circle(180, 81, 34), 188);  // the round fields under the buttons
-    paint(p, circle(399, 83, 37), MARK), paint(p, circle(399, 83, 36), 188);
     for (int i = 0; i < 4; i++) {  // the d-pad's keys
         float dx = i == 2 ? -1 : i == 3 ? 1 : 0, dy = i == 0 ? -1 : i == 1 ? 1 : 0, x = 180 + dx * 18, y = 81 + dy * 18;
         paint_curves(p, CURVES(key), (float[6]){-dy, dx, -dx, -dy, x, y}, 1.3f, BEZEL, 212, 200);
