@@ -6,7 +6,8 @@
 
 #include "game_sites.h"
 #include "input_bind.h"
-bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }  // (runtime/hle/input.c)
+enum { SENSOR_PAD = 7, STEAM_PAD = 8 };
+bool input_pad_id_sensor_only(SDL_JoystickID id) { return id == SENSOR_PAD; }  // (runtime/hle/input.c)
 bool input_toggle_sprint_action(bool held) { return held; }  // (runtime/hle/input.c)
 
 GameSites g_site;  // (no game: the HUD prompt check finds no screens)
@@ -90,6 +91,11 @@ int main(void) {
     e = (SDL_Event){0}; e.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
     e.gaxis.axis = SDL_GAMEPAD_AXIS_LEFTX; e.gaxis.value = 20000;
     assert(bind_capture_event(&e)); waiting();
+    // A DualSense behind Steam Input gives only motion. Its R2 reaches the game as Steam's left trigger.
+    e.gaxis.which = SENSOR_PAD;
+    e.gaxis.axis = SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+    assert(bind_capture_event(&e)); waiting();
+    e.gaxis.which = STEAM_PAD;
     e.gaxis.axis = SDL_GAMEPAD_AXIS_LEFT_TRIGGER;
     assert(bind_capture_event(&e));
     assert(g_bind_pad[BIND_A] == PADB_LTRIGGER);
