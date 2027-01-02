@@ -282,7 +282,23 @@ static void test_icons_match_their_number(void) {
     g_settings.button_icons = ICONS_AUTO, g_console = -2;
 }
 
+// The DualSense Create mark is three separate rays. A square here looks like the face button.
+static void test_playstation_create(void) {
+    for (int k = 1; k <= 4; k *= 2) {
+        Canvas c;
+        assert(canvas_init(&c, k));
+        menu_button(&c, (Box){25, 25, 40, 40}, false, true);
+        const float *row = c.a + c.n / 2 * c.n;
+        int rays = 0;
+        for (int x = 10 * k; x < 40 * k; x++)
+            if (row[x - 1] >= .5f && row[x] < .5f) rays++;
+        assert(rays == 3);
+        canvas_free(&c);
+    }
+}
+
 int main(void) {
+    test_playstation_create();
     test_mod_buttons();
     test_icons_match_their_number();
     bind_reset(BIND_DEV_PAD);

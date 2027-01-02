@@ -472,8 +472,10 @@ static void menu_button(Canvas *c, Box b, bool start, bool ps) {
     if (start) {  // three lines
         float w = ps ? s * 0.2f : s * 0.19f;
         for (int i = -1; i <= 1; i++) cut(c, seg(x - w, y + i * s * (ps ? 0.11f : 0.14f), x + w, y + i * s * (ps ? 0.11f : 0.14f), t));
-    } else if (ps) {  // a small square
-        cut(c, ring(box(x, y, s * 0.1f, s * 0.1f, s * 0.02f), t));
+    } else if (ps) {  // Create: three rays
+        cut(c, seg(x, y - s * 0.16f, x, y + s * 0.13f, t));
+        for (int i = -1; i <= 1; i += 2)
+            cut(c, seg(x + i * s * 0.24f, y - s * 0.06f, x + i * s * 0.13f, y + s * 0.13f, t));
     } else {  // two overlapping windows
         cut(c, ring(box(x - s * 0.05f, y - s * 0.05f, s * 0.12f, s * 0.1f, 0), t));
         cut(c, ring(box(x + s * 0.06f, y + s * 0.06f, s * 0.12f, s * 0.1f, 0), t));
