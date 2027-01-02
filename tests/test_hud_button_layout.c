@@ -209,7 +209,7 @@ static const uint8_t *find_pane(const uint8_t *b, size_t n, const char *name) {
 static bool nearf(float a, float b) { return fabsf(a - b) < 1e-4f; }
 
 // A mod's Layout/Common.sblarc, made up: the four button layouts and the four letters' pictures
-static size_t build_common(uint8_t *b, size_t cap) {
+static size_t build_common(uint8_t *b, size_t cap, bool controls) {
     static const char *const names[5] = {"blyt/PaDoCommandA_00.bflyt", "blyt/PaDoCommandB_00.bflyt", "blyt/PaDoCommandX_00.bflyt",
                                          "blyt/PaDoCommandY_00.bflyt", "timg/__Combined.bntx"};
     enum { DATA = 0x200, EACH = 0x20 };
@@ -220,26 +220,55 @@ static size_t build_common(uint8_t *b, size_t cap) {
     size_t at = 0x20 + 5 * 16 + 8;
     for (uint32_t i = 0, name = 0; i < 5; i++) {
         uint32_t node[4] = {i, 1u << 24 | name / 4, i * EACH, i < 4 ? (i + 1) * EACH : (uint32_t)cap - DATA};
-        memcpy(b + 0x20 + i * 16, node, 16), strcpy((char *)b + at + name, names[i]);
-        name += (uint32_t)(strlen(names[i]) + 4) & ~3u;
+        const char *file = controls && i < 2 ? k_controls_layouts[i] : names[i];
+        memcpy(b + 0x20 + i * 16, node, 16), strcpy((char *)b + at + name, file);
+        name += (uint32_t)(strlen(file) + 4) & ~3u;
         if (i < 4) memset(b + DATA + i * EACH, 'a' + (int)i, EACH);
     }
     uint8_t *t = b + DATA + 4 * EACH;  // (the BNTX)
-    for (uint32_t i = 0; i < 4; i++) {
+    for (uint32_t i = 0; i < (controls ? 6 : 4); i++) {
         uint8_t *brti = t + 0x20 + i * 0x100;
         uint64_t base = 0x20 + i * 0x100, name = base + 0x80, ptrs = base + 0xA0, data = base + 0xC0;
         uint32_t size = 0x20;
         memcpy(brti, "BRTI", 4), memcpy(brti + 0x50, &size, 4), memcpy(brti + 0x60, &name, 8), memcpy(brti + 0x70, &ptrs, 8);
-        t[name] = 15, sprintf((char *)t + name + 2, "Nt_KeyTex%c_00^d", "ABXY"[i]);
+        char *text = (char *)t + name + 2;
+        if (!controls) t[name] = sprintf(text, "Nt_KeyTex%c_00^d", "ABXY"[i]);
+        else if (i < 2) t[name] = sprintf(text, "Nt_NNillust_%02u^f", i);
+        else t[name] = sprintf(text, "Nt_GamePadIllustSnn_%02u^f", i - 2);
         memcpy(t + ptrs, &data, 8), memset(t + data, '0' + (int)i, size);
     }
     return cap;
 }
 
+// The controller can still be original when the mod changes another file. Each drawing needs its own layout.
+static void test_mod_controls(void) {
+    static uint8_t game[0x900], mod[0x900];
+    size_t n = build_common(game, sizeof game, true);
+    memcpy(mod, game, n);
+    mod[0x240] ^= 1;
+    for (int layout = BUTTON_LAYOUT_AUTO; layout <= BUTTON_LAYOUT_XBOX; layout++) {
+        g_settings.button_layout = layout;
+        for (int i = 0; i < 2; i++) {
+            assert(mod_uses_game_controls(game, n, mod, n, i));
+            mod[0x200 + i * 0x20] ^= 1;
+            assert(!mod_uses_game_controls(game, n, mod, n, i));
+            assert(mod_uses_game_controls(game, n, mod, n, 1 - i));
+            mod[0x200 + i * 0x20] ^= 1;
+        }
+        for (int i = 0; i < 6; i++) {
+            uint8_t *picture = mod + 0x280 + 0x20 + i * 0x100 + 0xC0;
+            *picture ^= 1;
+            assert(!mod_uses_game_controls(game, n, mod, n, i >= 2));
+            assert(mod_uses_game_controls(game, n, mod, n, i < 2));
+            *picture ^= 1;
+        }
+    }
+}
+
 // A mod's own Pack/Bootup.pack: its buttons are moved only with a layout chosen by hand and the game's own letters (#1969)
 static void test_mod_buttons(void) {
     static uint8_t game[0x900], mod[0x900];
-    size_t n = build_common(game, sizeof game);
+    size_t n = build_common(game, sizeof game, false);
     memcpy(mod, game, n);
     g_settings.button_layout = BUTTON_LAYOUT_XBOX;
     assert(!hud_mod_keeps(game, n, mod, n));
@@ -283,6 +312,7 @@ static void test_icons_match_their_number(void) {
 }
 
 int main(void) {
+    test_mod_controls();
     test_mod_buttons();
     test_icons_match_their_number();
     bind_reset(BIND_DEV_PAD);
