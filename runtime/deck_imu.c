@@ -48,6 +48,21 @@ bool deck_imu_report_still(const uint8_t *p, size_t n) {
     return true;
 }
 
+bool deck_imu_hid_id_match(const char *line) {
+    // USB (0003) or virtual (0006), Valve vendor (28DE), followed by a 4-hex-digit product ID.
+    if (strncmp(line, "HID_ID=0003:000028DE:0000", 25) && strncmp(line, "HID_ID=0006:000028DE:0000", 25))
+        return false;
+    const char *pid = line + 25;
+    // Steam Deck (1205) and InputPlumber's deck-uhid virtual Deck pads: generic (12F0), MSI Claw (12FA),
+    // Legion Go 2 (12FB), Zotac Zone (12FC), ROG Ally / ROG Xbox Ally (12FD), Legion Go (12FE), Legion Go S (12FF).
+    static const char *const pids[] = {"1205", "12F0", "12FA", "12FB", "12FC", "12FD", "12FE", "12FF"};
+    for (size_t i = 0; i < sizeof pids / sizeof *pids; i++) {
+        if (!strncmp(pid, pids[i], 4) && (pid[4] == '\0' || pid[4] == '\n' || pid[4] == '\r'))
+            return true;
+    }
+    return false;
+}
+
 void deck_imu_init(DeckImu *d) {
     memset(d, 0, sizeof *d);
     d->fd = -1;
@@ -65,8 +80,9 @@ void deck_imu_close(DeckImu *d) {
 
 #ifdef __linux__
 // The hidraw node of the controller's interface 2 (the one with the state reports), or -1. Also a virtual Deck
-// controller (InputPlumber's deck-uhid target on other handhelds - Legion Go, ROG Ally - under Steam Input, #136:
-// 28de:12fe or 28de:1205 made through uhid, so no USB interface): the same state reports (deck_imu_decode checks them).
+// controller (InputPlumber's deck-uhid target on other handhelds - Legion Go, Legion Go S / 2, ROG Ally, MSI Claw,
+// Zotac Zone - under Steam Input, #136: made through uhid, so no USB interface): the same state reports
+// (deck_imu_decode checks them).
 static int open_deck(char *name, size_t size, bool *writable) {
     DIR *dir = opendir("/sys/class/hidraw");
     if (!dir) return -1;
@@ -79,8 +95,7 @@ static int open_deck(char *name, size_t size, bool *writable) {
         if (!f) continue;
         bool deck = false;
         while (fgets(line, sizeof line, f))
-            deck |= !strncmp(line, "HID_ID=0003:000028DE:00001205", 29) || !strncmp(line, "HID_ID=0003:000028DE:000012FE", 29) ||
-                    !strncmp(line, "HID_ID=0006:000028DE:00001205", 29) || !strncmp(line, "HID_ID=0006:000028DE:000012FE", 29);
+            deck |= deck_imu_hid_id_match(line);
         fclose(f);
         snprintf(path, sizeof path, "/sys/class/hidraw/%s/device", e->d_name);
         if (!deck || !realpath(path, link)) continue;  // (the link itself is relative: "../../../0003:28DE:1205.0005")

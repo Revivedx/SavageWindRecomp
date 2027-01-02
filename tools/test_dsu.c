@@ -360,6 +360,18 @@ static void deck_report(void) {
     p[2] = 1; assert(!deck_imu_decode(p, 64, &d, &num));  // another report type
     p[2] = 9; assert(!deck_imu_decode(p, 35, &d, &num));
     memset(p + 24, 0, 6); assert(!deck_imu_decode(p, 64, &d, &num));  // no motion in it
+    const char *deck_pids[] = {"1205", "12F0", "12FA", "12FB", "12FC", "12FD", "12FE", "12FF"};
+    for (size_t i = 0; i < sizeof deck_pids / sizeof *deck_pids; i++) {
+        char line[64];
+        snprintf(line, sizeof line, "HID_ID=0003:000028DE:0000%s\n", deck_pids[i]);
+        assert(deck_imu_hid_id_match(line));
+        snprintf(line, sizeof line, "HID_ID=0006:000028DE:0000%s", deck_pids[i]);
+        assert(deck_imu_hid_id_match(line));
+    }
+    assert(!deck_imu_hid_id_match("HID_ID=0003:000028DE:000012F9\n"));
+    assert(!deck_imu_hid_id_match("HID_ID=0003:000028DE:00001302\n"));
+    assert(!deck_imu_hid_id_match("HID_ID=0003:00000B05:00001B4C\n"));
+    assert(!deck_imu_hid_id_match("HID_ID=0003:000028DE:000012FD0\n"));
     puts("Steam Deck state report: axes and scale as SDL's driver passed");
 }
 int main(void) {
